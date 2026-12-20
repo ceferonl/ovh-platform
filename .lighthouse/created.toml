@@ -1,0 +1,5 @@
+# Managed by lighthouse init. Do not edit by hand.
+
+files = ["lighthouse.toml", ".gitattributes"]
+gitattributes = ["*.sh eol=lf", ".claude/hooks/lighthouse/** eol=lf"]
+settings_keys = ["permissions", "permissions.allow", "autoMemoryEnabled"]

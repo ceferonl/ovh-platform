@@ -1,0 +1,613 @@
+# The heading table (besluit 8): every heading that code or a skill reads as a
+# contract, with one variant per language. Writing uses `[project] language`;
+# reading accepts every variant. A skill names a heading as `heading:<key>`.
+# Read it with `lighthouse headings <key>`.
+
+# Issues
+[acceptance_criteria]
+nl = "Acceptatiecriteria"
+en = "Acceptance criteria"
+
+[map_placement]
+nl = "Op de kaart"
+en = "On the map"
+
+# The kinds of a `🤖 <kind>` comment
+[kind_handoff]
+nl = "Handoff"
+en = "Handoff"
+
+[kind_started]
+nl = "Gestart"
+en = "Started"
+
+[kind_question]
+nl = "Vraag"
+en = "Question"
+
+[kind_resumed]
+nl = "Hervat"
+en = "Resumed"
+
+[kind_done]
+nl = "Klaar"
+en = "Done"
+
+[kind_returned]
+nl = "Teruggegeven"
+en = "Returned"
+
+[kind_rebased]
+nl = "Herbaseerd"
+en = "Rebased"
+
+[kind_parked]
+nl = "Geparkeerd"
+en = "Parked"
+
+[kind_repair]
+nl = "Herstel"
+en = "Repair"
+
+# Texts the dispatcher posts
+[reason_needs_brainstorm]
+nl = "heeft brainstorm nodig"
+en = "needs a brainstorm"
+
+[reason_interactive]
+nl = "vraagt interactieve uitvoering"
+en = "asks for interactive execution"
+
+[reason_skill_missing]
+nl = "skill niet geïnstalleerd in de worktree"
+en = "skill not installed in the worktree"
+
+[reason_repeat_handoff]
+nl = "dezelfde handoff als de vorige, zonder voortgang"
+en = "same handoff as the previous one, no progress"
+
+[reason_not_allowed]
+nl = "commando niet toegestaan"
+en = "command not allowed"
+
+[reason_bad_handoff]
+nl = "handoff onleesbaar"
+en = "handoff unreadable"
+
+[reason_state_lost]
+nl = "runstaat kwijt"
+en = "run state lost"
+
+[reason_start_failed]
+nl = "start mislukt"
+en = "start failed"
+
+[reason_own_work]
+nl = "werkplek heeft eigen werk dat niet op origin staat"
+en = "workspace holds own work that is not on origin"
+
+[reason_workplace_gone]
+nl = "werkplek verdwenen"
+en = "workplace gone"
+
+[reason_pr_closed]
+nl = "PR gesloten"
+en = "PR closed"
+
+[reason_pr_closed_unmerged]
+nl = "PR gesloten zonder merge, terwijl de handoff op de merge wachtte"
+en = "PR closed without a merge, while the handoff waited for the merge"
+
+[reason_answer_no_session]
+nl = "antwoord op een Vraag zonder sessie: er is niets om te hervatten"
+en = "answer to a question without a session: there is nothing to resume"
+
+[reason_answer_no_run]
+nl = "antwoord op een Vraag, maar geen run van dit issue heeft de sessie"
+en = "answer to a question, but no run of this issue has the session"
+
+[reason_pr_draft]
+nl = "PR is draft"
+en = "PR is a draft"
+
+[reason_pr_red]
+nl = "PR rood"
+en = "PR red"
+
+[reason_pr_red_ceiling]
+nl = "PR rood na 3 fix-pr-runs"
+en = "PR red after 3 fix-pr runs"
+
+[reason_pr_conflict]
+nl = "PR heeft een merge-conflict"
+en = "PR has a merge conflict"
+
+[reason_pr_conflict_ceiling]
+nl = "PR heeft een merge-conflict na 3 fix-pr-runs"
+en = "PR has a merge conflict after 3 fix-pr runs"
+
+[reason_pr_roborev]
+nl = "PR heeft een onverwerkte roborev-review"
+en = "PR has an unprocessed roborev review"
+
+[reason_pr_roborev_ceiling]
+nl = "onverwerkte roborev-review na 3 fix-pr-runs"
+en = "unprocessed roborev review after 3 fix-pr runs"
+
+[reason_merge_failed]
+nl = "merge mislukt"
+en = "merge failed"
+
+[reason_merge_failed_ceiling]
+nl = "merge mislukt na 3 fix-pr-runs"
+en = "merge failed after 3 fix-pr runs"
+
+[reason_closecheck_open]
+nl = "nacontrole: criteria open"
+en = "after-merge check: criteria open"
+
+[reason_no_handoff]
+nl = "geen handoff of vraag"
+en = "no handoff or question"
+
+[reason_park_marker_gone]
+nl = "geparkeerd door usage, marker verdwenen voor de sessie"
+en = "parked by usage, marker gone for the session"
+
+[reason_no_rule]
+nl = "geen vervolg na 3 evaluaties; laatste protocol-comment"
+en = "no next step after 3 evaluations; last protocol comment"
+
+[note_no_protocol_comment]
+nl = "geen"
+en = "none"
+
+[reason_park_marker_unreadable]
+nl = "geparkeerd, marker niet leesbaar"
+en = "parked, marker not readable"
+
+[reason_post_failed]
+nl = "post mislukt"
+en = "post failed"
+
+[reason_post_failed_unreadable]
+nl = "post mislukt: notitie onleesbaar"
+en = "post failed: note unreadable"
+
+[reason_start_uncertain]
+nl = "start onzeker: geen sessie gevonden"
+en = "start uncertain: no session found"
+
+[reason_permission]
+nl = "wacht op permissie"
+en = "waiting for permission"
+
+[reason_silent]
+nl = "geen activiteit in max_wait"
+en = "no activity in max_wait"
+
+[reason_silent_forge]
+nl = "geen activiteit in max_wait (forge-stand; transcript niet meetbaar)"
+en = "no activity in max_wait (forge state; transcript not measurable)"
+
+[reason_timeout]
+nl = "time-out (max_runtime)"
+en = "timeout (max_runtime)"
+
+[skip_spec_review]
+nl = "spec-review overgeslagen (config)"
+en = "spec review skipped (config)"
+
+[skip_plan_review]
+nl = "plan-review overgeslagen (config)"
+en = "plan review skipped (config)"
+
+[note_done]
+nl = "Checks groen, klaar voor review. Mergen blijft bij jou; na de merge toetst de controller het issue opnieuw als het nog open staat."
+en = "Checks green, ready for review. Merging stays with you; after the merge the controller checks the issue again if it is still open."
+
+[note_merged]
+nl = "Checks groen, door de controller gesquasht en gemerged. Staat het issue nog open, dan toetst de controller het opnieuw."
+en = "Checks green, squashed and merged by the controller. If the issue is still open, the controller checks it again."
+
+[prompt_usage_resume]
+nl = "ga verder"
+en = "continue"
+
+# The workflow pusher
+[reason_pusher_off]
+nl = "workflow-pusher staat uit: [dispatch.workflow_push] ontbreekt in host.toml"
+en = "workflow pusher is off: [dispatch.workflow_push] is missing from host.toml"
+
+[reason_pusher_answer_unknown]
+nl = "antwoord op de pusher-vraag niet herkend (alleen `push` start de pusher)"
+en = "answer to the pusher question not recognised (only `push` starts the pusher)"
+
+[reason_pusher_answer_moved]
+nl = "antwoord op de pusher-vraag, maar de branch staat niet op de gevraagde commit"
+en = "answer to the pusher question, but the branch is not on the requested commit"
+
+[reason_pusher_no_after]
+nl = "de pusher-vraag noemt geen after:-commando om mee verder te gaan"
+en = "the pusher question names no after: command to continue with"
+
+[reason_pusher_git_failed]
+nl = "COULD NOT CHECK: git ls-remote op origin mislukte"
+en = "COULD NOT CHECK: git ls-remote on origin failed"
+
+[reason_pusher_node]
+nl = "de run die deze handoff schreef draaide op een andere host dan de pusher"
+en = "the run that wrote this handoff ran on another host than the pusher"
+
+[reason_pusher_silent]
+nl = "pusher reageerde niet"
+en = "pusher did not respond"
+
+[reason_pusher_red]
+nl = "workflow-pusher rood"
+en = "workflow pusher red"
+
+[reason_pusher_no_handoff]
+nl = "de pusher pushte, maar er kwam geen handoff of PR"
+en = "the pusher pushed, but no handoff or PR followed"
+
+[reason_pusher_red_ceiling]
+nl = "workflow-pusher bleef rood na twee reparatierondes"
+en = "workflow pusher stayed red after two repair rounds"
+
+[prompt_pusher_repair]
+nl = "De workflow-pusher vond deze stap rood. Repareer het in de worktree, commit, en schrijf een nieuwe handoff met `next: push-workflows`."
+en = "The workflow pusher found this step red. Repair it in the worktree, commit, and write a new handoff with `next: push-workflows`."
+
+[prompt_pusher_repair_roborev]
+nl = "Geen roborev-review dekt deze SHA (een skip, of geen record). Draai V2b van `/lighthouse-write-pr` op de workflow-route (`lighthouse roborev-gate gate --push`) tot het push-record `done` is; schrijf pas daarna de nieuwe handoff."
+en = "No roborev review covers this SHA (a skip, or no record). Run V2b of `/lighthouse-write-pr` on the workflow route (`lighthouse roborev-gate gate --push`) until the push record is `done`; only then write the new handoff."
+
+[question_push_step]
+nl = "Rode stap"
+en = "Red step"
+
+[question_push_diff]
+nl = "Workflow-diff"
+en = "Workflow diff"
+
+[question_push_verdict]
+nl = "Oordeel van de reviewers"
+en = "Reviewers' verdict"
+
+[question_push_command]
+nl = "Zelf pushen"
+en = "Push it yourself"
+
+[question_push_shadow]
+nl = "shadow mode: de review beslist niet, jij wel"
+en = "shadow mode: the review does not decide, you do"
+
+[question_push_no_reviewers]
+nl = "Er zijn geen reviewers ingesteld, dus buiten de intent-toets pusht de pusher een pre-merge wijziging nooit zelf. Zet ze in `host.toml` met `[[dispatch.workflow_push.reviewers]]` en `review = \"enforce\"`; zie `docs/tick.md`, *De review*."
+en = "No reviewers are configured, so outside the intent check the pusher never pushes a pre-merge change itself. Set them in `host.toml` with `[[dispatch.workflow_push.reviewers]]` and `review = \"enforce\"`; see `docs/tick.md`, *De review*."
+
+[question_push_no_intent]
+nl = "Er is geen intent-toets ingesteld. Met `[dispatch.workflow_push.intent]` in `host.toml` pusht de pusher een wijziging zonder nieuwe rechten die past bij issue, spec en plan zelf; zie `docs/tick.md`, *De review*."
+en = "No intent check is configured. With `[dispatch.workflow_push.intent]` in `host.toml` the pusher itself pushes a change without new rights that fits the issue, spec and plan; see `docs/tick.md`, *De review*."
+
+[question_push_permit]
+nl = "Antwoord `push` of geef een andere duidelijke toestemming om precies deze SHA te laten pushen: de vloer draait dan opnieuw, de review niet. Heb je zelf gepusht, antwoord dan `gepusht`."
+en = "Answer `push` or give another clear permission to have exactly this SHA pushed: the floor runs again, the review does not. If you pushed it yourself, answer `pushed`."
+
+[question_push_retry]
+nl = "Antwoord `push` of geef een andere duidelijke toestemming als de oorzaak hieronder is verholpen: de pusher draait dan opnieuw voor precies deze SHA, zonder review. Of push met de hand."
+en = "Answer `push` or give another clear permission once the cause below is fixed: the pusher then runs again for exactly this SHA, without review. Or push by hand."
+
+[question_push_moved]
+nl = "De worktree staat niet meer op de SHA waarvoor je toestemming gaf. Een antwoord `push` of een andere duidelijke toestemming geeft deze Vraag opnieuw: laat de nieuwe commits via een nieuwe handoff reviewen, of push met de hand."
+en = "The worktree is no longer on the SHA you permitted. An answer `push` or another clear permission gives this Question again: have the new commits reviewed through a new handoff, or push by hand."
+
+[question_push_manual]
+nl = "Push met de hand, of laat het werk repareren en een nieuwe handoff schrijven."
+en = "Push by hand, or have the work repaired and a new handoff written."
+
+[question_push_token_refused]
+nl = "de forge weigerde het workflow-token voor deze wijziging (de rechten van het token); zie het tokenbestand van [dispatch.workflow_push]"
+en = "the forge refused the workflow token for this change (the token's permissions); see the token file of [dispatch.workflow_push]"
+
+[question_merge_manual]
+nl = "Merge de PR met de hand als de wijziging klopt, of laat het werk repareren."
+en = "Merge the PR by hand if the change is right, or have the work repaired."
+
+[question_merge_command]
+nl = "Zelf mergen"
+en = "Merge it yourself"
+
+[question_push_attachment]
+nl = "De diff is afgekapt; de volledige diff staat in"
+en = "The diff is cut off; the full diff is in"
+
+# The reply of tick to an answer on a pusher Vraag that started nothing
+# {sha} and {branch} are filled in by tick.
+[reply_push_not_on_origin]
+nl = "De SHA `{sha}` staat niet op `origin/{branch}`."
+en = "The SHA `{sha}` is not on `origin/{branch}`."
+
+[reply_push_not_permit]
+nl = "Tick las het antwoord niet als toestemming om te pushen."
+en = "Tick did not read the answer as permission to push."
+
+[reply_push_unreadable]
+nl = "Tick kon het antwoord niet lezen."
+en = "Tick could not read the answer."
+
+[reply_push_could_not_check]
+nl = "COULD NOT CHECK: git kon niet zien of origin de SHA bevat."
+en = "COULD NOT CHECK: git could not tell whether origin has the SHA."
+
+[reply_push_works]
+nl = "Wat werkt: antwoord `push` of geef een andere duidelijke toestemming, dan pusht de pusher precies deze SHA. Of push zelf en antwoord daarna `gepusht`."
+en = "What works: answer `push` or give other clear permission, and the pusher pushes exactly this SHA. Or push it yourself and then answer `pushed`."
+
+[reply_push_link]
+nl = "De Vraag met de diff en het oordeel van de reviewers"
+en = "The Question with the diff and the reviewers' verdict"
+
+[note_pushed]
+nl = "Workflow-bestanden gepusht door de pusher"
+en = "Workflow files pushed by the pusher"
+
+# The fields of a question
+[question_where]
+nl = "Waar het staat"
+en = "Where it stands"
+
+[question_what]
+nl = "Wat er speelt"
+en = "What is going on"
+
+[question_label]
+nl = "Vraag"
+en = "Question"
+
+[question_close]
+nl = "**Max 1 comment als reactie.**"
+en = "**At most 1 comment in reply.**"
+
+[question_bundle_hint]
+nl = "Antwoord per vraag, bijvoorbeeld `1a, 2c`."
+en = "Answer per question, for example `1a, 2c`."
+
+[question_run_yourself]
+nl = "**Zelf draaien:**"
+en = "**Run it yourself:**"
+
+[question_recommended]
+nl = "*(aanbevolen)*"
+en = "*(recommended)*"
+
+[question_phase]
+nl = "fase"
+en = "phase"
+
+[question_task]
+nl = "taak"
+en = "task"
+
+# The visible line of an artefact comment
+[artefact_version]
+nl = "versie"
+en = "version"
+
+[artefact_part]
+nl = "deel"
+en = "part"
+
+[artefact_source]
+nl = "bron"
+en = "source"
+
+# start-issue and its scout
+[gate_line]
+nl = "Poort"
+en = "Gate"
+
+[scout_skipped]
+nl = "Scout: overgeslagen"
+en = "Scout: skipped"
+
+[impact_pack]
+nl = "IMPACT PACK"
+en = "IMPACT PACK"
+
+# The evidence of a PR
+[evidence_holds]
+nl = "klopt"
+en = "holds"
+
+[evidence_fails]
+nl = "klopt niet"
+en = "does not hold"
+
+[evidence_invalid]
+nl = "ongeldig"
+en = "invalid"
+
+[evidence_unmeasurable]
+nl = "niet meetbaar"
+en = "not measurable"
+
+[evidence_after_pr]
+nl = "na PR: "
+en = "after PR: "
+
+[evidence_after_pr_unmeasured]
+nl = "na PR, niet gemeten"
+en = "after PR, not measured"
+
+[evidence_table_head]
+nl = "| AC | Uitkomst | Detail |"
+en = "| AC | Outcome | Detail |"
+
+[evidence_closes_without_block]
+nl = "Closes zonder bewijsblok:"
+en = "Closes without evidence block:"
+
+# The adversarial reviews
+[open_after_review]
+nl = "## Open na review"
+en = "## Open after review"
+
+# Milestones
+[milestone_dod]
+nl = "Definition of Done"
+en = "Definition of Done"
+
+[milestone_no_gos]
+nl = "No-Gos"
+en = "No-Gos"
+
+[milestone_not_yet_decided]
+nl = "Nog niet vastgelegd"
+en = "Not yet decided"
+
+# Texts of the triage comment
+[triage_title]
+nl = "Triage"
+en = "Triage"
+
+[triage_invariant]
+nl = "invariant gebroken"
+en = "invariant broken"
+
+[triage_invariant_missing]
+nl = "geen label met prefix"
+en = "no label with prefix"
+
+[triage_invariant_many]
+nl = "meer dan één label met prefix"
+en = "more than one label with prefix"
+
+[triage_invariant_blocking]
+nl = "meer dan één blokkadelabel"
+en = "more than one blocking label"
+
+[triage_invariant_note]
+nl = "Er is niets aangepast en het issue gaat niet naar de dispatcher. Maak de labels weer kloppend; dan vervalt deze triage."
+en = "Nothing was changed and the issue does not go to the dispatcher. Fix the labels; this triage then lapses."
+
+[triage_duplicate]
+nl = "Mogelijk dubbel van"
+en = "Possibly a duplicate of"
+
+[triage_done]
+nl = "Mogelijk al af"
+en = "Possibly already done"
+
+[triage_redundant_note]
+nl = "Er is niets gesloten en het issue gaat niet naar de dispatcher; kijk zelf of dit klopt."
+en = "Nothing was closed and the issue does not go to the dispatcher; check yourself whether this holds."
+
+[triage_stop_note]
+nl = "Het issue gaat niet naar de dispatcher."
+en = "The issue does not go to the dispatcher."
+
+[triage_stop_expires]
+nl = "Deze triage vervalt vanzelf zodra de stop weg is."
+en = "This triage lapses by itself as soon as the stop is gone."
+
+[triage_design_questions]
+nl = "Ontwerpvragen"
+en = "Design questions"
+
+[triage_interactive]
+nl = "Dit moet interactief:"
+en = "This has to be interactive:"
+
+[triage_needs_label]
+nl = "Dit issue draagt al een needs_*-label; een mens pakt het op en het gaat niet naar de dispatcher. Label:"
+en = "This issue already carries a needs_* label; a human picks it up and it does not go to the dispatcher. Label:"
+
+[triage_untrusted]
+nl = "De auteur van dit issue valt niet in answer_permissions: een vertrouwde gebruiker zet het zelf door."
+en = "The author of this issue is not in answer_permissions: a trusted user forwards it themselves."
+
+[triage_forwarded_night]
+nl = "Doorgezet naar de dispatcher. De handoff start de run pas in het nachtvenster; tot dan kun je corrigeren."
+en = "Forwarded to the dispatcher. The handoff starts the run only in the night window; until then you can correct it."
+
+[triage_forwarded_now]
+nl = "Doorgezet naar de dispatcher; de eerstvolgende tick start het."
+en = "Forwarded to the dispatcher; the next tick starts it."
+
+[triage_fix_forwarded]
+nl = "Corrigeren: niet naar de dispatcher: zet de status terug naar To do en verwijder de 🤖 Handoff. Opnieuw triëren: zet eerst de status terug naar To do, verwijder dan deze comment en de 🤖 Handoff. Zelf oppakken: zet eerst de status terug naar To do, start dan /lighthouse-start-issue."
+en = "To correct: not to the dispatcher: set the status back to To do and delete the 🤖 Handoff. Triage again: first set the status back to To do, then delete this comment and the 🤖 Handoff. Pick it up yourself: first set the status back to To do, then start /lighthouse-start-issue."
+
+[triage_fix_forwarded_now]
+nl = "Corrigeren: niet naar de dispatcher: zet de status terug naar To do. Opnieuw triëren: zet eerst de status terug naar To do, verwijder dan deze comment. Zelf oppakken: zet eerst de status terug naar To do, start dan /lighthouse-start-issue."
+en = "To correct: not to the dispatcher: set the status back to To do. Triage again: first set the status back to To do, then delete this comment. Pick it up yourself: first set the status back to To do, then start /lighthouse-start-issue."
+
+[triage_fix_other]
+nl = "Corrigeren: pas zo nodig de labels of de body aan en verwijder deze comment; de volgende ronde triëert opnieuw."
+en = "To correct: adjust the labels or the body if needed and delete this comment; the next round triages again."
+
+# Areas
+[area_near_goal]
+nl = "Nabij doel"
+en = "Near goal"
+
+[area_crux]
+nl = "Crux"
+en = "Crux"
+
+[policy]
+nl = "Leidend beleid"
+en = "Guiding policy"
+
+[not_now]
+nl = "Bewust niet"
+en = "Deliberately not"
+
+# Strategy document
+[strategy_diagnosis]
+nl = "Diagnose"
+en = "Diagnosis"
+
+[strategy_audience]
+nl = "Voor wie"
+en = "For whom"
+
+[strategy_roadmap]
+nl = "Roadmap"
+en = "Roadmap"
+
+# Tenets document
+[tenet_over]
+nl = "boven"
+en = "over"
+
+[tenet_evidence]
+nl = "Bewijs"
+en = "Evidence"
+
+# Architecture scan
+[scan_candidates]
+nl = "Kandidaten"
+en = "Candidates"
+
+[scan_still_open]
+nl = "Nog open uit eerdere scans"
+en = "Still open from earlier scans"
+
+[scan_method]
+nl = "Methode"
+en = "Method"
+
+[scan_top]
+nl = "Topaanbeveling"
+en = "Top recommendation"
+
+[scan_unresolved]
+nl = "Onbeslist sinds"
+en = "Undecided since"
+
+[scan_of]
+nl = "Scan van"
+en = "Scan of"
