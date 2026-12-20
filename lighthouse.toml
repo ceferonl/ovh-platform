@@ -1,0 +1,23 @@
+level = "light"
+
+[project]
+language = "nl"
+
+[forge]
+kind = "github"
+repo = "ceferonl/srdp-hhs-demo"
+
+[paths]
+labels = "docs/developer/labels.md"
+specs = "docs/specs"
+
+[labels]
+blocked_issue = "blocked-issue"
+blocked_external = "blocked-external"
+needs_mind = "needs-mind"
+needs_hands = "needs-hands"
+area_prefix = "area:"
+
+[test_gate]
+command = "uv run pytest -q"
+unchecked_exit_codes = [3, 4, 5]

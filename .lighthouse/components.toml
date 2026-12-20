@@ -1,0 +1,23 @@
+# Managed by lighthouse init. Do not edit by hand.
+level = "light"
+since = "2026-12-20T10:33:57Z"
+
+[components]
+"code-language-check" = "log"
+"commit-test-gate" = "off"
+"md-link-check" = "log"
+"memory-gate" = "log"
+"ruff-format-check" = "off"
+"shell-lint-check" = "off"
+"skill:architecture-scan" = "off"
+"skill:audit-agent-config" = "off"
+"skill:audit-worktrees" = "off"
+"skill:fix-pr" = "off"
+"skill:map-planned" = "off"
+"skill:python-standard" = "off"
+"skill:review-plan" = "off"
+"skill:review-spec" = "off"
+"skill:shell-standard" = "off"
+"skill:test-standard" = "off"
+"skill:write-issue" = "off"
+"ty-gate" = "off"

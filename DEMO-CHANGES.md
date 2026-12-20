@@ -6,4 +6,11 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 |---|---|---|---|
 | `.github/workflows/{images,mirror,publish,release,renovate,scans,docs}.yml` | uitgezet in de GitHub-instellingen, bestand ongewijzigd | publiceren naar `ghcr.io/srdp-hub` en vragen secrets van `srdp-hub`; de bestanden blijven omdat twee tests `images.yml` lezen | nee |
 | `README.md` | kop bovenaan | zeggen dat dit een kopie is | nee |
-| `.github/dependabot.yml` | verwijderd | de demo blijft op `5512ad0`; Dependabot opende bij de eerste push zes bump-PR's (gesloten) | nee |
+| `.github/dependabot.yml` | verwijderd | de demo blijft op `5512ad0`; Dependabot opende bij de eerste push zes bump-PR's (gesloten). `lighthouse init` zette hem terug; weer verwijderd | nee |
+| `.github/pull_request_template.md` | vervangen door de lighthouse-template | `lighthouse init`; `/lighthouse-write-pr` schrijft de PR-body | nee |
+| `AGENTS.md` | blokken `lighthouse:core` en `lighthouse:python` onderaan | `lighthouse init` | nee |
+| `.claude/settings.json` | lighthouse-hooks en permissies erbij | `lighthouse init` | nee |
+| `pyproject.toml` | `.lighthouse/` en `.claude/hooks/lighthouse/` in `[tool.ruff] exclude` | SRDP's ruff (`select = ["ALL"]`) faalt op de scripts die lighthouse meelevert; die zijn niet van ons en `init --upgrade` overschrijft ze | nee |
+| `pyproject.toml`, `uv.lock` | `pydantic>=2.13.4` als directe dependency | `src/srdp/io/ducklake.py` en `src/srdp/setup/` importeren pydantic, dat alleen transitief binnenkwam; de imports-gate van lighthouse (DEP003) blokkeert daarop | ja |
+| `CLAUDE.md` | nieuw: `@AGENTS.md` en verwijzingen naar spec, `DEMO-CHANGES.md` en `docs/reference/` | SRDP heeft alleen `AGENTS.md` | nee |
+| `lighthouse.toml`, `.lighthouse/`, `.claude/{hooks,skills,agents}/`, `docs/developer/`, `.gitattributes` | nieuw | `lighthouse init`; zie `docs/reference/lighthouse-init.md` | nee |
