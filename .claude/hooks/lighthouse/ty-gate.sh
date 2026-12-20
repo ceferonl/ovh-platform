@@ -29,7 +29,7 @@
 # alarm is read after that exit.
 
 # The pin of ty. The python-standard skill names the same version.
-TY_VERSION="0.0.72"
+TY_VERSION="0.0.100"
 HOOK_NAME="ty-gate"
 # The reasons this hook blocks on, each as a `[ty-gate/<reason>]` tag on the first line of the block
 # message. Every other exit 2 path is `COULD NOT CHECK` and carries no tag. A canary test runs the
