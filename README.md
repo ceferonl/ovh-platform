@@ -1,3 +1,7 @@
+> **Kopie van [srdp-hub/srdp](https://github.com/srdp-hub/srdp) @ `5512ad0`, geen fork.**
+> Demo met een fictieve HR-keten. Niet onderhouden, niet voor productie.
+> Alle wijzigingen ten opzichte van SRDP: [`DEMO-CHANGES.md`](DEMO-CHANGES.md) en `git diff srdp-base-5512ad0`.
+
 # The Single-Repo Data Platform (SRDP)
 
 SRDP is a self-hostable data platform assembled from established open-source components (Zitadel, Traefik, Dagster, dbt, DuckDB/DuckLake, Polars, marimo, and more) and deployed from a single Git repository. It is aimed at teams that want a coherent, governable data stack without operating a large set of separately managed services.[^1]
