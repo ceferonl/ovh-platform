@@ -1,5 +1,8 @@
 main-commit-gate
+commit-test-gate
 no-verify-check
 pr-create-gate
 workflow-push-gate
 bash-write-check
+md-link-check
+code-language-check
