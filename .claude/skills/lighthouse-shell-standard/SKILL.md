@@ -2,7 +2,7 @@
 name: lighthouse-shell-standard
 description: Use when writing or changing shell that guards something — hooks in .claude/hooks/, pre-commit, pre-push or CI gate scripts, and the tests that assert on them. Carries the norm "the absence of a signal is treated as a negative result" plus a KPI table with commands that run in this repo. NOTE — for plain Python or pytest this is not the skill; for workflow YAML neither.
 metadata:
-  lighthouse: "shell@v0.29.0-dev.6"
+  lighthouse: "shell@v0.29.0-dev.152"
   origin: own
 ---
 
@@ -159,6 +159,8 @@ and green on another.
   checkout, so an edit in a worktree would be checked against another branch.
 - **`die()` inside `$( )` kills the subshell, not the script.** `X="$(f)" || exit "$?"`,
   and then check that `X` is not empty.
+- **A path in a script can contain a space or a backslash.** Quote every expansion, also in an
+  allowlist comparison: `case "$path" in` and `[ "$a" = "$b" ]`.
 
 ## macOS: three GNU assumptions CI does not catch by construction
 

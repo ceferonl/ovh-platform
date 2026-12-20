@@ -1,0 +1,3 @@
+# Seeded by `lighthouse init`; this file belongs to the repo and is never overwritten again. See secret-scan.md in the lighthouse documentation.
+[extend]
+useDefault = true

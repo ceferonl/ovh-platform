@@ -215,7 +215,9 @@
   "permissions": {
     "allow": [
       "Bash(lighthouse agent-audit:*)",
-      "Bash(lighthouse review-run:*)"
+      "Bash(lighthouse review-run:*)",
+      "Bash(lighthouse config:*)",
+      "Bash(lighthouse direction refs:*)"
     ]
   },
   "autoMemoryEnabled": false,

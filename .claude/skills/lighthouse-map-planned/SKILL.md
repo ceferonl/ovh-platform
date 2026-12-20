@@ -2,7 +2,7 @@
 name: lighthouse-map-planned
 description: 'Use when the scheduled job map-planned starts it, or by hand to put planned issues on their map. Reads the corpus of open issues that carry the label of a planned document, puts each one on its map document as a planned item, asks a question when the place is unclear, and decides when an issue gets no item. NOTE — not for creating issues (lighthouse-write-issue) and not for refreshing a map from merged work.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
   binding: default
   origin: own
 ---

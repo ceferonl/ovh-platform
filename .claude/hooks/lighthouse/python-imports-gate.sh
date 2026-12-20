@@ -1,5 +1,5 @@
 #!/bin/bash
-# lighthouse: python@v0.29.0-dev.6
+# lighthouse: python@v0.29.0-dev.152
 # Stop hook: run `lighthouse imports check --lang python` at the end of a turn, so an import
 # of a third-party package that no manifest declares is caught while the session still has the
 # context (#383).

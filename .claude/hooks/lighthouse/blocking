@@ -1,4 +1,5 @@
 main-commit-gate
+worktree-check
 commit-test-gate
 no-verify-check
 pr-create-gate

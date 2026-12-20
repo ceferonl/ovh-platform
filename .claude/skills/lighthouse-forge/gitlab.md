@@ -1,7 +1,7 @@
 # Forge reference: GitLab
 
 `forge.kind = "gitlab"`, on gitlab.com unless `lighthouse config forge.host` names another
-server. The token is `GITLAB_TOKEN` (or the variable in `lighthouse config forge.token_env`).
+server. The token is `GITLAB_TOKEN` (or the variable in `lighthouse config forge.token_env`); without it (or the `token_env` variable), the interactive commands and hooks try the credential helper of glab (its `auth git-credential get` subcommand) and then `git credential fill` for `[forge] host` (gitlab.com when empty). Tick, serve and the workflow pusher do not try this. The agent of a scheduled run gets no token variable, but on a local workplace its own `lighthouse` calls can still find a token this way, as with `gh auth token` on GitHub (see `https://github.com/CorneeldH/lighthouse/blob/main/docs/workplace.md`).
 The wrapper talks to the GitLab API itself and does not depend on the glab CLI; nothing in the
 chain needs it. A `lighthouse forge api` path is relative to `/api/v4`; a project in it is its
 numeric id or its URL-encoded path (`group%2Fproject`). An Evidence row refuses a `%`, so pin
@@ -12,11 +12,25 @@ A pull request is a merge request here: `lighthouse forge pr …` creates and re
 a group milestone (exit 1); change that one with `lighthouse forge api` on
 `groups/<id>/milestones/<id>`.
 
+`lighthouse forge visibility` reads `public`, `internal` or `private` from `projects/<project>`.
+`lighthouse forge advisory create` files a confidential issue, the private report on GitLab: the
+first description line is `Severity: <severity>` (`critical|high|medium|low`), no label is set. It
+prints the id (the issue iid), then the issue's web url, on two lines. A 403 or a 404 exits
+non-zero: the token may not create issues in the project, the project is not visible to it, or
+issues are off; GitLab answers a missing right with either status. An answer without
+`"confidential": true` also exits non-zero and names the issue, so it can be made confidential or
+deleted. It never falls back to an ordinary issue.
+
 ## §board
 
 GitLab's built-in work item status, the one the issue list and the boards show. There is no board
 project and no status label; every issue is on the board.
 
+- With `[forge] status = "labels"` (*labelstatus*) the status is a label per issue
+  (`labels.status_todo`, `labels.status_in_progress`, `labels.status_controller`), not the work
+  item status; there is no priority and `[forge.board]` must be absent. The status command accepts
+  `To do`, `In progress`, `Controller` (if present) and `Done`. It writes with one update (`add_labels` plus
+  `remove_labels`); GitLab creates a label that does not exist yet.
 - `[forge.board] status_options` maps each lighthouse status name to a GitLab status name. GitLab
   matches that name case-insensitively against the status lifecycle of the top-level group.
   `project_number`, `project_id` and `status_field_id` do not apply.
@@ -148,6 +162,14 @@ Jobs of a child pipeline (a bridge) are not listed by `pr checks`: when a pipeli
 
 Rerun one job: `lighthouse forge api -X POST "projects/<project>/jobs/<job>/retry"`. Roborev does
 not exist on GitLab yet (it first needs a real run), so section 6 of `/lighthouse-fix-pr`, if installed, does not apply.
+
+## §merge
+
+Squash-merge a green merge request, with `<project>` as in §ci:
+
+```bash
+lighthouse forge api -X PUT "projects/<project>/merge_requests/<iid>/merge" -f squash=true
+```
 
 ## §workflows
 

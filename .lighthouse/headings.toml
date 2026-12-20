@@ -37,6 +37,10 @@ en = "Done"
 nl = "Teruggegeven"
 en = "Returned"
 
+[transcript_none]
+nl = "geen link beschikbaar voor deze node"
+en = "no link available for this node"
+
 [kind_rebased]
 nl = "Herbaseerd"
 en = "Rebased"
@@ -48,6 +52,14 @@ en = "Parked"
 [kind_repair]
 nl = "Herstel"
 en = "Repair"
+
+[kind_investigated]
+nl = "Onderzocht"
+en = "Investigated"
+
+[kind_handled]
+nl = "Afgehandeld"
+en = "Handled"
 
 # Texts the dispatcher posts
 [reason_needs_brainstorm]
@@ -85,6 +97,10 @@ en = "start failed"
 [reason_own_work]
 nl = "werkplek heeft eigen werk dat niet op origin staat"
 en = "workspace holds own work that is not on origin"
+
+[reason_handoff_outside]
+nl = "het handoff-pad ligt buiten de werkplek en het bestand staat daar niet: commit en push het bestand, of schrijf de handoff opnieuw"
+en = "the handoff path is outside the workspace and the file is not there: commit and push the file, or write the handoff again"
 
 [reason_workplace_gone]
 nl = "werkplek verdwenen"
@@ -150,6 +166,10 @@ en = "after-merge check: criteria open"
 nl = "geen handoff of vraag"
 en = "no handoff or question"
 
+[reason_investigate_wrote]
+nl = "onderzoek liet wijzigingen achter in de werkplek; de uitkomst telt niet"
+en = "the investigation changed the workspace; its outcome does not count"
+
 [reason_park_marker_gone]
 nl = "geparkeerd door usage, marker verdwenen voor de sessie"
 en = "parked by usage, marker gone for the session"
@@ -214,6 +234,18 @@ en = "Checks green, squashed and merged by the controller. If the issue is still
 nl = "ga verder"
 en = "continue"
 
+[prompt_permission_found]
+nl = "Het pad waarvoor je permissie vroeg bestaat niet. In je worktree staat het bestand op het pad hieronder: ga daarmee verder."
+en = "The path you asked permission for does not exist. In your worktree the file is at the path below: continue with that one."
+
+[prompt_permission_none]
+nl = "Het pad hieronder, waarvoor je permissie vroeg, bestaat niet. Zoek het juiste pad zelf in je worktree en ga daarmee verder."
+en = "The path below, which you asked permission for, does not exist. Find the right path in your worktree yourself and continue with that one."
+
+[prompt_permission_several]
+nl = "Het pad waarvoor je permissie vroeg bestaat niet. In je worktree staan meerdere bestanden die erop passen (hieronder): kies het juiste en ga daarmee verder."
+en = "The path you asked permission for does not exist. Several files in your worktree match it (below): pick the right one and continue with it."
+
 # The workflow pusher
 [reason_pusher_off]
 nl = "workflow-pusher staat uit: [dispatch.workflow_push] ontbreekt in host.toml"
@@ -263,6 +295,10 @@ en = "The workflow pusher found this step red. Repair it in the worktree, commit
 nl = "Geen roborev-review dekt deze SHA (een skip, of geen record). Draai V2b van `/lighthouse-write-pr` op de workflow-route (`lighthouse roborev-gate gate --push`) tot het push-record `done` is; schrijf pas daarna de nieuwe handoff."
 en = "No roborev review covers this SHA (a skip, or no record). Run V2b of `/lighthouse-write-pr` on the workflow route (`lighthouse roborev-gate gate --push`) until the push record is `done`; only then write the new handoff."
 
+[prompt_pusher_repair_carry]
+nl = "Neem in die nieuwe handoff deze velden letterlijk over van de Herstel:"
+en = "Copy these fields literally from the Repair into that new handoff:"
+
 [question_push_step]
 nl = "Rode stap"
 en = "Red step"
@@ -284,12 +320,12 @@ nl = "shadow mode: de review beslist niet, jij wel"
 en = "shadow mode: the review does not decide, you do"
 
 [question_push_no_reviewers]
-nl = "Er zijn geen reviewers ingesteld, dus buiten de intent-toets pusht de pusher een pre-merge wijziging nooit zelf. Zet ze in `host.toml` met `[[dispatch.workflow_push.reviewers]]` en `review = \"enforce\"`; zie `docs/tick.md`, *De review*."
-en = "No reviewers are configured, so outside the intent check the pusher never pushes a pre-merge change itself. Set them in `host.toml` with `[[dispatch.workflow_push.reviewers]]` and `review = \"enforce\"`; see `docs/tick.md`, *De review*."
+nl = "Er zijn geen reviewers ingesteld, dus buiten de intent-toets pusht de pusher een pre-merge wijziging nooit zelf. Zet ze in `host.toml` met `[[dispatch.workflow_push.reviewers]]` en `review = \"enforce\"`; zie `https://github.com/CorneeldH/lighthouse/blob/main/docs/tick.md`, *De review*."
+en = "No reviewers are configured, so outside the intent check the pusher never pushes a pre-merge change itself. Set them in `host.toml` with `[[dispatch.workflow_push.reviewers]]` and `review = \"enforce\"`; see `https://github.com/CorneeldH/lighthouse/blob/main/docs/tick.md`, *De review*."
 
 [question_push_no_intent]
-nl = "Er is geen intent-toets ingesteld. Met `[dispatch.workflow_push.intent]` in `host.toml` pusht de pusher een wijziging zonder nieuwe rechten die past bij issue, spec en plan zelf; zie `docs/tick.md`, *De review*."
-en = "No intent check is configured. With `[dispatch.workflow_push.intent]` in `host.toml` the pusher itself pushes a change without new rights that fits the issue, spec and plan; see `docs/tick.md`, *De review*."
+nl = "Er is geen intent-toets ingesteld. Met `[dispatch.workflow_push.intent]` in `host.toml` pusht de pusher een wijziging zonder nieuwe rechten die past bij issue, spec en plan zelf; zie `https://github.com/CorneeldH/lighthouse/blob/main/docs/tick.md`, *De review*."
+en = "No intent check is configured. With `[dispatch.workflow_push.intent]` in `host.toml` the pusher itself pushes a change without new rights that fits the issue, spec and plan; see `https://github.com/CorneeldH/lighthouse/blob/main/docs/tick.md`, *De review*."
 
 [question_push_permit]
 nl = "Antwoord `push` of geef een andere duidelijke toestemming om precies deze SHA te laten pushen: de vloer draait dan opnieuw, de review niet. Heb je zelf gepusht, antwoord dan `gepusht`."
@@ -390,6 +426,46 @@ en = "phase"
 nl = "taak"
 en = "task"
 
+# The question of the controller when a human has to do one thing (need: do): the two options
+# and, per reason, what to do. "Give back" hands the issue back as a Returned.
+[choice_done]
+nl = "gedaan"
+en = "done"
+
+[choice_give_back]
+nl = "geef terug"
+en = "give back"
+
+[hands_permission]
+nl = "Zet de permissie hierboven als allow-regel in de settings van de repo. Is dat gedaan?"
+en = "Put the permission above as an allow rule in the settings of the repo. Is that done?"
+
+# A permission prompt for a path that did not exist: an allow rule does not help. The answer text
+# goes into the resume prompt. The candidate is the run's worktree, when the path lies beside it.
+[hands_permission_missing]
+nl = "Het pad hierboven bestaat niet, dus een allow-regel helpt niet. Weet je het juiste pad? Antwoord dan „gedaan” met dat pad of een aanwijzing in de tekst: die tekst gaat mee in de hervatting."
+en = "The path above does not exist, so an allow rule does not help. Do you know the right path? Then answer \"done\" with that path or a hint in the text: that text goes into the resume."
+
+[hands_permission_candidate]
+nl = "Kandidaat: de worktree van de run"
+en = "Candidate: the worktree of the run"
+
+[hands_pr_draft]
+nl = "Haal de PR uit draft. Is dat gedaan? Wil je hem draft houden, kies dan om terug te geven."
+en = "Take the PR out of draft. Is that done? If you want to keep it draft, choose to give it back."
+
+[hands_own_work]
+nl = "Push het eigen werk van de werkplek of ruim het op. Is dat gedaan?"
+en = "Push the own work of the workplace or clean it up. Is that done?"
+
+[hands_skill_missing]
+nl = "Installeer de skill in de repo-checkout van de controller (`lighthouse init --upgrade` daar). Is dat gedaan?"
+en = "Install the skill in the repo checkout of the controller (`lighthouse init --upgrade` there). Is that done?"
+
+[hands_pusher_off]
+nl = "Zet `[dispatch.workflow_push]` in `host.toml` van de controller. Is dat gedaan?"
+en = "Add `[dispatch.workflow_push]` to the `host.toml` of the controller. Is that done?"
+
 # The visible line of an artefact comment
 [artefact_version]
 nl = "versie"
@@ -472,6 +548,10 @@ en = "Not yet decided"
 nl = "Triage"
 en = "Triage"
 
+[route_mark_source]
+nl = "vastgelegd door /lighthouse-start-issue"
+en = "recorded by /lighthouse-start-issue"
+
 [triage_invariant]
 nl = "invariant gebroken"
 en = "invariant broken"
@@ -511,6 +591,10 @@ en = "The issue does not go to the dispatcher."
 [triage_stop_expires]
 nl = "Deze triage vervalt vanzelf zodra de stop weg is."
 en = "This triage lapses by itself as soon as the stop is gone."
+
+[triage_blocked_note]
+nl = "Het issue gaat niet naar de dispatcher zolang een blokkeerder open is; de route hierboven ligt al vast."
+en = "The issue does not go to the dispatcher while a blocker is open; the route above is already settled."
 
 [triage_design_questions]
 nl = "Ontwerpvragen"
@@ -611,3 +695,172 @@ en = "Undecided since"
 [scan_of]
 nl = "Scan van"
 en = "Scan of"
+
+# Reflect: the result file and the decision issue of a round
+[reflect_title]
+nl = "Lessen en kandidaten"
+en = "Lessons and candidates"
+
+[reflect_candidates]
+nl = "Skill-kandidaten"
+en = "Skill candidates"
+
+[reflect_lessons]
+nl = "Lessen"
+en = "Lessons"
+
+[reflect_destination]
+nl = "Bestemming"
+en = "Destination"
+
+[reflect_for]
+nl = "Voor"
+en = "For"
+
+[reflect_place]
+nl = "Plek"
+en = "Place"
+
+[reflect_findings]
+nl = "Bevindingen"
+en = "Findings"
+
+[reflect_proposal]
+nl = "Voorstel"
+en = "Proposal"
+
+# Written in a lesson that returns after a decision, followed by the new evidence.
+[reflect_again_because]
+nl = "eerder afgewezen, opnieuw omdat"
+en = "rejected before, again because"
+
+# %s is the id of the finding.
+[reflect_finding_gone]
+nl = "(bevinding %s niet meer in findings)"
+en = "(finding %s no longer in findings)"
+
+# Architecture docs
+[arch_what_it_does]
+nl = "Wat het doet"
+en = "What it does"
+
+[arch_main_flows]
+nl = "Hoofdstromen"
+en = "Main flows"
+
+[arch_invariants]
+nl = "Invarianten"
+en = "Invariants"
+
+[arch_start_reading]
+nl = "Waar je begint met lezen"
+en = "Where to start reading"
+
+[arch_rejected]
+nl = "Afgewezen aanpakken"
+en = "Rejected approaches"
+
+[arch_pitfalls]
+nl = "Bekende valkuilen"
+en = "Known pitfalls"
+
+# Prompt en detail van een fix-pr-start en een Teruggegeven (#623)
+[prompt_cause]
+nl = "Oorzaak"
+en = "Cause"
+
+[prompt_earlier_runs]
+nl = "Eerdere fix-pr-runs op"
+en = "Earlier fix-pr runs on"
+
+[prompt_cause_unreadable]
+nl = "oorzaak niet te lezen"
+en = "cause not readable"
+
+[outcome_handoff]
+nl = "handoff"
+en = "handoff"
+
+[outcome_returned]
+nl = "returned"
+en = "returned"
+
+[outcome_question]
+nl = "question"
+en = "question"
+
+[outcome_parked]
+nl = "parked"
+en = "parked"
+
+[outcome_done]
+nl = "done"
+en = "done"
+
+[outcome_failed]
+nl = "failed"
+en = "failed"
+
+[outcome_retry]
+nl = "retry"
+en = "retry"
+
+[detail_last_text]
+nl = "laatste tekst"
+en = "last text"
+
+[detail_last_tool]
+nl = "laatste tool"
+en = "last tool"
+
+[detail_git_status]
+nl = "git status"
+en = "git status"
+
+[detail_last_commit]
+nl = "laatste commit"
+en = "last commit"
+
+[detail_permission]
+nl = "permissie"
+en = "permission"
+
+[detail_roborev]
+nl = "roborev terug"
+en = "roborev recurring"
+
+[detail_unreadable]
+nl = "niet te lezen"
+en = "not readable"
+
+[detail_git_clean]
+nl = "schoon"
+en = "clean"
+
+[detail_git_modified]
+nl = "gewijzigd"
+en = "modified"
+
+[detail_git_added]
+nl = "nieuw"
+en = "new"
+
+[detail_git_deleted]
+nl = "verwijderd"
+en = "deleted"
+
+[detail_git_untracked]
+nl = "ongevolgd"
+en = "untracked"
+
+[detail_roborev_rounds]
+nl = "rondes"
+en = "rounds"
+
+[detail_roborev_more]
+nl = "en %d meer"
+en = "and %d more"
+
+[detail_roborev_unreadable]
+nl = "roborev-bevindingen niet te lezen"
+en = "roborev findings not readable"

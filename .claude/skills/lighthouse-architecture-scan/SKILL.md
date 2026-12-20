@@ -2,11 +2,11 @@
 name: lighthouse-architecture-scan
 description: 'Use when the scheduled job architecture-scan starts it, or by hand to scan the codebase for shallow modules and propose deepening candidates, ranked. Finds hotspots over the search paths, asks five questions of them, and writes each candidate with marked claims; headless it writes one result file for the job to publish. NOTE — it changes no code and creates no issues: a chosen candidate becomes an issue through lighthouse-write-issue.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
   binding: default
   origin: extended
   upstream: https://github.com/mattpocock/skills (MIT, © Matt Pocock)
-  upstream-commit: "7739eaed7f8f3915437a8def198a6d0d7206dbc7"
+  upstream-commit: "1429e4df7b36da88b03123bbe70dd62bb512bc18"
   upstream-path: skills/engineering/improve-codebase-architecture
 ---
 

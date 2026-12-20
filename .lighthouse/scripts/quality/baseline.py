@@ -1,4 +1,4 @@
-# lighthouse: python@v0.29.0-dev.6
+# lighthouse: python@v0.29.0-dev.152
 """Loading and validating quality-baseline.toml.
 
 Strict on purpose. A syntactically valid TOML with a typo in it is
@@ -41,9 +41,20 @@ COUNTED_RULES: tuple[str, ...] = (
 # The one counter in [complexipy]: the number of functions above cognitive 15.
 COMPLEXIPY_KEY = "cognitive_over_15"
 
+# The one counter in [duplication]: the number of repeated string literals.
+DUPLICATION_KEY = "repeated_strings"
+
 
 class BaselineError(ValueError):
     """The baseline is unusable. Fail closed: the gate goes red."""
+
+
+@dataclass(frozen=True)
+class Exclusion:
+    """A coverage exclusion: a path prefix and the debt issue that owns it."""
+
+    path: str
+    issue: int
 
 
 @dataclass(frozen=True)
@@ -54,11 +65,14 @@ class Baseline:
     # min_diff_pct (policy per PR) this is a level: it comes from a measurement and
     # creeps up as soon as new code lifts the coverage.
     min_total_pct: int
-    exclude: tuple[str, ...]
+    exclude: tuple[Exclusion, ...]
     # The number of functions with cognitive complexity > 15 (complexipy).
     # Last field, with a default, so existing Baseline(...) constructions
     # keep working; load() does require the section in the file.
     cognitive_over_15: int = 0
+    # The number of repeated string literals. Last field, with a default,
+    # for the same reason; load() does require the section in the file.
+    repeated_strings: int = 0
 
 
 def load(path: Path, repo_root: Path) -> Baseline:
@@ -74,12 +88,18 @@ def load(path: Path, repo_root: Path) -> Baseline:
     except tomllib.TOMLDecodeError as exc:
         raise BaselineError(f"{path} is unreadable: {exc}") from exc
 
-    unknown = sorted(set(raw) - {"ruff", "coverage", "complexipy"})
+    unknown = sorted(set(raw) - {"ruff", "coverage", "complexipy", "duplication"})
     if unknown:
         raise BaselineError(f"unknown sections in {path.name}: {unknown}")
-    for section in ("ruff", "coverage", "complexipy"):
+    for section in ("ruff", "coverage", "complexipy", "duplication"):
         if section not in raw:
-            raise BaselineError(f"section [{section}] is missing in {path.name}")
+            hint = (
+                f" — add `[duplication]` with `{DUPLICATION_KEY} = <value from "
+                f"`ratchet.py show`>`"
+                if section == "duplication"
+                else ""
+            )
+            raise BaselineError(f"section [{section}] is missing in {path.name}{hint}")
 
     coverage = _coverage_section(raw["coverage"])
     return Baseline(
@@ -88,6 +108,7 @@ def load(path: Path, repo_root: Path) -> Baseline:
         min_total_pct=_percentage(coverage, "min_total_pct"),
         exclude=_exclude(coverage, repo_root),
         cognitive_over_15=_complexipy_counter(raw["complexipy"]),
+        repeated_strings=_duplication_counter(raw["duplication"]),
     )
 
 
@@ -153,6 +174,31 @@ def _complexipy_counter(section: object) -> int:
     return value
 
 
+def _duplication_counter(section: object) -> int:
+    """The one counter of [duplication]: `repeated_strings`, an integer >= 0.
+
+    Required, like the other counters: a missing key would be a
+    disabled counter.
+    """
+    if not isinstance(section, dict):
+        raise BaselineError("[duplication] is not a table")
+    extra = sorted(set(section) - {DUPLICATION_KEY})
+    if extra:
+        raise BaselineError(
+            f"[duplication] names unknown keys: {extra} — expected exactly "
+            f"[{DUPLICATION_KEY!r}]"
+        )
+    if DUPLICATION_KEY not in section:
+        raise BaselineError(f"[duplication] lacks {DUPLICATION_KEY}")
+    value = section[DUPLICATION_KEY]
+    # type() and not isinstance(): bool inherits from int.
+    if type(value) is not int:
+        raise BaselineError(f"{DUPLICATION_KEY} is not an integer: {value!r}")
+    if value < 0:
+        raise BaselineError(f"{DUPLICATION_KEY} is negative: {value}")
+    return value
+
+
 def _coverage_section(section: object) -> dict:
     if not isinstance(section, dict):
         raise BaselineError("[coverage] is not a table")
@@ -180,14 +226,44 @@ def _percentage(section: dict, key: str) -> int:
     return value
 
 
-def _exclude(section: dict, repo_root: Path) -> tuple[str, ...]:
+def _exclude(section: dict, repo_root: Path) -> tuple[Exclusion, ...]:
     value = section.get("exclude", [])
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise BaselineError(f"coverage.exclude is not a list of strings: {value!r}")
-    for prefix in value:
-        if not (repo_root / prefix).exists():
-            raise BaselineError(
-                f"coverage.exclude points to nothing: {prefix} — an exclusion "
-                "that matches nothing silently does nothing"
-            )
-    return tuple(value)
+    if not isinstance(value, list):
+        raise BaselineError(f"coverage.exclude is not a list: {value!r}")
+    return tuple(_exclusion(item, repo_root) for item in value)
+
+
+def _exclusion(item: object, repo_root: Path) -> Exclusion:
+    if isinstance(item, str):
+        raise BaselineError(
+            f"coverage.exclude entry {item!r} is a bare string — write "
+            f'{{ path = "{item}", issue = <nr> }}: every exclusion names the '
+            "debt issue that owns it"
+        )
+    if not isinstance(item, dict):
+        raise BaselineError(
+            f"coverage.exclude entry is not a table {{ path, issue }}: {item!r}"
+        )
+    extra = sorted(set(item) - {"path", "issue"})
+    if extra:
+        raise BaselineError(
+            f"coverage.exclude entry names unknown keys: {extra} — expected "
+            "exactly ['path', 'issue']"
+        )
+    missing = sorted({"path", "issue"} - set(item))
+    if missing:
+        raise BaselineError(f"coverage.exclude entry lacks {missing}: {item!r}")
+    path, issue = item["path"], item["issue"]
+    if not isinstance(path, str):
+        raise BaselineError(f"coverage.exclude path is not a string: {path!r}")
+    # type() and not isinstance(): bool inherits from int.
+    if type(issue) is not int:
+        raise BaselineError(f"coverage.exclude issue is not an integer: {issue!r}")
+    if issue <= 0:
+        raise BaselineError(f"coverage.exclude issue must be > 0: {issue}")
+    if not (repo_root / path).exists():
+        raise BaselineError(
+            f"coverage.exclude points to nothing: {path} — an exclusion "
+            "that matches nothing silently does nothing"
+        )
+    return Exclusion(path, issue)

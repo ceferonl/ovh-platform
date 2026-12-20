@@ -1,4 +1,4 @@
-# lighthouse: python@v0.29.0-dev.6
+# lighthouse: python@v0.29.0-dev.152
 """Git environment without repo-binding variables.
 
 `prcov.py` needs the same cleanup as the coverage arm of

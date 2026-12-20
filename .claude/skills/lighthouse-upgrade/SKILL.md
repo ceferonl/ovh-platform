@@ -2,7 +2,7 @@
 name: lighthouse-upgrade
 description: 'Use when this repo should move to the lighthouse version that is installed or newest — "upgrade lighthouse", "bring this repo to the new lighthouse", "update the lighthouse pack", /lighthouse-upgrade. Reads the repo version and the binary version, shows the changelog between them, runs `lighthouse init --upgrade` in a worktree, proves the result and commits it. NOTE — not for the binary itself (that is `lighthouse self-update`) and not for the lighthouse checkout itself, whose version is `dev`.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
   binding: default
   origin: own
 ---
@@ -19,6 +19,24 @@ In scope: a repo that has `.lighthouse/manifest.toml` and a `lighthouse` binary 
 Not here: replacing the binary on its own (`lighthouse self-update`), the lighthouse checkout itself
 (its version is `dev`; it dogfoods with `go run ./cmd/lighthouse init --upgrade`), opening the PR
 (`/lighthouse-write-pr`).
+
+## Controller run (only if present)
+
+The controller stays outside lighthouse. It is present when `lighthouse.toml` has a
+`[controller]` table (`grep -q '^\[controller\]' lighthouse.toml`); otherwise this section is
+skipped. Recognition: the prompt ends on `(issue #<nr>, controller-run)`, or
+`LIGHTHOUSE_CONTROLLER_RUN` is set in the environment. The issue is the rolling pack-behind issue
+the tick opens. Then the steps below run as written, except:
+
+| Step | In a controller run |
+|---|---|
+| 1. Read the state | As written; every stop ends in a handoff (`/lighthouse-write-handoff`) with the reason in its note field and `next: /superpowers:executing-plans <nr>` (the return signal; the controller posts the returned comment itself), not in chat text. |
+| 2. The binary | Ask nothing and never propose `lighthouse self-update`; work with `B`, the binary of the run (in a devcontainer or on a node it can be older than the one of the tick). `B` not newer than `M` on `major.minor`: stop with that handoff, reason "the binary of the run is not newer than the package" (a human updates the binary of the container or node). `B` newer than `M` but older than the target version of the issue (its `<!-- lighthouse-pack-target: … -->` line): upgrade to `B` and name it a partial upgrade in the PR. |
+| 3. Release notes | Summarise them in the PR body instead of showing them; a failed fetch is stated in the PR body and does not stop. |
+| 4. Worktree | The worktree of the run (`issue-<nr>-…`), no second one. |
+| 5. Upgrade | Read the diff of the first call yourself; `refused:` is a stop. Otherwise apply without a question: `env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR=$(mktemp -d) lighthouse init --upgrade --yes`, also unsetting the variable `forge.token_env` prints, as in step 6. |
+| 6. Evidence | As written; red is a stop. |
+| 7. Commit and PR | Commit as written, then `/lighthouse-write-pr` with `Refs #<nr>` and the evidence of step 6 in its Evidence table; the run does not merge. When the diff touches `.github/workflows/`, `/lighthouse-write-pr` takes its workflow route: no push; V2b on the push record first, then the `next: push-workflows` handoff. |
 
 ## Workflow
 
@@ -124,7 +142,10 @@ In this order; at the first red, stop, report what it says and do not commit.
 2. `lighthouse check-instructions`.
 3. If `[paths] mirror_exceptions` is set (the file: `lighthouse config paths.mirror_exceptions`): run `lighthouse check-instructions --print-mirror-exceptions` and
    write its output to that file.
-4. `lighthouse init --upgrade </dev/null` once more must print exactly `No changes.`.
+4. `env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR=$(mktemp -d) lighthouse init --upgrade </dev/null` once more must print exactly `No changes.`.
+   With the token hidden init reads no GitHub security settings: those are the user's to set with an
+   interactive `lighthouse init`, never part of this evidence. When `lighthouse config forge.token_env`
+   prints a variable, also unset it with `-u`.
 
 ### 7. Commit and PR
 
@@ -138,7 +159,7 @@ open the PR only after the user agrees, through `/lighthouse-write-pr`.
 
 - ✅ Compare versions without the `v`, with `lighthouse version compare` · ❌ compare strings, or a `dev` build
 - ✅ Stop when the binary is older than the repo · ❌ `init --upgrade` with an older binary
-- ✅ `lighthouse self-update`, after consent, warned as whole-host · ❌ any other way to get a binary
-- ✅ `--yes` only after the user agreed to the shown diff · ❌ `--yes` on the first call
+- ✅ `lighthouse self-update`, after consent, warned as whole-host, outside a controller run (if present) · ❌ any other way to get a binary
+- ✅ `--yes` only after the user agreed to the shown diff, outside a controller run (if present) · ❌ `--yes` on the first call
 - ✅ Stop on `refused:` · ❌ never `--force`
 - ✅ Stop at the first red evidence · ❌ commit a red upgrade

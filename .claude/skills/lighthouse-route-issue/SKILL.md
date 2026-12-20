@@ -2,7 +2,7 @@
 name: lighthouse-route-issue
 description: 'Read-only triage of one or more issues in this repo — five gates (blocker, known recipe, bug, instruction layer, design depth), first hit wins, and per issue exactly one line with the route. Use for "which route for #610", "how would you pick this up", and when lighthouse-start-issue calls it. Never runs the route. NOTE — actually starting on an issue (worktree, board, execution) is lighthouse-start-issue.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
   binding: default
   origin: own
 ---
@@ -34,9 +34,9 @@ the name that call prints:
 
 - `lighthouse config labels.blocked_issue`, `lighthouse config labels.blocked_external`: waits on something
   outside the session;
-- `lighthouse config labels.needs_mind`: what has to
+- `lighthouse config labels.needs_session`: what has to
   happen in the session;
-- `lighthouse config labels.needs_hands`: the next step is
+- `lighthouse config labels.needs_action`: the next step is
   a human's.
 
 ## Input
@@ -92,7 +92,7 @@ the sub-letter; the backlog-stand skill, if present, sorts *Ready* on the gate f
 Only gate 0 (with a readable block) and gate 3 fall through. The number in the line is the gate
 where the triage stopped; that makes a wrongly chosen gate findable afterwards.
 
-A `labels.needs_hands` label turns the route reached into `stop` (see the label table below).
+A `labels.needs_action` label turns the route reached into `stop` (see the label table below).
 
 ### Gate 0 — blocked
 
@@ -123,15 +123,22 @@ added — **unknown** stays a stop, and a failed read, or one without output, is
 (that puts the user on the wrong track of a `--remove-label`).
 
 **Without that label, but with an open blocker in the `issue blockers` list** (already in the
-answer of the read call; an issue from context without that list costs the one call above): if the issue does not carry `labels.blocked_issue`, report **label missing** (also when it carries `labels.needs_mind`) with the repair
-command from `lighthouse-write-issue` 3e, if installed,
-(`lighthouse forge issue edit <nr> --add-label <labels.blocked_issue>`) after the line. The issue
-counts as blocked and the route goes on. If the list could not be read, report **unknown** and
+answer of the read call; an issue from context without that list costs the one call above): if the issue does not carry `labels.blocked_issue`, report **label missing** (also when it carries `labels.needs_session`) with the repair
+command from `lighthouse-write-issue` 3e, if installed, after the line:
+
+```bash
+BLOCKED=$(lighthouse config labels.blocked_issue) || exit 2
+EXTERNAL=$(lighthouse config labels.blocked_external) || exit 2
+lighthouse forge issue edit <nr> --add-label "$BLOCKED" --remove-label "$EXTERNAL"
+```
+
+The wait axis carries at most one label, and `labels.blocked_issue` wins over
+`labels.blocked_external`. The issue counts as blocked and the route goes on. If the list could not be read, report **unknown** and
 stop — an unreadable blocker never falls silently through to gate 4.
 
-`labels.needs_mind` with a blockade (label or open `blocked_by`) routes on through gate 4c, with
+`labels.needs_session` with a blockade (label or open `blocked_by`) routes on through gate 4c, with
 `— blocker #<x> open` after the line: a spec yes, a plan no. The two labels sit on separate axes
-(`lighthouse-write-issue` 3c, if installed); the blockade does not take `labels.needs_mind` away.
+(`lighthouse-write-issue` 3c, if installed); the blockade does not take `labels.needs_session` away.
 
 **In both modes** — interactive, and a controller run (if present: the prompt ends on
 `(issue #<nr>, controller-run)`) — a readable block does not stop at gate 0 (one exception in a
@@ -198,7 +205,7 @@ Research issues ("find out whether X can") fall under **c**.
 Also under **c** falls an issue that demonstrably touches an open question from the
 `### heading:milestone_not_yet_decided` section of its milestone — the description is already in
 context (`milestone.description` in the issue payload, or step 1 of the backlog-stand skill, if
-present), no extra call. The same behaviour as `labels.needs_mind`, but without a label. Open =
+present), no extra call. The same behaviour as `labels.needs_session`, but without a label. Open =
 a bullet without `→ #<nr>`; only a question that demonstrably concerns the work of this issue
 counts. A milestone without that heading, or with "None.", routes as usual. The reason names the
 question: `— touches open question "<question>" from the milestone`. After the spec comes the
@@ -211,22 +218,22 @@ that sentence.
 
 ## A blocking label steers the triage or ends it in a stop
 
-Gate 0 notes the two blocked labels and routes on. `labels.needs_mind` is exactly the signal *which* route the issue gets;
-`labels.needs_hands` ends the triage in a stop. The labels stand on three axes: think (`labels.needs_mind`),
-wait (`labels.blocked_issue`, `labels.blocked_external`) and do (`labels.needs_hands`). They do not
+Gate 0 notes the two blocked labels and routes on. `labels.needs_session` is exactly the signal *which* route the issue gets;
+`labels.needs_action` ends the triage in a stop. The labels stand on three axes: think (`labels.needs_session`),
+wait (`labels.blocked_issue`, `labels.blocked_external`) and do (`labels.needs_action`). They do not
 cancel each other: a blockade (label or relation) is reported by Gate 0 and does not cancel a stop.
 
 | Label | Route |
 |---|---|
-| `labels.needs_mind` | **gate 4, c** — that *is* exactly the missing step; the label means "pick up interactively", never a controller run. When a spec exists already, or the issue is about one choice, the brainstorm is **narrow**: the open choice as the first question |
+| `labels.needs_session` | **gate 4, c** — that *is* exactly the missing step; the label means "pick up interactively", never a controller run. When a spec exists already, or the issue is about one choice, the brainstorm is **narrow**: the open choice as the first question |
 | `labels.blocked_issue` | **gate 0** — report the blocker from the relation (`issue blockers`), not from a mention in the body, and route on with `— blocker #<x> open`; the same in a controller run (if present), see Gate 0 |
 | `labels.blocked_external` | **gate 0** — interactively: route on with `— blocked: <label>`; the controller does not start it |
-| `labels.needs_hands` | **stop** — the next step is a human's; the route executes nothing and reports which action of the human is needed first (where human hands are needed) in `#<nr> heading:gate_line <n>[<a|b>]: stop — <label>: <action>`, with `<n>` the gate where the triage would have stopped |
+| `labels.needs_action` | **stop** — the next step is a human's; the route executes nothing and reports which action of the human is needed first (where human hands are needed) in `#<nr> heading:gate_line <n>[<a|b>]: stop — <label>: <action>`, with `<n>` the gate where the triage would have stopped |
 
-When `labels.needs_mind` and `labels.needs_hands` are both on, `labels.needs_mind` steers the route
-(4c) and the stop of `labels.needs_hands` waits until the thinking is done. With an open blocker the
+When `labels.needs_session` and `labels.needs_action` are both on, `labels.needs_session` steers the route
+(4c) and the stop of `labels.needs_action` waits until the thinking is done. With an open blocker the
 reason says so too, but the stop stays: Gate 0 reports the blockade and routes on, the route arrives
-at the stop in this table once `labels.needs_mind` is gone, and the line carries both the blockade
+at the stop in this table once `labels.needs_session` is gone, and the line carries both the blockade
 and the stop.
 
 The two blocked labels hold the plan, not the spec: they wait on something outside the session,
@@ -234,8 +241,8 @@ so the issue may get a spec, and `lighthouse-start-issue` executes only gate 4c.
 both route on (for `labels.blocked_external`: route on with `— blocked: <label>`). In a controller
 run (if present) `labels.blocked_issue` routes on the same way with an open blocker (**lapsed** and
 **unlinked** stop, see Gate 0), and the controller does not start an issue with
-`labels.blocked_external`. `labels.needs_mind` describes what has to
-happen *in* the session; `labels.needs_hands` stops the route.
+`labels.blocked_external`. `labels.needs_session` describes what has to
+happen *in* the session; `labels.needs_action` stops the route.
 
 ## Non-negotiable
 
@@ -246,7 +253,7 @@ happen *in* the session; `labels.needs_hands` stops the route.
 - ✅ Choose one route and name it · ❌ propose two routes and let the user choose
 - ✅ Gate 1 from the catalogue in context · ❌ grep over `.claude/skills/` (costs the KPI ceiling)
 - ✅ `labels.blocked_*` and a bare open `blocked_by` route on with what they wait for after the line (in a controller run, if present, the controller does not start `labels.blocked_external`); only **unknown** stops, in a controller run also **lapsed** and **unlinked** · ❌ stop on a readable block
-- ✅ stop and report what the human has to do first at `labels.needs_hands` · ❌ execute any step of the route there
+- ✅ stop and report what the human has to do first at `labels.needs_action` · ❌ execute any step of the route there
 - ✅ Do not fetch an issue that is already in context again · ❌ a second read call per number
 
 ## Known pitfalls

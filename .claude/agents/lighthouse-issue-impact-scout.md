@@ -5,7 +5,7 @@ tools: Read, Grep, Glob
 model: sonnet
 maxTurns: 12
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
 ---
 
 You are the impact scout of this repo. You explore once, narrowly and with evidence, and you
