@@ -20,7 +20,7 @@
 | B2 | Eigen code in `projects/hhs-hr/`, naar het voorbeeld van `projects/cbs-example`, en via een compose-override in de stack gehangen | Dat is de projectstructuur van SRDP zelf. De compose en de Dagster-workspace staan vast op `cbs-example` (`deploy/docker/docker-compose.yml:357`, `:448`; `config/dagster/workspace.yaml`); een override houdt die bestanden ongewijzigd |
 | B3 | Zilver, goud en platinum als Polars-assets in Dagster met SRDP's DuckLake-IO-manager, niet dbt. Brons schrijft dlt rechtstreeks, buiten de IO-manager (B9) | Zo werkt SRDP, zo is het in de spike getest, en alleen Polars-assets krijgen lineage per kolom. De IO-manager schrijft alleen `CREATE OR REPLACE TABLE` (`src/srdp/io/ducklake.py:565`); voor append-only brons kan hij niet |
 | B4 | API via `create_app(extra_routers=[router])` | Het tenantmechanisme van SRDP; getest in de spike. Geen wijziging in de SRDP-API nodig |
-| B5 | API in OEAPI v6-vorm: `Person` met `affiliations=employee`, `Organisation`, plus profiel `x-ceda-hr`. Elke response valideert tegen de vastgepinde v6-schema's | OEAPI dekt persoon en organisatie, niet het dienstverband (HR-gold-model §2.3). De verplichte velden die de bron mist, vullen we: de seed maakt een fictief `email`, en `activeEnrolment` is `false` voor medewerkers *(eigen keuze na spec-review, A-f5)*. `x-ceda-hr` is geldig maar niet interoperabel; dat zeggen we in de demo |
+| B5 | API in OEAPI v6-vorm: `Person` met `affiliations=employee`, `Organisation`, plus profiel `x-ceda-hr`. Elke response valideert tegen de vastgepinde v6-schema's | OEAPI dekt persoon en organisatie, niet het dienstverband (HR-gold-model §2.3). Verplicht in `Person` zijn `personId` (een uuid), `primaryCode`, `activeEnrolment` en één van `surname`, `givenName` of `preferredName`; `email` is niet verplicht (`source/schemas/PersonId.yaml`, `PersonProperties.yaml`, tag `v6.0-rc.3`). Wat de bron mist, vullen we: `personId` is een vaste uuid per medewerker, afgeleid van het personeelsnummer; `primaryCode` is het personeelsnummer (`codeType: identifier`); `activeEnrolment` is `false` voor medewerkers *(eigen keuze na spec-review, A-f5; verplichte velden nagelopen in F3)*. `x-ceda-hr` is geldig maar niet interoperabel; dat zeggen we in de demo |
 | B6 | Laagnamen van de HHs letterlijk: `bronze`, `silver`, `gold`, `platinum`, `quarantine`; tabellen `hr_<entiteit>` | HR-gold-model, advies voor de demo |
 | B7 | Wijzigingen in SRDP-bestanden minimaal, elk vermeld in `DEMO-CHANGES.md` | Houdt de diff met SRDP leesbaar; wat generiek is kan later als PR naar upstream |
 | B8 | References in de repo, geen globale skills | Kennis die Context7 niet heeft, staat als bestand in de repo met een pointer in `CLAUDE.md`. Skills komen pas bij herhaalde handelingen (`ceda-reflect:reflect-skills`) |
@@ -63,7 +63,7 @@ config/dagster/
 config/traefik/dynamic/
   hhs-oeapi.yml            router voor de OEAPI-paden (B10)
 docs/reference/
-  oeapi-v6/      spec-YAML van open-education-api/specification, tag v6.0, vastgepind
+  oeapi-v6/      spec-YAML van open-education-api/specification, tag v6.0-rc.3, vastgepind (§4)
   oeapi-mapping.md
   hr-model.md    uit HR-gold-model, incl. HR2Day (§2.4)
   srdp.md        vastgepinde commit, uitbreidpunten, bekende valkuilen, DuckDB-versie per omgeving
@@ -103,11 +103,15 @@ Volgt HR-gold-model (in de ceda-plus-notities); hier alleen wat de bouw stuurt.
 | `etl/quarantine.py` | Schrijft afgekeurde rijen weg; asset check met severity `WARN`. Herstel gebeurt in de bron en komt via de gewone run binnen; er is geen aparte replay-job *(eigen keuze na spec-review, B-f8)* | Dagster-assets en -check | silver |
 | `etl/gold.py` | SCD2 en afleidingen | Dagster-assets | zilver |
 | `etl/platinum.py` | Rapporttabellen | Dagster-assets | goud |
-| `api/oeapi.py` | `GET /persons?affiliations=employee` (met `changed_since`, inclusief, op `modified_at` van de persoon, en paginering), `GET /persons/{id}`, `GET /organisations`, `GET /organisations/{id}`. `x-ceda-hr` met `fte` (som van de actieve contracten) en `contracts[]` (per actief contract `fte`, `costCentre`, `contractType`); nul actieve contracten geeft `fte: 0` en een lege lijst. Elke handler gebruikt `with get_connection() as cur:` (upstream #203). Leest met de lezerssleutel, `READ_ONLY` | HTTP, OpenAPI | goud, Zitadel |
+| `api/oeapi.py` | `GET /persons?affiliations=employee` (met `changed_since` en paginering, zie *OEAPI-namen* hieronder), `GET /persons/{id}`, `GET /organisations`, `GET /organisations/{id}`. `x-ceda-hr` met `fte` (som van de actieve contracten) en `contracts[]` (per actief contract `fte`, `costCentre`, `contractType`); nul actieve contracten geeft `fte: 0` en een lege lijst. Elke handler gebruikt `with get_connection() as cur:` (upstream #203). Leest met de lezerssleutel, `READ_ONLY` | HTTP, OpenAPI | goud, Zitadel |
 | JWT-validatie | In de router: handtekening, issuer, audience en verloop, sleutels via de OIDC-discovery van Zitadel op het interne adres; fail closed (de eisen van upstream #55). Audience is het project-id van `srdp` (scope `urn:zitadel:iam:org:project:id:{projectid}:aud`). Rol uit de claim `urn:zitadel:iam:org:project:{projectid}:roles` (scope `urn:zitadel:iam:org:projects:roles`, volgens de Zitadel-docs), rolsleutel `hr-reader` in project `srdp` | code in `api/` | Zitadel |
 | Zitadel | De API-app krijgt `accessTokenRoleAssertion` en project role assertion aan; SRDP's `_ensure_app` zet die niet (`src/srdp/setup/local_secrets.py:351-366`). Met de hand in de console, beschreven in `docs/`; `_sync_app_config` laat handmatige instellingen staan | configuratie | — |
 | Entra ID | Zitadel met Entra als upstream-IdP (`POST /management/v1/idps/azure`); rollen met de hand toegekend in Zitadel | configuratie, gedocumenteerd in `docs/` | test-tenant |
 | `e2e/` | Het demoscript: de stappen uit §6 | script | alles |
+
+**OEAPI-namen (tag `v6.0-rc.3`):** paginering met `pageNumber` (vanaf 1) en `pageSize` (10, 20, 50, 100 of 250; standaard 10); de lijstresponse draagt `pageSize`, `pageNumber`, `hasPreviousPage`, `hasNextPage` en `items` (`source/parameters/pageNumber.yaml`, `pageSize.yaml`, `source/schemas/Pagination.yaml`). Het filter heet `affiliations`, met de waarde `employee` (`source/paths/PersonCollection.yaml`, `source/enumerations/personAffiliation.yaml`). Een filter "gewijzigd sinds" heeft v6 niet: `changed_since` blijft een eigen parameter, inclusief, op `modified_at` van de persoon, en is dus niet interoperabel. Het generieke `filter_query[<veld>][gt_date]` (`source/parameters/filterQuery.yaml`) vervangt hem niet: het is optioneel, strikt groter-dan, en `Person` heeft geen wijzigingsveld. Media type van de responses: `application/vnd.oeapi+json`.
+
+**Waarom `v6.0-rc.3` en niet `v6.0`:** `v6.0-rc.3` is de nieuwste v6-release (30 september 2026). De tag `v6.0` bestaat ook, maar is een oudere momentopname (7 januari 2026, vóór `v6.0-rc1`) zonder release: nog `application/json`, en een typfout in de verplichte velden van `Person` (`givenname`). De namen hierboven zijn in beide tags gelijk.
 
 **Lineage:** de OpenLineage-bridge van SRDP, met de run-status-sensor zoals in `cbs-example`, naar de Marquez die de compose meelevert (`deploy/docker/docker-compose.yml:526`, `:550`). Kolomlineage op de assets met één upstream (`column_lineage_metadata` neemt één `upstream_asset_key`); voor goud, dat twee of drie upstreams joint, alleen lineage per asset.
 
@@ -186,7 +190,6 @@ Pakket 2 hoort vóór 11, zodat de OEAPI-YAML en de mapping er zijn voordat de r
 ## 9. Risico's en open punten
 
 - **De volledige SRDP-compose is niet lokaal getest.** De spike draaide zonder Zitadel, Traefik en de Dagster-daemon. F4 moet dat als eerste aantonen; mislukt het, dan schuift alles.
-- **Niet gecontroleerd (F3):** of de tag v6.0 van OEAPI bestaat, en hoe v6 `changed_since`, paginering en het filter `affiliations` precies noemt.
 - **Niet getest (F4):** de rolclaim in het access token. Volgens de Zitadel-docs komt hij er met de scope `urn:zitadel:iam:org:projects:roles` plus de audience-scope van het project; een service account moet op tokentype JWT staan.
 - **Niet gecontroleerd (F4):** de run-status-sensor via de daemon; in de spike is de functie rechtstreeks aangeroepen.
 - **De schatting past niet** (zie Kern). Met 13 werkdagen past alleen de kern zonder Entra en monitoring als er niets tegenvalt.
