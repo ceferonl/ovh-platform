@@ -15,3 +15,5 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `pyproject.toml`, `uv.lock` | `pydantic>=2.13.4` als directe dependency | `src/srdp/io/ducklake.py` en `src/srdp/setup/` importeren pydantic, dat alleen transitief binnenkwam; de imports-gate van lighthouse (DEP003) blokkeert daarop | ja |
 | `CLAUDE.md` | nieuw: `@AGENTS.md` en verwijzingen naar spec, `DEMO-CHANGES.md` en `docs/reference/` | SRDP heeft alleen `AGENTS.md` | nee |
 | `lighthouse.toml`, `.lighthouse/`, `.claude/{hooks,skills,agents}/`, `docs/developer/`, `.gitattributes` | nieuw | `lighthouse init`; zie `docs/reference/lighthouse-init.md` | nee |
+| `.gitignore` | regel `.agents` verwijderd, `.agent` blijft | Lighthouse spiegelt de skills naar `.agents/skills/` voor Codex en OpenCode, en de manifest volgt die bestanden. Zonder deze wijziging weigert `init --upgrade` in elke verse worktree (CorneeldH/lighthouse#1056). | nee |
+| `.agents/skills/` | nieuw | `lighthouse init`; de spiegel van `.claude/skills/`. `lighthouse-python-standard` noemt ty 0.0.100, net als de `.claude`-versie (CorneeldH/lighthouse#1055). | nee |
