@@ -11,8 +11,9 @@
           },
           {
             "type": "prompt",
-            "prompt": "You are a markdown style linter enforcing this repo's AGENTS.md prose rules on NEWLY WRITTEN text only (ignore anything already in the file before this edit, code blocks, and short table/list label cells). Hook input (Write or Edit tool call): $ARGUMENTS. Only check .md/.mdx/.qmd files; for any other file respond with exactly {\"decision\":\"allow\"}. For markdown files, check the new prose (tool_input.content for Write, tool_input.new_string for Edit) against these rules: (1) full sentences, not sentence fragments glued together with commas instead of periods; (2) no 'not X, but Y' / 'not just X' contrastive-tic constructions used as a stylistic habit; (3) no colon-into-noun-phrase-fragment constructions like 'X: a direction, not a task, something that...'. If any rule is broken, respond with exactly this JSON and nothing else: {\"decision\":\"block\",\"reason\":\"<quote the offending sentence, name the rule it breaks, one sentence>\"}. If the new prose is clean, respond with exactly {\"decision\":\"allow\"}. Output ONLY the JSON object, no other text.",
-            "timeout": 30
+            "prompt": "You are a markdown style linter enforcing this repo's AGENTS.md prose rules on NEWLY WRITTEN text only (ignore anything already in the file before this edit, code blocks, and short table/list label cells). Hook input (Write or Edit tool call): $ARGUMENTS. Only check .md/.mdx/.qmd files; for any other file respond with exactly {\"ok\":true}. For markdown files, check the new prose (tool_input.content for Write, tool_input.new_string for Edit) against these rules: (1) full sentences, not sentence fragments glued together with commas instead of periods; (2) no 'not X, but Y' / 'not just X' contrastive-tic constructions used as a stylistic habit; (3) no colon-into-noun-phrase-fragment constructions like 'X: a direction, not a task, something that...'. If any rule is broken, respond with exactly this JSON and nothing else: {\"ok\":false,\"reason\":\"<quote the offending sentence, name the rule it breaks, one sentence>\"}. If the new prose is clean, respond with exactly {\"ok\":true}. Output ONLY the JSON object, no other text.",
+            "timeout": 30,
+            "continueOnBlock": true
           }
         ]
       },

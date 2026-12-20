@@ -10,6 +10,7 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `.github/pull_request_template.md` | vervangen door de lighthouse-template | `lighthouse init`; `/lighthouse-write-pr` schrijft de PR-body | nee |
 | `AGENTS.md` | blokken `lighthouse:core` en `lighthouse:python` onderaan | `lighthouse init` | nee |
 | `.claude/settings.json` | lighthouse-hooks en permissies erbij | `lighthouse init` | nee |
+| `.claude/settings.json` | de prompt-hook voor schrijfstijl krijgt `continueOnBlock: true` en het antwoordformaat `{"ok": ...}` uit de Claude Code-docs | Zonder die vlag beëindigt een afkeuring op `PostToolUse` de hele beurt. Claude ziet de reden dan nooit en de sessie valt stil tot de gebruiker iets typt. | ja |
 | `pyproject.toml` | `.lighthouse/` en `.claude/hooks/lighthouse/` in `[tool.ruff] exclude` | SRDP's ruff (`select = ["ALL"]`) faalt op de scripts die lighthouse meelevert; die zijn niet van ons en `init --upgrade` overschrijft ze | nee |
 | `pyproject.toml`, `uv.lock` | `pydantic>=2.13.4` als directe dependency | `src/srdp/io/ducklake.py` en `src/srdp/setup/` importeren pydantic, dat alleen transitief binnenkwam; de imports-gate van lighthouse (DEP003) blokkeert daarop | ja |
 | `CLAUDE.md` | nieuw: `@AGENTS.md` en verwijzingen naar spec, `DEMO-CHANGES.md` en `docs/reference/` | SRDP heeft alleen `AGENTS.md` | nee |
