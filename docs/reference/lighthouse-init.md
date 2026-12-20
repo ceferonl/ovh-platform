@@ -41,4 +41,36 @@ De andere SRDP-workflows staan uit in de GitHub-instellingen (taak 3).
 
 ## Besluit
 
-Komt in issue O7 (taak 5).
+Komt in issue O7 (#16).
+
+## Issues (taak 5)
+
+Eén issue per werkpakket en per open punt (plan, taak 5). Afhankelijkheden staan als `blocked_by`-relatie en label `blocked-issue` op GitHub; de U-issues dragen `upstream-kandidaat`.
+
+| Code | Issue | Titel |
+|:---|:---|:---|
+| O1 | #10 | Bewijs dat dlt's `ducklake`-destination in SRDP's catalogus schrijft (B9) |
+| O2 | #11 | Controleer OEAPI v6.0: tag, wijzigingsfilter, paginering, `affiliations` |
+| O3 | #12 | Regel een Entra-test-tenant met app-registratie |
+| O4 | #13 | Volledige SRDP-compose lokaal met de override |
+| O5 | #14 | Rollen in het Zitadel-token voor de API |
+| O6 | #15 | Entra als upstream-IdP van Zitadel |
+| O7 | #16 | Testopzet na `lighthouse init` |
+| P2 | #17 | References: OEAPI v6-YAML en mapping, `hr-model.md`, `srdp.md` |
+| P3 | #18 | Seed-generator met `reset`, `init`, `mutate-fte`, `inject-bad`, `fix-bad` |
+| P4 | #19 | Ingestie met dlt, incrementeel, append naar brons |
+| P5 | #20 | Zilver en validatie op de laatste versie per sleutel |
+| P6 | #21 | Quarantaine met asset check `WARN` |
+| P7 | #22 | Goud met SCD2, `modified_at` op persoonsniveau en ODCS |
+| P8 | #23 | Platinum en de gedeelde actief-regel |
+| P9 | #24 | Schedule en run-status-sensor via de daemon |
+| P10 | #25 | Lineage naar Marquez |
+| P11 | #26 | OEAPI-router, JWT, eigen Traefik-router, pool-fix |
+| P12 | #27 | Freshness checks en zichtbare run-fouten (UC1.12) |
+| P13 | #28 | Entra-login in de demo, handmatige rollen |
+| P14 | #29 | Demoscript, twee doorlopen |
+| S1 | #30 | Stretch: NATS-eventing (UC1.8) |
+| S2 | #31 | Stretch: OpenMetadata |
+| U1 | #32 | Upstream-kandidaat: poolmeting voor SRDP-issue 204 |
+| U2 | #33 | Upstream-kandidaat: brons append-only, SRDP-issue 80 en ADR-0012 |
+| U3 | #34 | Upstream-kandidaat: catalogus-wachtwoord in de ATTACH, SRDP-PR 208 |
