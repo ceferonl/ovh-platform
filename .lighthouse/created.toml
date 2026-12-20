@@ -2,4 +2,5 @@
 
 files = ["lighthouse.toml", ".gitattributes"]
 gitattributes = ["*.sh eol=lf", ".claude/hooks/lighthouse/** eol=lf"]
-settings_keys = ["permissions", "permissions.allow", "autoMemoryEnabled"]
+settings_keys = ["permissions", "permissions.allow", "autoMemoryEnabled", "language"]
+settings_language = "dutch"
