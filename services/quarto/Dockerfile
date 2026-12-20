@@ -1,5 +1,5 @@
 # Stage 1: Build the static site using the official Quarto image
-FROM ghcr.io/quarto-dev/quarto:1.8.24@sha256:866dead91b280186bc9de568a084daa7893f7e93ba528794b94bd8998b1f32cc AS builder
+FROM ghcr.io/quarto-dev/quarto:1.10.20@sha256:f3bf09558036c4f9995a8d90fe76a11eca58a58e279cd4da5ce07b7cf1028d11 AS builder
 
 # Copy the Quarto source file into the container
 WORKDIR /app
