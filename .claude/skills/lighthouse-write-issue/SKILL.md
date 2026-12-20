@@ -2,7 +2,7 @@
 name: lighthouse-write-issue
 description: 'Writing and maintaining GitHub issues and milestones of this repo. Use when creating new issues, editing issue titles or bodies, setting a block between issues, or cleaning up issue metadata. NOTE — not for a PR body: that follows .github/pull_request_template.md and lighthouse-write-pr.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
   origin: own
 ---
 
@@ -126,18 +126,18 @@ again (see "An existing issue").
 The test: **can I just say this to the agent?** If so → no label, however much work it is. No
 label means it can be picked up; that is the ready queue.
 
-Three axes. `labels.needs_mind` and `labels.needs_hands` stand apart: each can sit next to any other
+Three axes. `labels.needs_session` and `labels.needs_action` stand apart: each can sit next to any other
 label. On the wait axis at most one label stands, and `labels.blocked_issue` wins only over
 `labels.blocked_external`. The names come from `[labels]` (`lighthouse config labels.<key>`):
 
 | Axis | Key | Binds when |
 |---|---|---|
-| think | `labels.needs_mind` | The user has to think: what/why not sharp yet, or one choice of the user blocks |
+| think | `labels.needs_session` | The user has to think: what/why not sharp yet, or one choice of the user blocks |
 | wait | `labels.blocked_issue` | Waits on another issue in this repo |
 | wait | `labels.blocked_external` | Waits on a third party, API, vendor, delivery |
-| do | `labels.needs_hands` | The user has to set up, enter, connect, buy, run, test, or judge whether the build does what was meant |
+| do | `labels.needs_action` | The user has to set up, enter, connect, buy, run, test, or judge whether the build does what was meant |
 
-`labels.needs_hands` is **setting up, entering, connecting, running** or **testing and verifying that something works as
+`labels.needs_action` is **setting up, entering, connecting, running** or **testing and verifying that something works as
 meant**. The technical test the agent has done already; what remains is human judgement.
 
 A blocking label and the board go together (only if a board is configured): an issue that
@@ -148,7 +148,7 @@ up interactively". Nothing writes the board status `On hold` any more: parking i
 
 The gate-4 judgement of lighthouse-route-issue maps onto this table. An issue that needs design
 depth first (gate 4, exit 4c: the what or why is not sharp, a spec has to come before any plan)
-gets `labels.needs_mind`. Triage sets it itself at 4c; when you write or edit such an issue by
+gets `labels.needs_session`. Triage sets it itself at 4c; when you write or edit such an issue by
 hand, set it too.
 
 `labels.blocked_issue` never goes along in `lighthouse forge issue create`: it leans on the
@@ -194,7 +194,7 @@ The invariant, per open issue (label names from `[labels]`):
 | `labels.blocked_issue` | ≥ 1 | **holds** |
 | `labels.blocked_issue` | 0, but closed relations | **lapsed**: label off |
 | `labels.blocked_issue` | no relation | **unlinked**: set the relation, or label off |
-| `labels.needs_mind` | ≥ 1 | **label missing** while `labels.blocked_issue` is absent: it goes on, `labels.needs_mind` stays on |
+| `labels.needs_session` | ≥ 1 | **label missing** while `labels.blocked_issue` is absent: it goes on, `labels.needs_session` stays on |
 | no wait label, or `labels.blocked_external` | ≥ 1 | **label missing**: `labels.blocked_issue` on (`labels.blocked_external` off) |
 | no label or another one | 0 | **holds**, outside this invariant |
 
@@ -226,7 +226,7 @@ controller the same holds (`lighthouse-start-issue` step 4, *Blocked?*). The inv
    lighthouse forge issue blockers <nr> | jq '.[].number'
    ```
 
-4. **Only then the label.** `labels.needs_mind` stays on, and so does `labels.needs_hands`: they sit
+4. **Only then the label.** `labels.needs_session` stays on, and so does `labels.needs_action`: they sit
    on another axis. `labels.blocked_issue` beats `labels.blocked_external`, so when the issue has
    `labels.blocked_external` it comes off in the same edit:
 
@@ -261,7 +261,7 @@ column, not merely because the issue touches something the document describes. T
 before step 4; the label goes into the `--label` of step 4. No taxonomy file, or no such row: skip
 this step.
 
-**Planned on the map.** When the label's row also has a `Planned` value (`always`, or `milestone` and the issue gets the milestone from 3d), ask two things in the conversation before step 4. *Where does it belong?* The document and the explanation under the table give the candidates; a new part of the map, and `no item` when the explanation says a change to an existing part gives none, are always candidates. *Do we want it?* Always ask; when `paths.tenets`, `paths.areas` or `lighthouse config paths.strategy` gives a file or folder, first test the issue against the tenets, the leading policy (`heading:policy`) and the deliberate no's (`heading:not_now`) of its area, and the strategy, and say what came out; name the ID that carries the judgement (`<area>/N<n>`, `strategy/S<n>`, `tenet <letter>`). A key that is not set (`lighthouse config` exits 1) skips silently; a set path that does not exist is reported in the conversation ("does not exist"). Write the place as one line per item under `### heading:map_placement` in the body. An answer of no to the second question: no issue, or no free label. Doubt, or "decide later": `labels.needs_mind` with the reason in the body. Headless (no conversation): write the place only when it is unambiguous, ask nothing, and leave the rest to the scheduled job.
+**Planned on the map.** When the label's row also has a `Planned` value (`always`, or `milestone` and the issue gets the milestone from 3d), ask two things in the conversation before step 4. *Where does it belong?* The document and the explanation under the table give the candidates; a new part of the map, and `no item` when the explanation says a change to an existing part gives none, are always candidates. *Do we want it?* Always ask; when `paths.tenets`, `paths.areas` or `lighthouse config paths.strategy` gives a file or folder, first test the issue against the tenets, the leading policy (`heading:policy`) and the deliberate no's (`heading:not_now`) of its area, and the strategy, and say what came out; name the ID that carries the judgement (`<area>/N<n>`, `strategy/S<n>`, `tenet <letter>`). A key that is not set (`lighthouse config` exits 1) skips silently; a set path that does not exist is reported in the conversation ("does not exist"). Write the place as one line per item under `### heading:map_placement` in the body. An answer of no to the second question: no issue, or no free label. Doubt, or "decide later": `labels.needs_session` with the reason in the body. Headless (no conversation): write the place only when it is unambiguous, ask nothing, and leave the rest to the scheduled job.
 
 When the label's row has a `Planned` value, the place follows the field table:
 
@@ -303,10 +303,10 @@ After bulk work on labels, with the prefixes from 3a and 3b and the blocking lab
 ```bash
 LOC=$(lighthouse config labels.location_prefix)
 AREA=$(lighthouse config labels.area_prefix)
-BLK=$({ lighthouse config labels.needs_mind
+BLK=$({ lighthouse config labels.needs_session
   lighthouse config labels.blocked_issue
   lighthouse config labels.blocked_external
-  lighthouse config labels.needs_hands; } | jq -R . | jq -sc .)
+  lighthouse config labels.needs_action; } | jq -R . | jq -sc .)
 lighthouse forge issue list --state open |
   jq -c --arg loc "$LOC" --arg area "$AREA" --argjson blk "$BLK" '.[] |
     {n:.number,
@@ -427,8 +427,12 @@ under the issue on GitLab): `../lighthouse-forge/<kind>.md §sub-issues`.
 
 ## The board (only if configured)
 
-A board exists for this skill only when `lighthouse.toml` has a `[forge.board]` table. Without
-it there is no board: report `board: skipped — no [forge.board] configured` and set nothing. What the board is per forge (a
+A board exists for this skill only when `lighthouse.toml` has a `[forge.board]` table. In label
+mode (`[forge] status = "labels"`, *labelstatus*) there is no board but the status lives in the
+labels `labels.status_todo`, `labels.status_in_progress` and `labels.status_controller` (at most one
+per issue); `lighthouse forge issue status <nr> "<status>"` sets it with the names `To do`,
+`In progress`, `Controller` and `Done`, and priority does not exist. With neither, there is no board:
+report `board: skipped — no [forge.board] configured` and set nothing. What the board is per forge (a
 GitHub Projects v2 project, GitLab's work item status) is `../lighthouse-forge/<kind>.md §board`. Labels and milestones are
 the source of truth about *what* an issue is; the board shows them. The Status is the one place
 where the board itself means something; the status names are in `[forge.board.status_options]`.
@@ -458,6 +462,13 @@ Parking is not a status of its own: the tick parks an issue as `To do` plus
 | **Examples** | User can log in, error at a wrong password | Code reviewed, tests passing, docs updated |
 
 AC = WHAT this specific task must do. DoD = HOW we secure quality.
+
+The rule: an acceptance criterion describes a result that can be observed after the merge
+(a file, a line in the PR body, command output), not an action such as reading, checking, considering or verifying. An action leaves no trace and stays
+`not measurable from here` at `/lighthouse-close-issue`.
+
+- ❌ "Every file in the list has been read."
+- ✅ "The PR body names every file in the list, with where it was processed or the reason it yielded nothing."
 
 ## Issue Templates
 

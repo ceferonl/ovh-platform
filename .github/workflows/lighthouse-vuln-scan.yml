@@ -1,0 +1,107 @@
+# lighthouse: core@v0.29.0-dev.152
+# Vulnerability scan of what a PR or a push adds, with osv-scanner and `lighthouse vuln-scan range`.
+# `init` installs this workflow only with `vuln-scan` on. The accept list and the excludes come
+# from `lighthouse.toml` on the default branch, never from the pushed tree.
+#
+# Every GitHub value reaches the run scripts through env: a run script takes no pasted value, so a
+# branch name with a quote cannot break it. `VERSION` and `SHA256` below are the osv-scanner pin of
+# `internal/vulnscan`; `TestVulnScanWorkflowPinMatchesBinary` keeps the version equal, so raise both
+# in one PR. A new branch has an all-zero `before` and a force-push a `before` that is gone: the
+# binary resolves both.
+name: Vulnerability scan
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  osv-scanner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: install osv-scanner
+        env:
+          VERSION: 2.7.1
+          SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/osv-scanner"
+          binary="$RUNNER_TEMP/osv-scanner/osv-scanner"
+          curl -sSfL -o "$binary" "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64"
+          echo "$SHA256  $binary" | sha256sum -c -
+          chmod +x "$binary"
+          echo "$RUNNER_TEMP/osv-scanner" >> "$GITHUB_PATH"
+      - name: Which lighthouse
+        id: lighthouse
+        run: |
+          version=$(sed -n 's/^version = "v*\([^"]*\)"$/\1/p' .lighthouse/manifest.toml | head -n 1)
+          if [ "$version" = dev ] && [ -f cmd/lighthouse/main.go ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Go
+        if: steps.lighthouse.outputs.build == 'true'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # The binary of the release the manifest names, checked against SHA256SUMS; a runner that is
+      # not Linux or macOS on x64 or arm64, or a `dev` manifest without the source to build, is an
+      # error: a scan that runs nothing leaves the PR unchecked.
+      - name: Get lighthouse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "v*\([^"]*\)"$/\1/p' .lighthouse/manifest.toml | head -n 1 || true)
+          if [ -z "$version" ]; then
+            echo "::error::no version = line in .lighthouse/manifest.toml"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/bin"
+          if [ "$version" = dev ]; then
+            if [ ! -f cmd/lighthouse/main.go ]; then
+              echo "::error::.lighthouse/manifest.toml says version = \"dev\", but this checkout has no cmd/lighthouse to build"
+              exit 1
+            fi
+            go build -o "$RUNNER_TEMP/bin/lighthouse" ./cmd/lighthouse
+          else
+            case "$RUNNER_OS" in
+              Linux) os=linux ;;
+              macOS) os=darwin ;;
+              *) echo "::error::no lighthouse binary for runner OS $RUNNER_OS"; exit 1 ;;
+            esac
+            case "$RUNNER_ARCH" in
+              X64) arch=amd64 ;;
+              ARM64) arch=arm64 ;;
+              *) echo "::error::no lighthouse binary for runner architecture $RUNNER_ARCH"; exit 1 ;;
+            esac
+            gh release download "v$version" \
+              --repo CorneeldH/lighthouse \
+              --pattern "lighthouse_${os}_${arch}" --pattern SHA256SUMS \
+              --dir "$RUNNER_TEMP/bin"
+            (
+              cd "$RUNNER_TEMP/bin"
+              if command -v sha256sum >/dev/null; then
+                sha256sum --check --ignore-missing SHA256SUMS
+              else
+                shasum -a 256 -c --ignore-missing SHA256SUMS
+              fi
+            )
+            mv "$RUNNER_TEMP/bin/lighthouse_${os}_${arch}" "$RUNNER_TEMP/bin/lighthouse"
+            chmod +x "$RUNNER_TEMP/bin/lighthouse"
+          fi
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: scan what this change adds
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: lighthouse vuln-scan range "$BASE" "$HEAD" --accept-ref "origin/$DEFAULT"

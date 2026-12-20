@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# lighthouse: python@v0.29.0-dev.6
+# lighthouse: python@v0.29.0-dev.152
 """Quality ratchet — counts ruff rules and complexity, and judges diff coverage.
 
 Usage:
@@ -38,13 +38,15 @@ _SCRIPTS = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-from quality import diffcov
+from quality import diffcov, repeated_strings
 from quality.baseline import (
     COMPLEXIPY_KEY,
     COUNTED_RULES,
+    DUPLICATION_KEY,
     ZERO_RULES,
     Baseline,
     BaselineError,
+    Exclusion,
     load,
 )
 from quality.gitenv import suite_env
@@ -55,6 +57,10 @@ ALL_RULES: tuple[str, ...] = ZERO_RULES + COUNTED_RULES
 # of imported — cmd_nightly imports prcov_issues only inside itself,
 # so the other subcommands do not load that module.
 Gh = Callable[[Sequence[str], Mapping[str, str] | None, str | None], str]
+
+# Returns the state of one forge issue ("open" or "closed"); raises RuntimeError
+# with a reason when it cannot be read.
+IssueLookup = Callable[[int], str]
 
 # How many locations go in the message per rule. Printing all 64 C901 locations
 # makes the message unreadable; the first handful shows the way.
@@ -455,6 +461,31 @@ def compare(
     return failures, notes
 
 
+def judge_duplication(
+    baseline: Baseline, measurement: repeated_strings.Measurement
+) -> tuple[list[str], list[str]]:
+    """(failures, notes) for the repeated-string counter, after the pattern of `compare`."""
+    base = baseline.repeated_strings
+    now = measurement.total
+    if now > base:
+        return [
+            f"{DUPLICATION_KEY}: {base} -> {now} (+{now - base})\n"
+            + repeated_strings.locations(measurement, MAX_LOCATIONS)
+        ], []
+    if now < base:
+        return [], [f"{DUPLICATION_KEY}: {base} -> {now}; the baseline can go down"]
+    return [], []
+
+
+def _measure_duplication(root: Path) -> repeated_strings.Measurement | None:
+    """The measurement, or None after a `ratchet: …` line on stderr: never a zero."""
+    try:
+        return repeated_strings.measure(root, _dirs("python.lint_dirs"))
+    except repeated_strings.RepeatedStringsError as error:
+        print(f"ratchet: {error}", file=sys.stderr)
+        return None
+
+
 def coverage_argv() -> list[str]:
     """The suite with coverage: python.coverage_command, with the --cov flags from
     python.source_dirs after it. No shell: the command is split with shlex."""
@@ -563,8 +594,72 @@ def judge_total(baseline: Baseline, total_pct: float) -> list[str]:
     ]
 
 
-def cmd_coverage(root: Path, base_ref: str, report_arg: str | None) -> int:
+def lookup_issue_state(issue: int) -> str:
+    """The real lookup: `lighthouse forge issue view <nr> --field state`."""
+    argv = ["lighthouse", "forge", "issue", "view", str(issue), "--field", "state"]
+    try:
+        proc = subprocess.run(
+            argv, capture_output=True, text=True, timeout=60, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("timed out after 60 s") from exc
+    except FileNotFoundError as exc:
+        raise RuntimeError("`lighthouse` is not on PATH") from exc
+    except OSError as exc:
+        raise RuntimeError(f"`lighthouse` could not run: {exc}") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or "").strip()
+        raise RuntimeError(f"exit {proc.returncode}: {detail}" if detail else f"exit {proc.returncode}")
+    return proc.stdout
+
+
+def check_exclusion_issues(
+    exclusions: Sequence[Exclusion], lookup: IssueLookup
+) -> list[str]:
+    """One failure line per exclusion whose debt issue is not provably open.
+
+    Fails closed: anything but `open` (closed, unknown value, unreadable) is red.
+    One lookup per unique issue number.
+    """
+    states: dict[int, str | RuntimeError] = {}
+    failures: list[str] = []
+    for exclusion in exclusions:
+        if exclusion.issue not in states:
+            try:
+                states[exclusion.issue] = lookup(exclusion.issue).strip().lower()
+            except RuntimeError as exc:
+                states[exclusion.issue] = exc
+        state = states[exclusion.issue]
+        if isinstance(state, RuntimeError):
+            failures.append(
+                f"coverage.exclude: {exclusion.path}: #{exclusion.issue} is unreadable: {state}"
+            )
+        elif state == "closed":
+            failures.append(
+                f"coverage.exclude: {exclusion.path} points to #{exclusion.issue}, "
+                "which is closed — the debt is repaid or forgotten: remove the "
+                "exclusion or open a new issue"
+            )
+        elif state != "open":
+            failures.append(
+                f"coverage.exclude: {exclusion.path}: #{exclusion.issue} is unreadable: "
+                f"unknown state {state!r}"
+            )
+    return failures
+
+
+def cmd_coverage(
+    root: Path,
+    base_ref: str,
+    report_arg: str | None,
+    lookup: IssueLookup = lookup_issue_state,
+) -> int:
     baseline = load(root / BASELINE_NAME, root)
+    issue_failures = check_exclusion_issues(baseline.exclude, lookup)
+    if issue_failures:
+        for line in issue_failures:
+            print(f"ratchet: {line}", file=sys.stderr)
+        return 1
     merge_base = _merge_base(root, base_ref)
     added = diffcov.added_lines(
         _git(
@@ -588,7 +683,7 @@ def cmd_coverage(root: Path, base_ref: str, report_arg: str | None) -> int:
             added,
             data,
             read_source=lambda rel: (root / rel).read_text(encoding="utf-8"),
-            exclude=baseline.exclude,
+            exclude=tuple(e.path for e in baseline.exclude),
         )
     except diffcov.CoverageReportError as exc:
         print(f"ratchet: {exc}", file=sys.stderr)
@@ -724,6 +819,7 @@ def cmd_nightly(
     min_diff_pct: int | None,
     dry_run: bool,
     gh: Gh | None = None,
+    lookup: IssueLookup = lookup_issue_state,
 ) -> int:
     """Nightly arm: diff coverage per PR since the watermark, plus the global
     coverage floor on the same report.
@@ -740,6 +836,9 @@ def cmd_nightly(
 
     baseline = load(root / BASELINE_NAME, root)
     threshold = baseline.min_diff_pct if min_diff_pct is None else min_diff_pct
+    issue_failures = check_exclusion_issues(baseline.exclude, lookup)
+    for line in issue_failures:
+        print(f"ratchet: {line}", file=sys.stderr)
 
     report_path = Path(report)
     if not report_path.is_absolute():
@@ -785,7 +884,9 @@ def cmd_nightly(
         # issues for the other PRs, no floor check, watermark stays
         # stuck.
         try:
-            result = diffcov.diff_coverage(paths, data, read_source, baseline.exclude)
+            result = diffcov.diff_coverage(
+                paths, data, read_source, tuple(e.path for e in baseline.exclude)
+            )
         except diffcov.CoverageReportError as exc:
             print(f"ratchet: PR #{pr}: {exc}", file=sys.stderr)
             step5_failed = True
@@ -816,7 +917,7 @@ def cmd_nightly(
     for line in floor_failures:
         print(f"ratchet: {line}", file=sys.stderr)
 
-    return 1 if step5_failed or floor_failures else 0
+    return 1 if step5_failed or floor_failures or issue_failures else 0
 
 
 def _fit_width(measured: int, width: int) -> str:
@@ -825,11 +926,11 @@ def _fit_width(measured: int, width: int) -> str:
     return f"{measured:<{width}}" if len(str(measured)) < width else str(measured)
 
 
-def _lower_cognitive_counter(lines: list[str], measured: int) -> list[str]:
-    """Lower `cognitive_over_15 = N` in `lines` (in place); never up."""
+def _lower_counter(lines: list[str], key: str, measured: int) -> list[str]:
+    """Lower `<key> = N` in `lines` (in place); never up."""
     for index, line in enumerate(lines):
         match = re.match(
-            rf"^(?P<key>{COMPLEXIPY_KEY})(?P<pad>\s*=\s*)(?P<value>\d+)", line
+            rf"^(?P<key>{re.escape(key)})(?P<pad>\s*=\s*)(?P<value>\d+)", line
         )
         if match is None:
             continue
@@ -839,8 +940,13 @@ def _lower_cognitive_counter(lines: list[str], measured: int) -> list[str]:
         start, end = match.span("value")
         replacement = _fit_width(measured, len(match.group("value")))
         lines[index] = line[:start] + replacement + line[end:]
-        return [f"{COMPLEXIPY_KEY}: {current} -> {measured}"]
+        return [f"{key}: {current} -> {measured}"]
     return []
+
+
+def _lower_cognitive_counter(lines: list[str], measured: int) -> list[str]:
+    """Lower `cognitive_over_15 = N` in `lines` (in place); never up."""
+    return _lower_counter(lines, COMPLEXIPY_KEY, measured)
 
 
 def rewrite_baseline(
@@ -848,6 +954,7 @@ def rewrite_baseline(
     counts: Mapping[str, int],
     total_pct: float | None = None,
     cognitive_over_15: int | None = None,
+    repeated_strings: int | None = None,
 ) -> tuple[str, list[str]]:
     """(new text, ["RULE: old -> new"]). Only lowers, never up.
 
@@ -880,6 +987,9 @@ def rewrite_baseline(
 
     if cognitive_over_15 is not None:
         changes += _lower_cognitive_counter(lines, cognitive_over_15)
+
+    if repeated_strings is not None:
+        changes += _lower_counter(lines, DUPLICATION_KEY, repeated_strings)
 
     if total_pct is not None:
         # Truncate downward, do not round: 64.98 stays 64. Without that
@@ -916,10 +1026,15 @@ def cmd_tighten(root: Path) -> int:
     counts, _, cyclomatic = count_ruff(root)
     cognitive_scores = count_complexipy(root)
     cognitive = len(_over_threshold(cognitive_scores))
+    duplication = _measure_duplication(root)
+    if duplication is None:
+        return 1
 
     risen = [r for r in COUNTED_RULES if counts.get(r, 0) > baseline.counts[r]]
     if cognitive > baseline.cognitive_over_15:
         risen.append(COMPLEXIPY_KEY)
+    if duplication.total > baseline.repeated_strings:
+        risen.append(DUPLICATION_KEY)
     zero_hits = [r for r in ZERO_RULES if counts.get(r)]
     hard_hits = len(_over_limit(cyclomatic, CYCLOMATIC_LIMIT)) + len(
         _over_limit(cognitive_scores, COGNITIVE_LIMIT)
@@ -961,7 +1076,9 @@ def cmd_tighten(root: Path) -> int:
             return 1
 
     text = path.read_text(encoding="utf-8")
-    new_text, changes = rewrite_baseline(text, counts, total_pct, cognitive)
+    new_text, changes = rewrite_baseline(
+        text, counts, total_pct, cognitive, duplication.total
+    )
     if not changes:
         print("ratchet: nothing to tighten — the baseline is at the measurement.")
         return 0
@@ -1019,31 +1136,43 @@ def cmd_ruff(root: Path) -> int:
     baseline = load(root / BASELINE_NAME, root)
     counts, where, cyclomatic = count_ruff(root)
     cognitive = count_complexipy(root)
+    duplication = _measure_duplication(root)
+    if duplication is None:
+        return 1
     failures, notes = compare(baseline, counts, where)
+    duplication_failures, duplication_notes = judge_duplication(baseline, duplication)
     complexity_failures, complexity_notes = judge_complexity(
         baseline, cyclomatic, cognitive
     )
-    for note in notes + complexity_notes:
+    for note in notes + complexity_notes + duplication_notes:
         print(f"ratchet: {note}")
     _report_failures("the ruff counters rise.", failures)
     _report_failures(
         "complexity above the limit or the counter rises.", complexity_failures
     )
-    if failures or complexity_failures:
+    _report_failures("the repeated-string counter rises.", duplication_failures)
+    if failures or complexity_failures or duplication_failures:
         print(file=sys.stderr)
-        print(_failure_footer(failures + complexity_failures), file=sys.stderr)
+        print(
+            _failure_footer(failures + complexity_failures + duplication_failures),
+            file=sys.stderr,
+        )
         return 1
     total = sum(counts[rule] for rule in COUNTED_RULES)
     print(
         f"ratchet: ruff ok ({total} hits on the counters, no rise, zero rules clean); "
         f"complexipy ok ({len(_over_threshold(cognitive))} functions cognitive > "
-        f"{COGNITIVE_COUNTER_THRESHOLD})"
+        f"{COGNITIVE_COUNTER_THRESHOLD}); "
+        f"{DUPLICATION_KEY} ok ({duplication.total} repeated literals)"
     )
     return 0
 
 
 def cmd_show(root: Path) -> int:
     counts, _, _ = count_ruff(root)
+    duplication = _measure_duplication(root)
+    if duplication is None:
+        return 1
     print("[ruff]")
     for rule in COUNTED_RULES:
         print(f"{rule:<6} = {counts[rule]}")
@@ -1054,6 +1183,9 @@ def cmd_show(root: Path) -> int:
     print()
     print("[complexipy]")
     print(f"{COMPLEXIPY_KEY} = {len(_over_threshold(count_complexipy(root)))}")
+    print()
+    print("[duplication]")
+    print(f"{DUPLICATION_KEY} = {duplication.total}")
     return 0
 
 

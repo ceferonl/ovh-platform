@@ -2,7 +2,7 @@
 name: lighthouse-close-issue
 description: Close issues with proper verification of Acceptance Criteria and Definition of Done. Links commits correctly with full URLs. After the merge of a `Closes` PR — check the evidence afterwards, and reopen if it does not hold (entry C). After the merge of a `Refs` PR — run its Evidence table first (entry B).
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
   binding: default
   origin: own
 ---
@@ -148,6 +148,18 @@ only the row of the latest merged PR. The criterion is the number the AC cell st
 without a number is a criterion of its own. Copy rows unchanged. Body text is free text: never paste it into a command
 line, it travels only through `--body-file`.
 
+A `Docs` row (the AC cell starts with `Docs`, the command is `lighthouse architecture affected`,
+from `/lighthouse-write-pr`) is a criterion of its own per PR, not one where only the latest PR
+counts: take the `Docs` row of every listed PR. After the merge the branch diff is gone, so add
+`--commit <sha>` to the Command cell of each, with `<sha>` the squash commit of that PR: after
+`git fetch origin <default branch>`, the commit that
+`git log --format=%H -n 1 -E --grep '\(#<pr>\)$' origin/<default branch>` prints. The `--except`
+areas stay, the rest of the row is copied unchanged, and the row in the PR body stays as it is.
+No such commit: that `Docs` row is not measurable from here; leave it out of the file. Judge the
+reason in the AC cell of every `--except` too: a reason that does not carry the exception (none,
+or one that does not say why that area doc needs no change) makes the row `not` in B3. This
+skill never updates a doc itself: a `Docs` row that does not hold is an open criterion.
+
 Run that file the way C2 does, in one shell call, chained with `&&` up to the runner, outside the
 sandbox:
 
@@ -176,7 +188,7 @@ Not one verdict about the issue. One row per criterion, each with its own eviden
 
 | # | Acceptance criterion | Verdict | Evidence |
 |---|---|---|---|
-| 1 | … | `demonstrably done` | `docs/developer/planning/history/README.md:3` — the heading is there |
+| 1 | … | `demonstrably done` | `README.md:3` — the heading is there |
 | 2 | … | `partly` | PR #747 covers the first part, not the second |
 | 3 | … | `not` | `grep -rn 'foo' src/` → 0 hits |
 
@@ -192,8 +204,13 @@ An evidence line is exactly one of these four, never prose:
 
 - full commit URL (`<commit-url>`, the pattern of `../lighthouse-forge/<kind>.md §close-issue`)
 - PR number (`#747`)
-- file path with line number (`docs/workflows.md:63`)
+- file path with line number (`src/main.go:63`)
 - command output (the command **and** what it returned)
+
+**A criterion about what a user sees.** With `evidence.ui_command` set (`lighthouse config
+evidence.ui_command` prints it), such a criterion gets a UI row in the Evidence table of the PR, with
+a screenshot in its Result. If the PR has no UI row, the criterion stays `not measurable from here`.
+Without `evidence.ui_command` nothing changes.
 
 ### B4. What does *not* count as evidence
 
@@ -208,6 +225,7 @@ this demand, written out.
 | a title that resembles the subject | a title is no implementation |
 | "this was surely taken along in that refactor" | a guess, no evidence line |
 | no evidence found | **no evidence = `not`** |
+| a picture without provenance | an image that `lighthouse evidence publish` did not publish for this issue; without provenance it proves nothing |
 
 Evidence must touch the **criterion**, not the **period**.
 
@@ -262,19 +280,20 @@ working directory (`git -C`, or `cd` in the same call). After B3:
 issue, through `--body-file` from a `mktemp -d` directory. Heading line:
 `After-merge check of #<pr>`, without 🤖, because it is no controller heading. Then the table, and
 per AC that is not `demonstrably done` a line *what is missing*; for a criterion that waits on an
-issue, that line names its predecessor.
+issue, that line names its predecessor. When every open criterion is code or docs, the comment
+ends with a line that the open criteria continue as new work on this issue, naming each of them.
 
 | Verdict over all AC | Outcome |
 |---|---|
 | all criteria `demonstrably done` | steps 4–6 of entry A. For the DoD the merge counts as review; a DoD line that is not measurable from here goes into the close comment as such and does not block. Close with `lighthouse forge issue close <nr> --body-file <file>` (the file from the `mktemp -d` directory, with the evidence lines): it posts the close comment first and closes only after it; a failed comment leaves the issue open. Before that close comment, run *Clean up the worktree*; its result per branch goes along as evidence lines in the close comment. |
-| otherwise: `partly`, `not`, or an AC `not measurable from here` | do not close, do not touch the board. After the comment, by the kinds sorted before it (*Open criteria: three kinds*, below): when every open criterion waits on an issue, the handoff back to the after-merge check; in every other case one question. Stop after that, without any further tool call. |
+| otherwise: `partly`, `not`, or an AC `not measurable from here` | do not close, do not touch the board. After the comment, by the kinds sorted before it (*Open criteria: three kinds*, below): when every open criterion waits on an issue, the handoff back to the after-merge check; when every open criterion is code or docs, the handoff to `lighthouse-start-issue`; in every other case one question. Stop after that, without any further tool call. |
 
 **Open criteria: three kinds.** Each criterion that is not `demonstrably done` is one of:
 
 | Kind | Mark | Next step |
 |---|---|---|
 | waits on an issue | the criterion can only hold once another open issue in this repo closes | set the relation, then the handoff back to the after-merge check |
-| code or docs | what is missing can be built in this repo | the question, recommendation `a` |
+| code or docs | what is missing can be built in this repo | alone: tick the done criteria, then the handoff to start-issue; in a mix: the question, recommendation `a` |
 | manual work or an event | a command of the user, a live system, an external run | the question, each command as `--command` |
 
 *Waits on an issue* counts only for a predecessor whose `state` is `open` (compare
@@ -303,8 +322,21 @@ without `--by` the command fails with exit 2. Then `/lighthouse-write-handoff` w
 the predecessor per criterion. The controller parks the issue while a predecessor is active and starts
 the handoff, a new after-merge check, once it closes or its PR is merged.
 
-**Otherwise** (a mix of kinds, or no criterion that waits on an issue): one question (below). A
-criterion that waits on an issue goes into `--what` with its predecessor.
+**Every open criterion is code or docs.** No question. Answer `a` needs no judgement of the user,
+so B7 runs it. Tick the `demonstrably done` criteria in the issue body through
+`lighthouse-write-issue` (if installed), leave the issue open, then `/lighthouse-write-handoff`
+with `next: /lighthouse-start-issue <nr>`. The handoff names the open criteria under `Context:`. A
+choice that is still inside what is missing (a line boundary, a follow-up PR) is for the
+start-issue run, which has the context of the work. A criterion `not measurable from here` is
+never code or docs. Once per PR: when the issue already carries an earlier `After-merge check of
+#<pr>` comment for the same `<pr>` whose last line says the open criteria continue as new work,
+the start-issue round since then brought no new PR for them. Then this branch does not apply and
+B7 asks the question (below), so close-check and start-issue never hand off to each other without
+end.
+
+**Otherwise** (a mix of kinds, and every other case: every open criterion is manual work or an
+event, a criterion is not measurable from here, or a second code-or-docs round on the same PR):
+one question (below). A criterion that waits on an issue goes into `--what` with its predecessor.
 
 When a `lighthouse forge issue block` fails, B7 falls back to the question: without the relation
 the tick does not park, and the handoff would start a new after-merge check at once.
@@ -324,6 +356,10 @@ lighthouse ask --issue <nr> --phase close-check \
   --option "close: I checked the open criteria myself and they hold" \
   --recommended <a|b|c>
 ```
+
+`lighthouse ask` takes `--need decide|do`. Use `--need do` only when the one thing asked is an
+action of the person (push, test by hand, set a secret); in doubt, `decide`. This question chooses,
+so it stays `decide` and carries no `--need`.
 
 Recommend `a` when the missing work can be built in this repo; `b` only when it waits outside
 this repo (an issue in another repository, an external run, a live system) or on a predecessor
@@ -389,6 +425,12 @@ git worktree add --detach "$scratch/after-merge-<nr>" "origin/$B" &&
 { lighthouse evidence run --issue <nr> --body-file "$scratch/body.md" --cwd "$scratch/after-merge-<nr>" > "$scratch/run.txt" 2> "$scratch/run.err"; rc=$?; echo "rc=$rc"; git worktree remove --force "$scratch/after-merge-<nr>"; }
 ```
 
+A `Docs` row (`lighthouse architecture affected` without `--commit`) measures an empty diff on
+a fresh default branch. So when the body of `<pr>` has one, run the block in two calls: first up
+to and including the `lighthouse forge pr view` line; then rewrite `<scratch>/body.md` with the
+Write tool, that row's Command cell with `--commit <sha>` of the squash commit of `<pr>`, found and
+judged as in B2a; then the rest of the block, with the `scratch=` path filled in literally.
+
 `<scratch>` below is the path the `scratch=` line prints; copy it literally. A fresh `mktemp -d`
 per run never collides with an `after-merge-<nr>` an earlier, crashed run left behind.
 If there is no `rc=` line in the output, the runner did not run: that is
@@ -399,6 +441,11 @@ Stdout and stderr go to separate files, so that the start of `run.txt` is purely
 output. Without `--before-pr`: here an `after PR` row is measured for the first time. The
 block runs outside the sandbox (`dangerouslyDisableSandbox: true`); otherwise every row that
 reads the forge is `heading:evidence_unmeasurable` (exit 4).
+
+**A UI row.** First run `evidence.ui_setup` (`lighthouse config evidence.ui_setup`), if set, in the
+throwaway worktree; then measure the row again with the test on `origin/<default branch>`. There is
+no new screenshot: the picture of the PR stays as it was, only the test is run again. A failing setup
+or runner is `could not check`, never a reason to reopen the issue.
 
 **The runner output contains free text from the PR body** (the AC cell, command details with
 backticks or `$(…)`). So never paste runner output or body text into a quoted command line: in
@@ -436,6 +483,11 @@ lighthouse forge issue comment <nr> --body-file <scratch>/comment.md
 lighthouse forge issue reopen <nr> --body-file <scratch>/run.txt
 lighthouse board-start --reopen <nr>
 ```
+
+In label mode (`lighthouse config forge.status` gives `labels`) run
+`lighthouse forge issue status <nr> Done` first, before the `reopen`: a reopened issue must not
+come back with a status label it carried at the close. `board-start --reopen` then sets
+`In progress`.
 
 At `2` the comment (`run.txt`) starts with `heading:evidence_closes_without_block`; at
 `heading:evidence_invalid` rows the table says `Evidence outside the allowlist`. Never put a prefix
@@ -525,6 +577,13 @@ EOF
 
 The command posts the comment first and closes only after it: a failed comment leaves the issue
 open.
+
+**Label status.** With `lighthouse config forge.status` giving `labels` (*labelstatus*, no board), a
+closed issue must not keep its status label: after a successful close, in entry A and in B, run
+`lighthouse forge issue status <number> Done` (`dangerouslyDisableSandbox: true`, Go TLS). In label
+mode `Done` removes every status label and closes nothing. A failure is reported
+(`status label not removed`) and does not undo the close: the tick cleans it up on its next run.
+In board mode the line is skipped; the board's own automation moves a closed item to `Done`.
 
 Write the comment in the project language (`lighthouse config project.language`); the headings come from
 `.lighthouse/headings.toml`.
@@ -658,6 +717,10 @@ branch `git -C <main checkout> branch --list <branch>`. The branch is in neither
 git -C <main checkout> worktree list
 git -C <main checkout> branch --list <branch>
 ```
+
+**Work files.** A spec or plan that git ignores (`git check-ignore -q <path>` exits 0) goes with
+the worktree. Its versions are in the issue, posted by the review skills and `/lighthouse-write-pr`;
+there is no check for it here.
 
 **Refusal.** If git refuses a line (for example `contains modified or untracked files`), report
 the error line, skip the rest of that branch's lines, and go on with the next branch.

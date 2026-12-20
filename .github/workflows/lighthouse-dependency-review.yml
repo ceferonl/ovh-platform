@@ -1,0 +1,23 @@
+# lighthouse: core@v0.29.0-dev.152
+# Reviews the dependencies a pull request adds or changes and fails the check on a known
+# vulnerability. Needs the dependency graph, which is on for a public repository; `lighthouse
+# init` proposes this unit for a public repository only.
+#
+# The unit reads no project value, so it holds no placeholder.
+name: Dependency review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1

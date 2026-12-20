@@ -1,211 +1,255 @@
 # Managed by lighthouse init. Do not edit by hand.
 
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 packages = ["core", "python", "shell"]
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-architecture-scan/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "5ac1c52a06c84a357ed32082e74d1e70a7ff8aba861ba02324f5ff4bb2ea0818"
+version = "v0.29.0-dev.152"
+sha256 = "a92a9bc27f6559adfa5e39f57d941e3a80d58556e1e41c8d63b55ef2de1dcf0b"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-audit-agent-config/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "5ac31abe102455f7e3849fd9e67b64f0fb27e99402a3af7e58afa2b3c018176f"
+version = "v0.29.0-dev.152"
+sha256 = "456d9a901eef9e56c63b31147a0e5dd6e1461c4e794f749e9d121cf709c00131"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-audit-worktrees/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "d74b2638652fcd87989410c9372aa2dcef47e2c7c91bc2a31a3d9e7a023b2218"
+version = "v0.29.0-dev.152"
+sha256 = "086c1112eec9d12a0a669ee28971713f0f8e2661393f66be9df0764b5ee514e1"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-close-issue/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "f6bec019fdf46d520e94a263e092e7cbdb54e355db20b9c5aa518993873d48a8"
+version = "v0.29.0-dev.152"
+sha256 = "d532cee8a834986edd8aa74f332a8282eeda72ef099c242143ad3eee1151137c"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-fix-pr/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "96b9e04c321ae8fee337f033949b6017cc31a5195f6565f0522b15dd10a45e27"
+version = "v0.29.0-dev.152"
+sha256 = "e97f34cf74c08caa44a50d96908b1085ee8d8b5d5d701d871291007ab96a49a5"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-forge/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "c9c59b0bc86b1d8e8da1ad04ae3a08dcdce88d87ff10ccb7551a1aeb83e77d34"
+version = "v0.29.0-dev.152"
+sha256 = "89d34062e7453d0b9136b090fb5e33b404cb5fd0674a7cc91c5c61f3b8013f28"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-forge/github.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "103c591ef961946d076117c3bcb76cb559c38873dc4ae9a419221fd6b7997e0b"
+version = "v0.29.0-dev.152"
+sha256 = "eec81f64525d0f99dc8e0e9d492cf1f56106077b67c44635769a4b90017cdffb"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-forge/gitlab.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "4a24224e584d012feaf581b5e62be69173d5f9750de72b9d97bdcb753e2b9a69"
+version = "v0.29.0-dev.152"
+sha256 = "c2cbf1e538f020f8ff496a852d7332d2f2b644b2d2f6683097c54d1081184cdc"
+
+[[unit]]
+kind = "file"
+path = ".agents/skills/lighthouse-gsd-map-codebase/SKILL.md"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "575af36a2afaa4a97bb5cb108d3ddb752937c754249bb4bbde6aacaba7d1c764"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-map-planned/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "6a2c4d9e577887c2d6e024ab1896a7e47716f837ad32f15bdf923bd31ac3edb6"
+version = "v0.29.0-dev.152"
+sha256 = "eff620b3ef97fea77ec809ad8f5e69b9702c47878815cdc38adc342c23f030b0"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-migrate-memory/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "26e2e5d6e9daa36111f5f7a8ba9dbf6b029d6db4b3350136d5e87f397fade0bb"
+version = "v0.29.0-dev.152"
+sha256 = "de7ee33509794e3720a99444e330a8e3545a1700c5da1974a49492e1c23aba75"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-place-instruction/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "6590131906b6a5e823b9f96e99c869386828dedd92365a5cc1451663265d1bb7"
+version = "v0.29.0-dev.152"
+sha256 = "6f460e66c02820fa2fdd63790e01363d2fc63a25bd914014720f92c24ff46906"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-python-standard/SKILL.md"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "6e8f1255437f7ec1ea2cbbc6d2a213539a36af49d38b6315dad8dc6dfc77f590"
+version = "v0.29.0-dev.152"
+sha256 = "5c5bccd5b3d11560ea435da5a1d2bf51519a830c3e636b070271ef59952ace83"
+
+[[unit]]
+kind = "file"
+path = ".agents/skills/lighthouse-reflect/SKILL.md"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "8acf0bd21945ece62b64853e80b63b7189529093c034d7167737ae9daa042d2d"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-route-issue/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "c7507bccc3e4b8f3549ebf90fe4b9a75ec4f83636a9f868274ee4f06e040d2a9"
+version = "v0.29.0-dev.152"
+sha256 = "1174450a4f805c8a712fc520c1a56a0d928fd28a0fb32f8a00cbe43b1aef423e"
+
+[[unit]]
+kind = "file"
+path = ".agents/skills/lighthouse-security-sweep/SKILL.md"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "ef0b797f8c259a36e6d48343deaef05c51dd87eb2be026ef2138d0bf909ededd"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-shell-standard/SKILL.md"
 package = "shell"
-version = "v0.29.0-dev.6"
-sha256 = "7a9a89d0cc130b90d692f37ae812a962be7f7ac20477e9df6e12103290758475"
+version = "v0.29.0-dev.152"
+sha256 = "acc48198c32091791d2a468f653cb03a2da6685d00d8a58f6fdfb288a51cb5a0"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-start-issue/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "55d2f508fd4a274989dd9159af42283a70cbd5734dc8d814ddfc5f2a6ea7cee7"
+version = "v0.29.0-dev.152"
+sha256 = "ddf7a7a45bf76149e638cb158340eba792c65f06d0f1c4e216cbb90065fd0391"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-test-standard/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "87de0b22f2215db8e20bde1849ed39589ff614f83552c82471a462322588ceb0"
+version = "v0.29.0-dev.152"
+sha256 = "ad96a1e01a92ebaa33cfa864f77e54a4ca83d5913dbf6d633ee1764be6ecb5bf"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-upgrade/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "ed553c6c2384d94dbf6cd979ae02bc972918371634c3e345d899fb3baf7927e6"
+version = "v0.29.0-dev.152"
+sha256 = "8263319c6b18bea003f7a13eca8a2f10a8720cbb512395d1380c4014147a69a0"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-write-handoff/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "d1688c23ac53140eebf3ea266a71565525cd43264782d280b978abbfd697dc2e"
+version = "v0.29.0-dev.152"
+sha256 = "96a071438696e0d087faea2bb7c18f73c0a28842e56f4dcb5ad085d374256289"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-write-issue/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "fea7c98a7b8f5a6347fa1d88b67e535a6c39d42da056b1ffa060d5f8d08b884f"
+version = "v0.29.0-dev.152"
+sha256 = "460dec068e97312008dfcede749ae219288f88d0da514455fda074cde42b90dc"
 
 [[unit]]
 kind = "file"
 path = ".agents/skills/lighthouse-write-pr/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "8a8f46ac60d5df14d8b6a7f4f4b878d6fcac43270f17234dece26fab316390ef"
+version = "v0.29.0-dev.152"
+sha256 = "3db4450acf0855aa1087cdbedd0ffafd4c4b56c3e100a0d5382dbb62d5c40f37"
+
+[[unit]]
+kind = "file"
+path = ".claude/agents/lighthouse-gsd-codebase-mapper.md"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "9883f9939bac37720873f89fd60cfbde15598417a21ffe23d7119a95b8660cc1"
 
 [[unit]]
 kind = "file"
 path = ".claude/agents/lighthouse-issue-impact-scout.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "935437f43cf2f3d873788faafad40698ef111a9a9fe720e4bff5cce9dd63a0fe"
+version = "v0.29.0-dev.152"
+sha256 = "d9c4a1d337c7fd17c4062e7d1bb34f40fe8a2cd9dff4f7753f06c309282b6f1c"
 
 [[unit]]
 kind = "file"
 path = ".claude/hooks/lighthouse/blocking"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "45ed545950f54b44cdd24a9d3c6d0b97df5f79e19720a70fbc57eccc03c78a35"
+version = "v0.29.0-dev.152"
+sha256 = "a093d567f2ed47bfe3ab46f10dc2b208540ef249c81817203fd8f51d6124b75b"
 
 [[unit]]
 kind = "file"
 path = ".claude/hooks/lighthouse/python-imports-gate.sh"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "6ab442f2013653d902ee4ffe1136e63a7ce7910f13201e35b3faf6808e851df9"
+version = "v0.29.0-dev.152"
+sha256 = "e06b79598d325dbe52cc0cd67e1c9b45159bd4d49182a7569e97871f0ae654c7"
 
 [[unit]]
 kind = "file"
 path = ".claude/hooks/lighthouse/ruff-format-check.sh"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "3367551440bd74c7105777b3cdfb46b5a35fe1215fa785630b8b6d60e93002e6"
+version = "v0.29.0-dev.152"
+sha256 = "2dd87bee47bbdda457bbda0461d2157452ac03a58775a9f876490f5e24845003"
 
 [[unit]]
 kind = "file"
 path = ".claude/hooks/lighthouse/run.sh"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "66ad7f7f2acf701bd6995c57e44f9ec7e416c84ae984b46e72ecaa8deaeaddf5"
+version = "v0.29.0-dev.152"
+sha256 = "aea27b2bae9a3d7566e7f55d1fccdb75ada3e1a0ac505ad2c51c0b4332d13ba9"
 
 [[unit]]
 kind = "file"
 path = ".claude/hooks/lighthouse/shell-lint-check.sh"
 package = "shell"
-version = "v0.29.0-dev.6"
-sha256 = "9e49621b1512d0fbe58f2e1579bff07a4861f5e0996744fb61ec3e2d6e483e8d"
+version = "v0.29.0-dev.152"
+sha256 = "48d14ab134fc416ddcec3f925a05da9ba87fd925ef646c26312dc83b58bf1e49"
 
 [[unit]]
 kind = "file"
 path = ".claude/hooks/lighthouse/ty-gate.sh"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "cfb9e946398ef2f42e8969f94b9c2ee8a2404c8f149f6203202a6d0ef54db27f"
+version = "v0.29.0-dev.152"
+sha256 = "4fcd4cb212a54d787e4bc74c29107c5df964008d7ccd06db21a83e462c6666f5"
 
 [[unit]]
 kind = "permission"
 path = ".claude/settings.json"
 id = "Bash(lighthouse agent-audit:*)"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "fb73fcb054516f2ea78f4623167404038b73d5802cd1712caa598b9769d783a4"
+
+[[unit]]
+kind = "permission"
+path = ".claude/settings.json"
+id = "Bash(lighthouse config:*)"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "5b059dd8a928fe6c8c030eabc860afab8896458a8251e26a4f0a3f2d840fbb95"
+
+[[unit]]
+kind = "permission"
+path = ".claude/settings.json"
+id = "Bash(lighthouse direction refs:*)"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "525e0cd6b58b1ca8c736458e1fef3c53768ae768bd353368f1b9cef28e24cba1"
 
 [[unit]]
 kind = "permission"
 path = ".claude/settings.json"
 id = "Bash(lighthouse review-run:*)"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "b0b83c7e4e80c23da891908eba3766ea005a3d51b18bc3e0507121284b1db28f"
 
 [[unit]]
@@ -213,7 +257,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "Notification|permission_prompt|worker_permission_prompt|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh permission-check"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "d5a07d8e2679b78558ecab5647cc52bfa55150b917bbdeb529d80699c8678694"
 
 [[unit]]
@@ -221,7 +265,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUseFailure|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh bash-write-check post"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "c44cc53348a62913ba64508d528b4694c07a6ba31c4bbd3ad6f34bb40e7d0062"
 
 [[unit]]
@@ -229,7 +273,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUseFailure|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh commit-test-gate post"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "9f3438516b778d53e2b4318110eb64094eb4804013271ac7496800944cf2dd86"
 
 [[unit]]
@@ -237,7 +281,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh bash-write-check post"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "c44cc53348a62913ba64508d528b4694c07a6ba31c4bbd3ad6f34bb40e7d0062"
 
 [[unit]]
@@ -245,7 +289,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh commit-test-gate post"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "9f3438516b778d53e2b4318110eb64094eb4804013271ac7496800944cf2dd86"
 
 [[unit]]
@@ -253,7 +297,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUse|Edit|Write|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/ruff-format-check.sh"
 package = "python"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "a0ad72a7c6304858f7e300c446e7fe41ecc964b00deb23c8719f9fa8f9c83c4e"
 
 [[unit]]
@@ -261,7 +305,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUse|Edit|Write|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh code-language-check"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "4318f7ae91e1fc6f65d6aef75ec2872ce260dbb927e8448a152dddf60364da23"
 
 [[unit]]
@@ -269,7 +313,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUse|Edit|Write|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh md-link-check"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "717bed1b21f9c15214ca1942684b7f651aca0d9c8d3e64a518d0f27e094ff825"
 
 [[unit]]
@@ -277,7 +321,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUse|Edit|Write|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/shell-lint-check.sh"
 package = "shell"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "6275dff0cfd1b2dcffa9e022ee8046e0d534baaa872094e19a31c7e3c89d3843"
 
 [[unit]]
@@ -285,7 +329,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PostToolUse||\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh usage-gate tool"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "8561be36a50f3c6e69c5edc791865c7916d6126e95be1e5cafd0da5a92c00bc2"
 
 [[unit]]
@@ -293,7 +337,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh bash-write-check pre"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "7b60ed4dea9a3da4c329da5f6073b97f28760d8e57d9baa8a70ff5c84b4ba874"
 
 [[unit]]
@@ -301,7 +345,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh commit-test-gate pre"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "8ffb1b4b516c4a37502fd682a6a329b67b6030d4854a7288c4f4e3bfff501b76"
 
 [[unit]]
@@ -309,7 +353,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh main-commit-gate"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "6c5c8508589f3e46c35c0693c769f01aa446d945632378d6c08870ce4e270630"
 
 [[unit]]
@@ -317,7 +361,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh memory-gate"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "0629e64e198ac17285801840165c7f7b8fa24ae4fb7dce7b2c06eed80285f1ba"
 
 [[unit]]
@@ -325,7 +369,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh no-verify-check"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "edf30b88ca9e2481e4f55817747dc6a8e904e5d339811aa82e35dc927c31c3b8"
 
 [[unit]]
@@ -333,7 +377,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh pr-create-gate"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "e9da9f161d3c13995b7298b501c55201711809b4e477abefea2b4f8be6884964"
 
 [[unit]]
@@ -341,7 +385,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Bash|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh workflow-push-gate"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "7be64f505cb6eb3418c9b66502e24d62babcd8f8e1afc232e918d04b2228a327"
 
 [[unit]]
@@ -349,7 +393,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Edit|Write|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh memory-gate"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "0629e64e198ac17285801840165c7f7b8fa24ae4fb7dce7b2c06eed80285f1ba"
 
 [[unit]]
@@ -357,7 +401,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "PreToolUse|Edit|Write|\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh worktree-check"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "0beb56d2df533c013dbfda8012394fb8e31267a30d5018fcbef2d164af4c2609"
 
 [[unit]]
@@ -365,7 +409,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "SessionStart||\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh level-check"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "d7332f9a4488bab4db5cfe8bd3aad3f3d5227e65347290d95d1e3812c5a6ce11"
 
 [[unit]]
@@ -373,7 +417,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "SessionStart||\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh telemetry-collect-check"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "84f788c266b23de2ff797358d2ef034293c3a07564a0eec5e0a94f257c693d2e"
 
 [[unit]]
@@ -381,7 +425,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "Stop||\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/python-imports-gate.sh"
 package = "python"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "b44f7a30a5307a4a78b39b8f448825689b966e3de3750d1853cec60cae361356"
 
 [[unit]]
@@ -389,7 +433,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "Stop||\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh usage-gate stop"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "d1382627dfded229b0f77c6c676cc9ccb22aa23a460902a31d4f448c7dbfb3cf"
 
 [[unit]]
@@ -397,7 +441,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "Stop||\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/ty-gate.sh"
 package = "python"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "11eb81118a8646cef41b937effb40202847f0a49d1db31b623b5b279930c63cd"
 
 [[unit]]
@@ -405,7 +449,7 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "SubagentStop||\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh usage-gate subagent"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "d76a2c1ab87ed60efa9654a8538eb6acc7a52c80b337ee6eda48d8d85f99a0c8"
 
 [[unit]]
@@ -413,252 +457,308 @@ kind = "hook"
 path = ".claude/settings.json"
 id = "UserPromptSubmit||\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lighthouse/run.sh usage-gate prompt"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "d5ab47d5af8dfec5a3c8aa1ef64555bce9bb5fac3cce1ffa8a4d5e72f68e689d"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-architecture-scan/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "5ac1c52a06c84a357ed32082e74d1e70a7ff8aba861ba02324f5ff4bb2ea0818"
+version = "v0.29.0-dev.152"
+sha256 = "a92a9bc27f6559adfa5e39f57d941e3a80d58556e1e41c8d63b55ef2de1dcf0b"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-audit-agent-config/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "5ac31abe102455f7e3849fd9e67b64f0fb27e99402a3af7e58afa2b3c018176f"
+version = "v0.29.0-dev.152"
+sha256 = "456d9a901eef9e56c63b31147a0e5dd6e1461c4e794f749e9d121cf709c00131"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-audit-worktrees/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "d74b2638652fcd87989410c9372aa2dcef47e2c7c91bc2a31a3d9e7a023b2218"
+version = "v0.29.0-dev.152"
+sha256 = "086c1112eec9d12a0a669ee28971713f0f8e2661393f66be9df0764b5ee514e1"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-close-issue/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "4ed7a23f38b6f53ece78ad2670eb580acf8528748731ff49cce942e4f471314c"
+version = "v0.29.0-dev.152"
+sha256 = "4cbb6e4e414716b1299ab47e3bb1398f0b583ebb374314e45621ecba6338cdc1"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-fix-pr/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "950a56242f5eb6578f0d028fc9ef7a2020b0e5e18efade620a313498d9faf9c2"
+version = "v0.29.0-dev.152"
+sha256 = "320c7fb2ab65b83423ab44694367a741a6afb21922b2bf1674c4fcb74d7cf352"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-forge/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "c9c59b0bc86b1d8e8da1ad04ae3a08dcdce88d87ff10ccb7551a1aeb83e77d34"
+version = "v0.29.0-dev.152"
+sha256 = "89d34062e7453d0b9136b090fb5e33b404cb5fd0674a7cc91c5c61f3b8013f28"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-forge/github.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "103c591ef961946d076117c3bcb76cb559c38873dc4ae9a419221fd6b7997e0b"
+version = "v0.29.0-dev.152"
+sha256 = "eec81f64525d0f99dc8e0e9d492cf1f56106077b67c44635769a4b90017cdffb"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-forge/gitlab.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "4a24224e584d012feaf581b5e62be69173d5f9750de72b9d97bdcb753e2b9a69"
+version = "v0.29.0-dev.152"
+sha256 = "c2cbf1e538f020f8ff496a852d7332d2f2b644b2d2f6683097c54d1081184cdc"
+
+[[unit]]
+kind = "file"
+path = ".claude/skills/lighthouse-gsd-map-codebase/SKILL.md"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "575af36a2afaa4a97bb5cb108d3ddb752937c754249bb4bbde6aacaba7d1c764"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-map-planned/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "6a2c4d9e577887c2d6e024ab1896a7e47716f837ad32f15bdf923bd31ac3edb6"
+version = "v0.29.0-dev.152"
+sha256 = "eff620b3ef97fea77ec809ad8f5e69b9702c47878815cdc38adc342c23f030b0"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-migrate-memory/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "26e2e5d6e9daa36111f5f7a8ba9dbf6b029d6db4b3350136d5e87f397fade0bb"
+version = "v0.29.0-dev.152"
+sha256 = "de7ee33509794e3720a99444e330a8e3545a1700c5da1974a49492e1c23aba75"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-place-instruction/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "6590131906b6a5e823b9f96e99c869386828dedd92365a5cc1451663265d1bb7"
+version = "v0.29.0-dev.152"
+sha256 = "6f460e66c02820fa2fdd63790e01363d2fc63a25bd914014720f92c24ff46906"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-python-standard/SKILL.md"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "27d878473c3c7fd2db68e5dc81a6187fb6e3d4f9e59123baee169a8eecb4c164"
+version = "v0.29.0-dev.152"
+sha256 = "8367846b524489ace1cd085ea228534a6d97cdb6bb59812f094183a611854fc4"
+
+[[unit]]
+kind = "file"
+path = ".claude/skills/lighthouse-reflect/SKILL.md"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "8acf0bd21945ece62b64853e80b63b7189529093c034d7167737ae9daa042d2d"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-route-issue/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "c7507bccc3e4b8f3549ebf90fe4b9a75ec4f83636a9f868274ee4f06e040d2a9"
+version = "v0.29.0-dev.152"
+sha256 = "1174450a4f805c8a712fc520c1a56a0d928fd28a0fb32f8a00cbe43b1aef423e"
+
+[[unit]]
+kind = "file"
+path = ".claude/skills/lighthouse-security-sweep/SKILL.md"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "ef0b797f8c259a36e6d48343deaef05c51dd87eb2be026ef2138d0bf909ededd"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-shell-standard/SKILL.md"
 package = "shell"
-version = "v0.29.0-dev.6"
-sha256 = "cce9971c4c28db8800397855c6e95640e7d666596b8a679cb827c7e9e7388a3f"
+version = "v0.29.0-dev.152"
+sha256 = "f1590ae83ca113e75389db81e255a804978361463d74e87ac7437858be9455e7"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-start-issue/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "1e3bdc7ad73008ffc0dd2decc081c6a56249979bccf2f26b82b640789a2e8682"
+version = "v0.29.0-dev.152"
+sha256 = "dc0ac1bd678a91624b2cff5a39103a051567379ddcb3ece21df525e8f2c41830"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-test-standard/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "87de0b22f2215db8e20bde1849ed39589ff614f83552c82471a462322588ceb0"
+version = "v0.29.0-dev.152"
+sha256 = "ad96a1e01a92ebaa33cfa864f77e54a4ca83d5913dbf6d633ee1764be6ecb5bf"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-upgrade/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "bf2e91eb0147af08e4a5dd1478e688398a74e48a2a6e92e092809a09d89d6392"
+version = "v0.29.0-dev.152"
+sha256 = "deb8e89e90b6579b04c8a84f996e951b1f7e4987bbc86d21f5209ad920976369"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-write-handoff/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "d1688c23ac53140eebf3ea266a71565525cd43264782d280b978abbfd697dc2e"
+version = "v0.29.0-dev.152"
+sha256 = "96a071438696e0d087faea2bb7c18f73c0a28842e56f4dcb5ad085d374256289"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-write-issue/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "1f11b9613df8236ce23225f824534dc4967d3b05d6c284a1a1ef1e9f16f55352"
+version = "v0.29.0-dev.152"
+sha256 = "634689469837464e1aab1433db860eab54dfce280bdb481adb4a5aadad97a232"
 
 [[unit]]
 kind = "file"
 path = ".claude/skills/lighthouse-write-pr/SKILL.md"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "8a8f46ac60d5df14d8b6a7f4f4b878d6fcac43270f17234dece26fab316390ef"
+version = "v0.29.0-dev.152"
+sha256 = "3db4450acf0855aa1087cdbedd0ffafd4c4b56c3e100a0d5382dbb62d5c40f37"
 
 [[unit]]
 kind = "file"
 path = ".github/pull_request_template.md"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "56b0c996093f744dca94b7a1000db6964e1294af9b6e15c4b378132359d1e1d2"
+
+[[unit]]
+kind = "file"
+path = ".github/workflows/lighthouse-dependency-review.yml"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "a42afdbf65841d3392bf19d8e22f66d9919f5529378f6cc89e8d4b9a48991389"
+
+[[unit]]
+kind = "file"
+path = ".github/workflows/lighthouse-secret-scan.yml"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "2d2b4fc4b6a4f7a4075e9e3dfa1509891c2f4ddb39b6dd5237fde98a43f4fab7"
+
+[[unit]]
+kind = "file"
+path = ".github/workflows/lighthouse-vuln-scan.yml"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "8d52566cf9a71ff901d58aeb06050e63ffff95e75ae63434686c2669905133f4"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/components.toml"
 package = "core"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "1b2b65edc68cb17e3028dfbd634a11c6d015e15a1244bb3633c104214201741e"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/headings.toml"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "3d720043a22f51bb258247ed62492a273b41091fbe6d18b8eaef102886ed9480"
+version = "v0.29.0-dev.152"
+sha256 = "5af4c89035881f529ff1d22b2d78e0bc0914a6d2861c7645805dee9354dc295f"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/gate_python.py"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "5ee62240479ede21304b2d7f0e4f5a5a84fe9de54e2d3b9a1b0c76d46963d45e"
+version = "v0.29.0-dev.152"
+sha256 = "6aac2951d1ca4effdfce000def9670bccb20bc1a291d245c12b610e12ed10ad3"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/lib/shellcheck-bin.sh"
 package = "shell"
-version = "v0.29.0-dev.6"
-sha256 = "62a4f02d2fb5cab88e655e3c2e2d9f1e45ac81708634dad72d0ce49bb457f6ee"
+version = "v0.29.0-dev.152"
+sha256 = "8ad4e2322de8ca2c435e004a2444221baee6d0ef60af79db979de29d678c632f"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/quality/__init__.py"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "c8be39255710e3ce2e7d2a5158eb122a0b6299a7d01c2a5a1393c71af0e0b68f"
+version = "v0.29.0-dev.152"
+sha256 = "ff6bcfafe5f8cd6f8094bfe88da9c3382b48e4d43a2960d1b6d80f45dec8cb7a"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/quality/baseline.py"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "1aaa535e1a56862e348129259ff2c88d3e6bac2d54571198e20114a47e3c2000"
+version = "v0.29.0-dev.152"
+sha256 = "1aeab7cebf5c18930e1ed3752b33ab3e6476cd8c4b329f3728a21b214166c878"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/quality/diffcov.py"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "52924ed563ceff0a4b5108110d2cfe3bb5e90509b4af47a2539b81a904b061dd"
+version = "v0.29.0-dev.152"
+sha256 = "241357d371a19199e722ec60a21657db31c61faf4b351694d7883a60c355c28f"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/quality/gitenv.py"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "77177650a3aac85d23f0bbf1ecf429c9012271abe60e4b30f07be29863800fe9"
+version = "v0.29.0-dev.152"
+sha256 = "df044152b6558f18768c050cc98851b58560f620aebb87fe0ea74e08fd7a1736"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/quality/prcov.py"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "2479b7ba4d17fd21bf4b20c532514a88a88421a6ee325d40261265bf42dcf35c"
+version = "v0.29.0-dev.152"
+sha256 = "c3c084802a955021a1a10cb2d118ae9c8109059d6be4877d8e5de9ea8b5e1844"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/quality/prcov_issues.py"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "934ad4799248b6fa8f1dea2b7b67521e180fd29f247588c1bb80d3705dd2f4b3"
+version = "v0.29.0-dev.152"
+sha256 = "78abf108e77dba6aee59921a404ef496a5a9886f6553fb6f55e778285251ac78"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/quality/ratchet.py"
 package = "python"
-version = "v0.29.0-dev.6"
-sha256 = "edc959ad23fd1c4c6e2441449db861115e3bd3f3d7d44c0a55ca53193a241027"
+version = "v0.29.0-dev.152"
+sha256 = "08811070113afb66ce9a4b7313f81900ae31e7c4e2cd059ff5b760d1ba4769f2"
+
+[[unit]]
+kind = "file"
+path = ".lighthouse/scripts/quality/repeated_strings.py"
+package = "python"
+version = "v0.29.0-dev.152"
+sha256 = "458ac66f13c8ec2378b85e7b2b223790184eb725501855e52b2ce42f6ec0bc41"
+
+[[unit]]
+kind = "file"
+path = ".lighthouse/scripts/secret-scan-block.sh"
+package = "core"
+version = "v0.29.0-dev.152"
+sha256 = "83026e657b899ad2b4a0d2c3f29bcbcc4e545926a34c2fb4a618446a44b81003"
 
 [[unit]]
 kind = "file"
 path = ".lighthouse/scripts/shellcheck-repo.sh"
 package = "shell"
-version = "v0.29.0-dev.6"
-sha256 = "922af89b98741e920f562372320c640e51132421729963cf4f7996a37252d147"
+version = "v0.29.0-dev.152"
+sha256 = "7f4025508139c69463d8878b9855dc603e5d1bab230392e6149272db4c7d9d37"
 
 [[unit]]
 kind = "block"
 path = "AGENTS.md"
 id = "core"
 package = "core"
-version = "v0.29.0-dev.6"
-sha256 = "5387f77017784d80266aa26f6210b172e7b5eed16a75bd2cdf761d5180f42047"
+version = "v0.29.0-dev.152"
+sha256 = "43faa1562db543999a46bb809fee89463653adfcda487f54bbebce887a76095f"
 
 [[unit]]
 kind = "block"
 path = "AGENTS.md"
 id = "python"
 package = "python"
-version = "v0.29.0-dev.6"
+version = "v0.29.0-dev.152"
 sha256 = "4d9253a57abc35894e7386a58edee608af7f11140f79d0f48586bf9504715a1f"

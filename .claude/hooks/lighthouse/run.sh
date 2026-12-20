@@ -1,5 +1,5 @@
 #!/bin/sh
-# lighthouse: core@v0.29.0-dev.6
+# lighthouse: core@v0.29.0-dev.152
 # run.sh <hook> [stand]: runs `lighthouse hook <hook> [stand]` with the payload on stdin.
 #
 # At `version = "dev"` in lighthouse's own checkout (cmd/lighthouse/main.go exists) it prefers

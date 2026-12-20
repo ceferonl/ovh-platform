@@ -1,4 +1,4 @@
-# lighthouse: python@v0.29.0-dev.6
+# lighthouse: python@v0.29.0-dev.152
 """Assign every line under `python.source_dirs` on `HEAD` to the squash PR that
 wrote it.
 

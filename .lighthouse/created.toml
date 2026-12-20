@@ -2,5 +2,9 @@
 
 files = ["lighthouse.toml", ".gitattributes"]
 gitattributes = ["*.sh eol=lf", ".claude/hooks/lighthouse/** eol=lf"]
+gitignore = ["/.lighthouse/work/"]
 settings_keys = ["permissions", "permissions.allow", "autoMemoryEnabled", "language"]
 settings_language = "dutch"
+
+[seeds]
+"docs/glossary.md" = "750d734a1bbcc3e6998929b28d8992473f8a58403dd623766250f12919c72b2c"

@@ -2,7 +2,7 @@
 name: lighthouse-fix-pr
 description: 'Use when an existing pull request in this repo is red or has merge conflicts, or when a green PR carries an unprocessed roborev review comment (findings without a `roborev-verwerkt` marker) — "fix pr 596", "fix 595", "612 has conflicts, fix it", "627 pr has errors", "PR 585 is red". Opens with one fixed diagnosis (status, checks, failure log, worktree) and works in the worktree of the head branch. NOTE — this skill stops as soon as the PR is green (and a roborev review is processed): closing the issue is lighthouse-close-issue, a review of the diff on content is caveman-review, and starting new work on an issue is lighthouse-start-issue. Not for a PR that only needs merging.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
   binding: default
   origin: own
 ---
@@ -65,6 +65,13 @@ else
   echo "no fail check — red is then a conflict, a pending check or a run that did not start"
 fi
 
+echo "=== red cause ==="
+if printf '%s' "$CK" | jq -e 'any(.[]; .bucket == "fail")' >/dev/null; then
+  lighthouse red-cause "$N" || echo "red-cause: could not decide — read it as unknown"
+else
+  echo "no fail check — no red cause to read"
+fi
+
 echo "=== roborev ==="
 if test -e .roborev.toml; then
   RB=$(printf '%s' "$PR" | jq -r '.comments[] | select((.author == "github-actions[bot]" or .author == "github-actions") and (.body | contains("roborev-pr-comment"))) | .body | @json' 2>/dev/null) \
@@ -98,6 +105,12 @@ Four things in this block are measured, not taste (the `=== roborev ===` part fo
   four lines on that same log, with the cause in them.
 - **Every searching step has an `|| echo` branch.** A grep that finds nothing gives exit 1, and
   with `pipefail` "no output" then reads as "crashed".
+
+**Route on `=== red cause ===` before you go on.** If `lighthouse red-cause` returned at least one red
+check, and **every red check** is `environment`, and the `merge=` field of the diagnosis line is not
+`conflicting` (any case; `unknown` is not a conflict), go to section 4 (environment) and stop: no worktree, no fix.
+In every other case (a `code` or `unknown` check, an empty `[]`, a conflicting PR, or no red-cause
+output) continue with section 2; a conflict still goes through sections 2 and 3.
 
 ## 2. Work in the worktree of the head branch
 
@@ -152,7 +165,30 @@ The `main-commit-gate` hook blocks a commit that lands on the default branch.
 resolve makes *every* symbol from it `Unknown`, and on `Unknown` no type error is possible. Always
 report with which extras you measure.
 
+**Name the cause before you fix.** Before the first edit, write one cause sentence: "red because X, because Y". It names the failing step or test, and why it fails. "Now green" is not a cause. Put the sentence in the commit message of the fix, or in the PR comment when the fix is not a commit. Without that sentence there is no fix yet.
+
+**A test that seems to contradict the specification: stop and report.** When the test and the issue's acceptance criteria disagree, change neither the test nor the code around it. A test that still pins behaviour the PR deliberately changed (per its issue) is not this case: update it. Name the test, the criterion it contradicts and what you saw in your answer (or in a PR comment), and stop.
+
 ## 4. A red job without a failed test
+
+First read `=== red cause ===` of the diagnosis: `lighthouse red-cause` prints per red check
+whether the cause is the environment (CI infrastructure, a registry, a runner) or the code of the
+PR. The JSON field `conclusion` is Dutch; read it so: `omgeving` is `environment`, `code` is `code`
+and `onbekend` is `unknown`. `reasons` says why, `--check <name>` limits it to one check.
+
+- **`environment`** (red on the default branch too, the diff touches none of the failed packages,
+  and the failure matches a known environment pattern): the code is not at fault. Look for an open
+  issue first with `lighthouse forge issue search "<check name>"`. Create an issue
+  with `lighthouse forge issue create`, or extend the open one about the same failure with
+  `lighthouse forge issue comment`: name the check, the failed package and the `reasons`. Do not
+  re-run the checks and push nothing. A push starts the same red round again. Report the issue and stop, **but only when every red check is `environment`**. With a mix
+  (one check `environment`, another `code` or `unknown`) file or extend the issue for the
+  environment checks, then continue with sections 2 and 3 for the rest.
+- **`unknown`** and **`code`**: continue as before, with sections 2 and 3. `unknown` is also the answer
+  when the default branch has no run of that check (`ci.yml` does not run on a push to it):
+  the tool does not guess, so judge the log yourself.
+
+Below: a red job where no test failed at all.
 
 If a host-wide OOM kills a self-hosted runner, the job fails without a single test failing.
 Recognition: in
@@ -196,7 +232,7 @@ Only if the repo has a `.roborev.toml`, the checks are green, the verdict in `==
 2. Follow `superpowers:receiving-code-review` per finding: fix and commit, or refute with
    a reason. Read the severity critically: in one calibration the user found 3 of 4 tested
    `high` findings not `high`. Take high and medium seriously. Fix a low only if that is trivial.
-   Every fix is a commit of its own whose body has the line `roborev: <path>:<line> (<severity>)`.
+   Every fix is a commit of its own whose body has the line `roborev: <path>:<line> (<severity>)`. The commit body of each fix carries a cause sentence (the finding, and why it holds), as in section 3.
 3. Push once (section 5) — only if there is something to push. If you refute *all* findings,
    there is nothing to push and you skip this step.
 4. Post **always** one answer comment, also if you pushed nothing and also if you refuted every
@@ -249,6 +285,8 @@ Only if the repo has a `.roborev.toml`, the checks are green, the verdict in `==
 - ✅ Stop as soon as the PR is green · ❌ go on into review, merge or `close-issue`
 - ✅ If a gate fails on code: fix the code · ❌ loosen the config or `--no-verify`
 - ✅ One processing round with always a marker comment · ❌ request a re-review or `roborev fix`/`roborev refine`
+- ✅ A cause sentence ("red because X, because Y") in the fix commit or PR comment, before the fix · ❌ "now green" as the reason
+- ✅ Stop and report a test that seems to contradict the specification · ❌ bend the test or the code around it to get green
 
 ## KPIs
 

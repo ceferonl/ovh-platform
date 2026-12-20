@@ -1,8 +1,8 @@
 #!/bin/bash
-# lighthouse: python@v0.29.0-dev.6
+# lighthouse: python@v0.29.0-dev.152
 # PostToolUse hook: auto-run ruff format + check --fix on edited Python files.
 # Matcher: Edit|Write — runs after every file edit.
-# Pass 1 (format + --fix) is non-blocking and silent. Pass 2 blocks (exit 2) on
+# Pass 1 (format + --fix) is non-blocking and silent, and runs only in a repo with a ruff config. Pass 2 blocks (exit 2) on
 # the eight BLOCKING_RULES below — repo-wide zero, so they can't false-positive
 # on legacy code.
 #
@@ -84,8 +84,22 @@ fi
 # `--force-exclude` on all three calls: ruff ignores `exclude` for a path named
 # explicitly, and `.lighthouse/` is package code that `lighthouse init --upgrade`
 # refuses once it differs locally.
-$RUFF format --force-exclude "$FILE_PATH" >/dev/null 2>&1 || true
-$RUFF check --force-exclude --fix "$FILE_PATH" >/dev/null 2>&1 || true
+#
+# Only in a project that chose ruff: a `ruff.toml`, a `.ruff.toml` or a `[tool.ruff]`
+# table in `pyproject.toml` at the root. Without one the project may use another
+# formatter (black, yapf), and rewriting the whole file in ruff's style would turn
+# its own format check red for an edit nobody asked for (#683). Pass 2 still runs:
+# it only reads.
+ruff_configured() {
+  [ -n "$ROOT" ] || return 1
+  [ -f "$ROOT/ruff.toml" ] || [ -f "$ROOT/.ruff.toml" ] && return 0
+  [ -f "$ROOT/pyproject.toml" ] && grep -qE '^\[tool\.ruff([].]|$)' "$ROOT/pyproject.toml"
+}
+
+if ruff_configured; then
+  $RUFF format --force-exclude "$FILE_PATH" >/dev/null 2>&1 || true
+  $RUFF check --force-exclude --fix "$FILE_PATH" >/dev/null 2>&1 || true
+fi
 
 # Pass 2 — blocking, on rules that are at zero repository-wide. On purpose NOT
 # the full selection: a project with legacy hits would see every edit in an

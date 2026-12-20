@@ -10,6 +10,8 @@ repo = "ceferonl/srdp-hhs-demo"
 [paths]
 labels = "docs/developer/labels.md"
 specs = "docs/specs"
+glossary = "docs/glossary.md"
+plans = ".lighthouse/work/plans"
 
 [labels]
 blocked_issue = "blocked-issue"

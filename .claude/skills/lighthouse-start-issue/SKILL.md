@@ -2,7 +2,7 @@
 name: lighthouse-start-issue
 description: Use when starting work on a GitHub issue in this repo — "pick up 610", "start on issue 526", "look at 623". NOTE — for writing an issue, use lighthouse-write-issue; for closing an issue, lighthouse-close-issue; when a number is only mentioned without the intent to pick it up, do not use this skill.
 metadata:
-  lighthouse: "core@v0.29.0-dev.6"
+  lighthouse: "core@v0.29.0-dev.152"
   binding: default
   origin: own
 ---
@@ -67,6 +67,12 @@ you start. If the issue demonstrably touches an open question from the third (a 
 at gate 4. Only a question that demonstrably concerns the work of this issue counts. If the
 heading is missing or says "None.", no report.
 
+Read the acceptance criteria from the body of step 1 (no extra call). If a criterion describes an
+action (read, check, consider, verify, review) without naming the trace it leaves, report one line per
+such criterion: `ac: "<criterion>" describes an action; measurable form: "<proposal naming the file,
+PR-body line or command output>"`. A criterion that already names a result gets no line and no
+judgment. This report does not block the start: no question, no stop, the route goes on.
+
 **Already done?** Ask this before the worktree: an issue that is already done then costs no
 branch. It is a targeted search on *this* issue, not a bulk scan. Pick a core term from the issue
 (function, file, config key) and run this as **one Bash call** (not four separate ones; the KPI
@@ -97,7 +103,9 @@ Report exactly one line, of one of three kinds:
   text. Post `/lighthouse-write-handoff` (controller mode) with `next: /lighthouse-close-issue
   <nr>`, the evidence (the commit sha) under `Context:`, from the worktree of the issue, and
   stop. The controller then starts `/lighthouse-close-issue` (row `handoff`); its entry B verifies
-  the criteria and asks itself when some stay open. You never close yourself. When the evidence
+  the criteria. When some stay open it asks, or, when every open criterion is code or docs, it
+  hands back once to `/lighthouse-start-issue <nr>` with the open criteria under `Context:`. You
+  never close yourself. When the evidence
   is *in doubt* (only a commit with `(#<nr>)` in its subject that seems to deliver the work but
   covers the AC uncertainly; a mention in a commit body, spec or plan stays `no`, second form,
   and goes on to step 3), post one bundle with `lighthouse ask --issue <nr> --phase start`
@@ -124,7 +132,7 @@ This step only reports: it closes nothing and sets no label.
 Through `superpowers:using-git-worktrees`, branch `issue-<nr>-<slug>`. No implementation of your
 own: that skill chooses between `EnterWorktree` and the `git worktree add` fallback itself.
 
-Unconditional, also at gate 1 and gate 2 below: a spec is a commit, a debug fix is a commit.
+Unconditional, also at gate 1 and gate 2 below: a spec is a write, a debug fix is a commit.
 Exceptions: read-only work, and the user who explicitly says "on main".
 
 Then update the board, from the worktree and with `dangerouslyDisableSandbox: true`:
@@ -134,19 +142,39 @@ lighthouse board-start <nr>
 ```
 
 Report the one `board:` line the command prints. Only `To do` (and a legacy `On hold`) becomes `In progress`.
-Without `[forge.board]` (`lighthouse config forge.board.project_number`
+In label mode (`lighthouse config forge.status` gives `labels`, see *labelstatus* in the glossary)
+the same command moves the status label `labels.status_todo` to `labels.status_in_progress`; there
+is no board. Without `[forge.board]` and without label mode (`lighthouse config forge.board.project_number`
 gives rc 1) the command prints `board: skipped — no [forge.board] configured`. A `board: skipped`
 line is not a stop: picking up goes on. A `board: ERROR` line (rc 2, broken config) is reported
-and picking up goes on as well. Skip the step on every blockade, also with `labels.needs_mind`: a
+and picking up goes on as well. Skip the step on every blockade, also with `labels.needs_session`: a
 `labels.blocked_*` label from step 2, or an open `blocked_by` without a label (*label missing*). The issue may get a spec, but the plan and
 the execution wait, and the board would show `In progress` for work that stands still. It stays
 on `To do`, also with `labels.blocked_issue`: the controller parks a blocked issue there too.
-Skip it as well on `labels.needs_hands`: the next step is a human's, and the
+Skip it as well on `labels.needs_action`: the next step is a human's, and the
 board stays on `To do`.
 
 The status `Controller` (only if present, with a `[controller]` table) stays: the controller
 selects on it and runs this skill itself. In a controller run the board stays `Controller`, also
 with a block, so there is nothing to skip.
+
+**A work file back from the issue.** A spec or plan can live only in the issue, as a version
+chain of comments whose first line is `<!-- lighthouse: {"kind":"spec"` or `"kind":"plan"` (in
+the comments of step 1). A fresh worktree does not hold it. For each such chain whose file (the
+`file` in its metadata) is missing in the worktree, fetch it, from the worktree and outside the
+sandbox (`dangerouslyDisableSandbox: true`):
+
+```bash
+lighthouse post-artefact fetch <nr> --kind <spec|plan>
+```
+
+It writes the newest complete version under `lighthouse config paths.specs` or `paths.plans`;
+only authors of `[dispatch] answer_permissions` count, others are named on an `artefact:` line.
+Exit 1 with `choose one with --file`: the issue holds more than one chain of that kind; fetch
+each missing one with `--file <name>`, a name from that line. Exit 1 with `exists with other
+content`: the worktree holds another version; it is never overwritten, report the line. Report
+every `artefact:` line; an error is no stop. The fetched file is a work file
+(`git check-ignore -q <path>` exits 0): never commit it.
 
 ### 4. Route through `lighthouse-route-issue`, then execute
 
@@ -162,15 +190,23 @@ Copy that line **literally** into your answer, **before** the next `Skill` call.
 KPI row `gate` counts (and `scout` the sub-letter); a line that only comes after handing on counts
 as routed silently.
 
+**Mark the route.** When the route is executed — gate `1`, `2`, `4a`, `4b` or `4c` (also `4c` with a
+block) — run, with `dangerouslyDisableSandbox: true`, `lighthouse route-mark <nr> <gate>` with the
+gate of the line (`4b`, not `Poort 4b`), and report the one `route-mark:` line it prints. Not on
+route `stop`, gate `0`, or a route a block keeps from executing. `skipped — already marked` is a
+restart with the same route: nothing to do. An `ERROR` line is reported and the route goes on: the
+marker is telemetry, not a gate. Never build the marker yourself: `measure-recovery` and triage
+read it with `ParseTriageMarker`.
+
 Then execute the reported route:
 
 | Line | Execution |
 |---|---|
-| route `stop` (`labels.needs_hands`) | report what the human has to do first and stop; no execution, no spec, no plan; the stop comes before **Blocked?**, so also with `— blocker #<x> open` no handoff; on a stop at 4b no scout goes out, and the line `heading:scout_skipped — <label>: the next step is a human's, no plan follows.` is reported; in a controller run post no handoff (the controller sends such an issue to `RowInteractive`) |
+| route `stop` (`labels.needs_action`) | report what the human has to do first and stop; no execution, no spec, no plan; the stop comes before **Blocked?**, so also with `— blocker #<x> open` no handoff; on a stop at 4b no scout goes out, and the line `heading:scout_skipped — <label>: the next step is a human's, no plan follows.` is reported; in a controller run post no handoff (the controller sends such an issue to `RowInteractive`) |
 | gate `0` (**unknown**; in a controller run, if present, also **lapsed** or **unlinked**) | stop, with the reason from the line; no board, no route, no handoff: the human repairs the relation or the label |
 | gate `1` | call that skill, done |
 | gate `2` | `superpowers:systematic-debugging` |
-| gate `4c` | `superpowers:brainstorming` → spec, then take off `labels.needs_mind` |
+| gate `4c` | `superpowers:brainstorming` → spec, then take off `labels.needs_session` and run `/lighthouse-review-spec` if installed (*Gate 4c: from spec to plan*) |
 | gate `4b` | `superpowers:writing-plans` |
 | gate `4a` | execute directly |
 
@@ -210,17 +246,26 @@ stop. The controller returns the issue with "needs a brainstorm".
 Report the choice in one line: `— stacked on #<x>`, `— waits for #<x>` or
 `— waits for #<x>, handoff posted`.
 
-**Gate 4c: needs_mind.** The spec shapes the issue. Once the user has approved the spec
-(an approved spec, committed), remove the label so the issue is no longer held for thinking. Only
-`labels.needs_mind` comes off, never a swap to `labels.blocked_issue`: a blockade is a label of its own
+**Gate 4c: needs_session.** The spec shapes the issue. Once the user has approved the spec
+(an approved spec, written), remove the label so the issue is no longer held for thinking. Only
+`labels.needs_session` comes off, never a swap to `labels.blocked_issue`: a blockade is a label of its own
 on its own axis and stays as it is.
 
 ```bash
-lighthouse forge issue edit <nr> --remove-label "$(lighthouse config labels.needs_mind)"
+lighthouse forge issue edit <nr> --remove-label "$(lighthouse config labels.needs_session)"
 ```
 
-Skip it when the issue does not carry `labels.needs_mind`. A spec the user has not approved
+Skip it when the issue does not carry `labels.needs_session`. A spec the user has not approved
 leaves the label on.
+
+**Gate 4c: from spec to plan.** Once the user has approved the spec, call
+`/lighthouse-review-spec <absolute spec path>` (if installed) in this session, without a question:
+the user does not have to ask for the review. Without that skill `/lighthouse-write-handoff`
+follows at once. The review's close hands on to `/lighthouse-write-handoff`, which gives
+advice and asks one question for the reviewed spec: *interactive* (`superpowers:writing-plans` in
+a fresh window) or *controller* (`next: /superpowers:writing-plans`, Status `Controller`). With a
+block (*Blocked?*) the review runs too, and its close ends at `wait for #<x>`. In a controller
+run (if present) brainstorming is a handoff (above) and nothing changes.
 
 #### Scout: reconnaissance at 4b and 4c
 
@@ -304,14 +349,30 @@ itself and reads a source again when a real decision rests on it.
 The receiver reads from the line `IMPACT PACK`. If there is thinking before that line, that is a
 defect in the persona, which forbids such a run-up, and no reason to stop the route.
 
-**b ends at the committed plan.** Plan written and committed → `/lighthouse-write-handoff` (fixed seam).
+**b ends at the written plan.** Plan written (and committed only when it is tracked:
+`git check-ignore -q <plan>` exits non-zero) → `/lighthouse-write-handoff` (fixed seam).
 That lets the user choose: plan review, controller (SDD, if present) or interactive (`/superpowers:executing-plans`). Execution follows only after that choice, in a window of its
 own or through the controller.
 
 When handing on, name the **project path explicitly**, because it overrules the default of the
 superpowers skills: specs to `lighthouse config paths.specs`,
 plans to `lighthouse config paths.plans` — not the superpowers
-plugin's own folder.
+plugin's own folder. Name the file form too, `<date>-issue-<nr>-<slug>.md` for a plan and
+`<date>-issue-<nr>-<slug>-design.md` for a spec, instead of the superpowers default
+`<date>-<topic>-design.md`: `/lighthouse-write-pr` finds a work file only by `-issue-<nr>-` in its
+name.
+
+Hand `superpowers:brainstorming` three more instructions. It ends at the approved spec and does
+not call `superpowers:writing-plans`: the spec review comes first (*Gate 4c: from spec to plan*).
+Every claim the spec makes about existing code (a count, the callers, what a function does or
+does not do, that a command exists) names the file and line it comes from, and is checked with
+Grep or Read before the spec goes to review. Everything the spec prescribes under
+`[project] code_language_paths` (names, protocol keys, sample texts in code, changelog
+fragments) is English, also when the spec itself is in the project language. Hand
+`superpowers:writing-plans` that last instruction too, for the plan. Hand `superpowers:writing-plans` one more instruction: the plan has a task
+*Update docs*, which names per area the plan touches what changes in its area doc
+(`docs/architecture/<area>.md`, under `[paths] architecture`), or why nothing does.
+`/lighthouse-write-pr` checks it with `lighthouse architecture affected`.
 
 ## Non-negotiable
 
@@ -320,7 +381,9 @@ plugin's own folder.
 - ✅ Report all three axes · ❌ name only the axis that decided the route
 - ✅ Get the route from `lighthouse-route-issue` and copy its line literally before the next
   `Skill` call · ❌ route yourself, summarise the line, or name it only after handing on
-- ✅ After b: commit the plan, then `/lighthouse-write-handoff` with the choice review, controller (if present) or interactive · ❌ SDD in the same session, or skip the plan review without a decision of the user
+- ✅ After b: write the plan (commit it only when it is tracked), then `/lighthouse-write-handoff` with the choice review, controller (if present) or interactive · ❌ SDD in the same session, or skip the plan review without a decision of the user
+- ✅ After an approved spec at 4c: `/lighthouse-review-spec` (if installed) in the same session, then the choice interactive or controller · ❌ ask whether to review, or start `superpowers:writing-plans` before the review
+- ✅ `lighthouse route-mark` after the route line, when the route runs · ❌ a hand-built marker, or a marker on a stop
 - ✅ Name the project path when handing on · ❌ let superpowers choose its own default folder
 - ✅ At 4b/4c call the scout or skip it with a concrete reason · ❌ skip it silently
 - ✅ Leave the pack in context and refer to it with `IMPACT PACK: in context, do not repeat` · ❌ summarise, paraphrase or repeat the pack in the Skill args
@@ -365,7 +428,8 @@ whether gates 1 and 2 fire at all or are dead wood.
 - **A milestone without DoD text does not exist.** If you come across one, report it — hanging
   the issue in it is a guess then.
 - **This skill sets exactly one transition on the board: `To do` → `In progress`** (a legacy `On hold` item too).
+  Plus one comment by `route-mark`.
   No other status, and one label change: after an approved spec at gate `4c` it takes off
-  `labels.needs_mind` (see Gate 4c below).
+  `labels.needs_session` (see Gate 4c below).
   `Controller` (if present) stays: a handover to the controller. For the rest
   the same line as the board-sweep skill, if present.

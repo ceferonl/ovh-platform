@@ -4,11 +4,23 @@
 `lighthouse config forge.token_env`), else `gh auth token`. In a `lighthouse forge api` path,
 `{owner}` and `{repo}` are filled in from `forge.repo`.
 
+`lighthouse forge visibility` reads `public`, `internal` or `private` from `repos/{owner}/{repo}`.
+`lighthouse forge advisory create` files a private repository security advisory (a draft, visible
+to the maintainers only); it needs a token that may write security advisories. It prints the id, then the url, on two lines;
+without that right it exits non-zero and never falls back to an issue.
+
 ## §board
 
 The board is a GitHub Projects v2 project, configured in `[forge.board]`: `project_number`,
 `project_id`, `status_field_id` and per status name the option ID in `status_options`. Without
 `[forge.board]` there is no board: report `board: skipped — no [forge.board] configured`.
+
+With `[forge] status = "labels"` (*labelstatus*) there is no board table and the status is one
+label per issue (`labels.status_todo`, `labels.status_in_progress`, `labels.status_controller`):
+`lighthouse forge issue status <nr> "<status>"` accepts `To do`, `In progress`, `Controller` (if present) and
+`Done` (removes every status label, closes nothing). Setting a label replaces the whole label set
+in one `PUT`; GitHub creates a label that does not exist yet with a default colour, so create
+them with `lighthouse init --create-labels` to get the right colour.
 
 - Set a status with `lighthouse forge issue status <nr> "<status>"`; it adds the issue to the
   board first. `<status>` is a key of `[forge.board.status_options]`; another name is exit 2 and
@@ -96,6 +108,12 @@ R=$(lighthouse config forge.repo) && gh api "repos/$R/actions/runs/<id>/jobs"
 
 Rerun only the failed jobs of a run: `gh run rerun <id> --failed --repo "$R"`. The roborev review
 comment on a PR comes from `github-actions[bot]`.
+
+## §merge
+
+Squash-merge a green pull request: `gh pr merge <nr> --squash --repo "$R"`, with
+`R=$(lighthouse config forge.repo)`. Leave out `--delete-branch`: the head branch is checked out in
+a worktree, and `gh` then tries to switch away from it.
 
 ## §workflows
 
