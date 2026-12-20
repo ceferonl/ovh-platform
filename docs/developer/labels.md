@@ -14,10 +14,10 @@ the wait axis at most one label stands, and `blocked-issue` wins only over `bloc
 
 | Axis | Label | Color | Binds when |
 |---|---|---|---|
-| think | `needs-mind` | `FBCA04` | The maintainer has to think: what and why are not sharp yet, or one choice by the maintainer blocks |
+| think | `needs-session` | `FBCA04` | The maintainer has to think: what and why are not sharp yet, or one choice by the maintainer blocks |
 | wait | `blocked-issue` | `D93F0B` | Waits on another issue in this repository |
 | wait | `blocked-external` | `D93F0B` | Waits on a third party, API, vendor or delivery |
-| do | `needs-hands` | `FBCA04` | The maintainer must configure, enter, connect, purchase, run or test something, or judge whether the build does what was meant |
+| do | `needs-action` | `FBCA04` | The maintainer must configure, enter, connect, purchase, run or test something, or judge whether the build does what was meant |
 
 Amber means the ball is with the maintainer, red means it is outside.
 

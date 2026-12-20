@@ -14,8 +14,8 @@ specs = "docs/specs"
 [labels]
 blocked_issue = "blocked-issue"
 blocked_external = "blocked-external"
-needs_mind = "needs-mind"
-needs_hands = "needs-hands"
+needs_session = "needs-session"
+needs_action = "needs-action"
 area_prefix = "area:"
 
 [test_gate]
