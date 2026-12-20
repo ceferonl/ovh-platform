@@ -41,7 +41,14 @@ De andere SRDP-workflows staan uit in de GitHub-instellingen (taak 3).
 
 ## Besluit
 
-Komt in issue O7 (#16).
+Genomen in O7 (#16) op 2026-12-20.
+
+- Contracttests komen erbij, in issue #39.
+  Een offline pytest valideert de antwoorden van de OEAPI-router (P11) tegen de v6-schema's uit P2.
+  Die test draait in de bestaande CI-job `test`.
+- Een compose-job in CI komt er niet.
+  Zo'n job vraagt een dhi.io-token als repo-secret en veel runner-tijd, en de demo wordt niet onderhouden.
+- De rooktest van de hele stack blijft lokaal, met `just hhs-up` (O4, #13) en de twee doorlopen van het demoscript (P14, #29).
 
 ## Issues (taak 5)
 
