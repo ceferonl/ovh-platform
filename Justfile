@@ -166,14 +166,16 @@ docker-down:
 # SPDX-License-Identifier: MPL-2.0 (HHs demo recipes)
 # Explicit -f files make Compose ignore COMPOSE_FILE, so a local extra file goes in this variable.
 hhs_compose := "docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.hhs.yml"
+# Login V2 picks http for a public host with "localhost" in it, see config/traefik/dynamic/hhs-login.yml.
+hhs_login_public_host := "auth." + uppercase(domain)
 
 # Start the Compose stack with the HHs demo override. Pass -d to detach.
 hhs-up *args: docker-tls docker-secrets
-	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false {{hhs_compose}} up --build {{args}}
+	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} up --build {{args}}
 
 # Stop the HHs demo stack, including the services only the override defines.
 hhs-down:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' {{hhs_compose}} down --remove-orphans
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
 
 # ─── Beelink (rootless Docker, loopback only) ────────────────────────────────
 
