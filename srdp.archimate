@@ -42,10 +42,10 @@ https://docs.marimo.io/guides/wasm/</documentation>
       <documentation>https://quarto.org/docs/websites/</documentation>
     </element>
     <element xsi:type="archimate:DataObject" name="marimo static website" id="id-2492a959ef8e4ba6a1843a36d278bc53">
-      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-storage-s3-static-website?id=kb_article_view&amp;sysparm_article=KB0058097</documentation>
+      <documentation>https://docs.ovhcloud.com/en/guides/storage-and-backup/object-storage/s3-website</documentation>
     </element>
     <element xsi:type="archimate:DataObject" name="Quarto static website" id="id-0a3bb13ff38d4f07af0124e37867816f">
-      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-storage-s3-static-website?id=kb_article_view&amp;sysparm_article=KB0058097</documentation>
+      <documentation>https://docs.ovhcloud.com/en/guides/storage-and-backup/object-storage/s3-website</documentation>
     </element>
     <element xsi:type="archimate:ApplicationComponent" name="FastAPI" id="id-7941e8345d394530b47698452038d80b">
       <documentation>In future, we can use FastAPI to provide controlled access to the lakehouse.
@@ -57,16 +57,16 @@ https://fastapi.tiangolo.com/</documentation>
   </folder>
   <folder name="Technology &amp; Physical" id="id-ba9ad2c1c1f04016a1f33203cedcdfde" type="technology">
     <element xsi:type="archimate:TechnologyService" name="Container Registry" id="id-66d7b0f2b3c7456da7bc87bf388dadbc">
-      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-private-registry-creation?id=kb_article_view&amp;sysparm_article=KB0050335</documentation>
+      <documentation>https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-private-registry/creation</documentation>
     </element>
     <element xsi:type="archimate:CommunicationNetwork" name="VPC" id="id-b7030ff59c8643d390d8896319ea1687">
-      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-network-vrack?id=kb_article_view&amp;sysparm_article=KB0050239</documentation>
+      <documentation>https://docs.ovhcloud.com/en/guides/public-cloud/network-services/vrack</documentation>
     </element>
     <element xsi:type="archimate:Node" name="Kubernetes cluster" id="id-d42bf404c9514646b2dd53efaf2aec14">
-      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-kubernetes-create-cluster?id=kb_article_view&amp;sysparm_article=KB0037357</documentation>
+      <documentation>https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/create-cluster</documentation>
     </element>
     <element xsi:type="archimate:TechnologyService" name="Object Storage" id="id-8adf065b24c741f1af45d71f89eb59ff">
-      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-storage-s3-getting-started-object-storage?id=kb_article_view&amp;sysparm_article=KB0034674
+      <documentation>https://docs.ovhcloud.com/en/guides/storage-and-backup/object-storage/s3-getting-started-with-object-storage
 
 Object Storage is used for all data following lakehouse architecture.
 Object Storage serves statis websites </documentation>
