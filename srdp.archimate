@@ -27,7 +27,6 @@ Use DuckLake for tabular data.</documentation>
     </element>
     <element xsi:type="archimate:DataObject" name="ducklake-storage" id="id-4ebfca7e7af4422fb78879767b62a890"/>
     <element xsi:type="archimate:ApplicationComponent" name="Dagster serverless job" id="id-5a19912e4d6e46d39e6107349b79db52">
-      <documentation>https://www.scaleway.com/en/docs/tutorials/dagster-serverless-jobs/</documentation>
     </element>
     <element xsi:type="archimate:DataObject" name="non-tabular data" id="id-346da0357e8a4208adf56b672ef49dc2">
       <documentation>non-tabular data is stored directly on Object Storage</documentation>
@@ -43,10 +42,10 @@ https://docs.marimo.io/guides/wasm/</documentation>
       <documentation>https://quarto.org/docs/websites/</documentation>
     </element>
     <element xsi:type="archimate:DataObject" name="marimo static website" id="id-2492a959ef8e4ba6a1843a36d278bc53">
-      <documentation>https://www.scaleway.com/en/docs/object-storage/api-cli/bucket-website-api/</documentation>
+      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-storage-s3-static-website?id=kb_article_view&amp;sysparm_article=KB0058097</documentation>
     </element>
     <element xsi:type="archimate:DataObject" name="Quarto static website" id="id-0a3bb13ff38d4f07af0124e37867816f">
-      <documentation>https://www.scaleway.com/en/docs/object-storage/api-cli/bucket-website-api/</documentation>
+      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-storage-s3-static-website?id=kb_article_view&amp;sysparm_article=KB0058097</documentation>
     </element>
     <element xsi:type="archimate:ApplicationComponent" name="FastAPI" id="id-7941e8345d394530b47698452038d80b">
       <documentation>In future, we can use FastAPI to provide controlled access to the lakehouse.
@@ -58,25 +57,21 @@ https://fastapi.tiangolo.com/</documentation>
   </folder>
   <folder name="Technology &amp; Physical" id="id-ba9ad2c1c1f04016a1f33203cedcdfde" type="technology">
     <element xsi:type="archimate:TechnologyService" name="Container Registry" id="id-66d7b0f2b3c7456da7bc87bf388dadbc">
-      <documentation>https://www.scaleway.com/en/docs/container-registry/</documentation>
+      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-private-registry-creation?id=kb_article_view&amp;sysparm_article=KB0050335</documentation>
     </element>
     <element xsi:type="archimate:CommunicationNetwork" name="VPC" id="id-b7030ff59c8643d390d8896319ea1687">
-      <documentation>https://www.scaleway.com/en/docs/vpc/</documentation>
+      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-network-vrack?id=kb_article_view&amp;sysparm_article=KB0050239</documentation>
     </element>
     <element xsi:type="archimate:Node" name="Kubernetes cluster" id="id-d42bf404c9514646b2dd53efaf2aec14">
-      <documentation>https://www.scaleway.com/en/docs/kubernetes/how-to/create-cluster/</documentation>
+      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-kubernetes-create-cluster?id=kb_article_view&amp;sysparm_article=KB0037357</documentation>
     </element>
     <element xsi:type="archimate:TechnologyService" name="Object Storage" id="id-8adf065b24c741f1af45d71f89eb59ff">
-      <documentation>https://www.scaleway.com/en/docs/object-storage/
+      <documentation>https://help.ovhcloud.com/csm/en-public-cloud-storage-s3-getting-started-object-storage?id=kb_article_view&amp;sysparm_article=KB0034674
 
 Object Storage is used for all data following lakehouse architecture.
 Object Storage serves statis websites </documentation>
     </element>
     <element xsi:type="archimate:TechnologyService" name="Serverless Jobs" id="id-78c21fd5801c4a50addc6f77f859bf27">
-      <documentation>https://www.scaleway.com/en/docs/serverless-jobs/
-https://www.scaleway.com/en/docs/serverless-jobs/reference-content/jobs-limitations/
-
-Note: Scaleway does not support use of VPC for Serverless Jobs https://www.scaleway.com/en/docs/serverless-jobs/faq/#how-can-i-configure-access-to-a-private-network-or-virtual-private-cloud-vpc</documentation>
     </element>
   </folder>
   <folder name="Motivation" id="id-4dd401344a074b2b8cf6d451a115e4e1" type="motivation"/>
