@@ -1,4 +1,4 @@
-# Runbook: SRDP-compose op de Beelink
+# Runbook voor de SRDP-compose op de Beelink
 
 Deze pagina beschrijft hoe de demo-stack op de Beelink start, draait en stopt.
 De stack draait onder de rootless Docker-engine van gebruiker `srdp`.
@@ -18,7 +18,8 @@ Doe deze stappen één keer.
    Herstart daarna als `srdp` de rootless Docker-engine met `systemctl --user restart docker`.
 2. Zet als admin `uv`, `just` en `mkcert` in het pad van `srdp`.
 3. Clone als `srdp` de repo in de home van `srdp`.
-   Alleen `srdp` kan bij de Docker-socket van `srdp`, dus `srdp` bezit de checkout.
+   Alleen `srdp` kan bij de Docker-socket van `srdp`.
+   Daarom bezit `srdp` de checkout.
 4. Log als `srdp` in op `dhi.io` met `just dhi-login`.
 5. Maak als `srdp` de mkcert-CA met `mkcert -install`.
    De stap naar de trust store van het systeem faalt, omdat `srdp` geen sudo heeft.
@@ -46,9 +47,15 @@ Doe deze stappen één keer.
 Doe deze stappen als `srdp` in de checkout.
 
 1. Start de stack met `just beelink-up`.
-   Het recept maakt `deploy/docker/.env` en de certificaten aan als ze ontbreken.
-2. Wacht tot `docker compose ps` in `deploy/docker` elke dienst `healthy` of `running` toont.
-   Zet daarvoor eerst `COMPOSE_FILE` zoals `just --evaluate beelink_compose_files` het toont.
+   Het recept maakt `deploy/docker/.env` aan als het ontbreekt.
+   Het recept geeft de certificaten bij elke start opnieuw uit.
+2. Controleer in `deploy/docker` de status van de stack.
+
+   ```bash
+   COMPOSE_FILE="$(just --evaluate beelink_compose_files)" SRDP_DOMAIN="$(just --evaluate domain)" docker compose ps
+   ```
+
+   Elke dienst moet `healthy` of `running` tonen.
 3. Stel de OIDC-app van oauth2-proxy in met `just beelink-oidc`.
 4. Stop de stack met `just beelink-down`.
 
@@ -64,13 +71,15 @@ Zet `SRDP_BIND_ADDRESS` in `deploy/docker/.env` alleen als Traefik op een ander 
    CAROOT="<map>" mkcert -install
    ```
 
-3. Open de tunnel, met `<beelink>` als je eigen SSH-alias.
+3. Open de tunnel.
 
    ```bash
    ssh -N -L 127.0.0.1:443:127.0.0.1:443 <beelink>
    ```
 
-   Faalt de bind op poort 443, start de tunnel dan met `sudo` en geef je SSH-config mee met `-F "$HOME/.ssh/config"`.
+   Vervang `<beelink>` door je eigen SSH-alias.
+   Faalt de bind op poort 443, start de tunnel dan met `sudo`.
+   Geef daarbij je SSH-config mee met `-F "$HOME/.ssh/config"`.
 4. Open `https://dagster.srdp.localhost` in de browser en log in via Zitadel.
 
 Poort 443 op de Mac is bezet zolang de tunnel open is.
