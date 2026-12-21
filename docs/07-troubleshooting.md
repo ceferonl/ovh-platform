@@ -81,7 +81,7 @@ icon: lucide/life-buoy
 
 - Symptom: `tofu destroy` fails on the cluster or on the DuckLake bucket.
 - Cause: MKS creates a load balancer for the Traefik `LoadBalancer` Service, and OpenTofu does not track it. A bucket with objects cannot be deleted.
-- Fix: `just prod-destroy` deletes the Traefik Service and waits 30 seconds before `tofu destroy`. If the load balancer is still there, delete it in the OVHcloud Control Panel under Public Cloud, Load Balancer. Empty the DuckLake bucket in the Control Panel under Object Storage. Then run `just prod-destroy` again.
+- Fix: `just prod-destroy` deletes the Traefik Service and waits 30 seconds before `tofu destroy`. If the load balancer is still there, delete it in the OVHcloud Control Panel under Public Cloud, Load Balancer. The DuckLake bucket must be empty before `tofu destroy`. Empty it in the Control Panel under Object Storage, or with an S3 client and the writer key. Then run `just prod-destroy` again. The state bucket stays.
 
 ### Traefik stuck in Init
 

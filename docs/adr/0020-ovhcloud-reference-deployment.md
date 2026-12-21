@@ -44,16 +44,20 @@ A private network at OVHcloud needs a vRack and a gateway, which is an extra ord
 The stack in `deploy/opentofu/ovhcloud/` keeps its state in OVHcloud Object Storage through the `s3` backend.
 A small bootstrap stack in `deploy/opentofu/ovhcloud/bootstrap/` creates that bucket with local state, because a bucket cannot hold its own state.
 The bootstrap also creates an S3 user with a policy that only allows the state bucket.
+The bootstrap state lives outside the checkout in `~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate`, which `just prod-bootstrap` passes to the `local` backend.
+The backend file `deploy/opentofu/ovhcloud/backend.hcl` is a symlink to `~/.config/srdp-hhs/ovhcloud-backend.hcl` with mode 600.
 
 The OVH provider logs in with an OAuth2 service account.
 An IAM policy limits that account to one Public Cloud project.
 The real values live outside the repository in `~/.config/srdp-hhs/ovhcloud.secrets` with mode 600, and `deploy/opentofu/ovhcloud/secrets.sh` is a symlink to that file.
+The project ID is in `TF_VAR_service_name`, which differs from the `OVH_CLOUD_PROJECT_SERVICE` of spec §2.2, because every resource reads the project from `var.service_name`.
 `secrets.sh.example` and `backend.hcl.example` only hold `CHANGE_ME_*` values.
 
 ### DuckLake storage
 
 The main stack creates a DuckLake bucket and two S3 users.
 The writer may read and write the bucket, and the reader may only read it.
+The DuckLake bucket has no versioning, so `tofu destroy` can delete it once the operator has emptied it.
 The operator puts their keys in the Secrets `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader`, as `docs/06-deployment.md` describes.
 
 ### GitOps and SRDP
@@ -74,7 +78,8 @@ The code stays in `deploy/opentofu/ovhcloud/`.
 - Good, because `just prod-destroy` stops the costs and the same recipes rebuild the cluster.
 - Good, because the state lives in a versioned bucket outside the operator's laptop.
 - Bad, because the nodes and the Kubernetes API are public.
-- Bad, because the bootstrap state with the S3 keys of the state user stays on the operator's laptop.
+- Bad, because the bootstrap state with the S3 keys of the state user stays on the operator's laptop, in `~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate`.
+  The operator reads the bootstrap outputs with `tofu output` in `deploy/opentofu/ovhcloud/bootstrap`, after a `tofu init` with that path.
 - Bad, because the operator creates the Secrets by hand, since External Secrets Operator has no store yet.
 
 ### Moved to path C
@@ -93,8 +98,9 @@ The pull request of issue #55 records each outcome.
 
 - The name of the MKS region in the EU and its S3 endpoint, in the form `s3.<region>.io.cloud.ovh.net`.
 - The MKS plan and the cheapest node flavor that carries SRDP.
-- Whether OVHcloud Object Storage supports the conditional writes that `use_lockfile` needs. Without them, the backend runs without a lock and with one operator.
+- Whether OVHcloud Object Storage supports the conditional writes that `use_lockfile` needs. Without them, the operator sets `use_lockfile = false` in `versions.tf`, and the backend runs without a lock and with one operator.
 - Whether `kubeconfig_attributes` of `ovh_cloud_project_kube` are base64-encoded, as the `helm` provider configuration assumes.
+- Whether the first apply can configure the `helm` provider while the cluster does not exist yet. If it fails on an unknown provider configuration, the operator runs `tofu apply -target=ovh_cloud_project_kube_nodepool.default` and then a full apply.
 - Whether `just prod-uninstall` releases the OVHcloud load balancer within 30 seconds.
 
 ## More Information

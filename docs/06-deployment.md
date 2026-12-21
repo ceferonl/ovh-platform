@@ -26,7 +26,7 @@ The bootstrap stack in `deploy/opentofu/ovhcloud/bootstrap/` creates these resou
 The main stack in `deploy/opentofu/ovhcloud/` keeps its state in that bucket and creates:
 
 - An MKS cluster with one node pool that scales from one to three nodes.
-- A versioned DuckLake bucket, a writer S3 user and a reader S3 user, each with a policy on that bucket.
+- A DuckLake bucket, a writer S3 user and a reader S3 user, each with a policy on that bucket.
 - Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/prod`.
 
 PostgreSQL runs **in-cluster** through the Bitnami Helm chart.
@@ -56,27 +56,49 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 just prod-bootstrap
 ```
 
-Put the S3 keys of the state user in the secrets file:
+The recipe keeps the bootstrap state outside the repository, in `~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate`.
+That state holds the S3 keys of the state user, so keep the file on your machine.
+
+Write the S3 keys of the state user into the secrets file.
+The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/srdp-hhs/ovhcloud.secrets`.
+They do not show the keys.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
-tofu output -raw state_access_key_id       # value of AWS_ACCESS_KEY_ID
-tofu output -raw state_secret_access_key   # value of AWS_SECRET_ACCESS_KEY
+tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
+tofu output -json | uv run --no-project python -c '
+import json, pathlib, re, sys
+outputs = json.load(sys.stdin)
+path = pathlib.Path.home() / ".config/srdp-hhs/ovhcloud.secrets"
+text = path.read_text()
+for name, key in (("AWS_ACCESS_KEY_ID", "state_access_key_id"), ("AWS_SECRET_ACCESS_KEY", "state_secret_access_key")):
+    line = "export %s=\"%s\"" % (name, outputs[key]["value"])
+    text, count = re.subn("^export %s=.*$" % name, lambda _: line, text, flags=re.MULTILINE)
+    if count != 1:
+        sys.exit("%s is not in %s" % (name, path))
+path.write_text(text)
+'
 cd -
 ```
 
-Copy each value into `~/.config/srdp-hhs/ovhcloud.secrets`.
-Do not paste the values in a chat, an issue or a log.
-The bootstrap state in `deploy/opentofu/ovhcloud/bootstrap/terraform.tfstate` also holds these keys, so keep that file on your machine and out of git.
+Do not print these values.
+Do not paste them in a chat, an issue or a log.
 
 ## 3) Configure the backend
 
+Create the backend file outside the repository, with mode 600, and link it into the stack:
+
 ```bash
-cp deploy/opentofu/ovhcloud/backend.hcl.example deploy/opentofu/ovhcloud/backend.hcl
+cp deploy/opentofu/ovhcloud/backend.hcl.example ~/.config/srdp-hhs/ovhcloud-backend.hcl
+chmod 600 ~/.config/srdp-hhs/ovhcloud-backend.hcl
+ln -s ~/.config/srdp-hhs/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
 ```
 
-Fill in `backend.hcl` with the bootstrap outputs `state_bucket`, `s3_region` and `s3_endpoint`.
-`backend.hcl` is gitignored.
+Read the bootstrap outputs `state_bucket`, `s3_region` and `s3_endpoint` with `tofu output`.
+Run it in `deploy/opentofu/ovhcloud/bootstrap`, after the same `tofu init` as in section 2.
+`tofu output` hides the two sensitive key outputs.
+Fill in the three values in `~/.config/srdp-hhs/ovhcloud-backend.hcl`.
+The symlink `deploy/opentofu/ovhcloud/backend.hcl` is gitignored.
 
 ## 4) Provision the cluster
 
@@ -93,18 +115,19 @@ The node list shows the nodes as `Ready`.
 
 The DuckLake keys come from the outputs of the main stack.
 Process substitution keeps the keys out of the process list.
+You can run the commands again, because `kubectl apply` replaces a Secret that exists.
 
 ```bash
 cd deploy/opentofu/ovhcloud
 source ./secrets.sh
 export KUBECONFIG="$PWD/kubeconfig.yaml"
 kubectl create namespace srdp --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n srdp create secret generic srdp-ducklake-s3-writer \
+kubectl -n srdp create secret generic srdp-ducklake-s3-writer --dry-run=client -o yaml \
   --from-file=key-id=<(tofu output -raw ducklake_writer_access_key_id) \
-  --from-file=secret=<(tofu output -raw ducklake_writer_secret_access_key)
-kubectl -n srdp create secret generic srdp-ducklake-s3-reader \
+  --from-file=secret=<(tofu output -raw ducklake_writer_secret_access_key) | kubectl apply -f -
+kubectl -n srdp create secret generic srdp-ducklake-s3-reader --dry-run=client -o yaml \
   --from-file=key-id=<(tofu output -raw ducklake_reader_access_key_id) \
-  --from-file=secret=<(tofu output -raw ducklake_reader_secret_access_key)
+  --from-file=secret=<(tofu output -raw ducklake_reader_secret_access_key) | kubectl apply -f -
 cd -
 ```
 
@@ -118,7 +141,17 @@ KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml uv run --no-project python s
 ```
 
 `srdp-postgres` also needs the key `replication-password`, which the script does not create.
-Add it as section 6 describes.
+Add it with a generated value.
+The command only adds the key when it is missing, and the value stays out of the process list.
+
+```bash
+export KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml
+if [ -z "$(kubectl -n srdp get secret srdp-postgres -o jsonpath='{.data.replication-password}')" ]; then
+  kubectl -n srdp patch secret srdp-postgres --type merge --patch-file <(
+    printf '{"data":{"replication-password":"%s"}}' \
+      "$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 | base64)")
+fi
+```
 
 ## 6) Prepare production Helm values
 
@@ -153,7 +186,7 @@ Add it as section 6 describes.
   No app gets the writer Secret or the Postgres superuser Secret.
 - `values-prod.example.yaml` keeps DuckLake on S3 with no `ducklake-data` volume, so a deploy from it needs both S3 Secrets.
 - With `ducklakeStorage.backend: s3`, Dagster and its run pods get the writer key and the four apps get the read-only key.
-  Give the reader key read access to the lake prefix only, because a SQL console like duckdb-ui runs with the full authority of its key.
+  Give the reader key read access to the DuckLake bucket only, because a SQL console like duckdb-ui runs with the full authority of its key.
 
 - Zitadel never gets the Postgres superuser password.
   The `srdp-setup` Job creates the `zitadel` role from `db-password` in `srdp-zitadel`, and Zitadel logs in with that same value.
@@ -233,7 +266,7 @@ just prod-full
 
 # 2. State bucket and backend (first time only, sections 2 and 3)
 just prod-bootstrap
-# → Put the state keys in the secrets file and fill in backend.hcl
+# → Write the state keys into the secrets file and fill in the backend file (sections 2 and 3)
 
 # 3. Cluster (from repo root)
 just prod-apply
@@ -302,7 +335,8 @@ backup:
 
 All four databases (Zitadel, Dagster, Marquez, DuckLake catalog) are backed up because they share the same PostgreSQL instance. The `resourcePolicy: keep` ensures backup PVCs survive accidental `helm uninstall`.
 
-For DuckLake data files on object storage, enable bucket versioning on your provider to allow file-level recovery.
+For DuckLake data files on object storage, bucket versioning on your provider allows file-level recovery.
+The OVHcloud demo stack does not version the DuckLake bucket, because a versioned bucket keeps old object versions and `tofu destroy` only deletes an empty bucket.
 
 | Scenario | Recovery |
 |:---|:---|
@@ -311,6 +345,10 @@ For DuckLake data files on object storage, enable bucket versioning on your prov
 | Full cluster loss | Re-provision with OpenTofu, restore PostgreSQL, data files on object storage |
 
 ## 8) Clean up
+
+Empty the DuckLake bucket first, because `tofu destroy` cannot delete a bucket that holds objects.
+Empty it in the OVHcloud Control Panel under Object Storage, or with an S3 client and the writer key.
+Then run the recipe:
 
 ```bash
 just prod-destroy
@@ -330,8 +368,6 @@ sleep 30
 helm uninstall srdp -n srdp
 kubectl delete jobs --all -n srdp
 kubectl delete pvc --all -n srdp
-cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu destroy -auto-approve
+cd deploy/opentofu/ovhcloud && source ./secrets.sh
+tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```
-
-`tofu destroy` cannot delete a bucket that still holds objects.
-Empty the DuckLake bucket first in the OVHcloud Control Panel, or with an S3 client and the writer key.
