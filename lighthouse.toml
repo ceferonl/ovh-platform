@@ -19,7 +19,6 @@ blocked_issue = "blocked-issue"
 blocked_external = "blocked-external"
 needs_session = "needs-session"
 needs_action = "needs-action"
-area_prefix = "area:"
 
 [test_gate]
 # The pack selector runs only the test files of the commit; CI runs the whole suite (CorneeldH/lighthouse#1094).
