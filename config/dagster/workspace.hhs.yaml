@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MPL-2.0
+load_from:
+  - grpc_server:
+      host: srdp-dagster-code
+      port: 3030
+      location_name: cbs-example
+  - grpc_server:
+      host: srdp-dagster-code-hhs
+      port: 3031
+      location_name: hhs-hr

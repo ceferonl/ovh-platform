@@ -17,3 +17,6 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `lighthouse.toml`, `.lighthouse/`, `.claude/{hooks,skills,agents}/`, `docs/developer/`, `.gitattributes` | nieuw | `lighthouse init`; zie `docs/reference/lighthouse-init.md` | nee |
 | `.gitignore` | regel `.agents` verwijderd, `.agent` blijft | Lighthouse spiegelt de skills naar `.agents/skills/` voor Codex en OpenCode, en de manifest volgt die bestanden. Zonder deze wijziging weigert `init --upgrade` in elke verse worktree (CorneeldH/lighthouse#1056). | nee |
 | `.agents/skills/` | nieuw | `lighthouse init`; de spiegel van `.claude/skills/`. `lighthouse-python-standard` noemt ty 0.0.100, net als de `.claude`-versie (CorneeldH/lighthouse#1055). | nee |
+| `Justfile` | recepten `hhs-up` en `hhs-down` | de stack met de override starten en stoppen | nee |
+| `pyproject.toml`, `uv.lock` | extra `hhs` met `dlt[ducklake]` | ingestie naar brons (B9) | nee |
+| `deploy/docker/docker-compose.hhs.yml` (nieuw) | override; `postgres` krijgt `max_connections=200`, `dagster-code` een healthcheck met `start_period: 120s` en `timeout: 10s` | code location `hhs-hr`, bron-Postgres, pool-fix past (spec §5); twee code servers die tegelijk starten, haalden het standaardvenster van één minuut niet | nee |
