@@ -34,7 +34,7 @@ Chosen option: "Operator access through the Kubernetes API or the host, without 
 - On Kubernetes, an operator uses `kubectl` with the kubeconfig of the deployment. `kubectl port-forward` opens the read-write Dagster and the other operator tools.
 - On Compose, an operator uses a shell on the host and the Dagster CLI in the containers.
 - No operator path depends on Zitadel. The login only protects browser routes.
-- A reference deployment can add a browser route for operators, such as the private Traefik in [ADR-0019](./0019-scaleway-reference-deployment.md). `kubectl port-forward` must keep working next to it.
+- A reference deployment can add a browser route for operators, such as the private Traefik that the superseded [ADR-0019](./0019-scaleway-reference-deployment.md) proposed. `kubectl port-forward` must keep working next to it.
 - How operators reach the Kubernetes API is a choice of the deployment, such as a mesh, a VPN or an IP allowlist.
 
 ### CI of the core
@@ -72,9 +72,9 @@ Chosen option: "Operator access through the Kubernetes API or the host, without 
 ### An operator VPN in the core
 
 - Good, because every deployment gets the same operator path.
-- Bad, because the operator network differs per deployment, such as Headscale on Scaleway or a VPN of the customer.
+- Bad, because the operator network differs per deployment, such as a Headscale mesh or a VPN of the customer.
 - Bad, because Compose on a single host gains nothing from it.
 
 ## Related
 
-[ADR-0002](./0002-api-and-access-strategy.md) (zero trust), [ADR-0014](./0014-ingress-and-login.md) (ingress and login), [ADR-0016](./0016-releases-and-delivery.md) (releases and delivery), [ADR-0017](./0017-core-platform-and-reference-deployments.md) (core and reference deployments), [ADR-0019](./0019-scaleway-reference-deployment.md) (Scaleway reference deployment).
+[ADR-0002](./0002-api-and-access-strategy.md) (zero trust), [ADR-0014](./0014-ingress-and-login.md) (ingress and login), [ADR-0016](./0016-releases-and-delivery.md) (releases and delivery), [ADR-0017](./0017-core-platform-and-reference-deployments.md) (core and reference deployments), [ADR-0020](./0020-ovhcloud-reference-deployment.md) (OVHcloud reference deployment).

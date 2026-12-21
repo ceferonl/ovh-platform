@@ -40,7 +40,7 @@ Chosen option: "Postgres in the cluster by default, with an external Postgres as
 - Each app connects with its own role. A connection to an external Postgres uses TLS.
 
 With the in-cluster Postgres, the operators of a deployment own the backups and restores of the platform state.
-A reference deployment that wants managed backups uses the external option, as [ADR-0019](./0019-scaleway-reference-deployment.md) shows for Scaleway.
+A reference deployment that wants managed backups uses the external option.
 
 ### What the core needs from the network
 
@@ -113,4 +113,4 @@ On Compose, the Compose networks separate the services, as [ADR-0018](./0018-dep
 
 ## Related
 
-[ADR-0006](./0006-deployment-and-project-isolation-model.md) (deployment as the isolation unit), [ADR-0014](./0014-ingress-and-login.md) (ingress and login), [ADR-0017](./0017-core-platform-and-reference-deployments.md) (core and reference deployments), [ADR-0018](./0018-deployment-target-support.md) (support for Compose and Kubernetes), [ADR-0019](./0019-scaleway-reference-deployment.md) (Scaleway reference deployment).
+[ADR-0006](./0006-deployment-and-project-isolation-model.md) (deployment as the isolation unit), [ADR-0014](./0014-ingress-and-login.md) (ingress and login), [ADR-0017](./0017-core-platform-and-reference-deployments.md) (core and reference deployments), [ADR-0018](./0018-deployment-target-support.md) (support for Compose and Kubernetes), [ADR-0020](./0020-ovhcloud-reference-deployment.md) (OVHcloud reference deployment).

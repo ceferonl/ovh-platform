@@ -16,12 +16,13 @@ Always use `just`. Run `just` at the repo root to list all commands.
 
 Never commit secrets. These are gitignored:
 
-- `.env`, `secrets.sh`, `values-prod.yaml`, `kubeconfig.yaml`, `certs/`
+- `.env`, `secrets.sh`, `backend.hcl`, `values-prod.yaml`, `kubeconfig.yaml`, `certs/`
 
 Work from example counterparts:
 
 - `deploy/docker/.env.example` → `deploy/docker/.env`
-- `deploy/opentofu/scaleway/secrets.sh.example` → secrets.sh
+- `deploy/opentofu/ovhcloud/secrets.sh.example` → secrets.sh
+- `deploy/opentofu/ovhcloud/backend.hcl.example` → backend.hcl (symlink to `~/.config/srdp-hhs/ovhcloud-backend.hcl`)
 - `deploy/kubernetes/srdp-chart/values-prod.example.yaml` → values-prod.yaml
 
 Placeholders use the `CHANGE_ME_*` prefix convention.

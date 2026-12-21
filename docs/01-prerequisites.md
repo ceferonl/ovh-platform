@@ -32,7 +32,7 @@ Install each tool following its own instructions.
 
 ### Additional tools for production
 
-- [OpenTofu](https://opentofu.org/docs/intro/install/), for infrastructure provisioning on Scaleway Kapsule.
+- [OpenTofu](https://opentofu.org/docs/intro/install/) 1.10 or later, for infrastructure provisioning on OVHcloud Managed Kubernetes.
 
 ### Tested with
 

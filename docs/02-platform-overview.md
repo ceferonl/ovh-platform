@@ -28,7 +28,7 @@ The core owns the behavior that every project relies on, including sign-in, API 
 The core also defines what it needs from the environment, such as database privileges and credential names.
 Operators choose their cloud, GitOps tooling, PostgreSQL hosting, secret store and maintenance access method.
 They approve administrator access and own backups and recovery.
-A reference deployment shows one way to provide that environment, and the [current Scaleway runbook](06-deployment.md) is the first example.
+A reference deployment shows one way to provide that environment, and the [OVHcloud runbook](06-deployment.md) is the current example.
 Each reference deployment gets its own folder under `reference-deployments/`, and each of its environments pins a published SRDP release.
 The `cbs-example` example project demonstrates a workload on the platform and has no role in provisioning the environment.
 

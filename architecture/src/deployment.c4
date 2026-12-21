@@ -90,7 +90,7 @@ deployment {
   }
 
   cloud-zone = zone 'Cloud provider' {
-    description 'Scaleway today. Other providers supply the same values.'
+    description 'OVHcloud MKS today. Other providers supply the same values.'
 
     object-storage = object-store 'Object storage (S3)' {
       description 'Managed S3 service with a writer key and a reader key.'

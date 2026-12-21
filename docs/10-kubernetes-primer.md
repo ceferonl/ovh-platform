@@ -69,7 +69,7 @@ A **PVC** requests persistent storage that survives a pod restart.
 It is the equivalent of a named volume under `volumes:` in Compose.
 
 Locally a PVC is a folder on your laptop.
-On Scaleway a PVC becomes a Block Storage volume, a virtual disk that stays around while the nodes are off.
+On OVHcloud a PVC becomes a Block Storage volume, a virtual disk that stays around while the nodes are off.
 
 ### Secret and ConfigMap
 
@@ -104,117 +104,96 @@ Those are listed as dependencies in `Chart.yaml`.
 `helm template` shows the YAML Helm would produce without installing anything.
 That is useful for finding mistakes.
 
-## kind and Kapsule
+## kind and MKS
 
 **kind** (Kubernetes IN Docker) runs a real Kubernetes cluster on your laptop.
 Each node is a Docker container.
-**Kapsule** is Scaleway's managed Kubernetes, with real virtual machines as nodes.
+**MKS** (Managed Kubernetes Service) is OVHcloud's managed Kubernetes, with real virtual machines as nodes.
 
 The same chart works on both.
 What sits underneath is different.
 
-| | kind (local) | Kapsule (Scaleway) |
+| | kind (local) | MKS (OVHcloud) |
 |:---|:---|:---|
 | Nodes | Docker containers on your laptop | Virtual machines in a node pool |
-| Control plane | Runs in a container | Managed by Scaleway |
-| Images | `kind load docker-image` from your laptop | Pulled from the Container Registry |
+| Control plane | Runs in a container | Managed by OVHcloud |
+| Images | `kind load docker-image` from your laptop | Pulled from `ghcr.io/srdp-hub` |
 | Load balancer | No real external IP, ports 80 and 443 on your laptop | A real load balancer with a public IP |
 | PVC | Folder on your laptop | Block Storage volume |
 | TLS | mkcert certificates | Let's Encrypt |
-| Secrets | Generated once by `just local-secrets` | From Scaleway Secret Manager through External Secrets |
-| Installing | `helm upgrade --install` from your laptop | Flux pulls it from Git |
+| Secrets | Generated once by `just local-secrets` | Created by the operator before the Helm install |
+| Installing | `helm upgrade --install` from your laptop | `helm upgrade` through the `prod-*` recipes |
 
-If something works in kind, it usually works in Kapsule too.
+If something works in kind, it usually works in MKS too.
 The remaining risks sit in the right-hand column.
 
-## Kapsule in more detail
+## MKS in more detail
 
 ### Node pools and autoscaling
 
-A **node pool** is a group of nodes of the same type.
-Our blueprint has two.
-
-- The **system pool** always runs, with the fixed components such as Traefik, Zitadel, Postgres and the apps.
-- The **compute pool** uses heavy machines with a lot of memory (type POP2), and has a minimum of zero nodes.
-  Kubernetes only starts a node there when a Dagster run needs the room, and removes it again afterwards.
-
-Because an empty pool costs nothing, you can switch the environment off cheaply by setting both pools to zero.
+A **node pool** is a group of nodes of the same flavor.
+Our stack has one pool that scales from one to three nodes.
+Kubernetes adds a node when the pods do not fit, and removes it when the room is no longer needed.
 
 ### Load balancer and nip.io
 
-As soon as Traefik gets its `LoadBalancer` Service, Scaleway creates a load balancer with a public IP address, for example `51.15.1.2`.
+As soon as Traefik gets its `LoadBalancer` Service, OVHcloud creates a load balancer with a public IP address, for example `51.15.1.2`.
 `nip.io` is a free service that makes any name containing an IP point to that IP.
 So `dagster.51.15.1.2.nip.io` automatically goes to `51.15.1.2`.
 This gives us web addresses without having to arrange our own domain.
 
-## The blueprint: hub and spoke
+## The OVHcloud stack
 
-The blueprint in `deploy/scaleway/` spreads the infrastructure over several Scaleway **Projects**.
-A Project is a separate space inside your Scaleway account, with its own permissions and its own billing line.
+The stack in `deploy/opentofu/ovhcloud/` uses one OVHcloud **Public Cloud project**.
+A Public Cloud project is a separate space inside your OVHcloud account, with its own permissions and its own billing line.
+It holds the MKS cluster, the DuckLake bucket and the S3 users.
+A small bootstrap stack in `deploy/opentofu/ovhcloud/bootstrap/` first creates the bucket for the OpenTofu state.
 
-- The **hub** holds what all environments share, such as the Container Registry.
-- A **spoke** is one environment, such as `dev`.
-  It holds the Kapsule cluster, the lakehouse bucket, Secret Manager and the IAM keys.
+### Object Storage users
 
-The picture comes from a wheel.
-The hub sits in the middle and the spokes are the spokes.
-Adding `stage` or `prod` later means adding another spoke.
+OVHcloud Object Storage speaks the S3 protocol.
+Each S3 user gets its own keys and a policy that limits it to one bucket.
+The writer may read and write the DuckLake bucket, and the reader may only read it.
 
-### Container Registry
+### What comes later
 
-The registry stores our Docker images.
-Locally you build images and use them straight away.
-In the cloud the nodes have to download them, so you push them to the registry first.
-
-### Secret Manager and IAM keys
-
-**Secret Manager** is Scaleway's vault for passwords and keys.
-**IAM** controls who may do what.
-The blueprint creates separate IAM keys that can each do one thing, for example only read and write the bucket, or only pull images.
-
-### The mesh, and why it is off
-
-The blueprint can set up a private network with **Headscale**, a self-hosted variant of Tailscale.
-With it, the nodes and the Kubernetes API are not on the internet, and you can only reach them over a VPN connection.
-That costs about €20 to €25 per month in extra machines.
-
-For this proof of concept we switch the mesh off.
-The Kubernetes API then stays public, but an ACL only lets our own IP address in.
-Users notice nothing, because the web apps go through the load balancer.
-The mesh comes back on as soon as customer data arrives.
+The upstream SRDP blueprint had a hub with shared parts, private nodes and a Headscale mesh for operators.
+This demo leaves those out, so the nodes and the Kubernetes API are public.
+Path C in milestone 1 brings a full production landing zone.
 
 ## GitOps with Flux
 
 Locally you install the chart yourself with `helm upgrade --install`.
-In the cloud **Flux** does it for you.
-Flux runs in the cluster, checks our Git repository every few minutes, and makes sure the cluster matches what is in Git.
+On OVHcloud you do the same through the `prod-*` recipes.
+**Flux** also runs in the cluster.
+It checks our Git repository every few minutes, and makes sure the cluster matches what is in Git.
 This is called **GitOps**.
 
-So you change the cloud environment by pushing a commit.
-Flux reads the `deploy/gitops/clusters/scaleway/dev` folder.
-Among other things it contains a **HelmRelease**, an object that tells Flux "install this chart with these values".
+Flux reads the `deploy/gitops/clusters/ovhcloud/prod` folder.
+That folder installs External Secrets Operator with a **HelmRelease**, an object that tells Flux "install this chart with these values".
+SRDP itself is not in the GitOps tree yet.
 
 ## External Secrets
 
 Secrets must not go into Git, but Flux only reads Git.
 **External Secrets Operator** (ESO) solves this.
 
-- A **ClusterSecretStore** tells ESO how to reach Scaleway Secret Manager.
-- An **ExternalSecret** says "create a Kubernetes Secret with this name, filled with these values from Secret Manager".
+- A **ClusterSecretStore** tells ESO how to reach a secret manager.
+- An **ExternalSecret** says "create a Kubernetes Secret with this name, filled with these values from the secret manager".
 
-Git then only holds a reference to a secret, and the value itself stays in Scaleway.
+Git then only holds a reference to a secret, and the value itself stays in the secret manager.
+The OVHcloud stack does not connect ESO to a secret manager yet, so the operator creates the Secrets by hand.
 
-## Terraform and state
+## OpenTofu and state
 
-The infrastructure itself (cluster, bucket, registry, keys) is described in **Terraform** files.
-Terraform compares that description with what exists at Scaleway, and creates or deletes what is needed.
+The infrastructure itself (cluster, buckets, S3 users) is described in **OpenTofu** files.
+OpenTofu compares that description with what exists at OVHcloud, and creates or deletes what is needed.
 `plan` shows what would change beforehand, and `apply` carries it out.
-The blueprint uses Terraform 1.10.3.
-The older stack in `deploy/opentofu/` uses OpenTofu, which works almost identically.
+OpenTofu is an open-source fork of Terraform and works almost identically.
 
-Terraform remembers what it has created in a **state** file.
-Ours lives in a bucket in the hub.
-The state also contains the generated passwords, so that bucket must stay private.
+OpenTofu remembers what it has created in a **state** file.
+Ours lives in the state bucket that the bootstrap stack creates.
+The state also contains the S3 keys, so that bucket must stay private.
 
 ## kubectl cheat sheet
 
@@ -253,21 +232,20 @@ The state also contains the generated passwords, so that bucket must stay privat
 | Cluster | The group of nodes plus the control plane. |
 | Control plane | The brain of the cluster, including the API server. |
 | Deployment | The description of which pods should run. |
-| ESO | External Secrets Operator, which puts secrets from Secret Manager into the cluster. |
+| ESO | External Secrets Operator, which puts secrets from a secret manager into the cluster. |
 | Flux | The GitOps tool that keeps the cluster in sync with Git. |
 | HelmRelease | A Flux object that installs a chart. |
-| Hub | The shared part of the blueprint. |
 | Ingress | A rule that routes a web address to a Service. |
 | kind | Kubernetes on your laptop, in Docker. |
-| Kapsule | Scaleway's managed Kubernetes. |
+| MKS | OVHcloud's Managed Kubernetes Service. |
 | Namespace | A group inside the cluster. |
 | Node | One machine in the cluster. |
 | Node pool | A group of nodes of the same type. |
 | Object storage | File storage through an S3-compatible API. |
 | Pod | One or more containers that run together. |
+| Public Cloud project | A separate space in an OVHcloud account, with its own permissions and billing. |
 | PVC | A request for persistent storage. |
 | Release | An installed chart. |
 | Service | A fixed name and address for a group of pods. |
-| Spoke | One environment in the blueprint, such as `dev`. |
-| State | The file in which Terraform tracks what it has created. |
+| State | The file in which OpenTofu tracks what it has created. |
 | Values | The settings Helm uses to fill in a chart. |

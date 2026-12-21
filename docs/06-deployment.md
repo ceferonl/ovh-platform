@@ -3,60 +3,157 @@ title: Cloud Deployment
 icon: lucide/cloud-cog
 ---
 
-# Cloud Deployment (Scaleway)
+# Cloud Deployment (OVHcloud)
 
-This runbook describes the current Scaleway setup with OpenTofu and Helm.
-[ADR-0019](adr/0019-scaleway-reference-deployment.md) proposes the design of the Scaleway reference deployment that replaces it.
-[ADR-0017](adr/0017-core-platform-and-reference-deployments.md) moves this runbook to `reference-deployments/scaleway/`.
+This runbook deploys SRDP to OVHcloud Managed Kubernetes Service (MKS) with OpenTofu and Helm.
+[ADR-0020](adr/0020-ovhcloud-reference-deployment.md) describes the design.
+[ADR-0017](adr/0017-core-platform-and-reference-deployments.md) moves this runbook to `reference-deployments/ovhcloud/` later.
 The [platform overview](02-platform-overview.md#core-platform-and-reference-deployments) defines which responsibilities belong to the core and which belong to the operator.
 
-This runbook uses OpenTofu to provision infrastructure and Helm to deploy the chart on Scaleway Kapsule (mutualized). All `just` commands should be run from the **repository root**. Steps that require manual commands specify their working directory explicitly.
+Run all `just` commands from the **repository root**.
+A step that needs another working directory names it.
 
 If you are new to Kubernetes, read the [Kubernetes primer](10-kubernetes-primer.md) first.
 It explains each concept next to its Docker Compose equivalent.
 
 ## What OpenTofu provisions
 
-OpenTofu creates the following resources on Scaleway (nl-ams region):
-- A VPC and private network
-- A Kapsule cluster (mutualized, k8s v1.32) with an autoscaling node pool (PLAY2-MICRO, 1-3 nodes)
-- A security group allowing HTTP/HTTPS traffic
+The bootstrap stack in `deploy/opentofu/ovhcloud/bootstrap/` creates these resources once, with local state:
 
-PostgreSQL runs **in-cluster** via the Bitnami Helm chart (not as a Scaleway managed database). The container registry (`srdp-registry`) must be created beforehand via the Scaleway Console.
+- A versioned bucket for the OpenTofu state of the main stack.
+- An S3 user with keys and a policy that only allows that bucket.
 
-## 1) Prepare cloud credentials
+The main stack in `deploy/opentofu/ovhcloud/` keeps its state in that bucket and creates:
 
-- Copy `deploy/opentofu/scaleway/secrets.sh.example` to `deploy/opentofu/scaleway/secrets.sh` and fill in your Scaleway credentials (SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_PROJECT_ID).
-- Load them before running OpenTofu:
-  ```bash
-  cd deploy/opentofu/scaleway
-  source ./secrets.sh
-  ```
+- An MKS cluster with one node pool that scales from one to three nodes.
+- A DuckLake bucket, a writer S3 user and a reader S3 user, each with a policy on that bucket.
+- Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/prod`.
 
-## 2) Container images
+PostgreSQL runs **in-cluster** through the Bitnami Helm chart.
+The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 
-Every release publishes the platform images and the example project images to `ghcr.io/srdp-hub`, the default registry, so you build and push nothing.
-For your own project or your own changes, build the images in your own CI and push them to your registry.
-Use the Dockerfiles in the `kind-load-images` recipe of the `Justfile`, and set `[deploy] registry` in `srdp.toml` to your registry.
-Quarto is disabled by default (`quarto.enabled: false`) and has no published image.
-`docs/03-configuration.md` explains why.
+## 1) Prepare the OVHcloud account
 
-## 3) Provision infrastructure with OpenTofu
+1. Create a Public Cloud project in the OVHcloud Control Panel.
+2. Add a payment method and a budget alert to the account.
+3. Create a service account, as the [OVHcloud guide for service accounts](https://docs.ovhcloud.com/en/guides/manage-and-operate/api/manage-service-account) describes.
+   Write down its client ID and client secret.
+4. Create an IAM policy that gives the service account all actions on the Public Cloud project, and on nothing else.
+5. Create the secrets file outside the repository, with mode 600:
+   ```bash
+   mkdir -p ~/.config/srdp-hhs
+   cp deploy/opentofu/ovhcloud/secrets.sh.example ~/.config/srdp-hhs/ovhcloud.secrets
+   chmod 600 ~/.config/srdp-hhs/ovhcloud.secrets
+   ln -s ~/.config/srdp-hhs/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
+   ```
+6. In `~/.config/srdp-hhs/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`.
+   Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
+   Leave the two `AWS_*` values for section 2.
+
+## 2) Create the state bucket
 
 ```bash
-cd deploy/opentofu/scaleway
-tofu init -upgrade        # first run only, from deploy/opentofu/scaleway/
-cd ../..                  # back to repo root
+just prod-bootstrap
+```
+
+The recipe keeps the bootstrap state outside the repository, in `~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate`.
+That state holds the S3 keys of the state user, so keep the file on your machine.
+
+Write the S3 keys of the state user into the secrets file.
+The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/srdp-hhs/ovhcloud.secrets`.
+They do not show the keys.
+
+```bash
+cd deploy/opentofu/ovhcloud/bootstrap
+tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
+tofu output -json | uv run --no-project python -c '
+import json, pathlib, re, sys
+outputs = json.load(sys.stdin)
+path = pathlib.Path.home() / ".config/srdp-hhs/ovhcloud.secrets"
+text = path.read_text()
+for name, key in (("AWS_ACCESS_KEY_ID", "state_access_key_id"), ("AWS_SECRET_ACCESS_KEY", "state_secret_access_key")):
+    line = "export %s=\"%s\"" % (name, outputs[key]["value"])
+    text, count = re.subn("^export %s=.*$" % name, lambda _: line, text, flags=re.MULTILINE)
+    if count != 1:
+        sys.exit("%s is not in %s" % (name, path))
+path.write_text(text)
+'
+cd -
+```
+
+Do not print these values.
+Do not paste them in a chat, an issue or a log.
+
+## 3) Configure the backend
+
+Create the backend file outside the repository, with mode 600, and link it into the stack:
+
+```bash
+cp deploy/opentofu/ovhcloud/backend.hcl.example ~/.config/srdp-hhs/ovhcloud-backend.hcl
+chmod 600 ~/.config/srdp-hhs/ovhcloud-backend.hcl
+ln -s ~/.config/srdp-hhs/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
+```
+
+Read the bootstrap outputs `state_bucket`, `s3_region` and `s3_endpoint` with `tofu output`.
+Run it in `deploy/opentofu/ovhcloud/bootstrap`, after the same `tofu init` as in section 2.
+`tofu output` hides the two sensitive key outputs.
+Fill in the three values in `~/.config/srdp-hhs/ovhcloud-backend.hcl`.
+The symlink `deploy/opentofu/ovhcloud/backend.hcl` is gitignored.
+
+## 4) Provision the cluster
+
+```bash
 just prod-apply
+just prod-use-kubeconfig
+KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml kubectl get nodes
 ```
 
-## 4) Export kubeconfig
+The node list shows the nodes as `Ready`.
+`tofu output kubernetes_version` in `deploy/opentofu/ovhcloud` shows the Kubernetes version.
+
+## 5) Create the DuckLake S3 Secrets
+
+The DuckLake keys come from the outputs of the main stack.
+Process substitution keeps the keys out of the process list.
+You can run the commands again, because `kubectl apply` replaces a Secret that exists.
 
 ```bash
-just prod-use-kubeconfig   # from repo root
+cd deploy/opentofu/ovhcloud
+source ./secrets.sh
+export KUBECONFIG="$PWD/kubeconfig.yaml"
+kubectl create namespace srdp --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n srdp create secret generic srdp-ducklake-s3-writer --dry-run=client -o yaml \
+  --from-file=key-id=<(tofu output -raw ducklake_writer_access_key_id) \
+  --from-file=secret=<(tofu output -raw ducklake_writer_secret_access_key) | kubectl apply -f -
+kubectl -n srdp create secret generic srdp-ducklake-s3-reader --dry-run=client -o yaml \
+  --from-file=key-id=<(tofu output -raw ducklake_reader_access_key_id) \
+  --from-file=secret=<(tofu output -raw ducklake_reader_secret_access_key) | kubectl apply -f -
+cd -
 ```
 
-## 5) Prepare production Helm values
+Set `ducklakeStorage.s3.bucket`, `endpoint` and `region` in `values-prod.yaml` to the outputs `ducklake_bucket`, `s3_host` and `s3_region`.
+
+For a demo cluster, generate the other Secrets after the S3 Secrets exist.
+The script keeps every value that exists, so the OVHcloud keys stay.
+
+```bash
+KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml uv run --no-project python src/srdp/setup/local_secrets.py kind srdp
+```
+
+`srdp-postgres` also needs the key `replication-password`, which the script does not create.
+Add it with a generated value.
+The command only adds the key when it is missing, and the value stays out of the process list.
+
+```bash
+export KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml
+if [ -z "$(kubectl -n srdp get secret srdp-postgres -o jsonpath='{.data.replication-password}')" ]; then
+  kubectl -n srdp patch secret srdp-postgres --type merge --patch-file <(
+    printf '{"data":{"replication-password":"%s"}}' \
+      "$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 | base64)")
+fi
+```
+
+## 6) Prepare production Helm values
 
 - Copy `deploy/kubernetes/srdp-chart/values-prod.example.yaml` to `deploy/kubernetes/srdp-chart/values-prod.yaml` if you are starting fresh.
 - Fill in `global.domain`, the `oauth2-proxy` cookie and whitelist domains, and the ACME email for Traefik.
@@ -89,7 +186,7 @@ just prod-use-kubeconfig   # from repo root
   No app gets the writer Secret or the Postgres superuser Secret.
 - `values-prod.example.yaml` keeps DuckLake on S3 with no `ducklake-data` volume, so a deploy from it needs both S3 Secrets.
 - With `ducklakeStorage.backend: s3`, Dagster and its run pods get the writer key and the four apps get the read-only key.
-  Give the reader key read access to the lake prefix only, because a SQL console like duckdb-ui runs with the full authority of its key.
+  Give the reader key read access to the DuckLake bucket only, because a SQL console like duckdb-ui runs with the full authority of its key.
 
 - Zitadel never gets the Postgres superuser password.
   The `srdp-setup` Job creates the `zitadel` role from `db-password` in `srdp-zitadel`, and Zitadel logs in with that same value.
@@ -111,7 +208,7 @@ just prod-use-kubeconfig   # from repo root
 
 The production values template enables PostgreSQL replication (`architecture: replication`) with a read replica. Daily backups via a CronJob are already configured in the base `values.yaml`.
 
-## 6) Deploy with Helm (staged rollout)
+## 7) Deploy with Helm (staged rollout)
 
 ### A. Bring up Traefik only (to get the LB IP)
 
@@ -135,7 +232,7 @@ Replace every occurrence of the old LB IP in `values-prod.yaml` with `<LB_IP>.ni
 ### C. Enable Zitadel + OAuth2-Proxy
 
 The apps stay off until the final deploy.
-The `srdp-setup` Job runs from this step on, because it creates Zitadel's database, so every Secret from section 5 must exist before you run it.
+The `srdp-setup` Job runs from this step on, because it creates Zitadel's database, so every Secret from sections 5 and 6 must exist before you run it.
 
 ```bash
 just prod-auth-only
@@ -165,17 +262,21 @@ just prod-full
 ## Quick reference: full deployment flow
 
 ```bash
-# 1. Prepare (first time only, from deploy/opentofu/scaleway/)
-cd deploy/opentofu/scaleway && source ./secrets.sh && tofu init -upgrade
+# 1. Account, service account and secrets file (first time only, section 1)
 
-# 2. Provision infrastructure (from repo root)
+# 2. State bucket and backend (first time only, sections 2 and 3)
+just prod-bootstrap
+# → Write the state keys into the secrets file and fill in the backend file (sections 2 and 3)
+
+# 3. Cluster (from repo root)
 just prod-apply
 just prod-use-kubeconfig
+# → Create the Secrets (section 5)
 
-# 3. Staged Helm rollout (from repo root)
+# 4. Staged Helm rollout (from repo root)
 just prod-traefik-only
 just prod-get-values                    # note the LOAD_BALANCER_IP
-# → Update values-prod.yaml with LB IP in domain fields + secrets
+# → Update values-prod.yaml with LB IP in domain fields
 just prod-auth-only
 # → Create the Zitadel app and store its client in the srdp-oauth2-proxy Secret (step D)
 just prod-full
@@ -234,7 +335,8 @@ backup:
 
 All four databases (Zitadel, Dagster, Marquez, DuckLake catalog) are backed up because they share the same PostgreSQL instance. The `resourcePolicy: keep` ensures backup PVCs survive accidental `helm uninstall`.
 
-For DuckLake data files on object storage, enable bucket versioning on your provider to allow file-level recovery.
+For DuckLake data files on object storage, bucket versioning on your provider allows file-level recovery.
+The OVHcloud demo stack does not version the DuckLake bucket, because a versioned bucket keeps old object versions and `tofu destroy` only deletes an empty bucket.
 
 | Scenario | Recovery |
 |:---|:---|
@@ -242,23 +344,30 @@ For DuckLake data files on object storage, enable bucket versioning on your prov
 | PostgreSQL PVC loss | Restore from backup PVC |
 | Full cluster loss | Re-provision with OpenTofu, restore PostgreSQL, data files on object storage |
 
-## 7) Clean up
+## 8) Clean up
+
+Empty the DuckLake bucket first, because `tofu destroy` cannot delete a bucket that holds objects.
+Empty it in the OVHcloud Control Panel under Object Storage, or with an S3 client and the writer key.
+Then run the recipe:
 
 ```bash
 just prod-destroy
 ```
 
-This runs `prod-uninstall` first (which deletes the Traefik LoadBalancer service to release the Scaleway-managed LB, uninstalls the Helm release, and only then removes leftover jobs/PVCs) before running `tofu destroy` to remove the cluster and network infrastructure.
+This runs `prod-uninstall` first.
+That recipe deletes the Traefik LoadBalancer service so OVHcloud releases the load balancer, uninstalls the Helm release, and then removes leftover jobs and PVCs.
+Then `tofu destroy` removes the cluster, the node pool, the DuckLake bucket and its users.
+The state bucket stays, so the same recipes can build the cluster again.
 
 If you prefer manual commands:
 
 ```bash
-# Delete the LB service first (Scaleway LB must be released before the private network can be destroyed)
-export KUBECONFIG=deploy/opentofu/scaleway/kubeconfig.yaml
+export KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml
 kubectl delete svc srdp-traefik -n srdp --ignore-not-found
 sleep 30
 helm uninstall srdp -n srdp
 kubectl delete jobs --all -n srdp
 kubectl delete pvc --all -n srdp
-cd deploy/opentofu/scaleway && source ./secrets.sh && tofu destroy -auto-approve
+cd deploy/opentofu/ovhcloud && source ./secrets.sh
+tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```

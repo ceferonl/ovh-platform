@@ -1,10 +1,12 @@
 ---
-status: proposed
+status: superseded by ADR-0020
 date: 2026-10-28
 decision-makers: Thomas Start
 ---
 
 # Scaleway reference deployment
+
+[ADR-0020](./0020-ovhcloud-reference-deployment.md) supersedes this ADR, and the networking views that it links were removed with that change.
 
 ## Context and Problem Statement
 

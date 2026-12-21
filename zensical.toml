@@ -38,6 +38,7 @@ nav = [
     { "Core platform and reference deployments" = "adr/0017-core-platform-and-reference-deployments.md" },
     { "Support for Docker Compose and Kubernetes" = "adr/0018-deployment-target-support.md" },
     { "Scaleway reference deployment" = "adr/0019-scaleway-reference-deployment.md" },
+    { "OVHcloud reference deployment" = "adr/0020-ovhcloud-reference-deployment.md" },
   ] },
 ]
 
