@@ -23,11 +23,11 @@ HHS_REQUIRED_ENV = {"HR_SOURCE_PASSWORD": "synthetic", "SRDP_PROJECT_ID": "00000
 
 def beelink_files() -> list[Path]:
     """Return the Compose files that the Beelink recipes load, in order."""
-    files = [COMPOSE_FILE, DEV_OVERRIDE_FILE, BEELINK_FILE]
+    files = [COMPOSE_FILE, DEV_OVERRIDE_FILE]
     hhs_file = DOCKER_DIR / "docker-compose.hhs.yml"
     if hhs_file.exists():
         files.append(hhs_file)
-    return files
+    return [*files, BEELINK_FILE]
 
 
 def run_just(*args: str) -> subprocess.CompletedProcess[str]:
@@ -95,3 +95,18 @@ def test_recipe_sets_compose_file(recipe: str) -> None:
     """The recipe dry run shows COMPOSE_FILE set to beelink_compose_files."""
     value = run_just("--evaluate", "beelink_compose_files").stdout.strip()
     assert f"COMPOSE_FILE='{value}'" in run_just("--dry-run", recipe).stderr
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No tmpfs of the Beelink stack sets uid= or gid=, which rootless Podman rejects."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    rejected = sorted(
+        f"{name}: {mount}"
+        for name, service in services.items()
+        for mount in service.get("tmpfs", [])
+        if "uid=" in mount or "gid=" in mount
+    )
+    assert not rejected, rejected

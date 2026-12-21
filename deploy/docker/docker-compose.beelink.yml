@@ -1,11 +1,60 @@
 # SPDX-License-Identifier: MPL-2.0
-# Beelink only. The demo stack runs under the rootless Docker engine of user
-# srdp and is reached through an SSH tunnel, so Traefik binds to
-# SRDP_BIND_ADDRESS (loopback by default) only. !override replaces the port
-# list of the base file and of docker-compose.override.yml, which also drops
-# the dashboard port 8080. just beelink-up loads this file after both.
+# Beelink only. The demo stack runs under rootless Podman (Docker Compose
+# against the Podman socket) and is reached through an SSH tunnel, so Traefik
+# binds to SRDP_BIND_ADDRESS (loopback by default) only. !override replaces the
+# port list of the base file and of docker-compose.override.yml, which also
+# drops the dashboard port 8080. just beelink-up loads this file last, after
+# the HHs override, because the HHs override copies dagster-code's tmpfs list.
 services:
   traefik:
     ports: !override
       - "${SRDP_BIND_ADDRESS:-127.0.0.1}:80:80"
       - "${SRDP_BIND_ADDRESS:-127.0.0.1}:443:443"
+
+  # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
+  # writable for the nonroot user (65532) that the images run as.
+  api:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  dagster-daemon:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  dagster-webserver:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  duckdb-ui:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  marimo:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  streamlit:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  dagster-code:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+      - /opt/dagster/dagster_home:mode=1777
+      - /app/config/dagster:mode=1777
+      - /app/projects/cbs-example/dbt/target:mode=1777
+      - /app/projects/cbs-example/dbt/logs:mode=1777
+  dagster-code-hhs:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+      - /opt/dagster/dagster_home:mode=1777
+      - /app/config/dagster:mode=1777
+      - /app/projects/cbs-example/dbt/target:mode=1777
+      - /app/projects/cbs-example/dbt/logs:mode=1777
+  hub:
+    tmpfs: !override
+      - /tmp
+      - /var/cache/nginx:mode=1777
+      - /run/nginx:mode=1777
