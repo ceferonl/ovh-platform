@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+# Beelink only. The demo stack runs under the rootless Docker engine of user
+# srdp and is reached through an SSH tunnel, so Traefik binds to
+# SRDP_BIND_ADDRESS (loopback by default) only. !override replaces the port
+# list of the base file and of docker-compose.override.yml, which also drops
+# the dashboard port 8080. just beelink-up loads this file after both.
+services:
+  traefik:
+    ports: !override
+      - "${SRDP_BIND_ADDRESS:-127.0.0.1}:80:80"
+      - "${SRDP_BIND_ADDRESS:-127.0.0.1}:443:443"

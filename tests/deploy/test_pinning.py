@@ -12,6 +12,23 @@ DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
 OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/")
 
 
+class ComposeLoader(yaml.SafeLoader):
+    """A safe YAML loader that also reads the Compose merge tags !override and !reset."""
+
+
+def construct_merge_tag(loader: yaml.SafeLoader, node: yaml.Node) -> object:
+    """Return the plain value of a node that carries a Compose merge tag."""
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    return loader.construct_scalar(node)
+
+
+ComposeLoader.add_constructor("!override", construct_merge_tag)
+ComposeLoader.add_constructor("!reset", construct_merge_tag)
+
+
 # Structured chart images that SRDP builds, which follow the release version.
 OWN_CHART_IMAGE = re.compile(r"^ghcr\.io/srdp-hub/|/cbs-example:")
 
@@ -48,7 +65,8 @@ def test_every_compose_image_has_a_digest() -> None:
     """Third-party images in the Compose files are pinned, the images SRDP builds follow the release version."""
     unpinned = []
     for path in repo_files("deploy/docker/docker-compose*.yml"):
-        services = yaml.safe_load(path.read_text()).get("services", {})
+        # ComposeLoader subclasses SafeLoader and only adds the two Compose merge tags.
+        services = yaml.load(path.read_text(), Loader=ComposeLoader).get("services", {})  # noqa: S506
         for name, service in services.items():
             image = service.get("image")
             if image and not OWN_IMAGE.search(image) and not DIGEST.search(image):
