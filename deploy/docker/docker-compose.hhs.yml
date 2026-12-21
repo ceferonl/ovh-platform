@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: MPL-2.0
+# Override for the HHs demo: the hhs-hr code location, the HR source database,
+# a larger Postgres connection limit, and the hhs-hr API image.
+# Start with `just hhs-up`; it also loads docker-compose.override.yml.
+services:
+  postgres:
+    command: ["postgres", "-c", "max_connections=200"]
+
+  # Two code servers start at the same time here, and the health check of each
+  # waits for CPU. The default window of one minute is then too short.
+  dagster-code:
+    healthcheck:
+      timeout: 10s
+      start_period: 120s
+
+  hr-source:
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    container_name: srdp-hr-source
+    environment:
+      POSTGRES_DB: hr
+      POSTGRES_USER: hr
+      POSTGRES_PASSWORD: "${HR_SOURCE_PASSWORD:?set it in deploy/docker/.env}"
+    ports:
+      - "127.0.0.1:5433:5432"
+    networks:
+      - db
+    volumes:
+      - hr-source-data:/var/lib/postgresql:rw
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "hr", "-d", "hr"]
+      interval: 5s
+      retries: 10
+
+  # extends reads docker-compose.yml alone, so the dev settings of
+  # docker-compose.override.yml do not reach this service through it.
+  # extends joins tmpfs lists, so this service keeps every tmpfs of dagster-code,
+  # also the two dbt paths of cbs-example, which stay empty here.
+  dagster-code-hhs:
+    extends:
+      file: docker-compose.yml
+      service: dagster-code
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/hhs-hr:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: projects/hhs-hr/Dockerfile
+    container_name: srdp-dagster-code-hhs
+    command: ["dagster", "code-server", "start", "-h", "0.0.0.0", "-p", "3031", "-m", "etl.definitions"]
+    environment:
+      DAGSTER_CURRENT_IMAGE: srdp-dagster-code-hhs
+      HR_SOURCE_DSN: "postgresql://hr:${HR_SOURCE_PASSWORD:?set it in deploy/docker/.env}@hr-source:5432/hr"
+      # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
+      OPENSSL_armcap: "0"
+    healthcheck:
+      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "3031"]
+      timeout: 10s
+      start_period: 120s
+    depends_on:
+      hr-source:
+        condition: service_healthy
+
+  dagster-webserver:
+    command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "/app/config/dagster/workspace.hhs.yaml"]
+    depends_on:
+      dagster-code-hhs:
+        condition: service_healthy
+
+  dagster-daemon:
+    command: ["dagster-daemon", "run", "-w", "/app/config/dagster/workspace.hhs.yaml"]
+    depends_on:
+      dagster-code-hhs:
+        condition: service_healthy
+
+  api:
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/srdp-hhs-api:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: projects/hhs-hr/api/Dockerfile
+
+volumes:
+  hr-source-data:
