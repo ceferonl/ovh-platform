@@ -77,6 +77,7 @@ def test_local_stack_files_are_ignored(local_file: str) -> None:
 
 
 PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig"]
+OVH_S3_HOST = re.compile(r"s3\.([a-z0-9-]+)\.io\.cloud\.ovh\.net")
 
 
 def run_just(*args: str) -> str:
@@ -115,3 +116,12 @@ def test_pre_commit_paths_exist() -> None:
     assert configs
     missing = [path for path in scopes + configs if not (REPO_ROOT / path).exists()]
     assert not missing, missing
+
+
+def test_values_prod_example_uses_ovhcloud_s3() -> None:
+    """The example points DuckLake at OVHcloud Object Storage, with a region that matches the endpoint."""
+    values_path = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart" / "values-prod.example.yaml"
+    s3 = yaml.safe_load(values_path.read_text())["ducklakeStorage"]["s3"]
+    host = OVH_S3_HOST.fullmatch(s3["endpoint"])
+    assert host, s3["endpoint"]
+    assert s3["region"] == host[1]

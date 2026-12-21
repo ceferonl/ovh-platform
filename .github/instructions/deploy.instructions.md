@@ -21,7 +21,7 @@ Never commit secrets. These are gitignored:
 Work from example counterparts:
 
 - `deploy/docker/.env.example` → `deploy/docker/.env`
-- `deploy/opentofu/scaleway/secrets.sh.example` → secrets.sh
+- `deploy/opentofu/ovhcloud/secrets.sh.example` → secrets.sh
 - `deploy/kubernetes/srdp-chart/values-prod.example.yaml` → values-prod.yaml
 
 Placeholders use the `CHANGE_ME_*` prefix convention.

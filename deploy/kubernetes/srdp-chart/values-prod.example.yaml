@@ -21,11 +21,11 @@ global:
 ducklakeStorage:
   backend: s3
   s3:
-    bucket: "srdp-lakehouse" # CHANGE THIS
+    bucket: "srdp-lakehouse" # CHANGE THIS to the ducklake_bucket output
     prefix: "prod" # CHANGE THIS, one prefix per environment
-    endpoint: "s3.nl-ams.scw.cloud" # CHANGE THIS to your object storage endpoint
+    endpoint: "s3.gra.io.cloud.ovh.net" # CHANGE THIS to the s3_host output of deploy/opentofu/ovhcloud
     urlStyle: vhost
-    region: "nl-ams" # CHANGE THIS to match the endpoint
+    region: "gra" # CHANGE THIS to the s3_region output
     useSsl: true
 
 ducklakeData:
