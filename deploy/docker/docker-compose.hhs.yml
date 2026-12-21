@@ -50,6 +50,12 @@ services:
       HR_SOURCE_DSN: "postgresql://hr:${HR_SOURCE_PASSWORD:?set it in deploy/docker/.env}@hr-source:5432/hr"
       # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
       OPENSSL_armcap: "0"
+      DLT_DATA_DIR: /var/lib/dlt
+    # dlt keeps the incremental state of the HR pipeline here. Without the volume
+    # a restart empties the tmpfs home and the next run loads every row again.
+    # The image owns the directory as 65532, so the new volume is writable.
+    volumes:
+      - dlt-state:/var/lib/dlt
     healthcheck:
       test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "3031"]
       timeout: 10s
@@ -142,3 +148,5 @@ services:
 
 volumes:
   hr-source-data:
+  dlt-state:
+    name: srdp-dlt-state

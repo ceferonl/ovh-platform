@@ -15,7 +15,7 @@ COPY src/ src/
 # needs it importable: launching a run means it deserializes the platform's
 # DagsterInstance, which references Postgres-backed storage.
 RUN uv sync --locked --no-dev --no-editable --extra ducklake --extra hhs --extra dagster-postgres --extra openlineage \
-    && mkdir -p /opt/dagster/dagster_home /app/compute_logs
+    && mkdir -p /opt/dagster/dagster_home /app/compute_logs /var/lib/dlt
 
 # DuckDB extensions are baked in, so no container downloads code at start.
 RUN /app/.venv/bin/python -m srdp.io.extensions /opt/duckdb/extensions
@@ -34,6 +34,8 @@ COPY --from=builder --chown=65532:65532 /opt/dagster/dagster_home /opt/dagster/d
 COPY --from=builder /usr/bin/tail /usr/bin/tail
 # The run launcher captures step output here, and Compose mounts the shared volume over it.
 COPY --from=builder --chown=65532:65532 /app/compute_logs /app/compute_logs
+# dlt keeps the pipeline state here, and Compose mounts a named volume over it.
+COPY --from=builder --chown=65532:65532 /var/lib/dlt /var/lib/dlt
 
 ENV DAGSTER_HOME=/opt/dagster/dagster_home
 ENV PYTHONPATH="/app/projects/hhs-hr/src"
