@@ -67,7 +67,8 @@ repos:
         entry: uv run ty check src/srdp
         language: system
         pass_filenames: false
-        always_run: true
+        # Only a commit that touches the checked code or its dependencies; CI runs it on every push.
+        files: ^(src/srdp/.*\.pyi?|pyproject\.toml|uv\.lock)$
 
       # Warns only. An ADR that is still in progress may stay out of the menu.
       - id: docs-nav

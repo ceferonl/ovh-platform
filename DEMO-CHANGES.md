@@ -36,3 +36,4 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `pyproject.toml` | `seed` in `known-first-party`, `pythonpath = ["projects/hhs-hr/src"]` in `[tool.pytest.ini_options]` | Ruff sorteert de imports dan goed, en de tests importeren `seed` (#18). | nee |
 | `.github/workflows/ci.yml` | `--extra hhs` in de `uv sync` van de job `test` | Zonder Faker en dlt vallen de seed-tests om (#18). | nee |
 | `Justfile` | recept `hhs-seed command` | Het recept draait `python -m seed` in `dagster-code-hhs`. Het argument staat tussen quotes (#18, S2). | nee |
+| `.pre-commit-config.yaml` | de hook `ty` draait alleen bij een wijziging in `src/srdp/`, `pyproject.toml` of `uv.lock`, in plaats van `always_run: true` | De hook draaide ook bij een commit met alleen docs of YAML, en kostte dan tijd voor niets. CI draait `pre-commit run --all-files`, dus elke push krijgt de volledige ty-check. | ja |
