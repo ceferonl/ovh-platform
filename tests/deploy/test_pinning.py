@@ -12,6 +12,12 @@ DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
 OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/")
 
 
+# Structured chart images that SRDP builds, which follow the release version.
+OWN_CHART_IMAGE = re.compile(r"^ghcr\.io/srdp-hub/|/cbs-example:")
+# The scalar values that YAML reads as null.
+YAML_NULL_FORMS = {"", "~", "null", "Null", "NULL"}
+
+
 class ComposeLoader(yaml.SafeLoader):
     """A safe YAML loader that also reads the Compose merge tags !override and !reset."""
 
@@ -22,15 +28,13 @@ def construct_merge_tag(loader: yaml.SafeLoader, node: yaml.Node) -> object:
         return loader.construct_sequence(node, deep=True)
     if isinstance(node, yaml.MappingNode):
         return loader.construct_mapping(node, deep=True)
+    if node.value in YAML_NULL_FORMS:
+        return None
     return loader.construct_scalar(node)
 
 
 ComposeLoader.add_constructor("!override", construct_merge_tag)
 ComposeLoader.add_constructor("!reset", construct_merge_tag)
-
-
-# Structured chart images that SRDP builds, which follow the release version.
-OWN_CHART_IMAGE = re.compile(r"^ghcr\.io/srdp-hub/|/cbs-example:")
 
 
 def repo_files(*patterns: str) -> list[Path]:
@@ -146,3 +150,9 @@ def test_chart_images_collects_structured_references() -> None:
     """A structured image with a tag but no digest is found, so the pinning test can fail it."""
     values = {"busybox": {"image": {"repository": "docker.io/busybox", "tag": "latest"}}}
     assert chart_images(values) == [(".busybox.image", "docker.io/busybox:latest")]
+
+
+def test_compose_loader_reads_null_merge_tags() -> None:
+    """A null value behind !reset or !override loads as None, a list behind !override stays a list."""
+    loaded = yaml.load("a: !reset null\nb: !reset\nc: !override [x]\n", Loader=ComposeLoader)  # noqa: S506
+    assert loaded == {"a": None, "b": None, "c": ["x"]}
