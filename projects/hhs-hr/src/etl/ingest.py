@@ -1,14 +1,25 @@
 # SPDX-License-Identifier: MPL-2.0
 """Ingestion of the HR source into the DuckLake bronze schema with dlt."""
 
-import dlt
-from dlt.common.destination import Destination
-from dlt.destinations.impl.ducklake.configuration import DuckLakeCredentials
+from collections.abc import Iterator
+from datetime import datetime
 
+import dlt
+import psycopg2
+from dlt.common.destination import Destination
+from dlt.common.pipeline import LoadInfo
+from dlt.destinations.impl.ducklake.configuration import DuckLakeCredentials
+from psycopg2 import sql
+from psycopg2.extras import RealDictCursor
+
+from seed.lakehouse import HR_PIPELINE_NAME
+from seed.source import TABLES
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path
 
 METADATA_SCHEMA = "public"
 DUCKLAKE_NAME = "ducklake"
+BRONZE_DATASET = "bronze"
+CURSOR_COLUMN = "mutatiedatum"
 
 
 def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | None) -> Destination:
@@ -51,3 +62,62 @@ def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | Non
             storage=storage,
         ),
     )
+
+
+def make_resource(source_dsn: str, table: str):  # noqa: ANN201 - dlt resources have no public type
+    """Build an append resource that reads the rows of one source table newer than the cursor.
+
+    Args:
+        source_dsn: Connection string of the source Postgres.
+        table: Source table, one of ``seed.source.TABLES``.
+
+    Returns:
+        A dlt resource named ``hr_<table>`` with an incremental cursor on ``mutatiedatum``.
+
+    Raises:
+        ValueError: If ``table`` is not one of ``seed.source.TABLES``.
+    """
+    if table not in TABLES:
+        msg = f"unknown source table {table!r}, expected one of {TABLES}"
+        raise ValueError(msg)
+
+    @dlt.resource(name=f"hr_{table}", table_name=f"hr_{table}", write_disposition="append")
+    def rows(
+        cursor: dlt.sources.incremental[datetime] = dlt.sources.incremental(CURSOR_COLUMN),  # noqa: B008
+    ) -> Iterator[dict[str, object]]:
+        """Yield the source rows with a ``mutatiedatum`` after the last loaded one."""
+        query = sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))
+        params: tuple[datetime, ...] = ()
+        if cursor.last_value is not None:
+            query += sql.SQL(" WHERE {} > %s").format(sql.Identifier(CURSOR_COLUMN))
+            params = (cursor.last_value,)
+        with psycopg2.connect(source_dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, params)
+            yield from cur
+
+    return rows
+
+
+def make_pipeline(destination: Destination) -> dlt.Pipeline:
+    """Create the HR pipeline that loads into the ``bronze`` dataset.
+
+    Args:
+        destination: dlt destination to load into.
+
+    Returns:
+        The dlt pipeline named ``HR_PIPELINE_NAME``.
+    """
+    return dlt.pipeline(pipeline_name=HR_PIPELINE_NAME, destination=destination, dataset_name=BRONZE_DATASET)
+
+
+def ingest(pipeline: dlt.Pipeline, source_dsn: str) -> LoadInfo:
+    """Run one load over the resources of all source tables.
+
+    Args:
+        pipeline: Pipeline from ``make_pipeline``.
+        source_dsn: Connection string of the source Postgres.
+
+    Returns:
+        The dlt load info of the run.
+    """
+    return pipeline.run([make_resource(source_dsn, table) for table in TABLES])

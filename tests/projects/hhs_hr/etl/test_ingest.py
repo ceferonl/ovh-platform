@@ -1,7 +1,8 @@
+import psycopg2
 import pytest
 
-from etl.ingest import ducklake_destination
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path
+from etl.ingest import ducklake_destination, ingest, make_pipeline
+from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path, setup_ducklake
 
 
 def _s3_env(monkeypatch):
@@ -51,3 +52,26 @@ def test_destination_s3_without_settings_fails(monkeypatch):
 
     with pytest.raises(ValueError, match="S3"):
         ducklake_destination(DuckLakeSettings(), None)
+
+
+def _bronze_count(settings, table):
+    with setup_ducklake(settings) as conn:
+        return conn.execute(f"SELECT count(*) FROM ducklake.bronze.{table}").fetchone()[0]
+
+
+def _source_count(dsn, table):
+    with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT count(*) FROM {table}")
+        return cur.fetchone()[0]
+
+
+def test_second_run_appends_nothing(source_dsn, ducklake_settings):
+    """Two runs without a source change keep bronze.hr_contract unchanged."""
+    pipeline = make_pipeline(ducklake_destination(ducklake_settings, None))
+
+    ingest(pipeline, source_dsn)
+    first = _bronze_count(ducklake_settings, "hr_contract")
+    ingest(pipeline, source_dsn)
+
+    assert first == _source_count(source_dsn, "contract")
+    assert _bronze_count(ducklake_settings, "hr_contract") == first
