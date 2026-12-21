@@ -21,24 +21,23 @@ repos:
       - id: check-merge-conflict
       - id: detect-private-key
 
-  # Terraform (Scaleway landing zone). Scoped to deploy/scaleway so the
-  # superseded deploy/opentofu tree doesn't fail hooks it never ran under.
+  # Terraform (OVHcloud reference deployment), both stacks under deploy/opentofu/ovhcloud.
   - repo: https://github.com/antonbabenko/pre-commit-terraform
     rev: d61ded22bf9aa0f757303ebcbb0d6d71c4b54015  # frozen: v1.106.0
     hooks:
       - id: terraform_fmt
-        files: ^deploy/scaleway/
+        files: ^deploy/opentofu/ovhcloud/
       - id: terraform_tflint
-        files: ^deploy/scaleway/
+        files: ^deploy/opentofu/ovhcloud/
         args:
-          - --args=--config=__GIT_WORKING_DIR__/deploy/scaleway/.tflint.hcl
+          - --args=--config=__GIT_WORKING_DIR__/deploy/opentofu/ovhcloud/.tflint.hcl
 
   - repo: https://github.com/adrienverge/yamllint
     rev: cba56bcde1fdd01c1deb3f945e69764c291a6530  # frozen: v1.38.0
     hooks:
       - id: yamllint
-        files: ^deploy/(scaleway|gitops)/
-        args: [-c, deploy/scaleway/.yamllint]
+        files: ^deploy/gitops/
+        args: [-c, deploy/gitops/.yamllint]
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1

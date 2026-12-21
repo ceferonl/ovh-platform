@@ -30,19 +30,13 @@ prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set q
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
 # Traefik, the hub page and the auth stack (Zitadel, its database, OAuth2-Proxy).
 prod_auth_only_args := "--set zitadel.enabled=true --set oauth2-proxy.enabled=true " + prod_apps_off
-kubeconfig := justfile_directory() + "/deploy/opentofu/scaleway/kubeconfig.yaml"
+kubeconfig := justfile_directory() + "/deploy/opentofu/ovhcloud/kubeconfig.yaml"
 
 default: help
 
 # List all available commands
 help:
 	@just --list
-
-# ─── Scaleway landing zone (deploy/scaleway) ─────────────────────────────────
-
-# Delegate to deploy/scaleway's own Justfile
-scaleway *args:
-	@just -f deploy/scaleway/Justfile -d deploy/scaleway {{args}}
 
 # ─── Local development ────────────────────────────────────────────────────────
 
@@ -174,18 +168,22 @@ hhs-down:
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 
-# Provision the Scaleway cluster with OpenTofu
-prod-apply:
-	cd deploy/opentofu/scaleway && source ./secrets.sh && tofu apply -auto-approve
+# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays local.
+prod-bootstrap:
+	cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init && tofu apply -auto-approve
 
-# Tear down the Scaleway cluster
+# Provision the OVHcloud cluster with OpenTofu
+prod-apply:
+	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
+
+# Tear down the OVHcloud cluster
 prod-destroy:
 	just prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
-	cd deploy/opentofu/scaleway && source ./secrets.sh && tofu destroy -auto-approve
+	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu destroy -auto-approve
 
-# Write the Scaleway kubeconfig locally
+# Write the OVHcloud kubeconfig locally
 prod-use-kubeconfig:
-	cd deploy/opentofu/scaleway && tofu output -raw kubeconfig > "{{kubeconfig}}" && echo "kubeconfig written to {{kubeconfig}}"
+	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu output -raw kubeconfig > "{{kubeconfig}}" && echo "kubeconfig written to {{kubeconfig}}"
 
 # Print Traefik's LoadBalancer IP
 prod-get-values:
@@ -219,7 +217,7 @@ prod-uninstall:
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
-		echo "Deleting LoadBalancer service (releases Scaleway LB)..." && \
+		echo "Deleting LoadBalancer service (releases the cloud load balancer)..." && \
 		kubectl delete svc srdp-traefik -n {{namespace}} --ignore-not-found && \
 		echo "Waiting 30s for LB cleanup..." && sleep 30 && \
 		helm uninstall srdp -n {{namespace}} || true && \

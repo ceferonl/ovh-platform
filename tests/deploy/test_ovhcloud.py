@@ -74,3 +74,44 @@ def test_local_stack_files_are_ignored(local_file: str) -> None:
         [git, "check-ignore", "--quiet", str(OVHCLOUD_DIR / local_file)], cwd=REPO_ROOT, check=False
     )
     assert result.returncode == 0, local_file
+
+
+PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig"]
+
+
+def run_just(*args: str) -> str:
+    """Return the stdout of a just command in the repo root."""
+    just = shutil.which("just")
+    if just is None:
+        pytest.skip("needs just")
+    # Fixed argv, no shell: every argument comes from this test module.
+    return subprocess.run(  # noqa: S603
+        [just, *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_kubeconfig_is_in_the_ovhcloud_stack() -> None:
+    """The prod recipes write and read the kubeconfig next to the OVHcloud stack."""
+    assert run_just("--evaluate", "kubeconfig").strip().endswith("/deploy/opentofu/ovhcloud/kubeconfig.yaml")
+
+
+@pytest.mark.parametrize("recipe", PROD_STACK_RECIPES)
+def test_prod_recipe_runs_in_ovhcloud_stack(recipe: str) -> None:
+    """Each recipe that runs tofu works in the OVHcloud stack."""
+    assert "deploy/opentofu/ovhcloud" in run_just("--show", recipe)
+
+
+def test_justfile_has_no_scaleway_recipe() -> None:
+    """The recipe that delegated to deploy/scaleway is gone."""
+    assert "scaleway" not in run_just("--summary").split()
+
+
+def test_pre_commit_paths_exist() -> None:
+    """Every hook scope and config file in .pre-commit-config.yaml points at a path in the repo."""
+    config = (REPO_ROOT / ".pre-commit-config.yaml").read_text()
+    scopes = re.findall(r"^\s+files: \^(deploy/[\w/-]+)$", config, re.MULTILINE)
+    configs = re.findall(r"__GIT_WORKING_DIR__/(\S+)", config) + re.findall(r"\[-c, ([^\]]+)\]", config)
+    assert scopes
+    assert configs
+    missing = [path for path in scopes + configs if not (REPO_ROOT / path).exists()]
+    assert not missing, missing

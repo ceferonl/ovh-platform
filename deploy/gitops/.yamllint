@@ -1,5 +1,4 @@
-# Relaxed yamllint — accommodates GitHub Actions (${{ }}), Flux/kustomize
-# manifests, and flow-style maps in Helm values.
+# Relaxed yamllint for the Flux and Kustomize manifests in deploy/gitops.
 extends: default
 
 rules:
