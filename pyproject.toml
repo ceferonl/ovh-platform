@@ -48,6 +48,7 @@ dbt = [
     "dagster-dbt>=0.29.20",
     "dbt-duckdb>=1.11.0",
 ]
+hhs = ["dlt[ducklake]"]
 
 [project.urls]
 Homepage = "https://srdphub.com"
