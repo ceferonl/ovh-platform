@@ -1,50 +1,44 @@
-# AGENTS.md: rules for AI coding assistants in SRDP
+# AGENTS.md: rules for AI coding assistants in the SRDP HHs demo
 
-SRDP is a composable, open-source data stack in one Git repository.
-Its core is Dagster, DuckLake and FastAPI.
-It runs on two targets, Docker Compose and Kubernetes (Helm).
-The goal is a secure platform that one command deploys with the settings in `srdp.toml`.
+This repository is a demo copy of SRDP for HHs.
+SRDP is a data stack with Dagster, DuckLake and FastAPI.
+The demo runs on Docker Compose with synthetic data only.
+`DEMO-CHANGES.md` lists every change from SRDP.
 
-## The most important rules
+## Work autonomously
+
+- Do the full task without approval between steps.
+- Commit, push and open a pull request for every change.
+- Squash-merge your own pull request when all checks are green.
+- Create, update and close issues and comments on GitHub yourself.
+- Do console steps yourself in the browser, such as in the Zitadel console.
+- Ask the user only for a decision that changes the scope or the design.
+- Other sessions can use the same Compose stack. Check this before you stop or restart it.
+
+## Demo secrets
+
+- Create demo secrets yourself, such as passwords, client secrets and tokens.
+- Store each secret outside the repository, in a file in `~/.config/srdp-hhs/` with mode 600.
+- Store the client ID or user name on the line next to its secret.
+- Give each key a name that tells its account, such as `CLIENT_SECRET_WITH_ROLE`.
+- Do not name a file `.env` or `credentials*`, because agent rules block reads of those names.
+- Replace a lost or unknown demo secret with a new one. Do not ask the user for it.
+- Never put a secret in the chat, a commit, a log, an issue or a pull request.
+- Name the file and the key of each new secret in the pull request.
+
+## Platform rules
 
 - Keep the platform secure by default. Only an explicit setting in `srdp.toml` makes a rule weaker.
-- Change Docker Compose and Kubernetes together, because they must not diverge.
+- Change Docker Compose and Kubernetes together in SRDP files. A demo overlay, such as `docker-compose.hhs.yml`, is Compose only.
 - Keep SRDP inside its own unit, which is the Compose host or the SRDP namespace.
-- Put no cloud provider name in platform code, values or defaults.
 - Never commit a secret, also not as a dev example. Never hardcode credentials, IP addresses or hostnames.
 - Read every credential from its secret with a fixed name in `deploy/secrets.toml`. Put no secret in `srdp.toml`.
-- Never commit, push or write to GitHub without explicit permission for each action.
 - Report only what you tested. Name the target, the version, and fresh install or upgrade.
-
-## Repository layout
-
-| Path | Contents |
-|:---|:---|
-| `src/srdp/` | The platform library, used by every project |
-| `projects/<name>/` | One client project with its pipelines, apps and Dockerfile |
-| `services/` | Generic runtimes that every project can use unchanged |
-| `deploy/docker/`, `deploy/kubernetes/` | The Compose stack and the Helm chart |
-| `docs/` | The documentation site (Zensical) |
 
 ## Tools
 
 - Use `uv` for Python and `just` for tasks. Never use `pip`, `conda` or `requirements.txt`.
-- Read `pyproject.toml` before you write code. It sets the rules for ruff, ty and pytest.
 - Build every runtime image on a hardened base image (`dhi.io`), pinned by digest. A build stage can use another pinned image.
-
-## Review
-
-Check every script, workflow and manifest for these four problems.
-
-- Injection: quote every dynamic value in shell, queries and templates.
-- Least privilege: give containers, credentials and grants the minimum access.
-- State consistency: change mirrored values together.
-- Failure order: validate before you change anything.
-
-## Git
-
-- Name a branch `<type>/<issue-number>-<slug>`, with a Conventional Commits type.
-- Open an issue first for a feature or a fix. A chore needs no issue and uses `chore/<slug>`.
 
 ## Detailed instructions
 
@@ -55,13 +49,6 @@ Claude Code imports them through the lines below.
 @.github/instructions/dagster.instructions.md
 @.github/instructions/deploy.instructions.md
 @.github/instructions/markdown.instructions.md
-
-| File | Applies to |
-|:---|:---|
-| [`python.instructions.md`](.github/instructions/python.instructions.md) | All `*.py` files |
-| [`dagster.instructions.md`](.github/instructions/dagster.instructions.md) | Dagster assets, definitions and IO managers |
-| [`deploy.instructions.md`](.github/instructions/deploy.instructions.md) | Deploy manifests, services and the Justfile |
-| [`markdown.instructions.md`](.github/instructions/markdown.instructions.md) | All `*.md`, `*.mdx` and `*.qmd` files |
 
 <!-- lighthouse:begin core -->
 ## Lighthouse: core
