@@ -1,12 +1,21 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hhs-hr code location. Starts with one placeholder; the HR assets arrive in P4-P8."""
+"""hhs-hr code location. Holds the bronze ingestion assets of the HR source."""
 
 import dagster as dg
 
+from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
+from seed.settings import SourceSettings
+from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
 
-@dg.asset
-def hhs_hr_placeholder() -> None:
-    """Prove that the code location loads. Removed in P4."""
+
+def _build_definitions() -> dg.Definitions:
+    """Make the settings once and build the definitions from them."""
+    ducklake = DuckLakeSettings()
+    s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
+    return dg.Definitions(
+        assets=[make_hr_assets(SourceSettings(), ducklake, s3)],
+        resources={BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
+    )
 
 
-defs = dg.Definitions(assets=[hhs_hr_placeholder])
+defs = _build_definitions()
