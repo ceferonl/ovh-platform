@@ -13,7 +13,6 @@ The goal is a secure platform that one command deploys with the settings in `srd
 - Put no cloud provider name in platform code, values or defaults.
 - Never commit a secret, also not as a dev example. Never hardcode credentials, IP addresses or hostnames.
 - Read every credential from its secret with a fixed name in `deploy/secrets.toml`. Put no secret in `srdp.toml`.
-- Never commit, push or write to GitHub without explicit permission for each action.
 - Report only what you tested. Name the target, the version, and fresh install or upgrade.
 
 ## Repository layout
