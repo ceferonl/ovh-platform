@@ -31,3 +31,12 @@ unchecked_exit_codes = [3, 4, 5]
 profile = "software"
 spec_review = true
 plan_review = true
+
+# The tick serves this repo only with the controller branch of the usage guard on.
+[usage_guard]
+controller = true
+
+# Triage judges every open issue, also an issue without a milestone.
+[controller.triage]
+milestones_only = false
+max_judgments = 25
