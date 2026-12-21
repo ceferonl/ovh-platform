@@ -16,6 +16,8 @@ repos:
         exclude: ^(deploy/kubernetes/srdp-chart/templates/|docs/reference/oeapi-v6/source/)
       - id: check-toml
       - id: check-added-large-files
+        # Pinned upstream copy, unmodified; it ships bundled specs over 500 KB.
+        exclude: ^docs/reference/oeapi-v6/source/
       - id: check-merge-conflict
       - id: detect-private-key
 
