@@ -27,7 +27,7 @@ icon: lucide/life-buoy
 
 ### LoadBalancer stays in `Pending`
 
-- Traefik needs a LoadBalancer-capable environment. Verify your Scaleway account quotas and that the service type is `LoadBalancer` (see `values-prod.yaml`).
+- Traefik needs a LoadBalancer-capable environment. Check the quotas of your OVHcloud Public Cloud project and that the service type is `LoadBalancer` (see `values-prod.yaml`).
 
 ### OAuth login loops or 401s
 
@@ -77,17 +77,11 @@ icon: lucide/life-buoy
   Local builds use the `dev` tag with `imagePullPolicy: Never`, so `just kind-load-images` followed by a pod restart picks up a rebuild.
 - Fix: Bump the image tag in both the build command and `values-prod.yaml`, then redeploy. Alternatively, set `imagePullPolicy: Always` in your values file, but this is slower for routine deployments.
 
-### Orphaned Scaleway Load Balancer blocks `tofu destroy`
+### Load balancer or bucket blocks `tofu destroy`
 
-- Symptom: `tofu destroy` fails with `Private Network must be empty to be deleted`.
-- Cause: Kapsule creates a Scaleway-managed Load Balancer when a `type: LoadBalancer` service (Traefik) is deployed via Helm. This LB is not tracked by OpenTofu, so it remains attached to the private network after the cluster is deleted.
-- Fix: The updated `just prod-destroy` handles this automatically. If you already hit this error, delete the LB via the Scaleway API:
-  ```bash
-  source ./secrets.sh
-  curl -s -H "X-Auth-Token: $SCW_SECRET_KEY" "https://api.scaleway.com/lb/v1/zones/nl-ams-1/lbs" | python3 -m json.tool
-  curl -X DELETE -H "X-Auth-Token: $SCW_SECRET_KEY" "https://api.scaleway.com/lb/v1/zones/nl-ams-1/lbs/<LB_ID>?release_ip=true"
-  ```
-  Wait ~30 seconds, then retry `tofu destroy`.
+- Symptom: `tofu destroy` fails on the cluster or on the DuckLake bucket.
+- Cause: MKS creates a load balancer for the Traefik `LoadBalancer` Service, and OpenTofu does not track it. A bucket with objects cannot be deleted.
+- Fix: `just prod-destroy` deletes the Traefik Service and waits 30 seconds before `tofu destroy`. If the load balancer is still there, delete it in the OVHcloud Control Panel under Public Cloud, Load Balancer. Empty the DuckLake bucket in the Control Panel under Object Storage. Then run `just prod-destroy` again.
 
 ### Traefik stuck in Init
 

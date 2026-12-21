@@ -60,7 +60,9 @@ This document holds references to the sources used in the creation of this proje
 ## Infrastructure and Deployment
 
 - **[OpenTofu Documentation](https://opentofu.org/docs/)**
-    - OpenTofu is used as the Infrastructure-as-Code tool for provisioning Scaleway resources (VPC, private network, Kapsule cluster, security group). It serves as an open-source alternative to Terraform.
+    - OpenTofu is used as the Infrastructure-as-Code tool for provisioning OVHcloud resources (Managed Kubernetes cluster, node pool, Object Storage buckets and S3 users). It serves as an open-source alternative to Terraform.
 
-- **[Scaleway Kubernetes Documentation](https://www.scaleway.com/en/docs/containers/kubernetes/)**
-    - The Scaleway managed Kubernetes (Kapsule) documentation was referenced for configuring the production cluster, including the mutualized control plane, Cilium CNI, and autoscaling node pools in the nl-ams region.
+- **[OVHcloud Managed Kubernetes Documentation](https://help.ovhcloud.com/csm/en-public-cloud-kubernetes-getting-started?id=kb_article_view&sysparm_article=KB0049662)**
+    - The OVHcloud Managed Kubernetes Service documentation was referenced for configuring the production cluster, including the MKS plans, node pools with autoscaling and the load balancer.
+- **[OVH Terraform provider](https://registry.terraform.io/providers/ovh/ovh/latest/docs)**
+    - The provider documentation was referenced for the MKS cluster, the Object Storage buckets, the S3 users and their policies, and the OAuth2 service account.
