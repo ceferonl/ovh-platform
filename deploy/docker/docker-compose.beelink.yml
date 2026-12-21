@@ -27,6 +27,7 @@ services:
       - "./certs/selfsigned.crt:/etc/certs/selfsigned.crt:ro,z"
       - "./certs/selfsigned.key:/etc/certs/selfsigned.key:ro,z"
       - "../../config/traefik/dynamic/local-tls.yml:/etc/traefik/dynamic/local-tls.yml:ro,z"
+      - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro,z"
 
   # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
   # writable for the nonroot user (65532) that the images run as.
@@ -98,3 +99,8 @@ services:
   zitadel-login:
     volumes:
       - ".:/current-dir:ro,z"
+  # Reads the admin token that Zitadel, as container root, writes for the host user.
+  zitadel-trusted-domain:
+    user: "0:0"
+    volumes:
+      - "../zitadel-admin/admin.pat:/zitadel-admin/admin.pat:ro,z"

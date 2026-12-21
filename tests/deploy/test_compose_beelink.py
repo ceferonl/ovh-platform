@@ -17,8 +17,14 @@ JUSTFILE = REPO_ROOT / "Justfile"
 JUST = shutil.which("just")
 BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
 RECIPES = ("beelink-up", "beelink-oidc", "beelink-down")
+# Services that read the 0600 mkcert key or the Zitadel admin token of the host user.
+HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
 # The HHs override requires these variables; synthetic test values.
-HHS_REQUIRED_ENV = {"HR_SOURCE_PASSWORD": "synthetic", "SRDP_PROJECT_ID": "000000000000000000"}
+HHS_REQUIRED_ENV = {
+    "HR_SOURCE_PASSWORD": "synthetic",
+    "SRDP_PROJECT_ID": "000000000000000000",
+    "SRDP_LOGIN_PUBLIC_HOST": "auth.SRDP.LOCALHOST",
+}
 
 
 def beelink_files() -> list[Path]:
@@ -97,6 +103,18 @@ def test_recipe_sets_compose_file(recipe: str) -> None:
     assert f"COMPOSE_FILE='{value}'" in run_just("--dry-run", recipe).stderr
 
 
+@pytest.mark.skipif(JUST is None, reason="needs just")
+@pytest.mark.parametrize("recipe", RECIPES)
+def test_recipe_sets_login_public_host(recipe: str) -> None:
+    """The recipe dry run sets SRDP_LOGIN_PUBLIC_HOST exactly as hhs-down does, as the HHs override requires."""
+    # A dry run keeps the backtick of domain, so the assignment is compared as text.
+    hhs_down = run_just("--dry-run", "hhs-down").stderr
+    assignment = (
+        "SRDP_LOGIN_PUBLIC_HOST=" + hhs_down.split("SRDP_LOGIN_PUBLIC_HOST=", 1)[1].split(" docker compose", 1)[0]
+    )
+    assert assignment in run_just("--dry-run", recipe).stderr
+
+
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No tmpfs of the Beelink stack sets uid= or gid=, which rootless Podman rejects."""
@@ -129,16 +147,13 @@ def test_beelink_bind_mounts_have_selinux_z(tmp_path: Path, monkeypatch: pytest.
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 def test_beelink_key_readers_keep_host_uid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Traefik and Zitadel run as container root, which rootless Podman maps to the host user."""
+    """Services that read or write files of the host user run as container root, the host user under Podman."""
     for name in HHS_REQUIRED_ENV:
         monkeypatch.delenv(name, raising=False)
     services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
     assert {
-        name: (services[name].get("user"), services[name].get("userns_mode")) for name in ("traefik", "zitadel")
-    } == {
-        "traefik": ("0:0", None),
-        "zitadel": ("0:0", None),
-    }
+        name: (services[name].get("user"), services[name].get("userns_mode")) for name in HOST_FILE_USERS
+    } == dict.fromkeys(HOST_FILE_USERS, ("0:0", None))
 
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")

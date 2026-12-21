@@ -177,19 +177,19 @@ hhs-up *args: docker-tls docker-secrets
 hhs-down:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
 
-# ─── Beelink (rootless Docker, loopback only) ────────────────────────────────
+# ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Start the Compose stack on the Beelink, detached, with Traefik on SRDP_BIND_ADDRESS (default 127.0.0.1). See docs/demo/beelink-runbook.md.
 beelink-up *args:
-	COMPOSE_FILE='{{beelink_compose_files}}' just docker-up -d {{args}}
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-up -d {{args}}
 
 # Create or update the oauth2-proxy app in the Beelink Zitadel and recreate oauth2-proxy
 beelink-oidc:
-	COMPOSE_FILE='{{beelink_compose_files}}' just docker-oidc
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-oidc
 
 # Stop the Compose stack on the Beelink
 beelink-down:
-	COMPOSE_FILE='{{beelink_compose_files}}' just docker-down
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-down
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 
