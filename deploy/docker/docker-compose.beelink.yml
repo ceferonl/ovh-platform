@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: MPL-2.0
+# Beelink only. The demo stack runs under rootless Podman (Docker Compose
+# against the Podman socket) and is reached through an SSH tunnel, so Traefik
+# binds to SRDP_BIND_ADDRESS (loopback by default) only. !override replaces the
+# port list of the base file and of docker-compose.override.yml, which also
+# drops the dashboard port 8080. just beelink-up loads this file last, after
+# the HHs override, because the HHs override copies dagster-code's tmpfs list.
+services:
+  # docker-compose.override.yml runs Traefik and Zitadel as SRDP_UID, the owner
+  # of the 0600 mkcert key. Under rootless Podman that uid maps to a sub-uid on
+  # the host, and Compose does not pass userns_mode keep-id to Podman. Container
+  # root is the host user under rootless Podman, so user 0:0 keeps the key
+  # readable and lets Zitadel write /zitadel-admin and /current-dir.
+  # The base file drops all capabilities of Traefik. Docker sets the sysctl
+  # below in every container network namespace and Podman does not, so Traefik
+  # gets it here to bind ports 80 and 443 without NET_BIND_SERVICE.
+  traefik:
+    user: "0:0"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    ports: !override
+      - "${SRDP_BIND_ADDRESS:-127.0.0.1}:80:80"
+      - "${SRDP_BIND_ADDRESS:-127.0.0.1}:443:443"
+    volumes:
+      - "../../config/traefik/traefik.yml:/etc/traefik/traefik.yaml:ro,z"
+      - "../../config/traefik/dynamic/srdp.yml:/etc/traefik/dynamic/srdp.yml:ro,z"
+      - "./certs/selfsigned.crt:/etc/certs/selfsigned.crt:ro,z"
+      - "./certs/selfsigned.key:/etc/certs/selfsigned.key:ro,z"
+      - "../../config/traefik/dynamic/local-tls.yml:/etc/traefik/dynamic/local-tls.yml:ro,z"
+      - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro,z"
+
+  # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
+  # writable for the nonroot user (65532) that the images run as.
+  api:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  dagster-daemon:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  dagster-webserver:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  duckdb-ui:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  marimo:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  streamlit:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  dagster-code:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+      - /opt/dagster/dagster_home:mode=1777
+      - /app/config/dagster:mode=1777
+      - /app/projects/cbs-example/dbt/target:mode=1777
+      - /app/projects/cbs-example/dbt/logs:mode=1777
+  dagster-code-hhs:
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+      - /opt/dagster/dagster_home:mode=1777
+      - /app/config/dagster:mode=1777
+      - /app/projects/cbs-example/dbt/target:mode=1777
+      - /app/projects/cbs-example/dbt/logs:mode=1777
+  hub:
+    tmpfs: !override
+      - /tmp
+      - /var/cache/nginx:mode=1777
+      - /run/nginx:mode=1777
+
+  # SELinux is enforcing on the Beelink. Podman relabels a bind mount only with
+  # the option z (shared, because several services mount the same paths).
+  # Compose merges volumes by target, so these entries replace the base mounts.
+  srdp-setup:
+    volumes:
+      - "../../srdp.toml:/etc/srdp/srdp.toml:ro,z"
+  marquez:
+    volumes:
+      - "./marquez.yml:/etc/marquez/marquez.yml:ro,z"
+  zitadel:
+    user: "0:0"
+    volumes:
+      - "./certs/selfsigned.crt:/etc/certs/selfsigned.crt:z"
+      - "./certs/selfsigned.key:/etc/certs/selfsigned.key:z"
+      - ".:/current-dir:rw,z"
+      - "../zitadel-admin:/zitadel-admin:rw,z"
+  zitadel-init:
+    volumes:
+      - ".:/current-dir:rw,z"
+  zitadel-login:
+    volumes:
+      - ".:/current-dir:ro,z"
+  # Reads the admin token that Zitadel, as container root, writes for the host user.
+  zitadel-trusted-domain:
+    user: "0:0"
+    volumes:
+      - "../zitadel-admin/admin.pat:/zitadel-admin/admin.pat:ro,z"
