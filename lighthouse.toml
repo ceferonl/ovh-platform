@@ -6,6 +6,7 @@ language = "nl"
 [forge]
 kind = "github"
 repo = "ceferonl/srdp-hhs-demo"
+status = "labels"
 
 [paths]
 labels = "docs/developer/labels.md"
@@ -25,3 +26,8 @@ area_prefix = "area:"
 # The extras match the CI test job, so the gate also works in a fresh worktree.
 command = "uv run python .lighthouse/scripts/gate_python.py -- uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra hhs pytest -q"
 unchecked_exit_codes = [3, 4, 5]
+
+[controller]
+profile = "software"
+spec_review = true
+plan_review = true

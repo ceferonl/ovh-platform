@@ -21,6 +21,19 @@ the wait axis at most one label stands, and `blocked-issue` wins only over `bloc
 
 Amber means the ball is with the maintainer, red means it is outside.
 
+## Status
+
+This repository has no project board.
+`[forge] status = "labels"` in `lighthouse.toml` keeps the status of an issue in one label.
+An issue carries at most one status label.
+A closed issue counts as done and has no status label.
+
+| Label | Color | Status |
+|---|---|---|
+| `to-do` | `EDEDED` | To do |
+| `in-progress` | `0E8A16` | In progress |
+| `controller` | `5319E7` | Controller: the lighthouse controller picks up the issue |
+
 ## Areas
 
 Area labels carry the `area:` prefix. This repository fills them in: one row per area.
