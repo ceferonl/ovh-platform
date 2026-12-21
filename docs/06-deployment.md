@@ -36,7 +36,8 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 
 1. Create a Public Cloud project in the OVHcloud Control Panel.
 2. Add a payment method and a budget alert to the account.
-3. Create a service account, as the [OVHcloud guide for service accounts](https://help.ovhcloud.com/csm/en-manage-service-account?id=kb_article_view&sysparm_article=KB0059343) describes. Write down its client ID and client secret.
+3. Create a service account, as the [OVHcloud guide for service accounts](https://docs.ovhcloud.com/en/guides/manage-and-operate/api/manage-service-account) describes.
+   Write down its client ID and client secret.
 4. Create an IAM policy that gives the service account all actions on the Public Cloud project, and on nothing else.
 5. Create the secrets file outside the repository, with mode 600:
    ```bash
@@ -45,8 +46,9 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
    chmod 600 ~/.config/srdp-hhs/ovhcloud.secrets
    ln -s ~/.config/srdp-hhs/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
    ```
-6. In `~/.config/srdp-hhs/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`, and set the client ID, the client secret and the project ID in `TF_VAR_service_name`.
-   Leave the two `AWS_*` values for step 2.
+6. In `~/.config/srdp-hhs/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`.
+   Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
+   Leave the two `AWS_*` values for section 2.
 
 ## 2) Create the state bucket
 

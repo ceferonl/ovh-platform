@@ -62,7 +62,7 @@ This document holds references to the sources used in the creation of this proje
 - **[OpenTofu Documentation](https://opentofu.org/docs/)**
     - OpenTofu is used as the Infrastructure-as-Code tool for provisioning OVHcloud resources (Managed Kubernetes cluster, node pool, Object Storage buckets and S3 users). It serves as an open-source alternative to Terraform.
 
-- **[OVHcloud Managed Kubernetes Documentation](https://help.ovhcloud.com/csm/en-public-cloud-kubernetes-getting-started?id=kb_article_view&sysparm_article=KB0049662)**
+- **[OVHcloud Managed Kubernetes Documentation](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/create-cluster)**
     - The OVHcloud Managed Kubernetes Service documentation was referenced for configuring the production cluster, including the MKS plans, node pools with autoscaling and the load balancer.
 - **[OVH Terraform provider](https://registry.terraform.io/providers/ovh/ovh/latest/docs)**
     - The provider documentation was referenced for the MKS cluster, the Object Storage buckets, the S3 users and their policies, and the OAuth2 service account.
