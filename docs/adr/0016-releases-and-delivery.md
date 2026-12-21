@@ -116,4 +116,4 @@ The core only reads Secrets with the fixed names, so it works with every secret 
 
 ## Related
 
-[ADR-0001](./0001-platform-architecture-and-distribution.md) (platform architecture and distribution), [ADR-0015](./0015-operator-access.md) (CI of the core), [ADR-0017](./0017-core-platform-and-reference-deployments.md) (core and reference deployments), [ADR-0019](./0019-scaleway-reference-deployment.md) (Scaleway reference deployment).
+[ADR-0001](./0001-platform-architecture-and-distribution.md) (platform architecture and distribution), [ADR-0015](./0015-operator-access.md) (CI of the core), [ADR-0017](./0017-core-platform-and-reference-deployments.md) (core and reference deployments), [ADR-0020](./0020-ovhcloud-reference-deployment.md) (OVHcloud reference deployment).

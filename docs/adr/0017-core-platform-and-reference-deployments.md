@@ -12,7 +12,7 @@ SRDP runs on two targets, Docker Compose and Kubernetes, and one command deploys
 Every real deployment also makes choices that SRDP does not make for it.
 Examples are the cloud, the network, the load balancers, the way operators get in and the way a new version reaches an environment.
 
-Early drafts of ADR-0013 to ADR-0016 described these choices for Scaleway, and review showed that some of them also changed the core so every deployment would get them.
+Early drafts of ADR-0013 to ADR-0016 described these choices for one cloud provider, and review showed that some of them also changed the core so every deployment would get them.
 The examples were a second Traefik inside the chart, new `srdp-setup` behaviour for the admin role, and a promotion flow that used the tags of the SRDP repository.
 No ADR states where the core ends, so each of these points turned into a discussion about the boundary itself.
 [ADR-0001](./0001-platform-architecture-and-distribution.md) calls OpenTofu provisioning tooling and leaves it out of scope.
@@ -21,14 +21,14 @@ No ADR states where the core ends, so each of these points turned into a discuss
 Deployment code in the core makes SRDP responsible for every cloud provider in it.
 Each provider then needs tests, updates and support on every release, and that work competes with project onboarding, pipeline execution and the API.
 Provider choices also drift into the core.
-An example is the `kubeconfig` path at the top of the `Justfile`, which points into `deploy/opentofu/scaleway/`.
+An example is the `kubeconfig` path at the top of the `Justfile`, which points into `deploy/opentofu/ovhcloud/`.
 Other operators then inherit choices that were made for one cloud.
 A team that deploys SRDP for the first time still needs a working example of how the parts fit together.
 
 This ADR draws the boundary, states the duties of the operator and decides where the reference deployments live.
 [ADR-0013](./0013-platform-state-and-network-needs.md) to [ADR-0016](./0016-releases-and-delivery.md) now record the core side of those topics.
 [ADR-0018](./0018-deployment-target-support.md) decides how the core supports Compose and Kubernetes.
-[ADR-0019](./0019-scaleway-reference-deployment.md) holds every decision of the Scaleway reference deployment.
+[ADR-0020](./0020-ovhcloud-reference-deployment.md) holds every decision of the OVHcloud reference deployment, and supersedes [ADR-0019](./0019-scaleway-reference-deployment.md).
 
 ## Considered Options
 
@@ -163,7 +163,7 @@ All three are values, so they follow the rule.
 
 ### Where the reference deployments live
 
-- The reference deployments live under `reference-deployments/<provider>/` in this repository, such as `reference-deployments/scaleway/`.
+- The reference deployments live under `reference-deployments/<provider>/` in this repository, such as `reference-deployments/ovhcloud/`.
 - Each folder holds the code, the documentation (including its ADRs, deployment guide and architecture views), the tests and the GitOps leaves of one reference deployment, outside the core chart, its defaults and the core documentation.
 - The shared GitOps base and its root documentation live in `reference-deployments/`, so the shared deployment layer lives in one place.
 - The folders also hold the SRDP demo environments. Environment values, such as tfvars, Project IDs and IP allowlists, stay out of Git, and secrets stay in the secret store of the cloud.
@@ -188,15 +188,15 @@ The boundary and the release contract stay the same after that split.
 
 Because each reference deployment is meant to split out, its own ADRs, deployment guide and architecture views belong inside `reference-deployments/<provider>/docs/` instead of core `docs/adr/` or `architecture/src/`.
 Core ADRs stay cloud-independent and never link outward to provider ADRs, while reference-deployment ADRs link inward to core ADRs.
-Whether the Scaleway ADR and networking views move in this pull request or in the follow-up move pull request is open for discussion.
+Whether the provider ADR moves in this pull request or in the follow-up move pull request is open for discussion.
 
 These parts move to `reference-deployments/`.
 
-- `deploy/scaleway/` and `deploy/opentofu/scaleway/` move to `reference-deployments/scaleway/`.
-- The Scaleway leaves of `deploy/gitops/` move to `reference-deployments/scaleway/`, and the shared GitOps base and `deploy/gitops/README.md` move to `reference-deployments/`.
+- `deploy/opentofu/ovhcloud/` moves to `reference-deployments/ovhcloud/`.
+- The OVHcloud leaf of `deploy/gitops/` moves to `reference-deployments/ovhcloud/`, and the shared GitOps base and `deploy/gitops/README.md` move to `reference-deployments/`.
 - `deploy/opentofu/gcp/` moves to `reference-deployments/gcp/`. It gets no reference status until it has an owner.
-- The `scaleway` and `prod-*` recipes in the `Justfile`, and the `kubeconfig` path that points into `deploy/opentofu/scaleway/`.
-- The Scaleway deployment guide in `docs/06-deployment.md`, the Scaleway ADR (currently `ADR-0019`) and the Scaleway networking views in `architecture/src/networking*.c4`.
+- The `prod-*` recipes in the `Justfile`, and the `kubeconfig` path that points into `deploy/opentofu/ovhcloud/`.
+- The OVHcloud deployment guide in `docs/06-deployment.md` and the OVHcloud ADR (currently `ADR-0020`).
 
 The move happens in this order.
 
@@ -261,4 +261,4 @@ The move happens in this order.
 
 ## Related
 
-[ADR-0001](./0001-platform-architecture-and-distribution.md) (platform architecture), [ADR-0003](./0003-data-catalog-lineage-and-observability.md) (observability), [ADR-0005](./0005-authorization-and-data-access.md) (read-only Dagster), [ADR-0006](./0006-deployment-and-project-isolation-model.md) (deployment as the isolation unit), [ADR-0013](./0013-platform-state-and-network-needs.md) (platform state and network needs), [ADR-0014](./0014-ingress-and-login.md) (ingress and login), [ADR-0015](./0015-operator-access.md) (operator access), [ADR-0016](./0016-releases-and-delivery.md) (releases and delivery), [ADR-0018](./0018-deployment-target-support.md) (support for Compose and Kubernetes), [ADR-0019](./0019-scaleway-reference-deployment.md) (Scaleway reference deployment).
+[ADR-0001](./0001-platform-architecture-and-distribution.md) (platform architecture), [ADR-0003](./0003-data-catalog-lineage-and-observability.md) (observability), [ADR-0005](./0005-authorization-and-data-access.md) (read-only Dagster), [ADR-0006](./0006-deployment-and-project-isolation-model.md) (deployment as the isolation unit), [ADR-0013](./0013-platform-state-and-network-needs.md) (platform state and network needs), [ADR-0014](./0014-ingress-and-login.md) (ingress and login), [ADR-0015](./0015-operator-access.md) (operator access), [ADR-0016](./0016-releases-and-delivery.md) (releases and delivery), [ADR-0018](./0018-deployment-target-support.md) (support for Compose and Kubernetes), [ADR-0020](./0020-ovhcloud-reference-deployment.md) (OVHcloud reference deployment).
