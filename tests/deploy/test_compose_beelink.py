@@ -139,3 +139,17 @@ def test_beelink_key_readers_keep_host_uid(tmp_path: Path, monkeypatch: pytest.M
         "traefik": ("0:0", None),
         "zitadel": ("0:0", None),
     }
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_traefik_binds_low_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Traefik keeps cap_drop ALL and binds ports 80 and 443 through the netns sysctl."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    traefik = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]["traefik"]
+    sysctls = {key: str(value) for key, value in traefik.get("sysctls", {}).items()}
+    assert (sysctls, traefik.get("cap_drop"), traefik.get("cap_add")) == (
+        {"net.ipv4.ip_unprivileged_port_start": "0"},
+        ["ALL"],
+        None,
+    )
