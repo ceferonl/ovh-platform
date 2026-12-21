@@ -15,8 +15,10 @@ def source_dsn(postgres):
     postgres.createdb(database)
     dsn = f"postgresql://postgres:pw@127.0.0.1:{postgres.port}/{database}"
     conn = psycopg2.connect(dsn)
-    source.load(conn, generate())
-    conn.close()
+    try:
+        source.load(conn, generate())
+    finally:
+        conn.close()
     return dsn
 
 

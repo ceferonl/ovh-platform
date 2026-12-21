@@ -2,6 +2,7 @@
 """Ingestion of the HR source into the DuckLake bronze schema with dlt."""
 
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import datetime
 
 import dlt
@@ -64,6 +65,28 @@ def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | Non
     )
 
 
+def select_newer(table: str, last_value: datetime | None) -> tuple[sql.Composed, tuple[datetime, ...]]:
+    """Build the query for the rows of a source table newer than the cursor.
+
+    Args:
+        table: Source table, one of ``seed.source.TABLES``.
+        last_value: Highest ``mutatiedatum`` loaded so far, or None for a first load.
+
+    Returns:
+        The query and its parameters. The query only has a ``WHERE`` when ``last_value`` is set.
+
+    Raises:
+        ValueError: If ``table`` is not one of ``seed.source.TABLES``.
+    """
+    if table not in TABLES:
+        msg = f"unknown source table {table!r}, expected one of {TABLES}"
+        raise ValueError(msg)
+    query = sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))
+    if last_value is None:
+        return query, ()
+    return query + sql.SQL(" WHERE {} > %s").format(sql.Identifier(CURSOR_COLUMN)), (last_value,)
+
+
 def make_resource(source_dsn: str, table: str):  # noqa: ANN201 - dlt resources have no public type
     """Build an append resource that reads the rows of one source table newer than the cursor.
 
@@ -77,21 +100,15 @@ def make_resource(source_dsn: str, table: str):  # noqa: ANN201 - dlt resources 
     Raises:
         ValueError: If ``table`` is not one of ``seed.source.TABLES``.
     """
-    if table not in TABLES:
-        msg = f"unknown source table {table!r}, expected one of {TABLES}"
-        raise ValueError(msg)
+    select_newer(table, None)
 
     @dlt.resource(name=f"hr_{table}", table_name=f"hr_{table}", write_disposition="append")
     def rows(
         cursor: dlt.sources.incremental[datetime] = dlt.sources.incremental(CURSOR_COLUMN),  # noqa: B008
     ) -> Iterator[dict[str, object]]:
         """Yield the source rows with a ``mutatiedatum`` after the last loaded one."""
-        query = sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))
-        params: tuple[datetime, ...] = ()
-        if cursor.last_value is not None:
-            query += sql.SQL(" WHERE {} > %s").format(sql.Identifier(CURSOR_COLUMN))
-            params = (cursor.last_value,)
-        with psycopg2.connect(source_dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        query, params = select_newer(table, cursor.last_value)
+        with closing(psycopg2.connect(source_dsn)) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(query, params)
             yield from cur
 
