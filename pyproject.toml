@@ -48,7 +48,10 @@ dbt = [
     "dagster-dbt>=0.29.20",
     "dbt-duckdb>=1.11.0",
 ]
-hhs = ["dlt[ducklake]"]
+hhs = [
+    "dlt[ducklake]",
+    "faker>=40.83.0",
+]
 
 [project.urls]
 Homepage = "https://srdphub.com"
@@ -127,7 +130,7 @@ fixable = ["ALL"]
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["srdp", "etl"]
+known-first-party = ["srdp", "etl", "seed"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -197,6 +200,7 @@ incompatible-method-override = "warn"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["projects/hhs-hr/src"]
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
 filterwarnings = ["error"]
