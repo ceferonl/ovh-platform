@@ -47,6 +47,8 @@ def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatc
         loaded = conn.execute("SELECT count(*) FROM ducklake.bronze.hr_contract").fetchone()[0]
     assert {e.asset_key for e in result.get_asset_materialization_events()} == BRONZE_KEYS
     assert loaded == expected > 0
+    for event in result.get_asset_materialization_events():
+        assert event.materialization.metadata["dlt_load_ids"].value
 
 
 def test_assets_opt_out_of_default_io_manager(minimal_env):

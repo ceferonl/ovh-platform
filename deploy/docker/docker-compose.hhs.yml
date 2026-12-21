@@ -51,8 +51,9 @@ services:
       # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
       OPENSSL_armcap: "0"
       DLT_DATA_DIR: /var/lib/dlt
-    # dlt keeps the incremental state of the HR pipeline here. Without the volume
-    # a restart empties the tmpfs home and the next run loads every row again.
+    # dlt keeps its local working directory here, with pending load packages. A run
+    # that stops mid-load finishes those packages after a restart and does not append
+    # the same rows twice. dlt restores the cursor from bronze._dlt_pipeline_state.
     # The image owns the directory as 65532, so the new volume is writable.
     volumes:
       - dlt-state:/var/lib/dlt

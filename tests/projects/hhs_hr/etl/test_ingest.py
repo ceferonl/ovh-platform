@@ -33,8 +33,8 @@ def test_destination_uses_srdp_catalog(monkeypatch, tmp_path):
 
     assert credentials.metadata_schema == "public"
     assert credentials.catalog.to_native_representation() == "postgresql://postgres:pw@db:5432/cat"
-    assert credentials.storage["bucket_url"] == catalog_data_path(settings)
-    assert credentials.storage.get("credentials") is None
+    assert credentials.storage.bucket_url == catalog_data_path(settings)
+    assert credentials.storage.credentials is None or not credentials.storage.credentials.is_resolved()
 
 
 def test_destination_s3_uses_bucket_and_key(monkeypatch):
@@ -45,9 +45,20 @@ def test_destination_s3_uses_bucket_and_key(monkeypatch):
     credentials = ducklake_destination(DuckLakeSettings(), S3StorageSettings()).config_params["credentials"]
 
     assert credentials.metadata_schema == "public"
-    assert credentials.storage["bucket_url"] == "s3://lake/demo"
-    assert credentials.storage["credentials"]["aws_access_key_id"] == "key-id"
-    assert credentials.storage["credentials"]["endpoint_url"] == "https://garage:3900"
+    assert credentials.storage.bucket_url == "s3://lake/demo"
+    assert credentials.storage.credentials.aws_access_key_id == "key-id"
+    assert credentials.storage.credentials.endpoint_url == "https://garage:3900"
+
+
+def test_destination_encodes_catalog_password(monkeypatch):
+    """A password with @, : and / parses back to the original from the catalog URL."""
+    tricky = "p@ss:w/rd"
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", tricky)
+
+    credentials = ducklake_destination(DuckLakeSettings(), None).config_params["credentials"]
+
+    assert credentials.catalog.password == tricky
+    assert credentials.catalog.host == "localhost"
 
 
 def test_destination_s3_without_settings_fails(monkeypatch):

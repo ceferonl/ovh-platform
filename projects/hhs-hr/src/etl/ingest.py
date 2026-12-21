@@ -4,12 +4,15 @@
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime
+from urllib.parse import quote
 
 import dagster as dg
 import dlt
 import psycopg2
+from dlt.common.configuration.specs import AwsCredentials
 from dlt.common.destination import Destination
 from dlt.common.pipeline import LoadInfo
+from dlt.common.storages.configuration import FilesystemConfiguration
 from dlt.destinations.impl.ducklake.configuration import DuckLakeCredentials
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
@@ -39,25 +42,25 @@ def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | Non
     Raises:
         ValueError: If the storage backend is ``s3`` and ``s3`` is None.
     """
-    catalog = (
-        f"postgresql://{settings.pg_user}:{settings.pg_password}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
-    )
+    user = quote(settings.pg_user, safe="")
+    password = quote(settings.pg_password, safe="")
+    catalog = f"postgresql://{user}:{password}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
     if settings.storage_backend == "s3":
         if s3 is None:
             msg = "storage_backend is 's3' but no S3 settings were given"
             raise ValueError(msg)
         scheme = "https" if s3.use_ssl else "http"
-        storage = {
-            "bucket_url": f"s3://{s3.bucket}/{s3.prefix}".rstrip("/"),
-            "credentials": {
-                "aws_access_key_id": s3.key_id,
-                "aws_secret_access_key": s3.secret.get_secret_value(),
-                "endpoint_url": f"{scheme}://{s3.endpoint}",
-                "region_name": s3.region,
-            },
-        }
+        storage: str | FilesystemConfiguration = FilesystemConfiguration(
+            bucket_url=f"s3://{s3.bucket}/{s3.prefix}".rstrip("/"),
+            credentials=AwsCredentials(
+                aws_access_key_id=s3.key_id,
+                aws_secret_access_key=s3.secret.get_secret_value(),
+                endpoint_url=f"{scheme}://{s3.endpoint}",
+                region_name=s3.region,
+            ),
+        )
     else:
-        storage = {"bucket_url": catalog_data_path(settings)}
+        storage = catalog_data_path(settings)
     return dlt.destinations.ducklake(
         credentials=DuckLakeCredentials(
             ducklake_name=DUCKLAKE_NAME,
@@ -66,6 +69,17 @@ def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | Non
             storage=storage,
         ),
     )
+
+
+def _require_table(table: str) -> None:
+    """Check that a table is one of ``seed.source.TABLES``.
+
+    Raises:
+        ValueError: If ``table`` is not one of ``seed.source.TABLES``.
+    """
+    if table not in TABLES:
+        msg = f"unknown source table {table!r}, expected one of {TABLES}"
+        raise ValueError(msg)
 
 
 def select_newer(table: str, last_value: datetime | None) -> tuple[sql.Composed, tuple[datetime, ...]]:
@@ -81,9 +95,7 @@ def select_newer(table: str, last_value: datetime | None) -> tuple[sql.Composed,
     Raises:
         ValueError: If ``table`` is not one of ``seed.source.TABLES``.
     """
-    if table not in TABLES:
-        msg = f"unknown source table {table!r}, expected one of {TABLES}"
-        raise ValueError(msg)
+    _require_table(table)
     query = sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))
     if last_value is None:
         return query, ()
@@ -103,7 +115,7 @@ def make_resource(source_dsn: str, table: str):  # noqa: ANN201 - dlt resources 
     Raises:
         ValueError: If ``table`` is not one of ``seed.source.TABLES``.
     """
-    select_newer(table, None)
+    _require_table(table)
 
     @dlt.resource(name=f"hr_{table}", table_name=f"hr_{table}", write_disposition="append")
     def rows(
@@ -165,7 +177,7 @@ def make_hr_assets(
         load_info = ingest(pipeline, source.dsn.get_secret_value())
         load_info.raise_on_failed_jobs()
         for spec in specs:
-            yield dg.MaterializeResult(asset_key=spec.key)
+            yield dg.MaterializeResult(asset_key=spec.key, metadata={"dlt_load_ids": ", ".join(load_info.loads_ids)})
 
     return hr_bronze
 
@@ -174,10 +186,10 @@ class DltBronzeIOManager(dg.IOManager):
     """IO manager for assets that dlt writes itself: stores nothing and cannot load."""
 
     def handle_output(self, context: dg.OutputContext, obj: None) -> None:
-        """Store nothing, because dlt already wrote the rows."""
+        """Store nothing."""
 
     def load_input(self, context: dg.InputContext) -> None:
-        """Raise, because bronze assets are not loaded through Dagster.
+        """Raise for every input.
 
         Raises:
             NotImplementedError: Always.
