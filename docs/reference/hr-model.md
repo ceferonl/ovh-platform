@@ -339,7 +339,14 @@ Over de schaal.
 Het HR-gold-model noemt 200 medewerkers.
 De spec noemt 2.000 medewerkers alleen bij de herberekening, als opmerking dat die goedkoop is (spec:90).
 Dat getal is geen standaard voor de seed.
-`seed init <n>` neemt het aantal als parameter (spec:100).
+`seed init` heeft geen parameter voor het aantal, omdat de vaste getallen hierboven alleen bij 200 medewerkers gelden (seed-spec S5).
+Een grotere set krijgt een eigen issue als hij nodig is.
+
+De seed-generator staat in `projects/hhs-hr/src/seed/`.
+Start de stack met `just hhs-up` en draai daarna `just hhs-seed <command>`.
+De commando's zijn `reset`, `init`, `mutate-fte`, `inject-bad` en `fix-bad`.
+De seed-spec beschrijft wat elk commando doet en wanneer het faalt (`docs/specs/2026-12-21-issue-18-seed-generator-design.md` §5).
+De drie quarantainerijen staan in `seed/bad_rows.py`.
 
 ## Open punten
 

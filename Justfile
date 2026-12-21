@@ -177,6 +177,10 @@ hhs-up *args: docker-tls docker-secrets
 hhs-down:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
 
+# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad or fix-bad.
+hhs-seed command:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
+
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Start the Compose stack on the Beelink, detached, with Traefik on SRDP_BIND_ADDRESS (default 127.0.0.1). See docs/demo/beelink-runbook.md.
