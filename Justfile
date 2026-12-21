@@ -160,6 +160,18 @@ docker-oidc:
 docker-down:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' docker compose down
 
+# SPDX-License-Identifier: MPL-2.0 (HHs demo recipes)
+# Explicit -f files make Compose ignore COMPOSE_FILE, so a local extra file goes in this variable.
+hhs_compose := "docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.hhs.yml"
+
+# Start the Compose stack with the HHs demo override. Pass -d to detach.
+hhs-up *args: docker-tls docker-secrets
+	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false {{hhs_compose}} up --build {{args}}
+
+# Stop the HHs demo stack, including the services only the override defines.
+hhs-down:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' {{hhs_compose}} down --remove-orphans
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Provision the Scaleway cluster with OpenTofu
