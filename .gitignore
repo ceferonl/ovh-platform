@@ -34,6 +34,7 @@ docs/architecture-viewer/
 terraform.tfstate
 terraform.tfstate.backup
 kubeconfig.yaml
+deploy/opentofu/**/backend.hcl
 
 # Kubernetes
 values-prod.yaml

@@ -1,0 +1,6 @@
+# Copy to backend.hcl (gitignored) and fill in the bootstrap outputs.
+bucket = "CHANGE_ME_STATE_BUCKET"
+region = "CHANGE_ME_S3_REGION"
+endpoints = {
+  s3 = "CHANGE_ME_S3_ENDPOINT"
+}
