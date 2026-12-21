@@ -17,6 +17,8 @@ JUSTFILE = REPO_ROOT / "Justfile"
 JUST = shutil.which("just")
 BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
 RECIPES = ("beelink-up", "beelink-oidc", "beelink-down")
+# The HHs override requires these variables; synthetic test values.
+HHS_REQUIRED_ENV = {"HR_SOURCE_PASSWORD": "synthetic", "SRDP_PROJECT_ID": "000000000000000000"}
 
 
 def beelink_files() -> list[Path]:
@@ -65,15 +67,18 @@ def test_beelink_ports_use_srdp_bind_address() -> None:
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 def test_beelink_stack_publishes_only_loopback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Base, dev override and Beelink override without SRDP_BIND_ADDRESS publish only 127.0.0.1:80 and :443."""
+    """Every port the Beelink file list publishes binds 127.0.0.1, and Traefik publishes only 80 and 443."""
     monkeypatch.delenv("SRDP_BIND_ADDRESS", raising=False)
-    services = render_project(tmp_path, {}, files=tuple(beelink_files()))["services"]
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
     published = sorted(
-        (port.get("host_ip", ""), port["published"])
-        for service in services.values()
+        (name, port.get("host_ip", ""), port["published"])
+        for name, service in services.items()
         for port in service.get("ports", [])
     )
-    assert published == [("127.0.0.1", "443"), ("127.0.0.1", "80")]
+    assert all(host_ip == "127.0.0.1" for _, host_ip, _ in published), published
+    assert sorted(port for name, _, port in published if name == "traefik") == ["443", "80"]
 
 
 @pytest.mark.skipif(JUST is None, reason="needs just")

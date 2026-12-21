@@ -3,7 +3,11 @@ repos:
     rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b  # frozen: v5.0.0
     hooks:
       - id: trailing-whitespace
+        # Pinned upstream copy, unmodified.
+        exclude: ^docs/reference/oeapi-v6/source/
       - id: end-of-file-fixer
+        # Pinned upstream copy, unmodified.
+        exclude: ^docs/reference/oeapi-v6/source/
       - id: check-yaml
         # Kubernetes manifests (deploy/gitops) are multi-document files.
         args: [--allow-multiple-documents]
@@ -12,9 +16,11 @@ repos:
         # The Compose merge tag !override is a valid YAML local tag, but a safe
         # loader has no constructor for it, so this hook can't load the file.
         # test_pinning reads the file with ComposeLoader instead.
-        exclude: ^(deploy/kubernetes/srdp-chart/templates/|deploy/docker/docker-compose\.beelink\.yml$)
+        exclude: ^(deploy/kubernetes/srdp-chart/templates/|docs/reference/oeapi-v6/source/|deploy/docker/docker-compose\.beelink\.yml$)
       - id: check-toml
       - id: check-added-large-files
+        # Pinned upstream copy, unmodified; it ships bundled specs over 500 KB.
+        exclude: ^docs/reference/oeapi-v6/source/
       - id: check-merge-conflict
       - id: detect-private-key
 
