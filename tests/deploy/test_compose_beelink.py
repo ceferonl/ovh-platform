@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Check the Beelink Compose override: Traefik binds only to SRDP_BIND_ADDRESS, loopback by default."""
 
 import shutil
