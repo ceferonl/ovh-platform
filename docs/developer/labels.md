@@ -36,7 +36,9 @@ A closed issue counts as done and has no status label.
 
 ## Areas
 
-Area labels carry the `area:` prefix. This repository fills them in: one row per area.
+This repository has no area axis.
+`lighthouse.toml` sets no `[labels] area_prefix`, so an issue needs no `area:` label.
+Add the key and the rows below together, when the repository gets areas.
 
 | Label | Color | Rule of thumb |
 |---|---|---|
