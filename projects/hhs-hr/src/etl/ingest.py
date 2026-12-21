@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime
 
+import dagster as dg
 import dlt
 import psycopg2
 from dlt.common.destination import Destination
@@ -14,6 +15,7 @@ from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
 from seed.lakehouse import HR_PIPELINE_NAME
+from seed.settings import SourceSettings
 from seed.source import TABLES
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path
 
@@ -138,3 +140,30 @@ def ingest(pipeline: dlt.Pipeline, source_dsn: str) -> LoadInfo:
         The dlt load info of the run.
     """
     return pipeline.run([make_resource(source_dsn, table) for table in TABLES])
+
+
+def make_hr_assets(
+    source: SourceSettings, ducklake: DuckLakeSettings, s3: S3StorageSettings | None
+) -> dg.AssetsDefinition:
+    """Build the multi-asset that loads all HR source tables into bronze in one dlt run.
+
+    Args:
+        source: Settings of the HR source Postgres.
+        ducklake: DuckLake catalog and storage settings.
+        s3: S3 settings and writer key, required when the storage backend is ``s3``.
+
+    Returns:
+        A multi-asset with one asset ``["bronze", "hr_<table>"]`` for each source table.
+    """
+    specs = [dg.AssetSpec(key=["bronze", f"hr_{table}"]) for table in TABLES]
+
+    @dg.multi_asset(name="hr_bronze", specs=specs)
+    def hr_bronze() -> Iterator[dg.MaterializeResult]:
+        """Run one dlt load of all source tables and report each asset as materialized."""
+        pipeline = make_pipeline(ducklake_destination(ducklake, s3))
+        load_info = ingest(pipeline, source.dsn.get_secret_value())
+        load_info.raise_on_failed_jobs()
+        for spec in specs:
+            yield dg.MaterializeResult(asset_key=spec.key)
+
+    return hr_bronze
