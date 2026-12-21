@@ -168,3 +168,18 @@ def test_beelink_traefik_binds_low_ports(tmp_path: Path, monkeypatch: pytest.Mon
         ["ALL"],
         None,
     )
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_services_skip_srdp_uid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No Beelink service runs as SRDP_UID or SRDP_GID, which rootless Podman maps to a sub-uid."""
+    uid_env = {"SRDP_UID": "4242", "SRDP_GID": "4243"}
+    for name in (*HHS_REQUIRED_ENV, *uid_env):
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, {**HHS_REQUIRED_ENV, **uid_env}, files=tuple(beelink_files()))["services"]
+    on_srdp_uid = {
+        name: service["user"]
+        for name, service in services.items()
+        if set(service.get("user", "").split(":")) & set(uid_env.values())
+    }
+    assert not on_srdp_uid, on_srdp_uid
