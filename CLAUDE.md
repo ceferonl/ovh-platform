@@ -3,4 +3,8 @@
 ## Demo HHs
 - Spec: `docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md`
 - Wijzigingen ten opzichte van SRDP: `DEMO-CHANGES.md`
-- Referenties die Context7 niet heeft: `docs/reference/`
+- Referenties die Context7 niet heeft, in `docs/reference/`:
+  - `docs/reference/oeapi-v6/`: OEAPI-schema's, tag `v6.0-rc.3`, vastgepind
+  - `docs/reference/oeapi-mapping.md`: HR-model naar OEAPI `Person`, `Organisation` en `x-ceda-hr`
+  - `docs/reference/hr-model.md`: lagen, entiteiten en HR2Day uit het HR-gold-model
+  - `docs/reference/srdp.md`: vastgepinde commit, uitbreidpunten, valkuilen, DuckDB-versie per omgeving
