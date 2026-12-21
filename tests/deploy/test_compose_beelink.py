@@ -110,3 +110,18 @@ def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.Mo
         if "uid=" in mount or "gid=" in mount
     )
     assert not rejected, rejected
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_bind_mounts_have_selinux_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every bind mount of the Beelink stack carries the shared SELinux label z, so Podman relabels it."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    unlabelled = sorted(
+        f"{name}: {mount['target']}"
+        for name, service in services.items()
+        for mount in service.get("volumes", [])
+        if mount["type"] == "bind" and mount.get("bind", {}).get("selinux") != "z"
+    )
+    assert not unlabelled, unlabelled

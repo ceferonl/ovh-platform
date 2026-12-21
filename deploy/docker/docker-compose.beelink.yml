@@ -10,6 +10,12 @@ services:
     ports: !override
       - "${SRDP_BIND_ADDRESS:-127.0.0.1}:80:80"
       - "${SRDP_BIND_ADDRESS:-127.0.0.1}:443:443"
+    volumes:
+      - "../../config/traefik/traefik.yml:/etc/traefik/traefik.yaml:ro,z"
+      - "../../config/traefik/dynamic/srdp.yml:/etc/traefik/dynamic/srdp.yml:ro,z"
+      - "./certs/selfsigned.crt:/etc/certs/selfsigned.crt:ro,z"
+      - "./certs/selfsigned.key:/etc/certs/selfsigned.key:ro,z"
+      - "../../config/traefik/dynamic/local-tls.yml:/etc/traefik/dynamic/local-tls.yml:ro,z"
 
   # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
   # writable for the nonroot user (65532) that the images run as.
@@ -58,3 +64,25 @@ services:
       - /tmp
       - /var/cache/nginx:mode=1777
       - /run/nginx:mode=1777
+
+  # SELinux is enforcing on the Beelink. Podman relabels a bind mount only with
+  # the option z (shared, because several services mount the same paths).
+  # Compose merges volumes by target, so these entries replace the base mounts.
+  srdp-setup:
+    volumes:
+      - "../../srdp.toml:/etc/srdp/srdp.toml:ro,z"
+  marquez:
+    volumes:
+      - "./marquez.yml:/etc/marquez/marquez.yml:ro,z"
+  zitadel:
+    volumes:
+      - "./certs/selfsigned.crt:/etc/certs/selfsigned.crt:z"
+      - "./certs/selfsigned.key:/etc/certs/selfsigned.key:z"
+      - ".:/current-dir:rw,z"
+      - "../zitadel-admin:/zitadel-admin:rw,z"
+  zitadel-init:
+    volumes:
+      - ".:/current-dir:rw,z"
+  zitadel-login:
+    volumes:
+      - ".:/current-dir:ro,z"
