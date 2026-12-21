@@ -70,6 +70,12 @@ services:
       dagster-code-hhs:
         condition: service_healthy
 
+  # The project audience and the roles scope put the hr-reader role in the
+  # access token, see docs/reference/zitadel-entra.md.
+  oauth2-proxy:
+    environment:
+      OAUTH2_PROXY_SCOPE: "openid email profile urn:zitadel:iam:org:project:id:${SRDP_PROJECT_ID:?set it in deploy/docker/.env}:aud urn:zitadel:iam:org:projects:roles"
+
   api:
     image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/srdp-hhs-api:${SRDP_VERSION:-dev}
     build:
