@@ -23,3 +23,7 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `pyproject.toml`, `uv.lock` | extra `hhs` met `dlt[ducklake]` | ingestie naar brons (B9) | nee |
 | `deploy/docker/docker-compose.hhs.yml` (nieuw) | override; `postgres` krijgt `max_connections=200`, `dagster-code` een healthcheck met `start_period: 120s` en `timeout: 10s` | code location `hhs-hr`, bron-Postgres, pool-fix past (spec §5); twee code servers die tegelijk starten, haalden het standaardvenster van één minuut niet | nee |
 | `deploy/docker/docker-compose.hhs.yml` | `oauth2-proxy` krijgt `OAUTH2_PROXY_SCOPE` met de audience van het project (`SRDP_PROJECT_ID` in `.env`) en `urn:zitadel:iam:org:projects:roles` | De HHs-API leest de rol `hr-reader` uit het access token. Zonder deze scopes heeft het token geen rolclaim (spec §4, `docs/reference/zitadel-entra.md`). | nee |
+| `pyproject.toml`, `uv.lock` | `faker` in de extra `hhs` | De seed-generator maakt de namen met Faker `nl_NL` (#18, S4). | nee |
+| `pyproject.toml` | `seed` in `known-first-party`, `pythonpath = ["projects/hhs-hr/src"]` in `[tool.pytest.ini_options]` | Ruff sorteert de imports dan goed, en de tests importeren `seed` (#18). | nee |
+| `.github/workflows/ci.yml` | `--extra hhs` in de `uv sync` van de job `test` | Zonder Faker en dlt vallen de seed-tests om (#18). | nee |
+| `Justfile` | recept `hhs-seed command` | Het recept draait `python -m seed` in `dagster-code-hhs`. Het argument staat tussen quotes (#18, S2). | nee |
