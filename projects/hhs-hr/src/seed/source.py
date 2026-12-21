@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Create, load, check and change the three HR source tables in Postgres."""
+
+import logging
+from decimal import Decimal
+
+from psycopg2 import sql
+from psycopg2.extensions import connection, cursor
+from psycopg2.extras import execute_values
+
+from seed.bad_rows import BAD_CONTRACTS, ContractRow
+from seed.generate import MUTATION_CONTRACT_ID, SourceTables
+
+logger = logging.getLogger(__name__)
+
+TABLES = ("organisation_unit", "employee", "contract")
+MUTATION_FTE_BEFORE = Decimal("0.6")
+MUTATION_FTE_AFTER = Decimal("1.0")
+
+_DDL = (
+    """CREATE TABLE IF NOT EXISTS organisation_unit (
+        org_unit_id text PRIMARY KEY,
+        naam text NOT NULL,
+        afkorting text,
+        parent_id text,
+        type text NOT NULL,
+        kostenplaats text NOT NULL,
+        leidinggevende_id text NOT NULL,
+        mutatiedatum timestamptz NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS employee (
+        employee_id text PRIMARY KEY,
+        voornaam text NOT NULL,
+        tussenvoegsel text,
+        achternaam text NOT NULL,
+        status text NOT NULL,
+        mutatiedatum timestamptz NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS contract (
+        contract_id text PRIMARY KEY,
+        employee_id text NOT NULL,
+        org_unit_id text NOT NULL,
+        kostenplaats text NOT NULL,
+        contracttype text NOT NULL,
+        fte numeric(5,4),
+        startdatum date NOT NULL,
+        einddatum date,
+        mutatiedatum timestamptz NOT NULL
+    )""",
+)
+_CONTRACT_VALUES = (
+    "SELECT employee_id, org_unit_id, kostenplaats, contracttype, fte, startdatum, einddatum "
+    "FROM contract WHERE contract_id = %s"
+)
+
+
+class SourceStateError(RuntimeError):
+    """The source is not in the state that a command needs."""
+
+
+def drop_tables(conn: connection) -> None:
+    """Drop the three source tables, if they exist."""
+    with conn, conn.cursor() as cur:
+        cur.execute("DROP TABLE IF EXISTS contract, employee, organisation_unit")
+    logger.info("Dropped the source tables.")
+
+
+def load(conn: connection, tables: SourceTables) -> None:
+    """Create the three source tables and load ``tables`` in one transaction.
+
+    Raises:
+        SourceStateError: If a source table already holds rows.
+    """
+    with conn, conn.cursor() as cur:
+        for ddl in _DDL:
+            cur.execute(ddl)
+        cur.execute(
+            "SELECT (SELECT count(*) FROM organisation_unit) + (SELECT count(*) FROM employee)"
+            " + (SELECT count(*) FROM contract)"
+        )
+        if (existing := cur.fetchone()[0]) > 0:
+            msg = f"the source tables already hold {existing} rows; run reset first"
+            raise SourceStateError(msg)
+        for table, frame in zip(TABLES, tables, strict=True):
+            insert = sql.SQL("INSERT INTO {} ({}) VALUES %s").format(
+                sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, frame.columns))
+            )
+            execute_values(cur, insert, frame.rows())
+    logger.info(
+        "Loaded %s rows.", ", ".join(f"{frame.height} {table}" for table, frame in zip(TABLES, tables, strict=True))
+    )
+
+
+def mutate_fte(conn: connection) -> None:
+    """Raise the fte of the demo contract from 0.6 to 1.0.
+
+    Raises:
+        SourceStateError: If the demo contract is missing or its fte is not 0.6.
+    """
+    with conn, conn.cursor() as cur:
+        _require_contract_table(cur)
+        cur.execute("SELECT fte FROM contract WHERE contract_id = %s", (MUTATION_CONTRACT_ID,))
+        row = cur.fetchone()
+        if row is None or row[0] != MUTATION_FTE_BEFORE:
+            msg = f"contract {MUTATION_CONTRACT_ID} must have fte {MUTATION_FTE_BEFORE}, found {row}"
+            raise SourceStateError(msg)
+        cur.execute(
+            "UPDATE contract SET fte = %s, mutatiedatum = now() WHERE contract_id = %s",
+            (MUTATION_FTE_AFTER, MUTATION_CONTRACT_ID),
+        )
+    logger.info("Set fte %s on contract %s.", MUTATION_FTE_AFTER, MUTATION_CONTRACT_ID)
+
+
+def inject_bad(conn: connection) -> None:
+    """Add the three invalid contracts.
+
+    Raises:
+        SourceStateError: If one of them already exists.
+    """
+    ids = [bad.injected.contract_id for bad in BAD_CONTRACTS]
+    with conn, conn.cursor() as cur:
+        _require_contract_table(cur)
+        cur.execute("SELECT contract_id FROM contract WHERE contract_id = ANY(%s) ORDER BY contract_id", (ids,))
+        if existing := [row[0] for row in cur.fetchall()]:
+            msg = f"the bad contracts {existing} already exist"
+            raise SourceStateError(msg)
+        execute_values(
+            cur,
+            "INSERT INTO contract (contract_id, employee_id, org_unit_id, kostenplaats, contracttype, fte,"
+            " startdatum, einddatum, mutatiedatum) VALUES %s",
+            [_values(bad.injected) for bad in BAD_CONTRACTS],
+            template="(%s, %s, %s, %s, %s, %s, %s, %s, now())",
+        )
+    logger.info("Injected the bad contracts %s.", ", ".join(ids))
+
+
+def fix_bad(conn: connection) -> None:
+    """Repair the three invalid contracts, so they become valid and active.
+
+    Raises:
+        SourceStateError: If one of them is missing or no longer in its injected state.
+    """
+    with conn, conn.cursor() as cur:
+        _require_contract_table(cur)
+        for bad in BAD_CONTRACTS:
+            cur.execute(_CONTRACT_VALUES, (bad.injected.contract_id,))
+            if (found := cur.fetchone()) != _values(bad.injected)[1:]:
+                msg = f"contract {bad.injected.contract_id} must be in its injected state, found {found}"
+                raise SourceStateError(msg)
+        for bad in BAD_CONTRACTS:
+            cur.execute(
+                "UPDATE contract SET employee_id = %s, org_unit_id = %s, kostenplaats = %s, contracttype = %s,"
+                " fte = %s, startdatum = %s, einddatum = %s, mutatiedatum = now() WHERE contract_id = %s",
+                (*_values(bad.fixed)[1:], bad.fixed.contract_id),
+            )
+    logger.info("Fixed the bad contracts.")
+
+
+def _values(row: ContractRow) -> tuple[object, ...]:
+    """Return the column values of ``row`` in table order."""
+    return tuple(row.model_dump().values())
+
+
+def _require_contract_table(cur: cursor) -> None:
+    """Fail when ``init`` has not run yet."""
+    cur.execute("SELECT to_regclass('contract') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        msg = "the source has no contract table; run init first"
+        raise SourceStateError(msg)

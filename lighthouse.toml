@@ -6,6 +6,7 @@ language = "nl"
 [forge]
 kind = "github"
 repo = "ceferonl/srdp-hhs-demo"
+status = "labels"
 
 [paths]
 labels = "docs/developer/labels.md"
@@ -21,5 +22,21 @@ needs_action = "needs-action"
 area_prefix = "area:"
 
 [test_gate]
-command = "uv run pytest -q"
+# The pack selector runs only the test files of the commit; CI runs the whole suite (CorneeldH/lighthouse#1094).
+# The extras match the CI test job, so the gate also works in a fresh worktree.
+command = "uv run python .lighthouse/scripts/gate_python.py -- uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra hhs pytest -q"
 unchecked_exit_codes = [3, 4, 5]
+
+[controller]
+profile = "software"
+spec_review = true
+plan_review = true
+
+# The tick serves this repo only with the controller branch of the usage guard on.
+[usage_guard]
+controller = true
+
+# Triage judges every open issue, also an issue without a milestone.
+[controller.triage]
+milestones_only = false
+max_judgments = 25

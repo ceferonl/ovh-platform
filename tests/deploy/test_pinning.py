@@ -14,6 +14,27 @@ OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hu
 
 # Structured chart images that SRDP builds, which follow the release version.
 OWN_CHART_IMAGE = re.compile(r"^ghcr\.io/srdp-hub/|/cbs-example:")
+# The scalar values that YAML reads as null.
+YAML_NULL_FORMS = {"", "~", "null", "Null", "NULL"}
+
+
+class ComposeLoader(yaml.SafeLoader):
+    """A safe YAML loader that also reads the Compose merge tags !override and !reset."""
+
+
+def construct_merge_tag(loader: yaml.SafeLoader, node: yaml.Node) -> object:
+    """Return the plain value of a node that carries a Compose merge tag."""
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    if node.value in YAML_NULL_FORMS:
+        return None
+    return loader.construct_scalar(node)
+
+
+ComposeLoader.add_constructor("!override", construct_merge_tag)
+ComposeLoader.add_constructor("!reset", construct_merge_tag)
 
 
 def repo_files(*patterns: str) -> list[Path]:
@@ -48,7 +69,8 @@ def test_every_compose_image_has_a_digest() -> None:
     """Third-party images in the Compose files are pinned, the images SRDP builds follow the release version."""
     unpinned = []
     for path in repo_files("deploy/docker/docker-compose*.yml"):
-        services = yaml.safe_load(path.read_text()).get("services", {})
+        # ComposeLoader subclasses SafeLoader and only adds the two Compose merge tags.
+        services = yaml.load(path.read_text(), Loader=ComposeLoader).get("services", {})  # noqa: S506
         for name, service in services.items():
             image = service.get("image")
             if image and not OWN_IMAGE.search(image) and not DIGEST.search(image):
@@ -128,3 +150,9 @@ def test_chart_images_collects_structured_references() -> None:
     """A structured image with a tag but no digest is found, so the pinning test can fail it."""
     values = {"busybox": {"image": {"repository": "docker.io/busybox", "tag": "latest"}}}
     assert chart_images(values) == [(".busybox.image", "docker.io/busybox:latest")]
+
+
+def test_compose_loader_reads_null_merge_tags() -> None:
+    """A null value behind !reset or !override loads as None, a list behind !override stays a list."""
+    loaded = yaml.load("a: !reset null\nb: !reset\nc: !override [x]\n", Loader=ComposeLoader)  # noqa: S506
+    assert loaded == {"a": None, "b": None, "c": ["x"]}

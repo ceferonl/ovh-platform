@@ -7,7 +7,6 @@ applyTo:
 
 ## Markdown file rules
 
-- Never use em dashes. Rewrite the sentence instead.
 - Use a colon only to introduce a list or an example, never as a habit.
 - Write full sentences. Do not join fragments with commas.
 - Do not use "not X, but Y" or "not just X" contrasts. State the point directly.
@@ -17,10 +16,8 @@ applyTo:
 - Use bold, italics and emojis sparingly.
 - Check `zensical.toml` before you suggest formatting or structure under `docs/`.
 
-Two hooks in `.claude/settings.json` (`PostToolUse` on `Write|Edit`) enforce these rules.
-The first hook blocks any em dash in the file.
-The second hook checks new prose for comma fragments, contrasts and colon fragments.
-Both hooks were tested against real violations and block them.
+A prompt hook in `.claude/settings.json` (`PostToolUse` on `Write|Edit`) enforces these rules.
+The hook checks new prose for comma fragments, contrasts and colon fragments.
 
 ## Writing style
 

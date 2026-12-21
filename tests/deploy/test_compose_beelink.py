@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Check the Beelink Compose override: Traefik binds only to SRDP_BIND_ADDRESS, loopback by default."""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, render_project
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DOCKER_DIR = REPO_ROOT / "deploy" / "docker"
+BEELINK_FILE = DOCKER_DIR / "docker-compose.beelink.yml"
+DOCKER = shutil.which("docker")
+JUSTFILE = REPO_ROOT / "Justfile"
+JUST = shutil.which("just")
+BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
+RECIPES = ("beelink-up", "beelink-oidc", "beelink-down")
+# Services that read the 0600 mkcert key or the Zitadel admin token of the host user.
+HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
+# The HHs override requires these variables; synthetic test values.
+HHS_REQUIRED_ENV = {
+    "HR_SOURCE_PASSWORD": "synthetic",
+    "SRDP_PROJECT_ID": "000000000000000000",
+    "SRDP_LOGIN_PUBLIC_HOST": "auth.SRDP.LOCALHOST",
+}
+
+
+def beelink_files() -> list[Path]:
+    """Return the Compose files that the Beelink recipes load, in order."""
+    files = [COMPOSE_FILE, DEV_OVERRIDE_FILE]
+    hhs_file = DOCKER_DIR / "docker-compose.hhs.yml"
+    if hhs_file.exists():
+        files.append(hhs_file)
+    return [*files, BEELINK_FILE]
+
+
+def run_just(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run just on the repo Justfile with fixed arguments and return the result."""
+    assert JUST is not None
+    # Fixed argv, no shell: every argument comes from this test module.
+    return subprocess.run(  # noqa: S603
+        [JUST, "--justfile", str(JUSTFILE), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def mapping_value(node: yaml.Node, key: str) -> yaml.Node:
+    """Return the value node of a key in a YAML mapping node."""
+    return next(value for name, value in node.value if name.value == key)
+
+
+def traefik_ports() -> yaml.Node:
+    """Return the YAML node of the Traefik ports in the Beelink override, with its tag."""
+    services = mapping_value(yaml.compose(BEELINK_FILE.read_text()), "services")
+    return mapping_value(mapping_value(services, "traefik"), "ports")
+
+
+def test_beelink_ports_replace_the_base_list() -> None:
+    """The Traefik ports in the Beelink override carry the Compose tag !override."""
+    assert traefik_ports().tag == "!override"
+
+
+def test_beelink_ports_use_srdp_bind_address() -> None:
+    """Every Traefik port in the Beelink override starts with SRDP_BIND_ADDRESS."""
+    ports = [item.value for item in traefik_ports().value]
+    assert ports
+    assert all(port.startswith(BIND_PREFIX) for port in ports), ports
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_stack_publishes_only_loopback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every port the Beelink file list publishes binds 127.0.0.1, and Traefik publishes only 80 and 443."""
+    monkeypatch.delenv("SRDP_BIND_ADDRESS", raising=False)
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    published = sorted(
+        (name, port.get("host_ip", ""), port["published"])
+        for name, service in services.items()
+        for port in service.get("ports", [])
+    )
+    assert all(host_ip == "127.0.0.1" for _, host_ip, _ in published), published
+    assert sorted(port for name, _, port in published if name == "traefik") == ["443", "80"]
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_beelink_recipes_load_files_in_order() -> None:
+    """beelink_compose_files lists the same files, in the same order, as the render test."""
+    files = run_just("--evaluate", "beelink_compose_files").stdout.strip().split(":")
+    assert files == [path.name for path in beelink_files()]
+    assert all((DOCKER_DIR / name).is_file() for name in files), files
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+@pytest.mark.parametrize("recipe", RECIPES)
+def test_recipe_sets_compose_file(recipe: str) -> None:
+    """The recipe dry run shows COMPOSE_FILE set to beelink_compose_files."""
+    value = run_just("--evaluate", "beelink_compose_files").stdout.strip()
+    assert f"COMPOSE_FILE='{value}'" in run_just("--dry-run", recipe).stderr
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+@pytest.mark.parametrize("recipe", RECIPES)
+def test_recipe_sets_login_public_host(recipe: str) -> None:
+    """The recipe dry run sets SRDP_LOGIN_PUBLIC_HOST exactly as hhs-down does, as the HHs override requires."""
+    # A dry run keeps the backtick of domain, so the assignment is compared as text.
+    hhs_down = run_just("--dry-run", "hhs-down").stderr
+    assignment = (
+        "SRDP_LOGIN_PUBLIC_HOST=" + hhs_down.split("SRDP_LOGIN_PUBLIC_HOST=", 1)[1].split(" docker compose", 1)[0]
+    )
+    assert assignment in run_just("--dry-run", recipe).stderr
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No tmpfs of the Beelink stack sets uid= or gid=, which rootless Podman rejects."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    rejected = sorted(
+        f"{name}: {mount}"
+        for name, service in services.items()
+        for mount in service.get("tmpfs", [])
+        if "uid=" in mount or "gid=" in mount
+    )
+    assert not rejected, rejected
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_bind_mounts_have_selinux_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every bind mount of the Beelink stack carries the shared SELinux label z, so Podman relabels it."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    unlabelled = sorted(
+        f"{name}: {mount['target']}"
+        for name, service in services.items()
+        for mount in service.get("volumes", [])
+        if mount["type"] == "bind" and mount.get("bind", {}).get("selinux") != "z"
+    )
+    assert not unlabelled, unlabelled
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_key_readers_keep_host_uid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Services that read or write files of the host user run as container root, the host user under Podman."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    assert {
+        name: (services[name].get("user"), services[name].get("userns_mode")) for name in HOST_FILE_USERS
+    } == dict.fromkeys(HOST_FILE_USERS, ("0:0", None))
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_traefik_binds_low_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Traefik keeps cap_drop ALL and binds ports 80 and 443 through the netns sysctl."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    traefik = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]["traefik"]
+    sysctls = {key: str(value) for key, value in traefik.get("sysctls", {}).items()}
+    assert (sysctls, traefik.get("cap_drop"), traefik.get("cap_add")) == (
+        {"net.ipv4.ip_unprivileged_port_start": "0"},
+        ["ALL"],
+        None,
+    )
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_services_skip_srdp_uid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No Beelink service runs as SRDP_UID or SRDP_GID, which rootless Podman maps to a sub-uid."""
+    uid_env = {"SRDP_UID": "4242", "SRDP_GID": "4243"}
+    for name in (*HHS_REQUIRED_ENV, *uid_env):
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, {**HHS_REQUIRED_ENV, **uid_env}, files=tuple(beelink_files()))["services"]
+    on_srdp_uid = {
+        name: service["user"]
+        for name, service in services.items()
+        if set(service.get("user", "").split(":")) & set(uid_env.values())
+    }
+    assert not on_srdp_uid, on_srdp_uid
