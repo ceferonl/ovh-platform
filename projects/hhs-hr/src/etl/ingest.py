@@ -23,6 +23,7 @@ METADATA_SCHEMA = "public"
 DUCKLAKE_NAME = "ducklake"
 BRONZE_DATASET = "bronze"
 CURSOR_COLUMN = "mutatiedatum"
+BRONZE_IO_MANAGER_KEY = "dlt_bronze"
 
 
 def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | None) -> Destination:
@@ -155,7 +156,7 @@ def make_hr_assets(
     Returns:
         A multi-asset with one asset ``["bronze", "hr_<table>"]`` for each source table.
     """
-    specs = [dg.AssetSpec(key=["bronze", f"hr_{table}"]) for table in TABLES]
+    specs = [dg.AssetSpec(key=["bronze", f"hr_{table}"]).with_io_manager_key(BRONZE_IO_MANAGER_KEY) for table in TABLES]
 
     @dg.multi_asset(name="hr_bronze", specs=specs)
     def hr_bronze() -> Iterator[dg.MaterializeResult]:
@@ -167,3 +168,19 @@ def make_hr_assets(
             yield dg.MaterializeResult(asset_key=spec.key)
 
     return hr_bronze
+
+
+class DltBronzeIOManager(dg.IOManager):
+    """IO manager for assets that dlt writes itself: stores nothing and cannot load."""
+
+    def handle_output(self, context: dg.OutputContext, obj: None) -> None:
+        """Store nothing, because dlt already wrote the rows."""
+
+    def load_input(self, context: dg.InputContext) -> None:
+        """Raise, because bronze assets are not loaded through Dagster.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        msg = f"asset {context.asset_key} is written by dlt and has no Dagster loader"
+        raise NotImplementedError(msg)

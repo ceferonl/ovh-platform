@@ -38,7 +38,7 @@ def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatc
     monkeypatch.setenv("HR_SOURCE_DSN", source_dsn)
     defs = _load_defs()
 
-    result = dg.materialize(list(defs.assets), raise_on_error=True)
+    result = dg.materialize(list(defs.assets), resources=defs.resources, raise_on_error=True)
 
     with closing(psycopg2.connect(source_dsn)) as conn, conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM contract")
@@ -47,3 +47,10 @@ def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatc
         loaded = conn.execute("SELECT count(*) FROM ducklake.bronze.hr_contract").fetchone()[0]
     assert {e.asset_key for e in result.get_asset_materialization_events()} == BRONZE_KEYS
     assert loaded == expected > 0
+
+
+def test_assets_opt_out_of_default_io_manager(minimal_env):
+    """Each bronze asset carries the io manager key dlt_bronze."""
+    graph = _load_defs().resolve_asset_graph()
+
+    assert {graph.get(key).io_manager_key for key in BRONZE_KEYS} == {"dlt_bronze"}

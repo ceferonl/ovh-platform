@@ -3,7 +3,7 @@
 
 import dagster as dg
 
-from etl.ingest import make_hr_assets
+from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
 from seed.settings import SourceSettings
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
 
@@ -12,7 +12,10 @@ def _build_definitions() -> dg.Definitions:
     """Make the settings once and build the definitions from them."""
     ducklake = DuckLakeSettings()
     s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
-    return dg.Definitions(assets=[make_hr_assets(SourceSettings(), ducklake, s3)])
+    return dg.Definitions(
+        assets=[make_hr_assets(SourceSettings(), ducklake, s3)],
+        resources={BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
+    )
 
 
 defs = _build_definitions()
