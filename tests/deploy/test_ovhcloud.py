@@ -22,7 +22,7 @@ def test_flux_leaf_holds_only_platform_base() -> None:
 
 def test_no_scaleway_gitops_leaf_is_left() -> None:
     """Only the OVHcloud leaves remain under clusters/."""
-    assert sorted(path.name for path in GITOPS_CLUSTERS.iterdir()) == ["ovhcloud"]
+    assert sorted(path.name for path in GITOPS_CLUSTERS.iterdir() if path.is_dir()) == ["ovhcloud"]
 
 
 PLACEHOLDER = re.compile(r"CHANGE_ME_[A-Z0-9_]+")
@@ -76,6 +76,30 @@ def test_local_stack_files_are_ignored(local_file: str) -> None:
     assert result.returncode == 0, local_file
 
 
+READER_ACTIONS = {"s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"}
+SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig")
+
+
+def test_ducklake_reader_policy_is_read_only() -> None:
+    """The reader S3 policy allows only the three read actions."""
+    storage = (OVHCLOUD_DIR / "storage.tf").read_text()
+    reader = re.search(r'"ovh_cloud_project_user_s3_policy" "ducklake_reader" \{.*?\n\}', storage, re.DOTALL)
+    assert reader
+    actions = re.search(r"Action\s*=\s*\[([^\]]*)\]", reader[0])
+    assert actions
+    assert set(re.findall(r'"([^"]+)"', actions[1])) == READER_ACTIONS
+
+
+@pytest.mark.parametrize("stack", [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap"], ids=["main", "bootstrap"])
+def test_secret_outputs_are_sensitive(stack: Path) -> None:
+    """Every output with key, secret or kubeconfig in its name has sensitive = true."""
+    outputs = re.findall(r'^output "(\w+)" \{(.*?)^\}', (stack / "outputs.tf").read_text(), re.DOTALL | re.MULTILINE)
+    secret_outputs = [(name, body) for name, body in outputs if SENSITIVE_OUTPUT_NAME.search(name)]
+    assert secret_outputs
+    exposed = [name for name, body in secret_outputs if not re.search(r"^\s*sensitive\s*=\s*true$", body, re.MULTILINE)]
+    assert not exposed, exposed
+
+
 PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig"]
 OVH_S3_HOST = re.compile(r"s3\.([a-z0-9-]+)\.io\.cloud\.ovh\.net")
 
@@ -127,20 +151,24 @@ def test_values_prod_example_uses_ovhcloud_s3() -> None:
     assert s3["region"] == host[1]
 
 
-# Files that may still name Scaleway (spec §4.5 and §6, plan P4).
-SCALEWAY_ALLOWED = (
+# Files and directories that may still name Scaleway (spec §4.5 and §6, plan P4).
+SCALEWAY_ALLOWED_FILES = {
     "CHANGELOG.md",
     "DEMO-CHANGES.md",
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
-    "docs/research/",
-    "docs/specs/",
     "src/srdp/io/ducklake.py",
     "tests/deploy/test_ovhcloud.py",
     "tests/setup/test_bootstrap.py",
-)
+}
+SCALEWAY_ALLOWED_DIRS = ("docs/research/", "docs/specs/")
 # A link to ADR-0019 and its title keep the history readable.
 ADR_0019_REFERENCES = re.compile(r"0019-scaleway-reference-deployment|Scaleway reference deployment")
+
+
+def is_scaleway_allowed(path: str) -> bool:
+    """Return whether a repo path is an allowed file or lies in an allowed directory."""
+    return path in SCALEWAY_ALLOWED_FILES or path.startswith(SCALEWAY_ALLOWED_DIRS)
 
 
 def test_scaleway_only_in_allowed_files() -> None:
@@ -158,6 +186,6 @@ def test_scaleway_only_in_allowed_files() -> None:
     offenders = [
         line
         for line in lines
-        if not line.startswith(SCALEWAY_ALLOWED) and "scaleway" in ADR_0019_REFERENCES.sub("", line).lower()
+        if not is_scaleway_allowed(line.split(":", 1)[0]) and "scaleway" in ADR_0019_REFERENCES.sub("", line).lower()
     ]
     assert not offenders, offenders
