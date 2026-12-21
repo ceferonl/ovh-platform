@@ -1,8 +1,9 @@
-# Zitadel: rollen in het access token
+# Zitadel: rollen in het access token en Entra als IdP
 
 De HHs-API leest de rollen van een aanroeper uit het access token van Zitadel.
 SRDP zet de rolinstellingen niet zelf, want `_ensure_app` in `src/srdp/setup/local_secrets.py` maakt de app zonder role assertion.
 Deze pagina geeft de handmatige stappen, de scopes en de claim die de API valideert.
+Daarna volgt Entra ID als upstream-IdP van Zitadel, met rollen die je met de hand toekent.
 
 Getest op 2026-12-21 met Docker Compose, Zitadel `v4.11.1` en SRDP `0.4.0-rc.2`, op een bestaand project `srdp`.
 
@@ -97,3 +98,90 @@ Geeft `base64 -d` een fout, voeg dan `==` toe aan het middelste deel van het tok
 Open voor een gebruiker `https://api.srdp.localhost/token` na opnieuw inloggen.
 Die pagina toont het access token van de sessie.
 Geef de gebruiker eerst de rol `hr-reader` op `srdp` onder *Authorizations*.
+
+## Entra ID als upstream-IdP
+
+Zitadel laat gebruikers inloggen met hun Entra-account.
+Zitadel maakt bij de eerste login een eigen gebruiker aan.
+Je kent de rol `hr-reader` daarna met de hand toe in Zitadel.
+
+Getest op 2026-12-21 met Docker Compose, Zitadel `v4.11.1`, Login V2 en een Entra-test-tenant.
+De login heeft de https-fix van #56 nodig.
+
+### Gegevens van de app-registratie
+
+Bewaar de waarden in `~/.config/srdp-hhs/entra.secrets`, met mode 600.
+
+| Key | Waarde |
+|:---|:---|
+| `ENTRA_TENANT_ID` | *Directory (tenant) ID* van de app-registratie |
+| `ENTRA_CLIENT_ID_ZITADEL` | *Application (client) ID* van `srdp-hhs-demo-zitadel` |
+| `ENTRA_CLIENT_SECRET_ZITADEL` | de *Value* van het client secret |
+
+Gebruik de kolom *Value* van het client secret.
+De kolom *Secret ID* is een id en werkt niet als secret.
+Entra toont de *Value* één keer, direct na het aanmaken.
+
+### Entra instellen
+
+1. Log in in het Entra admin center met een beheerder van de tenant.
+2. Open *App registrations* en kies `srdp-hhs-demo-zitadel`.
+3. Open *Authentication* en voeg het platform *Web* toe.
+4. Voeg deze twee redirect-URI's toe:
+   - `https://auth.srdp.localhost/idps/callback` (Login V2)
+   - `https://auth.srdp.localhost/ui/login/login/externalidp/callback` (Login V1)
+5. Open *Token configuration*, klik op *Add groups claim* en kies *Security groups*.
+
+De demo gebruikt de groups-claim nog niet.
+Een latere automatische omzetting van groepen naar rollen heeft hem nodig.
+
+Een testgebruiker kan de app-registratie niet wijzigen.
+Log daarom in als beheerder.
+
+### De IdP in Zitadel toevoegen
+
+1. Open in de console *Default settings* en dan *Identity Providers*.
+2. Kies onder *Add provider* de optie *Microsoft*.
+3. Vul in:
+   - *Name*: `Microsoft`
+   - *Client ID*: `ENTRA_CLIENT_ID_ZITADEL`
+   - *Client Secret*: `ENTRA_CLIENT_SECRET_ZITADEL`
+4. Open *optional* en zet *Tenant Type* op `Tenant ID`.
+5. Vul bij *Tenant ID* de waarde `ENTRA_TENANT_ID` in.
+6. Zet *Email verified* aan, want de demo heeft geen SMTP om e-mail te verifiëren.
+7. Zet *Automatic creation* aan.
+8. Klik op *Create*.
+9. Ga terug naar *Identity Providers*.
+10. Wijs de rij `Microsoft` aan en klik op het vinkje *set as available*.
+
+Een IdP zonder stap 10 staat niet op het loginscherm.
+
+### Inloggen met Entra
+
+1. Open `https://auth.srdp.localhost/ui/v2/login/loginname`.
+2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `hr-demo@<tenant>`.
+3. Accepteer bij de eerste login de gevraagde rechten van `srdp-hhs-demo-zitadel`.
+4. Vul voornaam en achternaam in als Zitadel daarom vraagt, en klik op *Continue*.
+
+Zitadel vraagt om de naam als het Entra-account geen voornaam en achternaam heeft.
+*Automatic creation* slaat het formulier alleen over als Entra beide namen meestuurt.
+
+### De rol toekennen
+
+1. Open *Authorizations* en klik op *New*.
+2. Kies de nieuwe gebruiker en het project `srdp`.
+3. Vink `hr-reader` aan en klik op *Save*.
+
+### Het token van de Entra-gebruiker controleren
+
+1. Open `https://api.srdp.localhost/oauth2/sign_out`.
+2. Open `https://api.srdp.localhost/token`.
+3. Controleer dat de pagina "Signed in as" met het Entra-account toont.
+4. Zet het token als `USER_TOKEN` in de shell en voer `claims "$USER_TOKEN"` uit.
+
+De functie `claims` staat in [Controleren](#controleren).
+`roles` bevat `hr-reader`, en `aud` bevat het project-id.
+Met dit token geeft `GET https://api.srdp.localhost/catalog/tables` status 200.
+
+oauth2-proxy logt opnieuw in met de nieuwste Zitadel-sessie.
+Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stappen hierboven.
