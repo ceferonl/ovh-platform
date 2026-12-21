@@ -5,6 +5,33 @@ Its core is Dagster, DuckLake and FastAPI.
 It runs on two targets, Docker Compose and Kubernetes (Helm).
 The goal is a secure platform that one command deploys with the settings in `srdp.toml`.
 
+## Demo repository
+
+This repository is a demo copy of SRDP for HHs.
+It runs on local stacks with synthetic data only.
+`DEMO-CHANGES.md` lists every change from SRDP.
+
+### Work autonomously
+
+- Do the full task without approval between steps.
+- Commit, push and open a pull request for every change.
+- Squash-merge your own pull request when all checks are green.
+- Create, update and close issues and comments on GitHub yourself.
+- Do console steps yourself in the browser, such as in the Zitadel console.
+- Ask the user only for a decision that changes the scope or the design.
+- Other sessions can use the same Compose stack. Check this before you stop or restart it.
+
+### Demo secrets
+
+- Create demo secrets yourself, such as passwords, client secrets and tokens.
+- Store each secret outside the repository, in a file in `~/.config/srdp-hhs/` with mode 600.
+- Store the client ID or user name on the line next to its secret.
+- Give each key a name that tells its account, such as `CLIENT_SECRET_WITH_ROLE`.
+- Do not name a file `.env` or `credentials*`, because agent rules block reads of those names.
+- Replace a lost or unknown demo secret with a new one. Do not ask the user for it.
+- Never put a secret in the chat, a commit, a log, an issue or a pull request.
+- Name the file and the key of each new secret in the pull request.
+
 ## The most important rules
 
 - Keep the platform secure by default. Only an explicit setting in `srdp.toml` makes a rule weaker.
