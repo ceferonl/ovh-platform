@@ -125,3 +125,39 @@ def test_values_prod_example_uses_ovhcloud_s3() -> None:
     host = OVH_S3_HOST.fullmatch(s3["endpoint"])
     assert host, s3["endpoint"]
     assert s3["region"] == host[1]
+
+
+# Files that may still name Scaleway (spec §4.5 and §6, plan P4).
+SCALEWAY_ALLOWED = (
+    "CHANGELOG.md",
+    "DEMO-CHANGES.md",
+    "docs/adr/0019-scaleway-reference-deployment.md",
+    "docs/adr/0020-ovhcloud-reference-deployment.md",
+    "docs/research/",
+    "docs/specs/",
+    "src/srdp/io/ducklake.py",
+    "tests/deploy/test_ovhcloud.py",
+    "tests/setup/test_bootstrap.py",
+)
+# A link to ADR-0019 and its title keep the history readable.
+ADR_0019_REFERENCES = re.compile(r"0019-scaleway-reference-deployment|Scaleway reference deployment")
+
+
+def test_scaleway_only_in_allowed_files() -> None:
+    """Outside the allowed files, Scaleway only appears as the name or title of ADR-0019."""
+    git = shutil.which("git")
+    assert git
+    # Fixed argv, no shell: every argument comes from this test module.
+    lines = subprocess.run(  # noqa: S603
+        [git, "grep", "--ignore-case", "--line-number", "scaleway"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.splitlines()
+    offenders = [
+        line
+        for line in lines
+        if not line.startswith(SCALEWAY_ALLOWED) and "scaleway" in ADR_0019_REFERENCES.sub("", line).lower()
+    ]
+    assert not offenders, offenders
