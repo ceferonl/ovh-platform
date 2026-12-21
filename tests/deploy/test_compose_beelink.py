@@ -125,3 +125,15 @@ def test_beelink_bind_mounts_have_selinux_z(tmp_path: Path, monkeypatch: pytest.
         if mount["type"] == "bind" and mount.get("bind", {}).get("selinux") != "z"
     )
     assert not unlabelled, unlabelled
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_key_readers_keep_host_uid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Traefik and Zitadel, which run as SRDP_UID and read the 0600 key, keep the host uid under Podman."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    assert {name: services[name].get("userns_mode") for name in ("traefik", "zitadel")} == {
+        "traefik": "keep-id",
+        "zitadel": "keep-id",
+    }

@@ -6,7 +6,12 @@
 # drops the dashboard port 8080. just beelink-up loads this file last, after
 # the HHs override, because the HHs override copies dagster-code's tmpfs list.
 services:
+  # docker-compose.override.yml runs Traefik and Zitadel as SRDP_UID, the owner
+  # of the 0600 mkcert key. Under rootless Podman that uid maps to a sub-uid on
+  # the host. keep-id maps it to the host user again, so the key stays readable
+  # and Zitadel can write /zitadel-admin and /current-dir.
   traefik:
+    userns_mode: keep-id
     ports: !override
       - "${SRDP_BIND_ADDRESS:-127.0.0.1}:80:80"
       - "${SRDP_BIND_ADDRESS:-127.0.0.1}:443:443"
@@ -75,6 +80,7 @@ services:
     volumes:
       - "./marquez.yml:/etc/marquez/marquez.yml:ro,z"
   zitadel:
+    userns_mode: keep-id
     volumes:
       - "./certs/selfsigned.crt:/etc/certs/selfsigned.crt:z"
       - "./certs/selfsigned.key:/etc/certs/selfsigned.key:z"
