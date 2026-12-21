@@ -34,10 +34,6 @@ resource "ovh_cloud_storage_object_bucket" "ducklake" {
   name          = local.ducklake_bucket
   region        = var.storage_region
   owner_user_id = ovh_cloud_project_user.ducklake_writer.id
-
-  versioning = {
-    status = "ENABLED"
-  }
 }
 
 resource "ovh_cloud_project_user_s3_policy" "ducklake_writer" {

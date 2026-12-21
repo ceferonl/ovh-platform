@@ -11,6 +11,10 @@ terraform {
       version = "~> 3.9"
     }
   }
+
+  # The path comes from just prod-bootstrap and lies outside the checkout,
+  # in ~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate.
+  backend "local" {}
 }
 
 # Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET from secrets.sh.

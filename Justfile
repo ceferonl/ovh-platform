@@ -168,9 +168,10 @@ hhs-down:
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 
-# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays local.
+# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs.
 prod-bootstrap:
-	cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init && tofu apply -auto-approve
+	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate" && tofu apply -auto-approve
 
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
@@ -179,11 +180,11 @@ prod-apply:
 # Tear down the OVHcloud cluster
 prod-destroy:
 	just prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
-	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu destroy -auto-approve
+	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 
 # Write the OVHcloud kubeconfig locally
 prod-use-kubeconfig:
-	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu output -raw kubeconfig > "{{kubeconfig}}" && echo "kubeconfig written to {{kubeconfig}}"
+	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -input=false -backend-config=backend.hcl && umask 077 && tofu output -raw kubeconfig > "{{kubeconfig}}" && chmod 600 "{{kubeconfig}}" && echo "kubeconfig written to {{kubeconfig}}"
 
 # Print Traefik's LoadBalancer IP
 prod-get-values:

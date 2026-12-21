@@ -48,13 +48,13 @@ variable "git_branch" {
 variable "flux_version" {
   description = "Version of the flux2 community chart."
   type        = string
-  default     = "2.14.1"
+  default     = "2.20.0"
 }
 
 variable "sync_version" {
   description = "Version of the flux2-sync community chart."
   type        = string
-  default     = "1.10.0"
+  default     = "1.16.0"
 }
 
 variable "sync_interval" {
