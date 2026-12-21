@@ -30,6 +30,9 @@ The demo runs on Docker Compose with synthetic data only.
 
 - Keep the platform secure by default. Only an explicit setting in `srdp.toml` makes a rule weaker.
 - Change Docker Compose and Kubernetes together in SRDP files. A demo overlay, such as `docker-compose.hhs.yml`, is Compose only.
+- The Beelink runs the Compose stack under rootless Podman, with `docker-compose.beelink.yml` loaded last.
+- Run `uv run pytest tests/deploy/test_compose_beelink.py` after each Compose change.
+- Fix a red Beelink test in `docker-compose.beelink.yml`. Keep the Mac files unchanged for the Beelink.
 - Keep SRDP inside its own unit, which is the Compose host or the SRDP namespace.
 - Never commit a secret, also not as a dev example. Never hardcode credentials, IP addresses or hostnames.
 - Read every credential from its secret with a fixed name in `deploy/secrets.toml`. Put no secret in `srdp.toml`.
