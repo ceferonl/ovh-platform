@@ -15,7 +15,7 @@ deploy/gitops/
 ```
 
 Flux path per cluster: `deploy/gitops/clusters/<cloud>/<env>` (set by the
-blueprint's `flux` module — see `deploy/scaleway/modules/flux`).
+`flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf`).
 
 ## Design rules
 
@@ -29,15 +29,14 @@ blueprint's `flux` module — see `deploy/scaleway/modules/flux`).
 
 ## Adding an environment
 
-Copy an existing leaf (e.g. `clusters/scaleway/dev` → `clusters/scaleway/qa`),
-replace the env name in the `remoteRef` keys and the ClusterSecretStore
-project id, and point the new cluster's Flux at the new path.
+Copy an existing leaf (e.g. `clusters/ovhcloud/prod` → `clusters/ovhcloud/dev`),
+add the bindings of the new env, and point the new cluster's Flux at the new path.
 
 ## Adding a cloud
 
 Create `clusters/<cloud>/<env>/` leaves with that cloud's ClusterSecretStore
 (ESO supports most providers) and reuse `platform/base` unchanged.
 
-The SRDP application itself (HelmRelease + values) is **not here yet** — it
-lands as a sibling of `platform/` via the shared multi-cloud deployment layer
-(issue #38).
+The SRDP application itself (HelmRelease + values) is **not here yet**. The
+`just prod-*` recipes install it with Helm. It lands as a sibling of
+`platform/` via the shared multi-cloud deployment layer (issue #38).
