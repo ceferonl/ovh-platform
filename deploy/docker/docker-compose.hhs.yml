@@ -70,6 +70,64 @@ services:
       dagster-code-hhs:
         condition: service_healthy
 
+  # Login V2 builds the redirect after an external IdP login with https only
+  # through this routing file, see config/traefik/dynamic/hhs-login.yml.
+  traefik:
+    environment:
+      SRDP_LOGIN_PUBLIC_HOST: "${SRDP_LOGIN_PUBLIC_HOST:?set by just hhs-up}"
+    volumes:
+      - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro"
+    depends_on:
+      zitadel-trusted-domain:
+        condition: service_completed_successfully
+
+  # Adds SRDP_LOGIN_PUBLIC_HOST as a trusted domain of the Zitadel instance,
+  # with the admin token of docker-compose.override.yml. Zitadel refuses Login V2
+  # requests with that public host otherwise. The delete makes a rerun succeed.
+  # Zitadel runs as the developer, who owns the token file.
+  zitadel-trusted-domain:
+    image: dhi.io/curl:8@sha256:bd48c4b207c24bb65060e76f860c4f54386a25eedcdc3afa4c4213fdf9ec12dc
+    container_name: srdp-zitadel-trusted-domain
+    user: "${SRDP_UID:-1000}:${SRDP_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      - app
+    volumes:
+      - ../zitadel-admin/admin.pat:/zitadel-admin/admin.pat:ro
+    command:
+      - --silent
+      - --show-error
+      # Zitadel serves the self-signed certificate of deploy/docker/certs.
+      - --insecure
+      - --connect-to
+      - auth.${SRDP_DOMAIN:?set it in srdp.toml, use just hhs-up}:443:zitadel:8080
+      - --variable
+      - token@/zitadel-admin/admin.pat
+      - --expand-oauth2-bearer
+      - "{{token:trim}}"
+      - --request
+      - DELETE
+      - --output
+      - /dev/null
+      - https://auth.${SRDP_DOMAIN}/admin/v1/trusted_domains/${SRDP_LOGIN_PUBLIC_HOST:?set by just hhs-up}
+      - --next
+      - --silent
+      - --show-error
+      - --insecure
+      - --connect-to
+      - auth.${SRDP_DOMAIN}:443:zitadel:8080
+      - --expand-oauth2-bearer
+      - "{{token:trim}}"
+      - --fail-with-body
+      - --json
+      - '{"domain":"${SRDP_LOGIN_PUBLIC_HOST}"}'
+      - https://auth.${SRDP_DOMAIN}/admin/v1/trusted_domains
+    depends_on:
+      zitadel:
+        condition: service_healthy
+
   # The project audience and the roles scope put the hr-reader role in the
   # access token, see docs/reference/zitadel-entra.md.
   oauth2-proxy:
