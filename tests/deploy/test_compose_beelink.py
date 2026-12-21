@@ -2,6 +2,7 @@
 """Check the Beelink Compose override: Traefik binds only to SRDP_BIND_ADDRESS, loopback by default."""
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKER_DIR = REPO_ROOT / "deploy" / "docker"
 BEELINK_FILE = DOCKER_DIR / "docker-compose.beelink.yml"
 DOCKER = shutil.which("docker")
+JUSTFILE = REPO_ROOT / "Justfile"
+JUST = shutil.which("just")
 
 
 def mapping_value(node: yaml.Node, key: str) -> yaml.Node:
@@ -48,3 +51,22 @@ def test_beelink_stack_publishes_only_loopback(tmp_path: Path, monkeypatch: pyte
         for port in service.get("ports", [])
     )
     assert published == [("127.0.0.1", "443"), ("127.0.0.1", "80")]
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_beelink_recipes_load_files_in_order() -> None:
+    """beelink_compose_files lists base, dev and Beelink override, then the HHs override if it exists."""
+    assert JUST is not None
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(  # noqa: S603
+        [JUST, "--justfile", str(JUSTFILE), "--evaluate", "beelink_compose_files"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    expected = ["docker-compose.yml", "docker-compose.override.yml", "docker-compose.beelink.yml"]
+    if (DOCKER_DIR / "docker-compose.hhs.yml").exists():
+        expected.append("docker-compose.hhs.yml")
+    files = result.stdout.strip().split(":")
+    assert files == expected
+    assert all((DOCKER_DIR / name).is_file() for name in files), files

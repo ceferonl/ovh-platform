@@ -25,6 +25,9 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # Every hostname the stack serves, for the mkcert certificates. The wildcard
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
+# Compose files of the Beelink stack, in load order and relative to deploy/docker,
+# where the docker-* recipes run. The HHs override joins once #13 adds it.
+beelink_compose_files := "docker-compose.yml:docker-compose.override.yml:docker-compose.beelink.yml" + if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }
 # Staged prod rollout: apps that every partial stage leaves off.
 prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
@@ -159,6 +162,20 @@ docker-oidc:
 # Stop the Docker Compose stack
 docker-down:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' docker compose down
+
+# ─── Beelink (rootless Docker, loopback only) ────────────────────────────────
+
+# Start the Compose stack on the Beelink, detached, with Traefik on SRDP_BIND_ADDRESS (default 127.0.0.1). See docs/demo/beelink-runbook.md.
+beelink-up *args:
+	COMPOSE_FILE='{{beelink_compose_files}}' just docker-up -d {{args}}
+
+# Create or update the oauth2-proxy app in the Beelink Zitadel and recreate oauth2-proxy
+beelink-oidc:
+	COMPOSE_FILE='{{beelink_compose_files}}' just docker-oidc
+
+# Stop the Compose stack on the Beelink
+beelink-down:
+	COMPOSE_FILE='{{beelink_compose_files}}' just docker-down
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 
