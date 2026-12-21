@@ -27,7 +27,7 @@ command = "uv run python .lighthouse/scripts/gate_python.py -- uv run --extra du
 unchecked_exit_codes = [3, 4, 5]
 
 [controller]
-profile = "software"
+profile = "infra"
 spec_review = true
 plan_review = true
 
