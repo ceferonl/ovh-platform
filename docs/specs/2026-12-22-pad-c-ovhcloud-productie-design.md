@@ -119,6 +119,7 @@ MKS documenteert geen privé API-endpoint.
 
 De DoD-regel "de API-server heeft geen publiek endpoint" wordt zo: de API accepteert alleen verkeer van het gateway-IP en de break-glass-`/32`.
 Het eerste bouwissue (§8, C-net) zoekt uit of MKS `standard` met `disable_public_networking` de API toch alleen privé aanbiedt, en legt de uitkomst vast in de ADR.
+De uitkomst staat in §12: de API blijft publiek en de restrictie is de enige bescherming.
 
 ## 4. OpenTofu
 
@@ -464,8 +465,11 @@ Per omgeving:
 
 ## 12. Nog te verifiëren
 
-- Of MKS `standard` met `disable_public_networking` de API privé aanbiedt (§3.3).
-- Of de API-IP-restrictie het gateway-IP accepteert als bron voor verkeer van de nodes zelf.
+- Of MKS `standard` met `disable_public_networking` de API privé aanbiedt (§3.3) *(uitkomst #124)*.
+  Nee, de API blijft publiek en MKS biedt geen privé-endpoint (2026-12-23, dev).
+  De restrictie houdt een adres buiten de lijst tegen, want de TLS-verbinding faalt.
+- Of de API-IP-restrictie het gateway-IP accepteert als bron voor verkeer van de nodes zelf *(uitkomst #124)*.
+  Ja, met alleen het gateway-IP en het break-glass-adres werden beide nodes `Ready` (2026-12-23, dev).
 - De OKMS-endpoint per regio en de vorm van de `ovh`-provider in ESO 2.3.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
 - Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).

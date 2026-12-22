@@ -53,7 +53,7 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
 - The Kubernetes API stays on its public endpoint, because MKS documents no private API endpoint (spec section 3.3).
   `ovh_cloud_project_kube_iprestrictions` limits it to the gateway IP of the environment, the public IP of the Atlantis VM and one break-glass `/32`.
   Atlantis reaches the API from its public IP, and an environment reaches Headscale and Atlantis on their public addresses (spec section 3.1).
-  Whether `disable_public_networking` makes the API private stays open, as the open points at the end of the section "Not verified" show.
+  The section "Kubernetes API exposure" gives the verified outcome.
 - C9. A second Traefik serves the operator routes.
   A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
 - C12. The zone is `platform.cefero.nl`.
@@ -64,6 +64,16 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
   Prod, stage and dev run next to each other on `prod.hhs.platform.cefero.nl`, `stage.hhs.platform.cefero.nl` and `dev.hhs.platform.cefero.nl`.
   This keeps `platform.cefero.nl` free for another client or a landing page.
   The DNS-01 challenge for the `ops.` names and a host name for Headscale do not work with nip.io.
+
+### Kubernetes API exposure
+
+The Kubernetes API of MKS stays public.
+The model `cloud.kube.Cluster` of the OVHcloud API has no field for a private API endpoint, and the cluster returns `nodesUrl = "N/A"` even with `disablePublicNetworking = true`.
+So no private API address exists on the subnet, and the IP restriction is the only control on the API.
+A fresh install of dev on 2026-12-23 (#124, Kubernetes 1.35.11) verified this.
+With only the gateway IP and the break-glass address in the restriction, both nodes reached `Ready`, so traffic from the nodes to the API leaves through the gateway.
+A host outside the restriction gets no TLS connection to the API, and the same host reaches other HTTPS sites.
+The operator host inside the restriction gets HTTP 200 on `/version`.
 
 ### Management path and infrastructure changes
 
@@ -325,8 +335,6 @@ Each line names a DICTU criterion, the services whose cells have no direct sourc
 
 The following points from the spec stay open.
 
-- Whether MKS `standard` with `disable_public_networking` offers the Kubernetes API only on the private side.
-- Whether the API IP restriction accepts the gateway IP as the source for traffic from the nodes themselves.
 - The OKMS endpoint per region and the shape of the `ovh` provider in ESO 2.3.
 - Whether the managed Postgres of OVHcloud gives the role `CREATEROLE` to the admin, so that `srdp-setup` can create the roles.
 - Whether the private load balancer of MKS works on the subnet with the annotations of the Octavia controller, and which annotation gives a fixed IP.

@@ -277,14 +277,21 @@ just prod-full
 ## Pad C: accounts per environment
 
 Pad C uses one Public Cloud project per environment, in region `RBX-A` (Object Storage region `RBX`).
-Each project must already be attached to a vRack.
-The access stack uses that vRack and orders no new one.
+Every environment needs an existing vRack, and its service name goes in `TF_VAR_vrack_id`.
+The project of dev was already attached to that vRack, so the dev root imports the existing attachment.
+For stage and prod, the first apply attaches the project to the vRack.
+The access stack orders no vRack.
 
 1. Put the service name of the vRack of the project in `~/.config/srdp-hhs/ovhcloud-<env>.secrets`, as `TF_VAR_vrack_id=pn-<number>`.
 2. Run `just padc-access <env>`.
 
 The recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
 The recipe writes the plan and apply keys to the same secrets file.
+
+The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
+The bucket then exists, but it is not in state yet.
+Run `tofu import` in `deploy/opentofu/ovhcloud/bootstrap` against the bootstrap state of the project, with the id `<project>/<REGION>_<bucket>`, for example `GRA_srdp-hhs-tfstate-…`.
+Then run `just padc-bootstrap <env>` again to finish.
 
 ## Quick reference: full deployment flow
 
