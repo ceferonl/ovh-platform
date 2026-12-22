@@ -72,10 +72,11 @@ run "plan_reads_and_refreshes_only" {
         "vrack:apiovh:task/get",
         "vrack:apiovh:cloudProject/get",
         "vrack:apiovh:cloudProject/attach",
+        "vrack:apiovh:cloudProject/detach",
       ])
       && ovh_iam_policy.apply.resources == ovh_iam_policy.plan.resources
     )
-    error_message = "The apply policy must change only the project and attach it to the vRack."
+    error_message = "The apply policy must change only the project and attach it to or detach it from the vRack."
   }
 
   assert {

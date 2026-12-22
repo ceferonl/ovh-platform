@@ -7,11 +7,12 @@ locals {
     "publicCloudProject:apiovh:kube/kubeconfig/create",
     "publicCloudProject:apiovh:user/s3Credentials/secret/display",
   ]
-  vrack_attach_actions = [
+  vrack_apply_actions = [
     "vrack:apiovh:get",
     "vrack:apiovh:task/get",
     "vrack:apiovh:cloudProject/get",
     "vrack:apiovh:cloudProject/attach",
+    "vrack:apiovh:cloudProject/detach",
   ]
 }
 
@@ -69,10 +70,10 @@ resource "ovh_iam_policy" "plan" {
 
 resource "ovh_iam_policy" "apply" {
   name        = "${local.name}-apply"
-  description = "Change the project of ${local.name} and attach it to its vRack"
+  description = "Change the project of ${local.name} and attach it to or detach it from its vRack"
   identities  = [ovh_me_api_oauth2_client.apply.identity]
   resources   = [local.project_urn, ovh_vrack.this.urn]
-  allow       = concat(["publicCloudProject:apiovh:*"], local.vrack_attach_actions)
+  allow       = concat(["publicCloudProject:apiovh:*"], local.vrack_apply_actions)
 }
 
 resource "ovh_cloud_project_user" "plan_state" {
