@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: MPL-2.0
+# Pad D of the HHs demo: Gravitee APIM in front of the OEAPI router, see
+# docs/specs/2026-12-22-issue-97-api-gateway-design.md. Load it after
+# docker-compose.hhs.yml: `just pad-d-up` on a laptop, `just beelink-up` on the Beelink.
+x-gravitee-hardened: &gravitee-hardened
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-gravitee-jdbc: &gravitee-jdbc
+  gravitee_management_type: jdbc
+  gravitee_management_jdbc_url: jdbc:postgresql://gravitee-db:5432/gravitee
+  gravitee_management_jdbc_username: gravitee
+  gravitee_management_jdbc_password: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
+
+services:
+  gravitee-db:
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    container_name: srdp-gravitee-db
+    environment:
+      POSTGRES_DB: gravitee
+      POSTGRES_USER: gravitee
+      POSTGRES_PASSWORD: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
+    networks:
+      - gravitee
+    volumes:
+      - gravitee-db-data:/var/lib/postgresql:rw
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gravitee", "-d", "gravitee"]
+      interval: 5s
+      retries: 10
+
+  # The management API and the portal API. Only /portal/ gets a Traefik route.
+  gravitee-management-api:
+    <<: *gravitee-hardened
+    image: graviteeio/apim-management-api:4.14.17@sha256:339f2cac2a7684dc5a93669aca8682aee764140f4e32b0e3985483a6df6f602d
+    container_name: srdp-gravitee-management-api
+    environment:
+      <<: *gravitee-jdbc
+      gravitee_analytics_type: none
+      gravitee_jwt_secret: "${GRAVITEE_JWT_SECRET:?set it in deploy/docker/.env}"
+      # config/gravitee/management-api.yml defines admin as the only in-memory user.
+      gravitee_security_providers_0_users_0_password: "${GRAVITEE_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      gravitee_installation_standalone_portal_url: "https://portal.${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}"
+    volumes:
+      - "../../config/gravitee/management-api.yml:/opt/graviteeio-management-api/config/gravitee.yml:ro"
+    networks:
+      - app
+      - gravitee
+    depends_on:
+      gravitee-db:
+        condition: service_healthy
+
+  # The gateway fetches the Zitadel keys over TLS. The entrypoint copies the JVM
+  # trust store and adds the mkcert root CA that just docker-tls copies. The
+  # DNS resolver of Vert.x answers loopback for every *.localhost name, so the
+  # JVM resolver finds auth.<domain> through the Traefik alias instead.
+  gravitee-gateway:
+    <<: *gravitee-hardened
+    image: graviteeio/apim-gateway:4.14.17@sha256:45454728e38f9cd0c8845580153321f769448030a9eb3409b5bf429a6aedb2b5
+    container_name: srdp-gravitee-gateway
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        cp "$$JAVA_HOME/lib/security/cacerts" /tmp/truststore.p12 &&
+        keytool -importcert -noprompt -alias mkcert -file /etc/certs/mkcert-root-ca.pem
+        -keystore /tmp/truststore.p12 -storepass changeit &&
+        exec ./bin/gravitee
+    environment:
+      <<: *gravitee-jdbc
+      gravitee_ratelimit_type: jdbc
+      gravitee_ratelimit_jdbc_url: jdbc:postgresql://gravitee-db:5432/gravitee
+      gravitee_ratelimit_jdbc_username: gravitee
+      gravitee_ratelimit_jdbc_password: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
+      gravitee_reporters_elasticsearch_enabled: "false"
+      JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/tmp/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Dvertx.disableDnsResolver=true"
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
+    networks:
+      - app
+      - gravitee
+    depends_on:
+      gravitee-db:
+        condition: service_healthy
+
+  gravitee-portal:
+    <<: *gravitee-hardened
+    image: graviteeio/apim-portal-ui:4.14.17@sha256:6b4e0ed42f07f6d9e68c18c5257b4b234303204f3c2ba4725c8f1f05d914c72b
+    container_name: srdp-gravitee-portal
+    environment:
+      PORTAL_API_URL: "https://portal.${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}/portal/environments/DEFAULT"
+    networks:
+      - app
+
+  # Publishes the OEAPI with its JWT plan, its OpenAPI page and the subscription
+  # of hhs-demo-client, see scripts/gravitee_setup.py. A rerun updates them.
+  gravitee-setup:
+    image: dhi.io/python:3.13@sha256:43b01c42d91a2e2ae676f974778518661c2fa97cb2b85c3fc737f75545524eb9
+    container_name: srdp-gravitee-setup
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["python3", "/opt/gravitee-setup/gravitee_setup.py"]
+    environment:
+      GRAVITEE_ADMIN_PASSWORD: "${GRAVITEE_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      SRDP_DOMAIN: "${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}"
+    volumes:
+      - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro"
+    networks:
+      - app
+    depends_on:
+      gravitee-management-api:
+        condition: service_started
+      api:
+        condition: service_started
+
+  traefik:
+    volumes:
+      - "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro"
+
+networks:
+  gravitee:
+    name: srdp-gravitee
+
+volumes:
+  gravitee-db-data:
+    name: srdp-gravitee-db-data

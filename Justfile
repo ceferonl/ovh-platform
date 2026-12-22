@@ -26,8 +26,8 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads last, after the HHs override.
-beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads last, after the HHs and pad D overrides.
+beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.pad-d.yml") == "true" { ":docker-compose.pad-d.yml" } else { "" }) + ":docker-compose.beelink.yml"
 # Staged prod rollout: apps that every partial stage leaves off.
 prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
@@ -175,6 +175,17 @@ hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
 # Stop the HHs demo stack, including the services only the override defines.
 hhs-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
+
+# Pad D adds Gravitee APIM in front of the OEAPI router, see docs/demo/api-gateway.md.
+pad_d_compose := hhs_compose + " -f docker-compose.pad-d.yml"
+
+# Start the HHs demo stack with the pad D overlay. Pass -d to detach.
+pad-d-up *args: _refuse-stack-owner docker-tls docker-secrets
+	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} up --build {{args}}
+
+# Stop the HHs demo stack with the pad D overlay.
+pad-d-down: _refuse-stack-owner
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} down --remove-orphans
 
 # Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad or fix-bad.
 hhs-seed command:
