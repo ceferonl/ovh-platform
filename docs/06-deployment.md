@@ -36,6 +36,8 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 
 1. Create a Public Cloud project in the OVHcloud Control Panel.
 2. Add a payment method and a budget alert to the account.
+   On a new project, the button for the alert can be disabled.
+   Then create the alert with `POST /cloud/project/{serviceName}/alerting` in the OVHcloud API.
 3. Create a service account, as the [OVHcloud guide for service accounts](https://docs.ovhcloud.com/en/guides/manage-and-operate/api/manage-service-account) describes.
    Write down its client ID and client secret.
 4. Create an IAM policy that gives the service account all actions on the Public Cloud project, and on nothing else.
@@ -44,7 +46,7 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
    mkdir -p ~/.config/srdp-hhs
    cp deploy/opentofu/ovhcloud/secrets.sh.example ~/.config/srdp-hhs/ovhcloud.secrets
    chmod 600 ~/.config/srdp-hhs/ovhcloud.secrets
-   ln -s ~/.config/srdp-hhs/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
+   ln -sf ~/.config/srdp-hhs/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
    ```
 6. In `~/.config/srdp-hhs/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
@@ -86,12 +88,13 @@ Do not paste them in a chat, an issue or a log.
 
 ## 3) Configure the backend
 
-Create the backend file outside the repository, with mode 600, and link it into the stack:
+Create the backend file outside the repository, with mode 600.
+Then link it into the stack.
 
 ```bash
 cp deploy/opentofu/ovhcloud/backend.hcl.example ~/.config/srdp-hhs/ovhcloud-backend.hcl
 chmod 600 ~/.config/srdp-hhs/ovhcloud-backend.hcl
-ln -s ~/.config/srdp-hhs/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
+ln -sf ~/.config/srdp-hhs/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
 ```
 
 Read the bootstrap outputs `state_bucket`, `s3_region` and `s3_endpoint` with `tofu output`.
@@ -225,9 +228,9 @@ Replace every occurrence of the old LB IP in `values-prod.yaml` with `<LB_IP>.ni
 
 - `global.domain`
 - `zitadel.zitadel.configmapConfig.ExternalDomain`
-- `zitadel.zitadel.configmapConfig.firstInstance.org.human.email.address` (the `zitadel-admin@auth.…` address)
+- `zitadel.zitadel.configmapConfig.FirstInstance.Org.Human.Email.Address` (the `zitadel-admin@auth.…` address)
 - `zitadel.login.customConfigmapConfig`: the `CUSTOM_REQUEST_HEADERS` value (`Host:auth.…` and `X-Zitadel-Public-Host:auth.…`)
-- `oauth2-proxy.extraArgs`: `cookie-domain`, `whitelist-domain`, `oidc-issuer-url`, and the `Host:auth.…` header
+- `oauth2-proxy.extraArgs`: `cookie-domain`, `whitelist-domain`, `oidc-issuer-url`, `extra-jwt-issuers`, and the `Host:auth.…` header
 
 ### C. Enable Zitadel + OAuth2-Proxy
 
@@ -242,6 +245,16 @@ just prod-auth-only
 
 Production has no recipe for this step yet.
 #60 moves it into `srdp-setup`.
+
+This command does the whole step with the admin token that Zitadel stores in the cluster:
+
+```bash
+KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml \
+  uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp <LB_IP>.nip.io
+```
+
+Run it again after step E, because it adds a redirect URI only for the hosts that are on.
+You can also do the step by hand in the console:
 
 1. In the Zitadel console (`https://auth.<LB_IP>.nip.io/`), create a project and an application of type **Web** with the **Code** flow.
 2. In the token settings of the application, set the auth token type to **JWT**.
@@ -336,7 +349,8 @@ backup:
 All four databases (Zitadel, Dagster, Marquez, DuckLake catalog) are backed up because they share the same PostgreSQL instance. The `resourcePolicy: keep` ensures backup PVCs survive accidental `helm uninstall`.
 
 For DuckLake data files on object storage, bucket versioning on your provider allows file-level recovery.
-The OVHcloud demo stack does not version the DuckLake bucket, because a versioned bucket keeps old object versions and `tofu destroy` only deletes an empty bucket.
+The OVHcloud demo stack does not version the DuckLake bucket.
+A versioned bucket keeps old object versions, and `tofu destroy` only deletes an empty bucket.
 
 | Scenario | Recovery |
 |:---|:---|
@@ -359,15 +373,23 @@ That recipe deletes the Traefik LoadBalancer service so OVHcloud releases the lo
 Then `tofu destroy` removes the cluster, the node pool, the DuckLake bucket and its users.
 The state bucket stays, so the same recipes can build the cluster again.
 
+Check the OVHcloud Control Panel after the recipe.
+Public Cloud must show no instances, volumes, load balancers or gateways, because each of them costs money.
+`just prod-destroy` continues when `prod-uninstall` fails, so a volume can stay behind.
+In the live run, MKS left the gateway and the private network of the load balancer behind.
+Both have the name `k8s-cluster-<cluster ID>`.
+Delete the gateway first, and then the private network.
+
 If you prefer manual commands:
 
 ```bash
 export KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml
 kubectl delete svc srdp-traefik -n srdp --ignore-not-found
-sleep 30
+sleep 90
 helm uninstall srdp -n srdp
 kubectl delete jobs --all -n srdp
 kubectl delete pvc --all -n srdp
+[ -z "$(kubectl get pv -o name)" ] || kubectl wait --for=delete pv --all --timeout=300s
 cd deploy/opentofu/ovhcloud && source ./secrets.sh
 tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```

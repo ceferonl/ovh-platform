@@ -50,6 +50,7 @@ dbt = [
     "dbt-duckdb>=1.11.0",
 ]
 hhs = [
+    "confluent-kafka>=2.16.2",
     "dlt[ducklake]",
     "faker>=40.83.0",
 ]
@@ -144,6 +145,7 @@ strict = true
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/*.py" = ["INP001"]  # standalone scripts, not a package
+"spikes/**/*.py" = ["INP001"]  # spike stubs run as standalone scripts in their own image
 "projects/*/notebooks/*.py" = ["PLR0917"]  # marimo passes a cell its dependencies as positional arguments
 "tests/**/*.py" = [
     "S101",    # assert in tests

@@ -26,8 +26,8 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads last, after the HHs override.
-beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads last, after the HHs and pad D overrides.
+beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.pad-d.yml") == "true" { ":docker-compose.pad-d.yml" } else { "" }) + ":docker-compose.beelink.yml"
 # Staged prod rollout: apps that every partial stage leaves off.
 prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
@@ -176,7 +176,23 @@ hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
 hhs-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
 
-# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad or fix-bad.
+# Pad D adds Gravitee APIM in front of the OEAPI router, see docs/demo/api-gateway.md,
+# and real CDC from the HR source with Debezium and Kafka Connect.
+pad_d_compose := hhs_compose + " -f docker-compose.pad-d.yml"
+
+# Start the HHs demo stack with the pad D overlay. Pass -d to detach.
+pad-d-up *args: _refuse-stack-owner docker-tls docker-secrets
+	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} up --build {{args}}
+
+# Stop the HHs demo stack with the pad D overlay.
+pad-d-down: _refuse-stack-owner
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} down --remove-orphans
+
+# Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
+hhs-cdc-drop-slot:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
+
+# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad or cdc-demo.
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 
@@ -250,12 +266,53 @@ _beelink-zitadel *args:
 _beelink-down:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-down
 
+# ─── Spike Camel with Kafka (#95, separate Compose project) ──────────────────
+
+# Secret file of the spike: the Postgres user on one line, its password on the next.
+spike_camel_secrets := home_directory() / ".config" / "srdp-hhs" / "camel-spike.secrets"
+# Use the user's rootless Podman socket when DOCKER_HOST is empty, and build with the classic builder: the shared buildkit container stalled on dhi.io pulls.
+_spike_camel_env := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi; export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false; set -a; . ' + quote(spike_camel_secrets) + '; set +a'
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-camel-secret:
+	f={{quote(spike_camel_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CAMEL_SPIKE_PG_USER=spike\nCAMEL_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Start the Camel-Kafka spike stack, detached. It never touches the shared SRDP stack.
+spike-camel-up: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml up -d --build --wait
+
+# Build the spike images, then run test cases T1-T9; the test starts and removes the stack. Takes several minutes.
+spike-camel-test *args: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml build && SRDP_SPIKE_CAMEL=1 uv run pytest tests/spikes/test_camel_kafka.py -p no:cacheprovider {{args}}
+
+# Stop the spike stack and remove its volumes.
+spike-camel-down: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml --profile replay down -v --remove-orphans
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs.
 prod-bootstrap:
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
-	cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate" && tofu apply -auto-approve
+	umask 077 && cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate" && tofu apply -auto-approve
+
+# Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
+iceberg-spike-bucket:
+	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" && tofu apply -auto-approve
+	cd deploy/opentofu/ovhcloud/iceberg-spike && f="$HOME/.config/srdp-hhs/iceberg-spike.secrets" && touch "$f" && chmod 600 "$f" && sed -i '/^ICEBERG_SPIKE_S3_/d' "$f" && { echo "ICEBERG_SPIKE_S3_BUCKET=$(tofu output -raw bucket)"; echo "ICEBERG_SPIKE_S3_ENDPOINT=$(tofu output -raw s3_endpoint)"; echo "ICEBERG_SPIKE_S3_REGION=$(tofu output -raw s3_region)"; echo "ICEBERG_SPIKE_S3_ACCESS_KEY_ID=$(tofu output -raw access_key_id)"; echo "ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY=$(tofu output -raw secret_access_key)"; } >> "$f" && echo "keys written to $f"
+
+# Iceberg spike (#94): remove its bucket and S3 user
+iceberg-spike-destroy:
+	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" && tofu destroy -auto-approve
+
+# Iceberg spike (#94): run spike.py against the local S3 store or the OVHcloud bucket (target local or ovh)
+iceberg-spike-run target:
+	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner {{target}}
+
+# Iceberg spike (#94): stop the spike containers and remove their volumes
+iceberg-spike-down:
+	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
 
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
@@ -277,7 +334,7 @@ prod-get-values:
 	@KUBECONFIG="{{kubeconfig}}" kubectl get svc srdp-traefik -n {{namespace}} -o jsonpath='{.status.loadBalancer.ingress[0].ip}' | xargs -I{} printf "LOAD_BALANCER_IP:\t%s\n" "{}"
 
 # Deploy only Traefik, to get the first LoadBalancer IP
-prod-traefik-only:
+prod-traefik-only: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
@@ -304,10 +361,13 @@ prod-uninstall:
 		export KUBECONFIG="{{kubeconfig}}"; \
 		echo "Deleting LoadBalancer service (releases the cloud load balancer)..." && \
 		kubectl delete svc srdp-traefik -n {{namespace}} --ignore-not-found && \
-		echo "Waiting 30s for LB cleanup..." && sleep 30 && \
+		echo "Waiting 90s for LB cleanup..." && sleep 90 && \
 		helm uninstall srdp -n {{namespace}} || true && \
 		kubectl delete jobs --all -n {{namespace}} --ignore-not-found && \
-		kubectl delete pvc --all -n {{namespace}} --ignore-not-found
+		kubectl delete pvc --all -n {{namespace}} --ignore-not-found && \
+		echo "Waiting until the cloud volumes are deleted..." && \
+		volumes="$(kubectl get pv -o name)" && \
+		{ [ -z "$volumes" ] || kubectl wait --for=delete pv --all --timeout=300s; }
 
 # ─── Development ──────────────────────────────────────────────────────────────
 
