@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MPL-2.0
+# Iceberg spike (#94): Lakekeeper with its catalog in Postgres, a local S3 store
+# for the baseline and a runner for spike.py. It shares nothing with the SRDP stack.
+# Start it through `just iceberg-spike-run <target>`, which passes
+# ~/.config/srdp-hhs/iceberg-spike.secrets as the env file.
+name: iceberg-spike
+
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_ENCRYPTION_KEY: ${ICEBERG_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:?}
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://${ICEBERG_SPIKE_PG_USER:?}:${ICEBERG_SPIKE_PG_PASSWORD:?}@db:5432/lakekeeper
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://${ICEBERG_SPIKE_PG_USER:?}:${ICEBERG_SPIKE_PG_PASSWORD:?}@db:5432/lakekeeper
+  RUST_LOG: info
+
+services:
+  db:
+    image: docker.io/library/postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+    environment:
+      POSTGRES_USER: ${ICEBERG_SPIKE_PG_USER:?}
+      POSTGRES_PASSWORD: ${ICEBERG_SPIKE_PG_PASSWORD:?}
+      POSTGRES_DB: lakekeeper
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d lakekeeper"]
+      interval: 2s
+      retries: 15
+
+  migrate:
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      retries: 15
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  silo:
+    image: docker.io/pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:885275e0f42acfdf80304c577d2e46c2c3978a276619d60b9eedd7486f104b30
+    profiles: ["local"]
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${ICEBERG_SPIKE_LOCAL_S3_ACCESS_KEY_ID:?}
+      MINIO_ROOT_PASSWORD: ${ICEBERG_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:?}
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      retries: 15
+
+  runner:
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    working_dir: /spike
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+    environment:
+      LAKEKEEPER_URL: http://lakekeeper:8181
+      ICEBERG_SPIKE_LOCAL_S3_ACCESS_KEY_ID: ${ICEBERG_SPIKE_LOCAL_S3_ACCESS_KEY_ID:?}
+      ICEBERG_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY: ${ICEBERG_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:?}
+      ICEBERG_SPIKE_S3_ACCESS_KEY_ID: ${ICEBERG_SPIKE_S3_ACCESS_KEY_ID:-}
+      ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY: ${ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY:-}
+      ICEBERG_SPIKE_S3_BUCKET: ${ICEBERG_SPIKE_S3_BUCKET:-}
+      ICEBERG_SPIKE_S3_ENDPOINT: ${ICEBERG_SPIKE_S3_ENDPOINT:-}
+      ICEBERG_SPIKE_S3_REGION: ${ICEBERG_SPIKE_S3_REGION:-}
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=duckdb==2.0.1
+      - --with=pyiceberg[s3fs,pyarrow]==0.12.0
+      - python
+      - spike.py
+    depends_on:
+      lakekeeper:
+        condition: service_healthy
+
+volumes:
+  uv-cache:
