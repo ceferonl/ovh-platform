@@ -167,6 +167,8 @@ Ontbreekt `dagster/row_count` of `hhs/max_modified_at`, dan faalt het bouwen van
 ### 5.1 `max_modified_at` als metadata
 
 Elke goudasset zet `hhs/max_modified_at` in de metadata van zijn `Output`.
+De waarde is `MetadataValue.text` met een ISO 8601-tijdstip in UTC tot op de microseconde, of `MetadataValue.null()` voor een lege tabel *(eigen keuze na spec-review, r1-f7)*.
+Een `datetime` is geen geldige metadatawaarde, en een timestamp als float kan bij de terugweg microseconden verliezen.
 De sensor leest die waarde uit het materialisatierecord, en heeft dus geen databaseverbinding nodig.
 `gold_hr_contract` geeft nu een kaal `DataFrame` terug (code, `projects/hhs-hr/src/etl/gold.py:438-440`) en gaat over op `dg.Output`.
 
@@ -209,9 +211,12 @@ Een heap van 128 MiB is mogelijk, maar alleen met `log.cleaner.dedupe.buffer.siz
 Met de standaard van 128 MiB stopte de broker bij het starten met `java.lang.OutOfMemoryError: Java heap space` in de LogCleaner (gemeten).
 De demo blijft op 256 MiB, omdat de winst van 110 MiB een extra afwijking van de standaard niet waard is.
 
-### 6.3 Listeners en KRaft
+### 6.3 Listeners, KRaft en SASL
 
-| Instelling | Waarde |
+Dit is de volledige omgeving van `kafka`, gelijk aan de meting in §13 *(eigen keuze na spec-review, r1-f3)*.
+`<admin>`, `<publisher>` en `<subscriber>` staan voor `${KAFKA_ADMIN_PASSWORD:?...}`, `${KAFKA_PUBLISHER_PASSWORD:?...}` en `${KAFKA_SUBSCRIBER_PASSWORD:?...}` (§8.2).
+
+| Variabele | Waarde |
 |---|---|
 | `KAFKA_PROCESS_ROLES` | `broker,controller` |
 | `KAFKA_NODE_ID` | `1` |
@@ -221,9 +226,27 @@ De demo blijft op 256 MiB, omdat de winst van 110 MiB een extra afwijking van de
 | `KAFKA_CONTROLLER_LISTENER_NAMES` | `CONTROLLER` |
 | `KAFKA_INTER_BROKER_LISTENER_NAME` | `INTERNAL` |
 | `KAFKA_CONTROLLER_QUORUM_VOTERS` | `1@127.0.0.1:9093` |
-| `KAFKA_LOG_DIRS` | `/opt/kafka/logs` |
+| `KAFKA_SASL_ENABLED_MECHANISMS` | `PLAIN` |
+| `KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL` | `PLAIN` |
+| `KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL` | `PLAIN` |
+| `KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG` | `org.apache.kafka.common.security.plain.PlainLoginModule required username="admin" password="<admin>" user_admin="<admin>" user_publisher="<publisher>" user_subscriber="<subscriber>";` |
+| `KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG` | `org.apache.kafka.common.security.plain.PlainLoginModule required username="admin" password="<admin>" user_admin="<admin>";` |
+| `KAFKA_AUTHORIZER_CLASS_NAME` | `org.apache.kafka.metadata.authorizer.StandardAuthorizer` |
+| `KAFKA_SUPER_USERS` | `User:admin` |
 | `KAFKA_AUTO_CREATE_TOPICS_ENABLE` | `false` |
-| replicatiefactor van de interne topics | `1` |
+| `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR` | `1` |
+| `KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR` | `1` |
+| `KAFKA_TRANSACTION_STATE_LOG_MIN_ISR` | `1` |
+| `KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR` | `1` |
+| `KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR` | `1` |
+| `KAFKA_LOG_DIRS` | `/opt/kafka/logs` |
+| `KAFKA_HEAP_OPTS` | `-Xmx256m -Xms256m` (§6.2) |
+| `KAFKA_LOG4J_OPTS` | `-Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml` (§6.4) |
+| `KAFKA_GC_LOG_OPTS` | `-Xlog:disable -Xlog:all=warning:stderr` (§6.4) |
+
+Elke listener heeft een eigen JAAS-config.
+De controller kent alleen `admin`, en de listener `INTERNAL` kent alle drie de principals.
+In Compose staat elke JAAS-waarde op één regel, of als folded scalar (`>-`) die één regel oplevert.
 
 De controller luistert alleen op loopback, dus geen andere container bereikt hem.
 Beide listeners gebruiken SASL, zodat de broker zichzelf als `admin` aanmeldt en geen anonieme super-user nodig is.
@@ -247,7 +270,7 @@ Met beide instellingen stonden er na een start, 435 events en een herstart allee
 - `cap_drop: [ALL]`, `no-new-privileges:true` en een tmpfs op `/tmp` werken (gemeten).
 - `read_only: true` werkt niet. De entrypoint schrijft de `KAFKA_*`-variabelen met `sed -i` in `/opt/kafka/config/server.properties` en stopte met `Read-only file system` (gemeten). Een tmpfs op die map zou de standaardconfig van de image verbergen. De container draait wel als `65532`, dus hij kan alleen in de mappen van `kafka` schrijven.
 - Geen gepubliceerde poort. De broker zit alleen op het netwerk `db`, net als `dagster-code-hhs` (code, `deploy/docker/docker-compose.yml:381-382`).
-- De healthcheck is `["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]`. Die kost 0,07 seconde (gemeten). De poort ging na 4,0 seconde open bij een eerste start en na 2,6 seconde bij een herstart (gemeten).
+- De healthcheck is `["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]`, met `interval: 5s`, `timeout: 5s`, `retries: 10` en `start_period: 120s`. De check kost 0,07 seconde (gemeten). De poort ging na 4,0 seconde open bij een eerste start en na 2,6 seconde bij een herstart (gemeten). De `start_period` volgt `dagster-code-hhs`, omdat alle containers bij de start om CPU wachten (code, `deploy/docker/docker-compose.hhs.yml:9-14`) *(eigen keuze na spec-review, r1-f2)*.
 
 ## 7. Publiceren vanuit Dagster
 
@@ -393,8 +416,15 @@ Het script schrijft de admin-config naar `/tmp`, maakt het topic met `--if-not-e
 Twee runs na elkaar eindigden allebei met exit 0, in ongeveer 4 seconde (gemeten).
 Een fout admin-wachtwoord gaf exit 1 (gemeten).
 
-De container heeft `depends_on` op een gezonde `kafka`, `read_only: true`, een tmpfs op `/tmp`, `cap_drop: [ALL]` en `no-new-privileges:true`.
-Het script komt als read-only bind-mount binnen.
+De container vervangt de entrypoint van de image door `entrypoint: ["bash", "/usr/local/bin/hhs-kafka-init.sh"]` *(eigen keuze na spec-review, r1-f1)*.
+De entrypoint van de image zou anders eerst `server.properties` herschrijven en de opslag formatteren, en dat faalt op een read-only root-filesystem (§6.5).
+Zo gemeten draaide het script met `--read-only`, een tmpfs op `/tmp`, `cap_drop ALL` en `no-new-privileges` (gemeten).
+Het script komt als read-only bind-mount binnen, en de container krijgt `ADMIN_PASSWORD`, `BOOTSTRAP=kafka:9092` en de `KAFKA_LOG4J_OPTS` uit §6.4.
+
+`kafka-init` heeft geen `depends_on` op `kafka`, en krijgt `restart: on-failure` *(eigen keuze na spec-review, r1-f2)*.
+Is de broker nog niet klaar, dan stopt `kafka-topics.sh` na de API-timeout van de admin-client met een fout, en start Compose het script opnieuw.
+Die timeout is standaard 60 seconde (gemeten, `default.api.timeout.ms = 60000` in de log van de CLI).
+Zo maakt een trage of kapotte broker `docker compose up -d` niet rood (§10).
 Wie later de retentie wijzigt, moet het topic met `kafka-configs.sh` bijwerken, omdat `--if-not-exists` een bestaand topic niet aanpast.
 
 ## 9. Listener
@@ -406,8 +436,12 @@ De listener is een `Consumer` in de group `gold-event-listener`, met `auto.offse
 Per bericht doet hij het volgende.
 
 1. Hij leest de headers en de value in het Pydantic-model.
-2. Hij schrijft één regel naar stdout en commit daarna de offset.
+2. Hij logt één regel en commit daarna de offset.
 3. Bij een ongeldig bericht logt hij de fout met partitie en offset, en commit hij toch, zodat het bericht niet blijft terugkomen.
+
+De regels gaan via `logging` met een `StreamHandler` op stdout, die na elk record flusht *(eigen keuze na spec-review, r1-f5)*.
+Een kale `print` naar een stdout zonder terminal blijft in de buffer hangen.
+Een handler voor `SIGTERM` stopt de lus en roept `consumer.close()` aan, zodat de consumer de group netjes verlaat en `docker stop` niet op de grace period wacht *(eigen keuze na spec-review, r1-f6)*.
 
 ```text
 2026-12-22T08:10:03Z gold/hr_employee rows=200 max_modified_at=2026-12-22T08:09:41.123456Z run=3417c8a5-1430-48af-badb-9518dc7ccccb
@@ -415,20 +449,27 @@ Per bericht doet hij het volgende.
 
 Een consumer die na het publiceren voor het eerst start, kreeg de eerdere drie events (gemeten).
 De gecommitte offset overleefde een herstart van de broker (gemeten).
-De listener heeft `depends_on` op een geslaagde `kafka-init`, zodat het topic bestaat.
-Valt de broker later weg, dan blijft librdkafka verbinden.
+De listener heeft geen `depends_on` op `kafka` of `kafka-init` *(eigen keuze na spec-review, r1-f2)*.
+Bestaat het topic nog niet, of is de broker weg, dan logt hij de fout uit `poll` en blijft hij pollen.
+librdkafka blijft zelf verbinden.
+Dat gedrag bij een ontbrekend topic is niet gemeten.
 
 ## 10. Compose
 
 In `docker-compose.hhs.yml` komt het volgende.
 
 - `kafka` met de image, de instellingen uit §6, `container_name: srdp-kafka`, het netwerk `db`, het volume `kafka-data` en de harding uit §6.5.
-- `kafka-init` uit §8.3, met `restart: "no"`.
+- `kafka-init` uit §8.3, met `restart: on-failure`.
 - `gold-event-listener` met dezelfde image en `build` als `dagster-code-hhs`, `container_name: srdp-gold-event-listener`, `restart: unless-stopped`, het netwerk `db`, `read_only: true`, een tmpfs op `/tmp`, `cap_drop: [ALL]` en `no-new-privileges:true`.
-- `dagster-code-hhs` krijgt de drie `GOLD_EVENTS_*`-variabelen. Hij krijgt geen `depends_on` op `kafka`, omdat de keten zonder Kafka moet starten.
+- `gold-event-listener` krijgt `GOLD_EVENTS_BOOTSTRAP_SERVERS=kafka:9092`, `GOLD_EVENTS_USERNAME=subscriber` en `GOLD_EVENTS_PASSWORD=${KAFKA_SUBSCRIBER_PASSWORD:?...}` *(eigen keuze na spec-review, r1-f6)*.
+- `dagster-code-hhs` krijgt `GOLD_EVENTS_BOOTSTRAP_SERVERS=kafka:9092`, `GOLD_EVENTS_USERNAME=publisher` en `GOLD_EVENTS_PASSWORD=${KAFKA_PUBLISHER_PASSWORD:?...}`. Hij krijgt geen `depends_on` op `kafka`, omdat de keten zonder Kafka moet starten.
 - Een volume `kafka-data` met `name: srdp-kafka-data`, zoals `dlt-state` (code, `deploy/docker/docker-compose.hhs.yml:162-163`).
 
-Geen bestaande SRDP-dienst krijgt een `depends_on` op een Kafka-dienst.
+Geen enkele dienst krijgt een `depends_on` op `kafka` of `kafka-init` *(eigen keuze na spec-review, r1-f2)*.
+`just beelink-up` draait `docker compose up --build -d` met `--force-recreate --remove-orphans` (code, `Justfile:236-237`, `scripts/beelink_stack.py:30`).
+Alleen bij exit 0 legt het de gedeelde stack vast als uitgerold, en zonder die stand weigert `beelink-run` elk recept (code, `scripts/beelink_stack.py:620-623` en `:650`).
+Een `depends_on` op een gezonde `kafka` of een geslaagde `kafka-init` zou een Kafka-storing bij de start dus laten doorwerken in de hele demo, en dat strijdt met keuze 4.
+Zonder die koppeling start de keten ook als Kafka faalt, en is de storing alleen zichtbaar in de status van `kafka`, `kafka-init` en de sensortick.
 `just hhs-down` verwijdert de nieuwe containers, omdat het recept dezelfde overlay laadt (code, `Justfile:176-178`).
 
 ### 10.1 Beelink
@@ -453,7 +494,10 @@ Het leest alleen, dus het verandert de gedeelde stack niet.
 3. Er verschijnen drie regels, één per goudtabel, met hetzelfde run-id als in Dagster.
 4. Stop de listener, laat een run slagen en start de listener weer. De drie gemiste regels verschijnen alsnog.
 
-Op de Beelink gaan stap 2 en 4 via `just beelink-run`, omdat alleen de `beelink-*`-recepten de stack wijzigen.
+Een tweede nieuw recept `just hhs-kafka <actie> <dienst>` draait `{{hhs_compose}} stop` of `start` op `kafka` of `gold-event-listener` *(eigen keuze na spec-review, r1-f4)*.
+Het weigert elke andere actie en elke andere dienst.
+`beelink-run` laat alleen recepten met het prefix `hhs-` toe (code, `scripts/beelink_stack.py:783-785`), dus op de Beelink werkt `just beelink-run hhs-kafka stop gold-event-listener`.
+Zo gaan stap 2 en 4 en het bewijs voor AC2 en AC4 op de Beelink via `just beelink-run`, omdat alleen de `beelink-*`-recepten de stack wijzigen.
 Het demoscript van #29 kan deze stappen overnemen en werkt ook zonder Kafka-stap.
 
 ## 12. Tests en acceptatiecriteria
@@ -476,6 +520,7 @@ Ze staan in `tests/projects/hhs_hr/etl/`.
 De tests in `tests/deploy/` dekken de harding van de drie diensten, de afwezigheid van poorten en het SELinux-label.
 De fixtures die `etl.definitions` laden, krijgen de drie `GOLD_EVENTS_*`-variabelen.
 AC1 tot en met AC4 en AC6 tot en met AC9 vragen een draaiende stack, en het bewijs komt in de PR-body.
+Op de Beelink stopt en start het bewijs voor AC2 en AC4 de diensten alleen met `just beelink-run hhs-kafka ...` (§11).
 
 `DEMO-CHANGES.md` krijgt een rij voor `deploy/secrets.toml` en `.env.example`, en een rij voor de nieuwe diensten en het recept.
 
@@ -491,7 +536,7 @@ Versies: `dhi.io/kafka:4.4.0` en `4.4.0-native` met de digests uit §6.1, `confl
 - De broker startte met SASL/PLAIN op beide listeners, `StandardAuthorizer`, `cap_drop ALL` en `no-new-privileges`.
 - Met `read_only` stopte de JVM-image met exit 4 en `sed: couldn't open temporary file /opt/kafka/config/...: Read-only file system`.
 - Geheugen, starttijden en de healthcheck staan in §6.2 en §6.5.
-- Het init-script maakte topic en ACL's aan, ook twee keer na elkaar, en `kafka-configs.sh --describe` toonde de vier topic-instellingen uit §4.
+- Het init-script maakte topic en ACL's aan, ook twee keer na elkaar, in een container met `--entrypoint bash`, `--read-only` en een tmpfs op `/tmp`. `kafka-configs.sh --describe` toonde de vier topic-instellingen uit §4.
 - Publiceren, ACL's, de late consumer en de offset na een herstart staan in §7 tot en met §9.
 - De vier storingen waren een gepauzeerde broker (`docker pause`), een gestopte broker, een onbekende hostnaam en een gesloten poort. De laatste twee zijn alleen met `confluent-kafka` gemeten.
 - 1.000 events van ongeveer 500 byte publiceren kostte ongeveer 1 seconde, en de consumer las ze alle 1.000.
@@ -524,6 +569,8 @@ Alleen uit documentatie of broncode bekend, en niet getest:
 | Ontdubbelen bij de afnemer op `ce_id` | Kafka ontdubbelt niet over producers heen (§7.4). |
 | SASL/PLAIN met drie principals en ACL's, zonder TLS | De listener krijgt alleen leesrechten, en het verkeer blijft intern (§8.1). |
 | Init-container met de CLI van Kafka | Topic en ACL's staan vast vóór de eerste publicatie, en de publisher heeft geen beheerrechten nodig (§8.3). |
+| Geen `depends_on` op `kafka` of `kafka-init` | Een Kafka-storing bij de start laat `beelink-up` niet falen (§10). |
+| Recept `hhs-kafka` voor stop en start | De Beelink-regels staan stack-wijzigingen alleen via `beelink-*` en `hhs-*`-recepten toe (§11). |
 | De listener logt en heeft geen webpagina | Een logregel naast de Dagster-UI is genoeg om het event te laten zien (§11). |
 
 ## 15. Nog niet vastgelegd
