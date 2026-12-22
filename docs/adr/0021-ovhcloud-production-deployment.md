@@ -47,10 +47,10 @@ This assessment applies the DICTU Toetsingsinstrument Soevereiniteit Clouddienst
 | Data and AI | Data residency | 2 (S10, S11) | 2 (S10, S12) | 2 (S10, S13) | 2 (S14) | 2 (S10, S16) | 2 (S10, S18) |
 | Data and AI | Technical access protection | 1 (S11) | 1 (S12) | 3 (S13) | 1 (S14, S15) | 1 (S16, S17) | 1 (S18) |
 | Data and AI | Legal access protection | 1 (S7, S8, S9) | 1 (S7, S8, S9) | 1 (S7, S8, S9) | 1 (S7, S8, S9) | 1 (S7, S8, S9) | 1 (S7, S8, S9) |
-| Technology | Interoperability and portability | 3 (S11) | 3 (S12) | 3 (S13) | 3 (S14, S15) | 3 (S16, S17) | 2 (S18) |
+| Technology | Interoperability and portability | 3 (S11) | 3 (S12) | 3 (S13) | 2 (S14, S15) | 3 (S16, S17) | 2 (S18) |
 | Technology | Open source | 3 (S11) | 3 (S12) | 1 (S13) | 1 (S14, S15) | 2 (S16, S17) | 1 (S18) |
 | Technology | Software transparency | 2 (S11) | 2 (S12) | 1 (S13) | 1 (S14, S15) | 2 (S16, S17) | 1 (S18) |
-| Technology | Operational reversibility | 3 (S11) | 3 (S12) | 3 (S13) | 2 (S14, S15) | 3 (S16, S17) | 2 (S18) |
+| Technology | Operational reversibility | 2 (S11) | 2 (S12) | 3 (S13) | 2 (S14, S15) | 3 (S16, S17) | 2 (S18) |
 | Operational | EU infrastructure and control plane | 2 (S9, S10) | 2 (S9, S10) | 2 (S9, S10) | 2 (S9, S14) | 2 (S9, S10) | 2 (S9, S10) |
 | Operational | European personnel with privileged access | 2 (S9) | 2 (S9) | 2 (S9) | 2 (S9) | 2 (S9) | 2 (S9) |
 | Operational | Supply chain resilience | 2 (S9) | 2 (S9) | 2 (S9) | 2 (S9) | 2 (S9) | 2 (S9) |
@@ -85,9 +85,16 @@ Object Storage offers an S3-compatible API without exit fees, and its page names
 
 ### SEAL level
 
-The platform reaches SEAL-2.
+The platform reaches SEAL-1.
 The overall SEAL is the lowest level of the eight objectives of the EC Cloud Sovereignty Framework (S2).
-The legal objective stops at SEAL-2, because OVHcloud runs its US and Canadian business in separate entities (S7, S8) while the Canadian case shows that the complete insulation of SEAL-3 is not in place.
+For the data objective, SEAL-2 asks for full control of the data, including encryption control, and for available logs (S2).
+The public sources show customer keys only for Object Storage and Secret Manager, and they do not show where logs live, so the data objective is not shown at SEAL-2 and the shown level is SEAL-1.
+SEAL-2 is the upper bound once a contract or product documentation shows customer key control and EU logs for MKS, Databases, Network and Instances.
+
+The legal objective also stops at SEAL-2 at best.
+OVHcloud runs its US and Canadian business in separate entities (S7, S8), which matches the separate entities of SEAL-2, while the Canadian case shows that the complete insulation of SEAL-3 is not in place.
+The failed DICTU hard precondition (Applicable law at 1) means that DICTU does not count OVHcloud as a sovereign provider, whatever the other criteria score.
+In SEAL terms, EU law applies to OVH SAS with a material dependency on non-EU courts, which is the SEAL-2 description and no higher (S2).
 
 In the EC tender of April 2026, Post Telecom with OVHcloud reached SEAL-3, and so did STACKIT (S3).
 SEAL-2 was the minimum for that tender, and SEAL-3 means that EU actors have meaningful influence and non-EU parties have only marginal control (S2, S3, S4).
@@ -126,12 +133,14 @@ Each line names a DICTU criterion, the services whose cells have no direct sourc
 - Technical access protection for MKS, Databases, Network and Instances: no source states encryption at rest or who holds the keys.
 - Technical access protection for Secrets and Registry: S16 shows BYOK and an HSM option for the KMS, and S17 states nothing on encryption of the registry.
 - Legal access protection for all six services: no contract with a duty to notify or to resist was found, and the OVHcloud page on personal data protection returned HTTP 403.
+- Interoperability and portability for Network: S15 names the OpenStack Octavia API for the load balancer, and S14 names no open standard for the vRack.
 - Interoperability and portability for Instances: S18 names the OVHcloud API, Terraform and an SDK, and it does not name the OpenStack API.
 - Open source for Object Storage: S13 names no upstream software.
 - Open source for Network: S15 names the OpenStack Octavia API for the load balancer, and S14 names no software for the vRack.
 - Open source for Instances: S18 does not name OpenStack or KVM.
 - Software transparency for MKS and Databases: Kubernetes and PostgreSQL are public, and no source shows the code of the OVHcloud builds and integrations.
 - Software transparency for Object Storage, Network and Instances: the pages name no upstream software, so no source code is known.
+- Operational reversibility for MKS and Databases: S11 shows a CNCF-certified cluster with Terraform support and S12 shows the official PostgreSQL engine, and neither page states export terms or documentation for a transfer to a third party.
 - Operational reversibility for Network: S14 shows no third-party equivalent of the vRack.
 - Operational reversibility for Instances: S18 promises data migration and names no export format for images.
 - EU infrastructure and control plane for all six services: S9 and S10 show EU datacentres operated by OVHcloud, and no source states where the control plane runs.
@@ -141,4 +150,4 @@ Each line names a DICTU criterion, the services whose cells have no direct sourc
 - EU capacity for all six services: S9 shows that OVHcloud builds and operates its platform itself, and no source covers its development teams or capacity in the Netherlands.
 - Every Network cell rests on the vRack and Load Balancer pages, because no page for the Gateway was read.
 - The facts from S9 and S10 come from a model summary of long pages, and their exact wording was not checked.
-- The SEAL level rests on the DICTU criteria, and the security and environmental objectives of the EC framework were not assessed.
+- The SEAL level rests on the DICTU criteria, and the security and environmental objectives of the EC framework were not assessed, and either of them could still lower the level.
