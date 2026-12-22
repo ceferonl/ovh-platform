@@ -803,3 +803,10 @@ Tests zonder stack dekken de sensor (cursor, twee events per levering, run-id, d
 De tests in `tests/deploy/` dekken de harding van de vier diensten, de afwezigheid van poorten en de SELinux-labels.
 AC1 tot en met AC4 vragen een draaiende stack, en het bewijs komt in de PR-body.
 Op de Beelink stoppen en starten de tests de diensten alleen met `just beelink-run hhs-uc3 ...`.
+
+## Open na review
+
+Ronde 3 haalde de rondegrens met deze punten open. Ze zijn aanvaard als `accepted_open`;
+de volgende fase of de PR-review weegt ze opnieuw.
+
+- **r3-f1** (MAJOR, §6.1 stap 2a, 4, 7a en 8; §7.1): The diff moves steps 1-2a into the calling routes and lets `uc3-deliver` do steps 3-8. A redelivery after a step-8 failure (report to Dagster) now reruns `uc3-deliver` from step 3 and skips step 2a. Step 7a already raised the watermark to greatest(W, M), so step 4 sees M <= W and completes the exchange as 'al geleverd'. A report-only failure is therefore still dropped without a DLQ message, which is the second half of r2-f2. The replay has the same gap: 2a's 'ga dan direct naar stap 8' is in the calling route while step 8 is only reachable through `uc3-deliver`, which per the diff starts at step 3.
