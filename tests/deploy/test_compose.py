@@ -149,6 +149,14 @@ def test_first_admin_must_change_password(tmp_path: Path, env: dict[str, str], r
     assert zitadel["ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED"] == required
 
 
+@pytest.mark.parametrize("service", ["zitadel-init", "zitadel"])
+@pytest.mark.parametrize("files", [(COMPOSE_FILE,), (COMPOSE_FILE, DEV_OVERRIDE_FILE)])
+def test_self_registration_is_off(tmp_path: Path, service: str, files: tuple[Path, ...]) -> None:
+    """A new Zitadel instance from Compose, also in dev, lets nobody register."""
+    environment = render_project(tmp_path, {}, files=files)["services"][service]["environment"]
+    assert environment["ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER"] == "false"
+
+
 def test_built_images_follow_the_version(tmp_path: Path) -> None:
     """Every service Compose builds names its image with SRDP_VERSION, so a pull gets one release for all of them."""
     services = render(tmp_path, {"SRDP_VERSION": "9.9.9"})
