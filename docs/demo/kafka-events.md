@@ -31,9 +31,10 @@ Het veld `run` bevat hetzelfde run-id als de run in Dagster.
 ## Op de Beelink
 
 Start `just hhs-events` direct.
-Gebruik `just beelink-run hhs-events` niet.
-Het recept `beelink-run` houdt de stack-lock vast zolang het recept loopt.
-Het commando `docker logs --follow` stopt niet, dus elke volgende `beelink-run` blijft hangen.
+Start `hhs-events` nooit via `beelink-run`.
+`beelink-run` houdt de stack-lock vast zolang het recept loopt.
+Het commando `docker logs --follow` stopt niet.
+Elke volgende `beelink-run` blijft daarom hangen.
 
 Stop en start de listener of de broker met `just beelink-run hhs-kafka stop gold-event-listener` en `just beelink-run hhs-kafka start gold-event-listener`.
 Het recept `hhs-kafka` weigert elke andere actie en elke andere dienst.
@@ -41,6 +42,10 @@ Het recept `hhs-kafka` weigert elke andere actie en elke andere dienst.
 ## De toegang controleren
 
 1. Draai `just hhs-check-kafka-access`.
+   Op de Beelink draai je `just beelink-run hhs-check-kafka-access`.
 2. Controleer dat het recept drie regels met `PASS` toont en stopt met exitcode 0.
 
-De drie controles bewijzen dat `subscriber` niet kan publiceren, dat een andere consumer group wordt geweigerd en dat een fout wachtwoord wordt geweigerd.
+De drie controles bewijzen drie dingen.
+`subscriber` kan niet publiceren.
+Een andere consumer group wordt geweigerd.
+Een fout wachtwoord wordt geweigerd.

@@ -115,24 +115,6 @@ Deze stappen wissen de Zitadel-database met alle gebruikers, apps en sleutels.
 4. Start de stack opnieuw met `just beelink-up`.
    De dienst `srdp-setup` maakt de database opnieuw aan.
 
-## Pad A: Kafka-events
-
-De HHs-override bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
-De sensor `hhs_hr_gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
-De demo staat in `docs/demo/kafka-events.md`.
-
-1. Controleer dat `srdp-kafka` en `srdp-gold-event-listener` gezond zijn.
-
-   ```bash
-   docker inspect srdp-kafka srdp-gold-event-listener --format '{{.Name}} {{.State.Health.Status}}'
-   ```
-
-2. Controleer dat de eenmalige dienst `srdp-kafka-init` `exited` toont met code 0.
-
-   ```bash
-   docker inspect srdp-kafka-init --format '{{.State.ExitCode}}'
-   ```
-
 ## Pad D: CDC met Debezium
 
 De Beelink-stack laadt `docker-compose.pad-d.yml` na de HHs-override.
@@ -178,6 +160,35 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 3. Verwijder het slot met `just beelink-run hhs-cdc-drop-slot`.
 4. Rol de oude commit uit met `just beelink-up`.
 5. Geef de lease vrij met `just beelink-release`.
+
+## Pad A: Kafka-events
+
+De HHs-override bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
+De sensor `hhs_hr_gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
+De demo staat in `docs/demo/kafka-events.md`.
+
+1. Controleer dat `srdp-kafka` gezond is.
+
+   ```bash
+   docker inspect srdp-kafka --format '{{.State.Health.Status}}'
+   ```
+
+   Controleer dat de uitvoer `healthy` is.
+2. Controleer dat `srdp-gold-event-listener` draait.
+
+   ```bash
+   docker inspect srdp-gold-event-listener --format '{{.State.Status}}'
+   ```
+
+   Controleer dat de uitvoer `running` is.
+
+3. Controleer dat de eenmalige dienst `srdp-kafka-init` met code 0 eindigde.
+
+   ```bash
+   docker inspect srdp-kafka-init --format '{{.State.ExitCode}}'
+   ```
+
+   Controleer dat de uitvoer `0` is.
 
 ## De stack delen
 
