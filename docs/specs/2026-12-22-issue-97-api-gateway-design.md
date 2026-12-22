@@ -23,7 +23,8 @@ De directe route naar de router blijft bestaan, zodat pad A niet verandert (mile
 - Traefik draagt `auth.${SRDP_DOMAIN}` als alias op het netwerk `app`, zodat containers Zitadel via Traefik bereiken (code, `deploy/docker/docker-compose.yml:146-149`).
 - De router `hhs-oeapi` stuurt `/persons` en `/organisations` op `api.<domein>` zonder forwardAuth naar de dienst `api` (code, `config/traefik/dynamic/hhs-oeapi.yml:9-12`).
 - FastAPI publiceert de specificatie op `/openapi.json`, met ook de platformpaden zoals `/catalog/tables` (gemeten).
-- Het mkcert-certificaat dekt `*.<domein>`, dus een nieuwe host krijgt zonder extra stap TLS (code, `Justfile:30`).
+- De platformpaden `/catalog/*`, `/dagster/*` en `/token` hebben geen eigen autorisatie en leunen op forwardAuth van de router `api` (code, `src/srdp/api/main.py:1-7`, `:103`, `:151-278`; `config/traefik/dynamic/srdp.yml:59-63`).
+- Het mkcert-certificaat dekt `*.<domein>`, dus een nieuwe host krijgt zonder extra stap TLS (code, `Justfile:28`).
 - `deploy/secrets.toml` levert elk wachtwoord, en `just docker-secrets` vult het in `deploy/docker/.env` (code, `deploy/secrets.toml:1-3`, `Justfile:137-138`).
 - De Beelink laadt een vaste lijst Compose-bestanden, met de HHs-overlay alleen als die bestaat (code, `Justfile:30`).
 
@@ -88,10 +89,13 @@ De Gravitee-images komen niet van `dhi.io`, net als Traefik, Zitadel en Marquez 
 
 Gravitee krijgt een eigen PostgreSQL-container, zoals de HR-bron (code, `deploy/docker/docker-compose.hhs.yml:16-32`).
 Zo verandert `srdp-setup` niet, en blijft de gedeelde database buiten pad D.
-De containers van Gravitee delen een eigen netwerk `gravitee`; de management-API, de gateway en de setup zitten ook op `app`.
+`gravitee-db` zit alleen op een eigen netwerk `gravitee`.
+De management-API en de gateway zitten op `gravitee` en `app`; de portal en de setup alleen op `app`.
+Traefik zit alleen op `app` (code, `deploy/docker/docker-compose.yml:146-149`), dus elke dienst met een Traefik-route moet op `app` zitten. *(eigen keuze na spec-review, r1-f1)*
 
-Elke dienst krijgt `cap_drop: [ALL]` en `no-new-privileges`.
-De Gravitee-images schrijven in hun eigen mappen onder `/opt`, dus ze krijgen geen `read_only`.
+De management-API, de gateway, de portal en de setup krijgen `cap_drop: [ALL]` en `no-new-privileges`.
+`gravitee-db` krijgt dat niet, net als `hr-source`: de entrypoint van `postgres` wisselt met `gosu` van gebruiker en heeft daarvoor capabilities nodig (code, `deploy/docker/docker-compose.hhs.yml:16-32`). *(eigen keuze na spec-review, r1-f3)*
+De Gravitee-images schrijven in hun eigen mappen onder `/opt`, dus ze krijgen geen `read_only`; de setup wel.
 
 ### 5.2 Gateway
 
@@ -104,6 +108,14 @@ Het plan is een JWT-plan.
 - `clientIdClaim: client_id` (§3).
 - `propagateAuthHeader: true`, zodat de router het token zelf nog valideert en de rol `hr-reader` controleert.
 - Een flow met het beleid `rate-limit`, 60 aanroepen per minuut per abonnement.
+- Een flow die alleen paden onder `/persons` en `/organisations` doorlaat; elk ander pad weigert de gateway met 403 of 404.
+
+De laatste flow is nodig omdat het endpoint de hele app is.
+Zonder die flow zou een geldig token via `/oeapi/catalog/*` en `/oeapi/dagster/*` bij de platformpaden komen, die zelf niet autoriseren (§2). *(eigen keuze na spec-review, r1-f2)*
+Welk beleid dat doet (bijvoorbeeld `resource-filtering` met een whitelist), kiest de bouwer; de live check in §6 bewijst het.
+
+De gateway leest zijn configuratie en zijn rate-limit-tellers uit `gravitee-db`, met `gravitee_management_type=jdbc`, `gravitee_ratelimit_type=jdbc`, de JDBC-URL, de gebruiker `gravitee` en `GRAVITEE_DB_PASSWORD`. *(r1-f6)*
+De reporter naar Elasticsearch staat uit.
 
 Een JWT-plan vraagt een abonnement.
 De setup maakt de applicatie `hhs-demo-client` met client-ID `hhs-demo-client`, de gebruikersnaam van het serviceaccount met rol (code, `src/srdp/setup/local_secrets.py:524`), en neemt het abonnement.
@@ -151,7 +163,7 @@ De gateway valideert het token zelf, en de portal is openbaar (§5.4).
 ### 5.6 Setup
 
 `scripts/gravitee_setup.py` draait als eenmalige dienst `gravitee-setup`, met alleen de standaardbibliotheek.
-Het script wacht tot de management-API antwoordt, en is idempotent.
+Het script wacht tot de management-API antwoordt en tot de router `/openapi.json` geeft, en is idempotent. *(r1-f7)*
 
 1. Zoek de API `OEAPI`; maak hem aan als hij ontbreekt.
 2. Zorg voor het JWT-plan met de rate-limit-flow, en publiceer het.
@@ -169,9 +181,13 @@ De pure functies (spec filteren, payloads bouwen) staan los van de HTTP-aanroepe
 `.env.example` krijgt dezelfde drie regels (test, `tests/setup/test_local_secrets.py:62-66`).
 De overlay leest ze met `${VAR:?}`.
 
+`just local-secrets` maakt daardoor ook een Secret `srdp-gravitee` in kind, die de chart niet leest.
+`AGENTS.md` eist dat elk geheim uit `deploy/secrets.toml` komt, dus dat lege Secret is de prijs. `DEMO-CHANGES.md` noemt de wijziging. *(r1-f5)*
+
 ### 5.8 Recepten en Beelink
 
 - `beelink_compose_files` laadt `docker-compose.pad-d.yml` na de HHs-overlay en vóór de Beelink-overlay, als het bestand bestaat.
+  Dat is bewust: de Beelink is de demohost van alle paden, en heeft 124 GB geheugen voor de extra 1,3 GB. Pad A verandert niet, omdat de overlay alleen diensten toevoegt en de route `api.<domein>` laat staan. *(r1-f9)*
 - De Beelink-overlay geeft de nieuwe bind-mounts het label `z`.
 - `just pad-d-up` en `just pad-d-down` starten en stoppen op de Mac de HHs-stack met de overlay van pad D. `hhs-up` blijft pad A.
 - `tests/deploy/test_compose_beelink.py` laadt de overlay ook, en `HHS_REQUIRED_ENV` krijgt de drie nieuwe variabelen.
@@ -181,13 +197,16 @@ De overlay leest ze met `${VAR:?}`.
 Offline:
 
 - `tests/deploy/test_compose_pad_d.py`: de diensten bestaan, elke image is gepind, de routers hebben geen middlewares, `/management/` heeft geen route, de geheimen komen uit `.env`.
-- `tests/deploy/test_gravitee_setup.py`: het filter houdt alleen de OEAPI-paden, `servers` wijst naar de gateway, het plan heeft `clientIdClaim` en de rate-limit-flow.
+- `tests/deploy/test_gravitee_setup.py`: het filter houdt alleen de OEAPI-paden, `servers` wijst naar de gateway, het plan heeft `clientIdClaim`, de rate-limit-flow en de padfilter.
+- `tests/deploy/test_compose_pad_d.py` controleert ook dat elke Traefik-dienst van pad D op `app` zit.
 - `uv run pytest tests/deploy/test_compose_beelink.py` is groen.
 
 Live op de Beelink, na `just beelink-up`:
 
 - Zonder token geeft `https://gateway.<domein>/oeapi/persons` 401.
 - Met een token van `hhs-demo-client` is het antwoord byte-gelijk aan `https://api.<domein>/persons`.
+- Met hetzelfde token geeft `https://gateway.<domein>/oeapi/catalog/tables` 403 of 404. *(r1-f2)*
+- Meer dan 60 aanroepen binnen een minuut met dat token geven 429. *(r1-f8)*
 - De portal-API toont de API `OEAPI` met een SWAGGER-pagina met alleen de OEAPI-paden.
 - `https://portal.<domein>/` geeft 200.
 
