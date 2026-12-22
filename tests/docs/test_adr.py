@@ -9,7 +9,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ADR_DIR = REPO_ROOT / "docs" / "adr"
 ADR_0021 = ADR_DIR / "0021-ovhcloud-production-deployment.md"
 SPEC_LINK = "](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md)"
-NOT_YET = pytest.mark.xfail(strict=True, reason="ADR 0021 follows in #122")
 SERVICES = (
     "Managed Kubernetes Service (MKS)",
     "Public Cloud Databases (PostgreSQL)",
@@ -92,7 +91,6 @@ def test_adr_0021_is_accepted() -> None:
     assert "status: accepted" in _adr_text().splitlines()
 
 
-@NOT_YET
 def test_adr_0021_links_spec() -> None:
     """ADR 0021 links the pad C spec and the spec file exists."""
     assert SPEC_LINK in _adr_text()

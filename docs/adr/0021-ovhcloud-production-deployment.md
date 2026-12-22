@@ -6,6 +6,155 @@ decision-makers: Corneel den Hartogh
 
 # OVHcloud production deployment
 
+## Context and Problem Statement
+
+Path B is one public demo environment on OVHcloud, which [ADR 0020](./0020-ovhcloud-reference-deployment.md) describes.
+It holds synthetic data only and it has public nodes and a public Kubernetes API.
+Path C is the production landing zone.
+The HHs needs it as soon as it wants real data or a public URL.
+The intent comes from [ADR 0019](./0019-scaleway-reference-deployment.md), and path C builds it on OVHcloud.
+
+The design is in the [path C spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
+This ADR records its decisions C1 to C19, the SecNumCloud status of the services that path C uses, and a DICTU assessment of those services.
+The decision numbers match the table in section 2 of the spec.
+
+## Decision Drivers
+
+- Each environment has its own boundary for IAM, network and billing, as [ADR 0006](./0006-deployment-and-project-isolation-model.md) requires.
+- Operators manage the platform only over a private path.
+- Flux installs SRDP from git, so a change to an environment is a change in git.
+- Three environments cost three times as much as one, so stage and prod must be able to go away between verifications.
+- The sovereignty assessment applies to the services that the platform uses.
+  A cluster layer that is not SecNumCloud-qualified must be easy to replace later.
+
+## Considered Options
+
+1. OVHcloud MKS on the plan `standard`, with private nodes.
+2. A self-managed Kubernetes distribution on SNC Cloud Platform instances or on Bare Metal Pod.
+3. Wait until managed Kubernetes is available on SNC Cloud Platform.
+
+## Decision Outcome
+
+Chosen option: "MKS standard with private nodes", because a qualified cluster layer is possible today only with a self-managed Kubernetes distribution on SNC Cloud Platform instances or on Bare Metal Pod.
+That route adds etcd management, upgrades and a sales process, and it breaks the rule that the platform has no self-managed Kubernetes distribution.
+SecNumCloud is a French framework, and path C runs synthetic data.
+The decision numbers C1 to C19 refer to the table of decisions in the spec.
+
+### Cluster and network
+
+- C1. MKS runs on the plan `standard` with `disable_public_networking = true`.
+  The nodes are private nodes in a vRack subnet, and each environment has its own `ovh_cloud_gateway`.
+  Both settings exist only on `standard`, and path B runs the plan `free`.
+- C2. One hub project and one Public Cloud project per environment (dev, stage and prod).
+  Each project has its own vRack, state bucket, service account and budget alert.
+  One project per environment gives the boundary of ADR 0006 for IAM, network and billing.
+  One project with three VLANs would let a dev key change prod.
+- C9. A second Traefik serves the operator routes.
+  A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
+- C12. The domain is `platform.cefero.nl`.
+  The maintainer delegates it with NS records at one.com to a zone at OVHcloud, and OpenTofu manages that zone.
+  The DNS-01 challenge for the `ops.` names and a host name for Headscale do not work with nip.io.
+
+### Management path and infrastructure changes
+
+- C4. A Headscale mesh runs in the hub project, with one mesh router per environment and no public IP on the router.
+  OVHcloud has no client VPN, and its Site-to-Site IPsec service is alpha in GRA7 only.
+  The router dials out, so an environment has no inbound path for management.
+- C5. Atlantis runs on a VM in the hub project, with a plan key and an apply key per environment and a separate VM for prod.
+  Each Atlantis server has its own config, status name and command name.
+  OVHcloud IAM has only SAML federation for people and no OIDC for workloads, so a GitHub-hosted runner would need a long-lived key in a public repository.
+- C18. An operator applies the root `hub/` locally.
+  Atlantis plans and applies only `envs/*`.
+  Atlantis runs in the hub, and a failed apply of its own VM would remove the way to recover.
+- C19. The agent works in path C as the GitHub App `srdp-hhs-agent`.
+  It opens pull requests and gives Atlantis commands with a short-lived app token.
+  The private key lives in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` with mode 600.
+  With the token of the maintainer, every pull request would carry the maintainer as author, and GitHub does not let an author approve their own pull request.
+  The review of prod could then never succeed.
+- C13. Only prod needs the review of the maintainer (`@CorneeldH`).
+  The agent plans, applies and merges dev and stage by itself.
+  The three upstream names in `.github/CODEOWNERS` are removed, because they do not own this copy.
+
+### State and secrets
+
+- C6. Each environment has a managed PostgreSQL from OVHcloud that is reachable only over the vRack.
+  [ADR 0013](./0013-platform-state-and-network-needs.md) allows an external Postgres with TLS and one role per app.
+- C7. External Secrets Operator reads Secret Manager (OKMS) with the native OVHcloud provider.
+  ESO moves from `0.10.4` to at least `2.3.0`, because the native provider exists from 2.3.0.
+- C17. `srdp-setup` creates every database and role on the managed Postgres, including those of `hr-source` and of the Gold ODS in #96.
+  The leaf lists them in `setup.databases`.
+  OpenTofu creates only the instance and the admin user.
+  `srdp-setup` already does this for kind and Compose, so there is no second path.
+
+### GitOps and workloads
+
+- C8. SRDP runs as a HelmRelease in `deploy/gitops/srdp/base/`, next to `platform/`, with values per leaf.
+  Upstream #38 is closed as not planned and its successor, upstream #86, is an open spike without code.
+  Path C does not wait for a multi-cloud layer from upstream.
+- C10. The leaf of path B is renamed `clusters/ovhcloud/demo`.
+  Path C uses `clusters/ovhcloud/{dev,stage,prod}`.
+  Path B is a demo, and its name `prod` clashes with the prod environment of path C.
+  The rename follows the merge of PR #118, and a running path B cluster needs a new `just prod-apply` afterwards.
+- C15. Path C also runs `hr-source`, the code location `hhs-hr` and the OEAPI API (`srdp-hhs-api`).
+  The source `hr-source` becomes a database on the managed Postgres of the environment, with its own role and Secret.
+  These parts exist today only in `deploy/docker/docker-compose.hhs.yml`.
+- C16. This repository publishes the chart as OCI and its own images to `ghcr.io/ceferonl`, under one release tag.
+  A leaf pins that tag.
+  The repository has no releases, and `.github/workflows/images.yml` pushes to `ghcr.io/srdp-hub`, which this repository cannot reach.
+  Path C changes the chart, so the upstream chart is not enough.
+
+### Location and costs
+
+- C3. Path C sits next to path B, in `deploy/opentofu/ovhcloud/pad-c/`, with modules and one root for `hub/` and for each `envs/<env>/`.
+- C14. Dev keeps running.
+  Stage and prod go away after their fresh-install verification and come back with the same steps.
+  After a teardown only the state bucket and Secret Manager remain per environment, and the zone and its delegation stay in the hub.
+  The Atlantis VM of prod is then shelved.
+  Each project has a budget alert.
+
+### ADR scope
+
+- C11. This is a new ADR for path C.
+  [ADR 0020](./0020-ovhcloud-reference-deployment.md) stays valid for path B, and [ADR 0019](./0019-scaleway-reference-deployment.md) is the design source.
+
+### SecNumCloud
+
+SecNumCloud is no requirement while path C runs synthetic data.
+The services that path C uses are outside the qualification today, as the section "SecNumCloud status" shows.
+The cluster layer is its own OpenTofu module.
+When managed Kubernetes on SNC Cloud Platform is qualified, or when the HHs decides on real data, only that module and the region change.
+
+### Consequences
+
+- Good, because path B stays as the cheap demo route, and path C comes next to it.
+- Good, because each environment has its own IAM, network and billing, and management goes over a private path only.
+- Good, because Flux installs SRDP from git, and a change to prod needs the review of the maintainer.
+- Bad, because three environments cost money.
+  Dev keeps running, and stage and prod go away between verifications (C14).
+- Bad, because the agent now works as a GitHub App, and the maintainer creates and installs that App by hand (C19).
+- Bad, because the chart changes (C16).
+  The external Postgres option of the chart is finished, `srdp-setup` gets an admin user, and the chart is published as OCI.
+- Bad, because the platform has no egress allowlist yet.
+  It is the next step and it is outside path C (spec section 10).
+- Bad, because the platform reaches only SEAL-1 in the DICTU assessment below.
+  That level is acceptable for synthetic data and not for real data.
+
+### Real data
+
+No environment gets real data before seven conditions are met.
+Until then, dev, stage and prod run on synthetic data only.
+
+1. The mesh runs in that environment.
+2. The managed database runs in that environment.
+3. Every hop validates the JWT, as [ADR 0008](./0008-identity-propagation-and-data-contracts.md) requires.
+4. The project-scoped RBAC from [ADR 0005](./0005-authorization-and-data-access.md) exists.
+5. No data-plane credential outlives a capability token, as [ADR 0009](./0009-data-plane-credential-materialization.md) requires.
+   Today the static reader key in the DuckDB UI breaks this rule.
+6. The baseline audit passes.
+7. Egress filtering works.
+
+A decision of the HHs to use real data reopens the SecNumCloud choice and the DICTU assessment.
+
 ## SecNumCloud status
 
 This status holds on 22 December 2026.
@@ -151,3 +300,22 @@ Each line names a DICTU criterion, the services whose cells have no direct sourc
 - Every Network cell rests on the vRack and Load Balancer pages, because no page for the Gateway was read.
 - The facts from S9 and S10 come from a model summary of long pages, and their exact wording was not checked.
 - The SEAL level rests on the DICTU criteria, and the security and environmental objectives of the EC framework were not assessed, and either of them could still lower the level.
+
+The following points from the spec stay open.
+
+- Whether MKS `standard` with `disable_public_networking` offers the Kubernetes API only on the private side.
+- Whether the API IP restriction accepts the gateway IP as the source for traffic from the nodes themselves.
+- The OKMS endpoint per region and the shape of the `ovh` provider in ESO 2.3.
+- Whether the managed Postgres of OVHcloud gives the role `CREATEROLE` to the admin, so that `srdp-setup` can create the roles.
+- Whether the private load balancer of MKS works on the subnet with the annotations of the Octavia controller, and which annotation gives a fixed IP.
+- Whether OVHcloud hosts a separate DNS zone for the subdomain `platform.cefero.nl`.
+  If it cannot, the maintainer buys a separate domain for path C.
+- Whether Headscale rereads `extra_records_path` without a restart.
+- Whether external-dns with the OVH provider accepts a key per subdomain.
+- Whether Cilium in MKS enforces NetworkPolicy without extra settings.
+
+## More Information
+
+This ADR builds on [ADR 0005](./0005-authorization-and-data-access.md) (authorization and data access), [ADR 0006](./0006-deployment-and-project-isolation-model.md) (deployment and project isolation model), [ADR 0008](./0008-identity-propagation-and-data-contracts.md) (identity propagation and data contracts), [ADR 0009](./0009-data-plane-credential-materialization.md) (data-plane credential materialization), [ADR 0013](./0013-platform-state-and-network-needs.md) (platform state and network needs), [ADR 0019](./0019-scaleway-reference-deployment.md) (the intent of the production landing zone) and [ADR 0020](./0020-ovhcloud-reference-deployment.md) (path B).
+[ADR 0020](./0020-ovhcloud-reference-deployment.md) stays valid for path B.
+The design is in the [path C spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).

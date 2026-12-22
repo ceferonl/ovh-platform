@@ -56,6 +56,7 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `architecture/src/deployment.c4`, `architecture/src/networking*.c4`, `srdp.archimate` | "OVHcloud MKS today"; netwerkviews van ADR 0019 verwijderd; Scaleway-URL's vervangen of weg | De netwerkviews tekenden alleen het Scaleway-ontwerp. Pad C tekent een nieuw netwerkplan. | nee |
 | `docs/adr/0019-scaleway-reference-deployment.md` | status `superseded by ADR-0020` en één zin bovenaan | ADR 0020 vervangt hem; de inhoud blijft als geschiedenis | nee |
 | `docs/adr/0020-ovhcloud-reference-deployment.md`, `docs/adr/index.md`, `zensical.toml` | nieuw ADR 0020, rij in de index, nav-regel | beschrijft de OVHcloud-deployment | nee |
+| `docs/adr/0021-ovhcloud-production-deployment.md`, `docs/adr/index.md`, `zensical.toml` | nieuw ADR 0021, rij in de index, nav-regel | beschrijft pad C met de SecNumCloud-uitkomst en de DICTU-toets (#122) | nee |
 | `docs/adr/0011-project-onboarding-and-extension.md` | voorbeeld met Scaleway-registry cloud-neutraal | volgt uit de vervanging van Scaleway (#55) | nee |
 | `docs/adr/0013-platform-state-and-network-needs.md` | Scaleway-voorbeeld weg, "Related" wijst naar ADR 0020 | volgt uit de vervanging van Scaleway (#55) | nee |
 | `docs/adr/0014-ingress-and-login.md` | drie Scaleway-voorbeelden neutraal, "Related" wijst naar ADR 0020 | volgt uit de vervanging van Scaleway (#55) | nee |
