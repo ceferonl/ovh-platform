@@ -48,6 +48,10 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   Een key met meer segmenten gebruikt het eerste segment als schema en voegt de rest samen met `_`.
   De manager schrijft alleen `CREATE OR REPLACE TABLE` (`src/srdp/io/ducklake.py:565`, spec:21).
   Append-only brons kan hij niet schrijven.
+- **Database zonder catalogus.**
+  `DatabaseTarget` in `src/srdp/setup/` heeft het veld `ducklake_catalog`, standaard `true`.
+  Bij `false` maakt `srdp-setup` de database, de rollen en de rechten aan en slaat het de catalogustabellen over.
+  De demo gebruikt dat voor de database `ods` in `srdp.toml` (#96).
 - **dlt-destination.**
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
 - **Lineage.**
