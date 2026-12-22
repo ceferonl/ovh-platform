@@ -72,8 +72,9 @@ def test_router_reads_with_reader_role(gold_tables, ods_roles: OdsRoles, rsa_key
 
 
 @pytest.mark.parametrize("statement", WRITE_STATEMENTS)
-def test_reader_role_cannot_write(ods_roles: OdsRoles, statement: str) -> None:
+def test_reader_role_cannot_write(gold_tables, ods_roles: OdsRoles, statement: str) -> None:
     """With the router's settings (ODS_PG_USER=ods_reader) a write statement fails on privileges."""
+    project_gold(ods_roles.writer, _gold(gold_tables))
     conn = connect(ods_roles.reader)
     conn.autocommit = True
     try:
@@ -102,7 +103,10 @@ def test_reader_waits_for_a_free_connection(reader: OdsReader, ods_roles: OdsRol
         conn = connect(ods_roles.writer)
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT pid FROM pg_stat_activity WHERE usename = 'ods_reader'")
+                cur.execute(
+                    "SELECT pid FROM pg_stat_activity WHERE usename = 'ods_reader' AND datname = %s",
+                    (ods_roles.reader.db,),
+                )
                 return {row[0] for row in cur.fetchall()}
         finally:
             conn.close()

@@ -12,12 +12,14 @@ import duckdb
 import httpx
 import jwt
 import polars as pl
+import psycopg2
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from pydantic import SecretStr
 from tests.projects.hhs_hr.api.conftest import ROLE_CLAIM, FakeKeys, OdsRoles, mint, project_gold, settings
 
+import api.ods as ods_module
 from api.auth import TokenValidator
 from api.ods import POOL_SIZE, OdsReader, open_pool
 from api.oeapi import build_router, reference_date
@@ -278,8 +280,15 @@ def test_no_role_is_403_problem(client: Get, oeapi_schema, rsa_key: rsa.RSAPriva
     _assert_problem(client("/organisations", authorization="Bearer " + token), 403, oeapi_schema)
 
 
-def test_ods_error_is_a_problem(oeapi_schema, rsa_key, caplog):
-    """An unreachable ODS gives a 500 problem and neither body nor log holds the password."""
+def test_ods_error_is_a_problem(oeapi_schema, rsa_key, caplog, monkeypatch):
+    """A database error that carries the password gives a 500 problem, and neither body nor log holds it."""
+
+    def failing_pool(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        message = "connection failed: host=db user=ods_reader password=s3cret dbname=ods"
+        raise psycopg2.OperationalError(message)
+
+    monkeypatch.setattr(ods_module, "ThreadedConnectionPool", failing_pool)
     unreachable = OdsSettings(host="127.0.0.1", port=1, user="ods_reader", password=SecretStr("s3cret"))
     app = create_app(
         extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key)), reader_of(unreachable))]
@@ -301,6 +310,16 @@ def test_ods_error_is_a_problem(oeapi_schema, rsa_key, caplog):
         assert "s3cret" not in record.getMessage()
         assert "s3cret" not in (record.exc_text or "")
         assert record.exc_info is None
+
+
+def test_reader_session_zone_is_amsterdam(ods: OdsSettings):
+    """The reader's session runs in Europe/Amsterdam, so the naive changed_since test uses a non-UTC session."""
+    pool = open_pool(ods)
+    try:
+        zone = OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE)).frame("SHOW TimeZone", {})
+    finally:
+        pool().closeall()
+    assert zone["TimeZone"].to_list() == ["Europe/Amsterdam"]
 
 
 def test_core_routes_keep_their_errors(client: Get, core_catalog):
