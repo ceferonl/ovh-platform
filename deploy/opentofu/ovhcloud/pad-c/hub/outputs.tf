@@ -2,7 +2,7 @@
 
 output "parent_name_servers" {
   description = "Name servers of platform.cefero.nl. Set them as the delegation of platform.cefero.nl at the registrar of cefero.nl."
-  value       = ovh_domain_zone.parent.name_servers
+  value       = sort(data.ovh_domain_zone.parent.name_servers)
 }
 
 output "dns_client_ids" {

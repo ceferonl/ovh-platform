@@ -1,5 +1,6 @@
 """Check the pad C hub OpenTofu root offline, without credentials."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ ENV_ZONES = {
 
 
 def test_hub_zones_match_spec() -> None:
-    """The hub orders platform.cefero.nl and one zone per HHs environment."""
+    """The hub reads platform.cefero.nl and one zone per HHs environment."""
     dns = (HUB_DIR / "dns.tf").read_text()
     assert 'parent_zone = "platform.cefero.nl"' in dns
     env_zones = dict(re.findall(r'^\s*(dev|stage|prod)\s*=\s*"([^"]+)"', dns, re.MULTILINE))
@@ -40,25 +41,24 @@ def test_parent_delegates_each_environment() -> None:
     dns = (HUB_DIR / "dns.tf").read_text()
     records = re.findall(r'resource "ovh_domain_zone_record" "\w+" \{.*?\n\}', dns, re.DOTALL)
     assert len(records) == 1
-    assert re.search(r"zone\s*=\s*ovh_domain_zone\.parent\.name", records[0])
+    assert re.search(r"zone\s*=\s*data\.ovh_domain_zone\.parent\.name", records[0])
     assert "setproduct(keys(local.env_zones), local.ns_indexes)" in records[0]
     assert re.search(r'subdomain\s*=\s*"\$\{each\.value\.env\}\.hhs"', records[0])
 
 
 def test_delegation_keys_are_static() -> None:
-    """NS records iterate over fixed indexes, never over name_servers of a new zone."""
+    """NS records iterate over fixed indexes, so a name server change updates in place."""
     dns = (HUB_DIR / "dns.tf").read_text()
-    assert "for_each = toset(ovh_domain_zone" not in dns
+    assert "for_each = toset(" not in dns
     assert re.search(r"ns_indexes\s*=\s*\[0,\s*1\]", dns)
 
 
-def test_zone_order_uses_catalog_price() -> None:
-    """Zone duration and pricing mode come from the catalog, with the stub template."""
-    dns = (HUB_DIR / "dns.tf").read_text()
-    assert 'data "ovh_order_cart_product_plan" "zone"' in dns
-    assert "selected_price[0].duration" in dns
-    assert '"P1M"' not in dns
-    assert 'value = "stub"' in dns
+def test_hub_never_orders_or_ends_a_zone() -> None:
+    """The hub reads the zones that the maintainer ordered, so its key needs no order rights."""
+    code = "".join(path.read_text() for path in sorted(HUB_DIR.glob("*.tf")))
+    assert 'resource "ovh_domain_zone" ' not in code
+    assert "ovh_order_cart" not in code
+    assert re.findall(r'data "ovh_domain_zone" "(\w+)"', code) == ["parent", "env"]
 
 
 def test_hub_zone_has_no_wildcard() -> None:
@@ -95,7 +95,7 @@ def test_dns_key_policy_is_own_zone_only() -> None:
     keys = (HUB_DIR / "keys.tf").read_text()
     policy = re.search(r'resource "ovh_iam_policy" "dns" \{.*?\n\}', keys, re.DOTALL)
     assert policy
-    assert re.search(r"resources\s*=\s*\[ovh_domain_zone\.env\[each\.key\]\.urn\]", policy[0])
+    assert re.search(r"resources\s*=\s*\[data\.ovh_domain_zone\.env\[each\.key\]\.urn\]", policy[0])
     assert "ovh_domain_zone.parent" not in policy[0]
     assert "for_each = local.env_zones" in policy[0]
 
@@ -145,11 +145,48 @@ def test_hub_apply_uses_saved_plan() -> None:
 
 
 def test_dns_keys_go_to_secrets_file() -> None:
-    """padc-hub-apply writes the DNS keys to a mode 600 file, never to stdout."""
+    """padc-hub-apply sends the DNS keys through jq to a new file under umask 077."""
     shown = run_just("--show", "padc-hub-apply")
     assert "$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" in shown
-    assert "chmod 600" in shown
-    assert all(f"DNS_{env}_CLIENT_SECRET=" in shown for env in ("DEV", "STAGE", "PROD"))
+    assert re.search(r'umask 077 && set -o pipefail && [^\n]*tofu output -json \| jq [^\n]* > "\$f\.new"', shown)
+    assert "sed -i" not in shown
+
+
+def key_filter() -> str:
+    """Return the jq filter that padc-hub-apply uses for the DNS keys."""
+    found = re.search(r"jq -r '([^']+)'", run_just("--show", "padc-hub-apply"))
+    assert found
+    return found[1]
+
+
+def run_key_filter(ids: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run the jq filter on synthetic OpenTofu outputs."""
+    jq = shutil.which("jq")
+    if jq is None:
+        pytest.skip("needs jq")
+    outputs = {
+        "dns_client_ids": {"value": ids},
+        "dns_client_secrets": {"value": {env: f"test-{env}" for env in ENV_ZONES}},
+    }
+    # Fixed argv, no shell: the filter comes from the Justfile in this repo.
+    return subprocess.run(  # noqa: S603
+        [jq, "-r", key_filter()], input=json.dumps(outputs), capture_output=True, text=True, check=False
+    )
+
+
+def test_key_filter_writes_every_key() -> None:
+    """The filter writes an ID and a secret for each environment."""
+    lines = run_key_filter({env: f"id-{env}" for env in ENV_ZONES}).stdout.splitlines()
+    assert sorted(lines) == sorted(
+        line
+        for env in ENV_ZONES
+        for line in (f"DNS_{env.upper()}_CLIENT_ID=id-{env}", f"DNS_{env.upper()}_CLIENT_SECRET=test-{env}")
+    )
+
+
+def test_key_filter_fails_on_missing_key() -> None:
+    """A missing key stops the recipe, so it never writes an empty value."""
+    assert run_key_filter({"dev": "id-dev", "stage": "id-stage"}).returncode != 0
 
 
 def test_hub_has_no_destroy_recipe() -> None:

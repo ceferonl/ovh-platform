@@ -27,6 +27,6 @@ resource "ovh_iam_policy" "dns" {
   name        = "srdp-hhs-dns-${each.key}"
   description = "Manage records in ${each.value} only."
   identities  = [ovh_me_api_oauth2_client.dns[each.key].identity]
-  resources   = [ovh_domain_zone.env[each.key].urn]
+  resources   = [data.ovh_domain_zone.env[each.key].urn]
   allow       = local.dns_record_actions
 }

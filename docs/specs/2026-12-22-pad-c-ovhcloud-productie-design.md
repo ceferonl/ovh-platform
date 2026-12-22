@@ -357,6 +357,8 @@ Daarom krijgt elke omgeving een eigen gedelegeerde zone *(uitkomst #123)*.
 Er zijn vier standalone zones bij OVHcloud: `platform.cefero.nl`, `prod.hhs.platform.cefero.nl`, `stage.hhs.platform.cefero.nl` en `dev.hhs.platform.cefero.nl`.
 `cefero.nl` verwijst met NS-records naar `platform.cefero.nl`, en die zone verwijst rechtstreeks naar de drie zones van de omgevingen.
 Alleen de operator van de hub beheert die delegaties.
+De maintainer bestelde de zones in de OVHcloud-console, en OpenTofu leest ze alleen.
+De hub-sleutel heeft daardoor geen bestel- of betaalrechten, en een apply kan geen zone opzeggen *(uitkomst #123)*.
 Elke omgeving krijgt één OAuth2-client met een IAM-policy op de URN van alleen haar eigen zone.
 
 Twee tests bewijzen dat routes standaard privé zijn.
@@ -454,8 +456,8 @@ Per omgeving:
 - Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
   Een zone krijgt twee naamservers.
-  Of OVHcloud een zone voor `platform.cefero.nl` aanneemt terwijl `cefero.nl` niet bij OVHcloud staat, sluit geen bron uit.
-  De eerste apply bevestigt dat.
+  OVHcloud nam op 2026-12-22 de vier zones aan, terwijl `cefero.nl` niet bij OVHcloud staat.
+  Alle vier staan op `dns17.ovh.net` en `ns17.ovh.net`.
   De catalogus (`ovhSubsidiary=FR`) geeft plan `zone` tegen prijs 0 met interval 12 voor `renew`, en de zone is account-breed.
 - Of Headscale `extra_records_path` herleest zonder herstart.
 - Of external-dns met de OVH-provider een OAuth2-client accepteert.
