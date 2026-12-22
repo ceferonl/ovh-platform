@@ -72,11 +72,11 @@ Buiten dit issue vallen de SOAP-koppeling (#103), Debezium (#102), de keuze van 
 ### 2.5 Externe materialisaties in Dagster
 
 - De webserver heeft `POST /report_asset_materialization/{asset_key}`. Het endpoint leest `metadata`, `description`, `partition` en `data_version` uit een JSON-body (code, `dagster_webserver/external_assets.py:52-133`).
-- Het endpoint schrijft een runloze materialisatie (code, idem `:131`). Een runloze materialisatie heeft `run_id = ""` (code, `dagster/_core/instance/utils.py:22`, `dagster/_core/instance/methods/asset_methods.py:150-161`).
+- Het endpoint schrijft een runloze materialisatie (code, idem `:131`). Een runloze materialisatie heeft `run_id = ""` (code, `dagster/_core/instance/utils.py:22`, `dagster/_core/instance/methods/asset_methods.py:636-668`).
 - Het endpoint controleert alleen de permissie `REPORT_RUNLESS_ASSET_EVENTS` (code, `dagster_webserver/external_assets.py:19-27`). De open-source webserver heeft geen authenticatie, dus elke container op hetzelfde netwerk kan een materialisatie melden.
 - Een run-status-sensor ziet een runloze materialisatie niet, omdat er geen run is.
 - `@asset_sensor` leest per tick alleen de nieuwste materialisatie (`ascending=False`, `limit=1`) (code, `dagster/_core/definitions/asset_sensor_definition.py:124-130`). Komen er twee leveringen tussen twee ticks, dan ziet die sensor er één.
-- `instance.fetch_materializations` met `AssetRecordsFilter(asset_key=..., after_storage_id=...)` en `ascending=True` geeft alle materialisaties na een cursor (code, idem `:124-130`).
+- `instance.fetch_materializations` met `AssetRecordsFilter(asset_key=..., after_storage_id=...)` geeft de materialisaties na een cursor. `@asset_sensor` gebruikt die aanroep met `ascending=False` (code, idem `:124-130`). Een eigen sensor gebruikt hem met `ascending=True`, zodat hij geen levering overslaat.
 - De webserver luistert op poort 3000 op de netwerken `app` en `db` (code, `deploy/docker/docker-compose.yml:289-320`).
 
 ### 2.6 Stack, secrets en Zitadel
@@ -119,8 +119,8 @@ dagster-code-hhs: sensor hhs_uc3_lineage_sensor -> Marquez
 | Camel-project met routes, pom en Dockerfile | `projects/hhs-uc3/` (nieuw) | demo |
 | Image van de SFTP-ontvanger | `projects/hhs-uc3/sftp-receiver/` (nieuw) | demo |
 | Diensten `uc3-camel`, `uc3-replay`, `uc3-sftp-keys`, `uc3-sftp-receiver` | `deploy/docker/docker-compose.padd.yml` | demo |
-| Topic en ACL's | het init-script van Kafka uit #30 | demo |
-| Database `uc3` en rol `uc3` | `srdp.toml` `[setup]` | demo |
+| Topic en ACL's | `deploy/docker/padd-kafka-init.sh` (nieuw), gedraaid door `uc3-kafka-init` | demo |
+| Database `uc3` en rol `uc3` | `deploy/docker/padd-setup.toml` (nieuw), gelezen door de dienst `uc3-setup` | demo |
 | Secrets | `deploy/secrets.toml` en `deploy/docker/.env.example` | SRDP |
 | Format `ssh-ed25519` | `src/srdp/setup/local_secrets.py` | SRDP |
 | Service account `hhs-uc3-camel` | `src/srdp/setup/local_secrets.py` | SRDP |
@@ -157,6 +157,7 @@ UC3 verwacht drie dingen van #96.
 1. De ODS-asset staat in `hhs_hr_chain_job`. Dan is de ODS bijgewerkt voordat de run `SUCCESS` wordt, en dus voordat het event bestaat. Staat de ODS-asset in een andere job, dan kan Camel een oude stand lezen.
 2. De ODS heeft per medewerker `modified_at` met dezelfde betekenis als in Gold, zodat `changed_since` hetzelfde resultaat geeft.
 3. De ODS-asset krijgt een datasetnaam die de bridge en de UC3-sensor allebei gebruiken (§10.3).
+4. De materialisatie van de ODS-asset draagt `dagster/row_count`. De bridge maakt alleen een output-dataset als die metadata of `dagster/column_schema` er is (code, `src/srdp/lineage/openlineage_bridge.py:155-166`). Zonder output-dataset heeft de ODS-dataset in Marquez geen inkomende kant, en eindigt het pad van §10.5 bij de ODS *(eigen keuze na spec-review, r1-f8)*.
 
 Komt #96 later dan #98, dan hangt de API-asset in Dagster tijdelijk direct aan `gold/hr_employee` en `gold/hr_contract`.
 
@@ -188,22 +189,33 @@ Het geheugen is niet gemeten. De PR van de bouw noemt het gemeten geheugen naast
 
 ### 6.1 Stappen
 
-De route `uc3-gold-event` leest `srdp.gold.materialized` en roept per passend event de route `direct:uc3-deliver` aan.
-De replay gebruikt dezelfde `direct:uc3-deliver` (§8).
+De route `uc3-gold-event` leest `srdp.gold.materialized` en doet stap 1 en 2 zelf.
+Daarna roept hij `direct:uc3-deliver` aan, en die route doet stap 2a tot en met 8 *(eigen keuze na spec-review, r3-f1)*.
+De replay doet stap 1 en 2 ook zelf, en roept dezelfde `direct:uc3-deliver` aan (§8).
+Zo begint elke redelivery en elke replay bij de opzoeking in `uc3_delivery`. Een levering waarvan alleen de melding faalde, gaat dan opnieuw naar stap 8, en eindigt niet bij stap 4 omdat het watermerk al omhoog is.
+
+De idempotent consumer staat dus in de aanroepende route, vóór `to(direct:uc3-deliver)` *(eigen keuze na spec-review, r2-f2)*.
+Een redelivery draait alleen `uc3-deliver` opnieuw, en komt de idempotent consumer niet nog eens tegen.
+Vóór Camel 4.24 zag een idempotent consumer in een sub-route met `noErrorHandler` zo'n redelivery als een dubbel van zichzelf, en sloeg hij het bericht zonder fout over (docs, [upgrade-gids 4.24](https://camel.apache.org/manual/camel-4x-upgrade-guide-4_24.html)). De demo draait 4.22.3 (§5).
 
 1. Filter op `ce_type` en `ce_subject` (§4.1). Een ander event: commit en klaar.
 2. Idempotent consumer op `ce_id`, met de JDBC-repository in de database `uc3` en `processorName = uc3-hr-csv-delivery`. Een dubbel: log, commit en klaar.
+2a. Zoek `ce_id` in de tabel `uc3_delivery` (§6.3). Staat hij er met `reported = true`, dan is alles al gedaan: commit en klaar. Staat hij er met `reported = false`, ga dan direct naar stap 8.
 3. Lees het watermerk `W` van `gold/hr_employee` uit de tabel `uc3_watermark`. Lees `M = max_modified_at` uit het event.
 4. Is `M` leeg, of is `W` gezet en `M <= W`, dan is er niets nieuws. Log "al geleverd", commit en klaar (§6.2).
 5. Haal een token (§4.2) en vraag alle pagina's op met `changed_since = W`. Zonder `W` vraagt Camel alles op, zonder `changed_since`.
 6. Maak de CSV (§6.5) met de bestandsnaam uit §6.4.
 7. Schrijf het bestand met `sftp` (§6.6).
-8. Meld de materialisatie aan Dagster (§10.2).
-9. Zet het watermerk op `greatest(W, M)`.
-10. Commit de offset.
+7a. Schrijf in één transactie een rij in `uc3_delivery` met `reported = false`, en zet het watermerk op `greatest(W, M)`.
+8. Meld de materialisatie aan Dagster (§10.2), en zet daarna `reported = true`.
+9. Commit de offset.
 
-Een fout in stap 5 tot en met 9 gaat naar de foutafhandeling (§7).
-Stap 6 tot en met 9 zijn veilig om te herhalen, omdat de bestandsnaam vastligt en `fileExist=Ignore` een tweede bestand voorkomt (§9).
+Een fout in stap 5 tot en met 8 gaat naar de foutafhandeling (§7).
+Stap 6 tot en met 8 zijn veilig om te herhalen, omdat de bestandsnaam vastligt en `fileExist=Ignore` een tweede bestand voorkomt (§9).
+
+Het watermerk gaat direct na het schrijven omhoog, en niet pas na de melding aan Dagster *(eigen keuze na spec-review, r1-f5)*.
+Ligt de webserver langere tijd plat, dan levert Camel zo geen nieuw bestand met dezelfde rijen bij elk volgend event.
+Een event waarvan alleen de melding faalde, gaat na de retries naar de dead-letter-topic. De replay vindt de rij in `uc3_delivery` en meldt alleen opnieuw (stap 2a).
 
 ### 6.2 Waarom het watermerk een event kan overslaan
 
@@ -225,8 +237,9 @@ Dit veronderstelt dat `modified_at` in Gold oploopt. #30 en de ingestie veronder
 ### 6.3 Watermerk
 
 De tabel `uc3_watermark` in de database `uc3` heeft de kolommen `subject text primary key` en `max_modified_at timestamptz not null`.
-Camel maakt hem bij de start aan als hij niet bestaat.
-Stap 9 is één `INSERT ... ON CONFLICT (subject) DO UPDATE SET max_modified_at = greatest(...)`.
+De tabel `uc3_delivery` heeft `ce_id text primary key`, `file_name`, `row_count`, `changed_since`, `max_modified_at`, `delivered_at` en `reported boolean`.
+Camel maakt beide tabellen bij de start aan als ze niet bestaan.
+Het watermerk in stap 7a is één `INSERT ... ON CONFLICT (subject) DO UPDATE SET max_modified_at = greatest(...)`.
 Een leeg watermerk betekent een volledige eerste levering.
 
 ### 6.4 Bestandsnaam
@@ -260,8 +273,8 @@ De kolomnamen zijn Engels, net als de velden van OEAPI *(eigen keuze)*.
 | Host en poort | `uc3-sftp-receiver:2222` | §11 |
 | Map | `upload/hr` | |
 | `username` | `uc3` | |
-| `privateKeyFile` | `/run/uc3/client_key` | §12.2 |
-| `knownHostsFile` | `/run/uc3/known_hosts` | §12.2 |
+| `privateKey` | de bytes uit `UC3_SFTP_CLIENT_PRIVATE_KEY`, base64-gedecodeerd | §12.2 |
+| `knownHostsFile` | `/run/uc3-keys/known_hosts`, uit de volume van `uc3-sftp-keys` | §12.2 |
 | `strictHostKeyChecking` | `yes` | issue #98; Camel weigert dan een onbekende host (docs, [SFTP](https://camel.apache.org/components/4.22.x/sftp-component.html)) |
 | `tempPrefix` | `.part-` | De ontvanger ziet nooit een half bestand. |
 | `doneFileName` | `${file:name}.done` | issue #98; een afnemer kan op het done-bestand wachten. |
@@ -274,7 +287,9 @@ Of `fileExist=Ignore` samen met `tempPrefix` en `doneFileName` een bestaand best
 
 ### 7.1 Retry
 
-De route gebruikt een `deadLetterChannel` naar `kafka:srdp.uc3.dlq`.
+Alleen de route `uc3-gold-event` heeft een `deadLetterChannel` naar `kafka:srdp.uc3.dlq` *(eigen keuze na spec-review, r1-f6)*.
+De gedeelde route `uc3-deliver` heeft `noErrorHandler`. Een fout gaat dan terug naar de route die hem aanriep, en een redelivery draait de hele route `uc3-deliver` opnieuw (docs, [Idempotent Consumer](https://camel.apache.org/components/4.22.x/eips/idempotentConsumer-eip.html), over `noErrorHandler` in een sub-route).
+De route `uc3-replay` heeft een eigen foutafhandeling zonder dead-letter-topic (§8).
 
 | Instelling | Startwaarde |
 |---|---|
@@ -311,7 +326,9 @@ Een HTTP 400, 401 of 403 van de API gaat zonder retry direct naar de dead-letter
 | `retention.bytes` | 64 MiB | Bovengrens, zoals #30. |
 | `segment.ms` | 1 dag | Zoals #30, anders verwijdert de retentie niets (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:96`). |
 
-Het init-script van Kafka maakt het topic met `--if-not-exists` (code, idem `:412-428`).
+Het script `deploy/docker/padd-kafka-init.sh` maakt het topic met `--if-not-exists`, net als het script van #30 (code, idem `:412-428`).
+De dienst `uc3-kafka-init` in de overlay van pad D draait het, met de image en de harding van `kafka-init` *(eigen keuze na spec-review, r1-f12)*.
+Zo maakt pad A geen topic en geen ACL's voor pad D.
 
 ## 8. Replay (besluit)
 
@@ -326,7 +343,7 @@ Tijdens een replay is er zo maar één consument van het watermerk en de idempot
 Een event dat tijdens de replay op het hoofdtopic komt, wacht tot `uc3-camel` weer draait.
 
 - De route leest `srdp.uc3.dlq` in de consumer group `uc3-replay`, met `auto.offset.reset=earliest`.
-- Per bericht roept hij `direct:uc3-deliver` aan, met dezelfde idempotentie en hetzelfde watermerk als de hoofdroute.
+- Per bericht doet hij stap 1 en 2 van §6.1 zelf, en roept hij daarna `direct:uc3-deliver` aan, met hetzelfde watermerk als de hoofdroute *(eigen keuze na spec-review, r2-f1)*.
 - Na een geslaagde levering commit hij de offset.
 - Met `camel.main.durationMaxIdleSeconds=15` stopt de JVM als er 15 seconde geen bericht komt (docs, [Camel Main](https://camel.apache.org/components/4.22.x/others/main.html)).
 
@@ -337,8 +354,13 @@ De replay schrijft niet terug naar `srdp.gold.materialized`.
 Camel heeft dan geen schrijfrecht op het gedeelde topic nodig, en de listener van #30 ziet geen herhaald event.
 
 **Een replay die faalt.**
-De eis is dat een mislukte replay het bericht niet verliest, en dat het recept dan met een exitcode ongelijk aan nul stopt.
-Hoe Camel dat het beste doet, is open (§16). Een mogelijkheid is dat de replay het bericht niet commit en stopt, zodat de volgende replay er weer mee begint.
+De route `uc3-replay` krijgt dezelfde redelivery-policy als de hoofdroute (§7.1), maar geen dead-letter-topic *(eigen keuze na spec-review, r1-f6)*.
+De redelivery draait alleen `uc3-deliver` opnieuw (§6.1), dus een blijvende fout bereikt echt de laatste poging.
+Na de laatste poging commit hij de offset niet, en stopt de JVM met een exitcode ongelijk aan nul.
+De idempotent consumer met `eager=false` (§9.2) heeft de `ce_id` dan nog niet opgeslagen, dus de volgende replay levert het bericht.
+De volgende replay begint dan weer bij dat bericht, en schrijft niets terug naar `srdp.uc3.dlq`.
+Een replay met een kapotte ontvanger loopt zo niet eindeloos rond, en `uc3-camel` start weer na hooguit één ronde retries.
+Hoe Camel de JVM na de laatste poging stopt, bepaalt #95 (§16).
 
 Het recept begint met `hhs-`, dus op de Beelink werkt `just beelink-run hhs-uc3-replay` (§2.6).
 
@@ -354,7 +376,7 @@ Precies één levering betekent dat elke wijziging in Gold in precies één best
 | Situatie | Wat het tweede bestand voorkomt |
 |---|---|
 | Kafka levert hetzelfde event twee keer, of #30 publiceert het twee keer (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:351-354`) | De idempotent consumer op `ce_id`. |
-| Retry na een fout ná het schrijven, bijvoorbeeld bij de melding aan Dagster | De vaste bestandsnaam en `fileExist=Ignore`. |
+| Retry na een fout ná het schrijven, bijvoorbeeld bij de melding aan Dagster | De rij in `uc3_delivery` (stap 2a), en anders de vaste bestandsnaam met `fileExist=Ignore`. |
 | Herstart van Camel tussen schrijven en commit | De offset is niet gecommit, dus het event komt terug. De vaste naam en `fileExist=Ignore` voorkomen een tweede bestand. |
 | Twee replays van hetzelfde bericht | De offset van de group `uc3-replay`, en daarna de idempotent consumer. |
 | Replay van een event dat een latere levering al dekt | Het watermerk (§6.2). |
@@ -383,9 +405,9 @@ De variabele `UC3_STACK_RUNNER` geeft het voorvoegsel: `just` op de Mac, en `jus
 Zo houdt de test zich op de Beelink aan de regel dat alleen `beelink-*`-recepten de stack wijzigen.
 
 1. Zet de schedule `hhs_hr_chain_schedule` uit met `hhs-uc3-schedule off`, zodat geen nieuw event tussendoor komt. Zet hem aan het eind terug met `on`, ook als de test faalt.
-2. Draai `hhs-seed reset` en `hhs-seed init`, want `mutate-fte` werkt alleen als de fte nog 0,6 is (code, `projects/hhs-hr/src/seed/source.py:104-106`). Materialiseer de keten en wacht op de levering van die run.
+2. Draai `hhs-seed reset`, `hhs-seed init` en `hhs-uc3-reset`, want `mutate-fte` werkt alleen als de fte nog 0,6 is (code, `projects/hhs-hr/src/seed/source.py:104-106`). `hhs-uc3-reset` leegt `uc3_watermark`, `uc3_delivery` en de idempotentie-tabel. Zonder die reset slaat Camel de basisrun over, omdat de seed `mutatiedatum` in een vast venster vóór elke `now()` van een demo kiest (code, `projects/hhs-hr/src/seed/generate.py:132-134`) *(eigen keuze na spec-review, r1-f7)*. Start de keten met `hhs-uc3-chain` en wacht op de volledige levering van die run.
 3. Stop de ontvanger met `hhs-uc3 stop uc3-sftp-receiver`.
-4. Draai `hhs-seed mutate-fte` en materialiseer de keten.
+4. Draai `hhs-seed mutate-fte` en start de keten met `hhs-uc3-chain`.
 5. Wacht tot `hhs-uc3-dlq` een bericht toont met de `ce_id` van die run.
 6. Controleer met `hhs-uc3-files` dat er geen bestand met die `run_id` staat.
 7. Start de ontvanger met `hhs-uc3 start uc3-sftp-receiver`.
@@ -401,6 +423,8 @@ De route heeft de instelling `UC3_PAUSE_AFTER_WRITE_MS`, standaard 0, die na sta
 De test draait `hhs-uc3-replay 20000`, en het recept geeft die waarde met `-e` alleen aan `uc3-replay` door.
 Zodra `hhs-uc3-files` het bestand toont, stopt de test de replay met `hhs-uc3 kill uc3-replay`. Dat valt in het venster tussen schrijven en commit.
 Daarna draait de test `hhs-uc3-replay` zonder pauze, en telt opnieuw zoals in stap 9.
+De test begint met stap 1 tot en met 7 van de eerste test, zodat hij een eigen bericht op de dead-letter-topic heeft *(eigen keuze na spec-review, r1-f16)*.
+Deze test bewijst de herstart van de replay. Een herstart van `uc3-camel` midden in de hoofdroute test #95 (§16).
 Een pauze-instelling is goedkoper en betrouwbaarder dan een kill op goed geluk, en doet met de standaard 0 niets *(eigen keuze na builder-check)*.
 
 ## 10. Lineage: van Camel via Dagster naar Marquez
@@ -418,13 +442,16 @@ Beide komen in `Definitions` van `hhs-hr`.
 De ketenjob neemt ze niet mee, omdat `AssetSelection.all()` geen externe assets selecteert (§2.3).
 De Dagster-UI toont dan de keten Gold, ODS, API en levering in één graaf.
 
+`etl.definitions` neemt de twee assets en de sensor van §10.4 alleen op als `HHS_UC3_SFTP_URI` gezet is *(eigen keuze na spec-review, r1-f2)*.
+De overlay van pad D geeft `dagster-code-hhs` de `HHS_UC3_*`-variabelen. Zonder die overlay laadt de code location zoals nu, omdat `etl.definitions` alle settings bij de import maakt (code, `projects/hhs-hr/src/etl/definitions.py:23-30`).
+Een test laadt de definitions met en zonder die variabelen.
 De namespaces komen uit `Uc3LineageSettings` met `env_prefix="HHS_UC3_"`. Compose geeft `dagster-code-hhs` en `uc3-camel` dezelfde waarden.
 `HHS_UC3_OEAPI_LINEAGE_NAMESPACE` is `https://api.${SRDP_DOMAIN}`, de publieke naam van de API. Hij staat los van `HHS_UC3_OEAPI_BASE_URL`, de URL waarmee Camel de API aanroept. Zo verandert de naam in Marquez niet als #97 de gateway ertussen zet *(eigen keuze na builder-check)*.
 Zo staat er geen hostnaam in de code.
 
 ### 10.2 Wat Camel meldt
 
-Na stap 7 van §6.1 doet Camel deze aanroep.
+Na stap 7a van §6.1 doet Camel deze aanroep.
 
 ```text
 POST http://dagster-webserver:3000/report_asset_materialization/hhs_uc3/hr_csv_delivery
@@ -449,6 +476,7 @@ Content-Type: application/json
 Het endpoint zet de asset key uit het pad om met `/` als scheiding (code, `dagster_webserver/external_assets.py:33-35`).
 De metadata bevat geen persoonsgegevens: alleen id's, een bestandsnaam, tijdstippen en een aantal.
 Een antwoord anders dan 200 is een fout, en gaat door de retry van §7.
+Camel zet de header precies op `Content-Type: application/json`, zonder `charset`, want het endpoint vergelijkt de header letterlijk en geeft anders 400 (code, `dagster_webserver/external_assets.py:60-74`) *(eigen keuze na spec-review, r1-f5)*.
 Een herhaalde melding na een retry geeft een tweede materialisatie met dezelfde `uc3/ce_id`. De sensor stuurt dan twee keer hetzelfde run-id naar Marquez (§10.4), en Marquez houdt één run.
 
 Camel bereikt de webserver over het netwerk `db` zonder authenticatie (§2.5).
@@ -460,6 +488,7 @@ De bridge krijgt een publieke functie `dataset_identity(node) -> tuple[str, str]
 Heeft de asset de metadata `openlineage/namespace` en `openlineage/name`, dan geeft de functie die terug.
 Anders geeft hij `ducklake` en de tabelnaam uit de asset key, zoals nu (§2.4).
 De bridge gebruikt de functie voor de inputs en de outputs.
+Heeft een asset `openlineage/namespace`, dan maakt de bridge ook zonder `dagster/row_count` een output-dataset *(eigen keuze na spec-review, r1-f8)*.
 Voor de bestaande assets verandert er dus niets.
 
 De bridge krijgt ook een publieke functie `materialization_events(record, asset_graph) -> list[RunEvent]`.
@@ -514,8 +543,8 @@ Hij loopt de `inEdges` terug en slaagt als hij `dataset:ducklake:gold.hr_employe
 `just hhs-check-uc3` draait de controle in `dagster-code-hhs`, zoals `hhs-check-lineage` (code, `Justfile:187-189`).
 Een namespace met `:` en `/` in een `nodeId` is niet getest in Marquez 0.51.1 (§14).
 
-`lineage_check.expected_names` neemt alleen de materialiseerbare assets mee.
-Anders zou `hhs-check-lineage` de twee externe assets als `ducklake`-datasets verwachten, en rood worden (§2.4).
+`lineage_check.expected_names` neemt alleen de materialiseerbare assets mee, en bepaalt de verwachte datasetnaam met `dataset_identity` *(eigen keuze na spec-review, r1-f8)*.
+Anders zou `hhs-check-lineage` de twee externe assets, en een ODS met een eigen namespace, als `ducklake`-datasets verwachten, en rood worden (code, `projects/hhs-hr/src/etl/lineage_check.py:46-59`).
 
 ## 11. SFTP-ontvanger
 
@@ -523,6 +552,7 @@ De dienst `uc3-sftp-receiver` draait OpenSSH `sshd` met alleen `internal-sftp`, 
 
 - `PasswordAuthentication no`, `PubkeyAuthentication yes`, `AllowUsers uc3`, `ForceCommand internal-sftp`, en geen TCP- of agent-forwarding.
 - De hostsleutel komt uit het secret (§12.2). `authorized_keys` komt uit de volume van `uc3-sftp-keys`.
+- De entrypoint wacht tot `authorized_keys` bestaat, en start dan `sshd` *(eigen keuze na spec-review, r1-f14)*.
 - De uploadmap staat op de volume `uc3-sftp-data`.
 - Geen gepubliceerde poort. De dienst zit alleen op een eigen netwerk `uc3`, samen met `uc3-camel` en `uc3-replay`.
 
@@ -532,8 +562,10 @@ Of OpenSSH zo start op een read-only root-filesystem, is niet gemeten (§14).
 
 **Image.**
 dhi.io heeft geen sshd-image (§2.7).
-De image komt in `projects/hhs-uc3/sftp-receiver/Dockerfile`, met `dhi.io/alpine-base:3.23-dev` als build-stage voor `openssh-server` en `dhi.io/alpine-base:3.23` als runtime, beide op digest.
-Lukt het kopiëren van `sshd` met zijn bibliotheken niet netjes, dan is de runtime de `-dev`-variant. De PR noemt dat dan met de reden.
+De image komt in `projects/hhs-uc3/sftp-receiver/Dockerfile`, op `dhi.io/alpine-base:3.23-dev` met `openssh-server`, vastgepind op digest.
+De runtime houdt de shell, omdat `sshd` bij de start zijn sleutels uit de omgeving en de volume moet schrijven *(eigen keuze na spec-review, r1-f9)*.
+Dat wijkt af van de regel dat een runtime-stage geen shell heeft (code, `docs/security.md:109`). De afwijking is aanvaardbaar, omdat de ontvanger een testvoorziening van de demo is, geen platformdienst. `DEMO-CHANGES.md` en de PR noemen haar.
+De image heeft de gebruiker `uc3` met uid `65532` in `/etc/passwd`, en `uc3-sftp-keys` schrijft `authorized_keys` als `65532` met mode 600, zodat `StrictModes` slaagt *(eigen keuze na spec-review, r1-f15)*.
 
 ## 12. Kafka, database en secrets
 
@@ -568,7 +600,10 @@ De init-container `uc3-sftp-keys` draait de image van de ontvanger, leest beide 
 - `authorized_keys` met de client-sleutel, naar de volume `uc3-server-keys`. `uc3-sftp-receiver` mount die read-only.
 
 `uc3-camel` krijgt alleen de client-sleutel, en `uc3-sftp-receiver` alleen de host-sleutel.
-Een entrypoint schrijft de sleutel naar `/run/uc3/` op een tmpfs met mode 600.
+
+De runtime-image van Camel heeft geen shell (code, `docs/security.md:109`), dus `uc3-camel` heeft geen entrypoint-script *(eigen keuze na spec-review, r1-f9)*.
+Camel geeft de client-sleutel als bytes aan de optie `privateKey` van `sftp`. Of 4.22 die optie als bytes uit een property accepteert, controleert de bouw (§14).
+De image van de ontvanger is wel een `-dev`-variant met shell (§11), dus `uc3-sftp-keys` en de ontvanger mogen een script draaien.
 
 ### 12.3 Zitadel
 
@@ -584,28 +619,40 @@ De overlay van pad D geeft Traefik op `app` de extra alias `api.${SRDP_DOMAIN}` 
 De SRDP-file en de HHs-overlay blijven gelijk, zodat pad A niet verandert.
 Of Compose de aliassen van de overlay samenvoegt met die van de basis of ze vervangt, is niet getest (§14). Een test in `tests/deploy/` leest `docker compose config` en eist beide aliassen. Vervangt Compose de lijst, dan noemt de overlay ook `auth.${SRDP_DOMAIN}`.
 Zo gaat Camel tot #97 via Traefik naar de router, met hetzelfde TLS-certificaat als `auth.<domein>`.
-Camel vertrouwt de mkcert-root-CA. De JVM leest geen PEM als truststore, dus het entrypoint zet `mkcert-root-ca.pem` bij de start met `keytool` om naar een PKCS12-truststore op de tmpfs. Of `keytool` in `dhi.io/eclipse-temurin:21` staat, is niet gemeten (§14).
+Camel vertrouwt de mkcert-root-CA. Een kleine Java-bean leest `mkcert-root-ca.pem` met `CertificateFactory`, bouwt er een `SSLContext` mee, en geeft die aan de HTTP-component *(eigen keuze na spec-review, r1-f9)*.
+Er is dus geen `keytool` en geen script bij de start nodig.
 
 ### 12.4 Overzicht van secrets
 
 | Secret en key in `deploy/secrets.toml` | Variabele in `.env` | Format | Gebruikt door |
 |---|---|---|---|
 | `srdp-kafka` / `uc3-password` | `KAFKA_UC3_PASSWORD` | `alnum:24` | `kafka`, `uc3-camel`, `uc3-replay` |
-| `srdp-uc3` / `db-password` | `UC3_DB_PASSWORD` | `alnum:24` | `srdp-setup`, `uc3-camel`, `uc3-replay` |
-| `srdp-uc3-sftp` / `client-private-key` | `UC3_SFTP_CLIENT_KEY` | `ssh-ed25519` | `uc3-sftp-keys`, `uc3-camel`, `uc3-replay` |
-| `srdp-uc3-sftp` / `host-private-key` | `UC3_SFTP_HOST_KEY` | `ssh-ed25519` | `uc3-sftp-keys`, `uc3-sftp-receiver` |
+| `srdp-uc3` / `db-password` | `UC3_DB_PASSWORD` | `alnum:24` | `uc3-setup`, `uc3-camel`, `uc3-replay` |
+| `srdp-uc3-sftp` / `client-private-key` | `UC3_SFTP_CLIENT_PRIVATE_KEY` | `ssh-ed25519` | `uc3-sftp-keys`, `uc3-camel`, `uc3-replay` |
+| `srdp-uc3-sftp` / `host-private-key` | `UC3_SFTP_HOST_PRIVATE_KEY` | `ssh-ed25519` | `uc3-sftp-keys`, `uc3-sftp-receiver` |
 | geen, `just hhs-zitadel` | `HHS_UC3_CLIENT_ID`, `HHS_UC3_CLIENT_SECRET` | Zitadel | `uc3-camel`, `uc3-replay` |
 
 `.env.example` krijgt de vier regels uit `deploy/secrets.toml` leeg, zoals `tests/setup/test_local_secrets.py` eist.
-Alle variabelen gebruiken `${...:?...}` in Compose.
-Niets komt in `srdp.toml`, behalve de database `uc3` en de rol `uc3` in `[setup]`.
+De vier variabelen uit `deploy/secrets.toml` gebruiken `${...:?...}` in Compose. `just docker-secrets` maakt ze bij elke `up`.
+`HHS_UC3_CLIENT_ID` en `HHS_UC3_CLIENT_SECRET` gebruiken `${...:-}`, omdat alleen `just hhs-zitadel` ze maakt, en dat recept pas na een geslaagde `beelink-up` mag (code, `scripts/beelink_stack.py:615-623`, `:662-684`) *(eigen keuze na spec-review, r1-f3)*.
+Zijn ze leeg, dan start `uc3-camel` wel, logt hij bij elk event dat het token ontbreekt, en gaat het event na de retries naar de dead-letter-topic.
+De volgorde op een nieuwe stack is `beelink-up`, `beelink-zitadel`, en dan nog een `beelink-up`, zodat `uc3-camel` de waarden krijgt.
+Niets komt in `srdp.toml`.
+
+**Database.**
+De database `uc3` komt niet in `srdp.toml` *(eigen keuze na spec-review, r1-f1)*.
+`srdp-setup` faalt als een rol uit `[setup]` geen `SETUP_PASSWORDS__<ROLE>` heeft (code, `src/srdp/setup/bootstrap.py:133-144`), en Zitadel, Dagster en Marquez wachten op `srdp-setup`.
+Een rol in `srdp.toml` zou dus pad A breken zonder wachtwoord, en de chart moet dezelfde `[setup]` hebben (code, `tests/deploy/test_chart.py:87-93`).
+De overlay van pad D krijgt daarom de dienst `uc3-setup`, met `extends` op `srdp-setup`, het bestand `deploy/docker/padd-setup.toml` als config, en `SETUP_PASSWORDS__UC3=${UC3_DB_PASSWORD:?...}`.
+Dat bestand heeft `manage_databases = true` en één database `uc3` met rol `uc3`.
+`srdp-setup` leest zijn config van het vaste pad `/etc/srdp/srdp.toml` (code, `src/srdp/setup/bootstrap.py:27`, `:81`), dus `uc3-setup` mount `padd-setup.toml` op dat pad.
 De PR van de bouw noemt elk nieuw secret met bestand en key, zoals `AGENTS.md` vraagt.
 
 ## 13. Compose, Beelink en recepten
 
 ### 13.1 Diensten
 
-Alle vier de diensten komen in `deploy/docker/docker-compose.padd.yml`, de overlay van pad D uit #102 (§2.6).
+Alle diensten van UC3 komen in `deploy/docker/docker-compose.padd.yml`, de overlay van pad D uit #102 (§2.6).
 Is #102 nog niet gemerged, dan maakt #98 die overlay aan met dezelfde naam en dezelfde recepten.
 
 | Dienst | Netwerken | `restart` | Bijzonder |
@@ -613,7 +660,9 @@ Is #102 nog niet gemerged, dan maakt #98 die overlay aan met dezelfde naam en de
 | `uc3-camel` | `app`, `db`, `uc3` | `unless-stopped` | geen `depends_on` op `kafka`, zoals de listener van #30 |
 | `uc3-replay` | `app`, `db`, `uc3` | `no` | `profiles: [uc3-replay]`, zodat `up` hem niet start |
 | `uc3-sftp-keys` | geen | `on-failure` | eenmalig, net als `kafka-init` |
-| `uc3-sftp-receiver` | `uc3` | `unless-stopped` | `depends_on` op `uc3-sftp-keys` met `service_completed_successfully` |
+| `uc3-sftp-receiver` | `uc3` | `unless-stopped` | geen `depends_on`; wacht zelf op de sleutelbestanden (§11) |
+| `uc3-setup` | `db` | `on-failure` | eenmalig, `extends` op `srdp-setup` (§12.4) |
+| `uc3-kafka-init` | `db` | `on-failure` | eenmalig, maakt `srdp.uc3.dlq` en de ACL's van `uc3` (§7.3) |
 
 Geen dienst publiceert een poort.
 Elke dienst krijgt `cap_drop: [ALL]` en `no-new-privileges:true`. `read_only: true` geldt voor `uc3-camel` en `uc3-replay`, en voor de andere twee als de meting het toelaat.
@@ -634,9 +683,18 @@ Elke dienst krijgt `cap_drop: [ALL]` en `no-new-privileges:true`. `read_only: tr
 | `hhs-uc3-schedule <on\|off>` | zet `hhs_hr_chain_schedule` aan of uit via GraphQL in `dagster-code-hhs` |
 | `hhs-uc3-dlq` | toont de berichten op `srdp.uc3.dlq` (§9.3) |
 | `hhs-uc3-files` | toont de bestanden in de uploadmap van de ontvanger |
+| `hhs-uc3-chain` | start `hhs_hr_chain_job` via GraphQL `launchRun` in `dagster-code-hhs`, wacht tot de run klaar is en toont het run-id *(eigen keuze na spec-review, r1-f11)* |
+| `hhs-uc3-reset` | leegt `uc3_watermark`, `uc3_delivery` en de idempotentie-tabel (§9.3) |
 | `hhs-check-uc3` | de controle van §10.6 |
 
 Alle recepten behalve `padd-up` beginnen met `hhs-`, dus ze werken via `just beelink-run` (§2.6).
+
+**Overlays bij `run`.**
+`hhs-uc3-replay` en `hhs-uc3-dlq` maken een nieuwe container met `run`.
+Een recept met expliciete `-f`-bestanden negeert `COMPOSE_FILE` (code, `Justfile:162-163`), en `beelink-run` geeft geen `COMPOSE_FILE` door (code, `scripts/beelink_stack.py:545-551`).
+Zonder aanpassing mist zo'n container op de Beelink de `z`-labels en de tmpfs zonder `uid=`.
+De `hhs-uc3`-recepten gebruiken daarom `COMPOSE_FILE` als die gezet is, zoals `hhs-zitadel` (code, `Justfile:195`), en `beelink-run` zet `COMPOSE_FILE` op `beelink_compose_files` *(eigen keuze na spec-review, r1-f4)*.
+Een test in `tests/scripts/` controleert dat `beelink-run` die variabele doorgeeft.
 
 ### 13.4 De demo
 
@@ -667,7 +725,8 @@ Alleen uit documentatie of broncode bekend, en niet getest:
 - of Dagster de cursor van een gewone sensor laat staan als de sensor faalt (§10.4);
 - een `nodeId` met `:` en `/` in de namespace bij Marquez 0.51.1 (§10.6);
 - `sshd` als `65532` op een read-only root-filesystem, en het kopiëren naar `alpine-base` (§11);
-- `keytool` in `dhi.io/eclipse-temurin:21` (§12.3);
+- of `sftp` in 4.22 de optie `privateKey` als bytes uit een property accepteert (§12.2);
+- `extends` op `srdp-setup` met een eigen config op `/etc/srdp/srdp.toml` (§12.4);
 - het geheugen van `uc3-camel` en `uc3-sftp-receiver` naast de stack;
 - hoe Compose de netwerk-aliassen van een overlay samenvoegt (§12.3).
 
