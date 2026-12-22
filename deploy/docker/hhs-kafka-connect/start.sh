@@ -45,7 +45,7 @@ connector='{
   "publication.autocreate.mode": "disabled",
   "slot.name": "hr_cdc",
   "table.include.list": "public.organisation_unit,public.employee,public.contract",
-  "snapshot.mode": "initial",
+  "snapshot.mode": "when_needed",
   "tombstones.on.delete": "false",
   "decimal.handling.mode": "precise"
 }'

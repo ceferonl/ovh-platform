@@ -189,7 +189,7 @@ Connectorconfig:
 | `topic.prefix` | `hr-cdc` |
 | `plugin.name`, `publication.name`, `publication.autocreate.mode`, `slot.name` | `pgoutput`, `hr_cdc`, `disabled`, `hr_cdc` |
 | `table.include.list` | de drie tabellen van `public` |
-| `snapshot.mode` | `initial` |
+| `snapshot.mode` | `when_needed`: een snapshot bij de eerste start, en opnieuw als het slot of de offset niet meer bestaat *(keuze bij de bouw)* |
 | `tombstones.on.delete` | `false` |
 | `decimal.handling.mode` | `precise` |
 
