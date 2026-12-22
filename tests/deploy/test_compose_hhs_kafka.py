@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check the gold topic, the Kafka principals and the listener in the HHs overlay."""
 
+import importlib.util
+import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -10,6 +14,8 @@ from tests.deploy.test_compose_hhs_login import hhs_services
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INIT_SCRIPT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-init.sh"
+JUSTFILE = REPO_ROOT / "Justfile"
+JUST = shutil.which("just")
 SECRETS_TOML = REPO_ROOT / "deploy" / "secrets.toml"
 TOPIC = "srdp.gold.materialized"
 GOLD_TOPIC_LINE = (
@@ -139,3 +145,50 @@ def test_secrets_list_kafka_principals() -> None:
     found = {(s["secret"], s["key"]): s["format"] for s in secrets}
     for key in ("publisher-password", "subscriber-password"):
         assert found[("srdp-kafka", key)] == "alnum:24"
+
+
+def run_hhs_kafka(action: str, service: str) -> subprocess.CompletedProcess[str]:
+    """Run `just hhs-kafka` without raising on a non-zero exit."""
+    assert JUST is not None
+    return subprocess.run(  # noqa: S603
+        [JUST, "--justfile", str(JUSTFILE), "hhs-kafka", action, service],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_hhs_kafka_refuses_other_action() -> None:
+    """hhs-kafka exits 2 on an action other than stop or start."""
+    result = run_hhs_kafka("restart", "kafka")
+    assert result.returncode == 2
+    assert "hhs-kafka: use stop or start" in result.stderr
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_hhs_kafka_refuses_other_service() -> None:
+    """hhs-kafka exits 2 on a service other than kafka or the listener."""
+    result = run_hhs_kafka("stop", "postgres")
+    assert result.returncode == 2
+    assert "hhs-kafka: use stop or start" in result.stderr
+
+
+def test_hhs_events_follows_listener_log() -> None:
+    """The hhs-events recipe follows the log of the listener container."""
+    lines = JUSTFILE.read_text().splitlines()
+    body = lines[lines.index("hhs-events:") + 1]
+    assert body.strip() == "docker logs --follow srdp-gold-event-listener"
+
+
+def test_kafka_recipes_pass_beelink_run() -> None:
+    """beelink-run allows the three Kafka recipes."""
+    path = REPO_ROOT / "scripts" / "beelink_stack.py"
+    spec = importlib.util.spec_from_file_location("beelink_stack_kafka", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["beelink_stack_kafka"] = module
+    spec.loader.exec_module(module)
+    for recipe in ("hhs-events", "hhs-kafka", "hhs-check-kafka-access"):
+        assert module._recipe_allowed(recipe)

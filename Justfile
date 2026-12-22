@@ -204,6 +204,24 @@ hhs-check-orchestration:
 hhs-check-lineage:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
 
+# Follow the log of the gold event listener.
+hhs-events:
+	docker logs --follow srdp-gold-event-listener
+
+# Stop or start kafka or the gold event listener, to show that the sensor does not depend on the listener.
+hhs-kafka action service:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	case "{{action}} {{service}}" in
+		"stop kafka"|"start kafka"|"stop gold-event-listener"|"start gold-event-listener") ;;
+		*) echo "hhs-kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
+	esac
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} {{quote(action)}} {{quote(service)}}
+
+# Check that the subscriber reads the gold topic and that the publisher cannot read it.
+hhs-check-kafka-access:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T gold-event-listener python -m etl.event_access_check
+
 # Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
 hhs-zitadel secrets_dir="~/.config/srdp-hhs":
