@@ -79,7 +79,7 @@ def api_definition() -> Json:
         "listeners": [{"type": "HTTP", "paths": [{"path": CONTEXT_PATH}], "entrypoints": [{"type": "http-proxy"}]}],
         "endpointGroups": [
             {
-                "name": "router",
+                "name": "default",
                 "type": "http-proxy",
                 "endpoints": [{"name": "router", "type": "http-proxy", "configuration": {"target": UPSTREAM}}],
             }

@@ -134,3 +134,11 @@ def test_retry_gives_up_after_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(TimeoutError, match="router"):
         gs.retry(probe, "The OEAPI router", sleep=lambda _: None)
+
+
+def test_endpoint_names_are_unique() -> None:
+    """Gravitee refuses an endpoint with the name of its group."""
+    (group,) = gs.api_definition()["endpointGroups"]
+    (endpoint,) = group["endpoints"]
+    assert group["name"] != endpoint["name"]
+    assert endpoint["configuration"]["target"] == "http://api:8000"
