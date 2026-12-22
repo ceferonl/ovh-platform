@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Set up the OEAPI in Gravitee APIM for pad D of the HHs demo.
 
-The one-shot Compose service gravitee-setup runs this script with the standard
-library only. It sets up the OEAPI in every version of ``VERSIONS``, each with
-its own context path, plan, documentation page and subscription.
-Each run is idempotent: it creates what is missing and updates
-the plan, the documentation page and the deployment.
+The one-shot Compose service gravitee-setup runs this script with the
+standard library only. It sets up the OEAPI in every version of
+``VERSIONS``, each with its own context path, plan, documentation page and
+subscription. Each run is idempotent: it creates what is missing and
+updates the plan, the documentation page and the deployment.
 """
 
 import base64

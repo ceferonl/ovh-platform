@@ -44,7 +44,7 @@ curl -s -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate dom
 | met een token van `hhs-demo-norole` | 401 van de gateway, want dit account heeft geen abonnement |
 | met een token van `hhs-demo-client` | hetzelfde antwoord als `https://api.<domein>/persons` |
 | een pad buiten `/persons` en `/organisations` | 403 van de gateway |
-| meer dan 60 aanroepen per minuut | 429 van de gateway |
+| meer dan 60 aanroepen per minuut per versie | 429 van de gateway |
 
 De gateway geeft het token door, dus de router controleert de rol `hr-reader` ook zelf.
 
@@ -84,7 +84,7 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 
 1. Geef de versie in `scripts/gravitee_setup.py` een `Retirement` met `deprecated_at` en `sunset_at`.
 2. Draai de setup opnieuw met `just pad-d-up -d` of `just beelink-up`.
-3. Controleer de headers met `curl -sI -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate domain)<pad-van-de-versie>/persons"`.
+3. Controleer de headers met `curl -s -o /dev/null -D - -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate domain)<pad-van-de-versie>/persons"`.
    Het antwoord bevat `Deprecation` en `Sunset`.
 4. Wacht tot de sunset-datum is verstreken.
 5. Haal de versie uit `VERSIONS`.
@@ -98,13 +98,13 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 `gravitee-setup` verwijdert nooit een API.
 Een versie die alleen uit `VERSIONS` verdwijnt, blijft dus op de gateway staan.
 
-De dienst `gravitee-management-api` luistert op poort 8083.
 Roep de beheer-API aan met `curl` in de container `srdp-gravitee-management-api`, als gebruiker `admin`.
-Lees het wachtwoord uit `GRAVITEE_ADMIN_PASSWORD`.
+De functie leest het wachtwoord van `admin` in de container.
+Compose vult die instelling uit `GRAVITEE_ADMIN_PASSWORD`.
 
 ```bash
 M=http://localhost:8083/management/v2/environments/DEFAULT
-gravitee() { docker exec srdp-gravitee-management-api curl -s -u "admin:$GRAVITEE_ADMIN_PASSWORD" "$@"; }
+gravitee() { docker exec srdp-gravitee-management-api sh -c 'curl -s -u "admin:$gravitee_security_providers_0_users_0_password" "$@"' _ "$@"; }
 gravitee "$M/apis?perPage=100"
 gravitee "$M/apis/<api-id>/plans?statuses=PUBLISHED"
 gravitee -X POST "$M/apis/<api-id>/_stop"
@@ -113,5 +113,7 @@ gravitee -X DELETE "$M/apis/<api-id>"
 ```
 
 Op 2026-12-22 zijn al deze aanroepen getest op de Beelink met Gravitee 4.14.17.
+De test draaide op een proef-API met een plan van het type KEY_LESS en zonder abonnement.
+`_close` sluit in Gravitee ook de abonnementen van het plan, maar dat geval is niet getest.
 `DELETE` geeft 400 zolang de API draait of nog een gepubliceerd plan heeft.
 In deze volgorde geven `_stop` 204, `_close` 200 en `DELETE` 204.
