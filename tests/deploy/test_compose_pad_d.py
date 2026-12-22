@@ -287,3 +287,19 @@ def test_soap_events_dump_keeps_the_password_in_the_container() -> None:
         assert option in dry_run, option
     for separator in ('headers.key.separator="=#="', 'key.separator="|K|"', "|EOR|"):
         assert separator in dry_run, separator
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_soap_events_config_holds_only_admin() -> None:
+    """The client config cuts the server JAAS at the first user_ entry and is removed on exit."""
+    dry_run = run_just("--dry-run", "hhs-soap-events", "dump").stderr
+    assert "%% user_*}" in dry_run
+    assert 'trap "rm -f $conf" EXIT' in dry_run
+    assert "exec " not in dry_run.split("bash -c", 1)[1]
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_soap_events_dump_reads_both_topics_on_error() -> None:
+    """A failing consumer does not stop the dump before the second topic, and the recipe still fails."""
+    dry_run = run_just("--dry-run", "hhs-soap-events", "dump").stderr
+    assert '|| rc=$?; done; exit "$rc"' in dry_run
