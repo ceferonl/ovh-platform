@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check that the daemon ran the chain schedule and that the run-status sensor fired."""
+"""Check that the daemon ran the chain schedule and evaluated the run-success, freshness and run-failure sensors."""
 
 import json
 import logging
@@ -11,7 +11,8 @@ from typing import NotRequired, TypedDict
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.orchestration import CHAIN_SCHEDULE_NAME, RUN_SUCCESS_SENSOR_NAME
+from etl.freshness import FRESHNESS_SENSOR_NAME
+from etl.orchestration import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -28,15 +29,23 @@ RUNS_QUERY = (
     "}], statuses: [SUCCESS]}, limit: 1) "
     "{ ... on Runs { results { runId } } ... on PythonError { message } } }"
 )
-SENSOR_TICKS_QUERY = (
-    "query { sensorOrError(sensorSelector: {"
-    f'repositoryLocationName: "{CODE_LOCATION_NAME}", '
-    f'repositoryName: "{REPOSITORY_NAME}", '
-    f'sensorName: "{RUN_SUCCESS_SENSOR_NAME}"'
-    "}) { ... on Sensor { sensorState { "
-    f"ticks(limit: {SENSOR_TICK_LIMIT}, statuses: [SUCCESS]) {{ tickId }}"
-    " } } ... on PythonError { message } } }"
-)
+
+
+def _ticks_query(sensor_name: str, statuses: str) -> str:
+    return (
+        "query { sensorOrError(sensorSelector: {"
+        f'repositoryLocationName: "{CODE_LOCATION_NAME}", '
+        f'repositoryName: "{REPOSITORY_NAME}", '
+        f'sensorName: "{sensor_name}"'
+        "}) { ... on Sensor { sensorState { "
+        f"ticks(limit: {SENSOR_TICK_LIMIT}, statuses: [{statuses}]) {{ tickId }}"
+        " } } ... on PythonError { message } } }"
+    )
+
+
+SENSOR_TICKS_QUERY = _ticks_query(RUN_SUCCESS_SENSOR_NAME, "SUCCESS")
+FRESHNESS_TICKS_QUERY = _ticks_query(FRESHNESS_SENSOR_NAME, "SUCCESS, SKIPPED")
+FAILURE_TICKS_QUERY = _ticks_query(RUN_FAILURE_SENSOR_NAME, "SUCCESS, SKIPPED")
 
 
 class GraphQLError(TypedDict):
@@ -69,6 +78,8 @@ class OrchestrationEvidence(BaseModel):
 
     scheduled_run_id: str | None
     sensor_tick_ids: list[str]
+    freshness_tick_ids: list[str]
+    failure_tick_ids: list[str]
 
     @property
     def missing(self) -> list[str]:
@@ -82,6 +93,10 @@ class OrchestrationEvidence(BaseModel):
             lines.append(f"no successful run started by schedule {CHAIN_SCHEDULE_NAME}")
         if not self.sensor_tick_ids:
             lines.append(f"no successful tick of sensor {RUN_SUCCESS_SENSOR_NAME}")
+        if not self.freshness_tick_ids:
+            lines.append(f"no tick of sensor {FRESHNESS_SENSOR_NAME}")
+        if not self.failure_tick_ids:
+            lines.append(f"no tick of sensor {RUN_FAILURE_SENSOR_NAME}")
         return lines
 
 
@@ -102,12 +117,35 @@ def _result(response: GraphQLResponse, field: str) -> dict[str, object]:
     return result
 
 
-def parse_evidence(runs_response: GraphQLResponse, ticks_response: GraphQLResponse) -> OrchestrationEvidence:
-    """Build the evidence from the two GraphQL responses.
+def _tick_ids(response: GraphQLResponse, sensor_name: str) -> list[str]:
+    try:
+        sensor_state = _result(response, "sensorOrError").get("sensorState")
+    except OrchestrationCheckError as err:
+        msg = f"Sensor {sensor_name}: {err}"
+        raise OrchestrationCheckError(msg) from err
+    if not isinstance(sensor_state, dict):
+        msg = f"GraphQL response for sensor {sensor_name} lacks sensorState"
+        raise OrchestrationCheckError(msg)
+    ticks = sensor_state.get("ticks")
+    if not isinstance(ticks, list):
+        msg = f"GraphQL response for sensor {sensor_name} lacks sensorState.ticks"
+        raise OrchestrationCheckError(msg)
+    return [str(tick["tickId"]) for tick in ticks]
+
+
+def parse_evidence(
+    runs_response: GraphQLResponse,
+    ticks_response: GraphQLResponse,
+    freshness_response: GraphQLResponse,
+    failure_response: GraphQLResponse,
+) -> OrchestrationEvidence:
+    """Build the evidence from the four GraphQL responses.
 
     Args:
         runs_response: Response to `RUNS_QUERY`.
         ticks_response: Response to `SENSOR_TICKS_QUERY`.
+        freshness_response: Response to `FRESHNESS_TICKS_QUERY`.
+        failure_response: Response to `FAILURE_TICKS_QUERY`.
 
     Returns:
         The run id and the tick ids that the responses hold.
@@ -116,17 +154,14 @@ def parse_evidence(runs_response: GraphQLResponse, ticks_response: GraphQLRespon
         OrchestrationCheckError: A response holds an error or lacks the expected data.
     """
     runs = _result(runs_response, "runsOrError").get("results")
-    sensor_state = _result(ticks_response, "sensorOrError").get("sensorState")
-    if not isinstance(runs, list) or not isinstance(sensor_state, dict):
-        msg = "GraphQL response lacks results or sensorState"
-        raise OrchestrationCheckError(msg)
-    ticks = sensor_state.get("ticks")
-    if not isinstance(ticks, list):
-        msg = "GraphQL response lacks sensorState.ticks"
+    if not isinstance(runs, list):
+        msg = "GraphQL response lacks results"
         raise OrchestrationCheckError(msg)
     return OrchestrationEvidence(
         scheduled_run_id=str(runs[0]["runId"]) if runs else None,
-        sensor_tick_ids=[str(tick["tickId"]) for tick in ticks],
+        sensor_tick_ids=_tick_ids(ticks_response, RUN_SUCCESS_SENSOR_NAME),
+        freshness_tick_ids=_tick_ids(freshness_response, FRESHNESS_SENSOR_NAME),
+        failure_tick_ids=_tick_ids(failure_response, RUN_FAILURE_SENSOR_NAME),
     )
 
 
@@ -165,12 +200,16 @@ def main() -> None:
         evidence = parse_evidence(
             _post(settings.graphql_url, RUNS_QUERY),
             _post(settings.graphql_url, SENSOR_TICKS_QUERY),
+            _post(settings.graphql_url, FRESHNESS_TICKS_QUERY),
+            _post(settings.graphql_url, FAILURE_TICKS_QUERY),
         )
     except (OSError, OrchestrationCheckError) as err:
         logger.exception("Orchestration check failed")
         raise SystemExit(1) from err
     sys.stdout.write(f"scheduled run: {evidence.scheduled_run_id}\n")
     sys.stdout.write(f"sensor ticks: {', '.join(evidence.sensor_tick_ids)}\n")
+    sys.stdout.write(f"freshness sensor ticks: {', '.join(evidence.freshness_tick_ids)}\n")
+    sys.stdout.write(f"failure sensor ticks: {', '.join(evidence.failure_tick_ids)}\n")
     for line in evidence.missing:
         sys.stdout.write(f"MISSING: {line}\n")
     if evidence.missing:

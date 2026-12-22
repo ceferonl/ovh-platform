@@ -6,7 +6,15 @@ import pytest
 from dagster._core.remote_origin import InProcessCodeLocationOrigin, RemoteJobOrigin, RemoteRepositoryOrigin
 from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 
-from etl.orchestration import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME, RUN_SUCCESS_SENSOR_NAME, hhs_hr_run_success_sensor
+from etl.freshness import FRESHNESS_SENSOR_NAME
+from etl.orchestration import (
+    CHAIN_JOB_NAME,
+    CHAIN_SCHEDULE_NAME,
+    RUN_FAILURE_SENSOR_NAME,
+    RUN_SUCCESS_SENSOR_NAME,
+    hhs_hr_run_failure_sensor,
+    hhs_hr_run_success_sensor,
+)
 
 ACTIVE_STATUSES = [
     dg.DagsterRunStatus.QUEUED,
@@ -26,13 +34,15 @@ def _remote_job_origin() -> RemoteJobOrigin:
     return RemoteJobOrigin(RemoteRepositoryOrigin(location, "__repository__"), CHAIN_JOB_NAME)
 
 
-def test_job_selects_whole_chain(minimal_env):
-    """The chain job selects every asset and every asset check of the location."""
+def test_job_selects_chain_without_freshness(minimal_env):
+    """The chain job selects every asset and every asset check except the freshness checks."""
     defs = _load_defs()
     graph = defs.resolve_asset_graph()
     job = defs.resolve_job_def(CHAIN_JOB_NAME)
+    freshness = {k for k in graph.asset_check_keys if k.name == "freshness_check"}
+    assert freshness
     assert job.asset_layer.selected_asset_keys == set(graph.get_all_asset_keys())
-    assert job.asset_layer.asset_graph.asset_check_keys == set(graph.asset_check_keys)
+    assert job.asset_layer.asset_graph.asset_check_keys == set(graph.asset_check_keys) - freshness
 
 
 def test_schedule_and_sensor_run_by_default(minimal_env):
@@ -44,6 +54,8 @@ def test_schedule_and_sensor_run_by_default(minimal_env):
     assert schedule.execution_timezone == "Europe/Amsterdam"
     assert schedule.default_status == dg.DefaultScheduleStatus.RUNNING
     assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
+    assert defs.resolve_sensor_def(FRESHNESS_SENSOR_NAME).default_status == dg.DefaultSensorStatus.RUNNING
+    assert defs.resolve_sensor_def(RUN_FAILURE_SENSOR_NAME).default_status == dg.DefaultSensorStatus.RUNNING
 
 
 def test_schedule_requests_run_when_idle(minimal_env):
@@ -97,3 +109,28 @@ def test_sensor_logs_succeeded_run(capfd):
         logged = capfd.readouterr().err
 
     assert f"Run {run_id} of job {result.dagster_run.job_name} succeeded" in logged
+
+
+def test_failure_sensor_logs_failed_run(capfd):
+    """On a failed run the sensor logs the run id, the job name and the word failed."""
+
+    @dg.asset
+    def failing_asset() -> int:
+        msg = "synthetic failure"
+        raise ValueError(msg)
+
+    with dg.instance_for_test() as instance:
+        result = dg.materialize([failing_asset], instance=instance, raise_on_error=False)
+        run_id = result.run_id
+        record = instance.get_records_for_run(run_id, of_type=dg.DagsterEventType.RUN_FAILURE).records[0]
+        context = dg.build_run_status_sensor_context(
+            sensor_name=RUN_FAILURE_SENSOR_NAME,
+            dagster_instance=instance,
+            dagster_run=result.dagster_run,
+            dagster_event=record.event_log_entry.dagster_event,
+        ).for_run_failure()
+        capfd.readouterr()
+        hhs_hr_run_failure_sensor(context)
+        logged = capfd.readouterr().err
+
+    assert f"Run {run_id} of job {result.dagster_run.job_name} failed" in logged
