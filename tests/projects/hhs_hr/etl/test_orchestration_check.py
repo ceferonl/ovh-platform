@@ -95,6 +95,12 @@ def test_missing_data_path_raises() -> None:
         parse_evidence(_runs([]), {"data": {}}, _ticks([]), _ticks([]))
 
 
+def test_error_names_the_sensor() -> None:
+    """A freshness response without sensorState names the freshness sensor."""
+    with pytest.raises(OrchestrationCheckError, match=FRESHNESS_SENSOR_NAME):
+        parse_evidence(_runs([]), _ticks([]), {"data": {}}, _ticks([]))
+
+
 def test_queries_filter_on_success() -> None:
     """Both queries filter on SUCCESS and name schedule and sensor."""
     assert "statuses: [SUCCESS]" in RUNS_QUERY

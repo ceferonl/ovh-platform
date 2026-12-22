@@ -117,14 +117,18 @@ def _result(response: GraphQLResponse, field: str) -> dict[str, object]:
     return result
 
 
-def _tick_ids(response: GraphQLResponse) -> list[str]:
-    sensor_state = _result(response, "sensorOrError").get("sensorState")
+def _tick_ids(response: GraphQLResponse, sensor_name: str) -> list[str]:
+    try:
+        sensor_state = _result(response, "sensorOrError").get("sensorState")
+    except OrchestrationCheckError as err:
+        msg = f"Sensor {sensor_name}: {err}"
+        raise OrchestrationCheckError(msg) from err
     if not isinstance(sensor_state, dict):
-        msg = "GraphQL response lacks sensorState"
+        msg = f"GraphQL response for sensor {sensor_name} lacks sensorState"
         raise OrchestrationCheckError(msg)
     ticks = sensor_state.get("ticks")
     if not isinstance(ticks, list):
-        msg = "GraphQL response lacks sensorState.ticks"
+        msg = f"GraphQL response for sensor {sensor_name} lacks sensorState.ticks"
         raise OrchestrationCheckError(msg)
     return [str(tick["tickId"]) for tick in ticks]
 
@@ -155,9 +159,9 @@ def parse_evidence(
         raise OrchestrationCheckError(msg)
     return OrchestrationEvidence(
         scheduled_run_id=str(runs[0]["runId"]) if runs else None,
-        sensor_tick_ids=_tick_ids(ticks_response),
-        freshness_tick_ids=_tick_ids(freshness_response),
-        failure_tick_ids=_tick_ids(failure_response),
+        sensor_tick_ids=_tick_ids(ticks_response, RUN_SUCCESS_SENSOR_NAME),
+        freshness_tick_ids=_tick_ids(freshness_response, FRESHNESS_SENSOR_NAME),
+        failure_tick_ids=_tick_ids(failure_response, RUN_FAILURE_SENSOR_NAME),
     )
 
 
