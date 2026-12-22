@@ -93,7 +93,7 @@ def test_setup_job_gets_the_same_setup_as_srdp_toml(local: list[Manifest]) -> No
     assert rendered["manage_databases"] == repo["manage_databases"]
     targets = [DatabaseTarget(**d) for d in rendered["databases"]]
     assert targets == [DatabaseTarget(**d) for d in repo["databases"]]
-    assert {d.name for d in targets if d.enabled} == {"zitadel", "dagster", "marquez", "ducklake"}
+    assert {d.name for d in targets if d.enabled} == {"zitadel", "dagster", "marquez", "ducklake", "ods"}
 
 
 def test_setup_can_be_told_not_to_manage_databases() -> None:
@@ -222,6 +222,13 @@ def test_apps_open_the_catalog_with_the_reader_role(local: list[Manifest], app: 
     assert env["DUCKLAKE_PG_USER"]["value"] == "ducklake_reader"
     assert secret_ref(env, "DUCKLAKE_PG_PASSWORD") == ("srdp-ducklake-pg-reader", "password")
     assert env["DUCKLAKE_READ_ONLY"]["value"] == "true"
+
+
+def test_setup_job_gets_the_ods_passwords(local: list[Manifest]) -> None:
+    """The setup Job reads the ODS role passwords from their own Secrets."""
+    env = pod_env(local, "Job", "srdp-setup")
+    assert secret_ref(env, "SETUP_PASSWORDS__ODS_WRITER") == ("srdp-ods-pg-writer", "password")
+    assert secret_ref(env, "SETUP_PASSWORDS__ODS_READER") == ("srdp-ods-pg-reader", "password")
 
 
 def test_dagster_uses_the_writer_role(local: list[Manifest]) -> None:
@@ -1237,6 +1244,15 @@ def test_first_admin_must_change_password(values_files: tuple[str, ...], *, requ
     """Every install forces the change at first login, except the local dev deploy."""
     config = find(render(*values_files), "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"]
     assert yaml.safe_load(config)["FirstInstance"]["Org"]["Human"]["PasswordChangeRequired"] is required
+
+
+@pytest.mark.parametrize(
+    "values_files", [("values.yaml",), ("values-prod.example.yaml",), ("values.yaml", "values-local.yaml")]
+)
+def test_self_registration_is_off(values_files: tuple[str, ...]) -> None:
+    """Every install creates its Zitadel instance without self-registration."""
+    config = find(render(*values_files), "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"]
+    assert yaml.safe_load(config)["DefaultInstance"]["LoginPolicy"]["AllowRegister"] is False
 
 
 def test_one_code_location_name_everywhere(local: list[Manifest]) -> None:

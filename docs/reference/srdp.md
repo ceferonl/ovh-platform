@@ -48,6 +48,10 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   Een key met meer segmenten gebruikt het eerste segment als schema en voegt de rest samen met `_`.
   De manager schrijft alleen `CREATE OR REPLACE TABLE` (`src/srdp/io/ducklake.py:565`, spec:21).
   Append-only brons kan hij niet schrijven.
+- **Database zonder catalogus.**
+  `DatabaseTarget` in `src/srdp/setup/` heeft het veld `ducklake_catalog`, standaard `true`.
+  Bij `false` maakt `srdp-setup` de database, de rollen en de rechten aan en slaat het de catalogustabellen over.
+  De demo gebruikt dat voor de database `ods` in `srdp.toml` (#96).
 - **dlt-destination.**
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
 - **Lineage.**
@@ -86,9 +90,13 @@ DuckDB toont het in `duckdb_databases()` en in catalogusfouten (spec:126).
 
 **Oplossing.**
 Zet geen exceptiontekst in een API-response.
-Is upstream PR #208 vóór F5 gemerged, dan neemt de demo commit `8f928a0` over met een cherry-pick (spec:126).
-Die voorwaarde is nog open.
+Was SRDP-PR 208 vóór P11 gemerged, dan had de demo commit `8f928a0` overgenomen met een cherry-pick (spec:126).
+Die voorwaarde is niet uitgekomen.
+Op 22 december 2026 is SRDP-PR 208 nog open en niet gemerged, en P11 is diezelfde dag gemerged.
 Commit `8f928a0` staat alleen op de upstream-branch `fix/ducklake-catalog-secret` en is niet toegepast in deze kopie.
+Een proef-cherry-pick op P11 botst alleen tekstueel met de constante van de pool-fix, en een 3-way-apply lost dat op.
+Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/projects/hhs_hr` groen.
+Issue #34 houdt de status en de mogelijke feedback bij.
 
 ### LazyFrame-crash
 

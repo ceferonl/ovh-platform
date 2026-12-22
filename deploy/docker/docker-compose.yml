@@ -87,6 +87,8 @@ services:
       SETUP_PASSWORDS__MARQUEZ: "${MARQUEZ_DB_PASSWORD}"
       SETUP_PASSWORDS__DUCKLAKE_WRITER: "${DUCKLAKE_PG_WRITER_PASSWORD}"
       SETUP_PASSWORDS__DUCKLAKE_READER: "${DUCKLAKE_PG_READER_PASSWORD}"
+      SETUP_PASSWORDS__ODS_WRITER: "${ODS_PG_WRITER_PASSWORD}"
+      SETUP_PASSWORDS__ODS_READER: "${ODS_PG_READER_PASSWORD}"
       # The catalog keeps the data path it is created with, so this must match the services.
       <<: *ducklake-storage
       DUCKLAKE_DATA_PATH: /data/ducklake
@@ -193,6 +195,8 @@ services:
     environment:
       ZITADEL_EXTERNALDOMAIN: auth.${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}
       ZITADEL_LOGSTORE_ACCESS_STDOUT_ENABLED: true
+      # Nobody registers themselves; an admin adds each user.
+      ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER: false
       # `just docker-up` sets this to false.
       ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: ${SRDP_DEV_PASSWORD_CHANGE_REQUIRED:-true}
       ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: "${ZITADEL_ADMIN_PASSWORD}"

@@ -4,11 +4,13 @@
 import dagster as dg
 import pytest
 
+from etl.gold_ods import ODS_IO_MANAGER_KEY
 from etl.lineage_check import (
     LineageCheckError,
     MarquezNames,
     expected_names,
     missing_lines,
+    ods_asset_keys,
     parse_names,
 )
 
@@ -40,6 +42,24 @@ def test_bronze_key_maps_to_table_ref():
     assert expected_names([dg.AssetKey(["bronze", "hr_employee"])]) == (
         {"bronze/hr_employee"},
         {"ducklake.bronze.hr_employee"},
+    )
+
+
+def test_ods_asset_has_job_but_no_dataset():
+    """An ODS asset is expected as a job and a Gold asset as a job and a dataset."""
+
+    @dg.asset(key="gold_ods", io_manager_key=ODS_IO_MANAGER_KEY)
+    def gold_ods() -> None: ...
+
+    @dg.asset(key=["gold", "hr_employee"])
+    def gold_employee() -> None: ...
+
+    ods_keys = ods_asset_keys([gold_ods, gold_employee])
+
+    assert ods_keys == {dg.AssetKey("gold_ods")}
+    assert expected_names([*gold_ods.keys, *gold_employee.keys], ods_keys) == (
+        {"gold_ods", "gold/hr_employee"},
+        {"ducklake.gold.hr_employee"},
     )
 
 
