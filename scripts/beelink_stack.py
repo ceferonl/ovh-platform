@@ -77,13 +77,11 @@ def parse_lease(text: str) -> Lease:
     """
     try:
         data = json.loads(text)
-        worktree, branch, commit = data["worktree"], data["branch"], data["deployed_commit"]
-        if not isinstance(worktree, str) or not isinstance(branch, str):
-            msg = "worktree and branch must be strings"
-            raise TypeError(msg)
-        if commit is not None and not isinstance(commit, str):
-            msg = "deployed_commit must be a string or null"
-            raise TypeError(msg)
+        worktree = _text(data["worktree"])
+        branch = _text(data["branch"])
+        commit = data["deployed_commit"]
+        if commit is not None:
+            commit = _text(commit)
         return Lease(
             worktree=worktree,
             branch=branch,
@@ -94,6 +92,24 @@ def parse_lease(text: str) -> Lease:
     except (ValueError, KeyError, TypeError) as err:
         msg = f"invalid lease: {err!r}"
         raise StackRefusedError(msg) from err
+
+
+def _text(value: object) -> str:
+    """Check that a lease value is a string.
+
+    Args:
+        value: The value from the lease file.
+
+    Returns:
+        The same value as a string.
+
+    Raises:
+        TypeError: The value is not a string.
+    """
+    if not isinstance(value, str):
+        msg = f"expected a string, got {value!r}"
+        raise TypeError(msg)
+    return value
 
 
 def _parse_time(value: str) -> datetime:
