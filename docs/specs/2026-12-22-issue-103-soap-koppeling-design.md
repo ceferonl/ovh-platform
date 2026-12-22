@@ -339,7 +339,7 @@ Anders kiest hij de eerste rij die past.
 |---|---|---|---|
 | `message_too_large` | `transport` | §7.2 | `Client` |
 | `signature_invalid` | `security` | `WSSecurityException` met `FAILED_CHECK`, zoals een gewijzigde body na het tekenen | WSS4J-code (veilig) |
-| `certificate_untrusted` | `security` | `FAILED_AUTHENTICATION`, zoals een certificaat buiten de truststore | WSS4J-code (veilig) |
+| `certificate_untrusted` | `security` | `FAILED_AUTHENTICATION`, of `FAILURE` met msgID `certpath` (een sleutel buiten de truststore met dezelfde DN als de vertrouwde, gemeten in WSS4J 4.0.1), zoals een certificaat buiten de truststore | WSS4J-code (veilig) |
 | `timestamp_expired` | `security` | `MESSAGE_EXPIRED` | WSS4J-code (veilig) |
 | `security_header_invalid` | `security` | `INVALID_SECURITY`, `INVALID_SECURITY_TOKEN`, `SECURITY_TOKEN_UNAVAILABLE` of `UNSUPPORTED_ALGORITHM`, zoals een bericht zonder `Security`-header of een herhaalde timestamp | WSS4J-code (veilig) |
 | `security_error` | `security` | elke andere `WSSecurityException` | WSS4J-code (veilig) |
