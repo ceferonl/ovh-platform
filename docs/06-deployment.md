@@ -376,11 +376,13 @@ Push a new version tag to fix this.
 The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs images.
 It sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
-Add the file with `-f` to a Helm install or upgrade:
+The file is part of the chart package.
+Pull the chart of the release to get the file that matches it, then add the file with `-f`:
 
 ```bash
+helm pull oci://ghcr.io/ceferonl/charts/srdp-chart --version <version> --untar
 helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
-  --version <version> --namespace srdp -f values-hhs.yaml
+  --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
 ```
 
 An image cannot set both `platform: true` and `hhs: true`.
