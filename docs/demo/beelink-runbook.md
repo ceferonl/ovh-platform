@@ -161,6 +161,35 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 4. Rol de oude commit uit met `just beelink-up`.
 5. Geef de lease vrij met `just beelink-release`.
 
+## Pad A: Kafka-events
+
+De HHs-override bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
+De sensor `hhs_hr_gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
+De demo staat in `docs/demo/kafka-events.md`.
+
+1. Controleer dat `srdp-kafka` gezond is.
+
+   ```bash
+   docker inspect srdp-kafka --format '{{.State.Health.Status}}'
+   ```
+
+   Controleer dat de uitvoer `healthy` is.
+2. Controleer dat `srdp-gold-event-listener` draait.
+
+   ```bash
+   docker inspect srdp-gold-event-listener --format '{{.State.Status}}'
+   ```
+
+   Controleer dat de uitvoer `running` is.
+
+3. Controleer dat de eenmalige dienst `srdp-kafka-init` met code 0 eindigde.
+
+   ```bash
+   docker inspect srdp-kafka-init --format '{{.State.ExitCode}}'
+   ```
+
+   Controleer dat de uitvoer `0` is.
+
 ## De stack delen
 
 Meerdere sessies delen één stack.
@@ -206,6 +235,26 @@ Gebruik op de Beelink altijd de `beelink-*`-recepten.
 Een maintainer kan een vastgelopen lease wissen.
 Controleer eerst dat de houder niet meer draait.
 Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
+
+### Het demoscript
+
+Het demoscript doorloopt stap 0 tot en met 5 van pad A tegen de live stack.
+Het draait twee keer achter elkaar.
+Draai het op de Beelink zo.
+
+```bash
+just beelink-up
+just beelink-run hhs-demo
+```
+
+Elke run begint met `seed reset` en wist dus de demodata.
+Het script pauzeert `hhs_hr_chain_schedule` en `hhs_hr_cdc_schedule` tijdens de run.
+Draai `just hhs-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
+Het script heeft het secretbestand `~/.config/srdp-hhs/zitadel-service-accounts.secrets` nodig (#64).
+`just beelink-zitadel` maakt dit bestand aan.
+Het bestand moet bestaan in de thuismap van de Beelink-gebruiker die `beelink-run` draait.
+De Entra-login is een handmatige test (#28).
+Draai op de Mac `just hhs-demo`.
 
 ## De stack openen vanaf de Mac
 

@@ -197,10 +197,6 @@ hhs-soap-send case:
 hhs-soap-events mode='follow':
 	case {{quote(mode)}} in follow|dump) ;; *) echo "Unknown mode '"{{quote(mode)}}"'. Use follow or dump." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} exec -T kafka bash -c 'set -eu; conf=/tmp/soap-events.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; consume=/opt/kafka/bin/kafka-console-consumer.sh; if [ "$1" = dump ]; then eol=$(printf "|EOR|\n_"); rc=0; for topic in srdp.hr.contract.changed srdp.hr.contract.changed.dlt; do echo "== $topic"; "$consume" --bootstrap-server kafka:9092 --consumer.config "$conf" --topic "$topic" --from-beginning --timeout-ms 10000 --property print.headers=true --property headers.separator="|#|" --property headers.key.separator="=#=" --property key.separator="|K|" --property line.separator="${eol%_}" || rc=$?; done; exit "$rc"; else "$consume" --bootstrap-server kafka:9092 --consumer.config "$conf" --include "srdp[.]hr[.]contract[.]changed([.]dlt)?" --property print.headers=true --property print.topic=true; fi' bash {{quote(mode)}}
 
-# Stop or start the kafka service, to show that camel still answers the sender when the broker is down.
-hhs-kafka action:
-	case {{quote(action)}} in stop|start) ;; *) echo "Unknown action '"{{quote(action)}}"'. Use stop or start." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} {{quote(action)}} kafka
-
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
 hhs-cdc-drop-slot:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
@@ -216,6 +212,30 @@ hhs-check-orchestration:
 # Check that every hhs-hr asset is a job and a dataset in Marquez.
 hhs-check-lineage:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
+
+# Follow the log of the gold event listener.
+hhs-events:
+	docker logs --follow srdp-gold-event-listener
+
+# Stop or start kafka or the gold event listener, to show that the sensor does not depend on the listener.
+hhs-kafka action service:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	action={{quote(action)}}
+	service={{quote(service)}}
+	case "$action $service" in
+		"stop kafka"|"start kafka"|"stop gold-event-listener"|"start gold-event-listener") ;;
+		*) echo "hhs-kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
+	esac
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} "$action" "$service"
+
+# Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
+hhs-check-kafka-access:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T gold-event-listener python -m etl.event_access_check
+
+# Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
+hhs-demo:
+	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
 
 # Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
@@ -322,6 +342,69 @@ iceberg-spike-run target:
 # Iceberg spike (#94): stop the spike containers and remove their volumes
 iceberg-spike-down:
 	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
+
+# Pad C DNS zone (#123): a test domain for now, platform.cefero.nl later. The environments are <env>.hhs.<padc_zone>.
+padc_zone := "demo-platform.eu"
+
+# Pad C hub (#123): plan the DNS zones and keys, and save the plan for review before padc-hub-apply
+padc-hub-plan:
+	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+
+# Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
+padc-hub-apply:
+	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" && rm -f "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f"
+	cd deploy/opentofu/ovhcloud/pad-c/hub && tofu output parent_name_servers
+
+# Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
+padc-dns-key-check:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets"
+	tmp=$(mktemp)
+	record_id=""
+	token=""
+	zone=""
+	trap 'if [ -n "$record_id" ]; then curl -sS -o /dev/null --config <(printf "header = \"Authorization: Bearer %s\"\n" "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/$zone/record/$record_id" || true; fi; rm -f "$tmp"' EXIT
+	get_token() {
+		local client_id client_secret
+		client_id=$(sed -n "s/^DNS_$1_CLIENT_ID=//p" "$f")
+		client_secret=$(sed -n "s/^DNS_$1_CLIENT_SECRET=//p" "$f")
+		curl -sS -f --config <(printf 'data-urlencode = "client_id=%s"\ndata-urlencode = "client_secret=%s"\n' "$client_id" "$client_secret") -d grant_type=client_credentials -d scope=all https://www.ovh.com/auth/oauth2/token | jq -er .access_token
+	}
+	status=0
+	# A wrong zone name also gives 404, so prove first that the zone answers to its own key.
+	control() {
+		local own code
+		own=$(get_token "$1")
+		code=$(curl -sS -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$own") "https://eu.api.ovh.com/v1/domain/zone/$2/record")
+		echo "$2 with its own key: HTTP $code (expected 200)"
+		if [ "$code" != 200 ]; then status=1; fi
+	}
+	control STAGE stage.hhs.{{padc_zone}}
+	control PROD prod.hhs.{{padc_zone}}
+	token=$(get_token DEV)
+	attempt() {
+		zone="$1"; sub="$2"; expected="$3"
+		body=$(jq -nc --arg sub "$sub" --arg q '"key-check"' '{fieldType: "TXT", subDomain: $sub, target: $q, ttl: 60}')
+		code=$(curl -sS -o "$tmp" -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -H 'Content-Type: application/json' -X POST --data "$body" "https://eu.api.ovh.com/v1/domain/zone/$zone/record")
+		echo "$zone $sub: HTTP $code (expected $expected)"
+		if [ "$code" = 200 ]; then record_id=$(jq -r .id "$tmp"); fi
+		if [ "$code" != "$expected" ]; then status=1; fi
+	}
+	attempt dev.hhs.{{padc_zone}} _srdp-key-check 200
+	if [ -n "$record_id" ]; then
+		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.{{padc_zone}}/record/$record_id"
+		record_id=""
+		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.{{padc_zone}}/refresh"
+	fi
+	attempt stage.hhs.{{padc_zone}} _srdp-key-check 404
+	attempt prod.hhs.{{padc_zone}} _srdp-key-check 404
+	attempt {{padc_zone}} _srdp-key-check.dev.hhs 404
+	exit "$status"
 
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:

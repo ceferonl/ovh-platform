@@ -31,16 +31,29 @@ for name in configs offsets status; do
   topic --topic "hr-cdc.connect-$name" --config cleanup.policy=compact
 done
 
-acl --allow-principal User:cdc-connect --operation All --topic hr-cdc. --resource-pattern-type prefixed
+# Pad A: one CloudEvent per gold materialization, spec of #30 §4.
+topic --topic srdp.gold.materialized --config cleanup.policy=delete \
+  --config retention.ms=604800000 --config retention.bytes=67108864 \
+  --config segment.ms=86400000 --config segment.bytes=16777216
+
+# SOAP integration (#103): the events topic and its dead-letter topic.
+topic --topic srdp.hr.contract.changed --config retention.ms=604800000 --config retention.bytes=67108864
+topic --topic srdp.hr.contract.changed.dlt --config retention.ms=604800000 --config retention.bytes=67108864
+
+# The topic ACL comes last: start.sh of Kafka Connect waits for it.
 acl --allow-principal User:cdc-connect --operation All --group hr-cdc-connect
+acl --allow-principal User:cdc-connect --operation All --topic hr-cdc. --resource-pattern-type prefixed
 acl --allow-principal User:cdc-reader --operation Read --operation Describe \
   --topic hr-cdc.public. --resource-pattern-type prefixed
 acl --allow-principal User:cdc-reader --operation Read --group hr-cdc-bronze
+acl --allow-principal User:publisher --operation Write --operation Describe \
+  --topic srdp.gold.materialized
+acl --allow-principal User:subscriber --operation Read --operation Describe \
+  --topic srdp.gold.materialized
+acl --allow-principal User:subscriber --operation Read --group gold-event-listener
 
-# SOAP integration (#103): the events topic and its dead-letter topic. camel-soap
-# only writes, an idempotent producer needs no more than Write and Describe.
-topic --topic srdp.hr.contract.changed --config retention.ms=604800000 --config retention.bytes=67108864
-topic --topic srdp.hr.contract.changed.dlt --config retention.ms=604800000 --config retention.bytes=67108864
+# SOAP integration (#103): camel-soap only writes, an idempotent producer needs no
+# more than Write and Describe.
 acl --allow-principal User:camel-soap --operation Write --operation Describe --topic srdp.hr.contract.changed
 acl --allow-principal User:camel-soap --operation Write --operation Describe --topic srdp.hr.contract.changed.dlt
 

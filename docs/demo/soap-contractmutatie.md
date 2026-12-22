@@ -91,7 +91,7 @@ Dit toont dat `camel` de afzender een fout geeft als de broker uitvalt.
 1. Stop de broker.
 
    ```bash
-   just hhs-kafka stop
+   just hhs-kafka stop kafka
    ```
 
 2. Draai `just hhs-soap-send valid`.
@@ -100,7 +100,7 @@ Dit toont dat `camel` de afzender een fout geeft als de broker uitvalt.
 3. Start de broker.
 
    ```bash
-   just hhs-kafka start
+   just hhs-kafka start kafka
    ```
 
 4. Draai `just hhs-soap-send valid` opnieuw.

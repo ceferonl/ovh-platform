@@ -53,6 +53,8 @@ class DatabaseTarget(BaseModel):
     reader_role: Identifier | None = None
     # False leaves the target out of setup, checks included.
     enabled: bool = True
+    # False keeps the reader grants but creates no DuckLake tables.
+    ducklake_catalog: bool = True
 
     @property
     def roles(self) -> tuple[str, ...]:

@@ -111,8 +111,8 @@ def test_ducklake_reader_policy_is_read_only() -> None:
 
 @pytest.mark.parametrize(
     "stack",
-    [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap", OVHCLOUD_DIR / "iceberg-spike"],
-    ids=["main", "bootstrap", "iceberg-spike"],
+    [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap", OVHCLOUD_DIR / "iceberg-spike", OVHCLOUD_DIR / "pad-c" / "hub"],
+    ids=["main", "bootstrap", "iceberg-spike", "padc-hub"],
 )
 def test_secret_outputs_are_sensitive(stack: Path) -> None:
     """Every output with key, secret or kubeconfig in its name has sensitive = true."""

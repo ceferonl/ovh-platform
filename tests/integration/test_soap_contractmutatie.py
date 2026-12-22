@@ -156,7 +156,7 @@ def records(topic: str, bericht_id: str) -> list[Record]:
 
 def kafka(action: str) -> None:
     """Stop or start the kafka service."""
-    result = _run(_recipe("hhs-kafka", action), SEND_TIMEOUT_S)
+    result = _run(_recipe("hhs-kafka", action, "kafka"), SEND_TIMEOUT_S)
     if result.returncode != 0:
         pytest.fail(f"hhs-kafka {action} exited {result.returncode}: {result.stderr.strip()[-300:]}")
 

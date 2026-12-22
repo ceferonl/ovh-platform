@@ -42,6 +42,13 @@ def ducklake_settings(monkeypatch, postgres, tmp_path):
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
     monkeypatch.setenv("DUCKLAKE_PG_DB", database)
     monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
+    ods_database = f"ods_{uuid.uuid4().hex[:8]}"
+    postgres.createdb(ods_database)
+    monkeypatch.setenv("ODS_PG_HOST", "127.0.0.1")
+    monkeypatch.setenv("ODS_PG_PORT", str(postgres.port))
+    monkeypatch.setenv("ODS_PG_DB", ods_database)
+    monkeypatch.setenv("ODS_PG_USER", "postgres")
+    monkeypatch.setenv("ODS_PG_PASSWORD", "pw")
     settings = DuckLakeSettings()
     initialize_catalog(settings)
     return settings
@@ -52,6 +59,8 @@ def minimal_env(monkeypatch):
     """Environment that makes the code location loadable without any database."""
     monkeypatch.setenv("HR_SOURCE_DSN", "postgresql://u:p@127.0.0.1:1/none")
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
+    monkeypatch.setenv("ODS_PG_USER", "ods_writer")
+    monkeypatch.setenv("ODS_PG_PASSWORD", "pw")
 
 
 @pytest.fixture
@@ -66,6 +75,14 @@ def cdc_env(minimal_env, monkeypatch):
 def marquez_url(monkeypatch):
     """Point the lineage sensor at an unreachable Marquez, so every load of the code location works."""
     monkeypatch.setenv("MARQUEZ_URL", "http://marquez.invalid:5000")
+
+
+@pytest.fixture(autouse=True)
+def gold_events_env(monkeypatch):
+    """Point the gold event sensor at an unreachable broker, so every load of the code location works."""
+    monkeypatch.setenv("GOLD_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("GOLD_EVENTS_USERNAME", "publisher")
+    monkeypatch.setenv("GOLD_EVENTS_PASSWORD", "synthetic")
 
 
 @pytest.fixture(autouse=True)

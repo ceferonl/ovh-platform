@@ -33,8 +33,9 @@ GitHub registreert #95 al als blokkade van #103.
 Stand op `2e44374`: #95 en #102 zijn af, en #30 is nog open.
 `kafka`, `kafka-init`, `hhs-kafka-init.sh` en de principal `admin` staan al op `main` (code, `deploy/docker/docker-compose.hhs.yml:76-144`, `deploy/docker/hhs-kafka-init.sh:1-40`).
 De overlay en de recepten van pad D staan op `main` (code, `deploy/docker/docker-compose.pad-d.yml:1-194`, `Justfile:181-189`, `Justfile:30`).
-Het recept `hhs-kafka` bestaat nog niet (gemeten, `grep -n hhs-kafka Justfile` geeft geen recept).
-#103 voegt daarom een eigen recept `hhs-kafka <stop|start>` toe voor T9 (§13).
+Het recept `hhs-kafka` bestond op `2e44374` nog niet (gemeten, `grep -n hhs-kafka Justfile` gaf geen recept).
+Daarna bracht #30 het recept `hhs-kafka <actie> <dienst>` op `main` (PR #175).
+Bij de merge met `main` vervalt daarom het eigen recept van #103, en T9 gebruikt `hhs-kafka stop kafka` en `hhs-kafka start kafka` (§13) *(afwijking na de merge met `main`)*.
 
 #103 bouwt de rest van die infrastructuur niet zelf, en voegt alleen zijn eigen diensten, topics, principal, secrets en dat recept toe.
 
@@ -561,9 +562,10 @@ De stack verandert op de Beelink alleen via de `beelink-*`-recepten (`AGENTS.md`
 |---|---|
 | `hhs-soap-send <geval>` | draait `soap-stub send <geval>` met `docker compose run --build --rm --no-deps`. `--build` is nodig, omdat `up --build` een dienst met een niet-actief profiel niet bouwt *(eigen keuze na spec-review, r1-f7)*. Het recept bouwt met de klassieke builder (`DOCKER_BUILDKIT=0`, `COMPOSE_BAKE=false`), zoals de spike-recepten (code, `Justfile:270`). |
 | `hhs-soap-events` | volgt beide topics met `kafka-console-consumer.sh`, met headers |
-| `hhs-kafka <stop\|start>` | stopt of start de dienst `kafka`, voor T9. Het weigert een andere actie. |
+| `hhs-kafka <stop\|start> kafka` | het recept van #30. T9 stopt en start er de dienst `kafka` mee. Het weigert een andere actie of dienst. |
 
-Alle drie gebruiken de bestanden van `pad_d_compose` (code, `Justfile:181`).
+`hhs-soap-send` en `hhs-soap-events` gebruiken de bestanden van `pad_d_compose` (code, `Justfile:181`).
+Het recept `hhs-kafka` van #30 gebruikt `hhs_compose`, waarin de dienst `kafka` al staat.
 `beelink-run` zet geen `COMPOSE_FILE` (code, `scripts/beelink_stack.py:549`), en `hhs-seed` werkt op dezelfde manier met expliciete bestanden (code, `Justfile:196-197`).
 Alle drie hebben het prefix `hhs-`, zodat `just beelink-run` ze toelaat (code, `scripts/beelink_stack.py:785`).
 `hhs-soap-send` weigert een geval dat niet in §10 staat.
@@ -667,6 +669,6 @@ Niet gemeten:
 | Bouwen na #30, #102 en #95 | #103 voegt alleen eigen onderdelen toe en botst zo niet met de overlay van #102 (§1). |
 | `user_camel-soap` in de bestaande JAAS-regel | Twee overrides van dezelfde variabele wissen elkaars principals (§8.2). |
 | Bewijs van de Beelink | Daar draait de gedeelde stack, en T9 gebruikt het recept `hhs-kafka` (§11). |
-| Eigen recept `hhs-kafka` | #30 is nog open, en T9 moet `kafka` op de Beelink kunnen stoppen en starten (§1, §13). |
+| Recept `hhs-kafka` van #30 | Het stopt en start `kafka` ook, dus het eigen recept van #103 viel bij de merge met `main` weg (§1, §13). |
 | Build-image ook voor `soap-keys-init` | Gemeten in spike #95, met shell en JDK, zonder nieuwe image (§12.1). |
 | Geen `StringHeaderDeserializer` | #103 leest geen Kafka in Camel (§14.1). |

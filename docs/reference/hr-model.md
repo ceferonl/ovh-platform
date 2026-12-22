@@ -31,6 +31,14 @@ De Nederlandse term en de definitie van een kolom staan in het ODCS-contract en 
 Kolommen in goud krijgen Engelse snake_case (HR-gold-model §1).
 Zilver, goud en platinum worden bij elke run volledig opnieuw berekend uit alle versies in brons (spec:90).
 
+De Gold-ODS bewaart de huidige stand van goud in PostgreSQL.
+De database heet `ods` en de tabellen heten `hr_organisation`, `hr_contract` en `hr_employee`.
+De tabellen hebben dezelfde kolommen als goud, zonder de validiteitskolommen van de historie.
+De asset `gold_ods` schrijft de drie tabellen in één transactie met de rol `ods_writer`.
+De asset heeft een eigen IO-manager `gold_ods_postgres`, die niets opslaat en niets laadt.
+De check `ods_matches_gold` vergelijkt per tabel het aantal rijen en een checksum met de huidige rijen in goud.
+De OEAPI-router leest uit de ODS met de alleen-lezen rol `ods_reader` en niet meer uit DuckLake.
+
 ## Entiteiten
 
 De bron heeft drie tabellen met elk een `mutatiedatum` als `timestamptz` (spec:84).
