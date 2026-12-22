@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hhs-hr code location. Holds the bronze ingestion, the silver assets and the quarantine assets of the HR source."""
+"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine and gold assets of the HR source."""
 
 import dagster as dg
 
+from etl.gold import GOLD_ASSETS
 from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
 from etl.quarantine import QUARANTINE_ASSETS
 from etl.silver import SILVER_ASSETS
@@ -15,7 +16,7 @@ def _build_definitions() -> dg.Definitions:
     ducklake = DuckLakeSettings()
     s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
     return dg.Definitions(
-        assets=[make_hr_assets(SourceSettings(), ducklake, s3), *SILVER_ASSETS, *QUARANTINE_ASSETS],
+        assets=[make_hr_assets(SourceSettings(), ducklake, s3), *SILVER_ASSETS, *QUARANTINE_ASSETS, *GOLD_ASSETS],
         resources={"io_manager": ducklake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
     )
 

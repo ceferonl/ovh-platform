@@ -11,7 +11,7 @@ De v5-namen `mail`, `activeEnrollment` en `Organization` komen niet voor.
 ## Person
 
 Bron voor de verplichte velden is `schemas/PersonId.yaml` en `schemas/PersonProperties.yaml` (spec:23).
-De goudkolomnamen staan in `hr-model.md` en zijn voorlopig tot P7.
+De goudkolomnamen staan in `hr-model.md`.
 Het schema eist `personId`, `primaryCode` en `activeEnrolment`, plus minstens één van `surname`, `givenName` of `preferredName`.
 
 | OEAPI-veld | Verplicht | Bron in goud | Regel |
@@ -33,7 +33,7 @@ Alle andere velden van `Person` ontbreken in de demo.
 ## Organisation
 
 Bron voor dit onderdeel is `schemas/Organisation.yaml`.
-De goudkolomnamen staan in `hr-model.md` en zijn voorlopig tot P7.
+De goudkolomnamen staan in `hr-model.md`.
 Het schema eist `organisationId`, `organisationType`, `name` en `primaryCode`.
 Zilver noemt de organisatie-eenheid met OEAPI-namen en zet de kostenplaats in `otherCodes` (spec:86).
 

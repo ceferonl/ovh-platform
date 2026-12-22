@@ -1,13 +1,16 @@
 import importlib
 import uuid
+from collections.abc import Mapping
 from contextlib import closing
+from datetime import datetime
+from decimal import Decimal
 
 import polars as pl
 import psycopg2
 import pytest
 
 from seed import source
-from seed.generate import SourceTables, generate
+from seed.generate import generate
 from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
 
 
@@ -46,23 +49,6 @@ def dlt_state_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))
 
 
-def _as_bronze(frame: pl.DataFrame) -> pl.DataFrame:
-    """Add the dlt load columns to a seed frame."""
-    frame = frame.with_columns(
-        pl.lit("1000.1").alias("_dlt_load_id"),
-        pl.int_range(pl.len()).cast(pl.String).alias("_dlt_id"),
-    )
-    if "fte" in frame.columns:
-        frame = frame.with_columns(pl.col("fte").cast(pl.Decimal(38, 9)))
-    return frame
-
-
-@pytest.fixture
-def bronze_tables() -> SourceTables:
-    """The seed as dlt writes it to bronze: load columns added and fte as decimal."""
-    return SourceTables(*(_as_bronze(frame) for frame in generate()))
-
-
 @pytest.fixture
 def chain_defs(source_dsn, ducklake_settings, monkeypatch):
     """The hhs-hr definitions against the seeded source with the three bad contracts."""
@@ -70,3 +56,16 @@ def chain_defs(source_dsn, ducklake_settings, monkeypatch):
     with closing(psycopg2.connect(source_dsn)) as conn:
         source.inject_bad(conn)
     return importlib.reload(importlib.import_module("etl.definitions")).defs
+
+
+def with_version(
+    frame: pl.DataFrame, key_column: str, key: str, changes: Mapping[str, str | Decimal | None], mutated_at: datetime
+) -> pl.DataFrame:
+    """Append a new bronze version of the row with `key`, with `changes` applied."""
+    copy = frame.filter(pl.col(key_column) == key).tail(1)
+    copy = copy.with_columns(
+        *(pl.lit(value).cast(frame.schema[column]).alias(column) for column, value in changes.items()),
+        pl.lit(mutated_at).cast(frame.schema["mutatiedatum"]).alias("mutatiedatum"),
+        pl.lit(f"version-{uuid.uuid4().hex}").alias("_dlt_id"),
+    )
+    return pl.concat([frame, copy])

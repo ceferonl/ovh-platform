@@ -18,6 +18,7 @@ SILVER_KEYS = {
     for suffix in ("", "_rejected")
 }
 QUARANTINE_KEYS = {dg.AssetKey(["quarantine", f"hr_{entity}"]) for entity in ("person", "organisation", "employment")}
+GOLD_KEYS = {dg.AssetKey(["gold", f"hr_{entity}"]) for entity in ("organisation", "contract", "employee")}
 
 
 def _load_defs() -> dg.Definitions:
@@ -32,12 +33,16 @@ def minimal_env(monkeypatch):
 
 
 def test_graph_holds_all_layers(minimal_env):
-    """The loadable definitions hold exactly the bronze, silver and quarantine keys."""
+    """The loadable definitions hold exactly the bronze, silver, quarantine and gold keys."""
     defs = _load_defs()
 
     dg.Definitions.validate_loadable(defs)
-    assert set(defs.resolve_asset_graph().get_all_asset_keys()) == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS
-    assert {k.asset_key for k in defs.resolve_asset_graph().asset_check_keys} == QUARANTINE_KEYS
+    assert (
+        set(defs.resolve_asset_graph().get_all_asset_keys()) == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS
+    )
+    assert {k.asset_key for k in defs.resolve_asset_graph().asset_check_keys} == QUARANTINE_KEYS | {
+        dg.AssetKey(["gold", "hr_employee"])
+    }
 
 
 def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatch):
@@ -53,11 +58,13 @@ def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatc
     with setup_ducklake(ducklake_settings) as conn:
         loaded = conn.execute("SELECT count(*) FROM ducklake.bronze.hr_contract").fetchone()[0]
     events = result.get_asset_materialization_events()
-    assert {e.asset_key for e in events} == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS
+    assert {e.asset_key for e in events} == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS
     assert loaded == expected > 0
     assert all(e.materialization.metadata["dlt_load_ids"].value for e in events if e.asset_key in BRONZE_KEYS)
     assert not any(
-        "dlt_load_ids" in e.materialization.metadata for e in events if e.asset_key in SILVER_KEYS | QUARANTINE_KEYS
+        "dlt_load_ids" in e.materialization.metadata
+        for e in events
+        if e.asset_key in SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS
     )
 
 
