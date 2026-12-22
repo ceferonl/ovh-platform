@@ -363,18 +363,18 @@ Elk issue met een live stap noemt de regio, de Kubernetes-versie en een verse in
 
 | Kort | Titel | Hangt af van |
 |---|---|---|
-| C-adr | ADR voor pad C met de SecNumCloud-uitkomst en de DICTU-toets | Niets |
-| C-dns | Zone `platform.cefero.nl` bij OVHcloud, delegatie en DNS-sleutels per omgeving | Niets |
-| C-net | Netwerk en MKS per omgeving, eerst dev | #66 (pad B live, PR #118) |
-| C-mesh | Hub met Headscale en een mesh-router per omgeving | C-net, C-dns |
-| C-pg | Managed Postgres per omgeving en externe Postgres in de chart | C-net |
-| C-flux | Flux per omgeving met ESO 2.3, twee Kustomizations, een ClusterSecretStore op Secret Manager en `just padc-secrets` | C-net |
-| C-release | Chart als OCI en eigen images naar `ghcr.io/ceferonl` onder één release-tag | Niets |
-| C-hhs | `hr-source`, de code location `hhs-hr` en de OEAPI-API in de chart | C-release |
-| C-srdp | SRDP als HelmRelease via Flux, met external-dns en de OIDC-client uit Secret Manager | C-pg, C-flux, C-hhs, C-dns |
-| C-ops | Tweede Traefik, operator-routes en DNS-01-certificaten | C-mesh, C-srdp |
-| C-atlantis | Atlantis in de hub, de GitHub App, `CODEOWNERS` en branch protection | C-mesh, C-dns |
-| C-rollout | Stage en prod via promotie, `just padc-up` en `just padc-down`, en `docs/06-deployment.md` voor pad C | C-ops, C-atlantis |
+| #122 C-adr | ADR voor pad C met de SecNumCloud-uitkomst en de DICTU-toets | Niets |
+| #123 C-dns | Zone `platform.cefero.nl` bij OVHcloud, delegatie en DNS-sleutels per omgeving | Niets |
+| #124 C-net | Netwerk en MKS per omgeving, eerst dev | #66 (pad B live, PR #118) |
+| #125 C-mesh | Hub met Headscale en een mesh-router per omgeving | C-net, C-dns |
+| #126 C-pg | Managed Postgres per omgeving en externe Postgres in de chart | C-net |
+| #127 C-flux | Flux per omgeving met ESO 2.3, twee Kustomizations, een ClusterSecretStore op Secret Manager en `just padc-secrets` | C-net |
+| #129 C-release | Chart als OCI en eigen images naar `ghcr.io/ceferonl` onder één release-tag | Niets |
+| #130 C-hhs | `hr-source`, de code location `hhs-hr` en de OEAPI-API in de chart | C-release |
+| #131 C-srdp | SRDP als HelmRelease via Flux, met external-dns en de OIDC-client uit Secret Manager | C-pg, C-flux, C-hhs, C-dns |
+| #132 C-ops | Tweede Traefik, operator-routes en DNS-01-certificaten | C-mesh, C-srdp |
+| #133 C-atlantis | Atlantis in de hub, de GitHub App, `CODEOWNERS` en branch protection | C-mesh, C-dns |
+| #134 C-rollout | Stage en prod via promotie, `just padc-up` en `just padc-down`, en `docs/06-deployment.md` voor pad C | C-ops, C-atlantis |
 
 De maintainer doet vier dingen buiten de issues om.
 
@@ -383,8 +383,8 @@ De maintainer doet vier dingen buiten de issues om.
 3. De GitHub App `srdp-hhs-agent` aanmaken en op de repo installeren (C19).
 4. De PR's met een prod-pad goedkeuren.
 
-#104 (integratiecluster, pad D) is blocked-by C-net en C-flux.
-#117 (OpenMetadata op pad C) is blocked-by C-pg en C-flux.
+#104 (integratiecluster, pad D) is blocked-by #124 en #127.
+#117 (OpenMetadata op pad C) is blocked-by #126 en #127.
 
 ## 9. Testen en verificatie
 
