@@ -14,6 +14,7 @@ from etl.silver import (
     clean_organisations,
     clean_persons,
     first_failed_rule,
+    silver_hr_person,
     split_latest,
 )
 from seed.bad_rows import BAD_CONTRACTS, ContractRow
@@ -44,9 +45,9 @@ def test_first_failed_rule_takes_first_hit():
 
 
 def test_later_valid_version_clears_rejection():
-    """A valid later version removes the earlier rejection."""
+    """A valid later version marks the earlier rejection as superseded."""
     split = split_latest(_versions([(T1, "100.1", "fte_missing"), (T2, "200.2", None)]), "id")
-    assert split.rejected.height == 0
+    assert split.rejected["superseded"].to_list() == [True]
     assert split.valid["mutatiedatum"].to_list() == [T2]
 
 
@@ -57,6 +58,16 @@ def test_later_bad_version_keeps_valid_history():
     assert RULE_COLUMN not in split.valid.columns
     assert split.rejected["mutatiedatum"].to_list() == [T2]
     assert split.rejected[RULE_COLUMN].to_list() == ["end_before_start"]
+
+
+def test_superseded_marks_replaced_rows():
+    """A replaced bad version is superseded; bad rows without key are not."""
+    bad = "fte_missing"
+    frame = _versions([(T1, "100.1", bad), (T2, "200.2", None), (T1, "100.1", bad), (T2, "200.2", bad)])
+    frame = frame.with_columns(pl.Series("id", ["k", "k", None, None]))
+    rejected = split_latest(frame, "id").rejected.sort("_dlt_id")
+    assert rejected["_dlt_id"].to_list() == ["id0", "id2", "id3"]
+    assert rejected["superseded"].to_list() == [True, False, False]
 
 
 def test_tie_on_mutatiedatum_uses_load_id():
@@ -163,13 +174,25 @@ def test_bronze_dtypes_split_latest(bronze_tables):
     assert split.rejected[RULE_COLUMN].to_list() == ["surname_missing"]
 
 
+def test_metadata_counts_superseded_apart(bronze_tables):
+    """The rejected output counts current and superseded rejections apart."""
+    employees = bronze_tables.employees
+    replaced = employees.head(1).with_columns(pl.lit(" ").alias("achternaam"))
+    key = replaced["employee_id"].item()
+    replaced = with_version(replaced, "employee_id", key, {"achternaam": "Jansen"}, LATER)
+    bad = employees.slice(1, 1).with_columns(pl.lit("Z").alias("status"))
+    _, rejected = silver_hr_person(bronze=pl.concat([replaced, bad]).lazy())
+    assert rejected.metadata["rejected"].value == 1
+    assert rejected.metadata["superseded"].value == 1
+
+
 def test_rejected_keeps_raw_bronze_row(bronze_tables):
     """A rejected person keeps the bronze columns and raw values."""
     employees = bronze_tables.employees.head(1).with_columns(
         pl.lit("  anna ").alias("voornaam"), pl.lit("Z").alias("status")
     )
     rejected = clean_persons(employees).rejected
-    assert rejected.columns == [*employees.columns, RULE_COLUMN]
+    assert rejected.columns == [*employees.columns, RULE_COLUMN, "superseded"]
     assert rejected["voornaam"].to_list() == ["  anna "]
 
 
@@ -303,7 +326,7 @@ def test_empty_organisations_keep_columns(bronze_tables):
     split = _clean_organisations(bronze_tables, bronze_tables.organisation_units.clear())
     assert split.valid.columns == ORGANISATION_COLUMNS
     assert split.valid.height == 0
-    assert split.rejected.columns == [*bronze_tables.organisation_units.columns, RULE_COLUMN]
+    assert split.rejected.columns == [*bronze_tables.organisation_units.columns, RULE_COLUMN, "superseded"]
 
 
 EMPLOYMENT_COLUMNS = [
@@ -393,18 +416,30 @@ def test_injected_contracts_are_rejected(bronze_tables):
     }
 
 
-def test_fixed_contracts_replace_injected(bronze_tables):
-    """A later fixed version clears each rejection."""
+def _fixed_contracts(bronze_tables) -> pl.DataFrame:
+    """Return the seed contracts with the injected errors and their later fixed versions."""
     injected = _contract_rows(bronze_tables, [bad.injected for bad in BAD_CONTRACTS], LATER, "2000.1")
     fixed = [bad.fixed for bad in BAD_CONTRACTS]
-    contracts = pl.concat([injected, _contract_rows(bronze_tables, fixed, LATEST, "3000.1").tail(len(fixed))])
-    split = _clean_employments(bronze_tables, contracts)
-    assert split.rejected.height == 0
+    return pl.concat([injected, _contract_rows(bronze_tables, fixed, LATEST, "3000.1").tail(len(fixed))])
+
+
+def test_fixed_contracts_replace_injected(bronze_tables):
+    """A later fixed version marks each rejection as superseded."""
+    split = _clean_employments(bronze_tables, _fixed_contracts(bronze_tables))
+    assert split.rejected["superseded"].to_list() == [True] * 3
     assert split.valid.height == 215
     ids = [bad.fixed.contract_id for bad in BAD_CONTRACTS]
     rows = split.valid.filter(pl.col("employment_id").is_in(ids)).sort("employment_id")
     assert rows["employment_id"].to_list() == sorted(ids)
     assert rows["fte"].to_list() == [Decimal("0.4000"), Decimal("0.2000"), Decimal("0.2000")]
+
+
+def test_every_version_has_one_output(bronze_tables):
+    """Each bronze contract version lands in valid or rejected exactly once."""
+    contracts = _fixed_contracts(bronze_tables)
+    split = _clean_employments(bronze_tables, contracts)
+    outputs = split.valid["_dlt_id"].to_list() + split.rejected["_dlt_id"].to_list()
+    assert sorted(outputs) == sorted(contracts["_dlt_id"].to_list())
 
 
 def test_fte_bounds(bronze_tables):
@@ -478,7 +513,7 @@ def test_rejected_contract_keeps_raw_values(bronze_tables):
     contracts = _contracts_with(bronze_tables, contract_id=[" 100001-1 "], fte=[Decimal(0)]).head(1)
     split = _clean_employments(bronze_tables, contracts)
     assert split.rejected["contract_id"].to_list() == [" 100001-1 "]
-    assert split.rejected.columns == [*bronze_tables.contracts.columns, RULE_COLUMN]
+    assert split.rejected.columns == [*bronze_tables.contracts.columns, RULE_COLUMN, "superseded"]
 
 
 def test_empty_contracts_keep_columns(bronze_tables):
@@ -487,7 +522,7 @@ def test_empty_contracts_keep_columns(bronze_tables):
     assert split.valid.columns == EMPLOYMENT_COLUMNS
     assert split.valid.height == 0
     assert split.valid.schema["fte"] == pl.Decimal(5, 4)
-    assert split.rejected.columns == [*bronze_tables.contracts.columns, RULE_COLUMN]
+    assert split.rejected.columns == [*bronze_tables.contracts.columns, RULE_COLUMN, "superseded"]
 
 
 UNIT_CHANGE = datetime(2026, 12, 15, tzinfo=UTC)

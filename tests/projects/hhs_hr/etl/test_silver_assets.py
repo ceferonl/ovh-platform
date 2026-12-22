@@ -41,13 +41,15 @@ def test_chain_separates_bad_contracts(chain_defs, ducklake_settings):
 
 
 def test_fix_bad_empties_rejected(chain_defs, ducklake_settings, source_dsn):
-    """After fix-bad and a second run, no contract is rejected any more."""
+    """After fix-bad and a second run, only superseded contract versions stay rejected."""
     _materialize(chain_defs)
     with closing(psycopg2.connect(source_dsn)) as conn:
         source.fix_bad(conn)
 
     _materialize(chain_defs)
 
-    assert _count(ducklake_settings, "silver.hr_employment_rejected") == 0
+    with setup_ducklake(ducklake_settings) as conn:
+        superseded = conn.execute("SELECT superseded FROM ducklake.silver.hr_employment_rejected").fetchall()
+    assert sorted(superseded) == [(True,)] * 3
     assert _count(ducklake_settings, "silver.hr_employment") == 215
     assert _count(ducklake_settings, "bronze.hr_contract") == 218

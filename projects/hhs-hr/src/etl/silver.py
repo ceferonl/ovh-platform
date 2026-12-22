@@ -10,6 +10,7 @@ import dagster as dg
 import polars as pl
 
 RULE_COLUMN = "rejection_rule"
+SUPERSEDED_COLUMN = "superseded"
 LOAD_COLUMNS = ["_dlt_load_id", "_dlt_id"]
 VERSION_ORDER = ["mutatiedatum", *LOAD_COLUMNS]
 VALID_VERSION_ORDER = ["modified_at", *LOAD_COLUMNS]
@@ -31,11 +32,12 @@ SILVER_SCHEMA = "silver"
 BRONZE_SCHEMA = "bronze"
 DUCKLAKE_IO_MANAGER_KEY = "io_manager"
 REJECTED_COUNT_KEY = "rejected"
+SUPERSEDED_COUNT_KEY = "superseded"
 ROW_INDEX = "_row"
 
 
 class SilverSplit(NamedTuple):
-    """Valid rows and rejected latest versions."""
+    """Valid rows and rejected versions."""
 
     valid: pl.DataFrame
     rejected: pl.DataFrame
@@ -90,22 +92,22 @@ def add_validity(versions: pl.DataFrame, key: str) -> pl.DataFrame:
 
 
 def split_latest(versions: pl.DataFrame, key: str) -> SilverSplit:
-    """Split versions into valid rows and rejected latest versions.
+    """Split versions into valid rows and rejected rows.
 
     Args:
         versions: Rows with `RULE_COLUMN` and the columns of `VERSION_ORDER`.
         key: Column that identifies the entity.
 
     Returns:
-        All rows without a violated rule as `valid` (without `RULE_COLUMN`), and the latest
-        version per key as `rejected` when that version violates a rule. A row with a null
-        key has no later version, so it is rejected when it violates a rule.
+        All rows without a violated rule as `valid` (without `RULE_COLUMN`), and all rows
+        with a violated rule as `rejected`, sorted on `VERSION_ORDER`. The Boolean
+        `SUPERSEDED_COLUMN` of a rejected row is true when its key has a later version in
+        `VERSION_ORDER`. A row with a null key has no later version, so it is false there.
     """
     valid = versions.filter(pl.col(RULE_COLUMN).is_null()).drop(RULE_COLUMN)
-    keyed = versions.filter(pl.col(key).is_not_null())
-    unkeyed = versions.filter(pl.col(key).is_null())
-    latest = pl.concat([latest_versions(keyed, key, VERSION_ORDER), unkeyed])
-    return SilverSplit(valid=valid, rejected=latest.filter(pl.col(RULE_COLUMN).is_not_null()))
+    superseded = pl.col(key).is_not_null() & ~pl.col(key).is_last_distinct()
+    flagged = versions.sort(VERSION_ORDER).with_columns(superseded.alias(SUPERSEDED_COLUMN))
+    return SilverSplit(valid=valid, rejected=flagged.filter(pl.col(RULE_COLUMN).is_not_null()))
 
 
 def stable_uuid(namespace: uuid.UUID, codes: pl.Series) -> pl.Series:
@@ -135,7 +137,7 @@ def _title_if_upper(column: str) -> pl.Expr:
 
 
 def _split_rules(bronze: pl.DataFrame, versions: pl.DataFrame, rules: Mapping[str, pl.Expr], key: str) -> SilverSplit:
-    """Evaluate the rules and split the latest versions on the cleaned key.
+    """Evaluate the rules and split the versions on the cleaned key.
 
     Args:
         bronze: Bronze rows as delivered.
@@ -145,10 +147,11 @@ def _split_rules(bronze: pl.DataFrame, versions: pl.DataFrame, rules: Mapping[st
 
     Returns:
         Valid rows with their `c_*` columns, and the rejected rows as the bronze rows
-        as delivered plus `RULE_COLUMN`.
+        as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
     split = split_latest(versions.with_columns(first_failed_rule(rules).alias(RULE_COLUMN)), key)
-    return SilverSplit(valid=split.valid, rejected=split.rejected.select(*bronze.columns, RULE_COLUMN))
+    rejected = split.rejected.select(*bronze.columns, RULE_COLUMN, SUPERSEDED_COLUMN)
+    return SilverSplit(valid=split.valid, rejected=rejected)
 
 
 def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
@@ -158,8 +161,8 @@ def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
         bronze: Bronze `hr_employee` rows with the dlt load columns.
 
     Returns:
-        Valid rows as `silver.hr_person` columns, and the rejected latest versions
-        as the bronze rows as delivered plus `RULE_COLUMN`.
+        Valid rows as `silver.hr_person` columns, and the rejected versions
+        as the bronze rows as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
     versions = bronze.with_columns(
         _clean_text("employee_id").alias("c_employee_id"),
@@ -207,8 +210,8 @@ def clean_organisations(bronze: pl.DataFrame, persons: pl.DataFrame) -> SilverSp
         persons: Valid `silver.hr_person` rows. Their `primaryCode.code` values are the known managers.
 
     Returns:
-        Valid rows as `silver.hr_organisation` columns, and the rejected latest versions
-        as the bronze rows as delivered plus `RULE_COLUMN`.
+        Valid rows as `silver.hr_organisation` columns, and the rejected versions
+        as the bronze rows as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
     versions = bronze.with_columns(
         _clean_text("org_unit_id").alias("c_org_unit_id"),
@@ -306,8 +309,8 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
             A contract version is checked against the unit versions valid at its `mutatiedatum`.
 
     Returns:
-        Valid rows as `silver.hr_employment` columns, and the rejected latest versions
-        as the bronze rows as delivered plus `RULE_COLUMN`.
+        Valid rows as `silver.hr_employment` columns, and the rejected versions
+        as the bronze rows as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
     person_codes = persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
     intervals = add_validity(organisations, "organisationId").with_columns(
@@ -396,8 +399,14 @@ def _silver_in(entity: str) -> dg.AssetIn:
 
 
 def _as_outputs(split: SilverSplit) -> SilverOutputs:
-    """Wrap a split as the `valid` and `rejected` outputs, with the rejected row count as metadata."""
-    return dg.Output(split.valid), dg.Output(split.rejected, metadata={REJECTED_COUNT_KEY: split.rejected.height})
+    """Wrap a split as the `valid` and `rejected` outputs.
+
+    The `rejected` output has the count of rows that are not superseded as `REJECTED_COUNT_KEY`
+    metadata, and the count of superseded rows as `SUPERSEDED_COUNT_KEY` metadata.
+    """
+    current = split.rejected.filter(~pl.col(SUPERSEDED_COLUMN)).height
+    metadata = {REJECTED_COUNT_KEY: current, SUPERSEDED_COUNT_KEY: split.rejected.height - current}
+    return dg.Output(split.valid), dg.Output(split.rejected, metadata=metadata)
 
 
 @dg.multi_asset(name="silver_hr_person", outs=_silver_outs("person"), ins={"bronze": _bronze_in("employee")})
