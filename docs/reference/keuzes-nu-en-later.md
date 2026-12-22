@@ -13,9 +13,9 @@ De kolom "Bewijs" zegt wat wij zelf hebben getest.
 |---|---|---|---|---|
 | Tabelformaat | DuckLake | Apache Iceberg | Meer engines lezen het, dus een opvolger of tweede tool kan erbij | Spike #94: `CREATE`, `INSERT`, `MERGE` en `DELETE` met DuckDB werken op OVHcloud. De HR-keten draait er nog niet op |
 | Catalogus van de tabellen | PostgreSQL, als deel van DuckLake | Lakekeeper of Apache Polaris | Iceberg heeft een REST-catalogus nodig | Lakekeeper werkt in spike #94. Polaris is niet getest |
-| Toegang tot de opslag | Eén schrijf- en één leessleutel | Tijdelijke toegang per tabel, uitgegeven door de catalogus | Een gelekte sleutel opent dan minder | Lukt nog niet met DuckDB op OVHcloud. Tot die tijd blijven het sleutels per rol |
+| Toegang tot de opslag | Eén schrijf- en één leessleutel | Tijdelijke toegang per tabel, uitgegeven door de catalogus | Een gelekte sleutel opent dan minder | Lukt nog niet met DuckDB op OVHcloud (spike #94). OVHcloud gaf Lakekeeper geen tijdelijke sleutels, en DuckDB kan geen remote signing. PyIceberg kan dat wel |
 | Wijzigingen uit de bron | Debezium tot en met Silver, en Gold op `mutatiedatum` | Debezium tot en met Gold | Een verwijderd record verdwijnt dan ook uit Gold en de API | Tot en met Silver getest in #102. De rest staat in #150 |
-| Opslag voor de API | DuckDB rechtstreeks op DuckLake | Een PostgreSQL-ODS naast Gold | Veel gelijktijdige aanroepen, en los van analytische verwerking | In aanbouw in #96 |
+| Opslag voor de API | DuckDB rechtstreeks op DuckLake | Een PostgreSQL-ODS naast Gold | Veel gelijktijdige aanroepen, en los van analytische verwerking | Gepland in #96 |
 | Semantische laag | Geen | Definities in het platform, bijvoorbeeld met Cube Core | Elke BI-tool gebruikt dan dezelfde definitie | Spike #155 |
 
 ## Integratie
@@ -36,5 +36,5 @@ De kolom "Bewijs" zegt wat wij zelf hebben getest.
 | PostgreSQL | Eén container voor alle databases | Managed PostgreSQL per omgeving | Back-up, herstel en minder gedeelde uitval | Gepland in #126 |
 | Secrets | Bestanden op de machine | External Secrets met een secret manager | Rotatie en controle op toegang | Gepland in #127 |
 | Rollen | Met de hand toegekend in Zitadel | Afgeleid uit groepen in Entra ID | Wie uit dienst gaat, verliest direct de toegang | Niet getest |
-| Datacatalogus | De assetcatalogus van Dagster, met lineage in Marquez | OpenMetadata-server | Data stewards zoeken en beschrijven data zonder Dagster | In aanbouw in #31 |
+| Datacatalogus | De assetcatalogus van Dagster, met lineage in Marquez | OpenMetadata-server | Data stewards zoeken en beschrijven data zonder Dagster | De server is getest in een spike. De inrichting staat stil in #31 |
 | Monitoring | Runs en checks in Dagster | Dashboards voor API, servicebus en platform samen | Een storing is zichtbaar voordat een afnemer belt | Uit te werken in #147 |
