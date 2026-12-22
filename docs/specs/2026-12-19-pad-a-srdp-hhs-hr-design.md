@@ -7,7 +7,7 @@
 - **Doel:** een lokaal draaiende demo van het dataplatformblok van de HHs (UC1 plus het API-deel van UC2), met een fictieve HR-keten van bron tot API. Klaar op **15 januari 2027**, start 21 december 2026.
 - **Wie:** Corneel alleen, met lighthouse als tweede bouwer. Hoe lighthouse werkt (CI, gates, board) legt deze spec niet vast: dat volgt uit `lighthouse init` en bekijken we daarna (§6).
 - **Volgorde:** eerst lighthouse installeren, dan issues aanmaken, dan de onzekerheden invullen, dan configs en inlogs regelen en testen, en pas dan de hele keten bouwen en aansluiten (§7).
-- **Scope:** de kern plus Entra ID (handmatige rollen) en quarantaine. Stretch: eventing met NATS (UC1.8). OpenMetadata als catalogus is naar pad C verplaatst (#31).
+- **Scope:** de kern plus Entra ID (handmatige rollen) en quarantaine. Stretch: eventing met Kafka (UC1.8), dezelfde broker als pad D. OpenMetadata als catalogus is naar pad C verplaatst (#31).
 - **Niet in pad A:** OVHcloud (pad B), hardening voor een publieke URL (pad B), het integratieplatform en UC3, CDC (gesimuleerd met `mutatiedatum`), Iceberg (DuckLake, met migratiepad), automatische omzetting van Entra-groepen naar rollen.
 - **Inspanning:** ~17 pd zonder buffer. Met de 20 % buffer uit de haalbaarheidsnotitie ~20,5 pd. Beschikbaar: 13 werkdagen met kerstvakantie, 18 zonder. **Dat past niet, ook niet zonder kerstvakantie.** De review vond werk dat eerst ontbrak: het project in de compose hangen, de route van dlt naar brons, en de auth-route langs Traefik. Valt er iets af, dan in deze volgorde: stretch, monitoring, Entra (terug naar Zitadel-login).
 - **Besluit 20-12:** we beginnen gewoon, zonder nu te schrappen. De echte deadline is de 24e; daar moet iets ingeleverd worden, en dan kijken we hoe ver we zijn.
@@ -169,7 +169,7 @@ Vijf fasen, in deze volgorde. Een fase begint pas als de vorige klaar is; binnen
 | 13 | Entra ID als upstream van Zitadel, handmatige rollen | 1 | 1, test-tenant |
 | 14 | Demoscript, twee doorlopen | 2 | alles |
 | | **Totaal** | **17** | |
-| S1 | Stretch: eventing met NATS (UC1.8) | 2,5 | 7 |
+| S1 | Stretch: eventing met Kafka (UC1.8) | 2,5 | 7 |
 | S2 | Verplaatst naar pad C (#31): OpenMetadata-server via REST en OpenLineage (getest in de spike; ~2,8 GB geheugen) | — | — |
 
 Pakket 2 hoort vóór 11, zodat de OEAPI-YAML en de mapping er zijn voordat de router gebouwd wordt.
