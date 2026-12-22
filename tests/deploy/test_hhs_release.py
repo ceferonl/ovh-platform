@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Tests for scripts/hhs_release.py and the hhs-release workflow."""
 
+import hashlib
 import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +13,8 @@ from types import ModuleType
 
 import pytest
 import yaml
+
+BASH = shutil.which("bash")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "hhs_release.py"
@@ -156,3 +161,120 @@ def test_verify_pulls_without_login() -> None:
     verify = workflow()["jobs"]["verify"]
     assert "docker/login-action" not in str(verify)
     assert "--no-creds" in job_scripts("verify")
+
+
+# A fake skopeo for the tag step. `inspect` answers per image from the file
+# $FAKE_MODES/<image>: "free" (manifest unknown), "free-name" (name unknown),
+# "same" (the tag holds the recorded digest), "other" (another digest) or
+# "error" (any other registry error). `copy` only appends its arguments to $COPY_LOG.
+FAKE_SKOPEO = """#!/usr/bin/env bash
+if [ "$1" = copy ]; then
+  echo "$*" >> "$COPY_LOG"
+  exit 0
+fi
+ref="${!#}"
+image="${ref##*/}"
+image="${image%%:*}"
+case "$(cat "$FAKE_MODES/$image")" in
+  free) echo "manifest unknown: manifest unknown" >&2; exit 1 ;;
+  free-name) echo "name unknown: repository name not known to registry" >&2; exit 1 ;;
+  same) echo "manifest-$image" ;;
+  other) echo "another manifest" ;;
+  error) echo "unauthorized: authentication required" >&2; exit 1 ;;
+esac
+"""
+FAKE_REGISTRY = "ghcr.io/example"
+FAKE_VERSION = "0.1.0-rc.1"
+
+
+def matrix_images() -> list[str]:
+    """Return the image names of the build matrix, sorted like a glob of digests/."""
+    return sorted(m["name"] for m in workflow()["jobs"]["build"]["strategy"]["matrix"]["include"])
+
+
+def fake_digest(image: str) -> str:
+    """Return the digest of the manifest that the fake skopeo prints for `same`."""
+    return "sha256:" + hashlib.sha256(f"manifest-{image}\n".encode()).hexdigest()
+
+
+def run_tag_step(tmp_path: Path, modes: list[str]) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the tag step with a fake skopeo, one mode per matrix image; return the result and the copies."""
+    steps = workflow()["jobs"]["tag"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Tag")
+    shell_flags = "-eo pipefail" if step.get("shell") == "bash" else "-e"
+    bin_dir, modes_dir, digests = tmp_path / "bin", tmp_path / "modes", tmp_path / "digests"
+    for directory in (bin_dir, modes_dir, digests):
+        directory.mkdir()
+    skopeo = bin_dir / "skopeo"
+    skopeo.write_text(FAKE_SKOPEO)
+    skopeo.chmod(0o755)
+    for image, mode in zip(matrix_images(), modes, strict=True):
+        (digests / image).write_text(fake_digest(image) + "\n")
+        (modes_dir / image).write_text(mode)
+    script = tmp_path / "tag.sh"
+    script.write_text(step["run"])
+    copy_log = tmp_path / "copies.log"
+    env = {
+        **{key: str(value) for key, value in workflow().get("env", {}).items()},
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "VERSION": FAKE_VERSION,
+        "REGISTRY": FAKE_REGISTRY,
+        "FAKE_MODES": str(modes_dir),
+        "COPY_LOG": str(copy_log),
+    }
+    assert set(step["env"]) <= set(env)
+    # Fixed argv, no shell: the script is the workflow step under test.
+    result = subprocess.run(  # noqa: S603
+        [str(BASH), *shell_flags.split(), str(script)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    copies = copy_log.read_text().splitlines() if copy_log.exists() else []
+    return result, copies
+
+
+needs_bash = pytest.mark.skipif(BASH is None, reason="bash is not installed")
+
+
+@needs_bash
+@pytest.mark.parametrize("modes", [["error", "error"], ["free", "error"], ["error", "free"]])
+def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
+    """A registry error other than manifest or name unknown fails the step before any copy."""
+    result, copies = run_tag_step(tmp_path, modes)
+    assert result.returncode != 0
+    assert copies == []
+
+
+@needs_bash
+@pytest.mark.parametrize("modes", [["other", "other"], ["free", "other"], ["other", "free"]])
+def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
+    """A version tag at another digest fails the step and no image gets tagged."""
+    result, copies = run_tag_step(tmp_path, modes)
+    assert result.returncode != 0
+    assert copies == []
+    assert "refusing to move a version tag" in result.stdout + result.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("modes", [["free", "free"], ["free-name", "free-name"], ["same", "free"]])
+def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
+    """Each image with a free version tag gets exactly one copy from its digest."""
+    result, copies = run_tag_step(tmp_path, modes)
+    assert result.returncode == 0, result.stderr
+    free = [image for image, mode in zip(matrix_images(), modes, strict=True) if mode != "same"]
+    assert copies == [
+        f"copy --all --preserve-digests --retry-times 3 docker://{FAKE_REGISTRY}/{image}@{fake_digest(image)} "
+        f"docker://{FAKE_REGISTRY}/{image}:{FAKE_VERSION}"
+        for image in free
+    ]
+
+
+@needs_bash
+def test_tag_skips_a_tag_at_its_digest(tmp_path: Path) -> None:
+    """A re-run where every tag holds the recorded digest copies nothing and succeeds."""
+    result, copies = run_tag_step(tmp_path, ["same", "same"])
+    assert result.returncode == 0, result.stderr
+    assert copies == []
