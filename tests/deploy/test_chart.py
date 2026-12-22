@@ -91,7 +91,7 @@ def test_setup_job_gets_the_same_setup_as_srdp_toml(local: list[Manifest]) -> No
     assert rendered["manage_databases"] == repo["manage_databases"]
     targets = [DatabaseTarget(**d) for d in rendered["databases"]]
     assert targets == [DatabaseTarget(**d) for d in repo["databases"]]
-    assert {d.name for d in targets if d.enabled} == {"zitadel", "dagster", "marquez", "ducklake"}
+    assert {d.name for d in targets if d.enabled} == {"zitadel", "dagster", "marquez", "ducklake", "ods"}
 
 
 def test_setup_can_be_told_not_to_manage_databases() -> None:
