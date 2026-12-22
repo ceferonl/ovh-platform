@@ -33,7 +33,7 @@ schema:
     businessName: Voornaam
     logicalType: string
     required: false
-    description: De voornaam zonder spaties en met een hoofdletter aan het begin.
+    description: De voornaam zonder spaties aan de randen. Een voornaam geheel in hoofdletters krijgt titlecase, een andere schrijfwijze blijft staan.
     transformSourceObjects:
     - silver.hr_person
     transformLogic: Neemt givenName over.
@@ -49,7 +49,7 @@ schema:
     businessName: Achternaam
     logicalType: string
     required: true
-    description: De achternaam van de medewerker.
+    description: De achternaam zonder spaties aan de randen. Een achternaam geheel in hoofdletters krijgt titlecase, een andere schrijfwijze blijft staan.
     transformSourceObjects:
     - silver.hr_person
     transformLogic: Neemt surname over.

@@ -25,7 +25,7 @@ Brons en quarantaine gebruiken de bronentiteit, zilver gebruikt `hr_person`, `hr
 | `silver` | Getypeerd en geschoond, één rij per bronrecordversie. OEAPI-namen voor persoon en organisatie, eigen klasse `hr_employment` voor het dienstverband. | spec:86 |
 | `gold` | Canoniek HR-model met HORA-termen, afleidingen en historie (SCD2). Eén ODCS-contract per tabel. | spec:87 |
 | `platinum` | Dataproduct per vraag: actieve medewerkers en fte per organisatieonderdeel op een peildatum. | spec:88 |
-| `quarantine` | Rijen waarvan de laatste versie is afgekeurd, met de regel en de run-id. | spec:92 |
+| `quarantine` | Rijen waarvan de laatste versie is afgekeurd (`superseded = false`), met de regel en de run-id. | spec:92 |
 
 De Nederlandse term en de definitie van een kolom staan in het ODCS-contract en niet in de kolomnaam (HR-gold-model §1).
 Kolommen in goud krijgen Engelse snake_case (HR-gold-model §1).
@@ -55,9 +55,9 @@ Zilver is `silver.hr_person`, goud is `gold.hr_employee`.
 | Bronveld | Zilver | Goud | Regel |
 |:---|:---|:---|:---|
 | `employee_id` | `primaryCode` en `personId` (een vaste uuid, afgeleid van het personeelsnummer, spec:23) | `employee_id` | Uniek en verplicht. Het is de businesssleutel. |
-| `voornaam` | `givenName` | `given_name` | Spaties weg, hoofdletter aan het begin. |
+| `voornaam` | `givenName` | `given_name` | Spaties weg. Alleen een naam geheel in hoofdletters krijgt titlecase, andere schrijfwijzen blijven staan. |
 | `tussenvoegsel` | `surnamePrefix` | `surname_prefix` | Kleine letters. |
-| `achternaam` | `surname` | `surname` | Verplicht. |
+| `achternaam` | `surname` | `surname` | Verplicht. Alleen een naam geheel in hoofdletters krijgt titlecase, andere schrijfwijzen blijven staan. |
 | afgeleid | `displayName` | `display_name` | Voornaam, tussenvoegsel en achternaam achter elkaar. |
 | `status` (`A`, `U`, `T`) | `employee_status_source` | `employment_status`, `employment_status_source` | `employment_status` is afgeleid uit de contracten op de huidige datum, `employment_status_source` bewaart de bronstatus. Een afwijking geeft een waarschuwing en geen quarantaine. |
 | geen | geen | `primary_org_unit_id` | De eenheid van het actieve contract met de hoogste fte. Bij gelijke fte het vroegst gestarte, en daarna het laagste `contract_id`. |
@@ -92,9 +92,9 @@ Goud is `gold.hr_contract`.
 | Bronveld | Zilver | Goud | Regel |
 |:---|:---|:---|:---|
 | `contract_id` | `employment_id` | `contract_id` | Uniek. Vorm `<employee_id>-<volgnummer>`. |
-| `employee_id` | `person_id` | `employee_id` | Verplicht. Moet voorkomen in `hr_person`. |
-| `org_unit_id` | `organisation_id` | `org_unit_id` | Moet een eenheid van het type `department` zijn. |
-| `kostenplaats` | `cost_centre_code` | `cost_centre_code` | Moet bij een bestaand organisatieonderdeel horen. Leeg betekent de kostenplaats van de eenheid (spec:87). Goud vult dat in met de kostenplaats uit de huidige versie van de eenheid. |
+| `employee_id` | `person_id` | `employee_id` | Verplicht. Moet voorkomen in `hr_person`, met een geldige versie op de `mutatiedatum` van het contract. |
+| `org_unit_id` | `organisation_id` | `org_unit_id` | De eenheid moet op de `mutatiedatum` van het contract van het type `department` zijn. |
+| `kostenplaats` | `cost_centre_code` | `cost_centre_code` | Moet op de `mutatiedatum` van het contract bij een bestaand organisatieonderdeel horen. Leeg betekent de kostenplaats van de eenheid (spec:87). Goud vult dat in met de kostenplaats uit de huidige versie van de eenheid. |
 | `contracttype` (`V`, `T`, `vast`, `tijdelijk`) | `employment_type` | `contract_type` | Waarden `permanent` of `temporary_fixed`. Bij `temporary_fixed` is een einddatum verplicht. |
 | `fte` | `fte` | `fte` | Verplicht, met 0 < fte ≤ 1,2. Dit is de contractuele fte. |
 | geen | `fte_total` | `fte_total` | In de demo gelijk aan `fte` (spec:87). |
@@ -190,7 +190,7 @@ Bron voor dit onderdeel is HR-gold-model §5.
 Van brons naar zilver gelden drie soorten controles.
 
 - Datatypes, verplichte velden en codelijsten (`status`, `contracttype`).
-- Standaardisatie van spaties en hoofdletters, en van `V` en `vast` naar `permanent`.
+- Standaardisatie van spaties, van namen geheel in hoofdletters en van `V` en `vast` naar `permanent`.
 - Met echte HR2Day-data filtert zilver ook records met `IsDeleted = 1`.
   In brons blijven die staan voor de audit.
 
@@ -211,6 +211,7 @@ Elke quarantainetabel bevat de afgekeurde rij, de regel en de run-id (spec:92).
 De spec verfijnt het HR-gold-model op twee punten.
 Zilver valideert elke bronversie, maar alleen de laatste versie per bedrijfssleutel bepaalt of een record nu is afgekeurd (spec:91).
 De quarantainetabel wordt bij elke run opnieuw berekend en toont wat nu is afgekeurd (spec:92).
+Een afgekeurde versie met een latere versie staat alleen in `silver.hr_<entiteit>_rejected`.
 Herstel gebeurt in de bron en komt via de gewone run binnen.
 Er is geen replay-job (spec:103).
 Het HR-gold-model §6.4 spreekt van een "merge" in zilver.
@@ -244,23 +245,46 @@ Zilver kiest de laatste versie per bedrijfssleutel op de geschoonde sleutel.
 De volgorde is de hoogste `mutatiedatum`, dan de hoogste `_dlt_load_id`, dan de hoogste `_dlt_id`.
 De `_dlt_load_id` breekt een gelijke stand tussen twee versies met dezelfde `mutatiedatum`.
 Een rij met een lege bedrijfssleutel wordt altijd afgekeurd, want geen latere versie kan haar vervangen.
-Een contract verwijst naar de laatste geldige versie van een persoon of organisatieonderdeel.
-Zilver toetst daarom elke contractversie aan de huidige stand van die verwijzingen, zoals het afdelingstype en de kostenplaatsen.
-Een oudere contractversie kan hierdoor anders uitvallen dan toen zij de laatste versie was.
-Als een afdeling later van kostenplaats of type wisselt, komt zo'n versie in `valid` of in `rejected` terecht.
-Elke versie toetsen aan de verwijzingen die op haar eigen moment golden is een open punt voor een vervolg.
+`silver.hr_person`, `silver.hr_organisation` en `silver.hr_employment` bewaren daarvoor de laadkolommen `_dlt_load_id` en `_dlt_id` uit brons, achteraan.
+Geldige versies met dezelfde `mutatiedatum` krijgen in zilver en in goud dezelfde volgorde, namelijk `modified_at`, `_dlt_load_id` en `_dlt_id`.
+Goud kiest zo dezelfde eenheidsversie als waaraan zilver het contract toetste.
+
+Zilver toetst elke contractversie aan de referentie die gold op haar eigen `mutatiedatum`.
+Een geldige versie van een persoon of eenheid geldt van haar eigen `mutatiedatum` (inclusief) tot de `mutatiedatum` van de volgende geldige versie (exclusief).
+Dat is hetzelfde halfopen interval als de SCD2 in goud.
+De eerste geldige versie geldt ook voor alle tijdstippen ervoor, want de bron heeft geen ontstaansdatum en een contract mag ouder zijn dan de laatste wijziging van zijn afdeling.
+Een ongeldige versie beëindigt het interval van de vorige geldige versie niet.
+De laatste geldige versie blijft de referentie tot er een nieuwe geldige versie komt, en de fout staat in de quarantaine van de persoon of eenheid zelf.
+Heeft een persoon of eenheid helemaal geen geldige versie, dan geeft de contractversie `person_unknown` of `organisation_not_department`.
+Zodra de eerste geldige versie binnenkomt, wordt die contractversie bij de volgende run geldig.
+De regels `organisation_not_department` en `cost_centre_unknown` kijken naar de eenheidsversie op die `mutatiedatum`.
+De regel `person_unknown` vraagt alleen dat de persoon een geldige versie heeft.
+
+Een latere wijziging van de referentie verandert het oordeel over een oudere contractversie niet.
+Dat heeft twee gevolgen.
+
+- Een ongewijzigd contract gaat niet naar quarantaine als zijn afdeling later een faculteit wordt of een andere kostenplaats krijgt.
+- Een contractversie die op haar eigen datum fout was, blijft afgekeurd als alleen de afdeling later herstelt.
+  Herstel vraagt dan een nieuwe versie van het contract in de bron.
+
+Goud en platinum rekenen voor alles wat de huidige situatie beschrijft met de laatste stand, zoals de terugval op de kostenplaats, de leidinggevende en de fte per eenheid.
 `hr_employment.person_id` en `organisation_id` bevatten dezelfde uuid's als `personId` en `organisationId`.
 
-`silver.hr_<entiteit>_rejected` bevat de laatste versie per sleutel die een regel schendt.
-De rij staat erin zoals brons haar leverde, met de ongeschoonde waarden en alle bronkolommen, plus de kolom `rejection_rule`.
-De asset schrijft het aantal afgekeurde rijen als metadata `rejected` bij de afgekeurde output.
+`silver.hr_<entiteit>_rejected` bevat elke versie die een regel schendt.
+De rij staat erin zoals brons haar leverde, met de ongeschoonde waarden en alle bronkolommen, plus de kolommen `rejection_rule` en `superseded`.
+De kolom `superseded` is waar als de sleutel een latere versie heeft.
+Een rij zonder sleutel heeft altijd `superseded = false`.
+Geldig plus afgekeurd bevat zo elke bronsrij precies één keer.
+De asset schrijft het aantal rijen met `superseded = false` als metadata `rejected` bij de afgekeurde output.
+De metadata `superseded` telt de andere afgekeurde rijen.
 
-De boomregels (één topeenheid en geen cycli) zijn in P5 niet gebouwd.
+De boomregels (één topeenheid en geen cycli) en een strengere `parent_unknown` zijn in P5 niet gebouwd.
+Ze staan in issue #86.
 
 Quarantaine (P6).
 
 `etl/quarantine.py` schrijft per entiteit (`person`, `organisation` en `employment`) de asset `quarantine.hr_<entiteit>`.
-De asset leest `silver.hr_<entiteit>_rejected` en voegt de kolom `run_id` toe met de Dagster-run-id.
+De asset leest `silver.hr_<entiteit>_rejected`, houdt alleen de rijen met `superseded = false`, laat die kolom weg en voegt de kolom `run_id` toe met de Dagster-run-id.
 De IO-manager vervangt de tabel bij elke materialisatie.
 De check `no_rejected_rows` heeft de severity `WARN` en faalt zodra de tabel rijen heeft.
 De check blokkeert niets.
