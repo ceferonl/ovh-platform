@@ -2,6 +2,7 @@
 """Check the pad D overlay: Gravitee APIM in front of the OEAPI router."""
 
 import re
+import subprocess
 from typing import Any
 
 import yaml
@@ -10,6 +11,7 @@ from tests.deploy.test_compose_hhs_login import DOMAIN, JUSTFILE, REPO_ROOT, rou
 PAD_D_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.pad-d.yml"
 BASE_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.yml"
 MANAGEMENT_CONFIG = REPO_ROOT / "config" / "gravitee" / "management-api.yml"
+KAFKA_CONNECT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-connect"
 ROUTING_MOUNT = "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro"
 GRAVITEE_SECRETS = {"GRAVITEE_DB_PASSWORD", "GRAVITEE_ADMIN_PASSWORD", "GRAVITEE_JWT_SECRET"}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
@@ -118,3 +120,50 @@ def test_pad_d_recipes_load_the_overlay() -> None:
         body = re.search(rf"^{recipe}.*\n((?:\t.*\n)+)", justfile, re.MULTILINE)
         assert body is not None, recipe
         assert "{{pad_d_compose}}" in body.group(1), recipe
+
+
+def run_wait(seconds: int, command: str) -> subprocess.CompletedProcess[str]:
+    """Run wait_until of Kafka Connect in bash, without the pause between two attempts."""
+    script = f'source "$1"; sleep() {{ :; }}; wait_until {seconds} {command}'
+    return subprocess.run(  # noqa: S603  # fixed command, no user input
+        ["/usr/bin/env", "bash", "-c", script, "bash", str(KAFKA_CONNECT / "wait.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+
+def test_wait_until_retries_until_success(tmp_path) -> None:
+    """The wait ends with exit 0 at the first attempt that succeeds."""
+    attempts = tmp_path / "attempts"
+    probe = tmp_path / "probe.sh"
+    probe.write_text(f'echo x >> "{attempts}"; [ "$(wc -l < "{attempts}")" -ge 3 ]\n')
+    assert run_wait(20, f'bash "{probe}"').returncode == 0
+    assert attempts.read_text().count("x") == 3
+
+
+def test_wait_until_stops_at_the_limit() -> None:
+    """The wait ends with exit 1 and shows the last error of the command."""
+    result = run_wait(1, "bash -c 'echo denied >&2; exit 1'")
+    assert (result.returncode, result.stderr) == (1, "denied\n")
+
+
+def test_connect_waits_for_acl_before_worker() -> None:
+    """start.sh describes the offsets topic as cdc-connect before it starts the worker."""
+    script = (KAFKA_CONNECT / "start.sh").read_text().replace("\\\n", "")
+    wait = re.search(r"wait_until \d+ .*kafka-topics\.sh .*--command-config \"\$props\" .*", script)
+    assert wait is not None
+    assert "--describe --topic hr-cdc.connect-offsets" in wait.group()
+    assert wait.end() < script.index("connect-distributed.sh")
+
+
+def test_kafka_init_sets_connect_topic_acl_last() -> None:
+    """The topic ACL that start.sh waits for comes after the group ACL of cdc-connect."""
+    script = (REPO_ROOT / "deploy" / "docker" / "hhs-kafka-init.sh").read_text()
+    assert script.index("--group hr-cdc-connect") < script.index("--topic hr-cdc. ")
+
+
+def test_connect_does_not_depend_on_kafka() -> None:
+    """A Kafka failure does not stop the rest of the demo."""
+    assert {"kafka", "kafka-init"}.isdisjoint(pad_d_services()["kafka-connect"]["depends_on"])

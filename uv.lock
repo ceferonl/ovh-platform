@@ -2705,6 +2705,7 @@ dev = [
     { name = "pytest-cov" },
     { name = "pyyaml" },
     { name = "ruff" },
+    { name = "srdp", extra = ["api", "dbt", "ducklake", "hhs", "openlineage"] },
     { name = "ty" },
     { name = "uv-secure" },
 ]
@@ -2715,6 +2716,9 @@ lint = [
 ]
 marimo = [
     { name = "marimo" },
+]
+projects = [
+    { name = "srdp", extra = ["api", "dbt", "ducklake", "hhs", "openlineage"] },
 ]
 security = [
     { name = "uv-secure" },
@@ -2768,6 +2772,7 @@ dev = [
     { name = "pytest-cov", specifier = ">=6.0.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = ">=0.15.0" },
+    { name = "srdp", extras = ["api", "dbt", "ducklake", "hhs", "openlineage"] },
     { name = "ty", specifier = ">=0.0.15" },
     { name = "uv-secure", specifier = ">=0.15.4" },
 ]
@@ -2777,6 +2782,7 @@ lint = [
     { name = "ty", specifier = ">=0.0.15" },
 ]
 marimo = [{ name = "marimo", specifier = ">=0.13" }]
+projects = [{ name = "srdp", extras = ["api", "dbt", "ducklake", "hhs", "openlineage"] }]
 security = [{ name = "uv-secure", specifier = ">=0.15.4" }]
 streamlit = [{ name = "streamlit", specifier = ">=1.50.0" }]
 test = [
