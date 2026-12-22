@@ -36,6 +36,7 @@ def _column(schema: str, table: str, column: str, data_type: str = "VARCHAR") ->
     ],
 )
 def test_column_type_maps(raw, expected):
+    """Each raw column type maps to its OpenMetadata data type."""
     assert column_type(raw) == expected
 
 
@@ -63,12 +64,14 @@ def test_dlt_tables_are_skipped():
 
 
 def test_missing_source_table_is_named():
+    """A wanted table without a request is returned by its FQN."""
     requests = table_requests("hr_source", "hr", [_column("public", "employee", "id")])
     wanted = ["hr_source.hr.public.employee", "hr_source.hr.public.contract"]
     assert missing_tables(requests, wanted) == ["hr_source.hr.public.contract"]
 
 
 def test_source_edges_point_to_bronze():
+    """Each HR source table links to its bronze table."""
     assert source_edges() == [
         ("hr_source.hr.public.organisation_unit", "srdp_ducklake.ducklake.bronze.hr_organisation_unit"),
         ("hr_source.hr.public.employee", "srdp_ducklake.ducklake.bronze.hr_employee"),

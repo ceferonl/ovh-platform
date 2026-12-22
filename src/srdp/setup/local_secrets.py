@@ -749,7 +749,7 @@ _OPENMETADATA_PASSWORD_LENGTH = 24
 
 
 def _openmetadata_password() -> str:
-    """OpenMetadata wants an uppercase letter, a lowercase letter, a digit and a symbol, and refuses ``$`` in Compose."""
+    """Return a 24-character password with an uppercase letter, a lowercase letter, a digit and one of ``!@#``."""
     chars = [
         secrets.choice(string.ascii_uppercase),
         secrets.choice(string.ascii_lowercase),
@@ -805,19 +805,18 @@ def ensure_openmetadata_env(env_path: Path, secrets_dir: Path, mode: str) -> Non
     text = env_path.read_text()
     secrets_path = secrets_dir / OPENMETADATA_SECRETS_FILE
     values = openmetadata_env(text, _read_private(secrets_path) or "", mode)
+    if mode != "off":
+        secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lines = {
+            "OPENMETADATA_DB_PASSWORD": values["OPENMETADATA_DB_PASSWORD"],
+            "OPENMETADATA_ADMIN_EMAIL": OPENMETADATA_ADMIN_EMAIL,
+            "OPENMETADATA_ADMIN_PASSWORD": values["OPENMETADATA_ADMIN_PASSWORD"],
+            "OPENMETADATA_FERNET_KEY": values["OPENMETADATA_FERNET_KEY"],
+        }
+        _write_private(secrets_path, "".join(f"{name}={value}\n" for name, value in lines.items()))
+        logger.info("Saved %s in %s.", ", ".join(lines), secrets_path)
     _replace_env(env_path, set_env(text, values))
     logger.info("Set %s in %s.", ", ".join(values), env_path)
-    if mode == "off":
-        return
-    secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lines = {
-        "OPENMETADATA_DB_PASSWORD": values["OPENMETADATA_DB_PASSWORD"],
-        "OPENMETADATA_ADMIN_EMAIL": OPENMETADATA_ADMIN_EMAIL,
-        "OPENMETADATA_ADMIN_PASSWORD": values["OPENMETADATA_ADMIN_PASSWORD"],
-        "OPENMETADATA_FERNET_KEY": values["OPENMETADATA_FERNET_KEY"],
-    }
-    _write_private(secrets_path, "".join(f"{name}={value}\n" for name, value in lines.items()))
-    logger.info("Saved %s in %s.", ", ".join(lines), secrets_path)
 
 
 def ensure_kind_oidc(namespace: str, domain: str) -> None:

@@ -210,7 +210,7 @@ def _describe_entity(entity: JsonValue) -> str:
 def check_batch_summary(summary: BatchSummary) -> None:
     """Fail on failed events or unresolved datasets.
 
-    Unresolved jobs pass, because OpenMetadata does not create pipelines for them.
+    Unresolved jobs pass.
 
     Args:
         summary: The summary of one batch.

@@ -786,6 +786,19 @@ def test_om_env_writes_private_secrets(tmp_path: Path) -> None:
     assert local_secrets.env_value(env_path.read_text(), "A") == "1"
 
 
+def test_om_secrets_failure_leaves_env_unchanged(tmp_path: Path) -> None:
+    """A secrets dir that cannot be made leaves .env as it was."""
+    env_path = tmp_path / ".env"
+    env_path.write_text("A=1\n")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("file")
+
+    with pytest.raises(NotADirectoryError):
+        local_secrets.ensure_openmetadata_env(env_path, blocker / "secrets", "on")
+
+    assert env_path.read_text() == "A=1\n"
+
+
 def test_om_off_leaves_the_secrets_file(tmp_path: Path) -> None:
     """The mode off writes no secrets file."""
     env_path = tmp_path / ".env"
