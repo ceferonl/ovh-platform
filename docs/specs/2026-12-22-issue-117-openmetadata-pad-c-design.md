@@ -61,7 +61,8 @@ De overstap naar OIDC kan later met dezelfde database en index.
 ## 3. Bewijs
 
 Beweringen over OpenMetadata en OpenSearch komen uit de documentatie en de broncode van de genoemde versies.
-De chart is niet op MKS uitgevoerd, dus §11 noemt wat de bouwer eerst moet bewijzen.
+Beide charts zijn op 22 december 2026 met Helm 3.19.0 en de waarden uit dit ontwerp gerenderd.
+Ze zijn niet op MKS uitgevoerd, dus §11 noemt wat de bouwer eerst moet bewijzen.
 Verwijzingen `PC` gaan naar de spec van pad C en `S31` naar die van #31.
 
 ## 4. Flux en Helm
@@ -105,15 +106,21 @@ Beide charts plakken repository en tag aan elkaar, dus de digest staat achter de
 `tests/deploy/test_pinning.py:102-115` controleert alleen de SRDP-chart.
 Dit issue voegt een test toe die ook elke image en chartversie in `deploy/gitops/openmetadata/` controleert.
 
+De chart van OpenSearch leest de tag als versienummer en rendert niet met een digest erin.
+`openmetadata-search` zet daarom ook `majorVersion: "3"` *(eigen keuze na spec-review, r1-f2)*.
+
 ### Vaste waarden van de chart
 
 - `pipelineServiceClientConfig.enabled` en `deployPipelinesConfig.enabled` staan op `false`, want er is geen ingestion-container (S31 §3).
+- `pipelineServiceClientConfig.airflow.auth.enabled` staat ook op `false`. Anders verwijst elke container nog naar het Secret `airflow-secrets`, dat niet bestaat, en start de pod niet *(eigen keuze na spec-review, r1-f3)*.
 - `reindexConfig.enabled` blijft `true`. De chart maakt dan een CronJob `cron-reindex` met `suspend: true`, die een beheerder met de hand start.
+- `reindexConfig.additionalArgs` is `--force` (§6).
 - `testConnection.enabled` en `automountServiceAccountToken` staan op `false`.
 - De pod draait als gebruiker `65532`, zonder capabilities en zonder privilege escalation.
 - `enableSelfSignup` staat op `false`.
 
 De migratie van de database draait als init-container van de chart, bij elke start.
+Beide HelmReleases krijgen een `timeout` van 15 minuten, omdat de eerste migratie en het ophalen van het image langer kunnen duren dan de standaard van 5 minuten.
 
 ## 5. Database
 
@@ -159,6 +166,7 @@ Dwingt MKS het niet af, dan gaat de security-plugin aan met een wachtwoord en TL
 
 De index bevat niets dat niet ook in Postgres staat en krijgt geen back-up.
 Na verlies start een beheerder een Job uit `cron-reindex`.
+Die draait met `--force`. Zonder die vlag vergelijkt OpenMetadata alleen hashes in Postgres, slaat het werk over en eindigt toch met code 0 *(eigen keuze na spec-review, r1-f4)*.
 
 ## 7. Route en login
 
@@ -188,8 +196,14 @@ De policy van de upstream-chart blijft uit, omdat die elke bron toelaat en polic
 
 Het image bevat een publiek bekende sleutel waarmee de server tokens ondertekent (S31 §8).
 Wie de server bereikt, kan daarmee een admin-token maken.
-Pad C vervangt die sleutel met `jwtTokenConfiguration.keysSecret`, dat chart 2.1.2 ondersteunt.
-Een test eist dat `keysSecret.secretRef` en `fernetkey.secretRef` gezet zijn.
+Pad C vervangt die sleutel door het sleutelpaar uit `srdp-openmetadata-jwt`.
+
+De chart heeft daarvoor `jwtTokenConfiguration.keysSecret`, maar versie 2.1.2 rendert ongeldige YAML als die samen met `extraVolumeMounts` staat.
+De CA van Postgres gebruikt `extraVolumeMounts` al (§5).
+Het sleutelpaar komt daarom ook met `extraVolumes` en `extraVolumeMounts` binnen, op `/jwt` *(eigen keuze na spec-review, r1-f1)*.
+`rsapublicKeyFilePath` is `/jwt/public_key.der` en `rsaprivateKeyFilePath` is `/jwt/private_key.der`.
+`keysSecret.secretRef` blijft leeg.
+Een test eist die mount, die twee paden en een gezette `fernetkey.secretRef`.
 
 ## 8. Secrets
 
@@ -198,7 +212,7 @@ Een test eist dat `keysSecret.secretRef` en `fernetkey.secretRef` gezet zijn.
 | `srdp-openmetadata` | `db-password` | `alnum:24` |
 | `srdp-openmetadata` | `admin-password` | `zitadel-password`, met hoofdletter, kleine letter, cijfer en symbool |
 | `srdp-openmetadata` | `fernet-key` | nieuw formaat, 32 willekeurige bytes in base64 |
-| `srdp-openmetadata-jwt` | `private_key.der` en `public_key.der` | nieuw formaat, één RSA-sleutelpaar van 2048 bits, in Secret Manager als base64 |
+| `srdp-openmetadata-jwt` | `private_key.der` en `public_key.der` | nieuw formaat, één RSA-sleutelpaar van 2048 bits in DER, in Secret Manager als base64 |
 
 De Secrets komen in `deploy/secrets.toml`, zoals `AGENTS.md` eist.
 Dat bestand vult nu ook de `.env` van Compose en de Secrets van kind (`src/srdp/setup/local_secrets.py:807-810`).
@@ -208,6 +222,8 @@ Een rij krijgt daarom een optioneel veld `scope = "padc"`.
 Pad A en kind veranderen zo niet.
 
 `just padc-secrets` maakt het sleutelpaar in één keer en vervangt een bestaande waarde nooit.
+De private sleutel is PKCS#8 en de publieke sleutel is X.509 SubjectPublicKeyInfo.
+De server leest alleen die vormen, en meldt een andere vorm alleen in zijn log. Een test controleert beide *(eigen keuze na spec-review, r1-f6)*.
 Ontbreekt één helft van het paar, dan stopt het recept met een melding.
 ESO decodeert de base64 naar het DER-bestand.
 
@@ -268,14 +284,16 @@ Na goedkeuring vervangen deze criteria voor de bouw de huidige twee, zodra die z
 
 - [ ] **AC1, manifesten.** `kustomize build` slaagt op elke leaf van pad C met OpenMetadata, en de leaf `demo` bevat het niet. Bewijs: `uv run pytest tests/deploy`.
 - [ ] **AC2, veilige waarden.** Tests bewijzen dat elke image een digest heeft, dat de RSA- en Fernet-sleutel uit een Secret komen, dat de route class `srdp-traefik-private` heeft en dat geen leaf een secretwaarde bevat.
-- [ ] **AC3, pad A en kind.** Tests bewijzen dat `docker-secrets` en `local-secrets` rijen met `scope = "padc"` overslaan. `git diff --stat` in de PR toont geen wijziging in `deploy/docker/`.
-- [ ] **AC4, server.** `flux get helmreleases` toont `openmetadata` en `openmetadata-search` Ready in dev, als verse installatie.
-- [ ] **AC5, catalogus en lineage.** Na `just padc-openmetadata-setup dev` en één geslaagde run eindigt `just padc-check-openmetadata dev` met code 0.
-- [ ] **AC6, toegang.** De UI opent over de mesh na beide logins. `curl --resolve` op het publieke IP geeft 404. OpenMetadata weigert het wachtwoord `admin` en een token dat met de meegeleverde sleutel is ondertekend.
-- [ ] **AC7, netwerk.** Een pod zonder toegestaan label krijgt geen verbinding met poort 9200 van de index en poort 8585 van de server.
-- [ ] **AC8, isolatie.** Met `openmetadata` op nul replica's slaagt een run van de keten, en de Marquez-sensor ook.
+- [ ] **AC3, render.** Een test rendert beide upstream-charts met `helm template`, op de gepinde versie en met de samengevoegde waarden van elke leaf. Hij controleert in de uitvoer de digests, de mounts en dat elke verwijzing naar een Secret in §8 of in PC staat *(eigen keuze na spec-review, r1-f5)*.
+- [ ] **AC4, pad A en kind.** Tests bewijzen dat `docker-secrets` en `local-secrets` rijen met `scope = "padc"` overslaan. `git diff --stat` in de PR toont geen wijziging in `deploy/docker/`.
+- [ ] **AC5, server.** `flux get helmreleases` toont `openmetadata` en `openmetadata-search` Ready in dev, als verse installatie.
+- [ ] **AC6, catalogus en lineage.** Na `just padc-openmetadata-setup dev` en één geslaagde run eindigt `just padc-check-openmetadata dev` met code 0.
+- [ ] **AC7, toegang.** De UI opent over de mesh na beide logins. `curl --resolve` op het publieke IP geeft 404. OpenMetadata weigert het wachtwoord `admin` en een token dat met de meegeleverde sleutel is ondertekend.
+- [ ] **AC8, netwerk.** Een pod zonder toegestaan label krijgt geen verbinding met poort 9200 van de index en poort 8585 van de server.
+- [ ] **AC9, herindexeren.** Na het verwijderen van het volume van de index en een Job uit `cron-reindex` eindigt `just padc-check-openmetadata dev` weer met code 0 *(eigen keuze na spec-review, r1-f4)*.
+- [ ] **AC10, isolatie.** Met `openmetadata` op nul replica's slaagt een run van de keten, en de Marquez-sensor ook.
 
-De PR noemt bij AC4 tot en met AC8 de regio, de Kubernetes-versie en een verse installatie.
+De PR noemt bij AC5 tot en met AC10 de regio, de Kubernetes-versie en een verse installatie.
 Stage en prod volgen in #134.
 
 ## 11. Eerst bewijzen
