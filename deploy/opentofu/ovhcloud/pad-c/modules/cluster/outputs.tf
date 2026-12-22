@@ -13,3 +13,8 @@ output "kubeconfig" {
   value       = ovh_cloud_project_kube.this.kubeconfig
   sensitive   = true
 }
+
+output "api_allowed_cidrs" {
+  description = "CIDR ranges that may reach the Kubernetes API server."
+  value       = var.api_allowed_cidrs
+}
