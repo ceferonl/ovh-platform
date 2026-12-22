@@ -102,7 +102,7 @@ def test_contract_type_enum_matches_gold(gold_tables):
 @pytest.mark.parametrize(("table", "columns"), TABLES)
 def test_relationships_point_at_gold_columns(table, columns):
     """Every relationship target is an existing gold table and column."""
-    targets = {name: cols for name, cols in TABLES}
+    targets = dict(TABLES)
     for prop in _load(table)["schema"][0]["properties"]:
         for relationship in prop.get("relationships", []):
             target_table, target_column = relationship["to"].split(".")
