@@ -1,24 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
-import importlib
 from contextlib import closing
 
 import dagster as dg
 import psycopg2
-import pytest
 
 from seed import source
 from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
 
 EMPLOYMENT_REJECTED = dg.AssetKey(["silver", "hr_employment_rejected"])
-
-
-@pytest.fixture
-def chain_defs(source_dsn, ducklake_settings, monkeypatch):
-    """The hhs-hr definitions against the seeded source with the three bad contracts."""
-    monkeypatch.setenv("HR_SOURCE_DSN", source_dsn)
-    with closing(psycopg2.connect(source_dsn)) as conn:
-        source.inject_bad(conn)
-    return importlib.reload(importlib.import_module("etl.definitions")).defs
 
 
 def _materialize(defs: dg.Definitions) -> dg.ExecuteInProcessResult:
