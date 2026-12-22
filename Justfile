@@ -300,10 +300,12 @@ prod-uninstall:
 		export KUBECONFIG="{{kubeconfig}}"; \
 		echo "Deleting LoadBalancer service (releases the cloud load balancer)..." && \
 		kubectl delete svc srdp-traefik -n {{namespace}} --ignore-not-found && \
-		echo "Waiting 30s for LB cleanup..." && sleep 30 && \
+		echo "Waiting 90s for LB cleanup..." && sleep 90 && \
 		helm uninstall srdp -n {{namespace}} || true && \
 		kubectl delete jobs --all -n {{namespace}} --ignore-not-found && \
-		kubectl delete pvc --all -n {{namespace}} --ignore-not-found
+		kubectl delete pvc --all -n {{namespace}} --ignore-not-found && \
+		echo "Waiting until the cloud volumes are deleted..." && \
+		{ [ -z "$(kubectl get pv -o name)" ] || kubectl wait --for=delete pv --all --timeout=300s; }
 
 # ─── Development ──────────────────────────────────────────────────────────────
 

@@ -373,15 +373,23 @@ That recipe deletes the Traefik LoadBalancer service so OVHcloud releases the lo
 Then `tofu destroy` removes the cluster, the node pool, the DuckLake bucket and its users.
 The state bucket stays, so the same recipes can build the cluster again.
 
+Check the OVHcloud Control Panel after the recipe.
+Public Cloud must show no instances, volumes, load balancers or gateways, because each of them costs money.
+`just prod-destroy` continues when `prod-uninstall` fails, so a volume can stay behind.
+In the live run, MKS left the gateway and the private network of the load balancer behind.
+Both have the name `k8s-cluster-<cluster ID>`.
+Delete the gateway first, and then the private network.
+
 If you prefer manual commands:
 
 ```bash
 export KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml
 kubectl delete svc srdp-traefik -n srdp --ignore-not-found
-sleep 30
+sleep 90
 helm uninstall srdp -n srdp
 kubectl delete jobs --all -n srdp
 kubectl delete pvc --all -n srdp
+kubectl wait --for=delete pv --all --timeout=300s
 cd deploy/opentofu/ovhcloud && source ./secrets.sh
 tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```

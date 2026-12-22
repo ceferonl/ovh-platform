@@ -111,11 +111,22 @@ The pull request of issue #66 holds the output.
   The reader key can list and read the DuckLake bucket, and it gets `403` on a write and on a delete.
   The writer key gets `403` on the state bucket.
 - The load balancer reports an IP address, not a hostname, so `just prod-get-values` works.
-@@LB@@
+- OVHcloud released the load balancer 66 seconds after the recipe deleted the Service.
+  The first version of `just prod-uninstall` waited 30 seconds, so it now waits 90 seconds.
+- A database volume was still there when the first `just prod-uninstall` ended.
+  The recipe now waits until the cloud volumes are gone.
+- `just prod-destroy` removed all 12 resources in 4 minutes and 15 seconds.
+  MKS left a gateway and a private network behind, which OpenTofu does not track.
+  The operator deletes both by hand, as `docs/06-deployment.md` describes.
+
+![The SRDP hub after login on the OVHcloud cluster](../images/ovhcloud-hub.jpg)
 
 ## Not verified
 
-@@NOTVERIFIED@@
+- Whether the chart changes from this run also work on the first install, without a retry.
+  They were found and applied during the run on an existing release.
+- Whether a node flavor smaller than `b3-8` carries SRDP.
+- Why Object Storage refused valid keys with `SignatureDoesNotMatch` for about two minutes.
 
 ## More Information
 
