@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 output "parent_name_servers" {
-  description = "Name servers of platform.cefero.nl. Set them as the delegation of platform.cefero.nl at the registrar of cefero.nl."
+  description = "Name servers of the parent zone. Set them as its delegation when another party hosts the domain above it."
   value       = sort(data.ovh_domain_zone.parent.name_servers)
 }
 

@@ -57,6 +57,8 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
 - C9. A second Traefik serves the operator routes.
   A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
 - C12. The zone is `platform.cefero.nl`.
+  Until its delegation at Antagonist is in place, pad C uses the test domain `demo-platform.eu`, which OVHcloud both registers and hosts.
+  The hub reads the domain from `padc_zone` in the `Justfile`, so a change of domain is one value there.
   The maintainer delegates it with NS records at Antagonist to OVHcloud, and that zone delegates one zone per environment.
   The maintainer orders the zones in the OVHcloud console, and OpenTofu manages the delegation and the DNS keys.
   Prod, stage and dev run next to each other on `prod.hhs.platform.cefero.nl`, `stage.hhs.platform.cefero.nl` and `dev.hhs.platform.cefero.nl`.
