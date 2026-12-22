@@ -56,8 +56,10 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
   Whether `disable_public_networking` makes the API private stays open, as the open points at the end of the section "Not verified" show.
 - C9. A second Traefik serves the operator routes.
   A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
-- C12. The domain is `platform.cefero.nl`.
-  The maintainer delegates it with NS records at one.com to a zone at OVHcloud, and OpenTofu manages that zone.
+- C12. The zone is `platform.cefero.nl`.
+  The maintainer delegates it with NS records at one.com to OVHcloud, and OpenTofu manages that zone.
+  Prod runs on `hhs.platform.cefero.nl`, and dev and stage run on `dev.hhs.platform.cefero.nl` and `stage.hhs.platform.cefero.nl`.
+  This keeps `platform.cefero.nl` free for another client or a landing page.
   The DNS-01 challenge for the `ops.` names and a host name for Headscale do not work with nip.io.
 
 ### Management path and infrastructure changes
