@@ -3,7 +3,7 @@ name: lighthouse-migrate-memory
 description: 'Moves the Claude Code auto-memory files of this repo to where they belong — an instruction, an issue, a doc, host.toml — or drops them, one group at a time with your agreement. Use at "migrate memory", "auto-memory", "what do I do with my memory files", or /lighthouse-migrate-memory. NOTE — not for a new rule: use /lighthouse-place-instruction for that.'
 disable-model-invocation: true
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
   origin: own
 ---

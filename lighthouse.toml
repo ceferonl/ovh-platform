@@ -20,6 +20,10 @@ blocked_external = "blocked-external"
 needs_session = "needs-session"
 needs_action = "needs-action"
 
+[init]
+# Deze repo gebruikt Renovate (renovate.json); init zaait geen .github/dependabot.yml.
+dependabot = false
+
 [test_gate]
 # The pack selector runs only the test files of the commit; CI runs the whole suite (CorneeldH/lighthouse#1094).
 # The extras match the CI test job, so the gate also works in a fresh worktree.

@@ -1,9 +1,12 @@
 #!/bin/bash
-# lighthouse: python@v0.29.0-dev.152
+# lighthouse: python@v0.29.0-dev.183
 # Stop hook: run `lighthouse imports check --lang python` at the end of a turn, so an import
 # of a third-party package that no manifest declares is caught while the session still has the
 # context (#383).
 # Matcher: "" — runs on every Stop.
+# Baseline: with .lighthouse/imports-baseline.toml (`lighthouse imports baseline`) a finding that
+# was there before the gate is labelled [baseline] and is reported without blocking; only a [new]
+# one blocks (#1042).
 # Blocking: exit 2 with the findings on stderr sends them back to the model, which fixes them
 # in the same session. Each finding line holds its rule ID (`<file>:<line>: <ID> <import> — <why>`).
 #
@@ -123,6 +126,11 @@ EOF
   ERR=$(cat "$ERR_FILE")
 
   if [ "$RC" -eq 0 ]; then
+    # Only findings of the baseline are left: they never block, but they are reported.
+    BASELINE_FINDINGS=$(printf '%s\n' "$OUT" | grep -E '^.+:[0-9]+: [^ ]+ .*\[baseline\]$')
+    if [ -n "$BASELINE_FINDINGS" ]; then
+      report "$HOOK_NAME: $(printf '%s\n' "$BASELINE_FINDINGS" | wc -l | tr -d ' ') undeclared import(s) from the baseline in $ROOT (known before the gate was adopted, not blocking). Declare them in a manifest and run lighthouse imports baseline to shrink .lighthouse/imports-baseline.toml."
+    fi
     exit 0
   fi
 
@@ -130,7 +138,7 @@ EOF
   # lighthouse that does not know `imports` says `unknown command` on stderr) is no verdict.
   FINDINGS=$(printf '%s\n' "$OUT" | grep -E '^.+:[0-9]+: [^ ]+ ' | grep -v '^COULD NOT CHECK')
   if [ "$RC" -eq 1 ] && [ -n "$FINDINGS" ]; then
-    echo "$HOOK_NAME: imports in $ROOT that no manifest declares (blocking rules: $BLOCKING_RULES)." >&2
+    echo "$HOOK_NAME: imports in $ROOT that no manifest declares (blocking rules: $BLOCKING_RULES). [new] blocks; [baseline] was there before the gate and does not." >&2
     echo "Declare the dependency in its manifest — do not remove the import to silence the check." >&2
     echo "" >&2
     printf '%s\n' "$OUT" >&2

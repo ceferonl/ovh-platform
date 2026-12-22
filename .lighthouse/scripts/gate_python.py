@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# lighthouse: python@v0.29.0-dev.152
+# lighthouse: python@v0.29.0-dev.183
 """Python selector for the test gate: run a command on the tests that belong to the commit.
 
 Usage: `gate_python.py [--tests DIR]... -- CMD...`, for example
