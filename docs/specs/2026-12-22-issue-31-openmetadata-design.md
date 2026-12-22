@@ -303,6 +303,9 @@ De rest van het ontwerp vermijdt de bekende problemen.
 - Er is geen hostpoort.
 - Elasticsearch draait met `discovery.type=single-node`. De bootstrap-checks, waaronder `vm.max_map_count`, geven dan alleen een waarschuwing (docs).
 
+Zodra de lease uit de [spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md) bestaat, draaien de setup en de check op de Beelink met `just beelink-run hhs-openmetadata-setup` en `just beelink-run hhs-check-openmetadata`.
+De regels uit §4 staan dan in de `.env` van de stack-eigenaar.
+
 Het starten onder rootless Podman is ongetest.
 Het vrije geheugen van de Beelink is voor deze spec niet gemeten.
 
