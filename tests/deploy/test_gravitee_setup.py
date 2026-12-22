@@ -111,7 +111,7 @@ def test_spec_without_oeapi_paths_fails() -> None:
 
 def test_plan_reads_client_id_claim() -> None:
     """A Zitadel token has no azp and its aud is the project ID."""
-    config = gs.jwt_plan(JWKS_URL)["security"]["configuration"]
+    config = gs.jwt_plan(JWKS_URL, None)["security"]["configuration"]
     assert config["clientIdClaim"] == "client_id"
     assert config["resolverParameter"] == JWKS_URL
     assert config["propagateAuthHeader"] is True
@@ -119,27 +119,27 @@ def test_plan_reads_client_id_claim() -> None:
 
 def test_plan_limits_the_rate() -> None:
     """Each subscription gets 60 calls per minute."""
-    rate = _policies(gs.jwt_plan(JWKS_URL))["rate-limit"]["rate"]
+    rate = _policies(gs.jwt_plan(JWKS_URL, None))["rate-limit"]["rate"]
     assert (rate["limit"], rate["periodTime"], rate["periodTimeUnit"]) == (60, 1, "MINUTES")
 
 
 def test_plan_passes_only_oeapi_paths() -> None:
     """The gateway refuses the platform paths of the app, which have no own authorization."""
-    whitelist = _policies(gs.jwt_plan(JWKS_URL))["resource-filtering"]["whitelist"]
+    whitelist = _policies(gs.jwt_plan(JWKS_URL, None))["resource-filtering"]["whitelist"]
     patterns = {rule["pattern"] for rule in whitelist}
     assert patterns == {"/persons", "/persons/**", "/organisations", "/organisations/**"}
 
 
 def test_path_filter_runs_before_rate_limit() -> None:
     """A refused path does not count against the rate limit."""
-    (flow,) = gs.jwt_plan(JWKS_URL)["flows"]
+    (flow,) = gs.jwt_plan(JWKS_URL, None)["flows"]
     assert [step["policy"] for step in flow["request"]] == ["resource-filtering", "rate-limit"]
 
 
 def test_page_carries_the_spec_as_json() -> None:
     """The SWAGGER page holds the filtered spec and is public."""
     spec = gs.oeapi_spec(ROUTER_SPEC, GATEWAY_URL)
-    page = gs.swagger_page(spec)
+    page = gs.swagger_page(spec, "OEAPI")
     assert (page["type"], page["visibility"]) == ("SWAGGER", "PUBLIC")
     assert json.loads(page["content"]) == spec
 
@@ -147,7 +147,13 @@ def test_page_carries_the_spec_as_json() -> None:
 def test_publish_body_drops_read_only_fields() -> None:
     """The update body has no read-only field and publishes the API."""
     api = {"id": "x", "name": "OEAPI", "state": "STOPPED", "deploymentState": "NEED_REDEPLOY", "visibility": "PRIVATE"}
-    assert gs.publish_body(api) == {"name": "OEAPI", "visibility": "PUBLIC", "lifecycleState": "PUBLISHED"}
+    assert gs.publish_body(api, gs.V1) == {
+        "name": "OEAPI",
+        "visibility": "PUBLIC",
+        "lifecycleState": "PUBLISHED",
+        "apiVersion": "1",
+        "description": gs.V1.description,
+    }
 
 
 def test_retry_returns_after_failures() -> None:
@@ -179,7 +185,7 @@ def test_retry_gives_up_after_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_endpoint_names_are_unique() -> None:
     """Gravitee refuses an endpoint with the name of its group."""
-    (group,) = gs.api_definition()["endpointGroups"]
+    (group,) = gs.api_definition(gs.V1)["endpointGroups"]
     (endpoint,) = group["endpoints"]
     assert group["name"] != endpoint["name"]
     assert endpoint["configuration"]["target"] == "http://api:8000"
@@ -187,9 +193,85 @@ def test_endpoint_names_are_unique() -> None:
 
 def test_v1_keeps_the_old_route() -> None:
     """Version 1 proxies /oeapi to the router with the old JWT and filter steps."""
-    api = gs.api_definition()
-    plan = gs.jwt_plan(JWKS_URL)
+    api = gs.api_definition(gs.V1)
+    plan = gs.jwt_plan(JWKS_URL, gs.V1.retirement)
     assert api["listeners"] == V1_LISTENERS
     assert api["endpointGroups"] == V1_ENDPOINT_GROUPS
     assert plan["security"] == V1_SECURITY
     assert plan["flows"][0]["request"] == V1_REQUEST_STEPS
+
+
+def test_versions_have_own_paths() -> None:
+    """Each version listens on its own context path, both on the one router."""
+    paths = [gs.api_definition(v)["listeners"][0]["paths"] for v in gs.VERSIONS]
+    assert paths == [[{"path": "/oeapi"}], [{"path": "/v2/oeapi"}]]
+    targets = {
+        gs.api_definition(v)["endpointGroups"][0]["endpoints"][0]["configuration"]["target"] for v in gs.VERSIONS
+    }
+    assert targets == {"http://api:8000"}
+
+
+def test_versions_share_jwt_and_limit() -> None:
+    """Both versions have the same JWT check, path filter and rate limit."""
+    v1, v2 = (gs.jwt_plan(JWKS_URL, v.retirement) for v in gs.VERSIONS)
+    assert v1["security"] == v2["security"]
+    assert v1["flows"][0]["request"] == v2["flows"][0]["request"]
+
+
+def test_v1_sends_deprecation_and_sunset() -> None:
+    """The old version announces its retirement with dated headers."""
+    (flow,) = gs.jwt_plan(JWKS_URL, gs.V1.retirement)["flows"]
+    (step,) = flow["response"]
+    assert step["policy"] == "transform-headers"
+    assert step["configuration"]["addHeaders"] == [
+        {"name": "Deprecation", "value": "@1797897600"},
+        {"name": "Sunset", "value": "Wed, 30 Jun 2027 23:59:59 GMT"},
+    ]
+
+
+def test_v2_plan_has_no_deprecation() -> None:
+    """The new version adds no response header."""
+    (flow,) = gs.jwt_plan(JWKS_URL, gs.V2.retirement)["flows"]
+    assert flow["response"] == []
+
+
+def test_version_spec_points_at_its_path() -> None:
+    """Each portal page has its own server URL and version."""
+    spec = gs.version_spec(ROUTER_SPEC, gs.V2, "srdp.localhost")
+    assert spec["servers"] == [{"url": "https://gateway.srdp.localhost/v2/oeapi"}]
+    assert spec["info"]["version"] == "2"
+
+
+def test_v1_spec_marks_operations_deprecated() -> None:
+    """Swagger UI shows every operation of version 1 as deprecated, none of version 2."""
+    v1 = gs.version_spec(ROUTER_SPEC, gs.V1, "srdp.localhost")
+    v2 = gs.version_spec(ROUTER_SPEC, gs.V2, "srdp.localhost")
+    assert all(op["deprecated"] for item in v1["paths"].values() for op in item.values())
+    assert not any("deprecated" in op for item in v2["paths"].values() for op in item.values())
+
+
+def test_version_spec_keeps_its_input() -> None:
+    """Building a spec leaves the router document unchanged."""
+    before = json.dumps(ROUTER_SPEC)
+    gs.version_spec(ROUTER_SPEC, gs.V1, "srdp.localhost")
+    assert json.dumps(ROUTER_SPEC) == before
+
+
+def test_versions_have_own_pages() -> None:
+    """The portal holds one page per version, under a unique name."""
+    names = [gs.swagger_page({}, v.page_name)["name"] for v in gs.VERSIONS]
+    assert names == ["OEAPI", "OEAPI v2"]
+
+
+def test_republish_sets_the_version() -> None:
+    """A stack with the old apiVersion 6.0 gets the version of V1."""
+    api = {"id": "x", "name": "OEAPI", "apiVersion": "6.0", "visibility": "PUBLIC"}
+    body = gs.publish_body(api, gs.V1)
+    assert (body["apiVersion"], body["description"]) == ("1", gs.V1.description)
+
+
+def test_old_version_needs_publish() -> None:
+    """A published API with apiVersion 6.0 still needs the PUT."""
+    api = {"lifecycleState": "PUBLISHED", "visibility": "PUBLIC", "apiVersion": "6.0", "description": gs.V1.description}
+    assert gs.needs_publish(api, gs.V1)
+    assert not gs.needs_publish({**api, "apiVersion": "1"}, gs.V1)
