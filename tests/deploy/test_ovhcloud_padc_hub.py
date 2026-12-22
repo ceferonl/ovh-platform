@@ -55,3 +55,37 @@ def test_hub_zone_has_no_wildcard() -> None:
 def test_hub_state_is_local() -> None:
     """The hub keeps local state until it has a state bucket of its own."""
     assert 'backend "local" {}' in (HUB_DIR / "versions.tf").read_text()
+
+
+DNS_RECORD_ACTIONS = {
+    "dnsZone:apiovh:get",
+    "dnsZone:apiovh:record/get",
+    "dnsZone:apiovh:record/create",
+    "dnsZone:apiovh:record/edit",
+    "dnsZone:apiovh:record/delete",
+    "dnsZone:apiovh:refresh",
+}
+
+
+def test_dns_key_actions_are_records_only() -> None:
+    """The DNS keys may read the zone and manage records, and nothing else."""
+    keys = (HUB_DIR / "keys.tf").read_text()
+    actions = re.search(r"dns_record_actions\s*=\s*\[([^\]]*)\]", keys, re.DOTALL)
+    assert actions
+    assert set(re.findall(r'"([^"]+)"', actions[1])) == DNS_RECORD_ACTIONS
+
+
+def test_dns_key_policy_is_own_zone_only() -> None:
+    """Each policy names one resource: the zone of its own environment."""
+    keys = (HUB_DIR / "keys.tf").read_text()
+    policy = re.search(r'resource "ovh_iam_policy" "dns" \{.*?\n\}', keys, re.DOTALL)
+    assert policy
+    assert re.search(r"resources\s*=\s*\[ovh_domain_zone\.env\[each\.key\]\.urn\]", policy[0])
+    assert "ovh_domain_zone.parent" not in policy[0]
+    assert "for_each = local.env_zones" in policy[0]
+
+
+def test_dns_key_identity_is_its_client() -> None:
+    """Each policy binds only the OAuth2 client of its own environment."""
+    keys = (HUB_DIR / "keys.tf").read_text()
+    assert re.search(r"identities\s*=\s*\[ovh_me_api_oauth2_client\.dns\[each\.key\]\.identity\]", keys)
