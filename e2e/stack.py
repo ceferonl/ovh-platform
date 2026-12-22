@@ -11,7 +11,7 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
 from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from etl.orchestration import ACTIVE_RUN_STATUSES, CDC_SCHEDULE_NAME, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
 
 DAGSTER_CONTAINER = "srdp-dagster-code-hhs"
@@ -19,6 +19,7 @@ API_CONTAINER = "srdp-api"
 REPOSITORY_TAG = ".dagster/repository"
 SENSOR_TAG = "dagster/sensor_name"
 RUN_WINDOW = 100
+SCHEDULE_NOT_FOUND = "ScheduleNotFoundError"
 ERROR_PREFIX = b"ERROR "
 TERMINAL_STATUSES = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
 
@@ -340,7 +341,7 @@ def _check_typename(result: _Typed, expected: str, action: str) -> None:
 
 
 class Chain:
-    """Start and watch the HHs chain job and its schedule."""
+    """Start and watch the HHs chain job and the schedules of its code location."""
 
     def __init__(self, graphql: GraphQL, limits: RunLimits, clock: Clock) -> None:
         """Store the GraphQL caller, the timeouts and the clock."""
@@ -353,21 +354,29 @@ class Chain:
         return {"tags": [{"key": REPOSITORY_TAG, "value": f"{REPOSITORY_NAME}@{CODE_LOCATION_NAME}"}]}
 
     @staticmethod
-    def _schedule_selector() -> dict[str, str]:
+    def _schedule_selector(name: str) -> dict[str, str]:
         return {
             "repositoryLocationName": CODE_LOCATION_NAME,
             "repositoryName": REPOSITORY_NAME,
-            "scheduleName": CHAIN_SCHEDULE_NAME,
+            "scheduleName": name,
         }
 
-    def pause_schedule(self) -> None:
-        """Stop the chain schedule.
+    def pause_schedule(self, name: str) -> bool:
+        """Stop a schedule of the code location.
+
+        Args:
+            name: Name of the schedule.
+
+        Returns:
+            False when the schedule is the CDC schedule and the stack runs without the CDC overlay.
 
         Raises:
             StackError: Dagster did not return the success type.
         """
-        selector = {"selector": self._schedule_selector()}
+        selector = {"selector": self._schedule_selector(name)}
         found = _Schedule.model_validate(self._graphql(SCHEDULE_ID, selector)["scheduleOrError"])
+        if name == CDC_SCHEDULE_NAME and found.typename == SCHEDULE_NOT_FOUND:
+            return False
         _check_typename(found, "Schedule", "scheduleOrError")
         if found.scheduleState is None:
             msg = "scheduleOrError returned no scheduleState"
@@ -375,14 +384,18 @@ class Chain:
         stopped = self._graphql(STOP_SCHEDULE, {"id": found.scheduleState.id})
         result = _Typed.model_validate(stopped["stopRunningSchedule"])
         _check_typename(result, "ScheduleStateResult", "stopRunningSchedule")
+        return True
 
-    def resume_schedule(self) -> None:
-        """Reset the chain schedule to the state in the code.
+    def resume_schedule(self, name: str) -> None:
+        """Reset a schedule of the code location to the state in the code.
+
+        Args:
+            name: Name of the schedule.
 
         Raises:
             StackError: Dagster did not return the success type.
         """
-        reset = self._graphql(RESET_SCHEDULE, {"selector": self._schedule_selector()})
+        reset = self._graphql(RESET_SCHEDULE, {"selector": self._schedule_selector(name)})
         result = _Typed.model_validate(reset["resetSchedule"])
         _check_typename(result, "ScheduleStateResult", "resetSchedule")
 
@@ -503,19 +516,27 @@ class Chain:
 
 
 @contextmanager
+def _paused(chain: Chain, name: str) -> Generator[None]:
+    """Stop one schedule for the block and reset it afterwards."""
+    paused = chain.pause_schedule(name)
+    try:
+        yield
+    finally:
+        if paused:
+            chain.resume_schedule(name)
+
+
+@contextmanager
 def stopped_schedule(chain: Chain) -> Generator[frozenset[str]]:
-    """Stop the chain schedule for the block and reset it afterwards.
+    """Stop the chain and CDC schedules for the block and reset them afterwards.
 
     Args:
-        chain: Chain that controls the schedule.
+        chain: Chain that controls the schedules.
 
     Yields:
         Run ids of the code location after the last active run ended.
     """
-    chain.pause_schedule()
-    try:
+    with _paused(chain, CHAIN_SCHEDULE_NAME), _paused(chain, CDC_SCHEDULE_NAME):
         chain.settle()
         chain.wait_idle()
         yield chain.location_run_ids()
-    finally:
-        chain.resume_schedule()

@@ -219,7 +219,7 @@ just beelink-run hhs-demo
 ```
 
 Elke run begint met `seed reset` en wist dus de demodata.
-Het script pauzeert de schedule tijdens de run.
+Het script pauzeert `hhs_hr_chain_schedule` en `hhs_hr_cdc_schedule` tijdens de run.
 Draai `just hhs-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
 Het script heeft het secretbestand `~/.config/srdp-hhs/zitadel-service-accounts.secrets` nodig (#64).
 `just beelink-zitadel` maakt dit bestand aan.

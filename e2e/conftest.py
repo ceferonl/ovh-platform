@@ -39,7 +39,7 @@ def chain(runner: Runner) -> Chain:
 
 @pytest.fixture(scope="session", autouse=True)
 def known_run_ids(chain: Chain) -> Iterator[set[str]]:
-    """Stop the chain schedule for the whole run and yield the run ids from before the run."""
+    """Stop the chain and CDC schedules for the whole run and yield the run ids from before the run."""
     with stopped_schedule(chain) as snapshot:
         yield set(snapshot)
 

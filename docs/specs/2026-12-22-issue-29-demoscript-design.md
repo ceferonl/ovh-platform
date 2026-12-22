@@ -150,6 +150,11 @@ Een fixture met scope `session` pauzeert alleen de schedule:
 `resetSchedule` geeft de schedule de stand uit de code, en dat is `RUNNING`.
 Zo herstelt een volgende doorloop ook een schedule die na een harde afbreking uit bleef staan.
 Een schedule die iemand met de hand had uitgezet, staat na de suite dus weer aan.
+
+De fixture doet hetzelfde met `hhs_hr_cdc_schedule` uit #102.
+Die schedule start elke tien minuten een CDC-run in dezelfde code location, en zo'n run zou als vreemd tellen (§8).
+De Beelink laadt de overlay van pad D altijd, dus daar bestaat de schedule.
+Zonder die overlay geeft Dagster `ScheduleNotFoundError`, en dan slaat de fixture alleen deze schedule over.
 Tussen de twee doorlopen staat de schedule kort aan, en stap 3 van de fixture wacht dan op een run die daar begon.
 
 De teardown staat in een `try/finally` rond stap 2 tot en met 5, zodat een timeout in stap 3 de schedule ook herstelt.

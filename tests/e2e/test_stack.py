@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 
 from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME
+from etl.orchestration import ACTIVE_RUN_STATUSES, CDC_SCHEDULE_NAME, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from stack import (
     ACTIVE_RUNS,
     CHECK_EXECUTIONS,
@@ -116,8 +116,23 @@ def ok(name: str, typename: str) -> Mapping[str, object]:
     return {name: {"__typename": typename}}
 
 
-def schedule_found() -> Mapping[str, object]:
-    return {"scheduleOrError": {"__typename": "Schedule", "scheduleState": {"id": "sched-1"}}}
+def schedule_found(state_id: str = "sched-1") -> Mapping[str, object]:
+    return {"scheduleOrError": {"__typename": "Schedule", "scheduleState": {"id": state_id}}}
+
+
+def schedule_missing() -> Mapping[str, object]:
+    return {"scheduleOrError": {"__typename": "ScheduleNotFoundError"}}
+
+
+def schedule_names(graphql: "FakeGraphQL", document: str) -> list[object]:
+    """Return the schedule name of each call of a document, in call order."""
+    names: list[object] = []
+    for called, variables in graphql.calls:
+        if called == document:
+            selector = variables["selector"]
+            assert isinstance(selector, Mapping)
+            names.append(selector["scheduleName"])
+    return names
 
 
 def make_chain(graphql: FakeGraphQL, clock: FakeClock) -> Chain:
@@ -250,7 +265,7 @@ def test_wait_idle_timeout_names_run() -> None:
 
 def _schedule_graphql(log: list[str] | None = None) -> FakeGraphQL:
     graphql = FakeGraphQL(log)
-    graphql.add(SCHEDULE_ID, schedule_found())
+    graphql.add(SCHEDULE_ID, schedule_found("sched-1"), schedule_found("sched-2"))
     graphql.add(STOP_SCHEDULE, ok("stopRunningSchedule", "ScheduleStateResult"))
     graphql.add(RESET_SCHEDULE, ok("resetSchedule", "ScheduleStateResult"))
     graphql.add(ACTIVE_RUNS, runs())
@@ -269,12 +284,76 @@ def test_paused_schedule_settles_then_waits() -> None:
     assert log == [
         SCHEDULE_ID,
         STOP_SCHEDULE,
+        SCHEDULE_ID,
+        STOP_SCHEDULE,
         "sleep",
         ACTIVE_RUNS,
         LOCATION_RUNS,
         RESET_SCHEDULE,
+        RESET_SCHEDULE,
     ]
-    assert graphql.calls[1][1] == {"id": "sched-1"}
+
+
+def test_both_schedules_stop_and_resume() -> None:
+    """The chain schedule and the CDC schedule both stop, and both are reset."""
+    graphql = _schedule_graphql()
+    with stopped_schedule(make_chain(graphql, FakeClock())):
+        assert schedule_names(graphql, SCHEDULE_ID) == [CHAIN_SCHEDULE_NAME, CDC_SCHEDULE_NAME]
+        stopped = [variables for document, variables in graphql.calls if document == STOP_SCHEDULE]
+        assert stopped == [{"id": "sched-1"}, {"id": "sched-2"}]
+    assert sorted(map(str, schedule_names(graphql, RESET_SCHEDULE))) == [CDC_SCHEDULE_NAME, CHAIN_SCHEDULE_NAME]
+
+
+def test_missing_cdc_schedule_is_skipped() -> None:
+    """A stack without the CDC overlay has no CDC schedule to stop or reset."""
+    graphql = _schedule_graphql()
+    graphql.answers[SCHEDULE_ID].clear()
+    graphql.add(SCHEDULE_ID, schedule_found(), schedule_missing())
+    with stopped_schedule(make_chain(graphql, FakeClock())):
+        assert graphql.documents().count(STOP_SCHEDULE) == 1
+    assert schedule_names(graphql, RESET_SCHEDULE) == [CHAIN_SCHEDULE_NAME]
+
+
+def test_missing_chain_schedule_fails() -> None:
+    """The demo needs the chain schedule, so its absence is an error."""
+    graphql = _schedule_graphql()
+    graphql.answers[SCHEDULE_ID].clear()
+    graphql.add(SCHEDULE_ID, schedule_missing())
+    with (
+        pytest.raises(StackError, match="ScheduleNotFoundError"),
+        stopped_schedule(make_chain(graphql, FakeClock())),
+    ):
+        pytest.fail("body must not run")
+
+
+def test_cdc_pause_error_resumes_chain() -> None:
+    """A failed stop of the CDC schedule still resets the chain schedule."""
+    graphql = _schedule_graphql()
+    graphql.answers[STOP_SCHEDULE].clear()
+    graphql.add(
+        STOP_SCHEDULE,
+        ok("stopRunningSchedule", "ScheduleStateResult"),
+        ok("stopRunningSchedule", "UnauthorizedError"),
+    )
+    with (
+        pytest.raises(StackError, match="UnauthorizedError"),
+        stopped_schedule(make_chain(graphql, FakeClock())),
+    ):
+        pytest.fail("body must not run")
+    assert schedule_names(graphql, RESET_SCHEDULE) == [CHAIN_SCHEDULE_NAME]
+
+
+def test_chain_reset_error_still_resets_cdc() -> None:
+    """A failed reset of one schedule does not skip the reset of the other."""
+    graphql = _schedule_graphql()
+    graphql.answers[RESET_SCHEDULE].clear()
+    graphql.add(RESET_SCHEDULE, ok("resetSchedule", "PythonError"))
+    with (
+        pytest.raises(StackError, match="PythonError"),
+        stopped_schedule(make_chain(graphql, FakeClock())),
+    ):
+        pass
+    assert sorted(map(str, schedule_names(graphql, RESET_SCHEDULE))) == [CDC_SCHEDULE_NAME, CHAIN_SCHEDULE_NAME]
 
 
 def _fail_inside(chain: Chain) -> None:
@@ -306,7 +385,7 @@ def test_schedule_lookup_error_names_typename() -> None:
     graphql = FakeGraphQL()
     graphql.add(SCHEDULE_ID, {"scheduleOrError": {"__typename": "PythonError"}})
     with pytest.raises(StackError, match="PythonError"):
-        make_chain(graphql, FakeClock()).pause_schedule()
+        make_chain(graphql, FakeClock()).pause_schedule(CHAIN_SCHEDULE_NAME)
 
 
 def test_pause_error_names_typename() -> None:
@@ -315,7 +394,7 @@ def test_pause_error_names_typename() -> None:
     graphql.add(SCHEDULE_ID, schedule_found())
     graphql.add(STOP_SCHEDULE, ok("stopRunningSchedule", "UnauthorizedError"))
     with pytest.raises(StackError, match="UnauthorizedError"):
-        make_chain(graphql, FakeClock()).pause_schedule()
+        make_chain(graphql, FakeClock()).pause_schedule(CHAIN_SCHEDULE_NAME)
 
 
 def test_resume_error_names_typename() -> None:
@@ -323,7 +402,7 @@ def test_resume_error_names_typename() -> None:
     graphql = FakeGraphQL()
     graphql.add(RESET_SCHEDULE, ok("resetSchedule", "PythonError"))
     with pytest.raises(StackError, match="PythonError"):
-        make_chain(graphql, FakeClock()).resume_schedule()
+        make_chain(graphql, FakeClock()).resume_schedule(CHAIN_SCHEDULE_NAME)
 
 
 def test_latest_check_parses_execution() -> None:
