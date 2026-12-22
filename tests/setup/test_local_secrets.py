@@ -665,3 +665,148 @@ def test_compose_hhs_saves_project_and_secrets(tmp_path: Path, monkeypatch: pyte
     accounts = secrets_dir / "zitadel-service-accounts.secrets"
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
     assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_NO_ROLE") == "hhs-demo-norole"
+
+
+OM_ROUTES = (
+    'http:\n  routers:\n    oauth2-proxy-openmetadata:\n      service: "oauth2-proxy"\n'
+    "      rule: 'Host(`openmetadata.{{ env \"SRDP_DOMAIN\" }}`) && PathPrefix(`/oauth2/`)'\n"
+    "    openmetadata:\n      rule: 'Host(`openmetadata.{{ env \"SRDP_DOMAIN\" }}`)'\n"
+)
+OM_SECRET_NAMES = ("OPENMETADATA_DB_PASSWORD", "OPENMETADATA_ADMIN_PASSWORD", "OPENMETADATA_FERNET_KEY")
+
+
+def test_extra_router_hosts_are_found() -> None:
+    """Only a router named oauth2-proxy-* gives a callback host."""
+    assert local_secrets.extra_gated_hosts(OM_ROUTES, "example.test") == ["openmetadata.example.test"]
+
+
+def test_oidc_gets_the_extra_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ensure_compose_oidc hands provision_oidc the srdp.yml hosts plus openmetadata.<domain>."""
+    env_path = tmp_path / ".env"
+    env_path.write_text("A=1\n")
+    dynamic = tmp_path / "dynamic"
+    dynamic.mkdir()
+    (dynamic / "hhs-openmetadata.yml").write_text(OM_ROUTES)
+    seen: list[list[str]] = []
+
+    def provision(_api: object, hosts: list[str], _stored: str | None) -> None:
+        seen.append(hosts)
+
+    monkeypatch.setattr(local_secrets, "TRAEFIK_DYNAMIC_DIR", dynamic)
+    monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_a: object())
+    monkeypatch.setattr(local_secrets, "provision_oidc", provision)
+
+    local_secrets.ensure_compose_oidc(env_path, "example.test")
+
+    hosts = seen[0]
+    srdp_hosts = local_secrets.compose_gated_hosts(local_secrets.TRAEFIK_ROUTES.read_text(), "example.test")
+    assert hosts[: len(srdp_hosts)] == srdp_hosts
+    assert "openmetadata.example.test" in hosts
+    assert len(hosts) == len(set(hosts))
+
+
+def test_om_on_adds_profile_and_secrets() -> None:
+    """A new .env gets the profile, the sensor off and three fresh secrets of the right shape."""
+    values = local_secrets.openmetadata_env("COMPOSE_PROFILES=s3\n", "", "on")
+
+    assert values["COMPOSE_PROFILES"] == "s3,openmetadata"
+    assert values["OPENMETADATA_ENABLED"] == "false"
+    assert len(values["OPENMETADATA_DB_PASSWORD"]) >= 24
+    assert len(base64.urlsafe_b64decode(values["OPENMETADATA_FERNET_KEY"])) == 32
+    pw = values["OPENMETADATA_ADMIN_PASSWORD"]
+    assert 8 <= len(pw) <= 56
+    assert any(c.isupper() for c in pw)
+    assert any(c.islower() for c in pw)
+    assert any(c.isdigit() for c in pw)
+    assert any(c in "!@#" for c in pw)
+    assert "$" not in pw
+
+
+def test_om_rerun_keeps_profile_once() -> None:
+    """A rerun keeps one openmetadata profile and the sensor setting."""
+    text = "COMPOSE_PROFILES=s3,openmetadata\nOPENMETADATA_ENABLED=true\n"
+
+    values = local_secrets.openmetadata_env(text, "", "on")
+
+    assert values["COMPOSE_PROFILES"] == "s3,openmetadata"
+    assert values["OPENMETADATA_ENABLED"] == "true"
+
+
+def test_om_stored_secrets_win_over_new() -> None:
+    """A fresh .env takes the secrets from openmetadata.secrets."""
+    stored = (
+        "OPENMETADATA_DB_PASSWORD=d\nOPENMETADATA_ADMIN_EMAIL=admin@open-metadata.org\n"
+        "OPENMETADATA_ADMIN_PASSWORD=a\nOPENMETADATA_FERNET_KEY=f\n"
+    )
+
+    values = local_secrets.openmetadata_env("", stored, "on")
+
+    assert tuple(values[name] for name in OM_SECRET_NAMES) == ("d", "a", "f")
+
+
+def test_om_env_values_win_over_stored() -> None:
+    """A value in .env wins over the secrets file."""
+    values = local_secrets.openmetadata_env("OPENMETADATA_ADMIN_PASSWORD=e\n", "OPENMETADATA_ADMIN_PASSWORD=a\n", "on")
+
+    assert values["OPENMETADATA_ADMIN_PASSWORD"] == "e"  # noqa: S105  # test value
+
+
+def test_om_sensor_on_sets_enabled() -> None:
+    """The mode sensor=on switches the sensor on."""
+    assert local_secrets.openmetadata_env("", "", "sensor=on")["OPENMETADATA_ENABLED"] == "true"
+
+
+def test_om_off_keeps_other_profiles() -> None:
+    """The mode off removes only the openmetadata profile and leaves the secrets out."""
+    values = local_secrets.openmetadata_env("COMPOSE_PROFILES=s3,openmetadata\n", "", "off")
+
+    assert values == {"COMPOSE_PROFILES": "s3", "OPENMETADATA_ENABLED": "false"}
+
+
+def test_om_unknown_mode_is_refused() -> None:
+    """A mode outside the list stops with the bad value in the message."""
+    with pytest.raises(ValueError, match="sensor=off"):
+        local_secrets.openmetadata_env("", "", "sensor=off")
+
+
+def test_om_env_writes_private_secrets(tmp_path: Path) -> None:
+    """The secrets file is 0600, holds the e-mail next to the password and equals the .env values."""
+    env_path = tmp_path / ".env"
+    env_path.write_text("A=1\n")
+    secrets_dir = tmp_path / "secrets"
+
+    local_secrets.ensure_openmetadata_env(env_path, secrets_dir, "on")
+
+    file = secrets_dir / "openmetadata.secrets"
+    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(secrets_dir.stat().st_mode) == 0o700
+    assert local_secrets.env_value(file.read_text(), "OPENMETADATA_ADMIN_EMAIL") == "admin@open-metadata.org"
+    for name in OM_SECRET_NAMES:
+        assert local_secrets.env_value(file.read_text(), name) == local_secrets.env_value(env_path.read_text(), name)
+    assert local_secrets.env_value(env_path.read_text(), "A") == "1"
+
+
+def test_om_off_leaves_the_secrets_file(tmp_path: Path) -> None:
+    """The mode off writes no secrets file."""
+    env_path = tmp_path / ".env"
+    env_path.write_text("COMPOSE_PROFILES=openmetadata\n")
+
+    local_secrets.ensure_openmetadata_env(env_path, tmp_path / "secrets", "off")
+
+    assert not (tmp_path / "secrets" / "openmetadata.secrets").exists()
+    assert local_secrets.env_value(env_path.read_text(), "COMPOSE_PROFILES") == ""
+
+
+def test_om_cli_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI step expands ~ in the secrets dir, so no ./~ directory appears."""
+    work = tmp_path / "work"
+    work.mkdir()
+    env_path = work / ".env"
+    env_path.write_text("A=1\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(work)
+
+    local_secrets.main(["openmetadata-env", str(env_path), "~/.config/srdp-hhs", "on"])
+
+    assert (tmp_path / ".config/srdp-hhs/openmetadata.secrets").exists()
+    assert not (work / "~").exists()
