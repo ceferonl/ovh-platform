@@ -281,7 +281,7 @@ def test_soap_events_dump_keeps_the_password_in_the_container() -> None:
     """The dump builds its client config in the container and uses unique separators."""
     dry_run = run_just("--dry-run", "hhs-soap-events", "dump").stderr
     assert "exec -T kafka bash -c" in dry_run
-    assert "$KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG" in dry_run
+    assert "${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%%" in dry_run
     assert "KAFKA_ADMIN_PASSWORD" not in dry_run
     for option in ("--from-beginning --timeout-ms 10000", "print.headers=true", 'headers.separator="|#|"'):
         assert option in dry_run, option

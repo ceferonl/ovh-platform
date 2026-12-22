@@ -32,3 +32,5 @@ Measurement (image `dhi.io/kafka:4.4.0@sha256:2d5d8599...`, `docker run --rm`, n
 
 Tests added: `test_soap_events_config_holds_only_admin`, `test_soap_events_dump_reads_both_topics_on_error` (dry-run text checks).
 Command `uv run pytest tests/deploy/test_compose_pad_d.py tests/deploy/test_compose_beelink.py -q`: all pass. ruff and `lighthouse imports check` clean.
+
+Follow-up: the first fix commit left `test_soap_events_dump_keeps_the_password_in_the_container` red (it matched the old variable text). Corrected in a second commit; full run green.
