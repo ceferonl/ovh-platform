@@ -37,9 +37,9 @@ def _contract(
     employee_id: str,
     org_unit_id: str,
     fte: str,
+    *,
     start_date: date = OPEN_START,
     end_date: date | None = None,
-    *,
     is_current: bool = True,
 ) -> dict[str, object]:
     return {
