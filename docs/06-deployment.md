@@ -330,15 +330,19 @@ Push a tag with the form `hhs-vX.Y.Z` for a stable release.
 Push a tag with the form `hhs-vX.Y.Z-rc.N` for a release candidate.
 The workflow refuses any other tag that starts with `hhs-v`.
 A stable tag must point at a commit on `main`.
+The workflow runs this check from the tagged commit, so protect stable `hhs-v*` tags with a GitHub tag ruleset.
 A release candidate tag can point at a commit on a branch.
 A version tag never moves.
 A fix gets a new version, for example `-rc.2` after `-rc.1`.
 
 The version after `hhs-v` is the chart version and the HHs version.
 The chart `appVersion` stays the SRDP version.
-An image with `hhs: true` takes the chart version as its tag.
-Every other image takes `appVersion` as its tag.
+The `srdp.image` helper renders the images of the chart's own templates, such as `api`, `hub` and `srdp-setup`.
+For these images, an image with `hhs: true` takes the chart version as its tag.
+The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
+An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
+The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
 ### What the workflow publishes
 
