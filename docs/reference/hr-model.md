@@ -120,7 +120,7 @@ Zilver is `silver.hr_organisation`, goud is `gold.hr_organisation`.
 | `org_unit_id` | `organisationId` en `primaryCode` | `org_unit_id` | Uniek. `organisationId` is een vaste uuid, afgeleid van de code (`oeapi-mapping.md`). |
 | `naam` | `name` | `name` | Verplicht. |
 | `afkorting` | `shortName` | `short_name` | Optioneel. |
-| `parent_id` | `parentId` | `parent_org_unit_id` | Precies één eenheid zonder parent. Geen cycli. `parentId` is een vaste uuid, afgeleid van de code (`oeapi-mapping.md`). |
+| `parent_id` | `parentId` | `parent_org_unit_id` | Precies één eenheid zonder parent. Geen cycli. Zilver toetst met `parent_unknown` of de parent een geldige eenheid is. Goud toetst de boomregels met de check `organisation_tree_is_valid`. `parentId` is een vaste uuid, afgeleid van de code (`oeapi-mapping.md`). |
 | `type` | `organisationType` | `org_unit_type`, `hierarchy_level` | `hierarchy_level` is 0 voor `root`, 1 voor `faculty` en 2 voor `department`. |
 | `kostenplaats` | `otherCodes` | `cost_centre_code` | Uniek per eenheid. De spec noemt `otherCodes` voor zilver (spec:86). |
 | `leidinggevende_id` | `ext`, veld `manager_person_id` | `manager_employee_id` | Moet voorkomen in `hr_person`. |
@@ -278,8 +278,22 @@ Geldig plus afgekeurd bevat zo elke bronsrij precies één keer.
 De asset schrijft het aantal rijen met `superseded = false` als metadata `rejected` bij de afgekeurde output.
 De metadata `superseded` telt de andere afgekeurde rijen.
 
-De boomregels (één topeenheid en geen cycli) en een strengere `parent_unknown` zijn in P5 niet gebouwd.
-Ze staan in issue #86.
+De regel `parent_unknown` toetst de `parent_id` van een rij tegen de `org_unit_id`s van de versies die alle andere regels doorstaan.
+De regel draait één keer en werkt niet door in de boom.
+Een kind van een eenheid zonder geldige versie wordt afgekeurd.
+Een kleinkind toetst tegen dezelfde lijst van vóór die afkeuring en blijft geldig.
+Een doorwerkende regel zou goud leeg maken bij één fout in de topeenheid.
+Dat botst met pad A §5, waarin ongeldige bronrijen de keten niet stoppen.
+Zilver houdt alle geldige versies van een eenheid, dus een foute nieuwe versie laat de oude versie geldig en de kinderen blijven staan.
+Alleen een nieuwe tak waarvan de top nooit een geldige versie had, laat een verwijzing naar een ontbrekende eenheid over.
+Dat geval is smal en zichtbaar in de quarantaine.
+
+Goud is het canonieke model en toetst de boom als geheel.
+De asset check `organisation_tree_is_valid` op `gold.hr_organisation` slaagt bij precies één eenheid zonder `parent_org_unit_id` en zonder cyclus.
+De check heeft ernst `ERROR` en is niet blokkerend, zodat ongeldige bronrijen de keten niet stoppen.
+De metadata `root_count` geeft het aantal eenheden zonder parent.
+De metadata `cycle_units` geeft de eenheden in een cyclus, gescheiden door `, `.
+Een eenheid waarvan de parent niet in zilver staat, krijgt in goud een lege `parent_org_unit_id` en telt mee als extra top.
 
 Quarantaine (P6).
 
