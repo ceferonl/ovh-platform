@@ -36,6 +36,7 @@ Het ontwerp staat in [de spec van pad C](../specs/2026-12-22-pad-c-ovhcloud-prod
 | Onderwerp | Nu in de demo | Beter voor een platform | Waarom | Bewijs |
 |---|---|---|---|---|
 | Omgevingen | Eén Compose-stack op één machine | Aparte omgevingen voor dev, stage en prod op Kubernetes | Een test raakt productie niet | SRDP draaide één keer op OVHcloud in #66, zonder HR-keten. Pad C bouwt eerst dev in #124, en daarna stage en prod in #134 |
+| Domeinnaam | Testdomein `demo-platform.eu`, met domein en DNS bij OVHcloud | Een subdomein van de instelling, met een delegatie naar de DNS van het platform | Gebruikers herkennen de naam, en de instelling houdt hem bij een andere leverancier | Een zone en een DNS-sleutel per omgeving zijn getest in #123. Een delegatie vanuit een domein bij een andere partij is niet getest |
 | Regio | Gravelines, met één zone | Parijs, met drie zones | De dienst overleeft de uitval van een datacenter | Alleen Gravelines is getest. De regio van pad C wordt gekozen in #124 |
 | PostgreSQL | Eén container voor alle databases | Managed PostgreSQL per omgeving | Back-up, herstel en minder gedeelde uitval | Gepland in #126 |
 | Secrets | Bestanden op de machine | External Secrets met een secret manager | Rotatie en controle op toegang | Gepland in #127 |

@@ -13,19 +13,25 @@ OVHCLOUD_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
 HUB_DIR = OVHCLOUD_DIR / "pad-c" / "hub"
 
 PLACEHOLDER = re.compile(r"CHANGE_ME_[A-Z0-9_]+")
-ENV_ZONES = {
-    "prod": "prod.hhs.platform.cefero.nl",
-    "stage": "stage.hhs.platform.cefero.nl",
-    "dev": "dev.hhs.platform.cefero.nl",
-}
+ENVIRONMENTS = ("dev", "stage", "prod")
+# just --show prints a recipe with the variable name, before just fills it in.
+ZONE_VARIABLE = "{{ padc_zone }}"
 
 
-def test_hub_zones_match_spec() -> None:
-    """The hub reads platform.cefero.nl and one zone per HHs environment."""
+def test_hub_zones_derive_from_parent() -> None:
+    """Every environment zone is <env>.hhs under the parent zone from the variable."""
     dns = (HUB_DIR / "dns.tf").read_text()
-    assert 'parent_zone = "platform.cefero.nl"' in dns
-    env_zones = dict(re.findall(r'^\s*(dev|stage|prod)\s*=\s*"([^"]+)"', dns, re.MULTILINE))
-    assert env_zones == ENV_ZONES
+    assert re.search(r'variable "parent_zone" \{', dns)
+    assert 'for env in ["dev", "stage", "prod"] : env => "${env}.hhs.${var.parent_zone}"' in dns
+
+
+def test_domain_is_set_once() -> None:
+    """Only the Justfile variable names the domain, so a change is one line."""
+    domain = run_just("--evaluate", "padc_zone").strip()
+    assert domain
+    assert (REPO_ROOT / "Justfile").read_text().count(domain) == 1
+    code = "".join(path.read_text() for path in sorted(HUB_DIR.glob("*.tf")))
+    assert domain not in code
 
 
 def test_delegation_targets_are_absolute() -> None:
@@ -137,6 +143,11 @@ def test_hub_plan_state_is_private() -> None:
     assert '-out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"' in shown
 
 
+def test_hub_plan_gets_the_domain() -> None:
+    """padc-hub-plan passes the domain to OpenTofu, and the saved plan keeps it."""
+    assert f'-var="parent_zone={ZONE_VARIABLE}"' in run_just("--show", "padc-hub-plan")
+
+
 def test_hub_apply_uses_saved_plan() -> None:
     """padc-hub-apply applies only the reviewed plan file, without a prompt."""
     shown = run_just("--show", "padc-hub-apply")
@@ -166,7 +177,7 @@ def run_key_filter(ids: dict[str, str]) -> subprocess.CompletedProcess[str]:
         pytest.skip("needs jq")
     outputs = {
         "dns_client_ids": {"value": ids},
-        "dns_client_secrets": {"value": {env: f"test-{env}" for env in ENV_ZONES}},
+        "dns_client_secrets": {"value": {env: f"test-{env}" for env in ENVIRONMENTS}},
     }
     # Fixed argv, no shell: the filter comes from the Justfile in this repo.
     return subprocess.run(  # noqa: S603
@@ -176,10 +187,10 @@ def run_key_filter(ids: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 def test_key_filter_writes_every_key() -> None:
     """The filter writes an ID and a secret for each environment."""
-    lines = run_key_filter({env: f"id-{env}" for env in ENV_ZONES}).stdout.splitlines()
+    lines = run_key_filter({env: f"id-{env}" for env in ENVIRONMENTS}).stdout.splitlines()
     assert sorted(lines) == sorted(
         line
-        for env in ENV_ZONES
+        for env in ENVIRONMENTS
         for line in (f"DNS_{env.upper()}_CLIENT_ID=id-{env}", f"DNS_{env.upper()}_CLIENT_SECRET=test-{env}")
     )
 
@@ -197,15 +208,15 @@ def test_hub_has_no_destroy_recipe() -> None:
 def test_key_check_covers_every_other_zone() -> None:
     """The dev key must be refused in the stage, prod and parent zones."""
     shown = run_just("--show", "padc-dns-key-check")
-    refused = re.findall(r"^\s*attempt (\S+) \S+ 404$", shown, re.MULTILINE)
-    assert refused == [ENV_ZONES["stage"], ENV_ZONES["prod"], "platform.cefero.nl"]
+    refused = re.findall(r"^\s*attempt (.+) \S+ 404$", shown, re.MULTILINE)
+    assert refused == [f"stage.hhs.{ZONE_VARIABLE}", f"prod.hhs.{ZONE_VARIABLE}", ZONE_VARIABLE]
 
 
 def test_key_check_proves_that_refused_zones_exist() -> None:
     """A wrong zone name also gives 404, so stage and prod must answer to their own key."""
     shown = run_just("--show", "padc-dns-key-check")
-    controls = dict(re.findall(r"^\s*control (STAGE|PROD) (\S+)$", shown, re.MULTILINE))
-    assert controls == {"STAGE": ENV_ZONES["stage"], "PROD": ENV_ZONES["prod"]}
+    controls = dict(re.findall(r"^\s*control (STAGE|PROD) (.+)$", shown, re.MULTILINE))
+    assert controls == {"STAGE": f"stage.hhs.{ZONE_VARIABLE}", "PROD": f"prod.hhs.{ZONE_VARIABLE}"}
 
 
 def test_key_check_keeps_secrets_out_of_argv() -> None:

@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 
-locals {
-  parent_zone = "platform.cefero.nl"
+variable "parent_zone" {
+  description = "Zone above the HHs environments. just padc-hub-plan passes padc_zone from the Justfile."
+  type        = string
+}
 
-  env_zones = {
-    prod  = "prod.hhs.platform.cefero.nl"
-    stage = "stage.hhs.platform.cefero.nl"
-    dev   = "dev.hhs.platform.cefero.nl"
-  }
+locals {
+  env_zones = { for env in ["dev", "stage", "prod"] : env => "${env}.hhs.${var.parent_zone}" }
 
   # A zone has exactly two name servers. Fixed keys let a name server change
   # update the NS records in place.
@@ -20,7 +19,7 @@ locals {
 # The maintainer ordered the zones in the OVHcloud console. The hub only reads
 # them, so its key needs no order or payment rights and no apply ends a zone.
 data "ovh_domain_zone" "parent" {
-  name = local.parent_zone
+  name = var.parent_zone
 }
 
 data "ovh_domain_zone" "env" {
