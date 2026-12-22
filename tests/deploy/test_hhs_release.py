@@ -166,12 +166,12 @@ def test_verify_pulls_without_login() -> None:
 # A fake skopeo for the tag and verify steps. `inspect` answers per image from
 # the file $FAKE_MODES/<image>: "free" (manifest unknown), "free-name" (name
 # unknown), "same" (the tag holds the recorded digest), "other" (another digest)
-# or "error" (any other registry error). `copy` only appends its arguments to
-# $COPY_LOG. The mode "missing" writes no digest file for the image.
+# or "error" (any other registry error). The mode "missing" writes no digest
+# file for the image. The fake regctl only appends its arguments to $COPY_LOG.
 FAKE_SKOPEO = """#!/usr/bin/env bash
-if [ "$1" = copy ]; then
-  echo "$*" >> "$COPY_LOG"
-  exit 0
+if [ "$1" != inspect ]; then
+  echo "unexpected skopeo $1" >&2
+  exit 2
 fi
 ref="${!#}"
 image="${ref##*/}"
@@ -183,6 +183,9 @@ case "$(cat "$FAKE_MODES/$image")" in
   other) echo "another manifest" ;;
   error) echo "unauthorized: authentication required" >&2; exit 1 ;;
 esac
+"""
+FAKE_REGCTL = """#!/usr/bin/env bash
+echo "$*" >> "$COPY_LOG"
 """
 FAKE_COSIGN = """#!/usr/bin/env bash
 exit 0
@@ -204,13 +207,13 @@ def fake_digest(image: str) -> str:
 def run_step(
     tmp_path: Path, job: str, step_name: str, modes: list[str]
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run a step with a fake skopeo and cosign, one mode per matrix image; return the result and the copies."""
+    """Run a step with fake registry tools, one mode per matrix image; return the result and the copies."""
     step = next(s for s in workflow()["jobs"][job]["steps"] if s.get("name") == step_name)
     shell_flags = "-eo pipefail" if step.get("shell") == "bash" else "-e"
     bin_dir, modes_dir, digests = tmp_path / "bin", tmp_path / "modes", tmp_path / "digests"
     for directory in (bin_dir, modes_dir, digests):
         directory.mkdir()
-    for tool, fake in (("skopeo", FAKE_SKOPEO), ("cosign", FAKE_COSIGN)):
+    for tool, fake in (("skopeo", FAKE_SKOPEO), ("regctl", FAKE_REGCTL), ("cosign", FAKE_COSIGN)):
         (bin_dir / tool).write_text(fake)
         (bin_dir / tool).chmod(0o755)
     for image, mode in zip(matrix_images(), modes, strict=True):
@@ -275,8 +278,7 @@ def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
     assert result.returncode == 0, result.stderr
     free = [image for image, mode in zip(matrix_images(), modes, strict=True) if mode != "same"]
     assert copies == [
-        f"copy --all --preserve-digests --retry-times 3 docker://{FAKE_REGISTRY}/{image}@{fake_digest(image)} "
-        f"docker://{FAKE_REGISTRY}/{image}:{FAKE_VERSION}"
+        f"image copy {FAKE_REGISTRY}/{image}@{fake_digest(image)} {FAKE_REGISTRY}/{image}:{FAKE_VERSION}"
         for image in free
     ]
 
