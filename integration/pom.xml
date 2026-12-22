@@ -11,6 +11,7 @@
 
   <modules>
     <module>soap-contract</module>
+    <module>soap-stub</module>
     <module>camel</module>
   </modules>
 
@@ -72,6 +73,86 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-dependency-plugin</artifactId>
           <version>3.8.1</version>
+        </plugin>
+        <!-- Test-only keys in target/test-keys: sender.p12, untrusted.p12 and truststore.p12 (sender certificate only). -->
+        <plugin>
+          <groupId>org.codehaus.mojo</groupId>
+          <artifactId>keytool-maven-plugin</artifactId>
+          <version>2.0.2</version>
+          <configuration>
+            <storetype>PKCS12</storetype>
+            <storepass>test-only</storepass>
+            <keypass>test-only</keypass>
+          </configuration>
+          <executions>
+            <execution>
+              <id>clean-sender-keystore</id>
+              <phase>generate-test-resources</phase>
+              <goals><goal>clean</goal></goals>
+              <configuration><keystore>${project.build.directory}/test-keys/sender.p12</keystore></configuration>
+            </execution>
+            <execution>
+              <id>clean-untrusted-keystore</id>
+              <phase>generate-test-resources</phase>
+              <goals><goal>clean</goal></goals>
+              <configuration><keystore>${project.build.directory}/test-keys/untrusted.p12</keystore></configuration>
+            </execution>
+            <execution>
+              <id>clean-truststore</id>
+              <phase>generate-test-resources</phase>
+              <goals><goal>clean</goal></goals>
+              <configuration><keystore>${project.build.directory}/test-keys/truststore.p12</keystore></configuration>
+            </execution>
+            <execution>
+              <id>generate-sender-key</id>
+              <phase>generate-test-resources</phase>
+              <goals><goal>generateKeyPair</goal></goals>
+              <configuration>
+                <keystore>${project.build.directory}/test-keys/sender.p12</keystore>
+                <alias>sender</alias>
+                <dname>CN=soap-stub, O=Demo Hogeschool</dname>
+                <keyalg>RSA</keyalg>
+                <keysize>3072</keysize>
+                <sigalg>SHA256withRSA</sigalg>
+                <validity>730</validity>
+              </configuration>
+            </execution>
+            <execution>
+              <id>generate-untrusted-key</id>
+              <phase>generate-test-resources</phase>
+              <goals><goal>generateKeyPair</goal></goals>
+              <configuration>
+                <keystore>${project.build.directory}/test-keys/untrusted.p12</keystore>
+                <alias>untrusted</alias>
+                <dname>CN=soap-stub, O=Demo Hogeschool</dname>
+                <keyalg>RSA</keyalg>
+                <keysize>3072</keysize>
+                <sigalg>SHA256withRSA</sigalg>
+                <validity>730</validity>
+              </configuration>
+            </execution>
+            <execution>
+              <id>export-sender-certificate</id>
+              <phase>generate-test-resources</phase>
+              <goals><goal>exportCertificate</goal></goals>
+              <configuration>
+                <keystore>${project.build.directory}/test-keys/sender.p12</keystore>
+                <alias>sender</alias>
+                <file>${project.build.directory}/test-keys/sender.crt</file>
+              </configuration>
+            </execution>
+            <execution>
+              <id>import-sender-certificate</id>
+              <phase>generate-test-resources</phase>
+              <goals><goal>importCertificate</goal></goals>
+              <configuration>
+                <keystore>${project.build.directory}/test-keys/truststore.p12</keystore>
+                <alias>sender</alias>
+                <file>${project.build.directory}/test-keys/sender.crt</file>
+                <noprompt>true</noprompt>
+              </configuration>
+            </execution>
+          </executions>
         </plugin>
       </plugins>
     </pluginManagement>
