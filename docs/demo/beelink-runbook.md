@@ -157,6 +157,10 @@ Elke sessie mag dat altijd doen.
 De recepten `hhs-up` en `hhs-down` weigeren zolang de map van de eigenaar bestaat.
 Gebruik op de Beelink altijd de `beelink-*`-recepten.
 
+Een maintainer kan een vastgelopen lease wissen.
+Controleer eerst dat de houder niet meer draait.
+Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
+
 ### Het demoscript
 
 Het demoscript doorloopt stap 0 tot en met 5 van pad A tegen de live stack.
@@ -173,12 +177,9 @@ Het script pauzeert de schedule tijdens de run.
 Draai `just hhs-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
 Het script heeft het secretbestand `~/.config/srdp-hhs/zitadel-service-accounts.secrets` nodig (#64).
 `just beelink-zitadel` maakt dit bestand aan.
+Het bestand moet bestaan in de thuismap van de Beelink-gebruiker die `beelink-run` draait.
 De Entra-login is een handmatige test (#28).
 Draai op de Mac `just hhs-demo`.
-
-Een maintainer kan een vastgelopen lease wissen.
-Controleer eerst dat de houder niet meer draait.
-Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
 
 ## De stack openen vanaf de Mac
 
