@@ -715,6 +715,11 @@ setup:
     - name: ducklake
       role: ducklake_writer
       reader_role: ducklake_reader
+    # The Gold-ODS of the HHs demo (#96): Dagster writes it, the OEAPI router reads it.
+    - name: ods
+      role: ods_writer
+      reader_role: ods_reader
+      ducklake_catalog: false
 
 # SRDP API (core routes + cbs-example's income-ingest router)
 api:

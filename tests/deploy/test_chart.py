@@ -222,6 +222,13 @@ def test_apps_open_the_catalog_with_the_reader_role(local: list[Manifest], app: 
     assert env["DUCKLAKE_READ_ONLY"]["value"] == "true"
 
 
+def test_setup_job_gets_the_ods_passwords(local: list[Manifest]) -> None:
+    """The setup Job reads the ODS role passwords from their own Secrets."""
+    env = pod_env(local, "Job", "srdp-setup")
+    assert secret_ref(env, "SETUP_PASSWORDS__ODS_WRITER") == ("srdp-ods-pg-writer", "password")
+    assert secret_ref(env, "SETUP_PASSWORDS__ODS_READER") == ("srdp-ods-pg-reader", "password")
+
+
 def test_dagster_uses_the_writer_role(local: list[Manifest]) -> None:
     """Only the Dagster code location writes the catalog, so it alone gets the writer Secret."""
     env = pod_env(local, "Deployment", CODE_LOCATION)
