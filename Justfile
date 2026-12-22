@@ -183,6 +183,12 @@ hhs-check-orchestration:
 hhs-check-lineage:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
 
+# Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
+# The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
+hhs-zitadel secrets_dir="~/.config/srdp-hhs":
+	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py hhs-compose deploy/docker/.env '{{domain}}' {{quote(secrets_dir)}}
+	cd deploy/docker && if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{hhs_compose}}"; fi && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose up -d --no-deps oauth2-proxy
+
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Start the Compose stack on the Beelink, detached, with Traefik on SRDP_BIND_ADDRESS (default 127.0.0.1). See docs/demo/beelink-runbook.md.
@@ -192,6 +198,10 @@ beelink-up *args:
 # Create or update the oauth2-proxy app in the Beelink Zitadel and recreate oauth2-proxy
 beelink-oidc:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-oidc
+
+# Set the Zitadel settings of the HHs demo in the Beelink stack, see hhs-zitadel
+beelink-zitadel *args:
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just hhs-zitadel {{args}}
 
 # Stop the Compose stack on the Beelink
 beelink-down:

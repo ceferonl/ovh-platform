@@ -312,12 +312,12 @@ _OIDC_CONFIG_FIELDS = (
 )
 
 
-def _zitadel_api(auth_url: str, token: str) -> ZitadelApi:
-    """Return a caller for the Zitadel management API that raises on an HTTP error."""
+def _zitadel_api(auth_url: str, token: str, service: str = "management/v1") -> ZitadelApi:
+    """Return a caller for a Zitadel API, the management API by default, that raises on an HTTP error."""
 
     def call(method: str, path: str, body: dict | None = None) -> dict:
         request = urllib.request.Request(  # noqa: S310  # https URL built from the configured domain
-            f"{auth_url}/management/v1/{path}",
+            f"{auth_url}/{service}/{path}",
             method=method,
             data=json.dumps(body or {}).encode() if method != "GET" else None,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -519,6 +519,212 @@ def ensure_compose_oidc(env_path: Path, domain: str) -> None:
     logger.info("Saved the OIDC client in %s.", env_path)
 
 
+HHS_ROLE = "hr-reader"
+# The service accounts of the HHs demo, with the key suffix in the secrets file and whether they get HHS_ROLE.
+HHS_ACCOUNTS = (("hhs-demo-client", "WITH_ROLE", True), ("hhs-demo-norole", "NO_ROLE", False))
+HHS_ACCOUNTS_FILE = "zitadel-service-accounts.secrets"
+HHS_IDP = "Microsoft"
+_EQUALS = "TEXT_QUERY_METHOD_EQUALS"
+# The project fields that the project PUT of the management API accepts.
+_PROJECT_FIELDS = ("name", "projectRoleCheck", "hasProjectCheck", "privateLabelingSetting")
+
+
+@dataclass(frozen=True)
+class HhsSetup:
+    """The outcome of the HHs demo setup in Zitadel.
+
+    Attributes:
+        project_id: The ID of the SRDP project, the audience of the access tokens.
+        accounts: The text of the secrets file with the client ID and secret of each service account.
+    """
+
+    project_id: str
+    accounts: str
+
+
+def _ensure_role_assertion(api: ZitadelApi, project_id: str) -> None:
+    """Make Zitadel return the user roles of the project during authentication."""
+    project = api("GET", f"projects/{project_id}", None)["project"]
+    if not project.get("projectRoleAssertion"):
+        kept = {key: project[key] for key in _PROJECT_FIELDS if key in project}
+        api("PUT", f"projects/{project_id}", {**kept, "projectRoleAssertion": True})
+        logger.info("Zitadel project %s now returns the user roles.", OIDC_PROJECT)
+
+
+def _ensure_role(api: ZitadelApi, project_id: str) -> None:
+    """Add HHS_ROLE to the project when it is missing."""
+    roles = api("POST", f"projects/{project_id}/roles/_search", {}).get("result") or []
+    if HHS_ROLE not in {role["key"] for role in roles}:
+        api("POST", f"projects/{project_id}/roles", {"roleKey": HHS_ROLE, "displayName": HHS_ROLE})
+        logger.info("Added the role %s to Zitadel project %s.", HHS_ROLE, OIDC_PROJECT)
+
+
+def _ensure_roles_in_token(api: ZitadelApi, project_id: str) -> None:
+    """Put the user roles in the access token of the oauth2-proxy app."""
+    app_id = _find_by_name(api, f"projects/{project_id}/apps/_search", OIDC_APP)
+    if app_id is None:
+        msg = f"Zitadel app {OIDC_APP} not found, run the oidc recipe first"
+        raise RuntimeError(msg)
+    config = api("GET", f"projects/{project_id}/apps/{app_id}", None)["app"]["oidcConfig"]
+    if not config.get("accessTokenRoleAssertion"):
+        # The PUT replaces the whole config, so every other setting it accepts goes back unchanged.
+        kept = {key: config[key] for key in _OIDC_CONFIG_FIELDS if key in config}
+        body = {**kept, "redirectUris": config.get("redirectUris") or [], "accessTokenRoleAssertion": True}
+        api("PUT", f"projects/{project_id}/apps/{app_id}/oidc_config", body)
+        logger.info("Zitadel app %s now puts the user roles in the access token.", OIDC_APP)
+
+
+def _find_user(api: ZitadelApi, query: dict) -> str | None:
+    """Return the ID of the first user that matches one user query, or ``None``."""
+    result = api("POST", "users/_search", {"queries": [query]}).get("result") or []
+    return result[0]["id"] if result else None
+
+
+def _ensure_grant(api: ZitadelApi, user_id: str, project_id: str) -> None:
+    """Give a user HHS_ROLE on the project, in its existing grant when it has one."""
+    queries = [{"userIdQuery": {"userId": user_id}}, {"projectIdQuery": {"projectId": project_id}}]
+    grants = api("POST", "users/grants/_search", {"queries": queries}).get("result") or []
+    if not grants:
+        api("POST", f"users/{user_id}/grants", {"projectId": project_id, "roleKeys": [HHS_ROLE]})
+    elif HHS_ROLE not in grants[0].get("roleKeys", []):
+        roles = [*grants[0].get("roleKeys", []), HHS_ROLE]
+        api("PUT", f"users/{user_id}/grants/{grants[0]['id']}", {"roleKeys": roles})
+    else:
+        return
+    logger.info("Gave user %s the role %s.", user_id, HHS_ROLE)
+
+
+def _ensure_account(api: ZitadelApi, name: str, stored_secret: str | None) -> tuple[str, dict | None]:
+    """Return the ID of a service account with JWTs, and its new client when it needs a new secret.
+
+    A new account, or one whose secret is not stored, gets a new secret. That invalidates the old one.
+    """
+    user_id = _find_user(api, {"userNameQuery": {"userName": name, "method": _EQUALS}})
+    created = user_id is None
+    if user_id is None:
+        body = {"userName": name, "name": name, "accessTokenType": "ACCESS_TOKEN_TYPE_JWT"}
+        user_id = api("POST", "users/machine", body)["userId"]
+        logger.info("Created Zitadel service account %s.", name)
+    if not created and stored_secret:
+        return user_id, None
+    logger.info("Generating a client secret for %s.", name)
+    return user_id, api("PUT", f"users/{user_id}/secret", {})
+
+
+def provision_hhs(api: ZitadelApi, stored_accounts: str, entra_user: str | None) -> HhsSetup:
+    """Set the roles, the service accounts and their grants of the HHs demo in Zitadel.
+
+    Every step changes only what is missing, so a second run writes nothing.
+
+    Args:
+        api: A caller for the Zitadel management API with an admin token.
+        stored_accounts: The text of the secrets file of the service accounts, empty when there is none.
+        entra_user: The email of the Entra test user, which gets the role once it has signed in, or ``None``.
+
+    Returns:
+        The project ID and the new text of the secrets file.
+
+    Raises:
+        RuntimeError: When the project or the oauth2-proxy app is missing.
+    """
+    project_id = _find_by_name(api, "projects/_search", OIDC_PROJECT)
+    if project_id is None:
+        msg = f"Zitadel project {OIDC_PROJECT} not found, run the oidc recipe first"
+        raise RuntimeError(msg)
+    _ensure_role_assertion(api, project_id)
+    _ensure_role(api, project_id)
+    _ensure_roles_in_token(api, project_id)
+    accounts = stored_accounts
+    for name, suffix, with_role in HHS_ACCOUNTS:
+        user_id, client = _ensure_account(api, name, env_value(stored_accounts, f"CLIENT_SECRET_{suffix}"))
+        if client is not None:
+            new = {f"CLIENT_ID_{suffix}": client["clientId"], f"CLIENT_SECRET_{suffix}": client["clientSecret"]}
+            accounts = set_env(accounts, new)
+        if with_role:
+            _ensure_grant(api, user_id, project_id)
+    if entra_user:
+        user_id = _find_user(api, {"emailQuery": {"emailAddress": entra_user, "method": _EQUALS}})
+        if user_id is None:
+            logger.info("%s has not signed in yet. Sign in with Microsoft once and run this again.", entra_user)
+        else:
+            _ensure_grant(api, user_id, project_id)
+    return HhsSetup(project_id=project_id, accounts=accounts)
+
+
+def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
+    """Add Entra ID as the IdP ``Microsoft`` of the Zitadel instance and show it on the login screen.
+
+    Automatic creation stays off, so Zitadel asks for the name that Entra does not send.
+    An existing IdP keeps its settings.
+
+    Args:
+        admin: A caller for the Zitadel admin API with an admin token.
+        entra: The text of ``entra.secrets``, with the tenant, the client ID and the client secret.
+    """
+    query = {"queries": [{"idpNameQuery": {"name": HHS_IDP, "method": _EQUALS}}]}
+    found = admin("POST", "idps/templates/_search", query).get("result") or []
+    if found:
+        idp_id = found[0]["id"]
+    else:
+        body = {
+            "name": HHS_IDP,
+            "clientId": env_value(entra, "ENTRA_CLIENT_ID_ZITADEL"),
+            "clientSecret": env_value(entra, "ENTRA_CLIENT_SECRET_ZITADEL"),
+            "tenant": {"tenantId": env_value(entra, "ENTRA_TENANT_ID")},
+            "emailVerified": True,
+            "providerOptions": {
+                "isLinkingAllowed": True,
+                "isCreationAllowed": True,
+                "isAutoCreation": False,
+                "isAutoUpdate": False,
+            },
+        }
+        idp_id = admin("POST", "idps/azure", body)["id"]
+        logger.info("Added the IdP %s to Zitadel.", HHS_IDP)
+    shown = admin("POST", "policies/login/idps/_search", {}).get("result") or []
+    if idp_id not in {idp["idpId"] for idp in shown}:
+        admin("POST", "policies/login/idps", {"idpId": idp_id})
+        logger.info("The IdP %s is on the login screen.", HHS_IDP)
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Replace a file in the secrets folder in one step with mode 0600."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    Path(tmp).chmod(0o600)
+    Path(tmp).replace(path)
+
+
+def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
+    """Set the Zitadel settings of the HHs demo and save the project ID and the service accounts.
+
+    Args:
+        env_path: The Compose ``.env`` file, which gets ``SRDP_PROJECT_ID``.
+        domain: The base domain from ``srdp.toml``, so Zitadel is ``auth.<domain>``.
+        secrets_dir: The folder with ``entra.secrets`` and ``entra-user.secrets``, which gets the service accounts.
+    """
+    pat = env_path.parent.parent / "zitadel-admin" / "admin.pat"
+    missing = f"{pat} not found. Zitadel writes it only on its first start, so start a new stack."
+    api = _zitadel_admin(lambda: _read_private(pat), missing, domain)
+    accounts_path = secrets_dir / HHS_ACCOUNTS_FILE
+    stored = _read_private(accounts_path) or ""
+    entra_user = env_value(_read_private(secrets_dir / "entra-user.secrets") or "", "ENTRA_USER_HR_DEMO")
+    setup = provision_hhs(api, stored, entra_user)
+    if setup.accounts != stored:
+        _write_private(accounts_path, setup.accounts)
+        logger.info("Saved the service accounts in %s.", accounts_path)
+    text = env_path.read_text()
+    if env_value(text, "SRDP_PROJECT_ID") != setup.project_id:
+        _replace_env(env_path, set_env(text, {"SRDP_PROJECT_ID": setup.project_id}))
+        logger.info("Saved SRDP_PROJECT_ID in %s.", env_path)
+    entra = _read_private(secrets_dir / "entra.secrets")
+    if entra is None:
+        logger.info("No entra.secrets in %s, so Zitadel gets no Entra IdP.", secrets_dir)
+        return
+    ensure_entra_idp(_zitadel_api(f"https://auth.{domain}", (_read_private(pat) or "").strip(), "admin/v1"), entra)
+
+
 def ensure_kind_oidc(namespace: str, domain: str) -> None:
     """Create or update the oauth2-proxy app, store its client in ``srdp-oauth2-proxy`` and restart oauth2-proxy.
 
@@ -606,10 +812,13 @@ def main(argv: list[str]) -> None:
             ensure_compose_oidc(Path(env_path), domain)
         case ["oidc-kind", namespace, domain]:
             ensure_kind_oidc(namespace, domain)
+        case ["hhs-compose", env_path, domain, secrets_dir]:
+            ensure_compose_hhs(Path(env_path), domain, Path(secrets_dir).expanduser())
         case _:
             sys.exit(
                 "usage: local_secrets.py compose <env> <example> | kind <namespace>"
                 " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain>"
+                " | hhs-compose <env> <domain> <secrets-dir>"
             )
 
 
