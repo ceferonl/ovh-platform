@@ -223,11 +223,8 @@ Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stap
 
 ## Controleren met de API
 
-De OEAPI-route met de JWT- en rolcontrole komt met P11 (#26).
-Die route bestaat nog niet.
-Vervang `<oeapi-route>` in de eerste drie aanroepen door haar pad zodra P11 klaar is.
+De OEAPI-route `/persons` controleert de JWT en de rol.
 `/catalog/tables` heeft geen rolcontrole.
-Tot P11 klaar is, geeft alleen de aanroep op `/catalog/tables` het verwachte resultaat.
 
 Bewaar de waarden van de service accounts in `~/.config/srdp-hhs/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
@@ -241,17 +238,17 @@ call() {
   curl -4 -s -o /dev/null -w '%{http_code}\n' --cacert "$(mkcert -CAROOT)/rootCA.pem" "$@"
 }
 NOROLE_TOKEN="$(token "$CLIENT_ID_NO_ROLE" "$CLIENT_SECRET_NO_ROLE")"
-call "$API/<oeapi-route>"
-call -H "Authorization: Bearer $NOROLE_TOKEN" "$API/<oeapi-route>"
-call -H "Authorization: Bearer $USER_TOKEN" "$API/<oeapi-route>"
+call "$API/persons"
+call -H "Authorization: Bearer $NOROLE_TOKEN" "$API/persons"
+call -H "Authorization: Bearer $USER_TOKEN" "$API/persons"
 call -H "Authorization: Bearer $USER_TOKEN" "$API/catalog/tables"
 ```
 
 | Aanroep | Verwacht |
 |:---|:---|
-| Zonder token | 401 met een OEAPI-foutbody, na P11 |
-| Met het token van `hhs-demo-norole` | 403 met een OEAPI-foutbody, na P11 |
-| Met `USER_TOKEN` van de Entra-gebruiker met `hr-reader` | 200, na P11 |
+| Zonder token | 401 met een OEAPI-foutbody |
+| Met het token van `hhs-demo-norole` | 403 met een OEAPI-foutbody |
+| Met `USER_TOKEN` van de Entra-gebruiker met `hr-reader` | 200 |
 | Met `USER_TOKEN` op `/catalog/tables` | 200, nu, zonder rolcontrole |
 
 De aanroep op `/catalog/tables` gaf 200 op 2026-12-22 op de Beelink.

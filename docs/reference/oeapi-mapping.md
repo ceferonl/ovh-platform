@@ -55,7 +55,8 @@ De demo gebruikt daarom `x-cost_centre`.
 OEAPI dekt persoon en organisatie en niet het dienstverband (spec:23).
 Het profiel `x-ceda-hr` voegt het dienstverband toe aan `Person` (spec:106).
 De spec noemt de plaats in het JSON-object niet.
-`schemas/Ext.yaml` is het object voor niet-standaard attributen en P11 kiest de plaats.
+`schemas/Ext.yaml` is het object voor niet-standaard attributen.
+De API plaatst het profiel in `Person.ext["x-ceda-hr"]`.
 
 | Veld | Regel |
 |:---|:---|
@@ -100,7 +101,7 @@ Een filter "gewijzigd sinds" bestaat niet in v6 (spec:112).
 Elke succesvolle response (200) heeft het media type `application/vnd.oeapi+json` (`paths/PersonCollection.yaml`, spec:112).
 Dat geldt voor `GET /persons`, `GET /persons/{id}`, `GET /organisations` en `GET /organisations/{id}`.
 
-Een fout heeft de statuscode 401, 403 of 404 en een OEAPI-foutbody met het media type `application/problem+json`.
+Een fout heeft de statuscode 400, 401, 403, 404, 500 of 503 en een OEAPI-foutbody met het media type `application/problem+json`.
 Het schema van de body is `schemas/Problem.yaml` (RFC 7807) met de verplichte velden `type`, `title` en `status`.
 De bestanden `schemas/ErrorUnauthorized.yaml`, `schemas/ErrorForbidden.yaml` en `schemas/ErrorNotFound.yaml` beschrijven de responses met het media type `application/problem+json`.
 
