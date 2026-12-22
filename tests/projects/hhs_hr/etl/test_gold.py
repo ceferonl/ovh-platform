@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import dagster as dg
 import polars as pl
-from tests.projects.hhs_hr.etl.conftest import tied_version, with_version
+from tests.projects.hhs_hr.etl.conftest import tied_version, with_unit_value, with_version
 
 from etl.gold import (
     CONTRACT_COLUMNS,
@@ -14,6 +14,7 @@ from etl.gold import (
     build_employees,
     build_organisations,
     status_check,
+    tree_check,
 )
 from etl.silver import add_validity, clean_employments, clean_organisations, clean_persons
 from seed.bad_rows import BAD_CONTRACTS
@@ -267,6 +268,56 @@ def test_status_check_warns_on_mismatch(silver_tables, gold_tables):
     assert result.passed is False
     assert result.severity == dg.AssetCheckSeverity.WARN
     assert result.metadata["mismatched"].value == 8
+
+
+def _tree_result(silver_tables, units: pl.DataFrame) -> dg.AssetCheckResult:
+    """Run silver and gold on the given bronze units and check the tree."""
+    valid = clean_organisations(units, silver_tables.persons).valid
+    return tree_check(build_organisations(valid))
+
+
+def test_tree_check_passes_on_seed(gold_tables):
+    """The seed tree has one top unit and no cycle."""
+    result = tree_check(gold_tables.organisations)
+    assert result.passed is True
+    assert result.severity == dg.AssetCheckSeverity.ERROR
+    assert result.metadata["root_count"].value == 1
+    assert result.metadata["cycle_units"].value == ""
+
+
+def test_tree_check_finds_cycle(bronze_tables, silver_tables):
+    """A top unit under its own grandchild gives zero tops and a cycle of three units."""
+    units = with_unit_value(bronze_tables.organisation_units, "DH", "parent_id", "TEC-ICT")
+    result = _tree_result(silver_tables, units)
+    assert result.passed is False
+    assert result.metadata["root_count"].value == 0
+    assert result.metadata["cycle_units"].value == "DH, TEC, TEC-ICT"
+
+
+def test_tree_check_finds_self_loop(bronze_tables, silver_tables):
+    """A unit that is its own parent is a cycle of one."""
+    units = with_unit_value(bronze_tables.organisation_units, "TEC-ICT", "parent_id", "TEC-ICT")
+    result = _tree_result(silver_tables, units)
+    assert result.metadata["cycle_units"].value == "TEC-ICT"
+    assert result.passed is False
+
+
+def test_tree_check_counts_two_tops(bronze_tables, silver_tables):
+    """A second unit without parent fails the check without a cycle."""
+    units = with_unit_value(bronze_tables.organisation_units, "TEC", "parent_id", None)
+    result = _tree_result(silver_tables, units)
+    assert result.metadata["root_count"].value == 2
+    assert result.metadata["cycle_units"].value == ""
+    assert result.passed is False
+
+
+def test_tree_check_counts_orphans(bronze_tables, silver_tables):
+    """Grandchildren of a top that was never valid count as extra tops in gold."""
+    units = with_unit_value(bronze_tables.organisation_units, "DH", "kostenplaats", " ")
+    result = _tree_result(silver_tables, units)
+    assert result.metadata["root_count"].value == 15
+    assert result.metadata["cycle_units"].value == ""
+    assert result.passed is False
 
 
 def test_active_wins_over_future(bronze_tables, silver_tables):
