@@ -314,6 +314,66 @@ iceberg-spike-run target:
 iceberg-spike-down:
 	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
 
+# Pad C hub (#123): plan the DNS zones and keys, and save the plan for review before padc-hub-apply
+padc-hub-plan:
+	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+
+# Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
+padc-hub-apply:
+	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" && rm -f "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f"
+	cd deploy/opentofu/ovhcloud/pad-c/hub && tofu output parent_name_servers
+
+# Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
+padc-dns-key-check:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets"
+	tmp=$(mktemp)
+	record_id=""
+	token=""
+	zone=""
+	trap 'if [ -n "$record_id" ]; then curl -sS -o /dev/null --config <(printf "header = \"Authorization: Bearer %s\"\n" "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/$zone/record/$record_id" || true; fi; rm -f "$tmp"' EXIT
+	get_token() {
+		local client_id client_secret
+		client_id=$(sed -n "s/^DNS_$1_CLIENT_ID=//p" "$f")
+		client_secret=$(sed -n "s/^DNS_$1_CLIENT_SECRET=//p" "$f")
+		curl -sS -f --config <(printf 'data-urlencode = "client_id=%s"\ndata-urlencode = "client_secret=%s"\n' "$client_id" "$client_secret") -d grant_type=client_credentials -d scope=all https://www.ovh.com/auth/oauth2/token | jq -er .access_token
+	}
+	status=0
+	# A wrong zone name also gives 404, so prove first that the zone answers to its own key.
+	control() {
+		local own code
+		own=$(get_token "$1")
+		code=$(curl -sS -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$own") "https://eu.api.ovh.com/v1/domain/zone/$2/record")
+		echo "$2 with its own key: HTTP $code (expected 200)"
+		if [ "$code" != 200 ]; then status=1; fi
+	}
+	control STAGE stage.hhs.platform.cefero.nl
+	control PROD prod.hhs.platform.cefero.nl
+	token=$(get_token DEV)
+	attempt() {
+		zone="$1"; sub="$2"; expected="$3"
+		body=$(jq -nc --arg sub "$sub" --arg q '"key-check"' '{fieldType: "TXT", subDomain: $sub, target: $q, ttl: 60}')
+		code=$(curl -sS -o "$tmp" -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -H 'Content-Type: application/json' -X POST --data "$body" "https://eu.api.ovh.com/v1/domain/zone/$zone/record")
+		echo "$zone $sub: HTTP $code (expected $expected)"
+		if [ "$code" = 200 ]; then record_id=$(jq -r .id "$tmp"); fi
+		if [ "$code" != "$expected" ]; then status=1; fi
+	}
+	attempt dev.hhs.platform.cefero.nl _srdp-key-check 200
+	if [ -n "$record_id" ]; then
+		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.platform.cefero.nl/record/$record_id"
+		record_id=""
+		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.platform.cefero.nl/refresh"
+	fi
+	attempt stage.hhs.platform.cefero.nl _srdp-key-check 404
+	attempt prod.hhs.platform.cefero.nl _srdp-key-check 404
+	attempt platform.cefero.nl _srdp-key-check.dev.hhs 404
+	exit "$status"
+
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
 	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
