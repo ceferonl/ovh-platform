@@ -4,7 +4,7 @@ description: 'Use when the scheduled job reflect starts it: reads one corpus of 
 allowed-tools: Read, Glob, Grep, Write
 disable-model-invocation: true
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
   origin: extended
   upstream: https://github.com/BayramAnnakov/claude-reflect (MIT, © Bayram Annakov)

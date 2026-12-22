@@ -11,7 +11,7 @@ allowed-tools:
   - Agent
 argument-hint: "[--fast [--focus tech|arch|quality|concerns]] [--query <term>|status|diff|refresh] [area]"
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
   origin: extended
   upstream: https://github.com/gsd-build/get-shit-done

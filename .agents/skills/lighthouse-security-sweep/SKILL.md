@@ -3,12 +3,9 @@ name: lighthouse-security-sweep
 description: 'Periodic audit of the standing state of this repo and its lighthouse host, whether or not anything changed this week: refs on origin that never passed a gate, chains of defensible choices that fail open together, tokens and permissions on the forge, data in the wrong place. Started by hand with /lighthouse-security-sweep; reports in the chat with evidence per finding and one outcome per phase, and routes each confirmed finding privately. NOTE — a diff or a PR is /security-review, credential patterns in a push are the secret scan of pack/core, and the sweep fixes nothing.'
 disable-model-invocation: true
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
-  origin: extended
-  upstream: https://github.com/garrytan/gstack (MIT, © 2026 Garry Tan)
-  upstream-commit: "7dc2f23192b7256502cb5c55098857d814c65845"
-  upstream-path: cso/sections/audit-phases.md
+  origin: own
 ---
 
 # Security Sweep
@@ -20,17 +17,19 @@ never passed a gate, data in the wrong place. It reports in the chat and changes
 
 ## Origin
 
-Adopted from the CSO skill of gstack (MIT, © 2026 Garry Tan).
+Adopted from the CSO skill of gstack (MIT, © 2026 Garry Tan), at commit
+`7dc2f23192b7256502cb5c55098857d814c65845`. Upstream removed the `cso` skill entirely (gstack #4833), so
+there is nothing left to follow: this skill is now maintained here and has no pin. The
+attribution stays for the licence.
 
-- **Taken from cso**: the phase layout of `cso/sections/audit-phases.md` (phases 2–11, the pinned
-  path), STRIDE, data classification; from phase 12 of `cso/SKILL.md` the evidence rubric, the
+- **Taken from cso**: the phase layout of `cso/sections/audit-phases.md` (phases 2–11), STRIDE,
+  data classification; from phase 12 of `cso/SKILL.md` the evidence rubric, the
   independent challenge, the sibling grep and "unknown reachability stays unknown"; the
   environment hygiene; and the pre-emit verification gate of the older cso commit `394db32`.
 - **Not taken**: the `gstack-cso` runtime, trend tracking, the grep pack of phase 2,
   retry and resume, cso phases 5 and 6 (app hosts and integrations: those belong in a skill of
   the project, see *App hosts*), and cso phase 9, OWASP Top 10, because a SAST pass next to
   CodeQL is a deliberate no.
-- `cso/SKILL.md` itself is not followed by the pins lane; only the pinned path is.
 - **One deviation**: this skill excludes nothing wholesale. No blanket exclusion of DoS, of a
   CVSS score below 4, or of input on the user position, as in cso v3. A repo whose only user is
   its owner puts such rules, with their reason, in its own skill (see *App hosts*).

@@ -2,7 +2,7 @@
 name: lighthouse-upgrade
 description: 'Use when this repo should move to the lighthouse version that is installed or newest — "upgrade lighthouse", "bring this repo to the new lighthouse", "update the lighthouse pack", /lighthouse-upgrade. Reads the repo version and the binary version, shows the changelog between them, runs `lighthouse init --upgrade` in a worktree, proves the result and commits it. NOTE — not for the binary itself (that is `lighthouse self-update`) and not for the lighthouse checkout itself, whose version is `dev`.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
   origin: own
 ---

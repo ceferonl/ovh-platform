@@ -23,7 +23,9 @@
 
 <!-- Written by /lighthouse-write-pr from `lighthouse plan-review-record pr-open-points` when a spec or plan
      on this branch ends in an `Open after review` section (an adversarial review that hit its
-     round limit). Delete this section otherwise. -->
+     round limit). A second source is the executor's deferred minors and parked findings, written
+     unchanged as lines of this same section, not as a section of their own. Delete this section
+     when both sources are empty. -->
 
 ## Before / After
 

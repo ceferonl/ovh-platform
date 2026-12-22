@@ -1,4 +1,4 @@
-# lighthouse: core@v0.29.0-dev.152
+# lighthouse: core@v0.29.0-dev.183
 # Vulnerability scan of what a PR or a push adds, with osv-scanner and `lighthouse vuln-scan range`.
 # `init` installs this workflow only with `vuln-scan` on. The accept list and the excludes come
 # from `lighthouse.toml` on the default branch, never from the pushed tree.

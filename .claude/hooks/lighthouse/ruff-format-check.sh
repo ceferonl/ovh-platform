@@ -1,5 +1,5 @@
 #!/bin/bash
-# lighthouse: python@v0.29.0-dev.152
+# lighthouse: python@v0.29.0-dev.183
 # PostToolUse hook: auto-run ruff format + check --fix on edited Python files.
 # Matcher: Edit|Write — runs after every file edit.
 # Pass 1 (format + --fix) is non-blocking and silent, and runs only in a repo with a ruff config. Pass 2 blocks (exit 2) on

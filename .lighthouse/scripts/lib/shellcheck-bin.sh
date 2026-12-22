@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lighthouse: shell@v0.29.0-dev.152
+# lighthouse: shell@v0.29.0-dev.183
 # Shared shellcheck provisioning. Is *sourced*, not executed.
 #
 # Reason for existing: the shell-lint-check hook must never skip silently. A hook that

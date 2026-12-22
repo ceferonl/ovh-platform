@@ -217,5 +217,8 @@
     ]
   },
   "autoMemoryEnabled": false,
-  "language": "dutch"
+  "language": "dutch",
+  "enabledPlugins": {
+    "superpowers@superpowers-dev": true
+  }
 }

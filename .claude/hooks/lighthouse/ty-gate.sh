@@ -1,5 +1,5 @@
 #!/bin/bash
-# lighthouse: python@v0.29.0-dev.152
+# lighthouse: python@v0.29.0-dev.183
 # Stop hook: run `ty check` on the directories in python.source_dirs at the end
 # of a turn.
 # Matcher: "" — runs on every Stop.

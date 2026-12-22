@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# lighthouse: python@v0.29.0-dev.152
+# lighthouse: python@v0.29.0-dev.183
 """Quality ratchet — counts ruff rules and complexity, and judges diff coverage.
 
 Usage:
