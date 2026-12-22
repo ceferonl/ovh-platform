@@ -2,6 +2,7 @@
 """Create, load, check and change the three HR source tables in Postgres."""
 
 import logging
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from psycopg2 import sql
@@ -16,6 +17,9 @@ logger = logging.getLogger(__name__)
 TABLES = ("organisation_unit", "employee", "contract")
 MUTATION_FTE_BEFORE = Decimal("0.6")
 MUTATION_FTE_AFTER = Decimal("1.0")
+CDC_DEMO_EMPLOYEE_ID = "999001"
+# Below every pad A cursor, so pad A never loads the demo row.
+CDC_DEMO_MUTATED_AT = datetime(2000, 1, 1, tzinfo=UTC)
 
 _DDL = (
     """CREATE TABLE IF NOT EXISTS organisation_unit (
@@ -59,8 +63,15 @@ class SourceStateError(RuntimeError):
 
 
 def drop_tables(conn: connection) -> None:
-    """Drop the three source tables, if they exist."""
+    """Delete all rows of the three source tables, then drop the tables, if they exist.
+
+    Logical replication sends no event for a ``DROP TABLE``, so the deletes go first.
+    """
     with conn, conn.cursor() as cur:
+        for table in TABLES:
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL", (table,))
+            if cur.fetchone()[0]:
+                cur.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(table)))
         cur.execute("DROP TABLE IF EXISTS contract, employee, organisation_unit")
     logger.info("Dropped the source tables.")
 
@@ -156,6 +167,26 @@ def fix_bad(conn: connection) -> None:
     logger.info("Fixed the bad contracts.")
 
 
+def cdc_demo(conn: connection) -> None:
+    """Insert, update and delete demo employee ``CDC_DEMO_EMPLOYEE_ID``, each in its own transaction.
+
+    Raises:
+        SourceStateError: If ``init`` has not run yet.
+    """
+    with conn, conn.cursor() as cur:
+        _require_table(cur, "employee")
+        cur.execute(
+            "INSERT INTO employee (employee_id, voornaam, tussenvoegsel, achternaam, status, mutatiedatum)"
+            " VALUES (%s, 'Cees', 'van', 'Dijk', 'A', %s)",
+            (CDC_DEMO_EMPLOYEE_ID, CDC_DEMO_MUTATED_AT),
+        )
+    with conn, conn.cursor() as cur:
+        cur.execute("UPDATE employee SET achternaam = 'Berg' WHERE employee_id = %s", (CDC_DEMO_EMPLOYEE_ID,))
+    with conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM employee WHERE employee_id = %s", (CDC_DEMO_EMPLOYEE_ID,))
+    logger.info("Inserted, updated and deleted employee %s.", CDC_DEMO_EMPLOYEE_ID)
+
+
 def _values(row: ContractRow) -> tuple[object, ...]:
     """Return the column values of ``row`` in table order."""
     return tuple(row.model_dump().values())
@@ -163,7 +194,12 @@ def _values(row: ContractRow) -> tuple[object, ...]:
 
 def _require_contract_table(cur: cursor) -> None:
     """Fail when ``init`` has not run yet."""
-    cur.execute("SELECT to_regclass('contract') IS NOT NULL")
+    _require_table(cur, "contract")
+
+
+def _require_table(cur: cursor, table: str) -> None:
+    """Fail when ``init`` has not created ``table`` yet."""
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (table,))
     if not cur.fetchone()[0]:
-        msg = "the source has no contract table; run init first"
+        msg = f"the source has no {table} table; run init first"
         raise SourceStateError(msg)

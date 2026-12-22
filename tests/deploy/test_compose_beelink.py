@@ -22,6 +22,10 @@ HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
 # The HHs and pad D overrides require these variables; synthetic test values.
 HHS_REQUIRED_ENV = {
     "HR_SOURCE_PASSWORD": "synthetic",
+    "HR_SOURCE_CDC_PASSWORD": "synthetic",
+    "KAFKA_ADMIN_PASSWORD": "synthetic",
+    "KAFKA_CDC_CONNECT_PASSWORD": "synthetic",
+    "KAFKA_CDC_READER_PASSWORD": "synthetic",
     "SRDP_PROJECT_ID": "000000000000000000",
     "SRDP_LOGIN_PUBLIC_HOST": "auth.SRDP.LOCALHOST",
     "GRAVITEE_DB_PASSWORD": "synthetic",

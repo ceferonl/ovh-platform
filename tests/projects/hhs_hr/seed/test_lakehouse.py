@@ -58,3 +58,14 @@ def test_drop_pipeline_state_clears_local_state(monkeypatch, tmp_path):
     lakehouse.drop_pipeline_state()
 
     assert dlt.pipeline(pipeline_name=lakehouse.HR_PIPELINE_NAME).first_run
+
+
+def test_drop_pipeline_state_clears_cdc_state(monkeypatch, tmp_path):
+    """Dropping the state also makes the next CDC pipeline run a first run."""
+    monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))
+    pipeline = dlt.pipeline(pipeline_name=lakehouse.CDC_PIPELINE_NAME, destination="duckdb", dataset_name="bronze")
+    pipeline.run([{"a": 1}], table_name="t")
+
+    lakehouse.drop_pipeline_state()
+
+    assert dlt.pipeline(pipeline_name=lakehouse.CDC_PIPELINE_NAME).first_run
