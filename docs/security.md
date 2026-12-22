@@ -92,7 +92,7 @@ A manifest setting alone does not demonstrate enforcement on a running host or c
 |:---|:---|:---|:---|
 | Sign-in and TLS | Traefik and OAuth2-Proxy protect app routes, but base proxy flags skip issuer verification and TLS certificate verification for the OIDC provider. | The base chart also sets both proxy verification skips. | Verify the issuer and certificate on both targets, including with a trusted development CA. |
 | First administrator | The base configuration requires the first password change of the admin, and local development waives it. | The base chart and the production example require the first password change, and `values-local.yaml` waives it. | Require the first password change on both targets. |
-| Self-registration | Compose creates the instance with self-registration off. | The chart creates the instance with self-registration off. | Nobody registers through the login page, on both targets. An external IdP with creation allowed still adds its own users, as [Who Can Sign In](#who-can-sign-in) describes. |
+| Self-registration | Compose creates the instance with self-registration off. | The chart creates the instance with self-registration off. | Nobody registers through the login page, on both targets. An external IdP with creation allowed still adds its own users, as [Who Can Sign In](#who-can-sign-in) describes. The Compose HHs path adds the Entra IdP, and the chart adds none. |
 | Secrets and database access | Local credentials come from `.env` and setup provisions database roles. | Consumers reference named Secrets, with distinct DuckLake reader and writer credentials. | Give each workload only its own credentials and verify denied writes to both catalog and data files. |
 | Container permissions | Services use capability drops and privilege restrictions. | Chart helpers and component values set security contexts, including read-only root filesystems and seccomp profiles for selected workloads. | Check effective permissions on every service and run, including writable mounts. |
 | Workload identity | Host and Docker administration remain trusted capabilities. | The setup Job disables automatic ServiceAccount token mounting, and other components have their own settings. | Limit API access to the Kubernetes workloads that need it and verify their effective RBAC grants. |
@@ -104,14 +104,19 @@ Those protections depend on cluster configuration and do not follow from install
 
 ### Who Can Sign In
 
-Every app behind Traefik needs a sign-in through Zitadel and OAuth2-Proxy.
+The SRDP app routes sit behind Traefik with an OAuth2-Proxy forwardAuth, which needs a sign-in through Zitadel.
 OAuth2-Proxy accepts every e-mail domain (`--email-domain=*`) and checks no project role.
-Every active Zitadel user can therefore open every app, including Dagster and the SQL console.
+Every active Zitadel user can therefore open every app behind that forwardAuth, including Dagster and the SQL console.
+Three routes of the HHs demo skip the forwardAuth.
+The Gravitee gateway and portal routes run no forwardAuth (`config/traefik/dynamic/hhs-gateway.yml`).
+The OEAPI paths of the HHs API run no forwardAuth, and the API checks the `hr-reader` role itself (`projects/hhs-hr/src/api/auth.py`).
 
-Self-registration is off, so nobody creates an account through the login page.
+On a new installation, self-registration is off, so nobody creates an account through the login page.
+An existing installation keeps its login policy and still allows registration until you turn it off, as the last steps below describe.
 An external IdP with creation allowed still creates a Zitadel user at the first sign-in.
-The HHs demo adds the Entra IdP this way (`src/srdp/setup/local_secrets.py`, `isCreationAllowed`).
-Every account of that Entra tenant can then sign in and open every app.
+The Compose HHs path (`just hhs-up`) adds the Entra IdP this way (`src/srdp/setup/local_secrets.py`, `isCreationAllowed`).
+The chart adds no IdP.
+Every account of that Entra tenant can then sign in and open every app behind the forwardAuth.
 The setting `AllowRegister` does not cover this path.
 Without such an IdP, a user exists only when an administrator adds one.
 
@@ -121,10 +126,13 @@ To add a user:
 2. Open *Users*.
 3. Select *New*.
 4. Enter the user name, the e-mail address and the name.
-5. Send the initial password or the invitation.
+5. Set an initial password.
+6. Give the initial password to the user.
+
+The user changes the password at the first sign-in.
+SRDP configures no SMTP server, so Zitadel sends no e-mail.
 
 The setting applies when Zitadel creates its instance.
-An existing installation keeps its login policy.
 To turn self-registration off on an existing installation:
 
 1. Open *Default settings* in the Zitadel console.
