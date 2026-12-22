@@ -1,12 +1,17 @@
 """Check the pad C hub OpenTofu root offline, without credentials."""
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OVHCLOUD_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
 HUB_DIR = OVHCLOUD_DIR / "pad-c" / "hub"
 
+PLACEHOLDER = re.compile(r"CHANGE_ME_[A-Z0-9_]+")
 ENV_ZONES = {
     "prod": "hhs.platform.cefero.nl",
     "stage": "stage.hhs.platform.cefero.nl",
@@ -89,3 +94,63 @@ def test_dns_key_identity_is_its_client() -> None:
     """Each policy binds only the OAuth2 client of its own environment."""
     keys = (HUB_DIR / "keys.tf").read_text()
     assert re.search(r"identities\s*=\s*\[ovh_me_api_oauth2_client\.dns\[each\.key\]\.identity\]", keys)
+
+
+HUB_VARIABLES = {"OVH_ENDPOINT", "OVH_CLIENT_ID", "OVH_CLIENT_SECRET"}
+
+
+def run_just(*args: str) -> str:
+    """Return the stdout of a just command in the repo root."""
+    just = shutil.which("just")
+    if just is None:
+        pytest.skip("needs just")
+    # Fixed argv, no shell: every argument comes from this test module.
+    return subprocess.run(  # noqa: S603
+        [just, *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_hub_secrets_example_has_placeholders() -> None:
+    """The hub operator file needs only the three provider variables, as CHANGE_ME_ values."""
+    text = (HUB_DIR / "secrets.sh.example").read_text()
+    exports = dict(re.findall(r'^export (\w+)="([^"]*)"$', text, re.MULTILINE))
+    assert set(exports) == HUB_VARIABLES
+    assert all(PLACEHOLDER.fullmatch(value) for value in exports.values()), exports
+
+
+def test_hub_plan_state_is_private() -> None:
+    """padc-hub-plan keeps state and plan in ~/.config/srdp-hhs with umask 077."""
+    shown = run_just("--show", "padc-hub-plan")
+    assert "umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub" in shown
+    assert "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" in shown
+    assert "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" in shown
+    assert '-out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"' in shown
+
+
+def test_hub_apply_uses_saved_plan() -> None:
+    """padc-hub-apply applies only the reviewed plan file, without a prompt."""
+    shown = run_just("--show", "padc-hub-apply")
+    assert 'tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"' in shown
+    assert "-auto-approve" not in shown
+
+
+def test_dns_keys_go_to_secrets_file() -> None:
+    """padc-hub-apply writes the DNS keys to a mode 600 file, never to stdout."""
+    shown = run_just("--show", "padc-hub-apply")
+    assert "$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" in shown
+    assert "chmod 600" in shown
+    assert all(f"DNS_{env}_CLIENT_SECRET=" in shown for env in ("DEV", "STAGE", "PROD"))
+
+
+def test_hub_has_no_destroy_recipe() -> None:
+    """Zones and delegation stay when an environment goes (spec C14)."""
+    assert "padc-hub-destroy" not in run_just("--summary")
+
+
+def test_key_check_keeps_secrets_out_of_argv() -> None:
+    """padc-dns-key-check passes the credentials through curl --config, not as arguments."""
+    shown = run_just("--show", "padc-dns-key-check")
+    assert "--config <(printf" in shown
+    argv_credential = r"(-H|--header|-u|--user|-d|--data\S*)\s+[\"']?(Authorization|client_secret|client_id)[^\n]*\$"
+    assert not re.search(argv_credential, shown)
+    assert "set -x" not in shown
