@@ -4,7 +4,7 @@ locals {
   parent_zone = "platform.cefero.nl"
 
   env_zones = {
-    prod  = "hhs.platform.cefero.nl"
+    prod  = "prod.hhs.platform.cefero.nl"
     stage = "stage.hhs.platform.cefero.nl"
     dev   = "dev.hhs.platform.cefero.nl"
   }
@@ -12,8 +12,7 @@ locals {
   # A zone gets exactly two name servers. The keys of the NS records are static,
   # because name_servers of a new zone is unknown at plan time and for_each
   # does not accept unknown keys.
-  ns_indexes        = [0, 1]
-  prod_name_servers = ovh_domain_zone.env["prod"].name_servers
+  ns_indexes = [0, 1]
 }
 
 data "ovh_me" "account" {}
@@ -85,26 +84,16 @@ resource "ovh_domain_zone" "env" {
   }
 }
 
-# platform.cefero.nl delegates hhs to the prod zone.
-resource "ovh_domain_zone_record" "hhs_delegation" {
-  for_each = { for i in local.ns_indexes : tostring(i) => i }
-
-  zone      = ovh_domain_zone.parent.name
-  subdomain = "hhs"
-  fieldtype = "NS"
-  target    = "${local.prod_name_servers[each.value]}."
-  ttl       = 3600
-}
-
-# The prod zone delegates dev and stage to their own zones.
+# The parent zone delegates every environment directly, so no environment key
+# can change a delegation.
 resource "ovh_domain_zone_record" "env_delegation" {
   for_each = {
-    for pair in setproduct(["dev", "stage"], local.ns_indexes) :
+    for pair in setproduct(keys(local.env_zones), local.ns_indexes) :
     "${pair[0]}/${pair[1]}" => { env = pair[0], index = pair[1] }
   }
 
-  zone      = ovh_domain_zone.env["prod"].name
-  subdomain = each.value.env
+  zone      = ovh_domain_zone.parent.name
+  subdomain = "${each.value.env}.hhs"
   fieldtype = "NS"
   target    = "${ovh_domain_zone.env[each.value.env].name_servers[each.value.index]}."
   ttl       = 3600

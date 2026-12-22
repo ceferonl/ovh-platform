@@ -13,7 +13,7 @@ HUB_DIR = OVHCLOUD_DIR / "pad-c" / "hub"
 
 PLACEHOLDER = re.compile(r"CHANGE_ME_[A-Z0-9_]+")
 ENV_ZONES = {
-    "prod": "hhs.platform.cefero.nl",
+    "prod": "prod.hhs.platform.cefero.nl",
     "stage": "stage.hhs.platform.cefero.nl",
     "dev": "dev.hhs.platform.cefero.nl",
 }
@@ -31,8 +31,18 @@ def test_delegation_targets_are_absolute() -> None:
     """Every NS record target ends with a dot, so it is not relative to the zone."""
     dns = (HUB_DIR / "dns.tf").read_text()
     ns_blocks = re.findall(r'fieldtype\s*=\s*"NS".*?target\s*=\s*"([^"]+)"', dns, re.DOTALL)
-    assert len(ns_blocks) == 2
+    assert len(ns_blocks) == 1
     assert all(target.endswith("}.") for target in ns_blocks), ns_blocks
+
+
+def test_parent_delegates_each_environment() -> None:
+    """All NS records live in the parent zone, so no environment key reaches a delegation."""
+    dns = (HUB_DIR / "dns.tf").read_text()
+    records = re.findall(r'resource "ovh_domain_zone_record" "\w+" \{.*?\n\}', dns, re.DOTALL)
+    assert len(records) == 1
+    assert re.search(r"zone\s*=\s*ovh_domain_zone\.parent\.name", records[0])
+    assert "setproduct(keys(local.env_zones), local.ns_indexes)" in records[0]
+    assert re.search(r'subdomain\s*=\s*"\$\{each\.value\.env\}\.hhs"', records[0])
 
 
 def test_delegation_keys_are_static() -> None:
@@ -145,6 +155,13 @@ def test_dns_keys_go_to_secrets_file() -> None:
 def test_hub_has_no_destroy_recipe() -> None:
     """Zones and delegation stay when an environment goes (spec C14)."""
     assert "padc-hub-destroy" not in run_just("--summary")
+
+
+def test_key_check_covers_every_other_zone() -> None:
+    """The dev key must be refused in the stage, prod and parent zones."""
+    shown = run_just("--show", "padc-dns-key-check")
+    refused = re.findall(r"^\s*attempt (\S+) \S+ 403$", shown, re.MULTILINE)
+    assert refused == [ENV_ZONES["stage"], ENV_ZONES["prod"], "platform.cefero.nl"]
 
 
 def test_key_check_keeps_secrets_out_of_argv() -> None:

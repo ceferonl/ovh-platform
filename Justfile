@@ -322,7 +322,7 @@ padc-hub-apply:
 	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && touch "$f" && chmod 600 "$f" && sed -i '/^DNS_/d' "$f" && ids=$(tofu output -json dns_client_ids) && secrets=$(tofu output -json dns_client_secrets) && { echo "DNS_DEV_CLIENT_ID=$(jq -r .dev <<<"$ids")"; echo "DNS_DEV_CLIENT_SECRET=$(jq -r .dev <<<"$secrets")"; echo "DNS_STAGE_CLIENT_ID=$(jq -r .stage <<<"$ids")"; echo "DNS_STAGE_CLIENT_SECRET=$(jq -r .stage <<<"$secrets")"; echo "DNS_PROD_CLIENT_ID=$(jq -r .prod <<<"$ids")"; echo "DNS_PROD_CLIENT_SECRET=$(jq -r .prod <<<"$secrets")"; } >> "$f" && echo "keys written to $f"
 	cd deploy/opentofu/ovhcloud/pad-c/hub && tofu output parent_name_servers
 
-# Pad C hub (#123): prove that the dev DNS key writes only in its own zone (expects 200, 403, 403)
+# Pad C hub (#123): prove that the dev DNS key writes only in its own zone (expects 200, 403, 403, 403)
 padc-dns-key-check:
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -333,7 +333,8 @@ padc-dns-key-check:
 	tmp=$(mktemp)
 	record_id=""
 	token=""
-	trap 'if [ -n "$record_id" ]; then curl -sS -o /dev/null --config <(printf "header = \"Authorization: Bearer %s\"\n" "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.platform.cefero.nl/record/$record_id" || true; fi; rm -f "$tmp"' EXIT
+	zone=""
+	trap 'if [ -n "$record_id" ]; then curl -sS -o /dev/null --config <(printf "header = \"Authorization: Bearer %s\"\n" "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/$zone/record/$record_id" || true; fi; rm -f "$tmp"' EXIT
 	token=$(curl -sS -f --config <(printf 'data-urlencode = "client_id=%s"\ndata-urlencode = "client_secret=%s"\n' "$client_id" "$client_secret") -d grant_type=client_credentials -d scope=all https://www.ovh.com/auth/oauth2/token | jq -r .access_token)
 	status=0
 	attempt() {
@@ -351,7 +352,8 @@ padc-dns-key-check:
 		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.platform.cefero.nl/refresh"
 	fi
 	attempt stage.hhs.platform.cefero.nl _srdp-key-check 403
-	attempt hhs.platform.cefero.nl _srdp-key-check.stage 403
+	attempt prod.hhs.platform.cefero.nl _srdp-key-check 403
+	attempt platform.cefero.nl _srdp-key-check.dev.hhs 403
 	exit "$status"
 
 # Provision the OVHcloud cluster with OpenTofu
