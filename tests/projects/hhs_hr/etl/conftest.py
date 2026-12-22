@@ -1,4 +1,6 @@
+import importlib
 import uuid
+from contextlib import closing
 
 import polars as pl
 import psycopg2
@@ -59,3 +61,12 @@ def _as_bronze(frame: pl.DataFrame) -> pl.DataFrame:
 def bronze_tables() -> SourceTables:
     """The seed as dlt writes it to bronze: load columns added and fte as decimal."""
     return SourceTables(*(_as_bronze(frame) for frame in generate()))
+
+
+@pytest.fixture
+def chain_defs(source_dsn, ducklake_settings, monkeypatch):
+    """The hhs-hr definitions against the seeded source with the three bad contracts."""
+    monkeypatch.setenv("HR_SOURCE_DSN", source_dsn)
+    with closing(psycopg2.connect(source_dsn)) as conn:
+        source.inject_bad(conn)
+    return importlib.reload(importlib.import_module("etl.definitions")).defs
