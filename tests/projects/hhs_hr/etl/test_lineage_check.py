@@ -48,9 +48,13 @@ def test_marquez_jobs_body_parses():
     assert parse_names(JOBS_BODY, "jobs", "http://marquez.invalid") == JOBS
 
 
-def test_bad_body_raises_check_error():
-    """A body without the jobs key raises LineageCheckError with a preview."""
+def test_non_json_body_raises_error():
+    """A body that is not JSON raises LineageCheckError with a preview."""
     with pytest.raises(LineageCheckError, match=r"marquez\.invalid.*not json"):
         parse_names(b"not json", "jobs", "http://marquez.invalid")
+
+
+def test_bad_body_raises_check_error():
+    """A body without the requested key raises LineageCheckError naming the key."""
     with pytest.raises(LineageCheckError, match=r"datasets"):
         parse_names(b'{"jobs": []}', "datasets", "http://marquez.invalid")

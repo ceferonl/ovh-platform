@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Run-status sensor that sends each successful run of the hhs-hr location to Marquez."""
+"""OpenLineage sensor of the hhs-hr location, with its settings and column lineage helper.
+
+The sensor ``hhs_hr_openlineage_sensor`` (see ``make_lineage_sensor``) sends each successful run to Marquez.
+``LineageSettings`` reads the ``MARQUEZ_*`` variables.
+``passthrough_lineage`` builds the column lineage of an output that copies one upstream table.
+"""
 
 from collections.abc import Mapping, Sequence
 

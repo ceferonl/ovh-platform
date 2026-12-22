@@ -54,7 +54,8 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
 - **Lineage.**
   De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
   De code location `hhs-hr` heeft de sensor `hhs_hr_openlineage_sensor` (`projects/hhs-hr/src/etl/lineage.py`).
-  De sensor reageert op elke geslaagde run en leest de Marquez-URL uit `MARQUEZ_URL`.
+  De sensor reageert op elke geslaagde run van de code location `hhs-hr`.
+  De sensor leest de Marquez-URL uit `MARQUEZ_URL`.
   De assets `silver.hr_person`, `silver.hr_person_rejected`, `quarantine.hr_person`, `quarantine.hr_organisation`, `quarantine.hr_employment` en `gold.hr_organisation` hebben kolomlineage.
   Marquez bewaart kolomlineage alleen als de invoerdataset kolommen heeft, dus bronze meldt zijn kolomschema.
   `just hhs-check-lineage` meldt elke asset die niet als job en dataset in Marquez staat.

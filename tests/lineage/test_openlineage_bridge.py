@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 import polars as pl
 
 from srdp.lineage import column_lineage_metadata

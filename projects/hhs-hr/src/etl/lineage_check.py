@@ -16,6 +16,7 @@ from srdp.io.ducklake import asset_key_path_to_table_ref
 
 logger = logging.getLogger(__name__)
 
+# Must equal the namespaces in srdp.lineage.openlineage_bridge.
 JOB_NAMESPACE = "srdp"
 DATASET_NAMESPACE = "ducklake"
 LIST_LIMIT = 1000
