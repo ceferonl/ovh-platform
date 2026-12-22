@@ -234,3 +234,12 @@ De recepten heten niet `hhs-*` en niet `beelink-*`, omdat ze de gedeelde stack n
 - De exacte tijden in T2 tot en met T5, zolang de verhouding uit §6 klopt.
 - Hoe `traceparent` doorloopt: met `camel-opentelemetry2` zonder exporter, of als gewone header als de trace-module zonder collector niet start. In het tweede geval zegt de notitie expliciet dat de vraag van het issue over een OpenTelemetry-trace onbeantwoord is *(eigen keuze na spec-review, r1-f11)*.
 - `tests/deploy/test_pinning.py` controleert nu alleen `deploy/docker/docker-compose*.yml` (code, `tests/deploy/test_pinning.py:68-71`). De bouwer breidt het patroon uit met `spikes/*/compose.yml`, zodat de spike-images ook op digest staan.
+
+## 11. Afwijkingen bij de bouw
+
+De bouw week op drie punten af van dit ontwerp.
+De [spike-notitie](../research/2026-12-22-camel-kafka-spike.md) geeft de redenen en de metingen.
+
+- De stub-ontvanger heeft geen `POST /outage`. De test zet de storing met `psql` in de tabel `outage`, zodat de test de stub niet via HTTP hoeft te bereiken.
+- `camel-replay` is gesplitst in `camel-replay-dlt` en `camel-replay-main`, elk met één consumer group. `replay-main` is de route `deliver` met de groep `camel-spike-replay-main`.
+- Camel krijgt een `StringHeaderDeserializer`, omdat camel-http `byte[]`-headers als `[100, 98, ...]` doorgaf (§5.4, *Headers als bytes*).
