@@ -33,11 +33,13 @@ def _chart_dependencies() -> None:
         pytest.fail("chart dependencies missing, run `just chart-deps`")
 
 
-def render(*values_files: str, set_values: tuple[str, ...] = (), extra_args: tuple[str, ...] = ()) -> list[Manifest]:
-    """Render the chart with the given values files (relative to the chart), --set overrides and raw helm args."""
-    args = ["helm", "template", "srdp", str(CHART_DIR), "--namespace", "srdp"]
+def render(
+    *values_files: str, set_values: tuple[str, ...] = (), extra_args: tuple[str, ...] = (), chart: Path = CHART_DIR
+) -> list[Manifest]:
+    """Render a chart with the given values files (relative to the chart), --set overrides and raw helm args."""
+    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp"]
     for values_file in values_files:
-        args += ["-f", str(CHART_DIR / values_file)]
+        args += ["-f", str(chart / values_file)]
     for set_value in set_values:
         args += ["--set", set_value]
     args += extra_args
@@ -1370,6 +1372,22 @@ def test_hhs_image_follows_global_image_tag() -> None:
 
 def test_image_cannot_be_platform_and_hhs() -> None:
     """An image with both platform and hhs set fails the render."""
-    with pytest.raises(subprocess.CalledProcessError) as error:
-        render("values.yaml", "values-hhs.yaml", set_values=("api.image.platform=true",))
-    assert "both platform and hhs" in error.value.stderr
+    assert "both platform and hhs" in render_error(
+        "values.yaml", "values-hhs.yaml", set_values=("api.image.platform=true",)
+    )
+
+
+def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
+    """Helm package --version sets the HHs image tag, appVersion keeps the SRDP image tags."""
+    # Fixed argv, no shell: every argument comes from this test module.
+    subprocess.run(  # noqa: S603
+        ["helm", "package", str(CHART_DIR), "--version", "0.1.0-rc.1", "--destination", str(tmp_path)],  # noqa: S607
+        capture_output=True,
+        check=True,
+    )
+    with tarfile.open(tmp_path / "srdp-chart-0.1.0-rc.1.tgz") as archive:
+        archive.extractall(tmp_path, filter="data")
+    images = manifest_images(render("values.yaml", "values-hhs.yaml", chart=tmp_path / "srdp-chart"))
+    hhs = [i for i in images if image_name(i) in HHS_IMAGES]
+    assert hhs == [f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1"]
+    assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
