@@ -69,7 +69,7 @@ def test_listener_is_hardened() -> None:
     assert listener["read_only"] is True
     assert listener["cap_drop"] == ["ALL"]
     assert listener["security_opt"] == ["no-new-privileges:true"]
-    assert "/tmp" in listener["tmpfs"]
+    assert "/tmp" in listener["tmpfs"]  # noqa: S108
     assert listener["restart"] == "unless-stopped"
     assert listener["networks"] == ["db"]
     assert listener["command"] == ["python", "-m", "etl.event_listener"]
@@ -85,7 +85,7 @@ def test_kafka_services_are_hardened(name: str) -> None:
     service: dict[str, Any] = hhs_services()[name]
     assert service["cap_drop"] == ["ALL"]
     assert service["security_opt"] == ["no-new-privileges:true"]
-    assert "/tmp" in service["tmpfs"]
+    assert "/tmp" in service["tmpfs"]  # noqa: S108
     assert service["networks"] == ["db"]
     if name == "kafka-init":
         assert service["read_only"] is True
@@ -172,6 +172,15 @@ def test_hhs_kafka_refuses_other_service() -> None:
     result = run_hhs_kafka("stop", "postgres")
     assert result.returncode == 2
     assert "hhs-kafka: use stop or start" in result.stderr
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_hhs_kafka_does_not_expand_action(tmp_path: Path) -> None:
+    """A shell payload in the action is refused and never runs."""
+    marker = tmp_path / "pwned"
+    result = run_hhs_kafka(f"$(touch {marker})", "kafka")
+    assert result.returncode == 2
+    assert not marker.exists()
 
 
 def test_hhs_events_follows_listener_log() -> None:

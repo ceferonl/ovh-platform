@@ -212,11 +212,13 @@ hhs-events:
 hhs-kafka action service:
 	#!/usr/bin/env bash
 	set -euo pipefail
-	case "{{action}} {{service}}" in
+	action={{quote(action)}}
+	service={{quote(service)}}
+	case "$action $service" in
 		"stop kafka"|"start kafka"|"stop gold-event-listener"|"start gold-event-listener") ;;
 		*) echo "hhs-kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
 	esac
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} {{quote(action)}} {{quote(service)}}
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} "$action" "$service"
 
 # Check that the subscriber reads the gold topic and that the publisher cannot read it.
 hhs-check-kafka-access:
