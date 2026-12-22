@@ -2,6 +2,7 @@
 
 Issue: #98 (D5, milestone Pad D).
 Basis: `origin/main` op `5c16275`.
+Herzien op 2026-12-22: Camel meldt een levering met een event op Kafka, en spreekt de Dagster-webserver niet aan (besluit bij #104).
 Vaste contracten: het CloudEvent uit [de spec van #30](2026-12-22-issue-30-kafka-eventing-design.md), de OEAPI-router uit PR #108 en de Gold-ODS uit #96.
 Open punten uit spike #95 (Camel en Kafka) en #97 (gateway) staan in §16.
 
@@ -29,7 +30,7 @@ De maintainer besliste op 2026-12-22 vier punten (besluit).
 - De replay is een eenmalige container die een `just`-recept start (§8).
 - Een sensor leidt de API-stap in Marquez af uit de asset-graaf, en Camel meldt alleen de levering (§10).
 - De CSV heeft één rij per persoon (§6.5).
-- Camel meldt een levering met een CloudEvent op Kafka, en niet bij de Dagster-webserver (§10.2). De integratielaag koppelt zo alleen via events en de API aan het dataplatform, ook in productie, waar het integratiecluster de Dagster-UI niet bereikt (#104).
+- Camel meldt een levering met een CloudEvent op Kafka, en een sensor aan de datakant meldt de materialisatie. De integratielaag koppelt zo alleen via events en de API aan het dataplatform, en heeft geen pad naar de Dagster-webserver (§10.2, besluit bij #104).
 
 Buiten dit issue vallen de SOAP-koppeling (#103), Debezium (#102), de keuze van de gateway (#97), productie op Kubernetes (#105), een beheerconsole en een CSV per contract.
 
@@ -72,12 +73,15 @@ Buiten dit issue vallen de SOAP-koppeling (#103), Debezium (#102), de keuze van 
 
 ### 2.5 Externe materialisaties in Dagster
 
-- Een sensor kan een materialisatie melden zonder run: `SensorResult` heeft het veld `asset_events`, met `AssetMaterialization`, `AssetObservation` of `AssetCheckEvaluation` (code, `dagster/_core/definitions/run_request.py:299-377`, en `dagster/_core/definitions/sensor_definition.py:1207-1236`).
+- Een sensor kan een `SensorResult` met `asset_events` teruggeven. Dat veld neemt `AssetMaterialization`, `AssetObservation` en `AssetCheckEvaluation` aan (code, `dagster/_core/definitions/sensor_definition.py:1207`, `:1221-1236`).
+- De daemon schrijft elk van die events met `instance.report_runless_asset_event`, en zet daarna de cursor van de tick (code, `dagster/_daemon/sensor.py:865-866`, `:880-919`). Die twee stappen zijn niet één transactie.
+- De sensor zelf draait in de code location, dus in `dagster-code-hhs`. De daemon roept hem aan via `get_sensor_execution_data` (code, `dagster/_daemon/sensor.py:844-853`).
 - Een runloze materialisatie heeft `run_id = ""` (code, `dagster/_core/instance/utils.py:22`, `dagster/_core/instance/methods/asset_methods.py:636-668`).
-- De webserver heeft ook `POST /report_asset_materialization/{asset_key}` (code, `dagster_webserver/external_assets.py:52-133`). Dat endpoint controleert alleen de permissie `REPORT_RUNLESS_ASSET_EVENTS`, en de open-source webserver heeft geen authenticatie (code, idem `:19-27`). UC3 gebruikt het niet (§10.2).
+- De webserver heeft ook `POST /report_asset_materialization/{asset_key}`, zonder authenticatie (code, `dagster_webserver/external_assets.py:19-27`). UC3 gebruikt dat endpoint niet, omdat de integratielaag geen pad naar de webserver krijgt (besluit bij #104).
 - Een run-status-sensor ziet een runloze materialisatie niet, omdat er geen run is.
 - `@asset_sensor` leest per tick alleen de nieuwste materialisatie (`ascending=False`, `limit=1`) (code, `dagster/_core/definitions/asset_sensor_definition.py:124-130`). Komen er twee leveringen tussen twee ticks, dan ziet die sensor er één.
 - `instance.fetch_materializations` met `AssetRecordsFilter(asset_key=..., after_storage_id=...)` geeft de materialisaties na een cursor. `@asset_sensor` gebruikt die aanroep met `ascending=False` (code, idem `:124-130`). Een eigen sensor gebruikt hem met `ascending=True`, zodat hij geen levering overslaat.
+- `dagster-code-hhs` zit op het netwerk `db`, net als de broker van #30 (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:272`). De code location heeft `confluent-kafka` al voor de publicatie van #30 (code, idem `:67`, `:279`).
 
 ### 2.6 Stack, secrets en Zitadel
 
@@ -112,7 +116,7 @@ dagster-code-hhs: run SUCCESS
   -> fout na retries: kafka topic srdp.uc3.dlq
   -> just hhs-uc3-replay: container uc3-replay (consumer group uc3-replay) levert opnieuw
 dagster-code-hhs: sensor hhs_uc3_delivery_sensor leest srdp.uc3.delivered
-  -> materialisatie van hhs_uc3/hr_csv_delivery
+  -> runloze materialisatie van hhs_uc3/hr_csv_delivery
 dagster-code-hhs: sensor hhs_uc3_lineage_sensor -> Marquez
 ```
 
@@ -126,7 +130,7 @@ dagster-code-hhs: sensor hhs_uc3_lineage_sensor -> Marquez
 | Secrets | `deploy/secrets.toml` en `deploy/docker/.env.example` | SRDP |
 | Format `ssh-ed25519` | `src/srdp/setup/local_secrets.py` | SRDP |
 | Service account `hhs-uc3-camel` | `src/srdp/setup/local_secrets.py` | SRDP |
-| Externe assets, de meldsensor en de lineage-sensor | `projects/hhs-hr/src/etl/uc3.py` (nieuw) | demo |
+| Externe assets, de leversensor en de lineage-sensor | `projects/hhs-hr/src/etl/uc3.py` (nieuw) | demo |
 | Datasetnaam per asset en event per materialisatie | `src/srdp/lineage/openlineage_bridge.py` | SRDP |
 | Controle van het lineage-pad | `projects/hhs-hr/src/etl/uc3_check.py` (nieuw) | demo |
 | Recepten | `Justfile` | demo |
@@ -209,14 +213,14 @@ Vóór Camel 4.24 zag een idempotent consumer in een sub-route met `noErrorHandl
 6. Maak de CSV (§6.5) met de bestandsnaam uit §6.4.
 7. Schrijf het bestand met `sftp` (§6.6).
 7a. Schrijf in één transactie een rij in `uc3_delivery` met `reported = false`, en zet het watermerk op `greatest(W, M)`.
-8. Publiceer het leverevent op `srdp.uc3.delivered` (§10.2), wacht op de bevestiging van de broker, en zet daarna `reported = true`.
+8. Publiceer het leverevent op `srdp.uc3.delivered` (§10.2), en zet na de bevestiging van de broker `reported = true`.
 9. Commit de offset.
 
 Een fout in stap 5 tot en met 8 gaat naar de foutafhandeling (§7).
 Stap 6 tot en met 8 zijn veilig om te herhalen, omdat de bestandsnaam vastligt en `fileExist=Ignore` een tweede bestand voorkomt (§9).
 
 Het watermerk gaat direct na het schrijven omhoog, en niet pas na het leverevent *(eigen keuze na spec-review, r1-f5)*.
-Kan Camel langere tijd niet publiceren, dan levert hij zo geen nieuw bestand met dezelfde rijen bij elk volgend event.
+Faalt alleen het publiceren, dan levert Camel zo geen nieuw bestand met dezelfde rijen bij elk volgend event.
 Een event waarvan alleen het leverevent faalde, gaat na de retries naar de dead-letter-topic. De replay vindt de rij in `uc3_delivery` en publiceert alleen het leverevent opnieuw (stap 2a).
 
 ### 6.2 Waarom het watermerk een event kan overslaan
@@ -328,9 +332,7 @@ Een HTTP 400, 401 of 403 van de API gaat zonder retry direct naar de dead-letter
 | `retention.bytes` | 64 MiB | Bovengrens, zoals #30. |
 | `segment.ms` | 1 dag | Zoals #30, anders verwijdert de retentie niets (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:96`). |
 
-Het topic `srdp.uc3.delivered` (§10.2) krijgt dezelfde instellingen, behalve `retention.ms` van 7 dagen, zoals het topic van #30 (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:94`). De key is `ce_subject`.
-
-Het script `deploy/docker/padd-kafka-init.sh` maakt beide topics met `--if-not-exists`, net als het script van #30 (code, idem `:412-428`).
+Het script `deploy/docker/padd-kafka-init.sh` maakt het topic met `--if-not-exists`, net als het script van #30 (code, idem `:412-428`).
 De dienst `uc3-kafka-init` in de overlay van pad D draait het, met de image en de harding van `kafka-init` *(eigen keuze na spec-review, r1-f12)*.
 Zo maakt pad A geen topic en geen ACL's voor pad D.
 
@@ -380,7 +382,7 @@ Precies één levering betekent dat elke wijziging in Gold in precies één best
 | Situatie | Wat het tweede bestand voorkomt |
 |---|---|
 | Kafka levert hetzelfde event twee keer, of #30 publiceert het twee keer (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:351-354`) | De idempotent consumer op `ce_id`. |
-| Retry na een fout ná het schrijven, bijvoorbeeld bij het publiceren van het leverevent | De rij in `uc3_delivery` (stap 2a), en anders de vaste bestandsnaam met `fileExist=Ignore`. |
+| Retry na een fout ná het schrijven, bijvoorbeeld bij het leverevent | De rij in `uc3_delivery` (stap 2a), en anders de vaste bestandsnaam met `fileExist=Ignore`. |
 | Herstart van Camel tussen schrijven en commit | De offset is niet gecommit, dus het event komt terug. De vaste naam en `fileExist=Ignore` voorkomen een tweede bestand. |
 | Twee replays van hetzelfde bericht | De offset van de group `uc3-replay`, en daarna de idempotent consumer. |
 | Replay van een event dat een latere levering al dekt | Het watermerk (§6.2). |
@@ -416,7 +418,7 @@ Zo houdt de test zich op de Beelink aan de regel dat alleen `beelink-*`-recepten
 6. Controleer met `hhs-uc3-files` dat er geen bestand met die `run_id` staat.
 7. Start de ontvanger met `hhs-uc3 start uc3-sftp-receiver`.
 8. Draai `hhs-uc3-replay` twee keer na elkaar.
-9. Controleer dat er precies één bestand `hhs-hr-medewerkers-<run_id>.csv` en één `.done` staan, dat het bestand de rij van medewerker `100042` met fte `1.0` heeft, en dat Dagster na de volgende tick van de meldsensor (§10.2) precies één materialisatie van `hhs_uc3/hr_csv_delivery` met die `uc3/ce_id` heeft.
+9. Controleer dat er precies één bestand `hhs-hr-medewerkers-<run_id>.csv` en één `.done` staan, dat het bestand de rij van medewerker `100042` met fte `1.0` heeft, en dat Dagster precies één materialisatie van `hhs_uc3/hr_csv_delivery` met die `uc3/ce_id` heeft. De test wacht op die materialisatie met een time-out van 90 seconde, omdat de leversensor elke 30 seconde draait.
 
 `hhs-uc3-dlq` leest de dead-letter-topic in een eenmalige container met de principal `uc3` en de consumer group `uc3-check`, zonder offset te committen. Het toont per bericht `ce_id`, `uc3_error` en `uc3_failed_at`.
 De telling in Dagster loopt via GraphQL in `dagster-code-hhs`, net als `orchestration_check` (code, `projects/hhs-hr/src/etl/orchestration_check.py`), met het recept `hhs-check-uc3 deliveries <ce_id>`.
@@ -446,33 +448,39 @@ Beide komen in `Definitions` van `hhs-hr`.
 De ketenjob neemt ze niet mee, omdat `AssetSelection.all()` geen externe assets selecteert (§2.3).
 De Dagster-UI toont dan de keten Gold, ODS, API en levering in één graaf.
 
-`etl.definitions` neemt de twee assets en de sensor van §10.4 alleen op als `HHS_UC3_SFTP_URI` gezet is *(eigen keuze na spec-review, r1-f2)*.
-De overlay van pad D geeft `dagster-code-hhs` de `HHS_UC3_*`-variabelen. Zonder die overlay laadt de code location zoals nu, omdat `etl.definitions` alle settings bij de import maakt (code, `projects/hhs-hr/src/etl/definitions.py:23-30`).
+`etl.definitions` neemt de twee assets en de sensoren van §10.2 en §10.4 alleen op als `HHS_UC3_SFTP_URI` gezet is *(eigen keuze na spec-review, r1-f2)*.
+De overlay van pad D geeft `dagster-code-hhs` de `HHS_UC3_*`-variabelen, ook `HHS_UC3_EVENTS_*` voor de leversensor. Zonder die overlay laadt de code location zoals nu, omdat `etl.definitions` alle settings bij de import maakt (code, `projects/hhs-hr/src/etl/definitions.py:23-30`).
 Een test laadt de definitions met en zonder die variabelen.
 De namespaces komen uit `Uc3LineageSettings` met `env_prefix="HHS_UC3_"`. Compose geeft `dagster-code-hhs` en `uc3-camel` dezelfde waarden.
 `HHS_UC3_OEAPI_LINEAGE_NAMESPACE` is `https://api.${SRDP_DOMAIN}`, de publieke naam van de API. Hij staat los van `HHS_UC3_OEAPI_BASE_URL`, de URL waarmee Camel de API aanroept. Zo verandert de naam in Marquez niet als #97 de gateway ertussen zet *(eigen keuze na builder-check)*.
 Zo staat er geen hostnaam in de code.
 
-### 10.2 Het leverevent en de meldsensor
+### 10.2 Het leverevent en de leversensor
 
-Na stap 7a van §6.1 publiceert Camel een CloudEvent op het topic `srdp.uc3.delivered`.
-Het event volgt dezelfde Kafka-binding in binary mode als het event van #30 (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:104-118`).
+**Het leverevent.**
+In stap 8 van §6.1 publiceert Camel een CloudEvent op het topic `srdp.uc3.delivered`.
+Het event volgt de vorm van #30: binary mode, dezelfde headers en dezelfde `ce_type` (§2.1).
+Camel schrijft niet op `srdp.gold.materialized`, zodat de listener van #30 het leverevent niet ziet en Camel geen schrijfrecht op het gedeelde topic nodig heeft (§8).
 
-| Header | Voorbeeld |
+| Header | Waarde |
 |---|---|
 | `ce_specversion` | `1.0` |
-| `ce_id` | `3417c8a5-1430-48af-badb-9518dc7ccccb:gold/hr_employee`, de `ce_id` van het bronevent |
+| `ce_id` | `<run_id>:hhs_uc3/hr_csv_delivery`, met `run_id` uit het goudevent |
 | `ce_source` | `/srdp/hhs-uc3` |
-| `ce_type` | `srdp.uc3.delivered` |
-| `ce_time` | het tijdstip van stap 7, in UTC |
+| `ce_type` | `srdp.asset.materialized` |
+| `ce_time` | `delivered_at` uit `uc3_delivery`, in UTC |
 | `ce_subject` | `hhs_uc3/hr_csv_delivery` |
 | `content-type` | `application/json` |
 
-De key van het bericht is `hhs_uc3/hr_csv_delivery`.
+De Kafka-key is `ce_subject`, net als bij #30.
+De `ce_id` hangt alleen af van het goudevent. Een retry of een replay van dezelfde levering geeft dus dezelfde `ce_id`.
+
 De value is deze JSON.
 
 ```json
 {
+  "asset_key": ["hhs_uc3", "hr_csv_delivery"],
+  "source_ce_id": "3417c8a5-1430-48af-badb-9518dc7ccccb:gold/hr_employee",
   "run_id": "3417c8a5-1430-48af-badb-9518dc7ccccb",
   "file_name": "hhs-hr-medewerkers-3417c8a5-1430-48af-badb-9518dc7ccccb.csv",
   "changed_since": "2026-12-22T08:00:12.000000Z",
@@ -482,34 +490,54 @@ De value is deze JSON.
 }
 ```
 
-Het event bevat geen persoonsgegevens: alleen id's, een bestandsnaam, tijdstippen en een aantal.
-Eén bronevent geeft hooguit één levering (§9), dus de `ce_id` van het bronevent is ook de sleutel van de levering.
-De producer van Camel zet `acks=all` en `enable.idempotence=true`, net als de publisher van #30 (code, idem `:314`).
-Camel wacht op de bevestiging van de broker. Een fout of een time-out gaat door de retry van §7.
-Een herhaald event na een retry heeft dezelfde `ce_id`. De meldsensor maakt dan een tweede materialisatie met dezelfde `uc3/ce_id`, de lineage-sensor stuurt twee keer hetzelfde run-id naar Marquez (§10.4), en Marquez houdt één run.
+De value bevat geen persoonsgegevens: alleen id's, een bestandsnaam, tijdstippen en een aantal.
+De producer van Camel heeft `enable.idempotence=true` en `acks=all`.
+Geeft de broker geen bevestiging, dan is dat een fout, en gaat die door de retry van §7.
 
-**De meldsensor.**
-`hhs_uc3_delivery_sensor` in `dagster-code-hhs` zet elk leverevent om in een materialisatie van `hhs_uc3/hr_csv_delivery`.
-Het is een gewone `@dg.sensor` met `minimum_interval_seconds=30` en `default_status=RUNNING`, gebouwd met `make_uc3_delivery_sensor(settings)`.
-Hij gebruikt de `Consumer` van `confluent-kafka`, net als de listener van #30 (code, idem `:283`, `:435`).
+**Het topic.**
+`srdp.uc3.delivered` heeft dezelfde instellingen als `srdp.gold.materialized`: één partitie, replicatie 1, `cleanup.policy=delete`, 7 dagen retentie, 64 MiB als bovengrens, en segmenten van 1 dag en 16 MiB (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:85-97`).
+`uc3-kafka-init` maakt het topic met `--if-not-exists` (§7.3).
+
+**De leversensor.**
+`hhs_uc3_delivery_sensor` is een gewone `@dg.sensor` in `dagster-code-hhs`, met `minimum_interval_seconds=30` en `default_status=RUNNING`, gebouwd met `make_uc3_delivery_sensor(settings)`.
+De settings zijn `Uc3DeliveryEventSettings` met `env_prefix="HHS_UC3_EVENTS_"`: `BOOTSTRAP_SERVERS`, `USERNAME` en `PASSWORD` als `Secret[str]`.
 
 Per tick doet de sensor het volgende.
 
-1. Hij leest de cursor als de volgende offset van partitie 0, of begint zonder cursor bij het begin van het topic.
-2. Hij wijst partitie 0 toe met `assign` vanaf die offset. Hij commit geen offset, want de cursor van de sensor is de enige stand. `confluent-kafka` eist toch een `group.id`, dus de sensor gebruikt de groep `hhs-uc3-delivery-reporter` (code, `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md:160` op de branch van #102).
-3. Hij leest hooguit 25 berichten, en stopt bij de high watermark van het begin van de tick. Een tijdslimiet van 20 seconde houdt de tick onder de gRPC-limiet van 60 seconde (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:44`).
-4. Hij parseert elk bericht met `ce_type = srdp.uc3.delivered` in een Pydantic-model. Een ongeldig bericht logt hij met partitie en offset, en hij slaat het over, net als de listener van #30 (code, idem `:440`).
-5. Per geldig bericht maakt hij een `AssetMaterialization` met de description `UC3 CSV delivery` en deze metadata: `uc3/ce_id`, `uc3/run_id`, `uc3/file_name`, `uc3/changed_since`, `uc3/max_modified_at`, `uc3/replay` en `dagster/row_count`.
-6. Hij geeft `SensorResult(asset_events=[...], cursor=<laatste offset + 1>)` terug (§2.5), en sluit de consumer.
+1. Hij leest de cursor als de volgende offset op partitie 0, of begint zonder cursor bij het begin van het topic.
+2. Hij maakt een `confluent_kafka.Consumer` met de principal `lineage`, `group.id=hhs-uc3-delivery-sensor` en `enable.auto.commit=false`. Hij wijst de partitie toe met `assign` op die offset, en commit nooit. De cursor in Dagster is de enige plaats van de offset *(eigen keuze)*.
+3. Hij leest berichten tot er 2 seconde niets komt, tot 100 berichten, of tot 10 seconde voorbij zijn. Daarna sluit hij de consumer.
+4. Een bericht met een andere `ce_type` of `ce_subject` slaat hij over.
+5. Een ander bericht parseert hij met het Pydantic-model `Uc3DeliveryEvent`. Hij maakt er een `dg.AssetMaterialization` van voor `hhs_uc3/hr_csv_delivery`, met de metadata uit de tabel hieronder.
+6. Hij geeft `dg.SensorResult(asset_events=[...], cursor=<laatste offset + 1>)` terug. De daemon schrijft de materialisaties en daarna de cursor (§2.5).
 
-De lineage-sensor (§10.4) en de telling in §9.3 lezen deze keys.
-De meldsensor valt onder dezelfde voorwaarde als de andere UC3-onderdelen in `etl.definitions` (§10.1).
-Een test zonder stack geeft de sensor een nagemaakte consumer, en controleert de cursor, het overslaan van een ongeldig bericht en de metadata per event.
+| Metadata | Bron in de value |
+|---|---|
+| `uc3/ce_id` | `source_ce_id` |
+| `uc3/run_id` | `run_id` |
+| `uc3/file_name` | `file_name` |
+| `uc3/changed_since` | `changed_since` |
+| `uc3/max_modified_at` | `max_modified_at` |
+| `uc3/replay` | `replay` |
+| `dagster/row_count` | `row_count` |
 
-**Waarom niet de webserver.**
-De integratielaag koppelt alleen via events en de API aan het dataplatform (besluit, §1).
-In productie bereikt het integratiecluster de Dagster-UI niet (#104), en de webserver heeft geen authenticatie (§2.5).
-Met het leverevent heeft Camel geen netwerkpad naar Dagster nodig, en kan geen andere dienst een levering melden zonder schrijfrecht op `srdp.uc3.delivered`.
+`uc3/ce_id` blijft de `ce_id` van het goudevent, zodat de telling van §9.3 en het run-id van §10.4 niet veranderen.
+
+Een value die niet parseert, laat de tick falen met de offset in de foutmelding. De cursor blijft dan staan, en de beheerder ziet een rode tick *(eigen keuze)*.
+Camel is de enige producer en het contract ligt vast, dus zo'n event is een bug die zichtbaar moet zijn.
+Is Kafka onbereikbaar, dan leest de tick niets en blijft de cursor staan.
+De tick duurt zo hooguit ongeveer 10 seconde, ruim onder de standaard time-out van 60 seconde voor een sensor.
+
+**Dubbels.**
+Een herhaald leverevent geeft een tweede materialisatie met dezelfde `uc3/ce_id`.
+Dat gebeurt als de broker het event bewaarde maar Camel de bevestiging niet kreeg, of als de daemon uitvalt tussen de materialisaties en de cursor (§2.5).
+De lineage-sensor stuurt dan twee keer hetzelfde run-id naar Marquez (§10.4), en Marquez houdt één run.
+In de tests van §9.3 treedt geen van beide op, dus daar telt de test precies één materialisatie.
+
+**Netwerk.**
+De leversensor bereikt Kafka vanuit `dagster-code-hhs` over het netwerk `db` (§2.5).
+Camel heeft geen pad naar `dagster-webserver` of naar `dagster-code-hhs` nodig.
+In productie moeten het datacluster en het integratiecluster allebei Kafka bereiken (#104).
 
 ### 10.3 Datasetnaam per asset (SRDP)
 
@@ -538,7 +566,7 @@ Per tick doet de sensor het volgende.
 3. Per materialisatie stuurt hij twee `RunEvent`s naar Marquez.
    - Job `srdp` / `hhs_api/oeapi_persons`, met de datasets van de `deps` van die asset als inputs en de API-dataset als output.
    - Job `srdp` / `hhs_uc3/hr_csv_delivery`, met de API-dataset als input en de SFTP-dataset als output, met `outputStatistics.rowCount` uit `dagster/row_count`.
-4. Het run-id van elk event is `uuid5(NAMESPACE_URL, "<uc3/ce_id>:<asset key>")`, net als de bridge doet met het run-id van Dagster (code, `src/srdp/lineage/openlineage_bridge.py:153`). Een herhaalde melding geeft zo hetzelfde run-id.
+4. Het run-id van elk event is `uuid5(NAMESPACE_URL, "<uc3/ce_id>:<asset key>")`, net als de bridge doet met het run-id van Dagster (code, `src/srdp/lineage/openlineage_bridge.py:153`). Een herhaald leverevent geeft zo hetzelfde run-id.
 5. Hij zet de cursor op de laatste `storage_id`.
 
 De `eventTime` is het tijdstip van de materialisatie.
@@ -607,19 +635,20 @@ Camel krijgt de principal `uc3`, met het wachtwoord uit het secret (§12.4).
 | topic `srdp.gold.materialized` | `Read`, `Describe` |
 | group `uc3-hr-csv-delivery` | `Read` |
 | topic `srdp.uc3.dlq` | `Read`, `Write`, `Describe` |
+| topic `srdp.uc3.delivered` | `Write`, `Describe` |
 | group `uc3-replay` | `Read` |
 | group `uc3-check` | `Read`, voor `hhs-uc3-dlq` (§9.3) |
-| topic `srdp.uc3.delivered` | `Write`, `Describe` |
 
-De meldsensor (§10.2) krijgt de principal `uc3-reporter`, met alleen leesrechten.
+De leversensor in `dagster-code-hhs` krijgt de principal `lineage` *(eigen keuze)*.
+`publisher` van #30 houdt zo alleen schrijfrecht, en `lineage` alleen leesrecht.
 
 | Resource | ACL |
 |---|---|
 | topic `srdp.uc3.delivered` | `Read`, `Describe` |
-| group `hhs-uc3-delivery-reporter` | `Read` |
+| group `hhs-uc3-delivery-sensor` | `Read` |
 
 De idempotente producer van Kafka heeft geen `IdempotentWrite` op het cluster nodig (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:384`).
-De JAAS-config van de listener `INTERNAL` krijgt `user_uc3="<uc3>"` en `user_uc3-reporter="<uc3-reporter>"`.
+De JAAS-config van de listener `INTERNAL` krijgt `user_uc3="<uc3>"` en `user_lineage="<lineage>"`.
 De broker heeft één JAAS-regel met alle principals, ook die van #30 en #102. De overlay van pad D moet die hele regel overschrijven.
 
 De consumer van de hoofdroute gebruikt `autoCommitEnable=false`, `allowManualCommit=true` en `auto.offset.reset=latest` *(eigen keuze)*.
@@ -664,7 +693,7 @@ Er is dus geen `keytool` en geen script bij de start nodig.
 | Secret en key in `deploy/secrets.toml` | Variabele in `.env` | Format | Gebruikt door |
 |---|---|---|---|
 | `srdp-kafka` / `uc3-password` | `KAFKA_UC3_PASSWORD` | `alnum:24` | `kafka`, `uc3-camel`, `uc3-replay` |
-| `srdp-kafka` / `uc3-reporter-password` | `KAFKA_UC3_REPORTER_PASSWORD` | `alnum:24` | `kafka`, `dagster-code-hhs` |
+| `srdp-kafka` / `lineage-password` | `KAFKA_LINEAGE_PASSWORD` | `alnum:24` | `kafka`, `dagster-code-hhs` |
 | `srdp-uc3` / `db-password` | `UC3_DB_PASSWORD` | `alnum:24` | `uc3-setup`, `uc3-camel`, `uc3-replay` |
 | `srdp-uc3-sftp` / `client-private-key` | `UC3_SFTP_CLIENT_PRIVATE_KEY` | `ssh-ed25519` | `uc3-sftp-keys`, `uc3-camel`, `uc3-replay` |
 | `srdp-uc3-sftp` / `host-private-key` | `UC3_SFTP_HOST_PRIVATE_KEY` | `ssh-ed25519` | `uc3-sftp-keys`, `uc3-sftp-receiver` |
@@ -700,11 +729,12 @@ Is #102 nog niet gemerged, dan maakt #98 die overlay aan met dezelfde naam en de
 | `uc3-sftp-keys` | geen | `on-failure` | eenmalig, net als `kafka-init` |
 | `uc3-sftp-receiver` | `uc3` | `unless-stopped` | geen `depends_on`; wacht zelf op de sleutelbestanden (§11) |
 | `uc3-setup` | `db` | `on-failure` | eenmalig, `extends` op `srdp-setup` (§12.4) |
-| `uc3-kafka-init` | `db` | `on-failure` | eenmalig, maakt `srdp.uc3.dlq`, `srdp.uc3.delivered` en de ACL's van `uc3` en `uc3-reporter` (§7.3, §12.1) |
+| `uc3-kafka-init` | `db` | `on-failure` | eenmalig, maakt `srdp.uc3.dlq`, `srdp.uc3.delivered` en de ACL's van `uc3` en `lineage` (§7.3, §10.2) |
 
 Geen dienst publiceert een poort.
 Elke dienst krijgt `cap_drop: [ALL]` en `no-new-privileges:true`. `read_only: true` geldt voor `uc3-camel` en `uc3-replay`, en voor de andere twee als de meting het toelaat.
-`uc3-camel` heeft geen `depends_on` op `kafka` of de ontvanger, en geen netwerkpad naar `dagster-webserver` nodig (§10.2). Een storing van een van die diensten mag `just beelink-up` niet rood maken, om dezelfde reden als in #30 (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:468-472`).
+De overlay geeft `dagster-code-hhs` ook `HHS_UC3_EVENTS_BOOTSTRAP_SERVERS=kafka:9092`, `HHS_UC3_EVENTS_USERNAME=lineage` en `HHS_UC3_EVENTS_PASSWORD=${KAFKA_LINEAGE_PASSWORD:?...}`.
+`uc3-camel` heeft geen `depends_on` op `kafka` of de ontvanger. Een storing van een van die diensten mag `just beelink-up` niet rood maken, om dezelfde reden als in #30 (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:468-472`).
 
 ### 13.2 Beelink
 
@@ -753,7 +783,7 @@ Gemeten op 2026-12-22 op de werkplek van de maintainer (Fedora, x86_64), zonder 
 
 - De versies van Camel op Maven Central en camel.apache.org/releases (§2.7).
 - De tags van `dhi.io/eclipse-temurin`, `dhi.io/maven`, `dhi.io/alpine-base` en `dhi.io/debian-base`, en dat dhi.io geen sshd-image heeft (§2.7).
-- De broncode van Dagster 1.13.20 en `dagster-webserver` 1.13.20 voor §2.5, waaronder `SensorResult.asset_events`.
+- De broncode van Dagster 1.13.20 en `dagster-webserver` 1.13.20 voor §2.5.
 
 Alleen uit documentatie of broncode bekend, en niet getest:
 
@@ -761,7 +791,8 @@ Alleen uit documentatie of broncode bekend, en niet getest:
 - of de Kafka-headers als leesbare tekst in Camel binnenkomen (dat is #95);
 - `fileExist=Ignore` samen met `tempPrefix` en `doneFileName` in 4.22 (§6.6);
 - of Dagster de cursor van een gewone sensor laat staan als de sensor faalt (§10.2, §10.4);
-- of de daemon de `asset_events` en de cursor van één tick samen bewaart. Zo niet, dan geeft een herstart van de daemon een dubbele materialisatie met dezelfde `uc3/ce_id`, en die is onschuldig (§10.2);
+- of een consumer met `assign` en zonder commit een `group.id` en de group-ACL nodig heeft (§10.2);
+- hoe lang een tick van de leversensor duurt als de broker onbereikbaar is (§10.2);
 - een `nodeId` met `:` en `/` in de namespace bij Marquez 0.51.1 (§10.6);
 - `sshd` als `65532` op een read-only root-filesystem, en het kopiëren naar `alpine-base` (§11);
 - of `sftp` in 4.22 de optie `privateKey` als bytes uit een property accepteert (§12.2);
@@ -785,9 +816,12 @@ Alleen uit documentatie of broncode bekend, en niet getest:
 | Retentie van 30 dagen op de dead-letter-topic | Tijd om de ontvanger te herstellen (§7.3). |
 | Replay als eenmalige container (besluit) | Geen beheer-endpoint, en het werkt via `beelink-run` (§8). |
 | Replay levert direct, zonder terug te schrijven naar het hoofdtopic | Geen schrijfrecht op het gedeelde topic, en geen herhaald event voor de listener (§8). |
+| Leverevent op Kafka (besluit bij #104) | De integratielaag koppelt alleen via events en de API, en heeft geen pad naar de Dagster-webserver (§10.2). |
+| Eigen topic `srdp.uc3.delivered` met de vorm van #30 | Geen schrijfrecht op het gedeelde topic, en dezelfde headers voor elke afnemer (§10.2). |
+| Kafka-offset als cursor van de leversensor | Eén plaats voor de offset, zonder commit naar de broker (§10.2). |
+| Principal `lineage` naast `publisher` | Elke principal schrijft of leest, en doet niet allebei (§12.1). |
+| Rode tick bij een onleesbaar leverevent | Een bug in het contract blijft zichtbaar (§10.2). |
 | API-stap afgeleid uit de asset-graaf (besluit) | Camel meldt één keer, en de API materialiseert niets (§10.4). |
-| Leverevent op Kafka met een meldsensor in Dagster (besluit) | Geen netwerkpad van de integratielaag naar de Dagster-webserver, ook niet in productie (§10.2, #104). |
-| `ce_id` van het bronevent als `ce_id` van het leverevent | Eén bronevent geeft hooguit één levering, en een herhaald event is te herkennen (§10.2). |
 | Gewone sensor met cursor | `@asset_sensor` slaat leveringen over, en een run-status-sensor ziet geen runloze materialisatie (§10.4). |
 | `dataset_identity` en `materialization_events` in de SRDP-bridge | Eén naam per asset in beide sensoren, en de functies zijn generiek (§10.3). |
 | `auto.offset.reset=latest` op de hoofdroute | Geen afloop van zeven dagen aan oude events bij de eerste start (§12.1). |
@@ -826,6 +860,7 @@ Alleen uit documentatie of broncode bekend, en niet getest:
 
 ### 16.4 Overig
 
+- **Kafka tussen twee clusters.** Camel in het integratiecluster schrijft het leverevent, en de leversensor in het datacluster leest het (§10.2). #104 legt het netwerkpad naar Kafka vast, en #105 waar Kafka in productie draait.
 - **Afnemer die bestanden weghaalt.** Die ontdubbelt op de bestandsnaam (§9.2).
 - **Bouwvolgorde.** #98 hangt af van #30 (event), #96 (ODS) en #97 (gateway). #95 levert de instellingen. Zonder #97 kan de bouw beginnen met Traefik als ingang (§16.2).
 
@@ -837,9 +872,9 @@ De criteria van het issue, met de test die elk bewijst.
 - [ ] **AC2.** Met een gestopte ontvanger toont de log van `uc3-camel` vijf pogingen, en daarna staat er precies één bericht op `srdp.uc3.dlq` met de `ce_id` van die run. Bewijs: stap 2 tot en met 5 van de test in §9.3.
 - [ ] **AC3.** Na herstel levert `just hhs-uc3-replay` het bestand precies één keer, ook als het recept twee keer draait en Camel tussendoor herstart. Bewijs: de twee tests van §9.3.
 - [ ] **AC4.** Marquez toont een pad van `ducklake:gold.hr_employee` naar de SFTP-dataset. Bewijs: `just hhs-check-uc3` geeft exit 0 (§10.6).
-- [ ] **AC5.** `DEMO-CHANGES.md` noemt de nieuwe diensten, de overlay, de recepten, de secrets en de twee wijzigingen in de SRDP-bridge.
+- [ ] **AC5.** `DEMO-CHANGES.md` noemt de nieuwe diensten, de overlay, de topics, de recepten, de secrets en de twee wijzigingen in de SRDP-bridge.
 
-Tests zonder stack dekken de meldsensor (cursor, ongeldig bericht, metadata per event), de lineage-sensor (cursor, twee events per levering, run-id, datasetnamen), `dataset_identity`, `materialization_events`, het format `ssh-ed25519`, de externe assets in `Definitions` en de controle van §10.6 met een nagemaakt antwoord van Marquez.
+Tests zonder stack dekken de leversensor (offset als cursor, filter op `ce_type` en `ce_subject`, metadata uit de value, fout bij een onleesbaar event), de lineage-sensor (cursor, twee events per levering, run-id, datasetnamen), het model `Uc3DeliveryEvent`, `dataset_identity`, `materialization_events`, het format `ssh-ed25519`, de externe assets in `Definitions` en de controle van §10.6 met een nagemaakt antwoord van Marquez.
 De tests in `tests/deploy/` dekken de harding van de vier diensten, de afwezigheid van poorten en de SELinux-labels.
 AC1 tot en met AC4 vragen een draaiende stack, en het bewijs komt in de PR-body.
 Op de Beelink stoppen en starten de tests de diensten alleen met `just beelink-run hhs-uc3 ...`.

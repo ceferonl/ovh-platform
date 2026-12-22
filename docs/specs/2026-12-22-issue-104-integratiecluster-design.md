@@ -1,7 +1,7 @@
 # Ontwerp: eigen integratiecluster per omgeving op OVHcloud (#104)
 
 Issue: #104 (D8, milestone Pad D).
-Basis: `origin/main` op `437df76`, en de spec van pad C op de branch `docs/pad-c-ovhcloud-productie` op `7c26ca9` (`docs/specs/2026-12-22-pad-c-ovhcloud-productie-design.md`, hieronder "pad C").
+Basis: `origin/main` op `437df76`, en de spec van pad C op `main` op `f09dd0c` (`docs/specs/2026-12-22-pad-c-ovhcloud-productie-design.md`, hieronder "pad C").
 Wacht op #124 (C3, netwerk en MKS per omgeving) en #127 (C6, Flux per omgeving met ESO en een ClusterSecretStore).
 
 Elke bewering heeft een bron.
@@ -19,7 +19,7 @@ Elke bewering heeft een bron.
 | # | Besluit | Waarom |
 |---|---|---|
 | D8-1 | Eén integratiecluster per omgeving, in het Public Cloud-project van die omgeving (besluit) | Pad C geeft elke omgeving een eigen project en vRack, zonder koppeling tussen de projecten (pad C:60, :94). Een gedeeld cluster voor meer omgevingen zou die grens doorbreken |
-| D8-2 | Camel meldt een levering met een CloudEvent op Kafka, en niet bij de Dagster-webserver (besluit) | Het integratiecluster heeft dan geen pad naar Dagster nodig. De spec van #98 is in dezelfde PR aangepast (§2.4) |
+| D8-2 | Camel meldt een levering met een CloudEvent op Kafka, en niet bij de Dagster-webserver (besluit) | Het integratiecluster heeft dan geen pad naar Dagster nodig. De spec van #98 is daarop aangepast in PR #137 (§2.4) |
 | D8-3 | De Gold-ODS en de DuckLake-catalogus blijven op de gedeelde managed Postgres. De databaserol is de grens (besluit) | `srdp-setup` laat alleen de eigen rollen van een database verbinden (code, `src/srdp/setup/bootstrap.py:180-185`). ADR 0013 gebruikt al een rol per app (pad C:64). Een tweede instantie kost geld en verandert pad C en #96 |
 | D8-4 | Het integratiecluster draait op een eigen subnet in het privé-netwerk van de omgeving *(eigen keuze)* | MKS kiest het subnet van de nodes met `nodes_subnet_id`, en dat subnet moet bij het privé-netwerk horen (docs, Context7 `/ovh/terraform-provider-ovh`, `docs/resources/cloud_project_kube.md`). Een eigen CIDR maakt regels per laag mogelijk, zoals de allowlist en de bronfilter van §3.4 |
 | D8-5 | Een eigen OpenTofu-root per omgeving onder `deploy/opentofu/ovhcloud/pad-d/envs/<env>/`, met een eigen state-key *(eigen keuze)* | Een apply van de integratielaag raakt de state van het datacluster niet. De root hergebruikt de modules `cluster` en `flux` van pad C (pad C:123-147) |
@@ -31,7 +31,7 @@ Elke bewering heeft een bron.
 | D8-11 | #104 verifieert dev live. Stage en prod krijgen in #104 alleen de offline controles, en hun live-verificatie gaat mee in #134 (C-rollout) (besluit) | Stage en prod van pad C bestaan pas met Atlantis (#133), en gaan na hun verificatie weer weg (pad C:73, :232). Zo komt #105 eerder vrij |
 | D8-12 | De netwerkwaarden komen via Secret Manager, ESO en Flux `postBuild.substituteFrom` in de NetworkPolicies, en niet als IP in git *(eigen keuze na builder-check)* | `AGENTS.md` verbiedt hardgecodeerde IP-adressen. Een NetworkPolicy leest zelf geen Secret |
 | D8-13 | `just padd-secrets <env>` kopieert de wachtwoorden van de lezersrol van `ods` en van de rol `uc3` naar het pad van de integratielaag in Secret Manager *(eigen keuze na builder-check)* | `srdp-setup` kent één lezersrol per database (code, `src/srdp/setup/bootstrap.py:52`). Een kopie houdt #96 gelijk, en het wachtwoord komt niet in de state van OpenTofu |
-| D8-14 | Camel bewaart zijn watermerk, leveringen en idempotentie in een eigen database `uc3`, met een eigen eigenaarsrol op de gedeelde managed Postgres. `srdp-setup` maakt hem via `setup.databases` van de leaf van pad C *(eigen keuze na spec-review, r1-f1)* | De spec van #98 gebruikt de database `uc3` voor schrijfwerk (code, `docs/specs/2026-12-22-issue-98-uc3-camel-design.md:107`, `:204`, `:211`). Zo geldt dezelfde grens als bij `ods` (D8-3): de rol `uc3` verbindt alleen met `uc3`, en niet met `ducklake` (code, `src/srdp/setup/bootstrap.py:180-185`). Pad C laat `srdp-setup` alle databases maken (pad C:76) |
+| D8-14 | Camel bewaart zijn watermerk, leveringen en idempotentie in een eigen database `uc3`, met een eigen eigenaarsrol op de gedeelde managed Postgres. `srdp-setup` maakt hem via `setup.databases` van de leaf van pad C *(eigen keuze na spec-review, r1-f1)* | De spec van #98 gebruikt de database `uc3` voor schrijfwerk (code, `docs/specs/2026-12-22-issue-98-uc3-camel-design.md:111`, `:208`, `:215`). Zo geldt dezelfde grens als bij `ods` (D8-3): de rol `uc3` verbindt alleen met `uc3`, en niet met `ducklake` (code, `src/srdp/setup/bootstrap.py:180-185`). Pad C laat `srdp-setup` alle databases maken (pad C:76) |
 
 ## 2. Wat er al is
 
@@ -46,7 +46,7 @@ Elke bewering heeft een bron.
 - OpenTofu zet het token van ESO als Kubernetes-Secret in de namespace `external-secrets` (pad C:157).
 - `srdp-setup` maakt alle databases en rollen op de managed Postgres, ook de Gold-ODS (pad C:76).
 - De privé load balancer van de tweede Traefik staat op het subnet, en draagt de operator-routes zoals `dagster.ops.<domain>` (pad C:105).
-- Een egress-allowlist valt buiten pad C (pad C:424). Of Cilium in MKS NetworkPolicy afdwingt, is open (pad C:450).
+- Een egress-allowlist valt buiten pad C (pad C:425). Of Cilium in MKS NetworkPolicy afdwingt, is open (pad C:451).
 
 ### 2.2 Op `main`
 
@@ -61,12 +61,12 @@ Elke bewering heeft een bron.
 - De Gold-ODS is een eigen database `ods`, met een schrijversrol voor Dagster en een lezersrol voor de router en Camel (issue #96, aanpak punt 1).
 - Kafka en Kafka Connect zijn managed diensten van OVHcloud (milestone Pad D, Solution). #105 maakt ze.
 
-### 2.4 Aangepast in dezelfde PR
+### 2.4 Aangepast in #98
 
 De spec van #98 meldde een levering met `POST /report_asset_materialization` aan de Dagster-webserver.
 Dat botst met criterium 3 van #104, omdat de webserver ook de Dagster-UI serveert.
 De spec van #98 publiceert nu een leverevent op `srdp.uc3.delivered`, en een sensor in Dagster maakt er een materialisatie van (code, `docs/specs/2026-12-22-issue-98-uc3-camel-design.md`, §10.2).
-De tekst van issue #98 is daarop aangepast.
+De tekst van issue #98 is daarop aangepast, en PR #137 heeft de spec bijgewerkt.
 
 ## 3. Netwerk
 
@@ -92,7 +92,7 @@ De module `cluster` van pad C zet de API-IP-restrictie met drie bronnen: het gat
 - De bron van dat adres is Secret Manager, en niet de state van `pad-d` *(eigen keuze na spec-review, r2-f1)*. De root `pad-d/envs/<env>` schrijft het IP van de API van het integratiecluster als niet-geheime waarde `integration/api-address` in Secret Manager van het project. De roots `hub/` (de ACL) en `pad-c/envs/<env>` (de cloud-init van de mesh-router) lezen die waarde als hij bestaat, en laten hem anders weg. Zo leest geen root de state van een latere root.
 - De volgorde is: `pad-c/envs/<env>`, dan `pad-d/envs/<env>`, dan opnieuw `hub/` en `pad-c/envs/<env>`. Het recept `just padd-up <env>` doet de apply van `pad-d` en meldt daarna dat de hub en de omgeving opnieuw moeten. `hub/` past een operator lokaal toe (pad C:77). In dev werkt de break-glass-`/32` ook vóór die tweede apply.
 - De API van het datacluster verandert niet. Het gateway-IP van het integratiecluster staat er niet in, dus het integratiecluster bereikt de API van het datacluster niet.
-- Het gateway-IP van het integratiecluster staat in zijn eigen API-restrictie, voor het verkeer van zijn nodes, zoals pad C dat doet (pad C:112, :443). Het staat niet in de restrictie van het datacluster *(eigen keuze na spec-review, r1-f6)*.
+- Het gateway-IP van het integratiecluster staat in zijn eigen API-restrictie, voor het verkeer van zijn nodes, zoals pad C dat doet (pad C:112, :444). Het staat niet in de restrictie van het datacluster *(eigen keuze na spec-review, r1-f6)*.
 - Andersom bereikt het datacluster de API van het integratiecluster wel, omdat het gateway-IP van pad C erin staat voor de mesh. De ADR legt dat restrisico vast. Alleen een kubeconfig geeft daar toegang.
 
 ### 3.3 Wat het integratiecluster bereikt
@@ -121,12 +121,12 @@ De egress-allowlist op het integratiecluster is de grens (D8-7).
 - De eerste namespace is `integration`. #105 zet Camel en de gateway daarin, of in een namespace met dezelfde policies.
 - De CIDR's in de policies komen uit variabelen van Flux (§5.1), en niet uit git (D8-12).
 
-Dwingt Cilium in MKS een gewone NetworkPolicy niet af (pad C:450), dan gebruikt de bouwer een CiliumNetworkPolicy met dezelfde regels.
+Dwingt Cilium in MKS een gewone NetworkPolicy niet af (pad C:451), dan gebruikt de bouwer een CiliumNetworkPolicy met dezelfde regels.
 De netcheck van §6 bewijst dat de allowlist werkt.
 
 Twee extra lagen staan aan de kant van het datacluster.
 
-- De Service van de privé Traefik krijgt `loadBalancerSourceRanges` met alleen het subnet van pad C. Dat is een wijziging in de leaf van pad C, in #132 (C-ops, pad C:375). Deze spec vraagt dat in een comment op #132. De filter geldt niet voor de NodePorts van die Service, dus hij vervangt de allowlist niet.
+- De Service van de privé Traefik krijgt `loadBalancerSourceRanges` met alleen het subnet van pad C. Dat is een wijziging in de leaf van pad C, in #132 (C-ops, pad C:376). Deze spec vraagt dat in een comment op #132. De filter geldt niet voor de NodePorts van die Service, dus hij vervangt de allowlist niet.
 - De managed Postgres laat het integratie-subnet toe in zijn IP-restrictie. De rol beperkt daarna tot `ods` (D8-3).
 
 ## 4. OpenTofu
@@ -243,7 +243,7 @@ De eigen gateway van het integratie-subnet kost een kleine gateway extra per omg
 
 - Of OVHcloud een tweede subnet in hetzelfde privé-netwerk toestaat met een eigen `ovh_cloud_gateway`, naast de gateway van pad C. `nodes_subnet_id` bestaat (D8-4), maar twee gateways in één privé-netwerk zijn niet getest.
 - Of OKMS een ESO-token tot een pad kan beperken (§5.2).
-- Of Cilium in MKS NetworkPolicy afdwingt (pad C:450).
+- Of Cilium in MKS NetworkPolicy afdwingt (pad C:451).
 - Of de load balancer van MKS `loadBalancerSourceRanges` toepast op een privé load balancer.
 - Of Flux `postBuild.substituteFrom` een Secret uit `flux-system` leest dat ESO in een eerdere Kustomization maakte.
 - Of de managed Postgres een adres op het subnet van pad C krijgt (§3.4).
