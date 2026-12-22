@@ -5,7 +5,6 @@ from dataclasses import dataclass
 
 import dagster as dg
 import pytest
-from dagster._core.definitions.sensor_definition import SensorType
 from pydantic import ValidationError
 
 from etl.lineage import LINEAGE_SENSOR_NAME, LineageSettings, make_lineage_sensor
@@ -49,7 +48,8 @@ def test_lineage_sensor_runs_by_default(minimal_env):
     """The daemon ticks the lineage sensor on SUCCESS without a UI step."""
     sensor = _load_defs().resolve_sensor_def(LINEAGE_SENSOR_NAME)
     assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
-    assert sensor.sensor_type == SensorType.RUN_STATUS
+    # Dagster exposes no public run_status; only the daemon evaluation applies the filter.
+    assert sensor._run_status == dg.DagsterRunStatus.SUCCESS
 
 
 def test_sensor_emits_to_marquez_url(monkeypatch, success_context):
