@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 import polars as pl
 
 from etl.silver import RULE_COLUMN, first_failed_rule, split_latest
