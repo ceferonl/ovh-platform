@@ -502,8 +502,7 @@ Het demoscript van #29 kan deze stappen overnemen en werkt ook zonder Kafka-stap
 
 ## 12. Tests en acceptatiecriteria
 
-Het issue heeft geen acceptatiecriteria.
-Dit is het voorstel.
+De acceptatiecriteria van #30 zijn deze.
 
 - [ ] **AC1.** Een geslaagde run van `hhs_hr_chain_job` geeft precies drie berichten op `srdp.gold.materialized`, één per goudasset, met de asset key als Kafka-key en het run-id van die run in `ce_id`.
 - [ ] **AC2.** Een listener die stilstond tijdens een geslaagde run, toont na de start de drie events van die run.
