@@ -3,6 +3,8 @@
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -159,3 +161,198 @@ def test_foreign_containers_outside_owner(stack, tmp_path):
     owner = tmp_path / "srdp-hhs-demo-stack"
     rows = f"srdp-postgres\t{owner}/deploy/docker\nsrdp-dagster-code-hhs\t{tmp_path}/srdp-hhs-demo/deploy/docker\n\n"
     assert stack.foreign_containers(rows, owner) == ["srdp-dagster-code-hhs"]
+
+
+SCRIPT = REPO_ROOT / "scripts" / "beelink_stack.py"
+FAKE_JUST = '#!/usr/bin/env bash\necho "$PWD $*" >> "$FAKE_LOG"\nexit "${FAKE_JUST_EXIT:-0}"\n'
+FAKE_DOCKER = '#!/usr/bin/env bash\n[ -f "$FAKE_DOCKER_PS" ] && cat "$FAKE_DOCKER_PS"\nexit 0\n'
+
+
+def git(cwd, env, *args):
+    """Run git in cwd and return its stripped output."""
+    done = subprocess.run(  # noqa: S603
+        ["git", *args],  # noqa: S607
+        cwd=cwd,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def stack_env(tmp_path):
+    """Environment with fake just and docker first on PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("just", FAKE_JUST), ("docker", FAKE_DOCKER)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "XDG_RUNTIME_DIR": str(tmp_path / "run"),
+        "HOME": str(tmp_path / "home"),
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+        "FAKE_LOG": str(tmp_path / "fake.log"),
+        "FAKE_DOCKER_PS": str(tmp_path / "docker-ps.txt"),
+    }
+
+
+@pytest.fixture
+def repos(tmp_path, stack_env):
+    """Source repo, owner clone with .env and worktrees wt_a and wt_b."""
+    root = tmp_path.resolve()
+    source = root / "source"
+    source.mkdir()
+    git(source, stack_env, "init", "-q", "-b", "main")
+    (source / ".gitignore").write_text(".env\n")
+    (source / "README.md").write_text("demo\n")
+    git(source, stack_env, "add", ".")
+    git(source, stack_env, "commit", "-q", "-m", "init")
+    owner = root / "owner"
+    git(root, stack_env, "clone", "-q", str(source), str(owner))
+    (owner / ".env").write_text("X=1\n")
+    result = {"owner": owner, "source": source}
+    for name in ("a", "b"):
+        path = root / f"wt_{name}"
+        git(owner, stack_env, "worktree", "add", "-q", "-b", f"issue-{name}", str(path))
+        result[name] = path
+    return result
+
+
+def run_stack(cwd, env, owner, *args):
+    """Run the script in cwd with the owner option."""
+    return subprocess.run(  # noqa: S603
+        [sys.executable, str(SCRIPT), "--owner", str(owner), *args],
+        cwd=cwd,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def lease_path(env):
+    """Return the lease file path for the test environment."""
+    return Path(env["XDG_RUNTIME_DIR"]) / "srdp-stack" / "lease.json"
+
+
+def read_lease(env):
+    """Return the lease file content as a dict."""
+    return json.loads(lease_path(env).read_text())
+
+
+def test_second_worktree_gets_exit_75(repos, stack_env):
+    """A second worktree gets exit 75 and the busy message."""
+    assert run_stack(repos["a"], stack_env, repos["owner"], "claim").returncode == 0
+    done = run_stack(repos["b"], stack_env, repos["owner"], "claim")
+    assert done.returncode == 75
+    assert "stack in use by issue-a" in done.stderr
+    assert str(repos["a"]) in done.stderr
+
+
+def test_expired_lease_can_be_taken(stack, repos, stack_env):
+    """An expired lease of another worktree is taken over."""
+    past = datetime.now(UTC) - timedelta(hours=2)
+    lease = lease_of(stack, repos["a"], minutes=60, since=past)
+    lease_path(stack_env).parent.mkdir(parents=True)
+    lease_path(stack_env).write_text(stack.dump_lease(lease))
+    assert run_stack(repos["b"], stack_env, repos["owner"], "claim").returncode == 0
+    assert read_lease(stack_env)["worktree"] == str(repos["b"])
+
+
+def test_vanished_worktree_lease_can_be_taken(stack, repos, stack_env, tmp_path):
+    """A lease of a missing directory is taken over."""
+    lease = lease_of(stack, tmp_path / "gone", since=datetime.now(UTC))
+    lease_path(stack_env).parent.mkdir(parents=True)
+    lease_path(stack_env).write_text(stack.dump_lease(lease))
+    assert run_stack(repos["b"], stack_env, repos["owner"], "claim").returncode == 0
+    assert read_lease(stack_env)["worktree"] == str(repos["b"])
+
+
+def test_claim_never_shortens(repos, stack_env):
+    """A default claim keeps the longer expiry of an earlier claim."""
+    run_stack(repos["a"], stack_env, repos["owner"], "claim", "180")
+    run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    expires = datetime.fromisoformat(read_lease(stack_env)["expires"])
+    wanted = datetime.now(UTC) + timedelta(minutes=180)
+    assert abs(expires - wanted) < timedelta(minutes=1)
+
+
+def test_claim_above_480_is_rejected(repos, stack_env):
+    """A claim of 481 minutes is a usage error and takes no lease."""
+    done = run_stack(repos["a"], stack_env, repos["owner"], "claim", "481")
+    assert done.returncode == 2
+    assert not lease_path(stack_env).exists()
+
+
+def test_release_frees_the_stack(repos, stack_env):
+    """After release another worktree can claim."""
+    run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    assert run_stack(repos["a"], stack_env, repos["owner"], "release").returncode == 0
+    assert not lease_path(stack_env).exists()
+    assert run_stack(repos["b"], stack_env, repos["owner"], "claim").returncode == 0
+
+
+def test_release_by_other_is_refused(repos, stack_env):
+    """Another worktree cannot release the lease."""
+    run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    done = run_stack(repos["b"], stack_env, repos["owner"], "release")
+    assert done.returncode == 1
+    assert read_lease(stack_env)["worktree"] == str(repos["a"])
+
+
+def test_corrupt_lease_is_refused(repos, stack_env):
+    """A corrupt lease file gives exit 1, names the path and stays."""
+    path = lease_path(stack_env)
+    path.parent.mkdir(parents=True)
+    path.write_text("{")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    assert done.returncode == 1
+    assert str(path) in done.stderr
+    assert "Traceback" not in done.stderr
+    assert path.read_text() == "{"
+
+
+def test_concurrent_claims_give_one_holder(repos, stack_env):
+    """Two claims at the same time give one winner and exit 75."""
+    procs = [
+        subprocess.Popen(  # noqa: S603
+            [sys.executable, str(SCRIPT), "--owner", str(repos["owner"]), "claim"],
+            cwd=repos[name],
+            env=stack_env,
+            stderr=subprocess.DEVNULL,
+        )
+        for name in ("a", "b")
+    ]
+    codes = [proc.wait() for proc in procs]
+    assert sorted(codes) == [0, 75]
+    winner = "a" if codes[0] == 0 else "b"
+    assert read_lease(stack_env)["worktree"] == str(repos[winner])
+
+
+def test_status_shows_holder_and_foreign(repos, stack_env, tmp_path):
+    """Status names the holder and each foreign container."""
+    run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    Path(stack_env["FAKE_DOCKER_PS"]).write_text(f"srdp-stray\t{tmp_path}/elsewhere/deploy\n")
+    done = run_stack(repos["b"], stack_env, repos["owner"], "status")
+    assert done.returncode == 0
+    for text in ("issue-a", str(repos["a"]), "srdp-stray"):
+        assert text in done.stderr
+
+
+def test_status_on_free_stack(repos, stack_env):
+    """Status on a free stack says so."""
+    done = run_stack(repos["a"], stack_env, repos["owner"], "status")
+    assert done.returncode == 0
+    assert "stack is free" in done.stderr
+
+
+def test_missing_runtime_dir_fails(repos, stack_env):
+    """Without XDG_RUNTIME_DIR the script exits 1."""
+    del stack_env["XDG_RUNTIME_DIR"]
+    assert run_stack(repos["a"], stack_env, repos["owner"], "status").returncode == 1
