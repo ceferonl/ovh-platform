@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MPL-2.0
+# Deliver each gold event to the receiver, retry in memory, then dead-letter; commit the offset manually.
+- route:
+    id: deliver
+    errorHandler:
+      deadLetterChannel:
+        deadLetterUri: direct:dead
+        useOriginalMessage: true
+        redeliveryPolicy:
+          maximumRedeliveries: "{{env:SPIKE_MAX_REDELIVERIES:5}}"
+          redeliveryDelay: "{{env:SPIKE_REDELIVERY_DELAY_MS:2000}}"
+          retryAttemptedLogLevel: WARN
+    from:
+      uri: kafka:srdp.gold.materialized
+      parameters:
+        groupId: "{{env:SPIKE_GROUP:camel-spike}}"
+      steps:
+        - idempotentConsumer:
+            expression:
+              header: ce_id
+            idempotentRepository: idempotentRepository
+            eager: "{{env:SPIKE_EAGER:false}}"
+            completionEager: "{{env:SPIKE_COMPLETION_EAGER:true}}"
+            removeOnFailure: "{{env:SPIKE_REMOVE_ON_FAILURE:true}}"
+            steps:
+              - to: http://receiver:8080/deliveries
+        - to: direct:commit

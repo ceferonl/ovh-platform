@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MPL-2.0
+# Dead-letter step of the deliver routes: write the original record to the DLT, then commit its offset.
+- route:
+    id: dead-letter
+    from:
+      uri: direct:dead
+      steps:
+        - log:
+            loggingLevel: WARN
+            message: "dead letter ce_id=${header.ce_id} after ${header.CamelRedeliveryCounter} redeliveries: ${exception.message}"
+        - to: kafka:srdp.gold.materialized.dlt
+        - to: direct:commit
+
+# Commit the offset; a commit that fails after a rebalance is logged and the exchange ends.
+- route:
+    id: commit
+    from:
+      uri: direct:commit
+      steps:
+        - doTry:
+            steps:
+              - process:
+                  ref: manualCommit
+            doCatch:
+              - exception:
+                  - org.apache.kafka.clients.consumer.CommitFailedException
+                  - org.apache.kafka.common.errors.RebalanceInProgressException
+                steps:
+                  - log:
+                      loggingLevel: WARN
+                      message: "commit failed ce_id=${header.ce_id}: ${exception.class.simpleName}: ${exception.message}"

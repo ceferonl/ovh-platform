@@ -9,7 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIPPED_DIRS = {".venv", "node_modules", ".git", ".claude", "site", "charts"}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
 # The images SRDP builds are tagged with the release version or dev, never by digest.
-OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/")
+OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/|^srdp-camel-spike/")
 
 
 # Structured chart images that SRDP builds, which follow the release version.
@@ -68,7 +68,7 @@ def test_every_dockerfile_base_image_has_a_digest() -> None:
 def test_every_compose_image_has_a_digest() -> None:
     """Third-party images in the Compose files are pinned, the images SRDP builds follow the release version."""
     unpinned = []
-    for path in repo_files("deploy/docker/docker-compose*.yml"):
+    for path in [*repo_files("deploy/docker/docker-compose*.yml"), *repo_files("spikes/*/compose.yml")]:
         # ComposeLoader subclasses SafeLoader and only adds the two Compose merge tags.
         services = yaml.load(path.read_text(), Loader=ComposeLoader).get("services", {})  # noqa: S506
         for name, service in services.items():

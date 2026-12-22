@@ -262,6 +262,29 @@ _beelink-zitadel *args:
 _beelink-down:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-down
 
+# ─── Spike Camel with Kafka (#95, separate Compose project) ──────────────────
+
+# Secret file of the spike: the Postgres user on one line, its password on the next.
+spike_camel_secrets := home_directory() / ".config" / "srdp-hhs" / "camel-spike.secrets"
+# Use the user's rootless Podman socket when DOCKER_HOST is empty, and build with the classic builder: the shared buildkit container stalled on dhi.io pulls.
+_spike_camel_env := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi; export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false; set -a; . ' + quote(spike_camel_secrets) + '; set +a'
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-camel-secret:
+	f={{quote(spike_camel_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CAMEL_SPIKE_PG_USER=spike\nCAMEL_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Start the Camel-Kafka spike stack, detached. It never touches the shared SRDP stack.
+spike-camel-up: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml up -d --build --wait
+
+# Build the spike images, then run test cases T1-T9; the test starts and removes the stack. Takes several minutes.
+spike-camel-test *args: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml build && SRDP_SPIKE_CAMEL=1 uv run pytest tests/spikes/test_camel_kafka.py -p no:cacheprovider {{args}}
+
+# Stop the spike stack and remove its volumes.
+spike-camel-down: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml --profile replay down -v --remove-orphans
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs.
