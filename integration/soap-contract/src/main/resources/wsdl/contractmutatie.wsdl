@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+                  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+                  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                  xmlns:tns="urn:demo-hogeschool:hr:contractmutatie:v1"
+                  targetNamespace="urn:demo-hogeschool:hr:contractmutatie:v1"
+                  name="ContractmutatieService">
+
+  <wsdl:types>
+    <xs:schema>
+      <xs:import namespace="urn:demo-hogeschool:hr:contractmutatie:v1"
+                 schemaLocation="contractmutatie.xsd"/>
+    </xs:schema>
+  </wsdl:types>
+
+  <wsdl:message name="MeldContractmutatieRequest">
+    <wsdl:part name="parameters" element="tns:ContractmutatieVerzoek"/>
+  </wsdl:message>
+  <wsdl:message name="MeldContractmutatieResponse">
+    <wsdl:part name="parameters" element="tns:ContractmutatieBevestiging"/>
+  </wsdl:message>
+
+  <wsdl:portType name="ContractmutatiePortType">
+    <wsdl:operation name="MeldContractmutatie">
+      <wsdl:input message="tns:MeldContractmutatieRequest"/>
+      <wsdl:output message="tns:MeldContractmutatieResponse"/>
+    </wsdl:operation>
+  </wsdl:portType>
+
+  <wsdl:binding name="ContractmutatieBinding" type="tns:ContractmutatiePortType">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="MeldContractmutatie">
+      <soap:operation soapAction="urn:demo-hogeschool:hr:contractmutatie:v1:MeldContractmutatie"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+      <wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+
+  <wsdl:service name="ContractmutatieService">
+    <wsdl:port name="ContractmutatiePort" binding="tns:ContractmutatieBinding">
+      <soap:address location="http://camel:8080/soap/contractmutatie"/>
+    </wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>

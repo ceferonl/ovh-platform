@@ -425,3 +425,7 @@ c4-build:
 # Cut a release: bump version, run CI, commit, tag
 release version:
 	./scripts/release.sh "{{version}}"
+
+# Run Maven for integration/ in the pinned dhi.io build image, with a persistent repository volume
+integration-mvn *args:
+	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-hhs-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}
