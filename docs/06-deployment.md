@@ -318,6 +318,109 @@ cosign verify ghcr.io/srdp-hub/srdp-setup:<version> \
 gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hub/srdp
 ```
 
+## Releasing the HHs demo
+
+The HHs demo has its own releases, apart from the SRDP releases.
+A release publishes the two HHs images and the Helm chart to `ghcr.io/ceferonl`.
+The registry comes from `[deploy] hhs_registry` in `srdp.toml`.
+
+### Tags and versions
+
+Push a tag with the form `hhs-vX.Y.Z` for a stable release.
+Push a tag with the form `hhs-vX.Y.Z-rc.N` for a release candidate.
+The workflow refuses any other tag that starts with `hhs-v`.
+A stable tag must point at a commit on `main`.
+A release candidate tag can point at a commit on a branch.
+A version tag never moves.
+A fix gets a new version, for example `-rc.2` after `-rc.1`.
+
+The version after `hhs-v` is the chart version and the HHs version.
+The chart `appVersion` stays the SRDP version.
+An image with `hhs: true` takes the chart version as its tag.
+Every other image takes `appVersion` as its tag.
+Set `global.imageTag` to replace both defaults.
+
+### What the workflow publishes
+
+The workflow `.github/workflows/hhs-release.yml` runs on a pushed `hhs-v*` tag.
+It publishes these artifacts:
+
+| Artifact | Location |
+|:---|:---|
+| HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
+| HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
+| Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
+
+The workflow runs these jobs in order:
+
+1. `version` derives the version and checks that a stable tag is on `main`.
+2. `build` pushes each image by digest, scans it for critical vulnerabilities, signs it with cosign and attests its build provenance.
+3. `tag` gives every image its version tag, only when all images passed.
+4. `chart` packages the chart with `helm package --version`, pushes it and signs it.
+5. `verify` pulls every image and the chart without a login, runs `cosign verify` and runs `helm show chart`.
+
+The Dockerfiles build on `dhi.io`.
+The workflow logs in with the repository secrets `DHI_USERNAME` and `DHI_TOKEN`.
+
+The workflow treats any registry error other than `manifest unknown` or `name unknown` as a failure.
+It never reads such an error as a free tag.
+A re-run of the `tag` job skips an image that has its version tag on the right digest.
+It refuses an image whose version tag points at another digest.
+
+A chart push can succeed while the signing fails.
+That chart version then stays unsigned, and a re-run refuses it because the version exists.
+Push a new version tag to fix this.
+
+### Choosing the HHs images
+
+The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs images.
+It sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
+The `srdp.image` helper then takes the image from `global.hhsRegistry`.
+Add the file with `-f` to a Helm install or upgrade:
+
+```bash
+helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
+  --version <version> --namespace srdp -f values-hhs.yaml
+```
+
+An image cannot set both `platform: true` and `hhs: true`.
+The chart fails the render when it does.
+
+### Make a release
+
+1. Check that the commit to release is on `origin`.
+   For a stable release, check that it is on `main`.
+2. Create the tag and push it:
+
+   ```bash
+   git tag -a hhs-v<version> -m "HHs demo <version>"
+   git push origin hhs-v<version>
+   ```
+
+3. Follow the run with `gh run watch <run-id> --exit-status`.
+4. After the first release, set each new package to public.
+   GitHub has no API for this step.
+   Open `https://github.com/orgs/ceferonl/packages/container/<package>/settings` and choose **Change visibility**.
+   Do this for `hhs-hr`, `srdp-hhs-api` and `charts/srdp-chart`.
+5. Run `gh run rerun <run-id> --failed`.
+   The first `verify` job fails on the anonymous pull, because a new package is private.
+
+### Verify a release
+
+Check the signature of an image or of the chart.
+The identity is the `hhs-release.yml` workflow at the release tag:
+
+```bash
+cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
+  --certificate-identity https://github.com/ceferonl/srdp-hhs-demo/.github/workflows/hhs-release.yml@refs/tags/hhs-v<version> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
+```
+
+Use the same `cosign verify` call for `srdp-hhs-api` and for `charts/srdp-chart`.
+The `helm show chart` output has `name: srdp-chart` and `version: <version>`.
+The log of the `verify` job is the evidence of a release.
 
 ## Secrets management
 
