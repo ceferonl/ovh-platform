@@ -14,7 +14,7 @@ Bouwt voort op pad B (`docs/specs/2026-12-21-issue-55-ovhcloud-deployment-design
 - **Upstream:** pad C wacht niet op een multi-cloud-laag van upstream SRDP.
 - **Pad B blijft:** de bestaande stack in `deploy/opentofu/ovhcloud/` blijft de goedkope demo-route. Pad C komt ernaast.
 - **Workloads:** pad C draait de SRDP-chart plus de HHs-onderdelen `hr-source`, `hhs-hr` en de OEAPI-API. Ze komen uit een eigen release van deze repo.
-- **Domein:** prod draait op `hhs.platform.cefero.nl`, dev en stage op `dev.hhs.platform.cefero.nl` en `stage.hhs.platform.cefero.nl`. De zone `platform.cefero.nl` staat bij OVHcloud.
+- **Domein:** prod draait op `hhs.platform.cefero.nl`, dev en stage op `dev.hhs.platform.cefero.nl` en `stage.hhs.platform.cefero.nl`. De zone `platform.cefero.nl` en een gedelegeerde zone per omgeving staan bij OVHcloud *(uitkomst #123)*.
 - **Goedkeuring:** de maintainer keurt elke wijziging aan prod goed. Dev en stage gaan zonder review.
 - **Kosten:** dev blijft draaien. Stage en prod gaan na hun verificatie weer weg en komen met dezelfde stappen terug.
 
@@ -67,7 +67,7 @@ De ADR vult daarnaast de vijftien DICTU-criteria in voor de diensten uit de tabe
 | C9 | Een tweede Traefik voor de operator-routes, zoals deel 2 van ADR 0019 | Een route blijft dan privé tenzij hij publiek wil zijn, en de publieke Traefik kent de operator-routes niet |
 | C10 | De leaf van pad B heet `clusters/ovhcloud/demo`. Pad C gebruikt `clusters/ovhcloud/{dev,stage,prod}` | Eigen keuze van de ontwerper. Pad B is een demo, en de naam `prod` botst met de prod-omgeving van pad C. De hernoeming komt na de merge van PR #118 en raakt `deploy/opentofu/ovhcloud/flux.tf`, `tests/deploy/test_ovhcloud.py`, `deploy/gitops/README.md`, `docs/06-deployment.md`, `docs/10-kubernetes-primer.md`, ADR 0020 en `DEMO-CHANGES.md`. Een draaiend pad B-cluster heeft daarna een nieuwe `just prod-apply` nodig *(eigen keuze na spec-review, r1-f17)* |
 | C11 | Een nieuwe ADR, de eerstvolgende vrije (verwacht 0021): "OVHcloud production deployment" | DoD van de milestone. ADR 0020 blijft geldig voor pad B, en ADR 0019 is ontwerpbron |
-| C12 | Zone `platform.cefero.nl`. De maintainer delegeert hem met NS-records bij one.com naar OVHcloud, en OpenTofu beheert de zone. De HHs-omgevingen staan onder `hhs.platform.cefero.nl`. Het domein is per omgeving één waarde (`global.domain` in de leaf) | Maintainer-besluit. `platform.cefero.nl` blijft vrij voor een andere klant of een landingspagina. DNS-01 voor `ops.`-namen en een hostnaam voor Headscale werken niet met nip.io. `cefero.nl` staat bij one.com (`dig NS cefero.nl`) |
+| C12 | Zone `platform.cefero.nl`. De maintainer delegeert hem met NS-records bij one.com naar OVHcloud, en OpenTofu beheert de zone en één gedelegeerde zone per omgeving *(uitkomst #123)*. De HHs-omgevingen staan onder `hhs.platform.cefero.nl`. Het domein is per omgeving één waarde (`global.domain` in de leaf) | Maintainer-besluit. `platform.cefero.nl` blijft vrij voor een andere klant of een landingspagina. DNS-01 voor `ops.`-namen en een hostnaam voor Headscale werken niet met nip.io. `cefero.nl` staat bij one.com (`dig NS cefero.nl`) |
 | C13 | Alleen prod vraagt de review van de maintainer (`@CorneeldH`). Dev en stage plant, past toe en merget de agent zelf | Maintainer-besluit. De drie upstream-namen in `.github/CODEOWNERS` gaan eruit, want ze zijn geen eigenaar van deze kopie |
 | C19 | De agent werkt in pad C als GitHub App `srdp-hhs-agent`. Hij opent PR's en geeft Atlantis-commando's met een kortlevend app-token. De private key staat in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` (mode 600) | Maintainer-besluit na spec-review (r1-f2). Met het gh-token van de maintainer staat elke PR op naam van `@CorneeldH`, en GitHub laat een auteur zijn eigen PR niet goedkeuren. De prod-review kon dus nooit slagen |
 | C14 | Dev draait door. Stage en prod gaan na de verse-installatieverificatie weg en komen met dezelfde stappen terug. Na het afbreken blijven per omgeving alleen de state-bucket en Secret Manager over. De zone en de delegatie blijven in de hub *(eigen keuze na spec-review, r2-f1)*. De Atlantis-VM van prod wordt dan geshelved. Elk project krijgt een budgetalert | Maintainer-besluit. Drie omgevingen kosten drie keer geld (risico in de milestone). Stage en prod kosten geld zolang ze draaien. Bij een verificatie is dat enkele uren tot dagen |
@@ -323,7 +323,8 @@ De operator-hostnamen staan onder `ops.<domain>` en resolven alleen op de mesh.
 Let's Encrypt bereikt een privé load balancer niet over HTTP-01, dus de tweede Traefik gebruikt DNS-01.
 Dat vraagt een echte DNS-zone, en nip.io van pad B volstaat dan niet.
 
-De zone is `platform.cefero.nl` bij OVHcloud (C12).
+De bovenste zone is `platform.cefero.nl` bij OVHcloud (C12).
+Elke omgeving heeft daaronder een eigen gedelegeerde zone (§7) *(uitkomst #123)*.
 Een ander domein kiezen is één waarde per leaf plus de `domainFilter` van external-dns. Een domein buiten de zone, zoals `hhs.cefero.nl`, vraagt ook een eigen zone en een delegatie bij one.com. Bij elke wissel krijgt Zitadel een andere issuer, dus het OIDC-recept (§6.4) draait opnieuw.
 
 | Naam | Wat |
@@ -339,7 +340,7 @@ De publieke hostnamen, zoals `auth.dev.hhs.platform.cefero.nl`, zijn zichtbaar v
 De load balancers krijgen hun IP pas als Flux de Services van Traefik maakt, en bij elke herbouw een nieuw IP.
 Daarom beheert external-dns met de OVH-provider in elk cluster de publieke records van zijn omgeving *(eigen keuze na spec-review, r1-f11)*.
 Het haalt ze ook weg als de Services verdwijnen (§6.5), zodat geen record naar een vrijgegeven IP wijst.
-De instanties delen één zone, dus elke instantie krijgt grenzen *(eigen keuze na spec-review, r2-f2)*:
+De instanties delen dezelfde keten van bovenliggende zones, dus elke instantie krijgt naast haar eigen zone ook grenzen als tweede bescherming *(eigen keuze na spec-review, r2-f2; uitkomst #123)*:
 
 - een eigen `txtOwnerId` per omgeving en `policy: sync`, zodat een instantie alleen records van haar eigen omgeving weghaalt,
 - een `domainFilter` op het domein van de omgeving. Het domein van dev en stage valt onder dat van prod, dus prod zet ook `excludeDomains` op `dev.hhs.platform.cefero.nl` en `stage.hhs.platform.cefero.nl`,
@@ -369,7 +370,7 @@ Elk issue met een live stap noemt de regio, de Kubernetes-versie en een verse in
 | Kort | Titel | Hangt af van |
 |---|---|---|
 | #122 C-adr | ADR voor pad C met de SecNumCloud-uitkomst en de DICTU-toets | Niets |
-| #123 C-dns | Zone `platform.cefero.nl` bij OVHcloud, delegatie en DNS-sleutels per omgeving | Niets |
+| #123 C-dns | Vier zones bij OVHcloud (`platform.cefero.nl` plus één gedelegeerde zone per omgeving), delegatie en één DNS-sleutel per zone | Niets |
 | #124 C-net | Netwerk en MKS per omgeving, eerst dev | #66 (pad B live, PR #118) |
 | #125 C-mesh | Hub met Headscale en een mesh-router per omgeving | C-net, C-dns |
 | #126 C-pg | Managed Postgres per omgeving en externe Postgres in de chart | C-net |
