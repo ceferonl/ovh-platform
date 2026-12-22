@@ -1,0 +1,672 @@
+[
+ {
+  "key": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "string",
+      "optional": false,
+      "field": "contract_id"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.contract.Key"
+   },
+   "payload": {
+    "contract_id": "100001-1"
+   }
+  },
+  "value": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "contract_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "org_unit_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "kostenplaats"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "contracttype"
+       },
+       {
+        "type": "bytes",
+        "optional": true,
+        "name": "org.apache.kafka.connect.data.Decimal",
+        "version": 1,
+        "parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "5"
+        },
+        "field": "fte"
+       },
+       {
+        "type": "int32",
+        "optional": false,
+        "name": "io.debezium.time.Date",
+        "version": 1,
+        "field": "startdatum"
+       },
+       {
+        "type": "int32",
+        "optional": true,
+        "name": "io.debezium.time.Date",
+        "version": 1,
+        "field": "einddatum"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.contract.Value",
+      "field": "before"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "contract_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "org_unit_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "kostenplaats"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "contracttype"
+       },
+       {
+        "type": "bytes",
+        "optional": true,
+        "name": "org.apache.kafka.connect.data.Decimal",
+        "version": 1,
+        "parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "5"
+        },
+        "field": "fte"
+       },
+       {
+        "type": "int32",
+        "optional": false,
+        "name": "io.debezium.time.Date",
+        "version": 1,
+        "field": "startdatum"
+       },
+       {
+        "type": "int32",
+        "optional": true,
+        "name": "io.debezium.time.Date",
+        "version": 1,
+        "field": "einddatum"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.contract.Value",
+      "field": "after"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "version"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "connector"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "name"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "ts_ms"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "name": "io.debezium.data.Enum",
+        "version": 1,
+        "parameters": {
+         "allowed": "true,first,first_in_data_collection,last_in_data_collection,last,false,incremental"
+        },
+        "default": "false",
+        "field": "snapshot"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "db"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "sequence"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_us"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_ns"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "schema"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "table"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "txId"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "lsn"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "xmin"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "origin"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "origin_lsn"
+       }
+      ],
+      "optional": false,
+      "name": "io.debezium.connector.postgresql.Source",
+      "version": 1,
+      "field": "source"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "id"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "total_order"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "data_collection_order"
+       }
+      ],
+      "optional": true,
+      "name": "event.block",
+      "version": 1,
+      "field": "transaction"
+     },
+     {
+      "type": "string",
+      "optional": false,
+      "field": "op"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ms"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_us"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ns"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.contract.Envelope",
+    "version": 2
+   },
+   "payload": {
+    "before": null,
+    "after": {
+     "contract_id": "100001-1",
+     "employee_id": "100001",
+     "org_unit_id": "DEP1",
+     "kostenplaats": "KP1",
+     "contracttype": "vast",
+     "fte": "F3A=",
+     "startdatum": 18262,
+     "einddatum": null,
+     "mutatiedatum": "2026-12-22T18:25:44.906688Z"
+    },
+    "source": {
+     "version": "3.8.0.Final",
+     "connector": "postgresql",
+     "name": "hr-cdc",
+     "ts_ms": 1797963982900,
+     "snapshot": "last",
+     "db": "hr",
+     "sequence": "[null,\"29699824\"]",
+     "ts_us": 1797963982900235,
+     "ts_ns": 1797963982900235000,
+     "schema": "public",
+     "table": "contract",
+     "txId": 772,
+     "lsn": 29699824,
+     "xmin": null,
+     "origin": null,
+     "origin_lsn": null
+    },
+    "transaction": null,
+    "op": "r",
+    "ts_ms": 1797963982979,
+    "ts_us": 1797963982979499,
+    "ts_ns": 1797963982979499574
+   }
+  }
+ },
+ {
+  "key": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "string",
+      "optional": false,
+      "field": "contract_id"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.contract.Key"
+   },
+   "payload": {
+    "contract_id": "100001-1"
+   }
+  },
+  "value": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "contract_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "org_unit_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "kostenplaats"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "contracttype"
+       },
+       {
+        "type": "bytes",
+        "optional": true,
+        "name": "org.apache.kafka.connect.data.Decimal",
+        "version": 1,
+        "parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "5"
+        },
+        "field": "fte"
+       },
+       {
+        "type": "int32",
+        "optional": false,
+        "name": "io.debezium.time.Date",
+        "version": 1,
+        "field": "startdatum"
+       },
+       {
+        "type": "int32",
+        "optional": true,
+        "name": "io.debezium.time.Date",
+        "version": 1,
+        "field": "einddatum"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.contract.Value",
+      "field": "before"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "contract_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "org_unit_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "kostenplaats"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "contracttype"
+       },
+       {
+        "type": "bytes",
+        "optional": true,
+        "name": "org.apache.kafka.connect.data.Decimal",
+        "version": 1,
+        "parameters": {
+         "scale": "4",
+         "connect.decimal.precision": "5"
+        },
+        "field": "fte"
+       },
+       {
+        "type": "int32",
+        "optional": false,
+        "name": "io.debezium.time.Date",
+        "version": 1,
+        "field": "startdatum"
+       },
+       {
+        "type": "int32",
+        "optional": true,
+        "name": "io.debezium.time.Date",
+        "version": 1,
+        "field": "einddatum"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.contract.Value",
+      "field": "after"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "version"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "connector"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "name"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "ts_ms"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "name": "io.debezium.data.Enum",
+        "version": 1,
+        "parameters": {
+         "allowed": "true,first,first_in_data_collection,last_in_data_collection,last,false,incremental"
+        },
+        "default": "false",
+        "field": "snapshot"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "db"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "sequence"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_us"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_ns"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "schema"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "table"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "txId"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "lsn"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "xmin"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "origin"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "origin_lsn"
+       }
+      ],
+      "optional": false,
+      "name": "io.debezium.connector.postgresql.Source",
+      "version": 1,
+      "field": "source"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "id"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "total_order"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "data_collection_order"
+       }
+      ],
+      "optional": true,
+      "name": "event.block",
+      "version": 1,
+      "field": "transaction"
+     },
+     {
+      "type": "string",
+      "optional": false,
+      "field": "op"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ms"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_us"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ns"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.contract.Envelope",
+    "version": 2
+   },
+   "payload": {
+    "before": null,
+    "after": {
+     "contract_id": "100001-1",
+     "employee_id": "100001",
+     "org_unit_id": "DEP1",
+     "kostenplaats": "KP1",
+     "contracttype": "vast",
+     "fte": "JxA=",
+     "startdatum": 18262,
+     "einddatum": null,
+     "mutatiedatum": "2026-12-22T18:25:44.906688Z"
+    },
+    "source": {
+     "version": "3.8.0.Final",
+     "connector": "postgresql",
+     "name": "hr-cdc",
+     "ts_ms": 1797964002648,
+     "snapshot": "false",
+     "db": "hr",
+     "sequence": "[\"29700392\",\"29700392\"]",
+     "ts_us": 1797964002648726,
+     "ts_ns": 1797964002648726000,
+     "schema": "public",
+     "table": "contract",
+     "txId": 776,
+     "lsn": 29700392,
+     "xmin": null,
+     "origin": null,
+     "origin_lsn": null
+    },
+    "transaction": null,
+    "op": "u",
+    "ts_ms": 1797964002765,
+    "ts_us": 1797964002765650,
+    "ts_ns": 1797964002765650420
+   }
+  }
+ }
+]

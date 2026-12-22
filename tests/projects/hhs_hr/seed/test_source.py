@@ -63,6 +63,62 @@ def test_drop_tables_on_empty_source(conn):
     assert _query(conn, "SELECT to_regclass('contract')") == [(None,)]
 
 
+def _audit(conn, tables):
+    """Log every insert, update and delete on ``tables`` into the table ``audit``, in order."""
+    with conn, conn.cursor() as cur:
+        cur.execute("CREATE TABLE audit (id serial, tbl text, op text, row jsonb)")
+        cur.execute(
+            "CREATE FUNCTION log_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+            " INSERT INTO audit (tbl, op, row) VALUES (TG_TABLE_NAME, TG_OP,"
+            " to_jsonb(CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END)); RETURN NULL; END $$"
+        )
+        for table in tables:
+            cur.execute(
+                f"CREATE TRIGGER audit AFTER INSERT OR UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION log_change()"
+            )
+
+
+def test_drop_tables_deletes_rows_first(loaded):
+    """Every row is deleted before the drop, so that logical replication sends a delete for it."""
+    _audit(loaded, source.TABLES)
+
+    source.drop_tables(loaded)
+
+    assert _query(loaded, "SELECT op, count(*) FROM audit GROUP BY op") == [("DELETE", 433)]
+
+
+def test_cdc_demo_inserts_updates_deletes(loaded):
+    """The demo inserts, updates and deletes employee 999001 with an old mutatiedatum."""
+    _audit(loaded, ["employee"])
+
+    source.cdc_demo(loaded)
+
+    changes = _query(
+        loaded, "SELECT op, row->>'employee_id', row->>'achternaam', row->>'mutatiedatum' FROM audit ORDER BY id"
+    )
+    assert [(op, key) for op, key, _, _ in changes] == [
+        ("INSERT", "999001"),
+        ("UPDATE", "999001"),
+        ("DELETE", "999001"),
+    ]
+    assert changes[0][2] != changes[1][2]
+    assert {row[3] for row in changes} == {"2000-01-01T00:00:00+00:00"}
+    assert _query(loaded, "SELECT count(*) FROM employee")[0][0] == 200
+
+
+def test_cdc_demo_twice_succeeds(loaded):
+    """The demo leaves no row behind, so it runs again."""
+    source.cdc_demo(loaded)
+    source.cdc_demo(loaded)
+    assert _query(loaded, "SELECT count(*) FROM employee WHERE employee_id = '999001'")[0][0] == 0
+
+
+def test_cdc_demo_without_init_fails(conn):
+    """Without the employee table the demo fails and tells to run init."""
+    with pytest.raises(source.SourceStateError, match="run init first"):
+        source.cdc_demo(conn)
+
+
 def test_mutate_fte_sets_one_and_now(loaded):
     """The mutation sets fte 1.0 and a fresh mutatiedatum on 100042-1."""
     source.mutate_fte(loaded)

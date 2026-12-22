@@ -176,7 +176,8 @@ hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
 hhs-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
 
-# Pad D adds Gravitee APIM in front of the OEAPI router, see docs/demo/api-gateway.md.
+# Pad D adds Gravitee APIM in front of the OEAPI router, see docs/demo/api-gateway.md,
+# and real CDC from the HR source with Debezium and Kafka Connect.
 pad_d_compose := hhs_compose + " -f docker-compose.pad-d.yml"
 
 # Start the HHs demo stack with the pad D overlay. Pass -d to detach.
@@ -187,7 +188,11 @@ pad-d-up *args: _refuse-stack-owner docker-tls docker-secrets
 pad-d-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} down --remove-orphans
 
-# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad or fix-bad.
+# Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
+hhs-cdc-drop-slot:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
+
+# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad or cdc-demo.
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 
