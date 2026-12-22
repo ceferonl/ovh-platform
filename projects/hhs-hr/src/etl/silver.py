@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Rule evaluation and latest-version split for the silver layer."""
 
+import uuid
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
@@ -8,6 +9,10 @@ import polars as pl
 
 RULE_COLUMN = "rejection_rule"
 VERSION_ORDER = ["mutatiedatum", "_dlt_load_id", "_dlt_id"]
+PERSON_ID_NAMESPACE = uuid.UUID("bf338ab9-5755-4c18-8d87-fc716194b69b")
+PERSON_STATUSES = ["A", "U", "T"]
+IDENTIFIER_TYPE = "identifier"
+EMPLOYEE_ROLE = "employee"
 
 
 class SilverSplit(NamedTuple):
@@ -58,3 +63,72 @@ def split_latest(versions: pl.DataFrame, key: str) -> SilverSplit:
     valid = versions.filter(pl.col(RULE_COLUMN).is_null()).drop(RULE_COLUMN)
     latest = latest_versions(versions, key, VERSION_ORDER)
     return SilverSplit(valid=valid, rejected=latest.filter(pl.col(RULE_COLUMN).is_not_null()))
+
+
+def stable_uuid(namespace: uuid.UUID, codes: pl.Series) -> pl.Series:
+    """Derive a stable uuid string from each code.
+
+    Args:
+        namespace: Namespace of the uuid5 values.
+        codes: String codes, possibly with nulls.
+
+    Returns:
+        String series with `str(uuid5(namespace, code))` per code, null where the code is null.
+    """
+    lookup = {code: str(uuid.uuid5(namespace, code)) for code in codes.drop_nulls().unique().to_list()}
+    return codes.replace_strict(lookup, default=None, return_dtype=pl.String)
+
+
+def _clean_text(column: str) -> pl.Expr:
+    """Strip a text column and turn an empty string into null."""
+    stripped = pl.col(column).str.strip_chars()
+    return pl.when(stripped != "").then(stripped)
+
+
+def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
+    """Type, clean and validate every bronze person version.
+
+    Args:
+        bronze: Bronze `hr_employee` rows with the dlt load columns.
+
+    Returns:
+        Valid rows as `silver.hr_person` columns, and the rejected latest versions
+        with the bronze columns (text cleaned) and `RULE_COLUMN`.
+    """
+    cleaned = bronze.with_columns(
+        _clean_text("employee_id"),
+        _clean_text("voornaam").str.to_titlecase(),
+        _clean_text("tussenvoegsel").str.to_lowercase(),
+        _clean_text("achternaam").str.to_titlecase(),
+        _clean_text("status"),
+    )
+    rules = {
+        "employee_id_missing": pl.col("employee_id").is_null(),
+        "surname_missing": pl.col("achternaam").is_null(),
+        "status_unknown": ~pl.col("status").is_in(PERSON_STATUSES),
+    }
+    versions = cleaned.with_columns(first_failed_rule(rules).alias(RULE_COLUMN))
+    split = split_latest(versions, "employee_id")
+    rejected = split.rejected.select(*bronze.columns, RULE_COLUMN)
+    return SilverSplit(valid=_person_columns(split.valid), rejected=rejected)
+
+
+def _person_columns(valid: pl.DataFrame) -> pl.DataFrame:
+    """Map cleaned bronze person rows to the `silver.hr_person` columns."""
+    return valid.select(
+        stable_uuid(PERSON_ID_NAMESPACE, valid["employee_id"]).alias("personId"),
+        pl.struct(
+            pl.lit(IDENTIFIER_TYPE).alias("codeType"),
+            pl.col("employee_id").alias("code"),
+        ).alias("primaryCode"),
+        pl.col("voornaam").alias("givenName"),
+        pl.col("tussenvoegsel").alias("surnamePrefix"),
+        pl.col("achternaam").alias("surname"),
+        pl.concat_str(["voornaam", "tussenvoegsel", "achternaam"], separator=" ", ignore_nulls=True).alias(
+            "displayName"
+        ),
+        pl.lit([EMPLOYEE_ROLE], dtype=pl.List(pl.String)).alias("affiliations"),
+        pl.lit(value=False).alias("activeEnrolment"),
+        pl.col("status").alias("employee_status_source"),
+        pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+    )

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
+import uuid
+
 import polars as pl
 
-from etl.silver import RULE_COLUMN, first_failed_rule, split_latest
+from etl.silver import PERSON_ID_NAMESPACE, RULE_COLUMN, clean_persons, first_failed_rule, split_latest
 
 T1 = "2026-01-01"
 T2 = "2026-02-01"
@@ -50,3 +52,85 @@ def test_tie_on_mutatiedatum_uses_load_id():
     for candidate in (frame, frame.reverse()):
         rejected = split_latest(candidate, "id").rejected
         assert rejected["_dlt_load_id"].to_list() == ["200.2"]
+
+
+PERSON_COLUMNS = [
+    "personId",
+    "primaryCode",
+    "givenName",
+    "surnamePrefix",
+    "surname",
+    "displayName",
+    "affiliations",
+    "activeEnrolment",
+    "employee_status_source",
+    "modified_at",
+]
+
+
+def test_seed_persons_are_all_valid(bronze_tables):
+    """Every seed employee passes the person rules."""
+    split = clean_persons(bronze_tables.employees)
+    assert split.valid.height == 200
+    assert split.rejected.height == 0
+    assert split.valid.columns == PERSON_COLUMNS
+
+
+def test_dirty_names_are_cleaned(bronze_tables):
+    """Padded given names are stripped and upper-case surnames are title-cased."""
+    persons = clean_persons(bronze_tables.employees).valid
+    dirty = persons.filter(pl.col("primaryCode").struct["code"].is_in([str(i) for i in range(100031, 100039)]))
+    assert dirty.height == 8
+    assert (dirty["givenName"] == dirty["givenName"].str.strip_chars()).all()
+    assert not dirty["surname"].str.contains(r"^[^a-z]+$").any()
+
+
+def test_person_id_is_stable_uuid(bronze_tables):
+    """The personId derives from the employee id, also on a second call."""
+    expected = str(uuid.uuid5(PERSON_ID_NAMESPACE, "100001"))
+    for _ in range(2):
+        persons = clean_persons(bronze_tables.employees).valid
+        row = persons.filter(pl.col("primaryCode").struct["code"] == "100001")
+        assert row["personId"].to_list() == [expected]
+        assert row["primaryCode"].to_list() == [{"codeType": "identifier", "code": "100001"}]
+        assert row["affiliations"].to_list() == [["employee"]]
+        assert row["activeEnrolment"].to_list() == [False]
+
+
+def test_blank_surname_is_rejected(bronze_tables):
+    """A surname of only spaces is rejected as surname_missing."""
+    employees = bronze_tables.employees.head(1).with_columns(pl.lit("  ").alias("achternaam"))
+    split = clean_persons(employees)
+    assert split.valid.height == 0
+    assert split.rejected[RULE_COLUMN].to_list() == ["surname_missing"]
+
+
+def test_missing_id_and_bad_status_are_rejected(bronze_tables):
+    """A null employee id and an unknown status give their own rules."""
+    employees = bronze_tables.employees.head(2).with_columns(
+        pl.Series("employee_id", [None, "X1"], dtype=pl.String),
+        pl.Series("status", ["A", "Z"], dtype=pl.String),
+    )
+    rules = clean_persons(employees).rejected.sort("_dlt_id")[RULE_COLUMN].to_list()
+    assert rules == ["employee_id_missing", "status_unknown"]
+
+
+def test_empty_bronze_keeps_columns(bronze_tables):
+    """An empty bronze table gives empty valid and rejected frames with the columns."""
+    split = clean_persons(bronze_tables.employees.clear())
+    assert split.valid.columns == PERSON_COLUMNS
+    assert split.valid.height == 0
+    assert split.rejected.height == 0
+    assert RULE_COLUMN in split.rejected.columns
+
+
+def test_bronze_dtypes_split_latest(bronze_tables):
+    """Real bronze dtypes (UTC datetime, string load id) order the versions."""
+    first = bronze_tables.employees.head(1)
+    newer = first.with_columns(
+        pl.col("mutatiedatum") + pl.duration(days=1),
+        pl.lit("2000.1").alias("_dlt_load_id"),
+    ).with_columns(pl.lit(" ").alias("achternaam"))
+    split = clean_persons(pl.concat([first, newer]))
+    assert split.valid.height == 1
+    assert split.rejected[RULE_COLUMN].to_list() == ["surname_missing"]
