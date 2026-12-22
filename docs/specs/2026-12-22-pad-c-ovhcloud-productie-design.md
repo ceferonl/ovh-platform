@@ -360,6 +360,7 @@ Alleen de operator van de hub beheert die delegaties.
 De maintainer bestelde de zones in de OVHcloud-console, en OpenTofu leest ze alleen.
 De hub-sleutel heeft daardoor geen bestel- of betaalrechten, en een apply kan geen zone opzeggen *(uitkomst #123)*.
 Elke omgeving krijgt één OAuth2-client met een IAM-policy op de URN van alleen haar eigen zone.
+OVHcloud antwoordt met 404 op een zone waar de sleutel geen recht op heeft, en niet met 403 *(uitkomst #123)*.
 
 Twee tests bewijzen dat routes standaard privé zijn.
 

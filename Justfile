@@ -322,21 +322,35 @@ padc-hub-apply:
 	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f"
 	cd deploy/opentofu/ovhcloud/pad-c/hub && tofu output parent_name_servers
 
-# Pad C hub (#123): prove that the dev DNS key writes only in its own zone (expects 200, 403, 403, 403)
+# Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
 padc-dns-key-check:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
 	f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets"
-	client_id=$(sed -n 's/^DNS_DEV_CLIENT_ID=//p' "$f")
-	client_secret=$(sed -n 's/^DNS_DEV_CLIENT_SECRET=//p' "$f")
 	tmp=$(mktemp)
 	record_id=""
 	token=""
 	zone=""
 	trap 'if [ -n "$record_id" ]; then curl -sS -o /dev/null --config <(printf "header = \"Authorization: Bearer %s\"\n" "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/$zone/record/$record_id" || true; fi; rm -f "$tmp"' EXIT
-	token=$(curl -sS -f --config <(printf 'data-urlencode = "client_id=%s"\ndata-urlencode = "client_secret=%s"\n' "$client_id" "$client_secret") -d grant_type=client_credentials -d scope=all https://www.ovh.com/auth/oauth2/token | jq -r .access_token)
+	get_token() {
+		local client_id client_secret
+		client_id=$(sed -n "s/^DNS_$1_CLIENT_ID=//p" "$f")
+		client_secret=$(sed -n "s/^DNS_$1_CLIENT_SECRET=//p" "$f")
+		curl -sS -f --config <(printf 'data-urlencode = "client_id=%s"\ndata-urlencode = "client_secret=%s"\n' "$client_id" "$client_secret") -d grant_type=client_credentials -d scope=all https://www.ovh.com/auth/oauth2/token | jq -er .access_token
+	}
 	status=0
+	# A wrong zone name also gives 404, so prove first that the zone answers to its own key.
+	control() {
+		local own code
+		own=$(get_token "$1")
+		code=$(curl -sS -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$own") "https://eu.api.ovh.com/v1/domain/zone/$2/record")
+		echo "$2 with its own key: HTTP $code (expected 200)"
+		if [ "$code" != 200 ]; then status=1; fi
+	}
+	control STAGE stage.hhs.platform.cefero.nl
+	control PROD prod.hhs.platform.cefero.nl
+	token=$(get_token DEV)
 	attempt() {
 		zone="$1"; sub="$2"; expected="$3"
 		body=$(jq -nc --arg sub "$sub" --arg q '"key-check"' '{fieldType: "TXT", subDomain: $sub, target: $q, ttl: 60}')
@@ -351,9 +365,9 @@ padc-dns-key-check:
 		record_id=""
 		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.platform.cefero.nl/refresh"
 	fi
-	attempt stage.hhs.platform.cefero.nl _srdp-key-check 403
-	attempt prod.hhs.platform.cefero.nl _srdp-key-check 403
-	attempt platform.cefero.nl _srdp-key-check.dev.hhs 403
+	attempt stage.hhs.platform.cefero.nl _srdp-key-check 404
+	attempt prod.hhs.platform.cefero.nl _srdp-key-check 404
+	attempt platform.cefero.nl _srdp-key-check.dev.hhs 404
 	exit "$status"
 
 # Provision the OVHcloud cluster with OpenTofu

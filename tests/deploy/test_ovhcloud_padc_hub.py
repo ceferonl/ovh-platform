@@ -197,8 +197,15 @@ def test_hub_has_no_destroy_recipe() -> None:
 def test_key_check_covers_every_other_zone() -> None:
     """The dev key must be refused in the stage, prod and parent zones."""
     shown = run_just("--show", "padc-dns-key-check")
-    refused = re.findall(r"^\s*attempt (\S+) \S+ 403$", shown, re.MULTILINE)
+    refused = re.findall(r"^\s*attempt (\S+) \S+ 404$", shown, re.MULTILINE)
     assert refused == [ENV_ZONES["stage"], ENV_ZONES["prod"], "platform.cefero.nl"]
+
+
+def test_key_check_proves_that_refused_zones_exist() -> None:
+    """A wrong zone name also gives 404, so stage and prod must answer to their own key."""
+    shown = run_just("--show", "padc-dns-key-check")
+    controls = dict(re.findall(r"^\s*control (STAGE|PROD) (\S+)$", shown, re.MULTILINE))
+    assert controls == {"STAGE": ENV_ZONES["stage"], "PROD": ENV_ZONES["prod"]}
 
 
 def test_key_check_keeps_secrets_out_of_argv() -> None:
