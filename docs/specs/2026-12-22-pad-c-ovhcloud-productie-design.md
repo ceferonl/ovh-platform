@@ -70,7 +70,7 @@ De ADR vult daarnaast de vijftien DICTU-criteria in voor de diensten uit de tabe
 | C12 | Zone `platform.cefero.nl`. De maintainer delegeert hem met NS-records bij one.com naar OVHcloud, en OpenTofu beheert de zone en één gedelegeerde zone per omgeving *(uitkomst #123)*. De HHs-omgevingen staan onder `hhs.platform.cefero.nl`. Het domein is per omgeving één waarde (`global.domain` in de leaf) | Maintainer-besluit. `platform.cefero.nl` blijft vrij voor een andere klant of een landingspagina. DNS-01 voor `ops.`-namen en een hostnaam voor Headscale werken niet met nip.io. `cefero.nl` staat bij one.com (`dig NS cefero.nl`) |
 | C13 | Alleen prod vraagt de review van de maintainer (`@CorneeldH`). Dev en stage plant, past toe en merget de agent zelf | Maintainer-besluit. De drie upstream-namen in `.github/CODEOWNERS` gaan eruit, want ze zijn geen eigenaar van deze kopie |
 | C19 | De agent werkt in pad C als GitHub App `srdp-hhs-agent`. Hij opent PR's en geeft Atlantis-commando's met een kortlevend app-token. De private key staat in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` (mode 600) | Maintainer-besluit na spec-review (r1-f2). Met het gh-token van de maintainer staat elke PR op naam van `@CorneeldH`, en GitHub laat een auteur zijn eigen PR niet goedkeuren. De prod-review kon dus nooit slagen |
-| C14 | Dev draait door. Stage en prod gaan na de verse-installatieverificatie weg en komen met dezelfde stappen terug. Na het afbreken blijven per omgeving alleen de state-bucket en Secret Manager over. De zone en de delegatie blijven in de hub *(eigen keuze na spec-review, r2-f1)*. De Atlantis-VM van prod wordt dan geshelved. Elk project krijgt een budgetalert | Maintainer-besluit. Drie omgevingen kosten drie keer geld (risico in de milestone). Stage en prod kosten geld zolang ze draaien. Bij een verificatie is dat enkele uren tot dagen |
+| C14 | Dev draait door. Stage en prod gaan na de verse-installatieverificatie weg en komen met dezelfde stappen terug. Na het afbreken blijven per omgeving alleen de state-bucket en Secret Manager over. De zones en de delegatie blijven in de hub *(eigen keuze na spec-review, r2-f1)*. De Atlantis-VM van prod wordt dan geshelved. Elk project krijgt een budgetalert | Maintainer-besluit. Drie omgevingen kosten drie keer geld (risico in de milestone). Stage en prod kosten geld zolang ze draaien. Bij een verificatie is dat enkele uren tot dagen |
 | C15 | Pad C draait ook `hr-source`, de code location `hhs-hr` en de OEAPI-API (`srdp-hhs-api`). De bron `hr-source` wordt een database op de managed Postgres van de omgeving, met een eigen rol en Secret *(eigen keuze na spec-review, r1-f15)* | Keuze van de ontwerper, uit de milestone: "bron, lakehouse en API op Gold". Die onderdelen staan nu alleen in `deploy/docker/docker-compose.hhs.yml`, en pad B liet `hhs-hr` buiten de chart (`docs/specs/2026-12-21-issue-55-ovhcloud-deployment-design.md`, §4.5). In Compose is `hr-source` een eigen Postgres-container (`deploy/docker/docker-compose.hhs.yml:16-27`) |
 | C16 | Deze repo publiceert de chart als OCI en de eigen images naar `ghcr.io/ceferonl`, onder één release-tag. Een leaf pint die tag | Keuze van de ontwerper. De repo heeft geen releases (alleen de tag `srdp-base-5512ad0`), en `.github/workflows/images.yml` pusht naar `ghcr.io/srdp-hub`, waar deze repo niet bij kan. Pad C wijzigt de chart (§6.3), dus de upstream-chart volstaat niet |
 | C17 | `srdp-setup` maakt alle databases en rollen op de managed Postgres, ook die van `hr-source` en de Gold-ODS van #96. De leaf zet ze in `setup.databases`. OpenTofu maakt alleen de instantie en de admin-gebruiker *(eigen keuze na spec-review, r1-f6)* | Uit de milestone. `srdp-setup` doet dit al voor kind en Compose (`src/srdp/setup/bootstrap.py:86-98`), dus er komt geen tweede pad. Het schema van de Gold-ODS blijft bij #96 |
@@ -141,6 +141,7 @@ deploy/opentofu/ovhcloud/pad-c/
 
 Elke root heeft een eigen state-key in de state-bucket van zijn project.
 De bootstrap van pad B (`deploy/opentofu/ovhcloud/bootstrap/`) maakt die buckets.
+De hub heeft voorlopig lokale state in `~/.config/srdp-hhs/ovhcloud-padc-hub.tfstate`, tot de bootstrap per project bestaat.
 Het recept geeft elk project een eigen lokaal state-bestand, `~/.config/srdp-hhs/ovhcloud-bootstrap-<project>.tfstate`.
 Met het vaste pad van nu (`Justfile`, recept `prod-bootstrap`) zou een tweede project de state-gebruiker en de bucket van pad B vervangen *(eigen keuze na spec-review, r1-f16)*.
 
@@ -334,7 +335,7 @@ Een ander domein kiezen is één waarde per leaf plus de `domainFilter` van exte
 | `hhs.platform.cefero.nl` | `<domain>` van prod |
 | `*.ops.<domain>` | Operator-routes, alleen via MagicDNS op de mesh |
 
-De zone en de delegatie komen in een vroeg issue (C-dns), want Headscale, Atlantis en de login hebben ze nodig *(eigen keuze na spec-review, r1-f10)*.
+De zones en de delegatie komen in een vroeg issue (C-dns), want Headscale, Atlantis en de login hebben ze nodig *(eigen keuze na spec-review, r1-f10)*.
 
 De publieke hostnamen, zoals `auth.dev.hhs.platform.cefero.nl`, zijn zichtbaar voor gebruikers.
 De load balancers krijgen hun IP pas als Flux de Services van Traefik maakt, en bij elke herbouw een nieuw IP.
@@ -346,7 +347,10 @@ De instanties delen dezelfde keten van bovenliggende zones, dus elke instantie k
 - een `domainFilter` op het domein van de omgeving. Het domein van dev en stage valt onder dat van prod, dus prod zet ook `excludeDomains` op `dev.hhs.platform.cefero.nl` en `stage.hhs.platform.cefero.nl`,
 - alleen bronnen van de publieke Traefik, zodat een route van de privé Traefik nooit een publiek record krijgt. `--ingress-class` filtert alleen de bron `ingress`, en de bron `traefik-proxy` filtert alleen op een annotatie. Daarom draaien er per cluster twee instanties: één met bron `ingress` en `--ingress-class=srdp-traefik`, en één met bron `traefik-proxy` en `--annotation-filter=kubernetes.io/ingress.class=srdp-traefik`. Elk heeft een eigen `txtOwnerId` *(eigen keuze na spec-review, r3-f1)*.
 
-De zone heeft geen wildcard-record.
+De zones hebben geen wildcard-record.
+De sleutel van prod beheert de zone `hhs.platform.cefero.nl` en kan daarin ook de NS-delegatie van `dev` en `stage` wijzigen.
+Dat is bewust, want prod ligt boven dev en stage en nooit andersom.
+De sleutels van dev en stage reiken alleen tot hun eigen zone.
 De privé load balancer krijgt een vast IP op het subnet via een annotatie op de Service, zodat de records in Headscale (§5.1) stabiel blijven.
 De wildcard-certificaten komen in de openbare Certificate Transparency-logs, zonder de losse operator-hostnamen.
 Elke Traefik en elke external-dns krijgen een DNS-sleutel die alleen de records van hun omgeving mag wijzigen.
