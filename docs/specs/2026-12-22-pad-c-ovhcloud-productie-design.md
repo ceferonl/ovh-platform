@@ -459,3 +459,10 @@ Per omgeving:
 - [OVHcloud: Site-to-Site VPN](https://docs.ovhcloud.com/en/guides/public-cloud/network-services/site-to-site-vpn-getting-started)
 - [OVHcloud: MKS met vRack](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/using-vrack)
 - [OVHcloud: ESO-provider](https://blog.ovhcloud.com/en/posts/discover-the-external-secret-operator-eso-ovhcloud-provider-to-manage-your-kubernetes-secrets/)
+
+## Open na review
+
+Ronde 3 haalde de rondegrens met deze punten open. Ze zijn aanvaard als `accepted_open`;
+de volgende fase of de PR-review weegt ze opnieuw.
+
+- **r3-f1** (MAJOR, §7 Ingress en certificaten (external-dns grenzen)): The class bound is stated as one filter per instance ('alleen bronnen met IngressClass `srdp-traefik` (Ingress en IngressRoute)'), but one external-dns instance cannot apply it to both sources. `--ingress-class` only filters the `ingress` source. The `traefik-proxy` source is only filtered by `--annotation-filter`. That filter applies to every source, and it cannot be combined with `--ingress-class` on `kubernetes.io/ingress.class`. The chart's public Ingresses set `spec.ingressClassName: srdp-traefik` without the annotation, while Zitadel's `auth.<domain>` is an IngressRoute, so both sources are needed.
