@@ -28,10 +28,13 @@ services:
       - "./certs/selfsigned.key:/etc/certs/selfsigned.key:ro,z"
       - "../../config/traefik/dynamic/local-tls.yml:/etc/traefik/dynamic/local-tls.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro,z"
+      - "../../config/traefik/dynamic/hhs-oeapi.yml:/etc/traefik/dynamic/hhs-oeapi.yml:ro,z"
 
   # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
   # writable for the nonroot user (65532) that the images run as.
   api:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777

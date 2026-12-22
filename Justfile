@@ -48,6 +48,7 @@ docker-tls:
 	mkcert -install
 	mkdir -p deploy/docker/certs
 	mkcert -cert-file deploy/docker/certs/selfsigned.crt -key-file deploy/docker/certs/selfsigned.key {{domain_hosts}}
+	cp "$(mkcert -CAROOT)/rootCA.pem" deploy/docker/certs/mkcert-root-ca.pem
 
 # Create (or reuse) the local kind cluster
 kind-up:
