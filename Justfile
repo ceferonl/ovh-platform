@@ -291,7 +291,7 @@ spike-camel-down: _spike-camel-secret
 _padc_prelude := '''
 set -euo pipefail
 case "$env" in dev|stage|prod) ;; *) echo "unknown env '$env', use dev, stage or prod" >&2; exit 1;; esac
-unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_SESSION_TOKEN AWS_PROFILE
+unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
 cfg="$HOME/.config/srdp-hhs"
 secrets="$cfg/ovhcloud-$env.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
@@ -316,7 +316,7 @@ prod-bootstrap project="":
 	else
 	  case "$project" in srdp-hhs-dev|srdp-hhs-stage|srdp-hhs-prod) ;; *) echo "unknown project '$project', use srdp-hhs-dev, srdp-hhs-stage or srdp-hhs-prod" >&2; exit 1;; esac
 	  env="${project#srdp-hhs-}"
-	  unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_SESSION_TOKEN AWS_PROFILE
+	  unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
 	  f="$cfg/ovhcloud-$env.secrets"
 	  [ -f "$f" ] || { echo "$f not found" >&2; exit 1; }
 	  set -a; . "$f"; set +a

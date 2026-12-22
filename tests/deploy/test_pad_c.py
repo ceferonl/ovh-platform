@@ -146,7 +146,12 @@ KEYED_SECRETS = (
     f"PADC_PLAN_S3_ACCESS_KEY_ID={PLAN_S3}\nPADC_PLAN_S3_SECRET_ACCESS_KEY=plan-s3-secret\n"
     f"PADC_APPLY_S3_ACCESS_KEY_ID={APPLY_S3}\nPADC_APPLY_S3_SECRET_ACCESS_KEY=apply-s3-secret\n"
 )
-AMBIENT = {"OVH_CONSUMER_KEY": "ambient", "OVH_ACCESS_TOKEN": "ambient", "AWS_PROFILE": "ambient"}
+AMBIENT = {
+    "OVH_CONSUMER_KEY": "ambient",
+    "OVH_ACCESS_TOKEN": "ambient",
+    "AWS_PROFILE": "ambient",
+    "AWS_ACCESS_KEY_ID": "ambient-s3",
+}
 STUB_TOFU = """for a in "$@"; do echo "$a" >> "$LOG"; done
 echo "service_name=$TF_VAR_service_name" >> "$LOG"
 echo "call=$1 client=$OVH_CLIENT_ID aws=$AWS_ACCESS_KEY_ID tfenv=$TF_VAR_env" \
@@ -359,6 +364,7 @@ def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
     for call in sandbox.calls("init", "apply"):
         assert call["client"] == "admin-test", call
         assert call["tfenv"] == "dev", call
+        assert call["aws"] == "", call
         assert call["ambient"] == "", call
 
 
