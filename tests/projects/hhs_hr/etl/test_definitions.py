@@ -3,7 +3,6 @@ from contextlib import closing
 
 import dagster as dg
 import psycopg2
-import pytest
 
 from srdp.io.ducklake import setup_ducklake
 
@@ -24,13 +23,6 @@ PLATINUM_KEYS = {dg.AssetKey(["platinum", "fte_per_ou"])}
 
 def _load_defs() -> dg.Definitions:
     return importlib.reload(importlib.import_module("etl.definitions")).defs
-
-
-@pytest.fixture
-def minimal_env(monkeypatch):
-    """Environment that makes the code location loadable without any database."""
-    monkeypatch.setenv("HR_SOURCE_DSN", "postgresql://u:p@127.0.0.1:1/none")
-    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
 
 
 def test_graph_holds_all_layers(minimal_env):

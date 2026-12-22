@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Chain job, schedule and run-status sensor of the hhs-hr code location."""
+
+import logging
+
+import dagster as dg
+
+logger = logging.getLogger(__name__)
+
+CHAIN_JOB_NAME = "hhs_hr_chain_job"
+CHAIN_SCHEDULE_NAME = "hhs_hr_chain_schedule"
+RUN_SUCCESS_SENSOR_NAME = "hhs_hr_run_success_sensor"
+BACKGROUND_PRIORITY = "-1"
+ACTIVE_RUN_STATUSES = [
+    dg.DagsterRunStatus.QUEUED,
+    dg.DagsterRunStatus.NOT_STARTED,
+    dg.DagsterRunStatus.STARTING,
+    dg.DagsterRunStatus.STARTED,
+    dg.DagsterRunStatus.CANCELING,
+]
+
+hhs_hr_chain_job = dg.define_asset_job(CHAIN_JOB_NAME, selection=dg.AssetSelection.all())
+
+
+@dg.schedule(
+    name=CHAIN_SCHEDULE_NAME,
+    job=hhs_hr_chain_job,
+    cron_schedule="*/10 * * * *",
+    execution_timezone="Europe/Amsterdam",
+    default_status=dg.DefaultScheduleStatus.RUNNING,
+)
+def hhs_hr_chain_schedule(context: dg.ScheduleEvaluationContext) -> dg.RunRequest | dg.SkipReason:
+    """Request a chain run, or skip while a chain run is still active.
+
+    Args:
+        context: Schedule evaluation context.
+
+    Returns:
+        A background-priority run request, or a skip reason that names the active run.
+    """
+    active = context.instance.get_run_records(
+        dg.RunsFilter(job_name=CHAIN_JOB_NAME, statuses=ACTIVE_RUN_STATUSES), limit=1
+    )
+    if active:
+        return dg.SkipReason(f"Job {CHAIN_JOB_NAME} still has active run {active[0].dagster_run.run_id}")
+    return dg.RunRequest(tags={"dagster/priority": BACKGROUND_PRIORITY})
+
+
+@dg.run_status_sensor(
+    name=RUN_SUCCESS_SENSOR_NAME,
+    run_status=dg.DagsterRunStatus.SUCCESS,
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
+def hhs_hr_run_success_sensor(context: dg.RunStatusSensorContext) -> None:
+    """Log every successful run.
+
+    Args:
+        context: Run-status sensor context of the succeeded run.
+    """
+    logger.info("Run %s of job %s succeeded", context.dagster_run.run_id, context.dagster_run.job_name)
