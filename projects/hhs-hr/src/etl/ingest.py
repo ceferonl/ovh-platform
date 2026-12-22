@@ -155,6 +155,22 @@ def ingest(pipeline: dlt.Pipeline, source_dsn: str) -> LoadInfo:
     return pipeline.run([make_resource(source_dsn, table) for table in TABLES])
 
 
+def bronze_column_schema(pipeline: dlt.Pipeline, table: str) -> dg.TableSchema:
+    """Describe the columns that dlt loaded for one source table.
+
+    Args:
+        pipeline: Pipeline that has run, so that its schema lists the table.
+        table: Source table name, without the ``hr_`` prefix.
+
+    Returns:
+        The columns of ``bronze.hr_<table>`` with their dlt data types.
+    """
+    columns = pipeline.default_schema.tables[f"hr_{table}"]["columns"]
+    return dg.TableSchema(
+        columns=[dg.TableColumn(name=name, type=str(col.get("data_type"))) for name, col in columns.items()]
+    )
+
+
 def make_hr_assets(
     source: SourceSettings, ducklake: DuckLakeSettings, s3: S3StorageSettings | None
 ) -> dg.AssetsDefinition:
@@ -176,8 +192,14 @@ def make_hr_assets(
         pipeline = make_pipeline(ducklake_destination(ducklake, s3))
         load_info = ingest(pipeline, source.dsn.get_secret_value())
         load_info.raise_on_failed_jobs()
-        for spec in specs:
-            yield dg.MaterializeResult(asset_key=spec.key, metadata={"dlt_load_ids": ", ".join(load_info.loads_ids)})
+        for table, spec in zip(TABLES, specs, strict=True):
+            yield dg.MaterializeResult(
+                asset_key=spec.key,
+                metadata={
+                    "dlt_load_ids": ", ".join(load_info.loads_ids),
+                    "dagster/column_schema": bronze_column_schema(pipeline, table),
+                },
+            )
 
     return hr_bronze
 

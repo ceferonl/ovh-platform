@@ -444,7 +444,8 @@ Dat getal is geen standaard voor de seed.
 Een grotere set krijgt een eigen issue als hij nodig is.
 
 De seed-generator staat in `projects/hhs-hr/src/seed/`.
-Start de stack met `just hhs-up` en draai daarna `just hhs-seed <command>`.
+Start de stack op de Mac met `just hhs-up` en draai daarna `just hhs-seed <command>`.
+Start de stack op de Beelink met `just beelink-up` en draai daarna `just beelink-run hhs-seed <command>`.
 De commando's zijn `reset`, `init`, `mutate-fte`, `inject-bad` en `fix-bad`.
 De seed-spec beschrijft wat elk commando doet en wanneer het faalt (`docs/specs/2026-12-21-issue-18-seed-generator-design.md` §5).
 De drie quarantainerijen staan in `seed/bad_rows.py`.

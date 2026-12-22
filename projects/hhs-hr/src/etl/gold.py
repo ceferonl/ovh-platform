@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 import dagster as dg
 import polars as pl
 
+from etl.lineage import passthrough_lineage
 from etl.rules import is_active
 from etl.silver import (
     COST_CENTRE_CODE_TYPE,
@@ -35,6 +36,21 @@ ORGANISATION_COLUMNS: tuple[str, ...] = (
     "path",
     *VALIDITY_COLUMNS,
 )
+ORGANISATION_LINEAGE: dict[str, pl.Expr] = {
+    "org_unit_id": pl.col("primaryCode"),
+    "name": pl.col("name"),
+    "short_name": pl.col("shortName"),
+    "parent_org_unit_id": pl.struct("organisationId", "parentId", "primaryCode"),
+    "org_unit_type": pl.col("organisationType"),
+    "hierarchy_level": pl.col("organisationType"),
+    "cost_centre_code": pl.col("otherCodes"),
+    "manager_employee_id": pl.col("ext"),
+    "path": pl.struct("primaryCode", "shortName", "organisationId", "parentId", "modified_at"),
+    "modified_at": pl.col("modified_at"),
+    "valid_from": pl.col("modified_at"),
+    "valid_to": pl.col("modified_at"),
+    "is_current": pl.col("modified_at"),
+}
 CONTRACT_COLUMNS: tuple[str, ...] = (
     "contract_id",
     "employee_id",
@@ -348,9 +364,11 @@ def _gold_in(entity: str) -> dg.AssetIn:
 
 
 @dg.asset(key=[GOLD_SCHEMA, "hr_organisation"], ins={"organisations": _silver_in("organisation")})
-def gold_hr_organisation(organisations: pl.LazyFrame) -> pl.DataFrame:
+def gold_hr_organisation(organisations: pl.LazyFrame) -> dg.Output[pl.DataFrame]:
     """Build `gold.hr_organisation` from `silver.hr_organisation`."""
-    return build_organisations(organisations.collect())
+    frame = build_organisations(organisations.collect())
+    lineage = passthrough_lineage(frame.columns, dg.AssetKey([SILVER_SCHEMA, "hr_organisation"]), ORGANISATION_LINEAGE)
+    return dg.Output(frame, metadata=lineage)
 
 
 @dg.asset(

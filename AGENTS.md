@@ -13,7 +13,10 @@ The demo runs on Docker Compose with synthetic data only.
 - Create, update and close issues and comments on GitHub yourself.
 - Do console steps yourself in the browser, such as in the Zitadel console.
 - Ask the user only for a decision that changes the scope or the design.
-- Other sessions can use the same Compose stack. Check this before you stop or restart it.
+- On the Beelink, change the Compose stack only through the `beelink-*` recipes.
+- Do not run `docker compose up`, `docker restart` or the `docker-*` recipes on the Beelink stack.
+- When a `beelink-*` recipe exits with 75, finish other work first.
+- Then retry with `just beelink-up 9`.
 
 ## Demo secrets
 

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import psycopg2
 import pytest
 
-from etl.ingest import ducklake_destination, ingest, make_pipeline, make_resource, select_newer
+from etl.ingest import bronze_column_schema, ducklake_destination, ingest, make_pipeline, make_resource, select_newer
 from seed import source
 from seed.generate import MUTATION_CONTRACT_ID
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path, setup_ducklake
@@ -165,3 +165,13 @@ def test_make_resource_unknown_table_fails():
     """make_resource rejects a table outside seed.source.TABLES."""
     with pytest.raises(ValueError, match="unknown source table"):
         make_resource("postgresql://unused", "pg_user")
+
+
+def test_bronze_schema_lists_loaded_columns(source_dsn, ducklake_settings):
+    """The schema metadata of bronze.hr_contract names the columns dlt loaded."""
+    pipeline = make_pipeline(ducklake_destination(ducklake_settings, None))
+    ingest(pipeline, source_dsn)
+
+    schema = bronze_column_schema(pipeline, "contract")
+
+    assert {"contract_id", "fte", "mutatiedatum", "_dlt_load_id"} <= {col.name for col in schema.columns}

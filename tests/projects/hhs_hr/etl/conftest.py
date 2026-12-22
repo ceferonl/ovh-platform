@@ -53,6 +53,12 @@ def minimal_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def marquez_url(monkeypatch):
+    """Point the lineage sensor at an unreachable Marquez, so every load of the code location works."""
+    monkeypatch.setenv("MARQUEZ_URL", "http://marquez.invalid:5000")
+
+
+@pytest.fixture(autouse=True)
 def dlt_state_dir(monkeypatch, tmp_path):
     """Keep dlt pipeline state in a per-test directory."""
     monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))
