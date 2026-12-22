@@ -103,3 +103,22 @@ def test_atlantis_may_be_absent() -> None:
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+
+
+def test_access_validates() -> None:
+    """The access root initialises without backend and validates."""
+    stack = PAD_C_DIR / "access"
+    init = run_tofu(stack, "init", "-backend=false", "-input=false")
+    assert init.returncode == 0, init.stderr
+    result = run_tofu(stack, "validate")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_access_grants_least_privilege() -> None:
+    """Plan reads plus two refresh POSTs, apply attaches only, env and bucket gate."""
+    stack = PAD_C_DIR / "access"
+    init = run_tofu(stack, "init", "-backend=false", "-input=false")
+    assert init.returncode == 0, init.stderr
+    result = run_tofu(stack, "test")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "4 passed" in result.stdout
