@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
 """Tests for the orchestration evidence check."""
 
+import email.message
+import io
+import logging
+import urllib.error
+from collections.abc import Callable
+from typing import NoReturn
+
 import pytest
 
 from etl.orchestration import CHAIN_SCHEDULE_NAME, RUN_SUCCESS_SENSOR_NAME
@@ -9,8 +16,12 @@ from etl.orchestration_check import (
     SENSOR_TICKS_QUERY,
     GraphQLResponse,
     OrchestrationCheckError,
+    _post,
+    main,
     parse_evidence,
 )
+
+GRAPHQL_URL = "http://webserver.invalid/graphql"
 
 
 def _runs(run_ids: list[str]) -> GraphQLResponse:
@@ -71,3 +82,56 @@ def test_queries_filter_on_success() -> None:
     assert "statuses: [SUCCESS]" in SENSOR_TICKS_QUERY
     assert CHAIN_SCHEDULE_NAME in RUNS_QUERY
     assert RUN_SUCCESS_SENSOR_NAME in SENSOR_TICKS_QUERY
+
+
+def _raise_http_error(status: int, body: bytes) -> Callable[..., NoReturn]:
+    def fake_urlopen(*_args: object, **_kwargs: object) -> NoReturn:
+        raise urllib.error.HTTPError(GRAPHQL_URL, status, "Bad Request", email.message.Message(), io.BytesIO(body))
+
+    return fake_urlopen
+
+
+def test_post_http_400_raises_graphql_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An HTTP 400 with a JSON errors body raises the webserver message."""
+    body = b'{"errors": [{"message": "Cannot query field nope"}]}'
+    monkeypatch.setattr("urllib.request.urlopen", _raise_http_error(400, body))
+    response = _post(GRAPHQL_URL, "query { nope }")
+    with pytest.raises(OrchestrationCheckError, match="Cannot query field nope"):
+        parse_evidence(response, _ticks([]))
+
+
+def test_post_http_error_without_json_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An HTTP error with a non-JSON body names the status and the body."""
+    monkeypatch.setattr("urllib.request.urlopen", _raise_http_error(502, b"<html>Bad gateway</html>"))
+    with pytest.raises(OrchestrationCheckError, match=r"502.*Bad gateway"):
+        _post(GRAPHQL_URL, "query { x }")
+
+
+def test_main_logs_webserver_error_on_400(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """On HTTP 400 main logs the webserver message once and exits 1."""
+    body = b'{"errors": [{"message": "Cannot query field nope"}]}'
+    monkeypatch.setattr("urllib.request.urlopen", _raise_http_error(400, body))
+    monkeypatch.setenv("HHS_CHECK_GRAPHQL_URL", GRAPHQL_URL)
+    with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 1
+    assert "Cannot query field nope" in caplog.text
+    assert len(caplog.records) == 1
+
+
+class _FakeResponse(io.BytesIO):
+    """HTTP 200 response with a fixed body."""
+
+
+def test_post_non_json_response_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 200 response with a non-JSON body raises OrchestrationCheckError."""
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_k: _FakeResponse(b"<html>login</html>"))
+    with pytest.raises(OrchestrationCheckError, match="not valid GraphQL JSON"):
+        _post(GRAPHQL_URL, "query { x }")
+
+
+def test_post_error_without_message_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error entry without `message` raises OrchestrationCheckError."""
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_k: _FakeResponse(b'{"errors": [{"path": []}]}'))
+    with pytest.raises(OrchestrationCheckError, match="not valid GraphQL JSON"):
+        _post(GRAPHQL_URL, "query { x }")

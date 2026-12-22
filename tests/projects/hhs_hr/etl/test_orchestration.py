@@ -1,6 +1,10 @@
+# SPDX-License-Identifier: MPL-2.0
 import importlib
 
 import dagster as dg
+import pytest
+from dagster._core.remote_origin import InProcessCodeLocationOrigin, RemoteJobOrigin, RemoteRepositoryOrigin
+from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 
 from etl.orchestration import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME, RUN_SUCCESS_SENSOR_NAME, hhs_hr_run_success_sensor
 
@@ -17,13 +21,18 @@ def _load_defs() -> dg.Definitions:
     return importlib.reload(importlib.import_module("etl.definitions")).defs
 
 
+def _remote_job_origin() -> RemoteJobOrigin:
+    location = InProcessCodeLocationOrigin(LoadableTargetOrigin(module_name="etl.definitions"))
+    return RemoteJobOrigin(RemoteRepositoryOrigin(location, "__repository__"), CHAIN_JOB_NAME)
+
+
 def test_job_selects_whole_chain(minimal_env):
     """The chain job selects every asset and every asset check of the location."""
     defs = _load_defs()
     graph = defs.resolve_asset_graph()
     job = defs.resolve_job_def(CHAIN_JOB_NAME)
     assert job.asset_layer.selected_asset_keys == set(graph.get_all_asset_keys())
-    assert (job.asset_check_selection or job.asset_layer.asset_graph.asset_check_keys) == set(graph.asset_check_keys)
+    assert job.asset_layer.asset_graph.asset_check_keys == set(graph.asset_check_keys)
 
 
 def test_schedule_and_sensor_run_by_default(minimal_env):
@@ -49,12 +58,15 @@ def test_schedule_requests_run_when_idle(minimal_env):
     assert requests[0].tags["dagster/priority"] == "-1"
 
 
-def test_schedule_skips_while_run_active(minimal_env):
-    """With a STARTED chain run the schedule returns a SkipReason."""
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_schedule_skips_while_run_active(minimal_env, status):
+    """With an active chain run the schedule returns a SkipReason."""
     defs = _load_defs()
     with dg.instance_for_test() as instance:
         run = instance.create_run_for_job(
-            job_def=defs.resolve_job_def(CHAIN_JOB_NAME), status=dg.DagsterRunStatus.STARTED
+            job_def=defs.resolve_job_def(CHAIN_JOB_NAME),
+            status=status,
+            remote_job_origin=_remote_job_origin(),
         )
         result = defs.resolve_schedule_def(CHAIN_SCHEDULE_NAME)(dg.build_schedule_context(instance=instance))
 

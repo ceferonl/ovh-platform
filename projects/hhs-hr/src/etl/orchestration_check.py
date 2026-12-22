@@ -4,10 +4,11 @@
 import json
 import logging
 import sys
+import urllib.error
 import urllib.request
 from typing import NotRequired, TypedDict
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from etl.orchestration import CHAIN_SCHEDULE_NAME, RUN_SUCCESS_SENSOR_NAME
@@ -19,6 +20,7 @@ REPOSITORY_NAME = "__repository__"
 SCHEDULE_TAG_KEY = "dagster/schedule_name"
 SENSOR_TICK_LIMIT = 10
 REQUEST_TIMEOUT_SECONDS = 30
+ERROR_BODY_PREVIEW_CHARS = 200
 
 RUNS_QUERY = (
     "query { runsOrError(filter: {tags: [{key: "
@@ -46,7 +48,7 @@ class GraphQLError(TypedDict):
 class GraphQLResponse(TypedDict):
     """Body of a GraphQL response."""
 
-    data: NotRequired[dict[str, dict[str, object]] | None]
+    data: NotRequired[dict[str, dict[str, object] | None] | None]
     errors: NotRequired[list[GraphQLError] | None]
 
 
@@ -128,15 +130,32 @@ def parse_evidence(runs_response: GraphQLResponse, ticks_response: GraphQLRespon
     )
 
 
+def _parse_response(raw: bytes) -> GraphQLResponse:
+    try:
+        return TypeAdapter(GraphQLResponse).validate_json(raw)
+    except (ValidationError, ValueError) as err:
+        preview = raw[:ERROR_BODY_PREVIEW_CHARS].decode(errors="replace")
+        msg = f"Response is not valid GraphQL JSON: {preview}"
+        raise OrchestrationCheckError(msg) from err
+
+
 def _post(url: str, query: str) -> GraphQLResponse:
     request = urllib.request.Request(  # noqa: S310
         url,
         data=json.dumps({"query": query}).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:  # noqa: S310
-        body: GraphQLResponse = json.load(response)
-    return body
+    try:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:  # noqa: S310
+            return _parse_response(response.read())
+    except urllib.error.HTTPError as err:
+        raw = err.read()
+        try:
+            return _parse_response(raw)
+        except OrchestrationCheckError as parse_err:
+            preview = raw[:ERROR_BODY_PREVIEW_CHARS].decode(errors="replace")
+            msg = f"HTTP {err.code} from {url}: {preview}"
+            raise OrchestrationCheckError(msg) from parse_err
 
 
 def main() -> None:
