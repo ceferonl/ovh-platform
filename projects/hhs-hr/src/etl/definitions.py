@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-success sensor, run-failure sensor and lineage sensor, and the freshness checks of gold and platinum with their freshness sensor."""
+"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-success sensor, run-failure sensor, lineage sensor and the opt-in OpenMetadata sensor (on with OPENMETADATA_ENABLED=true), and the freshness checks of gold and platinum with their freshness sensor."""
 
 import dagster as dg
 
@@ -7,6 +7,7 @@ from etl.freshness import FRESHNESS_CHECKS, hhs_hr_freshness_sensor
 from etl.gold import GOLD_ASSETS
 from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
 from etl.lineage import LineageSettings, make_lineage_sensor
+from etl.openmetadata import OpenMetadataSettings, make_openmetadata_sensor
 from etl.orchestration import (
     hhs_hr_chain_job,
     hhs_hr_chain_schedule,
@@ -24,6 +25,7 @@ def _build_definitions() -> dg.Definitions:
     """Make the settings once and build the definitions from them."""
     ducklake = DuckLakeSettings()
     lineage = LineageSettings()
+    openmetadata = OpenMetadataSettings()
     s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
     return dg.Definitions(
         assets=[
@@ -41,6 +43,7 @@ def _build_definitions() -> dg.Definitions:
             hhs_hr_run_failure_sensor,
             hhs_hr_freshness_sensor,
             make_lineage_sensor(lineage),
+            *([make_openmetadata_sensor(openmetadata)] if openmetadata.enabled else []),
         ],
         resources={"io_manager": ducklake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
     )
