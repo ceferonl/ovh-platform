@@ -53,6 +53,17 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
 - **Lineage.**
   De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
+  De code location `hhs-hr` heeft de sensor `hhs_hr_openlineage_sensor` (`projects/hhs-hr/src/etl/lineage.py`).
+  De sensor reageert op elke geslaagde run van de code location `hhs-hr`.
+  De sensor leest de Marquez-URL uit `MARQUEZ_URL`.
+  De assets `silver.hr_person`, `silver.hr_person_rejected`, `quarantine.hr_person`, `quarantine.hr_organisation`, `quarantine.hr_employment` en `gold.hr_organisation` hebben kolomlineage.
+  Marquez bewaart kolomlineage alleen als de invoerdataset kolommen heeft, dus bronze meldt zijn kolomschema.
+  `just hhs-check-lineage` meldt elke asset die niet als job en dataset in Marquez staat.
+- **Orchestration.**
+  De code location `hhs-hr` heeft de job `hhs_hr_chain_job`, de schedule `hhs_hr_chain_schedule` en de sensor `hhs_hr_run_success_sensor` (`projects/hhs-hr/src/etl/orchestration.py`).
+  De schedule draait elke tien minuten en staat standaard aan.
+  De schedule slaat een tick over zolang een ketenrun loopt.
+  `just hhs-check-orchestration` bewijst de run en de tick via de daemon.
 
 ## Bekende valkuilen
 

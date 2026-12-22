@@ -4,7 +4,7 @@ description: Explores codebase and writes structured analysis documents. Spawned
 tools: Read, Bash, Grep, Glob, Write
 color: cyan
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   origin: extended
   upstream: https://github.com/gsd-build/get-shit-done
   upstream-path: agents/gsd-codebase-mapper.md

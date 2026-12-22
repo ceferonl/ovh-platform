@@ -1,4 +1,4 @@
-# lighthouse: core@v0.29.0-dev.152
+# lighthouse: core@v0.29.0-dev.183
 # >>> lighthouse secret-scan >>>
 # shellcheck shell=sh
 # Written by `lighthouse init` from pack/core/scripts/secret-scan-block.sh; edit that file, not this block.

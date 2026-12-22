@@ -61,6 +61,10 @@ en = "Investigated"
 nl = "Afgehandeld"
 en = "Handled"
 
+[kind_decision]
+nl = "Besluit"
+en = "Decision"
+
 # Texts the dispatcher posts
 [reason_needs_brainstorm]
 nl = "heeft brainstorm nodig"
@@ -121,6 +125,10 @@ en = "answer to a question without a session: there is nothing to resume"
 [reason_answer_no_run]
 nl = "antwoord op een Vraag, maar geen run van dit issue heeft de sessie"
 en = "answer to a question, but no run of this issue has the session"
+
+[reason_answer_no_object]
+nl = "antwoord op een Vraag van de pusher, maar de vragende rij legde geen object vast"
+en = "answer to a pusher question, but the asking row recorded no object"
 
 [reason_pr_draft]
 nl = "PR is draft"
@@ -620,6 +628,10 @@ en = "Forwarded to the dispatcher. The handoff starts the run only in the night 
 nl = "Doorgezet naar de dispatcher; de eerstvolgende tick start het."
 en = "Forwarded to the dispatcher; the next tick starts it."
 
+[triage_forwarded_blocked]
+nl = "Doorgezet naar de dispatcher; de blocker loopt al. De tick houdt het issue geparkeerd tot de blocker klaar is."
+en = "Forwarded to the dispatcher; the blocker is already running. The tick keeps the issue parked until the blocker is done."
+
 [triage_fix_forwarded]
 nl = "Corrigeren: niet naar de dispatcher: zet de status terug naar To do en verwijder de 🤖 Handoff. Opnieuw triëren: zet eerst de status terug naar To do, verwijder dan deze comment en de 🤖 Handoff. Zelf oppakken: zet eerst de status terug naar To do, start dan /lighthouse-start-issue."
 en = "To correct: not to the dispatcher: set the status back to To do and delete the 🤖 Handoff. Triage again: first set the status back to To do, then delete this comment and the 🤖 Handoff. Pick it up yourself: first set the status back to To do, then start /lighthouse-start-issue."
@@ -864,3 +876,53 @@ en = "and %d more"
 [detail_roborev_unreadable]
 nl = "roborev-bevindingen niet te lezen"
 en = "roborev findings not readable"
+
+# Decision points
+[decision_question_workflow_push]
+nl = "Mag de pusher deze wijziging van `.github/workflows/` pushen?"
+en = "May the pusher push this change to `.github/workflows/`?"
+
+[decision_question_workflow_merge]
+nl = "Mag de pusher deze PR mergen, ook al wijzigt hij `.github/workflows/`?"
+en = "May the pusher merge this PR, even though it changes `.github/workflows/`?"
+
+[decision_question_decisions_change]
+nl = "Mag deze PR de instelling `[decisions]` wijzigen?"
+en = "May this PR change the `[decisions]` setting?"
+
+[decision_answer_hint]
+nl = "Antwoord met `yes`, of met `no <reden>`."
+en = "Answer with `yes`, or with `no <reason>`."
+
+[decision_advice]
+nl = "Advies van de reviewers"
+en = "Reviewers' advice"
+
+[reason_decision_no]
+nl = "besluit: niet doen"
+en = "decision: do not"
+
+[reason_decision_no_ceiling]
+nl = "besluit: niet doen, het plafond is bereikt"
+en = "decision: do not, the ceiling is reached"
+
+[note_decision_post_failed]
+nl = "Het Besluit is niet geplaatst; er is niets gedaan en het issue gaat terug naar een mens."
+en = "The Decision was not posted; nothing was done and the issue goes back to a human."
+
+# The settings pull request of `lighthouse serve` (internal/settingspr)
+[settings_pr_reason]
+nl = "instellingen gewijzigd vanuit lighthouse serve"
+en = "settings changed from lighthouse serve"
+
+[settings_pr_key]
+nl = "Sleutel"
+en = "Key"
+
+[settings_pr_old]
+nl = "Oud"
+en = "Old"
+
+[settings_pr_new]
+nl = "Nieuw"
+en = "New"

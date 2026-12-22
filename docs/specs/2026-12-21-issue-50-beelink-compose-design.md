@@ -2,6 +2,7 @@
 
 Issue: #50.
 Status: goedgekeurd op 2026-12-21.
+De spec van #72 (`docs/specs/2026-12-22-issue-72-gedeelde-compose-stack-design.md`) vervangt §3 (clone, `.env`) en §4.3 (recepten) door de eigenaar-clone en de private recepten.
 
 ## 1. Doel en afbakening
 

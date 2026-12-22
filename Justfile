@@ -163,30 +163,86 @@ hhs_compose := "docker compose -f docker-compose.yml -f docker-compose.override.
 # Login V2 picks http for a public host with "localhost" in it, see config/traefik/dynamic/hhs-login.yml.
 hhs_login_public_host := "auth." + uppercase(domain)
 
+# Refuse to run when the shared Beelink stack has an owner clone on this host.
+_refuse-stack-owner:
+	owner={{quote(stack_owner)}}; if [ -d "$owner" ]; then echo "The stack owner '$owner' exists, so the Compose stack belongs to the shared Beelink stack. Use 'just beelink-up' and see docs/demo/beelink-runbook.md." >&2; exit 1; fi
+
 # Start the Compose stack with the HHs demo override. Pass -d to detach.
-hhs-up *args: docker-tls docker-secrets
+hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
 	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} up --build {{args}}
 
 # Stop the HHs demo stack, including the services only the override defines.
-hhs-down:
+hhs-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
 
 # Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad or fix-bad.
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 
+# Check that the daemon started a scheduled chain run and that the run-status sensor fired.
+hhs-check-orchestration:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.orchestration_check
+
+# Check that every hhs-hr asset is a job and a dataset in Marquez.
+hhs-check-lineage:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
+
+# Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
+# The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
+hhs-zitadel secrets_dir="~/.config/srdp-hhs":
+	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py hhs-compose deploy/docker/.env '{{domain}}' {{quote(secrets_dir)}}
+	cd deploy/docker && if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{hhs_compose}}"; fi && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose up -d --no-deps oauth2-proxy
+
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
-# Start the Compose stack on the Beelink, detached, with Traefik on SRDP_BIND_ADDRESS (default 127.0.0.1). See docs/demo/beelink-runbook.md.
-beelink-up *args:
+# Clone that owns the shared Beelink stack, from SRDP_STACK_OWNER.
+stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "srdp-hhs-demo-stack")
+beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
+
+# Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
+beelink-up wait='0':
+	{{beelink_stack}} up --wait {{quote(wait)}}
+
+# Run an hhs recipe of the owner clone, at the deployed commit, on the shared stack, such as hhs-seed.
+beelink-run recipe *args:
+	{{beelink_stack}} run {{quote(recipe)}} {{args}}
+
+# Create or update the oauth2-proxy app in the Beelink Zitadel and recreate oauth2-proxy.
+beelink-oidc:
+	{{beelink_stack}} oidc
+
+# Set the Zitadel settings of the HHs demo in the Beelink stack, see hhs-zitadel.
+beelink-zitadel *args:
+	{{beelink_stack}} zitadel {{args}}
+
+# Stop the shared Beelink stack and keep the lease.
+beelink-down:
+	{{beelink_stack}} down
+
+# Claim the lease of the shared Beelink stack for this worktree, for up to 480 minutes.
+beelink-claim minutes='60':
+	{{beelink_stack}} claim {{quote(minutes)}}
+
+# Release the lease of the shared Beelink stack.
+beelink-release:
+	{{beelink_stack}} release
+
+# Show who holds the lease of the shared Beelink stack.
+beelink-status:
+	{{beelink_stack}} status
+
+# Owner recipe for beelink-up. Start the Compose stack on the Beelink, detached. See docs/demo/beelink-runbook.md.
+_beelink-up *args:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-up -d {{args}}
 
-# Create or update the oauth2-proxy app in the Beelink Zitadel and recreate oauth2-proxy
-beelink-oidc:
+_beelink-oidc:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-oidc
 
-# Stop the Compose stack on the Beelink
-beelink-down:
+# Owner recipe for beelink-zitadel. Set the Zitadel settings of the HHs demo in the Beelink stack, see hhs-zitadel.
+_beelink-zitadel *args:
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just hhs-zitadel {{args}}
+
+_beelink-down:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-down
 
 # ─── Production / infra ───────────────────────────────────────────────────────

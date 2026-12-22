@@ -2,10 +2,38 @@
 
 De HHs-API leest de rollen van een aanroeper uit het access token van Zitadel.
 SRDP zet de rolinstellingen niet zelf, want `_ensure_app` in `src/srdp/setup/local_secrets.py` maakt de app zonder role assertion.
-Deze pagina geeft de handmatige stappen, de scopes en de claim die de API valideert.
-Daarna volgt Entra ID als upstream-IdP van Zitadel, met rollen die je met de hand toekent.
+Deze pagina geeft de scopes en de claim die de API valideert, en de console-stappen als uitleg.
+Daarna volgt Entra ID als upstream-IdP van Zitadel.
 
 Getest op 2026-12-21 met Docker Compose, Zitadel `v4.11.1` en SRDP `0.4.0-rc.2`, op een bestaand project `srdp`.
+
+## Automatisch instellen
+
+Het recept `just hhs-zitadel` zet alle instellingen van deze pagina in één keer.
+Op de Beelink heet het recept `just beelink-zitadel`.
+Draai eerst `just docker-oidc` of `just beelink-oidc`, zodat project `srdp` en app `oauth2-proxy` bestaan.
+
+Het recept doet het volgende:
+
+- Het zet de instellingen uit [Project en app instellen](#project-en-app-instellen).
+- Het maakt de service accounts uit [Service accounts voor de API-test](#service-accounts-voor-de-api-test) en geeft `hhs-demo-client` de rol `hr-reader`.
+- Het zet `SRDP_PROJECT_ID` in `deploy/docker/.env` en maakt oauth2-proxy opnieuw aan.
+- Met `entra.secrets` zet het de IdP uit [De IdP in Zitadel toevoegen](#de-idp-in-zitadel-toevoegen).
+- Met `entra-user.secrets` geeft het de Entra-gebruiker de rol `hr-reader`, zodra die één keer heeft ingelogd.
+
+De secrets van de service accounts komen in `~/.config/srdp-hhs/zitadel-service-accounts.secrets`, met mode 600.
+De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
+Een andere map geef je mee als argument, bijvoorbeeld `just hhs-zitadel /pad/naar/map`.
+
+Het recept verandert alleen wat ontbreekt.
+Een tweede run schrijft niets.
+Een service account krijgt alleen een nieuw secret als het account nieuw is of als het secret niet in het bestand staat.
+Een bestaande IdP `Microsoft` houdt zijn instellingen.
+
+Na de eerste Entra-login draai je het recept nog een keer, zodat de nieuwe gebruiker de rol krijgt.
+Log daarna opnieuw in, want het token krijgt de rol pas bij een nieuwe login.
+
+Getest op 2026-12-22 op de Beelink, met rootless Podman en Zitadel `v4.11.1`.
 
 ## Inloggen in de console
 
@@ -150,25 +178,28 @@ Log daarom in als beheerder.
 4. Open *optional* en zet *Tenant Type* op `Tenant ID`.
 5. Vul bij *Tenant ID* de waarde `ENTRA_TENANT_ID` in.
 6. Zet *Email verified* aan, want de demo heeft geen SMTP om e-mail te verifiëren.
-7. Zet *Automatic creation* uit.
+7. Laat *Automatic creation* uit.
 8. Klik op *Create*.
 9. Ga terug naar *Identity Providers*.
 10. Wijs de rij `Microsoft` aan en klik op het vinkje *set as available*.
 
 Een IdP zonder stap 10 staat niet op het loginscherm.
 
-Met *Automatic creation* aan mislukt de eerste login in Login V2 met "Login failed".
-`srdp-zitadel-login` logt dan `invalid SetHumanProfile.GivenName: value length must be between 1 and 200 runes`.
-Het Entra-account stuurt geen voornaam mee en Login V2 toont geen naamformulier.
+Met *Automatic creation* aan faalt de eerste login als het Entra-account geen voornaam heeft.
+Login V2 toont dan "Login failed" en toont geen naamformulier.
+De log van `srdp-zitadel-login` geeft dan `invalid SetHumanProfile.GivenName: value length must be between 1 and 200 runes`.
+Zonder *Automatic creation* toont Zitadel het formulier *Complete your data*.
 
 ### Inloggen met Entra
 
 1. Open `https://auth.srdp.localhost/ui/v2/login/loginname`.
 2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `hr-demo@<tenant>`.
 3. Accepteer bij de eerste login de gevraagde rechten van `srdp-hhs-demo-zitadel`.
-4. Vul voornaam en achternaam in het formulier *Complete your data* in en klik op *Continue*.
+4. Vul bij de eerste login in *Complete your data* de voornaam en de achternaam in.
+5. Klik op *Continue*.
 
-Zitadel toont dit formulier als *Automatic creation* uit staat.
+Zitadel maakt de gebruiker aan na stap 5.
+Bij een volgende login toont Zitadel het formulier niet meer.
 
 ### De rol toekennen
 

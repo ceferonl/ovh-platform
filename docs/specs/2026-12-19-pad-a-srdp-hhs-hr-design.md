@@ -7,7 +7,7 @@
 - **Doel:** een lokaal draaiende demo van het dataplatformblok van de HHs (UC1 plus het API-deel van UC2), met een fictieve HR-keten van bron tot API. Klaar op **15 januari 2027**, start 21 december 2026.
 - **Wie:** Corneel alleen, met lighthouse als tweede bouwer. Hoe lighthouse werkt (CI, gates, board) legt deze spec niet vast: dat volgt uit `lighthouse init` en bekijken we daarna (§6).
 - **Volgorde:** eerst lighthouse installeren, dan issues aanmaken, dan de onzekerheden invullen, dan configs en inlogs regelen en testen, en pas dan de hele keten bouwen en aansluiten (§7).
-- **Scope:** de kern plus Entra ID (handmatige rollen) en quarantaine. Stretch: eventing met NATS (UC1.8) en OpenMetadata als catalogus.
+- **Scope:** de kern plus Entra ID (handmatige rollen) en quarantaine. Stretch: eventing met NATS (UC1.8). OpenMetadata als catalogus is naar pad C verplaatst (#31).
 - **Niet in pad A:** OVHcloud (pad B), hardening voor een publieke URL (pad B), het integratieplatform en UC3, CDC (gesimuleerd met `mutatiedatum`), Iceberg (DuckLake, met migratiepad), automatische omzetting van Entra-groepen naar rollen.
 - **Inspanning:** ~17 pd zonder buffer. Met de 20 % buffer uit de haalbaarheidsnotitie ~20,5 pd. Beschikbaar: 13 werkdagen met kerstvakantie, 18 zonder. **Dat past niet, ook niet zonder kerstvakantie.** De review vond werk dat eerst ontbrak: het project in de compose hangen, de route van dlt naar brons, en de auth-route langs Traefik. Valt er iets af, dan in deze volgorde: stretch, monitoring, Entra (terug naar Zitadel-login).
 - **Besluit 20-12:** we beginnen gewoon, zonder nu te schrappen. De echte deadline is de 24e; daar moet iets ingeleverd worden, en dan kijken we hoe ver we zijn.
@@ -98,7 +98,7 @@ Volgt HR-gold-model (in de ceda-plus-notities); hier alleen wat de bouw stuurt.
 | Unit | Doet | Interface | Hangt af van |
 |---|---|---|---|
 | `seed/` | Vult de bron-Postgres. Vaste seed, dus reproduceerbaar. Commando's: `seed reset` (bron leeg, de schema's `bronze` t/m `quarantine` weg, dlt-staat weg), `seed init <n>`, `seed mutate-fte`, `seed inject-bad`, `seed fix-bad` (herstelt de foute rij in de bron). De drie laatste zetten `mutatiedatum = now()` op de rij die ze wijzigen, zodat dlt hem altijd oppikt | CLI | bron-Postgres |
-| `etl/ingest.py` | dlt, incrementeel op `mutatiedatum`, append naar `bronze` (B9). dlt's `table_name` is `hr_<entiteit>` en de asset key is `["bronze", "hr_<entiteit>"]`: de IO-manager leidt de tabel af uit de asset key (`src/srdp/io/ducklake.py:489-509`), dus zilver leest zo `ducklake.bronze.hr_<entiteit>` en de lineage-bridge ziet dezelfde tabel *(r2-f2)* | Dagster-asset per brontabel | seed |
+| `etl/ingest.py` | dlt, incrementeel op `mutatiedatum`, append naar `bronze` (B9). dlt's `table_name` is `hr_<entiteit>` en de asset key is `["bronze", "hr_<entiteit>"]`: de IO-manager leidt de tabel af uit de asset key (`src/srdp/io/ducklake.py:489-509`), dus zilver leest zo `ducklake.bronze.hr_<entiteit>` en de lineage-bridge ziet dezelfde tabel *(r2-f2)* | Dagster-asset per brontabel, samen één `multi_asset` met één dlt-load, omdat de drie tabellen de staat van één pipeline delen | seed |
 | `etl/silver.py` | Typeren, schonen, valideren; splitst in geldig en afgekeurd | Dagster-assets | brons |
 | `etl/quarantine.py` | Schrijft afgekeurde rijen weg; asset check met severity `WARN`. Herstel gebeurt in de bron en komt via de gewone run binnen; er is geen aparte replay-job *(eigen keuze na spec-review, B-f8)* | Dagster-assets en -check | silver |
 | `etl/gold.py` | SCD2 en afleidingen | Dagster-assets | zilver |
@@ -170,7 +170,7 @@ Vijf fasen, in deze volgorde. Een fase begint pas als de vorige klaar is; binnen
 | 14 | Demoscript, twee doorlopen | 2 | alles |
 | | **Totaal** | **17** | |
 | S1 | Stretch: eventing met NATS (UC1.8) | 2,5 | 7 |
-| S2 | Stretch: OpenMetadata-server via REST en OpenLineage (getest in de spike; ~2,8 GB geheugen) | 1–2 | 10 |
+| S2 | Verplaatst naar pad C (#31): OpenMetadata-server via REST en OpenLineage (getest in de spike; ~2,8 GB geheugen) | — | — |
 
 Pakket 2 hoort vóór 11, zodat de OEAPI-YAML en de mapping er zijn voordat de router gebouwd wordt.
 
@@ -182,7 +182,7 @@ Pakket 2 hoort vóór 11, zodat de OEAPI-YAML en de mapping er zijn voordat de r
 - [ ] Lighthouse geïnstalleerd en `lighthouse init` gedraaid (F1).
 - [ ] Een account op `dhi.io` (Docker Hardened Images), lokaal ingelogd en als Actions-secret als CI images bouwt.
 - [ ] Een test-tenant voor Entra ID met een app-registratie (pakket 13). Niet gecontroleerd: of de Microsoft 365-dev-sandbox beschikbaar is. Alternatief: een eigen Entra ID-tenant via een Azure-account.
-- [ ] Docker met genoeg geheugen voor de SRDP-compose met Marquez en Garage; voor S2 nog ~2,8 GB extra.
+- [ ] Docker met genoeg geheugen voor de SRDP-compose met Marquez en Garage.
 - [ ] Lokale tools: uv en Docker zijn er. Context7 dekt de docs van dlt, Dagster, Polars en DuckLake.
 
 **Pad B (later, niet in deze spec):** een OVHcloud-account met een Public Cloud-project, `tofu`, API-credentials met een IAM-policy op één project, een bucket voor de state, een budgetalert, en de OVHcloud-MCP (`https://mcp.eu.ovhcloud.com/mcp`, OAuth2 op OVH IAM) om te kijken en te debuggen. De infra zelf gaat via OpenTofu.
@@ -191,7 +191,8 @@ Pakket 2 hoort vóór 11, zodat de OEAPI-YAML en de mapping er zijn voordat de r
 
 - **De volledige SRDP-compose is niet lokaal getest.** De spike draaide zonder Zitadel, Traefik en de Dagster-daemon. F4 moet dat als eerste aantonen; mislukt het, dan schuift alles.
 - **Getest op 2026-12-21 (F4, #14):** de rolclaim in het access token. Met de scope `urn:zitadel:iam:org:projects:roles` plus de audience-scope van het project draagt het token `urn:zitadel:iam:org:project:{projectid}:roles`, voor een service account op tokentype JWT en voor een gebruiker via oauth2-proxy. De stappen staan in `docs/reference/zitadel-entra.md`.
-- **Niet gecontroleerd (F4):** de run-status-sensor via de daemon; in de spike is de functie rechtstreeks aangeroepen.
+- **Getest op 2026-12-22 (P9, #24):** de run-status-sensor via de daemon. Op de Compose-stack van de Beelink (rootless Podman, upgrade van een draaiende stack, Dagster 1.13.20) startte de SchedulerDaemon run `32ad72a8-6b99-4c36-89b3-c777f6bb0330` voor `hhs_hr_chain_schedule`. De run eindigde in SUCCESS en de SensorDaemon meldde dat `hhs_hr_run_success_sensor` op die run reageerde. `just hhs-check-orchestration` eindigde met exit 0 en meldde 1 SUCCESS-tick.
+- **Getest op 2026-12-22 (P10, #25):** de lineage van `hhs-hr` naar Marquez. Op de Compose-stack van de Beelink (rootless Podman, upgrade van een draaiende stack, Marquez 0.51.1) eindigde de handmatig gestarte run `7ce2e200-636b-4aa8-a4f7-c1b7bdab92d6` van `hhs_hr_chain_job` in SUCCESS. `just hhs-check-lineage` eindigde met exit 0 en meldde `jobs found: 16 of 16` en `datasets found: 16 of 16`. De kolomlineage van `ducklake.silver.hr_person` in Marquez noemt `ducklake.bronze.hr_employee`.
 - **De schatting past niet** (zie Kern). Met 13 werkdagen past alleen de kern zonder Entra en monitoring als er niets tegenvalt.
 - **Testopzet nog open:** wat `lighthouse init` aan CI en gates neerzet, weten we pas na F1. Is dat te weinig voor deze keten, dan komt er werk bij dat nog niet in de schatting zit.
 - **Publieke repo:** concurrenten in de aanbesteding kunnen meekijken, ook naar de naam `hhs`. Bewust geaccepteerd (B1).

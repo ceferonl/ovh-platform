@@ -2,7 +2,7 @@
 name: lighthouse-route-issue
 description: 'Read-only triage of one or more issues in this repo — five gates (blocker, known recipe, bug, instruction layer, design depth), first hit wins, and per issue exactly one line with the route. Use for "which route for #610", "how would you pick this up", and when lighthouse-start-issue calls it. Never runs the route. NOTE — actually starting on an issue (worktree, board, execution) is lighthouse-start-issue.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
   origin: own
 ---

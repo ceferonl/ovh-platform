@@ -3,7 +3,7 @@ name: lighthouse-place-instruction
 description: 'Decides on which layer a new instruction belongs — CLAUDE.md or AGENTS.md, a path-scoped .claude/rules/ rule, a skill or a hook — and enforces the pairing rule (no hook without a counterpart). Call with /lighthouse-place-instruction. NOTE — not for the craft of writing a skill itself (frontmatter syntax, examples, structure): use superpowers:writing-skills instead.'
 disable-model-invocation: true
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
   origin: own
 ---

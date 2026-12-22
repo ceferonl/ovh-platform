@@ -95,7 +95,7 @@ def _dataset_facets(metadata: Mapping[str, MetadataValue]) -> dict:
                 inputFields=[
                     column_lineage_dataset.InputField(
                         namespace=_NAMESPACE,
-                        name=dep.asset_key.to_user_string(),
+                        name=asset_key_path_to_table_ref(list(dep.asset_key.path)),
                         field=dep.column_name,
                     )
                     for dep in deps

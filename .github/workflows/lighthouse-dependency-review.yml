@@ -1,4 +1,4 @@
-# lighthouse: core@v0.29.0-dev.152
+# lighthouse: core@v0.29.0-dev.183
 # Reviews the dependencies a pull request adds or changes and fails the check on a known
 # vulnerability. Needs the dependency graph, which is on for a public repository; `lighthouse
 # init` proposes this unit for a public repository only.

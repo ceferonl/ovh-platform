@@ -11,7 +11,7 @@ De v5-namen `mail`, `activeEnrollment` en `Organization` komen niet voor.
 ## Person
 
 Bron voor de verplichte velden is `schemas/PersonId.yaml` en `schemas/PersonProperties.yaml` (spec:23).
-De goudkolomnamen staan in `hr-model.md` en zijn voorlopig tot P7.
+De goudkolomnamen staan in `hr-model.md`.
 Het schema eist `personId`, `primaryCode` en `activeEnrolment`, plus minstens één van `surname`, `givenName` of `preferredName`.
 
 | OEAPI-veld | Verplicht | Bron in goud | Regel |
@@ -19,7 +19,7 @@ Het schema eist `personId`, `primaryCode` en `activeEnrolment`, plus minstens é
 | `personId` | ja (`schemas/PersonId.yaml`, uuid) | afgeleid van `hr_employee.employee_id` | Vaste uuid per medewerker, afgeleid van het personeelsnummer (spec:23). Dezelfde medewerker krijgt altijd dezelfde uuid. |
 | `primaryCode` | ja (`schemas/PersonProperties.yaml`) | `hr_employee.employee_id` | Een object `{codeType, code}` (`schemas/IdentifierEntry.yaml`). `codeType` is `identifier`, `code` is het personeelsnummer (spec:23). |
 | `activeEnrolment` | ja (`schemas/PersonProperties.yaml`) | geen | Altijd `false` voor medewerkers (spec:23). |
-| `surname` | één van de drie | `hr_employee.surname` | Overnemen. Het schema eist dat minstens één van de drie velden aanwezig is en geeft geen `minLength`. Een demoregel voor zilvervalidatie (volgt in P5) mag ook een lege tekenreeks afkeuren. |
+| `surname` | één van de drie | `hr_employee.surname` | Overnemen. Het schema eist dat minstens één van de drie velden aanwezig is en geeft geen `minLength`. De zilverregel `surname_missing` keurt een lege of alleen-spaties-achternaam af. |
 | `givenName` | één van de drie | `hr_employee.given_name` | Overnemen als de bron hem heeft. |
 | `preferredName` | één van de drie | geen | De demo levert dit veld niet, want de bron heeft geen roepnaam. Weglaten. |
 | `surnamePrefix` | nee (`schemas/PersonProperties.yaml`) | `hr_employee.surname_prefix` | Overnemen als de bron hem heeft. |
@@ -33,7 +33,7 @@ Alle andere velden van `Person` ontbreken in de demo.
 ## Organisation
 
 Bron voor dit onderdeel is `schemas/Organisation.yaml`.
-De goudkolomnamen staan in `hr-model.md` en zijn voorlopig tot P7.
+De goudkolomnamen staan in `hr-model.md`.
 Het schema eist `organisationId`, `organisationType`, `name` en `primaryCode`.
 Zilver noemt de organisatie-eenheid met OEAPI-namen en zet de kostenplaats in `otherCodes` (spec:86).
 

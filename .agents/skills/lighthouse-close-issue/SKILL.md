@@ -2,7 +2,7 @@
 name: lighthouse-close-issue
 description: Close issues with proper verification of Acceptance Criteria and Definition of Done. Links commits correctly with full URLs. After the merge of a `Closes` PR — check the evidence afterwards, and reopen if it does not hold (entry C). After the merge of a `Refs` PR — run its Evidence table first (entry B).
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
   origin: own
 ---

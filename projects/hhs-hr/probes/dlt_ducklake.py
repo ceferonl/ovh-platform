@@ -13,9 +13,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import dlt
-from dlt.common.destination import Destination
-from dlt.destinations.impl.ducklake.configuration import DuckLakeCredentials
 
+from etl.ingest import ducklake_destination
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, initialize_catalog, setup_ducklake
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
@@ -24,31 +23,6 @@ ROWS = [
     {"employee_id": 2, "name": "B", "mutatiedatum": T0},
     {"employee_id": 3, "name": "C", "mutatiedatum": T0},
 ]
-
-
-def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings) -> Destination:
-    """Point dlt at SRDP's catalog: same Postgres, metadata schema public, same data path."""
-    catalog = (
-        f"postgresql://{settings.pg_user}:{settings.pg_password}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
-    )
-    scheme = "https" if s3.use_ssl else "http"
-    bucket_url = f"s3://{s3.bucket}/{s3.prefix}".rstrip("/")
-    return dlt.destinations.ducklake(
-        credentials=DuckLakeCredentials(
-            ducklake_name="ducklake",
-            catalog=catalog,
-            metadata_schema="public",
-            storage={
-                "bucket_url": bucket_url,
-                "credentials": {
-                    "aws_access_key_id": s3.key_id,
-                    "aws_secret_access_key": s3.secret.get_secret_value(),
-                    "endpoint_url": f"{scheme}://{s3.endpoint}",
-                    "region_name": s3.region,
-                },
-            },
-        ),
-    )
 
 
 def make_resource(table: str) -> Any:  # noqa: ANN401 - dlt resources have no public type

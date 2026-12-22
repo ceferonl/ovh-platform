@@ -1,4 +1,4 @@
-# lighthouse: python@v0.29.0-dev.152
+# lighthouse: python@v0.29.0-dev.183
 """Count string literals that are repeated within one file.
 
 A literal that is compared, used as a dict key, used as a subscript, or matched in a `case`

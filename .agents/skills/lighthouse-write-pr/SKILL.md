@@ -2,7 +2,7 @@
 name: lighthouse-write-pr
 description: 'Use before every `lighthouse forge pr create` in this repo (a PR, an MR on GitLab; the gate also stops `gh pr create` and `glab mr create`) — "make a PR", the push + PR choice in finishing-a-development-branch, or when pr-create-gate blocks. Verifies each acceptance criterion of the issue on the branch and writes the PR body itself — `Refs #N — <reason>` with an Evidence table of the proven criteria, or `No issue: <reason>` — without asking a question, interactive and headless alike. NOTE — not for closing an issue or checking after the merge: use lighthouse-close-issue instead; repairing a red PR is lighthouse-fix-pr.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: hard
   origin: own
 ---
@@ -424,9 +424,23 @@ git diff --name-only --diff-filter=d origin/<default branch>...HEAD -- '*specs/*
 ```
 
 Each path once. The script follows the spec
-from the **Spec:** line of a plan itself, also when that spec is already on the default branch. If
-the output is not empty, put it unchanged as a section of its own `## Open review points` in the
-body; if it is empty, leave the section out. It is no Evidence row and does not count in the AC
+from the **Spec:** line of a plan itself, also when that spec is already on the default branch.
+
+A second source is the executor's deferred minors and parked findings. Read them from the ledger
+`.superpowers/sdd/<plan-basename>/progress.md` in the worktree: every line containing
+`minor (deferred)` (as `Task <N>: minor (deferred): …` from subagent-driven-development, or
+`Final: minor (deferred): …` from executing-plans) and every line
+`Task <N>: parked — <finding> — Ruling: …`. The `Task <N>: complete (…, <K> parked)` lines are
+counts, not findings: skip them. When the executor ran in this same session, its final message is
+the source instead. These lines go unchanged under the same `## Open review points` section
+(named here only inline between backticks), together with the `pr-open-points` output; there is
+no `Deferred items` section.
+
+If the output of both sources together is not empty, put it unchanged as a section of its own
+`## Open review points` in the body; if both are empty, leave the section out. A ledger that is
+absent with no final message in context (superpowers 7.1 deletes the workspace when the final
+review is clean) is not the same as empty: then say in one line in `## Verification` that the
+executor's deferred findings were not readable. It is no Evidence row and does not count in the AC
 count of `pr-create-gate`. Name the headings here only inline between backticks: a line that
 starts with `## ` breaks the V4 section the tests cut out.
 

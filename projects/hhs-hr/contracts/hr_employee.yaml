@@ -1,0 +1,165 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: hhs-hr-gold-hr-employee
+name: gold.hr_employee
+version: 1.0.0
+status: active
+description:
+  purpose: Eén rij per versie van een medewerker, met afleidingen uit de contracten op de huidige rij.
+schema:
+- name: hr_employee
+  physicalName: gold.hr_employee
+  logicalType: object
+  businessName: Medewerker
+  synonyms:
+  - locale: nl
+    value: Personeelslid
+  - locale: nl
+    value: Werknemer
+  authoritativeDefinitions:
+  - url: https://github.com/open-education-api/specification/tree/v6.0-rc.3
+    type: businessDefinition
+  classification: m·h·h
+  properties:
+  - name: employee_id
+    businessName: Personeelsnummer
+    logicalType: string
+    required: true
+    description: Het personeelsnummer is de businesssleutel van de medewerker. Het is uniek per versie samen met valid_from en uniek onder de rijen met is_current.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Neemt de code uit primaryCode over.
+  - name: given_name
+    businessName: Voornaam
+    logicalType: string
+    required: false
+    description: De voornaam zonder spaties aan de randen. Een voornaam geheel in hoofdletters krijgt titlecase. Een andere schrijfwijze blijft staan.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Neemt givenName over.
+  - name: surname_prefix
+    businessName: Tussenvoegsel
+    logicalType: string
+    required: false
+    description: Het tussenvoegsel in kleine letters.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Neemt surnamePrefix over.
+  - name: surname
+    businessName: Achternaam
+    logicalType: string
+    required: true
+    description: De achternaam zonder spaties aan de randen. Een achternaam geheel in hoofdletters krijgt titlecase. Een andere schrijfwijze blijft staan.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Neemt surname over.
+  - name: display_name
+    businessName: Weergavenaam
+    logicalType: string
+    required: false
+    description: De voornaam, het tussenvoegsel en de achternaam achter elkaar.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Neemt displayName over.
+  - name: employment_status
+    businessName: Status dienstverband
+    logicalType: string
+    required: false
+    description: De status is A bij een actief contract op de peildatum, anders T als een huidig contract na de peildatum begint, anders U, en staat alleen op de huidige rij.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Leidt de status af uit de huidige contracten op de peildatum.
+    enum:
+    - value: A
+      label: actief
+    - value: T
+      label: toekomstig
+    - value: U
+      label: uit dienst
+  - name: employment_status_source
+    businessName: Bronstatus dienstverband
+    logicalType: string
+    required: false
+    description: De status zoals de bron die levert, waarbij een afwijking met de afgeleide status een waarschuwing geeft en geen quarantaine.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Neemt employee_status_source over.
+    enum:
+    - value: A
+      label: actief
+    - value: T
+      label: toekomstig
+    - value: U
+      label: uit dienst
+  - name: primary_org_unit_id
+    businessName: Primaire eenheid
+    logicalType: string
+    required: false
+    description: De eenheid van het actieve contract met de hoogste fte, dan de vroegste startdatum en dan het laagste contractnummer, alleen op de huidige rij.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Kiest de eenheid van het actieve contract met de hoogste fte, dan de vroegste start en dan het laagste contractnummer.
+    relationships:
+    - type: foreignKey
+      to: hr_organisation.org_unit_id
+  - name: manager_employee_id
+    businessName: Leidinggevende
+    logicalType: string
+    required: false
+    description: De leidinggevende van de primaire eenheid, of die van de bovenliggende eenheid als de medewerker daar zelf leidinggevende is, alleen op de huidige rij.
+    transformSourceObjects:
+    - silver.hr_organisation
+    - silver.hr_employment
+    transformLogic: Neemt de leidinggevende van de primaire eenheid, of die van de bovenliggende eenheid als de medewerker dat zelf is.
+    relationships:
+    - type: foreignKey
+      to: hr_employee.employee_id
+  - name: first_start_date
+    businessName: Eerste startdatum
+    logicalType: date
+    required: false
+    description: De vroegste startdatum van de huidige contracten, alleen op de huidige rij.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt de vroegste startdatum van de huidige contracten.
+  - name: last_end_date
+    businessName: Laatste einddatum
+    logicalType: date
+    required: false
+    description: De laatste einddatum van de huidige contracten, leeg zodra een huidig contract geen einddatum heeft, alleen op de huidige rij.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt de laatste einddatum van de huidige contracten, of leeg als een huidig contract geen einddatum heeft.
+  - name: modified_at
+    businessName: Gewijzigd op
+    logicalType: timestamp
+    required: true
+    description: Het tijdstip in UTC van de laatste wijziging van de persoon of van een van zijn contracten, als watermark voor het incrementeel laden.
+    transformSourceObjects:
+    - silver.hr_person
+    - gold.hr_contract
+    transformLogic: Neemt op elke rij het maximum van de wijzigingstijd over alle geldige versies van de persoon en van zijn contracten.
+  - name: valid_from
+    businessName: Geldig vanaf
+    logicalType: timestamp
+    required: true
+    description: Het begin van de geldigheid van deze versie, gelijk aan de wijzigingstijd van de persoonsversie.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Neemt de wijzigingstijd van de persoonsversie over.
+  - name: valid_to
+    businessName: Geldig tot
+    logicalType: timestamp
+    required: false
+    description: Het einde van de geldigheid, exclusief, gelijk aan het begin van de volgende versie en leeg bij de laatste versie.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Is de wijzigingstijd van de volgende persoonsversie van dezelfde medewerker.
+  - name: is_current
+    businessName: Huidige versie
+    logicalType: boolean
+    required: true
+    description: De waarde is waar als de versie geen einde van de geldigheid heeft.
+    transformSourceObjects:
+    - silver.hr_person
+    transformLogic: Is waar als de persoonsversie geen volgende versie heeft.

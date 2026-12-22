@@ -1,12 +1,37 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hhs-hr code location. Starts with one placeholder; the HR assets arrive in P4-P8."""
+"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-status sensor and lineage sensor."""
 
 import dagster as dg
 
+from etl.gold import GOLD_ASSETS
+from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
+from etl.lineage import LineageSettings, make_lineage_sensor
+from etl.orchestration import hhs_hr_chain_job, hhs_hr_chain_schedule, hhs_hr_run_success_sensor
+from etl.platinum import PLATINUM_ASSETS
+from etl.quarantine import QUARANTINE_ASSETS
+from etl.silver import SILVER_ASSETS
+from seed.settings import SourceSettings
+from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, ducklake_io_manager
 
-@dg.asset
-def hhs_hr_placeholder() -> None:
-    """Prove that the code location loads. Removed in P4."""
+
+def _build_definitions() -> dg.Definitions:
+    """Make the settings once and build the definitions from them."""
+    ducklake = DuckLakeSettings()
+    lineage = LineageSettings()
+    s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
+    return dg.Definitions(
+        assets=[
+            make_hr_assets(SourceSettings(), ducklake, s3),
+            *SILVER_ASSETS,
+            *QUARANTINE_ASSETS,
+            *GOLD_ASSETS,
+            *PLATINUM_ASSETS,
+        ],
+        jobs=[hhs_hr_chain_job],
+        schedules=[hhs_hr_chain_schedule],
+        sensors=[hhs_hr_run_success_sensor, make_lineage_sensor(lineage)],
+        resources={"io_manager": ducklake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
+    )
 
 
-defs = dg.Definitions(assets=[hhs_hr_placeholder])
+defs = _build_definitions()

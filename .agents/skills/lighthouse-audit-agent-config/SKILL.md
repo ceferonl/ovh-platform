@@ -2,7 +2,7 @@
 name: lighthouse-audit-agent-config
 description: 'Audits the agentic configuration of this repo, its user and its plugins with `lighthouse agent-audit`, and judges each project hook that may overlap a lighthouse hook. Changes nothing. NOTE — for the instruction files, use `lighthouse check-instructions`.'
 metadata:
-  lighthouse: "core@v0.29.0-dev.152"
+  lighthouse: "core@v0.29.0-dev.183"
   binding: default
   origin: own
 ---

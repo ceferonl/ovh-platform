@@ -1,0 +1,16 @@
+# Installed by `lighthouse init` next to the scripts it vendors. Do not edit: `init --upgrade`
+# overwrites it.
+#
+# Ruff takes, per file, the nearest config and does not merge it with the repo's. This file
+# keeps the repo's rules (`select = ["ALL"]`, `fix = true`, its own line length) off the
+# scripts, which are lighthouse's and are replaced on every upgrade.
+#
+# - `exclude` / `force-exclude`: `ruff check .` and `ruff format .` skip the scripts.
+# - `line-length` and an empty `select`: a tool that gets a script by name (pre-commit, an
+#   editor) neither flags nor reformats it; the scripts are formatted for width 100.
+exclude = ["*.py"]
+force-exclude = true
+line-length = 100
+
+[lint]
+select = []
