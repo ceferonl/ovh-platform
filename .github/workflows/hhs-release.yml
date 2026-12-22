@@ -191,14 +191,20 @@ jobs:
       # right digest is skipped, so "re-run failed jobs" finishes a release.
       # skopeo copies the signed index unchanged (--preserve-digests fails
       # instead of rewriting it), so a tag can only point at the signed digest.
+      # Only "manifest unknown" and "name unknown" mean the tag is free. Any
+      # other registry error stops the job: current_digest exits its subshell
+      # with 1, and every caller assigns its output, so set -e stops the step.
       - name: Tag
         env:
           VERSION: ${{ needs.version.outputs.version }}
           REGISTRY: ${{ needs.version.outputs.registry }}
         run: |
           current_digest() {
-            if skopeo inspect --raw "docker://$1" > manifest.json 2>/dev/null; then
+            if skopeo inspect --raw "docker://$1" > manifest.json 2> inspect-error.txt; then
               echo "sha256:$(sha256sum manifest.json | cut -d' ' -f1)"
+            elif ! grep -qE 'manifest unknown|name unknown' inspect-error.txt; then
+              echo "::error::Cannot check whether $1 exists: $(cat inspect-error.txt)" >&2
+              exit 1
             fi
           }
 
@@ -222,7 +228,8 @@ jobs:
           for file in digests/*; do
             image="$REGISTRY/$(basename "$file")"
             digest=$(cat "$file")
-            if [ "$(current_digest "$image:$VERSION")" = "$digest" ]; then
+            current=$(current_digest "$image:$VERSION")
+            if [ "$current" = "$digest" ]; then
               echo "$image:$VERSION already points at $digest"
               continue
             fi

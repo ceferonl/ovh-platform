@@ -127,6 +127,7 @@ def test_stable_release_must_be_on_main() -> None:
 def test_workflow_never_moves_a_version() -> None:
     """Tag refuses a moved image tag, chart refuses an existing version and reads only known errors as free."""
     assert "refusing to move a version tag" in job_scripts("tag")
+    assert "manifest unknown" in job_scripts("tag")
     assert "already exists" in job_scripts("chart")
     assert "manifest unknown" in job_scripts("chart")
     assert "name unknown" in job_scripts("chart")
