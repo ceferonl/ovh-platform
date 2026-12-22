@@ -1,13 +1,24 @@
 # SPDX-License-Identifier: MPL-2.0
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
+import dagster as dg
 import polars as pl
 from tests.projects.hhs_hr.etl.conftest import with_version
 
-from etl.gold import CONTRACT_COLUMNS, ORGANISATION_COLUMNS, add_validity, build_contracts, build_organisations
-from etl.silver import clean_employments, clean_organisations
+from etl.gold import (
+    CONTRACT_COLUMNS,
+    EMPLOYEE_COLUMNS,
+    ORGANISATION_COLUMNS,
+    add_validity,
+    build_contracts,
+    build_employees,
+    build_organisations,
+    status_check,
+)
+from etl.silver import clean_employments, clean_organisations, clean_persons
 from seed.bad_rows import BAD_CONTRACTS
+from seed.generate import REFERENCE_DATE
 
 T1 = datetime(2026, 1, 1, tzinfo=UTC)
 T2 = datetime(2026, 2, 1, tzinfo=UTC)
@@ -158,3 +169,137 @@ def test_bad_contracts_stay_out(bronze_tables, silver_tables):
     result = build_contracts(valid, silver_tables.persons, silver_tables.organisations)
     assert result.height == 212
     assert result["contract_id"].is_in([bad.injected.contract_id for bad in BAD_CONTRACTS]).not_().all()
+
+
+def _employees(persons: pl.DataFrame, employments: pl.DataFrame, organisations: pl.DataFrame) -> pl.DataFrame:
+    contracts = build_contracts(employments, persons, organisations)
+    return build_employees(persons, contracts, build_organisations(organisations), REFERENCE_DATE)
+
+
+def _employee(employees: pl.DataFrame, employee_id: str) -> dict[str, object]:
+    return employees.filter((pl.col("employee_id") == employee_id) & pl.col("is_current")).row(0, named=True)
+
+
+def test_employees_from_seed(gold_tables):
+    """The seed gives 200 current rows with the gold columns."""
+    employees = gold_tables.employees
+    assert employees.height == 200
+    assert employees.columns == list(EMPLOYEE_COLUMNS)
+    assert employees["is_current"].all()
+
+
+def test_status_matches_seed_on_reference(gold_tables):
+    """On the reference date the derived status equals the source status."""
+    employees = gold_tables.employees
+    assert (employees["employment_status"] == employees["employment_status_source"]).all()
+    assert employees["employment_status"].value_counts(sort=True).rows() == [("A", 186), ("U", 9), ("T", 5)]
+    result = status_check(employees)
+    assert result.passed is True
+    assert result.metadata["mismatched"].value == 0
+
+
+def test_status_check_warns_on_mismatch(silver_tables, gold_tables):
+    """After the future start the five T employees are A, three ended ones are U, and the check warns."""
+    employees = build_employees(
+        silver_tables.persons, gold_tables.contracts, gold_tables.organisations, date(2027, 2, 2)
+    )
+    future = employees.filter(pl.col("employment_status_source") == "T")
+    assert future["employment_status"].to_list() == ["A"] * 5
+    ended = employees.filter(pl.col("employee_id").is_in(["100101", "100102", "100126"]))
+    assert ended["employment_status"].to_list() == ["U"] * 3
+    result = status_check(employees)
+    assert result.passed is False
+    assert result.severity == dg.AssetCheckSeverity.WARN
+    assert result.metadata["mismatched"].value == 8
+
+
+def test_active_wins_over_future(bronze_tables, silver_tables):
+    """An active contract next to a future one gives status A."""
+    contracts = bronze_tables.contracts
+    future = contracts.filter(pl.col("contract_id") == "100042-1").with_columns(
+        pl.lit("100042-2").alias("contract_id"),
+        pl.lit(date(2027, 3, 1)).alias("startdatum"),
+        pl.lit("future-contract").alias("_dlt_id"),
+    )
+    employments = clean_employments(
+        pl.concat([contracts, future]), silver_tables.persons, silver_tables.organisations
+    ).valid
+    employees = _employees(silver_tables.persons, employments, silver_tables.organisations)
+    assert _employee(employees, "100042")["employment_status"] == "A"
+
+
+def test_primary_unit_has_highest_fte(bronze_tables, silver_tables):
+    """The active contract with the highest fte gives the primary unit."""
+    seed = _employees(silver_tables.persons, silver_tables.employments, silver_tables.organisations)
+    assert _employee(seed, "100171")["primary_org_unit_id"] == "ZOR-VED"
+    bronze = with_version(bronze_tables.contracts, "contract_id", "100171-1", {"fte": Decimal("0.3")}, AFTER_SEED)
+    employments = clean_employments(bronze, silver_tables.persons, silver_tables.organisations).valid
+    lowered = _employees(silver_tables.persons, employments, silver_tables.organisations)
+    assert _employee(lowered, "100171")["primary_org_unit_id"] == "ZOR-VPK"
+
+
+def test_own_manager_climbs_to_parent(bronze_tables, silver_tables):
+    """A manager of the own primary unit gets the manager of the parent unit."""
+    bronze = with_version(
+        bronze_tables.organisation_units, "org_unit_id", "TEC-ICT", {"leidinggevende_id": "100042"}, AFTER_SEED
+    )
+    organisations = clean_organisations(bronze, silver_tables.persons).valid
+    employees = _employees(silver_tables.persons, silver_tables.employments, organisations)
+    assert _employee(employees, "100042")["manager_employee_id"] == "100002"
+
+
+def test_employee_without_contracts_is_left(silver_tables):
+    """An employee without active contracts is U and has no unit or manager."""
+    persons = silver_tables.persons
+    employments = silver_tables.employments.join(
+        persons.select("personId", pl.col("primaryCode").struct.field("code").alias("code")),
+        left_on="person_id",
+        right_on="personId",
+    )
+    employments = employments.filter(pl.col("code") != "100042").drop("code")
+    row = _employee(_employees(persons, employments, silver_tables.organisations), "100042")
+    assert row["employment_status"] == "U"
+    assert row["primary_org_unit_id"] is None
+    assert row["manager_employee_id"] is None
+    assert row["first_start_date"] is None
+    assert row["last_end_date"] is None
+    ended = _employee(_employees(persons, employments, silver_tables.organisations), "100187")
+    assert ended["employment_status"] == "U"
+    assert ended["primary_org_unit_id"] is None
+    assert ended["manager_employee_id"] is None
+
+
+def test_open_contract_gives_no_last_end(gold_tables):
+    """An open current contract leaves last_end_date empty; otherwise it is the latest end."""
+    row = _employee(gold_tables.employees, "100042")
+    assert row["last_end_date"] is None
+    assert row["first_start_date"] == date(2019, 9, 1)
+    consecutive = _employee(gold_tables.employees, "100177")
+    assert consecutive["first_start_date"] == date(2024, 3, 9)
+    assert consecutive["last_end_date"] is None
+    assert _employee(gold_tables.employees, "100187")["last_end_date"] == date(2026, 7, 9)
+
+
+def test_modified_at_takes_contract_versions(bronze_tables, silver_tables):
+    """A later contract version raises modified_at of the employee without a new row."""
+    bronze = with_version(bronze_tables.contracts, "contract_id", "100042-1", {"fte": Decimal("1.0")}, AFTER_SEED)
+    employments = clean_employments(bronze, silver_tables.persons, silver_tables.organisations).valid
+    employees = _employees(silver_tables.persons, employments, silver_tables.organisations)
+    rows = employees.filter(pl.col("employee_id") == "100042")
+    assert rows.height == 1
+    assert rows["modified_at"].to_list() == [AFTER_SEED]
+
+
+def test_history_rows_carry_no_derivations(bronze_tables, silver_tables):
+    """An old person version has no derivations and the modified_at of the person."""
+    bronze = with_version(bronze_tables.employees, "employee_id", "100042", {"achternaam": "Jansen"}, AFTER_SEED)
+    persons = clean_persons(bronze).valid
+    employees = _employees(persons, silver_tables.employments, silver_tables.organisations)
+    rows = employees.filter(pl.col("employee_id") == "100042")
+    assert rows["is_current"].to_list() == [False, True]
+    assert rows["employment_status"].to_list() == [None, "A"]
+    assert rows["primary_org_unit_id"].to_list() == [None, "TEC-ICT"]
+    assert rows["modified_at"].to_list() == [AFTER_SEED, AFTER_SEED]
+    assert rows["valid_to"][0] == AFTER_SEED
+    assert rows["valid_from"][0] < AFTER_SEED
+    assert status_check(employees).passed is True

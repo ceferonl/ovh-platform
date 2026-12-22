@@ -9,9 +9,10 @@ import polars as pl
 import psycopg2
 import pytest
 
+from etl.gold import build_contracts, build_employees, build_organisations
 from etl.silver import clean_employments, clean_organisations, clean_persons
 from seed import source
-from seed.generate import SourceTables, generate
+from seed.generate import REFERENCE_DATE, SourceTables, generate
 from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
 
 
@@ -91,6 +92,23 @@ def silver_tables(bronze_tables: SourceTables) -> SilverTables:
     organisations = clean_organisations(bronze_tables.organisation_units, persons).valid
     employments = clean_employments(bronze_tables.contracts, persons, organisations).valid
     return SilverTables(persons=persons, organisations=organisations, employments=employments)
+
+
+class GoldTables(NamedTuple):
+    """The gold frames built from the valid silver frames of the seed."""
+
+    organisations: pl.DataFrame
+    contracts: pl.DataFrame
+    employees: pl.DataFrame
+
+
+@pytest.fixture
+def gold_tables(silver_tables: SilverTables) -> GoldTables:
+    """The gold frames of the seed on the seed reference date."""
+    organisations = build_organisations(silver_tables.organisations)
+    contracts = build_contracts(silver_tables.employments, silver_tables.persons, silver_tables.organisations)
+    employees = build_employees(silver_tables.persons, contracts, organisations, REFERENCE_DATE)
+    return GoldTables(organisations=organisations, contracts=contracts, employees=employees)
 
 
 def with_version(

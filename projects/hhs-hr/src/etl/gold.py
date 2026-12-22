@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 """SCD2 helpers and gold builders over the valid silver versions."""
 
+from datetime import date
+
+import dagster as dg
 import polars as pl
 
+from etl.rules import is_active
 from etl.silver import COST_CENTRE_CODE_TYPE, ORGANISATION_TYPES, latest_versions
 
 GOLD_SCHEMA = "gold"
@@ -36,6 +40,25 @@ CONTRACT_COLUMNS: tuple[str, ...] = (
     "end_date",
     *VALIDITY_COLUMNS,
 )
+EMPLOYEE_COLUMNS: tuple[str, ...] = (
+    "employee_id",
+    "given_name",
+    "surname_prefix",
+    "surname",
+    "display_name",
+    "employment_status",
+    "employment_status_source",
+    "primary_org_unit_id",
+    "manager_employee_id",
+    "first_start_date",
+    "last_end_date",
+    *VALIDITY_COLUMNS,
+)
+STATUS_ACTIVE = "A"
+STATUS_FUTURE = "T"
+STATUS_LEFT = "U"
+STATUS_CHECK_NAME = "employment_status_matches_source"
+MISMATCH_COUNT_KEY = "mismatched"
 
 
 def add_validity(versions: pl.DataFrame, key: str) -> pl.DataFrame:
@@ -181,3 +204,141 @@ def build_contracts(employments: pl.DataFrame, persons: pl.DataFrame, organisati
         )
     )
     return add_validity(versions, "contract_id").select(*CONTRACT_COLUMNS).sort("contract_id", "valid_from")
+
+
+def _contract_derivations(contracts: pl.DataFrame, reference_date: date) -> pl.DataFrame:
+    """Derive status, primary unit and first and last dates per employee from the current contracts.
+
+    Args:
+        contracts: `gold.hr_contract` rows.
+        reference_date: Date the status and the primary unit refer to.
+
+    Returns:
+        One row per employee with a current contract, with `employment_status`,
+        `primary_org_unit_id`, `first_start_date` and `last_end_date`.
+    """
+    current = current_rows(contracts).with_columns(is_active(reference_date).alias("active"))
+    primary_units = (
+        current.filter(pl.col("active"))
+        .sort(["fte", "start_date", "contract_id"], descending=[True, False, False])
+        .group_by("employee_id", maintain_order=True)
+        .agg(pl.col("org_unit_id").first().alias("primary_org_unit_id"))
+    )
+    dates = current.group_by("employee_id").agg(
+        pl.col("active").any().alias("has_active"),
+        (pl.col("start_date") > reference_date).any().alias("has_future"),
+        pl.col("start_date").min().alias("first_start_date"),
+        pl.when(pl.col("end_date").is_null().any())
+        .then(None)
+        .otherwise(pl.col("end_date").max())
+        .alias("last_end_date"),
+    )
+    return dates.join(primary_units, on="employee_id", how="left").select(
+        "employee_id",
+        pl.when("has_active")
+        .then(pl.lit(STATUS_ACTIVE))
+        .when("has_future")
+        .then(pl.lit(STATUS_FUTURE))
+        .otherwise(pl.lit(STATUS_LEFT))
+        .alias("employment_status"),
+        "primary_org_unit_id",
+        "first_start_date",
+        "last_end_date",
+    )
+
+
+def _managers(derivations: pl.DataFrame, organisations: pl.DataFrame) -> pl.DataFrame:
+    """Find the manager of the primary unit, or of its parent when the employee manages the unit.
+
+    Args:
+        derivations: Frame with `employee_id` and `primary_org_unit_id`.
+        organisations: `gold.hr_organisation` rows; the current versions are used.
+
+    Returns:
+        Frame with `employee_id` and `manager_employee_id`.
+    """
+    units = current_rows(organisations).select("org_unit_id", "parent_org_unit_id", "manager_employee_id")
+    parents = units.select(
+        pl.col("org_unit_id").alias("parent_org_unit_id"),
+        pl.col("manager_employee_id").alias("parent_manager_employee_id"),
+    )
+    return (
+        derivations.join(units, left_on="primary_org_unit_id", right_on="org_unit_id", how="left")
+        .join(parents, on="parent_org_unit_id", how="left")
+        .select(
+            "employee_id",
+            pl.when(pl.col("manager_employee_id") == pl.col("employee_id"))
+            .then(pl.col("parent_manager_employee_id"))
+            .otherwise(pl.col("manager_employee_id"))
+            .alias("manager_employee_id"),
+        )
+    )
+
+
+def build_employees(
+    persons: pl.DataFrame, contracts: pl.DataFrame, organisations: pl.DataFrame, reference_date: date
+) -> pl.DataFrame:
+    """Build `gold.hr_employee` from the valid silver person versions and the gold contracts.
+
+    Args:
+        persons: Valid `silver.hr_person` rows.
+        contracts: `gold.hr_contract` rows.
+        organisations: `gold.hr_organisation` rows.
+        reference_date: Date the derived status, primary unit and manager refer to.
+
+    Returns:
+        One row per person version with the columns of `EMPLOYEE_COLUMNS`. Only the current
+        row carries the derivations; `modified_at` is the latest change of the person or of
+        one of its contracts, on every row.
+    """
+    versions = persons.select(
+        pl.col("primaryCode").struct.field("code").alias("employee_id"),
+        pl.col("givenName").alias("given_name"),
+        pl.col("surnamePrefix").alias("surname_prefix"),
+        pl.col("surname"),
+        pl.col("displayName").alias("display_name"),
+        pl.col("employee_status_source").alias("employment_status_source"),
+        pl.col("modified_at"),
+    )
+    contract_changes = contracts.group_by("employee_id").agg(pl.col("modified_at").max().alias("contract_modified_at"))
+    derivations = _contract_derivations(contracts, reference_date)
+    derivations = derivations.join(_managers(derivations, organisations), on="employee_id", how="left")
+    derived_columns = [name for name in derivations.columns if name != "employee_id"]
+    return (
+        add_validity(versions, "employee_id")
+        .join(contract_changes, on="employee_id", how="left")
+        .with_columns(
+            pl.max_horizontal(pl.col("modified_at").max().over("employee_id"), "contract_modified_at").alias(
+                "modified_at"
+            )
+        )
+        .join(derivations, on="employee_id", how="left")
+        .with_columns(pl.when("is_current").then(pl.col(name)).alias(name) for name in derived_columns)
+        .with_columns(
+            pl.when("is_current").then(pl.col("employment_status").fill_null(STATUS_LEFT)).alias("employment_status")
+        )
+        .select(*EMPLOYEE_COLUMNS)
+        .sort("employee_id", "valid_from")
+    )
+
+
+def status_check(employees: pl.DataFrame) -> dg.AssetCheckResult:
+    """Build the WARN check result that compares the derived status with the source status.
+
+    Args:
+        employees: `gold.hr_employee` rows; the current rows are compared.
+
+    Returns:
+        A result that passes without mismatches and otherwise warns without blocking.
+    """
+    mismatched = (
+        current_rows(employees)
+        .filter(pl.col("employment_status").ne_missing(pl.col("employment_status_source")))
+        .height
+    )
+    return dg.AssetCheckResult(
+        check_name=STATUS_CHECK_NAME,
+        passed=mismatched == 0,
+        severity=dg.AssetCheckSeverity.WARN,
+        metadata={MISMATCH_COUNT_KEY: mismatched},
+    )
