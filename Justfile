@@ -305,7 +305,8 @@ prod-uninstall:
 		kubectl delete jobs --all -n {{namespace}} --ignore-not-found && \
 		kubectl delete pvc --all -n {{namespace}} --ignore-not-found && \
 		echo "Waiting until the cloud volumes are deleted..." && \
-		{ [ -z "$(kubectl get pv -o name)" ] || kubectl wait --for=delete pv --all --timeout=300s; }
+		volumes="$(kubectl get pv -o name)" && \
+		{ [ -z "$volumes" ] || kubectl wait --for=delete pv --all --timeout=300s; }
 
 # ─── Development ──────────────────────────────────────────────────────────────
 

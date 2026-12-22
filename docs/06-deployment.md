@@ -389,7 +389,7 @@ sleep 90
 helm uninstall srdp -n srdp
 kubectl delete jobs --all -n srdp
 kubectl delete pvc --all -n srdp
-kubectl wait --for=delete pv --all --timeout=300s
+[ -z "$(kubectl get pv -o name)" ] || kubectl wait --for=delete pv --all --timeout=300s
 cd deploy/opentofu/ovhcloud && source ./secrets.sh
 tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```

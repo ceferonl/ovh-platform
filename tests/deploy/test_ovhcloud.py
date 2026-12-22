@@ -153,10 +153,10 @@ def write_stub(path: Path, body: str) -> None:
 
 @pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
 @pytest.mark.parametrize(
-    ("volumes", "wait_code", "waits", "exit_code"),
-    [("pv/a", 0, 1, 0), ("pv/a", 1, 1, 1), ("", 0, 0, 0)],
+    ("get", "wait_code", "waits", "exit_code"),
+    [("echo pv/a", 0, 1, 0), ("echo pv/a", 1, 1, 1), ("true", 0, 0, 0), ("exit 1", 0, 0, 1)],
 )
-def test_uninstall_waits_for_volumes(tmp_path: Path, volumes: str, wait_code: int, waits: int, exit_code: int) -> None:
+def test_uninstall_waits_for_volumes(tmp_path: Path, get: str, wait_code: int, waits: int, exit_code: int) -> None:
     """A volume that outlives the cluster keeps costing money, so a timeout fails the recipe."""
     calls = tmp_path / "calls"
     kubeconfig = tmp_path / "kubeconfig.yaml"
@@ -165,7 +165,7 @@ def test_uninstall_waits_for_volumes(tmp_path: Path, volumes: str, wait_code: in
     write_stub(tmp_path / "sleep", f'echo "sleep $*" >> "{calls}"')
     write_stub(
         tmp_path / "kubectl",
-        f'echo "kubectl $*" >> "{calls}"\ncase "$1" in get) echo "{volumes}";; wait) exit {wait_code};; esac',
+        f'echo "kubectl $*" >> "{calls}"\ncase "$1" in get) {get};; wait) exit {wait_code};; esac',
     )
     result = subprocess.run(  # noqa: S603
         ["just", f"kubeconfig={kubeconfig}", "prod-uninstall"],  # noqa: S607
