@@ -307,7 +307,7 @@ Deze regels houden secrets uit de uitvoer:
 ## 8. De gedeelde stack
 
 Andere sessies kunnen dezelfde stack gebruiken.
-#72 kiest voor een vaste eigenaar van de stack plus een lock, maar die lock bestaat nog niet.
+De [spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md) beschrijft een vaste eigenaar van de stack plus een lease, maar die lease bestaat nog niet.
 
 De suite merkt een andere gebruiker daarom zelf op via de runs van Dagster.
 Dagster geeft elke run de tag `.dagster/repository`, met de waarde `__repository__@hhs-hr` voor deze code location.
@@ -323,7 +323,9 @@ Een herstart breekt de lopende run of `docker exec` af, en dan faalt de stap.
 De controle beschermt alleen de uitkomst van de suite.
 Een andere sessie kan haar data nog steeds verliezen door `seed reset`.
 
-Zodra de lock uit #72 bestaat, neemt het recept `hhs-demo` hem voor beide doorlopen samen.
+Zodra de lease uit #72 bestaat, start de gebruiker het script op de Beelink met `just beelink-up` en daarna `just beelink-run hhs-demo`.
+`beelink-run` houdt de stack dan vast voor beide doorlopen samen, en draait in de map van de eigenaar, waar `deploy/docker/.env` staat.
+Het recept `hhs-demo` zelf verandert daarvoor niet, en op de Mac blijft `just hhs-demo` de aanroep.
 Tot die tijd controleert de gebruiker vooraf zelf of de stack vrij is, zoals `AGENTS.md` vraagt.
 #72 blokkeert #29 niet.
 
