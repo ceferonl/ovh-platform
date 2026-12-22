@@ -514,7 +514,9 @@ Of Jetty en CXF zo starten, is niet gemeten.
 `camel` heeft geen `depends_on` op `kafka` of `soap-keys-init`, zoals de diensten van #30 (docs, #30-spec `:468-472`) *(eigen keuze na spec-review, r1-f3)*.
 Een fout in de sleutels laat zo `beelink-up` niet falen.
 `camel` krijgt `restart: unless-stopped`.
-Zonder truststore stopt Camel bij het starten met een fout, en Compose start hem opnieuw tot `soap-keys-init` klaar is.
+Camel start ook zonder truststore, want WSS4J laadt de Merlin-crypto pas bij het eerste ondertekende verzoek (code, `integration/camel/src/main/java/nl/hhs/integration/soap/SoapEndpointConfiguration.java:77-94` geeft alleen properties door).
+Tot `soap-keys-init` klaar is, wijst `camel` een verzoek daarom af met een SOAP-fault met een reden uit de fase `security`.
+Welke reden dat precies is, is niet gemeten.
 
 ### 12.2 Sleutels
 
@@ -528,6 +530,10 @@ Zonder truststore stopt Camel bij het starten met een fout, en Compose start hem
 `camel` en `soap-stub` lezen de bestanden als `65532`.
 Een nieuw named volume krijgt de eigenaar van het mountpunt in de image, of `root` als dat mountpunt niet bestaat (review r1-f3).
 Het script zet daarom de eigenaar of de rechten zo dat `65532` de bestanden kan lezen.
+`camel` en `soap-keys-init` starten tegelijk, zonder `depends_on`.
+Mount `camel` een nieuw `soap-camel-trust` als eerste, dan kan rootless Podman dat volume aan `65532` geven.
+`soap-keys-init` draait daarom expliciet als `0:0`, met `cap_add: [CHOWN, DAC_OVERRIDE]` na `cap_drop: [ALL]`, zodat root zo'n volume toch kan schrijven.
+`FOWNER` is niet nodig, want het script maakt de bestanden zelf en zet de rechten vóór de `chown`.
 De bouwer meet de eigenaar van een nieuw volume onder rootless Podman, zoals #30 dat voor `kafka` deed (docs, #30-spec `:256-260`).
 
 Beide sleutels zijn RSA 3072, zelfondertekend, met een fictieve DN `CN=soap-stub, O=Demo Hogeschool` en een geldigheid van 2 jaar.

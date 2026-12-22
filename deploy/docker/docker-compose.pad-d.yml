@@ -183,13 +183,16 @@ services:
 
   # Creates the sender and untrusted keys and the trust store of camel, once.
   # It runs as root to give the files to 65532 and restarts until it succeeds.
+  # DAC_OVERRIDE lets root write a fresh volume that camel mounted first, which
+  # rootless Podman may have given to 65532.
   soap-keys-init:
     image: dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2
     container_name: srdp-soap-keys-init
     entrypoint: ["bash", "/usr/local/bin/soap-keys-init.sh"]
+    user: "0:0"
     read_only: true
     cap_drop: [ALL]
-    cap_add: [CHOWN]
+    cap_add: [CHOWN, DAC_OVERRIDE]
     security_opt: [no-new-privileges:true]
     tmpfs:
       - /tmp
@@ -204,8 +207,9 @@ services:
       - soap-camel-trust:/out/trust
     restart: on-failure
 
-  # The SOAP endpoint on port 8080 inside the db network. It has no depends_on, so a
-  # missing trust store only restarts camel until soap-keys-init is done.
+  # The SOAP endpoint on port 8080 inside the db network. It has no depends_on.
+  # WSS4J loads the trust store at the first signed request, so until soap-keys-init
+  # is done a request gets a SOAP fault.
   camel:
     build:
       context: ../../integration

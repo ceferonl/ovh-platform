@@ -153,6 +153,14 @@ def test_camel_sees_no_private_key() -> None:
     assert volumes == ["soap-camel-trust:/etc/soap/trust:ro"]
 
 
+def test_keys_init_writes_a_volume_of_camel() -> None:
+    """soap-keys-init runs as root and may write a volume that camel mounted first."""
+    keys_init = pad_d_services()["soap-keys-init"]
+    assert str(keys_init["user"]) == "0:0"
+    assert keys_init["cap_drop"] == ["ALL"]
+    assert sorted(keys_init["cap_add"]) == ["CHOWN", "DAC_OVERRIDE"]
+
+
 def test_soap_stub_is_a_tool() -> None:
     """The sender starts only with the tools profile."""
     assert pad_d_services()["soap-stub"]["profiles"] == ["tools"]
