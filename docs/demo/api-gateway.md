@@ -104,12 +104,12 @@ Lees het wachtwoord uit `GRAVITEE_ADMIN_PASSWORD`.
 
 ```bash
 M=http://localhost:8083/management/v2/environments/DEFAULT
-C="docker exec srdp-gravitee-management-api curl -s -u admin:$GRAVITEE_ADMIN_PASSWORD"
-$C "$M/apis?perPage=100"
-$C "$M/apis/<api-id>/plans?statuses=PUBLISHED"
-$C -X POST "$M/apis/<api-id>/_stop"
-$C -X POST "$M/apis/<api-id>/plans/<plan-id>/_close"
-$C -X DELETE "$M/apis/<api-id>"
+gravitee() { docker exec srdp-gravitee-management-api curl -s -u "admin:$GRAVITEE_ADMIN_PASSWORD" "$@"; }
+gravitee "$M/apis?perPage=100"
+gravitee "$M/apis/<api-id>/plans?statuses=PUBLISHED"
+gravitee -X POST "$M/apis/<api-id>/_stop"
+gravitee -X POST "$M/apis/<api-id>/plans/<plan-id>/_close"
+gravitee -X DELETE "$M/apis/<api-id>"
 ```
 
 Op 2026-12-22 zijn al deze aanroepen getest op de Beelink met Gravitee 4.14.17.
