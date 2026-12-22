@@ -9,6 +9,7 @@ GOLD_SCHEMA = "gold"
 VALIDITY_COLUMNS = ("modified_at", "valid_from", "valid_to", "is_current")
 HIERARCHY_LEVELS = {unit_type: level for level, unit_type in enumerate(ORGANISATION_TYPES)}
 PATH_SEPARATOR = "/"
+EMPLOYER_NAME = "Demo Hogeschool"
 ORGANISATION_COLUMNS: tuple[str, ...] = (
     "org_unit_id",
     "name",
@@ -19,6 +20,20 @@ ORGANISATION_COLUMNS: tuple[str, ...] = (
     "cost_centre_code",
     "manager_employee_id",
     "path",
+    *VALIDITY_COLUMNS,
+)
+CONTRACT_COLUMNS: tuple[str, ...] = (
+    "contract_id",
+    "employee_id",
+    "org_unit_id",
+    "cost_centre_code",
+    "contract_type",
+    "fte",
+    "fte_total",
+    "employer_id",
+    "employer_name",
+    "start_date",
+    "end_date",
     *VALIDITY_COLUMNS,
 )
 
@@ -84,6 +99,16 @@ def _unit_paths(versions: pl.DataFrame) -> pl.DataFrame:
     return walk.select("org_unit_id", "path")
 
 
+def _cost_centre_code() -> pl.Expr:
+    """Build the expression that reads the cost centre from the `otherCodes` list of a unit."""
+    return (
+        pl.col("otherCodes")
+        .list.eval(pl.element().filter(pl.element().struct.field("codeType") == COST_CENTRE_CODE_TYPE))
+        .list.first()
+        .struct.field("code")
+    )
+
+
 def build_organisations(organisations: pl.DataFrame) -> pl.DataFrame:
     """Build `gold.hr_organisation` from the valid silver versions.
 
@@ -97,12 +122,6 @@ def build_organisations(organisations: pl.DataFrame) -> pl.DataFrame:
         pl.col("organisationId").alias("parentId"),
         pl.col("primaryCode").struct.field("code").alias("parent_org_unit_id"),
     ).unique(subset="parentId")
-    cost_centre = (
-        pl.col("otherCodes")
-        .list.eval(pl.element().filter(pl.element().struct.field("codeType") == COST_CENTRE_CODE_TYPE))
-        .list.first()
-        .struct.field("code")
-    )
     versions = organisations.join(codes, on="parentId", how="left").select(
         pl.col("primaryCode").struct.field("code").alias("org_unit_id"),
         pl.col("name"),
@@ -110,7 +129,7 @@ def build_organisations(organisations: pl.DataFrame) -> pl.DataFrame:
         pl.col("parent_org_unit_id"),
         pl.col("organisationType").alias("org_unit_type"),
         pl.col("organisationType").replace_strict(HIERARCHY_LEVELS, return_dtype=pl.Int32).alias("hierarchy_level"),
-        cost_centre.alias("cost_centre_code"),
+        _cost_centre_code().alias("cost_centre_code"),
         pl.col("ext").struct.field("manager_person_id").alias("manager_employee_id"),
         pl.col("modified_at"),
     )
@@ -120,3 +139,45 @@ def build_organisations(organisations: pl.DataFrame) -> pl.DataFrame:
         .select(*ORGANISATION_COLUMNS)
         .sort("org_unit_id", "valid_from")
     )
+
+
+def build_contracts(employments: pl.DataFrame, persons: pl.DataFrame, organisations: pl.DataFrame) -> pl.DataFrame:
+    """Build `gold.hr_contract` from the valid silver versions.
+
+    Args:
+        employments: Valid `silver.hr_employment` rows.
+        persons: Valid `silver.hr_person` rows, for the employee codes.
+        organisations: Valid `silver.hr_organisation` rows. The current version of a unit
+            gives its code and the cost centre for a contract without one.
+
+    Returns:
+        One row per contract version with the columns of `CONTRACT_COLUMNS`.
+    """
+    employees = persons.select(
+        pl.col("personId").alias("person_id"),
+        pl.col("primaryCode").struct.field("code").alias("employee_id"),
+    ).unique(subset="person_id")
+    units = latest_versions(organisations, "organisationId", ["modified_at"]).select(
+        pl.col("organisationId").alias("organisation_id"),
+        pl.col("primaryCode").struct.field("code").alias("org_unit_id"),
+        _cost_centre_code().alias("unit_cost_centre_code"),
+    )
+    versions = (
+        employments.join(employees, on="person_id", how="left")
+        .join(units, on="organisation_id", how="left")
+        .select(
+            pl.col("employment_id").alias("contract_id"),
+            pl.col("employee_id"),
+            pl.col("org_unit_id"),
+            pl.coalesce("cost_centre_code", "unit_cost_centre_code").alias("cost_centre_code"),
+            pl.col("employment_type").alias("contract_type"),
+            pl.col("fte"),
+            pl.col("fte_total"),
+            pl.col("employer_id"),
+            pl.lit(EMPLOYER_NAME).alias("employer_name"),
+            pl.col("start_date"),
+            pl.col("end_date"),
+            pl.col("modified_at"),
+        )
+    )
+    return add_validity(versions, "contract_id").select(*CONTRACT_COLUMNS).sort("contract_id", "valid_from")

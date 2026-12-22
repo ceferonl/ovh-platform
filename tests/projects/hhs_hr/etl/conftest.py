@@ -2,6 +2,7 @@ import importlib
 import uuid
 from contextlib import closing
 from datetime import datetime
+from decimal import Decimal
 from typing import NamedTuple
 
 import polars as pl
@@ -93,12 +94,12 @@ def silver_tables(bronze_tables: SourceTables) -> SilverTables:
 
 
 def with_version(
-    frame: pl.DataFrame, key_column: str, key: str, changes: dict[str, str | None], mutated_at: datetime
+    frame: pl.DataFrame, key_column: str, key: str, changes: dict[str, str | Decimal | None], mutated_at: datetime
 ) -> pl.DataFrame:
     """Append a new bronze version of the row with `key`, with `changes` applied."""
     copy = frame.filter(pl.col(key_column) == key).tail(1)
     copy = copy.with_columns(
-        *(pl.lit(value).alias(column) for column, value in changes.items()),
+        *(pl.lit(value).cast(frame.schema[column]).alias(column) for column, value in changes.items()),
         pl.lit(mutated_at).cast(frame.schema["mutatiedatum"]).alias("mutatiedatum"),
         pl.lit(f"version-{uuid.uuid4().hex}").alias("_dlt_id"),
     )
