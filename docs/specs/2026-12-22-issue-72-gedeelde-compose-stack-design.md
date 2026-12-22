@@ -268,6 +268,11 @@ De inhoudelijke blokkades blijven.
 | #28 wacht op #26 | blijft | het acceptatiecriterium vraagt een antwoord van de API |
 | #29 wacht op #25, #26, #27 en #64 | blijft | het demoscript loopt de hele keten door |
 
+De vier vervallen blokkades zijn op 2026-12-22 van GitHub gehaald in #85.
+De vier blijvende blokkades uit de tabel staan er nog, samen zeven relaties op GitHub.
+Het enige open plan dat de stack raakt, is dat van #29.
+Het mist de stap `just beelink-release`, en een comment op #29 vraagt die toe te voegen.
+
 De issues #19 tot en met #24 zijn al gesloten.
 Parallelle branches raken vaker dezelfde regels in `Justfile` en `DEMO-CHANGES.md`.
 Dat geeft gewone mergeconflicten en geen conflict op de stack.
