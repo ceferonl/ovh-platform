@@ -41,7 +41,8 @@ Persoon en organisatie houden de camelCase-namen van OEAPI v6, zoals `givenName`
 Het dienstverband heeft geen OEAPI-object en gebruikt snake_case, zoals `employment_id` en `person_id`.
 `primaryCode` is een struct met de velden `codeType` en `code`.
 `otherCodes` is een lijst van zulke structs.
-`ext` is een struct, bij een organisatieonderdeel met het veld `manager_person_id`.
+`ext` is een struct.
+Bij een organisatieonderdeel heeft hij het veld `manager_person_id`.
 `name` is een gewone string.
 P11 bouwt de taallijst (`LanguageTypeString`) die OEAPI v6 voor `name` eist.
 
