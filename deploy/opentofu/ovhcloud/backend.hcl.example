@@ -1,4 +1,5 @@
-# Copy to backend.hcl (gitignored) and fill in the bootstrap outputs.
+# Copy to ~/.config/srdp-hhs/ovhcloud-backend.hcl (mode 600) and fill in the bootstrap outputs there.
+# deploy/opentofu/ovhcloud/backend.hcl is a symlink to that file, see section 3 of docs/06-deployment.md.
 bucket = "CHANGE_ME_STATE_BUCKET"
 region = "CHANGE_ME_S3_REGION"
 endpoints = {

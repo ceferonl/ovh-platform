@@ -251,7 +251,7 @@ _beelink-down:
 # Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs.
 prod-bootstrap:
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
-	cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate" && tofu apply -auto-approve
+	umask 077 && cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate" && tofu apply -auto-approve
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:
@@ -291,7 +291,7 @@ prod-get-values:
 	@KUBECONFIG="{{kubeconfig}}" kubectl get svc srdp-traefik -n {{namespace}} -o jsonpath='{.status.loadBalancer.ingress[0].ip}' | xargs -I{} printf "LOAD_BALANCER_IP:\t%s\n" "{}"
 
 # Deploy only Traefik, to get the first LoadBalancer IP
-prod-traefik-only:
+prod-traefik-only: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
@@ -318,10 +318,13 @@ prod-uninstall:
 		export KUBECONFIG="{{kubeconfig}}"; \
 		echo "Deleting LoadBalancer service (releases the cloud load balancer)..." && \
 		kubectl delete svc srdp-traefik -n {{namespace}} --ignore-not-found && \
-		echo "Waiting 30s for LB cleanup..." && sleep 30 && \
+		echo "Waiting 90s for LB cleanup..." && sleep 90 && \
 		helm uninstall srdp -n {{namespace}} || true && \
 		kubectl delete jobs --all -n {{namespace}} --ignore-not-found && \
-		kubectl delete pvc --all -n {{namespace}} --ignore-not-found
+		kubectl delete pvc --all -n {{namespace}} --ignore-not-found && \
+		echo "Waiting until the cloud volumes are deleted..." && \
+		volumes="$(kubectl get pv -o name)" && \
+		{ [ -z "$volumes" ] || kubectl wait --for=delete pv --all --timeout=300s; }
 
 # ─── Development ──────────────────────────────────────────────────────────────
 
