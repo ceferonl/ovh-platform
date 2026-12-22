@@ -12,6 +12,9 @@ global:
   # Registry of the platform images SRDP publishes (srdp-setup, dagster-webserver,
   # duckdb-ui, hub). Images marked `platform: true` come from here.
   platformRegistry: "ghcr.io/srdp-hub"
+  # Registry of the images this demo adds. Images marked `hhs: true` come from
+  # here, with the chart version as tag.
+  hhsRegistry: "ghcr.io/ceferonl"
   # Tag of every image this repo builds. Empty means the chart's appVersion,
   # which is the SRDP release. Local development sets "dev".
   imageTag: ""

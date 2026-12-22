@@ -1,0 +1,6 @@
+# HHs layer of the chart, like docker-compose.hhs.yml for Compose. It sets only the API image; the HHs API environment, hr-source and the hhs-hr code location belong to #130.
+# TODO(#130): the hhs-hr image tag must follow the release version, which helm package --version sets; .Chart.Version does not reach a subchart value.
+api:
+  image:
+    repository: srdp-hhs-api
+    hhs: true
