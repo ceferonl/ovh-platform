@@ -1,10 +1,13 @@
 """Offline tests for the Dagster and DuckLake control in `e2e/stack.py`."""
 
 import json
+import os
 import subprocess
+import sys
 from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -16,6 +19,7 @@ from stack import (
     CHECK_EXECUTIONS,
     LAUNCH_RUN,
     LOCATION_RUNS,
+    READ_SCRIPT,
     RESET_SCHEDULE,
     RUN_STATUS,
     SCHEDULE_ID,
@@ -394,6 +398,37 @@ def test_read_frame_parses_ipc_stream() -> None:
 
     assert read_frame(runner, "select ?", ["x", 1]).equals(expected)
     assert json.loads(seen[0] or b"") == {"sql": "select ?", "params": ["x", 1]}
+
+
+NOISY_DUCKLAKE = """
+import os
+import duckdb
+
+def setup_ducklake():
+    print("python noise")
+    os.write(1, b"native noise")
+    return duckdb.connect()
+"""
+
+
+def test_read_script_keeps_stdout_for_arrow(tmp_path: Path) -> None:
+    """Output of the catalog setup on stdout does not break the Arrow stream."""
+    package = tmp_path / "srdp" / "io"
+    package.mkdir(parents=True)
+    (tmp_path / "srdp" / "__init__.py").write_text("")
+    (package / "__init__.py").write_text("")
+    (package / "ducklake.py").write_text(NOISY_DUCKLAKE)
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        assert argv[-1] == READ_SCRIPT
+        done = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", argv[-1]], input=stdin, capture_output=True, env=env, timeout=60, check=True
+        )
+        return done.stdout
+
+    frame = read_frame(runner, "select ? as name, ? as n", ["x", 1])
+    assert frame.to_dicts() == [{"name": "x", "n": 1}]
 
 
 def test_container_now_is_timezone_aware() -> None:

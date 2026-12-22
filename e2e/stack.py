@@ -22,18 +22,24 @@ RUN_WINDOW = 100
 ERROR_PREFIX = b"ERROR "
 TERMINAL_STATUSES = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
 
+# The script moves file descriptor 1 to stderr before any import, so that only the
+# Arrow stream reaches stdout. DuckDB prints its progress bar to file descriptor 1.
 READ_SCRIPT = """
-import json, sys
+import json, os, sys
+out = os.fdopen(os.dup(1), "wb")
+os.dup2(2, 1)
 import pyarrow as pa
 from srdp.io.ducklake import setup_ducklake
 try:
     request = json.load(sys.stdin)
     conn = setup_ducklake()
     table = conn.execute(request["sql"], request["params"]).to_arrow_table()
-    with pa.ipc.new_stream(sys.stdout.buffer, table.schema) as writer:
+    with pa.ipc.new_stream(out, table.schema) as writer:
         writer.write_table(table)
 except Exception as err:
-    sys.stdout.write("ERROR " + type(err).__name__)
+    out.write(b"ERROR " + type(err).__name__.encode())
+finally:
+    out.flush()
 """
 
 GRAPHQL_SCRIPT = """
