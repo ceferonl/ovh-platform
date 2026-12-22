@@ -80,14 +80,31 @@ READER_ACTIONS = {"s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"}
 SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig")
 
 
+def policy_actions(policy: str) -> set[str]:
+    """Return the actions of every statement in an HCL S3 policy."""
+    values = re.findall(r'\bAction\s*=\s*(\[[^\]]*\]|"[^"]*")', policy)
+    return {action for value in values for action in re.findall(r'"([^"]+)"', value)}
+
+
+def test_policy_actions_reads_all_statements() -> None:
+    """A write action in a second statement counts, as a list and as a string."""
+    policy = """
+      Statement = [
+        { Action = ["s3:GetObject"] },
+        { Action = ["s3:PutObject"] },
+        { Action = "s3:DeleteObject" },
+      ]
+    """
+    assert policy_actions(policy) == {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"}
+
+
 def test_ducklake_reader_policy_is_read_only() -> None:
     """The reader S3 policy allows only the three read actions."""
     storage = (OVHCLOUD_DIR / "storage.tf").read_text()
     reader = re.search(r'"ovh_cloud_project_user_s3_policy" "ducklake_reader" \{.*?\n\}', storage, re.DOTALL)
     assert reader
-    actions = re.search(r"Action\s*=\s*\[([^\]]*)\]", reader[0])
-    assert actions
-    assert set(re.findall(r'"([^"]+)"', actions[1])) == READER_ACTIONS
+    assert "NotAction" not in reader[0]
+    assert policy_actions(reader[0]) == READER_ACTIONS
 
 
 @pytest.mark.parametrize("stack", [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap"], ids=["main", "bootstrap"])

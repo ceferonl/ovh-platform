@@ -91,17 +91,31 @@ The code stays in `deploy/opentofu/ovhcloud/`.
 - SRDP installed by Flux, with a ClusterSecretStore for the secret manager.
 - A review against SecNumCloud. MKS may fall outside SecNumCloud (`docs/research/2026-12-20-eu-soevereiniteit-srdp-tooling.md`).
 
+## Verified
+
+A fresh install on 2026-12-22 checked these points, with provider `ovh` 2.27.0 and Kubernetes 1.36.6.
+The pull request of issue #66 holds the output.
+
+- The MKS region `GRA11` and the S3 region `gra` work together.
+  The S3 endpoint is `s3.gra.io.cloud.ovh.net`.
+- The MKS plan `free` with two `b3-8` nodes carries SRDP with the example project.
+  With all apps running, the nodes used at most 49% of their CPU and 37% of their memory.
+  Smaller flavors were not tried.
+- Object Storage supports the conditional writes that `use_lockfile` needs.
+  A second `tofu plan` during an apply stopped with `412 PreconditionFailed`.
+- `kubeconfig_attributes` are base64-encoded, because the `helm` provider installed Flux with the decoded values.
+- One `just prod-apply` creates the cluster and installs Flux.
+  The `helm` provider needs no `-target` run first.
+- Flux from chart `flux2` 2.20.0 runs on Kubernetes 1.36.6, and the leaf became `Ready` in the first apply.
+- S3 policies without `Version` and `Principal` work.
+  The reader key can list and read the DuckLake bucket, and it gets `403` on a write and on a delete.
+  The writer key gets `403` on the state bucket.
+- The load balancer reports an IP address, not a hostname, so `just prod-get-values` works.
+@@LB@@
+
 ## Not verified
 
-These points are checked when the cluster is first provisioned.
-The pull request of issue #55 records each outcome.
-
-- The name of the MKS region in the EU and its S3 endpoint, in the form `s3.<region>.io.cloud.ovh.net`.
-- The MKS plan and the cheapest node flavor that carries SRDP.
-- Whether OVHcloud Object Storage supports the conditional writes that `use_lockfile` needs. Without them, the operator sets `use_lockfile = false` in `versions.tf`, and the backend runs without a lock and with one operator.
-- Whether `kubeconfig_attributes` of `ovh_cloud_project_kube` are base64-encoded, as the `helm` provider configuration assumes.
-- Whether the first apply can configure the `helm` provider while the cluster does not exist yet. If it fails on an unknown provider configuration, the operator runs `tofu apply -target=ovh_cloud_project_kube_nodepool.default` and then a full apply.
-- Whether `just prod-uninstall` releases the OVHcloud load balancer within 30 seconds.
+@@NOTVERIFIED@@
 
 ## More Information
 

@@ -1,8 +1,8 @@
-# GitOps tree: what clusters reconcile (Flux)
+# GitOps tree for Flux
 
-Shared, cloud-agnostic Flux tree. Each cluster's Flux reconciles exactly
-**one leaf**. The OVHcloud OpenTofu stack installs Flux
-(`deploy/opentofu/ovhcloud/flux.tf`).
+This directory holds the Flux tree that all clusters share.
+The Flux of each cluster reconciles exactly one leaf.
+The OVHcloud OpenTofu stack installs Flux in `deploy/opentofu/ovhcloud/flux.tf`.
 
 ```
 deploy/gitops/
@@ -15,8 +15,8 @@ deploy/gitops/
       externalsecrets.yaml   #   env-specific: which secrets sync into the cluster
 ```
 
-Flux path per cluster: `deploy/gitops/clusters/<cloud>/<env>` (set by the
-`flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf`).
+The Flux path of a cluster is `deploy/gitops/clusters/<cloud>/<env>`.
+The `flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf` sets this path.
 
 ## Design rules
 
