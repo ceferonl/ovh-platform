@@ -142,6 +142,15 @@ def test_workflow_never_moves_a_version() -> None:
     assert "docker/login-action" in str(workflow()["jobs"]["chart"])
 
 
+def test_chart_runs_repo_code_before_login() -> None:
+    """In the chart job, just chart-deps and helm package run before the ghcr login."""
+    steps = workflow()["jobs"]["chart"]["steps"]
+    login = next(i for i, s in enumerate(steps) if "docker/login-action" in s.get("uses", ""))
+    repo_code = [i for i, s in enumerate(steps) if "just " in s.get("run", "") or "helm package" in s.get("run", "")]
+    assert len(repo_code) == 2
+    assert max(repo_code) < login
+
+
 def test_verify_pulls_without_login() -> None:
     """Verify has no login and inspects every ref with --no-creds."""
     verify = workflow()["jobs"]["verify"]
