@@ -103,20 +103,20 @@ hr-source (wal_level=logical, publicatie hr_cdc, slot hr_cdc)
 |---|---|
 | `deploy/docker/docker-compose.hhs.yml` | `kafka` en `kafka-init` volgens de spec van #30, volume `kafka-data`; `hr-source` met `wal_level=logical` (§4.3) |
 | `deploy/docker/hhs-kafka-init.sh` (nieuw) | topics en ACL's, idempotent |
-| `deploy/docker/docker-compose.padd.yml` (nieuw) | overlay van pad D: `hr-source-cdc-init`, `kafka-connect`, en de CDC-omgeving van `dagster-code-hhs` |
+| `deploy/docker/docker-compose.pad-d.yml` | de overlay van pad D uit #97 krijgt `hr-source-cdc-init`, `kafka-connect`, en de CDC-omgeving van `dagster-code-hhs` *(na merge met #97: één overlay per pad)* |
 | `deploy/docker/hhs-cdc-source.sql` (nieuw) | replicatierol, rechten en publicatie, idempotent |
 | `deploy/docker/hhs-kafka-connect/Dockerfile` en `start.sh` (nieuw) | image van Kafka Connect met de Debezium-plugin |
 | `deploy/docker/docker-compose.beelink.yml` | bind-mounts met `z`, tmpfs zonder `uid=` |
-| `Justfile` | `padd_compose`, `padd-up`, `padd-down`, beide met `_refuse-stack-owner` zoals `hhs-up` (code, `Justfile:172`, `:176`) *(eigen keuze na spec-review, r1-f5)*; `beelink_compose_files` laadt de overlay van pad D na die van de HHs |
+| `Justfile` | `hhs-cdc-drop-slot` en `hhs-seed cdc-demo`; #97 levert `pad_d_compose`, `pad-d-up` en `pad-d-down` met `_refuse-stack-owner`, en laat `beelink_compose_files` de overlay van pad D laden *(na merge met #97, vervangt de eigen recepten van r1-f5)* |
 
-De Beelink-stack laadt `docker-compose.padd.yml` als het bestand bestaat, tussen de HHs-overlay en de Beelink-overlay.
+De Beelink-stack laadt `docker-compose.pad-d.yml` als het bestand bestaat, tussen de HHs-overlay en de Beelink-overlay.
 `tests/deploy/test_compose_beelink.py` volgt dezelfde lijst in `beelink_files()` (code, `tests/deploy/test_compose_beelink.py:30-36`), en krijgt de nieuwe verplichte variabelen in `HHS_REQUIRED_ENV` (code, `:23-27`).
 
 ### 4.3 De bron
 
 `docker-compose.hhs.yml` zet het commando van `hr-source` op `postgres -c wal_level=logical -c max_slot_wal_keep_size=1GB`.
 Dat staat in de HHs-overlay en niet in die van pad D, omdat Postgres niet start als er een logisch slot bestaat en `wal_level` lager is dan `logical`.
-Zonder deze keuze zou `just hhs-up` na `just padd-up` de bron niet meer starten, en daarmee de hele HHs-demo niet *(review r1-f2)*.
+Zonder deze keuze zou `just hhs-up` na `just pad-d-up` de bron niet meer starten, en daarmee de hele HHs-demo niet *(review r1-f2)*.
 Een `wal_level=logical` zonder slot kost alleen iets meer WAL, en pad A merkt daar niets van.
 `max_slot_wal_keep_size` begrenst de WAL die een stilstaand slot vasthoudt. Een slot dat die grens passeert, vervalt. De connector faalt dan, en het runbook beschrijft hoe het slot en de offsets van Connect opnieuw beginnen.
 Een andere `wal_level` vraagt een herstart en geen nieuwe initialisatie, dus het bestaande volume blijft.
@@ -124,7 +124,7 @@ Terugdraaien naar een commit zonder `wal_level=logical` vraagt eerst het slot we
 Het `Justfile` krijgt daarvoor het recept `hhs-cdc-drop-slot`. Het voert met `{{hhs_compose}} exec hr-source psql` het statement `SELECT pg_drop_replication_slot('hr_cdc')` uit, alleen als het slot bestaat. Op de Beelink draait het via `just beelink-run hhs-cdc-drop-slot` *(review r3-f1)*.
 Het runbook (`docs/demo/beelink-runbook.md`) beschrijft terugdraaien in drie stappen, allemaal binnen één lease van `just beelink-claim` tot `just beelink-release`:
 
-1. Rol een commit uit zonder `docker-compose.padd.yml`, met `wal_level=logical` nog in de HHs-overlay. `beelink-up` haalt `kafka-connect` dan weg met `--remove-orphans`, en het slot is niet meer actief.
+1. Rol een commit uit zonder `kafka-connect` en `hr-source-cdc-init` in `docker-compose.pad-d.yml`, met `wal_level=logical` nog in de HHs-overlay. `beelink-up` haalt `kafka-connect` dan weg met `--remove-orphans`, en het slot is niet meer actief.
 2. `just beelink-run hhs-cdc-drop-slot`.
 3. Rol de oude commit uit.
 

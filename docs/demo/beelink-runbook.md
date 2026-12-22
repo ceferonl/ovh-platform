@@ -117,7 +117,8 @@ Deze stappen wissen de Zitadel-database met alle gebruikers, apps en sleutels.
 
 ## Pad D: CDC met Debezium
 
-De Beelink-stack laadt `docker-compose.padd.yml` na de HHs-override.
+De Beelink-stack laadt `docker-compose.pad-d.yml` na de HHs-override.
+Die overlay bevat naast Gravitee ook `srdp-hr-source-cdc-init` en `srdp-kafka-connect`.
 Debezium in `srdp-kafka-connect` leest de wijzigingen van `srdp-hr-source` en publiceert ze op `srdp-kafka`.
 De job `hhs_hr_cdc_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
 Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
@@ -154,7 +155,7 @@ Postgres start niet met een logisch slot en een `wal_level` lager dan `logical`.
 Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrolt.
 
 1. Neem de lease met `just beelink-claim`.
-2. Rol een commit uit zonder `docker-compose.padd.yml`, met `wal_level=logical` nog in `docker-compose.hhs.yml`.
+2. Rol een commit uit zonder `kafka-connect` en `hr-source-cdc-init` in `docker-compose.pad-d.yml`, met `wal_level=logical` nog in `docker-compose.hhs.yml`.
    `just beelink-up` verwijdert `srdp-kafka-connect`, zodat het slot niet meer actief is.
 3. Verwijder het slot met `just beelink-run hhs-cdc-drop-slot`.
 4. Rol de oude commit uit met `just beelink-up`.

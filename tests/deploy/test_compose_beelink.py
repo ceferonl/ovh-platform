@@ -19,7 +19,7 @@ BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
 RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down")
 # Services that read the 0600 mkcert key or the Zitadel admin token of the host user.
 HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
-# The HHs override requires these variables; synthetic test values.
+# The HHs and pad D overrides require these variables; synthetic test values.
 HHS_REQUIRED_ENV = {
     "HR_SOURCE_PASSWORD": "synthetic",
     "HR_SOURCE_CDC_PASSWORD": "synthetic",
@@ -28,15 +28,21 @@ HHS_REQUIRED_ENV = {
     "KAFKA_CDC_READER_PASSWORD": "synthetic",
     "SRDP_PROJECT_ID": "000000000000000000",
     "SRDP_LOGIN_PUBLIC_HOST": "auth.SRDP.LOCALHOST",
+    "GRAVITEE_DB_PASSWORD": "synthetic",
+    "GRAVITEE_ADMIN_PASSWORD": "synthetic",
+    "GRAVITEE_JWT_SECRET": "synthetic",
 }
 
 
 def beelink_files() -> list[Path]:
     """Return the Compose files that the Beelink recipes load, in order."""
     files = [COMPOSE_FILE, DEV_OVERRIDE_FILE]
-    for name in ("docker-compose.hhs.yml", "docker-compose.padd.yml"):
-        if (DOCKER_DIR / name).exists():
-            files.append(DOCKER_DIR / name)
+    hhs_file = DOCKER_DIR / "docker-compose.hhs.yml"
+    if hhs_file.exists():
+        files.append(hhs_file)
+    pad_d_file = DOCKER_DIR / "docker-compose.pad-d.yml"
+    if pad_d_file.exists():
+        files.append(pad_d_file)
     return [*files, BEELINK_FILE]
 
 

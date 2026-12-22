@@ -1162,6 +1162,59 @@ def test_zitadel_wait_verifies_postgres(case: str) -> None:
         assert "db-ssl-ca-crt" in {v["name"] for v in spec["volumes"]}, name
 
 
+@pytest.mark.parametrize(
+    ("case", "name"),
+    [("local", "db-postgresql"), ("prod", "db-postgresql-primary"), ("prod", "db-postgresql-read")],
+)
+def test_postgres_tls_groups_work_with_fips(case: str, name: str) -> None:
+    """The pods run OpenSSL in FIPS mode, which rejects X25519 from the PostgreSQL default."""
+    values_files, set_values = RENDERS[case]
+    manifests = render(*values_files, set_values=set_values)
+    spec = find(manifests, "StatefulSet", name)["spec"]["template"]["spec"]
+    [server] = [c for c in spec["containers"] if c["name"] == "postgresql"]
+    assert {"name": "OPENSSL_FIPS", "value": "yes"} in server["env"]
+    mounted = {v["configMap"]["name"] for v in spec["volumes"] if "configMap" in v}
+    config = "\n".join(
+        text
+        for m in manifests
+        if m["kind"] == "ConfigMap" and m["metadata"]["name"] in mounted
+        for text in m["data"].values()
+    )
+    assert re.findall(r"^ssl_groups\s*=\s*'([^']*)'", config, re.MULTILINE) == ["prime256v1"]
+
+
+def test_postgres_replica_survives_first_backup() -> None:
+    """The first base backup waits for a checkpoint of up to 270 seconds, 0.9 times the 5 minute default."""
+    values_files, set_values = RENDERS["prod"]
+    manifests = render(*values_files, set_values=set_values)
+    spec = find(manifests, "StatefulSet", "db-postgresql-read")["spec"]["template"]["spec"]
+    [server] = [c for c in spec["containers"] if c["name"] == "postgresql"]
+    probe = server["startupProbe"]
+    assert probe["failureThreshold"] * probe["periodSeconds"] >= 300
+
+
+CERT_RESOLVER = "traefik.ingress.kubernetes.io/router.tls.certresolver"
+
+
+def test_prod_ingresses_ask_for_a_certificate() -> None:
+    """Without the resolver annotation, Traefik serves its self-signed default certificate."""
+    values_files, set_values = RENDERS["prod"]
+    ingresses = [m for m in render(*values_files, set_values=set_values) if m["kind"] == "Ingress"]
+    assert {"auth-routes-ingress", "hub-ingress", "dagster-ingress"} <= {m["metadata"]["name"] for m in ingresses}
+    for ingress in ingresses:
+        name = ingress["metadata"]["name"]
+        assert ingress["metadata"]["annotations"][CERT_RESOLVER] == "le", name
+        assert all("secretName" not in tls for tls in ingress["spec"]["tls"]), name
+
+
+def test_local_ingresses_use_the_local_certificate(local: list[Manifest]) -> None:
+    """The kind stack has no ACME, so every ingress uses the mkcert Secret."""
+    for ingress in [m for m in local if m["kind"] == "Ingress"]:
+        name = ingress["metadata"]["name"]
+        assert CERT_RESOLVER not in ingress["metadata"].get("annotations", {}), name
+        assert [tls["secretName"] for tls in ingress["spec"]["tls"]] == ["custom-ingress-cert"], name
+
+
 GATED = ["hub", "dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "setup"]
 
 

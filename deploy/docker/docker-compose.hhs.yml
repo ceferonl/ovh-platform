@@ -16,7 +16,7 @@ services:
   hr-source:
     image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
     container_name: srdp-hr-source
-    # Logical replication for Debezium in docker-compose.padd.yml. It stays on without
+    # Logical replication for Debezium in docker-compose.pad-d.yml. It stays on without
     # that overlay, because Postgres refuses to start with a logical slot and a lower
     # wal_level. The cap ends a slot that holds more WAL than 1 GB.
     command: ["postgres", "-c", "wal_level=logical", "-c", "max_slot_wal_keep_size=1GB"]
@@ -71,7 +71,7 @@ services:
 
   # One KRaft node with SASL/PLAIN and ACLs, see
   # docs/specs/2026-12-22-issue-30-kafka-eventing-design.md §6 and §8. The cdc
-  # principals belong to pad D (docker-compose.padd.yml). No service depends on
+  # principals belong to pad D (docker-compose.pad-d.yml). No service depends on
   # kafka, so a Kafka failure does not stop the rest of the demo.
   kafka:
     image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
