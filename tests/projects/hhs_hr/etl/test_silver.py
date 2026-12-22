@@ -3,7 +3,15 @@ import uuid
 
 import polars as pl
 
-from etl.silver import PERSON_ID_NAMESPACE, RULE_COLUMN, clean_persons, first_failed_rule, split_latest
+from etl.silver import (
+    ORGANISATION_ID_NAMESPACE,
+    PERSON_ID_NAMESPACE,
+    RULE_COLUMN,
+    clean_organisations,
+    clean_persons,
+    first_failed_rule,
+    split_latest,
+)
 
 T1 = "2026-01-01"
 T2 = "2026-02-01"
@@ -173,3 +181,105 @@ def test_every_null_id_row_is_rejected(bronze_tables):
     employees = bronze_tables.employees.head(2).with_columns(pl.lit(None, dtype=pl.String).alias("employee_id"))
     split = clean_persons(employees)
     assert split.rejected[RULE_COLUMN].to_list() == ["employee_id_missing"] * 2
+
+
+ORGANISATION_COLUMNS = [
+    "organisationId",
+    "primaryCode",
+    "name",
+    "shortName",
+    "parentId",
+    "organisationType",
+    "otherCodes",
+    "ext",
+    "modified_at",
+]
+
+
+def _organisations(bronze_tables, **changes: list[str | None]) -> pl.DataFrame:
+    """Return the seed units with the given columns replaced from the first row on."""
+    units = bronze_tables.organisation_units
+    return units.with_columns(
+        *(pl.Series(name, values + units[name].to_list()[len(values) :]) for name, values in changes.items())
+    )
+
+
+def _clean_organisations(bronze_tables, units: pl.DataFrame | None = None):
+    persons = clean_persons(bronze_tables.employees).valid
+    return clean_organisations(bronze_tables.organisation_units if units is None else units, persons)
+
+
+def test_seed_organisations_are_all_valid(bronze_tables):
+    """Every seed unit passes the organisation rules, with one top unit."""
+    split = _clean_organisations(bronze_tables)
+    assert split.valid.height == 21
+    assert split.rejected.height == 0
+    assert split.valid.columns == ORGANISATION_COLUMNS
+    assert split.valid["parentId"].null_count() == 1
+    row = split.valid.row(0, named=True)
+    assert row["organisationId"] == str(uuid.uuid5(ORGANISATION_ID_NAMESPACE, "DH"))
+    assert row["primaryCode"] == {"codeType": "organisation_id", "code": "DH"}
+
+
+def test_cost_centre_is_in_other_codes(bronze_tables):
+    """The cost centre is the only item of otherCodes."""
+    split = _clean_organisations(bronze_tables)
+    first = bronze_tables.organisation_units.row(0, named=True)
+    row = split.valid.row(0, named=True)
+    assert row["otherCodes"] == [{"codeType": "x-cost_centre", "code": first["kostenplaats"]}]
+    assert row["ext"] == {"manager_person_id": first["leidinggevende_id"]}
+
+
+def test_parent_id_is_uuid_of_parent_code(bronze_tables):
+    """ParentId equals the organisationId of the parent unit."""
+    valid = _clean_organisations(bronze_tables).valid
+    child = valid.filter(pl.col("primaryCode").struct["code"] == "TEC-ICT")
+    parent = valid.filter(pl.col("primaryCode").struct["code"] == "TEC")
+    assert child["parentId"].to_list() == parent["organisationId"].to_list()
+
+
+def test_unknown_manager_is_rejected(bronze_tables):
+    """A manager id that is no valid person is rejected as manager_unknown."""
+    split = _clean_organisations(bronze_tables, _organisations(bronze_tables, leidinggevende_id=["999999"]))
+    assert split.rejected[RULE_COLUMN].to_list() == ["manager_unknown"]
+    assert split.valid.height == 20
+
+
+def test_missing_manager_is_rejected(bronze_tables):
+    """A null manager id is rejected, because the manager must be a person."""
+    split = _clean_organisations(bronze_tables, _organisations(bronze_tables, leidinggevende_id=[None]))
+    assert split.rejected[RULE_COLUMN].to_list() == ["manager_unknown"]
+
+
+def test_unknown_parent_is_rejected(bronze_tables):
+    """A parent id without a unit is rejected as parent_unknown."""
+    split = _clean_organisations(bronze_tables, _organisations(bronze_tables, parent_id=[None, "XXX"]))
+    assert split.rejected[RULE_COLUMN].to_list() == ["parent_unknown"]
+
+
+def test_unit_rules_apply_in_order(bronze_tables):
+    """Missing id, name, type and cost centre give their own rules."""
+    units = _organisations(
+        bronze_tables,
+        org_unit_id=[None, "A", "B", "C"],
+        naam=["x", " ", "x", "x"],
+        type=["root", "root", "campus", None],
+        kostenplaats=["1", "1", "1", " "],
+    ).head(4)
+    split = _clean_organisations(bronze_tables, units)
+    rules = split.rejected.sort("_dlt_id")[RULE_COLUMN].to_list()
+    assert rules == ["org_unit_id_missing", "name_missing", "type_unknown", "type_unknown"]
+
+
+def test_blank_cost_centre_is_rejected(bronze_tables):
+    """A cost centre of only spaces is rejected as cost_centre_missing."""
+    split = _clean_organisations(bronze_tables, _organisations(bronze_tables, kostenplaats=[" "]))
+    assert split.rejected[RULE_COLUMN].to_list() == ["cost_centre_missing"]
+
+
+def test_empty_organisations_keep_columns(bronze_tables):
+    """An empty bronze table gives empty frames with the columns."""
+    split = _clean_organisations(bronze_tables, bronze_tables.organisation_units.clear())
+    assert split.valid.columns == ORGANISATION_COLUMNS
+    assert split.valid.height == 0
+    assert split.rejected.columns == [*bronze_tables.organisation_units.columns, RULE_COLUMN]

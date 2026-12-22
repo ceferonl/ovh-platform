@@ -13,6 +13,10 @@ PERSON_ID_NAMESPACE = uuid.UUID("bf338ab9-5755-4c18-8d87-fc716194b69b")
 PERSON_STATUSES = ["A", "U", "T"]
 IDENTIFIER_TYPE = "identifier"
 EMPLOYEE_ROLE = "employee"
+ORGANISATION_ID_NAMESPACE = uuid.UUID("811677a5-559c-4cac-b1a9-83ea18732c98")
+ORGANISATION_TYPES = ["root", "faculty", "department"]
+ORGANISATION_CODE_TYPE = "organisation_id"
+COST_CENTRE_CODE_TYPE = "x-cost_centre"
 
 
 class SilverSplit(NamedTuple):
@@ -88,6 +92,23 @@ def _clean_text(column: str) -> pl.Expr:
     return pl.when(stripped != "").then(stripped)
 
 
+def _split_rules(bronze: pl.DataFrame, versions: pl.DataFrame, rules: Mapping[str, pl.Expr], key: str) -> SilverSplit:
+    """Evaluate the rules and split the latest versions on the cleaned key.
+
+    Args:
+        bronze: Bronze rows as delivered.
+        versions: The bronze rows with their cleaned `c_*` columns.
+        rules: Rule name to violation expression, in priority order.
+        key: Cleaned column that identifies the entity.
+
+    Returns:
+        Valid rows with their `c_*` columns, and the rejected rows as the bronze rows
+        as delivered plus `RULE_COLUMN`.
+    """
+    split = split_latest(versions.with_columns(first_failed_rule(rules).alias(RULE_COLUMN)), key)
+    return SilverSplit(valid=split.valid, rejected=split.rejected.select(*bronze.columns, RULE_COLUMN))
+
+
 def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
     """Type, clean and validate every bronze person version.
 
@@ -110,8 +131,8 @@ def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
         "surname_missing": pl.col("c_achternaam").is_null(),
         "status_unknown": ~pl.col("c_status").fill_null("").is_in(PERSON_STATUSES),
     }
-    split = split_latest(versions.with_columns(first_failed_rule(rules).alias(RULE_COLUMN)), "c_employee_id")
-    return SilverSplit(valid=_person_columns(split.valid), rejected=split.rejected.select(*bronze.columns, RULE_COLUMN))
+    split = _split_rules(bronze, versions, rules, "c_employee_id")
+    return SilverSplit(valid=_person_columns(split.valid), rejected=split.rejected)
 
 
 def _person_columns(valid: pl.DataFrame) -> pl.DataFrame:
@@ -131,5 +152,64 @@ def _person_columns(valid: pl.DataFrame) -> pl.DataFrame:
         pl.lit([EMPLOYEE_ROLE], dtype=pl.List(pl.String)).alias("affiliations"),
         pl.lit(value=False).alias("activeEnrolment"),
         pl.col("c_status").alias("employee_status_source"),
+        pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+    )
+
+
+def clean_organisations(bronze: pl.DataFrame, persons: pl.DataFrame) -> SilverSplit:
+    """Type, clean and validate every bronze organisation unit version.
+
+    Args:
+        bronze: Bronze `hr_organisation_unit` rows with the dlt load columns.
+        persons: Valid `silver.hr_person` rows. Their `primaryCode.code` values are the known managers.
+
+    Returns:
+        Valid rows as `silver.hr_organisation` columns, and the rejected latest versions
+        as the bronze rows as delivered plus `RULE_COLUMN`.
+    """
+    versions = bronze.with_columns(
+        _clean_text("org_unit_id").alias("c_org_unit_id"),
+        _clean_text("naam").alias("c_naam"),
+        _clean_text("afkorting").alias("c_afkorting"),
+        _clean_text("parent_id").alias("c_parent_id"),
+        _clean_text("type").alias("c_type"),
+        _clean_text("kostenplaats").alias("c_kostenplaats"),
+        _clean_text("leidinggevende_id").alias("c_leidinggevende_id"),
+    )
+    unit_ids = versions["c_org_unit_id"].drop_nulls().unique()
+    manager_ids = persons["primaryCode"].struct.field("code").drop_nulls().unique()
+    rules = {
+        "org_unit_id_missing": pl.col("c_org_unit_id").is_null(),
+        "name_missing": pl.col("c_naam").is_null(),
+        "type_unknown": ~pl.col("c_type").fill_null("").is_in(ORGANISATION_TYPES),
+        "cost_centre_missing": pl.col("c_kostenplaats").is_null(),
+        # A null parent is the top unit.
+        "parent_unknown": pl.col("c_parent_id").is_not_null() & ~pl.col("c_parent_id").is_in(unit_ids),
+        # A null manager is a violation: the model requires a manager from hr_person.
+        "manager_unknown": ~pl.col("c_leidinggevende_id").fill_null("").is_in(manager_ids),
+    }
+    split = _split_rules(bronze, versions, rules, "c_org_unit_id")
+    return SilverSplit(valid=_organisation_columns(split.valid), rejected=split.rejected)
+
+
+def _organisation_columns(valid: pl.DataFrame) -> pl.DataFrame:
+    """Map valid unit rows with their cleaned `c_*` columns to the `silver.hr_organisation` columns."""
+    return valid.select(
+        stable_uuid(ORGANISATION_ID_NAMESPACE, valid["c_org_unit_id"]).alias("organisationId"),
+        pl.struct(
+            pl.lit(ORGANISATION_CODE_TYPE).alias("codeType"),
+            pl.col("c_org_unit_id").alias("code"),
+        ).alias("primaryCode"),
+        pl.col("c_naam").alias("name"),
+        pl.col("c_afkorting").alias("shortName"),
+        stable_uuid(ORGANISATION_ID_NAMESPACE, valid["c_parent_id"]).alias("parentId"),
+        pl.col("c_type").alias("organisationType"),
+        pl.concat_list(
+            pl.struct(
+                pl.lit(COST_CENTRE_CODE_TYPE).alias("codeType"),
+                pl.col("c_kostenplaats").alias("code"),
+            )
+        ).alias("otherCodes"),
+        pl.struct(pl.col("c_leidinggevende_id").alias("manager_person_id")).alias("ext"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
     )
