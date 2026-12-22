@@ -252,3 +252,4 @@ call -H "Authorization: Bearer $USER_TOKEN" "$API/catalog/tables"
 | Met `USER_TOKEN` op `/catalog/tables` | 200, nu, zonder rolcontrole |
 
 De aanroep op `/catalog/tables` gaf 200 op 2026-12-22 op de Beelink.
+De aanroepen op `/persons` gaven op 2026-12-22 op de Beelink 401 zonder token, 403 met het token van `hhs-demo-norole` en 200 met `USER_TOKEN` van de Entra-gebruiker.
