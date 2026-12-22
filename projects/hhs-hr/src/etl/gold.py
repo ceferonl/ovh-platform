@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 import dagster as dg
 import polars as pl
 
+from etl.events import MAX_MODIFIED_AT_KEY, format_utc_micros
 from etl.lineage import passthrough_lineage
 from etl.rules import COST_CENTRE_CODE_TYPE, is_active
 from etl.silver import (
@@ -401,6 +402,22 @@ def tree_check(organisations: pl.DataFrame) -> dg.AssetCheckResult:
     )
 
 
+def watermark_metadata(frame: pl.DataFrame) -> dict[str, dg.MetadataValue]:
+    """Build the watermark metadata of a gold frame.
+
+    Args:
+        frame: A gold table with a `modified_at` column.
+
+    Returns:
+        The highest `modified_at` as UTC text under `hhs/max_modified_at`, or a null value
+        when the frame has no `modified_at` value.
+    """
+    latest = frame.get_column("modified_at").max()
+    if latest is None:
+        return {MAX_MODIFIED_AT_KEY: dg.MetadataValue.null()}
+    return {MAX_MODIFIED_AT_KEY: dg.MetadataValue.text(format_utc_micros(latest))}
+
+
 def _silver_in(entity: str) -> dg.AssetIn:
     """Input of the valid silver table of an entity."""
     return dg.AssetIn(key=[SILVER_SCHEMA, f"hr_{entity}"])
@@ -423,7 +440,7 @@ def gold_hr_organisation(organisations: pl.LazyFrame) -> Iterator[dg.Output[pl.D
     """Build `gold.hr_organisation` from `silver.hr_organisation` and check its tree."""
     frame = build_organisations(organisations.collect())
     lineage = passthrough_lineage(frame.columns, dg.AssetKey([SILVER_SCHEMA, "hr_organisation"]), ORGANISATION_LINEAGE)
-    yield dg.Output(frame, metadata=lineage)
+    yield dg.Output(frame, metadata={**lineage, **watermark_metadata(frame)})
     yield tree_check(frame)
 
 
@@ -435,9 +452,12 @@ def gold_hr_organisation(organisations: pl.LazyFrame) -> Iterator[dg.Output[pl.D
         "organisations": _silver_in("organisation"),
     },
 )
-def gold_hr_contract(employments: pl.LazyFrame, persons: pl.LazyFrame, organisations: pl.LazyFrame) -> pl.DataFrame:
+def gold_hr_contract(
+    employments: pl.LazyFrame, persons: pl.LazyFrame, organisations: pl.LazyFrame
+) -> dg.Output[pl.DataFrame]:
     """Build `gold.hr_contract` from the valid silver employments, persons and organisations."""
-    return build_contracts(employments.collect(), persons.collect(), organisations.collect())
+    frame = build_contracts(employments.collect(), persons.collect(), organisations.collect())
+    return dg.Output(frame, metadata=watermark_metadata(frame))
 
 
 _EMPLOYEE_KEY = dg.AssetKey([GOLD_SCHEMA, "hr_employee"])
@@ -459,7 +479,7 @@ def gold_hr_employee(
     employees = build_employees(
         persons.collect(), contracts.collect(), organisations.collect(), datetime.now(UTC).date()
     )
-    yield dg.Output(employees)
+    yield dg.Output(employees, metadata=watermark_metadata(employees))
     yield status_check(employees)
 
 

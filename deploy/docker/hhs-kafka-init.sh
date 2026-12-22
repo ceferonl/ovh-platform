@@ -31,11 +31,21 @@ for name in configs offsets status; do
   topic --topic "hr-cdc.connect-$name" --config cleanup.policy=compact
 done
 
+# Pad A: one CloudEvent per gold materialization, spec of #30 §4.
+topic --topic srdp.gold.materialized --config cleanup.policy=delete \
+  --config retention.ms=604800000 --config retention.bytes=67108864 \
+  --config segment.ms=86400000 --config segment.bytes=16777216
+
 # The topic ACL comes last: start.sh of Kafka Connect waits for it.
 acl --allow-principal User:cdc-connect --operation All --group hr-cdc-connect
 acl --allow-principal User:cdc-connect --operation All --topic hr-cdc. --resource-pattern-type prefixed
 acl --allow-principal User:cdc-reader --operation Read --operation Describe \
   --topic hr-cdc.public. --resource-pattern-type prefixed
 acl --allow-principal User:cdc-reader --operation Read --group hr-cdc-bronze
+acl --allow-principal User:publisher --operation Write --operation Describe \
+  --topic srdp.gold.materialized
+acl --allow-principal User:subscriber --operation Read --operation Describe \
+  --topic srdp.gold.materialized
+acl --allow-principal User:subscriber --operation Read --group gold-event-listener
 
 echo "kafka-init: topics and ACLs are set"

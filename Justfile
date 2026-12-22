@@ -204,6 +204,26 @@ hhs-check-orchestration:
 hhs-check-lineage:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
 
+# Follow the log of the gold event listener.
+hhs-events:
+	docker logs --follow srdp-gold-event-listener
+
+# Stop or start kafka or the gold event listener, to show that the sensor does not depend on the listener.
+hhs-kafka action service:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	action={{quote(action)}}
+	service={{quote(service)}}
+	case "$action $service" in
+		"stop kafka"|"start kafka"|"stop gold-event-listener"|"start gold-event-listener") ;;
+		*) echo "hhs-kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
+	esac
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} "$action" "$service"
+
+# Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
+hhs-check-kafka-access:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T gold-event-listener python -m etl.event_access_check
+
 # Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
 hhs-demo:
 	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done

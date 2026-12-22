@@ -161,6 +161,35 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 4. Rol de oude commit uit met `just beelink-up`.
 5. Geef de lease vrij met `just beelink-release`.
 
+## Pad A: Kafka-events
+
+De HHs-override bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
+De sensor `hhs_hr_gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
+De demo staat in `docs/demo/kafka-events.md`.
+
+1. Controleer dat `srdp-kafka` gezond is.
+
+   ```bash
+   docker inspect srdp-kafka --format '{{.State.Health.Status}}'
+   ```
+
+   Controleer dat de uitvoer `healthy` is.
+2. Controleer dat `srdp-gold-event-listener` draait.
+
+   ```bash
+   docker inspect srdp-gold-event-listener --format '{{.State.Status}}'
+   ```
+
+   Controleer dat de uitvoer `running` is.
+
+3. Controleer dat de eenmalige dienst `srdp-kafka-init` met code 0 eindigde.
+
+   ```bash
+   docker inspect srdp-kafka-init --format '{{.State.ExitCode}}'
+   ```
+
+   Controleer dat de uitvoer `0` is.
+
 ## De stack delen
 
 Meerdere sessies delen één stack.
