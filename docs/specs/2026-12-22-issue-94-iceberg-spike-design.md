@@ -66,4 +66,4 @@ De OpenTofu-state staat in `~/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate`.
 ## Aan de bouwer
 
 - De exacte foutmeldingen komen uit de run; de notitie citeert ze.
-- Na de spike breekt `just iceberg-spike-destroy` de bucket af, zodat er geen kosten blijven lopen.
+- De bucket blijft staan tot pad D over Iceberg beslist; `just iceberg-spike-destroy` ruimt hem op.

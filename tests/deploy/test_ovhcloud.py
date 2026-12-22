@@ -118,11 +118,13 @@ def test_iceberg_spike_policy_is_bucket_only() -> None:
     ]
 
 
-def test_iceberg_spike_state_is_outside_repo() -> None:
-    """The spike recipe keeps the OpenTofu state in ~/.config/srdp-hhs, outside the checkout."""
-    recipe = run_just("--show", "iceberg-spike-bucket")
-    assert "deploy/opentofu/ovhcloud/iceberg-spike" in recipe
-    assert "$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" in recipe
+@pytest.mark.parametrize("recipe", ["iceberg-spike-bucket", "iceberg-spike-destroy"])
+def test_iceberg_spike_state_is_private(recipe: str) -> None:
+    """The spike recipes keep the state in ~/.config/srdp-hhs and write it with umask 077."""
+    shown = run_just("--show", recipe)
+    assert "deploy/opentofu/ovhcloud/iceberg-spike" in shown
+    assert "$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" in shown
+    assert "umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike" in shown
 
 
 def test_iceberg_spike_keys_go_to_secrets_file() -> None:
