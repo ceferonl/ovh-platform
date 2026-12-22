@@ -9,6 +9,8 @@ from typing import NamedTuple
 import dagster as dg
 import polars as pl
 
+from etl.lineage import passthrough_lineage
+
 RULE_COLUMN = "rejection_rule"
 VERSION_ORDER = ["mutatiedatum", "_dlt_load_id", "_dlt_id"]
 PERSON_ID_NAMESPACE = uuid.UUID("bf338ab9-5755-4c18-8d87-fc716194b69b")
@@ -29,6 +31,19 @@ SILVER_SCHEMA = "silver"
 BRONZE_SCHEMA = "bronze"
 DUCKLAKE_IO_MANAGER_KEY = "io_manager"
 REJECTED_COUNT_KEY = "rejected"
+PERSON_LINEAGE: dict[str, pl.Expr] = {
+    "personId": pl.col("employee_id"),
+    "primaryCode": pl.col("employee_id"),
+    "givenName": pl.col("voornaam"),
+    "surnamePrefix": pl.col("tussenvoegsel"),
+    "surname": pl.col("achternaam"),
+    "displayName": pl.struct("voornaam", "tussenvoegsel", "achternaam"),
+    "affiliations": pl.lit(None),
+    "activeEnrolment": pl.lit(None),
+    "employee_status_source": pl.col("status"),
+    "modified_at": pl.col("mutatiedatum"),
+}
+PERSON_RULE_SOURCES = pl.struct("employee_id", "achternaam", "status")
 
 
 class SilverSplit(NamedTuple):
@@ -320,15 +335,37 @@ def _silver_in(entity: str) -> dg.AssetIn:
     return dg.AssetIn(key=[SILVER_SCHEMA, f"hr_{entity}"])
 
 
-def _as_outputs(split: SilverSplit) -> SilverOutputs:
-    """Wrap a split as the `valid` and `rejected` outputs, with the rejected row count as metadata."""
-    return dg.Output(split.valid), dg.Output(split.rejected, metadata={REJECTED_COUNT_KEY: split.rejected.height})
+def _as_outputs(
+    split: SilverSplit,
+    valid_metadata: Mapping[str, dg.MetadataValue] | None = None,
+    rejected_metadata: Mapping[str, dg.MetadataValue] | None = None,
+) -> SilverOutputs:
+    """Wrap a split as the `valid` and `rejected` outputs, with the rejected row count as metadata.
+
+    Args:
+        split: The valid rows and the rejected latest versions.
+        valid_metadata: Extra metadata of the `valid` output.
+        rejected_metadata: Extra metadata of the `rejected` output.
+
+    Returns:
+        The `valid` and `rejected` outputs.
+    """
+    return (
+        dg.Output(split.valid, metadata=dict(valid_metadata or {})),
+        dg.Output(split.rejected, metadata={REJECTED_COUNT_KEY: split.rejected.height, **(rejected_metadata or {})}),
+    )
 
 
 @dg.multi_asset(name="silver_hr_person", outs=_silver_outs("person"), ins={"bronze": _bronze_in("employee")})
 def silver_hr_person(bronze: pl.LazyFrame) -> SilverOutputs:
     """Clean and validate all bronze employee versions into `silver.hr_person`."""
-    return _as_outputs(clean_persons(bronze.collect()))
+    split = clean_persons(bronze.collect())
+    upstream = dg.AssetKey([BRONZE_SCHEMA, "hr_employee"])
+    return _as_outputs(
+        split,
+        passthrough_lineage(split.valid.columns, upstream, PERSON_LINEAGE),
+        passthrough_lineage(split.rejected.columns, upstream, {RULE_COLUMN: PERSON_RULE_SOURCES}),
+    )
 
 
 @dg.multi_asset(

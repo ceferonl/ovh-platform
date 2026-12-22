@@ -6,6 +6,7 @@ from collections.abc import Iterator
 import dagster as dg
 import polars as pl
 
+from etl.lineage import passthrough_lineage
 from etl.silver import REJECTED_COUNT_KEY, SILVER_SCHEMA
 
 QUARANTINE_SCHEMA = "quarantine"
@@ -54,10 +55,11 @@ def make_quarantine_asset(entity: str) -> dg.AssetsDefinition:
         Asset `quarantine.hr_<entity>` with the `no_rejected_rows` check, fed by `silver.hr_<entity>_rejected`.
     """
     key = dg.AssetKey([QUARANTINE_SCHEMA, f"hr_{entity}"])
+    upstream = dg.AssetKey([SILVER_SCHEMA, f"hr_{entity}_rejected"])
 
     @dg.asset(
         key=key,
-        ins={"rejected": dg.AssetIn(key=[SILVER_SCHEMA, f"hr_{entity}_rejected"])},
+        ins={"rejected": dg.AssetIn(key=upstream)},
         check_specs=[
             dg.AssetCheckSpec(CHECK_NAME, asset=key, description=f"Warns when `{key.to_user_string()}` has rows.")
         ],
@@ -66,7 +68,8 @@ def make_quarantine_asset(entity: str) -> dg.AssetsDefinition:
         context: dg.AssetExecutionContext, rejected: pl.LazyFrame
     ) -> Iterator[dg.Output[pl.DataFrame] | dg.AssetCheckResult]:
         frame = quarantine_rows(rejected.collect(), context.run.run_id)
-        yield dg.Output(frame, metadata={REJECTED_COUNT_KEY: frame.height})
+        lineage = passthrough_lineage(frame.columns, upstream, {RUN_ID_COLUMN: pl.lit(context.run.run_id)})
+        yield dg.Output(frame, metadata={REJECTED_COUNT_KEY: frame.height, **lineage})
         yield rejected_check(frame)
 
     return quarantine
