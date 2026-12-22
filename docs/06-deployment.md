@@ -180,6 +180,8 @@ fi
   | `srdp-marquez` | `db-password` |
   | `srdp-ducklake-pg-writer` | `password` (the `ducklake_writer` role that Dagster uses) |
   | `srdp-ducklake-pg-reader` | `password` (the read-only `ducklake_reader` role of the four apps) |
+  | `srdp-ods-pg-writer` | `password` (the `ods_writer` role that Dagster uses, required by the `srdp-setup` Job) |
+  | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
 
@@ -193,7 +195,7 @@ fi
 
 - Zitadel never gets the Postgres superuser password.
   The `srdp-setup` Job creates the `zitadel` role from `db-password` in `srdp-zitadel`, and Zitadel logs in with that same value.
-- The `srdp-setup` Job reads `srdp-zitadel`, `srdp-dagster`, `srdp-marquez` and the two `srdp-ducklake-pg-*` Secrets, and applies them to their roles on every install and upgrade.
+- The `srdp-setup` Job reads `srdp-zitadel`, `srdp-dagster`, `srdp-marquez`, the two `srdp-ducklake-pg-*` Secrets and the two `srdp-ods-pg-*` Secrets, and applies them to their roles on every install and upgrade.
   The Job also gives `ducklake_reader` its read rights, makes `ducklake_writer` the owner of an older catalog, and creates the catalog tables once.
   Set `setup.manageDatabases: false` when someone else creates the databases and roles.
   The Job then only checks that it can connect and that the databases exist, and it creates the catalog tables as `ducklake_writer`.
@@ -318,6 +320,123 @@ cosign verify ghcr.io/srdp-hub/srdp-setup:<version> \
 gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hub/srdp
 ```
 
+## Releasing the HHs demo
+
+The HHs demo has its own releases, apart from the SRDP releases.
+A release publishes the two HHs images and the Helm chart to `ghcr.io/ceferonl`.
+The registry comes from `[deploy] hhs_registry` in `srdp.toml`.
+
+### Tags and versions
+
+Push a tag with the form `hhs-vX.Y.Z` for a stable release.
+Push a tag with the form `hhs-vX.Y.Z-rc.N` for a release candidate.
+The workflow refuses any other tag that starts with `hhs-v`.
+A stable tag must point at a commit on `main`.
+The workflow runs this check from the tagged commit, so protect stable `hhs-v*` tags with a GitHub tag ruleset.
+A release candidate tag can point at a commit on a branch.
+A version tag never moves.
+A fix gets a new version, for example `-rc.2` after `-rc.1`.
+
+The version after `hhs-v` is the chart version and the HHs version.
+The chart `appVersion` stays the SRDP version.
+The `srdp.image` helper renders the images of the chart's own templates, such as `api`, `hub` and `srdp-setup`.
+For these images, an image with `hhs: true` takes the chart version as its tag.
+The other images of the helper take `appVersion` as their tag.
+Set `global.imageTag` to replace both defaults.
+An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
+The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
+
+### What the workflow publishes
+
+The workflow `.github/workflows/hhs-release.yml` runs on a pushed `hhs-v*` tag.
+It publishes these artifacts:
+
+| Artifact | Location |
+|:---|:---|
+| HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
+| HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
+| Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
+
+The workflow runs these jobs in order:
+
+1. `version` derives the version and checks that a stable tag is on `main`.
+2. `build` pushes each image by digest, scans it for critical vulnerabilities, signs it with cosign and attests its build provenance.
+3. `tag` gives every image its version tag, only when all images passed.
+4. `chart` packages the chart with `helm package --version`, pushes it and signs it.
+5. `verify` pulls every image and the chart without a login, runs `cosign verify` and runs `helm show chart`.
+
+The Dockerfiles build on `dhi.io`.
+The workflow logs in with the repository secrets `DHI_USERNAME` and `DHI_TOKEN`.
+
+The workflow treats any registry error other than `manifest unknown` or `name unknown` as a failure.
+It never reads such an error as a free tag.
+A re-run of the `tag` job skips an image that has its version tag on the right digest.
+It refuses an image whose version tag points at another digest.
+The `tag` and `verify` jobs fail when the digest artifact of an image in `HHS_IMAGES` is missing.
+
+A chart push can succeed while the signing fails.
+That chart version then stays unsigned, and a re-run refuses it because the version exists.
+Push a new version tag to fix this.
+
+### Choosing the HHs images
+
+The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs API image.
+The release also publishes `hhs-hr`, but the chart does not use it yet (issue #130).
+The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
+The `srdp.image` helper then takes the image from `global.hhsRegistry`.
+The file is part of the chart package.
+Pull the chart of the release to get the file that matches it, then add the file with `-f`:
+
+```bash
+helm pull oci://ghcr.io/ceferonl/charts/srdp-chart --version <version> --untar
+helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
+  --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
+```
+
+The HHs API needs the variables `HHS_OEAPI_ISSUER`, `HHS_OEAPI_PROJECT_ID` and `HHS_OEAPI_JWKS_URL`.
+Without them, the API stops when it starts.
+The chart has no value for these variables yet, and issue #130 adds them.
+Until then, this install gives an API pod that does not start.
+
+An image cannot set both `platform: true` and `hhs: true`.
+The chart fails the render when it does.
+
+### Make a release
+
+1. Check that the commit to release is on `origin`.
+   For a stable release, check that it is on `main`.
+2. Create the tag and push it:
+
+   ```bash
+   git tag -a hhs-v<version> -m "HHs demo <version>"
+   git push origin hhs-v<version>
+   ```
+
+3. Follow the run with `gh run watch <run-id> --exit-status`.
+4. After the first release, set each new package to public.
+   GitHub has no API for this step.
+   Open `https://github.com/orgs/ceferonl/packages/container/<package>/settings` and choose **Change visibility**.
+   Do this for `hhs-hr`, `srdp-hhs-api` and `charts/srdp-chart`.
+5. Run `gh run rerun <run-id> --failed`.
+   The first `verify` job fails on the anonymous pull, because a new package is private.
+   The rerun needs the digest artifacts of that run, which stay for 30 days.
+
+### Verify a release
+
+Check the signature of an image or of the chart.
+The identity is the `hhs-release.yml` workflow at the release tag:
+
+```bash
+cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
+  --certificate-identity https://github.com/ceferonl/srdp-hhs-demo/.github/workflows/hhs-release.yml@refs/tags/hhs-v<version> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
+```
+
+Use the same `cosign verify` call for `srdp-hhs-api` and for `charts/srdp-chart`.
+The `helm show chart` output has `name: srdp-chart` and `version: <version>`.
+The log of the `verify` job is the evidence of a release.
 
 ## Secrets management
 
