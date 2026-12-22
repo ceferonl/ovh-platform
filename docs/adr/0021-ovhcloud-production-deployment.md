@@ -21,7 +21,7 @@ The decision numbers match the table in section 2 of the spec.
 ## Decision Drivers
 
 - Each environment has its own boundary for IAM, network and billing, as [ADR 0006](./0006-deployment-and-project-isolation-model.md) requires.
-- Operators manage the platform only over a private path.
+- Operators manage the platform over a Headscale mesh, and the Kubernetes API accepts only a short list of source addresses.
 - Flux installs SRDP from git, so a change to an environment is a change in git.
 - Three environments cost three times as much as one, so stage and prod must be able to go away between verifications.
 - The sovereignty assessment applies to the services that the platform uses.
@@ -44,11 +44,16 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
 
 - C1. MKS runs on the plan `standard` with `disable_public_networking = true`.
   The nodes are private nodes in a vRack subnet, and each environment has its own `ovh_cloud_gateway`.
-  Both settings exist only on `standard`, and path B runs the plan `free`.
+  MKS uses that gateway through `private_network_configuration.use_user_gateway = true`.
+  The settings `disable_public_networking` and `use_user_gateway` exist only on `standard`, and path B runs the plan `free`.
 - C2. One hub project and one Public Cloud project per environment (dev, stage and prod).
   Each project has its own vRack, state bucket, service account and budget alert.
   One project per environment gives the boundary of ADR 0006 for IAM, network and billing.
   One project with three VLANs would let a dev key change prod.
+- The Kubernetes API stays on its public endpoint, because MKS documents no private API endpoint (spec section 3.3).
+  `ovh_cloud_project_kube_iprestrictions` limits it to the gateway IP of the environment, the public IP of the Atlantis VM and one break-glass `/32`.
+  Atlantis reaches the API from its public IP, and an environment reaches Headscale and Atlantis on their public addresses (spec section 3.1).
+  Whether `disable_public_networking` makes the API private stays open, as the open points at the end of the section "Not verified" show.
 - C9. A second Traefik serves the operator routes.
   A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
 - C12. The domain is `platform.cefero.nl`.
@@ -122,12 +127,13 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
 SecNumCloud is no requirement while path C runs synthetic data.
 The services that path C uses are outside the qualification today, as the section "SecNumCloud status" shows.
 The cluster layer is its own OpenTofu module.
-When managed Kubernetes on SNC Cloud Platform is qualified, or when the HHs decides on real data, only that module and the region change.
+When managed Kubernetes on SNC Cloud Platform is qualified, or when the HHs decides on real data, a qualified route changes the cluster module and the region.
+It also changes every other service in the table that is unqualified today, such as Databases, network and Instances.
 
 ### Consequences
 
 - Good, because path B stays as the cheap demo route, and path C comes next to it.
-- Good, because each environment has its own IAM, network and billing, and management goes over a private path only.
+- Good, because each environment has its own IAM, network and billing, and management goes over the mesh, with the Kubernetes API limited to the gateway IP, the Atlantis IP and a break-glass address.
 - Good, because Flux installs SRDP from git, and a change to prod needs the review of the maintainer.
 - Bad, because three environments cost money.
   Dev keeps running, and stage and prod go away between verifications (C14).
@@ -136,7 +142,8 @@ When managed Kubernetes on SNC Cloud Platform is qualified, or when the HHs deci
   The external Postgres option of the chart is finished, `srdp-setup` gets an admin user, and the chart is published as OCI.
 - Bad, because the platform has no egress allowlist yet.
   It is the next step and it is outside path C (spec section 10).
-- Bad, because the platform reaches only SEAL-1 in the DICTU assessment below.
+- Bad, because public sources do not show SEAL-2, so the platform is recorded at SEAL-1 below.
+  SEAL-1 is a floor and no finding of non-EU control.
   That level is acceptable for synthetic data and not for real data.
 
 ### Real data
@@ -176,7 +183,7 @@ Path B is the public demo environment that [ADR 0020](./0020-ovhcloud-reference-
 OVHcloud has three qualified offers.
 Bare Metal Pod is qualified by ANSSI in Gravelines, Roubaix and Strasbourg ([Bare Metal Pod](https://www.ovhcloud.com/en/bare-metal/secnumcloud/)).
 OVHcloud states that SNC Cloud Platform is SecNumCloud-qualified and generally available since September 2026 ([OVHcloud Q3 FY26](https://www.ovhcloud.com/en-gb/lp/quarterly-product-update-q3-fy26/)).
-A third-party comparison by Qovery from 22 October 2026 lists Hosted Private Cloud (VMware) as qualified until 29 December 2026.
+A third-party comparison by Qovery from 22 October 2026 lists Hosted Private Cloud (VMware) as qualified until 29 December 2026 (linked in the [spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md)).
 
 The sources contradict each other on SNC Cloud Platform.
 OVHcloud calls it qualified in its quarterly update.
@@ -211,6 +218,8 @@ Where a source does not show a higher level, the cell takes the lowest level tha
 A cell at level 1 cites the sources that were checked and show nothing higher.
 The section "Not verified" lists every cell without a direct source.
 A cell that covers several services, such as Network or Secrets and Registry, takes the lowest level of its parts.
+A floor level means that nothing higher is shown.
+The ADR does not assert the negative facts in the text of that level, such as Legal access at 1, EU infrastructure at 2 or Technical access at 1.
 
 The legal dimension is the same for all six services, because each service comes from OVH SAS (S5).
 OVHcloud is headquartered in Roubaix, is listed on Euronext Paris and is majority-owned by its founding family (S5, S6).
@@ -222,11 +231,13 @@ Applicable law has only the levels 1 and 5 in the instrument, and the instrument
 OVH US LLC states that it complies with lawful requests under the CLOUD Act, which can include data stored outside the United States (S7).
 In 2025 an Ontario court refused to revoke a production order to the Canadian subsidiary of OVHcloud for data on servers in France, the United Kingdom and Australia (S8).
 OVHcloud challenges that order, and the proceedings were still open at the last report.
-The group is therefore not shown to be isolated from non-EU law, and the criterion scores 1.
+OVHcloud also says that its US entities have no technical ability to access data that the EU entities host (S9).
+The group is therefore not shown to be isolated from non-EU law, and the criterion scores 1, because the instrument has only the levels 1 and 5.
 
-Legal access protection scores 1 because no public source makes notification or resistance a contractual duty.
-OVHcloud does resist non-EU requests in practice, as the Canadian case and its reference to GDPR article 48 show (S8, S9).
-A data processing agreement with such a duty would raise this criterion.
+Every level of Legal access protection above 1 needs notification of the customer, and no source shows notification of any kind.
+The level-1 text ("complies without resistance") does not match S8 and S9, because OVHcloud does resist non-EU requests in practice, as the Canadian case and its reference to GDPR article 48 show.
+The score is a floor under the method above.
+A data processing agreement with a duty to notify or to resist would raise this criterion.
 
 Open source scores the service itself.
 MKS runs CNCF-certified Kubernetes, and Databases run the official PostgreSQL engine, while the API of OVHcloud that manages both is proprietary.
@@ -238,6 +249,8 @@ The platform reaches SEAL-1.
 The overall SEAL is the lowest level of the eight objectives of the EC Cloud Sovereignty Framework (S2).
 For the data objective, SEAL-2 asks for full control of the data, including encryption control, and for available logs (S2).
 The public sources show customer keys only for Object Storage and Secret Manager, and they do not show where logs live, so the data objective is not shown at SEAL-2 and the shown level is SEAL-1.
+SEAL-1 records that SEAL-2 is not shown from public sources.
+The SEAL-1 description of service, technology or operations under exclusive control of non-EU third parties does not match what S5, S6 and S9 show (S2).
 SEAL-2 is the upper bound once a contract or product documentation shows customer key control and EU logs for MKS, Databases, Network and Instances.
 
 The legal objective also stops at SEAL-2 at best.
@@ -245,7 +258,7 @@ OVHcloud runs its US and Canadian business in separate entities (S7, S8), which 
 The failed DICTU hard precondition (Applicable law at 1) means that DICTU does not count OVHcloud as a sovereign provider, whatever the other criteria score.
 In SEAL terms, EU law applies to OVH SAS with a material dependency on non-EU courts, which is the SEAL-2 description and no higher (S2).
 
-In the EC tender of April 2026, Post Telecom with OVHcloud reached SEAL-3, and so did STACKIT (S3).
+In the EC tender of April 2026, Post Telecom with CleverCloud and OVHcloud reached SEAL-3, and so did STACKIT (S3).
 SEAL-2 was the minimum for that tender, and SEAL-3 means that EU actors have meaningful influence and non-EU parties have only marginal control (S2, S3, S4).
 The Commission assessed the bidders on their answers and supporting documents, and it did not publish scores per objective (S2, S3).
 This assessment uses public sources only, so it cannot see how the Commission weighed the Canadian case or which services that offer covered.
@@ -275,31 +288,35 @@ This assessment uses public sources only, so it cannot see how the Commission we
 
 Each line names a DICTU criterion, the services whose cells have no direct source, and what the sources do show.
 
-- Establishment for all six services: S6 places the headquarters in Roubaix, and no source on a Dutch branch or the company register was checked.
-- Control and ownership for all six services: S5 gives the Klaba family 74.54% of the voting rights, and no source states the nationality of the family or the holders of the free float.
-- Applicable law for all six services: the outcome of the Canadian proceedings in S8 is not known.
-- Data residency for MKS, Databases, Object Storage, Network, Secrets and Registry and Instances: the sources show EU regions for the primary data, and no source states where backups, metadata and logs live.
-- Technical access protection for MKS, Databases, Network and Instances: no source states encryption at rest or who holds the keys.
-- Technical access protection for Secrets and Registry: S16 shows BYOK and an HSM option for the KMS, and S17 states nothing on encryption of the registry.
-- Legal access protection for all six services: no contract with a duty to notify or to resist was found, and the OVHcloud page on personal data protection returned HTTP 403.
-- Interoperability and portability for Network: S15 names the OpenStack Octavia API for the load balancer, and S14 names no open standard for the vRack.
-- Interoperability and portability for Instances: S18 names the OVHcloud API, Terraform and an SDK, and it does not name the OpenStack API.
-- Open source for Object Storage: S13 names no upstream software.
-- Open source for Network: S15 names the OpenStack Octavia API for the load balancer, and S14 names no software for the vRack.
-- Open source for Instances: S18 does not name OpenStack or KVM.
-- Software transparency for MKS and Databases: Kubernetes and PostgreSQL are public, and no source shows the code of the OVHcloud builds and integrations.
-- Software transparency for Object Storage, Network and Instances: the pages name no upstream software, so no source code is known.
-- Operational reversibility for MKS and Databases: S11 shows a CNCF-certified cluster with Terraform support and S12 shows the official PostgreSQL engine, and neither page states export terms or documentation for a transfer to a third party.
-- Operational reversibility for Network: S14 shows no third-party equivalent of the vRack.
-- Operational reversibility for Instances: S18 promises data migration and names no export format for images.
-- EU infrastructure and control plane for all six services: S9 and S10 show EU datacentres operated by OVHcloud, and no source states where the control plane runs.
-- European personnel with privileged access for all six services: S9 says that partners intervene only from EU countries under its terms, and no source covers the nationality or residence of OVHcloud staff.
-- Supply chain resilience for all six services: S9 shows own datacentres and own server design, and no complete documented strategy was found.
-- Screening for all six services: no source covers screening, and the ISO 27001 certificates of Databases, the KMS and the registry were not checked for a screening control.
-- EU capacity for all six services: S9 shows that OVHcloud builds and operates its platform itself, and no source covers its development teams or capacity in the Netherlands.
+- For Establishment of all six services, S6 places the headquarters in Roubaix, and no source on a Dutch branch or the company register was checked.
+- For Control and ownership of all six services, S5 gives the Klaba family 74.54% of the voting rights, and no source states the nationality of the family or the holders of the free float.
+- For Applicable law of all six services, the outcome of the Canadian proceedings in S8 is not known.
+- For Data residency of all six services, the sources show EU regions for the primary data, and no source states where backups, metadata and logs live.
+- For Technical access protection of MKS, Databases, Network and Instances, no source states encryption at rest or who holds the keys.
+- For Technical access protection of Secrets and Registry, S16 shows BYOK and an HSM option for the KMS, and S17 states nothing on encryption of the registry.
+- For Legal access protection of all six services, no contract with a duty to notify or to resist was found, and the OVHcloud page on personal data protection returned HTTP 403.
+- For Interoperability and portability of Network, S15 names the OpenStack Octavia API for the load balancer, and S14 names no open standard for the vRack.
+- For Interoperability and portability of Instances, S18 names the OVHcloud API, Terraform and an SDK, and it does not name the OpenStack API.
+- For Open source of Object Storage, S13 names no upstream software.
+- For Open source of Network, S15 names the OpenStack Octavia API for the load balancer, and S14 names no software for the vRack.
+- For Open source of Instances, S18 does not name OpenStack or KVM.
+- For Software transparency of MKS and Databases, Kubernetes and PostgreSQL are public, and no source shows the code of the OVHcloud builds and integrations.
+- For Software transparency of Object Storage, Network and Instances, the pages name no upstream software, so no source code is known.
+- For Operational reversibility of MKS and Databases, S11 shows a CNCF-certified cluster with Terraform support and S12 shows the official PostgreSQL engine, and neither page states export terms or documentation for a transfer to a third party.
+- For Operational reversibility of Object Storage, S13 shows an S3-compatible API with no exit fees and migration guides, and no source states contract terms for a transfer to a third party.
+- For Operational reversibility of Secrets and Registry, S16 shows BYOK key import and export, and S17 shows Harbor with OCI images and Helm charts, and no source states contract terms for a transfer to a third party.
+- For Operational reversibility of Network, S14 shows no third-party equivalent of the vRack.
+- For Operational reversibility of Instances, S18 promises data migration and names no export format for images.
+- For EU infrastructure and control plane of all six services, S9 and S10 show EU datacentres operated by OVHcloud, and no source states where the control plane runs.
+- For European personnel with privileged access of all six services, S9 says that partners intervene only from EU countries under its terms, and no source covers the nationality or residence of OVHcloud staff.
+- For Supply chain resilience of all six services, S9 shows own datacentres and own server design, and no complete documented strategy was found.
+- For Screening of all six services, no source covers screening, and the ISO 27001 certificates of Databases, the KMS and the registry were not checked for a screening control.
+- For EU capacity of all six services, S9 shows that OVHcloud builds and operates its platform itself, and no source covers its development teams or capacity in the Netherlands.
 - Every Network cell rests on the vRack and Load Balancer pages, because no page for the Gateway was read.
 - The facts from S9 and S10 come from a model summary of long pages, and their exact wording was not checked.
-- The SEAL level rests on the DICTU criteria, and the security and environmental objectives of the EC framework were not assessed, and either of them could still lower the level.
+- The SEAL level follows the data and legal objectives of the EC framework.
+- The strategic objective (SOV-1), the security and compliance objective (SOV-7) and the environmental objective (SOV-8) were not assessed.
+  Any of them could still lower the level.
 
 The following points from the spec stay open.
 
