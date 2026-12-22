@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import org.apache.cxf.binding.soap.Soap11;
 import org.apache.cxf.binding.soap.SoapFault;
+import org.apache.cxf.interceptor.AttachmentInInterceptor;
 import org.apache.cxf.interceptor.Fault;
 import org.apache.cxf.message.Message;
 import org.apache.cxf.phase.AbstractPhaseInterceptor;
@@ -14,7 +15,8 @@ import org.apache.cxf.phase.Phase;
 /**
  * Keeps the raw request bytes on the CXF exchange and rejects a request above the size limit.
  *
- * <p>Reads at most the limit plus one byte, so a large request never fills the heap.
+ * <p>Reads at most the limit plus one byte, so a large request never fills the heap. Runs before
+ * {@link AttachmentInInterceptor}, so it sees the raw stream.
  */
 public final class RawRequestCaptureInterceptor extends AbstractPhaseInterceptor<Message> {
 
@@ -31,6 +33,7 @@ public final class RawRequestCaptureInterceptor extends AbstractPhaseInterceptor
    */
   public RawRequestCaptureInterceptor(int maxRequestBytes) {
     super(Phase.RECEIVE);
+    addBefore(AttachmentInInterceptor.class.getName());
     this.maxRequestBytes = maxRequestBytes;
   }
 

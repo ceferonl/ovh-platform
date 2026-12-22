@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.apache.camel.Exchange;
@@ -82,6 +83,7 @@ class SoapRouteTest extends CamelMainTestSupport {
           "ce_subject",
           "content-type",
           "CamelKafkaKey");
+  private static final Pattern WARN_OR_ERROR = Pattern.compile("^\\[[^\\]]+\\] (WARN|ERROR) ");
   private static final Set<String> DEAD_LETTER_HEADERS =
       Set.of("content-type", "dlt_reason", "dlt_detail", "dlt_stage", "dlt_time", "dlt_source");
 
@@ -261,7 +263,7 @@ class SoapRouteTest extends CamelMainTestSupport {
         Arrays.copyOf(request, MAX_REQUEST_BYTES + 1), record.getIn().getBody(byte[].class));
   }
 
-  /** The dead-letter endpoint fails: the sender still gets its fault, one log line names it. */
+  /** The dead-letter endpoint fails: the sender gets its fault, and one WARN line is the only log. */
   @Test
   void deadLetterFailureStillFaults() throws Exception {
     deadLetters()
@@ -270,7 +272,7 @@ class SoapRouteTest extends CamelMainTestSupport {
               throw new IllegalStateException("dead-letter topic unreachable");
             });
     UUID berichtId = UUID.randomUUID();
-    byte[] request = build(SendCase.TAMPERED, berichtId);
+    byte[] request = build(SendCase.XSD_INVALID, berichtId);
     PrintStream stderr = System.err;
     ByteArrayOutputStream captured = new ByteArrayOutputStream();
     Response response;
@@ -287,12 +289,12 @@ class SoapRouteTest extends CamelMainTestSupport {
         captured
             .toString(StandardCharsets.UTF_8)
             .lines()
-            .filter(line -> line.contains(DeadLetterFaultInterceptor.class.getName() + " - "))
+            .filter(line -> WARN_OR_ERROR.matcher(line).find())
             .toList();
     assertEquals(1, lines.size(), String.join("\n", lines));
     String line = lines.getFirst();
-    assertTrue(line.contains("WARN"), line);
-    assertTrue(line.contains("signature_invalid"), line);
+    assertTrue(line.contains(" WARN " + DeadLetterFaultInterceptor.class.getName() + " - "), line);
+    assertTrue(line.contains("xsd_invalid"), line);
     assertTrue(line.contains(berichtId.toString()), line);
     assertFalse(line.contains("TEC-ICT"), line);
   }

@@ -80,8 +80,11 @@
                       ref: routeFaultProcessor
 
 # Write a rejected request to the dead-letter topic (spec section 7.4).
+# No error handler: DeadLetterFaultInterceptor logs a failed write as its only log line.
 - route:
     id: soap-dead-letter
+    errorHandler:
+      noErrorHandler: {}
     from:
       uri: direct:soap-dead-letter
       steps:
