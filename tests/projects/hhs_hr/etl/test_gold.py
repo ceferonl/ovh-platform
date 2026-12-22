@@ -69,3 +69,22 @@ def test_modified_at_is_utc(silver_tables):
     """The validity columns are UTC microsecond timestamps."""
     result = build_organisations(silver_tables.organisations)
     assert result.schema["valid_from"] == pl.Datetime("us", "UTC")
+
+
+def _history_paths(bronze_tables, silver_tables, changes: dict[str, str | None]) -> list[str]:
+    bronze = with_version(bronze_tables.organisation_units, "org_unit_id", "TEC-ICT", changes, T3)
+    valid = clean_organisations(bronze, silver_tables.persons).valid
+    rows = build_organisations(valid).filter(pl.col("org_unit_id") == "TEC-ICT")
+    return rows["path"].to_list()
+
+
+def test_path_follows_current_version(bronze_tables, silver_tables):
+    """A renamed short name changes the path on the old version too."""
+    paths = _history_paths(bronze_tables, silver_tables, {"afkorting": "IT"})
+    assert paths == ["DH/TEC/IT", "DH/TEC/IT"]
+
+
+def test_path_falls_back_to_org_unit_id(bronze_tables, silver_tables):
+    """A unit without short name shows its org_unit_id in the path."""
+    paths = _history_paths(bronze_tables, silver_tables, {"afkorting": None})
+    assert paths == ["DH/TEC/TEC-ICT", "DH/TEC/TEC-ICT"]

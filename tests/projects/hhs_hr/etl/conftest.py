@@ -93,7 +93,7 @@ def silver_tables(bronze_tables: SourceTables) -> SilverTables:
 
 
 def with_version(
-    frame: pl.DataFrame, key_column: str, key: str, changes: dict[str, str], mutated_at: datetime
+    frame: pl.DataFrame, key_column: str, key: str, changes: dict[str, str | None], mutated_at: datetime
 ) -> pl.DataFrame:
     """Append a new bronze version of the row with `key`, with `changes` applied."""
     copy = frame.filter(pl.col(key_column) == key).tail(1)
