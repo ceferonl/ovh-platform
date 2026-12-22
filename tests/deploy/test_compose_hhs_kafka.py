@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Check the gold topic, the Kafka principals and the listener in the HHs overlay."""
+
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+from tests.deploy.test_compose_hhs_login import hhs_services
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+INIT_SCRIPT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-init.sh"
+SECRETS_TOML = REPO_ROOT / "deploy" / "secrets.toml"
+TOPIC = "srdp.gold.materialized"
+GOLD_TOPIC_LINE = (
+    f"topic --topic {TOPIC} --config cleanup.policy=delete"
+    " --config retention.ms=604800000 --config retention.bytes=67108864"
+    " --config segment.ms=86400000 --config segment.bytes=16777216"
+)
+
+
+def jaas(service: str, listener: str) -> str:
+    """Return the JAAS config of a listener of a service."""
+    env = hhs_services()[service]["environment"]
+    return env[f"KAFKA_LISTENER_NAME_{listener}_PLAIN_SASL_JAAS_CONFIG"]
+
+
+def script_lines() -> list[str]:
+    """Return the stripped lines of the init script, without continuations."""
+    text = INIT_SCRIPT.read_text().replace("\\\n", " ")
+    return [" ".join(line.split()) for line in text.splitlines()]
+
+
+def test_jaas_knows_publisher_and_subscriber() -> None:
+    """The INTERNAL JAAS lists both new users and keeps the cdc users."""
+    internal = " ".join(jaas("kafka", "INTERNAL").split())
+    assert 'user_publisher="${KAFKA_PUBLISHER_PASSWORD:?' in internal
+    assert 'user_subscriber="${KAFKA_SUBSCRIBER_PASSWORD:?' in internal
+    assert "user_cdc-connect" in internal
+    assert "user_cdc-reader" in internal
+    assert "publisher" not in jaas("kafka", "CONTROLLER")
+
+
+def test_broker_gets_no_loose_passwords() -> None:
+    """The broker reads passwords only through its JAAS config."""
+    env = hhs_services()["kafka"]["environment"]
+    assert [key for key in env if key.endswith("_PASSWORD")] == []
+
+
+def test_code_location_publishes_as_publisher() -> None:
+    """The code location publishes gold events as the publisher principal."""
+    env = hhs_services()["dagster-code-hhs"]["environment"]
+    assert env["GOLD_EVENTS_BOOTSTRAP_SERVERS"] == "kafka:9092"
+    assert env["GOLD_EVENTS_USERNAME"] == "publisher"
+    assert env["GOLD_EVENTS_PASSWORD"].startswith("${KAFKA_PUBLISHER_PASSWORD:?")
+
+
+def test_listener_is_hardened() -> None:
+    """The listener runs the hhs-hr image read-only without capabilities."""
+    services = hhs_services()
+    listener = services["gold-event-listener"]
+    code = services["dagster-code-hhs"]
+    assert listener["read_only"] is True
+    assert listener["cap_drop"] == ["ALL"]
+    assert listener["security_opt"] == ["no-new-privileges:true"]
+    assert "/tmp" in listener["tmpfs"]
+    assert listener["restart"] == "unless-stopped"
+    assert listener["networks"] == ["db"]
+    assert listener["command"] == ["python", "-m", "etl.event_listener"]
+    assert listener["container_name"] == "srdp-gold-event-listener"
+    assert listener["image"] == code["image"]
+    assert listener["build"] == code["build"]
+    assert "extends" not in listener
+
+
+@pytest.mark.parametrize("name", ["kafka", "kafka-init"])
+def test_kafka_services_are_hardened(name: str) -> None:
+    """Broker and init job drop capabilities and share only the db network."""
+    service: dict[str, Any] = hhs_services()[name]
+    assert service["cap_drop"] == ["ALL"]
+    assert service["security_opt"] == ["no-new-privileges:true"]
+    assert "/tmp" in service["tmpfs"]
+    assert service["networks"] == ["db"]
+    if name == "kafka-init":
+        assert service["read_only"] is True
+
+
+def test_listener_reads_as_subscriber() -> None:
+    """The listener gets the three event variables and no other credential."""
+    env = hhs_services()["gold-event-listener"]["environment"]
+    assert set(env) == {
+        "GOLD_EVENTS_BOOTSTRAP_SERVERS",
+        "GOLD_EVENTS_USERNAME",
+        "GOLD_EVENTS_PASSWORD",
+    }
+    assert env["GOLD_EVENTS_BOOTSTRAP_SERVERS"] == "kafka:9092"
+    assert env["GOLD_EVENTS_USERNAME"] == "subscriber"
+    assert env["GOLD_EVENTS_PASSWORD"].startswith("${KAFKA_SUBSCRIBER_PASSWORD:?")
+
+
+def test_nothing_depends_on_kafka() -> None:
+    """No service waits for the broker, so Kafka failure stops nothing."""
+    for name, service in hhs_services().items():
+        depends = service.get("depends_on", {})
+        assert not {"kafka", "kafka-init"} & set(depends), name
+
+
+def test_kafka_services_publish_no_port() -> None:
+    """Broker, init job and listener stay inside the db network."""
+    services = hhs_services()
+    for name in ("kafka", "kafka-init", "gold-event-listener"):
+        assert "ports" not in services[name], name
+
+
+def test_init_creates_gold_topic_before_acls() -> None:
+    """The gold topic has its five settings and exists before the first ACL."""
+    lines = script_lines()
+    assert any(line.startswith(GOLD_TOPIC_LINE) for line in lines)
+    topics = [i for i, line in enumerate(lines) if line.startswith("topic ")]
+    acls = [i for i, line in enumerate(lines) if line.startswith("acl ")]
+    assert max(topics) < min(acls)
+
+
+def test_init_grants_publisher_and_subscriber() -> None:
+    """The script grants the publisher Write and the subscriber Read."""
+    lines = script_lines()
+    expected = [
+        f"acl --allow-principal User:publisher --operation Write --operation Describe --topic {TOPIC}",
+        f"acl --allow-principal User:subscriber --operation Read --operation Describe --topic {TOPIC}",
+        "acl --allow-principal User:subscriber --operation Read --group gold-event-listener",
+    ]
+    for line in expected:
+        assert line in lines
+
+
+def test_secrets_list_kafka_principals() -> None:
+    """secrets.toml lists both new passwords as 24 alphanumeric characters."""
+    secrets = tomllib.loads(SECRETS_TOML.read_text())["secret"]
+    found = {(s["secret"], s["key"]): s["format"] for s in secrets}
+    for key in ("publisher-password", "subscriber-password"):
+        assert found[("srdp-kafka", key)] == "alnum:24"
