@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -533,3 +534,70 @@ def test_down_clears_deployed_commit(repos, stack_env):
     lease = read_lease(stack_env)
     assert lease["deployed_commit"] is None
     assert lease["worktree"] == str(repos["a"])
+
+
+JUST = shutil.which("just")
+JUSTFILE = REPO_ROOT / "Justfile"
+needs_just = pytest.mark.skipif(JUST is None, reason="needs just")
+
+
+def run_just(env, *args):
+    """Run just against the repo Justfile with exactly the given environment."""
+    cmd = [str(JUST), "--justfile", str(JUSTFILE), *args]
+    return subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)  # noqa: S603
+
+
+def just_env(**extra):
+    """Return the process environment without SRDP_STACK_OWNER, plus `extra`."""
+    return {**{k: v for k, v in os.environ.items() if k != "SRDP_STACK_OWNER"}, **extra}
+
+
+@needs_just
+def test_stack_owner_defaults_to_home(tmp_path):
+    """Without SRDP_STACK_OWNER the owner is a clone under HOME."""
+    result = run_just(just_env(HOME=str(tmp_path)), "--evaluate", "stack_owner")
+    assert result.stdout.strip() == f"{tmp_path}/repositories/srdp-hhs-demo-stack"
+
+
+@needs_just
+@pytest.mark.parametrize(
+    ("args", "sub"),
+    [
+        (["beelink-up"], "up --wait 0"),
+        (["beelink-up", "9"], "up --wait 9"),
+        (["beelink-run", "hhs-seed", "reset"], "run 'hhs-seed' reset"),
+        (["beelink-oidc"], "oidc"),
+        (["beelink-down"], "down"),
+        (["beelink-claim", "180"], "claim 180"),
+        (["beelink-release"], "release"),
+        (["beelink-status"], "status"),
+    ],
+)
+def test_public_recipe_calls_the_script(args, sub, tmp_path):
+    """Each public recipe passes the owner and its subcommand to the script."""
+    result = run_just(just_env(SRDP_STACK_OWNER=str(tmp_path)), "--dry-run", *args)
+    assert f"scripts/beelink_stack.py --owner '{tmp_path}' {sub}" in result.stderr
+
+
+@needs_just
+@pytest.mark.parametrize("recipe", ["hhs-up", "hhs-down"])
+def test_hhs_recipes_depend_on_the_guard(recipe):
+    """The guard is the first dependency of hhs-up and hhs-down."""
+    result = run_just(just_env(), "--dump", "--dump-format", "json")
+    dependencies = json.loads(result.stdout)["recipes"][recipe]["dependencies"]
+    assert dependencies[0]["recipe"] == "_refuse-stack-owner"
+
+
+@needs_just
+def test_guard_refuses_when_owner_exists(tmp_path):
+    """The guard fails and names beelink-up when the owner clone exists."""
+    result = run_just(just_env(SRDP_STACK_OWNER=str(tmp_path)), "_refuse-stack-owner")
+    assert result.returncode != 0
+    assert "beelink-up" in result.stderr
+
+
+@needs_just
+def test_guard_passes_without_owner(tmp_path):
+    """The guard passes when the owner clone does not exist."""
+    result = run_just(just_env(SRDP_STACK_OWNER=str(tmp_path / "absent")), "_refuse-stack-owner")
+    assert result.returncode == 0
