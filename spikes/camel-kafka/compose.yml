@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #95: Camel with Kafka, retries, dead-letter topic and replay.
+# A separate Compose project: it never touches the shared SRDP stack.
+name: srdp-camel-spike
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-camel: &camel
+  <<: *hardened
+  build: ./camel
+  image: srdp-camel-spike/camel:dev
+  read_only: true
+  tmpfs: [/tmp]
+  networks: [spike]
+  environment: &camel-env
+    CAMEL_SPIKE_PG_PASSWORD: ${CAMEL_SPIKE_PG_PASSWORD:?run just spike-camel-up or spike-camel-test}
+    SPIKE_MAX_POLL_INTERVAL_MS: ${SPIKE_MAX_POLL_INTERVAL_MS:-300000}
+    SPIKE_MAX_REDELIVERIES: ${SPIKE_MAX_REDELIVERIES:-5}
+    SPIKE_REDELIVERY_DELAY_MS: ${SPIKE_REDELIVERY_DELAY_MS:-2000}
+    SPIKE_EAGER: ${SPIKE_EAGER:-false}
+    SPIKE_COMPLETION_EAGER: ${SPIKE_COMPLETION_EAGER:-true}
+    SPIKE_REMOVE_ON_FAILURE: ${SPIKE_REMOVE_ON_FAILURE:-true}
+    OTEL_SERVICE_NAME: camel-spike
+    OTEL_TRACES_EXPORTER: none
+    OTEL_METRICS_EXPORTER: none
+    OTEL_LOGS_EXPORTER: none
+
+services:
+  kafka:
+    <<: *hardened
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    networks: [spike]
+    tmpfs: [/tmp]
+    environment:
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_NODE_ID: "1"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_LOG_DIRS: /opt/kafka/logs
+      KAFKA_HEAP_OPTS: -Xmx256m -Xms256m
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+      KAFKA_GC_LOG_OPTS: -Xlog:disable -Xlog:all=warning:stderr
+    volumes:
+      - kafka-data:/opt/kafka/logs
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+  kafka-init:
+    <<: *hardened
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    entrypoint: ["bash", "/usr/local/bin/kafka-init.sh"]
+    restart: on-failure
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [spike]
+    environment:
+      BOOTSTRAP: kafka:9092
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+    volumes:
+      - ./kafka-init.sh:/usr/local/bin/kafka-init.sh:ro,z
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  postgres:
+    image: dhi.io/postgres:18-alpine@sha256:8bffc47fc01fbad9a7346bb6ec483363bbf1731bf21e2981e4f18630a10bac75
+    networks: [spike]
+    environment:
+      POSTGRES_USER: spike
+      POSTGRES_DB: spike
+      POSTGRES_PASSWORD: ${CAMEL_SPIKE_PG_PASSWORD:?run just spike-camel-up or spike-camel-test}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "spike", "-d", "spike", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  receiver:
+    <<: *hardened
+    build: ./receiver
+    image: srdp-camel-spike/receiver:dev
+    read_only: true
+    networks: [spike]
+    environment:
+      RECEIVER_PG_PASSWORD: ${CAMEL_SPIKE_PG_PASSWORD:?run just spike-camel-up or spike-camel-test}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  camel:
+    <<: *camel
+    environment:
+      <<: *camel-env
+      CAMEL_MAIN_ROUTES_INCLUDE_PATTERN: classpath:routes/common.camel.yaml,classpath:routes/${SPIKE_DELIVER_ROUTE:-deliver}.camel.yaml
+      SPIKE_GROUP: camel-spike
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      receiver:
+        condition: service_healthy
+
+  camel-replay-dlt:
+    <<: *camel
+    profiles: [replay]
+    environment:
+      <<: *camel-env
+      CAMEL_MAIN_ROUTES_INCLUDE_PATTERN: classpath:routes/replay-dlt.camel.yaml
+      SPIKE_GROUP: camel-spike-replay-dlt
+
+  camel-replay-main:
+    <<: *camel
+    profiles: [replay]
+    environment:
+      <<: *camel-env
+      CAMEL_MAIN_ROUTES_INCLUDE_PATTERN: classpath:routes/common.camel.yaml,classpath:routes/deliver.camel.yaml
+      SPIKE_GROUP: camel-spike-replay-main
+
+networks:
+  spike:
+    internal: true
+
+volumes:
+  kafka-data:
+  postgres-data:

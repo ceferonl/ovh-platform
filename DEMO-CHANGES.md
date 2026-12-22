@@ -66,3 +66,9 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `src/srdp/io/ducklake.py`, `tests/io/test_ducklake.py` | `SET pg_pool_max_connections = 64` vóór de `ATTACH` in `_prepare_connection`, met een test die de volgorde controleert | zonder de fix zakt de API in vanaf ~16 gelijktijdige aanroepen (spec §5) | ja (upstream #204) |
 | `Justfile` | recept `docker-tls` kopieert de mkcert-root-CA naar `deploy/docker/certs/mkcert-root-ca.pem` | de API mount de CA read-only en verifieert daarmee de TLS-verbinding naar de JWKS-bron, zonder `insecure` (#26) | nee |
 | `pyproject.toml`, `uv.lock` | `pyjwt[crypto]` in de extra `api`, `jsonschema` in de groep `test`, `api` in `known-first-party` | de API valideert het JWT zelf, de contracttest valideert tegen de OEAPI-schema's, en de imports-gate kent de API-modules (#26) | nee |
+| `spikes/camel-kafka/` | nieuw: Compose-project `srdp-camel-spike` met Kafka, Postgres, een stub-ontvanger en Camel Main 4.22.3 met YAML-routes | spike #95: hoe Camel met Kafka omgaat bij retries, een dead-letter-topic en replay; los van de gedeelde stack en van pad A | nee |
+| `Justfile` | recepten `spike-camel-up`, `spike-camel-test` en `spike-camel-down`, met de klassieke builder | starten, testen en opruimen van de spike (#95); de gedeelde buildkit-container hing op pulls van dhi.io | nee |
+| `tests/spikes/test_camel_kafka.py` | nieuw: testgevallen T1-T9, alleen met `SRDP_SPIKE_CAMEL=1` | bewijst onder meer dat een replay van het dead-letter-topic precies één keer levert (#95) | nee |
+| `tests/deploy/test_pinning.py` | controleert ook `spikes/*/compose.yml` | de spike-images staan ook op digest (#95) | nee |
+| `pyproject.toml` | `INP001` uit voor `spikes/**/*.py` | de stub-ontvanger is een los script in een eigen image (#95) | nee |
+| `docs/research/2026-12-22-camel-kafka-spike.md` | nieuw: spike-notitie | versies, resultaten per testgeval en aanbevolen instellingen (#95) | nee |
