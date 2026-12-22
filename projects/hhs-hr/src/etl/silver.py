@@ -238,17 +238,28 @@ def clean_organisations(bronze: pl.DataFrame, persons: pl.DataFrame) -> SilverSp
         _clean_text("kostenplaats").alias("c_kostenplaats"),
         _clean_text("leidinggevende_id").alias("c_leidinggevende_id"),
     )
-    unit_ids = versions["c_org_unit_id"].drop_nulls().unique().implode()
     manager_ids = persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
-    rules = {
+    own_rules = {
         "org_unit_id_missing": pl.col("c_org_unit_id").is_null(),
         "name_missing": pl.col("c_naam").is_null(),
         "type_unknown": ~pl.col("c_type").fill_null("").is_in(ORGANISATION_TYPES),
         "cost_centre_missing": pl.col("c_kostenplaats").is_null(),
-        # A null parent is the top unit.
-        "parent_unknown": pl.col("c_parent_id").is_not_null() & ~pl.col("c_parent_id").is_in(unit_ids),
+    }
+    manager_rule = {
         # A null manager is a violation: the model requires a manager from hr_person.
         "manager_unknown": ~pl.col("c_leidinggevende_id").fill_null("").is_in(manager_ids),
+    }
+    valid_unit_ids = (
+        versions.filter(first_failed_rule({**own_rules, **manager_rule}).is_null())["c_org_unit_id"]
+        .drop_nulls()
+        .unique()
+        .implode()
+    )
+    rules = {
+        **own_rules,
+        # A null parent is the top unit.
+        "parent_unknown": pl.col("c_parent_id").is_not_null() & ~pl.col("c_parent_id").is_in(valid_unit_ids),
+        **manager_rule,
     }
     split = _split_rules(bronze, versions, rules, "c_org_unit_id")
     return SilverSplit(valid=_organisation_columns(split.valid), rejected=split.rejected)
