@@ -188,8 +188,8 @@ def clean_organisations(bronze: pl.DataFrame, persons: pl.DataFrame) -> SilverSp
         _clean_text("kostenplaats").alias("c_kostenplaats"),
         _clean_text("leidinggevende_id").alias("c_leidinggevende_id"),
     )
-    unit_ids = versions["c_org_unit_id"].drop_nulls().unique()
-    manager_ids = persons["primaryCode"].struct.field("code").drop_nulls().unique()
+    unit_ids = versions["c_org_unit_id"].drop_nulls().unique().implode()
+    manager_ids = persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
     rules = {
         "org_unit_id_missing": pl.col("c_org_unit_id").is_null(),
         "name_missing": pl.col("c_naam").is_null(),
@@ -242,14 +242,15 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
     """
     latest_persons = latest_versions(persons, "personId", ["modified_at"])
     latest_units = latest_versions(organisations, "organisationId", ["modified_at"])
-    person_codes = latest_persons["primaryCode"].struct.field("code").drop_nulls().unique()
+    person_codes = latest_persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
     department_codes = (
         latest_units.filter(pl.col("organisationType") == DEPARTMENT_TYPE)["primaryCode"]
         .struct.field("code")
         .drop_nulls()
         .unique()
+        .implode()
     )
-    cost_centres = latest_units["otherCodes"].explode().struct.field("code").drop_nulls().unique()
+    cost_centres = latest_units["otherCodes"].explode().struct.field("code").drop_nulls().unique().implode()
     versions = bronze.with_columns(
         _clean_text("contract_id").alias("c_contract_id"),
         _clean_text("employee_id").alias("c_employee_id"),
