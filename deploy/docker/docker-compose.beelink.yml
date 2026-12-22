@@ -29,6 +29,7 @@ services:
       - "../../config/traefik/dynamic/local-tls.yml:/etc/traefik/dynamic/local-tls.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-oeapi.yml:/etc/traefik/dynamic/hhs-oeapi.yml:ro,z"
+      - "../../config/traefik/dynamic/hhs-openmetadata.yml:/etc/traefik/dynamic/hhs-openmetadata.yml:ro,z"
 
   # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
   # writable for the nonroot user (65532) that the images run as.

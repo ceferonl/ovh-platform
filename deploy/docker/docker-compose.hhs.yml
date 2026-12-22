@@ -2,6 +2,30 @@
 # Override for the HHs demo: the hhs-hr code location, the HR source database,
 # a larger Postgres connection limit, and the hhs-hr API image.
 # Start with `just hhs-up`; it also loads docker-compose.override.yml.
+# The openmetadata profile adds OpenMetadata as an opt-in catalog, see
+# docs/reference/srdp.md. just hhs-openmetadata-env sets the profile and the
+# OPENMETADATA_* secrets in deploy/docker/.env.
+
+# Database and index settings that the OpenMetadata server and its migration share.
+# The secrets default to empty, because Compose also interpolates inactive services.
+x-openmetadata-env: &openmetadata-env
+  DB_DRIVER_CLASS: org.postgresql.Driver
+  DB_SCHEME: postgresql
+  DB_PARAMS: "allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC"
+  DB_HOST: openmetadata-db
+  DB_PORT: "5432"
+  DB_USER: openmetadata
+  DB_USER_PASSWORD: "${OPENMETADATA_DB_PASSWORD:-}"
+  OM_DATABASE: openmetadata
+  SEARCH_TYPE: elasticsearch
+  ELASTICSEARCH_HOST: openmetadata-search
+  ELASTICSEARCH_PORT: "9200"
+  ELASTICSEARCH_SCHEME: http
+  PIPELINE_SERVICE_CLIENT_ENABLED: "false"
+  AUTHENTICATION_ENABLE_SELF_SIGNUP: "false"
+  FERNET_KEY: "${OPENMETADATA_FERNET_KEY:-}"
+  OPENMETADATA_HEAP_OPTS: "-Xmx1G -Xms1G"
+
 services:
   postgres:
     command: ["postgres", "-c", "max_connections=200"]
@@ -51,6 +75,10 @@ services:
       # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
       OPENSSL_armcap: "0"
       DLT_DATA_DIR: /var/lib/dlt
+      # The OpenMetadata sensor stays off until OPENMETADATA_ENABLED is true.
+      OPENMETADATA_ENABLED: "${OPENMETADATA_ENABLED:-false}"
+      OPENMETADATA_URL: http://openmetadata:8585
+      OPENMETADATA_ADMIN_PASSWORD: "${OPENMETADATA_ADMIN_PASSWORD:-}"
     # dlt keeps its local working directory here, with pending load packages. A run
     # that stops mid-load finishes those packages after a restart and does not append
     # the same rows twice. dlt restores the cursor from bronze._dlt_pipeline_state.
@@ -85,6 +113,7 @@ services:
     volumes:
       - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro"
       - "../../config/traefik/dynamic/hhs-oeapi.yml:/etc/traefik/dynamic/hhs-oeapi.yml:ro"
+      - "../../config/traefik/dynamic/hhs-openmetadata.yml:/etc/traefik/dynamic/hhs-openmetadata.yml:ro"
     depends_on:
       zitadel-trusted-domain:
         condition: service_completed_successfully
@@ -157,7 +186,99 @@ services:
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 
+  # ---------------------------------------------
+  # OpenMetadata: opt-in catalog, only with the openmetadata profile
+  # (COMPOSE_PROFILES=openmetadata). No service publishes a host port, and no
+  # other service depends on these. Traefik reaches the server through
+  # config/traefik/dynamic/hhs-openmetadata.yml, behind the SRDP login.
+  # ---------------------------------------------
+  # The database and the index stay on their own network, because the index
+  # runs without its own security.
+  openmetadata-db:
+    profiles: [openmetadata]
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    container_name: srdp-openmetadata-db
+    environment:
+      POSTGRES_DB: openmetadata
+      POSTGRES_USER: openmetadata
+      POSTGRES_PASSWORD: "${OPENMETADATA_DB_PASSWORD:-}"
+    networks:
+      - openmetadata
+    volumes:
+      - openmetadata-db-data:/var/lib/postgresql:rw
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "openmetadata", "-d", "openmetadata"]
+      interval: 5s
+      retries: 10
+
+  openmetadata-search:
+    profiles: [openmetadata]
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.3.0@sha256:4f6bdcb742e892539c6ac49b0dd3e4e182e90218546e8c6a22db378c344acb60
+    container_name: srdp-openmetadata-search
+    security_opt: [no-new-privileges:true]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms1024m -Xmx1024m"
+    networks:
+      - openmetadata
+    volumes:
+      - openmetadata-search-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: "curl -s http://localhost:9200/_cluster/health?pretty | grep status | grep -qE 'green|yellow' || exit 1"
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # One-off service: it creates or updates the schema, then exits with code 0.
+  openmetadata-migrate:
+    profiles: [openmetadata]
+    image: docker.io/openmetadata/server:2.1.2@sha256:0a9eebfc52f076373d3e4b2fb7cc9986b638f0ee3d75a2ef532ee3eee2ced515
+    container_name: srdp-openmetadata-migrate
+    user: "65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: /bin/bash
+    command: ["./bootstrap/openmetadata-ops.sh", "migrate"]
+    environment: *openmetadata-env
+    networks:
+      - openmetadata
+    depends_on:
+      openmetadata-db:
+        condition: service_healthy
+      openmetadata-search:
+        condition: service_healthy
+
+  # The server writes to /opt/openmetadata/logs, so it has no read_only.
+  openmetadata:
+    profiles: [openmetadata]
+    image: docker.io/openmetadata/server:2.1.2@sha256:0a9eebfc52f076373d3e4b2fb7cc9986b638f0ee3d75a2ef532ee3eee2ced515
+    container_name: srdp-openmetadata
+    user: "65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment: *openmetadata-env
+    networks:
+      - openmetadata
+      - app
+      - db
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8586/healthcheck"]
+    depends_on:
+      openmetadata-search:
+        condition: service_healthy
+      openmetadata-migrate:
+        condition: service_completed_successfully
+
+networks:
+  openmetadata:
+    name: srdp-openmetadata
+
 volumes:
   hr-source-data:
   dlt-state:
     name: srdp-dlt-state
+  openmetadata-db-data:
+    name: srdp-openmetadata-db-data
+  openmetadata-search-data:
+    name: srdp-openmetadata-search-data
