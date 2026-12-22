@@ -228,15 +228,21 @@ Die regels blijven bij zilver, waar het event later landt.
 
 ### 6.3 De afzender
 
-`soap-stub` is een Java-client op CXF met `WSS4JOutInterceptor`, uit dezelfde Maven-build als Camel *(eigen keuze in de brainstorm, niet tegengesproken)*.
+`soap-stub` is een Java-client uit dezelfde Maven-build als Camel *(eigen keuze in de brainstorm, niet tegengesproken)*.
+Hij bouwt het SOAP-verzoek met de DOM-API van WSS4J (`WSSecHeader`, `WSSecTimestamp`, `WSSecSignature`) en verstuurt het met `java.net.http.HttpClient` *(afwijking, besloten in het plan)*.
+Zo tekent dezelfde WSS4J als bij Camel, en vragen de gevallen `tampered`, `body-not-signed`, `expired` en `doctype` geen eigen CXF-interceptors.
 Python `zeep` zou native `xmlsec` vragen in de image op `dhi.io/python`.
 De afzender tekent met RSA-SHA256 over de SOAP-body en een `Timestamp`, met een `BinarySecurityToken` met het certificaat.
 
 De afzender is een eenmalig commando: `send <geval>`.
 Het geval kiest het bericht uit §10.
-De afzender schrijft het antwoord of de fault naar stdout, zonder de inhoud van het bericht.
+De afzender schrijft eerst `bericht_id=<uuid>` naar stdout.
+Daarna schrijft hij per verzoek één regel `status=<http-status> fault=<faultcode|->`, zonder de inhoud van het bericht.
+Zonder SOAP-antwoord is die regel `status=- fault=-`.
 De exitcode is 0 bij een bevestiging, 2 bij een fault met de code `Client` of een WS-Security-code, 3 bij een fault met de code `Server`, en 4 bij een transportfout zonder SOAP-antwoord, zoals een timeout *(eigen keuze na spec-review, r1-f2)*.
-De `ReceiveTimeout` van de afzender is 30 seconde, onder de standaard van 60 seconde van CXF (review r1-f2, `http-conf.xsd` in CXF 4.2.3).
+Bij een fout in het gebruik, de instellingen of de keystore stopt de afzender met exitcode 1, vóór hij iets verstuurt.
+Bij meer verzoeken, zoals bij `resend`, is de exitcode de hoogste van alle verzoeken.
+De verbindings- en antwoordtimeout van de `HttpClient` is 30 seconde (code, `SendCommand.java:31`).
 
 ## 7. Camel
 
@@ -269,7 +275,7 @@ In `RAW`-modus verwijdert CXF een deel van de interceptors en is er geen SOAP-ve
 
 De in-keten heeft drie interceptors.
 
-1. `RawRequestCaptureInterceptor` in de fase `RECEIVE` leest het verzoek in een `CachedOutputStream`, bewaart de bytes op de CXF-exchange en zet een nieuwe stream terug. Een verzoek boven 256 KiB weigert hij met de reden `message_too_large` *(eigen keuze)*.
+1. `RawRequestCaptureInterceptor` in de fase `RECEIVE` leest met `readNBytes` hoogstens de grens plus één byte in een `byte[]`, bewaart die bytes op de CXF-exchange en zet een `ByteArrayInputStream` terug. Een verzoek boven 256 KiB weigert hij met de reden `message_too_large`, zonder de rest van het verzoek te lezen *(eigen keuze)*.
 2. `WSS4JInInterceptor` met `action=Timestamp Signature` en `signatureVerificationPropRefId`, dat naar Merlin-properties met de truststore wijst (docs, `ConfigurationConstants.java:74`, `:92` en `:322` in WSS4J 4.0.1; `Merlin.java:82`). `timeToLive` en `futureTimeToLive` houden de standaard van 300 en 60 seconde (docs, `ConfigurationConstants.java:918-936`).
 3. `DefaultCryptoCoverageChecker` eist dat de SOAP-body en de `Timestamp` getekend zijn (code, `DefaultCryptoCoverageChecker.java:29-69` in CXF 4.2.3). Zonder deze controle is een bericht met een geldige handtekening over een ander element ook geldig. CXF noemt dat signature wrapping (docs, [CXF THREAT_MODEL.md](https://github.com/apache/cxf/blob/main/THREAT_MODEL.md), §9 en §11).
 
@@ -480,7 +486,9 @@ De XSLT-test vergelijkt de JSON voor T1 en voor elke waarde van `Contracttype`.
 De module slaat over zonder Docker of zonder `SRDP_PAD_D_SOAP=1`, zodat de commit-gate hem niet draait, zoals spike #95 (docs, concept #95-spec §7).
 De test start de afzender met het recept `hhs-soap-send` (§13), op de Beelink via `just beelink-run hhs-soap-send <geval>` *(eigen keuze na spec-review, r1-f7)*.
 Hij leest beide topics met `kafka-console-consumer.sh` in de container `kafka`, als `admin`, met `--property print.headers=true`.
-Hij leest elk topic vanaf de offset die hij vóór het geval vastlegde.
+Hij leest elk topic vanaf het begin, met een timeout, en houdt alleen de records van het `BerichtId` van het geval over *(afwijking, besloten in het plan)*.
+Een event herkent hij aan `ce_id`, een record op de dead-letter-topic aan het `BerichtId` in de value.
+Zo is er geen recept voor offsets nodig.
 Het admin-wachtwoord komt niet in de uitvoer of in een logregel.
 
 `tests/deploy/` krijgt tests voor de harding van `camel` en `soap-stub`, de afwezigheid van poorten en de digests (§12).
