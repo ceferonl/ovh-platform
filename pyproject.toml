@@ -50,6 +50,7 @@ dbt = [
     "dbt-duckdb>=1.11.0",
 ]
 hhs = [
+    "confluent-kafka>=2.16.2",
     "dlt[ducklake]",
     "faker>=40.83.0",
 ]

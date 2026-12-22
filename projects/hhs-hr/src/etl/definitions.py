@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-success sensor, run-failure sensor and lineage sensor, and the freshness checks of gold and platinum with their freshness sensor."""
+"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-success sensor, run-failure sensor and lineage sensor, and the freshness checks of gold and platinum with their freshness sensor. With ``HR_CDC_BOOTSTRAP_SERVERS`` set it also holds the CDC assets with their job and schedule."""
+
+import os
+from functools import partial
 
 import dagster as dg
 
+from etl.cdc import CdcSettings, kafka_consumer, make_cdc_assets
 from etl.freshness import FRESHNESS_CHECKS, hhs_hr_freshness_sensor
 from etl.gold import GOLD_ASSETS
 from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
 from etl.lineage import LineageSettings, make_lineage_sensor
 from etl.orchestration import (
+    hhs_hr_cdc_job,
+    hhs_hr_cdc_schedule,
     hhs_hr_chain_job,
     hhs_hr_chain_schedule,
     hhs_hr_run_failure_sensor,
@@ -25,6 +31,8 @@ def _build_definitions() -> dg.Definitions:
     ducklake = DuckLakeSettings()
     lineage = LineageSettings()
     s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
+    cdc = CdcSettings() if os.environ.get("HR_CDC_BOOTSTRAP_SERVERS") else None
+    cdc_assets = make_cdc_assets(partial(kafka_consumer, cdc), ducklake, s3) if cdc is not None else []
     return dg.Definitions(
         assets=[
             make_hr_assets(SourceSettings(), ducklake, s3),
@@ -32,10 +40,11 @@ def _build_definitions() -> dg.Definitions:
             *QUARANTINE_ASSETS,
             *GOLD_ASSETS,
             *PLATINUM_ASSETS,
+            *cdc_assets,
         ],
         asset_checks=[*FRESHNESS_CHECKS],
-        jobs=[hhs_hr_chain_job],
-        schedules=[hhs_hr_chain_schedule],
+        jobs=[hhs_hr_chain_job, *([hhs_hr_cdc_job] if cdc_assets else [])],
+        schedules=[hhs_hr_chain_schedule, *([hhs_hr_cdc_schedule] if cdc_assets else [])],
         sensors=[
             hhs_hr_run_success_sensor,
             hhs_hr_run_failure_sensor,

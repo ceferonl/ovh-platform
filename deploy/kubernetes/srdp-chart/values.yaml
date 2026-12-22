@@ -69,7 +69,20 @@ zitadel-db:
     image:
       repository: bitnami/postgres-exporter
       digest: sha256:31efbed2026b64817b7f2ec54d6b2ec18e007e6229666320e0a45d66134d7ee7
+  # The subchart runs OpenSSL in FIPS mode, which rejects X25519 from the
+  # PostgreSQL 18 default, so the server does not start with that default.
+  readReplicas:
+    extendedConfiguration: &postgres-fips-tls-groups |
+      ssl_groups = 'prime256v1'
+    # The first base backup waits for a checkpoint of up to 4.5 minutes. Without
+    # this probe the liveness probe restarts the replica before it is done.
+    startupProbe:
+      enabled: true
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 60
   primary:
+    extendedConfiguration: *postgres-fips-tls-groups
     # Bitnami's default resourcesPreset ("nano", 192Mi limit) gets the
     # primary OOMKilled once four databases and their clients connect.
     resources:

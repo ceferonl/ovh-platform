@@ -1,7 +1,9 @@
 """Check the OVHcloud reference deployment files offline, without credentials."""
 
+import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -80,17 +82,38 @@ READER_ACTIONS = {"s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"}
 SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig")
 
 
+def policy_actions(policy: str) -> set[str]:
+    """Return the actions of every statement in an HCL S3 policy."""
+    values = re.findall(r'\bAction\s*=\s*(\[[^\]]*\]|"[^"]*")', policy)
+    return {action for value in values for action in re.findall(r'"([^"]+)"', value)}
+
+
+def test_policy_actions_reads_all_statements() -> None:
+    """A write action in a second statement counts, as a list and as a string."""
+    policy = """
+      Statement = [
+        { Action = ["s3:GetObject"] },
+        { Action = ["s3:PutObject"] },
+        { Action = "s3:DeleteObject" },
+      ]
+    """
+    assert policy_actions(policy) == {"s3:GetObject", "s3:PutObject", "s3:DeleteObject"}
+
+
 def test_ducklake_reader_policy_is_read_only() -> None:
     """The reader S3 policy allows only the three read actions."""
     storage = (OVHCLOUD_DIR / "storage.tf").read_text()
     reader = re.search(r'"ovh_cloud_project_user_s3_policy" "ducklake_reader" \{.*?\n\}', storage, re.DOTALL)
     assert reader
-    actions = re.search(r"Action\s*=\s*\[([^\]]*)\]", reader[0])
-    assert actions
-    assert set(re.findall(r'"([^"]+)"', actions[1])) == READER_ACTIONS
+    assert "NotAction" not in reader[0]
+    assert policy_actions(reader[0]) == READER_ACTIONS
 
 
-@pytest.mark.parametrize("stack", [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap"], ids=["main", "bootstrap"])
+@pytest.mark.parametrize(
+    "stack",
+    [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap", OVHCLOUD_DIR / "iceberg-spike"],
+    ids=["main", "bootstrap", "iceberg-spike"],
+)
 def test_secret_outputs_are_sensitive(stack: Path) -> None:
     """Every output with key, secret or kubeconfig in its name has sensitive = true."""
     outputs = re.findall(r'^output "(\w+)" \{(.*?)^\}', (stack / "outputs.tf").read_text(), re.DOTALL | re.MULTILINE)
@@ -98,6 +121,36 @@ def test_secret_outputs_are_sensitive(stack: Path) -> None:
     assert secret_outputs
     exposed = [name for name, body in secret_outputs if not re.search(r"^\s*sensitive\s*=\s*true$", body, re.MULTILINE)]
     assert not exposed, exposed
+
+
+ICEBERG_SPIKE_DIR = OVHCLOUD_DIR / "iceberg-spike"
+
+
+def test_iceberg_spike_policy_is_bucket_only() -> None:
+    """The S3 policy of the Iceberg spike user names only the spike bucket and its objects."""
+    main = (ICEBERG_SPIKE_DIR / "main.tf").read_text()
+    resources = re.search(r"Resource\s*=\s*\[([^\]]*)\]", main)
+    assert resources
+    assert re.findall(r'"([^"]+)"', resources[1]) == [
+        "arn:aws:s3:::${local.iceberg_bucket}",
+        "arn:aws:s3:::${local.iceberg_bucket}/*",
+    ]
+
+
+@pytest.mark.parametrize("recipe", ["iceberg-spike-bucket", "iceberg-spike-destroy"])
+def test_iceberg_spike_state_is_private(recipe: str) -> None:
+    """The spike recipes keep the state in ~/.config/srdp-hhs and write it with umask 077."""
+    shown = run_just("--show", recipe)
+    assert "deploy/opentofu/ovhcloud/iceberg-spike" in shown
+    assert "$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" in shown
+    assert "umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike" in shown
+
+
+def test_iceberg_spike_keys_go_to_secrets_file() -> None:
+    """The spike recipe writes the S3 keys to iceberg-spike.secrets with mode 600, not to stdout."""
+    recipe = run_just("--show", "iceberg-spike-bucket")
+    assert "$HOME/.config/srdp-hhs/iceberg-spike.secrets" in recipe
+    assert "chmod 600" in recipe
 
 
 PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig"]
@@ -124,6 +177,60 @@ def test_kubeconfig_is_in_the_ovhcloud_stack() -> None:
 def test_prod_recipe_runs_in_ovhcloud_stack(recipe: str) -> None:
     """Each recipe that runs tofu works in the OVHcloud stack."""
     assert "deploy/opentofu/ovhcloud" in run_just("--show", recipe)
+
+
+def write_stub(path: Path, body: str) -> None:
+    """Write an executable shell script that stands in for a cloud tool."""
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+@pytest.mark.parametrize(
+    ("get", "wait_code", "waits", "exit_code"),
+    [("echo pv/a", 0, 1, 0), ("echo pv/a", 1, 1, 1), ("true", 0, 0, 0), ("exit 1", 0, 0, 1)],
+)
+def test_uninstall_waits_for_volumes(tmp_path: Path, get: str, wait_code: int, waits: int, exit_code: int) -> None:
+    """A volume that outlives the cluster keeps costing money, so a timeout fails the recipe."""
+    calls = tmp_path / "calls"
+    kubeconfig = tmp_path / "kubeconfig.yaml"
+    kubeconfig.touch()
+    write_stub(tmp_path / "helm", "exit 0")
+    write_stub(tmp_path / "sleep", f'echo "sleep $*" >> "{calls}"')
+    write_stub(
+        tmp_path / "kubectl",
+        f'echo "kubectl $*" >> "{calls}"\ncase "$1" in get) {get};; wait) exit {wait_code};; esac',
+    )
+    result = subprocess.run(  # noqa: S603
+        ["just", f"kubeconfig={kubeconfig}", "prod-uninstall"],  # noqa: S607
+        cwd=REPO_ROOT,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    log = calls.read_text().splitlines()
+    assert result.returncode == exit_code, result.stderr
+    assert "sleep 90" in log
+    assert sum(call.startswith("kubectl wait --for=delete pv --all") for call in log) == waits
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+def test_bootstrap_state_is_private(tmp_path: Path) -> None:
+    """The bootstrap state holds S3 keys, so only the operator can read it."""
+    for name in ("Justfile", "srdp.toml"):
+        shutil.copy(REPO_ROOT / name, tmp_path / name)
+    stack = tmp_path / "deploy" / "opentofu" / "ovhcloud"
+    (stack / "bootstrap").mkdir(parents=True)
+    (stack / "secrets.sh").touch()
+    write_stub(tmp_path / "tofu", f'echo state > "{tmp_path}/state"')
+    subprocess.run(
+        ["just", "prod-bootstrap"],  # noqa: S607
+        cwd=tmp_path,
+        env={**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        check=True,
+    )
+    assert stat.S_IMODE((tmp_path / "state").stat().st_mode) == 0o600
 
 
 def test_justfile_has_no_scaleway_recipe() -> None:
