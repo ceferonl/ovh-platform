@@ -218,7 +218,7 @@ class _Evaluation(BaseModel):
 
 class _CheckRow(BaseModel):
     runId: str  # noqa: N815
-    evaluation: _Evaluation
+    evaluation: _Evaluation | None = None
 
 
 def docker_runner(timeout_seconds: float = 120) -> Runner:
@@ -486,6 +486,9 @@ class Chain:
             msg = f"check {check_name} has no execution"
             raise StackError(msg)
         row = _CheckRow.model_validate(rows[0])
+        if row.evaluation is None:
+            msg = f"check {check_name} has no result yet in run {row.runId}"
+            raise StackError(msg)
         return CheckExecution(run_id=row.runId, success=row.evaluation.success, severity=row.evaluation.severity)
 
     def settle(self) -> None:

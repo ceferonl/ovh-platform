@@ -417,3 +417,11 @@ def test_graphql_errors_name_count_and_path() -> None:
     assert "1 error" in str(err.value)
     assert "launchRun" in str(err.value)
     assert "password" not in str(err.value)
+
+
+def test_check_without_evaluation_fails() -> None:
+    """A check execution without an evaluation is still running."""
+    graphql = FakeGraphQL()
+    graphql.add(CHECK_EXECUTIONS, {"assetCheckExecutions": [{"runId": "run-1", "evaluation": None}]})
+    with pytest.raises(StackError, match="run-1"):
+        make_chain(graphql, FakeClock()).latest_check(["gold"], "fresh")
