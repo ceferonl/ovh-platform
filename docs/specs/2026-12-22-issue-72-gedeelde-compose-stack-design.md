@@ -269,8 +269,9 @@ De inhoudelijke blokkades blijven.
 | #29 wacht op #25, #26, #27 en #64 | blijft | het demoscript loopt de hele keten door |
 
 De vier vervallen blokkades zijn op 2026-12-22 van GitHub gehaald in #85.
-De vijf blijvende blokkades staan er nog.
-Het open plan van #29 gebruikt de commando's uit §4.4, en de ontbrekende stap `just beelink-release` staat als comment op #29.
+De vier blijvende blokkades uit de tabel staan er nog, samen zeven relaties op GitHub.
+Het enige open plan dat de stack raakt, is dat van #29.
+Het mist de stap `just beelink-release`, en een comment op #29 vraagt die toe te voegen.
 
 De issues #19 tot en met #24 zijn al gesloten.
 Parallelle branches raken vaker dezelfde regels in `Justfile` en `DEMO-CHANGES.md`.
