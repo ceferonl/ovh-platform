@@ -53,3 +53,4 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `docs/adr/0015-operator-access.md` | twee Scaleway-voorbeelden neutraal, "Related" wijst naar ADR 0020 | volgt uit de vervanging van Scaleway (#55) | nee |
 | `docs/adr/0016-releases-and-delivery.md` | "Related" wijst naar ADR 0020 | volgt uit de vervanging van Scaleway (#55) | nee |
 | `docs/adr/0017-core-platform-and-reference-deployments.md` | paden en voorbeelden naar `ovhcloud`, ADR 0020 als provider-ADR | volgt uit de vervanging van Scaleway (#55) | nee |
+| `docs/reference/zitadel-entra.md` | Sectie "Controleren met de API" met de aanroepen zonder token, met `hhs-demo-norole` en met `USER_TOKEN`; *Automatic creation* uit zolang het Entra-account geen naam heeft; test van 2026-12-22 op de Beelink | De aanroepen en de loginfout zijn handmatig gecontroleerd (#28). De 401- en 403-body komt met P11 (#26). | nee |

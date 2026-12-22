@@ -10,6 +10,9 @@ OEAPI_DIR = REFERENCE_DIR / "oeapi-v6"
 OEAPI_TAG = "v6.0-rc.3"
 REFERENCE_POINTERS = ("oeapi-v6/", "oeapi-mapping.md", "hr-model.md", "srdp.md")
 REFERENCE_FILES = ("oeapi-v6/README.md", "oeapi-mapping.md", "hr-model.md", "srdp.md")
+ENTRA_DOC = REFERENCE_DIR / "zitadel-entra.md"
+ENTRA_API_SECTION = "## Controleren met de API"
+ENTRA_API_CALLS = ("hhs-demo-norole", "USER_TOKEN", "401", "403", "200")
 OEAPI_CITED_FILES = (
     "source/schemas/PersonId.yaml",
     "source/schemas/PersonProperties.yaml",
@@ -44,3 +47,12 @@ def test_oeapi_cited_file_is_pinned(path: str) -> None:
 def test_oeapi_readme_names_tag() -> None:
     """The pin README names the tag that the spec pins."""
     assert OEAPI_TAG in (OEAPI_DIR / "README.md").read_text(encoding="utf-8")
+
+
+def test_entra_doc_names_api_calls() -> None:
+    """The Entra doc has a section with the three AC calls and statuses."""
+    text = ENTRA_DOC.read_text(encoding="utf-8")
+    assert ENTRA_API_SECTION in text
+    section = text.split(ENTRA_API_SECTION, 1)[1]
+    for term in ENTRA_API_CALLS:
+        assert term in section

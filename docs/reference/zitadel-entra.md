@@ -106,6 +106,7 @@ Zitadel maakt bij de eerste login een eigen gebruiker aan.
 Je kent de rol `hr-reader` daarna met de hand toe in Zitadel.
 
 Getest op 2026-12-21 met Docker Compose, Zitadel `v4.11.1`, Login V2 en een Entra-test-tenant.
+Opnieuw getest op 2026-12-22 op de Beelink met rootless Podman, de stack `docker-compose.{yml,override,hhs,beelink}.yml`, Zitadel `v4.11.1` en Login V2.
 De login heeft de https-fix van #56 nodig.
 
 ### Gegevens van de app-registratie
@@ -149,22 +150,26 @@ Log daarom in als beheerder.
 4. Open *optional* en zet *Tenant Type* op `Tenant ID`.
 5. Vul bij *Tenant ID* de waarde `ENTRA_TENANT_ID` in.
 6. Zet *Email verified* aan, want de demo heeft geen SMTP om e-mail te verifiëren.
-7. Zet *Automatic creation* aan.
+7. Zet *Automatic creation* uit zolang het Entra-account geen voornaam en achternaam heeft.
 8. Klik op *Create*.
 9. Ga terug naar *Identity Providers*.
 10. Wijs de rij `Microsoft` aan en klik op het vinkje *set as available*.
 
 Een IdP zonder stap 10 staat niet op het loginscherm.
 
+Met *Automatic creation* aan mislukt de eerste login in Login V2 met "Login failed".
+`srdp-zitadel-login` logt dan `invalid SetHumanProfile.GivenName: value length must be between 1 and 200 runes`.
+Het Entra-account stuurt geen voornaam mee en Login V2 toont geen naamformulier.
+
 ### Inloggen met Entra
 
 1. Open `https://auth.srdp.localhost/ui/v2/login/loginname`.
 2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `hr-demo@<tenant>`.
 3. Accepteer bij de eerste login de gevraagde rechten van `srdp-hhs-demo-zitadel`.
-4. Vul voornaam en achternaam in als Zitadel daarom vraagt, en klik op *Continue*.
+4. Vul voornaam en achternaam in het formulier *Complete your data* in en klik op *Continue*.
 
-Zitadel vraagt om de naam als het Entra-account geen voornaam en achternaam heeft.
-*Automatic creation* slaat het formulier alleen over als Entra beide namen meestuurt.
+Zitadel toont dit formulier als *Automatic creation* uit staat.
+Met *Automatic creation* aan slaat Zitadel het formulier over, en de login mislukt als Entra geen voornaam meestuurt.
 
 ### De rol toekennen
 
@@ -181,7 +186,39 @@ Zitadel vraagt om de naam als het Entra-account geen voornaam en achternaam heef
 
 De functie `claims` staat in [Controleren](#controleren).
 `roles` bevat `hr-reader`, en `aud` bevat het project-id.
-Met dit token geeft `GET https://api.srdp.localhost/catalog/tables` status 200.
+Met dit token geeft `GET https://api.srdp.localhost/catalog/tables` status 200 (getest op 2026-12-22 op de Beelink).
 
 oauth2-proxy logt opnieuw in met de nieuwste Zitadel-sessie.
 Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stappen hierboven.
+
+## Controleren met de API
+
+De OEAPI-route met de JWT- en rolcontrole komt met P11 (#26).
+Die route bestaat nog niet.
+Vervang `<oeapi-route>` hieronder door haar pad zodra P11 klaar is.
+Tot dan heeft `/catalog/tables` geen rolcontrole, dus alleen de derde aanroep geeft nu het verwachte resultaat.
+
+Bewaar de waarden van de service accounts in `~/.config/srdp-hhs/zitadel-service-accounts.secrets`.
+De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
+Gebruik de functies `token` en `claims` uit [Controleren](#controleren).
+Zet het token van de Entra-gebruiker als `USER_TOKEN`, zoals hierboven staat.
+
+```bash
+API=https://api.srdp.localhost
+call() {
+  curl -4 -s -o /dev/null -w '%{http_code}\n' --cacert "$(mkcert -CAROOT)/rootCA.pem" "$@"
+}
+NOROLE_TOKEN="$(token "$CLIENT_ID_NO_ROLE" "$CLIENT_SECRET_NO_ROLE")"
+call "$API/<oeapi-route>"
+call -H "Authorization: Bearer $NOROLE_TOKEN" "$API/<oeapi-route>"
+call -H "Authorization: Bearer $USER_TOKEN" "$API/catalog/tables"
+```
+
+| Aanroep | Verwacht |
+|:---|:---|
+| Zonder token | 401 met een OEAPI-foutbody, na P11 |
+| Met het token van `hhs-demo-norole` | 403 met een OEAPI-foutbody, na P11 |
+| Met `USER_TOKEN` van de Entra-gebruiker met `hr-reader` | 200 |
+
+De derde aanroep gaf 200 op 2026-12-22 op de Beelink.
+De OEAPI-foutbody voor 401 en 403 is pas beschikbaar na P11.
