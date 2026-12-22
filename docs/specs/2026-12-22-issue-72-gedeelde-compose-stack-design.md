@@ -150,7 +150,7 @@ De recepten roepen het script aan met `uv run --no-project python`, het patroon 
 | Recept | Lease | Wat het doet |
 |---|---|---|
 | `beelink-up wait='0'` | neemt of verlengt | zet de commit van deze worktree op de stack (§4.2) |
-| `beelink-run recipe *args` | moet er zijn | draait `hhs-seed`, `hhs-demo` of een `hhs-check-*`-recept in de map van de eigenaar |
+| `beelink-run recipe *args` | moet er zijn | draait een `hhs-*`-recept in de map van de eigenaar, behalve `hhs-up` en `hhs-down` |
 | `beelink-oidc` | moet er zijn | draait `_beelink-oidc` bij de eigenaar |
 | `beelink-down` | neemt of verlengt | draait `_beelink-down` bij de eigenaar en maakt `deployed_commit` leeg |
 | `beelink-claim minutes='60'` | neemt of verlengt | wijzigt de stack niet |
@@ -179,6 +179,8 @@ Elke volgende gebruiker zet met `beelink-up` de eigen commit neer, dus een extra
 Wie `main` nodig heeft, zoals een close-check of de demo, draait `beelink-up` vanuit een worktree op `origin/main`.
 
 Lezen mag altijd en zonder lease, bijvoorbeeld met `docker ps` of `docker logs`.
+Een recept dat een log blijft volgen, zoals `hhs-events` uit #30, draait daarom buiten `beelink-run`, want anders houdt het de `flock` vast.
+De houder mag voor een storingstest een container stoppen en weer starten met `docker stop` en `docker start`, omdat de container en zijn image dan gelijk blijven.
 
 ### 4.5 Als de stack bezet is
 
@@ -279,7 +281,7 @@ Dat geeft gewone mergeconflicten en geen conflict op de stack.
 - Een stack-commando van de houder verlengt de lease, en maakt een langere claim nooit korter.
 - `beelink-up` zet de eigenaar op de commit van de worktree en laat `.env` staan.
 - `beelink-up` weigert bij niet gecommitte wijzigingen.
-- `beelink-run` weigert zonder lease, zonder geslaagde `up`, bij een afwijkende container en bij een ander recept dan `hhs-seed`, `hhs-demo` of `hhs-check-*`.
+- `beelink-run` weigert zonder lease, zonder geslaagde `up`, bij een afwijkende container en bij `hhs-up`, `hhs-down` en elk recept dat niet met `hhs-` begint.
 - Een mislukte `up` laat `deployed_commit` leeg.
 - Twee processen die tegelijk claimen, geven precies één houder.
 
