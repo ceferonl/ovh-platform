@@ -1,0 +1,542 @@
+"""Drive Dagster and read DuckLake through `docker exec`."""
+
+import json
+import subprocess
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Protocol
+
+import polars as pl
+from pydantic import BaseModel, ConfigDict, Field
+
+from etl.freshness import FRESHNESS_SENSOR_NAME
+from etl.orchestration import ACTIVE_RUN_STATUSES, CDC_SCHEDULE_NAME, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
+
+DAGSTER_CONTAINER = "srdp-dagster-code-hhs"
+API_CONTAINER = "srdp-api"
+REPOSITORY_TAG = ".dagster/repository"
+SENSOR_TAG = "dagster/sensor_name"
+RUN_WINDOW = 100
+SCHEDULE_NOT_FOUND = "ScheduleNotFoundError"
+ERROR_PREFIX = b"ERROR "
+TERMINAL_STATUSES = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
+
+# The script moves file descriptor 1 to stderr before any import, so that only the
+# Arrow stream reaches stdout. DuckDB prints its progress bar to file descriptor 1.
+READ_SCRIPT = """
+import json, os, sys
+out = os.fdopen(os.dup(1), "wb")
+os.dup2(2, 1)
+import pyarrow as pa
+from srdp.io.ducklake import setup_ducklake
+try:
+    request = json.load(sys.stdin)
+    conn = setup_ducklake()
+    table = conn.execute(request["sql"], request["params"]).to_arrow_table()
+    with pa.ipc.new_stream(out, table.schema) as writer:
+        writer.write_table(table)
+except Exception as err:
+    out.write(b"ERROR " + type(err).__name__.encode())
+finally:
+    out.flush()
+"""
+
+GRAPHQL_SCRIPT = """
+import sys, urllib.request
+request = urllib.request.Request(
+    "http://dagster-webserver:3000/graphql",
+    data=sys.stdin.buffer.read(),
+    headers={"Content-Type": "application/json"},
+)
+with urllib.request.urlopen(request, timeout=30) as response:
+    sys.stdout.write(response.read().decode())
+"""
+
+NOW_SCRIPT = "from datetime import UTC, datetime; print(datetime.now(UTC).isoformat())"
+
+LAUNCH_RUN = """
+mutation Launch($params: ExecutionParams!) {
+  launchRun(executionParams: $params) {
+    __typename
+    ... on LaunchRunSuccess { run { runId } }
+  }
+}
+"""
+
+RUN_STATUS = """
+query RunStatus($runId: ID!) {
+  runOrError(runId: $runId) {
+    __typename
+    ... on Run { runId status stepStats { stepKey status } }
+  }
+}
+"""
+
+ACTIVE_RUNS = """
+query ActiveRuns($filter: RunsFilter!) {
+  runsOrError(filter: $filter, limit: 1) {
+    __typename
+    ... on Runs { results { runId jobName } }
+  }
+}
+"""
+
+LOCATION_RUNS = """
+query LocationRuns($filter: RunsFilter!, $limit: Int!) {
+  runsOrError(filter: $filter, limit: $limit) {
+    __typename
+    ... on Runs { results { runId jobName tags { key value } } }
+  }
+}
+"""
+
+SCHEDULE_ID = """
+query ScheduleId($selector: ScheduleSelector!) {
+  scheduleOrError(scheduleSelector: $selector) {
+    __typename
+    ... on Schedule { scheduleState { id } }
+  }
+}
+"""
+
+STOP_SCHEDULE = """
+mutation StopSchedule($id: String!) {
+  stopRunningSchedule(id: $id) { __typename }
+}
+"""
+
+RESET_SCHEDULE = """
+mutation ResetSchedule($selector: ScheduleSelector!) {
+  resetSchedule(scheduleSelector: $selector) { __typename }
+}
+"""
+
+CHECK_EXECUTIONS = """
+query CheckExecutions($assetKey: AssetKeyInput!, $checkName: String!) {
+  assetCheckExecutions(assetKey: $assetKey, checkName: $checkName, limit: 1) {
+    runId
+    evaluation { success severity }
+  }
+}
+"""
+
+Runner = Callable[[Sequence[str], bytes | None], bytes]
+GraphQL = Callable[[str, Mapping[str, object]], Mapping[str, object]]
+
+
+class StackError(AssertionError):
+    """The stack did not do what the demo script needs."""
+
+
+class CommandError(StackError):
+    """A `docker` call ended with a non-zero exit code."""
+
+    def __init__(self, argv: Sequence[str], exit_code: int) -> None:
+        """Store the exit code and name the call without its input or output."""
+        super().__init__(f"docker {' '.join(argv)} exited with {exit_code}")
+        self.exit_code = exit_code
+
+
+class RunLimits(BaseModel):
+    """Timeouts of the Dagster calls in seconds."""
+
+    run_timeout: float = 600
+    idle_timeout: float = 600
+    poll_interval: float = 2
+    settle_seconds: float = 30
+
+
+class CheckExecution(BaseModel):
+    """Result of one asset check execution."""
+
+    run_id: str
+    success: bool
+    severity: str
+
+
+class Clock(Protocol):
+    """Source of time that a test can replace."""
+
+    def sleep(self, seconds: float) -> None:
+        """Wait for the given time."""
+        ...
+
+    def monotonic(self) -> float:
+        """Return a monotonic time in seconds."""
+        ...
+
+
+class _Typed(BaseModel):
+    """GraphQL object with its `__typename`."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    typename: str = Field(alias="__typename")
+
+
+class _RunId(BaseModel):
+    runId: str  # noqa: N815
+
+
+class _LaunchResult(_Typed):
+    run: _RunId | None = None
+
+
+class _Step(BaseModel):
+    stepKey: str  # noqa: N815
+    status: str
+
+
+class _RunState(_Typed):
+    runId: str = ""  # noqa: N815
+    status: str = ""
+    stepStats: list[_Step] = []  # noqa: N815
+
+
+class _Tag(BaseModel):
+    key: str
+    value: str
+
+
+class _RunSummary(BaseModel):
+    runId: str  # noqa: N815
+    jobName: str = ""  # noqa: N815
+    tags: list[_Tag] = []
+
+
+class _Runs(_Typed):
+    results: list[_RunSummary] = []
+
+
+class _StateId(BaseModel):
+    id: str
+
+
+class _Schedule(_Typed):
+    scheduleState: _StateId | None = None  # noqa: N815
+
+
+class _Evaluation(BaseModel):
+    success: bool
+    severity: str
+
+
+class _CheckRow(BaseModel):
+    runId: str  # noqa: N815
+    evaluation: _Evaluation | None = None
+
+
+def docker_runner(timeout_seconds: float = 120) -> Runner:
+    """Build a runner that calls the `docker` CLI.
+
+    Args:
+        timeout_seconds: Time limit of one call.
+
+    Returns:
+        A function that takes the argv after `docker` and stdin, and returns stdout.
+    """
+
+    def run(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        try:
+            done = subprocess.run(  # noqa: S603
+                ["docker", *argv],  # noqa: S607
+                input=stdin,
+                capture_output=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as err:
+            msg = f"docker {' '.join(argv)} timed out after {timeout_seconds} s"
+            raise StackError(msg) from err
+        if done.returncode != 0:
+            raise CommandError(argv, done.returncode)
+        return done.stdout
+
+    return run
+
+
+def seed(runner: Runner, command: str) -> None:
+    """Run `python -m seed <command>` in the Dagster code container.
+
+    Args:
+        runner: Runner that calls `docker`.
+        command: Seed command, such as `reset`.
+
+    Raises:
+        StackError: The seed command failed.
+    """
+    try:
+        runner(["exec", DAGSTER_CONTAINER, "python", "-m", "seed", command], None)
+    except StackError as err:
+        code = err.exit_code if isinstance(err, CommandError) else "timeout"
+        msg = f"seed {command} failed with exit code {code}. Run `just hhs-seed {command}` to see the error."
+        raise StackError(msg) from err
+
+
+def read_frame(runner: Runner, sql: str, params: Sequence[str | int]) -> pl.DataFrame:
+    """Run one DuckLake query in the API container.
+
+    Args:
+        runner: Runner that calls `docker`.
+        sql: Query with `?` placeholders.
+        params: Values for the placeholders.
+
+    Returns:
+        The query result.
+
+    Raises:
+        StackError: The query failed. The message names the error class only.
+    """
+    request = json.dumps({"sql": sql, "params": list(params)}).encode()
+    out = runner(["exec", "-i", API_CONTAINER, "python", "-c", READ_SCRIPT], request)
+    if out.startswith(ERROR_PREFIX):
+        msg = f"DuckLake query failed: {out[len(ERROR_PREFIX) :].decode().strip()}"
+        raise StackError(msg)
+    return pl.read_ipc_stream(out)
+
+
+def container_now(runner: Runner) -> datetime:
+    """Return the current UTC time of the Dagster code container.
+
+    Args:
+        runner: Runner that calls `docker`.
+
+    Returns:
+        A timezone-aware time.
+    """
+    out = runner(["exec", DAGSTER_CONTAINER, "python", "-c", NOW_SCRIPT], None)
+    return datetime.fromisoformat(out.decode().strip())
+
+
+def docker_graphql(runner: Runner) -> GraphQL:
+    """Build a GraphQL caller that posts from inside the Dagster code container.
+
+    Args:
+        runner: Runner that calls `docker`.
+
+    Returns:
+        A function that takes a document and variables, and returns `data`.
+    """
+
+    def call(document: str, variables: Mapping[str, object]) -> Mapping[str, object]:
+        request = json.dumps({"query": document, "variables": variables}).encode()
+        out = runner(["exec", "-i", DAGSTER_CONTAINER, "python", "-c", GRAPHQL_SCRIPT], request)
+        body = json.loads(out)
+        errors = body.get("errors")
+        if errors:
+            path = errors[0].get("path")
+            msg = f"GraphQL returned {len(errors)} error(s), first path: {path}"
+            raise StackError(msg)
+        return body["data"]
+
+    return call
+
+
+def _check_typename(result: _Typed, expected: str, action: str) -> None:
+    if result.typename != expected:
+        msg = f"{action} returned {result.typename}"
+        raise StackError(msg)
+
+
+class Chain:
+    """Start and watch the HHs chain job and the schedules of its code location."""
+
+    def __init__(self, graphql: GraphQL, limits: RunLimits, clock: Clock) -> None:
+        """Store the GraphQL caller, the timeouts and the clock."""
+        self._graphql = graphql
+        self._limits = limits
+        self._clock = clock
+
+    @staticmethod
+    def _location_filter() -> dict[str, object]:
+        return {"tags": [{"key": REPOSITORY_TAG, "value": f"{REPOSITORY_NAME}@{CODE_LOCATION_NAME}"}]}
+
+    @staticmethod
+    def _schedule_selector(name: str) -> dict[str, str]:
+        return {
+            "repositoryLocationName": CODE_LOCATION_NAME,
+            "repositoryName": REPOSITORY_NAME,
+            "scheduleName": name,
+        }
+
+    def pause_schedule(self, name: str) -> bool:
+        """Stop a schedule of the code location.
+
+        Args:
+            name: Name of the schedule.
+
+        Returns:
+            False when the schedule is the CDC schedule and the stack runs without the CDC overlay.
+
+        Raises:
+            StackError: Dagster did not return the success type.
+        """
+        selector = {"selector": self._schedule_selector(name)}
+        found = _Schedule.model_validate(self._graphql(SCHEDULE_ID, selector)["scheduleOrError"])
+        if name == CDC_SCHEDULE_NAME and found.typename == SCHEDULE_NOT_FOUND:
+            return False
+        _check_typename(found, "Schedule", "scheduleOrError")
+        if found.scheduleState is None:
+            msg = "scheduleOrError returned no scheduleState"
+            raise StackError(msg)
+        stopped = self._graphql(STOP_SCHEDULE, {"id": found.scheduleState.id})
+        result = _Typed.model_validate(stopped["stopRunningSchedule"])
+        _check_typename(result, "ScheduleStateResult", "stopRunningSchedule")
+        return True
+
+    def resume_schedule(self, name: str) -> None:
+        """Reset a schedule of the code location to the state in the code.
+
+        Args:
+            name: Name of the schedule.
+
+        Raises:
+            StackError: Dagster did not return the success type.
+        """
+        reset = self._graphql(RESET_SCHEDULE, {"selector": self._schedule_selector(name)})
+        result = _Typed.model_validate(reset["resetSchedule"])
+        _check_typename(result, "ScheduleStateResult", "resetSchedule")
+
+    def wait_idle(self) -> None:
+        """Wait until the code location has no active run.
+
+        Raises:
+            StackError: A run stays active longer than the idle timeout.
+        """
+        flt = {**self._location_filter(), "statuses": [s.value for s in ACTIVE_RUN_STATUSES]}
+        start = self._clock.monotonic()
+        while True:
+            runs = _Runs.model_validate(self._graphql(ACTIVE_RUNS, {"filter": flt})["runsOrError"])
+            _check_typename(runs, "Runs", "runsOrError")
+            if not runs.results:
+                return
+            if self._clock.monotonic() - start >= self._limits.idle_timeout:
+                active = runs.results[0]
+                msg = f"run {active.runId} of job {active.jobName} is still active"
+                raise StackError(msg)
+            self._clock.sleep(self._limits.poll_interval)
+
+    def _window(self) -> list[_RunSummary]:
+        variables = {"filter": self._location_filter(), "limit": RUN_WINDOW}
+        runs = _Runs.model_validate(self._graphql(LOCATION_RUNS, variables)["runsOrError"])
+        _check_typename(runs, "Runs", "runsOrError")
+        return runs.results
+
+    def location_run_ids(self) -> frozenset[str]:
+        """Return the ids of the newest runs of the code location.
+
+        Returns:
+            Run ids of at most `RUN_WINDOW` runs.
+        """
+        return frozenset(run.runId for run in self._window())
+
+    def _launch(self) -> str:
+        params = {
+            "selector": {
+                "repositoryLocationName": CODE_LOCATION_NAME,
+                "repositoryName": REPOSITORY_NAME,
+                "jobName": CHAIN_JOB_NAME,
+            },
+            "runConfigData": {},
+        }
+        launched = _LaunchResult.model_validate(self._graphql(LAUNCH_RUN, {"params": params})["launchRun"])
+        _check_typename(launched, "LaunchRunSuccess", "launchRun")
+        if launched.run is None:
+            msg = "launchRun returned no run"
+            raise StackError(msg)
+        return launched.run.runId
+
+    def _await_run(self, run_id: str) -> _RunState:
+        start = self._clock.monotonic()
+        while True:
+            state = _RunState.model_validate(self._graphql(RUN_STATUS, {"runId": run_id})["runOrError"])
+            _check_typename(state, "Run", "runOrError")
+            if state.status in TERMINAL_STATUSES:
+                return state
+            if self._clock.monotonic() - start >= self._limits.run_timeout:
+                msg = f"run {run_id} timed out in status {state.status}"
+                raise StackError(msg)
+            self._clock.sleep(self._limits.poll_interval)
+
+    def materialize(self, known_run_ids: frozenset[str]) -> str:
+        """Run the chain job and wait for it.
+
+        Args:
+            known_run_ids: Run ids of the snapshot from before the demo.
+
+        Returns:
+            The id of the new run.
+
+        Raises:
+            StackError: The launch failed, the run did not succeed or ended in time,
+                or a run of another session appeared.
+        """
+        run_id = self._launch()
+        state = self._await_run(run_id)
+        if state.status != "SUCCESS":
+            failed = [step.stepKey for step in state.stepStats if step.status == "FAILURE"]
+            msg = f"run {run_id} ended in status {state.status}, failed steps: {failed}"
+            raise StackError(msg)
+        for run in self._window():
+            by_sensor = any(t.key == SENSOR_TAG and t.value == FRESHNESS_SENSOR_NAME for t in run.tags)
+            if run.runId not in known_run_ids and run.runId != run_id and not by_sensor:
+                msg = f"another session uses the stack: {run.runId}"
+                raise StackError(msg)
+        return run_id
+
+    def latest_check(self, asset_path: Sequence[str], check_name: str) -> CheckExecution:
+        """Return the newest execution of an asset check.
+
+        Args:
+            asset_path: Asset key path, such as `["gold", "hr_contract"]`.
+            check_name: Name of the check.
+
+        Returns:
+            The newest execution.
+
+        Raises:
+            StackError: The check has no execution.
+        """
+        variables = {"assetKey": {"path": list(asset_path)}, "checkName": check_name}
+        rows = self._graphql(CHECK_EXECUTIONS, variables)["assetCheckExecutions"]
+        if not isinstance(rows, list) or not rows:
+            msg = f"check {check_name} has no execution"
+            raise StackError(msg)
+        row = _CheckRow.model_validate(rows[0])
+        if row.evaluation is None:
+            msg = f"check {check_name} has no result yet in run {row.runId}"
+            raise StackError(msg)
+        return CheckExecution(run_id=row.runId, success=row.evaluation.success, severity=row.evaluation.severity)
+
+    def settle(self) -> None:
+        """Wait for a tick that the daemon evaluated before the schedule stopped."""
+        self._clock.sleep(self._limits.settle_seconds)
+
+
+@contextmanager
+def _paused(chain: Chain, name: str) -> Generator[None]:
+    """Stop one schedule for the block and reset it afterwards."""
+    paused = chain.pause_schedule(name)
+    try:
+        yield
+    finally:
+        if paused:
+            chain.resume_schedule(name)
+
+
+@contextmanager
+def stopped_schedule(chain: Chain) -> Generator[frozenset[str]]:
+    """Stop the chain and CDC schedules for the block and reset them afterwards.
+
+    Args:
+        chain: Chain that controls the schedules.
+
+    Yields:
+        Run ids of the code location after the last active run ended.
+    """
+    with _paused(chain, CHAIN_SCHEDULE_NAME), _paused(chain, CDC_SCHEDULE_NAME):
+        chain.settle()
+        chain.wait_idle()
+        yield chain.location_run_ids()

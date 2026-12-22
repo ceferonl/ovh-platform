@@ -167,7 +167,7 @@ De image `${SRDP_REGISTRY:-ghcr.io/srdp-hub}/srdp-hhs-kafka-connect:${SRDP_VERSI
 1. `quay.io/debezium/connect:3.8.0.Final`, gepind op digest, levert `/kafka/connect/debezium-connector-postgres`;
 2. `dhi.io/kafka:4.4.0`, gepind op dezelfde digest als de broker, met de plugin in `/opt/kafka/plugins/` en `start.sh`.
 
-`start.sh` schrijft `/tmp/connect.properties` en start `connect-distributed.sh`:
+`start.sh` schrijft `/tmp/connect.properties`, wacht maximaal 180 seconden tot `cdc-connect` het topic `hr-cdc.connect-offsets` mag beschrijven (#152), en start `connect-distributed.sh`:
 
 - `bootstrap.servers=kafka:9092`, SASL/PLAIN als `cdc-connect`, ook voor de prefixen `producer.`, `consumer.` en `admin.`;
 - `group.id=hr-cdc-connect` en de drie interne topics uit §4.4, met replicatiefactor 1;
@@ -196,7 +196,7 @@ Connectorconfig:
 `kafka-connect` krijgt `cap_drop: [ALL]` en `no-new-privileges:true`.
 Het krijgt ook `read_only: true` met een tmpfs op `/tmp`, als Connect dat verdraagt.
 Het publiceert geen poort, zit alleen op het netwerk `db` en draait met een heap van `-Xmx256m`.
-`kafka-connect` heeft `depends_on` op een gezonde `hr-source` en een geslaagde `hr-source-cdc-init`, en geen op `kafka`, zoals #30 dat voor de broker vastlegt (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:468-472`). `restart: on-failure` vangt een broker op die later start.
+`kafka-connect` heeft `depends_on` op een gezonde `hr-source` en een geslaagde `hr-source-cdc-init`, en geen op `kafka`, zoals #30 dat voor de broker vastlegt (code, `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md:468-472`). `start.sh` wacht op de ACL's van `kafka-init`, en `restart: on-failure` vangt een broker op die nog later start.
 Een mislukte `hr-source-cdc-init` laat de `up` dus falen. Dat is bedoeld: zonder rol kan de connector niet werken, en een stille fout zou pas in de demo blijken.
 In het prototype draaiden Connect en de connector met `read_only: true`, een tmpfs op `/tmp`, `cap_drop: [ALL]` en `no-new-privileges:true` (gemeten).
 

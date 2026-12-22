@@ -31,8 +31,9 @@ for name in configs offsets status; do
   topic --topic "hr-cdc.connect-$name" --config cleanup.policy=compact
 done
 
-acl --allow-principal User:cdc-connect --operation All --topic hr-cdc. --resource-pattern-type prefixed
+# The topic ACL comes last: start.sh of Kafka Connect waits for it.
 acl --allow-principal User:cdc-connect --operation All --group hr-cdc-connect
+acl --allow-principal User:cdc-connect --operation All --topic hr-cdc. --resource-pattern-type prefixed
 acl --allow-principal User:cdc-reader --operation Read --operation Describe \
   --topic hr-cdc.public. --resource-pattern-type prefixed
 acl --allow-principal User:cdc-reader --operation Read --group hr-cdc-bronze

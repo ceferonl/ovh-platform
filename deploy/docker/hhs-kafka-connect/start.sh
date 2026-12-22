@@ -3,6 +3,7 @@
 # Write the worker config, start Kafka Connect and put the Debezium connector for the HR source.
 set -euo pipefail
 source /usr/local/lib/hhs-kafka-connect/rest.sh
+source /usr/local/lib/hhs-kafka-connect/wait.sh
 
 jaas="org.apache.kafka.common.security.plain.PlainLoginModule required username=\"cdc-connect\" password=\"${KAFKA_CDC_CONNECT_PASSWORD:?}\";"
 props=/tmp/connect.properties
@@ -49,6 +50,15 @@ connector='{
   "tombstones.on.delete": "false",
   "decimal.handling.mode": "precise"
 }'
+
+# The worker exits when it may not read its own topics, so wait for the ACLs of kafka-init.
+trap 'exit 143' TERM INT
+echo "kafka-connect: waiting for the ACLs of cdc-connect"
+if ! wait_until 180 timeout 30 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+  --command-config "$props" --describe --topic hr-cdc.connect-offsets; then
+  echo "kafka-connect: cdc-connect cannot describe hr-cdc.connect-offsets after 180 seconds" >&2
+  exit 1
+fi
 
 /opt/kafka/bin/connect-distributed.sh "$props" &
 worker=$!

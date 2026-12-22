@@ -57,8 +57,9 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
 - C9. A second Traefik serves the operator routes.
   A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
 - C12. The zone is `platform.cefero.nl`.
-  The maintainer delegates it with NS records at one.com to OVHcloud, and OpenTofu manages that zone.
-  Prod runs on `hhs.platform.cefero.nl`, and dev and stage run on `dev.hhs.platform.cefero.nl` and `stage.hhs.platform.cefero.nl`.
+  The maintainer delegates it with NS records at Antagonist to OVHcloud, and that zone delegates one zone per environment.
+  The maintainer orders the zones in the OVHcloud console, and OpenTofu manages the delegation and the DNS keys.
+  Prod, stage and dev run next to each other on `prod.hhs.platform.cefero.nl`, `stage.hhs.platform.cefero.nl` and `dev.hhs.platform.cefero.nl`.
   This keeps `platform.cefero.nl` free for another client or a landing page.
   The DNS-01 challenge for the `ops.` names and a host name for Headscale do not work with nip.io.
 
@@ -327,8 +328,6 @@ The following points from the spec stay open.
 - The OKMS endpoint per region and the shape of the `ovh` provider in ESO 2.3.
 - Whether the managed Postgres of OVHcloud gives the role `CREATEROLE` to the admin, so that `srdp-setup` can create the roles.
 - Whether the private load balancer of MKS works on the subnet with the annotations of the Octavia controller, and which annotation gives a fixed IP.
-- Whether OVHcloud hosts a separate DNS zone for the subdomain `platform.cefero.nl`.
-  If it cannot, the maintainer buys a separate domain for path C.
 - Whether Headscale rereads `extra_records_path` without a restart.
 - Whether external-dns with the OVH provider accepts a key per subdomain.
 - Whether Cilium in MKS enforces NetworkPolicy without extra settings.

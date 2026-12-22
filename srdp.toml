@@ -37,6 +37,13 @@ name = "ducklake"
 role = "ducklake_writer"
 reader_role = "ducklake_reader"
 
+# The Gold-ODS of the HHs demo (#96): Dagster writes it, the OEAPI router reads it.
+[[setup.databases]]
+name = "ods"
+role = "ods_writer"
+reader_role = "ods_reader"
+ducklake_catalog = false
+
 # The optional Garage step, the bundled S3 server for testing DuckLake on S3.
 # It creates the bucket and imports the writer and reader key, which come from
 # SETUP_GARAGE__* env vars. Compose turns it on with SETUP_GARAGE_ENABLED=true
