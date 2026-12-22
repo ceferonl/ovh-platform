@@ -31,6 +31,7 @@ docs/architecture-viewer/
 
 # Terraform
 .terraform
+deploy/opentofu/ovhcloud/pad-c/modules/**/.terraform.lock.hcl
 terraform.tfstate
 terraform.tfstate.backup
 kubeconfig.yaml
