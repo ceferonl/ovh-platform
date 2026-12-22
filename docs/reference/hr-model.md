@@ -439,4 +439,3 @@ Deze punten uit HR-gold-model §7 raken de bouw nog.
 - **Apex REST-endpoints.** Of de HelloID-endpoints officieel zijn, is niet bekend.
   SOQL is de gedocumenteerde route.
 - **Validatie van de BIV.** Een FG of privacy officer heeft de BIV-waarden niet gevalideerd.
-- **Kolomnamen die nog openstaan.** De tabelnaam van platinum volgt in P8.

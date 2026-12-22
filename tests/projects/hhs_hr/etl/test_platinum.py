@@ -121,6 +121,8 @@ def test_columns_and_reference_date():
     result = build_fte_per_ou(contracts, _units(), REFERENCE)
     assert result.columns == list(FTE_PER_OU_COLUMNS)
     assert result["reference_date"].unique().to_list() == [REFERENCE]
+    assert result.schema["active_employees"] == pl.Int64
+    assert isinstance(result.schema["total_fte"], pl.Decimal)
 
 
 def test_seed_counts_on_reference_date(gold_tables):
