@@ -187,13 +187,9 @@ De diensten `openmetadata-db`, `openmetadata-search` en `openmetadata` tonen `ru
 Zet OpenMetadata uit in deze volgorde.
 
 1. Haal het profiel en de sensor uit de `.env` met `just beelink-run hhs-openmetadata-env off`.
-2. Stop de stack met `just beelink-down`.
-3. Toon de containers met het commando `docker compose ps -a` uit "Starten, OIDC instellen en stoppen".
-
-`beelink-run` vraagt een geslaagde `beelink-up` in de lease, dus de `.env` verandert hier vóór de stop.
-Lokaal is de volgorde omgekeerd, zie `docs/reference/srdp.md`.
-Compose slaat een inactief profiel over, dus de containers `srdp-openmetadata*` kunnen blijven bestaan (ongetest).
-Meld dat in issue #31 als de lijst ze nog toont.
+2. Stop en verwijder de vier OpenMetadata-containers met `just beelink-run hhs-openmetadata-remove`.
+   De volumes met de catalogus blijven staan.
+3. Start de stack opnieuw met `just beelink-up 9`, zodat `dagster-code-hhs` de sensor niet meer laadt.
 
 ## De stack openen vanaf de Mac
 

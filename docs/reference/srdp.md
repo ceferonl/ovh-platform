@@ -99,11 +99,11 @@ Daarmee controleer je dat de keten ook zonder OpenMetadata slaagt.
 
 ### Uitzetten
 
-1. Stop de stack met `just hhs-down`.
-2. Haal het profiel en de sensor uit `.env` met `just hhs-openmetadata-env off`.
-
-Doe de stappen in deze volgorde.
-Compose slaat een inactief profiel over, dus anders kunnen de OpenMetadata-containers blijven draaien.
+1. Haal het profiel en de sensor uit `.env` met `just hhs-openmetadata-env off`.
+2. Stop en verwijder de vier OpenMetadata-containers met `just hhs-openmetadata-remove`.
+   Het recept zet het profiel zelf aan, want Compose slaat een inactief profiel over.
+   De volumes met de catalogus blijven staan.
+3. Start de stack opnieuw met `just hhs-up -d`, zodat `dagster-code-hhs` de sensor niet meer laadt.
 
 ## Bekende valkuilen
 
