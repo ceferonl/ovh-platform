@@ -21,54 +21,9 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from jwt.algorithms import RSAAlgorithm
+from tests.projects.hhs_hr.api.conftest import ISSUER, KID, PROJECT, ROLE_CLAIM, FakeKeys, mint, public_jwk, settings
 
-from api.auth import OeapiAuthSettings, OeapiProblemError, TokenValidator, jwks_client
-
-ISSUER = "https://auth.example.test"
-PROJECT = "project-1"
-ROLE_CLAIM = f"urn:zitadel:iam:org:project:{PROJECT}:roles"
-KID = "kid-1"
-
-
-@pytest.fixture(scope="module")
-def rsa_key() -> rsa.RSAPrivateKey:
-    """RSA-2048 key that signs the test tokens."""
-    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
-
-
-def public_jwk(key: rsa.RSAPrivateKey, kid: str = KID) -> dict[str, str]:
-    """Public JWK of a private key."""
-    jwk = json.loads(RSAAlgorithm.to_jwk(key.public_key()))
-    return {**jwk, "kid": kid, "use": "sig", "alg": "RS256"}
-
-
-class FakeKeys:
-    """Signing key source that returns one key or raises one error."""
-
-    def __init__(self, key: rsa.RSAPrivateKey | None = None, error: Exception | None = None) -> None:
-        """Store the key to return or the error to raise."""
-        self._key = key
-        self._error = error
-
-    def get_signing_key_from_jwt(self, token: str) -> jwt.PyJWK:
-        """Return the public key, or raise the stored error."""
-        del token
-        if self._error is not None:
-            raise self._error
-        assert self._key is not None
-        return jwt.PyJWK.from_dict(public_jwk(self._key))
-
-
-def mint(claims: dict[str, object] | None, key: rsa.RSAPrivateKey, alg: str = "RS256") -> str:
-    """Sign a token with default claims, overridden by `claims`."""
-    defaults: dict[str, object] = {
-        "iss": ISSUER,
-        "aud": [PROJECT, "client-x"],
-        "exp": int(time.time()) + 300,
-        ROLE_CLAIM: {"hr-reader": {"org": "x"}},
-    }
-    return jwt.encode({**defaults, **(claims or {})}, key, algorithm=alg, headers={"kid": KID})
+from api.auth import OeapiProblemError, TokenValidator, jwks_client
 
 
 def b64(data: bytes) -> str:
@@ -82,11 +37,6 @@ def hand_made(header: dict[str, str], signature: bytes, key: rsa.RSAPrivateKey, 
     if public_pem is not None:
         signature = hmac.new(public_pem, signing_input, hashlib.sha256).digest()
     return f"{signing_input.decode()}.{b64(signature)}"
-
-
-def settings(**overrides: object) -> OeapiAuthSettings:
-    values: dict[str, object] = {"issuer": ISSUER, "project_id": PROJECT, "jwks_url": "https://127.0.0.1:1/keys"}
-    return OeapiAuthSettings(**{**values, **overrides})
 
 
 def status_of(validator: TokenValidator, authorization: str | None) -> OeapiProblemError:
