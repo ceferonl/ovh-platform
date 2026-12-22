@@ -134,3 +134,13 @@ def test_bronze_dtypes_split_latest(bronze_tables):
     split = clean_persons(pl.concat([first, newer]))
     assert split.valid.height == 1
     assert split.rejected[RULE_COLUMN].to_list() == ["surname_missing"]
+
+
+def test_rejected_keeps_raw_bronze_row(bronze_tables):
+    """A rejected person keeps the bronze columns and raw values."""
+    employees = bronze_tables.employees.head(1).with_columns(
+        pl.lit("  anna ").alias("voornaam"), pl.lit("Z").alias("status")
+    )
+    rejected = clean_persons(employees).rejected
+    assert rejected.columns == [*employees.columns, RULE_COLUMN]
+    assert rejected["voornaam"].to_list() == ["  anna "]

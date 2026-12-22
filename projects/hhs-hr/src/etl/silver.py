@@ -93,42 +93,40 @@ def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
 
     Returns:
         Valid rows as `silver.hr_person` columns, and the rejected latest versions
-        with the bronze columns (text cleaned) and `RULE_COLUMN`.
+        as the bronze rows as delivered plus `RULE_COLUMN`.
     """
-    cleaned = bronze.with_columns(
-        _clean_text("employee_id"),
-        _clean_text("voornaam").str.to_titlecase(),
-        _clean_text("tussenvoegsel").str.to_lowercase(),
-        _clean_text("achternaam").str.to_titlecase(),
-        _clean_text("status"),
+    versions = bronze.with_columns(
+        _clean_text("employee_id").alias("c_employee_id"),
+        _clean_text("voornaam").str.to_titlecase().alias("c_voornaam"),
+        _clean_text("tussenvoegsel").str.to_lowercase().alias("c_tussenvoegsel"),
+        _clean_text("achternaam").str.to_titlecase().alias("c_achternaam"),
+        _clean_text("status").alias("c_status"),
     )
     rules = {
-        "employee_id_missing": pl.col("employee_id").is_null(),
-        "surname_missing": pl.col("achternaam").is_null(),
-        "status_unknown": ~pl.col("status").is_in(PERSON_STATUSES),
+        "employee_id_missing": pl.col("c_employee_id").is_null(),
+        "surname_missing": pl.col("c_achternaam").is_null(),
+        "status_unknown": ~pl.col("c_status").is_in(PERSON_STATUSES),
     }
-    versions = cleaned.with_columns(first_failed_rule(rules).alias(RULE_COLUMN))
-    split = split_latest(versions, "employee_id")
-    rejected = split.rejected.select(*bronze.columns, RULE_COLUMN)
-    return SilverSplit(valid=_person_columns(split.valid), rejected=rejected)
+    split = split_latest(versions.with_columns(first_failed_rule(rules).alias(RULE_COLUMN)), "employee_id")
+    return SilverSplit(valid=_person_columns(split.valid), rejected=split.rejected.select(*bronze.columns, RULE_COLUMN))
 
 
 def _person_columns(valid: pl.DataFrame) -> pl.DataFrame:
-    """Map cleaned bronze person rows to the `silver.hr_person` columns."""
+    """Map valid person rows with their cleaned `c_*` columns to the `silver.hr_person` columns."""
     return valid.select(
-        stable_uuid(PERSON_ID_NAMESPACE, valid["employee_id"]).alias("personId"),
+        stable_uuid(PERSON_ID_NAMESPACE, valid["c_employee_id"]).alias("personId"),
         pl.struct(
             pl.lit(IDENTIFIER_TYPE).alias("codeType"),
-            pl.col("employee_id").alias("code"),
+            pl.col("c_employee_id").alias("code"),
         ).alias("primaryCode"),
-        pl.col("voornaam").alias("givenName"),
-        pl.col("tussenvoegsel").alias("surnamePrefix"),
-        pl.col("achternaam").alias("surname"),
-        pl.concat_str(["voornaam", "tussenvoegsel", "achternaam"], separator=" ", ignore_nulls=True).alias(
+        pl.col("c_voornaam").alias("givenName"),
+        pl.col("c_tussenvoegsel").alias("surnamePrefix"),
+        pl.col("c_achternaam").alias("surname"),
+        pl.concat_str(["c_voornaam", "c_tussenvoegsel", "c_achternaam"], separator=" ", ignore_nulls=True).alias(
             "displayName"
         ),
         pl.lit([EMPLOYEE_ROLE], dtype=pl.List(pl.String)).alias("affiliations"),
         pl.lit(value=False).alias("activeEnrolment"),
-        pl.col("status").alias("employee_status_source"),
+        pl.col("c_status").alias("employee_status_source"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
     )
