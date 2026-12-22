@@ -349,8 +349,12 @@ De zone heeft geen wildcard-record.
 De privé load balancer krijgt een vast IP op het subnet via een annotatie op de Service, zodat de records in Headscale (§5.1) stabiel blijven.
 De wildcard-certificaten komen in de openbare Certificate Transparency-logs, zonder de losse operator-hostnamen.
 Elke Traefik en elke external-dns krijgen een DNS-sleutel die alleen de records van hun omgeving mag wijzigen.
-Kan OVHcloud een sleutel niet tot één subdomein beperken, dan krijgt elke omgeving een eigen gedelegeerde zone.
-C-dns zoekt dat uit.
+OVHcloud kan een IAM-policy alleen aan een hele zone koppelen en kent geen voorwaarde op een subdomein.
+Daarom krijgt elke omgeving een eigen gedelegeerde zone *(uitkomst #123)*.
+Er zijn vier standalone zones bij OVHcloud: `platform.cefero.nl`, `hhs.platform.cefero.nl` voor prod, `stage.hhs.platform.cefero.nl` en `dev.hhs.platform.cefero.nl`.
+De delegatie loopt van boven naar beneden.
+`cefero.nl` verwijst met NS-records naar `platform.cefero.nl`, `platform.cefero.nl` naar `hhs.platform.cefero.nl`, en `hhs.platform.cefero.nl` naar de zones van stage en dev.
+Elke omgeving krijgt één OAuth2-client met een IAM-policy op de URN van alleen haar eigen zone.
 
 Twee tests bewijzen dat routes standaard privé zijn.
 
@@ -445,9 +449,17 @@ Per omgeving:
 - De OKMS-endpoint per regio en de vorm van de `ovh`-provider in ESO 2.3.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
 - Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).
-- Of OVHcloud een losse DNS-zone voor het subdomein `platform.cefero.nl` host. Kan dat niet, dan koopt de maintainer een eigen domein voor pad C *(eigen keuze na spec-review, r1-f20)*.
+- OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
+  Een zone krijgt twee naamservers.
+  Of OVHcloud een zone voor `platform.cefero.nl` aanneemt terwijl `cefero.nl` niet bij OVHcloud staat, sluit geen bron uit.
+  De eerste apply bevestigt dat.
+  De catalogus (`ovhSubsidiary=FR`) geeft plan `zone` tegen prijs 0 met interval 12 voor `renew`, en de zone is account-breed.
 - Of Headscale `extra_records_path` herleest zonder herstart.
-- Of external-dns met de OVH-provider een sleutel per subdomein accepteert.
+- Of external-dns met de OVH-provider een OAuth2-client accepteert.
+  De handleiding beschrijft alleen een applicatiesleutel met consumer key.
+  De provider gebruikt go-ovh 1.10.0, dat `OVH_CLIENT_ID` en `OVH_CLIENT_SECRET` uit de omgeving leest.
+  Issue #131 test dat.
+  lego ondersteunt OAuth2 met `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` en `OVH_ENDPOINT` *(uitkomst #123)*.
 - Of Cilium in MKS NetworkPolicy afdwingt zonder extra instellingen.
 
 ## Bronnen
