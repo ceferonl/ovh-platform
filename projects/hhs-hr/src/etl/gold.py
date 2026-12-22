@@ -377,6 +377,8 @@ def cycle_units(units: pl.DataFrame) -> list[str]:
         walk = walk.join(parents, on="ancestor", how="inner").select(
             "org_unit_id", pl.col("next_ancestor").alias("ancestor")
         )
+        if walk.is_empty():
+            break
     return sorted(set(pl.concat(found).to_list()))
 
 
@@ -387,7 +389,7 @@ def tree_check(organisations: pl.DataFrame) -> dg.AssetCheckResult:
         organisations: `gold.hr_organisation` rows; the current rows are checked.
 
     Returns:
-        A result that passes with one top unit and no cycle. It does not block.
+        A result that passes with one top unit and no cycle.
     """
     units = current_rows(organisations)
     root_count = units.filter(pl.col("parent_org_unit_id").is_null()).height

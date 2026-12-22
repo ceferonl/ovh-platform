@@ -280,12 +280,13 @@ De metadata `superseded` telt de andere afgekeurde rijen.
 
 De regel `parent_unknown` toetst de `parent_id` van een rij tegen de `org_unit_id`s van de versies die alle andere regels doorstaan.
 De regel draait één keer en werkt niet door in de boom.
-Een kind van een eenheid zonder geldige versie wordt afgekeurd.
+Een kind van een eenheid waarvan geen versie de andere regels doorstaat, wordt afgekeurd.
+Faalt een eenheid alleen op `parent_unknown`, dan blijven haar kinderen geldig.
 Een kleinkind toetst tegen dezelfde lijst van vóór die afkeuring en blijft geldig.
 Een doorwerkende regel zou goud leeg maken bij één fout in de topeenheid.
 Dat botst met pad A §5, waarin ongeldige bronrijen de keten niet stoppen.
 Zilver houdt alle geldige versies van een eenheid, dus een foute nieuwe versie laat de oude versie geldig en de kinderen blijven staan.
-Alleen een nieuwe tak waarvan de top nooit een geldige versie had, laat een verwijzing naar een ontbrekende eenheid over.
+Alleen een nieuwe tak waarvan de top nooit een versie had die de andere regels doorstaat, laat een verwijzing naar een ontbrekende eenheid over.
 Dat geval is smal en zichtbaar in de quarantaine.
 
 Goud is het canonieke model en toetst de boom als geheel.

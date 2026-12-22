@@ -285,6 +285,13 @@ def test_tree_check_passes_on_seed(gold_tables):
     assert result.metadata["cycle_units"].value == ""
 
 
+def test_tree_check_fails_on_empty(gold_tables):
+    """An empty organisation table has no top unit, so the check fails."""
+    result = tree_check(gold_tables.organisations.clear())
+    assert result.metadata["root_count"].value == 0
+    assert result.passed is False
+
+
 def test_tree_check_finds_cycle(bronze_tables, silver_tables):
     """A top unit under its own grandchild gives zero tops and a cycle of three units."""
     units = with_unit_value(bronze_tables.organisation_units, "DH", "parent_id", "TEC-ICT")
