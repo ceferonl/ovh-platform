@@ -37,7 +37,13 @@ De bron heeft drie tabellen met elk een `mutatiedatum` als `timestamptz` (spec:8
 Het HR-gold-model §4.1 tot en met §4.3 koppelt elk bronveld aan zilver en goud.
 De goudkolommen komen uit die secties.
 Een zilverkolom in de tabellen hieronder draagt de OEAPI v6-naam (spec:86).
-De schrijfwijze van de zilverkolommen volgt in P5, want het HR-gold-model schrijft ze in snake_case en OEAPI v6 in camelCase.
+Persoon en organisatie houden de camelCase-namen van OEAPI v6, zoals `givenName` en `organisationId`.
+Het dienstverband heeft geen OEAPI-object en gebruikt snake_case, zoals `employment_id` en `person_id`.
+`primaryCode` is een struct met de velden `codeType` en `code`.
+`otherCodes` is een lijst van zulke structs.
+`ext` is een struct, bij een organisatieonderdeel met het veld `manager_person_id`.
+`name` is een gewone string.
+P11 bouwt de taallijst (`LanguageTypeString`) die OEAPI v6 voor `name` eist.
 
 ### EMPLOYEE (HORA: Medewerker)
 
@@ -189,6 +195,44 @@ Herstel gebeurt in de bron en komt via de gewone run binnen.
 Er is geen replay-job (spec:103).
 Het HR-gold-model §6.4 spreekt van een "merge" in zilver.
 De spec rekent zilver bij elke run opnieuw uit (spec:90), dus er is geen merge.
+
+### Regels in zilver (P5)
+
+`etl/silver.py` evalueert de regels hieronder per bronversie, op de geschoonde waarden.
+Een regel geeft de rij een afkeurreden.
+Schendt een rij meer regels, dan krijgt ze de naam van de eerste regel in de volgorde van de tabel.
+Een regel die door een lege waarde geen uitkomst geeft, telt als niet geschonden.
+
+| Entiteit | Regels in volgorde |
+|:---|:---|
+| `hr_person` | `employee_id_missing`, `surname_missing`, `status_unknown` |
+| `hr_organisation` | `org_unit_id_missing`, `name_missing`, `type_unknown`, `cost_centre_missing`, `parent_unknown`, `manager_unknown` |
+| `hr_employment` | `contract_id_missing`, `person_unknown`, `organisation_not_department`, `contract_type_unknown`, `fte_missing`, `fte_out_of_range`, `start_date_missing`, `end_before_start`, `end_date_missing`, `cost_centre_unknown` |
+
+De regels gaan zo om met lege waarden.
+
+- Een lege of alleen-spaties-waarde wordt na het schonen `null`.
+- Een lege `status` geeft `status_unknown`.
+- Een lege `parent_id` is toegestaan, want zo is de topeenheid gemarkeerd.
+- Een lege `leidinggevende_id` geeft `manager_unknown`, want het model eist een leidinggevende uit `hr_person`.
+- Een lege `kostenplaats` bij een contract is geldig, en goud valt terug op de kostenplaats van de afdeling.
+- Een lege `fte` geeft alleen `fte_missing`.
+  `fte_out_of_range` beoordeelt dan niets.
+- Een lege `einddatum` is geldig, behalve bij `temporary_fixed` (`end_date_missing`).
+
+Zilver kiest de laatste versie per bedrijfssleutel op de geschoonde sleutel.
+De volgorde is de hoogste `mutatiedatum`, dan de hoogste `_dlt_load_id`, dan de hoogste `_dlt_id`.
+De `_dlt_load_id` breekt een gelijke stand tussen twee versies met dezelfde `mutatiedatum`.
+Een rij met een lege bedrijfssleutel wordt altijd afgekeurd, want geen latere versie kan haar vervangen.
+Contracten verwijzen naar de geldige personen en organisatieonderdelen van dezelfde run.
+`hr_employment.person_id` en `organisation_id` bevatten dezelfde uuid's als `personId` en `organisationId`.
+
+`silver.hr_<entiteit>_rejected` bevat de laatste versie per sleutel die een regel schendt.
+De rij staat erin zoals brons haar leverde, met de ongeschoonde waarden en alle bronkolommen, plus de kolom `rejection_rule`.
+P6 voegt de run-id toe en schrijft `quarantine.hr_<entiteit>`.
+De asset schrijft het aantal afgekeurde rijen als metadata `rejected` bij de afgekeurde output.
+
+De boomregels (één topeenheid en geen cycli) zijn in P5 niet gebouwd.
 
 Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.2.0` (HR-gold-model §5, spec:87).
 Het contract gebruikt per tabel deze velden (HR-gold-model §5).
@@ -363,5 +407,4 @@ Deze punten uit HR-gold-model §7 raken de bouw nog.
   SOQL is de gedocumenteerde route.
 - **Validatie van de BIV.** Een FG of privacy officer heeft de BIV-waarden niet gevalideerd.
 - **Kolomnamen die nog openstaan.** De goudkolomnamen in dit bestand zijn voorlopig tot P7 (zie `oeapi-mapping.md`).
-  De schrijfwijze van de zilverkolommen volgt in P5.
   De tabelnaam van platinum volgt in P8.
