@@ -20,6 +20,11 @@ permissions: {}
 concurrency:
   group: hhs-release-${{ github.ref }}
 
+# The images of a release, the names of the build matrix. A matrix cannot read
+# env, so tests/deploy/test_hhs_release.py checks that both lists match.
+env:
+  HHS_IMAGES: hhs-hr srdp-hhs-api
+
 jobs:
   version:
     runs-on: ubuntu-24.04
@@ -210,7 +215,13 @@ jobs:
             fi
           }
 
-          for file in digests/*; do
+          read -ra images <<< "$HHS_IMAGES"
+          for name in "${images[@]}"; do
+            file="digests/$name"
+            if [ ! -f "$file" ]; then
+              echo "::error::$file is missing, refusing to tag a release without $name."
+              exit 1
+            fi
             if ! grep -qxE 'sha256:[0-9a-f]{64}' "$file"; then
               echo "::error::$file does not hold a sha256 digest, refusing to tag."
               exit 1
@@ -218,8 +229,9 @@ jobs:
           done
 
           # Check every image before changing any tag.
-          for file in digests/*; do
-            image="$REGISTRY/$(basename "$file")"
+          for name in "${images[@]}"; do
+            file="digests/$name"
+            image="$REGISTRY/$name"
             existing=$(current_digest "$image:$VERSION")
             if [ -n "$existing" ] && [ "$existing" != "$(cat "$file")" ]; then
               echo "::error::$image:$VERSION already points at $existing, refusing to move a version tag."
@@ -227,8 +239,9 @@ jobs:
             fi
           done
 
-          for file in digests/*; do
-            image="$REGISTRY/$(basename "$file")"
+          for name in "${images[@]}"; do
+            file="digests/$name"
+            image="$REGISTRY/$name"
             digest=$(cat "$file")
             current=$(current_digest "$image:$VERSION")
             if [ "$current" = "$digest" ]; then
@@ -346,9 +359,12 @@ jobs:
 
       - name: Pull and verify every image and the chart without a login
         run: |
-          packages=()
-          for file in digests/*; do
-            packages+=("$(basename "$file")")
+          read -ra packages <<< "$HHS_IMAGES"
+          for name in "${packages[@]}"; do
+            if [ ! -f "digests/$name" ]; then
+              echo "::error::digests/$name is missing, the build of $name did not finish."
+              exit 1
+            fi
           done
           packages+=(charts/srdp-chart)
 

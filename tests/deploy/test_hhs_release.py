@@ -163,10 +163,11 @@ def test_verify_pulls_without_login() -> None:
     assert "--no-creds" in job_scripts("verify")
 
 
-# A fake skopeo for the tag step. `inspect` answers per image from the file
-# $FAKE_MODES/<image>: "free" (manifest unknown), "free-name" (name unknown),
-# "same" (the tag holds the recorded digest), "other" (another digest) or
-# "error" (any other registry error). `copy` only appends its arguments to $COPY_LOG.
+# A fake skopeo for the tag and verify steps. `inspect` answers per image from
+# the file $FAKE_MODES/<image>: "free" (manifest unknown), "free-name" (name
+# unknown), "same" (the tag holds the recorded digest), "other" (another digest)
+# or "error" (any other registry error). `copy` only appends its arguments to
+# $COPY_LOG. The mode "missing" writes no digest file for the image.
 FAKE_SKOPEO = """#!/usr/bin/env bash
 if [ "$1" = copy ]; then
   echo "$*" >> "$COPY_LOG"
@@ -183,6 +184,9 @@ case "$(cat "$FAKE_MODES/$image")" in
   error) echo "unauthorized: authentication required" >&2; exit 1 ;;
 esac
 """
+FAKE_COSIGN = """#!/usr/bin/env bash
+exit 0
+"""
 FAKE_REGISTRY = "ghcr.io/example"
 FAKE_VERSION = "0.1.0-rc.1"
 
@@ -197,21 +201,24 @@ def fake_digest(image: str) -> str:
     return "sha256:" + hashlib.sha256(f"manifest-{image}\n".encode()).hexdigest()
 
 
-def run_tag_step(tmp_path: Path, modes: list[str]) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the tag step with a fake skopeo, one mode per matrix image; return the result and the copies."""
-    steps = workflow()["jobs"]["tag"]["steps"]
-    step = next(s for s in steps if s.get("name") == "Tag")
+def run_step(
+    tmp_path: Path, job: str, step_name: str, modes: list[str]
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run a step with a fake skopeo and cosign, one mode per matrix image; return the result and the copies."""
+    step = next(s for s in workflow()["jobs"][job]["steps"] if s.get("name") == step_name)
     shell_flags = "-eo pipefail" if step.get("shell") == "bash" else "-e"
     bin_dir, modes_dir, digests = tmp_path / "bin", tmp_path / "modes", tmp_path / "digests"
     for directory in (bin_dir, modes_dir, digests):
         directory.mkdir()
-    skopeo = bin_dir / "skopeo"
-    skopeo.write_text(FAKE_SKOPEO)
-    skopeo.chmod(0o755)
+    for tool, fake in (("skopeo", FAKE_SKOPEO), ("cosign", FAKE_COSIGN)):
+        (bin_dir / tool).write_text(fake)
+        (bin_dir / tool).chmod(0o755)
     for image, mode in zip(matrix_images(), modes, strict=True):
-        (digests / image).write_text(fake_digest(image) + "\n")
+        if mode != "missing":
+            (digests / image).write_text(fake_digest(image) + "\n")
         (modes_dir / image).write_text(mode)
-    script = tmp_path / "tag.sh"
+    (modes_dir / "srdp-chart").write_text("same")
+    script = tmp_path / "step.sh"
     script.write_text(step["run"])
     copy_log = tmp_path / "copies.log"
     env = {
@@ -219,10 +226,12 @@ def run_tag_step(tmp_path: Path, modes: list[str]) -> tuple[subprocess.Completed
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "VERSION": FAKE_VERSION,
         "REGISTRY": FAKE_REGISTRY,
+        "GITHUB_REPOSITORY": "example/srdp",
+        "GITHUB_REF": "refs/tags/hhs-v" + FAKE_VERSION,
         "FAKE_MODES": str(modes_dir),
         "COPY_LOG": str(copy_log),
     }
-    assert set(step["env"]) <= set(env)
+    assert set(step.get("env", {})) <= set(env)
     # Fixed argv, no shell: the script is the workflow step under test.
     result = subprocess.run(  # noqa: S603
         [str(BASH), *shell_flags.split(), str(script)],
@@ -243,7 +252,7 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="bash is not installed")
 @pytest.mark.parametrize("modes", [["error", "error"], ["free", "error"], ["error", "free"]])
 def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
     """A registry error other than manifest or name unknown fails the step before any copy."""
-    result, copies = run_tag_step(tmp_path, modes)
+    result, copies = run_step(tmp_path, "tag", "Tag", modes)
     assert result.returncode != 0
     assert copies == []
 
@@ -252,7 +261,7 @@ def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
 @pytest.mark.parametrize("modes", [["other", "other"], ["free", "other"], ["other", "free"]])
 def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
     """A version tag at another digest fails the step and no image gets tagged."""
-    result, copies = run_tag_step(tmp_path, modes)
+    result, copies = run_step(tmp_path, "tag", "Tag", modes)
     assert result.returncode != 0
     assert copies == []
     assert "refusing to move a version tag" in result.stdout + result.stderr
@@ -262,7 +271,7 @@ def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
 @pytest.mark.parametrize("modes", [["free", "free"], ["free-name", "free-name"], ["same", "free"]])
 def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
     """Each image with a free version tag gets exactly one copy from its digest."""
-    result, copies = run_tag_step(tmp_path, modes)
+    result, copies = run_step(tmp_path, "tag", "Tag", modes)
     assert result.returncode == 0, result.stderr
     free = [image for image, mode in zip(matrix_images(), modes, strict=True) if mode != "same"]
     assert copies == [
@@ -275,6 +284,40 @@ def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
 @needs_bash
 def test_tag_skips_a_tag_at_its_digest(tmp_path: Path) -> None:
     """A re-run where every tag holds the recorded digest copies nothing and succeeds."""
-    result, copies = run_tag_step(tmp_path, ["same", "same"])
+    result, copies = run_step(tmp_path, "tag", "Tag", ["same", "same"])
     assert result.returncode == 0, result.stderr
     assert copies == []
+
+
+def test_hhs_images_match_build_matrix() -> None:
+    """The workflow env HHS_IMAGES names exactly the images of the build matrix."""
+    assert sorted(workflow()["env"]["HHS_IMAGES"].split()) == matrix_images()
+
+
+@needs_bash
+@pytest.mark.parametrize("modes", [["missing", "free"], ["free", "missing"]])
+def test_tag_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
+    """A missing digest file of an expected image fails the tag step before any copy."""
+    result, copies = run_step(tmp_path, "tag", "Tag", modes)
+    assert result.returncode != 0
+    assert copies == []
+    assert "is missing" in result.stdout + result.stderr
+
+
+VERIFY_STEP = "Pull and verify every image and the chart without a login"
+
+
+@needs_bash
+def test_verify_passes_with_every_digest(tmp_path: Path) -> None:
+    """Verify passes when every expected digest file is present and every pull works."""
+    result, _ = run_step(tmp_path, "verify", VERIFY_STEP, ["same", "same"])
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("modes", [["missing", "same"], ["same", "missing"]])
+def test_verify_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
+    """A missing digest file of an expected image fails the verify step."""
+    result, _ = run_step(tmp_path, "verify", VERIFY_STEP, modes)
+    assert result.returncode != 0
+    assert "is missing" in result.stdout + result.stderr

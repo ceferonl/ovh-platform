@@ -366,6 +366,7 @@ The workflow treats any registry error other than `manifest unknown` or `name un
 It never reads such an error as a free tag.
 A re-run of the `tag` job skips an image that has its version tag on the right digest.
 It refuses an image whose version tag points at another digest.
+The `tag` and `verify` jobs fail when the digest artifact of an image in `HHS_IMAGES` is missing.
 
 A chart push can succeed while the signing fails.
 That chart version then stays unsigned, and a re-run refuses it because the version exists.
