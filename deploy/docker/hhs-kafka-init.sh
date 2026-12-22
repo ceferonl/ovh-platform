@@ -37,4 +37,11 @@ acl --allow-principal User:cdc-reader --operation Read --operation Describe \
   --topic hr-cdc.public. --resource-pattern-type prefixed
 acl --allow-principal User:cdc-reader --operation Read --group hr-cdc-bronze
 
+# SOAP integration (#103): the events topic and its dead-letter topic. camel-soap
+# only writes, an idempotent producer needs no more than Write and Describe.
+topic --topic srdp.hr.contract.changed --config retention.ms=604800000 --config retention.bytes=67108864
+topic --topic srdp.hr.contract.changed.dlt --config retention.ms=604800000 --config retention.bytes=67108864
+acl --allow-principal User:camel-soap --operation Write --operation Describe --topic srdp.hr.contract.changed
+acl --allow-principal User:camel-soap --operation Write --operation Describe --topic srdp.hr.contract.changed.dlt
+
 echo "kafka-init: topics and ACLs are set"

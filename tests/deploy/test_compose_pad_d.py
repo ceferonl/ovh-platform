@@ -12,6 +12,11 @@ BASE_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.yml"
 MANAGEMENT_CONFIG = REPO_ROOT / "config" / "gravitee" / "management-api.yml"
 ROUTING_MOUNT = "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro"
 GRAVITEE_SECRETS = {"GRAVITEE_DB_PASSWORD", "GRAVITEE_ADMIN_PASSWORD", "GRAVITEE_JWT_SECRET"}
+HHS_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.hhs.yml"
+KAFKA_INIT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-init.sh"
+SECRETS_TOML = REPO_ROOT / "deploy" / "secrets.toml"
+SOAP_SECRETS = {"SOAP_SENDER_KEYSTORE_PASSWORD", "SOAP_TRUSTSTORE_PASSWORD", "KAFKA_CAMEL_SOAP_PASSWORD"}
+SOAP_TOPICS = ("srdp.hr.contract.changed", "srdp.hr.contract.changed.dlt")
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
@@ -118,3 +123,58 @@ def test_pad_d_recipes_load_the_overlay() -> None:
         body = re.search(rf"^{recipe}.*\n((?:\t.*\n)+)", justfile, re.MULTILINE)
         assert body is not None, recipe
         assert "{{pad_d_compose}}" in body.group(1), recipe
+
+
+def test_camel_is_hardened() -> None:
+    """The SOAP endpoint runs read-only as 65532 without ports or dependencies."""
+    camel = pad_d_services()["camel"]
+    assert camel["container_name"] == "srdp-camel"
+    assert camel["read_only"] is True
+    assert str(camel["user"]) == "65532"
+    assert camel["cap_drop"] == ["ALL"]
+    assert camel["security_opt"] == ["no-new-privileges:true"]
+    assert camel["tmpfs"] == ["/tmp"]  # noqa: S108
+    assert camel["restart"] == "unless-stopped"
+    assert "ports" not in camel
+    assert "depends_on" not in camel
+
+
+def test_camel_sees_no_private_key() -> None:
+    """The camel service mounts the trust volume only, never the sender keys."""
+    volumes = pad_d_services()["camel"]["volumes"]
+    assert volumes == ["soap-camel-trust:/etc/soap/trust:ro"]
+
+
+def test_soap_stub_is_a_tool() -> None:
+    """The sender starts only with the tools profile."""
+    assert pad_d_services()["soap-stub"]["profiles"] == ["tools"]
+
+
+def test_soap_secrets_come_from_env() -> None:
+    """Every SOAP credential is a required variable of .env."""
+    text = PAD_D_COMPOSE.read_text() + HHS_COMPOSE.read_text()
+    assert {name for name in SOAP_SECRETS if f"${{{name}:?" in text} == SOAP_SECRETS
+
+
+def test_kafka_init_creates_soap_topics() -> None:
+    """Both topics get the retention of the eventing spec and camel-soap may only write."""
+    text = KAFKA_INIT.read_text()
+    for topic in SOAP_TOPICS:
+        assert f"--topic {topic} " in text or f"--topic {topic}\n" in text, topic
+    assert text.count("retention.ms=604800000") >= 2
+    assert text.count("retention.bytes=67108864") >= 2
+    acls = [line for line in text.splitlines() if "User:camel-soap" in line]
+    assert acls
+    assert all("Write" in line and "Describe" in line for line in acls)
+    assert not any(op in line for line in acls for op in ("Read", "All"))
+
+
+def test_soap_secrets_are_listed() -> None:
+    """secrets.toml lists the three SOAP credentials."""
+    text = SECRETS_TOML.read_text()
+    for secret, key in (
+        ("srdp-soap", "sender-keystore-password"),
+        ("srdp-soap", "truststore-password"),
+        ("srdp-kafka", "camel-soap-password"),
+    ):
+        assert f'secret = "{secret}"\nkey = "{key}"\nformat = "alnum:24"' in text, key
