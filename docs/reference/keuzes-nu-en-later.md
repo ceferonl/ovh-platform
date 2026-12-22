@@ -66,7 +66,7 @@ De deelscores voor dataresidentie en sleutels laten wij weg, omdat wij de softwa
 
 | Onderwerp | Europese kandidaat | J / L / B | Past | Wat het vraagt of kost |
 |---|---|---|---|---|
-| Dataplatform als geheel | [Stackable](https://eusovereigntyscore.eu/nl/vendors/stackable), Duitsland | 100 / 90 / 100 | Ja | Levert operators voor onder meer Kafka, Trino, Airflow, Superset en OpenSearch, met betaalde ondersteuning. Vraagt Kubernetes. Dagster, DuckDB en DuckLake zitten er niet in |
+| Dataplatform als geheel | [Stackable](https://eusovereigntyscore.eu/nl/vendors/stackable), Duitsland | 100 / 90 / 100 | Ja | Levert operators voor onder meer Kafka, Trino, Airflow, Superset en OpenSearch, met betaalde ondersteuning. Vraagt Kubernetes. Dagster, DuckDB en DuckLake zitten er niet in. Spike #176 |
 | Engine en tabelformaat | [DuckDB](https://eusovereigntyscore.eu/nl/vendors/duckdb) met DuckLake, Nederland | 100 / 100 / 100 | Ja | Dit draait nu al. DuckLake heeft geen eigen score. Apache Iceberg scoort 10 / 80 / 65, omdat de stichting Amerikaans is |
 | Catalogus van de tabellen | Lakekeeper, Duitsland | Geen score | Onbekend | Alleen nodig bij Iceberg. Werkt in spike #94. Apache Polaris scoort 10 / 80 / 65 |
 | Opslag | [Garage](https://eusovereigntyscore.eu/nl/vendors/garage), Frankrijk | 100 / 95 / 100 | Ja | Zit al in SRDP. In productie beheert de instelling dan zelf de opslag en de back-up |
@@ -83,11 +83,44 @@ De deelscores voor dataresidentie en sleutels laten wij weg, omdat wij de softwa
 | Monitoring | [Prometheus](https://eusovereigntyscore.eu/nl/vendors/prometheus), Europese gemeenschap | 100 / 95 / 100 | Ja | Voor dashboards is geen passende kandidaat gevonden. Grafana scoort 10 / 60 / 65 |
 | Kubernetes | [Gardener](https://eusovereigntyscore.eu/nl/vendors/gardener), Duitsland, of [K3s](https://eusovereigntyscore.eu/nl/vendors/k3s) van SUSE, Luxemburg | 100 / 95 / 100 en 100 / 80 / 100 | Ja | De instelling of een partner beheert de clusters zelf |
 | Cloud | [OVHcloud](https://eusovereigntyscore.eu/nl/vendors/ovhcloud), Frankrijk | 100 / 60 / 55 | Nee | Europees, met gesloten software. Hetzner en Aruba Cloud hebben dezelfde totaalscore van 75. Met open software erop blijft een overstap mogelijk |
-| Code en images | [Forgejo](https://eusovereigntyscore.eu/nl/vendors/forgejo) met [Woodpecker CI](https://eusovereigntyscore.eu/nl/vendors/woodpecker-ci), Duitsland | 100 / 95 / 100 en 100 / 85 / 100 | Ja | Vervangt GitHub. Lighthouse ondersteunt Forgejo nog niet |
+| Code en images | [Forgejo](https://eusovereigntyscore.eu/nl/vendors/forgejo) met [Woodpecker CI](https://eusovereigntyscore.eu/nl/vendors/woodpecker-ci), Duitsland | 100 / 95 / 100 en 100 / 85 / 100 | Ja | Vervangt GitHub. Lighthouse ondersteunt Forgejo nog niet. Dat staat in [een spike in lighthouse](https://github.com/CorneeldH/lighthouse/issues/1123) |
 | Secrets | Geen kandidaat gevonden | Geen | Nee | OpenBao is open en zelf te draaien, en scoort 10 / 80 / 65. De secret manager van STACKIT is Duits en gesloten, en scoort 100 / 40 / 55 |
 | Semantische laag | Geen kandidaat gevonden | Geen | Nee | Cube scoort 10 / 80 / 75. Definities als views in DuckDB of PostgreSQL vermijden een extra product |
 
-### Hoe je deze tabel leest
+### Welk risico telt
+
+De maintainer accepteert Dagster, Kafka en Debezium als keuze, ook met een lage score voor jurisdictie.
+Alle drie hebben een Apache 2.0-licentie en draaien op eigen servers.
+Een versie die wij al gebruiken, blijft onder die licentie beschikbaar.
+Het risico zit in nieuwe versies en in de images.
+
+| Onderdeel | Wie erachter zit | Risico op een andere licentie | Terugval |
+|---|---|---|---|
+| Kafka | Apache Software Foundation | Laag, want geen bedrijf bezit het project | Ondersteuning van een Europese partij, zoals Stackable |
+| Debezium | Commonhaus Foundation | Laag, om dezelfde reden | Periodiek ophalen met dlt, zonder verwijderde records |
+| Dagster | Dagster Labs. Prefect kondigde in juli 2026 de overname aan | Hoger, want één bedrijf bepaalt de koers | Een fork als die er komt, en anders Airflow of Kestra |
+
+GitHub is een ander soort risico.
+Dat is een dienst die een ander beheert, dus een fork of een oude versie helpt niet.
+
+### Wat elk onderdeel doet
+
+Deze onderdelen lijken op elkaar, maar ze lossen elk iets anders op.
+
+| Onderdeel | Vraag die het beantwoordt | Nu in de demo |
+|---|---|---|
+| Orkestratie | Welke dataverwerking draait wanneer, en in welke volgorde? | Dagster |
+| CDC | Welke rij is in de bron gewijzigd of verwijderd? | Debezium |
+| Broker | Waar staan de berichten tot elke afnemer ze heeft gelezen? | Kafka |
+| Berichtschema's | Welke vorm heeft een bericht, en mag die vorm veranderen? | Het schema zit in elk bericht |
+| Integratie-engine | Hoe komt een bericht in de juiste vorm bij een ander systeem? | Apache Camel, gepland in #98 |
+
+Frank!Framework is een integratie-engine en vervangt dus Camel.
+Het leest van en schrijft naar Kafka, en het controleert berichten tegen een XML- of JSON-schema.
+Het neemt de broker, de orkestratie van dataverwerking en het beheer van schemaversies niet over.
+In de broncode is ook geen CDC op het databaselog gevonden.
+
+### Hoe je de scores leest
 
 De twee richtingen botsen vooral bij beheerde diensten.
 Een beheerde dienst van een Europese cloud scoort goed op jurisdictie en laag op lock-in en broncode.
@@ -101,6 +134,6 @@ EU Sovereignty Score is een private catalogus van Accans B.V. en geen keurmerk.
 Een aanbesteding vraagt een eigen toets, bijvoorbeeld met het instrument van DICTU.
 De [onderzoeksnotitie over soevereiniteit](../research/2026-12-20-eu-soevereiniteit-srdp-tooling.md) beschrijft de methode en de beperkingen.
 
-Van deze tabel draaien nu DuckDB met DuckLake, dlt, PostgreSQL en Zitadel in de demo.
+Van de Europese kandidaten draaien nu DuckDB met DuckLake, dlt, PostgreSQL en Zitadel in de demo.
 Lakekeeper is getest in spike #94.
 De andere kandidaten zijn alleen op papier vergeleken.
