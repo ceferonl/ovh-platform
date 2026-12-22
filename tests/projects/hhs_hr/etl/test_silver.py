@@ -144,3 +144,32 @@ def test_rejected_keeps_raw_bronze_row(bronze_tables):
     rejected = clean_persons(employees).rejected
     assert rejected.columns == [*employees.columns, RULE_COLUMN]
     assert rejected["voornaam"].to_list() == ["  anna "]
+
+
+def test_null_and_blank_status_are_rejected(bronze_tables):
+    """A null or blank status is status_unknown."""
+    employees = bronze_tables.employees.head(2).with_columns(
+        pl.Series("status", [None, "  "], dtype=pl.String),
+    )
+    rejected = clean_persons(employees).rejected
+    assert rejected[RULE_COLUMN].to_list() == ["status_unknown"] * 2
+
+
+def test_padded_id_is_same_key(bronze_tables):
+    """A padded and an unpadded id are one key, so the newer bad version wins."""
+    first = bronze_tables.employees.head(1)
+    newer = first.with_columns(
+        pl.lit(" 100001 ").alias("employee_id"),
+        pl.col("mutatiedatum") + pl.duration(days=1),
+        pl.lit("Z").alias("status"),
+    )
+    split = clean_persons(pl.concat([first.with_columns(pl.lit("100001").alias("employee_id")), newer]))
+    assert split.rejected[RULE_COLUMN].to_list() == ["status_unknown"]
+    assert split.rejected["employee_id"].to_list() == [" 100001 "]
+
+
+def test_every_null_id_row_is_rejected(bronze_tables):
+    """Rows without an employee id never supersede each other."""
+    employees = bronze_tables.employees.head(2).with_columns(pl.lit(None, dtype=pl.String).alias("employee_id"))
+    split = clean_persons(employees)
+    assert split.rejected[RULE_COLUMN].to_list() == ["employee_id_missing"] * 2

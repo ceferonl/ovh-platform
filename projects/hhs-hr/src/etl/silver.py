@@ -58,10 +58,13 @@ def split_latest(versions: pl.DataFrame, key: str) -> SilverSplit:
 
     Returns:
         All rows without a violated rule as `valid` (without `RULE_COLUMN`), and the latest
-        version per key as `rejected` when that version violates a rule.
+        version per key as `rejected` when that version violates a rule. A row with a null
+        key has no later version, so it is rejected when it violates a rule.
     """
     valid = versions.filter(pl.col(RULE_COLUMN).is_null()).drop(RULE_COLUMN)
-    latest = latest_versions(versions, key, VERSION_ORDER)
+    keyed = versions.filter(pl.col(key).is_not_null())
+    unkeyed = versions.filter(pl.col(key).is_null())
+    latest = pl.concat([latest_versions(keyed, key, VERSION_ORDER), unkeyed])
     return SilverSplit(valid=valid, rejected=latest.filter(pl.col(RULE_COLUMN).is_not_null()))
 
 
@@ -105,9 +108,9 @@ def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
     rules = {
         "employee_id_missing": pl.col("c_employee_id").is_null(),
         "surname_missing": pl.col("c_achternaam").is_null(),
-        "status_unknown": ~pl.col("c_status").is_in(PERSON_STATUSES),
+        "status_unknown": ~pl.col("c_status").fill_null("").is_in(PERSON_STATUSES),
     }
-    split = split_latest(versions.with_columns(first_failed_rule(rules).alias(RULE_COLUMN)), "employee_id")
+    split = split_latest(versions.with_columns(first_failed_rule(rules).alias(RULE_COLUMN)), "c_employee_id")
     return SilverSplit(valid=_person_columns(split.valid), rejected=split.rejected.select(*bronze.columns, RULE_COLUMN))
 
 
