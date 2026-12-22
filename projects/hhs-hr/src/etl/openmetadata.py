@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Sequence
 from typing import Self
@@ -93,7 +94,7 @@ def credentials(settings: OpenMetadataSettings) -> tuple[str, str]:
     return settings.url, settings.admin_password.get_secret_value()
 
 
-def _request(base_url: str, method: str, path: str, token: str | None, body: JsonValue) -> JsonValue:
+def _request(url: str, method: str, token: str | None, body: JsonValue) -> JsonValue:
     """Send one JSON request and return the decoded JSON response.
 
     Raises:
@@ -103,15 +104,20 @@ def _request(base_url: str, method: str, path: str, token: str | None, body: Jso
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base_url.rstrip("/") + path, data=data, headers=headers, method=method)  # noqa: S310
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:  # noqa: S310
             payload = response.read()
     except urllib.error.HTTPError as err:
         preview = err.read().decode(errors="replace")[:ERROR_PREVIEW_CHARS]
-        message = f"HTTP {err.code} from {method} {path}: {preview}"
+        message = f"HTTP {err.code} from {method} {urllib.parse.urlsplit(url).path}: {preview}"
         raise OpenMetadataError(message, status=err.code) from err
     return json.loads(payload) if payload else None
+
+
+def _url(base_url: str, path: str) -> str:
+    """Join the base URL and a path that starts with a slash."""
+    return base_url.rstrip("/") + path
 
 
 def login(base_url: str, email: str, password: str) -> str:
@@ -129,7 +135,7 @@ def login(base_url: str, email: str, password: str) -> str:
         OpenMetadataError: If the call fails or the response holds no access token.
     """
     encoded = base64.b64encode(password.encode()).decode()
-    response = _request(base_url, "POST", LOGIN_PATH, None, {"email": email, "password": encoded})
+    response = _request(_url(base_url, LOGIN_PATH), "POST", None, {"email": email, "password": encoded})
     token = response.get("accessToken") if isinstance(response, dict) else None
     if not isinstance(token, str):
         message = f"Response of POST {LOGIN_PATH} holds no accessToken"
@@ -156,7 +162,7 @@ def change_password(base_url: str, token: str, old: str, new: str) -> None:
         "confirmPassword": new,
         "requestType": "SELF",
     }
-    _request(base_url, "PUT", CHANGE_PASSWORD_PATH, token, body)
+    _request(_url(base_url, CHANGE_PASSWORD_PATH), "PUT", token, body)
 
 
 class OpenMetadataClient:
@@ -181,17 +187,24 @@ class OpenMetadataClient:
         Raises:
             OpenMetadataError: On an HTTP error status.
         """
-        return _request(self._base_url, method, path, self._token, body)
+        return _request(_url(self._base_url, path), method, self._token, body)
 
 
 class BatchSummary(BaseModel):
-    """The summary that the batch endpoint returns."""
+    """The top-level fields of ``OpenLineageResponse`` (openLineageResponse.json) that the check uses."""
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     failed_events: list[JsonValue] = Field(default_factory=list, alias="failedEvents")
     unresolved_datasets: list[JsonValue] = Field(default_factory=list, alias="unresolvedDatasets")
     unresolved_jobs: list[JsonValue] = Field(default_factory=list, alias="unresolvedJobs")
+
+
+def _describe_entity(entity: JsonValue) -> str:
+    """Name an unresolved entity of the batch response as ``namespace:name (reason)``."""
+    if isinstance(entity, dict) and "name" in entity:
+        return f"{entity.get('namespace')}:{entity['name']} ({entity.get('reason')})"
+    return str(entity)
 
 
 def check_batch_summary(summary: BatchSummary) -> None:
@@ -207,7 +220,7 @@ def check_batch_summary(summary: BatchSummary) -> None:
     """
     if not summary.failed_events and not summary.unresolved_datasets:
         return
-    datasets = ", ".join(str(dataset) for dataset in summary.unresolved_datasets) or "none"
+    datasets = ", ".join(_describe_entity(dataset) for dataset in summary.unresolved_datasets) or "none"
     message = f"OpenMetadata batch: {len(summary.failed_events)} failed events, unresolved datasets: {datasets}"
     raise OpenMetadataError(message)
 
