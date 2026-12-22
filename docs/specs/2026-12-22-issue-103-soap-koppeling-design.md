@@ -225,7 +225,8 @@ De afzender tekent met RSA-SHA256 over de SOAP-body en een `Timestamp`, met een 
 De afzender is een eenmalig commando: `send <geval>`.
 Het geval kiest het bericht uit §10.
 De afzender schrijft het antwoord of de fault naar stdout, zonder de inhoud van het bericht.
-De exitcode is 0 bij een bevestiging, 2 bij een fault met de code `Client` of een WS-Security-code, en 3 bij een fault met de code `Server`.
+De exitcode is 0 bij een bevestiging, 2 bij een fault met de code `Client` of een WS-Security-code, 3 bij een fault met de code `Server`, en 4 bij een transportfout zonder SOAP-antwoord, zoals een timeout *(eigen keuze na spec-review, r1-f2)*.
+De `ReceiveTimeout` van de afzender is 30 seconde, onder de standaard van 60 seconde van CXF (review r1-f2, `http-conf.xsd` in CXF 4.2.3).
 
 ## 7. Camel
 
@@ -267,8 +268,10 @@ De SOAP-fault houdt de `WSSecurityException` wel als oorzaak (idem `:243-245`).
 Daaruit leest de out-fault-interceptor de echte reden.
 
 De timestamp-cache van WSS4J staat aan.
-Zonder ehcache gebruikt CXF een `MemoryReplayCache` (code, `WSS4JUtils.java:142-155` in CXF 4.2.3).
-Een herhaald bericht met dezelfde getekende timestamp wordt dus geweigerd zolang Camel draait.
+`cxf-rt-ws-security` 4.2.3 heeft ehcache als compile-afhankelijkheid (code, `cxf-rt-ws-security-4.2.3.pom:95-100`).
+CXF kiest dan `CXFEHCacheReplayCache`, met een diskstore in een nieuwe tijdelijke map (code, `WSS4JUtils.java:142-155` in CXF 4.2.3) *(eigen keuze na spec-review, r1-f6)*.
+Met `read_only` komt die map in de tmpfs op `/tmp` (§12.1), dus de cache telt mee in het geheugen van AC6.
+Een herhaald bericht met dezelfde getekende timestamp wordt geweigerd zolang Camel draait.
 Na een herstart is de cache leeg, en dan begrenst alleen de TTL van 300 seconde een herhaling.
 
 ### 7.3 Route
@@ -277,14 +280,33 @@ Na een herstart is de cache leeg, en dan begrenst alleen de TTL van 300 seconde 
 
 1. Zet het body om naar een string met het `ContractmutatieVerzoek`-element.
 2. Valideer met `validator:wsdl/contractmutatie.xsd`.
-3. Lees `BerichtId`, `ContractId` en `Mutatiedatum` met XPath in headers.
+3. Lees `BerichtId`, `ContractId` en `Mutatiedatum` met XPath in exchange-properties, en niet in headers.
 4. Zet het bericht om met `xslt-saxon:xslt/contractmutatie-to-canonical.xsl`.
-5. Zet de zeven headers uit §5.2 en publiceer naar `kafka:srdp.hr.contract.changed` met `contract_id` als key.
+5. Verwijder alle headers met `removeHeaders: "*"`. Zet daarna alleen de zeven headers uit §5.2 en `kafka.KEY`, en publiceer naar `kafka:srdp.hr.contract.changed` met `contract_id` als key.
 6. Geef `ContractmutatieBevestiging` met `BerichtId` en `Status` `ontvangen` terug.
+
+Stap 5 verwijdert de headers, omdat de CXF-consumer de HTTP-headers en `SOAPAction` als Camel-headers doorgeeft, en `camel-kafka` elke header zonder Camel-prefix meestuurt (review r1-f1, `DefaultCxfBinding.java` in camel-cxf-soap en `KafkaHeaderFilterStrategy.java` in camel-kafka, 4.22.3) *(eigen keuze na spec-review, r1-f1)*.
+Zonder die stap krijgt een afnemer de HTTP-metadata van de afzender, en faalt de exacte vergelijking van AC1.
 
 De route antwoordt pas als Kafka de publicatie bevestigt.
 De producer gebruikt `acks=all` en `enable.idempotence=true`, zoals #30 (docs, #30-spec `:312-318`).
 Of `camel-kafka` standaard op die bevestiging wacht, controleert de bouwer.
+
+Beide producers, voor het event en voor de dead-letter-topic, krijgen een begrensde wachttijd *(eigen keuze na spec-review, r1-f2)*.
+
+| Instelling | Waarde | Standaard |
+|---|---|---|
+| `maxBlockMs` | 5000 | 60000 |
+| `requestTimeoutMs` | 5000 | 30000 |
+| `deliveryTimeoutMs` | 10000 | 120000 |
+| `lingerMs` | 0 | 0 |
+
+De standaarden komen uit de review (r1-f2, `KafkaConfiguration.java:223` en `:235` in camel-kafka 4.22.3).
+Kafka eist dat `deliveryTimeoutMs` minstens `lingerMs` plus `requestTimeoutMs` is.
+#30 begrenst elke publicatie om dezelfde reden met `message.timeout.ms=8000` (docs, #30-spec `:315`).
+Met de standaarden zou de route bij een gestopte broker tot 120 seconde wachten, en de afzender na 60 seconde een timeout krijgen in plaats van een fault.
+Met deze waarden krijgt de afzender in T9 binnen ongeveer 10 seconde een `Server`-fault, ruim onder zijn `ReceiveTimeout` van 30 seconde (§6.3).
+Bij een onbereikbare broker duurt ook de poging om de dead-letter-topic te schrijven hooguit ongeveer 10 seconde.
 
 Bij een fout gooit de route een `SoapFault` met een vaste melding en de oorzaak.
 Een XSD-fout krijgt de code `Client` en de melding `Bericht voldoet niet aan het schema`.
@@ -300,18 +322,22 @@ Hij leest de exception van de fault, bepaalt de reden met de tabel hieronder en 
 Die route publiceert naar `srdp.hr.contract.changed.dlt`.
 Dit is de enige plek die de dead-letter-topic schrijft (§4).
 
-| Reden (`dlt_reason`) | Oorzaak | Fault code naar de afzender |
-|---|---|---|
-| `signature_invalid` | `WSSecurityException` met `FAILED_CHECK`, zoals een gewijzigde body na het tekenen | WSS4J-code (veilig) |
-| `certificate_untrusted` | `FAILED_AUTHENTICATION`, zoals een certificaat buiten de truststore | WSS4J-code (veilig) |
-| `timestamp_expired` | `MESSAGE_EXPIRED` | WSS4J-code (veilig) |
-| `security_header_invalid` | `INVALID_SECURITY`, `INVALID_SECURITY_TOKEN`, `SECURITY_TOKEN_UNAVAILABLE` of `UNSUPPORTED_ALGORITHM`, zoals een bericht zonder `Security`-header of een herhaalde timestamp | WSS4J-code (veilig) |
-| `security_error` | elke andere `WSSecurityException` | WSS4J-code (veilig) |
-| `signature_coverage` | een `SoapFault` van `CryptoCoverageChecker`, zonder `WSSecurityException` als oorzaak | `Client` |
-| `xsd_invalid` | `org.apache.camel.ValidationException` als oorzaak | `Client` |
-| `transform_failed` | een fout in de XSLT | `Server` |
-| `message_too_large` | §7.2 | `Client` |
-| `soap_invalid` | elke andere fault vóór de route, zoals XML die niet parst of een `DOCTYPE` | `Client` |
+De interceptor kijkt eerst of de oorzaakketen een `org.apache.kafka.common.KafkaException` bevat *(eigen keuze na spec-review, r1-f4)*.
+Dan schrijft hij geen record (zie hieronder).
+Anders kiest hij de eerste rij die past.
+
+| Reden (`dlt_reason`) | `dlt_stage` | Oorzaak | Fault code naar de afzender |
+|---|---|---|---|
+| `message_too_large` | `transport` | §7.2 | `Client` |
+| `signature_invalid` | `security` | `WSSecurityException` met `FAILED_CHECK`, zoals een gewijzigde body na het tekenen | WSS4J-code (veilig) |
+| `certificate_untrusted` | `security` | `FAILED_AUTHENTICATION`, zoals een certificaat buiten de truststore | WSS4J-code (veilig) |
+| `timestamp_expired` | `security` | `MESSAGE_EXPIRED` | WSS4J-code (veilig) |
+| `security_header_invalid` | `security` | `INVALID_SECURITY`, `INVALID_SECURITY_TOKEN`, `SECURITY_TOKEN_UNAVAILABLE` of `UNSUPPORTED_ALGORITHM`, zoals een bericht zonder `Security`-header of een herhaalde timestamp | WSS4J-code (veilig) |
+| `security_error` | `security` | elke andere `WSSecurityException` | WSS4J-code (veilig) |
+| `signature_coverage` | `security` | een `SoapFault` van `CryptoCoverageChecker`, zonder `WSSecurityException` als oorzaak | `Client` |
+| `xsd_invalid` | `validation` | `org.apache.camel.ValidationException` als oorzaak | `Client` |
+| `transform_failed` | `transform` | `javax.xml.transform.TransformerException` of een andere fout in de route na de validatie | `Server` |
+| `soap_invalid` | `transport` | elke andere fault vóór de route, zoals XML die niet parst of een `DOCTYPE` | `Client` |
 
 De foutcodes komen uit `WSSecurityException.ErrorCode` in WSS4J 4.0.1 (code, `WSSecurityException.java:104-116`).
 Welke code elk geval uit §10 werkelijk geeft, meet de bouwer.
@@ -331,7 +357,7 @@ Een record op de dead-letter-topic ziet er zo uit *(eigen keuze, open punt in §
 | `content-type` | `text/xml; charset=utf-8` |
 | `dlt_reason` | de reden uit de tabel |
 | `dlt_detail` | de melding van de exception, hooguit 1.000 tekens |
-| `dlt_stage` | `security`, `validation`, `transform` of `transport` |
+| `dlt_stage` | de stage uit de tabel |
 | `dlt_time` | tijdstip van afkeuren in UTC |
 | `dlt_source` | `/srdp/integration/soap/contractmutatie` |
 
@@ -390,7 +416,8 @@ De PR noemt de versies van Camel en CXF (AC3 van #103).
 ## 10. Testgevallen
 
 De afzender kent één geval per rij.
-Elk geval heeft een eigen `BerichtId`.
+Elke aanroep maakt een nieuw willekeurig `BerichtId`.
+Alleen `resend` stuurt in één aanroep twee keer hetzelfde bericht, met hetzelfde `BerichtId` en elk een nieuwe timestamp *(eigen keuze na spec-review, r1-f5)*.
 
 | Nr | Geval (`send <geval>`) | Verwachting |
 |---|---|---|
@@ -401,8 +428,8 @@ Elk geval heeft een eigen `BerichtId`.
 | T5 | `unsigned`, zonder `Security`-header | 0 events, 1 record met `security_header_invalid`, exitcode 2 |
 | T6 | `body-not-signed`, alleen de `Timestamp` getekend | 0 events, 1 record met `signature_coverage`, exitcode 2 |
 | T7 | `expired`, `Timestamp` met `Expires` in het verleden | 0 events, 1 record met `timestamp_expired`, exitcode 2 |
-| T8 | `resend`, T1 nog eens met hetzelfde `BerichtId` en een nieuwe timestamp | 2 events met dezelfde `ce_id` |
-| T9 | `valid` terwijl `kafka` gestopt is | 0 events, 0 records, exitcode 3. Na het starten van `kafka` geeft `valid` weer een event. |
+| T8 | `resend`, het bericht van T1 twee keer in één aanroep | 2 events met dezelfde `ce_id` |
+| T9 | `valid` terwijl `kafka` gestopt is | 0 events, 0 records, exitcode 3 binnen ongeveer 10 seconde (§7.3). Na het starten van `kafka` geeft `valid` weer een event. |
 | T10 | `doctype`, een verzoek met een `DOCTYPE` | 0 events, 1 record met `soap_invalid`, exitcode 2 |
 
 T1 bewijst AC1 van #103.
@@ -421,7 +448,7 @@ De XSLT-test vergelijkt de JSON voor T1 en voor elke waarde van `Contracttype`.
 **pytest tegen de stack.**
 `tests/integration/test_soap_contractmutatie.py` heeft één testfunctie per geval uit §10.
 De module slaat over zonder Docker of zonder `SRDP_PADD_SOAP=1`, zodat de commit-gate hem niet draait, zoals spike #95 (docs, concept #95-spec §7).
-De test start de afzender met `docker compose run --rm soap-stub send <geval>`.
+De test start de afzender met het recept `hhs-soap-send` (§13), op de Beelink via `just beelink-run hhs-soap-send <geval>` *(eigen keuze na spec-review, r1-f7)*.
 Hij leest beide topics met `kafka-console-consumer.sh` in de container `kafka`, als `admin`, met `--property print.headers=true`.
 Hij leest elk topic vanaf de offset die hij vóór het geval vastlegde.
 Het admin-wachtwoord komt niet in de uitvoer of in een logregel.
@@ -442,14 +469,22 @@ Op de Mac draait dezelfde module tegen `just padd-up`.
 
 | Dienst | Image | Wat |
 |---|---|---|
-| `soap-keys-init` | runtime-image van `camel` | Maakt met `keytool` de sleutels en de truststore als ze nog niet bestaan, en stopt. |
+| `soap-keys-init` | `dhi.io/eclipse-temurin:21-alpine-dev`, op digest | Draait `deploy/docker/soap-keys-init.sh`, dat met `keytool` de sleutels en de truststore maakt als ze nog niet bestaan, en stopt. |
 | `camel` | eigen build uit `integration/camel/` | Het endpoint op poort 8080 binnen het netwerk, zonder gepubliceerde poort. |
 | `soap-stub` | eigen build uit `integration/soap-stub/` | De afzender, met `profiles: ["tools"]`, zodat `up` hem niet start. |
+
+`soap-keys-init` gebruikt de `-dev`-variant, omdat het script een shell nodig heeft en de runtime-images van dhi.io er geen hebben (code, `docs/security.md:110`; `deploy/docker/docker-compose.yml:517`) *(eigen keuze na spec-review, r1-f3)*.
+De tag `21-alpine-dev` bestaat (gemeten, `skopeo list-tags`).
+Het script komt als read-only bind-mount binnen, zoals `hhs-kafka-init.sh` bij #30 (docs, #30-spec `:414-422`).
+Het draait idempotent, en `restart: on-failure` start het opnieuw na een fout.
 
 Alle drie zitten op het netwerk `db`, waar ook `kafka` zit (docs, #30-spec `:272`).
 `camel` krijgt `read_only: true`, een tmpfs op `/tmp`, `cap_drop: [ALL]`, `no-new-privileges:true` en de gebruiker `65532`, zoals de listener van #30 (docs, #30-spec `:463`).
 Of Jetty en CXF zo starten, is niet gemeten.
-`camel` heeft geen `depends_on` op `kafka`, zoals de diensten van #30 (docs, #30-spec `:468-472`).
+`camel` heeft geen `depends_on` op `kafka` of `soap-keys-init`, zoals de diensten van #30 (docs, #30-spec `:468-472`) *(eigen keuze na spec-review, r1-f3)*.
+Een fout in de sleutels laat zo `beelink-up` niet falen.
+`camel` krijgt `restart: unless-stopped`.
+Zonder truststore stopt Camel bij het starten met een fout, en Compose start hem opnieuw tot `soap-keys-init` klaar is.
 
 ### 12.2 Sleutels
 
@@ -460,9 +495,15 @@ Of Jetty en CXF zo starten, is niet gemeten.
 | `soap-sender-keys` | `sender.p12` met de sleutel van de afzender, `untrusted.p12` met een tweede sleutel voor T4 | `soap-stub`, read-only |
 | `soap-camel-trust` | `truststore.p12` met alleen het certificaat van `sender.p12` | `camel`, read-only |
 
+`camel` en `soap-stub` lezen de bestanden als `65532`.
+Een nieuw named volume krijgt de eigenaar van het mountpunt in de image, of `root` als dat mountpunt niet bestaat (review r1-f3).
+Het script zet daarom de eigenaar of de rechten zo dat `65532` de bestanden kan lezen.
+De bouwer meet de eigenaar van een nieuw volume onder rootless Podman, zoals #30 dat voor `kafka` deed (docs, #30-spec `:256-260`).
+
 Beide sleutels zijn RSA 3072, zelfondertekend, met een fictieve DN `CN=soap-stub, O=Demo Hogeschool` en een geldigheid van 2 jaar.
 `camel` ziet nooit een private key.
 Er komt geen sleutel in de repo of in een bind-mount.
+Alleen het script van `soap-keys-init` is een bind-mount.
 
 ### 12.3 Secrets
 
@@ -481,7 +522,7 @@ De PR noemt elk nieuw secret met bestand en key (`AGENTS.md`).
 
 ### 12.4 Beelink
 
-De diensten hebben geen bind-mount, dus de Beelink-override hoeft geen `:z`-label toe te voegen.
+De Beelink-override krijgt de bind-mount van `soap-keys-init.sh` met `:ro,z`, zoals `hhs-kafka-init.sh` bij #30 (docs, #30-spec `:477-478`).
 `HHS_REQUIRED_ENV` in `tests/deploy/test_compose_beelink.py` krijgt de drie variabelen.
 De stack verandert op de Beelink alleen via de `beelink-*`-recepten (`AGENTS.md`).
 
@@ -489,7 +530,7 @@ De stack verandert op de Beelink alleen via de `beelink-*`-recepten (`AGENTS.md`
 
 | Recept | Doet |
 |---|---|
-| `hhs-soap-send <geval>` | draait `soap-stub send <geval>` met `docker compose run --rm` |
+| `hhs-soap-send <geval>` | draait `soap-stub send <geval>` met `docker compose run --build --rm`. `--build` is nodig, omdat `up --build` een dienst met een niet-actief profiel niet bouwt *(eigen keuze na spec-review, r1-f7)*. |
 | `hhs-soap-events` | volgt beide topics met `kafka-console-consumer.sh`, met headers |
 
 Beide hebben het prefix `hhs-`, zodat `just beelink-run` ze toelaat (code, `scripts/beelink_stack.py:785`).
@@ -543,6 +584,8 @@ Niet gemeten:
 - of de oorzaak van een route-fault in de out-fault-interceptor aankomt. Komt hij niet aan, dan zet de route de reden als property op de CXF-exchange;
 - `camel` met `read_only` en een tmpfs, en het geheugengebruik;
 - de XSD 1.0-beperking van de JAXP-validator in de JDK.
+- of `dhi.io/eclipse-temurin:21-alpine-dev` `keytool` en `bash` of `sh` bevat, en de eigenaar van een nieuw volume onder rootless Podman (§12.1, §12.2);
+- de standaardwaarden van `camel-kafka` en CXF in §6.3 en §7.3, die uit de spec-review komen (r1-f2).
 
 ## 16. Zelf gekozen
 
@@ -562,6 +605,9 @@ Niet gemeten:
 | Geen record op de dead-letter-topic bij een Kafka-fout | Het bericht is goed, en de afzender verstuurt opnieuw (§7.4). |
 | Geen replay van de dead-letter-topic | Een afgekeurd bericht is blijvend fout (§7.4). |
 | Sleutels in volumes via een init-container | Geen sleutel in de repo of op de host, en `camel` ziet geen private key (§12.2). |
+| Opruimen van de headers vóór Kafka | Geen HTTP-metadata van de afzender op het topic (§7.3). |
+| Begrensde wachttijd van de producers | De afzender krijgt een fault vóór zijn eigen timeout (§7.3). |
+| Init-container op de `-dev`-image, zonder `depends_on` | Het script heeft een shell nodig, en een fout laat `beelink-up` niet falen (§12.1). |
 | JUnit in de build, pytest tegen de stack | Route-logica snel in Java, acceptatie tegen echte Kafka (§11). |
 | Map `integration/` op de root | Camel is geen Dagster-project en geen platformcode (§3). |
 | Bouwen na #30, #102 en #95 | #103 voegt alleen eigen onderdelen toe en botst zo niet met de overlay van #102 (§1). |
