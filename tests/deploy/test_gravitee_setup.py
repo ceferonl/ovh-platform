@@ -40,6 +40,47 @@ ROUTER_SPEC = {
     "components": {"schemas": {"Person": {"type": "object"}}},
 }
 
+V1_LISTENERS = [{"type": "HTTP", "paths": [{"path": "/oeapi"}], "entrypoints": [{"type": "http-proxy"}]}]
+V1_ENDPOINT_GROUPS = [
+    {
+        "name": "default",
+        "type": "http-proxy",
+        "endpoints": [{"name": "router", "type": "http-proxy", "configuration": {"target": "http://api:8000"}}],
+    }
+]
+V1_SECURITY = {
+    "type": "JWT",
+    "configuration": {
+        "signature": "RSA_RS256",
+        "publicKeyResolver": "JWKS_URL",
+        "resolverParameter": JWKS_URL,
+        "clientIdClaim": "client_id",
+        "propagateAuthHeader": True,
+    },
+}
+V1_REQUEST_STEPS = [
+    {
+        "name": "OEAPI paths only",
+        "enabled": True,
+        "policy": "resource-filtering",
+        "configuration": {
+            "whitelist": [
+                {"pattern": "/persons", "methods": ["GET"]},
+                {"pattern": "/persons/**", "methods": ["GET"]},
+                {"pattern": "/organisations", "methods": ["GET"]},
+                {"pattern": "/organisations/**", "methods": ["GET"]},
+            ],
+            "blacklist": [],
+        },
+    },
+    {
+        "name": "Rate limit",
+        "enabled": True,
+        "policy": "rate-limit",
+        "configuration": {"rate": {"limit": 60, "periodTime": 1, "periodTimeUnit": "MINUTES"}},
+    },
+]
+
 
 def _policies(plan: dict) -> dict[str, dict]:
     return {step["policy"]: step["configuration"] for flow in plan["flows"] for step in flow["request"]}
@@ -142,3 +183,13 @@ def test_endpoint_names_are_unique() -> None:
     (endpoint,) = group["endpoints"]
     assert group["name"] != endpoint["name"]
     assert endpoint["configuration"]["target"] == "http://api:8000"
+
+
+def test_v1_keeps_the_old_route() -> None:
+    """Version 1 proxies /oeapi to the router with the old JWT and filter steps."""
+    api = gs.api_definition()
+    plan = gs.jwt_plan(JWKS_URL)
+    assert api["listeners"] == V1_LISTENERS
+    assert api["endpointGroups"] == V1_ENDPOINT_GROUPS
+    assert plan["security"] == V1_SECURITY
+    assert plan["flows"][0]["request"] == V1_REQUEST_STEPS
