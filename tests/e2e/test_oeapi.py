@@ -5,11 +5,13 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from oeapi import (
+    NO_ROLE_ACCOUNT,
     OEAPI_MEDIA_TYPE,
     PROBLEM_MEDIA_TYPE,
+    ROLE_ACCOUNT,
     DemoSettings,
     OeapiClient,
     OeapiContractError,
@@ -19,7 +21,9 @@ from oeapi import (
     fetch_token,
     load_accounts,
     load_validator,
+    read_env_key,
 )
+from srdp.setup.local_secrets import HHS_ACCOUNTS
 
 BASE_URL = "https://api.example.test"
 PERSON_ID = "123e4567-e89b-12d3-a456-426614174000"
@@ -162,7 +166,9 @@ def test_plain_json_media_type_fails(validator):
             _page(VALID_PERSON),
             media_type="application/json",
         )
-    assert type(excinfo.value.__cause__.__cause__).__name__ == "MediaTypeNotFound"
+    cause = excinfo.value.__cause__
+    assert cause is not None
+    assert type(cause.__cause__).__name__ == "MediaTypeNotFound"
 
 
 def test_error_names_path_not_headers(validator):
@@ -344,3 +350,35 @@ def test_http_client_binds_ipv4(monkeypatch):
 def test_account_repr_hides_secret():
     account = ServiceAccount(name="a", client_id="cid", client_secret=SecretStr("s3cr3t"))
     assert "s3cr3t" not in repr(account)
+
+
+def test_read_env_key_last_line_wins_and_unquotes(tmp_path):
+    path = tmp_path / "x.env"
+    path.write_text("KEY=first\nKEY='second'\n")
+    assert read_env_key(path, "KEY") == "second"
+
+
+def test_account_names_come_from_secrets_module():
+    assert tuple(name for name, _suffix, _with_role in HHS_ACCOUNTS) == (ROLE_ACCOUNT, NO_ROLE_ACCOUNT)
+
+
+def test_empty_token_still_sends_authorization(validator):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(401, json=VALID_PROBLEM, headers={"content-type": PROBLEM_MEDIA_TYPE})
+
+    _client(handler, validator).get("/persons", SecretStr(""))
+    assert seen[0].headers["Authorization"] == "Bearer "
+
+
+def test_missing_project_id_names_variable_and_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SRDP_DOMAIN", DOMAIN)
+    monkeypatch.delenv("SRDP_PROJECT_ID", raising=False)
+    with pytest.raises(ValidationError) as excinfo:
+        DemoSettings()
+    message = str(excinfo.value)
+    assert "SRDP_PROJECT_ID" in message
+    assert "deploy/docker/.env" in message

@@ -44,14 +44,17 @@ SETTLE = 30.0
 class FakeClock:
     """Clock that adds each sleep to a counter."""
 
-    def __init__(self) -> None:
-        """Start at time zero."""
+    def __init__(self, log: list[str] | None = None) -> None:
+        """Start at time zero, optionally sharing an event log with a GraphQL fake."""
         self.now = 0.0
         self.sleeps: list[float] = []
+        self._log = log
 
     def sleep(self, seconds: float) -> None:
         """Advance the time."""
         self.sleeps.append(seconds)
+        if self._log is not None:
+            self._log.append("sleep")
         self.now += seconds
 
     def monotonic(self) -> float:
@@ -62,8 +65,9 @@ class FakeClock:
 class FakeGraphQL:
     """GraphQL fake that keeps a queue of answers per document constant."""
 
-    def __init__(self) -> None:
-        """Start without answers."""
+    def __init__(self, log: list[str] | None = None) -> None:
+        """Start without answers, optionally sharing an event log with a clock."""
+        self.log = log if log is not None else []
         self.answers: dict[str, deque[Mapping[str, object]]] = defaultdict(deque)
         self.calls: list[tuple[str, Mapping[str, object]]] = []
 
@@ -74,6 +78,7 @@ class FakeGraphQL:
     def __call__(self, document: str, variables: Mapping[str, object]) -> Mapping[str, object]:
         """Record the call and return the next answer."""
         self.calls.append((document, variables))
+        self.log.append(document)
         queue = self.answers[document]
         if not queue:
             msg = "no answer left"
@@ -243,8 +248,8 @@ def test_wait_idle_timeout_names_run() -> None:
     assert CHAIN_JOB_NAME in str(err.value)
 
 
-def _schedule_graphql() -> FakeGraphQL:
-    graphql = FakeGraphQL()
+def _schedule_graphql(log: list[str] | None = None) -> FakeGraphQL:
+    graphql = FakeGraphQL(log)
     graphql.add(SCHEDULE_ID, schedule_found())
     graphql.add(STOP_SCHEDULE, ok("stopRunningSchedule", "ScheduleStateResult"))
     graphql.add(RESET_SCHEDULE, ok("resetSchedule", "ScheduleStateResult"))
@@ -255,14 +260,16 @@ def _schedule_graphql() -> FakeGraphQL:
 
 def test_paused_schedule_settles_then_waits() -> None:
     """Stop, settle 30 s, wait for idle, snapshot, then reset."""
-    clock = FakeClock()
-    graphql = _schedule_graphql()
+    log: list[str] = []
+    clock = FakeClock(log)
+    graphql = _schedule_graphql(log)
     with stopped_schedule(make_chain(graphql, clock)) as snapshot:
         assert snapshot == frozenset({"run-1", "run-0"})
         assert clock.sleeps == [SETTLE]
-    assert graphql.documents() == [
+    assert log == [
         SCHEDULE_ID,
         STOP_SCHEDULE,
+        "sleep",
         ACTIVE_RUNS,
         LOCATION_RUNS,
         RESET_SCHEDULE,

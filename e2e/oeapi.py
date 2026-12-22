@@ -14,7 +14,7 @@ from openapi_core.validation.exceptions import ValidationError
 from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.setup.local_secrets import HHS_ACCOUNTS_FILE
+from srdp.setup.local_secrets import HHS_ACCOUNTS, HHS_ACCOUNTS_FILE, env_value
 
 OEAPI_SPEC_PATH = Path(__file__).parents[1] / "docs" / "reference" / "oeapi-v6" / "source" / "spec.yaml"
 OEAPI_MEDIA_TYPE = "application/vnd.oeapi+json"
@@ -22,6 +22,8 @@ PROBLEM_MEDIA_TYPE = "application/problem+json"
 ENV_FILE_PATH = Path("deploy/docker/.env")
 PROJECT_ID_KEY = "SRDP_PROJECT_ID"
 HTTP_OK = 200
+ROLE_ACCOUNT = HHS_ACCOUNTS[0][0]
+NO_ROLE_ACCOUNT = HHS_ACCOUNTS[1][0]
 HTTP_TIMEOUT_SECONDS = 30
 PAGE_SIZE = 100
 TOKEN_SCOPE = "openid urn:zitadel:iam:org:project:id:{project_id}:aud urn:zitadel:iam:org:projects:roles"  # noqa: S105  # scope template, not a password
@@ -136,11 +138,7 @@ def read_env_key(path: Path, key: str) -> str | None:
     """
     if not path.is_file():
         return None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        name, separator, value = line.partition("=")
-        if separator and name.strip() == key:
-            return value.strip()
-    return None
+    return env_value(path.read_text(encoding="utf-8"), key)
 
 
 class DemoSettings(BaseSettings):
@@ -155,7 +153,7 @@ class DemoSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
     domain: str
-    project_id: str = Field(default="", validate_default=True, min_length=1)
+    project_id: str = Field(default="", validate_default=True)
     clients_file: Path = Field(
         default_factory=lambda: Path.home() / ".config/srdp-hhs" / HHS_ACCOUNTS_FILE,
         validation_alias="HHS_DEMO_CLIENTS_FILE",
@@ -165,7 +163,11 @@ class DemoSettings(BaseSettings):
     @classmethod
     def _project_id_from_env_file(cls, value: str) -> str:
         """Use the project ID of the Compose env file when the variable is empty."""
-        return value or read_env_key(ENV_FILE_PATH, PROJECT_ID_KEY) or ""
+        found = value or read_env_key(ENV_FILE_PATH, PROJECT_ID_KEY)
+        if not found:
+            msg = f"{PROJECT_ID_KEY} is not set and {ENV_FILE_PATH} has no {PROJECT_ID_KEY} line"
+            raise ValueError(msg)
+        return found
 
     @property
     def api_url(self) -> str:
@@ -202,7 +204,7 @@ def load_accounts(path: Path) -> tuple[ServiceAccount, ServiceAccount]:
         msg = f"secrets file {path} not found"
         raise ValueError(msg)
     accounts: list[ServiceAccount] = []
-    for name, suffix in (("hhs-demo-client", "WITH_ROLE"), ("hhs-demo-norole", "NO_ROLE")):
+    for name, suffix, _with_role in HHS_ACCOUNTS:
         values: list[str] = []
         for key in (f"CLIENT_ID_{suffix}", f"CLIENT_SECRET_{suffix}"):
             value = read_env_key(path, key)
@@ -282,7 +284,7 @@ class OeapiClient:
         Raises:
             OeapiContractError: The response deviates from the specification.
         """
-        headers = {"Authorization": f"Bearer {token.get_secret_value()}"} if token else {}
+        headers = {"Authorization": f"Bearer {token.get_secret_value()}"} if token is not None else {}
         request = self._http.build_request("GET", f"{self._base_url}{path}", params=params, headers=headers)
         response = self._http.send(request, follow_redirects=False)
         self._validator.validate(request, response)

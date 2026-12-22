@@ -13,7 +13,15 @@ from etl.platinum import PLATINUM_SCHEMA
 from etl.quarantine import CHECK_NAME, ENTITIES, QUARANTINE_ASSETS, QUARANTINE_SCHEMA
 from etl.rules import EMPLOYEE_ROLE
 from etl.silver import BRONZE_SCHEMA, FTE_DTYPE, SILVER_SCHEMA
-from oeapi import OEAPI_MEDIA_TYPE, PROBLEM_MEDIA_TYPE, OeapiClient, OeapiContractError
+from oeapi import (
+    HTTP_OK,
+    NO_ROLE_ACCOUNT,
+    OEAPI_MEDIA_TYPE,
+    PROBLEM_MEDIA_TYPE,
+    ROLE_ACCOUNT,
+    OeapiClient,
+    OeapiContractError,
+)
 from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import MUTATION_CONTRACT_ID, SourceTables, generate
 from seed.source import MUTATION_FTE_AFTER, MUTATION_FTE_BEFORE
@@ -30,10 +38,7 @@ BAD_RULES = ("fte_missing", "end_before_start", "cost_centre_unknown")
 BAD_CONTRACT_IDS = tuple(bad.injected.contract_id for bad in BAD_CONTRACTS)
 OEAPI_ORGANISATION_TYPES = {"root", "faculty", "department"}
 FTE_QUANTUM = Decimal(1).scaleb(-FTE_DTYPE.scale)
-ROLE_ACCOUNT = "hhs-demo-client"
-NO_ROLE_ACCOUNT = "hhs-demo-norole"
 CHECK_SEVERITY_WARN = "WARN"
-HTTP_OK = 200
 HTTP_UNAUTHORIZED = 401
 HTTP_FORBIDDEN = 403
 
@@ -122,8 +127,12 @@ def _first_id(oeapi: OeapiClient, path: str, token: SecretStr, field: str) -> st
     return str(oeapi.get(path, token).json()["items"][0][field])
 
 
+@pytest.mark.usefixtures("tokens", "oeapi")
 def test_step_0_reset(runner: Runner) -> None:
-    """`seed reset` leaves no table in the five schemas of the catalog."""
+    """`seed reset` leaves no table in the five schemas of the catalog.
+
+    The fixtures check the settings, the secrets file and the tokens before the data is wiped.
+    """
     seed(runner, "reset")
     sql = (
         "SELECT count(*) AS n FROM duckdb_tables() "

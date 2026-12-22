@@ -2,7 +2,7 @@
 
 import json
 import subprocess
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Protocol
@@ -503,7 +503,7 @@ class Chain:
 
 
 @contextmanager
-def stopped_schedule(chain: Chain) -> Iterator[frozenset[str]]:
+def stopped_schedule(chain: Chain) -> Generator[frozenset[str]]:
     """Stop the chain schedule for the block and reset it afterwards.
 
     Args:
