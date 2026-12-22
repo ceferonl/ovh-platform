@@ -10,7 +10,9 @@ import dagster as dg
 import polars as pl
 
 RULE_COLUMN = "rejection_rule"
-VERSION_ORDER = ["mutatiedatum", "_dlt_load_id", "_dlt_id"]
+LOAD_COLUMNS = ["_dlt_load_id", "_dlt_id"]
+VERSION_ORDER = ["mutatiedatum", *LOAD_COLUMNS]
+VALID_VERSION_ORDER = ["modified_at", *LOAD_COLUMNS]
 PERSON_ID_NAMESPACE = uuid.UUID("bf338ab9-5755-4c18-8d87-fc716194b69b")
 PERSON_STATUSES = ["A", "U", "T"]
 IDENTIFIER_TYPE = "identifier"
@@ -63,6 +65,27 @@ def latest_versions(frame: pl.DataFrame, key: str, order_by: Sequence[str]) -> p
         One row per key.
     """
     return frame.sort(list(order_by)).unique(subset=key, keep="last", maintain_order=True)
+
+
+def add_validity(versions: pl.DataFrame, key: str) -> pl.DataFrame:
+    """Turn versions into half-open validity intervals per key.
+
+    Args:
+        versions: Rows with the columns of `VALID_VERSION_ORDER`.
+        key: Column that identifies the entity.
+
+    Returns:
+        One row per `(key, modified_at)`, the highest in `VALID_VERSION_ORDER`, with
+        `valid_from`, `valid_to` (null for the last version) and `is_current`, sorted
+        on `key` and `valid_from`.
+    """
+    return (
+        versions.sort(key, *VALID_VERSION_ORDER)
+        .unique(subset=[key, "modified_at"], keep="last", maintain_order=True)
+        .with_columns(pl.col("modified_at").alias("valid_from"))
+        .with_columns(pl.col("valid_from").shift(-1).over(key).alias("valid_to"))
+        .with_columns(pl.col("valid_to").is_null().alias("is_current"))
+    )
 
 
 def split_latest(versions: pl.DataFrame, key: str) -> SilverSplit:
@@ -171,6 +194,7 @@ def _person_columns(valid: pl.DataFrame) -> pl.DataFrame:
         pl.lit(value=False).alias("activeEnrolment"),
         pl.col("c_status").alias("employee_status_source"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+        *LOAD_COLUMNS,
     )
 
 
@@ -230,6 +254,7 @@ def _organisation_columns(valid: pl.DataFrame) -> pl.DataFrame:
         ).alias("otherCodes"),
         pl.struct(pl.col("c_leidinggevende_id").alias("manager_person_id")).alias("ext"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+        *LOAD_COLUMNS,
     )
 
 
@@ -302,6 +327,7 @@ def _employment_columns(valid: pl.DataFrame) -> pl.DataFrame:
         pl.col("startdatum").alias("start_date"),
         pl.col("einddatum").alias("end_date"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+        *LOAD_COLUMNS,
     )
 
 

@@ -77,6 +77,8 @@ PERSON_COLUMNS = [
     "activeEnrolment",
     "employee_status_source",
     "modified_at",
+    "_dlt_load_id",
+    "_dlt_id",
 ]
 
 
@@ -209,6 +211,8 @@ ORGANISATION_COLUMNS = [
     "otherCodes",
     "ext",
     "modified_at",
+    "_dlt_load_id",
+    "_dlt_id",
 ]
 
 
@@ -313,6 +317,8 @@ EMPLOYMENT_COLUMNS = [
     "start_date",
     "end_date",
     "modified_at",
+    "_dlt_load_id",
+    "_dlt_id",
 ]
 LATER = datetime(2027, 1, 1, tzinfo=UTC)
 LATEST = datetime(2027, 2, 1, tzinfo=UTC)

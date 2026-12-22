@@ -4,19 +4,18 @@ from decimal import Decimal
 
 import dagster as dg
 import polars as pl
-from tests.projects.hhs_hr.etl.conftest import with_version
+from tests.projects.hhs_hr.etl.conftest import tied_version, with_version
 
 from etl.gold import (
     CONTRACT_COLUMNS,
     EMPLOYEE_COLUMNS,
     ORGANISATION_COLUMNS,
-    add_validity,
     build_contracts,
     build_employees,
     build_organisations,
     status_check,
 )
-from etl.silver import clean_employments, clean_organisations, clean_persons
+from etl.silver import add_validity, clean_employments, clean_organisations, clean_persons
 from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import REFERENCE_DATE
 
@@ -27,7 +26,14 @@ AFTER_SEED = datetime(2026, 12, 15, tzinfo=UTC)
 
 
 def _versions(stamps: list[datetime]) -> pl.DataFrame:
-    return pl.DataFrame({"id": ["k"] * len(stamps), "modified_at": stamps})
+    return pl.DataFrame(
+        {
+            "id": ["k"] * len(stamps),
+            "modified_at": stamps,
+            "_dlt_load_id": ["1"] * len(stamps),
+            "_dlt_id": [f"id{i}" for i in range(len(stamps))],
+        }
+    )
 
 
 def test_validity_links_versions():
@@ -43,6 +49,21 @@ def test_validity_drops_duplicate_versions():
     result = add_validity(_versions([T1, T1]), "id")
     assert result.height == 1
     assert result["is_current"].to_list() == [True]
+
+
+def test_validity_tie_uses_latest_load():
+    """Two versions with equal modified_at keep the highest load id, in any row order."""
+    frame = pl.DataFrame(
+        {
+            "id": ["k", "k"],
+            "modified_at": [T1, T1],
+            "_dlt_load_id": ["1", "2"],
+            "_dlt_id": ["a", "b"],
+            "v": ["old", "new"],
+        }
+    )
+    for candidate in (frame, frame.reverse()):
+        assert add_validity(candidate, "id")["v"].to_list() == ["new"]
 
 
 def test_organisations_from_seed(silver_tables):
@@ -133,6 +154,24 @@ def test_empty_cost_centre_falls_back(bronze_tables, silver_tables):
     result = _contracts_with_version(bronze_tables, silver_tables, {"kostenplaats": None})
     current = result.filter((pl.col("contract_id") == "100042-1") & pl.col("is_current")).row(0, named=True)
     assert current["cost_centre_code"] == "4110"
+
+
+def test_gold_tie_uses_latest_load(bronze_tables, silver_tables):
+    """Current unit row and cost centre fallback follow the highest load id, in any row order."""
+    units = tied_version(bronze_tables.organisation_units, "org_unit_id", "TEC-ICT", {"kostenplaats": "4999"})
+    employments = silver_tables.employments.with_columns(
+        pl.when(pl.col("employment_id") == "100042-1")
+        .then(None)
+        .otherwise("cost_centre_code")
+        .alias("cost_centre_code")
+    )
+    for candidate in (units, units.reverse()):
+        organisations = clean_organisations(candidate, silver_tables.persons).valid
+        unit = build_organisations(organisations).filter((pl.col("org_unit_id") == "TEC-ICT") & pl.col("is_current"))
+        assert unit["cost_centre_code"].to_list() == ["4999"]
+        contracts = build_contracts(employments, silver_tables.persons, organisations)
+        contract = contracts.filter(pl.col("contract_id") == "100042-1")
+        assert contract["cost_centre_code"].to_list() == ["4999"]
 
 
 def test_fte_mutation_adds_version(bronze_tables, silver_tables):
