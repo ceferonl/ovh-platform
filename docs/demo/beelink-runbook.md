@@ -207,6 +207,26 @@ Een maintainer kan een vastgelopen lease wissen.
 Controleer eerst dat de houder niet meer draait.
 Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
 
+### Het demoscript
+
+Het demoscript doorloopt stap 0 tot en met 5 van pad A tegen de live stack.
+Het draait twee keer achter elkaar.
+Draai het op de Beelink zo.
+
+```bash
+just beelink-up
+just beelink-run hhs-demo
+```
+
+Elke run begint met `seed reset` en wist dus de demodata.
+Het script pauzeert `hhs_hr_chain_schedule` en `hhs_hr_cdc_schedule` tijdens de run.
+Draai `just hhs-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
+Het script heeft het secretbestand `~/.config/srdp-hhs/zitadel-service-accounts.secrets` nodig (#64).
+`just beelink-zitadel` maakt dit bestand aan.
+Het bestand moet bestaan in de thuismap van de Beelink-gebruiker die `beelink-run` draait.
+De Entra-login is een handmatige test (#28).
+Draai op de Mac `just hhs-demo`.
+
 ## De stack openen vanaf de Mac
 
 1. Kopieer alleen `rootCA.pem` uit de map die `mkcert -CAROOT` op de Beelink toont naar een eigen map op de Mac.
