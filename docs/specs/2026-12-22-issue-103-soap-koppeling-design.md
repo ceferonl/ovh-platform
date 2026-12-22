@@ -328,7 +328,7 @@ De standaarden komen uit de review (r1-f2, `KafkaConfiguration.java:223` en `:23
 Kafka eist dat `deliveryTimeoutMs` minstens `lingerMs` plus `requestTimeoutMs` is.
 #30 begrenst elke publicatie om dezelfde reden met `message.timeout.ms=8000` (docs, #30-spec `:315`).
 Met de standaarden zou de route bij een gestopte broker tot 120 seconde wachten, en de afzender na 60 seconde een timeout krijgen in plaats van een fault.
-Met deze waarden krijgt de afzender in T9 binnen ongeveer 10 seconde een `Server`-fault, ruim onder zijn `ReceiveTimeout` van 30 seconde (§6.3).
+Met deze waarden krijgt de afzender in T9 binnen ongeveer 10 seconde een `Server`-fault, ruim onder de timeout van 30 seconde van zijn `HttpClient` (§6.3).
 Bij een onbereikbare broker duurt ook de poging om de dead-letter-topic te schrijven hooguit ongeveer 10 seconde.
 
 Bij een fout gooit de route een `SoapFault` met een vaste melding en de oorzaak.

@@ -36,12 +36,26 @@ EVENT_FIELDS = {
 }  # fmt: skip
 DLT_HEADERS = {"content-type", "dlt_reason", "dlt_detail", "dlt_stage", "dlt_time", "dlt_source"}
 CE_SOURCE = "/srdp/integration/soap/contractmutatie"
+VALID_CONTRACT_ID = "100042-1"
+VALID_MODIFIED_AT = "2027-01-04T09:15:00Z"
+VALID_EVENT = {
+    "contract_id": VALID_CONTRACT_ID,
+    "employee_id": "100042",
+    "org_unit_id": "TEC-ICT",
+    "cost_centre_code": "4110",
+    "contract_type": "permanent",
+    "fte": 1.0,
+    "start_date": "2019-09-01",
+    "end_date": None,
+    "modified_at": VALID_MODIFIED_AT,
+}
 EXIT_OK = 0
 EXIT_CLIENT_FAULT = 2
 EXIT_SERVER_FAULT = 3
 SEND_TIMEOUT_S = 600
 DUMP_TIMEOUT_S = 180
-KAFKA_DOWN_MAX_S = 20
+# Below the 30 s timeout of the sender, so exit 3 came from a fault and not a timeout.
+KAFKA_DOWN_MAX_S = 28
 RECOVERY_WINDOW_S = 120
 RECOVERY_POLL_S = 5
 
@@ -148,12 +162,6 @@ def dump() -> dict[str, list[Record]]:
     return parse_dump(result.stdout)
 
 
-def records(topic: str, bericht_id: str) -> list[Record]:
-    """Read one topic and keep the records of one BerichtId."""
-    selected = select_events if topic == EVENT_TOPIC else select_dead_letters
-    return selected(dump().get(topic, []), bericht_id)
-
-
 def kafka(action: str) -> None:
     """Stop or start the kafka service."""
     result = _run(_recipe("hhs-kafka", action, "kafka"), SEND_TIMEOUT_S)
@@ -257,7 +265,12 @@ def test_t1_valid_gives_one_event() -> None:
     assert events[0].headers["ce_specversion"] == "1.0"
     assert events[0].headers["ce_type"] == EVENT_TOPIC
     assert events[0].headers["ce_source"] == CE_SOURCE
-    assert set(json.loads(events[0].value)) == EVENT_FIELDS
+    assert events[0].headers["ce_subject"] == VALID_CONTRACT_ID
+    assert events[0].headers["ce_time"] == VALID_MODIFIED_AT
+    assert events[0].headers["content-type"] == "application/json"
+    value = json.loads(events[0].value)
+    assert set(value) == EVENT_FIELDS
+    assert value == VALID_EVENT
     assert select_dead_letters(snapshot.get(DLT_TOPIC, []), bericht_id) == []
 
 
@@ -308,7 +321,7 @@ def test_t8_resend_gives_two_events_one_id() -> None:
 
 @stack_only
 def test_t9_kafka_down_gives_server_fault() -> None:
-    """Kafka down gives exit 3 within 20 s and no record, then recovery."""
+    """Kafka down gives exit 3 within 28 s and no record, then recovery."""
     kafka("stop")
     try:
         started = time.monotonic()

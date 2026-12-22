@@ -277,7 +277,7 @@ def test_soap_events_rejects_other_modes(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(JUST is None, reason="needs just")
-def test_soap_events_dump_keeps_the_password_in_the_container() -> None:
+def test_soap_dump_keeps_password_inside() -> None:
     """The dump builds its client config in the container and uses unique separators."""
     dry_run = run_just("--dry-run", "hhs-soap-events", "dump").stderr
     assert "exec -T kafka bash -c" in dry_run
