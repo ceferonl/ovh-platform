@@ -3,6 +3,7 @@
 
 import importlib.util
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -319,6 +320,32 @@ def test_corrupt_lease_is_refused(repos, stack_env):
     assert path.read_text() == "{"
 
 
+@pytest.mark.parametrize("kind", ["directory", "bytes"])
+def test_unreadable_lease_is_refused(repos, stack_env, kind):
+    """A lease path that is a directory or not UTF-8 gives exit 1 and the path."""
+    path = lease_path(stack_env)
+    path.parent.mkdir(parents=True)
+    if kind == "directory":
+        path.mkdir()
+    else:
+        path.write_bytes(b"\xff\xfe{")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    assert done.returncode == 1
+    assert str(path) in done.stderr
+    assert "Traceback" not in done.stderr
+
+
+def test_unusable_runtime_dir_is_refused(repos, stack_env, tmp_path):
+    """A runtime dir that is a file gives exit 1 without a traceback."""
+    runtime = tmp_path / "runtime-file"
+    runtime.write_text("x\n")
+    stack_env["XDG_RUNTIME_DIR"] = str(runtime)
+    done = run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    assert done.returncode == 1
+    assert str(runtime) in done.stderr
+    assert "Traceback" not in done.stderr
+
+
 def test_concurrent_claims_give_one_holder(repos, stack_env):
     """Two claims at the same time give one winner and exit 75."""
     procs = [
@@ -344,6 +371,29 @@ def test_status_shows_holder_and_foreign(repos, stack_env, tmp_path):
     assert done.returncode == 0
     for text in ("issue-a", str(repos["a"]), "srdp-stray"):
         assert text in done.stderr
+    assert "(expired)" not in done.stderr
+
+
+def test_status_marks_expired_lease(stack, repos, stack_env):
+    """Status marks an expired lease and shows local minute times."""
+    past = datetime.now(UTC) - timedelta(hours=2)
+    lease = lease_of(stack, repos["a"], minutes=60, since=past)
+    lease_path(stack_env).parent.mkdir(parents=True)
+    lease_path(stack_env).write_text(stack.dump_lease(lease))
+    done = run_stack(repos["b"], stack_env, repos["owner"], "status")
+    assert done.returncode == 0
+    assert "held by issue-25-x (expired)" in done.stderr
+    for moment in (lease.since, lease.expires):
+        assert moment.astimezone().strftime(stack.TIME_FORMAT) in done.stderr
+
+
+def test_status_shows_docker_error(repos, stack_env, tmp_path):
+    """A failing docker gives exit 1 with docker's stderr."""
+    fake = tmp_path / "bin" / "docker"
+    fake.write_text("#!/usr/bin/env bash\necho 'socket gone' >&2\nexit 1\n")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "status")
+    assert done.returncode == 1
+    assert "socket gone" in done.stderr
 
 
 def test_status_on_free_stack(repos, stack_env):
@@ -451,11 +501,9 @@ def test_up_git_failure_is_refused(repos, stack_env, tmp_path):
     assert fake_log(stack_env) == []
 
 
-def test_up_waits_then_gives_up(stack, repos, stack_env, monkeypatch):
-    """Up with --wait 1 retries every 15 seconds and then exits 75."""
-    other = stack.Lease(str(repos["b"]), "issue-b", None, datetime.now(UTC), datetime.now(UTC) + timedelta(hours=1))
-    lease_path(stack_env).parent.mkdir(parents=True)
-    lease_path(stack_env).write_text(stack.dump_lease(other))
+@pytest.fixture
+def run_in_process(stack, repos, stack_env, monkeypatch, caplog):
+    """Run main in wt_a with a fake clock, the test PATH and runtime dir."""
     clock = {"now": 0.0, "sleeps": 0}
 
     def fake_sleep(seconds):
@@ -464,10 +512,67 @@ def test_up_waits_then_gives_up(stack, repos, stack_env, monkeypatch):
 
     monkeypatch.setattr(stack.time, "sleep", fake_sleep)
     monkeypatch.setattr(stack.time, "monotonic", lambda: clock["now"])
-    monkeypatch.chdir(repos["a"])
+    monkeypatch.setenv("PATH", stack_env["PATH"])
     monkeypatch.setenv("XDG_RUNTIME_DIR", stack_env["XDG_RUNTIME_DIR"])
-    assert stack.main(["--owner", str(repos["owner"]), "up", "--wait", "1"]) == 75
+    monkeypatch.chdir(repos["a"])
+    caplog.set_level(logging.INFO)
+
+    def run(*args):
+        code = stack.main(["--owner", str(repos["owner"]), *args])
+        return code, clock, caplog.text
+
+    return run
+
+
+def test_up_waits_then_gives_up(stack, repos, stack_env, run_in_process):
+    """Up with --wait 1 retries every 15 seconds and then exits 75."""
+    other = stack.Lease(str(repos["b"]), "issue-b", None, datetime.now(UTC), datetime.now(UTC) + timedelta(hours=1))
+    lease_path(stack_env).parent.mkdir(parents=True)
+    lease_path(stack_env).write_text(stack.dump_lease(other))
+    code, clock, log = run_in_process("up", "--wait", "1")
+    assert code == 75
     assert clock["sleeps"] == 4
+    assert log.count("stack busy, retrying until") == 4
+
+
+LOCK_HOLDER = """
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("locked", flush=True)
+time.sleep(5)
+"""
+
+
+@pytest.fixture
+def held_lock(stack_env):
+    """A separate process holds the stack lock."""
+    lock = lease_path(stack_env).parent / "lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", LOCK_HOLDER, str(lock)],
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "locked"
+        yield
+        proc.kill()
+
+
+@pytest.mark.usefixtures("held_lock")
+@pytest.mark.parametrize("stale", [False, True])
+def test_held_lock_gives_75_in_bound(stack, repos, stack_env, run_in_process, stale):
+    """A held lock without an active lease gives 75 after the bounded wait."""
+    if stale:
+        past = datetime.now(UTC) - timedelta(hours=2)
+        lease_path(stack_env).write_text(stack.dump_lease(stack.Lease(str(repos["b"]), "issue-b", None, past, past)))
+    code, clock, log = run_in_process("claim")
+    assert code == 75
+    assert clock["now"] >= stack.LOCK_WAIT_SECONDS
+    assert "lock held by a running command" in log
+    assert ("issue-b" in log) is stale
+    assert lease_path(stack_env).exists() is stale
 
 
 def test_run_refuses_without_lease(repos, stack_env):
@@ -526,6 +631,16 @@ def test_oidc_runs_private_recipe(repos, stack_env):
     assert fake_log(stack_env)[-1].endswith("_beelink-oidc")
 
 
+def test_down_without_owner_takes_no_lease(repos, stack_env, tmp_path):
+    """Down with a missing owner gives exit 1 and takes no lease."""
+    missing = tmp_path / "no-owner"
+    done = run_stack(repos["a"], stack_env, missing, "down")
+    assert done.returncode == 1
+    assert "beelink-runbook" in done.stderr
+    assert not lease_path(stack_env).exists()
+    assert fake_log(stack_env) == []
+
+
 def test_down_clears_deployed_commit(repos, stack_env):
     """Down runs the private down recipe, clears the commit and keeps the holder."""
     up_ok(repos, stack_env)
@@ -563,12 +678,12 @@ def test_stack_owner_defaults_to_home(tmp_path):
 @pytest.mark.parametrize(
     ("args", "sub"),
     [
-        (["beelink-up"], "up --wait 0"),
-        (["beelink-up", "9"], "up --wait 9"),
+        (["beelink-up"], "up --wait '0'"),
+        (["beelink-up", "9"], "up --wait '9'"),
         (["beelink-run", "hhs-seed", "reset"], "run 'hhs-seed' reset"),
         (["beelink-oidc"], "oidc"),
         (["beelink-down"], "down"),
-        (["beelink-claim", "180"], "claim 180"),
+        (["beelink-claim", "180"], "claim '180'"),
         (["beelink-release"], "release"),
         (["beelink-status"], "status"),
     ],
@@ -589,15 +704,20 @@ def test_hhs_recipes_depend_on_the_guard(recipe):
 
 
 @needs_just
-def test_guard_refuses_when_owner_exists(tmp_path):
+@pytest.mark.parametrize("name", ["owner", "it's owner"])
+def test_guard_refuses_when_owner_exists(tmp_path, name):
     """The guard fails and names beelink-up when the owner clone exists."""
-    result = run_just(just_env(SRDP_STACK_OWNER=str(tmp_path)), "_refuse-stack-owner")
+    owner = tmp_path / name
+    owner.mkdir()
+    result = run_just(just_env(SRDP_STACK_OWNER=str(owner)), "_refuse-stack-owner")
     assert result.returncode != 0
     assert "beelink-up" in result.stderr
+    assert str(owner) in result.stderr
 
 
 @needs_just
-def test_guard_passes_without_owner(tmp_path):
+@pytest.mark.parametrize("name", ["absent", "it's absent"])
+def test_guard_passes_without_owner(tmp_path, name):
     """The guard passes when the owner clone does not exist."""
-    result = run_just(just_env(SRDP_STACK_OWNER=str(tmp_path / "absent")), "_refuse-stack-owner")
+    result = run_just(just_env(SRDP_STACK_OWNER=str(tmp_path / name)), "_refuse-stack-owner")
     assert result.returncode == 0

@@ -15,7 +15,8 @@ The demo runs on Docker Compose with synthetic data only.
 - Ask the user only for a decision that changes the scope or the design.
 - On the Beelink, change the Compose stack only through the `beelink-*` recipes.
 - Do not run `docker compose up`, `docker restart` or the `docker-*` recipes on the Beelink stack.
-- When `beelink-*` exits with 75, finish other work first and retry with `just beelink-up 9`.
+- When a `beelink-*` recipe exits with 75, finish other work first.
+- Then retry with `just beelink-up 9`.
 
 ## Demo secrets
 

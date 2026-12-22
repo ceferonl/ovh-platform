@@ -25,11 +25,14 @@ EXIT_USAGE = 2
 LEASE_MINUTES = 60
 MAX_CLAIM_MINUTES = 480
 RETRY_SECONDS = 15
+LOCK_WAIT_SECONDS = 30
+LOCK_POLL_SECONDS = 0.5
 UP_ARGS = ("--force-recreate", "--remove-orphans")
 FORBIDDEN_RECIPES = ("hhs-up", "hhs-down")
 
 LEASE_KEYS = ("worktree", "branch", "deployed_commit", "since", "expires")
 TIME_FORMAT = "%Y-%m-%d %H:%M"
+CLOCK_FORMAT = "%H:%M"
 RETRY_HINT_MINUTES = 9
 RUNTIME_SUBDIR = "srdp-stack"
 LEASE_FILE = "lease.json"
@@ -61,19 +64,20 @@ class Lease:
 
 
 class StackBusyError(Exception):
-    """Another worktree holds an active lease.
+    """Another worktree or a running command holds the stack.
 
     Attributes:
-        lease: The lease of the current holder.
+        lease: The lease in the lease file, or None.
     """
 
-    def __init__(self, lease: Lease) -> None:
-        """Store the lease and set the busy message.
+    def __init__(self, message: str, lease: Lease | None = None) -> None:
+        """Store the message and the lease.
 
         Args:
-            lease: The lease of the current holder.
+            message: The busy message.
+            lease: The lease in the lease file, or None.
         """
-        super().__init__(busy_message(lease))
+        super().__init__(message)
         self.lease = lease
 
 
@@ -209,8 +213,20 @@ def take_lease(current: Lease | None, holder: Holder, minutes: int, now: datetim
         )
     busy = active_lease(current, now)
     if busy is not None:
-        raise StackBusyError(busy)
+        raise StackBusyError(busy_message(busy), busy)
     return Lease(holder.worktree, holder.branch, None, now, expires)
+
+
+def _local_time(moment: datetime) -> str:
+    """Format a time in the local time zone to the minute.
+
+    Args:
+        moment: A time zone aware time.
+
+    Returns:
+        The time as `YYYY-MM-DD HH:MM`.
+    """
+    return moment.astimezone().strftime(TIME_FORMAT)
 
 
 def busy_message(lease: Lease) -> str:
@@ -222,17 +238,35 @@ def busy_message(lease: Lease) -> str:
     Returns:
         A block with the holder, worktree, start time, expiry and a retry hint.
     """
-    since = lease.since.astimezone().strftime(TIME_FORMAT)
-    expires = lease.expires.astimezone().strftime(TIME_FORMAT)
     return "\n".join(
         (
             f"stack in use by {lease.branch}",
             f"  worktree  {lease.worktree}",
-            f"  since     {since}",
-            f"  expires   {expires}",
+            f"  since     {_local_time(lease.since)}",
+            f"  expires   {_local_time(lease.expires)}",
             f"retry with: just beelink-up {RETRY_HINT_MINUTES}",
         )
     )
+
+
+def lock_message(lease: Lease | None) -> str:
+    """Write the message for a lock that a running command holds too long.
+
+    Args:
+        lease: The stale lease in the lease file, or None.
+
+    Returns:
+        A block with the stale lease holder, if any, and a retry hint.
+    """
+    lines = [f"stack lock held by a running command for more than {LOCK_WAIT_SECONDS} seconds"]
+    if lease is not None:
+        lines += [
+            f"  stale lease of {lease.branch}",
+            f"  worktree  {lease.worktree}",
+            f"  expires   {_local_time(lease.expires)}",
+        ]
+    lines.append(f"retry with: just beelink-up {RETRY_HINT_MINUTES}")
+    return "\n".join(lines)
 
 
 def foreign_containers(rows: str, owner: Path) -> list[str]:
@@ -276,12 +310,15 @@ class LeaseStore:
             The lease, or None when there is no lease file.
 
         Raises:
-            StackRefusedError: The file is not a valid lease. The message names the path.
+            StackRefusedError: The file is unreadable or not a valid lease. The message names the path.
         """
         try:
             text = self.lease_file.read_text()
         except FileNotFoundError:
             return None
+        except (OSError, UnicodeDecodeError) as err:
+            msg = f"{self.lease_file}: cannot read lease: {err}"
+            raise StackRefusedError(msg) from err
         try:
             return parse_lease(text)
         except StackRefusedError as err:
@@ -308,9 +345,6 @@ class LeaseStore:
     def locked(self, holder: Holder) -> Generator[Lease | None]:
         """Hold the lock and yield the current lease.
 
-        A foreign caller does not wait for a lock that is held.
-        The holder waits for its own earlier command.
-
         Args:
             holder: The worktree that asks for the lock.
 
@@ -318,21 +352,53 @@ class LeaseStore:
             The lease in the file, or None.
 
         Raises:
-            StackBusyError: The lock is held and another worktree has an active lease.
+            StackBusyError: Another worktree holds the lock or the lease.
+            StackRefusedError: The lock directory or file cannot be opened.
         """
-        self.directory.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
-        fd = os.open(self.lock_file, os.O_CREAT | os.O_RDWR, FILE_MODE)
+        try:
+            self.directory.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+            fd = os.open(self.lock_file, os.O_CREAT | os.O_RDWR, FILE_MODE)
+        except OSError as err:
+            msg = f"{self.lock_file}: cannot open lock: {err}"
+            raise StackRefusedError(msg) from err
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                current = active_lease(self.read(), datetime.now(UTC))
-                if current is not None and current.worktree != holder.worktree:
-                    raise StackBusyError(current) from None
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                self._wait_for_lock(fd, holder)
             yield self.read()
         finally:
             os.close(fd)
+
+    def _wait_for_lock(self, fd: int, holder: Holder) -> None:
+        """Wait for a lock that another command holds.
+
+        The holder of the lease waits without limit for its own earlier command.
+        Any other caller polls for at most `LOCK_WAIT_SECONDS`.
+
+        Args:
+            fd: The open lock file.
+            holder: The worktree that asks for the lock.
+
+        Raises:
+            StackBusyError: Another worktree has an active lease, or the wait ends.
+        """
+        lease = self.read()
+        if lease is not None and lease.worktree == holder.worktree:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return
+        busy = active_lease(lease, datetime.now(UTC))
+        if busy is not None:
+            raise StackBusyError(busy_message(busy), busy)
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            time.sleep(LOCK_POLL_SECONDS)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            return
+        raise StackBusyError(lock_message(lease), lease)
 
 
 def _git(worktree: Path, *args: str) -> str:
@@ -427,10 +493,11 @@ def status(store: LeaseStore, owner: Path) -> None:
     if lease is None:
         logger.info("stack is free")
     else:
-        logger.info("held by %s", lease.branch)
+        expired = "" if active_lease(lease, datetime.now(UTC)) else " (expired)"
+        logger.info("held by %s%s", lease.branch, expired)
         logger.info("  worktree  %s", lease.worktree)
-        logger.info("  since     %s", lease.since.isoformat())
-        logger.info("  expires   %s", lease.expires.isoformat())
+        logger.info("  since     %s", _local_time(lease.since))
+        logger.info("  expires   %s", _local_time(lease.expires))
         logger.info("  deployed  %s", lease.deployed_commit or "none")
     for name in foreign_containers(_docker_rows(), owner):
         logger.info("foreign container %s", name)
@@ -456,8 +523,11 @@ def _docker_rows() -> str:
     ]
     try:
         done = subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
-    except (subprocess.CalledProcessError, FileNotFoundError) as err:
-        msg = "docker ps failed"
+    except subprocess.CalledProcessError as err:
+        msg = f"docker ps failed: {err.stderr.strip()}"
+        raise StackRefusedError(msg) from err
+    except FileNotFoundError as err:
+        msg = f"docker ps failed: {err}"
         raise StackRefusedError(msg) from err
     return done.stdout
 
@@ -489,6 +559,20 @@ def _owner_commit(owner: Path) -> str:
     return _git(owner, "rev-parse", "HEAD")
 
 
+def _check_owner(owner: Path) -> None:
+    """Check that the owner directory exists.
+
+    Args:
+        owner: The directory of the stack owner.
+
+    Raises:
+        StackRefusedError: The owner is missing.
+    """
+    if not owner.is_dir():
+        msg = f"stack owner {owner} missing, see docs/demo/beelink-runbook.md"
+        raise StackRefusedError(msg)
+
+
 def _check_worktree(holder: Holder, owner: Path) -> None:
     """Check the owner directory and the tracked files of the worktree.
 
@@ -499,9 +583,7 @@ def _check_worktree(holder: Holder, owner: Path) -> None:
     Raises:
         StackRefusedError: The owner is missing or the worktree has tracked changes.
     """
-    if not owner.is_dir():
-        msg = f"stack owner {owner} missing, see docs/demo/beelink-runbook.md"
-        raise StackRefusedError(msg)
+    _check_owner(owner)
     if _git(Path(holder.worktree), "status", "--porcelain", "--untracked-files=no"):
         msg = f"uncommitted changes to tracked files in {holder.worktree}"
         raise StackRefusedError(msg)
@@ -524,6 +606,7 @@ def up(store: LeaseStore, owner: Path, holder: Holder, wait_minutes: int) -> int
     """
     _check_worktree(holder, owner)
     deadline = time.monotonic() + wait_minutes * 60
+    until = (datetime.now().astimezone() + timedelta(minutes=wait_minutes)).strftime(CLOCK_FORMAT)
     while True:
         try:
             with store.locked(holder) as current:
@@ -543,6 +626,7 @@ def up(store: LeaseStore, owner: Path, holder: Holder, wait_minutes: int) -> int
         except StackBusyError:
             if time.monotonic() >= deadline:
                 raise
+            logger.info("stack busy, retrying until %s", until)
             time.sleep(RETRY_SECONDS)
 
 
@@ -592,7 +676,7 @@ def _require_deployed(current: Lease | None, holder: Holder) -> Lease:
     if current is None or current.worktree != holder.worktree:
         busy = active_lease(current, datetime.now(UTC))
         if busy is not None:
-            raise StackBusyError(busy)
+            raise StackBusyError(busy_message(busy), busy)
         msg = "no lease, run just beelink-up first"
         raise StackRefusedError(msg)
     if current.deployed_commit is None:
@@ -614,7 +698,9 @@ def down(store: LeaseStore, owner: Path, holder: Holder) -> int:
 
     Raises:
         StackBusyError: Another worktree holds an active lease.
+        StackRefusedError: The owner is missing.
     """
+    _check_owner(owner)
     with store.locked(holder) as current:
         lease = take_lease(current, holder, LEASE_MINUTES, datetime.now(UTC))
         store.write(lease)
@@ -734,7 +820,9 @@ def main(argv: list[str] | None = None) -> int:
         argv: Command line arguments. None means `sys.argv`.
 
     Returns:
-        The exit code: 0 on success, 75 for a busy stack, 1 for a refusal.
+        The exit code. It is 0 on success, 75 for a busy stack, 1 for a refusal
+        and 2 for a usage error. `up`, `run`, `oidc` and `down` pass on the exit
+        code of the owner recipe.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     args = build_parser().parse_args(argv)

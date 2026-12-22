@@ -165,7 +165,7 @@ hhs_login_public_host := "auth." + uppercase(domain)
 
 # Refuse to run when the shared Beelink stack has an owner clone on this host.
 _refuse-stack-owner:
-	if [ -d '{{stack_owner}}' ]; then echo "The stack owner '{{stack_owner}}' exists, so the Compose stack belongs to the shared Beelink stack. Use 'just beelink-up' and see docs/demo/beelink-runbook.md." >&2; exit 1; fi
+	owner={{quote(stack_owner)}}; if [ -d "$owner" ]; then echo "The stack owner '$owner' exists, so the Compose stack belongs to the shared Beelink stack. Use 'just beelink-up' and see docs/demo/beelink-runbook.md." >&2; exit 1; fi
 
 # Start the Compose stack with the HHs demo override. Pass -d to detach.
 hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
@@ -187,13 +187,13 @@ hhs-check-orchestration:
 
 # Clone that owns the shared Beelink stack, from SRDP_STACK_OWNER.
 stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "srdp-hhs-demo-stack")
-beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner '" + stack_owner + "'"
+beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
 
 # Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
 beelink-up wait='0':
-	{{beelink_stack}} up --wait {{wait}}
+	{{beelink_stack}} up --wait {{quote(wait)}}
 
-# Run a recipe of this worktree against the running shared stack, such as hhs-seed.
+# Run an hhs recipe of the owner clone, at the deployed commit, on the shared stack, such as hhs-seed.
 beelink-run recipe *args:
 	{{beelink_stack}} run {{quote(recipe)}} {{args}}
 
@@ -207,7 +207,7 @@ beelink-down:
 
 # Claim the lease of the shared Beelink stack for this worktree, for up to 480 minutes.
 beelink-claim minutes='60':
-	{{beelink_stack}} claim {{minutes}}
+	{{beelink_stack}} claim {{quote(minutes)}}
 
 # Release the lease of the shared Beelink stack.
 beelink-release:

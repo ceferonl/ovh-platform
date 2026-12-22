@@ -46,6 +46,24 @@ De Beelink-override geeft elke bind-mount het label `z`, dus SELinux vraagt geen
 
    De uitvoer toont alleen de kopregel.
 
+## De eigenaar-clone maken
+
+Doe deze stappen één keer, als de gebruiker.
+Doe ze alleen als geen sessie de stack gebruikt.
+Het eenmalig overzetten van de stack die nu draait, staat in issue #84.
+
+1. Clone de repo vanuit een bestaande checkout naar de map van de eigenaar.
+
+   ```bash
+   git clone "$(git remote get-url origin)" "${SRDP_STACK_OWNER:-$HOME/repositories/srdp-hhs-demo-stack}"
+   ```
+
+2. Verplaats `deploy/docker/.env`, `deploy/docker/certs/`, `deploy/docker/login-client.pat` en `deploy/zitadel-admin/` uit de oude checkout naar dezelfde paden in de eigenaar-clone.
+   Gebruik daarvoor `mv`.
+   Toon de inhoud van deze bestanden niet, want ze bevatten geheimen.
+3. Werk daarna niet in de eigenaar-clone.
+   Alleen de `beelink-*`-recepten wijzigen deze map.
+
 ## Starten, OIDC instellen en stoppen
 
 Doe deze stappen als de gebruiker, in een eigen worktree met gecommitte code.
@@ -123,9 +141,13 @@ just beelink-release
 ```
 
 Als een ander de lease houdt, stopt het commando met exitcode 75.
+Het commando stopt ook met exitcode 75 als een commando van een andere worktree het slot langer dan 30 seconden vasthoudt.
 Rond dan eerst ander werk af en probeer het opnieuw met `just beelink-up 9`.
 Het getal is het aantal minuten dat het recept wacht, met een nieuwe poging elke 15 seconden.
-Exitcode 1 betekent dat het recept de actie weigert.
+Exitcode 1 betekent bij `beelink-claim`, `beelink-release` en `beelink-status` dat het recept de actie weigert.
+`beelink-up`, `beelink-run`, `beelink-oidc` en `beelink-down` weigeren ook met exitcode 1.
+Als ze niet weigeren, geven ze de exitcode van het recept bij de eigenaar door.
+Een andere exitcode dan 0 kan dus ook betekenen dat dat recept faalde.
 Exitcode 2 betekent een fout in het gebruik.
 
 `just beelink-status` leest de lease zonder er een te nemen.
