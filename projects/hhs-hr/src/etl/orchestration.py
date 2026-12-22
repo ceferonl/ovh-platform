@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Chain job, schedule and run-status sensor of the hhs-hr code location."""
 
-import logging
-
 import dagster as dg
-
-logger = logging.getLogger(__name__)
 
 CHAIN_JOB_NAME = "hhs_hr_chain_job"
 CHAIN_SCHEDULE_NAME = "hhs_hr_chain_schedule"
@@ -57,4 +53,4 @@ def hhs_hr_run_success_sensor(context: dg.RunStatusSensorContext) -> None:
     Args:
         context: Run-status sensor context of the succeeded run.
     """
-    logger.info("Run %s of job %s succeeded", context.dagster_run.run_id, context.dagster_run.job_name)
+    context.log.info("Run %s of job %s succeeded", context.dagster_run.run_id, context.dagster_run.job_name)

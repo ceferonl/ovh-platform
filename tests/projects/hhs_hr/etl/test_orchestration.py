@@ -1,5 +1,4 @@
 import importlib
-import logging
 
 import dagster as dg
 
@@ -64,7 +63,7 @@ def test_schedule_skips_while_run_active(minimal_env):
     assert run.run_id in result.skip_message
 
 
-def test_sensor_logs_succeeded_run(caplog):
+def test_sensor_logs_succeeded_run(capfd):
     """On a successful run the sensor logs the run id and the job name."""
 
     @dg.asset
@@ -81,8 +80,8 @@ def test_sensor_logs_succeeded_run(caplog):
             dagster_run=result.dagster_run,
             dagster_event=record.event_log_entry.dagster_event,
         )
-        with caplog.at_level(logging.INFO):
-            hhs_hr_run_success_sensor(context)
+        capfd.readouterr()
+        hhs_hr_run_success_sensor(context)
+        logged = capfd.readouterr().err
 
-    assert run_id in caplog.text
-    assert result.dagster_run.job_name in caplog.text
+    assert f"Run {run_id} of job {result.dagster_run.job_name} succeeded" in logged
