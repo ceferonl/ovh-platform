@@ -1332,3 +1332,44 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
 
     chart_hosts = {rule["host"] for rule in ingress["spec"]["rules"]}
     assert chart_hosts == set(compose_gated_hosts(routes, "srdp.localhost"))
+
+
+HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
+HHS_IMAGES = {"srdp-hhs-api"}
+
+
+def chart_version() -> str:
+    """Return the chart's version, which a release replaces with the HHs version."""
+    return yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["version"]
+
+
+def test_hhs_images_come_from_hhs_registry() -> None:
+    """With values-hhs.yaml the HHs images come from ghcr.io/ceferonl, all others from ghcr.io/srdp-hub."""
+    images = manifest_images(render("values.yaml", "values-hhs.yaml"))
+    hhs = [i for i in images if image_name(i) in HHS_IMAGES]
+    assert {image_name(i) for i in hhs} == HHS_IMAGES
+    assert all(i.startswith(f"{HHS_REGISTRY}/") for i in hhs), hhs
+    assert all(i.endswith(f":{chart_version()}") for i in hhs), hhs
+    others = [i for i in images if image_name(i) not in HHS_IMAGES]
+    assert not [i for i in others if i.startswith(f"{HHS_REGISTRY}/")]
+    srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
+    assert srdp >= {"srdp-setup", "dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo", "streamlit"}
+
+
+def test_hhs_registry_matches_srdp_toml() -> None:
+    """The chart default global.hhsRegistry equals srdp.toml [deploy] hhs_registry."""
+    values = yaml.safe_load((CHART_DIR / "values.yaml").read_text())
+    assert values["global"]["hhsRegistry"] == HHS_REGISTRY == "ghcr.io/ceferonl"
+
+
+def test_hhs_image_follows_global_image_tag() -> None:
+    """A local deploy with imageTag dev pulls dev, not the chart version."""
+    images = manifest_images(render("values.yaml", "values-hhs.yaml", set_values=("global.imageTag=dev",)))
+    assert [i for i in images if image_name(i) in HHS_IMAGES] == [f"{HHS_REGISTRY}/srdp-hhs-api:dev"]
+
+
+def test_image_cannot_be_platform_and_hhs() -> None:
+    """An image with both platform and hhs set fails the render."""
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        render("values.yaml", "values-hhs.yaml", set_values=("api.image.platform=true",))
+    assert "both platform and hhs" in error.value.stderr

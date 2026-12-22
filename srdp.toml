@@ -6,6 +6,9 @@
 # Registry prefix of every image this repo builds. The chart's defaults
 # (global.srdpRegistry, the cbs-example repository) must match it, a test checks.
 registry = "ghcr.io/srdp-hub"
+# Registry of the images this demo adds (hhs: true). The chart default
+# global.hhsRegistry and hhs-release.yml read it.
+hhs_registry = "ghcr.io/ceferonl"
 # Base domain of every hostname: auth.<domain>, dagster.<domain>, and so on.
 # The Justfile passes it to Docker Compose (SRDP_DOMAIN), to the mkcert
 # certificates and to the local kind deploy. The prod recipes keep taking the
