@@ -55,9 +55,9 @@ Zilver is `silver.hr_person`, goud is `gold.hr_employee`.
 | Bronveld | Zilver | Goud | Regel |
 |:---|:---|:---|:---|
 | `employee_id` | `primaryCode` en `personId` (een vaste uuid, afgeleid van het personeelsnummer, spec:23) | `employee_id` | Uniek en verplicht. Het is de businesssleutel. |
-| `voornaam` | `givenName` | `given_name` | Spaties weg. Alleen een naam geheel in hoofdletters krijgt titlecase, andere schrijfwijzen blijven staan. |
+| `voornaam` | `givenName` | `given_name` | Spaties weg. Alleen een naam geheel in hoofdletters krijgt titlecase. Andere schrijfwijzen blijven staan. |
 | `tussenvoegsel` | `surnamePrefix` | `surname_prefix` | Kleine letters. |
-| `achternaam` | `surname` | `surname` | Verplicht. Alleen een naam geheel in hoofdletters krijgt titlecase, andere schrijfwijzen blijven staan. |
+| `achternaam` | `surname` | `surname` | Verplicht. Alleen een naam geheel in hoofdletters krijgt titlecase. Andere schrijfwijzen blijven staan. |
 | afgeleid | `displayName` | `display_name` | Voornaam, tussenvoegsel en achternaam achter elkaar. |
 | `status` (`A`, `U`, `T`) | `employee_status_source` | `employment_status`, `employment_status_source` | `employment_status` is afgeleid uit de contracten op de huidige datum, `employment_status_source` bewaart de bronstatus. Een afwijking geeft een waarschuwing en geen quarantaine. |
 | geen | geen | `primary_org_unit_id` | De eenheid van het actieve contract met de hoogste fte. Bij gelijke fte het vroegst gestarte, en daarna het laagste `contract_id`. |

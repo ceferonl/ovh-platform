@@ -79,7 +79,8 @@ def _unit_paths(versions: pl.DataFrame) -> pl.DataFrame:
     """Build the path of each unit from the top down, from the current versions.
 
     Args:
-        versions: Frame with `org_unit_id`, `short_name`, `parent_org_unit_id` and `modified_at`.
+        versions: Frame with `org_unit_id`, `short_name`, `parent_org_unit_id`, `modified_at`
+            and the `VALID_VERSION_ORDER` columns (`_dlt_load_id`, `_dlt_id`).
 
     Returns:
         Frame with `org_unit_id` and `path`.

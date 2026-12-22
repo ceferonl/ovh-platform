@@ -44,7 +44,7 @@ def test_first_failed_rule_takes_first_hit():
     assert result == ["a", "b", None, None]
 
 
-def test_later_valid_version_clears_rejection():
+def test_later_valid_version_supersedes():
     """A valid later version marks the earlier rejection as superseded."""
     split = split_latest(_versions([(T1, "100.1", "fte_missing"), (T2, "200.2", None)]), "id")
     assert split.rejected["superseded"].to_list() == [True]
