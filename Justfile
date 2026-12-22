@@ -220,7 +220,7 @@ hhs-kafka action service:
 	esac
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} "$action" "$service"
 
-# Check that the subscriber reads the gold topic and that the publisher cannot read it.
+# Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
 hhs-check-kafka-access:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T gold-event-listener python -m etl.event_access_check
 

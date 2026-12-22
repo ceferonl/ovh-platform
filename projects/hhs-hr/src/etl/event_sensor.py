@@ -76,7 +76,7 @@ def kafka_producer(settings: GoldEventSettings) -> EventProducer:
         "enable.idempotence": "true",
         "message.timeout.ms": str(MESSAGE_TIMEOUT_MS),
     }
-    return confluent_kafka.Producer(config, logger=logging.getLogger(__name__))
+    return confluent_kafka.Producer(config, logger=logger)
 
 
 def _watermark(value: dg.MetadataValue, name: str) -> datetime | None:
@@ -146,7 +146,10 @@ def gold_events(instance: dg.DagsterInstance, run: dg.DagsterRun) -> list[tuple[
 
 
 def publish_events(
-    producer: EventProducer, events: Sequence[tuple[GoldMaterializedEvent, datetime]], run_id: str
+    producer: EventProducer,
+    events: Sequence[tuple[GoldMaterializedEvent, datetime]],
+    run_id: str,
+    log: logging.Logger,
 ) -> None:
     """Send the events to ``TOPIC`` and wait until Kafka has them.
 
@@ -154,6 +157,7 @@ def publish_events(
         producer: The Kafka producer.
         events: The events with their materialization time.
         run_id: The run the events belong to.
+        log: The logger that gets one line per delivered event.
 
     Raises:
         GoldEventPublishError: A delivery failed or a message is left after the flush.
@@ -165,7 +169,7 @@ def publish_events(
             errors.append(error)
             return
         key = (message.key() or b"").decode("utf-8")
-        logger.info("Published %s to partition %s at offset %s", key, message.partition(), message.offset())
+        log.info("Published %s to partition %s at offset %s", key, message.partition(), message.offset())
 
     for event, materialized_at in events:
         headers: Headers = list(event_headers(event, materialized_at))
@@ -203,6 +207,6 @@ def make_gold_event_sensor(settings: GoldEventSettings) -> dg.SensorDefinition:
         events = gold_events(context.instance, run)
         if not events:
             return
-        publish_events(kafka_producer(settings), events, run.run_id)
+        publish_events(kafka_producer(settings), events, run.run_id, context.log)
 
     return hhs_hr_gold_event_sensor

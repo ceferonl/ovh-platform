@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
 
 import pytest
 from tests.deploy.test_compose_hhs_login import hhs_services
@@ -82,7 +81,7 @@ def test_listener_is_hardened() -> None:
 @pytest.mark.parametrize("name", ["kafka", "kafka-init"])
 def test_kafka_services_are_hardened(name: str) -> None:
     """Broker and init job drop capabilities and share only the db network."""
-    service: dict[str, Any] = hhs_services()[name]
+    service = hhs_services()[name]
     assert service["cap_drop"] == ["ALL"]
     assert service["security_opt"] == ["no-new-privileges:true"]
     assert "/tmp" in service["tmpfs"]  # noqa: S108

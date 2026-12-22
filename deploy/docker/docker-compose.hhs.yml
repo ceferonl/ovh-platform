@@ -150,7 +150,7 @@ services:
 
   # Logs every gold event as the subscriber principal. It uses the hhs-hr image
   # without extends, because it needs no database, no DuckLake and no volume.
-  # No service depends on it, and it restarts when the broker is not ready.
+  # No service depends on it, and the listener keeps polling while the broker is not ready, and it restarts after an uncaught error.
   gold-event-listener:
     image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/hhs-hr:${SRDP_VERSION:-dev}
     build:

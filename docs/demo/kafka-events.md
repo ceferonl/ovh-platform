@@ -36,7 +36,8 @@ Start `hhs-events` nooit via `beelink-run`.
 Het commando `docker logs --follow` stopt niet.
 Elke volgende `beelink-run` blijft daarom hangen.
 
-Stop en start de listener of de broker met `just beelink-run hhs-kafka stop gold-event-listener` en `just beelink-run hhs-kafka start gold-event-listener`.
+Stop en start de listener met `just beelink-run hhs-kafka stop gold-event-listener` en `just beelink-run hhs-kafka start gold-event-listener`.
+Stop en start de broker met `just beelink-run hhs-kafka stop kafka` en `just beelink-run hhs-kafka start kafka`.
 Het recept `hhs-kafka` weigert elke andere actie en elke andere dienst.
 
 ## De toegang controleren

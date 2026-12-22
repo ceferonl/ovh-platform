@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 import importlib
 import json
+import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,8 +15,10 @@ from pydantic import ValidationError
 from etl.event_sensor import (
     GOLD_EVENT_SENSOR_NAME,
     GoldEventPublishError,
+    gold_events,
     kafka_producer,
     make_gold_event_sensor,
+    publish_events,
 )
 from etl.events import MAX_MODIFIED_AT_KEY, TOPIC, GoldEventSettings
 from srdp.io.ducklake import setup_ducklake
@@ -161,8 +164,23 @@ def test_event_value_has_six_fields(settings, factory, mixed_run):
 
     value = json.loads(factory.producer.calls[0].value)
     assert set(value) == {"asset_key", "table", "run_id", "job_name", "row_count", "max_modified_at"}
+    assert value["table"] == "ducklake.gold.hr_a"
+    assert value["job_name"] == mixed_run.dagster_run.job_name
     assert value["row_count"] == ROW_COUNT
     assert value["max_modified_at"] == WATERMARK
+
+
+def test_publish_logs_to_given_logger(mixed_run, caplog):
+    """Each delivered event logs key, partition and offset on the passed logger."""
+    run = mixed_run.dagster_run
+    events = gold_events(mixed_run.instance, run)
+    log = logging.getLogger("test.publish")
+
+    with caplog.at_level(logging.INFO, logger="test.publish"):
+        publish_events(FakeProducer(), events, run.run_id, log)
+
+    assert "Published gold/hr_a to partition 0 at offset 0" in caplog.messages[0]
+    assert len(caplog.messages) == 2
 
 
 def test_run_without_gold_skips_producer(settings, factory, instance):
