@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 import uuid
+from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import polars as pl
 
@@ -7,11 +9,13 @@ from etl.silver import (
     ORGANISATION_ID_NAMESPACE,
     PERSON_ID_NAMESPACE,
     RULE_COLUMN,
+    clean_employments,
     clean_organisations,
     clean_persons,
     first_failed_rule,
     split_latest,
 )
+from seed.bad_rows import BAD_CONTRACTS, ContractRow
 
 T1 = "2026-01-01"
 T2 = "2026-02-01"
@@ -283,3 +287,172 @@ def test_empty_organisations_keep_columns(bronze_tables):
     assert split.valid.columns == ORGANISATION_COLUMNS
     assert split.valid.height == 0
     assert split.rejected.columns == [*bronze_tables.organisation_units.columns, RULE_COLUMN]
+
+
+EMPLOYMENT_COLUMNS = [
+    "employment_id",
+    "person_id",
+    "organisation_id",
+    "cost_centre_code",
+    "employment_type",
+    "fte",
+    "fte_total",
+    "employer_id",
+    "start_date",
+    "end_date",
+    "modified_at",
+]
+LATER = datetime(2027, 1, 1, tzinfo=UTC)
+LATEST = datetime(2027, 2, 1, tzinfo=UTC)
+
+
+def _contract_rows(bronze_tables, rows: list[ContractRow], modified: datetime, load_id: str) -> pl.DataFrame:
+    """Return the seed contracts plus the given rows as later bronze versions."""
+    contracts = bronze_tables.contracts
+    extra = pl.DataFrame(
+        {
+            **{name: [row.model_dump()[name] for row in rows] for name in ContractRow.model_fields},
+            "mutatiedatum": [modified] * len(rows),
+            "_dlt_load_id": [load_id] * len(rows),
+            "_dlt_id": [f"{load_id}-{i}" for i in range(len(rows))],
+        },
+        schema=contracts.schema,
+    )
+    return pl.concat([contracts, extra])
+
+
+def _contracts_with(bronze_tables, **changes: list) -> pl.DataFrame:
+    """Return the seed contracts with the given columns replaced from the first row on."""
+    contracts = bronze_tables.contracts
+    return contracts.with_columns(
+        *(
+            pl.Series(name, values + contracts[name].to_list()[len(values) :], dtype=contracts.schema[name])
+            for name, values in changes.items()
+        )
+    )
+
+
+def _clean_employments(bronze_tables, contracts: pl.DataFrame | None = None, persons: pl.DataFrame | None = None):
+    all_persons = clean_persons(bronze_tables.employees).valid
+    organisations = clean_organisations(bronze_tables.organisation_units, all_persons).valid
+    return clean_employments(
+        bronze_tables.contracts if contracts is None else contracts,
+        all_persons if persons is None else persons,
+        organisations,
+    )
+
+
+def test_seed_contracts_are_all_valid(bronze_tables):
+    """Every seed contract passes, with the silver columns and ids."""
+    split = _clean_employments(bronze_tables)
+    assert split.valid.columns == EMPLOYMENT_COLUMNS
+    assert split.valid.height == bronze_tables.contracts.height
+    assert split.rejected.height == 0
+    assert split.valid.schema["fte"] == pl.Decimal(5, 4)
+    row = split.valid.row(0, named=True)
+    source = bronze_tables.contracts.row(0, named=True)
+    assert row["person_id"] == str(uuid.uuid5(PERSON_ID_NAMESPACE, source["employee_id"]))
+    assert row["organisation_id"] == str(uuid.uuid5(ORGANISATION_ID_NAMESPACE, source["org_unit_id"]))
+    assert row["employer_id"] == "DH"
+    assert row["fte_total"] == row["fte"]
+
+
+def test_injected_contracts_are_rejected(bronze_tables):
+    """The three injected seed errors are rejected with their rules."""
+    contracts = _contract_rows(bronze_tables, [bad.injected for bad in BAD_CONTRACTS], LATER, "2000.1")
+    split = _clean_employments(bronze_tables, contracts)
+    assert split.valid.height == 212
+    assert dict(split.rejected.select("contract_id", RULE_COLUMN).iter_rows()) == {
+        "100017-9": "fte_missing",
+        "100063-9": "end_before_start",
+        "100121-9": "cost_centre_unknown",
+    }
+
+
+def test_fixed_contracts_replace_injected(bronze_tables):
+    """A later fixed version clears each rejection."""
+    injected = _contract_rows(bronze_tables, [bad.injected for bad in BAD_CONTRACTS], LATER, "2000.1")
+    fixed = [bad.fixed for bad in BAD_CONTRACTS]
+    contracts = pl.concat([injected, _contract_rows(bronze_tables, fixed, LATEST, "3000.1").tail(len(fixed))])
+    split = _clean_employments(bronze_tables, contracts)
+    assert split.rejected.height == 0
+    assert split.valid.height == 215
+    ids = [bad.fixed.contract_id for bad in BAD_CONTRACTS]
+    rows = split.valid.filter(pl.col("employment_id").is_in(ids)).sort("employment_id")
+    assert rows["employment_id"].to_list() == sorted(ids)
+    assert rows["fte"].to_list() == [Decimal("0.4000"), Decimal("0.2000"), Decimal("0.2000")]
+
+
+def test_fte_bounds(bronze_tables):
+    """Fte 1.2 is valid, 0 and 1.2001 are out of range."""
+    fte = [Decimal("1.2"), Decimal(0), Decimal("1.2001")]
+    split = _clean_employments(bronze_tables, _contracts_with(bronze_tables, fte=fte))
+    assert split.rejected[RULE_COLUMN].sort().to_list() == ["fte_out_of_range"] * 2
+    assert Decimal("1.2000") in split.valid["fte"].to_list()
+
+
+def test_empty_cost_centre_is_valid(bronze_tables):
+    """An empty cost centre is valid, with a null cost_centre_code."""
+    split = _clean_employments(bronze_tables, _contracts_with(bronze_tables, kostenplaats=[""]))
+    assert split.rejected.height == 0
+    assert split.valid["cost_centre_code"].null_count() == 1
+
+
+def test_contract_of_unknown_person(bronze_tables):
+    """Contracts of a person that is not valid are person_unknown."""
+    persons = clean_persons(bronze_tables.employees).valid
+    persons = persons.filter(pl.col("primaryCode").struct["code"] != "100001")
+    split = _clean_employments(bronze_tables, persons=persons)
+    assert split.rejected.height >= 1
+    assert set(split.rejected[RULE_COLUMN]) == {"person_unknown"}
+    assert set(split.rejected["employee_id"]) == {"100001"}
+
+
+def test_contract_types_are_mapped(bronze_tables):
+    """The source contract types become permanent or temporary_fixed."""
+    split = _clean_employments(bronze_tables)
+    assert set(split.valid["employment_type"]) == {"permanent", "temporary_fixed"}
+
+
+def test_contract_type_and_end_date_rules(bronze_tables):
+    """A bad type, a fixed term without end date and a missing start date are rejected."""
+    contracts = _contracts_with(
+        bronze_tables,
+        contracttype=["X", None, "tijdelijk", "T"],
+        einddatum=[None, None, None, None],
+        startdatum=[None, None, None, date(2026, 1, 1)],
+    ).head(4)
+    split = _clean_employments(bronze_tables, contracts)
+    rules = split.rejected.sort("_dlt_id")[RULE_COLUMN].to_list()
+    assert rules == ["contract_type_unknown", "contract_type_unknown", "start_date_missing", "end_date_missing"]
+
+
+def test_missing_contract_id_is_rejected(bronze_tables):
+    """A null or blank contract id is rejected as contract_id_missing."""
+    contracts = _contracts_with(bronze_tables, contract_id=[None, "  "]).head(2)
+    split = _clean_employments(bronze_tables, contracts)
+    assert split.rejected[RULE_COLUMN].to_list() == ["contract_id_missing"] * 2
+
+
+def test_unit_that_is_no_department(bronze_tables):
+    """A contract at a faculty is organisation_not_department."""
+    contracts = _contracts_with(bronze_tables, org_unit_id=["TEC"])
+    split = _clean_employments(bronze_tables, contracts)
+    assert split.rejected[RULE_COLUMN].to_list() == ["organisation_not_department"]
+
+
+def test_rejected_contract_keeps_raw_values(bronze_tables):
+    """A rejected contract keeps its padded id as delivered."""
+    contracts = _contracts_with(bronze_tables, contract_id=[" 100001-1 "], fte=[Decimal(0)]).head(1)
+    split = _clean_employments(bronze_tables, contracts)
+    assert split.rejected["contract_id"].to_list() == [" 100001-1 "]
+    assert split.rejected.columns == [*bronze_tables.contracts.columns, RULE_COLUMN]
+
+
+def test_empty_contracts_keep_columns(bronze_tables):
+    """An empty bronze table gives empty frames with the columns."""
+    split = _clean_employments(bronze_tables, bronze_tables.contracts.clear())
+    assert split.valid.columns == EMPLOYMENT_COLUMNS
+    assert split.valid.height == 0
+    assert split.valid.schema["fte"] == pl.Decimal(5, 4)
+    assert split.rejected.columns == [*bronze_tables.contracts.columns, RULE_COLUMN]

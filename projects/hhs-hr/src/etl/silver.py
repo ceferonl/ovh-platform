@@ -3,6 +3,7 @@
 
 import uuid
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from typing import NamedTuple
 
 import polars as pl
@@ -17,6 +18,12 @@ ORGANISATION_ID_NAMESPACE = uuid.UUID("811677a5-559c-4cac-b1a9-83ea18732c98")
 ORGANISATION_TYPES = ["root", "faculty", "department"]
 ORGANISATION_CODE_TYPE = "organisation_id"
 COST_CENTRE_CODE_TYPE = "x-cost_centre"
+EMPLOYER_ID = "DH"
+FTE_MAX = Decimal("1.2")
+FTE_DTYPE = pl.Decimal(5, 4)
+DEPARTMENT_TYPE = "department"
+FIXED_TERM_TYPE = "temporary_fixed"
+CONTRACT_TYPES = {"V": "permanent", "vast": "permanent", "T": FIXED_TERM_TYPE, "tijdelijk": FIXED_TERM_TYPE}
 
 
 class SilverSplit(NamedTuple):
@@ -211,5 +218,74 @@ def _organisation_columns(valid: pl.DataFrame) -> pl.DataFrame:
             )
         ).alias("otherCodes"),
         pl.struct(pl.col("c_leidinggevende_id").alias("manager_person_id")).alias("ext"),
+        pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+    )
+
+
+def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations: pl.DataFrame) -> SilverSplit:
+    """Type, clean and validate every bronze contract version.
+
+    Args:
+        bronze: Bronze `hr_contract` rows with the dlt load columns.
+        persons: Valid `silver.hr_person` rows. Their latest versions are the known persons.
+        organisations: Valid `silver.hr_organisation` rows. Their latest versions give the
+            departments and the known cost centres.
+
+    Returns:
+        Valid rows as `silver.hr_employment` columns, and the rejected latest versions
+        as the bronze rows as delivered plus `RULE_COLUMN`.
+    """
+    latest_persons = latest_versions(persons, "personId", ["modified_at"])
+    latest_units = latest_versions(organisations, "organisationId", ["modified_at"])
+    person_codes = latest_persons["primaryCode"].struct.field("code").drop_nulls().unique()
+    department_codes = (
+        latest_units.filter(pl.col("organisationType") == DEPARTMENT_TYPE)["primaryCode"]
+        .struct.field("code")
+        .drop_nulls()
+        .unique()
+    )
+    cost_centres = latest_units["otherCodes"].explode().struct.field("code").drop_nulls().unique()
+    versions = bronze.with_columns(
+        _clean_text("contract_id").alias("c_contract_id"),
+        _clean_text("employee_id").alias("c_employee_id"),
+        _clean_text("org_unit_id").alias("c_org_unit_id"),
+        _clean_text("kostenplaats").alias("c_kostenplaats"),
+        _clean_text("contracttype")
+        .replace_strict(CONTRACT_TYPES, default=None, return_dtype=pl.String)
+        .alias("c_type"),
+    )
+    rules = {
+        "contract_id_missing": pl.col("c_contract_id").is_null(),
+        "person_unknown": ~pl.col("c_employee_id").fill_null("").is_in(person_codes),
+        "organisation_not_department": ~pl.col("c_org_unit_id").fill_null("").is_in(department_codes),
+        "contract_type_unknown": pl.col("c_type").is_null(),
+        "fte_missing": pl.col("fte").is_null(),
+        # A null fte gives null, which counts as not violated: fte_missing covers it.
+        "fte_out_of_range": (pl.col("fte") <= 0) | (pl.col("fte") > FTE_MAX),
+        "start_date_missing": pl.col("startdatum").is_null(),
+        # A null end or start date gives null: the open end is valid and a missing start has its own rule.
+        "end_before_start": pl.col("einddatum") < pl.col("startdatum"),
+        "end_date_missing": (pl.col("c_type") == FIXED_TERM_TYPE) & pl.col("einddatum").is_null(),
+        # An empty cost centre means the cost centre of the unit, so only a filled one is checked.
+        "cost_centre_unknown": pl.col("c_kostenplaats").is_not_null() & ~pl.col("c_kostenplaats").is_in(cost_centres),
+    }
+    split = _split_rules(bronze, versions, rules, "c_contract_id")
+    return SilverSplit(valid=_employment_columns(split.valid), rejected=split.rejected)
+
+
+def _employment_columns(valid: pl.DataFrame) -> pl.DataFrame:
+    """Map valid contract rows with their cleaned `c_*` columns to the `silver.hr_employment` columns."""
+    fte = pl.col("fte").cast(FTE_DTYPE)
+    return valid.select(
+        pl.col("c_contract_id").alias("employment_id"),
+        stable_uuid(PERSON_ID_NAMESPACE, valid["c_employee_id"]).alias("person_id"),
+        stable_uuid(ORGANISATION_ID_NAMESPACE, valid["c_org_unit_id"]).alias("organisation_id"),
+        pl.col("c_kostenplaats").alias("cost_centre_code"),
+        pl.col("c_type").alias("employment_type"),
+        fte.alias("fte"),
+        fte.alias("fte_total"),
+        pl.lit(EMPLOYER_ID).alias("employer_id"),
+        pl.col("startdatum").alias("start_date"),
+        pl.col("einddatum").alias("end_date"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
     )
