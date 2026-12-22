@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Rule evaluation, latest-version split and Dagster assets of the silver layer."""
 
-import uuid
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import NamedTuple
@@ -10,20 +9,23 @@ import dagster as dg
 import polars as pl
 
 from etl.lineage import passthrough_lineage
+from etl.rules import (
+    COST_CENTRE_CODE_TYPE,
+    EMPLOYEE_ROLE,
+    IDENTIFIER_TYPE,
+    ORGANISATION_CODE_TYPE,
+    ORGANISATION_ID_NAMESPACE,
+    PERSON_ID_NAMESPACE,
+    stable_uuid,
+)
 
 RULE_COLUMN = "rejection_rule"
 SUPERSEDED_COLUMN = "superseded"
 LOAD_COLUMNS = ["_dlt_load_id", "_dlt_id"]
 VERSION_ORDER = ["mutatiedatum", *LOAD_COLUMNS]
 VALID_VERSION_ORDER = ["modified_at", *LOAD_COLUMNS]
-PERSON_ID_NAMESPACE = uuid.UUID("bf338ab9-5755-4c18-8d87-fc716194b69b")
 PERSON_STATUSES = ["A", "U", "T"]
-IDENTIFIER_TYPE = "identifier"
-EMPLOYEE_ROLE = "employee"
-ORGANISATION_ID_NAMESPACE = uuid.UUID("811677a5-559c-4cac-b1a9-83ea18732c98")
 ORGANISATION_TYPES = ["root", "faculty", "department"]
-ORGANISATION_CODE_TYPE = "organisation_id"
-COST_CENTRE_CODE_TYPE = "x-cost_centre"
 EMPLOYER_ID = "DH"
 FTE_MAX = Decimal("1.2")
 FTE_DTYPE = pl.Decimal(5, 4)
@@ -124,20 +126,6 @@ def split_latest(versions: pl.DataFrame, key: str) -> SilverSplit:
     superseded = pl.col(key).is_not_null() & ~pl.col(key).is_last_distinct()
     flagged = versions.sort(VERSION_ORDER).with_columns(superseded.alias(SUPERSEDED_COLUMN))
     return SilverSplit(valid=valid, rejected=flagged.filter(pl.col(RULE_COLUMN).is_not_null()))
-
-
-def stable_uuid(namespace: uuid.UUID, codes: pl.Series) -> pl.Series:
-    """Derive a stable uuid string from each code.
-
-    Args:
-        namespace: Namespace of the uuid5 values.
-        codes: String codes, possibly with nulls.
-
-    Returns:
-        String series with `str(uuid5(namespace, code))` per code, null where the code is null.
-    """
-    lookup = {code: str(uuid.uuid5(namespace, code)) for code in codes.drop_nulls().unique().to_list()}
-    return codes.replace_strict(lookup, default=None, return_dtype=pl.String)
 
 
 def _clean_text(column: str) -> pl.Expr:

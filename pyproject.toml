@@ -79,6 +79,7 @@ lint = [
     "pre-commit>=4.0.0",
 ]
 test = [
+    "jsonschema>=4.26.0",
     "pytest>=9.0.0",
     "pytest-cov>=6.0.0",
 ]
@@ -130,7 +131,7 @@ fixable = ["ALL"]
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["srdp", "etl", "seed"]
+known-first-party = ["srdp", "api", "etl", "seed"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
