@@ -13,6 +13,8 @@ REFERENCE_FILES = ("oeapi-v6/README.md", "oeapi-mapping.md", "hr-model.md", "srd
 ENTRA_DOC = REFERENCE_DIR / "zitadel-entra.md"
 ENTRA_API_SECTION = "## Controleren met de API"
 ENTRA_API_CALLS = ("hhs-demo-norole", "USER_TOKEN", "401", "403", "200")
+ENTRA_OEAPI_ROUTE = '/<oeapi-route>"'
+ENTRA_OEAPI_CALLS = 3
 OEAPI_CITED_FILES = (
     "source/schemas/PersonId.yaml",
     "source/schemas/PersonProperties.yaml",
@@ -49,10 +51,18 @@ def test_oeapi_readme_names_tag() -> None:
     assert OEAPI_TAG in (OEAPI_DIR / "README.md").read_text(encoding="utf-8")
 
 
-def test_entra_doc_names_api_calls() -> None:
-    """The Entra doc has a section with the three AC calls and statuses."""
+def _entra_api_section() -> str:
     text = ENTRA_DOC.read_text(encoding="utf-8")
     assert ENTRA_API_SECTION in text
-    section = text.split(ENTRA_API_SECTION, 1)[1]
-    for term in ENTRA_API_CALLS:
-        assert term in section
+    return text.split(ENTRA_API_SECTION, 1)[1]
+
+
+@pytest.mark.parametrize("term", ENTRA_API_CALLS)
+def test_entra_doc_names_api_calls(term: str) -> None:
+    """The Entra doc names each AC call and status in its API section."""
+    assert term in _entra_api_section()
+
+
+def test_entra_doc_ties_calls_to_oeapi() -> None:
+    """The API section sends the three AC calls to the OEAPI route."""
+    assert _entra_api_section().count(ENTRA_OEAPI_ROUTE) >= ENTRA_OEAPI_CALLS

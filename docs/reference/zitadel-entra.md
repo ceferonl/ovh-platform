@@ -150,7 +150,7 @@ Log daarom in als beheerder.
 4. Open *optional* en zet *Tenant Type* op `Tenant ID`.
 5. Vul bij *Tenant ID* de waarde `ENTRA_TENANT_ID` in.
 6. Zet *Email verified* aan, want de demo heeft geen SMTP om e-mail te verifiëren.
-7. Zet *Automatic creation* uit zolang het Entra-account geen voornaam en achternaam heeft.
+7. Zet *Automatic creation* uit.
 8. Klik op *Create*.
 9. Ga terug naar *Identity Providers*.
 10. Wijs de rij `Microsoft` aan en klik op het vinkje *set as available*.
@@ -169,7 +169,6 @@ Het Entra-account stuurt geen voornaam mee en Login V2 toont geen naamformulier.
 4. Vul voornaam en achternaam in het formulier *Complete your data* in en klik op *Continue*.
 
 Zitadel toont dit formulier als *Automatic creation* uit staat.
-Met *Automatic creation* aan slaat Zitadel het formulier over, en de login mislukt als Entra geen voornaam meestuurt.
 
 ### De rol toekennen
 
@@ -195,15 +194,17 @@ Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stap
 
 De OEAPI-route met de JWT- en rolcontrole komt met P11 (#26).
 Die route bestaat nog niet.
-Vervang `<oeapi-route>` hieronder door haar pad zodra P11 klaar is.
-Tot dan heeft `/catalog/tables` geen rolcontrole, dus alleen de derde aanroep geeft nu het verwachte resultaat.
+Vervang `<oeapi-route>` in de eerste drie aanroepen door haar pad zodra P11 klaar is.
+`/catalog/tables` heeft geen rolcontrole.
+Tot P11 klaar is, geeft alleen de aanroep op `/catalog/tables` het verwachte resultaat.
 
-Bewaar de waarden van de service accounts in `~/.config/srdp-hhs/zitadel-service-accounts.secrets`.
+Bewaar de waarden van de service accounts in `~/.config/srdp-hhs/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
 Gebruik de functies `token` en `claims` uit [Controleren](#controleren).
 Zet het token van de Entra-gebruiker als `USER_TOKEN`, zoals hierboven staat.
 
 ```bash
+set -a; . ~/.config/srdp-hhs/zitadel-service-accounts.secrets; set +a
 API=https://api.srdp.localhost
 call() {
   curl -4 -s -o /dev/null -w '%{http_code}\n' --cacert "$(mkcert -CAROOT)/rootCA.pem" "$@"
@@ -211,6 +212,7 @@ call() {
 NOROLE_TOKEN="$(token "$CLIENT_ID_NO_ROLE" "$CLIENT_SECRET_NO_ROLE")"
 call "$API/<oeapi-route>"
 call -H "Authorization: Bearer $NOROLE_TOKEN" "$API/<oeapi-route>"
+call -H "Authorization: Bearer $USER_TOKEN" "$API/<oeapi-route>"
 call -H "Authorization: Bearer $USER_TOKEN" "$API/catalog/tables"
 ```
 
@@ -218,7 +220,7 @@ call -H "Authorization: Bearer $USER_TOKEN" "$API/catalog/tables"
 |:---|:---|
 | Zonder token | 401 met een OEAPI-foutbody, na P11 |
 | Met het token van `hhs-demo-norole` | 403 met een OEAPI-foutbody, na P11 |
-| Met `USER_TOKEN` van de Entra-gebruiker met `hr-reader` | 200 |
+| Met `USER_TOKEN` van de Entra-gebruiker met `hr-reader` | 200, na P11 |
+| Met `USER_TOKEN` op `/catalog/tables` | 200, nu, zonder rolcontrole |
 
-De derde aanroep gaf 200 op 2026-12-22 op de Beelink.
-De OEAPI-foutbody voor 401 en 403 is pas beschikbaar na P11.
+De aanroep op `/catalog/tables` gaf 200 op 2026-12-22 op de Beelink.
