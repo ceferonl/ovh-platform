@@ -144,6 +144,10 @@ zitadel:
           Human:
             # values-local.yaml sets this to false.
             PasswordChangeRequired: true
+      # Nobody registers themselves; an admin adds each user.
+      DefaultInstance:
+        LoginPolicy:
+          AllowRegister: false
       Database:
         Postgres:
           Host: db-postgresql
