@@ -44,7 +44,7 @@ Het profiel volgt het patroon van Garage (`deploy/docker/docker-compose.yml:498-
 |---|---|---|
 | `openmetadata-db` | `postgres:18-alpine` met de digest van `hr-source` (`docker-compose.hhs.yml:17`) | database van OpenMetadata |
 | `openmetadata-search` | `docker.elastic.co/elasticsearch/elasticsearch:9.3.0@sha256:4f6bdcb742e892539c6ac49b0dd3e4e182e90218546e8c6a22db378c344acb60` | zoekindex, ook nodig voor de lineage-API |
-| `openmetadata-migrate` | gelijk aan de server | eenmalige dienst met `./bootstrap/openmetadata-ops.sh migrate` |
+| `openmetadata-migrate` | gelijk aan de server | eenmalige dienst met `./bootstrap/openmetadata-ops.sh migrate`, met dezelfde variabelen voor database en index als de server |
 | `openmetadata` | `docker.io/openmetadata/server:2.1.2@sha256:0a9eebfc52f076373d3e4b2fb7cc9986b638f0ee3d75a2ef532ee3eee2ced515` | server met UI en REST op poort 8585 |
 
 De twee nieuwe digests zijn op 2026-12-22 bij de registries opgevraagd.
@@ -81,7 +81,8 @@ De Beelink heeft 124 GiB, waarvan ongeveer 100 GiB vrij (maintainer op #31).
 
 - `openmetadata-db` en `openmetadata-search` staan alleen op een nieuw netwerk `openmetadata`. Elasticsearch draait zonder eigen beveiliging (`xpack.security.enabled=false`, zoals upstream), dus geen andere dienst mag erbij.
 - `openmetadata` staat op `openmetadata`, op `app` voor Traefik en op `db` voor Dagster. `dagster-code` staat alleen op `db` (`docker-compose.yml:381-382`), en `dagster-code-hhs` erft dat.
-- Database en index krijgen elk een named volume.
+- `openmetadata-migrate` staat ook op `openmetadata`, want het bereikt de database en de index. Server en migratie delen hun variabelen via een YAML-anker. *(own choice after spec review, r1-f5)*
+- Database en index krijgen elk een named volume. Het volume van de database komt op `/var/lib/postgresql`, zoals bij `hr-source` (`docker-compose.hhs.yml:28`), want `postgres:18` gebruikt die indeling.
 - Geen dienst publiceert een hostpoort.
 - `openmetadata` en `openmetadata-migrate` draaien als `65532` (broncode, `Dockerfile`) en krijgen `cap_drop: [ALL]` en `no-new-privileges:true`. `openmetadata-search` krijgt `no-new-privileges:true`. Dat is ongetest. `read_only` vervalt, omdat de server naar `/opt/openmetadata/logs` schrijft.
 - De healthchecks volgen upstream. De server gebruikt `http://localhost:8586/healthcheck`.
@@ -92,14 +93,33 @@ De Beelink heeft 124 GiB, waarvan ongeveer 100 GiB vrij (maintainer op #31).
 Twee regels in `deploy/docker/.env` zetten OpenMetadata aan.
 
 ```text
-COMPOSE_PROFILES=s3,openmetadata
+COMPOSE_PROFILES=openmetadata
 OPENMETADATA_ENABLED=true
 ```
 
 Het profiel start de containers.
+`openmetadata` komt bij de profielen die de stack al heeft, gescheiden door een komma. De Beelink-stack heeft nu geen profiel, want hij gebruikt lokale opslag en geen Garage.
 `OPENMETADATA_ENABLED` zet de tweede sensor in Dagster aan, want een container kan niet zien welk profiel actief is.
 SRDP doet hetzelfde met `SETUP_GARAGE_ENABLED` (`docker-compose.yml:93-98`).
-`COMPOSE_PROFILES=s3` staat hier als voorbeeld, omdat de demo Garage gebruikt.
+
+### Volgorde bij het aanzetten
+
+De sensor gaat pas aan als de setup het standaardwachtwoord heeft vervangen.
+Anders logt de sensor bij elke run in met het nieuwe wachtwoord, terwijl OpenMetadata nog `admin` heeft.
+Elke poging telt als mislukte login, en na een paar pogingen blokkeert OpenMetadata het account (§8).
+*(own choice after spec review, r1-f1)*
+
+1. `just hhs-openmetadata-env` zet het profiel aan en vult de drie secrets uit §8 aan in `.env`. `OPENMETADATA_ENABLED` blijft `false`.
+2. De stack start opnieuw, en de keten draait minstens één keer, zodat de tabellen bestaan.
+3. `just hhs-openmetadata-setup` vervangt het wachtwoord en vult de catalogus (§7).
+4. `just hhs-openmetadata-env sensor=on` zet `OPENMETADATA_ENABLED=true`, en de stack start opnieuw, zodat `dagster-code-hhs` de sensor laadt.
+
+`hhs-openmetadata-env` is een recept op de host en geen handwerk in `.env`.
+Het schrijft met `set_env` uit `src/srdp/setup/local_secrets.py:202`, zoals `ensure_compose_hhs` dat doet voor `SRDP_PROJECT_ID` (`:717-720`).
+Het maakt alleen een secret dat nog ontbreekt, en het schrijft de secrets ook naar `~/.config/srdp-hhs/openmetadata.secrets` (§8).
+`just hhs-openmetadata-env off` haalt het profiel en de sensor weer weg.
+Op de Beelink draaien alle drie de recepten met `just beelink-run`, want daar mag niemand de `.env` van de eigenaar-clone met de hand wijzigen (`docs/demo/beelink-runbook.md:63-64`).
+*(own choice after spec review, r1-f2)*
 
 `dagster-code-hhs` krijgt drie variabelen.
 
@@ -113,7 +133,7 @@ De secrets krijgen in Compose de vorm `${NAAM:-}`.
 Met `:?` zou de hele stack niet meer starten zonder het profiel, omdat Compose ook inactieve diensten interpoleert.
 Een settings-validator weigert een leeg wachtwoord als `OPENMETADATA_ENABLED` op `true` staat.
 
-Wie OpenMetadata uitzet, stopt eerst de stack en past dan `.env` aan.
+Wie OpenMetadata uitzet, stopt eerst de stack en draait dan `just hhs-openmetadata-env off`.
 In de omgekeerde volgorde kunnen de OpenMetadata-containers blijven draaien, omdat Compose een inactief profiel overslaat (ongetest).
 
 ## 5. Lineage naar twee ontvangers
@@ -136,7 +156,7 @@ Elke sensor heeft een eigen tick, cursor en foutmelding, dus een fout bij OpenMe
 |---|---|
 | `OPENMETADATA_ENABLED=false` | De tweede sensor bestaat niet. Alles werkt zoals nu. |
 | Sensor aan, server uit of nog niet klaar | De tick van de tweede sensor faalt zichtbaar. De run blijft geslaagd en Marquez krijgt zijn events. |
-| Server weer bereikbaar | Dagster 1.13.20 schuift de cursor ook na een fout door (broncode, `run_status_sensor_definition.py`), dus de gemiste run komt niet terug. De volgende run van het schema, elke tien minuten (`orchestration.py:24`), stuurt de hele keten opnieuw. |
+| Server weer bereikbaar | Dagster 1.13.20 schuift de cursor ook na een fout door (broncode, `run_status_sensor_definition.py`), dus de gemiste run komt niet terug. De volgende run van het schema, elke tien minuten (`orchestration.py:29`), stuurt de hele keten opnieuw. |
 
 Het alternatief is de `CompositeTransport` van `openlineage-python`.
 Die slikt met `continue_on_failure=True` ook een fout van Marquez in zodra OpenMetadata wel slaagt (broncode, versie 1.55.0).
@@ -185,8 +205,9 @@ De inhoud van de instelling is als volgt.
 
 OpenMetadata kan een ontbrekende tabel zelf maken, maar alleen als het event inputs, outputs en een schema-facet heeft (spike en broncode).
 Dat is voor deze keten niet genoeg.
-De bronslaag heeft geen upstream, en haar materialisatie draagt alleen `dlt_load_ids` als metadata (`projects/hhs-hr/src/etl/ingest.py:199`).
-De bridge geeft zo'n event geen output (`openlineage_bridge.py:155-157`), dus OpenMetadata slaat het over.
+De bronslaag heeft geen upstream in Dagster.
+Haar materialisatie draagt `dlt_load_ids` en `dagster/column_schema` (`projects/hhs-hr/src/etl/ingest.py:198-201`), dus de bridge geeft het event wel een output (`openlineage_bridge.py:155-166`).
+Het event heeft geen inputs, en OpenMetadata slaat een event zonder inputs over (broncode, `OpenLineageMapper`).
 Brons moet daarom al in de catalogus staan voordat zilver ernaar kan verwijzen.
 
 Kolomlineage komt mee als het input-veld dezelfde naam heeft als de input-dataset (broncode, `OpenLineageMapper`).
@@ -216,7 +237,7 @@ Een `VARCHAR` zonder lengte wordt `STRING`, net als in de eigen mapper van OpenM
 Het commando draait één keer na de eerste geslaagde run van de keten, en opnieuw na een wijziging in kolommen.
 Ontbreekt een bronstabel nog, dan stopt het met een melding die de tabel noemt.
 Een nieuwe tabel in zilver, goud of platinum verschijnt vanzelf via `autoCreateEntities`, bij het eerste event met inputs en een schema.
-Een tick vóór de setup faalt, omdat de namespace dan nog niet gekoppeld is, en de volgende run herstelt dat.
+Vóór de setup staat de sensor nog uit (§4), dus er is geen tick die faalt op een ontbrekende koppeling of op het standaardwachtwoord.
 
 ### Code
 
@@ -249,7 +270,7 @@ Zelf-registratie staat uit met `AUTHENTICATION_ENABLE_SELF_SIGNUP: "false"`.
 | `OPENMETADATA_ADMIN_PASSWORD` | 8 tot 56 tekens met een hoofdletter, kleine letter, cijfer en leesteken (broncode, `PasswordUtil.java`) |
 | `OPENMETADATA_FERNET_KEY` | 32 willekeurige bytes in base64, als vervanging van de publieke standaardsleutel |
 
-De bouwer maakt de drie secrets zelf en bewaart ze ook in `~/.config/srdp-hhs/openmetadata.secrets` met mode 600, met `OPENMETADATA_ADMIN_EMAIL` naast het wachtwoord.
+`just hhs-openmetadata-env` maakt de drie secrets (§4) en bewaart ze ook in `~/.config/srdp-hhs/openmetadata.secrets` met mode 600, met `OPENMETADATA_ADMIN_EMAIL` naast het wachtwoord.
 Ze komen niet in `deploy/secrets.toml`, omdat dat bestand ook de Kubernetes-secrets van het platform maakt.
 `HR_SOURCE_PASSWORD` staat er ook niet in.
 
@@ -307,7 +328,9 @@ De rest van het ontwerp vermijdt de bekende problemen.
 - Elasticsearch draait met `discovery.type=single-node`. De bootstrap-checks, waaronder `vm.max_map_count`, geven dan alleen een waarschuwing (docs).
 
 De lease uit de [spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md) bestaat sinds `07b44ab`, dus de setup en de check draaien op de Beelink met `just beelink-run hhs-openmetadata-setup` en `just beelink-run hhs-check-openmetadata`.
-De regels uit §4 staan dan in de `.env` van de stack-eigenaar.
+Voor AC5 stopt en start `just beelink-run hhs-openmetadata-stop` en `hhs-openmetadata-start` alleen de dienst `openmetadata`, met `docker compose stop` en `start`. *(own choice after spec review, r1-f2)*
+`_recipe_allowed` laat elk recept met `hhs-` toe, behalve `hhs-up`, `hhs-down` en `hhs-zitadel` (`scripts/beelink_stack.py:31` en `:783-785`).
+`just beelink-run hhs-openmetadata-env` schrijft de regels uit §4 in de `.env` van de stack-eigenaar.
 
 Het starten onder rootless Podman is ongetest.
 
@@ -322,8 +345,8 @@ Dit voorstel vervangt de lege sectie.
 - [ ] **AC1, opt-in.** Zonder het profiel en zonder `OPENMETADATA_*` in `.env` rendert de HHs-compose zonder OpenMetadata-diensten, en de definitions van `hhs-hr` bevatten de tweede sensor niet.
 - [ ] **AC2, server.** Met het profiel eindigt `openmetadata-migrate` met code 0 en is `openmetadata` healthy.
 - [ ] **AC3, catalogus.** Na `just hhs-openmetadata-setup` staan de drie tabellen van `hr_source` en alle tabellen van de `hhs-hr`-assets in OpenMetadata. Een tweede uitvoering eindigt ook met code 0.
-- [ ] **AC4, lineage.** Na één geslaagde run eindigt `just hhs-check-openmetadata` met code 0. Het commando meldt minstens één upstream-lijn naar `srdp_ducklake.ducklake.platinum.fte_per_ou`.
-- [ ] **AC5, isolatie.** Met de sensor aan en `openmetadata` gestopt slaagt een run, faalt alleen de tick van `hhs_hr_openmetadata_sensor` en slaagt de tick van de Marquez-sensor.
+- [ ] **AC4, lineage.** Na de setup, het aanzetten van de sensor en daarna één geslaagde run eindigt `just hhs-check-openmetadata` met code 0. Het commando meldt minstens één upstream-lijn naar `srdp_ducklake.ducklake.platinum.fte_per_ou`.
+- [ ] **AC5, isolatie.** Met de sensor aan en `openmetadata` gestopt met `just hhs-openmetadata-stop` slaagt een run, faalt alleen de tick van `hhs_hr_openmetadata_sensor` en slaagt de tick van de Marquez-sensor.
 - [ ] **AC6, toegang.** Zonder SRDP-login stuurt `https://openmetadata.<domein>/` door naar de login. Na de setup weigert OpenMetadata het wachtwoord `admin`.
 - [ ] **AC7, Beelink.** `uv run pytest tests/deploy/test_compose_beelink.py` is groen, en de rendertests hieronder zijn groen met het profiel aan.
 
@@ -347,6 +370,8 @@ AC2 tot en met AC6 vragen een draaiende stack en zijn handmatig bewijs in de PR,
 
 Nieuw zijn `config/traefik/dynamic/hhs-openmetadata.yml`, de drie Python-modules uit §7 en de tests uit §11.
 Gewijzigd worden `deploy/docker/docker-compose.hhs.yml`, `deploy/docker/docker-compose.beelink.yml`, `projects/hhs-hr/src/etl/definitions.py`, `src/srdp/lineage/openlineage_bridge.py`, `src/srdp/setup/local_secrets.py` en `Justfile`.
+`local_secrets.py` krijgt naast de callback-hosts (§9) ook de functie achter `hhs-openmetadata-env` (§4), naast `ensure_compose_hhs`.
+De `Justfile` krijgt de recepten `hhs-openmetadata-env`, `hhs-openmetadata-setup`, `hhs-check-openmetadata`, `hhs-openmetadata-stop` en `hhs-openmetadata-start`.
 Elke wijziging aan een SRDP-bestand krijgt een rij in `DEMO-CHANGES.md`.
 De regel over `Z` is een kandidaat voor upstream.
 
