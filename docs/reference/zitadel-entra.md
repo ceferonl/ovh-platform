@@ -106,6 +106,7 @@ Zitadel maakt bij de eerste login een eigen gebruiker aan.
 Je kent de rol `hr-reader` daarna met de hand toe in Zitadel.
 
 Getest op 2026-12-21 met Docker Compose, Zitadel `v4.11.1`, Login V2 en een Entra-test-tenant.
+Opnieuw getest op 2026-12-22 op de Beelink, met rootless Podman en dezelfde Zitadel-versie.
 De login heeft de https-fix van #56 nodig.
 
 ### Gegevens van de app-registratie
@@ -149,22 +150,28 @@ Log daarom in als beheerder.
 4. Open *optional* en zet *Tenant Type* op `Tenant ID`.
 5. Vul bij *Tenant ID* de waarde `ENTRA_TENANT_ID` in.
 6. Zet *Email verified* aan, want de demo heeft geen SMTP om e-mail te verifiëren.
-7. Zet *Automatic creation* aan.
+7. Laat *Automatic creation* uit.
 8. Klik op *Create*.
 9. Ga terug naar *Identity Providers*.
 10. Wijs de rij `Microsoft` aan en klik op het vinkje *set as available*.
 
 Een IdP zonder stap 10 staat niet op het loginscherm.
 
+Met *Automatic creation* aan faalt de eerste login als het Entra-account geen voornaam heeft.
+Login V2 toont dan "Login failed" en toont geen naamformulier.
+De log van `srdp-zitadel-login` geeft dan `invalid SetHumanProfile.GivenName: value length must be between 1 and 200 runes`.
+Zonder *Automatic creation* toont Zitadel het formulier *Complete your data*.
+
 ### Inloggen met Entra
 
 1. Open `https://auth.srdp.localhost/ui/v2/login/loginname`.
 2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `hr-demo@<tenant>`.
 3. Accepteer bij de eerste login de gevraagde rechten van `srdp-hhs-demo-zitadel`.
-4. Vul voornaam en achternaam in als Zitadel daarom vraagt, en klik op *Continue*.
+4. Vul bij de eerste login in *Complete your data* de voornaam en de achternaam in.
+5. Klik op *Continue*.
 
-Zitadel vraagt om de naam als het Entra-account geen voornaam en achternaam heeft.
-*Automatic creation* slaat het formulier alleen over als Entra beide namen meestuurt.
+Zitadel maakt de gebruiker aan na stap 5.
+Bij een volgende login toont Zitadel het formulier niet meer.
 
 ### De rol toekennen
 
