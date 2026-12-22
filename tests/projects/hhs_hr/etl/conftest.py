@@ -54,6 +54,14 @@ def minimal_env(monkeypatch):
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
 
 
+@pytest.fixture
+def cdc_env(minimal_env, monkeypatch):
+    """Environment of the pad D overlay, which adds the CDC assets; no broker is reached."""
+    monkeypatch.setenv("HR_CDC_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
+    monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
+
+
 @pytest.fixture(autouse=True)
 def marquez_url(monkeypatch):
     """Point the lineage sensor at an unreachable Marquez, so every load of the code location works."""
