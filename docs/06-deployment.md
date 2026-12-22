@@ -386,6 +386,11 @@ helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
   --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
 ```
 
+The HHs API needs the variables `HHS_OEAPI_ISSUER`, `HHS_OEAPI_PROJECT_ID` and `HHS_OEAPI_JWKS_URL`.
+Without them, the API stops when it starts.
+The chart has no value for these variables yet, and issue #130 adds them.
+Until then, this install gives an API pod that does not start.
+
 An image cannot set both `platform: true` and `hhs: true`.
 The chart fails the render when it does.
 
