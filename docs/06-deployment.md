@@ -180,8 +180,8 @@ fi
   | `srdp-marquez` | `db-password` |
   | `srdp-ducklake-pg-writer` | `password` (the `ducklake_writer` role that Dagster uses) |
   | `srdp-ducklake-pg-reader` | `password` (the read-only `ducklake_reader` role of the four apps) |
-  | `srdp-ods-pg-writer` | `password` (the `ods_writer` role that Dagster uses, HHs demo only) |
-  | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, HHs demo only) |
+  | `srdp-ods-pg-writer` | `password` (the `ods_writer` role that Dagster uses, required by the `srdp-setup` Job) |
+  | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
 

@@ -1,8 +1,5 @@
-"""Project the current Gold rows into the ODS, a PostgreSQL database, and read them back.
-
-This module imports only the standard library, Polars, psycopg2 and Pydantic,
-so the API image can carry it without the rest of the ETL package.
-"""
+# SPDX-License-Identifier: MPL-2.0
+"""Project the current Gold rows into the ODS, a PostgreSQL database, and read them back."""
 
 import hashlib
 import io

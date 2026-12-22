@@ -120,6 +120,12 @@ def test_gold_ods_projects_and_checks(ods_settings: OdsSettings, gold_tables) ->
         (ODS_CHECK_NAME, True)
     ]
     expected = _current(gold_tables)
+    ods_events = [e for e in result.get_asset_materialization_events() if e.asset_key == dg.AssetKey("gold_ods")]
+    assert len(ods_events) == 1
+    metadata = ods_events[0].materialization.metadata
+    assert {entity: metadata[f"{entity}_rows"].value for entity in ENTITIES} == {
+        entity: expected[entity].height for entity in ENTITIES
+    }
     conn = psycopg2.connect(
         host=ods_settings.host,
         port=ods_settings.port,

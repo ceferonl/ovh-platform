@@ -79,7 +79,8 @@ def test_chain_job_selects_gold_ods(minimal_env):
     job = _load_defs().resolve_job_def("hhs_hr_chain_job")
 
     assert dg.AssetKey("gold_ods") in job.asset_layer.executable_asset_keys
-    assert dg.AssetCheckKey(dg.AssetKey("gold_ods"), "ods_matches_gold") in job.asset_layer.asset_graph.asset_check_keys
+    check_key = dg.AssetCheckKey(dg.AssetKey("gold_ods"), "ods_matches_gold")
+    assert job.asset_layer.get_op_output_handle(check_key)
 
 
 def test_gold_ods_opts_out_of_default_io_manager(minimal_env):
