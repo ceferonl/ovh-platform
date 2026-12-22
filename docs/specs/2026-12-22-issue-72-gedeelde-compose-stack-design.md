@@ -150,7 +150,7 @@ De recepten roepen het script aan met `uv run --no-project python`, het patroon 
 | Recept | Lease | Wat het doet |
 |---|---|---|
 | `beelink-up wait='0'` | neemt of verlengt | zet de commit van deze worktree op de stack (§4.2) |
-| `beelink-run recipe *args` | moet er zijn | draait `hhs-seed` of een `hhs-check-*`-recept in de map van de eigenaar |
+| `beelink-run recipe *args` | moet er zijn | draait `hhs-seed`, `hhs-demo` of een `hhs-check-*`-recept in de map van de eigenaar |
 | `beelink-oidc` | moet er zijn | draait `_beelink-oidc` bij de eigenaar |
 | `beelink-down` | neemt of verlengt | draait `_beelink-down` bij de eigenaar en maakt `deployed_commit` leeg |
 | `beelink-claim minutes='60'` | neemt of verlengt | wijzigt de stack niet |
@@ -162,6 +162,7 @@ Just toont recepten met een liggend streepje vooraan niet in `just --list`.
 
 `beelink-run` en `beelink-oidc` eisen een geslaagde `beelink-up` binnen dezelfde lease.
 Zonder die eis kan een check de code van iemand anders meten.
+`hhs-demo` is het demoscript uit #29. Het duurt langer dan de andere recepten, en de `flock` (§4.3) houdt de stack vast tot beide doorlopen klaar zijn.
 `beelink-run` drukt eerst de commit af die op de stack staat, zodat het bewijs in een pull request de geteste versie noemt.
 
 Een normale live test ziet er zo uit.
@@ -278,7 +279,7 @@ Dat geeft gewone mergeconflicten en geen conflict op de stack.
 - Een stack-commando van de houder verlengt de lease, en maakt een langere claim nooit korter.
 - `beelink-up` zet de eigenaar op de commit van de worktree en laat `.env` staan.
 - `beelink-up` weigert bij niet gecommitte wijzigingen.
-- `beelink-run` weigert zonder lease, zonder geslaagde `up`, bij een afwijkende container en bij een ander recept dan `hhs-seed` of `hhs-check-*`.
+- `beelink-run` weigert zonder lease, zonder geslaagde `up`, bij een afwijkende container en bij een ander recept dan `hhs-seed`, `hhs-demo` of `hhs-check-*`.
 - Een mislukte `up` laat `deployed_commit` leeg.
 - Twee processen die tegelijk claimen, geven precies één houder.
 
