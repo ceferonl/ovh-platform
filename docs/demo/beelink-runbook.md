@@ -115,6 +115,52 @@ Deze stappen wissen de Zitadel-database met alle gebruikers, apps en sleutels.
 4. Start de stack opnieuw met `just beelink-up`.
    De dienst `srdp-setup` maakt de database opnieuw aan.
 
+## Pad D: CDC met Debezium
+
+De Beelink-stack laadt `docker-compose.pad-d.yml` na de HHs-override.
+Die overlay bevat naast Gravitee ook `srdp-hr-source-cdc-init` en `srdp-kafka-connect`.
+Debezium in `srdp-kafka-connect` leest de wijzigingen van `srdp-hr-source` en publiceert ze op `srdp-kafka`.
+De job `hhs_hr_cdc_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
+Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
+
+### De demo draaien
+
+1. Controleer dat `srdp-kafka` en `srdp-kafka-connect` gezond zijn.
+
+   ```bash
+   podman inspect srdp-kafka srdp-kafka-connect --format '{{.Name}} {{.State.Health.Status}}'
+   ```
+
+   De eenmalige diensten `srdp-kafka-init` en `srdp-hr-source-cdc-init` tonen `exited` met code 0.
+2. Voeg medewerker `999001` toe, wijzig hem en verwijder hem met `just beelink-run hhs-seed cdc-demo`.
+3. Start de job `hhs_hr_cdc_job` in Dagster, of wacht op de volgende tick van `hhs_hr_cdc_schedule`.
+4. Toon de drie events in `bronze.hr_cdc_employee` met `_cdc_op` `c`, `u` en `d`.
+   Toon de medewerker in `silver.hr_cdc_employee` met `is_deleted = true`.
+
+### Een vervallen slot
+
+`srdp-hr-source` laat een slot vervallen dat meer dan 1 GB WAL vasthoudt.
+De connector faalt dan, en de healthcheck van `srdp-kafka-connect` wordt `unhealthy`.
+
+1. Neem de lease met `just beelink-claim`.
+2. Verwijder het slot met `just beelink-run hhs-cdc-drop-slot`.
+3. Start de stack opnieuw met `just beelink-up`.
+   De connector heeft `snapshot.mode=when_needed`, dus Debezium maakt een nieuw slot en een nieuwe snapshot.
+   Een rij die tijdens de storing verdween, krijgt geen `d`-event en blijft in Silver staan tot de volgende `seed reset`.
+4. Geef de lease vrij met `just beelink-release`.
+
+### Terugdraaien naar een commit zonder logische replicatie
+
+Postgres start niet met een logisch slot en een `wal_level` lager dan `logical`.
+Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrolt.
+
+1. Neem de lease met `just beelink-claim`.
+2. Rol een commit uit zonder `kafka-connect` en `hr-source-cdc-init` in `docker-compose.pad-d.yml`, met `wal_level=logical` nog in `docker-compose.hhs.yml`.
+   `just beelink-up` verwijdert `srdp-kafka-connect`, zodat het slot niet meer actief is.
+3. Verwijder het slot met `just beelink-run hhs-cdc-drop-slot`.
+4. Rol de oude commit uit met `just beelink-up`.
+5. Geef de lease vrij met `just beelink-release`.
+
 ## De stack delen
 
 Meerdere sessies delen één stack.

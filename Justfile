@@ -176,7 +176,8 @@ hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
 hhs-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
 
-# Pad D adds Gravitee APIM in front of the OEAPI router, see docs/demo/api-gateway.md.
+# Pad D adds Gravitee APIM in front of the OEAPI router, see docs/demo/api-gateway.md,
+# and real CDC from the HR source with Debezium and Kafka Connect.
 pad_d_compose := hhs_compose + " -f docker-compose.pad-d.yml"
 
 # Start the HHs demo stack with the pad D overlay. Pass -d to detach.
@@ -187,7 +188,11 @@ pad-d-up *args: _refuse-stack-owner docker-tls docker-secrets
 pad-d-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} down --remove-orphans
 
-# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad or fix-bad.
+# Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
+hhs-cdc-drop-slot:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
+
+# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad or cdc-demo.
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 
@@ -256,6 +261,29 @@ _beelink-zitadel *args:
 
 _beelink-down:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-down
+
+# ─── Spike Camel with Kafka (#95, separate Compose project) ──────────────────
+
+# Secret file of the spike: the Postgres user on one line, its password on the next.
+spike_camel_secrets := home_directory() / ".config" / "srdp-hhs" / "camel-spike.secrets"
+# Use the user's rootless Podman socket when DOCKER_HOST is empty, and build with the classic builder: the shared buildkit container stalled on dhi.io pulls.
+_spike_camel_env := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi; export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false; set -a; . ' + quote(spike_camel_secrets) + '; set +a'
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-camel-secret:
+	f={{quote(spike_camel_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CAMEL_SPIKE_PG_USER=spike\nCAMEL_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Start the Camel-Kafka spike stack, detached. It never touches the shared SRDP stack.
+spike-camel-up: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml up -d --build --wait
+
+# Build the spike images, then run test cases T1-T9; the test starts and removes the stack. Takes several minutes.
+spike-camel-test *args: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml build && SRDP_SPIKE_CAMEL=1 uv run pytest tests/spikes/test_camel_kafka.py -p no:cacheprovider {{args}}
+
+# Stop the spike stack and remove its volumes.
+spike-camel-down: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml --profile replay down -v --remove-orphans
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 

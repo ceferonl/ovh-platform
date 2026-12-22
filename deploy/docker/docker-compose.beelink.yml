@@ -118,3 +118,9 @@ services:
   gravitee-setup:
     volumes:
       - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro,z"
+  kafka-init:
+    volumes:
+      - "./hhs-kafka-init.sh:/usr/local/bin/hhs-kafka-init.sh:ro,z"
+  hr-source-cdc-init:
+    volumes:
+      - "./hhs-cdc-source.sql:/etc/hhs/hhs-cdc-source.sql:ro,z"
