@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Rule evaluation and latest-version split for the silver layer."""
+"""Rule evaluation, latest-version split and Dagster assets of the silver layer."""
 
 import uuid
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import NamedTuple
 
+import dagster as dg
 import polars as pl
 
 RULE_COLUMN = "rejection_rule"
@@ -24,6 +25,10 @@ FTE_DTYPE = pl.Decimal(5, 4)
 DEPARTMENT_TYPE = "department"
 FIXED_TERM_TYPE = "temporary_fixed"
 CONTRACT_TYPES = {"V": "permanent", "vast": "permanent", "T": FIXED_TERM_TYPE, "tijdelijk": FIXED_TERM_TYPE}
+SILVER_SCHEMA = "silver"
+BRONZE_SCHEMA = "bronze"
+DUCKLAKE_IO_MANAGER_KEY = "io_manager"
+REJECTED_COUNT_KEY = "rejected"
 
 
 class SilverSplit(NamedTuple):
@@ -289,3 +294,62 @@ def _employment_columns(valid: pl.DataFrame) -> pl.DataFrame:
         pl.col("einddatum").alias("end_date"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
     )
+
+
+SilverOutputs = tuple[dg.Output[pl.DataFrame], dg.Output[pl.DataFrame]]
+
+
+def _silver_outs(entity: str) -> dict[str, dg.AssetOut]:
+    """Build the `valid` and `rejected` outs with the keys `silver.hr_<entity>` and `silver.hr_<entity>_rejected`."""
+    return {
+        "valid": dg.AssetOut(key=[SILVER_SCHEMA, f"hr_{entity}"]),
+        "rejected": dg.AssetOut(key=[SILVER_SCHEMA, f"hr_{entity}_rejected"]),
+    }
+
+
+def _bronze_in(table: str) -> dg.AssetIn:
+    """Build the input of bronze table `hr_<table>`, loaded from DuckLake by the default IO manager."""
+    return dg.AssetIn(key=[BRONZE_SCHEMA, f"hr_{table}"], input_manager_key=DUCKLAKE_IO_MANAGER_KEY)
+
+
+def _silver_in(entity: str) -> dg.AssetIn:
+    """Build the input of silver table `hr_<entity>`."""
+    return dg.AssetIn(key=[SILVER_SCHEMA, f"hr_{entity}"])
+
+
+def _as_outputs(split: SilverSplit) -> SilverOutputs:
+    """Wrap a split as the `valid` and `rejected` outputs, with the rejected row count as metadata."""
+    return dg.Output(split.valid), dg.Output(split.rejected, metadata={REJECTED_COUNT_KEY: split.rejected.height})
+
+
+@dg.multi_asset(name="silver_hr_person", outs=_silver_outs("person"), ins={"bronze": _bronze_in("employee")})
+def silver_hr_person(bronze: pl.LazyFrame) -> SilverOutputs:
+    """Clean and validate all bronze employee versions into `silver.hr_person`."""
+    return _as_outputs(clean_persons(bronze.collect()))
+
+
+@dg.multi_asset(
+    name="silver_hr_organisation",
+    outs=_silver_outs("organisation"),
+    ins={"bronze": _bronze_in("organisation_unit"), "persons": _silver_in("person")},
+)
+def silver_hr_organisation(bronze: pl.LazyFrame, persons: pl.LazyFrame) -> SilverOutputs:
+    """Clean and validate all bronze organisation unit versions into `silver.hr_organisation`."""
+    return _as_outputs(clean_organisations(bronze.collect(), persons.collect()))
+
+
+@dg.multi_asset(
+    name="silver_hr_employment",
+    outs=_silver_outs("employment"),
+    ins={
+        "bronze": _bronze_in("contract"),
+        "persons": _silver_in("person"),
+        "organisations": _silver_in("organisation"),
+    },
+)
+def silver_hr_employment(bronze: pl.LazyFrame, persons: pl.LazyFrame, organisations: pl.LazyFrame) -> SilverOutputs:
+    """Clean and validate all bronze contract versions into `silver.hr_employment`."""
+    return _as_outputs(clean_employments(bronze.collect(), persons.collect(), organisations.collect()))
+
+
+SILVER_ASSETS: list[dg.AssetsDefinition] = [silver_hr_person, silver_hr_organisation, silver_hr_employment]

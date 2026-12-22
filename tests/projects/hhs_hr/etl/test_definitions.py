@@ -12,6 +12,11 @@ BRONZE_KEYS = {
     dg.AssetKey(["bronze", "hr_employee"]),
     dg.AssetKey(["bronze", "hr_contract"]),
 }
+SILVER_KEYS = {
+    dg.AssetKey(["silver", f"hr_{entity}{suffix}"])
+    for entity in ("person", "organisation", "employment")
+    for suffix in ("", "_rejected")
+}
 
 
 def _load_defs() -> dg.Definitions:
@@ -25,16 +30,16 @@ def minimal_env(monkeypatch):
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
 
 
-def test_graph_holds_three_bronze_assets(minimal_env):
-    """The loadable definitions hold exactly the three bronze keys."""
+def test_graph_holds_bronze_and_silver(minimal_env):
+    """The loadable definitions hold exactly the bronze and silver keys."""
     defs = _load_defs()
 
     dg.Definitions.validate_loadable(defs)
-    assert set(defs.resolve_asset_graph().get_all_asset_keys()) == BRONZE_KEYS
+    assert set(defs.resolve_asset_graph().get_all_asset_keys()) == BRONZE_KEYS | SILVER_KEYS
 
 
 def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatch):
-    """Materializing the multi-asset fills bronze.hr_contract with the source rows."""
+    """Materializing all assets fills bronze.hr_contract with the source rows."""
     monkeypatch.setenv("HR_SOURCE_DSN", source_dsn)
     defs = _load_defs()
 
@@ -45,10 +50,11 @@ def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatc
         expected = cur.fetchone()[0]
     with setup_ducklake(ducklake_settings) as conn:
         loaded = conn.execute("SELECT count(*) FROM ducklake.bronze.hr_contract").fetchone()[0]
-    assert {e.asset_key for e in result.get_asset_materialization_events()} == BRONZE_KEYS
+    events = result.get_asset_materialization_events()
+    assert {e.asset_key for e in events} == BRONZE_KEYS | SILVER_KEYS
     assert loaded == expected > 0
-    for event in result.get_asset_materialization_events():
-        assert event.materialization.metadata["dlt_load_ids"].value
+    assert all(e.materialization.metadata["dlt_load_ids"].value for e in events if e.asset_key in BRONZE_KEYS)
+    assert not any("dlt_load_ids" in e.materialization.metadata for e in events if e.asset_key in SILVER_KEYS)
 
 
 def test_assets_opt_out_of_default_io_manager(minimal_env):
