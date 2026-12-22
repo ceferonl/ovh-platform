@@ -81,8 +81,10 @@ lint = [
 ]
 test = [
     "jsonschema>=4.26.0",
+    "openapi-core>=0.23.1",
     "pytest>=9.0.0",
     "pytest-cov>=6.0.0",
+    "pyyaml>=6.0",
 ]
 security = [
     "uv-secure>=0.15.4",
@@ -132,7 +134,7 @@ fixable = ["ALL"]
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["srdp", "api", "etl", "seed"]
+known-first-party = ["srdp", "api", "etl", "seed", "stack", "oeapi"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -144,6 +146,18 @@ strict = true
 "scripts/*.py" = ["INP001"]  # standalone scripts, not a package
 "projects/*/notebooks/*.py" = ["PLR0917"]  # marimo passes a cell its dependencies as positional arguments
 "tests/**/*.py" = [
+    "S101",    # assert in tests
+    "S608",    # SQL in test assertions
+    "D100", "D103", "D104",  # docstrings not required in tests
+    "ANN",     # type annotations not required in tests
+    "INP001",  # implicit namespace package
+    "PLR2004", # magic values in assertions
+    "PLR0913", # many fixture arguments
+    "SLF001",  # private member access
+    "ARG001",  # unused fixture arguments
+    "PLC0415", # inline imports in scoped test helpers
+]
+"e2e/**/*.py" = [
     "S101",    # assert in tests
     "S608",    # SQL in test assertions
     "D100", "D103", "D104",  # docstrings not required in tests
@@ -202,7 +216,7 @@ incompatible-method-override = "warn"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["projects/hhs-hr/src"]
+pythonpath = ["projects/hhs-hr/src", "e2e"]
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
 filterwarnings = ["error"]
