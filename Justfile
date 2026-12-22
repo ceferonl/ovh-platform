@@ -204,6 +204,10 @@ hhs-check-orchestration:
 hhs-check-lineage:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
 
+# Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
+hhs-demo:
+	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
+
 # Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
 hhs-zitadel secrets_dir="~/.config/srdp-hhs":

@@ -4,8 +4,8 @@ Datum: 22 december 2026.
 Issue: #29.
 Hoort bij: [pad A](2026-12-19-pad-a-srdp-hhs-hr-design.md), §4 Componenten (`e2e/`), §5 Foutafhandeling en §6 Testen.
 Blockers: #64 (service accounts en rol `hr-reader`), #25 (lineage), #26 (OEAPI-router) en #27 (freshness checks).
-Die vier issues zijn nog niet gebouwd.
-§10 noemt wat deze spec van hun resultaat aanneemt.
+Die vier issues zijn gebouwd en gesloten, net als #72 (gedeelde Beelink-stack) en #39 (contracttests).
+§10 noemt wat deze spec van hun resultaat gebruikt, met de plek in de code.
 
 ## 1. Doel
 
@@ -40,7 +40,12 @@ Ze bereikt de stack langs twee wegen.
 
 De containernamen `srdp-dagster-code-hhs` (`deploy/docker/docker-compose.hhs.yml:46`) en `srdp-api` (`deploy/docker/docker-compose.yml:454`) liggen vast.
 Daardoor heeft de suite geen Compose-bestanden nodig en is het aanroepen op de Mac en de Beelink gelijk.
-Op de Beelink praat de Docker CLI via `DOCKER_HOST` met de Podman-socket (`docs/demo/beelink-runbook.md:5`).
+Op de Beelink praat de Docker CLI via `DOCKER_HOST` met de Podman-socket (`docs/demo/beelink-runbook.md:7`).
+
+De HTTP-client verbindt alleen over IPv4.
+Op een Mac met Tailscale geeft `[::1]:443` een reset, en de repo lost dat voor curl op met `curl -4` (`docs/reference/zitadel-entra.md:124`).
+Traefik bindt op de Beelink standaard alleen op `127.0.0.1`, dus IPv4 werkt op beide hosts.
+*(own choice after spec review, r1-f10)*
 
 ### 3.1 Bestanden
 
@@ -58,10 +63,10 @@ De verwachte waarden komen uit de bestaande code, zodat ze op één plek staan:
 - `MUTATION_CONTRACT_ID` (`projects/hhs-hr/src/seed/generate.py:13`) en `generate()` voor de medewerkers en eenheden;
 - `MUTATION_FTE_BEFORE` en `MUTATION_FTE_AFTER` (`projects/hhs-hr/src/seed/source.py:17-18`);
 - `BAD_CONTRACTS` (`projects/hhs-hr/src/seed/bad_rows.py:71`);
-- `CHAIN_JOB_NAME` en `CHAIN_SCHEDULE_NAME` (`projects/hhs-hr/src/etl/orchestration.py:6-7`);
-- `CODE_LOCATION_NAME` en `REPOSITORY_NAME` (`projects/hhs-hr/src/etl/orchestration_check.py:18-19`).
+- `CHAIN_JOB_NAME` en `CHAIN_SCHEDULE_NAME` (`projects/hhs-hr/src/etl/orchestration.py:8-9`);
+- `CODE_LOCATION_NAME` en `REPOSITORY_NAME` (`projects/hhs-hr/src/etl/orchestration_check.py:19-20`).
 
-`pyproject.toml:203` zet `projects/hhs-hr/src` al op het pad van pytest.
+`pyproject.toml:205` zet `projects/hhs-hr/src` al op het pad van pytest.
 
 ### 3.2 Het recept
 
@@ -74,7 +79,7 @@ Het recept geeft twee waarden mee, net als `docker-oidc` in het `Justfile` doet:
 - `SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem"`, zodat httpx het certificaat van de stack vertrouwt;
 - `SRDP_DOMAIN='{{domain}}'`, zodat er geen hostnaam in de code staat.
 
-De vlag `-vv` is nodig omdat `pyproject.toml:204` al `-q` zet.
+De vlag `-vv` is nodig omdat `pyproject.toml:206` al `-q` zet.
 Zo toont de uitvoer per stap een regel met `PASSED` of `FAILED`.
 
 ## 4. Dagster aansturen
@@ -87,7 +92,7 @@ De Compose-service publiceert geen poort op de host (`deploy/docker/docker-compo
 De suite stuurt een GraphQL-verzoek daarom met `docker exec -i srdp-dagster-code-hhs python -c <script>`.
 Het JSON-verzoek gaat via stdin en het antwoord komt via stdout terug.
 Het script in de container is een korte constante in `e2e/stack.py` die met `urllib` naar `http://dagster-webserver:3000/graphql` post.
-`just hhs-check-orchestration` bereikt dezelfde URL al vanuit dezelfde container (`projects/hhs-hr/src/etl/orchestration_check.py:64`).
+`just hhs-check-orchestration` bereikt dezelfde URL al vanuit dezelfde container (`projects/hhs-hr/src/etl/orchestration_check.py:73`).
 
 De login van de stack blijft zo ongewijzigd.
 Wie `docker exec` mag draaien, kan de stack al volledig beheren, dus deze weg geeft geen nieuwe rechten.
@@ -103,7 +108,7 @@ Twee andere wegen vallen af:
 
 1. Start de job `hhs_hr_chain_job` met `launchRun`.
    De selector noemt location `hhs-hr`, repository `__repository__` en de jobnaam, en `runConfigData` is leeg.
-   De job selecteert alle assets (`projects/hhs-hr/src/etl/orchestration.py:18`).
+   De job selecteert alle assets en checks behalve de freshness checks (`projects/hhs-hr/src/etl/orchestration.py:21-23`).
 2. Faal meteen als het antwoord geen `LaunchRunSuccess` is, en noem het `__typename`.
 3. Vraag elke 2 seconden `runOrError` op, tot de status `SUCCESS`, `FAILURE` of `CANCELED` is.
 4. Faal bij elke andere eindstatus dan `SUCCESS`, en noem het run-id, de status en de namen van de gefaalde Dagster-stappen.
@@ -119,38 +124,55 @@ De aanroepen zelf zijn niet tegen een draaiende webserver getest.
 
 ### 4.3 Samen met de schedule en de sensoren
 
-De schedule `hhs_hr_chain_schedule` start elke tien minuten een ketenrun en staat standaard aan (`projects/hhs-hr/src/etl/orchestration.py:21-27`).
-Hij slaat een tick over zolang een run van dezelfde job actief is (`:37-41`), dus tijdens een run van de suite start hij niets.
+De schedule `hhs_hr_chain_schedule` start elke tien minuten een ketenrun en staat standaard aan (`projects/hhs-hr/src/etl/orchestration.py:26-32`).
+Hij slaat een tick over zolang een run van dezelfde job actief is (`:42-46`), dus tijdens een run van de suite start hij niets.
 Tussen twee runs van de suite kan hij wel starten.
 Zo'n run kan botsen met `seed reset`, en dan faalt een doorloop door toeval.
 
-De sensor `hhs_hr_run_success_sensor` start geen runs; hij logt alleen (`projects/hhs-hr/src/etl/orchestration.py:45-56`).
+De sensor `hhs_hr_run_success_sensor` start geen runs; hij logt alleen (`projects/hhs-hr/src/etl/orchestration.py:50-61`).
 De suite laat hem daarom met rust.
+
+De sensor `hhs_hr_freshness_sensor` uit #27 start wel runs (`projects/hhs-hr/src/etl/freshness.py:24-28`).
+Hij vraagt een run aan met alleen de freshness checks, zodra een check nooit liep, over tijd is of faalde nadat het asset opnieuw is gematerialiseerd.
+Zo'n run raakt geen tabel en botst dus niet met `seed reset`.
+De suite laat ook deze sensor met rust, en telt zijn runs niet als vreemd (§8).
 
 Een fixture met scope `session` pauzeert alleen de schedule:
 
 1. Vraag het id van de schedule op via `scheduleOrError` en stop hem met `stopRunningSchedule`.
-2. Wacht tot location `hhs-hr` geen actieve run meer heeft, met dezelfde statussen als `ACTIVE_RUN_STATUSES` (`projects/hhs-hr/src/etl/orchestration.py:10-16`).
-3. Draai de tests.
-4. Zet de schedule in de teardown terug met `resetSchedule`, ook als een test faalt.
+2. Wacht 30 seconden, zodat een tick die de daemon vlak voor het stoppen evalueerde zijn run al heeft aangemaakt.
+   *(own choice after spec review, r1-f8)*
+3. Wacht tot location `hhs-hr` geen actieve run meer heeft, met dezelfde statussen als `ACTIVE_RUN_STATUSES` (`projects/hhs-hr/src/etl/orchestration.py:13-19`).
+4. Neem een momentopname van de run-id's van die location (§8).
+5. Draai de tests.
+6. Zet de schedule in de teardown terug met `resetSchedule`, ook als een test faalt.
 
 `resetSchedule` geeft de schedule de stand uit de code, en dat is `RUNNING`.
 Zo herstelt een volgende doorloop ook een schedule die na een harde afbreking uit bleef staan.
 Een schedule die iemand met de hand had uitgezet, staat na de suite dus weer aan.
-Tussen de twee doorlopen staat de schedule kort aan, en stap 2 van de fixture wacht dan op een run die daar begon.
 
-De teardown staat in een `try/finally` rond stap 2 en 3, zodat een timeout in stap 2 de schedule ook herstelt.
+De fixture doet hetzelfde met `hhs_hr_cdc_schedule` uit #102.
+Die schedule start elke tien minuten een CDC-run in dezelfde code location, en zo'n run zou als vreemd tellen (§8).
+De Beelink laadt de overlay van pad D altijd, dus daar bestaat de schedule.
+Zonder die overlay geeft Dagster `ScheduleNotFoundError`, en dan slaat de fixture alleen deze schedule over.
+Tussen de twee doorlopen staat de schedule kort aan, en stap 3 van de fixture wacht dan op een run die daar begon.
+
+De teardown staat in een `try/finally` rond stap 2 tot en met 5, zodat een timeout in stap 3 de schedule ook herstelt.
 
 ## 5. De stappen
 
 Een stap leest DuckLake met `docker exec -i srdp-api python -c <script>`.
-Dat script roept `setup_ducklake()` aan (`src/srdp/io/ducklake.py:316`) en voert één query met parameters uit.
+Dat script roept `setup_ducklake()` aan (`src/srdp/io/ducklake.py:317`) en voert één query met parameters uit.
 De API-container heeft de rol `ducklake_reader` en `DUCKLAKE_READ_ONLY` (`deploy/docker/docker-compose.yml:41`, `:457`), dus een controle kan niets wijzigen.
 Bij een DuckDB-fout schrijft het script alleen de naam van de foutklasse.
 
 Een seed-commando draait als `docker exec srdp-dagster-code-hhs python -m seed <commando>`.
-Dat is dezelfde aanroep in dezelfde container als `just hhs-seed` (`Justfile:175-176`).
+Dat is dezelfde opdracht in dezelfde container als `just hhs-seed` (`Justfile:180-181`), dat er `docker compose exec` voor gebruikt.
 De test faalt als de exitcode niet 0 is.
+De foutmelding noemt dan alleen het commando en de exitcode, en toont geen stderr.
+Een traceback van `seed reset` kan een catalogusfout met het wachtwoord bevatten (`projects/hhs-hr/src/seed/__main__.py:35-45`, pad A §5).
+Wie de fout wil zien, draait hetzelfde commando met `just hhs-seed`.
+*(own choice after spec review, r1-f9)*
 
 | Test | Doet | Controleert |
 |---|---|---|
@@ -199,9 +221,9 @@ Verschilt `reference_date` tussen de twee metingen, dan faalt de test met de mel
 `inject-bad` voegt drie foute contracten toe.
 Stap 3 controleert:
 
-- `quarantine.hr_employment` bevat precies die drie `contract_id`'s, elk met zijn eigen `rejection_rule`: `fte_missing` voor `100017-9`, `end_before_start` voor `100063-9` en `cost_centre_unknown` voor `100121-9` (`projects/hhs-hr/src/etl/silver.py:268-278`);
+- `quarantine.hr_employment` bevat precies die drie `contract_id`'s, elk met zijn eigen `rejection_rule`: `fte_missing` voor `100017-9`, `end_before_start` voor `100063-9` en `cost_centre_unknown` voor `100121-9` (`projects/hhs-hr/src/etl/silver.py:360-370`);
 - `gold.hr_contract` bevat geen van de drie;
-- de laatste uitvoering van check `no_rejected_rows` op `quarantine.hr_employment` hoort bij het run-id van deze stap, met `success = false` en `severity = WARN` (`projects/hhs-hr/src/etl/quarantine.py:39-44`).
+- de laatste uitvoering van check `no_rejected_rows` op `quarantine.hr_employment` hoort bij het run-id van deze stap, met `success = false` en `severity = WARN` (`projects/hhs-hr/src/etl/quarantine.py:42-46`).
 
 Stap 4 controleert:
 
@@ -270,8 +292,10 @@ Pad A §6 vraagt er geen controle op, dus de suite doet dat ook niet.
 `openapi-core` komt in de dependency group `test`, want ook de offline test in CI gebruikt het.
 Een proef met `uv add` in een tijdelijke map loste op zonder een bestaande versie in `uv.lock` te veranderen.
 
-#39 bouwt offline contracttests tegen hetzelfde schema.
-Heeft #39 al een validator op basis van `openapi-core`, dan gebruikt de suite die en vervalt de eigen versie.
+#39 heeft offline contracttests tegen hetzelfde schema gebouwd, met `jsonschema` en `referencing` (`tests/projects/hhs_hr/api/conftest.py:8`, `:29-39`).
+Die validator controleert alleen schema's, zonder media type of server.
+De suite houdt onder V4 een eigen validator met `openapi-core`, omdat ze de hele HTTP-response controleert.
+De repo heeft daarna twee validators voor hetzelfde schema, elk voor een eigen soort test.
 
 ## 7. Secrets en settings
 
@@ -284,12 +308,13 @@ De suite maakt ze één keer in een fixture.
 | `SRDP_PROJECT_ID` | de omgeving, en anders `deploy/docker/.env` |
 | `SRDP_DOMAIN` | het recept |
 
-#64 legt de vier keys vast en laat de bestandsnaam open.
-Deze spec neemt `zitadel-clients.secrets` aan, de naam die de handoff in #64 als voorbeeld noemt.
+#64 legt de vier keys en de bestandsnaam vast.
+`just hhs-zitadel` schrijft ze in `~/.config/srdp-hhs/zitadel-service-accounts.secrets` (`src/srdp/setup/local_secrets.py:522-525`).
+De suite leest standaard dat bestand.
 De omgevingsvariabele `HHS_DEMO_CLIENTS_FILE` wijst een ander pad aan.
 
 `SRDP_PROJECT_ID` is geen secret, maar het is wel nodig voor de scope van het token.
-#64 schrijft het in `deploy/docker/.env`.
+#64 schrijft het in `deploy/docker/.env` (`src/srdp/setup/local_secrets.py:718-720`).
 De settings-klasse leest uit dat bestand alleen deze ene key en negeert de rest.
 In een worktree zonder `.env` geeft de gebruiker de waarde via de omgeving mee.
 
@@ -307,15 +332,21 @@ Deze regels houden secrets uit de uitvoer:
 ## 8. De gedeelde stack
 
 Andere sessies kunnen dezelfde stack gebruiken.
-De [spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md) beschrijft een vaste eigenaar van de stack plus een lease, maar die lease bestaat nog niet.
+Op de Beelink regelt de lease uit #72 dat ([spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md), `Justfile:200-230`, `scripts/beelink_stack.py`).
+Op de Mac is er geen lease.
 
-De suite merkt een andere gebruiker daarom zelf op via de runs van Dagster.
+De suite merkt een andere gebruiker daarnaast zelf op via de runs van Dagster.
 Dagster geeft elke run de tag `.dagster/repository`, met de waarde `__repository__@hhs-hr` voor deze code location.
 
 - **Vooraf** wacht de suite tot die location geen actieve run heeft (§4.3).
   Duurt dat langer dan de run-timeout, dan stopt de suite vóór `seed reset`, met het run-id en de jobnaam.
-- **Tijdens de doorloop** vraagt `materialize` na elke run de runs op die na de pauze zijn aangemaakt.
-  Staat er een run tussen die de suite niet zelf startte, dan faalt de stap met `another session uses the stack` en het vreemde run-id.
+  Daarna neemt de fixture een momentopname van alle run-id's van die location.
+- **Tijdens de doorloop** vraagt `materialize` na elke run de runs van die location op.
+  Een run die niet in de momentopname staat en die de suite niet zelf startte, is vreemd.
+  Dan faalt de stap met `another session uses the stack` en het vreemde run-id.
+  Een run met de tag `dagster/sensor_name` = `hhs_hr_freshness_sensor` telt niet als vreemd, want die sensor uit #27 start hem zelf (§4.3).
+  De controle gebruikt geen klok, dus een verschil tussen de klok van de host en die van de containers speelt geen rol.
+  *(own choice after spec review, r1-f7)*
 
 Deze controle ziet geen seed-commando of herstart van een andere sessie.
 Een vreemd seed-commando laat meestal een volgende stap falen, omdat elk commando de toestand van de bron controleert.
@@ -323,11 +354,17 @@ Een herstart breekt de lopende run of `docker exec` af, en dan faalt de stap.
 De controle beschermt alleen de uitkomst van de suite.
 Een andere sessie kan haar data nog steeds verliezen door `seed reset`.
 
-Zodra de lease uit #72 bestaat, start de gebruiker het script op de Beelink met `just beelink-up` en daarna `just beelink-run hhs-demo`.
-`beelink-run` houdt de stack dan vast voor beide doorlopen samen, en draait in de map van de eigenaar, waar `deploy/docker/.env` staat.
-Het recept `hhs-demo` zelf verandert daarvoor niet, en op de Mac blijft `just hhs-demo` de aanroep.
-Tot die tijd controleert de gebruiker vooraf zelf of de stack vrij is, zoals `AGENTS.md` vraagt.
-#72 blokkeert #29 niet.
+Op de Beelink start de gebruiker het script met `just beelink-up` en daarna `just beelink-run hhs-demo`.
+`beelink-run` vraagt de lease, staat elk `hhs-*`-recept toe behalve `hhs-up`, `hhs-down` en `hhs-zitadel` (`scripts/beelink_stack.py:31`, `:783-785`), en draait het recept in de eigenaar-clone op de uitgerolde commit.
+Daar staan `deploy/docker/.env` met `SRDP_PROJECT_ID` en de stack van de lease.
+De stack blijft zo vastgehouden voor beide doorlopen samen.
+`just beelink-up` haalt de gecommitte HEAD van de aanroepende worktree in de eigenaar-clone en zet die commit uit (`scripts/beelink_stack.py:618-619`).
+`beelink-run` draait daarna `hhs-demo` op die commit, dus vanuit de branch-worktree test het de branchversie al vóór de merge.
+Op de Mac is `just hhs-demo` de aanroep.
+
+Het recept `hhs-demo` controleert zelf geen lease, net als `hhs-seed`.
+Wie het op de Beelink rechtstreeks uit een worktree start, omzeilt de lease en wist de data van de houder.
+De runbook-paragraaf (§13) zegt daarom dat de Beelink alleen `just beelink-run hhs-demo` gebruikt.
 
 ## 9. Fouten, timeouts en de tweede doorloop
 
@@ -368,17 +405,20 @@ De tweede bewijst dat `seed reset` alles opruimt wat een volledige doorloop acht
 Beide doorlopen vergelijken met dezelfde vaste verwachting.
 Een aparte vergelijking tussen de doorlopen is daarom niet nodig.
 
-## 10. Aannames over onderdelen die nog niet bestaan
+## 10. Wat de suite gebruikt van de gebouwde blockers
 
-| Issue | Aanname |
-|---|---|
-| #64 | De vier keys staan in één bestand als `KEY=waarde`, en `SRDP_PROJECT_ID` staat in `deploy/docker/.env`. |
-| #26 | De OEAPI-paden staan direct onder `https://api.<domein>`, zonder prefix `/v6`. `changed_since` accepteert een RFC 3339-tijdstip met microseconden en is inclusief. |
-| #26 | Een nieuwe request leest de nieuwste snapshot van DuckLake, zonder herstart van de API. |
-| #25 | De lineage-sensor start geen runs. Een fout in die sensor laat een ketenrun niet falen. |
-| #27 | De freshness checks laten een ketenrun niet falen. |
+| Issue | Feit | Plek |
+|---|---|---|
+| #64 | De vier keys staan als `KEY=waarde` in `zitadel-service-accounts.secrets`, en `SRDP_PROJECT_ID` staat in `deploy/docker/.env`. | `src/srdp/setup/local_secrets.py:522-525`, `:639-641`, `:718-720` |
+| #26 | De OEAPI-paden staan direct onder `https://api.<domein>`, zonder prefix `/v6`. | `config/traefik/dynamic/hhs-oeapi.yml:11` |
+| #26 | `changed_since` is een `datetime` en is inclusief (`modified_at >= ?`). | `projects/hhs-hr/src/api/oeapi.py:40`, `:203` |
+| #25 | De lineage-sensor is een `run_status_sensor` en start geen runs. | `projects/hhs-hr/src/etl/lineage.py:56` |
+| #27 | De ketenjob bevat de freshness checks niet, dus die laten een ketenrun niet falen. | `projects/hhs-hr/src/etl/orchestration.py:21-23` |
 
-Klopt een aanname over de vorm niet, dan past het plan de client aan en blijft dit ontwerp staan.
+Eén punt blijft een aanname.
+Een nieuwe request moet de nieuwste snapshot van DuckLake lezen, zonder herstart van de API.
+De API houdt één gedeelde verbinding en opent per request een cursor (`src/srdp/api/main.py:40-52`).
+Klopt de aanname niet, dan faalt stap 2 op de controle met `changed_since`, en het plan lost dat op.
 De suite controleert geen lineage en geen freshness, want pad A §6 noemt ze niet.
 
 ## 11. Buiten CI en de commit-gate
@@ -386,7 +426,7 @@ De suite controleert geen lineage en geen freshness, want pad A §6 noemt ze nie
 De suite draait alleen via `just hhs-demo`.
 
 - CI draait `uv run pytest tests` (`.github/workflows/ci.yml:83`) en ziet `e2e/` niet.
-- `pytest` zonder argumenten gebruikt `testpaths = ["tests"]` (`pyproject.toml:202`).
+- `pytest` zonder argumenten gebruikt `testpaths = ["tests"]` (`pyproject.toml:204`).
 - De commit-gate zoekt alleen testbestanden onder `tests` (`.lighthouse/scripts/gate_python.py`). Een wijziging in `e2e/oeapi.py` of `e2e/stack.py` start daar de bijbehorende offline test.
 
 De offline tests in `tests/e2e/` draaien wel in CI, zonder netwerk, Docker of secrets.
@@ -416,10 +456,12 @@ De PR noemt het doel, de versie en of het een verse installatie of een upgrade w
 | `Justfile` | recept `hhs-demo` | ja |
 | `pyproject.toml` | `openapi-core` in de group `test`, `e2e` in `pythonpath`, en dezelfde ruff-uitzonderingen voor `e2e/**/*.py` als voor `tests/**/*.py` | ja |
 | `uv.lock` | volgt uit `pyproject.toml` | ja |
-| `docs/demo/beelink-runbook.md` | korte paragraaf over `just hhs-demo`, met de waarschuwing dat het de demodata wist | nee, het bestand is van de demo |
+| `docs/demo/beelink-runbook.md` | korte paragraaf over `just beelink-run hhs-demo`, met de waarschuwing dat het de demodata wist en dat `just hhs-demo` op de Beelink de lease omzeilt | nee, het bestand is van de demo |
 
 httpx zit al in de extra `api` (`pyproject.toml:41`).
-Het recept geeft de extra's `api`, `ducklake` en `hhs` mee, omdat de suite `seed` importeert.
+Het recept geeft de extra's `api`, `ducklake`, `hhs` en `openlineage` mee.
+De suite importeert `seed`, `etl.orchestration` en `etl.orchestration_check`.
+`etl.orchestration` laadt via `etl.freshness`, `etl.gold` en `etl.lineage` de client van OpenLineage (`src/srdp/lineage/openlineage_bridge.py:31`), en die zit alleen in de extra `openlineage`.
 Er komt geen wijziging aan de Compose-bestanden en geen nieuwe image.
 
 ## 14. Zelf gekozen
@@ -429,9 +471,9 @@ Er komt geen wijziging aan de Compose-bestanden en geen nieuwe image.
 | Z1 | GraphQL via `docker exec` in `srdp-dagster-code-hhs` | De login blijft dicht en Compose blijft ongewijzigd. De bestaande check gebruikt dezelfde weg. |
 | Z2 | Vaste containernamen in plaats van `docker compose exec` | Compose heeft per host andere bestanden en een `.env` nodig, en de namen liggen al vast. |
 | Z3 | De schedule pauzeren en daarna terugzetten op de stand uit de code | Een geplande run kan met `seed reset` botsen. Terugzetten op de code herstelt ook een afgebroken doorloop. |
-| Z4 | De sensoren niet aanraken | De bestaande sensor start geen runs. |
+| Z4 | De sensoren niet aanraken, en runs van `hhs_hr_freshness_sensor` niet als vreemd tellen | `hhs_hr_run_success_sensor` start geen runs. De freshness-sensor start alleen runs met checks, en die raken geen tabel. |
 | Z5 | Goud, platinum en quarantaine lezen met de lezersrol van de API-container | De API geeft geen SCD2-historie en geen quarantaine. De lezersrol kan niets wijzigen. |
-| Z6 | Tellen op de tag van de code location om vreemde runs te vinden | Dit werkt zonder de lock uit #72. |
+| Z6 | Een momentopname van de run-id's van de code location om vreemde runs te vinden | Dit werkt ook op de Mac, waar geen lease is, en het gebruikt geen klok. |
 | Z7 | `since` uit de klok van een container | De klok van een Mac kan afwijken van die van de Docker-VM. |
 | Z8 | `servers` alleen in het geheugen vervangen | De vastgepinde spec blijft een ongewijzigde kopie. |
 | Z9 | Stoppen bij de eerste fout, zonder nieuwe poging | De stappen bouwen op elkaar, en een nieuwe poging verbergt een instabiele keten. |
