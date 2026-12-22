@@ -196,7 +196,7 @@ Er is geen replay-job (spec:103).
 Het HR-gold-model §6.4 spreekt van een "merge" in zilver.
 De spec rekent zilver bij elke run opnieuw uit (spec:90), dus er is geen merge.
 
-### Regels in zilver (P5)
+Regels in zilver (P5).
 
 `etl/silver.py` evalueert de regels hieronder per bronversie, op de geschoonde waarden.
 Een regel geeft de rij een afkeurreden.
