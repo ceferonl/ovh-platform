@@ -87,7 +87,6 @@ def test_adr_listed_in_nav(path: Path) -> None:
     assert f'"adr/{path.name}"' in nav
 
 
-@NOT_YET
 def test_adr_0021_is_accepted() -> None:
     """The front matter of ADR 0021 has status accepted."""
     assert "status: accepted" in _adr_text().splitlines()
@@ -100,7 +99,6 @@ def test_adr_0021_links_spec() -> None:
     assert (ADR_DIR / SPEC_LINK.removeprefix("](").removesuffix(")")).is_file()
 
 
-@NOT_YET
 def test_adr_0021_relative_links() -> None:
     """Each relative .md link in ADR 0021 points to an existing file."""
     targets = LINK_TARGET.findall(_adr_text())
@@ -109,7 +107,6 @@ def test_adr_0021_relative_links() -> None:
     assert not missing
 
 
-@NOT_YET
 def test_adr_0021_secnumcloud_rows() -> None:
     """The SecNumCloud table lists the six services, each with a link."""
     block = section(_adr_text(), "## SecNumCloud status")
@@ -118,7 +115,6 @@ def test_adr_0021_secnumcloud_rows() -> None:
     assert all("](https://" in "|".join(row) for row in rows)
 
 
-@NOT_YET
 def test_adr_0021_dictu_criteria() -> None:
     """The DICTU table lists the 15 criteria in 8 columns."""
     rows = table_rows(section(_adr_text(), "## DICTU assessment"))
@@ -126,7 +122,6 @@ def test_adr_0021_dictu_criteria() -> None:
     assert all(len(row) == DICTU_COLUMNS for row in rows)
 
 
-@NOT_YET
 def test_adr_0021_dictu_cells() -> None:
     """Each DICTU score cell has a score of 1 to 5 and its sources."""
     rows = table_rows(section(_adr_text(), "## DICTU assessment"))
@@ -135,11 +130,11 @@ def test_adr_0021_dictu_cells() -> None:
     assert not bad
 
 
-@NOT_YET
 def test_adr_0021_sources_defined() -> None:
     """Each source cited in the two tables has a line under Sources."""
     text = _adr_text()
-    cited_text = _strip_link_targets(section(text, "## DICTU assessment") + section(text, "## SecNumCloud status"))
+    rows = table_rows(section(text, "## DICTU assessment")) + table_rows(section(text, "## SecNumCloud status"))
+    cited_text = _strip_link_targets(" ".join(cell for row in rows for cell in row))
     sources = section(text, "### Sources")
     cited = set(SOURCE_REF.findall(cited_text))
     defined = set(re.findall(r"^- S(\d+): \[", sources, flags=re.MULTILINE))
@@ -147,7 +142,6 @@ def test_adr_0021_sources_defined() -> None:
     assert cited <= defined
 
 
-@NOT_YET
 def test_adr_0021_seal_level() -> None:
     """Exactly one line under SEAL level states the reached level."""
     lines = section(_adr_text(), "### SEAL level").splitlines()
