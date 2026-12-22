@@ -25,7 +25,7 @@ schema:
     businessName: Code eenheid
     logicalType: string
     required: true
-    description: De code van de eenheid, die uniek is.
+    description: De code van de eenheid, die uniek is per versie samen met valid_from en uniek onder de rijen met is_current.
     transformSourceObjects:
     - silver.hr_organisation
     transformLogic: Neemt de code uit primaryCode over.

@@ -31,7 +31,7 @@ schema:
     businessName: Contractnummer
     logicalType: string
     required: true
-    description: Het contractnummer is uniek en heeft de vorm personeelsnummer, een streepje en een volgnummer.
+    description: Het contractnummer is uniek per versie samen met valid_from en uniek onder de rijen met is_current. Het heeft de vorm personeelsnummer, een streepje en een volgnummer.
     transformSourceObjects:
     - silver.hr_employment
     transformLogic: Neemt employment_id over.

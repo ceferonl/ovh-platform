@@ -38,7 +38,7 @@ def _expected_logical_type(dtype: pl.DataType) -> str:
 
 @pytest.mark.parametrize(("table", "columns"), TABLES)
 def test_contract_has_odcs_header(table, columns):
-    """The file declares ODCS v3.0.2 with one schema item for the gold table."""
+    """The file declares ODCS v3.2.0 with one schema item for the gold table."""
     contract = _load(table)
     assert contract["apiVersion"] == "v3.2.0"
     assert contract["kind"] == "DataContract"
