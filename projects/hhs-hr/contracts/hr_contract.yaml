@@ -51,7 +51,7 @@ schema:
     businessName: Afdeling
     logicalType: string
     required: true
-    description: De eenheid van het type department waar het contract bij hoort.
+    description: De eenheid waar het contract bij hoort. De eenheid had op de wijzigingstijd van de versie het type `department`.
     transformSourceObjects:
     - silver.hr_employment
     - silver.hr_organisation

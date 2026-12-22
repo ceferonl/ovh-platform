@@ -7,7 +7,7 @@ import dagster as dg
 import polars as pl
 
 from etl.lineage import passthrough_lineage
-from etl.silver import REJECTED_COUNT_KEY, SILVER_SCHEMA
+from etl.silver import REJECTED_COUNT_KEY, SILVER_SCHEMA, SUPERSEDED_COLUMN
 
 QUARANTINE_SCHEMA = "quarantine"
 RUN_ID_COLUMN = "run_id"
@@ -16,16 +16,18 @@ ENTITIES = ["person", "organisation", "employment"]
 
 
 def quarantine_rows(rejected: pl.DataFrame, run_id: str) -> pl.DataFrame:
-    """Add the run id to the rejected rows.
+    """Keep the rejected rows that are not superseded and add the run id.
 
     Args:
-        rejected: Rejected latest versions with their rejection rule.
+        rejected: Rejected versions with their rejection rule and `SUPERSEDED_COLUMN`.
         run_id: Id of the run that writes the quarantine table.
 
     Returns:
-        The rejected rows with a constant `RUN_ID_COLUMN` column of type String.
+        The rows with `SUPERSEDED_COLUMN` false, without that column, with a constant
+        `RUN_ID_COLUMN` column of type String.
     """
-    return rejected.with_columns(pl.lit(run_id, dtype=pl.Utf8).alias(RUN_ID_COLUMN))
+    current = rejected.filter(~pl.col(SUPERSEDED_COLUMN)).drop(SUPERSEDED_COLUMN)
+    return current.with_columns(pl.lit(run_id, dtype=pl.Utf8).alias(RUN_ID_COLUMN))
 
 
 def rejected_check(quarantined: pl.DataFrame) -> dg.AssetCheckResult:

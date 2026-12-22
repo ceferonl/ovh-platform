@@ -13,6 +13,8 @@ from seed import source
 from seed.generate import generate
 from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
 
+TIED_LOAD_ID = "9000.1"
+
 
 @pytest.fixture
 def source_dsn(postgres):
@@ -80,5 +82,18 @@ def with_version(
         *(pl.lit(value).cast(frame.schema[column]).alias(column) for column, value in changes.items()),
         pl.lit(mutated_at).cast(frame.schema["mutatiedatum"]).alias("mutatiedatum"),
         pl.lit(f"version-{uuid.uuid4().hex}").alias("_dlt_id"),
+    )
+    return pl.concat([frame, copy])
+
+
+def tied_version(
+    frame: pl.DataFrame, key_column: str, key: str, changes: Mapping[str, str | Decimal | None]
+) -> pl.DataFrame:
+    """Append a bronze version of the row with `key` from a later load, with the same mutatiedatum."""
+    copy = frame.filter(pl.col(key_column) == key).tail(1)
+    copy = copy.with_columns(
+        *(pl.lit(value).cast(frame.schema[column]).alias(column) for column, value in changes.items()),
+        pl.lit(TIED_LOAD_ID).alias("_dlt_load_id"),
+        pl.lit(f"tied-{uuid.uuid4().hex}").alias("_dlt_id"),
     )
     return pl.concat([frame, copy])

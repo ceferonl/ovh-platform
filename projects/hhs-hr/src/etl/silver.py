@@ -12,7 +12,10 @@ import polars as pl
 from etl.lineage import passthrough_lineage
 
 RULE_COLUMN = "rejection_rule"
-VERSION_ORDER = ["mutatiedatum", "_dlt_load_id", "_dlt_id"]
+SUPERSEDED_COLUMN = "superseded"
+LOAD_COLUMNS = ["_dlt_load_id", "_dlt_id"]
+VERSION_ORDER = ["mutatiedatum", *LOAD_COLUMNS]
+VALID_VERSION_ORDER = ["modified_at", *LOAD_COLUMNS]
 PERSON_ID_NAMESPACE = uuid.UUID("bf338ab9-5755-4c18-8d87-fc716194b69b")
 PERSON_STATUSES = ["A", "U", "T"]
 IDENTIFIER_TYPE = "identifier"
@@ -31,6 +34,8 @@ SILVER_SCHEMA = "silver"
 BRONZE_SCHEMA = "bronze"
 DUCKLAKE_IO_MANAGER_KEY = "io_manager"
 REJECTED_COUNT_KEY = "rejected"
+SUPERSEDED_COUNT_KEY = "superseded"
+ROW_INDEX = "_row"
 PERSON_LINEAGE: dict[str, pl.Expr] = {
     "personId": pl.col("employee_id"),
     "primaryCode": pl.col("employee_id"),
@@ -44,10 +49,11 @@ PERSON_LINEAGE: dict[str, pl.Expr] = {
     "modified_at": pl.col("mutatiedatum"),
 }
 PERSON_RULE_SOURCES = pl.struct("employee_id", "achternaam", "status")
+PERSON_SUPERSEDED_SOURCES = pl.struct("employee_id", *VERSION_ORDER)
 
 
 class SilverSplit(NamedTuple):
-    """Valid rows and rejected latest versions."""
+    """Valid rows and rejected versions."""
 
     valid: pl.DataFrame
     rejected: pl.DataFrame
@@ -80,23 +86,44 @@ def latest_versions(frame: pl.DataFrame, key: str, order_by: Sequence[str]) -> p
     return frame.sort(list(order_by)).unique(subset=key, keep="last", maintain_order=True)
 
 
+def add_validity(versions: pl.DataFrame, key: str) -> pl.DataFrame:
+    """Turn versions into half-open validity intervals per key.
+
+    Args:
+        versions: Rows with the columns of `VALID_VERSION_ORDER`.
+        key: Column that identifies the entity.
+
+    Returns:
+        One row per `(key, modified_at)`, the highest in `VALID_VERSION_ORDER`, with
+        `valid_from`, `valid_to` (null for the last version) and `is_current`, sorted
+        on `key` and `valid_from`.
+    """
+    return (
+        versions.sort(key, *VALID_VERSION_ORDER)
+        .unique(subset=[key, "modified_at"], keep="last", maintain_order=True)
+        .with_columns(pl.col("modified_at").alias("valid_from"))
+        .with_columns(pl.col("valid_from").shift(-1).over(key).alias("valid_to"))
+        .with_columns(pl.col("valid_to").is_null().alias("is_current"))
+    )
+
+
 def split_latest(versions: pl.DataFrame, key: str) -> SilverSplit:
-    """Split versions into valid rows and rejected latest versions.
+    """Split versions into valid rows and rejected rows.
 
     Args:
         versions: Rows with `RULE_COLUMN` and the columns of `VERSION_ORDER`.
         key: Column that identifies the entity.
 
     Returns:
-        All rows without a violated rule as `valid` (without `RULE_COLUMN`), and the latest
-        version per key as `rejected` when that version violates a rule. A row with a null
-        key has no later version, so it is rejected when it violates a rule.
+        All rows without a violated rule as `valid` (without `RULE_COLUMN`), and all rows
+        with a violated rule as `rejected`, sorted on `VERSION_ORDER`. The Boolean
+        `SUPERSEDED_COLUMN` of a rejected row is true when its key has a later version in
+        `VERSION_ORDER`. A row with a null key has no later version, so it is false there.
     """
     valid = versions.filter(pl.col(RULE_COLUMN).is_null()).drop(RULE_COLUMN)
-    keyed = versions.filter(pl.col(key).is_not_null())
-    unkeyed = versions.filter(pl.col(key).is_null())
-    latest = pl.concat([latest_versions(keyed, key, VERSION_ORDER), unkeyed])
-    return SilverSplit(valid=valid, rejected=latest.filter(pl.col(RULE_COLUMN).is_not_null()))
+    superseded = pl.col(key).is_not_null() & ~pl.col(key).is_last_distinct()
+    flagged = versions.sort(VERSION_ORDER).with_columns(superseded.alias(SUPERSEDED_COLUMN))
+    return SilverSplit(valid=valid, rejected=flagged.filter(pl.col(RULE_COLUMN).is_not_null()))
 
 
 def stable_uuid(namespace: uuid.UUID, codes: pl.Series) -> pl.Series:
@@ -119,8 +146,14 @@ def _clean_text(column: str) -> pl.Expr:
     return pl.when(stripped != "").then(stripped)
 
 
+def _title_if_upper(column: str) -> pl.Expr:
+    """Clean a text column and title-case it only when it is all upper case."""
+    cleaned = _clean_text(column)
+    return pl.when(cleaned == cleaned.str.to_uppercase()).then(cleaned.str.to_titlecase()).otherwise(cleaned)
+
+
 def _split_rules(bronze: pl.DataFrame, versions: pl.DataFrame, rules: Mapping[str, pl.Expr], key: str) -> SilverSplit:
-    """Evaluate the rules and split the latest versions on the cleaned key.
+    """Evaluate the rules and split the versions on the cleaned key.
 
     Args:
         bronze: Bronze rows as delivered.
@@ -130,10 +163,11 @@ def _split_rules(bronze: pl.DataFrame, versions: pl.DataFrame, rules: Mapping[st
 
     Returns:
         Valid rows with their `c_*` columns, and the rejected rows as the bronze rows
-        as delivered plus `RULE_COLUMN`.
+        as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
     split = split_latest(versions.with_columns(first_failed_rule(rules).alias(RULE_COLUMN)), key)
-    return SilverSplit(valid=split.valid, rejected=split.rejected.select(*bronze.columns, RULE_COLUMN))
+    rejected = split.rejected.select(*bronze.columns, RULE_COLUMN, SUPERSEDED_COLUMN)
+    return SilverSplit(valid=split.valid, rejected=rejected)
 
 
 def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
@@ -143,14 +177,14 @@ def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
         bronze: Bronze `hr_employee` rows with the dlt load columns.
 
     Returns:
-        Valid rows as `silver.hr_person` columns, and the rejected latest versions
-        as the bronze rows as delivered plus `RULE_COLUMN`.
+        Valid rows as `silver.hr_person` columns, and the rejected versions
+        as the bronze rows as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
     versions = bronze.with_columns(
         _clean_text("employee_id").alias("c_employee_id"),
-        _clean_text("voornaam").str.to_titlecase().alias("c_voornaam"),
+        _title_if_upper("voornaam").alias("c_voornaam"),
         _clean_text("tussenvoegsel").str.to_lowercase().alias("c_tussenvoegsel"),
-        _clean_text("achternaam").str.to_titlecase().alias("c_achternaam"),
+        _title_if_upper("achternaam").alias("c_achternaam"),
         _clean_text("status").alias("c_status"),
     )
     rules = {
@@ -180,6 +214,7 @@ def _person_columns(valid: pl.DataFrame) -> pl.DataFrame:
         pl.lit(value=False).alias("activeEnrolment"),
         pl.col("c_status").alias("employee_status_source"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+        *LOAD_COLUMNS,
     )
 
 
@@ -191,8 +226,8 @@ def clean_organisations(bronze: pl.DataFrame, persons: pl.DataFrame) -> SilverSp
         persons: Valid `silver.hr_person` rows. Their `primaryCode.code` values are the known managers.
 
     Returns:
-        Valid rows as `silver.hr_organisation` columns, and the rejected latest versions
-        as the bronze rows as delivered plus `RULE_COLUMN`.
+        Valid rows as `silver.hr_organisation` columns, and the rejected versions
+        as the bronze rows as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
     versions = bronze.with_columns(
         _clean_text("org_unit_id").alias("c_org_unit_id"),
@@ -239,7 +274,44 @@ def _organisation_columns(valid: pl.DataFrame) -> pl.DataFrame:
         ).alias("otherCodes"),
         pl.struct(pl.col("c_leidinggevende_id").alias("manager_person_id")).alias("ext"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+        *LOAD_COLUMNS,
     )
+
+
+def _has_reference_at(versions: pl.DataFrame, references: pl.DataFrame, code_column: str) -> pl.Series:
+    """Check per version whether a reference with its code is valid at its mutatiedatum.
+
+    Args:
+        versions: Contract versions with `mutatiedatum` and the cleaned code in `code_column`.
+        references: Columns `code`, `valid_from` (null for an open start) and `valid_to`
+            (null for an open end).
+        code_column: Column of `versions` with the code to look up.
+
+    Returns:
+        Boolean series in the order of `versions`, true when a reference with the same code
+        has `valid_from <= mutatiedatum < valid_to`, compared in UTC. A null code has no reference.
+    """
+    indexed = versions.select(
+        pl.col(code_column).alias("code"),
+        pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("at"),
+    ).with_row_index(ROW_INDEX)
+    known = references.select(
+        "code",
+        pl.col("valid_from", "valid_to").dt.convert_time_zone("UTC"),
+        pl.lit(value=True).alias("known"),
+    )
+    contains = (
+        pl.col("known")
+        & (pl.col("valid_from").is_null() | (pl.col("valid_from") <= pl.col("at")))
+        & (pl.col("valid_to").is_null() | (pl.col("at") < pl.col("valid_to")))
+    )
+    hits = (
+        indexed.join(known, on="code", how="left")
+        .group_by(ROW_INDEX)
+        .agg(contains.fill_null(value=False).any().alias("hit"))
+        .sort(ROW_INDEX)
+    )
+    return hits["hit"]
 
 
 def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations: pl.DataFrame) -> SilverSplit:
@@ -247,25 +319,27 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
 
     Args:
         bronze: Bronze `hr_contract` rows with the dlt load columns.
-        persons: Valid `silver.hr_person` rows. Their latest versions are the known persons.
-        organisations: Valid `silver.hr_organisation` rows. Their latest versions give the
-            departments and the known cost centres.
+        persons: Valid `silver.hr_person` rows. Their codes are the known persons.
+        organisations: Valid `silver.hr_organisation` rows. They give the validity interval of
+            each unit version. The first version of a unit also holds before its own date.
+            A contract version is checked against the unit versions valid at its `mutatiedatum`.
 
     Returns:
-        Valid rows as `silver.hr_employment` columns, and the rejected latest versions
-        as the bronze rows as delivered plus `RULE_COLUMN`.
+        Valid rows as `silver.hr_employment` columns, and the rejected versions
+        as the bronze rows as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
-    latest_persons = latest_versions(persons, "personId", ["modified_at"])
-    latest_units = latest_versions(organisations, "organisationId", ["modified_at"])
-    person_codes = latest_persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
-    department_codes = (
-        latest_units.filter(pl.col("organisationType") == DEPARTMENT_TYPE)["primaryCode"]
-        .struct.field("code")
-        .drop_nulls()
-        .unique()
-        .implode()
+    person_codes = persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
+    intervals = add_validity(organisations, "organisationId").with_columns(
+        pl.when(~pl.col("organisationId").is_first_distinct()).then(pl.col("valid_from")).alias("valid_from")
     )
-    cost_centres = latest_units["otherCodes"].explode().struct.field("code").drop_nulls().unique().implode()
+    departments = intervals.filter(pl.col("organisationType") == DEPARTMENT_TYPE).select(
+        pl.col("primaryCode").struct.field("code").alias("code"), "valid_from", "valid_to"
+    )
+    cost_centres = (
+        intervals.select("otherCodes", "valid_from", "valid_to")
+        .explode("otherCodes")
+        .select(pl.col("otherCodes").struct.field("code").alias("code"), "valid_from", "valid_to")
+    )
     versions = bronze.with_columns(
         _clean_text("contract_id").alias("c_contract_id"),
         _clean_text("employee_id").alias("c_employee_id"),
@@ -275,10 +349,14 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
         .replace_strict(CONTRACT_TYPES, default=None, return_dtype=pl.String)
         .alias("c_type"),
     )
+    versions = versions.with_columns(
+        _has_reference_at(versions, departments, "c_org_unit_id").alias("c_department_found"),
+        _has_reference_at(versions, cost_centres, "c_kostenplaats").alias("c_cost_centre_found"),
+    )
     rules = {
         "contract_id_missing": pl.col("c_contract_id").is_null(),
         "person_unknown": ~pl.col("c_employee_id").fill_null("").is_in(person_codes),
-        "organisation_not_department": ~pl.col("c_org_unit_id").fill_null("").is_in(department_codes),
+        "organisation_not_department": ~pl.col("c_department_found"),
         "contract_type_unknown": pl.col("c_type").is_null(),
         "fte_missing": pl.col("fte").is_null(),
         # A null fte gives null, which counts as not violated: fte_missing covers it.
@@ -290,7 +368,7 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
         "end_before_start": pl.col("einddatum") < pl.col("startdatum"),
         "end_date_missing": (pl.col("c_type") == FIXED_TERM_TYPE) & pl.col("einddatum").is_null(),
         # An empty cost centre means the cost centre of the unit, so only a filled one is checked.
-        "cost_centre_unknown": pl.col("c_kostenplaats").is_not_null() & ~pl.col("c_kostenplaats").is_in(cost_centres),
+        "cost_centre_unknown": pl.col("c_kostenplaats").is_not_null() & ~pl.col("c_cost_centre_found"),
     }
     split = _split_rules(bronze, versions, rules, "c_contract_id")
     return SilverSplit(valid=_employment_columns(split.valid), rejected=split.rejected)
@@ -311,6 +389,7 @@ def _employment_columns(valid: pl.DataFrame) -> pl.DataFrame:
         pl.col("startdatum").alias("start_date"),
         pl.col("einddatum").alias("end_date"),
         pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("modified_at"),
+        *LOAD_COLUMNS,
     )
 
 
@@ -340,19 +419,24 @@ def _as_outputs(
     valid_metadata: Mapping[str, dg.MetadataValue] | None = None,
     rejected_metadata: Mapping[str, dg.MetadataValue] | None = None,
 ) -> SilverOutputs:
-    """Wrap a split as the `valid` and `rejected` outputs, with the rejected row count as metadata.
+    """Wrap a split as the `valid` and `rejected` outputs.
+
+    The `rejected` output has the count of rows that are not superseded as `REJECTED_COUNT_KEY`
+    metadata, and the count of superseded rows as `SUPERSEDED_COUNT_KEY` metadata.
 
     Args:
-        split: The valid rows and the rejected latest versions.
+        split: The valid rows and the rejected versions.
         valid_metadata: Extra metadata of the `valid` output.
         rejected_metadata: Extra metadata of the `rejected` output.
 
     Returns:
         The `valid` and `rejected` outputs.
     """
+    current = split.rejected.filter(~pl.col(SUPERSEDED_COLUMN)).height
+    counts = {REJECTED_COUNT_KEY: current, SUPERSEDED_COUNT_KEY: split.rejected.height - current}
     return (
         dg.Output(split.valid, metadata=dict(valid_metadata or {})),
-        dg.Output(split.rejected, metadata={REJECTED_COUNT_KEY: split.rejected.height, **(rejected_metadata or {})}),
+        dg.Output(split.rejected, metadata={**counts, **(rejected_metadata or {})}),
     )
 
 
@@ -364,7 +448,11 @@ def silver_hr_person(bronze: pl.LazyFrame) -> SilverOutputs:
     return _as_outputs(
         split,
         passthrough_lineage(split.valid.columns, upstream, PERSON_LINEAGE),
-        passthrough_lineage(split.rejected.columns, upstream, {RULE_COLUMN: PERSON_RULE_SOURCES}),
+        passthrough_lineage(
+            split.rejected.columns,
+            upstream,
+            {RULE_COLUMN: PERSON_RULE_SOURCES, SUPERSEDED_COLUMN: PERSON_SUPERSEDED_SOURCES},
+        ),
     )
 
 
