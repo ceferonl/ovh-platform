@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package nl.hhs.integration.soap;
 
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.Optional;
-import java.util.Set;
 import javax.xml.transform.TransformerException;
 import org.apache.camel.ValidationException;
 import org.apache.cxf.binding.soap.SoapFault;
@@ -29,23 +26,23 @@ public final class DeadLetterClassifier {
    * @return the reason, or empty when the cause chain holds a {@link KafkaException}
    */
   public static Optional<DeadLetterReason> classify(Throwable fault, boolean routeStarted) {
-    if (find(fault, KafkaException.class) != null) {
+    if (Causes.find(fault, KafkaException.class).isPresent()) {
       return Optional.empty();
     }
-    if (find(fault, MessageTooLargeException.class) != null) {
+    if (Causes.find(fault, MessageTooLargeException.class).isPresent()) {
       return Optional.of(DeadLetterReason.MESSAGE_TOO_LARGE);
     }
-    WSSecurityException security = find(fault, WSSecurityException.class);
-    if (security != null) {
-      return Optional.of(securityReason(security));
+    Optional<WSSecurityException> security = Causes.find(fault, WSSecurityException.class);
+    if (security.isPresent()) {
+      return Optional.of(securityReason(security.get()));
     }
     if (isCoverageFault(fault)) {
       return Optional.of(DeadLetterReason.SIGNATURE_COVERAGE);
     }
-    if (find(fault, ValidationException.class) != null) {
+    if (Causes.find(fault, ValidationException.class).isPresent()) {
       return Optional.of(DeadLetterReason.XSD_INVALID);
     }
-    if (routeStarted || find(fault, TransformerException.class) != null) {
+    if (routeStarted || Causes.find(fault, TransformerException.class).isPresent()) {
       return Optional.of(DeadLetterReason.TRANSFORM_FAILED);
     }
     return Optional.of(DeadLetterReason.SOAP_INVALID);
@@ -73,24 +70,10 @@ public final class DeadLetterClassifier {
   }
 
   private static boolean isCoverageFault(Throwable fault) {
-    SoapFault soapFault = find(fault, SoapFault.class);
-    if (soapFault == null) {
-      return false;
-    }
-    String message = soapFault.getMessage();
-    return message != null
-        && message.startsWith(COVERAGE_PREFIX)
-        && message.contains(COVERAGE_MARKER);
-  }
-
-  private static <T extends Throwable> T find(Throwable start, Class<T> type) {
-    Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-    for (Throwable current = start; current != null && seen.add(current);
-        current = current.getCause()) {
-      if (type.isInstance(current)) {
-        return type.cast(current);
-      }
-    }
-    return null;
+    return Causes.find(fault, SoapFault.class)
+        .map(SoapFault::getMessage)
+        .filter(message -> message.startsWith(COVERAGE_PREFIX))
+        .filter(message -> message.contains(COVERAGE_MARKER))
+        .isPresent();
   }
 }
