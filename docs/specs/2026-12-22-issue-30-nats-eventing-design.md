@@ -111,7 +111,7 @@ Het bericht is een CloudEvent 1.0 in JSON, in structured mode, met de header `Co
     "table": "ducklake.gold.hr_employee",
     "run_id": "3417c8a5-1430-48af-badb-9518dc7ccccb",
     "job_name": "hhs_hr_chain_job",
-    "row_count": 2000
+    "row_count": 200
   }
 }
 ```
@@ -204,7 +204,7 @@ Per bericht doet hij het volgende.
 3. Bij een ongeldig bericht logt hij de fout en het volgnummer, en beëindigt hij de bezorging met `term`, zodat het bericht niet blijft terugkomen.
 
 ```text
-2026-12-22T08:10:03Z gold/hr_employee rows=2000 table=ducklake.gold.hr_employee run=3417c8a5-1430-48af-badb-9518dc7ccccb
+2026-12-22T08:10:03Z gold/hr_employee rows=200 table=ducklake.gold.hr_employee run=3417c8a5-1430-48af-badb-9518dc7ccccb
 ```
 
 Bestaat de stream nog niet, dan geeft NATS `NotFoundError` (gemeten, §12).
@@ -320,8 +320,11 @@ De server staat aan in kind omdat twee bestaande tests dat vragen.
 
 ## 10. De demo
 
-Een nieuw recept `just hhs-events` volgt de log van `gold-event-listener`.
-Het volgt de vorm van `hhs-check-orchestration` (`Justfile:179-180`), dat voor P9 ook op de Beelink is gebruikt (`docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md:194`).
+Een nieuw recept `just hhs-events` volgt de log met `docker logs --follow srdp-gold-event-listener`.
+De listener krijgt daarvoor die vaste `container_name`, zoals de andere diensten.
+Het recept heeft zo geen `.env` nodig en werkt vanuit elke worktree.
+Het leest alleen, dus het vraagt geen lease uit de [spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md).
+De stappen hieronder die de stack wijzigen, vragen op de Beelink wel een lease zodra die bestaat.
 `docs/demo/nats-events.md` beschrijft de stappen.
 
 1. Start `just hhs-events` in een tweede terminal.
