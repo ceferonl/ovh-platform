@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import polars as pl
+from tests.projects.hhs_hr.etl.conftest import tied_version, with_version
 
 from etl.silver import (
     ORGANISATION_ID_NAMESPACE,
@@ -350,9 +351,14 @@ def _contracts_with(bronze_tables, **changes: list) -> pl.DataFrame:
     )
 
 
-def _clean_employments(bronze_tables, contracts: pl.DataFrame | None = None, persons: pl.DataFrame | None = None):
+def _clean_employments(
+    bronze_tables,
+    contracts: pl.DataFrame | None = None,
+    persons: pl.DataFrame | None = None,
+    units: pl.DataFrame | None = None,
+):
     all_persons = clean_persons(bronze_tables.employees).valid
-    organisations = clean_organisations(bronze_tables.organisation_units, all_persons).valid
+    organisations = clean_organisations(bronze_tables.organisation_units if units is None else units, all_persons).valid
     return clean_employments(
         bronze_tables.contracts if contracts is None else contracts,
         all_persons if persons is None else persons,
@@ -482,3 +488,104 @@ def test_empty_contracts_keep_columns(bronze_tables):
     assert split.valid.height == 0
     assert split.valid.schema["fte"] == pl.Decimal(5, 4)
     assert split.rejected.columns == [*bronze_tables.contracts.columns, RULE_COLUMN]
+
+
+UNIT_CHANGE = datetime(2026, 12, 15, tzinfo=UTC)
+CONTRACT_CHANGE = datetime(2026, 12, 16, tzinfo=UTC)
+UNIT = "TEC-ICT"
+CONTRACT = "100042-1"
+
+
+def _unit_version(bronze_tables, changes: dict[str, str | None], mutated_at: datetime) -> pl.DataFrame:
+    """Return the seed units plus a version of the test unit with `changes`."""
+    return with_version(bronze_tables.organisation_units, "org_unit_id", UNIT, changes, mutated_at)
+
+
+def _contract_version(bronze_tables, changes: dict[str, str | Decimal | None], mutated_at: datetime) -> pl.DataFrame:
+    """Return the seed contracts plus a version of the test contract with `changes`."""
+    return with_version(bronze_tables.contracts, "contract_id", CONTRACT, changes, mutated_at)
+
+
+def _all_unit_versions(bronze_tables, column: str, value: datetime | str) -> pl.DataFrame:
+    """Return the seed units with `column` set to `value` on every version of the test unit."""
+    units = bronze_tables.organisation_units
+    replaced = pl.when(pl.col("org_unit_id") == UNIT).then(pl.lit(value)).otherwise(pl.col(column))
+    return units.with_columns(replaced.cast(units.schema[column]).alias(column))
+
+
+def test_contract_uses_unit_of_own_date(bronze_tables):
+    """Each contract version is checked against the unit cost centre of its own date."""
+    units = _unit_version(bronze_tables, {"kostenplaats": "4999"}, UNIT_CHANGE)
+    contracts = _contract_version(bronze_tables, {"kostenplaats": "4999"}, CONTRACT_CHANGE)
+    split = _clean_employments(bronze_tables, contracts, units=units)
+    assert split.rejected.height == 0
+    rows = split.valid.filter(pl.col("employment_id") == CONTRACT).sort("modified_at")
+    assert rows["cost_centre_code"].to_list() == ["4110", "4999"]
+
+
+def test_unchanged_contract_survives_unit(bronze_tables):
+    """A later cost centre change of the unit keeps the older contracts valid."""
+    units = _unit_version(bronze_tables, {"kostenplaats": "4999"}, UNIT_CHANGE)
+    split = _clean_employments(bronze_tables, units=units)
+    assert split.rejected.height == 0
+    assert split.valid.height == 212
+
+
+def test_first_unit_version_reaches_back(bronze_tables):
+    """A unit whose versions are all newer than the contracts still covers them."""
+    units = _all_unit_versions(bronze_tables, "mutatiedatum", datetime(2027, 6, 1, tzinfo=UTC))
+    split = _clean_employments(bronze_tables, units=units)
+    assert split.rejected.height == 0
+    assert split.valid.height == 212
+
+
+def test_unit_change_applies_from_its_date(bronze_tables):
+    """A contract version at the exact date of a unit change uses the new unit version."""
+    units = _unit_version(bronze_tables, {"type": "faculty"}, UNIT_CHANGE)
+    contracts = _contract_version(bronze_tables, {"fte": Decimal("0.5")}, UNIT_CHANGE)
+    split = _clean_employments(bronze_tables, contracts, units=units)
+    assert split.rejected["contract_id"].to_list() == [CONTRACT]
+    assert split.rejected[RULE_COLUMN].to_list() == ["organisation_not_department"]
+    assert split.valid.height == 212
+
+
+def test_unit_version_counts_on_its_date(bronze_tables):
+    """A contract version at the exact date of a unit change may use the new cost centre."""
+    units = _unit_version(bronze_tables, {"kostenplaats": "4999"}, UNIT_CHANGE)
+    contracts = _contract_version(bronze_tables, {"kostenplaats": "4999"}, UNIT_CHANGE)
+    split = _clean_employments(bronze_tables, contracts, units=units)
+    assert split.rejected.height == 0
+    assert split.valid.height == 213
+
+
+def test_invalid_unit_version_keeps_reference(bronze_tables):
+    """An invalid later unit version leaves the last valid version as reference."""
+    units = _unit_version(bronze_tables, {"type": "campus"}, UNIT_CHANGE)
+    contracts = _contract_version(bronze_tables, {"fte": Decimal("0.5")}, CONTRACT_CHANGE)
+    split = _clean_employments(bronze_tables, contracts, units=units)
+    assert split.rejected.height == 0
+    assert split.valid.height == 213
+
+
+def test_unit_without_valid_version_rejects(bronze_tables):
+    """A unit without valid version rejects its contracts and its cost centre elsewhere."""
+    units = _all_unit_versions(bronze_tables, "naam", " ")
+    rejected = _clean_employments(bronze_tables, units=units).rejected
+    at_unit = rejected.filter(pl.col("org_unit_id") == UNIT)
+    elsewhere = rejected.filter(pl.col("org_unit_id") != UNIT)
+    assert at_unit.height == bronze_tables.contracts.filter(pl.col("org_unit_id") == UNIT).height
+    assert set(at_unit[RULE_COLUMN]) == {"organisation_not_department"}
+    assert set(elsewhere[RULE_COLUMN]) == {"cost_centre_unknown"}
+    assert set(elsewhere["kostenplaats"]) == {"4110"}
+
+
+def test_unit_tie_uses_latest_load(bronze_tables):
+    """A unit tie on mutatiedatum uses the latest load, in any row order."""
+    units = tied_version(bronze_tables.organisation_units, "org_unit_id", UNIT, {"kostenplaats": "4999"})
+    heights = set()
+    for candidate in (units, units.reverse()):
+        rejected = _clean_employments(bronze_tables, units=candidate).rejected
+        rule = rejected.filter(pl.col("contract_id") == CONTRACT)[RULE_COLUMN].to_list()
+        assert rule == ["cost_centre_unknown"]
+        heights.add(rejected.height)
+    assert len(heights) == 1

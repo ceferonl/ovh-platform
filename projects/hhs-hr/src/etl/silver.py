@@ -31,6 +31,7 @@ SILVER_SCHEMA = "silver"
 BRONZE_SCHEMA = "bronze"
 DUCKLAKE_IO_MANAGER_KEY = "io_manager"
 REJECTED_COUNT_KEY = "rejected"
+ROW_INDEX = "_row"
 
 
 class SilverSplit(NamedTuple):
@@ -258,30 +259,68 @@ def _organisation_columns(valid: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _has_reference_at(versions: pl.DataFrame, references: pl.DataFrame, code_column: str) -> pl.Series:
+    """Check per version whether a reference with its code is valid at its mutatiedatum.
+
+    Args:
+        versions: Contract versions with `mutatiedatum` and the cleaned code in `code_column`.
+        references: Columns `code`, `valid_from` (null for an open start) and `valid_to`
+            (null for an open end).
+        code_column: Column of `versions` with the code to look up.
+
+    Returns:
+        Boolean series in the order of `versions`, true when a reference with the same code
+        has `valid_from <= mutatiedatum < valid_to`, compared in UTC. A null code has no reference.
+    """
+    indexed = versions.select(
+        pl.col(code_column).alias("code"),
+        pl.col("mutatiedatum").dt.convert_time_zone("UTC").alias("at"),
+    ).with_row_index(ROW_INDEX)
+    known = references.select(
+        "code",
+        pl.col("valid_from", "valid_to").dt.convert_time_zone("UTC"),
+        pl.lit(value=True).alias("known"),
+    )
+    contains = (
+        pl.col("known")
+        & (pl.col("valid_from").is_null() | (pl.col("valid_from") <= pl.col("at")))
+        & (pl.col("valid_to").is_null() | (pl.col("at") < pl.col("valid_to")))
+    )
+    hits = (
+        indexed.join(known, on="code", how="left")
+        .group_by(ROW_INDEX)
+        .agg(contains.fill_null(value=False).any().alias("hit"))
+        .sort(ROW_INDEX)
+    )
+    return hits["hit"]
+
+
 def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations: pl.DataFrame) -> SilverSplit:
     """Type, clean and validate every bronze contract version.
 
     Args:
         bronze: Bronze `hr_contract` rows with the dlt load columns.
-        persons: Valid `silver.hr_person` rows. Their latest versions are the known persons.
-        organisations: Valid `silver.hr_organisation` rows. Their latest versions give the
-            departments and the known cost centres.
+        persons: Valid `silver.hr_person` rows. Their codes are the known persons.
+        organisations: Valid `silver.hr_organisation` rows. They give the validity interval of
+            each unit version. The first version of a unit also holds before its own date.
+            A contract version is checked against the unit versions valid at its `mutatiedatum`.
 
     Returns:
         Valid rows as `silver.hr_employment` columns, and the rejected latest versions
         as the bronze rows as delivered plus `RULE_COLUMN`.
     """
-    latest_persons = latest_versions(persons, "personId", ["modified_at"])
-    latest_units = latest_versions(organisations, "organisationId", ["modified_at"])
-    person_codes = latest_persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
-    department_codes = (
-        latest_units.filter(pl.col("organisationType") == DEPARTMENT_TYPE)["primaryCode"]
-        .struct.field("code")
-        .drop_nulls()
-        .unique()
-        .implode()
+    person_codes = persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
+    intervals = add_validity(organisations, "organisationId").with_columns(
+        pl.when(~pl.col("organisationId").is_first_distinct()).then(pl.col("valid_from")).alias("valid_from")
     )
-    cost_centres = latest_units["otherCodes"].explode().struct.field("code").drop_nulls().unique().implode()
+    departments = intervals.filter(pl.col("organisationType") == DEPARTMENT_TYPE).select(
+        pl.col("primaryCode").struct.field("code").alias("code"), "valid_from", "valid_to"
+    )
+    cost_centres = (
+        intervals.select("otherCodes", "valid_from", "valid_to")
+        .explode("otherCodes")
+        .select(pl.col("otherCodes").struct.field("code").alias("code"), "valid_from", "valid_to")
+    )
     versions = bronze.with_columns(
         _clean_text("contract_id").alias("c_contract_id"),
         _clean_text("employee_id").alias("c_employee_id"),
@@ -291,10 +330,14 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
         .replace_strict(CONTRACT_TYPES, default=None, return_dtype=pl.String)
         .alias("c_type"),
     )
+    versions = versions.with_columns(
+        _has_reference_at(versions, departments, "c_org_unit_id").alias("c_department_found"),
+        _has_reference_at(versions, cost_centres, "c_kostenplaats").alias("c_cost_centre_found"),
+    )
     rules = {
         "contract_id_missing": pl.col("c_contract_id").is_null(),
         "person_unknown": ~pl.col("c_employee_id").fill_null("").is_in(person_codes),
-        "organisation_not_department": ~pl.col("c_org_unit_id").fill_null("").is_in(department_codes),
+        "organisation_not_department": ~pl.col("c_department_found"),
         "contract_type_unknown": pl.col("c_type").is_null(),
         "fte_missing": pl.col("fte").is_null(),
         # A null fte gives null, which counts as not violated: fte_missing covers it.
@@ -306,7 +349,7 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
         "end_before_start": pl.col("einddatum") < pl.col("startdatum"),
         "end_date_missing": (pl.col("c_type") == FIXED_TERM_TYPE) & pl.col("einddatum").is_null(),
         # An empty cost centre means the cost centre of the unit, so only a filled one is checked.
-        "cost_centre_unknown": pl.col("c_kostenplaats").is_not_null() & ~pl.col("c_kostenplaats").is_in(cost_centres),
+        "cost_centre_unknown": pl.col("c_kostenplaats").is_not_null() & ~pl.col("c_cost_centre_found"),
     }
     split = _split_rules(bronze, versions, rules, "c_contract_id")
     return SilverSplit(valid=_employment_columns(split.valid), rejected=split.rejected)

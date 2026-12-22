@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import dagster as dg
@@ -172,6 +172,23 @@ def test_gold_tie_uses_latest_load(bronze_tables, silver_tables):
         contracts = build_contracts(employments, silver_tables.persons, organisations)
         contract = contracts.filter(pl.col("contract_id") == "100042-1")
         assert contract["cost_centre_code"].to_list() == ["4999"]
+
+
+def test_history_survives_unit_change(bronze_tables, silver_tables):
+    """A unit cost centre change followed by the contract gives two linked gold rows."""
+    units = with_version(
+        bronze_tables.organisation_units, "org_unit_id", "TEC-ICT", {"kostenplaats": "4999"}, AFTER_SEED
+    )
+    contracts = with_version(
+        bronze_tables.contracts, "contract_id", "100042-1", {"kostenplaats": "4999"}, AFTER_SEED + timedelta(days=1)
+    )
+    organisations = clean_organisations(units, silver_tables.persons).valid
+    valid = clean_employments(contracts, silver_tables.persons, organisations).valid
+    result = build_contracts(valid, silver_tables.persons, organisations)
+    rows = result.filter(pl.col("contract_id") == "100042-1")
+    assert rows["cost_centre_code"].to_list() == ["4110", "4999"]
+    assert rows["is_current"].to_list() == [False, True]
+    assert rows["valid_to"][0] == rows["valid_from"][1]
 
 
 def test_fte_mutation_adds_version(bronze_tables, silver_tables):
