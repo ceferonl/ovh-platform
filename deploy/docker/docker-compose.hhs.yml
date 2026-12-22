@@ -55,6 +55,10 @@ services:
       # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
       OPENSSL_armcap: "0"
       DLT_DATA_DIR: /var/lib/dlt
+      ODS_PG_HOST: postgres
+      ODS_PG_DB: ods
+      ODS_PG_USER: ods_writer
+      ODS_PG_PASSWORD: "${ODS_PG_WRITER_PASSWORD:?set it in deploy/docker/.env}"
     # dlt keeps its local working directory here, with pending load packages. A run
     # that stops mid-load finishes those packages after a restart and does not append
     # the same rows twice. dlt restores the cursor from bronze._dlt_pipeline_state.
@@ -232,6 +236,10 @@ services:
       HHS_OEAPI_PROJECT_ID: "${SRDP_PROJECT_ID:?set it in deploy/docker/.env}"
       HHS_OEAPI_JWKS_URL: "https://auth.${SRDP_DOMAIN}/oauth/v2/keys"
       HHS_OEAPI_CA_BUNDLE: /etc/certs/mkcert-root-ca.pem
+      ODS_PG_HOST: postgres
+      ODS_PG_DB: ods
+      ODS_PG_USER: ods_reader
+      ODS_PG_PASSWORD: "${ODS_PG_READER_PASSWORD:?set it in deploy/docker/.env}"
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 

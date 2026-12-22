@@ -180,6 +180,8 @@ fi
   | `srdp-marquez` | `db-password` |
   | `srdp-ducklake-pg-writer` | `password` (the `ducklake_writer` role that Dagster uses) |
   | `srdp-ducklake-pg-reader` | `password` (the read-only `ducklake_reader` role of the four apps) |
+  | `srdp-ods-pg-writer` | `password` (the `ods_writer` role that Dagster uses, required by the `srdp-setup` Job) |
+  | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
 
@@ -193,7 +195,7 @@ fi
 
 - Zitadel never gets the Postgres superuser password.
   The `srdp-setup` Job creates the `zitadel` role from `db-password` in `srdp-zitadel`, and Zitadel logs in with that same value.
-- The `srdp-setup` Job reads `srdp-zitadel`, `srdp-dagster`, `srdp-marquez` and the two `srdp-ducklake-pg-*` Secrets, and applies them to their roles on every install and upgrade.
+- The `srdp-setup` Job reads `srdp-zitadel`, `srdp-dagster`, `srdp-marquez`, the two `srdp-ducklake-pg-*` Secrets and the two `srdp-ods-pg-*` Secrets, and applies them to their roles on every install and upgrade.
   The Job also gives `ducklake_reader` its read rights, makes `ducklake_writer` the owner of an older catalog, and creates the catalog tables once.
   Set `setup.manageDatabases: false` when someone else creates the databases and roles.
   The Job then only checks that it can connect and that the databases exist, and it creates the catalog tables as `ducklake_writer`.
