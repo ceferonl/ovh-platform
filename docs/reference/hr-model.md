@@ -43,8 +43,9 @@ Het dienstverband heeft geen OEAPI-object en gebruikt snake_case, zoals `employm
 `otherCodes` is een lijst van zulke structs.
 `ext` is een struct.
 Bij een organisatieonderdeel heeft hij het veld `manager_person_id`.
+`manager_person_id` bevat de medewerkercode uit `leidinggevende_id`.
 `name` is een gewone string.
-P11 bouwt de taallijst (`LanguageTypeString`) die OEAPI v6 voor `name` eist.
+P11 bouwt de taallijst (`LanguageTypedString`) die OEAPI v6 voor `name` eist.
 
 ### EMPLOYEE (HORA: Medewerker)
 
@@ -225,7 +226,11 @@ Zilver kiest de laatste versie per bedrijfssleutel op de geschoonde sleutel.
 De volgorde is de hoogste `mutatiedatum`, dan de hoogste `_dlt_load_id`, dan de hoogste `_dlt_id`.
 De `_dlt_load_id` breekt een gelijke stand tussen twee versies met dezelfde `mutatiedatum`.
 Een rij met een lege bedrijfssleutel wordt altijd afgekeurd, want geen latere versie kan haar vervangen.
-Contracten verwijzen naar de geldige personen en organisatieonderdelen van dezelfde run.
+Een contract verwijst naar de laatste geldige versie van een persoon of organisatieonderdeel.
+Zilver toetst daarom elke contractversie aan de huidige stand van die verwijzingen, zoals het afdelingstype en de kostenplaatsen.
+Een oudere contractversie kan hierdoor anders uitvallen dan toen zij de laatste versie was.
+Als een afdeling later van kostenplaats of type wisselt, komt zo'n versie in `valid` of in `rejected` terecht.
+Elke versie toetsen aan de verwijzingen die op haar eigen moment golden is een open punt voor een vervolg.
 `hr_employment.person_id` en `organisation_id` bevatten dezelfde uuid's als `personId` en `organisationId`.
 
 `silver.hr_<entiteit>_rejected` bevat de laatste versie per sleutel die een regel schendt.
