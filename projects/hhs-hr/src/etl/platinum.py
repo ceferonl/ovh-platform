@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 """Platinum builders over the current gold rows."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 
+import dagster as dg
 import polars as pl
 
-from etl.gold import HIERARCHY_LEVELS, current_rows
+from etl.gold import GOLD_SCHEMA, HIERARCHY_LEVELS, current_rows
 from etl.rules import is_active
 
 PLATINUM_SCHEMA = "platinum"
@@ -77,3 +78,18 @@ def build_fte_per_ou(contracts: pl.DataFrame, organisations: pl.DataFrame, refer
         .select(*FTE_PER_OU_COLUMNS)
         .sort("org_unit_id")
     )
+
+
+@dg.asset(
+    key=[PLATINUM_SCHEMA, "fte_per_ou"],
+    ins={
+        "contracts": dg.AssetIn(key=[GOLD_SCHEMA, "hr_contract"]),
+        "organisations": dg.AssetIn(key=[GOLD_SCHEMA, "hr_organisation"]),
+    },
+)
+def platinum_fte_per_ou(contracts: pl.LazyFrame, organisations: pl.LazyFrame) -> pl.DataFrame:
+    """Build `platinum.fte_per_ou` from the gold contracts and organisations for today."""
+    return build_fte_per_ou(contracts.collect(), organisations.collect(), datetime.now(UTC).date())
+
+
+PLATINUM_ASSETS: list[dg.AssetsDefinition] = [platinum_fte_per_ou]
