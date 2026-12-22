@@ -188,6 +188,7 @@ Harde regels zijn de volgende.
 
 De rest van de keten loopt door (spec:122).
 Een asset check met de severity `WARN` meldt het aantal (spec:103).
+De alinea "Quarantaine (P6)" hieronder beschrijft de check.
 Elke quarantainetabel bevat de afgekeurde rij, de regel en de run-id (spec:92).
 
 De spec verfijnt het HR-gold-model op twee punten.
@@ -235,8 +236,15 @@ Elke versie toetsen aan de verwijzingen die op haar eigen moment golden is een o
 
 `silver.hr_<entiteit>_rejected` bevat de laatste versie per sleutel die een regel schendt.
 De rij staat erin zoals brons haar leverde, met de ongeschoonde waarden en alle bronkolommen, plus de kolom `rejection_rule`.
-P6 voegt de run-id toe en schrijft `quarantine.hr_<entiteit>`.
 De asset schrijft het aantal afgekeurde rijen als metadata `rejected` bij de afgekeurde output.
+
+Quarantaine (P6).
+
+`etl/quarantine.py` schrijft per entiteit (`person`, `organisation` en `employment`) de asset `quarantine.hr_<entiteit>`.
+De asset leest `silver.hr_<entiteit>_rejected` en voegt de kolom `run_id` toe met de Dagster-run-id.
+De IO-manager vervangt de tabel bij elke run.
+De check `no_rejected_rows` heeft de severity `WARN` en faalt zodra de tabel rijen heeft.
+De check blokkeert niets en schrijft het aantal als metadata `rejected`.
 
 De boomregels (één topeenheid en geen cycli) zijn in P5 niet gebouwd.
 
