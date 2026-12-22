@@ -1,0 +1,548 @@
+"""Offline tests for the Dagster and DuckLake control in `e2e/stack.py`."""
+
+import json
+import os
+import subprocess
+import sys
+from collections import defaultdict, deque
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
+from pathlib import Path
+
+import polars as pl
+import pytest
+
+from etl.freshness import FRESHNESS_SENSOR_NAME
+from etl.orchestration import ACTIVE_RUN_STATUSES, CDC_SCHEDULE_NAME, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from stack import (
+    ACTIVE_RUNS,
+    CHECK_EXECUTIONS,
+    LAUNCH_RUN,
+    LOCATION_RUNS,
+    READ_SCRIPT,
+    RESET_SCHEDULE,
+    RUN_STATUS,
+    SCHEDULE_ID,
+    SENSOR_TAG,
+    STOP_SCHEDULE,
+    Chain,
+    CheckExecution,
+    CommandError,
+    RunLimits,
+    StackError,
+    container_now,
+    docker_graphql,
+    docker_runner,
+    read_frame,
+    seed,
+    stopped_schedule,
+)
+
+SETTLE = 30.0
+
+
+class FakeClock:
+    """Clock that adds each sleep to a counter."""
+
+    def __init__(self, log: list[str] | None = None) -> None:
+        """Start at time zero, optionally sharing an event log with a GraphQL fake."""
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self._log = log
+
+    def sleep(self, seconds: float) -> None:
+        """Advance the time."""
+        self.sleeps.append(seconds)
+        if self._log is not None:
+            self._log.append("sleep")
+        self.now += seconds
+
+    def monotonic(self) -> float:
+        """Return the time."""
+        return self.now
+
+
+class FakeGraphQL:
+    """GraphQL fake that keeps a queue of answers per document constant."""
+
+    def __init__(self, log: list[str] | None = None) -> None:
+        """Start without answers, optionally sharing an event log with a clock."""
+        self.log = log if log is not None else []
+        self.answers: dict[str, deque[Mapping[str, object]]] = defaultdict(deque)
+        self.calls: list[tuple[str, Mapping[str, object]]] = []
+
+    def add(self, document: str, *answers: Mapping[str, object]) -> None:
+        """Queue answers for a document."""
+        self.answers[document].extend(answers)
+
+    def __call__(self, document: str, variables: Mapping[str, object]) -> Mapping[str, object]:
+        """Record the call and return the next answer."""
+        self.calls.append((document, variables))
+        self.log.append(document)
+        queue = self.answers[document]
+        if not queue:
+            msg = "no answer left"
+            raise AssertionError(msg)
+        return queue[0] if len(queue) == 1 else queue.popleft()
+
+    def documents(self) -> list[str]:
+        """Return the documents in call order."""
+        return [document for document, _ in self.calls]
+
+
+def launched(run_id: str = "run-1") -> Mapping[str, object]:
+    return {"launchRun": {"__typename": "LaunchRunSuccess", "run": {"runId": run_id}}}
+
+
+def status(value: str, steps: Sequence[tuple[str, str]] = ()) -> Mapping[str, object]:
+    stats = [{"stepKey": key, "status": step_status} for key, step_status in steps]
+    return {"runOrError": {"__typename": "Run", "runId": "run-1", "status": value, "stepStats": stats}}
+
+
+def runs(*items: tuple[str, Mapping[str, str]]) -> Mapping[str, object]:
+    results = [
+        {
+            "runId": run_id,
+            "jobName": CHAIN_JOB_NAME,
+            "status": "STARTED",
+            "tags": [{"key": key, "value": value} for key, value in tags.items()],
+        }
+        for run_id, tags in items
+    ]
+    return {"runsOrError": {"__typename": "Runs", "results": results}}
+
+
+def ok(name: str, typename: str) -> Mapping[str, object]:
+    return {name: {"__typename": typename}}
+
+
+def schedule_found(state_id: str = "sched-1") -> Mapping[str, object]:
+    return {"scheduleOrError": {"__typename": "Schedule", "scheduleState": {"id": state_id}}}
+
+
+def schedule_missing() -> Mapping[str, object]:
+    return {"scheduleOrError": {"__typename": "ScheduleNotFoundError"}}
+
+
+def schedule_names(graphql: "FakeGraphQL", document: str) -> list[object]:
+    """Return the schedule name of each call of a document, in call order."""
+    names: list[object] = []
+    for called, variables in graphql.calls:
+        if called == document:
+            selector = variables["selector"]
+            assert isinstance(selector, Mapping)
+            names.append(selector["scheduleName"])
+    return names
+
+
+def make_chain(graphql: FakeGraphQL, clock: FakeClock) -> Chain:
+    return Chain(graphql, RunLimits(), clock)
+
+
+def materialize_with(
+    runs_answer: Mapping[str, object], known: frozenset[str] = frozenset(), *statuses: Mapping[str, object]
+) -> str:
+    clock = FakeClock()
+    graphql = FakeGraphQL()
+    graphql.add(LAUNCH_RUN, launched())
+    graphql.add(RUN_STATUS, *(statuses or (status("SUCCESS"),)))
+    graphql.add(LOCATION_RUNS, runs_answer)
+    return make_chain(graphql, clock).materialize(known)
+
+
+def test_materialize_returns_run_id() -> None:
+    """Launch, STARTED, SUCCESS gives the new run id."""
+    clock = FakeClock()
+    graphql = FakeGraphQL()
+    graphql.add(LAUNCH_RUN, launched())
+    graphql.add(RUN_STATUS, status("STARTED"), status("SUCCESS"))
+    graphql.add(LOCATION_RUNS, runs(("run-1", {})))
+    assert make_chain(graphql, clock).materialize(frozenset()) == "run-1"
+    variables = str(graphql.calls[0][1])
+    assert "hhs-hr" in variables
+    assert "__repository__" in variables
+    assert CHAIN_JOB_NAME in variables
+    assert clock.sleeps == [2.0]
+
+
+def test_launch_failure_names_typename() -> None:
+    """A launch error in `data` names its `__typename`."""
+    graphql = FakeGraphQL()
+    graphql.add(LAUNCH_RUN, {"launchRun": {"__typename": "PythonError", "message": "password=x"}})
+    with pytest.raises(StackError) as err:
+        make_chain(graphql, FakeClock()).materialize(frozenset())
+    assert "PythonError" in str(err.value)
+    assert "password" not in str(err.value)
+
+
+def test_failed_run_names_steps_not_message() -> None:
+    """A failed run names run id and failed steps, never an error text."""
+    failed = status(
+        "FAILURE",
+        [("silver_hr_employment", "FAILURE"), ("bronze_x", "SUCCESS")],
+    )
+    run = failed["runOrError"]
+    assert isinstance(run, dict)
+    run["stepStats"][0]["error"] = {"message": "password=x"}
+    with pytest.raises(StackError) as err:
+        materialize_with(runs(("run-1", {})), frozenset(), failed)
+    message = str(err.value)
+    assert "silver_hr_employment" in message
+    assert "run-1" in message
+    assert "bronze_x" not in message
+    assert "password=x" not in message
+
+
+def test_canceled_run_fails() -> None:
+    """A canceled run is an error that names the status."""
+    with pytest.raises(StackError, match="CANCELED"):
+        materialize_with(runs(("run-1", {})), frozenset(), status("CANCELED"))
+
+
+def test_run_timeout_names_last_status() -> None:
+    """A run that stays QUEUED fails after the run timeout."""
+    graphql = FakeGraphQL()
+    graphql.add(LAUNCH_RUN, launched())
+    graphql.add(RUN_STATUS, status("QUEUED"))
+    clock = FakeClock()
+    with pytest.raises(StackError) as err:
+        make_chain(graphql, clock).materialize(frozenset())
+    assert "QUEUED" in str(err.value)
+    assert "run-1" in str(err.value)
+    assert clock.now >= RunLimits().run_timeout
+
+
+def test_foreign_run_fails() -> None:
+    """A run outside the snapshot means another session uses the stack."""
+    with pytest.raises(StackError, match="another session uses the stack: run-x"):
+        materialize_with(runs(("run-1", {}), ("run-x", {})), frozenset({"run-0"}))
+
+
+def test_snapshot_run_is_not_foreign() -> None:
+    """A run from the snapshot is no error."""
+    assert materialize_with(runs(("run-1", {}), ("run-0", {})), frozenset({"run-0"})) == "run-1"
+
+
+def test_materialize_ignores_freshness_run() -> None:
+    """A run of the freshness sensor is no error."""
+    answer = runs(("run-1", {}), ("run-f", {SENSOR_TAG: FRESHNESS_SENSOR_NAME}))
+    assert materialize_with(answer) == "run-1"
+
+
+def test_foreign_run_with_other_sensor_fails() -> None:
+    """A run of another sensor is foreign."""
+    answer = runs(("run-1", {}), ("run-s", {SENSOR_TAG: "other_sensor"}))
+    with pytest.raises(StackError, match="run-s"):
+        materialize_with(answer)
+
+
+def test_wait_idle_waits_for_active_run() -> None:
+    """One active run, then none: wait_idle polls twice."""
+    clock = FakeClock()
+    graphql = FakeGraphQL()
+    graphql.add(ACTIVE_RUNS, runs(("run-a", {})), runs())
+    make_chain(graphql, clock).wait_idle()
+    assert clock.monotonic() == RunLimits().poll_interval
+    first = graphql.calls[0][1]
+    assert [s.value for s in ACTIVE_RUN_STATUSES] == _statuses(first)
+
+
+def _statuses(variables: Mapping[str, object]) -> list[str]:
+    flt = variables["filter"]
+    assert isinstance(flt, dict)
+    return list(flt["statuses"])
+
+
+def test_wait_idle_timeout_names_run() -> None:
+    """A run that stays active fails after the idle timeout."""
+    graphql = FakeGraphQL()
+    graphql.add(ACTIVE_RUNS, runs(("run-a", {})))
+    with pytest.raises(StackError) as err:
+        make_chain(graphql, FakeClock()).wait_idle()
+    assert "run-a" in str(err.value)
+    assert CHAIN_JOB_NAME in str(err.value)
+
+
+def _schedule_graphql(log: list[str] | None = None) -> FakeGraphQL:
+    graphql = FakeGraphQL(log)
+    graphql.add(SCHEDULE_ID, schedule_found("sched-1"), schedule_found("sched-2"))
+    graphql.add(STOP_SCHEDULE, ok("stopRunningSchedule", "ScheduleStateResult"))
+    graphql.add(RESET_SCHEDULE, ok("resetSchedule", "ScheduleStateResult"))
+    graphql.add(ACTIVE_RUNS, runs())
+    graphql.add(LOCATION_RUNS, runs(("run-1", {}), ("run-0", {})))
+    return graphql
+
+
+def test_paused_schedule_settles_then_waits() -> None:
+    """Stop, settle 30 s, wait for idle, snapshot, then reset."""
+    log: list[str] = []
+    clock = FakeClock(log)
+    graphql = _schedule_graphql(log)
+    with stopped_schedule(make_chain(graphql, clock)) as snapshot:
+        assert snapshot == frozenset({"run-1", "run-0"})
+        assert clock.sleeps == [SETTLE]
+    assert log == [
+        SCHEDULE_ID,
+        STOP_SCHEDULE,
+        SCHEDULE_ID,
+        STOP_SCHEDULE,
+        "sleep",
+        ACTIVE_RUNS,
+        LOCATION_RUNS,
+        RESET_SCHEDULE,
+        RESET_SCHEDULE,
+    ]
+
+
+def test_both_schedules_stop_and_resume() -> None:
+    """The chain schedule and the CDC schedule both stop, and both are reset."""
+    graphql = _schedule_graphql()
+    with stopped_schedule(make_chain(graphql, FakeClock())):
+        assert schedule_names(graphql, SCHEDULE_ID) == [CHAIN_SCHEDULE_NAME, CDC_SCHEDULE_NAME]
+        stopped = [variables for document, variables in graphql.calls if document == STOP_SCHEDULE]
+        assert stopped == [{"id": "sched-1"}, {"id": "sched-2"}]
+    assert sorted(map(str, schedule_names(graphql, RESET_SCHEDULE))) == [CDC_SCHEDULE_NAME, CHAIN_SCHEDULE_NAME]
+
+
+def test_missing_cdc_schedule_is_skipped() -> None:
+    """A stack without the CDC overlay has no CDC schedule to stop or reset."""
+    graphql = _schedule_graphql()
+    graphql.answers[SCHEDULE_ID].clear()
+    graphql.add(SCHEDULE_ID, schedule_found(), schedule_missing())
+    with stopped_schedule(make_chain(graphql, FakeClock())):
+        assert graphql.documents().count(STOP_SCHEDULE) == 1
+    assert schedule_names(graphql, RESET_SCHEDULE) == [CHAIN_SCHEDULE_NAME]
+
+
+def test_missing_chain_schedule_fails() -> None:
+    """The demo needs the chain schedule, so its absence is an error."""
+    graphql = _schedule_graphql()
+    graphql.answers[SCHEDULE_ID].clear()
+    graphql.add(SCHEDULE_ID, schedule_missing())
+    with (
+        pytest.raises(StackError, match="ScheduleNotFoundError"),
+        stopped_schedule(make_chain(graphql, FakeClock())),
+    ):
+        pytest.fail("body must not run")
+
+
+def test_cdc_pause_error_resumes_chain() -> None:
+    """A failed stop of the CDC schedule still resets the chain schedule."""
+    graphql = _schedule_graphql()
+    graphql.answers[STOP_SCHEDULE].clear()
+    graphql.add(
+        STOP_SCHEDULE,
+        ok("stopRunningSchedule", "ScheduleStateResult"),
+        ok("stopRunningSchedule", "UnauthorizedError"),
+    )
+    with (
+        pytest.raises(StackError, match="UnauthorizedError"),
+        stopped_schedule(make_chain(graphql, FakeClock())),
+    ):
+        pytest.fail("body must not run")
+    assert schedule_names(graphql, RESET_SCHEDULE) == [CHAIN_SCHEDULE_NAME]
+
+
+def test_chain_reset_error_still_resets_cdc() -> None:
+    """A failed reset of one schedule does not skip the reset of the other."""
+    graphql = _schedule_graphql()
+    graphql.answers[RESET_SCHEDULE].clear()
+    graphql.add(RESET_SCHEDULE, ok("resetSchedule", "PythonError"))
+    with (
+        pytest.raises(StackError, match="PythonError"),
+        stopped_schedule(make_chain(graphql, FakeClock())),
+    ):
+        pass
+    assert sorted(map(str, schedule_names(graphql, RESET_SCHEDULE))) == [CDC_SCHEDULE_NAME, CHAIN_SCHEDULE_NAME]
+
+
+def _fail_inside(chain: Chain) -> None:
+    with stopped_schedule(chain):
+        msg = "boom"
+        raise RuntimeError(msg)
+
+
+def test_schedule_resumed_after_error() -> None:
+    """An error in the with block still resets the schedule."""
+    graphql = _schedule_graphql()
+    with pytest.raises(RuntimeError):
+        _fail_inside(make_chain(graphql, FakeClock()))
+    assert graphql.documents()[-1] == RESET_SCHEDULE
+
+
+def test_schedule_resumed_after_idle_timeout() -> None:
+    """A failed wait_idle still resets the schedule."""
+    graphql = _schedule_graphql()
+    graphql.answers[ACTIVE_RUNS].clear()
+    graphql.add(ACTIVE_RUNS, runs(("run-a", {})))
+    with pytest.raises(StackError, match="run-a"), stopped_schedule(make_chain(graphql, FakeClock())):
+        pytest.fail("body must not run")
+    assert graphql.documents()[-1] == RESET_SCHEDULE
+
+
+def test_schedule_lookup_error_names_typename() -> None:
+    """A failed schedule lookup names its `__typename`."""
+    graphql = FakeGraphQL()
+    graphql.add(SCHEDULE_ID, {"scheduleOrError": {"__typename": "PythonError"}})
+    with pytest.raises(StackError, match="PythonError"):
+        make_chain(graphql, FakeClock()).pause_schedule(CHAIN_SCHEDULE_NAME)
+
+
+def test_pause_error_names_typename() -> None:
+    """A failed stop names its `__typename`."""
+    graphql = FakeGraphQL()
+    graphql.add(SCHEDULE_ID, schedule_found())
+    graphql.add(STOP_SCHEDULE, ok("stopRunningSchedule", "UnauthorizedError"))
+    with pytest.raises(StackError, match="UnauthorizedError"):
+        make_chain(graphql, FakeClock()).pause_schedule(CHAIN_SCHEDULE_NAME)
+
+
+def test_resume_error_names_typename() -> None:
+    """A failed reset names its `__typename`."""
+    graphql = FakeGraphQL()
+    graphql.add(RESET_SCHEDULE, ok("resetSchedule", "PythonError"))
+    with pytest.raises(StackError, match="PythonError"):
+        make_chain(graphql, FakeClock()).resume_schedule(CHAIN_SCHEDULE_NAME)
+
+
+def test_latest_check_parses_execution() -> None:
+    """The newest check execution becomes a CheckExecution."""
+    graphql = FakeGraphQL()
+    graphql.add(
+        CHECK_EXECUTIONS,
+        {
+            "assetCheckExecutions": [
+                {"runId": "run-1", "evaluation": {"success": False, "severity": "WARN"}},
+            ]
+        },
+    )
+    result = make_chain(graphql, FakeClock()).latest_check(["gold", "hr_contract"], "fresh")
+    assert result == CheckExecution(run_id="run-1", success=False, severity="WARN")
+    assert graphql.calls[0][1]["assetKey"] == {"path": ["gold", "hr_contract"]}
+    assert graphql.calls[0][1]["checkName"] == "fresh"
+
+
+def test_docker_runner_error_hides_io(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed docker call names argv and exit code, not stdin or stderr."""
+
+    def fake_run(argv: Sequence[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(argv, 3, stdout=b"", stderr=b"password=x")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(StackError) as err:
+        docker_runner()(["exec", "c"], b"secret")
+    message = str(err.value)
+    assert "exec c" in message
+    assert "3" in message
+    assert "secret" not in message
+    assert "password" not in message
+
+
+def test_docker_runner_timeout_names_argv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A docker timeout is a StackError with argv."""
+
+    def fake_run(argv: Sequence[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(StackError, match="exec c"):
+        docker_runner(1)(["exec", "c"], None)
+
+
+def test_seed_failure_names_command() -> None:
+    """A failed seed names the command, exit code and the recipe."""
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        raise CommandError(argv, 7)
+
+    with pytest.raises(StackError) as err:
+        seed(runner, "reset")
+    message = str(err.value)
+    assert "seed reset" in message
+    assert "just hhs-seed reset" in message
+    assert "7" in message
+
+
+def test_read_frame_error_names_class_only() -> None:
+    """An ERROR line from the script names the class only."""
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        return b"ERROR CatalogException"
+
+    with pytest.raises(StackError, match="CatalogException"):
+        read_frame(runner, "select 1", [])
+
+
+def test_read_frame_parses_ipc_stream() -> None:
+    """A query result in an Arrow IPC stream becomes a DataFrame."""
+    expected = pl.DataFrame({"contract_id": ["a", "b"]})
+    seen: list[bytes | None] = []
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        seen.append(stdin)
+        return expected.write_ipc_stream(None).getvalue()
+
+    assert read_frame(runner, "select ?", ["x", 1]).equals(expected)
+    assert json.loads(seen[0] or b"") == {"sql": "select ?", "params": ["x", 1]}
+
+
+NOISY_DUCKLAKE = """
+import os
+import duckdb
+
+def setup_ducklake():
+    print("python noise")
+    os.write(1, b"native noise")
+    return duckdb.connect()
+"""
+
+
+def test_read_script_keeps_stdout_for_arrow(tmp_path: Path) -> None:
+    """Output of the catalog setup on stdout does not break the Arrow stream."""
+    package = tmp_path / "srdp" / "io"
+    package.mkdir(parents=True)
+    (tmp_path / "srdp" / "__init__.py").write_text("")
+    (package / "__init__.py").write_text("")
+    (package / "ducklake.py").write_text(NOISY_DUCKLAKE)
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        assert argv[-1] == READ_SCRIPT
+        done = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", argv[-1]], input=stdin, capture_output=True, env=env, timeout=60, check=True
+        )
+        return done.stdout
+
+    frame = read_frame(runner, "select ? as name, ? as n", ["x", 1])
+    assert frame.to_dicts() == [{"name": "x", "n": 1}]
+
+
+def test_container_now_is_timezone_aware() -> None:
+    """The container time parses with its UTC offset."""
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        return b"2026-12-22T10:00:00+00:00\n"
+
+    assert container_now(runner).utcoffset() == timedelta(0)
+
+
+def test_graphql_errors_name_count_and_path() -> None:
+    """GraphQL errors name the count and first path, not the message."""
+    body = {"errors": [{"message": "password=x", "path": ["launchRun"]}], "data": None}
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        return json.dumps(body).encode()
+
+    with pytest.raises(StackError) as err:
+        docker_graphql(runner)("query", {})
+    assert "1 error" in str(err.value)
+    assert "launchRun" in str(err.value)
+    assert "password" not in str(err.value)
+
+
+def test_check_without_evaluation_fails() -> None:
+    """A check execution without an evaluation is still running."""
+    graphql = FakeGraphQL()
+    graphql.add(CHECK_EXECUTIONS, {"assetCheckExecutions": [{"runId": "run-1", "evaluation": None}]})
+    with pytest.raises(StackError, match="run-1"):
+        make_chain(graphql, FakeClock()).latest_check(["gold"], "fresh")

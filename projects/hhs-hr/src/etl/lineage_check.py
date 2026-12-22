@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check that every hhs-hr asset is a job and a dataset in Marquez."""
+"""Check that every hhs-hr asset is a job in Marquez and every DuckLake asset a dataset."""
 
 import importlib
 import logging
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 import dagster as dg
 from pydantic import BaseModel, ValidationError
 
+from etl.gold_ods import ODS_IO_MANAGER_KEY
 from etl.lineage import LineageSettings
 from srdp.io.ducklake import asset_key_path_to_table_ref
 
@@ -43,11 +44,31 @@ class _ListBody(BaseModel):
     datasets: list[_MarquezItem] | None = None
 
 
-def expected_names(asset_keys: Iterable[dg.AssetKey]) -> tuple[set[str], set[str]]:
+def ods_asset_keys(assets: Iterable[dg.AssetsDefinition]) -> set[dg.AssetKey]:
+    """Select the assets that write to the ODS, which is not a DuckLake table.
+
+    Args:
+        assets: The asset definitions of the code location.
+
+    Returns:
+        The keys of the assets with the ODS IO manager key.
+    """
+    return {
+        key
+        for definition in assets
+        for key in definition.keys
+        if definition.get_io_manager_key_for_asset_key(key) == ODS_IO_MANAGER_KEY
+    }
+
+
+def expected_names(
+    asset_keys: Iterable[dg.AssetKey], ods_keys: Collection[dg.AssetKey] = ()
+) -> tuple[set[str], set[str]]:
     """Derive the job names and dataset names that the assets must have in Marquez.
 
     Args:
         asset_keys: The asset keys of the code location.
+        ods_keys: The keys that need a job but no DuckLake dataset.
 
     Returns:
         The job names and the dataset names.
@@ -55,7 +76,7 @@ def expected_names(asset_keys: Iterable[dg.AssetKey]) -> tuple[set[str], set[str
     keys = list(asset_keys)
     return (
         {key.to_user_string() for key in keys},
-        {asset_key_path_to_table_ref(list(key.path)) for key in keys},
+        {asset_key_path_to_table_ref(list(key.path)) for key in keys if key not in ods_keys},
     )
 
 
@@ -120,7 +141,8 @@ def main() -> None:
     """Query Marquez, write the counts and exit 1 when a job or dataset is missing."""
     settings = LineageSettings()
     defs = importlib.import_module("etl.definitions").defs
-    expected = expected_names(defs.resolve_asset_graph().get_all_asset_keys())
+    assets = [asset for asset in defs.assets or [] if isinstance(asset, dg.AssetsDefinition)]
+    expected = expected_names(defs.resolve_asset_graph().get_all_asset_keys(), ods_asset_keys(assets))
     try:
         jobs = _get_names(settings.url, JOB_NAMESPACE, "jobs")
         datasets = _get_names(settings.url, DATASET_NAMESPACE, "datasets")

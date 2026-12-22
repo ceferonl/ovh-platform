@@ -12,6 +12,9 @@ global:
   # Registry of the platform images SRDP publishes (srdp-setup, dagster-webserver,
   # duckdb-ui, hub). Images marked `platform: true` come from here.
   platformRegistry: "ghcr.io/srdp-hub"
+  # Registry of the images this demo adds. Images marked `hhs: true` come from
+  # here, with the chart version as tag.
+  hhsRegistry: "ghcr.io/ceferonl"
   # Tag of every image this repo builds. Empty means the chart's appVersion,
   # which is the SRDP release. Local development sets "dev".
   imageTag: ""
@@ -144,6 +147,10 @@ zitadel:
           Human:
             # values-local.yaml sets this to false.
             PasswordChangeRequired: true
+      # Nobody registers themselves; an admin adds each user.
+      DefaultInstance:
+        LoginPolicy:
+          AllowRegister: false
       Database:
         Postgres:
           Host: db-postgresql
@@ -715,6 +722,11 @@ setup:
     - name: ducklake
       role: ducklake_writer
       reader_role: ducklake_reader
+    # The Gold-ODS of the HHs demo (#96): Dagster writes it, the OEAPI router reads it.
+    - name: ods
+      role: ods_writer
+      reader_role: ods_reader
+      ducklake_catalog: false
 
 # SRDP API (core routes + cbs-example's income-ingest router)
 api:
