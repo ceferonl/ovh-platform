@@ -76,7 +76,7 @@ Eén issue per werkpakket en per open punt (plan, taak 5). Afhankelijkheden staa
 | P12 | #27 | Freshness checks en zichtbare run-fouten (UC1.12) |
 | P13 | #28 | Entra-login in de demo, handmatige rollen |
 | P14 | #29 | Demoscript, twee doorlopen |
-| S1 | #30 | Stretch: NATS-eventing (UC1.8) |
+| S1 | #30 | Stretch: Kafka-eventing (UC1.8) |
 | S2 | #31 | Stretch: OpenMetadata |
 | U1 | #32 | Upstream-kandidaat: poolmeting voor SRDP-issue 204 |
 | U2 | #33 | Upstream-kandidaat: brons append-only, SRDP-issue 80 en ADR-0012 |
