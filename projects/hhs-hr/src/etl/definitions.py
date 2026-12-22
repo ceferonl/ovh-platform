@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-success sensor, run-failure sensor and lineage sensor, and the freshness checks of gold and platinum with their freshness sensor. With ``HR_CDC_BOOTSTRAP_SERVERS`` set it also holds the CDC assets with their job and schedule."""
+"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-success sensor, run-failure sensor, lineage sensor and gold event sensor, and the freshness checks of gold and platinum with their freshness sensor. With ``HR_CDC_BOOTSTRAP_SERVERS`` set it also holds the CDC assets with their job and schedule."""
 
 import os
 from functools import partial
@@ -7,6 +7,8 @@ from functools import partial
 import dagster as dg
 
 from etl.cdc import CdcSettings, kafka_consumer, make_cdc_assets
+from etl.event_sensor import make_gold_event_sensor
+from etl.events import GoldEventSettings
 from etl.freshness import FRESHNESS_CHECKS, hhs_hr_freshness_sensor
 from etl.gold import GOLD_ASSETS
 from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
@@ -30,6 +32,7 @@ def _build_definitions() -> dg.Definitions:
     """Make the settings once and build the definitions from them."""
     ducklake = DuckLakeSettings()
     lineage = LineageSettings()
+    gold_events = GoldEventSettings()
     s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
     cdc = CdcSettings() if os.environ.get("HR_CDC_BOOTSTRAP_SERVERS") else None
     cdc_assets = make_cdc_assets(partial(kafka_consumer, cdc), ducklake, s3) if cdc is not None else []
@@ -50,6 +53,7 @@ def _build_definitions() -> dg.Definitions:
             hhs_hr_run_failure_sensor,
             hhs_hr_freshness_sensor,
             make_lineage_sensor(lineage),
+            make_gold_event_sensor(gold_events),
         ],
         resources={"io_manager": ducklake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
     )
