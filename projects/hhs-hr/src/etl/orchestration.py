@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Chain job, schedule and run-status sensor of the hhs-hr code location."""
+"""Chain job, schedule, run-success sensor and run-failure sensor of the hhs-hr code location."""
 
 import dagster as dg
 
@@ -8,6 +8,7 @@ from etl.freshness import FRESHNESS_CHECKS
 CHAIN_JOB_NAME = "hhs_hr_chain_job"
 CHAIN_SCHEDULE_NAME = "hhs_hr_chain_schedule"
 RUN_SUCCESS_SENSOR_NAME = "hhs_hr_run_success_sensor"
+RUN_FAILURE_SENSOR_NAME = "hhs_hr_run_failure_sensor"
 BACKGROUND_PRIORITY = "-1"
 ACTIVE_RUN_STATUSES = [
     dg.DagsterRunStatus.QUEUED,
@@ -58,3 +59,18 @@ def hhs_hr_run_success_sensor(context: dg.RunStatusSensorContext) -> None:
         context: Run-status sensor context of the succeeded run.
     """
     context.log.info("Run %s of job %s succeeded", context.dagster_run.run_id, context.dagster_run.job_name)
+
+
+@dg.run_failure_sensor(name=RUN_FAILURE_SENSOR_NAME, default_status=dg.DefaultSensorStatus.RUNNING)
+def hhs_hr_run_failure_sensor(context: dg.RunFailureSensorContext) -> None:
+    """Log every failed run.
+
+    Args:
+        context: Run-failure sensor context of the failed run.
+    """
+    context.log.error(
+        "Run %s of job %s failed: %s",
+        context.dagster_run.run_id,
+        context.dagster_run.job_name,
+        context.failure_event.message,
+    )
