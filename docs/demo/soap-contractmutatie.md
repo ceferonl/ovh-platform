@@ -17,6 +17,8 @@ De redenen op de dead-letter-topic staan in paragraaf 7.4 van die spec.
 
 ## De demo lokaal draaien
 
+Start de stack van pad D lokaal met `just pad-d-up -d`.
+
 1. Volg in een eerste terminal beide topics.
 
    ```bash
@@ -67,7 +69,7 @@ just beelink-run hhs-soap-send xsd-invalid
 ## Gevallen
 
 `hhs-soap-send` kent deze gevallen.
-Elk ander geval geeft exitcode 2 zonder bericht.
+Elk ander geval geeft exitcode 2, en het recept stuurt dan geen SOAP-verzoek.
 
 | Geval | Uitkomst |
 |---|---|
@@ -78,7 +80,7 @@ Elk ander geval geeft exitcode 2 zonder bericht.
 | `unsigned` | één record met `security_header_invalid` |
 | `body-not-signed` | één record met `signature_coverage` |
 | `expired` | één record met `timestamp_expired` |
-| `resend` | twee events met dezelfde `ce_id` |
+| `resend` | twee events met dezelfde `ce_id`, exitcode 0 |
 | `doctype` | één record met `soap_invalid` |
 
 Een afgewezen bericht geeft exitcode 2 en geen event.
