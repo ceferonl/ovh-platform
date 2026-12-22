@@ -318,6 +318,17 @@ def test_invalid_parent_rejects_children(bronze_tables):
     assert not set(split.valid["parentId"].drop_nulls().to_list()) <= valid_ids
 
 
+def test_bad_manager_rejects_children(bronze_tables):
+    """A unit with an unknown manager has no valid version, so its children are parent_unknown."""
+    units = with_unit_value(bronze_tables.organisation_units, "DH", "leidinggevende_id", "999999")
+    split = _clean_organisations(bronze_tables, units)
+    assert split.rejected[RULE_COLUMN].value_counts(sort=True).rows() == [
+        ("parent_unknown", 5),
+        ("manager_unknown", 1),
+    ]
+    assert split.valid.height == 15
+
+
 def test_bad_parent_version_keeps_children(bronze_tables):
     """A later invalid version of a parent keeps its children valid."""
     units = with_version(bronze_tables.organisation_units, "org_unit_id", "TEC", {"kostenplaats": " "}, LATER)
