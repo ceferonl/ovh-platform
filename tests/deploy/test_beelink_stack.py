@@ -76,12 +76,13 @@ def test_take_lease_of_vanished_worktree(stack, tmp_path):
 
 def test_extend_never_shortens_claim(stack, tmp_path):
     """A shorter take by the holder keeps the longer expiry."""
-    current = lease_of(stack, tmp_path, minutes=180, commit="abc")
+    started = NOW - timedelta(minutes=30)
+    current = lease_of(stack, tmp_path, minutes=180, commit="abc", since=started)
     lease = stack.take_lease(current, stack.Holder(str(tmp_path), "b"), 60, NOW)
     assert (lease.expires, lease.deployed_commit, lease.since) == (
         current.expires,
         "abc",
-        NOW,
+        started,
     )
 
 
@@ -132,6 +133,15 @@ def test_parse_lease_refuses_garbage(stack, text):
     """Invalid JSON or a missing key raises StackRefusedError."""
     with pytest.raises(stack.StackRefusedError):
         stack.parse_lease(text)
+
+
+@pytest.mark.parametrize("field", ["worktree", "branch", "deployed_commit"])
+def test_parse_lease_refuses_wrong_types(stack, tmp_path, field):
+    """A non-string value in a text field raises StackRefusedError."""
+    data = json.loads(stack.dump_lease(lease_of(stack, tmp_path)))
+    data[field] = 5
+    with pytest.raises(stack.StackRefusedError):
+        stack.parse_lease(json.dumps(data))
 
 
 def test_busy_message_names_holder(stack, tmp_path):

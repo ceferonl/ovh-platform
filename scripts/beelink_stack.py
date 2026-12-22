@@ -77,10 +77,17 @@ def parse_lease(text: str) -> Lease:
     """
     try:
         data = json.loads(text)
+        worktree, branch, commit = data["worktree"], data["branch"], data["deployed_commit"]
+        if not isinstance(worktree, str) or not isinstance(branch, str):
+            msg = "worktree and branch must be strings"
+            raise TypeError(msg)
+        if commit is not None and not isinstance(commit, str):
+            msg = "deployed_commit must be a string or null"
+            raise TypeError(msg)
         return Lease(
-            worktree=data["worktree"],
-            branch=data["branch"],
-            deployed_commit=data["deployed_commit"],
+            worktree=worktree,
+            branch=branch,
+            deployed_commit=commit,
             since=_parse_time(data["since"]),
             expires=_parse_time(data["expires"]),
         )
@@ -164,7 +171,6 @@ def take_lease(current: Lease | None, holder: Holder, minutes: int, now: datetim
         return replace(
             current,
             branch=holder.branch,
-            since=now,
             expires=max(current.expires, expires),
         )
     busy = active_lease(current, now)
@@ -204,6 +210,7 @@ def foreign_containers(rows: str, owner: Path) -> list[str]:
 
     Returns:
         Names of the containers whose working directory is not under the owner.
+        A row without a tab has no working directory and counts as foreign.
     """
     names: list[str] = []
     for row in rows.splitlines():
