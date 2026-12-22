@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 """SCD2 helpers and gold builders over the valid silver versions."""
 
-from datetime import date
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
 
 import dagster as dg
 import polars as pl
 
 from etl.rules import is_active
-from etl.silver import COST_CENTRE_CODE_TYPE, ORGANISATION_TYPES, latest_versions
+from etl.silver import COST_CENTRE_CODE_TYPE, ORGANISATION_TYPES, SILVER_SCHEMA, latest_versions
 
 GOLD_SCHEMA = "gold"
 VALIDITY_COLUMNS = ("modified_at", "valid_from", "valid_to", "is_current")
@@ -342,3 +343,58 @@ def status_check(employees: pl.DataFrame) -> dg.AssetCheckResult:
         severity=dg.AssetCheckSeverity.WARN,
         metadata={MISMATCH_COUNT_KEY: mismatched},
     )
+
+
+def _silver_in(entity: str) -> dg.AssetIn:
+    """Input of the valid silver table of an entity."""
+    return dg.AssetIn(key=[SILVER_SCHEMA, f"hr_{entity}"])
+
+
+def _gold_in(entity: str) -> dg.AssetIn:
+    """Input of the gold table of an entity."""
+    return dg.AssetIn(key=[GOLD_SCHEMA, f"hr_{entity}"])
+
+
+@dg.asset(key=[GOLD_SCHEMA, "hr_organisation"], ins={"organisations": _silver_in("organisation")})
+def gold_hr_organisation(organisations: pl.LazyFrame) -> pl.DataFrame:
+    """Build `gold.hr_organisation` from `silver.hr_organisation`."""
+    return build_organisations(organisations.collect())
+
+
+@dg.asset(
+    key=[GOLD_SCHEMA, "hr_contract"],
+    ins={
+        "employments": _silver_in("employment"),
+        "persons": _silver_in("person"),
+        "organisations": _silver_in("organisation"),
+    },
+)
+def gold_hr_contract(employments: pl.LazyFrame, persons: pl.LazyFrame, organisations: pl.LazyFrame) -> pl.DataFrame:
+    """Build `gold.hr_contract` from the valid silver employments, persons and organisations."""
+    return build_contracts(employments.collect(), persons.collect(), organisations.collect())
+
+
+_EMPLOYEE_KEY = dg.AssetKey([GOLD_SCHEMA, "hr_employee"])
+
+
+@dg.asset(
+    key=_EMPLOYEE_KEY,
+    ins={
+        "persons": _silver_in("person"),
+        "contracts": _gold_in("contract"),
+        "organisations": _gold_in("organisation"),
+    },
+    check_specs=[dg.AssetCheckSpec(STATUS_CHECK_NAME, asset=_EMPLOYEE_KEY)],
+)
+def gold_hr_employee(
+    persons: pl.LazyFrame, contracts: pl.LazyFrame, organisations: pl.LazyFrame
+) -> Iterator[dg.Output[pl.DataFrame] | dg.AssetCheckResult]:
+    """Build `gold.hr_employee` for today and check its status against the source status."""
+    employees = build_employees(
+        persons.collect(), contracts.collect(), organisations.collect(), datetime.now(UTC).date()
+    )
+    yield dg.Output(employees)
+    yield status_check(employees)
+
+
+GOLD_ASSETS: list[dg.AssetsDefinition] = [gold_hr_organisation, gold_hr_contract, gold_hr_employee]
