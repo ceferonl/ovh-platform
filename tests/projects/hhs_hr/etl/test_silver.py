@@ -97,6 +97,18 @@ def test_dirty_names_are_cleaned(bronze_tables):
     assert not dirty["surname"].str.contains(r"^[^a-z]+$").any()
 
 
+def test_only_upper_case_names_are_titled(bronze_tables):
+    """Only all-caps names are title-cased; other spellings stay as delivered."""
+    names = ["McDonald", "Jansen-de Vries", "'t Hart", "GERVAIS", "O'NEILL", "JANSEN-DE VRIES", "anna", " GERVAIS "]
+    expected = ["McDonald", "Jansen-de Vries", "'t Hart", "Gervais", "O'Neill", "Jansen-De Vries", "anna", "Gervais"]
+    employees = bronze_tables.employees.head(len(names)).with_columns(
+        pl.Series("voornaam", names), pl.Series("achternaam", names)
+    )
+    valid = clean_persons(employees).valid
+    assert valid["givenName"].to_list() == expected
+    assert valid["surname"].to_list() == expected
+
+
 def test_person_id_is_stable_uuid(bronze_tables):
     """The personId derives from the employee id, also on a second call."""
     expected = str(uuid.uuid5(PERSON_ID_NAMESPACE, "100001"))

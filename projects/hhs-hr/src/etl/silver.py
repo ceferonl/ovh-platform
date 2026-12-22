@@ -104,6 +104,12 @@ def _clean_text(column: str) -> pl.Expr:
     return pl.when(stripped != "").then(stripped)
 
 
+def _title_if_upper(column: str) -> pl.Expr:
+    """Clean a text column and title-case it only when it is all upper case."""
+    cleaned = _clean_text(column)
+    return pl.when(cleaned == cleaned.str.to_uppercase()).then(cleaned.str.to_titlecase()).otherwise(cleaned)
+
+
 def _split_rules(bronze: pl.DataFrame, versions: pl.DataFrame, rules: Mapping[str, pl.Expr], key: str) -> SilverSplit:
     """Evaluate the rules and split the latest versions on the cleaned key.
 
@@ -133,9 +139,9 @@ def clean_persons(bronze: pl.DataFrame) -> SilverSplit:
     """
     versions = bronze.with_columns(
         _clean_text("employee_id").alias("c_employee_id"),
-        _clean_text("voornaam").str.to_titlecase().alias("c_voornaam"),
+        _title_if_upper("voornaam").alias("c_voornaam"),
         _clean_text("tussenvoegsel").str.to_lowercase().alias("c_tussenvoegsel"),
-        _clean_text("achternaam").str.to_titlecase().alias("c_achternaam"),
+        _title_if_upper("achternaam").alias("c_achternaam"),
         _clean_text("status").alias("c_status"),
     )
     rules = {
