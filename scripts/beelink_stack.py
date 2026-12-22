@@ -12,7 +12,8 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Generator
+import time
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ LEASE_MINUTES = 60
 MAX_CLAIM_MINUTES = 480
 RETRY_SECONDS = 15
 UP_ARGS = ("--force-recreate", "--remove-orphans")
+FORBIDDEN_RECIPES = ("hhs-up", "hhs-down")
 
 LEASE_KEYS = ("worktree", "branch", "deployed_commit", "since", "expires")
 TIME_FORMAT = "%Y-%m-%d %H:%M"
@@ -354,8 +356,11 @@ def _git(worktree: Path, *args: str) -> str:
             capture_output=True,
             text=True,
         )
-    except (subprocess.CalledProcessError, FileNotFoundError) as err:
-        msg = f"git {' '.join(args)} failed in {worktree}"
+    except subprocess.CalledProcessError as err:
+        msg = f"git {' '.join(args)} failed in {worktree}: {err.stderr.strip()}"
+        raise StackRefusedError(msg) from err
+    except FileNotFoundError as err:
+        msg = f"git {' '.join(args)} failed in {worktree}: {err}"
         raise StackRefusedError(msg) from err
     return done.stdout.strip()
 
@@ -457,6 +462,167 @@ def _docker_rows() -> str:
     return done.stdout
 
 
+def owner_just(owner: Path, recipe: str, args: Sequence[str]) -> int:
+    """Run a just recipe in the owner clone.
+
+    Args:
+        owner: The directory of the stack owner.
+        recipe: The recipe name.
+        args: Arguments for the recipe.
+
+    Returns:
+        The exit code of just.
+
+    Raises:
+        StackRefusedError: Just is not installed.
+    """
+    command = ["just", "--justfile", str(owner / "Justfile"), "--working-directory", str(owner), recipe, *args]
+    try:
+        return subprocess.run(command, check=False).returncode  # noqa: S603
+    except FileNotFoundError as err:
+        msg = "just not found"
+        raise StackRefusedError(msg) from err
+
+
+def _owner_commit(owner: Path) -> str:
+    """Return the commit that the owner has checked out."""
+    return _git(owner, "rev-parse", "HEAD")
+
+
+def _check_worktree(holder: Holder, owner: Path) -> None:
+    """Check the owner directory and the tracked files of the worktree.
+
+    Args:
+        holder: The worktree that asks to deploy.
+        owner: The directory of the stack owner.
+
+    Raises:
+        StackRefusedError: The owner is missing or the worktree has tracked changes.
+    """
+    if not owner.is_dir():
+        msg = f"stack owner {owner} missing, see docs/demo/beelink-runbook.md"
+        raise StackRefusedError(msg)
+    if _git(Path(holder.worktree), "status", "--porcelain", "--untracked-files=no"):
+        msg = f"uncommitted changes to tracked files in {holder.worktree}"
+        raise StackRefusedError(msg)
+
+
+def up(store: LeaseStore, owner: Path, holder: Holder, wait_minutes: int) -> int:
+    """Move the owner to the worktree commit and start the stack.
+
+    Args:
+        store: The lease store.
+        owner: The directory of the stack owner.
+        holder: The worktree that deploys.
+        wait_minutes: Minutes to retry while another worktree holds the lease.
+
+    Returns:
+        The exit code of the start recipe.
+
+    Raises:
+        StackBusyError: Another worktree holds the lease after the wait.
+    """
+    _check_worktree(holder, owner)
+    deadline = time.monotonic() + wait_minutes * 60
+    while True:
+        try:
+            with store.locked(holder) as current:
+                lease = replace(
+                    take_lease(current, holder, LEASE_MINUTES, datetime.now(UTC)),
+                    deployed_commit=None,
+                )
+                store.write(lease)
+                _git(owner, "fetch", holder.worktree, "HEAD")
+                _git(owner, "checkout", "--detach", "FETCH_HEAD")
+                code = owner_just(owner, "_beelink-up", UP_ARGS)
+                if code == 0:
+                    commit = _owner_commit(owner)
+                    store.write(replace(lease, deployed_commit=commit))
+                    logger.info("stack runs %s", commit)
+                return code
+        except StackBusyError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(RETRY_SECONDS)
+
+
+def run_recipe(store: LeaseStore, owner: Path, holder: Holder, recipe: str, args: Sequence[str]) -> int:
+    """Run a recipe on the stack that the holder deployed.
+
+    Args:
+        store: The lease store.
+        owner: The directory of the stack owner.
+        holder: The worktree that runs the recipe.
+        recipe: The recipe name.
+        args: Arguments for the recipe.
+
+    Returns:
+        The exit code of the recipe.
+
+    Raises:
+        StackBusyError: Another worktree holds an active lease.
+        StackRefusedError: There is no lease, no successful up or a foreign container.
+    """
+    with store.locked(holder) as current:
+        lease = _require_deployed(current, holder)
+        if not recipe.startswith("_"):
+            foreign = foreign_containers(_docker_rows(), owner)
+            if foreign:
+                msg = f"containers outside the owner: {', '.join(foreign)}"
+                raise StackRefusedError(msg)
+        store.write(take_lease(lease, holder, LEASE_MINUTES, datetime.now(UTC)))
+        logger.info("stack runs %s", lease.deployed_commit)
+        return owner_just(owner, recipe, args)
+
+
+def _require_deployed(current: Lease | None, holder: Holder) -> Lease:
+    """Return the lease of the holder when it has a deployed commit.
+
+    Args:
+        current: The lease from the lease file, or None.
+        holder: The worktree that asks.
+
+    Returns:
+        The lease of the holder.
+
+    Raises:
+        StackBusyError: Another worktree holds an active lease.
+        StackRefusedError: There is no lease of the holder or no deployed commit.
+    """
+    if current is None or current.worktree != holder.worktree:
+        busy = active_lease(current, datetime.now(UTC))
+        if busy is not None:
+            raise StackBusyError(busy)
+        msg = "no lease, run just beelink-up first"
+        raise StackRefusedError(msg)
+    if current.deployed_commit is None:
+        msg = "no successful beelink-up in this lease"
+        raise StackRefusedError(msg)
+    return current
+
+
+def down(store: LeaseStore, owner: Path, holder: Holder) -> int:
+    """Stop the stack and clear the deployed commit.
+
+    Args:
+        store: The lease store.
+        owner: The directory of the stack owner.
+        holder: The worktree that stops the stack.
+
+    Returns:
+        The exit code of the stop recipe.
+
+    Raises:
+        StackBusyError: Another worktree holds an active lease.
+    """
+    with store.locked(holder) as current:
+        lease = take_lease(current, holder, LEASE_MINUTES, datetime.now(UTC))
+        store.write(lease)
+        code = owner_just(owner, "_beelink-down", ())
+        store.write(replace(lease, deployed_commit=None))
+        return code
+
+
 def _minutes(text: str) -> int:
     """Parse the claim minutes.
 
@@ -480,6 +646,29 @@ def _minutes(text: str) -> int:
     return value
 
 
+def _wait_minutes(text: str) -> int:
+    """Parse the wait minutes.
+
+    Args:
+        text: The command line value.
+
+    Returns:
+        A whole number of minutes, zero or more.
+
+    Raises:
+        argparse.ArgumentTypeError: The value is not a non-negative integer.
+    """
+    try:
+        value = int(text)
+    except ValueError as err:
+        msg = f"not a number: {text}"
+        raise argparse.ArgumentTypeError(msg) from err
+    if value < 0:
+        msg = f"wait must be zero or more: {value}"
+        raise argparse.ArgumentTypeError(msg)
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the command line parser.
 
@@ -493,7 +682,49 @@ def build_parser() -> argparse.ArgumentParser:
     claim_parser.add_argument("minutes", nargs="?", type=_minutes, default=LEASE_MINUTES)
     commands.add_parser("release", help="give up the lease")
     commands.add_parser("status", help="show the lease and foreign containers")
+    up_parser = commands.add_parser("up", help="deploy the worktree commit")
+    up_parser.add_argument("--wait", type=_wait_minutes, default=0, metavar="MINUTES")
+    run_parser = commands.add_parser("run", help="run an hhs recipe on the stack")
+    run_parser.add_argument("recipe")
+    run_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
+    commands.add_parser("oidc", help="run the OIDC setup recipe")
+    commands.add_parser("down", help="stop the stack")
     return parser
+
+
+def _recipe_allowed(recipe: str) -> bool:
+    """Tell whether `run` may call a recipe."""
+    return recipe.startswith("hhs-") and recipe not in FORBIDDEN_RECIPES
+
+
+def _dispatch(args: argparse.Namespace, store: LeaseStore) -> int:
+    """Run the chosen command.
+
+    Args:
+        args: The parsed command line.
+        store: The lease store.
+
+    Returns:
+        The exit code of the command.
+    """
+    if args.command == "status":
+        status(store, args.owner)
+        return 0
+    holder = current_holder(Path.cwd())
+    match args.command:
+        case "claim":
+            claim(store, holder, args.minutes)
+        case "release":
+            release(store, holder)
+        case "up":
+            return up(store, args.owner, holder, args.wait)
+        case "run":
+            return run_recipe(store, args.owner, holder, args.recipe, args.recipe_args)
+        case "oidc":
+            return run_recipe(store, args.owner, holder, "_beelink-oidc", ())
+        case "down":
+            return down(store, args.owner, holder)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -512,22 +743,18 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("XDG_RUNTIME_DIR is not set")
         return EXIT_REFUSED
     store = LeaseStore(Path(runtime) / RUNTIME_SUBDIR)
+    if args.command == "run" and not _recipe_allowed(args.recipe):
+        logger.error("recipe not allowed: %s", args.recipe)
+        return EXIT_USAGE
     try:
-        if args.command == "status":
-            status(store, args.owner)
-        else:
-            holder = current_holder(Path.cwd())
-            if args.command == "claim":
-                claim(store, holder, args.minutes)
-            else:
-                release(store, holder)
+        code = _dispatch(args, store)
     except StackBusyError as err:
         logger.error("%s", err)  # noqa: TRY400
         return EXIT_BUSY
     except StackRefusedError as err:
         logger.error("%s", err)  # noqa: TRY400
         return EXIT_REFUSED
-    return 0
+    return code
 
 
 if __name__ == "__main__":

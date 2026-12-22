@@ -356,3 +356,180 @@ def test_missing_runtime_dir_fails(repos, stack_env):
     """Without XDG_RUNTIME_DIR the script exits 1."""
     del stack_env["XDG_RUNTIME_DIR"]
     assert run_stack(repos["a"], stack_env, repos["owner"], "status").returncode == 1
+
+
+def head(path, env):
+    """Return the HEAD commit of a repository."""
+    return git(path, env, "rev-parse", "HEAD")
+
+
+def fake_log(env):
+    """Return the lines the fake just logged."""
+    path = Path(env["FAKE_LOG"])
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def commit_in(path, env):
+    """Commit a new file in a worktree and return the sha."""
+    (path / "change.txt").write_text("change\n")
+    git(path, env, "add", "change.txt")
+    git(path, env, "commit", "-q", "-m", "change")
+    return head(path, env)
+
+
+def up_ok(repos, env, name="a"):
+    """Run a successful up in a worktree."""
+    done = run_stack(repos[name], env, repos["owner"], "up")
+    assert done.returncode == 0, done.stderr
+    return done
+
+
+def test_up_moves_owner_to_worktree_commit(repos, stack_env):
+    """Up checks out the worktree commit in the owner and keeps .env."""
+    sha = commit_in(repos["a"], stack_env)
+    done = up_ok(repos, stack_env)
+    assert head(repos["owner"], stack_env) == sha
+    assert (repos["owner"] / ".env").exists()
+    lines = fake_log(stack_env)
+    assert len(lines) == 1
+    assert lines[0].endswith(f"--working-directory {repos['owner']} _beelink-up --force-recreate --remove-orphans")
+    assert read_lease(stack_env)["deployed_commit"] == sha
+    assert sha in done.stderr
+
+
+def test_up_refuses_uncommitted_changes(repos, stack_env):
+    """A changed tracked file blocks up before any lease."""
+    (repos["a"] / "README.md").write_text("changed\n")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "up")
+    assert done.returncode == 1
+    assert not lease_path(stack_env).exists()
+    assert fake_log(stack_env) == []
+
+
+def test_up_ignores_untracked_files(repos, stack_env):
+    """An untracked file does not block up."""
+    (repos["a"] / "new.txt").write_text("x\n")
+    up_ok(repos, stack_env)
+
+
+def test_up_from_detached_head(repos, stack_env):
+    """Up works from a detached HEAD and the lease branch is HEAD."""
+    git(repos["a"], stack_env, "checkout", "-q", "--detach")
+    up_ok(repos, stack_env)
+    assert read_lease(stack_env)["branch"] == "HEAD"
+
+
+def test_up_without_owner_takes_no_lease(repos, stack_env, tmp_path):
+    """A missing owner gives exit 1 with path and runbook, and no lease."""
+    missing = tmp_path / "no-owner"
+    done = run_stack(repos["a"], stack_env, missing, "up")
+    assert done.returncode == 1
+    assert str(missing) in done.stderr
+    assert "beelink-runbook" in done.stderr
+    assert not lease_path(stack_env).exists()
+
+
+def test_failed_up_leaves_commit_empty(repos, stack_env):
+    """A failing recipe keeps the lease with no deployed commit."""
+    stack_env["FAKE_JUST_EXIT"] = "3"
+    done = run_stack(repos["a"], stack_env, repos["owner"], "up")
+    assert done.returncode != 0
+    lease = read_lease(stack_env)
+    assert lease["worktree"] == str(repos["a"])
+    assert lease["deployed_commit"] is None
+
+
+def test_up_git_failure_is_refused(repos, stack_env, tmp_path):
+    """A failing git step in the owner gives exit 1 with git's message."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    done = run_stack(repos["a"], stack_env, plain, "up")
+    assert done.returncode == 1
+    assert "Traceback" not in done.stderr
+    assert "not a git repository" in done.stderr
+    assert fake_log(stack_env) == []
+
+
+def test_up_waits_then_gives_up(stack, repos, stack_env, monkeypatch):
+    """Up with --wait 1 retries every 15 seconds and then exits 75."""
+    other = stack.Lease(str(repos["b"]), "issue-b", None, datetime.now(UTC), datetime.now(UTC) + timedelta(hours=1))
+    lease_path(stack_env).parent.mkdir(parents=True)
+    lease_path(stack_env).write_text(stack.dump_lease(other))
+    clock = {"now": 0.0, "sleeps": 0}
+
+    def fake_sleep(seconds):
+        clock["now"] += seconds
+        clock["sleeps"] += 1
+
+    monkeypatch.setattr(stack.time, "sleep", fake_sleep)
+    monkeypatch.setattr(stack.time, "monotonic", lambda: clock["now"])
+    monkeypatch.chdir(repos["a"])
+    monkeypatch.setenv("XDG_RUNTIME_DIR", stack_env["XDG_RUNTIME_DIR"])
+    assert stack.main(["--owner", str(repos["owner"]), "up", "--wait", "1"]) == 75
+    assert clock["sleeps"] == 4
+
+
+def test_run_refuses_without_lease(repos, stack_env):
+    """Run without a lease is refused and calls no recipe."""
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    assert done.returncode == 1
+    assert fake_log(stack_env) == []
+
+
+def test_run_refuses_without_successful_up(repos, stack_env):
+    """Run after claim but before a good up is refused."""
+    run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    assert done.returncode == 1
+    assert fake_log(stack_env) == []
+
+
+def test_run_refuses_foreign_container(repos, stack_env, tmp_path):
+    """Run is refused while a container runs outside the owner."""
+    up_ok(repos, stack_env)
+    Path(stack_env["FAKE_DOCKER_PS"]).write_text(f"srdp-stray\t{tmp_path}/elsewhere\n")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    assert done.returncode == 1
+    assert "srdp-stray" in done.stderr
+
+
+@pytest.mark.parametrize("recipe", ["hhs-up", "hhs-down", "docker-up"])
+def test_run_refuses_recipe(repos, stack_env, recipe):
+    """Run refuses recipes that start or stop the stack."""
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", recipe)
+    assert done.returncode == 2
+    assert fake_log(stack_env) == []
+    assert not lease_path(stack_env).exists()
+
+
+def test_run_calls_recipe_in_owner(repos, stack_env):
+    """Run calls the recipe in the owner and names the stack commit."""
+    up_ok(repos, stack_env)
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    assert done.returncode == 0
+    assert fake_log(stack_env)[-1].endswith("hhs-seed reset")
+    assert head(repos["owner"], stack_env) in done.stderr
+
+
+def test_run_by_other_gets_75(repos, stack_env):
+    """Another worktree cannot run on the stack of the holder."""
+    up_ok(repos, stack_env)
+    done = run_stack(repos["b"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    assert done.returncode == 75
+
+
+def test_oidc_runs_private_recipe(repos, stack_env):
+    """Oidc runs the private oidc recipe."""
+    up_ok(repos, stack_env)
+    assert run_stack(repos["a"], stack_env, repos["owner"], "oidc").returncode == 0
+    assert fake_log(stack_env)[-1].endswith("_beelink-oidc")
+
+
+def test_down_clears_deployed_commit(repos, stack_env):
+    """Down runs the private down recipe, clears the commit and keeps the holder."""
+    up_ok(repos, stack_env)
+    assert run_stack(repos["a"], stack_env, repos["owner"], "down").returncode == 0
+    assert fake_log(stack_env)[-1].endswith("_beelink-down")
+    lease = read_lease(stack_env)
+    assert lease["deployed_commit"] is None
+    assert lease["worktree"] == str(repos["a"])
