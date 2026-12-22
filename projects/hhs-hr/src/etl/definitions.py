@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-status sensor and lineage sensor."""
+"""hhs-hr code location. Holds the bronze ingestion, the silver, quarantine, gold and platinum assets of the HR source, and the chain job with its schedule, run-status sensor and lineage sensor, and the freshness checks of gold and platinum with their freshness sensor."""
 
 import dagster as dg
 
+from etl.freshness import FRESHNESS_CHECKS, hhs_hr_freshness_sensor
 from etl.gold import GOLD_ASSETS
 from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
 from etl.lineage import LineageSettings, make_lineage_sensor
@@ -27,9 +28,10 @@ def _build_definitions() -> dg.Definitions:
             *GOLD_ASSETS,
             *PLATINUM_ASSETS,
         ],
+        asset_checks=[*FRESHNESS_CHECKS],
         jobs=[hhs_hr_chain_job],
         schedules=[hhs_hr_chain_schedule],
-        sensors=[hhs_hr_run_success_sensor, make_lineage_sensor(lineage)],
+        sensors=[hhs_hr_run_success_sensor, hhs_hr_freshness_sensor, make_lineage_sensor(lineage)],
         resources={"io_manager": ducklake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
     )
 

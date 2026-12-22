@@ -6,6 +6,7 @@ import pytest
 from dagster._core.remote_origin import InProcessCodeLocationOrigin, RemoteJobOrigin, RemoteRepositoryOrigin
 from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 
+from etl.freshness import FRESHNESS_SENSOR_NAME
 from etl.orchestration import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME, RUN_SUCCESS_SENSOR_NAME, hhs_hr_run_success_sensor
 
 ACTIVE_STATUSES = [
@@ -26,13 +27,15 @@ def _remote_job_origin() -> RemoteJobOrigin:
     return RemoteJobOrigin(RemoteRepositoryOrigin(location, "__repository__"), CHAIN_JOB_NAME)
 
 
-def test_job_selects_whole_chain(minimal_env):
-    """The chain job selects every asset and every asset check of the location."""
+def test_job_selects_chain_without_freshness(minimal_env):
+    """The chain job selects every asset and every asset check except the freshness checks."""
     defs = _load_defs()
     graph = defs.resolve_asset_graph()
     job = defs.resolve_job_def(CHAIN_JOB_NAME)
+    freshness = {k for k in graph.asset_check_keys if k.name == "freshness_check"}
+    assert freshness
     assert job.asset_layer.selected_asset_keys == set(graph.get_all_asset_keys())
-    assert job.asset_layer.asset_graph.asset_check_keys == set(graph.asset_check_keys)
+    assert job.asset_layer.asset_graph.asset_check_keys == set(graph.asset_check_keys) - freshness
 
 
 def test_schedule_and_sensor_run_by_default(minimal_env):
@@ -44,6 +47,7 @@ def test_schedule_and_sensor_run_by_default(minimal_env):
     assert schedule.execution_timezone == "Europe/Amsterdam"
     assert schedule.default_status == dg.DefaultScheduleStatus.RUNNING
     assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
+    assert defs.resolve_sensor_def(FRESHNESS_SENSOR_NAME).default_status == dg.DefaultSensorStatus.RUNNING
 
 
 def test_schedule_requests_run_when_idle(minimal_env):

@@ -3,6 +3,8 @@
 
 import dagster as dg
 
+from etl.freshness import FRESHNESS_CHECKS
+
 CHAIN_JOB_NAME = "hhs_hr_chain_job"
 CHAIN_SCHEDULE_NAME = "hhs_hr_chain_schedule"
 RUN_SUCCESS_SENSOR_NAME = "hhs_hr_run_success_sensor"
@@ -15,7 +17,9 @@ ACTIVE_RUN_STATUSES = [
     dg.DagsterRunStatus.CANCELING,
 ]
 
-hhs_hr_chain_job = dg.define_asset_job(CHAIN_JOB_NAME, selection=dg.AssetSelection.all())
+hhs_hr_chain_job = dg.define_asset_job(
+    CHAIN_JOB_NAME, selection=dg.AssetSelection.all() - dg.AssetSelection.checks(*FRESHNESS_CHECKS)
+)
 
 
 @dg.schedule(

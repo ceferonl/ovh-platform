@@ -34,10 +34,10 @@ def test_graph_holds_all_layers(minimal_env):
         set(defs.resolve_asset_graph().get_all_asset_keys())
         == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS
     )
-    assert {k.asset_key for k in defs.resolve_asset_graph().asset_check_keys} == QUARANTINE_KEYS | {
-        dg.AssetKey(["gold", "hr_employee"]),
-        dg.AssetKey(["gold", "hr_organisation"]),
-    }
+    check_keys = defs.resolve_asset_graph().asset_check_keys
+    assert {k.asset_key for k in check_keys} == QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS
+    freshness = {k for k in check_keys if k.name == "freshness_check"}
+    assert {k.asset_key for k in freshness} == GOLD_KEYS | PLATINUM_KEYS
 
 
 def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatch):
