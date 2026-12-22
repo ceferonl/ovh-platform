@@ -138,11 +138,12 @@ Bron voor dit onderdeel is HR-gold-model §4.4 en spec:88.
 Het HR-gold-model noemt de tabel `platinum.hr_headcount_fte_per_org_unit`.
 De spec noemt het product `fte_per_ou` (spec:88, :94, :138).
 Volg de spec voor de naam.
-De exacte tabelnaam volgt in P8.
+De tabel heet `platinum.fte_per_ou`.
+De asset neemt de datum van vandaag in UTC als `reference_date`, net als de status in goud.
 
 | Kolom | Definitie |
 |:---|:---|
-| `reference_date` | De peildatum, een parameter. |
+| `reference_date` | De peildatum is de datum van vandaag in UTC. |
 | `org_unit_id`, `org_unit_name`, `hierarchy_level`, `parent_org_unit_id` | Uit `gold.hr_organisation`, de huidige versie. |
 | `active_employees` | Het aantal verschillende `employee_id`'s met minstens één actief contract in deze eenheid of daaronder. |
 | `total_fte` | De som van de `fte` over de actieve contracten in deze eenheid of daaronder. |
