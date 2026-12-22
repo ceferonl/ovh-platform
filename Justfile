@@ -179,6 +179,10 @@ hhs-seed command:
 hhs-check-orchestration:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.orchestration_check
 
+# Check that every hhs-hr asset is a job and a dataset in Marquez.
+hhs-check-lineage:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
+
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Start the Compose stack on the Beelink, detached, with Traefik on SRDP_BIND_ADDRESS (default 127.0.0.1). See docs/demo/beelink-runbook.md.
