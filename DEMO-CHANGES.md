@@ -92,3 +92,4 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `tests/deploy/test_pinning.py` | controleert ook `spikes/*/compose.yml` | de spike-images staan ook op digest (#95) | nee |
 | `pyproject.toml` | `INP001` uit voor `spikes/**/*.py` | de stub-ontvanger is een los script in een eigen image (#95) | nee |
 | `docs/research/2026-12-22-camel-kafka-spike.md` | nieuw: spike-notitie | versies, resultaten per testgeval en aanbevolen instellingen (#95) | nee |
+| `tests/conftest.py` | de Postgres-fixture ruimt op met `docker rm -f -v` | Zonder `-v` blijft per testmodule een anoniem volume staan. Op de Beelink raakten daardoor de 2048 locks van Podman op en faalde `just beelink-up` (#29). | ja |
