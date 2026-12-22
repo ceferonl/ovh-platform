@@ -121,6 +121,7 @@ def test_stable_release_must_be_on_main() -> None:
     step = next(s for s in jobs["version"]["steps"] if "merge-base --is-ancestor" in s.get("run", ""))
     assert "if" not in step
     assert "grep -qx 'stable=true'" in step["run"]
+    assert "exit 1" in step["run"]
     assert "version" in jobs["build"]["needs"]
 
 

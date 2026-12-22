@@ -5,7 +5,8 @@ name: HHs release
 # Every image is pushed by digest, scanned, signed and attested, and only when
 # all of them pass do they get the version tag. The chart is pushed after the
 # images and signed. A version tag of an image or the chart never moves.
-# A stable tag must point at a commit on main. A release candidate may not.
+# A stable tag must point at a commit on main. A release candidate tag can
+# point at any commit.
 #
 # The Dockerfiles build on dhi.io, which needs a login. The DHI_USERNAME and
 # DHI_TOKEN repository secrets hold a Docker ID and a read-only access token.
@@ -163,7 +164,7 @@ jobs:
         with:
           name: digest-${{ matrix.name }}
           path: digests/${{ matrix.name }}
-          retention-days: 1
+          retention-days: 30
 
   # Runs only when every image passed. Tagging can't be atomic across a
   # registry, so it is idempotent instead: re-running it finishes a release.
@@ -232,6 +233,10 @@ jobs:
             if [ "$current" = "$digest" ]; then
               echo "$image:$VERSION already points at $digest"
               continue
+            fi
+            if [ -n "$current" ]; then
+              echo "::error::$image:$VERSION already points at $current, refusing to move a version tag."
+              exit 1
             fi
             skopeo copy --all --preserve-digests --retry-times 3 \
               "docker://$image@$digest" "docker://$image:$VERSION"

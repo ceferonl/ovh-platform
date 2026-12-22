@@ -373,8 +373,9 @@ Push a new version tag to fix this.
 
 ### Choosing the HHs images
 
-The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs images.
-It sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
+The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs API image.
+The release also publishes `hhs-hr`, but the chart does not use it yet (issue #130).
+The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
 The file is part of the chart package.
 Pull the chart of the release to get the file that matches it, then add the file with `-f`:
@@ -406,6 +407,7 @@ The chart fails the render when it does.
    Do this for `hhs-hr`, `srdp-hhs-api` and `charts/srdp-chart`.
 5. Run `gh run rerun <run-id> --failed`.
    The first `verify` job fails on the anonymous pull, because a new package is private.
+   The rerun needs the digest artifacts of that run, which stay for 30 days.
 
 ### Verify a release
 
