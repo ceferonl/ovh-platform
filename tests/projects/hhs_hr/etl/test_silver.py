@@ -391,6 +391,14 @@ def test_fte_bounds(bronze_tables):
     assert Decimal("1.2000") in split.valid["fte"].to_list()
 
 
+def test_fte_rounds_before_range_check(bronze_tables):
+    """Fte 0.00004 rounds to 0 in silver, so it is out of range."""
+    contracts = _contracts_with(bronze_tables, fte=[Decimal("0.00004")])
+    split = _clean_employments(bronze_tables, contracts)
+    assert split.rejected[RULE_COLUMN].to_list() == ["fte_out_of_range"]
+    assert (split.valid["fte"] > 0).all()
+
+
 def test_empty_cost_centre_is_valid(bronze_tables):
     """An empty cost centre is valid, with a null cost_centre_code."""
     split = _clean_employments(bronze_tables, _contracts_with(bronze_tables, kostenplaats=[""]))

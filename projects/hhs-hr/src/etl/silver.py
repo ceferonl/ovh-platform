@@ -267,7 +267,9 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
         "contract_type_unknown": pl.col("c_type").is_null(),
         "fte_missing": pl.col("fte").is_null(),
         # A null fte gives null, which counts as not violated: fte_missing covers it.
-        "fte_out_of_range": (pl.col("fte") <= 0) | (pl.col("fte") > FTE_MAX),
+        # The range applies to the value as silver stores it, rounded to the scale of FTE_DTYPE.
+        "fte_out_of_range": (pl.col("fte").round(FTE_DTYPE.scale) <= 0)
+        | (pl.col("fte").round(FTE_DTYPE.scale) > FTE_MAX),
         "start_date_missing": pl.col("startdatum").is_null(),
         # A null end or start date gives null: the open end is valid and a missing start has its own rule.
         "end_before_start": pl.col("einddatum") < pl.col("startdatum"),
