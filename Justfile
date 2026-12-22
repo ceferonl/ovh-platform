@@ -26,8 +26,8 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads last, after the HHs override.
-beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads last, after the HHs and pad D overrides.
+beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.padd.yml") == "true" { ":docker-compose.padd.yml" } else { "" }) + ":docker-compose.beelink.yml"
 # Staged prod rollout: apps that every partial stage leaves off.
 prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
@@ -161,6 +161,8 @@ docker-down:
 # SPDX-License-Identifier: MPL-2.0 (HHs demo recipes)
 # Explicit -f files make Compose ignore COMPOSE_FILE, so a local extra file goes in this variable.
 hhs_compose := "docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.hhs.yml"
+# Pad D: the HHs demo plus real CDC with Debezium and Kafka.
+padd_compose := hhs_compose + " -f docker-compose.padd.yml"
 # Login V2 picks http for a public host with "localhost" in it, see config/traefik/dynamic/hhs-login.yml.
 hhs_login_public_host := "auth." + uppercase(domain)
 
@@ -175,6 +177,18 @@ hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
 # Stop the HHs demo stack, including the services only the override defines.
 hhs-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
+
+# Start the HHs demo stack with the pad D override (Debezium and Kafka Connect). Pass -d to detach.
+padd-up *args: _refuse-stack-owner docker-tls docker-secrets
+	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{padd_compose}} up --build {{args}}
+
+# Stop the pad D stack, including the services only the overrides define.
+padd-down: _refuse-stack-owner
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{padd_compose}} down --remove-orphans
+
+# Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
+hhs-cdc-drop-slot:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
 
 # Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad or cdc-demo.
 hhs-seed command:

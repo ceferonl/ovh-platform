@@ -107,3 +107,9 @@ services:
     user: "0:0"
     volumes:
       - "../zitadel-admin/admin.pat:/zitadel-admin/admin.pat:ro,z"
+  kafka-init:
+    volumes:
+      - "./hhs-kafka-init.sh:/usr/local/bin/hhs-kafka-init.sh:ro,z"
+  hr-source-cdc-init:
+    volumes:
+      - "./hhs-cdc-source.sql:/etc/hhs/hhs-cdc-source.sql:ro,z"

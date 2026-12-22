@@ -22,6 +22,10 @@ HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
 # The HHs override requires these variables; synthetic test values.
 HHS_REQUIRED_ENV = {
     "HR_SOURCE_PASSWORD": "synthetic",
+    "HR_SOURCE_CDC_PASSWORD": "synthetic",
+    "KAFKA_ADMIN_PASSWORD": "synthetic",
+    "KAFKA_CDC_CONNECT_PASSWORD": "synthetic",
+    "KAFKA_CDC_READER_PASSWORD": "synthetic",
     "SRDP_PROJECT_ID": "000000000000000000",
     "SRDP_LOGIN_PUBLIC_HOST": "auth.SRDP.LOCALHOST",
 }
@@ -30,9 +34,9 @@ HHS_REQUIRED_ENV = {
 def beelink_files() -> list[Path]:
     """Return the Compose files that the Beelink recipes load, in order."""
     files = [COMPOSE_FILE, DEV_OVERRIDE_FILE]
-    hhs_file = DOCKER_DIR / "docker-compose.hhs.yml"
-    if hhs_file.exists():
-        files.append(hhs_file)
+    for name in ("docker-compose.hhs.yml", "docker-compose.padd.yml"):
+        if (DOCKER_DIR / name).exists():
+            files.append(DOCKER_DIR / name)
     return [*files, BEELINK_FILE]
 
 
