@@ -125,6 +125,13 @@ def test_stable_release_must_be_on_main() -> None:
     assert "version" in jobs["build"]["needs"]
 
 
+def test_main_check_uses_full_remote_ref() -> None:
+    """The main check fetches and compares refs/remotes/origin/main, which no tag can shadow."""
+    step = next(s for s in workflow()["jobs"]["version"]["steps"] if "merge-base --is-ancestor" in s.get("run", ""))
+    assert "+refs/heads/main:refs/remotes/origin/main" in step["run"]
+    assert '--is-ancestor "$GITHUB_SHA" refs/remotes/origin/main' in step["run"]
+
+
 def test_workflow_never_moves_a_version() -> None:
     """Tag refuses a moved image tag, chart refuses an existing version and reads only known errors as free."""
     assert "refusing to move a version tag" in job_scripts("tag")
