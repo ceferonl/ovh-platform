@@ -35,7 +35,8 @@ def test_graph_holds_all_layers(minimal_env):
         == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS
     )
     assert {k.asset_key for k in defs.resolve_asset_graph().asset_check_keys} == QUARANTINE_KEYS | {
-        dg.AssetKey(["gold", "hr_employee"])
+        dg.AssetKey(["gold", "hr_employee"]),
+        dg.AssetKey(["gold", "hr_organisation"]),
     }
 
 

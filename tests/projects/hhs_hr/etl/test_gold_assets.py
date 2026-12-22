@@ -4,6 +4,7 @@ from contextlib import closing
 import dagster as dg
 import psycopg2
 
+from etl.gold import TREE_CHECK_NAME, gold_hr_organisation
 from seed import source
 from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
 
@@ -27,7 +28,7 @@ def _count(settings: DuckLakeSettings, table: str) -> int:
 
 def test_chain_fills_gold(chain_defs, ducklake_settings):
     """After one run gold holds the valid rows and none of the rejected contracts."""
-    _materialize(chain_defs)
+    result = _materialize(chain_defs)
 
     assert _count(ducklake_settings, "gold.hr_contract") == 212
     assert _count(ducklake_settings, "gold.hr_employee") == 200
@@ -38,6 +39,15 @@ def test_chain_fills_gold(chain_defs, ducklake_settings):
         list(BAD_CONTRACT_IDS),
     )
     assert rejected == []
+    tree = [e for e in result.get_asset_check_evaluations() if e.check_name == TREE_CHECK_NAME]
+    assert [e.passed for e in tree] == [True]
+
+
+def test_tree_check_does_not_block():
+    """The tree check on gold.hr_organisation does not block downstream assets."""
+    (spec,) = gold_hr_organisation.check_specs
+    assert spec.name == TREE_CHECK_NAME
+    assert spec.blocking is False
 
 
 def test_mutate_fte_versions_gold(chain_defs, ducklake_settings, source_dsn):

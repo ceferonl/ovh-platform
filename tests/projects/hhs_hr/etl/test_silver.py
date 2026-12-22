@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import polars as pl
-from tests.projects.hhs_hr.etl.conftest import tied_version, with_version
+from tests.projects.hhs_hr.etl.conftest import tied_version, with_unit_value, with_version
 
 from etl.silver import (
     ORGANISATION_ID_NAMESPACE,
@@ -284,14 +284,18 @@ def test_parent_id_is_uuid_of_parent_code(bronze_tables):
 
 def test_unknown_manager_is_rejected(bronze_tables):
     """A manager id that is no valid person is rejected as manager_unknown."""
-    split = _clean_organisations(bronze_tables, _organisations(bronze_tables, leidinggevende_id=["999999"]))
+    split = _clean_organisations(
+        bronze_tables, with_unit_value(bronze_tables.organisation_units, "TEC-ICT", "leidinggevende_id", "999999")
+    )
     assert split.rejected[RULE_COLUMN].to_list() == ["manager_unknown"]
     assert split.valid.height == 20
 
 
 def test_missing_manager_is_rejected(bronze_tables):
     """A null manager id is rejected, because the manager must be a person."""
-    split = _clean_organisations(bronze_tables, _organisations(bronze_tables, leidinggevende_id=[None]))
+    split = _clean_organisations(
+        bronze_tables, with_unit_value(bronze_tables.organisation_units, "TEC-ICT", "leidinggevende_id", None)
+    )
     assert split.rejected[RULE_COLUMN].to_list() == ["manager_unknown"]
 
 
@@ -299,6 +303,38 @@ def test_unknown_parent_is_rejected(bronze_tables):
     """A parent id without a unit is rejected as parent_unknown."""
     split = _clean_organisations(bronze_tables, _organisations(bronze_tables, parent_id=[None, "XXX"]))
     assert split.rejected[RULE_COLUMN].to_list() == ["parent_unknown"]
+
+
+def test_invalid_parent_rejects_children(bronze_tables):
+    """Children of a unit without a valid version are parent_unknown; grandchildren stay valid."""
+    units = with_unit_value(bronze_tables.organisation_units, "DH", "kostenplaats", " ")
+    split = _clean_organisations(bronze_tables, units)
+    assert split.rejected[RULE_COLUMN].value_counts(sort=True).rows() == [
+        ("parent_unknown", 5),
+        ("cost_centre_missing", 1),
+    ]
+    assert split.valid.height == 15
+    valid_ids = set(split.valid["organisationId"].to_list())
+    assert not set(split.valid["parentId"].drop_nulls().to_list()) <= valid_ids
+
+
+def test_bad_manager_rejects_children(bronze_tables):
+    """A unit with an unknown manager has no valid version, so its children are parent_unknown."""
+    units = with_unit_value(bronze_tables.organisation_units, "DH", "leidinggevende_id", "999999")
+    split = _clean_organisations(bronze_tables, units)
+    assert split.rejected[RULE_COLUMN].value_counts(sort=True).rows() == [
+        ("parent_unknown", 5),
+        ("manager_unknown", 1),
+    ]
+    assert split.valid.height == 15
+
+
+def test_bad_parent_version_keeps_children(bronze_tables):
+    """A later invalid version of a parent keeps its children valid."""
+    units = with_version(bronze_tables.organisation_units, "org_unit_id", "TEC", {"kostenplaats": " "}, LATER)
+    split = _clean_organisations(bronze_tables, units)
+    assert split.rejected[RULE_COLUMN].to_list() == ["cost_centre_missing"]
+    assert split.valid.height == 21
 
 
 def test_unit_rules_apply_in_order(bronze_tables):
@@ -317,7 +353,9 @@ def test_unit_rules_apply_in_order(bronze_tables):
 
 def test_blank_cost_centre_is_rejected(bronze_tables):
     """A cost centre of only spaces is rejected as cost_centre_missing."""
-    split = _clean_organisations(bronze_tables, _organisations(bronze_tables, kostenplaats=[" "]))
+    split = _clean_organisations(
+        bronze_tables, with_unit_value(bronze_tables.organisation_units, "TEC-ICT", "kostenplaats", " ")
+    )
     assert split.rejected[RULE_COLUMN].to_list() == ["cost_centre_missing"]
 
 

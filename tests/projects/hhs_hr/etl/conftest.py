@@ -86,6 +86,16 @@ def with_version(
     return pl.concat([frame, copy])
 
 
+def with_unit_value(units: pl.DataFrame, code: str, column: str, value: str | None) -> pl.DataFrame:
+    """Return the units with `column` set to `value` for the unit with `org_unit_id == code`."""
+    return units.with_columns(
+        pl.when(pl.col("org_unit_id") == code)
+        .then(pl.lit(value, dtype=units.schema[column]))
+        .otherwise(pl.col(column))
+        .alias(column)
+    )
+
+
 def tied_version(
     frame: pl.DataFrame, key_column: str, key: str, changes: Mapping[str, str | Decimal | None]
 ) -> pl.DataFrame:

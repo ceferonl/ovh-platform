@@ -84,6 +84,10 @@ STATUS_FUTURE = "T"
 STATUS_LEFT = "U"
 STATUS_CHECK_NAME = "employment_status_matches_source"
 MISMATCH_COUNT_KEY = "mismatched"
+TREE_CHECK_NAME = "organisation_tree_is_valid"
+ROOT_COUNT_KEY = "root_count"
+CYCLE_UNITS_KEY = "cycle_units"
+CYCLE_SEPARATOR = ", "
 
 
 def current_rows(gold: pl.DataFrame) -> pl.DataFrame:
@@ -353,6 +357,51 @@ def status_check(employees: pl.DataFrame) -> dg.AssetCheckResult:
     )
 
 
+def cycle_units(units: pl.DataFrame) -> list[str]:
+    """Find the units that reach themselves through their parents.
+
+    Args:
+        units: Frame with `org_unit_id` and `parent_org_unit_id`, one row per unit.
+
+    Returns:
+        The sorted `org_unit_id` values of the units on a cycle.
+    """
+    if units.is_empty():
+        return []
+    parents = units.select(pl.col("org_unit_id").alias("ancestor"), pl.col("parent_org_unit_id").alias("next_ancestor"))
+    walk = units.select("org_unit_id", pl.col("parent_org_unit_id").alias("ancestor"))
+    found: list[pl.Series] = []
+    # After `units.height` steps a chain without a cycle has reached the top and the inner join drops it.
+    for _ in range(units.height):
+        found.append(walk.filter(pl.col("ancestor") == pl.col("org_unit_id"))["org_unit_id"])
+        walk = walk.join(parents, on="ancestor", how="inner").select(
+            "org_unit_id", pl.col("next_ancestor").alias("ancestor")
+        )
+        if walk.is_empty():
+            break
+    return sorted(set(pl.concat(found).to_list()))
+
+
+def tree_check(organisations: pl.DataFrame) -> dg.AssetCheckResult:
+    """Build the ERROR check result for the unit tree: one top unit and no cycle.
+
+    Args:
+        organisations: `gold.hr_organisation` rows; the current rows are checked.
+
+    Returns:
+        A result that passes with one top unit and no cycle.
+    """
+    units = current_rows(organisations)
+    root_count = units.filter(pl.col("parent_org_unit_id").is_null()).height
+    cycles = cycle_units(units)
+    return dg.AssetCheckResult(
+        check_name=TREE_CHECK_NAME,
+        passed=root_count == 1 and not cycles,
+        severity=dg.AssetCheckSeverity.ERROR,
+        metadata={ROOT_COUNT_KEY: root_count, CYCLE_UNITS_KEY: CYCLE_SEPARATOR.join(cycles)},
+    )
+
+
 def _silver_in(entity: str) -> dg.AssetIn:
     """Input of the valid silver table of an entity."""
     return dg.AssetIn(key=[SILVER_SCHEMA, f"hr_{entity}"])
@@ -363,12 +412,20 @@ def _gold_in(entity: str) -> dg.AssetIn:
     return dg.AssetIn(key=[GOLD_SCHEMA, f"hr_{entity}"])
 
 
-@dg.asset(key=[GOLD_SCHEMA, "hr_organisation"], ins={"organisations": _silver_in("organisation")})
-def gold_hr_organisation(organisations: pl.LazyFrame) -> dg.Output[pl.DataFrame]:
-    """Build `gold.hr_organisation` from `silver.hr_organisation`."""
+_ORGANISATION_KEY = dg.AssetKey([GOLD_SCHEMA, "hr_organisation"])
+
+
+@dg.asset(
+    key=_ORGANISATION_KEY,
+    ins={"organisations": _silver_in("organisation")},
+    check_specs=[dg.AssetCheckSpec(TREE_CHECK_NAME, asset=_ORGANISATION_KEY)],
+)
+def gold_hr_organisation(organisations: pl.LazyFrame) -> Iterator[dg.Output[pl.DataFrame] | dg.AssetCheckResult]:
+    """Build `gold.hr_organisation` from `silver.hr_organisation` and check its tree."""
     frame = build_organisations(organisations.collect())
     lineage = passthrough_lineage(frame.columns, dg.AssetKey([SILVER_SCHEMA, "hr_organisation"]), ORGANISATION_LINEAGE)
-    return dg.Output(frame, metadata=lineage)
+    yield dg.Output(frame, metadata=lineage)
+    yield tree_check(frame)
 
 
 @dg.asset(
