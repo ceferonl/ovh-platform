@@ -11,6 +11,7 @@
 
   <modules>
     <module>soap-contract</module>
+    <module>camel</module>
   </modules>
 
   <properties>
