@@ -61,14 +61,16 @@ def check_subscriber_cannot_publish(settings: GoldEventSettings) -> str | None:
     producer = confluent_kafka.Producer(
         {
             **kafka_client_config(settings, CHECK_CLIENT_ID),
-            "enable.idempotence": "true",
             "message.timeout.ms": str(TIMEOUT_SECONDS * 1000 - 1000),
             "error_cb": on_error,
         },
         logger=logger,
     )
-    producer.produce(TOPIC, value=b"access-check", on_delivery=on_delivery)
-    producer.flush(TIMEOUT_SECONDS)
+    try:
+        producer.produce(TOPIC, value=b"access-check", on_delivery=on_delivery)
+        producer.flush(TIMEOUT_SECONDS)
+    except KafkaException as err:
+        codes.append(err.args[0].code())
     if delivered:
         return "the message was published"
     return _verdict(codes, PUBLISH_DENIED, "no authorization failure")
@@ -122,7 +124,12 @@ def check_bad_password_is_denied(settings: GoldEventSettings) -> str | None:
     codes: list[int] = []
     wrong = settings.model_copy(update={"password": Secret(WRONG_PASSWORD)})
     admin = AdminClient(
-        {**kafka_client_config(wrong, CHECK_CLIENT_ID), "error_cb": lambda error: codes.append(error.code())}
+        {
+            **kafka_client_config(wrong, CHECK_CLIENT_ID),
+            "log_level": "0",
+            "error_cb": lambda error: codes.append(error.code()),
+        },
+        logger=logger,
     )
     try:
         admin.list_topics(timeout=TIMEOUT_SECONDS)
