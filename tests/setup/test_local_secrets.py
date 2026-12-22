@@ -436,3 +436,232 @@ def test_set_env_keeps_the_rest() -> None:
 
     assert local_secrets.env_value(text, "OAUTH2_PROXY_CLIENT_ID") == "older"
     assert new == "A=1\nOAUTH2_PROXY_CLIENT_ID=old\n# note\nOAUTH2_PROXY_CLIENT_ID=c1\nOAUTH2_PROXY_CLIENT_SECRET=s1\n"
+
+
+# The searches that always find the one project and app of the fake.
+SEARCHES = {"projects/_search": {"result": [{"id": "p1"}]}, "projects/p1/apps/_search": {"result": [{"id": "a1"}]}}
+
+
+class FakeHhsZitadel:
+    """Answers the management and admin API calls of the HHs demo setup from in-memory state."""
+
+    def __init__(self) -> None:  # noqa: D107
+        self.project: dict = {"id": "p1", "name": "srdp", "projectRoleCheck": True}
+        self.roles: list[str] = []
+        self.app: dict = {"clientId": "c1", "redirectUris": ["https://api.example.test/oauth2/callback"]}
+        self.users: dict[str, dict] = {}
+        self.grants: dict[str, list[str]] = {}
+        self.idps: list[str] = []
+        self.login_idps: list[str] = []
+        self.writes: list[tuple[str, str]] = []
+        self.secrets = 0
+
+    def management(self, method: str, path: str, body: dict | None) -> dict:
+        """Answer a management API call."""
+        if method != "GET" and not path.endswith("_search"):
+            self.writes.append((method, path))
+        if path in SEARCHES:
+            return SEARCHES[path]
+        parts = path.split("/")
+        answer = (
+            self._project(method, parts, body or {})
+            if parts[0] == "projects"
+            else self._user(method, parts, body or {})
+        )
+        if answer is None:
+            raise AssertionError((method, path))
+        return answer
+
+    def _project(self, method: str, parts: list[str], body: dict) -> dict | None:
+        """Answer a call on the project, its roles or its app."""
+        match method, parts:
+            case "GET", ["projects", "p1"]:
+                return {"project": self.project}
+            case "PUT", ["projects", "p1"]:
+                self.project = {"id": "p1", **body}
+            case "POST", ["projects", "p1", "roles", "_search"]:
+                return {"result": [{"key": key} for key in self.roles]}
+            case "POST", ["projects", "p1", "roles"]:
+                self.roles.append(body["roleKey"])
+            case "GET", ["projects", "p1", "apps", "a1"]:
+                return {"app": {"oidcConfig": self.app}}
+            case "PUT", ["projects", "p1", "apps", "a1", "oidc_config"]:
+                self.app = {"clientId": "c1", **body}
+            case _:
+                return None
+        return {}
+
+    def _user(self, method: str, parts: list[str], body: dict) -> dict | None:
+        """Answer a call on the users, their secrets or their grants."""
+        match method, parts:
+            case "POST", ["users", "_search"]:
+                query = body["queries"][0]
+                name = query.get("userNameQuery", {}).get("userName") or query["emailQuery"]["emailAddress"]
+                return {"result": [{"id": uid} for uid, user in self.users.items() if name in user.values()]}
+            case "POST", ["users", "machine"]:
+                uid = f"u{len(self.users) + 1}"
+                self.users[uid] = {"userName": body["userName"], "accessTokenType": body["accessTokenType"]}
+                return {"userId": uid}
+            case "PUT", ["users", uid, "secret"]:
+                self.secrets += 1
+                return {"clientId": self.users[uid]["userName"], "clientSecret": f"secret{self.secrets}"}
+            case "POST", ["users", "grants", "_search"]:
+                uid = body["queries"][0]["userIdQuery"]["userId"]
+                return {"result": [{"id": f"g-{uid}", "roleKeys": self.grants[uid]}] if uid in self.grants else []}
+            case ("POST", ["users", uid, "grants"]) | ("PUT", ["users", uid, "grants", _]):
+                self.grants[uid] = body["roleKeys"]
+            case _:
+                return None
+        return {}
+
+    def admin(self, method: str, path: str, body: dict | None) -> dict:
+        """Answer an admin API call."""
+        body = body or {}
+        if not path.endswith("_search"):
+            self.writes.append((method, path))
+        match method, path:
+            case "POST", "idps/templates/_search":
+                return {"result": [{"id": idp} for idp in self.idps]}
+            case "POST", "idps/azure":
+                self.idp_body = body
+                self.idps.append("idp1")
+                return {"id": "idp1"}
+            case "POST", "policies/login/idps/_search":
+                return {"result": [{"idpId": idp} for idp in self.login_idps]}
+            case "POST", "policies/login/idps":
+                self.login_idps.append(body["idpId"])
+                return {}
+        raise AssertionError((method, path))
+
+
+ENTRA = "ENTRA_TENANT_ID=t1\nENTRA_CLIENT_ID_ZITADEL=e1\nENTRA_CLIENT_SECRET_ZITADEL=es1\n"
+
+
+def test_hhs_setup_gives_roles_to_the_token() -> None:
+    """A fresh project gets role assertion, the role and roles in the access token of oauth2-proxy."""
+    zitadel = FakeHhsZitadel()
+
+    setup = local_secrets.provision_hhs(zitadel.management, "", None)
+
+    assert setup.project_id == "p1"
+    assert zitadel.project["projectRoleAssertion"] is True
+    assert zitadel.project["projectRoleCheck"] is True
+    assert zitadel.roles == ["hr-reader"]
+    assert zitadel.app["accessTokenRoleAssertion"] is True
+    assert zitadel.app["redirectUris"] == ["https://api.example.test/oauth2/callback"]
+
+
+def test_hhs_accounts_get_jwts_and_one_role() -> None:
+    """Both service accounts get JWTs and a stored secret, and only the client gets hr-reader."""
+    zitadel = FakeHhsZitadel()
+
+    setup = local_secrets.provision_hhs(zitadel.management, "", None)
+
+    assert {u["userName"]: u["accessTokenType"] for u in zitadel.users.values()} == {
+        "hhs-demo-client": "ACCESS_TOKEN_TYPE_JWT",
+        "hhs-demo-norole": "ACCESS_TOKEN_TYPE_JWT",
+    }
+    assert zitadel.grants == {"u1": ["hr-reader"]}
+    assert setup.accounts == (
+        "CLIENT_ID_WITH_ROLE=hhs-demo-client\nCLIENT_SECRET_WITH_ROLE=secret1\n"
+        "CLIENT_ID_NO_ROLE=hhs-demo-norole\nCLIENT_SECRET_NO_ROLE=secret2\n"
+    )
+
+
+def test_hhs_rerun_writes_nothing() -> None:
+    """A second run with the stored secrets finds every setting and makes no second role, account or grant."""
+    zitadel = FakeHhsZitadel()
+    first = local_secrets.provision_hhs(zitadel.management, "", None)
+    zitadel.writes.clear()
+
+    second = local_secrets.provision_hhs(zitadel.management, first.accounts, None)
+
+    assert zitadel.writes == []
+    assert second.accounts == first.accounts
+
+
+def test_hhs_missing_secret_is_regenerated() -> None:
+    """An existing account whose secret is not stored gets a new one, and the other keeps its secret."""
+    zitadel = FakeHhsZitadel()
+    first = local_secrets.provision_hhs(zitadel.management, "", None)
+    stored = local_secrets.set_env(first.accounts, {"CLIENT_SECRET_NO_ROLE": ""})
+
+    second = local_secrets.provision_hhs(zitadel.management, stored, None)
+
+    assert local_secrets.env_value(second.accounts, "CLIENT_SECRET_WITH_ROLE") == "secret1"
+    assert local_secrets.env_value(second.accounts, "CLIENT_SECRET_NO_ROLE") == "secret3"
+
+
+def test_hhs_new_account_replaces_stored_secret() -> None:
+    """A Zitadel without the accounts, such as after a new database, replaces the stored secrets."""
+    zitadel = FakeHhsZitadel()
+    stored = "CLIENT_ID_WITH_ROLE=hhs-demo-client\nCLIENT_SECRET_WITH_ROLE=old\n"
+
+    setup = local_secrets.provision_hhs(zitadel.management, stored, None)
+
+    assert local_secrets.env_value(setup.accounts, "CLIENT_SECRET_WITH_ROLE") == "secret1"
+
+
+def test_hhs_entra_user_gets_role_once_known() -> None:
+    """The Entra user gets hr-reader once Zitadel knows it, and a user that never signed in is skipped."""
+    zitadel = FakeHhsZitadel()
+    local_secrets.provision_hhs(zitadel.management, "", "hr-demo@tenant.test")
+    assert set(zitadel.grants) == {"u1"}
+
+    zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
+    local_secrets.provision_hhs(zitadel.management, "", "hr-demo@tenant.test")
+
+    assert zitadel.grants["e1"] == ["hr-reader"]
+
+
+def test_hhs_grant_without_role_gets_it() -> None:
+    """An account with a grant on the project but without hr-reader gets the role added."""
+    zitadel = FakeHhsZitadel()
+    zitadel.users["u1"] = {"userName": "hhs-demo-client", "accessTokenType": "ACCESS_TOKEN_TYPE_JWT"}
+    zitadel.grants["u1"] = ["other"]
+
+    local_secrets.provision_hhs(zitadel.management, "", None)
+
+    assert zitadel.grants["u1"] == ["other", "hr-reader"]
+
+
+def test_entra_idp_is_made_without_auto_creation() -> None:
+    """The Microsoft IdP gets the tenant and verified email, no automatic creation, and a place on the login."""
+    zitadel = FakeHhsZitadel()
+
+    local_secrets.ensure_entra_idp(zitadel.admin, ENTRA)
+
+    assert zitadel.idp_body["tenant"] == {"tenantId": "t1"}
+    assert zitadel.idp_body["clientId"] == "e1"
+    assert zitadel.idp_body["emailVerified"] is True
+    assert zitadel.idp_body["providerOptions"]["isAutoCreation"] is False
+    assert zitadel.login_idps == ["idp1"]
+
+
+def test_entra_idp_rerun_writes_nothing() -> None:
+    """A second run finds the IdP on the login screen and changes nothing."""
+    zitadel = FakeHhsZitadel()
+    local_secrets.ensure_entra_idp(zitadel.admin, ENTRA)
+    zitadel.writes.clear()
+
+    local_secrets.ensure_entra_idp(zitadel.admin, ENTRA)
+
+    assert zitadel.writes == []
+
+
+def test_compose_hhs_saves_project_and_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The project ID replaces the placeholder in .env, and the secrets file is private."""
+    zitadel = FakeHhsZitadel()
+    env = tmp_path / "docker" / ".env"
+    env.parent.mkdir()
+    env.write_text("A=1\nSRDP_PROJECT_ID=placeholder\n")
+    secrets_dir = tmp_path / "config"
+    secrets_dir.mkdir()
+    monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_args: zitadel.management)
+
+    local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
+
+    assert env.read_text() == "A=1\nSRDP_PROJECT_ID=p1\n"
+    accounts = secrets_dir / "zitadel-service-accounts.secrets"
+    assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
+    assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_NO_ROLE") == "hhs-demo-norole"
