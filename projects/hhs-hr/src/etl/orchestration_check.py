@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Check that the daemon ran the chain schedule and that the run-status sensor fired."""
+
+import json
+import logging
+import sys
+import urllib.request
+from typing import NotRequired, TypedDict
+
+from pydantic import BaseModel
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from etl.orchestration import CHAIN_SCHEDULE_NAME, RUN_SUCCESS_SENSOR_NAME
+
+logger = logging.getLogger(__name__)
+
+CODE_LOCATION_NAME = "hhs-hr"
+REPOSITORY_NAME = "__repository__"
+SCHEDULE_TAG_KEY = "dagster/schedule_name"
+SENSOR_TICK_LIMIT = 10
+REQUEST_TIMEOUT_SECONDS = 30
+
+RUNS_QUERY = (
+    "query { runsOrError(filter: {tags: [{key: "
+    f'"{SCHEDULE_TAG_KEY}", value: "{CHAIN_SCHEDULE_NAME}"'
+    "}], statuses: [SUCCESS]}, limit: 1) "
+    "{ ... on Runs { results { runId } } ... on PythonError { message } } }"
+)
+SENSOR_TICKS_QUERY = (
+    "query { sensorOrError(sensorSelector: {"
+    f'repositoryLocationName: "{CODE_LOCATION_NAME}", '
+    f'repositoryName: "{REPOSITORY_NAME}", '
+    f'sensorName: "{RUN_SUCCESS_SENSOR_NAME}"'
+    "}) { ... on Sensor { sensorState { "
+    f"ticks(limit: {SENSOR_TICK_LIMIT}, statuses: [SUCCESS]) {{ tickId }}"
+    " } } ... on PythonError { message } } }"
+)
+
+
+class GraphQLError(TypedDict):
+    """One entry of the GraphQL `errors` list."""
+
+    message: str
+
+
+class GraphQLResponse(TypedDict):
+    """Body of a GraphQL response."""
+
+    data: NotRequired[dict[str, dict[str, object]] | None]
+    errors: NotRequired[list[GraphQLError] | None]
+
+
+class OrchestrationCheckError(Exception):
+    """The webserver returned an error or an unexpected response."""
+
+
+class CheckSettings(BaseSettings):
+    """Settings of the orchestration check."""
+
+    model_config = SettingsConfigDict(env_prefix="HHS_CHECK_")
+
+    graphql_url: str = "http://dagster-webserver:3000/graphql"
+
+
+class OrchestrationEvidence(BaseModel):
+    """Evidence that the daemon ran the schedule and the sensor."""
+
+    scheduled_run_id: str | None
+    sensor_tick_ids: list[str]
+
+    @property
+    def missing(self) -> list[str]:
+        """Describe each piece of evidence that is absent.
+
+        Returns:
+            One line per missing piece of evidence.
+        """
+        lines: list[str] = []
+        if self.scheduled_run_id is None:
+            lines.append(f"no successful run started by schedule {CHAIN_SCHEDULE_NAME}")
+        if not self.sensor_tick_ids:
+            lines.append(f"no successful tick of sensor {RUN_SUCCESS_SENSOR_NAME}")
+        return lines
+
+
+def _result(response: GraphQLResponse, field: str) -> dict[str, object]:
+    errors = response.get("errors")
+    if errors:
+        messages = "; ".join(error["message"] for error in errors)
+        msg = f"GraphQL error in {field}: {messages}"
+        raise OrchestrationCheckError(msg)
+    data = response.get("data")
+    result = data.get(field) if data else None
+    if result is None:
+        msg = f"GraphQL response has no data for {field}"
+        raise OrchestrationCheckError(msg)
+    if "message" in result:
+        msg = f"GraphQL {field} returned an error: {result['message']}"
+        raise OrchestrationCheckError(msg)
+    return result
+
+
+def parse_evidence(runs_response: GraphQLResponse, ticks_response: GraphQLResponse) -> OrchestrationEvidence:
+    """Build the evidence from the two GraphQL responses.
+
+    Args:
+        runs_response: Response to `RUNS_QUERY`.
+        ticks_response: Response to `SENSOR_TICKS_QUERY`.
+
+    Returns:
+        The run id and the tick ids that the responses hold.
+
+    Raises:
+        OrchestrationCheckError: A response holds an error or lacks the expected data.
+    """
+    runs = _result(runs_response, "runsOrError").get("results")
+    sensor_state = _result(ticks_response, "sensorOrError").get("sensorState")
+    if not isinstance(runs, list) or not isinstance(sensor_state, dict):
+        msg = "GraphQL response lacks results or sensorState"
+        raise OrchestrationCheckError(msg)
+    ticks = sensor_state.get("ticks")
+    if not isinstance(ticks, list):
+        msg = "GraphQL response lacks sensorState.ticks"
+        raise OrchestrationCheckError(msg)
+    return OrchestrationEvidence(
+        scheduled_run_id=str(runs[0]["runId"]) if runs else None,
+        sensor_tick_ids=[str(tick["tickId"]) for tick in ticks],
+    )
+
+
+def _post(url: str, query: str) -> GraphQLResponse:
+    request = urllib.request.Request(  # noqa: S310
+        url,
+        data=json.dumps({"query": query}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:  # noqa: S310
+        body: GraphQLResponse = json.load(response)
+    return body
+
+
+def main() -> None:
+    """Query the webserver, write the evidence and exit 1 when evidence is missing."""
+    settings = CheckSettings()
+    try:
+        evidence = parse_evidence(
+            _post(settings.graphql_url, RUNS_QUERY),
+            _post(settings.graphql_url, SENSOR_TICKS_QUERY),
+        )
+    except (OSError, OrchestrationCheckError) as err:
+        logger.exception("Orchestration check failed")
+        raise SystemExit(1) from err
+    sys.stdout.write(f"scheduled run: {evidence.scheduled_run_id}\n")
+    sys.stdout.write(f"sensor ticks: {', '.join(evidence.sensor_tick_ids)}\n")
+    for line in evidence.missing:
+        sys.stdout.write(f"MISSING: {line}\n")
+    if evidence.missing:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    main()
