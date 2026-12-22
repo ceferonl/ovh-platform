@@ -127,6 +127,11 @@ Zo'n run kan botsen met `seed reset`, en dan faalt een doorloop door toeval.
 De sensor `hhs_hr_run_success_sensor` start geen runs; hij logt alleen (`projects/hhs-hr/src/etl/orchestration.py:45-56`).
 De suite laat hem daarom met rust.
 
+De sensor `hhs_hr_freshness_sensor` uit #27 start wel runs (`projects/hhs-hr/src/etl/freshness.py:24-28`).
+Hij vraagt een run aan met alleen de freshness checks, zodra een check nooit liep, over tijd is of faalde nadat het asset opnieuw is gematerialiseerd.
+Zo'n run raakt geen tabel en botst dus niet met `seed reset`.
+De suite laat ook deze sensor met rust, en telt zijn runs niet als vreemd (§8).
+
 Een fixture met scope `session` pauzeert alleen de schedule:
 
 1. Vraag het id van de schedule op via `scheduleOrError` en stop hem met `stopRunningSchedule`.
@@ -316,6 +321,7 @@ Dagster geeft elke run de tag `.dagster/repository`, met de waarde `__repository
   Duurt dat langer dan de run-timeout, dan stopt de suite vóór `seed reset`, met het run-id en de jobnaam.
 - **Tijdens de doorloop** vraagt `materialize` na elke run de runs op die na de pauze zijn aangemaakt.
   Staat er een run tussen die de suite niet zelf startte, dan faalt de stap met `another session uses the stack` en het vreemde run-id.
+  Een run met de tag `dagster/sensor_name` = `hhs_hr_freshness_sensor` telt niet als vreemd, want die sensor uit #27 start hem zelf (§4.3).
 
 Deze controle ziet geen seed-commando of herstart van een andere sessie.
 Een vreemd seed-commando laat meestal een volgende stap falen, omdat elk commando de toestand van de bron controleert.
@@ -429,7 +435,7 @@ Er komt geen wijziging aan de Compose-bestanden en geen nieuwe image.
 | Z1 | GraphQL via `docker exec` in `srdp-dagster-code-hhs` | De login blijft dicht en Compose blijft ongewijzigd. De bestaande check gebruikt dezelfde weg. |
 | Z2 | Vaste containernamen in plaats van `docker compose exec` | Compose heeft per host andere bestanden en een `.env` nodig, en de namen liggen al vast. |
 | Z3 | De schedule pauzeren en daarna terugzetten op de stand uit de code | Een geplande run kan met `seed reset` botsen. Terugzetten op de code herstelt ook een afgebroken doorloop. |
-| Z4 | De sensoren niet aanraken | De bestaande sensor start geen runs. |
+| Z4 | De sensoren niet aanraken, en runs van `hhs_hr_freshness_sensor` niet als vreemd tellen | `hhs_hr_run_success_sensor` start geen runs. De freshness-sensor start alleen runs met checks, en die raken geen tabel. |
 | Z5 | Goud, platinum en quarantaine lezen met de lezersrol van de API-container | De API geeft geen SCD2-historie en geen quarantaine. De lezersrol kan niets wijzigen. |
 | Z6 | Tellen op de tag van de code location om vreemde runs te vinden | Dit werkt zonder de lock uit #72. |
 | Z7 | `since` uit de klok van een container | De klok van een Mac kan afwijken van die van de Docker-VM. |
