@@ -1244,6 +1244,15 @@ def test_first_admin_must_change_password(values_files: tuple[str, ...], *, requ
     assert yaml.safe_load(config)["FirstInstance"]["Org"]["Human"]["PasswordChangeRequired"] is required
 
 
+@pytest.mark.parametrize(
+    "values_files", [("values.yaml",), ("values-prod.example.yaml",), ("values.yaml", "values-local.yaml")]
+)
+def test_self_registration_is_off(values_files: tuple[str, ...]) -> None:
+    """Every install creates its Zitadel instance without self-registration."""
+    config = find(render(*values_files), "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"]
+    assert yaml.safe_load(config)["DefaultInstance"]["LoginPolicy"]["AllowRegister"] is False
+
+
 def test_one_code_location_name_everywhere(local: list[Manifest]) -> None:
     """The chart, the Compose workspace and the API default name the same Dagster code location."""
     chart_name = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["dagster"]["dagster-user-deployments"][

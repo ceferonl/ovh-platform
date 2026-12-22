@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+# Replay the dead-letter topic: put each record back on the main topic, unchanged, then commit.
+- route:
+    id: replay-dlt
+    from:
+      uri: kafka:srdp.gold.materialized.dlt
+      parameters:
+        groupId: "{{env:SPIKE_GROUP:camel-spike-replay-dlt}}"
+      steps:
+        - log: "replay ce_id=${header.ce_id}"
+        - to: kafka:srdp.gold.materialized
+        - process:
+            ref: manualCommit

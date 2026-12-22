@@ -90,9 +90,13 @@ DuckDB toont het in `duckdb_databases()` en in catalogusfouten (spec:126).
 
 **Oplossing.**
 Zet geen exceptiontekst in een API-response.
-Is upstream PR #208 vóór F5 gemerged, dan neemt de demo commit `8f928a0` over met een cherry-pick (spec:126).
-Die voorwaarde is nog open.
+Was SRDP-PR 208 vóór P11 gemerged, dan had de demo commit `8f928a0` overgenomen met een cherry-pick (spec:126).
+Die voorwaarde is niet uitgekomen.
+Op 22 december 2026 is SRDP-PR 208 nog open en niet gemerged, en P11 is diezelfde dag gemerged.
 Commit `8f928a0` staat alleen op de upstream-branch `fix/ducklake-catalog-secret` en is niet toegepast in deze kopie.
+Een proef-cherry-pick op P11 botst alleen tekstueel met de constante van de pool-fix, en een 3-way-apply lost dat op.
+Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/projects/hhs_hr` groen.
+Issue #34 houdt de status en de mogelijke feedback bij.
 
 ### LazyFrame-crash
 

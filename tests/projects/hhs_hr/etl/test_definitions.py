@@ -20,6 +20,11 @@ QUARANTINE_KEYS = {dg.AssetKey(["quarantine", f"hr_{entity}"]) for entity in ("p
 GOLD_KEYS = {dg.AssetKey(["gold", f"hr_{entity}"]) for entity in ("organisation", "contract", "employee")}
 PLATINUM_KEYS = {dg.AssetKey(["platinum", "fte_per_ou"])}
 ODS_KEYS = {dg.AssetKey("gold_ods")}
+CDC_KEYS = {
+    dg.AssetKey([layer, f"hr_cdc_{table}"])
+    for layer in ("bronze", "silver")
+    for table in ("organisation_unit", "employee", "contract")
+}
 
 
 def _load_defs() -> dg.Definitions:
@@ -88,3 +93,14 @@ def test_gold_ods_opts_out_of_default_io_manager(minimal_env):
     graph = _load_defs().resolve_asset_graph()
 
     assert graph.get(dg.AssetKey("gold_ods")).io_manager_key == "gold_ods_postgres"
+
+
+def test_cdc_assets_come_with_the_broker(cdc_env):
+    """With HR_CDC_BOOTSTRAP_SERVERS set, the definitions also hold the bronze and silver CDC keys."""
+    defs = _load_defs()
+
+    dg.Definitions.validate_loadable(defs)
+    assert (
+        set(defs.resolve_asset_graph().get_all_asset_keys())
+        == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS | CDC_KEYS
+    )

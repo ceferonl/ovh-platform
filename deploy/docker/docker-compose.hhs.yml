@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # Override for the HHs demo: the hhs-hr code location, the HR source database,
-# a larger Postgres connection limit, and the hhs-hr API image.
+# a larger Postgres connection limit, the hhs-hr API image, and the Kafka broker.
 # Start with `just hhs-up`; it also loads docker-compose.override.yml.
 services:
   postgres:
@@ -16,6 +16,10 @@ services:
   hr-source:
     image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
     container_name: srdp-hr-source
+    # Logical replication for Debezium in docker-compose.pad-d.yml. It stays on without
+    # that overlay, because Postgres refuses to start with a logical slot and a lower
+    # wal_level. The cap ends a slot that holds more WAL than 1 GB.
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_slot_wal_keep_size=1GB"]
     environment:
       POSTGRES_DB: hr
       POSTGRES_USER: hr
@@ -68,6 +72,80 @@ services:
     depends_on:
       hr-source:
         condition: service_healthy
+
+  # One KRaft node with SASL/PLAIN and ACLs, see
+  # docs/specs/2026-12-22-issue-30-kafka-eventing-design.md §6 and §8. The cdc
+  # principals belong to pad D (docker-compose.pad-d.yml). No service depends on
+  # kafka, so a Kafka failure does not stop the rest of the demo.
+  kafka:
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    container_name: srdp-kafka
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_NODE_ID: "1"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+      KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="admin" password="${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+        user_admin="${KAFKA_ADMIN_PASSWORD}"
+        user_cdc-connect="${KAFKA_CDC_CONNECT_PASSWORD:?set it in deploy/docker/.env}"
+        user_cdc-reader="${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}";
+      KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="admin" password="${KAFKA_ADMIN_PASSWORD}" user_admin="${KAFKA_ADMIN_PASSWORD}";
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:admin
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
+      KAFKA_LOG_DIRS: /opt/kafka/logs
+      KAFKA_HEAP_OPTS: -Xmx256m -Xms256m
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+      KAFKA_GC_LOG_OPTS: -Xlog:disable -Xlog:all=warning:stderr
+    volumes:
+      - kafka-data:/opt/kafka/logs
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+  # Creates the topics, then the ACLs, as admin. It retries until the broker answers.
+  kafka-init:
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    container_name: srdp-kafka-init
+    entrypoint: ["bash", "/usr/local/bin/hhs-kafka-init.sh"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      KAFKA_ADMIN_PASSWORD: "${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+    volumes:
+      - ./hhs-kafka-init.sh:/usr/local/bin/hhs-kafka-init.sh:ro
+    restart: on-failure
 
   dagster-webserver:
     command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "/app/config/dagster/workspace.hhs.yaml"]
@@ -169,3 +247,5 @@ volumes:
   hr-source-data:
   dlt-state:
     name: srdp-dlt-state
+  kafka-data:
+    name: srdp-kafka-data
