@@ -1,0 +1,397 @@
+# Pad C: productie-inrichting op OVHcloud (ontwerp)
+
+*Ontwerp voor milestone 1, "Pad C: productie-inrichting op OVHcloud", 22 december 2026.
+Bouwt voort op pad B (`docs/specs/2026-12-21-issue-55-ovhcloud-deployment-design.md`, ADR 0020) en neemt de bedoeling van ADR 0019 over.*
+
+## Kern
+
+- **Doel:** het dataplatform (bron, lakehouse en API op Gold) draait in drie omgevingen op OVHcloud, elk in een eigen netwerk, met beheer alleen over een privé-pad en SRDP zelf via Flux uit git.
+- **Waarom:** pad B is bewust één publieke omgeving voor de demo. Zodra de HHs echte data of een publieke URL wil, is een inrichting nodig met grenzen per omgeving, managed state en een gecontroleerde weg voor wijzigingen. Pad D (#104) bouwt zijn integratieclusters op dezelfde netwerk- en Flux-opzet.
+- **Cluster:** OVHcloud Managed Kubernetes Service (MKS) op het plan `standard`, met private nodes. De SecNumCloud-toets (§1) laat zien dat MKS buiten de kwalificatie valt, en dat is voor pad C aanvaardbaar.
+- **Indeling:** een hub-project plus één Public Cloud-project per omgeving (dev, stage, prod), elk met een eigen vRack, state en serviceaccount.
+- **Beheerpad:** een Headscale-mesh met een mesh-router per omgeving, en een tweede Traefik voor de operator-routes.
+- **Infrastructuurwijzigingen:** Atlantis op een VM in het hub-project.
+- **Upstream:** pad C wacht niet op een multi-cloud-laag van upstream SRDP.
+- **Pad B blijft:** de bestaande stack in `deploy/opentofu/ovhcloud/` blijft de goedkope demo-route. Pad C komt ernaast.
+- **Workloads:** pad C draait de SRDP-chart plus de HHs-onderdelen `hr-source`, `hhs-hr` en de OEAPI-API. Ze komen uit een eigen release van deze repo.
+- **Domein:** het domein is `platform.cefero.nl`. Het wijst naar een DNS-zone bij OVHcloud.
+- **Goedkeuring:** de maintainer keurt elke wijziging aan prod goed. Dev en stage gaan zonder review.
+- **Kosten:** dev blijft draaien. Stage en prod gaan na hun verificatie weer weg en komen met dezelfde stappen terug.
+
+## 1. SecNumCloud-toets
+
+De milestone vraagt deze toets eerst, omdat een ander cluster dan MKS de hele OpenTofu-laag zou veranderen.
+
+### Uitkomst per dienst
+
+Stand op 22 december 2026, uit secundaire bronnen en de productpagina's van OVHcloud.
+De kwalificatielijst van ANSSI zelf gaf bij het uitlezen een lege pagina en is dus niet gecontroleerd.
+
+| Dienst die pad C gebruikt | SecNumCloud | Bron |
+|---|---|---|
+| Managed Kubernetes Service (MKS) | Niet gekwalificeerd. Op SNC Cloud Platform staat managed Kubernetes op "coming soon" | [Qovery](https://www.qovery.com/blog/numspot-ovhcloud-scaleway-secnumcloud-sovereign-cloud-comparison), [OVHcloud SNC](https://www.ovhcloud.com/en/solutions/uc-secnumcloud-environment/) |
+| Public Cloud Databases (PostgreSQL) | Niet gekwalificeerd, "coming soon" op SNC Cloud Platform | [OVHcloud SNC](https://www.ovhcloud.com/en/solutions/uc-secnumcloud-environment/) |
+| Object Storage | Beschikbaar op SNC Cloud Platform. De Public Cloud-variant die pad B gebruikt valt erbuiten | [OVHcloud SNC](https://www.ovhcloud.com/en/solutions/uc-secnumcloud-environment/) |
+| vRack, Gateway, Load Balancer | Netwerkdiensten staan op "coming soon" op SNC Cloud Platform | [OVHcloud SNC](https://www.ovhcloud.com/en/solutions/uc-secnumcloud-environment/) |
+| Secret Manager (OKMS), Managed Private Registry | Geen SecNumCloud-status gevonden | Idem |
+| Instances (voor Headscale, routers, Atlantis) | Gewone Public Cloud-instances vallen erbuiten | Idem |
+
+De gekwalificeerde OVHcloud-diensten zijn Bare Metal Pod, Hosted Private Cloud (VMware) en, sinds september 2026, SNC Cloud Platform ([OVHcloud Q3 FY26](https://www.ovhcloud.com/en-gb/lp/quarterly-product-update-q3-fy26/), [Bare Metal Pod](https://www.ovhcloud.com/en/bare-metal/secnumcloud/)).
+De bronnen spreken elkaar tegen over SNC Cloud Platform: OVHcloud noemt het gekwalificeerd, en Qovery (oktober 2026) ziet het nog als "en cours" in de ANSSI-catalogus.
+SNC Cloud Platform bestel je via sales.
+
+### Gevolg voor pad C
+
+Een gekwalificeerde clusterlaag kan vandaag alleen met een eigen Kubernetes-distributie op SNC-instances of Bare Metal Pod.
+Dat botst met de no-go "geen eigen Kubernetes-distributie" en voegt etcd-beheer, upgrades en een salestraject toe.
+SecNumCloud is een Frans kader, en de onderzoeksnotitie noemt het DICTU Toetsingsinstrument als het kader voor de HHs (`docs/research/2026-12-20-eu-soevereiniteit-srdp-tooling.md:328-342`).
+Pad C draait op synthetische data.
+
+Daarom kiest de maintainer MKS.
+De ADR van pad C legt vast dat SecNumCloud geen eis is zolang er synthetische data draait, en dat de clusterlaag een eigen OpenTofu-module is.
+Wordt managed Kubernetes op SNC Cloud Platform gekwalificeerd, of besluit de HHs tot echte data, dan wisselt alleen die module en de regio.
+De ADR vult daarnaast de vijftien DICTU-criteria in voor de diensten uit de tabel hierboven, zoals de onderzoeksnotitie vraagt (`docs/research/2026-12-20-eu-soevereiniteit-srdp-tooling.md:379-390`).
+
+## 2. Beslissingen
+
+| # | Beslissing | Waarom |
+|---|---|---|
+| C1 | MKS op plan `standard` met `disable_public_networking = true`, private nodes in een vRack-subnet en een eigen `ovh_cloud_gateway` per omgeving | Maintainer-besluit na §1. `disable_public_networking` en `use_user_gateway` bestaan alleen op `standard` (Context7, `/ovh/terraform-provider-ovh`, `docs/resources/cloud_project_kube.md`). Pad B draait `free` (`deploy/opentofu/ovhcloud/variables.tf`, `kube_plan`) |
+| C2 | Een hub-project plus één Public Cloud-project per omgeving, elk met een eigen vRack, state-bucket, serviceaccount en budgetalert | Maintainer-besluit A1. Een project per omgeving geeft de grens van ADR 0006 voor IAM, netwerk en facturering. Eén project met drie VLAN's laat een dev-sleutel prod wijzigen |
+| C3 | Pad C staat naast pad B, in `deploy/opentofu/ovhcloud/pad-c/` met modules en een root per `hub/` en `envs/<env>/` | Maintainer-besluit B1. De DoD vraagt pad C naast pad B in `docs/06-deployment.md` |
+| C4 | Headscale-mesh in het hub-project, een mesh-router zonder publiek IP per omgeving | Maintainer-besluit. OVHcloud heeft geen client-VPN, en de Site-to-Site IPsec-dienst is alpha in alleen GRA7 ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/network-services/site-to-site-vpn-getting-started)). De router belt uit, dus een omgeving houdt nul inkomende paden voor beheer |
+| C5 | Atlantis op een VM in het hub-project, met een plan- en een apply-sleutel per omgeving en een eigen VM voor prod | Maintainer-besluit. OVHcloud IAM kent alleen SAML-federatie voor mensen en geen OIDC voor workloads ([OVHcloud IAM](https://corporate.ovhcloud.com/en/newsroom/news/identity-and-access-management/)). Een GitHub-hosted runner zou dan een langlevende sleutel in een publieke repo nodig hebben |
+| C6 | Managed PostgreSQL van OVHcloud per omgeving, alleen op het vRack | Milestone. ADR 0013 laat een externe Postgres toe met TLS en een rol per app (`docs/adr/0013-platform-state-and-network-needs.md:31-40`) |
+| C7 | External Secrets Operator met de native OVHcloud-provider op Secret Manager (OKMS). ESO gaat van `0.10.4` naar minstens `2.3.0` | De native provider bestaat vanaf ESO 2.3.0 ([OVHcloud](https://blog.ovhcloud.com/en/posts/discover-the-external-secret-operator-eso-ovhcloud-provider-to-manage-your-kubernetes-secrets/)). `platform/base` pint nu `0.10.4` (`deploy/gitops/platform/base/helmrelease.yaml`) |
+| C8 | SRDP als HelmRelease in `deploy/gitops/srdp/base/`, naast `platform/`, met waarden per leaf | Maintainer-besluit "niet wachten". Upstream #38 is gesloten als not planned, en de opvolger upstream #86 is een open spike zonder code. De maintainer van upstream stelde deze plek zelf voor in een reactie op upstream #38 |
+| C9 | Een tweede Traefik voor de operator-routes, zoals deel 2 van ADR 0019 | Een route blijft dan privé tenzij hij publiek wil zijn, en de publieke Traefik kent de operator-routes niet |
+| C10 | De leaf van pad B heet `clusters/ovhcloud/demo`. Pad C gebruikt `clusters/ovhcloud/{dev,stage,prod}` | Eigen keuze van de ontwerper. Pad B is een demo, en de naam `prod` botst met de prod-omgeving van pad C. De wijziging raakt alleen `flux_path` in `deploy/opentofu/ovhcloud/flux.tf` en de map |
+| C11 | Een nieuwe ADR, de eerstvolgende vrije (verwacht 0021): "OVHcloud production deployment" | DoD van de milestone. ADR 0020 blijft geldig voor pad B, en ADR 0019 is ontwerpbron |
+| C12 | Domein `platform.cefero.nl`. De maintainer delegeert het met NS-records bij one.com naar een zone bij OVHcloud, en OpenTofu beheert die zone | Maintainer-besluit. DNS-01 voor `ops.`-namen en een hostnaam voor Headscale werken niet met nip.io. `cefero.nl` staat bij one.com (`dig NS cefero.nl`) |
+| C13 | Alleen prod vraagt de review van de maintainer (`@CorneeldH`). Dev en stage plant, past toe en merget de agent zelf | Maintainer-besluit. De drie upstream-namen in `.github/CODEOWNERS` gaan eruit, want ze zijn geen eigenaar van deze kopie |
+| C14 | Dev draait door. Stage en prod gaan na de verse-installatieverificatie weg en komen met dezelfde stappen terug. Na het afbreken blijven per omgeving alleen de state-bucket, Secret Manager en de DNS-records over. De Atlantis-VM van prod wordt dan geshelved. Elk project krijgt een budgetalert | Maintainer-besluit. Drie omgevingen kosten drie keer geld (risico in de milestone). Stage en prod kosten geld zolang ze draaien. Bij een verificatie is dat enkele uren tot dagen |
+| C15 | Pad C draait ook `hr-source`, de code location `hhs-hr` en de OEAPI-API (`srdp-hhs-api`) | Keuze van de ontwerper, uit de milestone: "bron, lakehouse en API op Gold". Die onderdelen staan nu alleen in `deploy/docker/docker-compose.hhs.yml`, en pad B liet `hhs-hr` buiten de chart (`docs/specs/2026-12-21-issue-55-ovhcloud-deployment-design.md`, §4.5) |
+| C16 | Deze repo publiceert de chart als OCI en de eigen images naar `ghcr.io/ceferonl`, onder één release-tag. Een leaf pint die tag | Keuze van de ontwerper. De repo heeft geen releases (alleen de tag `srdp-base-5512ad0`), en `.github/workflows/images.yml` pusht naar `ghcr.io/srdp-hub`, waar deze repo niet bij kan. Pad C wijzigt de chart (§6.3), dus de upstream-chart volstaat niet |
+| C17 | C-pg maakt op de managed Postgres van elke omgeving ook de database en rol voor de Gold-ODS van #96 | Keuze van de ontwerper, uit de milestone. Het schema blijft bij #96 |
+| C18 | Een operator past de root `hub/` lokaal toe. Atlantis plant en past alleen `envs/*` toe | Keuze van de ontwerper. Atlantis draait in de hub, en een mislukte apply van zijn eigen VM zou het pad voor herstel wegnemen |
+
+## 3. Indeling bij OVHcloud
+
+### 3.1 Projecten
+
+| Project | Inhoud |
+|---|---|
+| `srdp-hhs-hub` | Headscale-VM, Atlantis-VM voor dev en stage, Atlantis-VM voor prod, en de state-bucket van de hub |
+| `srdp-hhs-dev` | vRack, privé-netwerk, gateway, MKS, managed Postgres, Object Storage, Secret Manager, mesh-router |
+| `srdp-hhs-stage` | Idem |
+| `srdp-hhs-prod` | Idem |
+
+Een project is een bestelstap in de console.
+De maintainer maakt de projecten aan, net als in #66.
+Elk project krijgt een budgetalert voordat er iets wordt geprovisiond.
+
+De hub en de omgevingen zijn niet gekoppeld via vRack.
+Een omgeving bereikt Headscale en Atlantis op hun publieke adres, via haar gateway.
+Dat volgt ADR 0019: een gekoppelde hub zou een netwerkpad naar elke omgeving zijn.
+
+### 3.2 Netwerk per omgeving
+
+- Een vRack met één privé-netwerk en één subnet. Het subnet ontwijkt `10.2.0.0/16` en `10.3.0.0/16`, want MKS gebruikt die intern ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/using-vrack)). De ranges van de omgevingen overlappen niet, zodat een latere koppeling kan.
+- Een `ovh_cloud_gateway` met `external_gateway.enabled = true` geeft NAT en één vast uitgaand IP.
+- MKS gebruikt `private_network_configuration.use_user_gateway = true` met die gateway. Alle nodes gaan dan via het gateway-IP naar buiten.
+- Geen node heeft een publiek IP.
+- De publieke load balancer van de publieke Traefik is het enige inkomende pad voor eindgebruikers.
+- De privé load balancer van de tweede Traefik staat alleen op het subnet.
+
+### 3.3 De Kubernetes-API
+
+MKS documenteert geen privé API-endpoint.
+`ovh_cloud_project_kube_iprestrictions` beperkt wel wie de API bereikt.
+
+- De restrictie noemt het gateway-IP van de omgeving en één break-glass-`/32`.
+- Een operator op de mesh bereikt de API via de mesh-router, en die gaat via de gateway naar buiten. Daardoor dekt het gateway-IP alle operators.
+- Atlantis bereikt de API ook als getagde node op de mesh.
+- In dev blijft de break-glass-`/32` staan. In stage en prod staat hij er alleen in zolang hij in gebruik is.
+- Een validatie in de module weigert `0.0.0.0/0` en elke prefix korter dan `/24`.
+
+De DoD-regel "de API-server heeft geen publiek endpoint" wordt zo: de API accepteert alleen verkeer van het gateway-IP en de break-glass-`/32`.
+Het eerste bouwissue (§8, C-net) zoekt uit of MKS `standard` met `disable_public_networking` de API toch alleen privé aanbiedt, en legt de uitkomst vast in de ADR.
+
+## 4. OpenTofu
+
+### 4.1 Mappen
+
+```
+deploy/opentofu/ovhcloud/pad-c/
+  modules/
+    network/       vRack-koppeling, privé-netwerk, subnet, gateway
+    cluster/       MKS standard, nodepool, API-IP-restrictie
+    postgres/      managed PostgreSQL op het subnet, admin-gebruiker
+    storage/       DuckLake-bucket, writer- en reader-gebruiker
+    secrets/       schrijft outputs en externe secrets naar Secret Manager
+    mesh-router/   VM op het subnet, zonder publiek IP
+    flux/          flux2 en flux2-sync, zoals deploy/opentofu/ovhcloud/flux.tf
+  hub/             Headscale-VM, Atlantis-VM's, en hun security groups
+  envs/
+    dev/           roept de modules aan met de waarden van dev
+    stage/
+    prod/
+```
+
+Elke root heeft een eigen state-key in de state-bucket van zijn project.
+De bootstrap van pad B (`deploy/opentofu/ovhcloud/bootstrap/`) maakt die buckets.
+Hij krijgt daarvoor een variabele voor de projectnaam, of pad C krijgt een eigen bootstrap-root met dezelfde code.
+Dat kiest de bouwer.
+
+`envs/dev`, `envs/stage` en `envs/prod` verschillen alleen in hun waarden: subnet-range, nodepool-grootte, Postgres-plan en de leaf voor Flux.
+
+### 4.2 Secrets en outputs
+
+OpenTofu schrijft naar Secret Manager van de omgeving:
+
+- de admin-gegevens van managed Postgres,
+- de S3-sleutels van DuckLake (writer en reader),
+- de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen.
+
+ESO leest Secret Manager met een token dat OpenTofu als Kubernetes-Secret in de namespace `external-secrets` zet.
+Dat is de enige plek waar OpenTofu in het cluster schrijft, naast Flux.
+Een ExternalSecret in de leaf maakt er de Secrets met de vaste namen uit `deploy/secrets.toml` van.
+De interne secrets, zoals de Zitadel-masterkey, maakt `srdp-setup` in het cluster, zoals nu.
+Een `PushSecret` met `updatePolicy: IfNotExists` bewaart ze in Secret Manager, zodat een herbouwd cluster dezelfde masterkey terugkrijgt (ADR 0019, deel 4).
+
+Elke state-bucket bevat daardoor gegenereerde wachtwoorden en de kubeconfig.
+De buckets zijn privé, versioned, en alleen leesbaar voor de serviceaccounts van dat project.
+
+### 4.3 Provider-toegang
+
+Elk project krijgt twee serviceaccounts met een IAM-policy op alleen dat project.
+
+- Plan: lezen, en schrijven op de lock in de state-bucket.
+- Apply: wijzigen.
+
+Atlantis houdt de sleutels van dev en stage op de ene VM en die van prod op de andere.
+De sleutels van de operator voor een lokale break-glass-apply staan in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` (mode 600), zoals `AGENTS.md` voorschrijft.
+
+## 5. Hub: Headscale en Atlantis
+
+### 5.1 Headscale
+
+- Eén VM in het hub-project met een publiek IP, een Let's Encrypt-certificaat, de ingebouwde DERP-relay met STUN op UDP 3478, en SQLite.
+- De ACL weigert standaard alles. Operators bereiken per omgeving de subnet-range en het API-adres op poort 443.
+- `tagOwners` en `autoApprovers.routes` koppelen `tag:router-<env>` aan die routes.
+- MagicDNS staat aan. `extra_records` wijzen `*.ops.<domain>` naar de privé load balancer van elke omgeving.
+- Operators en routers melden zich aan met pre-auth-keys uit Secret Manager van de hub. Elke operator krijgt een eigen key die verloopt. Zitadel speelt geen rol, zodat beheer werkt als het cluster stuk is (ADR 0015).
+
+### 5.2 Mesh-router per omgeving
+
+- Een kleine VM op het subnet, zonder publiek IP.
+- Hij adverteert de subnet-range en het API-adres.
+- SNAT blijft aan, zodat het subnet geen route terug naar de mesh nodig heeft.
+- De runbook gebruikt `tailscale set --accept-routes --accept-dns`, omdat `tailscale up` niet-genoemde voorkeuren reset.
+
+### 5.3 Atlantis
+
+De regels van ADR 0019, deel 3, gelden ongewijzigd.
+De belangrijkste:
+
+- GitHub stuurt alleen webhooks, ondertekend met een gedeeld secret, en houdt geen OVHcloud-sleutel.
+- Een security group laat alleen poort 443 toe, vanaf de webhook-ranges die GitHub publiceert.
+- Een reverse proxy laat alleen het webhook-pad door. De UI van Atlantis is alleen op de mesh bereikbaar.
+- Voor het project `envs/prod` vraagt Atlantis `approved` en `mergeable` vóór plan en apply. Voor `envs/dev` en `envs/stage` vraagt het alleen `mergeable`.
+- `CODEOWNERS` noemt `@CorneeldH` voor `deploy/opentofu/ovhcloud/pad-c/envs/prod/`, `deploy/opentofu/ovhcloud/pad-c/modules/`, `deploy/gitops/clusters/ovhcloud/prod/`, `deploy/gitops/srdp/` en `deploy/gitops/platform/`. Een module of base bereikt prod bij de volgende apply of reconcile, dus die vallen er ook onder.
+- De regel `* @dkapitan @thomasstart @yannick-vinkesteijn` gaat uit `.github/CODEOWNERS`, anders blokkeert branch protection elke PR.
+- Branch protection op `main` vraagt de review van code owners. De agent merget een PR zonder prod-pad zelf.
+- Atlantis negeert PR's uit forks. Alleen leden van één GitHub-team mogen Atlantis-commando's geven.
+- Atlantis zet geen volledige plan-uitvoer in een publieke PR-reactie.
+- De Atlantis-config noemt alleen `envs/dev`, `envs/stage` en `envs/prod`, zodat een andere PR geen plan start (C18).
+
+Tot Atlantis draait, past een operator dev lokaal toe met `use_lockfile`.
+#66 legt vast of Object Storage de conditional writes heeft die dat vraagt.
+Stage en prod komen pas als Atlantis draait.
+
+## 6. GitOps
+
+### 6.1 Boom
+
+```
+deploy/gitops/
+  platform/base/          ESO (>= 2.3.0), namespaces
+  srdp/base/              HelmRepository (OCI, ghcr.io/ceferonl) en HelmRelease van de chart
+  clusters/ovhcloud/
+    demo/                 pad B (was prod)
+    dev/                  pad C
+    stage/
+    prod/
+```
+
+Een leaf van pad C bevat:
+
+- `kustomization.yaml` met `platform/base`, `srdp/base` en de bestanden hieronder,
+- `clustersecretstore.yaml` met de `ovh`-provider en de OKMS-endpoint van de regio,
+- `externalsecrets.yaml` met de Secrets uit `deploy/secrets.toml` en één Secret met de chartwaarden uit de OpenTofu-outputs,
+- `values.yaml` als patch op de HelmRelease: de pin van de SRDP-versie, het domein, de Postgres-host en de waarden van de tweede Traefik,
+- de HelmRelease van de tweede Traefik met zijn Ingress voor `dagster.ops.<domain>`.
+
+De HelmRelease leest de OpenTofu-outputs met `valuesFrom` uit het Secret dat ESO maakt.
+
+### 6.2 Versies en promotie
+
+- Elke leaf pint één release-tag van deze repo (C16). Die tag zet de chart en de images samen.
+- Een merge op `main` die de dev-leaf wijzigt, is een deploy naar dev.
+- Promotie naar stage en prod is een PR die de bewezen pin en waarden kopieert.
+- Prod pint alleen releases. Dev en stage mogen een release candidate pinnen.
+- `CODEOWNERS` noemt de eigenaars van de prod-leaf en van de gedeelde bases.
+
+### 6.3 De chart
+
+ADR 0013 noemt een externe Postgres als optie van de chart.
+De chart heeft die optie nog niet helemaal: `db-postgresql` staat vast in de waarden van Zitadel, Dagster, Marquez en de wait-containers (`deploy/kubernetes/srdp-chart/values.yaml`, onder meer regels 136, 169, 370, 388, 483 en 589).
+
+Pad C maakt de optie af:
+
+- `zitadel-db.enabled: false` schakelt de subchart uit.
+- Elke plek die nu `db-postgresql` noemt, leest `global.postgresqlHost`.
+- Een externe Postgres krijgt TLS met `sslmode=verify-full` en de CA van OVHcloud uit een Secret.
+- `srdp-setup` maakt de rollen aan met de admin-gegevens uit Secret Manager. Geen workload krijgt die admin-gegevens.
+
+Compose verandert niet, want Compose houdt zijn eigen Postgres (ADR 0013) en de milestone verbiedt een wijziging aan pad A.
+`DEMO-CHANGES.md` noemt de chartwijziging.
+
+### 6.4 De OIDC-client
+
+Pad B maakt de OIDC-client van oauth2-proxy met de hand in de Zitadel-console (`docs/06-deployment.md`, stap D).
+Onder Flux kan dat niet in git.
+Pad C maakt de client eenmalig per omgeving met een `just`-recept dat Zitadel over de mesh aanspreekt.
+Het recept zet de client-ID en het secret in Secret Manager, en ESO maakt `srdp-oauth2-proxy`.
+Hoe het recept Zitadel aanspreekt, kiest de bouwer.
+
+## 7. Ingress en certificaten
+
+De publieke Traefik is die van de chart, met IngressClass `srdp-traefik`.
+De tweede Traefik heet `srdp-traefik-private`, met een eigen IngressClass die de standaard van het cluster is.
+De drie chartwaarden uit ADR 0014 zetten de publieke Traefik op alleen zijn eigen class.
+
+De operator-hostnamen staan onder `ops.<domain>` en resolven alleen op de mesh.
+Let's Encrypt bereikt een privé load balancer niet over HTTP-01, dus de tweede Traefik gebruikt DNS-01.
+Dat vraagt een echte DNS-zone, en nip.io van pad B volstaat dan niet.
+
+De zone is `platform.cefero.nl` bij OVHcloud (C12).
+
+| Naam | Wat |
+|---|---|
+| `mesh.platform.cefero.nl` | Headscale in de hub |
+| `dev.platform.cefero.nl`, `stage.platform.cefero.nl` | `<domain>` van dev en stage |
+| `platform.cefero.nl` | `<domain>` van prod |
+| `*.ops.<domain>` | Operator-routes, alleen via MagicDNS op de mesh |
+
+De publieke hostnamen, zoals `auth.dev.platform.cefero.nl`, staan als losse records in de zone en zijn zichtbaar voor gebruikers.
+De zone heeft geen wildcard-record.
+De wildcard-certificaten komen in de openbare Certificate Transparency-logs, zonder de losse operator-hostnamen.
+Elke Traefik krijgt een DNS-sleutel die alleen de records van zijn omgeving mag wijzigen.
+Kan OVHcloud een sleutel niet tot één subdomein beperken, dan krijgt elke omgeving een eigen gedelegeerde zone.
+C-ops zoekt dat uit.
+
+Twee tests bewijzen dat routes standaard privé zijn.
+
+1. Een offline test rendert elke leaf en faalt als een route voor `*.ops.<domain>` een andere class heeft dan `srdp-traefik-private`.
+2. `curl --resolve dagster.ops.<domain>:443:<publiek LB-IP> https://dagster.ops.<domain>/` geeft 404.
+
+## 8. Bouwissues
+
+Elk issue staat in milestone 1.
+Elk issue met een live stap noemt de regio, de Kubernetes-versie en een verse installatie in zijn PR.
+
+| Kort | Titel | Hangt af van |
+|---|---|---|
+| C-adr | ADR voor pad C met de SecNumCloud-uitkomst en de DICTU-toets | Niets |
+| C-net | Netwerk en MKS per omgeving, eerst dev | #66 (pad B live, PR #118) |
+| C-mesh | Hub met Headscale en een mesh-router per omgeving | C-net |
+| C-pg | Managed Postgres per omgeving en externe Postgres in de chart | C-net |
+| C-flux | Flux per omgeving met ESO 2.3 en een ClusterSecretStore op Secret Manager | C-net |
+| C-release | Chart als OCI en eigen images naar `ghcr.io/ceferonl` onder één release-tag | Niets |
+| C-hhs | `hr-source`, de code location `hhs-hr` en de OEAPI-API in de chart | C-release |
+| C-srdp | SRDP als HelmRelease via Flux, met de OIDC-client uit Secret Manager | C-pg, C-flux, C-hhs |
+| C-ops | Tweede Traefik, operator-routes, de zone `platform.cefero.nl` en DNS-01-certificaten | C-mesh, C-srdp |
+| C-atlantis | Atlantis in de hub, `CODEOWNERS` en branch protection | C-mesh |
+| C-rollout | Stage en prod via promotie, afbreken na verificatie, en `docs/06-deployment.md` voor pad C | C-ops, C-atlantis |
+
+De maintainer doet drie dingen buiten de issues om.
+
+1. De vier Public Cloud-projecten aanmaken.
+2. De NS-records voor `platform.cefero.nl` bij one.com zetten.
+3. De PR's met een prod-pad goedkeuren.
+
+#104 (integratiecluster, pad D) is blocked-by C-net en C-flux.
+#117 (OpenMetadata op pad C) is blocked-by C-pg en C-flux.
+
+## 9. Testen en verificatie
+
+### 9.1 Offline, per PR
+
+- `tofu fmt -check` en `tofu validate` op elke root onder `pad-c/`, na `tofu init -backend=false`.
+- `tflint` en `yamllint` via pre-commit.
+- `kustomize build` op elke leaf, en de route-test uit §7.
+- Een test dat de module `cluster` `0.0.0.0/0` en prefixen korter dan `/24` weigert.
+- Een test dat geen leaf een secretwaarde bevat. Elke Secret komt uit een ExternalSecret.
+- `uv run pytest tests/deploy`.
+
+### 9.2 Live, als verse installatie
+
+Per omgeving:
+
+- `kubectl get nodes -o wide` toont geen extern IP.
+- `kubectl` vanaf een adres buiten de mesh krijgt geen verbinding. Over de mesh werkt het.
+- `flux get kustomizations` en `flux get helmreleases` zijn Ready.
+- `kubectl get externalsecrets -A` toont alleen `SecretSynced`.
+- Alle SRDP-pods zijn Ready, en de login op `auth.<domain>` werkt.
+- De curl-test uit §7 geeft 404 op het publieke IP, en de Dagster-UI opent over de mesh.
+- De Postgres van de omgeving heeft geen publiek endpoint.
+
+## 10. Doelen en grenzen
+
+**Doelen:** de DoD van milestone 1.
+
+**Niet in pad C:**
+
+- Een tweede cloudprovider.
+- Echte HHs-data. De ADR noemt de voorwaarden voor echte data uit ADR 0019 ("Customer data").
+- Een wijziging aan pad A.
+- Een eigen Kubernetes-distributie.
+- Een eigen registry in de hub. De images komen uit `ghcr.io/srdp-hub` zoals in pad B.
+- VPC-koppeling tussen hub en omgevingen.
+- Een egress-allowlist. De ADR noemt hem als volgende stap.
+
+**Anti-doelen:**
+
+- ADR 0019 per regel nabouwen. Waar OVHcloud iets zelf biedt, kiest pad C dat.
+- Een omgeving die alleen werkt met een handmatige `helm install`.
+- Een secret in git, in een Helm-value of in een PR-reactie van Atlantis.
+
+## 11. Wat aan de bouwer is
+
+- De exacte MKS-regio en of alle drie de omgevingen in één regio staan.
+- De nodepool-flavor en de Postgres-plannen per omgeving.
+- De subnet-ranges, zolang ze niet overlappen en `10.2.0.0/16` en `10.3.0.0/16` ontwijken.
+- Of pad C een eigen bootstrap-root krijgt of de bootstrap van pad B hergebruikt (§4.1).
+- Hoe het OIDC-recept Zitadel aanspreekt (§6.4).
+- De image en de versie van Headscale en Atlantis, vastgepind op digest.
+
+## 12. Nog te verifiëren
+
+- Of MKS `standard` met `disable_public_networking` de API privé aanbiedt (§3.3).
+- Of de API-IP-restrictie het gateway-IP accepteert als bron voor verkeer van de nodes zelf.
+- De OKMS-endpoint per regio en de vorm van de `ovh`-provider in ESO 2.3.
+- Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
+- Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller.
+- Of Cilium in MKS NetworkPolicy afdwingt zonder extra instellingen.
+
+## Bronnen
+
+- [Qovery: Numspot, OVHcloud en Scaleway met SecNumCloud](https://www.qovery.com/blog/numspot-ovhcloud-scaleway-secnumcloud-sovereign-cloud-comparison)
+- [OVHcloud: SecNumCloud-omgeving](https://www.ovhcloud.com/en/solutions/uc-secnumcloud-environment/)
+- [OVHcloud: Quarterly Product Update Q3 FY26](https://www.ovhcloud.com/en-gb/lp/quarterly-product-update-q3-fy26/)
+- [OVHcloud: Bare Metal Pod](https://www.ovhcloud.com/en/bare-metal/secnumcloud/)
+- [OVHcloud: IAM](https://corporate.ovhcloud.com/en/newsroom/news/identity-and-access-management/)
+- [OVHcloud: Site-to-Site VPN](https://docs.ovhcloud.com/en/guides/public-cloud/network-services/site-to-site-vpn-getting-started)
+- [OVHcloud: MKS met vRack](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/using-vrack)
+- [OVHcloud: ESO-provider](https://blog.ovhcloud.com/en/posts/discover-the-external-secret-operator-eso-ovhcloud-provider-to-manage-your-kubernetes-secrets/)
