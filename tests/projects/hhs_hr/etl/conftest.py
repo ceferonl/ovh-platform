@@ -1,10 +1,11 @@
 import uuid
 
+import polars as pl
 import psycopg2
 import pytest
 
 from seed import source
-from seed.generate import generate
+from seed.generate import SourceTables, generate
 from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
 
 
@@ -41,3 +42,20 @@ def ducklake_settings(monkeypatch, postgres, tmp_path):
 def dlt_state_dir(monkeypatch, tmp_path):
     """Keep dlt pipeline state in a per-test directory."""
     monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))
+
+
+def _as_bronze(frame: pl.DataFrame) -> pl.DataFrame:
+    """Add the dlt load columns to a seed frame."""
+    frame = frame.with_columns(
+        pl.lit("1000.1").alias("_dlt_load_id"),
+        pl.int_range(pl.len()).cast(pl.String).alias("_dlt_id"),
+    )
+    if "fte" in frame.columns:
+        frame = frame.with_columns(pl.col("fte").cast(pl.Decimal(38, 9)))
+    return frame
+
+
+@pytest.fixture
+def bronze_tables() -> SourceTables:
+    """The seed as dlt writes it to bronze: load columns added and fte as decimal."""
+    return SourceTables(*(_as_bronze(frame) for frame in generate()))
