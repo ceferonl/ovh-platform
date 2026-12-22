@@ -68,6 +68,12 @@
     </dependency>
 
     <dependency>
+      <groupId>nl.hhs.integration</groupId>
+      <artifactId>soap-stub</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>org.apache.camel</groupId>
       <artifactId>camel-test-main-junit5</artifactId>
       <scope>test</scope>
@@ -88,4 +94,13 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>keytool-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
 </project>

@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: MPL-2.0
+# Validate a contract mutation, publish it as a CloudEvent and confirm it (spec section 7.3).
+- route:
+    id: soap-contractmutatie
+    from:
+      uri: cxf:bean:contractmutatieEndpoint
+      steps:
+        - doTry:
+            steps:
+              - convertBodyTo:
+                  type: java.lang.String
+              - to: validator:wsdl/contractmutatie.xsd
+              - setProperty:
+                  name: berichtId
+                  xpath:
+                    expression: /c:ContractmutatieVerzoek/c:BerichtId
+                    resultQName: STRING
+                    namespace:
+                      - key: c
+                        value: urn:demo-hogeschool:hr:contractmutatie:v1
+              - setProperty:
+                  name: contractId
+                  xpath:
+                    expression: /c:ContractmutatieVerzoek/c:ContractId
+                    resultQName: STRING
+                    namespace:
+                      - key: c
+                        value: urn:demo-hogeschool:hr:contractmutatie:v1
+              - setProperty:
+                  name: modifiedAt
+                  xpath:
+                    expression: >-
+                      format-dateTime(adjust-dateTime-to-timezone(xs:dateTime(/c:ContractmutatieVerzoek/c:Mutatiedatum),
+                      xs:dayTimeDuration('PT0S')), '[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01]Z')
+                    resultQName: STRING
+                    saxon: true
+                    namespace:
+                      - key: c
+                        value: urn:demo-hogeschool:hr:contractmutatie:v1
+                      - key: xs
+                        value: http://www.w3.org/2001/XMLSchema
+              - to: xslt-saxon:xslt/contractmutatie-to-canonical.xsl
+              - removeHeaders:
+                  pattern: "*"
+              - setHeader:
+                  name: ce_specversion
+                  constant: "1.0"
+              - setHeader:
+                  name: ce_id
+                  simple: ${exchangeProperty.berichtId}
+              - setHeader:
+                  name: ce_source
+                  constant: /srdp/integration/soap/contractmutatie
+              - setHeader:
+                  name: ce_type
+                  constant: srdp.hr.contract.changed
+              - setHeader:
+                  name: ce_time
+                  simple: ${exchangeProperty.modifiedAt}
+              - setHeader:
+                  name: ce_subject
+                  simple: ${exchangeProperty.contractId}
+              - setHeader:
+                  name: content-type
+                  constant: application/json
+              - setHeader:
+                  name: CamelKafkaKey
+                  simple: ${exchangeProperty.contractId}
+              - to: "{{soap.events.uri}}"
+              - removeHeaders:
+                  pattern: "*"
+              - setBody:
+                  simple: >-
+                    <ContractmutatieBevestiging xmlns="urn:demo-hogeschool:hr:contractmutatie:v1"><BerichtId>${exchangeProperty.berichtId}</BerichtId><Status>ontvangen</Status></ContractmutatieBevestiging>
+            doCatch:
+              - exception:
+                  - java.lang.Exception
+                steps:
+                  - process:
+                      ref: routeFaultProcessor
+
+# Write a rejected request to the dead-letter topic (spec section 7.4).
+- route:
+    id: soap-dead-letter
+    from:
+      uri: direct:soap-dead-letter
+      steps:
+        - to: "{{soap.dlt.uri}}"

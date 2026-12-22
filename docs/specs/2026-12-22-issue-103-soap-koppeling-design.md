@@ -291,11 +291,18 @@ Na een herstart is de cache leeg, en dan begrenst alleen de TTL van 300 seconde 
 2. Valideer met `validator:wsdl/contractmutatie.xsd`.
 3. Lees `BerichtId`, `ContractId` en `Mutatiedatum` met XPath in exchange-properties, en niet in headers.
 4. Zet het bericht om met `xslt-saxon:xslt/contractmutatie-to-canonical.xsl`.
-5. Verwijder alle headers met `removeHeaders: "*"`. Zet daarna alleen de zeven headers uit §5.2 en `kafka.KEY`, en publiceer naar `kafka:srdp.hr.contract.changed` met `contract_id` als key.
+5. Verwijder alle headers met `removeHeaders: "*"`. Zet daarna alleen de zeven headers uit §5.2 en `CamelKafkaKey`, en publiceer naar `kafka:srdp.hr.contract.changed` met `contract_id` als key.
 6. Geef `ContractmutatieBevestiging` met `BerichtId` en `Status` `ontvangen` terug.
 
 Stap 5 verwijdert de headers, omdat de CXF-consumer de HTTP-headers en `SOAPAction` als Camel-headers doorgeeft, en `camel-kafka` elke header zonder Camel-prefix meestuurt (review r1-f1, `DefaultCxfBinding.java` in camel-cxf-soap en `KafkaHeaderFilterStrategy.java` in camel-kafka, 4.22.3) *(eigen keuze na spec-review, r1-f1)*.
 Zonder die stap krijgt een afnemer de HTTP-metadata van de afzender, en faalt de exacte vergelijking van AC1.
+
+De header voor de key heet in camel-kafka 4.22.3 `CamelKafkaKey` (`KafkaConstants.KEY`), en niet `kafka.KEY` (gemeten in `SoapRouteTest`, code `KafkaConstants.java:31`).
+Een header `kafka.KEY` zou camel-kafka filteren en niet als key gebruiken (code, `KafkaHeaderFilterStrategy.java`).
+Camel 4.22 zet in de standaard hoofdletterongevoelige headermap de naam `content-type` om naar `Content-Type` (code, `CaseInsensitiveMap.registerKnownKeys` in camel-util 4.22.3, gemeten in `SoapRouteTest`).
+Kafka-headers zijn hoofdlettergevoelig, dus het event zou dan `Content-Type` dragen in plaats van `content-type`.
+`application.properties` zet daarom `camel.main.case-insensitive-headers=false`.
+De route verwijdert alle headers vóór het publiceren en vóór het antwoord, dus geen stap leest een HTTP-header met een andere schrijfwijze.
 
 De route antwoordt pas als Kafka de publicatie bevestigt.
 De producer gebruikt `acks=all` en `enable.idempotence=true`, zoals #30 (docs, #30-spec `:312-318`).
@@ -341,7 +348,7 @@ Anders kiest hij de eerste rij die past.
 | `signature_invalid` | `security` | `WSSecurityException` met `FAILED_CHECK`, zoals een gewijzigde body na het tekenen | WSS4J-code (veilig) |
 | `certificate_untrusted` | `security` | `FAILED_AUTHENTICATION`, of `FAILURE` met msgID `certpath` (een sleutel buiten de truststore met dezelfde DN als de vertrouwde, gemeten in WSS4J 4.0.1), zoals een certificaat buiten de truststore | WSS4J-code (veilig) |
 | `timestamp_expired` | `security` | `MESSAGE_EXPIRED` | WSS4J-code (veilig) |
-| `security_header_invalid` | `security` | `INVALID_SECURITY`, `INVALID_SECURITY_TOKEN`, `SECURITY_TOKEN_UNAVAILABLE` of `UNSUPPORTED_ALGORITHM`, zoals een bericht zonder `Security`-header of een herhaalde timestamp | WSS4J-code (veilig) |
+| `security_header_invalid` | `security` | `INVALID_SECURITY`, `INVALID_SECURITY_TOKEN`, `SECURITY_TOKEN_UNAVAILABLE` of `UNSUPPORTED_ALGORITHM`, zoals een bericht zonder `Security`-header, een herhaalde timestamp of een handtekening met SHA-1 (§14.3) | WSS4J-code (veilig) |
 | `security_error` | `security` | elke andere `WSSecurityException` | WSS4J-code (veilig) |
 | `signature_coverage` | `security` | een `SoapFault` van `CryptoCoverageChecker`, zonder `WSSecurityException` als oorzaak | `Client` |
 | `xsd_invalid` | `validation` | `org.apache.camel.ValidationException` als oorzaak | `Client` |
@@ -349,8 +356,18 @@ Anders kiest hij de eerste rij die past.
 | `soap_invalid` | `transport` | elke andere fault vóór de route, zoals XML die niet parst of een `DOCTYPE` | `Client` |
 
 De foutcodes komen uit `WSSecurityException.ErrorCode` in WSS4J 4.0.1 (code, `WSSecurityException.java:104-116`).
-Welke code elk geval uit §10 werkelijk geeft, meet de bouwer.
-Wijkt dat af van de tabel, dan past de bouwer de tabel aan en meldt hij dat in de PR.
+`SoapRouteTest` heeft de code van elk geval gemeten via CXF 4.2.3, en elk geval valt in de verwachte rij.
+
+| Geval | Gemeten oorzaak | Reden |
+|---|---|---|
+| T2 `xsd-invalid` | `SchemaValidationException` in de route | `xsd_invalid` |
+| T3 `tampered` | `FAILED_CHECK` | `signature_invalid` |
+| T4 `untrusted` | `FAILURE` met msgID `certpath` | `certificate_untrusted` |
+| T5 `unsigned` | `INVALID_SECURITY` | `security_header_invalid` |
+| T6 `body-not-signed` | buitenste `SoapFault` van `CryptoCoverageChecker`, zonder oorzaak | `signature_coverage` |
+| T7 `expired` | `MESSAGE_EXPIRED` met msgID `invalidTimestamp` | `timestamp_expired` |
+| T10 `doctype` | `SoapFault` "Received event DTD", zonder `WSSecurityException` | `soap_invalid` |
+| SHA-1 (§14.3) | `INVALID_SECURITY` van `AlgorithmSuiteValidator` | `security_header_invalid` |
 
 Een Kafka-fout bij het publiceren geeft geen record op de dead-letter-topic.
 Het bericht is goed, en Kafka is waarschijnlijk ook voor de dead-letter-topic onbereikbaar.
@@ -591,8 +608,13 @@ Twee bevindingen uit de spike gelden ook voor de bouw.
 ### 14.2 Nog open
 
 - **Levering aan Bronze.** De milestone laat open hoe inkomende data in Bronze komt, bijvoorbeeld via een landing-topic met Dagster als enige schrijver (docs, milestone Pad D, "Nog niet vastgelegd"). `srdp.hr.contract.changed` is een kandidaat voor dat topic.
-- **Ondertekenalgoritmen.** De afzender tekent met RSA-SHA256. Of WSS4J met deze configuratie ook SHA-1 accepteert, is niet gemeten. Doet het dat, dan beperkt de bouwer de toegestane algoritmen en voegt hij een testgeval toe.
 - **Productie.** Een partner levert zijn certificaat buiten de demo om, en het endpoint komt achter TLS en de gateway (#97). Persoonsgegevens op Kafka vragen dan een besluit over retentie en toegang.
+
+### 14.3 Gemeten bij de bouw
+
+Dit punt stond eerst in §14.2.
+
+- **Ondertekenalgoritmen.** De afzender tekent met RSA-SHA256. Met alleen `action=Timestamp Signature` accepteerde `WSS4JInInterceptor` een verzoek dat met RSA-SHA1 en een SHA-1-digest getekend was, met HTTP 200 (gemeten in `SoapRouteTest`). Het endpoint zet daarom `signatureAlgorithm` op RSA-SHA256 en `signatureDigestAlgorithm` op SHA-256. Een verzoek met SHA-1 geeft dan `INVALID_SECURITY` en de reden `security_header_invalid` (§7.4). De test `sha1SignatureIsRejected` bewijst dat.
 
 ## 15. Wat gemeten is en wat niet
 
@@ -602,13 +624,18 @@ Gemeten of nagelezen op 2026-12-22:
 - de broncode van CXF 4.2.3 en WSS4J 4.0.1 voor de foutafhandeling, de coverage-check en de replay-cache (§7.2 en §7.4);
 - de documentatie van Camel 4.23 via Context7, omdat Context7 geen documentatie voor 4.22 heeft.
 
+Gemeten met `SoapRouteTest` in de Maven-build, met `mock:`-endpoints in plaats van Kafka:
+
+- de route en het endpoint met de verzoeken van de afzender, voor T1 tot en met T7 en T10;
+- welke `WSSecurityException`-code elk geval uit §10 geeft (§7.4);
+- JSON-uitvoer van Saxon via `camel-xslt-saxon`, met `xsl:output method="json"` (§5.3);
+- dat de oorzaak van een route-fault in de out-fault-interceptor aankomt. De interceptor ziet dat de route liep aan de Camel-exchange op de CXF-exchange, en de fallback met een property is niet nodig;
+- dat de WSDL de XSD met een relatieve `schemaLocation` van het classpath laadt.
+
 Niet gemeten:
 
-- de volledige route, het endpoint en de afzender;
-- welke `WSSecurityException`-code elk geval uit §10 geeft;
-- JSON-uitvoer van Saxon via `camel-xslt-saxon` (§5.3);
+- de afzender tegen de stack;
 - of `camel-kafka` op de bevestiging van Kafka wacht vóór het SOAP-antwoord (§7.3);
-- of de oorzaak van een route-fault in de out-fault-interceptor aankomt. Komt hij niet aan, dan zet de route de reden als property op de CXF-exchange;
 - `camel` met `read_only` en een tmpfs, en het geheugengebruik;
 - de XSD 1.0-beperking van de JAXP-validator in de JDK.
 - of `keytool` in de build-image uit §9 als `soap-keys-init` draait, en de eigenaar van een nieuw volume onder rootless Podman (§12.1, §12.2);
