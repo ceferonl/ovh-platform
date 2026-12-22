@@ -1,11 +1,14 @@
 import importlib
 import uuid
 from contextlib import closing
+from datetime import datetime
+from typing import NamedTuple
 
 import polars as pl
 import psycopg2
 import pytest
 
+from etl.silver import clean_employments, clean_organisations, clean_persons
 from seed import source
 from seed.generate import SourceTables, generate
 from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
@@ -70,3 +73,33 @@ def chain_defs(source_dsn, ducklake_settings, monkeypatch):
     with closing(psycopg2.connect(source_dsn)) as conn:
         source.inject_bad(conn)
     return importlib.reload(importlib.import_module("etl.definitions")).defs
+
+
+class SilverTables(NamedTuple):
+    """The valid silver frames built from the seed."""
+
+    persons: pl.DataFrame
+    organisations: pl.DataFrame
+    employments: pl.DataFrame
+
+
+@pytest.fixture
+def silver_tables(bronze_tables: SourceTables) -> SilverTables:
+    """The valid silver frames of the seed, chained as the silver assets chain them."""
+    persons = clean_persons(bronze_tables.employees).valid
+    organisations = clean_organisations(bronze_tables.organisation_units, persons).valid
+    employments = clean_employments(bronze_tables.contracts, persons, organisations).valid
+    return SilverTables(persons=persons, organisations=organisations, employments=employments)
+
+
+def with_version(
+    frame: pl.DataFrame, key_column: str, key: str, changes: dict[str, str], mutated_at: datetime
+) -> pl.DataFrame:
+    """Append a new bronze version of the row with `key`, with `changes` applied."""
+    copy = frame.filter(pl.col(key_column) == key).tail(1)
+    copy = copy.with_columns(
+        *(pl.lit(value).alias(column) for column, value in changes.items()),
+        pl.lit(mutated_at).cast(frame.schema["mutatiedatum"]).alias("mutatiedatum"),
+        pl.lit(f"version-{uuid.uuid4().hex}").alias("_dlt_id"),
+    )
+    return pl.concat([frame, copy])
