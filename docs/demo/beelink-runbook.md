@@ -127,7 +127,8 @@ Gebruik deze commando's.
 | Commando | Wat het doet |
 |---|---|
 | `just beelink-up` | Neemt of verlengt de lease en zet de commit van je worktree op de stack. |
-| `just beelink-run <hhs-recept> [args]` | Draait een `hhs-*`-recept bij de eigenaar. Het weigert `hhs-up`, `hhs-down` en recepten zonder `hhs-` vooraan. |
+| `just beelink-run <hhs-recept> [args]` | Draait een `hhs-*`-recept bij de eigenaar. Het weigert `hhs-up`, `hhs-down`, `hhs-zitadel` en recepten zonder `hhs-` vooraan. |
+| `just beelink-zitadel [secrets-map]` | Zet de Zitadel-instellingen van de HHs-demo bij de eigenaar, zoals `hhs-zitadel` dat doet. |
 | `just beelink-claim [minuten]` | Houdt de lease langer vast. De standaard is 60 minuten en het maximum is 480. |
 | `just beelink-release` | Geeft de lease terug. |
 
@@ -145,7 +146,7 @@ Het commando stopt ook met exitcode 75 als een commando van een andere worktree 
 Rond dan eerst ander werk af en probeer het opnieuw met `just beelink-up 9`.
 Het getal is het aantal minuten dat het recept wacht, met een nieuwe poging elke 15 seconden.
 Exitcode 1 betekent bij `beelink-claim`, `beelink-release` en `beelink-status` dat het recept de actie weigert.
-`beelink-up`, `beelink-run`, `beelink-oidc` en `beelink-down` weigeren ook met exitcode 1.
+`beelink-up`, `beelink-run`, `beelink-oidc`, `beelink-zitadel` en `beelink-down` weigeren ook met exitcode 1.
 Als ze niet weigeren, geven ze de exitcode van het recept bij de eigenaar door.
 Een andere exitcode dan 0 kan dus ook betekenen dat dat recept faalde.
 Exitcode 2 betekent een fout in het gebruik.

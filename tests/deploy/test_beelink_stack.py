@@ -599,7 +599,7 @@ def test_run_refuses_foreign_container(repos, stack_env, tmp_path):
     assert "srdp-stray" in done.stderr
 
 
-@pytest.mark.parametrize("recipe", ["hhs-up", "hhs-down", "docker-up"])
+@pytest.mark.parametrize("recipe", ["hhs-up", "hhs-down", "hhs-zitadel", "docker-up"])
 def test_run_refuses_recipe(repos, stack_env, recipe):
     """Run refuses recipes that start or stop the stack."""
     done = run_stack(repos["a"], stack_env, repos["owner"], "run", recipe)
@@ -629,6 +629,13 @@ def test_oidc_runs_private_recipe(repos, stack_env):
     up_ok(repos, stack_env)
     assert run_stack(repos["a"], stack_env, repos["owner"], "oidc").returncode == 0
     assert fake_log(stack_env)[-1].endswith("_beelink-oidc")
+
+
+def test_zitadel_runs_private_recipe(repos, stack_env):
+    """Zitadel runs the private zitadel recipe with its arguments."""
+    up_ok(repos, stack_env)
+    assert run_stack(repos["a"], stack_env, repos["owner"], "zitadel", "/secrets").returncode == 0
+    assert fake_log(stack_env)[-1].endswith("_beelink-zitadel /secrets")
 
 
 def test_down_without_owner_takes_no_lease(repos, stack_env, tmp_path):
@@ -682,6 +689,7 @@ def test_stack_owner_defaults_to_home(tmp_path):
         (["beelink-up", "9"], "up --wait '9'"),
         (["beelink-run", "hhs-seed", "reset"], "run 'hhs-seed' reset"),
         (["beelink-oidc"], "oidc"),
+        (["beelink-zitadel", "/secrets"], "zitadel /secrets"),
         (["beelink-down"], "down"),
         (["beelink-claim", "180"], "claim '180'"),
         (["beelink-release"], "release"),

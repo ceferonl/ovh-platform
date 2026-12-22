@@ -28,7 +28,7 @@ RETRY_SECONDS = 15
 LOCK_WAIT_SECONDS = 30
 LOCK_POLL_SECONDS = 0.5
 UP_ARGS = ("--force-recreate", "--remove-orphans")
-FORBIDDEN_RECIPES = ("hhs-up", "hhs-down")
+FORBIDDEN_RECIPES = ("hhs-up", "hhs-down", "hhs-zitadel")
 
 LEASE_KEYS = ("worktree", "branch", "deployed_commit", "since", "expires")
 TIME_FORMAT = "%Y-%m-%d %H:%M"
@@ -773,7 +773,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser = commands.add_parser("run", help="run an hhs recipe on the stack")
     run_parser.add_argument("recipe")
     run_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
-    commands.add_parser("oidc", help="run the OIDC setup recipe")
+    commands.add_parser("oidc", help="run the OIDC setup recipe").set_defaults(recipe_args=[])
+    zitadel_parser = commands.add_parser("zitadel", help="run the Zitadel setup recipe of the HHs demo")
+    zitadel_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
     commands.add_parser("down", help="stop the stack")
     return parser
 
@@ -806,8 +808,8 @@ def _dispatch(args: argparse.Namespace, store: LeaseStore) -> int:
             return up(store, args.owner, holder, args.wait)
         case "run":
             return run_recipe(store, args.owner, holder, args.recipe, args.recipe_args)
-        case "oidc":
-            return run_recipe(store, args.owner, holder, "_beelink-oidc", ())
+        case "oidc" | "zitadel":
+            return run_recipe(store, args.owner, holder, f"_beelink-{args.command}", args.recipe_args)
         case "down":
             return down(store, args.owner, holder)
     return 0
@@ -821,8 +823,8 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         The exit code. It is 0 on success, 75 for a busy stack, 1 for a refusal
-        and 2 for a usage error. `up`, `run`, `oidc` and `down` pass on the exit
-        code of the owner recipe.
+        and 2 for a usage error. `up`, `run`, `oidc`, `zitadel` and `down` pass on
+        the exit code of the owner recipe.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     args = build_parser().parse_args(argv)
