@@ -175,6 +175,10 @@ hhs-down:
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 
+# Check that the daemon started a scheduled chain run and that the run-status sensor fired.
+hhs-check-orchestration:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.orchestration_check
+
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Start the Compose stack on the Beelink, detached, with Traefik on SRDP_BIND_ADDRESS (default 127.0.0.1). See docs/demo/beelink-runbook.md.

@@ -191,7 +191,7 @@ Pakket 2 hoort vóór 11, zodat de OEAPI-YAML en de mapping er zijn voordat de r
 
 - **De volledige SRDP-compose is niet lokaal getest.** De spike draaide zonder Zitadel, Traefik en de Dagster-daemon. F4 moet dat als eerste aantonen; mislukt het, dan schuift alles.
 - **Getest op 2026-12-21 (F4, #14):** de rolclaim in het access token. Met de scope `urn:zitadel:iam:org:projects:roles` plus de audience-scope van het project draagt het token `urn:zitadel:iam:org:project:{projectid}:roles`, voor een service account op tokentype JWT en voor een gebruiker via oauth2-proxy. De stappen staan in `docs/reference/zitadel-entra.md`.
-- **Niet gecontroleerd (F4):** de run-status-sensor via de daemon; in de spike is de functie rechtstreeks aangeroepen.
+- **Getest op 2026-12-22 (P9, #24):** de run-status-sensor via de daemon. Op de Compose-stack van de Beelink (rootless Podman, upgrade van een draaiende stack, Dagster 1.13.20) startte de SchedulerDaemon run `32ad72a8-6b99-4c36-89b3-c777f6bb0330` voor `hhs_hr_chain_schedule`. De run eindigde in SUCCESS en de SensorDaemon meldde dat `hhs_hr_run_success_sensor` op die run reageerde. `just hhs-check-orchestration` eindigde met exit 0 en meldde 1 SUCCESS-tick.
 - **De schatting past niet** (zie Kern). Met 13 werkdagen past alleen de kern zonder Entra en monitoring als er niets tegenvalt.
 - **Testopzet nog open:** wat `lighthouse init` aan CI en gates neerzet, weten we pas na F1. Is dat te weinig voor deze keten, dan komt er werk bij dat nog niet in de schatting zit.
 - **Publieke repo:** concurrenten in de aanbesteding kunnen meekijken, ook naar de naam `hhs`. Bewust geaccepteerd (B1).

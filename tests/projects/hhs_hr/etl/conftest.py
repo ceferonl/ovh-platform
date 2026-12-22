@@ -43,6 +43,13 @@ def ducklake_settings(monkeypatch, postgres, tmp_path):
     return settings
 
 
+@pytest.fixture
+def minimal_env(monkeypatch):
+    """Environment that makes the code location loadable without any database."""
+    monkeypatch.setenv("HR_SOURCE_DSN", "postgresql://u:p@127.0.0.1:1/none")
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
+
+
 @pytest.fixture(autouse=True)
 def dlt_state_dir(monkeypatch, tmp_path):
     """Keep dlt pipeline state in a per-test directory."""

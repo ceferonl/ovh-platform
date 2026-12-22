@@ -54,3 +54,4 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `docs/adr/0015-operator-access.md` | twee Scaleway-voorbeelden neutraal, "Related" wijst naar ADR 0020 | volgt uit de vervanging van Scaleway (#55) | nee |
 | `docs/adr/0016-releases-and-delivery.md` | "Related" wijst naar ADR 0020 | volgt uit de vervanging van Scaleway (#55) | nee |
 | `docs/adr/0017-core-platform-and-reference-deployments.md` | paden en voorbeelden naar `ovhcloud`, ADR 0020 als provider-ADR | volgt uit de vervanging van Scaleway (#55) | nee |
+| `Justfile` | recept `hhs-check-orchestration` | Het recept draait `python -m etl.orchestration_check` in `dagster-code-hhs`. Het bewijst dat de daemon een run op schema startte en dat de run-status-sensor vuurde (#24). | nee |

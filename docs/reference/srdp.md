@@ -53,6 +53,11 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
 - **Lineage.**
   De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
+- **Orchestration.**
+  De code location `hhs-hr` heeft de job `hhs_hr_chain_job`, de schedule `hhs_hr_chain_schedule` en de sensor `hhs_hr_run_success_sensor` (`projects/hhs-hr/src/etl/orchestration.py`).
+  De schedule draait elke tien minuten en staat standaard aan.
+  De schedule slaat een tick over zolang een ketenrun loopt.
+  `just hhs-check-orchestration` bewijst de run en de tick via de daemon.
 
 ## Bekende valkuilen
 
