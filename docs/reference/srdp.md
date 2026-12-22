@@ -37,11 +37,10 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
 - **Compose en workspace.**
   De compose en de Dagster-workspace staan vast op `cbs-example` (`config/dagster/workspace.yaml`, spec:20).
   De demo laat die bestanden ongewijzigd.
-  De demo voegt de override `docker-compose.hhs.yml` en `workspace.hhs.yaml` toe (gepland, spec:60-62).
+  De demo voegt de override `docker-compose.hhs.yml` en `workspace.hhs.yaml` toe (spec:60-62).
 - **Traefik-router voor OEAPI.**
   De API-router van SRDP gebruikt `zitadel-errors` (`config/traefik/dynamic/srdp.yml:58-63`).
-  De demo krijgt een eigen router `hhs-oeapi.yml` zonder die middleware (gepland, B10, spec:28 en spec:64).
-  Het bestand bestaat nog niet.
+  De demo heeft een eigen router `hhs-oeapi.yml` zonder die middleware (B10, spec:28 en spec:64).
   De uitleg staat in `oeapi-mapping.md`.
 - **IO-manager.**
   De IO-manager leidt de tabel af uit de asset key (`src/srdp/io/ducklake.py:489-510`).
@@ -75,10 +74,9 @@ In de compose delen Zitadel, Dagster, Marquez en de catalogus één Postgres met
 
 **Oplossing.**
 Voer `SET pg_pool_max_connections = 64` uit vóór de `ATTACH`.
-Die pool-fix staat nog niet in `src/`.
-De demo plant de fix in `src/srdp/io/ducklake.py` (spec:76).
-De demo legt hem vast in `DEMO-CHANGES.md` als SRDP-wijziging (gepland, spec:125).
-De compose-override zet `max_connections = 200` (gepland, spec:125).
+De pool-fix staat in `src/srdp/io/ducklake.py` (spec:76).
+De demo legt hem vast in `DEMO-CHANGES.md` als SRDP-wijziging (spec:125).
+De compose-override zet `max_connections = 200` (`deploy/docker/docker-compose.hhs.yml`, spec:125).
 
 ### Wachtwoord in de ATTACH-string
 
@@ -127,7 +125,13 @@ Vrijgegeven images van ghcr.io vragen geen login (`CHANGELOG.md:51`).
 Het self-signed certificaat van de lokale Zitadel-URL breekt het ophalen van de sleutels (spec:129).
 
 **Oplossing.**
-De API haalt de JWKS op via het interne adres van Zitadel in de compose.
+De API haalt de sleutels op via `https://auth.<domein>/oauth/v2/keys`.
+Dat adres loopt via de Traefik-alias in het netwerk `app`.
+De API controleert het certificaat tegen `deploy/docker/certs/mkcert-root-ca.pem`.
+`just docker-tls` kopieert dat bestand.
+Het certificaat `selfsigned.crt` is door de mkcert-CA getekend.
+Het interne Zitadel-adres werkt niet.
+Het spreekt alleen TLS, `zitadel` staat niet in de SAN's en de instance kiest op de Host-header.
 
 ### Entra groups-claim
 

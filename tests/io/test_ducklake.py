@@ -12,6 +12,7 @@ from srdp.io.ducklake import (
     _attach_with_retry,
     _configure_extension_directory,
     catalog_data_path,
+    create_connection,
     get_storage_backend,
     initialize_catalog,
     load_extension,
@@ -327,6 +328,17 @@ def test_initialize_catalog_attaches_once(monkeypatch: pytest.MonkeyPatch) -> No
     assert "user=''ducklake_writer''" in attach[0]
     assert "DATA_PATH '/data/ducklake'" in attach[0]
     assert conn.closed
+
+
+def test_pool_limit_is_set_before_attach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A catalog connection caps its Postgres pool before it attaches."""
+    conn = _RecordingConnection(autoinstall=False)
+    monkeypatch.setattr(duckdb, "connect", lambda: conn)
+
+    create_connection(_settings())
+
+    attach = next(i for i, s in enumerate(conn.statements) if s.startswith("ATTACH"))
+    assert conn.statements.index("SET pg_pool_max_connections = 64") < attach
 
 
 def test_an_s3_catalog_loads_httpfs(monkeypatch: pytest.MonkeyPatch) -> None:

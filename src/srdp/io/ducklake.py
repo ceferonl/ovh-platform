@@ -26,6 +26,7 @@ logger = logging.getLogger("srdp.io.ducklake")
 
 _CATALOG = "ducklake"
 _DEFAULT_SCHEMA = "main"
+PG_POOL_MAX_CONNECTIONS = 64
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +419,7 @@ def _prepare_connection(
     """Load the DuckLake extension and let ``backend`` configure its storage access."""
     _configure_extension_directory(conn, settings)
     load_extension(conn, "ducklake")
+    conn.execute(f"SET pg_pool_max_connections = {PG_POOL_MAX_CONNECTIONS}")
     backend.configure_duckdb(conn)
     return conn
 

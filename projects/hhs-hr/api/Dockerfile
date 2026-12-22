@@ -27,8 +27,9 @@ ENV PATH="/app/.venv/bin:${PATH}" \
     DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions
 
 # The project's own API add-on: mounts its router onto the platform's core app.
-COPY projects/hhs-hr/src/api/app.py app.py
+COPY projects/hhs-hr/src/api/ api/
+COPY projects/hhs-hr/src/etl/__init__.py projects/hhs-hr/src/etl/rules.py etl/
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000"]

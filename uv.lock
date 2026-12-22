@@ -2542,6 +2542,7 @@ dependencies = [
 api = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "uvicorn", extra = ["standard"] },
 ]
 azure = [
@@ -2577,6 +2578,7 @@ openlineage = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "jsonschema" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -2599,6 +2601,7 @@ streamlit = [
     { name = "streamlit" },
 ]
 test = [
+    { name = "jsonschema" },
     { name = "pytest" },
     { name = "pytest-cov" },
 ]
@@ -2626,12 +2629,14 @@ requires-dist = [
     { name = "pyarrow", marker = "extra == 'ducklake'", specifier = ">=23.0.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "pydantic-settings", marker = "extra == 'ducklake'", specifier = ">=2.9.0" },
+    { name = "pyjwt", extras = ["crypto"], marker = "extra == 'api'", specifier = ">=2.15.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.32.0" },
 ]
 provides-extras = ["infra", "dagster-postgres", "ducklake", "openlineage", "api", "azure", "dbt", "hhs"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "pre-commit", specifier = ">=4.0.0" },
     { name = "pytest", specifier = ">=9.0.0" },
     { name = "pytest-cov", specifier = ">=6.0.0" },
@@ -2648,6 +2653,7 @@ marimo = [{ name = "marimo", specifier = ">=0.13" }]
 security = [{ name = "uv-secure", specifier = ">=0.15.4" }]
 streamlit = [{ name = "streamlit", specifier = ">=1.50.0" }]
 test = [
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "pytest", specifier = ">=9.0.0" },
     { name = "pytest-cov", specifier = ">=6.0.0" },
 ]

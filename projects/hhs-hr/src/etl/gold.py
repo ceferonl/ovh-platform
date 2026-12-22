@@ -8,9 +8,8 @@ import dagster as dg
 import polars as pl
 
 from etl.lineage import passthrough_lineage
-from etl.rules import is_active
+from etl.rules import COST_CENTRE_CODE_TYPE, is_active
 from etl.silver import (
-    COST_CENTRE_CODE_TYPE,
     LOAD_COLUMNS,
     ORGANISATION_TYPES,
     SILVER_SCHEMA,

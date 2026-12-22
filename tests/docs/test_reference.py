@@ -13,7 +13,7 @@ REFERENCE_FILES = ("oeapi-v6/README.md", "oeapi-mapping.md", "hr-model.md", "srd
 ENTRA_DOC = REFERENCE_DIR / "zitadel-entra.md"
 ENTRA_API_SECTION = "## Controleren met de API"
 ENTRA_API_CALLS = ("hhs-demo-norole", "USER_TOKEN", "401", "403", "200")
-ENTRA_OEAPI_ROUTE = '/<oeapi-route>"'
+ENTRA_OEAPI_ROUTE = '/persons"'
 ENTRA_OEAPI_CALLS = 3
 OEAPI_CITED_FILES = (
     "source/schemas/PersonId.yaml",

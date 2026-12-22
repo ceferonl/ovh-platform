@@ -6,9 +6,8 @@ from decimal import Decimal
 import polars as pl
 from tests.projects.hhs_hr.etl.conftest import tied_version, with_unit_value, with_version
 
+from etl.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
 from etl.silver import (
-    ORGANISATION_ID_NAMESPACE,
-    PERSON_ID_NAMESPACE,
     RULE_COLUMN,
     clean_employments,
     clean_organisations,

@@ -84,6 +84,7 @@ services:
       SRDP_LOGIN_PUBLIC_HOST: "${SRDP_LOGIN_PUBLIC_HOST:?set by just hhs-up}"
     volumes:
       - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro"
+      - "../../config/traefik/dynamic/hhs-oeapi.yml:/etc/traefik/dynamic/hhs-oeapi.yml:ro"
     depends_on:
       zitadel-trusted-domain:
         condition: service_completed_successfully
@@ -146,6 +147,15 @@ services:
     build:
       context: ../../
       dockerfile: projects/hhs-hr/api/Dockerfile
+    # The API validates the JWT itself and fetches the keys over TLS, which it
+    # verifies against the mkcert root CA that just docker-tls copies.
+    environment:
+      HHS_OEAPI_ISSUER: "https://auth.${SRDP_DOMAIN}"
+      HHS_OEAPI_PROJECT_ID: "${SRDP_PROJECT_ID:?set it in deploy/docker/.env}"
+      HHS_OEAPI_JWKS_URL: "https://auth.${SRDP_DOMAIN}/oauth/v2/keys"
+      HHS_OEAPI_CA_BUNDLE: /etc/certs/mkcert-root-ca.pem
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 
 volumes:
   hr-source-data:
