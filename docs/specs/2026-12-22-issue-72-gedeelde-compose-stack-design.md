@@ -1,7 +1,7 @@
 # Ontwerp: één Compose-stack op de Beelink delen (#72)
 
 Issue: #72.
-Status: concept van 2026-12-22, wacht op goedkeuring van de maintainer.
+Status: goedgekeurd door de maintainer op 2026-12-22.
 De richting ligt vast door het besluit van de maintainer op #72: een vaste stack-eigenaar (optie 4) met een lock (optie 2).
 
 ## 1. Doel en afbakening
