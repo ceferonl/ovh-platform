@@ -5,7 +5,7 @@ import dagster as dg
 
 from etl.freshness import FRESHNESS_CHECKS, hhs_hr_freshness_sensor
 from etl.gold import GOLD_ASSETS
-from etl.gold_ods import make_gold_ods_asset
+from etl.gold_ods import ODS_IO_MANAGER_KEY, OdsIOManager, make_gold_ods_asset
 from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
 from etl.lineage import LineageSettings, make_lineage_sensor
 from etl.ods import OdsSettings
@@ -46,7 +46,11 @@ def _build_definitions() -> dg.Definitions:
             hhs_hr_freshness_sensor,
             make_lineage_sensor(lineage),
         ],
-        resources={"io_manager": ducklake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
+        resources={
+            "io_manager": ducklake_io_manager,
+            BRONZE_IO_MANAGER_KEY: DltBronzeIOManager(),
+            ODS_IO_MANAGER_KEY: OdsIOManager(),
+        },
     )
 
 

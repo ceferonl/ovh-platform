@@ -19,6 +19,7 @@ ODS_DROPPED_COLUMNS = ("valid_from", "valid_to", "is_current")
 ODS_CHECK_NAME = "ods_matches_gold"
 ODS_ASSET_KEY = dg.AssetKey("gold_ods")
 MISMATCH_SEPARATOR = ", "
+ODS_IO_MANAGER_KEY = "gold_ods_postgres"
 
 
 def _ods_table(entity: str, key: str, gold_columns: tuple[str, ...]) -> OdsTable:
@@ -61,6 +62,22 @@ def ods_check(gold: Mapping[str, pl.DataFrame], ods: Mapping[str, pl.DataFrame])
     )
 
 
+class OdsIOManager(dg.IOManager):
+    """IO manager for the ODS asset: stores nothing and cannot load."""
+
+    def handle_output(self, context: dg.OutputContext, obj: None) -> None:
+        """Store nothing."""
+
+    def load_input(self, context: dg.InputContext) -> None:
+        """Raise for every input.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        msg = f"asset {context.asset_key} lives in the Postgres ODS and has no Dagster loader"
+        raise NotImplementedError(msg)
+
+
 def make_gold_ods_asset(settings: OdsSettings) -> dg.AssetsDefinition:
     """Build the asset that projects Gold into the ODS.
 
@@ -73,6 +90,7 @@ def make_gold_ods_asset(settings: OdsSettings) -> dg.AssetsDefinition:
 
     @dg.asset(
         key=ODS_ASSET_KEY,
+        io_manager_key=ODS_IO_MANAGER_KEY,
         ins={entity: dg.AssetIn(key=[GOLD_SCHEMA, f"hr_{entity}"]) for entity in ODS_TABLES},
         check_specs=[dg.AssetCheckSpec(ODS_CHECK_NAME, asset=ODS_ASSET_KEY)],
     )

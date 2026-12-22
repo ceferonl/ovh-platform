@@ -75,8 +75,15 @@ def test_assets_opt_out_of_default_io_manager(minimal_env):
 
 
 def test_chain_job_selects_gold_ods(minimal_env):
-    """The chain job selects every asset, so also gold_ods."""
+    """The chain job runs gold_ods and its check ods_matches_gold."""
+    job = _load_defs().resolve_job_def("hhs_hr_chain_job")
+
+    assert dg.AssetKey("gold_ods") in job.asset_layer.executable_asset_keys
+    assert dg.AssetCheckKey(dg.AssetKey("gold_ods"), "ods_matches_gold") in job.asset_layer.asset_graph.asset_check_keys
+
+
+def test_gold_ods_opts_out_of_default_io_manager(minimal_env):
+    """gold_ods carries the io manager key gold_ods_postgres."""
     graph = _load_defs().resolve_asset_graph()
 
-    assert dg.AssetKey("gold_ods") in graph.get_all_asset_keys()
-    assert {k.name for k in graph.get(dg.AssetKey("gold_ods")).check_keys} == {"ods_matches_gold"}
+    assert graph.get(dg.AssetKey("gold_ods")).io_manager_key == "gold_ods_postgres"

@@ -7,12 +7,15 @@ import dagster as dg
 import polars as pl
 import psycopg2
 import pytest
+from pydantic import SecretStr
 
 from etl.gold import GOLD_SCHEMA, current_rows
 from etl.gold_ods import (
     ODS_CHECK_NAME,
     ODS_DROPPED_COLUMNS,
+    ODS_IO_MANAGER_KEY,
     ODS_TABLES,
+    OdsIOManager,
     make_gold_ods_asset,
     ods_check,
 )
@@ -100,7 +103,7 @@ def ods_settings(postgres: "Postgres") -> OdsSettings:
     """Settings of a new empty ODS database on the test Postgres."""
     database = f"ods_{uuid.uuid4().hex[:8]}"
     postgres.createdb(database)
-    return OdsSettings(host="127.0.0.1", port=postgres.port, db=database, user="postgres", password="pw")  # ty: ignore[invalid-argument-type]
+    return OdsSettings(host="127.0.0.1", port=postgres.port, db=database, user="postgres", password=SecretStr("pw"))
 
 
 def test_gold_ods_projects_and_checks(ods_settings: OdsSettings, gold_tables) -> None:
@@ -108,7 +111,7 @@ def test_gold_ods_projects_and_checks(ods_settings: OdsSettings, gold_tables) ->
     gold = _gold(gold_tables)
     result = dg.materialize(
         [*(_stub(e, gold[e]) for e in ENTITIES), make_gold_ods_asset(ods_settings)],
-        resources={"io_manager": dg.InMemoryIOManager()},
+        resources={"io_manager": dg.InMemoryIOManager(), ODS_IO_MANAGER_KEY: OdsIOManager()},
         raise_on_error=True,
     )
 
@@ -138,7 +141,7 @@ def test_gold_ods_check_fails_when_row_deleted(ods_settings: OdsSettings, gold_t
     gold = _gold(gold_tables)
     dg.materialize(
         [*(_stub(e, gold[e]) for e in ENTITIES), make_gold_ods_asset(ods_settings)],
-        resources={"io_manager": dg.InMemoryIOManager()},
+        resources={"io_manager": dg.InMemoryIOManager(), ODS_IO_MANAGER_KEY: OdsIOManager()},
         raise_on_error=True,
     )
     table = ODS_TABLES["employee"]
