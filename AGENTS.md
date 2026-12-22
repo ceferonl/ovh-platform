@@ -31,6 +31,8 @@ The demo runs on Docker Compose with synthetic data only.
 - Keep the platform secure by default. Only an explicit setting in `srdp.toml` makes a rule weaker.
 - Change Docker Compose and Kubernetes together in SRDP files. A demo overlay, such as `docker-compose.hhs.yml`, is Compose only.
 - The Beelink runs the Compose stack under rootless Podman, with `docker-compose.beelink.yml` loaded last.
+- In a controller-run, use the `docker` CLI for the stack. It reaches Podman through `DOCKER_HOST`.
+- Do not use the `podman` CLI in a controller-run, because the unit sandbox blocks the Podman user namespace.
 - Run `uv run pytest tests/deploy/test_compose_beelink.py` after each Compose change.
 - Fix a red Beelink test in `docker-compose.beelink.yml`. Keep the Mac files unchanged for the Beelink.
 - Keep SRDP inside its own unit, which is the Compose host or the SRDP namespace.
