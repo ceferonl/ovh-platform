@@ -7,7 +7,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from etl.cdc import current_state, parse_change
+from etl.cdc import KafkaChangeReader, current_state, parse_change
 
 FIXTURES = Path(__file__).parent / "fixtures" / "debezium"
 
@@ -102,3 +102,34 @@ def test_current_state_drops_metadata_columns():
     assert state.columns == [
         "employee_id", "voornaam", "tussenvoegsel", "achternaam", "status", "mutatiedatum", "is_deleted", "deleted_at",
     ]  # fmt: skip
+
+
+def test_reader_reads_up_to_high_watermark(fake_consumer):
+    """The reader yields the messages from the start offset to the high watermark."""
+    consumer = fake_consumer({"hr-cdc.public.employee": _messages("employee")})
+
+    changes = list(KafkaChangeReader(consumer).read("hr-cdc.public.employee", {0: 2}))
+
+    assert [(change.partition, change.offset) for change in changes] == [(0, 2), (0, 3)]
+
+
+def test_reader_skips_a_read_topic(fake_consumer):
+    """A topic read up to its high watermark gives nothing and assigns nothing."""
+    consumer = fake_consumer({"hr-cdc.public.employee": _messages("employee")})
+
+    assert list(KafkaChangeReader(consumer).read("hr-cdc.public.employee", {0: 4})) == []
+    assert consumer.assigned == []
+
+
+def test_reader_times_out_without_messages(fake_consumer):
+    """A missing message before the high watermark ends the read with TimeoutError."""
+    consumer = fake_consumer({"hr-cdc.public.employee": _messages("employee")}, deliver=False)
+
+    with pytest.raises(TimeoutError, match="partition 0 up to offset 4"):
+        list(KafkaChangeReader(consumer, idle_timeout=0.05).read("hr-cdc.public.employee", {}))
+
+
+def test_reader_refuses_a_missing_topic(fake_consumer):
+    """A topic that the broker does not know raises LookupError."""
+    with pytest.raises(LookupError, match=r"hr-cdc\.public\.employee"):
+        list(KafkaChangeReader(fake_consumer({})).read("hr-cdc.public.employee", {}))

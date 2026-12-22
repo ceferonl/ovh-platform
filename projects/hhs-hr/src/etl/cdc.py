@@ -2,14 +2,32 @@
 """Debezium change events of the HR source: parsing, reading from Kafka, bronze and silver assets."""
 
 import base64
+import time
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from typing import NamedTuple, Protocol
 
+import dagster as dg
+import dlt
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from confluent_kafka import Consumer, KafkaException, Message, TopicPartition
+from confluent_kafka.admin import ClusterMetadata
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.silver import latest_versions
+from etl.ingest import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, ducklake_destination
+from etl.silver import BRONZE_SCHEMA, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
+from seed.lakehouse import CDC_PIPELINE_NAME
+from seed.source import TABLES
+from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
 
+CDC_GROUP = "hr_cdc"
+TOPIC_PREFIX = "hr-cdc.public"
+CONSUMER_GROUP = "hr-cdc-bronze"
+BROKER_TIMEOUT_SECONDS = 10.0
+IDLE_TIMEOUT_SECONDS = 30.0
+POLL_SECONDS = 1.0
 CDC_KEYS = {"organisation_unit": "org_unit_id", "employee": "employee_id", "contract": "contract_id"}
 OP_COLUMN = "_cdc_op"
 LSN_COLUMN = "_cdc_lsn"
@@ -153,3 +171,232 @@ def current_state(changes: pl.DataFrame, key: str) -> pl.DataFrame:
     )
     values = latest_versions(changes.filter(~is_deleted), key, CHANGE_ORDER).select(source_columns)
     return last.join(values, on=key, how="left").select(*source_columns, DELETED_COLUMN, DELETED_AT_COLUMN).sort(key)
+
+
+class CdcSettings(BaseSettings):
+    """Where the Kafka broker is and how the CDC reader signs in, read from ``HR_CDC_*`` variables."""
+
+    model_config = SettingsConfigDict(env_prefix="HR_CDC_", extra="ignore", hide_input_in_errors=True)
+
+    bootstrap_servers: str
+    username: str
+    password: Secret[str]
+
+
+class RawChange(NamedTuple):
+    """One Kafka message of a CDC topic."""
+
+    partition: int
+    offset: int
+    key: bytes
+    value: bytes
+
+
+class ChangeConsumer(Protocol):
+    """The part of a confluent-kafka ``Consumer`` that the reader uses."""
+
+    def list_topics(self, topic: str, timeout: float, /) -> ClusterMetadata:
+        """Return the metadata of one topic."""
+        ...
+
+    def get_watermark_offsets(self, partition: TopicPartition, timeout: float, /, *, cached: bool) -> tuple[int, int]:
+        """Return the low and high watermark of one partition."""
+        ...
+
+    def assign(self, partitions: list[TopicPartition], /) -> None:
+        """Read the given partitions from the given offsets."""
+        ...
+
+    def poll(self, timeout: float, /) -> Message | None:
+        """Return the next message, or None after ``timeout`` seconds."""
+        ...
+
+    def close(self) -> None:
+        """Leave the broker."""
+        ...
+
+
+def topic_name(table: str) -> str:
+    """Return the Debezium topic of a source table."""
+    return f"{TOPIC_PREFIX}.{table}"
+
+
+def kafka_consumer(settings: CdcSettings) -> Consumer:
+    """Build a consumer that signs in with SASL/PLAIN and never commits offsets.
+
+    Args:
+        settings: Broker address and credentials of the CDC reader.
+
+    Returns:
+        A confluent-kafka consumer in group ``CONSUMER_GROUP``.
+    """
+    return Consumer(
+        {
+            "bootstrap.servers": settings.bootstrap_servers,
+            "security.protocol": "SASL_PLAINTEXT",
+            "sasl.mechanism": "PLAIN",
+            "sasl.username": settings.username,
+            "sasl.password": settings.password.get_secret_value(),
+            "group.id": CONSUMER_GROUP,
+            "enable.auto.commit": False,
+            "enable.auto.offset.store": False,
+        }
+    )
+
+
+class KafkaChangeReader:
+    """Reads CDC topics from given offsets up to their high watermark at the start of the read."""
+
+    def __init__(self, consumer: ChangeConsumer, idle_timeout: float = IDLE_TIMEOUT_SECONDS) -> None:
+        """Store the consumer and the longest wait for a next message.
+
+        Args:
+            consumer: Kafka consumer, built and closed by the caller.
+            idle_timeout: Seconds without a message before the read fails.
+        """
+        self._consumer = consumer
+        self._idle_timeout = idle_timeout
+
+    def read(self, topic: str, start: Mapping[int, int]) -> Iterator[RawChange]:
+        """Yield the messages of a topic from ``start`` up to the high watermark.
+
+        Args:
+            topic: Topic name.
+            start: Next offset per partition; a partition without one starts at its low watermark.
+
+        Yields:
+            Every message after the start offset and before the high watermark, per partition in order.
+
+        Raises:
+            LookupError: If the broker does not know the topic.
+            TimeoutError: If no message comes for ``idle_timeout`` seconds before the high watermark.
+            KafkaException: If the broker reports an error.
+        """
+        metadata = self._consumer.list_topics(topic, BROKER_TIMEOUT_SECONDS)
+        if topic not in metadata.topics or metadata.topics[topic].error is not None:
+            msg = f"the broker has no topic {topic}"
+            raise LookupError(msg)
+        pending: dict[int, int] = {}
+        assignment: list[TopicPartition] = []
+        for partition in sorted(metadata.topics[topic].partitions):
+            low, high = self._consumer.get_watermark_offsets(
+                TopicPartition(topic, partition), BROKER_TIMEOUT_SECONDS, cached=False
+            )
+            begin = max(start.get(partition, low), low)
+            if begin < high:
+                pending[partition] = high
+                assignment.append(TopicPartition(topic, partition, begin))
+        if not assignment:
+            return
+        self._consumer.assign(assignment)
+        yield from self._poll_until(topic, pending)
+
+    def _poll_until(self, topic: str, pending: dict[int, int]) -> Iterator[RawChange]:
+        """Poll until every partition in ``pending`` reached its high watermark."""
+        last_message = time.monotonic()
+        while pending:
+            message = self._consumer.poll(POLL_SECONDS)
+            if message is None:
+                if time.monotonic() - last_message > self._idle_timeout:
+                    waiting = ", ".join(f"partition {p} up to offset {o}" for p, o in sorted(pending.items()))
+                    msg = f"no message on {topic} for {self._idle_timeout} s, still waiting for {waiting}"
+                    raise TimeoutError(msg)
+                continue
+            if (error := message.error()) is not None:
+                raise KafkaException(error)
+            last_message = time.monotonic()
+            partition, offset = message.partition(), message.offset()
+            if partition is None or offset is None:
+                continue
+            yield RawChange(partition, offset, message.key() or b"", message.value() or b"")
+            if offset + 1 >= pending.get(partition, 0):
+                pending.pop(partition, None)
+
+
+def _change_resource(reader: KafkaChangeReader, table: str):  # noqa: ANN202 - dlt resources have no public type
+    """Build an append resource with the changes of one table after the offsets in its resource state."""
+
+    @dlt.resource(name=f"hr_cdc_{table}", table_name=f"hr_cdc_{table}", write_disposition="append")
+    def changes() -> Iterator[dict[str, object]]:
+        """Yield the parsed changes and keep the next offset per partition in the resource state."""
+        offsets: dict[str, int] = dlt.current.resource_state().setdefault("offsets", {})
+        start = {int(partition): offset for partition, offset in offsets.items()}
+        # dlt runs the resources round-robin and they share one consumer, so each topic
+        # is read to its end before the first yield, and no assign interrupts another.
+        raws = list(reader.read(topic_name(table), start))
+        for raw in raws:
+            offsets[str(raw.partition)] = raw.offset + 1
+        yield from (parse_change(raw.key, raw.value, raw.partition, raw.offset) for raw in raws)
+
+    return changes
+
+
+def _bronze_key(table: str) -> dg.AssetKey:
+    return dg.AssetKey([BRONZE_SCHEMA, f"hr_cdc_{table}"])
+
+
+def _make_bronze(
+    connect: Callable[[], ChangeConsumer], ducklake: DuckLakeSettings, s3: S3StorageSettings | None
+) -> dg.AssetsDefinition:
+    """Build the multi-asset that loads the changes of all CDC topics into bronze in one dlt run."""
+    specs = [
+        dg.AssetSpec(key=_bronze_key(table), group_name=CDC_GROUP, skippable=True).with_io_manager_key(
+            BRONZE_IO_MANAGER_KEY
+        )
+        for table in TABLES
+    ]
+
+    @dg.multi_asset(name="hr_cdc_bronze", specs=specs)
+    def hr_cdc_bronze() -> Iterator[dg.MaterializeResult]:
+        """Append the new changes and report each bronze table that exists as materialized."""
+        pipeline = dlt.pipeline(
+            pipeline_name=CDC_PIPELINE_NAME,
+            destination=ducklake_destination(ducklake, s3),
+            dataset_name=BRONZE_DATASET,
+        )
+        consumer = connect()
+        try:
+            reader = KafkaChangeReader(consumer)
+            load_info = pipeline.run([_change_resource(reader, table) for table in TABLES])
+        finally:
+            consumer.close()
+        load_info.raise_on_failed_jobs()
+        loaded = {table["name"] for table in pipeline.default_schema.data_tables()}
+        for table in TABLES:
+            if f"hr_cdc_{table}" in loaded:
+                yield dg.MaterializeResult(
+                    asset_key=_bronze_key(table), metadata={"dlt_load_ids": ", ".join(load_info.loads_ids)}
+                )
+
+    return hr_cdc_bronze
+
+
+def _make_silver(table: str) -> dg.AssetsDefinition:
+    """Build the asset with the current state of one source table."""
+
+    @dg.asset(
+        key=[SILVER_SCHEMA, f"hr_cdc_{table}"],
+        group_name=CDC_GROUP,
+        ins={"changes": dg.AssetIn(key=_bronze_key(table), input_manager_key=DUCKLAKE_IO_MANAGER_KEY)},
+    )
+    def silver(changes: pl.LazyFrame) -> pl.DataFrame:
+        """Derive the current state, with deleted rows flagged, from all bronze changes."""
+        return current_state(changes.collect(), CDC_KEYS[table])
+
+    return silver
+
+
+def make_cdc_assets(
+    connect: Callable[[], ChangeConsumer], ducklake: DuckLakeSettings, s3: S3StorageSettings | None
+) -> list[dg.AssetsDefinition]:
+    """Build the CDC assets: one bronze multi-asset and one silver asset per source table.
+
+    Args:
+        connect: Builds a Kafka consumer; the bronze asset closes it after the run.
+        ducklake: DuckLake catalog and storage settings.
+        s3: S3 settings and writer key, required when the storage backend is ``s3``.
+
+    Returns:
+        The bronze multi-asset ``hr_cdc_bronze`` and the assets ``silver.hr_cdc_<table>``, in group ``CDC_GROUP``.
+    """
+    return [_make_bronze(connect, ducklake, s3), *(_make_silver(table) for table in TABLES)]
