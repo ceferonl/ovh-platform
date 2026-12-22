@@ -39,3 +39,19 @@ run "atlantis_may_be_absent" {
     error_message = "api_allowed_cidrs must hold only the gateway and the break-glass address."
   }
 }
+
+run "atlantis_may_be_empty" {
+  command = plan
+
+  variables {
+    service_name     = "project"
+    vrack_id         = "pn-0000"
+    break_glass_cidr = "203.0.113.7/32"
+    atlantis_cidr    = ""
+  }
+
+  assert {
+    condition     = output.api_allowed_cidrs == tolist(["198.51.100.1/32", "203.0.113.7/32"])
+    error_message = "api_allowed_cidrs must hold only the gateway and the break-glass address."
+  }
+}

@@ -12,8 +12,8 @@ terraform {
     }
   }
 
-  # Bucket, region and endpoints come from backend.hcl (see backend.hcl.example).
-  # The keys come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in secrets.sh.
+  # Bucket, region and endpoints come from ~/.config/srdp-hhs/ovhcloud-<env>-backend.hcl, written by padc-bootstrap.
+  # The keys come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, which the padc-* recipes map from ~/.config/srdp-hhs/ovhcloud-<env>.secrets.
   backend "s3" {
     key                         = "pad-c/prod.tfstate"
     skip_credentials_validation = true
@@ -26,6 +26,6 @@ terraform {
   }
 }
 
-# Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET from secrets.sh.
+# Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET, which the padc-* recipes map from ~/.config/srdp-hhs/ovhcloud-<env>.secrets.
 # Every resource takes the project from var.service_name.
 provider "ovh" {}

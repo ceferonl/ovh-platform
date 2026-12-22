@@ -105,7 +105,7 @@ def test_atlantis_may_be_absent() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "1 passed" in result.stdout
+    assert "2 passed" in result.stdout
 
 
 def test_access_validates() -> None:
@@ -137,8 +137,22 @@ ACCESS_KEYS = (
 )
 PLAN_S3_KEYS = ("PADC_PLAN_S3_ACCESS_KEY_ID", "PADC_PLAN_S3_SECRET_ACCESS_KEY")
 BOOTSTRAP_KEYS = ("PADC_APPLY_S3_ACCESS_KEY_ID", "PADC_APPLY_S3_SECRET_ACCESS_KEY", "TF_VAR_state_bucket")
+PLAN_ID, PLAN_S3 = "plan-id", "plan-s3"
+APPLY_ID, APPLY_S3 = "apply-id", "apply-s3"
+KEYED_SECRETS = (
+    "TF_VAR_service_name=test-project\n"
+    f"OVH_PLAN_CLIENT_ID={PLAN_ID}\nOVH_PLAN_CLIENT_SECRET=plan-secret\n"
+    f"OVH_APPLY_CLIENT_ID={APPLY_ID}\nOVH_APPLY_CLIENT_SECRET=apply-secret\n"
+    f"PADC_PLAN_S3_ACCESS_KEY_ID={PLAN_S3}\nPADC_PLAN_S3_SECRET_ACCESS_KEY=plan-s3-secret\n"
+    f"PADC_APPLY_S3_ACCESS_KEY_ID={APPLY_S3}\nPADC_APPLY_S3_SECRET_ACCESS_KEY=apply-s3-secret\n"
+)
+AMBIENT = {"OVH_CONSUMER_KEY": "ambient", "OVH_ACCESS_TOKEN": "ambient", "AWS_PROFILE": "ambient"}
 STUB_TOFU = """for a in "$@"; do echo "$a" >> "$LOG"; done
 echo "service_name=$TF_VAR_service_name" >> "$LOG"
+echo "call=$1 client=$OVH_CLIENT_ID aws=$AWS_ACCESS_KEY_ID tfenv=$TF_VAR_env" \
+  "other=$OVH_PLAN_CLIENT_ID|$OVH_APPLY_CLIENT_ID|$PADC_PLAN_S3_ACCESS_KEY_ID|$PADC_APPLY_S3_ACCESS_KEY_ID" \
+  "ambient=$OVH_CONSUMER_KEY$OVH_ACCESS_TOKEN$AWS_PROFILE" >> "$LOG"
+[ "$1" = "$TOFU_FAIL" ] && exit 1
 if [ "$1 $2" = "output -raw" ]; then
   case "$3" in plan_s3_*) [ -n "$PLAN_S3_NULL" ] && exit 1;; esac
   printf 'fake-%s' "$3"
@@ -171,10 +185,22 @@ class Sandbox:
         path.chmod(0o600)
         return path
 
-    def just(self, *args: str, plan_s3_null: bool = False) -> subprocess.CompletedProcess[str]:
+    def calls(self, *names: str) -> list[dict[str, str]]:
+        """Return the logged tofu calls of the given sub-commands as key-value maps."""
+        parsed = [
+            dict(part.split("=", 1) for part in line.split() if "=" in part)
+            for line in self.log
+            if line.startswith("call=")
+        ]
+        return [call for call in parsed if call["call"] in names]
+
+    def just(
+        self, *args: str, plan_s3_null: bool = False, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         """Run just in the sandbox and return the result."""
         env = {
             **os.environ,
+            **(extra_env or {}),
             "HOME": str(self.root),
             "PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}",
             "LOG": str(self.root / "log"),
@@ -223,7 +249,7 @@ def test_bootstrap_keeps_pad_b_state(sandbox: Sandbox) -> None:
 
 def test_padc_bootstrap_has_own_state(sandbox: Sandbox) -> None:
     """A project gets its own state file and loads its secrets with set -a."""
-    sandbox.write_secrets("ovhcloud-dev.secrets", "TF_VAR_service_name=test-project\n")
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
     result = sandbox.just("prod-bootstrap", "srdp-hhs-dev")
     assert result.returncode == 0, result.stderr
     assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-srdp-hhs-dev.tfstate" in sandbox.log
@@ -235,7 +261,7 @@ def test_padc_bootstrap_writes_state_bucket(sandbox: Sandbox) -> None:
     """The recipe writes each key once, keeps other keys and writes the backend file."""
     secrets = sandbox.write_secrets(
         "ovhcloud-dev.secrets",
-        "TF_VAR_service_name=test-project\nTF_VAR_break_glass_cidr=203.0.113.7/32\nTF_VAR_state_bucket=old\n",
+        f"{KEYED_SECRETS}TF_VAR_break_glass_cidr=203.0.113.7/32\nTF_VAR_state_bucket=old\n",
     )
     result = sandbox.just("padc-bootstrap", "dev")
     assert result.returncode == 0, result.stderr
@@ -296,3 +322,76 @@ def test_padc_recipes_write_private_files(recipe: str) -> None:
         pytest.skip("needs just")
     shown = subprocess.run([just, "--show", recipe], cwd=REPO_ROOT, capture_output=True, text=True, check=True)  # noqa: S603
     assert "umask 077" in shown.stdout
+
+
+@pytest.mark.parametrize(
+    ("recipe", "calls", "client", "aws"),
+    [
+        ("padc-plan", ("init", "plan"), PLAN_ID, PLAN_S3),
+        ("padc-use-kubeconfig", ("init", "output"), PLAN_ID, PLAN_S3),
+        ("padc-apply", ("init", "apply"), APPLY_ID, APPLY_S3),
+        ("padc-bootstrap", ("init", "apply"), APPLY_ID, ""),
+    ],
+)
+def test_padc_recipe_uses_its_account(
+    sandbox: Sandbox, recipe: str, calls: tuple[str, ...], client: str, aws: str
+) -> None:
+    """Plan recipes carry the plan keys, apply recipes the apply keys, and no other keys or ambient ones."""
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    result = sandbox.just(recipe, "dev", extra_env=AMBIENT)
+    assert result.returncode == 0, result.stderr
+    seen = sandbox.calls(*calls)
+    assert {call["call"] for call in seen} == set(calls)
+    for call in seen:
+        assert (call["client"], call["aws"]) == (client, aws), call
+        assert call["other"] == "|||", call
+        assert call["ambient"] == "", call
+
+
+def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
+    """Access loads the admin file, reconfigures onto its own state path and sets TF_VAR_env."""
+    sandbox.write_secrets("ovhcloud-admin.secrets", "OVH_CLIENT_ID=admin-test\n")
+    sandbox.write_secrets("ovhcloud-dev.secrets", "TF_VAR_service_name=test-project\n")
+    result = sandbox.just("padc-access", "dev", extra_env=AMBIENT)
+    assert result.returncode == 0, result.stderr
+    assert "-reconfigure" in sandbox.log
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-access-srdp-hhs-dev.tfstate" in sandbox.log
+    for call in sandbox.calls("init", "apply"):
+        assert call["client"] == "admin-test", call
+        assert call["tfenv"] == "dev", call
+        assert call["ambient"] == "", call
+
+
+@pytest.mark.parametrize("project", ["dev", "srdp-hhs-test", "srdp-hhs-dev2"])
+def test_prod_bootstrap_rejects_unknown_project(sandbox: Sandbox, project: str) -> None:
+    """A project outside srdp-hhs-dev, -stage and -prod stops before tofu and writes no state."""
+    sandbox.write_secrets(f"ovhcloud-{project.removeprefix('srdp-hhs-')}.secrets", KEYED_SECRETS)
+    result = sandbox.just("prod-bootstrap", project)
+    assert result.returncode != 0
+    assert not sandbox.log
+
+
+@pytest.mark.parametrize("missing", ["OVH_APPLY_CLIENT_ID", "OVH_APPLY_CLIENT_SECRET"])
+def test_prod_bootstrap_needs_apply_key(sandbox: Sandbox, missing: str) -> None:
+    """Without an apply key the project bootstrap stops before tofu runs."""
+    lines = [line for line in KEYED_SECRETS.splitlines() if not line.startswith(f"{missing}=")]
+    sandbox.write_secrets("ovhcloud-dev.secrets", "\n".join(lines) + "\n")
+    result = sandbox.just("prod-bootstrap", "srdp-hhs-dev", extra_env={"OVH_CLIENT_ID": "ambient-id"})
+    assert result.returncode != 0
+    assert "padc-access" in result.stderr
+    assert not sandbox.log
+
+
+def test_unknown_env_leaves_no_kubeconfig_tmp(sandbox: Sandbox) -> None:
+    """An unknown env creates no kubeconfig temp file."""
+    result = sandbox.just("padc-use-kubeconfig", "test")
+    assert result.returncode != 0
+    assert not list(sandbox.cfg.glob("kubeconfig-padc-*"))
+
+
+def test_failed_kubeconfig_leaves_no_tmp(sandbox: Sandbox) -> None:
+    """When tofu fails the temp file is removed and no kubeconfig is written."""
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    result = sandbox.just("padc-use-kubeconfig", "dev", extra_env={"TOFU_FAIL": "output"})
+    assert result.returncode != 0
+    assert not list(sandbox.cfg.glob("kubeconfig-padc-*"))
