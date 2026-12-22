@@ -59,17 +59,23 @@ Zilver is `silver.hr_person`, goud is `gold.hr_employee`.
 | `tussenvoegsel` | `surnamePrefix` | `surname_prefix` | Kleine letters. |
 | `achternaam` | `surname` | `surname` | Verplicht. |
 | afgeleid | `displayName` | `display_name` | Voornaam, tussenvoegsel en achternaam achter elkaar. |
-| `status` (`A`, `U`, `T`) | `employee_status_source` | `employment_status` | In goud afgeleid uit de contracten op de huidige datum. Een afwijking met de bronstatus geeft een waarschuwing en geen quarantaine. |
-| geen | geen | `primary_org_unit_id` | Het actieve contract met de hoogste fte. Bij gelijke fte het vroegst gestarte. |
+| `status` (`A`, `U`, `T`) | `employee_status_source` | `employment_status`, `employment_status_source` | `employment_status` is afgeleid uit de contracten op de huidige datum, `employment_status_source` bewaart de bronstatus. Een afwijking geeft een waarschuwing en geen quarantaine. |
+| geen | geen | `primary_org_unit_id` | De eenheid van het actieve contract met de hoogste fte. Bij gelijke fte het vroegst gestarte, en daarna het laagste `contract_id`. |
 | geen | geen | `manager_employee_id` | De leidinggevende van `primary_org_unit_id`. Is de medewerker daar zelf leidinggevende, dan die van de bovenliggende eenheid. |
-| geen | geen | `first_start_date`, `last_end_date` | Minimum en maximum van de contractdatums. |
+| geen | geen | `first_start_date`, `last_end_date` | `first_start_date` is de vroegste startdatum. `last_end_date` is leeg als een huidig contract geen einddatum heeft, en anders de laatste einddatum. |
 | `mutatiedatum` | `modified_at` | `modified_at`, `valid_from`, `valid_to`, `is_current` | Watermark voor het incrementeel laden. SCD2 in goud. |
 
 Zilver zet `affiliations` altijd op `["employee"]` (HR-gold-model §3, `oeapi-mapping.md`).
 `hr_employee.modified_at` is het maximum over de eigen versie en de versies van de contracten, in UTC (spec:87).
-De goudkolommen komen uit HR-gold-model §4.1.
-De spec legt ze niet vast.
-De goudkolomnamen in dit bestand zijn voorlopig tot P7, en `oeapi-mapping.md` verwijst naar deze namen.
+De goudkolommen komen uit HR-gold-model §4.1 en zijn met P7 vastgelegd in het ODCS-contract `projects/hhs-hr/contracts/hr_employee.yaml`.
+`hr_employee.modified_at` heeft op elke rij van een medewerker dezelfde waarde.
+De statuswaarden zijn `A` (actief contract op de peildatum), `T` (het huidige contract begint na de peildatum) en `U` (alle andere gevallen).
+De check `employment_status_matches_source` op `gold.hr_employee` heeft de severity `WARN`.
+De check telt de huidige rijen waarvan `employment_status` afwijkt van `employment_status_source` en schrijft dat aantal als metadata `mismatched`.
+De check blokkeert niets.
+De afleidingen `employment_status`, `primary_org_unit_id`, `manager_employee_id`, `first_start_date` en `last_end_date` staan alleen op de huidige rij.
+Op een historierij zijn ze leeg.
+De peildatum is de datum van de run in UTC.
 
 Verschil met het HR-gold-model.
 Het model zet `primaryCode` op codeType `x-employee_number` en noemt de status en de datums "niet passend" voor OEAPI (HR-gold-model §3).
@@ -88,11 +94,11 @@ Goud is `gold.hr_contract`.
 | `contract_id` | `employment_id` | `contract_id` | Uniek. Vorm `<employee_id>-<volgnummer>`. |
 | `employee_id` | `person_id` | `employee_id` | Verplicht. Moet voorkomen in `hr_person`. |
 | `org_unit_id` | `organisation_id` | `org_unit_id` | Moet een eenheid van het type `department` zijn. |
-| `kostenplaats` | `cost_centre_code` | `cost_centre_code` | Moet bij een bestaand organisatieonderdeel horen. Leeg betekent de kostenplaats van de eenheid (spec:87). |
+| `kostenplaats` | `cost_centre_code` | `cost_centre_code` | Moet bij een bestaand organisatieonderdeel horen. Leeg betekent de kostenplaats van de eenheid (spec:87). Goud vult dat in met de kostenplaats uit de huidige versie van de eenheid. |
 | `contracttype` (`V`, `T`, `vast`, `tijdelijk`) | `employment_type` | `contract_type` | Waarden `permanent` of `temporary_fixed`. Bij `temporary_fixed` is een einddatum verplicht. |
 | `fte` | `fte` | `fte` | Verplicht, met 0 < fte ≤ 1,2. Dit is de contractuele fte. |
 | geen | `fte_total` | `fte_total` | In de demo gelijk aan `fte` (spec:87). |
-| geen | `employer_id` | `employer_id`, `employer_name` | Eén werkgever `DH`, een vaste waarde (spec:87). |
+| geen | `employer_id` | `employer_id`, `employer_name` | Eén werkgever, `employer_id` is `DH` en `employer_name` is "Demo Hogeschool". Beide zijn vaste waarden (spec:87). |
 | `startdatum` | `start_date` | `start_date` | Verplicht. |
 | `einddatum` | `end_date` | `end_date` | Leeg of ≥ `start_date`. De einddatum telt mee. |
 | `mutatiedatum` | `modified_at` | `modified_at`, `valid_from`, `valid_to`, `is_current` | SCD2 in goud. |
@@ -115,10 +121,10 @@ Zilver is `silver.hr_organisation`, goud is `gold.hr_organisation`.
 | `naam` | `name` | `name` | Verplicht. |
 | `afkorting` | `shortName` | `short_name` | Optioneel. |
 | `parent_id` | `parentId` | `parent_org_unit_id` | Precies één eenheid zonder parent. Geen cycli. `parentId` is een vaste uuid, afgeleid van de code (`oeapi-mapping.md`). |
-| `type` | `organisationType` | `org_unit_type`, `hierarchy_level` | Niveau 0 tot en met 2. |
+| `type` | `organisationType` | `org_unit_type`, `hierarchy_level` | `hierarchy_level` is 0 voor `root`, 1 voor `faculty` en 2 voor `department`. |
 | `kostenplaats` | `otherCodes` | `cost_centre_code` | Uniek per eenheid. De spec noemt `otherCodes` voor zilver (spec:86). |
 | `leidinggevende_id` | `ext`, veld `manager_person_id` | `manager_employee_id` | Moet voorkomen in `hr_person`. |
-| geen | geen | `path` | Afgeleid, bijvoorbeeld `DH/TEC/ICT`. Voor de optelling per niveau. |
+| geen | geen | `path` | Afgeleid uit de huidige versies van de eenheden. De keten van `short_name` van boven naar beneden, met `/` ertussen, bijvoorbeeld `DH/TEC/ICT`. Bij een lege `short_name` komt `org_unit_id` in de plaats. Staat op elke rij. |
 | `mutatiedatum` | `modified_at` | `modified_at`, `valid_from`, `valid_to`, `is_current` | SCD2 in goud. |
 
 Verschil met het HR-gold-model.
@@ -155,6 +161,16 @@ De historie volgt uit de versies in brons.
 Geen asset leest zijn eigen eerdere output (spec:90).
 Goud bouwt SCD2 alleen uit geldige versies (spec:91).
 
+Het interval is halfopen.
+`valid_from` is de `modified_at` van de versie.
+`valid_to` is de `valid_from` van de volgende geldige versie van dezelfde sleutel, en leeg bij de laatste.
+`is_current` is waar als `valid_to` leeg is.
+Twee versies met dezelfde sleutel en dezelfde `modified_at` worden één rij.
+`path` en de terugval op de kostenplaats komen uit de huidige versie van de eenheid, op elke rij.
+De leidinggevende van een medewerker is die van de primaire eenheid.
+Is de medewerker daar zelf leidinggevende, dan is het de leidinggevende van de bovenliggende eenheid, een niveau omhoog.
+De ODCS-contracten (versie 3.0.2) staan in `projects/hhs-hr/contracts/`, één per goudtabel.
+
 Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-gold-model §4.4).
 
 1. `start_date` ≤ peildatum.
@@ -162,7 +178,7 @@ Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-
 3. `fte` > 0.
 
 De einddatum telt mee (`>=`), omdat HR2Day "tot en met" bedoelt (HR-gold-model §4.4).
-De regel staat in één functie in `etl/rules.py`, met de peildatum als parameter (spec:89).
+De regel staat in de functie `is_active` in `etl/rules.py`, met de peildatum als parameter (spec:89).
 Goud (status) en platinum roepen allebei die functie aan (spec:89).
 De regel staat op één plaats, zodat goud en platinum niet uiteenlopen (spec:89).
 
@@ -249,7 +265,8 @@ De check `no_rejected_rows` heeft de severity `WARN` en faalt zodra de tabel rij
 De check blokkeert niets.
 De asset `quarantine.hr_<entiteit>` en de check schrijven allebei het aantal rijen als metadata `rejected`.
 
-Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.2.0` (HR-gold-model §5, spec:87).
+Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.0.2` (HR-gold-model §5, spec:87).
+De contracten staan in `projects/hhs-hr/contracts/`.
 Het contract gebruikt per tabel deze velden (HR-gold-model §5).
 
 - `businessName` met de Nederlandse HORA-term, bijvoorbeeld "Dienstbetrekking".
@@ -421,5 +438,4 @@ Deze punten uit HR-gold-model §7 raken de bouw nog.
 - **Apex REST-endpoints.** Of de HelloID-endpoints officieel zijn, is niet bekend.
   SOQL is de gedocumenteerde route.
 - **Validatie van de BIV.** Een FG of privacy officer heeft de BIV-waarden niet gevalideerd.
-- **Kolomnamen die nog openstaan.** De goudkolomnamen in dit bestand zijn voorlopig tot P7 (zie `oeapi-mapping.md`).
-  De tabelnaam van platinum volgt in P8.
+- **Kolomnamen die nog openstaan.** De tabelnaam van platinum volgt in P8.
