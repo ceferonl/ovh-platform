@@ -158,6 +158,10 @@ services:
       HHS_OEAPI_PROJECT_ID: "${SRDP_PROJECT_ID:?set it in deploy/docker/.env}"
       HHS_OEAPI_JWKS_URL: "https://auth.${SRDP_DOMAIN}/oauth/v2/keys"
       HHS_OEAPI_CA_BUNDLE: /etc/certs/mkcert-root-ca.pem
+      ODS_PG_HOST: postgres
+      ODS_PG_DB: ods
+      ODS_PG_USER: ods_reader
+      ODS_PG_PASSWORD: "${ODS_PG_READER_PASSWORD:?set it in deploy/docker/.env}"
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 

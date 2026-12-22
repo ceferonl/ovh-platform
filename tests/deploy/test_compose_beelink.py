@@ -23,6 +23,7 @@ HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
 HHS_REQUIRED_ENV = {
     "HR_SOURCE_PASSWORD": "synthetic",
     "ODS_PG_WRITER_PASSWORD": "synthetic",
+    "ODS_PG_READER_PASSWORD": "synthetic",
     "SRDP_PROJECT_ID": "000000000000000000",
     "SRDP_LOGIN_PUBLIC_HOST": "auth.SRDP.LOCALHOST",
     "GRAVITEE_DB_PASSWORD": "synthetic",

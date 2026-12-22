@@ -3,6 +3,7 @@
 
 import logging
 import math
+import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 
@@ -14,10 +15,13 @@ import polars as pl
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
-from tests.projects.hhs_hr.api.conftest import ROLE_CLAIM, FakeKeys, mint, settings
+from pydantic import SecretStr
+from tests.projects.hhs_hr.api.conftest import ROLE_CLAIM, FakeKeys, OdsRoles, mint, project_gold, settings
 
 from api.auth import TokenValidator
+from api.ods import POOL_SIZE, OdsReader, open_pool
 from api.oeapi import build_router, reference_date
+from etl.ods import OdsSettings
 from seed.generate import REFERENCE_DATE
 from srdp.api import main
 from srdp.api.main import create_app
@@ -35,11 +39,12 @@ def _sorted_current(frame: pl.DataFrame, key: str) -> pl.DataFrame:
 
 
 @pytest.fixture
-def catalog(gold_tables, monkeypatch) -> Iterator[duckdb.DuckDBPyConnection]:
-    """Gold tables in an in-memory `ducklake` catalog, opened by the API.
+def ods(gold_tables, ods_roles: OdsRoles, monkeypatch) -> OdsSettings:
+    """Gold tables projected into the test ODS, which the API reads as `ods_reader`.
 
     One employee alone has the latest `modified_at`. A non-current older version of
-    another employee is added, and naive timestamps read as Europe/Amsterdam.
+    another employee is added, which the projection drops. The session zone is
+    Europe/Amsterdam, so a naive `changed_since` has to count as UTC.
     """
     employees = _sorted_current(gold_tables.employees, "employee_id")
     changed_id = employees["employee_id"][CHANGED_EMPLOYEE_INDEX]
@@ -52,19 +57,39 @@ def catalog(gold_tables, monkeypatch) -> Iterator[duckdb.DuckDBPyConnection]:
     old_version = employees.head(1).with_columns(
         pl.lit("Oud").alias("given_name"), pl.lit(value=False).alias("is_current")
     )
-    tables = {
-        "hr_employee": pl.concat([employees, old_version]),
-        "hr_contract": gold_tables.contracts,
-        "hr_organisation": gold_tables.organisations,
-    }
+    project_gold(
+        ods_roles.writer,
+        {
+            "employee": pl.concat([employees, old_version]),
+            "contract": gold_tables.contracts,
+            "organisation": gold_tables.organisations,
+        },
+    )
+    monkeypatch.setenv("PGTZ", "Europe/Amsterdam")
+    return ods_roles.reader
+
+
+def reader_of(settings: OdsSettings) -> OdsReader:
+    """An `OdsReader` over a lazily built pool for the settings."""
+    return OdsReader(open_pool(settings), threading.BoundedSemaphore(POOL_SIZE))
+
+
+@pytest.fixture
+def app(rsa_key: rsa.RSAPrivateKey, ods: OdsSettings) -> Iterator[FastAPI]:
+    """Core app with the OEAPI router, a fake key source and the seed reference date."""
+    pool = open_pool(ods)
+    reader = OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE))
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key)), reader)])
+    app.dependency_overrides[reference_date] = lambda: REFERENCE_DATE
+    yield app
+    pool().closeall()
+
+
+@pytest.fixture
+def core_catalog(monkeypatch) -> Iterator[duckdb.DuckDBPyConnection]:
+    """An empty in-memory `ducklake` catalog for the core routes of the app."""
     conn = duckdb.connect()
-    conn.execute("SET TimeZone = 'Europe/Amsterdam'")
     conn.execute("ATTACH ':memory:' AS ducklake")
-    conn.execute("CREATE SCHEMA ducklake.gold")
-    for name, frame in tables.items():
-        conn.register("frame", frame)
-        conn.execute(f"CREATE TABLE ducklake.gold.{name} AS SELECT * FROM frame")
-        conn.unregister("frame")
     monkeypatch.setattr(main, "setup_ducklake", lambda: conn)
     monkeypatch.setattr(main, "_conn", None)
     yield conn
@@ -72,15 +97,7 @@ def catalog(gold_tables, monkeypatch) -> Iterator[duckdb.DuckDBPyConnection]:
 
 
 @pytest.fixture
-def app(rsa_key: rsa.RSAPrivateKey) -> FastAPI:
-    """Core app with the OEAPI router, a fake key source and the seed reference date."""
-    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key)))])
-    app.dependency_overrides[reference_date] = lambda: REFERENCE_DATE
-    return app
-
-
-@pytest.fixture
-def client(app: FastAPI, catalog, rsa_key: rsa.RSAPrivateKey) -> Get:
+def client(app: FastAPI, rsa_key: rsa.RSAPrivateKey) -> Get:
     """Send one GET to the app, by default with a token that has the role."""
     role_token = "Bearer " + mint(None, rsa_key)
 
@@ -261,16 +278,21 @@ def test_no_role_is_403_problem(client: Get, oeapi_schema, rsa_key: rsa.RSAPriva
     _assert_problem(client("/organisations", authorization="Bearer " + token), 403, oeapi_schema)
 
 
-def test_catalog_error_hides_the_message(client: Get, oeapi_schema, monkeypatch, caplog):
-    """A catalog error with a password gives a 500 problem without that text."""
+def test_ods_error_is_a_problem(oeapi_schema, rsa_key, caplog):
+    """An unreachable ODS gives a 500 problem and neither body nor log holds the password."""
+    unreachable = OdsSettings(host="127.0.0.1", port=1, user="ods_reader", password=SecretStr("s3cret"))
+    app = create_app(
+        extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key)), reader_of(unreachable))]
+    )
+    token = "Bearer " + mint(None, rsa_key)
 
-    def broken_catalog() -> duckdb.DuckDBPyConnection:
-        message = "Failed to attach: host=pg user=reader password='s3cret' dbname=ducklake"
-        raise duckdb.Error(message)
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
+            return await http.get("/persons", headers={"Authorization": token})
 
-    monkeypatch.setattr(main, "setup_ducklake", broken_catalog)
     caplog.set_level(logging.DEBUG)
-    response = client("/persons")
+    response = anyio.run(run)
     _assert_problem(response, 500, oeapi_schema)
     assert "detail" not in response.json()
     assert "s3cret" not in response.text
@@ -281,7 +303,7 @@ def test_catalog_error_hides_the_message(client: Get, oeapi_schema, monkeypatch,
         assert record.exc_info is None
 
 
-def test_core_routes_keep_their_errors(client: Get):
+def test_core_routes_keep_their_errors(client: Get, core_catalog):
     """A core catalog route still gives the FastAPI error body."""
     response = client("/catalog/tables/nope/nope")
     assert response.status_code == 404
@@ -289,10 +311,10 @@ def test_core_routes_keep_their_errors(client: Get):
     assert response.json() == {"detail": "Table nope.nope not found"}
 
 
-def test_unreachable_keys_give_503_problem(catalog, oeapi_schema):
+def test_unreachable_keys_give_503_problem(ods, oeapi_schema):
     """A key source that cannot connect gives a 503 problem."""
     keys = FakeKeys(error=jwt.PyJWKClientConnectionError("down"))
-    app = create_app(extra_routers=[build_router(TokenValidator(settings(), keys))])
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), keys), reader_of(ods))])
 
     async def run() -> httpx.Response:
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
