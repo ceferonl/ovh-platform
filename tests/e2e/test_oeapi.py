@@ -97,32 +97,41 @@ def test_media_type_with_charset_is_valid(validator):
     )
 
 
+def _assert_invalid_body(excinfo, path):
+    assert type(excinfo.value.__cause__).__name__ == "InvalidData"
+    assert f"InvalidSchemaValue) at body path {path}" in str(excinfo.value)
+
+
 def test_missing_active_enrolment_fails(validator):
     person = {k: v for k, v in VALID_PERSON.items() if k != "activeEnrolment"}
-    with pytest.raises(OeapiContractError):
+    with pytest.raises(OeapiContractError) as excinfo:
         _check(validator, "/persons", _page(person))
+    _assert_invalid_body(excinfo, "items/0")
 
 
 def test_missing_name_fails(validator):
     organisation = {k: v for k, v in VALID_ORGANISATION.items() if k != "name"}
-    with pytest.raises(OeapiContractError):
+    with pytest.raises(OeapiContractError) as excinfo:
         _check(validator, "/organisations", _page(organisation))
+    _assert_invalid_body(excinfo, "items/0")
 
 
 def test_missing_has_next_page_fails(validator):
     body = {k: v for k, v in _page(VALID_PERSON).items() if k != "hasNextPage"}
-    with pytest.raises(OeapiContractError):
+    with pytest.raises(OeapiContractError) as excinfo:
         _check(validator, "/persons", body)
+    _assert_invalid_body(excinfo, "<root>")
 
 
 def test_person_id_not_uuid_fails(validator):
-    with pytest.raises(OeapiContractError):
+    with pytest.raises(OeapiContractError) as excinfo:
         _check(validator, "/persons", _page({**VALID_PERSON, "personId": "nope"}))
+    _assert_invalid_body(excinfo, "items/0/personId")
 
 
 def test_problem_without_title_fails(validator):
     problem = {k: v for k, v in VALID_PROBLEM.items() if k != "title"}
-    with pytest.raises(OeapiContractError):
+    with pytest.raises(OeapiContractError) as excinfo:
         _check(
             validator,
             "/persons",
@@ -130,16 +139,18 @@ def test_problem_without_title_fails(validator):
             status=401,
             media_type=PROBLEM_MEDIA_TYPE,
         )
+    _assert_invalid_body(excinfo, "<root>")
 
 
 def test_plain_json_media_type_fails(validator):
-    with pytest.raises(OeapiContractError):
+    with pytest.raises(OeapiContractError) as excinfo:
         _check(
             validator,
             "/persons",
             _page(VALID_PERSON),
             media_type="application/json",
         )
+    assert type(excinfo.value.__cause__.__cause__).__name__ == "MediaTypeNotFound"
 
 
 def test_error_names_path_not_headers(validator):
