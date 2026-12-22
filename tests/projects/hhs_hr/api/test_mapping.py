@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
+import json
 import uuid
 from datetime import date
 
@@ -77,6 +78,15 @@ def test_ceda_hr_sums_active_contracts():
     assert ceda_hr["fte"] == pytest.approx(0.8)
     assert len(ceda_hr["contracts"]) == 2
     assert all(c["costCentre"] and c["contractType"] for c in ceda_hr["contracts"])
+
+
+def test_fte_sum_is_exact():
+    """Fte 0.4 and 0.2 sum to exactly 0.6 in the JSON."""
+    contracts = _contracts(
+        [("E1", "permanent", 0.4, date(2025, 1, 1), None), ("E1", "temporary", 0.2, date(2025, 1, 1), None)]
+    )
+    dumped = _dump(to_persons(_employees("E1"), contracts, TODAY)[0])
+    assert json.dumps(dumped["ext"]["x-ceda-hr"]["fte"]) == "0.6"
 
 
 def test_no_active_contract_gives_zero_fte():

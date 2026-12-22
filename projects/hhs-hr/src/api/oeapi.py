@@ -29,6 +29,7 @@ PROBLEM_MEDIA_TYPE = "application/problem+json"
 PROBLEM_TYPE = "about:blank"
 PAGE_SIZES = frozenset({10, 20, 50, 100, 250})
 DEFAULT_PAGE_SIZE = 10
+MAX_PAGE_NUMBER = 2**31 - 1
 HTTP_BAD_REQUEST = 400
 HTTP_NOT_FOUND = 404
 HTTP_INTERNAL_ERROR = 500
@@ -71,7 +72,7 @@ class PageQuery(BaseModel):
     """Paging query parameters (`parameters/pageSize.yaml`, `parameters/pageNumber.yaml`)."""
 
     page_size: int = Field(DEFAULT_PAGE_SIZE, alias="pageSize")
-    page_number: int = Field(1, ge=1, alias="pageNumber")
+    page_number: int = Field(1, ge=1, le=MAX_PAGE_NUMBER, alias="pageNumber")
 
     def bounds(self) -> tuple[int, int]:
         """Return the LIMIT and OFFSET that fetch the page plus one row to detect a next page.

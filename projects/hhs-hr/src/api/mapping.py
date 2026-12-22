@@ -4,6 +4,7 @@
 import uuid
 from collections import defaultdict
 from datetime import date
+from decimal import Decimal
 
 import polars as pl
 
@@ -31,6 +32,11 @@ def _active_contracts_by_employee(contracts: pl.DataFrame, reference_date: date)
     return grouped
 
 
+def _total_fte(contracts: list[HrContract]) -> float:
+    """Sum the contract fte exactly and convert to float once."""
+    return float(sum((Decimal(str(c.fte)) for c in contracts), Decimal(0)))
+
+
 def to_persons(employees: pl.DataFrame, contracts: pl.DataFrame, reference_date: date) -> list[Person]:
     """Map current employee rows to OEAPI persons.
 
@@ -56,7 +62,7 @@ def to_persons(employees: pl.DataFrame, contracts: pl.DataFrame, reference_date:
                 surname=row["surname"],
                 display_name=row["display_name"],
                 affiliations=[EMPLOYEE_ROLE],
-                ext=PersonExt(ceda_hr=CedaHr(fte=sum(c.fte for c in employee_contracts), contracts=employee_contracts)),
+                ext=PersonExt(ceda_hr=CedaHr(fte=_total_fte(employee_contracts), contracts=employee_contracts)),
             )
         )
     return persons

@@ -7,12 +7,13 @@ from pathlib import Path
 from typing import Protocol
 
 import jwt
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
 REQUIRED_ROLE = "hr-reader"
-BEARER_PREFIX = "Bearer "
+BEARER_SCHEME = "bearer"
 HTTP_UNAUTHORIZED = 401
 HTTP_FORBIDDEN = 403
 HTTP_UNAVAILABLE = 503
@@ -28,6 +29,15 @@ class OeapiAuthSettings(BaseSettings):
     jwks_url: str
     ca_bundle: Path | None = None
     jwks_timeout: float = 5.0
+
+    @field_validator("jwks_url")
+    @classmethod
+    def _require_https(cls, value: str) -> str:
+        """Reject a JWKS URL that does not use https."""
+        if not value.startswith("https://"):
+            msg = "jwks_url must start with https://"
+            raise ValueError(msg)
+        return value
 
 
 class SigningKeySource(Protocol):
@@ -111,9 +121,10 @@ class TokenValidator:
             OeapiProblemError: 401 for a missing or invalid token, 403 for a
                 missing role, 503 when the signing keys are unavailable.
         """
-        if authorization is None or not authorization.startswith(BEARER_PREFIX):
+        scheme, _, token = (authorization or "").partition(" ")
+        token = token.strip()
+        if scheme.lower() != BEARER_SCHEME or not token:
             raise OeapiProblemError(HTTP_UNAUTHORIZED, "Unauthorized", {"WWW-Authenticate": "Bearer"})
-        token = authorization.removeprefix(BEARER_PREFIX).strip()
         try:
             roles = self.roles(token)
         except jwt.PyJWKClientConnectionError as err:

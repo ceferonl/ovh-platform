@@ -4,6 +4,8 @@
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from etl.rules import EMPLOYEE_ROLE
+
 CEDA_HR_KEY = "x-ceda-hr"
 
 
@@ -58,7 +60,7 @@ class Person(OeapiModel):
     surname_prefix: str | None = None
     surname: str | None = None
     display_name: str | None = None
-    affiliations: list[str] = Field(default_factory=lambda: ["employee"])
+    affiliations: list[str] = Field(default_factory=lambda: [EMPLOYEE_ROLE])
     ext: PersonExt
 
 

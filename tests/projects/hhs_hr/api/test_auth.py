@@ -55,6 +55,30 @@ def test_valid_token_with_role_passes(validator: TokenValidator, rsa_key: rsa.RS
     validator.authorize("Bearer " + mint(None, rsa_key))
 
 
+def test_lowercase_scheme_passes(validator: TokenValidator, rsa_key: rsa.RSAPrivateKey) -> None:
+    """The Bearer scheme is matched case-insensitively."""
+    validator.authorize("bearer " + mint(None, rsa_key))
+
+
+def test_bare_scheme_is_401(validator: TokenValidator) -> None:
+    """A Bearer header without a token gives 401."""
+    assert status_of(validator, "Bearer").status == 401
+
+
+def test_token_without_exp_is_401(validator: TokenValidator, rsa_key: rsa.RSAPrivateKey) -> None:
+    """A correctly signed token without exp gives 401."""
+    payload = {"iss": ISSUER, "aud": PROJECT, ROLE_CLAIM: {"hr-reader": {}}}
+    token = jwt.encode(payload, rsa_key, algorithm="RS256", headers={"kid": KID})
+    assert status_of(validator, "Bearer " + token).status == 401
+
+
+@pytest.mark.parametrize("url", ["http://auth.example.test/keys", "file:///etc/keys", "keys"])
+def test_non_https_jwks_url_is_rejected(url: str) -> None:
+    """Settings reject a JWKS URL that is not https."""
+    with pytest.raises(ValueError, match="https"):
+        settings(jwks_url=url)
+
+
 def test_missing_header_is_401(validator: TokenValidator) -> None:
     """No header gives 401 with a Bearer challenge."""
     err = status_of(validator, None)

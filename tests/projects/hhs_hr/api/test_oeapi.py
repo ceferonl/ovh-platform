@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import anyio
 import duckdb
 import httpx
+import jwt
 import polars as pl
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -195,6 +196,8 @@ def test_invalid_page_size_is_400(client: Get, oeapi_schema):
     ("path", "params"),
     [
         ("/persons", {"pageNumber": 0}),
+        ("/persons", {"pageNumber": 2147483648}),
+        ("/organisations", {"pageNumber": 2**63}),
         ("/persons", {"affiliations": "alien"}),
         ("/persons", {"changed_since": "yesterday"}),
         ("/organisations", {"pageSize": "ten"}),
@@ -284,3 +287,16 @@ def test_core_routes_keep_their_errors(client: Get):
     assert response.status_code == 404
     assert response.headers["content-type"] == "application/json"
     assert response.json() == {"detail": "Table nope.nope not found"}
+
+
+def test_unreachable_keys_give_503_problem(catalog, oeapi_schema):
+    """A key source that cannot connect gives a 503 problem."""
+    keys = FakeKeys(error=jwt.PyJWKClientConnectionError("down"))
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), keys))])
+
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
+            return await http.get("/persons", headers={"Authorization": "Bearer abc"})
+
+    _assert_problem(anyio.run(run), 503, oeapi_schema)
