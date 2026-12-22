@@ -98,14 +98,20 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 `gravitee-setup` verwijdert nooit een API.
 Een versie die alleen uit `VERSIONS` verdwijnt, blijft dus op de gateway staan.
 
+De dienst `gravitee-management-api` luistert op poort 8083.
 Roep de beheer-API aan met `curl` in de container `srdp-gravitee-management-api`, als gebruiker `admin`.
 Lees het wachtwoord uit `GRAVITEE_ADMIN_PASSWORD`.
 
 ```bash
-docker exec srdp-gravitee-management-api curl -s -u "admin:$GRAVITEE_ADMIN_PASSWORD" -X POST \
-  http://localhost:8083/management/v2/environments/DEFAULT/apis/<api-id>/_stop
+M=http://localhost:8083/management/v2/environments/DEFAULT
+C="docker exec srdp-gravitee-management-api curl -s -u admin:$GRAVITEE_ADMIN_PASSWORD"
+$C "$M/apis?perPage=100"
+$C "$M/apis/<api-id>/plans?statuses=PUBLISHED"
+$C -X POST "$M/apis/<api-id>/_stop"
+$C -X POST "$M/apis/<api-id>/plans/<plan-id>/_close"
+$C -X DELETE "$M/apis/<api-id>"
 ```
 
-Op 2026-12-22 is deze volgorde getest op de Beelink met Gravitee 4.14.17.
+Op 2026-12-22 zijn al deze aanroepen getest op de Beelink met Gravitee 4.14.17.
 `DELETE` geeft 400 zolang de API draait of nog een gepubliceerd plan heeft.
-De aanroepen geven dan `_stop` 204, `_close` 200 en `DELETE` 204.
+In deze volgorde geven `_stop` 204, `_close` 200 en `DELETE` 204.
