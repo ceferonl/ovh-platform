@@ -3,8 +3,8 @@ repos:
     rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b  # frozen: v5.0.0
     hooks:
       - id: trailing-whitespace
-        # Pinned upstream copy, unmodified.
-        exclude: ^docs/reference/oeapi-v6/source/
+        # Pinned upstream copy, unmodified; the lighthouse review skills are package copies.
+        exclude: ^(docs/reference/oeapi-v6/source/|\.(claude|agents)/skills/lighthouse-review-(plan|spec)/SKILL\.md$)
       - id: end-of-file-fixer
         # Pinned upstream copy, unmodified.
         exclude: ^docs/reference/oeapi-v6/source/
