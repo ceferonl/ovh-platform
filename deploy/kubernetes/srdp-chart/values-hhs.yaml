@@ -4,4 +4,3 @@ api:
   image:
     repository: srdp-hhs-api
     hhs: true
-    pullPolicy: IfNotPresent

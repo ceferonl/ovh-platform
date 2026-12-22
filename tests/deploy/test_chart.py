@@ -1370,6 +1370,19 @@ def test_hhs_image_follows_global_image_tag() -> None:
     assert [i for i in images if image_name(i) in HHS_IMAGES] == [f"{HHS_REGISTRY}/srdp-hhs-api:dev"]
 
 
+@pytest.mark.parametrize(
+    ("values_files", "pull_policy"),
+    [
+        (("values.yaml", "values-hhs.yaml"), "IfNotPresent"),
+        (("values.yaml", "values-local.yaml", "values-hhs.yaml"), "Never"),
+    ],
+)
+def test_hhs_overlay_keeps_api_pull_policy(values_files: tuple[str, ...], pull_policy: str) -> None:
+    """values-hhs.yaml leaves the API pull policy to the base and local layers."""
+    api = find(render(*values_files), "Deployment", "api")
+    assert [c["imagePullPolicy"] for c in api["spec"]["template"]["spec"]["containers"]] == [pull_policy]
+
+
 def test_image_cannot_be_platform_and_hhs() -> None:
     """An image with both platform and hhs set fails the render."""
     assert "both platform and hhs" in render_error(
