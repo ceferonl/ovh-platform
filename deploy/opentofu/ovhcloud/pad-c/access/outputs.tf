@@ -1,6 +1,6 @@
 output "vrack_id" {
-  description = "Service name of the vRack, TF_VAR_vrack_id of the environment root."
-  value       = ovh_vrack.this.service_name
+  description = "The vRack of the environment, TF_VAR_vrack_id of the environment root."
+  value       = var.vrack_id
 }
 
 output "plan_client_id" {

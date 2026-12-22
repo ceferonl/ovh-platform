@@ -97,6 +97,8 @@ Dat volgt ADR 0019: een gekoppelde hub zou een netwerkpad naar elke omgeving zij
 
 ### 3.2 Netwerk per omgeving
 
+- Dev draait in MKS-regio `RBX-A`, want MKS Standard bestaat niet in GRA11. Het Object Storage van dev staat in regio `RBX`.
+- Dev gebruikt de vRack die het project al had. De access-root bestelt geen vRack en de netwerkmodule importeert de bestaande koppeling.
 - Een vRack met één privé-netwerk en één subnet. Het subnet ontwijkt `10.2.0.0/16` en `10.3.0.0/16`, want MKS gebruikt die intern ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/using-vrack)). De ranges van de omgevingen overlappen niet, zodat een latere koppeling kan.
 - Een `ovh_cloud_gateway` met `external_gateway.enabled = true` geeft NAT en één vast uitgaand IP.
 - MKS gebruikt `private_network_configuration.use_user_gateway = true` met die gateway. Alle nodes gaan dan via het gateway-IP naar buiten.
@@ -181,6 +183,11 @@ Elk project krijgt twee serviceaccounts met een IAM-policy op alleen dat project
 
 - Plan: lezen, en schrijven op de lock in de state-bucket.
 - Apply: wijzigen.
+
+Afwijking (besluit 3a op #124, 2026-12-22): het plan-account houdt `publicCloudProject:apiovh:user/s3Credentials/secret/display`.
+Dat is nodig voor de refresh van `ovh_cloud_project_user_s3_credential`.
+Het account kan daardoor de S3-sleutel van de state-gebruiker lezen en dus de state schrijven.
+De demo accepteert dit, want de data is synthetisch.
 
 Atlantis houdt de sleutels van dev en stage op de ene VM en die van prod op de andere.
 De sleutels van de operator voor een lokale break-glass-apply staan in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` (mode 600), zoals `AGENTS.md` voorschrijft.

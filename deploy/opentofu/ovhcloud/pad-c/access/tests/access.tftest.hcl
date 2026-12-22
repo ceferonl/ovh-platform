@@ -9,43 +9,12 @@ mock_provider "ovh" {
       }
     }
   }
-
-  mock_data "ovh_me" {
-    defaults = {
-      ovh_subsidiary = "NL"
-    }
-  }
-
-  mock_data "ovh_order_cart_product_plan" {
-    defaults = {
-      selected_price = [{
-        capacities       = ["renew"]
-        description      = "vRack"
-        duration         = "P1M"
-        interval         = 1
-        maximum_quantity = 1
-        maximum_repeat   = 1
-        minimum_quantity = 1
-        minimum_repeat   = 1
-        price            = []
-        price_in_ucents  = 0
-        pricing_mode     = "default"
-        pricing_type     = "rental"
-      }]
-    }
-  }
-
-  mock_resource "ovh_vrack" {
-    defaults = {
-      urn          = "urn:v1:eu:resource:vrack:pn-0000"
-      service_name = "pn-0000"
-    }
-  }
 }
 
 variables {
   service_name = "project"
   env          = "dev"
+  vrack_id     = "pn-0000"
 }
 
 run "plan_reads_and_refreshes_only" {
@@ -130,4 +99,14 @@ run "env_must_be_known" {
   }
 
   expect_failures = [var.env]
+}
+
+run "vrack_id_must_be_a_vrack" {
+  command = plan
+
+  variables {
+    vrack_id = "vrack-1"
+  }
+
+  expect_failures = [var.vrack_id]
 }

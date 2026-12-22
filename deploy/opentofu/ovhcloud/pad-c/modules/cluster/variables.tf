@@ -4,7 +4,7 @@ variable "service_name" {
 }
 
 variable "region" {
-  description = "OVHcloud region of the cluster, for example GRA11."
+  description = "OVHcloud region of the cluster, for example RBX-A."
   type        = string
 }
 

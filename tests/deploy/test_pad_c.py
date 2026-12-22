@@ -124,7 +124,7 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "4 passed" in result.stdout
+    assert "5 passed" in result.stdout
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
@@ -286,7 +286,7 @@ def test_padc_access_keeps_other_keys(sandbox: Sandbox) -> None:
     sandbox.write_secrets("ovhcloud-admin.secrets", "")
     secrets = sandbox.write_secrets(
         "ovhcloud-dev.secrets",
-        "TF_VAR_service_name=test-project\nTF_VAR_break_glass_cidr=203.0.113.7/32\nOVH_PLAN_CLIENT_ID=old\n",
+        "TF_VAR_service_name=test-project\nTF_VAR_vrack_id=pn-0000\nTF_VAR_break_glass_cidr=203.0.113.7/32\nOVH_PLAN_CLIENT_ID=old\n",
     )
     result = sandbox.just("padc-access", "dev")
     assert result.returncode == 0, result.stderr
@@ -301,7 +301,8 @@ def test_padc_access_without_plan_s3_user(sandbox: Sandbox) -> None:
     """With null plan S3 outputs the recipe succeeds and writes the other keys."""
     sandbox.write_secrets("ovhcloud-admin.secrets", "")
     secrets = sandbox.write_secrets(
-        "ovhcloud-dev.secrets", "TF_VAR_service_name=test-project\nPADC_PLAN_S3_ACCESS_KEY_ID=kept\n"
+        "ovhcloud-dev.secrets",
+        "TF_VAR_service_name=test-project\nTF_VAR_vrack_id=pn-0000\nPADC_PLAN_S3_ACCESS_KEY_ID=kept\n",
     )
     result = sandbox.just("padc-access", "dev", plan_s3_null=True)
     assert result.returncode == 0, result.stderr
@@ -356,7 +357,7 @@ def test_padc_recipe_uses_its_account(
 def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
     """Access loads the admin file, reconfigures onto its own state path and sets TF_VAR_env."""
     sandbox.write_secrets("ovhcloud-admin.secrets", "OVH_CLIENT_ID=admin-test\n")
-    sandbox.write_secrets("ovhcloud-dev.secrets", "TF_VAR_service_name=test-project\n")
+    sandbox.write_secrets("ovhcloud-dev.secrets", "TF_VAR_service_name=test-project\nTF_VAR_vrack_id=pn-0000\n")
     result = sandbox.just("padc-access", "dev", extra_env=AMBIENT)
     assert result.returncode == 0, result.stderr
     assert "-reconfigure" in sandbox.log
@@ -366,6 +367,16 @@ def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
         assert call["tfenv"] == "dev", call
         assert call["aws"] == "", call
         assert call["ambient"] == "", call
+
+
+def test_padc_access_needs_vrack_id(sandbox: Sandbox) -> None:
+    """Access stops before tofu runs when the secrets file has no TF_VAR_vrack_id."""
+    sandbox.write_secrets("ovhcloud-admin.secrets", "")
+    sandbox.write_secrets("ovhcloud-dev.secrets", "TF_VAR_service_name=test-project\n")
+    result = sandbox.just("padc-access", "dev")
+    assert result.returncode != 0
+    assert "TF_VAR_vrack_id missing" in result.stderr
+    assert not sandbox.calls("init", "apply")
 
 
 @pytest.mark.parametrize("project", ["dev", "srdp-hhs-test", "srdp-hhs-dev2"])

@@ -4,7 +4,7 @@ variable "service_name" {
 }
 
 variable "region" {
-  description = "OVHcloud region of the private network, for example GRA11."
+  description = "OVHcloud region of the private network, for example RBX-A."
   type        = string
 }
 

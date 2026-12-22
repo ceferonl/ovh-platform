@@ -1,6 +1,6 @@
 locals {
   name   = "srdp-hhs-stage"
-  region = "GRA11"
+  region = "RBX-A"
 }
 
 module "network" {
@@ -41,6 +41,6 @@ module "storage" {
   source = "../../modules/storage"
 
   service_name   = var.service_name
-  storage_region = "GRA"
+  storage_region = "RBX"
   name_prefix    = local.name
 }

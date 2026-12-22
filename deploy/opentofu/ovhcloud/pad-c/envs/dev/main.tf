@@ -1,6 +1,6 @@
 locals {
   name   = "srdp-hhs-dev"
-  region = "GRA11"
+  region = "RBX-A"
 }
 
 module "network" {
@@ -13,6 +13,12 @@ module "network" {
   name                    = local.name
   subnet_cidr             = "10.10.0.0/20"
   integration_subnet_cidr = "10.10.16.0/20"
+}
+
+# The project was attached to the vRack before pad C, so adopt the attachment.
+import {
+  to = module.network.ovh_vrack_cloudproject.this
+  id = "${var.vrack_id}/${var.service_name}"
 }
 
 module "cluster" {
@@ -41,6 +47,6 @@ module "storage" {
   source = "../../modules/storage"
 
   service_name   = var.service_name
-  storage_region = "GRA"
+  storage_region = "RBX"
   name_prefix    = local.name
 }

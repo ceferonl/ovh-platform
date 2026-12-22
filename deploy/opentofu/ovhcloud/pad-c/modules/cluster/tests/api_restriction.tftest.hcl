@@ -2,7 +2,7 @@ mock_provider "ovh" {}
 
 variables {
   service_name = "mock-project"
-  region       = "GRA11"
+  region       = "RBX-A"
   name         = "srdp-test"
   kube_version = "1.31"
   network_id   = "mock-network"

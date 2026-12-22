@@ -1,6 +1,7 @@
 locals {
   name        = "srdp-hhs-${var.env}"
   project_urn = data.ovh_cloud_project.this.iam.urn
+  vrack_urn   = "${regex("^urn:v1:[a-z]+:", local.project_urn)}resource:vrack:${var.vrack_id}"
   state_key   = "pad-c/${var.env}.tfstate"
 
   plan_refresh_actions = [
@@ -18,31 +19,6 @@ locals {
 
 data "ovh_cloud_project" "this" {
   service_name = var.service_name
-}
-
-data "ovh_me" "account" {}
-
-data "ovh_order_cart" "vrack" {
-  ovh_subsidiary = data.ovh_me.account.ovh_subsidiary
-}
-
-data "ovh_order_cart_product_plan" "vrack" {
-  cart_id        = data.ovh_order_cart.vrack.id
-  price_capacity = "renew"
-  product        = "vrack"
-  plan_code      = "vrack"
-}
-
-resource "ovh_vrack" "this" {
-  ovh_subsidiary = data.ovh_order_cart.vrack.ovh_subsidiary
-  name           = local.name
-  description    = "srdp-hhs ${var.env}"
-
-  plan {
-    duration     = data.ovh_order_cart_product_plan.vrack.selected_price[0].duration
-    plan_code    = data.ovh_order_cart_product_plan.vrack.plan_code
-    pricing_mode = data.ovh_order_cart_product_plan.vrack.selected_price[0].pricing_mode
-  }
 }
 
 resource "ovh_me_api_oauth2_client" "plan" {
@@ -63,7 +39,7 @@ resource "ovh_iam_policy" "plan" {
   name               = "${local.name}-plan"
   description        = "Read the project and the vRack of ${local.name}"
   identities         = [ovh_me_api_oauth2_client.plan.identity]
-  resources          = [local.project_urn, ovh_vrack.this.urn]
+  resources          = [local.project_urn, local.vrack_urn]
   permissions_groups = ["urn:v1:eu:permissionsGroup:ovh:globalReadOnly"]
   allow              = local.plan_refresh_actions
 }
@@ -72,7 +48,7 @@ resource "ovh_iam_policy" "apply" {
   name        = "${local.name}-apply"
   description = "Change the project of ${local.name} and attach it to or detach it from its vRack"
   identities  = [ovh_me_api_oauth2_client.apply.identity]
-  resources   = [local.project_urn, ovh_vrack.this.urn]
+  resources   = [local.project_urn, local.vrack_urn]
   allow       = concat(["publicCloudProject:apiovh:*"], local.vrack_apply_actions)
 }
 

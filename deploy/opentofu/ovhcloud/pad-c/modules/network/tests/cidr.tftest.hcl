@@ -2,7 +2,7 @@ mock_provider "ovh" {}
 
 variables {
   service_name = "mock-project"
-  region       = "GRA11"
+  region       = "RBX-A"
   vrack_id     = "pn-0000000"
   vlan_id      = 10
   name         = "srdp-test"

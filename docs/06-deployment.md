@@ -272,6 +272,18 @@ You can also do the step by hand in the console:
 just prod-full
 ```
 
+## Pad C: accounts per environment
+
+Pad C uses one Public Cloud project per environment, in region `RBX-A` (Object Storage region `RBX`).
+Each project must already be attached to a vRack.
+The access stack uses that vRack and orders no new one.
+
+1. Put the service name of the vRack of the project in `~/.config/srdp-hhs/ovhcloud-<env>.secrets`, as `TF_VAR_vrack_id=pn-<number>`.
+2. Run `just padc-access <env>`.
+
+The recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
+The recipe writes the plan and apply keys to the same secrets file.
+
 ## Quick reference: full deployment flow
 
 ```bash

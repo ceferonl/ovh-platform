@@ -343,13 +343,14 @@ padc-bootstrap env:
 	chmod 600 "$backend"
 	echo "keys written to $secrets, backend written to $backend"
 
-# Pad C: create the vRack and the plan and apply accounts of one environment, and write their keys to ovhcloud-<env>.secrets. Run again after padc-bootstrap.
+# Pad C: create the plan and apply accounts of one environment on the vRack in TF_VAR_vrack_id of ovhcloud-<env>.secrets, and write their keys there. Run again after padc-bootstrap.
 padc-access env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
 	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
+	: "${TF_VAR_vrack_id:?TF_VAR_vrack_id missing in $secrets, set the vRack of the project}"
 	export OVH_ENDPOINT=ovh-eu TF_VAR_env="$env"
 	cd deploy/opentofu/ovhcloud/pad-c/access
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"

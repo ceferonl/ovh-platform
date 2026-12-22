@@ -18,3 +18,13 @@ variable "state_bucket" {
   type        = string
   default     = null
 }
+
+variable "vrack_id" {
+  description = "Service name of the existing vRack that the project is attached to, such as pn-1234567."
+  type        = string
+
+  validation {
+    condition     = can(regex("^pn-[0-9]+$", var.vrack_id))
+    error_message = "vrack_id must look like pn-1234567."
+  }
+}
