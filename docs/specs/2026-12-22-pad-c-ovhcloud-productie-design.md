@@ -171,6 +171,8 @@ Het slaat drie groepen over *(eigen keuze na spec-review, r2-f3)*:
 
 Een waarde die al bestaat, vervangt het niet, zodat een herbouwde omgeving dezelfde Zitadel-masterkey en rolwachtwoorden houdt.
 De secrets met formaat `placeholder` (de OIDC-client) vult het recept uit §6.4.
+Het recept zet ook de DNS-sleutel van de omgeving (§7) in Secret Manager.
+Die waarde overschrijft het wel, want de hub is de bron van de sleutel *(uitkomst #123)*.
 Er is geen `PushSecret` nodig *(eigen keuze na spec-review, r1-f1)*.
 
 Elke state-bucket bevat daardoor gegenereerde wachtwoorden en de kubeconfig.
@@ -329,7 +331,7 @@ Pad C draait voorlopig op het testdomein `demo-platform.eu`, dat de maintainer o
 Lees tot de overstap in elke naam `demo-platform.eu` in plaats van `platform.cefero.nl`, zoals `dev.hhs.demo-platform.eu`.
 Domein en DNS staan dan allebei bij OVHcloud, dus een delegatie bij Antagonist is nog niet nodig.
 De hub leest het domein uit `padc_zone` in de `Justfile`.
-De overstap is die waarde wijzigen, de hub opnieuw toepassen, het domein per leaf aanpassen en de NS-records bij Antagonist zetten.
+De overstap is die waarde wijzigen, de hub opnieuw toepassen, het domein per leaf aanpassen en de NS-records bij Antagonist zetten (#171).
 Elke omgeving heeft daaronder een eigen gedelegeerde zone (§7) *(uitkomst #123)*.
 Een ander domein kiezen is één waarde per leaf plus de `domainFilter` van external-dns. Een domein buiten de zone, zoals `hhs.cefero.nl`, vraagt ook een eigen zone en een delegatie bij Antagonist. Bij elke wissel krijgt Zitadel een andere issuer, dus het OIDC-recept (§6.4) draait opnieuw.
 
@@ -395,7 +397,7 @@ Elk issue met een live stap noemt de regio, de Kubernetes-versie en een verse in
 De maintainer doet vier dingen buiten de issues om.
 
 1. De vier Public Cloud-projecten aanmaken.
-2. De NS-records voor `platform.cefero.nl` bij Antagonist zetten, vóór de overstap van het testdomein (§7).
+2. De NS-records voor `platform.cefero.nl` bij Antagonist zetten, vóór de overstap van het testdomein (§7, #171).
 3. De GitHub App `srdp-hhs-agent` aanmaken en op de repo installeren (C19).
 4. De PR's met een prod-pad goedkeuren.
 
