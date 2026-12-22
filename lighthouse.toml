@@ -43,3 +43,9 @@ controller = true
 [controller.triage]
 milestones_only = false
 max_judgments = 25
+
+# Level standard zet review-spec en review-plan uit; de controller vraagt ze wel
+# (spec_review en plan_review hierboven), dus ze staan hier aan.
+[components]
+"skill:review-spec" = "on"
+"skill:review-plan" = "on"

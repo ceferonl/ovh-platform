@@ -1,7 +1,3 @@
 # Managed by lighthouse init. Do not edit by hand.
 level = "standard"
 since = "2026-12-20T11:35:42Z"
-
-[components]
-"skill:review-plan" = "off"
-"skill:review-spec" = "off"
