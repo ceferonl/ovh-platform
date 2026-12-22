@@ -169,7 +169,7 @@ Twee versies met dezelfde sleutel en dezelfde `modified_at` worden één rij.
 `path` en de terugval op de kostenplaats komen uit de huidige versie van de eenheid, op elke rij.
 De leidinggevende van een medewerker is die van de primaire eenheid.
 Is de medewerker daar zelf leidinggevende, dan is het de leidinggevende van de bovenliggende eenheid, een niveau omhoog.
-De ODCS-contracten (versie 3.0.2) staan in `projects/hhs-hr/contracts/`, één per goudtabel.
+De ODCS-contracten (versie 3.2.0) staan in `projects/hhs-hr/contracts/`, één per goudtabel.
 
 Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-gold-model §4.4).
 
@@ -265,7 +265,7 @@ De check `no_rejected_rows` heeft de severity `WARN` en faalt zodra de tabel rij
 De check blokkeert niets.
 De asset `quarantine.hr_<entiteit>` en de check schrijven allebei het aantal rijen als metadata `rejected`.
 
-Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.0.2` (HR-gold-model §5, spec:87).
+Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.2.0` (HR-gold-model §5, spec:87).
 De contracten staan in `projects/hhs-hr/contracts/`.
 Het contract gebruikt per tabel deze velden (HR-gold-model §5).
 
