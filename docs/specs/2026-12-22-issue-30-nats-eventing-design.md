@@ -1,7 +1,7 @@
 # Ontwerp: NATS-events op de goudlaag (#30)
 
 Issue: #30 (S1, stretch, UC1.8).
-Status: vervallen op 2026-12-22. Kafka vervangt NATS als broker (besluit in #30), zodat pad A en pad D één broker delen. Een nieuwe spec voor Kafka vervangt dit ontwerp; de keuzes uit §1 blijven, behalve de broker.
+Status: vervallen op 2026-12-22. Kafka vervangt NATS als broker (besluit in #30), zodat pad A en pad D één broker delen. [Het Kafka-ontwerp](2026-12-22-issue-30-kafka-eventing-design.md) vervangt dit ontwerp; de keuzes uit §1 blijven, behalve de broker.
 Basis: `origin/main` op `71a71fd`.
 
 ## 1. Doel en afbakening
