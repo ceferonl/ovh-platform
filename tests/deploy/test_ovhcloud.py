@@ -90,7 +90,11 @@ def test_ducklake_reader_policy_is_read_only() -> None:
     assert set(re.findall(r'"([^"]+)"', actions[1])) == READER_ACTIONS
 
 
-@pytest.mark.parametrize("stack", [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap"], ids=["main", "bootstrap"])
+@pytest.mark.parametrize(
+    "stack",
+    [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap", OVHCLOUD_DIR / "iceberg-spike"],
+    ids=["main", "bootstrap", "iceberg-spike"],
+)
 def test_secret_outputs_are_sensitive(stack: Path) -> None:
     """Every output with key, secret or kubeconfig in its name has sensitive = true."""
     outputs = re.findall(r'^output "(\w+)" \{(.*?)^\}', (stack / "outputs.tf").read_text(), re.DOTALL | re.MULTILINE)
@@ -98,6 +102,36 @@ def test_secret_outputs_are_sensitive(stack: Path) -> None:
     assert secret_outputs
     exposed = [name for name, body in secret_outputs if not re.search(r"^\s*sensitive\s*=\s*true$", body, re.MULTILINE)]
     assert not exposed, exposed
+
+
+ICEBERG_SPIKE_DIR = OVHCLOUD_DIR / "iceberg-spike"
+
+
+def test_iceberg_spike_policy_is_bucket_only() -> None:
+    """The S3 policy of the Iceberg spike user names only the spike bucket and its objects."""
+    main = (ICEBERG_SPIKE_DIR / "main.tf").read_text()
+    resources = re.search(r"Resource\s*=\s*\[([^\]]*)\]", main)
+    assert resources
+    assert re.findall(r'"([^"]+)"', resources[1]) == [
+        "arn:aws:s3:::${local.iceberg_bucket}",
+        "arn:aws:s3:::${local.iceberg_bucket}/*",
+    ]
+
+
+@pytest.mark.parametrize("recipe", ["iceberg-spike-bucket", "iceberg-spike-destroy"])
+def test_iceberg_spike_state_is_private(recipe: str) -> None:
+    """The spike recipes keep the state in ~/.config/srdp-hhs and write it with umask 077."""
+    shown = run_just("--show", recipe)
+    assert "deploy/opentofu/ovhcloud/iceberg-spike" in shown
+    assert "$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" in shown
+    assert "umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike" in shown
+
+
+def test_iceberg_spike_keys_go_to_secrets_file() -> None:
+    """The spike recipe writes the S3 keys to iceberg-spike.secrets with mode 600, not to stdout."""
+    recipe = run_just("--show", "iceberg-spike-bucket")
+    assert "$HOME/.config/srdp-hhs/iceberg-spike.secrets" in recipe
+    assert "chmod 600" in recipe
 
 
 PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig"]
