@@ -51,6 +51,7 @@ De gateway geeft het token door, dus de router controleert de rol `hr-reader` oo
 ## Beheer
 
 De beheer-API van Gravitee heeft geen route via Traefik.
+De beheer-API draait in de dienst `gravitee-management-api` op poort 8083.
 Gebruik voor beheer de gebruiker `admin` met `GRAVITEE_ADMIN_PASSWORD`, vanuit het Docker-netwerk.
 Elke `just pad-d-up` of `just beelink-up` draait `gravitee-setup` opnieuw.
 De dienst werkt dan het plan en de specificatie van elke versie bij.
@@ -70,7 +71,10 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 
 1. Open `scripts/gravitee_setup.py`.
 2. Voeg een `ApiVersion` toe aan `VERSIONS`.
-3. Geef de versie een eigen naam, een eigen paginanaam en een `apiVersion`.
+3. Vul alle zes velden van `ApiVersion` in.
+   Dat zijn `name`, `context_path`, `api_version`, `page_name`, `description` en `retirement`.
+   Zet `retirement` op `None` voor een actuele versie.
+   Geef de versie een eigen naam, een eigen paginanaam en een eigen `api_version`.
 4. Kies een contextpad dat geen prefix is van een bestaand pad.
    Gravitee weigert paden die elkaars prefix zijn, dus `/oeapi/v3` mag niet.
 5. Start de stack opnieuw met `just pad-d-up -d` of `just beelink-up`.
@@ -80,14 +84,28 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 
 1. Geef de versie in `scripts/gravitee_setup.py` een `Retirement` met `deprecated_at` en `sunset_at`.
 2. Draai de setup opnieuw met `just pad-d-up -d` of `just beelink-up`.
-3. Controleer de headers met `curl -sI -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate domain)/oeapi/persons"`.
+3. Controleer de headers met `curl -sI -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate domain)<pad-van-de-versie>/persons"`.
    Het antwoord bevat `Deprecation` en `Sunset`.
 4. Wacht tot de sunset-datum is verstreken.
 5. Haal de versie uit `VERSIONS`.
-6. Meld je aan bij de beheer-API als de gebruiker `admin`, vanuit het Docker-netwerk.
-   De basis is `/management/v2/environments/DEFAULT`.
-7. Stop de API met `POST /apis/<api-id>/_stop`.
-8. Sluit het plan met `POST /apis/<api-id>/plans/<plan-id>/_close`.
-9. Verwijder de API met `DELETE /apis/<api-id>`.
+6. Zoek het API-ID met `GET <MGMT_V2>/apis?perPage=100`.
+   Zoek het plan-ID met `GET <MGMT_V2>/apis/<api-id>/plans?statuses=PUBLISHED`.
+   `<MGMT_V2>` is `/management/v2/environments/DEFAULT`.
+7. Stop de API met `POST <MGMT_V2>/apis/<api-id>/_stop`.
+8. Sluit elk gepubliceerd plan met `POST <MGMT_V2>/apis/<api-id>/plans/<plan-id>/_close`.
+9. Verwijder de API met `DELETE <MGMT_V2>/apis/<api-id>`.
 
-De aanroepen in stap 7 tot en met 9 zijn nog niet op de stack gecontroleerd.
+`gravitee-setup` verwijdert nooit een API.
+Een versie die alleen uit `VERSIONS` verdwijnt, blijft dus op de gateway staan.
+
+Roep de beheer-API aan met `curl` in de container `srdp-gravitee-management-api`, als gebruiker `admin`.
+Lees het wachtwoord uit `GRAVITEE_ADMIN_PASSWORD`.
+
+```bash
+docker exec srdp-gravitee-management-api curl -s -u "admin:$GRAVITEE_ADMIN_PASSWORD" -X POST \
+  http://localhost:8083/management/v2/environments/DEFAULT/apis/<api-id>/_stop
+```
+
+Op 2026-12-22 is deze volgorde getest op de Beelink met Gravitee 4.14.17.
+`DELETE` geeft 400 zolang de API draait of nog een gepubliceerd plan heeft.
+De aanroepen geven dan `_stop` 204, `_close` 200 en `DELETE` 204.
