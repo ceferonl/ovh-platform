@@ -238,15 +238,16 @@ Elke versie toetsen aan de verwijzingen die op haar eigen moment golden is een o
 De rij staat erin zoals brons haar leverde, met de ongeschoonde waarden en alle bronkolommen, plus de kolom `rejection_rule`.
 De asset schrijft het aantal afgekeurde rijen als metadata `rejected` bij de afgekeurde output.
 
+De boomregels (één topeenheid en geen cycli) zijn in P5 niet gebouwd.
+
 Quarantaine (P6).
 
 `etl/quarantine.py` schrijft per entiteit (`person`, `organisation` en `employment`) de asset `quarantine.hr_<entiteit>`.
 De asset leest `silver.hr_<entiteit>_rejected` en voegt de kolom `run_id` toe met de Dagster-run-id.
-De IO-manager vervangt de tabel bij elke run.
+De IO-manager vervangt de tabel bij elke materialisatie.
 De check `no_rejected_rows` heeft de severity `WARN` en faalt zodra de tabel rijen heeft.
-De check blokkeert niets en schrijft het aantal als metadata `rejected`.
-
-De boomregels (één topeenheid en geen cycli) zijn in P5 niet gebouwd.
+De check blokkeert niets.
+De asset `quarantine.hr_<entiteit>` en de check schrijven allebei het aantal rijen als metadata `rejected`.
 
 Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.2.0` (HR-gold-model §5, spec:87).
 Het contract gebruikt per tabel deze velden (HR-gold-model §5).

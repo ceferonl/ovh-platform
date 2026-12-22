@@ -56,8 +56,7 @@ def make_quarantine_asset(entity: str) -> dg.AssetsDefinition:
     key = dg.AssetKey([QUARANTINE_SCHEMA, f"hr_{entity}"])
 
     @dg.asset(
-        name=key.path[-1],
-        key_prefix=[QUARANTINE_SCHEMA],
+        key=key,
         ins={"rejected": dg.AssetIn(key=[SILVER_SCHEMA, f"hr_{entity}_rejected"])},
         check_specs=[
             dg.AssetCheckSpec(CHECK_NAME, asset=key, description=f"Warns when `{key.to_user_string()}` has rows.")
