@@ -2017,7 +2017,7 @@ padc-mesh-probe env:
 	echo "== 1. kubectl get nodes -o wide through the mesh"
 	kubectl get nodes -o wide || status=1
 	echo "== 2. API /version through the mesh"
-	# A new connection through the mesh times out now and then (#192), so the call tries again.
+	# A new connection through the mesh times out now and then (#323), so the call tries again.
 	version_ok=no
 	for _ in $(seq 1 5); do
 		if curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version"; then version_ok=yes; break; fi
@@ -2039,7 +2039,7 @@ padc-mesh-probe env:
 		if grep -qE 'SOCKS5 connect to .* failed|cannot complete SOCKS5 connection to' <<<"$out"; then dial_socks_reply=yes; fi
 	}
 	# Control: port 443 on the API host is allowed by the ACL, so the negative checks below mean something.
-	# A new connection through the mesh times out now and then (#192), so the control tries again.
+	# A new connection through the mesh times out now and then (#323), so the control tries again.
 	for _ in $(seq 1 5); do
 		dial "$api_host" 443
 		if [ "$dial_granted" = yes ]; then break; fi

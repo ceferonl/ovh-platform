@@ -26,7 +26,7 @@ These items are still open.
 - The refusal of other ports on IPv6.
 - Name resolution of the extra records on operator clients.
 - The in-place update of `ovh_okms_secret` with a new router key.
-- About one in four new connections through the mesh to the API times out after 5 seconds.
+- About one in four new connections through the mesh to the API times out after 5 seconds (#323).
   Run the command again when a `kubectl` call times out.
 
 With the router, dev uses all 3 instances of its quota in `RBX-A`.
