@@ -1,6 +1,5 @@
 """Render the Helm chart with `helm template` and check its contract with the Compose stack."""
 
-import copy
 import json
 import re
 import shlex
@@ -8,6 +7,7 @@ import shutil
 import subprocess
 import tarfile
 import tomllib
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -1619,7 +1619,7 @@ def strip_tls(node: object) -> object:
 
 def pod_spec_without_context(manifests: list[Manifest], kind: str, name: str) -> Manifest:
     """Return a pod spec without the run pod context (it has its own test) and the server id hash."""
-    spec = copy.deepcopy(find(manifests, kind, name)["spec"]["template"]["spec"])
+    spec = deepcopy(find(manifests, kind, name)["spec"]["template"]["spec"])
     for container in containers(spec):
         container["env"] = [
             e for e in container.get("env", []) if e["name"] != "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT"
