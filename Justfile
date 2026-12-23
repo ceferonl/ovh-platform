@@ -374,8 +374,9 @@ _spike-cube-secret:
 	f={{quote(spike_cube_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CUBE_SPIKE_PG_USER=spike\nCUBE_SPIKE_PG_PASSWORD=%s\nCUBE_SPIKE_PG_WRITER_PASSWORD=%s\nCUBE_SPIKE_PG_READER_PASSWORD=%s\nCUBE_SPIKE_SQL_USER=bi\nCUBE_SPIKE_SQL_PASSWORD=%s\nCUBE_SPIKE_API_SECRET=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
 
 # Run the Cube Core spike tests; the test starts and removes the stack. The data directory goes under .data.
+[positional-arguments]
 spike-cube-test *args: _spike-cube-secret
-	mkdir -p .data; {{_spike_cube_env}}; SRDP_SPIKE_CUBE=1 uv run --extra ducklake --extra hhs pytest tests/spikes/test_cube_core.py -p no:cacheprovider --basetemp={{justfile_directory()}}/.data/cube-spike -o log_cli=true --log-cli-level=INFO {{args}}
+	mkdir -p .data; {{_spike_cube_env}}; SRDP_SPIKE_CUBE=1 uv run --extra ducklake --extra hhs pytest tests/spikes/test_cube_core.py -p no:cacheprovider --basetemp={{justfile_directory()}}/.data/cube-spike -o log_cli=true --log-cli-level=INFO "$@"
 
 # Stop the Cube Core spike stack, then remove its data directory and its secret file.
 spike-cube-down:
