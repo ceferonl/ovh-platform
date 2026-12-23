@@ -20,6 +20,13 @@ spec:
       retries: 3
   upgrade:
     disableWait: true
+  values:
+    traefik:
+      service:
+        # values-prod.example.yaml sets spec.type, and the Traefik chart writes type itself.
+        # The post-renderer of helm-controller rejects the duplicate key.
+        # Helm 4 renders a null spec.type as "type: null", so null removes the whole spec.
+        spec: null
   valuesFrom:
     - kind: Secret
       name: srdp-chart-values

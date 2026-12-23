@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find, render
+from tests.deploy.test_chart import CHART_DIR, PADC_FILES, PADC_SCALARS, find, render
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
@@ -307,6 +307,60 @@ def test_leaf_zitadel_route_target(env: str, tmp_path: Path) -> None:
         for rule in m["spec"]["rules"]
     }
     assert target in hosts
+
+
+class StrictLoader(yaml.SafeLoader):
+    """A YAML loader that rejects a duplicate mapping key."""
+
+
+def construct_unique_mapping(loader: StrictLoader, node: yaml.MappingNode) -> dict:
+    """Build a mapping, or raise ConstructorError when a key repeats."""
+    loader.flatten_mapping(node)
+    keys = [loader.construct_object(key) for key, _ in node.value]
+    repeated = sorted({str(key) for key in keys if keys.count(key) > 1})
+    if repeated:
+        msg = f"duplicate keys {repeated}"
+        raise yaml.constructor.ConstructorError(None, None, msg, node.start_mark)
+    return loader.construct_mapping(node)
+
+
+StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_unique_mapping)
+
+
+def merge_values(base: dict, overlay: dict) -> dict:
+    """Merge two values trees: maps merge, every other overlay value replaces the base value."""
+    merged = dict(base)
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = merge_values(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def chart_with_layers(tmp_path: Path) -> Path:
+    """Copy the chart with the four layers merged into its values.yaml, as the HelmChart srdp packages it."""
+    chart = tmp_path / "srdp-chart"
+    shutil.copytree(CHART_DIR, chart)
+    merged: dict = {}
+    for name in PADC_FILES:
+        merged = merge_values(merged, yaml.safe_load((CHART_DIR / name).read_text()))
+    (chart / "values.yaml").write_text(yaml.safe_dump(merged))
+    return chart
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_render_has_unique_keys(env: str, tmp_path: Path) -> None:
+    """The render of the packaged chart with the leaf values has no duplicate key, which helm-controller rejects."""
+    values_file = tmp_path / "leaf-values.yaml"
+    values_file.write_text(json.dumps(built_release(env)["spec"]["values"]))
+    args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
+    for scalar in PADC_SCALARS:
+        args += ["--set", scalar]
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
+    docs = [doc for doc in yaml.load_all(result.stdout, Loader=StrictLoader) if doc]
+    assert find(docs, "Service", "srdp-traefik")["spec"]["type"] == "LoadBalancer"
 
 
 DNS_CLASS = "srdp-traefik"
