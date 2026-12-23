@@ -7,7 +7,7 @@ spec:
   chart:
     spec:
       # TODO(#134): prod pins a stable release; there is none yet.
-      version: "0.1.0-rc.4"
+      version: "0.1.0-rc.5"
   values:
     global:
       domain: prod.hhs.demo-platform.eu
