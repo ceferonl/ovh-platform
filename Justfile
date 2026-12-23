@@ -237,6 +237,30 @@ hhs-check-kafka-access:
 hhs-demo:
 	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
 
+# Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
+hhs-openmetadata-env mode="on":
+	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/srdp-hhs' {{quote(mode)}}
+
+# Replace the OpenMetadata admin password and register the hhs-hr tables and source lines.
+hhs-openmetadata-setup:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_setup
+
+# Check that every hhs-hr table and its lineage is in OpenMetadata.
+hhs-check-openmetadata:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_check
+
+# Stop only the OpenMetadata server, so the chain runs without it.
+hhs-openmetadata-stop:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} stop openmetadata
+
+# Start the OpenMetadata server again after hhs-openmetadata-stop.
+hhs-openmetadata-start:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} start openmetadata
+
+# Stop and remove the four OpenMetadata containers after hhs-openmetadata-env off. The volumes stay.
+hhs-openmetadata-remove:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} --profile openmetadata rm -sf openmetadata openmetadata-migrate openmetadata-search openmetadata-db
+
 # Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
 hhs-zitadel secrets_dir="~/.config/srdp-hhs":
