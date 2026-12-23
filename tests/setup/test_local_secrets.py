@@ -665,3 +665,10 @@ def test_compose_hhs_saves_project_and_secrets(tmp_path: Path, monkeypatch: pyte
     accounts = secrets_dir / "zitadel-service-accounts.secrets"
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
     assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_NO_ROLE") == "hhs-demo-norole"
+
+
+def test_hr_source_password_is_generated() -> None:
+    """The HR source role has a generated password under the Compose name."""
+    spec = next(s for s in SECRETS if (s.secret, s.key) == ("srdp-hr-source", "password"))
+    assert spec.env == "HR_SOURCE_PASSWORD"
+    assert spec.format == "alnum:24"
