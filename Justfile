@@ -967,6 +967,18 @@ iceberg-spike-run target:
 iceberg-spike-down:
 	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
 
+# Delta Lake spike (#248): run spike.py against the local S3 store or the prefix delta-spike/ in the bucket of #94 (target local or ovh)
+delta-spike-run target:
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner {{target}}
+
+# Delta Lake spike (#248): remove the prefix delta-spike/ from the bucket of #94; the bucket itself stays
+delta-spike-clean:
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner clean-ovh
+
+# Delta Lake spike (#248): stop the spike containers and remove their volumes
+delta-spike-down:
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
+
 # Pad C DNS zone (#123): a test domain for now, platform.cefero.nl later. The environments are <env>.hhs.<padc_zone>.
 padc_zone := "demo-platform.eu"
 

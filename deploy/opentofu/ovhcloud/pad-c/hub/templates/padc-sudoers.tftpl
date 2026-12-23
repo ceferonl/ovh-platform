@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+Defaults!${padc_tofu} env_reset, !use_pty
+%{ for e in envs ~}
+atlantis ALL=(padc-${e}-plan) NOPASSWD: ${padc_tofu} ${e} plan
+atlantis ALL=(padc-${e}-apply) NOPASSWD: ${padc_tofu} ${e} apply
+%{ endfor ~}

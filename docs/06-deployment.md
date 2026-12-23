@@ -368,9 +368,44 @@ Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
-Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_app` and the files `github-app-srdp-hhs-agent.pem` and `atlantis-{nonprod,prod}.secrets` in `~/.config/srdp-hhs/`.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-{nonprod,prod}.pem` and `atlantis-{nonprod,prod}.secrets` in `~/.config/srdp-hhs/`.
 Each file `atlantis-{nonprod,prod}.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
+`TF_VAR_github_apps` is a map with the keys `nonprod` and `prod`, and each key holds `app_id` and `installation_id`.
 Issue #237 describes the live run.
+
+Give the Apps `srdp-hhs-atlantis-nonprod` and `srdp-hhs-atlantis-prod` the same repository permissions.
+
+| Permission | Level | Manifest of Atlantis v0.50.0 |
+|---|---|---|
+| Contents | Read-only | Read and write |
+| Pull requests | Read and write | Read and write |
+| Issues | Read and write | Read and write |
+| Commit statuses | Read and write | Read and write |
+| Metadata | Read-only | Read-only |
+| Checks | No access | Read and write |
+| Administration | No access | Read-only |
+| Actions | No access | Read-only |
+| Webhooks | No access | Read and write |
+| Members (organization) | Read-only | Read-only |
+| Workflows | No access | No access |
+
+The manifest is in `server/controllers/github_app_controller.go` of Atlantis v0.50.0.
+This demo lowers Contents, Checks, Administration, Actions and Webhooks.
+With read-only Contents, the App cannot push a branch or merge a pull request.
+Atlantis v0.50.0 writes commit statuses only, and it creates no check runs.
+The `mergeable` requirement reads the mergeable state of the pull request through the Pull requests permission.
+Only the server flag `gh-allow-mergeable-bypass-apply` reads branch protection, rulesets and workflow runs, and this demo does not set it.
+Atlantis reads the teams of the commenting user for `team_authz` on every command, so the App needs Members (organization).
+Each App sends its own webhook, so it does not manage repository webhooks.
+
+Subscribe each App to these webhook events.
+
+- Issue comment
+- Pull request
+
+The manifest also asks for Check run, Create, Delete, Issues, Pull request review, Pull request review comment and Push.
+The events handler of Atlantis v0.50.0 ignores these events, so this demo does not subscribe to them.
+Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own server.
 
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.

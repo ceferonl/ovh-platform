@@ -18,7 +18,8 @@ De Iceberg-REST-API geeft de Delta-tabellen niet.
 Native Iceberg-tabellen die via die API zijn gemaakt, lezen en schrijven DuckDB en PyIceberg wel.
 
 Het advies is Unity Catalog geen voorkeur te geven boven Lakekeeper als Iceberg-catalogus.
-Unity Catalog wordt pas interessant als het platform voor Delta kiest (#248), en dan alleen met eigen sleutels per rol, zoals DuckLake nu werkt.
+Unity Catalog wordt pas interessant als het platform voor Delta kiest, en dan alleen met eigen sleutels per rol, zoals DuckLake nu werkt.
+[Spike #248](2026-12-23-delta-duckdb-ovhcloud.md) adviseert Iceberg als tabelformaat te houden, dus die situatie is er nu niet.
 De reden staat in [Advies](#advies).
 
 ## Versies en omgeving
@@ -226,7 +227,9 @@ Lakekeeper doet in #94 hetzelfde met eigen sleutels per rol, en de Iceberg-tabel
 De voordelen van Unity Catalog, tijdelijke sleutels per tabel en rechten die ook de opslag afschermen, vallen op OVHcloud weg zolang OVHcloud geen STS met AssumeRole uitgeeft.
 Zonder die sleutels houdt elke engine een eigen sleutel, en dan schermen de rechten van Unity Catalog alleen de metadata af, net als bij Lakekeeper.
 
-Unity Catalog is alleen een kandidaat als het platform voor Delta kiest (#248).
+Unity Catalog is alleen een kandidaat als het platform toch voor Delta kiest.
+[Spike #248](2026-12-23-delta-duckdb-ovhcloud.md) adviseert Iceberg te houden, omdat DuckDB op Delta geen MERGE, UPDATE of DELETE doet.
+Deze spike ziet hetzelfde via Unity Catalog.
 Dan geldt dezelfde voorwaarde als bij DuckLake en bij Iceberg met Lakekeeper.
 Elke rol krijgt een eigen S3-sleutel, een writer en een reader, en Unity Catalog gebruikt de standaard `endpoint-only`.
 Zet `static-key` niet aan, want dan krijgt elke lezer de sleutel van de catalogus met schrijfrecht op de hele locatie.
