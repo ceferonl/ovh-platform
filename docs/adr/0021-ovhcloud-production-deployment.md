@@ -177,6 +177,19 @@ Until then, dev, stage and prod run on synthetic data only.
 
 A decision of the HHs to use real data reopens the SecNumCloud choice and the DICTU assessment.
 
+### Outcome #125
+
+The Headscale hub and the mesh router were built and tested offline only.
+Nothing was applied at OVHcloud yet, so the live run in dev is still open.
+
+- Headscale gets its certificate through TLS-ALPN-01 and not DNS-01. Headscale must be open to everyone on port 443, and TLS-ALPN-01 needs no key. A DNS-01 key on the top zone could change the NS delegations, and a hijacked hub VM could then redirect the public names of every environment.
+- The pre-auth key of each router comes from the recipe `just padc-mesh-key <env>`. Headscale makes the key itself, and OpenTofu can do that only with a third-party provider. The recipe makes the key over SSH on the hub VM, and the hub root writes it to the OKMS of the environment. The router joins without `--advertise-tags`, because Headscale 0.29.9 rejects that flag with a pre-auth key. The tag comes from the key.
+- The proof of the mesh runs from a private userspace `tailscaled` with its own socket (`just padc-mesh-probe <env>`), so the tailnet of the host stays untouched.
+- The Headscale VM ignores changes to `user_data`, `image_id` and `ssh_key_name`, because its SQLite database holds all nodes. A `headscale_version` bump does not upgrade an existing VM, and that stays a manual step.
+
+Open until the live run in dev are TLS-ALPN-01 issuance, whether the IAM policy covers the `okms/secret` actions, the image and flavor lookups, route approval, resolution of the extra records on clients, the SOCKS5 behaviour of the probe, and acceptance criteria 2 to 4 of #125.
+The [operator mesh runbook](../11-operator-mesh.md) lists them.
+
 ## SecNumCloud status
 
 This status holds on 22 December 2026.
@@ -338,7 +351,7 @@ The following points from the spec stay open.
 - The OKMS endpoint per region and the shape of the `ovh` provider in ESO 2.3.
 - Whether the managed Postgres of OVHcloud gives the role `CREATEROLE` to the admin, so that `srdp-setup` can create the roles.
 - Whether the private load balancer of MKS works on the subnet with the annotations of the Octavia controller, and which annotation gives a fixed IP.
-- Whether Headscale rereads `extra_records_path` without a restart.
+- Whether Headscale rereads `extra_records_path` without a restart. #125 found that version 0.29.9 does, through fsnotify, in an offline test.
 - Whether external-dns with the OVH provider accepts a key per subdomain.
 - Whether Cilium in MKS enforces NetworkPolicy without extra settings.
 

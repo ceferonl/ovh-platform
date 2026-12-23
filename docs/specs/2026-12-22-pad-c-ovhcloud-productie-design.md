@@ -200,16 +200,17 @@ De sleutels van de operator voor een lokale break-glass-apply staan in `~/.confi
 
 ### 5.1 Headscale
 
-- Eén VM in het hub-project met een publiek IP, de hostnaam `mesh.hhs.platform.cefero.nl`, een Let's Encrypt-certificaat via DNS-01, de ingebouwde DERP-relay met STUN op UDP 3478, en SQLite.
+- Eén VM in het hub-project met een publiek IP, de hostnaam `mesh.hhs.platform.cefero.nl`, een Let's Encrypt-certificaat via TLS-ALPN-01 *(uitkomst #125, eigen keuze)*, de ingebouwde DERP-relay met STUN op UDP 3478, en SQLite.
 - De ACL weigert standaard alles. Operators bereiken per omgeving de subnet-range en het API-adres op poort 443.
 - `tagOwners` en `autoApprovers.routes` koppelen `tag:router-<env>` aan die routes.
 - MagicDNS staat aan. `extra_records_path` wijst naar een bestand met één record per operator-hostnaam, zoals `dagster.ops.dev.hhs.platform.cefero.nl`, naar het vaste privé-IP van de load balancer van die omgeving (§7). `extra_records` neemt volledige namen en geen wildcards *(eigen keuze na spec-review, r1-f11)*.
 - Zitadel speelt geen rol in het aanmelden, zodat beheer werkt als het cluster stuk is (ADR 0015).
+- Het certificaat komt van de ingebouwde ACME van Headscale met `tls_letsencrypt_challenge_type: TLS-ALPN-01` *(uitkomst #125)*. Headscale staat toch open voor iedereen op 443, en dit werkt zonder sleutel. DNS-01 vraagt een sleutel op de bovenste zone, en die sleutel kan de NS-delegaties wijzigen, die alleen de operator van de hub beheert (§7). Een gekaapte hub-VM kon dan de publieke namen van elke omgeving omleiden.
 
 Sleutels *(eigen keuze na spec-review, r1-f9)*:
 
 - Elke operator krijgt een eigen pre-auth-key die verloopt. De operator die de hub toepast, maakt die keys aan.
-- De root `hub/` maakt per omgeving één herbruikbare pre-auth-key met de tag `tag:router-<env>`. Hij schrijft die key in Secret Manager van het project van die omgeving.
+- De pre-auth-key van de router komt uit het recept `just padc-mesh-key <env>` *(uitkomst #125)*. Headscale maakt de key zelf, en OpenTofu kan dat alleen met een provider van derden. Het recept maakt de herbruikbare key met de tag `tag:router-<env>` via SSH op de hub-VM. De root `hub/` schrijft hem daarna met `ovh_okms_secret` in Secret Manager van het project van die omgeving. De router meldt zich zonder `--advertise-tags`, want Headscale 0.29.9 weigert dat samen met een pre-auth-key. De tag komt uit de key, en `tagOwners` heeft lege eigenaarlijsten, zodat geen gebruiker een node tot router kan taggen.
 - De operator die de hub lokaal toepast, heeft daarvoor schrijfrecht op Secret Manager van elke omgeving. De serviceaccounts van een omgeving houden alleen rechten op hun eigen project.
 - De root `envs/<env>` leest de key uit Secret Manager van zijn eigen project en geeft hem aan de mesh-router via cloud-init.
 
@@ -478,7 +479,19 @@ Per omgeving:
   OVHcloud nam op 2026-12-22 de vier zones aan, terwijl `cefero.nl` niet bij OVHcloud staat.
   Alle vier staan op `dns17.ovh.net` en `ns17.ovh.net`.
   De catalogus (`ovhSubsidiary=FR`) geeft plan `zone` tegen prijs 0 met interval 12 voor `renew`, en de zone is account-breed.
-- Of Headscale `extra_records_path` herleest zonder herstart.
+- Of Headscale `extra_records_path` herleest zonder herstart *(uitkomst #125)*.
+  Ja, Headscale 0.29.9 leest het bestand opnieuw via fsnotify, zonder herstart.
+  `systemctl reload` (SIGHUP) leest alleen de policy opnieuw en niet de config. De provisioner herstart daarom bij een wijziging van de config en draait anders `reload-or-restart`.
+  Dit is offline getest en nog niet live bewezen.
+- Wat van #125 open blijft tot de live run in dev. Er is niets toegepast bij OVHcloud, dus de volgende punten zijn niet live bewezen.
+  - TLS-ALPN-01-uitgifte door Headscale, en de volgorde van het A-record en de eerste handshake.
+  - Of het IAM-beleid op de OKMS-URN de acties van `okms/secret` dekt, of dat een secret een eigen URN heeft, en of `secretConfig/get` nodig is.
+  - De opzoeking van image "Debian 12" en flavor `d2-2`, het `private_ip` van de router uit `current_state`, het uitgaande verkeer van de security groups en de afdwinging van de hub-SG op de publieke poort.
+  - Routegoedkeuring via `autoApprovers` na een policy-reload, of met de hand via `headscale nodes approve-routes`.
+  - Of de extra records buiten `base_domain` oplossen op de clients van operators. De DNS-config gebruikt nu `override_local_dns` met publieke resolvers.
+  - De SOCKS5-semantiek van de userspace-`tailscaled` in `just padc-mesh-probe`, en de oplossing van de API-host via SOCKS.
+  - De in-place update van `ovh_okms_secret` met een nieuwe routersleutel.
+  - Acceptatiecriteria 2 tot en met 4 van #125: router met routes geregistreerd, `kubectl` via de mesh met break-glass uit, en andere poorten dan 443 geweigerd.
 - Of external-dns met de OVH-provider een OAuth2-client accepteert.
   De handleiding beschrijft alleen een applicatiesleutel met consumer key.
   De provider gebruikt go-ovh 1.10.0, dat `OVH_CLIENT_ID` en `OVH_CLIENT_SECRET` uit de omgeving leest.
