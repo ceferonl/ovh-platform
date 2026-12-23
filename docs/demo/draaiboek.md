@@ -383,8 +383,8 @@ De terminal staat klaar sinds VB-8, dus geen commando toont een token of een geh
 | Veld | Inhoud |
 |---|---|
 | Tijd | 15:00 tot 16:30 |
-| Scherm of commando | `https://portal.<domein>/catalog/all`, daarna "OEAPI v2", "Documentation" en de groep `oeapi` openklappen<br>De knop "Explore APIs" op de startpagina opent een lege pagina met categorieën |
-| Wat de kijker ziet | Twee versies van de OEAPI met hun specificatie, zonder login |
+| Scherm of commando | `https://portal.<domein>/`, dan "Explore APIs", "OEAPI v2", "Documentation" en de groep `oeapi` openklappen |
+| Wat de kijker ziet | Twee versies van de OEAPI met hun specificatie, zonder login.<br>"General information" toont als Access URL `https://gateway.<domein>/v2/oeapi`. |
 | Wat de presentator zegt | Een developer vindt hier de API en haar specificatie. De aanroep `GET /persons` gebruiken wij zo om de wijziging op te vragen. |
 | Terugval | Het stapbeeld |
 
@@ -483,7 +483,7 @@ De presentator wijst daarom op het run-id.
 |---|---|
 | Tijd | 26:00 tot 28:00 |
 | Scherm of commando | Terminal, `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay`, `<run> hhs-uc3-files` en `<run> hhs-uc3-files hhs-hr-medewerkers-<run_id>.csv` met het run-id van DP-3 |
-| Wat de kijker ziet | Precies één nieuwe CSV met het run-id van DP-3 in de naam en een `.done`-bestand ernaast, met medewerker `100042` en fte `1.0` |
+| Wat de kijker ziet | `hhs-uc3-replay` toont na het stoppen van `uc3-camel` de regel `INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows` en de regel `INFO uc3-report - reported hhs-hr-medewerkers-<run_id>.csv ce_id=<run_id>:gold/hr_employee`, met het run-id van DP-3.<br>Daarna volgen het starten van `uc3-camel` en de slotregel `hhs-uc3-replay: the replay ended with exit code 0.`<br>`hhs-uc3-files` toont precies één nieuwe CSV met het run-id van DP-3 in de naam en een `.done`-bestand ernaast, met medewerker `100042` en fte `1.0` |
 | Wat de presentator zegt | Wij herstellen de ontvanger en spelen het bericht opnieuw af. Daarna ligt de CSV met de wijziging klaar. |
 | Terugval | Het stapbeeld |
 
@@ -494,6 +494,9 @@ Een replay slaat een ouder event over zodra een nieuwere levering is geslaagd, z
 De levering faalt ongeveer een minuut na het goudevent, en tussen DP-3 en SB-3 zit een kwartier.
 `hhs-uc3-replay` stopt `uc3-camel`, draait de replay en start `uc3-camel` weer.
 Een replay zonder nieuw bericht stopt na 15 seconden.
+Tijdens de build van het image en de replay zelf toont de terminal niets.
+Een replay zonder nieuw bericht toont alleen de slotregel.
+Eindigt de replay met een andere exitcode dan 0, dan toont `hhs-uc3-replay` de volledige log met de oorzaak.
 
 ### Monitoring en lineage (ML)
 

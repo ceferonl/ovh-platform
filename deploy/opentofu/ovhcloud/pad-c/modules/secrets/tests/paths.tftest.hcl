@@ -21,6 +21,7 @@ variables {
     ducklake_bucket = "mock-bucket"
     public_ip       = "192.0.2.10"
     subnet_cidr     = "10.10.0.0/20"
+    ops_lb_ip       = "10.10.15.254"
   }
 }
 
@@ -74,7 +75,8 @@ run "chart_values_keys" {
       "ducklake-bucket" = "mock-bucket"
       "public-ip"       = "192.0.2.10"
       "subnet-cidr"     = "10.10.0.0/20"
+      "ops-lb-ip"       = "10.10.15.254"
     }
-    error_message = "srdp-chart-values must hold the seven chart value keys."
+    error_message = "srdp-chart-values must hold the eight chart value keys."
   }
 }

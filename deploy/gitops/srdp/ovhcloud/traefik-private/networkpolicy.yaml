@@ -1,0 +1,23 @@
+# Only the private Traefik reaches the read-write Dagster webserver.
+# The read-only webserver has other pod labels, so the policy does not select it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dagster-webserver-read-write
+  namespace: srdp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dagster
+      app.kubernetes.io/instance: srdp
+      component: dagster-webserver
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik-private
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik

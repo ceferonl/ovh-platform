@@ -233,6 +233,7 @@ hhs-uc3 action service:
 
 # Replay the UC3 deliveries with uc3-camel stopped, then start uc3-camel again. The mode halt-after-write kills the replay after the write.
 # The exit code is the one of the replay run, also 137 after a halt.
+# Exit code 0 prints only the log lines of the UC3 routes and classes. Another exit code prints the full log on stderr.
 hhs-uc3-replay mode='':
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -244,10 +245,19 @@ hhs-uc3-replay mode='':
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
 	export SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}'
+	log=$(mktemp)
+	trap 'rm -f "$log"' EXIT
 	$compose stop uc3-camel
 	rc=0
-	DOCKER_BUILDKIT=0 COMPOSE_BAKE=false $compose --profile uc3-replay run --build --rm --no-deps --name srdp-uc3-replay {{ if mode == "halt-after-write" { "-e UC3_HALT_AFTER_WRITE=true" } else { "" } }} uc3-replay || rc=$?
+	DOCKER_BUILDKIT=0 COMPOSE_BAKE=false $compose --profile uc3-replay run --build --rm --no-deps --name srdp-uc3-replay {{ if mode == "halt-after-write" { "-e UC3_HALT_AFTER_WRITE=true" } else { "" } }} uc3-replay >"$log" 2>&1 || rc=$?
 	$compose start uc3-camel
+	if [ "$rc" -ne 0 ]; then
+		cat "$log" >&2
+		echo "hhs-uc3-replay: the replay ended with exit code $rc, the full log is above." >&2
+	else
+		sed -nE 's/^.*\] (INFO|WARN|ERROR) (uc3-[a-z-]+|nl\.hhs\.integration\.uc3\.[A-Za-z]+) - /\1 \2 - /p' "$log"
+		echo "hhs-uc3-replay: the replay ended with exit code 0."
+	fi
 	exit "$rc"
 
 # Turn the UC3 schedule of Dagster on or off.
