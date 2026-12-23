@@ -403,6 +403,8 @@ Run these steps in this order.
 The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certificate.
 It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
 It keeps other keys in that secret.
+It also creates the HHs project in Zitadel and writes its ID to the ConfigMap `srdp-hhs-oeapi`, so the API pod can start.
+The service accounts go to `~/.config/srdp-hhs/hhs-padc-<env>-accounts` with mode 600.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.

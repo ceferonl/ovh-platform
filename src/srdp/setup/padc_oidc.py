@@ -4,8 +4,16 @@ import logging
 import os
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 
-from srdp.setup.local_secrets import gated_hosts, provision_oidc, secret_value, usable_client_id, zitadel_admin
+from srdp.setup.local_secrets import (
+    ensure_hhs_project,
+    gated_hosts,
+    provision_oidc,
+    secret_value,
+    usable_client_id,
+    zitadel_admin,
+)
 from srdp.setup.okms_secrets import OkmsClient, SecretStore, fetch_token
 
 logger = logging.getLogger(__name__)
@@ -50,13 +58,16 @@ def _optional_text(data: Mapping[str, object], key: str) -> str | None:
 
 
 def main(argv: list[str]) -> None:
-    """Provision the Zitadel client for ``argv = [namespace, domain]`` and write its client ID to stdout.
+    """Provision the Zitadel client for ``argv = [namespace, domain, env]`` and write its client ID to stdout.
+
+    It also makes the HHs project, writes its ID to ConfigMap ``srdp-hhs-oeapi`` and keeps the service accounts
+    in ``~/.config/srdp-hhs/hhs-padc-<env>-accounts`` with mode 600.
 
     The credentials for Secret Manager come from ``OVH_CLIENT_ID``, ``OVH_CLIENT_SECRET``, ``OKMS_ID``
     and ``OKMS_REST_ENDPOINT``. The Zitadel admin token comes from the Secret ``iam-admin-pat``.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    namespace, domain = argv
+    namespace, domain, env = argv
     token = fetch_token(os.environ["OVH_CLIENT_ID"], os.environ["OVH_CLIENT_SECRET"])
     store = OkmsClient(os.environ["OKMS_REST_ENDPOINT"], os.environ["OKMS_ID"], token)
     api = zitadel_admin(
@@ -72,6 +83,8 @@ def main(argv: list[str]) -> None:
         client_id = new[0]
         put_oidc_client(store, *new)
         logger.info("wrote %s with keys client-id, client-secret", OIDC_PATH)
+    accounts_path = Path.home() / ".config" / "srdp-hhs" / f"hhs-padc-{env}-accounts"
+    ensure_hhs_project(api, namespace, accounts_path)
     sys.stdout.write(f"{client_id}\n")
 
 

@@ -818,6 +818,18 @@ def test_kind_hhs_restarts_api_on_new_project(tmp_path: Path, monkeypatch: pytes
     assert not any(c[:1] == ("rollout",) for c in same.calls)
 
 
+def test_hhs_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shared step writes accounts to the given file and only the project ID to the ConfigMap."""
+    kind = _KindHhs(monkeypatch, None)
+    accounts = tmp_path / "hhs-padc-dev-accounts"
+
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts)
+
+    assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
+    assert kind.applied[0]["data"] == {"project-id": "p1"}
+    assert "secret" not in str(kind.applied[0]).lower().replace("srdp-hhs-oeapi", "")
+
+
 OM_ROUTES = (
     'http:\n  routers:\n    oauth2-proxy-openmetadata:\n      service: "oauth2-proxy"\n'
     "      rule: 'Host(`openmetadata.{{ env \"SRDP_DOMAIN\" }}`) && PathPrefix(`/oauth2/`)'\n"

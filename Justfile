@@ -685,7 +685,7 @@ padc-oidc env:
 		[ "$SECONDS" -lt "$deadline" ] || { echo "auth.$domain has no valid certificate after $cert_wait s" >&2; exit 1; }
 		sleep 10
 	done
-	client_id="$(PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_oidc srdp "$domain" | tail -n 1)"
+	client_id="$(PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_oidc srdp "$domain" "$env" | tail -n 1)"
 	kubectl -n srdp annotate externalsecret srdp-oauth2-proxy force-sync="$(date +%s)" --overwrite
 	# Ready is not enough: the ExternalSecret is Ready with only the cookie secret, so wait for the new client ID.
 	deadline=$((SECONDS + 120))

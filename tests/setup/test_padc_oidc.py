@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import pytest
 
@@ -72,7 +73,13 @@ def test_stored_client_rejects_non_text() -> None:
 
 
 @pytest.fixture
-def edges(monkeypatch: pytest.MonkeyPatch) -> None:
+def hhs_calls() -> list[tuple[object, ...]]:
+    """Record the calls of the shared HHs step."""
+    return []
+
+
+@pytest.fixture
+def edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hhs_calls: list[tuple[object, ...]]) -> None:
     """Replace the network and cluster edges of main."""
     monkeypatch.setenv("OVH_CLIENT_ID", "ovh-id")
     monkeypatch.setenv("OVH_CLIENT_SECRET", "ovh-secret")
@@ -82,6 +89,8 @@ def edges(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(padc_oidc, "gated_hosts", lambda _ns: ["a.example"])
     monkeypatch.setattr(padc_oidc, "secret_value", lambda *_a: "pat")
     monkeypatch.setattr(padc_oidc, "zitadel_admin", lambda *_a: object())
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(padc_oidc, "ensure_hhs_project", lambda *a: hhs_calls.append(a))
 
 
 def _run_main(monkeypatch: pytest.MonkeyPatch, store: FakeStore, result: tuple[str, str] | None) -> list[str | None]:
@@ -93,7 +102,7 @@ def _run_main(monkeypatch: pytest.MonkeyPatch, store: FakeStore, result: tuple[s
 
     monkeypatch.setattr(padc_oidc, "provision_oidc", fake_provision)
     monkeypatch.setattr(padc_oidc, "OkmsClient", lambda *_a: store)
-    padc_oidc.main(["srdp", "dev.example"])
+    padc_oidc.main(["srdp", "dev.example", "dev"])
     return seen
 
 
@@ -120,3 +129,15 @@ def test_main_replaces_unknown_client(
     captured = capsys.readouterr()
     assert captured.out.strip() == "new-id"
     assert "new-secret" not in captured.out + captured.err
+
+
+def test_main_creates_hhs_project_with_private_accounts(
+    edges: None, monkeypatch: pytest.MonkeyPatch, hhs_calls: list[tuple[object, ...]], tmp_path: Path
+) -> None:
+    """The HHs step runs once, in the namespace, with an accounts file that names the environment."""
+    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}})
+    _run_main(monkeypatch, store, None)
+    assert len(hhs_calls) == 1
+    _api, namespace, accounts = hhs_calls[0]
+    assert namespace == "srdp"
+    assert accounts == tmp_path / ".config" / "srdp-hhs" / "hhs-padc-dev-accounts"
