@@ -80,6 +80,7 @@ De provisioner kopieert het bestand naar `/tmp` en splitst het op de VM als root
 | `OVH_PLAN_*=` of `PADC_PLAN_*=` | `plan.secrets` |
 | `OVH_APPLY_*=` of `PADC_APPLY_*=` | `apply.secrets` |
 | `TF_VAR_*=` | beide |
+| `OKMS_ID=` of `OKMS_REST_ENDPOINT=` | geen van beide, want `tofu` leest ze niet *(r2-f1)* |
 | leeg of `#` | geen van beide |
 | elke andere regel | de splitsing faalt |
 
@@ -193,7 +194,7 @@ Die toont de volgende punten:
 - `padc-tofu` laadt alleen het bestand van zijn eigen account;
 - het planbestand gaat heen en terug;
 - `padc-run` schrijft van een kwaadaardige stdout en stderr alleen `$PLANFILE` en de toegestane samenvattingsregels, en maakt geen ander bestand;
-- de splitsing zet elke soort regel uit de tabel in het juiste bestand en faalt op een onbekende regel.
+- de splitsing zet elke soort regel uit de tabel in het juiste bestand en faalt op een onbekende regel. De test gebruikt de sleutels van `ACCESS_KEYS`, `BOOTSTRAP_KEYS` en `PLAN_S3_KEYS` uit `tests/deploy/test_pad_c.py:218-230`, zodat een nieuwe sleutel van `just padc-access` de test rood maakt.
 
 De offline tests tonen de config, en geen echte bestandsrechten op een VM.
 #237 toont live dat `sudo -u padc-dev-plan cat /etc/padc/dev/apply.secrets` en het lezen van de pem als `padc-dev-plan` falen.
