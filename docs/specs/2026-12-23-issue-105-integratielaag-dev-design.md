@@ -34,9 +34,10 @@ Elke bewering over bestaande code noemt een bestand met regelnummer.
 | D9-12 | De gebruiker `hr_cdc` met de rol `replication` op de managed Postgres hoort bij de root `pad-c/envs/dev`. Hij blijft bestaan als Kafka uit staat *(eigen keuze)* | Een gebruiker kost niets. Dan zet `srdp-setup` de publicatie en de grant één keer, en hoeft geen recept het admin-wachtwoord te resetten, zoals de spike deed (notitie #165, "De bron") |
 | D9-13 | Na een nieuwe Kafka laden de clients hun certificaat via ESO en een herstart door het recept. Er komt geen Reloader *(eigen keuze)* | Een nieuwe Kafka-gebruiker krijgt een nieuw certificaat (notitie #165, "Verschillen met #105"). De certificaten veranderen alleen bij `padd-kafka-up`, dus het recept weet wanneer een herstart nodig is |
 | D9-14 | `padd-kafka-down` verwijdert het replicatieslot van Debezium voordat Kafka weggaat *(eigen keuze)* | Een slot zonder lezer houdt WAL vast op de managed Postgres, en de schijf loopt dan vol |
-| D9-15 | De schakelaar van D9-8 is de aanwezigheid van de Kafka-Secrets. Hun ExternalSecrets hebben `deletionPolicy: Delete`, zodat ESO het Secret verwijdert als de bron in OKMS weg is *(eigen keuze na builder-check)* | Met de standaard `Retain` blijft een oud Secret staan na de destroy, en blijft `hhs-hr` in de CDC-modus |
+| D9-15 | De schakelaar van D9-8 is de aanwezigheid van de Kafka-Secrets. Hun ExternalSecrets houden de standaard `deletionPolicy: Retain`, en `padd-kafka-down` verwijdert die Secrets zelf na de destroy *(eigen keuze na spec-review, r1-f7)* | Met `Retain` blijft een oud Secret staan na de destroy. Of de OVH-provider van ESO 2.15.0 `Delete` ondersteunt, is niet bewezen (`deploy/gitops/platform/base/helmrelease.yaml:14`). Een ExternalSecret zonder bron maakt het Secret niet opnieuw, dus het recept bepaalt de schakelaar |
 | D9-16 | De namespace `integration` krijgt een policy `allow-same-namespace` voor egress naar pods in dezelfde namespace *(eigen keuze na builder-check)* | `default-deny-egress` blokkeert nu UC3 naar de gateway en de SFTP-ontvanger, en de portal en de setup naar de management-API (`network/networkpolicies.yaml:3-11`, `:46-49`) |
 | D9-17 | De SOAP-koppeling draait in dev, zoals het issue vraagt (aanpak punt 5). De SOAP-stub is een eenmalige afzender, net als op Compose, en draait als Job via het recept `padd-soap-send dev` *(eigen keuze na builder-check)* | Op Compose draait `soap-stub` alleen met `docker compose run` in het profiel `tools` (`deploy/docker/docker-compose.pad-d.yml:354-371`) |
+| D9-19 | Elke nieuwe Kafka is een nieuwe CDC-generatie. `padd-kafka-up` wist vóór de herstart van `hhs-hr` de CDC-Bronze-tabellen `hr_cdc_*` en de dlt-state van de CDC-pipeline. Silver en Gold rekenen daarna opnieuw uit de snapshot van Debezium *(eigen keuze na spec-review, r1-f2)* | De lezer bewaart zijn offset per partitie in de dlt-state en begint op `max(stored, low)` (`projects/hhs-hr/src/etl/cdc.py:281`, `:316-324`). Bronze rangschikt versies op partitie en offset (`cdc.py:37`). Een nieuwe Kafka begint op offset 0, en zonder reset slaat de lezer de snapshot over |
 | D9-18 | `just padd-secrets dev` maakt de demo-secrets van de integratielaag één keer aan en zet ze in het domein van de integratielaag in OKMS: de SFTP-sleutels van host en client, het admin-wachtwoord van Gravitee en de keystores van WS-Security. Een bestaande waarde blijft *(eigen keuze na builder-check)* | Op Compose maken `uc3-sftp-keys` en `soap-keys-init` ze (`docker-compose.pad-d.yml:308-331`, `:401`). `AGENTS.md` laat demo-secrets door de agent maken, en buiten git |
 
 ## 2. Wat er al is
@@ -101,6 +102,15 @@ Hij neemt de resources over uit `deploy/opentofu/ovhcloud/kafka-spike/kafka.tf:2
 
 De root leest het netwerk-ID, het subnet-ID en de CIDR via `terraform_remote_state` uit de outputs van `pad-d/envs/dev`. Die root heeft nu de outputs `kubernetes_version`, `gateway_ip`, `subnet_cidr`, `api_allowed_cidrs` en `kubeconfig` (`pad-d/envs/dev/outputs.tf`), dus hij krijgt de outputs `network_id` en `subnet_id` erbij.
 
+De root heeft rechten nodig die `pad-c/access` nu niet geeft *(r1-f1)*:
+
+- de acties voor `database` en `kafka` op het project `srdp-hhs-demo` voor de apply-account; `integration_apply_actions` noemt nu alleen netwerk-, gateway- en kube-acties (`deploy/opentofu/ovhcloud/pad-c/access/main.tf:22-83`);
+- de state-key `pad-d/dev-kafka.tfstate` met zijn lock voor de S3-gebruikers van plan en apply, naast `state_key` en `padd_state_key` (`main.tf:5-6`);
+- het verwijderen van een OKMS-secret in `apply_secrets`, want de destroy haalt de Kafka-secrets weg (`main.tf:272-292`).
+
+`just padc-access dev` draait die wijziging vóór de eerste apply van `dev-kafka`.
+De recepten roepen de root aan via `_ovhcloud-tofu` en de bewaakte apply van #261 (`Justfile:781-821`), met een eigen pad naar de root en het backend-bestand *(eigen keuze na spec-review, r1-f13)*.
+
 De spike heeft geen privé-endpoint getest (notitie #165, "Verschillen met #105").
 De eerste stap van de bouw is daarom een apply van alleen deze root, met een TCP- en TLS-test vanaf beide clusters.
 
@@ -118,7 +128,10 @@ De gebruikers, topics en ACL's volgen `deploy/docker/hhs-kafka-init.sh:28-74`, a
 | `camel-soap` | Camel SOAP | integratie |
 
 De bouwer controleert of de demo nog andere gebruikers heeft, zoals `subscriber` (`deploy/docker/docker-compose.hhs.yml:204-206`), en neemt alleen de gebruikers die in dev een client hebben.
-Kafka Connect krijgt ook zijn drie interne topics, met `cleanup.policy=compact` (`hhs-kafka-init.sh:31`).
+OpenTofu maakt alleen de datatopics.
+De topic-resource van de provider kent geen `cleanup.policy` (`kafka-spike/kafka.tf:40-48`), en Kafka Connect weigert interne topics die niet compact zijn.
+`cdc-connect` krijgt daarom de admin-ACL op `hr-cdc.connect-*`, en de worker maakt zijn drie interne topics zelf met `storage.replication.factor=3`, zoals in de spike *(r1-f3)*.
+De gebruiker `verify` krijgt alleen `Read` op `srdp.hr.contract.changed`, voor de controle van `padd-soap-send` (§8.2). Zijn certificaat gaat alleen naar het domein van de integratielaag *(eigen keuze na spec-review, r1-f11)*.
 
 ### 3.3 Certificaten naar OKMS
 
@@ -129,11 +142,13 @@ De root schrijft per gebruiker het certificaat en de sleutel naar OKMS, plus é�
 - De bootstrap-URL en de CA gaan naar beide domeinen.
 
 Zo leest het token van het integratiecluster geen secret van Dagster, en andersom (spec #104:198).
-Kafka Connect maakt bij de start zelf de PKCS#12-keystore uit de PEM-bestanden, zoals de spike met `openssl` deed (notitie #165, vraag 2).
+Connect en Camel lezen het certificaat en de sleutel als PEM, met `ssl.keystore.type=PEM`. De spike maakte de PKCS#12-keystore op de host met `openssl` (notitie #165, vraag 2), en `openssl` in de geharde image is niet bewezen. Werkt PEM niet, dan maakt een init-container de keystore *(eigen keuze na spec-review, r1-f8)*.
 
 ### 3.4 Netwerk
 
 - De root `pad-d/envs/dev` krijgt een variabele `kafka_port` en schrijft hem als `kafka-port` in `integration/network` (`main.tf:118-128`).
+- `config/externalsecret-network.yaml` krijgt `KAFKA_PORT` naast de drie bestaande sleutels (`:14-26`), met een test zoals `test_padd_network_secret_has_postgres_port` (`tests/deploy/test_pad_d.py:184`) *(r1-f4)*.
+- `padd-kafka-up` controleert dat de poort van het endpoint van `dev-kafka` gelijk is aan `kafka_port`, en stopt anders.
 - `network/networkpolicies.yaml` krijgt de policy `allow-kafka` naar `${DATA_SUBNET_CIDR}:${KAFKA_PORT:=0}`, zoals `allow-postgres` (`:56-71`).
 - De policy blijft staan als Kafka uit staat, want hij opent alleen een poort naar het subnet.
 - `network/networkpolicies.yaml` krijgt ook `allow-same-namespace` (D9-16).
@@ -145,10 +160,10 @@ Kafka Connect maakt bij de start zelf de PKCS#12-keystore uit de PEM-bestanden, 
 
 | Onderdeel | Image | Soort | Standaard |
 |---|---|---|---|
-| `kafkaConnect` | `hhs-kafka-connect` | Deployment, 1 replica | aan |
-| `uc3` | `hhs-uc3` | Deployment, 1 replica | aan |
+| `kafkaConnect` | `hhs-kafka-connect` | Deployment, `replicas` uit de values, standaard 0 | aan |
+| `uc3` | `hhs-uc3` | Deployment, `replicas` standaard 0 | aan |
 | `uc3Replay` | `hhs-uc3` met de replay-routes | Job, alleen via een recept | uit |
-| `camelSoap` | `hhs-camel` | Deployment, 1 replica | aan |
+| `camelSoap` | `hhs-camel` | Deployment, `replicas` standaard 0 | aan |
 | `soapStub` | `hhs-soap-stub` | Job, alleen via `padd-soap-send` (D9-17) | uit |
 | `uc3SftpReceiver` | `hhs-uc3-sftp-receiver` | Deployment met een PVC | uit |
 | `graviteeSetup` | zie §4.3 | Job, Helm-hook `post-install,post-upgrade` | aan |
@@ -173,7 +188,9 @@ De bouwer controleert of `tests/deploy/test_pinning.py:153` dan een digest eist 
 - MongoDB en Elasticsearch staan uit, zoals op Compose (spec #97:64).
 - De images van Gravitee komen niet van `dhi.io`, net als op Compose (spec #97:88). Ze zijn gepind op digest.
 - De gateway route naar `https://api.<domain>` (spec #104, D8-8, :28).
+- `scripts/gravitee_setup.py` heeft de upstream vast op `http://api:8000` (`:29`, `:155`), en de URL van de spec ook (`:477`). Beide worden een instelling met die waarde als standaard, en de waarden van dev zetten `https://api.<domain>` *(r1-f5)*.
 - `scripts/gravitee_setup.py` draait als Job van de chart. De bouwer kiest de image: een bestaande image met het script, of een nieuwe op `dhi.io/python`.
+- `helmrelease-integration.yaml` krijgt `dependsOn` op de HelmRelease van Gravitee, want de setup wacht maar 300 s op de management-API (`scripts/gravitee_setup.py:34`) *(eigen keuze na spec-review, r1-f14)*.
 - De gebruiker `admin` en zijn wachtwoord komen uit een Secret, zoals `config/gravitee/management-api.yml` op Compose (spec #97:131-132).
 
 ### 4.4 UC3 in dev
@@ -201,7 +218,7 @@ integration-dev/
     integration-values.yaml       nieuw, waarden van dev met soapStub en uc3SftpReceiver aan
 ```
 
-- De ExternalSecrets voor Kafka hebben `deletionPolicy: Delete` (D9-15). Ze falen als Kafka uit staat, en dan bestaat het Secret niet.
+- De ExternalSecrets voor Kafka houden `deletionPolicy: Retain` (D9-15). Als Kafka uit staat, staan ze op een fout, en het Secret bestaat niet, omdat `padd-kafka-down` het verwijderde.
 - De waarden van dev staan in een ConfigMap of in `valuesFrom`. #280 kopieert ze naar `integration-stage` en `integration-prod` met eigen waarden.
 - Er komt geen nieuwe Kustomization, dus `test_padd_kustomization_order` blijft gelden (`tests/deploy/test_pad_d.py:129-143`).
 
@@ -213,19 +230,22 @@ integration-dev/
 2. `tofu apply` op `pad-d/envs/dev-kafka`.
 3. ESO haalt de nieuwe secrets in beide clusters meteen op, via de annotatie `force-sync`.
 4. Het recept zet de Kafka-workloads op het integratiecluster op hun replica's, en wacht tot de connector `RUNNING` is.
-5. Het recept herstart de code location `hhs-hr` op het datacluster, zodat hij in de CDC-modus start (D9-8).
+5. Het recept wist de CDC-Bronze-tabellen en de dlt-state van de CDC-pipeline (D9-19), en herstart dan de code location `hhs-hr` op het datacluster, zodat hij in de CDC-modus start (D9-8).
 6. Het recept zet de prijs en de starttijd als comment op het issue dat in `--issue` staat, als die vlag gegeven is.
 
-De replica's van stap 4 staan niet in git, omdat Flux ze anders terugzet.
-De bouwer kiest het mechanisme: een `kubectl scale` met de HelmRelease als bron van de standaard, of een waarde in een ConfigMap die `valuesFrom` leest en die het recept zet.
-De bouwer houdt de regel aan dat er geen handmatige `helm install` is.
+De replica's van stap 4 staan niet in git *(r1-f6)*.
+De chart zet de Kafka-workloads standaard op 0, zodat een verse installatie met Kafka uit `Ready` wordt.
+Het recept beheert een ConfigMap `integration-kafka-replicas` in de namespace `integration`, die niet in git staat.
+De HelmRelease leest hem met `valuesFrom` en `optional: true`, en helm-controller zet zo het aantal bij elke upgrade.
+`padd-kafka-up` zet de replica's op 1, en `padd-kafka-down` verwijdert de ConfigMap.
+Er is geen `kubectl scale` en geen handmatige `helm install`.
 
 ### 6.2 `just padd-kafka-down dev`
 
 1. Het recept zet de Kafka-workloads op het integratiecluster op nul.
 2. Het verwijdert het replicatieslot van Debezium op de managed Postgres (D9-14).
 3. `tofu destroy` op `pad-d/envs/dev-kafka`. Daarmee verdwijnen ook de Kafka-secrets uit OKMS.
-4. ESO synchroniseert in beide clusters, via `force-sync`, en verwijdert de Kafka-Secrets (D9-15). Het recept wacht tot ze weg zijn.
+4. Het recept verwijdert de Kafka-Secrets in beide clusters zelf (D9-15).
 5. Het herstart `hhs-hr`, zodat hij zonder `HR_CDC_BOOTSTRAP_SERVERS` in de pad A-modus start.
 6. Het meldt wat er nog draait en wat dat per maand kost.
 
@@ -234,10 +254,11 @@ De bouwer houdt de regel aan dat er geen handmatige `helm install` is.
 
 ### 6.3 Wisselen van modus
 
-Elke nieuwe Kafka begint leeg, en Debezium maakt dan een volledige snapshot van de bron.
-Bronze krijgt zo alle rijen opnieuw, en wisselt in dezelfde DuckLake tussen de bron en de CDC-topics.
-De bouwer toont met een test aan dat Silver en Gold na een tweede snapshot en na een wissel dezelfde stand geven.
-Lukt dat niet, dan stopt de bouwer en meldt hij het op het issue, want dan klopt D9-8 niet.
+Elke nieuwe Kafka begint leeg op offset 0, en Debezium maakt dan een volledige snapshot van de bron.
+Zonder reset slaat de lezer die snapshot over (D9-19), daarom begint elke `padd-kafka-up` een nieuwe generatie.
+De bouwer schrijft eerst de test: twee generaties na elkaar, met offsets die opnieuw bij 0 beginnen, geven in Silver en Gold de actuele stand van de bron.
+Een tweede test wisselt van de pad A-modus naar CDC en terug, en eist dezelfde stand.
+Lukt een van beide niet, dan stopt de bouwer en meldt hij het op het issue, want dan klopt D9-8 niet.
 
 ## 7. Pad C-kant
 
@@ -252,7 +273,7 @@ Lukt dat niet, dan stopt de bouwer en meldt hij het op het issue, want dan klopt
 ### 7.2 De bron
 
 - De root `pad-c/envs/dev` maakt de gebruiker `hr_cdc` met de rol `replication` (D9-12).
-- `srdp-setup` of de seed-Job van `hr-source` maakt de publicatie voor de tabellen van de bron, en geeft `hr_cdc` `SELECT` op die tabellen. De bouwer kiest welke van de twee. De publicatie moet bestaan voordat de connector start.
+- De seed-Job van `hr-source` maakt de publicatie met `FOR TABLE` op de tabellen van de bron, als de rol `hr` die de tabellen bezit, en geeft `hr_cdc` `SELECT` op die tabellen *(eigen keuze na spec-review, r1-f9)*. `srdp-setup` kan dat niet: hij draait vóór de seed-Job (`deploy/kubernetes/srdp-chart/templates/hr-source-seed-job.yaml:7-9`) als `avnadmin` (`values-padc.yaml:18-20`), en `FOR ALL TABLES` uit `deploy/docker/hhs-cdc-source.sql` vraagt een superuser.
 - `just padd-secrets dev` kopieert het wachtwoord van `hr_cdc` naar het domein van de integratielaag, zoals het dat al doet voor `ods_reader` en `uc3` (`Justfile:976`).
 - `srdp-setup` maakt ook de database `gravitee` met de rol `gravitee` (D9-10), en `padd-secrets` kopieert dat wachtwoord ook.
 
@@ -272,6 +293,7 @@ Lukt dat niet, dan stopt de bouwer en meldt hij het op het issue, want dan klopt
 ### 8.1 Offline, in CI
 
 - `tests/deploy/test_pad_d.py`, `test_gitops.py`, `test_pinning.py` en `test_flux_chart.py` blijven groen, en de leaf bouwt met `kustomize build`.
+- Twee bewakingstests in `tests/deploy/test_gitops.py` veranderen met opzet: de set policies per namespace (`:724-730`) krijgt `allow-kafka` en `allow-same-namespace`, en de enige privé-poort (`:736-750`) krijgt `${KAFKA_PORT:=0}` erbij *(eigen keuze na spec-review, r1-f10)*.
 - Een nieuwe test rendert de chart `hhs-integration` met de waarden van dev en eist de securityContext van §4.1, geen Secret in de output en de stubs alleen met de waarden van dev.
 - `tofu validate` en een `tftest` voor `pad-d/envs/dev-kafka`.
 - Tests voor `security_protocol` in `events.py` en `cdc.py`, en de test van §6.3.
@@ -281,11 +303,11 @@ Lukt dat niet, dan stopt de bouwer en meldt hij het op het issue, want dan klopt
 
 | Criterium van #105 | Bewijs |
 |---|---|
-| Flux rolt de integratielaag uit git uit | `flux get helmreleases -n integration` toont beide HelmReleases `Ready` op de commit van de PR. De PR noemt dat er geen `helm install` is gedraaid |
+| Flux rolt de integratielaag uit git uit | `flux get helmreleases -n integration` toont beide HelmReleases `Ready` op de merge-commit en de uitgebrachte chartversie, want Flux volgt `main` (`pad-d/envs/dev/variables.tf:54-58`). De PR van de verificatie noemt dat er geen `helm install` is gedraaid *(eigen keuze na spec-review, r1-f12)* |
 | UC3 levert een CSV-bestand na een wijziging in de HR-bron | Een recept `padd-uc3-check dev` doet een `UPDATE` in de bron, en wacht op een nieuw bestand op de SFTP-ontvanger. Het toont de naam en het aantal regels |
 | De PR noemt de Kubernetes-versie, de componentversies en een verse installatie | De PR noemt de versie van `pad-d/envs/dev/main.tf:77`, Kafka, Debezium, Camel, Gravitee en elke image-digest |
 | De PR noemt waar Debezium draait, met de reden | De PR noemt D9-1 |
-| De SOAP-koppeling draait in dev (aanpak punt 5) | `padd-soap-send dev` stuurt een ondertekend bericht, en het canonieke event staat daarna op `srdp.hr.contract.changed` |
+| De SOAP-koppeling draait in dev (aanpak punt 5) | `padd-soap-send dev` stuurt een ondertekend bericht, en leest daarna als de gebruiker `verify` het canonieke event op `srdp.hr.contract.changed` |
 
 `padd-netcheck dev` krijgt de Kafka-controle (spec #104:224): TLS naar de bootstrap-URL lukt, en een verbinding zonder certificaat faalt.
 Na de verificatie draait `padd-kafka-down dev`, en de PR noemt wat er blijft draaien en wat dat kost.
@@ -306,7 +328,7 @@ Voor de eerste betaalde resource zet de bouwer de schatting per maand op #105, z
 ## 10. Risico's
 
 - **Privé-endpoint van Kafka.** Niet getest in de spike. §3.1 test dit eerst.
-- **Snapshot en wissel van modus.** Zie §6.3. Als Silver dubbele rijen geeft, klopt D9-8 niet.
+- **Snapshot en wissel van modus.** Zie §6.3 en D9-19. Faalt de reset halverwege, dan start `hhs-hr` niet in de CDC-modus: het recept herstart pas na een geslaagde reset.
 - **Een dubbel bericht in UC3.** Een lange retry kan na `max.poll.interval.ms` een bericht twee keer laten komen (milestone, Risks). UC3 heeft al een idempotente consumer op de database `uc3` (spec #98).
 - **Certificaten na een nieuwe apply.** Een client die niet herstart, gebruikt een oud certificaat. `padd-kafka-up` herstart elke client.
 - **Het replicatieslot.** Als `padd-kafka-down` faalt voor stap 2, blijft het slot bestaan. Het recept stopt dan met een melding en de opdracht om het slot te verwijderen.
