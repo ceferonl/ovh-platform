@@ -621,7 +621,7 @@ padc-plan env:
 	just _padc-tofu {{quote(env)}} PLAN plan -input=false
 
 # Pad C: apply one environment with the apply account. The first pass builds the cluster, so the second pass can read its nodes for the public load balancer.
-# The second pass applies a saved plan, and stops when that plan changes DuckLake storage (#261).
+# The second pass applies a saved plan, and stops when that plan deletes DuckLake storage or creates existing storage again (#261).
 padc-apply env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -632,10 +632,12 @@ padc-apply env:
 	dir=$(mktemp -d)
 	trap 'rm -rf "$dir"' EXIT
 	plan="$dir/$env.tfplan"
+	# A plan does not save its refresh, so this list still holds an object that the API reports as gone.
+	existing=$(just _padc-tofu "$env" APPLY state list)
 	just _padc-tofu "$env" APPLY plan -input=false -out="$plan"
-	storage=$(just _padc-tofu "$env" APPLY show -json "$plan" | jq -r '.resource_changes[]? | select(.address | startswith("module.storage.")) | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | "\(.address) (\(.change.actions | join("/")))"')
+	storage=$(just _padc-tofu "$env" APPLY show -json "$plan" | jq -r --arg existing "$existing" '($existing | split("\n")) as $known | .resource_changes[]? | select(.address | startswith("module.storage.")) | select((.change.actions | index("delete")) or ((.change.actions | index("create")) and (.address | IN($known[])))) | "\(.address) (\(.change.actions | join("/")))"')
 	if [ -n "$storage" ]; then
-	  printf 'the plan changes DuckLake storage, so padc-apply does not apply it:\n%s\n' "$storage" >&2
+	  printf 'the plan creates existing DuckLake storage again, or deletes it, so padc-apply does not apply it:\n%s\n' "$storage" >&2
 	  printf 'The OVHcloud API can answer 404 for an object that exists (#261). Run just padc-apply %s again.\n' "$env" >&2
 	  exit 1
 	fi

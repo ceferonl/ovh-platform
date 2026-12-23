@@ -16,7 +16,8 @@ PENDING_RECIPES = {"padc-openmetadata-setup"}
 STUBS = {
     "just": 'echo "just $*" >> "$LOG"\n[ "$1" = "$FAIL_RECIPE" ] && exit 1\n'
     '[ "$1" = padc-hub-plan ] && echo "$HUB_PLAN"\n'
-    '[ "$1" = _padc-tofu ] && [ "$4" = show ] && printf "%s" "$PLAN_JSON"\nexit 0\n',
+    '[ "$1" = _padc-tofu ] && [ "$4" = show ] && printf "%s" "$PLAN_JSON"\n'
+    'if [ "$1 $4" = "_padc-tofu state" ]; then printf "%s\\n" "$STATE_LIST"; exit "${STATE_EXIT:-0}"; fi\nexit 0\n',
     "uv": 'echo "uv $* kubeconfig=$KUBECONFIG" >> "$LOG"\n',
     "kubectl": 'printf "%s" "$OPENMETADATA"\n',
 }
@@ -41,6 +42,7 @@ class Rollout:
                 "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
                 "LOG": str(self.root / "log"),
                 "PLAN_JSON": json.dumps({"resource_changes": []}),
+                "STATE_LIST": "module.cluster.ovh_cloud_project_kube.this",
                 **extra,
             },
             capture_output=True,
@@ -172,6 +174,7 @@ def test_apply_builds_cluster_first(rollout: Rollout) -> None:
     assert result.returncode == 0, result.stderr
     assert plan_calls(rollout) == [
         f"{TOFU} apply -input=false -auto-approve -target=module.cluster",
+        f"{TOFU} state list",
         f"{TOFU} plan -input=false -out=<plan>",
         f"{TOFU} show -json <plan>",
         f"{TOFU} apply -input=false <plan>",
@@ -184,25 +187,48 @@ def test_apply_stops_on_failed_cluster(rollout: Rollout) -> None:
     assert plan_calls(rollout) == [f"{TOFU} apply -input=false -auto-approve -target=module.cluster"]
 
 
-@pytest.mark.parametrize("actions", [["create"], ["delete"], ["delete", "create"], ["update"]])
-def test_apply_stops_on_storage_change(rollout: Rollout, actions: list[str]) -> None:
-    """A plan that changes DuckLake storage is never applied, and the error names the resource and #261."""
-    bucket = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
-    result = rollout.run("padc-apply", PLAN_JSON=plan_with((bucket, actions)))
+BUCKET = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
+
+
+@pytest.mark.parametrize("actions", [["create"], ["delete"], ["delete", "create"], ["create", "delete"]])
+def test_apply_stops_on_storage_loss(rollout: Rollout, actions: list[str]) -> None:
+    """A plan that makes, deletes or replaces storage from the state is never applied, and the error names #261."""
+    state = f"module.cluster.ovh_cloud_project_kube.this\n{BUCKET}"
+    result = rollout.run("padc-apply", PLAN_JSON=plan_with((BUCKET, actions)), STATE_LIST=state)
     assert result.returncode != 0
-    assert f"{TOFU} show -json <plan>" in plan_calls(rollout)
-    assert not [c for c in plan_calls(rollout) if c.startswith(f"{TOFU} apply -input=false <plan>")]
-    assert bucket in result.stderr
+    assert plan_calls(rollout)[-1] == f"{TOFU} show -json <plan>"
+    assert BUCKET in result.stderr
     assert "#261" in result.stderr
+
+
+def test_apply_creates_first_storage(rollout: Rollout) -> None:
+    """A new environment has no storage in its state, so the plan that creates it is applied."""
+    result = rollout.run("padc-apply", PLAN_JSON=plan_with((BUCKET, ["create"])))
+    assert result.returncode == 0, result.stderr
+    assert plan_calls(rollout)[-1] == f"{TOFU} apply -input=false <plan>"
+
+
+def test_apply_matches_whole_address(rollout: Rollout) -> None:
+    """A storage address that only starts with the address in the plan does not stop the first create."""
+    result = rollout.run("padc-apply", PLAN_JSON=plan_with((BUCKET, ["create"])), STATE_LIST=f"{BUCKET}_old")
+    assert result.returncode == 0, result.stderr
+    assert plan_calls(rollout)[-1] == f"{TOFU} apply -input=false <plan>"
+
+
+def test_apply_stops_on_unread_state(rollout: Rollout) -> None:
+    """Without the state the recipe cannot tell a first create from a false one, so it makes no plan."""
+    result = rollout.run("padc-apply", PLAN_JSON=plan_with((BUCKET, ["create"])), STATE_EXIT="1")
+    assert result.returncode != 0
+    assert plan_calls(rollout)[-1] == f"{TOFU} state list"
 
 
 def test_apply_goes_on_without_storage_change(rollout: Rollout) -> None:
     """A storage resource without a change lets the plan apply, also when other resources change."""
     plan = plan_with(
-        ("module.storage.ovh_cloud_storage_object_bucket.ducklake", ["no-op"]),
+        (BUCKET, ["no-op"]),
         ("module.public_lb.ovh_cloud_loadbalancer_pool_member.this", ["create"]),
     )
-    result = rollout.run("padc-apply", PLAN_JSON=plan)
+    result = rollout.run("padc-apply", PLAN_JSON=plan, STATE_LIST=BUCKET)
     assert result.returncode == 0, result.stderr
     assert plan_calls(rollout)[-1] == f"{TOFU} apply -input=false <plan>"
 

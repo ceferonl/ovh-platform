@@ -434,7 +434,9 @@ The IP comes from the key `public-ip` of `srdp/srdp-chart-values`, which `just p
 The recipe `just padc-apply <env>` runs two passes.
 The first pass applies only the network and the cluster.
 The second pass reads the nodes of the cluster and saves a plan of the rest.
-The recipe applies that saved plan only when it changes nothing in `module.storage`.
+The recipe stops when that plan deletes something in `module.storage`.
+It also stops when the plan creates storage that is already in the state.
+In a new environment the state holds no storage, so the first create goes on.
 In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
 Run `just padc-up <env>` or `just padc-apply <env>` for the first build.
 
