@@ -701,6 +701,14 @@ run "atlantis_vm_paths_match" {
 
   assert {
     condition = alltrue([
+      strcontains(local.atlantis_padc_tofu, "/usr/local/lib/padc/plan_guard.py"),
+      !strcontains(local.atlantis_padc_tofu, "$work/plan_guard"),
+    ])
+    error_message = "padc-tofu must run the plan guard installed on the VM, not one from the checkout."
+  }
+
+  assert {
+    condition = alltrue([
       strcontains(local.atlantis_cloud_init, local.atlantis_vm_paths.atlantis_env),
       strcontains(local.atlantis_cloud_init, local.atlantis_vm_paths.traefik_env),
       strcontains(local.atlantis_cloud_init, "/usr/local/bin/tofu"),
@@ -713,6 +721,7 @@ run "atlantis_vm_paths_match" {
       for line in [
         "sudo install -m 0755 -o root -g root /home/debian/padc-upload/atlantis-authz /usr/local/bin/atlantis-authz",
         "sudo install -m 0755 -o root -g root /home/debian/padc-upload/padc-tofu /usr/local/bin/padc-tofu",
+        "sudo install -D -m 0644 -o root -g root /home/debian/padc-upload/plan-guard /usr/local/lib/padc/plan_guard.py",
         "sudo install -m 0755 -o root -g root /home/debian/padc-upload/padc-run /usr/local/bin/padc-run",
         "sudo install -m 0600 -o atlantis -g atlantis /home/debian/padc-upload/github-app.pem /etc/atlantis/github-app.pem",
         "sudo install -m 0600 -o atlantis -g atlantis /home/debian/padc-upload/atlantis.env /etc/atlantis/atlantis.env",
@@ -730,7 +739,7 @@ run "atlantis_vm_paths_match" {
   }
 
   assert {
-    condition     = length([for l in local.atlantis_install_commands : l if startswith(l, "sudo install ")]) == 12
+    condition     = length([for l in local.atlantis_install_commands : l if startswith(l, "sudo install ")]) == 13
     error_message = "No install line may be added or dropped without a test."
   }
 
