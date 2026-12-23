@@ -298,9 +298,11 @@ jobs:
       - run: just chart-deps
 
       # A subchart value cannot read .Chart.Version, so the marked tags in
-      # values-hhs.yaml and values-padc.yaml get the release version before packaging.
+      # values-hhs.yaml, values-ovhcloud-hhs.yaml and values-padc.yaml get the release version before packaging.
       - name: Pin HHs tags
-        run: uv run --no-project python scripts/hhs_release.py pin-chart deploy/kubernetes/srdp-chart/values-hhs.yaml "$VERSION"
+        run: |
+          uv run --no-project python scripts/hhs_release.py pin-chart deploy/kubernetes/srdp-chart/values-hhs.yaml "$VERSION"
+          uv run --no-project python scripts/hhs_release.py pin-chart deploy/kubernetes/srdp-chart/values-ovhcloud-hhs.yaml "$VERSION"
 
       - name: Pin path C tags
         run: uv run --no-project python scripts/hhs_release.py pin-chart deploy/kubernetes/srdp-chart/values-padc.yaml "$VERSION"

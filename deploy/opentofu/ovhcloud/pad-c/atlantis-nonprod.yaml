@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+version: 3
+autodiscover:
+  mode: disabled
+projects:
+  - dir: deploy/opentofu/ovhcloud/pad-c/envs/dev
+    workflow: dev
+    autoplan:
+      when_modified: ["*.tf", "../../modules/**/*.tf"]
+  - dir: deploy/opentofu/ovhcloud/pad-c/envs/stage
+    workflow: stage
+    autoplan:
+      when_modified: ["*.tf", "../../modules/**/*.tf"]

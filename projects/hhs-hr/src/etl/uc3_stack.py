@@ -139,14 +139,19 @@ def _launch_chain(url: str) -> str:
     if launched.run is None:
         msg = "launchRun returned no run"
         raise OrchestrationCheckError(msg)
+    logger.info("Launched run %s", launched.run.runId)
     return launched.run.runId
 
 
 def _wait_for_end(url: str, run_id: str) -> str:
     status = "UNKNOWN"
+    previous = None
     for _ in range(TIMEOUT_SECONDS // POLL_SECONDS):
         state = _result(post_graphql(url, RUN_STATUS, {"runId": run_id}), "runOrError", "Run")
         status = state.status or "UNKNOWN"
+        if status != previous:
+            logger.info("Run %s status %s", run_id, status)
+            previous = status
         if status in END_STATUSES:
             return status
         time.sleep(POLL_SECONDS)

@@ -266,9 +266,16 @@ def run_hub_tofu(*args: str) -> subprocess.CompletedProcess[str]:
 
 def test_hub_mesh_tests_pass() -> None:
     """ACL, auto-approvers, tag owners, records, ports, cloud-init and config hold."""
-    result = run_hub_tofu("test")
+    result = run_hub_tofu("test", "-filter=tests/mesh.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
     assert re.search(r"\b11 passed\b", result.stdout)
+
+
+def test_hub_atlantis_tests_pass() -> None:
+    """Atlantis is off by default and builds two isolated servers when on."""
+    result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b21 passed\b", result.stdout)
 
 
 def test_hub_validates() -> None:
@@ -286,6 +293,16 @@ def test_headscale_is_pinned() -> None:
     assert re.search(
         r"\$\{headscale_sha256\}\s+headscale_\$\{headscale_version\}_linux_amd64\.deb.*sha256sum -c", template
     )
+
+
+def test_atlantis_is_pinned() -> None:
+    """Atlantis, tofu and Traefik each have a version and sha256 in locals, and cloud-init checks all three."""
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    template = (HUB_DIR / "templates" / "atlantis-cloud-init.yaml.tftpl").read_text()
+    for name in ("atlantis", "tofu", "traefik"):
+        assert re.search(rf'{name}_version\s*=\s*"v?\d+\.\d+\.\d+"', atlantis)
+        assert re.search(rf'{name}_sha256\s*=\s*"[0-9a-f]{{64}}"', atlantis)
+        assert re.search(rf"\$\{{{name}_sha256\}}\s+.*sha256sum -c", template)
 
 
 def test_headscale_vm_ignores_user_data() -> None:

@@ -1,2 +1,1 @@
-# The core maintainers review every change, srdp.toml and the workflows included.
-* @dkapitan @thomasstart @yannick-vinkesteijn
+# No code owners: the agent merges every pull request with green checks, prod included (#133). #178 brings back the review of prod.

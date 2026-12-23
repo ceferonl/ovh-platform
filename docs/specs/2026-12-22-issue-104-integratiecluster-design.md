@@ -151,9 +151,9 @@ De roots verschillen alleen in hun waarden: subnet-range, nodepool-grootte en de
 
 ### 4.2 Atlantis
 
-De server-side config van Atlantis krijgt de projecten `pad-d/envs/dev` en `pad-d/envs/stage` op de ene server, en `pad-d/envs/prod` op de server van prod (pad C:212-232).
-`pad-d/envs/prod` vraagt `approved` en `mergeable` vóór plan en apply, net als `envs/prod` van pad C (pad C:222) *(eigen keuze na spec-review, r1-f10)*.
-`CODEOWNERS` noemt `@CorneeldH` voor `deploy/opentofu/ovhcloud/pad-d/envs/prod/` en `deploy/gitops/clusters/ovhcloud/integration-prod/`.
+De repo-config van elke server (`pad-c/atlantis-nonprod.yaml` en `pad-c/atlantis-prod.yaml`) krijgt de projecten `pad-d/envs/dev` en `pad-d/envs/stage` op de ene server, en `pad-d/envs/prod` op de server van prod (pad C:212-232).
+`pad-d/envs/prod` vraagt alleen `mergeable`, door het besluit van de maintainer van 2026-12-23 op #133. #178 zet `approved` terug.
+`CODEOWNERS` noemt geen eigenaar tot #178 (besluit van 2026-12-23, #133).
 Tot Atlantis draait, past een operator dev lokaal toe, zoals pad C (pad C:230-232).
 
 ### 4.3 Versie
@@ -301,7 +301,7 @@ Deze spec stelt deze vorm voor, en past het issue aan na goedkeuring.
 | #127 (C6) | ESO 2.3 in `platform/base`, de module `flux` met een instelbare lijst Kustomizations met `dependsOn` en `postBuild` (§5.1), en de ClusterSecretStore op Secret Manager |
 | #132 (C-ops) | `loadBalancerSourceRanges` op de privé Traefik (§3.4) |
 | #126 (C-pg) | het integratie-subnet in de IP-restrictie van de managed Postgres, met de CIDR uit de variabele van #124 (§3.1) |
-| #133 (C-atlantis) | de projecten van `pad-d/envs/*` in de Atlantis-config, met `approved` en `mergeable` voor prod (§4.2) |
+| #133 (C-atlantis) | de projecten van `pad-d/envs/*` in de Atlantis-config, met alleen `mergeable` voor prod, tot #178 `approved` terugzet (besluit van 2026-12-23, §4.2) |
 | #96 | de database `ods` met een lezersrol |
 | #131 (C-srdp) | de database `uc3` met de rol `uc3` in `setup.databases` van de leaf van pad C (D8-14) |
 | #98 | de rol `uc3` en het secret `srdp-uc3` / `db-password` in `deploy/secrets.toml` |

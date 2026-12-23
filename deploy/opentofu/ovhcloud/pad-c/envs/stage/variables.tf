@@ -49,9 +49,9 @@ variable "integration_api" {
 }
 
 variable "postgres_allow_integration_subnet" {
-  description = "Allow the integration subnet to reach the database. Set it to true when the integration cluster joins (#104)."
+  description = "Allow the integration subnet of pad D to reach the database. The role limits it to ods and uc3 (#104)."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "eso_okms_token" {

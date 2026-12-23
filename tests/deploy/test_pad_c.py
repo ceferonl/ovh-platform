@@ -515,7 +515,7 @@ def test_padc_recipe_uses_its_account(
 STUB_UV = """case "$*" in *srdp.setup.okms_secrets*) in=$(cat);; *) in=;; esac
 echo "uv=$* client=$OVH_CLIENT_ID okms=$OKMS_ID" \
   "other=$OVH_PLAN_CLIENT_ID|$TF_VAR_eso_okms_token|$AWS_ACCESS_KEY_ID|$OVH_CONSUMER_KEY" \
-  "${in:+stdin=$in}" >> "$LOG"
+  "ieso=$TF_VAR_integration_eso_okms_token" "${in:+stdin=$in}" >> "$LOG"
 """
 ESO_VALUE = "eso-token"
 OKMS_SECRETS = f"OKMS_ID=okms-test\nOKMS_REST_ENDPOINT=https://okms.example\nTF_VAR_eso_okms_token={ESO_VALUE}\n"
@@ -545,8 +545,20 @@ def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
     assert stdin == CA_JSON
     assert f"{sandbox.cfg}/ovhcloud-padc-dns.secrets" in args
     assert "-m srdp.setup.okms_secrets dev " in args
-    assert f"client={APPLY_ID} okms=okms-test other=|||" in args
+    assert f"client={APPLY_ID} okms=okms-test other=||| ieso=" in args
     assert "fake-ca" not in args + result.stdout + result.stderr
+
+
+def test_padc_secrets_hides_integration_token(sandbox: Sandbox) -> None:
+    """The okms_secrets module does not see the ESO token of the integration cluster."""
+    install_stub_uv(sandbox)
+    secrets = KEYED_SECRETS + OKMS_SECRETS + "TF_VAR_integration_eso_okms_token=eso-integration\n"
+    sandbox.write_secrets("ovhcloud-dev.secrets", secrets)
+    result = sandbox.just("padc-secrets", "dev", extra_env={"TOFU_JSON": CA_JSON})
+    assert result.returncode == 0, result.stderr
+    (line,) = [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
+    assert "other=||| ieso= " in line + " "
+    assert "eso-integration" not in line
 
 
 def test_padc_secrets_needs_output(sandbox: Sandbox) -> None:

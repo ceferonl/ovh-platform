@@ -24,6 +24,12 @@ The pad C leaves `dev`, `stage` and `prod` have both folders.
 The flux module of pad C makes the Flux Kustomizations `infra` and `apps` with the paths `<env>/infra` and `<env>/apps`.
 The ClusterSecretStore `ovh-secret-manager` exists for pad C and reads OVHcloud Secret Manager (OKMS) with a token.
 
+One environment can have two leaves, one for each cluster.
+The leaf `<env>` is the data cluster of pad C.
+The leaf `integration-<env>` is the integration cluster of pad D.
+The leaf of pad D has four folders, `infra`, `config`, `network` and `apps`, and the Kustomizations depend on each other in the order `infra`, `config`, `network`, `apps`.
+Only `network` has `postBuild.substituteFrom`, so a `${...}` in a HelmRelease under `apps` stays as it is.
+
 The Flux path of a cluster is `deploy/gitops/clusters/<cloud>/<env>`.
 The `flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf` sets this path.
 
