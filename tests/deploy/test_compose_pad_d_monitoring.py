@@ -22,6 +22,8 @@ API_LABEL = "api"
 STATUS_LABEL = "code"
 NODE_AUTH_FILE = "/etc/prometheus/gravitee-node-password"
 PODMAN_SECRETS_DIR = "/run/secrets/"
+UC3_PROPERTIES = REPO_ROOT / "integration" / "uc3" / "src" / "main" / "resources" / "application.properties"
+UC3_TARGET = "uc3-camel:9876"
 
 
 def test_gateway_exposes_prometheus() -> None:
@@ -47,6 +49,22 @@ def test_prometheus_scrapes_gateway() -> None:
     assert job["metrics_path"] == "/_node/metrics/prometheus"
     assert job["static_configs"] == [{"targets": ["gravitee-gateway:18082"]}]
     assert job["basic_auth"] == {"username": "admin", "password_file": NODE_AUTH_FILE}
+
+
+def test_prometheus_scrapes_uc3_camel() -> None:
+    """The UC3 job scrapes the Camel management port without auth."""
+    config = yaml.safe_load(PROMETHEUS_CONFIG.read_text())
+    (job,) = [job for job in config["scrape_configs"] if job["job_name"] == "uc3-camel"]
+    assert job["metrics_path"] == "/observe/metrics"
+    assert job["static_configs"] == [{"targets": [UC3_TARGET]}]
+    assert "basic_auth" not in job
+
+
+def test_scrape_target_matches_camel_port() -> None:
+    """The port of the UC3 target is the management port of Camel."""
+    lines = (line.partition("=") for line in UC3_PROPERTIES.read_text().splitlines() if "=" in line)
+    properties = {key.strip(): value.strip() for key, _, value in lines}
+    assert UC3_TARGET.endswith(":" + properties["camel.management.port"])
 
 
 def test_prometheus_secret_target_path() -> None:
@@ -117,10 +135,10 @@ def test_gateway_publishes_no_port() -> None:
 
 
 def test_prometheus_is_internal() -> None:
-    """Prometheus publishes no port and joins only the monitoring and gravitee networks."""
+    """Prometheus publishes no port and joins only the monitoring, gravitee and uc3-metrics networks."""
     prometheus = pad_d_services()["prometheus"]
     assert "ports" not in prometheus
-    assert set(prometheus["networks"]) == {"monitoring", "gravitee"}
+    assert set(prometheus["networks"]) == {"monitoring", "gravitee", "uc3-metrics"}
 
 
 def test_env_secret_not_on_read_only() -> None:

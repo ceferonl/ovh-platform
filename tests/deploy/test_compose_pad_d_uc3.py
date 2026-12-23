@@ -83,6 +83,12 @@ def test_integration_network_members(services: dict[str, Any]) -> None:
     assert members == {"kafka", "postgres", "traefik", "gravitee-gateway", "uc3-camel", "uc3-replay"}
 
 
+def test_uc3_metrics_network_members(services: dict[str, Any]) -> None:
+    """Only Prometheus and uc3-camel join the uc3-metrics network."""
+    members = {name for name, service in services.items() if "uc3-metrics" in service.get("networks", {})}
+    assert members == {"prometheus", "uc3-camel"}
+
+
 def test_receiver_only_on_uc3_network(services: dict[str, Any]) -> None:
     """The receiver is reachable on the uc3 network only."""
     assert set(services["uc3-sftp-receiver"]["networks"]) == {"uc3"}

@@ -11,3 +11,7 @@ scrape_configs:
       password_file: /etc/prometheus/gravitee-node-password
     static_configs:
       - targets: ["gravitee-gateway:18082"]
+  - job_name: uc3-camel
+    metrics_path: /observe/metrics
+    static_configs:
+      - targets: ["uc3-camel:9876"]
