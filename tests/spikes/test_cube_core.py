@@ -550,6 +550,19 @@ def run_probe() -> ProbeResult:
     return result
 
 
+def recreate_cube(route: str, env: Mapping[str, str] | None = None) -> None:
+    """Recreate the cube service for a route without a probe, and record the run.
+
+    Args:
+        route: a1, a2 or b.
+        env: Extra environment variables for the cube service.
+    """
+    extra = dict(env or {})
+    _cube_runs.pop("cube", None)
+    compose("up", "-d", "--force-recreate", "--no-deps", "--wait", "cube", env={"CUBE_SPIKE_ROUTE": route, **extra})
+    _cube_runs["cube"] = CubeRun(route, tuple(sorted(extra.items())))
+
+
 def start_cube(route: str, *, expect_attach: bool, env: Mapping[str, str] | None = None) -> ProbeResult | None:
     """Recreate the cube service for a route and probe the ATTACH of a DuckLake route.
 
@@ -561,10 +574,7 @@ def start_cube(route: str, *, expect_attach: bool, env: Mapping[str, str] | None
     Returns:
         The probe result of a DuckLake route, or None for route b.
     """
-    extra = dict(env or {})
-    _cube_runs.pop("cube", None)
-    compose("up", "-d", "--force-recreate", "--no-deps", "--wait", "cube", env={"CUBE_SPIKE_ROUTE": route, **extra})
-    _cube_runs["cube"] = CubeRun(route, tuple(sorted(extra.items())))
+    recreate_cube(route, env)
     if route not in ROUTES:
         return None
     result = run_probe()
@@ -877,7 +887,7 @@ def measure_memory(route: str) -> list[MemoryReading]:
     Returns:
         The three readings, in that order.
     """
-    start_cube(route, expect_attach=True)
+    recreate_cube(route)
     units = sorted(read_platinum())
     time.sleep(REST_S)
     readings = [read_memory("rust")]
