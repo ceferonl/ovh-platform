@@ -489,6 +489,15 @@ Per omgeving:
 - Of de KMS-API een lijst als waarde aanneemt in `mesh/routes` *(uitkomst #229)*.
   `padc-secrets` schrijft `routes` als lijst, en de live run op dev bewijst dat zodra dev een mesh-router heeft.
   De paden komen sinds #229 uit `padc-secrets` en niet uit `ovh_okms_secret`, zodat een apply ook slaagt als een pad al bestaat.
+  De live run op dev (2026-12-23, OpenTofu 1.13.13, upgrade van een bestaande state) gaf dit resultaat.
+  De eerste apply meldde `0 added, 0 changed, 0 destroyed, 5 forgotten`, en daarna stond geen `ovh_okms_secret` meer in de state.
+  De tweede apply meldde `No changes`, terwijl `srdp/postgres-ca` wel in Secret Manager stond en niet in de state.
+  `just padc-secrets dev` schreef de eerste keer alleen drie ontbrekende platformsecrets, en de tweede keer niets.
+  De SHA-256 van `ca.crt` in `srdp/postgres-ca` is gelijk aan die van de output `postgres_ca_certificate`.
+  `postgres-port` in `srdp/srdp-chart-values` komt als getal terug, dus een gelijk getal geeft geen nieuwe versie.
+  Dev had de vijf paden al, dus `padc-secrets` schreef daar geen OpenTofu-pad.
+  Een create of update via de REST-API met een getal of een lijst is daarom nog niet bewezen.
+  Dat bewijs volgt bij de eerste herbouw (#134 of #230).
 - Of ESO de key `ca.crt` van `srdp/postgres-ca` als één property leest *(uitkomst #183)*.
   Ja, met `property: ca\.crt` (2026-12-23, dev).
   ESO leest een punt in `property` als een stap in het pad, en meldt met `property: ca.crt` dat de property ontbreekt.
