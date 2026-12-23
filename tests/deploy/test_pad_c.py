@@ -758,7 +758,9 @@ def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
         'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
     )
     sandbox.write_secrets(
-        "ovhcloud-dev.secrets", KEYED_SECRETS + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\n"
+        "ovhcloud-dev.secrets",
+        KEYED_SECRETS
+        + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_integration_service_name=demo-project\n",
     )
     result = sandbox.just("_ovhcloud-guarded-apply", "pad-d", "dev")
     assert result.returncode == 0, result.stderr
