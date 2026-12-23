@@ -242,6 +242,87 @@ def write_stub(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+OEAPI_ACCOUNTS = """CLIENT_ID_NO_ROLE=synthetic-id-no-role
+CLIENT_SECRET_NO_ROLE=synthetic-secret-no-role
+CLIENT_ID_WITH_ROLE=synthetic-id-with-role
+CLIENT_SECRET_WITH_ROLE=synthetic-secret-with-role
+"""
+OEAPI_SENSITIVE = (
+    "synthetic-token",
+    "synthetic-secret-no-role",
+    "synthetic-secret-with-role",
+    "synthetic-id-no-role",
+    "synthetic-id-with-role",
+)
+
+
+def build_curl_body(account: str, failure: str) -> str:
+    """Return a curl stub body whose token fetch fails for one account."""
+    marker = "synthetic-id-" + account.lower().replace("_", "-")
+    fail = {"invalid_client": 'echo \'{"error":"invalid_client"}\'', "curl_exit": "exit 28"}[failure]
+    return (
+        'case "$all" in\n'
+        "*oauth/v2/token*)\n"
+        f'  case "$cfg" in *{marker}*) {fail};; *) echo \'{{"access_token":"synthetic-token"}}\';; esac;;\n'
+        "*) printf 401;;\n"
+        "esac"
+    )
+
+
+def run_oeapi_check(tmp_path: Path, curl_body: str) -> subprocess.CompletedProcess[str]:
+    """Run the OEAPI check recipe with stubbed helm, kubectl and curl."""
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "zitadel-service-accounts-kind.secrets").write_text(OEAPI_ACCOUNTS)
+    kubeconfig = tmp_path / "kubeconfig.yaml"
+    kubeconfig.touch()
+    write_stub(tmp_path / "helm", 'echo \'{"global":{"domain":"example.test"}}\'')
+    write_stub(tmp_path / "kubectl", "echo synthetic-project-id")
+    write_stub(
+        tmp_path / "curl",
+        f'echo "curl $*" >> "{tmp_path / "calls"}"\n'
+        'all="$*"\n'
+        'cfg=""\n'
+        "while [ $# -gt 0 ]; do\n"
+        '  if [ "$1" = "--config" ]; then cfg="$(cat "$2")"; fi\n'
+        "  shift\n"
+        "done\n" + curl_body,
+    )
+    return subprocess.run(  # noqa: S603
+        ["just", f"kubeconfig={kubeconfig}", "prod-hhs-oeapi-check", str(secrets)],  # noqa: S607
+        cwd=REPO_ROOT,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_oeapi_check_curls_have_max_time() -> None:
+    """Every curl in the OEAPI check has a timeout, so a silent host cannot hang it."""
+    recipe = run_just("--show", "prod-hhs-oeapi-check")
+    curls = [line for line in recipe.splitlines() if re.search(r"\bcurl\b", line)]
+    assert curls
+    assert all("--max-time" in line for line in curls), curls
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+@pytest.mark.parametrize("account", ["NO_ROLE", "WITH_ROLE"])
+@pytest.mark.parametrize("failure", ["invalid_client", "curl_exit"])
+def test_oeapi_check_names_failed_account(tmp_path: Path, account: str, failure: str) -> None:
+    """A failed token fetch stops the check with the account name and shows no secret."""
+    result = run_oeapi_check(tmp_path, build_curl_body(account, failure))
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert f"token fetch failed for account {account}" in result.stderr
+    for sensitive in OEAPI_SENSITIVE:
+        assert sensitive not in output
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls
+    assert all("--max-time" in call for call in calls), calls
+
+
 @pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
 @pytest.mark.parametrize(
     ("get", "wait_code", "waits", "exit_code"),
