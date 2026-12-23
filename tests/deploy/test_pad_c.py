@@ -11,10 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from srdp.setup.local_secrets import load_secrets
+from srdp.setup.okms_secrets import SKIPPED_SECRETS
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PAD_C_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "pad-c"
 MODULES_DIR = PAD_C_DIR / "modules"
 ENVS = ("dev", "stage", "prod")
+OPENTOFU_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"})
 MKS_INTERNAL = (ipaddress.ip_network("10.2.0.0/16"), ipaddress.ip_network("10.3.0.0/16"))
 OUTPUTS_FOR_INTEGRATION = (
     "network_id",
@@ -59,6 +63,35 @@ def test_postgres_module_tests_pass() -> None:
     assert re.search(r"\b6 passed\b", result.stdout)
 
 
+def test_secrets_module_tests_pass() -> None:
+    """The secrets module plans five paths with their keys and rejects an empty or null okms_id."""
+    result = run_module_tests("secrets")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b7 passed\b", result.stdout)
+
+
+def test_secrets_module_outputs_only_paths() -> None:
+    """The secrets module has one output, paths, so no secret value leaves it."""
+    text = (MODULES_DIR / "secrets" / "outputs.tf").read_text()
+    assert re.findall(r'^output "(\w+)"', text, re.MULTILINE) == ["paths"]
+
+
+def test_secrets_module_has_toml_keys() -> None:
+    """Every secrets.toml key of the OpenTofu secrets is in the module."""
+    text = (MODULES_DIR / "secrets" / "main.tf").read_text()
+    for entry in load_secrets():
+        if entry.secret in OPENTOFU_SECRETS:
+            assert f'"{entry.secret}"' in text, f"secret {entry.secret} is not in the module"
+            assert f'"{entry.key}"' in text or re.search(rf"\b{re.escape(entry.key)}\s*=", text), (
+                f"key {entry.key} of {entry.secret} is not in the module"
+            )
+
+
+def test_okms_secrets_skips_opentofu_secrets() -> None:
+    """okms_secrets skips the OpenTofu secrets and srdp-garage."""
+    assert SKIPPED_SECRETS - {"srdp-garage"} == OPENTOFU_SECRETS
+
+
 def test_flux_module_points_at_leaf() -> None:
     """The flux module plans the leaf path, the token Secret and rejects a non-leaf path."""
     result = run_module_tests("flux")
@@ -73,6 +106,26 @@ def test_env_flux_path_is_own_leaf(env: str) -> None:
     paths = re.findall(r'\bpath\s*=\s*"([^"]+)"', text)
     assert paths == [f"deploy/gitops/clusters/ovhcloud/{env}/infra", f"deploy/gitops/clusters/ovhcloud/{env}/apps"]
     assert all((REPO_ROOT / p / "kustomization.yaml").is_file() for p in paths)
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_calls_secrets_module(env: str) -> None:
+    """Each root calls the secrets module with its own okms_id."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    block = re.search(r'module "secrets" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, f"envs/{env}/main.tf has no module secrets"
+    assert re.search(r'source\s*=\s*"\.\./\.\./modules/secrets"', block.group(1))
+    assert re.search(r"\bokms_id\s*=\s*var\.okms_id\b", block.group(1))
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_maps_ducklake_roles(env: str) -> None:
+    """Each root maps every writer and reader S3 key to the same role of the storage module."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    block = re.search(r'module "secrets" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, f"envs/{env}/main.tf has no module secrets"
+    pattern = r"(writer|reader)_(access_key_id|secret_access_key)\s*=\s*module\.storage\.ducklake_\1_\2\b"
+    assert len(re.findall(pattern, block.group(1))) == 4
 
 
 def test_network_rejects_overlap() -> None:

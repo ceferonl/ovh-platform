@@ -60,11 +60,15 @@ just beelink-up
 Draai daarna elk recept met `just beelink-run`.
 
 ```bash
-just beelink-run hhs-soap-events
 just beelink-run hhs-soap-send valid
 just beelink-run hhs-soap-send tampered
 just beelink-run hhs-soap-send xsd-invalid
+just beelink-run hhs-soap-events dump
 ```
+
+Gebruik op de Beelink altijd `dump`.
+Zonder `dump` blijft het recept lopen en houdt het de lock van de stack vast.
+Elk volgend `beelink-run`-recept wacht dan tot je het stopt.
 
 ## Gevallen
 

@@ -1,0 +1,394 @@
+"""Tests for the demo script (draaiboek) under docs/demo/."""
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DRAAIBOEK = REPO_ROOT / "docs" / "demo" / "draaiboek.md"
+BASH = shutil.which("bash")
+
+STEP_IDS: tuple[str, ...] = (
+    "TL-1",
+    "TL-2",
+    "DP-1",
+    "DP-2",
+    "DP-3",
+    "DP-4",
+    "DP-5",
+    "DP-6",
+    "GW-1",
+    "GW-2",
+    "GW-3",
+    "GW-4",
+    "SB-1",
+    "SB-2",
+    "SB-3",
+    "SB-4",
+    "ML-1",
+    "ML-2",
+)
+SECTIONS: tuple[str, ...] = (
+    "Invulpunten",
+    "Indeling",
+    "De bronwijziging per stap",
+    "Voorbereiding",
+    "De stappen",
+    "Reset",
+    "Bouwblokken per usecase",
+    "Formulier voor de uitkomst",
+)
+BUILDING_BLOCKS: tuple[str, ...] = (
+    "Dagster",
+    "dlt",
+    "DuckDB en DuckLake",
+    "Polars",
+    "PostgreSQL",
+    "Marquez en OpenLineage",
+    "Streamlit (het HR-rapport)",
+    "FastAPI (de OEAPI-router)",
+    "Gravitee APIM, Community Edition",
+    "Prometheus",
+    "Grafana",
+    "Apache Kafka",
+    "Debezium",
+    "Apache Camel",
+    "Zitadel",
+    "Traefik en oauth2-proxy",
+    "Microsoft Entra ID",
+    "Basisimages van `dhi.io`",
+    "OVHcloud",
+)
+FORM_FIELDS: tuple[str, ...] = (
+    "Soort:",
+    "Datum en begintijd:",
+    "Omgeving:",
+    "Commit van de stack:",
+    "Duur voorbereiding / duur demo:",
+    "Uitkomst:",
+    "Niet uitgevoerd (met issue):",
+)
+FORM_TABLE_HEADER = "| Stap | Gepland | Echt | Gezien | Terugval | Opmerking |"
+PLACEHOLDERS: tuple[str, ...] = (
+    "<datum>",
+    "<domein>",
+    "<start>",
+    "<run>",
+    "<events>",
+    "<exclusief>",
+    "<toegang>",
+)
+FIELDS: tuple[str, ...] = (
+    "Tijd",
+    "Scherm of commando",
+    "Wat de kijker ziet",
+    "Wat de presentator zegt",
+    "Terugval",
+)
+WAITING_ON: dict[str, str] = {
+    "TL-1": "#144 voor de presentatie",
+    "TL-2": "#144 voor de presentatie",
+    "SB-3": "#98",
+    "SB-4": "#98",
+    "ML-1": "#98 voor het laatste deel",
+}
+DEMO_TOTAL_SECONDS = 30 * 60
+SECONDS_PER_MINUTE = 60
+QUERIES: tuple[str, ...] = (
+    (
+        "SELECT contract_id, fte, valid_from, valid_to, is_current "
+        "FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1' ORDER BY valid_from;"
+    ),
+    (
+        "SELECT contract_id, fte, mutatiedatum "
+        "FROM ducklake.bronze.hr_contract WHERE contract_id = '100042-1' ORDER BY mutatiedatum;"
+    ),
+    (
+        "SELECT employment_id, fte, modified_at "
+        "FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1' ORDER BY modified_at;"
+    ),
+    "SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;",
+    (
+        "SELECT org_unit_id, org_unit_name, active_employees, total_fte "
+        "FROM ducklake.platinum.fte_per_ou WHERE org_unit_id IN ('DH', 'TEC', 'TEC-ICT') "
+        "ORDER BY hierarchy_level;"
+    ),
+    (
+        "SELECT _cdc_op, contract_id, fte, _kafka_offset "
+        "FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' "
+        "ORDER BY _kafka_offset DESC LIMIT 2;"
+    ),
+)
+TABLE_HEADER_LINES = 2
+
+
+def _text() -> str:
+    """Return the draaiboek as UTF-8 text."""
+    return DRAAIBOEK.read_text(encoding="utf-8")
+
+
+def _section(title: str) -> str:
+    """Return the text between `## <title>` and the next H2 heading.
+
+    Raises:
+        KeyError: When the heading is missing.
+    """
+    lines = _text().splitlines()
+    heading = f"## {title}"
+    if heading not in lines:
+        raise KeyError(title)
+    body: list[str] = []
+    for line in lines[lines.index(heading) + 1 :]:
+        if line.startswith("## "):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def _table_blocks(text: str) -> list[list[str]]:
+    """Return each table in text as its lines, skipping fenced code blocks."""
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            current = []
+        elif not in_fence and line.startswith("|"):
+            current.append(line)
+            if len(current) == 1:
+                blocks.append(current)
+        else:
+            current = []
+    return blocks
+
+
+def _cells(line: str) -> list[str]:
+    """Split a table line on pipes and return the stripped cells."""
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _table_rows(text: str) -> list[list[str]]:
+    """Return all table rows in text without header and separator rows.
+
+    Cells are stripped and lose a leading and trailing `*`.
+    Lines inside fenced code blocks are skipped.
+    """
+    return [
+        [cell.strip("*").strip() for cell in _cells(line)]
+        for block in _table_blocks(text)
+        for line in block[TABLE_HEADER_LINES:]
+    ]
+
+
+def _seconds(clock: str) -> int:
+    """Convert a clock value such as `12:30` to seconds.
+
+    Raises:
+        ValueError: When the value is not `minutes:seconds`.
+    """
+    minutes, separator, seconds = clock.partition(":")
+    if not (separator and minutes.isdigit() and seconds.isdigit()):
+        raise ValueError(clock)
+    return int(minutes) * SECONDS_PER_MINUTE + int(seconds)
+
+
+def _bash_blocks() -> list[str]:
+    """Return the content of every bash code block in the draaiboek."""
+    return re.findall(r"^```bash\n(.*?)^```", _text(), flags=re.DOTALL | re.MULTILINE)
+
+
+def test_sections_in_order() -> None:
+    """The H2 headings of the draaiboek follow spec §10 exactly."""
+    headings = [line[3:] for line in _text().splitlines() if line.startswith("## ")]
+    assert headings == list(SECTIONS)
+
+
+def test_placeholders_listed() -> None:
+    """The first table lists every placeholder with a Beelink value."""
+    rows = _table_rows(_section("Invulpunten"))
+    assert [row[0].strip("`") for row in rows] == list(PLACEHOLDERS)
+    assert all(row[1] for row in rows)
+
+
+def test_layout_has_every_step() -> None:
+    """The layout table lists all step ids in order."""
+    ids = [r[0] for r in _table_rows(_section("Indeling")) if "-" in r[0]]
+    assert ids == list(STEP_IDS)
+
+
+def test_layout_times_chain() -> None:
+    """Each step starts where the last ended, from 0:00 to 30:00."""
+    rows = _table_rows(_section("Indeling"))
+    steps = [r for r in rows if "-" in r[0]]
+    clock = 0
+    for row in steps:
+        assert _seconds(row[1]) == clock, row[0]
+        clock += _seconds(row[2])
+    assert clock == DEMO_TOTAL_SECONDS
+    blocks = [r for r in rows if "-" not in r[0]]
+    assert len(blocks) == len({r[0].split("-")[0] for r in steps})
+    for block in blocks:
+        members = [r for r in steps if r[0].startswith(f"{block[0]}-")]
+        assert _seconds(block[1]) == _seconds(members[0][1]), block[0]
+        assert _seconds(block[2]) == sum(_seconds(m[2]) for m in members), block[0]
+
+
+def test_tables_have_even_columns() -> None:
+    """Every table row has as many cells as its header row."""
+    blocks = _table_blocks(_text())
+    assert blocks
+    for block in blocks:
+        width = len(_cells(block[0]))
+        for line in block[1:]:
+            assert len(_cells(line)) == width, line
+
+
+def test_source_change_row_per_step() -> None:
+    """The source-change table has one filled row per step id."""
+    rows = _table_rows(_section("De bronwijziging per stap"))
+    assert [r[0] for r in rows] == list(STEP_IDS)
+    assert all(r[1] for r in rows)
+
+
+def test_prep_and_reset_steps() -> None:
+    """Preparation lists VB-1 to VB-9 and reset lists RS-1 to RS-3."""
+    prep = [r[0] for r in _table_rows(_section("Voorbereiding"))]
+    assert prep[:9] == [f"VB-{n}" for n in range(1, 10)]
+    assert [r[0] for r in _table_rows(_section("Reset"))] == ["RS-1", "RS-2", "RS-3"]
+
+
+def test_no_secrets_or_hosts() -> None:
+    """The draaiboek holds no IPv4 address, local host name or secret value."""
+    text = _text()
+    assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)
+    assert "srdp.localhost" not in text
+    assert not re.search(r"CLIENT_(ID|SECRET)_\w+=\S", text)
+    assert "/token" not in text.replace("/oauth/v2/token", "")
+
+
+def test_no_line_references() -> None:
+    """The draaiboek cites no file:line references (choice P1)."""
+    assert not re.search(r"(\.(md|py|ya?ml|json|toml)|Justfile):\d+", _text())
+
+
+def test_bash_blocks_parse() -> None:
+    """Every bash block passes `bash -n` and holds no bare placeholder."""
+    if BASH is None:
+        pytest.skip("needs bash")
+    blocks = _bash_blocks()
+    assert blocks
+    bare = re.compile(r"(?<![\"'])<(datum|domein|start|run|events|exclusief|toegang)>")
+    for block in blocks:
+        subprocess.run([BASH, "-n"], input=block, text=True, check=True)  # noqa: S603
+        assert not bare.search(block), block
+
+
+def test_no_blocking_recipes() -> None:
+    """No step runs hhs-events through beelink-run or follows SOAP events."""
+    text = _text()
+    assert "beelink-run hhs-events" not in text
+    assert "<run> hhs-events" not in text
+    assert not re.search(r"hhs-soap-events(?! dump)", text.replace("hhs-soap-events` zonder `dump", ""))
+
+
+def _step(step_id: str) -> dict[str, str]:
+    """Return the field table under `#### <step_id> ` as a field-to-content map.
+
+    Raises:
+        KeyError: When the heading is missing.
+    """
+    lines = _section("De stappen").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith(f"#### {step_id} ")]
+    if not starts:
+        raise KeyError(step_id)
+    body: list[str] = []
+    for line in lines[starts[0] + 1 :]:
+        if line.startswith("#"):
+            break
+        body.append(line)
+    first_table = "\n".join(_table_blocks("\n".join(body))[0])
+    return {row[0]: row[1] for row in _table_rows(first_table)}
+
+
+def _clock(seconds: int) -> str:
+    """Format seconds as `m:ss`."""
+    minutes, rest = divmod(seconds, SECONDS_PER_MINUTE)
+    return f"{minutes}:{rest:02d}"
+
+
+@pytest.mark.parametrize("step_id", [*STEP_IDS, "SB-V"])
+def test_step_has_all_fields(step_id: str) -> None:
+    """Each step has a filled table with the five fields of spec §6."""
+    fields = _step(step_id)
+    assert all(fields.get(name) for name in FIELDS), step_id
+
+
+@pytest.mark.parametrize("step_id", STEP_IDS)
+def test_step_time_matches_layout(step_id: str) -> None:
+    """The Tijd field reads '<begin> tot <end>' from the layout table."""
+    row = next(r for r in _table_rows(_section("Indeling")) if r[0] == step_id)
+    end = _seconds(row[1]) + _seconds(row[2])
+    assert _step(step_id)["Tijd"] == f"{row[1]} tot {_clock(end)}"
+
+
+def test_substitute_step_time() -> None:
+    """SB-V fills the time of SB-3 and SB-4."""
+    assert _step("SB-V")["Tijd"] == "25:00 tot 28:00"
+
+
+def test_waiting_steps_name_issue() -> None:
+    """Steps that wait on an issue name it in Wacht op."""
+    assert {s: _step(s).get("Wacht op") for s in WAITING_ON} == WAITING_ON
+    assert "#203" in _step("ML-2")["Wacht op"]
+    others = [s for s in STEP_IDS if s not in WAITING_ON and s != "ML-2"]
+    assert not [s for s in others if "Wacht op" in _step(s)]
+
+
+def test_required_spoken_lines() -> None:
+    """The spoken text keeps the three remarks spec §5 and §6.5 require."""
+    assert "langs deze weg" in _step("ML-1")["Wat de presentator zegt"]
+    assert "zilver" in _step("SB-1")["Wat de presentator zegt"]
+    assert "#98" in _step("SB-V")["Wat de presentator zegt"]
+
+
+def test_queries_present() -> None:
+    """The query block holds Q1 to Q7 with the exact SQL of spec §6.3."""
+    blocks = re.findall(r"^```sql\n(.*?)^```", _section("De stappen"), flags=re.DOTALL | re.MULTILINE)
+    assert len(blocks) == 1
+    block = " ".join(blocks[0].split())
+    for query in QUERIES:
+        assert query in block, query
+    for number in range(1, 8):
+        assert re.search(rf"^-- .*\bQ{number}\b", blocks[0], re.MULTILINE), number
+
+
+def test_urls_with_ampersand_quoted() -> None:
+    """Every '&' in a bash block sits inside double quotes."""
+    for block in _bash_blocks():
+        bare = re.sub(r'"[^"]*"', "", block)
+        bare = re.sub(r"&&|>&|&>", "", bare)
+        assert "&" not in bare, block
+
+
+def test_building_blocks_table() -> None:
+    """The building-block table lists every block of spec §9 with usecase and licence."""
+    rows = _table_rows(_section("Bouwblokken per usecase"))
+    assert [r[0] for r in rows] == list(BUILDING_BLOCKS)
+    assert all(r[1] and r[2] for r in rows)
+
+
+def test_not_covered_per_usecase() -> None:
+    """The not-covered list has an item for usecase 1, 2, 3 and all usecases."""
+    section = _section("Bouwblokken per usecase")
+    for label in ("Usecase 1", "Usecase 2", "Usecase 3", "Alle usecases"):
+        assert f"- **{label}:**" in section
+
+
+def test_outcome_form() -> None:
+    """The form block holds the fields and table header of spec §8.4."""
+    blocks = re.findall(r"^```text\n(.*?)^```", _section("Formulier voor de uitkomst"), flags=re.DOTALL | re.MULTILINE)
+    assert any(all(field in block for field in FORM_FIELDS) and FORM_TABLE_HEADER in block for block in blocks)

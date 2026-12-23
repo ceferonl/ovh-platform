@@ -206,7 +206,26 @@ De nieuwe limiet is gemeten op 2026-12-23 in een losse testcontainer op de Beeli
 Na drie keer laden van het dashboard toonde `docker stats` 270,4 MiB, dat is 70 procent van 384m.
 De cgroup had 257 MiB anoniem geheugen en 45 MiB bestandscache, bereikte de limiet niet en gebruikte geen swap.
 Met dezelfde instellingen en een limiet van 256m was `memory.current` 252 MiB, met 37 MiB swap en 15 keer de limiet.
-De stack zelf is nog niet gemeten met de limiet van 384m.
+
+#### Gemeten op de stack met de limiet van 384m
+
+De meting is van 2026-12-23, op de Beelink met Podman 5.8.4.
+De stack ging van commit `eeabeed` naar commit `faa3a4c`, als upgrade van een draaiende stack met `just beelink-up 9`.
+Het volume `srdp-grafana-data` bleef bestaan.
+De versies zijn Gravitee 4.14.17, Prometheus 3.17.0 en Grafana 13.4.0.
+De meting volgde na verkeer op beide API-versies met een 200, een 401 en een 429, en na drie keer laden van het dashboard.
+
+| Container | Geheugen | Deel van de limiet |
+|---|---|---|
+| `srdp-grafana` | 291,1 MiB | 75,8 procent van 384m |
+| `srdp-prometheus` | 40,2 MiB | 15,7 procent van 256m |
+| `srdp-gravitee-gateway` | 560,0 MiB | geen limiet |
+
+De getallen komen uit `docker stats --no-stream`.
+De cgroup van Grafana had 277 MiB anoniem geheugen en 21 MiB bestandscache.
+De piek van `memory.peak` was 353,5 MiB, dat is 92 procent van 384m.
+De cgroup bereikte de limiet niet, gebruikte geen swap en `OOMKilled` was `false`.
+
 Controleer na een update van Grafana of `docker inspect srdp-grafana --format '{{.State.OOMKilled}}'` `false` toont.
 
 ## Pad A: Kafka-events

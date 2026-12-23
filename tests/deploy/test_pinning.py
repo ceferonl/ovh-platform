@@ -67,6 +67,17 @@ def test_every_dockerfile_base_image_has_a_digest() -> None:
     assert not unpinned, unpinned
 
 
+def test_every_remote_add_has_a_checksum() -> None:
+    """A download in a Dockerfile can change on the server, a checksum fails the build then."""
+    unchecked = [
+        f"{path.relative_to(REPO_ROOT)}: {line}"
+        for path in repo_files("**/Dockerfile", "**/*.Dockerfile")
+        for line in path.read_text().splitlines()
+        if re.match(r"^ADD\s.*https?://", line) and not re.search(r"--checksum=sha256:[0-9a-f]{64}\s", line)
+    ]
+    assert not unchecked, unchecked
+
+
 def test_every_compose_image_has_a_digest() -> None:
     """Third-party images in the Compose files are pinned, the images SRDP builds follow the release version."""
     unpinned = []

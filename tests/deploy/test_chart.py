@@ -1388,7 +1388,7 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
 
 
 HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
-HHS_IMAGES = {"srdp-hhs-api", "hhs-hr"}
+HHS_IMAGES = {"srdp-hhs-api", "hhs-hr", "srdp-hhs-streamlit"}
 
 
 def chart_version() -> str:
@@ -1405,13 +1405,14 @@ def test_hhs_images_come_from_hhs_registry() -> None:
     # The chart's own images follow the chart version, the subchart image is pinned by a release.
     assert set(hhs) == {
         f"{HHS_REGISTRY}/srdp-hhs-api:{chart_version()}",
+        f"{HHS_REGISTRY}/srdp-hhs-streamlit:{chart_version()}",
         f"{HHS_REGISTRY}/hhs-hr:{chart_version()}",
         f"{HHS_REGISTRY}/hhs-hr:dev",
     }
     others = [i for i in images if image_name(i) not in HHS_IMAGES]
     assert not [i for i in others if i.startswith(f"{HHS_REGISTRY}/")]
     srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
-    assert srdp >= {"srdp-setup", "dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo", "streamlit"}
+    assert srdp >= {"srdp-setup", "dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo"}
 
 
 def test_hhs_registry_matches_srdp_toml() -> None:
@@ -1425,10 +1426,12 @@ def test_hhs_image_follows_global_image_tag() -> None:
     images = manifest_images(render("values.yaml", "values-hhs.yaml", set_values=("global.imageTag=dev",)))
     assert {i for i in images if image_name(i) in HHS_IMAGES} == {
         f"{HHS_REGISTRY}/srdp-hhs-api:dev",
+        f"{HHS_REGISTRY}/srdp-hhs-streamlit:dev",
         f"{HHS_REGISTRY}/hhs-hr:dev",
     }
 
 
+@pytest.mark.parametrize("deployment", ["api", "streamlit"])
 @pytest.mark.parametrize(
     ("values_files", "pull_policy"),
     [
@@ -1436,10 +1439,25 @@ def test_hhs_image_follows_global_image_tag() -> None:
         (("values.yaml", "values-local.yaml", "values-hhs.yaml"), "Never"),
     ],
 )
-def test_hhs_overlay_keeps_api_pull_policy(values_files: tuple[str, ...], pull_policy: str) -> None:
-    """values-hhs.yaml leaves the API pull policy to the base and local layers."""
-    api = find(render(*values_files), "Deployment", "api")
-    assert [c["imagePullPolicy"] for c in api["spec"]["template"]["spec"]["containers"]] == [pull_policy]
+def test_hhs_overlay_keeps_pull_policy(deployment: str, values_files: tuple[str, ...], pull_policy: str) -> None:
+    """values-hhs.yaml leaves the pull policy to the base and local layers."""
+    manifest = find(render(*values_files), "Deployment", deployment)
+    assert [c["imagePullPolicy"] for c in manifest["spec"]["template"]["spec"]["containers"]] == [pull_policy]
+
+
+def test_hhs_streamlit_is_the_hr_report() -> None:
+    """values-hhs.yaml runs srdp-hhs-streamlit with the reader key and behind the login."""
+    manifests = render("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-s3.yaml")
+    spec = find(manifests, "Deployment", "streamlit")["spec"]["template"]["spec"]
+    assert image_name(spec["containers"][0]["image"]) == "srdp-hhs-streamlit"
+    refs = [ref for c in containers(spec) for ref in s3_key_refs(c.get("env", []))]
+    assert {ref["name"] for ref in refs} == {READER_KEY}
+    assert WRITER_KEY not in yaml.safe_dump(spec)
+    env = pod_env(manifests, "Deployment", "streamlit")
+    assert env["DUCKLAKE_PG_USER"]["value"] == "ducklake_reader"
+    ingress = find(manifests, "Ingress", "streamlit-ingress")
+    middlewares = ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
+    assert "srdp-oauth-auth@kubernetescrd" in [name.strip() for name in middlewares.split(",")]
 
 
 def test_image_cannot_be_platform_and_hhs() -> None:
@@ -1472,6 +1490,7 @@ def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
     hhs = [i for i in images if image_name(i) in HHS_IMAGES]
     assert set(hhs) == {
         f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1",
+        f"{HHS_REGISTRY}/srdp-hhs-streamlit:0.1.0-rc.1",
         f"{HHS_REGISTRY}/hhs-hr:0.1.0-rc.1",
     }
     assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images

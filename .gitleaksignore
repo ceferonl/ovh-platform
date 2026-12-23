@@ -1,3 +1,5 @@
 # Test fixture with a fake ESO token (tests/deploy/test_pad_c.py, OKMS_SECRETS).
 512074ae780c4d5e1504730118efd20131501d26:tests/deploy/test_pad_c.py:generic-api-key:396
 a18bdd6e9b209ca08cca8907c37bae0fea8dbed2:tests/deploy/test_pad_c.py:generic-api-key:396
+# Test fixture with a fake admin password (pad-c/modules/secrets/tests/paths.tftest.hcl).
+98145cd21bd9336eaff67a29c1343483945b5b2d:deploy/opentofu/ovhcloud/pad-c/modules/secrets/tests/paths.tftest.hcl:hashicorp-tf-password:7

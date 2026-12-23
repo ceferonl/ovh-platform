@@ -78,7 +78,7 @@ run "no_router_by_default" {
 
   variables {
     mesh_router       = false
-    okms_id           = null
+    okms_id           = "okms-1"
     mesh_login_server = null
   }
 

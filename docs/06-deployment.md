@@ -362,10 +362,15 @@ The root module has these outputs.
 - `postgres_admin_password`, which is sensitive.
 - `postgres_ca_certificate`.
 
-OpenTofu does not write the outputs to Secret Manager yet.
-A later `secrets/` module does that (#187).
-Until then, the operator creates the `srdp-postgres` Secret by hand.
-The operator also creates Secret `postgres-ca` by hand, with the CA from `postgres_ca_certificate` under key `ca.crt`.
+The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` writes the Postgres and DuckLake S3 secrets to the Secret Manager of the environment.
+Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
+Secret `srdp/postgres-ca` has the key `ca.crt`.
+Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
+The same module writes `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region` and `ducklake-bucket`.
+The `valuesFrom` of the HelmRelease reads this secret (#131).
+`just padc-apply <env>` writes these secrets.
+The plan needs `TF_VAR_okms_id`.
+`just padc-secrets <env>` skips these secrets.
 
 To use the service, deploy the chart with `values-external-postgres.example.yaml` on top of `values-prod.yaml`.
 Replace `CHANGE_ME_POSTGRES_HOST` with `postgres_host`.
@@ -455,6 +460,7 @@ It publishes these artifacts:
 |:---|:---|
 | HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
 | HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
+| HHs dashboard image | `ghcr.io/ceferonl/srdp-hhs-streamlit:<version>` |
 | Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
 
 The workflow runs these jobs in order:
@@ -481,8 +487,9 @@ Push a new version tag to fix this.
 ### Choosing the HHs images
 
 The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` is the HHs layer of the chart.
-It sets the HHs API image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
+It sets the HHs API image, the HR dashboard image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
 The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
+The file sets `streamlit.image.repository` to `srdp-hhs-streamlit` and `streamlit.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
 The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
 It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
@@ -534,7 +541,7 @@ The chart fails the render when it does.
 4. After the first release, set each new package to public.
    GitHub has no API for this step.
    Open `https://github.com/orgs/ceferonl/packages/container/<package>/settings` and choose **Change visibility**.
-   Do this for `hhs-hr`, `srdp-hhs-api` and `charts/srdp-chart`.
+   Do this for `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `charts/srdp-chart`.
 5. Run `gh run rerun <run-id> --failed`.
    The first `verify` job fails on the anonymous pull, because a new package is private.
    The rerun needs the digest artifacts of that run, which stay for 30 days.
@@ -552,7 +559,7 @@ cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
 helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
 ```
 
-Use the same `cosign verify` call for `srdp-hhs-api` and for `charts/srdp-chart`.
+Use the same `cosign verify` call for `srdp-hhs-api`, `srdp-hhs-streamlit` and `charts/srdp-chart`.
 The `helm show chart` output has `name: srdp-chart` and `version: <version>`.
 The log of the `verify` job is the evidence of a release.
 
