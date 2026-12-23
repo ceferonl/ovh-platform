@@ -1,6 +1,14 @@
 """Browser-free part of `hhs-entra-check`: settings and the secrets file of the Entra account."""
 
+import base64
+import binascii
+import json
+import re
+from collections.abc import Callable, Sequence
+from enum import StrEnum
 from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -14,6 +22,14 @@ SECRETS_FILE_MODE = 0o600
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_SETTINGS = 2
+ROLE = "hr-reader"
+STEP_LOGIN = "login"
+STEP_ROLE = "role"
+STEP_CATALOG = "catalog"
+COMPLETE_DATA_TEXT = "Complete your data"
+FIRST_LOGIN_REASON = 'Zitadel shows "Complete your data": log in once by hand, see "Inloggen met Entra" in docs/reference/zitadel-entra.md'
+_SIGNED_IN_RE = re.compile(r"Signed in as (\S+?)\.(?:\s|$)")
+_JWT_RE = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
 
 
 class EntraCheckSettings(BaseSettings):
@@ -96,3 +112,190 @@ def settings_reason(err: Exception) -> str:
     if isinstance(err, KeyError):
         return f"missing key {err.args[0]} in secrets file"
     return str(err)
+
+
+class StepFailedError(RuntimeError):
+    """A step of the check failed. The message is the reason for the report."""
+
+
+class TokenPage(BaseModel):
+    """What the `/token` page shows."""
+
+    signed_in_as: str
+    token: SecretStr
+
+
+class StepStatus(StrEnum):
+    """Outcome of one step."""
+
+    OK = "ok"
+    FAIL = "FAIL"
+    SKIP = "SKIP"
+
+
+class StepResult(BaseModel):
+    """Result of one step, with the reason for the report."""
+
+    name: str
+    status: StepStatus
+    reason: str
+
+
+class Check(NamedTuple):
+    """A step after the login. The action gets the token and gives the reason when ok."""
+
+    name: str
+    action: Callable[[str], str]
+
+
+def parse_token_page(text: str) -> TokenPage:
+    """Read the user and the token from the `innerText` of `/token`.
+
+    Args:
+        text: Visible text of the page.
+
+    Returns:
+        The signed-in user and the first JWT.
+
+    Raises:
+        StepFailedError: The page has no `Signed in as` line or no token.
+    """
+    token = _JWT_RE.search(text)
+    if token is None:
+        msg = "no access token on /token"
+        raise StepFailedError(msg)
+    user = _SIGNED_IN_RE.search(text)
+    if user is None:
+        msg = "no 'Signed in as' line on /token"
+        raise StepFailedError(msg)
+    return TokenPage(signed_in_as=user.group(1), token=SecretStr(token.group(0)))
+
+
+def check_signed_in(page: TokenPage, user: str) -> str:
+    """Check that the page shows the expected user, ignoring case.
+
+    Args:
+        page: The parsed token page.
+        user: The expected user name.
+
+    Returns:
+        The reason for the report.
+
+    Raises:
+        StepFailedError: The page shows another user.
+    """
+    if page.signed_in_as.lower() != user.lower():
+        msg = f"signed in as {page.signed_in_as}, expected {user}"
+        raise StepFailedError(msg)
+    return f"signed in as {page.signed_in_as}"
+
+
+def check_role(token: str, project_id: str) -> str:
+    """Check that the roles claim of the token holds the HR role.
+
+    Args:
+        token: The JWT.
+        project_id: Zitadel project ID.
+
+    Returns:
+        The reason for the report.
+
+    Raises:
+        StepFailedError: The payload is not JSON, the claim is missing or the role is missing.
+    """
+    parts = token.split(".")
+    not_json = "token payload is not JSON"
+    if len(parts) < 2:  # header, payload
+        raise StepFailedError(not_json)
+    segment = parts[1]
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    except (binascii.Error, ValueError):
+        raise StepFailedError(not_json) from None
+    if not isinstance(payload, dict):
+        raise StepFailedError(not_json)
+    claim = f"urn:zitadel:iam:org:project:{project_id}:roles"
+    if claim not in payload:
+        msg = f"claim {claim} missing"
+        raise StepFailedError(msg)
+    roles = payload[claim]
+    if not isinstance(roles, dict) or ROLE not in roles:
+        msg = f"{ROLE} missing from roles"
+        raise StepFailedError(msg)
+    return f"{ROLE} in roles"
+
+
+def stuck_reason(url: str, title: str) -> str:
+    """Name the page the login got stuck on, with the host and title only.
+
+    Args:
+        url: Current page URL. Path, query and fragment are dropped.
+        title: Page title.
+
+    Returns:
+        The reason for the report.
+    """
+    return f"stuck on {urlsplit(url).hostname}: {title!r}"
+
+
+def run_steps(login: Callable[[], TokenPage], user: str, checks: Sequence[Check]) -> list[StepResult]:
+    """Run the login and the checks in order. After a failure the rest is skipped.
+
+    Args:
+        login: Logs in and gives the token page.
+        user: The expected user name.
+        checks: Steps that run on the token.
+
+    Returns:
+        One result per step.
+    """
+    results: list[StepResult] = []
+    token = ""
+    try:
+        page = login()
+        reason = check_signed_in(page, user)
+        token = page.token.get_secret_value()
+    except StepFailedError as err:
+        results.append(StepResult(name=STEP_LOGIN, status=StepStatus.FAIL, reason=str(err)))
+    else:
+        results.append(StepResult(name=STEP_LOGIN, status=StepStatus.OK, reason=reason))
+    for check in checks:
+        failed = next((r for r in results if r.status is StepStatus.FAIL), None)
+        if failed is not None:
+            results.append(StepResult(name=check.name, status=StepStatus.SKIP, reason=f"{failed.name} failed"))
+            continue
+        try:
+            reason = check.action(token)
+        except StepFailedError as err:
+            results.append(StepResult(name=check.name, status=StepStatus.FAIL, reason=str(err)))
+        else:
+            results.append(StepResult(name=check.name, status=StepStatus.OK, reason=reason))
+    return results
+
+
+def exit_code(results: Sequence[StepResult]) -> int:
+    """Give the exit code of a run.
+
+    Args:
+        results: Results of all steps.
+
+    Returns:
+        `EXIT_OK` when every step is ok, else `EXIT_FAILED`.
+    """
+    return EXIT_OK if all(r.status is StepStatus.OK for r in results) else EXIT_FAILED
+
+
+def report_lines(results: Sequence[StepResult], domain: str, code: int) -> list[str]:
+    """Format the report: one line per step and a last line with domain and exit code.
+
+    Args:
+        results: Results of all steps.
+        domain: Base domain of the stack.
+        code: The exit code.
+
+    Returns:
+        The lines of the report.
+    """
+    lines = [f"{r.name}: {r.status} - {r.reason}" for r in results]
+    lines.append(f"hhs-entra-check {domain}: exit {code}")
+    return lines
