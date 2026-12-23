@@ -328,3 +328,122 @@ run "atlantis_rejects_ipv6_cidr" {
 
   expect_failures = [var.github_hook_cidrs]
 }
+
+run "atlantis_server_flags" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        yamldecode(local.atlantis_server_config[k])["executable-name"] == s.command,
+        yamldecode(local.atlantis_server_config[k])["vcs-status-name"] == s.command,
+        yamldecode(local.atlantis_server_config[k])["allow-fork-prs"] == false,
+        yamldecode(local.atlantis_server_config[k])["repo-allowlist"] == "github.com/ceferonl/srdp-hhs-demo",
+        yamldecode(local.atlantis_server_config[k])["restrict-file-list"] == true,
+        yamldecode(local.atlantis_server_config[k])["hide-prev-plan-comments"] == true,
+        yamldecode(local.atlantis_server_config[k])["gh-app-id"] == 1,
+        yamldecode(local.atlantis_server_config[k])["gh-app-installation-id"] == 2,
+        yamldecode(local.atlantis_server_config[k])["gh-app-key-file"] == "/etc/atlantis/github-app.pem",
+        yamldecode(local.atlantis_server_config[k])["repo-config"] == "/etc/atlantis/repos.yaml",
+        yamldecode(local.atlantis_server_config[k])["port"] == 4141,
+        yamldecode(local.atlantis_server_config[k])["atlantis-url"] == "https://${local.atlantis_hostnames[k]}",
+        yamldecode(local.atlantis_server_config[k])["data-dir"] == "/var/lib/atlantis",
+        yamldecode(local.atlantis_server_config[k])["default-tf-distribution"] == "opentofu",
+        yamldecode(local.atlantis_server_config[k])["default-tf-version"] == "v1.13.13",
+        !contains(keys(yamldecode(local.atlantis_server_config[k])), "gh-webhook-secret"),
+      ]
+    ]))
+    error_message = "Each server config must carry the flags of its own command, name and app, and no webhook secret."
+  }
+
+  assert {
+    condition     = local.atlantis_servers["nonprod"].command == "atlantis" && local.atlantis_servers["prod"].command == "atlantis-prod"
+    error_message = "The commands must be atlantis and atlantis-prod."
+  }
+}
+
+run "atlantis_mergeable_only" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        yamldecode(local.atlantis_repos_config[k]).repos[0].plan_requirements == ["mergeable"],
+        yamldecode(local.atlantis_repos_config[k]).repos[0].apply_requirements == ["mergeable"],
+        yamldecode(local.atlantis_repos_config[k]).repos[0].import_requirements == ["mergeable"],
+        yamldecode(local.atlantis_repos_config[k]).repos[0].allow_custom_workflows == false,
+        yamldecode(local.atlantis_repos_config[k]).repos[0].allowed_overrides == ["workflow"],
+        yamldecode(local.atlantis_repos_config[k]).repos[0].repo_config_file == "deploy/opentofu/ovhcloud/pad-c/atlantis-${k}.yaml",
+      ]
+    ]))
+    error_message = "Every environment must ask mergeable only, allow no custom workflow and read its own repo file."
+  }
+}
+
+run "atlantis_workflows_per_server" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        toset(yamldecode(local.atlantis_repos_config[k]).repos[0].allowed_workflows) == toset(s.envs),
+        toset(keys(yamldecode(local.atlantis_repos_config[k]).workflows)) == toset(s.envs),
+      ]
+    ]))
+    error_message = "Each server must allow and define only the workflows of its own environments."
+  }
+
+  assert {
+    condition     = yamldecode(local.atlantis_repos_config["prod"]).repos[0].allowed_workflows == ["prod"]
+    error_message = "The prod server must allow the prod workflow only."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        for w in values(yamldecode(local.atlantis_repos_config[k]).workflows) : [
+          for stage in [w.plan, w.apply] : [
+            for st in stage.steps : st.run.output == "hide" if can(st.run.command) && strcontains(st.run.command, "padc-tofu")
+          ]
+        ]
+      ]
+    ]))
+    error_message = "Every padc-tofu step must hide its output."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        for e in s.envs : [
+          strcontains(yamldecode(local.atlantis_repos_config[k]).workflows[e].plan.steps[0].run.command, "padc-tofu ${e} PLAN plan"),
+          strcontains(yamldecode(local.atlantis_repos_config[k]).workflows[e].apply.steps[0].run.command, "padc-tofu ${e} APPLY apply"),
+        ]
+      ]
+    ]))
+    error_message = "Each workflow must call padc-tofu with its own environment."
+  }
+}
+
+run "atlantis_authz_allowlist" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for u in var.atlantis_command_users : strcontains(local.atlantis_authz["prod"], "\"${u}\")")
+    ])
+    error_message = "Every command user must be a double-quoted case pattern, or [bot] is a glob."
+  }
+
+  assert {
+    condition     = strcontains(local.atlantis_authz["prod"], "echo pass")
+    error_message = "The authz script must print pass for an allowed user."
+  }
+
+  assert {
+    condition = alltrue([
+      for k in keys(local.atlantis_servers) :
+      yamldecode(local.atlantis_repos_config[k]).team_authz.command == "/usr/local/bin/atlantis-authz"
+    ])
+    error_message = "team_authz must run the authz script, at the top level next to repos."
+  }
+}

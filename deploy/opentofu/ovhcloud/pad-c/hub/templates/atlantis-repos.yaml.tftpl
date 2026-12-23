@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MPL-2.0
+# Server-side repo config for ${command}.
+repos:
+  - id: ${jsonencode(repo)}
+    plan_requirements: [mergeable]
+    apply_requirements: [mergeable]
+    import_requirements: [mergeable]
+    allowed_workflows: ${jsonencode(envs)}
+    allow_custom_workflows: false
+    allowed_overrides: [workflow]
+    repo_config_file: ${jsonencode(repo_config_file)}
+team_authz:
+  command: ${jsonencode(paths.authz)}
+workflows:
+%{ for env in envs ~}
+  ${env}:
+    plan:
+      steps:
+        - run:
+            command: ${jsonencode("${paths.padc_tofu} ${env} PLAN plan -input=false -no-color -lock-timeout=60s -out \"$PLANFILE\"")}
+            output: hide
+        - run: ${jsonencode("tofu show -no-color \"$PLANFILE\" | grep -E \"^(Plan: |No changes\\.)\" || true")}
+    apply:
+      steps:
+        - run:
+            command: ${jsonencode("${paths.padc_tofu} ${env} APPLY apply -input=false -no-color \"$PLANFILE\"")}
+            output: hide
+        - run: ${jsonencode("echo \"apply of ${env} finished\"")}
+%{ endfor ~}

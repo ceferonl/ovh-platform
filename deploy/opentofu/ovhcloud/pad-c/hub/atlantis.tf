@@ -51,6 +51,47 @@ locals {
   atlantis_enabled_servers = var.atlantis_enabled ? local.atlantis_servers : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
 
+  atlantis_repo         = "github.com/ceferonl/srdp-hhs-demo"
+  atlantis_tofu_version = "v1.13.13"
+
+  atlantis_vm_paths = {
+    server_config = "/etc/atlantis/server.yaml"
+    repos_config  = "/etc/atlantis/repos.yaml"
+    app_key       = "/etc/atlantis/github-app.pem"
+    authz         = "/usr/local/bin/atlantis-authz"
+    padc_tofu     = "/usr/local/bin/padc-tofu"
+    data_dir      = "/var/lib/atlantis"
+  }
+
+  atlantis_server_config = {
+    for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-server.yaml.tftpl", {
+      command         = s.command
+      repo            = local.atlantis_repo
+      app_id          = try(var.github_app.app_id, 0)
+      installation_id = try(var.github_app.installation_id, 0)
+      hostname        = local.atlantis_hostnames[k]
+      tofu_version    = local.atlantis_tofu_version
+      paths           = local.atlantis_vm_paths
+    })
+  }
+
+  atlantis_repos_config = {
+    for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-repos.yaml.tftpl", {
+      command          = s.command
+      repo             = local.atlantis_repo
+      envs             = s.envs
+      repo_config_file = "deploy/opentofu/ovhcloud/pad-c/atlantis-${k}.yaml"
+      paths            = local.atlantis_vm_paths
+    })
+  }
+
+  atlantis_authz = {
+    for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-authz.sh.tftpl", {
+      command = s.command
+      users   = var.atlantis_command_users
+    })
+  }
+
   atlantis_cloud_init = "#cloud-config\n"
 
   atlantis_public_ips = {

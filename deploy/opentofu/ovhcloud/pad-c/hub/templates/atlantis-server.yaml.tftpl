@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+# Atlantis server flags for ${command}. The webhook secret comes from ATLANTIS_GH_WEBHOOK_SECRET.
+executable-name: ${jsonencode(command)}
+vcs-status-name: ${jsonencode(command)}
+allow-fork-prs: false
+repo-allowlist: ${jsonencode(repo)}
+restrict-file-list: true
+hide-prev-plan-comments: true
+gh-app-id: ${app_id}
+gh-app-installation-id: ${installation_id}
+gh-app-key-file: ${jsonencode(paths.app_key)}
+repo-config: ${jsonencode(paths.repos_config)}
+port: 4141
+atlantis-url: ${jsonencode("https://${hostname}")}
+data-dir: ${jsonencode(paths.data_dir)}
+default-tf-distribution: opentofu
+default-tf-version: ${jsonencode(tofu_version)}
