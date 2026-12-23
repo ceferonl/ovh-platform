@@ -8,6 +8,8 @@ a18bdd6e9b209ca08cca8907c37bae0fea8dbed2:tests/deploy/test_pad_c.py:generic-api-
 26f5753f58dfd6a14820aa6477aa05abbb516d9e:projects/hhs-hr/src/etl/uc3_lineage_sensor.py:generic-api-key:16
 # Test fixture with a fake bucket name, no secret (tests/deploy/test_storage_access_spike.py).
 2dde09db9e98dbaa84c08c56a87d68cd2f8c5e72:tests/deploy/test_storage_access_spike.py:generic-api-key:302
+# Old comment line in this file that quoted that fake bucket name, no secret.
+953ad955fe516a580244e51c688d120905bb7531:.gitleaksignore:generic-api-key:9
 # Assert on the PEM header of a key the test makes itself, no secret (tests/deploy/test_kafka_spike.py).
 c570155544c3ee35c3ab66ba88cc2aebb92a27db:tests/deploy/test_kafka_spike.py:private-key:182
 # File name of a keystore in prose, no secret (docs/research/2026-12-23-managed-kafka-ovhcloud.md).
