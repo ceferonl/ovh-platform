@@ -18,7 +18,7 @@ Elke bewering heeft een bron.
 
 | # | Besluit | Waarom |
 |---|---|---|
-| D8-1 | Eén integratiecluster per omgeving, in het Public Cloud-project van die omgeving (besluit) | Pad C geeft elke omgeving een eigen project en vRack, zonder koppeling tussen de projecten (pad C:60, :94). Een gedeeld cluster voor meer omgevingen zou die grens doorbreken |
+| D8-1 | Eén integratiecluster per omgeving, in het Public Cloud-project van die omgeving (besluit). Voor dev geldt tijdelijk het project `srdp-hhs-demo` ([ADR 0023](../adr/0023-dev-integration-cluster-in-demo-project.md)) | Pad C geeft elke omgeving een eigen project en vRack, zonder koppeling tussen de projecten (pad C:60, :94). Een gedeeld cluster voor meer omgevingen zou die grens doorbreken |
 | D8-2 | Camel meldt een levering met een CloudEvent op Kafka, en niet bij de Dagster-webserver (besluit) | Het integratiecluster heeft dan geen pad naar Dagster nodig. De spec van #98 is daarop aangepast in PR #137 (§2.4) |
 | D8-3 | De Gold-ODS en de DuckLake-catalogus blijven op de gedeelde managed Postgres. De databaserol is de grens (besluit) | `srdp-setup` laat alleen de eigen rollen van een database verbinden (code, `src/srdp/setup/bootstrap.py:180-185`). ADR 0013 gebruikt al een rol per app (pad C:64). Een tweede instantie kost geld en verandert pad C en #96 |
 | D8-4 | Het integratiecluster draait op een eigen subnet in het privé-netwerk van de omgeving *(eigen keuze)* | MKS kiest het subnet van de nodes met `nodes_subnet_id`, en dat subnet moet bij het privé-netwerk horen (docs, Context7 `/ovh/terraform-provider-ovh`, `docs/resources/cloud_project_kube.md`). Een eigen CIDR maakt regels per laag mogelijk, zoals de allowlist en de bronfilter van §3.4 |
