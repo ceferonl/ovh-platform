@@ -96,3 +96,182 @@ def test_kafka_spike_tofu_tests_pass() -> None:
         result = run_tofu(stack, "test")
         assert result.returncode == 0, result.stdout + result.stderr
         assert re.search(rf"\b{passed} passed\b", result.stdout), result.stdout
+
+
+TFVARS_DEFAULT = 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n'
+WORKER_TEMPLATE = (
+    REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud" / "connect-worker.properties.tmpl"
+)
+
+
+def home_env(home: Path) -> dict[str, str]:
+    """Return the process environment with HOME set to a fake home."""
+    return {**os.environ, "HOME": str(home)}
+
+
+def tfvars_path(home: Path) -> Path:
+    """Return the tfvars path under a fake home."""
+    return home / ".config" / "srdp-hhs" / "kafka-spike.tfvars"
+
+
+def test_tfvars_defaults_when_absent(tmp_path: Path) -> None:
+    """Without a tfvars file, _kafka-spike-tfvars writes the five defaults with mode 600."""
+    result = run_just("_kafka-spike-tfvars", env=home_env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    path = tfvars_path(tmp_path)
+    assert path.read_text() == TFVARS_DEFAULT
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_tfvars_changes_one_key(tmp_path: Path) -> None:
+    """A change of kafka_version keeps phase3=false from the existing file."""
+    path = tfvars_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(TFVARS_DEFAULT.replace("phase3        = true", "phase3        = false"))
+    result = run_just("_kafka-spike-tfvars", "kafka_version=4.3", env=home_env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    text = path.read_text()
+    assert 'kafka_version = "4.3"' in text
+    assert "phase3        = false" in text
+
+
+def test_tfvars_formats_egress_list(tmp_path: Path) -> None:
+    """A comma list of IPv4 addresses becomes an HCL list of strings."""
+    result = run_just("_kafka-spike-tfvars", "connect_egress_extra=192.0.2.1,192.0.2.2", env=home_env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert 'connect_egress_extra = ["192.0.2.1", "192.0.2.2"]' in tfvars_path(tmp_path).read_text()
+
+
+@pytest.mark.parametrize("change", ["foo=1", "phase3=yes", "kafka_version", "connect_egress_extra=10.0.0.0/8"])
+def test_tfvars_rejects_bad_change(tmp_path: Path, change: str) -> None:
+    """A bad change exits 1 and leaves the file unchanged."""
+    path = tfvars_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(TFVARS_DEFAULT)
+    result = run_just("_kafka-spike-tfvars", "phase3=false", change, env=home_env(tmp_path))
+    assert result.returncode == 1
+    assert change.split("=", maxsplit=1)[0] in result.stderr
+    assert path.read_text() == TFVARS_DEFAULT
+
+
+def test_destroy_checks_before_cleanup() -> None:
+    """kafka-spike-destroy runs the GET checks before it removes the tfvars file."""
+    shown = run_just("--show", "kafka-spike-destroy").stdout
+    assert shown.index("database/kafkaConnect") < shown.index('rm -f "$cfg/kafka-spike.tfvars"')
+    assert '--env-file "$dir/spike.env"' in shown
+    assert "KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused" in shown
+
+
+def test_keystore_from_pem(tmp_path: Path) -> None:
+    """_kafka-spike-keystore turns a PEM cert and key into a readable p12 with mode 600."""
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("needs openssl")
+    keydir = tmp_path / ".config" / "srdp-hhs" / "kafka-spike"
+    keydir.mkdir(parents=True)
+    pkcs8 = keydir / "k8.pem"
+    # Fixed argv, no shell: every argument comes from this test module.
+    for argv in (
+        [
+            *[openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=spike", "-days", "1"],
+            *["-keyout", str(pkcs8), "-out", str(keydir / "spike-camel.cert")],
+        ],
+        [openssl, "rsa", "-traditional", "-in", str(pkcs8), "-out", str(keydir / "spike-camel.key")],
+    ):
+        subprocess.run(argv, capture_output=True, check=True)  # noqa: S603
+    assert (keydir / "spike-camel.key").read_text().startswith("-----BEGIN RSA PRIVATE KEY-----")
+    result = run_just("_kafka-spike-keystore", "spike-camel", env=home_env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    p12 = keydir / "spike-camel.p12"
+    assert p12.exists()
+    assert p12.stat().st_mode & 0o777 == 0o600
+    assert (keydir / "spike-camel.key").read_text().startswith("-----BEGIN PRIVATE KEY-----")
+    check = subprocess.run(  # noqa: S603
+        [openssl, "pkcs12", "-in", str(p12), "-passin", f"file:{keydir / 'keystore.password'}", "-noout"],
+        capture_output=True,
+        check=False,
+    )
+    assert check.returncode == 0
+
+
+def write_bg_state(home: Path, **files: str) -> None:
+    """Write bg state files, such as start=1000, under the fake home logs directory."""
+    logs = home / ".config" / "srdp-hhs" / "kafka-spike-logs"
+    logs.mkdir(parents=True)
+    for suffix, text in files.items():
+        (logs / f"kafka-spike-apply.{suffix}").write_text(text)
+
+
+def test_bg_wait_reports_running(tmp_path: Path) -> None:
+    """kafka-spike-bg-wait exits 75 when the recipe has started and has no exit code."""
+    write_bg_state(tmp_path, start="1000\n")
+    result = run_just("kafka-spike-bg-wait", "kafka-spike-apply", "1", env=home_env(tmp_path))
+    assert result.returncode == 75
+    assert "still running after 1 s" in result.stdout
+
+
+def test_bg_wait_not_started(tmp_path: Path) -> None:
+    """kafka-spike-bg-wait exits 1 when the recipe has no start file."""
+    result = run_just("kafka-spike-bg-wait", "kafka-spike-apply", "1", env=home_env(tmp_path))
+    assert result.returncode == 1
+    assert "not started" in result.stderr
+
+
+def test_bg_wait_passes_exit_code(tmp_path: Path) -> None:
+    """kafka-spike-bg-wait exits with the stored code and prints the duration."""
+    write_bg_state(tmp_path, start="1000\n", end="1042\n", rc="3\n", log="x\n")
+    result = run_just("kafka-spike-bg-wait", "kafka-spike-apply", "1", env=home_env(tmp_path))
+    assert result.returncode == 3
+    assert "duration: 42 s" in result.stdout
+
+
+def test_bg_runs_only_spike_recipes(tmp_path: Path) -> None:
+    """kafka-spike-bg refuses a recipe outside the three spike recipes."""
+    result = run_just("kafka-spike-bg", "netproef-destroy", env=home_env(tmp_path))
+    assert result.returncode == 1
+
+
+def test_bg_refuses_second_start(tmp_path: Path) -> None:
+    """kafka-spike-bg refuses a recipe that has a start file and no exit code."""
+    write_bg_state(tmp_path, start="1000\n")
+    result = run_just("kafka-spike-bg", "kafka-spike-apply", env=home_env(tmp_path))
+    assert result.returncode == 1
+    assert "running" in result.stderr
+
+
+def test_bg_passes_args_as_parameters() -> None:
+    """kafka-spike-bg hands the recipe args to bash as positional parameters."""
+    shown = run_just("--show", "kafka-spike-bg").stdout
+    assert 'bash "$logs" "$recipe" "$@"' in shown
+
+
+def test_login_fails_without_token(tmp_path: Path) -> None:
+    """Login exits non-zero with a short message when the token call yields no token."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = write_secrets(
+        tmp_path,
+        "dev-project",
+        "TF_VAR_service_name=demo-project\nTF_VAR_client_cidr=192.0.2.1/32\n"
+        "KAFKA_SPIKE_CLIENT_ID=cid\nKAFKA_SPIKE_CLIENT_SECRET=csecret\n",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "curl"
+    stub.write_text('#!/bin/sh\ncat >/dev/null\necho \'{"error":"denied"}\'\n')
+    stub.chmod(0o755)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    result = run_just("_kafka-spike-api", "GET", "/me", env=env)
+    assert result.returncode != 0
+    assert "login failed" in result.stderr
+    assert "csecret" not in result.stderr + result.stdout
+
+
+def test_worker_template_is_ssl_only() -> None:
+    """The worker template uses SSL for the worker and its three clients, without SASL."""
+    text = WORKER_TEMPLATE.read_text()
+    lines = text.splitlines()
+    for prefix in ("", "producer.", "consumer.", "admin."):
+        assert f"{prefix}security.protocol=SSL" in lines
+    assert "sasl" not in text.lower()
+    assert text.count("replication.factor=3") == 3

@@ -986,7 +986,7 @@ names() { sed -e "s/$TF_VAR_service_name/srdp-hhs-demo/g" -e "s/$dev_project/srd
 hdr=$(mktemp)
 trap 'rm -f "$hdr"' EXIT
 # Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
-login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
+login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); if [ -z "$tok" ] || [ "$tok" = null ]; then echo "login failed: no access token" >&2; return 1; fi; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
 api() { curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; }
 # A vRack task is done when its URL gives 404.
 wait_task() { local code; for _ in $(seq 1 90); do code=$(curl -s -o /dev/null -w '%{http_code}' -H @"$hdr" "https://eu.api.ovh.com/v1/vrack/$1/task/$2"); [ "$code" = 404 ] && return 0; sleep 10; done; echo "vRack task $2 on $1 still open after 15 minutes" >&2; return 1; }
@@ -1121,7 +1121,7 @@ redact() { local ip; ip=$(printf '%s' "${TF_VAR_client_cidr%/32}" | sed 's/\./\\
 hdr=$(mktemp)
 trap 'rm -f "$hdr"' EXIT
 # Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
-login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
+login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); if [ -z "$tok" ] || [ "$tok" = null ]; then echo "login failed: no access token" >&2; return 1; fi; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
 # api METHOD PATH [BODY]: a BODY of - reads the body from stdin, so a secret stays out of the argument list.
 api() { if [ "${3:-}" = "-" ]; then curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' -d @- "https://eu.api.ovh.com/v1$2"; else curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; fi; }
 '''
@@ -1209,6 +1209,190 @@ _kafka-spike-tofu *args:
 	cd deploy/opentofu/ovhcloud/kafka-spike
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike.tfstate" >&2
 	tofu {{args}}
+
+# Kafka spike (#165): create or change the tfvars file. Without a file, the five defaults apply. Takes key=value for kafka_version, kafka_flavor, phase3, fallback_vm and connect_egress_extra.
+[positional-arguments]
+_kafka-spike-tfvars *changes:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f="$HOME/.config/srdp-hhs/kafka-spike.tfvars"
+	mkdir -p "$HOME/.config/srdp-hhs"
+	work=$(mktemp)
+	trap 'rm -f "$work"' EXIT
+	if [ -f "$f" ]; then cat "$f" > "$work"; else printf 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n' > "$work"; fi
+	bad() { echo "bad change '$1': use kafka_version=<n.n>, kafka_flavor=<flavor>, phase3=true|false, fallback_vm=true|false or connect_egress_extra=<ipv4>[,<ipv4>]" >&2; exit 1; }
+	for change in "$@"; do
+		key=${change%%=*}
+		[ "$key" != "$change" ] || bad "$key"
+		val=${change#*=}
+		case "$key" in
+			kafka_version) [[ "$val" =~ ^[0-9]+(\.[0-9]+)*$ ]] || bad "$key"; hcl="\"$val\"" ;;
+			kafka_flavor) [[ "$val" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || bad "$key"; hcl="\"$val\"" ;;
+			phase3|fallback_vm) case "$val" in true|false) hcl=$val ;; *) bad "$key" ;; esac ;;
+			connect_egress_extra)
+				hcl=""
+				if [ -n "$val" ]; then
+					IFS=, read -ra addrs <<< "$val"
+					for a in "${addrs[@]}"; do
+						[[ "$a" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || bad "$key"
+						for o in "${BASH_REMATCH[@]:1}"; do [ "$o" -le 255 ] || bad "$key"; done
+						hcl+="${hcl:+, }\"$a\""
+					done
+				fi
+				hcl="[$hcl]" ;;
+			*) bad "$key" ;;
+		esac
+		if grep -q "^$key *=" "$work"; then sed -i -E "s/^($key *= *).*/\1$hcl/" "$work"; else printf '%s = %s\n' "$key" "$hcl" >> "$work"; fi
+	done
+	chmod 600 "$work"
+	mv "$work" "$f"
+
+# Kafka spike (#165): turn the PEM cert and key of one Kafka user into a PKCS#8 key and a PKCS#12 keystore for Java clients
+[positional-arguments]
+_kafka-spike-keystore user:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	user=$1
+	case "$user" in ''|*/*|.*) echo "bad user '$user'" >&2; exit 1;; esac
+	dir="$HOME/.config/srdp-hhs/kafka-spike"
+	mkdir -p "$dir" && chmod 700 "$dir"
+	[ -s "$dir/keystore.password" ] || openssl rand -hex 24 > "$dir/keystore.password"
+	openssl pkcs8 -topk8 -nocrypt -in "$dir/$user.key" -out "$dir/$user.key.new"
+	mv "$dir/$user.key.new" "$dir/$user.key"
+	openssl pkcs12 -export -in "$dir/$user.cert" -inkey "$dir/$user.key" -passout file:"$dir/keystore.password" -out "$dir/$user.p12"
+	openssl pkcs12 -in "$dir/$user.p12" -passin file:"$dir/keystore.password" -noout
+	chmod 600 "$dir/keystore.password" "$dir/$user.key" "$dir/$user.cert" "$dir/$user.p12"
+
+# Kafka spike (#165): write ca.pem, the user keys and keystores, spike.env and connect-worker.properties from the tofu outputs
+_kafka-spike-files:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	out=$(just _kafka-spike-tofu output -json)
+	val() { jq -r --arg k "$1" '.[$k].value | select(. != null)' <<< "$out"; }
+	val ca > "$dir/ca.pem"
+	for u in $(jq -r '.user_access.value | keys[]' <<< "$out"); do
+		jq -r --arg u "$u" '.user_access.value[$u].cert' <<< "$out" > "$dir/$u.cert"
+		jq -r --arg u "$u" '.user_access.value[$u].key' <<< "$out" > "$dir/$u.key"
+		just _kafka-spike-keystore "$u"
+	done
+	keystore_password=$(cat "$dir/keystore.password")
+	local_pg=$(sed -n 's/^KAFKA_SPIKE_LOCAL_PG_PASSWORD=//p' "$dir/spike.env" 2>/dev/null || true)
+	[ -n "$local_pg" ] || local_pg=$(openssl rand -hex 24)
+	env_new=$(mktemp "$dir/spike.env.XXXXXX")
+	{
+		printf 'KAFKA_SPIKE_BOOTSTRAP=%s\n' "$(val bootstrap)"
+		printf 'KAFKA_SPIKE_KEYSTORE_PASSWORD=%s\n' "$keystore_password"
+		printf 'KAFKA_SPIKE_LOCAL_PG_PASSWORD=%s\n' "$local_pg"
+		for pair in PG_HOST:pg_host PG_PORT:pg_port PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
+			v=$(val "${pair#*:}")
+			[ -z "$v" ] || printf 'KAFKA_SPIKE_%s=%s\n' "${pair%%:*}" "$v"
+		done
+	} > "$env_new"
+	chmod 600 "$env_new"
+	mv "$env_new" "$dir/spike.env"
+	sed -e "s|@BOOTSTRAP@|$(val bootstrap)|g" -e "s|@KEYSTORE_PASSWORD@|$keystore_password|g" docs/research/2026-12-23-managed-kafka-ovhcloud/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
+	chmod 600 "$dir/connect-worker.properties"
+	echo "files written to $dir"
+
+# Kafka spike (#165): create the spike resources, write the key files and print the cost estimate. Output goes through redact into the logs directory.
+[positional-arguments]
+kafka-spike-apply *changes:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	log="$logs/apply-$(date -u +%Y%m%dT%H%M%SZ).log"
+	{
+		just _kafka-spike-tfvars "$@"
+		just _kafka-spike-tofu apply -auto-approve -input=false -var-file="$cfg/kafka-spike.tfvars"
+		just _kafka-spike-files
+		just kafka-spike-cost
+	} 2>&1 | redact | tee "$log"
+
+# Kafka spike (#165): stop the local Compose project, destroy the spike resources and check with the API that nothing is left. Files stay when something is left.
+kafka-spike-destroy:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	if [ -f "$compose" ]; then
+		if [ -f "$dir/spike.env" ]; then
+			docker compose -f "$compose" --env-file "$dir/spike.env" down -v || echo "compose down failed" >&2
+		else
+			KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused docker compose -f "$compose" down -v || echo "compose down failed" >&2
+		fi
+	fi
+	vf=()
+	if [ -f "$cfg/kafka-spike.tfvars" ]; then vf=(-var-file="$cfg/kafka-spike.tfvars"); fi
+	destroy_rc=0
+	just _kafka-spike-tofu destroy -auto-approve -input=false "${vf[@]}" 2>&1 | redact || destroy_rc=$?
+	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	base="/cloud/project/$TF_VAR_service_name"
+	left=""
+	for path in database/kafka database/kafkaConnect database/postgresql; do
+		for id in $(api GET "$base/$path" | jq -r '.[]'); do
+			item=$(api GET "$base/$path/$id" | jq -c --arg path "$path" 'select((.description // "") | startswith("srdp-hhs-kafka-spike-")) | {path: $path, id, description}')
+			left+="$item"$'\n'
+		done
+	done
+	left+=$(api GET "$base/instance" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-spike-")) | {path: "instance", id, name}')
+	left=$(printf '%s' "$left" | sed '/^$/d')
+	if [ -n "$left" ] || [ "$destroy_rc" != 0 ]; then
+		printf '%s\n' "$left" | redact
+		echo "spike resources left or tofu destroy failed (rc $destroy_rc), files kept" >&2
+		exit 1
+	fi
+	rm -f "$cfg/kafka-spike.tfvars"
+	rm -rf "${dir:?}"
+	echo "no spike resource left"
+
+# Kafka spike (#165): print the availability lines for the Kafka and Kafka Connect plans in RBX as engine plan flavor region status
+kafka-spike-availability:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	api GET "/cloud/project/$TF_VAR_service_name/database/availability" | jq -r '.[] | select(.region == "RBX" and ((.engine == "kafka" and .plan == "production" and .flavor == "b3-8") or .engine == "kafkaConnect")) | [.engine, .plan, .flavor, .region, .status] | map(. // "") | join(" ")' | redact
+
+# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy or kafka-spike-build) in its own user unit, outside the session
+[positional-arguments]
+kafka-spike-bg recipe *args:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	recipe=$1; shift
+	case "$recipe" in kafka-spike-apply|kafka-spike-destroy|kafka-spike-build) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
+	logs="$HOME/.config/srdp-hhs/kafka-spike-logs"
+	mkdir -p "$logs" && chmod 700 "$logs"
+	if [ -f "$logs/$recipe.start" ] && [ ! -f "$logs/$recipe.rc" ]; then echo "$recipe is still running" >&2; exit 1; fi
+	rm -f "$logs/$recipe".{start,end,rc,log}
+	epoch=$(date +%s)
+	echo "$epoch" > "$logs/$recipe.start"
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" -p WorkingDirectory="$PWD" \
+		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
+		rm -f "$logs/$recipe.start"
+		exit 1
+	fi
+	echo "started $recipe as kafka-spike-$recipe-$epoch, wait with: just kafka-spike-bg-wait $recipe"
+
+# Kafka spike (#165): wait for a recipe started by kafka-spike-bg. Exit 75 while it runs, else its exit code.
+[positional-arguments]
+kafka-spike-bg-wait recipe timeout="540":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	recipe=$1; timeout=$2
+	[[ "$recipe" =~ ^kafka-spike-[a-z-]+$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
+	[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "bad timeout '$timeout'" >&2; exit 1; }
+	logs="$HOME/.config/srdp-hhs/kafka-spike-logs"
+	[ -f "$logs/$recipe.start" ] || { echo "not started" >&2; exit 1; }
+	waited=0
+	while [ ! -f "$logs/$recipe.rc" ] && [ "$waited" -lt "$timeout" ]; do sleep 1; waited=$((waited + 1)); done
+	if [ ! -f "$logs/$recipe.rc" ]; then echo "still running after $timeout s"; exit 75; fi
+	tail -n 40 "$logs/$recipe.log" 2>/dev/null || true
+	echo "duration: $(( $(cat "$logs/$recipe.end") - $(cat "$logs/$recipe.start") )) s"
+	exit "$(cat "$logs/$recipe.rc")"
 
 # Netwerkproef (#265): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
 netproef-watch:
