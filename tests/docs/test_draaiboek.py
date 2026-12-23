@@ -407,6 +407,14 @@ def test_monitoring_shows_uc3_panels() -> None:
     assert "`UC3 dead letters`" in seen
 
 
+def test_replay_output_in_sb4() -> None:
+    """SB-4 names the outcome lines that hhs-uc3-replay prints."""
+    seen = _step("SB-4")["Wat de kijker ziet"]
+    assert "`INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows`" in seen
+    assert "`INFO uc3-report - reported hhs-hr-medewerkers-<run_id>.csv" in seen
+    assert "exit code 0" in seen
+
+
 def test_presentation_is_main_screen() -> None:
     """TL-1 and TL-2 name the presentation as screen and the tables as fallback."""
     for step in ("TL-1", "TL-2"):

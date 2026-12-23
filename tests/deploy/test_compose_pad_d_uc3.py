@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check the UC3 services of the pad D overlay, its Kafka grants and its database."""
 
+import os
 import re
 import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -316,6 +318,50 @@ def test_replay_restarts_camel_after_run() -> None:
     assert "|| rc=$?" in lines[run_at]
     assert start_at > run_at
     assert 'exit "$rc"' in lines[start_at:]
+
+
+REPLAY_LOG = """\
+Step 1/9 : FROM dhi.io/maven:3-jdk21-dev
+[main] INFO org.apache.camel.main.MainSupport - Apache Camel (Main) 4.22.3 is starting
+[main] INFO org.apache.kafka.clients.consumer.ConsumerConfig - ConsumerConfig values:
+[Camel (uc3-camel) thread #1 - KafkaConsumer[srdp.uc3.dlt]] INFO uc3-deliver - wrote hhs-hr-medewerkers-r1.csv with 1 rows
+[Camel (uc3-camel) thread #1 - KafkaConsumer[srdp.uc3.dlt]] INFO uc3-report - reported hhs-hr-medewerkers-r1.csv ce_id=r1:gold/hr_employee
+[main] ERROR nl.hhs.integration.uc3.ReplayAbort - replay stops at event r2:gold/hr_employee
+[main] INFO org.apache.camel.impl.engine.AbstractCamelContext - Apache Camel 4.22.3 (uc3-camel) shutdown in 5ms
+"""
+
+
+def run_fake_replay(tmp_path: Path, exit_code: int) -> subprocess.CompletedProcess[str]:
+    """Run hhs-uc3-replay with a fake docker whose run prints REPLAY_LOG and exits with the code."""
+    (tmp_path / "replay.log").write_text(REPLAY_LOG)
+    fake = tmp_path / "docker"
+    fake.write_text(
+        f'#!/bin/sh\ncase " $* " in *" run "*) cat {tmp_path}/replay.log; exit {exit_code};; esac\nexit 0\n'
+    )
+    fake.chmod(0o755)
+    return run_just("hhs-uc3-replay", path=f"{tmp_path}:{os.environ['PATH']}")
+
+
+@needs_just
+def test_replay_shows_only_the_outcome(tmp_path: Path) -> None:
+    """A replay with exit code 0 prints the UC3 log lines and no build or Camel startup lines."""
+    result = run_fake_replay(tmp_path, 0)
+    assert result.returncode == 0
+    assert "INFO uc3-deliver - wrote hhs-hr-medewerkers-r1.csv with 1 rows" in result.stdout
+    assert "INFO uc3-report - reported hhs-hr-medewerkers-r1.csv" in result.stdout
+    assert "KafkaConsumer[srdp.uc3.dlt]" not in result.stdout
+    for noise in ("Step 1/9", "Apache Camel", "ConsumerConfig"):
+        assert noise not in result.stdout + result.stderr
+
+
+@needs_just
+@pytest.mark.parametrize("exit_code", [1, 137])
+def test_failed_replay_shows_full_log(tmp_path: Path, exit_code: int) -> None:
+    """A replay with another exit code keeps that code and prints the full log on stderr."""
+    result = run_fake_replay(tmp_path, exit_code)
+    assert result.returncode == exit_code
+    assert REPLAY_LOG in result.stderr
+    assert f"exit code {exit_code}" in result.stderr
 
 
 @needs_just

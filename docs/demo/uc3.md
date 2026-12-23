@@ -83,6 +83,7 @@ Start de stack van pad D lokaal met `just pad-d-up -d`.
    ```
 
    Het bestand van die run verschijnt één keer.
+   `just hhs-uc3-replay` toont alleen de logregels van UC3, zoals `INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows`.
    Een tweede `just hhs-uc3-replay` vindt geen nieuw bericht en stopt na 15 seconden.
 
 `seed reset` in stap 4 wist de demodata.
@@ -185,6 +186,7 @@ Een bericht dat blijvend faalt, houdt zo elke latere replay tegen.
 1. Lees de oorzaak in de headers van het bericht met `just hhs-uc3-dlt`.
    De header `uc3_error` heeft de klasse van de exception.
 2. Lees de log van de replay in de uitvoer van `just hhs-uc3-replay`.
+   Bij een exitcode ongelijk aan 0 toont het recept de volledige log op stderr.
 3. Herstel de oorzaak, bijvoorbeeld de ontvanger, de gateway of het service account.
 4. Draai `just hhs-uc3-replay` opnieuw.
 
