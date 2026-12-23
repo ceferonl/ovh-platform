@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from secret_guard import read_env_file
+from record_session import VIEWER_FILE_MODE, VIEWER_LOGIN_KEY, VIEWER_PASSWORD_KEY, load_viewer
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,6 @@ PASSWORD_LENGTH = 24
 PASSWORD_SYMBOLS = "-_.!@%"  # noqa: S105  # allowed symbols, not a password
 HTTP_TIMEOUT_SECONDS = 30
 EXACT_MATCH = "TEXT_QUERY_METHOD_EQUALS"
-SECRETS_FILE_MODE = 0o600
 
 
 class ViewerApiError(RuntimeError):
@@ -82,20 +81,21 @@ def _post(client: httpx.Client, url: str, pat: SecretStr, body: dict) -> dict:
 
 
 def _has_login(secrets_file: Path) -> bool:
-    """Tell whether the file holds a login name and a password."""
-    if not secrets_file.is_file():
+    """Tell whether `load_viewer` accepts the file: mode 600 and a value for both keys."""
+    try:
+        load_viewer(secrets_file)
+    except (FileNotFoundError, PermissionError, KeyError):
         return False
-    values = read_env_file(secrets_file)
-    return bool(values.get("VIEWER_LOGIN_NAME") and values.get("VIEWER_PASSWORD"))
+    return True
 
 
 def _write_secrets(secrets_file: Path, password: SecretStr) -> None:
     """Write the login to a file that only the owner reads."""
     secrets_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    content = f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD={password.get_secret_value()}\n"
-    fd = os.open(secrets_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, SECRETS_FILE_MODE)
+    content = f"{VIEWER_LOGIN_KEY}={VIEWER_USERNAME}\n{VIEWER_PASSWORD_KEY}={password.get_secret_value()}\n"
+    fd = os.open(secrets_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, VIEWER_FILE_MODE)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        os.fchmod(handle.fileno(), SECRETS_FILE_MODE)
+        os.fchmod(handle.fileno(), VIEWER_FILE_MODE)
         handle.write(content)
 
 
@@ -106,7 +106,7 @@ def ensure_viewer(client: httpx.Client, auth_url: str, admin_pat: SecretStr, sec
         client: The HTTP client.
         auth_url: The Zitadel URL, `https://auth.<domain>`.
         admin_pat: The admin token.
-        secrets_file: The file for the login. A user with a file stays as it is.
+        secrets_file: The file for the login. A user with a file that `load_viewer` accepts stays as it is.
 
     Raises:
         ViewerApiError: Zitadel refused a call.

@@ -2,7 +2,12 @@
 
 import json
 import logging
+import os
+import re
+import shutil
 import string
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -17,6 +22,8 @@ from record_viewer import (
     generate_password,
 )
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+JUST = shutil.which("just")
 AUTH_URL = "https://auth.example.test"
 ADMIN_PAT = SecretStr("pat-" + "x" * 12)
 USER_ID = "u1"
@@ -102,9 +109,10 @@ def test_password_alphabet_needs_no_quoting() -> None:
 
 
 def test_existing_viewer_with_file_is_kept(tmp_path: Path) -> None:
-    """With a user and a file, it changes nothing."""
+    """With a user and a complete file with mode 600, it changes nothing."""
     secrets_file = tmp_path / VIEWER_FILE
     secrets_file.write_text("VIEWER_LOGIN_NAME=keep\nVIEWER_PASSWORD=kept-value\n")
+    secrets_file.chmod(0o600)
     fake = FakeZitadel(existing=True)
     run(fake, secrets_file)
     assert fake.paths == ["/v2/users"]
@@ -151,3 +159,44 @@ def test_file_without_valid_keys_is_rewritten(tmp_path: Path, content: str) -> N
     assert fake.paths[-1] == f"/v2/users/{USER_ID}/mfa_init_skipped"
     assert secrets_file.read_text() == f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD={password}\n"
     assert secrets_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_file_with_wrong_mode_is_rewritten(tmp_path: Path) -> None:
+    """A complete file with mode 644 counts as missing, so a rerun sets a new password and mode 600."""
+    secrets_file = tmp_path / VIEWER_FILE
+    secrets_file.write_text("VIEWER_LOGIN_NAME=keep\nVIEWER_PASSWORD=kept-value\n")
+    secrets_file.chmod(0o644)
+    fake = FakeZitadel(existing=True)
+    run(fake, secrets_file)
+    password = fake.body(f"/v2/users/{USER_ID}/password")["newPassword"]["password"]
+    assert fake.paths[-1] == f"/v2/users/{USER_ID}/mfa_init_skipped"
+    assert secrets_file.read_text() == f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD={password}\n"
+    assert secrets_file.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(JUST is None, reason="just is not installed")
+def test_recipe_env_imports_viewer() -> None:
+    """With the PYTHONPATH of the hhs-record-viewer recipe and e2e first on sys.path, record_viewer imports."""
+    assert JUST is not None
+    # Fixed argv, no shell: the recipe name comes from this test module.
+    dry_run = subprocess.run(  # noqa: S603
+        [JUST, "--justfile", str(REPO_ROOT / "Justfile"), "--dry-run", "hhs-record-viewer"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=REPO_ROOT,
+    )
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    match = re.search(r"\bPYTHONPATH=(\S+)", dry_run.stderr)
+    if match:
+        env["PYTHONPATH"] = match[1]
+    # Fixed argv, no shell: `python e2e/record_viewer.py` puts e2e first on sys.path, as this does.
+    imported = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, 'e2e'); import record_viewer"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=REPO_ROOT,
+        env=env,
+    )
+    assert imported.returncode == 0, imported.stderr

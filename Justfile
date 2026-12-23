@@ -260,7 +260,7 @@ hhs-demo:
 # Create the Zitadel user hhs-demo-viewer for hhs-record, without admin rights. Run it through beelink-run.
 # Only Python gets the stack CA, so that uv keeps the system trust store for PyPI.
 hhs-record-viewer:
-	uv run env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' python e2e/record_viewer.py
+	PYTHONPATH=projects/hhs-hr/src:e2e uv run env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' python e2e/record_viewer.py
 
 # Record the chain from source change to gateway answer (<= 180 s). It wipes the demo data. Run it through beelink-run, see docs/demo/opname.md.
 # Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.

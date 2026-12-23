@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
+from record_session import VIDEO_NAME
 from recording_plan import format_date_nl
 from secret_guard import SecretGuard, SecretLeakError, load_known_secrets
 
@@ -19,7 +20,6 @@ logger = logging.getLogger(__name__)
 SOURCE_DIR = Path(__file__).resolve().parents[1] / "demo" / "presentatie"
 SECRETS_DIR = Path(".config") / "srdp-hhs"
 PACKAGE_DIR = "presentatie"
-VIDEO_NAME = "demo-keten.webm"
 ZIP_NAME = "presentatie.zip"
 INDEX_NAME = "index.html"
 DATE_SLOT = re.compile(r"(<(\w+)\b[^>]*\sdata-demo-date(?:\s[^>]*)?>)\s*(</\2>)")

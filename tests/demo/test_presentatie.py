@@ -8,13 +8,14 @@ from functools import cache
 from html.parser import HTMLParser
 from pathlib import Path
 
+from record_session import VIDEO_NAME
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DECK_DIR = REPO_ROOT / "demo" / "presentatie"
 INDEX = DECK_DIR / "index.html"
 README = DECK_DIR / "README.md"
 DRAAIBOEK = REPO_ROOT / "docs" / "demo" / "draaiboek.md"
 RECORDING_HREF = "#/opname"
-VIDEO_FILE = "demo-keten.webm"
 SUBSTITUTE_STEP = "SB-V"
 SUBSTITUTE_NOTE = "gepland in #98"
 UPSTREAM_DIRS: tuple[str, ...] = ("vendor", "fonts", "brand")
@@ -206,7 +207,7 @@ def test_recording_slide_has_video() -> None:
     videos = [e for e in slide.iter() if e.tag == "video"]
     assert len(videos) == 1
     video = videos[0]
-    assert video.attrs.get("src") == VIDEO_FILE
+    assert video.attrs.get("src") == VIDEO_NAME
     assert "controls" in video.attrs
     assert not {"autoplay", "data-autoplay"} & set(video.attrs)
     assert "data-autoplay" not in slide.attrs
@@ -240,7 +241,7 @@ def test_local_references_exist() -> None:
         for ref in _references(path)
         if ref
         and not ref.startswith(("#", "data:"))
-        and ref != VIDEO_FILE
+        and ref != VIDEO_NAME
         and not (path.parent / ref.split("#")[0]).is_file()
     ]
     assert not missing
