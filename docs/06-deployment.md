@@ -27,7 +27,7 @@ The main stack in `deploy/opentofu/ovhcloud/` keeps its state in that bucket and
 
 - An MKS cluster with one node pool that scales from one to three nodes.
 - A DuckLake bucket, a writer S3 user and a reader S3 user, each with a policy on that bucket.
-- Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/prod`.
+- Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/demo`.
 
 PostgreSQL runs **in-cluster** through the Bitnami Helm chart.
 The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
@@ -67,7 +67,7 @@ They do not show the keys.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
-tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
+tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
 tofu output -json | uv run --no-project python -c '
 import json, pathlib, re, sys
 outputs = json.load(sys.stdin)
@@ -273,6 +273,67 @@ You can also do the step by hand in the console:
 ```bash
 just prod-full
 ```
+
+## Pad C: accounts per environment
+
+Pad C uses one Public Cloud project per environment, in region `RBX-A`.
+The state bucket of the bootstrap is in region `GRA`, which is the default of the bootstrap.
+The DuckLake bucket is in region `RBX`.
+Every environment needs an existing vRack.
+The access stack orders no vRack.
+The first apply of dev imported the existing attachment of the project once (#124), with a temporary import block.
+After a destroy, a new apply of dev attaches the project again.
+Stage and prod attach the project on the first apply.
+
+Before the first apply of a project, check if it already has a vRack.
+Send `GET /cloud/project/{id}/vrack` to the OVHcloud API.
+If the project has a vRack, import the attachment with `tofu import module.network.ovh_vrack_cloudproject.this '<vrack>/<project>'`.
+
+Write these keys in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` before the first recipe, one line each.
+
+- `TF_VAR_service_name=<project>` is the service name of the Public Cloud project.
+- `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
+- `TF_VAR_break_glass_cidr=<cidr>` is the address that may reach the Kubernetes API.
+- `TF_VAR_atlantis_cidr=<cidr>` is optional and comes with #133.
+
+Run the recipes in this order.
+
+1. Run `just padc-access <env>`.
+2. Run `just padc-bootstrap <env>`.
+3. Run `just padc-access <env>` again.
+4. Run `just padc-plan <env>`.
+5. Run `just padc-apply <env>`.
+6. Run `just padc-use-kubeconfig <env>`.
+
+The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
+The recipe writes the plan and apply keys to the same secrets file.
+
+Pad C installs Flux and External Secrets on each cluster.
+Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
+The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
+The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
+The recipe `just padc-secrets <env>` puts the generated platform secrets and the DNS key in Secret Manager.
+It keeps a value that already exists, and it replaces the DNS key.
+The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
+The full pad C text comes with #134.
+
+The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
+The failed apply leaves the bucket in state as tainted.
+Recover with these steps.
+
+1. Go to `deploy/opentofu/ovhcloud/bootstrap`.
+2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/srdp-hhs/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
+3. Set `OVH_ENDPOINT=ovh-eu`.
+4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
+5. Run `tofu state rm ovh_cloud_storage_object_bucket.state`.
+6. Run `tofu import ovh_cloud_storage_object_bucket.state '<project>/<REGION>_<bucket>'`.
+7. Use the full id, for example `<project>/GRA_srdp-hhs-tfstate-<suffix>`.
+8. Run `just padc-bootstrap <env>` again.
+
+A bucket name without `<project>/<REGION>_` gives the error "expected REGION_NAME".
+The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file with secrets in the current directory.
+Delete that file after the import.
+Git ignores it.
 
 ## Quick reference: full deployment flow
 
