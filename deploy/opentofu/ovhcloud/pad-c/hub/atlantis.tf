@@ -12,8 +12,13 @@ variable "github_hook_cidrs" {
   default     = []
 
   validation {
-    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c)) && !startswith(c, "0.0.0.0/")])
+    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c))])
     error_message = "github_hook_cidrs takes IPv4 CIDRs only, from gh api meta --jq '.hooks[] | select(contains(\".\"))'."
+  }
+
+  validation {
+    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c)) ? cidrnetmask(c) != "0.0.0.0" : true])
+    error_message = "github_hook_cidrs takes no open range such as 0.0.0.0/0."
   }
 }
 

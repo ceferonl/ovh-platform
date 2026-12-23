@@ -142,6 +142,32 @@ run "atlantis_on_two_servers" {
   }
 }
 
+run "atlantis_vm_uses_own_group" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  override_resource {
+    target = ovh_cloud_security_group.atlantis["nonprod"]
+    values = { id = "sg-nonprod" }
+  }
+
+  override_resource {
+    target = ovh_cloud_security_group.atlantis["prod"]
+    values = { id = "sg-prod" }
+  }
+
+  assert {
+    condition = alltrue([
+      toset(ovh_cloud_instance.atlantis["nonprod"].security_group_ids) == toset(["sg-nonprod"]),
+      toset(ovh_cloud_instance.atlantis["prod"].security_group_ids) == toset(["sg-prod"]),
+    ])
+    error_message = "Each Atlantis VM must use exactly the security group of its own server."
+  }
+}
+
 run "atlantis_ingress_is_webhook_and_ssh" {
   command = plan
 
@@ -281,4 +307,24 @@ run "atlantis_needs_github_app" {
   }
 
   expect_failures = [ovh_cloud_instance.atlantis]
+}
+
+run "atlantis_rejects_zero_prefix" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["1.2.3.4/0"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
+}
+
+run "atlantis_rejects_ipv6_cidr" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["2001:db8::/32"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
 }
