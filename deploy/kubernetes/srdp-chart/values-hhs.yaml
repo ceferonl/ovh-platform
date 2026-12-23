@@ -1,5 +1,4 @@
 # HHs layer of the chart, like docker-compose.hhs.yml for Compose. It sets the HHs API image, turns on hr-source and adds the hhs-hr code location.
-# TODO(#130): the hhs-hr image tag must follow the release version, which helm package --version sets; .Chart.Version does not reach a subchart value.
 api:
   image:
     repository: srdp-hhs-api
@@ -192,6 +191,7 @@ dagster:
       - name: hhs-hr
         image:
           repository: ghcr.io/ceferonl/hhs-hr
+          # hhs-release.yml sets this tag to the release version, see scripts/hhs_release.py pin-chart.
           tag: "dev" # hhs-release-tag
           pullPolicy: IfNotPresent
         dagsterApiGrpcArgs:

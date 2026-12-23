@@ -1,5 +1,6 @@
 """Render the Helm chart with `helm template` and check its contract with the Compose stack."""
 
+import importlib.util
 import json
 import re
 import shlex
@@ -1421,21 +1422,29 @@ def test_image_cannot_be_platform_and_hhs() -> None:
 
 
 def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
-    """Helm package --version sets the HHs image tag, appVersion keeps the SRDP image tags."""
+    """The release pins the subchart tag, helm package --version sets the chart tags, appVersion keeps SRDP's."""
+    spec = importlib.util.spec_from_file_location("hhs_release", REPO_ROOT / "scripts" / "hhs_release.py")
+    assert spec is not None
+    assert spec.loader is not None
+    hhs_release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hhs_release)
+    chart = tmp_path / "chart"
+    shutil.copytree(CHART_DIR, chart)
+    hhs_release.pin_chart_tags(chart / "values-hhs.yaml", "0.1.0-rc.1")
+    packaged = tmp_path / "packaged"
     # Fixed argv, no shell: every argument comes from this test module.
     subprocess.run(  # noqa: S603
-        ["helm", "package", str(CHART_DIR), "--version", "0.1.0-rc.1", "--destination", str(tmp_path)],  # noqa: S607
+        ["helm", "package", str(chart), "--version", "0.1.0-rc.1", "--destination", str(packaged)],  # noqa: S607
         capture_output=True,
         check=True,
     )
-    with tarfile.open(tmp_path / "srdp-chart-0.1.0-rc.1.tgz") as archive:
-        archive.extractall(tmp_path, filter="data")
-    images = manifest_images(render("values.yaml", "values-hhs.yaml", chart=tmp_path / "srdp-chart"))
+    with tarfile.open(packaged / "srdp-chart-0.1.0-rc.1.tgz") as archive:
+        archive.extractall(packaged, filter="data")
+    images = manifest_images(render("values.yaml", "values-hhs.yaml", chart=packaged / "srdp-chart"))
     hhs = [i for i in images if image_name(i) in HHS_IMAGES]
     assert set(hhs) == {
         f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1",
         f"{HHS_REGISTRY}/hhs-hr:0.1.0-rc.1",
-        f"{HHS_REGISTRY}/hhs-hr:dev",
     }
     assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
 

@@ -156,6 +156,43 @@ def test_chart_runs_repo_code_before_login() -> None:
     assert max(repo_code) < login
 
 
+def test_pin_chart_sets_marked_tags(hhs_release: ModuleType, tmp_path: Path) -> None:
+    """Only lines with the hhs-release-tag marker get the version."""
+    values = tmp_path / "values-hhs.yaml"
+    values.write_text('a:\n  tag: "dev" # hhs-release-tag\nb:\n  tag: "1.2.3"\n')
+    assert hhs_release.pin_chart_tags(values, "0.1.0") == 1
+    assert values.read_text() == 'a:\n  tag: "0.1.0" # hhs-release-tag\nb:\n  tag: "1.2.3"\n'
+
+
+def test_pin_chart_fails_without_marker(hhs_release: ModuleType, tmp_path: Path) -> None:
+    """A values file without the marker raises ValueError with its path."""
+    values = tmp_path / "values-hhs.yaml"
+    values.write_text('a:\n  tag: "dev"\n')
+    with pytest.raises(ValueError, match="values-hhs.yaml"):
+        hhs_release.pin_chart_tags(values, "0.1.0")
+
+
+def test_pin_chart_cli_pins_file(tmp_path: Path) -> None:
+    """`pin-chart <file> <version>` rewrites the file and exits 0."""
+    values = tmp_path / "values-hhs.yaml"
+    values.write_text('a:\n  tag: "dev" # hhs-release-tag\n')
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, str(SCRIPT), "pin-chart", str(values), "0.1.0"], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0
+    assert 'tag: "0.1.0" # hhs-release-tag' in values.read_text()
+
+
+def test_chart_is_pinned_before_package() -> None:
+    """The chart job pins values-hhs.yaml before helm package."""
+    steps = workflow()["jobs"]["chart"]["steps"]
+    pin = next(i for i, s in enumerate(steps) if "hhs_release.py pin-chart" in s.get("run", ""))
+    package = next(i for i, s in enumerate(steps) if "helm package" in s.get("run", ""))
+    assert pin < package
+    assert 'values-hhs.yaml "$VERSION"' in steps[pin]["run"]
+
+
 def test_verify_pulls_without_login() -> None:
     """Verify has no login and inspects every ref with --no-creds."""
     verify = workflow()["jobs"]["verify"]
