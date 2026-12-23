@@ -72,6 +72,12 @@ def test_run_recipe_evolves_after_bronze() -> None:
     assert body.index("bronze") < body.index("ADD COLUMN opmerking") < body.index("DROP COLUMN kostenplaats")
 
 
+def test_break_connector_starts_between_steps() -> None:
+    """The break connector is created after ADD COLUMN opmerking and before DROP COLUMN kostenplaats."""
+    body = recipe_body("spike-registry-run")
+    assert body.index("ADD COLUMN opmerking") < body.index("connect.sh break") < body.index("DROP COLUMN kostenplaats")
+
+
 def test_recipes_skip_demo_compose() -> None:
     """The spike recipes name no compose file under deploy/docker."""
     for name in ("spike-registry-run", "spike-registry-down"):

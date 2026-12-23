@@ -666,8 +666,8 @@ spike-registry-run: _spike-registry-secret
 	offset() { "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic "$1" | cut -d: -f3; }
 	wait_offset() { local i; for i in $(seq 30); do [ "$(offset "$1" || echo 0)" -ge "$2" ] && return 0; sleep 2; done; echo "RESULT wait-timeout $1 $2"; return 0; }
 	registry_get() { "${compose[@]}" exec -T connect bash -c 'exec 3<>/dev/tcp/registry/8080; printf "GET %s HTTP/1.0\r\nHost: registry\r\n\r\n" "$1" >&3; cat <&3' _ "$1" | tail -n 1; }
-	task_status() { local status; status=$("${compose[@]}" exec -T connect bash -c 'source /usr/local/lib/hhs-kafka-connect/rest.sh; connect_rest GET /connectors/hr-cdc-registry/status' | sed -n '/^{/,$p'); printf '%s' "$status" | "${runner[@]}" task-status || echo "RESULT task-status-error $1"; }
-	subject_versions() { echo "RESULT subject-versions-$1 $(registry_get /apis/ccompat/v7/subjects/registry.public.contract-value/versions)"; }
+	task_status() { local status; echo "RESULT step $2"; status=$("${compose[@]}" exec -T connect bash -c "source /usr/local/lib/hhs-kafka-connect/rest.sh; connect_rest GET /connectors/$1/status" | sed -n '/^{/,$p'); printf '%s' "$status" | "${runner[@]}" task-status || echo "RESULT task-status-error $1"; }
+	subject_versions() { echo "RESULT subject-versions-$2 $1 $(registry_get /apis/ccompat/v7/subjects/$1.public.contract-value/versions)"; }
 	"${runner[@]}" rules
 	psql -c "UPDATE employee SET status = 'uit dienst' WHERE employee_id = 'E001'" -c "DELETE FROM contract WHERE contract_id = 'C003'"
 	for topic in registry inline; do wait_offset "$topic.public.contract" 4; wait_offset "$topic.public.employee" 4; done
@@ -676,13 +676,17 @@ spike-registry-run: _spike-registry-secret
 	before=$(offset registry.public.contract)
 	psql -c "ALTER TABLE contract ADD COLUMN opmerking text" -c "INSERT INTO contract (contract_id, employee_id, org_unit_id, kostenplaats, contracttype, fte, startdatum, mutatiedatum, opmerking) VALUES ('C004', 'E001', 'OU-3', 'KP-300', 'temporary', 0.5000, '2026-02-01', '2026-02-01 09:00:00+00', 'testopmerking')"
 	wait_offset registry.public.contract $((before + 1))
-	task_status after-compatible
-	subject_versions after-compatible
+	task_status hr-cdc-registry after-compatible
+	subject_versions registry after-compatible
+	"${compose[@]}" exec -T connect bash /spike/connect.sh break
+	wait_offset registrybreak.public.contract "$(psql -At -c "SELECT count(*) FROM contract" | tr -d '\r')"
+	task_status hr-cdc-registry-break before-breaking
+	subject_versions registrybreak before-breaking
 	psql -c "ALTER TABLE contract DROP COLUMN kostenplaats" -c "INSERT INTO contract (contract_id, employee_id, org_unit_id, contracttype, fte, startdatum, mutatiedatum, opmerking) VALUES ('C005', 'E002', 'OU-3', 'permanent', 1.0000, '2026-03-01', '2026-03-01 09:00:00+00', 'zonder kostenplaats')"
 	sleep 30
-	task_status after-breaking
-	echo "RESULT offset-after-breaking $(offset registry.public.contract)"
-	subject_versions after-breaking
+	task_status hr-cdc-registry-break after-breaking
+	echo "RESULT offset-after-breaking $(offset registrybreak.public.contract)"
+	subject_versions registrybreak after-breaking
 	echo "RESULT registry-image-bytes $(docker image inspect --format '{{{{.Size}}' "$(docker inspect --format '{{{{.Image}}' srdp-registry-spike-registry-1)")"
 	docker stats --no-stream --format "MEMORY {{{{.Name}} {{{{.MemUsage}}" srdp-registry-spike-registry-1 srdp-registry-spike-connect-1
 

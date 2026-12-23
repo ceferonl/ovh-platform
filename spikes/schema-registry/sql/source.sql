@@ -30,3 +30,4 @@ INSERT INTO contract VALUES
     ('C003', 'E003', 'OU-1', 'KP-100', 'permanent', 0.8000, '2023-05-15', '2026-03-01', '2026-01-07 09:00:00+00');
 CREATE PUBLICATION hr_cdc_inline FOR ALL TABLES;
 CREATE PUBLICATION hr_cdc_registry FOR ALL TABLES;
+CREATE PUBLICATION hr_cdc_registry_break FOR TABLE contract;
