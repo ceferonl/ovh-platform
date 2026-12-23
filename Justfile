@@ -257,6 +257,10 @@ hhs-check-kafka-access:
 hhs-demo:
 	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
 
+# Create the Zitadel user hhs-demo-viewer for hhs-record, without admin rights. Run it through beelink-run.
+hhs-record-viewer:
+	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run python e2e/record_viewer.py
+
 # Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
 hhs-openmetadata-env mode="on":
 	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/srdp-hhs' {{quote(mode)}}
