@@ -362,7 +362,7 @@ The root module has these outputs.
 - `postgres_admin_password`, which is sensitive.
 - `postgres_ca_certificate`.
 
-The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` writes these secrets to the Secret Manager of the environment.
+The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` writes the Postgres and DuckLake S3 secrets to the Secret Manager of the environment.
 Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
 Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.

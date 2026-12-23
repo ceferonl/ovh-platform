@@ -76,13 +76,19 @@ def test_secrets_module_outputs_only_paths() -> None:
     assert re.findall(r'^output "(\w+)"', text, re.MULTILINE) == ["paths"]
 
 
-def test_secrets_module_follows_toml() -> None:
-    """Every secrets.toml key of the OpenTofu secrets is in the module, and okms_secrets skips them."""
+def test_secrets_module_has_toml_keys() -> None:
+    """Every secrets.toml key of the OpenTofu secrets is in the module."""
     text = (MODULES_DIR / "secrets" / "main.tf").read_text()
-    for s in load_secrets():
-        if s.secret in OPENTOFU_SECRETS:
-            assert f'"{s.secret}"' in text
-            assert f'"{s.key}"' in text or re.search(rf"\b{re.escape(s.key)}\s*=", text)
+    for entry in load_secrets():
+        if entry.secret in OPENTOFU_SECRETS:
+            assert f'"{entry.secret}"' in text, f"secret {entry.secret} is not in the module"
+            assert f'"{entry.key}"' in text or re.search(rf"\b{re.escape(entry.key)}\s*=", text), (
+                f"key {entry.key} of {entry.secret} is not in the module"
+            )
+
+
+def test_okms_secrets_skips_opentofu_secrets() -> None:
+    """okms_secrets skips the OpenTofu secrets and srdp-garage."""
     assert SKIPPED_SECRETS - {"srdp-garage"} == OPENTOFU_SECRETS
 
 
@@ -110,6 +116,16 @@ def test_env_calls_secrets_module(env: str) -> None:
     assert block, f"envs/{env}/main.tf has no module secrets"
     assert re.search(r'source\s*=\s*"\.\./\.\./modules/secrets"', block.group(1))
     assert re.search(r"\bokms_id\s*=\s*var\.okms_id\b", block.group(1))
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_maps_ducklake_roles(env: str) -> None:
+    """Each root maps every writer and reader S3 key to the same role of the storage module."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    block = re.search(r'module "secrets" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, f"envs/{env}/main.tf has no module secrets"
+    pattern = r"(writer|reader)_(access_key_id|secret_access_key)\s*=\s*module\.storage\.ducklake_\1_\2\b"
+    assert len(re.findall(pattern, block.group(1))) == 4
 
 
 def test_network_rejects_overlap() -> None:
