@@ -18,7 +18,7 @@ from urllib.parse import quote
 import httpx
 from playwright.sync_api import BrowserContext, Frame, Page, Route, ScreencastSize, ViewportSize, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from record_session import (
     LOG_FORMAT,
@@ -33,7 +33,7 @@ from record_session import (
     concat_argv,
     concat_list,
     contact_sheet_argv,
-    exit_on_sigterm,
+    exit_on_stop_signals,
     load_viewer,
     logged_output,
     masked_login,
@@ -197,6 +197,18 @@ class SceneResult(BaseModel):
     check: str
 
 
+class ScreenText(BaseModel):
+    """What `SCAN_SCRIPT` returns for one frame: the visible text and the value of each field.
+
+    A validation error holds no input, because the page text can hold a secret.
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    text: str
+    inputs: list[str]
+
+
 class Screens:
     """The URLs of the screens of the recording."""
 
@@ -285,12 +297,13 @@ class Watch:
         for frame in self._page.frames:
             self.check_url(frame.url, f"{place} url")
             try:
-                shown = frame.evaluate(SCAN_SCRIPT)
+                raw = frame.evaluate(SCAN_SCRIPT)
             except PlaywrightError:
                 complete = False
                 continue
-            findings = self._guard.scan(shown["text"], f"{place} text")
-            for value in shown["inputs"]:
+            shown = ScreenText.model_validate(raw)
+            findings = self._guard.scan(shown.text, f"{place} text")
+            for value in shown.inputs:
                 findings.extend(self._guard.scan(value, f"{place} field"))
             raise_findings(findings)
         return complete
@@ -374,10 +387,10 @@ def check_probe(context: BrowserContext, guard: SecretGuard) -> None:
     try:
         page.route(f"{PROBE_ORIGIN}**", fulfil)
         page.goto(f"{PROBE_ORIGIN}?p={value}", timeout=SCREEN_TIMEOUT_MS)
-        shown = page.evaluate(SCAN_SCRIPT)
+        shown = ScreenText.model_validate(page.evaluate(SCAN_SCRIPT))
         found = {
-            "text": probe_guard.scan(shown["text"], "probe text"),
-            "field": [finding for field in shown["inputs"] for finding in probe_guard.scan(field, "probe field")],
+            "text": probe_guard.scan(shown.text, "probe text"),
+            "field": [finding for field in shown.inputs for finding in probe_guard.scan(field, "probe field")],
             "url": probe_guard.scan_url(page.url, "probe url"),
         }
     finally:
@@ -889,7 +902,7 @@ def main() -> int:
     Returns:
         The exit code.
     """
-    exit_on_sigterm()
+    exit_on_stop_signals()
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, stream=sys.stderr)
     for name in NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)

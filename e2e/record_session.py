@@ -29,6 +29,7 @@ VIEWER_LOGIN_KEY = "VIEWER_LOGIN_NAME"
 VIEWER_PASSWORD_KEY = "VIEWER_PASSWORD"  # noqa: S105
 VIEWER_SECRETS_HINT = "~/.config/srdp-hhs/demo-viewer.secrets"
 SIGNAL_EXIT_BASE = 128
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 CONTACT_SHEET_FILTER = "fps=1/2,scale=320:-1,tile=10x9"
 
 
@@ -89,12 +90,18 @@ def load_viewer(path: Path) -> ViewerLogin:
 
 
 def _raise_exit(signum: int, _frame: FrameType | None) -> None:
+    for stop_signal in STOP_SIGNALS:
+        signal.signal(stop_signal, signal.SIG_IGN)
     raise SystemExit(SIGNAL_EXIT_BASE + signum)
 
 
-def exit_on_sigterm() -> None:
-    """Make SIGTERM raise `SystemExit` with code 143, so that every open guard cleans up."""
-    signal.signal(signal.SIGTERM, _raise_exit)
+def exit_on_stop_signals() -> None:
+    """Make SIGTERM and SIGHUP raise `SystemExit` with code 128 plus the signal, so that every open guard cleans up.
+
+    The first of these signals sets both to ignored, so that the cleanup runs once without a break.
+    """
+    for stop_signal in STOP_SIGNALS:
+        signal.signal(stop_signal, _raise_exit)
 
 
 @contextmanager

@@ -6,7 +6,7 @@ import signal
 import sys
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -23,7 +23,7 @@ from record_session import (
     concat_argv,
     concat_list,
     contact_sheet_argv,
-    exit_on_sigterm,
+    exit_on_stop_signals,
     load_viewer,
     logged_output,
     masked_login,
@@ -39,7 +39,9 @@ from secret_guard import MediaReport
 
 DP3 = next(scene for scene in SCENES if scene.step == "DP-3")
 SIGNAL_WAIT_SECONDS = 5
-TERMINATED_EXIT_CODE = 143
+CLEANUP_WAIT_SECONDS = 0.2
+SIGNAL_EXIT_BASE = 128
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 PASSWORD = "pass" + "word-" + "x" * 10
 LOGIN_NAME = "hhs-demo-viewer"
 
@@ -100,34 +102,69 @@ def test_guard_cleans_on_keyboard_interrupt(tmp_path):
     assert not (tmp_path / "scenes").exists()
 
 
+def _ignore_signal(_signum: int, _frame: object) -> None:
+    """Do nothing, so that a signal without the handler under test cannot stop pytest."""
+
+
 @pytest.fixture
-def sigterm_handler() -> Generator[None]:
-    """Restore the SIGTERM handler that the test replaces."""
-    previous = signal.getsignal(signal.SIGTERM)
+def stop_signal_handlers() -> Generator[None]:
+    """Install a harmless handler for SIGTERM and SIGHUP, and restore the old handlers after the test."""
+    previous = {signum: signal.getsignal(signum) for signum in STOP_SIGNALS}
+    for signum in STOP_SIGNALS:
+        signal.signal(signum, _ignore_signal)
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
-def _terminate_inside_guard(root: Path, log: list[str]) -> None:
-    with recording_guard(_schedules(log), root):
+def _signal_inside_guard(root: Path, schedules: AbstractContextManager[frozenset[str]], signum: int) -> None:
+    with recording_guard(schedules, root):
         _make_files(root)
-        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signum)
         time.sleep(SIGNAL_WAIT_SECONDS)
 
 
-@pytest.mark.usefixtures("sigterm_handler")
-def test_guard_cleans_on_sigterm(tmp_path):
-    """SIGTERM after exit_on_sigterm resets the schedules, removes the files and exits with 143."""
+@pytest.mark.usefixtures("stop_signal_handlers")
+@pytest.mark.parametrize("signum", STOP_SIGNALS)
+def test_guard_cleans_on_stop_signal(tmp_path, signum):
+    """SIGTERM or SIGHUP resets the schedules, removes the files and exits with 128 plus the signal."""
     log: list[str] = []
-    exit_on_sigterm()
+    exit_on_stop_signals()
     with pytest.raises(SystemExit) as caught:
-        _terminate_inside_guard(tmp_path, log)
-    assert caught.value.code == TERMINATED_EXIT_CODE
+        _signal_inside_guard(tmp_path, _schedules(log), signum)
+    assert caught.value.code == SIGNAL_EXIT_BASE + signum
     assert log == ["enter", "exit"]
     assert not (tmp_path / "demo-keten.webm").exists()
     assert not (tmp_path / "scenes").exists()
+
+
+def _schedules_signalled_on_exit(log: list[str]):
+    @contextmanager
+    def schedules() -> Generator[frozenset[str]]:
+        log.append("enter")
+        try:
+            yield frozenset({"run-1"})
+        finally:
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(CLEANUP_WAIT_SECONDS)
+            log.append("exit")
+
+    return schedules()
+
+
+@pytest.mark.usefixtures("stop_signal_handlers")
+def test_second_signal_skips_cleanup_once(tmp_path):
+    """A SIGTERM during the cleanup after a SIGHUP does not stop the cleanup, and the exit code stays 129."""
+    log: list[str] = []
+    exit_on_stop_signals()
+    with pytest.raises(SystemExit) as caught:
+        _signal_inside_guard(tmp_path, _schedules_signalled_on_exit(log), signal.SIGHUP)
+    assert caught.value.code == SIGNAL_EXIT_BASE + signal.SIGHUP
+    assert log == ["enter", "exit"]
+    assert not (tmp_path / "demo-keten.webm").exists()
+    assert [signal.getsignal(signum) for signum in STOP_SIGNALS] == [signal.SIG_IGN, signal.SIG_IGN]
 
 
 def test_guard_keeps_files_on_success(tmp_path):
