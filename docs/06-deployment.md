@@ -491,6 +491,11 @@ For these images, an image with `hhs: true` takes the chart version as its tag.
 The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
 An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
+
+The `srdp-setup` Job always runs the HHs setup image, because the SRDP image does not know every key of `setup.databases`.
+The chart in a checkout has the SRDP version, and no HHs image exists with that version.
+Set `setup.image.tag` in `values-prod.yaml` to a published HHs version before you run `just prod-auth-only` or `just prod-full`.
+
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
 ### What the workflow publishes
@@ -503,6 +508,7 @@ It publishes these artifacts:
 | HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
 | HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
 | HHs dashboard image | `ghcr.io/ceferonl/srdp-hhs-streamlit:<version>` |
+| HHs setup image | `ghcr.io/ceferonl/srdp-hhs-setup:<version>` |
 | Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
 
 The workflow runs these jobs in order:
