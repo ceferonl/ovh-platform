@@ -22,6 +22,7 @@ GOLD_TABLES = ("hr_organisation", "hr_contract", "hr_employee")
 TIME_COLUMNS = ["modified_at", "valid_from", "valid_to"]
 RUN_ID_COLUMN = "run_id"
 CONTRACT_FTE = Decimal("0.2")
+SEED_EMPLOYEES = 200
 
 
 def _rows(settings: DuckLakeSettings, query: str, parameters: Sequence[object] = ()) -> list[tuple]:
@@ -115,11 +116,15 @@ def test_delete_closes_employee_everywhere(pad_d, ducklake_settings):
     assert not any(is_current for _, _, is_current in employee)
     assert employee[-1][1] == at(CHANGE_MS)
     contract = _validity(ducklake_settings, "hr_contract", "contract_id", "100050-1")
+    assert contract
     assert not any(is_current for _, _, is_current in contract)
+    assert contract[-1][1] == at(CHANGE_MS)
     assert _rows(ducklake_settings, "SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment") == [
         ("100050-1", "person_deleted")
     ]
-    assert "100050" not in _ods("employee")["employee_id"].to_list()
+    ods_employees = _ods("employee")["employee_id"].to_list()
+    assert "100050" not in ods_employees
+    assert len(ods_employees) == SEED_EMPLOYEES - 1
     assert _total_fte(ducklake_settings, "ZOR-FYS") == fte_before - CONTRACT_FTE
 
 
@@ -195,6 +200,7 @@ def test_reset_and_init_gives_seed_counts(pad_d, ducklake_settings):
     """Deleting every row and inserting the seed again gives the seed as current."""
     seed = generate()
     pad_d.log.snapshot(seed, SNAPSHOT_TS_MS)
+    pad_d.run()
     for table, frame in reversed(list(zip(TABLES, seed, strict=True))):
         for key in frame[CDC_KEYS[table]]:
             pad_d.log.delete(table, key, CHANGE_MS)
@@ -216,6 +222,7 @@ def test_resnapshot_keeps_current_content(pad_d, ducklake_settings):
     pad_d.log.snapshot(generate(), SNAPSHOT_TS_MS)
     pad_d.run()
     before = _current_gold(ducklake_settings)
+    assert before["hr_employee"].height == SEED_EMPLOYEES
     pad_d.log.snapshot(generate(), CHANGE_MS)
     pad_d.run()
 
