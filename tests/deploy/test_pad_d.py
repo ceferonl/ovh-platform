@@ -265,3 +265,89 @@ def test_stack_sees_only_own_eso_token(padd_sandbox: Sandbox, recipe: str, stack
     for call in inputs:
         assert call["dir"] == str(padd_sandbox.root / STACK_REL / stack / "envs" / "dev"), call
         assert (call["eso"], call["ieso"]) == tokens, call
+
+
+STUB_KUBECTL = """echo "kubectl $*" >> "$LOG"
+[ -n "$NO_CLUSTER" ] && exit 1
+case "$*" in
+  *"get helmreleases"*) printf 'flux-system helm-controller\\nexternal-secrets eso\\nintegration demo\\n';;
+  *"get svc"*)
+    n=$(cat "$LOG.polls" 2>/dev/null || echo 0)
+    echo $((n + 1)) > "$LOG.polls"
+    [ "$n" -lt "$LB_POLLS" ] && echo LoadBalancer
+    echo ClusterIP;;
+esac
+exit 0
+"""
+STUB_FLUX = 'echo "flux $*" >> "$LOG"\n'
+
+
+@pytest.fixture
+def down_sandbox(padd_sandbox: Sandbox) -> Sandbox:
+    """Add stub kubectl and flux binaries to the pad D sandbox."""
+    for name, body in (("kubectl", STUB_KUBECTL), ("flux", STUB_FLUX)):
+        stub = padd_sandbox.root / name
+        stub.write_text(f"#!/bin/sh\n{body}")
+        stub.chmod(0o755)
+    padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS)
+    return padd_sandbox
+
+
+def down_steps(sandbox: Sandbox) -> list[str]:
+    """Return the logged steps of padd-down as short labels."""
+    labels = (
+        ("flux ", "flux suspend"),
+        ("kubectl --kubeconfig", "kubectl"),
+        ("call=destroy", "tofu destroy"),
+    )
+    steps = []
+    for line in sandbox.log:
+        for prefix, label in labels:
+            if line.startswith(prefix):
+                steps.append(f"{label}: {line}" if label == "kubectl" else label)
+    return steps
+
+
+def test_padd_down_runs_in_order(down_sandbox: Sandbox) -> None:
+    """Flux suspend, HelmRelease delete, Service poll and destroy run in that order."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"LB_POLLS": "2", "PADD_DOWN_LB_INTERVAL": "0"})
+    assert result.returncode == 0, result.stderr
+    steps = down_steps(down_sandbox)
+    kinds = [
+        "suspend"
+        if s == "flux suspend"
+        else "destroy"
+        if s == "tofu destroy"
+        else "delete"
+        if " delete helmrelease " in s
+        else "poll"
+        if " get svc " in s
+        else "other"
+        for s in steps
+    ]
+    assert kinds.index("suspend") < kinds.index("delete") < kinds.index("poll") < kinds.index("destroy"), steps
+    assert kinds.count("poll") == 3
+    assert [s for s in steps if " delete helmrelease " in s] == [
+        f"kubectl: kubectl --kubeconfig {down_sandbox.cfg}/kubeconfig-padd-dev.yaml delete helmrelease demo -n integration"
+    ]
+    assert "suspend kustomization infra config network apps -n flux-system" in " ".join(down_sandbox.log)
+    assert "TF_VAR_integration_api=false just padc-apply dev" in result.stdout
+
+
+def test_padd_down_times_out_on_loadbalancer(down_sandbox: Sandbox) -> None:
+    """A LoadBalancer that stays makes padd-down exit 1 without destroy."""
+    result = down_sandbox.just(
+        "padd-down", "dev", extra_env={"LB_POLLS": "99", "PADD_DOWN_LB_TIMEOUT": "1", "PADD_DOWN_LB_INTERVAL": "1"}
+    )
+    assert result.returncode == 1
+    assert "LoadBalancer" in result.stderr
+    assert "tofu destroy" not in down_steps(down_sandbox)
+
+
+def test_padd_down_skips_missing_cluster(down_sandbox: Sandbox) -> None:
+    """Without a reachable cluster padd-down skips the Flux steps and destroys."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"NO_CLUSTER": "1"})
+    assert result.returncode == 0, result.stderr
+    assert "no integration cluster" in result.stdout
+    assert not [line for line in down_sandbox.log if line.startswith("flux ")]
+    assert "tofu destroy" in down_steps(down_sandbox)

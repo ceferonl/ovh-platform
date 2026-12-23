@@ -671,6 +671,39 @@ padd-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
+# Pad D: remove the integration cluster of one environment. Suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
+padd-down env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	lb_timeout="${PADD_DOWN_LB_TIMEOUT:-600}"
+	lb_interval="${PADD_DOWN_LB_INTERVAL:-10}"
+	padd="$cfg/kubeconfig-padd-$env.yaml"
+	if just padd-use-kubeconfig "$env" && kubectl --kubeconfig "$padd" get namespace flux-system >/dev/null 2>&1; then
+		k() { kubectl --kubeconfig "$padd" "$@"; }
+		flux --kubeconfig "$padd" suspend kustomization infra config network apps -n flux-system
+		# Delete every HelmRelease outside flux-system and external-secrets, so its LoadBalancer Service goes away before the destroy.
+		k get helmreleases -A -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' \
+			| while read -r ns name; do
+				case "$ns" in flux-system|external-secrets) continue;; esac
+				k delete helmrelease "$name" -n "$ns"
+			done
+		waited=0
+		while k get svc -A -o jsonpath='{range .items[*]}{.spec.type}{"\n"}{end}' | grep -qx LoadBalancer; do
+			if [ "$waited" -ge "$lb_timeout" ]; then
+				echo "a LoadBalancer Service is still present after $lb_timeout seconds, destroy not started" >&2
+				exit 1
+			fi
+			sleep "$lb_interval"
+			waited=$((waited + lb_interval))
+		done
+	else
+		echo "no integration cluster for $env, skip Flux, HelmRelease and LoadBalancer steps"
+	fi
+	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
+	echo "integration cluster of $env destroyed. integration/api-address is gone: run TF_VAR_integration_api=false just padc-apply $env"
+
 # Pad C: put every generated secret and the DNS key of one environment in its Secret Manager. An existing value stays, the DNS key is overwritten.
 padc-secrets env:
 	#!/usr/bin/env bash
