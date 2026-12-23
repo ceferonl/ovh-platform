@@ -203,9 +203,13 @@ Camel bewaart het token tot 60 seconde voor het verloopt.
 2. De ODS heeft per medewerker de kolommen van `EMPLOYEE_COLUMNS` uit Gold, met `modified_at` (code, `projects/hhs-hr/src/etl/gold_ods.py:25-34`, `projects/hhs-hr/src/etl/gold.py:68`). `changed_since` geeft dus hetzelfde resultaat als in Gold.
 3. De materialisatie van `gold_ods` heeft alleen `<entity>_rows` als metadata (code, `projects/hhs-hr/src/etl/gold_ods.py:116`). De bridge maakt er dus nu geen output-dataset van (§2.4).
 
-#98 geeft `gold_ods` daarom de asset-metadata `openlineage/namespace = postgres://postgres:5432` en `openlineage/name = ods.public.employee` *(eigen keuze na spec-review, r1-f5)*.
+#98 geeft `gold_ods` daarom de asset-metadata `openlineage/namespace` en `openlineage/name` *(eigen keuze na spec-review, r1-f5)*.
+`make_gold_ods_asset(settings)` leidt beide af uit de `OdsSettings` die hij al krijgt (code, `projects/hhs-hr/src/etl/ods.py:19-28`) *(eigen keuze na spec-review, r2-f1)*.
+De namespace is `postgres://<host>:<port>`, en de naam is `<db>.public.<ODS_TABLES["employee"].name>`. Met de standaardwaarden is dat `postgres://postgres:5432` en `ods.public.hr_employee`.
+Zo staat er geen hostnaam in de code, en volgt de naam een andere ODS-host, zoals de managed Postgres van #196.
+Een test eist dat de naam eindigt op `ODS_TABLES["employee"].name`, de tabel waaruit `/persons` leest (code, `projects/hhs-hr/src/etl/gold_ods.py:27`, `projects/hhs-hr/src/api/oeapi.py:38`).
 Met die metadata maakt de bridge een output-dataset voor `gold_ods` (§10.3), en heeft de ODS-dataset in Marquez een inkomende kant.
-De naam volgt de OpenLineage-conventie voor Postgres. Hij noemt de tabel `employee`, omdat `/persons` de personen uit die tabel leest.
+De naam volgt de OpenLineage-conventie voor Postgres.
 
 ## 5. Camel-runtime en image
 
@@ -654,7 +658,7 @@ Na een levering kent Marquez dit pad.
 ```text
 ducklake:ducklake.gold.hr_employee
   -> job srdp:gold_ods
-  -> dataset postgres://postgres:5432:ods.public.employee
+  -> dataset postgres://postgres:5432:ods.public.hr_employee
   -> job srdp:hhs_api/oeapi_persons
   -> dataset <HHS_UC3_OEAPI_LINEAGE_NAMESPACE>:/persons
   -> job srdp:hhs_uc3/hr_csv_delivery
@@ -920,7 +924,7 @@ Alleen uit documentatie of broncode bekend, en niet getest:
 | API-stap afgeleid uit de asset-graaf (besluit) | Camel meldt één keer, en de API materialiseert niets (§10.4). |
 | Gewone sensor met cursor | `@asset_sensor` slaat leveringen over, en een run-status-sensor ziet geen runloze materialisatie (§10.4). |
 | `dataset_identity` en `materialization_events` in de SRDP-bridge | Eén naam per asset in beide sensoren, en de functies zijn generiek (§10.3). |
-| Datasetnaam `postgres://postgres:5432` / `ods.public.employee` voor `gold_ods` | De ODS krijgt een output-dataset, en het pad in Marquez sluit aan (§4.3). |
+| Datasetnaam van `gold_ods` uit `OdsSettings`, standaard `postgres://postgres:5432` / `ods.public.hr_employee` | De ODS krijgt een output-dataset met de echte tabelnaam, en het pad in Marquez sluit aan (§4.3). |
 | `ssh-keygen` voor het format `ssh-ed25519` | De standaardbibliotheek kan geen ed25519-sleutel maken (§12.2). |
 | Init-container voor de publieke sleutels | Elke dienst krijgt alleen zijn eigen private sleutel (§12.2). |
 | sshd als `65532` zonder chroot | Eén afnemer, en geen root in de container (§11). |
