@@ -105,14 +105,14 @@ def test_env_outputs_serve_pad_d(env: str) -> None:
     assert set(OUTPUTS_FOR_INTEGRATION) <= names
 
 
-def test_atlantis_may_be_absent() -> None:
-    """With atlantis_cidr null the API list holds the gateway and break-glass only."""
+def test_dev_root_tests_pass() -> None:
+    """The atlantis and mesh runs of the dev root pass offline."""
     stack = PAD_C_DIR / "envs" / "dev"
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b2 passed\b", result.stdout)
+    assert re.search(r"\b6 passed\b", result.stdout)
 
 
 def test_access_validates() -> None:

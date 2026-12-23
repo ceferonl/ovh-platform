@@ -77,3 +77,13 @@ output "ducklake_reader_secret_access_key" {
   value       = module.storage.ducklake_reader_secret_access_key
   sensitive   = true
 }
+
+output "mesh_routes" {
+  description = "CIDRs that the mesh router advertises, empty without mesh_router."
+  value       = local.mesh_routes
+}
+
+output "ops_lb_ip" {
+  description = "Fixed IPv4 address of the private operations load balancer."
+  value       = local.ops_lb_ip
+}

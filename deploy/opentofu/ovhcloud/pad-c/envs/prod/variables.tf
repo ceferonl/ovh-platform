@@ -18,3 +18,32 @@ variable "atlantis_cidr" {
   type        = string
   default     = null
 }
+
+variable "mesh_router" {
+  description = "Create the mesh router of this environment and publish its routes to the Secret Manager. Set TF_VAR_mesh_router=true."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.mesh_router || (var.okms_id != null && var.mesh_login_server != null)
+    error_message = "mesh_router needs okms_id and mesh_login_server."
+  }
+}
+
+variable "okms_id" {
+  description = "ID of the Secret Manager of the environment. padc-access writes it as TF_VAR_okms_id."
+  type        = string
+  default     = null
+}
+
+variable "mesh_login_server" {
+  description = "URL of the Headscale server, for example https://mesh.hhs.example.org. Set TF_VAR_mesh_login_server."
+  type        = string
+  default     = null
+}
+
+variable "integration_api" {
+  description = "Read integration/api-address from the Secret Manager and route it through the mesh router. Set it once pad D has published the address."
+  type        = bool
+  default     = false
+}

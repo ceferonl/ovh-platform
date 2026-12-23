@@ -1,6 +1,7 @@
 locals {
   name   = "srdp-hhs-stage"
   region = "RBX-A"
+  env    = "stage"
 }
 
 module "network" {
