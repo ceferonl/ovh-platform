@@ -226,7 +226,7 @@ def _bare_ampersands(script: str) -> list[str]:
     """
     lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
-    return [token for token in lexer if token == "&"]
+    return [word for word in lexer if word == "&"]
 
 
 def _bash_blocks() -> list[str]:
