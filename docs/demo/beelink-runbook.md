@@ -177,6 +177,25 @@ Het dashboard `Pad D: API gateway` staat in `docs/demo/api-gateway.md`.
 
 2. Open `https://<domein>/grafana/` in de browser en controleer dat het dashboard data toont.
 
+### Gemeten geheugen
+
+De meting is van 2026-12-23, op de Beelink.
+De stack ging van commit `e83a798` naar commit `c1eeaf4`, als upgrade van een draaiende stack.
+De versies zijn Gravitee 4.14.17, Prometheus 3.17.0 en Grafana 13.4.0.
+De getallen komen uit `docker stats --no-stream`, na verkeer op beide API-versies.
+
+| Container | Voor | Na |
+|---|---|---|
+| `srdp-prometheus` | geen | 35,5 MiB |
+| `srdp-grafana` | geen | 245,8 MiB |
+| `srdp-gravitee-gateway` | 545,3 MiB | 557,3 MiB |
+
+De monitoring kost samen ongeveer 293 MiB extra.
+Dat is de som van Prometheus, Grafana en de toename van de gateway.
+Grafana gebruikt 96 procent van zijn limiet van 256m.
+De cgroup van Grafana bereikte de limiet 430 keer, zonder dat de kernel Grafana stopte.
+Controleer na een update van Grafana of `docker inspect srdp-grafana --format '{{.State.OOMKilled}}'` `false` toont.
+
 ## Pad A: Kafka-events
 
 De HHs-override bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
