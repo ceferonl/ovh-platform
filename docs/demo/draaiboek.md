@@ -89,7 +89,7 @@ Geen latere stap heeft de uitkomst van deze drie nodig.
 Zolang #98 open is, vult stap SB-V de tijd van SB-3 en SB-4.
 
 Het issue dat een wachtende stap oplevert, werkt die stap in dezelfde pull request bij.
-Dat geldt voor #98, #203 en #150.
+Dat geldt voor #98 en #203.
 
 ## De bronwijziging per stap
 
@@ -125,9 +125,9 @@ De bridge leidt per asset een eigen run-UUID af.
 De presentator zegt bij ML-1 dus "langs deze weg".
 Voor het run-id verwijst de presentator naar ML-2.
 
-SB-1 volgt een tweede weg uit dezelfde bronwijziging.
-CDC loopt sinds #150 door tot goud en de API.
-De presentator zegt dat hardop.
+Het databaselog levert één stroom van wijzigingen.
+Die stroom voedt de keten van brons tot goud en de API.
+SB-1 toont het begin van die stroom.
 
 ## Voorbereiding
 
@@ -139,18 +139,18 @@ De eerste doorloop meet de echte duur en past de tijden aan.
 | VB-1 | uiterlijk 2 dagen ervoor | De controles van #89 op de omgeving van de demo | #89 noemt datum en uitkomst |
 | VB-2 | T−75 min | `<start>`, `<exclusief>` en `just beelink-status` | De stack draait op de gekozen commit, `docker inspect --format '{{.State.ExitCode}}' srdp-gravitee-setup` geeft `0`, en geen andere sessie kan de stack overnemen |
 | VB-3 | T−65 min | `<run> hhs-demo` | Twee keer `6 passed` |
-| VB-4 | T−50 min | Zet `hhs_hr_chain_schedule` en `hhs_hr_cdc_schedule` uit in Dagster, en wacht tot geen run meer actief is | Beide schedules staan uit |
-| VB-5 | T−45 min | `<run> hhs-seed reset`, `<run> hhs-seed init`, een ketenrun en een CDC-run | Beide runs eindigen in `SUCCESS` |
-| VB-6 | T−15 min | `<run> hhs-seed inject-bad`, en daarna een ketenrun en een CDC-run | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
+| VB-4 | T−50 min | Zet `hhs_hr_chain_schedule` uit in Dagster, en wacht tot geen run meer actief is | De schedule staat uit |
+| VB-5 | T−45 min | `<run> hhs-seed reset`, `<run> hhs-seed init`, 60 seconden wachten en een ketenrun | De run eindigt in `SUCCESS` |
+| VB-6 | T−15 min | `<run> hhs-seed inject-bad`, en daarna 60 seconden wachten en een ketenrun | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
 | VB-7 | T−12 min | `<run> hhs-check-lineage`, `<run> hhs-check-kafka-access` en, zolang #98 open is, `<run> hhs-soap-send tampered` | De eerste twee eindigen met exitcode 0, en het derde bouwt zijn image en eindigt met exitcode 2 |
 | VB-8 | T−10 min | Volg [De terminal klaarmaken (VB-8)](#de-terminal-klaarmaken-vb-8). | De telling van de aanroep van GW-3 geeft `0`, en Grafana toont na 15 seconden verkeer op beide versies |
 | VB-9 | T−8 min | Pas vanaf #98: controleer de levering van de run van VB-6, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont het bestand van VB-6 en nog geen bestand van de demo |
 
 De volgorde heeft vier redenen.
 
-- `hhs-demo` wist de demodata en zet de schedules aan het eind terug naar de stand in de code.
+- `hhs-demo` wist de demodata en zet de schedule aan het eind terug naar de stand in de code.
   VB-3 komt dus vóór VB-4 en VB-5.
-- Beide schedules draaien elke tien minuten.
+- De schedule draait elke tien minuten.
   Een tick tussen DP-2 en DP-3 zou de wijziging buiten beeld verwerken.
 - Een goud- of platinumtabel kleurt na 30 minuten zonder update rood.
   De run van VB-6 ligt daarom 15 minuten voor het begin.
@@ -272,17 +272,25 @@ Zo kunnen de doorloop en de uitkomst slagen zonder #144.
 
 De query's staan hier om te plakken.
 Q1 en Q4 zijn dezelfde query.
+Een reset laat de CDC-topics staan, dus goud en zilver bouwen ook de versies van eerdere doorlopen opnieuw op.
+Q1 tot en met Q4 tonen daarom alleen de versies sinds de laatste create of snapshot (`c` of `r`) van het contract.
 
 ```sql
 -- Q1 (DP-1) en Q4 (DP-4)
 SELECT contract_id, fte, valid_from, valid_to, is_current
-FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1' ORDER BY valid_from;
+FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1'
+AND valid_from >= (SELECT max(to_timestamp(_cdc_ts_ms / 1000)) FROM ducklake.bronze.hr_cdc_contract
+WHERE contract_id = '100042-1' AND _cdc_op IN ('c', 'r')) ORDER BY valid_from;
 -- Q2 (DP-4)
-SELECT contract_id, fte, mutatiedatum
-FROM ducklake.bronze.hr_contract WHERE contract_id = '100042-1' ORDER BY mutatiedatum;
+SELECT _cdc_op, contract_id, fte, mutatiedatum
+FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1'
+AND _kafka_offset >= (SELECT max(_kafka_offset) FROM ducklake.bronze.hr_cdc_contract
+WHERE contract_id = '100042-1' AND _cdc_op IN ('c', 'r')) ORDER BY _kafka_offset;
 -- Q3 (DP-4)
 SELECT employment_id, fte, modified_at
-FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1' ORDER BY modified_at;
+FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1'
+AND modified_at >= (SELECT max(to_timestamp(_cdc_ts_ms / 1000)) FROM ducklake.bronze.hr_cdc_contract
+WHERE contract_id = '100042-1' AND _cdc_op IN ('c', 'r')) ORDER BY modified_at;
 -- Q5 (DP-5)
 SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;
 -- Q6 (DP-6)
@@ -318,10 +326,10 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 | Veld | Inhoud |
 |---|---|
 | Tijd | 7:00 tot 9:30 |
-| Scherm of commando | Dagster, start `hhs_hr_chain_job` en daarna `hhs_hr_cdc_job` voor SB-1 |
+| Scherm of commando | Dagster, start `hhs_hr_chain_job` ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd |
 | Wat de kijker ziet | De assets lopen van brons naar platinum en de run eindigt in `SUCCESS` |
 | Wat de presentator zegt | Wij starten de keten met de hand. Het run-id van deze run volgt de wijziging tot het einde van de demo. |
-| Terugval | Start de job één keer opnieuw en vertel intussen DP-5 |
+| Terugval | Toont Q2 na de run geen `u`, wacht dan 30 seconden.<br>Start de job daarna opnieuw.<br>Faalt de run, start de job dan één keer opnieuw en vertel intussen DP-5. |
 
 #### DP-4 De wijziging door de lagen
 
@@ -361,25 +369,9 @@ Het rapport vergelijkt met de laatste afwijkende stand sinds de reset.
 De afgekeurde contracten van VB-6 veranderen platinum niet.
 Vóór DP-3 staat er bij "Vorige stand" dus "geen", en erna de stand met fte 0,6.
 
-De twee jobs van DP-3 mogen tegelijk draaien.
-Hun schedules starten nu ook op dezelfde minuut.
-
 Query Q7 toont alleen de laatste twee events.
 De CDC-topics bewaren ook de events van eerdere repetities.
 Na een reset bouwt brons opnieuw op uit de volledige stroom.
-
-**Zodra #150 gemerget is**, veranderen deze onderdelen op de Beelink, die de overlay van pad D altijd laadt.
-De schrijver van het draaiboek controleert eerst of #150 gemerget is.
-Daarna neemt hij de kolom "Na #150" over uit de gebouwde code.
-
-| Onderdeel | Nu | Na #150 |
-|---|---|---|
-| DP-3, VB-5 en VB-6 | `hhs_hr_chain_job` en `hhs_hr_cdc_job` | alleen `hhs_hr_chain_job`, gestart nadat Debezium de wijziging heeft gepubliceerd |
-| VB-4 en RS-2 | twee schedules | alleen `hhs_hr_chain_schedule` |
-| Q1, Q3 en Q4 | alleen versies van na de reset | ook afgesloten versies van vóór de reset, dus de query filtert op `valid_to` of `modified_at` na de reset |
-| Q2 | `bronze.hr_contract` | `bronze.hr_cdc_contract`, want de Beelink vult de oude tabel dan niet meer |
-
-De andere rijen werkt #221 bij in de stappen.
 
 ### API via de gateway (GW)
 
@@ -469,7 +461,7 @@ De presentator wijst daarom op het run-id.
 | Tijd | 22:00 tot 23:30 |
 | Scherm of commando | DuckDB UI, query Q7 |
 | Wat de kijker ziet | Het nieuwste event is een `u` met fte 1,0, en daaronder de `c` met 0,6 |
-| Wat de presentator zegt | Dit is een tweede weg voor dezelfde wijziging, rechtstreeks uit het databaselog. CDC loopt sinds #150 door tot goud en de API. |
+| Wat de presentator zegt | Het databaselog levert één stroom van wijzigingen. Die stroom voedt de keten van brons tot goud en de API. Hier zien wij het begin van die stroom. |
 | Terugval | Het stapbeeld |
 
 #### SB-2 Het goudevent
@@ -565,7 +557,7 @@ Dat verkeer staat bij ML-2 ook nog in beeld, dus de presentator wijst de laatste
 | Stap | Wanneer | Actie |
 |---|---|---|
 | RS-1 | tussen twee doorlopen | Voer VB-5 tot en met VB-9 opnieuw uit |
-| RS-2 | na afloop | Zet beide schedules aan, start `gold-event-listener` of `uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
+| RS-2 | na afloop | Zet `hhs_hr_chain_schedule` aan, start `gold-event-listener` of `uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
 | RS-3 | na de laatste demo via de tunnel | Trek het vertrouwen in de CA in, zoals [het Beelink-runbook](beelink-runbook.md#de-stack-openen-vanaf-de-mac) beschrijft |
 
 Een reset is altijd nodig.
@@ -586,14 +578,14 @@ De licenties zijn op 23-12-2026 opgevraagd bij de GitHub-API voor de repository 
 | DuckDB en DuckLake | 1 | open source, MIT |
 | Polars | 1 | open source, MIT |
 | PostgreSQL | 1, 2, 3 | open source, PostgreSQL License (de GitHub-API herkent de licentie niet) |
+| Debezium | 1, 3 | open source, Apache 2.0 |
+| Apache Kafka | 1, 3 | open source, Apache 2.0 |
 | Marquez en OpenLineage | 1 | open source, Apache 2.0 |
 | Streamlit (het HR-rapport) | 1 | open source, Apache 2.0 |
 | FastAPI (de OEAPI-router) | 2 | open source, MIT |
 | Gravitee APIM, Community Edition | 2 | open source, Apache 2.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
 | Prometheus | 2 | open source, Apache 2.0 |
 | Grafana | 2 | open source, AGPL 3.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
-| Apache Kafka | 3 | open source, Apache 2.0 |
-| Debezium | 3 | open source, Apache 2.0 |
 | Apache Camel | 3 | open source, Apache 2.0; draait voor de SOAP-koppeling, en de CSV-levering is gepland in #98 |
 | Zitadel | alle | open source, AGPL 3.0 |
 | Traefik en oauth2-proxy | alle | open source, MIT |
@@ -605,8 +597,8 @@ Wat de demo niet dekt, per usecase:
 
 - **Usecase 1:** De demo heeft geen echte HR-bron.
   De bron is een Postgres-database met fictieve data (zie `docs/reference/hr-model.md`).
-  Een verwijderd record bereikt goud sinds #150 via CDC.
-  Goud sluit de versie dan af en wist haar niet.
+  De demo toont geen verwijdering.
+  Het Beelink-runbook toont die stap onder "Een wijziging en een verwijdering tot in de API".
   OpenMetadata is een opt-in catalogus en staat standaard uit.
   Zij komt in de demo niet in beeld (zie `docs/reference/srdp.md`).
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
@@ -690,7 +682,8 @@ Leg per stap vast of de kijker zag wat de stap noemt, en of de terugval nodig wa
 - De namen van knoppen en menu's in Dagster, Marquez en de portal.
   Neem ze over van het scherm.
 - Of de DuckDB UI laadt zonder internettoegang vanuit de stack.
-- De duur van een CDC-run, van de sensoren en van `beelink-run` in SB-V, dat binnen drie minuten moet passen.
+- De wachttijd op Debezium na DP-2.
+- De duur van een ketenrun, van de sensoren en van `beelink-run` in SB-V, dat binnen drie minuten moet passen.
 - De duur van `beelink-up` bij VB-2 als de images opnieuw gebouwd worden.
 - De duur van `hhs-soap-send` en `hhs-soap-events dump`, de terugval van SB-V.
 - De duur van SB-4 na de merge van #98, want de replay wacht aan het eind 15 seconden.

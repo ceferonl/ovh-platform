@@ -359,7 +359,16 @@ def test_read_env_key_last_line_wins_and_unquotes(tmp_path):
 
 
 def test_account_names_come_from_secrets_module():
-    assert tuple(name for name, _suffix, _with_role in HHS_ACCOUNTS) == (ROLE_ACCOUNT, NO_ROLE_ACCOUNT)
+    """The two OEAPI demo accounts are the first two of HHS_ACCOUNTS."""
+    assert tuple(name for name, _suffix, _with_role in HHS_ACCOUNTS[:2]) == (ROLE_ACCOUNT, NO_ROLE_ACCOUNT)
+
+
+def test_load_accounts_skips_other_clients(tmp_path):
+    """A secrets file without the UC3 keys still gives both OEAPI demo accounts."""
+    path = tmp_path / "accounts.secrets"
+    path.write_text(ACCOUNTS_TEXT)
+    assert "CLIENT_ID_UC3" not in ACCOUNTS_TEXT
+    assert [account.name for account in load_accounts(path)] == [ROLE_ACCOUNT, NO_ROLE_ACCOUNT]
 
 
 def test_empty_token_still_sends_authorization(validator):
