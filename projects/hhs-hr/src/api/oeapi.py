@@ -214,6 +214,8 @@ def build_router(validator: TokenValidator, ods: OdsReader) -> APIRouter:
         """Return one employee as a person."""
         employee_id = _key_for(ods, EMPLOYEE_KEYS_SQL, PERSON_ID_NAMESPACE, person_id)
         employees = ods.frame(EMPLOYEE_BY_KEY_SQL, {"key": employee_id})
+        if employees.is_empty():
+            raise OeapiProblemError(HTTP_NOT_FOUND, "Not Found")
         return _persons_of(ods, employees, on)[0]
 
     @router.get("/organisations", response_class=OeapiResponse, response_model_exclude_none=True)
@@ -228,6 +230,8 @@ def build_router(validator: TokenValidator, ods: OdsReader) -> APIRouter:
         """Return one organisation unit as an organisation."""
         org_unit_id = _key_for(ods, ORGANISATION_KEYS_SQL, ORGANISATION_ID_NAMESPACE, organisation_id)
         organisations = ods.frame(ORGANISATION_BY_KEY_SQL, {"key": org_unit_id})
+        if organisations.is_empty():
+            raise OeapiProblemError(HTTP_NOT_FOUND, "Not Found")
         return to_organisations(organisations)[0]
 
     return router

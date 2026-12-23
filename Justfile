@@ -325,7 +325,7 @@ hhs-check-uc3 *args:
 hhs-cdc-drop-slot:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
 
-# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad or cdc-demo.
+# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad, cdc-demo, cdc-update or cdc-delete.
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 
@@ -359,7 +359,7 @@ hhs-check-kafka-access:
 
 # Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
 hhs-demo:
-	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
+	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e -x -vv --tb=short || exit 1; done
 
 # Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
 hhs-openmetadata-env mode="on":
@@ -465,6 +465,30 @@ spike-camel-test *args: _spike-camel-secret
 # Stop the spike stack and remove its volumes.
 spike-camel-down: _spike-camel-secret
 	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml --profile replay down -v --remove-orphans
+
+# ─── Spike Cube Core (#155, separate Compose project) ────────────────────────
+
+# Secret file of the spike: each user on the line before its password.
+spike_cube_secrets := home_directory() / ".config" / "srdp-hhs" / "cube-spike.secrets"
+# Use the rootless Podman socket of the user when DOCKER_HOST is empty. The env variant also loads the spike secrets.
+_spike_cube_docker := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi'
+_spike_cube_env := _spike_cube_docker + '; set -a; . ' + quote(spike_cube_secrets) + '; set +a'
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-cube-secret:
+	f={{quote(spike_cube_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CUBE_SPIKE_PG_USER=spike\nCUBE_SPIKE_PG_PASSWORD=%s\nCUBE_SPIKE_PG_WRITER_PASSWORD=%s\nCUBE_SPIKE_PG_READER_PASSWORD=%s\nCUBE_SPIKE_SQL_USER=bi\nCUBE_SPIKE_SQL_PASSWORD=%s\nCUBE_SPIKE_API_SECRET=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Cube Core spike tests; the test starts and removes the stack. The data directory goes under .data.
+# Keep --tb=short: a long traceback prints the arguments of a failing call, and those hold passwords.
+[positional-arguments]
+spike-cube-test *args: _spike-cube-secret
+	mkdir -p .data; {{_spike_cube_env}}; SRDP_SPIKE_CUBE=1 uv run --extra ducklake --extra hhs pytest tests/spikes/test_cube_core.py -p no:cacheprovider --basetemp={{justfile_directory()}}/.data/cube-spike --tb=short -o log_cli=true --log-cli-level=INFO "$@"
+
+# Stop the Cube Core spike stack, then remove its data directory and its secret file.
+spike-cube-down:
+	{{_spike_cube_docker}}; f={{quote(spike_cube_secrets)}}; if [ -f "$f" ]; then set -a; . "$f"; set +a; fi; CUBE_SPIKE_PG_USER=${CUBE_SPIKE_PG_USER:-unused} CUBE_SPIKE_PG_PASSWORD=${CUBE_SPIKE_PG_PASSWORD:-unused} CUBE_SPIKE_PG_READER_PASSWORD=${CUBE_SPIKE_PG_READER_PASSWORD:-unused} CUBE_SPIKE_SQL_USER=${CUBE_SPIKE_SQL_USER:-unused} CUBE_SPIKE_SQL_PASSWORD=${CUBE_SPIKE_SQL_PASSWORD:-unused} CUBE_SPIKE_API_SECRET=${CUBE_SPIKE_API_SECRET:-unused} CUBE_SPIKE_DATA_DIR={{justfile_directory()}}/.data/cube-spike CUBE_SPIKE_ROUTE=unused CUBE_SPIKE_REFERENCE_DATE=unused docker compose -f spikes/cube-core/compose.yml down -v --remove-orphans
+	rm -rf .data/cube-spike
+	rm -f {{quote(spike_cube_secrets)}}
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 

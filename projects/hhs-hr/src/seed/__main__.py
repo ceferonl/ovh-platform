@@ -16,7 +16,17 @@ from srdp.io.ducklake import DuckLakeSettings
 
 logger = logging.getLogger(__name__)
 
-COMMANDS = ("reset", "init", "init-if-empty", "mutate-fte", "inject-bad", "fix-bad", "cdc-demo")
+COMMANDS = (
+    "reset",
+    "init",
+    "init-if-empty",
+    "mutate-fte",
+    "inject-bad",
+    "fix-bad",
+    "cdc-demo",
+    "cdc-update",
+    "cdc-delete",
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,6 +72,10 @@ def _run(command: str, conn: connection) -> None:
             source.fix_bad(conn)
         case "cdc-demo":
             source.cdc_demo(conn)
+        case "cdc-update":
+            source.cdc_update(conn)
+        case "cdc-delete":
+            source.cdc_delete(conn)
 
 
 if __name__ == "__main__":

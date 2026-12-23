@@ -703,6 +703,14 @@ def test_public_recipe_calls_the_script(args, sub, tmp_path):
 
 
 @needs_just
+def test_demo_ca_reaches_pytest_only():
+    """hhs-demo sets the local CA for pytest, so uv itself still trusts PyPI."""
+    command = run_just(just_env(), "--dry-run", "hhs-demo").stderr
+    assert command.index("uv run ") < command.index(" env SSL_CERT_FILE=") < command.index(" pytest e2e ")
+    assert command.count("SSL_CERT_FILE=") == 1
+
+
+@needs_just
 @pytest.mark.parametrize("recipe", ["hhs-up", "hhs-down"])
 def test_hhs_recipes_depend_on_the_guard(recipe):
     """The guard is the first dependency of hhs-up and hhs-down."""

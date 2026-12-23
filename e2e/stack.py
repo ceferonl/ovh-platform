@@ -11,7 +11,7 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
 from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CDC_SCHEDULE_NAME, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
 
 DAGSTER_CONTAINER = "srdp-dagster-code-hhs"
@@ -19,9 +19,11 @@ API_CONTAINER = "srdp-api"
 REPOSITORY_TAG = ".dagster/repository"
 SENSOR_TAG = "dagster/sensor_name"
 RUN_WINDOW = 100
-SCHEDULE_NOT_FOUND = "ScheduleNotFoundError"
 ERROR_PREFIX = b"ERROR "
 TERMINAL_STATUSES = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
+CDC_POLL_SECONDS = 1
+CDC_QUIET_SECONDS = 3
+CDC_WAIT_SECONDS = 60
 
 # The script moves file descriptor 1 to stderr before any import, so that only the
 # Arrow stream reaches stdout. DuckDB prints its progress bar to file descriptor 1.
@@ -52,6 +54,25 @@ request = urllib.request.Request(
 )
 with urllib.request.urlopen(request, timeout=30) as response:
     sys.stdout.write(response.read().decode())
+"""
+
+CDC_OFFSETS_SCRIPT = """
+from confluent_kafka import TopicPartition
+from etl.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
+consumer = kafka_consumer(CdcSettings())
+try:
+    total = 0
+    for table in TABLES:
+        topic = topic_name(table)
+        metadata = consumer.list_topics(topic, BROKER_TIMEOUT_SECONDS)
+        for partition in metadata.topics[topic].partitions:
+            _, high = consumer.get_watermark_offsets(
+                TopicPartition(topic, partition), BROKER_TIMEOUT_SECONDS, cached=False
+            )
+            total += high
+    print(total)
+finally:
+    consumer.close()
 """
 
 NOW_SCRIPT = "from datetime import UTC, datetime; print(datetime.now(UTC).isoformat())"
@@ -110,6 +131,12 @@ mutation StopSchedule($id: String!) {
 RESET_SCHEDULE = """
 mutation ResetSchedule($selector: ScheduleSelector!) {
   resetSchedule(scheduleSelector: $selector) { __typename }
+}
+"""
+
+ASSET_NODE = """
+query AssetNode($assetKey: AssetKeyInput!) {
+  assetNodeOrError(assetKey: $assetKey) { __typename }
 }
 """
 
@@ -310,6 +337,48 @@ def container_now(runner: Runner) -> datetime:
     return datetime.fromisoformat(out.decode().strip())
 
 
+def cdc_offsets(runner: Runner) -> int:
+    """Return the sum of the high watermarks of the CDC topics.
+
+    Args:
+        runner: Runner that calls `docker`.
+
+    Returns:
+        The sum over every partition of the topic of each source table.
+    """
+    out = runner(["exec", DAGSTER_CONTAINER, "python", "-c", CDC_OFFSETS_SCRIPT], None)
+    return int(out.decode().strip())
+
+
+def wait_for_cdc(runner: Runner, clock: Clock, before: int) -> None:
+    """Wait until the CDC topics grew past `before` and stayed equal for `CDC_QUIET_SECONDS`.
+
+    Args:
+        runner: Runner that calls `docker`.
+        clock: Clock that waits between the polls.
+        before: Sum of the high watermarks before the seed command.
+
+    Raises:
+        StackError: The sum did not grow, or did not stay equal after it grew, within `CDC_WAIT_SECONDS`.
+    """
+    start = clock.monotonic()
+    last = before
+    last_change = start
+    while True:
+        current = cdc_offsets(runner)
+        now = clock.monotonic()
+        if current != last:
+            last = current
+            last_change = now
+        elif current > before and now - last_change >= CDC_QUIET_SECONDS:
+            return
+        if now - start >= CDC_WAIT_SECONDS:
+            verb = "grow" if current <= before else "settle"
+            msg = f"the CDC topics did not {verb} within {CDC_WAIT_SECONDS} s after the seed command"
+            raise StackError(msg)
+        clock.sleep(CDC_POLL_SECONDS)
+
+
 def docker_graphql(runner: Runner) -> GraphQL:
     """Build a GraphQL caller that posts from inside the Dagster code container.
 
@@ -361,22 +430,17 @@ class Chain:
             "scheduleName": name,
         }
 
-    def pause_schedule(self, name: str) -> bool:
+    def pause_schedule(self, name: str) -> None:
         """Stop a schedule of the code location.
 
         Args:
             name: Name of the schedule.
-
-        Returns:
-            False when the schedule is the CDC schedule and the stack runs without the CDC overlay.
 
         Raises:
             StackError: Dagster did not return the success type.
         """
         selector = {"selector": self._schedule_selector(name)}
         found = _Schedule.model_validate(self._graphql(SCHEDULE_ID, selector)["scheduleOrError"])
-        if name == CDC_SCHEDULE_NAME and found.typename == SCHEDULE_NOT_FOUND:
-            return False
         _check_typename(found, "Schedule", "scheduleOrError")
         if found.scheduleState is None:
             msg = "scheduleOrError returned no scheduleState"
@@ -384,7 +448,6 @@ class Chain:
         stopped = self._graphql(STOP_SCHEDULE, {"id": found.scheduleState.id})
         result = _Typed.model_validate(stopped["stopRunningSchedule"])
         _check_typename(result, "ScheduleStateResult", "stopRunningSchedule")
-        return True
 
     def resume_schedule(self, name: str) -> None:
         """Reset a schedule of the code location to the state in the code.
@@ -486,6 +549,25 @@ class Chain:
                 raise StackError(msg)
         return run_id
 
+    def has_asset(self, path: Sequence[str]) -> bool:
+        """Tell whether Dagster knows an asset.
+
+        Args:
+            path: Asset key path, such as `["bronze", "hr_cdc_employee"]`.
+
+        Returns:
+            True for an `AssetNode`, False for an `AssetNotFoundError`.
+
+        Raises:
+            StackError: Dagster returned another type.
+        """
+        answer = self._graphql(ASSET_NODE, {"assetKey": {"path": list(path)}})
+        found = _Typed.model_validate(answer["assetNodeOrError"])
+        if found.typename == "AssetNotFoundError":
+            return False
+        _check_typename(found, "AssetNode", "assetNodeOrError")
+        return True
+
     def latest_check(self, asset_path: Sequence[str], check_name: str) -> CheckExecution:
         """Return the newest execution of an asset check.
 
@@ -516,27 +598,19 @@ class Chain:
 
 
 @contextmanager
-def _paused(chain: Chain, name: str) -> Generator[None]:
-    """Stop one schedule for the block and reset it afterwards."""
-    paused = chain.pause_schedule(name)
-    try:
-        yield
-    finally:
-        if paused:
-            chain.resume_schedule(name)
-
-
-@contextmanager
 def stopped_schedule(chain: Chain) -> Generator[frozenset[str]]:
-    """Stop the chain and CDC schedules for the block and reset them afterwards.
+    """Stop the chain schedule for the block and reset it afterwards.
 
     Args:
-        chain: Chain that controls the schedules.
+        chain: Chain that controls the schedule.
 
     Yields:
         Run ids of the code location after the last active run ended.
     """
-    with _paused(chain, CHAIN_SCHEDULE_NAME), _paused(chain, CDC_SCHEDULE_NAME):
+    chain.pause_schedule(CHAIN_SCHEDULE_NAME)
+    try:
         chain.settle()
         chain.wait_idle()
         yield chain.location_run_ids()
+    finally:
+        chain.resume_schedule(CHAIN_SCHEDULE_NAME)
