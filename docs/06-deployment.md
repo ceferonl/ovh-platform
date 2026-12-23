@@ -294,7 +294,8 @@ Write these keys in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` before the first
 - `TF_VAR_service_name=<project>` is the service name of the Public Cloud project.
 - `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
 - `TF_VAR_break_glass_cidr=<cidr>` is the address that may reach the Kubernetes API.
-- `TF_VAR_atlantis_cidr=<cidr>` is optional and comes with #133.
+- `TF_VAR_atlantis_cidr=<cidr>` is optional.
+  It comes from the output `atlantis_public_ips` of the hub, as soon as #237 turns Atlantis on.
 - `TF_VAR_okms_id=<okms>` is the ID of the OKMS of the environment. `just padc-access <env>` writes it.
 - `TF_VAR_mesh_router=true` adds the mesh router to the environment.
   Leave it off until `just padc-mesh-key <env>` made the router key.
@@ -364,6 +365,11 @@ The recipe stops when the hub plan has changes.
 Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
 You can run the recipe again after each failure.
 
+The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_app` and the files `github-app-srdp-hhs-agent.pem` and `atlantis-<env>.secrets` in `~/.config/srdp-hhs/`.
+The file `atlantis-<env>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
+Issue #237 describes the live run.
+
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
 
@@ -373,7 +379,7 @@ The recipe does these steps.
 4. It waits until the load balancers and the DNS records are gone.
 5. It deletes the HelmReleases of external-dns.
 6. It deletes the volumes.
-7. It stops with an error, because `tofu destroy` through Atlantis comes with #133.
+7. It stops with an error, because `tofu destroy` through Atlantis comes with #237.
 
 After step 7, the cluster, the gateway and Postgres still run and cost money.
 Run `just padc-up <env>` to install SRDP again.
