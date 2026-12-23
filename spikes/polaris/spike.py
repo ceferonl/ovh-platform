@@ -60,6 +60,9 @@ TABLE_STEPS = ("create", "insert", "merge", "delete", "read-duckdb", "read-pyice
 AUTH_STEPS = ("auth-setup", "oidc-token", "grant-read", "deny-other-table", "deny-write")
 # Namespace grants for the reader, tried in this order until DuckDB finds the table.
 NAMESPACE_GRANTS = (("NAMESPACE_READ_PROPERTIES",), ("NAMESPACE_LIST",), ("TABLE_LIST",))
+# The grants of the reader catalog role that must survive a restart.
+RESTART_GRANTS = frozenset({"TABLE_READ_DATA", "NAMESPACE_READ_PROPERTIES"})
+AUTH_MARKER = "auth-chain"
 
 # Values that must never reach a log line: bearer tokens, JWTs and the parts of an S3 signature.
 SECRET_PATTERNS = (
@@ -343,11 +346,11 @@ def count_and_sum(con: duckdb.DuckDBPyConnection, table: str) -> tuple[int, int]
     return int(row[0]), int(row[1] or 0)
 
 
-def run_duckdb(session: Session, target: Target, variant: Variant, record: Recorder) -> bool:
+def run_duckdb(session: Session, target: Target, variant: Variant, record: Recorder) -> set[str]:
     """Create, insert, merge, delete and read the table ``spike.persons`` in DuckDB.
 
     Returns:
-        Whether every step worked.
+        The names of the steps that worked.
     """
     full = f"polaris.{NAMESPACE}.{TABLE}"
     steps = (
@@ -376,7 +379,8 @@ def run_duckdb(session: Session, target: Target, variant: Variant, record: Recor
     except duckdb.Error as err:
         record("create", "fails", f"attach: {err}")
         record.not_reached(TABLE_STEPS[1:], "create")
-        return False
+        return set()
+    worked: set[str] = set()
     for index, (step, statements) in enumerate(steps):
         try:
             for sql in statements:
@@ -384,17 +388,21 @@ def run_duckdb(session: Session, target: Target, variant: Variant, record: Recor
         except duckdb.Error as err:
             record(step, "fails", str(err))
             record.not_reached(TABLE_STEPS[index + 1 :], step)
-            return False
+            return worked
         record(step, "works", f"ACCESS_DELEGATION_MODE {variant.delegation}")
+        worked.add(step)
     try:
         result = count_and_sum(con, TABLE)
     except duckdb.Error as err:
         record("read-duckdb", "fails", str(err))
         record.not_reached(["read-pyiceberg"], "read-duckdb")
-        return False
-    worked = result == END_STATE
-    record("read-duckdb", "works" if worked else "fails", f"count, sum = {result}, expected {END_STATE}")
-    return worked
+        return worked
+    if result != END_STATE:
+        record("read-duckdb", "fails", f"count, sum = {result}, expected {END_STATE}")
+        record.not_reached(["read-pyiceberg"], "read-duckdb")
+        return worked
+    record("read-duckdb", "works", f"count, sum = {result}, expected {END_STATE}")
+    return worked | {"read-duckdb"}
 
 
 def pyiceberg_properties(session: Session, target: Target, variant: Variant) -> dict[str, str]:
@@ -441,7 +449,10 @@ def run_variant(token: str, target: Target, variant: Variant, run_id: str) -> bo
         record.not_reached(TABLE_STEPS, "catalog")
         return False
     session = Session(catalog_name(variant, run_id), token)
-    if not run_duckdb(session, target, variant, record):
+    worked = run_duckdb(session, target, variant, record)
+    if "create" in worked:
+        write_marker(target, run_id, table_marker(variant))
+    if "read-duckdb" not in worked:
         return False
     run_pyiceberg(session, target, variant, record)
     return True
@@ -612,6 +623,7 @@ def run_auth(target: Target, run_id: str, record: Recorder) -> None:
         f"principal {READER_PRINCIPAL}, principal role {READER_PRINCIPAL_ROLE}, "
         f"catalog role {READER_CATALOG_ROLE}, table spike.{OTHER_TABLE} without grant",
     )
+    write_marker(target, run_id, AUTH_MARKER)
     status, token = reader_token()
     if not ok(status):
         record("oidc-token", "fails", f"Keycloak token: HTTP {status} {token}")
@@ -655,11 +667,11 @@ def check_restart(target: Target, run_id: str, variant: Variant, record: Recorde
         record("restart", "fails", f"catalog {catalog}: HTTP {status} {text}")
         return
     status, text = http("GET", f"{CATALOG_API}/v1/{catalog}/namespaces/{NAMESPACE}/tables/{TABLE}", admin)
-    if status == HTTP_NOT_FOUND:
-        record("restart", "not-reached", f"catalog {catalog} is there; table spike.{TABLE} was not created in the run")
+    if status == HTTP_NOT_FOUND and not has_marker(target, run_id, table_marker(variant)):
+        record("restart", "not-reached", f"catalog {catalog} is there; step create did not work in the run")
         return
     if not ok(status):
-        record("restart", "fails", f"load table: HTTP {status} {text}")
+        record("restart", "fails", f"load table spike.{TABLE}, which the run created: HTTP {status} {text}")
         return
     try:
         con = duckdb_connection(Session(catalog, admin), target, variant.delegation)
@@ -673,6 +685,9 @@ def check_restart(target: Target, run_id: str, variant: Variant, record: Recorde
 
 def check_restart_auth(target: Target, run_id: str, record: Recorder) -> None:
     """Log step ``restart`` for the auth chain: the reader principal and its grants are still there."""
+    if not has_marker(target, run_id, AUTH_MARKER):
+        record("restart", "not-reached", "step auth-setup did not work in the run")
+        return
     admin = root_token()
     catalog = catalog_name(VARIANTS[0], run_id)
     status, _ = http("GET", f"{MANAGEMENT_API}/principals/{READER_PRINCIPAL}", admin)
@@ -683,11 +698,31 @@ def check_restart_auth(target: Target, run_id: str, record: Recorder) -> None:
         record("restart", "fails", f"principal: HTTP {status}; grants: HTTP {grants_status} {text}")
         return
     privileges = sorted(g.get("privilege", "") for g in json.loads(text).get("grants", []))
-    record(
-        "restart",
-        "works",
-        f"principal {READER_PRINCIPAL} is there; grants of {READER_CATALOG_ROLE}: {privileges} on {target.name}",
-    )
+    missing = sorted(RESTART_GRANTS - set(privileges))
+    outcome: Outcome = "fails" if missing else "works"
+    detail = f"principal {READER_PRINCIPAL} is there; grants of {READER_CATALOG_ROLE}: {privileges}; missing: {missing}"
+    record("restart", outcome, detail)
+
+
+def table_marker(variant: Variant) -> str:
+    """Return the name of the marker that says the step create of a variant worked."""
+    return f"{variant.name}-table"
+
+
+def marker_path(target: Target, run_id: str, name: str) -> str:
+    """Return the S3 path of a marker of the run, outside the base locations of the catalogs."""
+    return f"{target.bucket}/{PREFIX}/{run_id}/markers/{name}"
+
+
+def write_marker(target: Target, run_id: str, name: str) -> None:
+    """Write an empty marker object with the own key, so that ``restart`` knows what the run created."""
+    with s3_filesystem(target).open_output_stream(marker_path(target, run_id, name)) as stream:
+        stream.write(b"")
+
+
+def has_marker(target: Target, run_id: str, name: str) -> bool:
+    """Return whether the run wrote a marker."""
+    return s3_filesystem(target).get_file_info(marker_path(target, run_id, name)).type == fs.FileType.File
 
 
 def s3_filesystem(target: Target) -> fs.S3FileSystem:
