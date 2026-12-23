@@ -55,6 +55,9 @@ services:
       # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
       OPENSSL_armcap: "0"
       DLT_DATA_DIR: /var/lib/dlt
+      GOLD_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
+      GOLD_EVENTS_USERNAME: publisher
+      GOLD_EVENTS_PASSWORD: "${KAFKA_PUBLISHER_PASSWORD:?set it in deploy/docker/.env}"
       ODS_PG_HOST: postgres
       ODS_PG_DB: ods
       ODS_PG_USER: ods_writer
@@ -75,8 +78,8 @@ services:
 
   # One KRaft node with SASL/PLAIN and ACLs, see
   # docs/specs/2026-12-22-issue-30-kafka-eventing-design.md §6 and §8. The cdc
-  # principals belong to pad D (docker-compose.pad-d.yml). No service depends on
-  # kafka, so a Kafka failure does not stop the rest of the demo.
+  # principals and camel-soap belong to pad D (docker-compose.pad-d.yml). No service
+  # depends on kafka, so a Kafka failure does not stop the rest of the demo.
   kafka:
     image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
     container_name: srdp-kafka
@@ -103,7 +106,10 @@ services:
         username="admin" password="${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
         user_admin="${KAFKA_ADMIN_PASSWORD}"
         user_cdc-connect="${KAFKA_CDC_CONNECT_PASSWORD:?set it in deploy/docker/.env}"
-        user_cdc-reader="${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}";
+        user_cdc-reader="${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
+        user_publisher="${KAFKA_PUBLISHER_PASSWORD:?set it in deploy/docker/.env}"
+        user_subscriber="${KAFKA_SUBSCRIBER_PASSWORD:?set it in deploy/docker/.env}"
+        user_camel-soap="${KAFKA_CAMEL_SOAP_PASSWORD:?set it in deploy/docker/.env}";
       KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG: >-
         org.apache.kafka.common.security.plain.PlainLoginModule required
         username="admin" password="${KAFKA_ADMIN_PASSWORD}" user_admin="${KAFKA_ADMIN_PASSWORD}";
@@ -146,6 +152,29 @@ services:
     volumes:
       - ./hhs-kafka-init.sh:/usr/local/bin/hhs-kafka-init.sh:ro
     restart: on-failure
+
+  # Logs every gold event as the subscriber principal. It uses the hhs-hr image
+  # without extends, because it needs no database, no DuckLake and no volume.
+  # No service depends on it, and the listener keeps polling while the broker is not ready, and it restarts after an uncaught error.
+  gold-event-listener:
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/hhs-hr:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: projects/hhs-hr/Dockerfile
+    container_name: srdp-gold-event-listener
+    command: ["python", "-m", "etl.event_listener"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      GOLD_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
+      GOLD_EVENTS_USERNAME: subscriber
+      GOLD_EVENTS_PASSWORD: "${KAFKA_SUBSCRIBER_PASSWORD:?set it in deploy/docker/.env}"
+    restart: unless-stopped
 
   dagster-webserver:
     command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "/app/config/dagster/workspace.hhs.yaml"]
