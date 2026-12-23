@@ -8,6 +8,6 @@ scrape_configs:
     metrics_path: /_node/metrics/prometheus
     basic_auth:
       username: admin
-      password_file: /run/secrets/gravitee-node-password
+      password_file: /etc/prometheus/gravitee-node-password
     static_configs:
       - targets: ["gravitee-gateway:18082"]

@@ -19,6 +19,8 @@ LATENCY_METRIC = "http_server_response_time_seconds"
 LATENCY_TITLE = "Response time per API (mean)"
 API_LABEL = "api"
 STATUS_LABEL = "code"
+NODE_PASSWORD_FILE = "/etc/prometheus/gravitee-node-password"
+PODMAN_SECRETS_DIR = "/run/secrets/"
 
 
 def test_gateway_exposes_prometheus() -> None:
@@ -43,7 +45,26 @@ def test_prometheus_scrapes_gateway() -> None:
     (job,) = [job for job in config["scrape_configs"] if job["job_name"] == "gravitee-gateway"]
     assert job["metrics_path"] == "/_node/metrics/prometheus"
     assert job["static_configs"] == [{"targets": ["gravitee-gateway:18082"]}]
-    assert job["basic_auth"] == {"username": "admin", "password_file": "/run/secrets/gravitee-node-password"}
+    assert job["basic_auth"] == {"username": "admin", "password_file": NODE_PASSWORD_FILE}
+
+
+def test_prometheus_secret_target_path() -> None:
+    """Compose copies the node password to the password file of the scrape job."""
+    (secret,) = pad_d_services()["prometheus"]["secrets"]
+    assert (secret["source"], secret["target"]) == ("gravitee-node-password", NODE_PASSWORD_FILE)
+
+
+def test_copied_secret_avoids_run_secrets() -> None:
+    """A copied secret lands outside /run/secrets, where Podman mounts its own directory."""
+    services, secrets = pad_d_services(), pad_d_config()["secrets"]
+    copied = {name for name, secret in secrets.items() if "file" not in secret}
+    for name, service in services.items():
+        for secret in service.get("secrets", []):
+            source = secret if isinstance(secret, str) else secret["source"]
+            target = source if isinstance(secret, str) else secret.get("target", source)
+            if source in copied:
+                assert target.startswith("/"), name
+                assert not target.startswith(PODMAN_SECRETS_DIR), name
 
 
 def test_prometheus_keeps_short_retention() -> None:
