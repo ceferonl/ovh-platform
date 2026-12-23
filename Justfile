@@ -384,6 +384,9 @@ padc-access env:
 	put_output OVH_PLAN_CLIENT_SECRET plan_client_secret
 	put_output OVH_APPLY_CLIENT_ID apply_client_id
 	put_output OVH_APPLY_CLIENT_SECRET apply_client_secret
+	put_output OKMS_ID okms_id
+	put_output OKMS_REST_ENDPOINT okms_rest_endpoint
+	put_output TF_VAR_eso_okms_token eso_okms_token
 	if plan_key=$(tofu output -raw plan_s3_access_key_id 2>/dev/null) && plan_secret=$(tofu output -raw plan_s3_secret_access_key 2>/dev/null); then
 	  put PADC_PLAN_S3_ACCESS_KEY_ID "$plan_key"
 	  put PADC_PLAN_S3_SECRET_ACCESS_KEY "$plan_secret"

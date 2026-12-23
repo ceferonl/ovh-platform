@@ -140,7 +140,7 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b5 passed\b", result.stdout)
+    assert re.search(r"\b7 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
@@ -150,6 +150,9 @@ ACCESS_KEYS = (
     "OVH_PLAN_CLIENT_SECRET",
     "OVH_APPLY_CLIENT_ID",
     "OVH_APPLY_CLIENT_SECRET",
+    "OKMS_ID",
+    "OKMS_REST_ENDPOINT",
+    "TF_VAR_eso_okms_token",
 )
 PLAN_S3_KEYS = ("PADC_PLAN_S3_ACCESS_KEY_ID", "PADC_PLAN_S3_SECRET_ACCESS_KEY")
 BOOTSTRAP_KEYS = ("PADC_APPLY_S3_ACCESS_KEY_ID", "PADC_APPLY_S3_SECRET_ACCESS_KEY", "TF_VAR_state_bucket")
