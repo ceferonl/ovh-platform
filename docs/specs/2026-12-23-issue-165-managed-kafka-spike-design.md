@@ -228,3 +228,10 @@ Geen bestand heet `.env` of `credentials*`.
 - Kies hoe Camel de SSL-instellingen krijgt zonder de code van de demo te wijzigen.
 - Bepaal hoe de managed Connect de managed Postgres bereikt, en welke IP-restrictie daarvoor nodig is.
 - Kies de lengte van de run van fase 4, en zorg dat die de hele upgrade beslaat.
+
+## Open na review
+
+Ronde 3 haalde de rondegrens met deze punten open. Ze zijn aanvaard als `accepted_open`;
+de volgende fase of de PR-review weegt ze opnieuw.
+
+- **r3-f1** (MAJOR, Onderdelen, the paragraph on `kafka-spike-apply` (spec lines 190-195) together with Fase 5 (`kafka-spike-destroy`)): The fix makes the four variables persist in `~/.config/srdp-hhs/kafka-spike.tfvars`, but the unchanged sentence two lines above still says that `kafka-spike-apply` without arguments turns everything of fase 1 and fase 3 on, and no step resets or removes the file. The spec now gives two rules for an apply without arguments (the defaults, or the stored file), and stale values survive `kafka-spike-destroy`.
