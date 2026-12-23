@@ -260,7 +260,7 @@ Prometheus schraapt ook `uc3-camel`, op poort 9876 over het netwerk `uc3-metrics
 Controleer het target met een curl-container op het netwerk `srdp-monitoring`.
 
 ```bash
-docker run --rm --network srdp-monitoring curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777 -s 'http://prometheus:9090/api/v1/targets?state=active'
+docker run --rm --network srdp-monitoring docker.io/curlimages/curl@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c -s 'http://prometheus:9090/api/v1/targets?state=active'
 ```
 
 Het target met `scrapeUrl` `http://uc3-camel:9876/observe/metrics` moet `health` `up` tonen.
