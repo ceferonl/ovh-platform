@@ -191,3 +191,13 @@ def test_summarize_command_reads_two_lines(spike, monkeypatch, capsys) -> None:
     assert spike.main(["summarize"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out == {"sent": 3, "received": 2, "unique": 1, "duplicates": 1, "lost": 1, "failed": 1}
+
+
+def test_consumer_never_commits(spike, monkeypatch) -> None:
+    """A consumer does not commit offsets, so a rerun reads from the beginning."""
+    seen: list[dict[str, str]] = []
+    monkeypatch.setattr(spike, "Consumer", seen.append)
+    s = spike.SpikeSettings(bootstrap="b:1", run_id="20261223120000")
+    spike.new_consumer(s, "spike-connect", "g")
+    assert seen[0]["enable.auto.commit"] == "false"
+    assert seen[0]["auto.offset.reset"] == "earliest"

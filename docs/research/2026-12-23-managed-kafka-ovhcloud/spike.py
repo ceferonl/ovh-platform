@@ -19,7 +19,7 @@ from pathlib import Path
 from types import FrameType
 
 from confluent_kafka import Consumer, KafkaError, Message, Producer
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -87,6 +87,17 @@ class ReceivedLine(BaseModel):
     """The output line of ``consume`` and ``cdc-count``."""
 
     received: list[int]
+
+
+class CollectSpec(BaseModel):
+    """What ``run_collect`` reads and how it parses a value."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    user: str
+    group: str
+    topic: str
+    parse: Callable[[bytes, str], int | None]
 
 
 class ProbeSummary(BaseModel):
@@ -236,7 +247,7 @@ def install_stop_handler() -> threading.Event:
 
 
 def new_consumer(settings: SpikeSettings, user: str, group: str) -> Consumer:
-    """Create a consumer that starts at the earliest offset.
+    """Create a consumer that starts at the earliest offset and never commits.
 
     Args:
         settings: The spike settings.
@@ -246,7 +257,12 @@ def new_consumer(settings: SpikeSettings, user: str, group: str) -> Consumer:
     Returns:
         The consumer.
     """
-    config = {**ssl_config(settings, user), "group.id": group, "auto.offset.reset": "earliest"}
+    config = {
+        **ssl_config(settings, user),
+        "group.id": group,
+        "auto.offset.reset": "earliest",
+        "enable.auto.commit": "false",
+    }
     return Consumer(config)
 
 
@@ -281,9 +297,18 @@ def run_event(settings: SpikeSettings) -> int:
     """
     producer = Producer(ssl_config(settings, EVENT_USER))
     headers: list[tuple[str, str | bytes | None]] = list(event_headers(settings.run_id))
-    producer.produce(EVENT_TOPIC, b"{}", headers=headers)
+    errors: list[KafkaError] = []
+
+    def on_delivery(error: KafkaError | None, _message: Message) -> None:
+        if error is not None:
+            errors.append(error)
+
+    producer.produce(EVENT_TOPIC, b"{}", headers=headers, on_delivery=on_delivery)
     if producer.flush(EVENT_TIMEOUT_S):
         logger.error("event not delivered within %s s", EVENT_TIMEOUT_S)
+        return 1
+    if errors:
+        logger.error("event delivery failed: %s", errors[0])
         return 1
     consumer = new_consumer(settings, EVENT_USER, f"spike-dagster-{settings.run_id}")
     consumer.subscribe([EVENT_TOPIC])
@@ -372,32 +397,27 @@ def run_produce(settings: SpikeSettings, stop: threading.Event) -> int:
 
 def run_collect(
     settings: SpikeSettings,
-    group: tuple[str, str],
-    topic: str,
-    parse: Callable[[bytes, str], int | None],
+    spec: CollectSpec,
     stop: threading.Event,
 ) -> int:
     """Collect sequence numbers from a topic until stopped, then print them.
 
     Args:
         settings: The spike settings.
-        group: The Kafka user and the consumer group.
-        topic: The topic to read.
-        parse: Reads the sequence number from a message value.
+        spec: The Kafka user, consumer group, topic and value parser.
         stop: Event that ends the loop.
 
     Returns:
         0 after printing the result line.
     """
-    user, group_id = group
-    consumer = new_consumer(settings, user, group_id)
-    consumer.subscribe([topic])
+    consumer = new_consumer(settings, spec.user, spec.group)
+    consumer.subscribe([spec.topic])
     received: list[int] = []
     try:
         while not stop.is_set():
             message = poll_message(consumer)
             value = message.value() if message else None
-            seq = parse(value, settings.run_id) if value is not None else None
+            seq = spec.parse(value, settings.run_id) if value is not None else None
             if seq is not None:
                 received.append(seq)
     finally:
@@ -469,8 +489,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "produce":
         return run_produce(settings, stop)
     if args.command == "consume":
-        return run_collect(settings, (PROBE_USER, f"spike-probe-{run}"), PROBE_TOPIC, probe_seq, stop)
-    return run_collect(settings, (CONNECT_USER, f"spike-cdc-{run}"), args.topic, cdc_seq, stop)
+        spec = CollectSpec(user=PROBE_USER, group=f"spike-probe-{run}", topic=PROBE_TOPIC, parse=probe_seq)
+        return run_collect(settings, spec, stop)
+    spec = CollectSpec(user=CONNECT_USER, group=f"spike-cdc-{run}", topic=args.topic, parse=cdc_seq)
+    return run_collect(settings, spec, stop)
 
 
 if __name__ == "__main__":
