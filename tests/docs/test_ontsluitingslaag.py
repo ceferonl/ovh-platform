@@ -336,3 +336,67 @@ def test_section_missing_heading_raises() -> None:
     """A heading that is not in the text raises KeyError."""
     with pytest.raises(KeyError):
         _section("## A\n", "## B")
+
+
+QUESTION_HEADINGS = (
+    "### Welk onderdeel ontsluit welk type bron?",
+    "### Wie houdt de stand per bron bij, en wat gebeurt er na een storing?",
+    "### Hoe gaat één wijziging naar Bronze en naar de servicebus?",
+    "### Hoort batch-ingestie met dlt bij de ontsluitingslaag of bij het lakehouse?",
+    "### Wanneer gaat een koppeling via het lakehouse, en wanneer direct?",
+)
+DECISION_COLUMNS = ["Type koppeling", "Stroom", "Onderdeel van de ontsluitingslaag", "Waarom", "Status"]
+MIN_DECISION_ROWS = 11
+DECISION_HEADING = "## Beslistabel"
+NOT_BUILT_HEADING = "## Wat niet gebouwd is"
+STATUS_PREFIX = "Status:"
+LIST_ITEM_PREFIX = "- "
+TABLE_SEPARATOR = re.compile(r"\|(?:\s*:?-+:?\s*\|)+")
+
+
+def _first_table(text: str) -> list[list[str]]:
+    """Return the cell texts of the first Markdown table in the text, without its separator row.
+
+    Raises:
+        ValueError: If the text holds no table.
+    """
+    rows: list[list[str]] = []
+    for line in (line.strip() for line in text.splitlines()):
+        if not line.startswith("|"):
+            if rows:
+                break
+            continue
+        if not TABLE_SEPARATOR.fullmatch(line):
+            rows.append([cell.strip() for cell in line.strip("|").split("|")])
+    if not rows:
+        msg = f"no table in: {text[:80]!r}"
+        raise ValueError(msg)
+    return rows
+
+
+def test_first_table_skips_separator() -> None:
+    """The first table comes back without its separator row and stops at a blank line."""
+    sample = "intro\n\n| A | B |\n|:---|:---|\n| x | |\n\n| C |\n"
+    assert _first_table(sample) == [["A", "B"], ["x", ""]]
+
+
+@pytest.mark.parametrize("heading", QUESTION_HEADINGS)
+def test_question_has_status_and_path(page_text: str, heading: str) -> None:
+    """Each question has a 'Status:' line and at least one existing path."""
+    section = _section(page_text, heading)
+    assert any(line.startswith(STATUS_PREFIX) for line in section.splitlines())
+    assert any((REPO_ROOT / path).exists() for path in _path_tokens(section))
+
+
+def test_decision_table_shape(page_text: str) -> None:
+    """The decision table has the five columns of spec §6, 11+ rows, no empty cell."""
+    header, *rows = _first_table(_section(page_text, DECISION_HEADING))
+    assert header == DECISION_COLUMNS
+    assert len(rows) >= MIN_DECISION_ROWS
+    assert [row for row in rows if len(row) != len(header) or not all(row)] == []
+
+
+def test_not_built_section_lists_items(page_text: str) -> None:
+    """The not-built section is a list with at least one item."""
+    section = _section(page_text, NOT_BUILT_HEADING)
+    assert any(line.startswith(LIST_ITEM_PREFIX) for line in section.splitlines())
