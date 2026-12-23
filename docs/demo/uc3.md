@@ -138,6 +138,30 @@ Draai de test op de Beelink zo.
 SRDP_PAD_D_UC3=1 SRDP_UC3_RUNNER=beelink uv run pytest tests/integration/test_uc3_replay.py -v
 ```
 
+## Monitoring
+
+Het dashboard `Pad D: API gateway` op `https://<domein>/grafana/` toont de leveringen van UC3 in drie panels.
+De sectie "Monitoring" in `docs/demo/api-gateway.md` beschrijft het dashboard.
+Prometheus schraapt de metrics van `uc3-camel` over het netwerk `uc3-metrics`.
+Dat netwerk heeft alleen `prometheus` en `uc3-camel` als lid, dus Prometheus ziet geen Kafka, Postgres of SFTP.
+
+De panels gebruiken deze betekenissen.
+
+| Begrip | Betekenis |
+|---|---|
+| Geslaagd | Een CSV-bestand staat op SFTP en de levering is vastgelegd. |
+| Mislukt | Een gold-event komt in `uc3-dead`, na alle pogingen of direct bij een configuratiefout. |
+| Dead letter | `uc3-dead` heeft het bericht met succes naar `srdp.uc3.dlt` geschreven. |
+| Doorlooptijd | De tijd van de ontvangst van het gold-event in `uc3-gold-event` tot het vastleggen van het bestand, met de pogingen erbij. |
+
+De panels `UC3 deliveries` en `UC3 delivery time (mean)` tonen een venster van 5 minuten.
+Het panel `UC3 dead letters` toont het totaal sinds de start van `uc3-camel`.
+
+Er zijn twee grenzen.
+
+- Prometheus schraapt `uc3-replay` niet, dus een replay telt niet mee in de panels.
+- Een herstart van `uc3-camel` zet de tellers op nul, terwijl `srdp.uc3.dlt` de berichten 30 dagen bewaart.
+
 ## Grens: een afnemer die bestanden weghaalt
 
 De demo-ontvanger laat elk bestand staan.
