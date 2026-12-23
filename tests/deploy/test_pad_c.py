@@ -344,7 +344,9 @@ def test_padc_access_fails_on_plan_s3_error(sandbox: Sandbox) -> None:
     assert "TF_VAR_state_bucket is set" in result.stderr
 
 
-@pytest.mark.parametrize("recipe", ["padc-plan", "padc-apply", "padc-access", "padc-bootstrap", "padc-use-kubeconfig"])
+@pytest.mark.parametrize(
+    "recipe", ["padc-plan", "padc-apply", "padc-access", "padc-bootstrap", "padc-use-kubeconfig", "padc-secrets"]
+)
 def test_padc_recipe_rejects_unknown_env(sandbox: Sandbox, recipe: str) -> None:
     """An env outside dev, stage and prod stops the recipe before tofu runs."""
     result = sandbox.just(recipe, "test")
@@ -352,7 +354,9 @@ def test_padc_recipe_rejects_unknown_env(sandbox: Sandbox, recipe: str) -> None:
     assert not sandbox.log
 
 
-@pytest.mark.parametrize("recipe", ["padc-access", "padc-bootstrap", "padc-use-kubeconfig", "prod-bootstrap"])
+@pytest.mark.parametrize(
+    "recipe", ["padc-access", "padc-bootstrap", "padc-use-kubeconfig", "prod-bootstrap", "padc-secrets"]
+)
 def test_padc_recipes_write_private_files(recipe: str) -> None:
     """Each recipe that writes state or keys sets umask 077."""
     just = shutil.which("just")
@@ -384,6 +388,26 @@ def test_padc_recipe_uses_its_account(
         assert (call["client"], call["aws"]) == (client, aws), call
         assert call["other"] == "|||", call
         assert call["ambient"] == "", call
+
+
+STUB_UV = """echo "uv=$* client=$OVH_CLIENT_ID okms=$OKMS_ID" \
+  "other=$OVH_PLAN_CLIENT_ID|$TF_VAR_eso_okms_token|$AWS_ACCESS_KEY_ID|$OVH_CONSUMER_KEY" >> "$LOG"
+"""
+OKMS_SECRETS = "OKMS_ID=okms-test\nOKMS_REST_ENDPOINT=https://okms.example\nTF_VAR_eso_okms_token=eso-token\n"
+
+
+def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
+    """padc-secrets runs with the apply keys and the OKMS ID, without plan, S3, ESO or ambient keys."""
+    stub = sandbox.root / "uv"
+    stub.write_text(f"#!/bin/sh\n{STUB_UV}")
+    stub.chmod(0o755)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
+    result = sandbox.just("padc-secrets", "dev", extra_env=AMBIENT)
+    assert result.returncode == 0, result.stderr
+    (line,) = [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
+    assert f"{sandbox.cfg}/ovhcloud-padc-dns.secrets" in line
+    assert "-m srdp.setup.okms_secrets dev " in line
+    assert f"client={APPLY_ID} okms=okms-test other=|||" in line
 
 
 def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
