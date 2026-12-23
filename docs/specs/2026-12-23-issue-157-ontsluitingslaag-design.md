@@ -77,6 +77,7 @@ Platen buiten de repo zijn voor deze spec niet bekeken.
 | `docs/reference/keuzes-nu-en-later.md:34` | "Uit te werken in #157" | verwijzing naar de nieuwe pagina, met de status uit §2.1 |
 | `docs/reference/keuzes-nu-en-later.md:118` | Camel is "gepland in #98" | Camel draait sinds #103 voor SOAP, en de levering volgt in #98 |
 | `docs/demo/draaiboek.md:129-130`, `:381`, `:471`, `:607` | CDC stopt in Silver en verwijderde records komen niet in Gold | de stroom loopt sinds #150 door tot Gold en de API, en de rij op `:381` vervalt |
+| `tests/docs/test_draaiboek.py:354` | `test_required_spoken_lines` eist het woord "zilver" in de gesproken tekst van SB-1 | de assertie eist "goud", omdat de nieuwe tekst van SB-1 zegt dat CDC doorloopt tot Gold *(eigen keuze na spec-review, r1-f1)* |
 
 De volgende platen tekenen ook een directe pijl en blijven staan.
 
@@ -90,7 +91,8 @@ De oude specs blijven ook staan, omdat ze het ontwerp van hun eigen moment vastl
 De tabel in `docs/demo/draaiboek.md:371-381` noemt meer gevolgen van #150, zoals de vervallen CDC-job en andere query's.
 Die stappen vallen buiten #157, want ze vragen een nieuwe doorloop van de demo.
 Ze staan nu verouderd op `main`, en #148 is gesloten.
-Er is dus een eigen issue voor nodig, en deze spec maakt dat niet aan.
+Er is dus een eigen issue voor nodig.
+De bouwer van #157 opent dat issue en verwijst ernaar onder de tabel in het draaiboek *(eigen keuze na spec-review, r1-f7)*.
 
 ## 3. Voorlopige antwoorden op de vijf vragen
 
@@ -114,10 +116,10 @@ De tekst zegt daarom expliciet dat de Debezium-stroom van de demo geen bewijs is
 
 | Schakel | Waar de stand staat | Na een storing | Status en bewijs |
 |:---|:---|:---|:---|
-| Bron naar Debezium | het replicatieslot `hr_cdc` in de bron, en het topic `hr-cdc.connect-offsets` | Debezium leest verder vanaf de laatste stand. Houdt het slot meer dan 1 GB WAL vast, dan vervalt het en volgt een nieuwe snapshot. Een DELETE uit die periode ontbreekt dan. | gebouwd, zonder test op het herstel: `start.sh:18-24`, `:47-49`, `deploy/docker/docker-compose.hhs.yml:43-46`. Het herstel staat in `docs/demo/beelink-runbook.md` onder "Een vervallen slot" |
+| Bron naar Debezium | het replicatieslot `hr_cdc` in de bron, en het topic `hr-cdc.connect-offsets` | Debezium leest verder vanaf de laatste stand. Houdt het slot meer dan 1 GB WAL vast, dan vervalt het. De connector faalt dan, en de healthcheck van `srdp-kafka-connect` wordt `unhealthy`. Het herstel is handwerk: een beheerder verwijdert het slot en start de stack opnieuw, en daarna maakt Debezium een nieuw slot en een nieuwe snapshot. Een rij die tijdens de storing verdween, krijgt geen DELETE-event en blijft in Silver, Gold en de API actueel. | gebouwd, met handmatig herstel en zonder test daarop: `start.sh:18-24`, `:47-49`, `deploy/docker/docker-compose.hhs.yml:43-46`. Het herstel staat in `docs/demo/beelink-runbook.md` onder "Een vervallen slot" |
 | Kafka naar Bronze | de volgende offset per partitie in de resource-state van dlt | de volgende run leest vanaf die offset. De consumer legt zelf geen offset vast in Kafka | gebouwd: `cdc.py:237-238`, `:318-325`, `tests/projects/hhs_hr/etl/test_cdc_assets.py:98` |
 | Bron naar Bronze met dlt | de hoogste geladen `mutatiedatum` in de state van dlt | de volgende run vraagt alleen nieuwere rijen op | gebouwd: `ingest.py:85-102`, `:121-128`, `tests/projects/hhs_hr/etl/test_ingest.py:97` |
-| SOAP naar Kafka | Camel bewaart geen stand | de afzender krijgt een fout en moet het bericht opnieuw sturen. Camel bevestigt pas na de schrijfactie op Kafka. Een dubbel bericht houdt dezelfde `ce_id`, en de afnemer ontdubbelt | gebouwd: `soap-contractmutatie.camel.yaml:69-74`, `SoapRouteTest.java:304`. `tests/integration/test_soap_contractmutatie.py:370` dekt de uitval van Kafka, en draait alleen tegen een stack |
+| SOAP naar Kafka | Camel bewaart geen stand | de afzender krijgt een fout en moet het bericht opnieuw sturen. Camel bevestigt pas na de schrijfactie op Kafka. Een dubbel bericht houdt dezelfde `ce_id`. Ontdubbelen door de afnemer is niet gebouwd, want er is geen afnemer *(eigen keuze na spec-review, r1-f8)* | gebouwd tot en met Kafka: `soap-contractmutatie.camel.yaml:69-74`, `SoapRouteTest.java:304`. `tests/integration/test_soap_contractmutatie.py:370` dekt de uitval van Kafka, en draait alleen tegen een stack |
 | Goudevent naar de listener | de offset van de consumer group `gold-event-listener` in Kafka | de listener haalt gemiste events in, zolang het topic ze bewaart: zeven dagen of 64 MiB | gebouwd: `event_listener.py:64-66`, `:94`, `hhs-kafka-init.sh:35-37` |
 | Goudevent naar CSV | een watermerk en een leverrij in de database `uc3` | vijf pogingen, daarna de dead-letter-topic en een replay | niet gebouwd op `main`, wel in PR #216 |
 
@@ -274,7 +276,9 @@ P1 bevat in elk geval deze pijlen.
 - Een pijl volgt de richting van de data, ook als de ontvanger de data ophaalt.
 - Een doorgetrokken lijn is gebouwd, en een gestreepte lijn is niet gebouwd. Een stroom die deels gebouwd is, heeft beide soorten lijnen.
 - Pad A en pad D draaien nooit tegelijk. De legenda van P1 en P2 zegt dat.
+- De legenda is Markdown-tekst direct onder het Mermaid-blok, en geen node in het blok *(eigen keuze na spec-review, r1-f5)*.
 - Elke pijl staat op een eigen regel, met één begin en één einde. De ketting `a --> b --> c` en het teken `&` zijn niet toegestaan.
+- Een pijl heeft een van vier vormen: `a --> b`, `a -- "tekst" --> b`, `a -.-> b` of `a -. "tekst" .-> b`. Andere Mermaid-verbindingen, zoals `---`, `<-->`, `==>`, `--o`, `--x` en `-->|tekst|`, zijn niet toegestaan *(eigen keuze na spec-review, r1-f3)*.
 - Elke node-id begint met de afkorting van zijn groep uit de tabel hieronder.
 
 | Groep | Prefix |
@@ -287,6 +291,7 @@ P1 bevat in elk geval deze pijlen.
 | OEAPI-router | `api_` |
 | gateway | `gw_` |
 | levering met Camel | `out_` |
+| rapportage, zoals het HR-rapport in Streamlit | `rpt_` |
 | afnemer | `dst_` |
 
 ### 5.3 De controle
@@ -296,16 +301,16 @@ Een extra afhankelijkheid is niet nodig.
 
 | Controle | Faalt als |
 |:---|:---|
-| Vorm | een regel met een pijl niet aan de tekenregels voldoet, of een node een onbekende prefix heeft |
+| Vorm | een regel met een pijl niet aan de tekenregels voldoet, of een node een onbekende prefix heeft. Een regel in een Mermaid-blok heeft een pijl als zij buiten aanhalingstekens `--`, `==`, `-.`, `<-` of `~~~` bevat |
 | Bronpijl | een pijl vanaf `src_` ergens anders uitkomt dan bij `con_` |
 | Terugweg | een pijl uitkomt bij `src_` |
 | Volledigheid | P1 een van de groepen `src_`, `con_`, `bus_`, `lh_`, `ods_`, `gw_` of `dst_` mist, of de pagina geen vijf platen heeft |
-| Platformoverzicht | in `docs/02-platform-overview.md` een pijl vanaf `sources` ergens anders uitkomt dan bij het blok van de ontsluitingslaag, of zo'n pijl ontbreekt |
-| Verwijzingen | een bestandspad in de pagina niet bestaat |
+| Platformoverzicht | in `docs/02-platform-overview.md` een pijl vanaf `sources` ergens anders uitkomt dan bij het nieuwe blok `access`, of zo'n pijl ontbreekt *(eigen keuze na spec-review, r1-f6)* |
+| Verwijzingen | een bestandspad in de pagina niet bestaat. Een bestandspad is een token tussen backticks dat een `/` bevat, zodat topic- en assetnamen zoals `srdp.hr.contract.changed` buiten de controle vallen |
 | Stromen | een van de vier koppen van de stromen ontbreekt, of er geen plaat onder staat |
-| Vragen | een van de vijf vraagkoppen ontbreekt, of er geen statusregel en geen bestaand pad onder staat |
+| Vragen | een van de vijf vraagkoppen ontbreekt, of er onder de kop geen regel staat die begint met `Status:`, of er onder de kop geen bestaand pad staat |
 | Beslistabel | de tabel minder dan elf rijen heeft, andere kolommen heeft dan §6, of een lege cel bevat |
-| Zelftest | de controle een ingebouwd fout voorbeeld goedkeurt: `src_` naar `lh_`, `src_` naar `gw_`, een ketting en een pijl met `&` |
+| Zelftest | de controle een ingebouwd fout voorbeeld goedkeurt: `src_` naar `lh_`, `src_` naar `gw_`, een ketting, een pijl met `&`, en de vormen `---`, `<-->`, `==>` en `-->|tekst|` |
 
 De vormcontrole maakt de bronpijlcontrole betrouwbaar.
 Zonder haar zou een pijl in een andere notatie ongezien blijven.
@@ -354,6 +359,7 @@ De pull request noemt die controle.
 ## 8. Andere bestanden
 
 - `docs/02-platform-overview.md`, `docs/reference/keuzes-nu-en-later.md` en `docs/demo/draaiboek.md` volgens §2.3. De bouwer draait daarna ook `uv run pytest tests/docs/`.
+- `tests/docs/test_draaiboek.py`: de assertie op SB-1 in `test_required_spoken_lines` volgens §2.3.
 - `CLAUDE.md`: een regel voor de nieuwe pagina bij de referenties.
 - `DEMO-CHANGES.md`: een rij voor de pagina met de test, en een rij voor `docs/02-platform-overview.md`, omdat dat een SRDP-bestand is.
 - `zensical.toml` verandert niet, want de andere pagina's in `docs/reference/` staan ook niet in de navigatie.
@@ -364,6 +370,7 @@ De bouw van #157 hoeft niet op #216 te wachten.
 Is #216 bij de bouw gemerged, dan zijn de lijnen van de levering doorgetrokken en verwijst de tekst naar de code op `main`.
 Is #216 nog open, dan blijven de lijnen gestreept en noemt de tekst #98.
 In dat geval werkt de pull request die als laatste merget de pagina bij.
+De bouwer van #157 zet daarom een comment op PR #216 met de pagina, de gestreepte lijnen en de rij van de beslistabel die dan veranderen *(eigen keuze na spec-review, r1-f4)*.
 
 ## 10. Buiten scope
 
