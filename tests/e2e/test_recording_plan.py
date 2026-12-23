@@ -232,3 +232,53 @@ def test_check_gateway_fails_on_fte() -> None:
 def test_employee_summary_matches_jq() -> None:
     """The summary holds medewerker, naam and fte of each item."""
     assert employee_summary([_item()]) == [{"medewerker": "100042", "naam": "Synthetisch", "fte": 1.0}]
+
+
+def test_check_gateway_fails_on_wrong_code() -> None:
+    """One item for another employee fails."""
+    with pytest.raises(RecordingCheckError):
+        check_gateway([_item("100043")])
+
+
+def test_check_layers_fails_on_bronze() -> None:
+    """A bronze frame with one row fails."""
+    with pytest.raises(RecordingCheckError):
+        check_layers(_two_versions().head(1), _two_versions(), _q4())
+
+
+def test_check_layers_fails_on_silver() -> None:
+    """A silver frame with the wrong fte fails."""
+    silver = pl.DataFrame({"fte": [Decimal("0.6"), Decimal("0.8")]})
+    with pytest.raises(RecordingCheckError):
+        check_layers(_two_versions(), silver, _q4())
+
+
+def test_check_quarantine_fails_on_wrong_rules() -> None:
+    """Three rows with a wrong rule fail."""
+    q5 = _q5().with_columns(rejection_rule=pl.Series(["fte_missing", "end_before_start", "other"]))
+    with pytest.raises(RecordingCheckError):
+        check_quarantine(q5, _warn())
+
+
+def test_check_quarantine_fails_on_row_count() -> None:
+    """Two rows fail."""
+    with pytest.raises(RecordingCheckError):
+        check_quarantine(_q5().head(2), _warn())
+
+
+def test_check_quarantine_fails_on_severity() -> None:
+    """A failing check with severity ERROR fails."""
+    with pytest.raises(RecordingCheckError):
+        check_quarantine(_q5(), CheckExecution(run_id="r1", success=False, severity="ERROR"))
+
+
+def test_check_start_fails_on_two_rows() -> None:
+    """Q1 with two rows fails."""
+    with pytest.raises(RecordingCheckError):
+        check_start(pl.concat([_q1(), _q1()]))
+
+
+def test_check_start_fails_when_not_current() -> None:
+    """Q1 with is_current false fails."""
+    with pytest.raises(RecordingCheckError):
+        check_start(_q1().with_columns(is_current=pl.Series([False])))

@@ -22,7 +22,6 @@ GATEWAY_COMMAND = (
 JQ_FILTER = '.items[] | {medewerker: .primaryCode.code, naam: .displayName, fte: .ext["x-ceda-hr"].fte}'
 
 EXPECTED_REJECTION_RULES = ("cost_centre_unknown", "end_before_start", "fte_missing")
-EXPECTED_QUARANTINE_ROWS = 3
 GATEWAY_EMPLOYEE_CODE = "100042"
 WARN_SEVERITY = "WARN"
 MONTHS_NL = (
@@ -317,7 +316,7 @@ def check_start(q1: pl.DataFrame) -> str:
         RecordingCheckError: Q1 does not show one current version with fte 0.6.
     """
     fte = _fte_values(q1, "Q1")
-    if q1.height != 1 or not _same_number(fte[0], MUTATION_FTE_BEFORE) or q1["is_current"].to_list() != [True]:
+    if q1.height != 1 or not _same_number(fte[0], MUTATION_FTE_BEFORE) or q1["is_current"][0] is not True:
         msg = f"Q1 must give one current row with fte {MUTATION_FTE_BEFORE}, got {q1.rows()}"
         raise RecordingCheckError(msg)
     return f"DP-1: contract {MUTATION_CONTRACT_ID} has one current version with fte {MUTATION_FTE_BEFORE}."
@@ -388,7 +387,7 @@ def check_quarantine(q5: pl.DataFrame, check: CheckExecution) -> str:
         msg = f"the quarantine check must warn, got success={check.success} severity={check.severity}"
         raise RecordingCheckError(msg)
     rules = sorted(q5["rejection_rule"].to_list())
-    if q5.height != EXPECTED_QUARANTINE_ROWS or tuple(rules) != EXPECTED_REJECTION_RULES:
+    if tuple(rules) != EXPECTED_REJECTION_RULES:
         msg = f"Q5 must give the rules {EXPECTED_REJECTION_RULES}, got {rules}"
         raise RecordingCheckError(msg)
     if MUTATION_CONTRACT_ID in q5["contract_id"].to_list():
