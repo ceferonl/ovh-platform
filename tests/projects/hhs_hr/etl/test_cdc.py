@@ -20,9 +20,9 @@ def _messages(table: str) -> list[tuple[bytes, bytes]]:
 
 def test_snapshot_row_keeps_after_values():
     """A snapshot event gives the row of `after` with op r, LSN and position."""
-    key, value = _messages("employee")[0]
+    _, value = _messages("employee")[0]
 
-    row = parse_change(key, value, partition=0, offset=7)
+    row = parse_change(value, "employee_id", partition=0, offset=7)
 
     assert row["employee_id"] == "100001"
     assert row["achternaam"] == "Jansen"
@@ -35,9 +35,9 @@ def test_snapshot_row_keeps_after_values():
 
 def test_logical_types_are_converted():
     """Debezium dates, decimals and zoned timestamps become date, Decimal and datetime."""
-    key, value = _messages("contract")[0]
+    _, value = _messages("contract")[0]
 
-    row = parse_change(key, value, partition=0, offset=0)
+    row = parse_change(value, "contract_id", partition=0, offset=0)
 
     assert row["fte"] == Decimal("0.6000")
     assert row["startdatum"] == date(2020, 1, 1)
@@ -45,10 +45,10 @@ def test_logical_types_are_converted():
 
 
 def test_delete_takes_only_the_key():
-    """A delete has the key from the message key and null for every other column."""
-    key, value = _messages("employee")[3]
+    """A delete has the key column from `before` and null for every other column."""
+    _, value = _messages("employee")[3]
 
-    row = parse_change(key, value, partition=0, offset=3)
+    row = parse_change(value, "employee_id", partition=0, offset=3)
 
     assert row["_cdc_op"] == "d"
     assert row["employee_id"] == "999001"
@@ -56,18 +56,40 @@ def test_delete_takes_only_the_key():
     assert row["mutatiedatum"] is None
 
 
+def test_delete_with_only_key_in_before():
+    """A delete of a dropped table, with nulls beside the key in `before`, gives the key."""
+    envelope = json.loads(_messages("employee")[3][1])
+    before = envelope["payload"]["before"]
+    envelope["payload"]["before"] = dict.fromkeys(before) | {"employee_id": "999001"}
+
+    row = parse_change(json.dumps(envelope).encode(), "employee_id", partition=0, offset=3)
+
+    assert row["employee_id"] == "999001"
+    assert row["voornaam"] is None
+
+
+def test_delete_without_key_is_refused():
+    """A delete without the key column in `before` raises with the position of the message."""
+    envelope = json.loads(_messages("employee")[3][1])
+    envelope["payload"]["before"] = None
+
+    with pytest.raises(ValueError, match="offset 3"):
+        parse_change(json.dumps(envelope).encode(), "employee_id", partition=0, offset=3)
+
+
 def test_unknown_op_is_refused():
     """An op outside r, c, u and d raises with the position of the message."""
-    key, value = _messages("employee")[1]
-    envelope = json.loads(value)
+    envelope = json.loads(_messages("employee")[1][1])
     envelope["payload"]["op"] = "t"
 
     with pytest.raises(ValueError, match="offset 5"):
-        parse_change(key, json.dumps(envelope).encode(), partition=0, offset=5)
+        parse_change(json.dumps(envelope).encode(), "employee_id", partition=0, offset=5)
 
 
 def _employee_changes() -> pl.DataFrame:
-    rows = [parse_change(key, value, partition=0, offset=i) for i, (key, value) in enumerate(_messages("employee"))]
+    rows = [
+        parse_change(value, "employee_id", partition=0, offset=i) for i, (_, value) in enumerate(_messages("employee"))
+    ]
     return pl.DataFrame(rows)
 
 

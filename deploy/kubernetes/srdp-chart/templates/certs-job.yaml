@@ -1,3 +1,4 @@
+{{- if (index .Values "zitadel-db").enabled }}
 # original: https://github.com/zitadel/zitadel-charts/blob/main/examples/2-postgres-secure/certs-job.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -175,3 +176,4 @@ spec:
         - name: secret
           emptyDir:
             medium: Memory
+{{- end }}

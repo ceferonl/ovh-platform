@@ -92,3 +92,34 @@ output "mesh_router_private_ip" {
   description = "Private IPv4 address of the mesh router, null without mesh_router."
   value       = one(module.mesh_router[*].private_ip)
 }
+
+output "postgres_host" {
+  description = "Private host of the managed PostgreSQL, for the external Postgres values."
+  value       = module.postgres.host
+}
+
+output "postgres_port" {
+  description = "Port of the managed PostgreSQL."
+  value       = module.postgres.port
+}
+
+output "postgres_admin_user" {
+  description = "Admin role of the managed PostgreSQL, for the Secret srdp-postgres."
+  value       = module.postgres.admin_user
+}
+
+output "postgres_admin_password" {
+  description = "Admin password of the managed PostgreSQL, for the Secret srdp-postgres."
+  value       = module.postgres.admin_password
+  sensitive   = true
+}
+
+output "postgres_ca_certificate" {
+  description = "CA certificate of the managed PostgreSQL."
+  value       = module.postgres.ca_certificate
+}
+
+output "postgres_network_type" {
+  description = "Network type of the managed PostgreSQL, private when it sits on the subnet."
+  value       = module.postgres.network_type
+}
