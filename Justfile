@@ -1098,6 +1098,37 @@ netproef-watch:
 	date -u +%Y-%m-%dT%H:%M:%SZ
 	if diff <(grep -v '^srdp_not_running' "$base") <(grep -v '^srdp_not_running' <<< "$now") && [ "$n" -le "$b" ]; then echo "dev unchanged, srdp pods not running: $n (baseline $b)"; else echo "dev CHANGED, srdp pods not running: $n (baseline $b): stop and clean up" >&2; exit 1; fi
 
+# Netwerkproef (#274): plan the subnet of dev in four variants (base, pool, route, both) in a temporary copy of pad-c, with the plan account and without a state lock. Shows the actions on module.network and changes nothing.
+netproef-dev-plan:
+	#!/usr/bin/env bash
+	env=dev
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	export OVH_ENDPOINT=ovh-eu
+	export OVH_CLIENT_ID="${OVH_PLAN_CLIENT_ID:?OVH_PLAN_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_PLAN_CLIENT_SECRET:?OVH_PLAN_CLIENT_SECRET missing in $secrets, run padc-access}"
+	export AWS_ACCESS_KEY_ID="${PADC_PLAN_S3_ACCESS_KEY_ID:?PADC_PLAN_S3_ACCESS_KEY_ID missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${PADC_PLAN_S3_SECRET_ACCESS_KEY:?PADC_PLAN_S3_SECRET_ACCESS_KEY missing in $secrets, run padc-access}"
+	unset TF_VAR_integration_eso_okms_token OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT
+	cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"
+	root="$work/pad-c/envs/dev"
+	override="$work/pad-c/modules/network/zz_netproef_override.tf"
+	pool='allocation_pools = [{ start = "10.10.0.2", end = "10.10.11.254" }]'
+	route='host_routes = [{ destination = "10.10.16.0/20", next_hop = "10.10.15.1" }]'
+	tofu -chdir="$root" init -reconfigure -input=false -backend-config="$cfg/ovhcloud-dev-backend.hcl" >&2
+	# The plan file and the plan text hold values of dev, so only the actions reach the terminal.
+	show_plan() {
+	  if [ $# -gt 1 ]; then { echo 'resource "ovh_cloud_network_private_vrack_subnet" "this" {'; printf '  %s\n' "${@:2}"; echo '}'; } > "$override"; fi
+	  tofu -chdir="$root" plan -lock=false -input=false -no-color -out="$work/$1.tfplan" > "$work/$1.log"
+	  echo "== $1"
+	  tofu -chdir="$root" show -json "$work/$1.tfplan" | jq -r '[.resource_changes[]? | select((.address | startswith("module.network.")) and .change.actions != ["no-op"])] | if length == 0 then "no change on module.network" else .[] | "\(.address) \(.change.actions | join("/")) replace_paths=\(.change.replace_paths // [] | tojson)" end'
+	}
+	show_plan base
+	show_plan pool "$pool"
+	show_plan route "$route"
+	show_plan both "$pool" "$route"
+
 # Delta Lake spike (#248): run spike.py against the local S3 store or the prefix delta-spike/ in the bucket of #94 (target local or ovh)
 delta-spike-run target:
 	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner {{target}}

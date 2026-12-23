@@ -1,5 +1,6 @@
 """Check the network trial (#274) OpenTofu roots and recipes offline, without credentials."""
 
+import json
 import os
 import re
 import shutil
@@ -16,6 +17,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 NETPROEF_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "netproef"
 ACCESS_DIR = NETPROEF_DIR / "access"
 STATE_DIR = "$HOME/.config/srdp-hhs"
+
+PLAN_KEYS = {
+    "OVH_PLAN_CLIENT_ID": "x",
+    "OVH_PLAN_CLIENT_SECRET": "x",
+    "PADC_PLAN_S3_ACCESS_KEY_ID": "x",
+    "PADC_PLAN_S3_SECRET_ACCESS_KEY": "x",
+}
+# Logs each call and the override of each plan, and answers `show` with a fixed plan.
+FAKE_TOFU = """#!/usr/bin/env bash
+root="${1#-chdir=}"
+echo "$*" >> "$FAKE_LOG/argv"
+case "$2" in
+  plan) { echo "--"; cat "$root/../../modules/network/zz_netproef_override.tf" 2>/dev/null || true; } >> "$FAKE_LOG/overrides" ;;
+  show) cat "$FAKE_LOG/show.json" ;;
+esac
+"""
+FAILING_TOFU = """#!/usr/bin/env bash
+[ "$2" != plan ] || { echo "Error: denied" >&2; exit 1; }
+"""
 
 
 def policy_block(name: str) -> str:
@@ -60,6 +80,15 @@ def write_secrets(home: Path, name: str, **values: str) -> None:
     cfg = home / ".config" / "srdp-hhs"
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / name).write_text("".join(f"{key}={value}\n" for key, value in values.items()))
+
+
+def fake_command(home: Path, name: str, script: str) -> str:
+    """Write an executable to a temporary bin directory and return the PATH that finds it first."""
+    fake_bin = home / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    (fake_bin / name).write_text(script)
+    (fake_bin / name).chmod(0o755)
+    return f"{fake_bin}:{os.environ['PATH']}"
 
 
 def test_access_root_has_no_vrack_right() -> None:
@@ -127,3 +156,66 @@ def test_netproef_tofu_tests_pass() -> None:
         result = run_tofu(stack, "test")
         assert result.returncode == 0, result.stdout + result.stderr
         assert re.search(rf"\b{passed} passed\b", result.stdout), result.stdout
+
+
+def test_dev_plan_works_on_a_copy_only() -> None:
+    """The recipe never applies, and every tofu call runs in the temporary copy."""
+    recipe = run_just("--show", "netproef-dev-plan").stdout
+    assert not re.search(r"\bapply\b", recipe)
+    assert "work=$(mktemp -d)" in recipe
+    assert 'cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"' in recipe
+    assert 'root="$work/pad-c/envs/dev"' in recipe
+    calls = re.findall(r"\btofu (\S+) (\S+)", recipe)
+    assert {target for target, _ in calls} == {'-chdir="$root"'}
+    assert {command for _, command in calls} == {"init", "plan", "show"}
+
+
+def test_dev_plan_runs_four_variants(tmp_path: Path) -> None:
+    """Base, pool, route and both each get a plan without a lock, and only actions are printed."""
+    write_secrets(tmp_path, "ovhcloud-dev.secrets", **PLAN_KEYS)
+    log, temp = tmp_path / "log", tmp_path / "temp"
+    log.mkdir()
+    temp.mkdir()
+    subnet = "module.network.ovh_cloud_network_private_vrack_subnet.this"
+    change = {"actions": ["delete", "create"], "replace_paths": [["cidr"]], "after": {"name": "hidden-value"}}
+    changes = [
+        {"address": subnet, "change": change},
+        {"address": "module.network.ovh_cloud_gateway.this", "change": {"actions": ["no-op"]}},
+        {"address": "module.cluster.ovh_cloud_project_kube.this", "change": change},
+    ]
+    (log / "show.json").write_text(json.dumps({"resource_changes": changes}))
+    path = fake_command(tmp_path, "tofu", FAKE_TOFU)
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": path, "TMPDIR": str(temp), "FAKE_LOG": str(log)}
+
+    result = run_just("netproef-dev-plan", env=env)
+
+    assert result.returncode == 0, result.stderr
+    line = f'{subnet} delete/create replace_paths=[["cidr"]]'
+    assert result.stdout.splitlines() == ["== base", line, "== pool", line, "== route", line, "== both", line]
+    argv = (log / "argv").read_text().splitlines()
+    assert all(call.startswith(f"-chdir={temp}/") for call in argv)
+    plans = [call for call in argv if " plan " in call]
+    assert len(plans) == 4
+    assert all("-lock=false" in call for call in plans)
+    base, pool, route, both = (log / "overrides").read_text().split("--\n")[1:]
+    pool_line = 'allocation_pools = [{ start = "10.10.0.2", end = "10.10.11.254" }]'
+    route_line = 'host_routes = [{ destination = "10.10.16.0/20", next_hop = "10.10.15.1" }]'
+    assert base == ""
+    assert (pool_line in pool, route_line in pool) == (True, False)
+    assert (pool_line in route, route_line in route) == (False, True)
+    assert (pool_line in both, route_line in both) == (True, True)
+    assert not list(temp.glob("tmp.*"))
+
+
+def test_dev_plan_stops_on_failed_plan(tmp_path: Path) -> None:
+    """A failed plan gives a non-zero exit code, and the copy is removed."""
+    write_secrets(tmp_path, "ovhcloud-dev.secrets", **PLAN_KEYS)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    path = fake_command(tmp_path, "tofu", FAILING_TOFU)
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": path, "TMPDIR": str(temp)}
+    result = run_just("netproef-dev-plan", env=env)
+    assert result.returncode == 1
+    assert "Error: denied" in result.stderr
+    assert "==" not in result.stdout
+    assert not list(temp.glob("tmp.*"))
