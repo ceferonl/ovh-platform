@@ -29,6 +29,8 @@ spec:
   # The setup Job and the Dagster run launcher wait on each other, so Flux must not wait for ready pods.
   install:
     disableWait: true
+    remediation:
+      retries: 3
   upgrade:
     disableWait: true
   valuesFrom:

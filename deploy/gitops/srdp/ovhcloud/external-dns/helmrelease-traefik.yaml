@@ -8,6 +8,12 @@ metadata:
 spec:
   releaseName: external-dns-traefik
   interval: 30m
+  dependsOn:
+    - name: srdp
+      namespace: srdp
+  install:
+    remediation:
+      retries: 3
   chart:
     spec:
       chart: external-dns

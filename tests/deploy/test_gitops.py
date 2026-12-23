@@ -348,3 +348,34 @@ def test_dns_key_from_external_secret(env: str) -> None:
     )
     assert secret["metadata"]["namespace"] == "external-dns"
     assert secret["spec"]["dataFrom"] == [{"extract": {"key": "srdp/srdp-external-dns"}}]
+
+
+INSTALL_RETRIES = 3
+
+
+def dns_releases(env: str) -> dict[str, dict]:
+    """Return both external-dns HelmReleases of a leaf, keyed by instance."""
+    releases = {d["metadata"]["name"]: d for d in dns_docs(env) if d.get("kind") == "HelmRelease"}
+    return {i: releases[f"external-dns-{i}"] for i in DNS_RELEASES}
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_dns_traefik_waits_for_srdp(env: str) -> None:
+    """The traefik-proxy instance starts after SRDP, which brings the Traefik CRDs."""
+    release = dns_releases(env)["traefik"]
+    assert release["spec"]["dependsOn"] == [{"name": "srdp", "namespace": "srdp"}]
+    assert built_release(env)["metadata"]["name"] == "srdp"
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_dns_releases_retry_install(env: str) -> None:
+    """Both external-dns releases retry a failed install."""
+    for release in dns_releases(env).values():
+        assert release["spec"]["install"]["remediation"]["retries"] == INSTALL_RETRIES
+
+
+def test_srdp_release_retries_install() -> None:
+    """The SRDP release retries a failed install and keeps the wait off."""
+    install = srdp_release()["spec"]["install"]
+    assert install["remediation"]["retries"] == INSTALL_RETRIES
+    assert install["disableWait"] is True
