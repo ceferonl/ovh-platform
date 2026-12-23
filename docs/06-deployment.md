@@ -362,10 +362,15 @@ The root module has these outputs.
 - `postgres_admin_password`, which is sensitive.
 - `postgres_ca_certificate`.
 
-OpenTofu does not write the outputs to Secret Manager yet.
-A later `secrets/` module does that (#187).
-Until then, the operator creates the `srdp-postgres` Secret by hand.
-The operator also creates Secret `postgres-ca` by hand, with the CA from `postgres_ca_certificate` under key `ca.crt`.
+The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` writes the Postgres and DuckLake S3 secrets to the Secret Manager of the environment.
+Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
+Secret `srdp/postgres-ca` has the key `ca.crt`.
+Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
+The same module writes `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region` and `ducklake-bucket`.
+The `valuesFrom` of the HelmRelease reads this secret (#131).
+`just padc-apply <env>` writes these secrets.
+The plan needs `TF_VAR_okms_id`.
+`just padc-secrets <env>` skips these secrets.
 
 To use the service, deploy the chart with `values-external-postgres.example.yaml` on top of `values-prod.yaml`.
 Replace `CHANGE_ME_POSTGRES_HOST` with `postgres_host`.
