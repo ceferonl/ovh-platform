@@ -175,6 +175,21 @@ Het interval is halfopen.
 `valid_to` is de `valid_from` van de volgende geldige versie van dezelfde sleutel, en leeg bij de laatste.
 `is_current` is waar als `valid_to` leeg is.
 Twee versies met dezelfde sleutel en dezelfde `modified_at` worden één rij.
+`path` en de terugval op de kostenplaats komen uit de huidige versie van de eenheid, op elke rij.
+De leidinggevende van een medewerker is die van de primaire eenheid.
+Is de medewerker daar zelf leidinggevende, dan is het de leidinggevende van de bovenliggende eenheid, een niveau omhoog.
+De ODCS-contracten (versie 3.2.0) staan in `projects/hhs-hr/contracts/`, één per goudtabel.
+
+Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-gold-model §4.4).
+
+1. `start_date` ≤ peildatum.
+2. `end_date` is leeg of ≥ peildatum.
+3. `fte` > 0.
+
+De einddatum telt mee (`>=`), omdat HR2Day "tot en met" bedoelt (HR-gold-model §4.4).
+De regel staat in de functie `is_active` in `etl/rules.py`, met de peildatum als parameter (spec:89).
+Goud (status) en platinum roepen allebei die functie aan (spec:89).
+De regel staat op één plaats, zodat goud en platinum niet uiteenlopen (spec:89).
 
 ### Pad D: CDC tot en met Gold
 
@@ -208,21 +223,6 @@ Een contractversie van vóór de DELETE van haar medewerker of eenheid blijft al
 Tegelijk staat het contract in `quarantine.hr_employment`, omdat de bron het nog steeds levert.
 Een contractversie van na die DELETE komt niet in Gold.
 Komt de medewerker of eenheid terug, dan verlaat het contract de quarantaine.
-`path` en de terugval op de kostenplaats komen uit de huidige versie van de eenheid, op elke rij.
-De leidinggevende van een medewerker is die van de primaire eenheid.
-Is de medewerker daar zelf leidinggevende, dan is het de leidinggevende van de bovenliggende eenheid, een niveau omhoog.
-De ODCS-contracten (versie 3.2.0) staan in `projects/hhs-hr/contracts/`, één per goudtabel.
-
-Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-gold-model §4.4).
-
-1. `start_date` ≤ peildatum.
-2. `end_date` is leeg of ≥ peildatum.
-3. `fte` > 0.
-
-De einddatum telt mee (`>=`), omdat HR2Day "tot en met" bedoelt (HR-gold-model §4.4).
-De regel staat in de functie `is_active` in `etl/rules.py`, met de peildatum als parameter (spec:89).
-Goud (status) en platinum roepen allebei die functie aan (spec:89).
-De regel staat op één plaats, zodat goud en platinum niet uiteenlopen (spec:89).
 
 ## Validatie en quarantaine
 

@@ -92,7 +92,8 @@ Een filter "gewijzigd sinds" bestaat niet in v6 (spec:112).
 `changed_since` is daarom een eigen parameter en is niet interoperabel.
 
 - De vergelijking is inclusief en werkt op `modified_at` van de persoon.
-- `changed_since` meldt geen verwijderde personen. Een afnemer die verwijderingen moet verwerken, vergelijkt de volledige lijst.
+- `changed_since` meldt geen verwijderde personen.
+  Een afnemer die verwijderingen moet verwerken, vergelijkt de volledige lijst.
 - `hr_employee.modified_at` is het maximum over de persoonsversie en de contractversies, in UTC (spec:87).
 - Het generieke `filter_query[<veld>][gt_date]` (`parameters/filterQuery.yaml`) vervangt `changed_since` niet.
   Het is optioneel voor implementeerders.
