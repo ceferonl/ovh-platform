@@ -11,15 +11,24 @@ The mesh gives operators access to the private addresses of each environment, on
 
 ## Status
 
-The offline tests pass for everything on this page.
+The offline tests cover the OpenTofu code and the recipes.
+The operator CLI commands on this page have not been run yet.
 The live run in dev is still open.
 Until that run, these items are not proven on OVHcloud.
 
-- TLS-ALPN-01 certificate issuance by Headscale.
+- TLS-ALPN-01 certificate issuance by Headscale, and the order of the A-record and the first handshake.
+- The IAM policy on the OKMS URN. It must cover the `okms/secret` actions, and `secretConfig/get` can be needed.
+- The lookups of the image "Debian 12" and the flavor `d2-2`.
+- The `private_ip` of the router, read from `current_state`.
+- The egress of the security groups, and the enforcement of the hub security group on the public port.
 - Route approval through `autoApprovers`, or by hand with `headscale nodes approve-routes`.
 - Name resolution of the extra records on operator clients.
+- The SOCKS5 behaviour of `just padc-mesh-probe`, and the resolution of the API host through SOCKS.
+- The in-place update of `ovh_okms_secret` with a new router key.
 - A `kubectl` call through the mesh with break-glass off.
 - Refusal of ports other than 443.
+
+The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
 
 ## Before you start
 
@@ -35,7 +44,7 @@ Each operator gets an own pre-auth key that expires.
 The operator who applies the hub makes the key.
 
 1. Create the user. Run `headscale users create <name>`.
-2. Find the numeric ID of the user. Run `headscale users list`. Headscale 0.29.9 takes the numeric ID in `--user`.
+2. Find the numeric ID of the user. Run `headscale users list`, and read the `ID` column. Headscale 0.29.9 takes only the numeric ID in `--user`.
 3. Create the key. Run `headscale preauthkeys create --user <id> --expiration 24h`.
 4. Send the key to the operator over a private channel. The key is for one person.
 5. The operator writes the key to a file with mode 600.
@@ -52,7 +61,7 @@ Use `tailscale set` for later changes.
 Use this section when the laptop is already in another tailnet.
 Do not change the system `tailscaled`, because that cuts the other tailnet.
 
-1. Start a second daemon in userspace mode. Run `tailscaled --tun=userspace-networking --socket=<socket> --state=<state-file> --socks5-server=localhost:<port>`.
+1. Start a second daemon in userspace mode. Run `tailscaled --tun=userspace-networking --socket=<socket> --statedir=<state-dir> --socks5-server=localhost:<port>`.
 2. Run each client command with `--socket=<socket>`, for example `tailscale --socket=<socket> up --login-server=https://mesh.hhs.<zone> --auth-key=file:<path>`.
 3. Send traffic through the SOCKS5 port, for example `kubectl` with the `HTTPS_PROXY` variable set to `socks5h://localhost:<port>`.
 
@@ -63,7 +72,7 @@ It uses a private `tailscaled` with `--socket` and never the system daemon.
 
 1. List the nodes of the operator. Run `headscale nodes list`.
 2. Delete each node. Run `headscale nodes delete --identifier <node-id>`.
-3. Delete the user. Run `headscale users destroy --identifier <id>`.
+3. Delete the user. Run `headscale users destroy --identifier <id>`. Add `--force` to skip the prompt.
 4. Remove the name from `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
 5. Run `just padc-hub-plan`, check the plan, and run `just padc-hub-apply`.
 
