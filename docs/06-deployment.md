@@ -438,6 +438,9 @@ The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `t
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
 The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
 It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
+The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
+Do not combine the layer with `values-prod.example.yaml`, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.
+Pad C adds an HHs layer for production.
 The file is part of the chart package.
 Pull the chart of the release to get the file that matches it, then add the file with `-f`:
 
