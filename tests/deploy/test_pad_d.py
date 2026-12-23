@@ -151,12 +151,19 @@ def test_padd_api_allows_both_gateways(env: str) -> None:
     assert "ovh_cloud_gateway.integration.current_state.external_ip" in block
 
 
-@pytest.mark.parametrize("env", ENVS)
+@pytest.mark.parametrize("env", ("stage", "prod"))
 def test_postgres_allows_integration_subnet(env: str) -> None:
     """The pad C variable that lets the integration subnet reach Postgres defaults to true."""
     variables = (PAD_C_DIR / "envs" / env / "variables.tf").read_text()
     block = hcl_block(variables, 'variable "postgres_allow_integration_subnet"')
     assert "default     = true" in block
+
+
+def test_dev_postgres_allows_dev_subnet_only() -> None:
+    """The shared subnet of dev already covers the demo pool, so Postgres lists only that subnet."""
+    block = hcl_block((PAD_C_DIR / "envs" / "dev" / "main.tf").read_text(), 'module "postgres"')
+    assert "allowed_cidrs = [module.network.subnet_cidr]" in block
+    assert "integration" not in block
 
 
 def test_padc_api_does_not_allow_integration() -> None:

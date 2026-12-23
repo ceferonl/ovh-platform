@@ -651,8 +651,9 @@ Prod uses plan `production` and flavor `b3-8` with 2 nodes.
 The service runs in region `RBX`.
 The module accepts only RFC 1918 addresses in `allowed_cidrs`.
 The service therefore has no public access.
-The variable `postgres_allow_integration_subnet` adds the integration subnet of pad D (#104).
+In stage and prod, the variable `postgres_allow_integration_subnet` adds the integration subnet of pad D (#104).
 The default is `true`, and the database roles limit what that subnet can reach.
+Dev has no such variable, because the subnet of dev already covers the pool of the integration cluster (#275).
 
 The root module has these outputs.
 
