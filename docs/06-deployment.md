@@ -492,6 +492,7 @@ The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `t
 The file sets `streamlit.image.repository` to `srdp-hhs-streamlit` and `streamlit.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
 The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
+With `api.oeapi.enabled`, `/persons` and `/organisations` skip the login, as [Who Can Sign In](security.md#who-can-sign-in) describes.
 It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
 The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
 Do not combine the layer with `values-prod.example.yaml`, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.
