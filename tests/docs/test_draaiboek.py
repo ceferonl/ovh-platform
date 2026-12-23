@@ -41,6 +41,37 @@ SECTIONS: tuple[str, ...] = (
     "Bouwblokken per usecase",
     "Formulier voor de uitkomst",
 )
+BUILDING_BLOCKS: tuple[str, ...] = (
+    "Dagster",
+    "dlt",
+    "DuckDB en DuckLake",
+    "Polars",
+    "PostgreSQL",
+    "Marquez en OpenLineage",
+    "Streamlit (het HR-rapport)",
+    "FastAPI (de OEAPI-router)",
+    "Gravitee APIM, Community Edition",
+    "Prometheus",
+    "Grafana",
+    "Apache Kafka",
+    "Debezium",
+    "Apache Camel",
+    "Zitadel",
+    "Traefik en oauth2-proxy",
+    "Microsoft Entra ID",
+    "Basisimages van `dhi.io`",
+    "OVHcloud",
+)
+FORM_FIELDS: tuple[str, ...] = (
+    "Soort:",
+    "Datum en begintijd:",
+    "Omgeving:",
+    "Commit van de stack:",
+    "Duur voorbereiding / duur demo:",
+    "Uitkomst:",
+    "Niet uitgevoerd (met issue):",
+)
+FORM_TABLE_HEADER = "| Stap | Gepland | Echt | Gezien | Terugval | Opmerking |"
 PLACEHOLDERS: tuple[str, ...] = (
     "<datum>",
     "<domein>",
@@ -340,3 +371,23 @@ def test_urls_with_ampersand_quoted() -> None:
         bare = re.sub(r'"[^"]*"', "", block)
         bare = re.sub(r"&&|>&|&>", "", bare)
         assert "&" not in bare, block
+
+
+def test_building_blocks_table() -> None:
+    """The building-block table lists every block of spec §9 with usecase and licence."""
+    rows = _table_rows(_section("Bouwblokken per usecase"))
+    assert [r[0] for r in rows] == list(BUILDING_BLOCKS)
+    assert all(r[1] and r[2] for r in rows)
+
+
+def test_not_covered_per_usecase() -> None:
+    """The not-covered list has an item for usecase 1, 2, 3 and all usecases."""
+    section = _section("Bouwblokken per usecase")
+    for label in ("Usecase 1", "Usecase 2", "Usecase 3", "Alle usecases"):
+        assert f"- **{label}:**" in section
+
+
+def test_outcome_form() -> None:
+    """The form block holds the fields and table header of spec §8.4."""
+    blocks = re.findall(r"^```text\n(.*?)^```", _section("Formulier voor de uitkomst"), flags=re.DOTALL | re.MULTILINE)
+    assert any(all(field in block for field in FORM_FIELDS) and FORM_TABLE_HEADER in block for block in blocks)

@@ -553,8 +553,123 @@ RS-2 geldt ook als een doorloop halverwege stopt.
 
 ## Bouwblokken per usecase
 
-Volgt.
+Deze tabel noemt de bouwblokken per usecase en hun licentie.
+De licenties zijn op 23-12-2026 opgevraagd bij de GitHub-API voor de repository van elk product, tenzij de rij iets anders zegt.
+
+| Bouwblok | Usecase | Open source of propriëtair |
+|---|---|---|
+| Dagster | 1 | open source, Apache 2.0 |
+| dlt | 1 | open source, Apache 2.0 |
+| DuckDB en DuckLake | 1 | open source, MIT |
+| Polars | 1 | open source, MIT |
+| PostgreSQL | 1, 2, 3 | open source, PostgreSQL License (de GitHub-API herkent de licentie niet) |
+| Marquez en OpenLineage | 1 | open source, Apache 2.0 |
+| Streamlit (het HR-rapport) | 1 | open source, Apache 2.0 |
+| FastAPI (de OEAPI-router) | 2 | open source, MIT |
+| Gravitee APIM, Community Edition | 2 | open source, Apache 2.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
+| Prometheus | 2 | open source, Apache 2.0 |
+| Grafana | 2 | open source, AGPL 3.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
+| Apache Kafka | 3 | open source, Apache 2.0 |
+| Debezium | 3 | open source, Apache 2.0 |
+| Apache Camel | 3 | open source, Apache 2.0; draait voor de SOAP-koppeling, en de CSV-levering is gepland in #98 |
+| Zitadel | alle | open source, AGPL 3.0 |
+| Traefik en oauth2-proxy | alle | open source, MIT |
+| Microsoft Entra ID | alle | propriëtair, alleen als bron van accounts |
+| Basisimages van `dhi.io` | alle | dienst van een leverancier met een login; de documentatie van Docker (docs.docker.com/dhi) noemt de kernfuncties gratis onder Apache 2.0, met een betaalde Enterprise-laag voor extra functies; een image kan extra voorwaarden van zijn onderdelen hebben; de voorwaarden op dhi.io zelf zijn niet gelezen; opgevraagd op 23-12-2026 |
+| OVHcloud | alleen als omgeving | propriëtaire clouddienst (zie `docs/reference/keuzes-nu-en-later.md`) |
+
+Wat de demo niet dekt, per usecase:
+
+- **Usecase 1:** De demo heeft geen echte HR-bron.
+  De bron is een Postgres-database met fictieve data (zie `docs/reference/hr-model.md`).
+  Verwijderde records komen niet in goud (#150).
+  OpenMetadata is een opt-in catalogus en staat standaard uit.
+  Zij komt in de demo niet in beeld (zie `docs/reference/srdp.md`).
+- **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
+  De portal is alleen-lezen en de setup maakt het abonnement (zie [de API-gateway](api-gateway.md)).
+  Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.
+- **Usecase 3:** De demo toont de levering zelf niet zolang #98 open is.
+  Een schema registry (#166) en monitoring van berichten (#203) ontbreken ook.
+  De SOAP-koppeling draait, en de demo toont haar alleen als terugval van SB-V.
+- **Alle usecases:** De demo heeft geen hoge beschikbaarheid, back-up en herstel, en geen scheiding tussen dev, stage en prod.
+  De demo draait als één stack op één machine (zie `docs/reference/keuzes-nu-en-later.md`).
+
+Controleer bij het schrijven en vlak voor de demo de status van elk genoemd issue.
 
 ## Formulier voor de uitkomst
 
-Volgt.
+Zet de uitkomst van een doorloop of generale repetitie als comment op #148.
+Zet in de comment geen tokens, wachtwoorden, IP-adressen of hostnamen van machines.
+
+```text
+Soort: doorloop | generale repetitie
+Datum en begintijd:
+Omgeving:
+Commit van de stack:
+Duur voorbereiding / duur demo:
+Uitkomst:
+Niet uitgevoerd (met issue):
+
+| Stap | Gepland | Echt | Gezien | Terugval | Opmerking |
+```
+
+De resultaten staan niet in dit draaiboek, want het draaiboek beschrijft alleen hoe de demo loopt.
+
+### Uitkomst bepalen
+
+| Uitkomst | Voorwaarde |
+|---|---|
+| geslaagd | Elke stap uit de rij "Inhoud" van de tabel "Twee momenten" toonde wat de stap noemt, zonder terugval, binnen 32 minuten |
+| geslaagd met terugval | De demo liep door binnen 32 minuten, en minstens één stap gebruikte de terugval, of de presentator sloeg GW-4, DP-6 of ML-2 over volgens de indeling |
+| niet geslaagd | De demo stopte, duurde langer dan 32 minuten, sloeg een andere stap over, of toonde de bronwijziging niet live in DP-4, GW-3 of SB-4 |
+
+Een stapbeeld van een eerdere doorloop telt in DP-4, GW-3 en SB-4 niet als live getoond.
+Voor een doorloop vervalt de voorwaarde op SB-4.
+Bij een doorloop door een agent vervalt ook de grens van 32 minuten, omdat de spreektekst ontbreekt.
+Alleen "geslaagd" en "geslaagd met terugval" voldoen aan AC4 en AC5.
+Geef elke stap met een terugval een eigen issue of een aanpassing van het draaiboek.
+Voer na "niet geslaagd" een nieuwe doorloop uit.
+
+### Twee momenten
+
+| | Doorloop (AC4) | Generale repetitie (AC5) |
+|---|---|---|
+| Doel | Werkt elke stap die nu gebouwd is? | Past de hele keten in 30 minuten, met spreektekst? |
+| Inhoud | Alle stappen behalve SB-3 en SB-4, met SB-V op hun plek | Alle stappen, met SB-3 en SB-4 |
+| Omgeving | Beelink | Beelink |
+| Wie | Een agent of de presentator | De presentator, hardop |
+| Wanneer | Zodra het draaiboek er is | Na de merge van #98 |
+
+Een doorloop met SB-V telt nooit als generale repetitie, dus AC5 en #148 blijven open.
+Is #98 nog niet klaar, dan gaat de doorloop door en wacht de generale repetitie.
+Noem SB-3 en SB-4 dan in de comment als "niet uitgevoerd, wacht op #98".
+Moet de demo doorgaan voordat #98 klaar is, dan is SB-V de inhoud van die demo en blijft AC5 open.
+Een agent kan de doorloop alleen doen als hij een browser heeft.
+Een controller-run heeft geen browser.
+Op de Beelink is de browserkoppeling niet getest.
+Vergelijk na de merge van #98 eerst de recepten en de uitvoer met SB-3, SB-4 en VB-9.
+Die stappen komen uit een ontwerp en kunnen in de bouw veranderen.
+Draai de demo op de commit van de generale repetitie.
+Vraag bij een nieuwere commit op de stack eerst een nieuwe doorloop.
+
+### Tijd meten
+
+De presentator roept `stap <id>` aan bij het begin van elke stap.
+VB-8 definieert de functie `stap` en zet `$STAPLOG` klaar.
+De laatste aanroep is `stap EINDE`.
+De duur van een stap is het verschil met de volgende regel van `$STAPLOG`.
+Bij een doorloop door een agent geldt de duur alleen voor de techniek, en de comment zegt dat.
+Leg per stap vast of de kijker zag wat de stap noemt, en of de terugval nodig was.
+
+### Controleer in de eerste doorloop
+
+- De namen van knoppen en menu's in Dagster, Marquez en de portal. Neem ze over van het scherm.
+- Of de DuckDB UI laadt zonder internettoegang vanuit de stack.
+- De duur van een CDC-run, van de sensoren en van `beelink-run` in SB-V, dat binnen drie minuten moet passen.
+- De duur van `beelink-up` bij VB-2 als de images opnieuw gebouwd worden.
+- De duur van `hhs-soap-send` en `hhs-soap-events dump`, de terugval van SB-V.
+- De duur van SB-4 na de merge van #98, want de replay wacht aan het eind 15 seconden.
+- Het HR-rapport en het Grafana-dashboard in een browser, achter de SRDP-login.
+- Of Marquez de keten van brons tot platinum in één beeld toont.
+- Of 65 aanroepen in GW-4 binnen één minuut klaar zijn.
+- De geldigheidsduur van de tokens uit VB-8. Haal vlak voor GW-2 nieuwe tokens op als die korter is dan de demo.
