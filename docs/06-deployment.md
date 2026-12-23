@@ -388,7 +388,8 @@ The recipe does not check this yet (#104).
 
 Pad C installs SRDP as a HelmRelease of Flux.
 The files are in `deploy/gitops/srdp/`.
-The HelmRelease `srdp` reads the chart from `oci://ghcr.io/ceferonl/charts`.
+The HelmChart `srdp` reads the chart from `oci://ghcr.io/ceferonl/charts` and checks its cosign signature.
+The HelmRelease `srdp` installs that HelmChart.
 The leaf `deploy/gitops/clusters/ovhcloud/<env>/apps` sets the chart version, the domain and the prefix.
 Two external-dns releases create the DNS records, one for the ingress and one for Traefik.
 Each release has its own `txtOwnerId`.

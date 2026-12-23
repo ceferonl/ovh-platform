@@ -1,13 +1,18 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  # TODO(#134): prod pins a stable release; there is none yet.
+  version: "0.1.0-rc.5"
+---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: srdp
   namespace: srdp
 spec:
-  chart:
-    spec:
-      # TODO(#134): prod pins a stable release; there is none yet.
-      version: "0.1.0-rc.5"
   values:
     global:
       domain: prod.hhs.demo-platform.eu

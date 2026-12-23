@@ -9,7 +9,7 @@ deploy/gitops/
   platform/
     base/                    # cloud-agnostic platform controllers (External Secrets)
   srdp/
-    base/                    # HelmRepository srdp-hhs and HelmRelease srdp
+    base/                    # HelmRepository srdp-hhs, HelmChart srdp and HelmRelease srdp
     ovhcloud/                # ExternalSecrets and external-dns for OVHcloud
   clusters/
     <cloud>/<env>/           # one leaf per cluster
@@ -48,8 +48,10 @@ Create `clusters/<cloud>/<env>/` leaves with that cloud's ClusterSecretStore
 (ESO supports most providers) and reuse `platform/base` unchanged.
 
 Pad C installs SRDP as a HelmRelease from `srdp/base`.
-The HelmRelease reads the OCI chart `oci://ghcr.io/ceferonl/charts` and checks its cosign signature.
-It uses four values layers and sets nine chart values with `valuesFrom` from five keys of the Secret `srdp-chart-values`.
+The HelmChart `srdp` reads the OCI chart `oci://ghcr.io/ceferonl/charts`, merges four values layers and checks the cosign signature.
+The HelmRelease `srdp` installs that HelmChart through `chartRef`.
+A chart template in the HelmRelease cannot check the signer, because helm-controller does not copy `matchOIDCIdentity` into its HelmChart.
+The HelmRelease sets nine chart values with `valuesFrom` from five keys of the Secret `srdp-chart-values`.
 `srdp/ovhcloud` adds the ExternalSecrets for namespace `srdp` and two external-dns releases.
-Each leaf `clusters/ovhcloud/<env>/apps` references both and patches the version, the domain and the external-dns owner ids.
+Each leaf `clusters/ovhcloud/<env>/apps` references both and patches the chart version, the domain and the external-dns owner ids.
 Pad B (`demo`) still installs SRDP with the `just prod-*` recipes.

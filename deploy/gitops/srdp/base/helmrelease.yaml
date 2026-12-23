@@ -1,4 +1,4 @@
-# SRDP as a HelmRelease. A cluster leaf patches spec.chart.spec.version and spec.values.
+# SRDP as a HelmRelease of the HelmChart srdp. A cluster leaf patches spec.values.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -9,23 +9,10 @@ spec:
   interval: 30m
   # The setup Job has activeDeadlineSeconds 900 (values.yaml).
   timeout: 15m
-  chart:
-    spec:
-      chart: srdp-chart
-      version: "0.1.0-rc.5" # pin; the leaf overrides it
-      sourceRef:
-        kind: HelmRepository
-        name: srdp-hhs
-      valuesFiles:
-        - values.yaml
-        - values-prod.example.yaml
-        - values-hhs.yaml
-        - values-padc.yaml
-      verify:
-        provider: cosign
-        matchOIDCIdentity:
-          - issuer: "^https://token\\.actions\\.githubusercontent\\.com$"
-            subject: "^https://github\\.com/ceferonl/srdp-hhs-demo/\\.github/workflows/hhs-release\\.yml@refs/tags/hhs-v.*$"
+  chartRef:
+    kind: HelmChart
+    name: srdp
+    namespace: srdp
   # The setup Job and the Dagster run launcher wait on each other, so Flux must not wait for ready pods.
   install:
     disableWait: true

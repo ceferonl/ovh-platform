@@ -135,6 +135,11 @@ def srdp_release() -> dict:
     return yaml.safe_load((SRDP_BASE / "helmrelease.yaml").read_text())
 
 
+def srdp_chart() -> dict:
+    """Load the SRDP HelmChart from the base."""
+    return yaml.safe_load((SRDP_BASE / "helmchart.yaml").read_text())
+
+
 def has_path(tree: dict, path: str) -> bool:
     """Return whether a dotted path exists in a nested mapping."""
     node = tree
@@ -152,15 +157,22 @@ def test_srdp_release_disables_wait() -> None:
     assert spec["upgrade"]["disableWait"] is True
 
 
-def test_srdp_release_layers() -> None:
-    """The release applies the four chart layers in order."""
-    values_files = srdp_release()["spec"]["chart"]["spec"]["valuesFiles"]
+def test_srdp_release_uses_helmchart() -> None:
+    """The release installs the HelmChart srdp and has no chart template of its own."""
+    spec = srdp_release()["spec"]
+    assert spec["chartRef"] == {"kind": "HelmChart", "name": "srdp", "namespace": "srdp"}
+    assert "chart" not in spec
+
+
+def test_srdp_chart_layers() -> None:
+    """The HelmChart merges the four chart layers in order."""
+    values_files = srdp_chart()["spec"]["valuesFiles"]
     assert values_files == ["values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-padc.yaml"]
 
 
-def test_srdp_release_verifies_cosign() -> None:
-    """The chart is verified with cosign against the hhs-release workflow."""
-    verify = srdp_release()["spec"]["chart"]["spec"]["verify"]
+def test_srdp_chart_verifies_cosign() -> None:
+    """The HelmChart verifies cosign against the hhs-release workflow."""
+    verify = srdp_chart()["spec"]["verify"]
     assert verify["provider"] == "cosign"
     assert "hhs-release\\.yml" in verify["matchOIDCIdentity"][0]["subject"]
 
@@ -210,10 +222,15 @@ def externalsecrets() -> list[dict]:
     ]
 
 
+def built_srdp(env: str, kind: str) -> dict:
+    """Return the SRDP object of a kind as a leaf builds it."""
+    docs = yaml.safe_load_all(kustomize_build(ovhcloud(f"{env}/apps")))
+    return next(d for d in docs if d and d.get("kind") == kind and d["metadata"]["name"] == "srdp")
+
+
 def built_release(env: str) -> dict:
     """Return the SRDP HelmRelease as a leaf builds it."""
-    docs = yaml.safe_load_all(kustomize_build(ovhcloud(f"{env}/apps")))
-    return next(d for d in docs if d and d.get("kind") == "HelmRelease" and d["metadata"]["name"] == "srdp")
+    return built_srdp(env, "HelmRelease")
 
 
 def test_externalsecrets_cover_secrets_toml() -> None:
@@ -248,9 +265,9 @@ def test_leaf_domain(env: str) -> None:
 
 def test_leaf_pins_one_version() -> None:
     """Each leaf pins a release version and dev pins the one of the base."""
-    versions = {env: built_release(env)["spec"]["chart"]["spec"]["version"] for env in PADC_ENVS}
+    versions = {env: built_srdp(env, "HelmChart")["spec"]["version"] for env in PADC_ENVS}
     assert all(re.fullmatch(r"\d+\.\d+\.\d+(-rc\.\d+)?", v) for v in versions.values())
-    assert versions["dev"] == srdp_release()["spec"]["chart"]["spec"]["version"]
+    assert versions["dev"] == srdp_chart()["spec"]["version"]
     assert len(set(versions.values())) == 1
 
 

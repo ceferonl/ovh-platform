@@ -1,12 +1,17 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  version: "0.1.0-rc.5"
+---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: srdp
   namespace: srdp
 spec:
-  chart:
-    spec:
-      version: "0.1.0-rc.5"
   values:
     global:
       domain: dev.hhs.demo-platform.eu
