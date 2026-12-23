@@ -7,7 +7,7 @@ write_files:
   - path: /root/source.sql
     permissions: "0644"
     content: |
-${indent(6, source_sql)}
+      ${indent(6, source_sql)}
 runcmd:
   - ufw default deny incoming
   - ufw allow from ${client_ip} to any port 22 proto tcp

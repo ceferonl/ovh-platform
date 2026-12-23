@@ -217,6 +217,11 @@ run "phase3_off" {
     condition     = toset([for r in ovh_cloud_project_database.kafka.ip_restrictions : r.ip]) == toset(["198.51.100.7/32"])
     error_message = "Kafka must allow only the client with phase 3 off."
   }
+
+  assert {
+    condition     = output.connect_id == null && output.pg_id == null && output.pg_host == null && output.pg_port == null && output.pg_password == null
+    error_message = "Phase 3 outputs must be null with phase 3 off."
+  }
 }
 
 run "fallback_off_by_default" {
@@ -225,6 +230,11 @@ run "fallback_off_by_default" {
   assert {
     condition     = length(ovh_cloud_instance.vm) == 0
     error_message = "The fallback VM must be off by default."
+  }
+
+  assert {
+    condition     = output.vm_id == null && output.vm_pg_password == null
+    error_message = "VM outputs must be null without the VM."
   }
 }
 
@@ -250,6 +260,16 @@ run "fallback_vm" {
       ] : strcontains(nonsensitive(base64decode(ovh_cloud_instance.vm[0].user_data)), s)
     ])
     error_message = "The VM init must run host-networked Postgres with logical WAL and the ufw rules."
+  }
+
+  assert {
+    condition     = can(yamldecode(nonsensitive(base64decode(ovh_cloud_instance.vm[0].user_data))))
+    error_message = "The VM init must be valid YAML."
+  }
+
+  assert {
+    condition     = trimspace(yamldecode(nonsensitive(base64decode(ovh_cloud_instance.vm[0].user_data))).write_files[0].content) == trimspace(file("${path.module}/../../../../docs/research/2026-12-23-managed-kafka-ovhcloud/source.sql"))
+    error_message = "The VM init must carry source.sql unchanged."
   }
 }
 
