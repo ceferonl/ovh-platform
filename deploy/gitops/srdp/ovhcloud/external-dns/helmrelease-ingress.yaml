@@ -22,6 +22,8 @@ spec:
       name: ovh
     policy: sync
     registry: txt
+    # The final dot keeps the TXT record of the zone apex inside the zone. Do not change it once records exist.
+    txtPrefix: "extdns-%{record_type}."
     sources:
       - ingress
     extraArgs:

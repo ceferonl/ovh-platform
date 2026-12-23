@@ -555,8 +555,9 @@ Per omgeving:
   De provider gebruikt go-ovh 1.10.0, dat `OVH_CLIENT_ID` en `OVH_CLIENT_SECRET` uit de omgeving leest.
   Issue #131 test dat.
   De OAuth2-client werkt, want external-dns vindt zijn zone (2026-12-23, dev).
-  De sleutel mist `dnsZone:apiovh:soa/get`, en external-dns stopt dan met 403.
-  `pad-c/hub/keys.tf` geeft die actie sinds #131, maar de hub is daarmee nog niet toegepast.
+  external-dns heeft ook `dnsZone:apiovh:soa/get` nodig en stopt anders met 403.
+  Die actie staat sinds 2026-12-23 met de hand op de drie DNS-policies, gelijk aan `pad-c/hub/keys.tf`.
+  De eerstvolgende hub-apply zet alleen nog de omschrijving van die policies terug.
   lego ondersteunt OAuth2 met `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` en `OVH_ENDPOINT` *(uitkomst #123)*.
 - Of een cluster met `disable_public_networking` een publieke load balancer krijgt *(uitkomst #131)*.
   Nee, de cloud controller maakt alleen interne load balancers (2026-12-23, dev).

@@ -479,6 +479,8 @@ The HelmRelease `srdp` installs that HelmChart.
 The leaf `deploy/gitops/clusters/ovhcloud/<env>/apps` sets the chart version, the domain and the prefix.
 Two external-dns releases create the DNS records, one for the ingress and one for Traefik.
 Each release has its own `txtOwnerId`.
+Each DNS record gets a TXT record with the owner, such as `extdns-a.<domain>`.
+Do not change `txtPrefix` while the zone holds these TXT records, because external-dns then loses its ownership.
 
 Run these steps in this order.
 

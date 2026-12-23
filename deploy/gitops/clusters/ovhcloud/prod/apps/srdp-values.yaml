@@ -46,4 +46,4 @@ spec:
       annotations:
         # The traefik-proxy source of external-dns makes a CNAME auth.D to api.D.
         # The ingress source publishes api.D with the IP from the Ingress status.
-        external-dns.alpha.kubernetes.io/target: api.prod.hhs.demo-platform.eu
+        external-dns.kubernetes.io/target: api.prod.hhs.demo-platform.eu

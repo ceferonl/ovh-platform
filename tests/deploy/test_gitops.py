@@ -323,7 +323,7 @@ def test_leaf_zitadel_route_target(env: str, tmp_path: Path) -> None:
     """The Zitadel IngressRoute points external-dns at api.<domain>, which an Ingress serves."""
     manifests_ = render_leaf(env, tmp_path)
     route = find(manifests_, "IngressRoute", "zitadel-ingressroute")
-    target = route["metadata"]["annotations"]["external-dns.alpha.kubernetes.io/target"]
+    target = route["metadata"]["annotations"]["external-dns.kubernetes.io/target"]
     assert target == f"api.{env}.{DOMAIN_ROOT}"
     hosts = {
         rule["host"]
@@ -572,6 +572,15 @@ def test_dns_policy_and_filter(env: str) -> None:
         assert values["policy"] == "sync"
         assert values["domainFilters"] == [f"{env}.{DOMAIN_ROOT}"]
         assert "excludeDomains" not in values
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_dns_txt_name_stays_in_zone(env: str) -> None:
+    """The TXT record of the zone apex, which the hub uses, is a name inside the zone."""
+    for values in dns_values(env).values():
+        (zone,) = values["domainFilters"]
+        txt_name = values.get("txtPrefix", "%{record_type}-").replace("%{record_type}", "a") + zone
+        assert txt_name == f"extdns-a.{zone}"
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
