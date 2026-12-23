@@ -223,7 +223,14 @@ oauth2-proxy logt opnieuw in met de nieuwste Zitadel-sessie.
 Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stappen hierboven.
 
 Het recept `hhs-entra-check` doet deze stappen automatisch en controleert ook `GET /catalog/tables`.
+Het recept `hhs-entra-check` heeft een argument `env` met de waarden `beelink`, `dev`, `stage` en `prod`.
+De standaard is `beelink`.
 Draai het op de Beelink met `just beelink-run hhs-entra-check`.
+Draai het voor een omgeving van pad C met `just hhs-entra-check dev` (of `stage` of `prod`).
+Het domein is dan `<env>.hhs.demo-platform.eu` en het recept zet geen eigen CA.
+Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
+Anders leest de check het ID uit `deploy/docker/.env`.
+Een andere waarde van `env` stopt het recept met exitcode 1.
 Het recept leest de gebruiker en het wachtwoord uit `~/.config/srdp-hhs/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.
 Het geeft één regel per stap en eindigt met het domein en de exitcode.
 Exitcode 0 betekent dat alle stappen slagen en 1 dat een stap faalt.
