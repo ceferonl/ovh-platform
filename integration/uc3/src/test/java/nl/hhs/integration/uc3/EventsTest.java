@@ -79,6 +79,20 @@ class EventsTest {
   }
 
   @Test
+  void malformedGoldEventIsConfigurationError() {
+    var exchange = exchange("r1:gold/hr_employee", "secret-body");
+    var error = assertThrows(Uc3ConfigurationException.class, () -> new GoldEventReader().process(exchange));
+    assertEquals("gold event body is not valid JSON", error.getMessage());
+  }
+
+  @Test
+  void nullGoldEventBodyIsConfigurationError() {
+    var exchange = exchange("r1:gold/hr_employee", null);
+    var error = assertThrows(Uc3ConfigurationException.class, () -> new GoldEventReader().process(exchange));
+    assertEquals("gold event body is not valid JSON", error.getMessage());
+  }
+
+  @Test
   void goldEventWithoutCeIdIsConfigurationError() {
     var exchange = exchange(null, "{\"run_id\":\"r1\"}");
     assertThrows(Uc3ConfigurationException.class, () -> new GoldEventReader().process(exchange));

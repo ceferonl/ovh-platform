@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 package nl.hhs.integration.uc3;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import org.apache.camel.Exchange;
@@ -15,12 +15,21 @@ public class GoldEventReader implements Processor {
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   @Override
-  public void process(Exchange exchange) throws IOException {
+  public void process(Exchange exchange) {
     var ceId = exchange.getMessage().getHeader("ce_id", String.class);
     if (ceId == null || ceId.isBlank()) {
       throw new Uc3ConfigurationException("gold event has no ce_id header");
     }
-    JsonNode body = MAPPER.readTree(exchange.getMessage().getBody(String.class));
+    var text = exchange.getMessage().getBody(String.class);
+    JsonNode body;
+    try {
+      body = text == null ? null : MAPPER.readTree(text);
+    } catch (JsonProcessingException e) {
+      throw new Uc3ConfigurationException("gold event body is not valid JSON");
+    }
+    if (body == null) {
+      throw new Uc3ConfigurationException("gold event body is not valid JSON");
+    }
     var runId = body.path("run_id");
     if (!runId.isTextual() || runId.asText().isBlank()) {
       throw new Uc3ConfigurationException("gold event has no run_id");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package nl.hhs.integration.uc3;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -64,7 +65,11 @@ public class OeapiClient implements PersonSource {
     if (status != 200) {
       throw new IOException("OEAPI request failed with HTTP " + status);
     }
-    return MAPPER.readTree(response.body());
+    try {
+      return MAPPER.readTree(response.body());
+    } catch (JsonProcessingException e) {
+      throw new IOException("OEAPI response is not valid JSON");
+    }
   }
 
   private HttpResponse<String> send(HttpRequest request) throws IOException {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package nl.hhs.integration.uc3;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
@@ -65,7 +67,12 @@ public class ZitadelTokenSource implements TokenSource {
     if (status != 200) {
       throw new IOException("token request failed with HTTP " + status);
     }
-    var json = MAPPER.readTree(response.body());
+    JsonNode json;
+    try {
+      json = MAPPER.readTree(response.body());
+    } catch (JsonProcessingException e) {
+      throw new IOException("token response is not valid JSON");
+    }
     var token = json.path("access_token");
     var expiresIn = json.path("expires_in");
     if (!token.isTextual() || !expiresIn.canConvertToLong()) {

@@ -120,6 +120,15 @@ class ZitadelTokenSourceTest {
   }
 
   @Test
+  void invalidJsonMessageHasNoBody() throws Exception {
+    try (var server = new StubServer(r -> new StubServer.Response(200, "secret-body"))) {
+      var error = assertThrows(IOException.class, () -> source(server, new MovableClock(), "id", "secret").token());
+      assertEquals("token response is not valid JSON", error.getMessage());
+      assertFalse(error.getMessage().contains("secret"));
+    }
+  }
+
+  @Test
   void otherFailureIsRetryable() throws Exception {
     try (var server = new StubServer(r -> new StubServer.Response(503, "secret-body"))) {
       var error = assertThrows(IOException.class, () -> source(server, new MovableClock(), "id", "secret").token());

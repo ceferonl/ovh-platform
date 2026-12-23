@@ -113,6 +113,15 @@ class OeapiClientTest {
   }
 
   @Test
+  void invalidJsonMessageHasNoBody() throws Exception {
+    try (var server = new StubServer(r -> new StubServer.Response(200, "secret-body"))) {
+      var error = assertThrows(IOException.class, () -> client(server).changedPersons(null));
+      assertEquals("OEAPI response is not valid JSON", error.getMessage());
+      assertFalse(error.getMessage().contains("secret"));
+    }
+  }
+
+  @Test
   void connectionFailureMessageHasNoUrl() throws Exception {
     var server = new StubServer(r -> new StubServer.Response(200, EMPTY_LAST_PAGE));
     var base = server.uri("/v2/oeapi");
