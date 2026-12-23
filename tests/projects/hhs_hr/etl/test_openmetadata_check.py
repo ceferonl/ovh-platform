@@ -111,7 +111,7 @@ def test_fetch_state_raises_on_other_http_error():
         fetch_state(Broken(set(), {}), {PLATINUM_FQN})
 
 
-def _env(monkeypatch, ducklake_tables=None):
+def _env(monkeypatch: pytest.MonkeyPatch, ducklake_tables: list[tuple[str, str]] | None = None) -> None:
     monkeypatch.setenv("OPENMETADATA_URL", "http://om.invalid:8585")
     monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "pw")
     monkeypatch.setattr(openmetadata_check, "login", lambda *_: "t")
@@ -125,7 +125,7 @@ def _env(monkeypatch, ducklake_tables=None):
 def _all_ducklake_tables() -> list[tuple[str, str]]:
     keys = importlib.import_module("etl.definitions").defs.resolve_asset_graph().get_all_asset_keys()
     refs = [asset_key_path_to_table_ref(list(key.path)).split(".")[1:] for key in keys]
-    return [(schema, table) for schema, table in refs]
+    return sorted((schema, table) for schema, table in refs)
 
 
 def test_split_absent_keeps_source_tables():
@@ -165,9 +165,8 @@ def test_main_passes_on_complete(monkeypatch, capsys, minimal_env):
 
 def test_main_reports_absent_without_failing(monkeypatch, capsys, minimal_env):
     """A table that is not in DuckLake gets an info line and no MISSING line."""
-    tables = _all_ducklake_tables()
-    gone = tables[0]
-    _env(monkeypatch, tables[1:])
+    gone = ("platinum", "fte_per_ou")
+    _env(monkeypatch, [table for table in _all_ducklake_tables() if table != gone])
 
     def complete(_client: OpenMetadataClient, expected: set[str]) -> CatalogState:
         return CatalogState(version="2.1.2", tables=expected, platinum_upstream_edges=1)
@@ -175,7 +174,7 @@ def test_main_reports_absent_without_failing(monkeypatch, capsys, minimal_env):
     monkeypatch.setattr(openmetadata_check, "fetch_state", complete)
     main()
     out = capsys.readouterr().out
-    assert f"not in DuckLake: srdp_ducklake.ducklake.{gone[0]}.{gone[1]}" in out
+    assert f"not in DuckLake: {PLATINUM_FQN}" in out
     assert "MISSING:" not in out
 
 
