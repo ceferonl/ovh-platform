@@ -12,6 +12,9 @@ In pad D loopt CDC sinds #150 tot en met Gold als batch in Dagster, dus Gold en 
 De spike meet of Flink het stuk van Kafka tot en met Silver als stream kan overnemen, met Iceberg als doel.
 De uitkomst is een notitie in `docs/research/` met een advies: Flink naast de keten van #150, in plaats van die keten, of niet.
 
+De maintainer heeft de spec op 2026-12-23 ingekort, omdat de opbrengst een onderzoeksnotitie is en de code wegwerp.
+Er komt geen apart implementatieplan.
+
 De spike slaagt ook als het antwoord "niet" is.
 De spike mislukt als de notitie een advies geeft dat niet op een meting rust.
 
@@ -22,7 +25,7 @@ Doelen:
 - Een los Compose-project met een eigen Postgres-bron, Debezium, Kafka, Flink, Lakekeeper, een lokale S3-store en Marquez.
 - De actuele stand én de versies van contracten in Iceberg, met een quarantainetabel voor afgekeurde versies.
 - Een automatische vergelijking van de Flink-uitkomst met de bestaande Polars-regels op dezelfde events.
-- Metingen van vertraging, geheugen, state en aantal bestanden.
+- Metingen van vertraging, geheugen, state en aantal bestanden, alleen lokaal.
 - Een antwoord op de zes vragen van #247, met de foutmelding waar iets faalt.
 
 Niet-doelen:
@@ -30,6 +33,7 @@ Niet-doelen:
 - Geen Gold-ODS, Platinum of API, en geen overzetting van de HR-keten.
 - Geen regels voor organisaties, en ook niet `person_deleted`, `organisation_not_department`, `organisation_deleted` en `cost_centre_unknown`.
 - Geen Delta Lake en geen Unity Catalog (§3.1).
+- Geen run op OVHcloud, geen remote signing vanuit Flink, geen tabelversie 3, geen PyIceberg en geen hersteltest. De notitie noemt deze punten als niet getest.
 - Geen high availability, Kubernetes of Flink-operator.
 - Geen wijziging aan `deploy/docker/`, `src/`, `projects/` of de Beelink-stack.
 
@@ -55,9 +59,6 @@ Niet-doelen:
 | Lakekeeper | v0.15.3 | code, `docs/research/2026-12-22-iceberg-duckdb-ovhcloud/compose.yml` |
 | Marquez | 0.51.1 | code, `deploy/docker/docker-compose.yml` |
 | DuckDB en Polars | 2.0.0 en 2.1.0 | code, `uv.lock` |
-| PyIceberg | 0.12.0 | code, `docs/research/2026-12-22-iceberg-duckdb-ovhcloud/compose.yml`. Het staat niet in `uv.lock`, dus de runner krijgt het als extra vastgepind pakket |
-
-Flink 2.4.0 bestaat, maar Maven Central heeft er op 2026-12-23 geen `iceberg-flink-runtime` voor (gemeten).
 
 De Iceberg-catalogus in Flink heeft Hadoop-klassen nodig, ook voor een REST-catalogus (docs, [`FlinkCatalogFactory.java`](https://github.com/apache/iceberg/blob/apache-iceberg-1.12.0/flink/v2.3/flink/src/main/java/org/apache/iceberg/flink/FlinkCatalogFactory.java)).
 De jars van Iceberg bevatten die klassen niet (gemeten).
@@ -139,19 +140,14 @@ Geen dienst publiceert een poort op de host.
 De runner maakt alle data zelf, en die data is synthetisch.
 
 Het `just`-recept op de host stuurt de volgorde aan.
-De runner heeft losse fasen, en het recept stopt tussen of tijdens die fasen de taskmanager en leest `docker stats`.
+De runner heeft losse fasen, en het recept leest `docker stats` tijdens die fasen.
 Geen container krijgt toegang tot de socket van Podman of Docker, want die geeft ook macht over de demo-stack.
 
 ### 5.1 Toegang tot de opslag
 
-De spike test twee varianten voor Flink, elk zonder STS.
-
-1. **Eigen sleutel.** Flink schrijft met `S3FileIO` en een vaste sleutel uit de omgeving van de container.
-2. **Remote signing.** Flink laat Lakekeeper elke aanroep tekenen en heeft geen eigen sleutel.
-
-De rest van de spike draait op variant 1.
-Variant 2 is één schrijftest, want een geslaagde test betekent dat alleen DuckDB nog een eigen sleutel nodig heeft.
+Flink schrijft met `S3FileIO` en een vaste sleutel uit de omgeving van de container, dus zonder STS.
 De sleutel staat nooit in een SQL-bestand.
+Een run op OVHcloud valt buiten de spike, omdat #94 die opslag met Lakekeeper en eigen sleutels al heeft getest.
 
 ## 6. De Flink-job
 
@@ -174,11 +170,10 @@ Personen worden als `employee_event` gelezen, ook met `json`.
 | Tabel | Sleutel | Inhoud |
 |---|---|---|
 | `contract_current` | `contract_id` | Kopie van de actuele bronstand, zonder regels. Een DELETE verwijdert de rij |
-| `contract_current_v3` | `contract_id` | Hetzelfde op tabelversie 3, met omzetting naar deletion vectors |
 | `contract_version` | `kafka_partition`, `kafka_offset` | Elke geldige versie, met `valid_from`, `valid_to` en `deleted_at` |
 | `contract_rejected` | `kafka_partition`, `kafka_offset` | Elke afgekeurde versie als bronrij, met `rejection_rule` en `superseded` |
 
-Alle vier zijn upsert-tabellen zonder partities.
+Alle drie zijn upsert-tabellen zonder partities.
 
 ### 6.3 Versies
 
@@ -228,8 +223,8 @@ De spike zet daarom geen `table.exec.state.ttl`, meet de groei van de state en b
 
 | Vraag | Test | Geslaagd als |
 |---|---|---|
-| 1. Schrijven zonder STS | Beide varianten van §5.1, lokaal en op OVHcloud | Flink commit een snapshot en DuckDB leest de rijen |
-| 2. UPDATE en DELETE | Insert, update en delete op contracten, daarna lezen met DuckDB. De runner leest uit de metadata welke soort delete-bestanden er zijn | DuckDB geeft op beide tabelversies exact de bronstand, en `contract_version` is gelijk aan de uitkomst van Polars, ook na de reeks geldig, afgekeurd, geldig |
+| 1. Schrijven zonder STS | Een vaste sleutel op de lokale S3-store | Flink commit een snapshot en DuckDB leest de rijen |
+| 2. UPDATE en DELETE | Insert, update en delete op contracten, daarna lezen met DuckDB. De runner leest uit de metadata welke soort delete-bestanden er zijn | DuckDB geeft exact de bronstand, en `contract_version` is gelijk aan de uitkomst van Polars, ook na de reeks geldig, afgekeurd, geldig |
 | 3. Quarantaine | Voor elk van de zeven regels één fout contract, plus één contract dat twee regels overtreedt | Regel, `superseded` en bronrij zijn gelijk aan de uitkomst van Polars |
 | 4. Late persoon | Contract eerst, de quarantaine controleren, dan een persoon met een onbekende status, dan een geldige persoon | De rij blijft in quarantaine na de foute persoon, en staat na de geldige persoon alleen nog in `contract_version` |
 | 5. Vertraging en geheugen | §8 | De notitie heeft gemeten waarden |
@@ -244,12 +239,6 @@ De runner levert vaste, geldige organisaties, zodat de organisatieregels nooit a
 De vergeleken data verwijdert geen persoon, omdat Polars dan `person_deleted` toepast en die regel buiten de scope valt.
 Een verschil is een bevinding die in de notitie komt.
 
-Het recept stopt daarnaast één keer de taskmanager terwijl de runner een reeks wijzigingen schrijft, en start hem weer.
-Na het herstel moet de uitkomst nog gelijk zijn aan Polars, zonder dubbele of verloren versies.
-
-PyIceberg leest de tabellen ook één keer.
-Zo blijkt of een tweede lezer de delete-bestanden van Flink aankan.
-
 ## 8. Metingen
 
 **Vertraging.** De runner schrijft vijftig losse updates, met een willekeurige pauze ertussen.
@@ -258,12 +247,11 @@ Die tabel is het hoofdcijfer, omdat die de weg door alle regels en joins aflegt.
 De runner meet `contract_current` ernaast.
 Hij vraagt DuckDB elke 200 milliseconden, en de notitie noemt dat interval als meetfout.
 De notitie geeft de mediaan, het 95e percentiel en het maximum.
-Flink maakt gegevens pas zichtbaar bij een checkpoint, dus de meting draait met een interval van 1 en van 10 seconden.
-Ze draait lokaal en op OVHcloud.
+Flink maakt gegevens pas zichtbaar bij een checkpoint, dus de meting draait met een interval van 1 seconde.
 
 **Volume.** De runner laadt 1.000 personen en 10.000 contractwijzigingen.
 Hij meet de tijd tot de job bij is.
-Hij noteert de grootte van de state in de laatste checkpoint na 2.500, 5.000 en 10.000 wijzigingen, zodat de groei zichtbaar is.
+Hij noteert de grootte van de state in de laatste checkpoint aan het eind.
 
 **Geheugen.** Het recept leest `docker stats` van de jobmanager en de taskmanager in rust, en elke twee seconden tijdens het volume.
 De notitie geeft de waarde in rust en de hoogste waarde.
@@ -288,21 +276,16 @@ De spike bouwt die omweg niet.
 
 | Recept | Werking |
 |---|---|
-| `just spike-flink-run local` | Begint met lege volumes, start de stack, draait alle tests en metingen en logt een `RESULT`-regel per uitkomst |
-| `just spike-flink-run ovh` | Draait vraag 1, vraag 2 en de vertraging tegen OVHcloud |
-| `just spike-flink-clean` | Verwijdert alleen de prefix `flink-spike/` uit de bucket van #94 |
+| `just spike-flink-run` | Begint met lege volumes, start de stack, draait alle tests en metingen en logt een `RESULT`-regel per uitkomst |
 | `just spike-flink-down` | Stopt het project en verwijdert de volumes en het secretbestand van de spike |
 
 - Een hulprecept maakt `~/.config/srdp-hhs/flink-spike.secrets` met mode 600.
-- De sleutels van de bucket komen uit `~/.config/srdp-hhs/iceberg-spike.secrets`.
-- Geen recept roept `iceberg-spike-destroy` aan. De bucket blijft staan voor #163 en #164.
-- Na de laatste run op OVHcloud draait `just spike-flink-clean`, en de notitie noemt de uitkomst.
+- Geen recept raakt de bucket van #94.
 - De recepten gebruiken de rootless Podman-socket, zoals `_spike_cube_docker` in de `Justfile`.
 
 ## 11. Oplevering
 
 - `spikes/flink-iceberg/` met Compose, image, SQL en runner.
-- `tests/spikes/test_flink_iceberg.py`, offline. De tests bewaken dat de regelnamen en hun volgorde in SQL gelijk zijn aan `silver.py`, en dat geen SQL-bestand een sleutel bevat.
 - De prefix `srdp-flink-spike/` in `OWN_IMAGE` van `tests/deploy/test_pinning.py`, omdat die test alleen `srdp-camel-spike/` als eigen spike-image kent.
 - Een notitie `docs/research/<datum>-flink-kafka-iceberg.md` met de versies, de uitkomst per vraag, de metingen en het advies.
 - Een rij "Streamverwerking" in de tabel "Integratie" van `docs/reference/keuzes-nu-en-later.md`.
@@ -322,9 +305,8 @@ De notitie zet in het advies deze punten tegenover elkaar:
 | Risico | Gevolg voor de spike |
 |---|---|
 | Een SQL-constructie werkt niet als stream | Noteer de fout en probeer één alternatief in SQL. Lukt dat niet, dan is de uitkomst "faalt" |
-| DuckDB leest equality deletes verkeerd | Noteer het verschil. De tabel op versie 3 is het alternatief |
+| DuckDB leest equality deletes verkeerd | Noteer het verschil. De notitie noemt deletion vectors op tabelversie 3 als niet getest alternatief |
 | Lakekeeper dwingt remote signing af, ook bij een eigen sleutel | Maak een warehouse met `remote-signing-enabled: false` |
-| De spike wordt groter dan 3 tot 4 dagen | Schrap eerst de test met PyIceberg, dan `contract_current_v3` en dan de lineage-test. Elk geschrapt punt staat als niet getest in de notitie |
 
 ## 13. Keuzes voor de bouwer
 
