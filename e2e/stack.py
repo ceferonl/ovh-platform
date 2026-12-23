@@ -265,6 +265,12 @@ def docker_runner(timeout_seconds: float = 120) -> Runner:
     return run
 
 
+def _seed_failure(command: str, err: StackError) -> StackError:
+    code = err.exit_code if isinstance(err, CommandError) else "timeout"
+    msg = f"seed {command} failed with exit code {code}. Run `just hhs-seed {command}` to see the error."
+    return StackError(msg)
+
+
 def seed(runner: Runner, command: str) -> None:
     """Run `python -m seed <command>` in the Dagster code container.
 
@@ -278,9 +284,7 @@ def seed(runner: Runner, command: str) -> None:
     try:
         runner(["exec", DAGSTER_CONTAINER, "python", "-m", "seed", command], None)
     except StackError as err:
-        code = err.exit_code if isinstance(err, CommandError) else "timeout"
-        msg = f"seed {command} failed with exit code {code}. Run `just hhs-seed {command}` to see the error."
-        raise StackError(msg) from err
+        raise _seed_failure(command, err) from err
 
 
 def seed_log(runner: Runner, command: str) -> str:
@@ -299,9 +303,7 @@ def seed_log(runner: Runner, command: str) -> str:
     try:
         out = runner(["exec", DAGSTER_CONTAINER, "python", "-c", SEED_LOG_SCRIPT, command], None)
     except StackError as err:
-        code = err.exit_code if isinstance(err, CommandError) else "timeout"
-        msg = f"seed {command} failed with exit code {code}. Run `just hhs-seed {command}` to see the error."
-        raise StackError(msg) from err
+        raise _seed_failure(command, err) from err
     return out.decode(errors="replace")
 
 
