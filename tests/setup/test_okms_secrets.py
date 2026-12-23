@@ -401,7 +401,7 @@ def test_main_rejects_missing_entra_file_before_token(monkeypatch: pytest.Monkey
     monkeypatch.setattr(okms_secrets, "fetch_token", lambda *args: calls.append(args) or "token")
     user_file = tmp_path / "entra-user.secrets"
     user_file.write_text("ENTRA_USER_HR_DEMO=hr-demo@tenant.test\n")
-    with pytest.raises(ValueError, match="entra.secrets missing"):
+    with pytest.raises(ValueError, match=r"entra\.secrets missing"):
         okms_secrets.main(["dev", str(dns_file), str(tmp_path / "entra.secrets"), str(user_file)])
     assert calls == []
 
