@@ -4,6 +4,7 @@ import base64
 import json
 import re
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -672,3 +673,57 @@ def test_hr_source_password_is_generated() -> None:
     spec = next(s for s in SECRETS if (s.secret, s.key) == ("srdp-hr-source", "password"))
     assert spec.env == "HR_SOURCE_PASSWORD"
     assert spec.format == "alnum:24"
+
+
+class _KindHhs:
+    """Fake kubectl side of ensure_kind_hhs: the live project ID, the applied manifests and the kubectl calls."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, current: str | None) -> None:
+        self.applied: list[dict] = []
+        self.calls: list[tuple[str, ...]] = []
+        self.zitadel = FakeHhsZitadel()
+        monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_args: self.zitadel.management)
+        monkeypatch.setattr(local_secrets, "_configmap_value", lambda _ns, _name, _key: current)
+        monkeypatch.setattr(local_secrets, "_apply", self.applied.append)
+        monkeypatch.setattr(local_secrets, "_kubectl", self._kubectl)
+
+    def _kubectl(self, *args: str, **_kwargs: str) -> subprocess.CompletedProcess[str]:
+        self.calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+
+def test_kind_hhs_saves_project_and_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kind accounts file is private and the ConfigMap carries the project ID."""
+    kind = _KindHhs(monkeypatch, None)
+
+    local_secrets.ensure_kind_hhs("srdp", "example.test", tmp_path)
+
+    accounts = tmp_path / local_secrets.HHS_KIND_ACCOUNTS_FILE
+    assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
+    assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_WITH_ROLE") == "hhs-demo-client"
+    assert len(kind.applied) == 1
+    assert kind.applied[0]["kind"] == "ConfigMap"
+    assert kind.applied[0]["metadata"]["name"] == "srdp-hhs-oeapi"
+    assert kind.applied[0]["data"] == {"project-id": "p1"}
+
+
+def test_kind_hhs_keeps_compose_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Compose accounts file stays byte-equal."""
+    compose = tmp_path / local_secrets.HHS_ACCOUNTS_FILE
+    compose.write_bytes(b"CLIENT_ID_WITH_ROLE=compose\n")
+    _KindHhs(monkeypatch, None)
+
+    local_secrets.ensure_kind_hhs("srdp", "example.test", tmp_path)
+
+    assert compose.read_bytes() == b"CLIENT_ID_WITH_ROLE=compose\n"
+
+
+def test_kind_hhs_restarts_api_on_new_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A changed project ID restarts the API, the same ID does not."""
+    changed = _KindHhs(monkeypatch, "old")
+    local_secrets.ensure_kind_hhs("srdp", "example.test", tmp_path)
+    assert any(c[:3] == ("rollout", "restart", "deployment") and "api" in c for c in changed.calls)
+
+    same = _KindHhs(monkeypatch, "p1")
+    local_secrets.ensure_kind_hhs("srdp", "example.test", tmp_path)
+    assert not any(c[:1] == ("rollout",) for c in same.calls)
