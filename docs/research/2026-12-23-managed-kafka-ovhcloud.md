@@ -514,6 +514,8 @@ De spike testte geen upgrade van een grote versie, en geen terugkeer naar een ou
 | `just kafka-spike-run probe-start`, run `20261223202101` | 0 | 18 s |
 | `just kafka-spike-apply kafka_version=4.3`, upgrade | 0 | 1440 s |
 | `just kafka-spike-run probe-stop`, run `20261223202101` | 0 | 67 s |
+| `just kafka-spike-destroy` | 0 | 104 s |
+| `just kafka-spike-access-destroy` | 0 | 2,9 s |
 
 `kafka-spike-access` maakte de client en de policy elk in minder dan één seconde.
 `kafka-spike-apply` draaide in een eigen user-unit via `just kafka-spike-bg`, en `just kafka-spike-bg-wait` gaf eerst 75 en daarna 0.
@@ -561,3 +563,67 @@ De upgrade draaide in een eigen user-unit via `just kafka-spike-bg`, terwijl de 
 Kafka, Connect en Postgres draaien na fase 4 door, met Kafka op versie 4.3.
 Na de run stond er lokaal geen container, geen volume en geen user-unit van de spike meer.
 Fase 4 vond geen fout in een recept.
+
+### Fase 5
+
+`kafka-spike-destroy` draaide in een eigen user-unit via `just kafka-spike-bg`, en `just kafka-spike-bg-wait` gaf meteen 0.
+De eerste destroy was schoon, dus een tweede run was niet nodig.
+`kafka-spike-access-destroy` draaide daarna in de voorgrond.
+Fase 5 vond één fout in een recept.
+Elk recept van de spike maakt in zijn prelude de map `~/.config/srdp-hhs/kafka-spike/` aan.
+Een `GET` met `_kafka-spike-api` na de destroy maakte de map daardoor opnieuw, leeg.
+Sinds commit `6e6a1ad` verwijdert `kafka-spike-access-destroy` die map als ze leeg is, met een test.
+
+## Opruimen
+
+Direct voor het opruimen gaf `kafka-spike-cost` deze schatting:
+
+```text
+kafka production b3-8 nodes=3 hours=2 EUR 1.67
+kafkaConnect discovery b3-8 nodes=1 hours=2 EUR 0.40
+postgresql essential db1-4 nodes=1 hours=2 EUR 0.15
+total: EUR 2.22
+```
+
+De schatting telt elk begonnen uur, en de destroy eindigde om 21:02:39 UTC, binnen het tweede uur van elke dienst.
+Het geschatte totaal van de spike is dus € 2,22, zonder btw, opslag en verkeer.
+De extra nodes tijdens de upgrade zitten niet in die schatting.
+De factuur van OVHcloud volgt later en geeft het echte bedrag.
+
+`kafka-spike-destroy` duurde 104 seconden en verwijderde 21 resources.
+ACL's, topics, de integratie, de gebruikers en de database duurden elk 10 tot 13 seconden.
+Postgres en Kafka waren elk na ongeveer 30 seconden weg, en daarna Connect na 31 seconden.
+De Compose-down vond geen container en geen volume van het project `kafka-spike`.
+Na `tofu destroy` toonde het recept deze vier lijsten, nog met de spike-client:
+
+```text
+Destroy complete! Resources: 21 destroyed.
+GET database/kafka: 
+GET database/kafkaConnect: 
+GET database/postgresql: 
+{"path":"instance","names":[]}
+no spike resource left
+```
+
+Een losse `GET` met `_kafka-spike-api` op dezelfde vier paden gaf daarna vier keer `[]`.
+Het recept verwijderde daarop het variabelenbestand `kafka-spike.tfvars` en de map `kafka-spike/` met de sleutels.
+
+`kafka-spike-access-destroy` duurde 2,9 seconden en gaf `Destroy complete! Resources: 2 destroyed.`
+Dat waren de policy `srdp-hhs-kafka-spike-demo` en de client `srdp-hhs-kafka-spike`.
+Daarna stond er geen regel `KAFKA_SPIKE_CLIENT_` meer in `ovhcloud-kafka-spike.secrets`.
+De budgetalert van € 175 bestond al voor de spike, en blijft op het project staan.
+
+Na het opruimen draait er lokaal geen user-unit, container, volume of netwerk van de spike.
+De logs in `kafka-spike-logs/` en de state-bestanden blijven staan als bewijs, en de state noemt geen resource meer.
+
+Bij het uitzetten gaat dit verloren:
+
+- de berichten in de vijf topics en de interne topics van de lokale Connect;
+- de certificaten en sleutels van de vier gebruikers, en de keystores in `kafka-spike/`;
+- de zes ACL's;
+- de offsets van de consumer groups en van de connectors;
+- de tabellen in de managed Postgres en de gebruiker voor CDC;
+- het variabelenbestand `kafka-spike.tfvars`, met `kafka_version = "4.3"`.
+
+Een nieuwe `kafka-spike-apply` maakt alles weer aan, met nieuwe certificaten en lege topics.
+Hij begint dan op Kafka 4.2, omdat zonder variabelenbestand de standaardwaarden gelden.
