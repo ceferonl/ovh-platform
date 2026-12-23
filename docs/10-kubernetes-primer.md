@@ -159,7 +159,7 @@ The writer may read and write the DuckLake bucket, and the reader may only read 
 
 The upstream SRDP blueprint had a hub with shared parts, private nodes and a Headscale mesh for operators.
 This demo leaves those out, so the nodes and the Kubernetes API are public.
-Path C in milestone 1 brings a full production landing zone.
+Pad C in milestone 1 brings a full production landing zone.
 
 ## GitOps with Flux
 
@@ -169,7 +169,7 @@ On OVHcloud you do the same through the `prod-*` recipes.
 It checks our Git repository every few minutes, and makes sure the cluster matches what is in Git.
 This is called **GitOps**.
 
-Flux reads the `deploy/gitops/clusters/ovhcloud/prod` folder.
+Flux reads the `deploy/gitops/clusters/ovhcloud/demo` folder.
 That folder installs External Secrets Operator with a **HelmRelease**, an object that tells Flux "install this chart with these values".
 SRDP itself is not in the GitOps tree yet.
 
@@ -182,7 +182,8 @@ Secrets must not go into Git, but Flux only reads Git.
 - An **ExternalSecret** says "create a Kubernetes Secret with this name, filled with these values from the secret manager".
 
 Git then only holds a reference to a secret, and the value itself stays in the secret manager.
-The OVHcloud stack does not connect ESO to a secret manager yet, so the operator creates the Secrets by hand.
+Pad C connects ESO to OVHcloud Secret Manager through a ClusterSecretStore.
+Pad B does not connect ESO to a secret manager, so the operator creates the Secrets by hand.
 
 ## OpenTofu and state
 

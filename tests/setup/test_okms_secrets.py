@@ -1,0 +1,264 @@
+"""Tests for filling OVHcloud Secret Manager with the platform secrets and the DNS key."""
+
+import io
+import json
+import logging
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from email.message import Message
+from pathlib import Path
+
+import pytest
+
+from srdp.setup.local_secrets import load_secrets
+from srdp.setup.okms_secrets import (
+    DNS_PATH,
+    SKIPPED_KEYS,
+    SKIPPED_SECRETS,
+    TOKEN_URL,
+    OkmsClient,
+    fetch_token,
+    platform_secrets,
+    put_dns_key,
+    read_dns_key,
+    run,
+    sync_platform_secrets,
+)
+
+ENDPOINT = "https://eu-west-par.okms.example"
+OKMS_ID = "okms-test-id"
+TOKEN = "test-token"  # noqa: S105
+SKIPPED_PATHS = {f"srdp/{secret}" for secret in SKIPPED_SECRETS}
+DNS_KEY = {"client-id": "dns-id-x", "client-secret": "dns-secret-x"}
+WRITES = {"create", "update"}
+
+
+@dataclass
+class FakeStore:
+    """A Secret Manager in memory that records every call."""
+
+    data: dict[str, dict[str, str]]
+    fail_on: str | None = None
+    calls: list[tuple[str, str, dict[str, str] | None]] = field(default_factory=list)
+
+    def read(self, path: str) -> dict[str, str] | None:
+        """Return a copy of the data on a path, or raise 403 on the failing path."""
+        self.calls.append(("read", path, None))
+        if path == self.fail_on:
+            raise urllib.error.HTTPError(path, 403, "Forbidden", Message(), None)
+        return dict(self.data[path]) if path in self.data else None
+
+    def create(self, path: str, data: dict[str, str]) -> None:
+        """Store the data on a new path."""
+        self.calls.append(("create", path, data))
+        self.data[path] = dict(data)
+
+    def update(self, path: str, data: dict[str, str]) -> None:
+        """Replace the data on a path."""
+        self.calls.append(("update", path, data))
+        self.data[path] = dict(data)
+
+    def writes(self) -> list[tuple[str, str, dict[str, str] | None]]:
+        """Return the create and update calls."""
+        return [call for call in self.calls if call[0] in WRITES]
+
+
+class FakeResponse(io.BytesIO):
+    """A response body that works as a context manager, as urlopen returns it."""
+
+
+@dataclass
+class FakeUrlopen:
+    """Record each request and answer with the status and body set for its URL."""
+
+    routes: dict[str, tuple[int, bytes]]
+    requests: list[urllib.request.Request] = field(default_factory=list)
+
+    def __call__(self, request: urllib.request.Request, **_: object) -> FakeResponse:
+        """Answer a request from the routes."""
+        self.requests.append(request)
+        status, body = self.routes[request.full_url]
+        if status >= 400:
+            raise urllib.error.HTTPError(request.full_url, status, "error", Message(), io.BytesIO(body))
+        return FakeResponse(body)
+
+
+@pytest.fixture
+def fake_urlopen() -> FakeUrlopen:
+    """An urlopen without network and without routes. A call to an unset route raises KeyError."""
+    return FakeUrlopen({})
+
+
+def secret_url(path: str, suffix: str = "") -> str:
+    return f"{ENDPOINT}/api/{OKMS_ID}/v2/secret/{path}{suffix}"
+
+
+def client(urlopen: FakeUrlopen) -> OkmsClient:
+    return OkmsClient(ENDPOINT, OKMS_ID, TOKEN, urlopen)
+
+
+def test_skips_tofu_garage_and_oidc() -> None:
+    """platform_secrets drops the OpenTofu, Garage and OIDC client keys and keeps cookie-secret."""
+    kept = {(s.secret, s.key) for s in platform_secrets(load_secrets())}
+    assert not {s for s, _ in kept} & SKIPPED_SECRETS
+    assert not kept & SKIPPED_KEYS
+    assert ("srdp-oauth2-proxy", "cookie-secret") in kept
+
+
+def test_keeps_existing_value() -> None:
+    """An existing key keeps its value and only the missing keys are added."""
+    store = FakeStore({"srdp/srdp-zitadel": {"masterkey": "kept"}})
+    sync_platform_secrets(store, load_secrets())
+    assert store.data["srdp/srdp-zitadel"]["masterkey"] == "kept"
+    assert {"db-password", "admin-password"} <= set(store.data["srdp/srdp-zitadel"])
+    assert ("update", "srdp/srdp-zitadel") in {(call, path) for call, path, _ in store.writes()}
+
+
+def test_complete_secret_is_not_written() -> None:
+    """A second run writes nothing."""
+    store = FakeStore({})
+    first = sync_platform_secrets(store, load_secrets())
+    writes = len(store.writes())
+    assert first
+    assert sync_platform_secrets(store, load_secrets()) == []
+    assert len(store.writes()) == writes
+
+
+def test_skipped_paths_are_never_touched() -> None:
+    """No call reads or writes srdp-postgres, srdp-ducklake-s3-*, srdp-garage or the OIDC keys."""
+    store = FakeStore({})
+    sync_platform_secrets(store, load_secrets())
+    assert not {path for _, path, _ in store.calls} & SKIPPED_PATHS
+    assert {"client-id", "client-secret"}.isdisjoint(store.data["srdp/srdp-oauth2-proxy"])
+
+
+@pytest.mark.parametrize("fail_on", ["srdp/srdp-oauth2-proxy", DNS_PATH])
+def test_read_error_writes_nothing(fail_on: str) -> None:
+    """A failing read on the second platform path or on the DNS path stops run before any write."""
+    store = FakeStore({}, fail_on=fail_on)
+    with pytest.raises(urllib.error.HTTPError):
+        run(store, load_secrets(), DNS_KEY)
+    assert not store.writes()
+
+
+def test_dns_key_of_own_env_only(tmp_path: Path) -> None:
+    """With dev and stage lines in the file, only the dev values reach the store."""
+    dns_file = tmp_path / "dns.secrets"
+    dns_file.write_text(
+        "DNS_DEV_CLIENT_ID=dev-id\nDNS_DEV_CLIENT_SECRET=dev-secret\n"
+        "DNS_STAGE_CLIENT_ID=stage-id\nDNS_STAGE_CLIENT_SECRET=stage-secret\n"
+    )
+    store = FakeStore({})
+    put_dns_key(store, read_dns_key(dns_file, "dev"))
+    assert store.data == {DNS_PATH: {"client-id": "dev-id", "client-secret": "dev-secret"}}
+    assert "stage" not in repr(store.calls)
+
+
+def test_dns_key_overwrites() -> None:
+    """An older DNS key in the store is replaced by the value from the hub file."""
+    store = FakeStore({DNS_PATH: {"client-id": "old-id", "client-secret": "old-secret"}})
+    put_dns_key(store, DNS_KEY)
+    assert store.data[DNS_PATH] == DNS_KEY
+    assert [call for call, _, _ in store.writes()] == ["update"]
+
+
+def test_same_dns_key_is_not_written() -> None:
+    """A DNS key that equals the stored one gives no write."""
+    store = FakeStore({DNS_PATH: dict(DNS_KEY)})
+    put_dns_key(store, DNS_KEY)
+    assert not store.writes()
+
+
+def test_missing_dns_key_fails(tmp_path: Path) -> None:
+    """A file without the env lines raises with the key name and no value."""
+    dns_file = tmp_path / "dns.secrets"
+    dns_file.write_text("DNS_DEV_CLIENT_ID=dev-id\nDNS_STAGE_CLIENT_SECRET=stage-secret\n")
+    with pytest.raises(ValueError, match="DNS_DEV_CLIENT_SECRET") as raised:
+        read_dns_key(dns_file, "dev")
+    assert "dev-id" not in str(raised.value)
+    assert "stage-secret" not in str(raised.value)
+
+
+def test_read_returns_none_on_404(fake_urlopen: FakeUrlopen) -> None:
+    """OkmsClient.read gives None for 404 and sends the Bearer token to the v2 path."""
+    url = secret_url("srdp/srdp-zitadel", "?includeData=true")
+    fake_urlopen.routes[url] = (404, b"{}")
+    assert client(fake_urlopen).read("srdp/srdp-zitadel") is None
+    (request,) = fake_urlopen.requests
+    assert request.get_method() == "GET"
+    assert request.get_header("Authorization") == f"Bearer {TOKEN}"
+
+
+def test_read_returns_version_data(fake_urlopen: FakeUrlopen) -> None:
+    """OkmsClient.read gives the data of the current version for 200."""
+    body = {"path": "srdp/srdp-zitadel", "version": {"id": 1, "data": {"masterkey": "kept"}}}
+    fake_urlopen.routes[secret_url("srdp/srdp-zitadel", "?includeData=true")] = (200, json.dumps(body).encode())
+    assert client(fake_urlopen).read("srdp/srdp-zitadel") == {"masterkey": "kept"}
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_read_raises_on_403(fake_urlopen: FakeUrlopen, status: int) -> None:
+    """Any status other than 200 and 404 raises urllib.error.HTTPError."""
+    fake_urlopen.routes[secret_url("srdp/srdp-zitadel", "?includeData=true")] = (status, b"{}")
+    with pytest.raises(urllib.error.HTTPError):
+        client(fake_urlopen).read("srdp/srdp-zitadel")
+
+
+def test_create_posts_path_and_data(fake_urlopen: FakeUrlopen) -> None:
+    """OkmsClient.create POSTs the path and the data as the first version."""
+    fake_urlopen.routes[f"{ENDPOINT}/api/{OKMS_ID}/v2/secret"] = (201, b"{}")
+    client(fake_urlopen).create("srdp/srdp-zitadel", {"masterkey": "x"})
+    (request,) = fake_urlopen.requests
+    assert request.get_method() == "POST"
+    assert request.get_header("Authorization") == f"Bearer {TOKEN}"
+    assert isinstance(request.data, bytes)
+    assert json.loads(request.data) == {"path": "srdp/srdp-zitadel", "version": {"data": {"masterkey": "x"}}}
+
+
+def test_update_creates_new_version(fake_urlopen: FakeUrlopen) -> None:
+    """OkmsClient.update sends the full data to the version endpoint of the path."""
+    fake_urlopen.routes[secret_url("srdp/srdp-zitadel", "/version")] = (200, b"{}")
+    client(fake_urlopen).update("srdp/srdp-zitadel", {"masterkey": "x", "db-password": "y"})
+    (request,) = fake_urlopen.requests
+    assert request.get_method() == "POST"
+    assert request.get_header("Authorization") == f"Bearer {TOKEN}"
+    assert isinstance(request.data, bytes)
+    assert json.loads(request.data) == {"data": {"masterkey": "x", "db-password": "y"}}
+
+
+def test_fetch_token_uses_client_credentials(fake_urlopen: FakeUrlopen) -> None:
+    """fetch_token POSTs the client credentials with scope all and gives the access token."""
+    fake_urlopen.routes[TOKEN_URL] = (200, b'{"access_token": "at-x", "token_type": "Bearer"}')
+    assert fetch_token("cid", "csecret", fake_urlopen) == "at-x"
+    (request,) = fake_urlopen.requests
+    assert request.get_method() == "POST"
+    assert isinstance(request.data, bytes)
+    form = urllib.parse.parse_qs(request.data.decode())
+    assert form == {
+        "grant_type": ["client_credentials"],
+        "client_id": ["cid"],
+        "client_secret": ["csecret"],
+        "scope": ["all"],
+    }
+
+
+def test_run_returns_written_paths() -> None:
+    """Run writes every platform path and the DNS path, and returns them."""
+    store = FakeStore({})
+    written = run(store, load_secrets(), DNS_KEY)
+    assert set(written) == {path for _, path, _ in store.writes()}
+    assert DNS_PATH in written
+
+
+def test_log_names_no_value(caplog: pytest.LogCaptureFixture) -> None:
+    """Run logs paths and key names, never a generated or DNS value."""
+    store = FakeStore({})
+    with caplog.at_level(logging.INFO):
+        run(store, load_secrets(), DNS_KEY)
+    assert "srdp/srdp-zitadel" in caplog.text
+    assert "masterkey" in caplog.text
+    values = {value for data in store.data.values() for value in data.values()}
+    assert values
+    assert not [value for value in values if value in caplog.text]
