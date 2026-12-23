@@ -86,10 +86,11 @@ locals {
     padc_run       = "/usr/local/bin/padc-run"
     padc_etc       = "/etc/padc"
     padc_home      = "/var/lib/padc"
+    padc_split     = "/usr/local/sbin/padc-split-secrets"
+    sudoers        = "/etc/sudoers.d/padc"
     sudo           = "/usr/bin/sudo"
     tofu           = "/usr/local/bin/tofu"
     data_dir       = "/var/lib/atlantis"
-    env_dir        = "/etc/atlantis/env"
     atlantis_env   = "/etc/atlantis/atlantis.env"
     traefik_env    = "/etc/atlantis/traefik.env"
     traefik_dir    = "/etc/traefik"
@@ -112,6 +113,34 @@ locals {
     padc_tofu      = local.atlantis_vm_paths.padc_tofu
     plan_max_bytes = local.atlantis_plan_max_bytes
   })
+
+  atlantis_padc_split = file("${path.module}/scripts/padc-split-secrets.sh")
+
+  atlantis_padc_sudoers = {
+    for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/padc-sudoers.tftpl", {
+      envs      = s.envs
+      padc_tofu = local.atlantis_vm_paths.padc_tofu
+    })
+  }
+
+  # Users, groups and directories of the environments of each server only.
+  atlantis_padc_setup_commands = {
+    for k, s in local.atlantis_servers : k => concat(
+      ["sudo install -d -m 0755 -o root -g root ${local.atlantis_vm_paths.padc_etc} ${local.atlantis_vm_paths.padc_home}"],
+      flatten([
+        for e in s.envs : concat(
+          ["getent group padc-${e} >/dev/null || sudo groupadd --system padc-${e}"],
+          flatten([
+            for a in ["plan", "apply"] : [
+              "id -u padc-${e}-${a} >/dev/null 2>&1 || sudo useradd --system --user-group --groups padc-${e} --home-dir ${local.atlantis_vm_paths.padc_home}/${e}-${a} --no-create-home --shell /usr/sbin/nologin padc-${e}-${a}",
+              "sudo install -d -m 0700 -o padc-${e}-${a} -g padc-${e}-${a} ${local.atlantis_vm_paths.padc_home}/${e}-${a}",
+            ]
+          ]),
+          ["sudo install -d -m 0750 -o root -g padc-${e} ${local.atlantis_vm_paths.padc_etc}/${e}"],
+        )
+      ]),
+    )
+  }
 
   atlantis_traefik_static = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-traefik.yaml.tftpl", {
@@ -138,7 +167,10 @@ locals {
     "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml ${local.atlantis_vm_paths.repos_config}",
     "sudo install -m 0640 -o root -g traefik /tmp/traefik.yaml ${local.atlantis_vm_paths.traefik_static}",
     "sudo install -m 0640 -o root -g traefik /tmp/traefik-routes.yaml ${local.atlantis_vm_paths.traefik_routes}",
-    "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/padc-run /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml",
+    "sudo install -m 0700 -o root -g root /tmp/padc-split-secrets ${local.atlantis_vm_paths.padc_split}",
+    "sudo visudo -cf /tmp/padc-sudoers",
+    "sudo install -m 0440 -o root -g root /tmp/padc-sudoers ${local.atlantis_vm_paths.sudoers}",
+    "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/padc-run /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml /tmp/padc-split-secrets /tmp/padc-sudoers",
   ]
 
   atlantis_server_config = {
@@ -182,9 +214,12 @@ locals {
 
   atlantis_env_install_commands = {
     for key, p in local.atlantis_env_pairs : key => [
-      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${p.env}.secrets ${local.atlantis_vm_paths.env_dir}/${p.env}.secrets",
-      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${p.env}-backend.hcl ${local.atlantis_vm_paths.env_dir}/${p.env}-backend.hcl",
-      "rm -f /tmp/${p.env}.secrets /tmp/${p.env}-backend.hcl",
+      "trap 'sudo rm -rf /tmp/${p.env}.secrets /tmp/${p.env}-backend.hcl /tmp/padc-${p.env}' EXIT",
+      "sudo install -d -m 0700 -o root -g root /tmp/padc-${p.env}",
+      "sudo ${local.atlantis_vm_paths.padc_split} /tmp/${p.env}.secrets /tmp/padc-${p.env}",
+      "sudo install -m 0600 -o padc-${p.env}-plan -g padc-${p.env}-plan /tmp/padc-${p.env}/plan.secrets ${local.atlantis_vm_paths.padc_etc}/${p.env}/plan.secrets",
+      "sudo install -m 0600 -o padc-${p.env}-apply -g padc-${p.env}-apply /tmp/padc-${p.env}/apply.secrets ${local.atlantis_vm_paths.padc_etc}/${p.env}/apply.secrets",
+      "sudo install -m 0640 -o root -g padc-${p.env} /tmp/${p.env}-backend.hcl ${local.atlantis_vm_paths.padc_etc}/${p.env}/backend.hcl",
     ]
   }
 
@@ -320,6 +355,9 @@ resource "terraform_data" "atlantis_files" {
     local.atlantis_authz[each.key],
     local.atlantis_padc_tofu,
     local.atlantis_padc_run,
+    local.atlantis_padc_split,
+    local.atlantis_padc_sudoers[each.key],
+    join("\n", local.atlantis_padc_setup_commands[each.key]),
     local.atlantis_traefik_static[each.key],
     local.atlantis_traefik_routes[each.key],
     join("\n", local.atlantis_install_commands),
@@ -363,6 +401,16 @@ resource "terraform_data" "atlantis_files" {
   }
 
   provisioner "file" {
+    content     = local.atlantis_padc_split
+    destination = "/tmp/padc-split-secrets"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_padc_sudoers[each.key]
+    destination = "/tmp/padc-sudoers"
+  }
+
+  provisioner "file" {
     content     = local.atlantis_traefik_static[each.key]
     destination = "/tmp/traefik.yaml"
   }
@@ -390,6 +438,7 @@ resource "terraform_data" "atlantis_files" {
   provisioner "remote-exec" {
     inline = concat(
       ["set -eu", "sudo cloud-init status --wait"],
+      local.atlantis_padc_setup_commands[each.key],
       local.atlantis_install_commands,
       ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
     )

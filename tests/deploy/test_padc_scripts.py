@@ -1,19 +1,33 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Tests for padc-run and padc-tofu of the Atlantis VMs, with a fake tofu and a fake sudo."""
+"""Tests for padc-run, padc-tofu, the secrets split and sudoers of the Atlantis VMs."""
 
 import hashlib
 import json
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from tests.deploy.test_pad_c import ACCESS_KEYS, BOOTSTRAP_KEYS, PLAN_S3_KEYS
 
 pytestmark = pytest.mark.xdist_group("tofu")
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/pad-c/hub/templates"
+SPLIT = TEMPLATES.parent / "scripts/padc-split-secrets.sh"
+PLAN_ONLY = {"OVH_PLAN_CLIENT_ID", "OVH_PLAN_CLIENT_SECRET", *PLAN_S3_KEYS}
+APPLY_ONLY = {
+    "OVH_APPLY_CLIENT_ID",
+    "OVH_APPLY_CLIENT_SECRET",
+    "PADC_APPLY_S3_ACCESS_KEY_ID",
+    "PADC_APPLY_S3_SECRET_ACCESS_KEY",
+}
+DROPPED = {"OKMS_ID", "OKMS_REST_ENDPOINT"}
+KNOWN_KEYS = (*ACCESS_KEYS, *PLAN_S3_KEYS, *BOOTSTRAP_KEYS)
+BOTH_OVH = "OVH_PLAN_CLIENT_ID=a\nOVH_APPLY_CLIENT_ID=b\n"
+PRIVATE_MODE = 0o600
 PAD_C_DIR = "deploy/opentofu/ovhcloud/pad-c"
 ENVS_DIR = f"{PAD_C_DIR}/envs"
 PLAN_BYTES = b"PLAN\x00\xffbytes"
@@ -82,7 +96,7 @@ class PadcVm(NamedTuple):
     log: Path
 
 
-def render_template(template: Path, variables: dict[str, str | int]) -> str:
+def render_template(template: Path, variables: dict[str, object]) -> str:
     """Render one template with tofu console."""
     tofu = shutil.which("tofu")
     if tofu is None:
@@ -387,3 +401,108 @@ def test_padc_run_leaves_no_temp(padc_vm: PadcVm) -> None:
     replace_sudo(padc_vm, "#!/bin/sh\ncat > /dev/null\nexit 1\n")
     assert run_padc_run(padc_vm, "dev", "plan").returncode != 0
     assert list(tmpdir.iterdir()) == []
+
+
+def split(tmp_path: Path, text: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run padc-split-secrets with sh on text, into a new empty output directory."""
+    source = tmp_path / "ovhcloud-dev.secrets"
+    source.write_text(text)
+    out = tmp_path / "out"
+    out.mkdir()
+    # Fixed argv, no shell string: all values are test paths.
+    result = subprocess.run(  # noqa: S603
+        ["/bin/sh", str(SPLIT), str(source), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result, out
+
+
+def split_lines(out: Path, account: str) -> list[str]:
+    """Return the lines of one account's secrets file in the output directory."""
+    return (out / f"{account}.secrets").read_text().splitlines()
+
+
+def test_split_covers_every_known_key() -> None:
+    """Every key of just padc-access has a route in the split table."""
+    unrouted = [k for k in KNOWN_KEYS if k not in PLAN_ONLY | APPLY_ONLY | DROPPED and not k.startswith("TF_VAR_")]
+    assert unrouted == []
+
+
+@pytest.mark.parametrize("prefix", ["", "export "])
+@pytest.mark.parametrize("key", KNOWN_KEYS)
+def test_split_routes_each_key(tmp_path: Path, key: str, prefix: str) -> None:
+    """Each known key, with or without export, lands as is in its own file only."""
+    line = f"{prefix}{key}=value-of-{key}"
+    result, out = split(tmp_path, f"{BOTH_OVH}{line}\n")
+    assert result.returncode == 0, result.stderr
+    shared = key.startswith("TF_VAR_")
+    assert (line in split_lines(out, "plan")) == (key in PLAN_ONLY or shared)
+    assert (line in split_lines(out, "apply")) == (key in APPLY_ONLY or shared)
+
+
+def test_split_skips_blank_and_comment(tmp_path: Path) -> None:
+    """An empty line, a comment and a line of spaces go to neither file."""
+    result, out = split(tmp_path, f"{BOTH_OVH}\n# x\n   \n")
+    assert result.returncode == 0, result.stderr
+    assert split_lines(out, "plan") == ["OVH_PLAN_CLIENT_ID=a"]
+    assert split_lines(out, "apply") == ["OVH_APPLY_CLIENT_ID=b"]
+
+
+def test_split_keeps_last_line(tmp_path: Path) -> None:
+    """A last line without a newline still lands in both files."""
+    result, out = split(tmp_path, f"{BOTH_OVH}TF_VAR_service_name=x")
+    assert result.returncode == 0, result.stderr
+    assert "TF_VAR_service_name=x" in split_lines(out, "plan")
+    assert "TF_VAR_service_name=x" in split_lines(out, "apply")
+
+
+def test_split_rejects_unknown_key(tmp_path: Path) -> None:
+    """A key outside the table, such as AWS_PROFILE, exits 1."""
+    result, _ = split(tmp_path, f"{BOTH_OVH}AWS_PROFILE=x\n")
+    assert result.returncode == 1
+
+
+@pytest.mark.parametrize(("line", "named"), [("MYSTERY=hunter2", "MYSTERY"), ("hunter2", "not KEY=value")])
+def test_split_error_hides_value(tmp_path: Path, line: str, named: str) -> None:
+    """A bad line 3 names the line number and the key, never the value."""
+    result, _ = split(tmp_path, f"{BOTH_OVH}{line}\n")
+    assert result.returncode == 1
+    assert "line 3" in result.stderr
+    assert named in result.stderr
+    assert "hunter2" not in result.stderr + result.stdout
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["PADC_PLAN_S3_ACCESS_KEY_ID=s\nOVH_APPLY_CLIENT_ID=b\n", "OVH_PLAN_CLIENT_ID=a\nPADC_APPLY_S3_ACCESS_KEY_ID=s\n"],
+)
+def test_split_needs_ovh_in_both(tmp_path: Path, text: str) -> None:
+    """Secrets without an OVH_PLAN_ or an OVH_APPLY_ line exit 1."""
+    result, _ = split(tmp_path, text)
+    assert result.returncode == 1
+
+
+def test_split_files_are_private(tmp_path: Path) -> None:
+    """plan.secrets and apply.secrets have mode 0600."""
+    result, out = split(tmp_path, BOTH_OVH)
+    assert result.returncode == 0, result.stderr
+    for account in ("plan", "apply"):
+        assert stat.S_IMODE((out / f"{account}.secrets").stat().st_mode) == PRIVATE_MODE
+
+
+def test_padc_sudoers_passes_visudo(tmp_path: Path) -> None:
+    """The sudoers file rendered for dev and stage passes visudo -cf."""
+    visudo = shutil.which("visudo")
+    if visudo is None:
+        pytest.skip("needs visudo")
+    sudoers = tmp_path / "padc-sudoers"
+    sudoers.write_text(
+        render_template(
+            TEMPLATES / "padc-sudoers.tftpl", {"envs": ["dev", "stage"], "padc_tofu": "/usr/local/bin/padc-tofu"}
+        )
+    )
+    # Fixed argv, no shell string: the only value is a test path.
+    result = subprocess.run([visudo, "-cf", str(sudoers)], capture_output=True, text=True, check=False)  # noqa: S603
+    assert result.returncode == 0, result.stdout + result.stderr

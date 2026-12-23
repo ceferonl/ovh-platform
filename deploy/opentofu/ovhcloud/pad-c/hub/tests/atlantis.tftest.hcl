@@ -588,11 +588,17 @@ run "atlantis_env_files_per_server" {
   assert {
     condition = alltrue([
       for e in ["dev", "stage", "prod"] : alltrue([
-        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o atlantis -g atlantis /tmp/${e}.secrets /etc/atlantis/env/${e}.secrets"),
-        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o atlantis -g atlantis /tmp/${e}-backend.hcl /etc/atlantis/env/${e}-backend.hcl"),
+        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o padc-${e}-plan -g padc-${e}-plan /tmp/padc-${e}/plan.secrets /etc/padc/${e}/plan.secrets"),
+        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o padc-${e}-apply -g padc-${e}-apply /tmp/padc-${e}/apply.secrets /etc/padc/${e}/apply.secrets"),
+        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0640 -o root -g padc-${e} /tmp/${e}-backend.hcl /etc/padc/${e}/backend.hcl"),
       ])
     ])
-    error_message = "Each env file must be installed with mode 0600 for atlantis."
+    error_message = "plan.secrets and apply.secrets must be 0600 for their own user, and backend.hcl 0640 for the group of the environment."
+  }
+
+  assert {
+    condition     = alltrue([for l in flatten(values(local.atlantis_env_install_commands)) : !strcontains(l, "/etc/atlantis/env")])
+    error_message = "No env file may go to /etc/atlantis/env."
   }
 }
 
@@ -629,14 +635,25 @@ run "atlantis_vm_paths_match" {
         "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml /etc/atlantis/repos.yaml",
         "sudo install -m 0640 -o root -g traefik /tmp/traefik.yaml /etc/traefik/traefik.yaml",
         "sudo install -m 0640 -o root -g traefik /tmp/traefik-routes.yaml /etc/traefik/traefik-routes.yaml",
+        "sudo install -m 0700 -o root -g root /tmp/padc-split-secrets /usr/local/sbin/padc-split-secrets",
+        "sudo visudo -cf /tmp/padc-sudoers",
+        "sudo install -m 0440 -o root -g root /tmp/padc-sudoers /etc/sudoers.d/padc",
       ] : contains(local.atlantis_install_commands, line)
     ])
     error_message = "Each file must be installed with its own mode, owner and destination."
   }
 
   assert {
-    condition     = length([for l in local.atlantis_install_commands : l if startswith(l, "sudo install ")]) == 10
+    condition     = length([for l in local.atlantis_install_commands : l if startswith(l, "sudo install ")]) == 12
     error_message = "No install line may be added or dropped without a test."
+  }
+
+  assert {
+    condition = (
+      index(local.atlantis_install_commands, "sudo visudo -cf /tmp/padc-sudoers")
+      < index(local.atlantis_install_commands, "sudo install -m 0440 -o root -g root /tmp/padc-sudoers /etc/sudoers.d/padc")
+    )
+    error_message = "visudo must check the sudoers file before it is installed."
   }
 
   assert {
@@ -729,5 +746,155 @@ run "atlantis_service_allows_sudo" {
   assert {
     condition     = strcontains(one([for f in yamldecode(local.atlantis_cloud_init).write_files : f.content if f.path == "/etc/systemd/system/traefik.service"]), "NoNewPrivileges=true")
     error_message = "traefik.service must keep NoNewPrivileges=true."
+  }
+}
+
+run "atlantis_sudoers_per_env" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for k, s in local.atlantis_servers : toset([
+        for l in split("\n", local.atlantis_padc_sudoers[k]) : l if trimspace(l) != "" && !startswith(l, "#")
+        ]) == toset(concat(
+        ["Defaults!/usr/local/bin/padc-tofu env_reset, !use_pty"],
+        flatten([for e in s.envs : [
+          "atlantis ALL=(padc-${e}-plan) NOPASSWD: /usr/local/bin/padc-tofu ${e} plan",
+          "atlantis ALL=(padc-${e}-apply) NOPASSWD: /usr/local/bin/padc-tofu ${e} apply",
+        ]]),
+      ))
+    ])
+    error_message = "The sudoers file must hold env_reset and exactly one rule per environment and account of its own server."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, s in local.atlantis_servers : length([
+        for l in split("\n", local.atlantis_padc_sudoers[k]) : l if trimspace(l) != "" && !startswith(l, "#")
+      ]) == 1 + 2 * length(s.envs)
+    ])
+    error_message = "The sudoers file must have no extra or repeated rule."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        !strcontains(local.atlantis_padc_sudoers[k], "SETENV"),
+        !strcontains(local.atlantis_padc_sudoers[k], "ALL)"),
+        [
+          for other, o in local.atlantis_servers : [
+            for e in o.envs : !strcontains(local.atlantis_padc_sudoers[k], "padc-${e}-") && !strcontains(local.atlantis_padc_sudoers[k], " ${e} ")
+          ] if other != k
+        ],
+      ]
+    ]))
+    error_message = "No sudoers rule may set SETENV, run as ALL or name an environment of the other server."
+  }
+}
+
+run "atlantis_padc_accounts_per_server" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        for l in local.atlantis_padc_setup_commands[k] : [
+          length(regexall("padc-[a-z]+(?:-[a-z]+)?", l)) > 0,
+          [
+            for n in regexall("padc-[a-z]+(?:-[a-z]+)?", l) : contains(concat(
+              [for e in s.envs : "padc-${e}"],
+              flatten([for e in s.envs : ["padc-${e}-plan", "padc-${e}-apply"]]),
+            ), n)
+          ],
+        ] if strcontains(l, "useradd") || strcontains(l, "groupadd")
+      ]
+    ]))
+    error_message = "Each useradd and groupadd line must name only the group or the users of an environment of its own server."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        for l in local.atlantis_padc_setup_commands[k] : [
+          !strcontains(l, "usermod"),
+          !strcontains(l, "gpasswd"),
+          !strcontains(l, "atlantis"),
+        ]
+      ]
+    ]))
+    error_message = "The padc setup must not change any other user, so atlantis joins no padc group."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        for e in s.envs : [
+          contains(local.atlantis_padc_setup_commands[k], "sudo install -d -m 0750 -o root -g padc-${e} /etc/padc/${e}"),
+          [
+            for a in ["plan", "apply"] :
+            contains(local.atlantis_padc_setup_commands[k], "sudo install -d -m 0700 -o padc-${e}-${a} -g padc-${e}-${a} /var/lib/padc/${e}-${a}")
+          ],
+        ]
+      ]
+    ]))
+    error_message = "Each environment must get /etc/padc/<env> for its group and a private home per account."
+  }
+}
+
+run "atlantis_split_cleans_tmp" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition     = toset(keys(local.atlantis_env_install_commands)) == toset(["nonprod/dev", "nonprod/stage", "prod/prod"])
+    error_message = "Each environment must have its own install commands."
+  }
+
+  assert {
+    condition = alltrue([
+      for key, cmds in local.atlantis_env_install_commands :
+      cmds[0] == "trap 'sudo rm -rf /tmp/${split("/", key)[1]}.secrets /tmp/${split("/", key)[1]}-backend.hcl /tmp/padc-${split("/", key)[1]}' EXIT"
+    ])
+    error_message = "Each env install must first set a trap that removes the files in /tmp on every outcome."
+  }
+
+  assert {
+    condition = alltrue([
+      for key, cmds in local.atlantis_env_install_commands :
+      index(cmds, "sudo /usr/local/sbin/padc-split-secrets /tmp/${split("/", key)[1]}.secrets /tmp/padc-${split("/", key)[1]}") > 0
+    ])
+    error_message = "The split must run after the trap."
+  }
+}
+
+run "atlantis_secrets_only_for_atlantis" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      for path in [local.atlantis_vm_paths.app_key, local.atlantis_vm_paths.atlantis_env] :
+      [for l in local.atlantis_install_commands : l if endswith(l, " ${path}")] == ["sudo install -m 0600 -o atlantis -g atlantis /tmp/${basename(path)} ${path}"]
+    ])
+    error_message = "The pem and atlantis.env must be installed once, with mode 0600 for atlantis only."
+  }
+
+  assert {
+    condition     = strcontains(local.atlantis_cloud_init, "install -d -m 0700 -o atlantis -g atlantis /var/lib/atlantis")
+    error_message = "The home of atlantis, with .git-credentials, must be private to atlantis."
+  }
+
+  assert {
+    condition = alltrue([
+      for l in concat(flatten(values(local.atlantis_padc_setup_commands)), flatten(values(local.atlantis_env_install_commands))) :
+      !strcontains(l, "/etc/atlantis") && !strcontains(l, "/var/lib/atlantis")
+    ])
+    error_message = "The padc setup and the env install must not touch the files of atlantis."
   }
 }
