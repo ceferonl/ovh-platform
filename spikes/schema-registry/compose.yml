@@ -90,6 +90,7 @@ services:
     environment:
       HR_SOURCE_PASSWORD: ${REGISTRY_SPIKE_PG_PASSWORD:?}
       KAFKA_HEAP_OPTS: -Xmx512m -Xms256m
+      REGISTRY_SPIKE_MODE: ${REGISTRY_SPIKE_MODE:-full}
     volumes:
       - ../../deploy/docker/hhs-kafka-connect/rest.sh:/usr/local/lib/hhs-kafka-connect/rest.sh:ro,z
       - ./connect/connect.sh:/spike/connect.sh:ro,z
@@ -122,6 +123,7 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONPATH: /repo/src:/repo/projects/hhs-hr/src:/repo/spikes/schema-registry/runner
       HR_SOURCE_PASSWORD: ${REGISTRY_SPIKE_PG_PASSWORD:?}
+      REGISTRY_SPIKE_COMPATIBILITY: ${REGISTRY_SPIKE_COMPATIBILITY:-FULL}
     volumes:
       - ../../src:/repo/src:ro
       - ../../projects:/repo/projects:ro

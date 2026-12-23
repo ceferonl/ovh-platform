@@ -9,7 +9,7 @@ import logging
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import decode
 import duckdb
@@ -41,6 +41,7 @@ UNEQUAL_COLUMNS = (PARTITION_COLUMN, OFFSET_COLUMN, LSN_COLUMN, TS_COLUMN)
 PROBE_GROUP = "spike"
 PROBE_ARTIFACT = "compat-probe"
 PROBE_ARTIFACT_BACKWARD = "compat-probe-backward"
+PROBE_ARTIFACT_CLOSED = "compat-probe-closed"
 SCHEMA_DRAFT = "http://json-schema.org/draft-07/schema#"
 PROBE_V1: dict[str, JsonValue] = {
     "$schema": SCHEMA_DRAFT,
@@ -70,6 +71,7 @@ class RegistrySpikeSettings(BaseSettings):
     bootstrap: str = "kafka:9092"
     registry_url: str = "http://registry:8080/apis/registry/v3"
     ccompat_url: str = "http://registry:8080/apis/ccompat/v7"
+    compatibility: Literal["FULL", "BACKWARD"] = "FULL"
 
 
 class Message(NamedTuple):
@@ -128,19 +130,25 @@ def _content(schema: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return {"content": json.dumps(schema), "contentType": "application/json"}
 
 
-def _probe_backward(client: httpx.Client, artifacts: str) -> int:
+def close_schema(schema: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Return a copy of a JSON Schema that forbids undeclared properties."""
+    return {**schema, "additionalProperties": False}
+
+
+def _probe_artifact(client: httpx.Client, artifacts: str, artifact_id: str, label: str, *, closed: bool) -> int:
     """Probe a compatible, then a breaking change on an artifact with its own BACKWARD rule.
 
     The compatible version goes first, so the breaking one is compared with a version that keeps `achternaam`.
     """
-    artifact = f"{artifacts}/{PROBE_ARTIFACT_BACKWARD}"
+    shape = close_schema if closed else dict
+    artifact = f"{artifacts}/{artifact_id}"
     client.delete(artifact)
     created = client.post(
         artifacts,
         json={
-            "artifactId": PROBE_ARTIFACT_BACKWARD,
+            "artifactId": artifact_id,
             "artifactType": "JSON",
-            "firstVersion": {"content": _content(PROBE_V1)},
+            "firstVersion": {"content": _content(shape(PROBE_V1))},
         },
     )
     if not created.is_success:
@@ -151,10 +159,10 @@ def _probe_backward(client: httpx.Client, artifacts: str) -> int:
         result("rules-error", rule.status_code, _error_text(rule))
         return 1
     versions = f"{artifact}/versions"
-    compatible = client.post(versions, json={"content": _content(PROBE_V3_COMPATIBLE)})
-    result("rule-backward-compatible", compatible.status_code, "" if compatible.is_success else _error_text(compatible))
-    breaking = client.post(versions, json={"content": _content(PROBE_V2_BREAKING)})
-    result("rule-backward-breaking", breaking.status_code, "" if breaking.is_success else _error_text(breaking))
+    compatible = client.post(versions, json={"content": _content(shape(PROBE_V3_COMPATIBLE))})
+    result(f"rule-{label}-compatible", compatible.status_code, "" if compatible.is_success else _error_text(compatible))
+    breaking = client.post(versions, json={"content": _content(shape(PROBE_V2_BREAKING))})
+    result(f"rule-{label}-breaking", breaking.status_code, "" if breaking.is_success else _error_text(breaking))
     return 0
 
 
@@ -163,8 +171,8 @@ def run_rules(settings: RegistrySpikeSettings) -> int:
     artifacts = f"/groups/{PROBE_GROUP}/artifacts"
     with httpx.Client(base_url=settings.registry_url, timeout=HTTP_TIMEOUT_SECONDS) as client:
         _put_rule(client, "VALIDITY", "FULL")
-        _put_rule(client, "COMPATIBILITY", "FULL")
-        result("rules", "VALIDITY=FULL", "COMPATIBILITY=FULL")
+        _put_rule(client, "COMPATIBILITY", settings.compatibility)
+        result("rules", "VALIDITY=FULL", f"COMPATIBILITY={settings.compatibility}")
         client.delete(f"{artifacts}/{PROBE_ARTIFACT}")
         created = client.post(
             artifacts,
@@ -182,7 +190,14 @@ def run_rules(settings: RegistrySpikeSettings) -> int:
         result("rule-breaking", breaking.status_code, _error_text(breaking))
         compatible = client.post(versions, json={"content": _content(PROBE_V3_COMPATIBLE)})
         result("rule-compatible", compatible.status_code)
-        return _probe_backward(client, artifacts)
+        probes = (
+            (PROBE_ARTIFACT_BACKWARD, "backward", False),
+            (PROBE_ARTIFACT_CLOSED, "closed", True),
+        )
+        return max(
+            _probe_artifact(client, artifacts, artifact_id, label, closed=closed)
+            for artifact_id, label, closed in probes
+        )
 
 
 def _frame(rows: list[dict[str, object]]) -> pl.DataFrame:

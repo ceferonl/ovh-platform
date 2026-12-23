@@ -650,10 +650,14 @@ spike_registry_secrets := home_directory() / ".config" / "srdp-hhs" / "registry-
 _spike-registry-secret:
 	f={{quote(spike_registry_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'REGISTRY_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
 
-# Run the schema registry spike from empty volumes: rules, Bronze comparison and sizes. Logs a RESULT line per outcome and the memory of the registry and Connect.
-spike-registry-run: _spike-registry-secret
+# Run the schema registry spike from empty volumes: rules, Bronze comparison and sizes. Logs a RESULT line per outcome and the memory of the registry and Connect. Mode `closed` sets COMPATIBILITY=BACKWARD and additionalProperties=false.
+spike-registry-run mode='full': _spike-registry-secret
 	#!/usr/bin/env bash
 	set -euo pipefail
+	case {{quote(mode)}} in full) compat=FULL;; closed) compat=BACKWARD;; *) echo "unknown mode '{{mode}}', use full or closed" >&2; exit 1;; esac
+	export REGISTRY_SPIKE_MODE={{quote(mode)}} REGISTRY_SPIKE_COMPATIBILITY=$compat
+	echo "RESULT mode $REGISTRY_SPIKE_MODE"
+	echo "RESULT global-compatibility $compat"
 	{{_spike_cube_docker}}
 	export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false
 	cd spikes/schema-registry

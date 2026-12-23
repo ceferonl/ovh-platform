@@ -72,6 +72,16 @@ registry_converters=$(cat <<JSON
 JSON
 )
 
+# REGISTRY_SPIKE_MODE=closed makes the converter write object schemas with additionalProperties=false.
+if [[ ${REGISTRY_SPIKE_MODE:-full} == closed ]]; then
+  registry_converters+=$(cat <<JSON
+,
+  "key.converter.object.additional.properties": "false",
+  "value.converter.object.additional.properties": "false"
+JSON
+)
+fi
+
 put_connector() {
   local name=$1 body=$2
   until response=$(connect_rest PUT "/connectors/$name/config" "$body" 2>/dev/null) \

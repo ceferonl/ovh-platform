@@ -30,7 +30,7 @@ DEBEZIUM_CHECKSUM = re.compile(r"--checksum=sha256:([0-9a-f]{64}) https://repo1\
 def recipe_body(name: str) -> str:
     """Return the lines after `<name>:` in the Justfile up to the first empty line."""
     lines = JUSTFILE.read_text().splitlines()
-    start = next(i for i, line in enumerate(lines) if re.match(rf"^{re.escape(name)}\b[^=]*:", line))
+    start = next(i for i, line in enumerate(lines) if re.match(rf"^{re.escape(name)}\b[^:]*:(?!=)", line))
     body: list[str] = []
     for line in lines[start + 1 :]:
         if not line.strip():
@@ -76,6 +76,25 @@ def test_break_connector_starts_between_steps() -> None:
     """The break connector is created after ADD COLUMN opmerking and before DROP COLUMN kostenplaats."""
     body = recipe_body("spike-registry-run")
     assert body.index("ADD COLUMN opmerking") < body.index("connect.sh break") < body.index("DROP COLUMN kostenplaats")
+
+
+def test_run_recipe_mode_defaults_to_full() -> None:
+    """spike-registry-run takes a mode parameter that defaults to full."""
+    assert re.search(r"^spike-registry-run mode='full':", JUSTFILE.read_text(), re.MULTILINE)
+
+
+def test_connect_closed_key_only_in_closed_mode() -> None:
+    """connect.sh adds object.additional.properties only inside the closed-mode branch."""
+    text = (SPIKE / "connect" / "connect.sh").read_text()
+    assert text.count("object.additional.properties") == 2
+    assert text.index("== closed") < text.index("value.converter.object.additional.properties")
+
+
+def test_close_schema_forbids_extra_properties(spike) -> None:
+    """close_schema adds additionalProperties=false and keeps the input unchanged."""
+    original = {"type": "object"}
+    assert spike.close_schema(original) == {"type": "object", "additionalProperties": False}
+    assert original == {"type": "object"}
 
 
 def test_recipes_skip_demo_compose() -> None:
