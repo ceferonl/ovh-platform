@@ -88,12 +88,17 @@ De adressen in `netproef/main.tf:5-12` worden:
 | `subnet_cidr` | `10.10.16.0/20` |
 | `gateway_ip` | `10.10.16.1` |
 | `pool` | `10.10.16.10` tot en met `10.10.16.60` |
-| `vm_ip` | `10.10.16.10` |
 | `link_cidr` | `10.10.0.0/20`, het subnet van dev |
 | `link_gateway_ip` | `10.10.15.1`, de extra poort van de demo-gateway |
 | `link_pool` | `10.10.15.10` tot en met `10.10.15.60` |
 
 `link_pool` is dezelfde pool als in #265.
+
+De VM krijgt geen vast adres en neemt een adres uit `pool` via DHCP *(eigen keuze na spec-review, r1-f1)*.
+In #265 had de VM `10.10.15.10` voordat DHCP en de gateway kwamen, en de DHCP-poorten en de SNAT-poort kregen daarna andere adressen uit de pool (notitie #265, regels 153-158).
+In deze proef staan DHCP en de gateway er vóór de VM, dus een vast adres aan het begin van de pool kan al bezet zijn.
+De probe meldt zijn adres zelf in `addr=`.
+`vm_ip` vervalt daarom.
 `lb_vip` en `arp_targets` vervallen.
 
 Stages, met `var.stage` 0 tot en met 3:
@@ -102,7 +107,7 @@ Stages, met `var.stage` 0 tot en met 3:
 |:---|:---|:---|
 | 0 | netwerk op VLAN 10 en subnet `10.10.16.0/20` met DHCP aan | dat OVHcloud een tweede subnet op het gedeelde VLAN toestaat |
 | 1 | `ovh_cloud_gateway` model `S` op `10.10.16.1` | dat een tweede gateway naast die van dev werkt |
-| 2 | VM `d2-2`, Ubuntu 24.04, `10.10.16.10`, geen publiek IP, en de console-gebruiker | of de VM zonder hulp de Postgres en de NodePort van dev bereikt |
+| 2 | VM `d2-2`, Ubuntu 24.04, adres uit `pool` via DHCP, geen publiek IP, en de console-gebruiker | of de VM zonder hulp de Postgres en de NodePort van dev bereikt |
 | 3 | een tweede subnet `10.10.0.0/20` in het netwerk van demo, met `link_pool`, DHCP uit, gateway-IP `10.10.15.1`, en die poort op de demo-gateway | of een extra poort die alleen in demo staat de route levert |
 
 Een lagere stage verwijdert de resources van de hogere, zoals in #265 (`netproef/variables.tf:1-10`).
@@ -118,8 +123,8 @@ Dat risico is gelijk aan #265 en duurt alleen zolang stage 3 staat.
 
 De cloud-init in `netproef/cloud-init.yaml.tftpl` houdt de regel `NETPROEF` met `addr`, `pg`, `pgtls`, `traefik` en `egress` (regels 9-16).
 `lb=` vervalt.
-Er komt één veld bij: `link=`, een ping naar `10.10.15.1`.
-Dat veld laat in stage 3 zien of de heenweg tot de demo-gateway in `10.10.0.0/20` werkt.
+Er komt geen veld bij *(eigen keuze na spec-review, r1-f2)*.
+Een ping naar `10.10.15.1` zou de router van demo zelf beantwoorden, ook als er geen pakket op VLAN 10 komt, dus zo'n veld meet de heenweg niet.
 De ARP-check (`netproef-arp`, regels 17-27 en de bijbehorende service) vervalt, omdat de VM geen adres meer in het subnet van dev heeft.
 
 ### 5.4 Verwachting
@@ -130,7 +135,9 @@ Verwacht in stage 2 is `pg=fail` en `traefik=fail`.
 In stage 3 kent de router van demo `10.10.0.0/20`, dus de heenweg werkt waarschijnlijk.
 Het antwoord van de Postgres en van de node van dev gaat naar hun eigen gateway `10.10.0.1`.
 De router van dev kent `10.10.16.0/20` niet.
-Verwacht in stage 3 is daarom `link=ok`, `pg=fail` en `traefik=fail`.
+Verwacht in stage 3 is daarom `pg=fail` en `traefik=fail`.
+De probe kan een fail in stage 3 niet toewijzen aan de heenweg of de terugweg.
+De notitie meldt dat als niet gemeten.
 Een `ok` in stage 3 weerlegt die verwachting, en is dan de belangrijkste uitkomst.
 
 De IP-restricties van de Postgres van dev worden apart gelezen met de plan-client van dev, zodat een `pg=fail` door de toelating te onderscheiden is van een `pg=fail` door de route.
@@ -140,7 +147,8 @@ De IP-restricties van de Postgres van dev worden apart gelezen met de plan-clien
 Een nieuw recept `netproef-dev-plan` doet het volgende:
 
 1. Het kopieert `deploy/opentofu/ovhcloud/pad-c/` naar een map uit `mktemp -d`, met een `trap` die de map verwijdert.
-2. Het draait `tofu plan` op `envs/dev` van die kopie, met de sleutels van het PLAN-account en de backend van dev, zoals `_ovhcloud-tofu` dat doet (`Justfile:673-692`).
+2. Het draait `tofu plan -lock=false` op `envs/dev` van die kopie, met de sleutels van het PLAN-account en de backend van dev, zoals `_ovhcloud-tofu` dat doet (`Justfile:673-692`).
+   Het plan schrijft niets, en zonder lock blijft er geen lock op de state van dev achter als de run hard stopt *(eigen keuze na spec-review, r1-f6)*.
 3. Het draait vier plannen, elk met `-out` in de tijdelijke map:
    - `base`: zonder override, als nulmeting van de drift op dev;
    - `pool`: met een override die `allocation_pools = [{ start = "10.10.0.2", end = "10.10.11.254" }]` zet op `ovh_cloud_network_private_vrack_subnet.this` (`pad-c/modules/network/main.tf:19-27`);
@@ -155,7 +163,9 @@ Twee losse plannen die elk in place zijn, bewijzen niet dat de combinatie in pla
 Het override-bestand heet `zz_netproef_override.tf` en staat in `modules/network/` van de tijdelijke kopie.
 Een override in `envs/dev` kan een resource binnen een module niet wijzigen.
 De pool loopt tot `10.10.11.254`, zodat `10.10.12.0` tot en met `10.10.15.254` vrij komt voor demo in de terugvaloptie.
-De bestaande adressen van dev (`10.10.0.1`, `10.10.0.19`, `10.10.1.195`, `10.10.1.199`, `10.10.3.152`, `10.10.3.200`, notitie #265, regels 42-50) liggen in die pool.
+De bekende adressen van dev (`10.10.0.19`, `10.10.1.195`, `10.10.1.199`, `10.10.3.152`, `10.10.3.200`, notitie #265, regels 42-50) liggen in die pool, en de gateway `10.10.0.1` ligt ervoor.
+Die lijst is niet volledig, want hij mist de DHCP-poorten en de poorten van Octavia.
+De notitie leest daarom eerst alle poorten van het subnet van dev met de plan-client, en noemt het vrije bereik pas als daar geen poort in ligt *(eigen keuze na spec-review, r1-f4)*.
 
 Het recept doet nooit een apply.
 Een plan dat `delete` of `replace` laat zien op het subnet van dev, betekent een herbouw van dev, en dat is de uitkomst die de notitie meldt.
@@ -171,12 +181,12 @@ De notitie kiest op basis van de metingen:
 | Uitkomst | Keuze |
 |:---|:---|
 | `pg=ok` en `traefik=ok` in stage 2 of 3 | eigen subnet `10.10.16.0/20`, met wat stage 3 nodig had |
-| `link=ok` en fail in stage 3 | terugvaloptie: één subnet `10.10.0.0/20` met gescheiden pools, als `pool` een update in place is. De notitie noemt wat een eigen subnet nog zou vragen: een statische route op de router van dev, en het plan `both` |
-| `link=fail` in stage 3 | de heenweg in demo werkt niet, en een terugroute helpt dan niet. Dan geldt de terugvaloptie, als `pool` een update in place is |
+| `pg=fail` of `traefik=fail` in stage 3 | terugvaloptie: één subnet `10.10.0.0/20` met gescheiden pools, als `pool` een update in place is. De notitie noemt wat een eigen subnet nog zou vragen: een statische route op de router van dev, het plan `both`, en een meting die heenweg en terugweg scheidt |
 | `pool` vraagt een vervanging | de notitie meldt dat elke gescheiden indeling een herbouw van dev vraagt, en legt de keuze voor aan de maintainer |
 
 Het integratiecluster heeft de Postgres van dev nodig, voor de lezersrol van `ods` en de database `uc3` (D8-3 en D8-14, `docs/specs/2026-12-22-issue-104-integratiecluster-design.md:23`, `:34`).
-Een eigen subnet telt daarom alleen als `pg=ok` gemeten is.
+Het koppelt ook via de API op de Traefik van dev (`docs/specs/2026-12-22-issue-104-integratiecluster-design.md:14`).
+Een eigen subnet telt daarom alleen als `pg=ok` en `traefik=ok` allebei gemeten zijn, en elke andere combinatie leidt tot de terugvaloptie *(eigen keuze na spec-review, r1-f5)*.
 Een terugroute via `host_routes` bereikt alleen de nodes van dev, en `ovh_cloud_gateway` in provider 2.27 heeft geen argument voor een statische route op de router.
 Een route op de router van dev buiten OpenTofu om zou een live wijziging aan dev zijn, en valt buiten deze proef.
 
@@ -205,10 +215,14 @@ Na het opruimen komt een comment op #274 met wat blijft draaien en de kosten per
 
 ### 5.9 Tests
 
-- `netproef/tests/netproef.tftest.hcl` volgt de nieuwe stages: DHCP aan in stage 0, de gateway in stage 1, de VM met `10.10.16.10` in stage 2, het tweede subnet en de tweede poort in stage 3, stage 4 geweigerd, en de vaste adressen binnen hun pool.
+- `netproef/tests/netproef.tftest.hcl` volgt de nieuwe stages: DHCP aan in stage 0, de gateway in stage 1, de VM zonder vast adres in stage 2, het tweede subnet en de tweede poort in stage 3, stage 4 geweigerd, en `link_gateway_ip` binnen `link_cidr` en buiten `link_pool`.
 - `netproef/access/tests/access.tftest.hcl` toetst dat de access-root alleen de policy `demo_project` heeft, op alleen de URN van demo.
-- `tests/deploy/test_netproef.py` verliest de tests op de vRack-policies en op `netproef-vrack-back` (regels 66-121), en krijgt een test dat de access-root geen `vrack:` actie bevat. Het aantal in `test_netproef_tofu_tests_pass` (regels 142-149) volgt de nieuwe runs.
-- Een test toetst dat `netproef-dev-plan` geen `apply` aanroept en alleen in een map uit `mktemp` werkt.
+- `tests/deploy/test_netproef.py` verliest `test_dev_vrack_policy_cannot_detach`, `test_demo_vrack_policy_can_move_demo`, `test_each_vrack_policy_has_one_vrack` en `test_rollback_policy_is_detach_only` (regels 66-73 en 83-96), en krijgt een test dat de access-root geen `vrack:` actie bevat *(eigen keuze na spec-review, r1-f3)*.
+- `test_demo_project_policy_is_demo_only` (regels 76-80) blijft.
+- `test_policies_bind_only_netproef_client` (regels 101-106) verwacht één identiteit.
+- `test_vrack_back_refuses_dev_project` (regels 109-121) wordt een test die `netproef-apply 0` met gelijke project-ID's laat weigeren met exitcode 1, want dat is de enige test van de weigering in de prelude.
+- Het aantal in `test_netproef_tofu_tests_pass` (regels 142-149) volgt de nieuwe runs.
+- Een test leest het recept `netproef-dev-plan` met `just --show` en toetst drie dingen: er staat geen `apply` in, er staat een `cp -r` naar de map uit `mktemp -d` in, en elke `tofu`-aanroep heeft `-chdir` naar die map *(eigen keuze na spec-review, r1-f7)*.
 
 ### 5.10 Documentatie
 
@@ -218,5 +232,4 @@ Na het opruimen komt een comment op #274 met wat blijft draaien en de kosten per
 
 - Of de tweede poort in stage 3 komt via een tweede element in `subnet_ids` van `ovh_cloud_gateway` of via `ovh_cloud_project_gateway_interface`. Kies de variant die `tofu plan` als update in place toont. De keuze is aan de bouwer.
 - Hoe de IP-restricties van de Postgres van dev gelezen worden, met de plan-client van dev uit `ovhcloud-dev.secrets`.
-- Of het PLAN-account de lock op de state van dev in S3 kan zetten, zoals `padc-plan` dat doet. Lukt dat niet, dan draait het recept met `-lock=false`, want het plan schrijft niets.
 - De exacte uitvoer van het recept `netproef-dev-plan`, zolang de acties en `replace_paths` per resource erin staan.
