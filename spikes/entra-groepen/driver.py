@@ -51,7 +51,18 @@ def new_context(browser: Browser) -> BrowserContext:
     return browser.new_context(ignore_https_errors=False, locale="en-US")
 
 
-def login(context: BrowserContext, idp: str, prompt: str | None = None, timeout: float = 12) -> Login:
+def fill_username(page: Page, username: str) -> None:
+    """Fill in an empty user name field at Microsoft, and leave the password to the person."""
+    field = page.locator("input[name=loginfmt]")
+    with suppress(PlaywrightError):
+        if field.count() == 1 and field.is_visible() and not field.input_value(timeout=500):
+            field.fill(username, timeout=1000)
+            page.get_by_role("button", name="Next").click(timeout=1000)
+
+
+def login(
+    context: BrowserContext, idp: str, prompt: str | None = None, timeout: float = 12, username: str | None = None
+) -> Login:
     """Run an authorization code flow with PKCE and choose the IdP on the login screen when it shows."""
     ids = json.loads(STATE.read_text())
     verifier = secrets.token_urlsafe(48)
@@ -74,13 +85,19 @@ def login(context: BrowserContext, idp: str, prompt: str | None = None, timeout:
         page.goto(f"{ZITADEL}/oauth/v2/authorize?{urlencode(query)}")
     deadline = time.monotonic() + timeout
     while not hit and time.monotonic() < deadline:
-        step(page, idp, screens)
+        if not (
+            username and page.url.split("?")[0].endswith("/complete-registration")
+        ):  # The person types a name there.
+            step(page, idp, screens)
+        if username and page.url.startswith("https://login.microsoftonline.com/"):
+            fill_username(page, username)
         page.wait_for_timeout(250)
         if not hit and page.get_by_text(FAILED).count():
             break
     if not hit:
-        SHOTS.mkdir(exist_ok=True)
-        page.screenshot(path=str(SHOTS / "stuck.png"))
+        if page.url.startswith(ZITADEL):  # A screen of Microsoft can show a password or an MFA code.
+            SHOTS.mkdir(exist_ok=True)
+            page.screenshot(path=str(SHOTS / "stuck.png"))
         text = " | ".join(page.locator("body").inner_text().split("\n"))[:400]
         page.close()
         msg = f"{trail[-3:]}: {text}"

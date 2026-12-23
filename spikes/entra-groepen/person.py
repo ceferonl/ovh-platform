@@ -2,6 +2,7 @@
 """Measure one login of spike #167 with Entra ID, where a person signs in at Microsoft.
 
 Usage: person.py <profile> [login|none], where ``none`` asks for a silent login.
+``ENTRA_SPIKE_USERNAME`` fills in the user name at Microsoft. The person types the password.
 """
 
 import json
@@ -10,10 +11,17 @@ import sys
 import time
 
 from driver import LoginError, login, persons, roles
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Frame, sync_playwright
 from run import DATA
 
-PERSON_SECONDS = 420
+PERSON_SECONDS = 1800
+
+
+def report(frame: Frame) -> None:
+    """Print the address of the current screen without its query."""
+    if frame.parent_frame is None:
+        sys.stdout.write(f"screen {frame.url.split('?')[0].split('#')[0]}\n")
+        sys.stdout.flush()
 
 
 def main(profile: str, prompt: str | None) -> None:
@@ -22,8 +30,10 @@ def main(profile: str, prompt: str | None) -> None:
         context = playwright.chromium.launch_persistent_context(
             DATA / "profiles" / profile, channel="chrome", headless=prompt == "none", locale="en-US"
         )
+        context.on("page", lambda page: page.on("framenavigated", report))
         try:
-            result = login(context, "Microsoft", prompt=prompt, timeout=12 if prompt == "none" else PERSON_SECONDS)
+            timeout = 12 if prompt == "none" else PERSON_SECONDS
+            result = login(context, "Microsoft", prompt, timeout, os.environ.get("ENTRA_SPIKE_USERNAME"))
         except LoginError as error:
             sys.exit(f"{profile} prompt={prompt}: no login, {error}")
         finally:
