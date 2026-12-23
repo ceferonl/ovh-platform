@@ -15,6 +15,12 @@ DECK_DIR = REPO_ROOT / "demo" / "presentatie"
 INDEX = DECK_DIR / "index.html"
 README = DECK_DIR / "README.md"
 DRAAIBOEK = REPO_ROOT / "docs" / "demo" / "draaiboek.md"
+OPNAME = REPO_ROOT / "docs" / "demo" / "opname.md"
+TL1_SLIDES = re.compile(r"De presentatie, slide (\d+) tot en met (\d+)")
+TL2_SLIDES = re.compile(r"De presentatie, slide (\d+) en (\d+)")
+RECORDING_SLIDE_DRAAIBOEK = re.compile(r"slide (\d+) van de presentatie \(anker `#/opname`")
+SLIDE_NUMBER = re.compile(r"\bslide (\d+)")
+TL2_SLIDE_IDS = ("bouwblokken", "niet-gedekt")
 RECORDING_HREF = "#/opname"
 SUBSTITUTE_STEP = "SB-V"
 SUBSTITUTE_NOTE = "gepland in #98"
@@ -281,3 +287,35 @@ def test_readme_lists_upstream_sha256() -> None:
     upstream = [path for name in UPSTREAM_DIRS for path in (DECK_DIR / name).rglob("*") if path.is_file()]
     assert len(upstream) == 10
     assert [p.name for p in upstream if hashlib.sha256(p.read_bytes()).hexdigest() not in readme] == []
+
+
+def _slide_number(slide_id: str) -> int:
+    """Return the 1-based number of the top-level section with this id."""
+    return [slide.attrs.get("id") for slide in _slides()].index(slide_id) + 1
+
+
+def _one_match(pattern: re.Pattern[str], text: str) -> re.Match[str]:
+    """Return the only match of a pattern in a text."""
+    matches = list(pattern.finditer(text))
+    assert len(matches) == 1, pattern.pattern
+    return matches[0]
+
+
+def test_tl_slide_numbers_match_deck() -> None:
+    """The draaiboek names the chain slides for TL-1 and #bouwblokken and #niet-gedekt for TL-2."""
+    text = DRAAIBOEK.read_text(encoding="utf-8")
+    first, last = (int(number) for number in _one_match(TL1_SLIDES, text).groups())
+    chain = [number for number, slide in enumerate(_slides(), start=1) if "chain-slide" in slide.classes()]
+    assert chain == list(range(first, last + 1))
+    tl2 = [int(number) for number in _one_match(TL2_SLIDES, text).groups()]
+    assert tl2 == [_slide_number(slide_id) for slide_id in TL2_SLIDE_IDS]
+
+
+def test_recording_slide_number_matches() -> None:
+    """Every slide number in opname.md and the fallback rule of the draaiboek is the number of #opname."""
+    recording = _slide_number("opname")
+    fallback = _one_match(RECORDING_SLIDE_DRAAIBOEK, DRAAIBOEK.read_text(encoding="utf-8"))
+    assert int(fallback[1]) == recording
+    numbers = [int(number) for number in SLIDE_NUMBER.findall(OPNAME.read_text(encoding="utf-8"))]
+    assert numbers
+    assert set(numbers) == {recording}
