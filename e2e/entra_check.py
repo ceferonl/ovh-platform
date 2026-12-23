@@ -23,6 +23,7 @@ from entra_session import (
     EntraUser,
     StepFailedError,
     TokenPage,
+    browser_env,
     check_role,
     exit_code,
     load_entra_user,
@@ -196,12 +197,12 @@ def main() -> int:
         return _report_settings_failure(settings_reason(err))
     with ExitStack() as stack:
         try:
-            home = stack.enter_context(trusted_ca_home(settings.ca_file))
+            home = stack.enter_context(trusted_ca_home(settings.ca_file)) if settings.ca_file is not None else None
         except RuntimeError:
             return _report_settings_failure(CA_FAILED_REASON)
         playwright = stack.enter_context(sync_playwright())
         http = stack.enter_context(demo_http_client())
-        browser = playwright.chromium.launch(headless=True, env={**os.environ, "HOME": str(home)})
+        browser = playwright.chromium.launch(headless=True, env=browser_env(home, os.environ))
         try:
             context = browser.new_context()
             checks = [

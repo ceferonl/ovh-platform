@@ -17,6 +17,7 @@ from entra_session import (
     StepResult,
     StepStatus,
     TokenPage,
+    browser_env,
     check_role,
     check_signed_in,
     exit_code,
@@ -140,6 +141,24 @@ def test_settings_reject_missing_ca_file(tmp_path: Path, monkeypatch: pytest.Mon
     with pytest.raises(ValidationError) as caught:
         EntraCheckSettings()
     assert "SSL_CERT_FILE" in settings_reason(caught.value)
+
+
+def test_settings_without_ca_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without SSL_CERT_FILE the settings load and ca_file is None."""
+    _env(monkeypatch, tmp_path)
+    monkeypatch.delenv("SSL_CERT_FILE")
+    monkeypatch.setenv("SRDP_PROJECT_ID", PROJECT_ID)
+    assert EntraCheckSettings().ca_file is None
+
+
+def test_browser_env_without_home_is_none() -> None:
+    """Without a home folder browser_env returns None."""
+    assert browser_env(None, {"PATH": "/usr/bin"}) is None
+
+
+def test_browser_env_sets_home(tmp_path: Path) -> None:
+    """With a home folder browser_env copies environ and sets HOME."""
+    assert browser_env(tmp_path, {"PATH": "/usr/bin"}) == {"PATH": "/usr/bin", "HOME": str(tmp_path)}
 
 
 def test_settings_failure_report() -> None:

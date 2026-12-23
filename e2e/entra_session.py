@@ -8,7 +8,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple
@@ -41,7 +41,7 @@ class EntraCheckSettings(BaseSettings):
 
     Attributes:
         domain: Base domain of the stack.
-        ca_file: CA certificate of the stack, from `SSL_CERT_FILE`.
+        ca_file: CA certificate of the stack, from `SSL_CERT_FILE`, or None to use the system trust store.
         entra_user_file: File with the Entra account of the HR demo user.
         project_id: Zitadel project ID. Falls back to `deploy/docker/.env`.
     """
@@ -49,7 +49,7 @@ class EntraCheckSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
     domain: str
-    ca_file: FilePath = Field(validation_alias="SSL_CERT_FILE")
+    ca_file: FilePath | None = Field(default=None, validation_alias="SSL_CERT_FILE")
     entra_user_file: Path = Field(default_factory=lambda: Path.home() / ".config/srdp-hhs/entra-user.secrets")
     project_id: str = Field(default="", validate_default=True)
 
@@ -63,6 +63,21 @@ class EntraCheckSettings(BaseSettings):
     def api_url(self) -> str:
         """Base URL of the API."""
         return f"https://api.{self.domain}"
+
+
+def browser_env(home: Path | None, environ: Mapping[str, str]) -> dict[str, str] | None:
+    """Build the environment of the browser process.
+
+    Args:
+        home: Home folder with the trusted CA, or None to keep the process environment.
+        environ: Environment of the current process.
+
+    Returns:
+        None when there is no home folder, otherwise a copy of `environ` with `HOME` set to it.
+    """
+    if home is None:
+        return None
+    return {**environ, "HOME": str(home)}
 
 
 class EntraUser(BaseModel):
