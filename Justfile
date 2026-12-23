@@ -1086,12 +1086,29 @@ padc-up env:
 	  just padc-openmetadata-setup "$env"
 	fi
 
-# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then destroy it. Secret Manager keeps its values.
+# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then destroy it. Secret Manager keeps its values. Stops while pad-d/envs/<env> has resources.
 padc-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
+	# The integration cluster hangs on the network of pad C, so pad D goes first (spec #104, section 7).
+	err="$(mktemp)"
+	trap 'rm -f "$err"' EXIT
+	if padd_state="$(just _padd-tofu "$env" PLAN state list 2>"$err")"; then
+	  :
+	elif grep -qF 'No state file was found' "$err"; then
+	  # pad D never ran in this environment.
+	  padd_state=""
+	else
+	  cat "$err" >&2
+	  echo "cannot read the state of pad-d/envs/$env, padc-down stopped before any change" >&2
+	  exit 1
+	fi
+	if [ -n "$padd_state" ]; then
+	  echo "pad-d/envs/$env still has resources: run just padd-down $env first, then run just padc-down $env again" >&2
+	  exit 1
+	fi
 	just padc-use-kubeconfig "$env"
 	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env drain "$env" "$env.hhs.{{padc_zone}}" "$cfg/ovhcloud-padc-dns.secrets"

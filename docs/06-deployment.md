@@ -369,20 +369,23 @@ You can run the recipe again after each failure.
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
 
-1. It checks the DNS key of the environment.
-2. It suspends the Flux Kustomizations `infra` and `apps`.
-3. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
-4. It waits until the load balancers and the DNS records are gone.
-5. It deletes the HelmReleases of external-dns.
-6. It deletes the volumes.
-7. It stops with an error, because `tofu destroy` through Atlantis comes with #133.
+1. It reads the state of `pad-d/envs/<env>` and stops while that state has resources.
+2. It checks the DNS key of the environment.
+3. It suspends the Flux Kustomizations `infra` and `apps`.
+4. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
+5. It waits until the load balancers and the DNS records are gone.
+6. It deletes the HelmReleases of external-dns.
+7. It deletes the volumes.
+8. It stops with an error, because `tofu destroy` through Atlantis comes with #133.
 
-After step 7, the cluster, the gateway and Postgres still run and cost money.
+After step 8, the cluster, the gateway and Postgres still run and cost money.
 Run `just padc-up <env>` to install SRDP again.
 The recipe keeps each value in Secret Manager.
 
-If path D runs in the environment, remove path D first.
-The recipe does not check this yet (#104).
+If path D runs in the environment, step 1 stops the recipe before any change.
+Run `just padd-down <env>` first, as [the pad D section](#pad-d-integration-cluster-per-environment) describes.
+The recipe also stops when it cannot read the state of path D.
+A state that does not exist yet counts as empty.
 
 ## Pad D: integration cluster per environment
 
@@ -441,6 +444,7 @@ After pad D wrote `integration/api-address`, give the address to the mesh.
 
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
+The recipe `padc-down` stops while the state of pad D has resources.
 The recipe suspends the Flux Kustomizations and deletes the HelmReleases.
 It waits until no LoadBalancer Service is left, and then it runs `tofu destroy`.
 It skips these steps only when the state has no cluster.

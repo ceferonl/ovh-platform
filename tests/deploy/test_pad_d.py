@@ -166,7 +166,8 @@ def test_padc_api_does_not_allow_integration() -> None:
         assert "integration.current_state" not in text, main
 
 
-STUB_PADD = """[ "$1" = state ] && { [ -n "$STATE_EMPTY" ] || echo module.cluster.ovh_cloud_kube.this; }
+STUB_PADD = """[ "$1" = state ] && [ -n "$STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
+[ "$1" = state ] && { [ -n "$STATE_EMPTY" ] || echo module.cluster.ovh_cloud_kube.this; }
 [ "$1" = state ] && [ -n "$STATE_FAIL" ] && exit 1
 echo "inputs=$1 dir=$(pwd) okms=$TF_VAR_okms_id iokms=$TF_VAR_integration_okms_id" \\
   "region=$TF_VAR_state_s3_region endpoint=$TF_VAR_state_s3_endpoint" \\
@@ -380,3 +381,35 @@ def test_padd_down_stops_when_svc_poll_fails(down_sandbox: Sandbox) -> None:
     )
     assert result.returncode != 0
     assert "tofu destroy" not in down_steps(down_sandbox)
+
+
+def padc_calls(sandbox: Sandbox) -> list[dict[str, str]]:
+    """Return the logged tofu calls in pad-c/envs/dev."""
+    padc_dir = str(sandbox.root / STACK_REL / "pad-c" / "envs" / "dev")
+    return [call for call in padd_calls(sandbox) if call["dir"] == padc_dir]
+
+
+def test_padc_down_stops_on_padd_resources(down_sandbox: Sandbox) -> None:
+    """A pad D state with resources stops padc-down before pad C is touched."""
+    result = down_sandbox.just("padc-down", "dev")
+    assert result.returncode == 1
+    assert "just padd-down dev" in result.stderr
+    assert [call["inputs"] for call in padd_calls(down_sandbox)] == ["init", "state"]
+    assert padc_calls(down_sandbox) == []
+
+
+def test_padc_down_stops_on_padd_state_error(down_sandbox: Sandbox) -> None:
+    """A failing read of the pad D state stops padc-down before pad C is touched."""
+    result = down_sandbox.just("padc-down", "dev", extra_env={"STATE_FAIL": "1", "STATE_EMPTY": "1"})
+    assert result.returncode == 1
+    assert "cannot read the state of pad-d/envs/dev" in result.stderr
+    assert padc_calls(down_sandbox) == []
+
+
+@pytest.mark.parametrize("state", ["STATE_EMPTY", "STATE_MISSING"])
+def test_padc_down_goes_on_without_padd(down_sandbox: Sandbox, state: str) -> None:
+    """An empty or missing pad D state lets padc-down go on to its kubeconfig step."""
+    result = down_sandbox.just("padc-down", "dev", extra_env={state: "1", "TOFU_FAIL": "output"})
+    assert result.returncode != 0
+    assert "padd-down" not in result.stderr
+    assert [call["inputs"] for call in padc_calls(down_sandbox)] == ["init", "output"]

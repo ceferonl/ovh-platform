@@ -81,7 +81,8 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
 - `just padd-down <env>` suspends Flux, deletes the HelmReleases, waits until no LoadBalancer Service is left and then runs `tofu destroy`.
   It skips these steps only when the state has no `module.cluster`.
   Any `kubectl` error stops it without a destroy.
-- The guard in `padc-down` that stops while the state of `pad-d` has resources is no longer needed.
+- `just padc-down <env>` reads the state of `pad-d/envs/<env>` before it changes anything, and stops while that state has resources.
+  It also stops when it cannot read that state, and it counts a state that does not exist yet as empty.
   The runbook runs `padd-down` before any teardown of path C, and `padd-down` stops on an error.
 - The maintainer decided on 2026-12-23 that prod of path D asks only for `mergeable` in Atlantis.
   `CODEOWNERS` gets no owner for the prod paths of path D, which replaces section 4.2 of the spec.
