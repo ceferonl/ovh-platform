@@ -1,0 +1,18 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "database.hostname": "@HOST@",
+  "database.port": "@PORT@",
+  "database.dbname": "@DB@",
+  "database.user": "@USER@",
+  "database.password": "@PASSWORD@",
+  "database.sslmode": "require",
+  "topic.prefix": "spike.hr-cdc-managed",
+  "plugin.name": "pgoutput",
+  "publication.name": "spike_pub",
+  "publication.autocreate.mode": "disabled",
+  "slot.name": "@SLOT@",
+  "table.include.list": "public.employee",
+  "snapshot.mode": "when_needed",
+  "tombstones.on.delete": "false",
+  "decimal.handling.mode": "precise"
+}

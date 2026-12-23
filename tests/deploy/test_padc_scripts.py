@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
@@ -16,7 +17,8 @@ from tests.deploy.test_pad_c import ACCESS_KEYS, BOOTSTRAP_KEYS, PLAN_S3_KEYS
 
 pytestmark = pytest.mark.xdist_group("tofu")
 
-TEMPLATES = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/pad-c/hub/templates"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TEMPLATES = REPO_ROOT / "deploy/opentofu/ovhcloud/pad-c/hub/templates"
 SPLIT = TEMPLATES.parent / "scripts/padc-split-secrets.sh"
 UPLOAD_DIR = TEMPLATES.parent / "scripts/padc-upload-dir.sh"
 PLAN_ONLY = {"OVH_PLAN_CLIENT_ID", "OVH_PLAN_CLIENT_SECRET", *PLAN_S3_KEYS}
@@ -35,9 +37,12 @@ ENVS_DIR = f"{PAD_C_DIR}/envs"
 PLAN_BYTES = b"PLAN\x00\xffbytes"
 SUMMARY = "Plan: 1 to add, 0 to change, 0 to destroy."
 PLAN_MAX_BYTES = 1024
+BUCKET = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
+CREATE_BUCKET = {"resource_changes": [{"address": BUCKET, "change": {"actions": ["create"]}}]}
 
 # The fake tofu logs one key=value line per item, so a test can read each call.
-# Its init starts a daemon, and it fails while the file @FAIL@ exists.
+# Its init starts a daemon, and it fails while the file @FAIL@ exists. Its state list
+# prints @STATE@, and fails while @STATE_MISSING@ or @STATE_FAILS@ exists.
 FAKE_TOFU = r"""#!/bin/sh
 log=@LOG@
 {
@@ -70,7 +75,17 @@ case "$1" in
       shift
     done
     ;;
-  show) echo "Plan: 1 to add, 0 to change, 0 to destroy." ;;
+  state)
+    if [ -e @STATE_MISSING@ ]; then echo "Error: No state file was found" >&2; exit 1; fi
+    if [ -e @STATE_FAILS@ ]; then echo "Error: backend unreachable" >&2; exit 1; fi
+    if [ -e @STATE@ ]; then cat @STATE@; fi
+    ;;
+  show)
+    case "$*" in
+      *-json*) if [ -e @PLAN_JSON@ ]; then cat @PLAN_JSON@; else echo '{}'; fi ;;
+      *) echo "Plan: 1 to add, 0 to change, 0 to destroy." ;;
+    esac
+    ;;
   apply)
     for last; do :; done
     echo "sha256=$(sha256sum "$last" | cut -d ' ' -f 1)" >> "$log"
@@ -126,6 +141,10 @@ class PadcVm(NamedTuple):
     home: Path
     log: Path
     tofu_fails: Path
+    state: Path
+    state_missing: Path
+    state_fails: Path
+    plan_json: Path
 
 
 @pytest.fixture(scope="module")
@@ -212,14 +231,34 @@ def padc_vm(tmp_path: Path, pid_namespace: None) -> PadcVm:
 
     log = tmp_path / "log"
     tofu_fails = tmp_path / "tofu-fails"
-    write_script(tmp_path / "tofu", FAKE_TOFU.replace("@LOG@", str(log)).replace("@FAIL@", str(tofu_fails)))
+    state = tmp_path / "state"
+    state_missing = tmp_path / "state-missing"
+    state_fails = tmp_path / "state-fails"
+    plan_json = tmp_path / "plan-json"
+    fake_tofu = FAKE_TOFU
+    for name, path in {
+        "LOG": log,
+        "FAIL": tofu_fails,
+        "STATE": state,
+        "STATE_MISSING": state_missing,
+        "STATE_FAILS": state_fails,
+        "PLAN_JSON": plan_json,
+    }.items():
+        fake_tofu = fake_tofu.replace(f"@{name}@", str(path))
+    write_script(tmp_path / "tofu", fake_tofu)
     write_script(tmp_path / "sudo", FAKE_SUDO.replace("@LOG@", str(log)).replace("@UNSHARE@", " ".join(UNSHARE)))
     padc_tofu = tmp_path / "padc-tofu"
     write_script(
         padc_tofu,
         render_template(
             TEMPLATES / "padc-tofu.sh.tftpl",
-            {"etc_dir": str(etc), "home_dir": str(home), "tofu_bin": str(tmp_path / "tofu")},
+            {
+                "etc_dir": str(etc),
+                "home_dir": str(home),
+                "tofu_bin": str(tmp_path / "tofu"),
+                "plan_guard": str(REPO_ROOT / "src/srdp/setup/plan_guard.py"),
+                "python_bin": sys.executable,
+            },
         ),
     )
     run = tmp_path / "padc-run"
@@ -229,7 +268,18 @@ def padc_vm(tmp_path: Path, pid_namespace: None) -> PadcVm:
             {"sudo_bin": str(tmp_path / "sudo"), "padc_tofu": str(padc_tofu), "plan_max_bytes": PLAN_MAX_BYTES},
         )
     )
-    return PadcVm(run=run, checkout=checkout, etc=etc, home=home, log=log, tofu_fails=tofu_fails)
+    return PadcVm(
+        run=run,
+        checkout=checkout,
+        etc=etc,
+        home=home,
+        log=log,
+        tofu_fails=tofu_fails,
+        state=state,
+        state_missing=state_missing,
+        state_fails=state_fails,
+        plan_json=plan_json,
+    )
 
 
 def project_dir(vm: PadcVm, env: str) -> Path:
@@ -395,6 +445,79 @@ def test_padc_run_apply_failure_shows_rc(padc_vm: PadcVm) -> None:
     result = run_padc_run(padc_vm, "dev", "apply")
     assert result.returncode == 1
     assert b"padc-run: apply of dev failed (rc 3)" in result.stderr
+
+
+def prepare_false_recreate(vm: PadcVm) -> None:
+    """Give apply a plan file, a state with the bucket, and a plan that creates the bucket again."""
+    plan_file(vm).write_bytes(PLAN_BYTES)
+    vm.state.write_text(f"{BUCKET}\n")
+    vm.plan_json.write_text(json.dumps(CREATE_BUCKET))
+
+
+def test_padc_tofu_guard_stops_apply(padc_vm: PadcVm) -> None:
+    """A plan that creates an object of the state stops before apply, with #261."""
+    prepare_false_recreate(padc_vm)
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert b"#261" in result.stderr
+    args = log_values(padc_vm, "args")
+    assert "state list -no-color" in args
+    assert any(a.startswith("show -json") for a in args)
+    assert not any(a.startswith("apply") for a in args)
+
+
+def test_padc_tofu_guard_cannot_run(padc_vm: PadcVm) -> None:
+    """A missing python for the guard exits 6, with no #261 message."""
+    prepare_false_recreate(padc_vm)
+    script = padc_vm.run.parent / "padc-tofu"
+    script.write_text(script.read_text().replace(sys.executable, "/nonexistent/python3"))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert b"cannot run" in result.stderr
+    assert b"#261" not in result.stderr
+    assert b"(rc 6)" in result.stderr
+    assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_guard_ignores_checkout(padc_vm: PadcVm) -> None:
+    """A plan_guard.py in the PR tar does not replace the guard of the VM."""
+    prepare_false_recreate(padc_vm)
+    hostile = "import sys\nsys.exit(0)\n"
+    for base in (padc_vm.checkout / PAD_C_DIR, project_dir(padc_vm, "dev")):
+        (base / "srdp/setup").mkdir(parents=True, exist_ok=True)
+        (base / "plan_guard.py").write_text(hostile)
+        (base / "srdp/setup/plan_guard.py").write_text(hostile)
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_fresh_state_applies(padc_vm: PadcVm) -> None:
+    """No state file counts as empty state, so the plan applies."""
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state_missing.write_text("")
+    padc_vm.plan_json.write_text(json.dumps(CREATE_BUCKET))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 0, result.stderr
+    assert any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_state_error_stops(padc_vm: PadcVm) -> None:
+    """Another state list error stops before show and apply."""
+    prepare_false_recreate(padc_vm)
+    padc_vm.state_fails.write_text("")
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    args = log_values(padc_vm, "args")
+    assert not any(a.startswith(("show -json", "apply")) for a in args)
+
+
+def test_padc_tofu_plan_skips_guard(padc_vm: PadcVm) -> None:
+    """A plan run does not read the state or the JSON of the plan."""
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    args = log_values(padc_vm, "args")
+    assert not any(a.startswith(("state list", "show -json")) for a in args)
 
 
 def test_padc_plan_round_trip(padc_vm: PadcVm) -> None:

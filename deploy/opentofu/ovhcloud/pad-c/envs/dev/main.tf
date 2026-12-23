@@ -1,7 +1,11 @@
+# Address plan of #274: dev hands out the lower three quarters, the integration cluster of dev in srdp-hhs-demo the top quarter.
 locals {
-  name   = "srdp-hhs-dev"
-  region = "RBX-A"
-  kube   = module.cluster.kubeconfig_attributes
+  name              = "srdp-hhs-dev"
+  region            = "RBX-A"
+  kube              = module.cluster.kubeconfig_attributes
+  subnet_cidr       = "10.10.0.0/20"
+  vlan_id           = 10
+  integration_range = cidrsubnet(local.subnet_cidr, 2, 3)
 }
 
 provider "helm" {
@@ -23,13 +27,16 @@ provider "kubernetes" {
 module "network" {
   source = "../../modules/network"
 
-  service_name            = var.service_name
-  region                  = local.region
-  vrack_id                = var.vrack_id
-  vlan_id                 = 10
-  name                    = local.name
-  subnet_cidr             = "10.10.0.0/20"
-  integration_subnet_cidr = "10.10.16.0/20"
+  service_name = var.service_name
+  region       = local.region
+  vrack_id     = var.vrack_id
+  vlan_id      = local.vlan_id
+  name         = local.name
+  subnet_cidr  = local.subnet_cidr
+  allocation_pool = {
+    start = cidrhost(local.subnet_cidr, 2)
+    end   = cidrhost(cidrsubnet(local.subnet_cidr, 2, 2), -2)
+  }
 }
 
 module "cluster" {
@@ -84,17 +91,14 @@ module "storage" {
 module "postgres" {
   source = "../../modules/postgres"
 
-  service_name = var.service_name
-  region       = "RBX"
-  name         = local.name
-  network_id   = module.network.network_id
-  subnet_id    = module.network.subnet_id
-  plan         = "discovery"
-  flavor       = "b3-4"
-  allowed_cidrs = compact([
-    module.network.subnet_cidr,
-    var.postgres_allow_integration_subnet ? module.network.integration_subnet_cidr : "",
-  ])
+  service_name  = var.service_name
+  region        = "RBX"
+  name          = local.name
+  network_id    = module.network.network_id
+  subnet_id     = module.network.subnet_id
+  plan          = "discovery"
+  flavor        = "b3-4"
+  allowed_cidrs = [module.network.subnet_cidr]
 }
 
 removed {

@@ -21,6 +21,16 @@ Het recept doet het volgende:
 - Met `entra.secrets` zet het de IdP uit [De IdP in Zitadel toevoegen](#de-idp-in-zitadel-toevoegen).
 - Met `entra-user.secrets` geeft het de Entra-gebruiker de rol `hr-reader`, zodra die één keer heeft ingelogd.
 
+Een omgeving van pad C krijgt dezelfde Entra-instellingen met twee recepten.
+`just padc-secrets <env>` zet de waarden uit `entra.secrets` en `entra-user.secrets` op `srdp/srdp-entra` in Secret Manager.
+Het recept stopt als een bestand of een key ontbreekt.
+`just padc-oidc <env>` (en dus `just padc-up <env>`) leest die waarden daar.
+Het zet de IdP `Microsoft` en geeft de Entra-gebruiker `hr-demo` de rol `hr-reader`, zodra die één keer heeft ingelogd.
+De rol komt bij de eerstvolgende run van `just padc-oidc <env>` na die eerste Microsoft-login, dus de operator draait het recept dan opnieuw.
+
+Getest op 2026-12-23 op dev van pad C, met Kubernetes `v1.35.11`, als upgrade van een bestaande omgeving (#292).
+`hr-demo` logde in via de knop Microsoft, en `just hhs-entra-check dev` vond de rol `hr-reader` in het token.
+
 De secrets van de service accounts komen in `~/.config/srdp-hhs/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
 Een andere map geef je mee als argument, bijvoorbeeld `just hhs-zitadel /pad/naar/map`.
@@ -161,6 +171,13 @@ Entra toont de *Value* één keer, direct na het aanmaken.
    - `https://auth.srdp.localhost/ui/login/login/externalidp/callback` (Login V1)
 5. Open *Token configuration*, klik op *Add groups claim* en kies *Security groups*.
 
+Een omgeving van pad C gebruikt dezelfde app-registratie.
+Voeg per omgeving twee eigen redirect-URI's toe.
+`<padc_zone>` is de waarde van de variabele `padc_zone` in de `Justfile`.
+
+- `https://auth.<env>.hhs.<padc_zone>/idps/callback` (Login V2)
+- `https://auth.<env>.hhs.<padc_zone>/ui/login/login/externalidp/callback` (Login V1)
+
 De demo gebruikt de groups-claim nog niet.
 Een automatische omzetting van groepen naar rollen heeft hem nodig.
 De [spike van #167](../research/2026-12-23-entra-groepen-naar-rollen.md) laat zien hoe dat werkt.
@@ -229,6 +246,7 @@ Draai het op de Beelink met `just beelink-run hhs-entra-check`.
 Draai het voor een omgeving van pad C met `just hhs-entra-check dev` (of `stage` of `prod`).
 Het domein is dan `<env>.hhs.demo-platform.eu` en het recept zet geen eigen CA.
 Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
+Dat ID staat in de ConfigMap `srdp-hhs-oeapi` in namespace `srdp`, onder de key `project-id`.
 Anders leest de check het ID uit `deploy/docker/.env`.
 Een andere waarde van `env` stopt het recept met exitcode 1.
 Het recept leest de gebruiker en het wachtwoord uit `~/.config/srdp-hhs/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.

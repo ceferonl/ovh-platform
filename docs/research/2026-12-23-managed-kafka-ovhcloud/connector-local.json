@@ -1,0 +1,17 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "database.hostname": "source",
+  "database.port": "5432",
+  "database.dbname": "hr",
+  "database.user": "postgres",
+  "database.password": "${env:KAFKA_SPIKE_LOCAL_PG_PASSWORD}",
+  "topic.prefix": "spike.hr-cdc",
+  "plugin.name": "pgoutput",
+  "publication.name": "spike_pub",
+  "publication.autocreate.mode": "disabled",
+  "slot.name": "@SLOT@",
+  "table.include.list": "public.employee",
+  "snapshot.mode": "when_needed",
+  "tombstones.on.delete": "false",
+  "decimal.handling.mode": "precise"
+}

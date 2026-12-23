@@ -1,4 +1,5 @@
-# Flux replaces ${DATA_SUBNET_CIDR} from the Secret integration-network (postBuild.substituteFrom).
+# Flux replaces ${DATA_SUBNET_CIDR} and ${POSTGRES_PORT} from the Secret integration-network (postBuild.substituteFrom).
+# Port 0 is invalid, so a missing POSTGRES_PORT stops the Kustomization instead of opening every port.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -67,7 +68,7 @@ spec:
             cidr: ${DATA_SUBNET_CIDR}
       ports:
         - protocol: TCP
-          port: ${POSTGRES_PORT}
+          port: ${POSTGRES_PORT:=0}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

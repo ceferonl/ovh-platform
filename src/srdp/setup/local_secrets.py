@@ -346,6 +346,11 @@ def _zitadel_api(auth_url: str, token: str, service: str = "management/v1") -> Z
     return call
 
 
+def zitadel_admin_api(domain: str, token: str) -> ZitadelApi:
+    """Return a caller for the Zitadel admin API of ``auth.<domain>``."""
+    return _zitadel_api(f"https://auth.{domain}", token, "admin/v1")
+
+
 def _find_by_name(api: ZitadelApi, path: str, name: str) -> str | None:
     """Return the ID of the first project or app with exactly this name."""
     query = {"queries": [{"nameQuery": {"name": name, "method": "TEXT_QUERY_METHOD_EQUALS"}}]}
@@ -922,7 +927,7 @@ def _configmap_value(namespace: str, name: str, key: str) -> str | None:
     return (json.loads(result.stdout).get("data") or {}).get(key)
 
 
-def ensure_hhs_project(api: ZitadelApi, namespace: str, accounts_path: Path) -> None:
+def ensure_hhs_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> None:
     """Set the Zitadel settings of the HHs demo, save the service accounts and the project ID.
 
     The project ID goes in ConfigMap ``srdp-hhs-oeapi``, without a secret. The API restarts when that ID changes.
@@ -931,13 +936,14 @@ def ensure_hhs_project(api: ZitadelApi, namespace: str, accounts_path: Path) -> 
         api: A caller for the Zitadel management API with an admin token.
         namespace: The namespace of the release.
         accounts_path: The private file for the service accounts, made with its folder when missing.
+        entra_user: The email of the Entra test user, which gets hr-reader once it has signed in, or None.
 
     Raises:
         RuntimeError: When ``kubectl`` fails to restart the API.
     """
     accounts_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stored = _read_private(accounts_path) or ""
-    setup = provision_hhs(api, stored, None)
+    setup = provision_hhs(api, stored, entra_user)
     if setup.accounts != stored:
         _write_private(accounts_path, setup.accounts)
         logger.info("Saved the service accounts in %s.", accounts_path)
@@ -972,7 +978,7 @@ def ensure_kind_hhs(namespace: str, domain: str, secrets_dir: Path) -> None:
         "Secret iam-admin-pat not found, is Zitadel deployed?",
         domain,
     )
-    ensure_hhs_project(api, namespace, secrets_dir / HHS_KIND_ACCOUNTS_FILE)
+    ensure_hhs_project(api, namespace, secrets_dir / HHS_KIND_ACCOUNTS_FILE, None)
 
 
 def store_oidc_client(namespace: str, client_id: str, client_secret: str) -> None:

@@ -52,6 +52,9 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
    Leave the two `AWS_*` values for section 2.
 
+In the project `srdp-hhs-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
+A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create` there.
+
 ## 2) Create the state bucket
 
 ```bash
@@ -313,6 +316,8 @@ Run the recipes in this order.
 4. Run `just padc-plan <env>`.
 5. Run `just padc-apply <env>`.
 6. Run `just padc-secrets <env>`.
+   Before it, create `~/.config/srdp-hhs/entra.secrets` and `~/.config/srdp-hhs/entra-user.secrets`, as [the Entra reference](reference/zitadel-entra.md) describes.
+   The recipe stops when a file or a key is missing.
    Run it again after every apply that changes one of the values of the output `okms_secrets`.
 7. Run `just padc-use-kubeconfig <env>`.
 
@@ -323,7 +328,7 @@ Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
 The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
 The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
-The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu and the DNS key in Secret Manager.
+The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu, the DNS key and the Entra values of `srdp-entra` in Secret Manager.
 It keeps a generated value that already exists, and it replaces the DNS key.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
 The section [Build and remove an environment](#pad-c-build-and-remove-an-environment) gives the recipes that run these steps in order.
@@ -361,6 +366,7 @@ The recipe does these steps.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
 5. It runs `just padc-oidc <env>`, which creates the OIDC client of oauth2-proxy in Zitadel.
+   It also sets the identity provider Microsoft and gives the Entra user `hr-demo` the role `hr-reader`.
 6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, which comes with #117.
 
 The recipe stops when the hub plan has changes.
@@ -436,8 +442,18 @@ Pad D gives each environment a second Kubernetes cluster for the integration lay
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
 For dev, the cluster goes into the project `srdp-hhs-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
-The OpenTofu root still uses the project of dev, and issue #275 changes that.
-Do not run `just padd-apply dev` before that change.
+The root `pad-d/envs/dev` builds the network, the subnet, the gateway and the cluster in `srdp-hhs-demo`.
+Its state stays in the bucket of dev.
+The key `TF_VAR_integration_service_name` in `ovhcloud-dev.secrets` holds the project ID of demo.
+Set this key before you run `just padc-access dev`.
+`padc-access` creates the demo policies only when the key is set, and it gives no error without the key.
+`_padd-tofu dev` stops when that key is missing.
+`just padc-access dev` gives the PLAN and APPLY accounts of dev only the cluster actions in demo.
+The APPLY key of dev also runs on the Atlantis server of nonprod, so that server now has rights in demo.
+The smaller pool of dev must be live before the cluster uses an address.
+Run `just padc-apply dev` before `just padd-apply dev`.
+A smaller pool does not move a dev port that already has an address in the top quarter.
+Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
 No environment has run these steps live yet.
 The live run in dev follows in issue #246.
 The results below are the expected results.
@@ -471,6 +487,7 @@ The recipes `padd-plan` and `padd-apply` use the same keys as the recipes of pad
 Each stack sees only its own External Secrets token.
 
 The recipe `padd-apply` makes the subnet, the gateway, the cluster and Flux.
+For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
 Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
@@ -598,8 +615,10 @@ They come back after the next `just padc-apply <env>`.
 A full plan can show any object as deleted and created again, such as the bucket `ovh_cloud_storage_object_bucket.ducklake` or the S3 key `ducklake_writer`.
 The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
 An apply of such a plan tries to create the object again.
-So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>` and `just padc-hub-apply` stop with an error that names the object.
+So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>`, `just padc-hub-apply`, `just padc-access <env>`, `just padc-bootstrap <env>` and `just prod-bootstrap` stop with an error that names the object.
+An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports `padc-run: the plan of <env> creates an object that is already in the state, or deletes protected storage (#261).`
 Run the recipe again, because the next plan usually has no such change.
+For Atlantis, comment `atlantis plan` and then `atlantis apply`.
 Never run `tofu apply` without the recipe.
 
 **Recover a falsely deleted object.**
@@ -612,6 +631,9 @@ Do these steps. They are not tested live.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
+   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
+   - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
+   - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
    For the hub, run `just padc-hub-plan` before each new `just padc-hub-apply`, because the saved hub plan is stale after `state rm`.
 
@@ -651,8 +673,9 @@ Prod uses plan `production` and flavor `b3-8` with 2 nodes.
 The service runs in region `RBX`.
 The module accepts only RFC 1918 addresses in `allowed_cidrs`.
 The service therefore has no public access.
-The variable `postgres_allow_integration_subnet` adds the integration subnet of pad D (#104).
+In stage and prod, the variable `postgres_allow_integration_subnet` adds the integration subnet of pad D (#104).
 The default is `true`, and the database roles limit what that subnet can reach.
+Dev has no such variable, because the subnet of dev already covers the pool of the integration cluster (#275).
 
 The root module has these outputs.
 
