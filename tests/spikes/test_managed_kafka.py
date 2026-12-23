@@ -154,6 +154,13 @@ def test_cdc_unit_reads_unit(spike) -> None:
     assert spike.cdc_unit(envelope(CDC_AFTER)) == "HR"
 
 
+def test_cdc_parsers_read_schemaless_value(spike) -> None:
+    """A value without schema wrapper, as the managed Connect writes it, gives its after image."""
+    value = json.dumps({"before": None, "after": CDC_AFTER, "op": "u"}).encode()
+    assert spike.cdc_unit(value) == "HR"
+    assert spike.cdc_seq(value, "A") == 7
+
+
 def test_summarize_counts_loss_and_duplicates(spike) -> None:
     """Gaps not explained by failed sends count as lost; repeats count as duplicates."""
     r = spike.summarize([1, 2, 2, 4], sent=6, failed={5})

@@ -167,9 +167,13 @@ def probe_seq(value: bytes, run_id: str) -> int | None:
 
 
 def _cdc_after(value: bytes) -> CdcAfter | None:
-    """Parse the after image of a Debezium envelope, None when absent or invalid."""
+    """Parse the after image of a Debezium envelope with or without schema, None when absent or invalid."""
     try:
         return CdcEnvelope.model_validate_json(value).payload.after
+    except ValidationError:
+        pass
+    try:
+        return CdcPayload.model_validate_json(value).after
     except ValidationError:
         return None
 
