@@ -95,8 +95,11 @@ variables {
   # Plan never reads the key, so the tests do not touch the real one.
   operator_ssh_private_key_file = "/nonexistent/padc-hub-ssh"
   github_hook_cidrs             = ["192.0.2.0/24", "198.51.100.0/24"]
-  github_app                    = { app_id = 1, installation_id = 2 }
-  atlantis_secrets_dir          = "/nonexistent"
+  github_apps = {
+    nonprod = { app_id = 1, installation_id = 2 }
+    prod    = { app_id = 3, installation_id = 4 }
+  }
+  atlantis_secrets_dir = "/nonexistent"
   environments = {
     dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
     stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
@@ -107,7 +110,7 @@ run "atlantis_off_by_default" {
   command = plan
 
   variables {
-    github_app        = null
+    github_apps       = {}
     github_hook_cidrs = []
   }
 
@@ -310,15 +313,37 @@ run "atlantis_rejects_unsafe_user" {
   expect_failures = [var.atlantis_command_users]
 }
 
-run "atlantis_needs_github_app" {
+run "atlantis_needs_app_per_server" {
   command = plan
 
   variables {
     atlantis_enabled = true
-    github_app       = null
+    github_apps      = { nonprod = { app_id = 1, installation_id = 2 } }
   }
 
   expect_failures = [ovh_cloud_instance.atlantis]
+}
+
+run "atlantis_own_app_per_server" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      local.atlantis_app_key_files["nonprod"] == "/nonexistent/github-app-srdp-hhs-atlantis-nonprod.pem",
+      local.atlantis_app_key_files["prod"] == "/nonexistent/github-app-srdp-hhs-atlantis-prod.pem",
+    ])
+    error_message = "Each server must read the pem of its own App only."
+  }
+}
+
+run "atlantis_rejects_unknown_app_server" {
+  command = plan
+
+  variables {
+    github_apps = { production = { app_id = 1, installation_id = 2 } }
+  }
+
+  expect_failures = [var.github_apps]
 }
 
 run "atlantis_rejects_zero_prefix" {
@@ -353,8 +378,8 @@ run "atlantis_server_flags" {
         yamldecode(local.atlantis_server_config[k])["repo-allowlist"] == "github.com/ceferonl/srdp-hhs-demo",
         yamldecode(local.atlantis_server_config[k])["restrict-file-list"] == true,
         yamldecode(local.atlantis_server_config[k])["hide-prev-plan-comments"] == true,
-        yamldecode(local.atlantis_server_config[k])["gh-app-id"] == 1,
-        yamldecode(local.atlantis_server_config[k])["gh-app-installation-id"] == 2,
+        yamldecode(local.atlantis_server_config[k])["gh-app-id"] == var.github_apps[k].app_id,
+        yamldecode(local.atlantis_server_config[k])["gh-app-installation-id"] == var.github_apps[k].installation_id,
         yamldecode(local.atlantis_server_config[k])["gh-app-key-file"] == "/etc/atlantis/github-app.pem",
         yamldecode(local.atlantis_server_config[k])["write-git-creds"] == true,
         yamldecode(local.atlantis_server_config[k])["repo-config"] == "/etc/atlantis/repos.yaml",
@@ -367,6 +392,11 @@ run "atlantis_server_flags" {
       ]
     ]))
     error_message = "Each server config must carry the flags of its own command, name and app, and no webhook secret."
+  }
+
+  assert {
+    condition     = yamldecode(local.atlantis_server_config["nonprod"])["gh-app-id"] != yamldecode(local.atlantis_server_config["prod"])["gh-app-id"]
+    error_message = "The servers must not share one App id."
   }
 
   assert {
@@ -461,6 +491,11 @@ run "atlantis_authz_allowlist" {
       for u in var.atlantis_command_users : strcontains(local.atlantis_authz["prod"], "\"${u}\")")
     ])
     error_message = "Every command user must be a double-quoted case pattern, or [bot] is a glob."
+  }
+
+  assert {
+    condition     = alltrue([for u in var.atlantis_command_users : !startswith(u, "srdp-hhs-atlantis")])
+    error_message = "No command user may be the bot of an Atlantis App."
   }
 
   assert {

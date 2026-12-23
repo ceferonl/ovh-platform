@@ -22,13 +22,18 @@ variable "github_hook_cidrs" {
   }
 }
 
-variable "github_app" {
-  description = "GitHub App that both Atlantis servers use. Required when atlantis_enabled is true."
-  type = object({
+variable "github_apps" {
+  description = "GitHub App of each Atlantis server, per server. Each enabled server needs its own entry."
+  type = map(object({
     app_id          = number
     installation_id = number
-  })
-  default = null
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for k in keys(var.github_apps) : contains(["nonprod", "prod"], k)])
+    error_message = "github_apps takes only the keys nonprod and prod."
+  }
 }
 
 variable "atlantis_command_users" {
@@ -52,6 +57,9 @@ locals {
   atlantis_servers = {
     nonprod = { envs = ["dev", "stage"], command = "atlantis", zone_env = "dev" }
     prod    = { envs = ["prod"], command = "atlantis-prod", zone_env = "prod" }
+  }
+  atlantis_app_key_files = {
+    for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-atlantis-${k}.pem")
   }
   atlantis_enabled_servers = var.atlantis_enabled ? local.atlantis_servers : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
@@ -122,8 +130,8 @@ locals {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-server.yaml.tftpl", {
       command         = s.command
       repo            = local.atlantis_repo
-      app_id          = try(var.github_app.app_id, 0)
-      installation_id = try(var.github_app.installation_id, 0)
+      app_id          = try(var.github_apps[k].app_id, 0)
+      installation_id = try(var.github_apps[k].installation_id, 0)
       hostname        = local.atlantis_hostnames[k]
       tofu_version    = local.atlantis_tofu_version
       paths           = local.atlantis_vm_paths
@@ -246,8 +254,8 @@ resource "ovh_cloud_instance" "atlantis" {
     ignore_changes = [user_data, image_id, ssh_key_name]
 
     precondition {
-      condition     = var.github_app != null
-      error_message = "atlantis_enabled needs github_app."
+      condition     = contains(keys(var.github_apps), each.key)
+      error_message = "atlantis_enabled needs github_apps.${each.key}."
     }
 
     precondition {
@@ -301,7 +309,7 @@ resource "terraform_data" "atlantis_files" {
     join("\n", local.atlantis_install_commands),
     ovh_me_api_oauth2_client.atlantis_dns[each.key].client_id,
     sha256(ovh_me_api_oauth2_client.atlantis_dns[each.key].client_secret),
-    try(filesha256(pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-agent.pem")), ""),
+    try(filesha256(local.atlantis_app_key_files[each.key]), ""),
     try(filesha256(pathexpand("${var.atlantis_secrets_dir}/atlantis-${each.key}.secrets")), ""),
   ]))
 
@@ -349,7 +357,7 @@ resource "terraform_data" "atlantis_files" {
   }
 
   provisioner "file" {
-    source      = pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-agent.pem")
+    source      = local.atlantis_app_key_files[each.key]
     destination = "/tmp/github-app.pem"
   }
 
