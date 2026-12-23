@@ -322,6 +322,8 @@ Een recept `just padc-down <env>` werkt in deze volgorde:
 4. `tofu destroy` op `envs/<env>` via Atlantis.
 
 `just padc-up <env>` draait de apply, wacht op Flux en draait daarna het OIDC-recept.
+De volledige volgorde van beide recepten staat in `docs/specs/2026-12-23-issue-134-padc-up-down-design.md`.
+external-dns gaat daar pas weg na stap 3, want het moet eerst de records opruimen.
 
 ## 7. Ingress en certificaten
 
