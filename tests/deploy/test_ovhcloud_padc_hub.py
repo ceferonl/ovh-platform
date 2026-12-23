@@ -1,6 +1,7 @@
 """Check the pad C hub OpenTofu root offline, without credentials."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -183,6 +184,38 @@ def test_hub_apply_checks_plan() -> None:
     ):
         assert needle in shown, needle
     assert shown.index("srdp.setup.plan_guard") < shown.index("tofu apply -input=false")
+
+
+def test_hub_apply_stops_when_guard_fails(tmp_path: Path) -> None:
+    """A plan guard exit above 0 stops padc-hub-apply before any tofu apply call."""
+    home = tmp_path / "home"
+    (home / ".config" / "srdp-hhs").mkdir(parents=True)
+    (home / ".config" / "srdp-hhs" / "ovhcloud-hub.secrets").write_text("")
+    (home / ".config" / "srdp-hhs" / "ovhcloud-padc-hub.tfplan").write_text("plan")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    (bin_dir / "tofu").write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    # The Justfile reads srdp.toml through uv, so only the plan guard call fails.
+    real_uv = shutil.which("uv")
+    (bin_dir / "uv").write_text(
+        f'#!/bin/sh\ncase "$*" in *srdp.setup.plan_guard*) exit 1;; esac\nexec {real_uv} "$@"\n'
+    )
+    for fake in bin_dir.iterdir():
+        fake.chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    # Fixed argv, no shell: the recipe comes from the Justfile in this repo.
+    result = subprocess.run(
+        ["just", "padc-hub-apply"],  # noqa: S607
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "apply" not in calls.read_text().split()
+    assert (home / ".config" / "srdp-hhs" / "ovhcloud-padc-hub.tfplan").exists()
 
 
 def test_dns_keys_go_to_secrets_file() -> None:
