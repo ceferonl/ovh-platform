@@ -54,7 +54,8 @@ Waiting stops path D for an unknown time.
 - The single load balancer of demo goes to the second Traefik of dev ([#236](https://github.com/ceferonl/srdp-hhs-demo/issues/236)).
   The API gateway of the integration layer is first tested inside the network, and [#105](https://github.com/ceferonl/srdp-hhs-demo/issues/105) designs a public entry for it later.
 - The integration cluster gets an address range that dev does not hand out.
-  [#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274) measures whether a separate subnet works, and chooses the layout.
+  The [subnet trial](../research/2026-12-23-subnetproef.md) ([#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274)) chose one shared subnet `10.10.0.0/20` with separate pools.
+  Dev keeps `10.10.0.2` to `10.10.11.254`, and demo gets addresses from `10.10.12.0` to `10.10.15.253`.
 
 ### Access to demo
 
@@ -92,7 +93,8 @@ That issue gives the apply and plan accounts of dev only the actions that the in
 - The network trial is live evidence for Postgres, a load balancer, a gateway and DHCP on the shared network.
 - No Managed Kubernetes cluster has run in demo on this network yet.
   [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) proves that.
-- A separate subnet for demo is not proven yet, and #274 measures it.
+- A separate subnet for demo does not reach the Traefik of dev, also not with an extra gateway port in demo ([subnet trial](../research/2026-12-23-subnetproef.md)).
+  The smaller pool of dev is an in-place update in `tofu plan`, and no apply has confirmed it yet.
 
 ## More Information
 
