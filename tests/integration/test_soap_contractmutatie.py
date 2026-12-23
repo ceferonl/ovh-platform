@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -53,6 +54,8 @@ EXIT_OK = 0
 EXIT_CLIENT_FAULT = 2
 EXIT_SERVER_FAULT = 3
 SEND_TIMEOUT_S = 600
+STDERR_TAIL_CHARS = 300
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DUMP_TIMEOUT_S = 180
 # Below the 30 s timeout of the sender, so exit 3 came from a fault and not a timeout.
 KAFKA_DOWN_MAX_S = 28
@@ -72,6 +75,7 @@ class SendResult(BaseModel):
 
     exit_code: int
     bericht_ids: list[str]
+    stderr_tail: str = ""
 
 
 class Record(BaseModel):
@@ -129,9 +133,13 @@ def select_dead_letters(records: list[Record], bericht_id: str) -> list[Record]:
     return [record for record in records if bericht_id in record.value]
 
 
-def parse_send(exit_code: int, stdout: str) -> SendResult:
-    """Read the BerichtIds from the stdout of the sender."""
-    return SendResult(exit_code=exit_code, bericht_ids=BERICHT_ID_LINE.findall(stdout))
+def parse_send(exit_code: int, stdout: str, stderr: str = "") -> SendResult:
+    """Read the BerichtIds from the stdout of the sender and keep the end of its stderr."""
+    return SendResult(
+        exit_code=exit_code,
+        bericht_ids=BERICHT_ID_LINE.findall(stdout),
+        stderr_tail=stderr.strip()[-STDERR_TAIL_CHARS:],
+    )
 
 
 def _recipe(recipe: str, *args: str) -> list[str]:
@@ -144,14 +152,14 @@ def _recipe(recipe: str, *args: str) -> list[str]:
 def _run(command: list[str], timeout_s: int) -> subprocess.CompletedProcess[str]:
     """Run a command and capture its text output."""
     return subprocess.run(  # noqa: S603
-        command, capture_output=True, text=True, timeout=timeout_s, check=False
+        command, capture_output=True, text=True, timeout=timeout_s, check=False, cwd=REPO_ROOT
     )
 
 
 def send(case: str) -> SendResult:
     """Send one case with the soap-stub."""
     result = _run(_recipe("hhs-soap-send", case), SEND_TIMEOUT_S)
-    return parse_send(result.returncode, result.stdout)
+    return parse_send(result.returncode, result.stdout, result.stderr)
 
 
 def dump() -> dict[str, list[Record]]:
@@ -172,7 +180,7 @@ def kafka(action: str) -> None:
 def send_one(case: str, exit_code: int) -> str:
     """Send a case, check its exit code and return its BerichtId."""
     result = send(case)
-    assert result.exit_code == exit_code
+    assert result.exit_code == exit_code, f"exit {result.exit_code}, stderr: {result.stderr_tail}"
     assert len(result.bericht_ids) == 1
     return result.bericht_ids[0]
 
@@ -252,6 +260,14 @@ def test_parse_send_reads_bericht_id_and_exit() -> None:
     """The send parser ignores lines that are not bericht_id."""
     result = parse_send(2, "lease ok\nbericht_id=u-1\nstatus=500 fault=x\n")
     assert result == SendResult(exit_code=2, bericht_ids=["u-1"])
+
+
+def test_runner_uses_the_repo_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The command runner starts in the repo root, whatever the test cwd is."""
+    monkeypatch.chdir(tmp_path)
+    result = _run(["pwd"], 10)
+    assert Path(result.stdout.strip()) == REPO_ROOT
+    assert (REPO_ROOT / "Justfile").is_file()
 
 
 @stack_only
