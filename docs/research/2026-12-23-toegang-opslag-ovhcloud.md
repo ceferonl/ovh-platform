@@ -56,7 +56,9 @@ De policy van bronze, zoals de API van OVHcloud hem opsloeg, ziet er zo uit:
 ```
 
 Een aparte seed-gebruiker is eigenaar van de bucket.
-De laag-gebruikers zijn dus geen eigenaar, en dat is van belang, want volgens de IAM-gids van OVHcloud werkt een impliciete weigering niet voor de eigenaar van een bucket.
+De laag-gebruikers zijn dus geen eigenaar.
+Volgens de IAM-gids van OVHcloud werkt een impliciete weigering niet voor de eigenaar van een bucket.
+Die regel komt alleen uit de gids, want deze spike heeft geen laag-gebruiker als eigenaar getest.
 
 ## Uitkomst per route
 
@@ -102,7 +104,10 @@ RESULT {"part": "signing", "case": "remote-signing duckdb remote_signing", "outc
 ```
 
 Met de terugval op `vended_credentials` werkten `ATTACH`, `CREATE SCHEMA` en `CREATE TABLE`, omdat die alleen de catalogus raken.
-De eerste `INSERT` faalde, omdat Lakekeeper zonder STS geen sleutels uitdeelt en DuckDB het Parquet-bestand dan zonder credentials verstuurt:
+De eerste `INSERT` faalde.
+De melding is bij de lengtegrens van `spike.py` afgekapt na "No credentials are p".
+De waarschijnlijke oorzaak is dat Lakekeeper zonder STS geen sleutels uitdeelt, zodat DuckDB het Parquet-bestand zonder credentials verstuurt.
+De run bewijst die oorzaak niet, en de regel ziet er zo uit:
 
 ```text
 RESULT {"part": "signing", "case": "remote-signing duckdb insert", "outcome": "faalt", "detail": "HTTPException: HTTP Error: HTTP PUT error uploading to 's3://srdp-hhs-iceberg-spike-4a0b4a9c/storage-access-spike/20261223-210547/remote-signing/01a2a4b9-852f-71c2-9976-dfd09336fd7a/data/org=HHS-HRM/01a2a4b9-8667-7548-bba1-5e4ba408ecc3.parquet' (HTTP 403 Forbidden) AccessDenied: Access Denied. Authentication Failure - this is usually caused by invalid or missing credentials. * No credentials are p"}
@@ -140,7 +145,8 @@ De request-ID van de vorm `tx...` komt van dat S3-endpoint.
 De notitie van #94 schreef dat OVHcloud een STS-endpoint heeft, en deze run laat zien dat die zin niet klopt.
 Lakekeeper zet zonder `sts-endpoint` het S3-endpoint als STS-endpoint, en een ander endpoint is er niet.
 
-botocore laat `Code` en `Message` leeg (`HTTP 400 :`), omdat OVHcloud een S3-achtige body met de root `<Error>` stuurt die de STS-parser van botocore niet leest.
+botocore laat `Code` en `Message` leeg (`HTTP 400 :`), en de body die OVHcloud stuurt is S3-achtig, met de root `<Error>`.
+De waarschijnlijke verklaring is dat de STS-parser van botocore die root niet leest, maar de runs hebben dat niet apart aangetoond.
 `spike.py` vangt daarom de ruwe body op en logt die achter de status.
 
 De documentatie van OVHcloud zegt hetzelfde.
@@ -174,7 +180,9 @@ RESULT {"part": "prefix", "case": "bronze get silver", "outcome": "werkt", "deta
 
 Ook list op een andere prefix werd geweigerd, hoewel `s3:ListBucket` op de ARN van de hele bucket staat.
 OVHcloud handhaaft dus de `Condition` op `s3:prefix`.
-De rol `objectstore_operator` geeft de laag-gebruiker geen toegang tot de hele bucket zodra hij een eigen policy heeft.
+Elke laag-gebruiker had de rol `objectstore_operator` en een eigen policy, en kreeg toch een 403 buiten zijn prefix.
+Met die combinatie begrenst de policy de toegang dus.
+De spike heeft geen gebruiker met alleen de rol en zonder policy gemeten.
 
 DuckDB gedraagt zich net zo als boto3.
 `glob` met de sleutel van silver vond 1 bestand onder `silver/*`.
@@ -284,7 +292,7 @@ De bucket van #94 blijft staan voor #163, met een lege prefix `storage-access-sp
 
 Voor DuckLake nu past een S3-gebruiker per laag met een eigen policy op zijn prefix, met de `Condition` op `s3:prefix` voor `s3:ListBucket`.
 Dat is getest met boto3 en met DuckDB 2.0.1, en DuckLake schermt de data van een laag dan af in de opslag, ook als de catalogus leesbaar is.
-Een aparte gebruiker moet eigenaar van de bucket zijn, omdat OVHcloud een impliciete weigering niet toepast op de eigenaar.
+Maak een aparte gebruiker eigenaar van de bucket, omdat OVHcloud volgens de IAM-gids een impliciete weigering niet toepast op de eigenaar, wat deze spike niet getest heeft.
 Rotatie werkt door een nieuwe sleutel naast de oude te maken en daarna over te schakelen.
 Het intrekken van een credential mag in een runbook niet als noodrem gelden, omdat de oude sleutel daarna nog minstens 25 minuten werkte.
 Een gelekte sleutel vraagt daarom het verwijderen van de hele gebruiker en het opnieuw aanmaken met een nieuwe sleutel, wat in deze run binnen ongeveer 3 minuten tot een weigering leidde, op basis van één meting per sleutel.
