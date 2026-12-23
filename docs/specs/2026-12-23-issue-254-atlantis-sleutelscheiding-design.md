@@ -112,6 +112,11 @@ Er komen twee scripts, elk aan één kant van de grens.
 - Het laadt alleen `/etc/padc/<env>/<account>.secrets` en zet `OVH_*` en `AWS_*` zoals nu (`hub/templates/padc-tofu.sh.tftpl:45-48`).
 - Het controleert `REPO_REL_DIR` niet meer, want `env_reset` haalt die variabele weg. Die controle zit in `padc-run`, en de argumenten van sudo liggen vast.
 - `TF_DATA_DIR` en `TF_PLUGIN_CACHE_DIR` liggen in de eigen home-map. De plan-gebruiker kan daardoor de providers van de apply-gebruiker niet vervangen.
+- `HOME`, `TF_DATA_DIR` en `TF_PLUGIN_CACHE_DIR` liggen in de map van de run, en `TF_CLI_CONFIG_FILE` is `/dev/null`.
+  Bij de start en bij elke afloop stopt `padc-tofu` elk ander proces van zijn gebruiker.
+  De provisioner zet elke `padc-`-gebruiker in `/etc/cron.deny` en `/etc/at.deny`.
+  Zo houdt een run geen staat of proces over voor een latere run *(eigen keuze na de review van de branch)*.
+- Een eigen fout van `padc-tofu` vóór `tofu` heeft een vaste exitcode, en `padc-run` meldt die code *(eigen keuze na de review van de branch)*.
 - Bij plan draait het `init`, `plan -out` en `show`. Het schrijft alleen de bytes van het planbestand naar stdout, en alle andere uitvoer naar stderr.
 - Bij apply draait het `init` en `apply` op het meegestuurde planbestand.
 - De map gaat na afloop weg, ook bij een fout.
@@ -157,6 +162,10 @@ Wat blijft:
 - PR-code tijdens plan leest de state van haar omgeving, met de admin-kubeconfig van het cluster (`envs/dev/main.tf:4-16`, `envs/dev/outputs.tf:36-38`) en `TF_VAR_eso_okms_token`. Tijdens een autoplan heeft die code dus admin op het cluster van die omgeving, ook op prod *(eigen keuze na spec-review, r1-f5)*. De scheiding beschermt de OVHcloud-apply-sleutel en de Apps, en niet de workloads in het cluster.
 - Wie het proces `atlantis` overneemt, kan via sudo een apply starten in de omgevingen van die server. Een lek in Atlantis zelf blijft dus net zo zwaar als nu.
 - Een gelekte pem van de nonprod-App geeft reacties en statussen op de repo, en geen commando aan prod.
+- De samenvatting in de PR komt uit PR-code, en die code kan haar vervalsen.
+  Een besluit over apply rust daarom op de review van de code.
+- Een mislukte plan of apply toont alleen de omgeving en de exitcode van `padc-tofu`.
+  De operator zoekt de oorzaak door de run lokaal te herhalen.
 
 ## Wijzigingen in de documentatie
 

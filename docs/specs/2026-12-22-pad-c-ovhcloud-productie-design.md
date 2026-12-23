@@ -237,13 +237,19 @@ De belangrijkste regels:
   Atlantis accepteert op elke server ook het voorvoegsel `run` en `@<gebruiker>`.
   Met een App per server bereikt `@<app>` alleen die ene server.
   De agent gebruikt toch alleen `atlantis` en `atlantis-prod`.
-- Elke server meldt zich aan als zijn eigen GitHub App, `srdp-hhs-atlantis-nonprod` of `srdp-hhs-atlantis-prod`. Een GitHub App heeft één webhook-URL, dus elke App krijgt een eigen webhook-URL en een eigen secret. Repo-webhooks vervallen. De Apps staan niet op de allowlist, dus een App van Atlantis kan geen commando geven aan een van beide servers. #237 maakt de Apps aan en installeert ze (#254).
+- Elke server meldt zich aan als zijn eigen GitHub App, `srdp-hhs-atlantis-nonprod` of `srdp-hhs-atlantis-prod`.
+  Elke App krijgt een eigen webhook-URL naar zijn server en een eigen secret.
+  Repo-webhooks vervallen.
+  De Apps staan niet op de allowlist, dus een App van Atlantis kan geen commando geven aan een van beide servers.
+  De rechten en webhook-events van de Apps staan in `docs/06-deployment.md`.
+  #237 maakt de Apps aan en installeert ze (#254).
 - Een reverse proxy laat alleen het webhook-pad door. De security group laat poort 4141 niet toe, en Traefik stuurt alleen `POST /events` door. Toegang tot de UI over de mesh komt met #237, als de VM in de mesh zit (besluit 5 van #133, 2026-12-23).
 - De hostnamen liggen in de zone van de omgeving, `atlantis.dev.hhs.<parent_zone>` voor `nonprod` en `atlantis.prod.hhs.<parent_zone>` voor `prod`. De DNS-01-sleutel van een server mag dan alleen records in die ene zone wijzigen, want een sleutel op de bovenste zone kan de NS-delegaties wijzigen. Elke server houdt al de apply-sleutels van die omgeving, dus de DNS-sleutel geeft geen extra macht (besluit 2 van #133, 2026-12-23).
 - De server-side config van Atlantis kent geen `projects`. Elke server zet daarom `repo_config_file` op zijn eigen bestand in de repo (`deploy/opentofu/ovhcloud/pad-c/atlantis-nonprod.yaml` of `atlantis-prod.yaml`). `allowed_workflows` staat alleen op de workflows van de eigen omgevingen en `allow_custom_workflows` is `false`. `allowed_workflows` en de mapcontrole in `padc-run` houden een PR tegen die de workflow van een omgeving wisselt (besluit 4 van #133, 2026-12-23).
   De code van een PR draait tijdens `plan` als `padc-<env>-plan` en tijdens `apply` als `padc-<env>-apply`.
   `padc-run` stuurt alleen de map `pad-c/` zonder `.git` als tar naar `padc-tofu`.
-  `atlantis` leest `plan.secrets`, `apply.secrets` en `backend.hcl` niet, en de plan-gebruiker leest de pem, `atlantis.env` en `.git-credentials` niet.
+  `atlantis` leest `plan.secrets`, `apply.secrets` en `backend.hcl` niet.
+  De plan- en de apply-gebruiker lezen de pem, `atlantis.env` en `.git-credentials` niet.
   Wat blijft en wat de scheiding niet beschermt, staat in §5 van `docs/specs/2026-12-23-issue-254-atlantis-sleutelscheiding-design.md`.
   Apply-code leest de apply-sleutel van haar eigen omgeving, en het plan-account kan de state schrijven (besluit 3a op #124).
   Plan-code leest de admin-kubeconfig in de state van haar omgeving, ook op prod.
