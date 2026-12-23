@@ -1,0 +1,85 @@
+# Only the private Traefik serves these routes.
+# The public Traefik and external-dns ignore their class srdp-traefik-private.
+# The hosts are placeholders. The apps/ops folder of each leaf sets the real hosts.
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dagster-ops-auth-ingress
+  namespace: srdp
+  labels:
+    srdp-oauth2-callback: "true"
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: le-dns
+    traefik.ingress.kubernetes.io/router.tls.domains.0.main: "*.ops.example.invalid"
+spec:
+  ingressClassName: srdp-traefik-private
+  tls:
+    - hosts:
+        - dagster.ops.example.invalid
+  rules:
+    - host: dagster.ops.example.invalid
+      http:
+        paths:
+          - path: /oauth2
+            pathType: Prefix
+            backend:
+              service:
+                name: srdp-oauth2-proxy
+                port:
+                  number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dagster-ops-ingress
+  namespace: srdp
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: le-dns
+    traefik.ingress.kubernetes.io/router.tls.domains.0.main: "*.ops.example.invalid"
+spec:
+  ingressClassName: srdp-traefik-private
+  tls:
+    - hosts:
+        - dagster.ops.example.invalid
+  rules:
+    - host: dagster.ops.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: srdp-dagster-webserver
+                port:
+                  number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dagster-ops-graphql-ingress
+  namespace: srdp
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: srdp-oauth-auth@kubernetescrd
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: le-dns
+    traefik.ingress.kubernetes.io/router.tls.domains.0.main: "*.ops.example.invalid"
+spec:
+  ingressClassName: srdp-traefik-private
+  tls:
+    - hosts:
+        - dagster.ops.example.invalid
+  rules:
+    - host: dagster.ops.example.invalid
+      http:
+        paths:
+          - path: /graphql
+            pathType: Prefix
+            backend:
+              service:
+                name: srdp-dagster-webserver
+                port:
+                  number: 80

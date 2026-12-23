@@ -126,19 +126,20 @@ SB-1 toont het begin van die stroom.
 ## Voorbereiding
 
 De tijden zijn relatief ten opzichte van het begin van de demo.
-De eerste doorloop meet de echte duur en past de tijden aan.
+De doorloop van 2026-12-23 op de Beelink mat ruim 3 minuten voor VB-2, 18 minuten voor VB-3, 3 minuten voor VB-5 en 2 minuten voor VB-6.
+Een ketenrun duurde daar 60 tot 70 seconden.
 
 | Stap | Wanneer | Actie | Klaar als |
 |---|---|---|---|
 | VB-1 | uiterlijk 2 dagen ervoor | De controles van #89 op de omgeving van de demo | #89 noemt datum en uitkomst |
 | VB-2 | T−75 min | `<start>`, `<exclusief>` en `just beelink-status` | De stack draait op de gekozen commit, `docker inspect --format '{{.State.ExitCode}}' srdp-gravitee-setup` geeft `0`, en geen andere sessie kan de stack overnemen |
-| VB-3 | T−65 min | `<run> hhs-demo` | Twee keer `7 passed` |
+| VB-3 | T−70 min | `<run> hhs-demo` | Twee keer `7 passed` |
 | VB-4 | T−50 min | Zet `hhs_hr_chain_schedule` uit in Dagster, en wacht tot geen run meer actief is | De schedule staat uit |
 | VB-5 | T−45 min | `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay`, `<run> hhs-uc3-reset`, `<run> hhs-seed reset`, `<run> hhs-seed init`, 60 seconden wachten en een ketenrun | De run eindigt in `SUCCESS` |
 | VB-6 | T−15 min | `<run> hhs-seed inject-bad`, en daarna 60 seconden wachten en een ketenrun | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
 | VB-7 | T−12 min | `<run> hhs-check-lineage`, `<run> hhs-check-kafka-access` en `<run> hhs-check-uc3` | Alle drie eindigen met exitcode 0 |
 | VB-8 | T−10 min | Volg [De terminal klaarmaken (VB-8)](#de-terminal-klaarmaken-vb-8). | De telling van de aanroep van GW-3 geeft `0`, en Grafana toont na 15 seconden verkeer op beide versies |
-| VB-9 | T−8 min | Controleer de levering van de run van VB-5, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont het bestand van VB-5 als nieuwste CSV, met een `.done`-bestand ernaast |
+| VB-9 | T−8 min | Controleer de levering van de run van VB-5, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont een CSV met het run-id van VB-5 in de naam, met een `.done`-bestand ernaast |
 
 De volgorde heeft vier redenen.
 
@@ -150,6 +151,9 @@ De volgorde heeft vier redenen.
   De run van VB-6 ligt daarom 15 minuten voor het begin.
   De run van DP-3 ververst de tabellen tot na het einde.
 - `$T0` ligt na VB-6, zodat `changed_since` alleen de wijziging van DP-2 geeft.
+
+De lijst van `hhs-uc3-files` staat op naam en bewaart de bestanden van eerdere runs.
+Zoek daarom op het run-id, want de nieuwste CSV staat niet onderaan.
 
 VB-5 wist de leverstand met `<run> hhs-uc3-reset`, omdat de levering een eigen stand bijhoudt.
 De reset leegt de dead-letter-topic niet.
@@ -315,7 +319,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 | Veld | Inhoud |
 |---|---|
 | Tijd | 7:00 tot 9:30 |
-| Scherm of commando | Dagster, start `hhs_hr_chain_job` ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd |
+| Scherm of commando | Dagster, de job `hhs_hr_chain_job` onder Jobs, knop "Materialize all", ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd<br>De knop start de run direct, en "View" in de melding opent hem |
 | Wat de kijker ziet | De assets lopen van brons naar platinum en de run eindigt in `SUCCESS` |
 | Wat de presentator zegt | Wij starten de keten met de hand. Het run-id van deze run volgt de wijziging tot het einde van de demo. |
 | Terugval | Toont Q2 na de run geen `u`, wacht dan 30 seconden.<br>Start de job daarna opnieuw.<br>Faalt de run, start de job dan één keer opnieuw en vertel intussen DP-5. |
@@ -336,7 +340,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 |---|---|
 | Tijd | 12:00 tot 13:30 |
 | Scherm of commando | Dagster, asset `quarantine/hr_employment`, en DuckDB UI met query Q5 |
-| Wat de kijker ziet | De check `no_rejected_rows` waarschuwt, en drie contracten staan er elk met hun regel |
+| Wat de kijker ziet | De check `no_rejected_rows` toont "Failed" met een oranje waarschuwing, en drie contracten staan er elk met hun regel |
 | Wat de presentator zegt | Foute rijen stoppen de keten niet. Zij gaan naar quarantaine, en contract `100042-1` staat daar niet bij. |
 | Terugval | `https://api.<domein>/catalog/tables/quarantine/hr_employment/preview` |
 
@@ -345,8 +349,8 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 | Veld | Inhoud |
 |---|---|
 | Tijd | 13:30 tot 15:00 |
-| Scherm of commando | `https://streamlit.<domein>`, na herladen |
-| Wat de kijker ziet | "Totaal FTE" met +0.40, en de rijen van `DH`, `TEC` en `TEC-ICT` met "Verschil FTE" 0,4 |
+| Scherm of commando | `https://streamlit.<domein>`, na herladen<br>Klik twee keer op de kolom "Verschil FTE", zodat de drie gewijzigde rijen bovenaan staan |
+| Wat de kijker ziet | "Totaal FTE" met +0.40, en de rijen "Demo Hogeschool" (`DH`), "Techniek" (`TEC`) en "ICT & Media" (`TEC-ICT`) met "Verschil FTE" 0,4 |
 | Wat de presentator zegt | Het rapport laat zien wat de wijziging doet voor de afdeling en de lijn erboven. Het verschil is 0,4 fte. |
 | Terugval | DuckDB UI met query Q6, en daarna de preview van `platinum/fte_per_ou` zoals bij DP-1 |
 
@@ -379,8 +383,8 @@ De terminal staat klaar sinds VB-8, dus geen commando toont een token of een geh
 | Veld | Inhoud |
 |---|---|
 | Tijd | 15:00 tot 16:30 |
-| Scherm of commando | `https://portal.<domein>/` |
-| Wat de kijker ziet | Twee versies van de OEAPI met hun specificatie, zonder login |
+| Scherm of commando | `https://portal.<domein>/`, dan "Explore APIs", "OEAPI v2", "Documentation" en de groep `oeapi` openklappen |
+| Wat de kijker ziet | Twee versies van de OEAPI met hun specificatie, zonder login.<br>"General information" toont als Access URL `https://gateway.<domein>/v2/oeapi`. |
 | Wat de presentator zegt | Een developer vindt hier de API en haar specificatie. De aanroep `GET /persons` gebruiken wij zo om de wijziging op te vragen. |
 | Terugval | Het stapbeeld |
 
@@ -479,7 +483,7 @@ De presentator wijst daarom op het run-id.
 |---|---|
 | Tijd | 26:00 tot 28:00 |
 | Scherm of commando | Terminal, `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay`, `<run> hhs-uc3-files` en `<run> hhs-uc3-files hhs-hr-medewerkers-<run_id>.csv` met het run-id van DP-3 |
-| Wat de kijker ziet | Precies één nieuwe CSV met het run-id van DP-3 in de naam en een `.done`-bestand ernaast, met medewerker `100042` en fte `1.0` |
+| Wat de kijker ziet | `hhs-uc3-replay` toont na het stoppen van `uc3-camel` de regel `INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows` en de regel `INFO uc3-report - reported hhs-hr-medewerkers-<run_id>.csv ce_id=<run_id>:gold/hr_employee`, met het run-id van DP-3.<br>Daarna volgen het starten van `uc3-camel` en de slotregel `hhs-uc3-replay: the replay ended with exit code 0.`<br>`hhs-uc3-files` toont precies één nieuwe CSV met het run-id van DP-3 in de naam en een `.done`-bestand ernaast, met medewerker `100042` en fte `1.0` |
 | Wat de presentator zegt | Wij herstellen de ontvanger en spelen het bericht opnieuw af. Daarna ligt de CSV met de wijziging klaar. |
 | Terugval | Het stapbeeld |
 
@@ -490,6 +494,9 @@ Een replay slaat een ouder event over zodra een nieuwere levering is geslaagd, z
 De levering faalt ongeveer een minuut na het goudevent, en tussen DP-3 en SB-3 zit een kwartier.
 `hhs-uc3-replay` stopt `uc3-camel`, draait de replay en start `uc3-camel` weer.
 Een replay zonder nieuw bericht stopt na 15 seconden.
+Tijdens de build van het image en de replay zelf toont de terminal niets.
+Een replay zonder nieuw bericht toont alleen de slotregel.
+Eindigt de replay met een andere exitcode dan 0, dan toont `hhs-uc3-replay` de volledige log met de oorzaak.
 
 ### Monitoring en lineage (ML)
 
@@ -498,7 +505,7 @@ Een replay zonder nieuw bericht stopt na 15 seconden.
 | Veld | Inhoud |
 |---|---|
 | Tijd | 28:00 tot 29:00 |
-| Scherm of commando | Marquez, dataset `ducklake.gold.hr_contract` in de namespace `ducklake`, en daarna het pad van `ducklake.gold.hr_employee` naar de SFTP-dataset `/upload/hr` |
+| Scherm of commando | Marquez, dataset `ducklake.gold.hr_contract` in de namespace `ducklake`, en daarna `ducklake.gold.hr_employee` met "Depth" op 3, zodat het pad tot de SFTP-dataset `/upload/hr` in beeld komt |
 | Wat de kijker ziet | De keten van brons naar platinum, en van `gold.hr_employee` door tot de CSV op SFTP |
 | Wat de presentator zegt | De wijziging liep langs deze weg. Marquez toont geen rijen en niet het run-id van Dagster, dus dat tonen wij zo in Dagster. |
 | Terugval | De uitvoer van `<run> hhs-check-lineage` en `<run> hhs-check-uc3` uit de voorbereiding |
@@ -509,9 +516,13 @@ Een replay zonder nieuw bericht stopt na 15 seconden.
 |---|---|
 | Tijd | 29:00 tot 30:00 |
 | Scherm of commando | Dagster, de runlijst en de checks, en daarna Grafana met het dashboard `Pad D: API gateway` |
-| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de groene freshness checks<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4<br>In het laatste uur toont de grafiek van `UC3 deliveries` een piek `failed` na DP-3, en toont de grafiek van `UC3 dead letters` de dead letter van DP-3 tot SB-4 |
+| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de geslaagde check `ods_matches_gold` in de events van die run<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4<br>In het laatste uur toont de grafiek van `UC3 deliveries` een piek `failed` na DP-3, en toont de grafiek van `UC3 dead letters` de dead letter van DP-3 tot SB-4 |
 | Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. De grafiek van UC3 toont de mislukte levering van DP-3. |
 | Terugval | Alleen Dagster als Grafana ontbreekt, en anders het stapbeeld |
+
+De freshness checks tonen na een ketenrun meestal "Not Evaluated".
+De sensor evalueert een check pas opnieuw als de vorige uitkomst bijna verloopt, ongeveer elke 30 minuten.
+De presentator toont ze daarom niet.
 
 Het dashboard toont het laatste uur, dus het verkeer van blok GW staat bij ML-2 nog in beeld.
 Na een herstart van de gateway mist het dashboard de eerste aanroep per pad en statuscode.

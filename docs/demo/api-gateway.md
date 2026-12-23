@@ -25,6 +25,8 @@ Het commando `just --evaluate domain` toont het domein.
 3. Wacht tot de dienst `gravitee-setup` stopt met exitcode 0.
    De dienst publiceert elke API-versie met een JWT-plan en een specificatie.
    Daarna maakt de dienst het abonnement van `hhs-demo-client` op elke versie.
+   Ten slotte zet de dienst de gateway als Access URL van elke API in de portal.
+   De knop "Explore APIs" opent dan de lijst met alle API's, want de portal gebruikt geen categorieën.
 
 `just docker-secrets` maakt `GRAVITEE_DB_PASSWORD`, `GRAVITEE_ADMIN_PASSWORD` en `GRAVITEE_JWT_SECRET` in `deploy/docker/.env`.
 
