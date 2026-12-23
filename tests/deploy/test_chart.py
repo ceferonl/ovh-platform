@@ -254,6 +254,15 @@ def test_apps_open_the_catalog_with_the_reader_role(local: list[Manifest], app: 
     assert env["DUCKLAKE_READ_ONLY"]["value"] == "true"
 
 
+def test_api_reads_read_only_dagster(local: list[Manifest]) -> None:
+    """With enableReadOnly the API queries the read-only webserver."""
+    env = pod_env(local, "Deployment", "api")
+    assert (
+        env["DAGSTER_GRAPHQL_URL"]["value"]
+        == "http://srdp-dagster-webserver-read-only.srdp.svc.cluster.local:80/graphql"
+    )
+
+
 def test_setup_job_gets_the_ods_passwords(local: list[Manifest]) -> None:
     """The setup Job reads the ODS role passwords from their own Secrets."""
     env = pod_env(local, "Job", "srdp-setup")
