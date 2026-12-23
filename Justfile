@@ -1046,7 +1046,7 @@ _netproef-tofu *args:
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-netproef.tfstate" >&2
 	tofu {{args}}
 
-# Netwerkproef (#274): apply one stage in srdp-hhs-demo (0 network, 1 VM, 2 load balancer, 3 gateway, 4 DHCP); a lower stage removes the higher ones
+# Netwerkproef (#274): apply one stage in srdp-hhs-demo (0 network, 1 gateway, 2 VM, 3 port in the subnet of dev); clean up with netproef-destroy, not with a lower stage
 netproef-apply stage:
 	just _netproef-tofu apply -input=false -auto-approve -var stage={{quote(stage)}}
 

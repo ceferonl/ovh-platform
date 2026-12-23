@@ -111,9 +111,17 @@ def test_netproef_has_no_public_address() -> None:
     assert "floating_ip" not in text
 
 
+def test_probe_line_has_trial_fields() -> None:
+    """The probe reports address, Postgres, TLS, Traefik and egress."""
+    text = (NETPROEF_DIR / "cloud-init.yaml.tftpl").read_text()
+    line = re.search(r'echo "NETPROEF ([^"]*)" > /dev/ttyS0', text)
+    assert line
+    assert re.findall(r"(\w+)=", line[1]) == ["ts", "addr", "pg", "pgtls", "traefik", "egress"]
+
+
 def test_netproef_tofu_tests_pass() -> None:
     """Tofu test passes on the trial root and on its access root."""
-    for stack, passed in ((NETPROEF_DIR, 7), (ACCESS_DIR, 1)):
+    for stack, passed in ((NETPROEF_DIR, 6), (ACCESS_DIR, 1)):
         init = run_tofu(stack, "init", "-backend=false", "-input=false")
         assert init.returncode == 0, init.stderr
         result = run_tofu(stack, "test")
