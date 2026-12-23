@@ -20,6 +20,7 @@ from etl.uc3 import (
     DELIVERED_TOPIC,
     DELIVERY_ASSET_KEY,
     DELIVERY_SUBJECT,
+    UC3_SENSOR_INTERVAL_SECONDS,
     Uc3DeliveryEvent,
     Uc3DeliveryEventSettings,
     delivery_metadata,
@@ -150,7 +151,11 @@ def make_uc3_delivery_sensor(open_consumer: Callable[[], DeliveryConsumer]) -> d
         A sensor whose cursor is the next offset, as text.
     """
 
-    @dg.sensor(name=DELIVERY_SENSOR_NAME, default_status=dg.DefaultSensorStatus.RUNNING)
+    @dg.sensor(
+        name=DELIVERY_SENSOR_NAME,
+        default_status=dg.DefaultSensorStatus.RUNNING,
+        minimum_interval_seconds=UC3_SENSOR_INTERVAL_SECONDS,
+    )
     def uc3_delivery_sensor(context: dg.SensorEvaluationContext) -> dg.SensorResult:
         start = int(context.cursor) if context.cursor else OFFSET_BEGINNING
         events, next_offset = read_deliveries(open_consumer(), start)

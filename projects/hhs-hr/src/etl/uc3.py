@@ -21,6 +21,7 @@ API_ASSET_KEY = dg.AssetKey(["hhs_api", "oeapi_persons"])
 DELIVERY_ASSET_KEY = dg.AssetKey(["hhs_uc3", "hr_csv_delivery"])
 API_DATASET_NAME = "/persons"
 SFTP_DATASET_NAME = "/upload/hr"
+UC3_SENSOR_INTERVAL_SECONDS = 30
 
 
 class Uc3LineageSettings(BaseSettings):

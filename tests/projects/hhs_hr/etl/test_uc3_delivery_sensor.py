@@ -9,7 +9,13 @@ import pytest
 from confluent_kafka import OFFSET_BEGINNING, TopicPartition
 
 from etl.events import EVENT_TYPE
-from etl.uc3 import DELIVERED_TOPIC, DELIVERY_ASSET_KEY, DELIVERY_SUBJECT, Uc3DeliveryEventSettings
+from etl.uc3 import (
+    DELIVERED_TOPIC,
+    DELIVERY_ASSET_KEY,
+    DELIVERY_SUBJECT,
+    UC3_SENSOR_INTERVAL_SECONDS,
+    Uc3DeliveryEventSettings,
+)
 from etl.uc3_delivery_sensor import (
     DELIVERY_SENSOR_GROUP,
     DELIVERY_SENSOR_NAME,
@@ -245,3 +251,8 @@ def test_consumer_never_commits(monkeypatch):
 def test_sensor_name():
     """The sensor has the fixed name."""
     assert make_uc3_delivery_sensor(FakeConsumer).name == DELIVERY_SENSOR_NAME
+
+
+def test_sensor_interval_is_30_seconds():
+    """The sensor ticks every 30 seconds."""
+    assert make_uc3_delivery_sensor(FakeConsumer).minimum_interval_seconds == UC3_SENSOR_INTERVAL_SECONDS == 30
