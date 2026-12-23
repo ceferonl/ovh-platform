@@ -173,7 +173,7 @@ class OkmsClient:
             return response.read()
 
     def _url(self, path: str, suffix: str = "") -> str:
-        return f"{self._base}/{urllib.parse.quote(path, safe='/')}{suffix}"
+        return f"{self._base}/{urllib.parse.quote(path, safe='')}{suffix}"
 
     def read(self, path: str) -> dict[str, str] | None:
         """Return the data of the current version, or None for a 404.
