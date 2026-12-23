@@ -1979,3 +1979,88 @@ def test_external_overlay_zitadel_waits_equal_prod(
     copy = find(external, kind, name)["spec"]["template"]["spec"]["initContainers"]
     source = find(prod_example, kind, name)["spec"]["template"]["spec"]["initContainers"]
     assert strip_tls(copy) == strip_tls(source)
+
+
+CLASS_ANNOTATION = "kubernetes.io/ingress.class"
+
+
+def test_zitadel_route_has_class_annotation(local: list[Manifest]) -> None:
+    """The Zitadel IngressRoute names the srdp-traefik class, so a second Traefik ignores it."""
+    route = find(local, "IngressRoute", "zitadel-ingressroute")
+    assert route["metadata"]["annotations"][CLASS_ANNOTATION] == "srdp-traefik"
+
+
+def test_traefik_crd_provider_filters_class(local: list[Manifest]) -> None:
+    """Traefik serves only IngressRoutes of its own class, as the annotation says."""
+    args = find(local, "Deployment", "srdp-traefik")["spec"]["template"]["spec"]["containers"][0]["args"]
+    assert "--providers.kubernetescrd.ingressclass=srdp-traefik" in [a.lower() for a in args]
+
+
+def test_zitadel_route_extra_annotations() -> None:
+    """Annotations from zitadelIngressRoute.annotations sit next to the class annotation."""
+    manifests = render("values.yaml", set_values=(r"zitadelIngressRoute.annotations.example\.io/a=b",))
+    annotations = find(manifests, "IngressRoute", "zitadel-ingressroute")["metadata"]["annotations"]
+    assert annotations == {CLASS_ANNOTATION: "srdp-traefik", "example.io/a": "b"}
+
+
+def test_setup_job_extra_password() -> None:
+    """Each setup.extraPasswords item becomes a SETUP_PASSWORDS__<ROLE> env from its Secret."""
+    manifests = render(
+        "values.yaml",
+        set_json=('setup.extraPasswords=[{"role": "uc3", "secret": "srdp-uc3", "key": "db-password"}]',),
+    )
+    env = find(manifests, "Job", "srdp-setup")["spec"]["template"]["spec"]["containers"][0]["env"]
+    entry = next(e for e in env if e["name"] == "SETUP_PASSWORDS__UC3")
+    assert entry["valueFrom"]["secretKeyRef"] == {"name": "srdp-uc3", "key": "db-password"}
+
+
+def test_image_tag_drops_build_metadata(tmp_path: Path) -> None:
+    """source-controller adds `+<generation>` to the chart version, and an image tag cannot hold a `+`."""
+    subprocess.run(  # noqa: S603
+        ["helm", "package", str(CHART_DIR), "--version", "0.1.0-rc.4+1", "--destination", str(tmp_path)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    package = next(tmp_path.glob("srdp-*.tgz"))
+    with tarfile.open(package) as archive:
+        archive.extractall(tmp_path / "unpacked", filter="data")
+    manifests = render("values.yaml", "values-hhs.yaml", chart=tmp_path / "unpacked" / "srdp-chart")
+    images = manifest_images(manifests)
+    assert not [i for i in images if "+" in i], images
+    assert next(i for i in images if image_name(i) == "srdp-hhs-api").endswith(":0.1.0-rc.4")
+
+
+def seed_job_container(manifests: list[Manifest]) -> Manifest:
+    """Return the container of the hr-source seed Job."""
+    return find(manifests, "Job", "hr-source-seed")["spec"]["template"]["spec"]["containers"][0]
+
+
+def test_seed_job_uses_port_and_tls() -> None:
+    """The seed Job connects to the configured port with the Postgres TLS settings and CA."""
+    manifests = render(
+        "values.yaml",
+        "values-hhs.yaml",
+        set_values=("global.postgresqlPort=25432", "global.postgresqlSslMode=verify-full"),
+    )
+    container = seed_job_container(manifests)
+    env = {e["name"]: e for e in container["env"]}
+    assert ":25432/hr" in env["HR_SOURCE_DSN"]["value"]
+    assert env["PGSSLMODE"]["value"] == "verify-full"
+    assert "postgres-ca" in {m["name"] for m in container["volumeMounts"]}
+    spec = find(manifests, "Job", "hr-source-seed")["spec"]["template"]["spec"]
+    assert "postgres-ca" in {v["name"] for v in spec["volumes"]}
+
+
+def test_seed_job_defaults_to_port_5432() -> None:
+    """Without global.postgresqlPort the seed Job keeps port 5432 and sets no TLS env."""
+    env = {e["name"]: e for e in seed_job_container(render("values.yaml", "values-hhs.yaml"))["env"]}
+    assert ":5432/hr" in env["HR_SOURCE_DSN"]["value"]
+    assert "PGSSLMODE" not in env
+
+
+def test_api_ods_port() -> None:
+    """The API reads the ODS from the configured Postgres port."""
+    manifests = render("values.yaml", "values-hhs.yaml", set_values=("global.postgresqlPort=25432",))
+    container = find(manifests, "Deployment", "api")["spec"]["template"]["spec"]["containers"][0]
+    assert {e["name"]: e.get("value") for e in container["env"]}["ODS_PG_PORT"] == "25432"

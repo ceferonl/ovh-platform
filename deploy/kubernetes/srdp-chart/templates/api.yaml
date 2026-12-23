@@ -55,6 +55,10 @@ spec:
             {{- end }}
             - name: ODS_PG_HOST
               value: {{ .Values.global.postgresqlHost | quote }}
+            {{- with .Values.global.postgresqlPort }}
+            - name: ODS_PG_PORT
+              value: {{ . | quote }}
+            {{- end }}
             - name: ODS_PG_DB
               value: ods
             - name: ODS_PG_USER

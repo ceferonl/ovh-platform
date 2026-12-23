@@ -3,6 +3,11 @@ kind: IngressRoute
 metadata:
   name: zitadel-ingressroute
   namespace: {{ .Release.Namespace }}
+  annotations:
+    kubernetes.io/ingress.class: srdp-traefik
+    {{- with .Values.zitadelIngressRoute.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 spec:
   entryPoints:
     - websecure
