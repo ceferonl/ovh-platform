@@ -93,6 +93,17 @@ run "eso_reads_only" {
   }
 }
 
+run "eso_user_has_no_group_role" {
+  assert {
+    condition = (
+      ovh_me_identity_group.eso.role == "NONE"
+      && ovh_me_identity_user.eso.group == ovh_me_identity_group.eso.name
+      && ovh_me_identity_user.eso.group == "srdp-hhs-dev-eso"
+    )
+    error_message = "The ESO user must sit in its own group with role NONE, not in DEFAULT."
+  }
+}
+
 run "apply_writes_only_secrets" {
   assert {
     condition = (

@@ -108,8 +108,16 @@ resource "random_password" "eso" {
   length = 32
 }
 
+# Without a group the user lands in DEFAULT, which grants write access to the account.
+resource "ovh_me_identity_group" "eso" {
+  name        = "${local.name}-eso"
+  description = "ESO reader of ${local.name}, no role"
+  role        = "NONE"
+}
+
 resource "ovh_me_identity_user" "eso" {
   login    = "${local.name}-eso"
+  group    = ovh_me_identity_group.eso.name
   email    = data.ovh_me.this.email
   password = random_password.eso.result
 }
