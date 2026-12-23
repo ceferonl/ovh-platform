@@ -565,6 +565,72 @@ def test_availability_shows_essential_postgres(tmp_path: Path) -> None:
     assert result.stdout.splitlines() == ["postgresql 18 essential db1-4 GRA STABLE"]
 
 
+def test_availability_shows_every_rbx_kafka_plan(tmp_path: Path) -> None:
+    """kafka-spike-availability prints every Kafka and Kafka Connect line in RBX, of every plan."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    base = {"version": "4.3", "region": "RBX", "network": "public", "status": "STABLE"}
+    rows = [
+        {**base, "engine": "kafka", "plan": "production", "flavor": "b3-8"},
+        {**base, "engine": "kafka", "plan": "business", "flavor": "db1-4"},
+        {**base, "engine": "kafka", "plan": "essential", "flavor": "db1-4", "network": "private"},
+        {**base, "engine": "kafka", "plan": "business", "flavor": "db1-4", "region": "GRA"},
+        {**base, "engine": "kafkaConnect", "plan": "discovery", "flavor": "b3-8"},
+    ]
+    env = stub_curl(
+        tmp_path,
+        f'cat >/dev/null 2>&1 || true\ncase "$*" in *oauth2*) echo \'{{"access_token":"t"}}\';; '
+        f"*) echo '{json.dumps(rows)}';; esac",
+    )
+    result = run_just("kafka-spike-availability", env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "kafka 4.3 production b3-8 RBX public STABLE",
+        "kafka 4.3 business db1-4 RBX public STABLE",
+        "kafka 4.3 essential db1-4 RBX private STABLE",
+        "kafkaConnect 4.3 discovery b3-8 RBX public STABLE",
+    ]
+
+
+def stub_tofu(home: Path, body: str) -> dict[str, str]:
+    """Write dummy spike secrets, a curl stub and a tofu stub with the given shell body, and return the environment."""
+    env = stub_curl(home, "exit 0")
+    tofu = home / "bin" / "tofu"
+    tofu.write_text(f"#!/bin/sh\n{body}\n")
+    tofu.chmod(0o755)
+    return env
+
+
+@pytest.mark.parametrize("recipe", ["kafka-spike-access", "kafka-spike-access-destroy"])
+def test_access_tofu_output_is_redacted(recipe: str, tmp_path: Path) -> None:
+    """The tofu output of the access recipes goes through redact, so the project ID is hidden."""
+    env = stub_tofu(tmp_path, 'echo "urn:v1:eu:resource:publicCloudProject:demo-project"; exit 1')
+    result = run_just(recipe, env=env)
+    assert result.returncode != 0
+    assert "demo-project" not in result.stdout + result.stderr
+    assert "publicCloudProject:srdp-hhs-demo" in result.stdout
+
+
+def test_access_destroy_keeps_keys_on_tofu_error(tmp_path: Path) -> None:
+    """A failing tofu destroy makes kafka-spike-access-destroy exit non-zero and keep the client lines."""
+    env = stub_tofu(tmp_path, "exit 1")
+    result = run_just("kafka-spike-access-destroy", env=env)
+    assert result.returncode != 0
+    secrets = tmp_path / ".config" / "srdp-hhs" / "ovhcloud-kafka-spike.secrets"
+    assert "KAFKA_SPIKE_CLIENT_ID=cid" in secrets.read_text()
+
+
+@pytest.mark.parametrize("recipe", ["kafka-spike-access", "kafka-spike-access-destroy"])
+def test_admin_secrets_keep_demo_project(recipe: str, tmp_path: Path) -> None:
+    """A TF_VAR_service_name in the admin secrets does not replace the checked demo project for tofu."""
+    seen = tmp_path / "seen"
+    env = stub_tofu(tmp_path, f'printf "%s" "$TF_VAR_service_name" > {seen}; exit 1')
+    admin = tmp_path / ".config" / "srdp-hhs" / "ovhcloud-admin.secrets"
+    admin.write_text("OVH_CLIENT_ID=x\nOVH_CLIENT_SECRET=y\nTF_VAR_service_name=other-project\n")
+    run_just(recipe, env=env)
+    assert seen.read_text() == "demo-project"
+
+
 def test_camel_roundtrip_prints_received_line() -> None:
     """camel_roundtrip prints the received line of the run, so the run log holds the proof."""
     shown = run_just("--show", "kafka-spike-run").stdout

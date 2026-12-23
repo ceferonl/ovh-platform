@@ -1131,11 +1131,11 @@ kafka-spike-access:
 	#!/usr/bin/env bash
 	umask 077
 	{{_kafka_spike_prelude}}
-	set -a; . "$cfg/ovhcloud-admin.secrets"; set +a
+	# The spike secrets come last, so the admin file cannot replace the checked demo project.
+	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
 	export OVH_ENDPOINT=ovh-eu
 	cd deploy/opentofu/ovhcloud/kafka-spike/access
-	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"
-	tofu apply -auto-approve -input=false
+	{ tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"; tofu apply -auto-approve -input=false; } 2>&1 | redact
 	put KAFKA_SPIKE_CLIENT_ID "$(tofu output -raw client_id)"
 	put KAFKA_SPIKE_CLIENT_SECRET "$(tofu output -raw client_secret)"
 	echo "keys written to $secrets"
@@ -1165,11 +1165,11 @@ kafka-spike-access-destroy:
 	#!/usr/bin/env bash
 	umask 077
 	{{_kafka_spike_prelude}}
-	set -a; . "$cfg/ovhcloud-admin.secrets"; set +a
+	# The spike secrets come last, so the admin file cannot replace the checked demo project.
+	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
 	export OVH_ENDPOINT=ovh-eu
 	cd deploy/opentofu/ovhcloud/kafka-spike/access
-	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"
-	tofu destroy -auto-approve -input=false
+	{ tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"; tofu destroy -auto-approve -input=false; } 2>&1 | redact
 	sed -i '/^KAFKA_SPIKE_CLIENT_/d' "$secrets"
 	# The prelude makes the secrets dir again, so remove it when it holds nothing.
 	rmdir "$dir" 2>/dev/null || true
@@ -1361,14 +1361,14 @@ kafka-spike-destroy:
 	rm -rf "${dir:?}"
 	echo "no spike resource left"
 
-# Kafka spike (#165): print the availability lines for the Kafka and Kafka Connect plans in RBX as engine plan flavor region status, then the public essential db1-4 PostgreSQL 18 regions as engine version plan flavor region status
+# Kafka spike (#165): print every Kafka and Kafka Connect availability line in RBX as engine version plan flavor region network status, then the public essential db1-4 PostgreSQL 18 regions as engine version plan flavor region status
 kafka-spike-availability:
 	#!/usr/bin/env bash
 	umask 077
 	{{_kafka_spike_prelude}}
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
 	avail=$(api GET "/cloud/project/$TF_VAR_service_name/database/availability")
-	jq -r '.[] | select(.region == "RBX" and ((.engine == "kafka" and .plan == "production" and .flavor == "b3-8") or .engine == "kafkaConnect")) | [.engine, .plan, .flavor, .region, .status] | map(. // "") | join(" ")' <<< "$avail" | redact
+	jq -r '.[] | select(.region == "RBX" and (.engine == "kafka" or .engine == "kafkaConnect")) | [.engine, .version, .plan, .flavor, .region, .network, .status] | map(. // "") | join(" ")' <<< "$avail" | redact
 	jq -r '.[] | select(.engine == "postgresql" and .version == "18" and .plan == "essential" and .flavor == "db1-4" and .network == "public") | [.engine, .version, .plan, .flavor, .region, .status] | map(. // "") | join(" ")' <<< "$avail" | redact
 
 # Kafka spike (#165): build the Connect and Camel images of the local Compose project.
@@ -1383,8 +1383,7 @@ kafka-spike-run target:
 	umask 077
 	target={{quote(target)}}
 	case "$target" in
-		local) ;;
-		managed|vm|probe-start|probe-stop) ;;
+		local|managed|vm|probe-start|probe-stop) ;;
 		*) echo "unknown target '$target', use local, managed, vm, probe-start or probe-stop" >&2; exit 1;;
 	esac
 	{{_kafka_spike_prelude}}

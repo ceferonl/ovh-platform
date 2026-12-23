@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #165: cost estimate of the managed Kafka spike."""
 
-import importlib
+import importlib.util
 import io
 import json
 import sys
@@ -34,12 +34,15 @@ FIXED = {("kafka", "production", "b3-8"): Decimal("0.25")}
 
 
 def load(name: str) -> ModuleType:
-    """Import a script of the spike."""
-    sys.path.insert(0, str(SPIKE))
-    try:
-        return importlib.import_module(name)
-    finally:
-        sys.path.remove(str(SPIKE))
+    """Import a script of the spike under a name that no other spike uses."""
+    module_name = f"managed_kafka_{name}"
+    spec = importlib.util.spec_from_file_location(module_name, SPIKE / f"{name}.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.fixture(scope="module")
@@ -235,6 +238,12 @@ def test_note_names_plan_region_and_version() -> None:
     """The note names the plan, the region, the Kafka version and a monthly price."""
     text = NOTE.read_text()
     assert all(term in text for term in ("production", "RBX", "4.2", "per maand"))
+
+
+def test_note_ends_with_the_advice() -> None:
+    """The last level-two heading of the note is the summary with the advice."""
+    headings = [line for line in NOTE.read_text().splitlines() if line.startswith("## ")]
+    assert headings[-1] == "## Samenvatting en advies"
 
 
 def test_broker_row_links_the_note() -> None:

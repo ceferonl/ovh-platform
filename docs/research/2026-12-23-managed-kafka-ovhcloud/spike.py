@@ -8,6 +8,7 @@ logs on stderr.
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import signal
@@ -37,6 +38,7 @@ EVENT_SPEC_VERSION = "1.0"
 EVENT_SOURCE = "/srdp/kafka-spike"
 EVENT_TYPE = "nl.hhs.kafka-spike.check"
 CONTENT_TYPE = "application/json"
+SUMMARY_LINES = 2
 
 
 class SpikeSettings(BaseSettings):
@@ -168,10 +170,8 @@ def probe_seq(value: bytes, run_id: str) -> int | None:
 
 def _cdc_after(value: bytes) -> CdcAfter | None:
     """Parse the after image of a Debezium envelope with or without schema, None when absent or invalid."""
-    try:
+    with contextlib.suppress(ValidationError):
         return CdcEnvelope.model_validate_json(value).payload.after
-    except ValidationError:
-        pass
     try:
         return CdcPayload.model_validate_json(value).after
     except ValidationError:
@@ -440,8 +440,8 @@ def run_summarize() -> int:
         ValueError: Stdin holds fewer than two lines.
     """
     lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
-    if len(lines) < 2:  # noqa: PLR2004
-        msg = f"expected 2 JSON lines on stdin, got {len(lines)}"
+    if len(lines) < SUMMARY_LINES:
+        msg = f"expected {SUMMARY_LINES} JSON lines on stdin, got {len(lines)}"
         raise ValueError(msg)
     sent = SentLine.model_validate(json.loads(lines[0]))
     received = ReceivedLine.model_validate(json.loads(lines[1]))

@@ -43,7 +43,7 @@ variable "phase3" {
 }
 
 variable "fallback_vm" {
-  description = "Create the fallback VM that runs Kafka Connect."
+  description = "Create the fallback VM that runs the Postgres source for Kafka Connect."
   type        = bool
   default     = false
 
