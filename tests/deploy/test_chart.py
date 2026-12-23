@@ -34,14 +34,20 @@ def _chart_dependencies() -> None:
 
 
 def render(
-    *values_files: str, set_values: tuple[str, ...] = (), extra_args: tuple[str, ...] = (), chart: Path = CHART_DIR
+    *values_files: str,
+    set_values: tuple[str, ...] = (),
+    set_json: tuple[str, ...] = (),
+    extra_args: tuple[str, ...] = (),
+    chart: Path = CHART_DIR,
 ) -> list[Manifest]:
-    """Render a chart with the given values files (relative to the chart), --set overrides and raw helm args."""
+    """Render a chart with the given values files (relative to the chart), --set and --set-json overrides and raw helm args."""
     args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp"]
     for values_file in values_files:
         args += ["-f", str(chart / values_file)]
     for set_value in set_values:
         args += ["--set", set_value]
+    for json_value in set_json:
+        args += ["--set-json", json_value]
     args += extra_args
     # Fixed argv, no shell: every argument comes from this test module.
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
@@ -1353,7 +1359,7 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
 
 
 HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
-HHS_IMAGES = {"srdp-hhs-api"}
+HHS_IMAGES = {"srdp-hhs-api", "hhs-hr"}
 
 
 def chart_version() -> str:
@@ -1383,7 +1389,10 @@ def test_hhs_registry_matches_srdp_toml() -> None:
 def test_hhs_image_follows_global_image_tag() -> None:
     """A local deploy with imageTag dev pulls dev, not the chart version."""
     images = manifest_images(render("values.yaml", "values-hhs.yaml", set_values=("global.imageTag=dev",)))
-    assert [i for i in images if image_name(i) in HHS_IMAGES] == [f"{HHS_REGISTRY}/srdp-hhs-api:dev"]
+    assert {i for i in images if image_name(i) in HHS_IMAGES} == {
+        f"{HHS_REGISTRY}/srdp-hhs-api:dev",
+        f"{HHS_REGISTRY}/hhs-hr:dev",
+    }
 
 
 @pytest.mark.parametrize(
@@ -1418,5 +1427,49 @@ def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
         archive.extractall(tmp_path, filter="data")
     images = manifest_images(render("values.yaml", "values-hhs.yaml", chart=tmp_path / "srdp-chart"))
     hhs = [i for i in images if image_name(i) in HHS_IMAGES]
-    assert hhs == [f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1"]
+    assert set(hhs) == {f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1", f"{HHS_REGISTRY}/hhs-hr:0.1.0-rc.1"}
     assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
+
+
+HHS = ("values.yaml", "values-hhs.yaml")
+
+
+def test_hr_source_is_off_by_default(local: list[Manifest]) -> None:
+    """Without the HHs layer there is no hr database, password or seed Job."""
+    toml = tomllib.loads(find(local, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
+    assert "hr" not in {d["name"] for d in toml["setup"]["databases"]}
+    assert not [m for m in local if m["metadata"]["name"] == "hr-source-seed"]
+    env = find(local, "Job", "srdp-setup")["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert "SETUP_PASSWORDS__HR" not in {e["name"] for e in env}
+
+
+def test_hr_source_renders_with_hhs_layer() -> None:
+    """values-hhs.yaml adds the hr target, its password and the seed Job."""
+    manifests = render(*HHS)
+    toml = tomllib.loads(find(manifests, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
+    hr = next(DatabaseTarget(**d) for d in toml["setup"]["databases"] if d["name"] == "hr")
+    assert (hr.role, hr.reader_role, hr.ducklake_catalog) == ("hr", None, False)
+    job = find(manifests, "Job", "srdp-setup")
+    env = {e["name"]: e for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["SETUP_PASSWORDS__HR"]["valueFrom"]["secretKeyRef"] == {"name": "srdp-hr-source", "key": "password"}
+
+
+def test_seed_job_reads_dsn_from_secret() -> None:
+    """The seed Job builds HR_SOURCE_DSN from the Secret, after the password var."""
+    job = find(render(*HHS), "Job", "hr-source-seed")
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    names = [e["name"] for e in container["env"]]
+    assert names.index("HR_SOURCE_PASSWORD") < names.index("HR_SOURCE_DSN")
+    dsn = next(e["value"] for e in container["env"] if e["name"] == "HR_SOURCE_DSN")
+    assert dsn == "postgresql://hr:$(HR_SOURCE_PASSWORD)@db-postgresql:5432/hr"
+    assert container["command"] == ["python", "-m", "seed", "init-if-empty"]
+    assert job["metadata"]["annotations"]["helm.sh/hook-weight"] == "-9"
+
+
+def test_hr_target_is_not_doubled() -> None:
+    """A leaf that lists hr in setup.databases keeps one hr target (C17)."""
+    base = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["setup"]["databases"]
+    hr = {"name": "hr", "role": "hr", "ducklake_catalog": False}
+    manifests = render(*HHS, set_json=(f"setup.databases={json.dumps([*base, hr])}",))
+    toml = tomllib.loads(find(manifests, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
+    assert [d["name"] for d in toml["setup"]["databases"]].count("hr") == 1

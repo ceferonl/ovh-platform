@@ -73,6 +73,13 @@ spec:
                 secretKeyRef:
                   name: srdp-ods-pg-reader
                   key: password
+            {{- if .Values.hrSource.enabled }}
+            - name: SETUP_PASSWORDS__HR
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-hr-source
+                  key: password
+            {{- end }}
             # The catalog keeps the data path it is created with, so this must match the consumers.
             - name: DUCKLAKE_DATA_PATH
               value: {{ .Values.ducklakeData.mountPath | quote }}

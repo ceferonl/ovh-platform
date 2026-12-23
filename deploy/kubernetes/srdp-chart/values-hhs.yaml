@@ -4,3 +4,5 @@ api:
   image:
     repository: srdp-hhs-api
     hhs: true
+hrSource:
+  enabled: true

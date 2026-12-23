@@ -728,6 +728,15 @@ setup:
       reader_role: ods_reader
       ducklake_catalog: false
 
+# HR source of the HHs demo (#130): the hr database with its own role, filled by a seed Job.
+# The password comes from the Secret srdp-hr-source, key password.
+hrSource:
+  enabled: false
+  image:
+    repository: hhs-hr
+    hhs: true
+    pullPolicy: IfNotPresent
+
 # SRDP API (core routes + cbs-example's income-ingest router)
 api:
   enabled: true
