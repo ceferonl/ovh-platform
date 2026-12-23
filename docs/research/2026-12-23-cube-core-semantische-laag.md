@@ -141,7 +141,7 @@ Cube corrigeert dat zelf.
 Voor de som over de join maakte Cube een subquery met `SELECT DISTINCT contract_id`, zodat elk contract één keer telt.
 Met `relationship: 'one_to_one'` als mutatie gaf de join-query 429,6000 FTE, drie keer te veel, en werd alleen `test_join_counts_once` rood.
 Zonder primaire sleutel op `contract_id` weigerde Cube het model met `primary key for 'active_contracts' is required when join is defined in order to make aggregates work properly`.
-Die twee mutaties zijn gemeten tijdens de bouw van de spike.
+De gegenereerde SQL en de twee mutaties zijn gemeten tijdens de bouw van de spike, op dezelfde dag en dezelfde host.
 
 `information_schema.columns` geeft voor `workforce` de kolommen `active_employees`, `total_fte`, `org_unit_id`, `__user` en `__cubeJoinField`.
 De laatste twee zijn interne velden van Cube, en een BI-tool toont ze ook.
