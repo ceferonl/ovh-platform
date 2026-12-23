@@ -13,6 +13,7 @@
     <module>soap-contract</module>
     <module>soap-stub</module>
     <module>camel</module>
+    <module>uc3</module>
   </modules>
 
   <properties>
@@ -23,6 +24,7 @@
     <wss4j.version>4.0.1</wss4j.version>
     <slf4j.version>2.0.17</slf4j.version>
     <junit.version>5.11.4</junit.version>
+    <postgresql.version>42.7.15</postgresql.version>
   </properties>
 
   <dependencyManagement>
@@ -52,6 +54,11 @@
         <groupId>org.apache.wss4j</groupId>
         <artifactId>wss4j-ws-security-dom</artifactId>
         <version>${wss4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.postgresql</groupId>
+        <artifactId>postgresql</artifactId>
+        <version>${postgresql.version}</version>
       </dependency>
       <dependency>
         <groupId>org.slf4j</groupId>
