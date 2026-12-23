@@ -17,7 +17,6 @@ The live run in dev is still open.
 Until that run, these items are not proven on OVHcloud.
 
 - TLS-ALPN-01 certificate issuance by Headscale, and the order of the A-record and the first handshake.
-- The IAM policies on the OKMS URN, with the `okms:apikms:secret/...` actions that `pad-c/access` uses since #127.
 - The lookups of the image "Debian 12" and the flavor `d2-2`.
 - The `private_ip` of the router, read from `current_state`.
 - The egress of the security groups, and the enforcement of the hub security group on the public port.
