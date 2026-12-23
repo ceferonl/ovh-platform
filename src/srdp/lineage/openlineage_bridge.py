@@ -119,27 +119,28 @@ def _output_facets(metadata: Mapping[str, MetadataValue]) -> dict:
     }
 
 
-def emit_openlineage_events(
+def build_run_events(
     dagster_run: DagsterRun,
     instance: DagsterInstance,
     repository_def: RepositoryDefinition,
-    marquez_url: str,
-) -> None:
+) -> list[RunEvent]:
     """Translate every asset materialized in a successful run into an OpenLineage RunEvent.
 
     Args:
         dagster_run: The completed run.
         instance: The Dagster instance to read materialization events from.
         repository_def: Used to read each asset's upstream dependencies and kind tags.
-        marquez_url: Base URL of the Marquez (or any OpenLineage-compatible) backend.
+
+    Returns:
+        One COMPLETE `RunEvent` per materialized asset, with `eventTime` in UTC and suffix `Z`.
     """
-    client = OpenLineageClient(url=marquez_url)
     asset_graph = repository_def.asset_graph
     event_records = instance.get_records_for_run(
         run_id=dagster_run.run_id,
         of_type=DagsterEventType.ASSET_MATERIALIZATION,
     ).records
 
+    events = []
     for record in event_records:
         asset_key = record.asset_key
         asset_materialization = record.asset_materialization
@@ -170,14 +171,35 @@ def emit_openlineage_events(
             for parent in asset_graph.get_parents(node)
         ] or None
 
-        event = RunEvent(
-            eventTime=datetime.fromtimestamp(record.timestamp, tz=UTC).isoformat(),
-            producer="https://github.com/srdp-hub/srdp",
-            run=run,
-            job=job,
-            eventType=RunState.COMPLETE,
-            inputs=inputs,
-            outputs=outputs,
+        events.append(
+            RunEvent(
+                eventTime=datetime.fromtimestamp(record.timestamp, tz=UTC).isoformat().replace("+00:00", "Z"),
+                producer="https://github.com/srdp-hub/srdp",
+                run=run,
+                job=job,
+                eventType=RunState.COMPLETE,
+                inputs=inputs,
+                outputs=outputs,
+            )
         )
+    return events
+
+
+def emit_openlineage_events(
+    dagster_run: DagsterRun,
+    instance: DagsterInstance,
+    repository_def: RepositoryDefinition,
+    marquez_url: str,
+) -> None:
+    """Send the OpenLineage events of a successful run to the backend.
+
+    Args:
+        dagster_run: The completed run.
+        instance: The Dagster instance to read materialization events from.
+        repository_def: Used to read each asset's upstream dependencies and kind tags.
+        marquez_url: Base URL of the Marquez (or any OpenLineage-compatible) backend.
+    """
+    client = OpenLineageClient(url=marquez_url)
+    for event in build_run_events(dagster_run, instance, repository_def):
         client.emit(event)
-        logger.info("Emitted OpenLineage event for %s (run %s).", asset_key.to_user_string(), dagster_run.run_id)
+        logger.info("Emitted OpenLineage event for %s (run %s).", event.job.name, dagster_run.run_id)

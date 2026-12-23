@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
-import polars as pl
+from datetime import datetime
 
-from srdp.lineage import column_lineage_metadata
-from srdp.lineage.openlineage_bridge import _dataset_facets
+import polars as pl
+import pytest
+
+from srdp.lineage import column_lineage_metadata, openlineage_bridge
+from srdp.lineage.openlineage_bridge import _dataset_facets, build_run_events
 
 
 def test_column_lineage_names_table_refs():
@@ -13,3 +16,20 @@ def test_column_lineage_names_table_refs():
     assert field.namespace == "ducklake"
     assert field.name == "ducklake.bronze.hr_employee"
     assert field.field == "achternaam"
+
+
+def test_event_time_ends_with_z(materialized_run):
+    """EventTime is UTC with the suffix Z, which OpenMetadata accepts."""
+    (event,) = build_run_events(*materialized_run)
+    assert event.eventTime.endswith("Z")
+    assert "+00:00" not in event.eventTime
+    assert datetime.fromisoformat(event.eventTime).tzinfo is not None
+
+
+@pytest.mark.filterwarnings("ignore:Initializing OpenLineageClient with url:DeprecationWarning")
+def test_emit_sends_the_built_events(materialized_run, monkeypatch):
+    """emit_openlineage_events sends the events of build_run_events."""
+    sent = []
+    monkeypatch.setattr(openlineage_bridge.OpenLineageClient, "emit", lambda _self, event: sent.append(event))
+    openlineage_bridge.emit_openlineage_events(*materialized_run, marquez_url="http://marquez.invalid:5000")
+    assert sent == build_run_events(*materialized_run)
