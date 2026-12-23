@@ -1,10 +1,12 @@
 from pathlib import Path
+from typing import cast
 
 import duckdb
 import pytest
 from pydantic import ValidationError
 
 from srdp.io.ducklake import (
+    DuckLakeIOManager,
     DuckLakeSettings,
     LocalStorageBackend,
     S3StorageBackend,
@@ -376,3 +378,35 @@ def test_attach_error_masks_the_password(sleeps: list[float]) -> None:
 
     assert "Top" not in str(raised.value)
     assert raised.value.__cause__ is None
+
+
+class _SchemaConnection:
+    """Raise the given error on CREATE SCHEMA."""
+
+    def __init__(self, error: duckdb.Error) -> None:
+        self._error = error
+
+    def execute(self, query: str) -> None:
+        assert query == "CREATE SCHEMA IF NOT EXISTS ducklake.silver"
+        raise self._error
+
+
+def _schema_error(conflict: str) -> duckdb.Error:
+    msg = (
+        "TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.\n"
+        f'Transaction conflict - attempting to create schema with name "silver" - but another transaction {conflict}'
+    )
+    return duckdb.TransactionException(msg)
+
+
+def test_schema_race_loser_continues() -> None:
+    """A step that loses the race to create a schema goes on, because the schema exists."""
+    conn = _SchemaConnection(_schema_error("has created a schema with this name already"))
+    DuckLakeIOManager(cast("duckdb.DuckDBPyConnection", conn))._ensure_schema("silver")
+
+
+def test_other_schema_conflict_is_raised() -> None:
+    """Any other transaction conflict on the schema still fails the step."""
+    conn = _SchemaConnection(_schema_error("has dropped it"))
+    with pytest.raises(duckdb.TransactionException, match="has dropped it"):
+        DuckLakeIOManager(cast("duckdb.DuckDBPyConnection", conn))._ensure_schema("silver")
