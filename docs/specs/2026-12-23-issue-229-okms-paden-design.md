@@ -1,8 +1,7 @@
 # Ontwerp: OpenTofu-waarden via `padc-secrets` naar Secret Manager (#229)
 
 Issue: #229.
-Basis: de branch van PR #231 (`325300f`).
-De bouw begint op `main` na de merge van #231.
+Basis: `main` na de merge van PR #231 (`33a133a`).
 
 ## Doel en reden
 
@@ -43,7 +42,7 @@ Hun namen, velden en formaat veranderen niet, dus ESO en de root `hub/` lezen ze
 - De gegenereerde platformsecrets houden hun bestaande waarde, zoals nu.
 - Het recept leest alle paden vóór de eerste schrijfactie, en logt alleen paden en veldnamen.
 - Zonder de output `okms_secrets` stopt het met een fout voordat het iets schrijft. Het recept draait dus voortaan na de eerste apply.
-- De client accepteert ook een lijst van strings als waarde, want `mesh/routes` heeft het veld `routes`.
+- De client accepteert ook een getal en een lijst als waarde, want `postgres-port` in `srdp/srdp-chart-values` is een getal en `routes` in `mesh/routes` is een lijst.
 
 **Volgorde**
 
