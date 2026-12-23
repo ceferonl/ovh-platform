@@ -31,9 +31,11 @@ from cases import (
     case_name,
     classify,
     classify_isolation,
+    clip,
     layer_policy_expectations,
     redact,
     result_line,
+    revoke_clock,
 )
 from pyiceberg.catalog import load_catalog
 
@@ -187,8 +189,8 @@ def s3_client(target: S3Target, key: S3Key) -> "BaseClient":
 
 
 def short(text: str) -> str:
-    """Return the text on one line, cut to the error length."""
-    return " ".join(text.split())[:ERROR_LENGTH]
+    """Return the text redacted, on one line and cut to the error length."""
+    return clip(text, secret_values(), ERROR_LENGTH)
 
 
 def describe_client_error(err: ClientError) -> str:
@@ -737,19 +739,29 @@ def part_revoked(_run_id: str) -> int:
     """
     key = access_key("REVOKED")
     timeout = int(os.environ.get("STORAGE_ACCESS_SPIKE_REVOKE_TIMEOUT") or DEFAULT_REVOKE_TIMEOUT)
-    start = time.monotonic()
+    script_start = time.time()
+    revoked_at, known = revoke_clock(os.environ.get("STORAGE_ACCESS_SPIKE_REVOKED_AT"), script_start)
+    clock = "" if known else "STORAGE_ACCESS_SPIKE_REVOKED_AT ontbreekt, klok vanaf de start van het script; "
     attempts = 0
     while True:
         attempts += 1
         try:
             read_bronze_seed(key)
         except ClientError as err:
-            seconds = time.monotonic() - start
-            detail = f"geweigerd na {seconds:.0f} s en {attempts} pogingen met {error_code(err)}; {describe_client_error(err)}"
+            now = time.time()
+            detail = (
+                f"{clock}geweigerd na {now - revoked_at:.0f} s sinds intrekken en {now - script_start:.0f} s "
+                f"sinds de start van het script, {attempts} pogingen, met {error_code(err)}; "
+                f"{describe_client_error(err)}"
+            )
             emit(Result("revoked", "ingetrokken sleutel", "werkt", detail))
             return 0
-        if time.monotonic() - start >= timeout:
-            detail = f"na {timeout} s en {attempts} pogingen leest de sleutel nog"
+        now = time.time()
+        if now - revoked_at >= timeout:
+            detail = (
+                f"{clock}leest nog na {now - revoked_at:.0f} s sinds intrekken en {now - script_start:.0f} s "
+                f"sinds de start van het script, {attempts} pogingen, grens {timeout} s"
+            )
             emit(Result("revoked", "ingetrokken sleutel", "faalt", detail))
             return 0
         time.sleep(REVOKE_POLL_SECONDS)
@@ -758,28 +770,59 @@ def part_revoked(_run_id: str) -> int:
 # ─── Part clean ───────────────────────────────────────────────────────────────
 
 
-def spike_objects(client: "BaseClient", bucket: str) -> list[str]:
-    """Return every object key under the spike prefix of the bucket."""
-    paginator = client.get_paginator("list_objects_v2")
-    pages = paginator.paginate(Bucket=bucket, Prefix=f"{SPIKE_PREFIX}/")
-    return [item["Key"] for page in pages for item in page.get("Contents", [])]
+def listed_objects(client: "BaseClient", bucket: str, prefix: str) -> list[dict[str, str]]:
+    """Return every object under the prefix as a delete entry; every version when versioning is on."""
+    if client.get_bucket_versioning(Bucket=bucket).get("Status") == "Enabled":
+        pages = client.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix)
+        return [
+            {"Key": item["Key"], "VersionId": item["VersionId"]}
+            for page in pages
+            for item in [*page.get("Versions", []), *page.get("DeleteMarkers", [])]
+        ]
+    pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+    return [{"Key": item["Key"]} for page in pages for item in page.get("Contents", [])]
+
+
+def empty_prefix(client: "BaseClient", bucket: str, prefix: str, case: str) -> None:
+    """Delete every listed object under the prefix and log how many are left, or the error."""
+    try:
+        entries = listed_objects(client, bucket, prefix)
+        for start in range(0, len(entries), DELETE_BATCH):
+            batch = entries[start : start + DELETE_BATCH]
+            client.delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+        left = len(listed_objects(client, bucket, prefix))
+    except Exception as err:  # noqa: BLE001 - the spike records the failure and cleans the next bucket
+        emit(Result("clean", case, "faalt", describe(err)))
+        return
+    outcome: Outcome = "werkt" if left == 0 else "faalt"
+    emit(Result("clean", case, outcome, f"{len(entries)} verwijderd, {left} over"))
+
+
+def spike_bucket_set() -> bool:
+    """Return True when the bucket of this spike and its seed key are in the environment."""
+    names = (
+        "STORAGE_ACCESS_SPIKE_S3_BUCKET",
+        "STORAGE_ACCESS_SPIKE_S3_ENDPOINT",
+        "STORAGE_ACCESS_SPIKE_S3_REGION",
+        "STORAGE_ACCESS_SPIKE_SEED_ACCESS_KEY_ID",
+        "STORAGE_ACCESS_SPIKE_SEED_SECRET_ACCESS_KEY",
+    )
+    return all(os.environ.get(name) for name in names)
 
 
 def part_clean(_run_id: str) -> int:
-    """Delete every object under storage-access-spike/ in the bucket of #94 and log what is left.
+    """Empty storage-access-spike/ in the bucket of #94, then the whole spike bucket with the seed key.
 
     Returns:
         0, also when objects are left: that is a spike result.
     """
     target = iceberg_target()
-    client = s3_client(target, iceberg_key())
-    keys = spike_objects(client, target.bucket)
-    for start in range(0, len(keys), DELETE_BATCH):
-        batch = [{"Key": key} for key in keys[start : start + DELETE_BATCH]]
-        client.delete_objects(Bucket=target.bucket, Delete={"Objects": batch, "Quiet": True})
-    left = len(spike_objects(client, target.bucket))
-    outcome: Outcome = "werkt" if left == 0 else "faalt"
-    emit(Result("clean", f"{SPIKE_PREFIX}/", outcome, f"{len(keys)} verwijderd, {left} over"))
+    empty_prefix(s3_client(target, iceberg_key()), target.bucket, f"{SPIKE_PREFIX}/", f"#94 {SPIKE_PREFIX}/")
+    if not spike_bucket_set():
+        emit(Result("clean", "spike-bucket", "faalt", "overgeslagen: bucket of seed-sleutel van de spike ontbreekt"))
+        return 0
+    spike = access_target()
+    empty_prefix(s3_client(spike, access_key("SEED")), spike.bucket, "", "spike-bucket")
     return 0
 
 

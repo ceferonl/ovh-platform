@@ -711,6 +711,8 @@ spike-access-rotate:
 	export STORAGE_ACCESS_SPIKE_REVOKED_ACCESS_KEY_ID="$old_id" STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY="$old_secret" STORAGE_ACCESS_SPIKE_REVOKE_TIMEOUT=120
 	just spike-access-run revoked-check
 	tofu apply -auto-approve -input=false -var "key_generations=[\"$next\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
+	# The revoked part times from here, not from its own start after the stack is up.
+	export STORAGE_ACCESS_SPIKE_REVOKED_AT=$(date +%s)
 	just spike-access-run revoked
 	echo "ROTATION steps=8 seconds=$SECONDS"
 

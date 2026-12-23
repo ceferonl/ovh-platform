@@ -125,3 +125,48 @@ def test_result_line_is_json() -> None:
         "outcome": "faalt",
         "detail": "x",
     }
+
+
+CLIP_LIMIT = 400
+STRADDLE_OFFSET = 390
+KNOWN_KEY_ID = "AKIASTRADDLEKEY0123456789"
+SCRIPT_START = 1_000.0
+
+
+def assert_no_fragment(text: str, key: str) -> None:
+    """Assert that no 8-character fragment of the key is in the text."""
+    for start in range(len(key) - 7):
+        assert key[start : start + 8] not in text
+
+
+def test_clip_redacts_key_across_limit() -> None:
+    """A known key that straddles the limit leaves no fragment after clipping."""
+    text = "x" * STRADDLE_OFFSET + KNOWN_KEY_ID + " tail"
+    clipped = cases.clip(text, {KNOWN_KEY_ID}, CLIP_LIMIT)
+    assert len(clipped) <= CLIP_LIMIT
+    assert_no_fragment(clipped, KNOWN_KEY_ID)
+
+
+def test_clip_redacts_ovh_key_across_limit() -> None:
+    """An unknown 32-hex key that straddles the limit leaves no fragment after clipping."""
+    text = "x" * STRADDLE_OFFSET + OVH_KEY_ID + " tail"
+    clipped = cases.clip(text, set(), CLIP_LIMIT)
+    assert len(clipped) <= CLIP_LIMIT
+    assert_no_fragment(clipped, OVH_KEY_ID)
+
+
+def test_clip_puts_text_on_one_line() -> None:
+    """Clipping joins the lines and the runs of spaces of the text."""
+    assert cases.clip("a\n  b\tc", set(), CLIP_LIMIT) == "a b c"
+
+
+def test_revoke_clock_uses_revoked_at() -> None:
+    """A valid revocation time is the start of the clock."""
+    assert cases.revoke_clock("990", SCRIPT_START) == (990.0, True)
+
+
+def test_revoke_clock_falls_back_to_start() -> None:
+    """A missing or invalid revocation time falls back to the script start."""
+    assert cases.revoke_clock(None, SCRIPT_START) == (SCRIPT_START, False)
+    assert cases.revoke_clock("", SCRIPT_START) == (SCRIPT_START, False)
+    assert cases.revoke_clock("soon", SCRIPT_START) == (SCRIPT_START, False)

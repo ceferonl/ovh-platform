@@ -58,6 +58,38 @@ def redact(text: str, key_ids: set[str]) -> str:
     return OVH_KEY_ID.sub(KEY_PLACEHOLDER, text)
 
 
+def clip(text: str, key_ids: set[str], limit: int) -> str:
+    """Redact the text, put it on one line and cut it to the limit, in that order.
+
+    Redacting first means a key that straddles the limit cannot leave a fragment behind.
+
+    Args:
+        text: The text to log.
+        key_ids: Access key ids, or other values, that the text must not show.
+        limit: The maximum length of the result.
+
+    Returns:
+        The redacted text on one line, at most ``limit`` characters long.
+    """
+    return " ".join(redact(text, key_ids).split())[:limit]
+
+
+def revoke_clock(revoked_at: str | None, script_start: float) -> tuple[float, bool]:
+    """Return the start of the revocation clock in epoch seconds.
+
+    Args:
+        revoked_at: The revocation time in epoch seconds, as the rotate recipe exports it.
+        script_start: The start of the script in epoch seconds.
+
+    Returns:
+        The revocation time and True, or the script start and False when the time is missing or invalid.
+    """
+    try:
+        return float(revoked_at or ""), True
+    except ValueError:
+        return script_start, False
+
+
 def layer_policy_expectations(layers: list[str]) -> list[PrefixCase]:
     """Return a case per key layer, target layer and operation.
 

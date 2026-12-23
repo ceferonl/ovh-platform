@@ -178,6 +178,19 @@ def test_rotate_recipe_retries_revoked_key() -> None:
     assert "STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY" in text
 
 
+def test_rotate_marks_revocation_time() -> None:
+    """Rotate exports the revocation time after the revoking apply and before the revoked run."""
+    lines = shown("spike-access-rotate").splitlines()
+    revoking_apply = next(
+        i for i, line in enumerate(lines) if re.search(r'tofu apply .*key_generations=\[\\"\$next\\"\]', line)
+    )
+    marked = next(
+        i for i, line in enumerate(lines) if re.search(r"export STORAGE_ACCESS_SPIKE_REVOKED_AT=\$\(date \+%s\)", line)
+    )
+    revoked_run = next(i for i, line in enumerate(lines) if re.search(r"just spike-access-run revoked$", line))
+    assert revoking_apply < marked < revoked_run
+
+
 def test_destroy_keeps_lakekeeper_secrets(tmp_path: Path) -> None:
     """Destroy with a stub tofu deletes the bucket lines and keeps the Lakekeeper and other lines."""
     write_secrets(
@@ -281,6 +294,7 @@ def test_access_compose_forwards_spike_variables() -> None:
         "STORAGE_ACCESS_SPIKE_REVOKED_ACCESS_KEY_ID",
         "STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY",
         "STORAGE_ACCESS_SPIKE_REVOKE_TIMEOUT",
+        "STORAGE_ACCESS_SPIKE_REVOKED_AT",
         "STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID",
         "STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID",
     ]
@@ -367,6 +381,8 @@ def test_run_recipe_passes_iceberg_file(tmp_path: Path, part: str) -> None:
     iceberg = tmp_path / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
     calls = docker_calls(tmp_path, part)
     assert all(f"--env-file {iceberg}" in call for call in calls if "compose" in call)
+    own = tmp_path / ".config" / "srdp-hhs" / "storage-access-spike.secrets"
+    assert all(f"--env-file {own}" in call for call in calls if "compose" in call)
     assert iceberg.read_text() == "ICEBERG_SPIKE_S3_BUCKET=b\n"
 
 
