@@ -16,7 +16,7 @@ data:
 
     db:
       driverClass: org.postgresql.Driver
-      url: jdbc:postgresql://${POSTGRES_HOST:-localhost}:${POSTGRES_PORT:-5432}/marquez
+      url: jdbc:postgresql://${POSTGRES_HOST:-localhost}:${POSTGRES_PORT:-5432}/marquez{{ if .Values.global.postgresqlSslMode }}?sslmode={{ .Values.global.postgresqlSslMode }}&sslrootcert=/etc/srdp/postgres-ca/ca.crt{{ end }}
       user: marquez
       password: ${MARQUEZ_DB_PASSWORD}
 
