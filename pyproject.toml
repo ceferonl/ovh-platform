@@ -97,6 +97,10 @@ test = [
 security = [
     "uv-secure>=0.15.4",
 ]
+# Only for `hhs-record`, the screen recording of the chain. Not part of dev.
+recording = [
+    "playwright>=1.59",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]
