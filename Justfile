@@ -622,7 +622,9 @@ spike-polaris-run target: _spike-polaris-secret
 	services=(polaris-db keycloak)
 	case "{{target}}" in
 	  local) compose+=(--profile local); services+=(silo) ;;
-	  ovh) compose+=(--env-file {{quote(spike_polaris_ovh_secrets)}}) ;;
+	  ovh)
+	    if [ ! -f {{quote(spike_polaris_ovh_secrets)}} ]; then echo "missing "{{quote(spike_polaris_ovh_secrets)}}": run just iceberg-spike-bucket first" >&2; exit 2; fi
+	    compose+=(--env-file {{quote(spike_polaris_ovh_secrets)}}) ;;
 	  *) echo "target must be local or ovh" >&2; exit 2 ;;
 	esac
 	# Start from a fresh install: remove the containers and volumes of an earlier run first.
@@ -635,6 +637,10 @@ spike-polaris-run target: _spike-polaris-secret
 	"${compose[@]}" --profile bootstrap run --rm polaris-bootstrap 2>&1 | sed -E 's/(--credential=[^,]*,[^,]*,)[^ ]+/\1***/'
 	"${compose[@]}" up -d --wait polaris
 	"${compose[@]}" --profile run run --rm -T runner run {{target}} "$run_id"
+	# Restart Polaris and check that its catalogs survive; docker compose restart has no --wait.
+	"${compose[@]}" restart polaris
+	"${compose[@]}" up -d --wait polaris
+	"${compose[@]}" --profile run run --rm -T runner restart {{target}} "$run_id"
 	docker stats --no-stream srdp-polaris-spike-polaris-1 srdp-polaris-spike-polaris-db-1 srdp-polaris-spike-keycloak-1
 
 # Stop the Polaris spike stack, then remove its volumes and its secret file. The OVHcloud bucket stays.
