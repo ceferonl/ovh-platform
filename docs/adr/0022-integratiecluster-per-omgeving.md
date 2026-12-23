@@ -40,6 +40,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
 ### Decisions
 
 - D8-1. Each environment has one integration cluster in its own Public Cloud project.
+  [ADR 0023](./0023-dev-integration-cluster-in-demo-project.md) makes a temporary exception for dev, which uses the project `srdp-hhs-demo`.
   A separate OpenTofu root `pad-d/envs/<env>` builds it, with its own state key `pad-d/<env>.tfstate`.
   The root reuses the modules `cluster` and `flux` of path C and adds a subnet and a gateway.
   The cluster runs the same Kubernetes version as the data cluster of the environment.

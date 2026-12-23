@@ -207,20 +207,26 @@ def padd_calls(sandbox: Sandbox) -> list[dict[str, str]]:
 
 
 @pytest.mark.parametrize(
-    ("recipe", "client", "aws"),
-    [("padd-plan", PLAN_ID, PLAN_S3), ("padd-apply", APPLY_ID, APPLY_S3), ("padd-use-kubeconfig", PLAN_ID, PLAN_S3)],
+    ("recipe", "client", "aws", "count"),
+    [
+        ("padd-plan", PLAN_ID, PLAN_S3, 2),
+        ("padd-apply", APPLY_ID, APPLY_S3, 8),
+        ("padd-use-kubeconfig", PLAN_ID, PLAN_S3, 2),
+    ],
 )
-def test_padd_recipe_uses_its_account(padd_sandbox: Sandbox, recipe: str, client: str, aws: str) -> None:
+def test_padd_recipe_uses_its_account(padd_sandbox: Sandbox, recipe: str, client: str, aws: str, count: int) -> None:
     """Each padd recipe runs in pad-d/envs/dev with its account, both OKMS IDs and the state region and endpoint."""
+    install_stub_uv(padd_sandbox)
     padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS)
     result = padd_sandbox.just(recipe, "dev", extra_env=AMBIENT)
     assert result.returncode == 0, result.stderr
-    calls = padd_sandbox.calls("init", "plan", "apply", "output")
-    assert len(calls) == 2, calls
+    # padd-apply runs state, plan, show and apply, each after an init.
+    calls = padd_sandbox.calls("init", "plan", "apply", "output", "state", "show")
+    assert len(calls) == count, calls
     for call in calls:
         assert (call["client"], call["aws"], call["other"], call["ambient"]) == (client, aws, "|||", ""), call
     inputs = padd_calls(padd_sandbox)
-    assert len(inputs) == 2, inputs
+    assert len(inputs) == count, inputs
     for call in inputs:
         assert call["dir"] == str(padd_sandbox.root / STACK_REL / "pad-d" / "envs" / "dev"), call
         assert (call["okms"], call["iokms"]) == ("okms-data", "okms-integration"), call

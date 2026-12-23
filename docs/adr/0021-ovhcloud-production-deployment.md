@@ -50,6 +50,7 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
   Each project has its own vRack, state bucket, service account and budget alert.
   One project per environment gives the boundary of ADR 0006 for IAM, network and billing.
   One project with three VLANs would let a dev key change prod.
+  [ADR 0023](./0023-dev-integration-cluster-in-demo-project.md) makes a temporary exception for dev, which shares its vRack with the project `srdp-hhs-demo`.
 - The Kubernetes API stays on its public endpoint, because MKS documents no private API endpoint (spec section 3.3).
   `ovh_cloud_project_kube_iprestrictions` limits it to the gateway IP of the environment, the public IP of the Atlantis VM and one break-glass `/32`.
   Atlantis reaches the API from its public IP, and an environment reaches Headscale and Atlantis on their public addresses (spec section 3.1).

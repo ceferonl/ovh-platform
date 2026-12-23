@@ -87,6 +87,10 @@ De ADR vult daarnaast de vijftien DICTU-criteria in voor de diensten uit de tabe
 | `srdp-hhs-stage` | Idem |
 | `srdp-hhs-prod` | Idem |
 
+Voor dev geldt een tijdelijke uitzondering ([ADR 0023](../adr/0023-dev-integration-cluster-in-demo-project.md)).
+Het project `srdp-hhs-demo` hangt in de vRack van dev, en draagt het integratiecluster en de load balancer van de tweede Traefik.
+Stage en prod houden één project per omgeving *(besluit van 2026-12-23, #273)*.
+
 Een project is een bestelstap in de console.
 De maintainer maakt de projecten aan, net als in #66.
 Elk project krijgt een budgetalert voordat er iets wordt geprovisiond.

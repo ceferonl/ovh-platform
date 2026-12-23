@@ -435,6 +435,9 @@ A state that does not exist yet counts as empty.
 Pad D gives each environment a second Kubernetes cluster for the integration layer.
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
+For dev, the cluster goes into the project `srdp-hhs-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
+The OpenTofu root still uses the project of dev, and issue #275 changes that.
+Do not run `just padd-apply dev` before that change.
 No environment has run these steps live yet.
 The live run in dev follows in issue #246.
 The results below are the expected results.
@@ -557,9 +560,14 @@ The IP comes from the key `public-ip` of `srdp/srdp-chart-values`, which `just p
 The recipe `just padc-apply <env>` runs two passes.
 The first pass applies only the network and the cluster.
 The second pass reads the nodes of the cluster and saves a plan of the rest.
-The recipe stops when that plan deletes something in `module.storage`.
-It also stops when the plan creates storage that is already in the state.
-In a new environment the state holds no storage, so the first create goes on.
+Both passes apply a saved plan that the recipe checks first.
+The recipe stops when the plan creates an object that is already in the state.
+It also stops when the plan deletes anything in `module.storage`, as part of a replace too.
+In a new environment the state holds no objects, so the first create goes on.
+The recipes `just padd-apply <env>` and `just padc-hub-apply` also apply a saved plan.
+They stop only when the plan creates an object that is already in the state.
+They have no protected prefix, so a plan that deletes an object does not stop them.
+For `just padc-hub-apply`, run `just padc-hub-plan` first.
 
 **Recover tainted DuckLake storage.**
 The first create of the bucket can fail while a new S3 user propagates.
@@ -587,12 +595,25 @@ Run `just padc-apply <env>` after each change of the nodes.
 After the last old node is gone, all members are `ERROR` and the public sites are down.
 They come back after the next `just padc-apply <env>`.
 
-A full plan can show `ovh_cloud_storage_object_bucket.ducklake` or an S3 credential of DuckLake as deleted.
+A full plan can show any object as deleted and created again, such as the bucket `ovh_cloud_storage_object_bucket.ducklake` or the S3 key `ducklake_writer`.
 The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
-An apply of such a plan tries to create the bucket again.
-So `just padc-apply <env>` and `just padc-up <env>` stop with an error that names the storage resource.
-Run `just padc-apply <env>` again, because the next plan usually has no storage change.
-Never apply a plan from `just padc-plan <env>` by hand while #261 is open.
+An apply of such a plan tries to create the object again.
+So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>` and `just padc-hub-apply` stop with an error that names the object.
+Run the recipe again, because the next plan usually has no such change.
+Never run `tofu apply` without the recipe.
+
+**Recover a falsely deleted object.**
+Use these steps when the recipe stops again with the same address.
+Do these steps. They are not tested live.
+
+1. Look in the OVHcloud console whether the object exists.
+2. If the object exists, wait a few minutes and run the recipe again.
+3. If the object does not exist, remove the address from the state with the command for your stack.
+   - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
+   - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
+   - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
+4. Run the recipe again.
+   For the hub, run `just padc-hub-plan` before each new `just padc-hub-apply`, because the saved hub plan is stale after `state rm`.
 
 ## Pad C: managed PostgreSQL
 
