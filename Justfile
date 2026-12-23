@@ -380,6 +380,7 @@ padc-access env:
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
 	tofu apply -auto-approve -input=false
 	put_output TF_VAR_vrack_id vrack_id
+	put_output TF_VAR_okms_id okms_id
 	put_output OVH_PLAN_CLIENT_ID plan_client_id
 	put_output OVH_PLAN_CLIENT_SECRET plan_client_secret
 	put_output OVH_APPLY_CLIENT_ID apply_client_id

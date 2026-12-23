@@ -9,6 +9,17 @@ mock_provider "ovh" {
       }
     }
   }
+
+  mock_resource "ovh_okms" {
+    defaults = {
+      iam = {
+        urn          = "urn:v1:eu:resource:okms:okms-id"
+        id           = "okms-id"
+        display_name = "okms"
+        tags         = {}
+      }
+    }
+  }
 }
 
 variables {
@@ -51,6 +62,32 @@ run "plan_reads_and_refreshes_only" {
   assert {
     condition     = output.vrack_id == "pn-0000" && ovh_me_api_oauth2_client.plan.flow == "CLIENT_CREDENTIALS"
     error_message = "The root must expose the vRack and use client credentials."
+  }
+}
+
+run "okms_actions_are_scoped" {
+  assert {
+    condition = (
+      ovh_okms.this.region == "eu-west-rbx"
+      && ovh_okms.this.display_name == "srdp-hhs-dev"
+      && ovh_iam_policy.okms_apply.resources == toset(["urn:v1:eu:resource:okms:okms-id"])
+      && ovh_iam_policy.okms_apply.allow == toset(["okms:apiovh:secret/*", "okms:apiovh:resource/get"])
+      && !contains(ovh_iam_policy.okms_apply.allow, "okms:apiovh:*")
+    )
+    error_message = "The apply account may manage secrets of its own OKMS only, never okms:apiovh:*."
+  }
+
+  assert {
+    condition = (
+      ovh_iam_policy.okms_plan.resources == toset(["urn:v1:eu:resource:okms:okms-id"])
+      && ovh_iam_policy.okms_plan.allow == toset([
+        "okms:apiovh:resource/get",
+        "okms:apiovh:secret/get",
+        "okms:apiovh:secret/version/getData",
+      ])
+      && ovh_iam_policy.okms_plan.identities == toset([ovh_me_api_oauth2_client.plan.identity])
+    )
+    error_message = "The plan account may only read its own OKMS and its secrets."
   }
 }
 

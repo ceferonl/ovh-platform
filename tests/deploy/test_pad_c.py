@@ -124,12 +124,34 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b5 passed\b", result.stdout)
+    assert re.search(r"\b6 passed\b", result.stdout)
+
+
+def test_access_okms_policies_are_scoped() -> None:
+    """The OKMS policies name the OKMS URN and grant no okms wildcard."""
+    text = (PAD_C_DIR / "access" / "main.tf").read_text()
+    assert 'resource "ovh_okms" "this"' in text
+    assert "ovh_okms.this.iam.urn" in text
+    assert "okms:apiovh:*" not in text
+
+
+def test_access_writes_okms_id() -> None:
+    """The access recipe stores the OKMS ID as TF_VAR_okms_id."""
+    result = subprocess.run(
+        ["just", "--show", "padc-access"],  # noqa: S607
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "put_output TF_VAR_okms_id okms_id" in result.stdout
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
 ACCESS_KEYS = (
     "TF_VAR_vrack_id",
+    "TF_VAR_okms_id",
     "OVH_PLAN_CLIENT_ID",
     "OVH_PLAN_CLIENT_SECRET",
     "OVH_APPLY_CLIENT_ID",

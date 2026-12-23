@@ -8,6 +8,16 @@ locals {
     "publicCloudProject:apiovh:kube/kubeconfig/create",
     "publicCloudProject:apiovh:user/s3Credentials/secret/display",
   ]
+  okms_urn = ovh_okms.this.iam.urn
+  okms_plan_actions = [
+    "okms:apiovh:resource/get",
+    "okms:apiovh:secret/get",
+    "okms:apiovh:secret/version/getData",
+  ]
+  okms_apply_actions = [
+    "okms:apiovh:resource/get",
+    "okms:apiovh:secret/*",
+  ]
   vrack_apply_actions = [
     "vrack:apiovh:get",
     "vrack:apiovh:task/get",
@@ -50,6 +60,30 @@ resource "ovh_iam_policy" "apply" {
   identities  = [ovh_me_api_oauth2_client.apply.identity]
   resources   = [local.project_urn, local.vrack_urn]
   allow       = concat(["publicCloudProject:apiovh:*"], local.vrack_apply_actions)
+}
+
+# An OKMS is an account-level order, so the admin account creates it here and the
+# environment accounts only get the actions on this one OKMS.
+resource "ovh_okms" "this" {
+  region         = "eu-west-rbx"
+  ovh_subsidiary = "NL"
+  display_name   = local.name
+}
+
+resource "ovh_iam_policy" "okms_plan" {
+  name        = "${local.name}-okms-plan"
+  description = "Read the Secret Manager of ${local.name}"
+  identities  = [ovh_me_api_oauth2_client.plan.identity]
+  resources   = [local.okms_urn]
+  allow       = local.okms_plan_actions
+}
+
+resource "ovh_iam_policy" "okms_apply" {
+  name        = "${local.name}-okms-apply"
+  description = "Manage the secrets in the Secret Manager of ${local.name}"
+  identities  = [ovh_me_api_oauth2_client.apply.identity]
+  resources   = [local.okms_urn]
+  allow       = local.okms_apply_actions
 }
 
 resource "ovh_cloud_project_user" "plan_state" {

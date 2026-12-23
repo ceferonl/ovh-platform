@@ -3,6 +3,11 @@ output "vrack_id" {
   value       = var.vrack_id
 }
 
+output "okms_id" {
+  description = "The Secret Manager of the environment, TF_VAR_okms_id of the environment root and the hub."
+  value       = ovh_okms.this.id
+}
+
 output "plan_client_id" {
   description = "Client ID of the plan service account."
   value       = ovh_me_api_oauth2_client.plan.client_id
