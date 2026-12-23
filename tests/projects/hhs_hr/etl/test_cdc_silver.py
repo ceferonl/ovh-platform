@@ -207,7 +207,9 @@ def test_link_org_not_department():
     log = _seed_log()
     contract = {**log.row("contract", "100050-1"), "org_unit_id": _faculty_of_unit()}
     log.write("contract", contract, op="u", ts_ms=SNAPSHOT_TS_MS + 1000)
-    assert _unlinked(_link(log)) == [("100050-1", "organisation_not_department")]
+    split = _link(log)
+    assert _unlinked(split) == [("100050-1", "organisation_not_department")]
+    assert _contract_rows(split, "100050-1")["modified_at"].to_list() == [at(SNAPSHOT_TS_MS)]
 
 
 def test_link_org_deleted_closes():
@@ -229,7 +231,9 @@ def test_link_cost_centre_unknown():
     log.write(
         "contract", {**log.row("contract", "100050-1"), "kostenplaats": "0000"}, op="u", ts_ms=SNAPSHOT_TS_MS + 1000
     )
-    assert _unlinked(_link(log)) == [("100050-1", "cost_centre_unknown")]
+    split = _link(log)
+    assert _unlinked(split) == [("100050-1", "cost_centre_unknown")]
+    assert _contract_rows(split, "100050-1")["modified_at"].to_list() == [at(SNAPSHOT_TS_MS)]
 
 
 def test_cost_centre_unit_delete_is_ignored():
