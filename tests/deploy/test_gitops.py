@@ -1,5 +1,6 @@
 """Check the GitOps tree offline: ESO pin, API versions and leaf builds."""
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
 PAD_C_PROD_PATH = "clusters/ovhcloud/prod"
+PADC_ENVS = ("dev", "stage", "prod")
+OKMS_SERVER = "https://eu-west-rbx.okms.ovh.net"
 PAD_C_PROD_FILES = {
     "deploy/opentofu/ovhcloud/pad-c/envs/prod/main.tf",
     "docs/specs/2026-12-22-pad-c-ovhcloud-productie-design.md",
@@ -65,6 +68,49 @@ def test_prod_path_names_only_pad_c() -> None:
         text=True,
         check=False,
     )
+    assert result.returncode in (0, 1), result.stderr
     hits = set(result.stdout.split())
     leaf = "deploy/gitops/clusters/ovhcloud/prod/"
     assert {h for h in hits if not h.startswith(leaf)} <= PAD_C_PROD_FILES
+
+
+def ovhcloud(path: str) -> Path:
+    """Return a path below clusters/ovhcloud."""
+    return GITOPS / "clusters/ovhcloud" / path
+
+
+@pytest.mark.parametrize("leaf", [f"{e}{s}" for e in PADC_ENVS for s in ("", "/infra", "/apps")])
+def test_padc_leaf_builds(leaf: str) -> None:
+    """Kustomize build succeeds on each pad C leaf and its two folders."""
+    assert kustomize_build(ovhcloud(leaf))
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_padc_infra_holds_platform_base(env: str) -> None:
+    """Infra builds the ESO HelmRelease, apps builds the store and no HelmRelease."""
+    assert "kind: HelmRelease" in kustomize_build(ovhcloud(f"{env}/infra"))
+    apps = kustomize_build(ovhcloud(f"{env}/apps"))
+    assert "kind: ClusterSecretStore" in apps
+    assert "kind: HelmRelease" not in apps
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_store_reads_okms_with_token(env: str) -> None:
+    """The ClusterSecretStore uses the ovh provider and the token Secret in external-secrets."""
+    store = next(d for d in manifests(ovhcloud(f"{env}/apps")) if d.get("kind") == "ClusterSecretStore")
+    provider = store["spec"]["provider"]["ovh"]
+    okmsid = provider.pop("okmsid")
+    assert re.fullmatch(r"CHANGE_ME_OKMS_ID|[0-9a-f-]{36}", okmsid)
+    assert provider == {
+        "server": OKMS_SERVER,
+        "auth": {
+            "token": {"tokenSecretRef": {"name": "ovh-okms-token", "namespace": "external-secrets", "key": "token"}}
+        },
+    }
+
+
+def test_no_leaf_holds_a_secret_value() -> None:
+    """No document under clusters/ is a Secret or carries data or stringData."""
+    docs = manifests(GITOPS / "clusters")
+    assert docs
+    assert not [d for d in docs if d.get("kind") == "Secret" or "stringData" in d or "data" in d]
