@@ -529,6 +529,16 @@ run "atlantis_env_files_per_server" {
     condition     = toset(keys(terraform_data.atlantis_files)) == toset(["nonprod", "prod"])
     error_message = "Each server must have one files resource."
   }
+
+  assert {
+    condition = alltrue([
+      for e in ["dev", "stage", "prod"] : alltrue([
+        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o atlantis -g atlantis /tmp/${e}.secrets /etc/atlantis/env/${e}.secrets"),
+        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o atlantis -g atlantis /tmp/${e}-backend.hcl /etc/atlantis/env/${e}-backend.hcl"),
+      ])
+    ])
+    error_message = "Each env file must be installed with mode 0600 for atlantis."
+  }
 }
 
 run "atlantis_vm_paths_match" {
@@ -550,12 +560,29 @@ run "atlantis_vm_paths_match" {
 
   assert {
     condition = alltrue([
-      length(regexall("install -m 0755 -o root -g root", join("\n", local.atlantis_install_commands))) == 2,
-      strcontains(join("\n", local.atlantis_install_commands), "install -m 0600 -o atlantis -g atlantis"),
-      strcontains(join("\n", local.atlantis_install_commands), "install -m 0640 -o root -g atlantis"),
-      strcontains(join("\n", local.atlantis_install_commands), "install -m 0600 -o root -g root"),
+      for line in [
+        "sudo install -m 0755 -o root -g root /tmp/atlantis-authz /usr/local/bin/atlantis-authz",
+        "sudo install -m 0755 -o root -g root /tmp/padc-tofu /usr/local/bin/padc-tofu",
+        "sudo install -m 0600 -o atlantis -g atlantis /tmp/github-app.pem /etc/atlantis/github-app.pem",
+        "sudo install -m 0600 -o atlantis -g atlantis /tmp/atlantis.env /etc/atlantis/atlantis.env",
+        "sudo install -m 0600 -o root -g root /tmp/traefik.env /etc/atlantis/traefik.env",
+        "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-server.yaml /etc/atlantis/server.yaml",
+        "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml /etc/atlantis/repos.yaml",
+        "sudo install -m 0640 -o root -g traefik /tmp/traefik.yaml /etc/traefik/traefik.yaml",
+        "sudo install -m 0640 -o root -g traefik /tmp/traefik-routes.yaml /etc/traefik/traefik-routes.yaml",
+      ] : contains(local.atlantis_install_commands, line)
     ])
-    error_message = "The install commands must set the owners and modes of scripts, keys and configs."
+    error_message = "Each file must be installed with its own mode, owner and destination."
+  }
+
+  assert {
+    condition     = length([for l in local.atlantis_install_commands : l if startswith(l, "sudo install ")]) == 9
+    error_message = "No install line may be added or dropped without a test."
+  }
+
+  assert {
+    condition     = strcontains(local.atlantis_cloud_init, "install -d -m 0750 -o root -g traefik /etc/traefik")
+    error_message = "Cloud-init must make the Traefik config directory readable for the traefik group."
   }
 }
 
@@ -564,8 +591,7 @@ run "atlantis_padc_tofu_checks_dir" {
 
   assert {
     condition = alltrue([
-      strcontains(local.atlantis_padc_tofu, "deploy/opentofu/ovhcloud/pad-c/envs/$env"),
-      strcontains(local.atlantis_padc_tofu, "REPO_REL_DIR"),
+      strcontains(local.atlantis_padc_tofu, "if [ \"$${REPO_REL_DIR:-}\" != \"deploy/opentofu/ovhcloud/pad-c/envs/$env\" ]; then"),
       strcontains(local.atlantis_padc_tofu, "exit 2"),
       strcontains(local.atlantis_padc_tofu, "set -eu"),
     ])

@@ -75,8 +75,9 @@ locals {
     env_dir        = "/etc/atlantis/env"
     atlantis_env   = "/etc/atlantis/atlantis.env"
     traefik_env    = "/etc/atlantis/traefik.env"
-    traefik_static = "/etc/atlantis/traefik.yaml"
-    traefik_routes = "/etc/atlantis/traefik-routes.yaml"
+    traefik_dir    = "/etc/traefik"
+    traefik_static = "/etc/traefik/traefik.yaml"
+    traefik_routes = "/etc/traefik/traefik-routes.yaml"
     traefik_acme   = "/var/lib/traefik/acme.json"
   }
 
@@ -107,8 +108,8 @@ locals {
     "sudo install -m 0600 -o root -g root /tmp/traefik.env ${local.atlantis_vm_paths.traefik_env}",
     "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-server.yaml ${local.atlantis_vm_paths.server_config}",
     "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml ${local.atlantis_vm_paths.repos_config}",
-    "sudo install -m 0640 -o root -g atlantis /tmp/traefik.yaml ${local.atlantis_vm_paths.traefik_static}",
-    "sudo install -m 0640 -o root -g atlantis /tmp/traefik-routes.yaml ${local.atlantis_vm_paths.traefik_routes}",
+    "sudo install -m 0640 -o root -g traefik /tmp/traefik.yaml ${local.atlantis_vm_paths.traefik_static}",
+    "sudo install -m 0640 -o root -g traefik /tmp/traefik-routes.yaml ${local.atlantis_vm_paths.traefik_routes}",
     "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml",
   ]
 
@@ -150,6 +151,14 @@ locals {
     traefik_sha256   = local.traefik_sha256
     paths            = local.atlantis_vm_paths
   })
+
+  atlantis_env_install_commands = {
+    for key, p in local.atlantis_env_pairs : key => [
+      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${p.env}.secrets ${local.atlantis_vm_paths.env_dir}/${p.env}.secrets",
+      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${p.env}-backend.hcl ${local.atlantis_vm_paths.env_dir}/${p.env}-backend.hcl",
+      "rm -f /tmp/${p.env}.secrets /tmp/${p.env}-backend.hcl",
+    ]
+  }
 
   atlantis_env_pairs = {
     for p in flatten([
@@ -286,6 +295,9 @@ resource "terraform_data" "atlantis_files" {
     local.atlantis_traefik_routes[each.key],
     join("\n", local.atlantis_install_commands),
     ovh_me_api_oauth2_client.atlantis_dns[each.key].client_id,
+    sha256(ovh_me_api_oauth2_client.atlantis_dns[each.key].client_secret),
+    try(filesha256(pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-agent.pem")), ""),
+    try(filesha256(pathexpand("${var.atlantis_secrets_dir}/atlantis-${each.key}.secrets")), ""),
   ]))
 
   connection {
@@ -355,7 +367,12 @@ resource "terraform_data" "atlantis_files" {
 resource "terraform_data" "atlantis_env" {
   for_each = local.atlantis_env_pairs
 
-  triggers_replace = sha256(join("", [terraform_data.atlantis_files[each.value.server].id, each.value.env]))
+  triggers_replace = sha256(join("", [
+    terraform_data.atlantis_files[each.value.server].id,
+    each.value.env,
+    try(filesha256(pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${each.value.env}.secrets")), ""),
+    try(filesha256(pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${each.value.env}-backend.hcl")), ""),
+  ]))
 
   connection {
     type        = "ssh"
@@ -376,12 +393,7 @@ resource "terraform_data" "atlantis_env" {
   }
 
   provisioner "remote-exec" {
-    inline = [
-      "set -eu",
-      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${each.value.env}.secrets ${local.atlantis_vm_paths.env_dir}/${each.value.env}.secrets",
-      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${each.value.env}-backend.hcl ${local.atlantis_vm_paths.env_dir}/${each.value.env}-backend.hcl",
-      "rm -f /tmp/${each.value.env}.secrets /tmp/${each.value.env}-backend.hcl",
-    ]
+    inline = concat(["set -eu"], local.atlantis_env_install_commands[each.key])
   }
 
   depends_on = [terraform_data.atlantis_files]

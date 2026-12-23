@@ -27,6 +27,7 @@ write_files:
       id atlantis >/dev/null 2>&1 || useradd --system --home-dir ${paths.data_dir} --shell /usr/sbin/nologin atlantis
       id traefik >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin traefik
       install -d -m 0750 -o root -g atlantis /etc/atlantis
+      install -d -m 0750 -o root -g traefik ${paths.traefik_dir}
       install -d -m 0700 -o atlantis -g atlantis ${paths.env_dir}
       install -d -m 0700 -o atlantis -g atlantis ${paths.data_dir}
   - path: /etc/systemd/system/atlantis.service
