@@ -2,9 +2,10 @@
 from contextlib import closing
 
 import dagster as dg
+import polars as pl
 import psycopg2
 
-from etl.quarantine import CHECK_NAME
+from etl.quarantine import CHECK_NAME, make_quarantine_assets, quarantine_key, rejected_table
 from seed import source
 from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
 
@@ -81,3 +82,63 @@ def test_fix_bad_empties_quarantine(chain_defs, ducklake_settings, source_dsn) -
     silver = {r[0] for r in _query(ducklake_settings, "SELECT employment_id FROM ducklake.silver.hr_employment")}
     assert set(BAD_CONTRACTS) <= silver
     assert _passed_by_asset(second)[EMPLOYMENT] is True
+
+
+UNLINKED = "hr_employment_unlinked"
+
+
+class _MemoryIOManager(dg.IOManager):
+    def __init__(self) -> None:
+        self.frames: dict[dg.AssetKey, pl.DataFrame] = {}
+
+    def handle_output(self, context: dg.OutputContext, obj: pl.DataFrame) -> None:
+        self.frames[context.asset_key] = obj
+
+    def load_input(self, context: dg.InputContext) -> pl.LazyFrame:
+        return self.frames[context.asset_key].lazy()
+
+
+def _employment_sources() -> list[str]:
+    return [rejected_table("employment"), UNLINKED]
+
+
+def test_employment_reads_both_sources() -> None:
+    """With two sources the employment quarantine has both silver tables as parents."""
+    assets = make_quarantine_assets(_employment_sources())
+
+    employment = next(a for a in assets if quarantine_key("employment") in a.keys)
+    assert set(employment.dependency_keys) == {
+        dg.AssetKey(["silver", "hr_employment_rejected"]),
+        dg.AssetKey(["silver", UNLINKED]),
+    }
+
+
+def test_two_sources_are_concatenated() -> None:
+    """Rows of both sources land in the output without superseded and without lineage."""
+    io_manager = _MemoryIOManager()
+    rejected_key = dg.AssetKey(["silver", "hr_employment_rejected"])
+    unlinked_key = dg.AssetKey(["silver", UNLINKED])
+    io_manager.frames[rejected_key] = pl.DataFrame(
+        {"employment_id": ["a"], "rejection_rule": ["fte_missing"], "superseded": [False]}
+    )
+    io_manager.frames[unlinked_key] = pl.DataFrame(
+        {"employment_id": ["b", "c"], "rejection_rule": ["person_unknown"] * 2, "superseded": [False, True]}
+    )
+    employment = next(
+        a for a in make_quarantine_assets(_employment_sources()) if quarantine_key("employment") in a.keys
+    )
+
+    result = dg.materialize(
+        [dg.AssetSpec(rejected_key), dg.AssetSpec(unlinked_key), employment],
+        resources={"io_manager": io_manager},
+        raise_on_error=True,
+    )
+
+    frame = io_manager.frames[quarantine_key("employment")]
+    assert frame.sort("employment_id").select("employment_id", "rejection_rule").rows() == [
+        ("a", "fte_missing"),
+        ("b", "person_unknown"),
+    ]
+    assert "superseded" not in frame.columns
+    metadata = result.get_asset_materialization_events()[0].materialization.metadata
+    assert "dagster/column_lineage" not in metadata
