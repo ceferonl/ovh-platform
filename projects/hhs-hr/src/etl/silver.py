@@ -35,6 +35,7 @@ CONTRACT_TYPES = {"V": "permanent", "vast": "permanent", "T": FIXED_TERM_TYPE, "
 SILVER_SCHEMA = "silver"
 BRONZE_SCHEMA = "bronze"
 DUCKLAKE_IO_MANAGER_KEY = "io_manager"
+DELETED_AT_COLUMN = "deleted_at"
 REJECTED_COUNT_KEY = "rejected"
 SUPERSEDED_COUNT_KEY = "superseded"
 ROW_INDEX = "_row"
@@ -313,6 +314,106 @@ def _has_reference_at(versions: pl.DataFrame, references: pl.DataFrame, code_col
     return hits["hit"]
 
 
+EMPLOYMENT_ROW_RULES: dict[str, pl.Expr] = {
+    "contract_id_missing": pl.col("c_contract_id").is_null(),
+    "contract_type_unknown": pl.col("c_type").is_null(),
+    "fte_missing": pl.col("fte").is_null(),
+    # A null fte gives null, which counts as not violated: fte_missing covers it.
+    # The range applies to the value as silver stores it, rounded to the scale of FTE_DTYPE.
+    "fte_out_of_range": (pl.col("fte").round(FTE_DTYPE.scale) <= 0) | (pl.col("fte").round(FTE_DTYPE.scale) > FTE_MAX),
+    "start_date_missing": pl.col("startdatum").is_null(),
+    # A null end or start date gives null: the open end is valid and a missing start has its own rule.
+    "end_before_start": pl.col("einddatum") < pl.col("startdatum"),
+    "end_date_missing": (pl.col("c_type") == FIXED_TERM_TYPE) & pl.col("einddatum").is_null(),
+}
+EMPLOYMENT_REFERENCE_RULES: dict[str, pl.Expr] = {
+    "person_unknown": ~pl.col("c_person_found"),
+    "organisation_not_department": ~pl.col("c_department_found"),
+    # An empty cost centre means the cost centre of the unit, so only a filled one is checked.
+    "cost_centre_unknown": pl.col("c_kostenplaats").is_not_null() & ~pl.col("c_cost_centre_found"),
+}
+EMPLOYMENT_RULE_ORDER: tuple[str, ...] = (
+    "contract_id_missing",
+    "person_unknown",
+    "organisation_not_department",
+    "contract_type_unknown",
+    "fte_missing",
+    "fte_out_of_range",
+    "start_date_missing",
+    "end_before_start",
+    "end_date_missing",
+    "cost_centre_unknown",
+)
+
+
+def employment_versions(bronze: pl.DataFrame) -> pl.DataFrame:
+    """Add the cleaned `c_*` columns to every bronze contract version.
+
+    Args:
+        bronze: Bronze `hr_contract` rows with the dlt load columns.
+
+    Returns:
+        The bronze rows plus `c_contract_id`, `c_employee_id`, `c_org_unit_id`, `c_kostenplaats` and `c_type`.
+    """
+    return bronze.with_columns(
+        _clean_text("contract_id").alias("c_contract_id"),
+        _clean_text("employee_id").alias("c_employee_id"),
+        _clean_text("org_unit_id").alias("c_org_unit_id"),
+        _clean_text("kostenplaats").alias("c_kostenplaats"),
+        _clean_text("contracttype")
+        .replace_strict(CONTRACT_TYPES, default=None, return_dtype=pl.String)
+        .alias("c_type"),
+    )
+
+
+def with_reference_columns(versions: pl.DataFrame, persons: pl.DataFrame, organisations: pl.DataFrame) -> pl.DataFrame:
+    """Add the reference lookups that `EMPLOYMENT_REFERENCE_RULES` read.
+
+    Args:
+        versions: Output of `employment_versions`.
+        persons: Valid `silver.hr_person` rows. Their codes are the known persons.
+        organisations: Valid `silver.hr_organisation` rows. They give the validity interval of
+            each unit version. The first version of a unit also holds before its own date.
+            A contract version is checked against the unit versions valid at its `mutatiedatum`.
+
+    Returns:
+        The versions plus `c_person_found`, `c_department_found` and `c_cost_centre_found`.
+    """
+    person_codes = persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
+    intervals = add_validity(organisations, "organisationId").with_columns(
+        pl.when(~pl.col("organisationId").is_first_distinct()).then(pl.col("valid_from")).alias("valid_from")
+    )
+    departments = intervals.filter(pl.col("organisationType") == DEPARTMENT_TYPE).select(
+        pl.col("primaryCode").struct.field("code").alias("code"), "valid_from", "valid_to"
+    )
+    cost_centres = (
+        intervals.select("otherCodes", "valid_from", "valid_to")
+        .explode("otherCodes")
+        .select(pl.col("otherCodes").struct.field("code").alias("code"), "valid_from", "valid_to")
+    )
+    return versions.with_columns(
+        pl.col("c_employee_id").fill_null("").is_in(person_codes).alias("c_person_found"),
+        _has_reference_at(versions, departments, "c_org_unit_id").alias("c_department_found"),
+        _has_reference_at(versions, cost_centres, "c_kostenplaats").alias("c_cost_centre_found"),
+    )
+
+
+def clean_employment_rows(bronze: pl.DataFrame) -> SilverSplit:
+    """Type, clean and validate every bronze contract version on its own columns only.
+
+    Args:
+        bronze: Bronze `hr_contract` rows with the dlt load columns.
+
+    Returns:
+        Valid rows as `silver.hr_employment` columns, and the rejected versions
+        as the bronze rows as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
+    """
+    versions = employment_versions(bronze)
+    rules = {name: EMPLOYMENT_ROW_RULES[name] for name in EMPLOYMENT_RULE_ORDER if name in EMPLOYMENT_ROW_RULES}
+    split = _split_rules(bronze, versions, rules, "c_contract_id")
+    return SilverSplit(valid=_employment_columns(split.valid), rejected=split.rejected)
+
+
 def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations: pl.DataFrame) -> SilverSplit:
     """Type, clean and validate every bronze contract version.
 
@@ -327,48 +428,9 @@ def clean_employments(bronze: pl.DataFrame, persons: pl.DataFrame, organisations
         Valid rows as `silver.hr_employment` columns, and the rejected versions
         as the bronze rows as delivered plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`.
     """
-    person_codes = persons["primaryCode"].struct.field("code").drop_nulls().unique().implode()
-    intervals = add_validity(organisations, "organisationId").with_columns(
-        pl.when(~pl.col("organisationId").is_first_distinct()).then(pl.col("valid_from")).alias("valid_from")
-    )
-    departments = intervals.filter(pl.col("organisationType") == DEPARTMENT_TYPE).select(
-        pl.col("primaryCode").struct.field("code").alias("code"), "valid_from", "valid_to"
-    )
-    cost_centres = (
-        intervals.select("otherCodes", "valid_from", "valid_to")
-        .explode("otherCodes")
-        .select(pl.col("otherCodes").struct.field("code").alias("code"), "valid_from", "valid_to")
-    )
-    versions = bronze.with_columns(
-        _clean_text("contract_id").alias("c_contract_id"),
-        _clean_text("employee_id").alias("c_employee_id"),
-        _clean_text("org_unit_id").alias("c_org_unit_id"),
-        _clean_text("kostenplaats").alias("c_kostenplaats"),
-        _clean_text("contracttype")
-        .replace_strict(CONTRACT_TYPES, default=None, return_dtype=pl.String)
-        .alias("c_type"),
-    )
-    versions = versions.with_columns(
-        _has_reference_at(versions, departments, "c_org_unit_id").alias("c_department_found"),
-        _has_reference_at(versions, cost_centres, "c_kostenplaats").alias("c_cost_centre_found"),
-    )
-    rules = {
-        "contract_id_missing": pl.col("c_contract_id").is_null(),
-        "person_unknown": ~pl.col("c_employee_id").fill_null("").is_in(person_codes),
-        "organisation_not_department": ~pl.col("c_department_found"),
-        "contract_type_unknown": pl.col("c_type").is_null(),
-        "fte_missing": pl.col("fte").is_null(),
-        # A null fte gives null, which counts as not violated: fte_missing covers it.
-        # The range applies to the value as silver stores it, rounded to the scale of FTE_DTYPE.
-        "fte_out_of_range": (pl.col("fte").round(FTE_DTYPE.scale) <= 0)
-        | (pl.col("fte").round(FTE_DTYPE.scale) > FTE_MAX),
-        "start_date_missing": pl.col("startdatum").is_null(),
-        # A null end or start date gives null: the open end is valid and a missing start has its own rule.
-        "end_before_start": pl.col("einddatum") < pl.col("startdatum"),
-        "end_date_missing": (pl.col("c_type") == FIXED_TERM_TYPE) & pl.col("einddatum").is_null(),
-        # An empty cost centre means the cost centre of the unit, so only a filled one is checked.
-        "cost_centre_unknown": pl.col("c_kostenplaats").is_not_null() & ~pl.col("c_cost_centre_found"),
-    }
+    versions = with_reference_columns(employment_versions(bronze), persons, organisations)
+    all_rules = {**EMPLOYMENT_ROW_RULES, **EMPLOYMENT_REFERENCE_RULES}
+    rules = {name: all_rules[name] for name in EMPLOYMENT_RULE_ORDER}
     split = _split_rules(bronze, versions, rules, "c_contract_id")
     return SilverSplit(valid=_employment_columns(split.valid), rejected=split.rejected)
 
@@ -395,7 +457,7 @@ def _employment_columns(valid: pl.DataFrame) -> pl.DataFrame:
 SilverOutputs = tuple[dg.Output[pl.DataFrame], dg.Output[pl.DataFrame]]
 
 
-def _silver_outs(entity: str) -> dict[str, dg.AssetOut]:
+def silver_outs(entity: str) -> dict[str, dg.AssetOut]:
     """Build the `valid` and `rejected` outs with the keys `silver.hr_<entity>` and `silver.hr_<entity>_rejected`."""
     return {
         "valid": dg.AssetOut(key=[SILVER_SCHEMA, f"hr_{entity}"]),
@@ -403,17 +465,17 @@ def _silver_outs(entity: str) -> dict[str, dg.AssetOut]:
     }
 
 
-def _bronze_in(table: str) -> dg.AssetIn:
+def bronze_in(table: str) -> dg.AssetIn:
     """Build the input of bronze table `hr_<table>`, loaded from DuckLake by the default IO manager."""
     return dg.AssetIn(key=[BRONZE_SCHEMA, f"hr_{table}"], input_manager_key=DUCKLAKE_IO_MANAGER_KEY)
 
 
-def _silver_in(entity: str) -> dg.AssetIn:
+def silver_in(entity: str) -> dg.AssetIn:
     """Build the input of silver table `hr_<entity>`."""
     return dg.AssetIn(key=[SILVER_SCHEMA, f"hr_{entity}"])
 
 
-def _as_outputs(
+def as_outputs(
     split: SilverSplit,
     valid_metadata: Mapping[str, dg.MetadataValue] | None = None,
     rejected_metadata: Mapping[str, dg.MetadataValue] | None = None,
@@ -439,12 +501,12 @@ def _as_outputs(
     )
 
 
-@dg.multi_asset(name="silver_hr_person", outs=_silver_outs("person"), ins={"bronze": _bronze_in("employee")})
+@dg.multi_asset(name="silver_hr_person", outs=silver_outs("person"), ins={"bronze": bronze_in("employee")})
 def silver_hr_person(bronze: pl.LazyFrame) -> SilverOutputs:
     """Clean and validate all bronze employee versions into `silver.hr_person`."""
     split = clean_persons(bronze.collect())
     upstream = dg.AssetKey([BRONZE_SCHEMA, "hr_employee"])
-    return _as_outputs(
+    return as_outputs(
         split,
         passthrough_lineage(split.valid.columns, upstream, PERSON_LINEAGE),
         passthrough_lineage(
@@ -457,26 +519,26 @@ def silver_hr_person(bronze: pl.LazyFrame) -> SilverOutputs:
 
 @dg.multi_asset(
     name="silver_hr_organisation",
-    outs=_silver_outs("organisation"),
-    ins={"bronze": _bronze_in("organisation_unit"), "persons": _silver_in("person")},
+    outs=silver_outs("organisation"),
+    ins={"bronze": bronze_in("organisation_unit"), "persons": silver_in("person")},
 )
 def silver_hr_organisation(bronze: pl.LazyFrame, persons: pl.LazyFrame) -> SilverOutputs:
     """Clean and validate all bronze organisation unit versions into `silver.hr_organisation`."""
-    return _as_outputs(clean_organisations(bronze.collect(), persons.collect()))
+    return as_outputs(clean_organisations(bronze.collect(), persons.collect()))
 
 
 @dg.multi_asset(
     name="silver_hr_employment",
-    outs=_silver_outs("employment"),
+    outs=silver_outs("employment"),
     ins={
-        "bronze": _bronze_in("contract"),
-        "persons": _silver_in("person"),
-        "organisations": _silver_in("organisation"),
+        "bronze": bronze_in("contract"),
+        "persons": silver_in("person"),
+        "organisations": silver_in("organisation"),
     },
 )
 def silver_hr_employment(bronze: pl.LazyFrame, persons: pl.LazyFrame, organisations: pl.LazyFrame) -> SilverOutputs:
     """Clean and validate all bronze contract versions into `silver.hr_employment`."""
-    return _as_outputs(clean_employments(bronze.collect(), persons.collect(), organisations.collect()))
+    return as_outputs(clean_employments(bronze.collect(), persons.collect(), organisations.collect()))
 
 
 SILVER_ASSETS: list[dg.AssetsDefinition] = [silver_hr_person, silver_hr_organisation, silver_hr_employment]

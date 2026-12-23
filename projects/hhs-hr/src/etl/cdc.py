@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from etl.ingest import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, ducklake_destination
-from etl.silver import BRONZE_SCHEMA, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
+from etl.silver import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
 from seed.lakehouse import CDC_PIPELINE_NAME
 from seed.source import TABLES
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
@@ -38,7 +38,6 @@ CHANGE_ORDER = [PARTITION_COLUMN, OFFSET_COLUMN]
 DELETE_OP = "d"
 ROW_OPS = frozenset({"r", "c", "u"})
 DELETED_COLUMN = "is_deleted"
-DELETED_AT_COLUMN = "deleted_at"
 METADATA_PREFIXES = ("_cdc_", "_kafka_", "_dlt_")
 EPOCH = date(1970, 1, 1)
 DATE_TYPE = "io.debezium.time.Date"
