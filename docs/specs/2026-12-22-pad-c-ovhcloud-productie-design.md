@@ -316,6 +316,8 @@ Elke cloud-init schrijft `/etc/nftables.conf` met `defer: true`.
 Het schrijven gebeurt dan na de pakketinstallatie, zodat de standaardversie van het Debian-pakket (`policy accept`) het bestand niet overschrijft.
 De ene `runcmd` doet `nft -f /etc/nftables.conf`, dan `systemctl enable nftables.service`, en start daarna het installatiescript.
 De regels staan dus vóór de dienst.
+Een drop-in `nftables.service.d/override.conf` laat `ExecStop` alleen de tabel `srdp_firewall` verwijderen, zodat een herstart of pakketupgrade de tabellen van `tailscaled` niet wist.
+Een gewijzigde ruleset laadt de operator met `nft -f /etc/nftables.conf`, want de unit is tot de eerste reboot niet actief en `reload` faalt dan.
 Tot de `runcmd` draait, luistert `sshd` al sinds de boot zonder filter.
 De cloud-init sluit dat venster zodra de pakketinstallatie klaar is en de `runcmd` start.
 
@@ -327,7 +329,9 @@ Een lege lijst `[]` zou geen groep betekenen en alle inkomend verkeer weigeren, 
 Een latere wijziging van een bereik bereikt de VM niet vanzelf, omdat `ignore_changes = [user_data]` de cloud-init bevriest.
 Headscale volgt een nieuwe `operator_ssh_cidr` via `terraform_data.headscale_files`, die de ruleset opnieuw neerzet en laadt, zolang de operator nog via SSH binnenkomt.
 De Atlantis-VM's volgen `github_hook_cidrs` en `operator_ssh_cidr` alleen met `tofu apply -replace`.
-Valt het IP van de operator al buiten de regel, dan is de KVM-console van OVHcloud de weg terug.
+Valt het IP van de operator al buiten de regel, dan is de rescue-modus van OVHcloud de weg terug.
+De KVM-console helpt niet, want deze cloud-inits zetten geen lokaal wachtwoord en Debian vergrendelt dat van `debian`.
+In rescue-modus koppelt de operator de systeemschijf, past `/etc/nftables.conf` aan en start de instance weer normaal.
 De stappen staan in `docs/11-operator-mesh.md`.
 
 ## 6. GitOps
@@ -609,7 +613,7 @@ Per omgeving:
   Dit is offline getest en nog niet live bewezen.
 - Wat van #125 open blijft tot de live run in dev. Er is niets toegepast bij OVHcloud, dus de volgende punten zijn niet live bewezen.
   - TLS-ALPN-01-uitgifte door Headscale, en de volgorde van het A-record en de eerste handshake.
-  - De opzoeking van image "Debian 12" en flavor `d2-2`, het `private_ip` van de router uit `current_state`, of nftables op Debian 12 laadt vóór de dienst, en weigert wat niet in de regels staat (#192, #237).
+  - De opzoeking van image "Debian 12" en flavor `d2-2`, het `private_ip` van de router uit `current_state`, en of nftables op Debian 12 laadt vóór de dienst, en weigert wat niet in de regels staat (#192, #237).
   - Routegoedkeuring via `autoApprovers` na een policy-reload, of met de hand via `headscale nodes approve-routes`.
   - Of de extra records buiten `base_domain` oplossen op de clients van operators. De DNS-config gebruikt nu `override_local_dns` met publieke resolvers.
   - De SOCKS5-semantiek van de userspace-`tailscaled` in `just padc-mesh-probe`, en de oplossing van de API-host via SOCKS.

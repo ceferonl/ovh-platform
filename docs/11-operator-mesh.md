@@ -50,9 +50,10 @@ The OVHcloud security groups stay off until #281.
    Run `systemctl is-enabled nftables.service`.
    The answer must be `enabled`.
 
-To load the rules again, run `sudo systemctl reload nftables`.
-Never run `systemctl restart nftables`.
-`ExecStop` runs `nft flush ruleset`, which also deletes the tables of `tailscaled`.
+To load a changed ruleset, run `sudo nft -f /etc/nftables.conf`.
+Do not run `systemctl reload nftables`, because the unit is not active until the first reboot.
+A drop-in at `/etc/systemd/system/nftables.service.d/override.conf` makes `ExecStop` delete only the table `srdp_firewall`.
+A restart or a package upgrade of nftables does not delete the tables of `tailscaled`.
 
 ## Change the operator IP or the GitHub hook ranges
 
@@ -62,8 +63,13 @@ A new `operator_ssh_cidr` or `github_hook_cidrs` needs these steps, in this orde
 1. Run `tofu apply` from the old IP.
    `terraform_data.headscale_files` loads the new rule on the Headscale VM.
 2. For each Atlantis VM, run `tofu apply -replace='ovh_cloud_instance.atlantis["<key>"]'`.
-3. If SSH already times out, open the KVM console of the VM in the OVHcloud Control Panel.
-   Edit `/etc/nftables.conf`, and run `nft -f /etc/nftables.conf`.
+3. If SSH already times out, use the rescue mode of OVHcloud.
+   Reboot the instance in rescue mode in the OVHcloud Control Panel.
+   Log in with the rescue credentials.
+   Mount the system disk of the instance.
+   Run `lsblk` to find the disk.
+   Edit `/etc/nftables.conf` on the mounted disk.
+   Reboot the instance in normal mode.
 
 ## Join the mesh
 
