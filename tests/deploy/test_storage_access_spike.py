@@ -176,10 +176,54 @@ def test_rotate_recipe_retries_revoked_key() -> None:
     assert "STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY" in text
 
 
-def test_destroy_keeps_lakekeeper_secrets() -> None:
-    """The destroy recipe deletes only the lines of the bucket recipe."""
-    text = shown("spike-access-destroy")
-    assert "STORAGE_ACCESS_SPIKE_S3_" in text
-    assert "STORAGE_ACCESS_SPIKE_SEED_" in text
-    assert "STORAGE_ACCESS_SPIKE_PG_" not in text
-    assert "LAKEKEEPER_" not in text
+def test_destroy_keeps_lakekeeper_secrets(tmp_path: Path) -> None:
+    """Destroy with a stub tofu deletes the bucket lines and keeps the Lakekeeper and other lines."""
+    write_secrets(
+        tmp_path,
+        "ovhcloud-dev.secrets",
+        TF_VAR_service_name="dev",
+        OVH_APPLY_CLIENT_ID="a",
+        OVH_APPLY_CLIENT_SECRET="b",  # noqa: S106
+    )
+    write_secrets(tmp_path, "ovhcloud.secrets", TF_VAR_service_name="demo")
+    kept = {
+        "STORAGE_ACCESS_SPIKE_PG_PASSWORD": "p",
+        "STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY": "k",
+        "UNRELATED_KEY": "u",
+    }
+    removed = {
+        f"STORAGE_ACCESS_SPIKE_{name}": "x"
+        for name in [
+            "S3_BUCKET",
+            "S3_ENDPOINT",
+            "S3_REGION",
+            "SEED_ACCESS_KEY_ID",
+            "SEED_SECRET_ACCESS_KEY",
+            "GENERATION",
+            "LIST_CONDITION",
+            "BRONZE_ACCESS_KEY_ID",
+            "SILVER_SECRET_ACCESS_KEY",
+            "GOLD_ACCESS_KEY_ID",
+        ]
+    }
+    write_secrets(tmp_path, "storage-access-spike.secrets", **kept, **removed)
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    (stub_bin / "tofu").write_text("#!/bin/sh\nexit 0\n")
+    (stub_bin / "tofu").chmod(0o755)
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+    result = run_just("spike-access-destroy", env=env)
+    assert result.returncode == 0, result.stderr
+    left = dict(
+        line.split("=", 1)
+        for line in (tmp_path / ".config" / "srdp-hhs" / "storage-access-spike.secrets").read_text().splitlines()
+    )
+    assert left == kept
+
+
+@pytest.mark.parametrize("recipe", ACCESS_RECIPES)
+def test_tofu_apply_masks_access_key_ids(recipe: str) -> None:
+    """Every tofu apply and destroy line pipes its output through the key mask."""
+    lines = [line for line in shown(recipe).splitlines() if re.match(r"\s+tofu (apply|destroy)\b", line)]
+    assert lines
+    assert all("sed -E 's/[0-9a-f]{32}/<key>/g'" in line for line in lines)

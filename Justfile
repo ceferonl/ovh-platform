@@ -679,7 +679,7 @@ spike-access-bucket *args:
 	case " {{args}} " in *" -var list_prefix_condition=false "*) cond=false;; esac
 	cd deploy/opentofu/ovhcloud/storage-access-spike
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
-	tofu apply -auto-approve -input=false -var 'key_generations=["1"]' {{args}}
+	tofu apply -auto-approve -input=false -var 'key_generations=["1"]' {{args}} | sed -E 's/[0-9a-f]{32}/<key>/g'
 	put STORAGE_ACCESS_SPIKE_S3_BUCKET "$(tofu output -raw bucket)"
 	put STORAGE_ACCESS_SPIKE_S3_ENDPOINT "$(tofu output -raw s3_endpoint)"
 	put STORAGE_ACCESS_SPIKE_S3_REGION "$(tofu output -raw s3_region)"
@@ -702,7 +702,7 @@ spike-access-rotate:
 	next=$((n + 1))
 	cd deploy/opentofu/ovhcloud/storage-access-spike
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
-	tofu apply -auto-approve -input=false -var "key_generations=[\"$n\",\"$next\"]" -var "list_prefix_condition=$cond"
+	tofu apply -auto-approve -input=false -var "key_generations=[\"$n\",\"$next\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
 	IFS=$'\t' read -r old_id old_secret <<< "$(tofu output -json layer_keys | jq -r --arg k "bronze_$n" '.[$k] | [.access_key_id, .secret_access_key] | @tsv')"
 	: "${old_id:?no old bronze key in the tofu output}" "${old_secret:?no old bronze secret in the tofu output}"
 	put_layer_keys "$next"
@@ -710,7 +710,7 @@ spike-access-rotate:
 	just spike-access-run prefix
 	export STORAGE_ACCESS_SPIKE_REVOKED_ACCESS_KEY_ID="$old_id" STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY="$old_secret" STORAGE_ACCESS_SPIKE_REVOKE_TIMEOUT=120
 	just spike-access-run revoked-check
-	tofu apply -auto-approve -input=false -var "key_generations=[\"$next\"]" -var "list_prefix_condition=$cond"
+	tofu apply -auto-approve -input=false -var "key_generations=[\"$next\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
 	just spike-access-run revoked
 	echo "ROTATION steps=8 seconds=$SECONDS"
 
@@ -725,7 +725,7 @@ spike-access-destroy:
 	cond=${cond:-true}
 	cd deploy/opentofu/ovhcloud/storage-access-spike
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
-	tofu destroy -auto-approve -input=false -var "key_generations=[\"$n\"]" -var "list_prefix_condition=$cond"
+	tofu destroy -auto-approve -input=false -var "key_generations=[\"$n\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
 	left=$(tofu state list)
 	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
 	[ ! -f "$secrets" ] || sed -i -e '/^STORAGE_ACCESS_SPIKE_S3_/d' -e '/^STORAGE_ACCESS_SPIKE_SEED_/d' -e '/^STORAGE_ACCESS_SPIKE_GENERATION=/d' -e '/^STORAGE_ACCESS_SPIKE_LIST_CONDITION=/d' -e '/^STORAGE_ACCESS_SPIKE_\(BRONZE\|SILVER\|GOLD\)_/d' "$secrets"
