@@ -206,6 +206,21 @@ def test_apply_stops_on_storage_loss(rollout: Rollout, actions: list[str]) -> No
     assert "#261" in result.stderr
 
 
+def test_apply_explains_tainted_storage(rollout: Rollout) -> None:
+    """A half-made storage object stops the apply, and the error gives the recovery instead of a rerun."""
+    change = {
+        "address": BUCKET,
+        "action_reason": "replace_because_tainted",
+        "change": {"actions": ["delete", "create"]},
+    }
+    result = rollout.run("padc-apply", PLAN_JSON=json.dumps({"resource_changes": [change]}), STATE_LIST=BUCKET)
+    assert result.returncode != 0
+    assert plan_calls(rollout)[-1] == f"{TOFU} show -json <plan>"
+    assert f"{BUCKET} (delete/create, tainted)" in result.stderr
+    assert "docs/06-deployment.md" in result.stderr
+    assert "Run just padc-apply stage again" not in result.stderr
+
+
 def test_apply_creates_first_storage(rollout: Rollout) -> None:
     """A new environment has no storage in its state, so the plan that creates it is applied."""
     result = rollout.run("padc-apply", PLAN_JSON=plan_with((BUCKET, ["create"])))
@@ -244,6 +259,40 @@ def test_apply_removes_saved_plan(rollout: Rollout) -> None:
     (path,) = {m[0] for call in rollout.calls for m in [PLAN_FILE.search(call)] if m}
     assert not Path(path).exists()
     assert not Path(path).parent.exists()
+
+
+OIDC_STUBS = {
+    "curl": "exit 0\n",
+    "sleep": 'echo "sleep $*" >> "$LOG"\n',
+    "uv": 'case "$*" in *srdp.setup.padc_oidc*) echo "uv $*" >> "$LOG"; echo "a log line"; echo new-client;; esac\n',
+    # The Secret carries the old client on the first read and the new client after that.
+    "kubectl": 'echo "kubectl $*" >> "$LOG"\ncase "$*" in *"get secret"*)\n'
+    'if [ -f "$HOME/read" ]; then printf new-client | base64; else touch "$HOME/read"; printf old-client | base64; fi;;\n'
+    "esac\n",
+}
+
+
+def test_oidc_restarts_proxy_after_new_client(rollout: Rollout) -> None:
+    """The module gets namespace, domain and env, and the proxy restarts once the Secret holds the new client."""
+    names = ("OKMS_ID", "OKMS_REST_ENDPOINT", "OVH_APPLY_CLIENT_ID", "OVH_APPLY_CLIENT_SECRET")
+    secrets = "".join(f"{name}=example\n" for name in names)
+    (rollout.root / ".config" / "srdp-hhs" / "ovhcloud-stage.secrets").write_text(secrets)
+    for name, body in OIDC_STUBS.items():
+        stub = rollout.root / "bin" / name
+        stub.write_text(f"#!/bin/sh\n{body}")
+        stub.chmod(0o755)
+    result = rollout.run("padc-oidc")
+    assert result.returncode == 0, result.stderr
+    read = "kubectl -n srdp get secret srdp-oauth2-proxy -o jsonpath={.data.client-id}"
+    log = re.sub(r"force-sync=\d+", "force-sync=<now>", (rollout.root / "log").read_text()).splitlines()
+    assert log == [
+        "uv run --no-project python -m srdp.setup.padc_oidc srdp stage.hhs.demo-platform.eu stage",
+        "kubectl -n srdp annotate externalsecret srdp-oauth2-proxy force-sync=<now> --overwrite",
+        read,
+        "sleep 5",
+        read,
+        "kubectl -n srdp rollout restart deployment/srdp-oauth2-proxy",
+    ]
 
 
 @pytest.mark.parametrize("recipe", ["padc-up", "padc-down", "_padc-destroy"])

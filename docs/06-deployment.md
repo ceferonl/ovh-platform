@@ -525,6 +525,17 @@ The second pass reads the nodes of the cluster and saves a plan of the rest.
 The recipe stops when that plan deletes something in `module.storage`.
 It also stops when the plan creates storage that is already in the state.
 In a new environment the state holds no storage, so the first create goes on.
+
+**Recover tainted DuckLake storage.**
+The first create of the bucket can fail while a new S3 user propagates.
+The bucket is then in the state as tainted, and each next `just padc-apply <env>` stops with `tainted` in the message.
+Do these steps. They are not tested live.
+
+1. Look in the OVHcloud console whether the bucket exists.
+2. If the bucket exists, run `just _padc-tofu <env> APPLY untaint <address>` with the address from the message.
+3. If the bucket does not exist, run `just _padc-tofu <env> APPLY state rm <address>`.
+4. Run `just padc-apply <env>` again.
+
 In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
 Run `just padc-up <env>` or `just padc-apply <env>` for the first build.
 
@@ -571,7 +582,7 @@ The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` builds the data of t
 Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
 Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
-The same module builds `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region` and `ducklake-bucket`.
+The same module builds `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region`, `ducklake-bucket`, `public-ip` and `subnet-cidr`.
 The `valuesFrom` of the HelmRelease `srdp` reads this secret (#131).
 OpenTofu does not write these secrets.
 It gives their data in the sensitive output `okms_secrets`, and `just padc-secrets <env>` writes them to Secret Manager.

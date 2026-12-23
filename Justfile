@@ -673,10 +673,13 @@ padc-apply env:
 	# A plan does not save its refresh, so this list still holds an object that the API reports as gone.
 	existing=$(just _padc-tofu "$env" APPLY state list)
 	just _padc-tofu "$env" APPLY plan -input=false -out="$plan"
-	storage=$(just _padc-tofu "$env" APPLY show -json "$plan" | jq -r --arg existing "$existing" '($existing | split("\n")) as $known | .resource_changes[]? | select(.address | startswith("module.storage.")) | select((.change.actions | index("delete")) or ((.change.actions | index("create")) and (.address | IN($known[])))) | "\(.address) (\(.change.actions | join("/")))"')
+	storage=$(just _padc-tofu "$env" APPLY show -json "$plan" | jq -r --arg existing "$existing" '($existing | split("\n")) as $known | .resource_changes[]? | select(.address | startswith("module.storage.")) | select((.change.actions | index("delete")) or ((.change.actions | index("create")) and (.address | IN($known[])))) | "\(.address) (\(.change.actions | join("/"))\(if .action_reason == "replace_because_tainted" then ", tainted" else "" end))"')
 	if [ -n "$storage" ]; then
 	  printf 'the plan creates existing DuckLake storage again, or deletes it, so padc-apply does not apply it:\n%s\n' "$storage" >&2
-	  printf 'The OVHcloud API can answer 404 for an object that exists (#261). Run just padc-apply %s again.\n' "$env" >&2
+	  case "$storage" in
+	    *", tainted)"*) printf 'A tainted object was only half made, and a new run does not help. See "Recover tainted DuckLake storage" in docs/06-deployment.md.\n' >&2;;
+	    *) printf 'The OVHcloud API can answer 404 for an object that exists (#261). Run just padc-apply %s again.\n' "$env" >&2;;
+	  esac
 	  exit 1
 	fi
 	just _padc-tofu "$env" APPLY apply -input=false "$plan"
