@@ -5,6 +5,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -222,6 +223,34 @@ def test_prod_hhs_chain_needs_no_shell_tools() -> None:
     assert "-- sh " not in recipe
     for needle in ("main(['chain'])", "HHS_CHECK_GRAPHQL_URL", "srdp-dagster-webserver."):
         assert needle in recipe
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
+    """The chain recipe configures logging, so the INFO lines of the run reach the terminal."""
+    package = tmp_path / "etl"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "uc3_stack.py").write_text(
+        "import logging\n\n\n"
+        "def main(argv: list[str]) -> int:\n"
+        '    logging.getLogger("etl.uc3_stack").info("synthetic chain step %s", argv[0])\n'
+        "    return 0\n"
+    )
+    kubeconfig = tmp_path / "kubeconfig.yaml"
+    kubeconfig.touch()
+    write_stub(tmp_path / "kubectl", 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"')
+    write_stub(tmp_path / "python", f'exec "{sys.executable}" "$@"')
+    result = subprocess.run(  # noqa: S603
+        ["just", f"kubeconfig={kubeconfig}", "prod-hhs-chain"],  # noqa: S607
+        cwd=REPO_ROOT,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "synthetic chain step chain" in result.stderr
 
 
 def test_oeapi_check_prints_only_codes() -> None:

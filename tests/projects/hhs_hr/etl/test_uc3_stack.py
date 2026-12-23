@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Tests for the UC3 stack control over Dagster GraphQL."""
 
+import logging
 from collections.abc import Mapping
 
 import pytest
@@ -92,6 +93,15 @@ def test_chain_prints_run_id_on_success(monkeypatch: pytest.MonkeyPatch, capsys:
     assert capsys.readouterr().out == "run_id=run-1\n"
     assert calls[0][1]["params"]["selector"]["jobName"] == CHAIN_JOB_NAME
     assert sleeps == [5]
+
+
+def test_chain_logs_progress_at_info(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Chain logs the launched run, each new status and the end status at INFO."""
+    _fake(monkeypatch, [LAUNCHED, _run("STARTED"), _run("SUCCESS")])
+    with caplog.at_level(logging.INFO, logger="etl.uc3_stack"):
+        main(["chain"])
+    info = [record.getMessage() for record in caplog.records if record.levelno == logging.INFO]
+    assert info == ["Launched run run-1", "Run run-1 status STARTED", "Run run-1 status SUCCESS"]
 
 
 def test_chain_exits_one_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
