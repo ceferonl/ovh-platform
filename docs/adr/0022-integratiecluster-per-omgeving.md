@@ -66,7 +66,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
   The token of the other stack is unset in `_ovhcloud-tofu`, so each stack sees only its own token.
 - An egress allowlist with NetworkPolicies is the boundary on the integration cluster.
   Every namespace of the leaf gets default-deny egress, except `flux-system` and `external-secrets`.
-  The namespace `integration` gets an allowlist for the public internet and for port 5432 to the subnet of path C.
+  The namespace `integration` gets an allowlist for the public internet and for the Postgres port of path C to the subnet of path C.
   The addresses come from Secret Manager through an ExternalSecret and Flux `postBuild.substituteFrom` on the Kustomization `network` only.
   The Kustomization `apps` has no `postBuild`, so a `${...}` in a later HelmRelease stays as it is.
 - The Flux leaf is `integration-<env>` next to `<env>`, with the Kustomizations `infra`, `config`, `network` and `apps`.
@@ -104,7 +104,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
 - Offline tests in `tests/deploy/test_pad_d.py` and `tests/deploy/test_gitops.py` check the roots, the Kustomization order, the allowlist and the token boundary.
 - `tests/setup/test_okms_integration.py` and `tests/setup/test_padd_netcheck.py` check the copy of the secrets and the netcheck.
 - No live apply has run yet.
-  The live check in dev (#104) and in stage and prod (#134) is still open.
+  The live check in dev (#246) and in stage and prod (#134) is still open.
 
 The following points from the spec stay open until the live check.
 

@@ -385,6 +385,8 @@ The recipe keeps each value in Secret Manager.
 If path D runs in the environment, step 1 stops the recipe before any change.
 Run `just padd-down <env>` first, as [the pad D section](#pad-d-integration-cluster-per-environment) describes.
 The recipe also stops when it cannot read the state of path D.
+Run `just padc-access <env>` first if the access state of the environment predates the pad D policy.
+The PLAN account reads `pad-d/<env>.tfstate` only after that run.
 A state that does not exist yet counts as empty.
 
 ## Pad D: integration cluster per environment
@@ -393,6 +395,7 @@ Pad D gives each environment a second Kubernetes cluster for the integration lay
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
 No environment has run these steps live yet.
+The live run in dev follows in issue #246.
 The results below are the expected results.
 
 Pad D uses the secrets file of pad C, `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
@@ -410,9 +413,14 @@ Run the recipes in this order.
 1. Run `just padc-access <env>`.
 2. Run `just padc-apply <env>`.
 3. Run `just padd-apply <env>`.
-4. Run `just padd-use-kubeconfig <env>`.
-5. Run `just padd-secrets <env>`.
-6. Run `just padd-netcheck <env>`.
+4. Set `okmsid` in `deploy/gitops/clusters/ovhcloud/integration-<env>/config/clustersecretstore.yaml` to `INTEGRATION_OKMS_ID`.
+5. Merge that change to `main`, because Flux reads `main`.
+6. Run `just padd-use-kubeconfig <env>`.
+7. Run `just padc-secrets <env>`.
+8. Wait until `srdp-setup` has created the roles.
+9. Run `just padd-secrets <env>`.
+10. Run `just padc-use-kubeconfig <env>`.
+11. Run `just padd-netcheck <env>`.
 
 Use `just padd-plan <env>` before step 3 to see the plan.
 The recipes `padd-plan` and `padd-apply` use the same keys as the recipes of pad C.
@@ -423,11 +431,12 @@ It writes the secrets `integration/network`, `integration/postgres` and `integra
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
 Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
 The ClusterSecretStore in that leaf has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
-Set the ID for dev in the leaf before you expect the Kustomization `config` to become ready.
+Set the `okmsid` field in `config/clustersecretstore.yaml` of the leaf `integration-<env>` before the Kustomization `config` can become ready.
 
 The recipe `padd-secrets` copies the passwords of the roles `ods_reader` and `uc3` to the integration domain.
 It keeps a value that is the same, and it never prints a value.
-Run `just padc-secrets <env>` and let `srdp-setup` create the roles before it.
+Run it after `just padc-secrets <env>` and after `srdp-setup` has created the roles.
+The recipe writes `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` outside OpenTofu.
 
 The recipe `padd-netcheck` starts a pod in the namespace `integration` and prints the expected and the measured result for each destination.
 The expected result is that the pod reaches the OEAPI router, the database `ods` and the database `uc3`.
@@ -444,6 +453,7 @@ After pad D wrote `integration/api-address`, give the address to the mesh.
 
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
+The recipe `padd-down` leaves `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` in the integration domain, because `padd-secrets` writes them outside OpenTofu.
 The recipe `padc-down` stops while the state of pad D has resources.
 The recipe suspends the Flux Kustomizations and deletes the HelmReleases.
 It waits until no LoadBalancer Service is left, and then it runs `tofu destroy`.

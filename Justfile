@@ -1103,7 +1103,7 @@ padc-down env:
 	  padd_state=""
 	else
 	  cat "$err" >&2
-	  echo "cannot read the state of pad-d/envs/$env, padc-down stopped before any change" >&2
+	  echo "cannot read the state of pad-d/envs/$env, padc-down stopped before any change; run just padc-access $env first if its access state predates the pad D policy" >&2
 	  exit 1
 	fi
 	if [ -n "$padd_state" ]; then
