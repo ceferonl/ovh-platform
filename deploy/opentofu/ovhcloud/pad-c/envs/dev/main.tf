@@ -54,6 +54,27 @@ module "cluster" {
   }
 }
 
+# The autoscaler changes the nodes. A new apply updates the members.
+data "kubernetes_nodes" "all" {
+  depends_on = [module.cluster]
+}
+
+# The cluster has no public networking, so the cloud controller makes only private load balancers.
+module "public_lb" {
+  source = "../../modules/public-lb"
+
+  service_name = var.service_name
+  region       = local.region
+  name         = "${local.name}-public"
+  network_id   = module.network.network_id
+  subnet_id    = module.network.subnet_id
+  node_addresses = sort(flatten([
+    for node in data.kubernetes_nodes.all.nodes : [
+      for address in node.status[0].addresses : address.address if address.type == "InternalIP"
+    ]
+  ]))
+}
+
 module "storage" {
   source = "../../modules/storage"
 

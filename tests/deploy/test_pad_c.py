@@ -104,6 +104,24 @@ def test_flux_module_points_at_leaf() -> None:
     assert re.search(r"\b5 passed\b", result.stdout)
 
 
+def test_public_lb_module_tests_pass() -> None:
+    """The public-lb module puts a Floating IP on the VIP and every node on the NodePorts over TCP."""
+    result = run_module_tests("public-lb")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b8 passed\b", result.stdout)
+
+
+def test_dev_calls_public_lb_module() -> None:
+    """The dev root puts the public load balancer on the subnet of its own network."""
+    text = (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text()
+    block = re.search(r'module "public_lb" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, "envs/dev/main.tf has no module public_lb"
+    assert re.search(r'source\s*=\s*"\.\./\.\./modules/public-lb"', block.group(1))
+    assert re.search(r"subnet_id\s*=\s*module\.network\.subnet_id", block.group(1))
+    assert "data.kubernetes_nodes.all.nodes" in block.group(1)
+    assert '"InternalIP"' in block.group(1)
+
+
 @pytest.mark.parametrize("env", ENVS)
 def test_env_flux_path_is_own_leaf(env: str) -> None:
     """Each root points infra and apps at the folders of its own leaf, and those folders exist."""
