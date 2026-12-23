@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hhs-hr code location. Holds the bronze, silver, quarantine, gold and platinum assets of the HR source, the `gold_ods` asset that projects the current Gold rows into the ODS, and the chain job with its schedule, run-success sensor, run-failure sensor, lineage sensor and gold event sensor, and the freshness checks of gold and platinum with their freshness sensor. Without ``HR_CDC_BOOTSTRAP_SERVERS`` bronze and silver come from the source database (pad A). With it they come from the CDC topics, and gold reads the linked contracts (pad D)."""
+"""hhs-hr code location. Holds the bronze, silver, quarantine, gold and platinum assets of the HR source, the `gold_ods` asset that projects the current Gold rows into the ODS, and the chain job with its schedule, run-success sensor, run-failure sensor, lineage sensor, gold event sensor and the opt-in OpenMetadata sensor (on with OPENMETADATA_ENABLED=true), and the freshness checks of gold and platinum with their freshness sensor. Without ``HR_CDC_BOOTSTRAP_SERVERS`` bronze and silver come from the source database (pad A). With it they come from the CDC topics, and gold reads the linked contracts (pad D)."""
 
 import os
 from functools import partial
@@ -16,6 +16,7 @@ from etl.gold_ods import ODS_IO_MANAGER_KEY, OdsIOManager, make_gold_ods_asset
 from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
 from etl.lineage import LineageSettings, make_lineage_sensor
 from etl.ods import OdsSettings
+from etl.openmetadata import OpenMetadataSettings, make_openmetadata_sensor
 from etl.orchestration import (
     hhs_hr_chain_job,
     hhs_hr_chain_schedule,
@@ -55,7 +56,8 @@ def _build_definitions() -> dg.Definitions:
     """Make the settings once and build the definitions of pad A or pad D from them."""
     ducklake = DuckLakeSettings()
     lineage = LineageSettings()
-    gold_events = GoldEventSettings()
+    openmetadata = OpenMetadataSettings()
+    gold_events = GoldEventSettings() if os.environ.get("GOLD_EVENTS_BOOTSTRAP_SERVERS") else None
     ods = OdsSettings()
     s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
     if os.environ.get("HR_CDC_BOOTSTRAP_SERVERS"):
@@ -72,7 +74,8 @@ def _build_definitions() -> dg.Definitions:
             hhs_hr_run_failure_sensor,
             hhs_hr_freshness_sensor,
             make_lineage_sensor(lineage),
-            make_gold_event_sensor(gold_events),
+            *([make_gold_event_sensor(gold_events)] if gold_events is not None else []),
+            *([make_openmetadata_sensor(openmetadata)] if openmetadata.enabled else []),
         ],
         resources={
             "io_manager": ducklake_io_manager,

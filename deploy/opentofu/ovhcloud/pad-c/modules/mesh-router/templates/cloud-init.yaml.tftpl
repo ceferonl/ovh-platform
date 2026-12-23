@@ -1,0 +1,39 @@
+#cloud-config
+write_files:
+  - path: /etc/sysctl.d/99-tailscale.conf
+    permissions: "0644"
+    content: |
+      net.ipv4.ip_forward=1
+  - path: /run/ts-authkey
+    permissions: "0600"
+    content: "${auth_key}"
+  - path: /usr/local/sbin/mesh-join.sh
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      trap 'rm -f /run/ts-authkey /usr/local/sbin/mesh-join.sh' EXIT
+      cd /tmp
+      curl -fsSLO https://pkgs.tailscale.com/stable/tailscale_${tailscale_version}_amd64.tgz
+      echo "${tailscale_sha256}  tailscale_${tailscale_version}_amd64.tgz" | sha256sum -c -
+      tar -xzf tailscale_${tailscale_version}_amd64.tgz
+      install -m 0755 tailscale_${tailscale_version}_amd64/tailscale /usr/bin/tailscale
+      install -m 0755 tailscale_${tailscale_version}_amd64/tailscaled /usr/sbin/tailscaled
+      install -m 0644 tailscale_${tailscale_version}_amd64/systemd/tailscaled.service /etc/systemd/system/tailscaled.service
+      install -m 0644 tailscale_${tailscale_version}_amd64/systemd/tailscaled.defaults /etc/default/tailscaled
+      install -d /var/lib/tailscale
+      systemctl daemon-reload
+      systemctl enable --now tailscaled
+      sysctl --system
+      tailscale up \
+        --login-server=${login_server} \
+        --auth-key=file:/run/ts-authkey \
+        --advertise-routes=${routes} \
+        --snat-subnet-routes=true \
+        --accept-dns=false \
+        --hostname=${hostname}
+packages:
+  - curl
+  - ca-certificates
+runcmd:
+  - [sh, /usr/local/sbin/mesh-join.sh]

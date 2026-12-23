@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: MPL-2.0
+import importlib
+import json
+import logging
+import urllib.error
+import urllib.request
+from typing import Self
+
+import dagster as dg
+import pytest
+from pydantic import ValidationError
+
+from etl.lineage import LINEAGE_SENSOR_NAME
+from etl.openmetadata import (
+    OPENMETADATA_SENSOR_NAME,
+    BatchSummary,
+    OpenMetadataError,
+    OpenMetadataSettings,
+    batch_body,
+    change_password,
+    check_batch_summary,
+    login,
+    push_run_events,
+)
+from srdp.lineage.openlineage_bridge import build_run_events
+
+URL = "http://openmetadata.invalid:8585"
+
+
+def _load_defs() -> dg.Definitions:
+    return importlib.reload(importlib.import_module("etl.definitions")).defs
+
+
+def test_disabled_without_variables():
+    """Without OPENMETADATA_* the settings load and are off."""
+    assert OpenMetadataSettings().enabled is False
+
+
+def test_enabled_needs_password(monkeypatch):
+    """With OPENMETADATA_ENABLED=true an empty password fails and names the variable."""
+    monkeypatch.setenv("OPENMETADATA_ENABLED", "true")
+    monkeypatch.setenv("OPENMETADATA_URL", URL)
+    monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "")
+    with pytest.raises(ValidationError, match="OPENMETADATA_ADMIN_PASSWORD"):
+        OpenMetadataSettings()
+
+
+def test_enabled_needs_url(monkeypatch):
+    """With OPENMETADATA_ENABLED=true a missing URL fails and names the variable."""
+    monkeypatch.setenv("OPENMETADATA_ENABLED", "true")
+    monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "synthetic")
+    with pytest.raises(ValidationError, match="OPENMETADATA_URL"):
+        OpenMetadataSettings()
+
+
+def test_defs_lack_sensor_when_off(minimal_env):
+    """AC1: the definitions hold no OpenMetadata sensor by default."""
+    names = {s.name for s in _load_defs().sensors}
+    assert OPENMETADATA_SENSOR_NAME not in names
+    assert LINEAGE_SENSOR_NAME in names
+
+
+def test_defs_hold_sensor_when_on(minimal_env, monkeypatch):
+    """With OPENMETADATA_ENABLED=true both lineage sensors are in the definitions."""
+    monkeypatch.setenv("OPENMETADATA_ENABLED", "true")
+    monkeypatch.setenv("OPENMETADATA_URL", URL)
+    monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "synthetic")
+    names = {s.name for s in _load_defs().sensors}
+    assert {OPENMETADATA_SENSOR_NAME, LINEAGE_SENSOR_NAME} <= names
+
+
+def test_failed_events_fail_the_tick():
+    """Any failed event fails the tick."""
+    with pytest.raises(OpenMetadataError, match="failed"):
+        check_batch_summary(BatchSummary.model_validate({"failedEvents": [{"event": "x"}]}))
+
+
+def test_unresolved_datasets_fail_the_tick():
+    """The message names each unresolved dataset."""
+    summary = BatchSummary.model_validate({"unresolvedDatasets": ["ducklake.silver.hr_person"]})
+    with pytest.raises(OpenMetadataError, match=r"ducklake\.silver\.hr_person"):
+        check_batch_summary(summary)
+
+
+def test_unresolved_jobs_alone_pass():
+    """OpenMetadata never makes pipelines, so unresolvedJobs is no failure."""
+    check_batch_summary(BatchSummary.model_validate({"unresolvedJobs": ["srdp:gold/hr_contract"]}))
+
+
+def test_batch_body_wraps_events(materialized_run):
+    """The batch body is {"events": [...]} with one event per materialization, eventTime ending in Z."""
+    body = batch_body(build_run_events(*materialized_run))
+    assert isinstance(body, dict)
+    assert set(body) == {"events"}
+    assert isinstance(body["events"], list)
+    assert len(body["events"]) == 1
+    assert body["events"][0]["eventTime"].endswith("Z")
+
+
+def test_push_skips_run_without_events(monkeypatch):
+    """A run without materializations, such as a freshness-check run, sends nothing."""
+
+    def refuse(*_args):
+        message = "login called"
+        raise AssertionError(message)
+
+    monkeypatch.setattr("etl.openmetadata.login", refuse)
+    settings = OpenMetadataSettings(enabled=True, url=URL, admin_password="x")  # noqa: S106  # throwaway test value
+    push_run_events(settings, [], logging.getLogger("test"))
+
+
+class _Response:
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._payload
+
+
+def _capture(monkeypatch, payload: bytes = b"{}") -> list[urllib.request.Request]:
+    sent: list[urllib.request.Request] = []
+
+    def fake(request: urllib.request.Request, timeout: int) -> _Response:
+        sent.append(request)
+        return _Response(payload)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake)
+    return sent
+
+
+def test_login_sends_base64_password(monkeypatch):
+    """OpenMetadata 2.1.2 decodes the login password from base64 (UserResource.loginUserWithPassword)."""
+    sent = _capture(monkeypatch, b'{"accessToken": "tok"}')
+    assert login(URL, "a@b.invalid", "secret") == "tok"
+    assert json.loads(sent[0].data) == {"email": "a@b.invalid", "password": "c2VjcmV0"}
+
+
+def test_change_password_sends_plain_fields(monkeypatch):
+    """OpenMetadata 2.1.2 compares changePassword fields as plain text, so they are not base64."""
+    sent = _capture(monkeypatch)
+    change_password(URL, "tok", "old-pw", "new-pw")
+    assert sent[0].get_method() == "PUT"
+    assert sent[0].get_header("Authorization") == "Bearer tok"
+    assert json.loads(sent[0].data) == {
+        "username": "admin",
+        "oldPassword": "old-pw",
+        "newPassword": "new-pw",
+        "confirmPassword": "new-pw",
+        "requestType": "SELF",
+    }
+
+
+def test_change_password_accepts_plain_text(monkeypatch):
+    """OpenMetadata answers changePassword with a plain text body, which is not JSON."""
+    _capture(monkeypatch, b"Password Updated Successfully")
+    change_password(URL, "tok", "old-pw", "new-pw")
+
+
+def test_http_error_names_method_and_path(monkeypatch):
+    """An HTTP error becomes OpenMetadataError with status, method and path."""
+
+    def fail(request: urllib.request.Request, timeout: int) -> None:
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad", None, None)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    with pytest.raises(OpenMetadataError, match="HTTP 400 from POST /api/v1/users/login") as info:
+        login(URL, "a@b.invalid", "x")
+    assert info.value.status == 400
+
+
+def test_batch_summary_reads_response_fields():
+    """The 2.1.2 OpenLineageResponse holds the three lists at top level, with object items."""
+    summary = BatchSummary.model_validate(
+        {
+            "status": "partial_success",
+            "failedEvents": [{"index": 0, "reason": "boom"}],
+            "unresolvedDatasets": [{"namespace": "ns", "name": "t", "reason": "notFound"}],
+            "unresolvedJobs": [{"namespace": "ns", "name": "j", "reason": "pipelineNotFound"}],
+        }
+    )
+    assert (len(summary.failed_events), len(summary.unresolved_datasets), len(summary.unresolved_jobs)) == (1, 1, 1)
+    with pytest.raises(OpenMetadataError, match=r"ns:t \(notFound\)"):
+        check_batch_summary(summary)

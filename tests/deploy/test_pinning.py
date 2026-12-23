@@ -1,6 +1,7 @@
 """Check that every image reference and every GitHub Action is pinned by digest or commit SHA."""
 
 import re
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -13,7 +14,8 @@ OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hu
 
 
 # Structured chart images that SRDP builds, which follow the release version.
-OWN_CHART_IMAGE = re.compile(r"^ghcr\.io/srdp-hub/|/cbs-example:")
+HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
+OWN_CHART_IMAGE = re.compile(rf"^ghcr\.io/srdp-hub/|/cbs-example:|^{re.escape(HHS_REGISTRY)}/")
 # The scalar values that YAML reads as null.
 YAML_NULL_FORMS = {"", "~", "null", "Null", "NULL"}
 
@@ -63,6 +65,17 @@ def test_every_dockerfile_base_image_has_a_digest() -> None:
             if copy and "/" in copy[1] and copy[1] not in stages and not DIGEST.search(copy[1]):
                 unpinned.append(f"{path.relative_to(REPO_ROOT)}: {copy[1]}")
     assert not unpinned, unpinned
+
+
+def test_every_remote_add_has_a_checksum() -> None:
+    """A download in a Dockerfile can change on the server, a checksum fails the build then."""
+    unchecked = [
+        f"{path.relative_to(REPO_ROOT)}: {line}"
+        for path in repo_files("**/Dockerfile", "**/*.Dockerfile")
+        for line in path.read_text().splitlines()
+        if re.match(r"^ADD\s.*https?://", line) and not re.search(r"--checksum=sha256:[0-9a-f]{64}\s", line)
+    ]
+    assert not unchecked, unchecked
 
 
 def test_every_compose_image_has_a_digest() -> None:

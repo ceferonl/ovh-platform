@@ -31,6 +31,17 @@ spec:
           env:
             - name: SETUP_PG_HOST
               value: {{ .Values.global.postgresqlHost | quote }}
+            {{- with .Values.global.postgresqlPort }}
+            - name: SETUP_PG_PORT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: SETUP_PG_USER
+              value: {{ .Values.setup.pgUser | quote }}
+            - name: SETUP_PG_DATABASE
+              value: {{ .Values.setup.pgDatabase | quote }}
+            {{- if .Values.global.postgresqlSslMode }}
+            {{- include "srdp.postgresTlsEnv" . | nindent 12 }}
+            {{- end }}
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -73,6 +84,13 @@ spec:
                 secretKeyRef:
                   name: srdp-ods-pg-reader
                   key: password
+            {{- if .Values.hrSource.enabled }}
+            - name: SETUP_PASSWORDS__HR
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-hr-source
+                  key: password
+            {{- end }}
             # The catalog keeps the data path it is created with, so this must match the consumers.
             - name: DUCKLAKE_DATA_PATH
               value: {{ .Values.ducklakeData.mountPath | quote }}
@@ -112,8 +130,14 @@ spec:
             - name: setup-config
               mountPath: /etc/srdp
               readOnly: true
+            {{- if .Values.global.postgresqlSslMode }}
+            {{- include "srdp.postgresCaVolumeMount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: setup-config
           configMap:
             name: srdp-setup-config
+        {{- if .Values.global.postgresqlSslMode }}
+        {{- include "srdp.postgresCaVolume" . | nindent 8 }}
+        {{- end }}
 {{- end }}

@@ -21,9 +21,9 @@ concurrency:
   group: hhs-release-${{ github.ref }}
 
 # The images of a release, the names of the build matrix. A matrix cannot read
-# env, so tests/deploy/test_hhs_release.py checks that both lists match.
+# env, so tests/deploy/test_hhs_release.py checks that the lists match.
 env:
-  HHS_IMAGES: hhs-hr srdp-hhs-api
+  HHS_IMAGES: hhs-hr srdp-hhs-api srdp-hhs-streamlit
 
 jobs:
   version:
@@ -78,6 +78,9 @@ jobs:
           - name: srdp-hhs-api
             context: .
             dockerfile: projects/hhs-hr/api/Dockerfile
+          - name: srdp-hhs-streamlit
+            context: .
+            dockerfile: projects/hhs-hr/report/Dockerfile
     env:
       IMAGE: ${{ needs.version.outputs.registry }}/${{ matrix.name }}
     steps:
@@ -290,6 +293,11 @@ jobs:
       # Code of the tagged commit runs before the login, so it never sees
       # registry credentials.
       - run: just chart-deps
+
+      # A subchart value cannot read .Chart.Version, so the marked tags in
+      # values-hhs.yaml get the release version before packaging.
+      - name: Pin HHs tags
+        run: uv run --no-project python scripts/hhs_release.py pin-chart deploy/kubernetes/srdp-chart/values-hhs.yaml "$VERSION"
 
       - name: Package
         run: helm package deploy/kubernetes/srdp-chart --version "$VERSION" --destination dist

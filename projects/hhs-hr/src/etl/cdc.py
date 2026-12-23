@@ -85,12 +85,6 @@ class Envelope(BaseModel):
     payload: Payload
 
 
-class KeyEnvelope(BaseModel):
-    """The message key: the primary key columns of the row."""
-
-    payload: dict[str, JsonValue]
-
-
 def _convert(value: JsonValue, field: FieldSchema) -> object:
     """Turn a JSON value of a Debezium semantic type into its Python type."""
     if value is None:
@@ -110,28 +104,31 @@ def _row_fields(envelope: Envelope) -> list[FieldSchema]:
     return next(field.fields for field in envelope.value_schema.fields if field.field == "after")
 
 
-def parse_change(key: bytes, value: bytes, partition: int, offset: int) -> dict[str, object]:
+def parse_change(value: bytes, key_column: str, partition: int, offset: int) -> dict[str, object]:
     """Turn one Debezium message into a bronze row.
 
     Args:
-        key: Message key, the JSON of the primary key.
         value: Message value, the JSON envelope with schema and payload.
+        key_column: Primary key column of the source table.
         partition: Kafka partition of the message.
         offset: Kafka offset of the message.
 
     Returns:
         The source columns plus the op, LSN and source time of the change and the message position.
-        A delete has the key columns from ``key`` and null for every other column.
+        A delete has ``key_column`` from ``before`` and null for every other column.
 
     Raises:
-        ValueError: If the op is unknown or the event has no row.
+        ValueError: If the op is unknown or the event has no row or, for a delete, no key.
     """
     envelope = Envelope.model_validate_json(value)
     payload = envelope.payload
     fields = _row_fields(envelope)
-    if payload.op == DELETE_OP:
-        keys = KeyEnvelope.model_validate_json(key).payload
-        row = {field.field: _convert(keys.get(field.field), field) for field in fields}
+    if payload.op == DELETE_OP and payload.before is not None and payload.before.get(key_column) is not None:
+        # The message key is empty when the table was dropped in the transaction of the delete.
+        before = payload.before
+        row = {
+            field.field: _convert(before[key_column], field) if field.field == key_column else None for field in fields
+        }
     elif payload.op in ROW_OPS and payload.after is not None:
         row = {field.field: _convert(payload.after.get(field.field), field) for field in fields}
     else:
@@ -325,7 +322,7 @@ def _change_resource(reader: KafkaChangeReader, table: str):  # noqa: ANN202 - d
         raws = list(reader.read(topic_name(table), start))
         for raw in raws:
             offsets[str(raw.partition)] = raw.offset + 1
-        yield from (parse_change(raw.key, raw.value, raw.partition, raw.offset) for raw in raws)
+        yield from (parse_change(raw.value, CDC_KEYS[table], raw.partition, raw.offset) for raw in raws)
 
     return changes
 

@@ -104,13 +104,19 @@ def test_workflow_runs_only_on_release_tags() -> None:
 
 
 def test_workflow_builds_the_hhs_images() -> None:
-    """The build matrix holds the two HHs images and their Dockerfiles exist."""
+    """The build matrix holds the three HHs images and their Dockerfiles exist."""
     matrix = workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
     assert {(m["name"], m["dockerfile"]) for m in matrix} == {
         ("hhs-hr", "projects/hhs-hr/Dockerfile"),
         ("srdp-hhs-api", "projects/hhs-hr/api/Dockerfile"),
+        ("srdp-hhs-streamlit", "projects/hhs-hr/report/Dockerfile"),
     }
     assert all((REPO_ROOT / m["dockerfile"]).is_file() for m in matrix)
+
+
+def test_release_publishes_the_hr_report() -> None:
+    """HHS_IMAGES names srdp-hhs-streamlit, so tag and verify handle it."""
+    assert "srdp-hhs-streamlit" in workflow()["env"]["HHS_IMAGES"].split()
 
 
 def test_workflow_signs_images_and_chart() -> None:
@@ -154,6 +160,43 @@ def test_chart_runs_repo_code_before_login() -> None:
     repo_code = [i for i, s in enumerate(steps) if "just " in s.get("run", "") or "helm package" in s.get("run", "")]
     assert len(repo_code) == 2
     assert max(repo_code) < login
+
+
+def test_pin_chart_sets_marked_tags(hhs_release: ModuleType, tmp_path: Path) -> None:
+    """Only lines with the hhs-release-tag marker get the version."""
+    values = tmp_path / "values-hhs.yaml"
+    values.write_text('a:\n  tag: "dev" # hhs-release-tag\nb:\n  tag: "1.2.3"\n')
+    assert hhs_release.pin_chart_tags(values, "0.1.0") == 1
+    assert values.read_text() == 'a:\n  tag: "0.1.0" # hhs-release-tag\nb:\n  tag: "1.2.3"\n'
+
+
+def test_pin_chart_fails_without_marker(hhs_release: ModuleType, tmp_path: Path) -> None:
+    """A values file without the marker raises ValueError with its path."""
+    values = tmp_path / "values-hhs.yaml"
+    values.write_text('a:\n  tag: "dev"\n')
+    with pytest.raises(ValueError, match=re.escape(str(values))):
+        hhs_release.pin_chart_tags(values, "0.1.0")
+
+
+def test_pin_chart_cli_pins_file(tmp_path: Path) -> None:
+    """`pin-chart <file> <version>` rewrites the file and exits 0."""
+    values = tmp_path / "values-hhs.yaml"
+    values.write_text('a:\n  tag: "dev" # hhs-release-tag\n')
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, str(SCRIPT), "pin-chart", str(values), "0.1.0"], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0
+    assert 'tag: "0.1.0" # hhs-release-tag' in values.read_text()
+
+
+def test_chart_is_pinned_before_package() -> None:
+    """The chart job pins values-hhs.yaml before helm package."""
+    steps = workflow()["jobs"]["chart"]["steps"]
+    pin = next(i for i, s in enumerate(steps) if "hhs_release.py pin-chart" in s.get("run", ""))
+    package = next(i for i, s in enumerate(steps) if "helm package" in s.get("run", ""))
+    assert pin < package
+    assert 'values-hhs.yaml "$VERSION"' in steps[pin]["run"]
 
 
 def test_verify_pulls_without_login() -> None:
@@ -252,7 +295,10 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="bash is not installed")
 
 
 @needs_bash
-@pytest.mark.parametrize("modes", [["error", "error"], ["free", "error"], ["error", "free"]])
+@pytest.mark.parametrize(
+    "modes",
+    [["error", "error", "error"], ["free", "error", "free"], ["error", "free", "free"], ["free", "free", "error"]],
+)
 def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
     """A registry error other than manifest or name unknown fails the step before any copy."""
     result, copies = run_step(tmp_path, "tag", "Tag", modes)
@@ -261,7 +307,10 @@ def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
 
 
 @needs_bash
-@pytest.mark.parametrize("modes", [["other", "other"], ["free", "other"], ["other", "free"]])
+@pytest.mark.parametrize(
+    "modes",
+    [["other", "other", "other"], ["free", "other", "free"], ["other", "free", "free"], ["free", "free", "other"]],
+)
 def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
     """A version tag at another digest fails the step and no image gets tagged."""
     result, copies = run_step(tmp_path, "tag", "Tag", modes)
@@ -271,7 +320,15 @@ def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
 
 
 @needs_bash
-@pytest.mark.parametrize("modes", [["free", "free"], ["free-name", "free-name"], ["same", "free"]])
+@pytest.mark.parametrize(
+    "modes",
+    [
+        ["free", "free", "free"],
+        ["free-name", "free-name", "free-name"],
+        ["same", "free", "free"],
+        ["free", "free", "same"],
+    ],
+)
 def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
     """Each image with a free version tag gets exactly one copy from its digest."""
     result, copies = run_step(tmp_path, "tag", "Tag", modes)
@@ -286,7 +343,7 @@ def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
 @needs_bash
 def test_tag_skips_a_tag_at_its_digest(tmp_path: Path) -> None:
     """A re-run where every tag holds the recorded digest copies nothing and succeeds."""
-    result, copies = run_step(tmp_path, "tag", "Tag", ["same", "same"])
+    result, copies = run_step(tmp_path, "tag", "Tag", ["same", "same", "same"])
     assert result.returncode == 0, result.stderr
     assert copies == []
 
@@ -297,7 +354,9 @@ def test_hhs_images_match_build_matrix() -> None:
 
 
 @needs_bash
-@pytest.mark.parametrize("modes", [["missing", "free"], ["free", "missing"]])
+@pytest.mark.parametrize(
+    "modes", [["missing", "free", "free"], ["free", "missing", "free"], ["free", "free", "missing"]]
+)
 def test_tag_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
     """A missing digest file of an expected image fails the tag step before any copy."""
     result, copies = run_step(tmp_path, "tag", "Tag", modes)
@@ -312,12 +371,14 @@ VERIFY_STEP = "Pull and verify every image and the chart without a login"
 @needs_bash
 def test_verify_passes_with_every_digest(tmp_path: Path) -> None:
     """Verify passes when every expected digest file is present and every pull works."""
-    result, _ = run_step(tmp_path, "verify", VERIFY_STEP, ["same", "same"])
+    result, _ = run_step(tmp_path, "verify", VERIFY_STEP, ["same", "same", "same"])
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 @needs_bash
-@pytest.mark.parametrize("modes", [["missing", "same"], ["same", "missing"]])
+@pytest.mark.parametrize(
+    "modes", [["missing", "same", "same"], ["same", "missing", "same"], ["same", "same", "missing"]]
+)
 def test_verify_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
     """A missing digest file of an expected image fails the verify step."""
     result, _ = run_step(tmp_path, "verify", VERIFY_STEP, modes)

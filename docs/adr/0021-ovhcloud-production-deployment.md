@@ -53,7 +53,7 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
 - The Kubernetes API stays on its public endpoint, because MKS documents no private API endpoint (spec section 3.3).
   `ovh_cloud_project_kube_iprestrictions` limits it to the gateway IP of the environment, the public IP of the Atlantis VM and one break-glass `/32`.
   Atlantis reaches the API from its public IP, and an environment reaches Headscale and Atlantis on their public addresses (spec section 3.1).
-  Whether `disable_public_networking` makes the API private stays open, as the open points at the end of the section "Not verified" show.
+  The section "Kubernetes API exposure" gives the verified outcome.
 - C9. A second Traefik serves the operator routes.
   A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
 - C12. The zone is `platform.cefero.nl`.
@@ -64,6 +64,16 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
   Prod, stage and dev run next to each other on `prod.hhs.platform.cefero.nl`, `stage.hhs.platform.cefero.nl` and `dev.hhs.platform.cefero.nl`.
   This keeps `platform.cefero.nl` free for another client or a landing page.
   The DNS-01 challenge for the `ops.` names and a host name for Headscale do not work with nip.io.
+
+### Kubernetes API exposure
+
+The Kubernetes API of MKS stays public.
+The model `cloud.kube.Cluster` of the OVHcloud API has no field for a private API endpoint, and the cluster returns `nodesUrl = "N/A"` even with `disablePublicNetworking = true`.
+So no private API address exists on the subnet, and the IP restriction is the only network control on the API.
+A fresh install of dev on 2026-12-23 (#124, Kubernetes 1.35.11) verified this.
+With only the gateway IP and the break-glass address in the restriction, both nodes reached `Ready`, so traffic from the nodes to the API leaves through the gateway.
+A host outside the restriction gets no TLS connection to the API, and the same host reaches other HTTPS sites.
+The operator host inside the restriction gets HTTP 200 on `/version`.
 
 ### Management path and infrastructure changes
 
@@ -166,6 +176,33 @@ Until then, dev, stage and prod run on synthetic data only.
 7. Egress filtering works.
 
 A decision of the HHs to use real data reopens the SecNumCloud choice and the DICTU assessment.
+
+### Outcome #125
+
+The Headscale hub and the mesh router were built and tested offline only.
+Nothing was applied at OVHcloud yet, so the live run in dev is still open.
+
+- Headscale gets its certificate through TLS-ALPN-01 instead of DNS-01.
+  Headscale must be open to everyone on port 443, and TLS-ALPN-01 needs no key.
+  A DNS-01 key on the top zone could change the NS delegations.
+  A hijacked hub VM could then redirect the public names of every environment.
+- The pre-auth key of each router comes from the recipe `just padc-mesh-key <env>`.
+  Headscale makes the key itself, and OpenTofu can do that only with a third-party provider.
+  The recipe makes the key over SSH on the hub VM, and the hub root writes it to the OKMS of the environment.
+  The recipe stops after the plan, so an operator reviews the plan before `just padc-hub-apply`.
+  The router joins without `--advertise-tags`, because Headscale 0.29.9 rejects that flag with a pre-auth key.
+  The tag comes from the key.
+- The proof of the mesh runs from a private userspace `tailscaled` with its own socket (`just padc-mesh-probe <env>`).
+  The tailnet of the host stays untouched.
+  The probe first checks that the API is closed without the mesh and that the router peer holds its routes.
+- The hub loads no public Tailscale DERP map.
+  It serves only its embedded DERP region, so the mesh uses no VPN service of a third party.
+- The Headscale VM ignores changes to `user_data`, `image_id` and `ssh_key_name`, because its SQLite database holds all nodes.
+  It has `prevent_destroy`.
+  A `headscale_version` bump does not upgrade an existing VM, and that stays a manual step.
+
+Open until the live run in dev are TLS-ALPN-01 issuance, whether the IAM policies with the `okms:apikms:secret/...` actions cover the secret calls, the image and flavor lookups, route approval, resolution of the extra records on clients, the SOCKS5 behaviour of the probe, and acceptance criteria 2 to 4 of #125.
+The [operator mesh runbook](../11-operator-mesh.md) lists them.
 
 ## SecNumCloud status
 
@@ -325,12 +362,10 @@ Each line names a DICTU criterion, the services whose cells have no direct sourc
 
 The following points from the spec stay open.
 
-- Whether MKS `standard` with `disable_public_networking` offers the Kubernetes API only on the private side.
-- Whether the API IP restriction accepts the gateway IP as the source for traffic from the nodes themselves.
 - The OKMS endpoint per region and the shape of the `ovh` provider in ESO 2.3.
 - Whether the managed Postgres of OVHcloud gives the role `CREATEROLE` to the admin, so that `srdp-setup` can create the roles.
 - Whether the private load balancer of MKS works on the subnet with the annotations of the Octavia controller, and which annotation gives a fixed IP.
-- Whether Headscale rereads `extra_records_path` without a restart.
+- Whether Headscale rereads `extra_records_path` without a restart. #125 found that version 0.29.9 does, through fsnotify, in an offline test.
 - Whether external-dns with the OVH provider accepts a key per subdomain.
 - Whether Cilium in MKS enforces NetworkPolicy without extra settings.
 

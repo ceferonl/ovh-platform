@@ -109,6 +109,13 @@
         "/^ghcr\\.io/srdp-hub//"
       ],
       "enabled": false
+    },
+    {
+      "description": "A Debezium bump needs a new checksum on the ADD line of the Kafka Connect Dockerfile, and a release that fits the Kafka libraries of dhi.io/kafka. It waits for approval on the dashboard.",
+      "matchPackageNames": [
+        "io.debezium:debezium-connector-postgres"
+      ],
+      "dependencyDashboardApproval": true
     }
   ],
   "customManagers": [
@@ -133,6 +140,16 @@
         "source:\\s*(?<depName>[^\\s:@]+/[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Maven artifacts in Dockerfiles, written as '# renovate: datasource=maven depName=<group>:<artifact>' above 'ARG <NAME>=<version>'.",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>maven) depName=(?<depName>\\S+)\\nARG \\w+=(?<currentValue>\\S+)"
+      ]
     }
   ],
   "timezone": "Europe/Amsterdam"

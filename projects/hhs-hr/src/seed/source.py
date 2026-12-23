@@ -86,23 +86,28 @@ def load(conn: connection, tables: SourceTables) -> None:
         SourceStateError: If a source table already holds rows.
     """
     with conn, conn.cursor() as cur:
-        for ddl in _DDL:
-            cur.execute(ddl)
-        cur.execute(
-            "SELECT (SELECT count(*) FROM organisation_unit) + (SELECT count(*) FROM employee)"
-            " + (SELECT count(*) FROM contract)"
-        )
-        if (existing := cur.fetchone()[0]) > 0:
+        _create_tables(cur)
+        if (existing := _count_rows(cur)) > 0:
             msg = f"the source tables already hold {existing} rows; run reset first"
             raise SourceStateError(msg)
-        for table, frame in zip(TABLES, tables, strict=True):
-            insert = sql.SQL("INSERT INTO {} ({}) VALUES %s").format(
-                sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, frame.columns))
-            )
-            execute_values(cur, insert, frame.rows())
-    logger.info(
-        "Loaded %s rows.", ", ".join(f"{frame.height} {table}" for table, frame in zip(TABLES, tables, strict=True))
-    )
+        _insert(cur, tables)
+    logger.info("Loaded %s.", _summary(tables))
+
+
+def load_if_empty(conn: connection, tables: SourceTables) -> bool:
+    """Create the three source tables and load ``tables`` only when they hold no rows.
+
+    Returns:
+        True if it loaded the rows, False if the source already held rows.
+    """
+    with conn, conn.cursor() as cur:
+        _create_tables(cur)
+        if (existing := _count_rows(cur)) > 0:
+            logger.info("The source already holds %s rows, nothing loaded.", existing)
+            return False
+        _insert(cur, tables)
+    logger.info("Loaded %s.", _summary(tables))
+    return True
 
 
 def mutate_fte(conn: connection) -> None:
@@ -228,6 +233,35 @@ def cdc_delete(conn: connection) -> None:
             raise SourceStateError(msg)
         cur.execute("DELETE FROM employee WHERE employee_id = %s", (CDC_STEP_EMPLOYEE_ID,))
     logger.info("Deleted employee %s and kept contract %s.", CDC_STEP_EMPLOYEE_ID, CDC_STEP_CONTRACT_ID)
+
+
+def _create_tables(cur: cursor) -> None:
+    """Create the three source tables if they do not exist."""
+    for ddl in _DDL:
+        cur.execute(ddl)
+
+
+def _count_rows(cur: cursor) -> int:
+    """Return the number of rows in the three source tables together."""
+    cur.execute(
+        "SELECT (SELECT count(*) FROM organisation_unit) + (SELECT count(*) FROM employee)"
+        " + (SELECT count(*) FROM contract)"
+    )
+    return cur.fetchone()[0]
+
+
+def _insert(cur: cursor, tables: SourceTables) -> None:
+    """Insert the rows of ``tables`` into the three source tables."""
+    for table, frame in zip(TABLES, tables, strict=True):
+        insert = sql.SQL("INSERT INTO {} ({}) VALUES %s").format(
+            sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, frame.columns))
+        )
+        execute_values(cur, insert, frame.rows())
+
+
+def _summary(tables: SourceTables) -> str:
+    """Return the row count of each table as text."""
+    return ", ".join(f"{frame.height} {table} rows" for table, frame in zip(TABLES, tables, strict=True))
 
 
 def _values(row: ContractRow) -> tuple[object, ...]:

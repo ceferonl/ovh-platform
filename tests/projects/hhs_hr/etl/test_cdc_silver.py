@@ -9,7 +9,7 @@ import polars.selectors as cs
 import pytest
 from tests.projects.hhs_hr.etl.cdc_events import LOAD_ID, SNAPSHOT_TS_MS, EventLog, at
 
-from etl.cdc import parse_change
+from etl.cdc import CDC_KEYS, parse_change
 from etl.cdc_silver import cdc_employments, cdc_organisations, cdc_persons, change_versions, link_employments
 from etl.quarantine import quarantine_rows
 from etl.silver import SilverSplit
@@ -30,7 +30,7 @@ def _recorded_bronze(table: str) -> pl.DataFrame:
     messages = json.loads((FIXTURES / f"{table}.json").read_text())
     rows = [
         {
-            **parse_change(json.dumps(message["key"]).encode(), json.dumps(message["value"]).encode(), 0, offset),
+            **parse_change(json.dumps(message["value"]).encode(), CDC_KEYS[table], 0, offset),
             "_dlt_load_id": LOAD_ID,
             "_dlt_id": f"{table}-{offset}",
         }

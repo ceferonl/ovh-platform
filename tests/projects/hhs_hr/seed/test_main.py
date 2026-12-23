@@ -2,7 +2,7 @@ import uuid
 
 import pytest
 
-from seed.__main__ import main
+from seed.__main__ import COMMANDS, main
 
 
 @pytest.fixture
@@ -43,7 +43,18 @@ def test_state_error_exits_with_one(seed_env, caplog):
     assert "run reset first" in caplog.text
 
 
+def test_init_if_empty_is_a_command():
+    """The command is registered in COMMANDS."""
+    assert "init-if-empty" in COMMANDS
+
+
+def test_init_if_empty_exits_with_zero(seed_env):
+    """The command exits with 0 on an empty and on a filled source."""
+    assert main(["init-if-empty"]) == 0
+    assert main(["init-if-empty"]) == 0
+
+
 def test_unknown_command_is_refused(seed_env):
-    """The parser refuses a command outside the six."""
+    """The parser refuses a command outside COMMANDS."""
     with pytest.raises(SystemExit):
         main(["drop-all"])

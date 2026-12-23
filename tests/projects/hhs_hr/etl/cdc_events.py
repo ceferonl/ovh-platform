@@ -3,7 +3,7 @@
 
 import base64
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -25,7 +25,7 @@ UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 class FakeConsumer:
     """A Kafka consumer over fixed messages per topic, each topic with one partition."""
 
-    def __init__(self, topics: Mapping[str, list[tuple[bytes, bytes]]], *, deliver: bool = True) -> None:
+    def __init__(self, topics: Mapping[str, Sequence[tuple[bytes | None, bytes]]], *, deliver: bool = True) -> None:
         """Store the messages per topic; with ``deliver`` false, poll never returns a message."""
         self.topics = topics
         self.deliver = deliver
@@ -130,8 +130,9 @@ class EventLog:
         self._append(table, key, op, after, ts_ms)
 
     def delete(self, table: str, key: str, ts_ms: int) -> None:
-        """Append one event with op ``d``; the message key holds only the key."""
-        self._append(table, key, "d", None, ts_ms)
+        """Append one event with op ``d``; ``before`` holds only the key, as with the default replica identity."""
+        before = dict.fromkeys(SCHEMAS[table]) | {CDC_KEYS[table]: key}
+        self._append(table, key, "d", None, ts_ms, before=before)
 
     def row(self, table: str, key: str) -> dict[str, object]:
         """Return the last written values of a key."""
@@ -140,8 +141,12 @@ class EventLog:
     def bronze(self, table: str) -> pl.DataFrame:
         """Return every message of a table as a bronze row, as dlt loads it."""
         rows = [
-            {**parse_change(key, value, 0, offset), "_dlt_load_id": LOAD_ID, "_dlt_id": f"{table}-{offset}"}
-            for offset, (key, value) in enumerate(self.topics[topic_name(table)])
+            {
+                **parse_change(value, CDC_KEYS[table], 0, offset),
+                "_dlt_load_id": LOAD_ID,
+                "_dlt_id": f"{table}-{offset}",
+            }
+            for offset, (_, value) in enumerate(self.topics[topic_name(table)])
         ]
         return pl.DataFrame(rows, infer_schema_length=None)
 
@@ -149,13 +154,22 @@ class EventLog:
         """Return a new fake consumer over a copy of the topics."""
         return FakeConsumer({topic: list(messages) for topic, messages in self.topics.items()})
 
-    def _append(self, table: str, key: str, op: str, after: dict[str, object] | None, ts_ms: int) -> None:
+    def _append(
+        self,
+        table: str,
+        key: str,
+        op: str,
+        after: dict[str, object] | None,
+        ts_ms: int,
+        *,
+        before: dict[str, object] | None = None,
+    ) -> None:
         """Append one message with the key and the envelope of one change."""
         self._lsn += 1
         fields = [_field_schema(column, dtype) for column, dtype in SCHEMAS[table].items()]
         envelope = {
             "schema": {"fields": [{"field": "after", "fields": fields}]},
-            "payload": {"op": op, "after": after, "source": {"lsn": self._lsn, "ts_ms": ts_ms}},
+            "payload": {"op": op, "before": before, "after": after, "source": {"lsn": self._lsn, "ts_ms": ts_ms}},
         }
         message_key = {"payload": {CDC_KEYS[table]: key}}
         self.topics[topic_name(table)].append((json.dumps(message_key).encode(), json.dumps(envelope).encode()))

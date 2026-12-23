@@ -110,13 +110,13 @@ deployment {
 
       flux-ns = namespace 'Namespace flux-system' {
         flux = tool 'Flux' {
-          description 'Syncs a Git path into the cluster. It installs External Secrets today. The SRDP chart is planned (#38).'
+          description 'Syncs the leaf of its environment, with the Kustomizations infra and apps.'
         }
       }
 
       eso-ns = namespace 'Namespace external-secrets' {
         eso = tool 'External Secrets' {
-          description 'Creates the Secrets from the secret manager. The mapping is planned.'
+          description 'Reads Secret Manager through a ClusterSecretStore with a token that OpenTofu puts in the namespace.'
         }
       }
 
