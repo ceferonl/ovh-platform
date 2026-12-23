@@ -370,6 +370,135 @@ Java drukt `JAVA_TOOL_OPTIONS` bij de start af, en de placeholders `{{env:...}}`
 De SASL-regels uit `application.properties` bleven staan, en de rondgang werkte toch.
 Voor #105 is het eenvoudiger om de Kafka-regels in `application.properties` zelf door deze SSL-regels te vervangen.
 
+## Vraag 3: uitval en upgrade
+
+De upgrade van de managed Kafka van 4.2 naar 4.3 gaf geen verloren en geen dubbele berichten.
+Hij duurde 1440 seconden, van 20:26:32 tot 20:50:32 UTC, en geen client hoefde opnieuw te starten.
+Tijdens de upgrade gaf alleen de lokale Kafka Connect waarschuwingen, en elke waarschuwing herstelde zichzelf met een retry.
+
+### De meting
+
+`just kafka-spike-run probe-start` startte de lokale Postgres en Connect met de connector, en daarna vier probes.
+Een producer schrijft elke 100 ms een genummerd bericht op `spike.probe`, met `acks=all` en `enable.idempotence=true`.
+Een consumer leest `spike.probe` en telt de gaten en de herhalingen.
+De procedure `probe_tick` in de lokale Postgres verhoogt elke seconde `probe_seq` van rij 1, en een tweede consumer telt die wijzigingen op `spike.hr-cdc.public.employee`.
+Elk bericht en elke bronrij draagt de run-ID, en de consumers tellen alleen berichten van hun eigen run.
+
+Eerst draaide een proefrun van ongeveer twee minuten, run `20261223201801`, zonder upgrade:
+
+```text
+probe: {"sent":655,"received":655,"unique":655,"duplicates":0,"lost":0,"failed":0}
+cdc: {"sent":68,"received":68,"unique":68,"duplicates":0,"lost":0,"failed":0}
+```
+
+De echte run `20261223202101` liep van 20:21:19 tot 20:55:54 UTC.
+De run begon met een nulmeting van 5 minuten.
+Daarna liep de upgrade, tot `kafka-spike-bg-wait` 0 gaf.
+De run eindigde met een nameting van 5 minuten.
+`just kafka-spike-run probe-stop` gaf deze twee regels:
+
+```text
+probe: {"sent":20685,"received":20685,"unique":20685,"duplicates":0,"lost":0,"failed":0}
+cdc: {"sent":2068,"received":2068,"unique":2068,"duplicates":0,"lost":0,"failed":0}
+```
+
+De producer meldde voor geen enkel bericht een mislukte aflevering.
+De CDC-keten van Postgres via Debezium naar de consumer verloor geen wijziging en leverde er geen dubbel.
+De spike mat geen vertraging per bericht, dus een korte stilstand van een paar seconden valt buiten deze telling.
+
+### De route van de upgrade
+
+Vóór de upgrade toonde `just _kafka-spike-tofu plan` met `-var kafka_version=4.3` alleen een wijziging in place:
+
+```text
+  # ovh_cloud_project_database.kafka will be updated in-place
+  ~ resource "ovh_cloud_project_database" "kafka" {
+      ~ version                 = "4.2" -> "4.3"
+        # (19 unchanged attributes hidden)
+        # (5 unchanged blocks hidden)
+    }
+Plan: 0 to add, 1 to change, 0 to destroy.
+```
+
+De spike nam daarom de eerste route uit de spec, `just kafka-spike-bg kafka-spike-apply kafka_version=4.3`.
+De flavorwissel en de `maintenanceApply` waren niet nodig.
+De apply gaf `Modifications complete after 23m49s` en `Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`.
+`kafka-spike-bg-wait` gaf twee keer 75 en daarna 0, met `duration: 1440 s`.
+
+Een lus vroeg tijdens de upgrade ongeveer elke minuut de status van de dienst en van de nodes op.
+OVHcloud herstart de nodes niet op hun plaats.
+Het zet drie nieuwe nodes naast de oude en verwijdert de oude daarna één voor één:
+
+| Tijd (UTC) | Dienst | Nodes |
+|:---|:---|:---|
+| 20:27:01 | `UPDATING`, versie 4.2 | 3 oud `READY` |
+| 20:27:45 | `UPDATING`, versie 4.3 | 3 oud `READY` |
+| 20:33:55 | `UPDATING` | eerste oude node `DELETING` |
+| 20:37:00 | `UPDATING` | 2 oud `READY`, 1 oud `DELETING`, 3 nieuw `UPDATING` |
+| 20:39:18 | `UPDATING` | tweede oude node `DELETING` |
+| 20:44:16 | `UPDATING` | derde oude node `DELETING` |
+| 20:48:24 | `UPDATING` | 2 nieuw `READY`, 1 nieuw `UPDATING` |
+| 20:49:30 | `UPDATING` | 3 nieuw `READY` |
+| 20:50:36 | `READY`, versie 4.3 | 3 nieuw `READY` |
+
+Het veld `version` stond al op 4.3 voordat er een node was vervangen.
+Na de upgrade hebben alle drie de nodes een nieuw ID.
+Eén nieuwe node verdween tussen 20:37:00 en 20:38:10 uit de lijst en kreeg een opvolger met een ander ID, zonder melding in de API.
+De bootstrap-host, de CA en de certificaten van de gebruikers bleven bruikbaar, want de clients draaiden met hun oude instellingen door.
+`kafka-spike-apply` schreef na de upgrade de sleutelbestanden en `spike.env` opnieuw, en de clients hadden die nieuwe bestanden niet nodig.
+
+### De fouten bij de clients
+
+De drie Python-containers met `confluent-kafka` 2.16.2 schreven na de installatie van hun pakketten geen enkele regel in hun log.
+Het script zet geen `error_cb` en geen `debug`, dus librdkafka meldt alleen wat het zelf als fout naar stderr schrijft.
+Er kwam geen fout, geen time-out en geen mislukte aflevering.
+
+De lokale Kafka Connect, met de clients van Kafka 4.4.0, gaf tijdens de upgrade 0 regels `ERROR` en 10 regels `WARN`.
+Alle tien gingen over `NOT_LEADER_OR_FOLLOWER`, telkens een paar regels per verhuizing van een partitieleider:
+
+```text
+[2026-12-23 20:31:50,990] WARN [Producer clientId=connector-producer-spike-local-20261223202101-0] Got error produce response with correlation id 639 on topic-partition spike.hr-cdc.public.employee-0, retrying (2147483646 attempts left). Error: NOT_LEADER_OR_FOLLOWER (org.apache.kafka.clients.producer.internals.Sender)
+[2026-12-23 20:33:16,907] WARN [Producer clientId=spike-connect-offsets] Got error produce response with correlation id 23 on topic-partition spike.connect-offsets-16, retrying (2147483646 attempts left). Error: NOT_LEADER_OR_FOLLOWER (org.apache.kafka.clients.producer.internals.Sender)
+```
+
+Die waarschuwingen kwamen om 20:31:50, 20:33:16, 20:41:50, 20:43:17 en 20:45:20 UTC.
+Op `INFO` meldde Connect een `NOT_COORDINATOR` van de groepscoördinator om 20:32:55, en een verbroken verbinding met node 2 om 20:36:18, node 1 om 20:41:28 en node 3 om 20:46:28.
+Twee verzoeken om metadata liepen tegen de time-out van 30 seconden, om 20:40:41 en 20:48:15.
+De worker begon geen rebalance en herstartte de connector en de taak niet.
+De hele logs staan geredigeerd in `~/.config/srdp-hhs/kafka-spike-logs/probe-20261223202101-*.log` op de Beelink.
+
+De managed Kafka Connect had tijdens de upgrade geen connector, dus de spike mat zijn gedrag bij uitval niet.
+De spike mat ook geen uitval van een node buiten een upgrade, want OVHcloud biedt daar geen knop voor.
+
+## Vraag 4: kosten en upgrade
+
+Het kleinste plan voor Kafka dat `kafka-spike-availability` in RBX toonde, is `production` met 3 nodes `b3-8`.
+Dat kost € 0,2782 per node per uur, dus € 0,8346 per uur en € 609,26 per 730 uur, zonder btw.
+Een kleiner plan voor Kafka, zoals `essential` of `business`, of een kleinere flavor stond niet in de lijst.
+De managed Kafka Connect kost in het kleinste plan, `discovery` `b3-8`, € 146,66 per 730 uur.
+Kafka met Connect komt zo op € 755,92 per maand, zonder opslag en verkeer.
+De sectie Kosten onder Opzet geeft de hele tabel.
+
+De upgrade van een kleine versie kost de beheerder één regel in de tfvars en één `tofu apply`.
+OpenTofu ziet de upgrade als een wijziging in place, en OVHcloud doet de rest zonder onderhoudsvenster.
+De upgrade duurde 24 minuten en de clients merkten niets dat een herstart vroeg.
+Van uiterlijk 20:37:00 tot minstens 20:44:16 UTC had de dienst meer dan drie nodes.
+Of OVHcloud die extra nodes rekent, toont pas de factuur, en `kafka-spike-cost` rekent alleen met drie nodes.
+Na de upgrade gaf `kafka-spike-cost` deze schatting voor de eerste twee uur:
+
+```text
+kafka production b3-8 nodes=3 hours=2 EUR 1.67
+kafkaConnect discovery b3-8 nodes=1 hours=2 EUR 0.40
+postgresql essential db1-4 nodes=1 hours=2 EUR 0.15
+total: EUR 2.22
+```
+
+De lijst van `kafka-spike-availability` toont dat OVHcloud een oude versie uit de verkoop neemt.
+Kafka 4.1 stond op `END_OF_SALE`, terwijl 3.9, 4.2 en 4.3 `STABLE` waren.
+Een platform op managed Kafka moet dus elke paar maanden een kleine versie ophogen.
+Deze spike laat zien dat die stap met OpenTofu werkt.
+De spike testte geen upgrade van een grote versie, en geen terugkeer naar een oudere versie.
+
 ## Aan en uit
 
 | Recept | Exitcode | Duur |
@@ -381,6 +510,10 @@ Voor #105 is het eenvoudiger om de Kafka-regels in `application.properties` zelf
 | `just kafka-spike-run local`, run `20261223200050` | 0 | 130 s |
 | `just kafka-spike-run managed`, run `20261223200702` | 1 | 262 s |
 | `just kafka-spike-run managed`, run `20261223201236` | 0 | 81 s |
+| `just kafka-spike-run probe-start`, proefrun `20261223201801` | 0 | 20 s |
+| `just kafka-spike-run probe-start`, run `20261223202101` | 0 | 18 s |
+| `just kafka-spike-apply kafka_version=4.3`, upgrade | 0 | 1440 s |
+| `just kafka-spike-run probe-stop`, run `20261223202101` | 0 | 67 s |
 
 `kafka-spike-access` maakte de client en de policy elk in minder dan één seconde.
 `kafka-spike-apply` draaide in een eigen user-unit via `just kafka-spike-bg`, en `just kafka-spike-bg-wait` gaf eerst 75 en daarna 0.
@@ -419,3 +552,12 @@ De parser in `spike.py` zocht alleen `payload.after`, en de managed Connect schr
 Sinds commit `5b1dbbb` leest de parser ook een envelop zonder schema, met een test.
 Run 2 toonde de fix en gaf `OK` op alle stappen.
 De terugval-VM en een extra uitgaand adres voor Connect waren niet nodig.
+
+### Fase 4
+
+De probe draait in drie containers van het Compose-project `kafka-spike`, naast de lokale Postgres en Connect.
+`probe-start` laat het project na een geslaagde start staan, en `probe-stop` haalt het weg.
+De upgrade draaide in een eigen user-unit via `just kafka-spike-bg`, terwijl de probe doorliep.
+Kafka, Connect en Postgres draaien na fase 4 door, met Kafka op versie 4.3.
+Na de run stond er lokaal geen container, geen volume en geen user-unit van de spike meer.
+Fase 4 vond geen fout in een recept.
