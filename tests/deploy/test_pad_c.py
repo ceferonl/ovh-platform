@@ -555,6 +555,8 @@ def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
     args, _, stdin = line.partition(" stdin=")
     assert stdin == CA_JSON
     assert f"{sandbox.cfg}/ovhcloud-padc-dns.secrets" in args
+    assert f"{sandbox.cfg}/entra.secrets" in args
+    assert f"{sandbox.cfg}/entra-user.secrets" in args
     assert "-m srdp.setup.okms_secrets dev " in args
     assert f"client={APPLY_ID} okms=okms-test other=||| ieso=" in args
     assert "fake-ca" not in args + result.stdout + result.stderr

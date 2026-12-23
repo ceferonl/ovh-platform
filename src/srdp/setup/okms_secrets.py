@@ -1,7 +1,8 @@
-"""Fill the OVHcloud Secret Manager of one pad C environment with the platform secrets, its DNS key and the OpenTofu values.
+"""Fill the OVHcloud Secret Manager of one pad C environment with the platform secrets, its DNS key, the Entra values and the OpenTofu values.
 
 Each Kubernetes Secret from ``deploy/secrets.toml`` is one OKMS secret on ``srdp/<secret>``, with its
-keys as data fields. A value that exists is never replaced. The DNS key is overwritten from the hub file.
+keys as data fields. A value that exists is never replaced. The DNS key and the Entra values come from local
+files and are overwritten when the stored data differs.
 The OpenTofu paths come as the JSON of the ``okms_secrets`` output on stdin, and each one is written with its
 full data when the stored data differs. Every path is read before the first write, so a failed read writes nothing.
 
@@ -28,6 +29,14 @@ logger = logging.getLogger(__name__)
 SKIPPED_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader", "srdp-garage"})
 SKIPPED_KEYS = frozenset({("srdp-oauth2-proxy", "client-id"), ("srdp-oauth2-proxy", "client-secret")})
 DNS_PATH = "srdp/srdp-external-dns"
+ENTRA_PATH = "srdp/srdp-entra"
+ENTRA_FIELDS = {
+    "tenant-id": "ENTRA_TENANT_ID",
+    "client-id": "ENTRA_CLIENT_ID_ZITADEL",
+    "client-secret": "ENTRA_CLIENT_SECRET_ZITADEL",
+    "hr-demo-user": "ENTRA_USER_HR_DEMO",
+}
+ENTRA_USER_KEY = "ENTRA_USER_HR_DEMO"
 TOKEN_URL = "https://www.ovh.com/auth/oauth2/token"  # noqa: S105
 REQUEST_TIMEOUT_SECONDS = 30
 REQUIRED_TOFU_PATHS = frozenset(
@@ -142,6 +151,34 @@ def read_dns_key(path: Path, env: str) -> dict[str, str]:
             msg = f"{name} missing in {path}"
             raise ValueError(msg)
     return {field: lines[name].strip() for field, name in names.items()}
+
+
+def read_entra_files(entra_file: Path, user_file: Path) -> dict[str, str]:
+    """Read the Entra values for ``srdp-entra`` from two local files.
+
+    Args:
+        entra_file: The file with the tenant ID and the Zitadel client ID and secret.
+        user_file: The file with the Entra user of the HR demo.
+
+    Returns:
+        The value of each field in ``ENTRA_FIELDS``.
+
+    Raises:
+        ValueError: If a file does not exist, or a key is missing or empty. The message names the file
+            and the key only.
+    """
+    values: dict[str, str] = {}
+    for field, key in ENTRA_FIELDS.items():
+        path = user_file if key == ENTRA_USER_KEY else entra_file
+        if not path.is_file():
+            msg = f"{path} missing"
+            raise ValueError(msg)
+        lines = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
+        if not lines.get(key, "").strip():
+            msg = f"{key} missing in {path}"
+            raise ValueError(msg)
+        values[field] = lines[key].strip()
+    return values
 
 
 def read_tofu_secrets(text: str) -> dict[str, dict[str, object]]:
@@ -278,27 +315,27 @@ def fetch_token(
 def run(
     store: SecretStore,
     specs: tuple[LocalSecret, ...],
-    dns_key: dict[str, str],
+    files: Mapping[str, Mapping[str, object]],
     tofu: Mapping[str, Mapping[str, object]],
 ) -> list[str]:
-    """Read every path, then fill the platform, DNS and OpenTofu paths, and log the paths and field names.
+    """Read every path, then fill the platform, local file and OpenTofu paths, and log the paths and field names.
 
     Args:
         store: The secret store.
         specs: The credentials from ``deploy/secrets.toml``.
-        dns_key: The DNS key as ``client-id`` and ``client-secret``.
+        files: The data per path that comes from local files, such as the DNS key and the Entra values.
         tofu: The data per OpenTofu path.
 
     Returns:
         The paths that were written.
     """
     wanted = _platform_paths(specs)
-    snapshot = {path: store.read(path) for path in (*wanted, DNS_PATH, *tofu)}
+    snapshot = {path: store.read(path) for path in (*wanted, *files, *tofu)}
     view = _ReadAhead(store, snapshot)
     written = sync_platform_secrets(view, specs)
     for path in written:
         logger.info("wrote %s with keys %s", path, ", ".join(s.key for s in wanted[path]))
-    for path, data in {DNS_PATH: dns_key, **tofu}.items():
+    for path, data in {**files, **tofu}.items():
         if put_data(view, path, data):
             logger.info("wrote %s with keys %s", path, ", ".join(data))
             written.append(path)
@@ -306,14 +343,15 @@ def run(
 
 
 def main(argv: list[str]) -> None:
-    """Fill Secret Manager for ``argv = [env, dns_file]``, the ``okms_secrets`` JSON on stdin and the environment."""
+    """Fill Secret Manager for ``argv = [env, dns_file, entra_file, user_file]``, the ``okms_secrets`` JSON on stdin and the environment."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    env, dns_file = argv
+    env, dns_file, entra_file, user_file = argv
     tofu = read_tofu_secrets(sys.stdin.read())
     dns_key = read_dns_key(Path(dns_file), env)
+    entra = read_entra_files(Path(entra_file), Path(user_file))
     token = fetch_token(os.environ["OVH_CLIENT_ID"], os.environ["OVH_CLIENT_SECRET"])
     store = OkmsClient(os.environ["OKMS_REST_ENDPOINT"], os.environ["OKMS_ID"], token)
-    run(store, load_secrets(), dns_key, tofu)
+    run(store, load_secrets(), {DNS_PATH: dns_key, ENTRA_PATH: entra}, tofu)
 
 
 if __name__ == "__main__":
