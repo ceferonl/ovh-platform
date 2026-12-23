@@ -17,6 +17,7 @@ Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 | Toegang tot de opslag | Eén schrijf- en één leessleutel | Tijdelijke toegang per tabel, uitgegeven door de catalogus | Een gelekte sleutel opent dan minder | Lukt nog niet met DuckDB op OVHcloud (spike #94). OVHcloud gaf Lakekeeper geen tijdelijke sleutels, en DuckDB kan geen remote signing. PyIceberg kan dat wel. Vervolg in spike #164 |
 | Wijzigingen uit de bron | Debezium tot en met Silver, en Gold op `mutatiedatum` | Debezium tot en met Gold | Een verwijderd record verdwijnt dan ook uit Gold en de API | Tot en met Silver getest in #102. De rest staat in #150 |
 | Opslag voor de API | DuckDB rechtstreeks op DuckLake | Een PostgreSQL-ODS naast Gold | Veel gelijktijdige aanroepen, en los van analytische verwerking | Gepland in #96 |
+| Vorige stand van het rapport | DuckLake time travel op de snapshots van `platinum.fte_per_ou`, ten hoogste 144 versies terug | Een historietabel, of een retentie van snapshots die het rapport nodig heeft als het platform snapshots opruimt | Een opruiming van snapshots wist de vorige stand, en een historietabel bewaart hem los van de opslag van de tabel | Getest in #145 met een fixture op DuckLake. Een historietabel is niet gebouwd |
 | Semantische laag | Geen | Definities in het platform, bijvoorbeeld met Cube Core | Elke BI-tool gebruikt dan dezelfde definitie | Spike #155 |
 
 ## Integratie
