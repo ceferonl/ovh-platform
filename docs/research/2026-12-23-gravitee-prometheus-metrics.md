@@ -67,6 +67,23 @@ Dat is niet geverifieerd.
 De live scrape in Task 5 op de Beelink-stack met de gedeployde API's `/oeapi` en `/v2/oeapi` bevestigt of er een API-label is.
 Staat daar toch een API-label, dan vervalt de afleiding uit `path` en wordt dat label `API_LABEL`.
 
+### Uitkomst van de live scrape
+
+Op 2026-12-23 schraapte Prometheus de gateway op de Beelink-stack, met commit `c1eeaf4` en beide API-versies gedeployd.
+Ook met gedeployde API's heeft `http_server_requests_total` geen API-label.
+De labels zijn `application`, `code`, `method`, `path`, `exported_instance`, `instance` en `job`.
+Prometheus hernoemt het label `instance` van Gravitee naar `exported_instance`, omdat het eigen targetlabel `instance` voorgaat.
+Het label `path` bevat het volledige pad van het verzoek, met het contextpad ervoor.
+De live waarden zijn `/oeapi/persons` en `/v2/oeapi/persons`.
+De gateway telt ook de scrape zelf, met `path="/_node/metrics/prometheus"`.
+Het filter op `path` in het dashboard houdt die reeks buiten de panels.
+De afleiding van `api` uit `path` blijft dus nodig en klopt met de live waarden.
+
+Gravitee maakt een reeks pas bij het eerste verzoek met die combinatie van pad en statuscode.
+Het eerste monster van zo'n reeks bevat dus al de volledige telling.
+`rate` en `increase` zien daarin geen toename, zodat de eerste aanroepen na een herstart van de gateway niet in de panels verschijnen.
+De aanroepen daarna verschijnen wel.
+
 ## Keuze
 
 Regel B: er is alleen een padlabel naast het statuslabel.

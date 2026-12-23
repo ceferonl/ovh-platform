@@ -78,6 +78,10 @@ Zo wek je fouten op voor het panel `Errors per status code`.
 3. Open het dashboard en wacht tot Prometheus de metrics heeft geschraapt.
    Dat duurt maximaal 15 seconden.
 
+Na een herstart van de gateway verschijnen de eerste aanroepen per pad en statuscode niet in de panels.
+De gateway maakt een reeks pas bij de eerste aanroep, dus Prometheus ziet in die reeks geen toename.
+Herhaal stap 1 en 2 na de eerste scrape, zodat de panels de fouten tonen.
+
 De tabel bij "Een aanroep via de gateway" toont alle aanroepen en hun antwoorden.
 Prometheus heeft geen alerting en bewaart geen gegevens ouder dan 24 uur.
 
