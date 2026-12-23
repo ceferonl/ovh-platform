@@ -122,6 +122,7 @@ QUERY_RESULT_TEXT = {
 LAYER_QUERIES = ("Q2", "Q3", "Q4")
 DUCKDB_NEW_NOTEBOOK = "/notebooks/create"
 DUCKDB_ADD_CELL = "Add Cell"
+DUCKDB_EMPTY_NOTEBOOK = "Or give me an empty notebook"
 DUCKDB_EXPLORER_TOGGLE = "toggle-object-explorer"
 DUCKDB_COLLAPSE_INSPECTOR = "Collapse inspector"
 DUCKDB_EDITOR = ".cm-content"
@@ -496,10 +497,18 @@ class DuckDbScreen:
         self._url = url
 
     def open(self) -> None:
-        """Create a notebook with one cell and hide the object explorer."""
+        """Create a notebook with one cell and hide the object explorer.
+
+        A DuckDB UI without any notebook shows its welcome page, and then the page creates the empty notebook.
+        """
         page = self._screen.page
         page.goto(f"{self._url}{DUCKDB_NEW_NOTEBOOK}", timeout=SCREEN_TIMEOUT_MS)
-        page.get_by_text(DUCKDB_ADD_CELL).first.click(timeout=SCREEN_TIMEOUT_MS)
+        add_cell = page.get_by_text(DUCKDB_ADD_CELL).first
+        empty_notebook = page.get_by_text(DUCKDB_EMPTY_NOTEBOOK).first
+        add_cell.or_(empty_notebook).first.wait_for(timeout=SCREEN_TIMEOUT_MS)
+        if empty_notebook.is_visible():
+            empty_notebook.click(timeout=SCREEN_TIMEOUT_MS)
+        add_cell.click(timeout=SCREEN_TIMEOUT_MS)
         page.get_by_test_id(DUCKDB_EXPLORER_TOGGLE).first.click(timeout=SCREEN_TIMEOUT_MS)
         page.locator(DUCKDB_EDITOR).first.wait_for(timeout=SCREEN_TIMEOUT_MS)
 
