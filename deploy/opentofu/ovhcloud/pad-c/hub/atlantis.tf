@@ -272,7 +272,19 @@ locals {
     })
   }
 
+  atlantis_nftables = templatefile("${path.module}/../templates/nftables.conf.tftpl", {
+    rules = concat(
+      length(var.github_hook_cidrs) > 0 ? [
+        { comment = "GitHub webhook over HTTPS", protocol = "tcp", port = 443, sources = var.github_hook_cidrs },
+      ] : [],
+      [
+        { comment = "SSH of the operator", protocol = "tcp", port = 22, sources = [var.operator_ssh_cidr] },
+      ],
+    )
+  })
+
   atlantis_cloud_init = templatefile("${path.module}/templates/atlantis-cloud-init.yaml.tftpl", {
+    nftables_ruleset = local.atlantis_nftables
     atlantis_version = local.atlantis_version
     atlantis_sha256  = local.atlantis_sha256
     tofu_version     = local.tofu_version
@@ -308,7 +320,7 @@ locals {
 }
 
 resource "ovh_cloud_security_group" "atlantis" {
-  for_each = local.atlantis_enabled_servers
+  for_each = var.security_groups_enabled ? local.atlantis_enabled_servers : {}
 
   service_name = var.hub_service_name
   region       = var.hub_region
@@ -345,25 +357,19 @@ resource "ovh_cloud_security_group" "atlantis" {
       },
     ],
   )
-
-  lifecycle {
-    precondition {
-      condition     = length(var.github_hook_cidrs) > 0
-      error_message = "atlantis_enabled needs github_hook_cidrs, or no webhook reaches the server."
-    }
-  }
 }
 
 resource "ovh_cloud_instance" "atlantis" {
   for_each = local.atlantis_enabled_servers
 
-  service_name       = var.hub_service_name
-  region             = var.hub_region
-  name               = "srdp-hhs-atlantis-${each.key}"
-  flavor_id          = try(local.headscale_flavor_ids[0], null)
-  image_id           = try(local.headscale_image_ids[0], null)
-  ssh_key_name       = ovh_cloud_ssh_key.operator.name
-  security_group_ids = [ovh_cloud_security_group.atlantis[each.key].id]
+  service_name = var.hub_service_name
+  region       = var.hub_region
+  name         = "srdp-hhs-atlantis-${each.key}"
+  flavor_id    = try(local.headscale_flavor_ids[0], null)
+  image_id     = try(local.headscale_image_ids[0], null)
+  ssh_key_name = ovh_cloud_ssh_key.operator.name
+  # null gives the group default, [] would accept no inbound traffic at all.
+  security_group_ids = var.security_groups_enabled ? [ovh_cloud_security_group.atlantis[each.key].id] : null
   user_data          = base64encode(local.atlantis_cloud_init)
 
   networks = [{
@@ -373,6 +379,11 @@ resource "ovh_cloud_instance" "atlantis" {
   # No prevent_destroy: the switch must be able to remove the VM.
   lifecycle {
     ignore_changes = [user_data, image_id, ssh_key_name]
+
+    precondition {
+      condition     = length(var.github_hook_cidrs) > 0
+      error_message = "atlantis_enabled needs github_hook_cidrs, or no webhook reaches the server."
+    }
 
     precondition {
       condition     = contains(keys(var.github_apps), each.key)

@@ -33,36 +33,31 @@ variables {
   traefik_host   = "auth.dev.example.invalid"
 }
 
-run "stage_0_has_no_dhcp" {
+run "stage_0_has_own_subnet_with_dhcp" {
   command = plan
 
   assert {
-    condition     = ovh_cloud_network_private_vrack_subnet.netproef.dhcp_enabled == false
-    error_message = "DHCP must stay off before stage 4."
+    condition     = ovh_cloud_network_private_vrack.netproef.vlan_id == 10 && ovh_cloud_network_private_vrack_subnet.netproef.cidr == "10.10.16.0/20"
+    error_message = "The network must be VLAN 10 with the subnet 10.10.16.0/20."
   }
 
   assert {
-    condition     = ovh_cloud_network_private_vrack_subnet.netproef.gateway_ip == "10.10.15.1"
-    error_message = "The demo subnet must not take 10.10.0.1, the gateway of dev."
+    condition     = ovh_cloud_network_private_vrack_subnet.netproef.dhcp_enabled == true && ovh_cloud_network_private_vrack_subnet.netproef.gateway_ip == "10.10.16.1"
+    error_message = "DHCP must be on from stage 0, with gateway 10.10.16.1."
   }
 
   assert {
-    condition     = ovh_cloud_network_private_vrack_subnet.netproef.allocation_pools == tolist([{ start = "10.10.15.10", end = "10.10.15.60" }])
-    error_message = "The demo pool must be 10.10.15.10-10.10.15.60."
+    condition     = ovh_cloud_network_private_vrack_subnet.netproef.allocation_pools == tolist([{ start = "10.10.16.10", end = "10.10.16.60" }])
+    error_message = "The demo pool must be 10.10.16.10-10.10.16.60."
   }
 
   assert {
-    condition     = ovh_cloud_network_private_vrack.netproef.vlan_id == 10 && ovh_cloud_network_private_vrack_subnet.netproef.cidr == "10.10.0.0/20"
-    error_message = "The network must be VLAN 10 with the subnet of dev."
-  }
-
-  assert {
-    condition     = length(ovh_cloud_instance.probe) + length(ovh_cloud_loadbalancer.netproef) + length(ovh_cloud_gateway.netproef) == 0
-    error_message = "Stage 0 creates the network only."
+    condition     = length(ovh_cloud_gateway.netproef) + length(ovh_cloud_instance.probe) + length(ovh_cloud_project_user.console) + length(ovh_cloud_network_private_vrack_subnet.link) == 0
+    error_message = "Stage 0 creates the network and its subnet only."
   }
 }
 
-run "stage_1_pins_vm_address" {
+run "stage_1_adds_gateway" {
   command = plan
 
   variables {
@@ -70,27 +65,17 @@ run "stage_1_pins_vm_address" {
   }
 
   assert {
-    condition     = length(ovh_cloud_instance.probe) == 1 && ovh_cloud_instance.probe[0].flavor_id == "flavor-d2-2"
-    error_message = "Stage 1 creates one d2-2 VM."
+    condition     = length(ovh_cloud_gateway.netproef) == 1 && ovh_cloud_gateway.netproef[0].external_gateway.model == "S"
+    error_message = "Stage 1 adds one gateway of model S."
   }
 
   assert {
-    condition     = length(ovh_cloud_instance.probe[0].networks) == 1 && ovh_cloud_instance.probe[0].networks[0].ip == "10.10.15.10"
-    error_message = "The VM has one private interface on 10.10.15.10."
-  }
-
-  assert {
-    condition     = ovh_cloud_instance.probe[0].image_id == "image-ubuntu"
-    error_message = "The VM boots Ubuntu 24.04."
-  }
-
-  assert {
-    condition     = length(ovh_cloud_loadbalancer.netproef) == 0 && ovh_cloud_network_private_vrack_subnet.netproef.dhcp_enabled == false
-    error_message = "Stage 1 adds no load balancer and keeps DHCP off."
+    condition     = length(ovh_cloud_instance.probe) + length(ovh_cloud_network_private_vrack_subnet.link) == 0
+    error_message = "Stage 1 adds no VM and no port in the subnet of dev."
   }
 }
 
-run "stage_2_lb_targets_dev_nodeport" {
+run "stage_2_vm_takes_dhcp_address" {
   command = plan
 
   variables {
@@ -98,80 +83,70 @@ run "stage_2_lb_targets_dev_nodeport" {
   }
 
   assert {
-    condition     = ovh_cloud_loadbalancer.netproef[0].network.ip == "10.10.15.20" && ovh_cloud_loadbalancer.netproef[0].flavor_name == "SMALL"
-    error_message = "The load balancer is SMALL with its VIP on 10.10.15.20."
+    condition     = length(ovh_cloud_instance.probe) == 1 && ovh_cloud_instance.probe[0].flavor_id == "flavor-d2-2" && ovh_cloud_instance.probe[0].image_id == "image-ubuntu"
+    error_message = "Stage 2 creates one d2-2 VM with Ubuntu 24.04."
   }
 
   assert {
-    condition     = ovh_cloud_loadbalancer_pool_member.dev_node[0].address == "10.10.1.199" && ovh_cloud_loadbalancer_pool_member.dev_node[0].protocol_port == 30080
-    error_message = "The member is the dev node on NodePort 30080."
+    condition     = length(ovh_cloud_instance.probe[0].networks) == 1 && ovh_cloud_instance.probe[0].networks[0].ip == null
+    error_message = "The VM has one private interface without a pinned address."
   }
 
   assert {
-    condition     = length(ovh_cloud_gateway.netproef) == 0
-    error_message = "Stage 2 adds no gateway."
+    condition     = length(ovh_cloud_project_user.console) == 1 && length(ovh_cloud_network_private_vrack_subnet.link) == 0
+    error_message = "Stage 2 adds the console reader and no port in the subnet of dev."
   }
 }
 
-run "stage_3_adds_gateway" {
-  command = plan
+run "stage_3_adds_link_port" {
+  # apply on the mock provider, because the subnet IDs are unknown in a plan.
+  command = apply
 
   variables {
     stage = 3
   }
 
   assert {
-    condition     = length(ovh_cloud_gateway.netproef) == 1 && ovh_cloud_gateway.netproef[0].external_gateway.model == "S"
-    error_message = "Stage 3 adds one gateway of model S."
+    condition     = ovh_cloud_network_private_vrack_subnet.link[0].cidr == "10.10.0.0/20" && ovh_cloud_network_private_vrack_subnet.link[0].gateway_ip == "10.10.15.1" && ovh_cloud_network_private_vrack_subnet.link[0].dhcp_enabled == false
+    error_message = "The link subnet is the subnet of dev with gateway 10.10.15.1 and DHCP off."
   }
 
   assert {
-    condition     = ovh_cloud_network_private_vrack_subnet.netproef.dhcp_enabled == false
-    error_message = "DHCP stays off in stage 3."
+    condition     = ovh_cloud_network_private_vrack_subnet.link[0].allocation_pools == tolist([{ start = "10.10.15.10", end = "10.10.15.60" }])
+    error_message = "The link pool must be 10.10.15.10-10.10.15.60."
+  }
+
+  assert {
+    condition     = ovh_cloud_gateway.netproef[0].subnet_ids == tolist([ovh_cloud_network_private_vrack_subnet.netproef.id, ovh_cloud_network_private_vrack_subnet.link[0].id])
+    error_message = "The gateway has a port in both subnets."
+  }
+
+  assert {
+    condition     = length(ovh_cloud_instance.probe) == 1
+    error_message = "Stage 3 keeps the VM."
   }
 }
 
-run "stage_4_turns_dhcp_on" {
+run "stage_4_is_rejected" {
   command = plan
 
   variables {
     stage = 4
   }
 
-  assert {
-    condition     = ovh_cloud_network_private_vrack_subnet.netproef.dhcp_enabled == true
-    error_message = "Stage 4 turns DHCP on."
-  }
-
-  assert {
-    condition     = ovh_cloud_network_private_vrack_subnet.netproef.allocation_pools == tolist([{ start = "10.10.15.10", end = "10.10.15.60" }])
-    error_message = "Stage 4 keeps the demo pool."
-  }
-}
-
-run "stage_5_is_rejected" {
-  command = plan
-
-  variables {
-    stage = 5
-  }
-
   expect_failures = [var.stage]
 }
 
-run "fixed_addresses_inside_pool" {
+run "link_gateway_outside_link_pool" {
   command = plan
 
   assert {
-    condition = alltrue([
-      for ip in [local.vm_ip, local.lb_vip] :
-      startswith(ip, "10.10.15.") && tonumber(split(".", ip)[3]) >= 10 && tonumber(split(".", ip)[3]) <= 60 && ip != local.gateway_ip
-    ])
-    error_message = "The VM and the VIP lie inside the demo pool and differ from the gateway."
+    condition     = cidrhost("${local.link_gateway_ip}/20", 0) == cidrhost(local.link_cidr, 0)
+    error_message = "link_gateway_ip must lie inside link_cidr."
   }
 
   assert {
-    condition     = contains(local.arp_targets, local.gateway_ip) && contains(local.arp_targets, local.lb_vip) && !contains(local.arp_targets, local.vm_ip) && length(local.arp_targets) == 51
-    error_message = "The ARP check covers the gateway and the pool, and skips the own address."
+    condition     = startswith(local.link_pool.start, "10.10.15.") && startswith(local.link_pool.end, "10.10.15.") && tonumber(split(".", local.link_gateway_ip)[3]) < tonumber(split(".", local.link_pool.start)[3])
+    error_message = "link_gateway_ip must lie before link_pool."
   }
 }

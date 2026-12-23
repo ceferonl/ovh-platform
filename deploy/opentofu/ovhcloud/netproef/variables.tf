@@ -1,11 +1,11 @@
 variable "stage" {
-  description = "Trial stage: 0 network, 1 VM, 2 load balancer, 3 gateway, 4 DHCP. A lower stage removes the resources of the higher stages."
+  description = "Trial stage: 0 network, 1 gateway, 2 VM, 3 port in the subnet of dev. A lower stage removes the resources of the higher stages."
   type        = number
   default     = 0
 
   validation {
-    condition     = contains([0, 1, 2, 3, 4], var.stage)
-    error_message = "stage must be 0, 1, 2, 3 or 4."
+    condition     = contains([0, 1, 2, 3], var.stage)
+    error_message = "stage must be 0, 1, 2 or 3."
   }
 }
 
@@ -25,7 +25,7 @@ variable "postgres_port" {
 }
 
 variable "target_node_ip" {
-  description = "Private IPv4 address of the dev node behind the trial load balancer."
+  description = "Private IPv4 address of a dev node with the Traefik NodePort."
   type        = string
 }
 

@@ -442,11 +442,28 @@ def secret_value(namespace: str, name: str, key: str) -> str | None:
 
 
 def gated_hosts(namespace: str) -> list[str]:
-    """Return the hosts of the chart's oauth2-proxy routes, the hosts behind the login."""
+    """Return the hosts behind the login, without duplicates.
+
+    These are the hosts of ``auth-routes-ingress``, followed by the hosts of every
+    Ingress in the namespace with the label ``srdp-oauth2-callback=true``.
+
+    Raises:
+        RuntimeError: When a kubectl call fails.
+    """
     result = _kubectl("get", "ingress", "auth-routes-ingress", "--namespace", namespace, "--output", "json")
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
-    return [rule["host"] for rule in json.loads(result.stdout)["spec"]["rules"]]
+    hosts = [rule["host"] for rule in json.loads(result.stdout)["spec"]["rules"]]
+    labelled = _kubectl(
+        "get", "ingress", "--namespace", namespace, "--selector", "srdp-oauth2-callback=true", "--output", "json"
+    )
+    if labelled.returncode != 0:
+        raise RuntimeError(labelled.stderr.strip())
+    for item in json.loads(labelled.stdout)["items"]:
+        for rule in item["spec"]["rules"]:
+            if rule["host"] not in hosts:
+                hosts.append(rule["host"])
+    return hosts
 
 
 def _zitadel_ready(auth_url: str) -> bool:
