@@ -273,7 +273,7 @@ Zo kunnen de doorloop en de uitkomst slagen zonder #144.
 De query's staan hier om te plakken.
 Q1 en Q4 zijn dezelfde query.
 Een reset laat de CDC-topics staan, dus goud en zilver bouwen ook de versies van eerdere doorlopen opnieuw op.
-Q1 tot en met Q4 tonen daarom alleen de versies sinds de laatste create van het contract.
+Q1 tot en met Q4 tonen daarom alleen de versies sinds de laatste create of snapshot (`c` of `r`) van het contract.
 
 ```sql
 -- Q1 (DP-1) en Q4 (DP-4)
@@ -329,7 +329,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 | Scherm of commando | Dagster, start `hhs_hr_chain_job` ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd |
 | Wat de kijker ziet | De assets lopen van brons naar platinum en de run eindigt in `SUCCESS` |
 | Wat de presentator zegt | Wij starten de keten met de hand. Het run-id van deze run volgt de wijziging tot het einde van de demo. |
-| Terugval | Toont Q2 geen `u`, wacht dan 30 seconden.<br>Start de job daarna opnieuw.<br>Faalt de run, start de job dan één keer opnieuw en vertel intussen DP-5. |
+| Terugval | Toont Q2 na de run geen `u`, wacht dan 30 seconden.<br>Start de job daarna opnieuw.<br>Faalt de run, start de job dan één keer opnieuw en vertel intussen DP-5. |
 
 #### DP-4 De wijziging door de lagen
 
@@ -578,14 +578,14 @@ De licenties zijn op 23-12-2026 opgevraagd bij de GitHub-API voor de repository 
 | DuckDB en DuckLake | 1 | open source, MIT |
 | Polars | 1 | open source, MIT |
 | PostgreSQL | 1, 2, 3 | open source, PostgreSQL License (de GitHub-API herkent de licentie niet) |
+| Debezium | 1, 3 | open source, Apache 2.0 |
+| Apache Kafka | 1, 3 | open source, Apache 2.0 |
 | Marquez en OpenLineage | 1 | open source, Apache 2.0 |
 | Streamlit (het HR-rapport) | 1 | open source, Apache 2.0 |
 | FastAPI (de OEAPI-router) | 2 | open source, MIT |
 | Gravitee APIM, Community Edition | 2 | open source, Apache 2.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
 | Prometheus | 2 | open source, Apache 2.0 |
 | Grafana | 2 | open source, AGPL 3.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
-| Apache Kafka | 3 | open source, Apache 2.0 |
-| Debezium | 3 | open source, Apache 2.0 |
 | Apache Camel | 3 | open source, Apache 2.0; draait voor de SOAP-koppeling, en de CSV-levering is gepland in #98 |
 | Zitadel | alle | open source, AGPL 3.0 |
 | Traefik en oauth2-proxy | alle | open source, MIT |
@@ -597,7 +597,8 @@ Wat de demo niet dekt, per usecase:
 
 - **Usecase 1:** De demo heeft geen echte HR-bron.
   De bron is een Postgres-database met fictieve data (zie `docs/reference/hr-model.md`).
-  Een verwijderd record sluit zijn versie in goud af.
+  De demo toont geen verwijdering.
+  Het Beelink-runbook toont die stap onder "Een wijziging en een verwijdering tot in de API".
   OpenMetadata is een opt-in catalogus en staat standaard uit.
   Zij komt in de demo niet in beeld (zie `docs/reference/srdp.md`).
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
