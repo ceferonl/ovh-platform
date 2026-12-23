@@ -1,12 +1,15 @@
 """Check the GitOps tree offline: ESO pin, API versions and leaf builds."""
 
+import json
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
+from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find, render
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
@@ -87,11 +90,17 @@ def test_padc_leaf_builds(leaf: str) -> None:
 
 @pytest.mark.parametrize("env", PADC_ENVS)
 def test_padc_infra_holds_platform_base(env: str) -> None:
-    """Infra builds the ESO HelmRelease, apps builds the store and no HelmRelease."""
+    """Infra builds the ESO HelmRelease."""
     assert "kind: HelmRelease" in kustomize_build(ovhcloud(f"{env}/infra"))
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_padc_apps_holds_srdp(env: str) -> None:
+    """Apps builds the store and the SRDP HelmRelease."""
     apps = kustomize_build(ovhcloud(f"{env}/apps"))
     assert "kind: ClusterSecretStore" in apps
-    assert "kind: HelmRelease" not in apps
+    assert "name: srdp\n" in apps
+    assert "kind: HelmRelease" in apps
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
@@ -183,3 +192,97 @@ def test_srdp_repo_is_oci() -> None:
 def test_srdp_base_builds() -> None:
     """Kustomize build succeeds on the SRDP base."""
     assert "name: srdp-hhs" in kustomize_build(SRDP_BASE)
+
+
+SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
+SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
+NO_PADC_SECRETS = {"srdp-garage"}
+EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
+DOMAIN_ROOT = "hhs.demo-platform.eu"
+
+
+def externalsecrets() -> list[dict]:
+    """Return the ExternalSecrets of the SRDP namespace."""
+    return [d for d in manifests(SRDP_OVHCLOUD) if d.get("kind") == "ExternalSecret"]
+
+
+def built_release(env: str) -> dict:
+    """Return the SRDP HelmRelease as a leaf builds it."""
+    docs = yaml.safe_load_all(kustomize_build(ovhcloud(f"{env}/apps")))
+    return next(d for d in docs if d and d.get("kind") == "HelmRelease" and d["metadata"]["name"] == "srdp")
+
+
+def test_externalsecrets_cover_secrets_toml() -> None:
+    """One ExternalSecret exists for each Secret that pad C uses."""
+    declared = {s["secret"] for s in tomllib.loads(SECRETS_TOML.read_text())["secret"]}
+    expected = declared - NO_PADC_SECRETS | EXTRA_PADC_SECRETS
+    assert {d["metadata"]["name"] for d in externalsecrets()} == expected
+
+
+def test_externalsecrets_use_okms_store() -> None:
+    """Each ExternalSecret reads srdp/<name> from the ovh-secret-manager store into its own Secret."""
+    docs = externalsecrets()
+    assert docs
+    for doc in docs:
+        name = doc["metadata"]["name"]
+        spec = doc["spec"]
+        assert doc["apiVersion"] == "external-secrets.io/v1"
+        assert doc["metadata"]["namespace"] == "srdp"
+        assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
+        assert spec["refreshInterval"] == "1h"
+        assert spec["target"]["name"] == name
+        assert spec["dataFrom"] == [{"extract": {"key": f"srdp/{name}"}}]
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_domain(env: str) -> None:
+    """The built release has the domain and the S3 prefix of its environment."""
+    values = built_release(env)["spec"]["values"]
+    assert values["global"]["domain"] == f"{env}.{DOMAIN_ROOT}"
+    assert values["ducklakeStorage"]["s3"]["prefix"] == env
+
+
+def test_leaf_pins_one_version() -> None:
+    """Each leaf pins a release version and dev pins the one of the base."""
+    versions = {env: built_release(env)["spec"]["chart"]["spec"]["version"] for env in PADC_ENVS}
+    assert all(re.fullmatch(r"\d+\.\d+\.\d+(-rc\.\d+)?", v) for v in versions.values())
+    assert versions["dev"] == srdp_release()["spec"]["chart"]["spec"]["version"]
+    assert len(set(versions.values())) == 1
+
+
+def render_leaf(env: str, tmp_path: Path) -> list[dict]:
+    """Render the chart with the four layers, the valuesFrom scalars and the values of a leaf."""
+    values_file = tmp_path / "leaf-values.yaml"
+    values_file.write_text(json.dumps(built_release(env)["spec"]["values"]))
+    scalars = tuple(s for s in PADC_SCALARS if not s.startswith("global.domain="))
+    return render(*PADC_FILES, set_values=scalars, extra_args=("-f", str(values_file)))
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_renders_no_placeholder_domain(env: str, tmp_path: Path) -> None:
+    """The render has no placeholder domain and serves Zitadel on auth.<domain>."""
+    manifests_ = render_leaf(env, tmp_path)
+    text = json.dumps(manifests_)
+    assert "LOAD_BALANCER_IP" not in text
+    assert "nip.io" not in text
+    auth = f"auth.{env}.{DOMAIN_ROOT}"
+    zitadel = next(m for m in manifests_ if m["kind"] == "ConfigMap" and "zitadel" in m["metadata"]["name"])
+    assert auth in json.dumps(zitadel)
+    proxy = next(m for m in manifests_ if m["kind"] == "Deployment" and "oauth2-proxy" in m["metadata"]["name"])
+    assert f"--oidc-issuer-url=https://{auth}" in json.dumps(proxy)
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_zitadel_route_target(env: str, tmp_path: Path) -> None:
+    """The Zitadel IngressRoute points external-dns at api.<domain>, which an Ingress serves."""
+    manifests_ = render_leaf(env, tmp_path)
+    route = find(manifests_, "IngressRoute", "zitadel-ingressroute")
+    target = route["metadata"]["annotations"]["external-dns.alpha.kubernetes.io/target"]
+    assert target == f"api.{env}.{DOMAIN_ROOT}"
+    hosts = {
+        rule["host"]
+        for m in manifests_
+        if m["kind"] == "Ingress" and m["spec"].get("ingressClassName") == "srdp-traefik"
+        for rule in m["spec"]["rules"]
+    }
+    assert target in hosts
