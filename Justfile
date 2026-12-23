@@ -1098,6 +1098,88 @@ netproef-baseline:
 	just _netproef-snapshot > "$f.new" && mv "$f.new" "$f"
 	cat "$f"
 
+# Kafka spike (#165): shared prelude. Reads ~/.config/srdp-hhs/ovhcloud-kafka-spike.secrets and refuses the dev project.
+_kafka_spike_prelude := '''
+set -euo pipefail
+unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+cfg="$HOME/.config/srdp-hhs"
+secrets="$cfg/ovhcloud-kafka-spike.secrets"
+dir="$cfg/kafka-spike"
+logs="$cfg/kafka-spike-logs"
+mkdir -p "$cfg" "$dir" "$logs" && chmod 700 "$cfg" "$dir" "$logs"
+[ -f "$secrets" ] || { echo "$secrets not found" >&2; exit 1; }
+set -a; . "$secrets"; set +a
+: "${TF_VAR_service_name:?TF_VAR_service_name of srdp-hhs-demo missing in $secrets}"
+: "${TF_VAR_client_cidr:?TF_VAR_client_cidr missing in $secrets}"
+case "$TF_VAR_client_cidr" in */32) ;; *) echo "TF_VAR_client_cidr must end in /32" >&2; exit 1;; esac
+dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets" 2>/dev/null; printf '%s' "${TF_VAR_service_name:-}")
+if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then echo "refuse: the spike project is the dev project, or ovhcloud-dev.secrets has no TF_VAR_service_name" >&2; exit 1; fi
+# Replace one KEY=value line and keep every other line of the secrets file.
+put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
+# Hide the project ID, the own IP, database hosts and every password or secret field.
+redact() { local ip; ip=$(printf '%s' "${TF_VAR_client_cidr%/32}" | sed 's/\./\\./g'); sed -E -e "s/$TF_VAR_service_name/srdp-hhs-demo/g" -e "s/$ip/<client-ip>/g" -e 's/[A-Za-z0-9-]+\.database\.cloud\.ovh\.net/<host>.database.cloud.ovh.net/g' -e 's/("[^"]*(password|secret)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"<redacted>"/Ig'; }
+hdr=$(mktemp)
+trap 'rm -f "$hdr"' EXIT
+# Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
+login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
+# api METHOD PATH [BODY]: a BODY of - reads the body from stdin, so a secret stays out of the argument list.
+api() { if [ "${3:-}" = "-" ]; then curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' -d @- "https://eu.api.ovh.com/v1$2"; else curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; fi; }
+'''
+
+# Kafka spike (#165): create the temporary OAuth2 client and its policy with the admin account, write its keys to ovhcloud-kafka-spike.secrets and set a budget alert on srdp-hhs-demo.
+kafka-spike-access:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	set -a; . "$cfg/ovhcloud-admin.secrets"; set +a
+	export OVH_ENDPOINT=ovh-eu
+	cd deploy/opentofu/ovhcloud/kafka-spike/access
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"
+	tofu apply -auto-approve -input=false
+	put KAFKA_SPIKE_CLIENT_ID "$(tofu output -raw client_id)"
+	put KAFKA_SPIKE_CLIENT_SECRET "$(tofu output -raw client_secret)"
+	echo "keys written to $secrets"
+	# The admin account cannot read srdp-hhs-demo, so the spike client sets the alert. A new policy works only after some seconds.
+	login "$OVH_CLIENT_ID" "$OVH_CLIENT_SECRET"
+	email=$(api GET /me | jq -r .email)
+	set -a; . "$secrets"; set +a
+	alerts=""
+	for attempt in 1 2 3 4 5 6; do
+		if login "$KAFKA_SPIKE_CLIENT_ID" "$KAFKA_SPIKE_CLIENT_SECRET" && alerts=$(api GET "/cloud/project/$TF_VAR_service_name/alerting" 2>/dev/null); then break; fi
+		alerts=""
+		[ "$attempt" = 6 ] || sleep 10
+	done
+	if [ -z "$alerts" ]; then echo "budget alert failed: spike client cannot read the alerts of the project" >&2; exit 0; fi
+	if [ "$(printf '%s' "$alerts" | jq length)" = 0 ]; then
+		if alert=$(jq -n --arg email "$email" '{delay: 3600, email: $email, monthlyThreshold: 100}' | api POST "/cloud/project/$TF_VAR_service_name/alerting" - 2>&1); then
+			printf '%s' "$alert" | jq -c '{id, monthlyThreshold}'
+		else
+			echo "budget alert failed: $(printf '%s' "$alert" | sed "s/$email/<email>/g" | redact)" >&2
+		fi
+	else
+		echo "budget alert exists: $alerts" | redact
+	fi
+
+# Kafka spike (#165): remove the temporary OAuth2 client and its policy with the admin account
+kafka-spike-access-destroy:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	set -a; . "$cfg/ovhcloud-admin.secrets"; set +a
+	export OVH_ENDPOINT=ovh-eu
+	cd deploy/opentofu/ovhcloud/kafka-spike/access
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"
+	tofu destroy -auto-approve -input=false
+	sed -i '/^KAFKA_SPIKE_CLIENT_/d' "$secrets"
+
+# Kafka spike (#165): one API call as the spike client, output through redact. Owner recipe of the other kafka-spike recipes.
+_kafka-spike-api method path body="":
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	api {{quote(method)}} {{quote(path)}} {{quote(body)}} | redact
+
 # Netwerkproef (#265): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
 netproef-watch:
 	#!/usr/bin/env bash
