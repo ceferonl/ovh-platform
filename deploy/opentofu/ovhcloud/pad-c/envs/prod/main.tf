@@ -1,6 +1,23 @@
 locals {
   name   = "srdp-hhs-prod"
   region = "RBX-A"
+  kube   = module.cluster.kubeconfig_attributes
+}
+
+provider "helm" {
+  kubernetes = {
+    host                   = local.kube.host
+    client_certificate     = base64decode(local.kube.client_certificate)
+    client_key             = base64decode(local.kube.client_key)
+    cluster_ca_certificate = base64decode(local.kube.cluster_ca_certificate)
+  }
+}
+
+provider "kubernetes" {
+  host                   = local.kube.host
+  client_certificate     = base64decode(local.kube.client_certificate)
+  client_key             = base64decode(local.kube.client_key)
+  cluster_ca_certificate = base64decode(local.kube.cluster_ca_certificate)
 }
 
 module "network" {
@@ -61,4 +78,20 @@ module "postgres" {
   ])
   # Remove after verification (spec 6.5, C14).
   deletion_protection = false
+}
+
+module "flux" {
+  source = "../../modules/flux"
+
+  git_url        = var.git_url
+  git_branch     = var.git_branch
+  eso_okms_token = var.eso_okms_token
+
+  kustomizations = [
+    { name = "infra", path = "deploy/gitops/clusters/ovhcloud/prod/infra", wait = true },
+    { name = "apps", path = "deploy/gitops/clusters/ovhcloud/prod/apps", depends_on = ["infra"] },
+  ]
+
+  # The controllers need a node to run on.
+  depends_on = [module.cluster]
 }

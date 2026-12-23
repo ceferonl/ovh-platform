@@ -13,7 +13,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OVHCLOUD_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
 GITOPS_CLUSTERS = REPO_ROOT / "deploy" / "gitops" / "clusters"
-FLUX_LEAF = GITOPS_CLUSTERS / "ovhcloud" / "prod"
+FLUX_LEAF = GITOPS_CLUSTERS / "ovhcloud" / "demo"
 
 
 def test_flux_leaf_holds_only_platform_base() -> None:
@@ -79,7 +79,7 @@ def test_local_stack_files_are_ignored(local_file: str) -> None:
 
 
 READER_ACTIONS = {"s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"}
-SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig|password")
+SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig|token|password")
 
 
 def policy_actions(policy: str) -> set[str]:

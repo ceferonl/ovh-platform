@@ -4,7 +4,7 @@
 #   - flux2-sync : a GitRepository and a Kustomization for one leaf
 
 locals {
-  flux_path = "deploy/gitops/clusters/ovhcloud/prod"
+  flux_path = "deploy/gitops/clusters/ovhcloud/demo"
   kube      = ovh_cloud_project_kube.srdp.kubeconfig_attributes[0]
 }
 

@@ -4,8 +4,10 @@
 # from the HR source: Debezium in Kafka Connect reads the write-ahead log of
 # hr-source and publishes every change on the broker of docker-compose.hhs.yml;
 # the hhs-hr code location loads the topics into bronze, see
-# docs/specs/2026-12-22-issue-102-debezium-cdc-design.md. Load it after
-# docker-compose.hhs.yml: `just pad-d-up` on a laptop, `just beelink-up` on the Beelink.
+# docs/specs/2026-12-22-issue-102-debezium-cdc-design.md. It also runs the SOAP
+# integration: camel receives signed SOAP messages and writes events to Kafka, soap-stub
+# sends them, see docs/specs/2026-12-22-issue-103-soap-koppeling-design.md.
+# Load it after docker-compose.hhs.yml: `just pad-d-up` on a laptop, `just beelink-up` on the Beelink.
 x-gravitee-hardened: &gravitee-hardened
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -179,6 +181,74 @@ services:
       hr-source-cdc-init:
         condition: service_completed_successfully
 
+  # Creates the sender and untrusted keys and the trust store of camel, once.
+  # It runs as root to give the files to 65532 and restarts until it succeeds.
+  # DAC_OVERRIDE lets root write a fresh volume that camel mounted first, which
+  # rootless Podman may have given to 65532.
+  soap-keys-init:
+    image: dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2
+    container_name: srdp-soap-keys-init
+    entrypoint: ["bash", "/usr/local/bin/soap-keys-init.sh"]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      SOAP_SENDER_KEYSTORE_PASSWORD: "${SOAP_SENDER_KEYSTORE_PASSWORD:?set it in deploy/docker/.env}"
+      SOAP_TRUSTSTORE_PASSWORD: "${SOAP_TRUSTSTORE_PASSWORD:?set it in deploy/docker/.env}"
+    volumes:
+      - ./soap-keys-init.sh:/usr/local/bin/soap-keys-init.sh:ro
+      - soap-sender-keys:/out/keys
+      - soap-camel-trust:/out/trust
+    restart: on-failure
+
+  # The SOAP endpoint on port 8080 inside the db network. It has no depends_on.
+  # WSS4J loads the trust store at the first signed request, so until soap-keys-init
+  # is done a request gets a SOAP fault.
+  camel:
+    build:
+      context: ../../integration
+      dockerfile: camel/Dockerfile
+    container_name: srdp-camel
+    user: "65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      SOAP_TRUSTSTORE_PASSWORD: "${SOAP_TRUSTSTORE_PASSWORD:?set it in deploy/docker/.env}"
+      KAFKA_CAMEL_SOAP_PASSWORD: "${KAFKA_CAMEL_SOAP_PASSWORD:?set it in deploy/docker/.env}"
+    volumes:
+      - soap-camel-trust:/etc/soap/trust:ro
+    restart: unless-stopped
+
+  # The sender. Only `docker compose run` starts it, through the tools profile.
+  soap-stub:
+    build:
+      context: ../../integration
+      dockerfile: soap-stub/Dockerfile
+    container_name: srdp-soap-stub
+    profiles: ["tools"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      SOAP_SENDER_KEYSTORE_PASSWORD: "${SOAP_SENDER_KEYSTORE_PASSWORD:?set it in deploy/docker/.env}"
+    volumes:
+      - soap-sender-keys:/etc/soap/keys:ro
+
   dagster-code-hhs:
     environment:
       HR_CDC_BOOTSTRAP_SERVERS: kafka:9092
@@ -192,3 +262,7 @@ networks:
 volumes:
   gravitee-db-data:
     name: srdp-gravitee-db-data
+  soap-sender-keys:
+    name: srdp-soap-sender-keys
+  soap-camel-trust:
+    name: srdp-soap-camel-trust

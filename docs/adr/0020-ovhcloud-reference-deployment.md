@@ -63,7 +63,7 @@ The operator puts their keys in the Secrets `srdp-ducklake-s3-writer` and `srdp-
 ### GitOps and SRDP
 
 OpenTofu installs Flux with two `helm_release` resources from the community charts, taken over from the upstream Scaleway module.
-Flux reconciles one leaf, `deploy/gitops/clusters/ovhcloud/prod`, which only installs External Secrets Operator.
+Flux reconciles one leaf, `deploy/gitops/clusters/ovhcloud/demo`, which only installs External Secrets Operator.
 The repository is public, so Flux reads it without a deploy key.
 SRDP itself is installed with Helm by the `prod-*` recipes, with images from `ghcr.io/srdp-hub` and a `LOAD_BALANCER_IP.nip.io` domain.
 

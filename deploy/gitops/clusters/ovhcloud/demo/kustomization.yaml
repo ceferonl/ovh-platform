@@ -1,0 +1,7 @@
+# Everything the demo Flux reconciles (path B: deploy/gitops/clusters/ovhcloud/demo).
+# Shared platform pieces come from platform/base. A ClusterSecretStore for
+# OVHcloud comes with path C, see milestone 1.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../platform/base

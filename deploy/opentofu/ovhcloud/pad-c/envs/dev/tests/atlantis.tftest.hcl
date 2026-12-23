@@ -1,4 +1,19 @@
-mock_provider "ovh" {}
+mock_provider "ovh" {
+  mock_resource "ovh_cloud_project_kube" {
+    defaults = {
+      kubeconfig_attributes = [{
+        host                   = "https://h"
+        client_certificate     = "eA=="
+        client_key             = "eA=="
+        cluster_ca_certificate = "eA=="
+      }]
+    }
+  }
+}
+
+mock_provider "helm" {}
+
+mock_provider "kubernetes" {}
 
 override_module {
   target = module.network
@@ -30,6 +45,7 @@ run "atlantis_may_be_absent" {
   variables {
     service_name     = "project"
     vrack_id         = "pn-0000"
+    eso_okms_token   = "test"
     break_glass_cidr = "203.0.113.7/32"
     atlantis_cidr    = null
   }
@@ -46,6 +62,7 @@ run "atlantis_may_be_empty" {
   variables {
     service_name     = "project"
     vrack_id         = "pn-0000"
+    eso_okms_token   = "test"
     break_glass_cidr = "203.0.113.7/32"
     atlantis_cidr    = ""
   }
