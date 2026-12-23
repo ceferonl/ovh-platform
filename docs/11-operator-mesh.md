@@ -78,6 +78,15 @@ Do not change the system `tailscaled`, because that cuts the other tailnet.
 The recipe `just padc-mesh-probe <env>` does the same for a test.
 It uses a private `tailscaled` with `--socket` and never the system daemon.
 
+## Reach the Dagster webserver
+
+An operator reaches `dagster.ops.<domain>` over the mesh, through the private Traefik of the environment.
+The hub already holds the DNS record of that host, in `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf`.
+The record points to the fixed address `ops-lb-ip`.
+The public Traefik answers 404 on this host.
+The route is not live yet, because no leaf lists the folder `apps/ops/`.
+See [Pad C: private Traefik for operator routes](06-deployment.md) for the rollout.
+
 ## Remove an operator
 
 1. List the nodes of the operator.

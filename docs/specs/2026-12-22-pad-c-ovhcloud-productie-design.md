@@ -546,6 +546,11 @@ Per omgeving:
   `spec.loadBalancerSourceRanges` werkt met Octavia vanaf API-versie 2.12, en een Service zonder lijst heeft geen restrictie (OVHcloud, zelfde gids).
   De Traefik-chart 37.4.0 schrijft `service.spec` letterlijk in de Service, dus het waardenpad is `service.spec.loadBalancerIP`, en `service.loadBalancerSourceRanges` voor de bronlijst.
   Dat de VIP live op `ops_lb_ip` komt, is niet bewezen.
+  Open punt voor #236: `ops-lb-ip` is `cidrhost(subnet, -2)` en het subnet heeft geen allocation pool (`deploy/opentofu/ovhcloud/pad-c/modules/network/main.tf`, DHCP staat aan).
+  Neutron kan dat adres dus aan een andere poort geven voordat de load balancer bestaat.
+  #236 controleert dit, en een smallere allocation pool is de oplossing bij een botsing.
+  Open punt voor #236: `spec.loadBalancerIP` is verouderd sinds Kubernetes 1.24.
+  De Octavia-controller zet de VIP alleen als hij de load balancer maakt, dus een latere wijziging van `ops-lb-ip` verplaatst de VIP niet.
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
   Een zone krijgt twee naamservers.
   OVHcloud nam op 2026-12-22 de vier zones aan, terwijl `cefero.nl` niet bij OVHcloud staat.
