@@ -466,6 +466,19 @@ def test_padc_tofu_guard_stops_apply(padc_vm: PadcVm) -> None:
     assert not any(a.startswith("apply") for a in args)
 
 
+def test_padc_tofu_guard_cannot_run(padc_vm: PadcVm) -> None:
+    """A missing python for the guard exits 6, with no #261 message."""
+    prepare_false_recreate(padc_vm)
+    script = padc_vm.run.parent / "padc-tofu"
+    script.write_text(script.read_text().replace(sys.executable, "/nonexistent/python3"))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert b"cannot run" in result.stderr
+    assert b"#261" not in result.stderr
+    assert b"(rc 6)" in result.stderr
+    assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
 def test_padc_tofu_guard_ignores_checkout(padc_vm: PadcVm) -> None:
     """A plan_guard.py in the PR tar does not replace the guard of the VM."""
     prepare_false_recreate(padc_vm)

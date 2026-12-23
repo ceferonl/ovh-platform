@@ -701,10 +701,9 @@ run "atlantis_vm_paths_match" {
 
   assert {
     condition = alltrue([
-      strcontains(local.atlantis_padc_tofu, "/usr/local/lib/padc/plan_guard.py"),
-      !strcontains(local.atlantis_padc_tofu, "$work/plan_guard"),
+      strcontains(local.atlantis_padc_tofu, "/usr/bin/python3 -I /usr/local/lib/padc/plan_guard.py"),
     ])
-    error_message = "padc-tofu must run the plan guard installed on the VM, not one from the checkout."
+    error_message = "padc-tofu must run the plan guard installed on the VM, isolated with -I, not one from the checkout."
   }
 
   assert {

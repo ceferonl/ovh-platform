@@ -838,7 +838,17 @@ def test_bootstrap_access_real_guard(sandbox: Sandbox, recipe: str, arg: str, re
 def test_bootstrap_access_fresh_state(sandbox: Sandbox, recipe: str, arg: str, retry: str, address: str) -> None:
     """A fresh environment without a state object counts as an empty state."""
     prepare_bootstrap_access(sandbox, recipe)
-    result = sandbox.just(recipe, arg, extra_env={"STATE_MISSING": "1"})
+    plan = json.dumps({"resource_changes": [{"address": address, "change": {"actions": ["create"]}}]})
+    result = sandbox.just(
+        recipe,
+        arg,
+        extra_env={
+            "STATE_MISSING": "1",
+            "PLAN_JSON": plan,
+            "REAL_PY": sys.executable,
+            "REAL_SRC": str(REPO_ROOT / "src"),
+        },
+    )
     assert result.returncode == 0, result.stderr
     assert sandbox.calls("plan")
     assert sandbox.calls("apply")

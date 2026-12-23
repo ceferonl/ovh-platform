@@ -3,6 +3,7 @@
 The plan guard reads the address list of the state and the JSON of the plan.
 It reports a create of an address that is already in the state, and a delete under a protected prefix.
 Run through just _ovhcloud-guarded-apply, just padc-hub-apply, just padc-access, just prod-bootstrap and padc-tofu.
+The module uses only the standard library and runs under Python 3.11.
 """
 
 import json

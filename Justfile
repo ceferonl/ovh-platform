@@ -657,10 +657,10 @@ put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; pri
 put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
 '''
 
-# Shell function guarded_apply <retry> <protected_prefix> [plan-args...] for the pad C recipes that run tofu in the current directory. Plan, check the plan against the state, then apply the saved plan (#286). The caller sets root to the repo root and umask 077.
+# Shell function guarded_apply <retry> <protected_prefix> for the pad C recipes that run tofu in the current directory. Plan, check the plan against the state, then apply the saved plan (#286). The caller sets root to the repo root and umask 077.
 _tofu_guarded_apply := '''
 guarded_apply() {
-  local retry="$1" prefix="$2"; shift 2
+  local retry="$1" prefix="$2"
   # The saved plan holds secret values.
   dir=$(mktemp -d)
   trap 'rm -rf "$dir"' EXIT
@@ -674,7 +674,7 @@ guarded_apply() {
       exit 1
     fi
   fi
-  tofu plan -input=false "$@" -out="$dir/plan.tfplan"
+  tofu plan -input=false -out="$dir/plan.tfplan"
   tofu show -json "$dir/plan.tfplan" > "$dir/plan.json"
   PYTHONPATH="$root/src" uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "$retry" "$prefix"
   tofu apply -input=false "$dir/plan.tfplan"

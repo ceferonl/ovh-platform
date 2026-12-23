@@ -8,7 +8,9 @@
 #   2  bad arguments.
 #   3  the secrets file is missing, or lacks a key of the account.
 #   4  backend.hcl is missing, or the input has no project directory or plan file.
-#   5  the plan guard stops the plan, or cannot read it.
+#   5  the plan guard stops the plan.
+#   6  the plan guard cannot run.
+#   Nothing is applied after exit 5 or 6.
 #   Any other code comes from tofu or another failed command.
 set -eu
 umask 077
@@ -107,8 +109,10 @@ case "$account" in
     # The guard comes from the VM: -I ignores the environment and the directory of the PR.
     rc=0
     ${python_bin} -I ${plan_guard} "$work/padc.state" "$work/padc.json" "atlantis plan, then atlantis apply" "module.storage." >&2 || rc=$?
-    if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 1 ]; then
       exit 5
+    elif [ "$rc" -ne 0 ]; then
+      exit 6
     fi
     ${tofu_bin} apply -input=false -no-color "$work/padc.plan" >&2
     ;;
