@@ -542,6 +542,15 @@ def test_cdc_wait_fails_without_rise() -> None:
     assert clock.now >= 60
 
 
+def test_cdc_wait_fails_without_quiet() -> None:
+    """Offsets that rise at every poll fail after 60 seconds."""
+    _, runner = offsets_runner(*range(11, 200))
+    clock = FakeClock()
+    with pytest.raises(StackError, match="did not settle within 60 s"):
+        wait_for_cdc(runner, clock, 10)
+    assert clock.now >= 60
+
+
 FAKE_CDC = """
 import json
 from pathlib import Path

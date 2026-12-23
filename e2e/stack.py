@@ -359,7 +359,7 @@ def wait_for_cdc(runner: Runner, clock: Clock, before: int) -> None:
         before: Sum of the high watermarks before the seed command.
 
     Raises:
-        StackError: The sum did not grow within `CDC_WAIT_SECONDS`.
+        StackError: The sum did not grow, or did not stay equal after it grew, within `CDC_WAIT_SECONDS`.
     """
     start = clock.monotonic()
     last = before
@@ -372,8 +372,9 @@ def wait_for_cdc(runner: Runner, clock: Clock, before: int) -> None:
             last_change = now
         elif current > before and now - last_change >= CDC_QUIET_SECONDS:
             return
-        if current <= before and now - start >= CDC_WAIT_SECONDS:
-            msg = f"the CDC topics did not grow within {CDC_WAIT_SECONDS} s after the seed command"
+        if now - start >= CDC_WAIT_SECONDS:
+            verb = "grow" if current <= before else "settle"
+            msg = f"the CDC topics did not {verb} within {CDC_WAIT_SECONDS} s after the seed command"
             raise StackError(msg)
         clock.sleep(CDC_POLL_SECONDS)
 
