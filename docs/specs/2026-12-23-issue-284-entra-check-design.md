@@ -47,10 +47,17 @@ Op de Beelink draait het als `just beelink-run hhs-entra-check`.
 
 **Script.** `e2e/entra_check.py` doet drie stappen, in deze volgorde.
 
+De logica zonder browser staat in een eigen module zonder import van `playwright` of `e2e/record.py`, zoals `e2e/record_session.py` naast `e2e/record.py` staat.
+Die logica is het token van de pagina lezen, de rol uit de JWT halen, de uitvoer en de exitcode maken, en de instellingen lezen.
+Alleen `e2e/entra_check.py` importeert `playwright`.
+CI en de commit-gate installeren de groep `recording` niet (`.github/workflows/ci.yml:100`, `lighthouse.toml:30`), en `e2e/record.py:19` importeert `playwright` bovenaan.
+*(eigen keuze na spec-review, r1-f1)*
+
 1. `login`: open `https://api.<domain>/oauth2/sign_out` en daarna `https://api.<domain>/token`.
    Klik in Zitadel op *Microsoft*.
    Vul bij Microsoft de gebruiker en het wachtwoord in, kies *No* bij "Stay signed in?" en accepteer een consent.
    De stap slaagt als de pagina `/token` "Signed in as" met de Entra-gebruiker toont en een JWT bevat.
+   De vergelijking met `ENTRA_USER_HR_DEMO` negeert hoofdletters, want de pagina toont het e-mailadres uit `x-auth-request-email` (`src/srdp/api/main.py:120`). *(eigen keuze na spec-review, r1-f3)*
 2. `role`: decodeer het middelste deel van de JWT en controleer dat de claim `urn:zitadel:iam:org:project:<project-id>:roles` de sleutel `hr-reader` heeft.
 3. `catalog`: `GET https://api.<domain>/catalog/tables` met `Authorization: Bearer <token>` geeft 200.
 
@@ -69,6 +76,8 @@ De Entra-gebruiker mag in de uitvoer staan, zoals in de comment van 2026-12-22.
 
 **Exitcodes.** 0 als alle stappen slagen, 1 als een stap faalt.
 Een fout in de instellingen, zoals een ontbrekend secretsbestand, geeft 2.
+Via `beelink-run` betekenen 1 en 2 ook een weigering of een gebruiksfout van `scripts/beelink_stack.py` (regels 826-828).
+Het oordeel is daarom de laatste regel van de uitvoer, met het domein en de exitcode, en die regel drukt een weigering nooit af. *(eigen keuze na spec-review, r1-f2)*
 
 **Eerste login.** Het script vult *Complete your data* niet in en maakt geen gebruiker aan.
 Toont Zitadel dat formulier, dan faalt `login` met een verwijzing naar "Inloggen met Entra" in `docs/reference/zitadel-entra.md`.
@@ -101,6 +110,9 @@ De browser en het netwerk testen alleen een echte run op de Beelink (AC 3 van #2
 ## Voor de bouwer
 
 - De selectors komen uit de test van 2026-12-22: `input[name=loginfmt]`, `#idSIButton9`, `#idBtn_Back` en de knop met de tekst *Microsoft*.
+  Het wachtwoordveld vond dat script met de placeholder *Password*, en Microsoft noemt het veld `input[name=passwd]`.
+  `#idSIButton9` is achtereenvolgens *Next*, *Sign in* en *Accept*.
+  De volgorde was de knop *Microsoft* in Zitadel, de gebruiker met *Next*, het wachtwoord met *Sign in*, "Stay signed in?" met *No* (`#idBtn_Back`), de consent met *Accept* als Microsoft die toont, en dan `/token`. *(eigen keuze na spec-review, r1-f4)*
   Microsoft verandert die soms, dus houd ze bij elkaar in constanten.
 - De vaste tijd voor `login` en voor elke pagina kiest de bouwer.
 - Of `trusted_ca_home` uit `e2e/record.py` geïmporteerd wordt of naar een gedeelde module gaat, kiest de bouwer, zolang er geen kopie ontstaat.
