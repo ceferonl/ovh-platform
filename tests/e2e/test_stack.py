@@ -16,7 +16,10 @@ from etl.freshness import FRESHNESS_SENSOR_NAME
 from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from stack import (
     ACTIVE_RUNS,
+    ASSET_NODE,
+    CDC_OFFSETS_SCRIPT,
     CHECK_EXECUTIONS,
+    DAGSTER_CONTAINER,
     LAUNCH_RUN,
     LOCATION_RUNS,
     READ_SCRIPT,
@@ -29,13 +32,16 @@ from stack import (
     CheckExecution,
     CommandError,
     RunLimits,
+    Runner,
     StackError,
+    cdc_offsets,
     container_now,
     docker_graphql,
     docker_runner,
     read_frame,
     seed,
     stopped_schedule,
+    wait_for_cdc,
 )
 
 SETTLE = 30.0
@@ -475,3 +481,114 @@ def test_check_without_evaluation_fails() -> None:
     graphql.add(CHECK_EXECUTIONS, {"assetCheckExecutions": [{"runId": "run-1", "evaluation": None}]})
     with pytest.raises(StackError, match="run-1"):
         make_chain(graphql, FakeClock()).latest_check(["gold"], "fresh")
+
+
+def asset_node(typename: str) -> Mapping[str, object]:
+    return {"assetNodeOrError": {"__typename": typename}}
+
+
+def test_has_asset_reads_the_typename() -> None:
+    """has_asset is true for AssetNode and false for AssetNotFoundError."""
+    graphql = FakeGraphQL()
+    graphql.add(ASSET_NODE, asset_node("AssetNode"), asset_node("AssetNotFoundError"))
+    chain = make_chain(graphql, FakeClock())
+    assert chain.has_asset(["bronze", "hr_cdc_employee"]) is True
+    assert chain.has_asset(["bronze", "hr_cdc_employee"]) is False
+    assert graphql.calls[0][1] == {"assetKey": {"path": ["bronze", "hr_cdc_employee"]}}
+
+
+def test_has_asset_error_names_typename() -> None:
+    """Another typename than the two answers is an error that names it."""
+    graphql = FakeGraphQL()
+    graphql.add(ASSET_NODE, asset_node("PythonError"))
+    with pytest.raises(StackError, match="PythonError"):
+        make_chain(graphql, FakeClock()).has_asset(["bronze", "hr_cdc_employee"])
+
+
+def offsets_runner(*sums: int) -> tuple[list[Sequence[str]], Runner]:
+    calls: list[Sequence[str]] = []
+    answers = deque(sums)
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        calls.append(argv)
+        value = answers[0] if len(answers) == 1 else answers.popleft()
+        return f"{value}\n".encode()
+
+    return calls, runner
+
+
+def test_cdc_offsets_runs_script_in_dagster() -> None:
+    """cdc_offsets runs the script in the Dagster code container and parses the sum."""
+    calls, runner = offsets_runner(42)
+    assert cdc_offsets(runner) == 42
+    assert calls == [["exec", DAGSTER_CONTAINER, "python", "-c", CDC_OFFSETS_SCRIPT]]
+
+
+def test_cdc_wait_returns_after_quiet() -> None:
+    """The wait ends when the offsets rose and stayed equal for three seconds."""
+    calls, runner = offsets_runner(10, 12, 14, 14, 14, 14)
+    clock = FakeClock()
+    wait_for_cdc(runner, clock, 10)
+    assert len(calls) == 6
+    assert sum(clock.sleeps) == 5
+
+
+def test_cdc_wait_fails_without_rise() -> None:
+    """Offsets that stay at their start value fail after 60 seconds."""
+    _, runner = offsets_runner(10)
+    clock = FakeClock()
+    with pytest.raises(StackError, match="did not grow within 60 s"):
+        wait_for_cdc(runner, clock, 10)
+    assert clock.now >= 60
+
+
+FAKE_CDC = """
+import json
+from pathlib import Path
+
+BROKER_TIMEOUT_SECONDS = 1.0
+TABLES = ("a", "b")
+LOG = Path(__file__).with_name("log.json")
+
+
+class CdcSettings:
+    pass
+
+
+class Metadata:
+    def __init__(self, topic):
+        self.topics = {topic: type("Topic", (), {"partitions": {0: None, 1: None}})()}
+
+
+class Consumer:
+    def list_topics(self, topic, timeout):
+        return Metadata(topic)
+
+    def get_watermark_offsets(self, partition, timeout, cached):
+        return 0, {"t.a": 3, "t.b": 5}[partition.topic] + partition.partition
+
+    def close(self):
+        LOG.write_text(json.dumps("closed"))
+
+
+def kafka_consumer(settings):
+    return Consumer()
+
+
+def topic_name(table):
+    return "t." + table
+"""
+
+
+def test_cdc_script_sums_high_watermarks(tmp_path: Path) -> None:
+    """The script prints the sum of the high watermarks of every partition and closes."""
+    package = tmp_path / "etl"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "cdc.py").write_text(FAKE_CDC)
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", CDC_OFFSETS_SCRIPT], capture_output=True, env=env, timeout=60, check=True
+    )
+    assert int(done.stdout) == (3 + 4) + (5 + 6)
+    assert json.loads((package / "log.json").read_text()) == "closed"

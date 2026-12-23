@@ -21,6 +21,9 @@ SENSOR_TAG = "dagster/sensor_name"
 RUN_WINDOW = 100
 ERROR_PREFIX = b"ERROR "
 TERMINAL_STATUSES = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
+CDC_POLL_SECONDS = 1
+CDC_QUIET_SECONDS = 3
+CDC_WAIT_SECONDS = 60
 
 # The script moves file descriptor 1 to stderr before any import, so that only the
 # Arrow stream reaches stdout. DuckDB prints its progress bar to file descriptor 1.
@@ -51,6 +54,25 @@ request = urllib.request.Request(
 )
 with urllib.request.urlopen(request, timeout=30) as response:
     sys.stdout.write(response.read().decode())
+"""
+
+CDC_OFFSETS_SCRIPT = """
+from confluent_kafka import TopicPartition
+from etl.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
+consumer = kafka_consumer(CdcSettings())
+try:
+    total = 0
+    for table in TABLES:
+        topic = topic_name(table)
+        metadata = consumer.list_topics(topic, BROKER_TIMEOUT_SECONDS)
+        for partition in metadata.topics[topic].partitions:
+            _, high = consumer.get_watermark_offsets(
+                TopicPartition(topic, partition), BROKER_TIMEOUT_SECONDS, cached=False
+            )
+            total += high
+    print(total)
+finally:
+    consumer.close()
 """
 
 NOW_SCRIPT = "from datetime import UTC, datetime; print(datetime.now(UTC).isoformat())"
@@ -109,6 +131,12 @@ mutation StopSchedule($id: String!) {
 RESET_SCHEDULE = """
 mutation ResetSchedule($selector: ScheduleSelector!) {
   resetSchedule(scheduleSelector: $selector) { __typename }
+}
+"""
+
+ASSET_NODE = """
+query AssetNode($assetKey: AssetKeyInput!) {
+  assetNodeOrError(assetKey: $assetKey) { __typename }
 }
 """
 
@@ -309,6 +337,47 @@ def container_now(runner: Runner) -> datetime:
     return datetime.fromisoformat(out.decode().strip())
 
 
+def cdc_offsets(runner: Runner) -> int:
+    """Return the sum of the high watermarks of the CDC topics.
+
+    Args:
+        runner: Runner that calls `docker`.
+
+    Returns:
+        The sum over every partition of the topic of each source table.
+    """
+    out = runner(["exec", DAGSTER_CONTAINER, "python", "-c", CDC_OFFSETS_SCRIPT], None)
+    return int(out.decode().strip())
+
+
+def wait_for_cdc(runner: Runner, clock: Clock, before: int) -> None:
+    """Wait until the CDC topics grew past `before` and stayed equal for `CDC_QUIET_SECONDS`.
+
+    Args:
+        runner: Runner that calls `docker`.
+        clock: Clock that waits between the polls.
+        before: Sum of the high watermarks before the seed command.
+
+    Raises:
+        StackError: The sum did not grow within `CDC_WAIT_SECONDS`.
+    """
+    start = clock.monotonic()
+    last = before
+    last_change = start
+    while True:
+        current = cdc_offsets(runner)
+        now = clock.monotonic()
+        if current != last:
+            last = current
+            last_change = now
+        elif current > before and now - last_change >= CDC_QUIET_SECONDS:
+            return
+        if current <= before and now - start >= CDC_WAIT_SECONDS:
+            msg = f"the CDC topics did not grow within {CDC_WAIT_SECONDS} s after the seed command"
+            raise StackError(msg)
+        clock.sleep(CDC_POLL_SECONDS)
+
+
 def docker_graphql(runner: Runner) -> GraphQL:
     """Build a GraphQL caller that posts from inside the Dagster code container.
 
@@ -478,6 +547,25 @@ class Chain:
                 msg = f"another session uses the stack: {run.runId}"
                 raise StackError(msg)
         return run_id
+
+    def has_asset(self, path: Sequence[str]) -> bool:
+        """Tell whether Dagster knows an asset.
+
+        Args:
+            path: Asset key path, such as `["bronze", "hr_cdc_employee"]`.
+
+        Returns:
+            True for an `AssetNode`, False for an `AssetNotFoundError`.
+
+        Raises:
+            StackError: Dagster returned another type.
+        """
+        answer = self._graphql(ASSET_NODE, {"assetKey": {"path": list(path)}})
+        found = _Typed.model_validate(answer["assetNodeOrError"])
+        if found.typename == "AssetNotFoundError":
+            return False
+        _check_typename(found, "AssetNode", "assetNodeOrError")
+        return True
 
     def latest_check(self, asset_path: Sequence[str], check_name: str) -> CheckExecution:
         """Return the newest execution of an asset check.

@@ -8,7 +8,7 @@ import pytest
 from pydantic import SecretStr
 
 from oeapi import DemoSettings, OeapiClient, demo_http_client, fetch_token, load_accounts, load_validator
-from stack import Chain, RunLimits, Runner, docker_graphql, docker_runner, stopped_schedule
+from stack import Chain, Clock, RunLimits, Runner, docker_graphql, docker_runner, stopped_schedule
 
 ENTRA_NOTE = "NOT TESTED: Entra login. It is a manual test, see https://github.com/ceferonl/srdp-hhs-demo/issues/28"
 
@@ -32,14 +32,20 @@ def runner() -> Runner:
 
 
 @pytest.fixture(scope="session")
-def chain(runner: Runner) -> Chain:
+def clock() -> Clock:
+    """Clock on the real time."""
+    return SystemClock()
+
+
+@pytest.fixture(scope="session")
+def chain(runner: Runner, clock: Clock) -> Chain:
     """Control of the HHs chain job through the Dagster GraphQL API."""
-    return Chain(docker_graphql(runner), RunLimits(), SystemClock())
+    return Chain(docker_graphql(runner), RunLimits(), clock)
 
 
 @pytest.fixture(scope="session", autouse=True)
 def known_run_ids(chain: Chain) -> Iterator[set[str]]:
-    """Stop the chain and CDC schedules for the whole run and yield the run ids from before the run."""
+    """Stop the chain schedule for the whole run and yield the run ids from before the run."""
     with stopped_schedule(chain) as snapshot:
         yield set(snapshot)
 
