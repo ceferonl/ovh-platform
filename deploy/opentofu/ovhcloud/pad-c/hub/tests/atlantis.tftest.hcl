@@ -588,9 +588,9 @@ run "atlantis_env_files_per_server" {
   assert {
     condition = alltrue([
       for e in ["dev", "stage", "prod"] : alltrue([
-        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o padc-${e}-plan -g padc-${e}-plan /tmp/padc-${e}/plan.secrets /etc/padc/${e}/plan.secrets"),
-        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o padc-${e}-apply -g padc-${e}-apply /tmp/padc-${e}/apply.secrets /etc/padc/${e}/apply.secrets"),
-        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0640 -o root -g padc-${e} /tmp/${e}-backend.hcl /etc/padc/${e}/backend.hcl"),
+        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o padc-${e}-plan -g padc-${e}-plan /home/debian/padc-upload-${e}/split/plan.secrets /etc/padc/${e}/plan.secrets"),
+        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0600 -o padc-${e}-apply -g padc-${e}-apply /home/debian/padc-upload-${e}/split/apply.secrets /etc/padc/${e}/apply.secrets"),
+        contains(flatten(values(local.atlantis_env_install_commands)), "sudo install -m 0640 -o root -g padc-${e} /home/debian/padc-upload-${e}/backend.hcl /etc/padc/${e}/backend.hcl"),
       ])
     ])
     error_message = "plan.secrets and apply.secrets must be 0600 for their own user, and backend.hcl 0640 for the group of the environment."
@@ -625,19 +625,19 @@ run "atlantis_vm_paths_match" {
   assert {
     condition = alltrue([
       for line in [
-        "sudo install -m 0755 -o root -g root /tmp/atlantis-authz /usr/local/bin/atlantis-authz",
-        "sudo install -m 0755 -o root -g root /tmp/padc-tofu /usr/local/bin/padc-tofu",
-        "sudo install -m 0755 -o root -g root /tmp/padc-run /usr/local/bin/padc-run",
-        "sudo install -m 0600 -o atlantis -g atlantis /tmp/github-app.pem /etc/atlantis/github-app.pem",
-        "sudo install -m 0600 -o atlantis -g atlantis /tmp/atlantis.env /etc/atlantis/atlantis.env",
-        "sudo install -m 0600 -o root -g root /tmp/traefik.env /etc/atlantis/traefik.env",
-        "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-server.yaml /etc/atlantis/server.yaml",
-        "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml /etc/atlantis/repos.yaml",
-        "sudo install -m 0640 -o root -g traefik /tmp/traefik.yaml /etc/traefik/traefik.yaml",
-        "sudo install -m 0640 -o root -g traefik /tmp/traefik-routes.yaml /etc/traefik/traefik-routes.yaml",
-        "sudo install -m 0700 -o root -g root /tmp/padc-split-secrets /usr/local/sbin/padc-split-secrets",
-        "sudo visudo -cf /tmp/padc-sudoers",
-        "sudo install -m 0440 -o root -g root /tmp/padc-sudoers /etc/sudoers.d/padc",
+        "sudo install -m 0755 -o root -g root /home/debian/padc-upload/atlantis-authz /usr/local/bin/atlantis-authz",
+        "sudo install -m 0755 -o root -g root /home/debian/padc-upload/padc-tofu /usr/local/bin/padc-tofu",
+        "sudo install -m 0755 -o root -g root /home/debian/padc-upload/padc-run /usr/local/bin/padc-run",
+        "sudo install -m 0600 -o atlantis -g atlantis /home/debian/padc-upload/github-app.pem /etc/atlantis/github-app.pem",
+        "sudo install -m 0600 -o atlantis -g atlantis /home/debian/padc-upload/atlantis.env /etc/atlantis/atlantis.env",
+        "sudo install -m 0600 -o root -g root /home/debian/padc-upload/traefik.env /etc/atlantis/traefik.env",
+        "sudo install -m 0640 -o root -g atlantis /home/debian/padc-upload/atlantis-server.yaml /etc/atlantis/server.yaml",
+        "sudo install -m 0640 -o root -g atlantis /home/debian/padc-upload/atlantis-repos.yaml /etc/atlantis/repos.yaml",
+        "sudo install -m 0640 -o root -g traefik /home/debian/padc-upload/traefik.yaml /etc/traefik/traefik.yaml",
+        "sudo install -m 0640 -o root -g traefik /home/debian/padc-upload/traefik-routes.yaml /etc/traefik/traefik-routes.yaml",
+        "sudo install -m 0700 -o root -g root /home/debian/padc-upload/padc-split-secrets /usr/local/sbin/padc-split-secrets",
+        "sudo visudo -cf /home/debian/padc-upload/padc-sudoers",
+        "sudo install -m 0440 -o root -g root /home/debian/padc-upload/padc-sudoers /etc/sudoers.d/padc",
       ] : contains(local.atlantis_install_commands, line)
     ])
     error_message = "Each file must be installed with its own mode, owner and destination."
@@ -650,8 +650,8 @@ run "atlantis_vm_paths_match" {
 
   assert {
     condition = (
-      index(local.atlantis_install_commands, "sudo visudo -cf /tmp/padc-sudoers")
-      < index(local.atlantis_install_commands, "sudo install -m 0440 -o root -g root /tmp/padc-sudoers /etc/sudoers.d/padc")
+      index(local.atlantis_install_commands, "sudo visudo -cf /home/debian/padc-upload/padc-sudoers")
+      < index(local.atlantis_install_commands, "sudo install -m 0440 -o root -g root /home/debian/padc-upload/padc-sudoers /etc/sudoers.d/padc")
     )
     error_message = "visudo must check the sudoers file before it is installed."
   }
@@ -869,7 +869,7 @@ run "atlantis_padc_accounts_per_server" {
   }
 }
 
-run "atlantis_split_cleans_tmp" {
+run "atlantis_env_cleans_upload_dir" {
   command = plan
 
   variables {
@@ -884,63 +884,130 @@ run "atlantis_split_cleans_tmp" {
   assert {
     condition = alltrue([
       for key, cmds in local.atlantis_env_install_commands :
-      cmds[0] == "trap 'sudo rm -rf /tmp/${split("/", key)[1]}.secrets /tmp/${split("/", key)[1]}-backend.hcl /tmp/padc-${split("/", key)[1]}' EXIT"
+      cmds[0] == "trap 'sudo rm -rf /home/debian/padc-upload-${split("/", key)[1]}' EXIT"
     ])
-    error_message = "Each env install must first set a trap that removes the files in /tmp on every outcome."
+    error_message = "Each env install must first set a trap that removes the upload dir on every outcome."
   }
 
   assert {
     condition = alltrue([
       for key, cmds in local.atlantis_env_install_commands :
-      index(cmds, "sudo /usr/local/sbin/padc-split-secrets /tmp/${split("/", key)[1]}.secrets /tmp/padc-${split("/", key)[1]}") > 0
+      index(cmds, "sudo /usr/local/sbin/padc-split-secrets /home/debian/padc-upload-${split("/", key)[1]}/secrets /home/debian/padc-upload-${split("/", key)[1]}/split") > 0
     ])
     error_message = "The split must run after the trap."
   }
+
+  assert {
+    condition = alltrue([
+      for key, cmds in local.atlantis_env_install_commands :
+      index(cmds, [for l in cmds : l if startswith(l, "sha256sum --check --strict ")][0]) < index(cmds, [for l in cmds : l if startswith(l, "sudo install -m")][0])
+    ])
+    error_message = "The sha256 check must run before the first install."
+  }
+
+  assert {
+    condition = alltrue([
+      for key, cmds in local.atlantis_env_install_commands : alltrue([
+        for n in ["secrets", "backend.hcl"] : strcontains(join("\n", cmds), "  /home/debian/padc-upload-${split("/", key)[1]}/${n}\n")
+      ])
+    ])
+    error_message = "The sha256 check must list the secrets and backend.hcl files."
+  }
+
+  assert {
+    condition     = alltrue([for key, cmds in local.atlantis_env_install_commands : alltrue([for l in cmds : !strcontains(l, "/tmp/")])])
+    error_message = "No env install command may use /tmp."
+  }
 }
 
-run "atlantis_files_cleans_tmp" {
+run "atlantis_files_cleans_upload_dir" {
   command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
 
   assert {
     condition = alltrue([
       for k, cmds in local.atlantis_files_commands : alltrue([
         cmds[0] == "set -eu",
-        startswith(cmds[1], "trap 'sudo rm -f "),
-        endswith(cmds[1], "' EXIT"),
+        cmds[1] == "trap 'sudo rm -rf /home/debian/padc-upload' EXIT",
         cmds[2] == "sudo cloud-init status --wait",
+        startswith(cmds[3], "sha256sum --check --strict --quiet <<'PADC_SUMS'\n"),
+        endswith(cmds[3], "\nPADC_SUMS"),
       ])
     ])
-    error_message = "The files install must set a trap right after set -eu, before any other command."
+    error_message = "The files install must set a trap and run the sha256 check before any other command."
   }
 
   assert {
     condition = alltrue([
       for k, cmds in local.atlantis_files_commands :
-      toset(split(" ", trimsuffix(trimprefix(cmds[1], "trap 'sudo rm -f "), "' EXIT"))) == toset([
-        "/tmp/atlantis-server.yaml",
-        "/tmp/atlantis-repos.yaml",
-        "/tmp/atlantis-authz",
-        "/tmp/padc-tofu",
-        "/tmp/padc-run",
-        "/tmp/padc-split-secrets",
-        "/tmp/padc-sudoers",
-        "/tmp/traefik.yaml",
-        "/tmp/traefik-routes.yaml",
-        "/tmp/traefik.env",
-        "/tmp/github-app.pem",
-        "/tmp/atlantis.env",
-      ])
+      index(cmds, [for l in cmds : l if startswith(l, "sha256sum --check --strict ")][0]) < index(cmds, [for l in cmds : l if startswith(l, "sudo install ")][0])
     ])
-    error_message = "The trap must remove every file that the files install copies to /tmp."
+    error_message = "The sha256 check must run before the first install."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, cmds in local.atlantis_files_commands :
+      toset([for l in split("\n", cmds[3]) : trimprefix(regex("^[^ ]* +(.*)$", l)[0], "/home/debian/padc-upload/") if strcontains(l, "/home/debian/padc-upload/")]) == toset(keys(local.atlantis_files_sha256[k]))
+    ])
+    error_message = "The sha256 check must list exactly the files in atlantis_files_sha256."
   }
 
   assert {
     condition = alltrue(flatten([
-      for l in local.atlantis_install_commands : [
-        for p in regexall("/tmp/[^ ]+", l) : contains(local.atlantis_files_tmp, p)
+      for k, sums in local.atlantis_files_sha256 : [
+        for l in local.atlantis_install_commands : [
+          for p in regexall("/home/debian/padc-upload/([^ ]+)", l) : contains(keys(sums), p[0])
+        ]
       ]
     ]))
-    error_message = "Each /tmp file that an install line reads must be in the trap."
+    error_message = "Each upload file that an install line reads must be in the sha256 check."
+  }
+
+  assert {
+    condition = alltrue([
+      for l in concat(local.atlantis_install_commands, flatten(values(local.atlantis_env_install_commands))) : !strcontains(l, "/tmp/")
+    ])
+    error_message = "No install command may read from /tmp."
+  }
+}
+
+run "atlantis_upload_dirs_private" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition     = toset(keys(local.atlantis_upload_dirs)) == toset(["nonprod", "prod", "nonprod/dev", "nonprod/stage", "prod/prod"])
+    error_message = "Each server and each environment must have its own upload dir."
+  }
+
+  assert {
+    condition     = length(distinct([for k, v in local.atlantis_upload_dirs : v if strcontains(k, "/")])) == 3
+    error_message = "The upload dirs of the environments must differ from each other."
+  }
+
+  assert {
+    condition     = alltrue([for k, v in local.atlantis_upload_dirs : v != "/home/debian/padc-upload" if strcontains(k, "/")])
+    error_message = "No environment may share the upload dir of the server on the same VM."
+  }
+
+  assert {
+    condition     = alltrue([for k, v in local.atlantis_upload_dirs : startswith(v, "/home/debian/")])
+    error_message = "Each upload dir must lie in the home of the SSH user."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, v in local.atlantis_upload_dirs :
+      strcontains(join("\n", local.atlantis_upload_prepare_commands[k]), v) && strcontains(join("\n", local.atlantis_upload_prepare_commands[k]), "PADC_UPLOAD_DIR")
+    ])
+    error_message = "Each prepare command must name its dir and run the upload dir script."
   }
 }
 
@@ -954,7 +1021,7 @@ run "atlantis_secrets_only_for_atlantis" {
   assert {
     condition = alltrue([
       for path in [local.atlantis_vm_paths.app_key, local.atlantis_vm_paths.atlantis_env] :
-      [for l in local.atlantis_install_commands : l if endswith(l, " ${path}")] == ["sudo install -m 0600 -o atlantis -g atlantis /tmp/${basename(path)} ${path}"]
+      [for l in local.atlantis_install_commands : l if endswith(l, " ${path}")] == ["sudo install -m 0600 -o atlantis -g atlantis /home/debian/padc-upload/${basename(path)} ${path}"]
     ])
     error_message = "The pem and atlantis.env must be installed once, with mode 0600 for atlantis only."
   }
