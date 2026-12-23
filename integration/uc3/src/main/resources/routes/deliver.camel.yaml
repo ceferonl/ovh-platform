@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # Deliver one gold event from the exchange properties uc3Event and uc3Replay: skip a reported or old
-# event, report a written one again, else write the CSV over SFTP, record it, count it and report it.
+# event, report a written one again, else write the CSV over SFTP, record and log it, count it and report it.
 - route:
     id: uc3-deliver
     errorHandler:
@@ -50,6 +50,7 @@
                   - bean:
                       ref: deliveryStore
                       method: "record(${exchangeProperty.uc3Event}, ${exchangeProperty.uc3Watermark}, ${exchangeProperty.uc3RowCount})"
+                  - log: "wrote ${exchangeProperty.uc3Event.fileName()} with ${exchangeProperty.uc3RowCount} rows"
                   - to: micrometer:timer:uc3.delivery.duration?action=stop
                   - to: micrometer:counter:uc3.deliveries?tags=outcome=succeeded
                   - to: direct:uc3-report
@@ -57,7 +58,7 @@
               steps:
                 - log: "already delivered ce_id=${exchangeProperty.uc3Event.sourceCeId()}"
 
-# Publish the delivery event of the stored row on srdp.uc3.delivered, then mark the row reported.
+# Publish the delivery event of the stored row on srdp.uc3.delivered, then mark the row reported and log it.
 - route:
     id: uc3-report
     errorHandler:
@@ -111,3 +112,4 @@
         - bean:
             ref: deliveryStore
             method: "markReported(${exchangeProperty.uc3Event.sourceCeId()})"
+        - log: "reported ${exchangeProperty.uc3Row.get().fileName()} ce_id=${exchangeProperty.uc3Event.sourceCeId()}"
