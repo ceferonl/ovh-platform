@@ -1430,3 +1430,75 @@ def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
     hhs = [i for i in images if image_name(i) in HHS_IMAGES]
     assert hhs == [f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1"]
     assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
+
+
+EXTERNAL_TLS = (
+    "zitadel-db.enabled=false",
+    "global.postgresqlSslMode=verify-full",
+    "global.postgresqlHost=pg.example.internal",
+)
+POSTGRES_CA_DIR = "/etc/srdp/postgres-ca"
+PG_HOST_VARS = {"PGHOST", "DUCKLAKE_PG_HOST", "SETUP_PG_HOST"}
+
+
+def tls_env_and_mount(spec: Manifest, container: Manifest) -> tuple[dict[str, str], dict[str, str]]:
+    """Return the env values of one container and its mounts by volume name, checking the volume source."""
+    volumes = {v["name"]: v for v in spec.get("volumes", [])}
+    assert volumes["postgres-ca"]["secret"]["secretName"] == "postgres-ca", container["name"]
+    env = {e["name"]: e.get("value", "") for e in container.get("env", [])}
+    mounts = {m["name"]: m["mountPath"] for m in container.get("volumeMounts", [])}
+    return env, mounts
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("Job", "srdp-setup"),
+        ("Deployment", "marquez"),
+        ("Deployment", "api"),
+        ("Deployment", "marimo"),
+        ("Deployment", "streamlit"),
+        ("Deployment", "duckdb-ui"),
+    ],
+)
+def test_chart_clients_verify_external_db(kind: str, name: str) -> None:
+    """Every Postgres client the chart renders verifies the server with the CA from postgres-ca."""
+    spec = find(render("values-prod.example.yaml", set_values=EXTERNAL_TLS), kind, name)["spec"]["template"]["spec"]
+    matched = []
+    for container in containers(spec):
+        names = {e["name"] for e in container.get("env", [])}
+        is_marquez_main = name == "marquez" and container["name"] == "marquez"
+        if not (names & PG_HOST_VARS or is_marquez_main):
+            continue
+        matched.append(container["name"])
+        env, mounts = tls_env_and_mount(spec, container)
+        assert mounts["postgres-ca"] == POSTGRES_CA_DIR, container["name"]
+        if not is_marquez_main:
+            assert env["PGSSLMODE"] == "verify-full", container["name"]
+            assert env["PGSSLROOTCERT"] == f"{POSTGRES_CA_DIR}/ca.crt", container["name"]
+    assert matched
+    if name == "srdp-setup":
+        assert "srdp-setup" in matched
+
+
+def test_marquez_jdbc_verifies_external_db() -> None:
+    """Marquez's JDBC URL asks for verify-full with the mounted CA."""
+    config = find(render("values-prod.example.yaml", set_values=EXTERNAL_TLS), "ConfigMap", "marquez-config")
+    assert "sslmode=verify-full&sslrootcert=/etc/srdp/postgres-ca/ca.crt" in config["data"]["marquez.yml"]
+
+
+def test_default_render_sets_no_sslmode(local: list[Manifest]) -> None:
+    """Without postgresqlSslMode no chart container gets PGSSLMODE, so libpq keeps its default."""
+    zitadel = {"srdp-zitadel", "srdp-zitadel-init", "srdp-zitadel-setup"}
+    for name, spec in pod_specs(local):
+        if name in zitadel:
+            continue
+        for container in containers(spec):
+            assert "PGSSLMODE" not in {e["name"] for e in container.get("env", [])}, (name, container["name"])
+        assert "postgres-ca" not in {v["name"] for v in spec.get("volumes", [])}, name
+
+
+def test_setup_job_logs_in_as_setup_pg_user() -> None:
+    """setup.pgUser reaches srdp-setup as SETUP_PG_USER."""
+    env = pod_env(render("values.yaml", set_values=("setup.pgUser=avnadmin",)), "Job", "srdp-setup")
+    assert env["SETUP_PG_USER"]["value"] == "avnadmin"

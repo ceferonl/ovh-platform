@@ -1,4 +1,36 @@
 {{/*
+libpq TLS env for a chart container that talks to Postgres. Renders nothing
+while global.postgresqlSslMode is empty, because libpq rejects an empty sslmode.
+The CA path matches srdp.postgresCaVolumeMount.
+*/}}
+{{- define "srdp.postgresTlsEnv" -}}
+{{- if .Values.global.postgresqlSslMode }}
+- name: PGSSLMODE
+  value: {{ .Values.global.postgresqlSslMode | quote }}
+- name: PGSSLROOTCERT
+  value: /etc/srdp/postgres-ca/ca.crt
+{{- end }}
+{{- end -}}
+
+{{/* Read-only mount of the Postgres CA, or nothing without postgresqlSslMode. */}}
+{{- define "srdp.postgresCaVolumeMount" -}}
+{{- if .Values.global.postgresqlSslMode }}
+- name: postgres-ca
+  mountPath: /etc/srdp/postgres-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{/* Pod volume with the Postgres CA, or nothing without postgresqlSslMode. */}}
+{{- define "srdp.postgresCaVolume" -}}
+{{- if .Values.global.postgresqlSslMode }}
+- name: postgres-ca
+  secret:
+    secretName: {{ .Values.global.postgresqlCaSecret }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Blocks pod start until <user> can log in to <db>. Logging in with the
 consumer's own password also waits out a password change the setup hook
 hasn't applied yet. Literal copies live in values*.yaml, keep them in step.
@@ -36,6 +68,11 @@ The image is Compose's postgres image, tests/deploy checks every copy.
         secretKeyRef:
           name: {{ .secretName }}
           key: {{ .secretKey }}
+  {{- if .root.Values.global.postgresqlSslMode }}
+    {{- include "srdp.postgresTlsEnv" .root | nindent 4 }}
+  volumeMounts:
+    {{- include "srdp.postgresCaVolumeMount" .root | nindent 4 }}
+  {{- end }}
 {{- end -}}
 
 {{/*
@@ -125,6 +162,9 @@ equivalent of the DUCKLAKE_* block on each app in docker-compose.yml.
 - name: DUCKLAKE_DATA_PATH
   value: {{ .Values.ducklakeData.mountPath | quote }}
 {{ include "srdp.ducklakeS3Key" "srdp-ducklake-s3-reader" }}
+{{- if .Values.global.postgresqlSslMode }}
+{{- include "srdp.postgresTlsEnv" . | nindent 0 }}
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -174,6 +214,9 @@ volumeMounts:
     mountPath: {{ .Values.ducklakeData.mountPath | quote }}
     readOnly: true
 {{- end }}
+{{- if .Values.global.postgresqlSslMode }}
+{{- include "srdp.postgresCaVolumeMount" . | nindent 2 }}
+{{- end }}
 {{- end -}}
 
 {{- define "srdp.ducklakeVolumes" -}}
@@ -186,6 +229,9 @@ volumes:
   - name: ducklake-data
     persistentVolumeClaim:
       claimName: ducklake-data
+{{- end }}
+{{- if .Values.global.postgresqlSslMode }}
+{{- include "srdp.postgresCaVolume" . | nindent 2 }}
 {{- end }}
 {{- end -}}
 
