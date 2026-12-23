@@ -40,7 +40,7 @@ def _build_definitions() -> dg.Definitions:
     ducklake = DuckLakeSettings()
     lineage = LineageSettings()
     openmetadata = OpenMetadataSettings()
-    gold_events = GoldEventSettings()
+    gold_events = GoldEventSettings() if os.environ.get("GOLD_EVENTS_BOOTSTRAP_SERVERS") else None
     ods = OdsSettings()
     s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
     cdc = CdcSettings() if os.environ.get("HR_CDC_BOOTSTRAP_SERVERS") else None
@@ -74,7 +74,7 @@ def _build_definitions() -> dg.Definitions:
             hhs_hr_run_failure_sensor,
             hhs_hr_freshness_sensor,
             make_lineage_sensor(lineage),
-            make_gold_event_sensor(gold_events),
+            *([make_gold_event_sensor(gold_events)] if gold_events is not None else []),
             *uc3_sensors,
             *([make_openmetadata_sensor(openmetadata)] if openmetadata.enabled else []),
         ],

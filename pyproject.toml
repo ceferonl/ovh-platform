@@ -75,6 +75,7 @@ dev = [
     { include-group = "test" },
     { include-group = "projects" },
     { include-group = "security" },
+    { include-group = "streamlit" },
 ]
 # The extras that the project tests import, so a bare `uv run pytest` works. The group
 # is part of dev, because `uv sync --no-dev` in the images skips only the dev group.

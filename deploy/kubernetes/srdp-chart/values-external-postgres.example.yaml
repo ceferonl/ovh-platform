@@ -3,7 +3,7 @@
 #
 # The leaf of #131 takes this file over and sets the host and the port of its environment (the
 # postgres_host and postgres_port outputs). Managed Postgres listens on a port of its own.
-# Change CHANGE_ME_POSTGRES_HOST and 20184 (the port) everywhere in this file, and setup.pgUser to the admin role of the service.
+# Change CHANGE_ME_POSTGRES_HOST and 20184 (the port) everywhere in this file, and setup.pgUser and setup.pgDatabase to the admin role and the admin database of the service.
 # Create Secret postgres-ca with key ca.crt, the CA that signs the server certificate.
 # The chart then makes no Postgres CA and no certificates, and every client verifies the server (verify-full).
 #
@@ -18,6 +18,7 @@ global:
 
 setup:
   pgUser: avnadmin
+  pgDatabase: defaultdb
 
 zitadel-db:
   enabled: false

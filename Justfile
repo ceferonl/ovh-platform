@@ -6,6 +6,8 @@ namespace := "srdp"
 # deploy recipes pass it to the chart as global.srdpRegistry and as the Dagster
 # code location's repository, a subchart value the chart cannot template.
 registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["registry"])'`
+# Registry of the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit), from srdp.toml [deploy]. The chart reads it as global.hhsRegistry.
+hhs_registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["hhs_registry"])'`
 # Registry of the platform images SRDP publishes, the chart's global.platformRegistry.
 platform_registry := "ghcr.io/srdp-hub"
 # Helm patches deployments[0] in place only when a -f file defines the list
@@ -42,6 +44,13 @@ help:
 	@just --list
 
 # ─── Local development ────────────────────────────────────────────────────────
+
+# Build the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit), tagged dev, and load them into kind
+kind-load-hhs-images: kind-up
+	docker build -t {{hhs_registry}}/hhs-hr:dev -f projects/hhs-hr/Dockerfile .
+	docker build -t {{hhs_registry}}/srdp-hhs-api:dev -f projects/hhs-hr/api/Dockerfile .
+	docker build -t {{hhs_registry}}/srdp-hhs-streamlit:dev -f projects/hhs-hr/report/Dockerfile .
+	kind load docker-image {{hhs_registry}}/hhs-hr:dev {{hhs_registry}}/srdp-hhs-api:dev {{hhs_registry}}/srdp-hhs-streamlit:dev --name srdp
 
 # Trust mkcert's local CA (no-op once done) and generate TLS certs for the local Docker Compose stack
 docker-tls:
@@ -108,6 +117,17 @@ local-secrets: kind-up
 local-oidc:
 	kubectl config use-context kind-srdp
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} '{{domain}}'
+
+# Give the API the mkcert CA, then set the HHs project, roles and service accounts in the kind Zitadel and the project ID ConfigMap
+local-hhs secrets_dir="~/.config/srdp-hhs":
+	kubectl config use-context kind-srdp
+	kubectl create configmap srdp-hhs-oeapi-ca --namespace {{namespace}} --from-file=ca.pem="$(mkcert -CAROOT)/rootCA.pem" --dry-run=client -o yaml | kubectl apply -f -
+	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py hhs-kind {{namespace}} '{{domain}}' '{{secrets_dir}}'
+
+# Deploy the full stack plus the HHs layer (HR source, hhs-hr, OEAPI API, HR dashboard) to local kind
+local-deploy-hhs: kind-load-hhs-images
+	just local-deploy -f srdp-chart/values-hhs.yaml -f srdp-chart/values-local-hhs.yaml
+	just local-hhs
 
 # Print the generated password of the Zitadel admin in the kind stack
 local-admin-password:

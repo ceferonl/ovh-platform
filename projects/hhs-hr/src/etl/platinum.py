@@ -7,18 +7,8 @@ import dagster as dg
 import polars as pl
 
 from etl.gold import GOLD_SCHEMA, HIERARCHY_LEVELS, current_rows
+from etl.platinum_columns import FTE_PER_OU_COLUMNS, PLATINUM_SCHEMA
 from etl.rules import is_active
-
-PLATINUM_SCHEMA = "platinum"
-FTE_PER_OU_COLUMNS: tuple[str, ...] = (
-    "reference_date",
-    "org_unit_id",
-    "org_unit_name",
-    "hierarchy_level",
-    "parent_org_unit_id",
-    "active_employees",
-    "total_fte",
-)
 
 
 def _unit_ancestors(units: pl.DataFrame) -> pl.DataFrame:

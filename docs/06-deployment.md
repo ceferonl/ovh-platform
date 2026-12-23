@@ -362,18 +362,22 @@ The root module has these outputs.
 - `postgres_admin_password`, which is sensitive.
 - `postgres_ca_certificate`.
 
-OpenTofu does not write the outputs to Secret Manager yet.
-A later `secrets/` module does that (#187).
-Until then, the operator creates the `srdp-postgres` Secret by hand.
-The operator also creates Secret `postgres-ca` by hand, with the CA from `postgres_ca_certificate` under key `ca.crt`.
+The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` writes the Postgres and DuckLake S3 secrets to the Secret Manager of the environment.
+Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
+Secret `srdp/postgres-ca` has the key `ca.crt`.
+Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
+The same module writes `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region` and `ducklake-bucket`.
+The `valuesFrom` of the HelmRelease reads this secret (#131).
+`just padc-apply <env>` writes these secrets.
+The plan needs `TF_VAR_okms_id`.
+`just padc-secrets <env>` skips these secrets.
 
 To use the service, deploy the chart with `values-external-postgres.example.yaml` on top of `values-prod.yaml`.
 Replace `CHANGE_ME_POSTGRES_HOST` with `postgres_host`.
 Replace the port `20184` with `postgres_port`, because the service does not listen on 5432.
-The overlay sets `zitadel-db.enabled: false`, `setup.pgUser: avnadmin` and the `verify-full` SSL mode.
-The `srdp-setup` Job is meant to connect as `avnadmin` and create the databases and roles.
-Today it cannot do so on OVHcloud, because it connects to database `postgres` and the service has only `defaultdb`.
-The overlay works end to end on OVHcloud only after #188 gives `srdp-setup` a maintenance database setting.
+The overlay sets `zitadel-db.enabled: false`, `setup.pgUser: avnadmin`, `setup.pgDatabase: defaultdb` and the `verify-full` SSL mode.
+The `srdp-setup` Job connects as `avnadmin` to database `defaultdb`, because the OVHcloud service has no database `postgres`.
+From there the Job creates the databases and roles.
 
 ## Quick reference: full deployment flow
 
@@ -456,6 +460,7 @@ It publishes these artifacts:
 |:---|:---|
 | HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
 | HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
+| HHs dashboard image | `ghcr.io/ceferonl/srdp-hhs-streamlit:<version>` |
 | Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
 
 The workflow runs these jobs in order:
@@ -481,10 +486,16 @@ Push a new version tag to fix this.
 
 ### Choosing the HHs images
 
-The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs API image.
-The release also publishes `hhs-hr`, but the chart does not use it yet (issue #130).
+The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` is the HHs layer of the chart.
+It sets the HHs API image, the HR dashboard image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
 The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
+The file sets `streamlit.image.repository` to `srdp-hhs-streamlit` and `streamlit.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
+The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
+It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
+The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
+Do not combine the layer with `values-prod.example.yaml`, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.
+Pad C adds an HHs layer for production.
 The file is part of the chart package.
 Pull the chart of the release to get the file that matches it, then add the file with `-f`:
 
@@ -494,10 +505,23 @@ helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
   --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
 ```
 
-The HHs API needs the variables `HHS_OEAPI_ISSUER`, `HHS_OEAPI_PROJECT_ID` and `HHS_OEAPI_JWKS_URL`.
-Without them, the API stops when it starts.
-The chart has no value for these variables yet, and issue #130 adds them.
-Until then, this install gives an API pod that does not start.
+Before you install, create two objects in the namespace `srdp`.
+The Secret `srdp-hr-source` has the key `password`.
+It holds the password of the owner of the `hr` database.
+Use only letters and digits in this password, because the chart puts it into the DSN.
+The ConfigMap `srdp-hhs-oeapi` has the key `project-id`.
+It holds the ID of the HHs project in Zitadel.
+The API reads `HHS_OEAPI_PROJECT_ID` from this key.
+Without the ConfigMap, the API pod does not start.
+
+The release pins the tag of `hhs-hr` in the chart with `scripts/hhs_release.py pin-chart`.
+The tag then follows the HHs version.
+
+To run the HHs layer in kind, run `just local-deploy-hhs`.
+The recipe loads the HHs images, deploys the chart with `values-hhs.yaml` and `values-local-hhs.yaml`, and runs `just local-hhs`.
+The recipe `local-hhs` creates the HHs project, the roles and the service accounts in Zitadel.
+It also creates the ConfigMap `srdp-hhs-oeapi`.
+It writes the service accounts to `~/.config/srdp-hhs/zitadel-service-accounts-kind.secrets`.
 
 An image cannot set both `platform: true` and `hhs: true`.
 The chart fails the render when it does.
@@ -517,7 +541,7 @@ The chart fails the render when it does.
 4. After the first release, set each new package to public.
    GitHub has no API for this step.
    Open `https://github.com/orgs/ceferonl/packages/container/<package>/settings` and choose **Change visibility**.
-   Do this for `hhs-hr`, `srdp-hhs-api` and `charts/srdp-chart`.
+   Do this for `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `charts/srdp-chart`.
 5. Run `gh run rerun <run-id> --failed`.
    The first `verify` job fails on the anonymous pull, because a new package is private.
    The rerun needs the digest artifacts of that run, which stay for 30 days.
@@ -535,7 +559,7 @@ cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
 helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
 ```
 
-Use the same `cosign verify` call for `srdp-hhs-api` and for `charts/srdp-chart`.
+Use the same `cosign verify` call for `srdp-hhs-api`, `srdp-hhs-streamlit` and `charts/srdp-chart`.
 The `helm show chart` output has `name: srdp-chart` and `version: <version>`.
 The log of the `verify` job is the evidence of a release.
 
