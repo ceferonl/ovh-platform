@@ -210,7 +210,15 @@ def cut_caption(run_seconds: float) -> str:
     return f"De run duurde echt {round(run_seconds)} s. De wachttijd is uit de opname geknipt."
 
 
-def _format_date_nl(day: date) -> str:
+def format_date_nl(day: date) -> str:
+    """Format a date as `14 januari 2027`.
+
+    Args:
+        day: The date.
+
+    Returns:
+        Day, Dutch month name and year.
+    """
     return f"{day.day} {MONTHS_NL[day.month - 1]} {day.year}"
 
 
@@ -260,7 +268,7 @@ def title_page(meta: RecordingMeta) -> str:
     return _page(
         "<h1>Eén wijziging door de HR-keten</h1>\n"
         "<p>Synthetische data</p>\n"
-        f"<p>{esc(_format_date_nl(meta.recorded_on))}</p>\n"
+        f"<p>{esc(format_date_nl(meta.recorded_on))}</p>\n"
         f"<p>Omgeving: {esc(meta.environment)}</p>\n"
         f"<p>Commit: {esc(meta.commit)}</p>"
     )
