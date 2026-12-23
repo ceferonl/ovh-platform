@@ -9,6 +9,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
@@ -808,3 +809,156 @@ def test_history_rejects_bad_date(lake: tuple[SpikeTables, Snapshots]) -> None:
     """A filter value that is not YYYY-MM-DD gives an error and no rows."""
     with pytest.raises(psycopg2.Error, match=BAD_DATE_ERROR):
         sql_api(HISTORY_QUERY.replace("'2026-06-01'", "'2026-06-01'' OR 1=1'"))
+
+
+# Seconds to wait until the recreated worker is active in the coordinator.
+WORKER_WAIT_SECONDS = 120
+WORKER_POLL_SECONDS = 1
+TRINO_NODES = 2
+GROUP_BY = " GROUP BY "
+# The queries of Cube on Trino that read the model; the refresh key queries do not count.
+CUBE_DATA_QUERIES = (
+    "SELECT count(*) FROM system.runtime.queries WHERE \"user\" = 'cube' AND query NOT LIKE '%refresh_key%'"
+)
+GOLD_CONTRACTS = "hr_contract"
+ICEBERG_FORMAT_V3 = 3
+
+
+def active_nodes() -> int:
+    """Count the active Trino nodes that the coordinator sees.
+
+    Returns:
+        The number of active nodes, coordinator included.
+    """
+    return int(trino_sql("SELECT count(*) FROM system.runtime.nodes WHERE state = 'active'")[0][0])
+
+
+def upgrade_trino(image: str) -> None:
+    """Recreate the Trino coordinator and worker on another image, and wait until both nodes are active.
+
+    Compose leaves Cube and the other services running.
+
+    Args:
+        image: The Trino image, pinned by digest.
+    """
+    trino_env = {"TRINO_SPIKE_IMAGE": image}
+    compose("up", "-d", "--wait", "--force-recreate", "--no-deps", "trino", "trino-worker", env=trino_env)
+    deadline = time.monotonic() + WORKER_WAIT_SECONDS
+    while active_nodes() < TRINO_NODES:
+        assert time.monotonic() < deadline, f"the worker is not active after {WORKER_WAIT_SECONDS} s on {image}"
+        time.sleep(WORKER_POLL_SECONDS)
+    nodes = trino_sql("SELECT node_id, node_version, coordinator, state FROM system.runtime.nodes")
+    logger.info("Trino on %s: %s", image, nodes)
+
+
+def container_id(service: str) -> str:
+    """Return the ID of the running container of a service.
+
+    Args:
+        service: Compose service name.
+
+    Returns:
+        The container ID.
+    """
+    return compose("ps", "-q", service).strip()
+
+
+def trino_version() -> str:
+    """Return the version of the Trino nodes, which must all run the same version.
+
+    Returns:
+        The ``node_version`` of every node.
+    """
+    versions = trino_sql("SELECT DISTINCT node_version FROM system.runtime.nodes")
+    assert len(versions) == 1, f"the Trino nodes run several versions: {versions}"
+    return versions[0][0]
+
+
+def cube_data_queries() -> int:
+    """Count the queries that Cube ran on the model since the start of the Trino coordinator.
+
+    Returns:
+        The number of queries of the user ``cube`` without the refresh key queries.
+    """
+    return int(trino_sql(CUBE_DATA_QUERIES)[0][0])
+
+
+def cube_queried_trino() -> bool:
+    """Return whether Cube ran a query on the model on the current Trino coordinator.
+
+    Returns:
+        True if the coordinator lists such a query of the user ``cube``.
+    """
+    return cube_data_queries() > 0
+
+
+def uncached(query: str) -> str:
+    """Add a filter on the unit that keeps every row and that Cube has never seen, so its cache has no answer.
+
+    Args:
+        query: SQL for the SQL API on a view with ``org_unit_id``, with a GROUP BY and no WHERE.
+
+    Returns:
+        The query with ``WHERE org_unit_id <> '<random hex>'``.
+    """
+    assert GROUP_BY in query, f"no GROUP BY in {query}"
+    head, _, tail = query.partition(GROUP_BY)
+    return f"{head} WHERE org_unit_id <> 'none-{uuid.uuid4().hex}'{GROUP_BY}{tail}"
+
+
+def trino_unit_rows(query: str) -> dict[str, UnitFigures]:
+    """Run a unit query on the Cube SQL API with a filter that is new to Cube, and check that Cube ran it on Trino.
+
+    Args:
+        query: SQL for the SQL API that gives unit, active employees and total FTE.
+
+    Returns:
+        Figures per unit, from the run on Trino.
+    """
+    # Cube answers a query that it ran before from its cache for up to minutes, also after a restart of Trino.
+    seen = cube_data_queries()
+    rows = cube_rows(sql_unit_rows(uncached(query)))
+    assert cube_data_queries() > seen, "Cube answered from its cache, without a query on Trino"
+    return rows
+
+
+def table_format_version(name: str) -> int:
+    """Return the Iceberg format version of a gold table.
+
+    Args:
+        name: Table name in the gold schema, a constant of this module.
+
+    Returns:
+        The ``format-version`` property.
+    """
+    rows = trino_sql(f"SELECT value FROM iceberg.{GOLD_SCHEMA}.\"{name}$properties\" WHERE key = 'format-version'")
+    return int(rows[0][0])
+
+
+def test_cube_survives_trino_upgrade(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """The same Cube query gives the same rows on the old and the new Trino, without a Cube restart."""
+    upgrade_trino(TRINO_IMAGE_BEFORE)
+    cube_before = container_id("cube")
+    version_before, rows_before = trino_version(), trino_unit_rows(WORKFORCE_QUERY)
+    upgrade_trino(DEFAULT_TRINO_IMAGE)
+    version_after, rows_after = trino_version(), trino_unit_rows(WORKFORCE_QUERY)
+    logger.info("Trino %s before (left), %s after (right)", version_before, version_after)
+    log_unit_table(rows_before, rows_after)
+    assert version_before != version_after
+    assert cube_queried_trino()
+    assert container_id("cube") == cube_before
+    assert compare_figures(rows_before, rows_after) == []
+
+
+def test_format_v3_upgrade(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """Trino 484 upgrades hr_contract to Iceberg format 3, and Cube keeps the platinum figures."""
+    platinum = read_platinum_trino()
+    format_before = table_format_version(GOLD_CONTRACTS)
+    trino_sql(f"ALTER TABLE iceberg.{GOLD_SCHEMA}.{GOLD_CONTRACTS} SET PROPERTIES format_version = {ICEBERG_FORMAT_V3}")
+    format_after = table_format_version(GOLD_CONTRACTS)
+    cube = trino_unit_rows(WORKFORCE_QUERY)
+    logger.info("format version of %s: %s before, %s after", GOLD_CONTRACTS, format_before, format_after)
+    log_unit_table(platinum, cube)
+    assert format_before < ICEBERG_FORMAT_V3
+    assert format_after == ICEBERG_FORMAT_V3
+    assert compare_figures(platinum, cube) == []
