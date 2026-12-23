@@ -971,7 +971,7 @@ def chart_app_version() -> str:
     return yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["appVersion"]
 
 
-@pytest.mark.parametrize("values_file", ["values.yaml", "values-prod.example.yaml"])
+@pytest.mark.parametrize("values_file", ["values.yaml", "values-prod.example.yaml", "values-hhs.yaml"])
 def test_release_tags_follow_the_chart_app_version(values_file: str) -> None:
     """Subchart image tags cannot be templated, so the release script keeps them in step with appVersion."""
     marked = re.findall(r'tag: "([^"]+)" # release-tag', (CHART_DIR / values_file).read_text())
@@ -1482,6 +1482,14 @@ def test_seed_job_reads_dsn_from_secret() -> None:
     assert dsn == "postgresql://hr:$(HR_SOURCE_PASSWORD)@db-postgresql:5432/hr"
     assert container["command"] == ["python", "-m", "seed", "init-if-empty"]
     assert job["metadata"]["annotations"]["helm.sh/hook-weight"] == "-9"
+    setup = find(render(*HHS), "Job", "srdp-setup")
+    assert job["spec"]["activeDeadlineSeconds"] == setup["spec"]["activeDeadlineSeconds"]
+
+
+def test_hr_source_needs_setup_job() -> None:
+    """hrSource.enabled with setup.enabled=false fails, because nothing creates the hr database."""
+    error = render_error(*HHS, set_values=("setup.enabled=false",))
+    assert "hrSource.enabled needs setup.enabled" in error
 
 
 def test_hr_target_is_not_doubled() -> None:

@@ -168,7 +168,7 @@ def test_pin_chart_fails_without_marker(hhs_release: ModuleType, tmp_path: Path)
     """A values file without the marker raises ValueError with its path."""
     values = tmp_path / "values-hhs.yaml"
     values.write_text('a:\n  tag: "dev"\n')
-    with pytest.raises(ValueError, match="values-hhs.yaml"):
+    with pytest.raises(ValueError, match=re.escape(str(values))):
         hhs_release.pin_chart_tags(values, "0.1.0")
 
 

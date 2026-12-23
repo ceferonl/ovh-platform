@@ -783,6 +783,7 @@ def ensure_kind_hhs(namespace: str, domain: str, secrets_dir: Path) -> None:
         "Secret iam-admin-pat not found, is Zitadel deployed?",
         domain,
     )
+    secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     accounts_path = secrets_dir / HHS_KIND_ACCOUNTS_FILE
     stored = _read_private(accounts_path) or ""
     setup = provision_hhs(api, stored, None)

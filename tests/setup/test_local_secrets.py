@@ -707,6 +707,17 @@ def test_kind_hhs_saves_project_and_accounts(tmp_path: Path, monkeypatch: pytest
     assert kind.applied[0]["data"] == {"project-id": "p1"}
 
 
+def test_kind_hhs_creates_missing_secrets_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A secrets folder that does not exist yet is created with mode 0700."""
+    _KindHhs(monkeypatch, None)
+    secrets_dir = tmp_path / "config" / "srdp-hhs"
+
+    local_secrets.ensure_kind_hhs("srdp", "example.test", secrets_dir)
+
+    assert stat.S_IMODE(secrets_dir.stat().st_mode) == 0o700
+    assert (secrets_dir / local_secrets.HHS_KIND_ACCOUNTS_FILE).exists()
+
+
 def test_kind_hhs_keeps_compose_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The Compose accounts file stays byte-equal."""
     compose = tmp_path / local_secrets.HHS_ACCOUNTS_FILE

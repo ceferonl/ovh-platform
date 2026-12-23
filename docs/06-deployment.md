@@ -398,6 +398,7 @@ helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
 Before you install, create two objects in the namespace `srdp`.
 The Secret `srdp-hr-source` has the key `password`.
 It holds the password of the owner of the `hr` database.
+Use only letters and digits in this password, because the chart puts it into the DSN.
 The ConfigMap `srdp-hhs-oeapi` has the key `project-id`.
 It holds the ID of the HHs project in Zitadel.
 The API reads `HHS_OEAPI_PROJECT_ID` from this key.
