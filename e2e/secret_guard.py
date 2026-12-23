@@ -60,6 +60,7 @@ class MediaSection(BaseModel):
     """The tags of the `format` or of one stream in `ffprobe` output."""
 
     tags: dict[str, str] = Field(default_factory=dict)
+    duration: str | None = None
 
 
 class MediaReport(BaseModel):

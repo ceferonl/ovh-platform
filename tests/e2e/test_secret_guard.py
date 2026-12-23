@@ -390,3 +390,10 @@ def test_env_inline_comment_is_stripped(tmp_path: Path):
         "A_PASSWORD": FAKE + "2 # keep",
         "B_PASSWORD": FAKE + "#3",
     }
+
+
+def test_media_report_reads_format_duration():
+    """A format section with a duration string keeps it next to its tags."""
+    report = MediaReport.model_validate({"format": {"duration": "12.5", "tags": {}}})
+    assert report.format.duration == "12.5"
+    assert report.streams == []

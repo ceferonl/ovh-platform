@@ -1,0 +1,250 @@
+"""Browser-free part of a recording session: cleanup, scene timing, ffmpeg calls and the report."""
+
+import shutil
+import subprocess
+from collections.abc import Callable, Generator, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from datetime import datetime
+from pathlib import Path
+
+from pydantic import BaseModel, SecretStr
+from recording_plan import RECORDING_LIMIT_SECONDS, RecordingMeta, Scene
+from secret_guard import MediaReport, _read_lines
+
+VIDEO_NAME = "demo-keten.webm"
+SCENES_DIR_NAME = "scenes"
+VIEWER_FILE_MODE = 0o600
+OUTPUT_DIR_MODE = 0o700
+OUTPUT_DIR_FORMAT = "%Y%m%d-%H%M%S"
+VIEWER_LOGIN_KEY = "VIEWER_LOGIN_NAME"
+VIEWER_PASSWORD_KEY = "VIEWER_PASSWORD"  # noqa: S105
+VIEWER_SECRETS_HINT = "~/.config/srdp-hhs/demo-viewer.secrets"
+CONTACT_SHEET_FILTER = "fps=1/2,scale=320:-1,tile=10x9"
+
+
+class SceneOverrunError(AssertionError):
+    """A scene took longer than its maximum."""
+
+
+class RecordingTooLongError(AssertionError):
+    """The recording is longer than the limit."""
+
+
+class LoginError(RuntimeError):
+    """The login of the viewer failed."""
+
+
+class ViewerLogin(BaseModel):
+    """The account the recording logs in with."""
+
+    login_name: str
+    password: SecretStr
+
+
+class RecordingReport(BaseModel):
+    """What `rapport.txt` states about one recording."""
+
+    meta: RecordingMeta
+    probe_ok: bool
+    measurements: dict[int, int]
+    checks: dict[int, str]
+    duration_seconds: float
+    metadata: dict[str, str]
+    ignored_names: tuple[str, ...]
+
+
+def load_viewer(path: Path) -> ViewerLogin:
+    """Read the viewer account from a secrets file.
+
+    Args:
+        path: File with `VIEWER_LOGIN_NAME` and `VIEWER_PASSWORD`.
+
+    Returns:
+        The login name and the password.
+
+    Raises:
+        FileNotFoundError: The file is missing.
+        PermissionError: The file mode is not 600.
+        KeyError: A key is missing or empty. The message names the key and no value.
+    """
+    if not path.is_file():
+        msg = f"viewer file not found: {path}"
+        raise FileNotFoundError(msg)
+    mode = path.stat().st_mode & 0o777
+    if mode != VIEWER_FILE_MODE:
+        msg = f"viewer file {path} has mode {mode:o}, expected 600"
+        raise PermissionError(msg)
+    values = _read_lines(path)
+    for key in (VIEWER_LOGIN_KEY, VIEWER_PASSWORD_KEY):
+        if not values.get(key):
+            raise KeyError(key)
+    return ViewerLogin(login_name=values[VIEWER_LOGIN_KEY], password=SecretStr(values[VIEWER_PASSWORD_KEY]))
+
+
+@contextmanager
+def recording_guard(schedules: AbstractContextManager[frozenset[str]], output_dir: Path) -> Generator[frozenset[str]]:
+    """Hold the schedules stopped and remove the video and scenes after any exit with an error.
+
+    Args:
+        schedules: Context manager that stops the schedules and resets them on exit.
+        output_dir: Folder that holds `demo-keten.webm` and `scenes/`.
+
+    Yields:
+        The value of `schedules`.
+    """
+    with schedules as snapshot:
+        try:
+            yield snapshot
+        except BaseException:
+            (output_dir / VIDEO_NAME).unlink(missing_ok=True)
+            shutil.rmtree(output_dir / SCENES_DIR_NAME, ignore_errors=True)
+            raise
+
+
+def check_scene_time(scene: Scene, segment_seconds: Sequence[float]) -> None:
+    """Stop when the recorded segments of a scene add up to more than its maximum.
+
+    Args:
+        scene: The scene that was recorded.
+        segment_seconds: Lengths of the recorded segments.
+
+    Raises:
+        SceneOverrunError: The total is above `scene.max_seconds`.
+    """
+    total = sum(segment_seconds)
+    if total > scene.max_seconds:
+        label = scene.step or f"scene {scene.number}"
+        msg = f"{label} recorded {total:.1f}s, maximum {scene.max_seconds}s"
+        raise SceneOverrunError(msg)
+
+
+def masked_login(action: Callable[[], None], domain: str) -> None:
+    """Run the login and replace any error by one that holds no input.
+
+    Args:
+        action: The login steps.
+        domain: Base domain of the stack.
+
+    Raises:
+        LoginError: The action failed.
+    """
+    try:
+        action()
+    except Exception:  # noqa: BLE001
+        msg = f"login on auth.{domain} failed, check {VIEWER_SECRETS_HINT}"
+        # The cause and context are dropped on purpose: a Playwright error quotes the typed password.
+        raise LoginError(msg) from None
+
+
+def concat_list(paths: Sequence[Path]) -> str:
+    """Return the ffmpeg concat list for the scene files."""
+    return "".join("file '" + str(path).replace("'", "'\\''") + "'\n" for path in paths)
+
+
+def concat_argv(list_file: Path, output: Path) -> list[str]:
+    """Return the `ffmpeg` call that joins the scenes without audio and without metadata."""
+    return [
+        "ffmpeg", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(list_file),
+        "-c", "copy", "-an", "-map_metadata", "-1", "-fflags", "+bitexact", "-y", str(output),
+    ]  # fmt: skip
+
+
+def probe_argv(video: Path) -> list[str]:
+    """Return the `ffprobe` call that prints format and streams as JSON."""
+    return ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(video)]
+
+
+def contact_sheet_argv(video: Path, sheet: Path) -> list[str]:
+    """Return the `ffmpeg` call that makes one frame per two seconds into one image."""
+    return [
+        "ffmpeg", "-v", "error", "-i", str(video), "-vf", CONTACT_SHEET_FILTER,
+        "-frames:v", "1", "-y", str(sheet),
+    ]  # fmt: skip
+
+
+def run_tool(argv: Sequence[str], timeout_seconds: float) -> bytes:
+    """Run a program without a shell.
+
+    Args:
+        argv: Program and arguments.
+        timeout_seconds: Time after which the call fails.
+
+    Returns:
+        Standard output of the program.
+
+    Raises:
+        RuntimeError: The program timed out or exited with a code other than 0.
+    """
+    program = Path(argv[0]).name
+    try:
+        done = subprocess.run(  # noqa: S603
+            list(argv), capture_output=True, timeout=timeout_seconds, check=False
+        )
+    except subprocess.TimeoutExpired as err:
+        msg = f"{program} timed out after {timeout_seconds}s"
+        raise RuntimeError(msg) from err
+    if done.returncode != 0:
+        msg = f"{program} failed with exit code {done.returncode}"
+        raise RuntimeError(msg)
+    return done.stdout
+
+
+def media_duration(report: MediaReport) -> float:
+    """Return the duration in seconds and stop when it is above the limit.
+
+    Args:
+        report: Parsed `ffprobe` output.
+
+    Returns:
+        Duration of the video.
+
+    Raises:
+        ValueError: The report has no duration.
+        RecordingTooLongError: The duration is above `RECORDING_LIMIT_SECONDS`.
+    """
+    if report.format.duration is None:
+        msg = "ffprobe report has no format duration"
+        raise ValueError(msg)
+    seconds = float(report.format.duration)
+    if seconds > RECORDING_LIMIT_SECONDS:
+        msg = f"recording lasts {seconds:.1f}s, limit {RECORDING_LIMIT_SECONDS}s"
+        raise RecordingTooLongError(msg)
+    return seconds
+
+
+def render_report(report: RecordingReport) -> str:
+    """Return the text of `rapport.txt`. It holds names and numbers, never a secret value."""
+    meta = report.meta
+    lines = [
+        f"omgeving: {meta.environment}",
+        f"commit: {meta.commit}",
+        f"opgenomen op: {meta.recorded_on.isoformat()}",
+        f"proef: {'geslaagd' if report.probe_ok else 'mislukt'}",
+        f"duur: {report.duration_seconds:.1f} seconden",
+    ]
+    lines.extend(
+        f"scène {number}: {report.measurements.get(number, 0)} metingen, {check}"
+        for number, check in sorted(report.checks.items())
+    )
+    lines.append("metadata: " + (", ".join(f"{k}={v}" for k, v in report.metadata.items()) or "geen"))
+    lines.append("niet gescand (te kort): " + (", ".join(report.ignored_names) or "geen"))
+    return "\n".join(lines) + "\n"
+
+
+def output_dir_for(root: Path, moment: datetime) -> Path:
+    """Create the output folder of one recording.
+
+    Args:
+        root: Folder that holds all recordings.
+        moment: Start time of the recording.
+
+    Returns:
+        The new folder `<root>/<YYYYMMDD-HHMMSS>` with mode 700.
+
+    Raises:
+        FileExistsError: The folder exists.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    folder = root / moment.strftime(OUTPUT_DIR_FORMAT)
+    folder.mkdir(mode=OUTPUT_DIR_MODE, exist_ok=False)
+    return folder
