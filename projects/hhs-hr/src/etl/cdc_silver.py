@@ -92,7 +92,7 @@ def change_versions(changes: pl.DataFrame, key: str) -> pl.DataFrame:
     source_us = pl.col(TS_COLUMN) * MICROSECONDS_PER_MILLISECOND
     # The closed form of changed = max(source, previous changed + 1 us) per key.
     changed_us = rank + (source_us - rank).cum_max().over(key)
-    changed_at = pl.from_epoch(changed_us, time_unit="us").dt.replace_time_zone("UTC")
+    changed_at = pl.from_epoch(changed_us, time_unit="us").dt.replace_time_zone(UTC)
     is_delete = pl.col(OP_COLUMN) == DELETE_OP
     deleted_at = pl.when(is_delete).then(pl.col(CHANGED_AT_COLUMN)).backward_fill().over(key)
     return (

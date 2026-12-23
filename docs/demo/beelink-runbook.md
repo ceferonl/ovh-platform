@@ -145,13 +145,16 @@ Medewerker `100050` heeft één actief contract en komt in geen ander seed-comma
 
 1. Wijzig de achternaam met `just beelink-run hhs-seed cdc-update`.
    Het commando zet de achternaam op `Verbeek` en laat `mutatiedatum` staan.
-2. Wacht tot de CDC-topics de wijziging bevatten.
+2. Wacht 60 seconden, zodat Debezium de wijziging in de CDC-topics zet.
    Start dan de job `hhs_hr_chain_job`, of wacht op de volgende tick van `hhs_hr_chain_schedule`.
-3. Controleer dat Gold en `GET /persons/{id}` de achternaam `Verbeek` tonen.
+3. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `u` voor medewerker `100050` heeft.
+   Controleer dat Gold en `GET /persons/{id}` de achternaam `Verbeek` tonen.
+   Ontbreekt de `u`-rij, wacht dan 30 seconden en start de job opnieuw.
 4. Verwijder de medewerker met `just beelink-run hhs-seed cdc-delete`.
    Het commando laat contract `100050-1` in de bron staan.
-5. Wacht weer op de topics en start de job `hhs_hr_chain_job`.
-6. Controleer dat Gold geen actuele rij voor de medewerker heeft.
+5. Wacht weer 60 seconden en start de job `hhs_hr_chain_job`.
+6. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `d` voor medewerker `100050` heeft.
+   Controleer dat Gold geen actuele rij voor de medewerker heeft.
    Controleer dat `GET /persons/{id}` een 404 geeft met `application/problem+json`.
    Controleer dat `quarantine.hr_employment` contract `100050-1` bevat met de regel `person_deleted`.
 
