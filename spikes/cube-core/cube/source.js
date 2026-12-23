@@ -70,4 +70,4 @@ function duckdbInitSql() {
   ].join(';\n');
 }
 
-module.exports = { route, referenceDate, tables, catalogDatabase, duckdbInitSql };
+module.exports = { route, referenceDate, tables, duckdbInitSql };

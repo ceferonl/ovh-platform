@@ -256,6 +256,9 @@ De spec noemde zes aannames die de spike moest toetsen.
 | `memory.peak` is leesbaar in de Cube-container onder rootless Podman | Ja |
 | `cap_drop: [ALL]` laat de image van Cube starten | Ja, Cube was gezond zonder enige capability |
 
+Het pad met een fout wachtwoord is alleen in de probe-uitvoer gecontroleerd en in de logs van Cube alleen voor route A1.
+Daar herhaalt de mislukte `ATTACH` het wachtwoord niet.
+
 Deze punten blijven open.
 
 - Of Power BI of een andere BI-tool met de SQL API werkt.

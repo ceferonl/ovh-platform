@@ -41,16 +41,15 @@ SECRETS_FILE = Path.home() / ".config" / "srdp-hhs" / "cube-spike.secrets"
 DOCKER = shutil.which("docker")
 LOOPBACK = "127.0.0.1"
 DEFAULT_ROUTE = "a1"
-DEFAULT_REFERENCE_DATE = "2027-01-04"
+DEFAULT_REFERENCE_DATE = REFERENCE_DATE.isoformat()
 MASK = "***"
 FORBIDDEN_DATA_ROOT = "/tmp"  # noqa: S108
 FTE_QUANTUM = Decimal("0.0001")
-NO_FIGURES = (0, Decimal("0.0000"))
 LAKE_CURRENT = "lake11"
 LAKE_PREVIOUS = "lake10"
 ODS_DATABASE = "ods"
 CATALOG_ALIAS = "ducklake"
-ROUTES: dict[str, str] = {"a1": LAKE_CURRENT, "a2": LAKE_PREVIOUS}
+DUCKLAKE_ROUTES = frozenset({"a1", "a2"})
 PROBE_EXPECTED: dict[str, bool] = {"a1": False, "a2": True}
 PROBE_ERROR: dict[str, str] = {"a1": "catalog version is 1.1, but the extension requires version 1.0"}
 # A deliberately wrong reader password, not a secret.
@@ -63,6 +62,9 @@ class UnitFigures(NamedTuple):
 
     active_employees: int
     total_fte: Decimal
+
+
+NO_FIGURES = UnitFigures(0, Decimal("0.0000"))
 
 
 def _secret_env() -> dict[str, str]:
@@ -191,7 +193,7 @@ def compare_figures(platinum: Mapping[str, UnitFigures], cube: Mapping[str, Unit
     for unit, raw in sorted(platinum.items()):
         expected = _rounded(raw)
         if unit not in cube:
-            if expected != UnitFigures(*NO_FIGURES):
+            if expected != NO_FIGURES:
                 differences.append(f"{unit}: missing at Cube, platinum has {expected}")
             continue
         actual = _rounded(cube[unit])
@@ -364,14 +366,14 @@ def reader_cursor(database: str) -> Iterator[psycopg2.extensions.cursor]:
 
 def _attach_catalog(conn: duckdb.DuckDBPyConnection, database: str, kind: str, options: str) -> None:
     """Attach a catalog as its writer or reader role; the password goes in a DuckDB secret."""
-    password = _secret_env()[f"CUBE_SPIKE_PG_{kind.upper()}_PASSWORD"]
+    quoted = _secret_env()[f"CUBE_SPIKE_PG_{kind.upper()}_PASSWORD"].replace("'", "''")
     conn.execute("INSTALL ducklake")
     conn.execute("LOAD ducklake")
     conn.execute("INSTALL postgres")
     conn.execute("LOAD postgres")
     conn.execute(
         f"CREATE OR REPLACE SECRET (TYPE postgres, HOST '{LOOPBACK}', PORT {published_port('postgres', 5432)}, "
-        f"USER '{database}_{kind}', PASSWORD '{password}')"
+        f"USER '{database}_{kind}', PASSWORD '{quoted}')"
     )
     conn.execute(f"ATTACH 'ducklake:postgres:dbname={database}' AS {CATALOG_ALIAS} ({options})")
 
@@ -485,7 +487,7 @@ def lake(stack: Path) -> SpikeTables:
     return tables
 
 
-@pytest.mark.parametrize(("database", "version"), [("lake11", "1.1"), ("lake10", "1.0")])
+@pytest.mark.parametrize(("database", "version"), [(LAKE_CURRENT, "1.1"), (LAKE_PREVIOUS, "1.0")])
 def test_catalog_has_version(lake: SpikeTables, database: str, version: str) -> None:
     """Each spike catalog has the DuckLake version of its route."""
     assert catalog_version(database) == version
@@ -494,15 +496,15 @@ def test_catalog_has_version(lake: SpikeTables, database: str, version: str) -> 
 def test_platinum_matches_seed(lake: SpikeTables) -> None:
     """Platinum read back holds 21 units and 186 employees, 143.2 fte at the root."""
     platinum = read_platinum()
-    root = lake.platinum.filter(pl.col("parent_org_unit_id").is_null())["org_unit_id"].item()
+    root = _root_unit(lake)
     assert (len(platinum), platinum[root]) == (21, UnitFigures(186, Decimal("143.2000")))
 
 
 @pytest.mark.parametrize(
     ("database", "statement"),
     [
-        ("lake11", "INSERT INTO ducklake_metadata (key, value) VALUES ('x', 'y')"),
-        ("lake10", "DELETE FROM ducklake_metadata"),
+        (LAKE_CURRENT, "INSERT INTO ducklake_metadata (key, value) VALUES ('x', 'y')"),
+        (LAKE_PREVIOUS, "DELETE FROM ducklake_metadata"),
         ("ods", "CREATE TABLE u (y int)"),
     ],
 )
@@ -575,7 +577,7 @@ def start_cube(route: str, *, expect_attach: bool, env: Mapping[str, str] | None
         The probe result of a DuckLake route, or None for route b.
     """
     recreate_cube(route, env)
-    if route not in ROUTES:
+    if route not in DUCKLAKE_ROUTES:
         return None
     result = run_probe()
     logger.info("probe of route %s: %s", route, mask_secrets(json.dumps(result)))
