@@ -343,6 +343,69 @@ The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file
 Delete that file after the import.
 Git ignores it.
 
+## Pad D: integration cluster per environment
+
+Pad D gives each environment a second Kubernetes cluster for the integration layer.
+The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
+[ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
+No environment has run these steps live yet.
+The results below are the expected results.
+
+Pad D uses the secrets file of pad C, `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+Run `just padc-access <env>` first.
+It adds an own Secret Manager domain for the integration layer and these keys to the file.
+
+- `INTEGRATION_OKMS_ID` is the ID of the integration domain.
+- `INTEGRATION_OKMS_REST_ENDPOINT` is the REST endpoint of that domain.
+- `TF_VAR_integration_eso_okms_token` is the token that External Secrets on the integration cluster uses.
+  The token reads only the integration domain.
+
+Pad C must be applied before pad D, because pad D reads its outputs.
+Run the recipes in this order.
+
+1. Run `just padc-access <env>`.
+2. Run `just padc-apply <env>`.
+3. Run `just padd-apply <env>`.
+4. Run `just padd-use-kubeconfig <env>`.
+5. Run `just padd-secrets <env>`.
+6. Run `just padd-netcheck <env>`.
+
+Use `just padd-plan <env>` before step 3 to see the plan.
+The recipes `padd-plan` and `padd-apply` use the same keys as the recipes of pad C.
+Each stack sees only its own External Secrets token.
+
+The recipe `padd-apply` makes the subnet, the gateway, the cluster and Flux.
+It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
+The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
+Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
+The ClusterSecretStore in that leaf has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
+Set the ID for dev in the leaf before you expect the Kustomization `config` to become ready.
+
+The recipe `padd-secrets` copies the passwords of the roles `ods_reader` and `uc3` to the integration domain.
+It keeps a value that is the same, and it never prints a value.
+Run `just padc-secrets <env>` and let `srdp-setup` create the roles before it.
+
+The recipe `padd-netcheck` starts a pod in the namespace `integration` and prints the expected and the measured result for each destination.
+The expected result is that the pod reaches the OEAPI router, the database `ods` and the database `uc3`.
+It also expects that the pod cannot reach the database `ducklake`, the Dagster UI, a node of the data cluster or the API of the data cluster.
+The recipe exits with a non-zero code on any difference.
+It needs the kubeconfig of both clusters, so run `just padc-use-kubeconfig <env>` first.
+The pod uses a community image, which the ADR records as an exception.
+
+After pad D wrote `integration/api-address`, give the address to the mesh.
+
+1. Set `TF_VAR_integration_api=true` in the secrets file.
+2. Run `just padc-apply <env>`.
+3. If the mesh router is on, apply the hub again, because it reads `mesh/routes`.
+
+Before any teardown of pad C, remove pad D first.
+Run `just padd-down <env>` before you destroy pad C.
+The recipe suspends the Flux Kustomizations and deletes the HelmReleases.
+It waits until no LoadBalancer Service is left, and then it runs `tofu destroy`.
+It skips these steps only when the state has no cluster.
+It stops without a destroy when a `kubectl` command fails.
+After the destroy, run `TF_VAR_integration_api=false just padc-apply <env>`, because `integration/api-address` is gone.
+
 ## Pad C: managed PostgreSQL
 
 Each Pad C environment gets one managed PostgreSQL 18 service on the private subnet.
@@ -352,8 +415,8 @@ Prod uses plan `production` and flavor `b3-8` with 2 nodes.
 The service runs in region `RBX`.
 The module accepts only RFC 1918 addresses in `allowed_cidrs`.
 The service therefore has no public access.
-Set `postgres_allow_integration_subnet` to `true` to add the integration subnet (#104).
-The default is `false`.
+The variable `postgres_allow_integration_subnet` adds the integration subnet of pad D (#104).
+The default is `true`, and the database roles limit what that subnet can reach.
 
 The root module has these outputs.
 
