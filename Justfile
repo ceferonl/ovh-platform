@@ -899,7 +899,7 @@ padd-down env:
 	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
 	echo "integration cluster of $env destroyed. integration/api-address is gone: set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply $env"
 
-# Pad C: write the generated secrets, the okms_secrets output (read with the plan account) and the DNS key of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path or the DNS key with other data gets a new version.
+# Pad C: write the generated secrets, the okms_secrets output (read with the plan account), the DNS key and the Entra values of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key or the Entra values with other data gets a new version.
 padc-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -910,9 +910,9 @@ padc-secrets env:
 	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
-	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
+	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets"
 
-# Pad C (#131): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. Needs the mesh or the break-glass address.
+# Pad C (#131, #287): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. It also sets the Entra IdP and gives hr-demo the role hr-reader. Needs the mesh or the break-glass address.
 padc-oidc env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
