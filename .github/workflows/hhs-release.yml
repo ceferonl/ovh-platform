@@ -23,7 +23,7 @@ concurrency:
 # The images of a release, the names of the build matrix. A matrix cannot read
 # env, so tests/deploy/test_hhs_release.py checks that the lists match.
 env:
-  HHS_IMAGES: hhs-hr srdp-hhs-api srdp-hhs-streamlit
+  HHS_IMAGES: hhs-hr srdp-hhs-api srdp-hhs-setup srdp-hhs-streamlit
 
 jobs:
   version:
@@ -78,6 +78,9 @@ jobs:
           - name: srdp-hhs-api
             context: .
             dockerfile: projects/hhs-hr/api/Dockerfile
+          - name: srdp-hhs-setup
+            context: .
+            dockerfile: deploy/docker/srdp-setup.Dockerfile
           - name: srdp-hhs-streamlit
             context: .
             dockerfile: projects/hhs-hr/report/Dockerfile
