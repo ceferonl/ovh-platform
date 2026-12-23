@@ -442,8 +442,9 @@ def test_up_moves_owner_to_worktree_commit(repos, stack_env):
     assert head(repos["owner"], stack_env) == sha
     assert (repos["owner"] / ".env").exists()
     lines = fake_log(stack_env)
-    assert len(lines) == 1
+    assert len(lines) == 2
     assert lines[0].endswith(f"--working-directory {repos['owner']} _beelink-up --force-recreate --remove-orphans")
+    assert lines[1].endswith(f"--working-directory {repos['owner']} _beelink-fail-orphaned-runs")
     assert read_lease(stack_env)["deployed_commit"] == sha
     assert sha in done.stderr
 
@@ -488,6 +489,7 @@ def test_failed_up_leaves_commit_empty(repos, stack_env):
     lease = read_lease(stack_env)
     assert lease["worktree"] == str(repos["a"])
     assert lease["deployed_commit"] is None
+    assert [line.split()[-1] for line in fake_log(stack_env)] == ["--remove-orphans"]
 
 
 def test_up_git_failure_is_refused(repos, stack_env, tmp_path):

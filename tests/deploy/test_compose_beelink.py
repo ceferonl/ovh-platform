@@ -16,7 +16,7 @@ DOCKER = shutil.which("docker")
 JUSTFILE = REPO_ROOT / "Justfile"
 JUST = shutil.which("just")
 BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
-RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down")
+RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down", "_beelink-fail-orphaned-runs")
 # Services that read the 0600 mkcert key or the Zitadel admin token of the host user.
 HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
 # The HHs and pad D overrides require these variables; synthetic test values.
