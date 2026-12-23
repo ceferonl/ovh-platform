@@ -380,7 +380,7 @@ spike-cube-test *args: _spike-cube-secret
 
 # Stop the Cube Core spike stack, then remove its data directory and its secret file.
 spike-cube-down:
-	{{_spike_cube_docker}}; f={{quote(spike_cube_secrets)}}; if [ -f "$f" ]; then set -a; . "$f"; set +a; fi; CUBE_SPIKE_PG_USER=${CUBE_SPIKE_PG_USER:-unused} CUBE_SPIKE_PG_PASSWORD=${CUBE_SPIKE_PG_PASSWORD:-unused} CUBE_SPIKE_DATA_DIR=unused CUBE_SPIKE_ROUTE=unused CUBE_SPIKE_REFERENCE_DATE=unused docker compose -f spikes/cube-core/compose.yml down -v --remove-orphans
+	{{_spike_cube_docker}}; f={{quote(spike_cube_secrets)}}; if [ -f "$f" ]; then set -a; . "$f"; set +a; fi; CUBE_SPIKE_PG_USER=${CUBE_SPIKE_PG_USER:-unused} CUBE_SPIKE_PG_PASSWORD=${CUBE_SPIKE_PG_PASSWORD:-unused} CUBE_SPIKE_PG_READER_PASSWORD=${CUBE_SPIKE_PG_READER_PASSWORD:-unused} CUBE_SPIKE_SQL_USER=${CUBE_SPIKE_SQL_USER:-unused} CUBE_SPIKE_SQL_PASSWORD=${CUBE_SPIKE_SQL_PASSWORD:-unused} CUBE_SPIKE_API_SECRET=${CUBE_SPIKE_API_SECRET:-unused} CUBE_SPIKE_DATA_DIR={{justfile_directory()}}/.data/cube-spike CUBE_SPIKE_ROUTE=unused CUBE_SPIKE_REFERENCE_DATE=unused docker compose -f spikes/cube-core/compose.yml down -v --remove-orphans
 	rm -rf .data/cube-spike
 	rm -f {{quote(spike_cube_secrets)}}
 
