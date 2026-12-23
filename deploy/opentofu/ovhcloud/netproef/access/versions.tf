@@ -1,0 +1,18 @@
+terraform {
+  required_version = ">= 1.10"
+
+  required_providers {
+    ovh = {
+      source  = "ovh/ovh"
+      version = "~> 2.27"
+    }
+  }
+
+  # The path comes from just netproef-access and lies outside the checkout,
+  # in ~/.config/srdp-hhs/ovhcloud-netproef-access.tfstate.
+  backend "local" {}
+}
+
+# Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET of an account admin,
+# because a service account cannot grant itself rights.
+provider "ovh" {}
