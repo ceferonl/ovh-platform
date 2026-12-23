@@ -657,7 +657,31 @@ put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; pri
 put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
 '''
 
-# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs. A project such as srdp-hhs-dev gets its own state and secrets file.
+# Shell function guarded_apply <retry> <protected_prefix> [plan-args...] for the pad C recipes that run tofu in the current directory. Plan, check the plan against the state, then apply the saved plan (#286). The caller sets root to the repo root and umask 077.
+_tofu_guarded_apply := '''
+guarded_apply() {
+  local retry="$1" prefix="$2"; shift 2
+  # The saved plan holds secret values.
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  # A plan does not save its refresh, so this list still holds an object that the API reports as gone.
+  if ! tofu state list > "$dir/state" 2> "$dir/state.err"; then
+    if grep -qF 'No state file was found' "$dir/state.err"; then
+      : > "$dir/state"
+    else
+      cat "$dir/state.err" >&2
+      echo "cannot read the state in $PWD, nothing was planned or applied" >&2
+      exit 1
+    fi
+  fi
+  tofu plan -input=false "$@" -out="$dir/plan.tfplan"
+  tofu show -json "$dir/plan.tfplan" > "$dir/plan.json"
+  PYTHONPATH="$root/src" uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "$retry" "$prefix"
+  tofu apply -input=false "$dir/plan.tfplan"
+}
+'''
+
+# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs. A project such as srdp-hhs-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
 prod-bootstrap project="":
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -665,13 +689,17 @@ prod-bootstrap project="":
 	project={{quote(project)}}
 	cfg="$HOME/.config/srdp-hhs"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
+	root="$PWD"
+	{{_tofu_guarded_apply}}
 	cd deploy/opentofu/ovhcloud/bootstrap
 	if [ -z "$project" ]; then
+	  retry="just prod-bootstrap"
 	  source ../secrets.sh
 	  state="$cfg/ovhcloud-bootstrap.tfstate"
 	else
 	  case "$project" in srdp-hhs-dev|srdp-hhs-stage|srdp-hhs-prod) ;; *) echo "unknown project '$project', use srdp-hhs-dev, srdp-hhs-stage or srdp-hhs-prod" >&2; exit 1;; esac
 	  env="${project#srdp-hhs-}"
+	  retry="just padc-bootstrap $env"
 	  unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
 	  f="$cfg/ovhcloud-$env.secrets"
 	  [ -f "$f" ] || { echo "$f not found" >&2; exit 1; }
@@ -681,7 +709,7 @@ prod-bootstrap project="":
 	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
 	fi
 	tofu init -reconfigure -input=false -backend-config="path=$state"
-	tofu apply -auto-approve
+	guarded_apply "$retry" ""
 
 # Pad C: create the state bucket of one environment and write the apply S3 key, TF_VAR_state_bucket and the backend file.
 padc-bootstrap env:
@@ -699,7 +727,7 @@ padc-bootstrap env:
 	chmod 600 "$backend"
 	echo "keys written to $secrets, backend written to $backend"
 
-# Pad C: create the plan and apply accounts of one environment on the vRack in TF_VAR_vrack_id of ovhcloud-<env>.secrets, and write their keys there. Run again after padc-bootstrap.
+# Pad C: create the plan and apply accounts of one environment on the vRack in TF_VAR_vrack_id of ovhcloud-<env>.secrets, and write their keys there. Run again after padc-bootstrap. Apply a saved plan after the plan guard (#286).
 padc-access env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -708,9 +736,11 @@ padc-access env:
 	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
 	: "${TF_VAR_vrack_id:?TF_VAR_vrack_id missing in $secrets, set the vRack of the project}"
 	export OVH_ENDPOINT=ovh-eu TF_VAR_env="$env"
+	root="$PWD"
+	{{_tofu_guarded_apply}}
 	cd deploy/opentofu/ovhcloud/pad-c/access
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
-	tofu apply -auto-approve -input=false
+	guarded_apply "just padc-access $env" ""
 	put_output TF_VAR_vrack_id vrack_id
 	put_output TF_VAR_okms_id okms_id
 	put_output OVH_PLAN_CLIENT_ID plan_client_id
