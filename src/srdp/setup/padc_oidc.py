@@ -84,7 +84,7 @@ def main(argv: list[str]) -> None:
         put_oidc_client(store, *new)
         logger.info("wrote %s with keys client-id, client-secret", OIDC_PATH)
     accounts_path = Path.home() / ".config" / "srdp-hhs" / f"hhs-padc-{env}-accounts"
-    ensure_hhs_project(api, namespace, accounts_path)
+    ensure_hhs_project(api, namespace, accounts_path, None)
     sys.stdout.write(f"{client_id}\n")
 
 

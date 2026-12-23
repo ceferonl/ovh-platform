@@ -823,11 +823,25 @@ def test_hhs_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: pyt
     kind = _KindHhs(monkeypatch, None)
     accounts = tmp_path / "hhs-padc-dev-accounts"
 
-    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts)
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, None)
 
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
     assert kind.applied[0]["data"] == {"project-id": "p1"}
     assert "secret" not in str(kind.applied[0]).lower().replace("srdp-hhs-oeapi", "")
+
+
+def test_hhs_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A known Entra user gets hr-reader through the shared step, and a rerun writes nothing."""
+    kind = _KindHhs(monkeypatch, None)
+    kind.zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
+    accounts = tmp_path / "hhs-padc-dev-accounts"
+
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    assert kind.zitadel.grants["e1"] == ["hr-reader"]
+
+    kind.zitadel.writes.clear()
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    assert kind.zitadel.writes == []
 
 
 OM_ROUTES = (
