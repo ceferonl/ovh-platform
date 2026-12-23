@@ -37,7 +37,7 @@ Achtergrond: `deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf`, `deploy/opentofu
 | VIP van de load balancer | `10.10.15.20` |
 
 De pool van dev loopt van `10.10.0.2` tot `10.10.15.254`, dus de IPAM van dev kan in theorie ook een adres uit de pool van demo uitdelen.
-Bekende adressen van dev op 2026-12-23: `10.10.0.1` en `10.10.3.200` (gateway), `10.10.1.195` (VIP van `srdp-hhs-dev-public`), `10.10.1.199` en `10.10.3.152` (nodes), en het adres van de managed Postgres.
+Bekende adressen van dev op 2026-12-23: `10.10.0.1` en `10.10.3.200` (gateway), `10.10.1.195` (VIP van `srdp-hhs-dev-public`), `10.10.1.199` en `10.10.3.152` (nodes), en `10.10.0.19` (managed Postgres, alleen zichtbaar via DNS in een pod van dev).
 Poorten van dev die de OVHcloud-API niet toont, zoals DHCP-poorten en amphora's, controleert de ARP-check van de VM.
 
 ## Review Focus
@@ -46,7 +46,7 @@ Poorten van dev die de OVHcloud-API niet toont, zoals DHCP-poorten en amphora's,
 - Een adres uit de pool van demo is al bezet door een poort van dev die de API niet toont. Verwacht: de ARP-regel van de VM meldt het, en de proef stopt voordat een load balancer of gateway dat adres neemt.
 - De DHCP-server van demo antwoordt op een DHCPDISCOVER van een nieuwe node van dev. Verwacht: Neutron antwoordt alleen bekende MAC-adressen. Task 7 meet dat met de nodes van dev en met een herstart van de VM.
 - De load balancer van demo weigert een lid op een adres van een ander project, of wil een gateway. Verwacht: de foutmelding komt letterlijk in de notitie, en Task 5 probeert opnieuw na stage 3.
-- De rollback koppelt dev per ongeluk los van zijn vRack. Verwacht: de tijdelijke client heeft geen `cloudProject/detach` op `pn-1407403`, en het rollback-recept weigert het project-ID van dev. Task 1 test beide offline.
+- De rollback koppelt dev per ongeluk los van zijn vRack. Verwacht: de tijdelijke client heeft standaard geen `cloudProject/detach` op `pn-1407403`, de rollback-policy staat standaard uit, en elk recept weigert het project-ID van dev. Task 1 test dat offline.
 
 ---
 
@@ -83,7 +83,7 @@ Poorten van dev die de OVHcloud-API niet toont, zoals DHCP-poorten en amphora's,
   - `netproef-apply stage`: `tofu apply -var stage=<stage>`; een lagere stage ruimt de hogere resources op.
   - `netproef-log`: haalt met de console-gebruiker `openstack console log show` op en toont alleen de regels `NETPROEF`.
   - `netproef-destroy`: `tofu destroy` op `netproef`.
-  - `netproef-vrack-back`: koppelt demo los van `pn-1407403` en weer aan `pn-1407245`, met het admin-account. Stopt met exitcode 1 als het project-ID gelijk is aan `TF_VAR_service_name` uit `ovhcloud-dev.secrets`.
+  - `netproef-vrack-back`: koppelt demo los van `pn-1407403` en weer aan `pn-1407245`, met de tijdelijke client na `just netproef-access rollback=true`. Elk recept stopt met exitcode 1 als het project-ID gelijk is aan `TF_VAR_service_name` uit `ovhcloud-dev.secrets`.
   - `netproef-access-destroy`: `tofu destroy` op `netproef/access`.
 
 - [ ] **Step 1: Schrijf de falende tests**
@@ -259,8 +259,14 @@ Bij `pg=fail` meet de proef verder en noteert het resultaat, want de volgende te
 
 ### Task 10: Demo terug naar de eigen vRack (alleen als de proef mislukt)
 
+Het admin-account `srdp-hhs-admin-tijdelijk` heeft geen `detach` op `pn-1407403` en geen `attach` op `pn-1407245`.
+De rollback loopt daarom via de policy `srdp-hhs-netproef-vrack-dev-rollback`, met alleen `vrack:apiovh:cloudProject/detach` op `pn-1407403`.
+Die policy vraagt een nieuw akkoord van de maintainer op #265.
+
+- [ ] **Step 0:** Vraag het akkoord, en draai daarna `just netproef-access rollback=true`.
 - [ ] **Step 1:** `just netproef-vrack-back`. Test: `pn-1407245` toont demo, en `pn-1407403` toont alleen dev.
 - [ ] **Step 2:** `just netproef-watch`. Expected: exitcode 0.
+- [ ] **Step 3:** `just netproef-access-destroy`.
 
 ### Task 11: Comments
 
