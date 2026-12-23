@@ -9,8 +9,12 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 ETL_TESTS = "tests/projects/hhs_hr/etl"
 
 
+def _jobs() -> dict:
+    return yaml.safe_load(CI_WORKFLOW.read_text())["jobs"]
+
+
 def _test_job() -> dict:
-    return yaml.safe_load(CI_WORKFLOW.read_text())["jobs"]["test"]
+    return _jobs()["pytest"]
 
 
 def test_matrix_parts_split_at_etl_tests() -> None:
@@ -27,3 +31,13 @@ def test_matrix_parts_run_with_xdist() -> None:
     assert "uv run pytest -n auto --dist loadgroup" in step["run"]
     assert step["run"].endswith("$PYTEST_ARGS")
     assert step["env"]["PYTEST_ARGS"] == "${{ matrix.args }}"
+
+
+def test_check_test_waits_for_every_part() -> None:
+    """The required check test runs after the matrix and passes only when every part passed."""
+    gate = _jobs()["test"]
+    assert gate["needs"] == "pytest"
+    assert gate["if"] == "always()"
+    assert gate["steps"] == [
+        {"run": 'test "$PYTEST_RESULT" = success', "env": {"PYTEST_RESULT": "${{ needs.pytest.result }}"}}
+    ]
