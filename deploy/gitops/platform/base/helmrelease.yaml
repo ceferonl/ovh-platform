@@ -11,7 +11,7 @@ spec:
   chart:
     spec:
       chart: external-secrets
-      version: "0.10.4" # pin; bump deliberately
+      version: "2.15.0" # pin; bump deliberately
       sourceRef:
         kind: HelmRepository
         name: external-secrets

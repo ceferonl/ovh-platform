@@ -27,7 +27,7 @@ The main stack in `deploy/opentofu/ovhcloud/` keeps its state in that bucket and
 
 - An MKS cluster with one node pool that scales from one to three nodes.
 - A DuckLake bucket, a writer S3 user and a reader S3 user, each with a policy on that bucket.
-- Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/prod`.
+- Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/demo`.
 
 PostgreSQL runs **in-cluster** through the Bitnami Helm chart.
 The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.

@@ -30,7 +30,7 @@ The `flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf` sets this path.
 
 ## Adding an environment
 
-Copy an existing leaf (e.g. `clusters/ovhcloud/prod` → `clusters/ovhcloud/dev`),
+Copy an existing leaf (e.g. `clusters/ovhcloud/<env>`),
 add the bindings of the new env, and point the new cluster's Flux at the new path.
 
 ## Adding a cloud

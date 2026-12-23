@@ -169,7 +169,7 @@ On OVHcloud you do the same through the `prod-*` recipes.
 It checks our Git repository every few minutes, and makes sure the cluster matches what is in Git.
 This is called **GitOps**.
 
-Flux reads the `deploy/gitops/clusters/ovhcloud/prod` folder.
+Flux reads the `deploy/gitops/clusters/ovhcloud/demo` folder.
 That folder installs External Secrets Operator with a **HelmRelease**, an object that tells Flux "install this chart with these values".
 SRDP itself is not in the GitOps tree yet.
 

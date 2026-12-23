@@ -13,7 +13,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OVHCLOUD_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
 GITOPS_CLUSTERS = REPO_ROOT / "deploy" / "gitops" / "clusters"
-FLUX_LEAF = GITOPS_CLUSTERS / "ovhcloud" / "prod"
+FLUX_LEAF = GITOPS_CLUSTERS / "ovhcloud" / "demo"
 
 
 def test_flux_leaf_holds_only_platform_base() -> None:
