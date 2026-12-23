@@ -13,7 +13,22 @@ from types import ModuleType
 import pytest
 from pydantic import ValidationError
 
-SPIKE = Path(__file__).resolve().parents[2] / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SPIKE = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud"
+NOTE = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud.md"
+CHOICES = REPO_ROOT / "docs" / "reference" / "keuzes-nu-en-later.md"
+HEADINGS = [
+    "## Samenvatting en advies",
+    "## Opzet",
+    "## Vraag 1: Debezium in de catalogus",
+    "## Vraag 2: authenticatie per client",
+    "## Vraag 3: uitval en upgrade",
+    "## Vraag 4: kosten en upgrade",
+    "## Vraag 5: eigen cluster",
+    "## Aan en uit",
+    "## Opruimen",
+    "## Verschillen met #105",
+]
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
 FIXED = {("kafka", "production", "b3-8"): Decimal("0.25")}
 
@@ -208,3 +223,21 @@ def test_consumer_never_commits(spike, monkeypatch) -> None:
     spike.new_consumer(s, "spike-connect", "g")
     assert seen[0]["enable.auto.commit"] == "false"
     assert seen[0]["auto.offset.reset"] == "earliest"
+
+
+@pytest.mark.parametrize("heading", HEADINGS)
+def test_note_answers_each_question(heading: str) -> None:
+    """The note has a section for each question of #165 and for the cleanup."""
+    assert f"\n{heading}\n" in NOTE.read_text()
+
+
+def test_note_names_plan_region_and_version() -> None:
+    """The note names the plan, the region, the Kafka version and a monthly price."""
+    text = NOTE.read_text()
+    assert all(term in text for term in ("production", "RBX", "4.2", "per maand"))
+
+
+def test_broker_row_links_the_note() -> None:
+    """The Broker row of keuzes-nu-en-later links the spike note."""
+    row = next(line for line in CHOICES.read_text().splitlines() if line.startswith("| Broker | Eén Kafka-container"))
+    assert "2026-12-23-managed-kafka-ovhcloud.md" in row

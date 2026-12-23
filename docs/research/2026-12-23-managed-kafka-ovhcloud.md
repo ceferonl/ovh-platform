@@ -6,6 +6,50 @@ De recepten staan in het blok "Kafka spike (#165)" van de `Justfile`, de OpenTof
 Alle uitvoer in deze notitie is geredigeerd.
 Het project-ID heet `srdp-hhs-demo`, het eigen IP heet `<client-ip>` en een databasehost heet `<host>.database.cloud.ovh.net`.
 
+## Samenvatting en advies
+
+De spike beantwoordt de vijf vragen van #165 met metingen op OVHcloud, behalve vraag 5, die een vergelijking op papier is.
+
+1. De catalogus van de managed Kafka Connect 4.3 heeft `Debezium - PostgreSQL` 3.1.0.
+   Fase 3 bracht daarmee een `UPDATE` uit een managed Postgres 18 op de managed Kafka.
+   De beheerder kiest die versie niet, en de managed Connect schrijft JSON zonder schema (vraag 1).
+2. Debezium in een eigen Kafka Connect, Python met `confluent-kafka` zoals Dagster, en Camel werkten alle drie met mTLS.
+   Elke client gebruikt `security.protocol=SSL` met het certificaat van zijn eigen Kafka-gebruiker, en SASL is niet nodig (vraag 2).
+3. De upgrade van Kafka 4.2 naar 4.3 verving alle drie de nodes in 24 minuten.
+   Van 20.685 probeberichten en 2.068 CDC-wijzigingen ging er geen verloren en kwam er geen dubbel aan (vraag 3).
+   Uitval van een node buiten een upgrade kon de spike niet uitlokken.
+4. Het kleinste plan voor Kafka in RBX is `production` met 3 nodes `b3-8`, voor € 609,26 per maand zonder btw.
+   Met de kleinste managed Connect komt dat op € 755,92 per maand.
+   Een kleine versie-upgrade is één regel in de tfvars en één `tofu apply` (vraag 4).
+5. Een eigen cluster met Strimzi op drie nodes `b3-8` kost op papier € 138 tot € 204 per maand.
+   Het team beheert dan zelf de brokers, de operator, de schijven en de upgrades (vraag 5).
+
+De hele opzet ging met één recept aan in 580 seconden en met één recept uit in 104 seconden (Aan en uit).
+Na de spike toonde de API geen resource van de spike meer (Opruimen).
+
+### Advies
+
+Neem voor #105 de managed Kafka van OVHcloud.
+De upgrade in vraag 3 verloor geen bericht en vroeg van geen client een herstart, en de opzet gaat met één recept aan en uit.
+Dat is voorlopig de maatstaf van de maintainer.
+Een eigen cluster is op papier ongeveer € 405 tot € 471 per maand goedkoper, maar het team neemt dan het beheer over dat OVHcloud in vraag 3 deed (vraag 5).
+Ligt de grens voor de maandprijs die de maintainer later kiest onder de € 609 van de managed Kafka, dan wordt het eigen cluster de keuze, en #176 test een eigen cluster met Stackable.
+
+Laat Debezium in #105 draaien in een eigen Kafka Connect met de image van de demo, op het integratiecluster.
+Die opzet werkte in fase 2 met mTLS tegen de managed Kafka, met Debezium 3.8.0.Final zoals de demo (vraag 2).
+De managed Connect werkt ook (vraag 1), maar heeft drie nadelen voor #105.
+
+- De managed Connect schrijft JSON zonder schema, en `Envelope` in `projects/hhs-hr/src/etl/cdc.py:79-85` eist het veld `schema`.
+  Met de managed Connect moet #105 dus de converter of de parser van de demo wijzigen.
+  Een eigen instelling van `value.converter` op de managed Connect testte de spike niet.
+- De connector komt alleen via de API, want de provider van OpenTofu heeft er geen resource voor.
+  #105 eist dat Flux de integratielaag uit git uitrolt, en de image van de demo zet de connector zelf bij de start (`deploy/docker/hhs-kafka-connect/start.sh`).
+- De managed Connect kost € 146,66 per maand, en OVHcloud kiest de versie van Debezium, nu 3.1.0.
+  Een eigen Connect gebruikt alleen capaciteit op de nodes van het integratiecluster, en die is niet gemeten.
+
+De managed Connect blijft een geteste terugval, als een eigen Connect op het integratiecluster niet past.
+De eerste stap van #105 is de test op het privénetwerk, want de spike draaide publiek (Verschillen met #105).
+
 ## Opzet
 
 De spike draait met een tijdelijke OAuth2-client `srdp-hhs-kafka-spike`, die `just kafka-spike-access` met het admin-account maakt.
@@ -19,6 +63,8 @@ De API toonde na de apply deze drie diensten, alle drie met status `READY` en ne
 | Kafka | `kafka` 4.2 | `production` | `b3-8` | 3 | `RBX` |
 | Kafka Connect | `kafkaConnect` 4.3 | `discovery` | `b3-8` | 1 | `RBX` |
 | Postgres | `postgresql` 18 | `essential` | `db1-4` | 1 | `GRA` |
+
+Kafka startte op versie 4.2, en fase 4 hoogde die op naar 4.3.
 
 Op Kafka staan vijf topics, elk met replicatie 3, `min_insync_replicas` 2 en één partitie.
 Dat zijn `spike.gold.events`, `spike.camel`, `spike.probe`, `spike.hr-cdc.public.employee` en `spike.hr-cdc-managed.public.employee`.
@@ -63,8 +109,8 @@ Postgres 18 `essential` `db1-4` is niet te bestellen in RBX.
 In RBX kent Postgres alleen `discovery`, `production` en `advanced`.
 De spike houdt plan en flavor van de spec aan en zet Postgres in GRA, de dichtstbijzijnde regio met `essential` `db1-4`.
 De spec noemt geen regio voor Postgres, en GRA ligt vlak bij RBX.
-Commit `1a6298a` legt beide keuzes vast, met een tofu-test en een prijs voor `discovery` `b3-8` in `PRICES`.
-Sinds die commit toont `kafka-spike-availability` ook de regio's van Postgres `essential` `db1-4`.
+De OpenTofu-code van de spike legt beide keuzes vast, met een tofu-test en een prijs voor `discovery` `b3-8` in `PRICES`.
+Sindsdien toont `kafka-spike-availability` ook de regio's van Postgres `essential` `db1-4`.
 
 ### Kosten
 
@@ -166,7 +212,8 @@ Het antwoord op de `POST` gaf status `CREATING` en deze configuratie terug:
 
 De body had ook `connector.class` met `io.debezium.connector.postgresql.PostgresConnector`, maar het antwoord liet die regel weg.
 Het `connectorId` bepaalt de klasse.
-De connector gebruikt geen Kafka-gebruiker van de spike, want de integratie van het type `kafkaConnect` koppelt de managed Connect zelf aan de managed Kafka.
+De configuratie van de connector noemt geen Kafka-gebruiker van de spike.
+Daaruit leidt de spike af dat de integratie van het type `kafkaConnect` de managed Connect zelf aan de managed Kafka koppelt, en dat is niet apart gemeten.
 De managed Connect maakte daarvoor zijn eigen interne topics, met namen als `__connect_configs-<id>`, `__connect_offsets-<id>` en `__connect_status-<id>`.
 Het recept vraagt de status op met `GET .../connector/{connectorId}` en per taak met `GET .../connector/{connectorId}/task/{taskId}`.
 Een taak heeft een veld `trace`, dat bij een fout de fouttekst geeft.
@@ -235,11 +282,12 @@ Na de `UPDATE employee SET unit = 'HR-<run>' WHERE id = 2` stond dit bericht op 
 
 De managed Connect schrijft JSON zonder schema-omhulsel, dus zonder de velden `schema` en `payload`.
 De lokale Connect van fase 2 schrijft wel een schema mee, en daar staat dezelfde inhoud onder `payload`.
-Een consumer voor beide ketens moet dus beide vormen lezen, zoals `spike.py` sinds commit `5b1dbbb` doet.
+Een consumer voor beide ketens moet dus beide vormen lezen, en de parser in `spike.py` leest sinds de spike beide vormen.
 De spike testte geen eigen instelling van `value.converter` op de managed Connect.
 Debezium 3.1.0 zet in `source` geen velden `origin` en `origin_lsn`, en 3.8.0.Final wel.
 Tussen de commit in Postgres (`source.ts_ms`) en de verwerking door Connect (`ts_ms`) zat 0,53 seconde.
-In run `20261223200702` stonden voor de `UPDATE` drie berichten met `"op": "r"` op het topic, de snapshot van de drie rijen van de tabel.
+In run `20261223200702` stonden voor de `UPDATE` drie berichten met `"op": "r"` op het topic.
+Debezium schrijft `"op": "r"` voor een rij die het bij de snapshot leest, en hier waren dat de drie rijen van de tabel.
 
 ## Vraag 2: authenticatie per client
 
@@ -274,7 +322,7 @@ ssl.truststore.type=PEM
 ssl.truststore.location=/secrets/ca.pem
 ```
 
-Kafka Connect geeft de SSL-regels van de worker niet door aan de producer, de consumer en de admin-client, en daarom herhaalt de config ze.
+Volgens de documentatie van Kafka geeft Kafka Connect de SSL-regels van de worker niet door aan de producer, de consumer en de admin-client, en daarom herhaalt de config ze.
 De spike testte de config zonder voorvoegsels niet.
 De Compose-service start `connect-distributed.sh` met die config, en `start.sh` van de demo-image blijft ongebruikt.
 De worker maakte zijn interne topics `spike.connect-configs`, `spike.connect-offsets` en `spike.connect-status` zelf, met de ACL `admin` op `spike.connect-*`.
@@ -368,7 +416,7 @@ Camel 4.22 Main laat `application.properties` voorgaan op die variabelen, en de 
 Een JVM-property gaat wel voor op het bestand.
 Java drukt `JAVA_TOOL_OPTIONS` bij de start af, en de placeholders `{{env:...}}` houden het wachtwoord uit die regel.
 De SASL-regels uit `application.properties` bleven staan, en de rondgang werkte toch.
-Voor #105 is het eenvoudiger om de Kafka-regels in `application.properties` zelf door deze SSL-regels te vervangen.
+Het advies voor #105 is om de Kafka-regels in `application.properties` zelf door deze SSL-regels te vervangen, omdat dat eenvoudiger is dan JVM-properties.
 
 ## Vraag 3: uitval en upgrade
 
@@ -443,7 +491,7 @@ Het zet drie nieuwe nodes naast de oude en verwijdert de oude daarna één voor 
 
 Het veld `version` stond al op 4.3 voordat er een node was vervangen.
 Na de upgrade hebben alle drie de nodes een nieuw ID.
-Eén nieuwe node verdween tussen 20:37:00 en 20:38:10 uit de lijst en kreeg een opvolger met een ander ID, zonder melding in de API.
+Eén nieuwe node verdween tussen 20:37:00 en 20:38:10 uit de lijst en kreeg een opvolger met een ander ID, zonder melding in de status of de nodelijst.
 De bootstrap-host, de CA en de certificaten van de gebruikers bleven bruikbaar, want de clients draaiden met hun oude instellingen door.
 `kafka-spike-apply` schreef na de upgrade de sleutelbestanden en `spike.env` opnieuw, en de clients hadden die nieuwe bestanden niet nodig.
 
@@ -451,7 +499,7 @@ De bootstrap-host, de CA en de certificaten van de gebruikers bleven bruikbaar, 
 
 De drie Python-containers met `confluent-kafka` 2.16.2 schreven na de installatie van hun pakketten geen enkele regel in hun log.
 Het script zet geen `error_cb` en geen `debug`, dus librdkafka meldt alleen wat het zelf als fout naar stderr schrijft.
-Er kwam geen fout, geen time-out en geen mislukte aflevering.
+Er kwam geen zichtbare fout en geen mislukte aflevering.
 
 De lokale Kafka Connect, met de clients van Kafka 4.4.0, gaf tijdens de upgrade 0 regels `ERROR` en 10 regels `WARN`.
 Alle tien gingen over `NOT_LEADER_OR_FOLLOWER`, telkens een paar regels per verhuizing van een partitieleider:
@@ -495,9 +543,40 @@ total: EUR 2.22
 
 De lijst van `kafka-spike-availability` toont dat OVHcloud een oude versie uit de verkoop neemt.
 Kafka 4.1 stond op `END_OF_SALE`, terwijl 3.9, 4.2 en 4.3 `STABLE` waren.
-Een platform op managed Kafka moet dus elke paar maanden een kleine versie ophogen.
+Daaruit leidt de spike af dat een platform op managed Kafka elke paar maanden een kleine versie moet ophogen.
+De spike las de lijst op één dag, dus die termijn is een afleiding en geen meting.
 Deze spike laat zien dat die stap met OpenTofu werkt.
 De spike testte geen upgrade van een grote versie, en geen terugkeer naar een oudere versie.
+
+## Vraag 5: eigen cluster
+
+Deze vraag is een vergelijking op papier, en de spike bouwde geen eigen cluster.
+Het eigen cluster is Strimzi op Managed Kubernetes (MKS) van OVHcloud, met drie nodes `b3-8` die elk een broker en een KRaft-controller draaien.
+De kolom van de managed Kafka steunt op de metingen van deze spike.
+De kolom van Strimzi steunt op de [documentatie van Strimzi](https://strimzi.io/docs/operators/latest/overview.html) en op de catalogus van OVHcloud, en is niet getest.
+
+De prijzen komen uit `GET /order/catalog/public/cloud?ovhSubsidiary=NL`, gelezen op 2026-12-23, zonder btw en met 730 uur per maand.
+Een instance `b3-8` kost € 0,0512 per uur, dus € 37,38 per maand.
+Een schijf `high-speed` kost € 0,000119 per GB per uur, dus € 0,087 per GB per maand.
+De rekensom neemt 100 GB per broker aan, en dat is een aanname.
+Het plan `free` van MKS kost niets voor het control plane, en het plan `standard` kost € 0,09 per uur, dus € 65,70 per maand.
+Het integratiecluster van #104 gebruikt `standard`.
+
+| Onderwerp | Managed Kafka van OVHcloud | Eigen cluster met Strimzi op MKS |
+|:---|:---|:---|
+| Kosten per maand | € 609,26 voor `production` met 3 nodes `b3-8` (vraag 4). Extra opslag kost € 0,31 per GB per maand | € 112,13 voor 3 nodes en € 26,06 voor 300 GB schijf, dus € 138,19 met MKS `free` en € 203,89 met MKS `standard`. Pods van de operator en van Connect vragen meer ruimte |
+| Beheer | OVHcloud beheert het besturingssysteem, de brokers en de vervanging van nodes (vraag 3). Het team beheert topics, gebruikers en ACL's in OpenTofu | Het team beheert de operator, de brokers, de schijven, de PodDisruptionBudgets en de monitoring. Topics en gebruikers staan als `KafkaTopic` en `KafkaUser` in git, en Flux rolt ze uit |
+| Back-up | #165 noemt als bekend risico dat de dienst geen back-up heeft. De spike testte geen back-up of herstel | Strimzi heeft geen back-up van berichten. Een instelling kan snapshots van de schijven maken, of met MirrorMaker 2 naar een tweede cluster spiegelen |
+| Levensduur van een versie | OVHcloud bepaalt hem. Kafka 4.1 stond op `END_OF_SALE` terwijl 3.9, 4.2 en 4.3 `STABLE` waren (vraag 4). #165 noemt ongeveer een jaar tot end-of-life, en dat is niet gemeten | Het team kiest het moment. Elke release van Strimzi ondersteunt een paar versies van Kafka, dus ook een eigen cluster moet op tijd mee |
+| Upgrades | Eén regel in de tfvars en één `tofu apply`. De upgrade van 4.2 naar 4.3 duurde 24 minuten, zonder verloren of dubbele berichten (vraag 3) | Het team wijzigt `spec.kafka.version`, en de operator herstart de brokers één voor één. Ook de operator en de nodes van MKS hebben eigen upgrades, en elke nodewissel herstart een broker |
+| Authenticatie | Alleen mTLS met een certificaat per gebruiker, en dat werkte voor alle drie de clients (vraag 2) | mTLS of SCRAM-SHA-512 per `KafkaUser`. De clients van de demo gebruiken nu `PLAIN`, dus ook hier wijzigen ze |
+| Netwerk | Een eigen endpoint met IP-restricties. De spike testte alleen het publieke netwerk | Binnen het integratiecluster een Service zonder load balancer. Dagster draait op het datacluster, en bereikt een broker dan alleen via een load balancer of NodePorts. `srdp-hhs-demo` heeft geen load balancer meer vrij (#236, #264) |
+| Aan en uit | Eén recept aan in 580 seconden en één recept uit in 104 seconden, met Connect en Postgres erbij (Aan en uit). De certificaten zijn na elke nieuwe apply anders | Op een bestaand MKS-cluster zet Flux een `Kafka`-resource aan of uit. Of de schijven blijven staan, hangt af van `deleteClaim`. Hoe lang dat duurt, is niet gemeten |
+
+Het eigen cluster is op papier ongeveer € 405 tot € 471 per maand goedkoper.
+Daar staat tegenover dat het team het beheer van OVHcloud overneemt, en dat Dagster een broker op het integratiecluster niet zonder load balancer bereikt.
+De maintainer bepaalt later de grens voor de maandprijs.
+#176 bouwt daarop voort, met een Kafka-cluster van Stackable met drie nodes op Kubernetes.
 
 ## Aan en uit
 
@@ -532,11 +611,11 @@ Camel neemt ongeveer 90 seconden van elke run, omdat de route met `camel.main.du
 De run leest bij OVHcloud alleen de kosten, en Kafka, Connect en Postgres draaien na fase 2 door voor fase 3.
 Na de runs stond er geen container en geen volume van het project `kafka-spike` meer.
 
-De eerste twee runs toonden twee fouten in een recept, en elke fix heeft een eigen commit met een test.
+De eerste twee runs toonden twee fouten in een recept, en elke fix kreeg een test.
 Na run 1 stond de regel `CAMEL-SPIKE received` niet in het log, omdat `camel_roundtrip` er alleen met `grep -q` naar zocht.
-Commit `30c44a0` drukt die regel nu af.
+Sindsdien drukt `camel_roundtrip` die regel af.
 Na run 1 en run 2 bleef het volume `kafka-spike_uv-cache` staan, omdat de runner alleen in het profiel `run` zit.
-Commit `c590f6b` laadt dat profiel bij `down -v` in `kafka-spike-run` en `kafka-spike-destroy`.
+Sindsdien laden `kafka-spike-run` en `kafka-spike-destroy` dat profiel bij `down -v`.
 Run 3 toonde beide fixes.
 
 ### Fase 3
@@ -548,10 +627,11 @@ Bij het einde verwijdert ze de connector en het slot, en ruimt ze het Compose-pr
 Kafka, Connect en Postgres draaien na fase 3 door voor fase 4.
 Na de runs stond er op de managed Connect geen connector meer, en lokaal geen container en geen volume van het project `kafka-spike`.
 
-Run 1 gaf `FAILED cdc read`, met de regel `no change event of unit HR-20261223200702 on spike.hr-cdc-managed.public.employee within 180.0 s`.
-Een losse consumer las het topic daarna vanaf het begin, en het bericht stond er wel, als vierde na de snapshot van drie rijen.
+Run 1 gaf `FAILED cdc read`.
+Het log gaf daarbij de regel `no change event of unit HR-20261223200702 on spike.hr-cdc-managed.public.employee within 180.0 s`.
+Een losse consumer las het topic daarna vanaf het begin, en het bericht stond er wel, als vierde na de drie berichten met `"op": "r"` van de snapshot.
 De parser in `spike.py` zocht alleen `payload.after`, en de managed Connect schrijft geen veld `payload`.
-Sinds commit `5b1dbbb` leest de parser ook een envelop zonder schema, met een test.
+Sindsdien leest de parser ook een envelop zonder schema, met een test.
 Run 2 toonde de fix en gaf `OK` op alle stappen.
 De terugval-VM en een extra uitgaand adres voor Connect waren niet nodig.
 
@@ -572,7 +652,7 @@ De eerste destroy was schoon, dus een tweede run was niet nodig.
 Fase 5 vond één fout in een recept.
 Elk recept van de spike maakt in zijn prelude de map `~/.config/srdp-hhs/kafka-spike/` aan.
 Een `GET` met `_kafka-spike-api` na de destroy maakte de map daardoor opnieuw, leeg.
-Sinds commit `6e6a1ad` verwijdert `kafka-spike-access-destroy` die map als ze leeg is, met een test.
+Sindsdien verwijdert `kafka-spike-access-destroy` die map als ze leeg is, met een test.
 
 ## Opruimen
 
@@ -615,6 +695,8 @@ De budgetalert van € 175 bestond al voor de spike, en blijft op het project st
 
 Na het opruimen draait er lokaal geen user-unit, container, volume of netwerk van de spike.
 De logs in `kafka-spike-logs/` en de state-bestanden blijven staan als bewijs, en de state noemt geen resource meer.
+De twee bestanden `.tfstate.backup` onder `~/.config/srdp-hhs/` bevatten nog de state van vóór de destroy, met de certificaten en het client secret van de verwijderde resources.
+Ze geven geen toegang meer tot een dienst, omdat die resources weg zijn, en ze blijven buiten de repository met mode 600.
 
 Bij het uitzetten gaat dit verloren:
 
@@ -627,3 +709,27 @@ Bij het uitzetten gaat dit verloren:
 
 Een nieuwe `kafka-spike-apply` maakt alles weer aan, met nieuwe certificaten en lege topics.
 Hij begint dan op Kafka 4.2, omdat zonder variabelenbestand de standaardwaarden gelden.
+
+## Verschillen met #105
+
+De spike en #105 verschillen op vier punten, en #105 moet die punten zelf testen.
+
+- Het netwerk.
+  De spike draaide op het publieke netwerk van OVHcloud, met IP-restricties voor de Beelink en voor de adressen uit DNS van de managed Connect.
+  #105 zet Kafka op het privénetwerk van het integratiecluster in `srdp-hhs-demo` (ADR 0023).
+  De spike testte geen privé-endpoint, geen DNS op het privénetwerk en geen IP-restrictie met een subnet.
+  Of Dagster op het datacluster de brokers op het privénetwerk bereikt, is dus nog open.
+- De authenticatie van de clients.
+  De clients van de demo kennen alleen `SASL_PLAINTEXT` met `PLAIN`, en de managed Kafka werkt alleen met mTLS.
+  #105 zet elke client om naar de instelling uit vraag 2.
+  Dagster vervangt de vier SASL-regels in `projects/hhs-hr/src/etl/events.py:193-196` en `projects/hhs-hr/src/etl/cdc.py:232-235` door `security.protocol=SSL` en de drie paden van `ssl_config` in `spike.py`.
+  Kafka Connect krijgt de zeven SSL-regels van `connect-worker.properties` vier keer, met een PKCS#12-keystore die van de sleutel van OVHcloud is gemaakt.
+  De SASL-regels in `deploy/docker/hhs-kafka-connect/start.sh:13-15` vervallen dan.
+  Camel vervangt de drie SASL-regels in `integration/camel/src/main/resources/application.properties:18-20` en `integration/uc3/src/main/resources/application.properties:35-37` door de SSL-regels uit vraag 2.
+- De certificaten.
+  In de spike schreef `kafka-spike-apply` de certificaten en sleutels naar `~/.config/srdp-hhs/kafka-spike/`.
+  In #105 komen ze via External Secrets in het cluster.
+  Een nieuwe Kafka-gebruiker krijgt een nieuw certificaat, dus elke client moet een nieuw certificaat kunnen laden zonder wijziging in git.
+- De uitrol.
+  De spike draaide de clients in Compose op de Beelink, met de recepten `kafka-spike-*`.
+  #105 rolt de integratielaag met Flux uit op Kubernetes, en een connector op de managed Connect valt daarbuiten (Samenvatting en advies).
