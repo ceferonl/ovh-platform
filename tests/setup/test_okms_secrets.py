@@ -219,10 +219,10 @@ def test_create_posts_path_and_data(fake_urlopen: FakeUrlopen) -> None:
 
 def test_update_creates_new_version(fake_urlopen: FakeUrlopen) -> None:
     """OkmsClient.update sends the full data to the version endpoint of the path."""
-    fake_urlopen.routes[secret_url("srdp/srdp-zitadel", "/version")] = (201, b"{}")
+    fake_urlopen.routes[secret_url("srdp/srdp-zitadel", "/version")] = (200, b"{}")
     client(fake_urlopen).update("srdp/srdp-zitadel", {"masterkey": "x", "db-password": "y"})
     (request,) = fake_urlopen.requests
-    assert request.get_method() == "PUT"
+    assert request.get_method() == "POST"
     assert request.get_header("Authorization") == f"Bearer {TOKEN}"
     assert isinstance(request.data, bytes)
     assert json.loads(request.data) == {"data": {"masterkey": "x", "db-password": "y"}}

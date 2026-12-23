@@ -200,7 +200,7 @@ class OkmsClient:
 
     def update(self, path: str, data: dict[str, str]) -> None:
         """Create a new version of a secret with the full data."""
-        self._call("PUT", self._url(path, "/version"), {"data": data})
+        self._call("POST", self._url(path, "/version"), {"data": data})
 
 
 def fetch_token(
