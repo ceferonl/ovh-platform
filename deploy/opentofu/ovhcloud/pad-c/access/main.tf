@@ -16,6 +16,62 @@ locals {
     "vrack:apiovh:cloudProject/attach",
     "vrack:apiovh:cloudProject/detach",
   ]
+
+  integration_project_urn = var.integration_service_name == null ? null : "${regex("^urn:v1:[a-z]+:", local.project_urn)}resource:publicCloudProject:${var.integration_service_name}"
+  # The API paths that ovh/ovh v2.27.0 calls for the resources of pad-d/envs/dev in srdp-hhs-demo.
+  # The action per path is the iamActions entry of the OVHcloud API schemas /1.0/cloud.json and /v2/publicCloud.json.
+  integration_apply_actions = [
+    # ovh_cloud_network_private_vrack, ovh/resource_cloud_network_private_vrack.go:
+    # Create POST and Read, Update, waitForReady and Delete GET /v2/publicCloud/project/{id}/network[/{networkId}],
+    # Update PUT and Delete DELETE /v2/publicCloud/project/{id}/network/{networkId}.
+    "publicCloudProject:apiovh:network/create",
+    "publicCloudProject:apiovh:network/get",
+    "publicCloudProject:apiovh:network/edit",
+    "publicCloudProject:apiovh:network/delete",
+    # ovh_cloud_network_private_vrack_subnet, ovh/resource_cloud_network_private_vrack_subnet.go:
+    # Create POST .../network/{networkId}/subnet, Create (WaitForAPIv2ResourceStatusReady), Read, Update and Delete GET,
+    # Update PUT and Delete DELETE .../network/{networkId}/subnet/{subnetId}.
+    "publicCloudProject:apiovh:network/subnet/create",
+    "publicCloudProject:apiovh:network/subnet/get",
+    "publicCloudProject:apiovh:network/subnet/edit",
+    "publicCloudProject:apiovh:network/subnet/delete",
+    # ovh_cloud_gateway, ovh/resource_cloud_gateway.go:
+    # Create POST and Read, Update, waitForGatewayReady and Delete GET /v2/publicCloud/project/{id}/gateway[/{gatewayId}],
+    # Update PUT and Delete DELETE /v2/publicCloud/project/{id}/gateway/{gatewayId}.
+    "publicCloudProject:apiovh:gateway/create",
+    "publicCloudProject:apiovh:gateway/get",
+    "publicCloudProject:apiovh:gateway/edit",
+    "publicCloudProject:apiovh:gateway/delete",
+    # ovh_cloud_project_kube, ovh/resource_cloud_project_kube.go and resource_cloud_project_kube_helpers.go:
+    # resourceCloudProjectKubeCreate POST /cloud/project/{id}/kube,
+    # resourceCloudProjectKubeRead and waitForCloudProjectKubeReadyWithDelay GET /cloud/project/{id}/kube/{kubeId},
+    # resourceCloudProjectKubeUpdate PUT /cloud/project/{id}/kube/{kubeId} (name),
+    # resourceCloudProjectKubeDelete DELETE /cloud/project/{id}/kube/{kubeId},
+    # getKubeconfig POST /cloud/project/{id}/kube/{kubeId}/kubeconfig,
+    # resourceCloudProjectKubeUpdate POST .../kube/{kubeId}/update (version),
+    # PUT .../kube/{kubeId}/customization (kube_proxy, which Read sets from the API),
+    # PUT .../kube/{kubeId}/updateLoadBalancersSubnetId (load_balancers_subnet_id, which Read sets from the API).
+    "publicCloudProject:apiovh:kube/create",
+    "publicCloudProject:apiovh:kube/get",
+    "publicCloudProject:apiovh:kube/edit",
+    "publicCloudProject:apiovh:kube/delete",
+    "publicCloudProject:apiovh:kube/kubeconfig/create",
+    "publicCloudProject:apiovh:kube/update",
+    "publicCloudProject:apiovh:kube/customization/edit",
+    "publicCloudProject:apiovh:kube/updateLoadBalancersSubnetId",
+    # ovh_cloud_project_kube_nodepool, ovh/resource_cloud_project_kube_nodepool.go:
+    # resourceCloudProjectKubeNodePoolCreate POST /cloud/project/{id}/kube/{kubeId}/nodepool,
+    # Read, Update and the wait functions GET, Update PUT and Delete DELETE .../kube/{kubeId}/nodepool/{nodePoolId}.
+    "publicCloudProject:apiovh:kube/nodepool/create",
+    "publicCloudProject:apiovh:kube/nodepool/get",
+    "publicCloudProject:apiovh:kube/nodepool/edit",
+    "publicCloudProject:apiovh:kube/nodepool/delete",
+    # ovh_cloud_project_kube_iprestrictions, ovh/resource_cloud_project_kube_iprestrictions.go:
+    # resourceCloudProjectKubeIpRestrictionsRead GET and resourceCloudProjectKubeIpRestrictionsUpdate PUT
+    # /cloud/project/{id}/kube/{kubeId}/ipRestrictions; Delete PUTs an empty list; the wait polls kube/get.
+    "publicCloudProject:apiovh:kube/ipRestrictions/get",
+    "publicCloudProject:apiovh:kube/ipRestrictions/edit",
+  ]
 }
 
 data "ovh_cloud_project" "this" {
@@ -51,6 +107,28 @@ resource "ovh_iam_policy" "apply" {
   identities  = [ovh_me_api_oauth2_client.apply.identity]
   resources   = [local.project_urn, local.vrack_urn]
   allow       = concat(["publicCloudProject:apiovh:*"], local.vrack_apply_actions)
+}
+
+# srdp-hhs-demo holds the integration cluster of dev (ADR 0023). Only dev sets integration_service_name.
+resource "ovh_iam_policy" "plan_integration" {
+  count = var.integration_service_name == null ? 0 : 1
+
+  name               = "${local.name}-plan-integration"
+  description        = "Read the project srdp-hhs-demo, which holds the integration cluster of dev"
+  identities         = [ovh_me_api_oauth2_client.plan.identity]
+  resources          = [local.integration_project_urn]
+  permissions_groups = ["urn:v1:eu:permissionsGroup:ovh:globalReadOnly"]
+  allow              = ["publicCloudProject:apiovh:kube/kubeconfig/create"]
+}
+
+resource "ovh_iam_policy" "apply_integration" {
+  count = var.integration_service_name == null ? 0 : 1
+
+  name        = "${local.name}-apply-integration"
+  description = "Change the network, gateway and integration cluster of dev in srdp-hhs-demo"
+  identities  = [ovh_me_api_oauth2_client.apply.identity]
+  resources   = [local.integration_project_urn]
+  allow       = local.integration_apply_actions
 }
 
 resource "ovh_cloud_project_user" "plan_state" {

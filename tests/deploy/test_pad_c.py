@@ -261,13 +261,13 @@ def test_access_validates() -> None:
 
 
 def test_access_grants_least_privilege() -> None:
-    """Plan reads plus two refresh POSTs, apply attaches only, env and bucket gate."""
+    """Plan reads plus two refresh POSTs, apply attaches only, env, bucket and demo gate."""
     stack = PAD_C_DIR / "access"
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b10 passed\b", result.stdout)
+    assert re.search(r"\b13 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"

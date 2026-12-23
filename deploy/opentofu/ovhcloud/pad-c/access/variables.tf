@@ -28,3 +28,14 @@ variable "vrack_id" {
     error_message = "vrack_id must look like pn-1234567."
   }
 }
+
+variable "integration_service_name" {
+  description = "ID of the project srdp-hhs-demo, which holds the integration cluster of dev (ADR 0023). Null for stage and prod."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.integration_service_name == null || var.env == "dev"
+    error_message = "integration_service_name may only be set for env dev."
+  }
+}
