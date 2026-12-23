@@ -21,7 +21,11 @@ from playwright.sync_api import Error as PlaywrightError
 from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from record_session import (
+    LOG_FORMAT,
+    LOG_NAME,
+    REPORT_NAME,
     SCENES_DIR_NAME,
+    SHEET_NAME,
     VIDEO_NAME,
     RecordingReport,
     ViewerLogin,
@@ -30,6 +34,7 @@ from record_session import (
     concat_list,
     contact_sheet_argv,
     load_viewer,
+    logged_output,
     masked_login,
     media_duration,
     output_dir_for,
@@ -96,9 +101,6 @@ VIEWPORT: ViewportSize = {"width": 1280, "height": 720}
 SCREENCAST_SIZE: ScreencastSize = {"width": 1280, "height": 720}
 PROBE_ORIGIN = "https://probe.invalid/"
 CA_NICKNAME = "srdp-demo"
-LOG_NAME = "record.log"
-REPORT_NAME = "rapport.txt"
-SHEET_NAME = "contactvel.png"
 LIST_NAME = "list.txt"
 SCENES_DIR_MODE = 0o700
 REQUIRED_TOOLS = ("ffmpeg", "ffprobe", "certutil", "git")
@@ -128,7 +130,6 @@ RUN_SUCCESS_TEXT = "Success"
 SCREEN_HOSTS = ("dagster", "duckdb", "marquez")
 TOKEN_NAME = "token:hhs-demo-client"  # noqa: S105  # name of a guard entry, not a secret
 NOISY_LOGGERS = ("httpx", "httpcore")
-LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 
 # Reads what the screen shows: the visible text and the values of input fields.
 SCAN_SCRIPT = """() => ({
@@ -271,23 +272,26 @@ class Watch:
             place: Where the scan happens, used in a finding.
 
         Returns:
-            False when a frame navigated during the scan, so the scan is not complete.
+            False when a frame navigated during the scan, so the text of that frame was not read.
+            The other frames are still checked.
 
         Raises:
             NavigationError: A frame is outside the allowed screens.
             SecretLeakError: The scan found a secret.
         """
+        complete = True
         for frame in self._page.frames:
             self.check_url(frame.url, f"{place} url")
             try:
                 shown = frame.evaluate(SCAN_SCRIPT)
             except PlaywrightError:
-                return False
+                complete = False
+                continue
             findings = self._guard.scan(shown["text"], f"{place} text")
             for value in shown["inputs"]:
                 findings.extend(self._guard.scan(value, f"{place} field"))
             raise_findings(findings)
-        return True
+        return complete
 
     def hold(self, seconds: float, place: str) -> int:
         """Keep the screen for a time and scan it every `SCAN_INTERVAL_MS`.
@@ -734,7 +738,7 @@ def media_tags(report: MediaReport) -> dict[str, str]:
 
 
 def join_scenes(output_dir: Path, files: Sequence[Path], guard: SecretGuard) -> MediaReport:
-    """Join the scene files into the video, check it and make the contact sheet.
+    """Join the scene files into the video and check its bytes and metadata.
 
     Args:
         output_dir: Folder of the recording.
@@ -762,8 +766,6 @@ def join_scenes(output_dir: Path, files: Sequence[Path], guard: SecretGuard) -> 
         *guard.scan_bytes(video.read_bytes(), VIDEO_NAME),
     ]
     raise_findings(findings)
-    run_tool(contact_sheet_argv(video, output_dir / SHEET_NAME), TOOL_TIMEOUT_SECONDS)
-    shutil.rmtree(scenes_dir)
     return report
 
 
@@ -777,20 +779,6 @@ def check_tools() -> None:
     if missing:
         msg = f"missing programs: {', '.join(missing)}"
         raise FileNotFoundError(msg)
-
-
-@contextmanager
-def log_file(path: Path) -> Generator[None]:
-    """Also write the log of the recording to a file for the block."""
-    handler = logging.FileHandler(path, encoding="utf-8")
-    handler.setFormatter(logging.Formatter(LOG_FORMAT))
-    root = logging.getLogger()
-    root.addHandler(handler)
-    try:
-        yield
-    finally:
-        root.removeHandler(handler)
-        handler.close()
 
 
 def open_screen(context: BrowserContext, guard: SecretGuard, domain: str, scenes_dir: Path) -> Screen:
@@ -849,7 +837,7 @@ def record() -> Path:
             meta = RecordingMeta(environment=settings.record_environment, commit=commit, recorded_on=now.date())
             output_dir = output_dir_for(settings.output_root, now)
             scenes_dir = output_dir / SCENES_DIR_NAME
-            with log_file(output_dir / LOG_NAME):
+            with logged_output(output_dir):
                 runner = docker_runner()
                 chain = Chain(docker_graphql(runner), RunLimits(), SystemClock())
                 with recording_guard(stopped_schedule(chain), output_dir) as snapshot:
@@ -876,6 +864,9 @@ def record() -> Path:
                     )
                     logger.info("The video lasts %.1f s.", report.duration_seconds)
                     raise_findings(guard.scan((output_dir / LOG_NAME).read_text(encoding="utf-8"), LOG_NAME))
+                    video = output_dir / VIDEO_NAME
+                    run_tool(contact_sheet_argv(video, output_dir / SHEET_NAME), TOOL_TIMEOUT_SECONDS)
+                    shutil.rmtree(scenes_dir)
                     text = render_report(report)
                     raise_findings(guard.scan(text, REPORT_NAME))
                     (output_dir / REPORT_NAME).write_text(text, encoding="utf-8")

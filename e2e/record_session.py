@@ -1,5 +1,6 @@
 """Browser-free part of a recording session: cleanup, scene timing, ffmpeg calls and the report."""
 
+import logging
 import math
 import shutil
 import subprocess
@@ -14,6 +15,11 @@ from secret_guard import MediaReport, read_env_file
 
 VIDEO_NAME = "demo-keten.webm"
 SCENES_DIR_NAME = "scenes"
+LOG_NAME = "record.log"
+REPORT_NAME = "rapport.txt"
+SHEET_NAME = "contactvel.png"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
+OUTPUT_ARTIFACTS = (VIDEO_NAME, SCENES_DIR_NAME, LOG_NAME, SHEET_NAME, REPORT_NAME)
 VIEWER_FILE_MODE = 0o600
 OUTPUT_DIR_MODE = 0o700
 OUTPUT_DIR_FORMAT = "%Y%m%d-%H%M%S"
@@ -97,6 +103,46 @@ def recording_guard(schedules: AbstractContextManager[frozenset[str]], output_di
             (output_dir / VIDEO_NAME).unlink(missing_ok=True)
             shutil.rmtree(output_dir / SCENES_DIR_NAME, ignore_errors=True)
             raise
+
+
+def output_artifacts(output_dir: Path) -> list[Path]:
+    """Return every file and folder that a recording writes into its output folder."""
+    return [output_dir / name for name in OUTPUT_ARTIFACTS]
+
+
+def _remove(paths: Sequence[Path]) -> None:
+    for path in paths:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+
+
+@contextmanager
+def logged_output(output_dir: Path) -> Generator[None]:
+    """Write the log to `record.log` for the block, and remove every artefact after any exit with an error.
+
+    The log handler closes before the files go, so no later line reaches a removed log.
+
+    Args:
+        output_dir: The output folder of the recording.
+
+    Yields:
+        Nothing.
+    """
+    handler = logging.FileHandler(output_dir / LOG_NAME, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        try:
+            yield
+        finally:
+            root.removeHandler(handler)
+            handler.close()
+    except BaseException:
+        _remove(output_artifacts(output_dir))
+        raise
 
 
 def check_scene_time(scene: Scene, segment_seconds: Sequence[float]) -> None:

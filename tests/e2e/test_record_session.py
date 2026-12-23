@@ -1,5 +1,6 @@
 """Offline tests for the browser-free recording session in `e2e/record_session.py`."""
 
+import logging
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -8,6 +9,9 @@ from pathlib import Path
 
 import pytest
 from record_session import (
+    LOG_NAME,
+    REPORT_NAME,
+    SHEET_NAME,
     LoginError,
     RecordingReport,
     RecordingTooLongError,
@@ -17,6 +21,7 @@ from record_session import (
     concat_list,
     contact_sheet_argv,
     load_viewer,
+    logged_output,
     masked_login,
     media_duration,
     output_dir_for,
@@ -104,6 +109,45 @@ def test_guard_tolerates_missing_files_on_error(tmp_path):
     """An error before any file exists still raises the original error."""
     with pytest.raises(RuntimeError, match="boom"):
         _fail_inside_guard(tmp_path, [], RuntimeError("boom"), make_files=False)
+
+
+def _make_artifacts(root: Path) -> None:
+    _make_files(root)
+    (root / SHEET_NAME).write_bytes(b"sheet")
+    (root / REPORT_NAME).write_text("report", encoding="utf-8")
+
+
+def _file_handlers() -> list[logging.Handler]:
+    return [h for h in logging.getLogger().handlers if isinstance(h, logging.FileHandler)]
+
+
+def _fail_in_output(root: Path, error: BaseException) -> None:
+    with logged_output(root):
+        logging.getLogger(__name__).warning("a line for the log")
+        _make_artifacts(root)
+        raise error
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), KeyboardInterrupt()])
+def test_failed_output_removes_all_artifacts(tmp_path, error):
+    """An error removes video, scenes, log, contact sheet and report after the log closes."""
+    before = _file_handlers()
+    with pytest.raises(type(error)):
+        _fail_in_output(tmp_path, error)
+    assert list(tmp_path.iterdir()) == []
+    assert _file_handlers() == before
+
+
+def test_output_kept_and_log_written(tmp_path):
+    """Without an error the artefacts stay, the log holds the line and its handler is gone."""
+    before = _file_handlers()
+    with logged_output(tmp_path):
+        logging.getLogger(__name__).warning("a line for the log")
+        _make_artifacts(tmp_path)
+    assert "a line for the log" in (tmp_path / LOG_NAME).read_text(encoding="utf-8")
+    assert (tmp_path / SHEET_NAME).exists()
+    assert (tmp_path / REPORT_NAME).exists()
+    assert _file_handlers() == before
 
 
 def test_scene_overrun_stops():
