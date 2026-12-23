@@ -44,8 +44,11 @@ def render(
     extra_args: tuple[str, ...] = (),
     chart: Path = CHART_DIR,
 ) -> list[Manifest]:
-    """Render a chart with the given values files (relative to the chart), --set and --set-json overrides and raw helm args."""
-    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp"]
+    """Render a chart with the given values files (relative to the chart), --set and --set-json overrides and raw helm args.
+
+    The Dagster schema loads definitions from the internet, so only test_values_pass_the_chart_schemas checks schemas.
+    """
+    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp", "--skip-schema-validation"]
     for values_file in values_files:
         args += ["-f", str(chart / values_file)]
     for set_value in set_values:
@@ -939,6 +942,45 @@ RENDERS = {
     "prod-with-metrics": (("values-prod.example.yaml",), ("zitadel-db.metrics.enabled=true",)),
     "external-postgres": (EXTERNAL_POSTGRES_FILES, ()),
 }
+SCHEMA_LAYERS = {
+    **{case: files for case, (files, _) in RENDERS.items()},
+    "hhs": ("values.yaml", "values-hhs.yaml"),
+    "local-hhs": ("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-hhs.yaml"),
+}
+SCHEMA_LOAD_ERROR = "failing loading"
+SCHEMA_ATTEMPTS = 5
+
+
+def schema_error(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
+    """Render the chart with schema validation and return Helm's error, empty when the values pass.
+
+    A schema that does not load is tried again, up to SCHEMA_ATTEMPTS times.
+    """
+    args = ["helm", "template", "srdp", str(CHART_DIR), "--namespace", "srdp"]
+    for values_file in values_files:
+        args += ["-f", str(CHART_DIR / values_file)]
+    for set_value in set_values:
+        args += ["--set", set_value]
+    error = ""
+    for _ in range(SCHEMA_ATTEMPTS):
+        # Fixed argv, no shell: every argument comes from this test module.
+        result = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
+        error = result.stderr if result.returncode else ""
+        if SCHEMA_LOAD_ERROR not in error:
+            break
+    return error
+
+
+@pytest.mark.parametrize("case", SCHEMA_LAYERS)
+def test_values_pass_the_chart_schemas(case: str) -> None:
+    """Every values layer passes the JSON schemas of the subcharts."""
+    assert schema_error(*SCHEMA_LAYERS[case]) == ""
+
+
+def test_schema_check_finds_a_wrong_type() -> None:
+    """A value of the wrong type fails the Dagster schema, so the check above is not empty."""
+    error = schema_error("values.yaml", set_values=("dagster.dagsterWebserver.replicaCount=many",))
+    assert "replicaCount" in error
 
 
 @pytest.mark.parametrize("case", RENDERS)
