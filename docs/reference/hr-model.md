@@ -163,6 +163,13 @@ Bij fte is het totaal wel de som (HR-gold-model §4.4).
 Het HR-gold-model noemt ook de optionele kolommen `active_employees_permanent` en `fte_permanent`.
 De demo bouwt die kolommen niet.
 
+Het HR-rapport en het Streamlit-dashboard lezen `platinum.fte_per_ou` (#145).
+De totalen komen uit de wortelrij van de organisatie.
+De vorige stand komt uit DuckLake time travel.
+Het rapport zoekt de nieuwste eerdere snapshot van de tabel waarin `active_employees` of `total_fte` afwijkt, ten hoogste 144 versies terug.
+Het kijkt alleen naar snapshots sinds het laatste aanmaken van het schema `platinum`, dus na `seed reset` begint het rapport schoon.
+Platinum bewaart zelf geen historie, dus er komt geen extra tabel of asset voor de vorige stand.
+
 ## Historie en actief
 
 Goud bewaart historie als SCD2 met `valid_from` en `valid_to` (spec:87).

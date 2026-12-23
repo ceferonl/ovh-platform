@@ -538,6 +538,8 @@ HHS_ROLE = "hr-reader"
 # The service accounts of the HHs demo, with the key suffix in the secrets file and whether they get HHS_ROLE.
 HHS_ACCOUNTS = (("hhs-demo-client", "WITH_ROLE", True), ("hhs-demo-norole", "NO_ROLE", False))
 HHS_ACCOUNTS_FILE = "zitadel-service-accounts.secrets"
+HHS_KIND_ACCOUNTS_FILE = "zitadel-service-accounts-kind.secrets"
+HHS_OEAPI_CONFIGMAP = "srdp-hhs-oeapi"
 HHS_IDP = "Microsoft"
 _EQUALS = "TEXT_QUERY_METHOD_EQUALS"
 # The project fields that the project PUT of the management API accepts.
@@ -847,6 +849,59 @@ def ensure_kind_oidc(namespace: str, domain: str) -> None:
         roll_oauth2_proxy(namespace, *client)
 
 
+def _configmap_value(namespace: str, name: str, key: str) -> str | None:
+    """Return one value of a ConfigMap, or ``None`` when the ConfigMap or key is missing."""
+    result = _kubectl("get", "configmap", name, "--namespace", namespace, "--output", "json")
+    if result.returncode != 0:
+        if "NotFound" in result.stderr:
+            return None
+        raise RuntimeError(result.stderr.strip())
+    return (json.loads(result.stdout).get("data") or {}).get(key)
+
+
+def ensure_kind_hhs(namespace: str, domain: str, secrets_dir: Path) -> None:
+    """Set the Zitadel settings of the HHs demo in kind, save the service accounts and the project ID.
+
+    The project ID goes in ConfigMap ``srdp-hhs-oeapi``. The API restarts when that ID changes.
+
+    Args:
+        namespace: The namespace of the release.
+        domain: The base domain from ``srdp.toml``, so Zitadel is ``auth.<domain>``.
+        secrets_dir: The folder that gets the service accounts of kind, apart from those of Compose.
+
+    Raises:
+        RuntimeError: When ``kubectl`` fails to restart the API.
+    """
+    api = _zitadel_admin(
+        lambda: _secret_value(namespace, "iam-admin-pat", "pat"),
+        "Secret iam-admin-pat not found, is Zitadel deployed?",
+        domain,
+    )
+    secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    accounts_path = secrets_dir / HHS_KIND_ACCOUNTS_FILE
+    stored = _read_private(accounts_path) or ""
+    setup = provision_hhs(api, stored, None)
+    if setup.accounts != stored:
+        _write_private(accounts_path, setup.accounts)
+        logger.info("Saved the service accounts in %s.", accounts_path)
+    current = _configmap_value(namespace, HHS_OEAPI_CONFIGMAP, "project-id")
+    if current == setup.project_id:
+        return
+    _apply(
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": HHS_OEAPI_CONFIGMAP, "namespace": namespace},
+            "data": {"project-id": setup.project_id},
+        }
+    )
+    logger.info("Saved the project ID in ConfigMap %s.", HHS_OEAPI_CONFIGMAP)
+    result = _kubectl("rollout", "restart", "deployment", "api", "--namespace", namespace)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip())
+    logger.info("The API restarts with the new project ID.")
+
+
 def store_oidc_client(namespace: str, client_id: str, client_secret: str) -> None:
     """Put the OIDC client into ``srdp-oauth2-proxy``.
 
@@ -908,13 +963,15 @@ def main(argv: list[str]) -> None:
             ensure_kind_oidc(namespace, domain)
         case ["hhs-compose", env_path, domain, secrets_dir]:
             ensure_compose_hhs(Path(env_path), domain, Path(secrets_dir).expanduser())
+        case ["hhs-kind", namespace, domain, secrets_dir]:
+            ensure_kind_hhs(namespace, domain, Path(secrets_dir).expanduser())
         case ["openmetadata-env", env_path, secrets_dir, mode]:
             ensure_openmetadata_env(Path(env_path), Path(secrets_dir).expanduser(), mode)
         case _:
             sys.exit(
                 "usage: local_secrets.py compose <env> <example> | kind <namespace>"
                 " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain>"
-                " | hhs-compose <env> <domain> <secrets-dir>"
+                " | hhs-compose <env> <domain> <secrets-dir> | hhs-kind <namespace> <domain> <secrets-dir>"
                 " | openmetadata-env <env> <secrets-dir> <mode>"
             )
 

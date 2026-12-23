@@ -2706,6 +2706,7 @@ dev = [
     { name = "pyyaml" },
     { name = "ruff" },
     { name = "srdp", extra = ["api", "dbt", "ducklake", "hhs", "openlineage"] },
+    { name = "streamlit" },
     { name = "ty" },
     { name = "uv-secure" },
 ]
@@ -2773,6 +2774,7 @@ dev = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = ">=0.15.0" },
     { name = "srdp", extras = ["api", "dbt", "ducklake", "hhs", "openlineage"] },
+    { name = "streamlit", specifier = ">=1.50.0" },
     { name = "ty", specifier = ">=0.0.15" },
     { name = "uv-secure", specifier = ">=0.15.4" },
 ]

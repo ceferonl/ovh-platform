@@ -1,6 +1,7 @@
 """Check that every image reference and every GitHub Action is pinned by digest or commit SHA."""
 
 import re
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -13,7 +14,8 @@ OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hu
 
 
 # Structured chart images that SRDP builds, which follow the release version.
-OWN_CHART_IMAGE = re.compile(r"^ghcr\.io/srdp-hub/|/cbs-example:")
+HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
+OWN_CHART_IMAGE = re.compile(rf"^ghcr\.io/srdp-hub/|/cbs-example:|^{re.escape(HHS_REGISTRY)}/")
 # The scalar values that YAML reads as null.
 YAML_NULL_FORMS = {"", "~", "null", "Null", "NULL"}
 
