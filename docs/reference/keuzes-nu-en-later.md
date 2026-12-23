@@ -19,7 +19,7 @@ Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 
 | Onderwerp | Nu in de demo | Later: stabiel en beheerd | Waarom | Bewijs |
 |---|---|---|---|---|
-| Tabelformaat | DuckLake | Apache Iceberg | Meer engines lezen het, dus een opvolger of tweede tool kan erbij | Spike #94: `CREATE`, `INSERT`, `MERGE` en `DELETE` met DuckDB werken op OVHcloud. De HR-keten draait er nog niet op |
+| Tabelformaat | DuckLake | Apache Iceberg | Meer engines lezen het, dus een opvolger of tweede tool kan erbij. DuckDB schrijft de hele keten op Iceberg zelf, op Delta Lake niet | Spike #94: `CREATE`, `INSERT`, `MERGE` en `DELETE` met DuckDB werken op OVHcloud. [Spike #248](../research/2026-12-23-delta-duckdb-ovhcloud.md): op Delta Lake doet DuckDB 2.0.1 alleen `CREATE` en `INSERT`, en `MERGE` en `DELETE` vragen delta-rs. Commits zijn op OVHcloud veilig zonder lock. Het advies blijft Iceberg. De HR-keten draait er nog niet op |
 | Catalogus van de tabellen | PostgreSQL, als deel van DuckLake | Lakekeeper of Apache Polaris | Iceberg heeft een REST-catalogus nodig | Lakekeeper werkt in spike #94. Polaris is niet getest en krijgt spike #163 |
 | Toegang tot de opslag | Eén schrijf- en één leessleutel | Tijdelijke toegang per tabel, uitgegeven door de catalogus | Een gelekte sleutel opent dan minder | Lukt nog niet met DuckDB op OVHcloud (spike #94). OVHcloud gaf Lakekeeper geen tijdelijke sleutels, en DuckDB kan geen remote signing. PyIceberg kan dat wel. Vervolg in spike #164 |
 | Wijzigingen uit de bron | Debezium tot en met Gold | Debezium tot en met Gold, op een platform in productie | Een verwijderd record verdwijnt dan ook uit Gold en de API | Getest in #102 en #150. Een DELETE van een medewerker meldt `changed_since` niet |
