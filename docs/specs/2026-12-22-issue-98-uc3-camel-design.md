@@ -341,7 +341,7 @@ Zo maakt pad A geen topic en geen ACL's voor pad D.
 `just hhs-uc3-replay` doet drie stappen.
 
 1. Het stopt `uc3-camel`.
-2. Het draait `{{padd_compose}} run --rm --name srdp-uc3-replay uc3-replay`.
+2. Het draait `{{padd_compose}} run --rm --name srdp-uc3-replay uc3-replay`, met het argument `halt-after-write` ook met `-e UC3_HALT_AFTER_WRITE=true` (§9.3).
 3. Het start `uc3-camel` weer, ook als stap 2 faalt, en eindigt met de exitcode van stap 2.
 
 De dienst `uc3-replay` gebruikt de image van `uc3-camel` met de route `uc3-replay` en de gedeelde route `direct:uc3-deliver`.
@@ -425,13 +425,27 @@ De telling in Dagster loopt via GraphQL in `dagster-code-hhs`, net als `orchestr
 
 **Herstart midden in een replay.**
 Een tweede test bewijst de rij "Herstart van Camel" in §9.2.
-De route heeft de instelling `UC3_PAUSE_AFTER_WRITE_MS`, standaard 0, die na stap 7 van §6.1 wacht.
-De test draait `hhs-uc3-replay 20000`, en het recept geeft die waarde met `-e` alleen aan `uc3-replay` door.
-Zodra `hhs-uc3-files` het bestand toont, stopt de test de replay met `hhs-uc3 kill uc3-replay`. Dat valt in het venster tussen schrijven en commit.
-Daarna draait de test `hhs-uc3-replay` zonder pauze, en telt opnieuw zoals in stap 9.
-De test begint met stap 1 tot en met 7 van de eerste test, zodat hij een eigen bericht op de dead-letter-topic heeft *(eigen keuze na spec-review, r1-f16)*.
+De route heeft de instelling `UC3_HALT_AFTER_WRITE`, standaard `false`.
+Met `true` roept de route direct na stap 7 van §6.1 `Runtime.getRuntime().halt(137)` aan, dus na het schrijven van het bestand en de `.done`, en vóór de rij in `uc3_delivery`, het watermerk en de commit.
+Een `halt` slaat de shutdown-hooks van de JVM over, en is daarmee gelijk aan een `kill -9` in het venster tussen schrijven en commit.
+Alleen het recept `hhs-uc3-replay halt-after-write` zet de instelling, met `-e UC3_HALT_AFTER_WRITE=true` op `uc3-replay`.
+`uc3-camel` krijgt de variabele nooit.
+Een JUnit-test bewijst dat de route met de standaardinstelling na stap 7 gewoon doorgaat en `halt` niet aanroept.
+
+De test verloopt zo.
+
+1. De test doet stap 1 tot en met 7 van de eerste test, zodat hij een eigen bericht op de dead-letter-topic heeft *(eigen keuze na spec-review, r1-f16)*.
+2. De test draait `hhs-uc3-replay halt-after-write`. De JVM stopt met exitcode 137, en het recept eindigt met 137. Stap 3 van §8 start `uc3-camel` daarna weer, ook bij deze exitcode.
+3. De test controleert met `hhs-uc3-files` dat het bestand en de `.done` er staan, en wacht 60 seconde. Na die tijd heeft Dagster nog geen materialisatie met die `uc3/ce_id`, omdat Camel nog geen leverevent stuurde.
+4. De test draait `hhs-uc3-replay` zonder argument. Dat is een nieuwe container en een nieuwe JVM in dezelfde consumer group `uc3-replay`, dus een echte herstart van Camel. De offset is niet gecommit, dus het bericht komt terug. De idempotent consumer met `eager=false` heeft de `ce_id` niet opgeslagen, en `fileExist=Ignore` laat het bestaande bestand staan.
+5. De test telt zoals in stap 9 van de eerste test: precies één bestand en één `.done`, en precies één materialisatie met die `uc3/ce_id` binnen 90 seconde. Zo ontbreekt geen levering.
+6. De test draait `hhs-uc3-replay` nog een keer, wacht 60 seconde en telt opnieuw. Het aantal bestanden en materialisaties blijft één. Zo is geen levering dubbel, en heeft stap 4 de offset gecommit.
+
+Op de Beelink draait de test via `just beelink-run`, net als de eerste test.
+Elk recept is dan één aanroep, en geen recept loopt naast een ander, zodat de stack-lock van `beelink-run` niets blokkeert (code, `scripts/beelink_stack.py:373-389`, `:647-657`).
 Deze test bewijst de herstart van de replay. Een herstart van `uc3-camel` midden in de hoofdroute test #95 (§16).
-Een pauze-instelling is goedkoper en betrouwbaarder dan een kill op goed geluk, en doet met de standaard 0 niets *(eigen keuze na builder-check)*.
+Een harde stop in het proces raakt het venster tussen schrijven en commit altijd, en past in één aanroep van een recept.
+Een pauze met een losse `kill` vraagt twee recepten tegelijk, en dat kan `beelink-run` niet *(eigen keuze na plan-review, r1-f1)*.
 
 ## 10. Lineage: van Camel via Dagster naar Marquez
 
@@ -747,8 +761,8 @@ De overlay geeft `dagster-code-hhs` ook `HHS_UC3_EVENTS_BOOTSTRAP_SERVERS=kafka:
 | Recept | Wat het doet |
 |---|---|
 | `padd-up` | uit #102; start ook de vier diensten |
-| `hhs-uc3-replay [pauze_ms]` | §8; de pauze is alleen voor de test van §9.3 |
-| `hhs-uc3 <actie> <dienst>` | `stop` of `start` op `uc3-camel` of `uc3-sftp-receiver`, of `kill` op `uc3-replay`. Het recept weigert al het andere, net als `hhs-kafka` uit #30. |
+| `hhs-uc3-replay [halt-after-write]` | §8; het argument zet `UC3_HALT_AFTER_WRITE=true` op `uc3-replay`, alleen voor de test van §9.3. Een ander argument geeft exit 2. |
+| `hhs-uc3 <actie> <dienst>` | `stop` of `start` op `uc3-camel` of `uc3-sftp-receiver`. Het recept weigert al het andere, net als `hhs-kafka` uit #30. |
 | `hhs-uc3-schedule <on\|off>` | zet `hhs_hr_chain_schedule` aan of uit via GraphQL in `dagster-code-hhs` |
 | `hhs-uc3-dlq` | toont de berichten op `srdp.uc3.dlq` (§9.3) |
 | `hhs-uc3-files` | toont de bestanden in de uploadmap van de ontvanger |
@@ -832,7 +846,7 @@ Alleen uit documentatie of broncode bekend, en niet getest:
 | Alle diensten in de overlay van pad D | Pad D raakt pad A niet (milestone Pad D) (§13.1). |
 | Replay stopt `uc3-camel` zolang hij loopt | Eén consument van watermerk en repository (§8). |
 | Stacktest op de host via `hhs-`-recepten | Dezelfde test werkt op de Mac en via `beelink-run` (§9.3). |
-| `UC3_PAUSE_AFTER_WRITE_MS` voor de herstarttest | Het venster tussen schrijven en commit is zo betrouwbaar te raken (§9.3). |
+| `UC3_HALT_AFTER_WRITE` voor de herstarttest | Het venster tussen schrijven en commit is zo altijd te raken, in één aanroep via `beelink-run` (§9.3). |
 | Alias `api.<domein>` op Traefik in de overlay van pad D | Camel bereikt de router tot #97, en pad A verandert niet (§12.3). |
 | Lineage-namespace van de API los van de aanroep-URL | De naam in Marquez blijft gelijk als de gateway komt (§10.1). |
 
