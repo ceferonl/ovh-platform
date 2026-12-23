@@ -878,6 +878,52 @@ padc-dns-key-check:
 	attempt {{padc_zone}} _srdp-key-check.dev.hhs 404
 	exit "$status"
 
+# Pad C: build one environment, or finish a build that stopped. With a mesh router it stops on a hub change, for review. See docs/06-deployment.md.
+padc-up env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	just padc-apply "$env"
+	just padc-use-kubeconfig "$env"
+	just padc-secrets "$env"
+	if grep -qx 'TF_VAR_mesh_router=true' "$secrets"; then
+	  # The hub reads the routes of the environment from Secret Manager.
+	  plan=$(just padc-hub-plan)
+	  printf '%s\n' "$plan"
+	  case "$plan" in
+	    *"No changes."*) ;;
+	    *) echo "the hub has changes: review the plan, run just padc-hub-apply, then run just padc-up $env again" >&2; exit 1;;
+	  esac
+	fi
+	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env sync
+	just padc-oidc "$env"
+	openmetadata=$(kubectl get helmreleases.helm.toolkit.fluxcd.io --all-namespaces --field-selector metadata.name=openmetadata --output name)
+	if [ -n "$openmetadata" ]; then
+	  just padc-openmetadata-setup "$env"
+	fi
+
+# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then destroy it. Secret Manager keeps its values.
+padc-down env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	just padc-use-kubeconfig "$env"
+	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env drain "$env" "$env.hhs.{{padc_zone}}" "$cfg/ovhcloud-padc-dns.secrets"
+	just _padc-destroy "$env"
+
+# Owner recipe of padc-down: destroy pad-c/envs/<env>.
+# TODO(#133): run tofu destroy through Atlantis.
+_padc-destroy env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	{{_padc_prelude}}
+	echo "tofu destroy of $env comes with #133. The cluster, the gateway and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
+	exit 1
+
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
 	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
