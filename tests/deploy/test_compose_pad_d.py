@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check the pad D overlay: Gravitee APIM in front of the OEAPI router."""
 
+import json
 import os
 import re
 import shutil
@@ -350,6 +351,42 @@ def test_kafka_init_sets_connect_topic_acl_last() -> None:
     """The topic ACL that start.sh waits for comes after the group ACL of cdc-connect."""
     script = (REPO_ROOT / "deploy" / "docker" / "hhs-kafka-init.sh").read_text()
     assert script.index("--group hr-cdc-connect") < script.index("--topic hr-cdc. ")
+
+
+def test_connect_images_are_hardened() -> None:
+    """Every stage of the Kafka Connect image starts from dhi.io, so no re-pushed tag breaks the build."""
+    stages = re.findall(r"^FROM\s+(\S+)", (KAFKA_CONNECT / "Dockerfile").read_text(), re.MULTILINE)
+    assert stages
+    assert [image for image in stages if not image.startswith("dhi.io/")] == []
+
+
+def test_debezium_plugin_comes_from_maven() -> None:
+    """The plugin is the tarball of the ARG version on Maven Central."""
+    dockerfile = (KAFKA_CONNECT / "Dockerfile").read_text()
+    version = re.search(r"^ARG DEBEZIUM_VERSION=(\S+)$", dockerfile, re.MULTILINE)
+    add = re.search(r"^ADD --checksum=sha256:[0-9a-f]{64} (\S+) ", dockerfile, re.MULTILINE)
+    assert version is not None
+    assert add is not None
+    maven = "https://repo1.maven.org/maven2/io/debezium/debezium-connector-postgres"
+    url = f"{maven}/{version[1]}/debezium-connector-postgres-{version[1]}-plugin.tar.gz"
+    assert add[1].replace("${DEBEZIUM_VERSION}", version[1]) == url
+
+
+def test_renovate_tracks_debezium_version() -> None:
+    """A Renovate regex manager reads the Maven dependency and version from the Dockerfile."""
+    managers = json.loads((REPO_ROOT / "renovate.json").read_text())["customManagers"]
+    dockerfile = (KAFKA_CONNECT / "Dockerfile").read_text()
+    path = str((KAFKA_CONNECT / "Dockerfile").relative_to(REPO_ROOT))
+    found = [
+        match.groupdict()
+        for manager in managers
+        if any(re.search(pattern.strip("/"), path) for pattern in manager["managerFilePatterns"])
+        for pattern in manager["matchStrings"]
+        if (match := re.search(pattern.replace("(?<", "(?P<"), dockerfile))
+    ]
+    assert found == [
+        {"datasource": "maven", "depName": "io.debezium:debezium-connector-postgres", "currentValue": "3.8.0.Final"}
+    ]
 
 
 def test_connect_does_not_depend_on_kafka() -> None:
