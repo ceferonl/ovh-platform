@@ -3,6 +3,10 @@ locals {
   tailscale_version = "1.106.6"
   tailscale_sha256  = "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
 
+  nftables = templatefile("${path.module}/../../templates/nftables.conf.tftpl", {
+    rules = []
+  })
+
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
     tailscale_version = local.tailscale_version
     tailscale_sha256  = local.tailscale_sha256
@@ -10,6 +14,7 @@ locals {
     auth_key          = var.auth_key
     routes            = join(",", var.routes)
     hostname          = var.name
+    nftables_ruleset  = local.nftables
   })
 }
 
@@ -29,7 +34,10 @@ locals {
 }
 
 # No ingress rule, so the router accepts no inbound connection. The mesh uses outbound connections only.
+# nftables on the VM also refuses inbound traffic, and mesh-join.sh starts tailscaled only after the ruleset.
 resource "ovh_cloud_security_group" "this" {
+  count = var.security_groups_enabled ? 1 : 0
+
   service_name = var.service_name
   region       = var.region
   name         = var.name
@@ -43,14 +51,20 @@ resource "ovh_cloud_security_group" "this" {
   }]
 }
 
+moved {
+  from = ovh_cloud_security_group.this
+  to   = ovh_cloud_security_group.this[0]
+}
+
 # The only interface is private. The gateway of the network gives the outbound path.
 resource "ovh_cloud_instance" "this" {
-  service_name       = var.service_name
-  region             = var.region
-  name               = var.name
-  flavor_id          = try(local.flavor_ids[0], null)
-  image_id           = try(local.image_ids[0], null)
-  security_group_ids = [ovh_cloud_security_group.this.id]
+  service_name = var.service_name
+  region       = var.region
+  name         = var.name
+  flavor_id    = try(local.flavor_ids[0], null)
+  image_id     = try(local.image_ids[0], null)
+  # null gives the group default, [] would accept no inbound traffic at all.
+  security_group_ids = var.security_groups_enabled ? [ovh_cloud_security_group.this[0].id] : null
   user_data          = base64encode(local.cloud_init)
 
   networks = [{

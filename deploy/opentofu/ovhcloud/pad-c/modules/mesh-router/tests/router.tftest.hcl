@@ -92,11 +92,67 @@ run "advertises_routes_with_snat" {
   }
 }
 
-run "allows_no_ingress" {
+run "router_sg_off_by_default" {
   command = plan
 
   assert {
-    condition     = alltrue([for r in ovh_cloud_security_group.this.rule : r.direction != "INGRESS"])
+    condition     = length(ovh_cloud_security_group.this) == 0
+    error_message = "The security group must not exist unless security_groups_enabled is true."
+  }
+}
+
+run "router_firewall_no_ingress" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      strcontains(local.nftables, "policy drop;"),
+      length(regexall("dport", local.nftables)) == 2,
+      !strcontains(local.nftables, "hook forward"),
+    ])
+    error_message = "The ruleset must drop by default, open only the two DHCP ports and add no forward chain."
+  }
+}
+
+run "router_firewall_ipv6" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      strcontains(local.nftables, "table inet srdp_firewall"),
+      !strcontains(local.nftables, "flush ruleset"),
+      strcontains(local.nftables, "nd-neighbor-solicit"),
+      strcontains(local.nftables, "ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"),
+    ])
+    error_message = "The ruleset must cover IPv6, keep ND and DHCPv6 and never flush the ruleset."
+  }
+}
+
+run "router_firewall_before_join" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      contains(yamldecode(local.cloud_init).packages, "nftables"),
+      length([for f in yamldecode(local.cloud_init).write_files : f if f.path == "/etc/nftables.conf"]) == 1,
+      alltrue([for f in yamldecode(local.cloud_init).write_files : trimspace(f.content) == trimspace(local.nftables) if f.path == "/etc/nftables.conf"]),
+      alltrue([for f in yamldecode(local.cloud_init).write_files : f.defer == true if f.path == "/etc/nftables.conf"]),
+      length(yamldecode(local.cloud_init).runcmd) == 1,
+      yamldecode(local.cloud_init).runcmd[0] == ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec sh /usr/local/sbin/mesh-join.sh"],
+    ])
+    error_message = "The cloud-init must write the ruleset deferred, install nftables and load the ruleset before the mesh join."
+  }
+}
+
+run "allows_no_ingress" {
+  command = plan
+
+  variables {
+    security_groups_enabled = true
+  }
+
+  assert {
+    condition     = alltrue([for r in ovh_cloud_security_group.this[0].rule : r.direction != "INGRESS"])
     error_message = "The security group must have no ingress rule."
   }
 }

@@ -189,7 +189,7 @@ def test_mesh_router_checks_inputs() -> None:
     """A default route, no routes and a public interface fail."""
     result = run_module_tests("mesh-router")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b5 passed\b", result.stdout)
+    assert re.search(r"\b9 passed\b", result.stdout)
 
 
 @pytest.mark.parametrize("env", ENVS)

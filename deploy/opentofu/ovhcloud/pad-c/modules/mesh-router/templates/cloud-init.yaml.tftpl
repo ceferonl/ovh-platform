@@ -1,5 +1,11 @@
 #cloud-config
 write_files:
+  # Deferred, so it runs after the nftables package install replaces its default.
+  - path: /etc/nftables.conf
+    permissions: "0644"
+    defer: true
+    content: |
+      ${indent(6, nftables_ruleset)}
   - path: /etc/sysctl.d/99-tailscale.conf
     permissions: "0644"
     content: |
@@ -35,5 +41,7 @@ write_files:
 packages:
   - curl
   - ca-certificates
+  - nftables
+# The firewall loads before tailscaled starts.
 runcmd:
-  - [sh, /usr/local/sbin/mesh-join.sh]
+  - ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec sh /usr/local/sbin/mesh-join.sh"]
