@@ -17,6 +17,7 @@ from record_viewer import (
     PASSWORD_SYMBOLS,
     VIEWER_FILE,
     VIEWER_USERNAME,
+    ViewerAnswerError,
     ViewerApiError,
     ensure_viewer,
     generate_password,
@@ -32,10 +33,11 @@ USER_ID = "u1"
 class FakeZitadel:
     """Record the calls and answer like the Zitadel user API v2."""
 
-    def __init__(self, *, existing: bool = False, create_status: int = 200) -> None:
-        """Set the user state and the status of the create call."""
+    def __init__(self, *, existing: bool = False, create_status: int = 200, create_answer: bool = True) -> None:
+        """Set the user state, and the status and the shape of the answer to the create call."""
         self.existing = existing
         self.create_status = create_status
+        self.create_answer = create_answer
         self.calls: list[tuple[str, str, dict]] = []
         self.headers: list[str] = []
 
@@ -49,6 +51,8 @@ class FakeZitadel:
         if request.url.path == "/v2/users/human":
             if self.create_status != httpx.codes.OK:
                 return httpx.Response(self.create_status, json={"message": body["password"]["password"]})
+            if not self.create_answer:
+                return httpx.Response(200, json={"message": body["password"]["password"]})
             return httpx.Response(200, json={"userId": USER_ID})
         return httpx.Response(200, json={})
 
@@ -141,6 +145,20 @@ def test_api_error_hides_password(tmp_path: Path, caplog: pytest.LogCaptureFixtu
     assert password not in str(excinfo.value)
     assert password not in caplog.text
     assert ADMIN_PAT.get_secret_value() not in str(excinfo.value)
+    assert not secrets_file.exists()
+
+
+def test_answer_without_user_id_raises(tmp_path: Path) -> None:
+    """A create answer without userId raises, and neither the error nor its cause holds a secret."""
+    fake = FakeZitadel(create_answer=False)
+    secrets_file = tmp_path / VIEWER_FILE
+    with pytest.raises(ViewerAnswerError, match="/v2/users/human") as excinfo:
+        run(fake, secrets_file)
+    password = fake.body("/v2/users/human")["password"]["password"]
+    for text in (str(excinfo.value), str(excinfo.value.__cause__)):
+        assert password not in text
+        assert ADMIN_PAT.get_secret_value() not in text
+    assert fake.paths == ["/v2/users", "/v2/users/human"]
     assert not secrets_file.exists()
 
 
