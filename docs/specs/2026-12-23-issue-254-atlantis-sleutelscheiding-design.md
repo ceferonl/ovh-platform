@@ -73,7 +73,7 @@ De groep `padc-<env>` bevat alleen de twee gebruikers van die omgeving.
 
 De operator houdt `~/.config/srdp-hhs/ovhcloud-<env>.secrets` met beide accounts, zoals nu.
 Dat bestand bevat ook de `TF_VAR_*`-regels die elke plan en apply nodig heeft, zoals `TF_VAR_service_name`, `TF_VAR_vrack_id` en `TF_VAR_eso_okms_token` (`docs/06-deployment.md:292-302`, `Justfile:549`, `:575`).
-De provisioner kopieert het bestand naar de privémap `/home/debian/padc-upload-<env>` en splitst het op de VM als root, per regel *(eigen keuze na spec-review, r1-f1)*.
+De provisioner kopieert het bestand naar de privémap `/home/debian/padc-upload-<env>` en splitst het op de VM als root, per regel *(eigen keuze na spec-review, r1-f1, #268)*.
 
 | Regel (na een optionele `export `) | Gaat naar |
 |---|---|
@@ -169,15 +169,18 @@ Wat blijft:
 
 ### Tijdens de provisioning
 
-De uploads gaan naar `/home/debian/padc-upload` en `/home/debian/padc-upload-<env>`, mode 0700, eigendom van `debian`.
+De uploads gaan naar `/home/debian/padc-upload` en `/home/debian/padc-upload-<env>`.
+Die mappen hebben mode 0700 en zijn van `debian`.
 Alleen `debian` en `root` lezen ze.
 De voorbereiding stopt bij een symlink of een map van een andere gebruiker.
 Een `trap` haalt de map weg na elke afloop van de install.
 Een mislukte upload loopt door naar die install, die op de sha256-controle faalt.
 Als de SSH-verbinding zelf wegvalt, draait de `trap` niet.
 De map blijft dan staan tot de volgende apply, die hem eerst weghaalt.
-`remote-exec` zet zijn eigen script in `/tmp/terraform_*.sh`.
-Dat script bevat alleen commando's en sha256-waarden, en dus geen geheim.
+`remote-exec` zet zijn eigen script in `/home/debian/.ssh/`.
+Dat is een map met mode 0700 van `debian`, dus geen andere gebruiker kan het script lezen of wijzigen voor het draait.
+Het script bevat alleen commando's en sha256-waarden.
+Het bevat dus geen geheim.
 De provisioners van Headscale (`hub/headscale.tf:90-113`) gebruiken `/tmp` nog.
 Ze sturen alleen configuratie zonder geheimen.
 

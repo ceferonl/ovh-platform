@@ -907,6 +907,14 @@ run "atlantis_env_cleans_upload_dir" {
 
   assert {
     condition = alltrue([
+      for key, cmds in local.atlantis_env_install_commands :
+      index(cmds, [for l in cmds : l if startswith(l, "sha256sum --check --strict ")][0]) < index(cmds, [for l in cmds : l if strcontains(l, "padc-split-secrets")][0])
+    ])
+    error_message = "The sha256 check must run before the split."
+  }
+
+  assert {
+    condition = alltrue([
       for key, cmds in local.atlantis_env_install_commands : alltrue([
         for n in ["secrets", "backend.hcl"] : strcontains(join("\n", cmds), "  /home/debian/padc-upload-${split("/", key)[1]}/${n}\n")
       ])

@@ -160,6 +160,9 @@ locals {
   atlantis_ssh_user         = "debian"
   atlantis_files_upload_dir = "/home/${local.atlantis_ssh_user}/padc-upload"
 
+  # The default remote-exec script in /tmp is world-writable before it runs; ~/.ssh is 0700.
+  atlantis_script_path = "/home/${local.atlantis_ssh_user}/.ssh/terraform_%RAND%.sh"
+
   # Private upload directory of each server (key: server) and of each environment
   # (key: server/env). The upload dir of an environment sits next to the one of its
   # server on the same VM, so the names must differ.
@@ -443,6 +446,7 @@ resource "terraform_data" "atlantis_files" {
     user        = local.atlantis_ssh_user
     agent       = false
     private_key = file(pathexpand(var.operator_ssh_private_key_file))
+    script_path = local.atlantis_script_path
   }
 
   provisioner "remote-exec" {
@@ -547,6 +551,7 @@ resource "terraform_data" "atlantis_env" {
     user        = local.atlantis_ssh_user
     agent       = false
     private_key = file(pathexpand(var.operator_ssh_private_key_file))
+    script_path = local.atlantis_script_path
   }
 
   provisioner "remote-exec" {
