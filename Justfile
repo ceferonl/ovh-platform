@@ -311,10 +311,127 @@ spike-camel-down: _spike-camel-secret
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 
-# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs.
-prod-bootstrap:
-	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
-	umask 077 && cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate" && tofu apply -auto-approve
+# Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
+_padc_prelude := '''
+set -euo pipefail
+case "$env" in dev|stage|prod) ;; *) echo "unknown env '$env', use dev, stage or prod" >&2; exit 1;; esac
+unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+cfg="$HOME/.config/srdp-hhs"
+secrets="$cfg/ovhcloud-$env.secrets"
+mkdir -p "$cfg" && chmod 700 "$cfg"
+# Replace one KEY=value line and keep every other line of the secrets file.
+put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
+# Write a tofu output (the current directory) under a key, without printing it.
+put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
+'''
+
+# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs. A project such as srdp-hhs-dev gets its own state and secrets file.
+prod-bootstrap project="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	project={{quote(project)}}
+	cfg="$HOME/.config/srdp-hhs"
+	mkdir -p "$cfg" && chmod 700 "$cfg"
+	cd deploy/opentofu/ovhcloud/bootstrap
+	if [ -z "$project" ]; then
+	  source ../secrets.sh
+	  state="$cfg/ovhcloud-bootstrap.tfstate"
+	else
+	  case "$project" in srdp-hhs-dev|srdp-hhs-stage|srdp-hhs-prod) ;; *) echo "unknown project '$project', use srdp-hhs-dev, srdp-hhs-stage or srdp-hhs-prod" >&2; exit 1;; esac
+	  env="${project#srdp-hhs-}"
+	  unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+	  f="$cfg/ovhcloud-$env.secrets"
+	  [ -f "$f" ] || { echo "$f not found" >&2; exit 1; }
+	  set -a; . "$f"; set +a
+	  export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $f, run padc-access first}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $f, run padc-access first}"
+	  unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
+	fi
+	tofu init -reconfigure -input=false -backend-config="path=$state"
+	tofu apply -auto-approve
+
+# Pad C: create the state bucket of one environment and write the apply S3 key, TF_VAR_state_bucket and the backend file.
+padc-bootstrap env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	just prod-bootstrap "srdp-hhs-$env"
+	cd deploy/opentofu/ovhcloud/bootstrap
+	put_output PADC_APPLY_S3_ACCESS_KEY_ID state_access_key_id
+	put_output PADC_APPLY_S3_SECRET_ACCESS_KEY state_secret_access_key
+	put_output TF_VAR_state_bucket state_bucket
+	backend="$cfg/ovhcloud-$env-backend.hcl"
+	printf 'bucket = "%s"\nregion = "%s"\nendpoints = {\n  s3 = "%s"\n}\n' "$(tofu output -raw state_bucket)" "$(tofu output -raw s3_region)" "$(tofu output -raw s3_endpoint)" > "$backend"
+	chmod 600 "$backend"
+	echo "keys written to $secrets, backend written to $backend"
+
+# Pad C: create the plan and apply accounts of one environment on the vRack in TF_VAR_vrack_id of ovhcloud-<env>.secrets, and write their keys there. Run again after padc-bootstrap.
+padc-access env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
+	: "${TF_VAR_vrack_id:?TF_VAR_vrack_id missing in $secrets, set the vRack of the project}"
+	export OVH_ENDPOINT=ovh-eu TF_VAR_env="$env"
+	cd deploy/opentofu/ovhcloud/pad-c/access
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
+	tofu apply -auto-approve -input=false
+	put_output TF_VAR_vrack_id vrack_id
+	put_output OVH_PLAN_CLIENT_ID plan_client_id
+	put_output OVH_PLAN_CLIENT_SECRET plan_client_secret
+	put_output OVH_APPLY_CLIENT_ID apply_client_id
+	put_output OVH_APPLY_CLIENT_SECRET apply_client_secret
+	if plan_key=$(tofu output -raw plan_s3_access_key_id 2>/dev/null) && plan_secret=$(tofu output -raw plan_s3_secret_access_key 2>/dev/null); then
+	  put PADC_PLAN_S3_ACCESS_KEY_ID "$plan_key"
+	  put PADC_PLAN_S3_SECRET_ACCESS_KEY "$plan_secret"
+	elif [ -n "${TF_VAR_state_bucket:-}" ]; then
+	  echo "tofu output of the plan S3 key failed although TF_VAR_state_bucket is set, check the access state" >&2
+	  exit 1
+	else
+	  echo "plan S3 key follows after padc-bootstrap, run padc-access again"
+	fi
+	echo "keys written to $secrets"
+
+# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
+_padc-tofu env account *args:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	account={{quote(account)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
+	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
+	export OVH_ENDPOINT=ovh-eu
+	export OVH_CLIENT_ID="${!key_id:?$key_id missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${!key_secret:?$key_secret missing in $secrets, run padc-access}"
+	export AWS_ACCESS_KEY_ID="${!s3_id:?$s3_id missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${!s3_secret:?$s3_secret missing in $secrets, run padc-access}"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+	cd "deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	tofu init -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
+	tofu {{args}}
+
+# Pad C: plan one environment with the plan account.
+padc-plan env:
+	just _padc-tofu {{quote(env)}} PLAN plan -input=false
+
+# Pad C: apply one environment with the apply account.
+padc-apply env:
+	just _padc-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
+
+# Pad C: write the kubeconfig of one environment to ~/.config/srdp-hhs/kubeconfig-padc-<env>.yaml
+padc-use-kubeconfig env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	f="$cfg/kubeconfig-padc-$env.yaml"
+	trap 'rm -f "$f.tmp"' EXIT
+	just _padc-tofu {{quote(env)}} PLAN output -raw kubeconfig > "$f.tmp"
+	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
+	echo "kubeconfig written to $f"
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:

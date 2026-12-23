@@ -97,6 +97,8 @@ Dat volgt ADR 0019: een gekoppelde hub zou een netwerkpad naar elke omgeving zij
 
 ### 3.2 Netwerk per omgeving
 
+- Alle drie de roots draaien in MKS-regio `RBX-A`, want MKS Standard bestaat niet in GRA11. Het state-bucket van de bootstrap staat in `GRA` (de standaard van de bootstrap) en het DuckLake-bucket staat in `RBX`.
+- Dev gebruikt de vRack die het project al had. De access-root bestelt geen vRack. De eerste apply van de root `envs/dev` importeerde de bestaande koppeling eenmalig, en de netwerkmodule bevat zelf geen import.
 - Een vRack met één privé-netwerk en één subnet. Het subnet ontwijkt `10.2.0.0/16` en `10.3.0.0/16`, want MKS gebruikt die intern ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/using-vrack)). De ranges van de omgevingen overlappen niet, zodat een latere koppeling kan.
 - Een `ovh_cloud_gateway` met `external_gateway.enabled = true` geeft NAT en één vast uitgaand IP.
 - MKS gebruikt `private_network_configuration.use_user_gateway = true` met die gateway. Alle nodes gaan dan via het gateway-IP naar buiten.
@@ -117,6 +119,7 @@ MKS documenteert geen privé API-endpoint.
 
 De DoD-regel "de API-server heeft geen publiek endpoint" wordt zo: de API accepteert alleen verkeer van het gateway-IP en de break-glass-`/32`.
 Het eerste bouwissue (§8, C-net) zoekt uit of MKS `standard` met `disable_public_networking` de API toch alleen privé aanbiedt, en legt de uitkomst vast in de ADR.
+De uitkomst staat in §12: de API blijft publiek en de restrictie is de enige netwerkbescherming.
 
 ## 4. OpenTofu
 
@@ -184,6 +187,11 @@ Elk project krijgt twee serviceaccounts met een IAM-policy op alleen dat project
 
 - Plan: lezen, en schrijven op de lock in de state-bucket.
 - Apply: wijzigen.
+
+Afwijking (besluit 3a op #124, 2026-12-22): het plan-account houdt `publicCloudProject:apiovh:user/s3Credentials/secret/display`.
+Dat is nodig voor de refresh van `ovh_cloud_project_user_s3_credential`.
+Het account kan daardoor de S3-sleutel van de state-gebruiker lezen en dus de state schrijven.
+De demo accepteert dit, want de data is synthetisch.
 
 Atlantis houdt de sleutels van dev en stage op de ene VM en die van prod op de andere.
 De sleutels van de operator voor een lokale break-glass-apply staan in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` (mode 600), zoals `AGENTS.md` voorschrijft.
@@ -457,8 +465,11 @@ Per omgeving:
 
 ## 12. Nog te verifiëren
 
-- Of MKS `standard` met `disable_public_networking` de API privé aanbiedt (§3.3).
-- Of de API-IP-restrictie het gateway-IP accepteert als bron voor verkeer van de nodes zelf.
+- Of MKS `standard` met `disable_public_networking` de API privé aanbiedt (§3.3) *(uitkomst #124)*.
+  Nee, de API blijft publiek en MKS biedt geen privé-endpoint (2026-12-23, dev).
+  De restrictie houdt een adres buiten de lijst tegen, want de TLS-verbinding faalt.
+- Of de API-IP-restrictie het gateway-IP accepteert als bron voor verkeer van de nodes zelf *(uitkomst #124)*.
+  Ja, met alleen het gateway-IP en het break-glass-adres werden beide nodes `Ready` (2026-12-23, dev).
 - De OKMS-endpoint per regio en de vorm van de `ovh`-provider in ESO 2.3.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
 - Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).
