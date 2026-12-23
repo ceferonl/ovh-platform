@@ -679,18 +679,31 @@ padd-down env:
 	{{_padc_prelude}}
 	lb_timeout="${PADD_DOWN_LB_TIMEOUT:-600}"
 	lb_interval="${PADD_DOWN_LB_INTERVAL:-10}"
+	api_tries=3
 	padd="$cfg/kubeconfig-padd-$env.yaml"
-	if just padd-use-kubeconfig "$env" && kubectl --kubeconfig "$padd" get namespace flux-system >/dev/null 2>&1; then
+	# The state tells whether the cluster exists. A failure here stops the recipe, so it never reads as "no cluster".
+	state="$(just _padd-tofu "$env" PLAN state list)"
+	if grep -q '^module\.cluster\.' <<<"$state"; then
+		just padd-use-kubeconfig "$env"
 		k() { kubectl --kubeconfig "$padd" "$@"; }
+		tries=0
+		until k get namespace flux-system >/dev/null; do
+			tries=$((tries + 1))
+			[ "$tries" -lt "$api_tries" ] || { echo "the API of the integration cluster does not answer, destroy not started" >&2; exit 1; }
+			sleep "$lb_interval"
+		done
 		flux --kubeconfig "$padd" suspend kustomization infra config network apps -n flux-system
 		# Delete every HelmRelease outside flux-system and external-secrets, so its LoadBalancer Service goes away before the destroy.
-		k get helmreleases -A -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' \
-			| while read -r ns name; do
-				case "$ns" in flux-system|external-secrets) continue;; esac
-				k delete helmrelease "$name" -n "$ns"
-			done
+		releases="$(k get helmreleases -A -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}')"
+		while read -r ns name; do
+			case "$ns" in ""|flux-system|external-secrets) continue;; esac
+			k delete helmrelease "$name" -n "$ns"
+		done <<<"$releases"
 		waited=0
-		while k get svc -A -o jsonpath='{range .items[*]}{.spec.type}{"\n"}{end}' | grep -qx LoadBalancer; do
+		while :; do
+			# Capture first: a failing kubectl must stop the recipe, not end the wait.
+			types="$(k get svc -A -o jsonpath='{range .items[*]}{.spec.type}{"\n"}{end}')"
+			grep -qx LoadBalancer <<<"$types" || break
 			if [ "$waited" -ge "$lb_timeout" ]; then
 				echo "a LoadBalancer Service is still present after $lb_timeout seconds, destroy not started" >&2
 				exit 1
@@ -699,7 +712,7 @@ padd-down env:
 			waited=$((waited + lb_interval))
 		done
 	else
-		echo "no integration cluster for $env, skip Flux, HelmRelease and LoadBalancer steps"
+		echo "no integration cluster for $env in the state, skip Flux, HelmRelease and LoadBalancer steps"
 	fi
 	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
 	echo "integration cluster of $env destroyed. integration/api-address is gone: run TF_VAR_integration_api=false just padc-apply $env"

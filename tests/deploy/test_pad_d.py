@@ -166,7 +166,9 @@ def test_padc_api_does_not_allow_integration() -> None:
         assert "integration.current_state" not in text, main
 
 
-STUB_PADD = """echo "inputs=$1 dir=$(pwd) okms=$TF_VAR_okms_id iokms=$TF_VAR_integration_okms_id" \\
+STUB_PADD = """[ "$1" = state ] && { [ -n "$STATE_EMPTY" ] || echo module.cluster.ovh_cloud_kube.this; }
+[ "$1" = state ] && [ -n "$STATE_FAIL" ] && exit 1
+echo "inputs=$1 dir=$(pwd) okms=$TF_VAR_okms_id iokms=$TF_VAR_integration_okms_id" \\
   "region=$TF_VAR_state_s3_region endpoint=$TF_VAR_state_s3_endpoint" \\
   "eso=$TF_VAR_eso_okms_token ieso=$TF_VAR_integration_eso_okms_token" >> "$LOG"
 """
@@ -268,12 +270,13 @@ def test_stack_sees_only_own_eso_token(padd_sandbox: Sandbox, recipe: str, stack
 
 
 STUB_KUBECTL = """echo "kubectl $*" >> "$LOG"
-[ -n "$NO_CLUSTER" ] && exit 1
 case "$*" in
   *"get helmreleases"*) printf 'flux-system helm-controller\\nexternal-secrets eso\\nintegration demo\\n';;
+  *"get namespace"*) [ -n "$NS_FAIL" ] && exit 1;;
   *"get svc"*)
     n=$(cat "$LOG.polls" 2>/dev/null || echo 0)
     echo $((n + 1)) > "$LOG.polls"
+    [ -n "$SVC_FAIL" ] && [ "$n" -ge 1 ] && exit 1
     [ "$n" -lt "$LB_POLLS" ] && echo LoadBalancer
     echo ClusterIP;;
 esac
@@ -344,10 +347,33 @@ def test_padd_down_times_out_on_loadbalancer(down_sandbox: Sandbox) -> None:
     assert "tofu destroy" not in down_steps(down_sandbox)
 
 
-def test_padd_down_skips_missing_cluster(down_sandbox: Sandbox) -> None:
-    """Without a reachable cluster padd-down skips the Flux steps and destroys."""
-    result = down_sandbox.just("padd-down", "dev", extra_env={"NO_CLUSTER": "1"})
+def test_padd_down_skips_cluster_not_in_state(down_sandbox: Sandbox) -> None:
+    """A state without the cluster makes padd-down skip the Flux steps and destroy."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"STATE_EMPTY": "1"})
     assert result.returncode == 0, result.stderr
     assert "no integration cluster" in result.stdout
-    assert not [line for line in down_sandbox.log if line.startswith("flux ")]
+    assert not [line for line in down_sandbox.log if line.startswith(("flux ", "kubectl "))]
     assert "tofu destroy" in down_steps(down_sandbox)
+
+
+def test_padd_down_stops_when_api_is_down(down_sandbox: Sandbox) -> None:
+    """A cluster in the state with an API that does not answer stops padd-down before destroy."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"NS_FAIL": "1", "PADD_DOWN_LB_INTERVAL": "0"})
+    assert result.returncode == 1
+    assert "tofu destroy" not in down_steps(down_sandbox)
+
+
+def test_padd_down_stops_when_state_fails(down_sandbox: Sandbox) -> None:
+    """A failing state list stops padd-down before destroy."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"STATE_FAIL": "1"})
+    assert result.returncode != 0
+    assert "tofu destroy" not in down_steps(down_sandbox)
+
+
+def test_padd_down_stops_when_svc_poll_fails(down_sandbox: Sandbox) -> None:
+    """A failing kubectl get svc during the wait stops padd-down before destroy."""
+    result = down_sandbox.just(
+        "padd-down", "dev", extra_env={"LB_POLLS": "5", "SVC_FAIL": "1", "PADD_DOWN_LB_INTERVAL": "0"}
+    )
+    assert result.returncode != 0
+    assert "tofu destroy" not in down_steps(down_sandbox)
