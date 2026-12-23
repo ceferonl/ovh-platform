@@ -79,7 +79,7 @@ def test_local_stack_files_are_ignored(local_file: str) -> None:
 
 
 READER_ACTIONS = {"s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"}
-SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig")
+SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig|password")
 
 
 def policy_actions(policy: str) -> set[str]:

@@ -18,3 +18,9 @@ variable "atlantis_cidr" {
   type        = string
   default     = null
 }
+
+variable "postgres_allow_integration_subnet" {
+  description = "Allow the integration subnet to reach the database. Set it to true when the integration cluster joins (#104)."
+  type        = bool
+  default     = false
+}

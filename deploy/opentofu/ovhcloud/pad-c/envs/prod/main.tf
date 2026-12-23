@@ -44,3 +44,21 @@ module "storage" {
   storage_region = "RBX"
   name_prefix    = local.name
 }
+
+module "postgres" {
+  source = "../../modules/postgres"
+
+  service_name = var.service_name
+  region       = "RBX"
+  name         = local.name
+  network_id   = module.network.network_id
+  subnet_id    = module.network.subnet_id
+  plan         = "production"
+  flavor       = "b3-8"
+  allowed_cidrs = compact([
+    module.network.subnet_cidr,
+    var.postgres_allow_integration_subnet ? module.network.integration_subnet_cidr : "",
+  ])
+  # Remove after verification (spec 6.5, C14).
+  deletion_protection = false
+}
