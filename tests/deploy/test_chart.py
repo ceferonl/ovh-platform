@@ -1503,9 +1503,10 @@ def test_hhs_layer_keeps_cbs_example(base: tuple[str, ...], hhs: tuple[str, ...]
     assert find(render(*hhs), "Deployment", name)["spec"] == find(render(*base), "Deployment", name)["spec"]
 
 
-def test_hhs_hr_env_contract() -> None:
+@pytest.mark.parametrize("files", [HHS, LOCAL_HHS])
+def test_hhs_hr_env_contract(files: tuple[str, ...]) -> None:
     """hhs-hr gets the DSN after its password, the ODS writer and a dlt dir."""
-    deployment = find(render(*HHS), "Deployment", HHS_HR)
+    deployment = find(render(*files), "Deployment", HHS_HR)
     container = deployment["spec"]["template"]["spec"]["containers"][0]
     env = {e["name"]: e for e in container["env"]}
     names = [e["name"] for e in container["env"]]
@@ -1524,3 +1525,14 @@ def test_hhs_secrets_are_in_secrets_toml() -> None:
     """Every Secret the kind HHs stack reads is one just local-secrets creates."""
     refs = {ref for ref in _secret_refs(render(*LOCAL_HHS)) if ref[0].startswith("srdp-")}
     assert refs <= GENERATED, refs - GENERATED
+
+
+@pytest.mark.parametrize("files", [HHS, LOCAL_HHS])
+def test_hhs_hr_security_matches_cbs_example(files: tuple[str, ...]) -> None:
+    """The hhs-hr pod and container run with the security context of cbs-example."""
+    manifests = render(*files)
+    cbs = find(manifests, "Deployment", "srdp-dagster-user-deployments-cbs-example")["spec"]["template"]["spec"]
+    hhs = find(manifests, "Deployment", HHS_HR)["spec"]["template"]["spec"]
+    assert hhs["securityContext"] == cbs["securityContext"]
+    assert hhs["containers"][0]["securityContext"] == cbs["containers"][0]["securityContext"]
+    assert hhs["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True
