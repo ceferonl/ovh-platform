@@ -360,7 +360,18 @@ def test_leaf_render_has_unique_keys(env: str, tmp_path: Path) -> None:
     # Fixed argv, no shell: every argument comes from this test module.
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
     docs = [doc for doc in yaml.load_all(result.stdout, Loader=StrictLoader) if doc]
-    assert find(docs, "Service", "srdp-traefik")["spec"]["type"] == "LoadBalancer"
+    assert find(docs, "Service", "srdp-traefik")["spec"]["type"] == "NodePort"
+
+
+TRAEFIK_NODE_PORTS = {"web": 30080, "websecure": 30443}
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_traefik_fixed_node_ports(env: str, tmp_path: Path) -> None:
+    """The public Traefik is a NodePort Service on 30080 and 30443, the targets of the OpenTofu load balancer."""
+    service = find(render_leaf(env, tmp_path), "Service", "srdp-traefik")
+    assert service["spec"]["type"] == "NodePort"
+    assert {port["name"]: port["nodePort"] for port in service["spec"]["ports"]} == TRAEFIK_NODE_PORTS
 
 
 DNS_CLASS = "srdp-traefik"

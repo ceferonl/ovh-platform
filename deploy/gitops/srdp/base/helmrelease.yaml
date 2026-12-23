@@ -23,6 +23,9 @@ spec:
   values:
     traefik:
       service:
+        # MKS without public networking makes only private load balancers.
+        # A load balancer from OpenTofu with a Floating IP sends traffic to the fixed NodePorts 30080 and 30443.
+        type: NodePort
         # values-prod.example.yaml sets spec.type, and the Traefik chart writes type itself.
         # The post-renderer of helm-controller rejects the duplicate key.
         # Helm 4 renders a null spec.type as "type: null", so null removes the whole spec.
