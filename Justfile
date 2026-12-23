@@ -730,30 +730,13 @@ padc-plan env:
 	just _padc-tofu {{quote(env)}} PLAN plan -input=false
 
 # Pad C: apply one environment with the apply account. The first pass builds the cluster, so the second pass can read its nodes for the public load balancer.
-# The second pass applies a saved plan, and stops when that plan deletes DuckLake storage or creates existing storage again (#261).
+# Both passes apply a checked saved plan (#261).
 padc-apply env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
-	umask 077
 	{{_padc_prelude}}
-	just _padc-tofu "$env" APPLY apply -input=false -auto-approve -target=module.cluster
-	# The saved plan holds secret values.
-	dir=$(mktemp -d)
-	trap 'rm -rf "$dir"' EXIT
-	plan="$dir/$env.tfplan"
-	# A plan does not save its refresh, so this list still holds an object that the API reports as gone.
-	existing=$(just _padc-tofu "$env" APPLY state list)
-	just _padc-tofu "$env" APPLY plan -input=false -out="$plan"
-	storage=$(just _padc-tofu "$env" APPLY show -json "$plan" | jq -r --arg existing "$existing" '($existing | split("\n")) as $known | .resource_changes[]? | select(.address | startswith("module.storage.")) | select((.change.actions | index("delete")) or ((.change.actions | index("create")) and (.address | IN($known[])))) | "\(.address) (\(.change.actions | join("/"))\(if .action_reason == "replace_because_tainted" then ", tainted" else "" end))"')
-	if [ -n "$storage" ]; then
-	  printf 'the plan creates existing DuckLake storage again, or deletes it, so padc-apply does not apply it:\n%s\n' "$storage" >&2
-	  case "$storage" in
-	    *", tainted)"*) printf 'A tainted object was only half made, and a new run does not help. See "Recover tainted DuckLake storage" in docs/06-deployment.md.\n' >&2;;
-	    *) printf 'The OVHcloud API can answer 404 for an object that exists (#261). Run just padc-apply %s again.\n' "$env" >&2;;
-	  esac
-	  exit 1
-	fi
-	just _padc-tofu "$env" APPLY apply -input=false "$plan"
+	just _ovhcloud-guarded-apply pad-c "$env" -target=module.cluster
+	just _ovhcloud-guarded-apply pad-c "$env"
 
 # Pad C: write the kubeconfig of one environment to ~/.config/srdp-hhs/kubeconfig-padc-<env>.yaml
 padc-use-kubeconfig env:
@@ -789,9 +772,9 @@ _padd-tofu env account *args:
 padd-plan env:
 	just _padd-tofu {{quote(env)}} PLAN plan -input=false
 
-# Pad D: apply the integration cluster of one environment with the apply account.
+# Pad D: apply the integration cluster of one environment with the apply account. The recipe applies a checked saved plan (#261).
 padd-apply env:
-	just _padd-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
+	just _ovhcloud-guarded-apply pad-d {{quote(env)}}
 
 # Pad D: write the kubeconfig of the integration cluster of one environment to ~/.config/srdp-hhs/kubeconfig-padd-<env>.yaml
 padd-use-kubeconfig env:
