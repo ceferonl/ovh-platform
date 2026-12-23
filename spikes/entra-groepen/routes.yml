@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MPL-2.0
+# Routes of the spike. The stub IdP runs on the host.
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /certs/tls.crt
+        keyFile: /certs/tls.key
+http:
+  routers:
+    zitadel:
+      rule: Host(`auth.spike167.localhost`) && !PathPrefix(`/ui/v2/login`)
+      service: zitadel
+    login:
+      rule: Host(`auth.spike167.localhost`) && PathPrefix(`/ui/v2/login`)
+      service: login
+      middlewares: [public-host]
+    idp:
+      rule: Host(`idp.spike167.localhost`)
+      service: idp
+  middlewares:
+    # Login V2 builds an http URL for a host with "localhost", see config/traefik/dynamic/hhs-login.yml (#56).
+    public-host:
+      headers:
+        customRequestHeaders:
+          X-Zitadel-Public-Host: AUTH.SPIKE167.LOCALHOST:8443
+  services:
+    zitadel:
+      loadBalancer:
+        servers: [{url: "h2c://zitadel:8080"}]
+    login:
+      loadBalancer:
+        servers: [{url: "http://login:3000"}]
+    idp:
+      loadBalancer:
+        servers: [{url: "http://host.docker.internal:8168"}]
