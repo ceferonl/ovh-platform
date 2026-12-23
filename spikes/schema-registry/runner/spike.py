@@ -15,7 +15,7 @@ import decode
 import duckdb
 import httpx
 import polars as pl
-from confluent_kafka import Consumer, TopicPartition
+from confluent_kafka import Consumer, KafkaException, TopicPartition
 from pydantic import JsonValue
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -40,6 +40,7 @@ HTTP_NOT_FOUND = 404
 UNEQUAL_COLUMNS = (PARTITION_COLUMN, OFFSET_COLUMN, LSN_COLUMN, TS_COLUMN)
 PROBE_GROUP = "spike"
 PROBE_ARTIFACT = "compat-probe"
+PROBE_ARTIFACT_BACKWARD = "compat-probe-backward"
 SCHEMA_DRAFT = "http://json-schema.org/draft-07/schema#"
 PROBE_V1: dict[str, JsonValue] = {
     "$schema": SCHEMA_DRAFT,
@@ -127,6 +128,36 @@ def _content(schema: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return {"content": json.dumps(schema), "contentType": "application/json"}
 
 
+def _probe_backward(client: httpx.Client, artifacts: str) -> int:
+    """Probe a compatible, then a breaking change on an artifact with its own BACKWARD rule.
+
+    The compatible version goes first, so the breaking one is compared with a version that keeps `achternaam`.
+    """
+    artifact = f"{artifacts}/{PROBE_ARTIFACT_BACKWARD}"
+    client.delete(artifact)
+    created = client.post(
+        artifacts,
+        json={
+            "artifactId": PROBE_ARTIFACT_BACKWARD,
+            "artifactType": "JSON",
+            "firstVersion": {"content": _content(PROBE_V1)},
+        },
+    )
+    if not created.is_success:
+        result("rules-error", created.status_code, _error_text(created))
+        return 1
+    rule = client.post(f"{artifact}/rules", json={"ruleType": "COMPATIBILITY", "config": "BACKWARD"})
+    if not rule.is_success:
+        result("rules-error", rule.status_code, _error_text(rule))
+        return 1
+    versions = f"{artifact}/versions"
+    compatible = client.post(versions, json={"content": _content(PROBE_V3_COMPATIBLE)})
+    result("rule-backward-compatible", compatible.status_code, "" if compatible.is_success else _error_text(compatible))
+    breaking = client.post(versions, json={"content": _content(PROBE_V2_BREAKING)})
+    result("rule-backward-breaking", breaking.status_code, "" if breaking.is_success else _error_text(breaking))
+    return 0
+
+
 def run_rules(settings: RegistrySpikeSettings) -> int:
     """Set the global rules and probe a breaking and a compatible schema change."""
     artifacts = f"/groups/{PROBE_GROUP}/artifacts"
@@ -151,7 +182,7 @@ def run_rules(settings: RegistrySpikeSettings) -> int:
         result("rule-breaking", breaking.status_code, _error_text(breaking))
         compatible = client.post(versions, json={"content": _content(PROBE_V3_COMPATIBLE)})
         result("rule-compatible", compatible.status_code)
-    return 0
+        return _probe_backward(client, artifacts)
 
 
 def _frame(rows: list[dict[str, object]]) -> pl.DataFrame:
@@ -221,7 +252,7 @@ def run_bronze(settings: RegistrySpikeSettings) -> int:
         for table in TABLES:
             try:
                 _compare_table(settings, client, con, table)
-            except (ValueError, TimeoutError, httpx.HTTPError) as err:
+            except (ValueError, KeyError, TimeoutError, httpx.HTTPError, KafkaException, duckdb.Error) as err:
                 result(f"bronze-{table}-error", str(err).replace("\n", " "))
     return 0
 
@@ -237,7 +268,9 @@ def run_sizes(settings: RegistrySpikeSettings) -> int:
 
 def run_task_status(_settings: RegistrySpikeSettings) -> int:
     """Log the state of each task from a connector status on stdin."""
-    for task in decode.task_failure_summary(json.load(sys.stdin)):
+    status = json.load(sys.stdin)
+    result("connector", status.get("name", "-"), decode.connector_state(status))
+    for task in decode.task_failure_summary(status):
         result("task", task.connector, task.state, task.trace or "-")
     return 0
 

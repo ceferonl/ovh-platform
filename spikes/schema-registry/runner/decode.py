@@ -44,10 +44,17 @@ class TaskStatus(BaseModel):
     trace: str | None = None
 
 
+class ConnectorInfo(BaseModel):
+    """The connector block in the status answer."""
+
+    state: str
+
+
 class ConnectorStatus(BaseModel):
     """The answer of `GET /connectors/<name>/status`."""
 
     name: str
+    connector: ConnectorInfo | None = None
     tasks: list[TaskStatus] = []
 
 
@@ -145,3 +152,16 @@ def task_failure_summary(status: Mapping[str, JsonValue]) -> list[TaskState]:
         TaskState(connector=parsed.name, state=task.state, trace=task.trace.splitlines()[0] if task.trace else None)
         for task in parsed.tasks
     ]
+
+
+def connector_state(status: Mapping[str, JsonValue]) -> str:
+    """Return the connector-level state, or UNKNOWN when the status has no connector block.
+
+    Args:
+        status: The answer of `GET /connectors/<name>/status`.
+
+    Returns:
+        The state, such as RUNNING or FAILED.
+    """
+    info = ConnectorStatus.model_validate(status).connector
+    return info.state if info else "UNKNOWN"

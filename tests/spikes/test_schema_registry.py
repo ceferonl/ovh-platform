@@ -66,6 +66,12 @@ def test_run_recipe_starts_from_empty() -> None:
     assert body.index("down -v") < body.index("up -d")
 
 
+def test_run_recipe_evolves_after_bronze() -> None:
+    """spike-registry-run runs the compatible change, then the breaking change, after bronze."""
+    body = recipe_body("spike-registry-run")
+    assert body.index("bronze") < body.index("ADD COLUMN opmerking") < body.index("DROP COLUMN kostenplaats")
+
+
 def test_recipes_skip_demo_compose() -> None:
     """The spike recipes name no compose file under deploy/docker."""
     for name in ("spike-registry-run", "spike-registry-down"):
@@ -196,6 +202,16 @@ def test_task_summary_running_has_no_trace(decode) -> None:
     """A running task has no trace."""
     status = {"name": "c", "tasks": [{"id": 0, "state": "RUNNING"}]}
     assert decode.task_failure_summary(status) == [decode.TaskState(connector="c", state="RUNNING", trace=None)]
+
+
+def test_connector_state_reads_connector_level(decode) -> None:
+    """A FAILED connector without tasks still gives its state."""
+    assert decode.connector_state({"name": "c", "connector": {"state": "FAILED"}, "tasks": []}) == "FAILED"
+
+
+def test_connector_state_missing_is_unknown(decode) -> None:
+    """A status without a connector block gives UNKNOWN."""
+    assert decode.connector_state({"name": "c", "tasks": []}) == "UNKNOWN"
 
 
 def test_average_size(decode) -> None:
