@@ -51,17 +51,66 @@ locals {
   atlantis_enabled_servers = var.atlantis_enabled ? local.atlantis_servers : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
 
-  atlantis_repo         = "github.com/ceferonl/srdp-hhs-demo"
-  atlantis_tofu_version = "v1.13.13"
+  atlantis_repo = "github.com/ceferonl/srdp-hhs-demo"
+
+  # Binaries from the GitHub releases, pinned by version and sha256 from the
+  # checksum file of each project.
+  atlantis_version = "0.50.0"
+  atlantis_sha256  = "f07328d3be2c9704c566a8a02366427b4da3f57e0ef112daebf6829e6b636fe9"
+  tofu_version     = "1.13.13"
+  tofu_sha256      = "fd5382d25a14f19fd03c6190407bd1e940492b81cbf72c00a6d0743a0eba7068"
+  traefik_version  = "3.8.3"
+  traefik_sha256   = "363fd1d499dd6a17b9acab8650a254f9d3581f115c0d46c8f6ad21fc98743cd1"
+
+  atlantis_tofu_version = "v${local.tofu_version}"
 
   atlantis_vm_paths = {
-    server_config = "/etc/atlantis/server.yaml"
-    repos_config  = "/etc/atlantis/repos.yaml"
-    app_key       = "/etc/atlantis/github-app.pem"
-    authz         = "/usr/local/bin/atlantis-authz"
-    padc_tofu     = "/usr/local/bin/padc-tofu"
-    data_dir      = "/var/lib/atlantis"
+    server_config  = "/etc/atlantis/server.yaml"
+    repos_config   = "/etc/atlantis/repos.yaml"
+    app_key        = "/etc/atlantis/github-app.pem"
+    authz          = "/usr/local/bin/atlantis-authz"
+    padc_tofu      = "/usr/local/bin/padc-tofu"
+    tofu           = "/usr/local/bin/tofu"
+    data_dir       = "/var/lib/atlantis"
+    env_dir        = "/etc/atlantis/env"
+    atlantis_env   = "/etc/atlantis/atlantis.env"
+    traefik_env    = "/etc/atlantis/traefik.env"
+    traefik_static = "/etc/atlantis/traefik.yaml"
+    traefik_routes = "/etc/atlantis/traefik-routes.yaml"
+    traefik_acme   = "/var/lib/traefik/acme.json"
   }
+
+  atlantis_padc_tofu = templatefile("${path.module}/templates/padc-tofu.sh.tftpl", {
+    env_dir  = local.atlantis_vm_paths.env_dir
+    tofu_bin = local.atlantis_vm_paths.tofu
+  })
+
+  atlantis_traefik_static = {
+    for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-traefik.yaml.tftpl", {
+      hostname = local.atlantis_hostnames[k]
+      paths    = local.atlantis_vm_paths
+    })
+  }
+
+  atlantis_traefik_routes = {
+    for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-traefik-routes.yaml.tftpl", {
+      hostname = local.atlantis_hostnames[k]
+    })
+  }
+
+  # Install modes and owners of the files that the provisioner copies to /tmp.
+  atlantis_install_commands = [
+    "sudo install -m 0755 -o root -g root /tmp/atlantis-authz ${local.atlantis_vm_paths.authz}",
+    "sudo install -m 0755 -o root -g root /tmp/padc-tofu ${local.atlantis_vm_paths.padc_tofu}",
+    "sudo install -m 0600 -o atlantis -g atlantis /tmp/github-app.pem ${local.atlantis_vm_paths.app_key}",
+    "sudo install -m 0600 -o atlantis -g atlantis /tmp/atlantis.env ${local.atlantis_vm_paths.atlantis_env}",
+    "sudo install -m 0600 -o root -g root /tmp/traefik.env ${local.atlantis_vm_paths.traefik_env}",
+    "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-server.yaml ${local.atlantis_vm_paths.server_config}",
+    "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml ${local.atlantis_vm_paths.repos_config}",
+    "sudo install -m 0640 -o root -g atlantis /tmp/traefik.yaml ${local.atlantis_vm_paths.traefik_static}",
+    "sudo install -m 0640 -o root -g atlantis /tmp/traefik-routes.yaml ${local.atlantis_vm_paths.traefik_routes}",
+    "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml",
+  ]
 
   atlantis_server_config = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-server.yaml.tftpl", {
@@ -92,7 +141,21 @@ locals {
     })
   }
 
-  atlantis_cloud_init = "#cloud-config\n"
+  atlantis_cloud_init = templatefile("${path.module}/templates/atlantis-cloud-init.yaml.tftpl", {
+    atlantis_version = local.atlantis_version
+    atlantis_sha256  = local.atlantis_sha256
+    tofu_version     = local.tofu_version
+    tofu_sha256      = local.tofu_sha256
+    traefik_version  = local.traefik_version
+    traefik_sha256   = local.traefik_sha256
+    paths            = local.atlantis_vm_paths
+  })
+
+  atlantis_env_pairs = {
+    for p in flatten([
+      for k, s in local.atlantis_enabled_servers : [for e in s.envs : { server = k, env = e }]
+    ]) : "${p.server}/${p.env}" => p
+  }
 
   atlantis_public_ips = {
     for k, i in ovh_cloud_instance.atlantis : k => one([
@@ -206,4 +269,120 @@ resource "ovh_iam_policy" "atlantis_dns" {
   identities  = [ovh_me_api_oauth2_client.atlantis_dns[each.key].identity]
   resources   = [data.ovh_domain_zone.env[each.value.zone_env].urn]
   allow       = local.dns_record_actions
+}
+
+# Copies the config and the secrets to each VM, then starts the services. A change
+# replaces this resource only, so the VM stays.
+resource "terraform_data" "atlantis_files" {
+  for_each = local.atlantis_enabled_servers
+
+  triggers_replace = sha256(join("", [
+    ovh_cloud_instance.atlantis[each.key].id,
+    local.atlantis_server_config[each.key],
+    local.atlantis_repos_config[each.key],
+    local.atlantis_authz[each.key],
+    local.atlantis_padc_tofu,
+    local.atlantis_traefik_static[each.key],
+    local.atlantis_traefik_routes[each.key],
+    join("\n", local.atlantis_install_commands),
+    ovh_me_api_oauth2_client.atlantis_dns[each.key].client_id,
+  ]))
+
+  connection {
+    type        = "ssh"
+    host        = local.atlantis_public_ips[each.key]
+    user        = "debian"
+    agent       = false
+    private_key = file(pathexpand(var.operator_ssh_private_key_file))
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_server_config[each.key]
+    destination = "/tmp/atlantis-server.yaml"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_repos_config[each.key]
+    destination = "/tmp/atlantis-repos.yaml"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_authz[each.key]
+    destination = "/tmp/atlantis-authz"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_padc_tofu
+    destination = "/tmp/padc-tofu"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_traefik_static[each.key]
+    destination = "/tmp/traefik.yaml"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_traefik_routes[each.key]
+    destination = "/tmp/traefik-routes.yaml"
+  }
+
+  provisioner "file" {
+    content     = "OVH_ENDPOINT=ovh-eu\nOVH_CLIENT_ID=${ovh_me_api_oauth2_client.atlantis_dns[each.key].client_id}\nOVH_CLIENT_SECRET=${ovh_me_api_oauth2_client.atlantis_dns[each.key].client_secret}\n"
+    destination = "/tmp/traefik.env"
+  }
+
+  provisioner "file" {
+    source      = pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-agent.pem")
+    destination = "/tmp/github-app.pem"
+  }
+
+  provisioner "file" {
+    source      = pathexpand("${var.atlantis_secrets_dir}/atlantis-${each.key}.secrets")
+    destination = "/tmp/atlantis.env"
+  }
+
+  provisioner "remote-exec" {
+    inline = concat(
+      ["set -eu", "sudo cloud-init status --wait"],
+      local.atlantis_install_commands,
+      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
+    )
+  }
+}
+
+# Copies the secrets of one environment to the server that runs it. A server
+# never gets the files of another server's environments.
+resource "terraform_data" "atlantis_env" {
+  for_each = local.atlantis_env_pairs
+
+  triggers_replace = sha256(join("", [terraform_data.atlantis_files[each.value.server].id, each.value.env]))
+
+  connection {
+    type        = "ssh"
+    host        = local.atlantis_public_ips[each.value.server]
+    user        = "debian"
+    agent       = false
+    private_key = file(pathexpand(var.operator_ssh_private_key_file))
+  }
+
+  provisioner "file" {
+    source      = pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${each.value.env}.secrets")
+    destination = "/tmp/${each.value.env}.secrets"
+  }
+
+  provisioner "file" {
+    source      = pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${each.value.env}-backend.hcl")
+    destination = "/tmp/${each.value.env}-backend.hcl"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -eu",
+      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${each.value.env}.secrets ${local.atlantis_vm_paths.env_dir}/${each.value.env}.secrets",
+      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${each.value.env}-backend.hcl ${local.atlantis_vm_paths.env_dir}/${each.value.env}-backend.hcl",
+      "rm -f /tmp/${each.value.env}.secrets /tmp/${each.value.env}-backend.hcl",
+    ]
+  }
+
+  depends_on = [terraform_data.atlantis_files]
 }

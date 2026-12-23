@@ -118,6 +118,8 @@ run "atlantis_off_by_default" {
       length(ovh_domain_zone_record.atlantis) == 0,
       length(ovh_me_api_oauth2_client.atlantis_dns) == 0,
       length(ovh_iam_policy.atlantis_dns) == 0,
+      length(terraform_data.atlantis_files) == 0,
+      length(terraform_data.atlantis_env) == 0,
     ])
     error_message = "With the default settings the hub must plan no Atlantis resource."
   }
@@ -475,5 +477,103 @@ run "atlantis_authz_allowlist" {
       yamldecode(local.atlantis_repos_config[k]).team_authz.command == "/usr/local/bin/atlantis-authz"
     ])
     error_message = "team_authz must run the authz script, at the top level next to repos."
+  }
+}
+
+run "atlantis_proxy_webhook_only" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for k in keys(local.atlantis_servers) : alltrue([
+        length(yamldecode(local.atlantis_traefik_routes[k]).http.routers) == 1,
+        one(values(yamldecode(local.atlantis_traefik_routes[k]).http.routers)).rule == "Host(`${local.atlantis_hostnames[k]}`) && Path(`/events`) && Method(`POST`)",
+        one(values(yamldecode(local.atlantis_traefik_routes[k]).http.routers)).entryPoints == ["websecure"],
+        length(yamldecode(local.atlantis_traefik_routes[k]).http.services) == 1,
+        one(values(yamldecode(local.atlantis_traefik_routes[k]).http.services)).loadBalancer.servers[0].url == "http://127.0.0.1:4141",
+      ])
+    ])
+    error_message = "The proxy must have one router, for POST /events on the own host, and one service on 127.0.0.1:4141."
+  }
+}
+
+run "atlantis_proxy_dns01" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for k in keys(local.atlantis_servers) : alltrue([
+        keys(yamldecode(local.atlantis_traefik_static[k]).entryPoints) == ["websecure"],
+        yamldecode(local.atlantis_traefik_static[k]).entryPoints.websecure.address == ":443",
+        !can(yamldecode(local.atlantis_traefik_static[k]).api),
+        yamldecode(local.atlantis_traefik_static[k]).certificatesResolvers.le.acme.dnsChallenge.provider == "ovh",
+      ])
+    ])
+    error_message = "Traefik must listen on :443 only, have no dashboard and get certificates by DNS-01 with provider ovh."
+  }
+}
+
+run "atlantis_env_files_per_server" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition     = toset(keys(terraform_data.atlantis_env)) == toset(["nonprod/dev", "nonprod/stage", "prod/prod"])
+    error_message = "Each server must get the secrets of its own environments only."
+  }
+
+  assert {
+    condition     = toset(keys(terraform_data.atlantis_files)) == toset(["nonprod", "prod"])
+    error_message = "Each server must have one files resource."
+  }
+}
+
+run "atlantis_vm_paths_match" {
+  command = plan
+
+  assert {
+    condition     = strcontains(local.atlantis_padc_tofu, "${local.atlantis_vm_paths.env_dir}/")
+    error_message = "padc-tofu must read the secrets from env_dir."
+  }
+
+  assert {
+    condition = alltrue([
+      strcontains(local.atlantis_cloud_init, local.atlantis_vm_paths.atlantis_env),
+      strcontains(local.atlantis_cloud_init, local.atlantis_vm_paths.traefik_env),
+      strcontains(local.atlantis_cloud_init, "/usr/local/bin/tofu"),
+    ])
+    error_message = "Cloud-init must name the env files and install tofu on the PATH."
+  }
+
+  assert {
+    condition = alltrue([
+      length(regexall("install -m 0755 -o root -g root", join("\n", local.atlantis_install_commands))) == 2,
+      strcontains(join("\n", local.atlantis_install_commands), "install -m 0600 -o atlantis -g atlantis"),
+      strcontains(join("\n", local.atlantis_install_commands), "install -m 0640 -o root -g atlantis"),
+      strcontains(join("\n", local.atlantis_install_commands), "install -m 0600 -o root -g root"),
+    ])
+    error_message = "The install commands must set the owners and modes of scripts, keys and configs."
+  }
+}
+
+run "atlantis_padc_tofu_checks_dir" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      strcontains(local.atlantis_padc_tofu, "deploy/opentofu/ovhcloud/pad-c/envs/$env"),
+      strcontains(local.atlantis_padc_tofu, "REPO_REL_DIR"),
+      strcontains(local.atlantis_padc_tofu, "exit 2"),
+      strcontains(local.atlantis_padc_tofu, "set -eu"),
+    ])
+    error_message = "padc-tofu must compare REPO_REL_DIR with the directory of the environment and exit 2."
+  }
+
+  assert {
+    condition     = startswith(local.atlantis_padc_tofu, "#!/bin/sh\n# SPDX-License-Identifier: MPL-2.0\n")
+    error_message = "padc-tofu must start with the shebang and then the SPDX line."
   }
 }

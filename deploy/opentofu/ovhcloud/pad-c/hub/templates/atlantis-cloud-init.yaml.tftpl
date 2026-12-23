@@ -1,0 +1,82 @@
+#cloud-config
+# SPDX-License-Identifier: MPL-2.0
+# Installs the pinned binaries and the systemd units only. The provisioner in
+# atlantis.tf copies the config and the secrets, then enables and starts the services.
+write_files:
+  - path: /usr/local/sbin/atlantis-install.sh
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      work=$(mktemp -d)
+      cd "$work"
+      curl -fsSLO https://github.com/runatlantis/atlantis/releases/download/v${atlantis_version}/atlantis_linux_amd64.zip
+      echo "${atlantis_sha256}  atlantis_linux_amd64.zip" | sha256sum -c -
+      curl -fsSLO https://github.com/opentofu/opentofu/releases/download/v${tofu_version}/tofu_${tofu_version}_linux_amd64.zip
+      echo "${tofu_sha256}  tofu_${tofu_version}_linux_amd64.zip" | sha256sum -c -
+      curl -fsSLO https://github.com/traefik/traefik/releases/download/v${traefik_version}/traefik_v${traefik_version}_linux_amd64.tar.gz
+      echo "${traefik_sha256}  traefik_v${traefik_version}_linux_amd64.tar.gz" | sha256sum -c -
+      unzip -q atlantis_linux_amd64.zip atlantis
+      unzip -q tofu_${tofu_version}_linux_amd64.zip tofu
+      tar xzf traefik_v${traefik_version}_linux_amd64.tar.gz traefik
+      install -m 0755 -o root -g root atlantis /usr/local/bin/atlantis
+      install -m 0755 -o root -g root tofu ${paths.tofu}
+      install -m 0755 -o root -g root traefik /usr/local/bin/traefik
+      cd /
+      rm -rf "$work"
+      id atlantis >/dev/null 2>&1 || useradd --system --home-dir ${paths.data_dir} --shell /usr/sbin/nologin atlantis
+      id traefik >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin traefik
+      install -d -m 0750 -o root -g atlantis /etc/atlantis
+      install -d -m 0700 -o atlantis -g atlantis ${paths.env_dir}
+      install -d -m 0700 -o atlantis -g atlantis ${paths.data_dir}
+  - path: /etc/systemd/system/atlantis.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Atlantis
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=atlantis
+      Group=atlantis
+      WorkingDirectory=${paths.data_dir}
+      EnvironmentFile=${paths.atlantis_env}
+      ExecStart=/usr/local/bin/atlantis server --config ${paths.server_config}
+      Restart=on-failure
+      NoNewPrivileges=true
+      ProtectSystem=full
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/systemd/system/traefik.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Traefik webhook proxy
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=traefik
+      Group=traefik
+      EnvironmentFile=${paths.traefik_env}
+      ExecStart=/usr/local/bin/traefik --configFile=${paths.traefik_static}
+      StateDirectory=traefik
+      AmbientCapabilities=CAP_NET_BIND_SERVICE
+      CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+      NoNewPrivileges=true
+      Restart=on-failure
+
+      [Install]
+      WantedBy=multi-user.target
+packages:
+  - curl
+  - ca-certificates
+  - git
+  - unzip
+# One command, so a failed install is the exit status of runcmd and
+# cloud-init status --wait reports it to the provisioner.
+runcmd:
+  - ["/usr/local/sbin/atlantis-install.sh"]
