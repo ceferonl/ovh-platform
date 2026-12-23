@@ -159,7 +159,7 @@ The writer may read and write the DuckLake bucket, and the reader may only read 
 
 The upstream SRDP blueprint had a hub with shared parts, private nodes and a Headscale mesh for operators.
 This demo leaves those out, so the nodes and the Kubernetes API are public.
-Path C in milestone 1 brings a full production landing zone.
+Pad C in milestone 1 brings a full production landing zone.
 
 ## GitOps with Flux
 
