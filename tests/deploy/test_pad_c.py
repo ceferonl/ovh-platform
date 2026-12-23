@@ -454,3 +454,22 @@ def test_failed_kubeconfig_leaves_no_tmp(sandbox: Sandbox) -> None:
     result = sandbox.just("padc-use-kubeconfig", "dev", extra_env={"TOFU_FAIL": "output"})
     assert result.returncode != 0
     assert not list(sandbox.cfg.glob("kubeconfig-padc-*"))
+
+
+def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
+    """padc-hub-plan hands every router key file to tofu in TF_VAR_router_auth_keys, not in argv."""
+    hub = sandbox.root / STACK_REL / "pad-c" / "hub"
+    hub.mkdir(parents=True)
+    sandbox.write_secrets("ovhcloud-hub.secrets", "")
+    sandbox.write_secrets("ovhcloud-padc-router-dev.key", "ROUTER_DEV_AUTH_KEY=hskey-test-1\n")
+    stub = sandbox.root / "tofu"
+    stub.write_text(
+        '#!/bin/sh\nfor a in "$@"; do echo "$a" >> "$LOG"; done\necho "keys=$TF_VAR_router_auth_keys" >> "$LOG.env"\n'
+    )
+    result = sandbox.just("padc-hub-plan")
+    assert result.returncode == 0, result.stderr
+    env_log = (sandbox.root / "log.env").read_text().splitlines()
+    assert env_log
+    assert all(line == 'keys={"dev":"hskey-test-1"}' for line in env_log)
+    assert not [line for line in sandbox.log if "hskey-test-1" in line]
+    assert "hskey-test-1" not in result.stdout + result.stderr

@@ -67,6 +67,15 @@ locals {
 resource "terraform_data" "headscale_files" {
   triggers_replace = sha256(join("", [local.config, local.policy, local.extra_records]))
 
+  # An empty key map would give router_key no instances, so a missing key file
+  # would pass. This resource has one instance, so every plan runs the check.
+  lifecycle {
+    precondition {
+      condition     = alltrue([for env, settings in var.environments : contains(nonsensitive(keys(var.router_auth_keys)), env) if settings.routed])
+      error_message = "Every environment with routed = true needs a key in router_auth_keys. Run just padc-mesh-key <env>."
+    }
+  }
+
   connection {
     type        = "ssh"
     host        = local.mesh_public_ip

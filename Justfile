@@ -457,8 +457,36 @@ padc_zone := "demo-platform.eu"
 
 # Pad C hub (#123): plan the DNS zones and keys, and save the plan for review before padc-hub-apply
 padc-hub-plan:
+	#!/usr/bin/env bash
+	set -euo pipefail
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	# Every plan reads all router key files, so a plain plan never deletes a key. printf is a builtin, so no key reaches an argument list.
+	export TF_VAR_router_auth_keys="$(
+		for f in "$HOME"/.config/srdp-hhs/ovhcloud-padc-router-*.key; do
+			[ -e "$f" ] || continue
+			name="${f##*/ovhcloud-padc-router-}"
+			printf '%s\t%s\n' "${name%.key}" "$(sed -n 's/^ROUTER_[A-Z]*_AUTH_KEY=//p' "$f")"
+		done | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}'
+	)"
 	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+
+# Pad C hub (#125): create a reusable pre-auth key for the mesh router of one environment, store it and write it to OKMS
+padc-mesh-key env:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	case "{{ env }}" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
+	cfg="$HOME/.config/srdp-hhs"
+	mkdir -p "$cfg" && chmod 700 "$cfg"
+	f="$cfg/ovhcloud-padc-router-{{ env }}.key"
+	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
+	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
+	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags tag:router-{{ env }} -o json | jq -er .key)"
+	printf 'ROUTER_%s_AUTH_KEY=%s\n' "$(echo "{{ env }}" | tr a-z A-Z)" "$key" > "$f.new" && mv "$f.new" "$f"
+	echo "key written to $f"
+	just padc-hub-plan
+	just padc-hub-apply
 
 # Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
 padc-hub-apply:

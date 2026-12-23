@@ -89,6 +89,7 @@ variables {
   operator_ssh_cidr       = "203.0.113.7/32"
   operator_ssh_public_key = "ssh-ed25519 AAAAmock operator"
   operators               = ["alice", "bob"]
+  router_auth_keys        = { dev = "k" }
   # Plan never reads the key, so the tests do not touch the real one.
   operator_ssh_private_key_file = "/nonexistent/padc-hub-ssh"
   environments = {
@@ -188,4 +189,27 @@ run "config_points_to_policy" {
     ])
     error_message = "The config must load the policy file and the extra records file."
   }
+}
+
+run "router_key_paths" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      ovh_okms_secret.router_key["dev"].path == "mesh/router-auth-key",
+      ovh_okms_secret.router_key["dev"].okms_id == "okms-dev",
+      length(ovh_okms_secret.router_key) == 1,
+    ])
+    error_message = "Each router key must go to mesh/router-auth-key in the OKMS of its environment."
+  }
+}
+
+run "routed_env_needs_key" {
+  command = plan
+
+  variables {
+    router_auth_keys = {}
+  }
+
+  expect_failures = [terraform_data.headscale_files]
 }

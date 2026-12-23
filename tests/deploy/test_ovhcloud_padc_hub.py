@@ -262,7 +262,7 @@ def test_hub_mesh_tests_pass() -> None:
     """ACL, auto-approvers, tag owners, records, ports, cloud-init and config hold."""
     result = run_hub_tofu("test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b7 passed\b", result.stdout)
+    assert re.search(r"\b9 passed\b", result.stdout)
 
 
 def test_hub_validates() -> None:
@@ -298,3 +298,54 @@ def test_headscale_vm_ignores_image_and_key() -> None:
     ignored = re.search(r"ignore_changes\s*=\s*\[([^\]]*)\]", instance[0])
     assert ignored
     assert {"user_data", "image_id", "ssh_key_name"} <= {name.strip() for name in ignored[1].split(",")}
+
+
+def test_mesh_key_stays_out_of_argv() -> None:
+    """The key travels over ssh stdout and files, never as an argument or with set -x."""
+    shown = run_just("--show", "padc-mesh-key")
+    assert "set -x" not in shown
+    assert "ssh -i" in shown
+    assert "jq -er .key" in shown
+    for line in shown.splitlines():
+        if re.search(r"\b(tofu|curl)\b", line):
+            assert "$key" not in line
+            assert "-var=" not in line
+    plan = run_just("--show", "padc-hub-plan")
+    assert "-var=router_auth_keys" not in plan
+    assert '-var="router_auth_keys' not in plan
+    assert 'export TF_VAR_router_auth_keys="$' in plan
+    assert "--arg k" not in plan
+    assert "--arg key" not in plan
+
+
+def test_mesh_key_file_is_private() -> None:
+    """The recipe sets umask 077 and replaces the key file through a new file and mv."""
+    shown = run_just("--show", "padc-mesh-key")
+    assert "umask 077" in shown
+    assert re.search(r'> "\$f\.new"', shown)
+    assert 'mv "$f.new" "$f"' in shown
+    assert "ovhcloud-padc-router-{{ env }}.key" in shown
+    assert "set -euo pipefail" in shown
+
+
+def test_mesh_key_tag_matches_env() -> None:
+    """The pre-auth key carries tag:router-<env>, the tag that the ACL auto-approves."""
+    shown = run_just("--show", "padc-mesh-key")
+    assert "--tags tag:router-{{ env }}" in shown
+    assert "--reusable --expiration 2160h" in shown
+    assert "-o json" in shown
+
+
+def test_router_keys_write_okms_secret() -> None:
+    """router-keys.tf writes {"auth_key": key} to mesh/router-auth-key and guards routed environments."""
+    keys = (HUB_DIR / "router-keys.tf").read_text()
+    assert 'variable "router_auth_keys"' in keys
+    assert "sensitive   = true" in keys
+    assert "for_each = nonsensitive(toset(keys(var.router_auth_keys)))" in keys
+    assert 'path    = "mesh/router-auth-key"' in keys
+    assert "jsonencode({ auth_key = var.router_auth_keys[each.key] })" in keys
+    code = (HUB_DIR / "headscale.tf").read_text()
+    files = re.search(r'resource "terraform_data" "headscale_files" \{.*?\n\}', code, re.DOTALL)
+    assert files
+    assert re.search(r"precondition\s*\{", files[0])
+    assert "ignore_changes" not in keys
