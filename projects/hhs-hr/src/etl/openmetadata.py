@@ -94,8 +94,8 @@ def credentials(settings: OpenMetadataSettings) -> tuple[str, str]:
     return settings.url, settings.admin_password.get_secret_value()
 
 
-def _request(url: str, method: str, token: str | None, body: JsonValue) -> JsonValue:
-    """Send one JSON request and return the decoded JSON response.
+def _send(url: str, method: str, token: str | None, body: JsonValue) -> bytes:
+    """Send one JSON request and return the raw response body.
 
     Raises:
         OpenMetadataError: On an HTTP error status.
@@ -112,6 +112,16 @@ def _request(url: str, method: str, token: str | None, body: JsonValue) -> JsonV
         preview = err.read().decode(errors="replace")[:ERROR_PREVIEW_CHARS]
         message = f"HTTP {err.code} from {method} {urllib.parse.urlsplit(url).path}: {preview}"
         raise OpenMetadataError(message, status=err.code) from err
+    return payload
+
+
+def _request(url: str, method: str, token: str | None, body: JsonValue) -> JsonValue:
+    """Send one JSON request and return the decoded JSON response.
+
+    Raises:
+        OpenMetadataError: On an HTTP error status.
+    """
+    payload = _send(url, method, token, body)
     return json.loads(payload) if payload else None
 
 
@@ -162,7 +172,7 @@ def change_password(base_url: str, token: str, old: str, new: str) -> None:
         "confirmPassword": new,
         "requestType": "SELF",
     }
-    _request(_url(base_url, CHANGE_PASSWORD_PATH), "PUT", token, body)
+    _send(_url(base_url, CHANGE_PASSWORD_PATH), "PUT", token, body)
 
 
 class OpenMetadataClient:

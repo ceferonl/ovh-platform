@@ -156,6 +156,12 @@ def test_change_password_sends_plain_fields(monkeypatch):
     }
 
 
+def test_change_password_accepts_plain_text(monkeypatch):
+    """OpenMetadata answers changePassword with a plain text body, which is not JSON."""
+    _capture(monkeypatch, b"Password Updated Successfully")
+    change_password(URL, "tok", "old-pw", "new-pw")
+
+
 def test_http_error_names_method_and_path(monkeypatch):
     """An HTTP error becomes OpenMetadataError with status, method and path."""
 
