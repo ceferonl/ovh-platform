@@ -387,10 +387,26 @@ run "atlantis_workflows_per_server" {
     condition = alltrue(flatten([
       for k, s in local.atlantis_servers : [
         toset(yamldecode(local.atlantis_repos_config[k]).repos[0].allowed_workflows) == toset(s.envs),
-        toset(keys(yamldecode(local.atlantis_repos_config[k]).workflows)) == toset(s.envs),
+        toset(keys(yamldecode(local.atlantis_repos_config[k]).workflows)) == toset(concat(s.envs, ["default"])),
       ]
     ]))
     error_message = "Each server must allow and define only the workflows of its own environments."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        for stage in [
+          yamldecode(local.atlantis_repos_config[k]).workflows["default"].plan,
+          yamldecode(local.atlantis_repos_config[k]).workflows["default"].apply,
+          ] : [
+          length(stage.steps) == 1,
+          !strcontains(jsonencode(stage.steps), "tofu"),
+          strcontains(stage.steps[length(stage.steps) - 1].run, "exit 1"),
+        ]
+      ]
+    ]))
+    error_message = "The default workflow must only fail, so a project without workflow cannot plan or apply."
   }
 
   assert {
@@ -437,6 +453,20 @@ run "atlantis_authz_allowlist" {
   assert {
     condition     = strcontains(local.atlantis_authz["prod"], "echo pass")
     error_message = "The authz script must print pass for an allowed user."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, t in local.atlantis_authz : length(regexall("echo pass", t)) == length(var.atlantis_command_users)
+    ])
+    error_message = "Only the allowed users may reach echo pass."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, t in local.atlantis_authz : length(split("*)", t)) == 2 && !strcontains(split("*)", t)[1], "pass")
+    ])
+    error_message = "The default branch must not print pass."
   }
 
   assert {
