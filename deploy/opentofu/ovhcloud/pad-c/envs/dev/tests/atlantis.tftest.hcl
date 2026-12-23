@@ -56,6 +56,7 @@ run "atlantis_may_be_absent" {
     service_name     = "project"
     vrack_id         = "pn-0000"
     eso_okms_token   = "test"
+    okms_id          = "okms-1"
     break_glass_cidr = "203.0.113.7/32"
     atlantis_cidr    = null
   }
@@ -73,6 +74,7 @@ run "atlantis_may_be_empty" {
     service_name     = "project"
     vrack_id         = "pn-0000"
     eso_okms_token   = "test"
+    okms_id          = "okms-1"
     break_glass_cidr = "203.0.113.7/32"
     atlantis_cidr    = ""
   }

@@ -78,6 +78,31 @@ module "postgres" {
   ])
 }
 
+module "secrets" {
+  source = "../../modules/secrets"
+
+  okms_id = var.okms_id
+  postgres = {
+    admin_user     = module.postgres.admin_user
+    admin_password = module.postgres.admin_password
+    host           = module.postgres.host
+    ca_certificate = module.postgres.ca_certificate
+  }
+  ducklake_s3 = {
+    writer_access_key_id     = module.storage.ducklake_writer_access_key_id
+    writer_secret_access_key = module.storage.ducklake_writer_secret_access_key
+    reader_access_key_id     = module.storage.ducklake_reader_access_key_id
+    reader_secret_access_key = module.storage.ducklake_reader_secret_access_key
+  }
+  chart_values = {
+    postgres_host   = module.postgres.host
+    postgres_port   = module.postgres.port
+    s3_host         = module.storage.s3_host
+    s3_region       = module.storage.s3_region
+    ducklake_bucket = module.storage.ducklake_bucket
+  }
+}
+
 module "flux" {
   source = "../../modules/flux"
 

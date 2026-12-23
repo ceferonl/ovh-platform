@@ -102,6 +102,16 @@ def test_env_flux_path_is_own_leaf(env: str) -> None:
     assert all((REPO_ROOT / p / "kustomization.yaml").is_file() for p in paths)
 
 
+@pytest.mark.parametrize("env", ENVS)
+def test_env_calls_secrets_module(env: str) -> None:
+    """Each root calls the secrets module with its own okms_id."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    block = re.search(r'module "secrets" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, f"envs/{env}/main.tf has no module secrets"
+    assert re.search(r'source\s*=\s*"\.\./\.\./modules/secrets"', block.group(1))
+    assert re.search(r"\bokms_id\s*=\s*var\.okms_id\b", block.group(1))
+
+
 def test_network_rejects_overlap() -> None:
     """A contained integration range and an MKS-internal range fail."""
     result = run_module_tests("network")
