@@ -35,7 +35,7 @@ variable "integration_service_name" {
   default     = null
 
   validation {
-    condition     = var.integration_service_name == null || var.env == "dev"
-    error_message = "integration_service_name may only be set for env dev."
+    condition     = var.integration_service_name == null || (var.env == "dev" && try(length(var.integration_service_name) > 0, false))
+    error_message = "integration_service_name may only be set for env dev, and not to an empty string."
   }
 }

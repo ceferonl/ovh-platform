@@ -28,9 +28,9 @@ OPENTOFU_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-
 MKS_INTERNAL = (ipaddress.ip_network("10.2.0.0/16"), ipaddress.ip_network("10.3.0.0/16"))
 SHARED_OUTPUTS = ("network_id", "region", "gateway_ip", "kubernetes_version", "subnet_cidr")
 OUTPUTS_FOR_INTEGRATION = {
-    "dev": SHARED_OUTPUTS + ("vlan_id", "integration_range", "integration_gateway_ip", "integration_pool"),
-    "stage": SHARED_OUTPUTS + ("integration_subnet_cidr",),
-    "prod": SHARED_OUTPUTS + ("integration_subnet_cidr",),
+    "dev": (*SHARED_OUTPUTS, "vlan_id", "integration_range", "integration_gateway_ip", "integration_pool"),
+    "stage": (*SHARED_OUTPUTS, "integration_subnet_cidr"),
+    "prod": (*SHARED_OUTPUTS, "integration_subnet_cidr"),
 }
 
 
@@ -267,7 +267,7 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b13 passed\b", result.stdout)
+    assert re.search(r"\b14 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"

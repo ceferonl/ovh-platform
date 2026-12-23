@@ -154,7 +154,7 @@ def test_padd_api_allows_both_gateways(env: str) -> None:
 SERVICE_NAME = re.compile(r"^\s*service_name\s*=\s*(\S+)", re.MULTILINE)
 
 
-@pytest.mark.parametrize("env", ("stage", "prod"))
+@pytest.mark.parametrize("env", ["stage", "prod"])
 def test_padd_stage_prod_use_one_project(env: str) -> None:
     """Stage and prod keep every resource in the project of the environment (D8-1)."""
     projects = SERVICE_NAME.findall(root_text(env, "main.tf"))
@@ -187,7 +187,7 @@ def test_padd_network_secret_has_postgres_port(env: str) -> None:
     assert '"postgres-port"' in block
 
 
-@pytest.mark.parametrize("env", ("stage", "prod"))
+@pytest.mark.parametrize("env", ["stage", "prod"])
 def test_postgres_allows_integration_subnet(env: str) -> None:
     """The pad C variable that lets the integration subnet reach Postgres defaults to true."""
     variables = (PAD_C_DIR / "envs" / env / "variables.tf").read_text()

@@ -289,6 +289,16 @@ run "demo_project_only_for_dev" {
   expect_failures = [var.integration_service_name]
 }
 
+run "demo_project_not_empty" {
+  command = plan
+
+  variables {
+    integration_service_name = ""
+  }
+
+  expect_failures = [var.integration_service_name]
+}
+
 run "env_must_be_known" {
   command = plan
 

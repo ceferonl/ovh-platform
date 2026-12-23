@@ -22,22 +22,28 @@ locals {
   # The action per path is the iamActions entry of the OVHcloud API schemas /1.0/cloud.json and /v2/publicCloud.json.
   integration_apply_actions = [
     # ovh_cloud_network_private_vrack, ovh/resource_cloud_network_private_vrack.go:
-    # Create POST and Read, Update, waitForReady and Delete GET /v2/publicCloud/project/{id}/network[/{networkId}],
-    # Update PUT and Delete DELETE /v2/publicCloud/project/{id}/network/{networkId}.
+    # POST /v2/publicCloud/project/{id}/network: Create.
+    # GET /v2/publicCloud/project/{id}/network/{networkId}: Create, Read, Update, waitForReady, Delete.
+    # PUT /v2/publicCloud/project/{id}/network/{networkId}: Update.
+    # DELETE /v2/publicCloud/project/{id}/network/{networkId}: Delete.
     "publicCloudProject:apiovh:network/create",
     "publicCloudProject:apiovh:network/get",
     "publicCloudProject:apiovh:network/edit",
     "publicCloudProject:apiovh:network/delete",
     # ovh_cloud_network_private_vrack_subnet, ovh/resource_cloud_network_private_vrack_subnet.go:
-    # Create POST .../network/{networkId}/subnet, Create (WaitForAPIv2ResourceStatusReady), Read, Update and Delete GET,
-    # Update PUT and Delete DELETE .../network/{networkId}/subnet/{subnetId}.
+    # POST .../network/{networkId}/subnet: Create.
+    # GET .../network/{networkId}/subnet/{subnetId}: Create (WaitForAPIv2ResourceStatusReady), Read, Update, Delete.
+    # PUT .../network/{networkId}/subnet/{subnetId}: Update.
+    # DELETE .../network/{networkId}/subnet/{subnetId}: Delete.
     "publicCloudProject:apiovh:network/subnet/create",
     "publicCloudProject:apiovh:network/subnet/get",
     "publicCloudProject:apiovh:network/subnet/edit",
     "publicCloudProject:apiovh:network/subnet/delete",
     # ovh_cloud_gateway, ovh/resource_cloud_gateway.go:
-    # Create POST and Read, Update, waitForGatewayReady and Delete GET /v2/publicCloud/project/{id}/gateway[/{gatewayId}],
-    # Update PUT and Delete DELETE /v2/publicCloud/project/{id}/gateway/{gatewayId}.
+    # POST /v2/publicCloud/project/{id}/gateway: Create.
+    # GET /v2/publicCloud/project/{id}/gateway/{gatewayId}: Create, Read, Update, waitForGatewayReady, Delete.
+    # PUT /v2/publicCloud/project/{id}/gateway/{gatewayId}: Update.
+    # DELETE /v2/publicCloud/project/{id}/gateway/{gatewayId}: Delete.
     "publicCloudProject:apiovh:gateway/create",
     "publicCloudProject:apiovh:gateway/get",
     "publicCloudProject:apiovh:gateway/edit",
@@ -60,8 +66,10 @@ locals {
     "publicCloudProject:apiovh:kube/customization/edit",
     "publicCloudProject:apiovh:kube/updateLoadBalancersSubnetId",
     # ovh_cloud_project_kube_nodepool, ovh/resource_cloud_project_kube_nodepool.go:
-    # resourceCloudProjectKubeNodePoolCreate POST /cloud/project/{id}/kube/{kubeId}/nodepool,
-    # Read, Update and the wait functions GET, Update PUT and Delete DELETE .../kube/{kubeId}/nodepool/{nodePoolId}.
+    # POST /cloud/project/{id}/kube/{kubeId}/nodepool: resourceCloudProjectKubeNodePoolCreate.
+    # GET .../kube/{kubeId}/nodepool/{nodePoolId}: Create (WaitAvailable), Read, Update, the wait functions.
+    # PUT .../kube/{kubeId}/nodepool/{nodePoolId}: Update.
+    # DELETE .../kube/{kubeId}/nodepool/{nodePoolId}: Delete.
     "publicCloudProject:apiovh:kube/nodepool/create",
     "publicCloudProject:apiovh:kube/nodepool/get",
     "publicCloudProject:apiovh:kube/nodepool/edit",
