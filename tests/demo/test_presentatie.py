@@ -21,6 +21,8 @@ TL2_SLIDES = re.compile(r"De presentatie, slide (\d+) en (\d+)")
 RECORDING_SLIDE_DRAAIBOEK = re.compile(r"slide (\d+) van de presentatie \(anker `#/opname`")
 SLIDE_NUMBER = re.compile(r"\bslide (\d+)")
 TL2_SLIDE_IDS = ("bouwblokken", "niet-gedekt")
+USECASE_NUMBER = re.compile(r"\d")
+ALL_USECASES = "Alle usecases"
 RECORDING_HREF = "#/opname"
 SUBSTITUTE_STEP = "SB-V"
 SUBSTITUTE_NOTE = "gepland in #98"
@@ -259,6 +261,30 @@ def test_building_blocks_on_slide() -> None:
     slide_text = _slide("bouwblokken").text()
     assert len(names) == 19
     assert [name for name in names if name not in slide_text] == []
+
+
+def _block_cards() -> dict[str, tuple[str, str]]:
+    """Return each block name on #bouwblokken with the heading of its card and the text of its item."""
+    cards = [e for e in _slide("bouwblokken").iter() if e.tag == "div" and "card" in e.classes()]
+    found: dict[str, tuple[str, str]] = {}
+    for card in cards:
+        heading = next(e for e in card.iter() if e.tag == "h3").text()
+        for item in (e for e in card.iter() if e.tag == "li"):
+            found[_child_text(item, "block-name")] = (heading, item.text())
+    return found
+
+
+def test_blocks_in_usecase_cards() -> None:
+    """A block of one or two usecases sits in the card of the first, and its item names the second."""
+    cards = _block_cards()
+    for row in _draaiboek_rows("Bouwblokken per usecase"):
+        name, usecases = row[0].replace("`", ""), sorted(set(USECASE_NUMBER.findall(row[1])))
+        heading, item = cards[name]
+        if len(usecases) in {1, 2}:
+            assert heading.startswith(f"Usecase {usecases[0]}:"), name
+            assert all(f"usecase {other}" in item for other in usecases[1:]), name
+        else:
+            assert heading == ALL_USECASES, name
 
 
 def test_brand_svgs_fixed_light() -> None:

@@ -106,7 +106,7 @@ Die map bevat vier bestanden.
 | `record.log` | De log van het script, die het script op geheimen scant |
 
 Na een fout verwijdert het script al deze bestanden en de losse scènebestanden.
-Het script zet na elke fout ook de schedules van de keten terug.
+Het script zet na elke fout ook de schedule van de keten terug.
 Dat geldt ook na Ctrl-C en na de signalen SIGTERM en SIGHUP.
 Start dan een nieuwe opname.
 Elke opname laat een "Untitled Notebook" achter in de DuckDB UI.
@@ -180,12 +180,7 @@ Open elke link zonder login om te controleren dat hij werkt.
 
 ## Opnieuw opnemen
 
-Neem opnieuw op in deze twee gevallen.
-
-- Na de merge van #150.
-- Na een wijziging in de keten die de scènes raakt.
-
-De opname van vóór #150 is na die merge verouderd.
+Neem opnieuw op na een wijziging in de keten die de scènes raakt.
 Volg dan de stappen van Opnemen tot en met Publiceren.
 De nieuwe release krijgt een nieuwe tag en een nieuwe comment op #144.
 
@@ -209,13 +204,17 @@ Het draaiboek en de comment op #144 verwijzen naar die release.
 ## Wat afwijkt van de live demo
 
 De opname toont echte uitvoer van de stack.
-Twee onderdelen wijken af van de live demo.
+Drie onderdelen wijken af van de live demo.
 
 - DP-2 en GW-3 tonen een nagemaakte terminalpagina.
   De uitvoer op die pagina is echt.
   De opmaak van de terminal is nagebootst.
 - DP-3 toont een knip.
   Het bijschrift noemt de echte duur van de run.
+- Het script start de run van DP-3 pas als Debezium de wijziging van DP-2 heeft gepubliceerd.
+  Het wacht buiten beeld tot de CDC-topics gegroeid zijn en drie seconden gelijk blijven.
+  Na 60 seconden zonder dat resultaat stopt het script met een fout.
+  In de live demo start de presentator de run ten vroegste 60 seconden na DP-2.
 
 De DuckDB UI en de andere schermen zijn de echte pagina's van de stack.
 De release noemt deze afwijkingen ook.
