@@ -6,3 +6,4 @@ resources:
   - ../../../../srdp/ovhcloud
 patches:
   - path: srdp-values.yaml
+  - path: external-dns-values.yaml

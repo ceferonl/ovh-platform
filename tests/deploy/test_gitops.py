@@ -203,7 +203,11 @@ DOMAIN_ROOT = "hhs.demo-platform.eu"
 
 def externalsecrets() -> list[dict]:
     """Return the ExternalSecrets of the SRDP namespace."""
-    return [d for d in manifests(SRDP_OVHCLOUD) if d.get("kind") == "ExternalSecret"]
+    return [
+        d
+        for d in manifests(SRDP_OVHCLOUD)
+        if d.get("kind") == "ExternalSecret" and d["metadata"]["namespace"] == "srdp"
+    ]
 
 
 def built_release(env: str) -> dict:
@@ -286,3 +290,61 @@ def test_leaf_zitadel_route_target(env: str, tmp_path: Path) -> None:
         for rule in m["spec"]["rules"]
     }
     assert target in hosts
+
+
+DNS_CLASS = "srdp-traefik"
+DNS_RELEASES = ("ingress", "traefik")
+
+
+def dns_docs(env: str) -> list[dict]:
+    """Return every document of a leaf apps build."""
+    return [d for d in yaml.safe_load_all(kustomize_build(ovhcloud(f"{env}/apps"))) if d]
+
+
+def dns_values(env: str) -> dict[str, dict]:
+    """Return the values of both external-dns releases of a leaf, keyed by instance."""
+    releases = {d["metadata"]["name"]: d for d in dns_docs(env) if d.get("kind") == "HelmRelease"}
+    return {i: releases[f"external-dns-{i}"]["spec"]["values"] for i in DNS_RELEASES}
+
+
+def test_dns_owner_ids_unique() -> None:
+    """The six owner ids over all leaves are all different."""
+    ids = [v["txtOwnerId"] for env in PADC_ENVS for v in dns_values(env).values()]
+    assert len(ids) == 6
+    assert len(set(ids)) == 6
+    assert set(ids) == {f"padc-{e}-{i}" for e in PADC_ENVS for i in DNS_RELEASES}
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_dns_reads_only_srdp_traefik(env: str) -> None:
+    """Each instance reads one source and only the objects of the srdp-traefik class."""
+    values = dns_values(env)
+    assert values["ingress"]["sources"] == ["ingress"]
+    assert f"--ingress-class={DNS_CLASS}" in values["ingress"]["extraArgs"]
+    assert values["traefik"]["sources"] == ["traefik-proxy"]
+    assert f"--annotation-filter=kubernetes.io/ingress.class={DNS_CLASS}" in values["traefik"]["extraArgs"]
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_dns_policy_and_filter(env: str) -> None:
+    """Both instances sync, filter on the environment zone and exclude nothing."""
+    for values in dns_values(env).values():
+        assert values["policy"] == "sync"
+        assert values["domainFilters"] == [f"{env}.{DOMAIN_ROOT}"]
+        assert "excludeDomains" not in values
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_dns_key_from_external_secret(env: str) -> None:
+    """The OVH key comes from the Secret srdp-external-dns, which an ExternalSecret makes."""
+    for values in dns_values(env).values():
+        refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in values["env"] if "valueFrom" in e}
+        assert refs == {
+            "OVH_CLIENT_ID": {"name": "srdp-external-dns", "key": "client-id"},
+            "OVH_CLIENT_SECRET": {"name": "srdp-external-dns", "key": "client-secret"},
+        }
+    secret = next(
+        d for d in dns_docs(env) if d.get("kind") == "ExternalSecret" and d["metadata"]["name"] == "srdp-external-dns"
+    )
+    assert secret["metadata"]["namespace"] == "external-dns"
+    assert secret["spec"]["dataFrom"] == [{"extract": {"key": "srdp/srdp-external-dns"}}]
