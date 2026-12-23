@@ -67,7 +67,7 @@ spec:
             cidr: ${DATA_SUBNET_CIDR}
       ports:
         - protocol: TCP
-          port: 5432
+          port: ${POSTGRES_PORT}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

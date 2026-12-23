@@ -114,6 +114,7 @@ resource "ovh_okms_secret" "network" {
     data = jsonencode({
       "data-subnet-cidr"        = local.padc.subnet_cidr
       "integration-subnet-cidr" = local.padc.integration_subnet_cidr
+      "postgres-port"           = tostring(local.padc.postgres_port)
     })
   }
 }

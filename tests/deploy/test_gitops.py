@@ -159,8 +159,25 @@ def test_every_namespace_denies_egress(leaf: str) -> None:
 
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
+def test_allow_policies_per_namespace(leaf: str) -> None:
+    """Each namespace holds exactly its policies, and allow-public opens TCP 443 and 22 only."""
+    policies = egress_policies(leaf)
+    names = {
+        ns: {p["metadata"]["name"] for p in policies if p["metadata"]["namespace"] == ns}
+        for ns in ("integration", "srdp")
+    }
+    assert names == {
+        "integration": {"default-deny-egress", "allow-dns", "allow-public", "allow-postgres"},
+        "srdp": {"default-deny-egress", "allow-dns"},
+    }
+    public = next(p for p in policies if p["metadata"]["name"] == "allow-public")
+    ports = [port for rule in public["spec"]["egress"] for port in rule["ports"]]
+    assert ports == [{"protocol": "TCP", "port": 443}, {"protocol": "TCP", "port": 22}]
+
+
+@pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_allowlist_opens_no_private_range(leaf: str) -> None:
-    """Only ${DATA_SUBNET_CIDR} on 5432 is private; 0.0.0.0/0 excepts the private ranges."""
+    """Only ${DATA_SUBNET_CIDR} on ${POSTGRES_PORT} is private; 0.0.0.0/0 excepts the private ranges."""
     rules = [(p, r) for p in egress_policies(leaf) for r in p["spec"].get("egress", [])]
     assert rules
     for _, rule in rules:
@@ -173,7 +190,7 @@ def test_allowlist_opens_no_private_range(leaf: str) -> None:
                 assert sorted(block["except"]) == sorted(PRIVATE_RANGES)
             else:
                 assert block["cidr"] == DATA_CIDR
-                assert rule["ports"] == [{"protocol": "TCP", "port": 5432}]
+                assert rule["ports"] == [{"protocol": "TCP", "port": "${POSTGRES_PORT}"}]
 
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
@@ -194,7 +211,7 @@ def test_integration_store_reads_own_okms(leaf: str) -> None:
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_network_secret_lands_in_flux_system(leaf: str) -> None:
-    """ExternalSecret integration-network targets flux-system with both CIDR keys."""
+    """ExternalSecret integration-network targets flux-system with both CIDR keys and the Postgres port."""
     secret = next(
         d
         for d in manifests(ovhcloud(f"{leaf}/config"))
@@ -206,6 +223,7 @@ def test_network_secret_lands_in_flux_system(leaf: str) -> None:
     assert pairs == {
         ("DATA_SUBNET_CIDR", "integration/network", "data-subnet-cidr"),
         ("INTEGRATION_SUBNET_CIDR", "integration/network", "integration-subnet-cidr"),
+        ("POSTGRES_PORT", "integration/network", "postgres-port"),
     }
 
 
