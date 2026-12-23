@@ -18,14 +18,21 @@ def layer_policy() -> str:
     return found[0]
 
 
+def list_statement() -> str:
+    """Return the text of the s3:ListBucket statement, the merge(...) call."""
+    found = re.search(r"merge\(.*?\n      \),", layer_policy(), re.DOTALL)
+    assert found
+    return found[0]
+
+
 def test_layer_policy_names_only_its_prefix() -> None:
     """The layer policy limits objects to the layer prefix and the listing to the same prefix."""
     policy = layer_policy()
     assert 'Resource = ["arn:aws:s3:::${local.bucket}/${each.key}/*"]' in policy
-    assert 'Resource = ["arn:aws:s3:::${local.bucket}"]' in policy
-    assert re.search(
-        r"StringLike\s*=\s*\{\s*\"s3:prefix\"\s*=\s*\[\"\$\{each\.key\}/\",\s*\"\$\{each\.key\}/\*\"\]", policy
-    )
+    listing = list_statement()
+    assert re.search(r'Action\s*=\s*\["s3:ListBucket"\]', listing)
+    assert re.search(r'Resource\s*=\s*\["arn:aws:s3:::\$\{local\.bucket\}"\]', listing)
+    assert re.search(r'StringLike\s*=\s*\{\s*"s3:prefix"\s*=\s*\["\$\{each\.key\}/",\s*"\$\{each\.key\}/\*"\]', listing)
 
 
 def test_layer_users_are_not_bucket_owner() -> None:
@@ -46,7 +53,8 @@ def test_credentials_per_layer_and_generation() -> None:
 
 def test_list_condition_can_be_dropped() -> None:
     """The list condition depends on var.list_prefix_condition, which defaults to true."""
-    assert "var.list_prefix_condition" in layer_policy()
+    listing = list_statement()
+    assert re.search(r"(?<!!)\bvar\.list_prefix_condition\s*\?\s*\{\s*Condition\s*=.*\}\s*:\s*\{\}", listing, re.DOTALL)
     found = re.search(r'variable "list_prefix_condition" \{.*?\n\}', read("variables.tf"), re.DOTALL)
     assert found
     assert re.search(r"default\s*=\s*true", found[0])
