@@ -5,11 +5,12 @@ import os
 import secrets
 import string
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_serializer
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from record_session import VIEWER_FILE_MODE, VIEWER_LOGIN_KEY, VIEWER_PASSWORD_KEY, load_viewer
 
@@ -29,6 +30,10 @@ class ViewerApiError(RuntimeError):
     """The Zitadel API refused a call. The message names the method, the path and the status."""
 
 
+class ViewerAnswerError(ViewerApiError):
+    """The Zitadel API answered with a shape that the script does not expect. The message holds no body."""
+
+
 class ViewerSettings(BaseSettings):
     """Settings of the viewer script.
 
@@ -43,9 +48,80 @@ class ViewerSettings(BaseSettings):
     admin_pat_path: Path = ADMIN_PAT_PATH
 
 
+@dataclass(frozen=True)
+class _ZitadelApi:
+    """The HTTP client, the Zitadel URL and the admin token for the user API v2."""
+
+    client: httpx.Client
+    auth_url: str
+    pat: SecretStr
+
+
+class _UserNameQuery(BaseModel):
+    userName: str  # noqa: N815  # Zitadel field name
+    method: str = EXACT_MATCH
+
+
+class _SearchQuery(BaseModel):
+    userNameQuery: _UserNameQuery  # noqa: N815  # Zitadel field name
+
+
+class _SearchBody(BaseModel):
+    queries: list[_SearchQuery]
+
+
+class _PasswordBody(BaseModel):
+    password: SecretStr
+    changeRequired: bool = False  # noqa: N815  # Zitadel field name
+
+    @field_serializer("password", when_used="json")
+    def _reveal_password(self, password: SecretStr) -> str:
+        return password.get_secret_value()
+
+
+class _SetPasswordBody(BaseModel):
+    newPassword: _PasswordBody  # noqa: N815  # Zitadel field name
+
+
 class _ProfileBody(BaseModel):
     givenName: str = "Demo"  # noqa: N815  # Zitadel field name
     familyName: str = "Viewer"  # noqa: N815  # Zitadel field name
+
+
+class _EmailBody(BaseModel):
+    email: str
+    isVerified: bool = True  # noqa: N815  # Zitadel field name
+
+
+class _CreateUserBody(BaseModel):
+    username: str
+    profile: _ProfileBody = Field(default_factory=_ProfileBody)
+    email: _EmailBody
+    password: _PasswordBody
+
+
+class _EmptyBody(BaseModel):
+    pass
+
+
+class _Answer(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class _UserRef(_Answer):
+    userId: str  # noqa: N815  # Zitadel field name
+
+
+class _SearchAnswer(_Answer):
+    result: list[_UserRef] = Field(default_factory=list)
+
+
+class _CreatedAnswer(_Answer):
+    userId: str  # noqa: N815  # Zitadel field name
+
+
+class _EmptyAnswer(_Answer):
+    pass
 
 
 def generate_password() -> str:
@@ -62,22 +138,36 @@ def generate_password() -> str:
             return password
 
 
-def _post(client: httpx.Client, url: str, pat: SecretStr, body: dict) -> dict:
-    """Post JSON with the admin token and return the JSON answer.
+def _post[AnswerT: _Answer](api: _ZitadelApi, path: str, body: BaseModel, answer: type[AnswerT]) -> AnswerT:
+    """Post a body as JSON with the admin token and validate the JSON answer.
+
+    Args:
+        api: The client, the Zitadel URL and the admin token.
+        path: The API path, such as `/v2/users`.
+        body: The request body.
+        answer: The model of the answer.
+
+    Returns:
+        The answer as a model of type `answer`.
 
     Raises:
         ViewerApiError: The status is not a success. The message holds no body.
+        ViewerAnswerError: The answer does not match `answer`. The message holds no body.
     """
-    response = client.post(
-        url,
-        json=body,
-        headers={"Authorization": f"Bearer {pat.get_secret_value()}"},
+    response = api.client.post(
+        f"{api.auth_url}{path}",
+        json=body.model_dump(mode="json"),
+        headers={"Authorization": f"Bearer {api.pat.get_secret_value()}"},
         timeout=HTTP_TIMEOUT_SECONDS,
     )
     if response.is_error:
-        msg = f"Zitadel POST {urlsplit(url).path}: HTTP {response.status_code}"
+        msg = f"Zitadel POST {path}: HTTP {response.status_code}"
         raise ViewerApiError(msg)
-    return response.json()
+    try:
+        return answer.model_validate_json(response.content)
+    except ValidationError as err:
+        msg = f"Zitadel POST {path}: the answer does not match {answer.__name__}"
+        raise ViewerAnswerError(msg) from err
 
 
 def _has_login(secrets_file: Path) -> bool:
@@ -110,27 +200,28 @@ def ensure_viewer(client: httpx.Client, auth_url: str, admin_pat: SecretStr, sec
 
     Raises:
         ViewerApiError: Zitadel refused a call.
+        ViewerAnswerError: Zitadel answered with an unexpected shape.
     """
-    search = {"queries": [{"userNameQuery": {"userName": VIEWER_USERNAME, "method": EXACT_MATCH}}]}
-    found = _post(client, f"{auth_url}/v2/users", admin_pat, search).get("result") or []
+    api = _ZitadelApi(client, auth_url, admin_pat)
+    search = _SearchBody(queries=[_SearchQuery(userNameQuery=_UserNameQuery(userName=VIEWER_USERNAME))])
+    found = _post(api, "/v2/users", search, _SearchAnswer).result
     if found and _has_login(secrets_file):
         logger.info("The viewer %s exists and its file stays.", VIEWER_USERNAME)
         return
     password = SecretStr(generate_password())
-    new_password = {"password": password.get_secret_value(), "changeRequired": False}
+    new_password = _PasswordBody(password=password)
     if found:
-        user_id = found[0]["userId"]
-        _post(client, f"{auth_url}/v2/users/{user_id}/password", admin_pat, {"newPassword": new_password})
+        user_id = found[0].userId
+        _post(api, f"/v2/users/{user_id}/password", _SetPasswordBody(newPassword=new_password), _EmptyAnswer)
     else:
         domain = (urlsplit(auth_url).hostname or "").removeprefix("auth.")
-        body = {
-            "username": VIEWER_USERNAME,
-            "profile": _ProfileBody().model_dump(),
-            "email": {"email": f"{VIEWER_USERNAME}@{domain}", "isVerified": True},
-            "password": new_password,
-        }
-        user_id = _post(client, f"{auth_url}/v2/users/human", admin_pat, body)["userId"]
-    _post(client, f"{auth_url}/v2/users/{user_id}/mfa_init_skipped", admin_pat, {})
+        body = _CreateUserBody(
+            username=VIEWER_USERNAME,
+            email=_EmailBody(email=f"{VIEWER_USERNAME}@{domain}"),
+            password=new_password,
+        )
+        user_id = _post(api, "/v2/users/human", body, _CreatedAnswer).userId
+    _post(api, f"/v2/users/{user_id}/mfa_init_skipped", _EmptyBody(), _EmptyAnswer)
     _write_secrets(secrets_file, password)
     logger.info("The viewer %s is ready.", VIEWER_USERNAME)
 
