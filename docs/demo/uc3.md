@@ -143,7 +143,8 @@ SRDP_PAD_D_UC3=1 SRDP_UC3_RUNNER=beelink uv run pytest tests/integration/test_uc
 Het dashboard `Pad D: API gateway` op `https://<domein>/grafana/` toont de leveringen van UC3 in drie panels.
 De sectie "Monitoring" in `docs/demo/api-gateway.md` beschrijft het dashboard.
 Prometheus schraapt de metrics van `uc3-camel` over het netwerk `uc3-metrics`.
-Dat netwerk heeft alleen `prometheus` en `uc3-camel` als lid, dus Prometheus ziet geen Kafka, Postgres of SFTP.
+Dat netwerk voegt alleen `uc3-camel` toe aan wat Prometheus bereikt.
+Prometheus bereikt daarom via dit netwerk geen Kafka, geen Postgres van UC3 en geen SFTP.
 
 De panels gebruiken deze betekenissen.
 

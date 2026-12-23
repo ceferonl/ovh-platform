@@ -214,6 +214,14 @@ def test_dashboard_shows_uc3_delivery_time() -> None:
     expr = panel_exprs()["UC3 delivery time (mean)"]
     assert "uc3_delivery_duration_seconds_sum" in expr
     assert "uc3_delivery_duration_seconds_count" in expr
+    assert expr.index("_sum") < expr.index("/") < expr.index("_count")
+
+
+def test_uc3_panels_filter_on_scrape_job() -> None:
+    """Every UC3 panel selects the series of the uc3-camel scrape job."""
+    exprs = panel_exprs()
+    for title in ("UC3 deliveries", "UC3 delivery time (mean)", "UC3 dead letters"):
+        assert 'job="uc3-camel"' in exprs[title], title
 
 
 def test_dashboard_shows_uc3_dead_letters() -> None:

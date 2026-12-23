@@ -69,9 +69,10 @@ Het dashboard heeft zes panels.
 | `UC3 delivery time (mean)` | de gemiddelde doorlooptijd van een levering over 5 minuten |
 | `UC3 dead letters` | het totaal aan dead letters sinds de start van `uc3-camel` |
 
+De betekenis van de drie UC3-panels staat in `docs/demo/uc3.md`, in de sectie "Monitoring".
+
 De gateway geeft de responstijd als samenvatting zonder histogramklassen.
 Het panel kan daarom alleen het gemiddelde tonen en geen percentielen.
-De drie UC3-panels staan in `docs/demo/uc3.md`, in de sectie "Monitoring".
 Het dashboard leidt de API-versie af uit het pad van de aanroep.
 Een pad onder `/oeapi` is versie 1 en een pad onder `/v2/oeapi` is versie 2.
 
@@ -86,7 +87,7 @@ Zo wek je fouten op voor het panel `Errors per status code`.
 De screenshot toont het dashboard op de Beelink op 2026-12-23, na verkeer met een 200, een 401 en een 429 op beide versies.
 De lijnen van `oeapi-v1` en `oeapi-v2` vallen samen, want beide versies kregen hetzelfde verkeer.
 
-![Het dashboard Pad D: API gateway met de drie panels](../images/pad-d-api-gateway.png)
+![Het dashboard Pad D: API gateway met de drie gateway-panels](../images/pad-d-api-gateway.png)
 
 Na een herstart van de gateway verschijnen de eerste aanroepen per pad en statuscode niet in de panels.
 De gateway maakt een reeks pas bij de eerste aanroep, dus Prometheus ziet in die reeks geen toename.

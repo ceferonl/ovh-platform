@@ -264,7 +264,12 @@ docker run --rm --network srdp-monitoring docker.io/curlimages/curl@sha256:7e445
 ```
 
 Het target met `scrapeUrl` `http://uc3-camel:9876/observe/metrics` moet `health` `up` tonen.
-De reeksen `uc3_deliveries_total`, `uc3_dead_letters_total` en `uc3_delivery_duration_seconds` staan er ook voor de eerste levering, met waarde 0.
+De reeksen `uc3_deliveries_total`, `uc3_dead_letters_total` en `uc3_delivery_duration_seconds_count` staan er ook voor de eerste levering, met waarde 0.
+Haal de reeks `uc3_deliveries_total` op met dezelfde curl-container.
+
+```bash
+docker run --rm --network srdp-monitoring docker.io/curlimages/curl@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c -s 'http://prometheus:9090/api/v1/query?query=uc3_deliveries_total'
+```
 
 #### Gemeten geheugen van uc3-camel
 
