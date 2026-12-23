@@ -391,11 +391,92 @@ def test_run_rejects_unknown_target(tmp_path: Path) -> None:
     assert "not found" not in result.stderr
 
 
-def test_run_stubs_later_targets(tmp_path: Path) -> None:
-    """The targets of the live phase fail with 'not implemented' until they exist."""
-    result = run_just("kafka-spike-run", "managed", env={**os.environ, "HOME": str(tmp_path)})
+@pytest.mark.parametrize("target", ["managed", "vm", "probe-start", "probe-stop"])
+def test_run_accepts_live_targets(tmp_path: Path, target: str) -> None:
+    """Every live target passes the name check and then needs the spike secrets."""
+    result = run_just("kafka-spike-run", target, env={**os.environ, "HOME": str(tmp_path)})
     assert result.returncode == 1
-    assert "target managed not implemented" in result.stderr
+    assert "not implemented" not in result.stderr
+    assert "unknown target" not in result.stderr
+    assert "not found" in result.stderr
+
+
+def test_managed_connector_uses_managed_prefix() -> None:
+    """The managed connector writes to spike.hr-cdc-managed and requires TLS to Postgres."""
+    config = json.loads((SPIKE_DOCS / "connector-managed.json").read_text())
+    assert config["topic.prefix"] == "spike.hr-cdc-managed"
+    assert config["database.sslmode"] == "require"
+    assert config["database.password"] == "@PASSWORD@"
+    assert config["slot.name"] == "@SLOT@"
+    local = json.loads((SPIKE_DOCS / "connector-local.json").read_text())
+    assert set(config) - set(local) == {"database.sslmode"}
+    assert set(local) <= set(config)
+
+
+def test_managed_body_goes_through_stdin() -> None:
+    """kafka-spike-run sends the connector body with the password through stdin."""
+    shown = run_just("--show", "kafka-spike-run").stdout
+    assert re.search(r"_kafka-spike-api POST \S+ -", shown)
+    assert "--arg password" not in shown
+
+
+def test_redact_masks_password_fields(tmp_path: Path) -> None:
+    """Redact replaces the value of a password field with <redacted>."""
+    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg.mkdir(parents=True)
+    (cfg / "ovhcloud-dev.secrets").write_text("TF_VAR_service_name=dev-project\n")
+    (cfg / "ovhcloud-kafka-spike.secrets").write_text(
+        "TF_VAR_service_name=demo-project\nTF_VAR_client_cidr=192.0.2.1/32\n"
+    )
+    prelude = run_just("--evaluate", "_kafka_spike_prelude").stdout
+    env = {**os.environ, "HOME": str(tmp_path)}
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", f"{prelude}\nredact"],  # noqa: S607
+        input='{"database.password": "s3cr3t", "name": "x"}\n',
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "s3cr3t" not in result.stdout
+    assert '"database.password": "<redacted>"' in result.stdout
+    assert '"name": "x"' in result.stdout
+
+
+def test_probe_start_refuses_old_connectors() -> None:
+    """probe-start lists GET /connectors after RUNNING, and the trap deletes the connector unless the probe runs on."""
+    shown = run_just("--show", "kafka-spike-run").stdout
+    assert "connect_rest GET /connectors" in shown
+    assert 'connect_rest DELETE "/connectors/$1"' in shown
+    assert 'connector_delete "spike-local-$run"' in shown
+    assert "keep" in shown
+
+
+def test_probe_stop_signals_producer_first() -> None:
+    """probe-stop stops the producer, and waits for it, before it stops the consumers."""
+    shown = run_just("--show", "kafka-spike-run").stdout
+    produce = shown.index("kill --signal TERM kafka-spike-probe-produce")
+    wait = shown.index("docker wait kafka-spike-probe-produce")
+    consume = shown.index("kill --signal TERM kafka-spike-probe-consume")
+    assert produce < wait < consume
+    assert "docker stop" not in shown
+
+
+def test_managed_catalog_and_admin_fallback() -> None:
+    """The managed target reads the connector catalog and resets the admin password only after permission denied."""
+    shown = run_just("--show", "kafka-spike-run").stdout
+    assert "Debezium PostgreSQL not in catalog" in shown
+    assert "capabilities/connector" in shown
+    assert "credentials/reset" in shown
+    assert "permission denied" in shown
+    assert "GRANT SELECT ON employee TO spike_cdc" in shown
+    assert "--no-deps -e PGPASSWORD --entrypoint psql source" in shown
+
+
+def test_files_write_pg_id() -> None:
+    """_kafka-spike-files writes the Postgres service ID that the admin fallback needs."""
+    assert "PG_ID:pg_id" in run_just("--show", "_kafka-spike-files").stdout
 
 
 def test_camel_ssl_is_set_by_system_properties() -> None:

@@ -1292,7 +1292,7 @@ _kafka-spike-files:
 		quoted BOOTSTRAP "$bootstrap"
 		quoted KEYSTORE_PASSWORD "$keystore_password"
 		quoted LOCAL_PG_PASSWORD "$local_pg"
-		for pair in PG_HOST:pg_host PG_PORT:pg_port PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
+		for pair in PG_HOST:pg_host PG_PORT:pg_port PG_ID:pg_id PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
 			v=$(val "${pair#*:}")
 			[ -z "$v" ] || quoted "${pair%%:*}" "$v"
 		done
@@ -1380,7 +1380,7 @@ kafka-spike-run target:
 	target={{quote(target)}}
 	case "$target" in
 		local) ;;
-		managed|vm|probe-start|probe-stop) echo "target $target not implemented" >&2; exit 1;;
+		managed|vm|probe-start|probe-stop) ;;
 		*) echo "unknown target '$target', use local, managed, vm, probe-start or probe-stop" >&2; exit 1;;
 	esac
 	{{_kafka_spike_prelude}}
@@ -1389,6 +1389,10 @@ kafka-spike-run target:
 	[ -f "$dir/spike.env" ] || { echo "$dir/spike.env not found, run kafka-spike-apply" >&2; exit 1; }
 	docker image inspect kafka-spike/connect:dev kafka-spike/camel:dev > /dev/null 2>&1 || { echo "images missing, run just kafka-spike-build" >&2; exit 1; }
 	run=$(date -u +%Y%m%d%H%M%S)
+	if [ "$target" = probe-stop ]; then
+		run=$(cat "$logs/probe.run" 2>/dev/null || true)
+		[ -n "$run" ] || { echo "$logs/probe.run not found, run probe-start first" >&2; exit 1; }
+	fi
 	export KAFKA_SPIKE_RUN_ID="$run"
 	log="$logs/run-$target-$run.log"
 	dc() { docker compose -f "$compose" --env-file "$dir/spike.env" "$@"; }
@@ -1404,9 +1408,19 @@ kafka-spike-run target:
 		else
 			failed=1; last=1
 			printf 'FAILED %s\n%s\n--- last 50 lines of connect\n' "$name" "$out"
-			dc logs --no-color --tail 50 connect 2>&1 || true
+			fail_context
 		fi
 	}
+	# fail_context: show the log of the local Connect worker; the remote targets have no local worker.
+	fail_context() { dc logs --no-color --tail 50 connect 2>&1 || true; }
+	# State of the run that a step keeps for the trap. A step runs in a subshell, so a variable would be lost.
+	state=$(mktemp)
+	st_set() { printf '%s=%s\n' "$1" "$2" >> "$state"; }
+	st_get() { sed -n "s/^$1=//p" "$state" | tail -n 1; }
+	# envval KEY: read KAFKA_SPIKE_<KEY> from spike.env without exporting it.
+	envval() { sed -n "s/^KAFKA_SPIKE_$1='\(.*\)'\$/\1/p" "$dir/spike.env"; }
+	base="/cloud/project/$TF_VAR_service_name"
+	connect_base() { printf '%s/database/kafkaConnect/%s' "$base" "$(envval CONNECT_ID)"; }
 	# connector_put NAME: create the connector from connector-local.json with a slot named after the run.
 	connector_put() {
 		local out
@@ -1438,10 +1452,19 @@ kafka-spike-run target:
 		printf '%s\n' "$out" | tail -n 20
 		grep -q "CAMEL-SPIKE received spike-$run" <<< "$out"
 	}
-	# One EXIT trap, in this order: delete the connector, stop the project, remove the bearer header file of the prelude.
+	# One EXIT trap, in this order: delete the connector, stop the project, remove the state and the bearer header file of the prelude.
+	# A probe-start that succeeded sets keep, so the probe goes on until probe-stop.
 	cleanup() {
-		{ connector_delete "spike-local-$run"; dc down -v || true; } 2>&1 | redact | tee -a "$log" || true
-		rm -f "$hdr"
+		if [ "$(st_get keep)" != 1 ]; then
+			{
+				case "$target" in
+					managed|vm) [ -z "$(st_get mconn)" ] || api DELETE "$(connect_base)/connector/$(st_get mconn)" || true;;
+					*) connector_delete "spike-local-$run";;
+				esac
+				dc down -v || true
+			} 2>&1 | redact | tee -a "$log" || true
+		fi
+		rm -f "$hdr" "$state"
 	}
 	trap cleanup EXIT
 	# chain_step NAME CMD...: like step, but print SKIPPED NAME when the previous step of the chain failed.
@@ -1449,21 +1472,188 @@ kafka-spike-run target:
 	chain_step() {
 		if [ "$last" = 0 ]; then step "$@"; else printf 'SKIPPED %s\n' "$1"; fi
 	}
-	run_local() {
-		echo "run $run, target $target"
+	# start_local: the local Postgres and Connect with the connector, up to RUNNING.
+	start_local() {
 		step "cost" just kafka-spike-cost
 		last=0
 		chain_step "compose up" dc up -d --wait source connect
 		chain_step "connector put" connector_put "spike-local-$run"
 		chain_step "connector running" connector_wait "spike-local-$run" 180
+	}
+	run_local() {
+		echo "run $run, target $target"
+		start_local
 		chain_step "source update" source_update
 		chain_step "cdc read" cdc_read spike.hr-cdc.public.employee
 		step "python event" dc --profile run run --rm -T runner event
 		step "camel roundtrip" camel_roundtrip
 		return "$failed"
 	}
+	# remote_psql HOST PORT DB USER SSLMODE PSQL_ARGS...: run psql in the source image against a remote Postgres. PGPASSWORD comes from the caller.
+	remote_psql() {
+		local conn="host=$1 port=$2 dbname=$3 user=$4 sslmode=$5"; shift 5
+		dc run --rm -T --no-deps -e PGPASSWORD --entrypoint psql source "$conn" -v ON_ERROR_STOP=1 "$@"
+	}
+	# admin_script: reset the password of the admin user of the managed Postgres and run source.sql as that user.
+	admin_script() {
+		local pg_id id rec name="" apw env_new
+		pg_id=$(envval PG_ID)
+		[ -n "$pg_id" ] || { echo "KAFKA_SPIKE_PG_ID missing in spike.env, run kafka-spike-apply" >&2; return 1; }
+		for id in $(api GET "$base/database/postgresql/$pg_id/user" | jq -r '.[]'); do
+			rec=$(api GET "$base/database/postgresql/$pg_id/user/$id")
+			if [ "$(jq -r '.isAdmin' <<< "$rec")" = true ]; then name=$(jq -r '.username' <<< "$rec"); break; fi
+		done
+		[ -n "$name" ] || { echo "no admin user in the user list of $pg_id" >&2; return 1; }
+		apw=$(api POST "$base/database/postgresql/$pg_id/user/$id/credentials/reset" | jq -r '.password // empty')
+		[ -n "$apw" ] || { echo "credentials/reset returned no password" >&2; return 1; }
+		case "$apw" in *"'"*) echo "admin password contains a single quote" >&2; return 1;; esac
+		env_new=$(mktemp "$dir/spike.env.XXXXXX")
+		{ grep -v '^KAFKA_SPIKE_PG_ADMIN_PASSWORD=' "$dir/spike.env" || true; printf "KAFKA_SPIKE_PG_ADMIN_PASSWORD='%s'\n" "$apw"; } > "$env_new"
+		mv "$env_new" "$dir/spike.env"
+		st_set sqluser "$name"
+		PGPASSWORD=$apw remote_psql "$pg_host" "$pg_port" "$pg_db" "$name" "$pg_ssl" -f /docker-entrypoint-initdb.d/source.sql
+		PGPASSWORD=$apw remote_psql "$pg_host" "$pg_port" "$pg_db" "$name" "$pg_ssl" -c "GRANT SELECT ON employee TO spike_cdc"
+	}
+	# remote_source: run source.sql as the CDC user; on permission denied print the error and retry as the admin user.
+	remote_source() {
+		local out
+		if out=$(PGPASSWORD=$pg_pw remote_psql "$pg_host" "$pg_port" "$pg_db" "$pg_user" "$pg_ssl" -f /docker-entrypoint-initdb.d/source.sql 2>&1); then
+			printf '%s\n' "$out"
+			return 0
+		fi
+		printf '%s\n' "$out"
+		grep -qi 'permission denied' <<< "$out" || return 1
+		echo "permission denied for $pg_user, retry as the admin user"
+		admin_script
+	}
+	# catalog_pick: print the connector catalog of the managed Connect and keep the ID of the Debezium PostgreSQL source.
+	catalog_pick() {
+		local id rows="" pick
+		for id in $(api GET "$(connect_base)/capabilities/connector" | jq -r '.[]'); do
+			rows+=$(api GET "$(connect_base)/capabilities/connector/$id" | jq -c '{id, name, version, type, latest}')$'\n'
+		done
+		jq -r '[.id, .name, .version, .type] | join(" ")' <<< "$rows"
+		pick=$(jq -rs 'map(select((.name | ascii_downcase | contains("debezium")) and (.name | ascii_downcase | contains("postgres")))) | (map(select(.latest)) + .)[0].id // empty' <<< "$rows")
+		if [ -z "$pick" ]; then
+			echo "Debezium PostgreSQL not in catalog"
+			st_set nocatalog 1
+			return 3
+		fi
+		st_set catalog "$pick"
+	}
+	# connector_body: the creation body of the managed connector. The password goes through the environment of jq, not its arguments.
+	connector_body() {
+		PW=$pg_pw jq -c --arg name "spike-$label-$run" --arg cid "$(st_get catalog)" --arg host "$pg_host" --arg port "$pg_port" --arg db "$pg_db" --arg user "$pg_user" --arg ssl "$pg_ssl" --arg slot "spike_${label}_$run" \
+			'{name: $name, connectorId: $cid, configuration: (with_entries(.value |= (gsub("@HOST@"; $host) | gsub("@PORT@"; $port) | gsub("@DB@"; $db) | gsub("@USER@"; $user) | gsub("@PASSWORD@"; env.PW) | gsub("@SLOT@"; $slot))) | .["database.sslmode"] = $ssl)}' \
+			"$spike_dir/connector-managed.json"
+	}
+	# managed_connector_create: create the connector on the managed Connect; the body, with the password, goes through stdin.
+	managed_connector_create() {
+		local resp
+		resp=$(connector_body | just _kafka-spike-api POST "$(connect_base)/connector" -) || { printf '%s\n' "$resp"; return 1; }
+		printf '%s\n' "$resp"
+		st_set mconn "$(jq -r '.id // empty' <<< "$resp")"
+		[ -n "$(st_get mconn)" ]
+	}
+	# managed_status: the status of the managed connector and of its tasks, with the trace of a failed task.
+	managed_status() {
+		local tasks="" t
+		for t in $(api GET "$(connect_base)/connector/$(st_get mconn)/task" | jq -r '.[]'); do
+			tasks+=$(api GET "$(connect_base)/connector/$(st_get mconn)/task/$t" | jq -c .)$'\n'
+		done
+		api GET "$(connect_base)/connector/$(st_get mconn)" | jq -c --argjson tasks "$(jq -sc . <<< "$tasks")" '{name, status, tasks: $tasks}'
+	}
+	# managed_wait SECONDS: wait until the managed connector and every task report RUNNING.
+	managed_wait() {
+		local waited=0 out
+		while [ "$waited" -lt "$1" ]; do
+			out=$(managed_status 2>&1 || true)
+			if jq -e '.status == "RUNNING" and (.tasks | length > 0) and all(.tasks[]; .status == "RUNNING")' <<< "$out" > /dev/null 2>&1; then printf '%s\n' "$out"; return 0; fi
+			sleep 5; waited=$((waited + 5))
+		done
+		printf 'connector spike-%s-%s not RUNNING after %s s\n%s\n' "$label" "$run" "$1" "$out"
+		return 1
+	}
+	# remote_update: change one row in the remote source, as the user that created the tables.
+	remote_update() {
+		local u=$pg_user p=$pg_pw a
+		a=$(st_get sqluser)
+		if [ -n "$a" ]; then u=$a; p=$(envval PG_ADMIN_PASSWORD); fi
+		PGPASSWORD=$p remote_psql "$pg_host" "$pg_port" "$pg_db" "$u" "$pg_ssl" -c "UPDATE employee SET unit = 'HR-$run' WHERE id = 2"
+	}
+	# run_remote: the connector on the managed Connect, with the managed Postgres (managed) or the Postgres on the VM (vm) as source.
+	run_remote() {
+		local vm_ip
+		label=$target
+		pg_db=spike pg_user=spike_cdc pg_ssl=require
+		pg_host=$(envval PG_HOST) pg_port=$(envval PG_PORT) pg_pw=$(envval PG_PASSWORD)
+		if [ "$target" = vm ]; then
+			vm_ip=$(api GET "$base/instance/$(envval VM_ID)" | jq -r '[.ipAddresses[] | select(.type == "public" and .version == 4)][0].ip // empty') || vm_ip=""
+			[ -n "$vm_ip" ] || { echo "no public IPv4 for KAFKA_SPIKE_VM_ID" >&2; return 1; }
+			pg_host=$vm_ip pg_port=5432 pg_db=hr pg_user=postgres pg_ssl=disable pg_pw=$(envval VM_PG_PASSWORD)
+		fi
+		fail_context() { :; }
+		echo "run $run, target $target"
+		step "cost" just kafka-spike-cost
+		last=0
+		[ "$target" = vm ] || chain_step "source script" remote_source
+		chain_step "connector catalog" catalog_pick
+		chain_step "connector create" managed_connector_create
+		chain_step "connector running" managed_wait 300
+		chain_step "source update" remote_update
+		chain_step "cdc read" dc --profile run run --rm -T runner cdc --topic spike.hr-cdc-managed.public.employee --unit "HR-$run" --timeout 180
+		[ "$(st_get nocatalog)" != 1 ] || return 3
+		return "$failed"
+	}
+	# run_probe_start: the local connector up to RUNNING, then the probe containers. The project stays up for probe-stop.
+	run_probe_start() {
+		local list others
+		echo "run $run, target $target"
+		start_local
+		[ "$failed" = 0 ] || return 1
+		list=$(connect_rest GET /connectors | tail -n 1)
+		others=$(jq -r --arg n "spike-local-$run" '.[] | select(. != $n)' <<< "$list")
+		if [ -n "$others" ]; then
+			printf 'other connectors on the worker, they give double CDC events: %s\n' "$list"
+			return 1
+		fi
+		printf '%s\n' "$run" > "$logs/probe.run"
+		last=0
+		chain_step "start consume" dc --profile run run -d --name kafka-spike-probe-consume runner consume
+		chain_step "start cdc-count" dc --profile run run -d --name kafka-spike-probe-cdc runner cdc-count --topic spike.hr-cdc.public.employee
+		chain_step "start produce" dc --profile run run -d --name kafka-spike-probe-produce runner produce
+		chain_step "start probe_tick" dc exec -d source psql -U postgres -d hr -c "CALL probe_tick('$run')"
+		[ "$failed" = 0 ] || return 1
+		st_set keep 1
+		echo "probe $run started"
+	}
+	# last_line CONTAINER: the last stdout line of a container, the result line of spike.py.
+	last_line() { docker logs "$1" 2>/dev/null | tail -n 1; }
+	# summary SENT_LINE RECEIVED_LINE: the summary of one sent and one received line.
+	summary() { printf '%s\n%s\n' "$1" "$2" | dc --profile run run --rm -T runner summarize 2>/dev/null | tail -n 1; }
+	# run_probe_stop: stop the probe, print the loss of the Kafka probe and of the CDC probe, then the trap removes the project.
+	run_probe_stop() {
+		local row_seq
+		echo "run $run, target $target"
+		# produce flushes for up to 30 s after SIGTERM, so send SIGTERM and wait; the 10 s grace of a stop would cut it.
+		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && docker wait kafka-spike-probe-produce'
+		step "probe_stop" dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "INSERT INTO probe_stop (run_id) VALUES ('$run')"
+		sleep 60
+		step "stop consume" bash -c 'docker kill --signal TERM kafka-spike-probe-consume && docker wait kafka-spike-probe-consume'
+		step "stop cdc-count" bash -c 'docker kill --signal TERM kafka-spike-probe-cdc && docker wait kafka-spike-probe-cdc'
+		row_seq=$(dc exec -T source psql -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1")
+		printf 'probe: %s\n' "$(summary "$(last_line kafka-spike-probe-produce)" "$(last_line kafka-spike-probe-consume)")"
+		printf 'cdc: %s\n' "$(summary "$(jq -nc --argjson n "${row_seq:-0}" '{sent: $n, failed: []}')" "$(last_line kafka-spike-probe-cdc)")"
+		docker rm kafka-spike-probe-produce kafka-spike-probe-consume kafka-spike-probe-cdc > /dev/null 2>&1 || true
+		return "$failed"
+	}
 	case "$target" in
 		local) run_local 2>&1 | redact | tee "$log";;
+		managed|vm)
+			login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+			run_remote 2>&1 | redact | tee "$log";;
+		probe-start) run_probe_start 2>&1 | redact | tee "$log";;
+		probe-stop) run_probe_stop 2>&1 | redact | tee "$log";;
 	esac
 
 # Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy or kafka-spike-build) in its own user unit, outside the session
