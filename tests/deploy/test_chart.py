@@ -987,7 +987,13 @@ def chart_app_version() -> str:
 
 @pytest.mark.parametrize(
     "values_file",
-    ["values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-external-postgres.example.yaml"],
+    [
+        "values.yaml",
+        "values-prod.example.yaml",
+        "values-hhs.yaml",
+        "values-ovhcloud-hhs.yaml",
+        "values-external-postgres.example.yaml",
+    ],
 )
 def test_release_tags_follow_the_chart_app_version(values_file: str) -> None:
     """Subchart image tags cannot be templated, so the release script keeps them in step with appVersion."""
@@ -1549,6 +1555,7 @@ def test_hr_target_is_not_doubled() -> None:
 
 
 LOCAL_HHS = ("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-hhs.yaml")
+OVHCLOUD_HHS = ("values-prod.example.yaml", "values-hhs.yaml", "values-ovhcloud-hhs.yaml")
 HHS_HR = "srdp-dagster-user-deployments-hhs-hr"
 
 
@@ -1567,7 +1574,7 @@ def test_hhs_layer_keeps_cbs_example(base: tuple[str, ...], hhs: tuple[str, ...]
     assert find(render(*hhs), "Deployment", name)["spec"] == find(render(*base), "Deployment", name)["spec"]
 
 
-@pytest.mark.parametrize("files", [HHS, LOCAL_HHS])
+@pytest.mark.parametrize("files", [HHS, LOCAL_HHS, OVHCLOUD_HHS])
 def test_hhs_hr_env_contract(files: tuple[str, ...]) -> None:
     """hhs-hr gets the DSN after its password, the ODS writer and a dlt dir."""
     deployment = find(render(*files), "Deployment", HHS_HR)
@@ -1575,7 +1582,8 @@ def test_hhs_hr_env_contract(files: tuple[str, ...]) -> None:
     env = {e["name"]: e for e in container["env"]}
     names = [e["name"] for e in container["env"]]
     assert names.index("HR_SOURCE_PASSWORD") < names.index("HR_SOURCE_DSN")
-    assert env["HR_SOURCE_DSN"]["value"] == "postgresql://hr:$(HR_SOURCE_PASSWORD)@db-postgresql:5432/hr"
+    host = "db-postgresql-primary" if files == OVHCLOUD_HHS else "db-postgresql"
+    assert env["HR_SOURCE_DSN"]["value"] == f"postgresql://hr:$(HR_SOURCE_PASSWORD)@{host}:5432/hr"
     assert env["ODS_PG_USER"]["value"] == "ods_writer"
     assert env["ODS_PG_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "srdp-ods-pg-writer"
     assert env["DLT_DATA_DIR"]["value"] == "/var/lib/dlt"
@@ -1591,7 +1599,7 @@ def test_hhs_secrets_are_in_secrets_toml() -> None:
     assert refs <= GENERATED, refs - GENERATED
 
 
-@pytest.mark.parametrize("files", [HHS, LOCAL_HHS])
+@pytest.mark.parametrize("files", [HHS, LOCAL_HHS, OVHCLOUD_HHS])
 def test_hhs_hr_security_matches_cbs_example(files: tuple[str, ...]) -> None:
     """The hhs-hr pod and container run with the security context of cbs-example."""
     manifests = render(*files)
@@ -1600,6 +1608,49 @@ def test_hhs_hr_security_matches_cbs_example(files: tuple[str, ...]) -> None:
     assert hhs["securityContext"] == cbs["securityContext"]
     assert hhs["containers"][0]["securityContext"] == cbs["containers"][0]["securityContext"]
     assert hhs["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True
+
+
+def test_ovhcloud_hhs_mounts_no_ducklake_volume() -> None:
+    """On pad B no pod and no run pod config names the ducklake-data volume."""
+    manifests = render(*OVHCLOUD_HHS)
+    assert not [
+        m for m in manifests if m["kind"] == "PersistentVolumeClaim" and m["metadata"]["name"] == "ducklake-data"
+    ]
+    for name, spec in pod_specs(manifests):
+        assert "ducklake-data" not in claims(spec.get("volumes")), name
+        mounts = {m["name"] for c in containers(spec) for m in c.get("volumeMounts", [])}
+        assert "ducklake-data" not in mounts, name
+    assert "ducklake-data" not in json.dumps(run_pod_k8s_config(manifests))
+    hhs_hr = find(manifests, "Deployment", HHS_HR)["spec"]["template"]["spec"]["containers"][0]
+    context = next(e["value"] for e in hhs_hr["env"] if e["name"] == "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT")
+    assert "ducklake-data" not in context
+
+
+def test_ovhcloud_hhs_uses_primary_host() -> None:
+    """Every Postgres host in the HHs pods on pad B is db-postgresql-primary."""
+    manifests = render(*OVHCLOUD_HHS)
+    host_names = {"DUCKLAKE_PG_HOST", "ODS_PG_HOST", "PGHOST"}
+    for name in (HHS_HR, "api"):
+        spec = find(manifests, "Deployment", name)["spec"]["template"]["spec"]
+        hosts = {e["value"] for c in containers(spec) for e in c.get("env", []) if e["name"] in host_names}
+        assert hosts == {"db-postgresql-primary"}, name
+    seed = find(manifests, "Job", "hr-source-seed")["spec"]["template"]["spec"]["containers"][0]
+    dsn = next(e["value"] for e in seed["env"] if e["name"] == "HR_SOURCE_DSN")
+    assert "@db-postgresql-primary:5432/hr" in dsn
+    assert "db-postgresql:" not in json.dumps(manifests)
+
+
+def test_ovhcloud_hhs_keeps_prod_cbs_example() -> None:
+    """The overlay leaves the cbs-example pod spec of the prod example as it was."""
+    name = "srdp-dagster-user-deployments-cbs-example"
+    overlay = find(render(*OVHCLOUD_HHS), "Deployment", name)["spec"]
+    assert overlay == find(render("values-prod.example.yaml"), "Deployment", name)["spec"]
+
+
+def test_ovhcloud_hhs_overlay_has_release_tag() -> None:
+    """The hhs-hr tag line carries the hhs-release-tag marker."""
+    text = (CHART_DIR / "values-ovhcloud-hhs.yaml").read_text()
+    assert text.count("# hhs-release-tag") == 1
 
 
 def test_oeapi_env_is_off_by_default(local: list[Manifest]) -> None:
