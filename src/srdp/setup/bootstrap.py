@@ -90,6 +90,7 @@ class SetupSettings(BaseSettings):
     pg_host: str = Field(default="postgres")
     pg_port: int = Field(default=5432)
     pg_user: str = Field(default="postgres")
+    pg_database: str = Field(default="postgres", min_length=1)
     pg_password: SecretStr = Field(validation_alias="POSTGRES_PASSWORD")
     # The DuckLake data volume, when this deployment mounts it into setup (Compose does).
     data_dir: Path | None = Field(default=None)
@@ -235,7 +236,7 @@ def _connect_with_retry(
     settings: SetupSettings,
     max_attempts: int = CONNECT_ATTEMPTS,
     delay_seconds: float = CONNECT_RETRY_DELAY_SECONDS,
-    dbname: str = "postgres",
+    dbname: str | None = None,
 ) -> psycopg2.extensions.connection:
     """Connect to Postgres, retrying while it's still starting up.
 
@@ -249,7 +250,7 @@ def _connect_with_retry(
         settings: Superuser connection settings.
         max_attempts: How many times to try before giving up.
         delay_seconds: Delay between attempts.
-        dbname: The database to connect to. Role and database changes run in ``postgres``.
+        dbname: The database to connect to. Defaults to ``settings.pg_database``, where role and database changes run.
 
     Returns:
         An open connection.
@@ -262,7 +263,7 @@ def _connect_with_retry(
                 port=settings.pg_port,
                 user=settings.pg_user,
                 password=settings.pg_password.get_secret_value(),
-                dbname=dbname,
+                dbname=dbname if dbname is not None else settings.pg_database,
                 connect_timeout=CONNECT_TIMEOUT_SECONDS,
             )
         except psycopg2.OperationalError as exc:
