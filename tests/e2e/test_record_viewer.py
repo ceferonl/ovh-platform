@@ -104,11 +104,11 @@ def test_password_alphabet_needs_no_quoting() -> None:
 def test_existing_viewer_with_file_is_kept(tmp_path: Path) -> None:
     """With a user and a file, it changes nothing."""
     secrets_file = tmp_path / VIEWER_FILE
-    secrets_file.write_text("VIEWER_LOGIN_NAME=keep\n")
+    secrets_file.write_text("VIEWER_LOGIN_NAME=keep\nVIEWER_PASSWORD=kept-value\n")
     fake = FakeZitadel(existing=True)
     run(fake, secrets_file)
     assert fake.paths == ["/v2/users"]
-    assert secrets_file.read_text() == "VIEWER_LOGIN_NAME=keep\n"
+    assert secrets_file.read_text() == "VIEWER_LOGIN_NAME=keep\nVIEWER_PASSWORD=kept-value\n"
 
 
 def test_existing_viewer_without_file_resets(tmp_path: Path) -> None:
@@ -134,3 +134,20 @@ def test_api_error_hides_password(tmp_path: Path, caplog: pytest.LogCaptureFixtu
     assert password not in caplog.text
     assert ADMIN_PAT.get_secret_value() not in str(excinfo.value)
     assert not secrets_file.exists()
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["VIEWER_LOGIN_NAME=x\n", "VIEWER_PASSWORD=y\n", "VIEWER_LOGIN_NAME=x\nVIEWER_PASSWORD=\n", ""],
+)
+def test_file_without_valid_keys_is_rewritten(tmp_path: Path, content: str) -> None:
+    """A file that lacks a key or holds an empty value counts as missing, and the mode ends at 600."""
+    secrets_file = tmp_path / VIEWER_FILE
+    secrets_file.write_text(content)
+    secrets_file.chmod(0o644)
+    fake = FakeZitadel(existing=True)
+    run(fake, secrets_file)
+    password = fake.body(f"/v2/users/{USER_ID}/password")["newPassword"]["password"]
+    assert fake.paths[-1] == f"/v2/users/{USER_ID}/mfa_init_skipped"
+    assert secrets_file.read_text() == f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD={password}\n"
+    assert secrets_file.stat().st_mode & 0o777 == 0o600

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from secret_guard import read_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -80,9 +81,17 @@ def _post(client: httpx.Client, url: str, pat: SecretStr, body: dict) -> dict:
     return response.json()
 
 
+def _has_login(secrets_file: Path) -> bool:
+    """Tell whether the file holds a login name and a password."""
+    if not secrets_file.is_file():
+        return False
+    values = read_env_file(secrets_file)
+    return bool(values.get("VIEWER_LOGIN_NAME") and values.get("VIEWER_PASSWORD"))
+
+
 def _write_secrets(secrets_file: Path, password: SecretStr) -> None:
     """Write the login to a file that only the owner reads."""
-    secrets_file.parent.mkdir(parents=True, exist_ok=True)
+    secrets_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     content = f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD={password.get_secret_value()}\n"
     fd = os.open(secrets_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, SECRETS_FILE_MODE)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -104,7 +113,7 @@ def ensure_viewer(client: httpx.Client, auth_url: str, admin_pat: SecretStr, sec
     """
     search = {"queries": [{"userNameQuery": {"userName": VIEWER_USERNAME, "method": EXACT_MATCH}}]}
     found = _post(client, f"{auth_url}/v2/users", admin_pat, search).get("result") or []
-    if found and secrets_file.is_file():
+    if found and _has_login(secrets_file):
         logger.info("The viewer %s exists and its file stays.", VIEWER_USERNAME)
         return
     password = SecretStr(generate_password())
@@ -133,6 +142,7 @@ def main() -> int:
         The exit code.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    # pydantic-settings reads `domain` from SRDP_DOMAIN, so ty sees a missing argument.
     settings = ViewerSettings()  # ty: ignore[missing-argument]
     pat = SecretStr(settings.admin_pat_path.read_text(encoding="utf-8").strip())
     secrets_file = SECRETS_DIR.expanduser() / VIEWER_FILE
