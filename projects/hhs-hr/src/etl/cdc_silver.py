@@ -2,16 +2,25 @@
 """Silver layer of pad D: versions of the source rows from the Debezium change events."""
 
 import polars as pl
+import polars.selectors as cs
 
 from etl.cdc import CDC_KEYS, CHANGE_ORDER, DELETE_OP, OP_COLUMN, TS_COLUMN
 from etl.silver import (
     DELETED_AT_COLUMN,
+    EMPLOYMENT_REFERENCE_RULES,
     LOAD_COLUMNS,
+    RULE_COLUMN,
     SUPERSEDED_COLUMN,
+    VALID_VERSION_ORDER,
     SilverSplit,
     clean_employment_rows,
     clean_organisations,
     clean_persons,
+    employment_versions,
+    first_failed_rule,
+    latest_versions,
+    split_latest,
+    with_reference_columns,
 )
 from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA
 
@@ -25,6 +34,20 @@ SOURCE_SCHEMAS: dict[str, pl.Schema] = {
 MICROSECONDS_PER_MILLISECOND = 1000
 RANK_COLUMN = "_rank"
 CHANGED_AT_COLUMN = "_changed_at"
+UTC = "UTC"
+CODE_COLUMN = "code"
+PERSON_DELETED_AT_COLUMN = "_person_deleted_at"
+UNIT_DELETED_AT_COLUMN = "_unit_deleted_at"
+REFERENCE_VIOLATED_COLUMN = "_reference_violated"
+# A rejected version that the source deleted afterwards leaves the quarantine.
+SUPERSEDED_OR_DELETED = (pl.col(SUPERSEDED_COLUMN) | pl.col(DELETED_AT_COLUMN).is_not_null()).alias(SUPERSEDED_COLUMN)
+LINK_RULE_ORDER: tuple[str, ...] = (
+    "person_unknown",
+    "person_deleted",
+    "organisation_not_department",
+    "organisation_deleted",
+    "cost_centre_unknown",
+)
 
 
 def with_source_columns(changes: pl.DataFrame, table: str) -> pl.DataFrame:
@@ -83,7 +106,8 @@ def mark_deletions(split: SilverSplit, versions: pl.DataFrame) -> SilverSplit:
     """Carry the delete time of each version into a silver split.
 
     Args:
-        split: Output of a silver cleaning function on `versions`.
+        split: Output of a silver cleaning function on `versions`. Its rejected rows already carry
+            `DELETED_AT_COLUMN`, because the cleaning functions keep every column of `versions` there.
         versions: Output of `change_versions`.
 
     Returns:
@@ -92,10 +116,7 @@ def mark_deletions(split: SilverSplit, versions: pl.DataFrame) -> SilverSplit:
     """
     deletions = versions.select("_dlt_id", DELETED_AT_COLUMN)
     valid = split.valid.join(deletions, on="_dlt_id", how="left", maintain_order="left")
-    rejected = split.rejected.with_columns(
-        (pl.col(SUPERSEDED_COLUMN) | pl.col(DELETED_AT_COLUMN).is_not_null()).alias(SUPERSEDED_COLUMN)
-    )
-    return SilverSplit(valid=valid, rejected=rejected)
+    return SilverSplit(valid=valid, rejected=split.rejected.with_columns(SUPERSEDED_OR_DELETED))
 
 
 def _versions(changes: pl.DataFrame, table: str) -> pl.DataFrame:
@@ -141,3 +162,92 @@ def cdc_employments(changes: pl.DataFrame) -> SilverSplit:
     """
     versions = _versions(changes, "contract")
     return mark_deletions(clean_employment_rows(versions), versions)
+
+
+def current_deletions(valid: pl.DataFrame) -> pl.DataFrame:
+    """Find the persons or units that are deleted now.
+
+    Args:
+        valid: Valid silver rows of pad D with `primaryCode`, `DELETED_AT_COLUMN` and the columns of
+            `VALID_VERSION_ORDER`.
+
+    Returns:
+        Columns `code` and `DELETED_AT_COLUMN`, one row per code whose latest valid version in
+        `VALID_VERSION_ORDER` has a filled `DELETED_AT_COLUMN`.
+    """
+    coded = valid.with_columns(pl.col("primaryCode").struct.field(CODE_COLUMN).alias(CODE_COLUMN))
+    latest = latest_versions(coded, CODE_COLUMN, VALID_VERSION_ORDER)
+    return latest.filter(pl.col(DELETED_AT_COLUMN).is_not_null()).select(CODE_COLUMN, DELETED_AT_COLUMN)
+
+
+def _in_utc(frame: pl.DataFrame) -> pl.DataFrame:
+    """Convert every time-zone-aware datetime column to UTC."""
+    return frame.with_columns(cs.datetime(time_zone="*").dt.convert_time_zone(UTC))
+
+
+def _with_deletion(versions: pl.DataFrame, deletions: pl.DataFrame, code_column: str, alias: str) -> pl.DataFrame:
+    """Join the delete time of the referenced code onto each version as column `alias`."""
+    renamed = deletions.rename({CODE_COLUMN: code_column, DELETED_AT_COLUMN: alias})
+    return versions.join(renamed, on=code_column, how="left", maintain_order="left")
+
+
+def _before(deleted_at_column: str) -> pl.Expr:
+    """Build an expression that is true when `modified_at` is before the delete time, or there is none."""
+    return pl.col(deleted_at_column).is_null() | (pl.col("modified_at") < pl.col(deleted_at_column))
+
+
+def link_employments(
+    changes: pl.DataFrame, employments: pl.DataFrame, persons: pl.DataFrame, organisations: pl.DataFrame
+) -> SilverSplit:
+    """Check the references of the valid contract versions of pad D against persons and units.
+
+    Args:
+        changes: Bronze `hr_cdc_contract` rows.
+        employments: Valid silver contract rows of pad D, with `DELETED_AT_COLUMN`.
+        persons: Valid silver person rows of pad D, with `DELETED_AT_COLUMN`.
+        organisations: Valid silver unit rows of pad D, with `DELETED_AT_COLUMN`.
+
+    Returns:
+        As `valid`, the rows of `employments` without a violated rule of `EMPLOYMENT_REFERENCE_RULES`
+        and with a `modified_at` before the delete time of their person and unit. Their
+        `DELETED_AT_COLUMN` is the earliest of their own and those delete times. As `rejected`, every
+        contract version of `employments` that violates a rule of `LINK_RULE_ORDER`, as the columns of
+        `change_versions` plus `RULE_COLUMN` and `SUPERSEDED_COLUMN`. A rejected version is superseded
+        when its contract has a later version in `changes` or when its own `DELETED_AT_COLUMN` is filled.
+    """
+    employments, persons, organisations = (_in_utc(frame) for frame in (employments, persons, organisations))
+    versions = _versions(changes, "contract")
+    checked = with_reference_columns(employment_versions(versions), persons, organisations.drop(DELETED_AT_COLUMN))
+    checked = _with_deletion(checked, current_deletions(persons), "c_employee_id", PERSON_DELETED_AT_COLUMN)
+    checked = _with_deletion(checked, current_deletions(organisations), "c_org_unit_id", UNIT_DELETED_AT_COLUMN)
+    rules = {
+        **EMPLOYMENT_REFERENCE_RULES,
+        "person_deleted": pl.col(PERSON_DELETED_AT_COLUMN).is_not_null(),
+        "organisation_deleted": pl.col(UNIT_DELETED_AT_COLUMN).is_not_null(),
+    }
+    in_silver = pl.col("_dlt_id").is_in(employments["_dlt_id"].implode())
+    rule = pl.when(in_silver).then(first_failed_rule({name: rules[name] for name in LINK_RULE_ORDER}))
+    split = split_latest(checked.with_columns(rule.alias(RULE_COLUMN)), "c_contract_id")
+    rejected = split.rejected.with_columns(SUPERSEDED_OR_DELETED).select(
+        *versions.columns, RULE_COLUMN, SUPERSEDED_COLUMN
+    )
+    references_violated = pl.any_horizontal(expr.fill_null(value=False) for expr in EMPLOYMENT_REFERENCE_RULES.values())
+    links = checked.filter(in_silver).select(
+        "_dlt_id",
+        references_violated.alias(REFERENCE_VIOLATED_COLUMN),
+        PERSON_DELETED_AT_COLUMN,
+        UNIT_DELETED_AT_COLUMN,
+    )
+    valid = (
+        employments.join(links, on="_dlt_id", how="inner", maintain_order="left")
+        .filter(
+            ~pl.col(REFERENCE_VIOLATED_COLUMN) & _before(PERSON_DELETED_AT_COLUMN) & _before(UNIT_DELETED_AT_COLUMN)
+        )
+        .with_columns(
+            pl.min_horizontal(DELETED_AT_COLUMN, PERSON_DELETED_AT_COLUMN, UNIT_DELETED_AT_COLUMN).alias(
+                DELETED_AT_COLUMN
+            )
+        )
+        .select(employments.columns)
+    )
+    return SilverSplit(valid=valid, rejected=rejected)
