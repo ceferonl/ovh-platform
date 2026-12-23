@@ -175,7 +175,9 @@ Het dashboard `Pad D: API gateway` staat in `docs/demo/api-gateway.md`.
    podman ps --filter name=srdp-prometheus --filter name=srdp-grafana --format '{{.Names}} {{.Status}}'
    ```
 
-2. Open `https://<domein>/grafana/` in de browser en controleer dat het dashboard data toont.
+2. Stuur verkeer naar de gateway, want zonder aanroepen blijft het dashboard leeg.
+   Volg de stappen voor een 401 en een 429 in de sectie "Monitoring" van `docs/demo/api-gateway.md`.
+3. Open `https://<domein>/grafana/` in de browser en controleer dat het dashboard data toont.
 
 ### Gemeten geheugen
 

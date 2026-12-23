@@ -82,8 +82,8 @@ Na een herstart van de gateway verschijnen de eerste aanroepen per pad en status
 De gateway maakt een reeks pas bij de eerste aanroep, dus Prometheus ziet in die reeks geen toename.
 Herhaal stap 1 en 2 na de eerste scrape, zodat de panels de fouten tonen.
 
-De tabel bij "Een aanroep via de gateway" toont alle aanroepen en hun antwoorden.
-Prometheus heeft geen alerting en bewaart geen gegevens ouder dan 24 uur.
+Prometheus en Grafana hebben geen alerting.
+Prometheus bewaart geen gegevens ouder dan 24 uur.
 
 ## Beheer
 

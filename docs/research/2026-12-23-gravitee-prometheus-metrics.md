@@ -8,7 +8,7 @@ De stack `srdp-*` is niet geraakt.
 
 Keuze B.
 Gravitee 4.14.17 geeft per request een statuscode-label en een padlabel.
-In de scrape zonder gedeployde API stond geen label voor de API, en de live scrape in Task 5 moet dat bevestigen.
+De gateway geeft geen label voor de API, ook niet in de live scrape met beide API-versies gedeployd.
 Het dashboard leidt de API af uit het padlabel.
 De responstijd is een Micrometer-summary met alleen `_count`, `_sum` en `_max`, dus zonder `_bucket`-reeksen.
 
@@ -41,7 +41,7 @@ Er is dus geen terugval op een upstream-image nodig.
   Prometheus moet dus basic auth gebruiken, en voor productie hoort het wachtwoord uit een eigen secret te komen (`gravitee_services_core_http_authentication_users_admin`).
 - Zonder `gravitee_reporters_elasticsearch_enabled=false` probeert de gateway Elasticsearch op `localhost:9200` en blokkeert hij de Vert.x-event-loop (`Thread blocked`).
   De scrape bleef dan hangen.
-  De overlay zet die variabele al (`docker-compose.pad-d.yml:79`).
+  De overlay zet die variabele al in `docker-compose.pad-d.yml`.
 - Tijdens het opstarten (circa 35 seconden) geeft `/_node/health` status 500.
   Die requests staan als `code="500",path="/_node/health"` in de scrape.
 - Het padlabel is het ruwe pad, gemeten voor `/oeapi/x`.
@@ -51,21 +51,18 @@ Er is dus geen terugval op een upstream-image nodig.
 ## Wat faalt
 
 - De responstijd heeft geen `_bucket`-reeksen, dus `histogram_quantile` werkt niet.
-  Task 3 gebruikt `rate(..._sum)/rate(..._count)` voor de gemiddelde responstijd en `_max` voor de piek.
+  Het dashboard gebruikt `rate(..._sum)/rate(..._count)` voor de gemiddelde responstijd.
+  Geen panel gebruikt `_max`.
 - De metrics tellen ook requests naar de node-API zelf (`/_node/health`, `/_node/metrics/prometheus`).
   Het dashboard filtert daarom op de contextpaden `/oeapi` en `/v2/oeapi`.
 
-## Open controle: API-label
+## API-label
 
-De scrape draaide zonder gedeployde API.
-Dat er geen API-label bestaat, is dus niet bevestigd met een gedeployde API.
-In de scrape staat zonder API alleen `method`, `code` en `path` naast `application` en `instance`.
-Ik heb geen pagina uit de Gravitee-documentatie gelezen en kan de set van `services.metrics.labels` dus niet met een bron noemen.
-De configuratie in dit spike gebruikt `http_method`, `http_code` en `http_path`, en die drie kwamen alle drie terug in de scrape.
-Uit het geheugen noem ik ook `local` en `remote` als mogelijke waarden.
-Dat is niet geverifieerd.
-De live scrape in Task 5 op de Beelink-stack met de gedeployde API's `/oeapi` en `/v2/oeapi` bevestigt of er een API-label is.
-Staat daar toch een API-label, dan vervalt de afleiding uit `path` en wordt dat label `API_LABEL`.
+De spike draaide zonder gedeployde API.
+In die scrape stonden alleen `method`, `code` en `path` naast `application` en `instance`.
+De spike gebruikte de labels `http_method`, `http_code` en `http_path`, en alle drie kwamen terug in de scrape.
+De volledige set waarden van `services.metrics.labels` is niet in de documentatie van Gravitee nagekeken.
+Een live scrape op de Beelink-stack, met de gedeployde API's `/oeapi` en `/v2/oeapi`, moest laten zien of er toch een API-label is.
 
 ### Uitkomst van de live scrape
 
@@ -88,11 +85,11 @@ De aanroepen daarna verschijnen wel.
 
 Regel B: er is alleen een padlabel naast het statuslabel.
 Zet `labels` op `http_method`, `http_code`, `http_path`.
-Het dashboard leidt de API-versie af uit `path` met `label_replace` en de contextpaden `/oeapi` en `/v2/oeapi` (`scripts/gravitee_setup.py:68,74`).
+Het dashboard leidt de API-versie af uit `path` met `label_replace` en de contextpaden `/oeapi` en `/v2/oeapi` uit `VERSIONS` in `scripts/gravitee_setup.py`.
 `API_LABEL` is het afgeleide label `api`.
 
 Prometheus verankert de regex van `label_replace` al aan begin en eind.
-Task 3 gebruikt deze twee regels, in deze volgorde:
+Het dashboard gebruikt deze twee regels, in deze volgorde:
 
 ```text
 label_replace(<expr>, "api", "oeapi-v1", "path", "/oeapi(/.*)?")
@@ -101,19 +98,19 @@ label_replace(<expr>, "api", "oeapi-v2", "path", "/v2/oeapi(/.*)?")
 
 `/oeapi(/.*)?` komt niet overeen met `/v2/oeapi`, omdat de regex aan het begin verankerd is.
 Een pad buiten beide contexten, zoals `/_node/health` of `/`, krijgt geen label `api`.
-Het dashboard filtert op `api!=""`, zodat die requests niet meetellen.
+Het dashboard filtert daarom vooraf met de selector `path=~"/oeapi(/.*)?|/v2/oeapi(/.*)?"`, zodat die requests niet meetellen.
 Een `label_replace` zonder overeenkomst laat de reeks ongewijzigd, dus het filter is nodig.
 Het zeldzame pad `/oeapi` zonder vervolg valt onder de eerste regel.
 Pad C hoeft niet, dus `config/traefik/traefik.yml` blijft ongewijzigd.
 
-## Namen voor Task 2 en 3
+## Namen voor de overlay, het dashboard en de tests
 
 | Naam | Waarde |
 |---|---|
 | `CALLS_METRIC` | `http_server_requests_total` (counter) |
 | `LATENCY_METRIC` | `http_server_response_time_seconds` |
 | Soort van `LATENCY_METRIC` | summary: alleen `_count`, `_sum` en `_max`, geen `_bucket` |
-| `API_LABEL` | `api` (afgeleid uit `path`, tot de live scrape in Task 5 een API-label laat zien) |
+| `API_LABEL` | `api` (afgeleid uit `path`, omdat de gateway geen API-label geeft) |
 | `STATUS_LABEL` | `code` (configuratienaam `http_code`) |
 | `PATH_LABEL` | `path` (configuratienaam `http_path`) |
 | Overige labels | `method`, `application="gio-apim-gateway"`, `instance` |
@@ -145,7 +142,7 @@ De standaardwaarde van `services.core.http.host` is `localhost`.
 | Poort | 9090 | 3000 |
 
 Het datapad van Prometheus wijkt af van `/prometheus`.
-Task 2 mount het volume op `/var/prometheus`, of geeft een eigen `--storage.tsdb.path` mee.
+De overlay mount het volume op `/var/prometheus` en geeft `--storage.tsdb.path=/var/prometheus` mee.
 De gebruiker `65532` moet op het volume kunnen schrijven.
 
 ## Ruwe scrape
