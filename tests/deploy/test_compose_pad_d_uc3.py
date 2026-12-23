@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from tests.deploy.test_compose import COMPOSE_FILE, render_project
 from tests.deploy.test_compose_beelink import BEELINK_FILE, DOCKER_DIR, HHS_REQUIRED_ENV, beelink_files
+from tests.deploy.test_compose_pad_d import JUST, refused_before_compose, run_just
 
 HHS_COMPOSE = DOCKER_DIR / "docker-compose.hhs.yml"
 PAD_D_COMPOSE = DOCKER_DIR / "docker-compose.pad-d.yml"
@@ -255,3 +256,102 @@ def test_beelink_file_lists_uc3_services() -> None:
     text = BEELINK_FILE.read_text()
     for name in ("uc3-setup", "uc3-camel", "uc3-replay"):
         assert f"\n  {name}:\n" in text
+
+
+UC3_RECIPES = (
+    "hhs-uc3",
+    "hhs-uc3-replay",
+    "hhs-uc3-schedule",
+    "hhs-uc3-chain",
+    "hhs-uc3-dlt",
+    "hhs-uc3-files",
+    "hhs-uc3-reset",
+    "hhs-check-uc3",
+)
+RECIPE_ARGS = {"hhs-uc3": ("stop", "uc3-camel"), "hhs-uc3-schedule": ("on",)}
+needs_just = pytest.mark.skipif(JUST is None, reason="needs just")
+
+
+@needs_just
+def test_hhs_uc3_refuses_other_action(tmp_path: Path) -> None:
+    """An action other than stop or start exits 2 before Compose runs."""
+    result = refused_before_compose(tmp_path, "hhs-uc3", "restart", "uc3-camel")
+    assert result.returncode == 2
+
+
+@needs_just
+def test_hhs_uc3_refuses_other_service(tmp_path: Path) -> None:
+    """A service other than uc3-camel or uc3-sftp-receiver exits 2 before Compose runs."""
+    result = refused_before_compose(tmp_path, "hhs-uc3", "stop", "kafka")
+    assert result.returncode == 2
+
+
+@needs_just
+def test_replay_refuses_other_mode(tmp_path: Path) -> None:
+    """A mode other than halt-after-write exits 2, names the mode and runs no docker."""
+    result = refused_before_compose(tmp_path, "hhs-uc3-replay", "1;id")
+    assert result.returncode == 2
+    assert "1;id" in result.stderr
+
+
+@needs_just
+def test_halt_only_with_halt_mode() -> None:
+    """The dry run sets UC3_HALT_AFTER_WRITE only for the mode halt-after-write."""
+    assert "UC3_HALT_AFTER_WRITE=true" in run_just("--dry-run", "hhs-uc3-replay", "halt-after-write").stderr
+    assert "UC3_HALT_AFTER_WRITE" not in run_just("--dry-run", "hhs-uc3-replay").stderr
+
+
+@needs_just
+def test_replay_restarts_camel_after_run() -> None:
+    """The dry run starts uc3-camel after the run line and exits with the run code."""
+    lines = run_just("--dry-run", "hhs-uc3-replay").stderr.splitlines()
+    run_at = next(i for i, line in enumerate(lines) if "--name srdp-uc3-replay" in line)
+    start_at = next(i for i, line in enumerate(lines) if "start uc3-camel" in line)
+    assert "|| rc=$?" in lines[run_at]
+    assert start_at > run_at
+    assert 'exit "$rc"' in lines[start_at:]
+
+
+@needs_just
+def test_schedule_refuses_other_state(tmp_path: Path) -> None:
+    """A state other than on or off exits 2 before Compose runs."""
+    assert refused_before_compose(tmp_path, "hhs-uc3-schedule", "pause").returncode == 2
+
+
+@needs_just
+def test_files_refuses_other_name(tmp_path: Path) -> None:
+    """A name outside the CSV pattern exits 2 before Compose runs."""
+    assert refused_before_compose(tmp_path, "hhs-uc3-files", "../etc/passwd").returncode == 2
+
+
+@needs_just
+def test_check_refuses_other_args(tmp_path: Path) -> None:
+    """Arguments other than deliveries <ce_id> exit 2 before Compose runs."""
+    assert refused_before_compose(tmp_path, "hhs-check-uc3", "deliveries", "x;id").returncode == 2
+    assert refused_before_compose(tmp_path, "hhs-check-uc3", "other").returncode == 2
+
+
+@needs_just
+def test_check_passes_valid_ce_id() -> None:
+    """A valid ce_id reaches the dry-run command line."""
+    out = run_just("--dry-run", "hhs-check-uc3", "deliveries", "0a-1f:gold/hr_employee").stderr
+    assert "etl.uc3_check" in out
+
+
+@needs_just
+def test_uc3_recipes_pass_beelink_run() -> None:
+    """Every new recipe name starts with hhs-, so beelink-run accepts it."""
+    assert all(name.startswith("hhs-") for name in UC3_RECIPES)
+    listed = run_just("--summary").stdout.split()
+    assert set(UC3_RECIPES) <= set(listed)
+
+
+@needs_just
+@pytest.mark.parametrize("recipe", UC3_RECIPES)
+def test_uc3_recipe_picks_compose_like_zitadel(recipe: str) -> None:
+    """Each recipe uses COMPOSE_FILE when set, else pad_d_compose, and sets the domain variables."""
+    out = run_just("--dry-run", recipe, *RECIPE_ARGS.get(recipe, ())).stderr
+    assert 'if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="docker compose -f' in out
+    assert "docker-compose.pad-d.yml" in out
+    assert "SRDP_LOGIN_PUBLIC_HOST=" in out
+    assert "SRDP_DOMAIN=" in out

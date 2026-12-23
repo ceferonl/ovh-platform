@@ -233,3 +233,12 @@ def test_ods_roles_split_between_api_and_dagster(tmp_path: Path, monkeypatch: py
     dagster_env = services["dagster-code-hhs"]["environment"]
     assert dagster_env["ODS_PG_USER"] == "ods_writer"
     assert dagster_env["ODS_PG_PASSWORD"] == HHS_REQUIRED_ENV["ODS_PG_WRITER_PASSWORD"]
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_beelink_run_sets_compose_file() -> None:
+    """The beelink-run dry run sets COMPOSE_FILE to beelink_compose_files before the run command."""
+    value = run_just("--evaluate", "beelink_compose_files").stdout.strip()
+    line = run_just("--dry-run", "beelink-run", "hhs-uc3-files").stderr
+    assert f"COMPOSE_FILE='{value}' " in line
+    assert line.index("COMPOSE_FILE=") < line.index(" run ")
