@@ -4,6 +4,7 @@
 import json
 
 import yaml
+from tests.deploy.test_compose_beelink import BEELINK_FILE, mapping_value
 from tests.deploy.test_compose_hhs_login import DOMAIN, REPO_ROOT, routing
 from tests.deploy.test_compose_pad_d import pad_d_config, pad_d_services
 
@@ -19,7 +20,7 @@ LATENCY_METRIC = "http_server_response_time_seconds"
 LATENCY_TITLE = "Response time per API (mean)"
 API_LABEL = "api"
 STATUS_LABEL = "code"
-NODE_PASSWORD_FILE = "/etc/prometheus/gravitee-node-password"
+NODE_AUTH_FILE = "/etc/prometheus/gravitee-node-password"
 PODMAN_SECRETS_DIR = "/run/secrets/"
 
 
@@ -45,13 +46,13 @@ def test_prometheus_scrapes_gateway() -> None:
     (job,) = [job for job in config["scrape_configs"] if job["job_name"] == "gravitee-gateway"]
     assert job["metrics_path"] == "/_node/metrics/prometheus"
     assert job["static_configs"] == [{"targets": ["gravitee-gateway:18082"]}]
-    assert job["basic_auth"] == {"username": "admin", "password_file": NODE_PASSWORD_FILE}
+    assert job["basic_auth"] == {"username": "admin", "password_file": NODE_AUTH_FILE}
 
 
 def test_prometheus_secret_target_path() -> None:
     """Compose copies the node password to the password file of the scrape job."""
     (secret,) = pad_d_services()["prometheus"]["secrets"]
-    assert (secret["source"], secret["target"]) == ("gravitee-node-password", NODE_PASSWORD_FILE)
+    assert (secret["source"], secret["target"]) == ("gravitee-node-password", NODE_AUTH_FILE)
 
 
 def test_copied_secret_avoids_run_secrets() -> None:
@@ -79,6 +80,35 @@ def test_monitoring_has_memory_limits() -> None:
     services = pad_d_services()
     limits = {name: services[name].get("mem_limit") for name in ("prometheus", "grafana")}
     assert limits == {"prometheus": "256m", "grafana": "256m"}
+
+
+def test_monitoring_restarts_after_a_stop() -> None:
+    """Prometheus and Grafana restart unless an operator stops them."""
+    services = pad_d_services()
+    restarts = {name: services[name].get("restart") for name in ("prometheus", "grafana")}
+    assert restarts == {"prometheus": "unless-stopped", "grafana": "unless-stopped"}
+
+
+def test_grafana_skips_unused_features() -> None:
+    """Grafana installs no plugins and runs no alerting, update checks or news feed."""
+    env = pad_d_services()["grafana"]["environment"]
+    assert env["GF_PLUGINS_PREINSTALL_DISABLED"] == "true"
+    assert env["GF_UNIFIED_ALERTING_ENABLED"] == "false"
+    assert env["GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES"] == "false"
+    assert env["GF_NEWS_NEWS_FEED_ENABLED"] == "false"
+
+
+def test_grafana_refuses_every_login() -> None:
+    """Grafana turns off its own login, so the admin password opens no session."""
+    assert pad_d_services()["grafana"]["environment"]["GF_AUTH_DISABLE_LOGIN"] == "true"
+
+
+def test_gateway_publishes_no_port() -> None:
+    """The gateway publishes no port in the pad D overlay or the Beelink override."""
+    beelink = mapping_value(yaml.compose(BEELINK_FILE.read_text()), "services")
+    gateway = mapping_value(beelink, "gravitee-gateway")
+    assert "ports" not in pad_d_services()["gravitee-gateway"]
+    assert "ports" not in {key.value for key, _ in gateway.value}
 
 
 def test_prometheus_is_internal() -> None:

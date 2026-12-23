@@ -137,6 +137,7 @@ services:
     container_name: srdp-prometheus
     <<: *gravitee-hardened
     mem_limit: 256m
+    restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/var/prometheus
@@ -155,20 +156,23 @@ services:
       - gravitee-gateway
 
   # Dashboard of the gateway metrics at /grafana/, behind the SRDP login of
-  # Traefik. Grafana sees every visitor as an anonymous viewer, so the admin
-  # password only guards the API inside the monitoring network.
+  # Traefik. Grafana sees every visitor as an anonymous viewer. Its own login,
+  # basic auth included, is off, so the admin password opens no session; it
+  # only seeds the admin user of a new grafana-data volume.
   grafana:
     image: dhi.io/grafana:13.4.0@sha256:ff2ab6c569f08e33901de8ecb0976b27889db7705d8f86279f0d940a649ed83c
     container_name: srdp-grafana
     read_only: true
     <<: *gravitee-hardened
     mem_limit: 256m
+    restart: unless-stopped
     # The bundled plugins write to /tmp as 65532, so the tmpfs needs mode 1777.
     tmpfs:
       - /tmp:mode=1777
     environment:
       GF_SERVER_ROOT_URL: "https://${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}/grafana/"
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_AUTH_DISABLE_LOGIN: "true"
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_AUTH_BASIC_ENABLED: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "true"
@@ -176,6 +180,10 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
     volumes:
       - grafana-data:/var/lib/grafana
       - "../../config/grafana/provisioning:/etc/grafana/provisioning:ro"

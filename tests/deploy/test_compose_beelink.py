@@ -103,6 +103,16 @@ def test_beelink_stack_publishes_only_loopback(tmp_path: Path, monkeypatch: pyte
     assert sorted(port for name, _, port in published if name == "traefik") == ["443", "80"]
 
 
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_gateway_has_no_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Beelink file list publishes no port of the Gravitee gateway, so only Traefik reaches it."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    assert "gravitee-gateway" in services
+    assert services["gravitee-gateway"].get("ports", []) == []
+
+
 @pytest.mark.skipif(JUST is None, reason="needs just")
 def test_beelink_recipes_load_files_in_order() -> None:
     """beelink_compose_files lists the same files, in the same order, as the render test."""
