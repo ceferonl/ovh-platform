@@ -190,6 +190,13 @@ def test_deck_has_no_planned_steps() -> None:
     assert not classes & {"planned", "substitute"}
 
 
+def test_deck_names_no_closed_issue() -> None:
+    """The deck text has no closed issue number and no 'gepland in'."""
+    text = INDEX.read_text(encoding="utf-8")
+    assert not re.findall(r"#(?:98|193|199|203)\b", text)
+    assert "gepland in" not in text
+
+
 def test_every_slide_links_to_recording() -> None:
     """Every top-level section except the first and #opname has an <a href="#/opname">."""
     slides = [s for s in _slides()[1:] if s.attrs.get("id") != "opname"]

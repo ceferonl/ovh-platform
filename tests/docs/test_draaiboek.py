@@ -439,6 +439,7 @@ def test_bare_ampersand_found() -> None:
     """The ampersand helper finds a bare & and ignores quoted ones and &&."""
     assert _bare_ampersands('call "a?b&c" & wait') == ["&"]
     assert _bare_ampersands("call 'a&b' && echo '#&' # x & y") == []
+    assert _bare_ampersands("cmd >out 2>&1 &> log") == []
 
 
 def test_urls_with_ampersand_quoted() -> None:

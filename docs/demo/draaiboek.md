@@ -138,7 +138,7 @@ De eerste doorloop meet de echte duur en past de tijden aan.
 | VB-6 | T−15 min | `<run> hhs-seed inject-bad`, en daarna 60 seconden wachten en een ketenrun | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
 | VB-7 | T−12 min | `<run> hhs-check-lineage`, `<run> hhs-check-kafka-access` en `<run> hhs-check-uc3` | Alle drie eindigen met exitcode 0 |
 | VB-8 | T−10 min | Volg [De terminal klaarmaken (VB-8)](#de-terminal-klaarmaken-vb-8). | De telling van de aanroep van GW-3 geeft `0`, en Grafana toont na 15 seconden verkeer op beide versies |
-| VB-9 | T−8 min | Controleer de levering van de run van VB-5, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont het bestand van VB-5 en nog geen bestand met het run-id van DP-3 |
+| VB-9 | T−8 min | Controleer de levering van de run van VB-5, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont het bestand van VB-5 als nieuwste CSV, met een `.done`-bestand ernaast |
 
 De volgorde heeft vier redenen.
 
@@ -151,8 +151,9 @@ De volgorde heeft vier redenen.
   De run van DP-3 ververst de tabellen tot na het einde.
 - `$T0` ligt na VB-6, zodat `changed_since` alleen de wijziging van DP-2 geeft.
 
-VB-5 start de ontvanger en draait een replay vóór `hhs-uc3-reset`, omdat de levering een eigen stand bijhoudt.
+VB-5 wist de leverstand met `<run> hhs-uc3-reset`, omdat de levering een eigen stand bijhoudt.
 De reset leegt de dead-letter-topic niet.
+Daarom komen de ontvanger en een replay vóór de reset.
 Zo verschijnt een bericht van een afgebroken doorloop niet in SB-4 als tweede CSV.
 De run van VB-6 levert geen CSV.
 De drie contracten van `inject-bad` gaan naar quarantaine, dus `modified_at` van `gold.hr_employee` schuift niet op.
@@ -508,8 +509,8 @@ Een replay zonder nieuw bericht stopt na 15 seconden.
 |---|---|
 | Tijd | 29:00 tot 30:00 |
 | Scherm of commando | Dagster, de runlijst en de checks, en daarna Grafana met het dashboard `Pad D: API gateway` |
-| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de groene freshness checks<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4<br>In het laatste uur toont `UC3 deliveries` een piek `failed` na DP-3, en toont `UC3 dead letters` de dead letter van DP-3 tot SB-4 |
-| Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. De curve van UC3 toont de mislukte levering van SB-3. |
+| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de groene freshness checks<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4<br>In het laatste uur toont de grafiek van `UC3 deliveries` een piek `failed` na DP-3, en toont de grafiek van `UC3 dead letters` de dead letter van DP-3 tot SB-4 |
+| Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. De grafiek van UC3 toont de mislukte levering van DP-3. |
 | Terugval | Alleen Dagster als Grafana ontbreekt, en anders het stapbeeld |
 
 Het dashboard toont het laatste uur, dus het verkeer van blok GW staat bij ML-2 nog in beeld.
@@ -617,7 +618,7 @@ Voer na "niet geslaagd" een nieuwe doorloop uit.
 
 | | Doorloop (AC1 van #211) | Generale repetitie (AC2 van #211) |
 |---|---|---|
-| Doel | Werkt elke stap die nu gebouwd is? | Past de hele keten in 30 minuten, met spreektekst? |
+| Doel | Werkt elke stap? | Past de hele keten in 30 minuten, met spreektekst? |
 | Inhoud | Alle stappen | Alle stappen, met spreektekst |
 | Omgeving | Beelink | Beelink |
 | Wie | Een agent of de presentator | De presentator, hardop |
