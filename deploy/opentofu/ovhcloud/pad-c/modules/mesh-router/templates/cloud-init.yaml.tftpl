@@ -12,6 +12,7 @@ write_files:
     content: |
       #!/bin/sh
       set -eu
+      trap 'rm -f /run/ts-authkey /usr/local/sbin/mesh-join.sh' EXIT
       cd /tmp
       curl -fsSLO https://pkgs.tailscale.com/stable/tailscale_${tailscale_version}_amd64.tgz
       echo "${tailscale_sha256}  tailscale_${tailscale_version}_amd64.tgz" | sha256sum -c -
@@ -28,14 +29,11 @@ write_files:
         --login-server=${login_server} \
         --auth-key=file:/run/ts-authkey \
         --advertise-routes=${routes} \
-        --advertise-tags=${tag} \
         --snat-subnet-routes=true \
         --accept-dns=false \
         --hostname=${hostname}
-      rm -f /run/ts-authkey
 packages:
   - curl
   - ca-certificates
 runcmd:
   - [sh, /usr/local/sbin/mesh-join.sh]
-  - [rm, -f, /usr/local/sbin/mesh-join.sh]

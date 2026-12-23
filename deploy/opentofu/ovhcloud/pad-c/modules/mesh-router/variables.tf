@@ -44,7 +44,7 @@ variable "routes" {
 }
 
 variable "tag" {
-  description = "Headscale ACL tag of the router, for example tag:router-dev."
+  description = "Headscale ACL tag of the router, for example tag:router-dev. It must equal the tag of the pre-auth key, which sets the tag at registration."
   type        = string
 
   validation {

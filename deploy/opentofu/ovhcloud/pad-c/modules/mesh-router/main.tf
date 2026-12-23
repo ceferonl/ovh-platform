@@ -9,7 +9,6 @@ locals {
     login_server      = var.login_server
     auth_key          = var.auth_key
     routes            = join(",", var.routes)
-    tag               = var.tag
     hostname          = var.name
   })
 }
@@ -49,14 +48,15 @@ resource "ovh_cloud_instance" "this" {
   service_name       = var.service_name
   region             = var.region
   name               = var.name
-  flavor_id          = local.flavor_ids[0]
-  image_id           = local.image_ids[0]
+  flavor_id          = try(local.flavor_ids[0], null)
+  image_id           = try(local.image_ids[0], null)
   security_group_ids = [ovh_cloud_security_group.this.id]
   user_data          = base64encode(local.cloud_init)
 
   networks = [{
-    network_id = var.network_id
-    subnet_id  = var.subnet_id
+    network_id            = var.network_id
+    subnet_id             = var.subnet_id
+    auto_assign_public_ip = false
   }]
 
   lifecycle {

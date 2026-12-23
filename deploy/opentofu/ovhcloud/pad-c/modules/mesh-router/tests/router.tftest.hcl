@@ -85,7 +85,7 @@ run "has_no_public_interface" {
   command = plan
 
   assert {
-    condition     = alltrue([for n in ovh_cloud_instance.this.networks : n.network_id != null && n.auto_assign_public_ip != true])
+    condition     = alltrue([for n in ovh_cloud_instance.this.networks : n.network_id != null && n.auto_assign_public_ip == false])
     error_message = "The router must have a private interface only."
   }
 }
@@ -96,10 +96,10 @@ run "advertises_routes_with_snat" {
   assert {
     condition = alltrue([
       strcontains(local.cloud_init, "--advertise-routes=10.10.0.0/20,198.51.100.9/32"),
-      strcontains(local.cloud_init, "--advertise-tags=tag:router-dev"),
+      !strcontains(local.cloud_init, "--advertise-tags"),
       strcontains(local.cloud_init, "--snat-subnet-routes=true"),
     ])
-    error_message = "The tailscale up command must advertise the routes and tag with SNAT."
+    error_message = "The tailscale up command must advertise the routes with SNAT and no tag."
   }
 }
 
