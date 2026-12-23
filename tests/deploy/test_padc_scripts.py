@@ -635,7 +635,10 @@ def test_padc_sudoers_passes_visudo(tmp_path: Path) -> None:
 
 def run_upload_dir(target: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Run padc-upload-dir on target, with an optional environment."""
-    return subprocess.run(["sh", str(UPLOAD_DIR), str(target)], capture_output=True, text=True, check=False, env=env)
+    # Fixed argv, no shell string: the only value is a test path.
+    return subprocess.run(  # noqa: S603
+        ["/bin/sh", str(UPLOAD_DIR), str(target)], capture_output=True, text=True, check=False, env=env
+    )
 
 
 def test_upload_dir_creates_private_dir(tmp_path: Path) -> None:
