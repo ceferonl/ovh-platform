@@ -25,7 +25,7 @@ Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 | Wijzigingen uit de bron | Debezium tot en met Silver, en Gold op `mutatiedatum` | Debezium tot en met Gold | Een verwijderd record verdwijnt dan ook uit Gold en de API | Tot en met Silver getest in #102. De rest staat in #150 |
 | Opslag voor de API | Een PostgreSQL-ODS naast Gold | Dezelfde ODS, op managed PostgreSQL | Veel gelijktijdige aanroepen, en los van analytische verwerking | De ODS draait in de demo sinds #96. Managed PostgreSQL is gepland in #126 |
 | Vorige stand van het rapport | DuckLake time travel op de snapshots van `platinum.fte_per_ou`, ten hoogste 144 versies terug | Een historietabel, of een retentie van snapshots die het rapport nodig heeft als het platform snapshots opruimt | Een opruiming van snapshots wist de vorige stand, en een historietabel bewaart hem los van de opslag van de tabel | Getest in #145 met een fixture op DuckLake. Een historietabel is niet gebouwd |
-| Semantische laag | Geen | Definities in het platform, bijvoorbeeld met Cube Core | Elke BI-tool gebruikt dan dezelfde definitie | Spike #155 |
+| Semantische laag | Geen | Definities in het platform, bijvoorbeeld met Cube Core | Elke BI-tool gebruikt dan dezelfde definitie | [Spike #155](../research/2026-12-23-cube-core-semantische-laag.md): Cube Core 1.8.46 leest de DuckLake-catalogus van de demo niet, omdat zijn DuckDB 1.5.6 versie 1.1 weigert. Op de ODS geeft Cube exact de cijfers van platinum, voor de actuele stand zonder historie. Het advies is Cube op de ODS |
 
 ## Integratie
 
