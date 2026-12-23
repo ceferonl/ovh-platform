@@ -6,3 +6,5 @@ a18bdd6e9b209ca08cca8907c37bae0fea8dbed2:tests/deploy/test_pad_c.py:generic-api-
 # Import line with constant names, no secret (projects/hhs-hr/src/etl/uc3_lineage_sensor.py).
 242246fee416d79806ff4e586a18162fa13c3c72:projects/hhs-hr/src/etl/uc3_lineage_sensor.py:generic-api-key:16
 26f5753f58dfd6a14820aa6477aa05abbb516d9e:projects/hhs-hr/src/etl/uc3_lineage_sensor.py:generic-api-key:16
+# Test fixture with a fake bucket name (tests/deploy/test_storage_access_spike.py, ICEBERG_SPIKE_S3_BUCKET="b").
+2dde09db9e98dbaa84c08c56a87d68cd2f8c5e72:tests/deploy/test_storage_access_spike.py:generic-api-key:302
