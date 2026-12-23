@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Eén wijziging door de keten</title>
+  <link rel="stylesheet" href="vendor/reveal/reveal.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="reveal">
+  <div class="slides">
+
+    <section class="title-slide">
+      <img class="lockup" src="brand/cefero-lockup-light.svg" alt="Cefero">
+      <div class="title-body">
+        <div class="title-text">
+          <h1>Eén wijziging door de keten</h1>
+          <p class="accent-line">van HR-bron tot afnemer</p>
+          <p class="subtitle">Demo van SRDP met het dataplatform, de API-gateway en de servicebus</p>
+          <p class="demo-date" data-demo-date></p>
+        </div>
+        <img class="brand-animation" src="brand/cefero-verbinden.svg" alt="">
+      </div>
+    </section>
+
+    <section data-auto-animate class="chain-slide">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-1"><span class="step-id">TL-1</span> <span class="step-title">De keten in één plaat</span></p>
+        <h2>Eén contract door de hele keten</h2>
+      </header>
+      <p class="groups" data-id="groups"><span class="g1">Usecase 1: dataplatform</span><span class="g2">Usecase 2: API</span><span class="g3">Usecase 3</span></p>
+      <ol class="chain">
+        <li data-id="st-bron" class="station is-here">HR-bron</li>
+        <li data-id="st-brons" class="station">Brons</li>
+        <li data-id="st-zilver" class="station">Zilver</li>
+        <li data-id="st-goud" class="station">Goud</li>
+        <li data-id="st-platinum" class="station">Platinum</li>
+        <li data-id="st-api" class="station">API</li>
+        <li data-id="st-gateway" class="station">Gateway</li>
+        <li data-id="st-servicebus" class="station">Servicebus</li>
+      </ol>
+      <div class="track"><p class="change-card at-1" data-id="wijziging"><span>100042-1:</span> <span>0,6 → 1,0</span></p></div>
+      <p class="station-note">De HR-bron wijzigt de fte van contract 100042-1.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section data-auto-animate class="chain-slide">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-1"><span class="step-id">TL-1</span> <span class="step-title">De keten in één plaat</span></p>
+        <h2>Eén contract door de hele keten</h2>
+      </header>
+      <p class="groups" data-id="groups"><span class="g1">Usecase 1: dataplatform</span><span class="g2">Usecase 2: API</span><span class="g3">Usecase 3</span></p>
+      <ol class="chain">
+        <li data-id="st-bron" class="station">HR-bron</li>
+        <li data-id="st-brons" class="station is-here">Brons</li>
+        <li data-id="st-zilver" class="station">Zilver</li>
+        <li data-id="st-goud" class="station">Goud</li>
+        <li data-id="st-platinum" class="station">Platinum</li>
+        <li data-id="st-api" class="station">API</li>
+        <li data-id="st-gateway" class="station">Gateway</li>
+        <li data-id="st-servicebus" class="station">Servicebus</li>
+      </ol>
+      <div class="track"><p class="change-card at-2" data-id="wijziging"><span>100042-1:</span> <span>0,6 → 1,0</span></p></div>
+      <p class="station-note">Brons bewaart elke versie zoals de bron die gaf.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section data-auto-animate class="chain-slide">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-1"><span class="step-id">TL-1</span> <span class="step-title">De keten in één plaat</span></p>
+        <h2>Eén contract door de hele keten</h2>
+      </header>
+      <p class="groups" data-id="groups"><span class="g1">Usecase 1: dataplatform</span><span class="g2">Usecase 2: API</span><span class="g3">Usecase 3</span></p>
+      <ol class="chain">
+        <li data-id="st-bron" class="station">HR-bron</li>
+        <li data-id="st-brons" class="station">Brons</li>
+        <li data-id="st-zilver" class="station is-here">Zilver</li>
+        <li data-id="st-goud" class="station">Goud</li>
+        <li data-id="st-platinum" class="station">Platinum</li>
+        <li data-id="st-api" class="station">API</li>
+        <li data-id="st-gateway" class="station">Gateway</li>
+        <li data-id="st-servicebus" class="station">Servicebus</li>
+      </ol>
+      <div class="track"><p class="change-card at-3" data-id="wijziging"><span>100042-1:</span> <span>0,6 → 1,0</span></p></div>
+      <p class="station-note">Zilver toetst elke rij, en een afgekeurde rij gaat naar quarantaine.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section data-auto-animate class="chain-slide">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-1"><span class="step-id">TL-1</span> <span class="step-title">De keten in één plaat</span></p>
+        <h2>Eén contract door de hele keten</h2>
+      </header>
+      <p class="groups" data-id="groups"><span class="g1">Usecase 1: dataplatform</span><span class="g2">Usecase 2: API</span><span class="g3">Usecase 3</span></p>
+      <ol class="chain">
+        <li data-id="st-bron" class="station">HR-bron</li>
+        <li data-id="st-brons" class="station">Brons</li>
+        <li data-id="st-zilver" class="station">Zilver</li>
+        <li data-id="st-goud" class="station is-here">Goud</li>
+        <li data-id="st-platinum" class="station">Platinum</li>
+        <li data-id="st-api" class="station">API</li>
+        <li data-id="st-gateway" class="station">Gateway</li>
+        <li data-id="st-servicebus" class="station">Servicebus</li>
+      </ol>
+      <div class="track"><p class="change-card at-4" data-id="wijziging"><span>100042-1:</span> <span>0,6 → 1,0</span></p></div>
+      <p class="station-note">Goud sluit de oude versie af en maakt de nieuwe actueel.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section data-auto-animate class="chain-slide">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-1"><span class="step-id">TL-1</span> <span class="step-title">De keten in één plaat</span></p>
+        <h2>Eén contract door de hele keten</h2>
+      </header>
+      <p class="groups" data-id="groups"><span class="g1">Usecase 1: dataplatform</span><span class="g2">Usecase 2: API</span><span class="g3">Usecase 3</span></p>
+      <ol class="chain">
+        <li data-id="st-bron" class="station">HR-bron</li>
+        <li data-id="st-brons" class="station">Brons</li>
+        <li data-id="st-zilver" class="station">Zilver</li>
+        <li data-id="st-goud" class="station">Goud</li>
+        <li data-id="st-platinum" class="station is-here">Platinum</li>
+        <li data-id="st-api" class="station">API</li>
+        <li data-id="st-gateway" class="station">Gateway</li>
+        <li data-id="st-servicebus" class="station">Servicebus</li>
+      </ol>
+      <div class="track"><p class="change-card at-5" data-id="wijziging"><span>100042-1:</span> <span>0,6 → 1,0</span></p></div>
+      <p class="station-note">Platinum telt de fte per organisatie-eenheid voor het rapport.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section data-auto-animate class="chain-slide">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-1"><span class="step-id">TL-1</span> <span class="step-title">De keten in één plaat</span></p>
+        <h2>Eén contract door de hele keten</h2>
+      </header>
+      <p class="groups" data-id="groups"><span class="g1">Usecase 1: dataplatform</span><span class="g2">Usecase 2: API</span><span class="g3">Usecase 3</span></p>
+      <ol class="chain">
+        <li data-id="st-bron" class="station">HR-bron</li>
+        <li data-id="st-brons" class="station">Brons</li>
+        <li data-id="st-zilver" class="station">Zilver</li>
+        <li data-id="st-goud" class="station">Goud</li>
+        <li data-id="st-platinum" class="station">Platinum</li>
+        <li data-id="st-api" class="station is-here">API</li>
+        <li data-id="st-gateway" class="station">Gateway</li>
+        <li data-id="st-servicebus" class="station">Servicebus</li>
+      </ol>
+      <div class="track"><p class="change-card at-6" data-id="wijziging"><span>100042-1:</span> <span>0,6 → 1,0</span></p></div>
+      <p class="station-note">De API geeft medewerker 100042 als OEAPI-Person.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section data-auto-animate class="chain-slide">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-1"><span class="step-id">TL-1</span> <span class="step-title">De keten in één plaat</span></p>
+        <h2>Eén contract door de hele keten</h2>
+      </header>
+      <p class="groups" data-id="groups"><span class="g1">Usecase 1: dataplatform</span><span class="g2">Usecase 2: API</span><span class="g3">Usecase 3</span></p>
+      <ol class="chain">
+        <li data-id="st-bron" class="station">HR-bron</li>
+        <li data-id="st-brons" class="station">Brons</li>
+        <li data-id="st-zilver" class="station">Zilver</li>
+        <li data-id="st-goud" class="station">Goud</li>
+        <li data-id="st-platinum" class="station">Platinum</li>
+        <li data-id="st-api" class="station">API</li>
+        <li data-id="st-gateway" class="station is-here">Gateway</li>
+        <li data-id="st-servicebus" class="station">Servicebus</li>
+      </ol>
+      <div class="track"><p class="change-card at-7" data-id="wijziging"><span>100042-1:</span> <span>0,6 → 1,0</span></p></div>
+      <p class="station-note">De gateway laat alleen een afnemer met een abonnement door.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section data-auto-animate class="chain-slide">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-1"><span class="step-id">TL-1</span> <span class="step-title">De keten in één plaat</span></p>
+        <h2>Eén contract door de hele keten</h2>
+      </header>
+      <p class="groups" data-id="groups"><span class="g1">Usecase 1: dataplatform</span><span class="g2">Usecase 2: API</span><span class="g3">Usecase 3</span></p>
+      <ol class="chain">
+        <li data-id="st-bron" class="station">HR-bron</li>
+        <li data-id="st-brons" class="station">Brons</li>
+        <li data-id="st-zilver" class="station">Zilver</li>
+        <li data-id="st-goud" class="station">Goud</li>
+        <li data-id="st-platinum" class="station">Platinum</li>
+        <li data-id="st-api" class="station">API</li>
+        <li data-id="st-gateway" class="station">Gateway</li>
+        <li data-id="st-servicebus" class="station is-here">Servicebus</li>
+      </ol>
+      <div class="track"><p class="change-card at-8" data-id="wijziging"><span>100042-1:</span> <span>0,6 → 1,0</span></p></div>
+      <p class="station-note">De servicebus leest de wijziging uit het databaselog en meldt elke goudtabel als event.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section id="bouwblokken">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-2"><span class="step-id">TL-2</span> <span class="step-title">Bouwblokken, open source en wat de demo niet dekt</span></p>
+        <h2>Bouwblokken per usecase</h2>
+      </header>
+      <div class="columns four">
+        <div class="card fragment">
+          <h3>Usecase 1: dataplatform</h3>
+          <ul class="blocks">
+            <li><span class="block-name">Dagster</span> <span class="licence">Apache 2.0</span></li>
+            <li><span class="block-name">dlt</span> <span class="licence">Apache 2.0</span></li>
+            <li><span class="block-name">DuckDB en DuckLake</span> <span class="licence">MIT</span></li>
+            <li><span class="block-name">Polars</span> <span class="licence">MIT</span></li>
+            <li><span class="block-name">Debezium</span> <span class="licence">Apache 2.0, ook usecase 3</span></li>
+            <li><span class="block-name">Apache Kafka</span> <span class="licence">Apache 2.0, ook usecase 3</span></li>
+            <li><span class="block-name">Marquez en OpenLineage</span> <span class="licence">Apache 2.0</span></li>
+            <li><span class="block-name">Streamlit (het HR-rapport)</span> <span class="licence">Apache 2.0</span></li>
+          </ul>
+        </div>
+        <div class="card fragment">
+          <h3>Usecase 2: API via de gateway</h3>
+          <ul class="blocks">
+            <li><span class="block-name">FastAPI (de OEAPI-router)</span> <span class="licence">MIT</span></li>
+            <li><span class="block-name">Gravitee APIM, Community Edition</span> <span class="licence">Apache 2.0, ook een betaalde editie</span></li>
+            <li><span class="block-name">Prometheus</span> <span class="licence">Apache 2.0</span></li>
+            <li><span class="block-name">Grafana</span> <span class="licence">AGPL 3.0, ook een betaalde editie</span></li>
+          </ul>
+        </div>
+        <div class="card fragment">
+          <h3>Usecase 3: servicebus</h3>
+          <ul class="blocks">
+            <li><span class="block-name">Apache Camel</span> <span class="licence">Apache 2.0</span></li>
+          </ul>
+        </div>
+        <div class="card fragment">
+          <h3>Alle usecases</h3>
+          <ul class="blocks">
+            <li><span class="block-name">PostgreSQL</span> <span class="licence">PostgreSQL License, usecase 1, 2 en 3</span></li>
+            <li><span class="block-name">Zitadel</span> <span class="licence">AGPL 3.0</span></li>
+            <li><span class="block-name">Traefik en oauth2-proxy</span> <span class="licence">MIT</span></li>
+            <li><span class="block-name">Microsoft Entra ID</span> <span class="licence">propriëtair, alleen als bron van accounts</span></li>
+            <li><span class="block-name">Basisimages van <code>dhi.io</code></span> <span class="licence">dienst met een login</span></li>
+            <li><span class="block-name">OVHcloud</span> <span class="licence">propriëtaire clouddienst, alleen als omgeving</span></li>
+          </ul>
+        </div>
+      </div>
+      <p class="footnote">Alles is open source, behalve wat propriëtair of een dienst heet. De demo gebruikt geen betaalde editie.</p>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section id="niet-gedekt">
+      <header class="slide-head">
+        <p class="kicker" data-step="TL-2"><span class="step-id">TL-2</span> <span class="step-title">Bouwblokken, open source en wat de demo niet dekt</span></p>
+        <h2>Wat de demo niet dekt</h2>
+      </header>
+      <div class="columns two">
+        <div class="card fragment">
+          <h3>Usecase 1: dataplatform</h3>
+          <ul>
+            <li>Geen echte HR-bron. De bron is een Postgres-database met fictieve data.</li>
+            <li>De demo toont geen verwijdering. Het Beelink-runbook toont die stap.</li>
+            <li>OpenMetadata staat standaard uit en komt niet in beeld.</li>
+          </ul>
+        </div>
+        <div class="card fragment">
+          <h3>Usecase 2: API via de gateway</h3>
+          <ul>
+            <li>Geen afnemer die zichzelf aanmeldt. De portal is alleen-lezen en de setup maakt het abonnement.</li>
+            <li>Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.</li>
+          </ul>
+        </div>
+        <div class="card fragment">
+          <h3>Usecase 3: servicebus</h3>
+          <ul>
+            <li>De levering zelf is niet te zien zolang #98 open is.</li>
+            <li>Een schema registry (#166) en monitoring van berichten (#203) ontbreken.</li>
+            <li>De SOAP-koppeling draait, en komt alleen in beeld als terugval van SB-V.</li>
+          </ul>
+        </div>
+        <div class="card fragment">
+          <h3>Alle usecases</h3>
+          <ul>
+            <li>Geen hoge beschikbaarheid en geen back-up en herstel.</li>
+            <li>Geen scheiding tussen dev, stage en prod.</li>
+            <li>De demo draait als één stack op één machine.</li>
+          </ul>
+        </div>
+      </div>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section id="dataplatform">
+      <header class="slide-head">
+        <p class="kicker">Usecase 1</p>
+        <h2>Dataplatform</h2>
+      </header>
+      <ol class="steps">
+        <li data-step="DP-1"><span class="step-id">DP-1</span> <span class="step-title">Beginstand: fte 0,6</span> <span class="in-recording">in de opname</span></li>
+        <li data-step="DP-2"><span class="step-id">DP-2</span> <span class="step-title">De bronwijziging</span> <span class="in-recording">in de opname</span></li>
+        <li data-step="DP-3"><span class="step-id">DP-3</span> <span class="step-title">De ketenrun</span> <span class="in-recording">in de opname</span></li>
+        <li data-step="DP-4"><span class="step-id">DP-4</span> <span class="step-title">De wijziging door de lagen</span> <span class="in-recording">in de opname</span></li>
+        <li data-step="DP-5"><span class="step-id">DP-5</span> <span class="step-title">Quarantaine</span> <span class="in-recording">in de opname</span></li>
+        <li data-step="DP-6"><span class="step-id">DP-6</span> <span class="step-title">Rapportcijfers</span></li>
+      </ol>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section id="gateway">
+      <header class="slide-head">
+        <p class="kicker">Usecase 2</p>
+        <h2>API via de gateway</h2>
+      </header>
+      <ol class="steps">
+        <li data-step="GW-1"><span class="step-id">GW-1</span> <span class="step-title">De developer portal</span></li>
+        <li data-step="GW-2"><span class="step-id">GW-2</span> <span class="step-title">Geen toegang zonder abonnement</span></li>
+        <li data-step="GW-3"><span class="step-id">GW-3</span> <span class="step-title">De gewijzigde medewerker opvragen</span> <span class="in-recording">in de opname</span></li>
+        <li data-step="GW-4"><span class="step-id">GW-4</span> <span class="step-title">Versies en rate limit</span></li>
+      </ol>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section id="servicebus">
+      <header class="slide-head">
+        <p class="kicker">Usecase 3</p>
+        <h2>Servicebus</h2>
+      </header>
+      <ol class="steps">
+        <li data-step="SB-1"><span class="step-id">SB-1</span> <span class="step-title">CDC: de wijziging uit het databaselog</span></li>
+        <li data-step="SB-2"><span class="step-id">SB-2</span> <span class="step-title">Het goudevent</span></li>
+        <li data-step="SB-3" class="planned"><span class="step-id">SB-3</span> <span class="step-title">Een mislukte levering op de dead-letter-topic</span></li>
+        <li data-step="SB-4" class="planned"><span class="step-id">SB-4</span> <span class="step-title">Herstel, replay en de CSV</span></li>
+        <li data-step="SB-V" class="substitute"><span class="step-id">SB-V</span> <span class="step-title">Vervangstap zolang #98 open is</span> <span class="step-note">SB-3 en SB-4 zijn gepland in #98</span></li>
+      </ol>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section id="monitoring">
+      <header class="slide-head">
+        <p class="kicker">Alle usecases</p>
+        <h2>Monitoring en lineage</h2>
+      </header>
+      <ol class="steps">
+        <li data-step="ML-1"><span class="step-id">ML-1</span> <span class="step-title">Lineage van bron tot levering</span> <span class="in-recording">in de opname</span></li>
+        <li data-step="ML-2"><span class="step-id">ML-2</span> <span class="step-title">Runs, checks en monitoring</span></li>
+      </ol>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section id="samenvatting">
+      <header class="slide-head">
+        <p class="kicker">Slot</p>
+        <h2>Samenvatting per usecase</h2>
+      </header>
+      <div class="summary">
+        <div class="columns three">
+          <div class="card">
+            <h3>Dataplatform</h3>
+            <p>De wijziging loopt van de bron via brons, zilver en goud naar platinum. Quarantaine houdt een foute rij tegen, en lineage toont de weg.</p>
+          </div>
+          <div class="card">
+            <h3>API via de gateway</h3>
+            <p>Een afnemer met een abonnement ziet medewerker 100042 met fte 1,0. Zonder abonnement geeft de gateway 401.</p>
+          </div>
+          <div class="card">
+            <h3>Servicebus</h3>
+            <p>CDC leest de wijziging uit het databaselog, en elke goudtabel meldt de run als event. De levering als CSV is gepland in #98.</p>
+          </div>
+        </div>
+        <img class="brand-animation small" src="brand/cefero-datastroom.svg" alt="">
+      </div>
+      <a class="to-recording" href="#/opname">opname</a>
+    </section>
+
+    <section id="opname">
+      <header class="slide-head">
+        <p class="kicker">Terugval</p>
+        <h2>De opname van de keten</h2>
+      </header>
+      <video class="recording" src="demo-keten.webm" controls preload="metadata">De opname staat als demo-keten.webm naast index.html.</video>
+      <p class="footnote">De opname dekt DP-1 tot en met DP-5, ML-1 en GW-3. Voor de andere stappen blijven de stapbeelden de terugval.</p>
+    </section>
+
+  </div>
+</div>
+<script src="vendor/reveal/reveal.js"></script>
+<script>
+  Reveal.initialize({ hash: true, transition: "fade" });
+</script>
+</body>
+</html>
