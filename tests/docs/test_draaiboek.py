@@ -1,0 +1,172 @@
+"""Tests for the demo script (draaiboek) under docs/demo/."""
+
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DRAAIBOEK = REPO_ROOT / "docs" / "demo" / "draaiboek.md"
+
+STEP_IDS: tuple[str, ...] = (
+    "TL-1",
+    "TL-2",
+    "DP-1",
+    "DP-2",
+    "DP-3",
+    "DP-4",
+    "DP-5",
+    "DP-6",
+    "GW-1",
+    "GW-2",
+    "GW-3",
+    "GW-4",
+    "SB-1",
+    "SB-2",
+    "SB-3",
+    "SB-4",
+    "ML-1",
+    "ML-2",
+)
+SECTIONS: tuple[str, ...] = (
+    "Invulpunten",
+    "Indeling",
+    "De bronwijziging per stap",
+    "Voorbereiding",
+    "De stappen",
+    "Reset",
+    "Bouwblokken per usecase",
+    "Formulier voor de uitkomst",
+)
+PLACEHOLDERS: tuple[str, ...] = (
+    "<datum>",
+    "<domein>",
+    "<start>",
+    "<run>",
+    "<events>",
+    "<exclusief>",
+    "<toegang>",
+)
+DEMO_TOTAL_SECONDS = 30 * 60
+TABLE_HEADER_LINES = 2
+
+
+def _text() -> str:
+    """Return the draaiboek as UTF-8 text."""
+    return DRAAIBOEK.read_text(encoding="utf-8")
+
+
+def _section(title: str) -> str:
+    """Return the text between `## <title>` and the next H2 heading.
+
+    Raises:
+        KeyError: When the heading is missing.
+    """
+    lines = _text().splitlines()
+    heading = f"## {title}"
+    if heading not in lines:
+        raise KeyError(title)
+    body: list[str] = []
+    for line in lines[lines.index(heading) + 1 :]:
+        if line.startswith("## "):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def _table_blocks(text: str) -> list[list[str]]:
+    """Return each table in text as its lines, skipping fenced code blocks."""
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            current = []
+        elif not in_fence and line.startswith("|"):
+            current.append(line)
+            if len(current) == 1:
+                blocks.append(current)
+        else:
+            current = []
+    return blocks
+
+
+def _cells(line: str) -> list[str]:
+    """Split a table line on pipes and return the stripped cells."""
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _table_rows(text: str) -> list[list[str]]:
+    """Return all table rows in text without header and separator rows.
+
+    Cells are stripped and lose a leading and trailing `*`.
+    Lines inside fenced code blocks are skipped.
+    """
+    return [
+        [cell.strip("*").strip() for cell in _cells(line)]
+        for block in _table_blocks(text)
+        for line in block[TABLE_HEADER_LINES:]
+    ]
+
+
+def _seconds(clock: str) -> int:
+    """Convert a clock value such as `12:30` to seconds.
+
+    Raises:
+        ValueError: When the value is not `minutes:seconds`.
+    """
+    minutes, separator, seconds = clock.partition(":")
+    if not (separator and minutes.isdigit() and seconds.isdigit()):
+        raise ValueError(clock)
+    return int(minutes) * 60 + int(seconds)
+
+
+def test_sections_in_order() -> None:
+    """The H2 headings of the draaiboek follow spec §10 exactly."""
+    headings = [line[3:] for line in _text().splitlines() if line.startswith("## ")]
+    assert headings == list(SECTIONS)
+
+
+def test_placeholders_listed() -> None:
+    """The first table lists every placeholder with a Beelink value."""
+    rows = _table_rows(_section("Invulpunten"))
+    assert [row[0].strip("`") for row in rows] == list(PLACEHOLDERS)
+    assert all(row[1] for row in rows)
+
+
+def test_layout_has_every_step() -> None:
+    """The layout table lists all step ids in order."""
+    ids = [r[0] for r in _table_rows(_section("Indeling")) if "-" in r[0]]
+    assert ids == list(STEP_IDS)
+
+
+def test_layout_times_chain() -> None:
+    """Each step starts where the last ended, from 0:00 to 30:00."""
+    rows = _table_rows(_section("Indeling"))
+    steps = [r for r in rows if "-" in r[0]]
+    clock = 0
+    for row in steps:
+        assert _seconds(row[1]) == clock, row[0]
+        clock += _seconds(row[2])
+    assert clock == DEMO_TOTAL_SECONDS
+    blocks = [r for r in rows if "-" not in r[0]]
+    assert len(blocks) == len({r[0].split("-")[0] for r in steps})
+    for block in blocks:
+        members = [r for r in steps if r[0].startswith(f"{block[0]}-")]
+        assert _seconds(block[1]) == _seconds(members[0][1]), block[0]
+        assert _seconds(block[2]) == sum(_seconds(m[2]) for m in members), block[0]
+
+
+def test_tables_have_even_columns() -> None:
+    """Every table row has as many cells as its header row."""
+    blocks = _table_blocks(_text())
+    assert blocks
+    for block in blocks:
+        width = len(_cells(block[0]))
+        for line in block[1:]:
+            assert len(_cells(line)) == width, line
+
+
+def test_source_change_row_per_step() -> None:
+    """The source-change table has one filled row per step id."""
+    rows = _table_rows(_section("De bronwijziging per stap"))
+    assert [r[0] for r in rows] == list(STEP_IDS)
+    assert all(r[1] for r in rows)
