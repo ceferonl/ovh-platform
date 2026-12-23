@@ -235,7 +235,8 @@ def stuck_reason(url: str, title: str) -> str:
     Returns:
         The reason for the report.
     """
-    return f"stuck on {urlsplit(url).hostname}: {title!r}"
+    host = urlsplit(url).hostname or "unknown host"
+    return f"stuck on {host}: {title!r}"
 
 
 def run_steps(login: Callable[[], TokenPage], user: str, checks: Sequence[Check]) -> list[StepResult]:

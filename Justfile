@@ -371,6 +371,11 @@ hhs-record-viewer:
 hhs-record:
 	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hhs-hr/src:e2e uv run --group recording --extra api --extra ducklake --extra hhs --extra openlineage sh -c 'playwright install chromium && SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" python e2e/record.py'
 
+# Log in as hr-demo through the Microsoft button, check hr-reader in the token and GET /catalog/tables. Run it through beelink-run, see docs/reference/zitadel-entra.md.
+# Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
+hhs-entra-check:
+	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hhs-hr/src:e2e uv run --group recording --extra api --extra ducklake --extra hhs --extra openlineage sh -c 'playwright install chromium && SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" python e2e/entra_check.py'
+
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
 hhs-presentation video date="":
 	PYTHONPATH=projects/hhs-hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}

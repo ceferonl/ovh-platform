@@ -216,6 +216,11 @@ def test_stuck_reason_drops_query() -> None:
     assert reason == "stuck on login.microsoftonline.com: 'Verify'"
 
 
+def test_stuck_reason_without_host() -> None:
+    """A page without a host, such as about:blank, gives a fixed host name."""
+    assert stuck_reason("about:blank", "") == "stuck on unknown host: ''"
+
+
 def test_run_steps_all_ok() -> None:
     """All steps ok gives three ok results and exit 0."""
     results = run_steps(_page, USER, [Check("role", lambda _t: "r"), Check("catalog", lambda _t: "c")])
