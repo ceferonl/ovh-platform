@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import duckdb
 import polars as pl
 import pytest
 from report import data
@@ -58,7 +59,7 @@ def test_app_shows_metrics_with_delta(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not at.exception
     values = {m.label: (m.value, m.delta) for m in at.metric}
     assert values["Totaal FTE"] == ("1.50", "+0.50")
-    assert values["Vorige stand"][0] == "05-11-2026 09:30"
+    assert values["Vorige stand"][0] == "05-11-2026 09:30 UTC"
 
 
 def test_app_shows_geen_without_previous(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -68,3 +69,20 @@ def test_app_shows_geen_without_previous(monkeypatch: pytest.MonkeyPatch) -> Non
     values = {m.label: (m.value, m.delta) for m in at.metric}
     assert values["Vorige stand"][0] == "geen"
     assert not values["Totaal FTE"][1]
+
+
+def test_app_informs_without_platinum_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing platinum table gives an info message instead of a traceback."""
+
+    def missing_table(_conn: object) -> data.Report:
+        msg = "Table with name fte_per_ou does not exist"
+        raise duckdb.CatalogException(msg)
+
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    monkeypatch.setattr(data, "load_report", missing_table)
+    monkeypatch.setattr("srdp.io.ducklake.setup_ducklake", lambda: None)
+    at = AppTest.from_file(str(APP)).run()
+    assert not at.exception
+    assert [i.value for i in at.info] == ["Nog geen platinumstand; wacht op de eerste run van de keten."]
+    assert not at.metric

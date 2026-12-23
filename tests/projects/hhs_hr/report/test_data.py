@@ -133,3 +133,14 @@ def test_exports_round_trip(current, previous):
     rows = build_report(current, previous)
     assert pl.read_parquet(io.BytesIO(to_parquet(rows))).equals(rows)
     assert pl.read_csv(io.BytesIO(to_csv(rows))).height == rows.height
+
+
+def test_unit_only_in_previous_is_dropped(current):
+    """A unit that exists only in the previous frame does not appear in the report."""
+    extra = pl.DataFrame(
+        [(REFERENCE_DATE, "OLD", "Oud", "department", "TEC", 1, Decimal("1.0"))], schema=SCHEMA, orient="row"
+    )
+    previous = pl.concat([_frame(REFERENCE_DATE, "10.0"), extra])
+    report = build_report(current, previous)
+    assert report.height == current.height
+    assert "OLD" not in report["org_unit_id"].to_list()

@@ -14,13 +14,17 @@ st.set_page_config(page_title="HR-rapport", page_icon=":material/groups:", layou
 
 @st.cache_resource
 def get_connection() -> duckdb.DuckDBPyConnection:
-    """Return the cached DuckLake connection, created once per Streamlit session."""
+    """Return the cached DuckLake connection, shared by all sessions of the process."""
     return setup_ducklake()
 
 
 @st.cache_data(ttl="30s")
 def load_cached_report() -> tuple[pl.DataFrame, ReportTotals]:
-    """Load the report for 30 seconds. The rows and totals are cached apart, as the `Report` model is not picklable."""
+    """Load the report, cached for 30 seconds.
+
+    Returns:
+        The report rows and the report totals.
+    """
     report = load_report(get_connection())
     return report.rows, report.totals
 
@@ -36,7 +40,11 @@ def _forwarded_identity() -> str | None:
     return headers.get("x-auth-request-email") or headers.get("x-auth-request-user")
 
 
-rows, totals = load_cached_report()
+try:
+    rows, totals = load_cached_report()
+except (duckdb.CatalogException, ValueError):
+    st.info("Nog geen platinumstand; wacht op de eerste run van de keten.")
+    st.stop()
 
 st.title("HR-rapport")
 st.caption(f"Peildatum {totals.reference_date:%d-%m-%Y}")

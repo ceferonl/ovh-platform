@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Display preparation of the HR report: pure functions, free of Streamlit."""
 
+from datetime import UTC
+
 import polars as pl
 
 from report.data import ReportTotals
@@ -17,15 +19,15 @@ NO_PREVIOUS_LABEL = "geen"
 
 
 def department_chart_rows(rows: pl.DataFrame) -> pl.DataFrame:
-    """Select the units below the root, with `total_fte` as Float64.
+    """Select the leaf units, with `total_fte` as Float64.
 
     Args:
         rows: Report rows.
 
     Returns:
-        Columns `org_unit_name` and `total_fte` of the non-root units. The root total is left out, as it equals the sum of the others.
+        Columns `org_unit_name` and `total_fte` of the units that are no unit's parent. Roots and faculties are left out, as they roll up their children.
     """
-    return rows.filter(pl.col("parent_org_unit_id").is_not_null()).select(
+    return rows.filter(~pl.col("org_unit_id").is_in(rows["parent_org_unit_id"].drop_nulls())).select(
         "org_unit_name", pl.col("total_fte").cast(pl.Float64)
     )
 
@@ -55,4 +57,4 @@ def previous_version_label(totals: ReportTotals) -> str:
     """Format the time of the previous version, or `NO_PREVIOUS_LABEL`."""
     if totals.previous_version is None:
         return NO_PREVIOUS_LABEL
-    return f"{totals.previous_version.snapshot_time:%d-%m-%Y %H:%M}"
+    return f"{totals.previous_version.snapshot_time.astimezone(UTC):%d-%m-%Y %H:%M} UTC"
