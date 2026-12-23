@@ -351,7 +351,7 @@ def test_waiting_steps_name_issue() -> None:
 def test_required_spoken_lines() -> None:
     """The spoken text keeps the three remarks spec §5 and §6.5 require."""
     assert "langs deze weg" in _step("ML-1")["Wat de presentator zegt"]
-    assert "zilver" in _step("SB-1")["Wat de presentator zegt"]
+    assert "goud" in _step("SB-1")["Wat de presentator zegt"]
     assert "#98" in _step("SB-V")["Wat de presentator zegt"]
 
 

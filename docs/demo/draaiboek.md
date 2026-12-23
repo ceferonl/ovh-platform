@@ -126,8 +126,8 @@ De presentator zegt bij ML-1 dus "langs deze weg".
 Voor het run-id verwijst de presentator naar ML-2.
 
 SB-1 volgt een tweede weg uit dezelfde bronwijziging.
-CDC stopt nu in zilver, en goud leest de keten op `mutatiedatum`.
-De presentator zegt dat hardop, zodat niemand denkt dat de API op CDC draait.
+CDC loopt sinds #150 door tot goud en de API.
+De presentator zegt dat hardop.
 
 ## Voorbereiding
 
@@ -378,7 +378,8 @@ Daarna neemt hij de kolom "Na #150" over uit de gebouwde code.
 | VB-4 en RS-2 | twee schedules | alleen `hhs_hr_chain_schedule` |
 | Q1, Q3 en Q4 | alleen versies van na de reset | ook afgesloten versies van vóór de reset, dus de query filtert op `valid_to` of `modified_at` na de reset |
 | Q2 | `bronze.hr_contract` | `bronze.hr_cdc_contract`, want de Beelink vult de oude tabel dan niet meer |
-| SB-1 en de bronwijziging | CDC stopt in zilver | dezelfde stroom loopt door tot goud en de API |
+
+De andere rijen werkt #221 bij in de stappen.
 
 ### API via de gateway (GW)
 
@@ -468,7 +469,7 @@ De presentator wijst daarom op het run-id.
 | Tijd | 22:00 tot 23:30 |
 | Scherm of commando | DuckDB UI, query Q7 |
 | Wat de kijker ziet | Het nieuwste event is een `u` met fte 1,0, en daaronder de `c` met 0,6 |
-| Wat de presentator zegt | Dit is een tweede weg voor dezelfde wijziging, rechtstreeks uit het databaselog. CDC stopt nu in zilver, en de API leest op `mutatiedatum`. |
+| Wat de presentator zegt | Dit is een tweede weg voor dezelfde wijziging, rechtstreeks uit het databaselog. CDC loopt sinds #150 door tot goud en de API. |
 | Terugval | Het stapbeeld |
 
 #### SB-2 Het goudevent
@@ -604,7 +605,8 @@ Wat de demo niet dekt, per usecase:
 
 - **Usecase 1:** De demo heeft geen echte HR-bron.
   De bron is een Postgres-database met fictieve data (zie `docs/reference/hr-model.md`).
-  Verwijderde records komen niet in goud (#150).
+  Een verwijderd record bereikt goud sinds #150 via CDC.
+  Goud sluit de versie dan af en wist haar niet.
   OpenMetadata is een opt-in catalogus en staat standaard uit.
   Zij komt in de demo niet in beeld (zie `docs/reference/srdp.md`).
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.

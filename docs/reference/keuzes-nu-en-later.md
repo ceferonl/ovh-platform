@@ -31,7 +31,7 @@ Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 
 | Onderwerp | Nu in de demo | Later: stabiel en beheerd | Waarom | Bewijs |
 |---|---|---|---|---|
-| Ontsluiting van bronnen | dlt en Debezium, elk met een eigen pad | Eén ontsluitingslaag voor lakehouse, servicebus en API | Elke bron wordt één keer ontsloten | Uit te werken in #157 |
+| Ontsluiting van bronnen | dlt en Debezium, elk met een eigen pad | Eén ontsluitingslaag voor lakehouse, servicebus en API | Elke bron wordt één keer ontsloten | Zie [de ontsluitingslaag](ontsluitingslaag.md). Debezium en dlt zijn gebouwd, SOAP is deels gebouwd, en SaaS, webhook en bestanden zijn niet gebouwd |
 | Broker | Eén Kafka-container | Managed Kafka of een eigen cluster met minstens drie nodes | Uitval van één node mag geen berichten kosten | De container werkt sinds #102. Een cluster is niet getest. Spike #165 test de managed Kafka, vóór de uitrol in #105 |
 | Gateway | Gravitee CE | Gravitee CE, of APISIX als de portal uit een ander product komt | Van deze twee heeft alleen Gravitee een open-source portal. APISIX is lichter en staat als bestand in git | Beide getest in #97 |
 | Berichtschema's | JSON met het schema in elk bericht | Een schema registry, bijvoorbeeld Apicurio | Een brekende wijziging valt op voordat een afnemer stukgaat | Niet getest. Spike #166 |
@@ -115,7 +115,7 @@ Deze onderdelen lijken op elkaar, maar ze lossen elk iets anders op.
 | CDC | Welke rij is in de bron gewijzigd of verwijderd? | Debezium |
 | Broker | Waar staan de berichten tot elke afnemer ze heeft gelezen? | Kafka |
 | Berichtschema's | Welke vorm heeft een bericht, en mag die vorm veranderen? | Het schema zit in elk bericht |
-| Integratie-engine | Hoe komt een bericht in de juiste vorm bij een ander systeem? | Apache Camel, gepland in #98 |
+| Integratie-engine | Hoe komt een bericht in de juiste vorm bij een ander systeem? | Apache Camel, sinds #103 voor SOAP. De levering volgt in #98. |
 
 Frank!Framework is een integratie-engine en vervangt dus Camel.
 Het leest van en schrijft naar Kafka, en het controleert berichten tegen een XML- of JSON-schema.
