@@ -1,0 +1,26 @@
+# The SRDP chart from the OCI registry, with the four values layers merged and the cosign signature checked.
+# The HelmRelease uses it through chartRef: helm-controller copies only provider and secretRef
+# of a chart template into its HelmChart, so matchOIDCIdentity must live here.
+# A cluster leaf patches spec.version.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  chart: srdp-chart
+  version: "0.1.0-rc.5" # pin; the leaf overrides it
+  interval: 30m
+  sourceRef:
+    kind: HelmRepository
+    name: srdp-hhs
+  valuesFiles:
+    - values.yaml
+    - values-prod.example.yaml
+    - values-hhs.yaml
+    - values-padc.yaml
+  verify:
+    provider: cosign
+    matchOIDCIdentity:
+      - issuer: "^https://token\\.actions\\.githubusercontent\\.com$"
+        subject: "^https://github\\.com/ceferonl/srdp-hhs-demo/\\.github/workflows/hhs-release\\.yml@refs/tags/hhs-v.*$"

@@ -434,14 +434,14 @@ def provision_oidc(api: ZitadelApi, hosts: list[str], stored_client_id: str | No
     return client_id, secret
 
 
-def _secret_value(namespace: str, name: str, key: str) -> str | None:
+def secret_value(namespace: str, name: str, key: str) -> str | None:
     """Return one decoded value of a Secret, or ``None`` when the Secret or key is missing."""
     existing = _read_secret(namespace, name)
     value = (existing or {}).get("data", {}).get(key)
     return base64.b64decode(value).decode() if value else None
 
 
-def _gated_hosts(namespace: str) -> list[str]:
+def gated_hosts(namespace: str) -> list[str]:
     """Return the hosts of the chart's oauth2-proxy routes, the hosts behind the login."""
     result = _kubectl("get", "ingress", "auth-routes-ingress", "--namespace", namespace, "--output", "json")
     if result.returncode != 0:
@@ -460,7 +460,7 @@ def _zitadel_ready(auth_url: str) -> bool:
         return False
 
 
-def _zitadel_admin(read_token: Callable[[], str | None], missing: str, domain: str) -> ZitadelApi:
+def zitadel_admin(read_token: Callable[[], str | None], missing: str, domain: str) -> ZitadelApi:
     """Return the management API with the admin token, once Zitadel accepts it.
 
     The token is read again on every try, because Zitadel replaces it when it starts on a new database.
@@ -529,7 +529,7 @@ def ensure_compose_oidc(env_path: Path, domain: str) -> None:
     # Outside the Compose folder, because zitadel-login mounts that folder and file modes do not hold on every Docker host.
     pat = env_path.parent.parent / "zitadel-admin" / "admin.pat"
     missing = f"{pat} not found. Zitadel writes it only on its first start, so start a new stack."
-    api = _zitadel_admin(lambda: _read_private(pat), missing, domain)
+    api = zitadel_admin(lambda: _read_private(pat), missing, domain)
     text = env_path.read_text()
     hosts = compose_gated_hosts(TRAEFIK_ROUTES.read_text(), domain)
     for route_file in sorted(TRAEFIK_DYNAMIC_DIR.glob("*.yml")):
@@ -763,7 +763,7 @@ def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
     """
     pat = env_path.parent.parent / "zitadel-admin" / "admin.pat"
     missing = f"{pat} not found. Zitadel writes it only on its first start, so start a new stack."
-    api = _zitadel_admin(lambda: _read_private(pat), missing, domain)
+    api = zitadel_admin(lambda: _read_private(pat), missing, domain)
     accounts_path = secrets_dir / HHS_ACCOUNTS_FILE
     stored = _read_private(accounts_path) or ""
     entra_user = env_value(_read_private(secrets_dir / "entra-user.secrets") or "", "ENTRA_USER_HR_DEMO")
@@ -878,14 +878,14 @@ def ensure_kind_oidc(namespace: str, domain: str) -> None:
     if _read_secret(namespace, "srdp-oauth2-proxy") is None:
         msg = "Secret srdp-oauth2-proxy not found, run `just local-deploy` first"
         raise RuntimeError(msg)
-    api = _zitadel_admin(
-        lambda: _secret_value(namespace, "iam-admin-pat", "pat"),
+    api = zitadel_admin(
+        lambda: secret_value(namespace, "iam-admin-pat", "pat"),
         "Secret iam-admin-pat not found, is Zitadel deployed?",
         domain,
     )
-    client_id = _secret_value(namespace, "srdp-oauth2-proxy", "client-id")
-    client_secret = _secret_value(namespace, "srdp-oauth2-proxy", "client-secret")
-    client = provision_oidc(api, _gated_hosts(namespace), usable_client_id(client_id, client_secret))
+    client_id = secret_value(namespace, "srdp-oauth2-proxy", "client-id")
+    client_secret = secret_value(namespace, "srdp-oauth2-proxy", "client-secret")
+    client = provision_oidc(api, gated_hosts(namespace), usable_client_id(client_id, client_secret))
     if client is None and client_id and client_secret:
         logger.info("oauth2-proxy already has the Zitadel app.")
         client = (client_id, client_secret)
@@ -905,26 +905,20 @@ def _configmap_value(namespace: str, name: str, key: str) -> str | None:
     return (json.loads(result.stdout).get("data") or {}).get(key)
 
 
-def ensure_kind_hhs(namespace: str, domain: str, secrets_dir: Path) -> None:
-    """Set the Zitadel settings of the HHs demo in kind, save the service accounts and the project ID.
+def ensure_hhs_project(api: ZitadelApi, namespace: str, accounts_path: Path) -> None:
+    """Set the Zitadel settings of the HHs demo, save the service accounts and the project ID.
 
-    The project ID goes in ConfigMap ``srdp-hhs-oeapi``. The API restarts when that ID changes.
+    The project ID goes in ConfigMap ``srdp-hhs-oeapi``, without a secret. The API restarts when that ID changes.
 
     Args:
+        api: A caller for the Zitadel management API with an admin token.
         namespace: The namespace of the release.
-        domain: The base domain from ``srdp.toml``, so Zitadel is ``auth.<domain>``.
-        secrets_dir: The folder that gets the service accounts of kind, apart from those of Compose.
+        accounts_path: The private file for the service accounts, made with its folder when missing.
 
     Raises:
         RuntimeError: When ``kubectl`` fails to restart the API.
     """
-    api = _zitadel_admin(
-        lambda: _secret_value(namespace, "iam-admin-pat", "pat"),
-        "Secret iam-admin-pat not found, is Zitadel deployed?",
-        domain,
-    )
-    secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    accounts_path = secrets_dir / HHS_KIND_ACCOUNTS_FILE
+    accounts_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stored = _read_private(accounts_path) or ""
     setup = provision_hhs(api, stored, None)
     if setup.accounts != stored:
@@ -946,6 +940,22 @@ def ensure_kind_hhs(namespace: str, domain: str, secrets_dir: Path) -> None:
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
     logger.info("The API restarts with the new project ID.")
+
+
+def ensure_kind_hhs(namespace: str, domain: str, secrets_dir: Path) -> None:
+    """Set the Zitadel settings of the HHs demo in kind, save the service accounts and the project ID.
+
+    Args:
+        namespace: The namespace of the release.
+        domain: The base domain from ``srdp.toml``, so Zitadel is ``auth.<domain>``.
+        secrets_dir: The folder that gets the service accounts of kind, apart from those of Compose.
+    """
+    api = zitadel_admin(
+        lambda: secret_value(namespace, "iam-admin-pat", "pat"),
+        "Secret iam-admin-pat not found, is Zitadel deployed?",
+        domain,
+    )
+    ensure_hhs_project(api, namespace, secrets_dir / HHS_KIND_ACCOUNTS_FILE)
 
 
 def store_oidc_client(namespace: str, client_id: str, client_secret: str) -> None:

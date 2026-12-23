@@ -29,13 +29,16 @@ spec:
                 secretKeyRef:
                   name: srdp-hr-source
                   key: password
+            {{- include "srdp.postgresTlsEnv" . | nindent 12 }}
             # Kubernetes expands $(HR_SOURCE_PASSWORD) because it is defined above.
             - name: HR_SOURCE_DSN
-              value: {{ printf "postgresql://hr:$(HR_SOURCE_PASSWORD)@%s:5432/hr" .Values.global.postgresqlHost | quote }}
+              value: {{ printf "postgresql://hr:$(HR_SOURCE_PASSWORD)@%s:%v/hr" .Values.global.postgresqlHost (.Values.global.postgresqlPort | default 5432) | quote }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "srdp.postgresCaVolumeMount" . | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "srdp.postgresCaVolume" . | nindent 8 }}
 {{- end }}

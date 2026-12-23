@@ -1,0 +1,10 @@
+# OCI registry that holds the SRDP chart, published by the hhs-release workflow.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: srdp-hhs
+  namespace: srdp
+spec:
+  type: oci
+  url: oci://ghcr.io/ceferonl/charts
+  interval: 30m

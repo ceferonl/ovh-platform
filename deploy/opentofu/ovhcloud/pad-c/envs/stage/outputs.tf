@@ -134,3 +134,13 @@ output "okms_secrets" {
   })
   sensitive = true
 }
+
+output "public_lb_id" {
+  description = "ID of the public load balancer."
+  value       = module.public_lb.id
+}
+
+output "public_lb_floating_ip" {
+  description = "Public IPv4 address of the public load balancer."
+  value       = module.public_lb.floating_ip
+}
