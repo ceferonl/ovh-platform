@@ -44,7 +44,7 @@ De demodatum en de omgeving zijn nog niet gekozen, en deze spec behandelt ze als
 | Schermafbeeldingen | één handgemaakte afbeelding van OpenMetadata, zonder script | `docs/images/beelink-openmetadata-explore.png` |
 | Browserbesturing | alleen Claude in Chrome, voor interactieve sessies, en niet getest op de Beelink | `docs/demo/browserbesturing.md:6`, `:7` |
 | Opname- of presentatietool | geen in deze repo | zoekopdracht naar Playwright, VHS, asciinema, Slidev en Marp |
-| Stijl van Cefero | een merkmap met beeldmerk, lockup, twee geanimeerde SVG's, kleuren en lettertypen | de privérepo `cefero-site`, `brand/README.md` op commit `d3adb34` |
+| Stijl van Cefero | een merkmap met beeldmerk, lockup, twee geanimeerde SVG's, kleuren en lettertypen | de interne merkmap van Cefero |
 | Presentatiesjabloon van Cefero | niet gevonden | zoekopdracht in de lokale repo's van de maintainer |
 
 De maintainer heeft ook een repo met Slidev-presentaties.
@@ -113,7 +113,7 @@ Vindt de maintainer schrijven in Markdown belangrijker dan een presentatie zonde
 
 ### 4.1 Stijl van Cefero
 
-De feiten hieronder komen uit `brand/README.md` en `site/assets/site.css` van `cefero-site`.
+De feiten hieronder komen uit de interne merkmap van Cefero.
 
 | Element | Waarde | Regel |
 |---|---|---|
@@ -487,7 +487,7 @@ De licenties zijn op 23 december 2026 opgevraagd bij de GitHub-API, PyPI of npm,
 | ffmpeg | LGPL of GPL, afhankelijk van de build. De build op de Beelink heeft `--enable-gpl`. | Extern programma, en niet verspreid. |
 | reveal.js 6.0.2 | MIT | In de repo en in het pakket, met de licentietekst ernaast. |
 | Geist en Fraunces | SIL Open Font License, volgens `OFL-geist.txt` en `OFL-fraunces.txt` in de merkmap | In de repo en in het pakket, met de licentieteksten ernaast. |
-| Beeldmerk van Cefero | Eigendom van Cefero. De repo `cefero-site` heeft een MIT-licentie. | In de repo en in het pakket, zie O3. |
+| Beeldmerk van Cefero | Eigendom van Cefero. | In de repo en in het pakket, zie O3. |
 
 VP9 heeft geen licentiekosten voor het afspelen of maken van een video (uit eigen kennis, niet opgezocht).
 
