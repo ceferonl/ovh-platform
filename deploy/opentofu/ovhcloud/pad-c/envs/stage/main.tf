@@ -80,10 +80,25 @@ module "postgres" {
   deletion_protection = false
 }
 
+removed {
+  from = module.secrets.ovh_okms_secret.this
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = ovh_okms_secret.mesh_routes
+
+  lifecycle {
+    destroy = false
+  }
+}
+
 module "secrets" {
   source = "../../modules/secrets"
 
-  okms_id = var.okms_id
   postgres = {
     admin_user     = module.postgres.admin_user
     admin_password = module.postgres.admin_password

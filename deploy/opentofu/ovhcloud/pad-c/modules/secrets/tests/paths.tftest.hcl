@@ -1,7 +1,6 @@
 mock_provider "ovh" {}
 
 variables {
-  okms_id = "okms-1"
   postgres = {
     admin_user     = "avnadmin"
     admin_password = "mock-pw"
@@ -26,22 +25,18 @@ variables {
 run "writes_one_path_per_secret" {
   command = plan
   assert {
-    condition = toset([for s in ovh_okms_secret.this : s.path]) == toset([
+    condition = toset(keys(output.secrets)) == toset([
       "srdp/srdp-postgres", "srdp/postgres-ca", "srdp/srdp-ducklake-s3-writer", "srdp/srdp-ducklake-s3-reader",
       "srdp/srdp-chart-values",
     ])
-    error_message = "The module must write exactly the five OpenTofu secrets on srdp/<secret>."
-  }
-  assert {
-    condition     = alltrue([for s in ovh_okms_secret.this : s.okms_id == "okms-1"])
-    error_message = "Every secret must go to the Secret Manager of the environment."
+    error_message = "The module must output exactly the five OpenTofu secrets on srdp/<secret>."
   }
 }
 
 run "postgres_keys" {
   command = plan
   assert {
-    condition     = jsondecode(ovh_okms_secret.this["srdp-postgres"].version.data) == { password = "mock-pw", username = "avnadmin", host = "pg.example.test" }
+    condition     = output.secrets["srdp/srdp-postgres"] == { password = "mock-pw", username = "avnadmin", host = "pg.example.test" }
     error_message = "srdp-postgres must hold password, username and host."
   }
 }
@@ -49,7 +44,7 @@ run "postgres_keys" {
 run "postgres_ca_key" {
   command = plan
   assert {
-    condition     = jsondecode(ovh_okms_secret.this["postgres-ca"].version.data) == { "ca.crt" = "mock-ca" }
+    condition     = output.secrets["srdp/postgres-ca"] == { "ca.crt" = "mock-ca" }
     error_message = "postgres-ca must hold the ca.crt key."
   }
 }
@@ -57,11 +52,11 @@ run "postgres_ca_key" {
 run "s3_keys" {
   command = plan
   assert {
-    condition     = jsondecode(ovh_okms_secret.this["srdp-ducklake-s3-writer"].version.data) == { "key-id" = "mock-w-id", secret = "mock-w-secret" }
+    condition     = output.secrets["srdp/srdp-ducklake-s3-writer"] == { "key-id" = "mock-w-id", secret = "mock-w-secret" }
     error_message = "The writer secret must hold key-id and secret."
   }
   assert {
-    condition     = jsondecode(ovh_okms_secret.this["srdp-ducklake-s3-reader"].version.data) == { "key-id" = "mock-r-id", secret = "mock-r-secret" }
+    condition     = output.secrets["srdp/srdp-ducklake-s3-reader"] == { "key-id" = "mock-r-id", secret = "mock-r-secret" }
     error_message = "The reader secret must hold key-id and secret."
   }
 }
@@ -69,7 +64,7 @@ run "s3_keys" {
 run "chart_values_keys" {
   command = plan
   assert {
-    condition = jsondecode(ovh_okms_secret.this["srdp-chart-values"].version.data) == {
+    condition = output.secrets["srdp/srdp-chart-values"] == {
       "postgres-host"   = "pg.example.test"
       "postgres-port"   = 20184
       "s3-host"         = "s3.gra.io.cloud.ovh.net"
@@ -78,20 +73,4 @@ run "chart_values_keys" {
     }
     error_message = "srdp-chart-values must hold the five chart value keys."
   }
-}
-
-run "rejects_empty_okms_id" {
-  command = plan
-  variables {
-    okms_id = ""
-  }
-  expect_failures = [var.okms_id]
-}
-
-run "rejects_null_okms_id" {
-  command = plan
-  variables {
-    okms_id = null
-  }
-  expect_failures = [var.okms_id]
 }

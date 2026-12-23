@@ -68,16 +68,17 @@ def test_postgres_module_tests_pass() -> None:
 
 
 def test_secrets_module_tests_pass() -> None:
-    """The secrets module plans five paths with their keys and rejects an empty or null okms_id."""
+    """The secrets module outputs five paths with their keys."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b7 passed\b", result.stdout)
+    assert re.search(r"\b5 passed\b", result.stdout)
 
 
-def test_secrets_module_outputs_only_paths() -> None:
-    """The secrets module has one output, paths, so no secret value leaves it."""
+def test_secrets_output_is_sensitive() -> None:
+    """The secrets module has one output, secrets, and it is sensitive."""
     text = (MODULES_DIR / "secrets" / "outputs.tf").read_text()
-    assert re.findall(r'^output "(\w+)"', text, re.MULTILINE) == ["paths"]
+    assert re.findall(r'^output "(\w+)"', text, re.MULTILINE) == ["secrets"]
+    assert re.search(r"sensitive\s*=\s*true", text)
 
 
 def test_secrets_module_has_toml_keys() -> None:
@@ -114,12 +115,26 @@ def test_env_flux_path_is_own_leaf(env: str) -> None:
 
 @pytest.mark.parametrize("env", ENVS)
 def test_env_calls_secrets_module(env: str) -> None:
-    """Each root calls the secrets module with its own okms_id."""
+    """Each root calls the secrets module without okms_id."""
     text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
     block = re.search(r'module "secrets" \{(.*?)\n\}', text, re.DOTALL)
     assert block, f"envs/{env}/main.tf has no module secrets"
     assert re.search(r'source\s*=\s*"\.\./\.\./modules/secrets"', block.group(1))
-    assert re.search(r"\bokms_id\s*=\s*var\.okms_id\b", block.group(1))
+    assert not re.search(r"\bokms_id\s*=", block.group(1))
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_manages_no_okms_secret(env: str) -> None:
+    """Each root only forgets its old OKMS secrets and has one sensitive output okms_secrets."""
+    text = "\n".join(p.read_text() for p in sorted((PAD_C_DIR / "envs" / env).glob("*.tf")))
+    assert 'resource "ovh_okms_secret"' not in text
+    for address in ("module.secrets.ovh_okms_secret.this", "ovh_okms_secret.mesh_routes"):
+        assert re.search(
+            rf"removed \{{\s*from\s*=\s*{re.escape(address)}\s*lifecycle \{{\s*destroy\s*=\s*false\s*\}}\s*\}}", text
+        ), address
+    block = re.search(r'output "okms_secrets" \{.*?\n\}', text, re.DOTALL)
+    assert block is not None
+    assert re.search(r"sensitive\s*=\s*true", block.group())
 
 
 @pytest.mark.parametrize("env", ENVS)
@@ -192,7 +207,7 @@ def test_dev_root_tests_pass() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b6 passed\b", result.stdout)
+    assert re.search(r"\b8 passed\b", result.stdout)
 
 
 def test_access_validates() -> None:
