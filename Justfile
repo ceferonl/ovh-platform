@@ -1367,6 +1367,98 @@ kafka-spike-availability:
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
 	api GET "/cloud/project/$TF_VAR_service_name/database/availability" | jq -r '.[] | select(.region == "RBX" and ((.engine == "kafka" and .plan == "production" and .flavor == "b3-8") or .engine == "kafkaConnect")) | [.engine, .plan, .flavor, .region, .status] | map(. // "") | join(" ")' | redact
 
+# Kafka spike (#165): build the Connect and Camel images of the local Compose project.
+kafka-spike-build:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused DOCKER_BUILDKIT=0 COMPOSE_BAKE=false docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --profile run build connect camel
+
+# Kafka spike (#165): run the clients of one target against the managed Kafka (local, managed, vm, probe-start or probe-stop). Output goes through redact into the logs directory.
+kafka-spike-run target:
+	#!/usr/bin/env bash
+	umask 077
+	target={{quote(target)}}
+	case "$target" in
+		local) ;;
+		managed|vm|probe-start|probe-stop) echo "target $target not implemented" >&2; exit 1;;
+		*) echo "unknown target '$target', use local, managed, vm, probe-start or probe-stop" >&2; exit 1;;
+	esac
+	{{_kafka_spike_prelude}}
+	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	spike_dir=docs/research/2026-12-23-managed-kafka-ovhcloud
+	[ -f "$dir/spike.env" ] || { echo "$dir/spike.env not found, run kafka-spike-apply" >&2; exit 1; }
+	docker image inspect kafka-spike/connect:dev kafka-spike/camel:dev > /dev/null 2>&1 || { echo "images missing, run just kafka-spike-build" >&2; exit 1; }
+	run=$(date -u +%Y%m%d%H%M%S)
+	export KAFKA_SPIKE_RUN_ID="$run"
+	log="$logs/run-$target-$run.log"
+	dc() { docker compose -f "$compose" --env-file "$dir/spike.env" "$@"; }
+	# Run a REST call against the Connect worker through rest.sh inside the container.
+	connect_rest() { dc exec -T connect bash -c 'source /usr/local/lib/hhs-kafka-connect/rest.sh; connect_rest "$@"' bash "$@"; }
+	# step NAME CMD...: print the output of CMD; on failure print FAILED NAME with the last 50 connect log lines and count the failure.
+	failed=0
+	step() {
+		local name=$1 out; shift
+		if out=$("$@" 2>&1); then
+			printf 'OK %s\n%s\n' "$name" "$out"
+		else
+			failed=1
+			printf 'FAILED %s\n%s\n--- last 50 lines of connect\n' "$name" "$out"
+			dc logs --no-color --tail 50 connect 2>&1 || true
+		fi
+	}
+	# connector_put NAME: create the connector from connector-local.json with a slot named after the run.
+	connector_put() {
+		local out
+		out=$(connect_rest PUT "/connectors/$1/config" "$(sed "s/@SLOT@/spike_local_$run/" "$spike_dir/connector-local.json" | jq -c .)")
+		printf '%s\n' "$out"
+		case "$out" in "HTTP/1.1 20"*) ;; *) return 1;; esac
+	}
+	# connector_wait NAME SECONDS: wait until the connector and every task report RUNNING.
+	connector_wait() {
+		local waited=0 out states
+		while [ "$waited" -lt "$2" ]; do
+			out=$(connect_rest GET "/connectors/$1/status" 2>/dev/null || true)
+			states=$(printf '%s' "$out" | grep -o '"state":"[A-Z]*"' || true)
+			case "$states" in *FAILED*) printf '%s\n' "$out"; return 1;; esac
+			if [ "$(printf '%s\n' "$states" | grep -c .)" -ge 2 ] && ! printf '%s\n' "$states" | grep -qv RUNNING; then printf '%s\n' "$out"; return 0; fi
+			sleep 3; waited=$((waited + 3))
+		done
+		printf 'connector %s not RUNNING after %s s\n%s\n' "$1" "$2" "$out"
+		return 1
+	}
+	connector_delete() { connect_rest DELETE "/connectors/$1" || true; }
+	source_update() { dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "UPDATE employee SET unit = 'HR-$run' WHERE id = 2"; }
+	# cdc_read TOPIC: wait for the changed row on the CDC topic.
+	cdc_read() { dc --profile run run --rm -T runner cdc --topic "$1" --unit "HR-$run" --timeout 120; }
+	# camel_roundtrip: run the Camel route and look for the message of this run in its log.
+	camel_roundtrip() {
+		local out
+		out=$(dc --profile run run --rm -T camel 2>&1) || { printf '%s\n' "$out"; return 1; }
+		printf '%s\n' "$out" | tail -n 20
+		printf '%s\n' "$out" | grep -q "CAMEL-SPIKE received spike-$run"
+	}
+	# One EXIT trap, in this order: delete the connector, stop the project, remove the bearer header file of the prelude.
+	cleanup() {
+		{ connector_delete "spike-local-$run"; dc down -v || true; } 2>&1 | redact | tee -a "$log" || true
+		rm -f "$hdr"
+	}
+	trap cleanup EXIT
+	main() {
+		echo "run $run, target $target"
+		just kafka-spike-cost
+		if step "compose up" dc up -d --wait source connect; then :; fi
+		if [ "$failed" = 0 ]; then
+			step "connector put" connector_put "spike-local-$run"
+			if [ "$failed" = 0 ]; then step "connector running" connector_wait "spike-local-$run" 180; fi
+			if [ "$failed" = 0 ]; then step "source update" source_update; fi
+			if [ "$failed" = 0 ]; then step "cdc read" cdc_read spike.hr-cdc.public.employee; fi
+		fi
+		step "python event" dc --profile run run --rm -T runner event
+		step "camel roundtrip" camel_roundtrip
+		return "$failed"
+	}
+	main 2>&1 | redact | tee "$log"
+
 # Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy or kafka-spike-build) in its own user unit, outside the session
 [positional-arguments]
 kafka-spike-bg recipe *args:

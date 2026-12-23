@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: MPL-2.0
+# Phase 2 of the managed Kafka spike (#165): local Postgres, Kafka Connect, the Python client and Camel against the managed Kafka.
+# The project shares no network, volume or port with the SRDP stack.
+name: kafka-spike
+
+services:
+  source:
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    command: ["postgres", "-c", "wal_level=logical"]
+    environment:
+      POSTGRES_DB: hr
+      POSTGRES_PASSWORD: ${KAFKA_SPIKE_LOCAL_PG_PASSWORD:?}
+    volumes:
+      - ./source.sql:/docker-entrypoint-initdb.d/source.sql:ro,z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d hr"]
+      interval: 2s
+      retries: 30
+    networks: [spike]
+
+  connect:
+    build: ../../../deploy/docker/hhs-kafka-connect
+    image: kafka-spike/connect:dev
+    user: "0:0"
+    entrypoint: ["/opt/kafka/bin/connect-distributed.sh", "/secrets/connect-worker.properties"]
+    environment:
+      KAFKA_SPIKE_LOCAL_PG_PASSWORD: ${KAFKA_SPIKE_LOCAL_PG_PASSWORD:?}
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+    volumes:
+      - ${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8083"]
+      interval: 5s
+      retries: 60
+    depends_on:
+      source:
+        condition: service_healthy
+    networks: [spike]
+
+  runner:
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    user: "0:0"
+    working_dir: /spike
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+      - ${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z
+    environment:
+      KAFKA_SPIKE_BOOTSTRAP: ${KAFKA_SPIKE_BOOTSTRAP:?}
+      KAFKA_SPIKE_RUN_ID: ${KAFKA_SPIKE_RUN_ID:-}
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=confluent-kafka==2.16.2
+      - --with=pydantic==2.13.4
+      - --with=pydantic-settings==2.16.2
+      - python
+      - spike.py
+    networks: [spike]
+
+  camel:
+    build: ./camel
+    image: kafka-spike/camel:dev
+    profiles: ["run"]
+    user: "0:0"
+    volumes:
+      - ${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z
+    environment:
+      KAFKA_SPIKE_RUN_ID: ${KAFKA_SPIKE_RUN_ID:-}
+      CAMEL_COMPONENT_KAFKA_BROKERS: ${KAFKA_SPIKE_BOOTSTRAP:?}
+      CAMEL_COMPONENT_KAFKA_SECURITY_PROTOCOL: SSL
+      CAMEL_COMPONENT_KAFKA_SSL_KEYSTORE_TYPE: PKCS12
+      CAMEL_COMPONENT_KAFKA_SSL_KEYSTORE_LOCATION: /secrets/spike-camel.p12
+      CAMEL_COMPONENT_KAFKA_SSL_KEYSTORE_PASSWORD: ${KAFKA_SPIKE_KEYSTORE_PASSWORD:?}
+      CAMEL_COMPONENT_KAFKA_SSL_KEY_PASSWORD: ${KAFKA_SPIKE_KEYSTORE_PASSWORD:?}
+      CAMEL_COMPONENT_KAFKA_SSL_TRUSTSTORE_TYPE: PEM
+      CAMEL_COMPONENT_KAFKA_SSL_TRUSTSTORE_LOCATION: /secrets/ca.pem
+    networks: [spike]
+
+networks:
+  spike:
+
+volumes:
+  uv-cache:

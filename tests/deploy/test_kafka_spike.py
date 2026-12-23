@@ -1,5 +1,6 @@
 """Check the managed Kafka spike (#165) OpenTofu roots and recipes offline, without credentials."""
 
+import json
 import os
 import re
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
 # pytest-xdist worker (`--dist loadgroup` in CI).
@@ -16,6 +18,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "kafka-spike"
 ACCESS_DIR = SPIKE_DIR / "access"
 STATE_DIR = "$cfg"
+SPIKE_DOCS = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud"
+COMPOSE = SPIKE_DOCS / "compose.yml"
+SECRETS_MOUNT = "${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z"
+KAFKA_LINE_KEYS = ("brokers", "security-protocol", "sasl-mechanism", "sasl-jaas-config")
 
 
 def run_tofu(stack: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -319,3 +325,74 @@ def test_files_keep_secret_out_of_argv() -> None:
     assert '-e "s|@KEYSTORE_PASSWORD@' not in shown
     assert "-f <(printf" in shown
     assert "KEYSTORE_PASSWORD='" in shown or "quoted KEYSTORE_PASSWORD" in shown
+
+
+def load_compose() -> dict[str, object]:
+    """Parse the spike Compose file."""
+    return yaml.safe_load(COMPOSE.read_text())
+
+
+def test_compose_is_own_project() -> None:
+    """The spike Compose has its own project name and publishes no port."""
+    data = load_compose()
+    assert data["name"] == "kafka-spike"
+    assert all("ports" not in service for service in data["services"].values())
+
+
+def test_clients_run_as_root_with_ro_secrets() -> None:
+    """connect, runner and camel run as 0:0 and mount the secrets read-only with :z."""
+    services = load_compose()["services"]
+    for name in ("connect", "runner", "camel"):
+        assert services[name]["user"] == "0:0", name
+        assert SECRETS_MOUNT in services[name]["volumes"], name
+
+
+def test_connect_bypasses_start_sh() -> None:
+    """The connect service starts connect-distributed.sh with the spike worker config."""
+    connect = load_compose()["services"]["connect"]
+    assert connect["entrypoint"] == [
+        "/opt/kafka/bin/connect-distributed.sh",
+        "/secrets/connect-worker.properties",
+    ]
+
+
+def kafka_lines(path: Path) -> dict[str, str]:
+    """Return the camel.component.kafka lines of a properties file by key."""
+    lines = {}
+    for line in path.read_text().splitlines():
+        for key in KAFKA_LINE_KEYS:
+            if line.startswith(f"camel.component.kafka.{key} "):
+                lines[key] = line
+    return lines
+
+
+def test_camel_kafka_lines_match_demo() -> None:
+    """The spike Camel properties hold the demo Kafka lines unchanged."""
+    demo = kafka_lines(REPO_ROOT / "integration/camel/src/main/resources/application.properties")
+    spike = kafka_lines(SPIKE_DOCS / "camel/src/main/resources/application.properties")
+    assert set(demo) == set(KAFKA_LINE_KEYS)
+    assert spike == demo
+
+
+def test_local_connector_uses_spike_prefix() -> None:
+    """The local connector writes to spike.hr-cdc with pgoutput and spike_pub."""
+    config = json.loads((SPIKE_DOCS / "connector-local.json").read_text())
+    assert config["topic.prefix"] == "spike.hr-cdc"
+    assert config["plugin.name"] == "pgoutput"
+    assert config["publication.name"] == "spike_pub"
+    assert config["slot.name"] == "@SLOT@"
+
+
+def test_run_rejects_unknown_target(tmp_path: Path) -> None:
+    """kafka-spike-run exits 1 on an unknown target, before any login."""
+    result = run_just("kafka-spike-run", "nonsense", env={**os.environ, "HOME": str(tmp_path)})
+    assert result.returncode == 1
+    assert "nonsense" in result.stderr
+    assert "not found" not in result.stderr
+
+
+def test_run_stubs_later_targets(tmp_path: Path) -> None:
+    """The targets of the live phase fail with 'not implemented' until they exist."""
+    result = run_just("kafka-spike-run", "managed", env={**os.environ, "HOME": str(tmp_path)})
+    assert result.returncode == 1
+    assert "target managed not implemented" in result.stderr
