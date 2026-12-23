@@ -740,8 +740,11 @@ def s3_filesystem(target: Target) -> fs.S3FileSystem:
     )
 
 
-def remove_prefix(target: Target, run_id: str) -> None:
+def remove_prefix(target: Target, run_id: str) -> int:
     """Remove every object under ``polaris-spike/<run_id>/`` and log how many objects stay.
+
+    Returns:
+        The number of objects that remain under the prefix.
 
     Raises:
         OSError: If S3 refuses the listing or the delete.
@@ -751,6 +754,7 @@ def remove_prefix(target: Target, run_id: str) -> None:
     s3.delete_dir_contents(path, missing_dir_ok=True)
     remaining = s3.get_file_info(fs.FileSelector(path, allow_not_found=True, recursive=True))
     logger.info("removed s3://%s/, %s objects remain", path, len(remaining))
+    return len(remaining)
 
 
 def run(target: Target, run_id: str) -> int:
@@ -795,11 +799,11 @@ def cleanup(target: Target, run_id: str) -> int:
         0 when the prefix is gone, else 1.
     """
     try:
-        remove_prefix(target, run_id)
+        remaining = remove_prefix(target, run_id)
     except OSError as err:
         logger.warning("could not remove s3://%s/%s/%s/: %s", target.bucket, PREFIX, run_id, short(str(err)))
         return 1
-    return 0
+    return 1 if remaining else 0
 
 
 COMMANDS = {"run": run, "restart": restart, "cleanup": cleanup}
