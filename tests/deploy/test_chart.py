@@ -1373,7 +1373,12 @@ def test_hhs_images_come_from_hhs_registry() -> None:
     hhs = [i for i in images if image_name(i) in HHS_IMAGES]
     assert {image_name(i) for i in hhs} == HHS_IMAGES
     assert all(i.startswith(f"{HHS_REGISTRY}/") for i in hhs), hhs
-    assert all(i.endswith(f":{chart_version()}") for i in hhs), hhs
+    # The chart's own images follow the chart version, the subchart image is pinned by a release.
+    assert set(hhs) == {
+        f"{HHS_REGISTRY}/srdp-hhs-api:{chart_version()}",
+        f"{HHS_REGISTRY}/hhs-hr:{chart_version()}",
+        f"{HHS_REGISTRY}/hhs-hr:dev",
+    }
     others = [i for i in images if image_name(i) not in HHS_IMAGES]
     assert not [i for i in others if i.startswith(f"{HHS_REGISTRY}/")]
     srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
@@ -1427,7 +1432,11 @@ def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
         archive.extractall(tmp_path, filter="data")
     images = manifest_images(render("values.yaml", "values-hhs.yaml", chart=tmp_path / "srdp-chart"))
     hhs = [i for i in images if image_name(i) in HHS_IMAGES]
-    assert set(hhs) == {f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1", f"{HHS_REGISTRY}/hhs-hr:0.1.0-rc.1"}
+    assert set(hhs) == {
+        f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1",
+        f"{HHS_REGISTRY}/hhs-hr:0.1.0-rc.1",
+        f"{HHS_REGISTRY}/hhs-hr:dev",
+    }
     assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
 
 
@@ -1473,3 +1482,45 @@ def test_hr_target_is_not_doubled() -> None:
     manifests = render(*HHS, set_json=(f"setup.databases={json.dumps([*base, hr])}",))
     toml = tomllib.loads(find(manifests, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
     assert [d["name"] for d in toml["setup"]["databases"]].count("hr") == 1
+
+
+LOCAL_HHS = ("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-hhs.yaml")
+HHS_HR = "srdp-dagster-user-deployments-hhs-hr"
+
+
+def test_hhs_hr_is_off_by_default(local: list[Manifest]) -> None:
+    """Without the HHs layer only cbs-example is a code location."""
+    assert not [m for m in local if m["metadata"]["name"] == HHS_HR]
+
+
+@pytest.mark.parametrize(
+    ("base", "hhs"),
+    [(("values.yaml",), HHS), (("values.yaml", "values-local.yaml"), LOCAL_HHS)],
+)
+def test_hhs_layer_keeps_cbs_example(base: tuple[str, ...], hhs: tuple[str, ...]) -> None:
+    """The HHs layer repeats the deployments list but leaves cbs-example as it was."""
+    name = "srdp-dagster-user-deployments-cbs-example"
+    assert find(render(*hhs), "Deployment", name)["spec"] == find(render(*base), "Deployment", name)["spec"]
+
+
+def test_hhs_hr_env_contract() -> None:
+    """hhs-hr gets the DSN after its password, the ODS writer and a dlt dir."""
+    deployment = find(render(*HHS), "Deployment", HHS_HR)
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    env = {e["name"]: e for e in container["env"]}
+    names = [e["name"] for e in container["env"]]
+    assert names.index("HR_SOURCE_PASSWORD") < names.index("HR_SOURCE_DSN")
+    assert env["HR_SOURCE_DSN"]["value"] == "postgresql://hr:$(HR_SOURCE_PASSWORD)@db-postgresql:5432/hr"
+    assert env["ODS_PG_USER"]["value"] == "ods_writer"
+    assert env["ODS_PG_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "srdp-ods-pg-writer"
+    assert env["DLT_DATA_DIR"]["value"] == "/var/lib/dlt"
+    assert env["MARQUEZ_URL"]["value"] == "http://marquez:5000"
+    assert "/var/lib/dlt" in {m["mountPath"] for m in container["volumeMounts"]}
+    args = container["args"]
+    assert args[args.index("-m") + 1] == "etl.definitions"
+
+
+def test_hhs_secrets_are_in_secrets_toml() -> None:
+    """Every Secret the kind HHs stack reads is one just local-secrets creates."""
+    refs = {ref for ref in _secret_refs(render(*LOCAL_HHS)) if ref[0].startswith("srdp-")}
+    assert refs <= GENERATED, refs - GENERATED
