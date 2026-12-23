@@ -7,6 +7,8 @@
 # docs/specs/2026-12-22-issue-102-debezium-cdc-design.md. It also runs the SOAP
 # integration: camel receives signed SOAP messages and writes events to Kafka, soap-stub
 # sends them, see docs/specs/2026-12-22-issue-103-soap-koppeling-design.md.
+# It also runs UC3: uc3-camel delivers the HR employees from the OEAPI as a CSV
+# file to an SFTP receiver, see docs/specs/2026-12-22-issue-98-uc3-camel-design.md.
 # Load it after docker-compose.hhs.yml: `just pad-d-up` on a laptop, `just beelink-up` on the Beelink.
 x-gravitee-hardened: &gravitee-hardened
   cap_drop: [ALL]
@@ -17,6 +19,33 @@ x-gravitee-jdbc: &gravitee-jdbc
   gravitee_management_jdbc_url: jdbc:postgresql://gravitee-db:5432/gravitee
   gravitee_management_jdbc_username: gravitee
   gravitee_management_jdbc_password: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
+
+# The two Camel services of UC3. uc3-replay adds its own routes and idle limit.
+x-uc3-camel: &uc3-camel
+  build:
+    context: ../../integration
+    dockerfile: uc3/Dockerfile
+  user: "65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp
+  networks:
+    - integration
+    - uc3
+  environment: &uc3-camel-env
+    KAFKA_UC3_PASSWORD: "${KAFKA_UC3_PASSWORD:?set it in deploy/docker/.env}"
+    UC3_DB_PASSWORD: "${UC3_DB_PASSWORD:?set it in deploy/docker/.env}"
+    UC3_SFTP_CLIENT_PRIVATE_KEY: "${UC3_SFTP_CLIENT_PRIVATE_KEY:?set it in deploy/docker/.env}"
+    HHS_UC3_CLIENT_ID: "${HHS_UC3_CLIENT_ID:-}"
+    HHS_UC3_CLIENT_SECRET: "${HHS_UC3_CLIENT_SECRET:-}"
+    SRDP_PROJECT_ID: "${SRDP_PROJECT_ID:?set it in deploy/docker/.env}"
+    HHS_UC3_OEAPI_BASE_URL: http://gravitee-gateway:8082/v2/oeapi
+    HHS_UC3_TOKEN_URL: "https://auth.${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}/oauth/v2/token"
+  volumes:
+    - uc3-client-keys:/run/uc3-keys:ro
+    - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 
 services:
   gravitee-db:
@@ -93,6 +122,7 @@ services:
     networks:
       - app
       - gravitee
+      - integration
     depends_on:
       gravitee-db:
         condition: service_healthy
@@ -199,7 +229,15 @@ services:
     depends_on:
       - prometheus
 
+  # The alias auth.<domain> lets uc3-camel fetch its token on the integration network.
   traefik:
+    networks:
+      app:
+        aliases:
+          - "auth.${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}"
+      integration:
+        aliases:
+          - "auth.${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}"
     volumes:
       - "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro"
       - "../../config/traefik/dynamic/hhs-monitoring.yml:/etc/traefik/dynamic/hhs-monitoring.yml:ro"
@@ -329,11 +367,115 @@ services:
     volumes:
       - soap-sender-keys:/etc/soap/keys:ro
 
+  # UC3 (#98): Camel reaches Kafka and Postgres on the integration network, and the gateway too.
+  kafka:
+    networks:
+      - integration
+  postgres:
+    networks:
+      - integration
+  # Creates the database uc3 and its role, once. It reads its own pad-d-setup.toml,
+  # so it leaves the databases of the platform alone. It writes no file, so the
+  # read_only of srdp-setup stays. The check of the data directory is off without
+  # SETUP_DATA_DIR, and the ducklake volume is not mounted.
+  uc3-setup:
+    extends:
+      file: docker-compose.yml
+      service: srdp-setup
+    container_name: srdp-uc3-setup
+    environment: !override
+      SETUP_PG_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      SETUP_PASSWORDS__UC3: "${UC3_DB_PASSWORD:?set it in deploy/docker/.env}"
+    volumes: !override
+      - "./pad-d-setup.toml:/etc/srdp/srdp.toml:ro"
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
+  # Writes known_hosts for Camel and authorized_keys for the receiver from the two
+  # private keys, once. It has no network and runs read-only with a tmpfs /tmp.
+  uc3-sftp-keys:
+    build:
+      context: uc3-sftp-receiver
+    container_name: srdp-uc3-sftp-keys
+    entrypoint: ["/usr/local/bin/keys.sh"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    network_mode: none
+    environment:
+      UC3_SFTP_HOST_PRIVATE_KEY: "${UC3_SFTP_HOST_PRIVATE_KEY:?set it in deploy/docker/.env}"
+      UC3_SFTP_CLIENT_PRIVATE_KEY: "${UC3_SFTP_CLIENT_PRIVATE_KEY:?set it in deploy/docker/.env}"
+    volumes:
+      - uc3-client-keys:/out/client
+      - uc3-server-keys:/out/server
+    restart: on-failure
+
+  # The SFTP receiver on port 2222, only on the uc3 network. It has no depends_on and
+  # waits for the key files itself. It gets the host key and never the client key.
+  uc3-sftp-receiver:
+    build:
+      context: uc3-sftp-receiver
+    container_name: srdp-uc3-sftp-receiver
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - uc3
+    environment:
+      UC3_SFTP_HOST_PRIVATE_KEY: "${UC3_SFTP_HOST_PRIVATE_KEY:?set it in deploy/docker/.env}"
+    volumes:
+      - uc3-server-keys:/run/uc3-server-keys:ro
+      - uc3-sftp-data:/srv/sftp
+    restart: unless-stopped
+
+  # Reads the gold event, fetches the persons and delivers the CSV file. It has no
+  # depends_on on kafka or the receiver, so a failure of one does not stop the stack.
+  uc3-camel:
+    <<: *uc3-camel
+    container_name: srdp-uc3-camel
+    environment:
+      <<: *uc3-camel-env
+      CAMEL_MAIN_ROUTESINCLUDEPATTERN: "classpath:routes/common.camel.yaml,classpath:routes/deliver.camel.yaml,classpath:routes/gold-event.camel.yaml"
+    restart: unless-stopped
+    depends_on:
+      uc3-setup:
+        condition: service_completed_successfully
+      uc3-sftp-keys:
+        condition: service_completed_successfully
+
+  # Starts only on demand, through the uc3-replay profile.
+  uc3-replay:
+    <<: *uc3-camel
+    container_name: srdp-uc3-replay
+    environment:
+      <<: *uc3-camel-env
+      CAMEL_MAIN_ROUTESINCLUDEPATTERN: "classpath:routes/common.camel.yaml,classpath:routes/deliver.camel.yaml,classpath:routes/replay.camel.yaml"
+      CAMEL_MAIN_DURATIONMAXIDLESECONDS: "15"
+    profiles: [uc3-replay]
+    restart: "no"
+    depends_on:
+      uc3-setup:
+        condition: service_completed_successfully
+      uc3-sftp-keys:
+        condition: service_completed_successfully
+
   dagster-code-hhs:
     environment:
       HR_CDC_BOOTSTRAP_SERVERS: kafka:9092
       HR_CDC_USERNAME: cdc-reader
       HR_CDC_PASSWORD: "${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
+      HHS_UC3_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
+      HHS_UC3_EVENTS_USERNAME: lineage
+      HHS_UC3_EVENTS_PASSWORD: "${KAFKA_LINEAGE_PASSWORD:?set it in deploy/docker/.env}"
+      HHS_UC3_SFTP_LINEAGE_NAMESPACE: sftp://uc3-sftp-receiver:2222
+      HHS_UC3_OEAPI_LINEAGE_NAMESPACE: "https://api.${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}"
 
 secrets:
   gravitee-node-password:
@@ -344,6 +486,10 @@ networks:
     name: srdp-gravitee
   monitoring:
     name: srdp-monitoring
+  integration:
+    name: srdp-integration
+  uc3:
+    name: srdp-uc3
 
 volumes:
   gravitee-db-data:
@@ -356,3 +502,9 @@ volumes:
     name: srdp-soap-sender-keys
   soap-camel-trust:
     name: srdp-soap-camel-trust
+  uc3-client-keys:
+    name: srdp-uc3-client-keys
+  uc3-server-keys:
+    name: srdp-uc3-server-keys
+  uc3-sftp-data:
+    name: srdp-uc3-sftp-data

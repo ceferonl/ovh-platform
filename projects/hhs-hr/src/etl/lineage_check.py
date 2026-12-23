@@ -5,21 +5,22 @@ import importlib
 import logging
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable, Mapping
 
 import dagster as dg
+from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNode
 from pydantic import BaseModel, ValidationError
 
 from etl.gold_ods import ODS_IO_MANAGER_KEY
 from etl.lineage import LineageSettings
-from srdp.io.ducklake import asset_key_path_to_table_ref
+from srdp.lineage.openlineage_bridge import dataset_identity
 
 logger = logging.getLogger(__name__)
 
 # Must equal the namespaces in srdp.lineage.openlineage_bridge.
 JOB_NAMESPACE = "srdp"
-DATASET_NAMESPACE = "ducklake"
 LIST_LIMIT = 1000
 REQUEST_TIMEOUT_SECONDS = 30
 ERROR_BODY_PREVIEW_CHARS = 200
@@ -33,6 +34,9 @@ class MarquezNames(BaseModel):
     """The names of the jobs or datasets that Marquez lists in one namespace."""
 
     names: set[str]
+
+
+_NO_NAMES = MarquezNames(names=set())
 
 
 class _MarquezItem(BaseModel):
@@ -61,39 +65,42 @@ def ods_asset_keys(assets: Iterable[dg.AssetsDefinition]) -> set[dg.AssetKey]:
     }
 
 
-def expected_names(
-    asset_keys: Iterable[dg.AssetKey], ods_keys: Collection[dg.AssetKey] = ()
-) -> tuple[set[str], set[str]]:
-    """Derive the job names and dataset names that the assets must have in Marquez.
+def expected_names(nodes: Iterable[BaseAssetNode]) -> tuple[set[str], set[tuple[str, str]]]:
+    """Derive the job names and datasets that the materializable assets must have in Marquez.
 
     Args:
-        asset_keys: The asset keys of the code location.
-        ods_keys: The keys that need a job but no DuckLake dataset.
+        nodes: The asset nodes of the code location. A node that is not materializable is skipped.
 
     Returns:
-        The job names and the dataset names.
+        The job names and the datasets as (namespace, name).
     """
-    keys = list(asset_keys)
+    materializable = [node for node in nodes if node.is_materializable]
     return (
-        {key.to_user_string() for key in keys},
-        {asset_key_path_to_table_ref(list(key.path)) for key in keys if key not in ods_keys},
+        {node.key.to_user_string() for node in materializable},
+        {dataset_identity(node) for node in materializable},
     )
 
 
-def missing_lines(expected: tuple[set[str], set[str]], jobs: MarquezNames, datasets: MarquezNames) -> list[str]:
+def missing_lines(
+    expected: tuple[set[str], set[tuple[str, str]]], jobs: MarquezNames, datasets: Mapping[str, MarquezNames]
+) -> list[str]:
     """Describe each expected job and dataset that Marquez lacks.
 
     Args:
-        expected: The expected job names and dataset names.
+        expected: The expected job names and datasets as (namespace, name).
         jobs: The jobs that Marquez lists.
-        datasets: The datasets that Marquez lists.
+        datasets: The datasets that Marquez lists, by namespace.
 
     Returns:
         One sorted line per missing job and dataset.
     """
     expected_jobs, expected_datasets = expected
     lines = [f"job {JOB_NAMESPACE}:{name}" for name in expected_jobs - jobs.names]
-    lines += [f"dataset {DATASET_NAMESPACE}:{name}" for name in expected_datasets - datasets.names]
+    lines += [
+        f"dataset {namespace}:{name}"
+        for namespace, name in expected_datasets
+        if name not in datasets.get(namespace, _NO_NAMES).names
+    ]
     return sorted(lines)
 
 
@@ -126,7 +133,7 @@ def parse_names(raw: bytes, key: str, url: str) -> MarquezNames:
 
 
 def _get_names(base_url: str, namespace: str, key: str) -> MarquezNames:
-    url = f"{base_url.rstrip('/')}/api/v1/namespaces/{namespace}/{key}?limit={LIST_LIMIT}"
+    url = f"{base_url.rstrip('/')}/api/v1/namespaces/{urllib.parse.quote(namespace, safe='')}/{key}?limit={LIST_LIMIT}"
     try:
         with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:  # noqa: S310
             raw = response.read()
@@ -141,17 +148,19 @@ def main() -> None:
     """Query Marquez, write the counts and exit 1 when a job or dataset is missing."""
     settings = LineageSettings()
     defs = importlib.import_module("etl.definitions").defs
-    assets = [asset for asset in defs.assets or [] if isinstance(asset, dg.AssetsDefinition)]
-    expected = expected_names(defs.resolve_asset_graph().get_all_asset_keys(), ods_asset_keys(assets))
+    expected = expected_names(defs.resolve_asset_graph().asset_nodes)
     try:
         jobs = _get_names(settings.url, JOB_NAMESPACE, "jobs")
-        datasets = _get_names(settings.url, DATASET_NAMESPACE, "datasets")
+        datasets = {
+            namespace: _get_names(settings.url, namespace, "datasets") for namespace in {n for n, _ in expected[1]}
+        }
     except (OSError, LineageCheckError) as err:
         logger.exception("Lineage check failed")
         raise SystemExit(1) from err
     lines = missing_lines(expected, jobs, datasets)
     sys.stdout.write(f"jobs found: {len(expected[0] & jobs.names)} of {len(expected[0])}\n")
-    sys.stdout.write(f"datasets found: {len(expected[1] & datasets.names)} of {len(expected[1])}\n")
+    found = sum(1 for namespace, name in expected[1] if name in datasets[namespace].names)
+    sys.stdout.write(f"datasets found: {found} of {len(expected[1])}\n")
     for line in lines:
         sys.stdout.write(f"MISSING: {line}\n")
     if lines:

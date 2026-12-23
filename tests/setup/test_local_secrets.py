@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -561,11 +562,13 @@ def test_hhs_accounts_get_jwts_and_one_role() -> None:
     assert {u["userName"]: u["accessTokenType"] for u in zitadel.users.values()} == {
         "hhs-demo-client": "ACCESS_TOKEN_TYPE_JWT",
         "hhs-demo-norole": "ACCESS_TOKEN_TYPE_JWT",
+        "hhs-uc3-camel": "ACCESS_TOKEN_TYPE_JWT",
     }
-    assert zitadel.grants == {"u1": ["hr-reader"]}
+    assert zitadel.grants == {"u1": ["hr-reader"], "u3": ["hr-reader"]}
     assert setup.accounts == (
         "CLIENT_ID_WITH_ROLE=hhs-demo-client\nCLIENT_SECRET_WITH_ROLE=secret1\n"
         "CLIENT_ID_NO_ROLE=hhs-demo-norole\nCLIENT_SECRET_NO_ROLE=secret2\n"
+        "CLIENT_ID_UC3=hhs-uc3-camel\nCLIENT_SECRET_UC3=secret3\n"
     )
 
 
@@ -590,7 +593,7 @@ def test_hhs_missing_secret_is_regenerated() -> None:
     second = local_secrets.provision_hhs(zitadel.management, stored, None)
 
     assert local_secrets.env_value(second.accounts, "CLIENT_SECRET_WITH_ROLE") == "secret1"
-    assert local_secrets.env_value(second.accounts, "CLIENT_SECRET_NO_ROLE") == "secret3"
+    assert local_secrets.env_value(second.accounts, "CLIENT_SECRET_NO_ROLE") == "secret4"
 
 
 def test_hhs_new_account_replaces_stored_secret() -> None:
@@ -607,7 +610,7 @@ def test_hhs_entra_user_gets_role_once_known() -> None:
     """The Entra user gets hr-reader once Zitadel knows it, and a user that never signed in is skipped."""
     zitadel = FakeHhsZitadel()
     local_secrets.provision_hhs(zitadel.management, "", "hr-demo@tenant.test")
-    assert set(zitadel.grants) == {"u1"}
+    assert set(zitadel.grants) == {"u1", "u3"}
 
     zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
     local_secrets.provision_hhs(zitadel.management, "", "hr-demo@tenant.test")
@@ -662,10 +665,85 @@ def test_compose_hhs_saves_project_and_secrets(tmp_path: Path, monkeypatch: pyte
 
     local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
 
-    assert env.read_text() == "A=1\nSRDP_PROJECT_ID=p1\n"
+    assert local_secrets.env_value(env.read_text(), "SRDP_PROJECT_ID") == "p1"
     accounts = secrets_dir / "zitadel-service-accounts.secrets"
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
     assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_NO_ROLE") == "hhs-demo-norole"
+
+
+def test_compose_env_gets_uc3_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ensure_compose_hhs writes HHS_UC3_CLIENT_ID and HHS_UC3_CLIENT_SECRET into .env, and only once."""
+    zitadel = FakeHhsZitadel()
+    env = tmp_path / "docker" / ".env"
+    env.parent.mkdir()
+    env.write_text("A=1\n")
+    secrets_dir = tmp_path / "config"
+    secrets_dir.mkdir()
+    monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_args: zitadel.management)
+
+    local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
+    first = env.read_text()
+    local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
+
+    assert local_secrets.env_value(first, "HHS_UC3_CLIENT_ID") == "hhs-uc3-camel"
+    assert local_secrets.env_value(first, "HHS_UC3_CLIENT_SECRET") == "secret3"
+    assert env.read_text() == first
+
+
+def test_uc3_env_needs_both_values() -> None:
+    """uc3_env raises RuntimeError that names the missing key and not the other value."""
+    accounts = "CLIENT_ID_UC3=hhs-uc3-camel\n"
+
+    with pytest.raises(RuntimeError, match="CLIENT_SECRET_UC3") as err:
+        local_secrets.uc3_env(accounts)
+
+    assert "hhs-uc3-camel" not in str(err.value)
+
+
+def test_uc3_env_maps_accounts() -> None:
+    """uc3_env maps the stored UC3 account to HHS_UC3_CLIENT_ID and HHS_UC3_CLIENT_SECRET."""
+    accounts = "CLIENT_ID_UC3=hhs-uc3-camel\nCLIENT_SECRET_UC3=secret3\n"
+
+    assert local_secrets.uc3_env(accounts) == {
+        "HHS_UC3_CLIENT_ID": "hhs-uc3-camel",
+        "HHS_UC3_CLIENT_SECRET": "secret3",
+    }
+
+
+def test_ssh_key_is_one_base64_line(tmp_path: Path) -> None:
+    """ssh-ed25519 gives one base64 line that decodes to a key ssh-keygen can read."""
+    value = local_secrets._generator("ssh-ed25519", "UC3_SFTP_HOST_PRIVATE_KEY")()
+    key_file = tmp_path / "key"
+    key_file.write_bytes(base64.b64decode(value))
+    key_file.chmod(0o600)
+
+    keygen = shutil.which("ssh-keygen")
+    assert keygen, "ssh-keygen not found"
+
+    public = subprocess.run([keygen, "-y", "-f", str(key_file)], capture_output=True, text=True, check=True)  # noqa: S603
+
+    assert "\n" not in value
+    assert public.stdout.startswith("ssh-ed25519 ")
+
+
+def test_ssh_keys_differ_per_call() -> None:
+    """Two calls give two keys."""
+    generate = local_secrets._generator("ssh-ed25519", "UC3_SFTP_CLIENT_PRIVATE_KEY")
+
+    assert generate() != generate()
+
+
+def test_ssh_format_needs_keygen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without ssh-keygen the format raises RuntimeError that names ssh-keygen."""
+    monkeypatch.setattr(local_secrets.shutil, "which", lambda _name: None)
+
+    with pytest.raises(RuntimeError, match="ssh-keygen"):
+        local_secrets._generator("ssh-ed25519", "UC3_SFTP_HOST_PRIVATE_KEY")()
+
+
+def test_uc3_account_has_role() -> None:
+    """HHS_ACCOUNTS holds hhs-uc3-camel with suffix UC3 and the role."""
+    assert ("hhs-uc3-camel", "UC3", True) in local_secrets.HHS_ACCOUNTS
 
 
 def test_hr_source_password_is_generated() -> None:

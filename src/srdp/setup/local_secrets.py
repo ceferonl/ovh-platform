@@ -50,6 +50,18 @@ def _zitadel_password() -> str:
     return "".join(chars)
 
 
+def _ssh_ed25519() -> str:
+    """Return a new OpenSSH ed25519 private key as one base64 line, with no key left on disk."""
+    keygen = shutil.which("ssh-keygen")
+    if keygen is None:
+        msg = "ssh-keygen not found, install the OpenSSH client for the ssh-ed25519 format"
+        raise RuntimeError(msg)
+    with tempfile.TemporaryDirectory() as tmp:
+        key = Path(tmp) / "key"
+        subprocess.run([keygen, "-t", "ed25519", "-N", "", "-q", "-C", "", "-f", str(key)], check=True)  # noqa: S603
+        return base64.b64encode(key.read_bytes()).decode()
+
+
 def _generator(fmt: str, env: str) -> Callable[[], str]:
     """Return the generator for a ``format`` from ``deploy/secrets.toml``."""
     kind, _, size = fmt.partition(":")
@@ -60,6 +72,7 @@ def _generator(fmt: str, env: str) -> Callable[[], str]:
         "garage-key-id": lambda: "GK" + secrets.token_hex(12),
         "zitadel-password": _zitadel_password,
         "placeholder": lambda: f"CHANGE_ME_{env}",
+        "ssh-ed25519": _ssh_ed25519,
     }
     if size or kind not in fixed:
         msg = f"Unknown format '{fmt}' for {env}"
@@ -536,7 +549,11 @@ def ensure_compose_oidc(env_path: Path, domain: str) -> None:
 
 HHS_ROLE = "hr-reader"
 # The service accounts of the HHs demo, with the key suffix in the secrets file and whether they get HHS_ROLE.
-HHS_ACCOUNTS = (("hhs-demo-client", "WITH_ROLE", True), ("hhs-demo-norole", "NO_ROLE", False))
+HHS_ACCOUNTS = (
+    ("hhs-demo-client", "WITH_ROLE", True),
+    ("hhs-demo-norole", "NO_ROLE", False),
+    ("hhs-uc3-camel", "UC3", True),
+)
 HHS_ACCOUNTS_FILE = "zitadel-service-accounts.secrets"
 HHS_KIND_ACCOUNTS_FILE = "zitadel-service-accounts-kind.secrets"
 HHS_OEAPI_CONFIGMAP = "srdp-hhs-oeapi"
@@ -713,6 +730,29 @@ def _write_private(path: Path, text: str) -> None:
     Path(tmp).replace(path)
 
 
+_UC3_ENV = {"HHS_UC3_CLIENT_ID": "CLIENT_ID_UC3", "HHS_UC3_CLIENT_SECRET": "CLIENT_SECRET_UC3"}
+
+
+def uc3_env(accounts: str) -> dict[str, str]:
+    """Return the ``.env`` variables of the UC3 client from the stored service accounts.
+
+    Args:
+        accounts: The text of the service accounts file.
+
+    Returns:
+        ``HHS_UC3_CLIENT_ID`` and ``HHS_UC3_CLIENT_SECRET`` with their values.
+
+    Raises:
+        RuntimeError: A key of the UC3 account is missing. The message names the key and no value.
+    """
+    values = {name: env_value(accounts, key) for name, key in _UC3_ENV.items()}
+    missing = [_UC3_ENV[name] for name, value in values.items() if not value]
+    if missing:
+        msg = f"The service accounts lack {', '.join(missing)}, so .env gets no UC3 client."
+        raise RuntimeError(msg)
+    return {name: value for name, value in values.items() if value}
+
+
 def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
     """Set the Zitadel settings of the HHs demo and save the project ID and the service accounts.
 
@@ -735,6 +775,12 @@ def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
     if env_value(text, "SRDP_PROJECT_ID") != setup.project_id:
         _replace_env(env_path, set_env(text, {"SRDP_PROJECT_ID": setup.project_id}))
         logger.info("Saved SRDP_PROJECT_ID in %s.", env_path)
+    uc3 = uc3_env(setup.accounts)
+    text = env_path.read_text()
+    changed = [name for name, value in uc3.items() if env_value(text, name) != value]
+    if changed:
+        _replace_env(env_path, set_env(text, uc3))
+        logger.info("Saved %s in %s.", ", ".join(changed), env_path)
     entra = _read_private(secrets_dir / "entra.secrets")
     if entra is None:
         logger.info("No entra.secrets in %s, so Zitadel gets no Entra IdP.", secrets_dir)

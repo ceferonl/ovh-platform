@@ -3,8 +3,10 @@
 
 import email.message
 import io
+import json
 import logging
 import urllib.error
+import urllib.request
 from collections.abc import Callable
 from typing import NoReturn
 
@@ -19,9 +21,9 @@ from etl.orchestration_check import (
     SENSOR_TICKS_QUERY,
     GraphQLResponse,
     OrchestrationCheckError,
-    _post,
     main,
     parse_evidence,
+    post_graphql,
 )
 
 GRAPHQL_URL = "http://webserver.invalid/graphql"
@@ -128,7 +130,7 @@ def test_post_http_400_raises_graphql_error(monkeypatch: pytest.MonkeyPatch) -> 
     """An HTTP 400 with a JSON errors body raises the webserver message."""
     body = b'{"errors": [{"message": "Cannot query field nope"}]}'
     monkeypatch.setattr("urllib.request.urlopen", _raise_http_error(400, body))
-    response = _post(GRAPHQL_URL, "query { nope }")
+    response = post_graphql(GRAPHQL_URL, "query { nope }")
     with pytest.raises(OrchestrationCheckError, match="Cannot query field nope"):
         parse_evidence(response, _ticks([]), _ticks([]), _ticks([]))
 
@@ -137,7 +139,7 @@ def test_post_http_error_without_json_raises(monkeypatch: pytest.MonkeyPatch) ->
     """An HTTP error with a non-JSON body names the status and the body."""
     monkeypatch.setattr("urllib.request.urlopen", _raise_http_error(502, b"<html>Bad gateway</html>"))
     with pytest.raises(OrchestrationCheckError, match=r"502.*Bad gateway"):
-        _post(GRAPHQL_URL, "query { x }")
+        post_graphql(GRAPHQL_URL, "query { x }")
 
 
 def test_main_logs_webserver_error_on_400(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -160,11 +162,24 @@ def test_post_non_json_response_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     """A 200 response with a non-JSON body raises OrchestrationCheckError."""
     monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_k: _FakeResponse(b"<html>login</html>"))
     with pytest.raises(OrchestrationCheckError, match="not valid GraphQL JSON"):
-        _post(GRAPHQL_URL, "query { x }")
+        post_graphql(GRAPHQL_URL, "query { x }")
 
 
 def test_post_error_without_message_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     """An error entry without `message` raises OrchestrationCheckError."""
     monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_k: _FakeResponse(b'{"errors": [{"path": []}]}'))
     with pytest.raises(OrchestrationCheckError, match="not valid GraphQL JSON"):
-        _post(GRAPHQL_URL, "query { x }")
+        post_graphql(GRAPHQL_URL, "query { x }")
+
+
+def test_post_graphql_sends_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request body holds the query and the variables."""
+    sent: list[bytes] = []
+
+    def fake_urlopen(request: urllib.request.Request, **_kwargs: object) -> _FakeResponse:
+        sent.append(bytes(request.data or b""))
+        return _FakeResponse(b'{"data": {}}')
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    post_graphql(GRAPHQL_URL, "query { x }", {"id": "a"})
+    assert json.loads(sent[0]) == {"query": "query { x }", "variables": {"id": "a"}}

@@ -8,6 +8,7 @@ from typing import Self
 
 import dagster as dg
 import pytest
+from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
 from pydantic import ValidationError
 
 from etl.lineage import LINEAGE_SENSOR_NAME
@@ -19,6 +20,7 @@ from etl.openmetadata import (
     batch_body,
     change_password,
     check_batch_summary,
+    ducklake_datasets_only,
     login,
     push_run_events,
 )
@@ -187,3 +189,22 @@ def test_batch_summary_reads_response_fields():
     assert (len(summary.failed_events), len(summary.unresolved_datasets), len(summary.unresolved_jobs)) == (1, 1, 1)
     with pytest.raises(OpenMetadataError, match=r"ns:t \(notFound\)"):
         check_batch_summary(summary)
+
+
+def test_openmetadata_drops_ods_dataset():
+    """An event of gold_ods keeps its ducklake inputs and loses the postgres output."""
+    event = RunEvent(
+        eventType=RunState.COMPLETE,
+        eventTime="2026-12-23T10:00:00.000Z",
+        run=Run(runId="0e726332-168d-5bb2-8760-1a8de09e8ade"),
+        job=Job(namespace="srdp", name="gold_ods"),
+        producer="https://example.invalid/producer",
+        inputs=[InputDataset(namespace="ducklake", name="ducklake.gold.hr_employee")],
+        outputs=[OutputDataset(namespace="postgres://postgres:5432", name="ods.public.hr_employee")],
+    )
+
+    (kept,) = ducklake_datasets_only([event])
+
+    assert [o.namespace for o in kept.outputs] == []
+    assert {i.namespace for i in kept.inputs} == {"ducklake"}
+    assert len(event.outputs) == 1

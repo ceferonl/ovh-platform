@@ -41,6 +41,8 @@ def test_jaas_knows_publisher_and_subscriber() -> None:
     internal = " ".join(jaas("kafka", "INTERNAL").split())
     assert 'user_publisher="${KAFKA_PUBLISHER_PASSWORD:?' in internal
     assert 'user_subscriber="${KAFKA_SUBSCRIBER_PASSWORD:?' in internal
+    assert 'user_uc3="${KAFKA_UC3_PASSWORD:?' in internal
+    assert 'user_lineage="${KAFKA_LINEAGE_PASSWORD:?' in internal
     assert "user_cdc-connect" in internal
     assert "user_cdc-reader" in internal
     assert "publisher" not in jaas("kafka", "CONTROLLER")
@@ -142,7 +144,7 @@ def test_secrets_list_kafka_principals() -> None:
     """secrets.toml lists both new passwords as 24 alphanumeric characters."""
     secrets = tomllib.loads(SECRETS_TOML.read_text())["secret"]
     found = {(s["secret"], s["key"]): s["format"] for s in secrets}
-    for key in ("publisher-password", "subscriber-password"):
+    for key in ("publisher-password", "subscriber-password", "uc3-password", "lineage-password"):
         assert found[("srdp-kafka", key)] == "alnum:24"
 
 
