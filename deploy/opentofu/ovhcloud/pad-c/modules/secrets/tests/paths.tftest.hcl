@@ -4,7 +4,7 @@ variables {
   okms_id = "okms-1"
   postgres = {
     admin_user     = "avnadmin"
-    admin_password = "mock-password"
+    admin_password = "mock-pw"
     host           = "pg.example.test"
     ca_certificate = "mock-ca"
   }
@@ -41,7 +41,7 @@ run "writes_one_path_per_secret" {
 run "postgres_keys" {
   command = plan
   assert {
-    condition     = jsondecode(ovh_okms_secret.this["srdp-postgres"].version.data) == { password = "mock-password", username = "avnadmin", host = "pg.example.test" }
+    condition     = jsondecode(ovh_okms_secret.this["srdp-postgres"].version.data) == { password = "mock-pw", username = "avnadmin", host = "pg.example.test" }
     error_message = "srdp-postgres must hold password, username and host."
   }
 }
