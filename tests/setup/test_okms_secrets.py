@@ -87,7 +87,7 @@ class FakeUrlopen:
 
 @pytest.fixture
 def fake_urlopen() -> FakeUrlopen:
-    """An urlopen without network that answers 404 until a test sets a route."""
+    """An urlopen without network and without routes. A call to an unset route raises KeyError."""
     return FakeUrlopen({})
 
 
