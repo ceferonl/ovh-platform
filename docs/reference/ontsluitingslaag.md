@@ -246,9 +246,7 @@ De test `tests/projects/hhs_hr/api/test_ods.py::test_router_reads_with_reader_ro
 Gravitee geeft de API een JWT-plan en een limiet per minuut (`api_definition` en `jwt_plan` in `scripts/gravitee_setup.py`).
 De gateway kent alleen de API-app als achterliggende dienst, en een filter in het plan laat alleen de OEAPI-paden door.
 De test `tests/deploy/test_gravitee_setup.py::test_plan_passes_only_oeapi_paths` dekt dat filter.
-Gravitee draait in de overlay `deploy/docker/docker-compose.pad-d.yml`.
 Na een geslaagde run publiceert de sensor uit `make_gold_event_sensor` in `projects/hhs-hr/src/etl/event_sensor.py` één goudevent per Gold-tabel op `srdp.gold.materialized`.
-Het event heeft zes velden over de tabel en de run, en bevat geen rijen (`GoldMaterializedEvent` in `projects/hhs-hr/src/etl/events.py`).
 De test `tests/projects/hhs_hr/etl/test_event_sensor.py::test_sensor_publishes_one_event_per_gold` dekt de sensor.
 De listener `handle_message` in `projects/hhs-hr/src/etl/event_listener.py` logt elk event en legt daarna de offset vast in de groep `gold-event-listener`.
 De route `uc3-gold-event` in `integration/uc3/src/main/resources/routes/gold-event.camel.yaml` leest het goudevent van de Gold-tabel `hr_employee` in de groep `uc3-hr-csv-delivery`.
