@@ -326,6 +326,33 @@ The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file
 Delete that file after the import.
 Git ignores it.
 
+## Pad C: managed PostgreSQL
+
+Each Pad C environment gets one managed PostgreSQL 18 service on the private subnet.
+The OpenTofu module `deploy/opentofu/ovhcloud/pad-c/modules/postgres` creates it.
+Dev and stage use plan `discovery` and flavor `b3-4`.
+Prod uses plan `production` and flavor `b3-8` with 2 nodes.
+The service runs in region `RBX`.
+The module accepts only RFC 1918 addresses in `allowed_cidrs`, so the service has no public access.
+Set `postgres_allow_integration_subnet` to `true` to add the integration subnet (#104).
+The default is `false`.
+
+The root module has these outputs.
+
+- `postgres_host`, `postgres_port` and `postgres_network_type`.
+- `postgres_admin_user`, which is `avnadmin`.
+- `postgres_admin_password`, which is sensitive.
+- `postgres_ca_certificate`.
+
+OpenTofu does not write the outputs to Secret Manager yet.
+A later `secrets/` module does that.
+Until then, the operator creates the `srdp-postgres` Secret and the `postgres-ca` Secret by hand.
+
+To use the service, deploy the chart with `values-external-postgres.example.yaml` on top of `values-prod.yaml`.
+Replace `CHANGE_ME_POSTGRES_HOST` with `postgres_host`.
+The overlay sets `zitadel-db.enabled: false`, `setup.pgUser: avnadmin` and the `verify-full` SSL mode.
+The `srdp-setup` Job connects as `avnadmin` and creates the databases and roles.
+
 ## Quick reference: full deployment flow
 
 ```bash
