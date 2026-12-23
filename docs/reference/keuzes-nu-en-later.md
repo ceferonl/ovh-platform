@@ -4,29 +4,36 @@ Deze lijst houdt per onderwerp bij wat de demo nu doet en wat beter past bij een
 De demo kiest voor eenvoud op één machine met synthetische data.
 Een productieplatform vraagt scheiding, herstel, brede leesbaarheid en een exit.
 
+Voor later zijn er twee richtingen.
+
+- **Stabiel en beheerd** kiest per onderdeel de meest gangbare oplossing en neemt waar het kan een beheerde dienst af. De drie tabellen hieronder volgen deze richting.
+- **Volledig Europees** kiest per onderdeel software van een Europese maker, met open broncode en weinig lock-in. Deze richting staat in [een eigen tabel](#later-volledig-europees).
+
+Een instelling kan de richtingen per onderdeel mengen.
+
 Werk een rij bij zodra een spike of issue iets bewijst.
 De kolom "Bewijs" zegt wat wij zelf hebben getest, en welk issue de volgende stap zet.
 Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 
 ## Opslag en data
 
-| Onderwerp | Nu in de demo | Beter voor een platform | Waarom | Bewijs |
+| Onderwerp | Nu in de demo | Later: stabiel en beheerd | Waarom | Bewijs |
 |---|---|---|---|---|
 | Tabelformaat | DuckLake | Apache Iceberg | Meer engines lezen het, dus een opvolger of tweede tool kan erbij | Spike #94: `CREATE`, `INSERT`, `MERGE` en `DELETE` met DuckDB werken op OVHcloud. De HR-keten draait er nog niet op |
 | Catalogus van de tabellen | PostgreSQL, als deel van DuckLake | Lakekeeper of Apache Polaris | Iceberg heeft een REST-catalogus nodig | Lakekeeper werkt in spike #94. Polaris is niet getest en krijgt spike #163 |
 | Toegang tot de opslag | Eén schrijf- en één leessleutel | Tijdelijke toegang per tabel, uitgegeven door de catalogus | Een gelekte sleutel opent dan minder | Lukt nog niet met DuckDB op OVHcloud (spike #94). OVHcloud gaf Lakekeeper geen tijdelijke sleutels, en DuckDB kan geen remote signing. PyIceberg kan dat wel. Vervolg in spike #164 |
 | Wijzigingen uit de bron | Debezium tot en met Silver, en Gold op `mutatiedatum` | Debezium tot en met Gold | Een verwijderd record verdwijnt dan ook uit Gold en de API | Tot en met Silver getest in #102. De rest staat in #150 |
-| Opslag voor de API | DuckDB rechtstreeks op DuckLake | Een PostgreSQL-ODS naast Gold | Veel gelijktijdige aanroepen, en los van analytische verwerking | Gepland in #96 |
+| Opslag voor de API | Een PostgreSQL-ODS naast Gold | Dezelfde ODS, op managed PostgreSQL | Veel gelijktijdige aanroepen, en los van analytische verwerking | De ODS draait in de demo sinds #96. Managed PostgreSQL is gepland in #126 |
 | Vorige stand van het rapport | DuckLake time travel op de snapshots van `platinum.fte_per_ou`, ten hoogste 144 versies terug | Een historietabel, of een retentie van snapshots die het rapport nodig heeft als het platform snapshots opruimt | Een opruiming van snapshots wist de vorige stand, en een historietabel bewaart hem los van de opslag van de tabel | Getest in #145 met een fixture op DuckLake. Een historietabel is niet gebouwd |
 | Semantische laag | Geen | Definities in het platform, bijvoorbeeld met Cube Core | Elke BI-tool gebruikt dan dezelfde definitie | Spike #155 |
 
 ## Integratie
 
-| Onderwerp | Nu in de demo | Beter voor een platform | Waarom | Bewijs |
+| Onderwerp | Nu in de demo | Later: stabiel en beheerd | Waarom | Bewijs |
 |---|---|---|---|---|
 | Ontsluiting van bronnen | dlt en Debezium, elk met een eigen pad | Eén ontsluitingslaag voor lakehouse, servicebus en API | Elke bron wordt één keer ontsloten | Uit te werken in #157 |
 | Broker | Eén Kafka-container | Managed Kafka of een eigen cluster met minstens drie nodes | Uitval van één node mag geen berichten kosten | De container werkt sinds #102. Een cluster is niet getest. Spike #165 test de managed Kafka, vóór de uitrol in #105 |
-| Gateway | Gravitee CE | Gravitee CE, of APISIX als de portal uit een ander product komt | Alleen Gravitee heeft een open-source portal. APISIX is lichter en staat als bestand in git | Beide getest in #97 |
+| Gateway | Gravitee CE | Gravitee CE, of APISIX als de portal uit een ander product komt | Van deze twee heeft alleen Gravitee een open-source portal. APISIX is lichter en staat als bestand in git | Beide getest in #97 |
 | Berichtschema's | JSON met het schema in elk bericht | Een schema registry, bijvoorbeeld Apicurio | Een brekende wijziging valt op voordat een afnemer stukgaat | Niet getest. Spike #166 |
 
 ## Beheer en beveiliging
@@ -34,7 +41,7 @@ Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 Pad C werkt de meeste rijen in deze tabel uit.
 Het ontwerp staat in [de spec van pad C](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
 
-| Onderwerp | Nu in de demo | Beter voor een platform | Waarom | Bewijs |
+| Onderwerp | Nu in de demo | Later: stabiel en beheerd | Waarom | Bewijs |
 |---|---|---|---|---|
 | Omgevingen | Eén Compose-stack op één machine | Aparte omgevingen voor dev, stage en prod op Kubernetes | Een test raakt productie niet | SRDP draaide één keer op OVHcloud in #66, zonder HR-keten. Pad C bouwt eerst dev in #124, en daarna stage en prod in #134 |
 | Domeinnaam | Testdomein `demo-platform.eu`, met domein en DNS bij OVHcloud | Een subdomein van de instelling, met een delegatie naar de DNS van het platform | Gebruikers herkennen de naam, en de instelling houdt hem bij een andere leverancier | Een zone en een DNS-sleutel per omgeving zijn getest in #123. Een delegatie vanuit een domein bij een andere partij is niet getest en staat in #171 |
@@ -44,3 +51,90 @@ Het ontwerp staat in [de spec van pad C](../specs/2026-12-22-pad-c-ovhcloud-prod
 | Rollen | Met de hand toegekend in Zitadel | Afgeleid uit groepen in Entra ID | Wie uit dienst gaat, verliest de toegang zonder handwerk in Zitadel | Inloggen met Entra werkt sinds #28. Rollen uit groepen zijn niet getest en staan in #167 |
 | Datacatalogus | De assetcatalogus van Dagster, met lineage in Marquez | OpenMetadata-server | Data stewards zoeken en beschrijven data zonder Dagster | De server is getest in een spike. De inrichting staat in #31 voor Compose en in #117 voor pad C. Spike #168 toetst de keuze vanuit data stewards |
 | Monitoring | Runs en checks in Dagster | Dashboards voor API, servicebus en platform samen | Een storing is zichtbaar voordat een afnemer belt | Uit te werken in #147 |
+
+## Later: volledig Europees
+
+De scores komen van [EU Sovereignty Score](https://eusovereigntyscore.eu/nl), opgehaald op 23 december 2026.
+Drie deelscores tellen hier mee, elk van 0 tot 100.
+
+- **J** is de jurisdictie van de maker en zijn eigenaren.
+- **L** is de vrijheid van lock-in.
+- **B** is de soevereiniteit van broncode en runtime.
+
+Een kandidaat past als J 100 is en L en B elk minstens 80 zijn.
+Die grens is onze eigen keuze.
+De deelscores voor dataresidentie en sleutels laten wij weg, omdat wij de software zelf draaien.
+
+| Onderwerp | Europese kandidaat | J / L / B | Past | Wat het vraagt of kost |
+|---|---|---|---|---|
+| Dataplatform als geheel | [Stackable](https://eusovereigntyscore.eu/nl/vendors/stackable), Duitsland | 100 / 90 / 100 | Ja | Levert operators voor onder meer Kafka, Trino, Airflow, Superset en OpenSearch, met betaalde ondersteuning. Vraagt Kubernetes. Dagster, DuckDB en DuckLake zitten er niet in. Spike #176 |
+| Engine en tabelformaat | [DuckDB](https://eusovereigntyscore.eu/nl/vendors/duckdb) met DuckLake, Nederland | 100 / 100 / 100 | Ja | Dit draait nu al. DuckLake heeft geen eigen score. Apache Iceberg scoort 10 / 80 / 65, omdat de stichting Amerikaans is |
+| Catalogus van de tabellen | Lakekeeper, Duitsland | Geen score | Onbekend | Alleen nodig bij Iceberg. Werkt in spike #94. Apache Polaris scoort 10 / 80 / 65 |
+| Opslag | [Garage](https://eusovereigntyscore.eu/nl/vendors/garage), Frankrijk | 100 / 95 / 100 | Ja | Zit al in SRDP. In productie beheert de instelling dan zelf de opslag en de back-up |
+| PostgreSQL | [PostgreSQL](https://eusovereigntyscore.eu/nl/vendors/postgresql-selfhost), zelf gehost | 100 / 100 / 100 | Ja | Back-up en herstel worden eigen werk. De operator CloudNativePG scoort 10 / 80 / 65 |
+| Ontsluiting van bronnen | [dlt](https://eusovereigntyscore.eu/nl/vendors/dlthub), Duitsland | 100 / 70 / 90 | Net niet | Dit draait nu al. Voor CDC is geen Europese vervanger van Debezium (10 / 80 / 65) gevonden |
+| Orkestratie | [Kestra](https://eusovereigntyscore.eu/nl/vendors/kestra), Frankrijk | 100 / 80 / 90 | Ja | Kent geen assets zoals Dagster (10 / 80 / 75), dus alle pijplijnen moeten om |
+| Broker | Apache Kafka via Stackable, Duitsland | 100 / 90 / 100 voor Stackable | Ja, voor de leverancier | De code van Kafka zelf blijft van een Amerikaanse stichting en scoort 10 / 80 / 75 |
+| Integratie-engine | [Frank!Framework](https://eusovereigntyscore.eu/nl/vendors/frank-framework), Nederland | 100 / 95 / 100 | Ja | Heeft onderdelen voor Kafka, SFTP en SOAP. Pad D kiest Apache Camel (10 / 80 / 65), dus de koppelingen van #98 en #103 moeten dan om |
+| Gateway | [Otoroshi](https://eusovereigntyscore.eu/nl/vendors/otoroshi), Frankrijk | 100 / 100 / 100 | Ja | Controleert JWT's tegen een externe login. De portal is een apart product, Daikoku. Gravitee scoort 10 / 60 / 65 |
+| Berichtschema's | Karapace van Aiven, Finland | Geen score | Onbekend | Open broncode, met ondersteuning voor Avro, JSON Schema en Protobuf. Aiven als bedrijf scoort 70 / 60 / 35 |
+| Inlogdienst | [Zitadel](https://eusovereigntyscore.eu/nl/vendors/zitadel), Zwitserland | 100 / 100 / 90 | Ja | Dit draait nu al |
+| Bron van de accounts | [Nubus](https://eusovereigntyscore.eu/nl/vendors/nubus) van Univention, Duitsland | 100 / 95 / 100 | Ja | Vervangt Entra ID (10 / 40 / 15). Dat besluit gaat over de hele instelling. Zolang Entra ID blijft, staat Zitadel ertussen |
+| Datacatalogus | [EntryScape Catalog](https://eusovereigntyscore.eu/nl/vendors/entryscape-catalog), Zweden | 100 / 80 / 100 | Ja | Beschrijft datasets volgens DCAT-AP. Lineage uit de pijplijn is niet nagegaan. OpenMetadata scoort 10 / 80 / 75 |
+| Monitoring | [Prometheus](https://eusovereigntyscore.eu/nl/vendors/prometheus), Europese gemeenschap | 100 / 95 / 100 | Ja | Voor dashboards is geen passende kandidaat gevonden. Grafana scoort 10 / 60 / 65 |
+| Kubernetes | [Gardener](https://eusovereigntyscore.eu/nl/vendors/gardener), Duitsland, of [K3s](https://eusovereigntyscore.eu/nl/vendors/k3s) van SUSE, Luxemburg | 100 / 95 / 100 en 100 / 80 / 100 | Ja | De instelling of een partner beheert de clusters zelf |
+| Cloud | [OVHcloud](https://eusovereigntyscore.eu/nl/vendors/ovhcloud), Frankrijk | 100 / 60 / 55 | Nee | Europees, met gesloten software. Hetzner en Aruba Cloud hebben dezelfde totaalscore van 75. Met open software erop blijft een overstap mogelijk |
+| Code en images | [Forgejo](https://eusovereigntyscore.eu/nl/vendors/forgejo) met [Woodpecker CI](https://eusovereigntyscore.eu/nl/vendors/woodpecker-ci), Duitsland | 100 / 95 / 100 en 100 / 85 / 100 | Ja | Vervangt GitHub. Lighthouse ondersteunt Forgejo nog niet. Dat staat in [een spike in lighthouse](https://github.com/CorneeldH/lighthouse/issues/1123) |
+| Secrets | Geen kandidaat gevonden | Geen | Nee | OpenBao is open en zelf te draaien, en scoort 10 / 80 / 65. De secret manager van STACKIT is Duits en gesloten, en scoort 100 / 40 / 55 |
+| Semantische laag | Geen kandidaat gevonden | Geen | Nee | Cube scoort 10 / 80 / 75. Definities als views in DuckDB of PostgreSQL vermijden een extra product |
+
+### Welk risico telt
+
+De maintainer accepteert Dagster, Kafka en Debezium als keuze, ook met een lage score voor jurisdictie.
+Alle drie hebben een Apache 2.0-licentie en draaien op eigen servers.
+Een versie die wij al gebruiken, blijft onder die licentie beschikbaar.
+Het risico zit in nieuwe versies en in de images.
+
+| Onderdeel | Wie erachter zit | Risico op een andere licentie | Terugval |
+|---|---|---|---|
+| Kafka | Apache Software Foundation | Laag, want geen bedrijf bezit het project | Ondersteuning van een Europese partij, zoals Stackable |
+| Debezium | Commonhaus Foundation | Laag, om dezelfde reden | Periodiek ophalen met dlt, zonder verwijderde records |
+| Dagster | Dagster Labs. Prefect kondigde in juli 2026 de overname aan | Hoger, want één bedrijf bepaalt de koers | Een fork als die er komt, en anders Airflow of Kestra |
+
+GitHub is een ander soort risico.
+Dat is een dienst die een ander beheert, dus een fork of een oude versie helpt niet.
+
+### Wat elk onderdeel doet
+
+Deze onderdelen lijken op elkaar, maar ze lossen elk iets anders op.
+
+| Onderdeel | Vraag die het beantwoordt | Nu in de demo |
+|---|---|---|
+| Orkestratie | Welke dataverwerking draait wanneer, en in welke volgorde? | Dagster |
+| CDC | Welke rij is in de bron gewijzigd of verwijderd? | Debezium |
+| Broker | Waar staan de berichten tot elke afnemer ze heeft gelezen? | Kafka |
+| Berichtschema's | Welke vorm heeft een bericht, en mag die vorm veranderen? | Het schema zit in elk bericht |
+| Integratie-engine | Hoe komt een bericht in de juiste vorm bij een ander systeem? | Apache Camel, gepland in #98 |
+
+Frank!Framework is een integratie-engine en vervangt dus Camel.
+Het leest van en schrijft naar Kafka, en het controleert berichten tegen een XML- of JSON-schema.
+Het neemt de broker, de orkestratie van dataverwerking en het beheer van schemaversies niet over.
+In de broncode is ook geen CDC op het databaselog gevonden.
+
+### Hoe je de scores leest
+
+De twee richtingen botsen vooral bij beheerde diensten.
+Een beheerde dienst van een Europese cloud scoort goed op jurisdictie en laag op lock-in en broncode.
+Volledig Europees betekent dus meer zelf beheren, of ondersteuning inkopen bij de maker, zoals bij Stackable.
+
+De J van 10 bij Apache- en CNCF-projecten volgt uit het land van de stichting.
+De site geeft die score ook als je de software zelf in Europa draait.
+De broncode blijft dan open en vrij te gebruiken.
+
+EU Sovereignty Score is een private catalogus van Accans B.V. en geen keurmerk.
+Een aanbesteding vraagt een eigen toets, bijvoorbeeld met het instrument van DICTU.
+De [onderzoeksnotitie over soevereiniteit](../research/2026-12-20-eu-soevereiniteit-srdp-tooling.md) beschrijft de methode en de beperkingen.
+
+Van de Europese kandidaten draaien nu DuckDB met DuckLake, dlt, PostgreSQL en Zitadel in de demo.
+Lakekeeper is getest in spike #94.
+De andere kandidaten zijn alleen op papier vergeleken.

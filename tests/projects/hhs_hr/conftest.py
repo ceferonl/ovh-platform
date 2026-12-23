@@ -108,6 +108,14 @@ def marquez_url(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def gold_events_env(monkeypatch):
+    """Point the gold event sensor at an unreachable broker, so every load of the code location works."""
+    monkeypatch.setenv("GOLD_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("GOLD_EVENTS_USERNAME", "publisher")
+    monkeypatch.setenv("GOLD_EVENTS_PASSWORD", "synthetic")
+
+
+@pytest.fixture(autouse=True)
 def dlt_state_dir(monkeypatch, tmp_path):
     """Keep dlt pipeline state in a per-test directory."""
     monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))

@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 from contextlib import closing
+from datetime import UTC, datetime
 
 import dagster as dg
+import polars as pl
 import psycopg2
+from dagster import MetadataValue
 
-from etl.gold import TREE_CHECK_NAME, gold_hr_organisation
+from etl.events import MAX_MODIFIED_AT_KEY, format_utc_micros
+from etl.gold import TREE_CHECK_NAME, gold_hr_organisation, watermark_metadata
 from seed import source
 from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
 
@@ -90,3 +94,34 @@ def test_fix_bad_brings_contracts_to_gold(chain_defs, ducklake_settings, source_
         list(BAD_CONTRACT_IDS),
     )
     assert rows == [(contract_id, 1) for contract_id in BAD_CONTRACT_IDS]
+
+
+def test_watermark_null_for_empty_frame():
+    """An empty frame gives a null watermark."""
+    frame = pl.DataFrame(schema={"modified_at": pl.Datetime("us", "UTC")})
+
+    assert isinstance(watermark_metadata(frame)[MAX_MODIFIED_AT_KEY], dg.NullMetadataValue)
+
+
+def test_watermark_is_max_modified_at():
+    """The watermark is the highest modified_at with microseconds and a Z suffix."""
+    frame = pl.DataFrame(
+        {"modified_at": [datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)]}
+    )
+
+    assert watermark_metadata(frame)[MAX_MODIFIED_AT_KEY] == MetadataValue.text("2026-01-02T03:04:05.678901Z")
+
+
+def test_gold_sets_max_modified_at(chain_defs, ducklake_settings):
+    """Each gold materialization carries the watermark; hr_employee matches its table."""
+    with dg.instance_for_test() as instance:
+        dg.materialize(list(chain_defs.assets), resources=chain_defs.resources, instance=instance, raise_on_error=True)
+        gold_keys = [dg.AssetKey(["gold", f"hr_{name}"]) for name in ("organisation", "contract", "employee")]
+        metadata = {
+            key: instance.get_latest_materialization_event(key).asset_materialization.metadata for key in gold_keys
+        }
+
+    assert all(MAX_MODIFIED_AT_KEY in value for value in metadata.values())
+    latest = _query(ducklake_settings, "SELECT max(modified_at) FROM ducklake.gold.hr_employee")[0][0]
+    employee_key = dg.AssetKey(["gold", "hr_employee"])
+    assert metadata[employee_key][MAX_MODIFIED_AT_KEY].text == format_utc_micros(latest)
