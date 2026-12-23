@@ -8,6 +8,7 @@ import os
 import sys
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from urllib.parse import urlsplit
 
 import httpx
@@ -16,14 +17,11 @@ from entra_session import (
     EXIT_SETTINGS,
     FIRST_LOGIN_REASON,
     STEP_CATALOG,
-    STEP_LOGIN,
     STEP_ROLE,
     Check,
     EntraCheckSettings,
     EntraUser,
     StepFailedError,
-    StepResult,
-    StepStatus,
     TokenPage,
     check_role,
     exit_code,
@@ -31,6 +29,7 @@ from entra_session import (
     parse_token_page,
     report_lines,
     run_steps,
+    settings_failure_results,
     settings_reason,
     stuck_reason,
 )
@@ -57,6 +56,7 @@ POLL_INTERVAL_MS = 500
 TOKEN_PATH = "/token"  # noqa: S105  # URL path, not a password
 MICROSOFT_HOST_SUFFIX = ".microsoftonline.com"
 UNKNOWN_DOMAIN = "unknown"
+CA_FAILED_REASON = "certutil cannot import the CA file from SSL_CERT_FILE"
 
 
 def _is_token_page(url: str, api_host: str) -> bool:
@@ -77,6 +77,13 @@ def _page_title(page: Page) -> str:
         return page.title()
     except PlaywrightError:
         return ""
+
+
+def _stuck(page: Page | None) -> str:
+    """Name the page the login got stuck on. A missing page counts as `about:blank`."""
+    if page is None:
+        return stuck_reason("about:blank", "")
+    return stuck_reason(page.url, _page_title(page))
 
 
 def _poll_until_token_page(page: Page, api_host: str) -> TokenPage:
@@ -104,8 +111,7 @@ def _poll_until_token_page(page: Page, api_host: str) -> TokenPage:
         elif _on_microsoft_host(page.url) and page.is_visible(MS_PRIMARY_BUTTON):
             page.click(MS_PRIMARY_BUTTON)
         page.wait_for_timeout(POLL_INTERVAL_MS)
-    msg = "login did not reach /token in time"
-    raise PlaywrightTimeoutError(msg)
+    raise StepFailedError(_stuck(page))
 
 
 def login_with_entra(context: BrowserContext, settings: EntraCheckSettings, user: EntraUser) -> TokenPage:
@@ -122,10 +128,11 @@ def login_with_entra(context: BrowserContext, settings: EntraCheckSettings, user
     Raises:
         StepFailedError: A page did not show or the first login is not done. The reason names host and title only.
     """
-    page = context.new_page()
-    page.set_default_timeout(PAGE_TIMEOUT_MS)
     api_host = f"api.{settings.domain}"
+    page = None
     try:
+        page = context.new_page()
+        page.set_default_timeout(PAGE_TIMEOUT_MS)
         page.goto(f"{settings.api_url}/oauth2/sign_out")
         page.goto(f"{settings.api_url}{TOKEN_PATH}")
         page.get_by_role("button", name=MICROSOFT_BUTTON_NAME).click()
@@ -137,7 +144,7 @@ def login_with_entra(context: BrowserContext, settings: EntraCheckSettings, user
         return _poll_until_token_page(page, api_host)
     except (PlaywrightError, PlaywrightTimeoutError):
         # The cause is dropped on purpose: a Playwright error can quote the typed password.
-        raise StepFailedError(stuck_reason(page.url, _page_title(page))) from None
+        raise StepFailedError(_stuck(page)) from None
 
 
 def catalog_check(http: httpx.Client, api_url: str) -> Callable[[str], str]:
@@ -164,6 +171,14 @@ def catalog_check(http: httpx.Client, api_url: str) -> Callable[[str], str]:
     return action
 
 
+def _report_settings_failure(reason: str) -> int:
+    """Log the report of a settings failure and give the exit code."""
+    domain = os.environ.get("SRDP_DOMAIN") or UNKNOWN_DOMAIN
+    for line in report_lines(settings_failure_results(reason), domain, EXIT_SETTINGS):
+        logger.info("%s", line)
+    return EXIT_SETTINGS
+
+
 def main() -> int:
     """Run the check and log the report.
 
@@ -178,16 +193,14 @@ def main() -> int:
         settings = EntraCheckSettings()
         user = load_entra_user(settings.entra_user_file)
     except (UnsafeEnvironmentError, ValidationError, FileNotFoundError, PermissionError, KeyError, ValueError) as err:
-        failed = [StepResult(name="settings", status=StepStatus.FAIL, reason=settings_reason(err))]
-        failed += [
-            StepResult(name=name, status=StepStatus.SKIP, reason="settings failed")
-            for name in (STEP_LOGIN, STEP_ROLE, STEP_CATALOG)
-        ]
-        domain = os.environ.get("SRDP_DOMAIN") or UNKNOWN_DOMAIN
-        for line in report_lines(failed, domain, EXIT_SETTINGS):
-            logger.info("%s", line)
-        return EXIT_SETTINGS
-    with trusted_ca_home(settings.ca_file) as home, sync_playwright() as playwright, demo_http_client() as http:
+        return _report_settings_failure(settings_reason(err))
+    with ExitStack() as stack:
+        try:
+            home = stack.enter_context(trusted_ca_home(settings.ca_file))
+        except RuntimeError:
+            return _report_settings_failure(CA_FAILED_REASON)
+        playwright = stack.enter_context(sync_playwright())
+        http = stack.enter_context(demo_http_client())
         browser = playwright.chromium.launch(headless=True, env={**os.environ, "HOME": str(home)})
         try:
             context = browser.new_context()

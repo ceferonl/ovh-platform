@@ -219,16 +219,18 @@ De functie `claims` staat in [Controleren](#controleren).
 `roles` bevat `hr-reader`, en `aud` bevat het project-id.
 Met dit token geeft `GET https://api.srdp.localhost/catalog/tables` status 200 (getest op 2026-12-22 op de Beelink).
 
+oauth2-proxy logt opnieuw in met de nieuwste Zitadel-sessie.
+Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stappen hierboven.
+
 Het recept `hhs-entra-check` doet deze stappen automatisch en controleert ook `GET /catalog/tables`.
 Draai het op de Beelink met `just beelink-run hhs-entra-check`.
 Het recept leest de gebruiker en het wachtwoord uit `~/.config/srdp-hhs/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.
 Het geeft één regel per stap en eindigt met het domein en de exitcode.
-Exitcode 0 betekent dat alle stappen slagen, 1 dat een stap faalt en 2 dat een instelling of het secretsbestand ontbreekt.
+Exitcode 0 betekent dat alle stappen slagen en 1 dat een stap faalt.
+Exitcode 2 betekent dat een instelling ontbreekt of niet klopt.
+Dat geldt ook voor een secretsbestand zonder mode 600, een bestand van de CA dat ontbreekt en een gezette variabele `DEBUG` of `PWDEBUG`.
 Via `beelink-run` geven 1 en 2 ook een weigering van de stack, dus lees de laatste regel van de uitvoer.
 Het recept vult *Complete your data* niet in, dus log de eerste keer zelf in volgens [Inloggen met Entra](#inloggen-met-entra).
-
-oauth2-proxy logt opnieuw in met de nieuwste Zitadel-sessie.
-Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stappen hierboven.
 
 ## Controleren met de API
 

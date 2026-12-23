@@ -1,4 +1,8 @@
-"""Browser-free part of `hhs-entra-check`: settings and the secrets file of the Entra account."""
+"""Browser-free part of `hhs-entra-check`.
+
+Holds the settings, the secrets file of the Entra account, the parser of the `/token` page, the role check,
+the step runner and the report.
+"""
 
 import base64
 import binascii
@@ -10,11 +14,11 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
+from pydantic import BaseModel, Field, FilePath, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from secret_guard import read_env_file
 
-from oeapi import ENV_FILE_PATH, PROJECT_ID_KEY, read_env_key
+from oeapi import project_id_or_env_file
 
 ENTRA_USER_KEY = "ENTRA_USER_HR_DEMO"
 ENTRA_PASSWORD_KEY = "ENTRA_PASSWORD_HR_DEMO"  # noqa: S105  # key name, not a password
@@ -45,7 +49,7 @@ class EntraCheckSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
     domain: str
-    ca_file: Path = Field(validation_alias="SSL_CERT_FILE")
+    ca_file: FilePath = Field(validation_alias="SSL_CERT_FILE")
     entra_user_file: Path = Field(default_factory=lambda: Path.home() / ".config/srdp-hhs/entra-user.secrets")
     project_id: str = Field(default="", validate_default=True)
 
@@ -53,11 +57,7 @@ class EntraCheckSettings(BaseSettings):
     @classmethod
     def _project_id_from_env_file(cls, value: str) -> str:
         """Use the project ID of the Compose env file when the variable is empty."""
-        found = value or read_env_key(ENV_FILE_PATH, PROJECT_ID_KEY)
-        if not found:
-            msg = f"{PROJECT_ID_KEY} is not set and {ENV_FILE_PATH} has no {PROJECT_ID_KEY} line"
-            raise ValueError(msg)
-        return found
+        return project_id_or_env_file(value)
 
     @property
     def api_url(self) -> str:
@@ -237,6 +237,22 @@ def stuck_reason(url: str, title: str) -> str:
     """
     host = urlsplit(url).hostname or "unknown host"
     return f"stuck on {host}: {title!r}"
+
+
+def settings_failure_results(reason: str) -> list[StepResult]:
+    """Give the report of a run that stopped on its settings.
+
+    Args:
+        reason: Why the settings failed. It holds no input value.
+
+    Returns:
+        A failed `settings` step and a skipped step for login, role and catalog.
+    """
+    skipped = [
+        StepResult(name=name, status=StepStatus.SKIP, reason="settings failed")
+        for name in (STEP_LOGIN, STEP_ROLE, STEP_CATALOG)
+    ]
+    return [StepResult(name="settings", status=StepStatus.FAIL, reason=reason), *skipped]
 
 
 def run_steps(login: Callable[[], TokenPage], user: str, checks: Sequence[Check]) -> list[StepResult]:

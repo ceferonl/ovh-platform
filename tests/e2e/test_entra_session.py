@@ -3,12 +3,14 @@
 import base64
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 from entra_session import (
     EXIT_FAILED,
     EXIT_OK,
+    EXIT_SETTINGS,
     Check,
     EntraCheckSettings,
     StepFailedError,
@@ -22,6 +24,7 @@ from entra_session import (
     parse_token_page,
     report_lines,
     run_steps,
+    settings_failure_results,
     settings_reason,
     stuck_reason,
 )
@@ -32,7 +35,7 @@ ROLES_CLAIM = f"urn:zitadel:iam:org:project:{PROJECT_ID}:roles"
 USER = "hr-demo@example.test"
 
 
-def make_jwt(payload: dict[str, object]) -> str:
+def make_jwt(payload: Mapping[str, object]) -> str:
     """Build a synthetic unsigned JWT."""
     body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
     return f"eyJhbGciOiJub25lIn0.{body}.sig"
@@ -68,8 +71,13 @@ def test_entra_user_from_secrets_file(tmp_path: Path) -> None:
     assert user.password.get_secret_value() == "synthetic-pw"
 
 
-def test_entra_user_rejects_open_mode(tmp_path: Path) -> None:
-    """A 644 secrets file raises PermissionError."""
+def test_entra_user_rejects_open_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 644 secrets file raises PermissionError before the file is read."""
+
+    def fail_read(_path: Path) -> dict[str, str]:
+        raise AssertionError
+
+    monkeypatch.setattr("entra_session.read_env_file", fail_read)
     path = _write_secrets(
         tmp_path / "entra-user.secrets",
         "ENTRA_USER_HR_DEMO=u\nENTRA_PASSWORD_HR_DEMO=p\n",
@@ -123,6 +131,27 @@ def test_settings_reason_names_fields(tmp_path: Path, monkeypatch: pytest.Monkey
     reason = settings_reason(caught.value)
     assert "domain" in reason
     assert "secret-looking-value" not in reason
+
+
+def test_settings_reject_missing_ca_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CA file that does not exist gives a ValidationError that names SSL_CERT_FILE."""
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+    with pytest.raises(ValidationError) as caught:
+        EntraCheckSettings()
+    assert "SSL_CERT_FILE" in settings_reason(caught.value)
+
+
+def test_settings_failure_report() -> None:
+    """A settings failure gives four lines and a verdict line with exit 2."""
+    lines = report_lines(settings_failure_results("no file"), "srdp.example.test", EXIT_SETTINGS)
+    assert lines == [
+        "settings: FAIL - no file",
+        "login: SKIP - settings failed",
+        "role: SKIP - settings failed",
+        "catalog: SKIP - settings failed",
+        "hhs-entra-check srdp.example.test: exit 2",
+    ]
 
 
 def test_settings_reason_for_key_error() -> None:
