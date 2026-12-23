@@ -990,7 +990,7 @@ iceberg-spike-run target:
 iceberg-spike-down:
 	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
 
-# Netwerkproef (#265): shared prelude. Reads ~/.config/srdp-hhs/ovhcloud-netproef.secrets and refuses the dev project.
+# Netwerkproef (#274): shared prelude. Reads ~/.config/srdp-hhs/ovhcloud-netproef.secrets and refuses the dev project.
 _netproef_prelude := '''
 set -euo pipefail
 unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
@@ -1004,20 +1004,14 @@ dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "${TF_VAR_servi
 if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then echo "refuse: the trial project is the dev project, or ovhcloud-dev.secrets has no TF_VAR_service_name" >&2; exit 1; fi
 # Replace one KEY=value line and keep every other line of the secrets file.
 put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
-# Print project names instead of project IDs.
-names() { sed -e "s/$TF_VAR_service_name/srdp-hhs-demo/g" -e "s/$dev_project/srdp-hhs-dev/g"; }
 hdr=$(mktemp)
 trap 'rm -f "$hdr"' EXIT
 # Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
 login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
 api() { curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; }
-# A vRack task is done when its URL gives 404.
-wait_task() { local code; for _ in $(seq 1 90); do code=$(curl -s -o /dev/null -w '%{http_code}' -H @"$hdr" "https://eu.api.ovh.com/v1/vrack/$1/task/$2"); [ "$code" = 404 ] && return 0; sleep 10; done; echo "vRack task $2 on $1 still open after 15 minutes" >&2; return 1; }
-# Detach the trial project from one vRack and attach it to another.
-move() { local task; task=$(api DELETE "/vrack/$1/cloudProject/$TF_VAR_service_name" | jq -r .id); wait_task "$1" "$task"; task=$(api POST "/vrack/$2/cloudProject" "{\"project\":\"$TF_VAR_service_name\"}" | jq -r .id); wait_task "$2" "$task"; echo "$1: $(api GET "/vrack/$1/cloudProject")" | names; echo "$2: $(api GET "/vrack/$2/cloudProject")" | names; }
 '''
 
-# Netwerkproef (#265): OpenStack login of the console user from the trial state; needs _netproef_prelude first.
+# Netwerkproef (#274): OpenStack login of the console user from the trial state; needs _netproef_prelude first.
 _netproef_openstack := '''
 OS_USERNAME=$(just _netproef-tofu output -raw console_username)
 OS_PASSWORD=$(just _netproef-tofu output -raw console_password)
@@ -1025,13 +1019,11 @@ export OS_USERNAME OS_PASSWORD OS_AUTH_URL=https://auth.cloud.ovh.net/v3 OS_IDEN
 openstack() { uvx -q --from python-openstackclient openstack "$@"; }
 '''
 
-# Netwerkproef (#265): create the temporary OAuth2 client and its three policies with the admin account, and write its keys to ovhcloud-netproef.secrets. rollback=true adds detach on the dev vRack, only after a failed trial and a new approval.
-netproef-access rollback="false":
+# Netwerkproef (#274): create the temporary OAuth2 client with rights in srdp-hhs-demo only, with the admin account, and write its keys to ovhcloud-netproef.secrets.
+netproef-access:
 	#!/usr/bin/env bash
 	umask 077
 	{{_netproef_prelude}}
-	case {{quote(rollback)}} in true|false) export TF_VAR_rollback={{quote(rollback)}};; *) echo "rollback must be true or false" >&2; exit 1;; esac
-	: "${TF_VAR_demo_vrack_id:?TF_VAR_demo_vrack_id missing in $secrets}" "${TF_VAR_dev_vrack_id:?TF_VAR_dev_vrack_id missing in $secrets}"
 	set -a; . "$cfg/ovhcloud-admin.secrets"; set +a
 	export OVH_ENDPOINT=ovh-eu
 	cd deploy/opentofu/ovhcloud/netproef/access
@@ -1041,7 +1033,7 @@ netproef-access rollback="false":
 	put NETPROEF_CLIENT_SECRET "$(tofu output -raw client_secret)"
 	echo "keys written to $secrets"
 
-# Netwerkproef (#265): remove the temporary OAuth2 client and its policies with the admin account
+# Netwerkproef (#274): remove the temporary OAuth2 client and its policy with the admin account
 netproef-access-destroy:
 	#!/usr/bin/env bash
 	umask 077
@@ -1064,37 +1056,21 @@ _netproef-tofu *args:
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-netproef.tfstate" >&2
 	tofu {{args}}
 
-# Netwerkproef (#265): apply one stage in srdp-hhs-demo (0 network, 1 VM, 2 load balancer, 3 gateway, 4 DHCP); a lower stage removes the higher ones
+# Netwerkproef (#274): apply one stage in srdp-hhs-demo (0 network, 1 gateway, 2 VM, 3 port in the subnet of dev); clean up with netproef-destroy, not with a lower stage
 netproef-apply stage:
 	just _netproef-tofu apply -input=false -auto-approve -var stage={{quote(stage)}}
 
-# Netwerkproef (#265): remove every trial resource in srdp-hhs-demo
+# Netwerkproef (#274): remove every trial resource in srdp-hhs-demo
 netproef-destroy:
 	just _netproef-tofu destroy -input=false -auto-approve
 
-# Netwerkproef (#265): show the NETPROEF lines from the serial console of the probe VM
+# Netwerkproef (#274): show the NETPROEF lines from the serial console of the probe VM
 netproef-log:
 	#!/usr/bin/env bash
 	umask 077
 	{{_netproef_prelude}}
 	{{_netproef_openstack}}
 	openstack console log show "$(just _netproef-tofu output -raw vm_id)" | grep NETPROEF || { echo "no NETPROEF line yet" >&2; exit 1; }
-
-# Netwerkproef (#265): move srdp-hhs-demo from its own vRack to the vRack of dev, with the trial client
-netproef-vrack-move:
-	#!/usr/bin/env bash
-	umask 077
-	{{_netproef_prelude}}
-	login "${NETPROEF_CLIENT_ID:?NETPROEF_CLIENT_ID missing, run netproef-access}" "${NETPROEF_CLIENT_SECRET:?NETPROEF_CLIENT_SECRET missing, run netproef-access}"
-	move "${TF_VAR_demo_vrack_id:?}" "${TF_VAR_dev_vrack_id:?}"
-
-# Netwerkproef (#265): move srdp-hhs-demo back to its own vRack, with the trial client after netproef-access rollback=true. Refuses the dev project.
-netproef-vrack-back:
-	#!/usr/bin/env bash
-	umask 077
-	{{_netproef_prelude}}
-	login "${NETPROEF_CLIENT_ID:?NETPROEF_CLIENT_ID missing, run netproef-access}" "${NETPROEF_CLIENT_SECRET:?NETPROEF_CLIENT_SECRET missing, run netproef-access}"
-	move "${TF_VAR_dev_vrack_id:?}" "${TF_VAR_demo_vrack_id:?}"
 
 # Owner recipe of netproef-baseline and netproef-watch. Print the state of dev: nodes, unhealthy pods in srdp, instances, load balancers and gateway. Reads dev only.
 _netproef-snapshot:
@@ -1112,7 +1088,7 @@ _netproef-snapshot:
 	api GET "/cloud/project/$dev_project/region/RBX-A/loadbalancing/loadbalancer" | jq -r '.[] | "lb \(.name) \(.vipAddress) \(.operatingStatus)"' | sort
 	api GET "/cloud/project/$dev_project/region/RBX-A/gateway" | jq -r '.[] | "gateway \(.name) \(.status) \([.externalInformation.ips[].ip] | join(","))"' | sort
 
-# Netwerkproef (#265): write the state of dev to ~/.config/srdp-hhs/netproef-baseline.txt
+# Netwerkproef (#274): write the state of dev to ~/.config/srdp-hhs/netproef-baseline.txt
 netproef-baseline:
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -1121,7 +1097,7 @@ netproef-baseline:
 	just _netproef-snapshot > "$f.new" && mv "$f.new" "$f"
 	cat "$f"
 
-# Netwerkproef (#265): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
+# Netwerkproef (#274): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
 netproef-watch:
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -1131,6 +1107,70 @@ netproef-watch:
 	b=$(pods < "$base"); n=$(pods <<< "$now")
 	date -u +%Y-%m-%dT%H:%M:%SZ
 	if diff <(grep -v '^srdp_not_running' "$base") <(grep -v '^srdp_not_running' <<< "$now") && [ "$n" -le "$b" ]; then echo "dev unchanged, srdp pods not running: $n (baseline $b)"; else echo "dev CHANGED, srdp pods not running: $n (baseline $b): stop and clean up" >&2; exit 1; fi
+
+# Netwerkproef (#274): plan the subnet of dev in four variants (base, pool, route, both) in a temporary copy of pad-c, with the plan account and without a state lock. Shows the actions on module.network and changes nothing.
+netproef-dev-plan:
+	#!/usr/bin/env bash
+	env=dev
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	export OVH_ENDPOINT=ovh-eu
+	export OVH_CLIENT_ID="${OVH_PLAN_CLIENT_ID:?OVH_PLAN_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_PLAN_CLIENT_SECRET:?OVH_PLAN_CLIENT_SECRET missing in $secrets, run padc-access}"
+	export AWS_ACCESS_KEY_ID="${PADC_PLAN_S3_ACCESS_KEY_ID:?PADC_PLAN_S3_ACCESS_KEY_ID missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${PADC_PLAN_S3_SECRET_ACCESS_KEY:?PADC_PLAN_S3_SECRET_ACCESS_KEY missing in $secrets, run padc-access}"
+	unset TF_VAR_integration_eso_okms_token OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT
+	cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"
+	root="$work/pad-c/envs/dev"
+	override="$work/pad-c/modules/network/zz_netproef_override.tf"
+	pool='allocation_pools = [{ start = "10.10.0.2", end = "10.10.11.254" }]'
+	route='host_routes = [{ destination = "10.10.16.0/20", next_hop = "10.10.15.1" }]'
+	tofu -chdir="$root" init -reconfigure -input=false -backend-config="$cfg/ovhcloud-dev-backend.hcl" >&2
+	# The plan file and the plan text hold values of dev, so only the actions reach the terminal.
+	show_plan() {
+	  if [ $# -gt 1 ]; then { echo 'resource "ovh_cloud_network_private_vrack_subnet" "this" {'; printf '  %s\n' "${@:2}"; echo '}'; } > "$override"; fi
+	  tofu -chdir="$root" plan -lock=false -input=false -no-color -out="$work/$1.tfplan" > "$work/$1.log"
+	  echo "== $1"
+	  tofu -chdir="$root" show -json "$work/$1.tfplan" | jq -r '[.resource_changes[]? | select((.address | startswith("module.network.")) and .change.actions != ["no-op"])] | if length == 0 then "no change on module.network" else .[] | "\(.address) \(.change.actions | join("/")) replace_paths=\(.change.replace_paths // [] | tojson)" end'
+	}
+	show_plan base
+	show_plan pool "$pool"
+	show_plan route "$route"
+	show_plan both "$pool" "$route"
+
+# Netwerkproef (#274): print the IP restrictions of the Postgres of dev and every address of dev that the OVHcloud API shows. Reads dev only, with its plan client.
+netproef-dev-read:
+	#!/usr/bin/env bash
+	umask 077
+	{{_netproef_prelude}}
+	plan_id=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "$OVH_PLAN_CLIENT_ID")
+	plan_secret=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "$OVH_PLAN_CLIENT_SECRET")
+	login "$plan_id" "$plan_secret"
+	dev="/cloud/project/$dev_project"
+	clusters=$(api GET "$dev/database/postgresql" | jq -r '.[]')
+	for id in $clusters; do api GET "$dev/database/postgresql/$id" | jq -r '(.ipRestrictions[] | "pg_restriction \(.ip) \(.status)"), (.endpoints[] | "pg_endpoint \(.domain):\(.port)")'; done
+	networks=$(api GET "$dev/network/private" | jq -r '.[].id')
+	for id in $networks; do api GET "$dev/network/private/$id/subnet" | jq -r '.[] | "subnet \(.cidr) gw=\(.gatewayIp) pools=\([.ipPools[] | "\(.start)-\(.end)"] | join(","))"'; done
+	api GET "$dev/region/RBX-A/gateway" | jq -r '.[] | .name as $n | .interfaces[] | "address \(.ip) gateway \($n)"'
+	api GET "$dev/region/RBX-A/loadbalancing/loadbalancer" | jq -r '.[] | "address \(.vipAddress) lb \(.name)"'
+	api GET "$dev/instance" | jq -r '.[] | .name as $n | .ipAddresses[] | "address \(.ip) instance \($n)"'
+
+# Netwerkproef (#274): fail when srdp-hhs-demo still has an instance, network, gateway, load balancer or console user. Run it before netproef-access-destroy, because only the trial client can read demo.
+netproef-empty:
+	#!/usr/bin/env bash
+	umask 077
+	{{_netproef_prelude}}
+	login "${NETPROEF_CLIENT_ID:?NETPROEF_CLIENT_ID missing, run netproef-access}" "${NETPROEF_CLIENT_SECRET:?NETPROEF_CLIENT_SECRET missing, run netproef-access}"
+	left=""
+	for path in instance network/private region/RBX-A/gateway region/RBX-A/loadbalancing/loadbalancer; do
+	  found=$(api GET "/cloud/project/$TF_VAR_service_name/$path" | jq -rn --arg path "$path" 'input | if type == "array" then .[] else error("no list") end | "\($path) \(.name)"')
+	  left+="${found:+$found$'\n'}"
+	done
+	found=$(api GET "/cloud/project/$TF_VAR_service_name/user" | jq -rn 'input | if type == "array" then .[] else error("no list") end | select(.description | startswith("srdp-hhs-netproef")) | "user \(.description)"')
+	left+="${found:+$found$'\n'}"
+	if [ -n "$left" ]; then printf 'left in srdp-hhs-demo:\n%s' "$left" >&2; exit 1; fi
+	echo "srdp-hhs-demo is empty"
 
 # Delta Lake spike (#248): run spike.py against the local S3 store or the prefix delta-spike/ in the bucket of #94 (target local or ovh)
 delta-spike-run target:

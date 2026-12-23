@@ -1,5 +1,5 @@
 #cloud-config
-# Network trial #265. The probe has no public interface and no SSH; it reports
+# Network trial #274. The probe has no public interface and no SSH; it reports
 # on its serial console only, in lines that start with NETPROEF.
 write_files:
   - path: /usr/local/bin/netproef-probe
@@ -11,24 +11,12 @@ write_files:
       if timeout 8 openssl s_client -starttls postgres -connect ${postgres_ip}:${postgres_port} </dev/null 2>/dev/null | grep -q 'BEGIN CERTIFICATE'; then pgtls=ok; else pgtls=fail; fi
       http() { local code; code=$(curl -s -o /dev/null -w '%%{http_code}' -m 5 -H 'Host: ${traefik_host}' "$1") || code=fail; echo "$code"; }
       traefik=$(http http://${target_node_ip}:${node_port}/)
-      lb=$(http http://${lb_vip}/)
       egress=$(curl -s -m 5 https://api.ipify.org) || egress=fail
-      echo "NETPROEF ts=$(date -u +%Y-%m-%dT%H:%M:%SZ) addr=$addr pg=$pg pgtls=$pgtls traefik=$traefik lb=$lb egress=$egress" > /dev/ttyS0
-  - path: /usr/local/bin/netproef-arp
-    permissions: "0755"
-    content: |
-      #!/bin/bash
-      # An address with a neighbour entry after one ping answered ARP, so another port holds it.
-      taken=""
-      for a in ${arp_targets}; do
-        ping -c 1 -W 1 "$a" >/dev/null 2>&1
-        if ip neigh show "$a" | grep -Eq 'REACHABLE|STALE|DELAY|PERMANENT'; then taken="$taken,$a"; fi
-      done
-      echo "NETPROEF arp ts=$(date -u +%Y-%m-%dT%H:%M:%SZ) self=${vm_ip} taken=$${taken#,}" > /dev/ttyS0
+      echo "NETPROEF ts=$(date -u +%Y-%m-%dT%H:%M:%SZ) addr=$addr pg=$pg pgtls=$pgtls traefik=$traefik egress=$egress" > /dev/ttyS0
   - path: /etc/systemd/system/netproef-probe.service
     content: |
       [Unit]
-      Description=Network trial probe (#265)
+      Description=Network trial probe (#274)
 
       [Service]
       Type=oneshot
@@ -36,7 +24,7 @@ write_files:
   - path: /etc/systemd/system/netproef-probe.timer
     content: |
       [Unit]
-      Description=Run the network trial probe every minute (#265)
+      Description=Run the network trial probe every minute (#274)
 
       [Timer]
       OnBootSec=30
@@ -44,20 +32,7 @@ write_files:
 
       [Install]
       WantedBy=timers.target
-  - path: /etc/systemd/system/netproef-arp.service
-    content: |
-      [Unit]
-      Description=Network trial ARP check at boot (#265)
-      After=network-online.target
-      Wants=network-online.target
-
-      [Service]
-      Type=oneshot
-      ExecStart=/usr/local/bin/netproef-arp
-
-      [Install]
-      WantedBy=multi-user.target
 runcmd:
   - [systemctl, disable, --now, ssh.service, ssh.socket]
   - [systemctl, daemon-reload]
-  - [systemctl, enable, --now, netproef-arp.service, netproef-probe.timer]
+  - [systemctl, enable, --now, netproef-probe.timer]
