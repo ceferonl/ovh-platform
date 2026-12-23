@@ -43,6 +43,8 @@ icon: lucide/life-buoy
 ### ACME errors / rate limits
 
 - Let's Encrypt blocks `nip.io` frequently and requires public reachability on ports 80/443. Open those ports on the load balancer/security group, or temporarily point Traefik to the staging CA until production issuance succeeds.
+- After `just prod-traefik-only`, the Traefik log shows `rejectedIdentifier` for `auth.load_balancer_ip.nip.io`.
+  This is the placeholder in `values-prod.yaml`, and the error stops when you fill in the domain.
 
 ### Zitadel restarts a few times on the first Kubernetes install
 
@@ -56,7 +58,7 @@ icon: lucide/life-buoy
 
 ### Dagster or Zitadel fails with `password authentication failed`
 
-- Cause: The role's password doesn't match its Secret, for example `dagster` and `srdp-dagster` (key `postgresql-password`), `zitadel` and `srdp-zitadel` (key `db-password`), or `ducklake_writer` and `ducklake_reader` with `srdp-ducklake-pg-writer` and `srdp-ducklake-pg-reader` (key `password`), or the `srdp-setup` Job that creates and re-syncs it didn't run or failed.
+- Cause: The role's password doesn't match its Secret, for example `dagster` and `srdp-dagster` (key `postgresql-password`), `zitadel` and `srdp-zitadel` (key `db-password`), `ducklake_writer` and `ducklake_reader` with `srdp-ducklake-pg-writer` and `srdp-ducklake-pg-reader` (key `password`), or `ods_writer` and `ods_reader` with `srdp-ods-pg-writer` and `srdp-ods-pg-reader` (key `password`), or the `srdp-setup` Job that creates and re-syncs it didn't run or failed.
 - Check the Job's logs with `kubectl -n srdp logs job/srdp-setup`.
   The Job stays until the next install or upgrade, so its logs show the last run, failed or successful.
   A missing `SETUP_PASSWORDS__<ROLE>` fails the Job before it touches Postgres.
@@ -81,7 +83,30 @@ icon: lucide/life-buoy
 
 - Symptom: `tofu destroy` fails on the cluster or on the DuckLake bucket.
 - Cause: MKS creates a load balancer for the Traefik `LoadBalancer` Service, and OpenTofu does not track it. A bucket with objects cannot be deleted.
-- Fix: `just prod-destroy` deletes the Traefik Service and waits 30 seconds before `tofu destroy`. If the load balancer is still there, delete it in the OVHcloud Control Panel under Public Cloud, Load Balancer. The DuckLake bucket must be empty before `tofu destroy`. Empty it in the Control Panel under Object Storage, or with an S3 client and the writer key. Then run `just prod-destroy` again. The state bucket stays.
+- `just prod-destroy` deletes the Traefik Service and waits 90 seconds, because OVHcloud needed 66 seconds in the live run.
+  It then waits until the cloud volumes are gone, because a volume that outlives the cluster keeps costing money.
+- Fix: If the load balancer is still there, delete it in the OVHcloud Control Panel under Public Cloud, Load Balancer.
+  Empty the DuckLake bucket in the Control Panel under Object Storage, or with an S3 client and the writer key.
+  Then run `just prod-destroy` again.
+  The state bucket stays.
+
+### `prod-bootstrap` fails with `BucketDoesNotExist`
+
+- Symptom: `just prod-bootstrap` stops with `Error waiting for bucket to be ready` and a `404`, but the bucket exists.
+- Cause: The OVHcloud API can return a `404` for a bucket that it has just created, and the provider does not retry.
+- A rerun can then fail with `NameAlreadyInUse`.
+- Fix: Do this only while the state bucket is empty.
+  Run `tofu destroy` in `deploy/opentofu/ovhcloud/bootstrap`, after the `tofu init` from section 2 of the deployment guide.
+  If the bucket is not in the state, delete it in the Control Panel under Object Storage.
+  Then run `just prod-bootstrap` again.
+
+### New S3 keys fail with `SignatureDoesNotMatch`
+
+- Symptom: A Dagster run fails with `SignatureDoesNotMatch` on the DuckLake bucket, while the pods are `Ready`.
+- In the live run, valid keys failed this way for about two minutes, 26 minutes after OVHcloud created them.
+  The errors stopped without a change, and the cause is unknown.
+- Fix: Wait some minutes and run the job again.
+  If the error stays, compare the Secret with the OpenTofu outputs, as section 5 of the deployment guide creates it.
 
 ### Traefik stuck in Init
 

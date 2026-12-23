@@ -19,6 +19,12 @@ SILVER_KEYS = {
 QUARANTINE_KEYS = {dg.AssetKey(["quarantine", f"hr_{entity}"]) for entity in ("person", "organisation", "employment")}
 GOLD_KEYS = {dg.AssetKey(["gold", f"hr_{entity}"]) for entity in ("organisation", "contract", "employee")}
 PLATINUM_KEYS = {dg.AssetKey(["platinum", "fte_per_ou"])}
+ODS_KEYS = {dg.AssetKey("gold_ods")}
+CDC_KEYS = {
+    dg.AssetKey([layer, f"hr_cdc_{table}"])
+    for layer in ("bronze", "silver")
+    for table in ("organisation_unit", "employee", "contract")
+}
 
 
 def _load_defs() -> dg.Definitions:
@@ -32,10 +38,11 @@ def test_graph_holds_all_layers(minimal_env):
     dg.Definitions.validate_loadable(defs)
     assert (
         set(defs.resolve_asset_graph().get_all_asset_keys())
-        == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS
+        == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS
     )
     check_keys = defs.resolve_asset_graph().asset_check_keys
-    assert {k.asset_key for k in check_keys} == QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS
+    assert {k.asset_key for k in check_keys} == QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS
+    assert dg.AssetCheckKey(dg.AssetKey("gold_ods"), "ods_matches_gold") in check_keys
     freshness = {k for k in check_keys if k.name == "freshness_check"}
     assert {k.asset_key for k in freshness} == GOLD_KEYS | PLATINUM_KEYS
 
@@ -53,13 +60,15 @@ def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatc
     with setup_ducklake(ducklake_settings) as conn:
         loaded = conn.execute("SELECT count(*) FROM ducklake.bronze.hr_contract").fetchone()[0]
     events = result.get_asset_materialization_events()
-    assert {e.asset_key for e in events} == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS
+    assert {e.asset_key for e in events} == (
+        BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS
+    )
     assert loaded == expected > 0
     assert all(e.materialization.metadata["dlt_load_ids"].value for e in events if e.asset_key in BRONZE_KEYS)
     assert not any(
         "dlt_load_ids" in e.materialization.metadata
         for e in events
-        if e.asset_key in SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS
+        if e.asset_key in SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS
     )
 
 
@@ -68,3 +77,30 @@ def test_assets_opt_out_of_default_io_manager(minimal_env):
     graph = _load_defs().resolve_asset_graph()
 
     assert {graph.get(key).io_manager_key for key in BRONZE_KEYS} == {"dlt_bronze"}
+
+
+def test_chain_job_selects_gold_ods(minimal_env):
+    """The chain job runs gold_ods and its check ods_matches_gold."""
+    job = _load_defs().resolve_job_def("hhs_hr_chain_job")
+
+    assert dg.AssetKey("gold_ods") in job.asset_layer.executable_asset_keys
+    check_key = dg.AssetCheckKey(dg.AssetKey("gold_ods"), "ods_matches_gold")
+    assert job.asset_layer.get_op_output_handle(check_key)
+
+
+def test_gold_ods_opts_out_of_default_io_manager(minimal_env):
+    """gold_ods carries the io manager key gold_ods_postgres."""
+    graph = _load_defs().resolve_asset_graph()
+
+    assert graph.get(dg.AssetKey("gold_ods")).io_manager_key == "gold_ods_postgres"
+
+
+def test_cdc_assets_come_with_the_broker(cdc_env):
+    """With HR_CDC_BOOTSTRAP_SERVERS set, the definitions also hold the bronze and silver CDC keys."""
+    defs = _load_defs()
+
+    dg.Definitions.validate_loadable(defs)
+    assert (
+        set(defs.resolve_asset_graph().get_all_asset_keys())
+        == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS | CDC_KEYS
+    )

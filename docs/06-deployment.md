@@ -36,6 +36,8 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 
 1. Create a Public Cloud project in the OVHcloud Control Panel.
 2. Add a payment method and a budget alert to the account.
+   On a new project, the button for the alert can be disabled.
+   Then create the alert with `POST /cloud/project/{serviceName}/alerting` in the OVHcloud API.
 3. Create a service account, as the [OVHcloud guide for service accounts](https://docs.ovhcloud.com/en/guides/manage-and-operate/api/manage-service-account) describes.
    Write down its client ID and client secret.
 4. Create an IAM policy that gives the service account all actions on the Public Cloud project, and on nothing else.
@@ -44,7 +46,7 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
    mkdir -p ~/.config/srdp-hhs
    cp deploy/opentofu/ovhcloud/secrets.sh.example ~/.config/srdp-hhs/ovhcloud.secrets
    chmod 600 ~/.config/srdp-hhs/ovhcloud.secrets
-   ln -s ~/.config/srdp-hhs/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
+   ln -sf ~/.config/srdp-hhs/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
    ```
 6. In `~/.config/srdp-hhs/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
@@ -65,7 +67,7 @@ They do not show the keys.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
-tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
+tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
 tofu output -json | uv run --no-project python -c '
 import json, pathlib, re, sys
 outputs = json.load(sys.stdin)
@@ -86,12 +88,13 @@ Do not paste them in a chat, an issue or a log.
 
 ## 3) Configure the backend
 
-Create the backend file outside the repository, with mode 600, and link it into the stack:
+Create the backend file outside the repository, with mode 600.
+Then link it into the stack.
 
 ```bash
 cp deploy/opentofu/ovhcloud/backend.hcl.example ~/.config/srdp-hhs/ovhcloud-backend.hcl
 chmod 600 ~/.config/srdp-hhs/ovhcloud-backend.hcl
-ln -s ~/.config/srdp-hhs/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
+ln -sf ~/.config/srdp-hhs/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
 ```
 
 Read the bootstrap outputs `state_bucket`, `s3_region` and `s3_endpoint` with `tofu output`.
@@ -177,6 +180,8 @@ fi
   | `srdp-marquez` | `db-password` |
   | `srdp-ducklake-pg-writer` | `password` (the `ducklake_writer` role that Dagster uses) |
   | `srdp-ducklake-pg-reader` | `password` (the read-only `ducklake_reader` role of the four apps) |
+  | `srdp-ods-pg-writer` | `password` (the `ods_writer` role that Dagster uses, required by the `srdp-setup` Job) |
+  | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
 
@@ -190,7 +195,7 @@ fi
 
 - Zitadel never gets the Postgres superuser password.
   The `srdp-setup` Job creates the `zitadel` role from `db-password` in `srdp-zitadel`, and Zitadel logs in with that same value.
-- The `srdp-setup` Job reads `srdp-zitadel`, `srdp-dagster`, `srdp-marquez` and the two `srdp-ducklake-pg-*` Secrets, and applies them to their roles on every install and upgrade.
+- The `srdp-setup` Job reads `srdp-zitadel`, `srdp-dagster`, `srdp-marquez`, the two `srdp-ducklake-pg-*` Secrets and the two `srdp-ods-pg-*` Secrets, and applies them to their roles on every install and upgrade.
   The Job also gives `ducklake_reader` its read rights, makes `ducklake_writer` the owner of an older catalog, and creates the catalog tables once.
   Set `setup.manageDatabases: false` when someone else creates the databases and roles.
   The Job then only checks that it can connect and that the databases exist, and it creates the catalog tables as `ducklake_writer`.
@@ -225,9 +230,9 @@ Replace every occurrence of the old LB IP in `values-prod.yaml` with `<LB_IP>.ni
 
 - `global.domain`
 - `zitadel.zitadel.configmapConfig.ExternalDomain`
-- `zitadel.zitadel.configmapConfig.firstInstance.org.human.email.address` (the `zitadel-admin@auth.…` address)
+- `zitadel.zitadel.configmapConfig.FirstInstance.Org.Human.Email.Address` (the `zitadel-admin@auth.…` address)
 - `zitadel.login.customConfigmapConfig`: the `CUSTOM_REQUEST_HEADERS` value (`Host:auth.…` and `X-Zitadel-Public-Host:auth.…`)
-- `oauth2-proxy.extraArgs`: `cookie-domain`, `whitelist-domain`, `oidc-issuer-url`, and the `Host:auth.…` header
+- `oauth2-proxy.extraArgs`: `cookie-domain`, `whitelist-domain`, `oidc-issuer-url`, `extra-jwt-issuers`, and the `Host:auth.…` header
 
 ### C. Enable Zitadel + OAuth2-Proxy
 
@@ -242,6 +247,16 @@ just prod-auth-only
 
 Production has no recipe for this step yet.
 #60 moves it into `srdp-setup`.
+
+This command does the whole step with the admin token that Zitadel stores in the cluster:
+
+```bash
+KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml \
+  uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp <LB_IP>.nip.io
+```
+
+Run it again after step E, because it adds a redirect URI only for the hosts that are on.
+You can also do the step by hand in the console:
 
 1. In the Zitadel console (`https://auth.<LB_IP>.nip.io/`), create a project and an application of type **Web** with the **Code** flow.
 2. In the token settings of the application, set the auth token type to **JWT**.
@@ -258,6 +273,58 @@ Production has no recipe for this step yet.
 ```bash
 just prod-full
 ```
+
+## Pad C: accounts per environment
+
+Pad C uses one Public Cloud project per environment, in region `RBX-A`.
+The state bucket of the bootstrap is in region `GRA`, which is the default of the bootstrap.
+The DuckLake bucket is in region `RBX`.
+Every environment needs an existing vRack.
+The access stack orders no vRack.
+The first apply of dev imported the existing attachment of the project once (#124), with a temporary import block.
+After a destroy, a new apply of dev attaches the project again.
+Stage and prod attach the project on the first apply.
+
+Before the first apply of a project, check if it already has a vRack.
+Send `GET /cloud/project/{id}/vrack` to the OVHcloud API.
+If the project has a vRack, import the attachment with `tofu import module.network.ovh_vrack_cloudproject.this '<vrack>/<project>'`.
+
+Write these keys in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` before the first recipe, one line each.
+
+- `TF_VAR_service_name=<project>` is the service name of the Public Cloud project.
+- `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
+- `TF_VAR_break_glass_cidr=<cidr>` is the address that may reach the Kubernetes API.
+- `TF_VAR_atlantis_cidr=<cidr>` is optional and comes with #133.
+
+Run the recipes in this order.
+
+1. Run `just padc-access <env>`.
+2. Run `just padc-bootstrap <env>`.
+3. Run `just padc-access <env>` again.
+4. Run `just padc-plan <env>`.
+5. Run `just padc-apply <env>`.
+6. Run `just padc-use-kubeconfig <env>`.
+
+The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
+The recipe writes the plan and apply keys to the same secrets file.
+
+The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
+The failed apply leaves the bucket in state as tainted.
+Recover with these steps.
+
+1. Go to `deploy/opentofu/ovhcloud/bootstrap`.
+2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/srdp-hhs/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
+3. Set `OVH_ENDPOINT=ovh-eu`.
+4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
+5. Run `tofu state rm ovh_cloud_storage_object_bucket.state`.
+6. Run `tofu import ovh_cloud_storage_object_bucket.state '<project>/<REGION>_<bucket>'`.
+7. Use the full id, for example `<project>/GRA_srdp-hhs-tfstate-<suffix>`.
+8. Run `just padc-bootstrap <env>` again.
+
+A bucket name without `<project>/<REGION>_` gives the error "expected REGION_NAME".
+The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file with secrets in the current directory.
+Delete that file after the import.
+Git ignores it.
 
 ## Quick reference: full deployment flow
 
@@ -305,6 +372,123 @@ cosign verify ghcr.io/srdp-hub/srdp-setup:<version> \
 gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hub/srdp
 ```
 
+## Releasing the HHs demo
+
+The HHs demo has its own releases, apart from the SRDP releases.
+A release publishes the two HHs images and the Helm chart to `ghcr.io/ceferonl`.
+The registry comes from `[deploy] hhs_registry` in `srdp.toml`.
+
+### Tags and versions
+
+Push a tag with the form `hhs-vX.Y.Z` for a stable release.
+Push a tag with the form `hhs-vX.Y.Z-rc.N` for a release candidate.
+The workflow refuses any other tag that starts with `hhs-v`.
+A stable tag must point at a commit on `main`.
+The workflow runs this check from the tagged commit, so protect stable `hhs-v*` tags with a GitHub tag ruleset.
+A release candidate tag can point at a commit on a branch.
+A version tag never moves.
+A fix gets a new version, for example `-rc.2` after `-rc.1`.
+
+The version after `hhs-v` is the chart version and the HHs version.
+The chart `appVersion` stays the SRDP version.
+The `srdp.image` helper renders the images of the chart's own templates, such as `api`, `hub` and `srdp-setup`.
+For these images, an image with `hhs: true` takes the chart version as its tag.
+The other images of the helper take `appVersion` as their tag.
+Set `global.imageTag` to replace both defaults.
+An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
+The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
+
+### What the workflow publishes
+
+The workflow `.github/workflows/hhs-release.yml` runs on a pushed `hhs-v*` tag.
+It publishes these artifacts:
+
+| Artifact | Location |
+|:---|:---|
+| HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
+| HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
+| Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
+
+The workflow runs these jobs in order:
+
+1. `version` derives the version and checks that a stable tag is on `main`.
+2. `build` pushes each image by digest, scans it for critical vulnerabilities, signs it with cosign and attests its build provenance.
+3. `tag` gives every image its version tag, only when all images passed.
+4. `chart` packages the chart with `helm package --version`, pushes it and signs it.
+5. `verify` pulls every image and the chart without a login, runs `cosign verify` and runs `helm show chart`.
+
+The Dockerfiles build on `dhi.io`.
+The workflow logs in with the repository secrets `DHI_USERNAME` and `DHI_TOKEN`.
+
+The workflow treats any registry error other than `manifest unknown` or `name unknown` as a failure.
+It never reads such an error as a free tag.
+A re-run of the `tag` job skips an image that has its version tag on the right digest.
+It refuses an image whose version tag points at another digest.
+The `tag` and `verify` jobs fail when the digest artifact of an image in `HHS_IMAGES` is missing.
+
+A chart push can succeed while the signing fails.
+That chart version then stays unsigned, and a re-run refuses it because the version exists.
+Push a new version tag to fix this.
+
+### Choosing the HHs images
+
+The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs API image.
+The release also publishes `hhs-hr`, but the chart does not use it yet (issue #130).
+The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
+The `srdp.image` helper then takes the image from `global.hhsRegistry`.
+The file is part of the chart package.
+Pull the chart of the release to get the file that matches it, then add the file with `-f`:
+
+```bash
+helm pull oci://ghcr.io/ceferonl/charts/srdp-chart --version <version> --untar
+helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
+  --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
+```
+
+The HHs API needs the variables `HHS_OEAPI_ISSUER`, `HHS_OEAPI_PROJECT_ID` and `HHS_OEAPI_JWKS_URL`.
+Without them, the API stops when it starts.
+The chart has no value for these variables yet, and issue #130 adds them.
+Until then, this install gives an API pod that does not start.
+
+An image cannot set both `platform: true` and `hhs: true`.
+The chart fails the render when it does.
+
+### Make a release
+
+1. Check that the commit to release is on `origin`.
+   For a stable release, check that it is on `main`.
+2. Create the tag and push it:
+
+   ```bash
+   git tag -a hhs-v<version> -m "HHs demo <version>"
+   git push origin hhs-v<version>
+   ```
+
+3. Follow the run with `gh run watch <run-id> --exit-status`.
+4. After the first release, set each new package to public.
+   GitHub has no API for this step.
+   Open `https://github.com/orgs/ceferonl/packages/container/<package>/settings` and choose **Change visibility**.
+   Do this for `hhs-hr`, `srdp-hhs-api` and `charts/srdp-chart`.
+5. Run `gh run rerun <run-id> --failed`.
+   The first `verify` job fails on the anonymous pull, because a new package is private.
+   The rerun needs the digest artifacts of that run, which stay for 30 days.
+
+### Verify a release
+
+Check the signature of an image or of the chart.
+The identity is the `hhs-release.yml` workflow at the release tag:
+
+```bash
+cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
+  --certificate-identity https://github.com/ceferonl/srdp-hhs-demo/.github/workflows/hhs-release.yml@refs/tags/hhs-v<version> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
+```
+
+Use the same `cosign verify` call for `srdp-hhs-api` and for `charts/srdp-chart`.
+The `helm show chart` output has `name: srdp-chart` and `version: <version>`.
+The log of the `verify` job is the evidence of a release.
 
 ## Secrets management
 
@@ -336,7 +520,8 @@ backup:
 All four databases (Zitadel, Dagster, Marquez, DuckLake catalog) are backed up because they share the same PostgreSQL instance. The `resourcePolicy: keep` ensures backup PVCs survive accidental `helm uninstall`.
 
 For DuckLake data files on object storage, bucket versioning on your provider allows file-level recovery.
-The OVHcloud demo stack does not version the DuckLake bucket, because a versioned bucket keeps old object versions and `tofu destroy` only deletes an empty bucket.
+The OVHcloud demo stack does not version the DuckLake bucket.
+A versioned bucket keeps old object versions, and `tofu destroy` only deletes an empty bucket.
 
 | Scenario | Recovery |
 |:---|:---|
@@ -359,15 +544,23 @@ That recipe deletes the Traefik LoadBalancer service so OVHcloud releases the lo
 Then `tofu destroy` removes the cluster, the node pool, the DuckLake bucket and its users.
 The state bucket stays, so the same recipes can build the cluster again.
 
+Check the OVHcloud Control Panel after the recipe.
+Public Cloud must show no instances, volumes, load balancers or gateways, because each of them costs money.
+`just prod-destroy` continues when `prod-uninstall` fails, so a volume can stay behind.
+In the live run, MKS left the gateway and the private network of the load balancer behind.
+Both have the name `k8s-cluster-<cluster ID>`.
+Delete the gateway first, and then the private network.
+
 If you prefer manual commands:
 
 ```bash
 export KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml
 kubectl delete svc srdp-traefik -n srdp --ignore-not-found
-sleep 30
+sleep 90
 helm uninstall srdp -n srdp
 kubectl delete jobs --all -n srdp
 kubectl delete pvc --all -n srdp
+[ -z "$(kubectl get pv -o name)" ] || kubectl wait --for=delete pv --all --timeout=300s
 cd deploy/opentofu/ovhcloud && source ./secrets.sh
 tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```

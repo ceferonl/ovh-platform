@@ -1,0 +1,1130 @@
+[
+ {
+  "key": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "string",
+      "optional": false,
+      "field": "employee_id"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.employee.Key"
+   },
+   "payload": {
+    "employee_id": "100001"
+   }
+  },
+  "value": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "voornaam"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "tussenvoegsel"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "achternaam"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "status"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.employee.Value",
+      "field": "before"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "voornaam"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "tussenvoegsel"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "achternaam"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "status"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.employee.Value",
+      "field": "after"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "version"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "connector"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "name"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "ts_ms"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "name": "io.debezium.data.Enum",
+        "version": 1,
+        "parameters": {
+         "allowed": "true,first,first_in_data_collection,last_in_data_collection,last,false,incremental"
+        },
+        "default": "false",
+        "field": "snapshot"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "db"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "sequence"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_us"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_ns"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "schema"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "table"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "txId"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "lsn"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "xmin"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "origin"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "origin_lsn"
+       }
+      ],
+      "optional": false,
+      "name": "io.debezium.connector.postgresql.Source",
+      "version": 1,
+      "field": "source"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "id"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "total_order"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "data_collection_order"
+       }
+      ],
+      "optional": true,
+      "name": "event.block",
+      "version": 1,
+      "field": "transaction"
+     },
+     {
+      "type": "string",
+      "optional": false,
+      "field": "op"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ms"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_us"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ns"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.employee.Envelope",
+    "version": 2
+   },
+   "payload": {
+    "before": null,
+    "after": {
+     "employee_id": "100001",
+     "voornaam": "Anna",
+     "tussenvoegsel": null,
+     "achternaam": "Jansen",
+     "status": "A",
+     "mutatiedatum": "2026-12-22T18:25:44.906688Z"
+    },
+    "source": {
+     "version": "3.8.0.Final",
+     "connector": "postgresql",
+     "name": "hr-cdc",
+     "ts_ms": 1797963982900,
+     "snapshot": "last_in_data_collection",
+     "db": "hr",
+     "sequence": "[null,\"29699824\"]",
+     "ts_us": 1797963982900235,
+     "ts_ns": 1797963982900235000,
+     "schema": "public",
+     "table": "employee",
+     "txId": 772,
+     "lsn": 29699824,
+     "xmin": null,
+     "origin": null,
+     "origin_lsn": null
+    },
+    "transaction": null,
+    "op": "r",
+    "ts_ms": 1797963982975,
+    "ts_us": 1797963982975127,
+    "ts_ns": 1797963982975127299
+   }
+  }
+ },
+ {
+  "key": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "string",
+      "optional": false,
+      "field": "employee_id"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.employee.Key"
+   },
+   "payload": {
+    "employee_id": "999001"
+   }
+  },
+  "value": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "voornaam"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "tussenvoegsel"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "achternaam"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "status"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.employee.Value",
+      "field": "before"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "voornaam"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "tussenvoegsel"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "achternaam"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "status"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.employee.Value",
+      "field": "after"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "version"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "connector"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "name"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "ts_ms"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "name": "io.debezium.data.Enum",
+        "version": 1,
+        "parameters": {
+         "allowed": "true,first,first_in_data_collection,last_in_data_collection,last,false,incremental"
+        },
+        "default": "false",
+        "field": "snapshot"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "db"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "sequence"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_us"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_ns"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "schema"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "table"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "txId"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "lsn"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "xmin"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "origin"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "origin_lsn"
+       }
+      ],
+      "optional": false,
+      "name": "io.debezium.connector.postgresql.Source",
+      "version": 1,
+      "field": "source"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "id"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "total_order"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "data_collection_order"
+       }
+      ],
+      "optional": true,
+      "name": "event.block",
+      "version": 1,
+      "field": "transaction"
+     },
+     {
+      "type": "string",
+      "optional": false,
+      "field": "op"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ms"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_us"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ns"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.employee.Envelope",
+    "version": 2
+   },
+   "payload": {
+    "before": null,
+    "after": {
+     "employee_id": "999001",
+     "voornaam": "Cees",
+     "tussenvoegsel": "van",
+     "achternaam": "Dijk",
+     "status": "A",
+     "mutatiedatum": "2026-12-22T18:26:42.645478Z"
+    },
+    "source": {
+     "version": "3.8.0.Final",
+     "connector": "postgresql",
+     "name": "hr-cdc",
+     "ts_ms": 1797964002645,
+     "snapshot": "false",
+     "db": "hr",
+     "sequence": "[null,\"29699920\"]",
+     "ts_us": 1797964002645934,
+     "ts_ns": 1797964002645934000,
+     "schema": "public",
+     "table": "employee",
+     "txId": 773,
+     "lsn": 29699920,
+     "xmin": null,
+     "origin": null,
+     "origin_lsn": null
+    },
+    "transaction": null,
+    "op": "c",
+    "ts_ms": 1797964002761,
+    "ts_us": 1797964002761572,
+    "ts_ns": 1797964002761572440
+   }
+  }
+ },
+ {
+  "key": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "string",
+      "optional": false,
+      "field": "employee_id"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.employee.Key"
+   },
+   "payload": {
+    "employee_id": "999001"
+   }
+  },
+  "value": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "voornaam"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "tussenvoegsel"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "achternaam"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "status"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.employee.Value",
+      "field": "before"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "voornaam"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "tussenvoegsel"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "achternaam"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "status"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.employee.Value",
+      "field": "after"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "version"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "connector"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "name"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "ts_ms"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "name": "io.debezium.data.Enum",
+        "version": 1,
+        "parameters": {
+         "allowed": "true,first,first_in_data_collection,last_in_data_collection,last,false,incremental"
+        },
+        "default": "false",
+        "field": "snapshot"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "db"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "sequence"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_us"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_ns"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "schema"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "table"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "txId"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "lsn"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "xmin"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "origin"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "origin_lsn"
+       }
+      ],
+      "optional": false,
+      "name": "io.debezium.connector.postgresql.Source",
+      "version": 1,
+      "field": "source"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "id"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "total_order"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "data_collection_order"
+       }
+      ],
+      "optional": true,
+      "name": "event.block",
+      "version": 1,
+      "field": "transaction"
+     },
+     {
+      "type": "string",
+      "optional": false,
+      "field": "op"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ms"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_us"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ns"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.employee.Envelope",
+    "version": 2
+   },
+   "payload": {
+    "before": null,
+    "after": {
+     "employee_id": "999001",
+     "voornaam": "Cees",
+     "tussenvoegsel": "van",
+     "achternaam": "Berg",
+     "status": "A",
+     "mutatiedatum": "2026-12-22T18:26:42.646760Z"
+    },
+    "source": {
+     "version": "3.8.0.Final",
+     "connector": "postgresql",
+     "name": "hr-cdc",
+     "ts_ms": 1797964002647,
+     "snapshot": "false",
+     "db": "hr",
+     "sequence": "[\"29700120\",\"29700120\"]",
+     "ts_us": 1797964002647123,
+     "ts_ns": 1797964002647123000,
+     "schema": "public",
+     "table": "employee",
+     "txId": 774,
+     "lsn": 29700120,
+     "xmin": null,
+     "origin": null,
+     "origin_lsn": null
+    },
+    "transaction": null,
+    "op": "u",
+    "ts_ms": 1797964002762,
+    "ts_us": 1797964002762204,
+    "ts_ns": 1797964002762204906
+   }
+  }
+ },
+ {
+  "key": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "string",
+      "optional": false,
+      "field": "employee_id"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.employee.Key"
+   },
+   "payload": {
+    "employee_id": "999001"
+   }
+  },
+  "value": {
+   "schema": {
+    "type": "struct",
+    "fields": [
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "voornaam"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "tussenvoegsel"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "achternaam"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "status"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.employee.Value",
+      "field": "before"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "employee_id"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "voornaam"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "tussenvoegsel"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "achternaam"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "status"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "name": "io.debezium.time.ZonedTimestamp",
+        "version": 1,
+        "field": "mutatiedatum"
+       }
+      ],
+      "optional": true,
+      "name": "hr-cdc.public.employee.Value",
+      "field": "after"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "version"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "connector"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "name"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "ts_ms"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "name": "io.debezium.data.Enum",
+        "version": 1,
+        "parameters": {
+         "allowed": "true,first,first_in_data_collection,last_in_data_collection,last,false,incremental"
+        },
+        "default": "false",
+        "field": "snapshot"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "db"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "sequence"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_us"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "ts_ns"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "schema"
+       },
+       {
+        "type": "string",
+        "optional": false,
+        "field": "table"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "txId"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "lsn"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "xmin"
+       },
+       {
+        "type": "string",
+        "optional": true,
+        "field": "origin"
+       },
+       {
+        "type": "int64",
+        "optional": true,
+        "field": "origin_lsn"
+       }
+      ],
+      "optional": false,
+      "name": "io.debezium.connector.postgresql.Source",
+      "version": 1,
+      "field": "source"
+     },
+     {
+      "type": "struct",
+      "fields": [
+       {
+        "type": "string",
+        "optional": false,
+        "field": "id"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "total_order"
+       },
+       {
+        "type": "int64",
+        "optional": false,
+        "field": "data_collection_order"
+       }
+      ],
+      "optional": true,
+      "name": "event.block",
+      "version": 1,
+      "field": "transaction"
+     },
+     {
+      "type": "string",
+      "optional": false,
+      "field": "op"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ms"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_us"
+     },
+     {
+      "type": "int64",
+      "optional": true,
+      "field": "ts_ns"
+     }
+    ],
+    "optional": false,
+    "name": "hr-cdc.public.employee.Envelope",
+    "version": 2
+   },
+   "payload": {
+    "before": {
+     "employee_id": "999001",
+     "voornaam": "",
+     "tussenvoegsel": null,
+     "achternaam": "",
+     "status": "",
+     "mutatiedatum": "1970-01-01T00:00:00Z"
+    },
+    "after": null,
+    "source": {
+     "version": "3.8.0.Final",
+     "connector": "postgresql",
+     "name": "hr-cdc",
+     "ts_ms": 1797964002647,
+     "snapshot": "false",
+     "db": "hr",
+     "sequence": "[\"29700272\",\"29700272\"]",
+     "ts_us": 1797964002647846,
+     "ts_ns": 1797964002647846000,
+     "schema": "public",
+     "table": "employee",
+     "txId": 775,
+     "lsn": 29700272,
+     "xmin": null,
+     "origin": null,
+     "origin_lsn": null
+    },
+    "transaction": null,
+    "op": "d",
+    "ts_ms": 1797964002762,
+    "ts_us": 1797964002762477,
+    "ts_ns": 1797964002762477839
+   }
+  }
+ }
+]

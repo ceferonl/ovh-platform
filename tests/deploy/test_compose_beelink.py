@@ -19,11 +19,25 @@ BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
 RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down")
 # Services that read the 0600 mkcert key or the Zitadel admin token of the host user.
 HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
-# The HHs override requires these variables; synthetic test values.
+# The HHs and pad D overrides require these variables; synthetic test values.
 HHS_REQUIRED_ENV = {
     "HR_SOURCE_PASSWORD": "synthetic",
+    "ODS_PG_WRITER_PASSWORD": "synthetic-ods-writer",
+    "ODS_PG_READER_PASSWORD": "synthetic-ods-reader",
+    "HR_SOURCE_CDC_PASSWORD": "synthetic",
+    "KAFKA_ADMIN_PASSWORD": "synthetic",
+    "KAFKA_CDC_CONNECT_PASSWORD": "synthetic",
+    "KAFKA_CDC_READER_PASSWORD": "synthetic",
+    "KAFKA_PUBLISHER_PASSWORD": "synthetic",
+    "KAFKA_SUBSCRIBER_PASSWORD": "synthetic",
+    "KAFKA_CAMEL_SOAP_PASSWORD": "synthetic",
+    "SOAP_SENDER_KEYSTORE_PASSWORD": "synthetic",
+    "SOAP_TRUSTSTORE_PASSWORD": "synthetic",
     "SRDP_PROJECT_ID": "000000000000000000",
     "SRDP_LOGIN_PUBLIC_HOST": "auth.SRDP.LOCALHOST",
+    "GRAVITEE_DB_PASSWORD": "synthetic",
+    "GRAVITEE_ADMIN_PASSWORD": "synthetic",
+    "GRAVITEE_JWT_SECRET": "synthetic",
 }
 
 
@@ -33,6 +47,9 @@ def beelink_files() -> list[Path]:
     hhs_file = DOCKER_DIR / "docker-compose.hhs.yml"
     if hhs_file.exists():
         files.append(hhs_file)
+    pad_d_file = DOCKER_DIR / "docker-compose.pad-d.yml"
+    if pad_d_file.exists():
+        files.append(pad_d_file)
     return [*files, BEELINK_FILE]
 
 
@@ -183,3 +200,19 @@ def test_beelink_services_skip_srdp_uid(tmp_path: Path, monkeypatch: pytest.Monk
         if set(service.get("user", "").split(":")) & set(uid_env.values())
     }
     assert not on_srdp_uid, on_srdp_uid
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_ods_roles_split_between_api_and_dagster(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The api reads the ODS as ods_reader and never gets the writer password, Dagster writes as ods_writer."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+
+    api_env = services["api"]["environment"]
+    assert api_env["ODS_PG_USER"] == "ods_reader"
+    assert api_env["ODS_PG_PASSWORD"] == HHS_REQUIRED_ENV["ODS_PG_READER_PASSWORD"]
+    assert HHS_REQUIRED_ENV["ODS_PG_WRITER_PASSWORD"] not in api_env.values()
+    dagster_env = services["dagster-code-hhs"]["environment"]
+    assert dagster_env["ODS_PG_USER"] == "ods_writer"
+    assert dagster_env["ODS_PG_PASSWORD"] == HHS_REQUIRED_ENV["ODS_PG_WRITER_PASSWORD"]

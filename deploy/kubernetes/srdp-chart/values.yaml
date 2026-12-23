@@ -12,6 +12,9 @@ global:
   # Registry of the platform images SRDP publishes (srdp-setup, dagster-webserver,
   # duckdb-ui, hub). Images marked `platform: true` come from here.
   platformRegistry: "ghcr.io/srdp-hub"
+  # Registry of the images this demo adds. Images marked `hhs: true` come from
+  # here, with the chart version as tag.
+  hhsRegistry: "ghcr.io/ceferonl"
   # Tag of every image this repo builds. Empty means the chart's appVersion,
   # which is the SRDP release. Local development sets "dev".
   imageTag: ""
@@ -69,7 +72,20 @@ zitadel-db:
     image:
       repository: bitnami/postgres-exporter
       digest: sha256:31efbed2026b64817b7f2ec54d6b2ec18e007e6229666320e0a45d66134d7ee7
+  # The subchart runs OpenSSL in FIPS mode, which rejects X25519 from the
+  # PostgreSQL 18 default, so the server does not start with that default.
+  readReplicas:
+    extendedConfiguration: &postgres-fips-tls-groups |
+      ssl_groups = 'prime256v1'
+    # The first base backup waits for a checkpoint of up to 4.5 minutes. Without
+    # this probe the liveness probe restarts the replica before it is done.
+    startupProbe:
+      enabled: true
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 60
   primary:
+    extendedConfiguration: *postgres-fips-tls-groups
     # Bitnami's default resourcesPreset ("nano", 192Mi limit) gets the
     # primary OOMKilled once four databases and their clients connect.
     resources:
@@ -131,6 +147,10 @@ zitadel:
           Human:
             # values-local.yaml sets this to false.
             PasswordChangeRequired: true
+      # Nobody registers themselves; an admin adds each user.
+      DefaultInstance:
+        LoginPolicy:
+          AllowRegister: false
       Database:
         Postgres:
           Host: db-postgresql
@@ -702,6 +722,11 @@ setup:
     - name: ducklake
       role: ducklake_writer
       reader_role: ducklake_reader
+    # The Gold-ODS of the HHs demo (#96): Dagster writes it, the OEAPI router reads it.
+    - name: ods
+      role: ods_writer
+      reader_role: ods_reader
+      ducklake_catalog: false
 
 # SRDP API (core routes + cbs-example's income-ingest router)
 api:

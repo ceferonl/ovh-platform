@@ -85,6 +85,8 @@ def _ducklake_settings(settings: SetupSettings, target: DatabaseTarget) -> DuckL
 def check_catalogs(settings: SetupSettings) -> None:
     """Read the ``DUCKLAKE_*`` storage settings of every catalog, so a bad value stops setup before any change.
 
+    A target with ``ducklake_catalog`` off has no catalog, so it is skipped.
+
     Args:
         settings: Validated setup settings.
 
@@ -92,7 +94,7 @@ def check_catalogs(settings: SetupSettings) -> None:
         pydantic.ValidationError: If a storage setting is missing or invalid.
     """
     for target in settings.databases:
-        if target.enabled and target.reader_role is not None:
+        if target.enabled and target.ducklake_catalog and target.reader_role is not None:
             ducklake = _ducklake_settings(settings, target)
             if ducklake is not None:
                 catalog_data_path(ducklake)
@@ -116,7 +118,8 @@ def setup_catalogs(settings: SetupSettings) -> None:
     """Reconcile the access and create the tables of every enabled target that has a reader role.
 
     Settings with ``manage_databases`` off skip the access step, because the operator owns the
-    roles and grants then. The catalog tables are still created when the owner password is set.
+    roles and grants then. The catalog tables are still created when the owner password is set,
+    except in a target with ``ducklake_catalog`` off, which only gets the access step.
 
     Args:
         settings: Validated setup settings.
@@ -134,4 +137,5 @@ def setup_catalogs(settings: SetupSettings) -> None:
                 conn.close()
         else:
             logger.info("manage_databases is off, so setup leaves the grants on '%s' to the operator.", target.name)
-        create_catalog(settings, target)
+        if target.ducklake_catalog:
+            create_catalog(settings, target)

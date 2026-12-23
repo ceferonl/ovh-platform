@@ -29,6 +29,7 @@ services:
       - "../../config/traefik/dynamic/local-tls.yml:/etc/traefik/dynamic/local-tls.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-oeapi.yml:/etc/traefik/dynamic/hhs-oeapi.yml:ro,z"
+      - "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-openmetadata.yml:/etc/traefik/dynamic/hhs-openmetadata.yml:ro,z"
 
   # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
@@ -108,3 +109,23 @@ services:
     user: "0:0"
     volumes:
       - "../zitadel-admin/admin.pat:/zitadel-admin/admin.pat:ro,z"
+  # Pad D, see docker-compose.pad-d.yml.
+  gravitee-management-api:
+    volumes:
+      - "../../config/gravitee/management-api.yml:/opt/graviteeio-management-api/config/gravitee.yml:ro,z"
+  gravitee-gateway:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+  gravitee-setup:
+    volumes:
+      - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro,z"
+  kafka-init:
+    volumes:
+      - "./hhs-kafka-init.sh:/usr/local/bin/hhs-kafka-init.sh:ro,z"
+  hr-source-cdc-init:
+    volumes:
+      - "./hhs-cdc-source.sql:/etc/hhs/hhs-cdc-source.sql:ro,z"
+  # SOAP integration, see docker-compose.pad-d.yml.
+  soap-keys-init:
+    volumes:
+      - "./soap-keys-init.sh:/usr/local/bin/soap-keys-init.sh:ro,z"

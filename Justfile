@@ -26,8 +26,8 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads last, after the HHs override.
-beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads last, after the HHs and pad D overrides.
+beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.pad-d.yml") == "true" { ":docker-compose.pad-d.yml" } else { "" }) + ":docker-compose.beelink.yml"
 # Staged prod rollout: apps that every partial stage leaves off.
 prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
@@ -176,7 +176,32 @@ hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
 hhs-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
 
-# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad or fix-bad.
+# Pad D adds Gravitee APIM in front of the OEAPI router, see docs/demo/api-gateway.md,
+# and real CDC from the HR source with Debezium and Kafka Connect.
+pad_d_compose := hhs_compose + " -f docker-compose.pad-d.yml"
+
+# Start the HHs demo stack with the pad D overlay. Pass -d to detach.
+pad-d-up *args: _refuse-stack-owner docker-tls docker-secrets
+	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} up --build {{args}}
+
+# Stop the HHs demo stack with the pad D overlay.
+pad-d-down: _refuse-stack-owner
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} down --remove-orphans
+
+# Send one SOAP case to camel with the soap-stub: valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype. The exit code is the one of the sender.
+hhs-soap-send case:
+	case {{quote(case)}} in valid|xsd-invalid|tampered|untrusted|unsigned|body-not-signed|expired|resend|doctype) ;; *) echo "Unknown case '"{{quote(case)}}"'. Use valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' DOCKER_BUILDKIT=0 COMPOSE_BAKE=false {{pad_d_compose}} run --build --rm --no-deps soap-stub send {{quote(case)}}
+
+# Read the event topic and the dead-letter topic of camel as admin: follow them, or dump both from the start.
+# The client config is built in the kafka container from its own JAAS setting, so the password stays there.
+hhs-soap-events mode='follow':
+	case {{quote(mode)}} in follow|dump) ;; *) echo "Unknown mode '"{{quote(mode)}}"'. Use follow or dump." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} exec -T kafka bash -c 'set -eu; conf=/tmp/soap-events.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; consume=/opt/kafka/bin/kafka-console-consumer.sh; if [ "$1" = dump ]; then eol=$(printf "|EOR|\n_"); rc=0; for topic in srdp.hr.contract.changed srdp.hr.contract.changed.dlt; do echo "== $topic"; "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --topic "$topic" --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property headers.separator="|#|" --formatter-property key.separator="|K|" --formatter-property line.separator="${eol%_}" || rc=$?; done; exit "$rc"; else "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --include "srdp[.]hr[.]contract[.]changed([.]dlt)?" --formatter-property print.headers=true --formatter-property print.topic=true; fi' bash {{quote(mode)}}
+
+# Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
+hhs-cdc-drop-slot:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
+
+# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad or cdc-demo.
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 
@@ -187,6 +212,30 @@ hhs-check-orchestration:
 # Check that every hhs-hr asset is a job and a dataset in Marquez.
 hhs-check-lineage:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
+
+# Follow the log of the gold event listener.
+hhs-events:
+	docker logs --follow srdp-gold-event-listener
+
+# Stop or start kafka or the gold event listener, to show that the sensor does not depend on the listener.
+hhs-kafka action service:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	action={{quote(action)}}
+	service={{quote(service)}}
+	case "$action $service" in
+		"stop kafka"|"start kafka"|"stop gold-event-listener"|"start gold-event-listener") ;;
+		*) echo "hhs-kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
+	esac
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} "$action" "$service"
+
+# Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
+hhs-check-kafka-access:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T gold-event-listener python -m etl.event_access_check
+
+# Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
+hhs-demo:
+	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
 
 # Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
 hhs-openmetadata-env mode="on":
@@ -270,12 +319,233 @@ _beelink-zitadel *args:
 _beelink-down:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-down
 
+# ─── Spike Camel with Kafka (#95, separate Compose project) ──────────────────
+
+# Secret file of the spike: the Postgres user on one line, its password on the next.
+spike_camel_secrets := home_directory() / ".config" / "srdp-hhs" / "camel-spike.secrets"
+# Use the user's rootless Podman socket when DOCKER_HOST is empty, and build with the classic builder: the shared buildkit container stalled on dhi.io pulls.
+_spike_camel_env := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi; export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false; set -a; . ' + quote(spike_camel_secrets) + '; set +a'
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-camel-secret:
+	f={{quote(spike_camel_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CAMEL_SPIKE_PG_USER=spike\nCAMEL_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Start the Camel-Kafka spike stack, detached. It never touches the shared SRDP stack.
+spike-camel-up: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml up -d --build --wait
+
+# Build the spike images, then run test cases T1-T9; the test starts and removes the stack. Takes several minutes.
+spike-camel-test *args: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml build && SRDP_SPIKE_CAMEL=1 uv run pytest tests/spikes/test_camel_kafka.py -p no:cacheprovider {{args}}
+
+# Stop the spike stack and remove its volumes.
+spike-camel-down: _spike-camel-secret
+	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml --profile replay down -v --remove-orphans
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
-# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs.
-prod-bootstrap:
+# Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
+_padc_prelude := '''
+set -euo pipefail
+case "$env" in dev|stage|prod) ;; *) echo "unknown env '$env', use dev, stage or prod" >&2; exit 1;; esac
+unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+cfg="$HOME/.config/srdp-hhs"
+secrets="$cfg/ovhcloud-$env.secrets"
+mkdir -p "$cfg" && chmod 700 "$cfg"
+# Replace one KEY=value line and keep every other line of the secrets file.
+put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
+# Write a tofu output (the current directory) under a key, without printing it.
+put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
+'''
+
+# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs. A project such as srdp-hhs-dev gets its own state and secrets file.
+prod-bootstrap project="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	project={{quote(project)}}
+	cfg="$HOME/.config/srdp-hhs"
+	mkdir -p "$cfg" && chmod 700 "$cfg"
+	cd deploy/opentofu/ovhcloud/bootstrap
+	if [ -z "$project" ]; then
+	  source ../secrets.sh
+	  state="$cfg/ovhcloud-bootstrap.tfstate"
+	else
+	  case "$project" in srdp-hhs-dev|srdp-hhs-stage|srdp-hhs-prod) ;; *) echo "unknown project '$project', use srdp-hhs-dev, srdp-hhs-stage or srdp-hhs-prod" >&2; exit 1;; esac
+	  env="${project#srdp-hhs-}"
+	  unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+	  f="$cfg/ovhcloud-$env.secrets"
+	  [ -f "$f" ] || { echo "$f not found" >&2; exit 1; }
+	  set -a; . "$f"; set +a
+	  export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $f, run padc-access first}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $f, run padc-access first}"
+	  unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
+	fi
+	tofu init -reconfigure -input=false -backend-config="path=$state"
+	tofu apply -auto-approve
+
+# Pad C: create the state bucket of one environment and write the apply S3 key, TF_VAR_state_bucket and the backend file.
+padc-bootstrap env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	just prod-bootstrap "srdp-hhs-$env"
+	cd deploy/opentofu/ovhcloud/bootstrap
+	put_output PADC_APPLY_S3_ACCESS_KEY_ID state_access_key_id
+	put_output PADC_APPLY_S3_SECRET_ACCESS_KEY state_secret_access_key
+	put_output TF_VAR_state_bucket state_bucket
+	backend="$cfg/ovhcloud-$env-backend.hcl"
+	printf 'bucket = "%s"\nregion = "%s"\nendpoints = {\n  s3 = "%s"\n}\n' "$(tofu output -raw state_bucket)" "$(tofu output -raw s3_region)" "$(tofu output -raw s3_endpoint)" > "$backend"
+	chmod 600 "$backend"
+	echo "keys written to $secrets, backend written to $backend"
+
+# Pad C: create the plan and apply accounts of one environment on the vRack in TF_VAR_vrack_id of ovhcloud-<env>.secrets, and write their keys there. Run again after padc-bootstrap.
+padc-access env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
+	: "${TF_VAR_vrack_id:?TF_VAR_vrack_id missing in $secrets, set the vRack of the project}"
+	export OVH_ENDPOINT=ovh-eu TF_VAR_env="$env"
+	cd deploy/opentofu/ovhcloud/pad-c/access
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
+	tofu apply -auto-approve -input=false
+	put_output TF_VAR_vrack_id vrack_id
+	put_output OVH_PLAN_CLIENT_ID plan_client_id
+	put_output OVH_PLAN_CLIENT_SECRET plan_client_secret
+	put_output OVH_APPLY_CLIENT_ID apply_client_id
+	put_output OVH_APPLY_CLIENT_SECRET apply_client_secret
+	if plan_key=$(tofu output -raw plan_s3_access_key_id 2>/dev/null) && plan_secret=$(tofu output -raw plan_s3_secret_access_key 2>/dev/null); then
+	  put PADC_PLAN_S3_ACCESS_KEY_ID "$plan_key"
+	  put PADC_PLAN_S3_SECRET_ACCESS_KEY "$plan_secret"
+	elif [ -n "${TF_VAR_state_bucket:-}" ]; then
+	  echo "tofu output of the plan S3 key failed although TF_VAR_state_bucket is set, check the access state" >&2
+	  exit 1
+	else
+	  echo "plan S3 key follows after padc-bootstrap, run padc-access again"
+	fi
+	echo "keys written to $secrets"
+
+# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
+_padc-tofu env account *args:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	account={{quote(account)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
+	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
+	export OVH_ENDPOINT=ovh-eu
+	export OVH_CLIENT_ID="${!key_id:?$key_id missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${!key_secret:?$key_secret missing in $secrets, run padc-access}"
+	export AWS_ACCESS_KEY_ID="${!s3_id:?$s3_id missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${!s3_secret:?$s3_secret missing in $secrets, run padc-access}"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+	cd "deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	tofu init -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
+	tofu {{args}}
+
+# Pad C: plan one environment with the plan account.
+padc-plan env:
+	just _padc-tofu {{quote(env)}} PLAN plan -input=false
+
+# Pad C: apply one environment with the apply account.
+padc-apply env:
+	just _padc-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
+
+# Pad C: write the kubeconfig of one environment to ~/.config/srdp-hhs/kubeconfig-padc-<env>.yaml
+padc-use-kubeconfig env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	f="$cfg/kubeconfig-padc-$env.yaml"
+	trap 'rm -f "$f.tmp"' EXIT
+	just _padc-tofu {{quote(env)}} PLAN output -raw kubeconfig > "$f.tmp"
+	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
+	echo "kubeconfig written to $f"
+
+# Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
+iceberg-spike-bucket:
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
-	cd deploy/opentofu/ovhcloud/bootstrap && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate" && tofu apply -auto-approve
+	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" && tofu apply -auto-approve
+	cd deploy/opentofu/ovhcloud/iceberg-spike && f="$HOME/.config/srdp-hhs/iceberg-spike.secrets" && touch "$f" && chmod 600 "$f" && sed -i '/^ICEBERG_SPIKE_S3_/d' "$f" && { echo "ICEBERG_SPIKE_S3_BUCKET=$(tofu output -raw bucket)"; echo "ICEBERG_SPIKE_S3_ENDPOINT=$(tofu output -raw s3_endpoint)"; echo "ICEBERG_SPIKE_S3_REGION=$(tofu output -raw s3_region)"; echo "ICEBERG_SPIKE_S3_ACCESS_KEY_ID=$(tofu output -raw access_key_id)"; echo "ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY=$(tofu output -raw secret_access_key)"; } >> "$f" && echo "keys written to $f"
+
+# Iceberg spike (#94): remove its bucket and S3 user
+iceberg-spike-destroy:
+	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" && tofu destroy -auto-approve
+
+# Iceberg spike (#94): run spike.py against the local S3 store or the OVHcloud bucket (target local or ovh)
+iceberg-spike-run target:
+	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner {{target}}
+
+# Iceberg spike (#94): stop the spike containers and remove their volumes
+iceberg-spike-down:
+	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
+
+# Pad C DNS zone (#123): a test domain for now, platform.cefero.nl later. The environments are <env>.hhs.<padc_zone>.
+padc_zone := "demo-platform.eu"
+
+# Pad C hub (#123): plan the DNS zones and keys, and save the plan for review before padc-hub-apply
+padc-hub-plan:
+	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+
+# Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
+padc-hub-apply:
+	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" && rm -f "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f"
+	cd deploy/opentofu/ovhcloud/pad-c/hub && tofu output parent_name_servers
+
+# Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
+padc-dns-key-check:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets"
+	tmp=$(mktemp)
+	record_id=""
+	token=""
+	zone=""
+	trap 'if [ -n "$record_id" ]; then curl -sS -o /dev/null --config <(printf "header = \"Authorization: Bearer %s\"\n" "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/$zone/record/$record_id" || true; fi; rm -f "$tmp"' EXIT
+	get_token() {
+		local client_id client_secret
+		client_id=$(sed -n "s/^DNS_$1_CLIENT_ID=//p" "$f")
+		client_secret=$(sed -n "s/^DNS_$1_CLIENT_SECRET=//p" "$f")
+		curl -sS -f --config <(printf 'data-urlencode = "client_id=%s"\ndata-urlencode = "client_secret=%s"\n' "$client_id" "$client_secret") -d grant_type=client_credentials -d scope=all https://www.ovh.com/auth/oauth2/token | jq -er .access_token
+	}
+	status=0
+	# A wrong zone name also gives 404, so prove first that the zone answers to its own key.
+	control() {
+		local own code
+		own=$(get_token "$1")
+		code=$(curl -sS -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$own") "https://eu.api.ovh.com/v1/domain/zone/$2/record")
+		echo "$2 with its own key: HTTP $code (expected 200)"
+		if [ "$code" != 200 ]; then status=1; fi
+	}
+	control STAGE stage.hhs.{{padc_zone}}
+	control PROD prod.hhs.{{padc_zone}}
+	token=$(get_token DEV)
+	attempt() {
+		zone="$1"; sub="$2"; expected="$3"
+		body=$(jq -nc --arg sub "$sub" --arg q '"key-check"' '{fieldType: "TXT", subDomain: $sub, target: $q, ttl: 60}')
+		code=$(curl -sS -o "$tmp" -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -H 'Content-Type: application/json' -X POST --data "$body" "https://eu.api.ovh.com/v1/domain/zone/$zone/record")
+		echo "$zone $sub: HTTP $code (expected $expected)"
+		if [ "$code" = 200 ]; then record_id=$(jq -r .id "$tmp"); fi
+		if [ "$code" != "$expected" ]; then status=1; fi
+	}
+	attempt dev.hhs.{{padc_zone}} _srdp-key-check 200
+	if [ -n "$record_id" ]; then
+		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.{{padc_zone}}/record/$record_id"
+		record_id=""
+		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.{{padc_zone}}/refresh"
+	fi
+	attempt stage.hhs.{{padc_zone}} _srdp-key-check 404
+	attempt prod.hhs.{{padc_zone}} _srdp-key-check 404
+	attempt {{padc_zone}} _srdp-key-check.dev.hhs 404
+	exit "$status"
 
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
@@ -297,7 +567,7 @@ prod-get-values:
 	@KUBECONFIG="{{kubeconfig}}" kubectl get svc srdp-traefik -n {{namespace}} -o jsonpath='{.status.loadBalancer.ingress[0].ip}' | xargs -I{} printf "LOAD_BALANCER_IP:\t%s\n" "{}"
 
 # Deploy only Traefik, to get the first LoadBalancer IP
-prod-traefik-only:
+prod-traefik-only: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
@@ -324,10 +594,13 @@ prod-uninstall:
 		export KUBECONFIG="{{kubeconfig}}"; \
 		echo "Deleting LoadBalancer service (releases the cloud load balancer)..." && \
 		kubectl delete svc srdp-traefik -n {{namespace}} --ignore-not-found && \
-		echo "Waiting 30s for LB cleanup..." && sleep 30 && \
+		echo "Waiting 90s for LB cleanup..." && sleep 90 && \
 		helm uninstall srdp -n {{namespace}} || true && \
 		kubectl delete jobs --all -n {{namespace}} --ignore-not-found && \
-		kubectl delete pvc --all -n {{namespace}} --ignore-not-found
+		kubectl delete pvc --all -n {{namespace}} --ignore-not-found && \
+		echo "Waiting until the cloud volumes are deleted..." && \
+		volumes="$(kubectl get pv -o name)" && \
+		{ [ -z "$volumes" ] || kubectl wait --for=delete pv --all --timeout=300s; }
 
 # ─── Development ──────────────────────────────────────────────────────────────
 
@@ -389,3 +662,7 @@ c4-build:
 # Cut a release: bump version, run CI, commit, tag
 release version:
 	./scripts/release.sh "{{version}}"
+
+# Run Maven for integration/ in the pinned dhi.io build image, with a persistent repository volume
+integration-mvn *args:
+	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-hhs-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}

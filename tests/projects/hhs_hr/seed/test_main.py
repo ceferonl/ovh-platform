@@ -22,7 +22,7 @@ def seed_env(monkeypatch, postgres, tmp_path):
 
 def test_demo_sequence_succeeds(seed_env):
     """The demo commands in order each exit with 0."""
-    for command in ("reset", "init", "mutate-fte", "inject-bad", "fix-bad", "reset"):
+    for command in ("reset", "init", "mutate-fte", "inject-bad", "fix-bad", "cdc-demo", "reset"):
         assert main([command]) == 0, command
 
 
@@ -34,6 +34,6 @@ def test_state_error_exits_with_one(seed_env, caplog):
 
 
 def test_unknown_command_is_refused(seed_env):
-    """The parser refuses a command outside the five."""
+    """The parser refuses a command outside the six."""
     with pytest.raises(SystemExit):
         main(["drop-all"])

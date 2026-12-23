@@ -33,11 +33,13 @@ def _chart_dependencies() -> None:
         pytest.fail("chart dependencies missing, run `just chart-deps`")
 
 
-def render(*values_files: str, set_values: tuple[str, ...] = (), extra_args: tuple[str, ...] = ()) -> list[Manifest]:
-    """Render the chart with the given values files (relative to the chart), --set overrides and raw helm args."""
-    args = ["helm", "template", "srdp", str(CHART_DIR), "--namespace", "srdp"]
+def render(
+    *values_files: str, set_values: tuple[str, ...] = (), extra_args: tuple[str, ...] = (), chart: Path = CHART_DIR
+) -> list[Manifest]:
+    """Render a chart with the given values files (relative to the chart), --set overrides and raw helm args."""
+    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp"]
     for values_file in values_files:
-        args += ["-f", str(CHART_DIR / values_file)]
+        args += ["-f", str(chart / values_file)]
     for set_value in set_values:
         args += ["--set", set_value]
     args += extra_args
@@ -91,7 +93,7 @@ def test_setup_job_gets_the_same_setup_as_srdp_toml(local: list[Manifest]) -> No
     assert rendered["manage_databases"] == repo["manage_databases"]
     targets = [DatabaseTarget(**d) for d in rendered["databases"]]
     assert targets == [DatabaseTarget(**d) for d in repo["databases"]]
-    assert {d.name for d in targets if d.enabled} == {"zitadel", "dagster", "marquez", "ducklake"}
+    assert {d.name for d in targets if d.enabled} == {"zitadel", "dagster", "marquez", "ducklake", "ods"}
 
 
 def test_setup_can_be_told_not_to_manage_databases() -> None:
@@ -220,6 +222,13 @@ def test_apps_open_the_catalog_with_the_reader_role(local: list[Manifest], app: 
     assert env["DUCKLAKE_PG_USER"]["value"] == "ducklake_reader"
     assert secret_ref(env, "DUCKLAKE_PG_PASSWORD") == ("srdp-ducklake-pg-reader", "password")
     assert env["DUCKLAKE_READ_ONLY"]["value"] == "true"
+
+
+def test_setup_job_gets_the_ods_passwords(local: list[Manifest]) -> None:
+    """The setup Job reads the ODS role passwords from their own Secrets."""
+    env = pod_env(local, "Job", "srdp-setup")
+    assert secret_ref(env, "SETUP_PASSWORDS__ODS_WRITER") == ("srdp-ods-pg-writer", "password")
+    assert secret_ref(env, "SETUP_PASSWORDS__ODS_READER") == ("srdp-ods-pg-reader", "password")
 
 
 def test_dagster_uses_the_writer_role(local: list[Manifest]) -> None:
@@ -1162,6 +1171,59 @@ def test_zitadel_wait_verifies_postgres(case: str) -> None:
         assert "db-ssl-ca-crt" in {v["name"] for v in spec["volumes"]}, name
 
 
+@pytest.mark.parametrize(
+    ("case", "name"),
+    [("local", "db-postgresql"), ("prod", "db-postgresql-primary"), ("prod", "db-postgresql-read")],
+)
+def test_postgres_tls_groups_work_with_fips(case: str, name: str) -> None:
+    """The pods run OpenSSL in FIPS mode, which rejects X25519 from the PostgreSQL default."""
+    values_files, set_values = RENDERS[case]
+    manifests = render(*values_files, set_values=set_values)
+    spec = find(manifests, "StatefulSet", name)["spec"]["template"]["spec"]
+    [server] = [c for c in spec["containers"] if c["name"] == "postgresql"]
+    assert {"name": "OPENSSL_FIPS", "value": "yes"} in server["env"]
+    mounted = {v["configMap"]["name"] for v in spec["volumes"] if "configMap" in v}
+    config = "\n".join(
+        text
+        for m in manifests
+        if m["kind"] == "ConfigMap" and m["metadata"]["name"] in mounted
+        for text in m["data"].values()
+    )
+    assert re.findall(r"^ssl_groups\s*=\s*'([^']*)'", config, re.MULTILINE) == ["prime256v1"]
+
+
+def test_postgres_replica_survives_first_backup() -> None:
+    """The first base backup waits for a checkpoint of up to 270 seconds, 0.9 times the 5 minute default."""
+    values_files, set_values = RENDERS["prod"]
+    manifests = render(*values_files, set_values=set_values)
+    spec = find(manifests, "StatefulSet", "db-postgresql-read")["spec"]["template"]["spec"]
+    [server] = [c for c in spec["containers"] if c["name"] == "postgresql"]
+    probe = server["startupProbe"]
+    assert probe["failureThreshold"] * probe["periodSeconds"] >= 300
+
+
+CERT_RESOLVER = "traefik.ingress.kubernetes.io/router.tls.certresolver"
+
+
+def test_prod_ingresses_ask_for_a_certificate() -> None:
+    """Without the resolver annotation, Traefik serves its self-signed default certificate."""
+    values_files, set_values = RENDERS["prod"]
+    ingresses = [m for m in render(*values_files, set_values=set_values) if m["kind"] == "Ingress"]
+    assert {"auth-routes-ingress", "hub-ingress", "dagster-ingress"} <= {m["metadata"]["name"] for m in ingresses}
+    for ingress in ingresses:
+        name = ingress["metadata"]["name"]
+        assert ingress["metadata"]["annotations"][CERT_RESOLVER] == "le", name
+        assert all("secretName" not in tls for tls in ingress["spec"]["tls"]), name
+
+
+def test_local_ingresses_use_the_local_certificate(local: list[Manifest]) -> None:
+    """The kind stack has no ACME, so every ingress uses the mkcert Secret."""
+    for ingress in [m for m in local if m["kind"] == "Ingress"]:
+        name = ingress["metadata"]["name"]
+        assert CERT_RESOLVER not in ingress["metadata"].get("annotations", {}), name
+        assert [tls["secretName"] for tls in ingress["spec"]["tls"]] == ["custom-ingress-cert"], name
+
+
 GATED = ["hub", "dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "setup"]
 
 
@@ -1182,6 +1244,15 @@ def test_first_admin_must_change_password(values_files: tuple[str, ...], *, requ
     """Every install forces the change at first login, except the local dev deploy."""
     config = find(render(*values_files), "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"]
     assert yaml.safe_load(config)["FirstInstance"]["Org"]["Human"]["PasswordChangeRequired"] is required
+
+
+@pytest.mark.parametrize(
+    "values_files", [("values.yaml",), ("values-prod.example.yaml",), ("values.yaml", "values-local.yaml")]
+)
+def test_self_registration_is_off(values_files: tuple[str, ...]) -> None:
+    """Every install creates its Zitadel instance without self-registration."""
+    config = find(render(*values_files), "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"]
+    assert yaml.safe_load(config)["DefaultInstance"]["LoginPolicy"]["AllowRegister"] is False
 
 
 def test_one_code_location_name_everywhere(local: list[Manifest]) -> None:
@@ -1279,3 +1350,73 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
 
     chart_hosts = {rule["host"] for rule in ingress["spec"]["rules"]}
     assert chart_hosts == set(compose_gated_hosts(routes, "srdp.localhost"))
+
+
+HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
+HHS_IMAGES = {"srdp-hhs-api"}
+
+
+def chart_version() -> str:
+    """Return the chart's version, which a release replaces with the HHs version."""
+    return yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["version"]
+
+
+def test_hhs_images_come_from_hhs_registry() -> None:
+    """With values-hhs.yaml the HHs images come from ghcr.io/ceferonl, all others from ghcr.io/srdp-hub."""
+    images = manifest_images(render("values.yaml", "values-hhs.yaml"))
+    hhs = [i for i in images if image_name(i) in HHS_IMAGES]
+    assert {image_name(i) for i in hhs} == HHS_IMAGES
+    assert all(i.startswith(f"{HHS_REGISTRY}/") for i in hhs), hhs
+    assert all(i.endswith(f":{chart_version()}") for i in hhs), hhs
+    others = [i for i in images if image_name(i) not in HHS_IMAGES]
+    assert not [i for i in others if i.startswith(f"{HHS_REGISTRY}/")]
+    srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
+    assert srdp >= {"srdp-setup", "dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo", "streamlit"}
+
+
+def test_hhs_registry_matches_srdp_toml() -> None:
+    """The chart default global.hhsRegistry equals srdp.toml [deploy] hhs_registry."""
+    values = yaml.safe_load((CHART_DIR / "values.yaml").read_text())
+    assert values["global"]["hhsRegistry"] == HHS_REGISTRY == "ghcr.io/ceferonl"
+
+
+def test_hhs_image_follows_global_image_tag() -> None:
+    """A local deploy with imageTag dev pulls dev, not the chart version."""
+    images = manifest_images(render("values.yaml", "values-hhs.yaml", set_values=("global.imageTag=dev",)))
+    assert [i for i in images if image_name(i) in HHS_IMAGES] == [f"{HHS_REGISTRY}/srdp-hhs-api:dev"]
+
+
+@pytest.mark.parametrize(
+    ("values_files", "pull_policy"),
+    [
+        (("values.yaml", "values-hhs.yaml"), "IfNotPresent"),
+        (("values.yaml", "values-local.yaml", "values-hhs.yaml"), "Never"),
+    ],
+)
+def test_hhs_overlay_keeps_api_pull_policy(values_files: tuple[str, ...], pull_policy: str) -> None:
+    """values-hhs.yaml leaves the API pull policy to the base and local layers."""
+    api = find(render(*values_files), "Deployment", "api")
+    assert [c["imagePullPolicy"] for c in api["spec"]["template"]["spec"]["containers"]] == [pull_policy]
+
+
+def test_image_cannot_be_platform_and_hhs() -> None:
+    """An image with both platform and hhs set fails the render."""
+    assert "both platform and hhs" in render_error(
+        "values.yaml", "values-hhs.yaml", set_values=("api.image.platform=true",)
+    )
+
+
+def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
+    """Helm package --version sets the HHs image tag, appVersion keeps the SRDP image tags."""
+    # Fixed argv, no shell: every argument comes from this test module.
+    subprocess.run(  # noqa: S603
+        ["helm", "package", str(CHART_DIR), "--version", "0.1.0-rc.1", "--destination", str(tmp_path)],  # noqa: S607
+        capture_output=True,
+        check=True,
+    )
+    with tarfile.open(tmp_path / "srdp-chart-0.1.0-rc.1.tgz") as archive:
+        archive.extractall(tmp_path, filter="data")
+    images = manifest_images(render("values.yaml", "values-hhs.yaml", chart=tmp_path / "srdp-chart"))
+    hhs = [i for i in images if image_name(i) in HHS_IMAGES]
+    assert hhs == [f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1"]
+    assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
