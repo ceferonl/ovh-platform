@@ -484,6 +484,16 @@ def test_leaf_proxy_protocol_from_subnet(env: str, tmp_path: Path) -> None:
     assert not [a for a in args if "proxyProtocol.insecure" in a]
 
 
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_traefik_rollout_frees_volume(env: str, tmp_path: Path) -> None:
+    """A Traefik rollout stops the old pod first, because the ACME volume attaches to one node only."""
+    manifests_ = render_flux(env, tmp_path)
+    claim = find(manifests_, "PersistentVolumeClaim", "srdp-traefik")
+    assert claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+    deployment = find(manifests_, "Deployment", "srdp-traefik")
+    assert deployment["spec"]["strategy"]["rollingUpdate"] == {"maxUnavailable": 1, "maxSurge": 0}
+
+
 def apply_json_patch(document: dict, operations: list[dict]) -> dict:
     """Apply the add and replace operations of a JSON patch to a copy of a document."""
     patched = json.loads(json.dumps(document))

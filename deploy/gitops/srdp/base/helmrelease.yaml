@@ -30,6 +30,11 @@ spec:
         # The post-renderer of helm-controller rejects the duplicate key.
         # Helm 4 renders a null spec.type as "type: null", so null removes the whole spec.
         spec: null
+      # The ACME volume is ReadWriteOnce, so a new pod on another node waits until the old pod is gone.
+      updateStrategy:
+        rollingUpdate:
+          maxUnavailable: 1
+          maxSurge: 0
       providers:
         kubernetesIngress:
           # A NodePort Service has no load balancer status. valuesFrom gives Traefik the Floating IP for the Ingress status.
