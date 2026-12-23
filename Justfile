@@ -688,6 +688,148 @@ spike-flink-down:
 	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_flink_secrets)}}
 
+# ─── Spike storage access (#164, separate Compose project) ───────────────────
+
+# Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
+spike_access_secrets := home_directory() / ".config" / "srdp-hhs" / "storage-access-spike.secrets"
+
+# Shell prelude of the access recipes: apply account of srdp-hhs-dev, refuse the demo project, define put, get and put_layer_keys.
+_spike_access_prelude := '''
+set -euo pipefail
+umask 077
+unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+cfg="$HOME/.config/srdp-hhs"
+secrets="$cfg/storage-access-spike.secrets"
+mkdir -p "$cfg" && chmod 700 "$cfg"
+dev="$cfg/ovhcloud-dev.secrets"
+[ -f "$dev" ] || { echo "refuse: $dev not found" >&2; exit 1; }
+set -a; . "$dev"; set +a
+demo="$cfg/ovhcloud.secrets"
+[ -f "$demo" ] || { echo "refuse: $demo not found, so the demo project is unknown" >&2; exit 1; }
+demo_project=$(set -a; . "$demo"; printf '%s' "${TF_VAR_service_name:-}")
+if [ -z "${TF_VAR_service_name:-}" ] || [ -z "$demo_project" ] || [ "$demo_project" = "$TF_VAR_service_name" ]; then echo "refuse: the spike project is empty or equals the demo project, or a secrets file has no TF_VAR_service_name" >&2; exit 1; fi
+export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $dev, run padc-access first}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $dev, run padc-access first}"
+unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+# Replace one KEY=value line and keep every other line of the secrets file.
+put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
+# Print the value of one KEY of the secrets file, or nothing when it is missing.
+get() { [ -f "$secrets" ] && sed -n "s/^$1=//p" "$secrets" || true; }
+# Write the layer keys of one generation (the current directory is the root) straight from tofu output into the secrets file.
+put_layer_keys() { tofu output -json layer_keys | jq -r --arg g "$1" 'to_entries[] | select(.key | endswith("_" + $g)) | [(.key | sub("_" + $g + "$"; "") | ascii_upcase), .value.access_key_id, .value.secret_access_key] | @tsv' | while IFS=$'\t' read -r layer id sec; do put "STORAGE_ACCESS_SPIKE_${layer}_ACCESS_KEY_ID" "$id"; put "STORAGE_ACCESS_SPIKE_${layer}_SECRET_ACCESS_KEY" "$sec"; done; }
+'''
+
+# Spike #164: create the bucket and one S3 user per layer in srdp-hhs-dev and write their keys to the spike secret file. Extra arguments go to tofu apply, such as -var list_prefix_condition=false.
+spike-access-bucket *args:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	cond=true
+	case " {{args}} " in *" -var list_prefix_condition=false "*) cond=false;; esac
+	cd deploy/opentofu/ovhcloud/storage-access-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
+	tofu apply -auto-approve -input=false -var 'key_generations=["1"]' {{args}} | sed -E 's/[0-9a-f]{32}/<key>/g'
+	put STORAGE_ACCESS_SPIKE_S3_BUCKET "$(tofu output -raw bucket)"
+	put STORAGE_ACCESS_SPIKE_S3_ENDPOINT "$(tofu output -raw s3_endpoint)"
+	put STORAGE_ACCESS_SPIKE_S3_REGION "$(tofu output -raw s3_region)"
+	put STORAGE_ACCESS_SPIKE_SEED_ACCESS_KEY_ID "$(tofu output -raw seed_access_key_id)"
+	put STORAGE_ACCESS_SPIKE_SEED_SECRET_ACCESS_KEY "$(tofu output -raw seed_secret_access_key)"
+	put_layer_keys 1
+	put STORAGE_ACCESS_SPIKE_GENERATION 1
+	put STORAGE_ACCESS_SPIKE_LIST_CONDITION "$cond"
+	echo "keys written to $secrets"
+
+# Spike #164: rotate the layer keys. Create a second generation, prove the old bronze key still reads, revoke it and time until it is refused.
+spike-access-rotate:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	SECONDS=0
+	n=$(get STORAGE_ACCESS_SPIKE_GENERATION)
+	cond=$(get STORAGE_ACCESS_SPIKE_LIST_CONDITION)
+	[[ "$n" =~ ^[0-9]+$ ]] || { echo "STORAGE_ACCESS_SPIKE_GENERATION missing or not a number in $secrets, run spike-access-bucket first" >&2; exit 1; }
+	case "$cond" in true|false) ;; *) echo "STORAGE_ACCESS_SPIKE_LIST_CONDITION missing or not true or false in $secrets" >&2; exit 1;; esac
+	next=$((n + 1))
+	cd deploy/opentofu/ovhcloud/storage-access-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
+	tofu apply -auto-approve -input=false -var "key_generations=[\"$n\",\"$next\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
+	IFS=$'\t' read -r old_id old_secret <<< "$(tofu output -json layer_keys | jq -r --arg k "bronze_$n" '.[$k] | [.access_key_id, .secret_access_key] | @tsv')"
+	: "${old_id:?no old bronze key in the tofu output}" "${old_secret:?no old bronze secret in the tofu output}"
+	put_layer_keys "$next"
+	put STORAGE_ACCESS_SPIKE_GENERATION "$next"
+	just spike-access-run prefix
+	export STORAGE_ACCESS_SPIKE_REVOKED_ACCESS_KEY_ID="$old_id" STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY="$old_secret" STORAGE_ACCESS_SPIKE_REVOKE_TIMEOUT=120
+	just spike-access-run revoked-check
+	tofu apply -auto-approve -input=false -var "key_generations=[\"$next\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
+	# The revoked part times from here, not from its own start after the stack is up.
+	export STORAGE_ACCESS_SPIKE_REVOKED_AT=$(date +%s)
+	just spike-access-run revoked
+	echo "ROTATION steps=8 seconds=$SECONDS"
+
+# Spike #164: destroy everything of the access root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The Lakekeeper secrets stay.
+spike-access-destroy:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	n=$(get STORAGE_ACCESS_SPIKE_GENERATION)
+	cond=$(get STORAGE_ACCESS_SPIKE_LIST_CONDITION)
+	# A failed first apply leaves no file lines behind, and destroy must still clean up.
+	n=${n:-1}
+	cond=${cond:-true}
+	cd deploy/opentofu/ovhcloud/storage-access-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
+	tofu destroy -auto-approve -input=false -var "key_generations=[\"$n\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
+	left=$(tofu state list)
+	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
+	[ ! -f "$secrets" ] || sed -i -e '/^STORAGE_ACCESS_SPIKE_S3_/d' -e '/^STORAGE_ACCESS_SPIKE_SEED_/d' -e '/^STORAGE_ACCESS_SPIKE_GENERATION=/d' -e '/^STORAGE_ACCESS_SPIKE_LIST_CONDITION=/d' -e '/^STORAGE_ACCESS_SPIKE_\(BRONZE\|SILVER\|GOLD\)_/d' "$secrets"
+	echo "destroyed, state is empty"
+
+# The bucket and S3 user of the Iceberg spike (#94), read-only here; STS and remote signing write only under storage-access-spike/.
+spike_access_iceberg_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+
+# Add the Postgres password and the Lakekeeper key to the spike secret file, each one only when its line is missing.
+_spike-access-secret:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f={{quote(spike_access_secrets)}}
+	mkdir -p "$(dirname "$f")"
+	touch "$f"
+	chmod 600 "$f"
+	# A last line without a newline would merge with the appended line.
+	if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
+	grep -q '^STORAGE_ACCESS_SPIKE_PG_PASSWORD=' "$f" || printf 'STORAGE_ACCESS_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> "$f"
+	grep -q '^STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=' "$f" || printf 'STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 24)" >> "$f"
+
+# Spike #164: run one part of spike.py from empty volumes: sts, signing, prefix, ducklake, revoked-check, revoked or clean. Logs a RESULT line per case.
+spike-access-run part: _spike-access-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	part={{quote(part)}}
+	compose=(docker compose --env-file {{quote(spike_access_secrets)}})
+	case "$part" in
+	  sts|signing|clean) compose+=(--env-file {{quote(spike_access_iceberg_secrets)}}) ;;
+	  prefix|ducklake|revoked-check|revoked) ;;
+	  *) echo "part must be sts, signing, prefix, ducklake, revoked-check, revoked or clean" >&2; exit 2 ;;
+	esac
+	case "$part" in
+	  sts|signing)
+	    # Two ids without a secret from the state of #94, read with jq only.
+	    state="$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate"
+	    user_attribute() { jq -er --arg a "$1" '[.resources[] | select(.type == "ovh_cloud_project_user")][0].instances[0].attributes[$a] | strings' "$state"; }
+	    STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID=$(user_attribute service_name)
+	    STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID=$(user_attribute id)
+	    export STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID
+	    ;;
+	  *) unset STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID ;;
+	esac
+	cd spikes/storage-access
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" up -d --wait
+	"${compose[@]}" --profile run run --rm -T runner "$part"
+
+# Stop the storage access spike stack and remove its volumes. The secret file and the buckets stay.
+spike-access-down:
+	{{_spike_cube_docker}}; cd spikes/storage-access && STORAGE_ACCESS_SPIKE_PG_PASSWORD=unused STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=unused docker compose --profile run down -v --remove-orphans
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
@@ -1140,7 +1282,7 @@ put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; pri
 hdr=$(mktemp)
 trap 'rm -f "$hdr"' EXIT
 # Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
-login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
+login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); if [ -z "$tok" ] || [ "$tok" = null ]; then echo "login failed: no access token" >&2; return 1; fi; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
 api() { curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; }
 '''
 
@@ -1229,6 +1371,639 @@ netproef-baseline:
 	f="$HOME/.config/srdp-hhs/netproef-baseline.txt"
 	just _netproef-snapshot > "$f.new" && mv "$f.new" "$f"
 	cat "$f"
+
+# Kafka spike (#165): shared prelude. Reads ~/.config/srdp-hhs/ovhcloud-kafka-spike.secrets and refuses the dev project.
+_kafka_spike_prelude := '''
+set -euo pipefail
+unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+cfg="$HOME/.config/srdp-hhs"
+secrets="$cfg/ovhcloud-kafka-spike.secrets"
+dir="$cfg/kafka-spike"
+logs="$cfg/kafka-spike-logs"
+mkdir -p "$cfg" "$dir" "$logs" && chmod 700 "$cfg" "$dir" "$logs"
+[ -f "$secrets" ] || { echo "$secrets not found" >&2; exit 1; }
+set -a; . "$secrets"; set +a
+: "${TF_VAR_service_name:?TF_VAR_service_name of srdp-hhs-demo missing in $secrets}"
+: "${TF_VAR_client_cidr:?TF_VAR_client_cidr missing in $secrets}"
+case "$TF_VAR_client_cidr" in */32) ;; *) echo "TF_VAR_client_cidr must end in /32" >&2; exit 1;; esac
+dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets" 2>/dev/null; printf '%s' "${TF_VAR_service_name:-}")
+if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then echo "refuse: the spike project is the dev project, or ovhcloud-dev.secrets has no TF_VAR_service_name" >&2; exit 1; fi
+# Replace one KEY=value line and keep every other line of the secrets file.
+put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
+# Hide the project ID, the own IP, database hosts and every password or secret field.
+redact() { local ip; ip=$(printf '%s' "${TF_VAR_client_cidr%/32}" | sed 's/\./\\./g'); sed -E -e "s/$TF_VAR_service_name/srdp-hhs-demo/g" -e "s/$ip/<client-ip>/g" -e 's/[A-Za-z0-9-]+\.database\.cloud\.ovh\.net/<host>.database.cloud.ovh.net/g' -e 's/("[^"]*(password|secret)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"<redacted>"/Ig'; }
+hdr=$(mktemp)
+trap 'rm -f "$hdr"' EXIT
+# Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
+login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); if [ -z "$tok" ] || [ "$tok" = null ]; then echo "login failed: no access token" >&2; return 1; fi; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
+# api METHOD PATH [BODY]: a BODY of - reads the body from stdin, so a secret stays out of the argument list.
+api() { if [ "${3:-}" = "-" ]; then curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' -d @- "https://eu.api.ovh.com/v1$2"; else curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; fi; }
+'''
+
+# Kafka spike (#165): create the temporary OAuth2 client and its policy with the admin account, write its keys to ovhcloud-kafka-spike.secrets and set a budget alert on srdp-hhs-demo.
+kafka-spike-access:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	# The spike secrets come last, so the admin file cannot replace the checked demo project.
+	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
+	export OVH_ENDPOINT=ovh-eu
+	cd deploy/opentofu/ovhcloud/kafka-spike/access
+	{ tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"; tofu apply -auto-approve -input=false; } 2>&1 | redact
+	put KAFKA_SPIKE_CLIENT_ID "$(tofu output -raw client_id)"
+	put KAFKA_SPIKE_CLIENT_SECRET "$(tofu output -raw client_secret)"
+	echo "keys written to $secrets"
+	# The admin account cannot read srdp-hhs-demo, so the spike client sets the alert. A new policy works only after some seconds.
+	login "$OVH_CLIENT_ID" "$OVH_CLIENT_SECRET"
+	email=$(api GET /me | jq -r .email)
+	set -a; . "$secrets"; set +a
+	alerts=""
+	for attempt in 1 2 3 4 5 6; do
+		if login "$KAFKA_SPIKE_CLIENT_ID" "$KAFKA_SPIKE_CLIENT_SECRET" && alerts=$(api GET "/cloud/project/$TF_VAR_service_name/alerting" 2>/dev/null); then break; fi
+		alerts=""
+		[ "$attempt" = 6 ] || sleep 10
+	done
+	if [ -z "$alerts" ]; then echo "budget alert failed: spike client cannot read the alerts of the project" >&2; exit 0; fi
+	if [ "$(printf '%s' "$alerts" | jq length)" = 0 ]; then
+		if alert=$(jq -n --arg email "$email" '{delay: 3600, email: $email, monthlyThreshold: 100}' | api POST "/cloud/project/$TF_VAR_service_name/alerting" - 2>&1); then
+			printf '%s' "$alert" | jq -c '{id, monthlyThreshold}'
+		else
+			echo "budget alert failed: $(printf '%s' "$alert" | sed "s/$email/<email>/g" | redact)" >&2
+		fi
+	else
+		echo "budget alert exists: $alerts" | redact
+	fi
+
+# Kafka spike (#165): remove the temporary OAuth2 client and its policy with the admin account
+kafka-spike-access-destroy:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	# The spike secrets come last, so the admin file cannot replace the checked demo project.
+	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
+	export OVH_ENDPOINT=ovh-eu
+	cd deploy/opentofu/ovhcloud/kafka-spike/access
+	{ tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"; tofu destroy -auto-approve -input=false; } 2>&1 | redact
+	sed -i '/^KAFKA_SPIKE_CLIENT_/d' "$secrets"
+	# The prelude makes the secrets dir again, so remove it when it holds nothing.
+	rmdir "$dir" 2>/dev/null || true
+
+# Kafka spike (#165): one API call as the spike client, output through redact. Owner recipe of the other kafka-spike recipes.
+_kafka-spike-api method path body="":
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	api {{quote(method)}} {{quote(path)}} {{quote(body)}} | redact
+
+# Kafka spike (#165): estimate the cost of the spike resources from their creation times, output through redact.
+kafka-spike-cost:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	base="/cloud/project/$TF_VAR_service_name"
+	items=""
+	for kind in kafka kafkaConnect postgresql; do
+		ids=$(api GET "$base/database/$kind" | jq -r '.[]')
+		for id in $ids; do
+			item=$(api GET "$base/database/$kind/$id" | jq -c --arg kind "$kind" 'select((.description // "") | startswith("srdp-hhs-kafka-spike-")) | {kind: $kind, plan, flavor, nodes: .nodeNumber, created_at: .createdAt}')
+			items+="$item"$'\n'
+		done
+	done
+	item=$(api GET "$base/instance" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-spike-")) | {kind: "instance", plan: "", flavor: "d2-2", nodes: 1, created_at: .created}')
+	items+="$item"$'\n'
+	printf '%s' "$items" | jq -s . | (cd docs/research/2026-12-23-managed-kafka-ovhcloud && uv run --no-project --python 3.13 --with pydantic==2.13.4 python cost.py) | redact
+
+# Kafka spike (#165): run tofu in kafka-spike with the spike client. Owner recipe of the other kafka-spike recipes.
+_kafka-spike-tofu *args:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" OVH_CLIENT_SECRET="${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	unset KAFKA_SPIKE_CLIENT_ID KAFKA_SPIKE_CLIENT_SECRET
+	cd deploy/opentofu/ovhcloud/kafka-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike.tfstate" >&2
+	tofu {{args}}
+
+# Kafka spike (#165): create or change the tfvars file. Without a file, the five defaults apply. Takes key=value for kafka_version, kafka_flavor, phase3, fallback_vm and connect_egress_extra.
+[positional-arguments]
+_kafka-spike-tfvars *changes:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f="$HOME/.config/srdp-hhs/kafka-spike.tfvars"
+	mkdir -p "$HOME/.config/srdp-hhs"
+	work=$(mktemp "$f.XXXXXX")
+	trap 'rm -f "$work"' EXIT
+	if [ -f "$f" ]; then cat "$f" > "$work"; else printf 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n' > "$work"; fi
+	bad() { echo "bad change '$1': use kafka_version=<n.n>, kafka_flavor=<flavor>, phase3=true|false, fallback_vm=true|false or connect_egress_extra=<ipv4>[,<ipv4>]" >&2; exit 1; }
+	for change in "$@"; do
+		key=${change%%=*}
+		[ "$key" != "$change" ] || bad "$key"
+		val=${change#*=}
+		case "$key" in
+			kafka_version) [[ "$val" =~ ^[0-9]+(\.[0-9]+)*$ ]] || bad "$key"; hcl="\"$val\"" ;;
+			kafka_flavor) [[ "$val" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || bad "$key"; hcl="\"$val\"" ;;
+			phase3|fallback_vm) case "$val" in true|false) hcl=$val ;; *) bad "$key" ;; esac ;;
+			connect_egress_extra)
+				hcl=""
+				if [ -n "$val" ]; then
+					IFS=, read -ra addrs <<< "$val"
+					for a in "${addrs[@]}"; do
+						[[ "$a" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || bad "$key"
+						for o in "${BASH_REMATCH[@]:1}"; do [ "$o" -le 255 ] || bad "$key"; done
+						hcl+="${hcl:+, }\"$a\""
+					done
+				fi
+				hcl="[$hcl]" ;;
+			*) bad "$key" ;;
+		esac
+		if grep -q "^$key *=" "$work"; then sed -i -E "s/^($key *= *).*/\1$hcl/" "$work"; else printf '%s = %s\n' "$key" "$hcl" >> "$work"; fi
+	done
+	chmod 600 "$work"
+	mv "$work" "$f"
+
+# Kafka spike (#165): turn the PEM cert and key of one Kafka user into a PKCS#8 key and a PKCS#12 keystore for Java clients
+[positional-arguments]
+_kafka-spike-keystore user:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	user=$1
+	case "$user" in ''|*/*|.*) echo "bad user '$user'" >&2; exit 1;; esac
+	dir="$HOME/.config/srdp-hhs/kafka-spike"
+	mkdir -p "$dir" && chmod 700 "$dir"
+	[ -s "$dir/keystore.password" ] || openssl rand -hex 24 > "$dir/keystore.password"
+	openssl pkcs8 -topk8 -nocrypt -in "$dir/$user.key" -out "$dir/$user.key.new"
+	mv "$dir/$user.key.new" "$dir/$user.key"
+	openssl pkcs12 -export -in "$dir/$user.cert" -inkey "$dir/$user.key" -passout file:"$dir/keystore.password" -out "$dir/$user.p12"
+	openssl pkcs12 -in "$dir/$user.p12" -passin file:"$dir/keystore.password" -noout
+	chmod 600 "$dir/keystore.password" "$dir/$user.key" "$dir/$user.cert" "$dir/$user.p12"
+
+# Kafka spike (#165): write ca.pem, the user keys and keystores, spike.env and connect-worker.properties from the tofu outputs
+_kafka-spike-files:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	out=$(just _kafka-spike-tofu output -json)
+	val() { jq -r --arg k "$1" '.[$k].value | select(. != null)' <<< "$out"; }
+	bootstrap=$(val bootstrap)
+	ca=$(val ca)
+	[ -n "$bootstrap" ] || { echo "tofu output bootstrap is empty or null" >&2; exit 1; }
+	[ -n "$ca" ] || { echo "tofu output ca is empty or null" >&2; exit 1; }
+	printf '%s\n' "$ca" > "$dir/ca.pem"
+	for u in $(jq -r '.user_access.value | keys[]' <<< "$out"); do
+		jq -r --arg u "$u" '.user_access.value[$u].cert' <<< "$out" > "$dir/$u.cert"
+		jq -r --arg u "$u" '.user_access.value[$u].key' <<< "$out" > "$dir/$u.key"
+		just _kafka-spike-keystore "$u"
+	done
+	keystore_password=$(cat "$dir/keystore.password")
+	local_pg=$(sed -n "s/^KAFKA_SPIKE_LOCAL_PG_PASSWORD='\(.*\)'\$/\1/p" "$dir/spike.env" 2>/dev/null || true)
+	[ -n "$local_pg" ] || local_pg=$(openssl rand -hex 24)
+	env_new=$(mktemp "$dir/spike.env.XXXXXX")
+	# Values are single-quoted so $, # and double quotes survive docker compose --env-file and bash; a single quote cannot be quoted.
+	quoted() { case "$2" in *"'"*) echo "value of $1 contains a single quote" >&2; exit 1;; esac; printf "KAFKA_SPIKE_%s='%s'\n" "$1" "$2"; }
+	{
+		quoted BOOTSTRAP "$bootstrap"
+		quoted KEYSTORE_PASSWORD "$keystore_password"
+		quoted LOCAL_PG_PASSWORD "$local_pg"
+		for pair in PG_HOST:pg_host PG_PORT:pg_port PG_ID:pg_id PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
+			v=$(val "${pair#*:}")
+			[ -z "$v" ] || quoted "${pair%%:*}" "$v"
+		done
+	} > "$env_new"
+	chmod 600 "$env_new"
+	mv "$env_new" "$dir/spike.env"
+	sed -e "s|@BOOTSTRAP@|$bootstrap|g" -f <(printf 's|@KEYSTORE_PASSWORD@|%s|g\n' "$keystore_password") docs/research/2026-12-23-managed-kafka-ovhcloud/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
+	chmod 600 "$dir/connect-worker.properties"
+	echo "files written to $dir"
+
+# Kafka spike (#165): create the spike resources, write the key files and print the cost estimate. Output goes through redact into the logs directory.
+[positional-arguments]
+kafka-spike-apply *changes:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	log="$logs/apply-$(date -u +%Y%m%dT%H%M%SZ).log"
+	{
+		just _kafka-spike-tfvars "$@"
+		just _kafka-spike-tofu apply -auto-approve -input=false -var-file="$cfg/kafka-spike.tfvars"
+		just _kafka-spike-files
+		just kafka-spike-cost
+	} 2>&1 | redact | tee "$log"
+
+# Kafka spike (#165): stop the local Compose project, destroy the spike resources and check with the API that nothing is left. Files stay when something is left.
+kafka-spike-destroy:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	if [ -f "$compose" ]; then
+		if [ -f "$dir/spike.env" ]; then
+			docker compose -f "$compose" --env-file "$dir/spike.env" --profile run down -v || echo "compose down failed" >&2
+		else
+			KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused docker compose -f "$compose" --profile run down -v || echo "compose down failed" >&2
+		fi
+	fi
+	vf=()
+	if [ -f "$cfg/kafka-spike.tfvars" ]; then vf=(-var-file="$cfg/kafka-spike.tfvars"); fi
+	destroy_rc=0
+	just _kafka-spike-tofu destroy -auto-approve -input=false "${vf[@]}" 2>&1 | redact || destroy_rc=$?
+	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	base="/cloud/project/$TF_VAR_service_name"
+	left=""
+	for path in database/kafka database/kafkaConnect database/postgresql; do
+		ids=$(api GET "$base/$path" | jq -r '.[]')
+		echo "GET $path: $(printf '%s' "$ids" | tr '\n' ' ')" | redact
+		for id in $ids; do
+			item=$(api GET "$base/$path/$id" | jq -c --arg path "$path" '{path: $path, id, description: (.description // "")}')
+			printf '%s\n' "$item" | redact
+			left+=$(printf '%s' "$item" | jq -c 'select(.description | startswith("srdp-hhs-kafka-spike-"))')$'\n'
+		done
+	done
+	instances=$(api GET "$base/instance")
+	printf '%s' "$instances" | jq -c '{path: "instance", names: [.[].name]}' | redact
+	left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-spike-")) | {path: "instance", id, name}')
+	left=$(printf '%s' "$left" | sed '/^$/d')
+	if [ -n "$left" ] || [ "$destroy_rc" != 0 ]; then
+		printf '%s\n' "$left" | redact
+		echo "spike resources left or tofu destroy failed (rc $destroy_rc), files kept" >&2
+		exit 1
+	fi
+	rm -f "$cfg/kafka-spike.tfvars"
+	rm -rf "${dir:?}"
+	echo "no spike resource left"
+
+# Kafka spike (#165): print every Kafka and Kafka Connect availability line in RBX as engine version plan flavor region network status, then the public essential db1-4 PostgreSQL 18 regions as engine version plan flavor region status
+kafka-spike-availability:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	avail=$(api GET "/cloud/project/$TF_VAR_service_name/database/availability")
+	jq -r '.[] | select(.region == "RBX" and (.engine == "kafka" or .engine == "kafkaConnect")) | [.engine, .version, .plan, .flavor, .region, .network, .status] | map(. // "") | join(" ")' <<< "$avail" | redact
+	jq -r '.[] | select(.engine == "postgresql" and .version == "18" and .plan == "essential" and .flavor == "db1-4" and .network == "public") | [.engine, .version, .plan, .flavor, .region, .status] | map(. // "") | join(" ")' <<< "$avail" | redact
+
+# Kafka spike (#165): build the Connect and Camel images of the local Compose project.
+kafka-spike-build:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused DOCKER_BUILDKIT=0 COMPOSE_BAKE=false docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --profile run build connect camel
+
+# Kafka spike (#165): run the clients of one target against the managed Kafka (local, managed, vm, probe-start or probe-stop). Output goes through redact into the logs directory.
+kafka-spike-run target:
+	#!/usr/bin/env bash
+	umask 077
+	target={{quote(target)}}
+	case "$target" in
+		local|managed|vm|probe-start|probe-stop) ;;
+		*) echo "unknown target '$target', use local, managed, vm, probe-start or probe-stop" >&2; exit 1;;
+	esac
+	{{_kafka_spike_prelude}}
+	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	spike_dir=docs/research/2026-12-23-managed-kafka-ovhcloud
+	[ -f "$dir/spike.env" ] || { echo "$dir/spike.env not found, run kafka-spike-apply" >&2; exit 1; }
+	docker image inspect kafka-spike/connect:dev kafka-spike/camel:dev > /dev/null 2>&1 || { echo "images missing, run just kafka-spike-build" >&2; exit 1; }
+	run=$(date -u +%Y%m%d%H%M%S)
+	if [ "$target" = probe-stop ]; then
+		run=$(cat "$logs/probe.run" 2>/dev/null || true)
+		[ -n "$run" ] || { echo "$logs/probe.run not found, run probe-start first" >&2; exit 1; }
+	fi
+	export KAFKA_SPIKE_RUN_ID="$run"
+	log="$logs/run-$target-$run.log"
+	dc() { docker compose -f "$compose" --env-file "$dir/spike.env" "$@"; }
+	# Run a REST call against the Connect worker through rest.sh inside the container.
+	connect_rest() { dc exec -T connect bash -c 'source /usr/local/lib/hhs-kafka-connect/rest.sh; connect_rest "$@"' bash "$@"; }
+	# step NAME CMD...: print the output of CMD; on failure print FAILED NAME with the last 50 connect log lines and count the failure.
+	failed=0
+	step() {
+		local name=$1 out; shift
+		if out=$("$@" 2>&1); then
+			last=0
+			printf 'OK %s\n%s\n' "$name" "$out"
+		else
+			failed=1; last=1
+			printf 'FAILED %s\n%s\n--- last 50 lines of connect\n' "$name" "$out"
+			fail_context
+		fi
+	}
+	# fail_context: show the log of the local Connect worker; the remote targets have no local worker.
+	fail_context() { dc logs --no-color --tail 50 connect 2>&1 || true; }
+	# State of the run that a step keeps for the trap. A step runs in a subshell, so a variable would be lost.
+	state=$(mktemp)
+	st_set() { printf '%s=%s\n' "$1" "$2" >> "$state"; }
+	st_get() { sed -n "s/^$1=//p" "$state" | tail -n 1; }
+	# envval KEY: read KAFKA_SPIKE_<KEY> from spike.env without exporting it.
+	envval() { sed -n "s/^KAFKA_SPIKE_$1='\(.*\)'\$/\1/p" "$dir/spike.env"; }
+	base="/cloud/project/$TF_VAR_service_name"
+	connect_base() { printf '%s/database/kafkaConnect/%s' "$base" "$(envval CONNECT_ID)"; }
+	# connector_put NAME: create the connector from connector-local.json with a slot named after the run.
+	connector_put() {
+		local out
+		out=$(connect_rest PUT "/connectors/$1/config" "$(sed "s/@SLOT@/spike_local_$run/" "$spike_dir/connector-local.json" | jq -c .)")
+		printf '%s\n' "$out"
+		case "$out" in "HTTP/1.1 20"*) ;; *) return 1;; esac
+	}
+	# connector_wait NAME SECONDS: wait until the connector and every task report RUNNING.
+	connector_wait() {
+		local waited=0 out states
+		while [ "$waited" -lt "$2" ]; do
+			out=$(connect_rest GET "/connectors/$1/status" 2>/dev/null || true)
+			states=$(printf '%s' "$out" | grep -o '"state":"[A-Z]*"' || true)
+			case "$states" in *FAILED*) printf '%s\n' "$out"; return 1;; esac
+			if [ "$(printf '%s\n' "$states" | grep -c .)" -ge 2 ] && ! printf '%s\n' "$states" | grep -qv RUNNING; then printf '%s\n' "$out"; return 0; fi
+			sleep 3; waited=$((waited + 3))
+		done
+		printf 'connector %s not RUNNING after %s s\n%s\n' "$1" "$2" "$out"
+		return 1
+	}
+	connector_delete() { connect_rest DELETE "/connectors/$1" || true; }
+	source_update() { dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "UPDATE employee SET unit = 'HR-$run' WHERE id = 2"; }
+	# cdc_read TOPIC: wait for the changed row on the CDC topic.
+	cdc_read() { dc --profile run run --rm -T runner cdc --topic "$1" --unit "HR-$run" --timeout 120; }
+	# camel_roundtrip: run the Camel route and look for the message of this run in its log.
+	camel_roundtrip() {
+		local out
+		out=$(dc --profile run run --rm -T camel 2>&1) || { printf '%s\n' "$out"; return 1; }
+		printf '%s\n' "$out" | tail -n 20
+		grep "CAMEL-SPIKE received spike-$run" <<< "$out"
+	}
+	# drop_slot: drop the replication slot of the remote connector, where it exists; errors are ignored.
+	# The connection values come from the state file, because run_remote runs in a subshell.
+	drop_slot() {
+		local host u p
+		host=$(st_get pg_host)
+		[ -n "$host" ] || return 0
+		u=$(st_get pg_user); p=$(envval PG_PASSWORD)
+		[ "$target" != vm ] || p=$(envval VM_PG_PASSWORD)
+		if [ -n "$(st_get sqluser)" ]; then u=$(st_get sqluser); p=$(envval PG_ADMIN_PASSWORD); fi
+		sleep 10
+		PGPASSWORD=$p remote_psql "$host" "$(st_get pg_port)" "$(st_get pg_db)" "$u" "$(st_get pg_ssl)" -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'spike_${target}_$run'" || true
+	}
+	# One EXIT trap, in this order: delete the connector, stop the project, remove the state and the bearer header file of the prelude.
+	# A probe-start that succeeded sets keep, so the probe goes on until probe-stop.
+	cleanup() {
+		if [ "$(st_get keep)" != 1 ]; then
+			{
+				case "$target" in
+					managed|vm)
+						[ -z "$(st_get mconn)" ] || api DELETE "$(connect_base)/connector/$(st_get mconn)" || true
+						drop_slot;;
+					*) connector_delete "spike-local-$run";;
+				esac
+				dc --profile run down -v || true
+			} 2>&1 | redact | tee -a "$log" || true
+		fi
+		rm -f "$hdr" "$state"
+	}
+	trap cleanup EXIT
+	# chain_step NAME CMD...: like step, but print SKIPPED NAME when the previous step of the chain failed.
+	last=0
+	chain_step() {
+		if [ "$last" = 0 ]; then step "$@"; else printf 'SKIPPED %s\n' "$1"; fi
+	}
+	# start_local: the local Postgres and Connect with the connector, up to RUNNING.
+	start_local() {
+		step "cost" just kafka-spike-cost
+		last=0
+		chain_step "compose up" dc up -d --wait source connect
+		chain_step "connector put" connector_put "spike-local-$run"
+		chain_step "connector running" connector_wait "spike-local-$run" 180
+	}
+	run_local() {
+		echo "run $run, target $target"
+		start_local
+		chain_step "source update" source_update
+		chain_step "cdc read" cdc_read spike.hr-cdc.public.employee
+		step "python event" dc --profile run run --rm -T runner event
+		step "camel roundtrip" camel_roundtrip
+		return "$failed"
+	}
+	# remote_psql HOST PORT DB USER SSLMODE PSQL_ARGS...: run psql in the source image against a remote Postgres. PGPASSWORD comes from the caller.
+	remote_psql() {
+		local conn="host=$1 port=$2 dbname=$3 user=$4 sslmode=$5"; shift 5
+		dc run --rm -T --no-deps -e PGPASSWORD --entrypoint psql source "$conn" -v ON_ERROR_STOP=1 "$@"
+	}
+	# admin_script: reset the password of the admin user of the managed Postgres and run source.sql as that user.
+	admin_script() {
+		local pg_id ids id rec name="" apw env_new
+		pg_id=$(envval PG_ID)
+		[ -n "$pg_id" ] || { echo "KAFKA_SPIKE_PG_ID missing in spike.env, run kafka-spike-apply" >&2; return 1; }
+		ids=$(api GET "$base/database/postgresql/$pg_id/user" | jq -r '.[]') || return 1
+		for id in $ids; do
+			rec=$(api GET "$base/database/postgresql/$pg_id/user/$id") || return 1
+			if [ "$(jq -r '.isAdmin' <<< "$rec")" = true ]; then name=$(jq -r '.username' <<< "$rec"); break; fi
+		done
+		[ -n "$name" ] || { echo "no admin user in the user list of $pg_id" >&2; return 1; }
+		apw=$(api POST "$base/database/postgresql/$pg_id/user/$id/credentials/reset" | jq -r '.password // empty') || return 1
+		[ -n "$apw" ] || { echo "credentials/reset returned no password" >&2; return 1; }
+		case "$apw" in *"'"*) echo "admin password contains a single quote" >&2; return 1;; esac
+		env_new=$(mktemp "$dir/spike.env.XXXXXX")
+		{ grep -v '^KAFKA_SPIKE_PG_ADMIN_PASSWORD=' "$dir/spike.env" || true; printf "KAFKA_SPIKE_PG_ADMIN_PASSWORD='%s'\n" "$apw"; } > "$env_new" || return 1
+		mv "$env_new" "$dir/spike.env" || return 1
+		st_set sqluser "$name"
+		PGPASSWORD=$apw remote_psql "$pg_host" "$pg_port" "$pg_db" "$name" "$pg_ssl" -f /docker-entrypoint-initdb.d/source.sql || return 1
+		PGPASSWORD=$apw remote_psql "$pg_host" "$pg_port" "$pg_db" "$name" "$pg_ssl" -c "GRANT SELECT ON employee TO spike_cdc"
+	}
+	# remote_source: run source.sql as the CDC user; on permission denied print the error and retry as the admin user.
+	remote_source() {
+		local out
+		if out=$(PGPASSWORD=$pg_pw remote_psql "$pg_host" "$pg_port" "$pg_db" "$pg_user" "$pg_ssl" -f /docker-entrypoint-initdb.d/source.sql 2>&1); then
+			printf '%s\n' "$out"
+			return 0
+		fi
+		printf '%s\n' "$out"
+		grep -qi 'permission denied' <<< "$out" || return 1
+		echo "permission denied for $pg_user, retry as the admin user"
+		admin_script
+	}
+	# catalog_pick: print the connector catalog of the managed Connect and keep the ID of the Debezium PostgreSQL source.
+	catalog_pick() {
+		local id ids row rows="" pick
+		ids=$(api GET "$(connect_base)/capabilities/connector" | jq -r '.[]') || return 1
+		for id in $ids; do
+			row=$(api GET "$(connect_base)/capabilities/connector/$id" | jq -c '{id, name, version, type, latest}') || return 1
+			rows+=$row$'\n'
+		done
+		jq -r '[.id, .name, .version, .type] | join(" ")' <<< "$rows"
+		pick=$(jq -rs 'map(select((.name | ascii_downcase | contains("debezium")) and (.name | ascii_downcase | contains("postgres")))) | (map(select(.latest)) + .)[0].id // empty' <<< "$rows")
+		if [ -z "$pick" ]; then
+			echo "Debezium PostgreSQL not in catalog"
+			st_set nocatalog 1
+			return 3
+		fi
+		st_set catalog "$pick"
+	}
+	# connector_body: the creation body of the managed connector. The password goes through the environment of jq, not its arguments.
+	connector_body() {
+		PW=$pg_pw jq -c --arg name "spike-$label-$run" --arg cid "$(st_get catalog)" --arg host "$pg_host" --arg port "$pg_port" --arg db "$pg_db" --arg user "$pg_user" --arg ssl "$pg_ssl" --arg slot "spike_${label}_$run" \
+			'{name: $name, connectorId: $cid, configuration: (with_entries(.value |= (gsub("@HOST@"; $host) | gsub("@PORT@"; $port) | gsub("@DB@"; $db) | gsub("@USER@"; $user) | gsub("@PASSWORD@"; env.PW) | gsub("@SLOT@"; $slot))) | .["database.sslmode"] = $ssl)}' \
+			"$spike_dir/connector-managed.json"
+	}
+	# managed_connector_create: create the connector on the managed Connect; the body, with the password, goes through stdin.
+	managed_connector_create() {
+		local resp
+		resp=$(connector_body | just _kafka-spike-api POST "$(connect_base)/connector" -) || { printf '%s\n' "$resp"; return 1; }
+		printf '%s\n' "$resp"
+		st_set mconn "$(jq -r '.id // empty' <<< "$resp")"
+		[ -n "$(st_get mconn)" ]
+	}
+	# managed_status: the status of the managed connector and of its tasks, with the trace of a failed task.
+	managed_status() {
+		local tasks="" t ids one conn
+		ids=$(api GET "$(connect_base)/connector/$(st_get mconn)/task" | jq -r '.[]') || return 1
+		for t in $ids; do
+			one=$(api GET "$(connect_base)/connector/$(st_get mconn)/task/$t" | jq -c .) || return 1
+			tasks+=$one$'\n'
+		done
+		conn=$(api GET "$(connect_base)/connector/$(st_get mconn)") || return 1
+		jq -c --argjson tasks "$(jq -sc . <<< "$tasks")" '{name, status, tasks: $tasks}' <<< "$conn"
+	}
+	# managed_wait SECONDS: wait until the managed connector and every task report RUNNING.
+	managed_wait() {
+		local waited=0 out
+		while [ "$waited" -lt "$1" ]; do
+			out=$(managed_status 2>&1 || true)
+			if jq -e '.status == "RUNNING" and (.tasks | length > 0) and all(.tasks[]; .status == "RUNNING")' <<< "$out" > /dev/null 2>&1; then printf '%s\n' "$out"; return 0; fi
+			sleep 5; waited=$((waited + 5))
+		done
+		printf 'connector spike-%s-%s not RUNNING after %s s\n%s\n' "$label" "$run" "$1" "$out"
+		return 1
+	}
+	# remote_update: change one row in the remote source, as the user that created the tables.
+	remote_update() {
+		local u=$pg_user p=$pg_pw a
+		a=$(st_get sqluser)
+		if [ -n "$a" ]; then u=$a; p=$(envval PG_ADMIN_PASSWORD); fi
+		PGPASSWORD=$p remote_psql "$pg_host" "$pg_port" "$pg_db" "$u" "$pg_ssl" -c "UPDATE employee SET unit = 'HR-$run' WHERE id = 2"
+	}
+	# run_remote: the connector on the managed Connect, with the managed Postgres (managed) or the Postgres on the VM (vm) as source.
+	run_remote() {
+		local vm_ip
+		label=$target
+		pg_db=spike pg_user=spike_cdc pg_ssl=require
+		pg_host=$(envval PG_HOST) pg_port=$(envval PG_PORT) pg_pw=$(envval PG_PASSWORD)
+		if [ "$target" = vm ]; then
+			vm_ip=$(api GET "$base/instance/$(envval VM_ID)" | jq -r '[.ipAddresses[] | select(.type == "public" and .version == 4)][0].ip // empty') || vm_ip=""
+			[ -n "$vm_ip" ] || { echo "no public IPv4 for KAFKA_SPIKE_VM_ID" >&2; return 1; }
+			pg_host=$vm_ip pg_port=5432 pg_db=hr pg_user=postgres pg_ssl=disable pg_pw=$(envval VM_PG_PASSWORD)
+		fi
+		st_set pg_host "$pg_host"; st_set pg_port "$pg_port"; st_set pg_db "$pg_db"; st_set pg_user "$pg_user"; st_set pg_ssl "$pg_ssl"
+		fail_context() { :; }
+		echo "run $run, target $target"
+		step "cost" just kafka-spike-cost
+		last=0
+		[ "$target" = vm ] || chain_step "source script" remote_source
+		chain_step "connector catalog" catalog_pick
+		chain_step "connector create" managed_connector_create
+		chain_step "connector running" managed_wait 300
+		chain_step "source update" remote_update
+		chain_step "cdc read" dc --profile run run --rm -T runner cdc --topic spike.hr-cdc-managed.public.employee --unit "HR-$run" --timeout 180
+		[ "$(st_get nocatalog)" != 1 ] || return 3
+		return "$failed"
+	}
+	# run_probe_start: the local connector up to RUNNING, then the probe containers. The project stays up for probe-stop.
+	run_probe_start() {
+		local list others
+		echo "run $run, target $target"
+		if [ -f "$logs/probe.run" ] || docker container inspect kafka-spike-probe-produce > /dev/null 2>&1; then
+			echo "a probe is already started or not cleaned up, run probe-stop first" >&2
+			return 1
+		fi
+		start_local
+		[ "$failed" = 0 ] || return 1
+		list=$(connect_rest GET /connectors | tail -n 1)
+		others=$(jq -r --arg n "spike-local-$run" '.[] | select(. != $n)' <<< "$list")
+		if [ -n "$others" ]; then
+			printf 'other connectors on the worker, they give double CDC events: %s\n' "$list"
+			return 1
+		fi
+		printf '%s\n' "$run" > "$logs/probe.run"
+		last=0
+		chain_step "start consume" dc --profile run run -d -T --name kafka-spike-probe-consume runner consume
+		chain_step "start cdc-count" dc --profile run run -d -T --name kafka-spike-probe-cdc runner cdc-count --topic spike.hr-cdc.public.employee
+		chain_step "start produce" dc --profile run run -d -T --name kafka-spike-probe-produce runner produce
+		chain_step "start probe_tick" dc exec -d source psql -U postgres -d hr -c "CALL probe_tick('$run')"
+		[ "$failed" = 0 ] || return 1
+		st_set keep 1
+		echo "probe $run started"
+	}
+	# last_line CONTAINER: the last stdout line of a container, the result line of spike.py.
+	last_line() { docker logs "$1" 2>/dev/null | grep '^{' | tail -n 1; }
+	# summary LABEL SENT_LINE RECEIVED_LINE: print the summary of one sent and one received line, and count a failure when there is none.
+	summary() {
+		local out
+		out=$(printf '%s\n%s\n' "$2" "$3" | dc --profile run run --rm -T runner summarize 2>/dev/null | tail -n 1) || out=""
+		if [ -z "$out" ]; then failed=1; printf '%s: no summary\n' "$1"; else printf '%s: %s\n' "$1" "$out"; fi
+	}
+	# run_probe_stop: stop the probe, print the loss of the Kafka probe and of the CDC probe, then the trap removes the project.
+	run_probe_stop() {
+		local row_seq
+		echo "run $run, target $target"
+		# produce flushes for up to 30 s after SIGTERM, so send SIGTERM and wait; the 10 s grace of a stop would cut it.
+		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && timeout 60 docker wait kafka-spike-probe-produce'
+		step "probe_stop" dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "INSERT INTO probe_stop (run_id) VALUES ('$run')"
+		sleep 60
+		step "stop consume" bash -c 'docker kill --signal TERM kafka-spike-probe-consume && timeout 60 docker wait kafka-spike-probe-consume'
+		step "stop cdc-count" bash -c 'docker kill --signal TERM kafka-spike-probe-cdc && timeout 60 docker wait kafka-spike-probe-cdc'
+		summary probe "$(last_line kafka-spike-probe-produce)" "$(last_line kafka-spike-probe-consume)"
+		if row_seq=$(dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1") && [[ "$row_seq" =~ ^[0-9]+$ ]]; then
+			summary cdc "$(jq -nc --argjson n "$row_seq" '{sent: $n, failed: []}')" "$(last_line kafka-spike-probe-cdc)"
+		else
+			failed=1; echo "cdc: probe_seq of row 1 not readable"
+		fi
+		docker rm kafka-spike-probe-produce kafka-spike-probe-consume kafka-spike-probe-cdc > /dev/null 2>&1 || true
+		rm -f "$logs/probe.run"
+		return "$failed"
+	}
+	case "$target" in
+		local) run_local 2>&1 | redact | tee "$log";;
+		managed|vm)
+			login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+			run_remote 2>&1 | redact | tee "$log";;
+		probe-start) run_probe_start 2>&1 | redact | tee "$log";;
+		probe-stop) run_probe_stop 2>&1 | redact | tee "$log";;
+	esac
+
+# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy or kafka-spike-build) in its own user unit, outside the session
+[positional-arguments]
+kafka-spike-bg recipe *args:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	recipe=$1; shift
+	case "$recipe" in kafka-spike-apply|kafka-spike-destroy|kafka-spike-build) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
+	logs="$HOME/.config/srdp-hhs/kafka-spike-logs"
+	mkdir -p "$logs" && chmod 700 "$logs"
+	if [ -f "$logs/$recipe.start" ] && [ ! -f "$logs/$recipe.rc" ]; then echo "$recipe is still running" >&2; exit 1; fi
+	rm -f "$logs/$recipe".{start,end,rc,log}
+	epoch=$(date +%s)
+	echo "$epoch" > "$logs/$recipe.start"
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" -p WorkingDirectory="$PWD" \
+		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
+		rm -f "$logs/$recipe.start"
+		exit 1
+	fi
+	echo "started $recipe as kafka-spike-$recipe-$epoch, wait with: just kafka-spike-bg-wait $recipe"
+
+# Kafka spike (#165): wait for a recipe started by kafka-spike-bg. Exit 75 while it runs, else its exit code.
+[positional-arguments]
+kafka-spike-bg-wait recipe timeout="540":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	recipe=$1; timeout=$2
+	[[ "$recipe" =~ ^kafka-spike-[a-z-]+$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
+	[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "bad timeout '$timeout'" >&2; exit 1; }
+	logs="$HOME/.config/srdp-hhs/kafka-spike-logs"
+	[ -f "$logs/$recipe.start" ] || { echo "not started" >&2; exit 1; }
+	waited=0
+	while [ ! -f "$logs/$recipe.rc" ] && [ "$waited" -lt "$timeout" ]; do sleep 1; waited=$((waited + 1)); done
+	if [ ! -f "$logs/$recipe.rc" ]; then echo "still running after $timeout s"; exit 75; fi
+	tail -n 40 "$logs/$recipe.log" 2>/dev/null || true
+	echo "duration: $(( $(cat "$logs/$recipe.end") - $(cat "$logs/$recipe.start") )) s"
+	exit "$(cat "$logs/$recipe.rc")"
 
 # Netwerkproef (#274): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
 netproef-watch:
