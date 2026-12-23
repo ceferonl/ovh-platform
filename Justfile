@@ -641,6 +641,37 @@ spike-flink-down:
 	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_flink_secrets)}}
 
+# ─── Spike schema registry (#166, separate Compose project) ───
+
+# Secret file of the spike, for the containers of the spike only.
+spike_registry_secrets := home_directory() / ".config" / "srdp-hhs" / "registry-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-registry-secret:
+	f={{quote(spike_registry_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'REGISTRY_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the schema registry spike from empty volumes: rules, Bronze comparison and sizes. Logs a RESULT line per outcome and the memory of the registry and Connect.
+spike-registry-run: _spike-registry-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false
+	cd spikes/schema-registry
+	compose=(docker compose --env-file {{quote(spike_registry_secrets)}})
+	runner=("${compose[@]}" --profile run run --rm -T runner)
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" --profile run build
+	"${compose[@]}" up -d --wait
+	"${runner[@]}" rules
+	"${runner[@]}" bronze
+	"${runner[@]}" sizes
+	docker stats --no-stream --format "MEMORY {{{{.Name}} {{{{.MemUsage}}" srdp-registry-spike-registry-1 srdp-registry-spike-connect-1
+
+# Stop the schema registry spike stack, then remove its volumes and its secret file.
+spike-registry-down:
+	{{_spike_cube_docker}}; f={{quote(spike_registry_secrets)}}; if [ -f "$f" ]; then cd spikes/schema-registry && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_registry_secrets)}}
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
