@@ -532,6 +532,7 @@ Per omgeving:
   ESO leest een punt in `property` als een stap in het pad, en meldt met `property: ca.crt` dat de property ontbreekt.
   Het Secret bevat één PEM-certificaat, dus de waarde is niet dubbel gecodeerd.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
+  Ja, `srdp-setup` maakte alle databases en rollen *(uitkomst #131, 2026-12-23, dev)*.
 - Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
   Een zone krijgt twee naamservers.
@@ -559,6 +560,12 @@ Per omgeving:
   Die actie staat sinds 2026-12-23 met de hand op de drie DNS-policies, gelijk aan `pad-c/hub/keys.tf`.
   De eerstvolgende hub-apply zet alleen nog de omschrijving van die policies terug.
   lego ondersteunt OAuth2 met `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` en `OVH_ENDPOINT` *(uitkomst #123)*.
+- Of SRDP zonder handwerk uit git komt *(uitkomst #131)*.
+  Flux installeert de chart uit de OCI-registry met de vier lagen uit `valuesFiles`, en alle ExternalSecrets lezen hun pad met `extract` (2026-12-23, dev).
+  Na `just padc-oidc dev` werkt de login op `auth.dev.hhs.demo-platform.eu`.
+  Zonder DNS-record mislukken de eerste certificaataanvragen, en na vijf fouten per host per uur weigert Let's Encrypt nieuwe aanvragen.
+  Dev kreeg de certificaten na een herstart van Traefik, toen de records er waren.
+  Of Traefik ze op een verse omgeving zonder herstart ophaalt, is niet getest.
 - Of een cluster met `disable_public_networking` een publieke load balancer krijgt *(uitkomst #131)*.
   Nee, de cloud controller maakt alleen interne load balancers (2026-12-23, dev).
   Een Service met de annotatie `loadbalancer.openstack.org/load-balancer-id` van een load balancer uit OpenTofu weigert hij met `internal Service cannot share a load balancer`, ook met `service.beta.kubernetes.io/openstack-internal-load-balancer: "false"`.
