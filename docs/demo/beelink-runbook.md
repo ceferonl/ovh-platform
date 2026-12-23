@@ -161,6 +161,22 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 4. Rol de oude commit uit met `just beelink-up`.
 5. Geef de lease vrij met `just beelink-release`.
 
+## Pad D: monitoring van de API-gateway
+
+`docker-compose.pad-d.yml` bevat ook `srdp-prometheus` en `srdp-grafana`.
+Elke container heeft een geheugenlimiet van 256m.
+Prometheus bewaart de metrics van de gateway 24 uur, met een bovengrens van 256 MB aan schijf.
+Grafana draait op `https://<domein>/grafana/` achter de SRDP-login.
+Het dashboard `Pad D: API gateway` staat in `docs/demo/api-gateway.md`.
+
+1. Controleer dat beide containers draaien.
+
+   ```bash
+   podman ps --filter name=srdp-prometheus --filter name=srdp-grafana --format '{{.Names}} {{.Status}}'
+   ```
+
+2. Open `https://<domein>/grafana/` in de browser en controleer dat het dashboard data toont.
+
 ## Pad A: Kafka-events
 
 De HHs-override bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
