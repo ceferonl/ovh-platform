@@ -160,7 +160,7 @@ flowchart LR
 External data enters through the platform API and the landing zone.
 A Dagster asset can also pull data.
 The asset must validate the data before it loads it.
-The part of such an asset that pulls the data fills the role of the access layer, see [the access layer page](reference/ontsluitingslaag.md).
+The part of such an asset that pulls the data fills the role of the access layer, which [the access layer page](reference/ontsluitingslaag.md) describes.
 Dagster and DuckLake work together.
 Dagster records the lineage and DuckLake keeps the catalog.
 So pipelines write to DuckLake through Dagster, including the dlt and dbt ones ([ADR-0004](adr/0004-data-organization-and-ingestion.md), [ADR-0012](adr/0012-dlt-alongside-dagster.md)).

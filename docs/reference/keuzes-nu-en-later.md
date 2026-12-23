@@ -115,7 +115,7 @@ Deze onderdelen lijken op elkaar, maar ze lossen elk iets anders op.
 | CDC | Welke rij is in de bron gewijzigd of verwijderd? | Debezium |
 | Broker | Waar staan de berichten tot elke afnemer ze heeft gelezen? | Kafka |
 | Berichtschema's | Welke vorm heeft een bericht, en mag die vorm veranderen? | Het schema zit in elk bericht |
-| Integratie-engine | Hoe komt een bericht in de juiste vorm bij een ander systeem? | Apache Camel, sinds #103 voor SOAP. De levering volgt in #98. |
+| Integratie-engine | Hoe komt een bericht in de juiste vorm bij een ander systeem? | Apache Camel, sinds #103 voor SOAP en sinds #216 voor de levering van #98. |
 
 Frank!Framework is een integratie-engine en vervangt dus Camel.
 Het leest van en schrijft naar Kafka, en het controleert berichten tegen een XML- of JSON-schema.

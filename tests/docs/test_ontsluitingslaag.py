@@ -194,7 +194,7 @@ FLOW_HEADINGS = (
 OVERVIEW_HEADING = "## Overzicht"
 OVERVIEW_GROUPS = {"src", "con", "bus", "lh", "ods", "gw", "dst"}
 DIAGRAM_COUNT = 5
-DELIVERY_DASHED = True  # PR #216 is open, see task 2 step 1.
+DELIVERY_DASHED = False
 REQUIRED_OVERVIEW_EDGES = {
     ("src_db", "con_dbz", False),
     ("src_db", "con_dlt", False),
