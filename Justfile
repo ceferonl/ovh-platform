@@ -1180,6 +1180,22 @@ _kafka-spike-api method path body="":
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
 	api {{quote(method)}} {{quote(path)}} {{quote(body)}} | redact
 
+# Kafka spike (#165): estimate the cost of the spike resources from their creation times, output through redact.
+kafka-spike-cost:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	base="/cloud/project/$TF_VAR_service_name"
+	{
+		for kind in kafka kafkaConnect postgresql; do
+			for id in $(api GET "$base/database/$kind" | jq -r '.[]'); do
+				api GET "$base/database/$kind/$id" | jq -c --arg kind "$kind" 'select(.description | startswith("srdp-hhs-kafka-spike-")) | {kind: $kind, plan, flavor, nodes: .nodeNumber, created_at: .createdAt}'
+			done
+		done
+		api GET "$base/instance" | jq -c '.[] | select(.name | startswith("srdp-hhs-kafka-spike-")) | {kind: "instance", plan: "", flavor: "d2-2", nodes: 1, created_at: .created}'
+	} | jq -s . | (cd docs/research/2026-12-23-managed-kafka-ovhcloud && uv run --no-project --python 3.13 --with pydantic==2.13.4 python cost.py) | redact
+
 # Kafka spike (#165): run tofu in kafka-spike with the spike client. Owner recipe of the other kafka-spike recipes.
 _kafka-spike-tofu *args:
 	#!/usr/bin/env bash
