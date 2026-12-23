@@ -31,6 +31,10 @@ spec:
           env:
             - name: SETUP_PG_HOST
               value: {{ .Values.global.postgresqlHost | quote }}
+            {{- with .Values.global.postgresqlPort }}
+            - name: SETUP_PG_PORT
+              value: {{ . | quote }}
+            {{- end }}
             - name: SETUP_PG_USER
               value: {{ .Values.setup.pgUser | quote }}
             {{- if .Values.global.postgresqlSslMode }}

@@ -978,7 +978,9 @@ def chart_app_version() -> str:
     return yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["appVersion"]
 
 
-@pytest.mark.parametrize("values_file", ["values.yaml", "values-prod.example.yaml"])
+@pytest.mark.parametrize(
+    "values_file", ["values.yaml", "values-prod.example.yaml", "values-external-postgres.example.yaml"]
+)
 def test_release_tags_follow_the_chart_app_version(values_file: str) -> None:
     """Subchart image tags cannot be templated, so the release script keeps them in step with appVersion."""
     marked = re.findall(r'tag: "([^"]+)" # release-tag', (CHART_DIR / values_file).read_text())
@@ -1513,6 +1515,29 @@ def test_default_render_sets_no_sslmode(local: list[Manifest]) -> None:
         assert "postgres-ca" not in {v["name"] for v in spec.get("volumes", [])}, name
 
 
+@pytest.mark.parametrize(
+    ("kind", "name", "var"),
+    [
+        ("Job", "srdp-setup", "SETUP_PG_PORT"),
+        ("Deployment", "marquez", "POSTGRES_PORT"),
+        ("Deployment", "api", "DUCKLAKE_PG_PORT"),
+        ("Deployment", "marimo", "DUCKLAKE_PG_PORT"),
+        ("Deployment", "streamlit", "DUCKLAKE_PG_PORT"),
+        ("Deployment", "duckdb-ui", "DUCKLAKE_PG_PORT"),
+    ],
+)
+def test_chart_clients_use_postgres_port(kind: str, name: str, var: str) -> None:
+    """global.postgresqlPort reaches the port variable of each chart client and its wait containers."""
+    spec = find(
+        render("values-prod.example.yaml", set_values=(*EXTERNAL_TLS, "global.postgresqlPort=20184")), kind, name
+    )["spec"]["template"]["spec"]
+    envs = [{e["name"]: e.get("value") for e in c.get("env", [])} for c in containers(spec)]
+    assert any(env.get(var) == "20184" for env in envs)
+    for env in envs:
+        if "PGHOST" in env:
+            assert env["PGPORT"] == "20184"
+
+
 def test_setup_job_logs_in_as_setup_pg_user() -> None:
     """setup.pgUser reaches srdp-setup as SETUP_PG_USER."""
     env = pod_env(render("values.yaml", set_values=("setup.pgUser=avnadmin",)), "Job", "srdp-setup")
@@ -1520,7 +1545,10 @@ def test_setup_job_logs_in_as_setup_pg_user() -> None:
 
 
 EXTERNAL_HOST = "CHANGE_ME_POSTGRES_HOST"
+EXTERNAL_PORT = "20184"
+PG_PORT_VARS = {"PGPORT", "DUCKLAKE_PG_PORT", "SETUP_PG_PORT"}
 TLS_ENV_VARS = {"PGSSLMODE", "PGSSLROOTCERT"}
+PORT_ENV_VARS = {"PGPORT", "DUCKLAKE_PG_PORT"}
 # (kind, name, containers without a Postgres host variable that reach Postgres through dagster.yaml)
 EXTERNAL_COMPONENTS = [
     ("Deployment", "srdp-zitadel", set()),
@@ -1561,6 +1589,8 @@ def test_external_postgres_verifies_every_client(
         if env.keys() & PG_HOST_VARS:
             assert {env[v]["value"] for v in PG_HOST_VARS & env.keys()} == {EXTERNAL_HOST}, container["name"]
             assert env["PGSSLMODE"]["value"] == "verify-full", container["name"]
+            ports = {env[v]["value"] for v in PG_PORT_VARS & env.keys()}
+            assert ports == {EXTERNAL_PORT}, container["name"]
             assert ca_secret_behind(spec, container, env["PGSSLROOTCERT"]["value"]) == "postgres-ca"
         elif container["name"] in mains or (name == "marquez" and container["name"] == "marquez"):
             assert ca_secret_behind(spec, container, f"{POSTGRES_CA_DIR}/ca.crt") == "postgres-ca"
@@ -1569,6 +1599,28 @@ def test_external_postgres_verifies_every_client(
         matched.add(container["name"])
     assert mains <= matched
     assert matched
+
+
+def test_external_postgres_uses_no_default_port(external: list[Manifest]) -> None:
+    """No Postgres client of the overlay render keeps port 5432, and Zitadel and Dagster get the overlay port."""
+    for manifest in external:
+        if manifest["kind"] in {"Deployment", "Job"}:
+            for container in containers(manifest["spec"]["template"]["spec"]):
+                for var in container.get("env", []):
+                    if var["name"] in PG_PORT_VARS | {"POSTGRES_PORT"}:
+                        assert var["value"] == EXTERNAL_PORT, (manifest["metadata"]["name"], var["name"])
+    zitadel = yaml.safe_load(find(external, "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"])
+    assert zitadel["Database"]["Postgres"]["Port"] == int(EXTERNAL_PORT)
+    config = yaml.safe_load(find(external, "ConfigMap", "srdp-dagster-instance")["data"]["dagster.yaml"])
+    dbs = [
+        s["config"]["postgres_db"]
+        for s in config.values()
+        if isinstance(s, dict) and "postgres_db" in s.get("config", {})
+    ]
+    assert {db["port"] for db in dbs} == {int(EXTERNAL_PORT)}
+    assert f"{EXTERNAL_HOST}:{EXTERNAL_PORT}" in yaml.safe_dump(find(external, "Deployment", "srdp-zitadel"))
+    for name in ("srdp-dagster-webserver", "srdp-dagster-daemon"):
+        assert f"-p {EXTERNAL_PORT} " in yaml.safe_dump(find(external, "Deployment", name))
 
 
 def test_external_postgres_dagster_storage_verifies(external: list[Manifest]) -> None:
@@ -1605,15 +1657,19 @@ def test_external_postgres_zitadel_has_no_client_cert(external: list[Manifest], 
 
 
 def strip_tls(node: object) -> object:
-    """Remove the TLS env, the CA mount and the CA volume (and lists left empty) from a tree, and put the prod host back."""
+    """Remove the TLS env, the CA mount and the CA volume (and lists left empty) from a tree, and put the prod host and port back."""
     if isinstance(node, dict):
         stripped = {k: strip_tls(v) for k, v in node.items()}
         return {k: v for k, v in stripped.items() if v != []}
     if isinstance(node, list):
-        dropped = TLS_ENV_VARS | {"postgres-ca"}
+        dropped = TLS_ENV_VARS | PORT_ENV_VARS | {"postgres-ca"}
         return [strip_tls(i) for i in node if not (isinstance(i, dict) and i.get("name") in dropped)]
     if isinstance(node, str):
-        return node.replace(EXTERNAL_HOST, "db-postgresql-primary")
+        return (
+            node.replace(f"{EXTERNAL_HOST}:{EXTERNAL_PORT}", "db-postgresql-primary:5432")
+            .replace(f"-p {EXTERNAL_PORT} ", "-p 5432 ")
+            .replace(EXTERNAL_HOST, "db-postgresql-primary")
+        )
     return node
 
 
@@ -1639,7 +1695,7 @@ def pod_spec_without_context(manifests: list[Manifest], kind: str, name: str) ->
         ("Deployment", DUCKLAKE_WRITER),
     ],
 )
-def test_external_overlay_copies_stay_equal_to_the_prod_example(
+def test_external_overlay_copies_equal_prod(
     external: list[Manifest], prod_example: list[Manifest], kind: str, name: str
 ) -> None:
     """A Helm overlay replaces whole lists, so each copied list equals its source except host and TLS."""
@@ -1647,15 +1703,13 @@ def test_external_overlay_copies_stay_equal_to_the_prod_example(
     assert strip_tls(pod) == strip_tls(pod_spec_without_context(prod_example, kind, name))
 
 
-def test_external_overlay_run_pod_config_equals_the_prod_example(
-    external: list[Manifest], prod_example: list[Manifest]
-) -> None:
+def test_external_overlay_run_pod_equals_prod(external: list[Manifest], prod_example: list[Manifest]) -> None:
     """The run pods get the same config as in the prod example, except host and TLS."""
     assert strip_tls(run_pod_k8s_config(external)) == strip_tls(run_pod_k8s_config(prod_example))
 
 
 @pytest.mark.parametrize(("kind", "name"), ZITADEL_PODS)
-def test_external_overlay_zitadel_waits_like_the_prod_example(
+def test_external_overlay_zitadel_waits_equal_prod(
     external: list[Manifest], prod_example: list[Manifest], kind: str, name: str
 ) -> None:
     """The copied Zitadel init containers equal those of the prod example, except host and TLS."""

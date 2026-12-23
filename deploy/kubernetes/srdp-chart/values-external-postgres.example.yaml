@@ -1,8 +1,9 @@
 # External PostgreSQL, such as a managed service. Layer it on values-prod.example.yaml:
 #   helm install srdp ... -f values-prod.example.yaml -f values-external-postgres.example.yaml
 #
-# The leaf of #131 takes this file over and sets the host of its environment.
-# Change CHANGE_ME_POSTGRES_HOST everywhere in this file, and setup.pgUser to the admin role of the service.
+# The leaf of #131 takes this file over and sets the host and the port of its environment (the
+# postgres_host and postgres_port outputs). Managed Postgres listens on a port of its own.
+# Change CHANGE_ME_POSTGRES_HOST and 20184 (the port) everywhere in this file, and setup.pgUser to the admin role of the service.
 # Create Secret postgres-ca with key ca.crt, the CA that signs the server certificate.
 # The chart then makes no Postgres CA and no certificates, and every client verifies the server (verify-full).
 #
@@ -12,6 +13,7 @@
 
 global:
   postgresqlHost: CHANGE_ME_POSTGRES_HOST
+  postgresqlPort: 20184
   postgresqlSslMode: verify-full
 
 setup:
@@ -26,6 +28,7 @@ zitadel:
       Database:
         Postgres:
           Host: CHANGE_ME_POSTGRES_HOST
+          Port: 20184
     # The service has no client certificate for Zitadel, the server is verified with the CA only.
     dbSslUserCrtSecret: ""
     initContainers:
@@ -51,6 +54,8 @@ zitadel:
         env:
           - name: PGHOST
             value: CHANGE_ME_POSTGRES_HOST
+          - name: PGPORT
+            value: "20184"
           - name: PGUSER
             value: zitadel
           - name: PGDATABASE
@@ -73,6 +78,8 @@ zitadel:
 dagster:
   postgresql:
     postgresqlHost: CHANGE_ME_POSTGRES_HOST
+    service:
+      port: 20184
     postgresqlParams:
       sslmode: verify-full
       sslrootcert: /etc/srdp/postgres-ca/ca.crt
@@ -120,6 +127,8 @@ dagster:
         env:
           - name: PGHOST
             value: CHANGE_ME_POSTGRES_HOST
+          - name: PGPORT
+            value: "20184"
           - name: PGUSER
             value: dagster
           - name: PGDATABASE
@@ -177,6 +186,8 @@ dagster:
             env:
               - name: PGHOST
                 value: CHANGE_ME_POSTGRES_HOST
+              - name: PGPORT
+                value: "20184"
               - name: PGUSER
                 value: ducklake_writer
               - name: PGDATABASE
@@ -292,13 +303,15 @@ dagster:
             mountPath: /etc/srdp/postgres-ca
             readOnly: true
         # No ducklake-data volume: DuckLake keeps its files in the bucket, see
-        # ducklakeStorage above.
+        # ducklakeStorage in values-prod.example.yaml.
         # DUCKLAKE_STORAGE_BACKEND and the S3 settings, see ducklakeStorage.
         envConfigMaps:
           - name: srdp-ducklake-storage
         env:
           - name: DUCKLAKE_PG_HOST
             value: CHANGE_ME_POSTGRES_HOST
+          - name: DUCKLAKE_PG_PORT
+            value: "20184"
           - name: DUCKLAKE_PG_USER
             value: ducklake_writer
           - name: DUCKLAKE_PG_PASSWORD

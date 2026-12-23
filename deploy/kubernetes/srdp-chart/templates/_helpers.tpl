@@ -59,6 +59,10 @@ The image is Compose's postgres image, tests/deploy checks every copy.
   env:
     - name: PGHOST
       value: {{ .root.Values.global.postgresqlHost | quote }}
+  {{- with .root.Values.global.postgresqlPort }}
+    - name: PGPORT
+      value: {{ . | quote }}
+  {{- end }}
     - name: PGUSER
       value: {{ .user | quote }}
     - name: PGDATABASE
@@ -148,6 +152,10 @@ equivalent of the DUCKLAKE_* block on each app in docker-compose.yml.
 {{- define "srdp.ducklakeEnv" -}}
 - name: DUCKLAKE_PG_HOST
   value: {{ .Values.global.postgresqlHost | quote }}
+{{- with .Values.global.postgresqlPort }}
+- name: DUCKLAKE_PG_PORT
+  value: {{ . | quote }}
+{{- end }}
 - name: DUCKLAKE_PG_USER
   value: ducklake_reader
 - name: DUCKLAKE_PG_PASSWORD

@@ -52,8 +52,8 @@ def test_cluster_rejects_wide_api_cidrs() -> None:
     assert re.search(r"\b6 passed\b", result.stdout)
 
 
-def test_postgres_rejects_public_cidrs() -> None:
-    """The managed Postgres allows only private ranges."""
+def test_postgres_module_tests_pass() -> None:
+    """The postgres module tests pass: private ranges only, and the admin password run."""
     result = run_module_tests("postgres")
     assert result.returncode == 0, result.stdout + result.stderr
     assert re.search(r"\b6 passed\b", result.stdout)

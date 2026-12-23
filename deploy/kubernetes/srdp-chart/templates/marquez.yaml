@@ -39,7 +39,7 @@ spec:
             - name: POSTGRES_HOST
               value: {{ .Values.global.postgresqlHost | quote }}
             - name: POSTGRES_PORT
-              value: "5432"
+              value: {{ .Values.global.postgresqlPort | default 5432 | quote }}
             - name: MARQUEZ_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
