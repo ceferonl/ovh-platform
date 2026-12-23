@@ -325,6 +325,12 @@ Met het profiel toont `docker compose ps -a` vier diensten extra.
 De eenmalige dienst `openmetadata-migrate` toont `exited` met code 0.
 De diensten `openmetadata-db`, `openmetadata-search` en `openmetadata` tonen `running`.
 
+Open `https://openmetadata.<domein>/` en log in bij Zitadel.
+Log daarna in bij OpenMetadata met het admin-account uit `~/.config/srdp-hhs/openmetadata.secrets`.
+Onder Explore staan de tabellen van `srdp_ducklake` en `hr_source`.
+
+![Explore in OpenMetadata met de hhs-hr-tabellen in srdp_ducklake](../images/beelink-openmetadata-explore.png)
+
 `just beelink-run hhs-openmetadata-stop` en `just beelink-run hhs-openmetadata-start` stoppen en starten alleen de dienst `openmetadata`.
 
 Zet OpenMetadata uit in deze volgorde.
