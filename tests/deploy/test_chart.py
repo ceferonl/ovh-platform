@@ -2059,3 +2059,37 @@ def test_external_overlay_zitadel_waits_equal_prod(
     copy = find(external, kind, name)["spec"]["template"]["spec"]["initContainers"]
     source = find(prod_example, kind, name)["spec"]["template"]["spec"]["initContainers"]
     assert strip_tls(copy) == strip_tls(source)
+
+
+def _user_deployments(values_file: str) -> list[Manifest]:
+    values = yaml.safe_load((CHART_DIR / values_file).read_text())
+    return values["dagster"]["dagster-user-deployments"]["deployments"]
+
+
+def _replace_host(node: object) -> object:
+    """Rename the single-node host db-postgresql to db-postgresql-primary in every string."""
+    if isinstance(node, str):
+        return re.sub(r"db-postgresql(?!-primary)", "db-postgresql-primary", node)
+    if isinstance(node, list):
+        return [_replace_host(item) for item in node]
+    if isinstance(node, dict):
+        return {key: _replace_host(value) for key, value in node.items()}
+    return node
+
+
+def test_ovhcloud_hhs_hr_item_follows_values_hhs() -> None:
+    """The hhs-hr copy equals values-hhs.yaml with the replicated host and no ducklake-data volume."""
+    source = next(d for d in _user_deployments("values-hhs.yaml") if d["name"] == "hhs-hr")
+    copy = next(d for d in _user_deployments("values-ovhcloud-hhs.yaml") if d["name"] == "hhs-hr")
+    expected = deepcopy(_replace_host(source))
+    expected["volumes"] = [v for v in expected["volumes"] if v["name"] != "ducklake-data"]
+    expected["volumeMounts"] = [m for m in expected["volumeMounts"] if m["name"] != "ducklake-data"]
+    expected.pop("initContainers")
+    actual = deepcopy(copy)
+    actual.pop("initContainers")
+    assert actual == expected
+
+
+def test_ovhcloud_hhs_keeps_cbs_example_first() -> None:
+    """The Justfile registry_args sets deployments[0], so cbs-example must stay first."""
+    assert _user_deployments("values-ovhcloud-hhs.yaml")[0]["name"] == "cbs-example"

@@ -552,9 +552,14 @@ The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
 With `api.oeapi.enabled`, `/persons` and `/organisations` skip the login, as [Who Can Sign In](security.md#who-can-sign-in) describes.
 It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
 The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
-Do not load `values-hhs.yaml` with `values-prod.example.yaml` without the path B overlay, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.
+Do not load `values-hhs.yaml` with `values-prod.example.yaml` without the path B overlay.
+The example file uses a replicated database with the host `db-postgresql-primary`.
+It also has its own list of user deployments.
 On the OVHcloud cluster of path B, load `values-ovhcloud-hhs.yaml` after `values-hhs.yaml`.
 The overlay sets the host `db-postgresql-primary` for the code locations and keeps DuckLake in the bucket, without the `ducklake-data` volume.
+The overlay repeats the `cbs-example` item of `values-prod.example.yaml`, because Helm replaces lists.
+A custom `cbs-example` item in `values-prod.yaml` therefore has no effect.
+Keep `cbs-example` as the first item.
 Pad C adds an HHs layer for its own environments.
 The file is part of the chart package.
 Pull the chart of the release to get the file that matches it, then add the file with `-f`:
@@ -580,11 +585,13 @@ The tag then follows the HHs version.
 ### Run the HHs layer on path B
 
 Four recipes run the HHs layer on the OVHcloud cluster of path B.
-The Job `srdp-setup` runs the image `srdp-hhs-setup`, and it runs at `just prod-auth-only`, before the four recipes.
+The Job `srdp-setup` runs at `just prod-auth-only`, before the four recipes.
+The Job uses the image `srdp-hhs-setup`.
 Follow these steps in order.
 
 1. Set `setup.image.tag` in `values-prod.yaml` to the HHs release tag, for example `0.1.0-rc.6`.
-   Do this before `just prod-auth-only`, because the tag defaults to the SRDP version, which has no HHs setup image.
+   Do this before `just prod-auth-only`.
+   The tag defaults to the SRDP version, which has no HHs setup image.
 2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
 3. Run `just prod-full-hhs <version>`.
    The recipe installs the released chart with `values-prod.yaml`, `values-hhs.yaml` and `values-ovhcloud-hhs.yaml`.

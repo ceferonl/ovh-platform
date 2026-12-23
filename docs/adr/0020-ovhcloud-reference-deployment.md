@@ -130,14 +130,20 @@ The cluster ran in region `GRA11` (S3 region `gra`) with Kubernetes 1.36.6, prov
 The install used chart `0.1.0-rc.6` from `oci://ghcr.io/ceferonl/charts/srdp-chart` with the HHs images of the same version, and DuckLake on S3 without the `ducklake-data` volume.
 
 - The job `hhs_hr_chain_job` ended with `SUCCESS` in run `7939fb77-6548-4305-ace8-b4fe3b10bd23`, with 12 steps that ended in `STEP_SUCCESS`.
-  After a fix to the recipe `prod-hhs-chain`, a second run, `b3996f10-18d5-43b4-9273-791fbd1b23c6`, exited with 0.
+  The recipe `prod-hhs-chain` failed at that commit, because the hardened image has no `env`.
+  A hand-run of the same `python -c` call that the fixed recipe now runs started this run.
+  After the fix, `just prod-hhs-chain` started a second run, `b3996f10-18d5-43b4-9273-791fbd1b23c6`, and exited with 0.
 - The OEAPI check returned `401` without a token, `403` without the role and `200` with the role.
 - The chart changes held on a fresh install.
   `prod-traefik-only`, `prod-full-hhs` and `prod-uninstall` worked the first time.
-  `prod-auth-only` needed two retries, because the `srdp-setup` image of `ghcr.io/srdp-hub` lacks the changes in `src/srdp/setup`.
-  Since #243 the HHs release publishes `srdp-hhs-setup`, and `setup.image.tag` in `values-prod.yaml` points at the HHs release.
-  With that tag, `prod-auth-only` worked the first time.
-- The cleanup emptied the bucket (22 objects), and `just prod-uninstall` worked, and `tofu destroy` removed 12 resources in 3 minutes and 18 seconds.
+  `prod-auth-only` failed twice.
+  The first failure was `BackoffLimitExceeded` of the Job `srdp-setup`, and the pod logs were gone.
+  The log of the second failure showed `Invalid setup config (databases.4.ducklake_catalog): Extra inputs are not permitted`.
+  The platform image `srdp-setup` of `ghcr.io/srdp-hub` produced that error, because it lacks the changes in `src/srdp/setup`.
+  Since #243 the HHs release publishes `srdp-hhs-setup`.
+  With `setup.image.tag` in `values-prod.yaml` set to the HHs release, `prod-auth-only` worked the first time.
+- The cleanup emptied the bucket (22 objects), and `just prod-uninstall` worked.
+  `tofu destroy` then removed 12 resources in 3 minutes and 18 seconds.
   MKS left a gateway and a private network again, and the operator deleted both by hand.
   The project then held no instances, volumes, clusters, networks, gateways, load balancers or floating IPs.
   The state bucket stays by design.

@@ -229,7 +229,7 @@ def test_oeapi_check_prints_only_codes() -> None:
     recipe = run_just("--show", "prod-hhs-oeapi-check")
     for needle in ("%{http_code}", "401", "403", "200"):
         assert needle in recipe
-    for banned in ("set -x", '-u "$', '-H "Authorization'):
+    for banned in ("set -x", "curl -v", "--verbose", "--trace", '-u "$', '-H "Authorization'):
         assert banned not in recipe
     for line in recipe.splitlines():
         if re.search(r"\b(echo|printf)\b.*\$\{?\w*(token|secret)", line, re.IGNORECASE):
