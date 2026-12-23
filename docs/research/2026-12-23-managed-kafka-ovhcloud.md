@@ -5,50 +5,7 @@ Het ontwerp staat in [de spec](../specs/2026-12-23-issue-165-managed-kafka-spike
 De recepten staan in het blok "Kafka spike (#165)" van de `Justfile`, de OpenTofu-code in `deploy/opentofu/ovhcloud/kafka-spike/` en de clients in `docs/research/2026-12-23-managed-kafka-ovhcloud/`.
 Alle uitvoer in deze notitie is geredigeerd.
 Het project-ID heet `srdp-hhs-demo`, het eigen IP heet `<client-ip>` en een databasehost heet `<host>.database.cloud.ovh.net`.
-
-## Samenvatting en advies
-
-De spike beantwoordt de vijf vragen van #165 met metingen op OVHcloud, behalve vraag 5, die een vergelijking op papier is.
-
-1. De catalogus van de managed Kafka Connect 4.3 heeft `Debezium - PostgreSQL` 3.1.0.
-   Fase 3 bracht daarmee een `UPDATE` uit een managed Postgres 18 op de managed Kafka.
-   De beheerder kiest die versie niet, en de managed Connect schrijft JSON zonder schema (vraag 1).
-2. Debezium in een eigen Kafka Connect, Python met `confluent-kafka` zoals Dagster, en Camel werkten alle drie met mTLS.
-   Elke client gebruikt `security.protocol=SSL` met het certificaat van zijn eigen Kafka-gebruiker, en SASL is niet nodig (vraag 2).
-3. De upgrade van Kafka 4.2 naar 4.3 verving alle drie de nodes in 24 minuten.
-   Van 20.685 probeberichten en 2.068 CDC-wijzigingen ging er geen verloren en kwam er geen dubbel aan (vraag 3).
-   Uitval van een node buiten een upgrade kon de spike niet uitlokken.
-4. Het kleinste plan voor Kafka in RBX is `production` met 3 nodes `b3-8`, voor € 609,26 per maand zonder btw.
-   Met de kleinste managed Connect komt dat op € 755,92 per maand.
-   Een kleine versie-upgrade is één regel in de tfvars en één `tofu apply` (vraag 4).
-5. Een eigen cluster met Strimzi op drie nodes `b3-8` kost op papier € 138 tot € 204 per maand.
-   Het team beheert dan zelf de brokers, de operator, de schijven en de upgrades (vraag 5).
-
-De hele opzet ging met één recept aan in 580 seconden en met één recept uit in 104 seconden (Aan en uit).
-Na de spike toonde de API geen resource van de spike meer (Opruimen).
-
-### Advies
-
-Neem voor #105 de managed Kafka van OVHcloud.
-De upgrade in vraag 3 verloor geen bericht en vroeg van geen client een herstart, en de opzet gaat met één recept aan en uit.
-Dat is voorlopig de maatstaf van de maintainer.
-Een eigen cluster is op papier ongeveer € 405 tot € 471 per maand goedkoper, maar het team neemt dan het beheer over dat OVHcloud in vraag 3 deed (vraag 5).
-Ligt de grens voor de maandprijs die de maintainer later kiest onder de € 609 van de managed Kafka, dan wordt het eigen cluster de keuze, en #176 test een eigen cluster met Stackable.
-
-Laat Debezium in #105 draaien in een eigen Kafka Connect met de image van de demo, op het integratiecluster.
-Die opzet werkte in fase 2 met mTLS tegen de managed Kafka, met Debezium 3.8.0.Final zoals de demo (vraag 2).
-De managed Connect werkt ook (vraag 1), maar heeft drie nadelen voor #105.
-
-- De managed Connect schrijft JSON zonder schema, en `Envelope` in `projects/hhs-hr/src/etl/cdc.py:79-85` eist het veld `schema`.
-  Met de managed Connect moet #105 dus de converter of de parser van de demo wijzigen.
-  Een eigen instelling van `value.converter` op de managed Connect testte de spike niet.
-- De connector komt alleen via de API, want de provider van OpenTofu heeft er geen resource voor.
-  #105 eist dat Flux de integratielaag uit git uitrolt, en de image van de demo zet de connector zelf bij de start (`deploy/docker/hhs-kafka-connect/start.sh`).
-- De managed Connect kost € 146,66 per maand, en OVHcloud kiest de versie van Debezium, nu 3.1.0.
-  Een eigen Connect gebruikt alleen capaciteit op de nodes van het integratiecluster, en die is niet gemeten.
-
-De managed Connect blijft een geteste terugval, als een eigen Connect op het integratiecluster niet past.
-De eerste stap van #105 is de test op het privénetwerk, want de spike draaide publiek (Verschillen met #105).
+Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).
 
 ## Opzet
 
@@ -733,3 +690,47 @@ De spike en #105 verschillen op vier punten, en #105 moet die punten zelf testen
 - De uitrol.
   De spike draaide de clients in Compose op de Beelink, met de recepten `kafka-spike-*`.
   #105 rolt de integratielaag met Flux uit op Kubernetes, en een connector op de managed Connect valt daarbuiten (Samenvatting en advies).
+
+## Samenvatting en advies
+
+De spike beantwoordt de vijf vragen van #165 met metingen op OVHcloud, behalve vraag 5, die een vergelijking op papier is.
+
+1. De catalogus van de managed Kafka Connect 4.3 heeft `Debezium - PostgreSQL` 3.1.0.
+   Fase 3 bracht daarmee een `UPDATE` uit een managed Postgres 18 op de managed Kafka.
+   De beheerder kiest die versie niet, en de managed Connect schrijft JSON zonder schema (vraag 1).
+2. Debezium in een eigen Kafka Connect, Python met `confluent-kafka` zoals Dagster, en Camel werkten alle drie met mTLS.
+   Elke client gebruikt `security.protocol=SSL` met het certificaat van zijn eigen Kafka-gebruiker, en SASL is niet nodig (vraag 2).
+3. De upgrade van Kafka 4.2 naar 4.3 verving alle drie de nodes in 24 minuten.
+   Van 20.685 probeberichten en 2.068 CDC-wijzigingen ging er geen verloren en kwam er geen dubbel aan (vraag 3).
+   Uitval van een node buiten een upgrade kon de spike niet uitlokken.
+4. Het kleinste plan voor Kafka in RBX is `production` met 3 nodes `b3-8`, voor € 609,26 per maand zonder btw.
+   Met de kleinste managed Connect komt dat op € 755,92 per maand.
+   Een kleine versie-upgrade is één regel in de tfvars en één `tofu apply` (vraag 4).
+5. Een eigen cluster met Strimzi op drie nodes `b3-8` kost op papier € 138 tot € 204 per maand.
+   Het team beheert dan zelf de brokers, de operator, de schijven en de upgrades (vraag 5).
+
+De hele opzet ging met één recept aan in 580 seconden en met één recept uit in 104 seconden (Aan en uit).
+Na de spike toonde de API geen resource van de spike meer (Opruimen).
+
+### Advies
+
+Neem voor #105 de managed Kafka van OVHcloud.
+De upgrade in vraag 3 verloor geen bericht en vroeg van geen client een herstart, en de opzet gaat met één recept aan en uit.
+Dat is voorlopig de maatstaf van de maintainer.
+Een eigen cluster is op papier ongeveer € 405 tot € 471 per maand goedkoper, maar het team neemt dan het beheer over dat OVHcloud in vraag 3 deed (vraag 5).
+Ligt de grens voor de maandprijs die de maintainer later kiest onder de € 609 van de managed Kafka, dan wordt het eigen cluster de keuze, en #176 test een eigen cluster met Stackable.
+
+Laat Debezium in #105 draaien in een eigen Kafka Connect met de image van de demo, op het integratiecluster.
+Die opzet werkte in fase 2 met mTLS tegen de managed Kafka, met Debezium 3.8.0.Final zoals de demo (vraag 2).
+De managed Connect werkt ook (vraag 1), maar heeft drie nadelen voor #105.
+
+- De managed Connect schrijft JSON zonder schema, en `Envelope` in `projects/hhs-hr/src/etl/cdc.py:79-85` eist het veld `schema`.
+  Met de managed Connect moet #105 dus de converter of de parser van de demo wijzigen.
+  Een eigen instelling van `value.converter` op de managed Connect testte de spike niet.
+- De connector komt alleen via de API, want de provider van OpenTofu heeft er geen resource voor.
+  #105 eist dat Flux de integratielaag uit git uitrolt, en de image van de demo zet de connector zelf bij de start (`deploy/docker/hhs-kafka-connect/start.sh`).
+- De managed Connect kost € 146,66 per maand, en OVHcloud kiest de versie van Debezium, nu 3.1.0.
+  Een eigen Connect gebruikt alleen capaciteit op de nodes van het integratiecluster, en die is niet gemeten.
+
+De managed Connect blijft een geteste terugval, als een eigen Connect op het integratiecluster niet past.
+De eerste stap van #105 is de test op het privénetwerk, want de spike draaide publiek (Verschillen met #105).
