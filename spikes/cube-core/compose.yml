@@ -25,6 +25,42 @@ services:
       timeout: 5s
       retries: 30
 
+  cube:
+    <<: *hardened
+    image: cubejs/cube:v1.8.46@sha256:aced721af8f64e0fd29184511a9fb1343d1a32bf8ecdd392cc048f205475cd3e
+    # Not read_only: DuckDB writes its extensions to the home directory.
+    cap_drop: [ALL]
+    networks: [spike]
+    ports:
+      - "127.0.0.1::15432"
+    environment:
+      CUBEJS_DEV_MODE: "false"
+      CUBEJS_CACHE_AND_QUEUE_DRIVER: memory
+      CUBEJS_TELEMETRY: "false"
+      CUBEJS_PG_SQL_PORT: "15432"
+      CUBEJS_API_SECRET: ${CUBE_SPIKE_API_SECRET:?run just spike-cube-test}
+      CUBEJS_SQL_USER: ${CUBE_SPIKE_SQL_USER:?run just spike-cube-test}
+      CUBEJS_SQL_PASSWORD: ${CUBE_SPIKE_SQL_PASSWORD:?run just spike-cube-test}
+      CUBEJS_DB_HOST: postgres
+      CUBEJS_DB_PORT: "5432"
+      CUBEJS_DB_NAME: ods
+      CUBEJS_DB_USER: ods_reader
+      CUBEJS_DB_PASS: ${CUBE_SPIKE_PG_READER_PASSWORD:?run just spike-cube-test}
+      CUBE_SPIKE_ROUTE: ${CUBE_SPIKE_ROUTE:?run just spike-cube-test}
+      CUBE_SPIKE_REFERENCE_DATE: ${CUBE_SPIKE_REFERENCE_DATE:?run just spike-cube-test}
+      CUBE_SPIKE_PG_READER_PASSWORD: ${CUBE_SPIKE_PG_READER_PASSWORD:?run just spike-cube-test}
+    volumes:
+      - ./cube:/cube/conf:ro,z
+      - ${CUBE_SPIKE_DATA_DIR:?run just spike-cube-test}:/data:ro,z
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 networks:
   spike:
 

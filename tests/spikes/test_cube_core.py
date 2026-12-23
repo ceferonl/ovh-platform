@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #155: Cube Core as semantic layer on the HR tables."""
 
+import json
 import logging
 import os
 import shutil
@@ -9,7 +10,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict
 
 import duckdb
 import polars as pl
@@ -45,6 +46,12 @@ LAKE_CURRENT = "lake11"
 LAKE_PREVIOUS = "lake10"
 ODS_DATABASE = "ods"
 CATALOG_ALIAS = "ducklake"
+ROUTES: dict[str, str] = {"a1": LAKE_CURRENT, "a2": LAKE_PREVIOUS}
+PROBE_EXPECTED: dict[str, bool] = {"a1": False, "a2": True}
+PROBE_ERROR: dict[str, str] = {"a1": "catalog version is 1.1, but the extension requires version 1.0"}
+# A deliberately wrong reader password, not a secret.
+WRONG_READER_PASSWORD = "wrong-reader-password"  # noqa: S105
+BAD_REFERENCE_DATE = "2027-01-04' OR 1=1"
 
 
 class UnitFigures(NamedTuple):
@@ -75,6 +82,24 @@ def mask_secrets(text: str) -> str:
     return text
 
 
+def compose_result(*args: str, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run docker compose on the spike file and return the result, also on a non-zero exit.
+
+    Args:
+        *args: Arguments of docker compose.
+        env: Extra environment variables, which win over the secrets.
+
+    Returns:
+        The finished process with its exit code, stdout and stderr.
+    """
+    defaults = {"CUBE_SPIKE_ROUTE": DEFAULT_ROUTE, "CUBE_SPIKE_REFERENCE_DATE": DEFAULT_REFERENCE_DATE}
+    full_env = {**defaults, **os.environ, **_secret_env(), **(env or {})}
+    return subprocess.run(  # noqa: S603
+        [DOCKER or "docker", "compose", "-f", str(COMPOSE_FILE), *args],
+        capture_output=True, text=True, env=full_env, check=False,
+    )  # fmt: skip
+
+
 def compose(*args: str, env: Mapping[str, str] | None = None) -> str:
     """Run docker compose on the spike file and return stdout; fail the test on a non-zero exit.
 
@@ -85,12 +110,7 @@ def compose(*args: str, env: Mapping[str, str] | None = None) -> str:
     Returns:
         Standard output of the command.
     """
-    defaults = {"CUBE_SPIKE_ROUTE": DEFAULT_ROUTE, "CUBE_SPIKE_REFERENCE_DATE": DEFAULT_REFERENCE_DATE}
-    full_env = {**defaults, **os.environ, **_secret_env(), **(env or {})}
-    result = subprocess.run(  # noqa: S603
-        [DOCKER or "docker", "compose", "-f", str(COMPOSE_FILE), *args],
-        capture_output=True, text=True, env=full_env, check=False,
-    )  # fmt: skip
+    result = compose_result(*args, env=env)
     if result.returncode != 0:
         detail = mask_secrets(result.stderr.strip())
         pytest.fail(f"docker compose {' '.join(args)} exited {result.returncode}: {detail}")
@@ -131,6 +151,7 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
             yield data_dir
         finally:
             logger.info("removing the spike stack")
+            _cube_runs.clear()
             compose("down", "-v", "--remove-orphans")
 
 
@@ -460,3 +481,101 @@ def test_reader_cannot_write(lake: SpikeTables, database: str, statement: str) -
     """The reader role of each source gets InsufficientPrivilege on a write."""
     with reader_cursor(database) as cur, pytest.raises(psycopg2.errors.InsufficientPrivilege):
         cur.execute(statement)
+
+
+class ProbeResult(TypedDict):
+    """The JSON line of probe.js."""
+
+    duckdb_version: str
+    ducklake_version: str | None
+    attach_ok: bool
+    error: str | None
+    contract_rows: int | None
+
+
+class CubeRun(NamedTuple):
+    """The route and the extra environment that the cube service runs with."""
+
+    route: str
+    env: tuple[tuple[str, str], ...]
+
+
+# The cube service that runs now, under the key "cube"; empty when it does not run.
+_cube_runs: dict[str, CubeRun] = {}
+
+
+def run_probe() -> ProbeResult:
+    """Run probe.js in the running cube service.
+
+    Returns:
+        The parsed JSON line of the probe.
+    """
+    return json.loads(compose("exec", "-T", "cube", "node", "/cube/conf/probe.js"))
+
+
+def start_cube(route: str, *, expect_attach: bool, env: Mapping[str, str] | None = None) -> ProbeResult | None:
+    """Recreate the cube service for a route and probe the ATTACH of a DuckLake route.
+
+    Args:
+        route: a1, a2 or b.
+        expect_attach: Fail the test when the probe cannot attach the catalog.
+        env: Extra environment variables for the cube service.
+
+    Returns:
+        The probe result of a DuckLake route, or None for route b.
+    """
+    extra = dict(env or {})
+    compose("up", "-d", "--force-recreate", "--no-deps", "--wait", "cube", env={"CUBE_SPIKE_ROUTE": route, **extra})
+    _cube_runs["cube"] = CubeRun(route, tuple(sorted(extra.items())))
+    if route not in ROUTES:
+        return None
+    result = run_probe()
+    logger.info("probe of route %s: %s", route, mask_secrets(json.dumps(result)))
+    if expect_attach and result["attach_ok"] is False:
+        pytest.fail(mask_secrets(f"probe of route {route} did not attach: {json.dumps(result)}"))
+    if result["attach_ok"] is True and not result["contract_rows"]:
+        pytest.fail(f"data mount empty: {os.environ['CUBE_SPIKE_DATA_DIR']}")
+    return result
+
+
+@pytest.mark.parametrize("route", ["a1", "a2"])
+def test_probe_reports_versions(lake: SpikeTables, route: str) -> None:
+    """probe.js reports DuckDB 1.5.6 and the measured ATTACH outcome per catalog."""
+    result = start_cube(route, expect_attach=False)
+    assert result is not None
+    assert str(result["duckdb_version"]).startswith("v1.5.6")
+    assert result["attach_ok"] is PROBE_EXPECTED[route]
+    assert result["attach_ok"] or PROBE_ERROR[route] in str(result["error"])
+
+
+def test_probe_shows_failed_attach(lake: SpikeTables) -> None:
+    """A route with a wrong reader password fails with the probe error, not later."""
+    route = next((name for name, attaches in PROBE_EXPECTED.items() if attaches), None)
+    if route is None:
+        pytest.skip("no route attaches in the probe, so a wrong password cannot be told apart")
+    with pytest.raises(pytest.fail.Exception) as failure:
+        start_cube(route, expect_attach=True, env={"CUBE_SPIKE_PG_READER_PASSWORD": WRONG_READER_PASSWORD})
+    message = str(failure.value)
+    assert "attach_ok" in message
+    assert "password authentication failed" in message
+
+
+def test_no_password_in_output(lake: SpikeTables) -> None:
+    """The reader password is absent from the probe output and the cube logs."""
+    probe_text = json.dumps(start_cube(DEFAULT_ROUTE, expect_attach=False))
+    logs = compose_result("logs", "cube")
+    logs_text = logs.stdout + logs.stderr
+    password = _secret_env()["CUBE_SPIKE_PG_READER_PASSWORD"]
+    leaked = password in probe_text or password in logs_text
+    assert not leaked, "reader password found in probe output or cube logs"
+
+
+def test_bad_reference_date_refused(lake: SpikeTables) -> None:
+    """source.js refuses a reference date that is not YYYY-MM-DD."""
+    start_cube(DEFAULT_ROUTE, expect_attach=False)
+    result = compose_result(
+        "exec", "-T", "-e", f"CUBE_SPIKE_REFERENCE_DATE={BAD_REFERENCE_DATE}", "cube",
+        "node", "-e", "require('/cube/conf/source.js').referenceDate()",
+    )  # fmt: skip
+    assert result.returncode != 0
+    assert BAD_REFERENCE_DATE in result.stderr
