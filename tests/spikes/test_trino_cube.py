@@ -704,16 +704,16 @@ def figures_text(figures: UnitFigures | None) -> str:
     return "-" if figures is None else f"{figures.active_employees} {figures.total_fte}"
 
 
-def log_unit_table(platinum: Mapping[str, UnitFigures], cube: Mapping[str, UnitFigures]) -> None:
-    """Log one line per unit with the platinum and the Cube figures.
+def log_unit_table(expected: Mapping[str, UnitFigures], cube: Mapping[str, UnitFigures]) -> None:
+    """Log one line per unit with the expected and the Cube figures.
 
     Args:
-        platinum: Figures per unit from platinum.
+        expected: Figures per unit from platinum or from the Python reference.
         cube: Figures per unit from the Cube SQL API.
     """
-    logger.info("unit | platinum employees fte | Cube employees fte")
-    for unit in sorted(set(platinum) | set(cube)):
-        logger.info("%s | %s | %s", unit, figures_text(platinum.get(unit)), figures_text(cube.get(unit)))
+    logger.info("unit | expected employees fte | Cube employees fte")
+    for unit in sorted(set(expected) | set(cube)):
+        logger.info("%s | %s | %s", unit, figures_text(expected.get(unit)), figures_text(cube.get(unit)))
 
 
 def test_units_equal_platinum(lake: tuple[SpikeTables, Snapshots]) -> None:
@@ -729,3 +729,80 @@ def test_total_equals_root(lake: tuple[SpikeTables, Snapshots]) -> None:
     """The query without a unit gives 186 employees and 143.2000 FTE."""
     total = cube_rows((TOTAL_KEY, count, fte) for count, fte in sql_total_rows(TOTAL_QUERY))
     assert total == {TOTAL_KEY: UnitFigures(186, Decimal("143.2000"))}
+
+
+HISTORY_QUERY = (
+    "SELECT org_unit_id, MEASURE(active_employees), MEASURE(total_fte) FROM workforce_history "
+    "WHERE as_of = '2026-06-01' GROUP BY 1 ORDER BY 1"
+)
+SNAPSHOT_QUERY = (
+    "SELECT org_unit_id, MEASURE(active_employees), MEASURE(total_fte) FROM workforce_snapshot GROUP BY 1 ORDER BY 1"
+)
+# Trino 484: No version history table gold."hr_contract" at or before 2026-06-01T00:00:00Z
+TIME_TRAVEL_ERROR = "No version history table .+ at or before 2026-06-01"
+
+
+def expected_history(tables: SpikeTables) -> dict[str, UnitFigures]:
+    """Compute the figures on HISTORY_DATE from the same closed versions that the fixture lake wrote.
+
+    Args:
+        tables: The frames of the fixture lake.
+
+    Returns:
+        Figures per unit, with the FTE rounded to four decimals.
+    """
+    moment = history_moment()
+    earlier = build_fte_per_ou(
+        as_of(with_history(tables.contracts, moment), moment),
+        as_of(with_history(tables.organisations, moment), moment),
+        HISTORY_DATE,
+    )
+    rows = earlier.select("org_unit_id", "active_employees", "total_fte").iter_rows()
+    return {unit: UnitFigures(count, to_fte(fte)) for unit, count, fte in rows}
+
+
+def recreate_cube(env: Mapping[str, str]) -> None:
+    """Recreate the cube service with extra environment variables and wait until it is healthy.
+
+    Args:
+        env: Extra environment variables for the cube service.
+    """
+    compose("up", "-d", "--wait", "--force-recreate", "--no-deps", "cube", env=env)
+
+
+def test_history_table_on_earlier_date(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """The validity filter on as_of gives the figures of HISTORY_DATE."""
+    tables, _ = lake
+    expected = expected_history(tables)
+    cube = cube_rows(sql_unit_rows(HISTORY_QUERY))
+    log_unit_table(expected, cube)
+    assert compare_figures(expected, cube) == []
+
+
+def test_time_travel_on_earlier_date(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """FOR TIMESTAMP AS OF the first commit gives the figures of HISTORY_DATE."""
+    tables, snapshots = lake
+    recreate_cube(
+        {
+            "TRINO_SPIKE_SNAPSHOT_AT": snapshots.before_overwrite.isoformat(sep=" "),
+            "TRINO_SPIKE_HISTORY_DATE": HISTORY_DATE.isoformat(),
+        }
+    )
+    expected = expected_history(tables)
+    cube = cube_rows(sql_unit_rows(SNAPSHOT_QUERY))
+    log_unit_table(expected, cube)
+    assert compare_figures(expected, cube) == []
+
+
+def test_time_travel_before_first_commit_fails(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """Trino refuses a moment before the first snapshot, because time travel follows load time."""
+    with pytest.raises(AssertionError, match=TIME_TRAVEL_ERROR):
+        trino_sql(
+            "SELECT count(*) FROM iceberg.gold.hr_contract FOR TIMESTAMP AS OF TIMESTAMP '2026-06-01 00:00:00 UTC'"
+        )
+
+
+def test_history_rejects_bad_date(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """A filter value that is not YYYY-MM-DD gives an error and no rows."""
+    with pytest.raises(psycopg2.Error):
+        sql_api(HISTORY_QUERY.replace("'2026-06-01'", "'2026-06-01'' OR 1=1'"))
