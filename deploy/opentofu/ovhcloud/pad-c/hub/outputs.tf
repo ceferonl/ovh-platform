@@ -15,3 +15,13 @@ output "dns_client_secrets" {
   value       = { for env, client in ovh_me_api_oauth2_client.dns : env => client.client_secret }
   sensitive   = true
 }
+
+output "mesh_public_ip" {
+  description = "Public IPv4 address of the Headscale VM."
+  value       = local.mesh_public_ip
+}
+
+output "mesh_login_server" {
+  description = "Headscale URL for tailscale up --login-server and for mesh_login_server in envs/<env>."
+  value       = "https://${local.mesh_hostname}"
+}

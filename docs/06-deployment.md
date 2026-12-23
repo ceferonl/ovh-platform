@@ -27,7 +27,7 @@ The main stack in `deploy/opentofu/ovhcloud/` keeps its state in that bucket and
 
 - An MKS cluster with one node pool that scales from one to three nodes.
 - A DuckLake bucket, a writer S3 user and a reader S3 user, each with a policy on that bucket.
-- Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/prod`.
+- Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/demo`.
 
 PostgreSQL runs **in-cluster** through the Bitnami Helm chart.
 The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
@@ -67,7 +67,7 @@ They do not show the keys.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
-tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
+tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
 tofu output -json | uv run --no-project python -c '
 import json, pathlib, re, sys
 outputs = json.load(sys.stdin)
@@ -274,6 +274,106 @@ You can also do the step by hand in the console:
 just prod-full
 ```
 
+## Pad C: accounts per environment
+
+Pad C uses one Public Cloud project per environment, in region `RBX-A`.
+The state bucket of the bootstrap is in region `GRA`, which is the default of the bootstrap.
+The DuckLake bucket is in region `RBX`.
+Every environment needs an existing vRack.
+The access stack orders no vRack.
+The first apply of dev imported the existing attachment of the project once (#124), with a temporary import block.
+After a destroy, a new apply of dev attaches the project again.
+Stage and prod attach the project on the first apply.
+
+Before the first apply of a project, check if it already has a vRack.
+Send `GET /cloud/project/{id}/vrack` to the OVHcloud API.
+If the project has a vRack, import the attachment with `tofu import module.network.ovh_vrack_cloudproject.this '<vrack>/<project>'`.
+
+Write these keys in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` before the first recipe, one line each.
+
+- `TF_VAR_service_name=<project>` is the service name of the Public Cloud project.
+- `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
+- `TF_VAR_break_glass_cidr=<cidr>` is the address that may reach the Kubernetes API.
+- `TF_VAR_atlantis_cidr=<cidr>` is optional and comes with #133.
+- `TF_VAR_okms_id=<okms>` is the ID of the OKMS of the environment. `just padc-access <env>` writes it.
+- `TF_VAR_mesh_router=true` adds the mesh router to the environment.
+  Leave it off until `just padc-mesh-key <env>` made the router key.
+- `TF_VAR_mesh_login_server=https://mesh.hhs.<zone>` is the address of the Headscale hub.
+- `TF_VAR_integration_api=true` is optional. Set it after path D wrote the address of the integration API.
+
+The mesh and its operator steps are in the [operator mesh runbook](11-operator-mesh.md).
+The runbook also gives the order for a new environment.
+
+Run the recipes in this order.
+
+1. Run `just padc-access <env>`.
+2. Run `just padc-bootstrap <env>`.
+3. Run `just padc-access <env>` again.
+4. Run `just padc-plan <env>`.
+5. Run `just padc-apply <env>`.
+6. Run `just padc-use-kubeconfig <env>`.
+
+The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
+The recipe writes the plan and apply keys to the same secrets file.
+
+Pad C installs Flux and External Secrets on each cluster.
+Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
+The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
+The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
+The recipe `just padc-secrets <env>` puts the generated platform secrets and the DNS key in Secret Manager.
+It keeps a value that already exists, and it replaces the DNS key.
+The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
+The full pad C text comes with #134.
+
+The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
+The failed apply leaves the bucket in state as tainted.
+Recover with these steps.
+
+1. Go to `deploy/opentofu/ovhcloud/bootstrap`.
+2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/srdp-hhs/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
+3. Set `OVH_ENDPOINT=ovh-eu`.
+4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
+5. Run `tofu state rm ovh_cloud_storage_object_bucket.state`.
+6. Run `tofu import ovh_cloud_storage_object_bucket.state '<project>/<REGION>_<bucket>'`.
+7. Use the full id, for example `<project>/GRA_srdp-hhs-tfstate-<suffix>`.
+8. Run `just padc-bootstrap <env>` again.
+
+A bucket name without `<project>/<REGION>_` gives the error "expected REGION_NAME".
+The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file with secrets in the current directory.
+Delete that file after the import.
+Git ignores it.
+
+## Pad C: managed PostgreSQL
+
+Each Pad C environment gets one managed PostgreSQL 18 service on the private subnet.
+The OpenTofu module `deploy/opentofu/ovhcloud/pad-c/modules/postgres` creates it.
+Dev and stage use plan `discovery` and flavor `b3-4`.
+Prod uses plan `production` and flavor `b3-8` with 2 nodes.
+The service runs in region `RBX`.
+The module accepts only RFC 1918 addresses in `allowed_cidrs`.
+The service therefore has no public access.
+Set `postgres_allow_integration_subnet` to `true` to add the integration subnet (#104).
+The default is `false`.
+
+The root module has these outputs.
+
+- `postgres_host`, `postgres_port` and `postgres_network_type`.
+- `postgres_admin_user`, which is `avnadmin`.
+- `postgres_admin_password`, which is sensitive.
+- `postgres_ca_certificate`.
+
+OpenTofu does not write the outputs to Secret Manager yet.
+A later `secrets/` module does that (#187).
+Until then, the operator creates the `srdp-postgres` Secret by hand.
+The operator also creates Secret `postgres-ca` by hand, with the CA from `postgres_ca_certificate` under key `ca.crt`.
+
+To use the service, deploy the chart with `values-external-postgres.example.yaml` on top of `values-prod.yaml`.
+Replace `CHANGE_ME_POSTGRES_HOST` with `postgres_host`.
+Replace the port `20184` with `postgres_port`, because the service does not listen on 5432.
+The overlay sets `zitadel-db.enabled: false`, `setup.pgUser: avnadmin`, `setup.pgDatabase: defaultdb` and the `verify-full` SSL mode.
+The `srdp-setup` Job connects as `avnadmin` to database `defaultdb`, because the OVHcloud service has no database `postgres`.
+From there the Job creates the databases and roles.
+
 ## Quick reference: full deployment flow
 
 ```bash
@@ -380,10 +480,15 @@ Push a new version tag to fix this.
 
 ### Choosing the HHs images
 
-The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs API image.
-The release also publishes `hhs-hr`, but the chart does not use it yet (issue #130).
+The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` is the HHs layer of the chart.
+It sets the HHs API image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
 The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
+The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
+It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
+The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
+Do not combine the layer with `values-prod.example.yaml`, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.
+Pad C adds an HHs layer for production.
 The file is part of the chart package.
 Pull the chart of the release to get the file that matches it, then add the file with `-f`:
 
@@ -393,10 +498,23 @@ helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
   --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
 ```
 
-The HHs API needs the variables `HHS_OEAPI_ISSUER`, `HHS_OEAPI_PROJECT_ID` and `HHS_OEAPI_JWKS_URL`.
-Without them, the API stops when it starts.
-The chart has no value for these variables yet, and issue #130 adds them.
-Until then, this install gives an API pod that does not start.
+Before you install, create two objects in the namespace `srdp`.
+The Secret `srdp-hr-source` has the key `password`.
+It holds the password of the owner of the `hr` database.
+Use only letters and digits in this password, because the chart puts it into the DSN.
+The ConfigMap `srdp-hhs-oeapi` has the key `project-id`.
+It holds the ID of the HHs project in Zitadel.
+The API reads `HHS_OEAPI_PROJECT_ID` from this key.
+Without the ConfigMap, the API pod does not start.
+
+The release pins the tag of `hhs-hr` in the chart with `scripts/hhs_release.py pin-chart`.
+The tag then follows the HHs version.
+
+To run the HHs layer in kind, run `just local-deploy-hhs`.
+The recipe loads the HHs images, deploys the chart with `values-hhs.yaml` and `values-local-hhs.yaml`, and runs `just local-hhs`.
+The recipe `local-hhs` creates the HHs project, the roles and the service accounts in Zitadel.
+It also creates the ConfigMap `srdp-hhs-oeapi`.
+It writes the service accounts to `~/.config/srdp-hhs/zitadel-service-accounts-kind.secrets`.
 
 An image cannot set both `platform: true` and `hhs: true`.
 The chart fails the render when it does.

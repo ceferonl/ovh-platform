@@ -7,6 +7,10 @@
 {{- if and $running (not (and $v.zitadel.enabled (index $v "oauth2-proxy").enabled)) }}
 {{- fail (printf "zitadel and oauth2-proxy are mandatory while %s runs." (join ", " $running)) }}
 {{- end }}
+{{- /* The hr database and role come from the srdp-setup Job, so the HR source needs it. */ -}}
+{{- if and .Values.hrSource.enabled (not .Values.setup.enabled) }}
+{{- fail "hrSource.enabled needs setup.enabled: the srdp-setup Job creates the hr role and database." }}
+{{- end }}
 {{- /* Zitadel logs in as its own role, which srdp-setup creates, so Zitadel needs the Job. */ -}}
 {{- if .Values.zitadel.enabled }}
 {{- if not .Values.setup.enabled }}

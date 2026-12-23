@@ -14,6 +14,7 @@ from pathlib import Path
 RELEASE_TAG = re.compile(r"^hhs-v([0-9]+)\.([0-9]+)\.([0-9]+)(-rc\.[0-9]+)?$")
 TAG_PREFIX = "hhs-v"
 RC_MARKER = "-rc."
+PINNED_TAG = re.compile(r'tag: "[^"]+" # hhs-release-tag')
 REGISTRY_KEY = "hhs_registry"
 SRDP_TOML = Path(__file__).resolve().parents[1] / "srdp.toml"
 EXIT_INVALID_TAG = 1
@@ -70,30 +71,61 @@ def hhs_registry(srdp_toml: Path) -> str:
     return deploy[REGISTRY_KEY]
 
 
+def pin_chart_tags(values_path: Path, version: str) -> int:
+    """Set the version on every tag line that carries the `hhs-release-tag` marker.
+
+    Args:
+        values_path: Path to the values file, such as values-hhs.yaml.
+        version: The release version to write.
+
+    Returns:
+        The number of replaced lines.
+
+    Raises:
+        ValueError: The file has no marked tag line.
+    """
+    text, count = PINNED_TAG.subn(f'tag: "{version}" # hhs-release-tag', values_path.read_text())
+    if count == 0:
+        msg = f"{values_path} has no tag line with the hhs-release-tag marker"
+        raise ValueError(msg)
+    values_path.write_text(text)
+    return count
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the parser of the command line.
 
     Returns:
-        A parser with the subcommand `outputs <tag>`.
+        A parser with the subcommands `outputs <tag>` and `pin-chart <values-file> <version>`.
     """
     parser = argparse.ArgumentParser(prog="hhs_release")
     commands = parser.add_subparsers(dest="command", required=True)
     outputs_parser = commands.add_parser("outputs", help="write the release outputs for $GITHUB_OUTPUT")
     outputs_parser.add_argument("tag", help="the release tag, such as hhs-v0.1.0")
+    pin_parser = commands.add_parser("pin-chart", help="set the release version on the marked tags of a values file")
+    pin_parser.add_argument("values_file", type=Path, help="the values file, such as values-hhs.yaml")
+    pin_parser.add_argument("version", help="the release version, such as 0.1.0")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Write version, stable and registry of a release tag to stdout.
+    """Write the release outputs to stdout or pin the tags of a values file.
 
     Args:
         argv: Command line arguments. None means `sys.argv`.
 
     Returns:
-        The exit code. It is 0 on success and 1 for an invalid tag.
+        The exit code. It is 0 on success and 1 for an invalid tag or an unmarked values file.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     args = build_parser().parse_args(argv)
+    if args.command == "pin-chart":
+        try:
+            pin_chart_tags(args.values_file, args.version)
+        except ValueError as err:
+            logger.error("%s", err)  # noqa: TRY400
+            return EXIT_INVALID_TAG
+        return 0
     try:
         version = release_version(args.tag)
     except ValueError as err:

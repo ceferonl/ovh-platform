@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Check the pad D monitoring: gateway metrics and Prometheus."""
+
+import json
+
+import yaml
+from tests.deploy.test_compose_beelink import BEELINK_FILE, mapping_value
+from tests.deploy.test_compose_hhs_login import DOMAIN, REPO_ROOT, routing
+from tests.deploy.test_compose_pad_d import pad_d_config, pad_d_services
+
+from srdp.setup.local_secrets import TRAEFIK_ROUTES, compose_gated_hosts
+
+PROMETHEUS_CONFIG = REPO_ROOT / "config" / "prometheus" / "prometheus.yml"
+GRAFANA_DIR = REPO_ROOT / "config" / "grafana"
+DASHBOARD = GRAFANA_DIR / "dashboards" / "pad-d-api-gateway.json"
+DASHBOARD_PROVIDER = GRAFANA_DIR / "provisioning" / "dashboards" / "dashboards.yml"
+DATASOURCE = GRAFANA_DIR / "provisioning" / "datasources" / "prometheus.yml"
+CALLS_METRIC = "http_server_requests_total"
+LATENCY_METRIC = "http_server_response_time_seconds"
+LATENCY_TITLE = "Response time per API (mean)"
+API_LABEL = "api"
+STATUS_LABEL = "code"
+NODE_AUTH_FILE = "/etc/prometheus/gravitee-node-password"
+PODMAN_SECRETS_DIR = "/run/secrets/"
+
+
+def test_gateway_exposes_prometheus() -> None:
+    """The gateway serves Prometheus metrics on the node API with a secret password."""
+    env = pad_d_services()["gravitee-gateway"]["environment"]
+    assert env["gravitee_services_metrics_enabled"] == "true"
+    assert env["gravitee_services_metrics_prometheus_enabled"] == "true"
+    assert env["gravitee_services_core_http_host"] == "0.0.0.0"  # noqa: S104
+    assert env["gravitee_services_core_http_authentication_users_admin"].startswith("${GRAVITEE_NODE_PASSWORD:?")
+
+
+def test_gateway_metrics_labels() -> None:
+    """The gateway adds the method, code and path labels."""
+    env = pad_d_services()["gravitee-gateway"]["environment"]
+    labels = [env[f"gravitee_services_metrics_labels_{i}"] for i in range(3)]
+    assert labels == ["http_method", "http_code", "http_path"]
+
+
+def test_prometheus_scrapes_gateway() -> None:
+    """The scrape job targets the node API with basic auth from a secret file."""
+    config = yaml.safe_load(PROMETHEUS_CONFIG.read_text())
+    (job,) = [job for job in config["scrape_configs"] if job["job_name"] == "gravitee-gateway"]
+    assert job["metrics_path"] == "/_node/metrics/prometheus"
+    assert job["static_configs"] == [{"targets": ["gravitee-gateway:18082"]}]
+    assert job["basic_auth"] == {"username": "admin", "password_file": NODE_AUTH_FILE}
+
+
+def test_prometheus_secret_target_path() -> None:
+    """Compose copies the node password to the password file of the scrape job."""
+    (secret,) = pad_d_services()["prometheus"]["secrets"]
+    assert (secret["source"], secret["target"]) == ("gravitee-node-password", NODE_AUTH_FILE)
+
+
+def test_copied_secret_avoids_run_secrets() -> None:
+    """A copied secret lands outside /run/secrets, where Podman mounts its own directory."""
+    services, secrets = pad_d_services(), pad_d_config()["secrets"]
+    copied = {name for name, secret in secrets.items() if "file" not in secret}
+    for name, service in services.items():
+        for secret in service.get("secrets", []):
+            source = secret if isinstance(secret, str) else secret["source"]
+            target = source if isinstance(secret, str) else secret.get("target", source)
+            if source in copied:
+                assert target.startswith("/"), name
+                assert not target.startswith(PODMAN_SECRETS_DIR), name
+
+
+def test_prometheus_keeps_short_retention() -> None:
+    """Prometheus keeps 24 hours and 256 MB of data."""
+    command = pad_d_services()["prometheus"]["command"]
+    assert "--storage.tsdb.retention.time=24h" in command
+    assert "--storage.tsdb.retention.size=256MB" in command
+
+
+def test_monitoring_has_memory_limits() -> None:
+    """Every monitoring service has a memory limit."""
+    services = pad_d_services()
+    limits = {name: services[name].get("mem_limit") for name in ("prometheus", "grafana")}
+    assert limits == {"prometheus": "256m", "grafana": "384m"}
+
+
+def test_grafana_go_heap_below_limit() -> None:
+    """The Go runtime of Grafana collects garbage before the memory limit."""
+    assert pad_d_services()["grafana"]["environment"]["GOMEMLIMIT"] == "300MiB"
+
+
+def test_monitoring_restarts_after_a_stop() -> None:
+    """Prometheus and Grafana restart unless an operator stops them."""
+    services = pad_d_services()
+    restarts = {name: services[name].get("restart") for name in ("prometheus", "grafana")}
+    assert restarts == {"prometheus": "unless-stopped", "grafana": "unless-stopped"}
+
+
+def test_grafana_skips_unused_features() -> None:
+    """Grafana installs no plugins and runs no alerting, update checks or news feed."""
+    env = pad_d_services()["grafana"]["environment"]
+    assert env["GF_PLUGINS_PREINSTALL_DISABLED"] == "true"
+    assert env["GF_UNIFIED_ALERTING_ENABLED"] == "false"
+    assert env["GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES"] == "false"
+    assert env["GF_NEWS_NEWS_FEED_ENABLED"] == "false"
+
+
+def test_grafana_refuses_every_login() -> None:
+    """Grafana turns off its own login, so the admin password opens no session."""
+    assert pad_d_services()["grafana"]["environment"]["GF_AUTH_DISABLE_LOGIN"] == "true"
+
+
+def test_gateway_publishes_no_port() -> None:
+    """The gateway publishes no port in the pad D overlay or the Beelink override."""
+    beelink = mapping_value(yaml.compose(BEELINK_FILE.read_text()), "services")
+    gateway = mapping_value(beelink, "gravitee-gateway")
+    assert "ports" not in pad_d_services()["gravitee-gateway"]
+    assert "ports" not in {key.value for key, _ in gateway.value}
+
+
+def test_prometheus_is_internal() -> None:
+    """Prometheus publishes no port and joins only the monitoring and gravitee networks."""
+    prometheus = pad_d_services()["prometheus"]
+    assert "ports" not in prometheus
+    assert set(prometheus["networks"]) == {"monitoring", "gravitee"}
+
+
+def test_env_secret_not_on_read_only() -> None:
+    """A service with a copied secret is not read-only, because Compose refuses that."""
+    services, secrets = pad_d_services(), pad_d_config()["secrets"]
+    copied = {name for name, secret in secrets.items() if "file" not in secret}
+    for name, service in services.items():
+        if copied & {s if isinstance(s, str) else s["source"] for s in service.get("secrets", [])}:
+            assert not service.get("read_only"), name
+
+
+def test_grafana_router_requires_login() -> None:
+    """The Grafana router sits behind the SRDP login on the main host."""
+    router = routing("hhs-monitoring.yml")["routers"]["grafana"]
+    assert router["rule"] == f"Host(`{DOMAIN}`) && PathPrefix(`/grafana`)"
+    assert router["middlewares"] == ["zitadel-errors", "zitadel-auth"]
+
+
+def test_grafana_host_has_oidc_callback() -> None:
+    """The host of the Grafana router is a host whose callback ensure_compose_oidc registers."""
+    assert DOMAIN in compose_gated_hosts(TRAEFIK_ROUTES.read_text(), DOMAIN)
+
+
+def test_grafana_serves_from_sub_path() -> None:
+    """Grafana serves from /grafana/ on the main host."""
+    env = pad_d_services()["grafana"]["environment"]
+    assert env["GF_SERVER_SERVE_FROM_SUB_PATH"] == "true"
+    assert env["GF_SERVER_ROOT_URL"].endswith("/grafana/")
+
+
+def test_grafana_has_viewer_only() -> None:
+    """Visitors are anonymous viewers and the login form is off."""
+    env = pad_d_services()["grafana"]["environment"]
+    assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true"
+    assert env["GF_AUTH_BASIC_ENABLED"] == "false"
+    assert (env["GF_AUTH_ANONYMOUS_ENABLED"], env["GF_AUTH_ANONYMOUS_ORG_ROLE"]) == ("true", "Viewer")
+    assert env["GF_SECURITY_ADMIN_PASSWORD"].startswith("${GRAFANA_ADMIN_PASSWORD:?")
+
+
+def test_traefik_mounts_monitoring_routing() -> None:
+    """Traefik mounts the monitoring routing file."""
+    mount = "../../config/traefik/dynamic/hhs-monitoring.yml:/etc/traefik/dynamic/hhs-monitoring.yml:ro"
+    assert mount in pad_d_services()["traefik"]["volumes"]
+
+
+def test_dashboard_shows_calls_latency_status() -> None:
+    """The dashboard has panels for calls, latency and errors by status code."""
+    dashboard = json.loads(DASHBOARD.read_text())
+    exprs = {panel["title"]: " ".join(t["expr"] for t in panel["targets"]) for panel in dashboard["panels"]}
+    assert set(exprs) >= {"Calls per API", LATENCY_TITLE, "Errors per status code"}
+    assert CALLS_METRIC in exprs["Calls per API"]
+    assert LATENCY_METRIC in exprs[LATENCY_TITLE]
+    assert STATUS_LABEL in exprs["Errors per status code"]
+    assert API_LABEL in exprs["Errors per status code"]
+    assert (dashboard["uid"], dashboard["title"]) == ("pad-d-api-gateway", "Pad D: API gateway")
+
+
+def test_grafana_provisions_the_dashboard() -> None:
+    """The provider reads the mounted dashboard folder."""
+    provider = yaml.safe_load(DASHBOARD_PROVIDER.read_text())["providers"][0]
+    assert provider["options"]["path"] == "/var/lib/grafana/dashboards"
+    assert "../../config/grafana/dashboards:/var/lib/grafana/dashboards:ro" in pad_d_services()["grafana"]["volumes"]
+
+
+def test_grafana_datasource_is_prometheus() -> None:
+    """The default datasource is the internal Prometheus."""
+    (source,) = yaml.safe_load(DATASOURCE.read_text())["datasources"]
+    assert (source["uid"], source["url"], source["isDefault"]) == ("prometheus", "http://prometheus:9090", True)
+
+
+def test_grafana_is_internal() -> None:
+    """Grafana publishes no port and joins the app and monitoring networks."""
+    grafana = pad_d_services()["grafana"]
+    assert "ports" not in grafana
+    assert set(grafana["networks"]) == {"app", "monitoring"}
+    assert grafana["read_only"] is True

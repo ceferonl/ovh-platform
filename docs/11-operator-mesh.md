@@ -1,0 +1,173 @@
+---
+title: Operator Mesh
+icon: lucide/network
+---
+
+# Operator mesh runbook
+
+This runbook is for operators of the OVHcloud path C deployment.
+It shows how to join the Headscale mesh, how to remove an operator, and how to rotate the router key.
+The mesh gives operators access to the private addresses of each environment, on port 443 only.
+
+## Status
+
+The offline tests cover the OpenTofu code and the recipes.
+The operator CLI commands on this page have not been run yet.
+The live run in dev is still open.
+Until that run, these items are not proven on OVHcloud.
+
+- TLS-ALPN-01 certificate issuance by Headscale, and the order of the A-record and the first handshake.
+- The IAM policies on the OKMS URN, with the `okms:apikms:secret/...` actions that `pad-c/access` uses since #127.
+- The lookups of the image "Debian 12" and the flavor `d2-2`.
+- The `private_ip` of the router, read from `current_state`.
+- The egress of the security groups, and the enforcement of the hub security group on the public port.
+- Route approval through `autoApprovers`, or by hand with `headscale nodes approve-routes`.
+- Name resolution of the extra records on operator clients.
+- The SOCKS5 behaviour of `just padc-mesh-probe`, and the resolution of the API host through SOCKS.
+- The in-place update of `ovh_okms_secret` with a new router key.
+- A `kubectl` call through the mesh with break-glass off.
+- Refusal of ports other than 443.
+
+The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
+
+## Before you start
+
+- Use `<zone>` for the zone above the environments.
+  The `padc_zone` variable in the `Justfile` holds the real value.
+- The hub address is `https://mesh.hhs.<zone>`.
+- You need SSH access to the hub VM.
+  The key is `~/.config/srdp-hhs/padc-hub-ssh`.
+- Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/srdp-hhs/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
+- Never put a pre-auth key in a shell argument that stays in history.
+  Write it to a file with mode 600.
+
+## Join the mesh
+
+Each operator gets an own pre-auth key that expires.
+The operator who applies the hub makes the key.
+
+1. Create the user.
+   Run `headscale users create <name>`.
+2. Find the numeric ID of the user.
+   Run `headscale users list`, and read the `ID` column.
+   Headscale 0.29.9 takes only the numeric ID in `--user`.
+3. Create the key.
+   Run `headscale preauthkeys create --user <id> --expiration 24h`.
+4. Send the key to the operator over a private channel.
+   The key is for one person.
+5. The operator writes the key to a file with mode 600.
+6. The operator runs `tailscale up --login-server=https://mesh.hhs.<zone> --auth-key=file:<path>` one time.
+7. The operator runs `tailscale set --accept-routes --accept-dns`.
+8. The operator deletes the key file.
+
+Do not repeat `tailscale up` with other flags.
+It resets each preference that the command does not name.
+Use `tailscale set` for later changes.
+
+## Use a separate tailscaled
+
+Use this section when the laptop is already in another tailnet.
+Do not change the system `tailscaled`, because that cuts the other tailnet.
+
+1. Start a second daemon in userspace mode.
+   Run `tailscaled --tun=userspace-networking --socket=<socket> --statedir=<state-dir> --socks5-server=localhost:<port>`.
+2. Run each client command with `--socket=<socket>`.
+   For example, run `tailscale --socket=<socket> up --login-server=https://mesh.hhs.<zone> --auth-key=file:<path>`.
+3. Send traffic through the SOCKS5 port.
+   For example, run `kubectl` with the `HTTPS_PROXY` variable set to `socks5h://localhost:<port>`.
+
+The recipe `just padc-mesh-probe <env>` does the same for a test.
+It uses a private `tailscaled` with `--socket` and never the system daemon.
+
+## Remove an operator
+
+1. List the nodes of the operator.
+   Run `headscale nodes list`.
+2. Delete each node.
+   Run `headscale nodes delete --identifier <node-id>`.
+3. Delete the user.
+   Run `headscale users destroy --identifier <id>`.
+   Add `--force` to skip the prompt.
+4. Remove the name from `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+5. Run `just padc-hub-plan`.
+6. Check the plan.
+7. Run `just padc-hub-apply`.
+
+The Headscale VM stays in place when the policy changes, because its SQLite database holds all nodes.
+
+## Make a new router key
+
+The router of each environment joins with a reusable pre-auth key that has the tag `tag:router-<env>`.
+The router joins without `--advertise-tags`, because Headscale 0.29.9 rejects that flag together with a pre-auth key.
+The tag comes from the key.
+The policy has empty owner lists in `tagOwners`, so no user can tag a node as a router.
+
+1. Add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`, if it is not there.
+   The ACL then holds `probe@`, the user of `just padc-mesh-probe`.
+2. Run `just padc-mesh-key <env>`.
+3. The recipe makes the key over SSH.
+   It writes the key to `~/.config/srdp-hhs/ovhcloud-padc-router-<env>.key`, in the line `ROUTER_<ENV>_AUTH_KEY`.
+4. The recipe then runs `just padc-hub-plan` and stops.
+   It prints "review the plan, then run: just padc-hub-apply".
+5. Check the plan.
+6. Run `just padc-hub-apply`.
+   This writes the key to the OKMS of the environment.
+7. Apply `pad-c/envs/<env>` again.
+   The environment reads the new key from its OKMS and passes it to the router.
+8. Delete the old node of the router.
+   Run `headscale nodes list`, find the old `router-<env>` node, and run `headscale nodes delete --identifier <node-id>`.
+
+A new key changes the `user_data` of the router, so OpenTofu replaces the router VM.
+The old node stays in Headscale until step 8.
+The VM can also be replaced when the API address changes, because the address is part of the routes in its `user_data`.
+
+## Recover a router that did not join
+
+A router VM that failed to join the mesh has no state to repair.
+Replace it with the environment recipes.
+
+1. Run `just padc-plan <env>` and check that the router is in the plan.
+2. Replace the router.
+   Run `just _padc-tofu <env> APPLY apply -input=false -replace='module.mesh_router[0].ovh_cloud_instance.this'`.
+3. Delete the stale node with `headscale nodes delete`, as in the section above.
+
+## Bootstrap order for a new environment
+
+Follow this order.
+A hub plan with `routed = true` and no key file fails on purpose.
+
+1. Apply the hub with the environment at `routed = false` in `TF_VAR_environments`.
+   With no routed environment, the policy denies all traffic.
+2. Run `just padc-mesh-key <env>`.
+   Run `just padc-hub-apply` after you check the plan.
+3. Apply `pad-c/envs/<env>` with `TF_VAR_mesh_router=true`.
+4. Set `routed = true` for the environment and apply the hub again.
+
+Run `just padc-access <env>` first.
+It writes `TF_VAR_okms_id` to `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+
+## Order after path D
+
+The environment writes the address of the integration API to `mesh/routes`, and the hub reads only `mesh/routes`.
+After path D, apply the roots in this order.
+
+1. `pad-d/envs/<env>`.
+2. Set `TF_VAR_integration_api=true` and apply `pad-c/envs/<env>`.
+3. `hub/`.
+
+## Break-glass
+
+Break-glass gives one address direct access to the Kubernetes API, without the mesh.
+Use it only when the mesh does not work.
+
+1. Set `TF_VAR_break_glass_cidr=<cidr>` in `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+2. Run `just padc-plan <env>` and check the plan.
+3. Run `just padc-apply <env>`.
+4. After use, remove the key in stage and prod, and apply again.
+   This follows §3.3 of the path C spec.
+
+## Version bump of Headscale
+
+The Headscale VM ignores changes to `user_data`, `image_id` and `ssh_key_name`.
+A new `headscale_version` does not upgrade an existing VM.
+Upgrade the package by hand on the VM, and keep the SQLite database.

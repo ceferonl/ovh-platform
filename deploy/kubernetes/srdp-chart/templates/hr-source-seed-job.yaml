@@ -1,0 +1,41 @@
+{{- if and .Values.hrSource.enabled .Values.setup.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hr-source-seed
+  annotations:
+    # After srdp-setup (-10), which creates the hr database and role.
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "-9"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: {{ .Values.setup.activeDeadlineSeconds }}
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      {{- include "srdp.imagePullSecrets" . | nindent 6 }}
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: hr-source-seed
+          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          image: {{ include "srdp.image" (list . .Values.hrSource.image) }}
+          imagePullPolicy: {{ .Values.hrSource.image.pullPolicy }}
+          command: ["python", "-m", "seed", "init-if-empty"]
+          env:
+            - name: HR_SOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-hr-source
+                  key: password
+            # Kubernetes expands $(HR_SOURCE_PASSWORD) because it is defined above.
+            - name: HR_SOURCE_DSN
+              value: {{ printf "postgresql://hr:$(HR_SOURCE_PASSWORD)@%s:5432/hr" .Values.global.postgresqlHost | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

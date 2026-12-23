@@ -68,6 +68,47 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   De schedule slaat een tick over zolang een ketenrun loopt.
   `just hhs-check-orchestration` bewijst de run en de tick via de daemon.
 
+## OpenMetadata (opt-in)
+
+OpenMetadata is een opt-in catalogus naast Marquez.
+Het Compose-profiel `openmetadata` in `docker-compose.hhs.yml` start vier diensten: `openmetadata-db`, `openmetadata-search`, `openmetadata-migrate` en `openmetadata`.
+Geen dienst publiceert een hostpoort.
+De UI staat op `https://openmetadata.<domein>`, achter de SRDP-login.
+Traefik leest de routes uit `config/traefik/dynamic/hhs-openmetadata.yml`.
+Je logt twee keer in, eerst bij Zitadel en daarna bij OpenMetadata met het admin-account.
+Het e-mailadres en het wachtwoord van dat account staan in `~/.config/srdp-hhs/openmetadata.secrets`.
+De sensor `hhs_hr_openmetadata_sensor` stuurt de lineage naar OpenMetadata als `OPENMETADATA_ENABLED` op `true` staat.
+Het image ondertekent zijn tokens met een publiek bekende sleutel, wat de demo alleen accepteert omdat de route achter de SRDP-login zit en de data synthetisch is.
+
+### Aanzetten
+
+Begin met een draaiende HHs-stack.
+Zorg dat Docker minstens 3 GB vrij geheugen heeft naast die stack.
+
+1. Zet het profiel en de secrets in `deploy/docker/.env` met `just hhs-openmetadata-env`.
+   Het recept laat `OPENMETADATA_ENABLED` op `false` staan.
+2. Registreer de callback van `openmetadata.<domein>` in Zitadel met `just docker-oidc`.
+   Doe dit één keer.
+   Het recept leest de host uit `hhs-openmetadata.yml` en maakt oauth2-proxy zonder de HHs-override opnieuw aan.
+3. Start de stack opnieuw met `just hhs-up -d`.
+   oauth2-proxy krijgt daarmee de HHs-override terug.
+   Wacht tot de keten minstens één keer gedraaid heeft, zodat de tabellen bestaan.
+4. Vervang het admin-wachtwoord en vul de catalogus met `just hhs-openmetadata-setup`.
+5. Zet de sensor aan met `just hhs-openmetadata-env sensor=on`.
+6. Start de stack opnieuw met `just hhs-up -d`, zodat `dagster-code-hhs` de sensor laadt.
+7. Controleer de catalogus en de lineage met `just hhs-check-openmetadata`.
+
+`just hhs-openmetadata-stop` en `just hhs-openmetadata-start` stoppen en starten alleen de dienst `openmetadata`.
+Daarmee controleer je dat de keten ook zonder OpenMetadata slaagt.
+
+### Uitzetten
+
+1. Haal het profiel en de sensor uit `.env` met `just hhs-openmetadata-env off`.
+2. Stop en verwijder de vier OpenMetadata-containers met `just hhs-openmetadata-remove`.
+   Het recept zet het profiel zelf aan, want Compose slaat een inactief profiel over.
+   De volumes met de catalogus blijven staan.
+3. Start de stack opnieuw met `just hhs-up -d`, zodat `dagster-code-hhs` de sensor niet meer laadt.
+
 ## Bekende valkuilen
 
 ### Verbindingspool vol

@@ -13,7 +13,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OVHCLOUD_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
 GITOPS_CLUSTERS = REPO_ROOT / "deploy" / "gitops" / "clusters"
-FLUX_LEAF = GITOPS_CLUSTERS / "ovhcloud" / "prod"
+FLUX_LEAF = GITOPS_CLUSTERS / "ovhcloud" / "demo"
 
 
 def test_flux_leaf_holds_only_platform_base() -> None:
@@ -79,7 +79,7 @@ def test_local_stack_files_are_ignored(local_file: str) -> None:
 
 
 READER_ACTIONS = {"s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"}
-SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig")
+SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig|token|password")
 
 
 def policy_actions(policy: str) -> set[str]:
@@ -111,8 +111,15 @@ def test_ducklake_reader_policy_is_read_only() -> None:
 
 @pytest.mark.parametrize(
     "stack",
-    [OVHCLOUD_DIR, OVHCLOUD_DIR / "bootstrap", OVHCLOUD_DIR / "iceberg-spike", OVHCLOUD_DIR / "pad-c" / "hub"],
-    ids=["main", "bootstrap", "iceberg-spike", "padc-hub"],
+    [
+        OVHCLOUD_DIR,
+        OVHCLOUD_DIR / "bootstrap",
+        OVHCLOUD_DIR / "iceberg-spike",
+        OVHCLOUD_DIR / "pad-c" / "hub",
+        *(OVHCLOUD_DIR / "pad-c" / "envs" / env for env in ("dev", "stage", "prod")),
+        OVHCLOUD_DIR / "pad-c" / "access",
+    ],
+    ids=["main", "bootstrap", "iceberg-spike", "padc-hub", "pad-c-dev", "pad-c-stage", "pad-c-prod", "pad-c-access"],
 )
 def test_secret_outputs_are_sensitive(stack: Path) -> None:
     """Every output with key, secret or kubeconfig in its name has sensitive = true."""
