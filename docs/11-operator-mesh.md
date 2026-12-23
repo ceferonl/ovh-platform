@@ -140,6 +140,7 @@ A hub plan with `routed = true` and no key file fails on purpose.
 2. Run `just padc-mesh-key <env>`.
    Run `just padc-hub-apply` after you check the plan.
 3. Apply `pad-c/envs/<env>` with `TF_VAR_mesh_router=true`.
+   Then run `just padc-secrets <env>`, because the hub reads `mesh/routes`.
 4. Set `routed = true` for the environment and apply the hub again.
 
 Run `just padc-access <env>` first.
@@ -147,12 +148,13 @@ It writes `TF_VAR_okms_id` to `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
 
 ## Order after path D
 
-The environment writes the address of the integration API to `mesh/routes`, and the hub reads only `mesh/routes`.
+`just padc-secrets <env>` writes the address of the integration API to `mesh/routes`, and the hub reads only `mesh/routes`.
 After path D, apply the roots in this order.
 
 1. `pad-d/envs/<env>`.
 2. Set `TF_VAR_integration_api=true` and apply `pad-c/envs/<env>`.
-3. `hub/`.
+3. Run `just padc-secrets <env>`.
+4. `hub/`.
 
 ## Break-glass
 

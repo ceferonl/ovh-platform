@@ -48,8 +48,8 @@ De tijden zijn het geplande begin van de stap.
 | Stap | Begin | Duur | Titel | Usecase | Wacht op |
 |---|---|---|---|---|---|
 | **TL** | **0:00** | **5:00** | **Toelichting** | | |
-| TL-1 | 0:00 | 2:00 | De keten in één plaat | alle | #144 voor de presentatie |
-| TL-2 | 2:00 | 3:00 | Bouwblokken, open source en wat de demo niet dekt | alle | #144 voor de presentatie |
+| TL-1 | 0:00 | 2:00 | De keten in één plaat | alle | |
+| TL-2 | 2:00 | 3:00 | Bouwblokken, open source en wat de demo niet dekt | alle | |
 | **DP** | **5:00** | **10:00** | **Dataplatform** | | |
 | DP-1 | 5:00 | 1:00 | Beginstand: fte 0,6 | 1 | |
 | DP-2 | 6:00 | 1:00 | De bronwijziging | 1 | |
@@ -226,9 +226,7 @@ De regels voor de terugval zijn deze.
 2. Voer daarna de terugval uit de tabel uit en ga door naar de volgende stap.
 3. Faalt ook de terugval, dan toont de presentator het stapbeeld.
    Dat is een schermafbeelding met de naam `<stap-id>.png` uit de laatste doorloop waarin die stap slaagde.
-4. Valt de hele stack weg, dan toont de presentator de opname van #144 en daarna de stapbeelden van de rest.
-
-Zolang #144 open is, toont de presentator bij een wegvallende stack alleen de stapbeelden.
+4. Valt de hele stack weg, dan toont de presentator de opname op slide 17 van de presentatie (anker `#/opname`, zie [Opname en presentatie](opname.md)) en daarna de stapbeelden van de rest.
 
 De stapbeelden staan buiten de repo, op de machine van de presentator.
 Ze bevatten geen tokens en geen inlogschermen.
@@ -246,27 +244,20 @@ De functie `stap` schrijft de tijd naar het logbestand van de terminal.
 | Veld | Inhoud |
 |---|---|
 | Tijd | 0:00 tot 2:00 |
-| Scherm of commando | Presentatie van #144 |
+| Scherm of commando | De presentatie, slide 2 tot en met 9 ([Opname en presentatie](opname.md)) |
 | Wat de kijker ziet | De keten van bron tot levering, met contract `100042-1` als rode draad |
 | Wat de presentator zegt | Wij volgen één wijziging door de hele keten. Het contract van medewerker 100042 gaat van 0,6 naar 1,0 fte. |
 | Terugval | De tabel van [De bronwijziging per stap](#de-bronwijziging-per-stap) |
-| Wacht op | #144 voor de presentatie |
 
 #### TL-2 Bouwblokken, open source en wat de demo niet dekt
 
 | Veld | Inhoud |
 |---|---|
 | Tijd | 2:00 tot 5:00 |
-| Scherm of commando | Presentatie van #144 |
+| Scherm of commando | De presentatie, slide 10 en 11 ([Opname en presentatie](opname.md)) |
 | Wat de kijker ziet | De bouwblokken per usecase en de grenzen van de demo |
 | Wat de presentator zegt | De bouwblokken staan in de volgorde waarin de wijziging erlangs komt. Ik zeg ook wat de demo niet toont, zodat niemand dat verwacht. |
 | Terugval | De tabel van [Bouwblokken per usecase](#bouwblokken-per-usecase) |
-| Wacht op | #144 voor de presentatie |
-
-#144 wacht op dit draaiboek, dus de presentatie bestaat nog niet bij de eerste doorloop.
-Zolang #144 open is, zijn de tabel van de bronwijziging en de tabel van de bouwblokken het gewone scherm van TL-1 en TL-2.
-Ze tellen dan niet als terugval.
-Zo kunnen de doorloop en de uitkomst slagen zonder #144.
 
 ### Dataplatform (DP)
 

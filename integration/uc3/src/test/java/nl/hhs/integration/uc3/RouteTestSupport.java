@@ -9,11 +9,16 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.apache.camel.CamelConfiguration;
+import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.Processor;
 import org.apache.camel.component.kafka.KafkaConstants;
 import org.apache.camel.component.kafka.consumer.KafkaManualCommit;
+import org.apache.camel.component.micrometer.MicrometerComponent;
 import org.apache.camel.component.mock.MockEndpoint;
 import org.apache.camel.spi.Registry;
 import org.apache.camel.support.processor.idempotent.MemoryIdempotentRepository;
@@ -34,7 +39,13 @@ abstract class RouteTestSupport extends CamelMainTestSupport {
       + "p-100042,100042,Anna,van,Dijk,Anna van Dijk,1.0\r\n";
 
   /** Replaces Uc3Configuration, because Camel Main rejects an empty list of configuration classes. */
-  public static final class NoConfiguration implements CamelConfiguration {}
+  public static final class NoConfiguration implements CamelConfiguration {
+
+    @Override
+    public void configure(CamelContext context) throws Exception {
+      context.addStartupListener(new Uc3Meters());
+    }
+  }
 
   final FakeDeliveryStore store = new FakeDeliveryStore();
   final FakePersonSource persons = new FakePersonSource(List.of(PERSON));
@@ -56,6 +67,7 @@ abstract class RouteTestSupport extends CamelMainTestSupport {
     overrides.put("camel.main.configuration-classes", NoConfiguration.class.getName());
     overrides.put("camel.main.routes-include-pattern", routeFiles());
     overrides.put(input().getKey(), input().getValue());
+    overrides.put("camel.management.enabled", "false");
     overrides.put("uc3.dlt.uri", "mock:dlt");
     overrides.put("uc3.delivered.uri", "mock:delivered");
     overrides.put("uc3.sftp.uri", "mock:sftp");
@@ -74,6 +86,25 @@ abstract class RouteTestSupport extends CamelMainTestSupport {
     registry.bind("goldEventReader", new GoldEventReader());
     registry.bind("deadLetterHeaders", new DeadLetterHeaders());
     registry.bind("redeliveryCounter", new RedeliveryCounter());
+  }
+
+  /** Returns the registry that the micrometer component fills, as /observe/metrics serves it. */
+  MeterRegistry meters() {
+    return context.getComponent("micrometer", MicrometerComponent.class).getMetricsRegistry();
+  }
+
+  /** Returns the counter value for the name and outcome tag; a missing meter counts as 0. */
+  double count(String name, String outcome) {
+    var search = meters().find(name);
+    if (outcome != null) {
+      search = search.tag("outcome", outcome);
+    }
+    return search.counters().stream().mapToDouble(Counter::count).sum();
+  }
+
+  /** Returns the number of recorded delivery durations; a missing timer counts as 0. */
+  long timerCount() {
+    return meters().find("uc3.delivery.duration").timers().stream().mapToLong(Timer::count).sum();
   }
 
   MockEndpoint sftp() {

@@ -41,6 +41,16 @@ class ApplicationPropertiesTest {
     assertEquals("RECONNECT", load().getProperty("camel.component.kafka.poll-on-error"));
   }
 
+  /** The management server serves Prometheus metrics on port 9876. */
+  @Test
+  void managementServesMetrics() throws Exception {
+    var properties = load();
+    assertEquals("true", properties.getProperty("camel.management.enabled"));
+    assertEquals("9876", properties.getProperty("camel.management.port"));
+    assertEquals("true", properties.getProperty("camel.management.metrics-enabled"));
+    assertEquals("true", properties.getProperty("camel.metrics.enabled"));
+  }
+
   /** The database URL is a property with the Compose host as default. */
   @Test
   void databaseUrlIsAProperty() throws Exception {
