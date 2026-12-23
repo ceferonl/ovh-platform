@@ -1000,3 +1000,16 @@ def test_om_cli_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     assert (tmp_path / ".config/srdp-hhs/openmetadata.secrets").exists()
     assert not (work / "~").exists()
+
+
+def test_zitadel_admin_api_uses_admin_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The admin caller targets the admin/v1 service on auth.<domain>."""
+    seen: list[tuple[str, str, str]] = []
+
+    def fake_api(base: str, token: str, service: str) -> str:
+        seen.append((base, token, service))
+        return "caller"
+
+    monkeypatch.setattr(local_secrets, "_zitadel_api", fake_api)
+    assert local_secrets.zitadel_admin_api("dev.example", "pat") == "caller"
+    assert seen == [("https://auth.dev.example", "pat", "admin/v1")]

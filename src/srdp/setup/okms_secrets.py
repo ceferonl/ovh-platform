@@ -22,7 +22,7 @@ from http.client import HTTPResponse
 from pathlib import Path
 from typing import Protocol
 
-from srdp.setup.local_secrets import LocalSecret, load_secrets
+from srdp.setup.local_secrets import LocalSecret, env_value, load_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -167,17 +167,19 @@ def read_entra_files(entra_file: Path, user_file: Path) -> dict[str, str]:
         ValueError: If a file does not exist, or a key is missing or empty. The message names the file
             and the key only.
     """
-    values: dict[str, str] = {}
-    for field, key in ENTRA_FIELDS.items():
-        path = user_file if key == ENTRA_USER_KEY else entra_file
+    for path in (entra_file, user_file):
         if not path.is_file():
             msg = f"{path} missing"
             raise ValueError(msg)
-        lines = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
-        if not lines.get(key, "").strip():
+    texts = {entra_file: entra_file.read_text(), user_file: user_file.read_text()}
+    values: dict[str, str] = {}
+    for field, key in ENTRA_FIELDS.items():
+        path = user_file if key == ENTRA_USER_KEY else entra_file
+        value = env_value(texts[path], key)
+        if not value or not value.strip():
             msg = f"{key} missing in {path}"
             raise ValueError(msg)
-        values[field] = lines[key].strip()
+        values[field] = value.strip()
     return values
 
 

@@ -386,6 +386,26 @@ def test_entra_files_give_all_fields(tmp_path: Path) -> None:
     assert read_entra_files(*_entra_files(tmp_path)) == ENTRA
 
 
+def test_entra_quoted_value_loses_quotes(tmp_path: Path) -> None:
+    """A quoted ENTRA_USER_HR_DEMO is stored without its quotes."""
+    values = read_entra_files(*_entra_files(tmp_path, 'ENTRA_USER_HR_DEMO="hr-demo@tenant.test"\n'))
+    assert values["hr-demo-user"] == "hr-demo@tenant.test"
+
+
+def test_main_rejects_missing_entra_file_before_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A missing entra.secrets raises with its name before main asks for a token."""
+    dns_file = tmp_path / "dns.secrets"
+    dns_file.write_text("DNS_DEV_CLIENT_ID=dev-id\nDNS_DEV_CLIENT_SECRET=dev-secret\n")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(TOFU)))
+    calls: list[object] = []
+    monkeypatch.setattr(okms_secrets, "fetch_token", lambda *args: calls.append(args) or "token")
+    user_file = tmp_path / "entra-user.secrets"
+    user_file.write_text("ENTRA_USER_HR_DEMO=hr-demo@tenant.test\n")
+    with pytest.raises(ValueError, match="entra.secrets missing"):
+        okms_secrets.main(["dev", str(dns_file), str(tmp_path / "entra.secrets"), str(user_file)])
+    assert calls == []
+
+
 def test_entra_empty_key_names_key(tmp_path: Path) -> None:
     """An empty ENTRA_USER_HR_DEMO raises with the key and no secret value."""
     with pytest.raises(ValueError, match="ENTRA_USER_HR_DEMO") as err:

@@ -171,6 +171,7 @@ def test_main_sets_entra_idp(edges: None, monkeypatch: pytest.MonkeyPatch, idp_c
     assert admin == ("admin", "dev.example", "pat")
     assert "ENTRA_CLIENT_SECRET_ZITADEL=s3cr3t" in text
     assert "ENTRA_TENANT_ID=t1" in text
+    assert "ENTRA_CLIENT_ID_ZITADEL=e1" in text
 
 
 def test_main_passes_entra_user(
