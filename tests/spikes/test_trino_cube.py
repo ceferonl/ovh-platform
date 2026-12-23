@@ -10,16 +10,31 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator, Mapping
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import duckdb
 import polars as pl
+import psycopg2
 import pytest
 from pyarrow import fs
 from pydantic import BaseModel, SecretStr
-from tests.spikes.test_cube_core import SpikeTables, build_tables
+from tests.spikes.test_cube_core import (
+    SQL_API_DATABASE,
+    SQL_API_PORT,
+    TOTAL_KEY,
+    TOTAL_QUERY,
+    WORKFORCE_QUERY,
+    SpikeTables,
+    UnitFigures,
+    build_tables,
+    compare_figures,
+    cube_rows,
+    to_fte,
+)
 
 from etl.platinum import build_fte_per_ou
 
@@ -617,3 +632,100 @@ def test_history_differs_from_now() -> None:
 def test_trino_reads_hr_tables(lake: tuple[SpikeTables, Snapshots], table: str, rows: int) -> None:
     """Trino counts the current rows that DuckDB wrote as Iceberg through Lakekeeper."""
     assert trino_sql(f"SELECT count(*) FROM iceberg.{table}") == [[str(rows)]]
+
+
+def sql_api(query: str) -> list[tuple[object, ...]]:
+    """Run a query on the Cube SQL API with psycopg2 from the host, as the SQL user of the spike.
+
+    Args:
+        query: SQL for the SQL API.
+
+    Returns:
+        All result rows.
+    """
+    secrets = read_env_file(SECRETS_FILE)
+    conn = psycopg2.connect(
+        host=LOOPBACK,
+        port=published_port("cube", SQL_API_PORT),
+        dbname=SQL_API_DATABASE,
+        user=secrets["TRINO_SPIKE_SQL_USER"],
+        password=secrets["TRINO_SPIKE_SQL_PASSWORD"],
+    )
+    with closing(conn):
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(query)
+            return cur.fetchall()
+
+
+def sql_unit_rows(query: str) -> list[tuple[str, int | None, float | Decimal | None]]:
+    """Run a query on the Cube SQL API that gives unit, active employees and total FTE.
+
+    Args:
+        query: SQL for the SQL API.
+
+    Returns:
+        One tuple per result row.
+    """
+    return cast("list[tuple[str, int | None, float | Decimal | None]]", sql_api(query))
+
+
+def sql_total_rows(query: str) -> list[tuple[int | None, float | Decimal | None]]:
+    """Run a query on the Cube SQL API that gives active employees and total FTE without a unit.
+
+    Args:
+        query: SQL for the SQL API.
+
+    Returns:
+        One tuple per result row.
+    """
+    return cast("list[tuple[int | None, float | Decimal | None]]", sql_api(query))
+
+
+def read_platinum_trino() -> dict[str, UnitFigures]:
+    """Read platinum.fte_per_ou through Trino.
+
+    Returns:
+        Figures per unit, with the FTE rounded to four decimals.
+    """
+    rows = trino_sql(f"SELECT org_unit_id, active_employees, total_fte FROM iceberg.{PLATINUM_SCHEMA}.fte_per_ou")
+    return {unit: UnitFigures(int(count), to_fte(Decimal(fte))) for unit, count, fte in rows}
+
+
+def figures_text(figures: UnitFigures | None) -> str:
+    """Return the figures of one unit as text for the log.
+
+    Args:
+        figures: The figures, or None when the side has no row for the unit.
+
+    Returns:
+        ``<employees> <fte>``, or ``-`` without figures.
+    """
+    return "-" if figures is None else f"{figures.active_employees} {figures.total_fte}"
+
+
+def log_unit_table(platinum: Mapping[str, UnitFigures], cube: Mapping[str, UnitFigures]) -> None:
+    """Log one line per unit with the platinum and the Cube figures.
+
+    Args:
+        platinum: Figures per unit from platinum.
+        cube: Figures per unit from the Cube SQL API.
+    """
+    logger.info("unit | platinum employees fte | Cube employees fte")
+    for unit in sorted(set(platinum) | set(cube)):
+        logger.info("%s | %s | %s", unit, figures_text(platinum.get(unit)), figures_text(cube.get(unit)))
+
+
+def test_units_equal_platinum(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """MEASURE per unit through Trino gives the platinum figures for all 21 units."""
+    platinum = read_platinum_trino()
+    cube = cube_rows(sql_unit_rows(WORKFORCE_QUERY))
+    log_unit_table(platinum, cube)
+    assert len(platinum) == 21
+    assert compare_figures(platinum, cube) == []
+
+
+def test_total_equals_root(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """The query without a unit gives 186 employees and 143.2000 FTE."""
+    total = cube_rows((TOTAL_KEY, count, fte) for count, fte in sql_total_rows(TOTAL_QUERY))
+    assert total == {TOTAL_KEY: UnitFigures(186, Decimal("143.2000"))}
