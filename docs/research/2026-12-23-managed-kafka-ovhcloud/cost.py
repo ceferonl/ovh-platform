@@ -6,15 +6,14 @@ Reads a JSON list of resources from stdin and prints the cost per resource.
 """
 
 import json
-import math
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-SECONDS_PER_HOUR = 3600
+HOUR = timedelta(hours=1)
 CENT = Decimal("0.01")
 WARN_LEVELS = (Decimal(50), Decimal(100))
 
@@ -37,6 +36,12 @@ class Resource(BaseModel):
     flavor: str
     nodes: int = Field(ge=1)
     created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def assume_utc(cls, value: datetime) -> datetime:
+        """Treat a creation time without offset as UTC."""
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 class CostLine(BaseModel):
@@ -64,7 +69,7 @@ def hours_billed(created_at: datetime, now: datetime) -> int:
     Returns:
         The number of started hours.
     """
-    return max(1, math.ceil((now - created_at).total_seconds() / SECONDS_PER_HOUR))
+    return max(1, -((created_at - now) // HOUR))
 
 
 def estimate(resources: list[Resource], now: datetime, prices: dict[tuple[str, str, str], Decimal]) -> CostEstimate:

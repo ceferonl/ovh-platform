@@ -43,6 +43,24 @@ def test_cost_bills_at_least_one_hour(cost) -> None:
     assert cost.hours_billed(NOW, NOW) == 1
 
 
+@pytest.mark.parametrize(("minutes", "hours"), [(60, 1), (61, 2), (119, 2), (120, 2), (121, 3)])
+def test_hours_billed_boundaries(cost, minutes: int, hours: int) -> None:
+    """Started hours round up at the exact hour boundary."""
+    assert cost.hours_billed(NOW - timedelta(minutes=minutes), NOW) == hours
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    ["2026-12-23T10:00:00", "2026-12-23T10:00:00Z", "2026-12-23T11:00:00+01:00", "2026-12-23T10:00:00.000+00:00"],
+)
+def test_created_at_offset_forms_parse(cost, stamp: str) -> None:
+    """Naive, Z and +01:00 creation times all mean 10:00 UTC and cost 2 hours."""
+    r = cost.Resource.model_validate(
+        {"kind": "kafka", "plan": "production", "flavor": "b3-8", "nodes": 1, "created_at": stamp}
+    )
+    assert cost.hours_billed(r.created_at, NOW) == 2
+
+
 def test_cost_unknown_price_raises(cost) -> None:
     """A resource without a price raises ValueError that names its key."""
     r = cost.Resource(kind="postgresql", plan="essential", flavor="db1-4", nodes=1, created_at=NOW)
