@@ -112,7 +112,16 @@ def test_dns_key_identity_is_its_client() -> None:
     assert re.search(r"identities\s*=\s*\[ovh_me_api_oauth2_client\.dns\[each\.key\]\.identity\]", keys)
 
 
-HUB_VARIABLES = {"OVH_ENDPOINT", "OVH_CLIENT_ID", "OVH_CLIENT_SECRET"}
+HUB_VARIABLES = {
+    "OVH_ENDPOINT",
+    "OVH_CLIENT_ID",
+    "OVH_CLIENT_SECRET",
+    "TF_VAR_hub_service_name",
+    "TF_VAR_operator_ssh_cidr",
+    "TF_VAR_operator_ssh_public_key",
+    "TF_VAR_operators",
+    "TF_VAR_environments",
+}
 
 
 def run_just(*args: str) -> str:
@@ -127,11 +136,13 @@ def run_just(*args: str) -> str:
 
 
 def test_hub_secrets_example_has_placeholders() -> None:
-    """The hub operator file needs only the three provider variables, as CHANGE_ME_ values."""
+    """The hub operator file exports the provider and hub variables, as CHANGE_ME_ values."""
     text = (HUB_DIR / "secrets.sh.example").read_text()
-    exports = dict(re.findall(r'^export (\w+)="([^"]*)"$', text, re.MULTILINE))
+    exports = dict(re.findall(r"^export (\w+)=(\"[^\"]*\"|'[^']*')$", text, re.MULTILINE))
     assert set(exports) == HUB_VARIABLES
-    assert all(PLACEHOLDER.fullmatch(value) for value in exports.values()), exports
+    assert all(PLACEHOLDER.search(value) for value in exports.values()), exports
+    assignments = re.findall(r"^\s*(\w+)=", text, re.MULTILINE)
+    assert not assignments, assignments
 
 
 def test_hub_plan_state_is_private() -> None:
@@ -226,3 +237,54 @@ def test_key_check_keeps_secrets_out_of_argv() -> None:
     argv_credential = r"(-H|--header|-u|--user|-d|--data\S*)\s+[\"']?(Authorization|client_secret|client_id)[^\n]*\$"
     assert not re.search(argv_credential, shown)
     assert "set -x" not in shown
+
+
+def run_hub_tofu(*args: str) -> subprocess.CompletedProcess[str]:
+    """Initialise the hub root without backend and run one tofu command in it."""
+    tofu = shutil.which("tofu")
+    if tofu is None:
+        pytest.skip("needs tofu")
+    # Fixed argv, no shell: every argument comes from this test module.
+    init = subprocess.run(  # noqa: S603
+        [tofu, f"-chdir={HUB_DIR}", "init", "-backend=false", "-input=false"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert init.returncode == 0, init.stderr
+    # Fixed argv, no shell: every argument comes from this test module.
+    return subprocess.run(  # noqa: S603
+        [tofu, f"-chdir={HUB_DIR}", *args], capture_output=True, text=True, check=False
+    )
+
+
+def test_hub_mesh_tests_pass() -> None:
+    """ACL, auto-approvers, tag owners, records, ports, cloud-init and config hold."""
+    result = run_hub_tofu("test")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b7 passed\b", result.stdout)
+
+
+def test_hub_validates() -> None:
+    """The hub root initialises without backend and validates."""
+    result = run_hub_tofu("validate")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_headscale_is_pinned() -> None:
+    """Cloud-init checks the Headscale package against a version and sha256 from locals."""
+    mesh = (HUB_DIR / "mesh.tf").read_text()
+    template = (HUB_DIR / "templates" / "cloud-init.yaml.tftpl").read_text()
+    assert re.search(r'headscale_version\s*=\s*"\d+\.\d+\.\d+"', mesh)
+    assert re.search(r'headscale_sha256\s*=\s*"[0-9a-f]{64}"', mesh)
+    assert re.search(
+        r"\$\{headscale_sha256\}\s+headscale_\$\{headscale_version\}_linux_amd64\.deb.*sha256sum -c", template
+    )
+
+
+def test_headscale_vm_ignores_user_data() -> None:
+    """A changed cloud-init never reinstalls the Headscale VM, which holds the node database."""
+    mesh = (HUB_DIR / "mesh.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "headscale" \{.*?\n\}', mesh, re.DOTALL)
+    assert instance
+    assert re.search(r"ignore_changes\s*=\s*\[user_data\]", instance[0])
