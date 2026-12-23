@@ -464,14 +464,29 @@ def test_split_rejects_unknown_key(tmp_path: Path) -> None:
     assert result.returncode == 1
 
 
-@pytest.mark.parametrize(("line", "named"), [("MYSTERY=hunter2", "MYSTERY"), ("hunter2", "not KEY=value")])
-def test_split_error_hides_value(tmp_path: Path, line: str, named: str) -> None:
-    """A bad line 3 names the line number and the key, never the value."""
-    result, _ = split(tmp_path, f"{BOTH_OVH}{line}\n")
+@pytest.mark.parametrize(
+    ("tail", "message", "hidden"),
+    [
+        ("MYSTERY=hunter2\n", "line 3: unknown key MYSTERY", "hunter2"),
+        ("hunter2\n", "line 3: not KEY=value", "hunter2"),
+        ("aHVudGVyMg==\n", "line 3: unknown key", "aHVudGVyMg"),
+        ('TF_VAR_note="abc\nhunter2=rest"\n', "line 4: unknown key", "hunter2"),
+    ],
+)
+def test_split_error_hides_value(tmp_path: Path, tail: str, message: str, hidden: str) -> None:
+    """A bad line names its number and an uppercase key only, never a value."""
+    result, _ = split(tmp_path, f"{BOTH_OVH}{tail}")
     assert result.returncode == 1
-    assert "line 3" in result.stderr
-    assert named in result.stderr
-    assert "hunter2" not in result.stderr + result.stdout
+    assert message in result.stderr
+    assert hidden not in result.stderr + result.stdout
+
+
+def test_split_rejects_spaced_key(tmp_path: Path) -> None:
+    """A key with a space exits 1 and sends nothing of the line to plan."""
+    result, out = split(tmp_path, f"{BOTH_OVH}OVH_PLAN_X OVH_APPLY_CLIENT_SECRET=s\n")
+    assert result.returncode == 1
+    assert "line 3: not KEY=value" in result.stderr
+    assert "OVH_APPLY_CLIENT_SECRET" not in (out / "plan.secrets").read_text()
 
 
 @pytest.mark.parametrize(

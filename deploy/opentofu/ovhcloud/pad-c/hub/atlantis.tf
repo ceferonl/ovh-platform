@@ -170,6 +170,8 @@ locals {
     "sudo install -m 0700 -o root -g root /tmp/padc-split-secrets ${local.atlantis_vm_paths.padc_split}",
     "sudo visudo -cf /tmp/padc-sudoers",
     "sudo install -m 0440 -o root -g root /tmp/padc-sudoers ${local.atlantis_vm_paths.sudoers}",
+    # Older VMs kept the env secrets there, readable by atlantis.
+    "sudo rm -rf /etc/atlantis/env",
     "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/padc-run /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml /tmp/padc-split-secrets /tmp/padc-sudoers",
   ]
 

@@ -891,6 +891,11 @@ run "atlantis_secrets_only_for_atlantis" {
   }
 
   assert {
+    condition     = contains(local.atlantis_install_commands, "sudo rm -rf /etc/atlantis/env")
+    error_message = "The files install must remove /etc/atlantis/env, where older VMs kept the env secrets."
+  }
+
+  assert {
     condition = alltrue([
       for l in concat(flatten(values(local.atlantis_padc_setup_commands)), flatten(values(local.atlantis_env_install_commands))) :
       !strcontains(l, "/etc/atlantis") && !strcontains(l, "/var/lib/atlantis")

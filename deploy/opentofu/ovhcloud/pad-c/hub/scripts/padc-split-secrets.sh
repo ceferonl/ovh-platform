@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Splits the secrets file of one environment into <out>/plan.secrets and
 # <out>/apply.secrets. Usage: padc-split-secrets <source> <out>
-# An error names the line number and the key only, never a value.
+# An error names the line number and an uppercase key only, never a value.
 set -eu
 umask 077
 
@@ -27,23 +27,30 @@ while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
   entry=${line#export }
   case "$entry" in
-    OVH_PLAN_*=* | PADC_PLAN_*=*)
+    '' | '#'*) continue ;;
+    *=*) ;;
+    *[!\ ]*) fail "line $n: not KEY=value" ;;
+    *) continue ;;
+  esac
+  key=${entry%%=*}
+  case "$key" in
+    '' | [!A-Za-z_]* | *[!A-Za-z0-9_]*) fail "line $n: not KEY=value" ;;
+  esac
+  case "$key" in
+    OVH_PLAN_* | PADC_PLAN_*)
       printf '%s\n' "$line" >> "$plan"
       ;;
-    OVH_APPLY_*=* | PADC_APPLY_*=*)
+    OVH_APPLY_* | PADC_APPLY_*)
       printf '%s\n' "$line" >> "$apply"
       ;;
-    TF_VAR_*=*)
+    TF_VAR_*)
       printf '%s\n' "$line" >> "$plan"
       printf '%s\n' "$line" >> "$apply"
       ;;
-    OKMS_ID=* | OKMS_REST_ENDPOINT=* | '' | '#'*) ;;
-    *=*)
-      fail "line $n: unknown key ${entry%%=*}"
-      ;;
-    *[!\ ]*)
-      fail "line $n: not KEY=value"
-      ;;
+    OKMS_ID | OKMS_REST_ENDPOINT) ;;
+    # A key with a lowercase letter can be part of a value, such as base64.
+    *[!A-Z0-9_]*) fail "line $n: unknown key" ;;
+    *) fail "line $n: unknown key $key" ;;
   esac
 done < "$src"
 
