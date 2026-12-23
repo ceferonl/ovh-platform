@@ -8,7 +8,7 @@ import pytest
 from pydantic import JsonValue
 
 from etl import openmetadata_check
-from etl.gold_ods import ODS_IO_MANAGER_KEY
+from etl.gold_ods import ODS_IO_MANAGER_KEY, OdsIOManager
 from etl.lineage_check import ods_asset_keys
 from etl.openmetadata import OpenMetadataClient, OpenMetadataError
 from etl.openmetadata_check import (
@@ -56,9 +56,17 @@ class FakeClient(OpenMetadataClient):
         raise AssertionError(path)
 
 
+def _graph(*specs: dg.AssetsDefinition | dg.AssetSpec):
+    return dg.Definitions(assets=list(specs), resources={ODS_IO_MANAGER_KEY: OdsIOManager()}).resolve_asset_graph()
+
+
 def test_expected_holds_source_and_assets():
     """An asset key maps to its DuckLake FQN next to the three source tables."""
-    tables = expected_tables([dg.AssetKey(["platinum", "fte_per_ou"])])
+
+    @dg.asset(key=["platinum", "fte_per_ou"])
+    def fte_per_ou() -> None: ...
+
+    tables = expected_tables(_graph(fte_per_ou).asset_nodes)
     assert tables == {PLATINUM_FQN, *SOURCE_TABLES}
 
 
@@ -71,9 +79,20 @@ def test_ods_asset_is_no_expected_table():
     @dg.asset(key=["gold", "hr_employee"])
     def gold_employee() -> None: ...
 
-    tables = expected_tables([*gold_ods.keys, *gold_employee.keys], ods_asset_keys([gold_ods, gold_employee]))
+    tables = expected_tables(_graph(gold_ods, gold_employee).asset_nodes, ods_asset_keys([gold_ods, gold_employee]))
 
     assert tables == {"srdp_ducklake.ducklake.gold.hr_employee", *SOURCE_TABLES}
+
+
+def test_openmetadata_skips_external_assets():
+    """expected_tables gives no table for an external asset."""
+
+    @dg.asset(key=["gold", "hr_employee"])
+    def gold_employee() -> None: ...
+
+    graph = _graph(gold_employee, dg.AssetSpec(key=["hhs_api", "oeapi_persons"]))
+
+    assert expected_tables(graph.asset_nodes) == {"srdp_ducklake.ducklake.gold.hr_employee", *SOURCE_TABLES}
 
 
 def test_complete_catalog_gives_no_lines():

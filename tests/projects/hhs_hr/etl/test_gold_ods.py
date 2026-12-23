@@ -1,5 +1,6 @@
 """The gold_ods asset: the ODS tables, the check against Gold and a materialisation on a real Postgres."""
 
+import importlib
 import uuid
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,7 @@ from pydantic import SecretStr
 
 from etl.gold import GOLD_SCHEMA, current_rows
 from etl.gold_ods import (
+    ODS_ASSET_KEY,
     ODS_CHECK_NAME,
     ODS_DROPPED_COLUMNS,
     ODS_IO_MANAGER_KEY,
@@ -18,8 +20,10 @@ from etl.gold_ods import (
     OdsIOManager,
     make_gold_ods_asset,
     ods_check,
+    ods_lineage_metadata,
 )
 from etl.ods import OdsSettings, read_table
+from srdp.lineage.openlineage_bridge import dataset_identity
 
 if TYPE_CHECKING:
     from tests.conftest import Postgres
@@ -170,3 +174,24 @@ def test_gold_ods_check_fails_when_row_deleted(ods_settings: OdsSettings, gold_t
 
     assert not result.passed
     assert result.metadata["mismatched"].value == "employee"
+
+
+def test_gold_ods_names_its_ods_table(minimal_env) -> None:
+    """gold_ods carries the Postgres namespace and the employee table of /persons."""
+    node = importlib.reload(importlib.import_module("etl.definitions")).defs.resolve_asset_graph().get(ODS_ASSET_KEY)
+    assert dataset_identity(node) == ("postgres://postgres:5432", "ods.public.hr_employee")
+
+
+def test_ods_name_ends_with_persons_table() -> None:
+    """The ODS dataset name ends with the table that /persons reads."""
+    name = ods_lineage_metadata(OdsSettings(user="u", password=SecretStr("p")))["openlineage/name"]
+    assert name.endswith(ODS_TABLES["employee"].name)
+
+
+def test_ods_name_follows_other_host() -> None:
+    """Another ODS host gives another namespace."""
+    settings = OdsSettings(host="pg.example", port=6543, db="x", user="u", password=SecretStr("p"))
+    assert ods_lineage_metadata(settings) == {
+        "openlineage/namespace": "postgres://pg.example:6543",
+        "openlineage/name": "x.public.hr_employee",
+    }

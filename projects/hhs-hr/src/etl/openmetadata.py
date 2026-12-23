@@ -15,6 +15,7 @@ import urllib.request
 from collections.abc import Sequence
 from typing import Self
 
+import attrs
 import dagster as dg
 from openlineage.client.event_v2 import RunEvent
 from openlineage.client.serde import Serde
@@ -23,6 +24,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.lineage.openlineage_bridge import build_run_events
 
+# The key of namespaceToServiceMapping in openmetadata_setup.OPEN_LINEAGE_SETTINGS.
+DUCKLAKE_NAMESPACE = "ducklake"
 OPENMETADATA_SENSOR_NAME = "hhs_hr_openmetadata_sensor"
 ADMIN_EMAIL = "admin@open-metadata.org"
 ADMIN_USERNAME = "admin"
@@ -247,6 +250,25 @@ def batch_body(events: Sequence[RunEvent]) -> JsonValue:
     return {"events": [Serde.to_dict(event) for event in events]}
 
 
+def ducklake_datasets_only(events: Sequence[RunEvent]) -> list[RunEvent]:
+    """Drop the datasets that OpenMetadata cannot resolve from each event.
+
+    Args:
+        events: The OpenLineage events.
+
+    Returns:
+        A copy of each event with only the inputs and outputs in namespace `ducklake`.
+    """
+    return [
+        attrs.evolve(
+            event,
+            inputs=[d for d in event.inputs or [] if d.namespace == DUCKLAKE_NAMESPACE],
+            outputs=[d for d in event.outputs or [] if d.namespace == DUCKLAKE_NAMESPACE],
+        )
+        for event in events
+    ]
+
+
 def push_run_events(settings: OpenMetadataSettings, events: Sequence[RunEvent], log: logging.Logger) -> None:
     """Post the events of one run to OpenMetadata.
 
@@ -292,6 +314,6 @@ def make_openmetadata_sensor(settings: OpenMetadataSettings) -> dg.SensorDefinit
     )
     def hhs_hr_openmetadata_sensor(context: dg.RunStatusSensorContext) -> None:
         events = build_run_events(context.dagster_run, context.instance, context.repository_def)
-        push_run_events(settings, events, context.log)
+        push_run_events(settings, ducklake_datasets_only(events), context.log)
 
     return hhs_hr_openmetadata_sensor

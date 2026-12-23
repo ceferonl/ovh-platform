@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MPL-2.0
+# Replay the dead-letter topic through the delivery; a failed replay does not commit and ends the JVM.
+- routeConfiguration:
+    id: uc3-replay-errors
+    onException:
+      - onException:
+          exception:
+            - nl.hhs.integration.uc3.Uc3ConfigurationException
+          redeliveryPolicy:
+            maximumRedeliveries: 0
+    onCompletion:
+      - onCompletion:
+          onFailureOnly: true
+          steps:
+            - process:
+                ref: replayAbort
+
+- route:
+    id: uc3-replay
+    routeConfigurationId: uc3-replay-errors
+    errorHandler:
+      defaultErrorHandler:
+        useOriginalMessage: true
+        redeliveryPolicy:
+          maximumRedeliveries: 4
+          redeliveryDelay: "{{uc3.redelivery-delay}}"
+          useExponentialBackOff: true
+          backOffMultiplier: 2
+          maximumRedeliveryDelay: 16000
+          retryAttemptedLogLevel: WARN
+    from:
+      uri: "{{uc3.replay.uri}}"
+      steps:
+        - setProperty:
+            name: uc3Replay
+            constant: "true"
+        - filter:
+            simple: "${header.ce_type} == 'srdp.asset.materialized' && ${header.ce_subject} == 'gold/hr_employee'"
+            steps:
+              - idempotentConsumer:
+                  header: ce_id
+                  idempotentRepository: idempotentRepository
+                  eager: false
+                  completionEager: true
+                  steps:
+                    - process:
+                        ref: goldEventReader
+                    - to: direct:uc3-deliver
+              - filter:
+                  simple: "${exchangeProperty.CamelDuplicateMessage} == true"
+                  steps:
+                    - log: "duplicate gold event ce_id=${header.ce_id}"
+        - to: direct:uc3-commit

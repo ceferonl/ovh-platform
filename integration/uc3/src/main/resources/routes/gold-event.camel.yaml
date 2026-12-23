@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MPL-2.0
+# Read gold events, deliver each new gold/hr_employee event once, dead-letter a failed delivery, commit.
+- routeConfiguration:
+    id: uc3-gold-event-errors
+    onException:
+      - onException:
+          exception:
+            - nl.hhs.integration.uc3.Uc3ConfigurationException
+          handled:
+            constant: "true"
+          useOriginalMessage: true
+          redeliveryPolicy:
+            maximumRedeliveries: 0
+          steps:
+            - to: direct:uc3-dead
+
+- route:
+    id: uc3-gold-event
+    routeConfigurationId: uc3-gold-event-errors
+    errorHandler:
+      deadLetterChannel:
+        deadLetterUri: direct:uc3-dead
+        useOriginalMessage: true
+        deadLetterHandleNewException: false
+        onRedeliveryRef: redeliveryCounter
+        redeliveryPolicy:
+          maximumRedeliveries: 4
+          redeliveryDelay: "{{uc3.redelivery-delay}}"
+          useExponentialBackOff: true
+          backOffMultiplier: 2
+          maximumRedeliveryDelay: 16000
+          retryAttemptedLogLevel: WARN
+    from:
+      uri: "{{uc3.gold.uri}}"
+      steps:
+        - filter:
+            simple: "${header.ce_type} == 'srdp.asset.materialized' && ${header.ce_subject} == 'gold/hr_employee'"
+            steps:
+              - idempotentConsumer:
+                  header: ce_id
+                  idempotentRepository: idempotentRepository
+                  eager: false
+                  completionEager: true
+                  steps:
+                    - process:
+                        ref: goldEventReader
+                    - to: direct:uc3-deliver
+              - filter:
+                  simple: "${exchangeProperty.CamelDuplicateMessage} == true"
+                  steps:
+                    - log: "duplicate gold event ce_id=${header.ce_id}"
+        - to: direct:uc3-commit
