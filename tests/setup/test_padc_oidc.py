@@ -138,6 +138,7 @@ def test_main_creates_hhs_project_with_private_accounts(
     store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}})
     _run_main(monkeypatch, store, None)
     assert len(hhs_calls) == 1
-    _api, namespace, accounts = hhs_calls[0]
+    _api, namespace, accounts, entra_user = hhs_calls[0]
     assert namespace == "srdp"
     assert accounts == tmp_path / ".config" / "srdp-hhs" / "hhs-padc-dev-accounts"
+    assert entra_user is None
