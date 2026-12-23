@@ -26,6 +26,7 @@ logger = logging.getLogger("srdp.io.ducklake")
 
 _CATALOG = "ducklake"
 _DEFAULT_SCHEMA = "main"
+_SCHEMA_RACE_ERROR = "another transaction has created a schema with this name already"
 PG_POOL_MAX_CONNECTIONS = 64
 
 
@@ -536,10 +537,20 @@ class DuckLakeIOManager(IOManager):
     def _ensure_schema(self, schema: str) -> None:
         """Create the DuckLake schema if it does not already exist.
 
+        A step that loses the race to create the schema goes on, because the schema exists then.
+
         Args:
             schema: Schema name to create inside the ``ducklake`` catalog.
+
+        Raises:
+            duckdb.TransactionException: The commit failed on another conflict.
         """
-        self._conn.execute(f"CREATE SCHEMA IF NOT EXISTS {_CATALOG}.{schema}")
+        try:
+            self._conn.execute(f"CREATE SCHEMA IF NOT EXISTS {_CATALOG}.{schema}")
+        except duckdb.TransactionException as err:
+            if _SCHEMA_RACE_ERROR not in str(err):
+                raise
+            logger.info("Another step created schema %s first.", schema)
 
     def handle_output(self, context: OutputContext, obj: pl.DataFrame | pl.LazyFrame) -> None:
         """Write a Polars DataFrame or LazyFrame to a DuckLake table.

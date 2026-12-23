@@ -221,7 +221,7 @@ hhs-soap-events mode='follow':
 hhs-cdc-drop-slot:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
 
-# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad or cdc-demo.
+# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad, cdc-demo, cdc-update or cdc-delete.
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 

@@ -22,7 +22,17 @@ def seed_env(monkeypatch, postgres, tmp_path):
 
 def test_demo_sequence_succeeds(seed_env):
     """The demo commands in order each exit with 0."""
-    for command in ("reset", "init", "mutate-fte", "inject-bad", "fix-bad", "cdc-demo", "reset"):
+    for command in (
+        "reset",
+        "init",
+        "mutate-fte",
+        "inject-bad",
+        "fix-bad",
+        "cdc-demo",
+        "cdc-update",
+        "cdc-delete",
+        "reset",
+    ):
         assert main([command]) == 0, command
 
 

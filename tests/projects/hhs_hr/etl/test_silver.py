@@ -8,7 +8,11 @@ from tests.projects.hhs_hr.etl.conftest import tied_version, with_unit_value, wi
 
 from etl.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
 from etl.silver import (
+    EMPLOYMENT_REFERENCE_RULES,
+    EMPLOYMENT_ROW_RULES,
+    EMPLOYMENT_RULE_ORDER,
     RULE_COLUMN,
+    clean_employment_rows,
     clean_employments,
     clean_organisations,
     clean_persons,
@@ -661,3 +665,36 @@ def test_unit_tie_uses_latest_load(bronze_tables):
         assert rule == ["cost_centre_unknown"]
         heights.add(rejected.height)
     assert len(heights) == 1
+
+
+def test_employment_rule_order_is_fixed():
+    """The pad A contract rules keep their order."""
+    assert EMPLOYMENT_RULE_ORDER == (
+        "contract_id_missing",
+        "person_unknown",
+        "organisation_not_department",
+        "contract_type_unknown",
+        "fte_missing",
+        "fte_out_of_range",
+        "start_date_missing",
+        "end_before_start",
+        "end_date_missing",
+        "cost_centre_unknown",
+    )
+    assert set(EMPLOYMENT_RULE_ORDER) == set(EMPLOYMENT_ROW_RULES) | set(EMPLOYMENT_REFERENCE_RULES)
+    assert not set(EMPLOYMENT_ROW_RULES) & set(EMPLOYMENT_REFERENCE_RULES)
+
+
+def test_row_rules_skip_references(bronze_tables):
+    """A contract of an unknown employee passes clean_employment_rows."""
+    contracts = _contracts_with(bronze_tables, employee_id=["999999"])
+    split = clean_employment_rows(contracts)
+    assert split.rejected.is_empty()
+    assert split.valid.height == contracts.height
+
+
+def test_unknown_person_wins_over_empty_fte(bronze_tables):
+    """An unknown employee with an empty fte gets person_unknown."""
+    contracts = _contracts_with(bronze_tables, employee_id=["999999"], fte=[None])
+    split = _clean_employments(bronze_tables, contracts)
+    assert split.rejected[RULE_COLUMN].to_list() == ["person_unknown"]

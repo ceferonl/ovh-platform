@@ -253,8 +253,8 @@ services:
       retries: 10
       start_period: 120s
     restart: on-failure
-    # No depends_on on kafka, as in docker-compose.hhs.yml: a Kafka failure stays visible
-    # here and in the CDC job, and does not stop the rest of the demo.
+    # No depends_on on kafka, so a Kafka failure stays visible. In pad D that failure makes
+    # the chain job fail, while the API keeps serving the last state from the ODS.
     depends_on:
       hr-source:
         condition: service_healthy

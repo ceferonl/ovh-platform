@@ -8,8 +8,6 @@ from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 
 from etl.freshness import FRESHNESS_SENSOR_NAME
 from etl.orchestration import (
-    CDC_JOB_NAME,
-    CDC_SCHEDULE_NAME,
     CHAIN_JOB_NAME,
     CHAIN_SCHEDULE_NAME,
     RUN_FAILURE_SENSOR_NAME,
@@ -47,44 +45,21 @@ def test_job_selects_chain_without_freshness(minimal_env):
     assert job.asset_layer.asset_graph.asset_check_keys == set(graph.asset_check_keys) - freshness
 
 
-def test_chain_job_leaves_out_cdc(cdc_env):
-    """With the CDC assets loaded, the chain job leaves them out and the CDC job selects only them."""
+def test_chain_job_runs_cdc_in_pad_d(cdc_env):
+    """In pad D the chain job selects every asset, also the six CDC assets."""
     defs = _load_defs()
     graph = defs.resolve_asset_graph()
-    cdc_keys = {key for key in graph.get_all_asset_keys() if "hr_cdc_" in key.path[-1]}
-    assert len(cdc_keys) == 6
-    chain = defs.resolve_job_def(CHAIN_JOB_NAME).asset_layer.selected_asset_keys
-    assert chain == set(graph.get_all_asset_keys()) - cdc_keys
-    assert defs.resolve_job_def(CDC_JOB_NAME).asset_layer.selected_asset_keys == cdc_keys
+    assert len({key for key in graph.get_all_asset_keys() if "hr_cdc_" in key.path[-1]}) == 6
+    assert defs.resolve_job_def(CHAIN_JOB_NAME).asset_layer.selected_asset_keys == set(graph.get_all_asset_keys())
 
 
-def test_cdc_schedule_runs_every_ten_minutes(cdc_env):
-    """The CDC schedule runs by default every ten minutes, and only with the CDC assets."""
-    schedule = _load_defs().resolve_schedule_def(CDC_SCHEDULE_NAME)
-    assert schedule.cron_schedule == "*/10 * * * *"
-    assert schedule.default_status == dg.DefaultScheduleStatus.RUNNING
-
-
-def test_no_cdc_schedule_without_broker(minimal_env):
-    """Without HR_CDC_BOOTSTRAP_SERVERS there is no CDC job and no CDC schedule."""
+@pytest.mark.parametrize("env", ["minimal_env", "cdc_env"])
+def test_one_job_and_schedule_per_path(env, request):
+    """Each path has exactly the chain job and the chain schedule."""
+    request.getfixturevalue(env)
     defs = _load_defs()
-    assert not any(schedule.name == CDC_SCHEDULE_NAME for schedule in defs.schedules or [])
-    assert not any(job.name == CDC_JOB_NAME for job in defs.jobs or [])
-
-
-def test_cdc_schedule_skips_while_run_active(cdc_env):
-    """With an active CDC run the CDC schedule returns a SkipReason that names it."""
-    defs = _load_defs()
-    with dg.instance_for_test() as instance:
-        run = instance.create_run_for_job(
-            job_def=defs.resolve_job_def(CDC_JOB_NAME),
-            status=dg.DagsterRunStatus.STARTED,
-            remote_job_origin=_remote_job_origin(CDC_JOB_NAME),
-        )
-        result = defs.resolve_schedule_def(CDC_SCHEDULE_NAME)(dg.build_schedule_context(instance=instance))
-
-    assert isinstance(result, dg.SkipReason)
-    assert run.run_id in result.skip_message
+    assert [job.name for job in defs.jobs or []] == [CHAIN_JOB_NAME]
+    assert [schedule.name for schedule in defs.schedules or []] == [CHAIN_SCHEDULE_NAME]
 
 
 def test_schedule_and_sensor_run_by_default(minimal_env):

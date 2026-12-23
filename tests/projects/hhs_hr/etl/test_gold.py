@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import dagster as dg
 import polars as pl
+from polars.testing import assert_frame_equal
 from tests.projects.hhs_hr.etl.conftest import tied_version, with_unit_value, with_version
 
 from etl.gold import (
@@ -16,7 +17,7 @@ from etl.gold import (
     status_check,
     tree_check,
 )
-from etl.silver import add_validity, clean_employments, clean_organisations, clean_persons
+from etl.silver import DELETED_AT_COLUMN, add_validity, clean_employments, clean_organisations, clean_persons
 from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import REFERENCE_DATE
 
@@ -417,3 +418,55 @@ def test_history_rows_carry_no_derivations(bronze_tables, silver_tables):
     assert rows["valid_to"][0] == AFTER_SEED
     assert rows["valid_from"][0] < AFTER_SEED
     assert status_check(employees).passed is True
+
+
+def test_validity_closes_on_deleted_at(silver_tables):
+    """A version with deleted_at ends there and is not current."""
+    persons = silver_tables.persons.head(2).with_columns(
+        pl.when(pl.int_range(pl.len()) == 0).then(pl.col("modified_at") + timedelta(days=1)).alias(DELETED_AT_COLUMN)
+    )
+    first = persons.row(0, named=True)
+    result = add_validity(persons, "personId")
+    closed = result.filter(pl.col("personId") == first["personId"]).row(0, named=True)
+    assert closed["valid_to"] == first["modified_at"] + timedelta(days=1)
+    assert closed["is_current"] is False
+
+
+def test_validity_same_without_deletions(silver_tables):
+    """An all-null deleted_at gives the result without the column."""
+    plain = add_validity(silver_tables.employments, "employment_id")
+    nulls = silver_tables.employments.with_columns(
+        pl.lit(None, dtype=pl.Datetime("us", "UTC")).alias(DELETED_AT_COLUMN)
+    )
+    assert_frame_equal(add_validity(nulls, "employment_id").drop(DELETED_AT_COLUMN), plain)
+
+
+def test_modified_at_counts_contract_end(silver_tables):
+    """An employee's modified_at includes the valid_to of his contract versions."""
+    closed_at = AFTER_SEED + timedelta(days=1)
+    employments = silver_tables.employments.with_columns(
+        pl.when(pl.col("employment_id") == "100042-1")
+        .then(pl.lit(closed_at, dtype=pl.Datetime("us", "UTC")))
+        .alias(DELETED_AT_COLUMN)
+    )
+    contracts = build_contracts(employments, silver_tables.persons, silver_tables.organisations)
+    assert contracts.filter(pl.col("contract_id") == "100042-1")["valid_to"].to_list() == [closed_at]
+    organisations = build_organisations(silver_tables.organisations)
+    employees = build_employees(silver_tables.persons, contracts, organisations, REFERENCE_DATE)
+    assert _employee(employees, "100042")["modified_at"] == closed_at
+
+
+def test_pad_a_modified_at_with_versions(bronze_tables, silver_tables):
+    """With three versions of one contract, valid_to adds nothing in pad A."""
+    bronze = with_version(bronze_tables.contracts, "contract_id", "100042-1", {"fte": Decimal("1.0")}, AFTER_SEED)
+    bronze = with_version(bronze, "contract_id", "100042-1", {"fte": Decimal("0.5")}, AFTER_SEED + timedelta(days=1))
+    employments = clean_employments(bronze, silver_tables.persons, silver_tables.organisations).valid
+    contracts = build_contracts(employments, silver_tables.persons, silver_tables.organisations)
+    assert contracts.filter(pl.col("contract_id") == "100042-1").height == 3
+    organisations = build_organisations(silver_tables.organisations)
+    employees = build_employees(silver_tables.persons, contracts, organisations, REFERENCE_DATE)
+    person_modified = silver_tables.persons.filter(pl.col("primaryCode").struct.field("code") == "100042")[
+        "modified_at"
+    ].max()
+    contract_modified = contracts.filter(pl.col("employee_id") == "100042")["modified_at"].max()
+    assert _employee(employees, "100042")["modified_at"] == max(person_modified, contract_modified)

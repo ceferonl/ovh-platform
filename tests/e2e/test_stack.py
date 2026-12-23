@@ -13,10 +13,13 @@ import polars as pl
 import pytest
 
 from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CDC_SCHEDULE_NAME, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from stack import (
     ACTIVE_RUNS,
+    ASSET_NODE,
+    CDC_OFFSETS_SCRIPT,
     CHECK_EXECUTIONS,
+    DAGSTER_CONTAINER,
     LAUNCH_RUN,
     LOCATION_RUNS,
     READ_SCRIPT,
@@ -29,13 +32,16 @@ from stack import (
     CheckExecution,
     CommandError,
     RunLimits,
+    Runner,
     StackError,
+    cdc_offsets,
     container_now,
     docker_graphql,
     docker_runner,
     read_frame,
     seed,
     stopped_schedule,
+    wait_for_cdc,
 )
 
 SETTLE = 30.0
@@ -122,17 +128,6 @@ def schedule_found(state_id: str = "sched-1") -> Mapping[str, object]:
 
 def schedule_missing() -> Mapping[str, object]:
     return {"scheduleOrError": {"__typename": "ScheduleNotFoundError"}}
-
-
-def schedule_names(graphql: "FakeGraphQL", document: str) -> list[object]:
-    """Return the schedule name of each call of a document, in call order."""
-    names: list[object] = []
-    for called, variables in graphql.calls:
-        if called == document:
-            selector = variables["selector"]
-            assert isinstance(selector, Mapping)
-            names.append(selector["scheduleName"])
-    return names
 
 
 def make_chain(graphql: FakeGraphQL, clock: FakeClock) -> Chain:
@@ -265,7 +260,7 @@ def test_wait_idle_timeout_names_run() -> None:
 
 def _schedule_graphql(log: list[str] | None = None) -> FakeGraphQL:
     graphql = FakeGraphQL(log)
-    graphql.add(SCHEDULE_ID, schedule_found("sched-1"), schedule_found("sched-2"))
+    graphql.add(SCHEDULE_ID, schedule_found())
     graphql.add(STOP_SCHEDULE, ok("stopRunningSchedule", "ScheduleStateResult"))
     graphql.add(RESET_SCHEDULE, ok("resetSchedule", "ScheduleStateResult"))
     graphql.add(ACTIVE_RUNS, runs())
@@ -281,37 +276,7 @@ def test_paused_schedule_settles_then_waits() -> None:
     with stopped_schedule(make_chain(graphql, clock)) as snapshot:
         assert snapshot == frozenset({"run-1", "run-0"})
         assert clock.sleeps == [SETTLE]
-    assert log == [
-        SCHEDULE_ID,
-        STOP_SCHEDULE,
-        SCHEDULE_ID,
-        STOP_SCHEDULE,
-        "sleep",
-        ACTIVE_RUNS,
-        LOCATION_RUNS,
-        RESET_SCHEDULE,
-        RESET_SCHEDULE,
-    ]
-
-
-def test_both_schedules_stop_and_resume() -> None:
-    """The chain schedule and the CDC schedule both stop, and both are reset."""
-    graphql = _schedule_graphql()
-    with stopped_schedule(make_chain(graphql, FakeClock())):
-        assert schedule_names(graphql, SCHEDULE_ID) == [CHAIN_SCHEDULE_NAME, CDC_SCHEDULE_NAME]
-        stopped = [variables for document, variables in graphql.calls if document == STOP_SCHEDULE]
-        assert stopped == [{"id": "sched-1"}, {"id": "sched-2"}]
-    assert sorted(map(str, schedule_names(graphql, RESET_SCHEDULE))) == [CDC_SCHEDULE_NAME, CHAIN_SCHEDULE_NAME]
-
-
-def test_missing_cdc_schedule_is_skipped() -> None:
-    """A stack without the CDC overlay has no CDC schedule to stop or reset."""
-    graphql = _schedule_graphql()
-    graphql.answers[SCHEDULE_ID].clear()
-    graphql.add(SCHEDULE_ID, schedule_found(), schedule_missing())
-    with stopped_schedule(make_chain(graphql, FakeClock())):
-        assert graphql.documents().count(STOP_SCHEDULE) == 1
-    assert schedule_names(graphql, RESET_SCHEDULE) == [CHAIN_SCHEDULE_NAME]
+    assert log == [SCHEDULE_ID, STOP_SCHEDULE, "sleep", ACTIVE_RUNS, LOCATION_RUNS, RESET_SCHEDULE]
 
 
 def test_missing_chain_schedule_fails() -> None:
@@ -324,36 +289,6 @@ def test_missing_chain_schedule_fails() -> None:
         stopped_schedule(make_chain(graphql, FakeClock())),
     ):
         pytest.fail("body must not run")
-
-
-def test_cdc_pause_error_resumes_chain() -> None:
-    """A failed stop of the CDC schedule still resets the chain schedule."""
-    graphql = _schedule_graphql()
-    graphql.answers[STOP_SCHEDULE].clear()
-    graphql.add(
-        STOP_SCHEDULE,
-        ok("stopRunningSchedule", "ScheduleStateResult"),
-        ok("stopRunningSchedule", "UnauthorizedError"),
-    )
-    with (
-        pytest.raises(StackError, match="UnauthorizedError"),
-        stopped_schedule(make_chain(graphql, FakeClock())),
-    ):
-        pytest.fail("body must not run")
-    assert schedule_names(graphql, RESET_SCHEDULE) == [CHAIN_SCHEDULE_NAME]
-
-
-def test_chain_reset_error_still_resets_cdc() -> None:
-    """A failed reset of one schedule does not skip the reset of the other."""
-    graphql = _schedule_graphql()
-    graphql.answers[RESET_SCHEDULE].clear()
-    graphql.add(RESET_SCHEDULE, ok("resetSchedule", "PythonError"))
-    with (
-        pytest.raises(StackError, match="PythonError"),
-        stopped_schedule(make_chain(graphql, FakeClock())),
-    ):
-        pass
-    assert sorted(map(str, schedule_names(graphql, RESET_SCHEDULE))) == [CDC_SCHEDULE_NAME, CHAIN_SCHEDULE_NAME]
 
 
 def _fail_inside(chain: Chain) -> None:
@@ -546,3 +481,123 @@ def test_check_without_evaluation_fails() -> None:
     graphql.add(CHECK_EXECUTIONS, {"assetCheckExecutions": [{"runId": "run-1", "evaluation": None}]})
     with pytest.raises(StackError, match="run-1"):
         make_chain(graphql, FakeClock()).latest_check(["gold"], "fresh")
+
+
+def asset_node(typename: str) -> Mapping[str, object]:
+    return {"assetNodeOrError": {"__typename": typename}}
+
+
+def test_has_asset_reads_the_typename() -> None:
+    """has_asset is true for AssetNode and false for AssetNotFoundError."""
+    graphql = FakeGraphQL()
+    graphql.add(ASSET_NODE, asset_node("AssetNode"), asset_node("AssetNotFoundError"))
+    chain = make_chain(graphql, FakeClock())
+    assert chain.has_asset(["bronze", "hr_cdc_employee"]) is True
+    assert chain.has_asset(["bronze", "hr_cdc_employee"]) is False
+    assert graphql.calls[0][1] == {"assetKey": {"path": ["bronze", "hr_cdc_employee"]}}
+
+
+def test_has_asset_error_names_typename() -> None:
+    """Another typename than the two answers is an error that names it."""
+    graphql = FakeGraphQL()
+    graphql.add(ASSET_NODE, asset_node("PythonError"))
+    with pytest.raises(StackError, match="PythonError"):
+        make_chain(graphql, FakeClock()).has_asset(["bronze", "hr_cdc_employee"])
+
+
+def offsets_runner(*sums: int) -> tuple[list[Sequence[str]], Runner]:
+    calls: list[Sequence[str]] = []
+    answers = deque(sums)
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        calls.append(argv)
+        value = answers[0] if len(answers) == 1 else answers.popleft()
+        return f"{value}\n".encode()
+
+    return calls, runner
+
+
+def test_cdc_offsets_runs_script_in_dagster() -> None:
+    """cdc_offsets runs the script in the Dagster code container and parses the sum."""
+    calls, runner = offsets_runner(42)
+    assert cdc_offsets(runner) == 42
+    assert calls == [["exec", DAGSTER_CONTAINER, "python", "-c", CDC_OFFSETS_SCRIPT]]
+
+
+def test_cdc_wait_returns_after_quiet() -> None:
+    """The wait ends when the offsets rose and stayed equal for three seconds."""
+    calls, runner = offsets_runner(10, 12, 14, 14, 14, 14)
+    clock = FakeClock()
+    wait_for_cdc(runner, clock, 10)
+    assert len(calls) == 6
+    assert sum(clock.sleeps) == 5
+
+
+def test_cdc_wait_fails_without_rise() -> None:
+    """Offsets that stay at their start value fail after 60 seconds."""
+    _, runner = offsets_runner(10)
+    clock = FakeClock()
+    with pytest.raises(StackError, match="did not grow within 60 s"):
+        wait_for_cdc(runner, clock, 10)
+    assert clock.now >= 60
+
+
+def test_cdc_wait_fails_without_quiet() -> None:
+    """Offsets that rise at every poll fail after 60 seconds."""
+    _, runner = offsets_runner(*range(11, 200))
+    clock = FakeClock()
+    with pytest.raises(StackError, match="did not settle within 60 s"):
+        wait_for_cdc(runner, clock, 10)
+    assert clock.now >= 60
+
+
+FAKE_CDC = """
+import json
+from pathlib import Path
+
+BROKER_TIMEOUT_SECONDS = 1.0
+TABLES = ("a", "b")
+LOG = Path(__file__).with_name("log.json")
+
+
+class CdcSettings:
+    pass
+
+
+class Metadata:
+    def __init__(self, topic):
+        self.topics = {topic: type("Topic", (), {"partitions": {0: None, 1: None}})()}
+
+
+class Consumer:
+    def list_topics(self, topic, timeout):
+        return Metadata(topic)
+
+    def get_watermark_offsets(self, partition, timeout, cached):
+        return 0, {"t.a": 3, "t.b": 5}[partition.topic] + partition.partition
+
+    def close(self):
+        LOG.write_text(json.dumps("closed"))
+
+
+def kafka_consumer(settings):
+    return Consumer()
+
+
+def topic_name(table):
+    return "t." + table
+"""
+
+
+def test_cdc_script_sums_high_watermarks(tmp_path: Path) -> None:
+    """The script prints the sum of the high watermarks of every partition and closes."""
+    package = tmp_path / "etl"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "cdc.py").write_text(FAKE_CDC)
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", CDC_OFFSETS_SCRIPT], capture_output=True, env=env, timeout=60, check=True
+    )
+    assert int(done.stdout) == (3 + 4) + (5 + 6)
+    assert json.loads((package / "log.json").read_text()) == "closed"
