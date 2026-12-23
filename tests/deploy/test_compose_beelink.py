@@ -35,6 +35,7 @@ HHS_REQUIRED_ENV = {
     "GRAVITEE_DB_PASSWORD": "synthetic",
     "GRAVITEE_ADMIN_PASSWORD": "synthetic",
     "GRAVITEE_JWT_SECRET": "synthetic",
+    "GRAVITEE_NODE_PASSWORD": "synthetic",
 }
 
 

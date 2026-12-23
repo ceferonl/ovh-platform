@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+# Prometheus of pad D, see deploy/docker/docker-compose.pad-d.yml.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: gravitee-gateway
+    metrics_path: /_node/metrics/prometheus
+    basic_auth:
+      username: admin
+      password_file: /run/secrets/gravitee-node-password
+    static_configs:
+      - targets: ["gravitee-gateway:18082"]

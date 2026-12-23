@@ -77,6 +77,14 @@ services:
       gravitee_ratelimit_jdbc_username: gravitee
       gravitee_ratelimit_jdbc_password: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
       gravitee_reporters_elasticsearch_enabled: "false"
+      # Prometheus scrapes the node API; it binds on loopback by default.
+      gravitee_services_core_http_host: 0.0.0.0
+      gravitee_services_core_http_authentication_users_admin: "${GRAVITEE_NODE_PASSWORD:?set it in deploy/docker/.env}"
+      gravitee_services_metrics_enabled: "true"
+      gravitee_services_metrics_prometheus_enabled: "true"
+      gravitee_services_metrics_labels_0: http_method
+      gravitee_services_metrics_labels_1: http_code
+      gravitee_services_metrics_labels_2: http_path
       JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/tmp/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Dvertx.disableDnsResolver=true"
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
@@ -117,6 +125,32 @@ services:
         condition: service_started
       api:
         condition: service_started
+
+  # Short-lived metrics of the gateway for the monitoring dashboard. It has no
+  # read_only because Compose copies a secret with the source environment into
+  # the container and refuses that on a read-only root. The image entrypoint is
+  # prometheus, so command holds only the flags. It runs as 65532 and keeps its
+  # data in /var/prometheus.
+  prometheus:
+    image: dhi.io/prometheus:3.17.0@sha256:5b4beb4b7d371c60b08712cc6ec2a548620212421ff49e89fc1ba9cbef1af6be
+    container_name: srdp-prometheus
+    <<: *gravitee-hardened
+    mem_limit: 256m
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/var/prometheus
+      - --storage.tsdb.retention.time=24h
+      - --storage.tsdb.retention.size=256MB
+    secrets:
+      - gravitee-node-password
+    volumes:
+      - prometheus-data:/var/prometheus
+      - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+    networks:
+      - monitoring
+      - gravitee
+    depends_on:
+      - gravitee-gateway
 
   traefik:
     volumes:
@@ -185,10 +219,18 @@ services:
       HR_CDC_USERNAME: cdc-reader
       HR_CDC_PASSWORD: "${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
 
+secrets:
+  gravitee-node-password:
+    environment: GRAVITEE_NODE_PASSWORD
+
 networks:
   gravitee:
     name: srdp-gravitee
+  monitoring:
+    name: srdp-monitoring
 
 volumes:
   gravitee-db-data:
     name: srdp-gravitee-db-data
+  prometheus-data:
+    name: srdp-prometheus-data

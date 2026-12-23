@@ -13,13 +13,18 @@ BASE_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.yml"
 MANAGEMENT_CONFIG = REPO_ROOT / "config" / "gravitee" / "management-api.yml"
 KAFKA_CONNECT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-connect"
 ROUTING_MOUNT = "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro"
-GRAVITEE_SECRETS = {"GRAVITEE_DB_PASSWORD", "GRAVITEE_ADMIN_PASSWORD", "GRAVITEE_JWT_SECRET"}
+GRAVITEE_SECRETS = {"GRAVITEE_DB_PASSWORD", "GRAVITEE_ADMIN_PASSWORD", "GRAVITEE_JWT_SECRET", "GRAVITEE_NODE_PASSWORD"}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+
+def pad_d_config() -> dict[str, Any]:
+    """Load the pad D overlay without interpolating it."""
+    return yaml.safe_load(PAD_D_COMPOSE.read_text())
 
 
 def pad_d_services() -> dict[str, Any]:
     """Load the services of the pad D overlay without interpolating it."""
-    return yaml.safe_load(PAD_D_COMPOSE.read_text())["services"]
+    return pad_d_config()["services"]
 
 
 def gateway_routing() -> dict[str, Any]:

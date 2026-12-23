@@ -115,6 +115,9 @@ services:
   gravitee-gateway:
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+  prometheus:
+    volumes:
+      - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z"
   gravitee-setup:
     volumes:
       - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro,z"
