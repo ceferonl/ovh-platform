@@ -82,6 +82,8 @@ Die map bevat vier bestanden.
 | `record.log` | De log van het script, die het script op geheimen scant |
 
 Na een fout verwijdert het script al deze bestanden en de losse scènebestanden.
+Het script zet na elke fout ook de schedules van de keten terug.
+Dat geldt ook na Ctrl-C en na het signaal SIGTERM.
 Start dan een nieuwe opname.
 Elke opname laat een "Untitled Notebook" achter in de DuckDB UI.
 

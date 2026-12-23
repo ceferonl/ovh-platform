@@ -1,7 +1,10 @@
 """Offline tests for the browser-free recording session in `e2e/record_session.py`."""
 
 import logging
+import os
+import signal
 import sys
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
@@ -20,6 +23,7 @@ from record_session import (
     concat_argv,
     concat_list,
     contact_sheet_argv,
+    exit_on_sigterm,
     load_viewer,
     logged_output,
     masked_login,
@@ -34,6 +38,8 @@ from recording_plan import SCENES, RecordingMeta
 from secret_guard import MediaReport
 
 DP3 = next(scene for scene in SCENES if scene.step == "DP-3")
+SIGNAL_WAIT_SECONDS = 5
+TERMINATED_EXIT_CODE = 143
 PASSWORD = "pass" + "word-" + "x" * 10
 LOGIN_NAME = "hhs-demo-viewer"
 
@@ -89,6 +95,36 @@ def test_guard_cleans_on_keyboard_interrupt(tmp_path):
     log: list[str] = []
     with pytest.raises(KeyboardInterrupt):
         _fail_inside_guard(tmp_path, log, KeyboardInterrupt())
+    assert log == ["enter", "exit"]
+    assert not (tmp_path / "demo-keten.webm").exists()
+    assert not (tmp_path / "scenes").exists()
+
+
+@pytest.fixture
+def sigterm_handler() -> Generator[None]:
+    """Restore the SIGTERM handler that the test replaces."""
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _terminate_inside_guard(root: Path, log: list[str]) -> None:
+    with recording_guard(_schedules(log), root):
+        _make_files(root)
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(SIGNAL_WAIT_SECONDS)
+
+
+@pytest.mark.usefixtures("sigterm_handler")
+def test_guard_cleans_on_sigterm(tmp_path):
+    """SIGTERM after exit_on_sigterm resets the schedules, removes the files and exits with 143."""
+    log: list[str] = []
+    exit_on_sigterm()
+    with pytest.raises(SystemExit) as caught:
+        _terminate_inside_guard(tmp_path, log)
+    assert caught.value.code == TERMINATED_EXIT_CODE
     assert log == ["enter", "exit"]
     assert not (tmp_path / "demo-keten.webm").exists()
     assert not (tmp_path / "scenes").exists()

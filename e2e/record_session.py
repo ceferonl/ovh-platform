@@ -3,11 +3,13 @@
 import logging
 import math
 import shutil
+import signal
 import subprocess
 from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from pathlib import Path
+from types import FrameType
 
 from pydantic import BaseModel, SecretStr
 from recording_plan import RECORDING_LIMIT_SECONDS, RecordingMeta, Scene
@@ -26,6 +28,7 @@ OUTPUT_DIR_FORMAT = "%Y%m%d-%H%M%S"
 VIEWER_LOGIN_KEY = "VIEWER_LOGIN_NAME"
 VIEWER_PASSWORD_KEY = "VIEWER_PASSWORD"  # noqa: S105
 VIEWER_SECRETS_HINT = "~/.config/srdp-hhs/demo-viewer.secrets"
+SIGNAL_EXIT_BASE = 128
 CONTACT_SHEET_FILTER = "fps=1/2,scale=320:-1,tile=10x9"
 
 
@@ -83,6 +86,15 @@ def load_viewer(path: Path) -> ViewerLogin:
         if not values.get(key):
             raise KeyError(key)
     return ViewerLogin(login_name=values[VIEWER_LOGIN_KEY], password=SecretStr(values[VIEWER_PASSWORD_KEY]))
+
+
+def _raise_exit(signum: int, _frame: FrameType | None) -> None:
+    raise SystemExit(SIGNAL_EXIT_BASE + signum)
+
+
+def exit_on_sigterm() -> None:
+    """Make SIGTERM raise `SystemExit` with code 143, so that every open guard cleans up."""
+    signal.signal(signal.SIGTERM, _raise_exit)
 
 
 @contextmanager

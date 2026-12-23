@@ -33,6 +33,7 @@ from record_session import (
     concat_argv,
     concat_list,
     contact_sheet_argv,
+    exit_on_sigterm,
     load_viewer,
     logged_output,
     masked_login,
@@ -879,6 +880,7 @@ def main() -> int:
     Returns:
         The exit code.
     """
+    exit_on_sigterm()
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, stream=sys.stderr)
     for name in NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
