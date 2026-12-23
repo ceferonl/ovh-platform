@@ -293,6 +293,17 @@ Als ze niet weigeren, geven ze de exitcode van het recept bij de eigenaar door.
 Een andere exitcode dan 0 kan dus ook betekenen dat dat recept faalde.
 Exitcode 2 betekent een fout in het gebruik.
 
+### Runs zonder proces na een uitrol
+
+`just beelink-up` maakt elke container opnieuw aan.
+Een Dagster-run die tijdens de uitrol liep, verliest zo zijn proces, want dat proces draait in de container van de code-server.
+Na een geslaagde start draait `beelink-up` daarom het private recept `_beelink-fail-orphaned-runs`.
+Dat recept zet een run met status `STARTED` op `FAILURE` als de container van zijn code-server na de start van de run is gestart.
+Een run die na de nieuwe container startte, blijft lopen.
+Een run zonder starttijd of zonder bekende container blijft ook staan.
+De volgende `just beelink-run hhs-demo` wacht in stap 0 daardoor niet op een run zonder proces.
+Het recept draait `scripts/orphaned_runs.py` in de container `dagster-daemon` (#215).
+
 `just beelink-status` leest de lease zonder er een te nemen.
 Elke sessie mag dat altijd doen.
 

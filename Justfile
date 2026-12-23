@@ -329,6 +329,10 @@ beelink-status:
 _beelink-up *args:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-up -d {{args}}
 
+# Owner recipe for beelink-up. Mark a STARTED run as failed when its code server container started after the run.
+_beelink-fail-orphaned-runs:
+	cd deploy/docker && export COMPOSE_FILE='{{beelink_compose_files}}' SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' && starts=$(docker inspect --format '{{{{.Name}}={{{{.State.StartedAt}}' $(docker compose ps -q)) && docker exec -i "$(docker compose ps -q dagster-daemon)" python - $starts < ../../scripts/orphaned_runs.py
+
 _beelink-oidc:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-oidc
 
