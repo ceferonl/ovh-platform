@@ -212,7 +212,7 @@ De regels voor de terugval zijn deze.
 
 De stapbeelden staan buiten de repo, op de machine van de presentator.
 Ze bevatten geen tokens en geen inlogschermen.
-De uitvoerder maakt ze tijdens de generale repetitie, direct na elke geslaagde stap.
+De uitvoerder maakt ze tijdens de doorloop, direct na elke geslaagde stap.
 In de eerste doorloop bestaan ze nog niet.
 Een stap die dan alleen een stapbeeld als terugval heeft, telt bij een fout als niet gezien.
 
