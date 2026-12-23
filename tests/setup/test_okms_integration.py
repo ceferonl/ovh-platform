@@ -77,10 +77,10 @@ def test_missing_key_writes_nothing_and_hides_value() -> None:
 
 def test_copy_logs_no_value(caplog: pytest.LogCaptureFixture) -> None:
     """Log holds paths and keys, not values."""
+    source = FakeStore({READER: {"password": "reader-pw-7f3k"}, UC3: {"db-password": "uc3-pw-9q2m"}})
     with caplog.at_level(logging.INFO):
-        copy_secrets(FakeStore(dict(SOURCE)), FakeStore(), COPIES)
+        copy_secrets(source, FakeStore(), COPIES)
     assert TARGET_READER in caplog.text
     assert TARGET_UC3 in caplog.text
-    assert '"a"' not in caplog.text
-    assert "=a" not in caplog.text
-    assert "=b" not in caplog.text
+    assert "reader-pw-7f3k" not in caplog.text
+    assert "uc3-pw-9q2m" not in caplog.text
