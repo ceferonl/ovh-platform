@@ -124,3 +124,7 @@ services:
   hr-source-cdc-init:
     volumes:
       - "./hhs-cdc-source.sql:/etc/hhs/hhs-cdc-source.sql:ro,z"
+  # SOAP integration, see docker-compose.pad-d.yml.
+  soap-keys-init:
+    volumes:
+      - "./soap-keys-init.sh:/usr/local/bin/soap-keys-init.sh:ro,z"
