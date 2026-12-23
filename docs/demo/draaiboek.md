@@ -492,6 +492,11 @@ SB-3 en SB-4 tonen de storing en het herstel met dezelfde bronwijziging.
 Een storing van vóór de demo werkt niet.
 Een replay slaat een ouder event over zodra een nieuwere levering is geslaagd, zoals [UC3](uc3.md) beschrijft.
 De levering faalt ongeveer een minuut na het goudevent, en tussen DP-3 en SB-3 zit een kwartier.
+Een agent heeft geen spreektekst, en komt daardoor veel eerder bij SB-3.
+Bij een doorloop door een agent begint SB-3 pas als de dead-letter-topic een bericht met het run-id van DP-3 in `ce_id` heeft.
+De agent herhaalt `<run> hhs-uc3-dlt` tot dat bericht er staat.
+Bij een doorloop door een agent zitten er tussen SB-3 en SB-4 minstens twee minuten.
+Prometheus leest de tellers van `uc3-camel` dan nog vóór de herstart in SB-4, zodat ML-2 de dead letter in Grafana toont.
 `hhs-uc3-replay` stopt `uc3-camel`, draait de replay en start `uc3-camel` weer.
 Een replay zonder nieuw bericht stopt na 15 seconden.
 Tijdens de build van het image en de replay zelf toont de terminal niets.
