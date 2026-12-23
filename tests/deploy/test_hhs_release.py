@@ -104,12 +104,13 @@ def test_workflow_runs_only_on_release_tags() -> None:
 
 
 def test_workflow_builds_the_hhs_images() -> None:
-    """The build matrix holds the three HHs images and their Dockerfiles exist."""
+    """The build matrix holds the four HHs images and their Dockerfiles exist."""
     matrix = workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
     assert {(m["name"], m["dockerfile"]) for m in matrix} == {
         ("hhs-hr", "projects/hhs-hr/Dockerfile"),
         ("srdp-hhs-api", "projects/hhs-hr/api/Dockerfile"),
         ("srdp-hhs-streamlit", "projects/hhs-hr/report/Dockerfile"),
+        ("srdp-hhs-setup", "deploy/docker/srdp-setup.Dockerfile"),
     }
     assert all((REPO_ROOT / m["dockerfile"]).is_file() for m in matrix)
 
@@ -300,7 +301,12 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="bash is not installed")
 @needs_bash
 @pytest.mark.parametrize(
     "modes",
-    [["error", "error", "error"], ["free", "error", "free"], ["error", "free", "free"], ["free", "free", "error"]],
+    [
+        ["error", "error", "error", "error"],
+        ["free", "error", "free", "free"],
+        ["error", "free", "free", "free"],
+        ["free", "free", "free", "error"],
+    ],
 )
 def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
     """A registry error other than manifest or name unknown fails the step before any copy."""
@@ -312,7 +318,12 @@ def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
 @needs_bash
 @pytest.mark.parametrize(
     "modes",
-    [["other", "other", "other"], ["free", "other", "free"], ["other", "free", "free"], ["free", "free", "other"]],
+    [
+        ["other", "other", "other", "other"],
+        ["free", "other", "free", "free"],
+        ["other", "free", "free", "free"],
+        ["free", "free", "free", "other"],
+    ],
 )
 def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
     """A version tag at another digest fails the step and no image gets tagged."""
@@ -326,10 +337,10 @@ def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
 @pytest.mark.parametrize(
     "modes",
     [
-        ["free", "free", "free"],
-        ["free-name", "free-name", "free-name"],
-        ["same", "free", "free"],
-        ["free", "free", "same"],
+        ["free", "free", "free", "free"],
+        ["free-name", "free-name", "free-name", "free-name"],
+        ["same", "free", "free", "free"],
+        ["free", "free", "free", "same"],
     ],
 )
 def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
@@ -346,7 +357,7 @@ def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
 @needs_bash
 def test_tag_skips_a_tag_at_its_digest(tmp_path: Path) -> None:
     """A re-run where every tag holds the recorded digest copies nothing and succeeds."""
-    result, copies = run_step(tmp_path, "tag", "Tag", ["same", "same", "same"])
+    result, copies = run_step(tmp_path, "tag", "Tag", ["same", "same", "same", "same"])
     assert result.returncode == 0, result.stderr
     assert copies == []
 
@@ -358,7 +369,8 @@ def test_hhs_images_match_build_matrix() -> None:
 
 @needs_bash
 @pytest.mark.parametrize(
-    "modes", [["missing", "free", "free"], ["free", "missing", "free"], ["free", "free", "missing"]]
+    "modes",
+    [["missing", "free", "free", "free"], ["free", "missing", "free", "free"], ["free", "free", "free", "missing"]],
 )
 def test_tag_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
     """A missing digest file of an expected image fails the tag step before any copy."""
@@ -374,13 +386,14 @@ VERIFY_STEP = "Pull and verify every image and the chart without a login"
 @needs_bash
 def test_verify_passes_with_every_digest(tmp_path: Path) -> None:
     """Verify passes when every expected digest file is present and every pull works."""
-    result, _ = run_step(tmp_path, "verify", VERIFY_STEP, ["same", "same", "same"])
+    result, _ = run_step(tmp_path, "verify", VERIFY_STEP, ["same", "same", "same", "same"])
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 @needs_bash
 @pytest.mark.parametrize(
-    "modes", [["missing", "same", "same"], ["same", "missing", "same"], ["same", "same", "missing"]]
+    "modes",
+    [["missing", "same", "same", "same"], ["same", "missing", "same", "same"], ["same", "same", "same", "missing"]],
 )
 def test_verify_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
     """A missing digest file of an expected image fails the verify step."""

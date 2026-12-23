@@ -6,7 +6,7 @@ namespace := "srdp"
 # deploy recipes pass it to the chart as global.srdpRegistry and as the Dagster
 # code location's repository, a subchart value the chart cannot template.
 registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["registry"])'`
-# Registry of the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit), from srdp.toml [deploy]. The chart reads it as global.hhsRegistry.
+# Registry of the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit, srdp-hhs-setup), from srdp.toml [deploy]. The chart reads it as global.hhsRegistry.
 hhs_registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["hhs_registry"])'`
 # Registry of the platform images SRDP publishes, the chart's global.platformRegistry.
 platform_registry := "ghcr.io/srdp-hub"
@@ -74,7 +74,7 @@ dhi-login:
 
 # Build all images, tagged dev, and load them into kind
 kind-load-images: kind-up
-	docker build -t {{platform_registry}}/srdp-setup:dev -f deploy/docker/srdp-setup.Dockerfile .
+	docker build -t {{hhs_registry}}/srdp-hhs-setup:dev -f deploy/docker/srdp-setup.Dockerfile .
 	docker build -t {{platform_registry}}/dagster-webserver:dev -f deploy/docker/dagster-webserver.Dockerfile .
 	docker build -t {{platform_registry}}/duckdb-ui:dev --build-arg DUCKDB_EXTENSIONS="${DUCKDB_EXTENSIONS:-}" -f services/duckdb-ui/Dockerfile .
 	docker build -t {{platform_registry}}/hub:dev services/hub
@@ -83,7 +83,7 @@ kind-load-images: kind-up
 	docker build -t {{registry}}/srdp-api:dev -f projects/cbs-example/api/Dockerfile .
 	docker build -t {{registry}}/streamlit:dev -f projects/cbs-example/streamlit/Dockerfile .
 	kind load docker-image \
-		{{platform_registry}}/srdp-setup:dev \
+		{{hhs_registry}}/srdp-hhs-setup:dev \
 		{{platform_registry}}/dagster-webserver:dev \
 		{{platform_registry}}/duckdb-ui:dev \
 		{{platform_registry}}/hub:dev \
@@ -361,6 +361,20 @@ hhs-check-kafka-access:
 hhs-demo:
 	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e -x -vv --tb=short || exit 1; done
 
+# Create the Zitadel user hhs-demo-viewer for hhs-record, without admin rights. Run it through beelink-run.
+# Only Python gets the stack CA, so that uv keeps the system trust store for PyPI.
+hhs-record-viewer:
+	PYTHONPATH=projects/hhs-hr/src:e2e uv run env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' python e2e/record_viewer.py
+
+# Record the chain from source change to gateway answer (<= 180 s). It wipes the demo data. Run it through beelink-run, see docs/demo/opname.md.
+# Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
+hhs-record:
+	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hhs-hr/src:e2e uv run --group recording --extra api --extra ducklake --extra hhs --extra openlineage sh -c 'playwright install chromium && SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" python e2e/record.py'
+
+# Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
+hhs-presentation video date="":
+	PYTHONPATH=projects/hhs-hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
+
 # Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
 hhs-openmetadata-env mode="on":
 	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/srdp-hhs' {{quote(mode)}}
@@ -622,17 +636,18 @@ padc-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
-# Pad C: put every generated secret and the DNS key of one environment in its Secret Manager. An existing value stays, the DNS key is overwritten.
+# Pad C: write the generated secrets, the okms_secrets output (read with the plan account) and the DNS key of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path or the DNS key with other data gets a new version.
 padc-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
+	okms_secrets=$(just _padc-tofu "$env" PLAN output -json okms_secrets)
 	set -a; . "$secrets"; set +a
 	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token
-	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
+	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
 
 # Pad C (#131): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. Needs the mesh or the break-glass address.
 padc-oidc env:

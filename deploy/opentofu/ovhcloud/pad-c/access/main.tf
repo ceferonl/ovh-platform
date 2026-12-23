@@ -159,7 +159,7 @@ resource "ovh_iam_policy" "apply_secrets" {
   ]
 }
 
-# The environment root reads mesh/router-auth-key and refreshes mesh/routes with the plan account.
+# The environment root reads mesh/router-auth-key and integration/api-address with the plan account.
 # ovh_okms_secret calls the OVHcloud API, which checks okms:apiovh actions; the KMS REST API checks okms:apikms.
 resource "ovh_iam_policy" "okms_plan" {
   name        = "${local.name}-okms-plan"

@@ -17,8 +17,8 @@ global:
   # repository below, a subchart value the chart cannot template. This
   # default must match srdp.toml, tests/deploy checks it.
   srdpRegistry: "ghcr.io/srdp-hub"
-  # Registry of the platform images SRDP publishes (srdp-setup, dagster-webserver,
-  # duckdb-ui, hub). Images marked `platform: true` come from here.
+  # Registry of the platform images SRDP publishes (dagster-webserver, duckdb-ui,
+  # hub). Images marked `platform: true` come from here.
   platformRegistry: "ghcr.io/srdp-hub"
   # Registry of the images this demo adds. Images marked `hhs: true` come from
   # here, with the chart version as tag.
@@ -722,8 +722,9 @@ setup:
   # Zitadel needs the Job, see templates/validate.yaml.
   enabled: true
   image:
-    repository: srdp-setup
-    platform: true
+    # The setup code of this demo, which reads ducklake_catalog and pgDatabase below.
+    repository: srdp-hhs-setup
+    hhs: true
     pullPolicy: IfNotPresent
   # false when someone else creates the databases and roles. The Job then only checks them.
   manageDatabases: true

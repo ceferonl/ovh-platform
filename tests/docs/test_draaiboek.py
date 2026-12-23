@@ -90,8 +90,6 @@ FIELDS: tuple[str, ...] = (
     "Terugval",
 )
 WAITING_ON: dict[str, str] = {
-    "TL-1": "#144 voor de presentatie",
-    "TL-2": "#144 voor de presentatie",
     "SB-3": "#98",
     "SB-4": "#98",
     "ML-1": "#98 voor het laatste deel",
@@ -354,6 +352,14 @@ def test_waiting_steps_name_issue() -> None:
     assert "#203" in _step("ML-2")["Wacht op"]
     others = [s for s in STEP_IDS if s not in WAITING_ON and s != "ML-2"]
     assert not [s for s in others if "Wacht op" in _step(s)]
+
+
+def test_presentation_is_main_screen() -> None:
+    """TL-1 and TL-2 name the presentation as screen and the tables as fallback."""
+    for step in ("TL-1", "TL-2"):
+        assert "opname.md" in _step(step)["Scherm of commando"]
+    assert "Wacht op #144" not in _text()
+    assert "Zolang #144 open is" not in _text()
 
 
 def test_required_spoken_lines() -> None:

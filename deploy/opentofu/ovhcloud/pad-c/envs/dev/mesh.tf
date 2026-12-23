@@ -43,16 +43,3 @@ module "mesh_router" {
   login_server = var.mesh_login_server
   auth_key     = jsondecode(one(data.ovh_okms_secret.router_key).data).auth_key
 }
-
-resource "ovh_okms_secret" "mesh_routes" {
-  count = var.mesh_router ? 1 : 0
-
-  okms_id = var.okms_id
-  path    = "mesh/routes"
-  version = {
-    data = jsonencode({
-      routes    = local.mesh_routes
-      ops_lb_ip = local.ops_lb_ip
-    })
-  }
-}

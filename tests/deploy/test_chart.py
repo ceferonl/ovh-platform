@@ -369,7 +369,6 @@ def test_the_justfile_registry_moves_every_srdp_image() -> None:
     # The platform images SRDP publishes stay on their own registry.
     platform = {i for i in manifest_images(manifests) if i.startswith(f"{PLATFORM_REGISTRY}/")}
     assert {i.rsplit("/", 1)[1].split(":")[0] for i in platform} >= {
-        "srdp-setup",
         "duckdb-ui",
         "hub",
         "dagster-webserver",
@@ -962,7 +961,7 @@ def test_every_chart_image_is_pinned(case: str) -> None:
     values_files, set_values = RENDERS[case]
     images = set(manifest_images(render(*values_files, set_values=set_values)))
     # Our own images are tagged with the release (or dev locally), which the next tests check.
-    own = {i for i in images if i.startswith((f"{DEFAULT_REGISTRY}/", f"{PLATFORM_REGISTRY}/"))}
+    own = {i for i in images if i.startswith((f"{DEFAULT_REGISTRY}/", f"{PLATFORM_REGISTRY}/", f"{HHS_REGISTRY}/"))}
     unpinned = {i for i in images if not is_pinned(i)} - own - UNPINNABLE
     assert not unpinned, unpinned
 
@@ -1409,7 +1408,7 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
 
 
 HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
-HHS_IMAGES = {"srdp-hhs-api", "hhs-hr", "srdp-hhs-streamlit"}
+HHS_IMAGES = {"srdp-hhs-api", "hhs-hr", "srdp-hhs-streamlit", "srdp-hhs-setup"}
 
 
 def chart_version() -> str:
@@ -1427,13 +1426,41 @@ def test_hhs_images_come_from_hhs_registry() -> None:
     assert set(hhs) == {
         f"{HHS_REGISTRY}/srdp-hhs-api:{chart_version()}",
         f"{HHS_REGISTRY}/srdp-hhs-streamlit:{chart_version()}",
+        f"{HHS_REGISTRY}/srdp-hhs-setup:{chart_version()}",
         f"{HHS_REGISTRY}/hhs-hr:{chart_version()}",
         f"{HHS_REGISTRY}/hhs-hr:dev",
     }
     others = [i for i in images if image_name(i) not in HHS_IMAGES]
     assert not [i for i in others if i.startswith(f"{HHS_REGISTRY}/")]
     srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
-    assert srdp >= {"srdp-setup", "dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo"}
+    assert srdp >= {"dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo"}
+
+
+def setup_image(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
+    """Return the image of the srdp-setup Job."""
+    job = find(render(*values_files, set_values=set_values), "Job", "srdp-setup")
+    return job["spec"]["template"]["spec"]["containers"][0]["image"]
+
+
+@pytest.mark.parametrize(
+    "values_files", [("values.yaml",), ("values-prod.example.yaml",), EXTERNAL_POSTGRES_FILES], ids=str
+)
+def test_setup_job_runs_the_hhs_image(values_files: tuple[str, ...]) -> None:
+    """The chart sets keys that only the setup image of this demo reads, so every layer uses it."""
+    assert setup_image(*values_files) == f"{HHS_REGISTRY}/srdp-hhs-setup:{chart_version()}"
+
+
+def test_setup_image_tag_can_be_set() -> None:
+    """A deploy from a checkout picks the setup image of a published release."""
+    image = setup_image("values-prod.example.yaml", set_values=("setup.image.tag=0.1.0-rc.5",))
+    assert image == f"{HHS_REGISTRY}/srdp-hhs-setup:0.1.0-rc.5"
+
+
+def test_kind_builds_and_loads_the_setup_image() -> None:
+    """Kind never pulls, so the image of the setup Job is built and loaded."""
+    recipe = (REPO_ROOT / "Justfile").read_text().split("\nkind-load-images:", 1)[1].split("\n\n", 1)[0]
+    assert "docker build -t {{hhs_registry}}/srdp-hhs-setup:dev -f deploy/docker/srdp-setup.Dockerfile ." in recipe
+    assert "{{hhs_registry}}/srdp-hhs-setup:dev" in recipe.split("kind load docker-image", 1)[1]
 
 
 def test_hhs_registry_matches_srdp_toml() -> None:
@@ -1448,6 +1475,7 @@ def test_hhs_image_follows_global_image_tag() -> None:
     assert {i for i in images if image_name(i) in HHS_IMAGES} == {
         f"{HHS_REGISTRY}/srdp-hhs-api:dev",
         f"{HHS_REGISTRY}/srdp-hhs-streamlit:dev",
+        f"{HHS_REGISTRY}/srdp-hhs-setup:dev",
         f"{HHS_REGISTRY}/hhs-hr:dev",
     }
 
@@ -1512,9 +1540,10 @@ def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
     assert set(hhs) == {
         f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1",
         f"{HHS_REGISTRY}/srdp-hhs-streamlit:0.1.0-rc.1",
+        f"{HHS_REGISTRY}/srdp-hhs-setup:0.1.0-rc.1",
         f"{HHS_REGISTRY}/hhs-hr:0.1.0-rc.1",
     }
-    assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
+    assert f"{PLATFORM_REGISTRY}/hub:{chart_app_version()}" in images
 
 
 HHS = ("values.yaml", "values-hhs.yaml")

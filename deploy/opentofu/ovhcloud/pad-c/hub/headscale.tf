@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
-# Each environment with a mesh router writes mesh/routes to its own OKMS. An
+# just padc-secrets writes mesh/routes to the OKMS of each environment with a mesh router. An
 # environment without routes has no data source, so the hub skips it.
 data "ovh_okms_secret" "mesh_routes" {
   for_each = { for env, settings in var.environments : env => settings if settings.routed }

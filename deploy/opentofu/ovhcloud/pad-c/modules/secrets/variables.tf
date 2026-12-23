@@ -1,13 +1,3 @@
-variable "okms_id" {
-  type        = string
-  description = "ID of the Secret Manager (OKMS) of the environment."
-
-  validation {
-    condition     = try(length(trimspace(var.okms_id)) > 0, false)
-    error_message = "okms_id must name the Secret Manager of the environment. Set TF_VAR_okms_id with just padc-access <env>."
-  }
-}
-
 variable "postgres" {
   type = object({
     admin_user     = string
