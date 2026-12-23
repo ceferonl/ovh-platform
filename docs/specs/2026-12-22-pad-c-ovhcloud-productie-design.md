@@ -313,7 +313,7 @@ Het schrijven gebeurt dan na de pakketinstallatie, zodat de standaardversie van 
 De ene `runcmd` doet `nft -f /etc/nftables.conf`, dan `systemctl enable nftables.service`, en start daarna het installatiescript.
 De regels staan dus vóór de dienst.
 Tot de `runcmd` draait, luistert `sshd` al sinds de boot zonder filter.
-De cloud-init sluit dat venster in de eerste seconden van de installatie.
+De cloud-init sluit dat venster zodra de pakketinstallatie klaar is en de `runcmd` start.
 
 De schakelaar `security_groups_enabled` houdt de security groups van OVHcloud in de code, standaard uit.
 Staat hij uit, dan is `security_group_ids` `null` en krijgt de VM de groep `default`.
