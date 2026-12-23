@@ -375,10 +375,9 @@ The plan needs `TF_VAR_okms_id`.
 To use the service, deploy the chart with `values-external-postgres.example.yaml` on top of `values-prod.yaml`.
 Replace `CHANGE_ME_POSTGRES_HOST` with `postgres_host`.
 Replace the port `20184` with `postgres_port`, because the service does not listen on 5432.
-The overlay sets `zitadel-db.enabled: false`, `setup.pgUser: avnadmin` and the `verify-full` SSL mode.
-The `srdp-setup` Job is meant to connect as `avnadmin` and create the databases and roles.
-Today it cannot do so on OVHcloud, because it connects to database `postgres` and the service has only `defaultdb`.
-The overlay works end to end on OVHcloud only after #188 gives `srdp-setup` a maintenance database setting.
+The overlay sets `zitadel-db.enabled: false`, `setup.pgUser: avnadmin`, `setup.pgDatabase: defaultdb` and the `verify-full` SSL mode.
+The `srdp-setup` Job connects as `avnadmin` to database `defaultdb`, because the OVHcloud service has no database `postgres`.
+From there the Job creates the databases and roles.
 
 ## Quick reference: full deployment flow
 

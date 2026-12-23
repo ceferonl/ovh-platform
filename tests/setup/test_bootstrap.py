@@ -344,6 +344,56 @@ def test_connect_retries_with_a_per_attempt_timeout(monkeypatch: pytest.MonkeyPa
     assert all(call["connect_timeout"] == CONNECT_TIMEOUT_SECONDS for call in calls)
 
 
+def _record_connect_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    def fake_connect(**kwargs: object) -> object:
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr("srdp.setup.bootstrap.psycopg2.connect", fake_connect)
+    return calls
+
+
+def test_connect_uses_the_pg_database_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a dbname, setup connects to SETUP_PG_DATABASE."""
+    calls = _record_connect_calls(monkeypatch)
+    settings = _settings().model_copy(update={"pg_database": "defaultdb"})
+
+    _connect_with_retry(settings)
+
+    assert calls[0]["dbname"] == "defaultdb"
+
+
+def test_connect_defaults_to_database_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without SETUP_PG_DATABASE, setup still connects to postgres."""
+    calls = _record_connect_calls(monkeypatch)
+
+    _connect_with_retry(_settings())
+
+    assert calls[0]["dbname"] == "postgres"
+
+
+def test_connect_keeps_an_explicit_dbname(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A target database, as catalog.py passes it, wins over pg_database."""
+    calls = _record_connect_calls(monkeypatch)
+    settings = _settings().model_copy(update={"pg_database": "defaultdb"})
+
+    _connect_with_retry(settings, dbname="marquez")
+
+    assert calls[0]["dbname"] == "marquez"
+
+
+def test_empty_pg_database_is_rejected() -> None:
+    """An empty SETUP_PG_DATABASE fails before setup connects."""
+    with pytest.raises(ValidationError, match="at least 1 character"):
+        SetupSettings(  # ty: ignore[missing-argument]
+            databases=[DatabaseTarget(name="marquez", role="marquez")],
+            passwords={"marquez": SecretStr("marquez-pw")},
+            pg_database="",
+        )
+
+
 def test_unmanaged_databases_need_no_role_passwords() -> None:
     settings = SetupSettings(  # ty: ignore[missing-argument]
         databases=[DatabaseTarget(name="marquez", role="marquez")], manage_databases=False
