@@ -400,7 +400,8 @@ def test_padc_recipe_uses_its_account(
 STUB_UV = """echo "uv=$* client=$OVH_CLIENT_ID okms=$OKMS_ID" \
   "other=$OVH_PLAN_CLIENT_ID|$TF_VAR_eso_okms_token|$AWS_ACCESS_KEY_ID|$OVH_CONSUMER_KEY" >> "$LOG"
 """
-OKMS_SECRETS = "OKMS_ID=okms-test\nOKMS_REST_ENDPOINT=https://okms.example\nTF_VAR_eso_okms_token=eso-token\n"
+ESO_VALUE = "eso-token"
+OKMS_SECRETS = f"OKMS_ID=okms-test\nOKMS_REST_ENDPOINT=https://okms.example\nTF_VAR_eso_okms_token={ESO_VALUE}\n"
 
 
 def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
