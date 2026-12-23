@@ -434,6 +434,7 @@ def test_leaf_render_has_unique_keys(env: str, tmp_path: Path) -> None:
 TRAEFIK_NODE_PORTS = {"web": 30080, "websecure": 30443}
 FLOATING_IP = "192.0.2.10"
 SUBNET_CIDR = "10.99.0.0/20"
+OPS_LB_IP = "10.99.15.254"
 FAKE_CHART_VALUES = {
     "postgres-host": "pg.example.internal",
     "postgres-port": "25432",
@@ -442,6 +443,7 @@ FAKE_CHART_VALUES = {
     "ducklake-bucket": "lake-example",
     "public-ip": FLOATING_IP,
     "subnet-cidr": SUBNET_CIDR,
+    "ops-lb-ip": OPS_LB_IP,
 }
 
 
@@ -810,3 +812,129 @@ def test_no_remote_property_holds_a_dot(leaf: str) -> None:
     ]
     assert refs
     assert not [r for r in refs if "." in r["property"]]
+
+
+TRAEFIK_PRIVATE = GITOPS / "srdp/ovhcloud/traefik-private"
+PRIVATE_NAMESPACE = "traefik-private"
+PRIVATE_VALUES_NAME = "srdp-traefik-private-values"
+PRIVATE_DNS_NAME = "srdp-traefik-private-dns"
+INTERNAL_LB_ANNOTATION = "service.beta.kubernetes.io/openstack-internal-load-balancer"
+TRAEFIK_UID = 65532
+
+
+def private_docs() -> list[dict]:
+    """Return every document of the traefik-private build."""
+    return built_documents(TRAEFIK_PRIVATE)
+
+
+def private_release() -> dict:
+    """Return the HelmRelease srdp-traefik-private of the traefik-private build."""
+    return next(
+        d for d in private_docs() if d["kind"] == "HelmRelease" and d["metadata"]["name"] == "srdp-traefik-private"
+    )
+
+
+def render_private_traefik(tmp_path: Path) -> list[dict]:
+    """Render the Traefik subchart with the values that helm-controller gives srdp-traefik-private."""
+    release = private_release()
+    values: dict = {}
+    for ref in release["spec"]["valuesFrom"]:
+        assert ref["name"] == PRIVATE_VALUES_NAME
+        set_path(values, ref["targetPath"], FAKE_CHART_VALUES[ref["valuesKey"]])
+    values_file = tmp_path / "private-traefik-values.yaml"
+    values_file.write_text(json.dumps(merge_values(values, release["spec"]["values"])))
+    chart = CHART_DIR / "charts/traefik-37.4.0.tgz"
+    args = [
+        "helm",
+        "template",
+        "srdp-traefik-private",
+        str(chart),
+        "--namespace",
+        PRIVATE_NAMESPACE,
+        "-f",
+        str(values_file),
+    ]
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
+    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+
+def private_pod_spec(manifests_: list[dict]) -> dict:
+    """Return the pod spec of the rendered private Traefik Deployment."""
+    return find(manifests_, "Deployment", "srdp-traefik-private")["spec"]["template"]["spec"]
+
+
+def test_private_traefik_pins_subchart() -> None:
+    """The private Traefik uses the chart version and image of the SRDP subchart."""
+    chart = yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())
+    (dependency,) = [d for d in chart["dependencies"] if d["name"] == "traefik"]
+    subchart_tag = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["traefik"]["image"]["tag"]
+    spec = private_release()["spec"]
+    assert spec["chart"]["spec"]["version"] == dependency["version"]
+    assert spec["values"]["image"]["tag"] == subchart_tag
+
+
+def test_private_traefik_ingress_class(tmp_path: Path) -> None:
+    """The private Traefik owns the default IngressClass srdp-traefik-private and filters on it."""
+    manifests_ = render_private_traefik(tmp_path)
+    ingress_class = find(manifests_, "IngressClass", PRIVATE_CLASS)
+    assert ingress_class["metadata"]["annotations"]["ingressclass.kubernetes.io/is-default-class"] == "true"
+    (container,) = private_pod_spec(manifests_)["containers"]
+    assert f"--providers.kubernetesingress.ingressClass={PRIVATE_CLASS}" in container["args"]
+    assert f"--providers.kubernetescrd.ingressClass={PRIVATE_CLASS}" in container["args"]
+
+
+def test_private_traefik_private_lb(tmp_path: Path) -> None:
+    """The rendered Service is a private load balancer on the fixed IP, open to the pad C subnet only."""
+    service = find(render_private_traefik(tmp_path), "Service", "srdp-traefik-private")
+    assert service["spec"]["type"] == "LoadBalancer"
+    assert service["metadata"]["annotations"][INTERNAL_LB_ANNOTATION] == "true"
+    assert service["spec"]["loadBalancerIP"] == OPS_LB_IP
+    assert service["spec"]["loadBalancerSourceRanges"] == [SUBNET_CIDR]
+    spec = private_release()["spec"]
+    assert {(r["kind"], r["name"], r["valuesKey"]) for r in spec["valuesFrom"]} == {
+        ("Secret", PRIVATE_VALUES_NAME, "ops-lb-ip"),
+        ("Secret", PRIVATE_VALUES_NAME, "subnet-cidr"),
+    }
+    assert "loadBalancerIP" not in spec["values"]["service"].get("spec", {})
+    assert "loadBalancerSourceRanges" not in spec["values"]["service"]
+
+
+def test_private_traefik_acme_volume(tmp_path: Path) -> None:
+    """The rendered Deployment can write acme.json and never runs two pods on the RWO volume."""
+    manifests_ = render_private_traefik(tmp_path)
+    pod = private_pod_spec(manifests_)
+    context = pod["securityContext"]
+    assert context["fsGroup"] == context["runAsUser"] == context["runAsGroup"] == TRAEFIK_UID
+    assert context["runAsNonRoot"] is True
+    (init,) = [c for c in pod["initContainers"] if c["name"] == "fix-acme-perms"]
+    assert "chmod 600 /data/acme.json" in " ".join(init["command"])
+    assert [m["name"] for m in init["volumeMounts"]] == ["data"]
+    deployment = find(manifests_, "Deployment", "srdp-traefik-private")
+    assert deployment["spec"]["strategy"]["rollingUpdate"] == {"maxUnavailable": 1, "maxSurge": 0}
+    assert [m for m in manifests_ if m["kind"] == "PersistentVolumeClaim"]
+
+
+def test_private_traefik_after_srdp() -> None:
+    """The release waits for srdp and skips the Traefik CRDs that srdp installs."""
+    spec = private_release()["spec"]
+    assert spec["dependsOn"] == [{"name": "srdp", "namespace": "srdp"}]
+    assert spec["install"]["crds"] == "Skip"
+    assert spec["upgrade"]["crds"] == "Skip"
+
+
+def test_private_traefik_dns_challenge() -> None:
+    """The resolver le-dns uses DNS-01 with the OVH key from an ExternalSecret."""
+    values = private_release()["spec"]["values"]
+    assert values["certificatesResolvers"]["le-dns"]["acme"]["dnsChallenge"]["provider"] == "ovh"
+    env = {e["name"]: e for e in values["env"]}
+    assert env["OVH_ENDPOINT"]["value"] == "ovh-eu"
+    assert env["OVH_CLIENT_ID"]["valueFrom"]["secretKeyRef"] == {"name": PRIVATE_DNS_NAME, "key": "client-id"}
+    assert env["OVH_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"] == {"name": PRIVATE_DNS_NAME, "key": "client-secret"}
+    secrets = {
+        d["metadata"]["name"]: d
+        for d in private_docs()
+        if d["kind"] == "ExternalSecret" and d["metadata"]["namespace"] == PRIVATE_NAMESPACE
+    }
+    assert secrets[PRIVATE_DNS_NAME]["spec"]["dataFrom"] == [{"extract": {"key": "srdp/srdp-external-dns"}}]
+    assert secrets[PRIVATE_VALUES_NAME]["spec"]["dataFrom"] == [{"extract": {"key": "srdp/srdp-chart-values"}}]

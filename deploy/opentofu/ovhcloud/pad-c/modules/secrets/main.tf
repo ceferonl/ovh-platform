@@ -32,6 +32,7 @@ locals {
       "ducklake-bucket" = var.chart_values.ducklake_bucket
       "public-ip"       = var.chart_values.public_ip
       "subnet-cidr"     = var.chart_values.subnet_cidr
+      "ops-lb-ip"       = var.chart_values.ops_lb_ip
     }
   }
 }
