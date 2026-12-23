@@ -45,15 +45,19 @@ def copy_secrets(source: SecretStore, target: SecretStore, copies: tuple[Copy, .
         The target paths that were written.
 
     Raises:
-        ValueError: If a source path or its key is missing. Nothing is written then.
+        ValueError: If a source path or its key is missing, or the value is not a string. Nothing is written then.
     """
-    values: list[tuple[Copy, str, dict[str, str] | None]] = []
+    values: list[tuple[Copy, str, dict[str, object] | None]] = []
     for item in copies:
         data = source.read(item.source)
         if data is None or item.key not in data:
             msg = f"source secret {item.source} has no key {item.key}"
             raise ValueError(msg)
-        values.append((item, data[item.key], target.read(item.target)))
+        value = data[item.key]
+        if not isinstance(value, str):
+            msg = f"source secret {item.source} has no string value for key {item.key}"
+            raise ValueError(msg)
+        values.append((item, value, target.read(item.target)))
     written: list[str] = []
     for item, value, current in values:
         wanted = {item.key: value}

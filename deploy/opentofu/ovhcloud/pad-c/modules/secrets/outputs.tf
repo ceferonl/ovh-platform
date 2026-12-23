@@ -1,4 +1,5 @@
-output "paths" {
-  value       = local.paths
-  description = "Secret name to Secret Manager path, for the External Secrets of the chart."
+output "secrets" {
+  value       = { for name, path in local.paths : path => local.data[name] }
+  sensitive   = true
+  description = "Secret Manager path to the data of that secret, for just padc-secrets."
 }

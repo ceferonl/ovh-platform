@@ -109,7 +109,14 @@ OAuth2-Proxy accepts every e-mail domain (`--email-domain=*`) and checks no proj
 Every active Zitadel user can therefore open every app behind that forwardAuth, including Dagster and the SQL console.
 Three routes of the HHs demo skip the forwardAuth.
 The Gravitee gateway and portal routes run no forwardAuth (`config/traefik/dynamic/hhs-gateway.yml`).
-The OEAPI paths of the HHs API run no forwardAuth, and the API checks the `hr-reader` role itself (`projects/hhs-hr/src/api/auth.py`).
+The OEAPI paths `/persons` and `/organisations` of the HHs API run no forwardAuth, on Compose and on Kubernetes.
+The API checks the token and the `hr-reader` role itself on every OEAPI route (`projects/hhs-hr/src/api/auth.py`).
+A machine with a service account can therefore call these paths without a browser sign-in.
+Compose routes them in `config/traefik/dynamic/hhs-oeapi.yml`.
+The chart routes them in the Ingress `api-oeapi-ingress`, which exists only with `api.oeapi.enabled`.
+All other API paths keep the forwardAuth.
+OAuth2-Proxy does not accept the HHs project as an audience, because it checks no role.
+A service account without a role would then pass the login of every app.
 
 On a new installation, self-registration is off, so nobody creates an account through the login page.
 An existing installation keeps its login policy and still allows registration until you turn it off, as the last steps below describe.

@@ -56,6 +56,14 @@ with urllib.request.urlopen(request, timeout=30) as response:
     sys.stdout.write(response.read().decode())
 """
 
+# The seed code logs to stderr. The script points stderr at stdout, so that the runner returns the log.
+SEED_LOG_SCRIPT = """
+import runpy, sys
+sys.stderr = sys.stdout
+sys.argv = ["seed", sys.argv[1]]
+runpy.run_module("seed", run_name="__main__")
+"""
+
 CDC_OFFSETS_SCRIPT = """
 from confluent_kafka import TopicPartition
 from etl.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
@@ -284,6 +292,12 @@ def docker_runner(timeout_seconds: float = 120) -> Runner:
     return run
 
 
+def _seed_failure(command: str, err: StackError) -> StackError:
+    code = err.exit_code if isinstance(err, CommandError) else "timeout"
+    msg = f"seed {command} failed with exit code {code}. Run `just hhs-seed {command}` to see the error."
+    return StackError(msg)
+
+
 def seed(runner: Runner, command: str) -> None:
     """Run `python -m seed <command>` in the Dagster code container.
 
@@ -297,9 +311,27 @@ def seed(runner: Runner, command: str) -> None:
     try:
         runner(["exec", DAGSTER_CONTAINER, "python", "-m", "seed", command], None)
     except StackError as err:
-        code = err.exit_code if isinstance(err, CommandError) else "timeout"
-        msg = f"seed {command} failed with exit code {code}. Run `just hhs-seed {command}` to see the error."
-        raise StackError(msg) from err
+        raise _seed_failure(command, err) from err
+
+
+def seed_log(runner: Runner, command: str) -> str:
+    """Run `python -m seed <command>` in the Dagster code container and return its log.
+
+    Args:
+        runner: Runner that calls `docker`.
+        command: Seed command, such as `mutate-fte`.
+
+    Returns:
+        Stdout and stderr of the command as text.
+
+    Raises:
+        StackError: The seed command failed. The message names the command and the exit code only.
+    """
+    try:
+        out = runner(["exec", DAGSTER_CONTAINER, "python", "-c", SEED_LOG_SCRIPT, command], None)
+    except StackError as err:
+        raise _seed_failure(command, err) from err
+    return out.decode(errors="replace")
 
 
 def read_frame(runner: Runner, sql: str, params: Sequence[str | int]) -> pl.DataFrame:
@@ -495,7 +527,15 @@ class Chain:
         """
         return frozenset(run.runId for run in self._window())
 
-    def _launch(self) -> str:
+    def launch(self) -> str:
+        """Start the chain job without waiting for it.
+
+        Returns:
+            The id of the new run.
+
+        Raises:
+            StackError: Dagster did not return the success type or a run.
+        """
         params = {
             "selector": {
                 "repositoryLocationName": CODE_LOCATION_NAME,
@@ -523,6 +563,27 @@ class Chain:
                 raise StackError(msg)
             self._clock.sleep(self._limits.poll_interval)
 
+    def await_run(self, run_id: str, known_run_ids: frozenset[str]) -> None:
+        """Wait for a launched run and check that no other session used the stack.
+
+        Args:
+            run_id: Id of the run that `launch` returned.
+            known_run_ids: Run ids of the snapshot from before the demo.
+
+        Raises:
+            StackError: The run did not succeed or ended in time, or a run of another session appeared.
+        """
+        state = self._await_run(run_id)
+        if state.status != "SUCCESS":
+            failed = [step.stepKey for step in state.stepStats if step.status == "FAILURE"]
+            msg = f"run {run_id} ended in status {state.status}, failed steps: {failed}"
+            raise StackError(msg)
+        for run in self._window():
+            by_sensor = any(t.key == SENSOR_TAG and t.value == FRESHNESS_SENSOR_NAME for t in run.tags)
+            if run.runId not in known_run_ids and run.runId != run_id and not by_sensor:
+                msg = f"another session uses the stack: {run.runId}"
+                raise StackError(msg)
+
     def materialize(self, known_run_ids: frozenset[str]) -> str:
         """Run the chain job and wait for it.
 
@@ -536,17 +597,8 @@ class Chain:
             StackError: The launch failed, the run did not succeed or ended in time,
                 or a run of another session appeared.
         """
-        run_id = self._launch()
-        state = self._await_run(run_id)
-        if state.status != "SUCCESS":
-            failed = [step.stepKey for step in state.stepStats if step.status == "FAILURE"]
-            msg = f"run {run_id} ended in status {state.status}, failed steps: {failed}"
-            raise StackError(msg)
-        for run in self._window():
-            by_sensor = any(t.key == SENSOR_TAG and t.value == FRESHNESS_SENSOR_NAME for t in run.tags)
-            if run.runId not in known_run_ids and run.runId != run_id and not by_sensor:
-                msg = f"another session uses the stack: {run.runId}"
-                raise StackError(msg)
+        run_id = self.launch()
+        self.await_run(run_id, known_run_ids)
         return run_id
 
     def has_asset(self, path: Sequence[str]) -> bool:

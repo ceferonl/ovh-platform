@@ -152,11 +152,16 @@ Met het vaste pad van nu (`Justfile`, recept `prod-bootstrap`) zou een tweede pr
 
 ### 4.2 Secrets en outputs
 
-OpenTofu schrijft naar Secret Manager van de omgeving:
+OpenTofu geeft deze waarden als gevoelige output `okms_secrets` van `envs/<env>`, een map van pad naar data *(uitkomst #229)*:
 
 - de admin-gegevens van managed Postgres,
 - de S3-sleutels van DuckLake (writer en reader),
-- de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen.
+- de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen,
+- `mesh/routes`, alleen als `mesh_router` aan staat.
+
+`just padc-secrets <env>` leest die output met het plan-account en schrijft de paden met het apply-account.
+OpenTofu schrijft ze zelf niet, want `ovh_okms_secret` kent geen import en weigert een bestaand pad.
+Het apply-account houdt zo geen delete-recht.
 
 ESO leest Secret Manager met een token dat OpenTofu als Kubernetes-Secret in de namespace `external-secrets` zet.
 Dat is de enige plek waar OpenTofu in het cluster schrijft, naast Flux.
@@ -166,13 +171,15 @@ De overige secrets uit `deploy/secrets.toml` maakt niemand in het cluster.
 `srdp-setup` leest ze alleen (`deploy/kubernetes/srdp-chart/templates/setup-job.yaml`), en in kind maakt `just local-secrets` ze (`src/srdp/setup/local_secrets.py:1-8`).
 Pad C krijgt daarom een recept `just padc-secrets <env>`.
 Het maakt elke secret uit `deploy/secrets.toml` met het formaat dat daar staat, en zet hem in Secret Manager van de omgeving.
-Het slaat drie groepen over *(eigen keuze na spec-review, r2-f3)*:
+Het schrijft ook de paden uit de output `okms_secrets`.
+Het slaat twee groepen over *(eigen keuze na spec-review, r2-f3)*:
 
-- `srdp-postgres`, `srdp-ducklake-s3-writer` en `srdp-ducklake-s3-reader`, want die schrijft OpenTofu,
 - `srdp-garage`, want pad C gebruikt Object Storage van OVHcloud en geen Garage,
 - `srdp-oauth2-proxy/client-id` en `client-secret`, want die vult het OIDC-recept (§6.4).
 
-Een waarde die al bestaat, vervangt het niet, zodat een herbouwde omgeving dezelfde Zitadel-masterkey en rolwachtwoorden houdt.
+Een gegenereerde waarde die al bestaat, vervangt het niet, zodat een herbouwde omgeving dezelfde Zitadel-masterkey en rolwachtwoorden houdt.
+Een pad uit `okms_secrets` met andere data krijgt een nieuwe versie met de volledige data, en een gelijk pad blijft ongemoeid.
+Zonder de output stopt het voordat het iets schrijft, dus het recept draait na de eerste apply.
 De secrets met formaat `placeholder` (de OIDC-client) vult het recept uit §6.4.
 Het recept zet ook de DNS-sleutel van de omgeving (§7) in Secret Manager.
 Die waarde overschrijft het wel, want de hub is de bron van de sleutel *(uitkomst #123)*.
@@ -321,7 +328,11 @@ Een recept `just padc-down <env>` werkt in deze volgorde:
 3. Wachten tot OVHcloud de load balancers heeft vrijgegeven.
 4. `tofu destroy` op `envs/<env>` via Atlantis.
 
-`just padc-up <env>` draait de apply, wacht op Flux en draait daarna het OIDC-recept.
+`just padc-up <env>` draait de apply en direct daarna `just padc-secrets <env>` *(uitkomst #229)*.
+Na een herbouw staan de oude waarden in Secret Manager tot dat recept klaar is.
+Daarna wacht het op Flux, laat het ESO opnieuw synchroniseren en draait het OIDC-recept.
+De volledige volgorde van beide recepten staat in `docs/specs/2026-12-23-issue-134-padc-up-down-design.md`.
+external-dns gaat daar pas weg na stap 3, want het moet eerst de records opruimen.
 
 ## 7. Ingress en certificaten
 
@@ -477,6 +488,18 @@ Per omgeving:
   `ovh_okms_secret` roept de OVHcloud-API aan (`/v2/okms/resource/<id>/secret`), en die controleert `okms:apiovh:secret/...`.
   `pad-c/access` geeft het plan- en het apply-account daarom beide sets.
   De KMS-API wil een slash in een pad als `%2F`, en geeft anders `404 page not found`.
+- Of de KMS-API een lijst als waarde aanneemt in `mesh/routes` *(uitkomst #229)*.
+  `padc-secrets` schrijft `routes` als lijst, en de live run op dev bewijst dat zodra dev een mesh-router heeft.
+  De paden komen sinds #229 uit `padc-secrets` en niet uit `ovh_okms_secret`, zodat een apply ook slaagt als een pad al bestaat.
+  De live run op dev (2026-12-23, OpenTofu 1.13.13, upgrade van een bestaande state) gaf dit resultaat.
+  De eerste apply meldde `0 added, 0 changed, 0 destroyed, 5 forgotten`, en daarna stond geen `ovh_okms_secret` meer in de state.
+  De tweede apply meldde `No changes`, terwijl `srdp/postgres-ca` wel in Secret Manager stond en niet in de state.
+  `just padc-secrets dev` schreef de eerste keer alleen drie ontbrekende platformsecrets, en de tweede keer niets.
+  De SHA-256 van `ca.crt` in `srdp/postgres-ca` is gelijk aan die van de output `postgres_ca_certificate`.
+  `postgres-port` in `srdp/srdp-chart-values` komt als getal terug, dus een gelijk getal geeft geen nieuwe versie.
+  Dev had de vijf paden al, dus `padc-secrets` schreef daar geen OpenTofu-pad.
+  Een create of update via de REST-API met een getal of een lijst is daarom nog niet bewezen.
+  Dat bewijs volgt bij de eerste herbouw (#134 of #230).
 - Of ESO de key `ca.crt` van `srdp/postgres-ca` als één property leest *(uitkomst #183)*.
   Ja, met `property: ca\.crt` (2026-12-23, dev).
   ESO leest een punt in `property` als een stap in het pad, en meldt met `property: ca.crt` dat de property ontbreekt.

@@ -1,6 +1,7 @@
 """Tests for copying the role passwords to the integration OKMS domain."""
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import pytest
@@ -11,29 +12,29 @@ READER = "srdp/srdp-ods-pg-reader"
 UC3 = "srdp/srdp-uc3"
 TARGET_READER = "integration/srdp-ods-pg-reader"
 TARGET_UC3 = "integration/srdp-uc3"
-SOURCE = {READER: {"password": "a"}, UC3: {"db-password": "b"}}
+SOURCE: dict[str, dict[str, object]] = {READER: {"password": "a"}, UC3: {"db-password": "b"}}
 
 
 @dataclass
 class FakeStore:
     """A secret store in memory that counts writes."""
 
-    data: dict[str, dict[str, str]] = field(default_factory=dict)
-    writes: list[tuple[str, str, dict[str, str]]] = field(default_factory=list)
+    data: dict[str, dict[str, object]] = field(default_factory=dict)
+    writes: list[tuple[str, str, dict[str, object]]] = field(default_factory=list)
 
-    def read(self, path: str) -> dict[str, str] | None:
+    def read(self, path: str) -> dict[str, object] | None:
         """Return the data on a path, or None."""
         return self.data.get(path)
 
-    def create(self, path: str, data: dict[str, str]) -> None:
+    def create(self, path: str, data: Mapping[str, object]) -> None:
         """Record a create."""
-        self.writes.append(("create", path, data))
-        self.data[path] = data
+        self.writes.append(("create", path, dict(data)))
+        self.data[path] = dict(data)
 
-    def update(self, path: str, data: dict[str, str]) -> None:
+    def update(self, path: str, data: Mapping[str, object]) -> None:
         """Record an update."""
-        self.writes.append(("update", path, data))
-        self.data[path] = data
+        self.writes.append(("update", path, dict(data)))
+        self.data[path] = dict(data)
 
 
 def test_copy_creates_missing_target() -> None:
@@ -72,6 +73,15 @@ def test_missing_key_writes_nothing_and_hides_value() -> None:
     with pytest.raises(ValueError, match="db-password") as err:
         copy_secrets(FakeStore({READER: {"password": "a"}, UC3: {"other": "secret-x"}}), target, COPIES)
     assert "secret-x" not in str(err.value)
+    assert target.writes == []
+
+
+def test_non_string_value_writes_nothing() -> None:
+    """Source key with a non-string value fails with path and key only."""
+    target = FakeStore()
+    with pytest.raises(ValueError, match=f"{UC3}.*db-password") as err:
+        copy_secrets(FakeStore({READER: {"password": "a"}, UC3: {"db-password": {"x": "secret-y"}}}), target, COPIES)
+    assert "secret-y" not in str(err.value)
     assert target.writes == []
 
 

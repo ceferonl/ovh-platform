@@ -254,6 +254,35 @@ De cgroup bereikte de limiet niet, gebruikte geen swap en `OOMKilled` was `false
 
 Controleer na een update van Grafana of `docker inspect srdp-grafana --format '{{.State.OOMKilled}}'` `false` toont.
 
+### UC3-metrics
+
+Prometheus schraapt ook `uc3-camel`, op poort 9876 over het netwerk `uc3-metrics`.
+Controleer het target met een curl-container op het netwerk `srdp-monitoring`.
+
+```bash
+docker run --rm --network srdp-monitoring docker.io/curlimages/curl@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c -s 'http://prometheus:9090/api/v1/targets?state=active'
+```
+
+Het target met `scrapeUrl` `http://uc3-camel:9876/observe/metrics` moet `health` `up` tonen.
+De reeksen `uc3_deliveries_total`, `uc3_dead_letters_total` en `uc3_delivery_duration_seconds_count` staan er ook voor de eerste levering, met waarde 0.
+Haal de reeks `uc3_deliveries_total` op met dezelfde curl-container.
+
+```bash
+docker run --rm --network srdp-monitoring docker.io/curlimages/curl@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c -s 'http://prometheus:9090/api/v1/query?query=uc3_deliveries_total'
+```
+
+#### Gemeten geheugen van uc3-camel
+
+De meting is van 2026-12-23, op de Beelink met Podman, als upgrade van een draaiende stack naar commit `dcf771b`.
+De getallen komen uit `docker stats --no-stream`, na een geslaagde en een mislukte levering.
+
+| Container | Geheugen | Limiet |
+|---|---|---|
+| `srdp-uc3-camel` | 286,5 MiB | geen containerlimiet, de JVM draait met `-Xmx192m` |
+| `srdp-prometheus` | 35,0 MiB | 256m, dat is 13,7 procent |
+
+Het target `uc3-camel` was `up` zonder fout.
+
 ## Pad A: Kafka-events
 
 De HHs-override bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.

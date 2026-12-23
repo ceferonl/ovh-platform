@@ -311,7 +311,9 @@ Run the recipes in this order.
 3. Run `just padc-access <env>` again.
 4. Run `just padc-plan <env>`.
 5. Run `just padc-apply <env>`.
-6. Run `just padc-use-kubeconfig <env>`.
+6. Run `just padc-secrets <env>`.
+   Run it again after every apply that changes one of the values of the output `okms_secrets`.
+7. Run `just padc-use-kubeconfig <env>`.
 
 The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
 The recipe writes the plan and apply keys to the same secrets file.
@@ -320,10 +322,10 @@ Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
 The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
 The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
-The recipe `just padc-secrets <env>` puts the generated platform secrets and the DNS key in Secret Manager.
-It keeps a value that already exists, and it replaces the DNS key.
+The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu and the DNS key in Secret Manager.
+It keeps a generated value that already exists, and it replaces the DNS key.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
-The full pad C text comes with #134.
+The section [Build and remove an environment](#pad-c-build-and-remove-an-environment) gives the recipes that run these steps in order.
 
 The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
 The failed apply leaves the bucket in state as tainted.
@@ -342,6 +344,45 @@ A bucket name without `<project>/<REGION>_` gives the error "expected REGION_NAM
 The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file with secrets in the current directory.
 Delete that file after the import.
 Git ignores it.
+
+## Pad C: build and remove an environment
+
+The recipes `just padc-up <env>` and `just padc-down <env>` build and remove one environment.
+Offline tests cover both recipes.
+A live run comes with #134.
+
+First run steps 1 to 4 of [the account section](#pad-c-accounts-per-environment).
+Then run `just padc-up <env>`.
+The recipe does these steps.
+
+1. It applies `pad-c/envs/<env>` and writes the kubeconfig.
+2. It runs `just padc-secrets <env>`.
+3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
+4. It waits until Flux, the secrets and each HelmRelease are ready.
+5. It runs `just padc-oidc <env>`, which comes with #131.
+6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, which comes with #117.
+
+The recipe stops when the hub plan has changes.
+Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
+You can run the recipe again after each failure.
+
+**Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
+The recipe does these steps.
+
+1. It checks the DNS key of the environment.
+2. It suspends the Flux Kustomizations `infra` and `apps`.
+3. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
+4. It waits until the load balancers and the DNS records are gone.
+5. It deletes the HelmReleases of external-dns.
+6. It deletes the volumes.
+7. It stops with an error, because `tofu destroy` through Atlantis comes with #133.
+
+After step 7, the cluster, the gateway and Postgres still run and cost money.
+Run `just padc-up <env>` to install SRDP again.
+The recipe keeps each value in Secret Manager.
+
+If path D runs in the environment, remove path D first.
+The recipe does not check this yet (#104).
 
 ## Pad D: integration cluster per environment
 
@@ -428,15 +469,16 @@ The root module has these outputs.
 - `postgres_admin_password`, which is sensitive.
 - `postgres_ca_certificate`.
 
-The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` writes the Postgres and DuckLake S3 secrets to the Secret Manager of the environment.
+The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` builds the data of the Postgres and DuckLake S3 secrets of the environment.
 Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
 Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
-The same module writes `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region` and `ducklake-bucket`.
+The same module builds `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region` and `ducklake-bucket`.
 The `valuesFrom` of the HelmRelease reads this secret (#131).
-`just padc-apply <env>` writes these secrets.
-The plan needs `TF_VAR_okms_id`.
-`just padc-secrets <env>` skips these secrets.
+OpenTofu does not write these secrets.
+It gives their data in the sensitive output `okms_secrets`, and `just padc-secrets <env>` writes them to Secret Manager.
+A secret with new data gets a new version, and a secret with equal data stays as it is.
+Only `mesh_router` needs `TF_VAR_okms_id`, because the mesh router reads data sources of the OKMS.
 
 To use the service, deploy the chart with `values-external-postgres.example.yaml` on top of `values-prod.yaml`.
 Replace `CHANGE_ME_POSTGRES_HOST` with `postgres_host`.
@@ -515,6 +557,11 @@ For these images, an image with `hhs: true` takes the chart version as its tag.
 The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
 An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
+
+The `srdp-setup` Job always runs the HHs setup image, because the SRDP image does not know every key of `setup.databases`.
+The chart in a checkout has the SRDP version, and no HHs image exists with that version.
+Set `setup.image.tag` in `values-prod.yaml` to a published HHs version before you run `just prod-auth-only` or `just prod-full`.
+
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
 ### What the workflow publishes
@@ -527,6 +574,7 @@ It publishes these artifacts:
 | HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
 | HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
 | HHs dashboard image | `ghcr.io/ceferonl/srdp-hhs-streamlit:<version>` |
+| HHs setup image | `ghcr.io/ceferonl/srdp-hhs-setup:<version>` |
 | Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
 
 The workflow runs these jobs in order:
@@ -558,6 +606,7 @@ The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `t
 The file sets `streamlit.image.repository` to `srdp-hhs-streamlit` and `streamlit.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
 The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
+With `api.oeapi.enabled`, `/persons` and `/organisations` skip the login, as [Who Can Sign In](security.md#who-can-sign-in) describes.
 It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
 The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
 Do not combine the layer with `values-prod.example.yaml`, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.

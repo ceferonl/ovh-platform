@@ -33,13 +33,3 @@ locals {
     }
   }
 }
-
-resource "ovh_okms_secret" "this" {
-  for_each = local.paths
-
-  okms_id = var.okms_id
-  path    = each.value
-  version = {
-    data = jsonencode(local.data[each.key])
-  }
-}

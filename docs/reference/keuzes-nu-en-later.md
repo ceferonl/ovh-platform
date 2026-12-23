@@ -31,7 +31,7 @@ Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 
 | Onderwerp | Nu in de demo | Later: stabiel en beheerd | Waarom | Bewijs |
 |---|---|---|---|---|
-| Ontsluiting van bronnen | dlt en Debezium, elk met een eigen pad | Eén ontsluitingslaag voor lakehouse, servicebus en API | Elke bron wordt één keer ontsloten | Uit te werken in #157 |
+| Ontsluiting van bronnen | dlt en Debezium, elk met een eigen pad | Eén ontsluitingslaag voor lakehouse, servicebus en API | Elke bron wordt één keer ontsloten | Zie [de ontsluitingslaag](ontsluitingslaag.md). Debezium en dlt zijn gebouwd, SOAP is deels gebouwd, en SaaS, webhook en bestanden zijn niet gebouwd |
 | Broker | Eén Kafka-container | Managed Kafka of een eigen cluster met minstens drie nodes | Uitval van één node mag geen berichten kosten | De container werkt sinds #102. Een cluster is niet getest. Spike #165 test de managed Kafka, vóór de uitrol in #105 |
 | Gateway | Gravitee CE | Gravitee CE, of APISIX als de portal uit een ander product komt | Van deze twee heeft alleen Gravitee een open-source portal. APISIX is lichter en staat als bestand in git | Beide getest in #97 |
 | Berichtschema's | JSON met het schema in elk bericht | Een schema registry, bijvoorbeeld Apicurio | Een brekende wijziging valt op voordat een afnemer stukgaat | Niet getest. Spike #166 |
@@ -51,7 +51,7 @@ Het ontwerp staat in [de spec van pad C](../specs/2026-12-22-pad-c-ovhcloud-prod
 | Toegang voor operators | Headscale op een eigen VM, met een mesh-router per omgeving | Een beheerde dienst of een Headscale met hoge beschikbaarheid | Eén VM met een SQLite-database is een enkel punt van uitval, en een versie-upgrade is nu handwerk | Offline getest in #125. De live run in dev staat open |
 | Rollen | Met de hand toegekend in Zitadel | Afgeleid uit groepen in Entra ID | Wie uit dienst gaat, verliest de toegang zonder handwerk in Zitadel | Inloggen met Entra werkt sinds #28. Rollen uit groepen zijn niet getest en staan in #167 |
 | Datacatalogus | De assetcatalogus van Dagster, met lineage in Marquez | OpenMetadata-server | Data stewards zoeken en beschrijven data zonder Dagster | De server is getest in een spike. De inrichting staat in #31 voor Compose en in #117 voor pad C. Spike #168 toetst de keuze vanuit data stewards |
-| Monitoring | Prometheus en Grafana in de Compose-overlay van pad D, met 24 uur bewaartijd en zonder alerting. Runs en checks staan in Dagster | Langere bewaartijd, Alertmanager en dashboards voor API, servicebus en platform samen (het UC3-deel) | Een storing is zichtbaar voordat een afnemer belt | Het dashboard toont aanroepen, gemiddelde responstijd en fouten per API-versie (#147) |
+| Monitoring | Prometheus en Grafana in de Compose-overlay van pad D, met 24 uur bewaartijd en zonder alerting. Runs en checks staan in Dagster. De demo telt dead letters in Camel | Langere bewaartijd, Alertmanager en dashboards voor API, servicebus en platform samen (het UC3-deel). Voor dead letters past een Kafka-exporter of de metrics van de managed Kafka beter | Een storing is zichtbaar voordat een afnemer belt | Het dashboard toont aanroepen, gemiddelde responstijd en fouten per API-versie (#147). Het toont ook de leveringen, de doorlooptijd en de dead letters van UC3 (#203) |
 
 ## Later: volledig Europees
 
@@ -115,7 +115,7 @@ Deze onderdelen lijken op elkaar, maar ze lossen elk iets anders op.
 | CDC | Welke rij is in de bron gewijzigd of verwijderd? | Debezium |
 | Broker | Waar staan de berichten tot elke afnemer ze heeft gelezen? | Kafka |
 | Berichtschema's | Welke vorm heeft een bericht, en mag die vorm veranderen? | Het schema zit in elk bericht |
-| Integratie-engine | Hoe komt een bericht in de juiste vorm bij een ander systeem? | Apache Camel, gepland in #98 |
+| Integratie-engine | Hoe komt een bericht in de juiste vorm bij een ander systeem? | Apache Camel, sinds #103 voor SOAP en sinds #216 voor de levering van #98. |
 
 Frank!Framework is een integratie-engine en vervangt dus Camel.
 Het leest van en schrijft naar Kafka, en het controleert berichten tegen een XML- of JSON-schema.
