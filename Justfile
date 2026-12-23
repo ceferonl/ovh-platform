@@ -1164,10 +1164,10 @@ netproef-empty:
 	login "${NETPROEF_CLIENT_ID:?NETPROEF_CLIENT_ID missing, run netproef-access}" "${NETPROEF_CLIENT_SECRET:?NETPROEF_CLIENT_SECRET missing, run netproef-access}"
 	left=""
 	for path in instance network/private region/RBX-A/gateway region/RBX-A/loadbalancing/loadbalancer; do
-	  found=$(api GET "/cloud/project/$TF_VAR_service_name/$path" | jq -r --arg path "$path" '.[] | "\($path) \(.name)"')
+	  found=$(api GET "/cloud/project/$TF_VAR_service_name/$path" | jq -rn --arg path "$path" 'input | if type == "array" then .[] else error("no list") end | "\($path) \(.name)"')
 	  left+="${found:+$found$'\n'}"
 	done
-	found=$(api GET "/cloud/project/$TF_VAR_service_name/user" | jq -r '.[] | select(.description | startswith("srdp-hhs-netproef")) | "user \(.description)"')
+	found=$(api GET "/cloud/project/$TF_VAR_service_name/user" | jq -rn 'input | if type == "array" then .[] else error("no list") end | select(.description | startswith("srdp-hhs-netproef")) | "user \(.description)"')
 	left+="${found:+$found$'\n'}"
 	if [ -n "$left" ]; then printf 'left in srdp-hhs-demo:\n%s' "$left" >&2; exit 1; fi
 	echo "srdp-hhs-demo is empty"

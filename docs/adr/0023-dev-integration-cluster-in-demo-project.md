@@ -55,7 +55,9 @@ Waiting stops path D for an unknown time.
   The API gateway of the integration layer is first tested inside the network, and [#105](https://github.com/ceferonl/srdp-hhs-demo/issues/105) designs a public entry for it later.
 - The integration cluster gets an address range that dev does not hand out.
   The [subnet trial](../research/2026-12-23-subnetproef.md) ([#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274)) chose one shared subnet `10.10.0.0/20` with separate pools.
-  Dev keeps `10.10.0.2` to `10.10.11.254`, and demo gets addresses from `10.10.12.0` to `10.10.15.253`.
+  Dev gets the smaller pool `10.10.0.2` to `10.10.11.254`, and demo gets addresses from `10.10.12.0` to `10.10.15.253`.
+  Dev still hands out the whole `/20`, so its smaller pool must be live before the integration cluster uses an address.
+  [#275](https://github.com/ceferonl/srdp-hhs-demo/issues/275) builds this layout, and [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) applies it in that order.
 
 ### Access to demo
 

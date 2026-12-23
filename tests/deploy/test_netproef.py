@@ -29,7 +29,7 @@ FAKE_TOFU = """#!/usr/bin/env bash
 root="${1#-chdir=}"
 echo "$*" >> "$FAKE_LOG/argv"
 case "$2" in
-  plan) { echo "--"; cat "$root/../../modules/network/zz_netproef_override.tf" 2>/dev/null || true; } >> "$FAKE_LOG/overrides" ;;
+  plan) { echo "--"; cat "$root/../../modules/network/zz_netproef_override.tf" 2>/dev/null || true; } >> "$FAKE_LOG/overrides"; echo hidden-value ;;
   show) cat "$FAKE_LOG/show.json" ;;
 esac
 """
@@ -263,6 +263,15 @@ def test_netproef_empty_names_leftover(tmp_path: Path, busy: str, body: str, lef
     result = run_netproef_empty(tmp_path, busy, body)
     assert result.returncode == 1
     assert f"left in srdp-hhs-demo:\n{left}\n" in result.stderr
+    assert "is empty" not in result.stdout
+
+
+@pytest.mark.parametrize("busy", ["/instance", "/user"])
+@pytest.mark.parametrize("body", ["", "{}"])
+def test_netproef_empty_needs_a_list(tmp_path: Path, busy: str, body: str) -> None:
+    """A successful answer without a list never counts as an empty project."""
+    result = run_netproef_empty(tmp_path, busy, body)
+    assert result.returncode != 0
     assert "is empty" not in result.stdout
 
 

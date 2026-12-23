@@ -72,7 +72,11 @@ address 10.10.3.152 instance default-l9dmt-tf4db
 
 De restrictie voor `10.10.16.0/20` ontbreekt.
 De code vraagt haar wel, via `postgres_allow_integration_subnet` in `pad-c/envs/dev`.
+Een `tofu plan` op dev na de proef, zonder apply, toont haar als wachtende update in place op de Postgres.
+De apply hoort bij stap 2 van #246.
+Dit corrigeert het advies in de notitie van #265, dat zegt dat het subnet al in de toelating staat.
 De restrictie voor `10.10.0.0/20` stond bij twee lezingen op `CREATING`, terwijl dev de Postgres wel bereikte.
+De oorzaak van die status is niet onderzocht.
 De proef heeft hier niets aan veranderd.
 
 De lijst met adressen is niet volledig, want de OVHcloud-API heeft geen route die alle poorten van een subnet opsomt.
@@ -151,7 +155,7 @@ module.network.ovh_cloud_network_private_vrack_subnet.this update replace_paths=
 - `both` doet beide.
 
 Elke variant is een update in place van alleen het subnet.
-Geen variant vraagt een vervanging, dus geen variant vraagt een herbouw van dev.
+Geen variant vraagt volgens het plan een vervanging, dus geen variant vraagt volgens het plan een herbouw van dev.
 
 Het recept toont alleen `module.network`, dus een verschil op de Postgres staat niet in deze uitvoer.
 
@@ -174,6 +178,7 @@ default-l9dmt-tf4db   Ready    v1.35.11   10.10.3.152
 - Of de Postgres vanuit `10.10.16.0/20` werkt als de restrictie er wel staat.
 - Of de managed Postgres `host_routes` van het subnet overneemt. De nodes van dev krijgen die pas bij een nieuwe DHCP-lease.
 - Welke DHCP-, SNAT- en Octavia-poorten dev in zijn subnet heeft.
+- Of een nieuwe node van dev het juiste adres krijgt terwijl de DHCP van demo in hetzelfde subnet draait. Ook in #265 kwam er geen node bij.
 - Of OVHcloud de update in place van `allocation_pools` accepteert. Het plan toont de bedoeling van de provider, en er was geen apply op dev.
 
 ## Keuze
@@ -182,8 +187,8 @@ Het integratiecluster krijgt één gedeeld subnet `10.10.0.0/20` met gescheiden 
 
 Een eigen subnet telt alleen als de Postgres en de Traefik van dev allebei bereikbaar zijn (spec §5.6).
 De Traefik was dat in geen enkele stage, dus een extra poort in demo is niet genoeg.
-Een gedeeld subnet werkte in #265 wel, voor beide doelen, en het nadeel van toen was alleen de overlap van de pools.
-Die overlap verdwijnt met een update in place op dev.
+Een gedeeld subnet werkte in #265 wel, voor beide doelen, en het belangrijkste nadeel van toen was de overlap van de pools.
+Volgens `tofu plan` verdwijnt die overlap met een update in place op dev, maar die update is nog niet toegepast.
 
 De indeling voor #275:
 
@@ -192,12 +197,13 @@ De indeling voor #275:
 | dev | `10.10.0.2` tot en met `10.10.11.254` | `10.10.0.1` |
 | demo | binnen `10.10.12.0` tot en met `10.10.15.253` | een adres in dat bereik buiten de pool, zoals `10.10.15.1` in #265 |
 
-Vier punten horen bij die indeling:
+Vijf punten horen bij die indeling:
 
 1. De bekende adressen van dev liggen onder `10.10.4.0`. In het bereik van demo ligt geen bekende poort. Dat bewijst niet dat het bereik vrij is, want niet elke poort van dev is leesbaar.
 2. Het bereik van demo eindigt op `10.10.15.253`, want dev reserveert `10.10.15.254` als `ops_lb_ip` (`pad-c/envs/dev/mesh.tf`).
 3. De kleinere pool van dev moet live staan vóór demo adressen gebruikt. Een kleinere pool verplaatst geen poort die al een adres heeft.
 4. De restrictie `10.10.0.0/20` op de Postgres dekt demo al, dus de ontbrekende restrictie voor `10.10.16.0/20` houdt deze indeling niet tegen.
+5. `pad-c/modules/network/variables.tf` weigert een `integration_subnet_cidr` die `subnet_cidr` overlapt. Het gedeelde subnet kan dus niet via die variabele, en #275 geeft pad D een andere bron voor het CIDR en de pool.
 
 Een eigen subnet vraagt nog drie dingen:
 
