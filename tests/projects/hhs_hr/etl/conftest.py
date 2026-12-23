@@ -190,3 +190,13 @@ class FakeConsumer:
 def fake_consumer():
     """Factory of a fake Kafka consumer over fixed messages per topic."""
     return FakeConsumer
+
+
+@pytest.fixture
+def uc3_env(minimal_env, monkeypatch):
+    """Environment of the pad D overlay, which adds the UC3 assets and sensors; no broker is reached."""
+    monkeypatch.setenv("HHS_UC3_SFTP_LINEAGE_NAMESPACE", "sftp://uc3-sftp-receiver:2222")
+    monkeypatch.setenv("HHS_UC3_OEAPI_LINEAGE_NAMESPACE", "https://api.srdp.localhost")
+    monkeypatch.setenv("HHS_UC3_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("HHS_UC3_EVENTS_USERNAME", "lineage")
+    monkeypatch.setenv("HHS_UC3_EVENTS_PASSWORD", "synthetic")

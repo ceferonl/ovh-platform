@@ -3,7 +3,9 @@ from contextlib import closing
 
 import dagster as dg
 import psycopg2
+import pytest
 
+from etl.uc3 import API_ASSET_KEY, DELIVERY_ASSET_KEY
 from srdp.io.ducklake import setup_ducklake
 
 BRONZE_KEYS = {
@@ -104,3 +106,30 @@ def test_cdc_assets_come_with_the_broker(cdc_env):
         set(defs.resolve_asset_graph().get_all_asset_keys())
         == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS | CDC_KEYS
     )
+
+
+def _sensor_names(defs: dg.Definitions) -> set[str]:
+    return {sensor.name for sensor in defs.sensors or []}
+
+
+def test_uc3_off_without_event_servers(minimal_env):
+    """Without HHS_UC3_EVENTS_BOOTSTRAP_SERVERS the location has no UC3 assets or sensors."""
+    defs = _load_defs()
+
+    keys = set(defs.resolve_asset_graph().get_all_asset_keys())
+    assert not {API_ASSET_KEY, DELIVERY_ASSET_KEY} & keys
+    assert not {"hhs_uc3_delivery_sensor", "hhs_uc3_lineage_sensor"} & _sensor_names(defs)
+
+
+@pytest.mark.filterwarnings("ignore:Initializing OpenLineageClient with url:DeprecationWarning")
+def test_uc3_on_with_pad_d_env(uc3_env):
+    """With the pad D variables the location has both assets and both sensors, outside the chain job."""
+    defs = _load_defs()
+
+    dg.Definitions.validate_loadable(defs)
+    keys = set(defs.resolve_asset_graph().get_all_asset_keys())
+    chain_job_keys = defs.resolve_job_def("hhs_hr_chain_job").asset_layer.executable_asset_keys
+    assert {API_ASSET_KEY, DELIVERY_ASSET_KEY} <= keys
+    assert {"hhs_uc3_delivery_sensor", "hhs_uc3_lineage_sensor"} <= _sensor_names(defs)
+    assert DELIVERY_ASSET_KEY not in chain_job_keys
+    assert API_ASSET_KEY not in chain_job_keys
