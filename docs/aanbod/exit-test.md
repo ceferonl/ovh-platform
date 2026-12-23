@@ -14,7 +14,9 @@ Het is bruikbaar als sjabloon (zie [de onderzoeksnotitie](../research/2026-12-20
 ## Doelgroep
 
 Onderwijsinstellingen met hun dataomgeving bij een hyperscaler.
-De eerste ondersteunde hyperscaler is Microsoft Azure.
+De exit-test richt zich eerst op Microsoft Azure.
+De Azure-bronkoppeling bestaat nog niet (zie de tabel onderaan).
+Zolang die ontbreekt, werkt stap 2 vanaf de extractie die de instelling zelf levert (zie "Wat de instelling zelf levert").
 
 ## Scope
 
@@ -36,11 +38,11 @@ De eerste ondersteunde hyperscaler is Microsoft Azure.
 Dit is een eerste voorstel en de kleinste opzet die de doelen haalt.
 De exit-test duurt vier weken.
 Stap 1 en 2 vallen samen in week 1 en 2.
-Elke volgende stap kost een week of minder.
+Stap 3, 4 en 5 vallen in week 3 en 4.
 
 ## Wat de instelling zelf levert
 
-- Een contactpersoon voor de gekozen keten.
+- Een contactpersoon voor de gekozen keten, voorstel een halve dag per week.
 - Leestoegang tot de bron, of een synthetische extractie ervan.
 - Een cloudaccount op een Europese cloud, met rechten om een omgeving te bouwen en weg te halen.
 - Een afgesproken moment voor de vergelijking (stap 3) en voor de verstoring (stap 4).
@@ -76,8 +78,8 @@ De kolom "Ontbreekt" noemt wat nog niet bestaat.
 
 | Stap | Wat al heeft gedraaid | Ontbreekt |
 |---|---|---|
-| 1 | De HR-keten van bron tot OEAPI-API en rapport in de demo ([ontsluitingslaag](../reference/ontsluitingslaag.md), [HR-model](../reference/hr-model.md), [draaiboek](../demo/draaiboek.md)) | Een keuze van een keten met de instelling, en een bron in Azure |
-| 2 | De HR-keten met DuckLake op S3 op het OVHcloud-cluster van pad B, met `prod-apply` en `prod-uninstall` als opbouw en opruimstap ([ADR 0020](../adr/0020-ovhcloud-reference-deployment.md#hr-chain-of-path-a-on-the-cluster-of-path-b), #149). Entra als IdP achter Zitadel op dev van pad C ([Zitadel en Entra](../reference/zitadel-entra.md)) | Een koppeling van een Azure-bron naar SRDP, en een opslagbackend voor Azure Blob |
-| 3 | Checks binnen één omgeving (`hhs-check-orchestration` in het [Beelink-runbook](../demo/beelink-runbook.md), `hhs-check-lineage` in het [draaiboek](../demo/draaiboek.md)) en DuckLake time travel (#145, [keuzes nu en later](../reference/keuzes-nu-en-later.md)) | Een vergelijking van de uitkomsten van twee omgevingen |
-| 4 | Een PostgreSQL-back-up per CronJob in de chart, beschreven, niet getest ([implementatie](../06-deployment.md#backup-and-recovery)) | Een geteste herstelrun. De demo heeft geen back-up en herstel ([draaiboek](../demo/draaiboek.md)) |
+| 1 | De HR-keten van bron tot OEAPI-API en rapport draaide op de Compose-stack van de Beelink, met een geslaagde run en 16 van 16 jobs en datasets in de lineage ([ontwerp, getest op 2026-12-22](../specs/2026-12-19-pad-a-srdp-hhs-hr-design.md), [ontsluitingslaag](../reference/ontsluitingslaag.md), [HR-model](../reference/hr-model.md)) | Een keuze van een keten met de instelling, en een bron in Azure |
+| 2 | De HR-keten draaide met DuckLake op S3 op een OVHcloud-cluster in ons eigen project, met `prod-apply` als opbouw. De keten gaf een geslaagde run en de OEAPI-controle gaf 200 met de juiste rol ([ADR 0020](../adr/0020-ovhcloud-reference-deployment.md#hr-chain-of-path-a-on-the-cluster-of-path-b)). Het opruimen bestond uit `prod-uninstall`, het legen van de bucket en `prod-destroy`. Entra als IdP achter Zitadel draaide op een ontwikkelomgeving ([Zitadel en Entra](../reference/zitadel-entra.md)) | Een koppeling van een Azure-bron naar SRDP met lezen uit Azure Blob of ADLS. Een opruiming zonder handwerk, want MKS liet een gateway en een privénetwerk achter. Een opbouw in het cloudaccount van de instelling |
+| 3 | Checks binnen één omgeving, met een geslaagde orkestratiecheck en lineagecheck ([ontwerp, getest op 2026-12-22](../specs/2026-12-19-pad-a-srdp-hhs-hr-design.md)). DuckLake time travel op een fixture ([keuzes nu en later](../reference/keuzes-nu-en-later.md)) | Een vergelijking van de uitkomsten van twee omgevingen |
+| 4 | Een PostgreSQL-back-up per CronJob in de chart, beschreven, niet getest ([implementatie](../06-deployment.md#backup-and-recovery)) | Een geteste herstelrun, want de demo heeft geen back-up en herstel ([draaiboek](../demo/draaiboek.md)). Een back-up buiten de cloud, want de CronJob schrijft naar een volume in hetzelfde cluster. Een nagespeelde verstoring |
 | 5 | Het formulier voor de uitkomst van een demo-doorloop, beschreven, niet getest als exitplan ([draaiboek](../demo/draaiboek.md#formulier-voor-de-uitkomst)) | Een ingevuld exitplan. Het [sjabloon voor het exitplan](exitplan-sjabloon.md) hoort bij deze dienst |

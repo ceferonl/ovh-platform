@@ -37,6 +37,7 @@ COVERAGE_SECTION = "Wat de demo al dekt per stap"
 BACKUP_STEP = "4"
 BACKUP_PHRASE = "beschreven, niet getest"
 MAX_WORDS_TWO_PAGES = 1000
+RELATIVE_LINK = re.compile(r"\]\((?!https?:|/)")
 TABLE_HEADER_LINES = 2
 COVERAGE_COLUMNS = 3
 PRICE_PATTERN = re.compile(r"€|\bEUR\b|\beuro\b", re.IGNORECASE)
@@ -96,9 +97,13 @@ def test_coverage_names_gaps() -> None:
     rows = _coverage_rows()
     for row in rows:
         assert len(row) == COVERAGE_COLUMNS, row
-        assert "](" in row[1], row
+        assert RELATIVE_LINK.search(row[1]), row
         assert row[2], row
-    backup = next(row for row in rows if row[0] == BACKUP_STEP)
+
+
+def test_backup_row_not_tested() -> None:
+    """Row 4 says the back-up is described and not tested."""
+    backup = next(row for row in _coverage_rows() if row[0] == BACKUP_STEP)
     assert BACKUP_PHRASE in backup[1]
 
 
