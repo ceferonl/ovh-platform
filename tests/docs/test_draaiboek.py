@@ -2,6 +2,7 @@
 
 import importlib
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -218,6 +219,16 @@ def _seconds(clock: str) -> int:
     return int(minutes) * SECONDS_PER_MINUTE + int(seconds)
 
 
+def _bare_ampersands(script: str) -> list[str]:
+    """Return the `&` tokens in a script outside quotes and comments.
+
+    A token `&&`, `>&` or `&>` does not count.
+    """
+    lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return [token for token in lexer if token == "&"]
+
+
 def _bash_blocks() -> list[str]:
     """Return the content of every bash code block in the draaiboek."""
     return re.findall(r"^```bash\n(.*?)^```", _text(), flags=re.DOTALL | re.MULTILINE)
@@ -405,9 +416,9 @@ def test_presentation_is_main_screen() -> None:
 
 
 def test_required_spoken_lines() -> None:
-    """The spoken text keeps the three remarks spec §5 and §6.5 require."""
+    """The spoken text keeps the remarks the steps need."""
     assert "langs deze weg" in _step("ML-1")["Wat de presentator zegt"]
-    assert "goud" in _step("SB-1")["Wat de presentator zegt"]
+    assert "brons tot goud" in _step("SB-1")["Wat de presentator zegt"]
     assert "zilver" not in _step("SB-1")["Wat de presentator zegt"]
     assert "dead-letter-topic" in _step("SB-3")["Wat de presentator zegt"]
     assert "CSV" in _step("SB-4")["Wat de presentator zegt"]
@@ -424,12 +435,52 @@ def test_queries_present() -> None:
         assert re.search(rf"^-- .*\bQ{number}\b", blocks[0], re.MULTILINE), number
 
 
+def test_bare_ampersand_found() -> None:
+    """The ampersand helper finds a bare & and ignores quoted ones and &&."""
+    assert _bare_ampersands('call "a?b&c" & wait') == ["&"]
+    assert _bare_ampersands("call 'a&b' && echo '#&' # x & y") == []
+
+
 def test_urls_with_ampersand_quoted() -> None:
-    """Every '&' in a bash block sits inside double quotes."""
+    """No bash block has an & outside quotes."""
     for block in _bash_blocks():
-        bare = re.sub(r'"[^"]*"', "", block)
-        bare = re.sub(r"&&|>&|&>", "", bare)
-        assert "&" not in bare, block
+        assert not _bare_ampersands(block), block
+
+
+def test_one_sentence_per_line() -> None:
+    """No prose line outside tables and code holds two sentences."""
+    in_fence = False
+    for line in _text().splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence or line.startswith(("|", "#")):
+            continue
+        rest = re.sub(r"^(?:- |\d+\. )", "", line)
+        assert not re.search(r"[.?!] [A-Z`#]", rest), line
+
+
+def test_two_moments_cover_all_steps() -> None:
+    """Both moments run all steps, on the Beelink."""
+    rows = {r[0]: r[1:] for r in _table_rows(_subsection("Formulier voor de uitkomst", "Twee momenten"))}
+    assert all(cell.startswith("Alle stappen") for cell in rows["Inhoud"])
+    assert rows["Omgeving"] == ["Beelink", "Beelink"]
+
+
+def test_outcome_rules() -> None:
+    """The outcome table has three outcomes with a 32-minute limit."""
+    rows = _table_rows(_subsection("Formulier voor de uitkomst", "Uitkomst bepalen"))
+    assert [r[0] for r in rows] == ["geslaagd", "geslaagd met terugval", "niet geslaagd"]
+    assert all("32 minuten" in r[1] for r in rows)
+
+
+def test_first_run_checks() -> None:
+    """The first-run list checks SB-4 and names no SB-V."""
+    section = _subsection("Formulier voor de uitkomst", "Controleer in de eerste doorloop")
+    items = [line for line in section.splitlines() if line.startswith("- ")]
+    assert items
+    assert any("SB-4" in item for item in items)
+    assert not [item for item in items if "SB-V" in item]
 
 
 def test_building_blocks_table() -> None:

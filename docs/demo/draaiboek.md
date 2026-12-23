@@ -73,13 +73,13 @@ De tijden zijn het geplande begin van de stap.
 De bloktijden komen uit het issue.
 De verdeling binnen een blok is een eigen keuze.
 
-Voor #144 gelden drie regels.
+Voor de stap-id's gelden drie regels.
 
 - Een stap-id verandert niet meer na de merge van het draaiboek.
 - Een vervallen id komt niet terug.
 - Een nieuwe stap krijgt het volgende nummer in zijn blok.
-- De korte opname dekt DP-1 tot en met DP-5, ML-1 en GW-3.
-- #144 vraagt bronwijziging, lagen, quarantaine, lineage en API.
+
+De korte opname uit #144 dekt DP-1 tot en met DP-5, ML-1 en GW-3.
 
 Vragen komen na 30:00.
 Loopt een blok uit, dan kort de presentator in deze volgorde in: eerst GW-4, dan DP-6, dan ML-2.
@@ -558,7 +558,7 @@ De licenties zijn op 23-12-2026 opgevraagd bij de GitHub-API voor de repository 
 | Zitadel | alle | open source, AGPL 3.0 |
 | Traefik en oauth2-proxy | alle | open source, MIT |
 | Microsoft Entra ID | alle | propriëtair, alleen als bron van accounts |
-| Basisimages van `dhi.io` | alle | dienst met een login<br>Volgens zoekresultaten op docs.docker.com/dhi is de kern gratis onder Apache 2.0, met een betaalde Enterprise-laag<br>De voorwaarden van dhi.io zelf zijn niet gelezen (23-12-2026) |
+| Basisimages van `dhi.io` | alle | dienst met een login<br>De kern is gratis onder Apache 2.0, met de betaalde abonnementen Select en Enterprise (docs.docker.com/dhi, 23-12-2026) |
 | OVHcloud | alleen als omgeving | propriëtaire clouddienst (zie `docs/reference/keuzes-nu-en-later.md`) |
 
 Wat de demo niet dekt, per usecase:
