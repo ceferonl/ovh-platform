@@ -121,12 +121,34 @@ The pull request of issue #66 holds the output.
 
 ![The SRDP hub after login on the OVHcloud cluster](../images/ovhcloud-hub.jpg)
 
+### HR chain of path A
+
+A fresh install on 2026-12-23 ran the HR chain of the HHs demo on the OVHcloud cluster of path B (issue #149).
+The state was empty before the apply.
+The cluster ran in region `GRA11` (S3 region `gra`) with Kubernetes 1.36.6, provider `ovh/ovh` 2.27.0 and OpenTofu 1.13.13.
+`just prod-apply` took about 6 minutes and 50 seconds for 12 resources.
+The install used chart `0.1.0-rc.6` from `oci://ghcr.io/ceferonl/charts/srdp-chart` with the HHs images of the same version, and DuckLake on S3 without the `ducklake-data` volume.
+
+- The job `hhs_hr_chain_job` ended with `SUCCESS` in run `7939fb77-6548-4305-ace8-b4fe3b10bd23`, with 12 steps that ended in `STEP_SUCCESS`.
+  After a fix to the recipe `prod-hhs-chain`, a second run, `b3996f10-18d5-43b4-9273-791fbd1b23c6`, exited with 0.
+- The OEAPI check returned `401` without a token, `403` without the role and `200` with the role.
+- The chart changes held on a fresh install.
+  `prod-traefik-only`, `prod-full-hhs` and `prod-uninstall` worked the first time.
+  `prod-auth-only` needed two retries, because the `srdp-setup` image of `ghcr.io/srdp-hub` lacks the changes in `src/srdp/setup`.
+  Since #243 the HHs release publishes `srdp-hhs-setup`, and `setup.image.tag` in `values-prod.yaml` points at the HHs release.
+  With that tag, `prod-auth-only` worked the first time.
+- The cleanup emptied the bucket (22 objects), and `just prod-uninstall` and `tofu destroy` removed 12 resources in 3 minutes and 18 seconds.
+  MKS left a gateway and a private network again, and the operator deleted both by hand.
+  The project then held no instances, volumes, clusters, networks, gateways, load balancers or floating IPs.
+  The state bucket stays by design.
+- The cluster lived for about 1 hour and 52 minutes.
+
 ## Not verified
 
-- Whether the chart changes from this run also work on the first install, without a retry.
-  They were found and applied during the run on an existing release.
 - Whether a node flavor smaller than `b3-8` carries SRDP.
-- Why Object Storage refused valid keys with `SignatureDoesNotMatch` for about two minutes.
+- Why Object Storage refused valid keys with `SignatureDoesNotMatch` on the state bucket.
+  It lasted about two minutes on 2026-12-22, and it came back once on 2026-12-23 with keys that matched the API.
+  A retry a minute later worked.
 
 ## More Information
 
