@@ -777,7 +777,7 @@ _padd-tofu env account *args:
 	. "$secrets"
 	export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
 	export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
-	[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo}"
+	[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
 	region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
 	endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
 	export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"

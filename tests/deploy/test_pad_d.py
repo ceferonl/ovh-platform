@@ -302,7 +302,7 @@ def test_padd_dev_needs_demo_project(padd_sandbox: Sandbox) -> None:
     result = padd_sandbox.just("padd-plan", "dev")
     assert result.returncode != 0
     assert "TF_VAR_integration_service_name missing in" in result.stderr
-    assert "set the project ID of srdp-hhs-demo" in result.stderr
+    assert "set the project ID of srdp-hhs-demo, then run just padc-access dev" in result.stderr
     assert not padd_sandbox.log
 
 

@@ -30,7 +30,7 @@ variable "vrack_id" {
 }
 
 variable "integration_service_name" {
-  description = "ID of the project srdp-hhs-demo, which holds the integration cluster of dev (ADR 0023). Null for stage and prod."
+  description = "ID of the project srdp-hhs-demo, which holds the integration cluster of dev (ADR 0023). Null for stage and prod. Set it as TF_VAR_integration_service_name in ~/.config/srdp-hhs/ovhcloud-dev.secrets."
   type        = string
   default     = null
 
