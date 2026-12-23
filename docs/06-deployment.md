@@ -404,7 +404,10 @@ The recipe suspends the Flux Kustomizations and deletes the HelmReleases.
 It waits until no LoadBalancer Service is left, and then it runs `tofu destroy`.
 It skips these steps only when the state has no cluster.
 It stops without a destroy when a `kubectl` command fails.
-After the destroy, run `TF_VAR_integration_api=false just padc-apply <env>`, because `integration/api-address` is gone.
+After the destroy, `integration/api-address` is gone.
+Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
+The recipes read that file, so an inline variable does not override it.
+Then run `just padc-apply <env>`.
 
 ## Pad C: managed PostgreSQL
 

@@ -715,7 +715,7 @@ padd-down env:
 		echo "no integration cluster for $env in the state, skip Flux, HelmRelease and LoadBalancer steps"
 	fi
 	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
-	echo "integration cluster of $env destroyed. integration/api-address is gone: run TF_VAR_integration_api=false just padc-apply $env"
+	echo "integration cluster of $env destroyed. integration/api-address is gone: set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply $env"
 
 # Pad C: put every generated secret and the DNS key of one environment in its Secret Manager. An existing value stays, the DNS key is overwritten.
 padc-secrets env:

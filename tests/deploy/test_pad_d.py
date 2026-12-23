@@ -334,7 +334,10 @@ def test_padd_down_runs_in_order(down_sandbox: Sandbox) -> None:
         f"kubectl: kubectl --kubeconfig {down_sandbox.cfg}/kubeconfig-padd-dev.yaml delete helmrelease demo -n integration"
     ]
     assert "suspend kustomization infra config network apps -n flux-system" in " ".join(down_sandbox.log)
-    assert "TF_VAR_integration_api=false just padc-apply dev" in result.stdout
+    assert (
+        "set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply dev"
+        in result.stdout
+    )
 
 
 def test_padd_down_times_out_on_loadbalancer(down_sandbox: Sandbox) -> None:
