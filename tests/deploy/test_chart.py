@@ -1649,6 +1649,16 @@ def test_external_postgres_run_pods_get_the_ca(external: list[Manifest]) -> None
     assert {m["name"]: m["mountPath"] for m in k8s["volume_mounts"]}["postgres-ca"] == POSTGRES_CA_DIR
 
 
+def test_external_postgres_zitadel_verifies(external: list[Manifest]) -> None:
+    """Zitadel's database config asks for verify-full, with its root CA mounted from postgres-ca."""
+    config = yaml.safe_load(find(external, "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"])
+    assert config["Database"]["Postgres"]["User"]["SSL"]["Mode"] == "verify-full"
+    spec = find(external, "Deployment", "srdp-zitadel")["spec"]["template"]["spec"]
+    zitadel = next(c for c in spec["containers"] if c["name"] == "zitadel")
+    root_cert = {e["name"]: e.get("value") for e in zitadel["env"]}["ZITADEL_DATABASE_POSTGRES_USER_SSL_ROOTCERT"]
+    assert ca_secret_behind(spec, zitadel, root_cert) == "postgres-ca"
+
+
 @pytest.mark.parametrize(("kind", "name"), ZITADEL_PODS)
 def test_external_postgres_zitadel_has_no_client_cert(external: list[Manifest], kind: str, name: str) -> None:
     """Zitadel verifies the server but sends no client certificate."""
