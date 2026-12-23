@@ -39,7 +39,7 @@ spec:
             - name: POSTGRES_HOST
               value: {{ .Values.global.postgresqlHost | quote }}
             - name: POSTGRES_PORT
-              value: "5432"
+              value: {{ .Values.global.postgresqlPort | default 5432 | quote }}
             - name: MARQUEZ_DB_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -51,12 +51,18 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.global.postgresqlSslMode }}
+            {{- include "srdp.postgresCaVolumeMount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: marquez-config
           configMap:
             name: marquez-config
         - name: tmp
           emptyDir: {}
+        {{- if .Values.global.postgresqlSslMode }}
+        {{- include "srdp.postgresCaVolume" . | nindent 8 }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

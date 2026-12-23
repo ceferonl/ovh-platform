@@ -52,6 +52,13 @@ def test_cluster_rejects_wide_api_cidrs() -> None:
     assert re.search(r"\b6 passed\b", result.stdout)
 
 
+def test_postgres_module_tests_pass() -> None:
+    """The postgres module tests pass: private ranges only, and the admin password run."""
+    result = run_module_tests("postgres")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b6 passed\b", result.stdout)
+
+
 def test_flux_module_points_at_leaf() -> None:
     """The flux module plans the leaf path, the token Secret and rejects a non-leaf path."""
     result = run_module_tests("flux")

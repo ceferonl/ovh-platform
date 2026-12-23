@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import dagster as dg
@@ -17,16 +18,20 @@ def _messages(table: str) -> list[tuple[bytes, bytes]]:
     return [(json.dumps(row["key"]).encode(), json.dumps(row["value"]).encode()) for row in rows]
 
 
-@pytest.fixture
-def consumers(fake_consumer):
-    """Consumers over the recorded employee and contract messages, one per run."""
+def _without_delete_key(messages: list[tuple[bytes, bytes]]) -> list[tuple[bytes | None, bytes]]:
+    """Return the messages with no key on each delete, as Debezium writes a delete of a dropped table."""
+    return [(None if json.loads(value)["payload"]["op"] == "d" else key, value) for key, value in messages]
+
+
+def _consumers(fake_consumer, employees: Sequence[tuple[bytes | None, bytes]]):
+    """Return a connect function over the employee and recorded contract messages, one consumer per run."""
     made = []
 
     def connect():
         made.append(
             fake_consumer(
                 {
-                    "hr-cdc.public.employee": _messages("employee"),
+                    "hr-cdc.public.employee": employees,
                     "hr-cdc.public.contract": _messages("contract"),
                     "hr-cdc.public.organisation_unit": [],
                 }
@@ -36,6 +41,12 @@ def consumers(fake_consumer):
 
     connect.made = made
     return connect
+
+
+@pytest.fixture
+def consumers(fake_consumer):
+    """Consumers over the recorded employee and contract messages, one per run."""
+    return _consumers(fake_consumer, _messages("employee"))
 
 
 def _materialize(consumers, settings: DuckLakeSettings) -> dg.ExecuteInProcessResult:
@@ -71,6 +82,17 @@ def test_silver_shows_deleted_employee(consumers, ducklake_settings):
         "SELECT employee_id, achternaam, is_deleted FROM ducklake.silver.hr_cdc_employee ORDER BY employee_id",
     )
     assert rows == [("100001", "Jansen", False), ("999001", "Berg", True)]
+
+
+def test_delete_without_message_key_loads(fake_consumer, ducklake_settings):
+    """A delete without a message key still lands in bronze, and silver flags the row as deleted."""
+    _materialize(_consumers(fake_consumer, _without_delete_key(_messages("employee"))), ducklake_settings)
+
+    rows = _rows(
+        ducklake_settings,
+        "SELECT employee_id, is_deleted FROM ducklake.silver.hr_cdc_employee ORDER BY employee_id",
+    )
+    assert rows == [("100001", False), ("999001", True)]
 
 
 def test_second_run_appends_nothing(consumers, ducklake_settings):
