@@ -1,16 +1,27 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #226: Cube on Trino, with the HR tables as Iceberg in Lakekeeper."""
 
+import json
 import logging
 import os
 import shutil
 import subprocess
+import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator, Mapping
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
+import duckdb
+import polars as pl
 import pytest
+from pyarrow import fs
 from pydantic import BaseModel, SecretStr
+from tests.spikes.test_cube_core import SpikeTables, build_tables
+
+from etl.platinum import build_fte_per_ou
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +55,18 @@ OVH_KEYS: dict[str, str] = {
     "SECRET_ACCESS_KEY": "secret_access_key",
 }
 TARGET_SECRET_KEYS = ("TRINO_SPIKE_S3_ACCESS_KEY_ID", "TRINO_SPIKE_S3_SECRET_ACCESS_KEY")
+LAKEKEEPER_PORT = 8181
+LAKEKEEPER_PROJECT_ID = "00000000-0000-0000-0000-000000000000"
+HTTP_TIMEOUT_SECONDS = 60
+HISTORY_DATE = date(2026, 6, 1)
+# The closed earlier version of a row starts this long before the history moment.
+HISTORY_LEAD = timedelta(days=30)
+EARLIER_NAME_SUFFIX = " (oud)"
+FTE_WORK_TYPE = pl.Decimal(38, 9)
+COMMIT_GAP_SECONDS = 1
+CATALOG = "lake"
+GOLD_SCHEMA = "gold"
+PLATINUM_SCHEMA = "platinum"
 
 
 class Target(NamedTuple):
@@ -292,6 +315,263 @@ def stack() -> Iterator[Target]:
             compose("--profile", LOCAL, "--profile", "clean", "down", "-v", "--remove-orphans")
 
 
+class Snapshots(NamedTuple):
+    """Moments in the snapshot history of the gold tables."""
+
+    before_overwrite: datetime
+
+
+def history_moment() -> datetime:
+    """Return midnight UTC of HISTORY_DATE.
+
+    Returns:
+        The moment of the earlier reference date.
+    """
+    return datetime(HISTORY_DATE.year, HISTORY_DATE.month, HISTORY_DATE.day, tzinfo=UTC)
+
+
+def with_history(frame: pl.DataFrame, moment: datetime) -> pl.DataFrame:
+    """Add a closed earlier version for every row that starts after the moment.
+
+    The earlier version starts HISTORY_LEAD before the moment and ends where the row starts.
+    A contract keeps half its fte, a unit gets another name. The versions are synthetic.
+
+    Args:
+        frame: Gold contracts (with ``fte``) or gold organisations, one current version per key.
+        moment: The moment the earlier versions cover.
+
+    Returns:
+        The rows of the frame plus the closed earlier versions.
+    """
+    if "fte" in frame.columns:
+        changed = (pl.col("fte").cast(FTE_WORK_TYPE) / 2).cast(frame.schema["fte"]).alias("fte")
+    else:
+        changed = (pl.col("name") + EARLIER_NAME_SUFFIX).alias("name")
+    closed = frame.filter(pl.col("valid_from") > moment).with_columns(
+        changed,
+        pl.lit(moment - HISTORY_LEAD).cast(frame.schema["valid_from"]).alias("valid_from"),
+        pl.col("valid_from").alias("valid_to"),
+        pl.lit(value=False).alias("is_current"),
+    )
+    return pl.concat([frame, closed])
+
+
+def as_of(frame: pl.DataFrame, moment: datetime) -> pl.DataFrame:
+    """Keep the versions that were valid at the moment, as if they were current.
+
+    Args:
+        frame: Versioned gold rows with ``valid_from``, ``valid_to`` and ``is_current``.
+        moment: The moment to look at.
+
+    Returns:
+        The valid rows with ``is_current`` true and ``valid_to`` null.
+    """
+    valid = (pl.col("valid_from") <= moment) & (pl.col("valid_to").is_null() | (pl.col("valid_to") > moment))
+    return frame.filter(valid).with_columns(
+        pl.lit(value=True).alias("is_current"),
+        pl.lit(None).cast(frame.schema["valid_to"]).alias("valid_to"),
+    )
+
+
+def post_lakekeeper(path: str, body: Mapping[str, object]) -> None:
+    """Post a JSON body to the Lakekeeper management API; fail the test on an HTTP error.
+
+    Args:
+        path: Path of the endpoint, such as ``/management/v1/bootstrap``.
+        body: The JSON body.
+    """
+    url = f"http://{LOOPBACK}:{published_port('lakekeeper', LAKEKEEPER_PORT)}{path}"
+    request = urllib.request.Request(
+        url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:  # noqa: S310 - fixed http URL on loopback
+            logger.info("POST %s: HTTP %s", path, response.status)
+    except urllib.error.HTTPError as err:
+        pytest.fail(f"POST {path} gave HTTP {err.code}: {mask_secrets(err.read().decode())}")
+
+
+def path_style(target: Target) -> bool:
+    """Return whether the target takes path-style S3 URLs, as in the spike of #94.
+
+    Args:
+        target: The storage target.
+
+    Returns:
+        True for the local store, False for OVHcloud.
+    """
+    return target.name == LOCAL
+
+
+def create_local_bucket(target: Target) -> None:
+    """Create the bucket of the local target in silo, through its port on the host.
+
+    Args:
+        target: The local target, with its host endpoint.
+    """
+    s3 = fs.S3FileSystem(
+        access_key=target.access_key_id.get_secret_value(),
+        secret_key=target.secret_access_key.get_secret_value(),
+        endpoint_override=target.endpoint_on_host,
+        region=target.region,
+        force_virtual_addressing=False,
+        allow_bucket_creation=True,
+    )
+    s3.create_dir(target.bucket)
+
+
+def create_warehouse(target: Target) -> str:
+    """Bootstrap Lakekeeper and create the warehouse of the target under ``trino-spike/<target>``.
+
+    Args:
+        target: The storage target; the local one needs its host endpoint.
+
+    Returns:
+        The warehouse name.
+    """
+    if target.name == LOCAL:
+        create_local_bucket(target)
+    post_lakekeeper("/management/v1/bootstrap", {"accept-terms-of-use": True})
+    name = warehouse_name(target)
+    body: dict[str, object] = {
+        "warehouse-name": name,
+        "project-id": LAKEKEEPER_PROJECT_ID,
+        "storage-profile": {
+            "type": "s3",
+            "bucket": target.bucket,
+            "key-prefix": f"{WAREHOUSE_PREFIX}/{target.name}",
+            "endpoint": target.endpoint_in_stack,
+            "region": target.region,
+            "path-style-access": path_style(target),
+            "flavor": "s3-compat",
+            "sts-enabled": False,
+            "remote-signing-enabled": True,
+            "allow-object-tagging": True,
+        },
+        "storage-credential": {
+            "type": "s3",
+            "credential-type": "access-key",
+            "aws-access-key-id": target.access_key_id.get_secret_value(),
+            "aws-secret-access-key": target.secret_access_key.get_secret_value(),
+        },
+        "delete-profile": {"type": "hard"},
+    }
+    post_lakekeeper("/management/v1/warehouse", body)
+    return name
+
+
+def connect_lake(target: Target, warehouse: str) -> duckdb.DuckDBPyConnection:
+    """Open DuckDB with the warehouse attached as ``lake``, with the S3 keys of the target.
+
+    Args:
+        target: The storage target, with its host endpoint.
+        warehouse: The Lakekeeper warehouse name.
+
+    Returns:
+        The open connection.
+    """
+    conn = duckdb.connect()
+    conn.execute("INSTALL iceberg; LOAD iceberg; INSTALL httpfs; LOAD httpfs;")
+    scheme, _, endpoint = target.endpoint_on_host.partition("://")
+    conn.execute(
+        "CREATE SECRET trino_spike_s3 (TYPE s3, KEY_ID ?, SECRET ?, REGION ?, ENDPOINT ?, URL_STYLE ?, USE_SSL ?)",
+        [
+            target.access_key_id.get_secret_value(),
+            target.secret_access_key.get_secret_value(),
+            target.region,
+            endpoint,
+            "path" if path_style(target) else "vhost",
+            scheme == "https",
+        ],
+    )
+    catalog_url = f"http://{LOOPBACK}:{published_port('lakekeeper', LAKEKEEPER_PORT)}/catalog"
+    conn.execute(
+        f"ATTACH '{warehouse}' AS {CATALOG} (TYPE iceberg, ENDPOINT '{catalog_url}', "
+        "AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none')"
+    )
+    return conn
+
+
+def create_table(conn: duckdb.DuckDBPyConnection, table: str, frame: pl.DataFrame) -> None:
+    """Create an Iceberg table in ``lake`` with the rows of the frame.
+
+    Args:
+        conn: A connection from ``connect_lake``.
+        table: ``<schema>.<table>``, a constant of this module.
+        frame: The rows.
+    """
+    conn.register("frame", frame.to_arrow())
+    try:
+        conn.execute(f"CREATE TABLE {CATALOG}.{table} AS SELECT * FROM frame")
+    finally:
+        conn.unregister("frame")
+
+
+def replace_rows(conn: duckdb.DuckDBPyConnection, table: str, frame: pl.DataFrame) -> None:
+    """Replace every row of an Iceberg table in ``lake`` by the rows of the frame.
+
+    Args:
+        conn: A connection from ``connect_lake``.
+        table: ``<schema>.<table>``, a constant of this module.
+        frame: The new rows.
+    """
+    conn.register("frame", frame.to_arrow())
+    try:
+        conn.execute(f"DELETE FROM {CATALOG}.{table}")
+        conn.execute(f"INSERT INTO {CATALOG}.{table} SELECT * FROM frame")
+    finally:
+        conn.unregister("frame")
+
+
+def snapshot_log(name: str) -> list[list[str]]:
+    """Read the snapshots of a gold table in Trino, oldest first.
+
+    Args:
+        name: Table name in the gold schema, a constant of this module.
+
+    Returns:
+        Per snapshot the commit time in epoch seconds, the commit time, the id and the operation.
+    """
+    return trino_sql(
+        "SELECT to_unixtime(committed_at), CAST(committed_at AS varchar), snapshot_id, operation "
+        f'FROM iceberg.{GOLD_SCHEMA}."{name}$snapshots" ORDER BY committed_at'
+    )
+
+
+@pytest.fixture(scope="module")
+def lake(stack: Target) -> tuple[SpikeTables, Snapshots]:
+    """Write the HR tables as Iceberg with DuckDB: first the history, then the current rows plus history.
+
+    Returns:
+        The written frames and the moment between the first and the second commit of the gold tables.
+    """
+    tables = build_tables()
+    moment = history_moment()
+    gold = {"hr_contract": tables.contracts, "hr_organisation": tables.organisations}
+    conn = connect_lake(stack, create_warehouse(stack))
+    try:
+        conn.execute(f"CREATE SCHEMA {CATALOG}.{GOLD_SCHEMA}")
+        conn.execute(f"CREATE SCHEMA {CATALOG}.{PLATINUM_SCHEMA}")
+        for name, frame in gold.items():
+            create_table(conn, f"{GOLD_SCHEMA}.{name}", as_of(with_history(frame, moment), moment))
+        first_commit = max(float(snapshot_log(name)[-1][0]) for name in gold)
+        time.sleep(COMMIT_GAP_SECONDS)
+        before_overwrite = datetime.now(UTC)
+        for name, frame in gold.items():
+            replace_rows(conn, f"{GOLD_SCHEMA}.{name}", with_history(frame, moment))
+        create_table(conn, f"{PLATINUM_SCHEMA}.fte_per_ou", tables.platinum)
+    finally:
+        conn.close()
+    logger.info("before_overwrite %s", before_overwrite.isoformat())
+    for name in gold:
+        snapshots = snapshot_log(name)
+        logger.info("snapshots of %s: %s", name, [row[1:] for row in snapshots])
+        later = [float(row[0]) for row in snapshots if float(row[0]) > before_overwrite.timestamp()]
+        assert later, f"no snapshot of {name} after {before_overwrite.isoformat()}"
+    assert first_commit < before_overwrite.timestamp()
+    return tables, Snapshots(before_overwrite)
+
+
 def test_default_image_is_compose_default() -> None:
     """DEFAULT_TRINO_IMAGE is the default of TRINO_SPIKE_IMAGE in compose.yml."""
     assert f"${{TRINO_SPIKE_IMAGE:-{DEFAULT_TRINO_IMAGE}}}" in COMPOSE_FILE.read_text()
@@ -301,3 +581,39 @@ def test_ports_only_on_loopback(stack: Target) -> None:
     """Lakekeeper, Trino and the Cube SQL API publish only on 127.0.0.1."""
     for service, port in (("lakekeeper", 8181), ("trino", 8080), ("cube", 15432)):
         assert published_port(service, port) > 0
+
+
+def test_as_of_keeps_closed_versions() -> None:
+    """as_of on the history keeps closed versions that were valid at the moment."""
+    history = with_history(build_tables().contracts, history_moment())
+    assert history.filter(pl.col("valid_to").is_not_null()).height > 0
+    earlier = as_of(history, history_moment())
+    closed_ids = set(history.filter(~pl.col("is_current"))["contract_id"])
+    assert closed_ids & set(earlier["contract_id"])
+    assert earlier["is_current"].all()
+
+
+def test_history_differs_from_now() -> None:
+    """The figures on HISTORY_DATE differ from platinum in at least one unit."""
+    tables = build_tables()
+    moment = history_moment()
+    earlier = build_fte_per_ou(
+        as_of(with_history(tables.contracts, moment), moment),
+        as_of(with_history(tables.organisations, moment), moment),
+        HISTORY_DATE,
+    )
+    figures = ["org_unit_id", "active_employees", "total_fte"]
+    assert not earlier.select(figures).equals(tables.platinum.select(figures))
+
+
+@pytest.mark.parametrize(
+    ("table", "rows"),
+    [
+        ("gold.hr_contract WHERE is_current", 212),
+        ("gold.hr_organisation WHERE is_current", 21),
+        ("platinum.fte_per_ou", 21),
+    ],
+)
+def test_trino_reads_hr_tables(lake: tuple[SpikeTables, Snapshots], table: str, rows: int) -> None:
+    """Trino counts the current rows that DuckDB wrote as Iceberg through Lakekeeper."""
+    assert trino_sql(f"SELECT count(*) FROM iceberg.{table}") == [[str(rows)]]
