@@ -36,6 +36,16 @@ esac
 FAILING_TOFU = """#!/usr/bin/env bash
 [ "$2" != plan ] || { echo "Error: denied" >&2; exit 1; }
 """
+CLIENT_KEYS = {"NETPROEF_CLIENT_ID": "x", "NETPROEF_CLIENT_SECRET": "y"}
+# Answers the token call, gives FAKE_BODY for the path FAKE_BUSY, and an empty list for every other path.
+FAKE_CURL = """#!/usr/bin/env bash
+url="${@: -1}"
+case "$url" in
+  */oauth2/token) cat > /dev/null; echo '{"access_token":"t"}' ;;
+  *"$FAKE_BUSY") [ "$FAKE_BODY" != error ] || exit 22; echo "$FAKE_BODY" ;;
+  *) echo '[]' ;;
+esac
+"""
 
 
 def policy_block(name: str) -> str:
@@ -219,3 +229,54 @@ def test_dev_plan_stops_on_failed_plan(tmp_path: Path) -> None:
     assert "Error: denied" in result.stderr
     assert "==" not in result.stdout
     assert not list(temp.glob("tmp.*"))
+
+
+def run_netproef_empty(home: Path, busy: str, body: str) -> subprocess.CompletedProcess[str]:
+    """Run netproef-empty against a fake API that answers one path with a body."""
+    write_secrets(home, "ovhcloud-dev.secrets", TF_VAR_service_name="dev-project")
+    write_secrets(home, "ovhcloud-netproef.secrets", TF_VAR_service_name="demo-project", **CLIENT_KEYS)
+    path = fake_command(home, "curl", FAKE_CURL)
+    env = {**os.environ, "HOME": str(home), "PATH": path, "FAKE_BUSY": busy, "FAKE_BODY": body}
+    return run_just("netproef-empty", env=env)
+
+
+@pytest.mark.parametrize(("busy", "body"), [("/none", "[]"), ("/user", '[{"description":"other"}]')])
+def test_netproef_empty_passes(tmp_path: Path, busy: str, body: str) -> None:
+    """A project without trial resources is empty, also with a user of someone else."""
+    result = run_netproef_empty(tmp_path, busy, body)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "srdp-hhs-demo is empty\n"
+
+
+@pytest.mark.parametrize(
+    ("busy", "body", "left"),
+    [
+        ("/user", '[{"description":"srdp-hhs-netproef console reader"}]', "user srdp-hhs-netproef console reader"),
+        ("/instance", '[{"name":"srdp-hhs-netproef-probe"}]', "instance srdp-hhs-netproef-probe"),
+        ("/network/private", '[{"name":"srdp-hhs-netproef"}]', "network/private srdp-hhs-netproef"),
+        ("/gateway", '[{"name":"srdp-hhs-netproef"}]', "region/RBX-A/gateway srdp-hhs-netproef"),
+        ("/loadbalancer", '[{"name":"other"}]', "region/RBX-A/loadbalancing/loadbalancer other"),
+    ],
+)
+def test_netproef_empty_names_leftover(tmp_path: Path, busy: str, body: str, left: str) -> None:
+    """A resource that is left gives exit code 1 and its name."""
+    result = run_netproef_empty(tmp_path, busy, body)
+    assert result.returncode == 1
+    assert f"left in srdp-hhs-demo:\n{left}\n" in result.stderr
+    assert "is empty" not in result.stdout
+
+
+@pytest.mark.parametrize("busy", ["/instance", "/user"])
+def test_netproef_empty_fails_on_api_error(tmp_path: Path, busy: str) -> None:
+    """A failed API call gives a non-zero exit code and never reports an empty project."""
+    result = run_netproef_empty(tmp_path, busy, "error")
+    assert result.returncode != 0
+    assert "is empty" not in result.stdout
+
+
+def test_dev_read_only_reads() -> None:
+    """The recipe sends only GET requests, with the plan client of dev."""
+    recipe = run_just("--show", "netproef-dev-read").stdout
+    assert set(re.findall(r"\bapi (\w+)", recipe)) == {"GET"}
+    assert "OVH_PLAN_CLIENT_ID" in recipe
+    assert "OVH_APPLY" not in recipe

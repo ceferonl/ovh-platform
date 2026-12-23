@@ -1129,6 +1129,39 @@ netproef-dev-plan:
 	show_plan route "$route"
 	show_plan both "$pool" "$route"
 
+# Netwerkproef (#274): print the IP restrictions of the Postgres of dev and every address of dev that the OVHcloud API shows. Reads dev only, with its plan client.
+netproef-dev-read:
+	#!/usr/bin/env bash
+	umask 077
+	{{_netproef_prelude}}
+	plan_id=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "$OVH_PLAN_CLIENT_ID")
+	plan_secret=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "$OVH_PLAN_CLIENT_SECRET")
+	login "$plan_id" "$plan_secret"
+	dev="/cloud/project/$dev_project"
+	clusters=$(api GET "$dev/database/postgresql" | jq -r '.[]')
+	for id in $clusters; do api GET "$dev/database/postgresql/$id" | jq -r '(.ipRestrictions[] | "pg_restriction \(.ip) \(.status)"), (.endpoints[] | "pg_endpoint \(.domain):\(.port)")'; done
+	networks=$(api GET "$dev/network/private" | jq -r '.[].id')
+	for id in $networks; do api GET "$dev/network/private/$id/subnet" | jq -r '.[] | "subnet \(.cidr) gw=\(.gatewayIp) pools=\([.ipPools[] | "\(.start)-\(.end)"] | join(","))"'; done
+	api GET "$dev/region/RBX-A/gateway" | jq -r '.[] | .name as $n | .interfaces[] | "address \(.ip) gateway \($n)"'
+	api GET "$dev/region/RBX-A/loadbalancing/loadbalancer" | jq -r '.[] | "address \(.vipAddress) lb \(.name)"'
+	api GET "$dev/instance" | jq -r '.[] | .name as $n | .ipAddresses[] | "address \(.ip) instance \($n)"'
+
+# Netwerkproef (#274): fail when srdp-hhs-demo still has an instance, network, gateway, load balancer or console user. Run it before netproef-access-destroy, because only the trial client can read demo.
+netproef-empty:
+	#!/usr/bin/env bash
+	umask 077
+	{{_netproef_prelude}}
+	login "${NETPROEF_CLIENT_ID:?NETPROEF_CLIENT_ID missing, run netproef-access}" "${NETPROEF_CLIENT_SECRET:?NETPROEF_CLIENT_SECRET missing, run netproef-access}"
+	left=""
+	for path in instance network/private region/RBX-A/gateway region/RBX-A/loadbalancing/loadbalancer; do
+	  found=$(api GET "/cloud/project/$TF_VAR_service_name/$path" | jq -r --arg path "$path" '.[] | "\($path) \(.name)"')
+	  left+="${found:+$found$'\n'}"
+	done
+	found=$(api GET "/cloud/project/$TF_VAR_service_name/user" | jq -r '.[] | select(.description | startswith("srdp-hhs-netproef")) | "user \(.description)"')
+	left+="${found:+$found$'\n'}"
+	if [ -n "$left" ]; then printf 'left in srdp-hhs-demo:\n%s' "$left" >&2; exit 1; fi
+	echo "srdp-hhs-demo is empty"
+
 # Delta Lake spike (#248): run spike.py against the local S3 store or the prefix delta-spike/ in the bucket of #94 (target local or ovh)
 delta-spike-run target:
 	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner {{target}}
