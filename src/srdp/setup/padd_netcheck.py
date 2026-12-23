@@ -32,6 +32,7 @@ HTTPS_PORT = 443
 NO_HTTP_ANSWER = "000"
 DUCKLAKE_DENIAL = 'permission denied for database "ducklake"'
 HTTP_CODE = re.compile(r"\d{3}")
+SHELL_COMMAND_ERRORS = frozenset({126, 127})
 PG_OPTIONS = f"sslmode=verify-full sslrootcert=/etc/pg/ca.crt connect_timeout={HTTP_TIMEOUT_SECONDS}"
 
 EXPECTED: dict[Expect, str] = {
@@ -133,7 +134,7 @@ def judge(check: Check, result: ProbeResult) -> bool:
         case "ducklake_denied":
             return result.returncode != 0 and DUCKLAKE_DENIAL in result.stderr
         case "timeout":
-            return result.returncode != 0
+            return result.returncode != 0 and result.returncode not in SHELL_COMMAND_ERRORS
         case "no_api_answer":
             return code == NO_HTTP_ANSWER
 
@@ -158,6 +159,8 @@ def describe(check: Check, result: ProbeResult) -> str:
             denied = DUCKLAKE_DENIAL in result.stderr
             return f"exit {result.returncode}, {'geweigerd' if denied else 'geen weigering'}"
         case "timeout":
+            if result.returncode in SHELL_COMMAND_ERRORS:
+                return f"exit {result.returncode}, commando niet gevonden of niet uitvoerbaar"
             return f"exit {result.returncode}, geen verbinding" if result.returncode else "verbonden"
 
 

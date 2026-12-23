@@ -715,6 +715,7 @@ padd-netcheck env:
 		|| { echo "cannot read the nodes of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
 	# The private Traefik is the LoadBalancer Service on ops_lb_ip. Until #132 it does not exist, and the NodePort check is skipped.
 	nodeport="$(kubectl --kubeconfig "$padc" get services -A -o json | jq -r --arg ip "$ops_lb_ip" '[.items[] | select(.spec.type == "LoadBalancer") | select(.spec.loadBalancerIP == $ip or (((.status.loadBalancer.ingress // []) | map(.ip) | index($ip)) != null)) | .spec.ports[] | select(.port == 443) | .nodePort] | first // empty')"
+	# TODO(#132): make a missing NodePort a FOUT once the private Traefik exists
 	[ -n "$nodeport" ] || echo "no private Traefik Service on the ops load balancer, the NodePort check is skipped"
 	targets="$(jq -cn --arg api "https://api.$env.hhs.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
 		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end)}')"

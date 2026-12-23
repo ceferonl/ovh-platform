@@ -2,6 +2,7 @@
 
 import logging
 import subprocess
+from collections.abc import Callable
 from ipaddress import IPv4Address
 
 import pytest
@@ -145,10 +146,18 @@ def test_judge_select_one(returncode: int, stdout: str, *, expected: bool) -> No
     assert judge(check_named("uc3 -> uc3"), probe(returncode=returncode, stdout=stdout)) is expected
 
 
-@pytest.mark.parametrize(("returncode", "expected"), [(1, True), (0, False)])
+@pytest.mark.parametrize(("returncode", "expected"), [(1, True), (0, False), (126, False), (127, False)])
 def test_judge_timeout(returncode: int, *, expected: bool) -> None:
-    """Only a failed connection passes."""
+    """Only a failed connection passes, a missing or broken nc does not."""
     assert judge(check_named("node :10250"), probe(returncode=returncode)) is expected
+
+
+@pytest.mark.parametrize("returncode", [126, 127])
+def test_describe_no_timeout_on_shell_error(returncode: int) -> None:
+    """A missing or broken nc is not described as no connection."""
+    text = describe(check_named("node :10250"), probe(returncode=returncode))
+    assert "geen verbinding" not in text
+    assert "niet gevonden" in text
 
 
 @pytest.mark.parametrize(("stdout", "expected"), [("000", True), ("403", False)])
@@ -182,7 +191,7 @@ def test_parse_exec_without_marker_fails() -> None:
         parse_exec(1, "", 'Error from server (NotFound): pods "padd-netcheck" not found\n')
 
 
-def fake_run(outcomes: dict[str, tuple[int, str, str]]) -> object:
+def fake_run(outcomes: dict[str, tuple[int, str, str]]) -> Callable[..., subprocess.CompletedProcess[str]]:
     """Return a subprocess.run stand-in that answers per check command."""
 
     def run(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
