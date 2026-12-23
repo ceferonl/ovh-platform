@@ -110,10 +110,10 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
 The [subnet trial](../research/2026-12-23-subnetproef.md) (#274) shows that OVHcloud allows a second subnet with its own gateway on the same VLAN, from a second project in the vRack.
 A VM in that subnet did not reach the Traefik of dev, also not with an extra gateway port in the subnet of dev.
 The trial did not test the path to the Postgres, because the live Postgres did not allow the second subnet.
-The trial used two projects, so two gateways in one project are still untested.
 
 The following points from the spec stay open until the live check.
 
+- Whether two gateways in the same private network also work inside one project, and which route connects their subnets. The trial used two projects.
 - Whether Cilium in MKS enforces a plain NetworkPolicy.
 - Whether Flux `postBuild.substituteFrom` reads a Secret that External Secrets made in an earlier Kustomization.
 - Whether a pod behind the gateway NAT reaches the public load balancer of the same project.
