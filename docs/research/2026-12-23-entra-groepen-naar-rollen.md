@@ -55,8 +55,8 @@ Een persoon logde zelf in bij Microsoft voor de metingen met Entra.
 | Account uitgeschakeld | stil, met de lopende sessie | `hr-reader` | 200 |
 | Account uitgeschakeld | opnieuw via Entra | Entra weigert de login | niet van toepassing |
 
-Elke groep in de telling bevat ook de groep voor `hr-reader`.
-De nagebootste provider gaf dezelfde uitkomsten.
+Elke telling bevat ook de groep voor `hr-reader`.
+De nagebootste provider gaf dezelfde uitkomsten, maar testte de limiet alleen met 201 groepen.
 
 ## De vijf vragen
 
@@ -69,7 +69,7 @@ Zitadel bewaart het ID-token wel, zolang de provider een vast tenant-ID heeft.
 ### 2. Wat gebeurt er na verwijdering uit de groep?
 
 De rol verdwijnt bij de eerstvolgende login via Entra.
-In de meting was dat binnen tien seconden na de verwijdering al zichtbaar.
+In de meting zat er hooguit 40 seconden tussen de laatste login met de rol en de eerste zonder.
 Een stille login gebruikt de lopende sessie van Zitadel, vraagt Entra niets en houdt de rol.
 
 Een bestaand token werkt tot zijn `exp`, standaard 12 uur na uitgifte.
@@ -109,7 +109,7 @@ Gebruik deze aanpak in pad C, met deze voorwaarden:
 2. Zet de levensduur van het access token op maximaal een uur. Tel beide duren op voor de langste tijd dat iemand toegang houdt. Refresh tokens zijn niet getest, omdat de testclient ze niet aanvroeg.
 3. Draai de webhook met meer dan één replica en bewaak hem. Zitadel breekt de login via Entra af als de webhook faalt.
 4. Laat de instelling bij veel groepen kiezen voor *Groups assigned to the application*. Die keuze vraagt [Entra ID P1 of P2](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/assign-user-or-group-access-portal) en telt geneste groepen niet mee.
-5. Trek de toegang bij spoed in Zitadel in: deactiveer de gebruiker en beëindig de sessies. Een al uitgegeven token blijft ook dan geldig tot `exp`.
+5. Trek de toegang bij spoed in Zitadel in: deactiveer de gebruiker en beëindig de sessies. Deze route is niet getest. Een al uitgegeven token blijft geldig tot `exp`, omdat de HR-API Zitadel niet raadpleegt.
 
 Voor een instelling zonder P1 is er een alternatief dat niet is getest.
 De webhook kan bij een ontbrekende lijst Microsoft Graph vragen of de gebruiker in de groep zit, met [`checkMemberGroups`](https://learn.microsoft.com/en-us/graph/api/directoryobject-checkmembergroups).
@@ -119,5 +119,5 @@ Volgens Microsoft volstaat daarvoor `User.Read`, en die scope vraagt Zitadel al.
 
 - De header met de handtekening heet `ZITADEL-Signature`, zonder `X-`.
 - Entra stuurde geen voor- en achternaam mee. Login V2 vraagt die daarom bij de eerste login.
-- Bij een fout van de webhook heeft Zitadel de gebruiker al aangemaakt. Een nieuwe poging gaf in de test `User already exists`, dus een storing bij een eerste login vraagt herstel door een beheerder.
+- Bij een fout van de webhook heeft Zitadel de gebruiker al aangemaakt. Een nieuwe poging gaf in de test `User already exists`. Test in pad C hoe een gebruiker na zo'n storing weer kan inloggen.
 - De webhook ziet bij elke login het ID-token van een gebruiker. Log dat token niet.
