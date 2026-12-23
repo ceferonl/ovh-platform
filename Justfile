@@ -641,6 +641,96 @@ spike-flink-down:
 	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_flink_secrets)}}
 
+# ─── Spike storage access (#164, separate Compose project) ───────────────────
+
+# Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
+spike_access_secrets := home_directory() / ".config" / "srdp-hhs" / "storage-access-spike.secrets"
+
+# Shell prelude of the access recipes: apply account of srdp-hhs-dev, refuse the demo project, define put, get and put_layer_keys.
+_spike_access_prelude := '''
+set -euo pipefail
+umask 077
+unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+cfg="$HOME/.config/srdp-hhs"
+secrets="$cfg/storage-access-spike.secrets"
+mkdir -p "$cfg" && chmod 700 "$cfg"
+dev="$cfg/ovhcloud-dev.secrets"
+[ -f "$dev" ] || { echo "refuse: $dev not found" >&2; exit 1; }
+set -a; . "$dev"; set +a
+demo="$cfg/ovhcloud.secrets"
+[ -f "$demo" ] || { echo "refuse: $demo not found, so the demo project is unknown" >&2; exit 1; }
+demo_project=$(set -a; . "$demo"; printf '%s' "${TF_VAR_service_name:-}")
+if [ -z "${TF_VAR_service_name:-}" ] || [ -z "$demo_project" ] || [ "$demo_project" = "$TF_VAR_service_name" ]; then echo "refuse: the spike project is empty or equals the demo project, or a secrets file has no TF_VAR_service_name" >&2; exit 1; fi
+export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $dev, run padc-access first}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $dev, run padc-access first}"
+unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+# Replace one KEY=value line and keep every other line of the secrets file.
+put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
+# Print the value of one KEY of the secrets file, or nothing when it is missing.
+get() { [ -f "$secrets" ] && sed -n "s/^$1=//p" "$secrets" || true; }
+# Write the layer keys of one generation (the current directory is the root) straight from tofu output into the secrets file.
+put_layer_keys() { tofu output -json layer_keys | jq -r --arg g "$1" 'to_entries[] | select(.key | endswith("_" + $g)) | [(.key | sub("_" + $g + "$"; "") | ascii_upcase), .value.access_key_id, .value.secret_access_key] | @tsv' | while IFS=$'\t' read -r layer id sec; do put "STORAGE_ACCESS_SPIKE_${layer}_ACCESS_KEY_ID" "$id"; put "STORAGE_ACCESS_SPIKE_${layer}_SECRET_ACCESS_KEY" "$sec"; done; }
+'''
+
+# Spike #164: create the bucket and one S3 user per layer in srdp-hhs-dev and write their keys to the spike secret file. Extra arguments go to tofu apply, such as -var list_prefix_condition=false.
+spike-access-bucket *args:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	cond=true
+	case " {{args}} " in *" -var list_prefix_condition=false "*) cond=false;; esac
+	cd deploy/opentofu/ovhcloud/storage-access-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
+	tofu apply -auto-approve -input=false -var 'key_generations=["1"]' {{args}}
+	put STORAGE_ACCESS_SPIKE_S3_BUCKET "$(tofu output -raw bucket)"
+	put STORAGE_ACCESS_SPIKE_S3_ENDPOINT "$(tofu output -raw s3_endpoint)"
+	put STORAGE_ACCESS_SPIKE_S3_REGION "$(tofu output -raw s3_region)"
+	put STORAGE_ACCESS_SPIKE_SEED_ACCESS_KEY_ID "$(tofu output -raw seed_access_key_id)"
+	put STORAGE_ACCESS_SPIKE_SEED_SECRET_ACCESS_KEY "$(tofu output -raw seed_secret_access_key)"
+	put_layer_keys 1
+	put STORAGE_ACCESS_SPIKE_GENERATION 1
+	put STORAGE_ACCESS_SPIKE_LIST_CONDITION "$cond"
+	echo "keys written to $secrets"
+
+# Spike #164: rotate the layer keys. Create a second generation, prove the old bronze key still reads, revoke it and time until it is refused.
+spike-access-rotate:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	SECONDS=0
+	n=$(get STORAGE_ACCESS_SPIKE_GENERATION)
+	cond=$(get STORAGE_ACCESS_SPIKE_LIST_CONDITION)
+	[[ "$n" =~ ^[0-9]+$ ]] || { echo "STORAGE_ACCESS_SPIKE_GENERATION missing or not a number in $secrets, run spike-access-bucket first" >&2; exit 1; }
+	case "$cond" in true|false) ;; *) echo "STORAGE_ACCESS_SPIKE_LIST_CONDITION missing or not true or false in $secrets" >&2; exit 1;; esac
+	next=$((n + 1))
+	cd deploy/opentofu/ovhcloud/storage-access-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
+	tofu apply -auto-approve -input=false -var "key_generations=[\"$n\",\"$next\"]" -var "list_prefix_condition=$cond"
+	IFS=$'\t' read -r old_id old_secret <<< "$(tofu output -json layer_keys | jq -r --arg k "bronze_$n" '.[$k] | [.access_key_id, .secret_access_key] | @tsv')"
+	: "${old_id:?no old bronze key in the tofu output}" "${old_secret:?no old bronze secret in the tofu output}"
+	put_layer_keys "$next"
+	put STORAGE_ACCESS_SPIKE_GENERATION "$next"
+	just spike-access-run prefix
+	export STORAGE_ACCESS_SPIKE_REVOKED_ACCESS_KEY_ID="$old_id" STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY="$old_secret" STORAGE_ACCESS_SPIKE_REVOKE_TIMEOUT=120
+	just spike-access-run revoked-check
+	tofu apply -auto-approve -input=false -var "key_generations=[\"$next\"]" -var "list_prefix_condition=$cond"
+	just spike-access-run revoked
+	echo "ROTATION steps=8 seconds=$SECONDS"
+
+# Spike #164: destroy everything of the access root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The Lakekeeper secrets stay.
+spike-access-destroy:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	n=$(get STORAGE_ACCESS_SPIKE_GENERATION)
+	cond=$(get STORAGE_ACCESS_SPIKE_LIST_CONDITION)
+	# A failed first apply leaves no file lines behind, and destroy must still clean up.
+	n=${n:-1}
+	cond=${cond:-true}
+	cd deploy/opentofu/ovhcloud/storage-access-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-storage-access-spike.tfstate"
+	tofu destroy -auto-approve -input=false -var "key_generations=[\"$n\"]" -var "list_prefix_condition=$cond"
+	left=$(tofu state list)
+	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
+	[ ! -f "$secrets" ] || sed -i -e '/^STORAGE_ACCESS_SPIKE_S3_/d' -e '/^STORAGE_ACCESS_SPIKE_SEED_/d' -e '/^STORAGE_ACCESS_SPIKE_GENERATION=/d' -e '/^STORAGE_ACCESS_SPIKE_LIST_CONDITION=/d' -e '/^STORAGE_ACCESS_SPIKE_\(BRONZE\|SILVER\|GOLD\)_/d' "$secrets"
+	echo "destroyed, state is empty"
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
