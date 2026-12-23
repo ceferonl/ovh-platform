@@ -66,7 +66,7 @@ locals {
 # Copies the config, the policy and the records to the VM. A change replaces
 # this resource only, so the VM and its node database stay.
 resource "terraform_data" "headscale_files" {
-  triggers_replace = sha256(join("", [ovh_cloud_instance.headscale.id, local.config, local.policy, local.extra_records]))
+  triggers_replace = sha256(join("", [ovh_cloud_instance.headscale.id, local.config, local.policy, local.extra_records, local.headscale_nftables]))
 
   # An empty key map would give router_key no instances, so a missing key file
   # would pass. This resource has one instance, so every plan runs the check.
@@ -100,17 +100,25 @@ resource "terraform_data" "headscale_files" {
     destination = "/tmp/headscale-extra-records.json"
   }
 
+  provisioner "file" {
+    content     = local.headscale_nftables
+    destination = "/tmp/nftables.conf"
+  }
+
   # SIGHUP (reload) rereads the policy only. Headscale watches the records file
   # itself. A new config needs a restart.
   provisioner "remote-exec" {
     inline = [
       "set -eu",
       "sudo cloud-init status --wait",
+      # Cloud-init is ignored after create, so this keeps the firewall equal to operator_ssh_cidr.
+      "sudo install -m 0644 -o root -g root /tmp/nftables.conf /etc/nftables.conf",
+      "sudo nft -f /etc/nftables.conf",
       "if sudo cmp -s /tmp/headscale-config.yaml /etc/headscale/config.yaml; then action=reload-or-restart; else action=restart; fi",
       "sudo install -m 0640 -o root -g headscale /tmp/headscale-policy.hujson ${local.policy_path}",
       "sudo install -m 0640 -o root -g headscale /tmp/headscale-extra-records.json ${local.extra_records_path}",
       "sudo install -m 0640 -o root -g headscale /tmp/headscale-config.yaml /etc/headscale/config.yaml",
-      "rm -f /tmp/headscale-config.yaml /tmp/headscale-policy.hujson /tmp/headscale-extra-records.json",
+      "rm -f /tmp/headscale-config.yaml /tmp/headscale-policy.hujson /tmp/headscale-extra-records.json /tmp/nftables.conf",
       "sudo systemctl enable headscale",
       "sudo systemctl \"$action\" headscale",
     ]

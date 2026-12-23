@@ -1,5 +1,19 @@
 #cloud-config
 write_files:
+  # Deferred, so it runs after the nftables package install replaces its default.
+  - path: /etc/nftables.conf
+    permissions: "0644"
+    defer: true
+    content: |
+      ${indent(6, nftables_ruleset)}
+  # An nftables package upgrade runs try-restart. The default ExecStop flushes the whole
+  # ruleset, so this drop-in deletes only the table of this file.
+  - path: /etc/systemd/system/nftables.service.d/override.conf
+    permissions: "0644"
+    content: |
+      [Service]
+      ExecStop=
+      ExecStop=/usr/sbin/nft delete table inet srdp_firewall
   - path: /etc/sysctl.d/99-tailscale.conf
     permissions: "0644"
     content: |
@@ -35,5 +49,7 @@ write_files:
 packages:
   - curl
   - ca-certificates
+  - nftables
+# The firewall loads before tailscaled starts.
 runcmd:
-  - [sh, /usr/local/sbin/mesh-join.sh]
+  - ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec sh /usr/local/sbin/mesh-join.sh"]

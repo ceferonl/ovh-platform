@@ -19,13 +19,12 @@ Until that run, these items are not proven on OVHcloud.
 - TLS-ALPN-01 certificate issuance by Headscale, and the order of the A-record and the first handshake.
 - The lookups of the image "Debian 12" and the flavor `d2-2`.
 - The `private_ip` of the router, read from `current_state`.
-- The egress of the security groups, and the enforcement of the hub security group on the public port.
+- The nftables firewall on each VM, and the refusal of other ports on IPv4 and IPv6.
 - Route approval through `autoApprovers`, or by hand with `headscale nodes approve-routes`.
 - Name resolution of the extra records on operator clients.
 - The SOCKS5 behaviour of `just padc-mesh-probe`, and the resolution of the API host through SOCKS.
 - The in-place update of `ovh_okms_secret` with a new router key.
 - A `kubectl` call through the mesh with break-glass off.
-- Refusal of ports other than 443.
 
 The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
 
@@ -39,6 +38,38 @@ The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcl
 - Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/srdp-hhs/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
 - Never put a pre-auth key in a shell argument that stays in history.
   Write it to a file with mode 600.
+
+## Check the firewall on a VM
+
+Each VM filters inbound traffic with nftables.
+The OVHcloud security groups stay off until #281.
+
+1. Show the rules.
+   Run `sudo nft list table inet srdp_firewall` on the VM.
+2. Check that the service starts at boot.
+   Run `systemctl is-enabled nftables.service`.
+   The answer must be `enabled`.
+
+To load a changed ruleset, run `sudo nft -f /etc/nftables.conf`.
+Do not run `systemctl reload nftables`, because the unit is not active until the first reboot.
+A drop-in at `/etc/systemd/system/nftables.service.d/override.conf` makes `ExecStop` delete only the table `srdp_firewall`.
+A restart or a package upgrade of nftables does not delete the tables of `tailscaled`.
+
+## Change the operator IP or the GitHub hook ranges
+
+The cloud-init of a VM does not change after the first boot.
+A new `operator_ssh_cidr` or `github_hook_cidrs` needs these steps, in this order.
+
+1. Run `tofu apply` from the old IP.
+   `terraform_data.headscale_files` loads the new rule on the Headscale VM.
+2. For each Atlantis VM, run `tofu apply -replace='ovh_cloud_instance.atlantis["<key>"]'`.
+3. If SSH already times out, use the rescue mode of OVHcloud.
+   Reboot the instance in rescue mode in the OVHcloud Control Panel.
+   Log in with the rescue credentials.
+   Mount the system disk of the instance.
+   Run `lsblk` to find the disk.
+   Edit `/etc/nftables.conf` on the mounted disk.
+   Reboot the instance in normal mode.
 
 ## Join the mesh
 

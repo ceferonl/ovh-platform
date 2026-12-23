@@ -3,6 +3,20 @@
 # Installs the pinned binaries and the systemd units only. The provisioner in
 # atlantis.tf copies the config and the secrets, then enables and starts the services.
 write_files:
+  # Deferred, so it runs after the nftables package install replaces its default.
+  - path: /etc/nftables.conf
+    permissions: "0644"
+    defer: true
+    content: |
+      ${indent(6, nftables_ruleset)}
+  # An nftables package upgrade runs try-restart. The default ExecStop flushes the whole
+  # ruleset, so this drop-in deletes only the table of this file.
+  - path: /etc/systemd/system/nftables.service.d/override.conf
+    permissions: "0644"
+    content: |
+      [Service]
+      ExecStop=
+      ExecStop=/usr/sbin/nft delete table inet srdp_firewall
   - path: /usr/local/sbin/atlantis-install.sh
     permissions: "0700"
     content: |
@@ -75,7 +89,9 @@ packages:
   - ca-certificates
   - git
   - unzip
-# One command, so a failed install is the exit status of runcmd and
-# cloud-init status --wait reports it to the provisioner.
+  - nftables
+# One command, so a failed step is the exit status of runcmd and
+# cloud-init status --wait reports it to the provisioner. The firewall loads
+# before the Atlantis install.
 runcmd:
-  - ["/usr/local/sbin/atlantis-install.sh"]
+  - ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec /usr/local/sbin/atlantis-install.sh"]
