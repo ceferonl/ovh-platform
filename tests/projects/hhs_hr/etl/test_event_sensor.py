@@ -260,6 +260,13 @@ def test_definitions_need_gold_events(minimal_env, monkeypatch):
         _load_defs()
 
 
+def test_no_event_sensor_without_broker(minimal_env, monkeypatch):
+    """Without GOLD_EVENTS_* variables, as in the chart, the definitions load without the gold event sensor."""
+    for name in ("BOOTSTRAP_SERVERS", "USERNAME", "PASSWORD"):
+        monkeypatch.delenv(f"GOLD_EVENTS_{name}")
+    assert GOLD_EVENT_SENSOR_NAME not in {sensor.name for sensor in _load_defs().sensors}
+
+
 def test_chain_event_matches_gold_watermark(settings, factory, instance, chain_defs, ducklake_settings):
     """A chain run gives three gold events; hr_employee carries the table's max modified_at."""
     context = _success_context(instance, list(chain_defs.assets), chain_defs.resources)
