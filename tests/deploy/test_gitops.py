@@ -114,3 +114,72 @@ def test_no_leaf_holds_a_secret_value() -> None:
     docs = manifests(GITOPS / "clusters")
     assert docs
     assert not [d for d in docs if d.get("kind") == "Secret" or "stringData" in d or "data" in d]
+
+
+SRDP_BASE = GITOPS / "srdp/base"
+SECRETS_TF = REPO_ROOT / "deploy/opentofu/ovhcloud/pad-c/modules/secrets/main.tf"
+PADC_VALUES = REPO_ROOT / "deploy/kubernetes/srdp-chart/values-padc.yaml"
+
+
+def srdp_release() -> dict:
+    """Load the SRDP HelmRelease from the base."""
+    return yaml.safe_load((SRDP_BASE / "helmrelease.yaml").read_text())
+
+
+def has_path(tree: dict, path: str) -> bool:
+    """Return whether a dotted path exists in a nested mapping."""
+    node = tree
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+
+def test_srdp_release_disables_wait() -> None:
+    """Install and upgrade skip the wait, so the setup Job is not blocked."""
+    spec = srdp_release()["spec"]
+    assert spec["install"]["disableWait"] is True
+    assert spec["upgrade"]["disableWait"] is True
+
+
+def test_srdp_release_layers() -> None:
+    """The release applies the four chart layers in order."""
+    values_files = srdp_release()["spec"]["chart"]["spec"]["valuesFiles"]
+    assert values_files == ["values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-padc.yaml"]
+
+
+def test_srdp_release_verifies_cosign() -> None:
+    """The chart is verified with cosign against the hhs-release workflow."""
+    verify = srdp_release()["spec"]["chart"]["spec"]["verify"]
+    assert verify["provider"] == "cosign"
+    assert "hhs-release\\.yml" in verify["matchOIDCIdentity"][0]["subject"]
+
+
+def test_values_from_keys_exist() -> None:
+    """Every valuesKey is a key of the srdp-chart-values secret in OpenTofu."""
+    block = re.search(r'"srdp-chart-values"\s*=\s*\{(.*?)\n\s*\}', SECRETS_TF.read_text(), re.DOTALL)
+    assert block, "srdp-chart-values block not found"
+    keys = set(re.findall(r'"([a-z0-9-]+)"\s*=', block.group(1)))
+    wanted = {item["valuesKey"] for item in srdp_release()["spec"]["valuesFrom"]}
+    assert len(srdp_release()["spec"]["valuesFrom"]) == 9
+    assert wanted <= keys
+
+
+def test_values_from_paths_not_in_layer() -> None:
+    """No valuesFrom targetPath is also set in values-padc.yaml."""
+    layer = yaml.safe_load(PADC_VALUES.read_text())
+    paths = [item["targetPath"] for item in srdp_release()["spec"]["valuesFrom"]]
+    assert not [p for p in paths if has_path(layer, p)]
+
+
+def test_srdp_repo_is_oci() -> None:
+    """The HelmRepository points at the OCI chart registry."""
+    repo = yaml.safe_load((SRDP_BASE / "helmrepository.yaml").read_text())
+    assert repo["spec"]["type"] == "oci"
+    assert repo["spec"]["url"] == "oci://ghcr.io/ceferonl/charts"
+
+
+def test_srdp_base_builds() -> None:
+    """Kustomize build succeeds on the SRDP base."""
+    assert "name: srdp-hhs" in kustomize_build(SRDP_BASE)

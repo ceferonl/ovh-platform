@@ -1,0 +1,70 @@
+# SRDP as a HelmRelease. A cluster leaf patches spec.chart.spec.version and spec.values.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  releaseName: srdp
+  interval: 30m
+  # The setup Job has activeDeadlineSeconds 900 (values.yaml).
+  timeout: 15m
+  chart:
+    spec:
+      chart: srdp-chart
+      version: "0.1.0-rc.4" # pin; the leaf overrides it
+      sourceRef:
+        kind: HelmRepository
+        name: srdp-hhs
+      valuesFiles:
+        - values.yaml
+        - values-prod.example.yaml
+        - values-hhs.yaml
+        - values-padc.yaml
+      verify:
+        provider: cosign
+        matchOIDCIdentity:
+          - issuer: "^https://token\\.actions\\.githubusercontent\\.com$"
+            subject: "^https://github\\.com/ceferonl/srdp-hhs-demo/\\.github/workflows/hhs-release\\.yml@refs/tags/hhs-v.*$"
+  # The setup Job and the Dagster run launcher wait on each other, so Flux must not wait for ready pods.
+  install:
+    disableWait: true
+  upgrade:
+    disableWait: true
+  valuesFrom:
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-host
+      targetPath: global.postgresqlHost
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-port
+      targetPath: global.postgresqlPort
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-host
+      targetPath: zitadel.zitadel.configmapConfig.Database.Postgres.Host
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-port
+      targetPath: zitadel.zitadel.configmapConfig.Database.Postgres.Port
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-host
+      targetPath: dagster.postgresql.postgresqlHost
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-port
+      targetPath: dagster.postgresql.service.port
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: s3-host
+      targetPath: ducklakeStorage.s3.endpoint
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: s3-region
+      targetPath: ducklakeStorage.s3.region
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: ducklake-bucket
+      targetPath: ducklakeStorage.s3.bucket
