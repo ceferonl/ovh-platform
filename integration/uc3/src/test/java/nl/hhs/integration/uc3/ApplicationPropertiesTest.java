@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MPL-2.0
+package nl.hhs.integration.uc3;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.util.Properties;
+import org.junit.jupiter.api.Test;
+
+class ApplicationPropertiesTest {
+
+  /** Reads application.properties from the classpath. */
+  static Properties load() throws IOException {
+    var properties = new Properties();
+    try (var in = ApplicationPropertiesTest.class.getResourceAsStream("/application.properties")) {
+      if (in == null) {
+        throw new IOException("application.properties is not on the classpath");
+      }
+      properties.load(in);
+    }
+    return properties;
+  }
+
+  /** The consumer URIs carry the group ids and the session settings of the replay. */
+  @Test
+  void consumerUrisKeepGroupAndTimeouts() throws Exception {
+    var properties = load();
+    var gold = properties.getProperty("uc3.gold.uri");
+    var replay = properties.getProperty("uc3.replay.uri");
+
+    assertTrue(gold.contains("groupId=uc3-hr-csv-delivery"), gold);
+    assertTrue(replay.contains("groupId=uc3-replay"), replay);
+    assertTrue(replay.contains("sessionTimeoutMs=6000"), replay);
+    assertTrue(replay.contains("heartbeatIntervalMs=2000"), replay);
+  }
+}

@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.apache.camel.component.kafka.KafkaConstants;
 
 /** The CloudEvent that reports a delivery on the topic srdp.uc3.delivered. */
 public final class DeliveryEvent {
@@ -54,7 +55,7 @@ public final class DeliveryEvent {
         .truncatedTo(ChronoUnit.SECONDS)));
     headers.put("ce_subject", SUBJECT);
     headers.put("content-type", "application/json");
-    headers.put("kafka.KEY", SUBJECT);
+    headers.put(KafkaConstants.KEY, SUBJECT);
     try {
       return new DeliveryEvent(MAPPER.writeValueAsString(value), Map.copyOf(headers));
     } catch (JsonProcessingException e) {

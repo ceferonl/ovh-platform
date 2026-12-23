@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.OffsetDateTime;
 import org.apache.camel.Exchange;
+import org.apache.camel.component.kafka.KafkaConstants;
+import org.apache.camel.language.bean.RuntimeBeanExpressionException;
 import org.apache.camel.impl.DefaultCamelContext;
 import org.apache.camel.support.DefaultExchange;
 import org.junit.jupiter.api.Test;
@@ -114,7 +116,7 @@ class EventsTest {
     assertEquals("2026-12-22T08:10:01Z", headers.get("ce_time"));
     assertEquals("hhs_uc3/hr_csv_delivery", headers.get("ce_subject"));
     assertEquals("application/json", headers.get("content-type"));
-    assertEquals("hhs_uc3/hr_csv_delivery", headers.get("kafka.KEY"));
+    assertEquals("hhs_uc3/hr_csv_delivery", headers.get(KafkaConstants.KEY));
   }
 
   @Test
@@ -129,13 +131,13 @@ class EventsTest {
   void deadLetterHeadersHaveNoMessage() throws Exception {
     var exchange = exchange("r1:gold/hr_employee", "{}");
     exchange.setProperty(Exchange.EXCEPTION_CAUGHT, new java.io.IOException("token=abc"));
-    exchange.getMessage().setHeader("CamelRedeliveryCounter", 4);
+    exchange.setProperty(RedeliveryCounter.PROPERTY, 4);
     exchange.getMessage().setHeader("ce_subject", "gold/hr_employee");
     new DeadLetterHeaders().process(exchange);
     var headers = exchange.getMessage().getHeaders();
     assertEquals("java.io.IOException", headers.get("uc3_error"));
     assertEquals("5", headers.get("uc3_attempts"));
-    assertEquals("gold/hr_employee", headers.get("kafka.KEY"));
+    assertEquals("gold/hr_employee", headers.get(KafkaConstants.KEY));
     assertTrue(headers.get("uc3_failed_at").toString().matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"));
     headers.values().forEach(v -> assertFalse(String.valueOf(v).contains("abc")));
   }
@@ -146,6 +148,24 @@ class EventsTest {
     exchange.setProperty(Exchange.EXCEPTION_CAUGHT, new IllegalStateException("x"));
     new DeadLetterHeaders().process(exchange);
     assertEquals("1", exchange.getMessage().getHeader("uc3_attempts"));
+  }
+
+  @Test
+  void deadLetterErrorSkipsCamelWrapper() throws Exception {
+    var exchange = exchange("r1:gold/hr_employee", "{}");
+    exchange.setProperty(Exchange.EXCEPTION_CAUGHT,
+        new RuntimeBeanExpressionException(exchange, "personSource", "changedPersons",
+            new Uc3ConfigurationException("x")));
+    new DeadLetterHeaders().process(exchange);
+    assertEquals(Uc3ConfigurationException.class.getName(), exchange.getMessage().getHeader("uc3_error"));
+  }
+
+  @Test
+  void redeliveryCounterBecomesProperty() {
+    var exchange = exchange("r1:gold/hr_employee", "{}");
+    exchange.getMessage().setHeader(Exchange.REDELIVERY_COUNTER, 3);
+    new RedeliveryCounter().process(exchange);
+    assertEquals(3, exchange.getProperty(RedeliveryCounter.PROPERTY));
   }
 
   @Test
