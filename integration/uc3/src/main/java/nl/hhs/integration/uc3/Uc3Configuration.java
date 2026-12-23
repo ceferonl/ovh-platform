@@ -30,7 +30,7 @@ public class Uc3Configuration implements CamelConfiguration {
   @PropertyInject("uc3.db-url")
   private String databaseUrl;
 
-  @PropertyInject("uc3.db-password")
+  @PropertyInject("uc3.db.password")
   private String databasePassword;
 
   @PropertyInject("uc3.ca-file")
