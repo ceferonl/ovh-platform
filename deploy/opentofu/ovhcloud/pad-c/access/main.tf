@@ -152,3 +152,15 @@ resource "ovh_iam_policy" "apply_secrets" {
     "okms:apikms:secret/updateMetadata",
   ]
 }
+
+# The environment root reads mesh/router-auth-key and refreshes mesh/routes with the plan account.
+resource "ovh_iam_policy" "okms_plan" {
+  name        = "${local.name}-okms-plan"
+  description = "Read the secrets of the OKMS domain of ${local.name}"
+  identities  = [ovh_me_api_oauth2_client.plan.identity]
+  resources   = [ovh_okms.this.iam.urn]
+  allow = [
+    "okms:apikms:secret/get",
+    "okms:apikms:secret/version/getData",
+  ]
+}

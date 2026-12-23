@@ -79,6 +79,14 @@ services:
       gravitee_ratelimit_jdbc_username: gravitee
       gravitee_ratelimit_jdbc_password: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
       gravitee_reporters_elasticsearch_enabled: "false"
+      # Prometheus scrapes the node API; it binds on loopback by default.
+      gravitee_services_core_http_host: 0.0.0.0
+      gravitee_services_core_http_authentication_users_admin: "${GRAVITEE_NODE_PASSWORD:?set it in deploy/docker/.env}"
+      gravitee_services_metrics_enabled: "true"
+      gravitee_services_metrics_prometheus_enabled: "true"
+      gravitee_services_metrics_labels_0: http_method
+      gravitee_services_metrics_labels_1: http_code
+      gravitee_services_metrics_labels_2: http_path
       JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/tmp/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Dvertx.disableDnsResolver=true"
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
@@ -120,9 +128,81 @@ services:
       api:
         condition: service_started
 
+  # Short-lived metrics of the gateway for the monitoring dashboard. It has no
+  # read_only because Compose copies a secret with the source environment into
+  # the container and refuses that on a read-only root. The image entrypoint is
+  # prometheus, so command holds only the flags. It runs as 65532 and keeps its
+  # data in /var/prometheus. The secret lands outside /run/secrets, because
+  # Podman mounts its own directory there at start and hides the copied file.
+  prometheus:
+    image: dhi.io/prometheus:3.17.0@sha256:5b4beb4b7d371c60b08712cc6ec2a548620212421ff49e89fc1ba9cbef1af6be
+    container_name: srdp-prometheus
+    <<: *gravitee-hardened
+    mem_limit: 256m
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/var/prometheus
+      - --storage.tsdb.retention.time=24h
+      - --storage.tsdb.retention.size=256MB
+    secrets:
+      - source: gravitee-node-password
+        target: /etc/prometheus/gravitee-node-password
+    volumes:
+      - prometheus-data:/var/prometheus
+      - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+    networks:
+      - monitoring
+      - gravitee
+    depends_on:
+      - gravitee-gateway
+
+  # Dashboard of the gateway metrics at /grafana/, behind the SRDP login of
+  # Traefik. Grafana sees every visitor as an anonymous viewer. Its own login,
+  # basic auth included, is off, so the admin password opens no session; it
+  # only seeds the admin user of a new grafana-data volume.
+  grafana:
+    image: dhi.io/grafana:13.4.0@sha256:ff2ab6c569f08e33901de8ecb0976b27889db7705d8f86279f0d940a649ed83c
+    container_name: srdp-grafana
+    read_only: true
+    <<: *gravitee-hardened
+    # Grafana 13 uses about 250 MiB when idle. GOMEMLIMIT makes the Go runtime
+    # collect garbage before the cgroup limit, so the kernel does not swap it.
+    mem_limit: 384m
+    restart: unless-stopped
+    # The bundled plugins write to /tmp as 65532, so the tmpfs needs mode 1777.
+    tmpfs:
+      - /tmp:mode=1777
+    environment:
+      GOMEMLIMIT: 300MiB
+      GF_SERVER_ROOT_URL: "https://${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_AUTH_DISABLE_LOGIN: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - "../../config/grafana/provisioning:/etc/grafana/provisioning:ro"
+      - "../../config/grafana/dashboards:/var/lib/grafana/dashboards:ro"
+    networks:
+      - app
+      - monitoring
+    depends_on:
+      - prometheus
+
   traefik:
     volumes:
       - "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro"
+      - "../../config/traefik/dynamic/hhs-monitoring.yml:/etc/traefik/dynamic/hhs-monitoring.yml:ro"
 
   # Replication role, read rights and publication for Debezium, see hhs-cdc-source.sql.
   hr-source-cdc-init:
@@ -255,13 +335,23 @@ services:
       HR_CDC_USERNAME: cdc-reader
       HR_CDC_PASSWORD: "${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
 
+secrets:
+  gravitee-node-password:
+    environment: GRAVITEE_NODE_PASSWORD
+
 networks:
   gravitee:
     name: srdp-gravitee
+  monitoring:
+    name: srdp-monitoring
 
 volumes:
   gravitee-db-data:
     name: srdp-gravitee-db-data
+  prometheus-data:
+    name: srdp-prometheus-data
+  grafana-data:
+    name: srdp-grafana-data
   soap-sender-keys:
     name: srdp-soap-sender-keys
   soap-camel-trust:

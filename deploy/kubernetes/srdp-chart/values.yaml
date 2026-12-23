@@ -3,6 +3,14 @@ global:
   domain: "srdp.localhost"
   # Differs in production (db-postgresql-primary), see values-prod.example.yaml.
   postgresqlHost: "db-postgresql"
+  # Port of the chart's own Postgres clients. Empty keeps 5432. Managed Postgres often listens elsewhere.
+  postgresqlPort: ""
+  # libpq sslmode for the chart's own Postgres clients. Empty keeps libpq's default.
+  postgresqlSslMode: ""
+  # Secret with ca.crt, the CA that signed the Postgres server certificate. Mounted when postgresqlSslMode is set.
+  # This name reaches only the containers the chart renders itself. The overlay
+  # values-external-postgres.example.yaml hardcodes postgres-ca for Zitadel (dbSslCaCrtSecret) and Dagster.
+  postgresqlCaSecret: postgres-ca
   # Registry prefix for every image this repo builds (templates/_helpers.tpl
   # srdp.image). The source is srdp.toml [deploy].registry: the Justfile
   # deploy recipes override this value and the Dagster code location
@@ -696,6 +704,8 @@ quarto:
 
 # Setup: database/role bootstrap Job
 setup:
+  # Superuser role that srdp-setup logs in as. Managed Postgres names it differently, such as avnadmin.
+  pgUser: postgres
   # When disabled, the databases must exist already, consumers wait for them.
   # Zitadel needs the Job, see templates/validate.yaml.
   enabled: true

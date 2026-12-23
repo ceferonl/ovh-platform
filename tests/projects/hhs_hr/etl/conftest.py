@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 
@@ -67,7 +67,7 @@ def tied_version(
 class FakeConsumer:
     """A Kafka consumer over fixed messages per topic, each topic with one partition."""
 
-    def __init__(self, topics: Mapping[str, list[tuple[bytes, bytes]]], *, deliver: bool = True) -> None:
+    def __init__(self, topics: Mapping[str, Sequence[tuple[bytes | None, bytes]]], *, deliver: bool = True) -> None:
         """Store the messages per topic; with ``deliver`` false, poll never returns a message."""
         self.topics = topics
         self.deliver = deliver

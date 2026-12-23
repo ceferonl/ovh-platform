@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tarfile
 import tomllib
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,8 @@ from srdp.setup.local_secrets import compose_gated_hosts, load_secrets
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_DIR = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart"
 DEFAULT_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["registry"]
+
+EXTERNAL_POSTGRES_FILES = ("values-prod.example.yaml", "values-external-postgres.example.yaml")
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
 
@@ -136,7 +139,10 @@ def test_ducklake_readers_and_writers_share_one_data_volume(local: list[Manifest
 GENERATED = {(s.secret, s.key) for s in load_secrets()}
 
 
-@pytest.mark.parametrize("values_files", [("values.yaml",), ("values.yaml", "values-local.yaml")])
+@pytest.mark.parametrize(
+    "values_files",
+    [("values.yaml",), ("values.yaml", "values-local.yaml"), ("values.yaml", *EXTERNAL_POSTGRES_FILES)],
+)
 def test_chart_renders_no_platform_secret(values_files: tuple[str, ...]) -> None:
     """The Secrets come from outside the chart, so a render holds none of them."""
     manifests = render(*values_files)
@@ -251,10 +257,14 @@ def test_no_app_gets_writer_or_superuser(local: list[Manifest]) -> None:
         assert not names & {"srdp-ducklake-pg-writer", "srdp-postgres"}, app
 
 
-@pytest.mark.parametrize("values_file", ["values-local.yaml", "values-prod.example.yaml"])
-def test_only_setup_gets_the_superuser(values_file: str) -> None:
-    """In kind and in the prod example, no Deployment or Job but srdp-setup reads srdp-postgres."""
-    manifests = render("values.yaml", values_file)
+@pytest.mark.parametrize(
+    "values_files",
+    [("values-local.yaml",), ("values-prod.example.yaml",), EXTERNAL_POSTGRES_FILES],
+    ids=["local", "prod-example", "external-postgres"],
+)
+def test_only_setup_gets_the_superuser(values_files: tuple[str, ...]) -> None:
+    """In kind, the prod example and the external overlay, no Deployment or Job but srdp-setup reads srdp-postgres."""
+    manifests = render("values.yaml", *values_files)
     users = {name for name, spec in pod_specs(manifests) if "srdp-postgres" in json.dumps(spec)}
     assert users == {"srdp-setup"}
 
@@ -680,7 +690,8 @@ def test_bucket_wait_skips_s3_with_local_storage(tmp_path: Path, local_s3: list[
 
 def test_every_copy_of_the_bucket_wait_runs_the_same_script(local: list[Manifest], local_s3: list[Manifest]) -> None:
     # Helm cannot share a template with the Dagster subchart's values, so
-    # values.yaml, values-local.yaml and values-prod.example.yaml each carry
+    # values.yaml, values-local.yaml, values-prod.example.yaml and
+    # values-external-postgres.example.yaml each carry
     # a copy of srdp.waitForDucklakeBucket.
     helper = bucket_wait(find(local_s3, "Deployment", "api")["spec"]["template"]["spec"])
     copies = {
@@ -689,6 +700,7 @@ def test_every_copy_of_the_bucket_wait_runs_the_same_script(local: list[Manifest
             ("values.yaml", render("values.yaml")),
             ("values-local.yaml", local),
             ("values-prod.example.yaml", render("values.yaml", "values-prod.example.yaml")),
+            ("values-external-postgres.example.yaml", render("values.yaml", *EXTERNAL_POSTGRES_FILES)),
         ]
     }
     for values_file, copy in copies.items():
@@ -779,8 +791,9 @@ def test_local_storage_needs_the_ducklake_volume() -> None:
         ("values.yaml", "values-local.yaml"),
         ("values.yaml", "values-local.yaml", "values-local-s3.yaml"),
         ("values.yaml", "values-prod.example.yaml"),
+        ("values.yaml", *EXTERNAL_POSTGRES_FILES),
     ],
-    ids=["default", "local", "local-s3", "prod-example"],
+    ids=["default", "local", "local-s3", "prod-example", "external-postgres"],
 )
 def test_every_claim_a_pod_mounts_exists(values_files: tuple[str, ...]) -> None:
     manifests = render(*values_files)
@@ -918,6 +931,7 @@ RENDERS = {
     "local-s3": (("values.yaml", "values-local.yaml", "values-local-s3.yaml"), ()),
     "prod": (("values-prod.example.yaml",), ()),
     "prod-with-metrics": (("values-prod.example.yaml",), ("zitadel-db.metrics.enabled=true",)),
+    "external-postgres": (EXTERNAL_POSTGRES_FILES, ()),
 }
 
 
@@ -964,7 +978,9 @@ def chart_app_version() -> str:
     return yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["appVersion"]
 
 
-@pytest.mark.parametrize("values_file", ["values.yaml", "values-prod.example.yaml"])
+@pytest.mark.parametrize(
+    "values_file", ["values.yaml", "values-prod.example.yaml", "values-external-postgres.example.yaml"]
+)
 def test_release_tags_follow_the_chart_app_version(values_file: str) -> None:
     """Subchart image tags cannot be templated, so the release script keeps them in step with appVersion."""
     marked = re.findall(r'tag: "([^"]+)" # release-tag', (CHART_DIR / values_file).read_text())
@@ -1000,6 +1016,7 @@ ZITADEL_PODS = [("Deployment", "srdp-zitadel"), ("Job", "srdp-zitadel-init"), ("
 ZITADEL_RENDERS = {
     "local": (("values.yaml", "values-local.yaml"), ()),
     "prod": (("values-prod.example.yaml",), ()),
+    "external-postgres": (EXTERNAL_POSTGRES_FILES, ()),
 }
 
 
@@ -1155,7 +1172,17 @@ def test_certs_role_only_touches_cert_secrets() -> None:
             assert rule["resourceNames"] == ["postgres-cert", "zitadel-cert", "postgres-ca"], rule
 
 
-@pytest.mark.parametrize("case", ["local", "prod"])
+def test_external_db_renders_no_certs_job() -> None:
+    """Without the bundled Postgres the chart makes no CA, no server cert and no Zitadel client cert."""
+    manifests = render("values.yaml", set_values=("zitadel-db.enabled=false",))
+    names = {(m["kind"], m["metadata"]["name"]) for m in manifests}
+    assert ("Job", "create-certs") not in names
+    assert ("Role", "secret-creator") not in names
+    assert ("ServiceAccount", "certs-creator") not in names
+    assert ("RoleBinding", "certs-creator") not in names
+
+
+@pytest.mark.parametrize("case", ["local", "prod", "external-postgres"])
 def test_zitadel_wait_verifies_postgres(case: str) -> None:
     """The login probe sends Zitadel's password, so it must verify the server first."""
     values_files, set_values = RENDERS[case]
@@ -1420,3 +1447,282 @@ def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
     hhs = [i for i in images if image_name(i) in HHS_IMAGES]
     assert hhs == [f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1"]
     assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
+
+
+EXTERNAL_TLS = (
+    "zitadel-db.enabled=false",
+    "global.postgresqlSslMode=verify-full",
+    "global.postgresqlHost=pg.example.internal",
+)
+POSTGRES_CA_DIR = "/etc/srdp/postgres-ca"
+PG_HOST_VARS = {"PGHOST", "DUCKLAKE_PG_HOST", "SETUP_PG_HOST"}
+
+
+def tls_env_and_mount(spec: Manifest, container: Manifest) -> tuple[dict[str, str], dict[str, str]]:
+    """Return the env values of one container and its mounts by volume name, checking the volume source."""
+    volumes = {v["name"]: v for v in spec.get("volumes", [])}
+    assert volumes["postgres-ca"]["secret"]["secretName"] == "postgres-ca", container["name"]
+    env = {e["name"]: e.get("value", "") for e in container.get("env", [])}
+    mounts = {m["name"]: m["mountPath"] for m in container.get("volumeMounts", [])}
+    return env, mounts
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("Job", "srdp-setup"),
+        ("Deployment", "marquez"),
+        ("Deployment", "api"),
+        ("Deployment", "marimo"),
+        ("Deployment", "streamlit"),
+        ("Deployment", "duckdb-ui"),
+    ],
+)
+def test_chart_clients_verify_external_db(kind: str, name: str) -> None:
+    """Every Postgres client the chart renders verifies the server with the CA from postgres-ca."""
+    spec = find(render("values-prod.example.yaml", set_values=EXTERNAL_TLS), kind, name)["spec"]["template"]["spec"]
+    matched = []
+    for container in containers(spec):
+        names = {e["name"] for e in container.get("env", [])}
+        is_marquez_main = name == "marquez" and container["name"] == "marquez"
+        if not (names & PG_HOST_VARS or is_marquez_main):
+            continue
+        matched.append(container["name"])
+        env, mounts = tls_env_and_mount(spec, container)
+        assert mounts["postgres-ca"] == POSTGRES_CA_DIR, container["name"]
+        if not is_marquez_main:
+            assert env["PGSSLMODE"] == "verify-full", container["name"]
+            assert env["PGSSLROOTCERT"] == f"{POSTGRES_CA_DIR}/ca.crt", container["name"]
+    assert matched
+    if name == "srdp-setup":
+        assert "srdp-setup" in matched
+
+
+def test_marquez_jdbc_verifies_external_db() -> None:
+    """Marquez's JDBC URL asks for verify-full with the mounted CA."""
+    config = find(render("values-prod.example.yaml", set_values=EXTERNAL_TLS), "ConfigMap", "marquez-config")
+    assert "sslmode=verify-full&sslrootcert=/etc/srdp/postgres-ca/ca.crt" in config["data"]["marquez.yml"]
+
+
+def test_default_render_sets_no_sslmode(local: list[Manifest]) -> None:
+    """Without postgresqlSslMode no chart container gets PGSSLMODE, so libpq keeps its default."""
+    zitadel = {"srdp-zitadel", "srdp-zitadel-init", "srdp-zitadel-setup"}
+    for name, spec in pod_specs(local):
+        if name in zitadel:
+            continue
+        for container in containers(spec):
+            assert "PGSSLMODE" not in {e["name"] for e in container.get("env", [])}, (name, container["name"])
+        assert "postgres-ca" not in {v["name"] for v in spec.get("volumes", [])}, name
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "var"),
+    [
+        ("Job", "srdp-setup", "SETUP_PG_PORT"),
+        ("Deployment", "marquez", "POSTGRES_PORT"),
+        ("Deployment", "api", "DUCKLAKE_PG_PORT"),
+        ("Deployment", "marimo", "DUCKLAKE_PG_PORT"),
+        ("Deployment", "streamlit", "DUCKLAKE_PG_PORT"),
+        ("Deployment", "duckdb-ui", "DUCKLAKE_PG_PORT"),
+    ],
+)
+def test_chart_clients_use_postgres_port(kind: str, name: str, var: str) -> None:
+    """global.postgresqlPort reaches the port variable of each chart client and its wait containers."""
+    spec = find(
+        render("values-prod.example.yaml", set_values=(*EXTERNAL_TLS, "global.postgresqlPort=20184")), kind, name
+    )["spec"]["template"]["spec"]
+    envs = [{e["name"]: e.get("value") for e in c.get("env", [])} for c in containers(spec)]
+    assert any(env.get(var) == "20184" for env in envs)
+    for env in envs:
+        if "PGHOST" in env:
+            assert env["PGPORT"] == "20184"
+
+
+def test_setup_job_logs_in_as_setup_pg_user() -> None:
+    """setup.pgUser reaches srdp-setup as SETUP_PG_USER."""
+    env = pod_env(render("values.yaml", set_values=("setup.pgUser=avnadmin",)), "Job", "srdp-setup")
+    assert env["SETUP_PG_USER"]["value"] == "avnadmin"
+
+
+EXTERNAL_HOST = "CHANGE_ME_POSTGRES_HOST"
+EXTERNAL_PORT = "20184"
+PG_PORT_VARS = {"PGPORT", "DUCKLAKE_PG_PORT", "SETUP_PG_PORT"}
+TLS_ENV_VARS = {"PGSSLMODE", "PGSSLROOTCERT"}
+PORT_ENV_VARS = {"PGPORT", "DUCKLAKE_PG_PORT"}
+# (kind, name, containers without a Postgres host variable that reach Postgres through dagster.yaml)
+EXTERNAL_COMPONENTS = [
+    ("Deployment", "srdp-zitadel", set()),
+    ("Job", "srdp-zitadel-init", set()),
+    ("Job", "srdp-zitadel-setup", set()),
+    ("Deployment", "srdp-dagster-webserver", {"dagster"}),
+    ("Deployment", "srdp-dagster-webserver-read-only", {"dagster"}),
+    ("Deployment", "srdp-dagster-daemon", {"dagster"}),
+    ("Deployment", DUCKLAKE_WRITER, set()),
+    ("Job", "srdp-setup", set()),
+    ("Deployment", "marquez", set()),
+]
+
+
+@pytest.fixture(scope="module")
+def external() -> list[Manifest]:
+    """Render the chart with the external Postgres overlay on the prod example."""
+    return render("values.yaml", *EXTERNAL_POSTGRES_FILES)
+
+
+def ca_secret_behind(spec: Manifest, container: Manifest, cert_path: str) -> str:
+    """Return the Secret of the volume that the container mounts at the directory of cert_path."""
+    mounts = {m["mountPath"]: m["name"] for m in container.get("volumeMounts", [])}
+    mount = mounts[str(Path(cert_path).parent)]
+    return next(v for v in spec["volumes"] if v["name"] == mount)["secret"]["secretName"]
+
+
+@pytest.mark.parametrize(("kind", "name", "mains"), EXTERNAL_COMPONENTS)
+def test_external_postgres_verifies_every_client(
+    external: list[Manifest], kind: str, name: str, mains: set[str]
+) -> None:
+    """With the overlay, every container that reaches Postgres uses verify-full and the CA of postgres-ca."""
+    spec = find(external, kind, name)["spec"]["template"]["spec"]
+    assert "db-postgresql" not in yaml.safe_dump(spec)
+    matched = set()
+    for container in containers(spec):
+        env = {e["name"]: e for e in container.get("env", [])}
+        if env.keys() & PG_HOST_VARS:
+            assert {env[v]["value"] for v in PG_HOST_VARS & env.keys()} == {EXTERNAL_HOST}, container["name"]
+            assert env["PGSSLMODE"]["value"] == "verify-full", container["name"]
+            ports = {env[v]["value"] for v in PG_PORT_VARS & env.keys()}
+            assert ports == {EXTERNAL_PORT}, container["name"]
+            assert ca_secret_behind(spec, container, env["PGSSLROOTCERT"]["value"]) == "postgres-ca"
+        elif container["name"] in mains or (name == "marquez" and container["name"] == "marquez"):
+            assert ca_secret_behind(spec, container, f"{POSTGRES_CA_DIR}/ca.crt") == "postgres-ca"
+        else:
+            continue
+        matched.add(container["name"])
+    assert mains <= matched
+    assert matched
+
+
+def test_external_postgres_uses_no_default_port(external: list[Manifest]) -> None:
+    """No Postgres client of the overlay render keeps port 5432, and Zitadel and Dagster get the overlay port."""
+    for manifest in external:
+        if manifest["kind"] in {"Deployment", "Job"}:
+            for container in containers(manifest["spec"]["template"]["spec"]):
+                for var in container.get("env", []):
+                    if var["name"] in PG_PORT_VARS | {"POSTGRES_PORT"}:
+                        assert var["value"] == EXTERNAL_PORT, (manifest["metadata"]["name"], var["name"])
+    zitadel = yaml.safe_load(find(external, "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"])
+    assert zitadel["Database"]["Postgres"]["Port"] == int(EXTERNAL_PORT)
+    config = yaml.safe_load(find(external, "ConfigMap", "srdp-dagster-instance")["data"]["dagster.yaml"])
+    dbs = [
+        s["config"]["postgres_db"]
+        for s in config.values()
+        if isinstance(s, dict) and "postgres_db" in s.get("config", {})
+    ]
+    assert {db["port"] for db in dbs} == {int(EXTERNAL_PORT)}
+    assert f"{EXTERNAL_HOST}:{EXTERNAL_PORT}" in yaml.safe_dump(find(external, "Deployment", "srdp-zitadel"))
+    for name in ("srdp-dagster-webserver", "srdp-dagster-daemon"):
+        assert f"-p {EXTERNAL_PORT} " in yaml.safe_dump(find(external, "Deployment", name))
+
+
+def test_external_postgres_dagster_storage_verifies(external: list[Manifest]) -> None:
+    """Dagster's instance config connects with sslmode verify-full and the mounted CA."""
+    config = yaml.safe_load(find(external, "ConfigMap", "srdp-dagster-instance")["data"]["dagster.yaml"])
+    dbs = [
+        section["config"]["postgres_db"]
+        for section in config.values()
+        if isinstance(section, dict) and "postgres_db" in section.get("config", {})
+    ]
+    assert len(dbs) == 3
+    for db in dbs:
+        assert db["hostname"] == EXTERNAL_HOST
+        assert db["params"] == {"sslmode": "verify-full", "sslrootcert": f"{POSTGRES_CA_DIR}/ca.crt"}
+
+
+def test_external_postgres_run_pods_get_the_ca(external: list[Manifest]) -> None:
+    """Run pods inherit the CA mount and the TLS env of the code location."""
+    k8s = run_pod_k8s_config(external)
+    env = {e["name"]: e.get("value") for e in k8s["env"]}
+    assert env["PGSSLMODE"] == "verify-full"
+    assert env["PGSSLROOTCERT"] == f"{POSTGRES_CA_DIR}/ca.crt"
+    assert env["DUCKLAKE_PG_HOST"] == EXTERNAL_HOST
+    volumes = {v["name"]: v for v in k8s["volumes"]}
+    assert volumes["postgres-ca"]["secret"]["secretName"] == "postgres-ca"
+    assert {m["name"]: m["mountPath"] for m in k8s["volume_mounts"]}["postgres-ca"] == POSTGRES_CA_DIR
+
+
+def test_external_postgres_zitadel_verifies(external: list[Manifest]) -> None:
+    """Zitadel's database config asks for verify-full, with its root CA mounted from postgres-ca."""
+    config = yaml.safe_load(find(external, "ConfigMap", "srdp-zitadel-config-yaml")["data"]["zitadel-config-yaml"])
+    assert config["Database"]["Postgres"]["User"]["SSL"]["Mode"] == "verify-full"
+    spec = find(external, "Deployment", "srdp-zitadel")["spec"]["template"]["spec"]
+    zitadel = next(c for c in spec["containers"] if c["name"] == "zitadel")
+    root_cert = {e["name"]: e.get("value") for e in zitadel["env"]}["ZITADEL_DATABASE_POSTGRES_USER_SSL_ROOTCERT"]
+    assert ca_secret_behind(spec, zitadel, root_cert) == "postgres-ca"
+
+
+@pytest.mark.parametrize(("kind", "name"), ZITADEL_PODS)
+def test_external_postgres_zitadel_has_no_client_cert(external: list[Manifest], kind: str, name: str) -> None:
+    """Zitadel verifies the server but sends no client certificate."""
+    spec = find(external, kind, name)["spec"]["template"]["spec"]
+    assert "zitadel-cert" not in yaml.safe_dump(spec)
+
+
+def strip_tls(node: object) -> object:
+    """Remove the TLS env, the CA mount and the CA volume (and lists left empty) from a tree, and put the prod host and port back."""
+    if isinstance(node, dict):
+        stripped = {k: strip_tls(v) for k, v in node.items()}
+        return {k: v for k, v in stripped.items() if v != []}
+    if isinstance(node, list):
+        dropped = TLS_ENV_VARS | PORT_ENV_VARS | {"postgres-ca"}
+        return [strip_tls(i) for i in node if not (isinstance(i, dict) and i.get("name") in dropped)]
+    if isinstance(node, str):
+        return (
+            node.replace(f"{EXTERNAL_HOST}:{EXTERNAL_PORT}", "db-postgresql-primary:5432")
+            .replace(f"-p {EXTERNAL_PORT} ", "-p 5432 ")
+            .replace(EXTERNAL_HOST, "db-postgresql-primary")
+        )
+    return node
+
+
+def pod_spec_without_context(manifests: list[Manifest], kind: str, name: str) -> Manifest:
+    """Return a pod spec without the run pod context (it has its own test) and the server id hash."""
+    spec = deepcopy(find(manifests, kind, name)["spec"]["template"]["spec"])
+    for container in containers(spec):
+        container["env"] = [
+            e for e in container.get("env", []) if e["name"] != "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT"
+        ]
+        args = container.get("args", [])
+        if "--fixed-server-id" in args:
+            del args[args.index("--fixed-server-id") + 1]  # a hash of the values, so it differs by design
+    return spec
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("Deployment", "srdp-dagster-webserver"),
+        ("Deployment", "srdp-dagster-webserver-read-only"),
+        ("Deployment", "srdp-dagster-daemon"),
+        ("Deployment", DUCKLAKE_WRITER),
+    ],
+)
+def test_external_overlay_copies_equal_prod(
+    external: list[Manifest], prod_example: list[Manifest], kind: str, name: str
+) -> None:
+    """A Helm overlay replaces whole lists, so each copied list equals its source except host and TLS."""
+    pod = pod_spec_without_context(external, kind, name)
+    assert strip_tls(pod) == strip_tls(pod_spec_without_context(prod_example, kind, name))
+
+
+def test_external_overlay_run_pod_equals_prod(external: list[Manifest], prod_example: list[Manifest]) -> None:
+    """The run pods get the same config as in the prod example, except host and TLS."""
+    assert strip_tls(run_pod_k8s_config(external)) == strip_tls(run_pod_k8s_config(prod_example))
+
+
+@pytest.mark.parametrize(("kind", "name"), ZITADEL_PODS)
+def test_external_overlay_zitadel_waits_equal_prod(
+    external: list[Manifest], prod_example: list[Manifest], kind: str, name: str
+) -> None:
+    """The copied Zitadel init containers equal those of the prod example, except host and TLS."""
+    copy = find(external, kind, name)["spec"]["template"]["spec"]["initContainers"]
+    source = find(prod_example, kind, name)["spec"]["template"]["spec"]["initContainers"]
+    assert strip_tls(copy) == strip_tls(source)

@@ -19,6 +19,11 @@ output "api_allowed_cidrs" {
   value       = var.api_allowed_cidrs
 }
 
+output "api_host" {
+  description = "Host name of the Kubernetes API server, without scheme or path."
+  value       = split("/", trimprefix(ovh_cloud_project_kube.this.url, "https://"))[0]
+}
+
 output "kubeconfig_attributes" {
   description = "Host, client certificate, client key and CA of the admin kubeconfig, for the helm and kubernetes providers."
   value       = ovh_cloud_project_kube.this.kubeconfig_attributes[0]

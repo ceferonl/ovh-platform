@@ -30,6 +30,7 @@ services:
       - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-oeapi.yml:/etc/traefik/dynamic/hhs-oeapi.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro,z"
+      - "../../config/traefik/dynamic/hhs-monitoring.yml:/etc/traefik/dynamic/hhs-monitoring.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-openmetadata.yml:/etc/traefik/dynamic/hhs-openmetadata.yml:ro,z"
 
   # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
@@ -116,6 +117,13 @@ services:
   gravitee-gateway:
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+  prometheus:
+    volumes:
+      - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z"
+  grafana:
+    volumes:
+      - "../../config/grafana/provisioning:/etc/grafana/provisioning:ro,z"
+      - "../../config/grafana/dashboards:/var/lib/grafana/dashboards:ro,z"
   gravitee-setup:
     volumes:
       - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro,z"
