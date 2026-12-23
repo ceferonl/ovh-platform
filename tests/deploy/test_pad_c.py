@@ -14,6 +14,10 @@ import pytest
 from srdp.setup.local_secrets import load_secrets
 from srdp.setup.okms_secrets import SKIPPED_SECRETS
 
+# `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
+# pytest-xdist worker (`--dist loadgroup` in CI).
+pytestmark = pytest.mark.xdist_group("tofu")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PAD_C_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "pad-c"
 MODULES_DIR = PAD_C_DIR / "modules"

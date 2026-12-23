@@ -128,6 +128,8 @@ run "plan_reads_okms_secrets_only" {
       ovh_iam_policy.okms_plan.allow == toset([
         "okms:apikms:secret/get",
         "okms:apikms:secret/version/getData",
+        "okms:apiovh:secret/get",
+        "okms:apiovh:secret/version/getData",
       ])
       && ovh_iam_policy.okms_plan.resources == toset(["urn:v1:eu:resource:okms:okms-0000"])
       && ovh_iam_policy.okms_plan.identities == toset([ovh_me_api_oauth2_client.plan.identity])
@@ -142,8 +144,14 @@ run "plan_reads_okms_secrets_only" {
       "okms:apikms:secret/version/getData",
       "okms:apikms:secret/version/create",
       "okms:apikms:secret/updateMetadata",
+      "okms:apiovh:secret/get",
+      "okms:apiovh:secret/create",
+      "okms:apiovh:secret/edit",
+      "okms:apiovh:secret/version/getData",
+      "okms:apiovh:secret/version/create",
+      "okms:apiovh:secret/updateMetadata",
     ] : contains(ovh_iam_policy.apply_secrets.allow, action)])
-    error_message = "The apply account must be able to create and version mesh/routes."
+    error_message = "The apply account must be able to create and version mesh/routes, also through the OVHcloud API that ovh_okms_secret calls."
   }
 }
 
