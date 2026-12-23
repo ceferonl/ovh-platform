@@ -535,6 +535,47 @@ spike-entra-down:
 	rm -rf .data/entra-spike
 	rm -f {{quote(home_directory() / ".config" / "srdp-hhs" / "entra-spike.secrets")}}
 
+# ─── Spike Unity Catalog OSS (#249, separate Compose project) ────────────────
+
+# Secret file of the spike: each user on the line before its password.
+spike_unity_secrets := home_directory() / ".config" / "srdp-hhs" / "unity-spike.secrets"
+# The OVHcloud bucket and S3 user of the Iceberg spike (#94); the spike writes only under unity-spike/.
+spike_unity_ovh_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-unity-secret:
+	f={{quote(spike_unity_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'UNITY_SPIKE_PG_PASSWORD=%s\nUNITY_SPIKE_ZITADEL_DB_PASSWORD=%s\nUNITY_SPIKE_ZITADEL_MASTERKEY=%s\nUNITY_SPIKE_ZITADEL_ADMIN_PASSWORD=Aa1!%s\nUNITY_SPIKE_UC_ENCRYPTION_KEY=%s\nUNITY_SPIKE_LOCAL_S3_ACCESS_KEY_ID=spike\nUNITY_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -base64 32)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Unity Catalog spike against the local S3 store or the OVHcloud bucket (target local or ovh). Logs a RESULT line per outcome.
+spike-unity-run target: _spike-unity-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	cd spikes/unity-catalog
+	compose=(docker compose --env-file {{quote(spike_unity_secrets)}})
+	services=(zitadel uc-endpoint uc-static)
+	case "{{target}}" in
+	  local) compose+=(--profile local); services+=(silo) ;;
+	  ovh) compose+=(--env-file {{quote(spike_unity_ovh_secrets)}}) ;;
+	  *) echo "target must be local or ovh" >&2; exit 2 ;;
+	esac
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile local --profile auth --profile run down -v --remove-orphans
+	"${compose[@]}" up -d --wait "${services[@]}"
+	project=$("${compose[@]}" --profile run run --rm -T runner zitadel-project | tail -n 1)
+	export UNITY_SPIKE_ZITADEL_PROJECT_ID="$project"
+	"${compose[@]}" --profile auth up -d --wait uc-auth
+	# The admin token of the auth server goes to the runner through the environment, never to a file or the log.
+	UNITY_SPIKE_UC_ADMIN_TOKEN=$(docker exec srdp-unity-spike-uc-auth-1 bin/uc-admin-token | tail -n 1)
+	export UNITY_SPIKE_UC_ADMIN_TOKEN
+	"${compose[@]}" --profile run run --rm -T runner run {{target}}
+	docker stats --no-stream srdp-unity-spike-uc-endpoint-1 srdp-unity-spike-uc-static-1 srdp-unity-spike-uc-auth-1 srdp-unity-spike-zitadel-1
+
+# Stop the Unity Catalog spike stack, then remove its volumes and its secret file. The OVHcloud bucket stays.
+spike-unity-down:
+	{{_spike_cube_docker}}; f={{quote(spike_unity_secrets)}}; if [ -f "$f" ]; then cd spikes/unity-catalog && docker compose --env-file "$f" --profile local --profile auth --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_unity_secrets)}}
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
