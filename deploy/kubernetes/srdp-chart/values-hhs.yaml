@@ -12,7 +12,7 @@ streamlit:
 hrSource:
   enabled: true
 # Helm replaces a list, so this repeats the cbs-example item of values.yaml before hhs-hr.
-# The code locations use the single-node Postgres host db-postgresql. The layer does not fit values-prod.example.yaml (replication, db-postgresql-primary). Pad B loads values-ovhcloud-hhs.yaml after it, a prod HHs layer for pad C comes later.
+# The code locations use the single-node Postgres host db-postgresql. The layer does not fit values-prod.example.yaml (replication, db-postgresql-primary). Pad B loads values-ovhcloud-hhs.yaml after it. A prod HHs layer for pad C comes later.
 dagster:
   dagster-user-deployments:
     deployments:

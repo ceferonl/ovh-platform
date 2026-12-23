@@ -121,7 +121,7 @@ The pull request of issue #66 holds the output.
 
 ![The SRDP hub after login on the OVHcloud cluster](../images/ovhcloud-hub.jpg)
 
-### HR chain of path A
+### HR chain of path A on the cluster of path B
 
 A fresh install on 2026-12-23 ran the HR chain of the HHs demo on the OVHcloud cluster of path B (issue #149).
 The state was empty before the apply.
@@ -137,7 +137,7 @@ The install used chart `0.1.0-rc.6` from `oci://ghcr.io/ceferonl/charts/srdp-cha
   `prod-auth-only` needed two retries, because the `srdp-setup` image of `ghcr.io/srdp-hub` lacks the changes in `src/srdp/setup`.
   Since #243 the HHs release publishes `srdp-hhs-setup`, and `setup.image.tag` in `values-prod.yaml` points at the HHs release.
   With that tag, `prod-auth-only` worked the first time.
-- The cleanup emptied the bucket (22 objects), and `just prod-uninstall` and `tofu destroy` removed 12 resources in 3 minutes and 18 seconds.
+- The cleanup emptied the bucket (22 objects), and `just prod-uninstall` worked, and `tofu destroy` removed 12 resources in 3 minutes and 18 seconds.
   MKS left a gateway and a private network again, and the operator deleted both by hand.
   The project then held no instances, volumes, clusters, networks, gateways, load balancers or floating IPs.
   The state bucket stays by design.
