@@ -565,6 +565,13 @@ Per omgeving:
   Via de eigen node zag Traefik het adres van de amphora op het subnet.
   Een PROXY-header van een pod buiten het subnet negeert Traefik.
   Hij toont dan het pod-adres.
+  Dat geldt ook voor een pod die een vervalste PROXY v2-header naar een node-adres op 30080 of 30443 stuurt, op beide nodes, want Cilium houdt het pod-adres als bron (2026-12-23, dev).
+- Of `trustedIPs` smaller kan dan het subnet *(uitkomst #131)*.
+  Nee, nog niet.
+  De load balancer verbindt vanaf het adres van zijn amphora (`10.10.0.131` op dev), en dat adres is niet de VIP (`10.10.1.195`).
+  De OVHcloud-API en de state van OpenTofu geven alleen de VIP en het Floating IP, en het adres van de amphora kan wisselen als OVHcloud de amphora vervangt (2026-12-23, dev).
+  Het restrisico is een host met een eigen adres op het subnet, zoals een node of de mesh-router, die een clientadres kan vervalsen.
+  Geen publieke route gebruikt het clientadres voor toegang, dus het raakt alleen de logs en de doorgestuurde headers.
 - Of Cilium in MKS NetworkPolicy afdwingt zonder extra instellingen.
 
 ## Bronnen
