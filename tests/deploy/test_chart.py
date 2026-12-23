@@ -1155,6 +1155,16 @@ def test_certs_role_only_touches_cert_secrets() -> None:
             assert rule["resourceNames"] == ["postgres-cert", "zitadel-cert", "postgres-ca"], rule
 
 
+def test_external_db_renders_no_certs_job() -> None:
+    """Without the bundled Postgres the chart makes no CA, no server cert and no Zitadel client cert."""
+    manifests = render("values.yaml", set_values=("zitadel-db.enabled=false",))
+    names = {(m["kind"], m["metadata"]["name"]) for m in manifests}
+    assert ("Job", "create-certs") not in names
+    assert ("Role", "secret-creator") not in names
+    assert ("ServiceAccount", "certs-creator") not in names
+    assert ("RoleBinding", "certs-creator") not in names
+
+
 @pytest.mark.parametrize("case", ["local", "prod"])
 def test_zitadel_wait_verifies_postgres(case: str) -> None:
     """The login probe sends Zitadel's password, so it must verify the server first."""
