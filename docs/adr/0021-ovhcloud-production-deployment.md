@@ -182,10 +182,24 @@ A decision of the HHs to use real data reopens the SecNumCloud choice and the DI
 The Headscale hub and the mesh router were built and tested offline only.
 Nothing was applied at OVHcloud yet, so the live run in dev is still open.
 
-- Headscale gets its certificate through TLS-ALPN-01 and not DNS-01. Headscale must be open to everyone on port 443, and TLS-ALPN-01 needs no key. A DNS-01 key on the top zone could change the NS delegations, and a hijacked hub VM could then redirect the public names of every environment.
-- The pre-auth key of each router comes from the recipe `just padc-mesh-key <env>`. Headscale makes the key itself, and OpenTofu can do that only with a third-party provider. The recipe makes the key over SSH on the hub VM, and the hub root writes it to the OKMS of the environment. The router joins without `--advertise-tags`, because Headscale 0.29.9 rejects that flag with a pre-auth key. The tag comes from the key.
-- The proof of the mesh runs from a private userspace `tailscaled` with its own socket (`just padc-mesh-probe <env>`), so the tailnet of the host stays untouched.
-- The Headscale VM ignores changes to `user_data`, `image_id` and `ssh_key_name`, because its SQLite database holds all nodes. A `headscale_version` bump does not upgrade an existing VM, and that stays a manual step.
+- Headscale gets its certificate through TLS-ALPN-01 instead of DNS-01.
+  Headscale must be open to everyone on port 443, and TLS-ALPN-01 needs no key.
+  A DNS-01 key on the top zone could change the NS delegations.
+  A hijacked hub VM could then redirect the public names of every environment.
+- The pre-auth key of each router comes from the recipe `just padc-mesh-key <env>`.
+  Headscale makes the key itself, and OpenTofu can do that only with a third-party provider.
+  The recipe makes the key over SSH on the hub VM, and the hub root writes it to the OKMS of the environment.
+  The recipe stops after the plan, so an operator reviews the plan before `just padc-hub-apply`.
+  The router joins without `--advertise-tags`, because Headscale 0.29.9 rejects that flag with a pre-auth key.
+  The tag comes from the key.
+- The proof of the mesh runs from a private userspace `tailscaled` with its own socket (`just padc-mesh-probe <env>`).
+  The tailnet of the host stays untouched.
+  The probe first checks that the API is closed without the mesh and that the router peer holds its routes.
+- The hub loads no public Tailscale DERP map.
+  It serves only its embedded DERP region, so the mesh uses no VPN service of a third party.
+- The Headscale VM ignores changes to `user_data`, `image_id` and `ssh_key_name`, because its SQLite database holds all nodes.
+  It has `prevent_destroy`.
+  A `headscale_version` bump does not upgrade an existing VM, and that stays a manual step.
 
 Open until the live run in dev are TLS-ALPN-01 issuance, whether the IAM policy covers the `okms/secret` actions, the image and flavor lookups, route approval, resolution of the extra records on clients, the SOCKS5 behaviour of the probe, and acceptance criteria 2 to 4 of #125.
 The [operator mesh runbook](../11-operator-mesh.md) lists them.

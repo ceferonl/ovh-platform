@@ -480,9 +480,9 @@ def test_probe_checks_router_routes_in_status() -> None:
 
 
 def test_probe_control_failure_names_operators() -> None:
-    """A failed control dial tells the operator that probe@ belongs in TF_VAR_operators."""
+    """A failed control dial tells the operator that probe belongs in TF_VAR_operators."""
     shown = run_just("--show", "padc-mesh-probe")
-    assert "probe@ is in TF_VAR_operators" in shown
+    assert "probe (the ACL holds probe@) is in TF_VAR_operators" in shown
 
 
 def test_router_keys_refuse_an_empty_key() -> None:

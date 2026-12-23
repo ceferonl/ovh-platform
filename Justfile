@@ -583,7 +583,7 @@ padc-mesh-probe env:
 	# Control: port 443 on the API host is allowed by the ACL, so the negative checks below mean something.
 	dial "$api_host" 443
 	if [ "$dial_granted" != yes ]; then
-		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe@ is in TF_VAR_operators, so the ACL admits the probe user." >&2
+		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe (the ACL holds probe@) is in TF_VAR_operators, so the ACL admits the probe user." >&2
 		exit 1
 	fi
 	echo "control: $api_host:443 granted (expected)"

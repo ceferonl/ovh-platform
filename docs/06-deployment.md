@@ -296,7 +296,8 @@ Write these keys in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` before the first
 - `TF_VAR_break_glass_cidr=<cidr>` is the address that may reach the Kubernetes API.
 - `TF_VAR_atlantis_cidr=<cidr>` is optional and comes with #133.
 - `TF_VAR_okms_id=<okms>` is the ID of the OKMS of the environment. `just padc-access <env>` writes it.
-- `TF_VAR_mesh_router=true` adds the mesh router to the environment. Leave it off until `just padc-mesh-key <env>` made the router key.
+- `TF_VAR_mesh_router=true` adds the mesh router to the environment.
+  Leave it off until `just padc-mesh-key <env>` made the router key.
 - `TF_VAR_mesh_login_server=https://mesh.hhs.<zone>` is the address of the Headscale hub.
 - `TF_VAR_integration_api=true` is optional. Set it after path D wrote the address of the integration API.
 
