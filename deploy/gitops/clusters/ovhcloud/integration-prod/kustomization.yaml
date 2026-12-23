@@ -1,0 +1,9 @@
+# Flux does not read this file. The Kustomizations infra, config, network and apps, made by
+# the pad D root, point at the four folders. This file lets kustomize build the leaf.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - infra
+  - config
+  - network
+  - apps
