@@ -30,6 +30,15 @@ run "list_reaches_the_chart" {
   }
 }
 
+run "source_controller_has_writable_tuf_root" {
+  command = plan
+
+  assert {
+    condition     = contains(yamldecode(helm_release.flux.values[0]).sourceController.extraEnv, { name = "TUF_ROOT", value = "/tmp/.sigstore" })
+    error_message = "source-controller needs TUF_ROOT on its writable /tmp for cosign keyless verification."
+  }
+}
+
 run "token_lands_in_external_secrets" {
   command = plan
 

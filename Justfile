@@ -535,6 +535,47 @@ spike-entra-down:
 	rm -rf .data/entra-spike
 	rm -f {{quote(home_directory() / ".config" / "srdp-hhs" / "entra-spike.secrets")}}
 
+# ─── Spike Unity Catalog OSS (#249, separate Compose project) ────────────────
+
+# Secret file of the spike: each user on the line before its password.
+spike_unity_secrets := home_directory() / ".config" / "srdp-hhs" / "unity-spike.secrets"
+# The OVHcloud bucket and S3 user of the Iceberg spike (#94); the spike writes only under unity-spike/.
+spike_unity_ovh_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-unity-secret:
+	f={{quote(spike_unity_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'UNITY_SPIKE_PG_PASSWORD=%s\nUNITY_SPIKE_ZITADEL_DB_PASSWORD=%s\nUNITY_SPIKE_ZITADEL_MASTERKEY=%s\nUNITY_SPIKE_ZITADEL_ADMIN_PASSWORD=Aa1!%s\nUNITY_SPIKE_UC_ENCRYPTION_KEY=%s\nUNITY_SPIKE_LOCAL_S3_ACCESS_KEY_ID=spike\nUNITY_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -base64 32)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Unity Catalog spike against the local S3 store or the OVHcloud bucket (target local or ovh). Logs a RESULT line per outcome.
+spike-unity-run target: _spike-unity-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	cd spikes/unity-catalog
+	compose=(docker compose --env-file {{quote(spike_unity_secrets)}})
+	services=(zitadel uc-endpoint uc-static)
+	case "{{target}}" in
+	  local) compose+=(--profile local); services+=(silo) ;;
+	  ovh) compose+=(--env-file {{quote(spike_unity_ovh_secrets)}}) ;;
+	  *) echo "target must be local or ovh" >&2; exit 2 ;;
+	esac
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile local --profile auth --profile run down -v --remove-orphans
+	"${compose[@]}" up -d --wait "${services[@]}"
+	project=$("${compose[@]}" --profile run run --rm -T runner zitadel-project | tail -n 1)
+	export UNITY_SPIKE_ZITADEL_PROJECT_ID="$project"
+	"${compose[@]}" --profile auth up -d --wait uc-auth
+	# The admin token of the auth server goes to the runner through the environment, never to a file or the log.
+	UNITY_SPIKE_UC_ADMIN_TOKEN=$(docker exec srdp-unity-spike-uc-auth-1 bin/uc-admin-token | tail -n 1)
+	export UNITY_SPIKE_UC_ADMIN_TOKEN
+	"${compose[@]}" --profile run run --rm -T runner run {{target}}
+	docker stats --no-stream srdp-unity-spike-uc-endpoint-1 srdp-unity-spike-uc-static-1 srdp-unity-spike-uc-auth-1 srdp-unity-spike-zitadel-1
+
+# Stop the Unity Catalog spike stack, then remove its volumes and its secret file. The OVHcloud bucket stays.
+spike-unity-down:
+	{{_spike_cube_docker}}; f={{quote(spike_unity_secrets)}}; if [ -f "$f" ]; then cd spikes/unity-catalog && docker compose --env-file "$f" --profile local --profile auth --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_unity_secrets)}}
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
@@ -658,9 +699,31 @@ _padc-tofu env account *args:
 padc-plan env:
 	just _padc-tofu {{quote(env)}} PLAN plan -input=false
 
-# Pad C: apply one environment with the apply account.
+# Pad C: apply one environment with the apply account. The first pass builds the cluster, so the second pass can read its nodes for the public load balancer.
+# The second pass applies a saved plan, and stops when that plan deletes DuckLake storage or creates existing storage again (#261).
 padc-apply env:
-	just _padc-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	just _padc-tofu "$env" APPLY apply -input=false -auto-approve -target=module.cluster
+	# The saved plan holds secret values.
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' EXIT
+	plan="$dir/$env.tfplan"
+	# A plan does not save its refresh, so this list still holds an object that the API reports as gone.
+	existing=$(just _padc-tofu "$env" APPLY state list)
+	just _padc-tofu "$env" APPLY plan -input=false -out="$plan"
+	storage=$(just _padc-tofu "$env" APPLY show -json "$plan" | jq -r --arg existing "$existing" '($existing | split("\n")) as $known | .resource_changes[]? | select(.address | startswith("module.storage.")) | select((.change.actions | index("delete")) or ((.change.actions | index("create")) and (.address | IN($known[])))) | "\(.address) (\(.change.actions | join("/"))\(if .action_reason == "replace_because_tainted" then ", tainted" else "" end))"')
+	if [ -n "$storage" ]; then
+	  printf 'the plan creates existing DuckLake storage again, or deletes it, so padc-apply does not apply it:\n%s\n' "$storage" >&2
+	  case "$storage" in
+	    *", tainted)"*) printf 'A tainted object was only half made, and a new run does not help. See "Recover tainted DuckLake storage" in docs/06-deployment.md.\n' >&2;;
+	    *) printf 'The OVHcloud API can answer 404 for an object that exists (#261). Run just padc-apply %s again.\n' "$env" >&2;;
+	  esac
+	  exit 1
+	fi
+	just _padc-tofu "$env" APPLY apply -input=false "$plan"
 
 # Pad C: write the kubeconfig of one environment to ~/.config/srdp-hhs/kubeconfig-padc-<env>.yaml
 padc-use-kubeconfig env:
@@ -770,6 +833,35 @@ padc-secrets env:
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
 	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
+
+# Pad C (#131): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. Needs the mesh or the break-glass address.
+padc-oidc env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
+	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
+	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
+	domain="$env.hhs.{{padc_zone}}"
+	# Zitadel fails on a TLS error at once, so wait until auth.<domain> has a valid certificate.
+	cert_wait=900
+	deadline=$((SECONDS + cert_wait))
+	until curl -sf -o /dev/null "https://auth.$domain/.well-known/openid-configuration"; do
+		[ "$SECONDS" -lt "$deadline" ] || { echo "auth.$domain has no valid certificate after $cert_wait s" >&2; exit 1; }
+		sleep 10
+	done
+	client_id="$(PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_oidc srdp "$domain" "$env" | tail -n 1)"
+	kubectl -n srdp annotate externalsecret srdp-oauth2-proxy force-sync="$(date +%s)" --overwrite
+	# Ready is not enough: the ExternalSecret is Ready with only the cookie secret, so wait for the new client ID.
+	deadline=$((SECONDS + 120))
+	until [ "$(kubectl -n srdp get secret srdp-oauth2-proxy -o jsonpath='{.data.client-id}' 2>/dev/null | base64 -d 2>/dev/null)" = "$client_id" ]; do
+		[ "$SECONDS" -lt "$deadline" ] || { echo "Secret srdp-oauth2-proxy does not carry the new client after 120 s" >&2; exit 1; }
+		sleep 5
+	done
+	kubectl -n srdp rollout restart deployment/srdp-oauth2-proxy
 
 # Pad D: copy the ods_reader and uc3 role passwords from the data-platform OKMS domain to the integration OKMS domain
 padd-secrets env:
@@ -1016,6 +1108,18 @@ netproef-watch:
 	b=$(pods < "$base"); n=$(pods <<< "$now")
 	date -u +%Y-%m-%dT%H:%M:%SZ
 	if diff <(grep -v '^srdp_not_running' "$base") <(grep -v '^srdp_not_running' <<< "$now") && [ "$n" -le "$b" ]; then echo "dev unchanged, srdp pods not running: $n (baseline $b)"; else echo "dev CHANGED, srdp pods not running: $n (baseline $b): stop and clean up" >&2; exit 1; fi
+
+# Delta Lake spike (#248): run spike.py against the local S3 store or the prefix delta-spike/ in the bucket of #94 (target local or ovh)
+delta-spike-run target:
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner {{target}}
+
+# Delta Lake spike (#248): remove the prefix delta-spike/ from the bucket of #94; the bucket itself stays
+delta-spike-clean:
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner clean-ovh
+
+# Delta Lake spike (#248): stop the spike containers and remove their volumes
+delta-spike-down:
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
 
 # Pad C DNS zone (#123): a test domain for now, platform.cefero.nl later. The environments are <env>.hhs.<padc_zone>.
 padc_zone := "demo-platform.eu"
@@ -1290,7 +1394,7 @@ _padc-destroy env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	{{_padc_prelude}}
-	echo "tofu destroy of $env comes with #237. The cluster, the gateway and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
+	echo "tofu destroy of $env comes with #237. The cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
 	exit 1
 
 # Provision the OVHcloud cluster with OpenTofu

@@ -82,13 +82,16 @@ The operator host inside the restriction gets HTTP 200 on `/version`.
   The router dials out, so an environment has no inbound path for management.
 - C5. Atlantis runs on a VM in the hub project, with a plan key and an apply key per environment and a separate VM for prod.
   Each Atlantis server has its own config, status name and command name.
+  On the VM, a plan user and an apply user per environment hold the keys in `/etc/padc/<env>/`, so the OVHcloud keys stay split.
+  A `plan` still reads the state of its environment, with the admin kubeconfig of the cluster.
   OVHcloud IAM has only SAML federation for people and no OIDC for workloads, so a GitHub-hosted runner would need a long-lived key in a public repository.
 - C18. An operator applies the root `hub/` locally.
   Atlantis plans and applies only `envs/*`.
   Atlantis runs in the hub, and a failed apply of its own VM would remove the way to recover.
 - C19. The agent works in path C as the GitHub App `srdp-hhs-agent`.
   It opens pull requests and gives Atlantis commands with a short-lived app token.
-  The private key lives in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` with mode 600.
+  The private key lives in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` with mode 600 and never leaves the machine of the operator.
+  Each Atlantis server has its own GitHub App.
   With the token of the maintainer, every pull request would carry the maintainer as author, and GitHub does not let an author approve their own pull request.
   The review of prod could then never succeed.
 - C13. No environment needs a review.

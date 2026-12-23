@@ -1,0 +1,21 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: external-dns-ingress
+  namespace: external-dns
+spec:
+  values:
+    txtOwnerId: padc-prod-ingress
+    domainFilters:
+      - prod.hhs.demo-platform.eu
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: external-dns-traefik
+  namespace: external-dns
+spec:
+  values:
+    txtOwnerId: padc-prod-traefik
+    domainFilters:
+      - prod.hhs.demo-platform.eu

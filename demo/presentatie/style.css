@@ -376,18 +376,6 @@ body,
   color: var(--ink-soft);
 }
 
-.steps li.planned {
-  color: var(--ink-soft);
-}
-
-.steps li.substitute {
-  background: var(--raised);
-  border-radius: 10px;
-  border-bottom: 0;
-  padding: 13px 14px;
-  margin-top: 8px;
-}
-
 .steps .step-note {
   flex-basis: 100%;
   margin-left: 92px;

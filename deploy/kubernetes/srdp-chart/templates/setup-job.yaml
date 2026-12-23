@@ -91,6 +91,13 @@ spec:
                   name: srdp-hr-source
                   key: password
             {{- end }}
+            {{- range .Values.setup.extraPasswords }}
+            - name: SETUP_PASSWORDS__{{ .role | upper }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .secret }}
+                  key: {{ .key }}
+            {{- end }}
             # The catalog keeps the data path it is created with, so this must match the consumers.
             - name: DUCKLAKE_DATA_PATH
               value: {{ .Values.ducklakeData.mountPath | quote }}

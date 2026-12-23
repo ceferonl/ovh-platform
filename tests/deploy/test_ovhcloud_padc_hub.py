@@ -89,11 +89,13 @@ DNS_RECORD_ACTIONS = {
     "dnsZone:apiovh:record/edit",
     "dnsZone:apiovh:record/delete",
     "dnsZone:apiovh:refresh",
+    # external-dns reads the SOA serial of the zone before each change.
+    "dnsZone:apiovh:soa/get",
 }
 
 
 def test_dns_key_actions_are_records_only() -> None:
-    """The DNS keys may read the zone and manage records, and nothing else."""
+    """The DNS keys may read the zone and its SOA and manage records, and nothing else."""
     keys = (HUB_DIR / "keys.tf").read_text()
     actions = re.search(r"dns_record_actions\s*=\s*\[([^\]]*)\]", keys, re.DOTALL)
     assert actions
@@ -273,7 +275,14 @@ def test_hub_atlantis_tests_pass() -> None:
     """Atlantis is off by default and builds two isolated servers when on."""
     result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b21 passed\b", result.stdout)
+    assert re.search(r"\b32 passed\b", result.stdout)
+
+
+def test_hub_never_reads_agent_pem() -> None:
+    """No file of the hub names the pem of the agent App."""
+    for path in HUB_DIR.rglob("*"):
+        if path.suffix in {".tf", ".hcl", ".tftpl", ".sh"} and ".terraform" not in path.parts:
+            assert "github-app-srdp-hhs-agent.pem" not in path.read_text(), path
 
 
 def test_hub_validates() -> None:

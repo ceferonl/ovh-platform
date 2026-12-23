@@ -356,7 +356,7 @@ def test_proxy_restart_is_keyed_to_the_client(monkeypatch: pytest.MonkeyPatch) -
 def test_kind_checks_the_secret_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without the srdp-oauth2-proxy Secret, kind stops before Zitadel makes a new client secret."""
     monkeypatch.setattr(local_secrets, "_read_secret", lambda _ns, _name: None)
-    monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_a: pytest.fail("Zitadel was called"))
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_a: pytest.fail("Zitadel was called"))
 
     with pytest.raises(RuntimeError, match="srdp-oauth2-proxy not found"):
         local_secrets.ensure_kind_oidc("srdp", "srdp.localhost")
@@ -367,9 +367,9 @@ def test_kind_rerun_retries_the_restart(monkeypatch: pytest.MonkeyPatch) -> None
     stored = {"client-id": "c1", "client-secret": "s1"}
     rolled: list[tuple[str, ...]] = []
     monkeypatch.setattr(local_secrets, "_read_secret", lambda _ns, _name: {"data": {}})
-    monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_a: None)
-    monkeypatch.setattr(local_secrets, "_gated_hosts", lambda _ns: HOSTS)
-    monkeypatch.setattr(local_secrets, "_secret_value", lambda _ns, _name, key: stored.get(key))
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_a: None)
+    monkeypatch.setattr(local_secrets, "gated_hosts", lambda _ns: HOSTS)
+    monkeypatch.setattr(local_secrets, "secret_value", lambda _ns, _name, key: stored.get(key))
     monkeypatch.setattr(local_secrets, "provision_oidc", lambda *_a: None)
     monkeypatch.setattr(local_secrets, "store_oidc_client", lambda *_a: pytest.fail("stored again"))
     monkeypatch.setattr(local_secrets, "roll_oauth2_proxy", lambda *a: rolled.append(a))
@@ -405,7 +405,7 @@ def test_new_token_on_disk_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(local_secrets, "_zitadel_api", api_for)
     monkeypatch.setattr(local_secrets.time, "sleep", lambda _s: None)
 
-    local_secrets._zitadel_admin(lambda: next(tokens), "missing", "example.test")
+    local_secrets.zitadel_admin(lambda: next(tokens), "missing", "example.test")
 
     assert seen == ["stale", "fresh"]
 
@@ -416,7 +416,7 @@ def test_running_zitadel_without_token_fails_fast(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(local_secrets.time, "sleep", lambda _s: pytest.fail("waited"))
 
     with pytest.raises(RuntimeError, match="start a new stack"):
-        local_secrets._zitadel_admin(lambda: None, "admin.pat not found, start a new stack", "example.test")
+        local_secrets.zitadel_admin(lambda: None, "admin.pat not found, start a new stack", "example.test")
 
 
 def test_compose_hosts_come_from_the_routes() -> None:
@@ -661,7 +661,7 @@ def test_compose_hhs_saves_project_and_secrets(tmp_path: Path, monkeypatch: pyte
     env.write_text("A=1\nSRDP_PROJECT_ID=placeholder\n")
     secrets_dir = tmp_path / "config"
     secrets_dir.mkdir()
-    monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_args: zitadel.management)
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: zitadel.management)
 
     local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
 
@@ -679,7 +679,7 @@ def test_compose_env_gets_uc3_client(tmp_path: Path, monkeypatch: pytest.MonkeyP
     env.write_text("A=1\n")
     secrets_dir = tmp_path / "config"
     secrets_dir.mkdir()
-    monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_args: zitadel.management)
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: zitadel.management)
 
     local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
     first = env.read_text()
@@ -760,7 +760,7 @@ class _KindHhs:
         self.applied: list[dict] = []
         self.calls: list[tuple[str, ...]] = []
         self.zitadel = FakeHhsZitadel()
-        monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_args: self.zitadel.management)
+        monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: self.zitadel.management)
         monkeypatch.setattr(local_secrets, "_configmap_value", lambda _ns, _name, _key: current)
         monkeypatch.setattr(local_secrets, "_apply", self.applied.append)
         monkeypatch.setattr(local_secrets, "_kubectl", self._kubectl)
@@ -818,6 +818,18 @@ def test_kind_hhs_restarts_api_on_new_project(tmp_path: Path, monkeypatch: pytes
     assert not any(c[:1] == ("rollout",) for c in same.calls)
 
 
+def test_hhs_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shared step writes accounts to the given file and only the project ID to the ConfigMap."""
+    kind = _KindHhs(monkeypatch, None)
+    accounts = tmp_path / "hhs-padc-dev-accounts"
+
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts)
+
+    assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
+    assert kind.applied[0]["data"] == {"project-id": "p1"}
+    assert "secret" not in str(kind.applied[0]).lower().replace("srdp-hhs-oeapi", "")
+
+
 OM_ROUTES = (
     'http:\n  routers:\n    oauth2-proxy-openmetadata:\n      service: "oauth2-proxy"\n'
     "      rule: 'Host(`openmetadata.{{ env \"SRDP_DOMAIN\" }}`) && PathPrefix(`/oauth2/`)'\n"
@@ -844,7 +856,7 @@ def test_oidc_gets_the_extra_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         seen.append(hosts)
 
     monkeypatch.setattr(local_secrets, "TRAEFIK_DYNAMIC_DIR", dynamic)
-    monkeypatch.setattr(local_secrets, "_zitadel_admin", lambda *_a: object())
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_a: object())
     monkeypatch.setattr(local_secrets, "provision_oidc", provision)
 
     local_secrets.ensure_compose_oidc(env_path, "example.test")

@@ -29,6 +29,15 @@ override_module {
 }
 
 override_module {
+  target = module.public_lb
+  outputs = {
+    id          = "lb-1"
+    floating_ip = "192.0.2.10"
+    vip_address = "10.10.0.200"
+  }
+}
+
+override_module {
   target = module.storage
   outputs = {
     s3_host                           = "s3.gra.io.cloud.ovh.net"

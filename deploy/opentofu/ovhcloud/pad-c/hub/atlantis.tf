@@ -22,13 +22,18 @@ variable "github_hook_cidrs" {
   }
 }
 
-variable "github_app" {
-  description = "GitHub App that both Atlantis servers use. Required when atlantis_enabled is true."
-  type = object({
+variable "github_apps" {
+  description = "GitHub App of each Atlantis server, per server. Each enabled server needs its own entry."
+  type = map(object({
     app_id          = number
     installation_id = number
-  })
-  default = null
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for k in keys(var.github_apps) : contains(["nonprod", "prod"], k)])
+    error_message = "github_apps takes only the keys nonprod and prod."
+  }
 }
 
 variable "atlantis_command_users" {
@@ -53,6 +58,9 @@ locals {
     nonprod = { envs = ["dev", "stage"], command = "atlantis", zone_env = "dev" }
     prod    = { envs = ["prod"], command = "atlantis-prod", zone_env = "prod" }
   }
+  atlantis_app_key_files = {
+    for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-atlantis-${k}.pem")
+  }
   atlantis_enabled_servers = var.atlantis_enabled ? local.atlantis_servers : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
 
@@ -75,9 +83,14 @@ locals {
     app_key        = "/etc/atlantis/github-app.pem"
     authz          = "/usr/local/bin/atlantis-authz"
     padc_tofu      = "/usr/local/bin/padc-tofu"
+    padc_run       = "/usr/local/bin/padc-run"
+    padc_etc       = "/etc/padc"
+    padc_home      = "/var/lib/padc"
+    padc_split     = "/usr/local/sbin/padc-split-secrets"
+    sudoers        = "/etc/sudoers.d/padc"
+    sudo           = "/usr/bin/sudo"
     tofu           = "/usr/local/bin/tofu"
     data_dir       = "/var/lib/atlantis"
-    env_dir        = "/etc/atlantis/env"
     atlantis_env   = "/etc/atlantis/atlantis.env"
     traefik_env    = "/etc/atlantis/traefik.env"
     traefik_dir    = "/etc/traefik"
@@ -86,10 +99,50 @@ locals {
     traefik_acme   = "/var/lib/traefik/acme.json"
   }
 
+  # Upper limit on the plan file that padc-run takes back from padc-tofu: 32 MiB.
+  atlantis_plan_max_bytes = 33554432
+
   atlantis_padc_tofu = templatefile("${path.module}/templates/padc-tofu.sh.tftpl", {
-    env_dir  = local.atlantis_vm_paths.env_dir
+    etc_dir  = local.atlantis_vm_paths.padc_etc
+    home_dir = local.atlantis_vm_paths.padc_home
     tofu_bin = local.atlantis_vm_paths.tofu
   })
+
+  atlantis_padc_run = templatefile("${path.module}/templates/padc-run.sh.tftpl", {
+    sudo_bin       = local.atlantis_vm_paths.sudo
+    padc_tofu      = local.atlantis_vm_paths.padc_tofu
+    plan_max_bytes = local.atlantis_plan_max_bytes
+  })
+
+  atlantis_padc_split = file("${path.module}/scripts/padc-split-secrets.sh")
+
+  atlantis_padc_sudoers = {
+    for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/padc-sudoers.tftpl", {
+      envs      = s.envs
+      padc_tofu = local.atlantis_vm_paths.padc_tofu
+    })
+  }
+
+  # Users, groups and directories of the environments of each server only.
+  atlantis_padc_setup_commands = {
+    for k, s in local.atlantis_servers : k => concat(
+      ["sudo install -d -m 0755 -o root -g root ${local.atlantis_vm_paths.padc_etc} ${local.atlantis_vm_paths.padc_home}"],
+      flatten([
+        for e in s.envs : concat(
+          ["getent group padc-${e} >/dev/null || sudo groupadd --system padc-${e}"],
+          flatten([
+            for a in ["plan", "apply"] : [
+              "id -u padc-${e}-${a} >/dev/null 2>&1 || sudo useradd --system --user-group --groups padc-${e} --home-dir ${local.atlantis_vm_paths.padc_home}/${e}-${a} --no-create-home --shell /usr/sbin/nologin padc-${e}-${a}",
+              "sudo install -d -m 0700 -o padc-${e}-${a} -g padc-${e}-${a} ${local.atlantis_vm_paths.padc_home}/${e}-${a}",
+              "grep -qx padc-${e}-${a} /etc/cron.deny 2>/dev/null || echo padc-${e}-${a} | sudo tee -a /etc/cron.deny >/dev/null",
+              "grep -qx padc-${e}-${a} /etc/at.deny 2>/dev/null || echo padc-${e}-${a} | sudo tee -a /etc/at.deny >/dev/null",
+            ]
+          ]),
+          ["sudo install -d -m 0750 -o root -g padc-${e} ${local.atlantis_vm_paths.padc_etc}/${e}"],
+        )
+      ]),
+    )
+  }
 
   atlantis_traefik_static = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-traefik.yaml.tftpl", {
@@ -104,10 +157,28 @@ locals {
     })
   }
 
+  # Files that atlantis_files copies to /tmp. Its first command sets a trap that
+  # removes them on every outcome.
+  atlantis_files_tmp = [
+    "/tmp/atlantis-server.yaml",
+    "/tmp/atlantis-repos.yaml",
+    "/tmp/atlantis-authz",
+    "/tmp/padc-tofu",
+    "/tmp/padc-run",
+    "/tmp/padc-split-secrets",
+    "/tmp/padc-sudoers",
+    "/tmp/traefik.yaml",
+    "/tmp/traefik-routes.yaml",
+    "/tmp/traefik.env",
+    "/tmp/github-app.pem",
+    "/tmp/atlantis.env",
+  ]
+
   # Install modes and owners of the files that the provisioner copies to /tmp.
   atlantis_install_commands = [
     "sudo install -m 0755 -o root -g root /tmp/atlantis-authz ${local.atlantis_vm_paths.authz}",
     "sudo install -m 0755 -o root -g root /tmp/padc-tofu ${local.atlantis_vm_paths.padc_tofu}",
+    "sudo install -m 0755 -o root -g root /tmp/padc-run ${local.atlantis_vm_paths.padc_run}",
     "sudo install -m 0600 -o atlantis -g atlantis /tmp/github-app.pem ${local.atlantis_vm_paths.app_key}",
     "sudo install -m 0600 -o atlantis -g atlantis /tmp/atlantis.env ${local.atlantis_vm_paths.atlantis_env}",
     "sudo install -m 0600 -o root -g root /tmp/traefik.env ${local.atlantis_vm_paths.traefik_env}",
@@ -115,15 +186,28 @@ locals {
     "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml ${local.atlantis_vm_paths.repos_config}",
     "sudo install -m 0640 -o root -g traefik /tmp/traefik.yaml ${local.atlantis_vm_paths.traefik_static}",
     "sudo install -m 0640 -o root -g traefik /tmp/traefik-routes.yaml ${local.atlantis_vm_paths.traefik_routes}",
-    "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml",
+    "sudo install -m 0700 -o root -g root /tmp/padc-split-secrets ${local.atlantis_vm_paths.padc_split}",
+    "sudo visudo -cf /tmp/padc-sudoers",
+    "sudo install -m 0440 -o root -g root /tmp/padc-sudoers ${local.atlantis_vm_paths.sudoers}",
+    # Older VMs kept the env secrets there, readable by atlantis.
+    "sudo rm -rf /etc/atlantis/env",
   ]
+
+  atlantis_files_commands = {
+    for k, s in local.atlantis_servers : k => concat(
+      ["set -eu", "trap 'sudo rm -f ${join(" ", local.atlantis_files_tmp)}' EXIT", "sudo cloud-init status --wait"],
+      local.atlantis_padc_setup_commands[k],
+      local.atlantis_install_commands,
+      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
+    )
+  }
 
   atlantis_server_config = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-server.yaml.tftpl", {
       command         = s.command
       repo            = local.atlantis_repo
-      app_id          = try(var.github_app.app_id, 0)
-      installation_id = try(var.github_app.installation_id, 0)
+      app_id          = try(var.github_apps[k].app_id, 0)
+      installation_id = try(var.github_apps[k].installation_id, 0)
       hostname        = local.atlantis_hostnames[k]
       tofu_version    = local.atlantis_tofu_version
       paths           = local.atlantis_vm_paths
@@ -159,9 +243,12 @@ locals {
 
   atlantis_env_install_commands = {
     for key, p in local.atlantis_env_pairs : key => [
-      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${p.env}.secrets ${local.atlantis_vm_paths.env_dir}/${p.env}.secrets",
-      "sudo install -m 0600 -o atlantis -g atlantis /tmp/${p.env}-backend.hcl ${local.atlantis_vm_paths.env_dir}/${p.env}-backend.hcl",
-      "rm -f /tmp/${p.env}.secrets /tmp/${p.env}-backend.hcl",
+      "trap 'sudo rm -rf /tmp/${p.env}.secrets /tmp/${p.env}-backend.hcl /tmp/padc-${p.env}' EXIT",
+      "sudo install -d -m 0700 -o root -g root /tmp/padc-${p.env}",
+      "sudo ${local.atlantis_vm_paths.padc_split} /tmp/${p.env}.secrets /tmp/padc-${p.env}",
+      "sudo install -m 0600 -o padc-${p.env}-plan -g padc-${p.env}-plan /tmp/padc-${p.env}/plan.secrets ${local.atlantis_vm_paths.padc_etc}/${p.env}/plan.secrets",
+      "sudo install -m 0600 -o padc-${p.env}-apply -g padc-${p.env}-apply /tmp/padc-${p.env}/apply.secrets ${local.atlantis_vm_paths.padc_etc}/${p.env}/apply.secrets",
+      "sudo install -m 0640 -o root -g padc-${p.env} /tmp/${p.env}-backend.hcl ${local.atlantis_vm_paths.padc_etc}/${p.env}/backend.hcl",
     ]
   }
 
@@ -246,8 +333,8 @@ resource "ovh_cloud_instance" "atlantis" {
     ignore_changes = [user_data, image_id, ssh_key_name]
 
     precondition {
-      condition     = var.github_app != null
-      error_message = "atlantis_enabled needs github_app."
+      condition     = contains(keys(var.github_apps), each.key)
+      error_message = "atlantis_enabled needs github_apps.${each.key}."
     }
 
     precondition {
@@ -296,12 +383,15 @@ resource "terraform_data" "atlantis_files" {
     local.atlantis_repos_config[each.key],
     local.atlantis_authz[each.key],
     local.atlantis_padc_tofu,
+    local.atlantis_padc_run,
+    local.atlantis_padc_split,
+    local.atlantis_padc_sudoers[each.key],
+    join("\n", local.atlantis_files_commands[each.key]),
     local.atlantis_traefik_static[each.key],
     local.atlantis_traefik_routes[each.key],
-    join("\n", local.atlantis_install_commands),
     ovh_me_api_oauth2_client.atlantis_dns[each.key].client_id,
     sha256(ovh_me_api_oauth2_client.atlantis_dns[each.key].client_secret),
-    try(filesha256(pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-agent.pem")), ""),
+    try(filesha256(local.atlantis_app_key_files[each.key]), ""),
     try(filesha256(pathexpand("${var.atlantis_secrets_dir}/atlantis-${each.key}.secrets")), ""),
   ]))
 
@@ -334,6 +424,21 @@ resource "terraform_data" "atlantis_files" {
   }
 
   provisioner "file" {
+    content     = local.atlantis_padc_run
+    destination = "/tmp/padc-run"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_padc_split
+    destination = "/tmp/padc-split-secrets"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_padc_sudoers[each.key]
+    destination = "/tmp/padc-sudoers"
+  }
+
+  provisioner "file" {
     content     = local.atlantis_traefik_static[each.key]
     destination = "/tmp/traefik.yaml"
   }
@@ -349,7 +454,7 @@ resource "terraform_data" "atlantis_files" {
   }
 
   provisioner "file" {
-    source      = pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-agent.pem")
+    source      = local.atlantis_app_key_files[each.key]
     destination = "/tmp/github-app.pem"
   }
 
@@ -359,11 +464,7 @@ resource "terraform_data" "atlantis_files" {
   }
 
   provisioner "remote-exec" {
-    inline = concat(
-      ["set -eu", "sudo cloud-init status --wait"],
-      local.atlantis_install_commands,
-      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
-    )
+    inline = local.atlantis_files_commands[each.key]
   }
 }
 

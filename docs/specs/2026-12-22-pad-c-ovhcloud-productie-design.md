@@ -56,11 +56,11 @@ De ADR vult daarnaast de vijftien DICTU-criteria in voor de diensten uit de tabe
 
 | # | Beslissing | Waarom |
 |---|---|---|
-| C1 | MKS op plan `standard` met `disable_public_networking = true`, private nodes in een vRack-subnet en een eigen `ovh_cloud_gateway` per omgeving | Maintainer-besluit na §1. `disable_public_networking` en `use_user_gateway` bestaan alleen op `standard` (Context7, `/ovh/terraform-provider-ovh`, `docs/resources/cloud_project_kube.md`). Pad B draait `free` (`deploy/opentofu/ovhcloud/variables.tf`, `kube_plan`) |
+| C1 | MKS op plan `standard` met `disable_public_networking = true`, private nodes in een vRack-subnet en een eigen `ovh_cloud_gateway` per omgeving | Maintainer-besluit na §1. `disable_public_networking` en `use_user_gateway` bestaan alleen op `standard` (Context7, `/ovh/terraform-provider-ovh`, `docs/resources/cloud_project_kube.md`). Pad B draait `free` (`deploy/opentofu/ovhcloud/variables.tf`, `kube_plan`). Met `disable_public_networking` maakt MKS alleen interne load balancers, en de vlag ligt vast na het aanmaken. C1 blijft staan, en OpenTofu maakt daarom per omgeving zelf een publieke load balancer met Floating IP (§3.2, §7) *(uitkomst #131)* |
 | C2 | Een hub-project plus één Public Cloud-project per omgeving, elk met een eigen vRack, state-bucket, serviceaccount en budgetalert | Maintainer-besluit A1. Een project per omgeving geeft de grens van ADR 0006 voor IAM, netwerk en facturering. Eén project met drie VLAN's laat een dev-sleutel prod wijzigen |
 | C3 | Pad C staat naast pad B, in `deploy/opentofu/ovhcloud/pad-c/` met modules en een root per `hub/` en `envs/<env>/` | Maintainer-besluit B1. De DoD vraagt pad C naast pad B in `docs/06-deployment.md` |
 | C4 | Headscale-mesh in het hub-project, een mesh-router zonder publiek IP per omgeving | Maintainer-besluit. OVHcloud heeft geen client-VPN, en de Site-to-Site IPsec-dienst is alpha in alleen GRA7 ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/network-services/site-to-site-vpn-getting-started)). De router belt uit, dus een omgeving houdt nul inkomende paden voor beheer |
-| C5 | Atlantis op een VM in het hub-project, met een plan- en een apply-sleutel per omgeving en een eigen VM voor prod. Elke Atlantis-server heeft een eigen config, statusnaam en commandonaam (§5.3) | Maintainer-besluit. OVHcloud IAM kent alleen SAML-federatie voor mensen en geen OIDC voor workloads ([OVHcloud IAM](https://corporate.ovhcloud.com/en/newsroom/news/identity-and-access-management/)). Een GitHub-hosted runner zou dan een langlevende sleutel in een publieke repo nodig hebben. De splitsing in een plan- en een apply-sleutel houdt op de Atlantis-VM pas na #254 stand |
+| C5 | Atlantis op een VM in het hub-project, met een plan- en een apply-sleutel per omgeving en een eigen VM voor prod. Elke Atlantis-server heeft een eigen config, statusnaam en commandonaam (§5.3) | Maintainer-besluit. OVHcloud IAM kent alleen SAML-federatie voor mensen en geen OIDC voor workloads ([OVHcloud IAM](https://corporate.ovhcloud.com/en/newsroom/news/identity-and-access-management/)). Een GitHub-hosted runner zou dan een langlevende sleutel in een publieke repo nodig hebben. De splitsing in een plan- en een apply-sleutel van OVHcloud houdt op de Atlantis-VM stand door aparte gebruikers per omgeving (#254). Een `plan` leest wel de state van zijn omgeving, met de admin-kubeconfig van het cluster (§5.3) |
 | C6 | Managed PostgreSQL van OVHcloud per omgeving, alleen op het vRack | Milestone. ADR 0013 laat een externe Postgres toe met TLS en een rol per app (`docs/adr/0013-platform-state-and-network-needs.md:31-40`) |
 | C7 | External Secrets Operator met de native OVHcloud-provider op Secret Manager (OKMS). ESO gaat van `0.10.4` naar minstens `2.3.0` | De native provider bestaat vanaf ESO 2.3.0 ([OVHcloud](https://blog.ovhcloud.com/en/posts/discover-the-external-secret-operator-eso-ovhcloud-provider-to-manage-your-kubernetes-secrets/)). `platform/base` pint nu `0.10.4` (`deploy/gitops/platform/base/helmrelease.yaml`) |
 | C8 | SRDP als HelmRelease in `deploy/gitops/srdp/base/`, naast `platform/`, met waarden per leaf | Maintainer-besluit "niet wachten". Upstream #38 is gesloten als not planned, en de opvolger upstream #86 is een open spike zonder code. De maintainer van upstream stelde deze plek zelf voor in een reactie op upstream #38 |
@@ -69,7 +69,7 @@ De ADR vult daarnaast de vijftien DICTU-criteria in voor de diensten uit de tabe
 | C11 | Een nieuwe ADR, de eerstvolgende vrije (verwacht 0021): "OVHcloud production deployment" | DoD van de milestone. ADR 0020 blijft geldig voor pad B, en ADR 0019 is ontwerpbron |
 | C12 | Zone `platform.cefero.nl`, en tot de delegatie bij Antagonist er staat het testdomein `demo-platform.eu` (§7). De maintainer delegeert hem met NS-records bij Antagonist naar OVHcloud, en OpenTofu beheert de zone en één gedelegeerde zone per omgeving *(uitkomst #123)*. De HHs-omgevingen staan naast elkaar onder `hhs.platform.cefero.nl`, ook prod (`prod.hhs.platform.cefero.nl`). Het domein is per omgeving één waarde (`global.domain` in de leaf) | Maintainer-besluit. `platform.cefero.nl` blijft vrij voor een andere klant of een landingspagina. Geen omgeving ligt onder het domein van een andere, dus geen DNS-sleutel van een omgeving raakt de delegatie van een andere. DNS-01 voor `ops.`-namen en een hostnaam voor Headscale werken niet met nip.io. `cefero.nl` staat bij Antagonist (whois van SIDN) |
 | C13 | Geen omgeving vraagt een review. De agent plant, past toe en merget dev, stage en prod zelf (besluit van de maintainer, 2026-12-23, #133). #178 zet de review van prod terug | Maintainer-besluit van 2026-12-23, als test voor een latere demo. De drie upstream-namen in `.github/CODEOWNERS` gaan eruit, want ze zijn geen eigenaar van deze kopie, en er komt geen nieuwe eigenaar voor in de plaats |
-| C19 | De agent werkt in pad C als GitHub App `srdp-hhs-agent`. Hij opent PR's en geeft Atlantis-commando's met een kortlevend app-token. De private key staat in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` (mode 600) | Maintainer-besluit na spec-review (r1-f2). Met het gh-token van de maintainer staat elke PR op naam van `@CorneeldH`, en GitHub laat een auteur zijn eigen PR niet goedkeuren. De prod-review kon dus nooit slagen |
+| C19 | De agent werkt in pad C als GitHub App `srdp-hhs-agent`. Hij opent PR's en geeft Atlantis-commando's met een kortlevend app-token. De private key staat in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` (mode 600) en verlaat de machine van de operator niet. Elke Atlantis-server heeft een eigen App (§5.3) | Maintainer-besluit na spec-review (r1-f2). Met het gh-token van de maintainer staat elke PR op naam van `@CorneeldH`, en GitHub laat een auteur zijn eigen PR niet goedkeuren. De prod-review kon dus nooit slagen |
 | C14 | Dev draait door. Stage en prod gaan na de verse-installatieverificatie weg en komen met dezelfde stappen terug. Na het afbreken blijven per omgeving alleen de state-bucket en Secret Manager over. De zones en de delegatie blijven in de hub *(eigen keuze na spec-review, r2-f1)*. De Atlantis-VM van prod wordt dan geshelved. Elk project krijgt een budgetalert | Maintainer-besluit. Drie omgevingen kosten drie keer geld (risico in de milestone). Stage en prod kosten geld zolang ze draaien. Bij een verificatie is dat enkele uren tot dagen |
 | C15 | Pad C draait ook `hr-source`, de code location `hhs-hr` en de OEAPI-API (`srdp-hhs-api`). De bron `hr-source` wordt een database op de managed Postgres van de omgeving, met een eigen rol en Secret *(eigen keuze na spec-review, r1-f15)* | Keuze van de ontwerper, uit de milestone: "bron, lakehouse en API op Gold". Die onderdelen staan nu alleen in `deploy/docker/docker-compose.hhs.yml`, en pad B liet `hhs-hr` buiten de chart (`docs/specs/2026-12-21-issue-55-ovhcloud-deployment-design.md`, §4.5). In Compose is `hr-source` een eigen Postgres-container (`deploy/docker/docker-compose.hhs.yml:16-27`) |
 | C16 | Deze repo publiceert de chart als OCI en de eigen images naar `ghcr.io/ceferonl`, onder één release-tag. Een leaf pint die tag | Keuze van de ontwerper. De repo heeft geen releases (alleen de tag `srdp-base-5512ad0`), en `.github/workflows/images.yml` pusht naar `ghcr.io/srdp-hub`, waar deze repo niet bij kan. Pad C wijzigt de chart (§6.3), dus de upstream-chart volstaat niet |
@@ -104,6 +104,10 @@ Dat volgt ADR 0019: een gekoppelde hub zou een netwerkpad naar elke omgeving zij
 - MKS gebruikt `private_network_configuration.use_user_gateway = true` met die gateway. Alle nodes gaan dan via het gateway-IP naar buiten.
 - Geen node heeft een publiek IP.
 - De publieke load balancer van de publieke Traefik is het enige inkomende pad voor eindgebruikers.
+  OpenTofu maakt hem per omgeving in de module `pad-c/modules/public-lb`, met een eigen Floating IP en een VIP op het subnet.
+  De leden zijn de nodes op de NodePorts 30080 en 30443 van de publieke Traefik *(uitkomst #131)*.
+- Alleen het subnet bereikt de NodePorts.
+  De nodes hebben geen publiek adres, en het Floating IP en het gateway-IP geven geen antwoord op 30080 en 30443 (2026-12-23, dev) *(uitkomst #131)*.
 - De privé load balancer van de tweede Traefik staat alleen op het subnet.
 
 ### 3.3 De Kubernetes-API
@@ -120,6 +124,8 @@ MKS documenteert geen privé API-endpoint.
 De DoD-regel "de API-server heeft geen publiek endpoint" wordt zo: de API accepteert alleen verkeer van het gateway-IP en de break-glass-`/32`.
 Het eerste bouwissue (§8, C-net) zoekt uit of MKS `standard` met `disable_public_networking` de API toch alleen privé aanbiedt, en legt de uitkomst vast in de ADR.
 De uitkomst staat in §12: de API blijft publiek en de restrictie is de enige netwerkbescherming.
+Dezelfde vlag geldt voor load balancers.
+De cloud controller van MKS maakt dan alleen interne load balancers, dus de publieke ingang komt uit OpenTofu (§3.2, §7) *(uitkomst #131)*.
 
 ## 4. OpenTofu
 
@@ -201,6 +207,8 @@ Het account kan daardoor de S3-sleutel van de state-gebruiker lezen en dus de st
 De demo accepteert dit, want de data is synthetisch.
 
 Atlantis houdt de sleutels van dev en stage op de ene VM en die van prod op de andere.
+Op de VM staan ze per omgeving in `/etc/padc/<env>/`, in een bestand voor de plan-gebruiker en een bestand voor de apply-gebruiker (`padc-<env>-plan` en `padc-<env>-apply`).
+`atlantis` zelf leest ze niet (§5.3, #254).
 De sleutels van de operator voor een lokale break-glass-apply staan in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` (mode 600), zoals `AGENTS.md` voorschrijft.
 
 ## 5. Hub: Headscale en Atlantis
@@ -233,21 +241,33 @@ Sleutels *(eigen keuze na spec-review, r1-f9)*:
 De regels van ADR 0019, deel 3, gelden met deze afwijkingen.
 Goedkeuring, `CODEOWNERS` en review vervallen tot #178 (besluit van 2026-12-23, #133).
 Het GitHub-team wordt een allowlist van gebruikers (besluit 3 hieronder), en de workflow van een project volgt uit het repo-bestand van de server (besluit 4).
-`allowed_workflows` en de mapcontrole in `padc-tofu` houden de regel dat een PR de workflow van een omgeving niet kan wisselen.
+`allowed_workflows` en de mapcontrole in `padc-run` houden de regel dat een PR de workflow van een omgeving niet kan wisselen.
 De belangrijkste regels:
 
 - GitHub stuurt alleen webhooks, ondertekend met een gedeeld secret, en houdt geen OVHcloud-sleutel.
 - Een security group laat alleen poort 443 toe, vanaf de webhook-ranges die GitHub publiceert. Het certificaat komt daarom via DNS-01 *(eigen keuze na spec-review, r1-f19)*.
 - Er zijn twee Atlantis-servers. Elke server heeft een eigen repo-config (besluit 4 hieronder) die alleen zijn eigen projecten noemt: `envs/dev` en `envs/stage` op de ene, `envs/prod` op de andere. Ze hebben ook een eigen commandonaam (`atlantis` en `atlantis-prod`) en een eigen statusnaam, zodat een PR die `modules/` raakt geen dubbele plan of apply start *(eigen keuze na spec-review, r1-f8)*.
-  Atlantis accepteert op beide servers ook het voorvoegsel `run` en `@<gebruiker>`, omdat beide dezelfde App gebruiken.
-  De agent gebruikt daarom alleen `atlantis` en `atlantis-prod`.
-- Beide servers melden zich aan als de GitHub App `srdp-hhs-agent` (C19), omdat een GitHub App één webhook-URL heeft en dus elke server een eigen repo-webhook met een eigen secret krijgt. #237 maakt die webhooks aan. Atlantis v0.50.0 voert geldige commando's van zijn eigen account uit en onderdrukt alleen zijn eigen automatische antwoorden (besluit 1 van #133, 2026-12-23).
+  Atlantis accepteert op elke server ook het voorvoegsel `run` en `@<gebruiker>`.
+  Met een App per server bereikt `@<app>` alleen die ene server.
+  De agent gebruikt toch alleen `atlantis` en `atlantis-prod`.
+- Elke server meldt zich aan als zijn eigen GitHub App, `srdp-hhs-atlantis-nonprod` of `srdp-hhs-atlantis-prod`.
+  Elke App krijgt een eigen webhook-URL naar zijn server en een eigen secret.
+  Repo-webhooks vervallen.
+  De Apps staan niet op de allowlist, dus een App van Atlantis kan geen commando geven aan een van beide servers.
+  De rechten en webhook-events van de Apps staan in `docs/06-deployment.md`.
+  #237 maakt de Apps aan en installeert ze (#254).
 - Een reverse proxy laat alleen het webhook-pad door. De security group laat poort 4141 niet toe, en Traefik stuurt alleen `POST /events` door. Toegang tot de UI over de mesh komt met #237, als de VM in de mesh zit (besluit 5 van #133, 2026-12-23).
 - De hostnamen liggen in de zone van de omgeving, `atlantis.dev.hhs.<parent_zone>` voor `nonprod` en `atlantis.prod.hhs.<parent_zone>` voor `prod`. De DNS-01-sleutel van een server mag dan alleen records in die ene zone wijzigen, want een sleutel op de bovenste zone kan de NS-delegaties wijzigen. Elke server houdt al de apply-sleutels van die omgeving, dus de DNS-sleutel geeft geen extra macht (besluit 2 van #133, 2026-12-23).
-- De server-side config van Atlantis kent geen `projects`. Elke server zet daarom `repo_config_file` op zijn eigen bestand in de repo (`deploy/opentofu/ovhcloud/pad-c/atlantis-nonprod.yaml` of `atlantis-prod.yaml`). `allowed_workflows` staat alleen op de workflows van de eigen omgevingen en `allow_custom_workflows` is `false`. `allowed_workflows` en de mapcontrole in `padc-tofu` houden een PR tegen die de workflow van een omgeving wisselt (besluit 4 van #133, 2026-12-23).
-  De sleutels zijn op de VM zelf geen grens. De code van een PR draait tijdens `plan` als gebruiker `atlantis` en kan de apply-sleutels van de omgevingen van die server lezen, de pem van de GitHub App van de agent (die op de allowlist van prod staat) en het webhook-secret.
-  #254 kiest de oplossing, een eigen App per server en/of aparte gebruikers voor plan en apply.
-  #237 zet de schakelaar pas aan na #254.
+- De server-side config van Atlantis kent geen `projects`. Elke server zet daarom `repo_config_file` op zijn eigen bestand in de repo (`deploy/opentofu/ovhcloud/pad-c/atlantis-nonprod.yaml` of `atlantis-prod.yaml`). `allowed_workflows` staat alleen op de workflows van de eigen omgevingen en `allow_custom_workflows` is `false`. `allowed_workflows` en de mapcontrole in `padc-run` houden een PR tegen die de workflow van een omgeving wisselt (besluit 4 van #133, 2026-12-23).
+  De code van een PR draait tijdens `plan` als `padc-<env>-plan` en tijdens `apply` als `padc-<env>-apply`.
+  `padc-run` stuurt alleen de map `pad-c/` zonder `.git` als tar naar `padc-tofu`.
+  `atlantis` leest `plan.secrets`, `apply.secrets` en `backend.hcl` niet.
+  De plan- en de apply-gebruiker lezen de pem, `atlantis.env` en `.git-credentials` niet.
+  Wat blijft en wat de scheiding niet beschermt, staat in §5 van `docs/specs/2026-12-23-issue-254-atlantis-sleutelscheiding-design.md`.
+  Apply-code leest de apply-sleutel van haar eigen omgeving, en het plan-account kan de state schrijven (besluit 3a op #124).
+  Plan-code leest de admin-kubeconfig in de state van haar omgeving, ook op prod.
+  Wie het proces `atlantis` overneemt, kan via sudo een apply starten in de omgevingen van die server.
+  #237 zet de schakelaar aan en toont de grens live.
 - Voor elk project, ook `envs/prod`, vraagt Atlantis alleen `mergeable`, door het besluit van de maintainer van 2026-12-23 (#133). #178 zet `approved` voor prod terug.
 - `CODEOWNERS` noemt geen eigenaar, door het besluit van de maintainer van 2026-12-23 (#133). #178 zet de eigenaar van de prod-paden terug.
 - De regel `* @dkapitan @thomasstart @yannick-vinkesteijn` gaat uit `.github/CODEOWNERS`, omdat deze kopie geen upstream-eigenaar heeft.
@@ -337,6 +357,9 @@ Een recept `just padc-down <env>` werkt in deze volgorde:
 2. De HelmReleases van SRDP en de tweede Traefik verwijderen, zodat helm-controller ze uninstallt, de load balancers vrijkomen en external-dns de publieke records weghaalt.
 3. Wachten tot OVHcloud de load balancers heeft vrijgegeven.
 4. `tofu destroy` op `envs/<env>` via Atlantis.
+   De publieke load balancer en zijn Floating IP staan in die state.
+   De load balancer hangt aan het subnet, en het subnet wacht op de gateway, dus `tofu destroy` haalt de leden, listeners, pools en de load balancer weg voordat het subnet en de gateway gaan *(uitkomst #131)*.
+   Stap 3 wacht daarom alleen op de load balancers van de cloud controller, zoals die van de tweede Traefik.
 
 `just padc-up <env>` draait de apply en direct daarna `just padc-secrets <env>` *(uitkomst #229)*.
 Na een herbouw staan de oude waarden in Secret Manager tot dat recept klaar is.
@@ -376,6 +399,13 @@ De zones en de delegatie komen in een vroeg issue (C-dns), want Headscale, Atlan
 
 De publieke hostnamen, zoals `auth.dev.hhs.platform.cefero.nl`, zijn zichtbaar voor gebruikers.
 De load balancers krijgen hun IP pas als Flux de Services van Traefik maakt, en bij elke herbouw een nieuw IP.
+Voor de publieke Traefik is dat anders *(uitkomst #131)*.
+OpenTofu maakt zijn load balancer en Floating IP, en het Floating IP is een eigen resource, zodat het adres een nieuwe load balancer overleeft.
+De Service van de publieke Traefik is een `NodePort` met `externalTrafficPolicy: Local`, en heeft dus geen load balancer-status.
+Traefik zet het Floating IP daarom zelf in de status van elke Ingress van klasse `srdp-traefik` (`--providers.kubernetesingress.ingressendpoint.ip`).
+Het adres komt uit de key `public-ip` van `srdp/srdp-chart-values`, en een template van de ExternalSecret maakt er het argument van.
+De pools sturen een PROXY v2-header, en Traefik vertrouwt die header alleen vanaf het subnet van de omgeving, op `web` en `websecure`.
+Bij een nieuwe node werkt alleen een nieuwe `just padc-apply <env>` de leden bij (`docs/06-deployment.md`).
 Daarom beheert external-dns met de OVH-provider in elk cluster de publieke records van zijn omgeving *(eigen keuze na spec-review, r1-f11)*.
 Het haalt ze ook weg als de Services verdwijnen (§6.5), zodat geen record naar een vrijgegeven IP wijst.
 De instanties delen dezelfde keten van bovenliggende zones, dus elke instantie krijgt naast haar eigen zone ook grenzen als tweede bescherming *(eigen keuze na spec-review, r2-f2; uitkomst #123)*:
@@ -516,6 +546,7 @@ Per omgeving:
   ESO leest een punt in `property` als een stap in het pad, en meldt met `property: ca.crt` dat de property ontbreekt.
   Het Secret bevat één PEM-certificaat, dus de waarde is niet dubbel gecodeerd.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
+  Ja, `srdp-setup` maakte alle databases en rollen *(uitkomst #131, 2026-12-23, dev)*.
 - Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
   Een zone krijgt twee naamservers.
@@ -538,7 +569,42 @@ Per omgeving:
   De handleiding beschrijft alleen een applicatiesleutel met consumer key.
   De provider gebruikt go-ovh 1.10.0, dat `OVH_CLIENT_ID` en `OVH_CLIENT_SECRET` uit de omgeving leest.
   Issue #131 test dat.
+  De OAuth2-client werkt, want external-dns vindt zijn zone (2026-12-23, dev).
+  external-dns heeft ook `dnsZone:apiovh:soa/get` nodig en stopt anders met 403.
+  Die actie staat sinds 2026-12-23 met de hand op de drie DNS-policies, gelijk aan `pad-c/hub/keys.tf`.
+  De eerstvolgende hub-apply zet alleen nog de omschrijving van die policies terug.
   lego ondersteunt OAuth2 met `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` en `OVH_ENDPOINT` *(uitkomst #123)*.
+- Of SRDP zonder handwerk uit git komt *(uitkomst #131)*.
+  Flux installeert de chart uit de OCI-registry met de vier lagen uit `valuesFiles`, en alle ExternalSecrets lezen hun pad met `extract` (2026-12-23, dev).
+  Na `just padc-oidc dev` werkt de login op `auth.dev.hhs.demo-platform.eu`.
+  Zonder DNS-record mislukken de eerste certificaataanvragen, en na vijf fouten per host per uur weigert Let's Encrypt nieuwe aanvragen.
+  Dev kreeg de certificaten na een herstart van Traefik, toen de records er waren.
+  Of Traefik ze op een verse omgeving zonder herstart ophaalt, is niet getest.
+- Of een cluster met `disable_public_networking` een publieke load balancer krijgt *(uitkomst #131)*.
+  Nee, de cloud controller maakt alleen interne load balancers (2026-12-23, dev).
+  Een Service met de annotatie `loadbalancer.openstack.org/load-balancer-id` van een load balancer uit OpenTofu weigert hij met `internal Service cannot share a load balancer`, ook met `service.beta.kubernetes.io/openstack-internal-load-balancer: "false"`.
+  OpenTofu beheert daarom de listeners, de pools en de leden zelf, met de nodes uit `data.kubernetes_nodes`.
+- Hoe de leden een nodewissel volgen *(uitkomst #131)*.
+  Een nieuwe node krijgt pas verkeer na de volgende apply, en een weggehaalde node valt uit de pools door de TCP-health-monitor (2026-12-23, dev).
+  De apply daarna haalt de leden van de weggehaalde node weg.
+  Een MKS-upgrade vervangt elke node, dus dan zijn alle leden `ERROR` tot de volgende `just padc-apply <env>`.
+  Dat is afgeleid uit de test met één node en niet live getest.
+  In een verse omgeving zijn de nodes onbekend tot het cluster bestaat.
+  `just padc-apply <env>` past daarom eerst alleen het cluster toe en daarna de rest.
+  Dat is offline getest en niet als verse installatie.
+- Of Traefik het adres van de client ziet achter de load balancer *(uitkomst #131)*.
+  Ja, met PROXY v2 op de pools en `externalTrafficPolicy: Local` op de Service (2026-12-23, dev).
+  Met `Cluster` ging een deel van het verkeer via de andere node, en Traefik zag dan een pod-adres (`10.240.x`).
+  Via de eigen node zag Traefik het adres van de amphora op het subnet.
+  Een PROXY-header van een pod buiten het subnet negeert Traefik.
+  Hij toont dan het pod-adres.
+  Dat geldt ook voor een pod die een vervalste PROXY v2-header naar een node-adres op 30080 of 30443 stuurt, op beide nodes, want Cilium houdt het pod-adres als bron (2026-12-23, dev).
+- Of `trustedIPs` smaller kan dan het subnet *(uitkomst #131)*.
+  Nee, nog niet.
+  De load balancer verbindt vanaf het adres van zijn amphora (`10.10.0.131` op dev), en dat adres is niet de VIP (`10.10.1.195`).
+  De OVHcloud-API en de state van OpenTofu geven alleen de VIP en het Floating IP, en het adres van de amphora kan wisselen als OVHcloud de amphora vervangt (2026-12-23, dev).
+  Het restrisico is een host met een eigen adres op het subnet, zoals een node of de mesh-router, die een clientadres kan vervalsen.
+  Geen publieke route gebruikt het clientadres voor toegang, dus het raakt alleen de logs en de doorgestuurde headers.
 - Of Cilium in MKS NetworkPolicy afdwingt zonder extra instellingen.
 
 ## Bronnen

@@ -2,3 +2,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - clustersecretstore.yaml
+  - ../../../../srdp/base
+  - ../../../../srdp/ovhcloud
+patches:
+  - path: srdp-values.yaml
+  - path: external-dns-values.yaml

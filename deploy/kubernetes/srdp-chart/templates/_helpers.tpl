@@ -282,7 +282,8 @@ Usage: {{ include "srdp.image" (list . .Values.api.image) }}
 {{- fail (printf "image %s is both platform and hhs" $image.repository) -}}
 {{- end -}}
 {{- $registry := ternary $root.Values.global.hhsRegistry (ternary $root.Values.global.platformRegistry $root.Values.global.srdpRegistry (default false $image.platform)) $hhs -}}
-{{- $tag := $image.tag | default $root.Values.global.imageTag | default (ternary $root.Chart.Version $root.Chart.AppVersion $hhs) -}}
+{{- $chartVersion := regexReplaceAll "\\+.*$" $root.Chart.Version "" -}}
+{{- $tag := $image.tag | default $root.Values.global.imageTag | default (ternary $chartVersion $root.Chart.AppVersion $hhs) -}}
 {{- printf "%s/%s:%s" (trimSuffix "/" $registry) $image.repository $tag | quote -}}
 {{- end -}}
 
