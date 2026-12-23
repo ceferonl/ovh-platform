@@ -10,6 +10,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRAAIBOEK = REPO_ROOT / "docs" / "demo" / "draaiboek.md"
+JUSTFILE = REPO_ROOT / "Justfile"
 BASH = shutil.which("bash")
 
 STEP_IDS: tuple[str, ...] = (
@@ -89,11 +90,6 @@ FIELDS: tuple[str, ...] = (
     "Wat de presentator zegt",
     "Terugval",
 )
-WAITING_ON: dict[str, str] = {
-    "SB-3": "#98",
-    "SB-4": "#98",
-    "ML-1": "#98 voor het laatste deel",
-}
 DEMO_TOTAL_SECONDS = 30 * 60
 SECONDS_PER_MINUTE = 60
 QUERIES: tuple[str, ...] = (
@@ -128,6 +124,7 @@ QUERIES: tuple[str, ...] = (
     ),
 )
 TABLE_HEADER_LINES = 2
+RUN_RECIPE = re.compile(r"<run> (hhs-[a-z0-9-]+)")
 NAME_PATTERN = re.compile(r"\b([a-z0-9_]+_(?:job|schedule))\b")
 
 
@@ -149,6 +146,24 @@ def _section(title: str) -> str:
     body: list[str] = []
     for line in lines[lines.index(heading) + 1 :]:
         if line.startswith("## "):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def _subsection(section: str, title: str) -> str:
+    """Return the text between `### <title>` and the next H3 or H2 heading in a section.
+
+    Raises:
+        KeyError: When the heading is missing.
+    """
+    lines = _section(section).splitlines()
+    heading = f"### {title}"
+    if heading not in lines:
+        raise KeyError(title)
+    body: list[str] = []
+    for line in lines[lines.index(heading) + 1 :]:
+        if line.startswith(("### ", "## ")):
             break
         body.append(line)
     return "\n".join(body)
@@ -326,7 +341,7 @@ def _clock(seconds: int) -> str:
     return f"{minutes}:{rest:02d}"
 
 
-@pytest.mark.parametrize("step_id", [*STEP_IDS, "SB-V"])
+@pytest.mark.parametrize("step_id", STEP_IDS)
 def test_step_has_all_fields(step_id: str) -> None:
     """Each step has a filled table with the five fields of spec §6."""
     fields = _step(step_id)
@@ -341,17 +356,43 @@ def test_step_time_matches_layout(step_id: str) -> None:
     assert _step(step_id)["Tijd"] == f"{row[1]} tot {_clock(end)}"
 
 
-def test_substitute_step_time() -> None:
-    """SB-V fills the time of SB-3 and SB-4."""
-    assert _step("SB-V")["Tijd"] == "25:00 tot 28:00"
+def test_no_step_waits_on_issue() -> None:
+    """No step and no layout column waits on an issue."""
+    assert "Wacht op" not in _section("Indeling")
+    assert not [s for s in STEP_IDS if "Wacht op" in _step(s)]
 
 
-def test_waiting_steps_name_issue() -> None:
-    """Steps that wait on an issue name it in Wacht op."""
-    assert {s: _step(s).get("Wacht op") for s in WAITING_ON} == WAITING_ON
-    assert "#203" in _step("ML-2")["Wacht op"]
-    others = [s for s in STEP_IDS if s not in WAITING_ON and s != "ML-2"]
-    assert not [s for s in others if "Wacht op" in _step(s)]
+def test_no_substitute_step() -> None:
+    """The draaiboek has no step SB-V."""
+    assert "SB-V" not in _text()
+
+
+def test_uc3_recipes_exist() -> None:
+    """Every <run> recipe in the draaiboek is a Justfile recipe."""
+    recipes = set(re.findall(r"^([a-z0-9-]+)[ :]", JUSTFILE.read_text(encoding="utf-8"), re.MULTILINE))
+    named = set(RUN_RECIPE.findall(_text()))
+    assert {"hhs-uc3", "hhs-uc3-dlt", "hhs-uc3-replay", "hhs-uc3-files", "hhs-uc3-reset", "hhs-check-uc3"} <= named
+    assert named <= recipes, sorted(named - recipes)
+
+
+def test_smoke_test_count() -> None:
+    """VB-3 expects twice 7 passed from hhs-demo."""
+    row = next(r for r in _table_rows(_section("Voorbereiding")) if r[0] == "VB-3")
+    assert row[3] == "Twee keer `7 passed`"
+
+
+def test_form_points_to_211() -> None:
+    """The outcome form goes as a comment on #211."""
+    section = _section("Formulier voor de uitkomst")
+    assert "comment op #211" in section
+    assert "#148" not in section
+
+
+def test_monitoring_shows_uc3_panels() -> None:
+    """ML-2 shows the UC3 panels of the dashboard."""
+    seen = _step("ML-2")["Wat de kijker ziet"]
+    assert "`UC3 deliveries`" in seen
+    assert "`UC3 dead letters`" in seen
 
 
 def test_presentation_is_main_screen() -> None:
@@ -367,7 +408,8 @@ def test_required_spoken_lines() -> None:
     assert "langs deze weg" in _step("ML-1")["Wat de presentator zegt"]
     assert "goud" in _step("SB-1")["Wat de presentator zegt"]
     assert "zilver" not in _step("SB-1")["Wat de presentator zegt"]
-    assert "#98" in _step("SB-V")["Wat de presentator zegt"]
+    assert "dead-letter-topic" in _step("SB-3")["Wat de presentator zegt"]
+    assert "CSV" in _step("SB-4")["Wat de presentator zegt"]
 
 
 def test_queries_present() -> None:

@@ -45,31 +45,31 @@ Een repetitie op de Beelink bewijst niets over een andere omgeving.
 De demo begint op 0:00 en eindigt op 30:00.
 De tijden zijn het geplande begin van de stap.
 
-| Stap | Begin | Duur | Titel | Usecase | Wacht op |
-|---|---|---|---|---|---|
-| **TL** | **0:00** | **5:00** | **Toelichting** | | |
-| TL-1 | 0:00 | 2:00 | De keten in één plaat | alle | |
-| TL-2 | 2:00 | 3:00 | Bouwblokken, open source en wat de demo niet dekt | alle | |
-| **DP** | **5:00** | **10:00** | **Dataplatform** | | |
-| DP-1 | 5:00 | 1:00 | Beginstand: fte 0,6 | 1 | |
-| DP-2 | 6:00 | 1:00 | De bronwijziging | 1 | |
-| DP-3 | 7:00 | 2:30 | De ketenrun | 1 | |
-| DP-4 | 9:30 | 2:30 | De wijziging door de lagen | 1 | |
-| DP-5 | 12:00 | 1:30 | Quarantaine | 1 | |
-| DP-6 | 13:30 | 1:30 | Rapportcijfers | 1 | |
-| **GW** | **15:00** | **7:00** | **API via de gateway** | | |
-| GW-1 | 15:00 | 1:30 | De developer portal | 2 | |
-| GW-2 | 16:30 | 1:30 | Geen toegang zonder abonnement | 2 | |
-| GW-3 | 18:00 | 2:00 | De gewijzigde medewerker opvragen | 2 | |
-| GW-4 | 20:00 | 2:00 | Versies en rate limit | 2 | |
-| **SB** | **22:00** | **6:00** | **Servicebus** | | |
-| SB-1 | 22:00 | 1:30 | CDC: de wijziging uit het databaselog | 3 | |
-| SB-2 | 23:30 | 1:30 | Het goudevent | 3 | |
-| SB-3 | 25:00 | 1:00 | Een mislukte levering op de dead-letter-topic | 3 | #98 |
-| SB-4 | 26:00 | 2:00 | Herstel, replay en de CSV | 3 | #98 |
-| **ML** | **28:00** | **2:00** | **Monitoring en lineage** | | |
-| ML-1 | 28:00 | 1:00 | Lineage van bron tot levering | alle | #98 voor het laatste deel |
-| ML-2 | 29:00 | 1:00 | Runs, checks en monitoring | alle | #203 voor de panels van de servicebus |
+| Stap | Begin | Duur | Titel | Usecase |
+|---|---|---|---|---|
+| **TL** | **0:00** | **5:00** | **Toelichting** | |
+| TL-1 | 0:00 | 2:00 | De keten in één plaat | alle |
+| TL-2 | 2:00 | 3:00 | Bouwblokken, open source en wat de demo niet dekt | alle |
+| **DP** | **5:00** | **10:00** | **Dataplatform** | |
+| DP-1 | 5:00 | 1:00 | Beginstand: fte 0,6 | 1 |
+| DP-2 | 6:00 | 1:00 | De bronwijziging | 1 |
+| DP-3 | 7:00 | 2:30 | De ketenrun | 1 |
+| DP-4 | 9:30 | 2:30 | De wijziging door de lagen | 1 |
+| DP-5 | 12:00 | 1:30 | Quarantaine | 1 |
+| DP-6 | 13:30 | 1:30 | Rapportcijfers | 1 |
+| **GW** | **15:00** | **7:00** | **API via de gateway** | |
+| GW-1 | 15:00 | 1:30 | De developer portal | 2 |
+| GW-2 | 16:30 | 1:30 | Geen toegang zonder abonnement | 2 |
+| GW-3 | 18:00 | 2:00 | De gewijzigde medewerker opvragen | 2 |
+| GW-4 | 20:00 | 2:00 | Versies en rate limit | 2 |
+| **SB** | **22:00** | **6:00** | **Servicebus** | |
+| SB-1 | 22:00 | 1:30 | CDC: de wijziging uit het databaselog | 3 |
+| SB-2 | 23:30 | 1:30 | Het goudevent | 3 |
+| SB-3 | 25:00 | 1:00 | Een mislukte levering op de dead-letter-topic | 3 |
+| SB-4 | 26:00 | 2:00 | Herstel, replay en de CSV | 3 |
+| **ML** | **28:00** | **2:00** | **Monitoring en lineage** | |
+| ML-1 | 28:00 | 1:00 | Lineage van bron tot levering | alle |
+| ML-2 | 29:00 | 1:00 | Runs, checks en monitoring | alle |
 
 De bloktijden komen uit het issue.
 De verdeling binnen een blok is een eigen keuze.
@@ -85,11 +85,6 @@ Voor #144 gelden drie regels.
 Vragen komen na 30:00.
 Loopt een blok uit, dan kort de presentator in deze volgorde in: eerst GW-4, dan DP-6, dan ML-2.
 Geen latere stap heeft de uitkomst van deze drie nodig.
-
-Zolang #98 open is, vult stap SB-V de tijd van SB-3 en SB-4.
-
-Het issue dat een wachtende stap oplevert, werkt die stap in dezelfde pull request bij.
-Dat geldt voor #98 en #203.
 
 ## De bronwijziging per stap
 
@@ -115,10 +110,10 @@ De foute rijen voor DP-5 staan er al vóór het begin (zie VB-6).
 | GW-4 | Versie 1 geeft dezelfde medewerker, met de headers van een uitgefaseerde versie. |
 | SB-1 | Het CDC-event van contract `100042-1` heeft `_cdc_op` `u` en fte 1,0. |
 | SB-2 | Drie logregels dragen het run-id van DP-3.<br>`max_modified_at` van `gold/hr_employee` is het tijdstip van DP-2. |
-| SB-3 | Het bericht op de dead-letter-topic draagt het run-id van DP-3 (ontwerp #98). |
-| SB-4 | De CSV met het run-id van DP-3 in de naam bevat medewerker `100042` met fte 1,0 (ontwerp #98). |
-| ML-1 | De lineage toont de weg die de wijziging nam, met de laatste run. |
-| ML-2 | De runlijst toont de run van DP-3.<br>Het dashboard toont de aanroepen waarmee GW-3 en GW-4 de wijziging opvroegen. |
+| SB-3 | Het bericht op de dead-letter-topic draagt in `ce_id` het run-id van DP-3. |
+| SB-4 | De CSV `hhs-hr-medewerkers-<run_id>.csv` met het run-id van DP-3 bevat medewerker `100042` met fte `1.0`. |
+| ML-1 | De lineage toont de weg die de wijziging nam, met de laatste run, tot de SFTP-dataset `/upload/hr`. |
+| ML-2 | De runlijst toont de run van DP-3.<br>Het dashboard toont de aanroepen waarmee GW-3 en GW-4 de wijziging opvroegen.<br>De panels van UC3 tonen de mislukte levering van DP-3. |
 
 Marquez toont geen rijen en ook niet het run-id van Dagster.
 De bridge leidt per asset een eigen run-UUID af.
@@ -138,13 +133,13 @@ De eerste doorloop meet de echte duur en past de tijden aan.
 |---|---|---|---|
 | VB-1 | uiterlijk 2 dagen ervoor | De controles van #89 op de omgeving van de demo | #89 noemt datum en uitkomst |
 | VB-2 | T−75 min | `<start>`, `<exclusief>` en `just beelink-status` | De stack draait op de gekozen commit, `docker inspect --format '{{.State.ExitCode}}' srdp-gravitee-setup` geeft `0`, en geen andere sessie kan de stack overnemen |
-| VB-3 | T−65 min | `<run> hhs-demo` | Twee keer `6 passed` |
+| VB-3 | T−65 min | `<run> hhs-demo` | Twee keer `7 passed` |
 | VB-4 | T−50 min | Zet `hhs_hr_chain_schedule` uit in Dagster, en wacht tot geen run meer actief is | De schedule staat uit |
-| VB-5 | T−45 min | `<run> hhs-seed reset`, `<run> hhs-seed init`, 60 seconden wachten en een ketenrun | De run eindigt in `SUCCESS` |
+| VB-5 | T−45 min | `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay`, `<run> hhs-uc3-reset`, `<run> hhs-seed reset`, `<run> hhs-seed init`, 60 seconden wachten en een ketenrun | De run eindigt in `SUCCESS` |
 | VB-6 | T−15 min | `<run> hhs-seed inject-bad`, en daarna 60 seconden wachten en een ketenrun | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
-| VB-7 | T−12 min | `<run> hhs-check-lineage`, `<run> hhs-check-kafka-access` en, zolang #98 open is, `<run> hhs-soap-send tampered` | De eerste twee eindigen met exitcode 0, en het derde bouwt zijn image en eindigt met exitcode 2 |
+| VB-7 | T−12 min | `<run> hhs-check-lineage`, `<run> hhs-check-kafka-access` en `<run> hhs-check-uc3` | Alle drie eindigen met exitcode 0 |
 | VB-8 | T−10 min | Volg [De terminal klaarmaken (VB-8)](#de-terminal-klaarmaken-vb-8). | De telling van de aanroep van GW-3 geeft `0`, en Grafana toont na 15 seconden verkeer op beide versies |
-| VB-9 | T−8 min | Pas vanaf #98: controleer de levering van de run van VB-6, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont het bestand van VB-6 en nog geen bestand van de demo |
+| VB-9 | T−8 min | Controleer de levering van de run van VB-5, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont het bestand van VB-5 en nog geen bestand met het run-id van DP-3 |
 
 De volgorde heeft vier redenen.
 
@@ -157,10 +152,12 @@ De volgorde heeft vier redenen.
   De run van DP-3 ververst de tabellen tot na het einde.
 - `$T0` ligt na VB-6, zodat `changed_since` alleen de wijziging van DP-2 geeft.
 
-Vanaf #98 hoort bij VB-5 ook `<run> hhs-uc3-reset`, omdat de levering een eigen stand bijhoudt.
-Die reset leegt de dead-letter-topic niet.
-Start daarom eerst de ontvanger en draai `<run> hhs-uc3-replay` vóór de reset.
+VB-5 start de ontvanger en draait een replay vóór `hhs-uc3-reset`, omdat de levering een eigen stand bijhoudt.
+De reset leegt de dead-letter-topic niet.
 Zo verschijnt een bericht van een afgebroken doorloop niet in SB-4 als tweede CSV.
+De run van VB-6 levert geen CSV.
+De drie contracten van `inject-bad` gaan naar quarantaine, dus `modified_at` van `gold.hr_employee` schuift niet op.
+De levering logt dan "already delivered".
 
 ### De terminal klaarmaken (VB-8)
 
@@ -207,7 +204,8 @@ Volg daarna deze stappen.
 1. Open een tweede terminal met `<events>`.
 2. Open alle tabs van [Invulpunten](#invulpunten) en log overal in.
 3. Doe GW-2, GW-3 en GW-4 één keer.
-4. Tel de medewerkers van GW-3 met het blok hieronder. Het resultaat is `0`.
+4. Tel de medewerkers van GW-3 met het blok hieronder.
+   Het resultaat is `0`.
 5. Laat de tokenpagina van de API buiten beeld, want die pagina toont een token.
 
 ```bash
@@ -474,45 +472,24 @@ De presentator wijst daarom op het run-id.
 | Wat de kijker ziet | Het nieuwste bericht heeft het run-id van DP-3 in `ce_id`, omdat de ontvanger sinds de voorbereiding stilstaat |
 | Wat de presentator zegt | De levering is mislukt, en het bericht staat nu veilig op de dead-letter-topic. Niets gaat verloren. |
 | Terugval | Het stapbeeld |
-| Wacht op | #98 |
 
 #### SB-4 Herstel, replay en de CSV
 
 | Veld | Inhoud |
 |---|---|
 | Tijd | 26:00 tot 28:00 |
-| Scherm of commando | Terminal, `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay` en `<run> hhs-uc3-files` |
-| Wat de kijker ziet | Precies één CSV met het run-id van DP-3 in de naam, met medewerker `100042` en fte 1,0 |
+| Scherm of commando | Terminal, `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay`, `<run> hhs-uc3-files` en `<run> hhs-uc3-files hhs-hr-medewerkers-<run_id>.csv` met het run-id van DP-3 |
+| Wat de kijker ziet | Precies één nieuwe CSV met het run-id van DP-3 in de naam en een `.done`-bestand ernaast, met medewerker `100042` en fte `1.0` |
 | Wat de presentator zegt | Wij herstellen de ontvanger en spelen het bericht opnieuw af. Daarna ligt de CSV met de wijziging klaar. |
 | Terugval | Het stapbeeld |
-| Wacht op | #98 |
 
 SB-3 leest de dead-letter-topic vanaf het begin en toont dus ook berichten van eerdere repetities.
 SB-3 en SB-4 tonen de storing en het herstel met dezelfde bronwijziging.
 Een storing van vóór de demo werkt niet.
-Volgens het ontwerp van #98 slaat een replay een ouder event over zodra een nieuwere levering is geslaagd.
-De levering faalt na ongeveer 80 seconden, en tussen DP-3 en SB-3 zit een kwartier.
-
-**Zolang #98 open is**, vult stap SB-V de drie minuten van SB-3 en SB-4.
-
-#### SB-V Vervangstap zolang #98 open is
-
-| Veld | Inhoud |
-|---|---|
-| Tijd | 25:00 tot 28:00 |
-| Scherm of commando | Terminal, `<run> hhs-kafka stop gold-event-listener`, daarna een ketenrun in Dagster, daarna `<run> hhs-kafka start gold-event-listener` en `<events>` |
-| Wat de kijker ziet | De drie events van de gemiste run verschijnen alsnog |
-| Wat de presentator zegt | Een ontvanger die stilstaat, mist niets. De CSV-levering, de retries en de replay zijn gepland in #98. |
-| Terugval | `<run> hhs-soap-send tampered` en daarna `<run> hhs-soap-events dump`. Het laatste record op `srdp.hr.contract.changed.dlt` heeft `dlt_reason: signature_invalid`. |
-
-Dit is de bestaande proef uit [de Kafka-events](kafka-events.md).
-De bron verandert daarbij niet, dus de regel van één bronwijziging blijft staan.
-
-De terugval toont een echt bericht op een dead-letter-topic, zonder Dagster.
-Het SOAP-bericht gaat over hetzelfde contract `100042-1` en verandert niets in de bron of het lakehouse.
-De afwijzing geeft exitcode 2, en dat is hier de goede uitkomst.
-Gebruik op de Beelink nooit `hhs-soap-events` zonder `dump`.
-Dat recept stopt niet en houdt de lock van `beelink-run` vast.
+Een replay slaat een ouder event over zodra een nieuwere levering is geslaagd, zoals [UC3](uc3.md) beschrijft.
+De levering faalt ongeveer een minuut na het goudevent, en tussen DP-3 en SB-3 zit een kwartier.
+`hhs-uc3-replay` stopt `uc3-camel`, draait de replay en start `uc3-camel` weer.
+Een replay zonder nieuw bericht stopt na 15 seconden.
 
 ### Monitoring en lineage (ML)
 
@@ -521,11 +498,10 @@ Dat recept stopt niet en houdt de lock van `beelink-run` vast.
 | Veld | Inhoud |
 |---|---|
 | Tijd | 28:00 tot 29:00 |
-| Scherm of commando | Marquez, dataset `ducklake.gold.hr_contract` in de namespace `ducklake` |
-| Wat de kijker ziet | De keten van brons naar platinum, en met #98 door tot de CSV |
+| Scherm of commando | Marquez, dataset `ducklake.gold.hr_contract` in de namespace `ducklake`, en daarna het pad van `ducklake.gold.hr_employee` naar de SFTP-dataset `/upload/hr` |
+| Wat de kijker ziet | De keten van brons naar platinum, en van `gold.hr_employee` door tot de CSV op SFTP |
 | Wat de presentator zegt | De wijziging liep langs deze weg. Marquez toont geen rijen en niet het run-id van Dagster, dus dat tonen wij zo in Dagster. |
-| Terugval | De uitvoer van `<run> hhs-check-lineage` uit de voorbereiding |
-| Wacht op | #98 voor het laatste deel |
+| Terugval | De uitvoer van `<run> hhs-check-lineage` en `<run> hhs-check-uc3` uit de voorbereiding |
 
 #### ML-2 Runs, checks en monitoring
 
@@ -533,22 +509,24 @@ Dat recept stopt niet en houdt de lock van `beelink-run` vast.
 |---|---|
 | Tijd | 29:00 tot 30:00 |
 | Scherm of commando | Dagster, de runlijst en de checks, en daarna Grafana met het dashboard `Pad D: API gateway` |
-| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de groene freshness checks<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4 |
-| Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. |
+| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de groene freshness checks<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4<br>De panels `UC3 deliveries` en `UC3 dead letters` tonen de mislukte levering van DP-3 als `failed` en als dead letter |
+| Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. Ook de mislukte levering van SB-3 is geteld. |
 | Terugval | Alleen Dagster als Grafana ontbreekt, en anders het stapbeeld |
-| Wacht op | #203 voor de panels van de servicebus |
 
 Het dashboard toont het laatste uur, dus het verkeer van blok GW staat bij ML-2 nog in beeld.
 Na een herstart van de gateway mist het dashboard de eerste aanroep per pad en statuscode.
 VB-8 geeft daarom vooraf verkeer met dezelfde statuscodes.
 Dat verkeer staat bij ML-2 ook nog in beeld, dus de presentator wijst de laatste piek aan.
+Een replay telt niet mee in de panels van UC3.
+`hhs-uc3-replay` herstart `uc3-camel` in SB-4, en een herstart zet de tellers op nul.
+Het panel `UC3 dead letters` toont de dead letter dus van DP-3 tot SB-4, en daarna `0`.
 
 ## Reset
 
 | Stap | Wanneer | Actie |
 |---|---|---|
 | RS-1 | tussen twee doorlopen | Voer VB-5 tot en met VB-9 opnieuw uit |
-| RS-2 | na afloop | Zet `hhs_hr_chain_schedule` aan, start `gold-event-listener` of `uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
+| RS-2 | na afloop | Zet `hhs_hr_chain_schedule` aan, start `uc3-sftp-receiver` met `<run> hhs-uc3 start uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
 | RS-3 | na de laatste demo via de tunnel | Trek het vertrouwen in de CA in, zoals [het Beelink-runbook](beelink-runbook.md#de-stack-openen-vanaf-de-mac) beschrijft |
 
 Een reset is altijd nodig.
@@ -597,7 +575,7 @@ Wat de demo niet dekt, per usecase:
   Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.
 - **Usecase 3:** De demo toont de levering zelf niet zolang #98 open is.
   Een schema registry (#166) en monitoring van berichten (#203) ontbreken ook.
-  De SOAP-koppeling draait, en de demo toont haar alleen als terugval van SB-V.
+  De SOAP-koppeling draait.
 - **Alle usecases:** De demo heeft geen hoge beschikbaarheid, back-up en herstel, en geen scheiding tussen dev, stage en prod.
   De demo draait als één stack op één machine (zie `docs/reference/keuzes-nu-en-later.md`).
 
@@ -605,7 +583,7 @@ Controleer bij het schrijven en vlak voor de demo de status van elk genoemd issu
 
 ## Formulier voor de uitkomst
 
-Zet de uitkomst van een doorloop of generale repetitie als comment op #148.
+Zet de uitkomst van een doorloop of generale repetitie als comment op #211.
 Zet in de comment geen tokens, wachtwoorden, IP-adressen of hostnamen van machines.
 
 ```text
@@ -631,31 +609,24 @@ De resultaten staan niet in dit draaiboek, want het draaiboek beschrijft alleen 
 | niet geslaagd | De demo stopte, duurde langer dan 32 minuten, sloeg een andere stap over, of toonde de bronwijziging niet live in DP-4, GW-3 of SB-4 |
 
 Een stapbeeld van een eerdere doorloop telt in DP-4, GW-3 en SB-4 niet als live getoond.
-Voor een doorloop vervalt de voorwaarde op SB-4.
 Bij een doorloop door een agent vervalt ook de grens van 32 minuten, omdat de spreektekst ontbreekt.
-Alleen "geslaagd" en "geslaagd met terugval" voldoen aan AC4 en AC5.
+Alleen "geslaagd" en "geslaagd met terugval" voldoen aan AC1 en AC2 van #211.
 Geef elke stap met een terugval een eigen issue of een aanpassing van het draaiboek.
 Voer na "niet geslaagd" een nieuwe doorloop uit.
 
 ### Twee momenten
 
-| | Doorloop (AC4) | Generale repetitie (AC5) |
+| | Doorloop (AC1 van #211) | Generale repetitie (AC2 van #211) |
 |---|---|---|
 | Doel | Werkt elke stap die nu gebouwd is? | Past de hele keten in 30 minuten, met spreektekst? |
-| Inhoud | Alle stappen behalve SB-3 en SB-4, met SB-V op hun plek | Alle stappen, met SB-3 en SB-4 |
+| Inhoud | Alle stappen | Alle stappen, met spreektekst |
 | Omgeving | Beelink | Beelink |
 | Wie | Een agent of de presentator | De presentator, hardop |
-| Wanneer | Zodra het draaiboek er is | Na de merge van #98 |
+| Wanneer | Vóór de generale repetitie | Na een geslaagde doorloop |
 
-Een doorloop met SB-V telt nooit als generale repetitie, dus AC5 en #148 blijven open.
-Is #98 nog niet klaar, dan gaat de doorloop door en wacht de generale repetitie.
-Noem SB-3 en SB-4 dan in de comment als "niet uitgevoerd, wacht op #98".
-Moet de demo doorgaan voordat #98 klaar is, dan is SB-V de inhoud van die demo en blijft AC5 open.
 Een agent kan de doorloop alleen doen als hij een browser heeft.
 Een controller-run heeft geen browser.
 Op de Beelink is de browserkoppeling niet getest.
-Vergelijk na de merge van #98 eerst de recepten en de uitvoer met SB-3, SB-4 en VB-9.
-Die stappen komen uit een ontwerp en kunnen in de bouw veranderen.
 Draai de demo op de commit van de generale repetitie.
 Vraag bij een nieuwere commit op de stack eerst een nieuwe doorloop.
 
@@ -674,10 +645,10 @@ Leg per stap vast of de kijker zag wat de stap noemt, en of de terugval nodig wa
   Neem ze over van het scherm.
 - Of de DuckDB UI laadt zonder internettoegang vanuit de stack.
 - De wachttijd op Debezium na DP-2.
-- De duur van een ketenrun, van de sensoren en van `beelink-run` in SB-V, dat binnen drie minuten moet passen.
+- De duur van een ketenrun en van de sensoren.
 - De duur van `beelink-up` bij VB-2 als de images opnieuw gebouwd worden.
-- De duur van `hhs-soap-send` en `hhs-soap-events dump`, de terugval van SB-V.
-- De duur van SB-4 na de merge van #98, want de replay wacht aan het eind 15 seconden.
+- De duur van SB-4, want `hhs-uc3-replay` bouwt zijn image en wacht aan het eind 15 seconden.
+- De tijd van DP-3 tot het bericht op de dead-letter-topic.
 - Het HR-rapport en het Grafana-dashboard in een browser, achter de SRDP-login.
 - Of Marquez de keten van brons tot platinum in één beeld toont.
 - Of 65 aanroepen in GW-4 binnen één minuut klaar zijn.

@@ -24,8 +24,6 @@ TL2_SLIDE_IDS = ("bouwblokken", "niet-gedekt")
 USECASE_NUMBER = re.compile(r"\d")
 ALL_USECASES = "Alle usecases"
 RECORDING_HREF = "#/opname"
-SUBSTITUTE_STEP = "SB-V"
-SUBSTITUTE_NOTE = "gepland in #98"
 UPSTREAM_DIRS: tuple[str, ...] = ("vendor", "fonts", "brand")
 BRAND_SVGS: tuple[str, ...] = ("cefero-lockup-light.svg", "cefero-verbinden.svg", "cefero-datastroom.svg")
 LICENCES: tuple[str, ...] = ("vendor/reveal/LICENSE", "fonts/OFL-geist.txt", "fonts/OFL-fraunces.txt")
@@ -180,24 +178,16 @@ def _deck_files(*suffixes: str) -> list[Path]:
 def test_steps_match_draaiboek() -> None:
     """data-step ids and their .step-title texts follow the draaiboek layout, in order."""
     layout = [(row[0], row[3]) for row in _draaiboek_rows("Indeling") if "-" in row[0]]
-    deck = [(step_id, title) for step_id, title in _deck_steps().items() if step_id != SUBSTITUTE_STEP]
+    deck = list(_deck_steps().items())
     assert len(layout) == 18
     assert deck == layout
 
 
-def test_substitute_step_while_named() -> None:
-    """SB-V is in the deck exactly when the draaiboek has a '#### SB-V' heading, after SB-4."""
-    headings = re.findall(r"^#### SB-V (.+)$", DRAAIBOEK.read_text(encoding="utf-8"), flags=re.MULTILINE)
-    steps = _deck_steps()
-    ids = list(steps)
-    if not headings:
-        assert SUBSTITUTE_STEP not in ids
-        return
-    assert SUBSTITUTE_STEP in ids
-    assert ids.index(SUBSTITUTE_STEP) == ids.index("SB-4") + 1
-    assert steps[SUBSTITUTE_STEP] == headings[0]
-    item = next(e for e in _deck().iter() if e.attrs.get("data-step") == SUBSTITUTE_STEP)
-    assert SUBSTITUTE_NOTE in item.text()
+def test_deck_has_no_planned_steps() -> None:
+    """The deck has no SB-V and no step marked planned or substitute."""
+    assert "SB-V" not in _deck_steps()
+    classes = set().union(*(e.classes() for e in _deck().iter() if e.attrs.get("data-step")))
+    assert not classes & {"planned", "substitute"}
 
 
 def test_every_slide_links_to_recording() -> None:
