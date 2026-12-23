@@ -1,0 +1,438 @@
+{
+  "type": "object",
+  "title": "registry.public.contract.Envelope",
+  "connect.version": 2,
+  "properties": {
+    "op": {
+      "type": "string",
+      "connect.index": 4
+    },
+    "before": {
+      "connect.index": 0,
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "title": "registry.public.contract.Value",
+          "properties": {
+            "contracttype": {
+              "connect.index": 4,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "startdatum": {
+              "connect.index": 6,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "title": "io.debezium.time.Date",
+                  "connect.version": 1,
+                  "connect.type": "int32"
+                }
+              ]
+            },
+            "kostenplaats": {
+              "type": "string",
+              "connect.index": 3
+            },
+            "contract_id": {
+              "type": "string",
+              "connect.index": 0
+            },
+            "fte": {
+              "connect.index": 5,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "title": "org.apache.kafka.connect.data.Decimal",
+                  "connect.version": 1,
+                  "connect.type": "bytes",
+                  "connect.parameters": {
+                    "scale": "4",
+                    "connect.decimal.precision": "5"
+                  }
+                }
+              ]
+            },
+            "employee_id": {
+              "connect.index": 1,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "org_unit_id": {
+              "connect.index": 2,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "einddatum": {
+              "connect.index": 7,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "title": "io.debezium.time.Date",
+                  "connect.version": 1,
+                  "connect.type": "int32"
+                }
+              ]
+            },
+            "mutatiedatum": {
+              "type": "string",
+              "title": "io.debezium.time.ZonedTimestamp",
+              "connect.index": 8,
+              "connect.version": 1
+            }
+          }
+        }
+      ]
+    },
+    "ts_us": {
+      "connect.index": 6,
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "integer",
+          "connect.type": "int64"
+        }
+      ]
+    },
+    "after": {
+      "connect.index": 1,
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "title": "registry.public.contract.Value",
+          "properties": {
+            "contracttype": {
+              "connect.index": 4,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "startdatum": {
+              "connect.index": 6,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "title": "io.debezium.time.Date",
+                  "connect.version": 1,
+                  "connect.type": "int32"
+                }
+              ]
+            },
+            "kostenplaats": {
+              "type": "string",
+              "connect.index": 3
+            },
+            "contract_id": {
+              "type": "string",
+              "connect.index": 0
+            },
+            "fte": {
+              "connect.index": 5,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "title": "org.apache.kafka.connect.data.Decimal",
+                  "connect.version": 1,
+                  "connect.type": "bytes",
+                  "connect.parameters": {
+                    "scale": "4",
+                    "connect.decimal.precision": "5"
+                  }
+                }
+              ]
+            },
+            "employee_id": {
+              "connect.index": 1,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "org_unit_id": {
+              "connect.index": 2,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "einddatum": {
+              "connect.index": 7,
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "title": "io.debezium.time.Date",
+                  "connect.version": 1,
+                  "connect.type": "int32"
+                }
+              ]
+            },
+            "mutatiedatum": {
+              "type": "string",
+              "title": "io.debezium.time.ZonedTimestamp",
+              "connect.index": 8,
+              "connect.version": 1
+            }
+          }
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "title": "io.debezium.connector.postgresql.Source",
+      "connect.index": 2,
+      "connect.version": 1,
+      "properties": {
+        "schema": {
+          "type": "string",
+          "connect.index": 9
+        },
+        "xmin": {
+          "connect.index": 13,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "connect.type": "int64"
+            }
+          ]
+        },
+        "ts_us": {
+          "connect.index": 7,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "connect.type": "int64"
+            }
+          ]
+        },
+        "lsn": {
+          "connect.index": 12,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "connect.type": "int64"
+            }
+          ]
+        },
+        "origin": {
+          "connect.index": 14,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "txId": {
+          "connect.index": 11,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "connect.type": "int64"
+            }
+          ]
+        },
+        "version": {
+          "type": "string",
+          "connect.index": 0
+        },
+        "sequence": {
+          "connect.index": 6,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "connector": {
+          "type": "string",
+          "connect.index": 1
+        },
+        "name": {
+          "type": "string",
+          "connect.index": 2
+        },
+        "origin_lsn": {
+          "connect.index": 15,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "connect.type": "int64"
+            }
+          ]
+        },
+        "ts_ns": {
+          "connect.index": 8,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "connect.type": "int64"
+            }
+          ]
+        },
+        "ts_ms": {
+          "type": "integer",
+          "connect.index": 3,
+          "connect.type": "int64"
+        },
+        "snapshot": {
+          "connect.index": 4,
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "title": "io.debezium.data.Enum",
+              "default": "false",
+              "connect.version": 1,
+              "connect.parameters": {
+                "allowed": "true,first,first_in_data_collection,last_in_data_collection,last,false,incremental"
+              }
+            }
+          ]
+        },
+        "db": {
+          "type": "string",
+          "connect.index": 5
+        },
+        "table": {
+          "type": "string",
+          "connect.index": 10
+        }
+      }
+    },
+    "ts_ns": {
+      "connect.index": 7,
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "integer",
+          "connect.type": "int64"
+        }
+      ]
+    },
+    "transaction": {
+      "connect.index": 3,
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "title": "event.block",
+          "connect.version": 1,
+          "properties": {
+            "data_collection_order": {
+              "type": "integer",
+              "connect.index": 2,
+              "connect.type": "int64"
+            },
+            "id": {
+              "type": "string",
+              "connect.index": 0
+            },
+            "total_order": {
+              "type": "integer",
+              "connect.index": 1,
+              "connect.type": "int64"
+            }
+          }
+        }
+      ]
+    },
+    "ts_ms": {
+      "connect.index": 5,
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "integer",
+          "connect.type": "int64"
+        }
+      ]
+    }
+  }
+}
