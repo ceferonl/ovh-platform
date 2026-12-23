@@ -5,3 +5,5 @@ resources:
   - helmrepository.yaml
   - externalsecrets.yaml
   - helmrelease.yaml
+  - ops-ingress.yaml
+  - networkpolicy.yaml

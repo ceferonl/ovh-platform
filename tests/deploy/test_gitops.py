@@ -938,3 +938,107 @@ def test_private_traefik_dns_challenge() -> None:
     }
     assert secrets[PRIVATE_DNS_NAME]["spec"]["dataFrom"] == [{"extract": {"key": "srdp/srdp-external-dns"}}]
     assert secrets[PRIVATE_VALUES_NAME]["spec"]["dataFrom"] == [{"extract": {"key": "srdp/srdp-chart-values"}}]
+
+
+OPS_PLACEHOLDER = "example.invalid"
+OAUTH_ERRORS_AND_AUTH = "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd"
+MIDDLEWARES_KEY = "traefik.ingress.kubernetes.io/router.middlewares"
+
+
+def ops_build(env: str) -> list[dict]:
+    """Return every document of the ops build of a leaf."""
+    return built_documents(GITOPS / f"clusters/ovhcloud/{env}/apps/ops")
+
+
+def ops_ingresses(env: str) -> dict[str, dict]:
+    """Return the Ingresses of the ops build of a leaf by name."""
+    return {d["metadata"]["name"]: d for d in ops_build(env) if d["kind"] == "Ingress"}
+
+
+def selects(selector: dict, labels: dict) -> bool:
+    """Return True when every matchLabels pair of the selector is in the labels."""
+    return all(labels.get(key) == value for key, value in selector["matchLabels"].items())
+
+
+def ingress_paths(manifest: dict) -> list[tuple[str, str, str, int]]:
+    """Return the (host, path, service, port) tuples of an Ingress."""
+    return [
+        (rule["host"], path["path"], path["backend"]["service"]["name"], path["backend"]["service"]["port"]["number"])
+        for rule in manifest["spec"]["rules"]
+        for path in rule["http"]["paths"]
+    ]
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_ops_routes_are_private(env: str) -> None:
+    """Every Ingress in the ops build has class srdp-traefik-private and a host of its leaf."""
+    ingresses = ops_ingresses(env)
+    assert ingresses
+    for ingress in ingresses.values():
+        assert ingress["spec"]["ingressClassName"] == PRIVATE_CLASS
+        assert all(host.endswith(f".ops.{env}.{DOMAIN_ROOT}") for host in ingress_hosts(ingress))
+    assert OPS_PLACEHOLDER not in yaml.safe_dump(ops_build(env))
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_dagster_ops_route(env: str) -> None:
+    """dagster.ops.<domain> goes to the read-write webserver behind the login."""
+    host = f"dagster.ops.{env}.{DOMAIN_ROOT}"
+    ingresses = ops_ingresses(env)
+    expected = {
+        "dagster-ops-ingress": ("/", OAUTH_ERRORS_AND_AUTH),
+        "dagster-ops-graphql-ingress": ("/graphql", "srdp-oauth-auth@kubernetescrd"),
+    }
+    for name, (path, middlewares) in expected.items():
+        ingress = ingresses[name]
+        annotations = ingress["metadata"]["annotations"]
+        assert ingress_paths(ingress) == [(host, path, "srdp-dagster-webserver", 80)]
+        assert annotations[MIDDLEWARES_KEY] == middlewares
+        assert annotations["traefik.ingress.kubernetes.io/router.tls.certresolver"] == "le-dns"
+        assert annotations["traefik.ingress.kubernetes.io/router.tls.domains.0.main"] == f"*.ops.{env}.{DOMAIN_ROOT}"
+        assert annotations["traefik.ingress.kubernetes.io/router.entrypoints"] == "websecure"
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_ops_oauth2_route(env: str) -> None:
+    """The /oauth2 route of dagster.ops goes to oauth2-proxy without forward-auth."""
+    ingresses = ops_ingresses(env)
+    auth = ingresses["dagster-ops-auth-ingress"]
+    assert ingress_paths(auth) == [(f"dagster.ops.{env}.{DOMAIN_ROOT}", "/oauth2", "srdp-oauth2-proxy", 80)]
+    assert MIDDLEWARES_KEY not in auth["metadata"].get("annotations", {})
+    assert auth["metadata"]["labels"]["srdp-oauth2-callback"] == "true"
+    others = [i for name, i in ingresses.items() if name != "dagster-ops-auth-ingress"]
+    assert all(path != "/oauth2" for i in others for _, path, _, _ in ingress_paths(i))
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_rw_dagster_policy(env: str, tmp_path: Path) -> None:
+    """Only the private Traefik reaches the read-write Dagster, and the read-only one stays open."""
+    policy = find(ops_build(env), "NetworkPolicy", "dagster-webserver-read-write")
+    chart = render_leaf(env, tmp_path)
+    rw = find(chart, "Deployment", "srdp-dagster-webserver")["spec"]["template"]["metadata"]["labels"]
+    ro = find(chart, "Deployment", "srdp-dagster-webserver-read-only")["spec"]["template"]["metadata"]["labels"]
+    assert policy["metadata"]["namespace"] == "srdp"
+    assert selects(policy["spec"]["podSelector"], rw)
+    assert not selects(policy["spec"]["podSelector"], ro)
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    (rule,) = policy["spec"]["ingress"]
+    assert rule["from"] == [
+        {
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": PRIVATE_NAMESPACE}},
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}},
+        }
+    ]
+    assert "ports" not in rule
+
+
+# #236 removes this test when it adds the ops layer to the leaf.
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_apps_without_ops(env: str) -> None:
+    """Until #236 the apps build of a leaf holds no part of the ops layer."""
+    for doc in built_documents(GITOPS / f"clusters/ovhcloud/{env}/apps"):
+        name = doc["metadata"]["name"]
+        assert doc["metadata"].get("namespace") != PRIVATE_NAMESPACE
+        assert not (doc["kind"] == "HelmRelease" and name == "srdp-traefik-private")
+        assert doc["kind"] != "NetworkPolicy"
+        assert doc["kind"] != "Ingress"
