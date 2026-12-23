@@ -9,6 +9,7 @@ import subprocess
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from decimal import Decimal
+from functools import cache
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
@@ -197,7 +198,7 @@ def compare_figures(platinum: Mapping[str, UnitFigures], cube: Mapping[str, Unit
     return differences
 
 
-def cube_rows(rows: Iterable[tuple[str, int, float]]) -> dict[str, UnitFigures]:
+def cube_rows(rows: Iterable[tuple[str, int | None, float | Decimal | None]]) -> dict[str, UnitFigures]:
     """Turn SQL API rows into figures per unit.
 
     Args:
@@ -205,8 +206,20 @@ def cube_rows(rows: Iterable[tuple[str, int, float]]) -> dict[str, UnitFigures]:
 
     Returns:
         Figures per unit, with the FTE rounded to four decimals.
+
+    Raises:
+        ValueError: When a unit comes twice or a measure is None.
     """
-    return {unit: UnitFigures(count, to_fte(fte)) for unit, count, fte in rows}
+    figures: dict[str, UnitFigures] = {}
+    for unit, count, fte in rows:
+        if unit in figures:
+            msg = f"unit {unit} comes twice in the Cube rows"
+            raise ValueError(msg)
+        if count is None or fte is None:
+            msg = f"unit {unit} has a None measure at Cube: {count}, {fte}"
+            raise ValueError(msg)
+        figures[unit] = UnitFigures(count, to_fte(fte))
+    return figures
 
 
 def test_compare_equal_is_empty() -> None:
@@ -248,6 +261,19 @@ def test_compare_flags_missing_unit() -> None:
 def test_compare_flags_extra_unit() -> None:
     """A unit only at Cube is a difference."""
     assert compare_figures({}, {"OU9": UnitFigures(0, Decimal(0))}) != []
+
+
+def test_cube_rows_refuses_duplicate() -> None:
+    """A unit that comes twice in the Cube rows raises ValueError."""
+    with pytest.raises(ValueError, match="OU1"):
+        cube_rows([("OU1", 1, 1.0), ("OU1", 1, 1.0)])
+
+
+@pytest.mark.parametrize("row", [("OU1", None, 1.0), ("OU1", 1, None)])
+def test_cube_rows_refuses_none(row: tuple[str, int | None, float | None]) -> None:
+    """A None measure for a present unit raises ValueError, not 0."""
+    with pytest.raises(ValueError, match="OU1"):
+        cube_rows([row])
 
 
 def test_postgres_only_on_loopback(stack: Path) -> None:
@@ -505,12 +531,20 @@ _cube_runs: dict[str, CubeRun] = {}
 
 
 def run_probe() -> ProbeResult:
-    """Run probe.js in the running cube service.
+    """Run probe.js in the running cube service; fail the test when its last line is no probe result.
 
     Returns:
-        The parsed JSON line of the probe.
+        The parsed last non-empty line of the probe output.
     """
-    return json.loads(compose("exec", "-T", "cube", "node", "/cube/conf/probe.js"))
+    output = compose("exec", "-T", "cube", "node", "/cube/conf/probe.js")
+    last_line = next((line for line in reversed(output.splitlines()) if line.strip()), "")
+    try:
+        result = json.loads(last_line)
+    except json.JSONDecodeError:
+        result = None
+    if not isinstance(result, dict) or set(result) != set(ProbeResult.__annotations__):
+        pytest.fail(mask_secrets(f"probe.js gave no probe result on its last line: {last_line!r}"))
+    return result
 
 
 def start_cube(route: str, *, expect_attach: bool, env: Mapping[str, str] | None = None) -> ProbeResult | None:
@@ -534,7 +568,7 @@ def start_cube(route: str, *, expect_attach: bool, env: Mapping[str, str] | None
     if expect_attach and result["attach_ok"] is False:
         pytest.fail(mask_secrets(f"probe of route {route} did not attach: {json.dumps(result)}"))
     if result["attach_ok"] is True and not result["contract_rows"]:
-        pytest.fail(f"data mount empty: {os.environ['CUBE_SPIKE_DATA_DIR']}")
+        pytest.fail(mask_secrets(f"data mount empty: {os.environ['CUBE_SPIKE_DATA_DIR']}"))
     return result
 
 
@@ -579,3 +613,155 @@ def test_bad_reference_date_refused(lake: SpikeTables) -> None:
     )  # fmt: skip
     assert result.returncode != 0
     assert BAD_REFERENCE_DATE in result.stderr
+
+
+WORKING_ROUTES: tuple[str, ...] = ("a2", "b")
+SQL_API_PORT = 15432
+SQL_API_DATABASE = "db"
+WORKFORCE_QUERY = (
+    "SELECT org_unit_id, MEASURE(active_employees), MEASURE(total_fte) FROM workforce GROUP BY 1 ORDER BY 1"
+)
+AGGREGATE_QUERY = (
+    "SELECT org_unit_id, COUNT(DISTINCT active_employees), SUM(total_fte) FROM workforce GROUP BY 1 ORDER BY 1"
+)
+TOTAL_QUERY = "SELECT MEASURE(active_employees), MEASURE(total_fte) FROM workforce"
+JOINED_TOTAL_QUERY = f"{TOTAL_QUERY} WHERE org_unit_id IS NOT NULL"
+SCHEMA_QUERY = "SELECT column_name FROM information_schema.columns WHERE table_name = 'workforce'"
+WORKFORCE_FIELDS = frozenset({"org_unit_id", "active_employees", "total_fte"})
+TOTAL_KEY = "total"
+# A deliberately wrong SQL API password, not a secret.
+WRONG_SQL_PASSWORD = "wrong"  # noqa: S105
+
+
+def ensure_cube(route: str) -> None:
+    """Recreate the cube service on a route with the default environment, unless it runs so already.
+
+    Args:
+        route: a1, a2 or b.
+    """
+    if _cube_runs.get("cube") != CubeRun(route, ()):
+        start_cube(route, expect_attach=True)
+
+
+def sql_api(query: str, password: str | None = None) -> list[tuple]:
+    """Run a query on the Cube SQL API with psycopg2 from the host.
+
+    Args:
+        query: SQL for the SQL API.
+        password: SQL API password, or None for the one from the secret file.
+
+    Returns:
+        All result rows.
+    """
+    secrets = _secret_env()
+    conn = psycopg2.connect(
+        host=LOOPBACK,
+        port=published_port("cube", SQL_API_PORT),
+        dbname=SQL_API_DATABASE,
+        user=secrets["CUBE_SPIKE_SQL_USER"],
+        password=secrets["CUBE_SPIKE_SQL_PASSWORD"] if password is None else password,
+    )
+    with closing(conn):
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(query)
+            return cur.fetchall()
+
+
+@cache
+def _pgpassword_passes() -> bool:
+    """Check once that compose exec -e PGPASSWORD without a value passes the value into the container."""
+    result = compose_result(
+        "exec", "-T", "-e", "PGPASSWORD", "postgres", "sh", "-c", 'test -n "$PGPASSWORD"',
+        env={"PGPASSWORD": _secret_env()["CUBE_SPIKE_SQL_PASSWORD"]},
+    )  # fmt: skip
+    return result.returncode == 0
+
+
+def psql_api(query: str) -> list[tuple[str, int, Decimal]]:
+    """Run a query on the Cube SQL API with psql in the Postgres container.
+
+    The password only goes in the environment of the docker process.
+
+    Args:
+        query: SQL that gives unit, active employees and total FTE.
+
+    Returns:
+        One tuple per result row.
+    """
+    if not _pgpassword_passes():
+        pytest.fail("docker compose exec -e PGPASSWORD does not pass the value into the container")
+    secrets = _secret_env()
+    conninfo = f"host=cube port={SQL_API_PORT} user={secrets['CUBE_SPIKE_SQL_USER']} dbname={SQL_API_DATABASE}"
+    output = compose(
+        "exec", "-T", "-e", "PGPASSWORD", "postgres", "psql", conninfo, "-tAF,", "-c", query,
+        env={"PGPASSWORD": secrets["CUBE_SPIKE_SQL_PASSWORD"]},
+    )  # fmt: skip
+    rows = (line.split(",") for line in output.splitlines() if line.strip())
+    return [(unit, int(count), Decimal(fte)) for unit, count, fte in rows]
+
+
+@pytest.fixture(scope="module", params=WORKING_ROUTES)
+def working_route(request: pytest.FixtureRequest, lake: SpikeTables) -> str:
+    """One working route; the tests of a route run together."""
+    return request.param
+
+
+@pytest.fixture
+def cube_route(working_route: str) -> str:
+    """Cube runs on the working route with the default environment when the test starts."""
+    ensure_cube(working_route)
+    return working_route
+
+
+def _root_unit(lake: SpikeTables) -> str:
+    return lake.platinum.filter(pl.col("parent_org_unit_id").is_null())["org_unit_id"].item()
+
+
+def _total_rows(query: str) -> dict[str, UnitFigures]:
+    """Run a query without a unit group and key its one row as the total."""
+    return cube_rows((TOTAL_KEY, count, fte) for count, fte in sql_api(query))
+
+
+def test_units_equal_platinum(cube_route: str) -> None:
+    """MEASURE per unit gives the platinum figures for all 21 units."""
+    assert compare_figures(read_platinum(), cube_rows(sql_api(WORKFORCE_QUERY))) == []
+
+
+def test_total_equals_root(cube_route: str, lake: SpikeTables) -> None:
+    """The query without a unit gives the figures of the root unit."""
+    root = read_platinum()[_root_unit(lake)]
+    assert root == UnitFigures(186, Decimal("143.2000"))
+    assert compare_figures({TOTAL_KEY: root}, _total_rows(TOTAL_QUERY)) == []
+
+
+def test_join_counts_once(cube_route: str, lake: SpikeTables) -> None:
+    """With the join forced and no unit group, each contract counts once."""
+    root = read_platinum()[_root_unit(lake)]
+    assert compare_figures({TOTAL_KEY: root}, _total_rows(JOINED_TOTAL_QUERY)) == []
+
+
+def test_aggregates_equal_measure(cube_route: str) -> None:
+    """COUNT(DISTINCT) and SUM give the same rows as MEASURE."""
+    measured = cube_rows(sql_api(WORKFORCE_QUERY))
+    assert measured
+    assert compare_figures(measured, cube_rows(sql_api(AGGREGATE_QUERY))) == []
+
+
+def test_psql_equals_psycopg2(cube_route: str) -> None:
+    """Psql in the Postgres container gives the same rows as psycopg2."""
+    measured = cube_rows(sql_api(WORKFORCE_QUERY))
+    assert measured
+    assert compare_figures(measured, cube_rows(psql_api(WORKFORCE_QUERY))) == []
+
+
+def test_schema_lists_fields(cube_route: str) -> None:
+    """information_schema.columns of workforce holds the three fields."""
+    columns = {name for (name,) in sql_api(SCHEMA_QUERY)}
+    assert columns >= WORKFORCE_FIELDS
+
+
+def test_wrong_password_refused(cube_route: str) -> None:
+    """The SQL API refuses a wrong password."""
+    with pytest.raises(psycopg2.OperationalError):
+        sql_api("SELECT 1", password=WRONG_SQL_PASSWORD)
