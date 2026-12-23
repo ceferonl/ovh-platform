@@ -647,9 +647,10 @@ padc-oidc env:
 	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
 	domain="$env.hhs.{{padc_zone}}"
 	# Zitadel fails on a TLS error at once, so wait until auth.<domain> has a valid certificate.
-	deadline=$((SECONDS + 300))
+	cert_wait=900
+	deadline=$((SECONDS + cert_wait))
 	until curl -sf -o /dev/null "https://auth.$domain/.well-known/openid-configuration"; do
-		[ "$SECONDS" -lt "$deadline" ] || { echo "auth.$domain has no valid certificate after 300 s" >&2; exit 1; }
+		[ "$SECONDS" -lt "$deadline" ] || { echo "auth.$domain has no valid certificate after $cert_wait s" >&2; exit 1; }
 		sleep 10
 	done
 	client_id="$(PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_oidc srdp "$domain" | tail -n 1)"

@@ -49,7 +49,7 @@ Create `clusters/<cloud>/<env>/` leaves with that cloud's ClusterSecretStore
 
 Pad C installs SRDP as a HelmRelease from `srdp/base`.
 The HelmRelease reads the OCI chart `oci://ghcr.io/ceferonl/charts` and checks its cosign signature.
-It uses four values layers and nine `valuesFrom` keys from the Secret `srdp-chart-values`.
+It uses four values layers and sets nine chart values with `valuesFrom` from five keys of the Secret `srdp-chart-values`.
 `srdp/ovhcloud` adds the ExternalSecrets for namespace `srdp` and two external-dns releases.
 Each leaf `clusters/ovhcloud/<env>/apps` references both and patches the version, the domain and the external-dns owner ids.
 Pad B (`demo`) still installs SRDP with the `just prod-*` recipes.

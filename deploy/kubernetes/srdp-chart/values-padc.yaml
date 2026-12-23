@@ -6,7 +6,7 @@
 # The HelmRelease sets the scalar paths through valuesFrom, so this layer leaves them out:
 # global.postgresqlHost, global.postgresqlPort, zitadel.zitadel.configmapConfig.Database.Postgres.Host and .Port,
 # dagster.postgresql.postgresqlHost, dagster.postgresql.service.port, ducklakeStorage.s3.endpoint, .region and .bucket.
-# The leaf sets ducklakeStorage.s3.prefix, the ACME e-mail and the zitadelIngressRoute annotation, which depend on the domain.
+# The leaf sets ducklakeStorage.s3.prefix and the zitadelIngressRoute annotation, which depend on the domain.
 # Create Secret postgres-ca with key ca.crt, the CA that signs the server certificate.
 #
 # A Helm overlay replaces a whole list. Each list below is a copy of the list in values.yaml,
@@ -504,7 +504,7 @@ dagster:
                 name: srdp-ods-pg-writer
                 key: password
 
-# Let's Encrypt on Traefik. The leaf adds the e-mail argument.
+# Let's Encrypt on Traefik, without an e-mail address.
 traefik:
   additionalArguments:
     - "--certificatesresolvers.le.acme.tlschallenge=true"

@@ -364,6 +364,24 @@ The recipe stops when the hub plan has changes.
 Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
 You can run the recipe again after each failure.
 
+**Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
+The recipe does these steps.
+
+1. It checks the DNS key of the environment.
+2. It suspends the Flux Kustomizations `infra` and `apps`.
+3. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
+4. It waits until the load balancers and the DNS records are gone.
+5. It deletes the HelmReleases of external-dns.
+6. It deletes the volumes.
+7. It stops with an error, because `tofu destroy` through Atlantis comes with #133.
+
+After step 7, the cluster, the gateway and Postgres still run and cost money.
+Run `just padc-up <env>` to install SRDP again.
+The recipe keeps each value in Secret Manager.
+
+If path D runs in the environment, remove path D first.
+The recipe does not check this yet (#104).
+
 ## Pad C: SRDP through Flux
 
 Pad C installs SRDP as a HelmRelease of Flux.
@@ -385,24 +403,6 @@ It keeps other keys in that secret.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.
-
-**Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
-The recipe does these steps.
-
-1. It checks the DNS key of the environment.
-2. It suspends the Flux Kustomizations `infra` and `apps`.
-3. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
-4. It waits until the load balancers and the DNS records are gone.
-5. It deletes the HelmReleases of external-dns.
-6. It deletes the volumes.
-7. It stops with an error, because `tofu destroy` through Atlantis comes with #133.
-
-After step 7, the cluster, the gateway and Postgres still run and cost money.
-Run `just padc-up <env>` to install SRDP again.
-The recipe keeps each value in Secret Manager.
-
-If path D runs in the environment, remove path D first.
-The recipe does not check this yet (#104).
 
 ## Pad C: managed PostgreSQL
 
