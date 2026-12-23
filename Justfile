@@ -1221,7 +1221,7 @@ prod-hhs-chain:
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
 	export KUBECONFIG="{{kubeconfig}}"
-	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hhs-hr -c dagster-user-deployments -- python -c "import os; os.environ['HHS_CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; from etl.uc3_stack import main; main(['chain'])"
+	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hhs-hr -c dagster-user-deployments -- python -c "import os; os.environ['HHS_CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.uc3_stack import main; main(['chain'])"
 
 # Check the OEAPI of the HHs API without token, without role and with role, and print the status codes only
 prod-hhs-oeapi-check secrets_dir="~/.config/srdp-hhs/ovhcloud":
@@ -1236,19 +1236,25 @@ prod-hhs-oeapi-check secrets_dir="~/.config/srdp-hhs/ovhcloud":
 	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -r .global.domain)"
 	project_id="$(kubectl -n {{namespace}} get configmap srdp-hhs-oeapi -o jsonpath='{.data.project-id}')"
 	scope="openid urn:zitadel:iam:org:project:id:$project_id:aud urn:zitadel:iam:org:projects:roles"
+	curl_max_time=20
 	fetch_token() {
-		curl -s --config <(printf 'user = "%s:%s"\n' "$(value "CLIENT_ID_$1")" "$(value "CLIENT_SECRET_$1")") "https://auth.$domain/oauth/v2/token" -d grant_type=client_credentials --data-urlencode "scope=$scope" | jq -r .access_token
+		if ! curl -s --max-time "$curl_max_time" --config <(printf 'user = "%s:%s"\n' "$(value "CLIENT_ID_$1")" "$(value "CLIENT_SECRET_$1")") "https://auth.$domain/oauth/v2/token" -d grant_type=client_credentials --data-urlencode "scope=$scope" | jq -er .access_token 2>/dev/null; then
+			echo "token fetch failed for account $1" >&2
+			return 1
+		fi
 	}
 	status() {
 		if [ -z "$1" ]; then
-			curl -s -o /dev/null -w '%{http_code}' "https://api.$domain/persons"
+			curl -s --max-time "$curl_max_time" -o /dev/null -w '%{http_code}' "https://api.$domain/persons" || { rc=$?; echo "API call to /persons failed with exit $rc" >&2; return 1; }
 		else
-			curl -s -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$1") "https://api.$domain/persons"
+			curl -s --max-time "$curl_max_time" -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$1") "https://api.$domain/persons" || { rc=$?; echo "API call to /persons failed with exit $rc" >&2; return 1; }
 		fi
 	}
 	code_none="$(status "")"
-	code_norole="$(status "$(fetch_token NO_ROLE)")"
-	code_role="$(status "$(fetch_token WITH_ROLE)")"
+	token_norole="$(fetch_token NO_ROLE)"
+	code_norole="$(status "$token_norole")"
+	token_role="$(fetch_token WITH_ROLE)"
+	code_role="$(status "$token_role")"
 	echo "no-token=$code_none no-role=$code_norole with-role=$code_role"
 	[ "$code_none $code_norole $code_role" = "401 403 200" ]
 

@@ -687,9 +687,12 @@ Follow these steps in order.
    This adds the redirect URIs of the apps `api`, `dagster`, `duckdb`, `marimo`, `marquez` and `streamlit`, which login needs.
 6. Run `just prod-hhs-chain`.
    The recipe starts the job `hhs_hr_chain_job` and waits for its result.
+   The recipe logs the launched run and each status change at INFO.
 7. Run `just prod-hhs-oeapi-check`.
    The recipe prints the status code of the OEAPI for three calls.
    A call without a token returns `401`, a call without the role returns `403`, and a call with the role returns `200`.
+   If the recipe cannot get a token, it stops and names the account (`NO_ROLE` or `WITH_ROLE`).
+   Each call stops after 20 seconds without an answer.
 
 Until `just prod-hhs` runs, the `api` pod stays in `CreateContainerConfigError`, because the ConfigMap `srdp-hhs-oeapi` does not exist yet.
 This state is expected.
