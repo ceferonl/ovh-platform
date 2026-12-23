@@ -125,10 +125,15 @@ def test_up_stops_on_hub_change(rollout: Rollout) -> None:
 
 
 def test_down_order(rollout: Rollout) -> None:
-    """The cluster is drained before the destroy."""
+    """The pad D state is read first, and the cluster is drained before the destroy."""
     result = rollout.run("padc-down")
     assert result.returncode == 0, result.stderr
-    assert rollout.calls == ["just padc-use-kubeconfig stage", "module drain", "just _padc-destroy stage"]
+    assert rollout.calls == [
+        "just _ovhcloud-tofu pad-d stage PLAN state list",
+        "just padc-use-kubeconfig stage",
+        "module drain",
+        "just _padc-destroy stage",
+    ]
 
 
 def test_down_uses_the_env_cluster_and_zone(rollout: Rollout) -> None:
