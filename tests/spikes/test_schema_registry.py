@@ -228,3 +228,51 @@ def test_average_size(decode) -> None:
 def test_main_rejects_unknown_command(spike) -> None:
     """An unknown command gives exit code 2."""
     assert spike.main(["nope"]) == 2
+
+
+HEADINGS = [
+    "## Versies en omgeving",
+    "## Opzet en herhalen",
+    "## Vraag 1: Debezium en Bronze",
+    "## Vraag 2: brekende wijziging",
+    "## Vraag 3: CloudEvents en Camel",
+    "## Vraag 4: formaat",
+    "## Vraag 5: registry bij OVHcloud",
+    "## Vraag 6: geheugen en beheer",
+    "## Wat werkt, wat een omweg vraagt en wat faalt",
+    "## Opruimen",
+    "## Samenvatting en advies",
+]
+
+
+def note() -> Path:
+    """The one research note of this spike."""
+    (path,) = (REPO_ROOT / "docs" / "research").glob("*-schema-registry-apicurio.md")
+    return path
+
+
+@pytest.mark.parametrize("heading", HEADINGS)
+def test_note_has_section(heading: str) -> None:
+    """The note has a section for each question of #166 and for the cleanup."""
+    assert heading in note().read_text().splitlines()
+
+
+def test_note_ends_with_the_advice() -> None:
+    """The last level-two heading of the note is the summary with the advice."""
+    headings = [line for line in note().read_text().splitlines() if line.startswith("## ")]
+    assert headings[-1] == "## Samenvatting en advies"
+
+
+def test_note_names_the_run_command() -> None:
+    """The note names just spike-registry-run and just spike-registry-down."""
+    text = note().read_text()
+    assert "just spike-registry-run" in text
+    assert "just spike-registry-down" in text
+
+
+def test_note_names_versions() -> None:
+    """The note names Apicurio 3., Debezium 3.8.0.Final and Kafka 4.4.0."""
+    text = note().read_text()
+    assert "Apicurio Registry 3." in text
+    assert "3.8.0.Final" in text
+    assert "4.4.0" in text
