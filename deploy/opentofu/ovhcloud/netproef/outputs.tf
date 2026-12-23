@@ -19,3 +19,19 @@ output "gateway_external_ip" {
   description = "External IPv4 address of the trial gateway, or null before stage 3."
   value       = one(ovh_cloud_gateway.netproef[*].current_state.external_ip)
 }
+
+output "probe_user_data" {
+  description = "Cloud-init of the probe VM."
+  value       = local.probe_user_data
+  sensitive   = true
+}
+
+output "network_id" {
+  description = "OpenStack ID of the trial network."
+  value       = ovh_cloud_network_private_vrack.netproef.id
+}
+
+output "subnet_id" {
+  description = "ID of the trial subnet."
+  value       = ovh_cloud_network_private_vrack_subnet.netproef.id
+}

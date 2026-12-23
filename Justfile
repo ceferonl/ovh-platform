@@ -902,6 +902,14 @@ wait_task() { local code; for _ in $(seq 1 90); do code=$(curl -s -o /dev/null -
 move() { local task; task=$(api DELETE "/vrack/$1/cloudProject/$TF_VAR_service_name" | jq -r .id); wait_task "$1" "$task"; task=$(api POST "/vrack/$2/cloudProject" "{\"project\":\"$TF_VAR_service_name\"}" | jq -r .id); wait_task "$2" "$task"; echo "$1: $(api GET "/vrack/$1/cloudProject")" | names; echo "$2: $(api GET "/vrack/$2/cloudProject")" | names; }
 '''
 
+# Netwerkproef (#265): OpenStack login of the console user from the trial state; needs _netproef_prelude first.
+_netproef_openstack := '''
+OS_USERNAME=$(just _netproef-tofu output -raw console_username)
+OS_PASSWORD=$(just _netproef-tofu output -raw console_password)
+export OS_USERNAME OS_PASSWORD OS_AUTH_URL=https://auth.cloud.ovh.net/v3 OS_IDENTITY_API_VERSION=3 OS_USER_DOMAIN_NAME=Default OS_PROJECT_DOMAIN_NAME=Default OS_PROJECT_ID="$TF_VAR_service_name" OS_REGION_NAME=RBX-A
+openstack() { uvx -q --from python-openstackclient openstack "$@"; }
+'''
+
 # Netwerkproef (#265): create the temporary OAuth2 client and its three policies with the admin account, and write its keys to ovhcloud-netproef.secrets. rollback=true adds detach on the dev vRack, only after a failed trial and a new approval.
 netproef-access rollback="false":
 	#!/usr/bin/env bash
@@ -954,12 +962,8 @@ netproef-log:
 	#!/usr/bin/env bash
 	umask 077
 	{{_netproef_prelude}}
-	out() { just _netproef-tofu output -raw "$1"; }
-	vm=$(out vm_id)
-	OS_USERNAME=$(out console_username)
-	OS_PASSWORD=$(out console_password)
-	export OS_USERNAME OS_PASSWORD OS_AUTH_URL=https://auth.cloud.ovh.net/v3 OS_IDENTITY_API_VERSION=3 OS_USER_DOMAIN_NAME=Default OS_PROJECT_DOMAIN_NAME=Default OS_PROJECT_ID="$TF_VAR_service_name" OS_REGION_NAME=RBX-A
-	uvx --from python-openstackclient openstack console log show "$vm" | grep NETPROEF || { echo "no NETPROEF line yet" >&2; exit 1; }
+	{{_netproef_openstack}}
+	openstack console log show "$(just _netproef-tofu output -raw vm_id)" | grep NETPROEF || { echo "no NETPROEF line yet" >&2; exit 1; }
 
 # Netwerkproef (#265): move srdp-hhs-demo from its own vRack to the vRack of dev, with the trial client
 netproef-vrack-move:

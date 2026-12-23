@@ -11,6 +11,17 @@ locals {
   # Host numbers 3841 and 3851-3900 of the /20 are 10.10.15.1 and 10.10.15.11-10.10.15.60.
   arp_targets = concat([local.gateway_ip], [for n in range(3851, 3901) : cidrhost(local.subnet_cidr, n)])
 
+  probe_user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
+    postgres_ip    = var.postgres_ip
+    postgres_port  = var.postgres_port
+    target_node_ip = var.target_node_ip
+    node_port      = local.traefik_node_port
+    traefik_host   = var.traefik_host
+    lb_vip         = local.lb_vip
+    vm_ip          = local.vm_ip
+    arp_targets    = join(" ", local.arp_targets)
+  })
+
   traefik_node_port = 30080
   flavor_name       = "d2-2"
   image_name        = "Ubuntu 24.04"
@@ -57,16 +68,7 @@ resource "ovh_cloud_instance" "probe" {
   flavor_id    = one([for f in data.ovh_cloud_instance_flavors.region[0].flavors : f.id if f.name == local.flavor_name])
   image_id     = one([for i in data.ovh_cloud_instance_images.region[0].images : i.id if i.name == local.image_name])
 
-  user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
-    postgres_ip    = var.postgres_ip
-    postgres_port  = var.postgres_port
-    target_node_ip = var.target_node_ip
-    node_port      = local.traefik_node_port
-    traefik_host   = var.traefik_host
-    lb_vip         = local.lb_vip
-    vm_ip          = local.vm_ip
-    arp_targets    = join(" ", local.arp_targets)
-  }))
+  user_data = base64encode(local.probe_user_data)
 
   # One private interface with a pinned address, and no public interface.
   networks = [
