@@ -73,7 +73,7 @@ De groep `padc-<env>` bevat alleen de twee gebruikers van die omgeving.
 
 De operator houdt `~/.config/srdp-hhs/ovhcloud-<env>.secrets` met beide accounts, zoals nu.
 Dat bestand bevat ook de `TF_VAR_*`-regels die elke plan en apply nodig heeft, zoals `TF_VAR_service_name`, `TF_VAR_vrack_id` en `TF_VAR_eso_okms_token` (`docs/06-deployment.md:292-302`, `Justfile:549`, `:575`).
-De provisioner kopieert het bestand naar `/tmp` en splitst het op de VM als root, per regel *(eigen keuze na spec-review, r1-f1)*.
+De provisioner kopieert het bestand naar de privémap `/home/debian/padc-upload-<env>` en splitst het op de VM als root, per regel *(eigen keuze na spec-review, r1-f1, #268)*.
 
 | Regel (na een optionele `export `) | Gaat naar |
 |---|---|
@@ -85,7 +85,7 @@ De provisioner kopieert het bestand naar `/tmp` en splitst het op de VM als root
 | elke andere regel | de splitsing faalt |
 
 De splitsing faalt ook als het plan- of het apply-deel geen `OVH_`-regel heeft.
-Een `trap` haalt het bestand in `/tmp` weg bij elke afloop, ook bij een fout *(eigen keuze na spec-review, r1-f9)*.
+Een `trap` haalt de privémap `/home/debian/padc-upload-<env>` weg bij elke afloop, ook bij een fout *(eigen keuze na spec-review, r1-f9, #268)*.
 
 De provisioner van elke server maakt de gebruikers, de groepen, hun home-mappen onder `/var/lib/padc/`, de mappen `/etc/padc/<env>/` en `/etc/sudoers.d/padc` alleen voor de omgevingen van die server *(eigen keuze na spec-review, r1-f6)*.
 Cloud-init is één template voor beide servers en wordt na het aanmaken genegeerd (`hub/atlantis.tf:150-158`, `:238`, `:246`), dus daar komen ze niet.
@@ -167,6 +167,23 @@ Wat blijft:
 - Een mislukte plan of apply toont alleen de omgeving en de exitcode van `padc-tofu`.
   De operator zoekt de oorzaak door de run lokaal te herhalen.
 
+### Tijdens de provisioning
+
+De uploads gaan naar `/home/debian/padc-upload` en `/home/debian/padc-upload-<env>`.
+Die mappen hebben mode 0700 en zijn van `debian`.
+Alleen `debian` en `root` lezen ze.
+De voorbereiding stopt bij een symlink of een map van een andere gebruiker.
+Een `trap` haalt de map weg na elke afloop van de install.
+Een mislukte upload loopt door naar die install, die op de sha256-controle faalt.
+Als de SSH-verbinding zelf wegvalt, draait de `trap` niet.
+De map blijft dan staan tot de volgende apply, die hem eerst weghaalt.
+`remote-exec` zet zijn eigen script in `/home/debian/.ssh/`.
+Dat is een map met mode 0700 van `debian`, dus geen andere gebruiker kan het script lezen of wijzigen voor het draait.
+Het script bevat alleen commando's en sha256-waarden.
+Het bevat dus geen geheim.
+De provisioners van Headscale (`hub/headscale.tf:90-113`) gebruiken `/tmp` nog.
+Ze sturen alleen configuratie zonder geheimen.
+
 ## Wijzigingen in de documentatie
 
 - De spec van pad C, §5.3: de bullet over de App, de bullet over de sleutels en de verwijzing naar #254 beschrijven de grens hierboven.
@@ -193,7 +210,7 @@ Nieuwe runs:
 - geen workflow-stap roept `tofu` aan buiten `padc-run`;
 - elke workflow, ook `default`, heeft de stages `plan`, `apply`, `import` en `state_rm`, en `import` en `state_rm` falen;
 - de gebruikers, groepen en sudo-regels van een server noemen alleen zijn eigen omgevingen;
-- de splitsing van de secrets haalt het bestand in `/tmp` weg met een `trap`;
+- de splitsing van de secrets haalt de privémap `/home/debian/padc-upload-<env>` weg met een `trap` (#268);
 - `atlantis.service` bevat geen `NoNewPrivileges`.
 
 Een pytest in `tests/deploy/` draait de gerenderde `padc-run`, `padc-tofu` en de splitsing met een nep-`tofu` en een nep-`sudo`.

@@ -157,45 +157,86 @@ locals {
     })
   }
 
-  # Files that atlantis_files copies to /tmp. Its first command sets a trap that
-  # removes them on every outcome.
-  atlantis_files_tmp = [
-    "/tmp/atlantis-server.yaml",
-    "/tmp/atlantis-repos.yaml",
-    "/tmp/atlantis-authz",
-    "/tmp/padc-tofu",
-    "/tmp/padc-run",
-    "/tmp/padc-split-secrets",
-    "/tmp/padc-sudoers",
-    "/tmp/traefik.yaml",
-    "/tmp/traefik-routes.yaml",
-    "/tmp/traefik.env",
-    "/tmp/github-app.pem",
-    "/tmp/atlantis.env",
-  ]
+  atlantis_ssh_user         = "debian"
+  atlantis_files_upload_dir = "/home/${local.atlantis_ssh_user}/padc-upload"
 
-  # Install modes and owners of the files that the provisioner copies to /tmp.
+  # The default remote-exec script in /tmp is world-writable before it runs; ~/.ssh is 0700.
+  atlantis_script_path = "/home/${local.atlantis_ssh_user}/.ssh/terraform_%RAND%.sh"
+
+  # Private upload directory of each server (key: server) and of each environment
+  # (key: server/env). The upload dir of an environment sits next to the one of its
+  # server on the same VM, so the names must differ.
+  atlantis_upload_dirs = merge(
+    { for k in keys(local.atlantis_servers) : k => local.atlantis_files_upload_dir },
+    { for key, p in local.atlantis_env_pairs : key => "/home/${local.atlantis_ssh_user}/padc-upload-${p.env}" },
+  )
+
+  # Makes each upload dir empty, mode 0700 and owned by the SSH user. A symlink or
+  # a dir of another owner stops the script, and with it the apply.
+  atlantis_upload_prepare_commands = {
+    for key, dir in local.atlantis_upload_dirs : key => [
+      "set -eu",
+      "sh -s -- ${dir} <<'PADC_UPLOAD_DIR'\n${file("${path.module}/scripts/padc-upload-dir.sh")}\nPADC_UPLOAD_DIR",
+    ]
+  }
+
+  atlantis_traefik_env = {
+    for k, s in local.atlantis_enabled_servers : k => "OVH_ENDPOINT=ovh-eu\nOVH_CLIENT_ID=${ovh_me_api_oauth2_client.atlantis_dns[k].client_id}\nOVH_CLIENT_SECRET=${ovh_me_api_oauth2_client.atlantis_dns[k].client_secret}\n"
+  }
+
+  # sha256 of each uploaded file. An empty hash (a missing source file) makes the
+  # check fail as a format error. The install commands run only after the check.
+  atlantis_files_sha256 = {
+    for k, s in local.atlantis_servers : k => {
+      "atlantis-server.yaml" = sha256(local.atlantis_server_config[k])
+      "atlantis-repos.yaml"  = sha256(local.atlantis_repos_config[k])
+      "atlantis-authz"       = sha256(local.atlantis_authz[k])
+      "padc-tofu"            = sha256(local.atlantis_padc_tofu)
+      "padc-run"             = sha256(local.atlantis_padc_run)
+      "padc-split-secrets"   = sha256(local.atlantis_padc_split)
+      "padc-sudoers"         = sha256(local.atlantis_padc_sudoers[k])
+      "traefik.yaml"         = sha256(local.atlantis_traefik_static[k])
+      "traefik-routes.yaml"  = sha256(local.atlantis_traefik_routes[k])
+      "traefik.env"          = try(nonsensitive(sha256(local.atlantis_traefik_env[k])), "")
+      "github-app.pem"       = try(filesha256(local.atlantis_app_key_files[k]), "")
+      "atlantis.env"         = try(filesha256(pathexpand("${var.atlantis_secrets_dir}/atlantis-${k}.secrets")), "")
+    }
+  }
+
+  atlantis_env_sha256 = {
+    for key, p in local.atlantis_env_pairs : key => {
+      "secrets"     = try(filesha256(pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${p.env}.secrets")), "")
+      "backend.hcl" = try(filesha256(pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${p.env}-backend.hcl")), "")
+    }
+  }
+
+  # Install modes and owners of the files that the provisioner copies to the upload dir.
   atlantis_install_commands = [
-    "sudo install -m 0755 -o root -g root /tmp/atlantis-authz ${local.atlantis_vm_paths.authz}",
-    "sudo install -m 0755 -o root -g root /tmp/padc-tofu ${local.atlantis_vm_paths.padc_tofu}",
-    "sudo install -m 0755 -o root -g root /tmp/padc-run ${local.atlantis_vm_paths.padc_run}",
-    "sudo install -m 0600 -o atlantis -g atlantis /tmp/github-app.pem ${local.atlantis_vm_paths.app_key}",
-    "sudo install -m 0600 -o atlantis -g atlantis /tmp/atlantis.env ${local.atlantis_vm_paths.atlantis_env}",
-    "sudo install -m 0600 -o root -g root /tmp/traefik.env ${local.atlantis_vm_paths.traefik_env}",
-    "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-server.yaml ${local.atlantis_vm_paths.server_config}",
-    "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml ${local.atlantis_vm_paths.repos_config}",
-    "sudo install -m 0640 -o root -g traefik /tmp/traefik.yaml ${local.atlantis_vm_paths.traefik_static}",
-    "sudo install -m 0640 -o root -g traefik /tmp/traefik-routes.yaml ${local.atlantis_vm_paths.traefik_routes}",
-    "sudo install -m 0700 -o root -g root /tmp/padc-split-secrets ${local.atlantis_vm_paths.padc_split}",
-    "sudo visudo -cf /tmp/padc-sudoers",
-    "sudo install -m 0440 -o root -g root /tmp/padc-sudoers ${local.atlantis_vm_paths.sudoers}",
+    "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/atlantis-authz ${local.atlantis_vm_paths.authz}",
+    "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/padc-tofu ${local.atlantis_vm_paths.padc_tofu}",
+    "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/padc-run ${local.atlantis_vm_paths.padc_run}",
+    "sudo install -m 0600 -o atlantis -g atlantis ${local.atlantis_files_upload_dir}/github-app.pem ${local.atlantis_vm_paths.app_key}",
+    "sudo install -m 0600 -o atlantis -g atlantis ${local.atlantis_files_upload_dir}/atlantis.env ${local.atlantis_vm_paths.atlantis_env}",
+    "sudo install -m 0600 -o root -g root ${local.atlantis_files_upload_dir}/traefik.env ${local.atlantis_vm_paths.traefik_env}",
+    "sudo install -m 0640 -o root -g atlantis ${local.atlantis_files_upload_dir}/atlantis-server.yaml ${local.atlantis_vm_paths.server_config}",
+    "sudo install -m 0640 -o root -g atlantis ${local.atlantis_files_upload_dir}/atlantis-repos.yaml ${local.atlantis_vm_paths.repos_config}",
+    "sudo install -m 0640 -o root -g traefik ${local.atlantis_files_upload_dir}/traefik.yaml ${local.atlantis_vm_paths.traefik_static}",
+    "sudo install -m 0640 -o root -g traefik ${local.atlantis_files_upload_dir}/traefik-routes.yaml ${local.atlantis_vm_paths.traefik_routes}",
+    "sudo install -m 0700 -o root -g root ${local.atlantis_files_upload_dir}/padc-split-secrets ${local.atlantis_vm_paths.padc_split}",
+    "sudo visudo -cf ${local.atlantis_files_upload_dir}/padc-sudoers",
+    "sudo install -m 0440 -o root -g root ${local.atlantis_files_upload_dir}/padc-sudoers ${local.atlantis_vm_paths.sudoers}",
     # Older VMs kept the env secrets there, readable by atlantis.
     "sudo rm -rf /etc/atlantis/env",
   ]
 
   atlantis_files_commands = {
     for k, s in local.atlantis_servers : k => concat(
-      ["set -eu", "trap 'sudo rm -f ${join(" ", local.atlantis_files_tmp)}' EXIT", "sudo cloud-init status --wait"],
+      [
+        "set -eu",
+        "trap 'sudo rm -rf ${local.atlantis_files_upload_dir}' EXIT",
+        "sudo cloud-init status --wait",
+        "sha256sum --check --strict --quiet <<'PADC_SUMS'\n${join("\n", [for n, h in local.atlantis_files_sha256[k] : "${h}  ${local.atlantis_files_upload_dir}/${n}"])}\nPADC_SUMS",
+      ],
       local.atlantis_padc_setup_commands[k],
       local.atlantis_install_commands,
       ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
@@ -243,12 +284,13 @@ locals {
 
   atlantis_env_install_commands = {
     for key, p in local.atlantis_env_pairs : key => [
-      "trap 'sudo rm -rf /tmp/${p.env}.secrets /tmp/${p.env}-backend.hcl /tmp/padc-${p.env}' EXIT",
-      "sudo install -d -m 0700 -o root -g root /tmp/padc-${p.env}",
-      "sudo ${local.atlantis_vm_paths.padc_split} /tmp/${p.env}.secrets /tmp/padc-${p.env}",
-      "sudo install -m 0600 -o padc-${p.env}-plan -g padc-${p.env}-plan /tmp/padc-${p.env}/plan.secrets ${local.atlantis_vm_paths.padc_etc}/${p.env}/plan.secrets",
-      "sudo install -m 0600 -o padc-${p.env}-apply -g padc-${p.env}-apply /tmp/padc-${p.env}/apply.secrets ${local.atlantis_vm_paths.padc_etc}/${p.env}/apply.secrets",
-      "sudo install -m 0640 -o root -g padc-${p.env} /tmp/${p.env}-backend.hcl ${local.atlantis_vm_paths.padc_etc}/${p.env}/backend.hcl",
+      "trap 'sudo rm -rf ${local.atlantis_upload_dirs[key]}' EXIT",
+      "sha256sum --check --strict --quiet <<'PADC_SUMS'\n${join("\n", [for n, h in local.atlantis_env_sha256[key] : "${h}  ${local.atlantis_upload_dirs[key]}/${n}"])}\nPADC_SUMS",
+      "sudo install -d -m 0700 -o root -g root ${local.atlantis_upload_dirs[key]}/split",
+      "sudo ${local.atlantis_vm_paths.padc_split} ${local.atlantis_upload_dirs[key]}/secrets ${local.atlantis_upload_dirs[key]}/split",
+      "sudo install -m 0600 -o padc-${p.env}-plan -g padc-${p.env}-plan ${local.atlantis_upload_dirs[key]}/split/plan.secrets ${local.atlantis_vm_paths.padc_etc}/${p.env}/plan.secrets",
+      "sudo install -m 0600 -o padc-${p.env}-apply -g padc-${p.env}-apply ${local.atlantis_upload_dirs[key]}/split/apply.secrets ${local.atlantis_vm_paths.padc_etc}/${p.env}/apply.secrets",
+      "sudo install -m 0640 -o root -g padc-${p.env} ${local.atlantis_upload_dirs[key]}/backend.hcl ${local.atlantis_vm_paths.padc_etc}/${p.env}/backend.hcl",
     ]
   }
 
@@ -373,7 +415,9 @@ resource "ovh_iam_policy" "atlantis_dns" {
 }
 
 # Copies the config and the secrets to each VM, then starts the services. A change
-# replaces this resource only, so the VM stays.
+# replaces this resource only, so the VM stays. The files go to a private dir of the
+# SSH user, which the remote-exec command checks and removes on every outcome. Each
+# upload continues on failure, so that remote-exec still runs and removes the dir.
 resource "terraform_data" "atlantis_files" {
   for_each = local.atlantis_enabled_servers
 
@@ -387,6 +431,7 @@ resource "terraform_data" "atlantis_files" {
     local.atlantis_padc_split,
     local.atlantis_padc_sudoers[each.key],
     join("\n", local.atlantis_files_commands[each.key]),
+    sha256(join("\n", local.atlantis_upload_prepare_commands[each.key])),
     local.atlantis_traefik_static[each.key],
     local.atlantis_traefik_routes[each.key],
     ovh_me_api_oauth2_client.atlantis_dns[each.key].client_id,
@@ -398,69 +443,86 @@ resource "terraform_data" "atlantis_files" {
   connection {
     type        = "ssh"
     host        = local.atlantis_public_ips[each.key]
-    user        = "debian"
+    user        = local.atlantis_ssh_user
     agent       = false
     private_key = file(pathexpand(var.operator_ssh_private_key_file))
+    script_path = local.atlantis_script_path
+  }
+
+  provisioner "remote-exec" {
+    inline = local.atlantis_upload_prepare_commands[each.key]
   }
 
   provisioner "file" {
     content     = local.atlantis_server_config[each.key]
-    destination = "/tmp/atlantis-server.yaml"
+    destination = "${local.atlantis_upload_dirs[each.key]}/atlantis-server.yaml"
+    on_failure  = continue
   }
 
   provisioner "file" {
     content     = local.atlantis_repos_config[each.key]
-    destination = "/tmp/atlantis-repos.yaml"
+    destination = "${local.atlantis_upload_dirs[each.key]}/atlantis-repos.yaml"
+    on_failure  = continue
   }
 
   provisioner "file" {
     content     = local.atlantis_authz[each.key]
-    destination = "/tmp/atlantis-authz"
+    destination = "${local.atlantis_upload_dirs[each.key]}/atlantis-authz"
+    on_failure  = continue
   }
 
   provisioner "file" {
     content     = local.atlantis_padc_tofu
-    destination = "/tmp/padc-tofu"
+    destination = "${local.atlantis_upload_dirs[each.key]}/padc-tofu"
+    on_failure  = continue
   }
 
   provisioner "file" {
     content     = local.atlantis_padc_run
-    destination = "/tmp/padc-run"
+    destination = "${local.atlantis_upload_dirs[each.key]}/padc-run"
+    on_failure  = continue
   }
 
   provisioner "file" {
     content     = local.atlantis_padc_split
-    destination = "/tmp/padc-split-secrets"
+    destination = "${local.atlantis_upload_dirs[each.key]}/padc-split-secrets"
+    on_failure  = continue
   }
 
   provisioner "file" {
     content     = local.atlantis_padc_sudoers[each.key]
-    destination = "/tmp/padc-sudoers"
+    destination = "${local.atlantis_upload_dirs[each.key]}/padc-sudoers"
+    on_failure  = continue
   }
 
   provisioner "file" {
     content     = local.atlantis_traefik_static[each.key]
-    destination = "/tmp/traefik.yaml"
+    destination = "${local.atlantis_upload_dirs[each.key]}/traefik.yaml"
+    on_failure  = continue
   }
 
   provisioner "file" {
     content     = local.atlantis_traefik_routes[each.key]
-    destination = "/tmp/traefik-routes.yaml"
+    destination = "${local.atlantis_upload_dirs[each.key]}/traefik-routes.yaml"
+    on_failure  = continue
   }
 
   provisioner "file" {
-    content     = "OVH_ENDPOINT=ovh-eu\nOVH_CLIENT_ID=${ovh_me_api_oauth2_client.atlantis_dns[each.key].client_id}\nOVH_CLIENT_SECRET=${ovh_me_api_oauth2_client.atlantis_dns[each.key].client_secret}\n"
-    destination = "/tmp/traefik.env"
+    content     = local.atlantis_traefik_env[each.key]
+    destination = "${local.atlantis_upload_dirs[each.key]}/traefik.env"
+    on_failure  = continue
   }
 
   provisioner "file" {
     source      = local.atlantis_app_key_files[each.key]
-    destination = "/tmp/github-app.pem"
+    destination = "${local.atlantis_upload_dirs[each.key]}/github-app.pem"
+    on_failure  = continue
   }
 
   provisioner "file" {
     source      = pathexpand("${var.atlantis_secrets_dir}/atlantis-${each.key}.secrets")
-    destination = "/tmp/atlantis.env"
+    destination = "${local.atlantis_upload_dirs[each.key]}/atlantis.env"
+    on_failure  = continue
   }
 
   provisioner "remote-exec" {
@@ -469,13 +531,16 @@ resource "terraform_data" "atlantis_files" {
 }
 
 # Copies the secrets of one environment to the server that runs it. A server
-# never gets the files of another server's environments.
+# never gets the files of another server's environments. The files go to a private
+# dir of the SSH user, which the remote-exec command checks and removes on every
+# outcome. Each upload continues on failure, so that remote-exec still runs.
 resource "terraform_data" "atlantis_env" {
   for_each = local.atlantis_env_pairs
 
   triggers_replace = sha256(join("", [
     terraform_data.atlantis_files[each.value.server].id,
     each.value.env,
+    sha256(join("\n", local.atlantis_upload_prepare_commands[each.key])),
     try(filesha256(pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${each.value.env}.secrets")), ""),
     try(filesha256(pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${each.value.env}-backend.hcl")), ""),
   ]))
@@ -483,19 +548,26 @@ resource "terraform_data" "atlantis_env" {
   connection {
     type        = "ssh"
     host        = local.atlantis_public_ips[each.value.server]
-    user        = "debian"
+    user        = local.atlantis_ssh_user
     agent       = false
     private_key = file(pathexpand(var.operator_ssh_private_key_file))
+    script_path = local.atlantis_script_path
+  }
+
+  provisioner "remote-exec" {
+    inline = local.atlantis_upload_prepare_commands[each.key]
   }
 
   provisioner "file" {
     source      = pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${each.value.env}.secrets")
-    destination = "/tmp/${each.value.env}.secrets"
+    destination = "${local.atlantis_upload_dirs[each.key]}/secrets"
+    on_failure  = continue
   }
 
   provisioner "file" {
     source      = pathexpand("${var.atlantis_secrets_dir}/ovhcloud-${each.value.env}-backend.hcl")
-    destination = "/tmp/${each.value.env}-backend.hcl"
+    destination = "${local.atlantis_upload_dirs[each.key]}/backend.hcl"
+    on_failure  = continue
   }
 
   provisioner "remote-exec" {

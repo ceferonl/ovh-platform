@@ -324,7 +324,7 @@ def test_hub_atlantis_tests_pass() -> None:
     """Atlantis is off by default and builds two isolated servers when on."""
     result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b32 passed\b", result.stdout)
+    assert re.search(r"\b33 passed\b", result.stdout)
 
 
 def test_hub_never_reads_agent_pem() -> None:
@@ -359,6 +359,66 @@ def test_atlantis_is_pinned() -> None:
         assert re.search(rf'{name}_version\s*=\s*"v?\d+\.\d+\.\d+"', atlantis)
         assert re.search(rf'{name}_sha256\s*=\s*"[0-9a-f]{{64}}"', atlantis)
         assert re.search(rf"\$\{{{name}_sha256\}}\s+.*sha256sum -c", template)
+
+
+ATLANTIS_UPLOAD_RESOURCES = {"atlantis_files", "atlantis_env"}
+
+
+def atlantis_provisioners() -> dict[str, list[tuple[str, str]]]:
+    """Return the (kind, body) provisioners of the Atlantis upload resources, in file order."""
+    text = (HUB_DIR / "atlantis.tf").read_text()
+    found: dict[str, list[tuple[str, str]]] = {}
+    for block in re.finditer(r'resource "terraform_data" "(atlantis_(?:files|env))" \{.*?\n\}', text, re.DOTALL):
+        found[block[1]] = [
+            (m[1], m[2]) for m in re.finditer(r'provisioner "(file|remote-exec)" \{(.*?)\n  \}', block[0], re.DOTALL)
+        ]
+    assert set(found) == ATLANTIS_UPLOAD_RESOURCES
+    return found
+
+
+def test_atlantis_uploads_avoid_tmp() -> None:
+    """No file provisioner writes to /tmp; each writes into its upload dir."""
+    for name, provisioners in atlantis_provisioners().items():
+        files = [body for kind, body in provisioners if kind == "file"]
+        assert files, name
+        for body in files:
+            destination = re.search(r'destination\s*=\s*"([^"]*)"', body)
+            assert destination, body
+            assert not destination[1].startswith("/tmp"), destination[1]  # noqa: S108
+            assert destination[1].startswith("${local.atlantis_upload_dirs[each.key]}/"), destination[1]
+
+
+def test_atlantis_destinations_avoid_tmp() -> None:
+    """No file provisioner in atlantis.tf writes to /tmp."""
+    destinations = re.findall(r'destination\s*=\s*"([^"]*)"', (HUB_DIR / "atlantis.tf").read_text())
+    assert destinations
+    for destination in destinations:
+        assert not destination.startswith("/tmp"), destination  # noqa: S108
+
+
+def test_atlantis_scripts_avoid_tmp() -> None:
+    """Every connection block puts its remote-exec script in the 0700 ~/.ssh of debian."""
+    text = (HUB_DIR / "atlantis.tf").read_text()
+    assert re.search(
+        r'atlantis_script_path\s*=\s*"/home/\$\{local\.atlantis_ssh_user\}/\.ssh/terraform_%RAND%\.sh"', text
+    )
+    connections = re.findall(r"\n  connection \{(.*?)\n  \}", text, re.DOTALL)
+    assert len(connections) == len(ATLANTIS_UPLOAD_RESOURCES)
+    for body in connections:
+        assert re.search(r"script_path\s*=\s*local\.atlantis_script_path\b", body), body
+
+
+def test_atlantis_uploads_reach_cleanup() -> None:
+    """The upload dir is prepared first and every upload continues on failure."""
+    for name, provisioners in atlantis_provisioners().items():
+        kind, body = provisioners[0]
+        assert kind == "remote-exec", name
+        assert re.search(r"inline\s*=\s*local\.atlantis_upload_prepare_commands\[each\.key\]", body), name
+        assert "on_failure" not in body, name
+        for kind, body in provisioners:
+            if kind == "file":
+                assert re.search(r"on_failure\s*=\s*continue", body), (name, body)
+        assert provisioners[-1][0] == "remote-exec", name
 
 
 def test_headscale_vm_ignores_user_data() -> None:
