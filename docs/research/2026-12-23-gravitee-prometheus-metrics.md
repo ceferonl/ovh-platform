@@ -7,7 +7,8 @@ De stack `srdp-*` is niet geraakt.
 ## Conclusie
 
 Keuze B.
-Gravitee 4.14.17 geeft per request een statuscode-label en een padlabel, maar geen label voor de API.
+Gravitee 4.14.17 geeft per request een statuscode-label en een padlabel.
+In de scrape zonder gedeployde API stond geen label voor de API, en de live scrape in Task 5 moet dat bevestigen.
 Het dashboard leidt de API af uit het padlabel.
 De responstijd is een Micrometer-summary met alleen `_count`, `_sum` en `_max`, dus zonder `_bucket`-reeksen.
 
@@ -43,18 +44,28 @@ Er is dus geen terugval op een upstream-image nodig.
   De overlay zet die variabele al (`docker-compose.pad-d.yml:79`).
 - Tijdens het opstarten (circa 35 seconden) geeft `/_node/health` status 500.
   Die requests staan als `code="500",path="/_node/health"` in de scrape.
-- Het padlabel is het ruwe pad.
-  Een pad met een id (bijvoorbeeld `/oeapi/persons/123`) geeft per id een reeks, dus het dashboard moet het pad normaliseren met `label_replace` of een regex op het contextpad.
+- Het padlabel is het ruwe pad, gemeten voor `/oeapi/x`.
+  Dat een pad met een id (bijvoorbeeld `/oeapi/persons/<id>`) per id een eigen reeks geeft, is afgeleid en niet gescraped.
+  Het dashboard neemt daarom het contextpad uit `path` en laat de rest weg (zie Keuze).
 
 ## Wat faalt
 
-- Er is geen label voor de API-id of de API-naam.
-  Met een gedeployde API is dit niet gemeten, want er was er geen in de wegwerp-gateway.
-  Zonder API staat er in de scrape geen label met een API-waarde, en voor een request naar een niet-gedeployd pad (`/oeapi/x`) alleen `method="GET"`, `code="404"`, `path="/oeapi/x"`.
 - De responstijd heeft geen `_bucket`-reeksen, dus `histogram_quantile` werkt niet.
   Task 3 gebruikt `rate(..._sum)/rate(..._count)` voor de gemiddelde responstijd en `_max` voor de piek.
 - De metrics tellen ook requests naar de node-API zelf (`/_node/health`, `/_node/metrics/prometheus`).
   Het dashboard filtert daarom op de contextpaden `/oeapi` en `/v2/oeapi`.
+
+## Open controle: API-label
+
+De scrape draaide zonder gedeployde API.
+Dat er geen API-label bestaat, is dus niet bevestigd met een gedeployde API.
+In de scrape staat zonder API alleen `method`, `code` en `path` naast `application` en `instance`.
+Ik heb geen pagina uit de Gravitee-documentatie gelezen en kan de set van `services.metrics.labels` dus niet met een bron noemen.
+De configuratie in dit spike gebruikt `http_method`, `http_code` en `http_path`, en die drie kwamen alle drie terug in de scrape.
+Uit het geheugen noem ik ook `local` en `remote` als mogelijke waarden.
+Dat is niet geverifieerd.
+De live scrape in Task 5 op de Beelink-stack met de gedeployde API's `/oeapi` en `/v2/oeapi` bevestigt of er een API-label is.
+Staat daar toch een API-label, dan vervalt de afleiding uit `path` en wordt dat label `API_LABEL`.
 
 ## Keuze
 
@@ -62,6 +73,20 @@ Regel B: er is alleen een padlabel naast het statuslabel.
 Zet `labels` op `http_method`, `http_code`, `http_path`.
 Het dashboard leidt de API-versie af uit `path` met `label_replace` en de contextpaden `/oeapi` en `/v2/oeapi` (`scripts/gravitee_setup.py:68,74`).
 `API_LABEL` is het afgeleide label `api`.
+
+Prometheus verankert de regex van `label_replace` al aan begin en eind.
+Task 3 gebruikt deze twee regels, in deze volgorde:
+
+```text
+label_replace(<expr>, "api", "oeapi-v1", "path", "/oeapi(/.*)?")
+label_replace(<expr>, "api", "oeapi-v2", "path", "/v2/oeapi(/.*)?")
+```
+
+`/oeapi(/.*)?` komt niet overeen met `/v2/oeapi`, omdat de regex aan het begin verankerd is.
+Een pad buiten beide contexten, zoals `/_node/health` of `/`, krijgt geen label `api`.
+Het dashboard filtert op `api!=""`, zodat die requests niet meetellen.
+Een `label_replace` zonder overeenkomst laat de reeks ongewijzigd, dus het filter is nodig.
+Het zeldzame pad `/oeapi` zonder vervolg valt onder de eerste regel.
 Pad C hoeft niet, dus `config/traefik/traefik.yml` blijft ongewijzigd.
 
 ## Namen voor Task 2 en 3
@@ -71,7 +96,7 @@ Pad C hoeft niet, dus `config/traefik/traefik.yml` blijft ongewijzigd.
 | `CALLS_METRIC` | `http_server_requests_total` (counter) |
 | `LATENCY_METRIC` | `http_server_response_time_seconds` |
 | Soort van `LATENCY_METRIC` | summary: alleen `_count`, `_sum` en `_max`, geen `_bucket` |
-| `API_LABEL` | `api` (afgeleid uit `path`, de scrape heeft geen API-label) |
+| `API_LABEL` | `api` (afgeleid uit `path`, tot de live scrape in Task 5 een API-label laat zien) |
 | `STATUS_LABEL` | `code` (configuratienaam `http_code`) |
 | `PATH_LABEL` | `path` (configuratienaam `http_path`) |
 | Overige labels | `method`, `application="gio-apim-gateway"`, `instance` |
