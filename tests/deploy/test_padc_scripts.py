@@ -96,7 +96,11 @@ esac
 # padc-tofu runs kill -KILL -1, which would hit every process of the test user. The
 # fake sudo therefore runs it under a PID 1 in new user and PID namespaces, and refuses
 # to run it when it is not PID 1. After padc-tofu it logs the state of the daemon.
+# kill returns before the daemon handles SIGKILL, so the fake sudo polls the state
+# until the daemon is a zombie or gone, at most DAEMON_TRIES times DAEMON_POLL seconds.
 UNSHARE = ("unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc")
+DAEMON_TRIES = 100
+DAEMON_POLL = "0.05"
 
 # The fake sudo checks -n -u <user>, logs the user and resets the environment like env_reset.
 FAKE_SUDO = r"""#!/bin/sh
@@ -112,10 +116,17 @@ rc=0
 env -i PATH=/usr/bin:/bin "$@" || rc=$?
 daemon=$(sed -n "s/^daemon=//p" @LOG@ | tail -n 1)
 if [ -n "$daemon" ]; then
-  state=gone
-  if [ -r "/proc/$daemon/stat" ]; then
-    read -r _ _ state _ < "/proc/$daemon/stat" || state=gone
-  fi
+  tries=0
+  while :; do
+    state=gone
+    if [ -r "/proc/$daemon/stat" ]; then
+      read -r _ _ state _ < "/proc/$daemon/stat" || state=gone
+    fi
+    case "$state" in Z|gone) break ;; esac
+    tries=$((tries + 1))
+    [ "$tries" -lt @DAEMON_TRIES@ ] || break
+    sleep @DAEMON_POLL@
+  done
   echo "daemon_state=$state" >> @LOG@
 fi
 exit "$rc"
@@ -246,7 +257,15 @@ def padc_vm(tmp_path: Path, pid_namespace: None) -> PadcVm:
     }.items():
         fake_tofu = fake_tofu.replace(f"@{name}@", str(path))
     write_script(tmp_path / "tofu", fake_tofu)
-    write_script(tmp_path / "sudo", FAKE_SUDO.replace("@LOG@", str(log)).replace("@UNSHARE@", " ".join(UNSHARE)))
+    fake_sudo = FAKE_SUDO
+    for name, value in {
+        "LOG": str(log),
+        "UNSHARE": " ".join(UNSHARE),
+        "DAEMON_TRIES": str(DAEMON_TRIES),
+        "DAEMON_POLL": DAEMON_POLL,
+    }.items():
+        fake_sudo = fake_sudo.replace(f"@{name}@", value)
+    write_script(tmp_path / "sudo", fake_sudo)
     padc_tofu = tmp_path / "padc-tofu"
     write_script(
         padc_tofu,
