@@ -1452,7 +1452,7 @@ kafka-spike-run target:
 		local out
 		out=$(dc --profile run run --rm -T camel 2>&1) || { printf '%s\n' "$out"; return 1; }
 		printf '%s\n' "$out" | tail -n 20
-		grep -q "CAMEL-SPIKE received spike-$run" <<< "$out"
+		grep "CAMEL-SPIKE received spike-$run" <<< "$out"
 	}
 	# drop_slot: drop the replication slot of the remote connector, where it exists; errors are ignored.
 	# The connection values come from the state file, because run_remote runs in a subshell.

@@ -563,3 +563,10 @@ def test_availability_shows_essential_postgres(tmp_path: Path) -> None:
     result = run_just("kafka-spike-availability", env=env)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["postgresql 18 essential db1-4 GRA STABLE"]
+
+
+def test_camel_roundtrip_prints_received_line() -> None:
+    """camel_roundtrip prints the received line of the run, so the run log holds the proof."""
+    shown = run_just("--show", "kafka-spike-run").stdout
+    assert 'grep "CAMEL-SPIKE received spike-$run" <<< "$out"' in shown
+    assert 'grep -q "CAMEL-SPIKE' not in shown
