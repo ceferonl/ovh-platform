@@ -2,6 +2,8 @@
 """Spike #165: cost estimate of the managed Kafka spike."""
 
 import importlib
+import io
+import json
 import sys
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -9,6 +11,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from pydantic import ValidationError
 
 SPIKE = Path(__file__).resolve().parents[2] / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud"
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
@@ -28,6 +31,12 @@ def load(name: str) -> ModuleType:
 def cost() -> ModuleType:
     """The cost module."""
     return load("cost")
+
+
+@pytest.fixture(scope="module")
+def spike() -> ModuleType:
+    """The spike client module."""
+    return load("spike")
 
 
 def test_cost_rounds_up_started_hours(cost) -> None:
@@ -92,3 +101,93 @@ def test_prices_match_spec_table(cost, key, nodes: int, hourly: str) -> None:
 def test_prices_have_instance_fallback(cost) -> None:
     """The fallback VM d2-2 has a price."""
     assert cost.PRICES[("instance", "", "d2-2")] > 0
+
+
+def test_ssl_config_names_user_files(spike) -> None:
+    """The SSL config points to the CA and to the cert and key of the user."""
+    s = spike.SpikeSettings(bootstrap="b:1", run_id="20261223120000", secrets_dir=Path("/s"))
+    assert spike.ssl_config(s, "spike-probe") == {
+        "bootstrap.servers": "b:1",
+        "security.protocol": "SSL",
+        "ssl.ca.location": "/s/ca.pem",
+        "ssl.certificate.location": "/s/spike-probe.cert",
+        "ssl.key.location": "/s/spike-probe.key",
+    }
+
+
+def test_probe_seq_ignores_other_run(spike) -> None:
+    """A probe message of another run gives None."""
+    assert spike.probe_seq(b'{"run_id": "A", "seq": 4}', "A") == 4
+    assert spike.probe_seq(b'{"run_id": "B", "seq": 4}', "A") is None
+
+
+def test_probe_seq_ignores_garbage(spike) -> None:
+    """A value that is not a probe message gives None."""
+    assert spike.probe_seq(b"not json", "A") is None
+    assert spike.probe_seq(b'{"run_id": "A", "seq": 0}', "A") is None
+
+
+CDC_AFTER: dict[str, object] = {"id": 1, "probe_run": "A", "probe_seq": 7, "unit": "HR"}
+
+
+def envelope(after: dict[str, object] | None) -> bytes:
+    """Build a Debezium envelope with schema around an after image."""
+    return json.dumps({"schema": {}, "payload": {"before": None, "after": after}}).encode()
+
+
+def test_cdc_seq_reads_debezium_after(spike) -> None:
+    """The CDC parser reads probe_seq from payload.after for its own run only."""
+    assert spike.cdc_seq(envelope(CDC_AFTER), "A") == 7
+    assert spike.cdc_seq(envelope(CDC_AFTER), "B") is None
+
+
+def test_cdc_parsers_tolerate_delete_and_garbage(spike) -> None:
+    """A delete without after image and a non-JSON value give None."""
+    assert spike.cdc_seq(envelope(None), "A") is None
+    assert spike.cdc_unit(envelope(None)) is None
+    assert spike.cdc_seq(b"", "A") is None
+    assert spike.cdc_unit(b"x") is None
+
+
+def test_cdc_unit_reads_unit(spike) -> None:
+    """The unit comes from payload.after."""
+    assert spike.cdc_unit(envelope(CDC_AFTER)) == "HR"
+
+
+def test_summarize_counts_loss_and_duplicates(spike) -> None:
+    """Gaps not explained by failed sends count as lost; repeats count as duplicates."""
+    r = spike.summarize([1, 2, 2, 4], sent=6, failed={5})
+    assert (r.received, r.unique, r.duplicates, r.lost, r.failed) == (4, 3, 1, 2, 1)
+
+
+def test_event_headers_are_cloudevents(spike) -> None:
+    """The event carries the binary-mode CloudEvent headers with the run ID as id."""
+    headers = dict(spike.event_headers("R"))
+    assert headers["ce_id"] == b"R"
+    assert headers["ce_specversion"] == b"1.0"
+    assert headers["ce_source"] == b"/srdp/kafka-spike"
+    assert headers["ce_type"] == b"nl.hhs.kafka-spike.check"
+    assert headers["content-type"] == b"application/json"
+
+
+def test_settings_reject_bad_run_id(spike) -> None:
+    """A run ID that is not 14 digits fails at the boundary."""
+    with pytest.raises(ValidationError):
+        spike.SpikeSettings(bootstrap="b:1", run_id="abc")
+
+
+def test_settings_read_environment(spike, monkeypatch) -> None:
+    """The settings come from KAFKA_SPIKE_ variables."""
+    monkeypatch.setenv("KAFKA_SPIKE_BOOTSTRAP", "h:9")
+    monkeypatch.setenv("KAFKA_SPIKE_RUN_ID", "20261223120000")
+    s = spike.SpikeSettings()
+    assert (s.bootstrap, s.secrets_dir) == ("h:9", Path("/secrets"))
+
+
+def test_summarize_command_reads_two_lines(spike, monkeypatch, capsys) -> None:
+    """The summarize command joins the sent line and the received line."""
+    lines = '{"sent": 3, "failed": [3]}\n{"received": [1, 1]}\n'
+    monkeypatch.setattr(sys, "stdin", io.StringIO(lines))
+    assert spike.main(["summarize"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"sent": 3, "received": 2, "unique": 1, "duplicates": 1, "lost": 1, "failed": 1}
