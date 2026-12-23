@@ -172,7 +172,7 @@ Zo is er ook een terugval zolang #144 niet klaar is.
 
 | Stap | Scherm of commando | Wat de kijker ziet | Terugval |
 |---|---|---|---|
-| TL-1 | Presentatie van #144 | De keten van bron tot levering, met contract `100042-1` als rode draad | De tabel uit §4 in het draaiboek |
+| TL-1 | Presentatie van #144 | De keten van bron tot levering, met contract `100042-1` als rode draad | De tabel uit §5 in het draaiboek |
 | TL-2 | Presentatie van #144 | De bouwblokken per usecase en de grenzen van de demo (§9) | De tabel per usecase in het draaiboek |
 
 #144 wacht op dit draaiboek, dus de presentatie bestaat nog niet bij de eerste doorloop.
@@ -471,7 +471,7 @@ Bij het schrijven en vlak voor de demo controleert de uitvoerder de status van e
 
 ## 10. Vorm en onderhoud van het draaiboek
 
-`docs/demo/draaiboek.md` heeft deze delen, in deze volgorde: invulpunten (§3), indeling (§4), voorbereiding (§7.1), de stappen per blok (§6), reset (§7.2), bouwblokken (§9) en het formulier (§8.4).
+`docs/demo/draaiboek.md` heeft deze delen, in deze volgorde: invulpunten (§3), indeling (§4), de bronwijziging per stap (§5), voorbereiding (§7.1), de stappen per blok (§6), reset (§7.2), bouwblokken (§9) en het formulier (§8.4).
 Het draaiboek is een procedure en volgt dus de strikte schrijfregels uit `.github/instructions/markdown.instructions.md:27`.
 
 Een stap die nog niet gebouwd is, staat erin met het issue waarop hij wacht.
