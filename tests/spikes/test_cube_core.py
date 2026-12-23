@@ -6,12 +6,15 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
+import time
 from collections.abc import Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from decimal import Decimal
 from functools import cache
 from pathlib import Path
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple, TypedDict, cast
 
 import duckdb
 import polars as pl
@@ -559,6 +562,7 @@ def start_cube(route: str, *, expect_attach: bool, env: Mapping[str, str] | None
         The probe result of a DuckLake route, or None for route b.
     """
     extra = dict(env or {})
+    _cube_runs.pop("cube", None)
     compose("up", "-d", "--force-recreate", "--no-deps", "--wait", "cube", env={"CUBE_SPIKE_ROUTE": route, **extra})
     _cube_runs["cube"] = CubeRun(route, tuple(sorted(extra.items())))
     if route not in ROUTES:
@@ -643,7 +647,7 @@ def ensure_cube(route: str) -> None:
         start_cube(route, expect_attach=True)
 
 
-def sql_api(query: str, password: str | None = None) -> list[tuple]:
+def sql_api(query: str, password: str | None = None) -> list[tuple[object, ...]]:
     """Run a query on the Cube SQL API with psycopg2 from the host.
 
     Args:
@@ -668,17 +672,37 @@ def sql_api(query: str, password: str | None = None) -> list[tuple]:
             return cur.fetchall()
 
 
+def sql_unit_rows(query: str) -> list[tuple[str, int | None, float | None]]:
+    """Run a query on the Cube SQL API that gives unit, active employees and total FTE.
+
+    Args:
+        query: SQL for the SQL API.
+
+    Returns:
+        One tuple per result row.
+    """
+    return cast("list[tuple[str, int | None, float | None]]", sql_api(query))
+
+
 @cache
-def _pgpassword_passes() -> bool:
-    """Check once that compose exec -e PGPASSWORD without a value passes the value into the container."""
+def _pgpassword_problem() -> str | None:
+    """Check once that compose exec -e PGPASSWORD without a value passes the value into the container.
+
+    Returns:
+        None when the value arrives, otherwise a masked text that names the cause.
+    """
     result = compose_result(
         "exec", "-T", "-e", "PGPASSWORD", "postgres", "sh", "-c", 'test -n "$PGPASSWORD"',
         env={"PGPASSWORD": _secret_env()["CUBE_SPIKE_SQL_PASSWORD"]},
     )  # fmt: skip
-    return result.returncode == 0
+    if result.returncode == 0:
+        return None
+    if result.stderr.strip():
+        return mask_secrets(f"docker compose exec failed with exit {result.returncode}: {result.stderr.strip()}")
+    return "docker compose exec -e PGPASSWORD does not pass the value into the container"
 
 
-def psql_api(query: str) -> list[tuple[str, int, Decimal]]:
+def psql_api(query: str) -> list[tuple[str, int | None, Decimal | None]]:
     """Run a query on the Cube SQL API with psql in the Postgres container.
 
     The password only goes in the environment of the docker process.
@@ -687,10 +711,11 @@ def psql_api(query: str) -> list[tuple[str, int, Decimal]]:
         query: SQL that gives unit, active employees and total FTE.
 
     Returns:
-        One tuple per result row.
+        One tuple per result row, with None for an empty field.
     """
-    if not _pgpassword_passes():
-        pytest.fail("docker compose exec -e PGPASSWORD does not pass the value into the container")
+    problem = _pgpassword_problem()
+    if problem is not None:
+        pytest.fail(problem)
     secrets = _secret_env()
     conninfo = f"host=cube port={SQL_API_PORT} user={secrets['CUBE_SPIKE_SQL_USER']} dbname={SQL_API_DATABASE}"
     output = compose(
@@ -698,7 +723,7 @@ def psql_api(query: str) -> list[tuple[str, int, Decimal]]:
         env={"PGPASSWORD": secrets["CUBE_SPIKE_SQL_PASSWORD"]},
     )  # fmt: skip
     rows = (line.split(",") for line in output.splitlines() if line.strip())
-    return [(unit, int(count), Decimal(fte)) for unit, count, fte in rows]
+    return [(unit, int(count) if count else None, Decimal(fte) if fte else None) for unit, count, fte in rows]
 
 
 @pytest.fixture(scope="module", params=WORKING_ROUTES)
@@ -720,12 +745,14 @@ def _root_unit(lake: SpikeTables) -> str:
 
 def _total_rows(query: str) -> dict[str, UnitFigures]:
     """Run a query without a unit group and key its one row as the total."""
-    return cube_rows((TOTAL_KEY, count, fte) for count, fte in sql_api(query))
+    return cube_rows(
+        (TOTAL_KEY, count, fte) for count, fte in cast("list[tuple[int | None, float | None]]", sql_api(query))
+    )
 
 
 def test_units_equal_platinum(cube_route: str) -> None:
     """MEASURE per unit gives the platinum figures for all 21 units."""
-    assert compare_figures(read_platinum(), cube_rows(sql_api(WORKFORCE_QUERY))) == []
+    assert compare_figures(read_platinum(), cube_rows(sql_unit_rows(WORKFORCE_QUERY))) == []
 
 
 def test_total_equals_root(cube_route: str, lake: SpikeTables) -> None:
@@ -743,14 +770,14 @@ def test_join_counts_once(cube_route: str, lake: SpikeTables) -> None:
 
 def test_aggregates_equal_measure(cube_route: str) -> None:
     """COUNT(DISTINCT) and SUM give the same rows as MEASURE."""
-    measured = cube_rows(sql_api(WORKFORCE_QUERY))
+    measured = cube_rows(sql_unit_rows(WORKFORCE_QUERY))
     assert measured
-    assert compare_figures(measured, cube_rows(sql_api(AGGREGATE_QUERY))) == []
+    assert compare_figures(measured, cube_rows(sql_unit_rows(AGGREGATE_QUERY))) == []
 
 
 def test_psql_equals_psycopg2(cube_route: str) -> None:
     """Psql in the Postgres container gives the same rows as psycopg2."""
-    measured = cube_rows(sql_api(WORKFORCE_QUERY))
+    measured = cube_rows(sql_unit_rows(WORKFORCE_QUERY))
     assert measured
     assert compare_figures(measured, cube_rows(psql_api(WORKFORCE_QUERY))) == []
 
@@ -765,3 +792,121 @@ def test_wrong_password_refused(cube_route: str) -> None:
     """The SQL API refuses a wrong password."""
     with pytest.raises(psycopg2.OperationalError):
         sql_api("SELECT 1", password=WRONG_SQL_PASSWORD)
+
+
+REST_S = 60
+LOAD_QUERIES = 100
+CONCURRENT_QUERIES = 10
+SAMPLE_INTERVAL_S = 1.0
+CGROUP_DIR = "/sys/fs/cgroup"
+MEM_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "kB": 1000, "MB": 1000**2, "GB": 1000**3}
+
+
+class MemoryReading(NamedTuple):
+    """Memory of the cube container at one moment."""
+
+    moment: str
+    current_bytes: int | None
+    peak_bytes: int | None
+    docker_stats: str
+
+
+def _cgroup_bytes(name: str) -> int | None:
+    """Read a cgroup file in the cube container; None when it is missing or not a number."""
+    result = compose_result("exec", "-T", "cube", "cat", f"{CGROUP_DIR}/{name}")
+    text = result.stdout.strip()
+    return int(text) if result.returncode == 0 and text.isdigit() else None
+
+
+def _docker_stats() -> str:
+    """Read the MemUsage text of the cube container from docker stats."""
+    container = compose("ps", "-q", "cube").strip()
+    result = subprocess.run(  # noqa: S603
+        [DOCKER or "docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    if result.returncode != 0:
+        pytest.fail(mask_secrets(f"docker stats exited {result.returncode}: {result.stderr.strip()}"))
+    return result.stdout.strip()
+
+
+def _stats_bytes(usage: str) -> int:
+    """Turn the used part of a docker stats MemUsage text, such as '12.5MiB / 1GiB', into bytes."""
+    used = usage.split("/", 1)[0].strip()
+    unit = used.lstrip("0123456789.")
+    return int(float(used.removesuffix(unit)) * MEM_UNITS[unit])
+
+
+def read_memory(moment: str) -> MemoryReading:
+    """Read memory.current, memory.peak and docker stats of the cube container.
+
+    Args:
+        moment: Name of the moment of the reading.
+
+    Returns:
+        The reading, with None for a cgroup file that is missing or not readable.
+    """
+    return MemoryReading(moment, _cgroup_bytes("memory.current"), _cgroup_bytes("memory.peak"), _docker_stats())
+
+
+def _memory_query(number: int, units: list[str]) -> str:
+    """Give WORKFORCE_QUERY a unit filter and a limit, so the Cube cache does not answer every query."""
+    unit = units[number % len(units)]
+    return WORKFORCE_QUERY.replace(" GROUP BY", f" WHERE org_unit_id = '{unit}' GROUP BY") + f" LIMIT {number}"
+
+
+def _log_reading(route: str, reading: MemoryReading) -> None:
+    logger.info(
+        "memory %s %s: current=%s peak=%s stats=%s",
+        route, reading.moment, reading.current_bytes, reading.peak_bytes, reading.docker_stats,
+    )  # fmt: skip
+
+
+def _sample_stats(stop: threading.Event, samples: list[str]) -> None:
+    """Add a docker stats text to samples every second until stop is set."""
+    while not stop.wait(SAMPLE_INTERVAL_S):
+        samples.append(_docker_stats())
+
+
+def measure_memory(route: str) -> list[MemoryReading]:
+    """Measure the memory of a fresh cube container at rest, after one query and after load.
+
+    Args:
+        route: a2 or b.
+
+    Returns:
+        The three readings, in that order.
+    """
+    start_cube(route, expect_attach=True)
+    units = sorted(read_platinum())
+    time.sleep(REST_S)
+    readings = [read_memory("rust")]
+    sql_api(WORKFORCE_QUERY)
+    readings.append(read_memory("na eerste query"))
+    samples: list[str] = []
+    stop = threading.Event()
+    sampler = threading.Thread(target=_sample_stats, args=(stop, samples))
+    sampler.start()
+    try:
+        for number in range(1, LOAD_QUERIES + 1):
+            sql_api(_memory_query(number, units))
+        with ThreadPoolExecutor(max_workers=CONCURRENT_QUERIES) as pool:
+            batch = range(LOAD_QUERIES + 1, LOAD_QUERIES + CONCURRENT_QUERIES + 1)
+            list(pool.map(sql_api, (_memory_query(number, units) for number in batch)))
+    finally:
+        stop.set()
+        sampler.join()
+    readings.append(read_memory("na belasting"))
+    for reading in readings:
+        _log_reading(route, reading)
+    if readings[-1].peak_bytes is None and samples:
+        logger.info("memory %s highest docker stats during load: %s", route, max(samples, key=_stats_bytes))
+    return readings
+
+
+@pytest.mark.parametrize("route", WORKING_ROUTES)
+def test_memory_three_readings(lake: SpikeTables, route: str) -> None:
+    """Rest, first query and load give three readings with a value."""
+    readings = measure_memory(route)
+    assert [r.moment for r in readings] == ["rust", "na eerste query", "na belasting"]
+    assert all(r.current_bytes or r.docker_stats for r in readings)
