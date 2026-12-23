@@ -96,11 +96,11 @@ zitadel:
             mountPath: /db-ssl-ca-crt
             readOnly: true
 
-# Dagster reads the host and TLS settings of its instance from postgresql, and mounts the CA itself.
 api:
   # The NetworkPolicy of the private Traefik layer closes the read-write webserver, and the HHs API only queries Dagster.
   dagsterReadOnlyWebserver: true
 
+# Dagster reads the host and TLS settings of its instance from postgresql, and mounts the CA itself.
 dagster:
   postgresql:
     postgresqlParams:
