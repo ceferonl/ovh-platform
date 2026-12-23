@@ -11,6 +11,14 @@ resource "helm_release" "flux" {
   repository       = "https://fluxcd-community.github.io/helm-charts"
   chart            = "flux2"
   version          = var.flux_version
+
+  # The upstream source-controller manifest sets TUF_ROOT, the community chart does not.
+  # Cosign keyless verification writes its trusted root there, and only /tmp is writable.
+  values = [yamlencode({
+    sourceController = {
+      extraEnv = [{ name = "TUF_ROOT", value = "/tmp/.sigstore" }]
+    }
+  })]
 }
 
 resource "helm_release" "sync" {

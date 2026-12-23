@@ -98,10 +98,10 @@ def test_okms_secrets_skips_opentofu_secrets() -> None:
 
 
 def test_flux_module_points_at_leaf() -> None:
-    """The flux module plans the leaf path, the token Secret and rejects a non-leaf path."""
+    """The flux module plans the leaf path, the token Secret, TUF_ROOT and rejects a non-leaf path."""
     result = run_module_tests("flux")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b4 passed\b", result.stdout)
+    assert re.search(r"\b5 passed\b", result.stdout)
 
 
 @pytest.mark.parametrize("env", ENVS)
