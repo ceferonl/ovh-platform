@@ -119,8 +119,10 @@ Hij staat niet in `pad-d/envs/dev`, want dan raakt een nodewissel van dev de sta
 | `ovh_cloud_loadbalancer_pool_member` | één per node van dev, op poort `30444` |
 
 `max_retries_down = 3` voorkomt een blijvend verschil in het plan, zoals #246 bij de publieke load balancer zag.
-De root heeft een eigen precondition die faalt als `mesh_router_private_ip` leeg is.
+De root heeft een eigen precondition die een apply stopt als `mesh_router_private_ip` ontbreekt.
 Zonder dat adres zou de listener open staan voor het hele netwerk.
+OpenTofu bewaart een output met waarde `null` niet in de state, dus de root leest hem met `try(..., null)`.
+`ops-lb-down` werkt ook zonder mesh-router, want anders blokkeert een uitgezette router het afbreken *(eigen keuze na spec-review, r1-f6)*.
 
 **Invoer uit de state van andere roots.**
 
@@ -137,15 +139,15 @@ Het project-ID van demo komt uit `TF_VAR_integration_service_name`, de key die #
 
 - `just ops-lb-apply dev` past een gecontroleerd plan toe, via `_ovhcloud-guarded-apply`.
 - `just ops-lb-down dev` verwijdert de load balancer.
-- `just padd-down dev` stopt vóór elke wijziging zolang de state `ops-lb/dev.tfstate` resources heeft. De load balancer staat op het netwerk van demo, en die run breekt dat netwerk af. `just padc-down dev` stopt al zolang pad D resources heeft, dus die volgorde volgt vanzelf.
-- `just padd-netcheck dev` zoekt de NodePort nu bij een Service van type `LoadBalancer` (`Justfile:975`). Dat wordt de Service `srdp-traefik-private`, ongeacht het type. Een ontbrekende NodePort wordt een fout, zoals de TODO in het recept vraagt. Het recept test ook de node waarop de Traefik-pod draait. Nu neemt het de eerste node (`Justfile:972`), en die geeft met `Local` ook zonder NetworkPolicy een time-out.
+- `just padd-down dev` stopt vóór elke wijziging zolang de state `ops-lb/dev.tfstate` resources heeft. De load balancer staat op het netwerk van demo, en die run breekt dat netwerk af. De controle leest de state met het APPLY-account, want de S3-sleutel van het plan-account mag alleen bij de state van pad C en pad D (`deploy/opentofu/ovhcloud/pad-c/access/main.tf:76-104`). Zij draait alleen voor een omgeving met een root in `ops-lb/envs/`, en een ontbrekende of lege state telt als geen load balancer *(eigen keuze na spec-review, r1-f4)*. `just padc-down dev` stopt al zolang pad D resources heeft, dus die volgorde volgt vanzelf.
+- `just padd-netcheck dev` zoekt de NodePort nu bij een Service van type `LoadBalancer` (`Justfile:975`). Dat wordt de Service `srdp-traefik-private`, ongeacht het type. Een ontbrekende NodePort wordt een fout zodra de namespace `traefik-private` bestaat, en blijft tot dan een overgeslagen controle. Zo blijft het recept groen voor #246, dat vóór deze live run draait, en voor stage en prod *(eigen keuze na spec-review, r1-f2)*. Het recept test ook de node waarop de Traefik-pod draait. Nu neemt het de eerste node (`Justfile:972`), en die geeft met `Local` ook zonder NetworkPolicy een time-out.
 
 ## Rechten
 
 `pad-c/access` krijgt een aparte policy `srdp-hhs-dev-apply-ops-lb`.
 Zij geeft het apply-account van dev in `srdp-hhs-demo` alleen de acties voor load balancers, listeners, pools en leden.
-Zij bestaat alleen als `integration_service_name` is gezet, dus alleen in dev.
-Een aparte policy maakt het verwijderen in #278 eenvoudig.
+Zij heeft een eigen schakelaar, `TF_VAR_ops_lb_access=true` in `~/.config/srdp-hhs/ovhcloud-dev.secrets`, die standaard uit staat en ook `integration_service_name` uit #275 vraagt.
+Zo gaat het recht weg zonder de rechten van het integratiecluster te raken *(eigen keuze na spec-review, r1-f3)*.
 
 De bouwer stelt de lijst vast zoals #275 dat doet, uit de IAM-referentie van OVHcloud en de API-paden in de broncode van de provider.
 Een actie zonder bron komt er niet in, en `publicCloudProject:apiovh:*` ook niet.
@@ -155,6 +157,7 @@ Er is dus geen `just ops-lb-plan`, en `ops-lb-apply` toont het plan zelf.
 
 `just padc-access dev` zet de policy, met het tijdelijk uitgebreide account `srdp-hhs-admin-tijdelijk`.
 Dat account verloopt op 2026-12-29 om 22:47 UTC.
+Zetten of weghalen na die datum vraagt een nieuw akkoord van de maintainer op een admin-account.
 De ADR-tabel "Access to demo" krijgt een regel voor dit recht.
 
 ## GitOps
@@ -188,8 +191,8 @@ Na elke wijziging van de nodes van dev draait de operator twee recepten.
 2. `just ops-lb-apply dev` werkt de leden in demo bij.
 
 Stap 1 is nu al verplicht na een nodewissel (`docs/06-deployment.md`).
-Tussen de wissel en stap 2 kan de operator-route weg zijn.
-De publieke route heeft daar geen last van.
+De publieke route is hersteld na stap 1, en de operator-route na stap 2.
+Na een MKS-upgrade zijn alle oude nodes weg, en dan liggen beide routes plat tot die stappen.
 Een nieuwe mesh-router heeft een ander adres, en vraagt dezelfde twee stappen.
 
 ## Volgorde van de live run
@@ -202,10 +205,16 @@ De code staat dan op `main`, behalve de regel `ops` in de leaf van dev.
 4. `just padd-apply dev`, voor de nieuwe outputs. Het plan toont alleen outputs.
 5. `just ops-lb-apply dev`.
 6. `just padc-secrets dev`, en daarna het hub-plan. Toont dat een ander adres, dan volgt `just padc-hub-apply` met het tijdelijke hub-account, tot en met 29 december.
-7. Merge `ops` in de leaf, met de chart-pin die de klassenfilters bevat. Draai daarna `just padc-oidc dev`.
-8. Verzamel het bewijs hieronder.
+7. Breng een chart uit met de klassenfilters van #297. De nieuwste tag, `hhs-v0.1.0-rc.6`, bevat ze niet, en dev staat nog op rc.5 (`deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml:7`).
+8. Merge alleen de nieuwe chart-pin. Controleer dat de publieke Traefik en de API met de nieuwe versie draaien, en dat de argumenten van Traefik het klassenfilter `srdp-traefik` bevatten.
+9. Merge daarna pas `ops` in de leaf, en draai `just padc-oidc dev`.
+10. Verzamel het bewijs hieronder.
 
-De PR met de code heeft `Refs #236`, en de PR met de leaf en het bewijs sluit het issue.
+Stap 8 en 9 zijn aparte merges *(eigen keuze na spec-review, r1-f1)*.
+Komt `ops` tegelijk met de pin, dan kan de publieke Traefik de read-write Dagster op internet tonen zolang de oude versie nog draait.
+Flux beschermt daar niet tegen, want de HelmRelease wacht niet op de pods (`deploy/gitops/srdp/base/helmrelease.yaml:18,22`).
+
+De PR's met de code en met de pin hebben `Refs #236`, en de PR met `ops` en het bewijs sluit het issue.
 
 ## Bewijs
 
@@ -219,21 +228,26 @@ De hostnamen gebruiken `demo-platform.eu` tot de overstap in #171.
 | Een pod van dev naar `10.10.15.253:443` | time-out, door `allowed_cidrs` |
 | Een pod van dev naar poort 30444 op de node met Traefik | time-out, door de NetworkPolicy |
 | `just padd-netcheck dev` | groen, met de NodePort-controle erbij |
-| De node met de Traefik-pod vervangen, dan de twee stappen | Dagster opent weer over de mesh |
+| Een node van dev vervangen, dan de twee stappen | de leden van de pool zijn gelijk aan de adressen van de nodes, en Dagster opent over de mesh met de Traefik-pod op de nieuwe node |
 
 De twee tests vanaf een pod van dev meten elk één laag.
 Slaagt de verbinding daar, dan is die laag niet dicht, ook als de login werkt.
+Bij de nodewissel moet de Traefik-pod op de nieuwe node staan.
+Dev heeft twee nodes, dus anders werkt de route al via de overgebleven node en bewijst de test niets *(eigen keuze na spec-review, r1-f5)*.
 
 **Offline, per PR.**
 
-- `tofu test` op de nieuwe root dekt het project, het adres, de poort, `allowed_cidrs` en de fout zonder mesh-router.
-- `tofu test` op `pad-c/access` dekt de letterlijke actielijst, en geen policy zonder `integration_service_name`.
+- `tofu test` op de nieuwe root dekt het project, het adres, de poort, `allowed_cidrs`, de fout zonder mesh-router en een destroy zonder mesh-router.
+- `tofu test` op `pad-c/access` dekt de letterlijke actielijst, en geen policy zonder `ops_lb_access`, terwijl de policies van #275 dan blijven staan.
 - `tests/deploy/test_gitops.py` rendert de dev-variant van de Service en de NetworkPolicy. Stage en prod houden de bestaande tests, en `test_leaf_apps_without_ops` geldt daarna alleen nog voor stage en prod.
-- Een test op de recepten toont dat `padd-down dev` stopt zolang de load balancer bestaat.
+- Een test op de recepten toont dat `padd-down dev` stopt zolang de load balancer bestaat, dat de controle het APPLY-account gebruikt, en dat `padd-down stage` geen controle doet.
 
 ## Terugdraaien
 
-Haal `ops` uit de leaf, draai `just ops-lb-down dev`, en verwijder de policy met `just padc-access dev`.
+1. Haal `ops` uit de leaf.
+2. Draai `just ops-lb-down dev`.
+3. Zet `TF_VAR_ops_lb_access` uit en draai `just padc-access dev`. Het plan toont dan alleen de verwijderde policy.
+
 De publieke Traefik en het integratiecluster merken daar niets van.
 #278 volgt dezelfde weg, en verwijdert ook de root, de recepten, de patch in de leaf en de key `ops-lb-source-cidr`.
 
