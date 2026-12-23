@@ -48,7 +48,7 @@ Elke volgende stap kost een week of minder.
 
 ## Resultaat
 
-De instelling krijgt het ingevulde exitplan volgens het sjabloon voor het exitplan.
+De instelling krijgt het ingevulde exitplan volgens het [sjabloon voor het exitplan](exitplan-sjabloon.md).
 Het plan zegt wat werkt, wat een omweg vraagt, wat faalt en wat een volledige overstap aan werk kost.
 Daarbij komt de opruimstap voor de testomgeving.
 
@@ -80,4 +80,4 @@ De kolom "Ontbreekt" noemt wat nog niet bestaat.
 | 2 | De HR-keten met DuckLake op S3 op het OVHcloud-cluster van pad B, met `prod-apply` en `prod-uninstall` als opbouw en opruimstap ([ADR 0020](../adr/0020-ovhcloud-reference-deployment.md#hr-chain-of-path-a-on-the-cluster-of-path-b), #149). Entra als IdP achter Zitadel op dev van pad C ([Zitadel en Entra](../reference/zitadel-entra.md)) | Een koppeling van een Azure-bron naar SRDP, en een opslagbackend voor Azure Blob |
 | 3 | Checks binnen één omgeving (`hhs-check-orchestration` in het [Beelink-runbook](../demo/beelink-runbook.md), `hhs-check-lineage` in het [draaiboek](../demo/draaiboek.md)) en DuckLake time travel (#145, [keuzes nu en later](../reference/keuzes-nu-en-later.md)) | Een vergelijking van de uitkomsten van twee omgevingen |
 | 4 | Een PostgreSQL-back-up per CronJob in de chart, beschreven, niet getest ([implementatie](../06-deployment.md#backup-and-recovery)) | Een geteste herstelrun. De demo heeft geen back-up en herstel ([draaiboek](../demo/draaiboek.md)) |
-| 5 | Het formulier voor de uitkomst van een demo-doorloop, beschreven, niet getest als exitplan ([draaiboek](../demo/draaiboek.md#formulier-voor-de-uitkomst)) | Een ingevuld exitplan. Het sjabloon voor het exitplan hoort bij deze dienst |
+| 5 | Het formulier voor de uitkomst van een demo-doorloop, beschreven, niet getest als exitplan ([draaiboek](../demo/draaiboek.md#formulier-voor-de-uitkomst)) | Een ingevuld exitplan. Het [sjabloon voor het exitplan](exitplan-sjabloon.md) hoort bij deze dienst |

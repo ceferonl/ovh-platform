@@ -7,6 +7,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVICE = REPO_ROOT / "docs" / "aanbod" / "exit-test.md"
+TEMPLATE = REPO_ROOT / "docs" / "aanbod" / "exitplan-sjabloon.md"
 
 SERVICE_SECTIONS: tuple[str, ...] = (
     "Doel",
@@ -20,6 +21,17 @@ SERVICE_SECTIONS: tuple[str, ...] = (
     "Waar een migratie begint",
     "Wat de demo al dekt per stap",
 )
+TEMPLATE_SECTIONS: tuple[str, ...] = (
+    "Gegevens van de test",
+    "De dataketen",
+    "Geplande exit",
+    "Verstoring",
+    "Back-up buiten de cloud",
+    "Uitkomst",
+    "Wat een volledige overstap kost",
+    "Opruimen",
+)
+OUTCOME_COLUMNS: tuple[str, ...] = ("Werkt", "Omweg", "Faalt")
 APPROACH_STEPS: tuple[str, ...] = ("1", "2", "3", "4", "5")
 COVERAGE_SECTION = "Wat de demo al dekt per stap"
 BACKUP_STEP = "4"
@@ -90,7 +102,26 @@ def test_coverage_names_gaps() -> None:
     assert BACKUP_PHRASE in backup[1]
 
 
-@pytest.mark.parametrize("page", [SERVICE])
+@pytest.mark.parametrize("page", [SERVICE, TEMPLATE])
 def test_no_prices(page: Path) -> None:
     """No page under docs/aanbod/ matches PRICE_PATTERN."""
     assert not PRICE_PATTERN.search(_text(page))
+
+
+def test_template_sections() -> None:
+    """The exit plan template has every required section, in this order."""
+    assert [s for s in _sections(_text(TEMPLATE)) if s in TEMPLATE_SECTIONS] == list(TEMPLATE_SECTIONS)
+
+
+def test_template_outcome_columns() -> None:
+    """The outcome table has the columns Werkt, Omweg and Faalt."""
+    body = _section_body(_text(TEMPLATE), "Uitkomst")
+    header = next(line for line in body.splitlines() if line.startswith("|"))
+    columns = [cell.strip() for cell in header.strip().strip("|").split("|")]
+    assert all(column in columns for column in OUTCOME_COLUMNS)
+
+
+def test_service_links_template() -> None:
+    """The service page links to the exit plan template, and the target exists."""
+    assert "](exitplan-sjabloon.md)" in _text(SERVICE)
+    assert TEMPLATE.is_file()
