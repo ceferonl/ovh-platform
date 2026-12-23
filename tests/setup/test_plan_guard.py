@@ -1,11 +1,14 @@
 """Tests for the plan guard that stops a false re-create in a saved plan."""
 
+import ast
 import json
 import logging
+import sys
 from pathlib import Path
 
 import pytest
 
+from srdp.setup import plan_guard
 from srdp.setup.plan_guard import (
     Finding,
     ResourceChange,
@@ -133,3 +136,17 @@ def test_main_exit_codes(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> No
     assert main([str(state), str(plan), RETRY, PREFIX]) == 2
     assert main([str(state), str(tmp_path / "missing"), RETRY, PREFIX]) == 2
     assert main([str(state), str(plan), RETRY]) == 2
+
+
+def test_guard_source_is_stdlib_py311() -> None:
+    """The guard parses as Python 3.11 and imports only the stdlib."""
+    source = Path(plan_guard.__file__).read_text()
+    tree = ast.parse(source, feature_version=(3, 11))
+    roots = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            roots |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0
+            roots.add((node.module or "").split(".")[0])
+    assert roots <= set(sys.stdlib_module_names)

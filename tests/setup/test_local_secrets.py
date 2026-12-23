@@ -823,11 +823,25 @@ def test_hhs_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: pyt
     kind = _KindHhs(monkeypatch, None)
     accounts = tmp_path / "hhs-padc-dev-accounts"
 
-    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts)
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, None)
 
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
     assert kind.applied[0]["data"] == {"project-id": "p1"}
     assert "secret" not in str(kind.applied[0]).lower().replace("srdp-hhs-oeapi", "")
+
+
+def test_hhs_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A known Entra user gets hr-reader through the shared step, and a rerun writes nothing."""
+    kind = _KindHhs(monkeypatch, None)
+    kind.zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
+    accounts = tmp_path / "hhs-padc-dev-accounts"
+
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    assert kind.zitadel.grants["e1"] == ["hr-reader"]
+
+    kind.zitadel.writes.clear()
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    assert kind.zitadel.writes == []
 
 
 OM_ROUTES = (
@@ -986,6 +1000,19 @@ def test_om_cli_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     assert (tmp_path / ".config/srdp-hhs/openmetadata.secrets").exists()
     assert not (work / "~").exists()
+
+
+def test_zitadel_admin_api_uses_admin_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The admin caller targets the admin/v1 service on auth.<domain>."""
+    seen: list[tuple[str, str, str]] = []
+
+    def fake_api(base: str, token: str, service: str) -> str:
+        seen.append((base, token, service))
+        return "caller"
+
+    monkeypatch.setattr(local_secrets, "_zitadel_api", fake_api)
+    assert local_secrets.zitadel_admin_api("dev.example", "pat") == "caller"
+    assert seen == [("https://auth.dev.example", "pat", "admin/v1")]
 
 
 def _ingress_json(*hosts: str) -> str:

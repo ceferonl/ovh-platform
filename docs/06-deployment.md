@@ -316,6 +316,8 @@ Run the recipes in this order.
 4. Run `just padc-plan <env>`.
 5. Run `just padc-apply <env>`.
 6. Run `just padc-secrets <env>`.
+   Before it, create `~/.config/srdp-hhs/entra.secrets` and `~/.config/srdp-hhs/entra-user.secrets`, as [the Entra reference](reference/zitadel-entra.md) describes.
+   The recipe stops when a file or a key is missing.
    Run it again after every apply that changes one of the values of the output `okms_secrets`.
 7. Run `just padc-use-kubeconfig <env>`.
 
@@ -326,7 +328,7 @@ Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
 The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
 The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
-The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu and the DNS key in Secret Manager.
+The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu, the DNS key and the Entra values of `srdp-entra` in Secret Manager.
 It keeps a generated value that already exists, and it replaces the DNS key.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
 The section [Build and remove an environment](#pad-c-build-and-remove-an-environment) gives the recipes that run these steps in order.
@@ -364,6 +366,7 @@ The recipe does these steps.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
 5. It runs `just padc-oidc <env>`, which creates the OIDC client of oauth2-proxy in Zitadel.
+   It also sets the identity provider Microsoft and gives the Entra user `hr-demo` the role `hr-reader`.
 6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, which comes with #117.
 
 The recipe stops when the hub plan has changes.
@@ -612,8 +615,10 @@ They come back after the next `just padc-apply <env>`.
 A full plan can show any object as deleted and created again, such as the bucket `ovh_cloud_storage_object_bucket.ducklake` or the S3 key `ducklake_writer`.
 The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
 An apply of such a plan tries to create the object again.
-So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>` and `just padc-hub-apply` stop with an error that names the object.
+So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>`, `just padc-hub-apply`, `just padc-access <env>`, `just padc-bootstrap <env>` and `just prod-bootstrap` stop with an error that names the object.
+An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports `padc-run: the plan of <env> creates an object that is already in the state, or deletes protected storage (#261).`
 Run the recipe again, because the next plan usually has no such change.
+For Atlantis, comment `atlantis plan` and then `atlantis apply`.
 Never run `tofu apply` without the recipe.
 
 **Recover a falsely deleted object.**
@@ -626,6 +631,9 @@ Do these steps. They are not tested live.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
+   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
+   - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
+   - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
    For the hub, run `just padc-hub-plan` before each new `just padc-hub-apply`, because the saved hub plan is stale after `state rm`.
 

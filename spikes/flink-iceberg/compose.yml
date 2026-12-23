@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #247: CDC events from Kafka to Iceberg with Flink SQL.
+# A separate Compose project: it never touches the shared SRDP stack.
+# Start it through `just spike-flink-run`, which passes ~/.config/srdp-hhs/flink-spike.secrets.
+name: srdp-flink-spike
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_ENCRYPTION_KEY: ${FLINK_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:?}
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://spike:${FLINK_SPIKE_PG_PASSWORD:?}@db:5432/lakekeeper
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://spike:${FLINK_SPIKE_PG_PASSWORD:?}@db:5432/lakekeeper
+  RUST_LOG: warn
+
+x-flink: &flink
+  <<: *hardened
+  build: ./flink
+  image: srdp-flink-spike/flink:dev
+  environment:
+    JOB_MANAGER_RPC_ADDRESS: jobmanager
+    # S3FileIO reads its key from the AWS variables, so no SQL file holds a key.
+    AWS_ACCESS_KEY_ID: ${FLINK_SPIKE_S3_ACCESS_KEY_ID:?}
+    AWS_SECRET_ACCESS_KEY: ${FLINK_SPIKE_S3_SECRET_ACCESS_KEY:?}
+    AWS_REGION: local-01
+    FLINK_PROPERTIES: |
+      jobmanager.bind-host: 0.0.0.0
+      jobmanager.memory.process.size: 1024m
+      taskmanager.bind-host: 0.0.0.0
+      taskmanager.host: taskmanager
+      taskmanager.memory.process.size: 2048m
+      taskmanager.numberOfTaskSlots: 2
+      rest.address: jobmanager
+      rest.bind-address: 0.0.0.0
+      state.backend.type: rocksdb
+      execution.checkpointing.interval: 1s
+      execution.checkpointing.dir: file:///checkpoints
+      execution.job-status-changed-listeners: io.openlineage.flink.listener.OpenLineageJobStatusChangedListenerFactory
+      openlineage.transport.type: http
+      openlineage.transport.url: http://marquez:5000
+      openlineage.dataset.namespaceResolvers.lakekeeper.type: pattern
+      openlineage.dataset.namespaceResolvers.lakekeeper.regex: ^$$
+  volumes:
+    - checkpoints:/checkpoints
+
+services:
+  hr-source:
+    image: docker.io/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    command: ["postgres", "-c", "wal_level=logical"]
+    environment:
+      POSTGRES_USER: hr
+      POSTGRES_DB: hr
+      POSTGRES_PASSWORD: ${FLINK_SPIKE_PG_PASSWORD:?}
+    volumes:
+      - ./sql/source.sql:/docker-entrypoint-initdb.d/source.sql:ro,z
+    healthcheck: &pg-health
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h 127.0.0.1"]
+      interval: 2s
+      retries: 30
+
+  kafka:
+    <<: *hardened
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    tmpfs: [/tmp]
+    environment:
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_NODE_ID: "1"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_LOG_DIRS: /opt/kafka/logs
+      KAFKA_HEAP_OPTS: -Xmx256m -Xms256m
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+      KAFKA_GC_LOG_OPTS: -Xlog:disable -Xlog:all=warning:stderr
+    volumes:
+      - kafka-data:/opt/kafka/logs
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  # Debezium on the Kafka Connect image of the demo, with the settings that Flink needs.
+  connect:
+    <<: *hardened
+    build: ../../deploy/docker/hhs-kafka-connect
+    image: srdp-flink-spike/connect:dev
+    entrypoint: ["bash", "/spike/connect.sh"]
+    tmpfs: [/tmp]
+    environment:
+      HR_SOURCE_PASSWORD: ${FLINK_SPIKE_PG_PASSWORD:?}
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms256m
+    volumes:
+      - ./connect.sh:/spike/connect.sh:ro,z
+    healthcheck:
+      test: ["CMD", "bash", "/usr/local/lib/hhs-kafka-connect/health.sh"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      hr-source:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # Holds the databases of Lakekeeper and Marquez.
+  db:
+    image: docker.io/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      POSTGRES_USER: spike
+      POSTGRES_DB: lakekeeper
+      POSTGRES_PASSWORD: ${FLINK_SPIKE_PG_PASSWORD:?}
+    volumes:
+      - ./sql/marquez-db.sql:/docker-entrypoint-initdb.d/marquez-db.sql:ro,z
+    healthcheck: *pg-health
+
+  migrate:
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      retries: 30
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  silo:
+    image: docker.io/pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:885275e0f42acfdf80304c577d2e46c2c3978a276619d60b9eedd7486f104b30
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${FLINK_SPIKE_S3_ACCESS_KEY_ID:?}
+      MINIO_ROOT_PASSWORD: ${FLINK_SPIKE_S3_SECRET_ACCESS_KEY:?}
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      retries: 30
+
+  marquez:
+    <<: *hardened
+    image: docker.io/marquezproject/marquez:0.51.1@sha256:0721c976cff17d8b14f7949d85d6dac9c7ea37cb9fe857caa19833730fcb1a50
+    user: "65532:65532"
+    tmpfs: [/tmp]
+    environment:
+      MARQUEZ_CONFIG: /etc/marquez/marquez.yml
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      MARQUEZ_DB_PASSWORD: ${FLINK_SPIKE_PG_PASSWORD:?}
+    volumes:
+      - ./marquez.yml:/etc/marquez/marquez.yml:ro,z
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/5000"]
+      interval: 3s
+      retries: 40
+    depends_on:
+      db:
+        condition: service_healthy
+
+  jobmanager:
+    <<: *flink
+    command: ["jobmanager"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8081"]
+      interval: 2s
+      retries: 60
+
+  taskmanager:
+    <<: *flink
+    command: ["taskmanager"]
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+
+  # One-shot SQL client. Usage: docker compose run --rm submit /sql/<file>.sql
+  submit:
+    <<: *flink
+    profiles: [run]
+    entrypoint: ["/docker-entrypoint.sh", "/opt/flink/bin/sql-client.sh", "-i", "/sql/catalog.sql", "-f"]
+    volumes:
+      - ./sql:/sql:ro,z
+
+  runner:
+    <<: *hardened
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: [run]
+    # The repo is mounted read-only without a new SELinux label.
+    security_opt: ["no-new-privileges:true", "label=disable"]
+    working_dir: /repo
+    environment:
+      UV_PROJECT_ENVIRONMENT: /cache/venv
+      UV_CACHE_DIR: /cache/uv
+      UV_LINK_MODE: copy
+      HOME: /cache
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /repo/src:/repo/projects/hhs-hr/src:/repo/spikes/flink-iceberg/runner
+      HR_SOURCE_PASSWORD: ${FLINK_SPIKE_PG_PASSWORD:?}
+      S3_ACCESS_KEY_ID: ${FLINK_SPIKE_S3_ACCESS_KEY_ID:?}
+      S3_SECRET_ACCESS_KEY: ${FLINK_SPIKE_S3_SECRET_ACCESS_KEY:?}
+    volumes:
+      - ../../src:/repo/src:ro
+      - ../../projects:/repo/projects:ro
+      - ../../pyproject.toml:/repo/pyproject.toml:ro
+      - ../../uv.lock:/repo/uv.lock:ro
+      - ../../README.md:/repo/README.md:ro
+      - .:/repo/spikes/flink-iceberg:ro
+      - runner-cache:/cache
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra openlineage
+        && exec /cache/venv/bin/python spikes/flink-iceberg/runner/spike.py "$$@"
+      - spike
+
+volumes:
+  kafka-data:
+  checkpoints:
+  runner-cache:

@@ -18,6 +18,7 @@ from srdp.setup import okms_secrets
 from srdp.setup.local_secrets import load_secrets
 from srdp.setup.okms_secrets import (
     DNS_PATH,
+    ENTRA_PATH,
     OPTIONAL_TOFU_PATHS,
     REQUIRED_TOFU_PATHS,
     SKIPPED_KEYS,
@@ -28,6 +29,7 @@ from srdp.setup.okms_secrets import (
     platform_secrets,
     put_data,
     read_dns_key,
+    read_entra_files,
     read_tofu_secrets,
     run,
     sync_platform_secrets,
@@ -38,6 +40,8 @@ OKMS_ID = "okms-test-id"
 TOKEN = "test-token"  # noqa: S105
 SKIPPED_PATHS = {f"srdp/{secret}" for secret in SKIPPED_SECRETS}
 DNS_KEY = {"client-id": "dns-id-x", "client-secret": "dns-secret-x"}
+ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-demo-user": "hr-demo@tenant.test"}
+FILES = {DNS_PATH: DNS_KEY, ENTRA_PATH: ENTRA}
 WRITES = {"create", "update"}
 TOFU: dict[str, dict[str, object]] = {
     "srdp/srdp-postgres": {"password": "tofu-pw", "username": "avnadmin", "host": "pg.example.test"},
@@ -148,12 +152,12 @@ def test_skipped_paths_are_never_touched() -> None:
     assert {"client-id", "client-secret"}.isdisjoint(store.data["srdp/srdp-oauth2-proxy"])
 
 
-@pytest.mark.parametrize("fail_on", ["srdp/srdp-oauth2-proxy", DNS_PATH, "srdp/postgres-ca"])
+@pytest.mark.parametrize("fail_on", ["srdp/srdp-oauth2-proxy", DNS_PATH, ENTRA_PATH, "srdp/postgres-ca"])
 def test_read_error_writes_nothing(fail_on: str) -> None:
     """A failing read on a platform, OpenTofu or DNS path stops run before any write."""
     store = FakeStore({}, fail_on=fail_on)
     with pytest.raises(urllib.error.HTTPError):
-        run(store, load_secrets(), DNS_KEY, TOFU)
+        run(store, load_secrets(), FILES, TOFU)
     assert not store.writes()
 
 
@@ -268,7 +272,7 @@ def test_fetch_token_uses_client_credentials(fake_urlopen: FakeUrlopen) -> None:
 def test_run_returns_written_paths() -> None:
     """Run writes every platform, OpenTofu and DNS path, and returns them."""
     store = FakeStore({})
-    written = run(store, load_secrets(), DNS_KEY, TOFU)
+    written = run(store, load_secrets(), FILES, TOFU)
     assert set(written) == {path for _, path, _ in store.writes()}
     assert DNS_PATH in written
 
@@ -277,9 +281,10 @@ def test_log_names_no_value(caplog: pytest.LogCaptureFixture) -> None:
     """Run logs paths and key names, never a generated or DNS value."""
     store = FakeStore({})
     with caplog.at_level(logging.INFO):
-        run(store, load_secrets(), DNS_KEY, TOFU)
+        run(store, load_secrets(), FILES, TOFU)
     assert "srdp/srdp-zitadel" in caplog.text
     assert "masterkey" in caplog.text
+    assert "s3cr3t" not in caplog.text
     values = {str(value) for data in store.data.values() for value in data.values()}
     assert values
     assert not [value for value in values if value in caplog.text]
@@ -288,7 +293,7 @@ def test_log_names_no_value(caplog: pytest.LogCaptureFixture) -> None:
 def test_run_creates_tofu_paths() -> None:
     """With an empty store, run creates every OpenTofu path with its exact data."""
     store = FakeStore({})
-    written = run(store, load_secrets(), DNS_KEY, TOFU)
+    written = run(store, load_secrets(), FILES, TOFU)
     assert {path: store.data[path] for path in TOFU} == TOFU
     assert set(TOFU) <= set(written)
 
@@ -296,7 +301,7 @@ def test_run_creates_tofu_paths() -> None:
 def test_run_replaces_stale_tofu_path() -> None:
     """A path with other data and an old field gets the full new data."""
     store = FakeStore({"srdp/postgres-ca": {"ca.crt": "old", "old-field": "x"}})
-    run(store, load_secrets(), DNS_KEY, TOFU)
+    run(store, load_secrets(), FILES, TOFU)
     assert store.data["srdp/postgres-ca"] == {"ca.crt": "tofu-ca"}
     assert ("update", "srdp/postgres-ca") in {(call, path) for call, path, _ in store.writes()}
 
@@ -304,9 +309,9 @@ def test_run_replaces_stale_tofu_path() -> None:
 def test_second_run_writes_nothing() -> None:
     """A run with unchanged values, also a number and a list, writes no new version."""
     store = FakeStore({})
-    run(store, load_secrets(), DNS_KEY, TOFU)
+    run(store, load_secrets(), FILES, TOFU)
     writes = len(store.writes())
-    assert run(store, load_secrets(), DNS_KEY, TOFU) == []
+    assert run(store, load_secrets(), FILES, TOFU) == []
     assert len(store.writes()) == writes
 
 
@@ -365,4 +370,61 @@ def test_main_rejects_stdin_before_token(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
     monkeypatch.setattr(okms_secrets, "fetch_token", no_token)
     with pytest.raises(ValueError, match="okms_secrets"):
-        okms_secrets.main(["dev", str(dns_file)])
+        okms_secrets.main(["dev", str(dns_file), str(tmp_path / "entra.secrets"), str(tmp_path / "entra-user.secrets")])
+
+
+def _entra_files(tmp_path: Path, user_line: str = "ENTRA_USER_HR_DEMO=hr-demo@tenant.test\n") -> tuple[Path, Path]:
+    entra = tmp_path / "entra.secrets"
+    entra.write_text("ENTRA_TENANT_ID=t1\nENTRA_CLIENT_ID_ZITADEL=e1\nENTRA_CLIENT_SECRET_ZITADEL=s3cr3t\n")
+    user = tmp_path / "entra-user.secrets"
+    user.write_text(user_line)
+    return entra, user
+
+
+def test_entra_files_give_all_fields(tmp_path: Path) -> None:
+    """Both files give the four fields of srdp-entra."""
+    assert read_entra_files(*_entra_files(tmp_path)) == ENTRA
+
+
+def test_entra_quoted_value_loses_quotes(tmp_path: Path) -> None:
+    """A quoted ENTRA_USER_HR_DEMO is stored without its quotes."""
+    values = read_entra_files(*_entra_files(tmp_path, 'ENTRA_USER_HR_DEMO="hr-demo@tenant.test"\n'))
+    assert values["hr-demo-user"] == "hr-demo@tenant.test"
+
+
+def test_main_rejects_missing_entra_file_before_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A missing entra.secrets raises with its name before main asks for a token."""
+    dns_file = tmp_path / "dns.secrets"
+    dns_file.write_text("DNS_DEV_CLIENT_ID=dev-id\nDNS_DEV_CLIENT_SECRET=dev-secret\n")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(TOFU)))
+    calls: list[object] = []
+    monkeypatch.setattr(okms_secrets, "fetch_token", lambda *args: calls.append(args) or "token")
+    user_file = tmp_path / "entra-user.secrets"
+    user_file.write_text("ENTRA_USER_HR_DEMO=hr-demo@tenant.test\n")
+    with pytest.raises(ValueError, match=r"entra\.secrets missing"):
+        okms_secrets.main(["dev", str(dns_file), str(tmp_path / "entra.secrets"), str(user_file)])
+    assert calls == []
+
+
+def test_entra_empty_key_names_key(tmp_path: Path) -> None:
+    """An empty ENTRA_USER_HR_DEMO raises with the key and no secret value."""
+    with pytest.raises(ValueError, match="ENTRA_USER_HR_DEMO") as err:
+        read_entra_files(*_entra_files(tmp_path, "ENTRA_USER_HR_DEMO=\n"))
+    assert "s3cr3t" not in str(err.value)
+
+
+@pytest.mark.parametrize("name", ["entra.secrets", "entra-user.secrets"])
+def test_entra_missing_file_names_file(tmp_path: Path, name: str) -> None:
+    """A missing Entra file raises with its name."""
+    files = _entra_files(tmp_path)
+    (tmp_path / name).unlink()
+    with pytest.raises(ValueError, match=name):
+        read_entra_files(*files)
+
+
+def test_run_writes_entra_path() -> None:
+    """Run writes srdp-entra with its four fields."""
+    store = FakeStore({})
+    written = run(store, load_secrets(), FILES, TOFU)
+    assert ENTRA_PATH in written
+    assert store.data[ENTRA_PATH] == ENTRA

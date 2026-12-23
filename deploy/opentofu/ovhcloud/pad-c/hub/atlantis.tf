@@ -84,6 +84,8 @@ locals {
     authz          = "/usr/local/bin/atlantis-authz"
     padc_tofu      = "/usr/local/bin/padc-tofu"
     padc_run       = "/usr/local/bin/padc-run"
+    plan_guard     = "/usr/local/lib/padc/plan_guard.py"
+    python         = "/usr/bin/python3"
     padc_etc       = "/etc/padc"
     padc_home      = "/var/lib/padc"
     padc_split     = "/usr/local/sbin/padc-split-secrets"
@@ -102,10 +104,15 @@ locals {
   # Upper limit on the plan file that padc-run takes back from padc-tofu: 32 MiB.
   atlantis_plan_max_bytes = 33554432
 
+  # The plan guard of the repository. The hub installs it on the VM, and padc-tofu runs only that copy.
+  atlantis_plan_guard = file("${path.module}/../../../../../src/srdp/setup/plan_guard.py")
+
   atlantis_padc_tofu = templatefile("${path.module}/templates/padc-tofu.sh.tftpl", {
-    etc_dir  = local.atlantis_vm_paths.padc_etc
-    home_dir = local.atlantis_vm_paths.padc_home
-    tofu_bin = local.atlantis_vm_paths.tofu
+    etc_dir    = local.atlantis_vm_paths.padc_etc
+    home_dir   = local.atlantis_vm_paths.padc_home
+    tofu_bin   = local.atlantis_vm_paths.tofu
+    plan_guard = local.atlantis_vm_paths.plan_guard
+    python_bin = local.atlantis_vm_paths.python
   })
 
   atlantis_padc_run = templatefile("${path.module}/templates/padc-run.sh.tftpl", {
@@ -192,6 +199,7 @@ locals {
       "atlantis-repos.yaml"  = sha256(local.atlantis_repos_config[k])
       "atlantis-authz"       = sha256(local.atlantis_authz[k])
       "padc-tofu"            = sha256(local.atlantis_padc_tofu)
+      "plan-guard"           = sha256(local.atlantis_plan_guard)
       "padc-run"             = sha256(local.atlantis_padc_run)
       "padc-split-secrets"   = sha256(local.atlantis_padc_split)
       "padc-sudoers"         = sha256(local.atlantis_padc_sudoers[k])
@@ -214,6 +222,7 @@ locals {
   atlantis_install_commands = [
     "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/atlantis-authz ${local.atlantis_vm_paths.authz}",
     "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/padc-tofu ${local.atlantis_vm_paths.padc_tofu}",
+    "sudo install -D -m 0644 -o root -g root ${local.atlantis_files_upload_dir}/plan-guard ${local.atlantis_vm_paths.plan_guard}",
     "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/padc-run ${local.atlantis_vm_paths.padc_run}",
     "sudo install -m 0600 -o atlantis -g atlantis ${local.atlantis_files_upload_dir}/github-app.pem ${local.atlantis_vm_paths.app_key}",
     "sudo install -m 0600 -o atlantis -g atlantis ${local.atlantis_files_upload_dir}/atlantis.env ${local.atlantis_vm_paths.atlantis_env}",
@@ -438,6 +447,7 @@ resource "terraform_data" "atlantis_files" {
     local.atlantis_repos_config[each.key],
     local.atlantis_authz[each.key],
     local.atlantis_padc_tofu,
+    local.atlantis_plan_guard,
     local.atlantis_padc_run,
     local.atlantis_padc_split,
     local.atlantis_padc_sudoers[each.key],
@@ -485,6 +495,12 @@ resource "terraform_data" "atlantis_files" {
   provisioner "file" {
     content     = local.atlantis_padc_tofu
     destination = "${local.atlantis_upload_dirs[each.key]}/padc-tofu"
+    on_failure  = continue
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_plan_guard
+    destination = "${local.atlantis_upload_dirs[each.key]}/plan-guard"
     on_failure  = continue
   }
 
