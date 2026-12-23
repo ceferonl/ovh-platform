@@ -620,8 +620,9 @@ _padc-tofu env account *args:
 padc-plan env:
 	just _padc-tofu {{quote(env)}} PLAN plan -input=false
 
-# Pad C: apply one environment with the apply account.
+# Pad C: apply one environment with the apply account. The first pass builds the cluster, so the second pass can read its nodes for the public load balancer.
 padc-apply env:
+	just _padc-tofu {{quote(env)}} APPLY apply -input=false -auto-approve -target=module.cluster
 	just _padc-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
 
 # Pad C: write the kubeconfig of one environment to ~/.config/srdp-hhs/kubeconfig-padc-<env>.yaml
@@ -951,7 +952,7 @@ _padc-destroy env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	{{_padc_prelude}}
-	echo "tofu destroy of $env comes with #133. The cluster, the gateway and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
+	echo "tofu destroy of $env comes with #133. The cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
 	exit 1
 
 # Provision the OVHcloud cluster with OpenTofu

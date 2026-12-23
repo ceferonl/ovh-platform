@@ -141,11 +141,28 @@ def test_down_uses_the_env_cluster_and_zone(rollout: Rollout) -> None:
 
 
 def test_destroy_fails_until_atlantis(rollout: Rollout) -> None:
-    """The open step fails and says that the environment still costs money."""
+    """The open step fails and says that the environment, with its public load balancer, still costs money."""
     result = rollout.run("_padc-destroy")
     assert result.returncode != 0
     assert "#133" in result.stderr
     assert "cost" in result.stderr
+    assert "public load balancer" in result.stderr
+
+
+APPLY = "just _padc-tofu stage APPLY apply -input=false -auto-approve"
+
+
+def test_apply_builds_cluster_first(rollout: Rollout) -> None:
+    """The first pass builds the cluster, so the second pass can read its nodes for the load balancer."""
+    result = rollout.run("padc-apply")
+    assert result.returncode == 0, result.stderr
+    assert rollout.calls == [f"{APPLY} -target=module.cluster", APPLY]
+
+
+def test_apply_stops_on_failed_cluster(rollout: Rollout) -> None:
+    """A failed first pass runs no full apply."""
+    assert rollout.run("padc-apply", FAIL_RECIPE="_padc-tofu").returncode != 0
+    assert rollout.calls == [f"{APPLY} -target=module.cluster"]
 
 
 @pytest.mark.parametrize("recipe", ["padc-up", "padc-down", "_padc-destroy"])
