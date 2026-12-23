@@ -587,13 +587,15 @@ padc-access env:
 	fi
 	echo "keys written to $secrets"
 
-# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
-_padc-tofu env account *args:
+# Owner recipe of _padc-tofu and _padd-tofu. Run tofu in <stack>/envs/<env> (pad-c or pad-d) with the keys of an account (PLAN or APPLY).
+_ovhcloud-tofu stack env account *args:
 	#!/usr/bin/env bash
+	stack={{quote(stack)}}
 	env={{quote(env)}}
 	account={{quote(account)}}
 	umask 077
 	{{_padc_prelude}}
+	case "$stack" in pad-c|pad-d) ;; *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;; esac
 	set -a; . "$secrets"; set +a
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
@@ -601,9 +603,13 @@ _padc-tofu env account *args:
 	export OVH_CLIENT_ID="${!key_id:?$key_id missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${!key_secret:?$key_secret missing in $secrets, run padc-access}"
 	export AWS_ACCESS_KEY_ID="${!s3_id:?$s3_id missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${!s3_secret:?$s3_secret missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-	cd "deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	cd "deploy/opentofu/ovhcloud/$stack/envs/$env"
 	tofu init -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
 	tofu {{args}}
+
+# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
+_padc-tofu env account *args:
+	just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad C: plan one environment with the plan account.
 padc-plan env:
@@ -622,6 +628,44 @@ padc-use-kubeconfig env:
 	f="$cfg/kubeconfig-padc-$env.yaml"
 	trap 'rm -f "$f.tmp"' EXIT
 	just _padc-tofu {{quote(env)}} PLAN output -raw kubeconfig > "$f.tmp"
+	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
+	echo "kubeconfig written to $f"
+
+# Owner recipe of padd-plan, padd-apply and padd-use-kubeconfig. Run tofu in pad-d/envs/<env> with both OKMS IDs and the region and endpoint of the state bucket.
+_padd-tofu env account *args:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	backend="$cfg/ovhcloud-$env-backend.hcl"
+	[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
+	# Without set -a, so only the four TF_VAR_* below reach the environment.
+	. "$secrets"
+	export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
+	export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
+	region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+	endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+	export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"
+	export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
+	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
+
+# Pad D: plan the integration cluster of one environment with the plan account.
+padd-plan env:
+	just _padd-tofu {{quote(env)}} PLAN plan -input=false
+
+# Pad D: apply the integration cluster of one environment with the apply account.
+padd-apply env:
+	just _padd-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
+
+# Pad D: write the kubeconfig of the integration cluster of one environment to ~/.config/srdp-hhs/kubeconfig-padd-<env>.yaml
+padd-use-kubeconfig env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	f="$cfg/kubeconfig-padd-$env.yaml"
+	trap 'rm -f "$f.tmp"' EXIT
+	just _padd-tofu {{quote(env)}} PLAN output -raw kubeconfig > "$f.tmp"
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
