@@ -102,6 +102,145 @@ Kafka en Postgres laten het publieke adres van de Beelink toe, plus de adressen 
 De managed Connect laat alleen de Beelink toe.
 #105 zet Kafka op het privénetwerk van het integratiecluster in `srdp-hhs-demo`, dus deze opzet test het privénetwerk niet.
 
+## Vraag 1: Debezium in de catalogus
+
+De catalogus van de managed Kafka Connect 4.3 heeft een Debezium-connector voor PostgreSQL.
+Hij heet `Debezium - PostgreSQL`, versie `3.1.0`, type `source`, auteur `Debezium`, met `latest: true` en `preview: false`.
+Fase 3 werkte met die connector, de managed Connect en de managed Postgres 18, en de terugval-VM was niet nodig.
+Een `UPDATE` in de managed Postgres stond als bericht op `spike.hr-cdc-managed.public.employee` in de managed Kafka.
+
+`GET /cloud/project/{serviceName}/database/kafkaConnect/{clusterId}/capabilities/connector` gaf 43 connectoren, 17 voor een bron en 26 voor een doel.
+Dit zijn de bronconnectoren, met naam, versie en type uit de catalogus:
+
+```text
+AMQP Source Connector (Early Access) 0.1.0 source
+Aiven - Amazon AWS S3 source 3.4.4 source
+Azure Blob Storage source 3.4.0 source
+Couchbase Source 4.3.6 source
+Debezium - MongoDB 3.1.0 source
+Debezium - MySQL 3.1.0 source
+Debezium - Oracle 3.3.2 source
+Debezium - PostgreSQL 3.1.0 source
+Debezium - SQL Server 3.1.0 source
+Google Cloud Pub/Sub Lite Source 1.0.0 source
+Google Cloud Pub/Sub Source 1.0.0 source
+JDBC Source 6.12.0 source
+MongoDB Kafka Source Connector 1.16.0 source
+Salesforce Source Connector (Early Access) 0.4.0 source
+Schema Source 5.0.0 source
+Stream Reactor Cassandra Source 9.0.1 source
+Stream Reactor MQTT Source 9.0.1 source
+```
+
+Bij de doelconnectoren staan onder meer `Debezium - MongoDB Sink Connector` 3.1.0, `JDBC Sink` 6.12.0, `Apache Iceberg` 1.11.0, `ClickHouse` 1.2.0 en `HTTP sink` 0.9.0.
+De catalogus heeft Debezium 3.1.0, en de lokale Connect van fase 2 draait Debezium 3.8.0.Final.
+De beheerder kiest de versie van de connector niet zelf.
+De catalogus beschrijft voor de PostgreSQL-connector 146 instellingen, ook `key.converter` en `value.converter`.
+
+### De connector via de API
+
+De provider van OpenTofu heeft geen resource voor een connector, dus de spike maakt hem met `POST .../kafkaConnect/{clusterId}/connector`.
+De body heeft drie velden: `name`, `connectorId` met het ID uit de catalogus, en `configuration` met de instellingen als tekst.
+`kafka-spike-run managed` geeft het wachtwoord via stdin aan `curl -d @-`.
+Het antwoord op de `POST` gaf status `CREATING` en deze configuratie terug:
+
+```json
+{
+  "database.dbname": "spike",
+  "database.hostname": "<host>.database.cloud.ovh.net",
+  "database.password": "<redacted>",
+  "database.port": "20184",
+  "database.sslmode": "require",
+  "database.user": "spike_cdc",
+  "decimal.handling.mode": "precise",
+  "plugin.name": "pgoutput",
+  "publication.autocreate.mode": "disabled",
+  "publication.name": "spike_pub",
+  "slot.name": "spike_managed_20261223201236",
+  "snapshot.mode": "when_needed",
+  "table.include.list": "public.employee",
+  "tombstones.on.delete": "false",
+  "topic.prefix": "spike.hr-cdc-managed"
+}
+```
+
+De body had ook `connector.class` met `io.debezium.connector.postgresql.PostgresConnector`, maar het antwoord liet die regel weg.
+Het `connectorId` bepaalt de klasse.
+De connector gebruikt geen Kafka-gebruiker van de spike, want de integratie van het type `kafkaConnect` koppelt de managed Connect zelf aan de managed Kafka.
+De managed Connect maakte daarvoor zijn eigen interne topics, met namen als `__connect_configs-<id>`, `__connect_offsets-<id>` en `__connect_status-<id>`.
+Het recept vraagt de status op met `GET .../connector/{connectorId}` en per taak met `GET .../connector/{connectorId}/task/{taskId}`.
+Een taak heeft een veld `trace`, dat bij een fout de fouttekst geeft.
+In beide runs stonden de connector en zijn ene taak op `RUNNING` binnen de grens van 300 seconden, met een lege `trace`:
+
+```json
+{"name":"spike-managed-20261223201236","status":"RUNNING","tasks":[{"id":0,"trace":"","status":"RUNNING"}]}
+```
+
+### De bron
+
+De managed Postgres staat logische replicatie toe, en de API nam de gebruiker `spike_cdc` met de rol `replication` aan.
+De publicatie `spike_pub` en het slot `spike_managed_<run>` met `pgoutput` werkten zonder extra instelling.
+`spike_cdc` mag in Postgres 18 geen tabel maken in het schema `public`:
+
+```text
+psql:/docker-entrypoint-initdb.d/source.sql:8: ERROR:  permission denied for schema public
+```
+
+Het recept vangt dat op met de admin-gebruiker van de dienst.
+Het zet diens wachtwoord opnieuw met `POST .../postgresql/{clusterId}/user/{userId}/credentials/reset`, draait `source.sql` als die gebruiker en geeft `spike_cdc` daarna `SELECT` op `employee`.
+Die reset verandert het admin-wachtwoord van de dienst bij elke run.
+Bij het opruimen verwijdert het recept de connector via de API en daarna het slot met `pg_drop_replication_slot`.
+
+Connect bereikte de bron via de IP-restrictie van de managed Postgres.
+Die restrictie bevat de adressen uit DNS van het endpoint van de managed Connect, zoals de sectie Netwerk beschrijft.
+Er kwam geen netwerkfout, dus het zoeken naar een ander uitgaand adres van stap 3 was niet nodig.
+
+### De envelop
+
+Na de `UPDATE employee SET unit = 'HR-<run>' WHERE id = 2` stond dit bericht op `spike.hr-cdc-managed.public.employee`, uit run `20261223201236`:
+
+```json
+{
+  "before": null,
+  "after": {
+    "id": 2,
+    "name": "Medewerker Twee",
+    "unit": "HR-20261223201236",
+    "probe_run": null,
+    "probe_seq": 0
+  },
+  "source": {
+    "version": "3.1.0",
+    "connector": "postgresql",
+    "name": "spike.hr-cdc-managed",
+    "ts_ms": 1798056820893,
+    "snapshot": "false",
+    "db": "spike",
+    "sequence": "[null,\"218436632\"]",
+    "ts_us": 1798056820893370,
+    "ts_ns": 1798056820893370000,
+    "schema": "public",
+    "table": "employee",
+    "txId": 1159,
+    "lsn": 218436632,
+    "xmin": null
+  },
+  "transaction": null,
+  "op": "u",
+  "ts_ms": 1798056821424,
+  "ts_us": 1798056821424895,
+  "ts_ns": 1798056821424895473
+}
+```
+
+De managed Connect schrijft JSON zonder schema-omhulsel, dus zonder de velden `schema` en `payload`.
+De lokale Connect van fase 2 schrijft wel een schema mee, en daar staat dezelfde inhoud onder `payload`.
+Een consumer voor beide ketens moet dus beide vormen lezen, zoals `spike.py` sinds commit `5b1dbbb` doet.
+De spike testte geen eigen instelling van `value.converter` op de managed Connect.
+Debezium 3.1.0 zet in `source` geen velden `origin` en `origin_lsn`, en 3.8.0.Final wel.
+Tussen de commit in Postgres (`source.ts_ms`) en de verwerking door Connect (`ts_ms`) zat 0,53 seconde.
+In run `20261223200702` stonden voor de `UPDATE` drie berichten met `"op": "r"` op het topic, de snapshot van de drie rijen van de tabel.
+
 ## Vraag 2: authenticatie per client
 
 Alle drie de clients van de demo werken met mTLS tegen de managed Kafka.
@@ -240,6 +379,8 @@ Voor #105 is het eenvoudiger om de Kafka-regels in `application.properties` zelf
 | `just kafka-spike-run local`, run `20261223195440` | 0 | 126 s |
 | `just kafka-spike-run local`, run `20261223195746` | 0 | 129 s |
 | `just kafka-spike-run local`, run `20261223200050` | 0 | 130 s |
+| `just kafka-spike-run managed`, run `20261223200702` | 1 | 262 s |
+| `just kafka-spike-run managed`, run `20261223201236` | 0 | 81 s |
 
 `kafka-spike-access` maakte de client en de policy elk in minder dan één seconde.
 `kafka-spike-apply` draaide in een eigen user-unit via `just kafka-spike-bg`, en `just kafka-spike-bg-wait` gaf eerst 75 en daarna 0.
@@ -262,3 +403,19 @@ Commit `30c44a0` drukt die regel nu af.
 Na run 1 en run 2 bleef het volume `kafka-spike_uv-cache` staan, omdat de runner alleen in het profiel `run` zit.
 Commit `c590f6b` laadt dat profiel bij `down -v` in `kafka-spike-run` en `kafka-spike-destroy`.
 Run 3 toonde beide fixes.
+
+### Fase 3
+
+Een run van `kafka-spike-run managed` draait geen lokale Connect.
+Ze maakt de tabellen in de managed Postgres, kiest de connector uit de catalogus, maakt de connector via de API en wacht tot `RUNNING`.
+Daarna doet ze de `UPDATE` en leest ze het topic met het Python-script.
+Bij het einde verwijdert ze de connector en het slot, en ruimt ze het Compose-project op.
+Kafka, Connect en Postgres draaien na fase 3 door voor fase 4.
+Na de runs stond er op de managed Connect geen connector meer, en lokaal geen container en geen volume van het project `kafka-spike`.
+
+Run 1 gaf `FAILED cdc read`, met de regel `no change event of unit HR-20261223200702 on spike.hr-cdc-managed.public.employee within 180.0 s`.
+Een losse consumer las het topic daarna vanaf het begin, en het bericht stond er wel, als vierde na de snapshot van drie rijen.
+De parser in `spike.py` zocht alleen `payload.after`, en de managed Connect schrijft geen veld `payload`.
+Sinds commit `5b1dbbb` leest de parser ook een envelop zonder schema, met een test.
+Run 2 toonde de fix en gaf `OK` op alle stappen.
+De terugval-VM en een extra uitgaand adres voor Connect waren niet nodig.
