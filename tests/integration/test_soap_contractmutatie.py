@@ -27,6 +27,7 @@ HEADER_KV_SEPARATOR = ":"
 VALUE_SEPARATOR = "|K|"
 NO_HEADERS = "NO_HEADERS"
 TOPIC_MARKER = re.compile(r"^== (\S+)\n", re.MULTILINE)
+DEPRECATION_LINE = re.compile(r"^Option --\S+ is deprecated")
 BERICHT_ID_LINE = re.compile(r"^bericht_id=(\S+)$", re.MULTILINE)
 EVENT_HEADERS = {
     "ce_specversion", "ce_id", "ce_source", "ce_type", "ce_time", "ce_subject", "content-type",
@@ -104,9 +105,17 @@ def parse_dump(text: str) -> dict[str, list[Record]]:
     parts = TOPIC_MARKER.split(text)
     topics: dict[str, list[Record]] = {}
     for topic, body in zip(parts[1::2], parts[2::2], strict=True):
-        chunks = body.split(RECORD_END)[:-1]
+        chunks = [_drop_leading_noise(chunk) for chunk in body.split(RECORD_END)[:-1]]
         topics[topic] = [_parse_record(chunk) for chunk in chunks]
     return topics
+
+
+def _drop_leading_noise(chunk: str) -> str:
+    """Drop the leading deprecation lines of the console consumer."""
+    lines = chunk.split("\n")
+    while lines and DEPRECATION_LINE.match(lines[0]):
+        lines.pop(0)
+    return "\n".join(lines)
 
 
 def _parse_record(chunk: str) -> Record:
@@ -247,6 +256,16 @@ def test_parser_keeps_colons_in_a_header_value() -> None:
     dead = parse_dump(SYNTHETIC_DUMP)[DLT_TOPIC][0]
     assert dead.headers["dlt_detail"] == "Received event DTD, instead of START_ELEMENT.\n at [row,col]: [1,23]"
     assert dead.headers["dlt_reason"] == "xsd_invalid"
+
+
+def test_parser_ignores_text_before_a_record() -> None:
+    """Deprecation lines in front of the first record do not join its first header."""
+    noise = (
+        "Option --command-config is deprecated and will be removed. Use --x instead.\n"
+        "Option --formatter-property is deprecated and will be removed. Use --y instead.\n"
+    )
+    parsed = parse_dump(f"== t\n{noise}ce_type:a|#|ce_id:b|K|v|EOR|\n")
+    assert parsed["t"][0].headers == {"ce_type": "a", "ce_id": "b"}
 
 
 def test_parser_reads_no_headers_as_empty() -> None:
