@@ -173,7 +173,10 @@ run "state_policy_locks_only_tflock" {
         Sid      = "ReadState"
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
-        Resource = ["arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-c/dev.tfstate"]
+        Resource = [
+          "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-c/dev.tfstate",
+          "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev.tfstate",
+        ]
       },
       {
         Sid      = "FindBucket"
@@ -185,7 +188,10 @@ run "state_policy_locks_only_tflock" {
         Sid      = "HoldLock"
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-        Resource = ["arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-c/dev.tfstate.tflock"]
+        Resource = [
+          "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-c/dev.tfstate.tflock",
+          "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev.tfstate.tflock",
+        ]
       },
     ]
     error_message = "The plan account may write only the lock object of its own state."
