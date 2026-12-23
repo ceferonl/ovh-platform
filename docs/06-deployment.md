@@ -435,6 +435,9 @@ A state that does not exist yet counts as empty.
 Pad D gives each environment a second Kubernetes cluster for the integration layer.
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
+For dev, the cluster goes into the project `srdp-hhs-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
+The OpenTofu root still uses the project of dev, and issue #275 changes that.
+Do not run `just padd-apply dev` before that change.
 No environment has run these steps live yet.
 The live run in dev follows in issue #246.
 The results below are the expected results.

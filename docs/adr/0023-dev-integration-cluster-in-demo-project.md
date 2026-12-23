@@ -1,0 +1,100 @@
+---
+status: accepted
+date: 2026-12-23
+decision-makers: Corneel den Hartogh
+---
+
+# Integration cluster of dev in the demo project
+
+## Context and Problem Statement
+
+[ADR 0022](./0022-integratiecluster-per-omgeving.md) gives each environment one integration cluster in its own Public Cloud project (D8-1).
+Dev cannot follow that decision today.
+OVHcloud limits each project to 1 gateway and 1 load balancer per region, and the data cluster of dev uses both.
+The integration cluster needs a gateway of its own (D8-10), and the second Traefik of path C needs a second load balancer.
+Support ticket CS17440251 asks for a higher quota, and [#264](https://github.com/ceferonl/srdp-hhs-demo/issues/264) tracks the answer.
+The date of that answer is unknown.
+
+The project `srdp-hhs-demo` is empty and has its own quota.
+The [network trial](../research/2026-12-23-netwerkproef-vrack.md) of #265 attached it to the vRack of dev, `pn-1407403`.
+From demo, a VM reached the managed Postgres and the nodes of dev, through a gateway of demo with its own outgoing IP.
+The nodes of dev kept their addresses and stayed `Ready` during the trial.
+
+Where does the integration cluster of dev run until OVHcloud raises the quota?
+
+## Decision Drivers
+
+- Path D must be able to continue on dev without a date from OVHcloud.
+- The integration layer and the data platform keep separate nodes, upgrades and outgoing IP addresses, as ADR 0022 requires.
+- The change must be easy to undo, because ADR 0022 stays the target.
+- Stage and prod must not inherit a workaround.
+
+## Considered Options
+
+1. The integration cluster of dev in the project `srdp-hhs-demo`, on the vRack of dev.
+2. The integration layer in a namespace on the data cluster of dev.
+3. Wait for the answer of OVHcloud, and keep D8-1 for every environment.
+
+## Decision Outcome
+
+Chosen option: "the integration cluster of dev in the project `srdp-hhs-demo`", because only this option keeps a separate cluster and can start now.
+ADR 0022 already rejected the namespace, since data and integration would then share nodes and upgrades.
+Waiting stops path D for an unknown time.
+
+### Decisions
+
+- The integration cluster of dev runs in `srdp-hhs-demo`, and that project stays in the vRack of dev.
+  Dev and demo together form one environment.
+- This exception to D8-1 applies to dev only.
+  Stage and prod keep one project per environment.
+- The exception ends with [#277](https://github.com/ceferonl/srdp-hhs-demo/issues/277).
+  That issue moves the cluster to the project of dev, returns demo to its own vRack `pn-1407245` and supersedes this ADR.
+- D8-10 stays in force.
+  The integration cluster uses a gateway in demo, so its outgoing IP differs from the outgoing IP of the data cluster.
+- The single load balancer of demo goes to the second Traefik of dev ([#236](https://github.com/ceferonl/srdp-hhs-demo/issues/236)).
+  The API gateway of the integration layer is first tested inside the network, and [#105](https://github.com/ceferonl/srdp-hhs-demo/issues/105) designs a public entry for it later.
+- The integration cluster gets an address range that dev does not hand out.
+  [#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274) measures whether a separate subnet works, and chooses the layout.
+
+### Access to demo
+
+An account with rights in demo can place a VM or a port on the network of dev.
+Rights in demo therefore count as rights on the network of dev.
+
+On 2026-12-23 these identities had rights in `srdp-hhs-demo`:
+
+| Identity | Rights | Follow-up |
+|:---|:---|:---|
+| The account owner | All | None |
+| OAuth2 client `srdp-hhs-demo-opentofu`, from path B | All actions on the project, without an end date | [#275](https://github.com/ceferonl/srdp-hhs-demo/issues/275) limits or removes this policy before the cluster runs |
+
+The project also has two project users, which the IAM policies do not cover.
+#275 lists their roles and removes the users that nothing needs.
+
+No other identity gets rights in demo until #275 is merged.
+That issue gives the apply and plan accounts of dev only the actions that the integration cluster needs.
+
+### Consequences
+
+- Good, because path D can continue on dev with the quota that exists now.
+- Good, because the integration cluster keeps its own nodes, upgrades and outgoing IP.
+- Good, because demo has no other workload, so the way back is a removal and a fresh installation.
+- Bad, because the project boundary no longer separates dev from demo.
+  A leaked key of demo reaches the network of dev.
+- Bad, because a teardown of dev removes the network and the Postgres under the integration cluster.
+  `just padd-down dev` must run first.
+- Bad, because the integration cluster of dev differs from the design for stage and prod, so dev does not prove the network layout of those environments.
+- Bad, because a cluster of path B no longer fits in `srdp-hhs-demo` at the same time.
+  The integration cluster takes the only gateway of the project and up to 4 of its 6 cores.
+
+### Confirmation
+
+- The network trial is live evidence for Postgres, a load balancer, a gateway and DHCP on the shared network.
+- No Managed Kubernetes cluster has run in demo on this network yet.
+  [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) proves that.
+- A separate subnet for demo is not proven yet, and #274 measures it.
+
+## More Information
+
+This ADR amends D8-1 of [ADR 0022](./0022-integratiecluster-per-omgeving.md) and C2 of [ADR 0021](./0021-ovhcloud-production-deployment.md), for dev only.
+The original design is in the [integration cluster spec](../specs/2026-12-22-issue-104-integratiecluster-design.md) and in section 3.1 of the [path C spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
