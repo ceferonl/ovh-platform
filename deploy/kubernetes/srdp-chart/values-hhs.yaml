@@ -1,10 +1,14 @@
-# HHs layer of the chart, like docker-compose.hhs.yml for Compose. It sets the HHs API image, turns on the OEAPI settings of the API and hr-source, and adds the hhs-hr code location.
+# HHs layer of the chart, like docker-compose.hhs.yml for Compose. It sets the HHs API image and the HR dashboard image, turns on the OEAPI settings of the API and hr-source, and adds the hhs-hr code location.
 api:
   image:
     repository: srdp-hhs-api
     hhs: true
   oeapi:
     enabled: true
+streamlit:
+  image:
+    repository: srdp-hhs-streamlit
+    hhs: true
 hrSource:
   enabled: true
 # Helm replaces a list, so this repeats the cbs-example item of values.yaml before hhs-hr.
