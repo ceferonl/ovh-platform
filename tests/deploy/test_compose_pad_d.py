@@ -285,7 +285,7 @@ def test_soap_dump_keeps_password_inside() -> None:
     assert "KAFKA_ADMIN_PASSWORD" not in dry_run
     for option in ("--from-beginning --timeout-ms 10000", "print.headers=true", 'headers.separator="|#|"'):
         assert option in dry_run, option
-    for separator in ('headers.key.separator="=#="', 'key.separator="|K|"', "|EOR|"):
+    for separator in ('key.separator="|K|"', "|EOR|"):
         assert separator in dry_run, separator
 
 

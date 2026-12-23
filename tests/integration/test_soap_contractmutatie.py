@@ -23,7 +23,7 @@ EVENT_TOPIC = "srdp.hr.contract.changed"
 DLT_TOPIC = "srdp.hr.contract.changed.dlt"
 RECORD_END = "|EOR|\n"
 HEADER_SEPARATOR = "|#|"
-HEADER_KV_SEPARATOR = "=#="
+HEADER_KV_SEPARATOR = ":"
 VALUE_SEPARATOR = "|K|"
 NO_HEADERS = "NO_HEADERS"
 TOPIC_MARKER = re.compile(r"^== (\S+)\n", re.MULTILINE)
@@ -209,10 +209,11 @@ def wait_until(condition: Callable[[], bool], window_s: int) -> bool:
 SYNTHETIC_DUMP = (
     "just: lease claimed\n"
     "== srdp.hr.contract.changed\n"
-    'ce_id=#=abc|#|ce_type=#=srdp.hr.contract.changed|K|{"fte": 1.0}|EOR|\n'
-    'ce_id=#=def|K|{"fte": 0.8}|EOR|\n'
+    'ce_id:abc|#|ce_type:srdp.hr.contract.changed|#|ce_time:2027-01-04T09:15:00Z|K|{"fte": 1.0}|EOR|\n'
+    'ce_id:def|K|{"fte": 0.8}|EOR|\n'
     "== srdp.hr.contract.changed.dlt\n"
-    "dlt_reason=#=xsd_invalid|#|dlt_stage=#=validation|K|<a>\n<BerichtId>abc</BerichtId>\n</a>|EOR|\n"
+    "dlt_detail:Received event DTD, instead of START_ELEMENT.\n at [row,col]: [1,23]|#|dlt_reason:xsd_invalid|#|"
+    "dlt_stage:validation|K|<a>\n<BerichtId>abc</BerichtId>\n</a>|EOR|\n"
     "NO_HEADERS|K|raw|EOR|\n"
     "Processed a total of 3 messages\n"
 )
@@ -227,7 +228,11 @@ def test_parser_splits_topics_and_records() -> None:
 def test_parser_reads_headers_and_value() -> None:
     """The parser splits the headers on the separators."""
     first = parse_dump(SYNTHETIC_DUMP)[EVENT_TOPIC][0]
-    assert first.headers == {"ce_id": "abc", "ce_type": "srdp.hr.contract.changed"}
+    assert first.headers == {
+        "ce_id": "abc",
+        "ce_type": "srdp.hr.contract.changed",
+        "ce_time": "2027-01-04T09:15:00Z",
+    }
     assert first.value == '{"fte": 1.0}'
 
 
@@ -235,6 +240,13 @@ def test_parser_keeps_newlines_in_a_value() -> None:
     """A value with newlines stays one record."""
     dead = parse_dump(SYNTHETIC_DUMP)[DLT_TOPIC][0]
     assert dead.value == "<a>\n<BerichtId>abc</BerichtId>\n</a>"
+
+
+def test_parser_keeps_colons_in_a_header_value() -> None:
+    """A header value with colons and a newline stays whole."""
+    dead = parse_dump(SYNTHETIC_DUMP)[DLT_TOPIC][0]
+    assert dead.headers["dlt_detail"] == "Received event DTD, instead of START_ELEMENT.\n at [row,col]: [1,23]"
+    assert dead.headers["dlt_reason"] == "xsd_invalid"
 
 
 def test_parser_reads_no_headers_as_empty() -> None:
