@@ -141,7 +141,7 @@ deploy/opentofu/ovhcloud/pad-c/
     secrets/       schrijft outputs en externe secrets naar Secret Manager
     mesh-router/   VM op het subnet, zonder publiek IP
     flux/          flux2 en flux2-sync, zoals deploy/opentofu/ovhcloud/flux.tf
-  hub/             Headscale-VM, Atlantis-VM's, en hun security groups
+  hub/             Headscale-VM en Atlantis-VM's, met nftables op de VM
   envs/
     dev/           roept de modules aan met de waarden van dev
     stage/
@@ -245,7 +245,7 @@ Het GitHub-team wordt een allowlist van gebruikers (besluit 3 hieronder), en de 
 De belangrijkste regels:
 
 - GitHub stuurt alleen webhooks, ondertekend met een gedeeld secret, en houdt geen OVHcloud-sleutel.
-- Een security group laat alleen poort 443 toe, vanaf de webhook-ranges die GitHub publiceert. Het certificaat komt daarom via DNS-01 *(eigen keuze na spec-review, r1-f19)*.
+- De firewall op de VM laat alleen poort 443 toe, vanaf de webhook-ranges die GitHub publiceert. Het certificaat komt daarom via DNS-01 *(eigen keuze na spec-review, r1-f19)*.
 - Er zijn twee Atlantis-servers. Elke server heeft een eigen repo-config (besluit 4 hieronder) die alleen zijn eigen projecten noemt: `envs/dev` en `envs/stage` op de ene, `envs/prod` op de andere. Ze hebben ook een eigen commandonaam (`atlantis` en `atlantis-prod`) en een eigen statusnaam, zodat een PR die `modules/` raakt geen dubbele plan of apply start *(eigen keuze na spec-review, r1-f8)*.
   Atlantis accepteert op elke server ook het voorvoegsel `run` en `@<gebruiker>`.
   Met een App per server bereikt `@<app>` alleen die ene server.
@@ -256,7 +256,7 @@ De belangrijkste regels:
   De Apps staan niet op de allowlist, dus een App van Atlantis kan geen commando geven aan een van beide servers.
   De rechten en webhook-events van de Apps staan in `docs/06-deployment.md`.
   #237 maakt de Apps aan en installeert ze (#254).
-- Een reverse proxy laat alleen het webhook-pad door. De security group laat poort 4141 niet toe, en Traefik stuurt alleen `POST /events` door. Toegang tot de UI over de mesh komt met #237, als de VM in de mesh zit (besluit 5 van #133, 2026-12-23).
+- Een reverse proxy laat alleen het webhook-pad door. De firewall op de VM laat poort 4141 niet toe, en Traefik stuurt alleen `POST /events` door. Toegang tot de UI over de mesh komt met #237, als de VM in de mesh zit (besluit 5 van #133, 2026-12-23).
 - De hostnamen liggen in de zone van de omgeving, `atlantis.dev.hhs.<parent_zone>` voor `nonprod` en `atlantis.prod.hhs.<parent_zone>` voor `prod`. De DNS-01-sleutel van een server mag dan alleen records in die ene zone wijzigen, want een sleutel op de bovenste zone kan de NS-delegaties wijzigen. Elke server houdt al de apply-sleutels van die omgeving, dus de DNS-sleutel geeft geen extra macht (besluit 2 van #133, 2026-12-23).
 - De server-side config van Atlantis kent geen `projects`. Elke server zet daarom `repo_config_file` op zijn eigen bestand in de repo (`deploy/opentofu/ovhcloud/pad-c/atlantis-nonprod.yaml` of `atlantis-prod.yaml`). `allowed_workflows` staat alleen op de workflows van de eigen omgevingen en `allow_custom_workflows` is `false`. `allowed_workflows` en de mapcontrole in `padc-run` houden een PR tegen die de workflow van een omgeving wisselt (besluit 4 van #133, 2026-12-23).
   De code van een PR draait tijdens `plan` als `padc-<env>-plan` en tijdens `apply` als `padc-<env>-apply`.
@@ -279,6 +279,52 @@ De belangrijkste regels:
 Tot Atlantis draait, past een operator dev lokaal toe met `use_lockfile`.
 #66 legt vast of Object Storage de conditional writes heeft die dat vraagt.
 Stage en prod komen pas als Atlantis draait.
+
+### 5.4 Firewall op de VM
+
+OVHcloud weigert het aanmaken van security groups met `403 Client::Forbidden::SMTPPort25Restricted`.
+De maintainer besloot daarom op 2026-12-23 (#192) dat de VM zelf de grens bewaakt.
+De groep `default` van OVHcloud laat alles toe, dus nftables is de enige grens.
+
+Elke VM krijgt dezelfde basisruleset uit `pad-c/templates/nftables.conf.tftpl`.
+De ruleset vervangt alleen de eigen tabel `inet srdp_firewall`, en gebruikt geen `flush ruleset`, zodat de tabellen van `tailscaled` blijven staan.
+De `input`-chain staat op `policy drop`.
+De basisregels laten toe:
+
+- verkeer op `lo`;
+- pakketten van een bestaande verbinding (conntrack `established` en `related`);
+- ICMPv6 Neighbor Discovery;
+- DHCPv6 vanaf `fe80::/10`, en DHCP, zodat de VM zijn adres houdt.
+
+Er is geen `forward`-chain.
+De mesh-router routeert verkeer van `tailscale0` naar het subnet, en een drop in `forward` zou die routes breken.
+
+De poorten per VM:
+
+- Headscale (`hub/mesh.tf`): TCP 443 en UDP 3478 vanaf `0.0.0.0/0`, en TCP 22 vanaf `operator_ssh_cidr`.
+- Atlantis (`hub/atlantis.tf`): TCP 443 vanaf elke range in `github_hook_cidrs`, en TCP 22 vanaf `operator_ssh_cidr`. Poort 4141 blijft dicht.
+- Mesh-router (`modules/mesh-router/main.tf`): geen inkomende regel.
+
+Alle bronnen zijn IPv4, want de validaties weigeren IPv6.
+Op IPv6 staat dus geen dienstpoort open.
+
+Elke cloud-init schrijft `/etc/nftables.conf` met `defer: true`.
+Het schrijven gebeurt dan na de pakketinstallatie, zodat de standaardversie van het Debian-pakket (`policy accept`) het bestand niet overschrijft.
+De ene `runcmd` doet `nft -f /etc/nftables.conf`, dan `systemctl enable nftables.service`, en start daarna het installatiescript.
+De regels staan dus vóór de dienst.
+Tot de `runcmd` draait, luistert `sshd` al sinds de boot zonder filter.
+De cloud-init sluit dat venster in de eerste seconden van de installatie.
+
+De schakelaar `security_groups_enabled` houdt de security groups van OVHcloud in de code, standaard uit.
+Staat hij uit, dan is `security_group_ids` `null` en krijgt de VM de groep `default`.
+Een lege lijst `[]` zou geen groep betekenen en alle inkomend verkeer weigeren, dus de code gebruikt die waarde nooit.
+#281 zet de schakelaar later aan, als OVHcloud de groepen toestaat.
+
+Een latere wijziging van een bereik bereikt de VM niet vanzelf, omdat `ignore_changes = [user_data]` de cloud-init bevriest.
+Headscale volgt een nieuwe `operator_ssh_cidr` via `terraform_data.headscale_files`, die de ruleset opnieuw neerzet en laadt, zolang de operator nog via SSH binnenkomt.
+De Atlantis-VM's volgen `github_hook_cidrs` en `operator_ssh_cidr` alleen met `tofu apply -replace`.
+Valt het IP van de operator al buiten de regel, dan is de KVM-console van OVHcloud de weg terug.
+De stappen staan in `docs/11-operator-mesh.md`.
 
 ## 6. GitOps
 
@@ -559,7 +605,7 @@ Per omgeving:
   Dit is offline getest en nog niet live bewezen.
 - Wat van #125 open blijft tot de live run in dev. Er is niets toegepast bij OVHcloud, dus de volgende punten zijn niet live bewezen.
   - TLS-ALPN-01-uitgifte door Headscale, en de volgorde van het A-record en de eerste handshake.
-  - De opzoeking van image "Debian 12" en flavor `d2-2`, het `private_ip` van de router uit `current_state`, het uitgaande verkeer van de security groups en de afdwinging van de hub-SG op de publieke poort.
+  - De opzoeking van image "Debian 12" en flavor `d2-2`, het `private_ip` van de router uit `current_state`, of nftables op Debian 12 laadt vóór de dienst, en weigert wat niet in de regels staat (#192, #237).
   - Routegoedkeuring via `autoApprovers` na een policy-reload, of met de hand via `headscale nodes approve-routes`.
   - Of de extra records buiten `base_domain` oplossen op de clients van operators. De DNS-config gebruikt nu `override_local_dns` met publieke resolvers.
   - De SOCKS5-semantiek van de userspace-`tailscaled` in `just padc-mesh-probe`, en de oplossing van de API-host via SOCKS.
