@@ -15,12 +15,6 @@ module "network" {
   integration_subnet_cidr = "10.10.16.0/20"
 }
 
-# The project was attached to the vRack before pad C, so adopt the attachment.
-import {
-  to = module.network.ovh_vrack_cloudproject.this
-  id = "${var.vrack_id}/${var.service_name}"
-}
-
 module "cluster" {
   source = "../../modules/cluster"
 

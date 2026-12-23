@@ -69,7 +69,7 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
 
 The Kubernetes API of MKS stays public.
 The model `cloud.kube.Cluster` of the OVHcloud API has no field for a private API endpoint, and the cluster returns `nodesUrl = "N/A"` even with `disablePublicNetworking = true`.
-So no private API address exists on the subnet, and the IP restriction is the only control on the API.
+So no private API address exists on the subnet, and the IP restriction is the only network control on the API.
 A fresh install of dev on 2026-12-23 (#124, Kubernetes 1.35.11) verified this.
 With only the gateway IP and the break-glass address in the restriction, both nodes reached `Ready`, so traffic from the nodes to the API leaves through the gateway.
 A host outside the restriction gets no TLS connection to the API, and the same host reaches other HTTPS sites.

@@ -367,6 +367,9 @@ padc-access env:
 	if plan_key=$(tofu output -raw plan_s3_access_key_id 2>/dev/null) && plan_secret=$(tofu output -raw plan_s3_secret_access_key 2>/dev/null); then
 	  put PADC_PLAN_S3_ACCESS_KEY_ID "$plan_key"
 	  put PADC_PLAN_S3_SECRET_ACCESS_KEY "$plan_secret"
+	elif [ -n "${TF_VAR_state_bucket:-}" ]; then
+	  echo "tofu output of the plan S3 key failed although TF_VAR_state_bucket is set, check the access state" >&2
+	  exit 1
 	else
 	  echo "plan S3 key follows after padc-bootstrap, run padc-access again"
 	fi

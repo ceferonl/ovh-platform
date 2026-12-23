@@ -97,8 +97,8 @@ Dat volgt ADR 0019: een gekoppelde hub zou een netwerkpad naar elke omgeving zij
 
 ### 3.2 Netwerk per omgeving
 
-- Dev draait in MKS-regio `RBX-A`, want MKS Standard bestaat niet in GRA11. Het Object Storage van dev staat in regio `RBX`.
-- Dev gebruikt de vRack die het project al had. De access-root bestelt geen vRack en de netwerkmodule importeert de bestaande koppeling.
+- Alle drie de roots draaien in MKS-regio `RBX-A`, want MKS Standard bestaat niet in GRA11. Het state-bucket van de bootstrap staat in `GRA` (de standaard van de bootstrap) en het DuckLake-bucket staat in `RBX`.
+- Dev gebruikt de vRack die het project al had. De access-root bestelt geen vRack. De eerste apply van de root `envs/dev` importeerde de bestaande koppeling eenmalig, en de netwerkmodule bevat zelf geen import.
 - Een vRack met één privé-netwerk en één subnet. Het subnet ontwijkt `10.2.0.0/16` en `10.3.0.0/16`, want MKS gebruikt die intern ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/using-vrack)). De ranges van de omgevingen overlappen niet, zodat een latere koppeling kan.
 - Een `ovh_cloud_gateway` met `external_gateway.enabled = true` geeft NAT en één vast uitgaand IP.
 - MKS gebruikt `private_network_configuration.use_user_gateway = true` met die gateway. Alle nodes gaan dan via het gateway-IP naar buiten.
@@ -119,7 +119,7 @@ MKS documenteert geen privé API-endpoint.
 
 De DoD-regel "de API-server heeft geen publiek endpoint" wordt zo: de API accepteert alleen verkeer van het gateway-IP en de break-glass-`/32`.
 Het eerste bouwissue (§8, C-net) zoekt uit of MKS `standard` met `disable_public_networking` de API toch alleen privé aanbiedt, en legt de uitkomst vast in de ADR.
-De uitkomst staat in §12: de API blijft publiek en de restrictie is de enige bescherming.
+De uitkomst staat in §12: de API blijft publiek en de restrictie is de enige netwerkbescherming.
 
 ## 4. OpenTofu
 

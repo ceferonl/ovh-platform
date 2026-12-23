@@ -4,7 +4,7 @@ variable "service_name" {
 }
 
 variable "vrack_id" {
-  description = "ID of the vRack that the project joins. Written as TF_VAR_vrack_id to ~/.config/srdp-hhs/ovhcloud-<env>.secrets by padc-access."
+  description = "ID of the existing vRack of the project. The operator writes it as TF_VAR_vrack_id in ~/.config/srdp-hhs/ovhcloud-<env>.secrets, and padc-access writes it again."
   type        = string
 }
 

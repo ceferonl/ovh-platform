@@ -49,14 +49,14 @@ def test_cluster_rejects_wide_api_cidrs() -> None:
     """0.0.0.0/0, a /16, a bare IP, host bits and an empty list fail."""
     result = run_module_tests("cluster")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "6 passed" in result.stdout
+    assert re.search(r"\b6 passed\b", result.stdout)
 
 
 def test_network_rejects_overlap() -> None:
     """A contained integration range and an MKS-internal range fail."""
     result = run_module_tests("network")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "3 passed" in result.stdout
+    assert re.search(r"\b3 passed\b", result.stdout)
 
 
 @pytest.mark.parametrize("env", ENVS)
@@ -105,7 +105,7 @@ def test_atlantis_may_be_absent() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "2 passed" in result.stdout
+    assert re.search(r"\b2 passed\b", result.stdout)
 
 
 def test_access_validates() -> None:
@@ -124,7 +124,7 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "5 passed" in result.stdout
+    assert re.search(r"\b5 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
@@ -310,6 +310,19 @@ def test_padc_access_without_plan_s3_user(sandbox: Sandbox) -> None:
         assert len(key_lines(secrets, key)) == 1, key
     assert key_lines(secrets, "PADC_PLAN_S3_ACCESS_KEY_ID") == ["PADC_PLAN_S3_ACCESS_KEY_ID=kept"]
     assert not key_lines(secrets, "PADC_PLAN_S3_SECRET_ACCESS_KEY")
+
+
+def test_padc_access_fails_on_plan_s3_error(sandbox: Sandbox) -> None:
+    """With TF_VAR_state_bucket set, a failing plan S3 output fails the recipe."""
+    sandbox.write_secrets("ovhcloud-admin.secrets", "")
+    sandbox.write_secrets(
+        "ovhcloud-dev.secrets",
+        "TF_VAR_service_name=test-project\nTF_VAR_vrack_id=pn-0000\nTF_VAR_state_bucket=test-bucket\n",
+    )
+    result = sandbox.just("padc-access", "dev", plan_s3_null=True)
+    assert result.returncode != 0
+    assert "plan S3 key follows" not in result.stdout
+    assert "TF_VAR_state_bucket is set" in result.stderr
 
 
 @pytest.mark.parametrize("recipe", ["padc-plan", "padc-apply", "padc-access", "padc-bootstrap", "padc-use-kubeconfig"])
