@@ -7,6 +7,7 @@ import polars as pl
 import pytest
 from dagster import DagsterInstance, EventLogRecord
 from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetGraph, BaseAssetNode
+from openlineage.client.facet_v2 import output_statistics_output_dataset
 
 from srdp.lineage import column_lineage_metadata, openlineage_bridge
 from srdp.lineage.openlineage_bridge import (
@@ -35,7 +36,7 @@ def _node(spec: dg.AssetSpec) -> BaseAssetNode:
     return _graph([spec]).get(spec.key)
 
 
-def record_of(spec: dg.AssetSpec, metadata: dict[str, object]) -> EventLogRecord:
+def record_of(spec: dg.AssetSpec, metadata: dict[str, int]) -> EventLogRecord:
     """Report a runless materialization of the spec and read its record back."""
     instance = DagsterInstance.ephemeral()
     instance.report_runless_asset_event(dg.AssetMaterialization(asset_key=spec.key, metadata=metadata))
@@ -94,7 +95,7 @@ def test_namespace_gives_output_without_row_count():
     """An asset with openlineage metadata gets an output dataset without dagster/row_count."""
     graph = _graph([ODS_SPEC])
     (event,) = materialization_events(record_of(ODS_SPEC, {}), graph, "run-1")
-    assert [(o.namespace, o.name) for o in event.outputs] == [(ODS_NAMESPACE, ODS_NAME)]
+    assert [(o.namespace, o.name) for o in event.outputs or []] == [(ODS_NAMESPACE, ODS_NAME)]
 
 
 def test_no_output_without_signal():
@@ -108,7 +109,7 @@ def test_inputs_use_parent_identity():
     """The child of the ODS asset gets the ODS identity as input."""
     graph = _graph([ODS_SPEC, API_SPEC])
     (event,) = materialization_events(record_of(API_SPEC, {}), graph, "run-1")
-    assert [(i.namespace, i.name) for i in event.inputs] == [(ODS_NAMESPACE, ODS_NAME)]
+    assert [(i.namespace, i.name) for i in event.inputs or []] == [(ODS_NAMESPACE, ODS_NAME)]
 
 
 def test_run_id_uses_run_key():
@@ -124,5 +125,10 @@ def test_ducklake_asset_event_unchanged():
     spec = dg.AssetSpec(GOLD_KEY)
     record = record_of(spec, {"dagster/row_count": 3})
     (event,) = materialization_events(record, _graph([spec]), "run-1")
-    assert (event.outputs[0].namespace, event.outputs[0].name) == ("ducklake", "ducklake.gold.hr_employee")
-    assert event.outputs[0].outputFacets["outputStatistics"].rowCount == 3
+    assert event.outputs is not None
+    (output,) = event.outputs
+    assert (output.namespace, output.name) == ("ducklake", "ducklake.gold.hr_employee")
+    assert output.outputFacets is not None
+    statistics = output.outputFacets["outputStatistics"]
+    assert isinstance(statistics, output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet)
+    assert statistics.rowCount == 3
