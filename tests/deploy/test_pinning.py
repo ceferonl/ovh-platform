@@ -1,9 +1,12 @@
 """Check that every image reference and every GitHub Action is pinned by digest or commit SHA."""
 
 import re
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -39,14 +42,49 @@ ComposeLoader.add_constructor("!override", construct_merge_tag)
 ComposeLoader.add_constructor("!reset", construct_merge_tag)
 
 
-def repo_files(*patterns: str) -> list[Path]:
-    """Return the repo files matching the patterns, without vendored directories."""
-    return [
+GIT_CHECK_IGNORE_OK = {0, 1}
+
+
+def ignored_by_git(paths: list[Path], root: Path) -> set[Path]:
+    """Return the paths that .gitignore excludes and that git does not track.
+
+    Args:
+        paths: Paths below root.
+        root: Directory in which git runs.
+
+    Returns:
+        The subset of paths that git ignores.
+
+    Raises:
+        RuntimeError: When git cannot tell, for example outside a git repo.
+    """
+    relative = [path.relative_to(root).as_posix() for path in paths]
+    result = subprocess.run(
+        ["git", "check-ignore", "--stdin", "-z"],  # noqa: S607
+        cwd=root,
+        input="\0".join(relative),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode not in GIT_CHECK_IGNORE_OK:
+        message = f"git check-ignore failed in {root} with exit {result.returncode}: {result.stderr.strip()}"
+        raise RuntimeError(message)
+    return {root / part for part in result.stdout.split("\0") if part}
+
+
+def repo_files(*patterns: str, root: Path = REPO_ROOT) -> list[Path]:
+    """Return the repo files matching the patterns, without vendored directories and gitignored files."""
+    candidates = [
         path
         for pattern in patterns
-        for path in REPO_ROOT.glob(pattern)
-        if not SKIPPED_DIRS & set(path.relative_to(REPO_ROOT).parts)
+        for path in root.glob(pattern)
+        if not SKIPPED_DIRS & set(path.relative_to(root).parts)
     ]
+    if not candidates:
+        return []
+    ignored = ignored_by_git(candidates, root)
+    return [path for path in candidates if path not in ignored]
 
 
 def test_every_dockerfile_base_image_has_a_digest() -> None:
@@ -169,3 +207,35 @@ def test_compose_loader_reads_null_merge_tags() -> None:
     """A null value behind !reset or !override loads as None, a list behind !override stays a list."""
     loaded = yaml.load("a: !reset null\nb: !reset\nc: !override [x]\n", Loader=ComposeLoader)  # noqa: S506
     assert loaded == {"a": None, "b": None, "c": ["x"]}
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> Path:
+    """A git repo with a gitignored file, a tracked file and a tracked file that .gitignore matches."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)  # noqa: S607
+    (tmp_path / ".gitignore").write_text("values-prod.yaml\nvalues-hhs.yaml\n")
+    for name in ("values.yaml", "values-prod.yaml", "values-hhs.yaml"):
+        (tmp_path / name).write_text("a: 1\n")
+    subprocess.run(["git", "add", "-f", "values-hhs.yaml"], cwd=tmp_path, check=True)  # noqa: S607
+    return tmp_path
+
+
+def test_repo_files_skips_gitignored_file(git_repo: Path) -> None:
+    """A local, gitignored values-prod.yaml is not checked, a file from git still is."""
+    found = {path.name for path in repo_files("values*.yaml", root=git_repo)}
+    assert "values-prod.yaml" not in found
+    assert "values.yaml" in found
+
+
+def test_repo_files_keeps_tracked_ignored_file(git_repo: Path) -> None:
+    """A tracked file that matches .gitignore stays in the check."""
+    assert "values-hhs.yaml" in {path.name for path in repo_files("values*.yaml", root=git_repo)}
+
+
+def test_ignored_by_git_fails_outside_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a git repo the check cannot tell what is ignored, so it fails loudly."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(RuntimeError):
+        ignored_by_git([tmp_path / "values.yaml"], tmp_path)
