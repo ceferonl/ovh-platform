@@ -150,6 +150,14 @@ def test_padd_api_allows_both_gateways(env: str) -> None:
     assert "ovh_cloud_gateway.integration.current_state.external_ip" in block
 
 
+@pytest.mark.parametrize("env", ENVS)
+def test_postgres_allows_integration_subnet(env: str) -> None:
+    """The pad C variable that lets the integration subnet reach Postgres defaults to true."""
+    variables = (PAD_C_DIR / "envs" / env / "variables.tf").read_text()
+    block = hcl_block(variables, 'variable "postgres_allow_integration_subnet"')
+    assert "default     = true" in block
+
+
 def test_padc_api_does_not_allow_integration() -> None:
     """No pad C root references the pad D gateway or state."""
     for main in sorted((PAD_C_DIR / "envs").glob("*/main.tf")):
