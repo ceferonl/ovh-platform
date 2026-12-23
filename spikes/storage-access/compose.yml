@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #164: STS, remote signing, a key per layer and DuckLake on OVHcloud Object Storage.
+# Lakekeeper with its catalog in Postgres and a runner for spike.py, without a local S3 store.
+# A separate Compose project: it shares no network, volume or name with the SRDP stack.
+# Start it through `just spike-access-run <part>`, which passes
+# ~/.config/srdp-hhs/storage-access-spike.secrets and, for sts, signing and clean, iceberg-spike.secrets.
+name: srdp-storage-access-spike
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_ENCRYPTION_KEY: ${STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:?run just spike-access-run}
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://spike:${STORAGE_ACCESS_SPIKE_PG_PASSWORD:?run just spike-access-run}@db:5432/lakekeeper
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://spike:${STORAGE_ACCESS_SPIKE_PG_PASSWORD:?run just spike-access-run}@db:5432/lakekeeper
+  RUST_LOG: info
+
+services:
+  db:
+    image: docker.io/library/postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+    environment:
+      POSTGRES_USER: spike
+      POSTGRES_PASSWORD: ${STORAGE_ACCESS_SPIKE_PG_PASSWORD:?run just spike-access-run}
+      POSTGRES_DB: lakekeeper
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d lakekeeper"]
+      interval: 2s
+      retries: 15
+
+  migrate:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  lakekeeper:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      retries: 15
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  runner:
+    <<: *hardened
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    working_dir: /spike
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+    environment:
+      LAKEKEEPER_URL: http://lakekeeper:8181
+      # OVHcloud breaks off GetObject when the client asks for response checksums.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      ICEBERG_SPIKE_S3_BUCKET: ${ICEBERG_SPIKE_S3_BUCKET:-}
+      ICEBERG_SPIKE_S3_ENDPOINT: ${ICEBERG_SPIKE_S3_ENDPOINT:-}
+      ICEBERG_SPIKE_S3_REGION: ${ICEBERG_SPIKE_S3_REGION:-}
+      ICEBERG_SPIKE_S3_ACCESS_KEY_ID: ${ICEBERG_SPIKE_S3_ACCESS_KEY_ID:-}
+      ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY: ${ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY:-}
+      STORAGE_ACCESS_SPIKE_S3_BUCKET: ${STORAGE_ACCESS_SPIKE_S3_BUCKET:-}
+      STORAGE_ACCESS_SPIKE_S3_ENDPOINT: ${STORAGE_ACCESS_SPIKE_S3_ENDPOINT:-}
+      STORAGE_ACCESS_SPIKE_S3_REGION: ${STORAGE_ACCESS_SPIKE_S3_REGION:-}
+      STORAGE_ACCESS_SPIKE_SEED_ACCESS_KEY_ID: ${STORAGE_ACCESS_SPIKE_SEED_ACCESS_KEY_ID:-}
+      STORAGE_ACCESS_SPIKE_SEED_SECRET_ACCESS_KEY: ${STORAGE_ACCESS_SPIKE_SEED_SECRET_ACCESS_KEY:-}
+      STORAGE_ACCESS_SPIKE_BRONZE_ACCESS_KEY_ID: ${STORAGE_ACCESS_SPIKE_BRONZE_ACCESS_KEY_ID:-}
+      STORAGE_ACCESS_SPIKE_BRONZE_SECRET_ACCESS_KEY: ${STORAGE_ACCESS_SPIKE_BRONZE_SECRET_ACCESS_KEY:-}
+      STORAGE_ACCESS_SPIKE_SILVER_ACCESS_KEY_ID: ${STORAGE_ACCESS_SPIKE_SILVER_ACCESS_KEY_ID:-}
+      STORAGE_ACCESS_SPIKE_SILVER_SECRET_ACCESS_KEY: ${STORAGE_ACCESS_SPIKE_SILVER_SECRET_ACCESS_KEY:-}
+      STORAGE_ACCESS_SPIKE_GOLD_ACCESS_KEY_ID: ${STORAGE_ACCESS_SPIKE_GOLD_ACCESS_KEY_ID:-}
+      STORAGE_ACCESS_SPIKE_GOLD_SECRET_ACCESS_KEY: ${STORAGE_ACCESS_SPIKE_GOLD_SECRET_ACCESS_KEY:-}
+      STORAGE_ACCESS_SPIKE_REVOKED_ACCESS_KEY_ID: ${STORAGE_ACCESS_SPIKE_REVOKED_ACCESS_KEY_ID:-}
+      STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY: ${STORAGE_ACCESS_SPIKE_REVOKED_SECRET_ACCESS_KEY:-}
+      STORAGE_ACCESS_SPIKE_REVOKE_TIMEOUT: ${STORAGE_ACCESS_SPIKE_REVOKE_TIMEOUT:-}
+      STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID: ${STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID:-}
+      STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID: ${STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID:-}
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=duckdb==2.0.1
+      - --with=pyiceberg[s3fs,pyarrow]==0.12.0
+      # boto3 1.45.8 is the newest release, but aiobotocore of s3fs pins botocore to 1.43.
+      - --with=boto3==1.43.117
+      - python
+      - spike.py
+    depends_on:
+      lakekeeper:
+        condition: service_healthy
+
+volumes:
+  uv-cache:

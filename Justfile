@@ -731,6 +731,56 @@ spike-access-destroy:
 	[ ! -f "$secrets" ] || sed -i -e '/^STORAGE_ACCESS_SPIKE_S3_/d' -e '/^STORAGE_ACCESS_SPIKE_SEED_/d' -e '/^STORAGE_ACCESS_SPIKE_GENERATION=/d' -e '/^STORAGE_ACCESS_SPIKE_LIST_CONDITION=/d' -e '/^STORAGE_ACCESS_SPIKE_\(BRONZE\|SILVER\|GOLD\)_/d' "$secrets"
 	echo "destroyed, state is empty"
 
+# The bucket and S3 user of the Iceberg spike (#94), read-only here; STS and remote signing write only under storage-access-spike/.
+spike_access_iceberg_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+
+# Add the Postgres password and the Lakekeeper key to the spike secret file, each one only when its line is missing.
+_spike-access-secret:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f={{quote(spike_access_secrets)}}
+	mkdir -p "$(dirname "$f")"
+	touch "$f"
+	chmod 600 "$f"
+	# A last line without a newline would merge with the appended line.
+	if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
+	grep -q '^STORAGE_ACCESS_SPIKE_PG_PASSWORD=' "$f" || printf 'STORAGE_ACCESS_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> "$f"
+	grep -q '^STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=' "$f" || printf 'STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 24)" >> "$f"
+
+# Spike #164: run one part of spike.py from empty volumes: sts, signing, prefix, ducklake, revoked-check, revoked or clean. Logs a RESULT line per case.
+spike-access-run part: _spike-access-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	part={{quote(part)}}
+	compose=(docker compose --env-file {{quote(spike_access_secrets)}})
+	case "$part" in
+	  sts|signing|clean) compose+=(--env-file {{quote(spike_access_iceberg_secrets)}}) ;;
+	  prefix|ducklake|revoked-check|revoked) ;;
+	  *) echo "part must be sts, signing, prefix, ducklake, revoked-check, revoked or clean" >&2; exit 2 ;;
+	esac
+	case "$part" in
+	  sts|signing)
+	    # Two ids without a secret from the state of #94, read with jq only.
+	    state="$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate"
+	    user_attribute() { jq -er --arg a "$1" '[.resources[] | select(.type == "ovh_cloud_project_user")][0].instances[0].attributes[$a] | strings' "$state"; }
+	    STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID=$(user_attribute service_name)
+	    STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID=$(user_attribute id)
+	    export STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID
+	    ;;
+	  *) unset STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID ;;
+	esac
+	cd spikes/storage-access
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" up -d --wait
+	"${compose[@]}" --profile run run --rm -T runner "$part"
+
+# Stop the storage access spike stack and remove its volumes. The secret file and the buckets stay.
+spike-access-down:
+	{{_spike_cube_docker}}; cd spikes/storage-access && STORAGE_ACCESS_SPIKE_PG_PASSWORD=unused STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=unused docker compose --profile run down -v --remove-orphans
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.

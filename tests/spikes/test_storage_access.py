@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Spike #164: the pure functions of spikes/storage-access/cases.py.
+
+The test loads only cases.py, because spike.py needs boto3 and PyIceberg, which are not in uv.lock.
+"""
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+
+CASES_FILE = Path(__file__).resolve().parents[2] / "spikes" / "storage-access" / "cases.py"
+OVH_KEY_ID = "0123456789abcdef0123456789abcdef"
+TWO_LAYER_CASES = 12
+
+
+def load_cases() -> ModuleType:
+    """Import cases.py of the spike by its file path."""
+    spec = importlib.util.spec_from_file_location("storage_access_cases", CASES_FILE)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["storage_access_cases"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cases = load_cases()
+
+
+def test_redact_hides_access_key_ids() -> None:
+    """A known key id in the text becomes <key>."""
+    assert cases.redact("denied for AKIA123 now", {"AKIA123"}) == "denied for <key> now"
+
+
+def test_redact_hides_unknown_ovh_key_ids() -> None:
+    """A 32-character lowercase hex string becomes <key>, also when the set does not name it."""
+    assert cases.redact(f"key {OVH_KEY_ID} refused", set()) == "key <key> refused"
+
+
+def test_redact_ignores_empty_key_ids() -> None:
+    """An empty string in the set does not change the text."""
+    assert cases.redact("nothing secret", {""}) == "nothing secret"
+
+
+def test_prefix_expectations_cover_other_layers() -> None:
+    """Two layers give 12 cases; only a key on its own layer is allowed."""
+    expectations = cases.layer_policy_expectations(["bronze", "silver"])
+    assert len(expectations) == TWO_LAYER_CASES
+    assert {case.operation for case in expectations} == {"get", "put", "list"}
+    assert {(case.key_layer, case.target_layer) for case in expectations} == {
+        ("bronze", "bronze"),
+        ("bronze", "silver"),
+        ("silver", "bronze"),
+        ("silver", "silver"),
+    }
+    for case in expectations:
+        assert case.allowed is (case.key_layer == case.target_layer)
+
+
+def test_classify_denied_as_expected_works() -> None:
+    """A denied case with AccessDenied works; without an error it fails."""
+    case = cases.PrefixCase(key_layer="bronze", target_layer="silver", operation="get", allowed=False)
+    assert cases.classify(case, "AccessDenied").outcome == "werkt"
+    assert cases.classify(case, None).outcome == "faalt"
+
+
+def test_classify_allowed_case() -> None:
+    """An allowed case works without an error and fails with AccessDenied."""
+    case = cases.PrefixCase(key_layer="silver", target_layer="silver", operation="put", allowed=True)
+    assert cases.classify(case, None).outcome == "werkt"
+    assert cases.classify(case, "AccessDenied").outcome == "faalt"
+
+
+def test_classify_other_error_fails() -> None:
+    """A denied case with an error other than AccessDenied fails and names the code."""
+    case = cases.PrefixCase(key_layer="bronze", target_layer="silver", operation="get", allowed=False)
+    result = cases.classify(case, "NoSuchKey")
+    assert result.outcome == "faalt"
+    assert "NoSuchKey" in result.detail
+
+
+def test_classify_names_part_and_case() -> None:
+    """The result belongs to the prefix part and names key, operation and target."""
+    case = cases.PrefixCase(key_layer="bronze", target_layer="silver", operation="list", allowed=False)
+    result = cases.classify(case, "AccessDenied")
+    assert result.part == "prefix"
+    assert result.case == "bronze list silver"
+
+
+def test_classify_whole_bucket_listing() -> None:
+    """A case with an empty target layer names the whole bucket."""
+    case = cases.PrefixCase(key_layer="gold", target_layer="", operation="list", allowed=False)
+    assert cases.classify(case, "AccessDenied").case == "gold list <bucket>"
+
+
+def test_isolation_403_works() -> None:
+    """A read with the other key that S3 refuses with 403 proves the isolation."""
+    result = cases.classify_isolation("HTTP Error: HTTP GET error on 's3://b/silver/x.parquet' (HTTP 403)")
+    assert result.outcome == "werkt"
+
+
+def test_isolation_read_succeeds_fails() -> None:
+    """A read with the other key that succeeds fails the case."""
+    result = cases.classify_isolation(None)
+    assert result.outcome == "faalt"
+    assert not result.detail.startswith("ongeldige meting")
+
+
+def test_isolation_other_error_is_invalid() -> None:
+    """Another error, such as a lock conflict, is an invalid measurement."""
+    result = cases.classify_isolation("ResourceInUseException: Unique file handle conflict")
+    assert result.outcome == "faalt"
+    assert result.detail.startswith("ongeldige meting: ")
+
+
+def test_result_line_is_json() -> None:
+    """A result line starts with RESULT and holds part, case, outcome and detail."""
+    line = cases.result_line(cases.Result(part="sts", case="get_caller_identity", outcome="faalt", detail="x"))
+    assert line.startswith("RESULT ")
+    assert json.loads(line.removeprefix("RESULT ")) == {
+        "part": "sts",
+        "case": "get_caller_identity",
+        "outcome": "faalt",
+        "detail": "x",
+    }
