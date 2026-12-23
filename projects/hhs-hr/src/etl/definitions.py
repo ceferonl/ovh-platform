@@ -10,7 +10,7 @@ from etl.cdc import CdcSettings, kafka_consumer, make_cdc_assets
 from etl.event_sensor import make_gold_event_sensor
 from etl.events import GoldEventSettings
 from etl.freshness import FRESHNESS_CHECKS, hhs_hr_freshness_sensor
-from etl.gold import GOLD_ASSETS
+from etl.gold import make_gold_assets
 from etl.gold_ods import ODS_IO_MANAGER_KEY, OdsIOManager, make_gold_ods_asset
 from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
 from etl.lineage import LineageSettings, make_lineage_sensor
@@ -44,7 +44,7 @@ def _build_definitions() -> dg.Definitions:
             make_hr_assets(SourceSettings(), ducklake, s3),
             *SILVER_ASSETS,
             *QUARANTINE_ASSETS,
-            *GOLD_ASSETS,
+            *make_gold_assets("employment"),
             *PLATINUM_ASSETS,
             make_gold_ods_asset(ods),
             *cdc_assets,

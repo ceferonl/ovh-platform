@@ -99,13 +99,16 @@ def add_validity(versions: pl.DataFrame, key: str) -> pl.DataFrame:
     Returns:
         One row per `(key, modified_at)`, the highest in `VALID_VERSION_ORDER`, with
         `valid_from`, `valid_to` (null for the last version) and `is_current`, sorted
-        on `key` and `valid_from`.
+        on `key` and `valid_from`. A version with a `DELETED_AT_COLUMN` value ends at the
+        earlier of that value and the next `valid_from`. The column stays in the output.
     """
+    next_start = pl.col("valid_from").shift(-1).over(key)
+    valid_to = pl.min_horizontal(next_start, DELETED_AT_COLUMN) if DELETED_AT_COLUMN in versions.columns else next_start
     return (
         versions.sort(key, *VALID_VERSION_ORDER)
         .unique(subset=[key, "modified_at"], keep="last", maintain_order=True)
         .with_columns(pl.col("modified_at").alias("valid_from"))
-        .with_columns(pl.col("valid_from").shift(-1).over(key).alias("valid_to"))
+        .with_columns(valid_to.alias("valid_to"))
         .with_columns(pl.col("valid_to").is_null().alias("is_current"))
     )
 

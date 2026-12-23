@@ -11,6 +11,7 @@ from etl.events import MAX_MODIFIED_AT_KEY, format_utc_micros
 from etl.lineage import passthrough_lineage
 from etl.rules import COST_CENTRE_CODE_TYPE, is_active
 from etl.silver import (
+    DELETED_AT_COLUMN,
     LOAD_COLUMNS,
     ORGANISATION_TYPES,
     SILVER_SCHEMA,
@@ -90,6 +91,11 @@ CYCLE_UNITS_KEY = "cycle_units"
 CYCLE_SEPARATOR = ", "
 
 
+def _deletion_columns(frame: pl.DataFrame) -> list[str]:
+    """Return `[DELETED_AT_COLUMN]` when the frame has that column, otherwise an empty list."""
+    return [DELETED_AT_COLUMN] if DELETED_AT_COLUMN in frame.columns else []
+
+
 def current_rows(gold: pl.DataFrame) -> pl.DataFrame:
     """Keep the rows with `is_current`."""
     return gold.filter(pl.col("is_current"))
@@ -165,6 +171,7 @@ def build_organisations(organisations: pl.DataFrame) -> pl.DataFrame:
         _cost_centre_code().alias("cost_centre_code"),
         pl.col("ext").struct.field("manager_person_id").alias("manager_employee_id"),
         pl.col("modified_at"),
+        *_deletion_columns(organisations),
         *LOAD_COLUMNS,
     )
     return (
@@ -212,6 +219,7 @@ def build_contracts(employments: pl.DataFrame, persons: pl.DataFrame, organisati
             pl.col("start_date"),
             pl.col("end_date"),
             pl.col("modified_at"),
+            *_deletion_columns(employments),
             *LOAD_COLUMNS,
         )
     )
@@ -301,7 +309,7 @@ def build_employees(
     Returns:
         One row per person version with the columns of `EMPLOYEE_COLUMNS`. Only the current
         row carries the derivations; `modified_at` is the latest change of the person or of
-        one of its contracts, on every row.
+        one of its contracts, including the end of a contract version, on every row.
     """
     versions = persons.select(
         pl.col("primaryCode").struct.field("code").alias("employee_id"),
@@ -311,9 +319,12 @@ def build_employees(
         pl.col("displayName").alias("display_name"),
         pl.col("employee_status_source").alias("employment_status_source"),
         pl.col("modified_at"),
+        *_deletion_columns(persons),
         *LOAD_COLUMNS,
     )
-    contract_changes = contracts.group_by("employee_id").agg(pl.col("modified_at").max().alias("contract_modified_at"))
+    contract_changes = contracts.group_by("employee_id").agg(
+        pl.max_horizontal(pl.col("modified_at").max(), pl.col("valid_to").max()).alias("contract_modified_at")
+    )
     derivations = _contract_derivations(contracts, reference_date)
     derivations = derivations.join(_managers(derivations, organisations), on="employee_id", how="left")
     derived_columns = [name for name in derivations.columns if name != "employee_id"]
@@ -444,20 +455,32 @@ def gold_hr_organisation(organisations: pl.LazyFrame) -> Iterator[dg.Output[pl.D
     yield tree_check(frame)
 
 
-@dg.asset(
-    key=[GOLD_SCHEMA, "hr_contract"],
-    ins={
-        "employments": _silver_in("employment"),
-        "persons": _silver_in("person"),
-        "organisations": _silver_in("organisation"),
-    },
-)
-def gold_hr_contract(
-    employments: pl.LazyFrame, persons: pl.LazyFrame, organisations: pl.LazyFrame
-) -> dg.Output[pl.DataFrame]:
-    """Build `gold.hr_contract` from the valid silver employments, persons and organisations."""
-    frame = build_contracts(employments.collect(), persons.collect(), organisations.collect())
-    return dg.Output(frame, metadata=watermark_metadata(frame))
+def make_gold_contract_asset(employments: str) -> dg.AssetsDefinition:
+    """Build the `gold.hr_contract` asset over `silver.hr_<employments>`.
+
+    Args:
+        employments: Entity name of the silver employments table, such as `employment`.
+
+    Returns:
+        The asset that builds `gold.hr_contract` from those employments.
+    """
+
+    @dg.asset(
+        key=[GOLD_SCHEMA, "hr_contract"],
+        ins={
+            "employments": _silver_in(employments),
+            "persons": _silver_in("person"),
+            "organisations": _silver_in("organisation"),
+        },
+    )
+    def gold_hr_contract(
+        employments: pl.LazyFrame, persons: pl.LazyFrame, organisations: pl.LazyFrame
+    ) -> dg.Output[pl.DataFrame]:
+        """Build `gold.hr_contract` from the valid silver employments, persons and organisations."""
+        frame = build_contracts(employments.collect(), persons.collect(), organisations.collect())
+        return dg.Output(frame, metadata=watermark_metadata(frame))
+
+    return gold_hr_contract
 
 
 _EMPLOYEE_KEY = dg.AssetKey([GOLD_SCHEMA, "hr_employee"])
@@ -483,4 +506,20 @@ def gold_hr_employee(
     yield status_check(employees)
 
 
-GOLD_ASSETS: list[dg.AssetsDefinition] = [gold_hr_organisation, gold_hr_contract, gold_hr_employee]
+GOLD_ASSET_KEYS: list[dg.AssetKey] = [
+    _ORGANISATION_KEY,
+    dg.AssetKey([GOLD_SCHEMA, "hr_contract"]),
+    _EMPLOYEE_KEY,
+]
+
+
+def make_gold_assets(employments: str) -> list[dg.AssetsDefinition]:
+    """Build the three gold assets, with the contracts read from `silver.hr_<employments>`.
+
+    Args:
+        employments: Entity name of the silver employments table.
+
+    Returns:
+        The organisation, contract and employee assets.
+    """
+    return [gold_hr_organisation, make_gold_contract_asset(employments), gold_hr_employee]
