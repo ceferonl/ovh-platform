@@ -657,27 +657,38 @@ put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; pri
 put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
 '''
 
-# Shell function guarded_apply <retry> <protected_prefix> for the pad C recipes that run tofu in the current directory. Plan, check the plan against the state, then apply the saved plan (#286). The caller sets root to the repo root and umask 077.
+# Shell functions of the recipes that check a plan against the state (#261, #286, #311).
+# read_state <file> <message> <command...> writes the state list of the command to the file. A missing state gives an empty file and state_missing=yes. Any other error prints the message and exits.
+# guarded_apply <retry> <protected_prefix> <state> [plan args...] plans with the tofu command in the array tf, checks the plan against the state, then applies the saved plan.
+# A caller of guarded_apply sets tf and root to the repo root. Every caller sets umask 077.
 _tofu_guarded_apply := '''
-guarded_apply() {
-  local retry="$1" prefix="$2"
-  # The saved plan holds secret values.
-  dir=$(mktemp -d)
-  trap 'rm -rf "$dir"' EXIT
+read_state() {
+  local file="$1" message="$2"
+  shift 2
+  state_missing=no
   # A plan does not save its refresh, so this list still holds an object that the API reports as gone.
-  if ! tofu state list > "$dir/state" 2> "$dir/state.err"; then
-    if grep -qF 'No state file was found' "$dir/state.err"; then
-      : > "$dir/state"
+  if ! "$@" > "$file" 2> "$file.err"; then
+    if grep -qF 'No state file was found' "$file.err"; then
+      : > "$file"
+      state_missing=yes
     else
-      cat "$dir/state.err" >&2
-      echo "cannot read the state in $PWD, nothing was planned or applied" >&2
+      cat "$file.err" >&2
+      echo "$message" >&2
       exit 1
     fi
   fi
-  tofu plan -input=false -out="$dir/plan.tfplan"
-  tofu show -json "$dir/plan.tfplan" > "$dir/plan.json"
+}
+guarded_apply() {
+  local retry="$1" prefix="$2" state="$3"
+  shift 3
+  # The saved plan holds secret values.
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  read_state "$dir/state" "cannot read the state of $state, nothing was planned or applied" "${tf[@]}" state list
+  "${tf[@]}" plan -input=false "$@" -out="$dir/plan.tfplan"
+  "${tf[@]}" show -json "$dir/plan.tfplan" > "$dir/plan.json"
   PYTHONPATH="$root/src" uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "$retry" "$prefix"
-  tofu apply -input=false "$dir/plan.tfplan"
+  "${tf[@]}" apply -input=false "$dir/plan.tfplan"
 }
 '''
 
@@ -690,6 +701,7 @@ prod-bootstrap project="":
 	cfg="$HOME/.config/srdp-hhs"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
 	root="$PWD"
+	tf=(tofu)
 	{{_tofu_guarded_apply}}
 	cd deploy/opentofu/ovhcloud/bootstrap
 	if [ -z "$project" ]; then
@@ -709,7 +721,7 @@ prod-bootstrap project="":
 	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
 	fi
 	tofu init -reconfigure -input=false -backend-config="path=$state"
-	guarded_apply "$retry" ""
+	guarded_apply "$retry" "" "$PWD"
 
 # Pad C: create the state bucket of one environment and write the apply S3 key, TF_VAR_state_bucket and the backend file.
 padc-bootstrap env:
@@ -737,10 +749,11 @@ padc-access env:
 	: "${TF_VAR_vrack_id:?TF_VAR_vrack_id missing in $secrets, set the vRack of the project}"
 	export OVH_ENDPOINT=ovh-eu TF_VAR_env="$env"
 	root="$PWD"
+	tf=(tofu)
 	{{_tofu_guarded_apply}}
 	cd deploy/opentofu/ovhcloud/pad-c/access
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
-	guarded_apply "just padc-access $env" ""
+	guarded_apply "just padc-access $env" "" "$PWD"
 	put_output TF_VAR_vrack_id vrack_id
 	put_output TF_VAR_okms_id okms_id
 	put_output OVH_PLAN_CLIENT_ID plan_client_id
@@ -802,23 +815,10 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix="";;
 	  *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;;
 	esac
-	# The saved plan holds secret values.
-	dir=$(mktemp -d)
-	trap 'rm -rf "$dir"' EXIT
-	# A plan does not save its refresh, so this list still holds an object that the API reports as gone.
-	if ! just "$wrapper" "$env" APPLY state list > "$dir/state" 2> "$dir/state.err"; then
-	  if grep -qF 'No state file was found' "$dir/state.err"; then
-	    : > "$dir/state"
-	  else
-	    cat "$dir/state.err" >&2
-	    echo "cannot read the state of $stack/envs/$env, nothing was planned or applied" >&2
-	    exit 1
-	  fi
-	fi
-	just "$wrapper" "$env" APPLY plan -input=false {{plan_args}} -out="$dir/plan.tfplan"
-	just "$wrapper" "$env" APPLY show -json "$dir/plan.tfplan" > "$dir/plan.json"
-	PYTHONPATH=src uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "$retry" "$prefix"
-	just "$wrapper" "$env" APPLY apply -input=false "$dir/plan.tfplan"
+	root="$PWD"
+	tf=(just "$wrapper" "$env" APPLY)
+	{{_tofu_guarded_apply}}
+	guarded_apply "$retry" "$prefix" "$stack/envs/$env" {{plan_args}}
 
 # Pad C: plan one environment with the plan account.
 padc-plan env:
@@ -1436,20 +1436,12 @@ padc-hub-apply:
 	umask 077
 	dir=$(mktemp -d)
 	trap 'rm -rf "$dir"' EXIT
+	{{_tofu_guarded_apply}}
 	(
 	  cd deploy/opentofu/ovhcloud/pad-c/hub
 	  source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets"
 	  tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate"
-	  # A plan does not save its refresh, so this list still holds an object that the API reports as gone (#261).
-	  if ! tofu state list > "$dir/state" 2> "$dir/state.err"; then
-	    if grep -qF 'No state file was found' "$dir/state.err"; then
-	      : > "$dir/state"
-	    else
-	      cat "$dir/state.err" >&2
-	      echo "cannot read the hub state, nothing was applied" >&2
-	      exit 1
-	    fi
-	  fi
+	  read_state "$dir/state" "cannot read the hub state, nothing was applied" tofu state list
 	  tofu show -json "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" > "$dir/plan.json"
 	  PYTHONPATH="$root/src" uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "just padc-hub-plan, then just padc-hub-apply" ""
 	  tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
@@ -1539,19 +1531,15 @@ padc-down env:
 	umask 077
 	{{_padc_prelude}}
 	# The integration cluster hangs on the network of pad C, so pad D goes first (spec #104, section 7).
-	err="$(mktemp)"
-	trap 'rm -f "$err"' EXIT
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' EXIT
+	{{_tofu_guarded_apply}}
 	# state list needs none of the TF_VAR_* of _padd-tofu, so a secrets file without INTEGRATION_OKMS_ID still works.
-	if padd_state="$(just _ovhcloud-tofu pad-d "$env" PLAN state list 2>"$err")"; then
-	  :
-	elif grep -qF 'No state file was found' "$err"; then
+	read_state "$dir/padd-state" "cannot read the state of pad-d/envs/$env, padc-down stopped before any change; run just padc-access $env first if its access state predates the pad D policy" just _ovhcloud-tofu pad-d "$env" PLAN state list
+	if [ "$state_missing" = yes ]; then
 	  echo "pad-d/envs/$env has no state, go on"
-	  padd_state=""
-	else
-	  cat "$err" >&2
-	  echo "cannot read the state of pad-d/envs/$env, padc-down stopped before any change; run just padc-access $env first if its access state predates the pad D policy" >&2
-	  exit 1
 	fi
+	padd_state="$(cat "$dir/padd-state")"
 	if [ -n "$padd_state" ]; then
 	  echo "pad-d/envs/$env still has resources: run just padd-down $env first, then run just padc-down $env again" >&2
 	  exit 1
