@@ -108,18 +108,31 @@ def test_public_lb_module_tests_pass() -> None:
     """The public-lb module puts a Floating IP on the VIP and every node on the NodePorts over TCP."""
     result = run_module_tests("public-lb")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b8 passed\b", result.stdout)
+    assert re.search(r"\b9 passed\b", result.stdout)
 
 
-def test_dev_calls_public_lb_module() -> None:
-    """The dev root puts the public load balancer on the subnet of its own network."""
-    text = (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text()
+@pytest.mark.parametrize("env", ENVS)
+def test_env_calls_public_lb_module(env: str) -> None:
+    """Each root puts the public load balancer on the subnet and the nodes of its own network."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
     block = re.search(r'module "public_lb" \{(.*?)\n\}', text, re.DOTALL)
-    assert block, "envs/dev/main.tf has no module public_lb"
+    assert block, f"envs/{env}/main.tf has no module public_lb"
     assert re.search(r'source\s*=\s*"\.\./\.\./modules/public-lb"', block.group(1))
+    assert re.search(r"network_id\s*=\s*module\.network\.network_id", block.group(1))
     assert re.search(r"subnet_id\s*=\s*module\.network\.subnet_id", block.group(1))
     assert "data.kubernetes_nodes.all.nodes" in block.group(1)
     assert '"InternalIP"' in block.group(1)
+    assert re.search(r'^data "kubernetes_nodes" "all" \{\}$', text, re.MULTILINE), (
+        "the node list must not wait on the cluster"
+    )
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_chart_values_get_lb_and_subnet(env: str) -> None:
+    """The chart values of each root carry the Floating IP and the subnet CIDR, for Traefik."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    assert re.search(r"public_ip\s*=\s*module\.public_lb\.floating_ip", text)
+    assert re.search(r"subnet_cidr\s*=\s*module\.network\.subnet_cidr", text)
 
 
 @pytest.mark.parametrize("env", ENVS)

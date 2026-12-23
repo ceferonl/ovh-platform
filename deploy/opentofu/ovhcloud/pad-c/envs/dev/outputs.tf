@@ -136,7 +136,7 @@ output "okms_secrets" {
 }
 
 output "public_lb_id" {
-  description = "ID of the public load balancer, for the annotation loadbalancer.openstack.org/load-balancer-id of the public Traefik."
+  description = "ID of the public load balancer."
   value       = module.public_lb.id
 }
 

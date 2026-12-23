@@ -19,6 +19,8 @@ variables {
     s3_host         = "s3.gra.io.cloud.ovh.net"
     s3_region       = "gra"
     ducklake_bucket = "mock-bucket"
+    public_ip       = "192.0.2.10"
+    subnet_cidr     = "10.10.0.0/20"
   }
 }
 
@@ -70,7 +72,9 @@ run "chart_values_keys" {
       "s3-host"         = "s3.gra.io.cloud.ovh.net"
       "s3-region"       = "gra"
       "ducklake-bucket" = "mock-bucket"
+      "public-ip"       = "192.0.2.10"
+      "subnet-cidr"     = "10.10.0.0/20"
     }
-    error_message = "srdp-chart-values must hold the five chart value keys."
+    error_message = "srdp-chart-values must hold the seven chart value keys."
   }
 }

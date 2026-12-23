@@ -39,7 +39,7 @@ variable "node_addresses" {
   type        = list(string)
 
   validation {
-    condition     = alltrue([for a in var.node_addresses : can(cidrhost("${a}/32", 0))])
+    condition     = alltrue([for a in var.node_addresses : can(regex("^(\\d{1,3}\\.){3}\\d{1,3}$", a)) && can(cidrhost("${a}/32", 0))])
     error_message = "Every node_addresses value must be an IPv4 address, for example 10.10.1.225."
   }
 }

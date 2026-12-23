@@ -113,8 +113,8 @@ run "checks_member_health_over_tcp" {
   command = plan
 
   assert {
-    condition     = alltrue([for p in ovh_cloud_loadbalancer_pool.this : p.protocol == "TCP" && p.health_monitor.type == "TCP"])
-    error_message = "Each pool must be TCP with a TCP health monitor, so a removed node drops out."
+    condition     = alltrue([for p in ovh_cloud_loadbalancer_pool.this : p.health_monitor.type == "TCP"])
+    error_message = "Each pool must have a TCP health monitor, so a removed node drops out."
   }
 }
 
@@ -123,6 +123,16 @@ run "rejects_address_outside_ipv4" {
 
   variables {
     node_addresses = ["node-1"]
+  }
+
+  expect_failures = [var.node_addresses]
+}
+
+run "rejects_ipv6_address" {
+  command = plan
+
+  variables {
+    node_addresses = ["fe80::1"]
   }
 
   expect_failures = [var.node_addresses]

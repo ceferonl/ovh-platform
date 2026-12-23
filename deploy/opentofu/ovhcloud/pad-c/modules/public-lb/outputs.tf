@@ -1,5 +1,5 @@
 output "id" {
-  description = "ID of the load balancer, for the annotation loadbalancer.openstack.org/load-balancer-id."
+  description = "ID of the load balancer."
   value       = ovh_cloud_loadbalancer.this.id
 }
 

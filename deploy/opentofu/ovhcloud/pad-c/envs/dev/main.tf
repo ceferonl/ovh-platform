@@ -134,6 +134,8 @@ module "secrets" {
     s3_host         = module.storage.s3_host
     s3_region       = module.storage.s3_region
     ducklake_bucket = module.storage.ducklake_bucket
+    public_ip       = module.public_lb.floating_ip
+    subnet_cidr     = module.network.subnet_cidr
   }
 }
 
