@@ -255,7 +255,7 @@ hhs-check-kafka-access:
 
 # Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
 hhs-demo:
-	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
+	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e -x -vv --tb=short || exit 1; done
 
 # Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
 hhs-openmetadata-env mode="on":
