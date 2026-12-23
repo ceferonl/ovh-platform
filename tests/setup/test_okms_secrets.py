@@ -1,4 +1,4 @@
-"""Tests for filling OVHcloud Secret Manager with the platform secrets and the DNS key."""
+"""Tests for filling OVHcloud Secret Manager with the platform secrets, the OpenTofu paths and the DNS key."""
 
 import io
 import json
@@ -18,6 +18,8 @@ from srdp.setup import okms_secrets
 from srdp.setup.local_secrets import load_secrets
 from srdp.setup.okms_secrets import (
     DNS_PATH,
+    OPTIONAL_TOFU_PATHS,
+    REQUIRED_TOFU_PATHS,
     SKIPPED_KEYS,
     SKIPPED_SECRETS,
     TOKEN_URL,
@@ -148,7 +150,7 @@ def test_skipped_paths_are_never_touched() -> None:
 
 @pytest.mark.parametrize("fail_on", ["srdp/srdp-oauth2-proxy", DNS_PATH, "srdp/postgres-ca"])
 def test_read_error_writes_nothing(fail_on: str) -> None:
-    """A failing read on the second platform path or on the DNS path stops run before any write."""
+    """A failing read on a platform, OpenTofu or DNS path stops run before any write."""
     store = FakeStore({}, fail_on=fail_on)
     with pytest.raises(urllib.error.HTTPError):
         run(store, load_secrets(), DNS_KEY, TOFU)
@@ -264,7 +266,7 @@ def test_fetch_token_uses_client_credentials(fake_urlopen: FakeUrlopen) -> None:
 
 
 def test_run_returns_written_paths() -> None:
-    """Run writes every platform path and the DNS path, and returns them."""
+    """Run writes every platform, OpenTofu and DNS path, and returns them."""
     store = FakeStore({})
     written = run(store, load_secrets(), DNS_KEY, TOFU)
     assert set(written) == {path for _, path, _ in store.writes()}
@@ -321,6 +323,7 @@ def test_read_tofu_secrets_accepts_no_mesh() -> None:
         (json.dumps({**TOFU, "srdp/srdp-zitadel": {"masterkey": "leak"}}), "srdp/srdp-zitadel"),
         (json.dumps({**TOFU, "srdp/postgres-ca": {}}), "srdp/postgres-ca"),
         (json.dumps({**TOFU, "srdp/postgres-ca": {"ca.crt": None}}), "srdp/postgres-ca"),
+        (json.dumps({**TOFU, "srdp/postgres-ca": "x"}), "srdp/postgres-ca"),
         ("[]", "okms_secrets"),
         ("", "okms_secrets"),
         ('{"leak', "okms_secrets"),
@@ -332,6 +335,12 @@ def test_read_tofu_secrets_rejects(text: str, match: str) -> None:
         read_tofu_secrets(text)
     assert "leak" not in str(raised.value)
     assert "tofu-pw" not in str(raised.value)
+
+
+def test_tofu_paths_miss_platform_paths() -> None:
+    """No OpenTofu or DNS path is also a platform path."""
+    tofu_paths = REQUIRED_TOFU_PATHS | OPTIONAL_TOFU_PATHS | {DNS_PATH}
+    assert tofu_paths.isdisjoint(okms_secrets._platform_paths(load_secrets()))
 
 
 def test_read_returns_number_and_list(fake_urlopen: FakeUrlopen) -> None:

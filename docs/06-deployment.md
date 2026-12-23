@@ -312,7 +312,7 @@ Run the recipes in this order.
 4. Run `just padc-plan <env>`.
 5. Run `just padc-apply <env>`.
 6. Run `just padc-secrets <env>`.
-   Run it again after every apply that changes one of the values of the module `secrets`.
+   Run it again after every apply that changes one of the values of the output `okms_secrets`.
 7. Run `just padc-use-kubeconfig <env>`.
 
 The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
