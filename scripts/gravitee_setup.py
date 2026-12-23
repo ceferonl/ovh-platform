@@ -28,7 +28,7 @@ type Json = dict[str, object]
 UPSTREAM = "http://api:8000"
 OEAPI_PREFIXES = ("/persons", "/organisations")
 PLAN_NAME = "JWT Zitadel"
-CONSUMER_CLIENT_ID = "hhs-demo-client"
+CONSUMER_CLIENT_IDS = ("hhs-demo-client", "hhs-uc3-camel")
 RATE_LIMIT_PER_MINUTE = 60
 READY_TIMEOUT_SECONDS = 300
 READY_POLL_SECONDS = 5
@@ -392,24 +392,24 @@ def ensure_published(client: Gravitee, api_id: str, version: ApiVersion) -> None
     client.call("POST", f"{MGMT_V2}/apis/{api_id}/deployments", {"deploymentLabel": "gravitee-setup"})
 
 
-def ensure_subscription(client: Gravitee, api_id: str, plan_id: str) -> None:
-    """Create the consumer application and subscribe it to the plan."""
-    apps = client.call("GET", f"{MGMT_V1}/applications/_paged?query={CONSUMER_CLIENT_ID}&size={PAGE_SIZE}")
-    found = find_by_name(_data(apps), CONSUMER_CLIENT_ID)
+def ensure_subscription(client: Gravitee, api_id: str, plan_id: str, client_id: str) -> None:
+    """Create the application of one consumer and subscribe it to the plan."""
+    apps = client.call("GET", f"{MGMT_V1}/applications/_paged?query={client_id}&size={PAGE_SIZE}")
+    found = find_by_name(_data(apps), client_id)
     if found is None:
         body: Json = {
-            "name": CONSUMER_CLIENT_ID,
+            "name": client_id,
             "description": "Zitadel-serviceaccount met de rol hr-reader",
-            "settings": {"app": {"client_id": CONSUMER_CLIENT_ID}},
+            "settings": {"app": {"client_id": client_id}},
         }
         app_id = str(client.call("POST", f"{MGMT_V1}/applications", body)["id"])
-        logger.info("Created the application %s.", CONSUMER_CLIENT_ID)
+        logger.info("Created the application %s.", client_id)
     else:
         app_id = str(found["id"])
     query = f"applicationIds={app_id}&planIds={plan_id}&statuses=ACCEPTED,PENDING,PAUSED"
     if not _data(client.call("GET", f"{MGMT_V2}/apis/{api_id}/subscriptions?{query}")):
         client.call("POST", f"{MGMT_V2}/apis/{api_id}/subscriptions", {"applicationId": app_id, "planId": plan_id})
-        logger.info("Subscribed %s to %s.", CONSUMER_CLIENT_ID, PLAN_NAME)
+        logger.info("Subscribed %s to %s.", client_id, PLAN_NAME)
 
 
 def disable_registration(client: Gravitee) -> None:
@@ -436,7 +436,8 @@ def run(settings: Settings) -> None:
             client, api_id, swagger_page(version_spec(router_spec, version, settings.domain), version.page_name)
         )
         ensure_published(client, api_id, version)
-        ensure_subscription(client, api_id, plan_id)
+        for client_id in CONSUMER_CLIENT_IDS:
+            ensure_subscription(client, api_id, plan_id, client_id)
         logger.info("The %s is published on the gateway and in the portal.", version.name)
     disable_registration(client)
 

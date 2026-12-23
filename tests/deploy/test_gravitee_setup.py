@@ -275,3 +275,52 @@ def test_old_version_needs_publish() -> None:
     api = {"lifecycleState": "PUBLISHED", "visibility": "PUBLIC", "apiVersion": "6.0", "description": gs.V1.description}
     assert gs.needs_publish(api, gs.V1)
     assert not gs.needs_publish({**api, "apiVersion": "1"}, gs.V1)
+
+
+class FakeGravitee:
+    """Records the calls of ensure_subscription and answers like the management API."""
+
+    def __init__(self) -> None:
+        """Start with no applications and no subscriptions."""
+        self.apps: dict[str, str] = {}
+        self.subscriptions: list[tuple[str, str, str]] = []
+
+    def call(self, method: str, path: str, body: dict | None = None) -> dict:
+        """Answer an application or subscription call."""
+        if method == "GET" and path.endswith("/apis?perPage=1"):
+            return {}
+        if method == "GET" and "/applications/_paged" in path:
+            name = path.split("query=")[1].split("&", maxsplit=1)[0]
+            return {"data": [{"id": self.apps[name], "name": name}] if name in self.apps else []}
+        if method == "POST" and path.endswith("/applications"):
+            assert body is not None
+            self.apps[body["name"]] = f"app-{len(self.apps) + 1}"
+            return {"id": self.apps[body["name"]]}
+        if method == "GET" and "/subscriptions" in path:
+            app_id = path.split("applicationIds=")[1].split("&", maxsplit=1)[0]
+            return {"data": [s for s in self.subscriptions if s[0] == app_id]}
+        if method == "POST" and path.endswith("/subscriptions"):
+            assert body is not None
+            self.subscriptions.append((body["applicationId"], body["planId"], path))
+            return {}
+        raise AssertionError((method, path))
+
+
+def test_every_consumer_is_subscribed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run subscribes hhs-demo-client and hhs-uc3-camel to every version."""
+    fake = FakeGravitee()
+    monkeypatch.setattr(gs, "Gravitee", lambda *_args: fake)
+    monkeypatch.setattr(gs, "retry", lambda action, _what: action())
+    monkeypatch.setattr(gs, "fetch_spec", lambda _url: ROUTER_SPEC)
+    monkeypatch.setattr(gs, "ensure_api", lambda _client, version: f"api-{version.name}")
+    monkeypatch.setattr(gs, "ensure_plan", lambda _client, api_id, _plan: f"plan-{api_id}")
+    monkeypatch.setattr(gs, "ensure_page", lambda *_args: None)
+    monkeypatch.setattr(gs, "ensure_published", lambda *_args: None)
+    monkeypatch.setattr(gs, "disable_registration", lambda _client: None)
+    settings = gs.Settings(management_url="http://m", admin_password="x", spec_url="http://s", domain="srdp.localhost")  # noqa: S106
+
+    gs.run(settings)
+
+    assert set(gs.CONSUMER_CLIENT_IDS) == {"hhs-demo-client", "hhs-uc3-camel"}
+    assert set(fake.apps) == set(gs.CONSUMER_CLIENT_IDS)
+    assert len(fake.subscriptions) == 2 * len(gs.VERSIONS)

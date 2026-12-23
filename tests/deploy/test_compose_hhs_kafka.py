@@ -142,7 +142,7 @@ def test_secrets_list_kafka_principals() -> None:
     """secrets.toml lists both new passwords as 24 alphanumeric characters."""
     secrets = tomllib.loads(SECRETS_TOML.read_text())["secret"]
     found = {(s["secret"], s["key"]): s["format"] for s in secrets}
-    for key in ("publisher-password", "subscriber-password"):
+    for key in ("publisher-password", "subscriber-password", "uc3-password", "lineage-password"):
         assert found[("srdp-kafka", key)] == "alnum:24"
 
 
