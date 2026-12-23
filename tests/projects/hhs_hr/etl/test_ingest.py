@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 import psycopg2
 import pytest
@@ -68,6 +69,20 @@ def test_destination_s3_without_settings_fails(monkeypatch):
 
     with pytest.raises(ValueError, match="S3"):
         ducklake_destination(DuckLakeSettings(), None)
+
+
+def test_dlt_uses_the_baked_extensions(ducklake_settings, tmp_path):
+    """With an extension directory set, dlt loads from it and downloads nothing."""
+    baked = tmp_path / "extensions"
+    baked.symlink_to(Path.home() / ".duckdb" / "extensions")
+    settings = ducklake_settings.model_copy(update={"extension_directory": str(baked)})
+
+    with make_pipeline(ducklake_destination(settings, None)).sql_client() as client:
+        rows = client.execute_sql(
+            "SELECT current_setting('extension_directory'), current_setting('autoinstall_known_extensions')"
+        )
+
+    assert rows == [(str(baked), False)]
 
 
 def _bronze_count(settings, table):
