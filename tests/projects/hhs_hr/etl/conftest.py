@@ -1,57 +1,14 @@
-import importlib
 import uuid
 from collections.abc import Mapping
-from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
 
 import confluent_kafka as ck
 import polars as pl
-import psycopg2
 import pytest
 from confluent_kafka.admin import ClusterMetadata, PartitionMetadata, TopicMetadata
 
-from seed import source
-from seed.generate import generate
-from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
-
 TIED_LOAD_ID = "9000.1"
-
-
-@pytest.fixture
-def source_dsn(postgres):
-    """DSN of a fresh source database filled with the generated HR seed."""
-    database = f"hr_{uuid.uuid4().hex[:8]}"
-    postgres.createdb(database)
-    dsn = f"postgresql://postgres:pw@127.0.0.1:{postgres.port}/{database}"
-    conn = psycopg2.connect(dsn)
-    try:
-        source.load(conn, generate())
-    finally:
-        conn.close()
-    return dsn
-
-
-@pytest.fixture
-def ducklake_settings(monkeypatch, postgres, tmp_path):
-    """DuckLake settings for an initialised fresh catalog, with local data files."""
-    database = f"ducklake_{uuid.uuid4().hex[:8]}"
-    postgres.createdb(database)
-    monkeypatch.setenv("DUCKLAKE_PG_HOST", "127.0.0.1")
-    monkeypatch.setenv("DUCKLAKE_PG_PORT", str(postgres.port))
-    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
-    monkeypatch.setenv("DUCKLAKE_PG_DB", database)
-    monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
-    ods_database = f"ods_{uuid.uuid4().hex[:8]}"
-    postgres.createdb(ods_database)
-    monkeypatch.setenv("ODS_PG_HOST", "127.0.0.1")
-    monkeypatch.setenv("ODS_PG_PORT", str(postgres.port))
-    monkeypatch.setenv("ODS_PG_DB", ods_database)
-    monkeypatch.setenv("ODS_PG_USER", "postgres")
-    monkeypatch.setenv("ODS_PG_PASSWORD", "pw")
-    settings = DuckLakeSettings()
-    initialize_catalog(settings)
-    return settings
 
 
 @pytest.fixture
@@ -69,27 +26,6 @@ def cdc_env(minimal_env, monkeypatch):
     monkeypatch.setenv("HR_CDC_BOOTSTRAP_SERVERS", "127.0.0.1:1")
     monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
     monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
-
-
-@pytest.fixture(autouse=True)
-def marquez_url(monkeypatch):
-    """Point the lineage sensor at an unreachable Marquez, so every load of the code location works."""
-    monkeypatch.setenv("MARQUEZ_URL", "http://marquez.invalid:5000")
-
-
-@pytest.fixture(autouse=True)
-def dlt_state_dir(monkeypatch, tmp_path):
-    """Keep dlt pipeline state in a per-test directory."""
-    monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))
-
-
-@pytest.fixture
-def chain_defs(source_dsn, ducklake_settings, monkeypatch):
-    """The hhs-hr definitions against the seeded source with the three bad contracts."""
-    monkeypatch.setenv("HR_SOURCE_DSN", source_dsn)
-    with closing(psycopg2.connect(source_dsn)) as conn:
-        source.inject_bad(conn)
-    return importlib.reload(importlib.import_module("etl.definitions")).defs
 
 
 def with_version(
