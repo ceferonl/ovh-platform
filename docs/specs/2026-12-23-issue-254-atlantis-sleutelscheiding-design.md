@@ -64,17 +64,30 @@ De bestanden per omgeving staan in `/etc/padc/<env>/`.
 | Bestand | Mode | Eigenaar | Inhoud |
 |---|---|---|---|
 | `/etc/padc/<env>/` | 0750 | `root:padc-<env>` | map |
-| `plan.secrets` | 0600 | `padc-<env>-plan` | de regels `OVH_PLAN_*` en `PADC_PLAN_*` |
-| `apply.secrets` | 0600 | `padc-<env>-apply` | de regels `OVH_APPLY_*` en `PADC_APPLY_*` |
+| `plan.secrets` | 0600 | `padc-<env>-plan` | de regels `OVH_PLAN_*`, `PADC_PLAN_*` en `TF_VAR_*` |
+| `apply.secrets` | 0600 | `padc-<env>-apply` | de regels `OVH_APPLY_*`, `PADC_APPLY_*` en `TF_VAR_*` |
 | `backend.hcl` | 0640 | `root:padc-<env>` | de backend-config |
 
 De groep `padc-<env>` bevat alleen de twee gebruikers van die omgeving.
 `atlantis` zit in geen enkele `padc-`-groep.
 
 De operator houdt `~/.config/srdp-hhs/ovhcloud-<env>.secrets` met beide accounts, zoals nu.
-De provisioner kopieert het bestand naar `/tmp` en splitst het op de VM als root, op het voorvoegsel `PLAN` of `APPLY`.
-Een regel mag met `export ` beginnen.
-De splitsing faalt als een van de twee helften leeg is, en het bestand in `/tmp` gaat altijd weg.
+Dat bestand bevat ook de `TF_VAR_*`-regels die elke plan en apply nodig heeft, zoals `TF_VAR_service_name`, `TF_VAR_vrack_id` en `TF_VAR_eso_okms_token` (`docs/06-deployment.md:292-302`, `Justfile:549`, `:575`).
+De provisioner kopieert het bestand naar `/tmp` en splitst het op de VM als root, per regel *(eigen keuze na spec-review, r1-f1)*.
+
+| Regel (na een optionele `export `) | Gaat naar |
+|---|---|
+| `OVH_PLAN_*=` of `PADC_PLAN_*=` | `plan.secrets` |
+| `OVH_APPLY_*=` of `PADC_APPLY_*=` | `apply.secrets` |
+| `TF_VAR_*=` | beide |
+| leeg of `#` | geen van beide |
+| elke andere regel | de splitsing faalt |
+
+De splitsing faalt ook als het plan- of het apply-deel geen `OVH_`-regel heeft.
+Een `trap` haalt het bestand in `/tmp` weg bij elke afloop, ook bij een fout *(eigen keuze na spec-review, r1-f9)*.
+
+De provisioner van elke server maakt de gebruikers, de groepen, hun home-mappen onder `/var/lib/padc/`, de mappen `/etc/padc/<env>/` en `/etc/sudoers.d/padc` alleen voor de omgevingen van die server *(eigen keuze na spec-review, r1-f6)*.
+Cloud-init is één template voor beide servers en wordt na het aanmaken genegeerd (`hub/atlantis.tf:150-158`, `:238`, `:246`), dus daar komen ze niet.
 
 De map `/etc/atlantis/env` vervalt.
 De pem, `atlantis.env` en `.git-credentials` blijven alleen leesbaar voor `atlantis`.
@@ -88,20 +101,30 @@ Er komen twee scripts, elk aan één kant van de grens.
 - Het controleert `REPO_REL_DIR` tegen `deploy/opentofu/ovhcloud/pad-c/envs/<env>`, zoals `padc-tofu` nu doet (`hub/templates/padc-tofu.sh.tftpl:22-25`).
 - Het maakt een tar van de map `deploy/opentofu/ovhcloud/pad-c/` van de checkout, zonder `.git`, `.terraform` en planbestanden. Bij apply komt het planbestand `$PLANFILE` erbij.
 - Het stuurt de tar op stdin naar `sudo -n -u padc-<env>-<account> /usr/local/bin/padc-tofu <env> <account>`.
-- Bij plan ontvangt het op stdout een tar met het planbestand en één samenvattingsregel. Het schrijft het planbestand naar `$PLANFILE` en drukt de samenvatting af.
+- Alles wat terugkomt, komt van de plan-gebruiker en dus van de PR-code. `padc-run` pakt daarom niets uit en volgt geen pad uit de stroom *(eigen keuze na spec-review, r1-f4)*.
+- Bij plan schrijft het stdout ongewijzigd naar `$PLANFILE`, met een grens op de grootte.
+- Het vangt stderr op in een eigen tijdelijk bestand. Alleen regels die precies `Plan: <n> to add, <n> to change, <n> to destroy.` of `No changes. Your infrastructure matches the configuration.` zijn, gaan naar `padc-summary.txt` in de projectmap.
 
 `padc-tofu <env> <plan|apply>` draait als de gebruiker van die omgeving en dat account.
 
 - Het pakt de tar uit in een nieuwe map onder de eigen home-map, met `umask 077`.
 - Het laadt alleen `/etc/padc/<env>/<account>.secrets` en zet `OVH_*` en `AWS_*` zoals nu (`hub/templates/padc-tofu.sh.tftpl:45-48`).
+- Het controleert `REPO_REL_DIR` niet meer, want `env_reset` haalt die variabele weg. Die controle zit in `padc-run`, en de argumenten van sudo liggen vast.
 - `TF_DATA_DIR` en `TF_PLUGIN_CACHE_DIR` liggen in de eigen home-map. De plan-gebruiker kan daardoor de providers van de apply-gebruiker niet vervangen.
-- Bij plan draait het `init`, `plan -out` en `show`, en het schrijft het planbestand en de samenvatting als tar naar stdout. Alle andere uitvoer gaat naar stderr.
+- Bij plan draait het `init`, `plan -out` en `show`. Het schrijft alleen de bytes van het planbestand naar stdout, en alle andere uitvoer naar stderr.
 - Bij apply draait het `init` en `apply` op het meegestuurde planbestand.
 - De map gaat na afloop weg, ook bij een fout.
 
 De workflows in `hub/templates/atlantis-repos.yaml.tftpl` roepen alleen `padc-run` aan.
 Geen stap roept nog `tofu` direct aan als `atlantis`.
 De stap met `padc-run` houdt `output: hide`.
+Een tweede, zichtbare plan-stap doet alleen `cat padc-summary.txt` *(eigen keuze na spec-review, r1-f3)*.
+
+Atlantis vult een stage die een workflow niet noemt met zijn ingebouwde stappen, zoals `[init, import]` voor `import` en `[init, state_rm]` voor `state_rm`.
+Die stappen draaien `tofu` als `atlantis` in de checkout, en de server staat `import` toe (`hub/templates/atlantis-repos.yaml.tftpl:7`).
+Elke workflow, ook `default`, definieert daarom de stages `plan`, `apply`, `import` en `state_rm`.
+`import` en `state_rm` bestaan alleen uit een stap die met een melding faalt *(eigen keuze na spec-review, r1-f2)*.
+Wie een import nodig heeft, doet die als operator lokaal.
 
 ### 4. sudo
 
@@ -130,14 +153,16 @@ Wat blijft:
 
 - Apply-code leest de apply-sleutel van haar eigen omgeving. Dat hoort bij apply.
 - Het plan-account kan de S3-sleutel van de state-gebruiker lezen en dus de state schrijven (§4.3 van de spec van pad C, besluit 3a op #124). Deze afwijking blijft bestaan.
+- PR-code tijdens plan leest de state van haar omgeving, met de admin-kubeconfig van het cluster (`envs/dev/main.tf:4-16`, `envs/dev/outputs.tf:36-38`) en `TF_VAR_eso_okms_token`. Tijdens een autoplan heeft die code dus admin op het cluster van die omgeving, ook op prod *(eigen keuze na spec-review, r1-f5)*. De scheiding beschermt de OVHcloud-apply-sleutel en de Apps, en niet de workloads in het cluster.
 - Wie het proces `atlantis` overneemt, kan via sudo een apply starten in de omgevingen van die server. Een lek in Atlantis zelf blijft dus net zo zwaar als nu.
 - Een gelekte pem van de nonprod-App geeft reacties en statussen op de repo, en geen commando aan prod.
 
 ## Wijzigingen in de documentatie
 
 - De spec van pad C, §5.3: de bullet over de App, de bullet over de sleutels en de verwijzing naar #254 beschrijven de grens hierboven.
+- De spec van pad C, §5.3: de sub-bullet over het voorvoegsel `run` en `@<gebruiker>` gaf als reden dat beide servers dezelfde App gebruiken. Met een App per server bereikt `@<app>` alleen die ene server *(r1-f8)*.
 - De spec van pad C, §4.3: de zin over de sleutels op de VM noemt `/etc/padc/<env>/` en de twee gebruikers.
-- De spec van pad C, C5 en C19: C5 meldt dat de splitsing op de VM standhoudt, en C19 meldt dat de pem van de agent de machine van de operator niet verlaat.
+- De spec van pad C, C5 en C19: C5 meldt dat de splitsing van de OVHcloud-sleutels op de VM standhoudt, en dat plan wel de state met de admin-kubeconfig leest. C19 meldt dat de pem van de agent de machine van de operator niet verlaat.
 - `docs/adr/0021-ovhcloud-production-deployment.md`: C5 en C19 volgen de spec.
 - `docs/06-deployment.md:369`: de bestanden heten `github-app-srdp-hhs-atlantis-{nonprod,prod}.pem`, en de variabele heet `TF_VAR_github_apps`.
 - `DEMO-CHANGES.md`: de twee nieuwe pem-bestanden en de vervallen repo-webhooks.
@@ -146,6 +171,7 @@ Wat blijft:
 
 `hub/tests/atlantis.tftest.hcl` toetst de gerenderde config offline.
 De runs `atlantis_server_flags`, `atlantis_workflows_per_server`, `atlantis_env_files_per_server` en `atlantis_vm_paths_match` gaan mee met de nieuwe paden. De laatste toetst ook de installatie-opdrachten (`:576-579`).
+De run `atlantis_padc_tofu_checks_dir` (`:600-616`) en de controles op `REPO_REL_DIR` in `tests/deploy/test_atlantis_repo_config.py` gaan over naar `padc-run` *(r1-f7)*.
 
 Nieuwe runs:
 
@@ -155,10 +181,19 @@ Nieuwe runs:
 - `plan.secrets` en `apply.secrets` hebben de eigenaar en mode uit de tabel, en `atlantis` zit in geen `padc-`-groep;
 - de pem, `atlantis.env` en `.git-credentials` hebben als enige eigenaar `atlantis`;
 - geen workflow-stap roept `tofu` aan buiten `padc-run`;
+- elke workflow, ook `default`, heeft de stages `plan`, `apply`, `import` en `state_rm`, en `import` en `state_rm` falen;
+- de gebruikers, groepen en sudo-regels van een server noemen alleen zijn eigen omgevingen;
+- de splitsing van de secrets haalt het bestand in `/tmp` weg met een `trap`;
 - `atlantis.service` bevat geen `NoNewPrivileges`.
 
-Een pytest in `tests/deploy/` draait de gerenderde `padc-run` en `padc-tofu` met een nep-`tofu` en een nep-`sudo`.
-Die toont dat de tar geen `.git` bevat, dat `padc-tofu` alleen het bestand van zijn eigen account laadt, en dat het planbestand heen en terug gaat.
+Een pytest in `tests/deploy/` draait de gerenderde `padc-run`, `padc-tofu` en de splitsing met een nep-`tofu` en een nep-`sudo`.
+Die toont de volgende punten:
+
+- de tar bevat geen `.git`;
+- `padc-tofu` laadt alleen het bestand van zijn eigen account;
+- het planbestand gaat heen en terug;
+- `padc-run` schrijft van een kwaadaardige stdout en stderr alleen `$PLANFILE` en de toegestane samenvattingsregels, en maakt geen ander bestand;
+- de splitsing zet elke soort regel uit de tabel in het juiste bestand en faalt op een onbekende regel.
 
 De offline tests tonen de config, en geen echte bestandsrechten op een VM.
 #237 toont live dat `sudo -u padc-dev-plan cat /etc/padc/dev/apply.secrets` en het lezen van de pem als `padc-dev-plan` falen.
@@ -173,6 +208,6 @@ De offline tests tonen de config, en geen echte bestandsrechten op een VM.
 ## Wat aan de bouwer is
 
 - De exacte rechtenlijst van de Apps, binnen de regels van ontwerp 1.
-- Het formaat van de tar op stdout van `padc-tofu`, zolang alleen het planbestand en de samenvatting erin zitten.
+- De grens op de grootte van het planbestand.
 - Of `backend.hcl` geheimen bevat. Als dat zo is, krijgt elk account een eigen kopie met mode 0600.
 - Of Atlantis v0.50.0 het token ook in `.git/config` van de checkout zet. Ontwerp 3 hangt daar niet van af, want de gebruikers lezen de checkout niet.
