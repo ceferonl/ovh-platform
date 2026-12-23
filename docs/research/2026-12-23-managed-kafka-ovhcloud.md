@@ -55,7 +55,7 @@ Een integratie van het type `kafkaConnect` koppelt de managed Connect aan de man
       1 postgresql 18 essential db1-4 WAW STABLE
 ```
 
-De regels verschillen per versie en per netwerk (`public` of `private`), en het recept toont die twee velden voor Kafka en Kafka Connect niet.
+De regels verschillen per versie en per netwerk (`public` of `private`), en het recept toonde die twee velden toen nog niet.
 De ruwe lijst geeft Kafka `production` `b3-8` in RBX voor de versies 3.9, 4.2 en 4.3 met `STABLE`, en voor 4.1 met `END_OF_SALE`.
 Kafka Connect is in RBX te bestellen in de versies 3.9 en 4.3.
 
@@ -68,6 +68,34 @@ De spike houdt plan en flavor van de spec aan en zet Postgres in GRA, de dichtst
 De spec noemt geen regio voor Postgres, en GRA ligt vlak bij RBX.
 De OpenTofu-code van de spike legt beide keuzes vast, met een tofu-test en een prijs voor `discovery` `b3-8` in `PRICES`.
 Sindsdien toont `kafka-spike-availability` ook de regio's van Postgres `essential` `db1-4`.
+
+Het recept las voor Kafka eerst alleen de regels van `production` `b3-8`.
+Na de review toont het alle regels van Kafka en Kafka Connect in RBX, met versie en netwerk.
+Om 21:29 UTC gaf het voor Kafka 48 regels, hier zonder versie en netwerk geteld met `sort | uniq -c`:
+
+```text
+      2 kafka advanced b3-16 RBX END_OF_SALE
+      6 kafka advanced b3-16 RBX STABLE
+      2 kafka advanced b3-32 RBX END_OF_SALE
+      6 kafka advanced b3-32 RBX STABLE
+      2 kafka advanced b3-8 RBX END_OF_SALE
+      6 kafka advanced b3-8 RBX STABLE
+      2 kafka production b3-16 RBX END_OF_SALE
+      6 kafka production b3-16 RBX STABLE
+      2 kafka production b3-32 RBX END_OF_SALE
+      6 kafka production b3-32 RBX STABLE
+      2 kafka production b3-8 RBX END_OF_SALE
+      6 kafka production b3-8 RBX STABLE
+```
+
+In RBX kent Kafka dus alleen de plannen `production` en `advanced`, elk met de flavors `b3-8`, `b3-16` en `b3-32`.
+Elke combinatie heeft de versies 3.9, 4.2 en 4.3 met `STABLE` en 4.1 met `END_OF_SALE`, telkens voor `public` en `private`.
+De 36 regels van Kafka Connect gaven dezelfde plannen en flavors als de eerste lezing.
+
+Een losse `GET` met `_kafka-spike-api` las daarna de regels van Kafka in alle regio's.
+Daarin staan ook de plannen `business`, met de flavors `db1-4` tot `db1-60`, en `enterprise`, met de flavors `db1-7` tot `db1-60`.
+Beide plannen staan in BHS, DE, GRA, SBG, SGP, UK en WAW, en niet in RBX.
+In GRA heeft `business` `db1-4` precies 3 nodes, en de versies 3.9, 4.2 en 4.3 met `STABLE`.
 
 ### Kosten
 
@@ -343,7 +371,7 @@ De consumer die het bericht las, is het Python-script met het certificaat van `s
 
 Het script schreef een CloudEvent in binaire modus naar `spike.gold.events` en las het terug op de header `ce_id`.
 Elke run gaf `event ok <run>`, zoals `event ok 20261223200050`.
-In de demo zet `projects/hhs-hr/src/etl/events.py` `SASL_PLAINTEXT` met `PLAIN`, dus #105 vervangt die regels door deze vijf.
+In de demo zet `projects/hhs-hr/src/etl/events.py` `SASL_PLAINTEXT` met `PLAIN`, dus #105 vervangt de vier SASL-regels door `security.protocol` en de drie paden hierboven.
 
 ### Camel
 
@@ -427,7 +455,7 @@ Plan: 0 to add, 1 to change, 0 to destroy.
 
 De spike nam daarom de eerste route uit de spec, `just kafka-spike-bg kafka-spike-apply kafka_version=4.3`.
 De flavorwissel en de `maintenanceApply` waren niet nodig.
-De apply gaf `Modifications complete after 23m49s` en `Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`.
+De apply gaf `Modifications complete after 23m49s` en daarna `Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`
 `kafka-spike-bg-wait` gaf twee keer 75 en daarna 0, met `duration: 1440 s`.
 
 Een lus vroeg tijdens de upgrade ongeveer elke minuut de status van de dienst en van de nodes op.
@@ -477,9 +505,13 @@ De spike mat ook geen uitval van een node buiten een upgrade, want OVHcloud bied
 
 ## Vraag 4: kosten en upgrade
 
-Het kleinste plan voor Kafka dat `kafka-spike-availability` in RBX toonde, is `production` met 3 nodes `b3-8`.
+In RBX toonde `kafka-spike-availability` voor Kafka alleen de plannen `production` en `advanced`, met de flavors `b3-8`, `b3-16` en `b3-32` (Beschikbaarheid).
+Het kleinste daarvan is `production` met 3 nodes `b3-8`, en dat plan mat de spike.
 Dat kost € 0,2782 per node per uur, dus € 0,8346 per uur en € 609,26 per 730 uur, zonder btw.
-Een kleiner plan voor Kafka, zoals `essential` of `business`, of een kleinere flavor stond niet in de lijst.
+Het plan `business` `db1-4` met 3 nodes staat in GRA en zes andere regio's, en niet in RBX.
+Volgens `PRICES` in `cost.py` kost het € 0,1612 per node per uur, dus € 353,03 per 730 uur, zonder btw.
+Het integratiecluster van #105 draait in RBX (`deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf:3`).
+De spike bestelde `business` niet, en testte dus ook niet of een Kafka in GRA het privénetwerk in RBX bereikt.
 De managed Kafka Connect kost in het kleinste plan, `discovery` `b3-8`, € 146,66 per 730 uur.
 Kafka met Connect komt zo op € 755,92 per maand, zonder opslag en verkeer.
 De sectie Kosten onder Opzet geeft de hele tabel.
@@ -501,7 +533,7 @@ total: EUR 2.22
 De lijst van `kafka-spike-availability` toont dat OVHcloud een oude versie uit de verkoop neemt.
 Kafka 4.1 stond op `END_OF_SALE`, terwijl 3.9, 4.2 en 4.3 `STABLE` waren.
 Daaruit leidt de spike af dat een platform op managed Kafka elke paar maanden een kleine versie moet ophogen.
-De spike las de lijst op één dag, dus die termijn is een afleiding en geen meting.
+De spike las de lijst op één dag, dus die termijn is afgeleid uit één lijst.
 Deze spike laat zien dat die stap met OpenTofu werkt.
 De spike testte geen upgrade van een grote versie, en geen terugkeer naar een oudere versie.
 
@@ -515,13 +547,13 @@ De kolom van Strimzi steunt op de [documentatie van Strimzi](https://strimzi.io/
 De prijzen komen uit `GET /order/catalog/public/cloud?ovhSubsidiary=NL`, gelezen op 2026-12-23, zonder btw en met 730 uur per maand.
 Een instance `b3-8` kost € 0,0512 per uur, dus € 37,38 per maand.
 Een schijf `high-speed` kost € 0,000119 per GB per uur, dus € 0,087 per GB per maand.
-De rekensom neemt 100 GB per broker aan, en dat is een aanname.
+De rekensom gaat uit van 100 GB per broker, en die grootte komt niet uit een meting.
 Het plan `free` van MKS kost niets voor het control plane, en het plan `standard` kost € 0,09 per uur, dus € 65,70 per maand.
 Het integratiecluster van #104 gebruikt `standard`.
 
 | Onderwerp | Managed Kafka van OVHcloud | Eigen cluster met Strimzi op MKS |
 |:---|:---|:---|
-| Kosten per maand | € 609,26 voor `production` met 3 nodes `b3-8` (vraag 4). Extra opslag kost € 0,31 per GB per maand | € 112,13 voor 3 nodes en € 26,06 voor 300 GB schijf, dus € 138,19 met MKS `free` en € 203,89 met MKS `standard`. Pods van de operator en van Connect vragen meer ruimte |
+| Kosten per maand | € 609,26 voor `production` met 3 nodes `b3-8` in RBX (vraag 4). Extra opslag kost € 0,31 per GB per maand. `business` `db1-4` met 3 nodes kost € 353,03, maar staat alleen buiten RBX en is niet getest | € 112,13 voor 3 nodes en € 26,06 voor 300 GB schijf, dus € 138,19 met MKS `free` en € 203,89 met MKS `standard`. Pods van de operator en van Connect vragen meer ruimte |
 | Beheer | OVHcloud beheert het besturingssysteem, de brokers en de vervanging van nodes (vraag 3). Het team beheert topics, gebruikers en ACL's in OpenTofu | Het team beheert de operator, de brokers, de schijven, de PodDisruptionBudgets en de monitoring. Topics en gebruikers staan als `KafkaTopic` en `KafkaUser` in git, en Flux rolt ze uit |
 | Back-up | #165 noemt als bekend risico dat de dienst geen back-up heeft. De spike testte geen back-up of herstel | Strimzi heeft geen back-up van berichten. Een instelling kan snapshots van de schijven maken, of met MirrorMaker 2 naar een tweede cluster spiegelen |
 | Levensduur van een versie | OVHcloud bepaalt hem. Kafka 4.1 stond op `END_OF_SALE` terwijl 3.9, 4.2 en 4.3 `STABLE` waren (vraag 4). #165 noemt ongeveer een jaar tot end-of-life, en dat is niet gemeten | Het team kiest het moment. Elke release van Strimzi ondersteunt een paar versies van Kafka, dus ook een eigen cluster moet op tijd mee |
@@ -531,7 +563,9 @@ Het integratiecluster van #104 gebruikt `standard`.
 | Aan en uit | Eén recept aan in 580 seconden en één recept uit in 104 seconden, met Connect en Postgres erbij (Aan en uit). De certificaten zijn na elke nieuwe apply anders | Op een bestaand MKS-cluster zet Flux een `Kafka`-resource aan of uit. Of de schijven blijven staan, hangt af van `deleteClaim`. Hoe lang dat duurt, is niet gemeten |
 
 Het eigen cluster is op papier ongeveer € 405 tot € 471 per maand goedkoper.
-Daar staat tegenover dat het team het beheer van OVHcloud overneemt, en dat Dagster een broker op het integratiecluster niet zonder load balancer bereikt.
+Tegen `business` `db1-4` buiten RBX is dat verschil € 149 tot € 215.
+Daar staat tegenover dat het team het beheer van OVHcloud overneemt.
+Dagster bereikt een broker op het integratiecluster dan alleen via een load balancer of NodePorts, en ook dat is niet getest.
 De maintainer bepaalt later de grens voor de maandprijs.
 #176 bouwt daarop voort, met een Kafka-cluster van Stackable met drie nodes op Kubernetes.
 
@@ -552,6 +586,10 @@ De maintainer bepaalt later de grens voor de maandprijs.
 | `just kafka-spike-run probe-stop`, run `20261223202101` | 0 | 67 s |
 | `just kafka-spike-destroy` | 0 | 104 s |
 | `just kafka-spike-access-destroy` | 0 | 2,9 s |
+| `just kafka-spike-access`, tweede venster | 0 | 2,8 s |
+| `just kafka-spike-availability`, breder filter | 0 | 6,5 s |
+| `just _kafka-spike-api GET` op `database/availability`, alle regio's | 0 | 5,1 s |
+| `just kafka-spike-access-destroy`, tweede venster | 0 | 2,2 s |
 
 `kafka-spike-access` maakte de client en de policy elk in minder dan één seconde.
 `kafka-spike-apply` draaide in een eigen user-unit via `just kafka-spike-bg`, en `just kafka-spike-bg-wait` gaf eerst 75 en daarna 0.
@@ -610,6 +648,16 @@ Fase 5 vond één fout in een recept.
 Elk recept van de spike maakt in zijn prelude de map `~/.config/srdp-hhs/kafka-spike/` aan.
 Een `GET` met `_kafka-spike-api` na de destroy maakte de map daardoor opnieuw, leeg.
 Sindsdien verwijdert `kafka-spike-access-destroy` die map als ze leeg is, met een test.
+
+### Tweede venster voor de beschikbaarheid
+
+Na de review las de spike de beschikbaarheid opnieuw, op 2026-12-23 van 21:28:52 tot ongeveer 21:29:48 UTC.
+Dat venster maakte alleen de tijdelijke client en zijn policy, en las daarna alleen.
+`kafka-spike-access` vond de budgetalert van € 175 en maakte geen nieuwe.
+De tofu-uitvoer van `kafka-spike-access` en `kafka-spike-access-destroy` ging in dit venster voor het eerst door `redact`.
+De policy toonde daardoor `publicCloudProject:srdp-hhs-demo`, en de uitvoer bevatte het project-ID niet.
+`kafka-spike-access-destroy` gaf `Destroy complete! Resources: 2 destroyed.`
+Daarna stond er geen regel `KAFKA_SPIKE_CLIENT_` meer in `ovhcloud-kafka-spike.secrets`, en bestond de map `kafka-spike/` niet.
 
 ## Opruimen
 
@@ -671,23 +719,23 @@ Hij begint dan op Kafka 4.2, omdat zonder variabelenbestand de standaardwaarden 
 
 De spike en #105 verschillen op vier punten, en #105 moet die punten zelf testen.
 
-- Het netwerk.
+- Het netwerk is anders.
   De spike draaide op het publieke netwerk van OVHcloud, met IP-restricties voor de Beelink en voor de adressen uit DNS van de managed Connect.
   #105 zet Kafka op het privénetwerk van het integratiecluster in `srdp-hhs-demo` (ADR 0023).
   De spike testte geen privé-endpoint, geen DNS op het privénetwerk en geen IP-restrictie met een subnet.
   Of Dagster op het datacluster de brokers op het privénetwerk bereikt, is dus nog open.
-- De authenticatie van de clients.
+- De authenticatie van de clients verandert.
   De clients van de demo kennen alleen `SASL_PLAINTEXT` met `PLAIN`, en de managed Kafka werkt alleen met mTLS.
   #105 zet elke client om naar de instelling uit vraag 2.
   Dagster vervangt de vier SASL-regels in `projects/hhs-hr/src/etl/events.py:193-196` en `projects/hhs-hr/src/etl/cdc.py:232-235` door `security.protocol=SSL` en de drie paden van `ssl_config` in `spike.py`.
   Kafka Connect krijgt de zeven SSL-regels van `connect-worker.properties` vier keer, met een PKCS#12-keystore die van de sleutel van OVHcloud is gemaakt.
   De SASL-regels in `deploy/docker/hhs-kafka-connect/start.sh:13-15` vervallen dan.
   Camel vervangt de drie SASL-regels in `integration/camel/src/main/resources/application.properties:18-20` en `integration/uc3/src/main/resources/application.properties:35-37` door de SSL-regels uit vraag 2.
-- De certificaten.
+- De certificaten komen op een andere manier bij de clients.
   In de spike schreef `kafka-spike-apply` de certificaten en sleutels naar `~/.config/srdp-hhs/kafka-spike/`.
   In #105 komen ze via External Secrets in het cluster.
   Een nieuwe Kafka-gebruiker krijgt een nieuw certificaat, dus elke client moet een nieuw certificaat kunnen laden zonder wijziging in git.
-- De uitrol.
+- De uitrol is anders.
   De spike draaide de clients in Compose op de Beelink, met de recepten `kafka-spike-*`.
   #105 rolt de integratielaag met Flux uit op Kubernetes, en een connector op de managed Connect valt daarbuiten (Samenvatting en advies).
 
@@ -703,8 +751,9 @@ De spike beantwoordt de vijf vragen van #165 met metingen op OVHcloud, behalve v
 3. De upgrade van Kafka 4.2 naar 4.3 verving alle drie de nodes in 24 minuten.
    Van 20.685 probeberichten en 2.068 CDC-wijzigingen ging er geen verloren en kwam er geen dubbel aan (vraag 3).
    Uitval van een node buiten een upgrade kon de spike niet uitlokken.
-4. Het kleinste plan voor Kafka in RBX is `production` met 3 nodes `b3-8`, voor € 609,26 per maand zonder btw.
+4. Het kleinste plan voor Kafka in RBX is `production` met 3 nodes `b3-8`, voor € 609,26 per maand zonder btw, en dat plan mat de spike.
    Met de kleinste managed Connect komt dat op € 755,92 per maand.
+   Het plan `business` `db1-4` kost volgens de catalogus € 353,03 per maand, maar staat niet in RBX en is niet getest.
    Een kleine versie-upgrade is één regel in de tfvars en één `tofu apply` (vraag 4).
 5. Een eigen cluster met Strimzi op drie nodes `b3-8` kost op papier € 138 tot € 204 per maand.
    Het team beheert dan zelf de brokers, de operator, de schijven en de upgrades (vraag 5).
@@ -718,7 +767,8 @@ Neem voor #105 de managed Kafka van OVHcloud.
 De upgrade in vraag 3 verloor geen bericht en vroeg van geen client een herstart, en de opzet gaat met één recept aan en uit.
 Dat is voorlopig de maatstaf van de maintainer.
 Een eigen cluster is op papier ongeveer € 405 tot € 471 per maand goedkoper, maar het team neemt dan het beheer over dat OVHcloud in vraag 3 deed (vraag 5).
-Ligt de grens voor de maandprijs die de maintainer later kiest onder de € 609 van de managed Kafka, dan wordt het eigen cluster de keuze, en #176 test een eigen cluster met Stackable.
+Ligt de grens voor de maandprijs die de maintainer later kiest onder de € 609 van `production` in RBX, dan past deze managed Kafka niet, en vergelijkt #176 een eigen cluster met Stackable.
+Het plan `business` `db1-4` voor € 353 past dan alleen als Kafka buiten RBX mag staan, en dat testte de spike niet (vraag 4).
 
 Laat Debezium in #105 draaien in een eigen Kafka Connect met de image van de demo, op het integratiecluster.
 Die opzet werkte in fase 2 met mTLS tegen de managed Kafka, met Debezium 3.8.0.Final zoals de demo (vraag 2).
