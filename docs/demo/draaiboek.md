@@ -199,7 +199,343 @@ Volg daarna deze stappen.
 
 ## De stappen
 
-Volgt.
+Elke stap heeft vijf velden: tijd, scherm of commando, wat de kijker ziet, wat de presentator zegt en de terugval.
+De spreektekst is een voorstel.
+De presentator mag haar in eigen woorden zeggen, maar de genoemde onderdelen moeten erin staan.
+
+De regels voor de terugval zijn deze.
+
+1. Geef een stap live hooguit 60 seconden herstel.
+2. Voer daarna de terugval uit de tabel uit en ga door naar de volgende stap.
+3. Faalt ook de terugval, dan toont de presentator het stapbeeld. Dat is een schermafbeelding met de naam `<stap-id>.png` uit de laatste doorloop waarin die stap slaagde.
+4. Valt de hele stack weg, dan toont de presentator de opname van #144 en daarna de stapbeelden van de rest.
+
+De stapbeelden staan buiten de repo, op de machine van de presentator.
+Ze bevatten geen tokens en geen inlogschermen.
+De uitvoerder maakt ze tijdens de generale repetitie, direct na elke geslaagde stap.
+In de eerste doorloop bestaan ze nog niet.
+Een stap die dan alleen een stapbeeld als terugval heeft, telt bij een fout als niet gezien.
+
+Roep `stap <id>` aan bij het begin van elke stap, en `stap EINDE` na de laatste.
+De functie `stap` schrijft de tijd naar het logbestand van de terminal.
+
+### Toelichting (TL)
+
+#### TL-1 De keten in één plaat
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 0:00 tot 2:00 |
+| Scherm of commando | Presentatie van #144 |
+| Wat de kijker ziet | De keten van bron tot levering, met contract `100042-1` als rode draad |
+| Wat de presentator zegt | Wij volgen één wijziging door de hele keten. Het contract van medewerker 100042 gaat van 0,6 naar 1,0 fte. |
+| Terugval | De tabel van [De bronwijziging per stap](#de-bronwijziging-per-stap) |
+| Wacht op | #144 voor de presentatie |
+
+#### TL-2 Bouwblokken, open source en wat de demo niet dekt
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 2:00 tot 5:00 |
+| Scherm of commando | Presentatie van #144 |
+| Wat de kijker ziet | De bouwblokken per usecase en de grenzen van de demo |
+| Wat de presentator zegt | De bouwblokken staan in de volgorde waarin de wijziging erlangs komt. Ik zeg ook wat de demo niet toont, zodat niemand dat verwacht. |
+| Terugval | De tabel van [Bouwblokken per usecase](#bouwblokken-per-usecase) |
+| Wacht op | #144 voor de presentatie |
+
+#144 wacht op dit draaiboek, dus de presentatie bestaat nog niet bij de eerste doorloop.
+Zolang #144 open is, zijn de tabel van de bronwijziging en de tabel van de bouwblokken het gewone scherm van TL-1 en TL-2.
+Ze tellen dan niet als terugval.
+Zo kunnen de doorloop en de uitkomst slagen zonder #144.
+
+### Dataplatform (DP)
+
+De query's staan hier om te plakken.
+Q1 en Q4 zijn dezelfde query.
+
+```sql
+-- Q1 (DP-1) en Q4 (DP-4)
+SELECT contract_id, fte, valid_from, valid_to, is_current
+FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1' ORDER BY valid_from;
+-- Q2 (DP-4)
+SELECT contract_id, fte, mutatiedatum
+FROM ducklake.bronze.hr_contract WHERE contract_id = '100042-1' ORDER BY mutatiedatum;
+-- Q3 (DP-4)
+SELECT employment_id, fte, modified_at
+FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1' ORDER BY modified_at;
+-- Q5 (DP-5)
+SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;
+-- Q6 (DP-6)
+SELECT org_unit_id, org_unit_name, active_employees, total_fte
+FROM ducklake.platinum.fte_per_ou WHERE org_unit_id IN ('DH', 'TEC', 'TEC-ICT') ORDER BY hierarchy_level;
+-- Q7 (SB-1)
+SELECT _cdc_op, contract_id, fte, _kafka_offset
+FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _kafka_offset DESC LIMIT 2;
+```
+
+#### DP-1 Beginstand: fte 0,6
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 5:00 tot 6:00 |
+| Scherm of commando | DuckDB UI, query Q1 |
+| Wat de kijker ziet | Eén rij met fte 0,6 en `is_current` waar |
+| Wat de presentator zegt | Dit is de beginstand in goud. Contract `100042-1` heeft nu 0,6 fte. |
+| Terugval | `https://api.<domein>/catalog/tables/platinum/fte_per_ou/preview?limit=100` als beginstand |
+
+#### DP-2 De bronwijziging
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 6:00 tot 7:00 |
+| Scherm of commando | Terminal, `<run> hhs-seed mutate-fte` |
+| Wat de kijker ziet | De regel `Set fte 1.0 on contract 100042-1.` |
+| Wat de presentator zegt | Dit is de enige wijziging in de bron. Daarna raken wij de bron niet meer aan. |
+| Terugval | Meldt het commando dat de fte niet 0,6 is, dan is de wijziging al gedaan. Ga door bij DP-3. |
+
+#### DP-3 De ketenrun
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 7:00 tot 9:30 |
+| Scherm of commando | Dagster, start `hhs_hr_chain_job` en daarna `hhs_hr_cdc_job` voor SB-1 |
+| Wat de kijker ziet | De assets lopen van brons naar platinum en de run eindigt in `SUCCESS` |
+| Wat de presentator zegt | Wij starten de keten met de hand. Het run-id van deze run volgt de wijziging tot het einde van de demo. |
+| Terugval | Start de job één keer opnieuw en vertel intussen DP-5 |
+
+#### DP-4 De wijziging door de lagen
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 9:30 tot 12:00 |
+| Scherm of commando | DuckDB UI, query Q2, Q3 en Q4 |
+| Wat de kijker ziet | Twee versies in brons en zilver, en in goud een afgesloten en een actuele versie |
+| Wat de presentator zegt | Brons en zilver bewaren elke stand. Goud sluit de oude versie af, dus de historie blijft. |
+| Terugval | Het stapbeeld, want de preview van de API kan niet op één contract filteren |
+
+#### DP-5 Quarantaine
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 12:00 tot 13:30 |
+| Scherm of commando | Dagster, asset `quarantine/hr_employment`, en DuckDB UI met query Q5 |
+| Wat de kijker ziet | De check `no_rejected_rows` waarschuwt, en drie contracten staan er elk met hun regel |
+| Wat de presentator zegt | Foute rijen stoppen de keten niet. Zij gaan naar quarantaine, en contract `100042-1` staat daar niet bij. |
+| Terugval | `https://api.<domein>/catalog/tables/quarantine/hr_employment/preview` |
+
+#### DP-6 Rapportcijfers
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 13:30 tot 15:00 |
+| Scherm of commando | `https://streamlit.<domein>`, na herladen |
+| Wat de kijker ziet | "Totaal FTE" met +0.40, en de rijen van `DH`, `TEC` en `TEC-ICT` met "Verschil FTE" 0,4 |
+| Wat de presentator zegt | Het rapport laat zien wat de wijziging doet voor de afdeling en de lijn erboven. Het verschil is 0,4 fte. |
+| Terugval | DuckDB UI met query Q6, en daarna de preview van `platinum/fte_per_ou` zoals bij DP-1 |
+
+De drie contracten falen op `fte_missing`, `end_before_start` en `cost_centre_unknown`.
+De check heeft severity `WARN` en stopt de keten niet.
+
+Het rapport bewaart zijn data 30 seconden, dus de presentator herlaadt de pagina bij DP-6.
+Het rapport vergelijkt met de laatste afwijkende stand sinds de reset.
+De afgekeurde contracten van VB-6 veranderen platinum niet.
+Vóór DP-3 staat er bij "Vorige stand" dus "geen", en erna de stand met fte 0,6.
+
+De twee jobs van DP-3 mogen tegelijk draaien.
+Hun schedules starten nu ook op dezelfde minuut.
+
+Query Q7 toont alleen de laatste twee events.
+De CDC-topics bewaren ook de events van eerdere repetities.
+Na een reset bouwt brons opnieuw op uit de volledige stroom.
+
+**Zodra #150 gemerget is**, veranderen deze onderdelen op de Beelink, die de overlay van pad D altijd laadt.
+De schrijver van het draaiboek controleert eerst of #150 gemerget is.
+Daarna neemt hij de kolom "Na #150" over uit de gebouwde code.
+
+| Onderdeel | Nu | Na #150 |
+|---|---|---|
+| DP-3, VB-5 en VB-6 | `hhs_hr_chain_job` en `hhs_hr_cdc_job` | alleen `hhs_hr_chain_job`, gestart nadat Debezium de wijziging heeft gepubliceerd |
+| VB-4 en RS-2 | twee schedules | alleen `hhs_hr_chain_schedule` |
+| Q1, Q3 en Q4 | alleen versies van na de reset | ook afgesloten versies van vóór de reset, dus de query filtert op `valid_to` of `modified_at` na de reset |
+| Q2 | `bronze.hr_contract` | `bronze.hr_cdc_contract`, want de Beelink vult de oude tabel dan niet meer |
+| SB-1 en de bronwijziging | CDC stopt in zilver | dezelfde stroom loopt door tot goud en de API |
+
+### API via de gateway (GW)
+
+De terminal staat klaar sinds VB-8, dus geen commando toont een token of een geheim.
+
+| Veld | Inhoud |
+|---|---|
+| `$GW` | `https://gateway.<domein>` |
+| `$T0` | Een tijdstip na de laatste voorbereidende run, zonder `+` in de URL |
+| `$TOKEN` | Het token van `hhs-demo-client` |
+| `$TOKEN_NOROLE` | Het token van `hhs-demo-norole` |
+| `call` | `curl` met de CA van de omgeving en zonder voortgangsbalk |
+
+#### GW-1 De developer portal
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 15:00 tot 16:30 |
+| Scherm of commando | `https://portal.<domein>/` |
+| Wat de kijker ziet | Twee versies van de OEAPI met hun specificatie, zonder login |
+| Wat de presentator zegt | Een developer vindt hier de API en haar specificatie. De aanroep `GET /persons` gebruiken wij zo om de wijziging op te vragen. |
+| Terugval | Het stapbeeld |
+
+#### GW-2 Geen toegang zonder abonnement
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 16:30 tot 18:00 |
+| Scherm of commando | `call -i` op `$GW/v2/oeapi/persons`, eerst zonder token en dan met `$TOKEN_NOROLE`, zoals in het bash-blok hieronder |
+| Wat de kijker ziet | Twee keer 401 van de gateway |
+| Wat de presentator zegt | Zonder token laat de gateway niemand door. Een token zonder rol en zonder abonnement geeft ook geen toegang. |
+| Terugval | Het stapbeeld |
+
+#### GW-3 De gewijzigde medewerker opvragen
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 18:00 tot 20:00 |
+| Scherm of commando | `call` op `$GW/v2/oeapi/persons` met `changed_since=$T0` en `$TOKEN`, door `jq` met het jq-filter hieronder |
+| Wat de kijker ziet | Eén medewerker, `100042`, met fte 1,0 |
+| Wat de presentator zegt | Met `changed_since` vragen wij alleen op wat sinds de voorbereiding veranderde. Dat is precies de medewerker uit DP-2. |
+| Terugval | Dezelfde aanroep op `https://api.<domein>/persons`. De presentator zegt erbij dat deze aanroep buiten de gateway om gaat. |
+
+#### GW-4 Versies en rate limit
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 20:00 tot 22:00 |
+| Scherm of commando | De query van GW-3 op `$GW/oeapi/persons` met `call -D /dev/stderr` en `jq`, en daarna de lus met 65 aanroepen uit het bash-blok hieronder |
+| Wat de kijker ziet | Medewerker `100042` met de headers `Deprecation` en `Sunset`, en daarna minstens één 429 |
+| Wat de presentator zegt | Versie 1 geeft dezelfde medewerker, maar meldt dat zij verdwijnt. Na te veel aanroepen houdt de gateway het verkeer tegen. |
+| Terugval | Alleen de headers |
+
+De limiet geldt per versie.
+GW-4 gebruikt daarom versie 1 en laat versie 2 vrij voor een herhaling van GW-3.
+Elke URL met een `&` staat tussen dubbele aanhalingstekens.
+
+```bash
+JQ_MEDEWERKER='.items[] | {medewerker: .primaryCode.code, naam: .displayName, fte: .ext["x-ceda-hr"].fte}'
+
+# GW-2
+call -i "$GW/v2/oeapi/persons"
+call -i -H "Authorization: Bearer $TOKEN_NOROLE" "$GW/v2/oeapi/persons"
+
+# GW-3
+call -H "Authorization: Bearer $TOKEN" "$GW/v2/oeapi/persons?affiliations=employee&changed_since=$T0" | jq "$JQ_MEDEWERKER"
+
+# GW-4
+call -D /dev/stderr -H "Authorization: Bearer $TOKEN" "$GW/oeapi/persons?affiliations=employee&changed_since=$T0" | jq "$JQ_MEDEWERKER"
+for _ in $(seq 65); do
+  call -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" "$GW/oeapi/persons?affiliations=employee&changed_since=$T0"
+done
+```
+
+### Servicebus (SB)
+
+Een nieuwe listener toont ook de regels van eerdere runs, want `hhs-events` volgt de volledige log.
+De presentator wijst daarom op het run-id.
+`hhs-events` stopt niet vanzelf en draait daarom in de tweede terminal, die vanaf VB-8 openstaat.
+
+#### SB-1 CDC: de wijziging uit het databaselog
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 22:00 tot 23:30 |
+| Scherm of commando | DuckDB UI, query Q7 |
+| Wat de kijker ziet | Het nieuwste event is een `u` met fte 1,0, en daaronder de `c` met 0,6 |
+| Wat de presentator zegt | Dit is een tweede weg voor dezelfde wijziging, rechtstreeks uit het databaselog. CDC stopt nu in zilver, en de API leest op `mutatiedatum`. |
+| Terugval | Het stapbeeld |
+
+#### SB-2 Het goudevent
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 23:30 tot 25:00 |
+| Scherm of commando | Terminal, `<events>` |
+| Wat de kijker ziet | Drie regels met het run-id van DP-3, één per goudtabel |
+| Wat de presentator zegt | Na de run publiceert de keten een event per goudtabel. Een ontvanger hoeft dus niet te vragen of er iets nieuws is. |
+| Terugval | De geslaagde tick van `hhs_hr_gold_event_sensor` in Dagster |
+
+#### SB-3 Een mislukte levering op de dead-letter-topic
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 25:00 tot 26:00 |
+| Scherm of commando | Terminal, `<run> hhs-uc3-dlt` |
+| Wat de kijker ziet | Het nieuwste bericht heeft het run-id van DP-3 in `ce_id`, omdat de ontvanger sinds de voorbereiding stilstaat |
+| Wat de presentator zegt | De levering is mislukt, en het bericht staat nu veilig op de dead-letter-topic. Niets gaat verloren. |
+| Terugval | Het stapbeeld |
+| Wacht op | #98 |
+
+#### SB-4 Herstel, replay en de CSV
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 26:00 tot 28:00 |
+| Scherm of commando | Terminal, `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay` en `<run> hhs-uc3-files` |
+| Wat de kijker ziet | Precies één CSV met het run-id van DP-3 in de naam, met medewerker `100042` en fte 1,0 |
+| Wat de presentator zegt | Wij herstellen de ontvanger en spelen het bericht opnieuw af. Daarna ligt de CSV met de wijziging klaar. |
+| Terugval | Het stapbeeld |
+| Wacht op | #98 |
+
+SB-3 leest de dead-letter-topic vanaf het begin en toont dus ook berichten van eerdere repetities.
+SB-3 en SB-4 tonen de storing en het herstel met dezelfde bronwijziging.
+Een storing van vóór de demo werkt niet.
+Volgens het ontwerp van #98 slaat een replay een ouder event over zodra een nieuwere levering is geslaagd.
+De levering faalt na ongeveer 80 seconden, en tussen DP-3 en SB-3 zit een kwartier.
+
+**Zolang #98 open is**, vult stap SB-V de drie minuten van SB-3 en SB-4.
+
+#### SB-V Vervangstap zolang #98 open is
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 25:00 tot 28:00 |
+| Scherm of commando | Terminal, `<run> hhs-kafka stop gold-event-listener`, daarna een ketenrun in Dagster, daarna `<run> hhs-kafka start gold-event-listener` en `<events>` |
+| Wat de kijker ziet | De drie events van de gemiste run verschijnen alsnog |
+| Wat de presentator zegt | Een ontvanger die stilstaat, mist niets. De CSV-levering, de retries en de replay zijn gepland in #98. |
+| Terugval | `<run> hhs-soap-send tampered` en daarna `<run> hhs-soap-events dump`. Het laatste record op `srdp.hr.contract.changed.dlt` heeft `dlt_reason: signature_invalid`. |
+
+Dit is de bestaande proef uit [de Kafka-events](kafka-events.md).
+De bron verandert daarbij niet, dus de regel van één bronwijziging blijft staan.
+
+De terugval toont een echt bericht op een dead-letter-topic, zonder Dagster.
+Het SOAP-bericht gaat over hetzelfde contract `100042-1` en verandert niets in de bron of het lakehouse.
+De afwijzing geeft exitcode 2, en dat is hier de goede uitkomst.
+Gebruik op de Beelink nooit `hhs-soap-events` zonder `dump`.
+Dat recept stopt niet en houdt de lock van `beelink-run` vast.
+
+### Monitoring en lineage (ML)
+
+#### ML-1 Lineage van bron tot levering
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 28:00 tot 29:00 |
+| Scherm of commando | Marquez, dataset `ducklake.gold.hr_contract` in de namespace `ducklake` |
+| Wat de kijker ziet | De keten van brons naar platinum, en met #98 door tot de CSV |
+| Wat de presentator zegt | De wijziging liep langs deze weg. Marquez toont geen rijen en niet het run-id van Dagster, dus dat tonen wij zo in Dagster. |
+| Terugval | De uitvoer van `<run> hhs-check-lineage` uit de voorbereiding |
+| Wacht op | #98 voor het laatste deel |
+
+#### ML-2 Runs, checks en monitoring
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 29:00 tot 30:00 |
+| Scherm of commando | Dagster, de runlijst en de checks, en daarna Grafana met het dashboard `Pad D: API gateway` |
+| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine, de groene freshness checks, en in Grafana de aanroepen per versie met de 401 van GW-2 en de 429 van GW-4 |
+| Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. |
+| Terugval | Alleen Dagster als Grafana ontbreekt, en anders het stapbeeld |
+| Wacht op | #203 voor de panels van de servicebus |
+
+Het dashboard toont het laatste uur, dus het verkeer van blok GW staat bij ML-2 nog in beeld.
+Na een herstart van de gateway mist het dashboard de eerste aanroep per pad en statuscode.
+VB-8 geeft daarom vooraf verkeer met dezelfde statuscodes.
+Dat verkeer staat bij ML-2 ook nog in beeld, dus de presentator wijst de laatste piek aan.
 
 ## Reset
 

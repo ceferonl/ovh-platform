@@ -50,7 +50,47 @@ PLACEHOLDERS: tuple[str, ...] = (
     "<exclusief>",
     "<toegang>",
 )
+FIELDS: tuple[str, ...] = (
+    "Tijd",
+    "Scherm of commando",
+    "Wat de kijker ziet",
+    "Wat de presentator zegt",
+    "Terugval",
+)
+WAITING_ON: dict[str, str] = {
+    "TL-1": "#144 voor de presentatie",
+    "TL-2": "#144 voor de presentatie",
+    "SB-3": "#98",
+    "SB-4": "#98",
+    "ML-1": "#98 voor het laatste deel",
+}
 DEMO_TOTAL_SECONDS = 30 * 60
+SECONDS_PER_MINUTE = 60
+QUERIES: tuple[str, ...] = (
+    (
+        "SELECT contract_id, fte, valid_from, valid_to, is_current "
+        "FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1' ORDER BY valid_from;"
+    ),
+    (
+        "SELECT contract_id, fte, mutatiedatum "
+        "FROM ducklake.bronze.hr_contract WHERE contract_id = '100042-1' ORDER BY mutatiedatum;"
+    ),
+    (
+        "SELECT employment_id, fte, modified_at "
+        "FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1' ORDER BY modified_at;"
+    ),
+    "SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;",
+    (
+        "SELECT org_unit_id, org_unit_name, active_employees, total_fte "
+        "FROM ducklake.platinum.fte_per_ou WHERE org_unit_id IN ('DH', 'TEC', 'TEC-ICT') "
+        "ORDER BY hierarchy_level;"
+    ),
+    (
+        "SELECT _cdc_op, contract_id, fte, _kafka_offset "
+        "FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' "
+        "ORDER BY _kafka_offset DESC LIMIT 2;"
+    ),
+)
 TABLE_HEADER_LINES = 2
 
 
@@ -222,3 +262,81 @@ def test_no_blocking_recipes() -> None:
     assert "beelink-run hhs-events" not in text
     assert "<run> hhs-events" not in text
     assert not re.search(r"hhs-soap-events(?! dump)", text.replace("hhs-soap-events` zonder `dump", ""))
+
+
+def _step(step_id: str) -> dict[str, str]:
+    """Return the field table under `#### <step_id> ` as a field-to-content map.
+
+    Raises:
+        KeyError: When the heading is missing.
+    """
+    lines = _section("De stappen").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith(f"#### {step_id} ")]
+    if not starts:
+        raise KeyError(step_id)
+    body: list[str] = []
+    for line in lines[starts[0] + 1 :]:
+        if line.startswith("#"):
+            break
+        body.append(line)
+    return {row[0]: row[1] for row in _table_rows("\n".join(body))}
+
+
+def _clock(seconds: int) -> str:
+    """Format seconds as `m:ss`."""
+    minutes, rest = divmod(seconds, SECONDS_PER_MINUTE)
+    return f"{minutes}:{rest:02d}"
+
+
+@pytest.mark.parametrize("step_id", [*STEP_IDS, "SB-V"])
+def test_step_has_all_fields(step_id: str) -> None:
+    """Each step has a filled table with the five fields of spec §6."""
+    fields = _step(step_id)
+    assert all(fields.get(name) for name in FIELDS), step_id
+
+
+@pytest.mark.parametrize("step_id", STEP_IDS)
+def test_step_time_matches_layout(step_id: str) -> None:
+    """The Tijd field reads '<begin> tot <end>' from the layout table."""
+    row = next(r for r in _table_rows(_section("Indeling")) if r[0] == step_id)
+    end = _seconds(row[1]) + _seconds(row[2])
+    assert _step(step_id)["Tijd"] == f"{row[1]} tot {_clock(end)}"
+
+
+def test_substitute_step_time() -> None:
+    """SB-V fills the time of SB-3 and SB-4."""
+    assert _step("SB-V")["Tijd"] == "25:00 tot 28:00"
+
+
+def test_waiting_steps_name_issue() -> None:
+    """Steps that wait on an issue name it in Wacht op."""
+    assert {s: _step(s).get("Wacht op") for s in WAITING_ON} == WAITING_ON
+    assert "#203" in _step("ML-2")["Wacht op"]
+    others = [s for s in STEP_IDS if s not in WAITING_ON and s != "ML-2"]
+    assert not [s for s in others if "Wacht op" in _step(s)]
+
+
+def test_required_spoken_lines() -> None:
+    """The spoken text keeps the three remarks spec §5 and §6.5 require."""
+    assert "langs deze weg" in _step("ML-1")["Wat de presentator zegt"]
+    assert "zilver" in _step("SB-1")["Wat de presentator zegt"]
+    assert "#98" in _step("SB-V")["Wat de presentator zegt"]
+
+
+def test_queries_present() -> None:
+    """The query block holds Q1 to Q7 with the exact SQL of spec §6.3."""
+    blocks = re.findall(r"^```sql\n(.*?)^```", _section("De stappen"), flags=re.DOTALL | re.MULTILINE)
+    assert len(blocks) == 1
+    block = " ".join(blocks[0].split())
+    for query in QUERIES:
+        assert query in block, query
+    for number in range(1, 8):
+        assert re.search(rf"^-- .*\bQ{number}\b", blocks[0], re.MULTILINE), number
+
+
+def test_urls_with_ampersand_quoted() -> None:
+    """Every '&' in a bash block sits inside double quotes."""
+    for block in _bash_blocks():
+        bare = re.sub(r'"[^"]*"', "", block)
+        bare = re.sub(r"&&|>&|&>", "", bare)
+        assert "&" not in bare, block
