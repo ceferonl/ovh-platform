@@ -388,6 +388,46 @@ spec:
                 name: api
                 port:
                   number: 80
+{{- if .Values.api.oeapi.enabled }}
+---
+# OEAPI paths of the API: no login middleware, because the API validates the
+# JWT and the hr-reader role itself (same as config/traefik/dynamic/hhs-oeapi.yml).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-oeapi-ingress
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.traefik.certResolver }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
+  {{- end }}
+spec:
+  ingressClassName: srdp-traefik
+  tls:
+    - hosts:
+        - api.{{ .Values.global.domain }}
+      {{- if not .Values.traefik.certResolver }}
+      secretName: custom-ingress-cert
+      {{- end }}
+  rules:
+    - host: api.{{ .Values.global.domain }}
+      http:
+        paths:
+          - path: /persons
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 80
+          - path: /organisations
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 80
+{{- end }}
 {{- end }}
 
 {{- if .Values.duckdbUi.enabled }}
