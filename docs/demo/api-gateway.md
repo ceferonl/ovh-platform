@@ -79,6 +79,11 @@ Zo wek je fouten op voor het panel `Errors per status code`.
 3. Open het dashboard en wacht tot Prometheus de metrics heeft geschraapt.
    Dat duurt maximaal 15 seconden.
 
+De screenshot toont het dashboard op de Beelink op 2026-12-23, na verkeer met een 200, een 401 en een 429 op beide versies.
+De lijnen van `oeapi-v1` en `oeapi-v2` vallen samen, want beide versies kregen hetzelfde verkeer.
+
+![Het dashboard Pad D: API gateway met de drie panels](../images/pad-d-api-gateway.png)
+
 Na een herstart van de gateway verschijnen de eerste aanroepen per pad en statuscode niet in de panels.
 De gateway maakt een reeks pas bij de eerste aanroep, dus Prometheus ziet in die reeks geen toename.
 Herhaal stap 1 en 2 na de eerste scrape, zodat de panels de fouten tonen.
