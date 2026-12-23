@@ -55,9 +55,7 @@ module "cluster" {
 }
 
 # The autoscaler changes the nodes. A new apply updates the members.
-data "kubernetes_nodes" "all" {
-  depends_on = [module.cluster]
-}
+data "kubernetes_nodes" "all" {}
 
 # The cluster has no public networking, so the cloud controller makes only private load balancers.
 module "public_lb" {
