@@ -268,6 +268,10 @@ if [ "$1 $2" = "output -raw" ]; then
   case "$3" in plan_s3_*) [ -n "$PLAN_S3_NULL" ] && exit 1;; esac
   printf 'fake-%s' "$3"
 fi
+if [ "$1 $2 $3" = "output -json okms_secrets" ]; then
+  [ -n "${TOFU_JSON+x}" ] || exit 1
+  printf '%s' "$TOFU_JSON"
+fi
 exit 0
 """
 
@@ -477,25 +481,50 @@ def test_padc_recipe_uses_its_account(
         assert call["ambient"] == "", call
 
 
-STUB_UV = """echo "uv=$* client=$OVH_CLIENT_ID okms=$OKMS_ID" \
-  "other=$OVH_PLAN_CLIENT_ID|$TF_VAR_eso_okms_token|$AWS_ACCESS_KEY_ID|$OVH_CONSUMER_KEY" >> "$LOG"
+STUB_UV = """case "$*" in *srdp.setup.okms_secrets*) in=$(cat);; *) in=;; esac
+echo "uv=$* client=$OVH_CLIENT_ID okms=$OKMS_ID" \
+  "other=$OVH_PLAN_CLIENT_ID|$TF_VAR_eso_okms_token|$AWS_ACCESS_KEY_ID|$OVH_CONSUMER_KEY" \
+  "${in:+stdin=$in}" >> "$LOG"
 """
 ESO_VALUE = "eso-token"
 OKMS_SECRETS = f"OKMS_ID=okms-test\nOKMS_REST_ENDPOINT=https://okms.example\nTF_VAR_eso_okms_token={ESO_VALUE}\n"
 
 
-def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
-    """padc-secrets runs with the apply keys and the OKMS ID, without plan, S3, ESO or ambient keys."""
+CA_JSON = '{"srdp/postgres-ca":{"ca.crt":"fake-ca"}}'
+
+
+def install_stub_uv(sandbox: Sandbox) -> None:
+    """Put the stub uv on the sandbox PATH."""
     stub = sandbox.root / "uv"
     stub.write_text(f"#!/bin/sh\n{STUB_UV}")
     stub.chmod(0o755)
+
+
+def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
+    """padc-secrets reads the output with the plan keys and writes with the apply keys, without leaking the value."""
+    install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
-    result = sandbox.just("padc-secrets", "dev", extra_env=AMBIENT)
+    result = sandbox.just("padc-secrets", "dev", extra_env={**AMBIENT, "TOFU_JSON": CA_JSON})
     assert result.returncode == 0, result.stderr
+    (read,) = sandbox.calls("output")
+    assert (read["client"], read["aws"], read["other"]) == (PLAN_ID, PLAN_S3, "|||")
+    assert read["ambient"] == ""
     (line,) = [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
-    assert f"{sandbox.cfg}/ovhcloud-padc-dns.secrets" in line
-    assert "-m srdp.setup.okms_secrets dev " in line
-    assert f"client={APPLY_ID} okms=okms-test other=|||" in line
+    args, _, stdin = line.partition(" stdin=")
+    assert stdin == CA_JSON
+    assert f"{sandbox.cfg}/ovhcloud-padc-dns.secrets" in args
+    assert "-m srdp.setup.okms_secrets dev " in args
+    assert f"client={APPLY_ID} okms=okms-test other=|||" in args
+    assert "fake-ca" not in args + result.stdout + result.stderr
+
+
+def test_padc_secrets_needs_output(sandbox: Sandbox) -> None:
+    """Without the okms_secrets output the recipe fails before the module runs."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
+    result = sandbox.just("padc-secrets", "dev")
+    assert result.returncode != 0
+    assert not [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
 
 
 def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:

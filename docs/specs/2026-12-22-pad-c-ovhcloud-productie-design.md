@@ -152,11 +152,16 @@ Met het vaste pad van nu (`Justfile`, recept `prod-bootstrap`) zou een tweede pr
 
 ### 4.2 Secrets en outputs
 
-OpenTofu schrijft naar Secret Manager van de omgeving:
+OpenTofu geeft deze waarden als gevoelige output `okms_secrets` van `envs/<env>`, een map van pad naar data *(uitkomst #229)*:
 
 - de admin-gegevens van managed Postgres,
 - de S3-sleutels van DuckLake (writer en reader),
-- de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen.
+- de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen,
+- `mesh/routes`, alleen als `mesh_router` aan staat.
+
+`just padc-secrets <env>` leest die output met het plan-account en schrijft de paden met het apply-account.
+OpenTofu schrijft ze zelf niet, want `ovh_okms_secret` kent geen import en weigert een bestaand pad.
+Het apply-account houdt zo geen delete-recht.
 
 ESO leest Secret Manager met een token dat OpenTofu als Kubernetes-Secret in de namespace `external-secrets` zet.
 Dat is de enige plek waar OpenTofu in het cluster schrijft, naast Flux.
@@ -166,13 +171,15 @@ De overige secrets uit `deploy/secrets.toml` maakt niemand in het cluster.
 `srdp-setup` leest ze alleen (`deploy/kubernetes/srdp-chart/templates/setup-job.yaml`), en in kind maakt `just local-secrets` ze (`src/srdp/setup/local_secrets.py:1-8`).
 Pad C krijgt daarom een recept `just padc-secrets <env>`.
 Het maakt elke secret uit `deploy/secrets.toml` met het formaat dat daar staat, en zet hem in Secret Manager van de omgeving.
-Het slaat drie groepen over *(eigen keuze na spec-review, r2-f3)*:
+Het schrijft ook de paden uit de output `okms_secrets`.
+Het slaat twee groepen over *(eigen keuze na spec-review, r2-f3)*:
 
-- `srdp-postgres`, `srdp-ducklake-s3-writer` en `srdp-ducklake-s3-reader`, want die schrijft OpenTofu,
 - `srdp-garage`, want pad C gebruikt Object Storage van OVHcloud en geen Garage,
 - `srdp-oauth2-proxy/client-id` en `client-secret`, want die vult het OIDC-recept (§6.4).
 
-Een waarde die al bestaat, vervangt het niet, zodat een herbouwde omgeving dezelfde Zitadel-masterkey en rolwachtwoorden houdt.
+Een gegenereerde waarde die al bestaat, vervangt het niet, zodat een herbouwde omgeving dezelfde Zitadel-masterkey en rolwachtwoorden houdt.
+Een pad uit `okms_secrets` met andere data krijgt een nieuwe versie met de volledige data, en een gelijk pad blijft ongemoeid.
+Zonder de output stopt het voordat het iets schrijft, dus het recept draait na de eerste apply.
 De secrets met formaat `placeholder` (de OIDC-client) vult het recept uit §6.4.
 Het recept zet ook de DNS-sleutel van de omgeving (§7) in Secret Manager.
 Die waarde overschrijft het wel, want de hub is de bron van de sleutel *(uitkomst #123)*.
@@ -321,7 +328,9 @@ Een recept `just padc-down <env>` werkt in deze volgorde:
 3. Wachten tot OVHcloud de load balancers heeft vrijgegeven.
 4. `tofu destroy` op `envs/<env>` via Atlantis.
 
-`just padc-up <env>` draait de apply, wacht op Flux en draait daarna het OIDC-recept.
+`just padc-up <env>` draait de apply en direct daarna `just padc-secrets <env>`, en laat ESO daarna opnieuw synchroniseren *(uitkomst #229)*.
+Na een herbouw staan de oude waarden in Secret Manager tot dat recept klaar is.
+Daarna wacht het op Flux en draait het OIDC-recept.
 
 ## 7. Ingress en certificaten
 
@@ -477,6 +486,9 @@ Per omgeving:
   `ovh_okms_secret` roept de OVHcloud-API aan (`/v2/okms/resource/<id>/secret`), en die controleert `okms:apiovh:secret/...`.
   `pad-c/access` geeft het plan- en het apply-account daarom beide sets.
   De KMS-API wil een slash in een pad als `%2F`, en geeft anders `404 page not found`.
+- Of de KMS-API een lijst als waarde aanneemt in `mesh/routes` *(uitkomst #229)*.
+  `padc-secrets` schrijft `routes` als lijst, en de live run op dev bewijst dat zodra dev een mesh-router heeft.
+  De paden komen sinds #229 uit `padc-secrets` en niet uit `ovh_okms_secret`, zodat een apply ook slaagt als een pad al bestaat.
 - Of ESO de key `ca.crt` van `srdp/postgres-ca` als één property leest *(uitkomst #183)*.
   Ja, met `property: ca\.crt` (2026-12-23, dev).
   ESO leest een punt in `property` als een stap in het pad, en meldt met `property: ca.crt` dat de property ontbreekt.
