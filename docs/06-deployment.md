@@ -481,10 +481,15 @@ Push a new version tag to fix this.
 
 ### Choosing the HHs images
 
-The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` selects the HHs API image.
-The release also publishes `hhs-hr`, but the chart does not use it yet (issue #130).
+The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` is the HHs layer of the chart.
+It sets the HHs API image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
 The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
+The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
+It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
+The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
+Do not combine the layer with `values-prod.example.yaml`, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.
+Pad C adds an HHs layer for production.
 The file is part of the chart package.
 Pull the chart of the release to get the file that matches it, then add the file with `-f`:
 
@@ -494,10 +499,23 @@ helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
   --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
 ```
 
-The HHs API needs the variables `HHS_OEAPI_ISSUER`, `HHS_OEAPI_PROJECT_ID` and `HHS_OEAPI_JWKS_URL`.
-Without them, the API stops when it starts.
-The chart has no value for these variables yet, and issue #130 adds them.
-Until then, this install gives an API pod that does not start.
+Before you install, create two objects in the namespace `srdp`.
+The Secret `srdp-hr-source` has the key `password`.
+It holds the password of the owner of the `hr` database.
+Use only letters and digits in this password, because the chart puts it into the DSN.
+The ConfigMap `srdp-hhs-oeapi` has the key `project-id`.
+It holds the ID of the HHs project in Zitadel.
+The API reads `HHS_OEAPI_PROJECT_ID` from this key.
+Without the ConfigMap, the API pod does not start.
+
+The release pins the tag of `hhs-hr` in the chart with `scripts/hhs_release.py pin-chart`.
+The tag then follows the HHs version.
+
+To run the HHs layer in kind, run `just local-deploy-hhs`.
+The recipe loads the HHs images, deploys the chart with `values-hhs.yaml` and `values-local-hhs.yaml`, and runs `just local-hhs`.
+The recipe `local-hhs` creates the HHs project, the roles and the service accounts in Zitadel.
+It also creates the ConfigMap `srdp-hhs-oeapi`.
+It writes the service accounts to `~/.config/srdp-hhs/zitadel-service-accounts-kind.secrets`.
 
 An image cannot set both `platform: true` and `hhs: true`.
 The chart fails the render when it does.
