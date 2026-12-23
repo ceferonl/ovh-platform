@@ -92,7 +92,7 @@ def fake_urlopen() -> FakeUrlopen:
 
 
 def secret_url(path: str, suffix: str = "") -> str:
-    return f"{ENDPOINT}/api/{OKMS_ID}/v2/secret/{path}{suffix}"
+    return f"{ENDPOINT}/api/{OKMS_ID}/v2/secret/{path.replace('/', '%2F')}{suffix}"
 
 
 def client(urlopen: FakeUrlopen) -> OkmsClient:
@@ -189,6 +189,13 @@ def test_read_returns_none_on_404(fake_urlopen: FakeUrlopen) -> None:
     (request,) = fake_urlopen.requests
     assert request.get_method() == "GET"
     assert request.get_header("Authorization") == f"Bearer {TOKEN}"
+
+
+def test_read_encodes_slash_in_path(fake_urlopen: FakeUrlopen) -> None:
+    """OkmsClient.read sends a slash in the path as %2F, because the API router 404s on a raw slash."""
+    url = f"{ENDPOINT}/api/{OKMS_ID}/v2/secret/srdp%2Fsrdp-zitadel?includeData=true"
+    fake_urlopen.routes[url] = (200, json.dumps({"version": {"data": {"masterkey": "kept"}}}).encode())
+    assert client(fake_urlopen).read("srdp/srdp-zitadel") == {"masterkey": "kept"}
 
 
 def test_read_returns_version_data(fake_urlopen: FakeUrlopen) -> None:

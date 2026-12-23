@@ -472,6 +472,15 @@ Per omgeving:
 - Of de API-IP-restrictie het gateway-IP accepteert als bron voor verkeer van de nodes zelf *(uitkomst #124)*.
   Ja, met alleen het gateway-IP en het break-glass-adres werden beide nodes `Ready` (2026-12-23, dev).
 - De OKMS-endpoint per regio en de vorm van de `ovh`-provider in ESO 2.3.
+- Of de IAM-policies op de OKMS-URN met de acties `okms:apikms:secret/...` de secret-aanroepen dekken *(uitkomst #183)*.
+  Ze dekken alleen de KMS-API op `https://eu-west-rbx.okms.ovh.net`, en die API gebruiken `just padc-secrets` en ESO (2026-12-23, dev).
+  `ovh_okms_secret` roept de OVHcloud-API aan (`/v2/okms/resource/<id>/secret`), en die controleert `okms:apiovh:secret/...`.
+  `pad-c/access` geeft het plan- en het apply-account daarom beide sets.
+  De KMS-API wil een slash in een pad als `%2F`, en geeft anders `404 page not found`.
+- Of ESO de key `ca.crt` van `srdp/postgres-ca` als één property leest *(uitkomst #183)*.
+  Ja, met `property: ca\.crt` (2026-12-23, dev).
+  ESO leest een punt in `property` als een stap in het pad, en meldt met `property: ca.crt` dat de property ontbreekt.
+  Het Secret bevat één PEM-certificaat, dus de waarde is niet dubbel gecodeerd.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
 - Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
@@ -485,7 +494,6 @@ Per omgeving:
   Dit is offline getest en nog niet live bewezen.
 - Wat van #125 open blijft tot de live run in dev. Er is niets toegepast bij OVHcloud, dus de volgende punten zijn niet live bewezen.
   - TLS-ALPN-01-uitgifte door Headscale, en de volgorde van het A-record en de eerste handshake.
-  - Of de IAM-policies op de OKMS-URN met de acties `okms:apikms:secret/...` de secret-aanroepen dekken. `pad-c/access` gebruikt sinds #127 die actienamen, en #125 neemt ze over voor het plan-account en de hub. Een live run met deze policies is er nog niet.
   - De opzoeking van image "Debian 12" en flavor `d2-2`, het `private_ip` van de router uit `current_state`, het uitgaande verkeer van de security groups en de afdwinging van de hub-SG op de publieke poort.
   - Routegoedkeuring via `autoApprovers` na een policy-reload, of met de hand via `headscale nodes approve-routes`.
   - Of de extra records buiten `base_domain` oplossen op de clients van operators. De DNS-config gebruikt nu `override_local_dns` met publieke resolvers.

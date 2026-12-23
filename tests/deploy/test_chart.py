@@ -1634,12 +1634,56 @@ def test_oeapi_kind_trusts_local_issuer() -> None:
     assert spec["hostAliases"][0]["hostnames"] == ["auth.srdp.localhost"]
 
 
-def test_oeapi_route_is_behind_login() -> None:
-    """The API route uses srdp-traefik and the login middlewares with the HHs layer."""
+MIDDLEWARES = "traefik.ingress.kubernetes.io/router.middlewares"
+
+
+def routes_without_login(manifests: list[Manifest]) -> set[tuple[str, str, str]]:
+    """Return host, path and service of each Ingress path without a login middleware, except the login itself."""
+    return {
+        (rule["host"], path["path"], path["backend"]["service"]["name"])
+        for m in manifests
+        if m["kind"] == "Ingress" and "oauth-auth" not in m["metadata"].get("annotations", {}).get(MIDDLEWARES, "")
+        for rule in m["spec"]["rules"]
+        for path in rule["http"]["paths"]
+        if path["backend"]["service"]["name"] != "srdp-oauth2-proxy"
+    }
+
+
+@pytest.mark.parametrize("files", [HHS, LOCAL_HHS])
+def test_only_oeapi_paths_skip_login(files: tuple[str, ...]) -> None:
+    """With the HHs layer, only /persons and /organisations reach the API without the login."""
+    assert routes_without_login(render(*files)) == {
+        ("api.srdp.localhost", "/persons", "api"),
+        ("api.srdp.localhost", "/organisations", "api"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("files", "set_values"),
+    [(("values.yaml",), ()), (HHS, ("api.oeapi.enabled=false",)), (HHS, ("api.enabled=false",))],
+)
+def test_no_path_skips_login_without_oeapi(files: tuple[str, ...], set_values: tuple[str, ...]) -> None:
+    """Without the OEAPI, every app path keeps the login."""
+    assert routes_without_login(render(*files, set_values=set_values)) == set()
+
+
+def test_other_api_paths_keep_login() -> None:
+    """The API route for all other paths keeps the login middlewares with the HHs layer."""
     ingress = find(render(*HHS), "Ingress", "api-ingress")
     assert ingress["spec"]["ingressClassName"] == "srdp-traefik"
-    middlewares = ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
+    assert [p["path"] for p in ingress["spec"]["rules"][0]["http"]["paths"]] == ["/"]
+    middlewares = ingress["metadata"]["annotations"][MIDDLEWARES]
     assert middlewares == "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth-token@kubernetescrd"
+
+
+def test_oeapi_route_serves_tls() -> None:
+    """The OEAPI route uses srdp-traefik with the local certificate, or the ACME resolver when one is set."""
+    local_ingress = find(render(*HHS), "Ingress", "api-oeapi-ingress")
+    assert local_ingress["spec"]["ingressClassName"] == "srdp-traefik"
+    assert local_ingress["spec"]["tls"] == [{"hosts": ["api.srdp.localhost"], "secretName": "custom-ingress-cert"}]
+    acme = find(render(*HHS, set_values=("traefik.certResolver=le",)), "Ingress", "api-oeapi-ingress")
+    assert acme["metadata"]["annotations"][CERT_RESOLVER] == "le"
+    assert acme["spec"]["tls"] == [{"hosts": ["api.srdp.localhost"]}]
 
 
 EXTERNAL_TLS = (
