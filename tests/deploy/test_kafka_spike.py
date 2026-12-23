@@ -486,3 +486,28 @@ def test_camel_ssl_is_set_by_system_properties() -> None:
     assert "-Dcamel.component.kafka.security-protocol=SSL" in options
     assert "-Dcamel.component.kafka.ssl-keystore-password={{env:KAFKA_SPIKE_KEYSTORE_PASSWORD}}" in options
     assert not [name for name in camel["environment"] if name.startswith("CAMEL_COMPONENT_")]
+
+
+def test_catalog_calls_fail_before_not_in_catalog() -> None:
+    """A failed catalog call returns 1 before the recipe can print 'not in catalog' with exit 3."""
+    shown = run_just("--show", "kafka-spike-run").stdout
+    assert """ids=$(api GET "$(connect_base)/capabilities/connector" | jq -r '.[]') || return 1""" in shown
+    assert 'capabilities/connector/$id" | jq' in shown
+    detail = shown[shown.index("row=$(api GET") :].splitlines()[0]
+    assert detail.endswith("|| return 1")
+
+
+def test_probe_cleanup_and_slot_drop() -> None:
+    """probe-start refuses a leftover probe, probe-stop removes probe.run, cleanup drops the slot."""
+    shown = run_just("--show", "kafka-spike-run").stdout
+    assert 'rm -f "$logs/probe.run"' in shown
+    assert "docker container inspect kafka-spike-probe-produce" in shown
+    assert "pg_drop_replication_slot" in shown
+    assert "timeout 60 docker wait kafka-spike-probe-produce" in shown
+    assert "grep '^{' | tail -n 1" in shown
+
+
+def test_vm_allows_client_on_postgres_port() -> None:
+    """The VM init opens 5432 to the client IP, so the vm target can reach Postgres."""
+    template = (SPIKE_DIR / "vm-init.yaml.tftpl").read_text()
+    assert "ufw allow from ${client_ip} to any port 5432 proto tcp" in template

@@ -11,6 +11,7 @@ write_files:
 runcmd:
   - ufw default deny incoming
   - ufw allow from ${client_ip} to any port 22 proto tcp
+  - ufw allow from ${client_ip} to any port 5432 proto tcp
 %{ for ip in connect_egress ~}
   - ufw allow from ${ip} to any port 5432 proto tcp
 %{ endfor ~}

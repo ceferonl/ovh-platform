@@ -1452,13 +1452,27 @@ kafka-spike-run target:
 		printf '%s\n' "$out" | tail -n 20
 		grep -q "CAMEL-SPIKE received spike-$run" <<< "$out"
 	}
+	# drop_slot: drop the replication slot of the remote connector, where it exists; errors are ignored.
+	# The connection values come from the state file, because run_remote runs in a subshell.
+	drop_slot() {
+		local host u p
+		host=$(st_get pg_host)
+		[ -n "$host" ] || return 0
+		u=$(st_get pg_user); p=$(envval PG_PASSWORD)
+		[ "$target" != vm ] || p=$(envval VM_PG_PASSWORD)
+		if [ -n "$(st_get sqluser)" ]; then u=$(st_get sqluser); p=$(envval PG_ADMIN_PASSWORD); fi
+		sleep 10
+		PGPASSWORD=$p remote_psql "$host" "$(st_get pg_port)" "$(st_get pg_db)" "$u" "$(st_get pg_ssl)" -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'spike_${target}_$run'" || true
+	}
 	# One EXIT trap, in this order: delete the connector, stop the project, remove the state and the bearer header file of the prelude.
 	# A probe-start that succeeded sets keep, so the probe goes on until probe-stop.
 	cleanup() {
 		if [ "$(st_get keep)" != 1 ]; then
 			{
 				case "$target" in
-					managed|vm) [ -z "$(st_get mconn)" ] || api DELETE "$(connect_base)/connector/$(st_get mconn)" || true;;
+					managed|vm)
+						[ -z "$(st_get mconn)" ] || api DELETE "$(connect_base)/connector/$(st_get mconn)" || true
+						drop_slot;;
 					*) connector_delete "spike-local-$run";;
 				esac
 				dc down -v || true
@@ -1496,22 +1510,23 @@ kafka-spike-run target:
 	}
 	# admin_script: reset the password of the admin user of the managed Postgres and run source.sql as that user.
 	admin_script() {
-		local pg_id id rec name="" apw env_new
+		local pg_id ids id rec name="" apw env_new
 		pg_id=$(envval PG_ID)
 		[ -n "$pg_id" ] || { echo "KAFKA_SPIKE_PG_ID missing in spike.env, run kafka-spike-apply" >&2; return 1; }
-		for id in $(api GET "$base/database/postgresql/$pg_id/user" | jq -r '.[]'); do
-			rec=$(api GET "$base/database/postgresql/$pg_id/user/$id")
+		ids=$(api GET "$base/database/postgresql/$pg_id/user" | jq -r '.[]') || return 1
+		for id in $ids; do
+			rec=$(api GET "$base/database/postgresql/$pg_id/user/$id") || return 1
 			if [ "$(jq -r '.isAdmin' <<< "$rec")" = true ]; then name=$(jq -r '.username' <<< "$rec"); break; fi
 		done
 		[ -n "$name" ] || { echo "no admin user in the user list of $pg_id" >&2; return 1; }
-		apw=$(api POST "$base/database/postgresql/$pg_id/user/$id/credentials/reset" | jq -r '.password // empty')
+		apw=$(api POST "$base/database/postgresql/$pg_id/user/$id/credentials/reset" | jq -r '.password // empty') || return 1
 		[ -n "$apw" ] || { echo "credentials/reset returned no password" >&2; return 1; }
 		case "$apw" in *"'"*) echo "admin password contains a single quote" >&2; return 1;; esac
 		env_new=$(mktemp "$dir/spike.env.XXXXXX")
-		{ grep -v '^KAFKA_SPIKE_PG_ADMIN_PASSWORD=' "$dir/spike.env" || true; printf "KAFKA_SPIKE_PG_ADMIN_PASSWORD='%s'\n" "$apw"; } > "$env_new"
-		mv "$env_new" "$dir/spike.env"
+		{ grep -v '^KAFKA_SPIKE_PG_ADMIN_PASSWORD=' "$dir/spike.env" || true; printf "KAFKA_SPIKE_PG_ADMIN_PASSWORD='%s'\n" "$apw"; } > "$env_new" || return 1
+		mv "$env_new" "$dir/spike.env" || return 1
 		st_set sqluser "$name"
-		PGPASSWORD=$apw remote_psql "$pg_host" "$pg_port" "$pg_db" "$name" "$pg_ssl" -f /docker-entrypoint-initdb.d/source.sql
+		PGPASSWORD=$apw remote_psql "$pg_host" "$pg_port" "$pg_db" "$name" "$pg_ssl" -f /docker-entrypoint-initdb.d/source.sql || return 1
 		PGPASSWORD=$apw remote_psql "$pg_host" "$pg_port" "$pg_db" "$name" "$pg_ssl" -c "GRANT SELECT ON employee TO spike_cdc"
 	}
 	# remote_source: run source.sql as the CDC user; on permission denied print the error and retry as the admin user.
@@ -1528,9 +1543,11 @@ kafka-spike-run target:
 	}
 	# catalog_pick: print the connector catalog of the managed Connect and keep the ID of the Debezium PostgreSQL source.
 	catalog_pick() {
-		local id rows="" pick
-		for id in $(api GET "$(connect_base)/capabilities/connector" | jq -r '.[]'); do
-			rows+=$(api GET "$(connect_base)/capabilities/connector/$id" | jq -c '{id, name, version, type, latest}')$'\n'
+		local id ids row rows="" pick
+		ids=$(api GET "$(connect_base)/capabilities/connector" | jq -r '.[]') || return 1
+		for id in $ids; do
+			row=$(api GET "$(connect_base)/capabilities/connector/$id" | jq -c '{id, name, version, type, latest}') || return 1
+			rows+=$row$'\n'
 		done
 		jq -r '[.id, .name, .version, .type] | join(" ")' <<< "$rows"
 		pick=$(jq -rs 'map(select((.name | ascii_downcase | contains("debezium")) and (.name | ascii_downcase | contains("postgres")))) | (map(select(.latest)) + .)[0].id // empty' <<< "$rows")
@@ -1557,11 +1574,14 @@ kafka-spike-run target:
 	}
 	# managed_status: the status of the managed connector and of its tasks, with the trace of a failed task.
 	managed_status() {
-		local tasks="" t
-		for t in $(api GET "$(connect_base)/connector/$(st_get mconn)/task" | jq -r '.[]'); do
-			tasks+=$(api GET "$(connect_base)/connector/$(st_get mconn)/task/$t" | jq -c .)$'\n'
+		local tasks="" t ids one conn
+		ids=$(api GET "$(connect_base)/connector/$(st_get mconn)/task" | jq -r '.[]') || return 1
+		for t in $ids; do
+			one=$(api GET "$(connect_base)/connector/$(st_get mconn)/task/$t" | jq -c .) || return 1
+			tasks+=$one$'\n'
 		done
-		api GET "$(connect_base)/connector/$(st_get mconn)" | jq -c --argjson tasks "$(jq -sc . <<< "$tasks")" '{name, status, tasks: $tasks}'
+		conn=$(api GET "$(connect_base)/connector/$(st_get mconn)") || return 1
+		jq -c --argjson tasks "$(jq -sc . <<< "$tasks")" '{name, status, tasks: $tasks}' <<< "$conn"
 	}
 	# managed_wait SECONDS: wait until the managed connector and every task report RUNNING.
 	managed_wait() {
@@ -1592,6 +1612,7 @@ kafka-spike-run target:
 			[ -n "$vm_ip" ] || { echo "no public IPv4 for KAFKA_SPIKE_VM_ID" >&2; return 1; }
 			pg_host=$vm_ip pg_port=5432 pg_db=hr pg_user=postgres pg_ssl=disable pg_pw=$(envval VM_PG_PASSWORD)
 		fi
+		st_set pg_host "$pg_host"; st_set pg_port "$pg_port"; st_set pg_db "$pg_db"; st_set pg_user "$pg_user"; st_set pg_ssl "$pg_ssl"
 		fail_context() { :; }
 		echo "run $run, target $target"
 		step "cost" just kafka-spike-cost
@@ -1609,6 +1630,10 @@ kafka-spike-run target:
 	run_probe_start() {
 		local list others
 		echo "run $run, target $target"
+		if [ -f "$logs/probe.run" ] || docker container inspect kafka-spike-probe-produce > /dev/null 2>&1; then
+			echo "a probe is already started or not cleaned up, run probe-stop first" >&2
+			return 1
+		fi
 		start_local
 		[ "$failed" = 0 ] || return 1
 		list=$(connect_rest GET /connectors | tail -n 1)
@@ -1619,32 +1644,40 @@ kafka-spike-run target:
 		fi
 		printf '%s\n' "$run" > "$logs/probe.run"
 		last=0
-		chain_step "start consume" dc --profile run run -d --name kafka-spike-probe-consume runner consume
-		chain_step "start cdc-count" dc --profile run run -d --name kafka-spike-probe-cdc runner cdc-count --topic spike.hr-cdc.public.employee
-		chain_step "start produce" dc --profile run run -d --name kafka-spike-probe-produce runner produce
+		chain_step "start consume" dc --profile run run -d -T --name kafka-spike-probe-consume runner consume
+		chain_step "start cdc-count" dc --profile run run -d -T --name kafka-spike-probe-cdc runner cdc-count --topic spike.hr-cdc.public.employee
+		chain_step "start produce" dc --profile run run -d -T --name kafka-spike-probe-produce runner produce
 		chain_step "start probe_tick" dc exec -d source psql -U postgres -d hr -c "CALL probe_tick('$run')"
 		[ "$failed" = 0 ] || return 1
 		st_set keep 1
 		echo "probe $run started"
 	}
 	# last_line CONTAINER: the last stdout line of a container, the result line of spike.py.
-	last_line() { docker logs "$1" 2>/dev/null | tail -n 1; }
-	# summary SENT_LINE RECEIVED_LINE: the summary of one sent and one received line.
-	summary() { printf '%s\n%s\n' "$1" "$2" | dc --profile run run --rm -T runner summarize 2>/dev/null | tail -n 1; }
+	last_line() { docker logs "$1" 2>/dev/null | grep '^{' | tail -n 1; }
+	# summary LABEL SENT_LINE RECEIVED_LINE: print the summary of one sent and one received line, and count a failure when there is none.
+	summary() {
+		local out
+		out=$(printf '%s\n%s\n' "$2" "$3" | dc --profile run run --rm -T runner summarize 2>/dev/null | tail -n 1) || out=""
+		if [ -z "$out" ]; then failed=1; printf '%s: no summary\n' "$1"; else printf '%s: %s\n' "$1" "$out"; fi
+	}
 	# run_probe_stop: stop the probe, print the loss of the Kafka probe and of the CDC probe, then the trap removes the project.
 	run_probe_stop() {
 		local row_seq
 		echo "run $run, target $target"
 		# produce flushes for up to 30 s after SIGTERM, so send SIGTERM and wait; the 10 s grace of a stop would cut it.
-		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && docker wait kafka-spike-probe-produce'
+		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && timeout 60 docker wait kafka-spike-probe-produce'
 		step "probe_stop" dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "INSERT INTO probe_stop (run_id) VALUES ('$run')"
 		sleep 60
-		step "stop consume" bash -c 'docker kill --signal TERM kafka-spike-probe-consume && docker wait kafka-spike-probe-consume'
-		step "stop cdc-count" bash -c 'docker kill --signal TERM kafka-spike-probe-cdc && docker wait kafka-spike-probe-cdc'
-		row_seq=$(dc exec -T source psql -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1")
-		printf 'probe: %s\n' "$(summary "$(last_line kafka-spike-probe-produce)" "$(last_line kafka-spike-probe-consume)")"
-		printf 'cdc: %s\n' "$(summary "$(jq -nc --argjson n "${row_seq:-0}" '{sent: $n, failed: []}')" "$(last_line kafka-spike-probe-cdc)")"
+		step "stop consume" bash -c 'docker kill --signal TERM kafka-spike-probe-consume && timeout 60 docker wait kafka-spike-probe-consume'
+		step "stop cdc-count" bash -c 'docker kill --signal TERM kafka-spike-probe-cdc && timeout 60 docker wait kafka-spike-probe-cdc'
+		summary probe "$(last_line kafka-spike-probe-produce)" "$(last_line kafka-spike-probe-consume)"
+		if row_seq=$(dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1") && [[ "$row_seq" =~ ^[0-9]+$ ]]; then
+			summary cdc "$(jq -nc --argjson n "$row_seq" '{sent: $n, failed: []}')" "$(last_line kafka-spike-probe-cdc)"
+		else
+			failed=1; echo "cdc: probe_seq of row 1 not readable"
+		fi
 		docker rm kafka-spike-probe-produce kafka-spike-probe-consume kafka-spike-probe-cdc > /dev/null 2>&1 || true
+		rm -f "$logs/probe.run"
 		return "$failed"
 	}
 	case "$target" in

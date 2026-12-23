@@ -256,6 +256,7 @@ run "fallback_vm" {
         "--network host",
         "wal_level=logical",
         "ufw allow from 198.51.100.7 to any port 22 proto tcp",
+        "ufw allow from 198.51.100.7 to any port 5432 proto tcp",
         "ufw allow from 192.0.2.10 to any port 5432 proto tcp",
       ] : strcontains(nonsensitive(base64decode(ovh_cloud_instance.vm[0].user_data)), s)
     ])
