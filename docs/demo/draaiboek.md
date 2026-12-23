@@ -509,8 +509,8 @@ Een replay zonder nieuw bericht stopt na 15 seconden.
 |---|---|
 | Tijd | 29:00 tot 30:00 |
 | Scherm of commando | Dagster, de runlijst en de checks, en daarna Grafana met het dashboard `Pad D: API gateway` |
-| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de groene freshness checks<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4<br>De panels `UC3 deliveries` en `UC3 dead letters` tonen de mislukte levering van DP-3 als `failed` en als dead letter |
-| Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. Ook de mislukte levering van SB-3 is geteld. |
+| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de groene freshness checks<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4<br>In het laatste uur toont `UC3 deliveries` een piek `failed` na DP-3, en toont `UC3 dead letters` de dead letter van DP-3 tot SB-4 |
+| Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. De curve van UC3 toont de mislukte levering van SB-3. |
 | Terugval | Alleen Dagster als Grafana ontbreekt, en anders het stapbeeld |
 
 Het dashboard toont het laatste uur, dus het verkeer van blok GW staat bij ML-2 nog in beeld.
@@ -519,7 +519,7 @@ VB-8 geeft daarom vooraf verkeer met dezelfde statuscodes.
 Dat verkeer staat bij ML-2 ook nog in beeld, dus de presentator wijst de laatste piek aan.
 Een replay telt niet mee in de panels van UC3.
 `hhs-uc3-replay` herstart `uc3-camel` in SB-4, en een herstart zet de tellers op nul.
-Het panel `UC3 dead letters` toont de dead letter dus van DP-3 tot SB-4, en daarna `0`.
+In de grafiek van `UC3 dead letters` staat de dead letter dus van DP-3 tot SB-4, en daarna `0`.
 
 ## Reset
 
