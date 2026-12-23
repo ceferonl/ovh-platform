@@ -146,7 +146,8 @@ De notitie van #94 schreef dat OVHcloud een STS-endpoint heeft, en deze run laat
 Lakekeeper zet zonder `sts-endpoint` het S3-endpoint als STS-endpoint, en een ander endpoint is er niet.
 
 botocore laat `Code` en `Message` leeg (`HTTP 400 :`), en de body die OVHcloud stuurt is S3-achtig, met de root `<Error>`.
-De waarschijnlijke verklaring is dat de STS-parser van botocore die root niet leest, maar de runs hebben dat niet apart aangetoond.
+De waarschijnlijke verklaring is dat de STS-parser van botocore die root niet leest.
+De runs hebben dat niet apart aangetoond.
 `spike.py` vangt daarom de ruwe body op en logt die achter de status.
 
 De documentatie van OVHcloud zegt hetzelfde.
@@ -196,6 +197,8 @@ RESULT {"part": "prefix", "case": "duckdb glob bronze/* met silver-sleutel", "ou
 
 `just spike-access-rotate` maakt een tweede generatie sleutels naast de eerste, schakelt over, trekt de eerste in en meet hoe lang de oude sleutel van bronze nog leest.
 Het recept meldde `ROTATION steps=8 seconds=193`, dus acht stappen in 193 s, inclusief de grens van 120 s na het intrekken.
+Het recept telt ook het lezen van de oude sleutel en het opslaan van het generatienummer als stap.
+De lijst hieronder noemt de zes stappen met een eigen uitkomst.
 
 1. `tofu apply` met `key_generations=["1","2"]` maakte `bronze_2`, `silver_2` en `gold_2`.
 2. Het recept schreef generatie 2 in het secrets-bestand.
