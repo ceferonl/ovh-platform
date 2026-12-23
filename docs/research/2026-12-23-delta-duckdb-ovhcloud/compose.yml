@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MPL-2.0
+# Delta Lake spike (#248): a local S3 store for the baseline and a runner for spike.py.
+# It shares nothing with the SRDP stack and needs no catalog.
+# Start it through `just delta-spike-run <target>`, which passes
+# ~/.config/srdp-hhs/iceberg-spike.secrets as the env file: the spike reuses the bucket of #94.
+name: delta-spike
+
+services:
+  silo:
+    image: docker.io/pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:885275e0f42acfdf80304c577d2e46c2c3978a276619d60b9eedd7486f104b30
+    profiles: ["local"]
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${ICEBERG_SPIKE_LOCAL_S3_ACCESS_KEY_ID:?}
+      MINIO_ROOT_PASSWORD: ${ICEBERG_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:?}
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      retries: 15
+
+  runner:
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    working_dir: /spike
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+    environment:
+      ICEBERG_SPIKE_LOCAL_S3_ACCESS_KEY_ID: ${ICEBERG_SPIKE_LOCAL_S3_ACCESS_KEY_ID:?}
+      ICEBERG_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY: ${ICEBERG_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:?}
+      ICEBERG_SPIKE_S3_ACCESS_KEY_ID: ${ICEBERG_SPIKE_S3_ACCESS_KEY_ID:-}
+      ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY: ${ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY:-}
+      ICEBERG_SPIKE_S3_BUCKET: ${ICEBERG_SPIKE_S3_BUCKET:-}
+      ICEBERG_SPIKE_S3_ENDPOINT: ${ICEBERG_SPIKE_S3_ENDPOINT:-}
+      ICEBERG_SPIKE_S3_REGION: ${ICEBERG_SPIKE_S3_REGION:-}
+      PYTHONUNBUFFERED: "1"
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=duckdb==2.0.1
+      - --with=deltalake==1.7.0
+      - --with=polars==2.1.0
+      - --with=dlt[s3,deltalake]==1.33.0
+      - --with=boto3==1.43.117
+      - --with=pyarrow==27.0.0
+      - python
+      - spike.py
+
+volumes:
+  uv-cache:
