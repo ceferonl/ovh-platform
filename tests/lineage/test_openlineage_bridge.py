@@ -38,9 +38,9 @@ def _node(spec: dg.AssetSpec) -> BaseAssetNode:
 
 def record_of(spec: dg.AssetSpec, metadata: dict[str, int]) -> EventLogRecord:
     """Report a runless materialization of the spec and read its record back."""
-    instance = DagsterInstance.ephemeral()
-    instance.report_runless_asset_event(dg.AssetMaterialization(asset_key=spec.key, metadata=metadata))
-    return instance.fetch_materializations(spec.key, limit=1).records[0]
+    with DagsterInstance.ephemeral() as instance:
+        instance.report_runless_asset_event(dg.AssetMaterialization(asset_key=spec.key, metadata=metadata))
+        return instance.fetch_materializations(spec.key, limit=1).records[0]
 
 
 def test_column_lineage_names_table_refs():

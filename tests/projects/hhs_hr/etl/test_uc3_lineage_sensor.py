@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import dagster as dg
 import pytest
@@ -30,6 +30,13 @@ ODS_SPEC = dg.AssetSpec(
 DEFS = dg.Definitions(assets=[ODS_SPEC, *make_uc3_assets(SETTINGS)])
 
 
+@pytest.fixture
+def instance() -> Iterator[DagsterInstance]:
+    """An ephemeral Dagster instance that is closed after the test."""
+    with DagsterInstance.ephemeral() as ephemeral:
+        yield ephemeral
+
+
 def _graph() -> BaseAssetGraph:
     return DEFS.resolve_asset_graph()
 
@@ -49,9 +56,8 @@ def _tick(instance: DagsterInstance, emit, cursor: str | None = None) -> dg.Sens
     return sensor(context)
 
 
-def test_two_events_per_delivery():
+def test_two_events_per_delivery(instance):
     """One delivery gives the API job event and the delivery job event."""
-    instance = DagsterInstance.ephemeral()
     _deliver(instance, CE_ID)
     (record,) = _records(instance)
 
@@ -66,9 +72,8 @@ def test_two_events_per_delivery():
     assert (api.job.namespace, api.eventType.value, api.eventTime) == ("srdp", "COMPLETE", delivery.eventTime)
 
 
-def test_run_id_follows_gold_ce_id():
+def test_run_id_follows_gold_ce_id(instance):
     """Both run ids derive from uc3/ce_id and their asset key."""
-    instance = DagsterInstance.ephemeral()
     _deliver(instance, CE_ID)
     (record,) = _records(instance)
 
@@ -78,9 +83,8 @@ def test_run_id_follows_gold_ce_id():
     assert delivery.run.runId == str(uuid.uuid5(uuid.NAMESPACE_URL, f"{CE_ID}:hhs_uc3/hr_csv_delivery"))
 
 
-def test_sensor_reads_every_delivery_in_order():
+def test_sensor_reads_every_delivery_in_order(instance):
     """Two deliveries between ticks give four events, oldest first, and the last storage id as cursor."""
-    instance = DagsterInstance.ephemeral()
     _deliver(instance, CE_ID)
     _deliver(instance, OTHER_CE_ID)
     last_storage_id = _records(instance)[-1].storage_id
@@ -94,9 +98,8 @@ def test_sensor_reads_every_delivery_in_order():
     assert result.cursor == str(last_storage_id)
 
 
-def test_sensor_skips_deliveries_before_cursor():
+def test_sensor_skips_deliveries_before_cursor(instance):
     """A tick with the cursor of the last delivery emits nothing and keeps the cursor."""
-    instance = DagsterInstance.ephemeral()
     _deliver(instance, CE_ID)
     cursor = str(_records(instance)[-1].storage_id)
     emitted: list[RunEvent] = []
@@ -116,9 +119,8 @@ def test_sensor_properties():
     assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
 
 
-def test_emit_failure_names_ce_id():
+def test_emit_failure_names_ce_id(instance):
     """A failing emit raises Uc3LineageError with the ce_id."""
-    instance = DagsterInstance.ephemeral()
     _deliver(instance, CE_ID)
 
     def failing_emit(_event: RunEvent) -> None:
