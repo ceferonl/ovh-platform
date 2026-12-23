@@ -313,6 +313,8 @@ Run the recipes in this order.
 4. Run `just padc-plan <env>`.
 5. Run `just padc-apply <env>`.
 6. Run `just padc-secrets <env>`.
+   Before it, create `~/.config/srdp-hhs/entra.secrets` and `~/.config/srdp-hhs/entra-user.secrets`, as [the Entra reference](reference/zitadel-entra.md) describes.
+   The recipe stops when a file or a key is missing.
    Run it again after every apply that changes one of the values of the output `okms_secrets`.
 7. Run `just padc-use-kubeconfig <env>`.
 
@@ -323,7 +325,7 @@ Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
 The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
 The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
-The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu and the DNS key in Secret Manager.
+The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu, the DNS key and the Entra values of `srdp-entra` in Secret Manager.
 It keeps a generated value that already exists, and it replaces the DNS key.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
 The section [Build and remove an environment](#pad-c-build-and-remove-an-environment) gives the recipes that run these steps in order.
@@ -361,6 +363,7 @@ The recipe does these steps.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
 5. It runs `just padc-oidc <env>`, which creates the OIDC client of oauth2-proxy in Zitadel.
+   It also sets the identity provider Microsoft and gives the Entra user `hr-demo` the role `hr-reader`.
 6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, which comes with #117.
 
 The recipe stops when the hub plan has changes.
