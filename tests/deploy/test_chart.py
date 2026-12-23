@@ -24,6 +24,20 @@ CHART_DIR = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart"
 DEFAULT_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["registry"]
 
 EXTERNAL_POSTGRES_FILES = ("values-prod.example.yaml", "values-external-postgres.example.yaml")
+PADC_FILES = ("values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-padc.yaml")
+PADC_SCALARS = (
+    "global.postgresqlHost=pg.example.internal",
+    "global.postgresqlPort=25432",
+    "zitadel.zitadel.configmapConfig.Database.Postgres.Host=pg.example.internal",
+    "zitadel.zitadel.configmapConfig.Database.Postgres.Port=25432",
+    "dagster.postgresql.postgresqlHost=pg.example.internal",
+    "dagster.postgresql.service.port=25432",
+    "ducklakeStorage.s3.endpoint=s3.example.internal",
+    "ducklakeStorage.s3.region=gra",
+    "ducklakeStorage.s3.bucket=lake-example",
+    "global.domain=dev.hhs.example.test",
+)
+CHART_VALUES_NAME = "srdp-chart-values"
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
 
@@ -44,8 +58,11 @@ def render(
     extra_args: tuple[str, ...] = (),
     chart: Path = CHART_DIR,
 ) -> list[Manifest]:
-    """Render a chart with the given values files (relative to the chart), --set and --set-json overrides and raw helm args."""
-    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp"]
+    """Render a chart with the given values files (relative to the chart), --set and --set-json overrides and raw helm args.
+
+    The Dagster schema loads definitions from the internet, so only test_values_pass_the_chart_schemas checks schemas.
+    """
+    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp", "--skip-schema-validation"]
     for values_file in values_files:
         args += ["-f", str(chart / values_file)]
     for set_value in set_values:
@@ -355,7 +372,6 @@ def test_the_justfile_registry_moves_every_srdp_image() -> None:
     # The platform images SRDP publishes stay on their own registry.
     platform = {i for i in manifest_images(manifests) if i.startswith(f"{PLATFORM_REGISTRY}/")}
     assert {i.rsplit("/", 1)[1].split(":")[0] for i in platform} >= {
-        "srdp-setup",
         "duckdb-ui",
         "hub",
         "dagster-webserver",
@@ -799,8 +815,9 @@ def test_local_storage_needs_the_ducklake_volume() -> None:
         ("values.yaml", "values-local.yaml", "values-local-s3.yaml"),
         ("values.yaml", "values-prod.example.yaml"),
         ("values.yaml", *EXTERNAL_POSTGRES_FILES),
+        PADC_FILES,
     ],
-    ids=["default", "local", "local-s3", "prod-example", "external-postgres"],
+    ids=["default", "local", "local-s3", "prod-example", "external-postgres", "padc"],
 )
 def test_every_claim_a_pod_mounts_exists(values_files: tuple[str, ...]) -> None:
     manifests = render(*values_files)
@@ -940,6 +957,45 @@ RENDERS = {
     "prod-with-metrics": (("values-prod.example.yaml",), ("zitadel-db.metrics.enabled=true",)),
     "external-postgres": (EXTERNAL_POSTGRES_FILES, ()),
 }
+SCHEMA_LAYERS = {
+    **{case: files for case, (files, _) in RENDERS.items()},
+    "hhs": ("values.yaml", "values-hhs.yaml"),
+    "local-hhs": ("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-hhs.yaml"),
+}
+SCHEMA_LOAD_ERROR = "failing loading"
+SCHEMA_ATTEMPTS = 5
+
+
+def schema_error(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
+    """Render the chart with schema validation and return Helm's error, empty when the values pass.
+
+    A schema that does not load is tried again, up to SCHEMA_ATTEMPTS times.
+    """
+    args = ["helm", "template", "srdp", str(CHART_DIR), "--namespace", "srdp"]
+    for values_file in values_files:
+        args += ["-f", str(CHART_DIR / values_file)]
+    for set_value in set_values:
+        args += ["--set", set_value]
+    error = ""
+    for _ in range(SCHEMA_ATTEMPTS):
+        # Fixed argv, no shell: every argument comes from this test module.
+        result = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
+        error = result.stderr if result.returncode else ""
+        if SCHEMA_LOAD_ERROR not in error:
+            break
+    return error
+
+
+@pytest.mark.parametrize("case", SCHEMA_LAYERS)
+def test_values_pass_the_chart_schemas(case: str) -> None:
+    """Every values layer passes the JSON schemas of the subcharts."""
+    assert schema_error(*SCHEMA_LAYERS[case]) == ""
+
+
+def test_schema_check_finds_a_wrong_type() -> None:
+    """A value of the wrong type fails the Dagster schema, so the check above is not empty."""
+    error = schema_error("values.yaml", set_values=("dagster.dagsterWebserver.replicaCount=many",))
+    assert "replicaCount" in error
 
 
 @pytest.mark.parametrize("case", RENDERS)
@@ -947,7 +1003,7 @@ def test_every_chart_image_is_pinned(case: str) -> None:
     values_files, set_values = RENDERS[case]
     images = set(manifest_images(render(*values_files, set_values=set_values)))
     # Our own images are tagged with the release (or dev locally), which the next tests check.
-    own = {i for i in images if i.startswith((f"{DEFAULT_REGISTRY}/", f"{PLATFORM_REGISTRY}/"))}
+    own = {i for i in images if i.startswith((f"{DEFAULT_REGISTRY}/", f"{PLATFORM_REGISTRY}/", f"{HHS_REGISTRY}/"))}
     unpinned = {i for i in images if not is_pinned(i)} - own - UNPINNABLE
     assert not unpinned, unpinned
 
@@ -987,7 +1043,14 @@ def chart_app_version() -> str:
 
 @pytest.mark.parametrize(
     "values_file",
-    ["values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-external-postgres.example.yaml"],
+    [
+        "values.yaml",
+        "values-prod.example.yaml",
+        "values-hhs.yaml",
+        "values-ovhcloud-hhs.yaml",
+        "values-external-postgres.example.yaml",
+        "values-padc.yaml",
+    ],
 )
 def test_release_tags_follow_the_chart_app_version(values_file: str) -> None:
     """Subchart image tags cannot be templated, so the release script keeps them in step with appVersion."""
@@ -1388,7 +1451,7 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
 
 
 HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
-HHS_IMAGES = {"srdp-hhs-api", "hhs-hr", "srdp-hhs-streamlit"}
+HHS_IMAGES = {"srdp-hhs-api", "hhs-hr", "srdp-hhs-streamlit", "srdp-hhs-setup"}
 
 
 def chart_version() -> str:
@@ -1406,13 +1469,41 @@ def test_hhs_images_come_from_hhs_registry() -> None:
     assert set(hhs) == {
         f"{HHS_REGISTRY}/srdp-hhs-api:{chart_version()}",
         f"{HHS_REGISTRY}/srdp-hhs-streamlit:{chart_version()}",
+        f"{HHS_REGISTRY}/srdp-hhs-setup:{chart_version()}",
         f"{HHS_REGISTRY}/hhs-hr:{chart_version()}",
         f"{HHS_REGISTRY}/hhs-hr:dev",
     }
     others = [i for i in images if image_name(i) not in HHS_IMAGES]
     assert not [i for i in others if i.startswith(f"{HHS_REGISTRY}/")]
     srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
-    assert srdp >= {"srdp-setup", "dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo"}
+    assert srdp >= {"dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo"}
+
+
+def setup_image(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
+    """Return the image of the srdp-setup Job."""
+    job = find(render(*values_files, set_values=set_values), "Job", "srdp-setup")
+    return job["spec"]["template"]["spec"]["containers"][0]["image"]
+
+
+@pytest.mark.parametrize(
+    "values_files", [("values.yaml",), ("values-prod.example.yaml",), EXTERNAL_POSTGRES_FILES], ids=str
+)
+def test_setup_job_runs_the_hhs_image(values_files: tuple[str, ...]) -> None:
+    """The chart sets keys that only the setup image of this demo reads, so every layer uses it."""
+    assert setup_image(*values_files) == f"{HHS_REGISTRY}/srdp-hhs-setup:{chart_version()}"
+
+
+def test_setup_image_tag_can_be_set() -> None:
+    """A deploy from a checkout picks the setup image of a published release."""
+    image = setup_image("values-prod.example.yaml", set_values=("setup.image.tag=0.1.0-rc.5",))
+    assert image == f"{HHS_REGISTRY}/srdp-hhs-setup:0.1.0-rc.5"
+
+
+def test_kind_builds_and_loads_the_setup_image() -> None:
+    """Kind never pulls, so the image of the setup Job is built and loaded."""
+    recipe = (REPO_ROOT / "Justfile").read_text().split("\nkind-load-images:", 1)[1].split("\n\n", 1)[0]
+    assert "docker build -t {{hhs_registry}}/srdp-hhs-setup:dev -f deploy/docker/srdp-setup.Dockerfile ." in recipe
+    assert "{{hhs_registry}}/srdp-hhs-setup:dev" in recipe.split("kind load docker-image", 1)[1]
 
 
 def test_hhs_registry_matches_srdp_toml() -> None:
@@ -1427,6 +1518,7 @@ def test_hhs_image_follows_global_image_tag() -> None:
     assert {i for i in images if image_name(i) in HHS_IMAGES} == {
         f"{HHS_REGISTRY}/srdp-hhs-api:dev",
         f"{HHS_REGISTRY}/srdp-hhs-streamlit:dev",
+        f"{HHS_REGISTRY}/srdp-hhs-setup:dev",
         f"{HHS_REGISTRY}/hhs-hr:dev",
     }
 
@@ -1491,9 +1583,10 @@ def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
     assert set(hhs) == {
         f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1",
         f"{HHS_REGISTRY}/srdp-hhs-streamlit:0.1.0-rc.1",
+        f"{HHS_REGISTRY}/srdp-hhs-setup:0.1.0-rc.1",
         f"{HHS_REGISTRY}/hhs-hr:0.1.0-rc.1",
     }
-    assert f"{PLATFORM_REGISTRY}/srdp-setup:{chart_app_version()}" in images
+    assert f"{PLATFORM_REGISTRY}/hub:{chart_app_version()}" in images
 
 
 HHS = ("values.yaml", "values-hhs.yaml")
@@ -1549,6 +1642,7 @@ def test_hr_target_is_not_doubled() -> None:
 
 
 LOCAL_HHS = ("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-hhs.yaml")
+OVHCLOUD_HHS = ("values-prod.example.yaml", "values-hhs.yaml", "values-ovhcloud-hhs.yaml")
 HHS_HR = "srdp-dagster-user-deployments-hhs-hr"
 
 
@@ -1567,7 +1661,7 @@ def test_hhs_layer_keeps_cbs_example(base: tuple[str, ...], hhs: tuple[str, ...]
     assert find(render(*hhs), "Deployment", name)["spec"] == find(render(*base), "Deployment", name)["spec"]
 
 
-@pytest.mark.parametrize("files", [HHS, LOCAL_HHS])
+@pytest.mark.parametrize("files", [HHS, LOCAL_HHS, OVHCLOUD_HHS])
 def test_hhs_hr_env_contract(files: tuple[str, ...]) -> None:
     """hhs-hr gets the DSN after its password, the ODS writer and a dlt dir."""
     deployment = find(render(*files), "Deployment", HHS_HR)
@@ -1575,7 +1669,8 @@ def test_hhs_hr_env_contract(files: tuple[str, ...]) -> None:
     env = {e["name"]: e for e in container["env"]}
     names = [e["name"] for e in container["env"]]
     assert names.index("HR_SOURCE_PASSWORD") < names.index("HR_SOURCE_DSN")
-    assert env["HR_SOURCE_DSN"]["value"] == "postgresql://hr:$(HR_SOURCE_PASSWORD)@db-postgresql:5432/hr"
+    host = "db-postgresql-primary" if files == OVHCLOUD_HHS else "db-postgresql"
+    assert env["HR_SOURCE_DSN"]["value"] == f"postgresql://hr:$(HR_SOURCE_PASSWORD)@{host}:5432/hr"
     assert env["ODS_PG_USER"]["value"] == "ods_writer"
     assert env["ODS_PG_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "srdp-ods-pg-writer"
     assert env["DLT_DATA_DIR"]["value"] == "/var/lib/dlt"
@@ -1591,7 +1686,7 @@ def test_hhs_secrets_are_in_secrets_toml() -> None:
     assert refs <= GENERATED, refs - GENERATED
 
 
-@pytest.mark.parametrize("files", [HHS, LOCAL_HHS])
+@pytest.mark.parametrize("files", [HHS, LOCAL_HHS, OVHCLOUD_HHS])
 def test_hhs_hr_security_matches_cbs_example(files: tuple[str, ...]) -> None:
     """The hhs-hr pod and container run with the security context of cbs-example."""
     manifests = render(*files)
@@ -1600,6 +1695,49 @@ def test_hhs_hr_security_matches_cbs_example(files: tuple[str, ...]) -> None:
     assert hhs["securityContext"] == cbs["securityContext"]
     assert hhs["containers"][0]["securityContext"] == cbs["containers"][0]["securityContext"]
     assert hhs["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True
+
+
+def test_ovhcloud_hhs_mounts_no_ducklake_volume() -> None:
+    """On pad B no pod and no run pod config names the ducklake-data volume."""
+    manifests = render(*OVHCLOUD_HHS)
+    assert not [
+        m for m in manifests if m["kind"] == "PersistentVolumeClaim" and m["metadata"]["name"] == "ducklake-data"
+    ]
+    for name, spec in pod_specs(manifests):
+        assert "ducklake-data" not in claims(spec.get("volumes")), name
+        mounts = {m["name"] for c in containers(spec) for m in c.get("volumeMounts", [])}
+        assert "ducklake-data" not in mounts, name
+    assert "ducklake-data" not in json.dumps(run_pod_k8s_config(manifests))
+    hhs_hr = find(manifests, "Deployment", HHS_HR)["spec"]["template"]["spec"]["containers"][0]
+    context = next(e["value"] for e in hhs_hr["env"] if e["name"] == "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT")
+    assert "ducklake-data" not in context
+
+
+def test_ovhcloud_hhs_uses_primary_host() -> None:
+    """Every Postgres host in the HHs pods on pad B is db-postgresql-primary."""
+    manifests = render(*OVHCLOUD_HHS)
+    host_names = {"DUCKLAKE_PG_HOST", "ODS_PG_HOST", "PGHOST"}
+    for name in (HHS_HR, "api"):
+        spec = find(manifests, "Deployment", name)["spec"]["template"]["spec"]
+        hosts = {e["value"] for c in containers(spec) for e in c.get("env", []) if e["name"] in host_names}
+        assert hosts == {"db-postgresql-primary"}, name
+    seed = find(manifests, "Job", "hr-source-seed")["spec"]["template"]["spec"]["containers"][0]
+    dsn = next(e["value"] for e in seed["env"] if e["name"] == "HR_SOURCE_DSN")
+    assert "@db-postgresql-primary:5432/hr" in dsn
+    assert "db-postgresql:" not in json.dumps(manifests)
+
+
+def test_ovhcloud_hhs_keeps_prod_cbs_example() -> None:
+    """The overlay leaves the cbs-example pod spec of the prod example as it was."""
+    name = "srdp-dagster-user-deployments-cbs-example"
+    overlay = find(render(*OVHCLOUD_HHS), "Deployment", name)["spec"]
+    assert overlay == find(render("values-prod.example.yaml"), "Deployment", name)["spec"]
+
+
+def test_ovhcloud_hhs_overlay_has_release_tag() -> None:
+    """The hhs-hr tag line carries the hhs-release-tag marker."""
+    text = (CHART_DIR / "values-ovhcloud-hhs.yaml").read_text()
+    assert text.count("# hhs-release-tag") == 1
 
 
 def test_oeapi_env_is_off_by_default(local: list[Manifest]) -> None:
@@ -1979,3 +2117,210 @@ def test_external_overlay_zitadel_waits_equal_prod(
     copy = find(external, kind, name)["spec"]["template"]["spec"]["initContainers"]
     source = find(prod_example, kind, name)["spec"]["template"]["spec"]["initContainers"]
     assert strip_tls(copy) == strip_tls(source)
+
+
+CLASS_ANNOTATION = "kubernetes.io/ingress.class"
+
+
+def test_zitadel_route_has_class_annotation(local: list[Manifest]) -> None:
+    """The Zitadel IngressRoute names the srdp-traefik class, so a second Traefik ignores it."""
+    route = find(local, "IngressRoute", "zitadel-ingressroute")
+    assert route["metadata"]["annotations"][CLASS_ANNOTATION] == "srdp-traefik"
+
+
+def test_traefik_crd_provider_filters_class(local: list[Manifest]) -> None:
+    """Traefik serves only IngressRoutes of its own class, as the annotation says."""
+    args = find(local, "Deployment", "srdp-traefik")["spec"]["template"]["spec"]["containers"][0]["args"]
+    assert "--providers.kubernetescrd.ingressclass=srdp-traefik" in [a.lower() for a in args]
+
+
+def test_zitadel_route_extra_annotations() -> None:
+    """Annotations from zitadelIngressRoute.annotations sit next to the class annotation."""
+    manifests = render("values.yaml", set_values=(r"zitadelIngressRoute.annotations.example\.io/a=b",))
+    annotations = find(manifests, "IngressRoute", "zitadel-ingressroute")["metadata"]["annotations"]
+    assert annotations == {CLASS_ANNOTATION: "srdp-traefik", "example.io/a": "b"}
+
+
+def test_setup_job_extra_password() -> None:
+    """Each setup.extraPasswords item becomes a SETUP_PASSWORDS__<ROLE> env from its Secret."""
+    manifests = render(
+        "values.yaml",
+        set_json=('setup.extraPasswords=[{"role": "uc3", "secret": "srdp-uc3", "key": "db-password"}]',),
+    )
+    env = find(manifests, "Job", "srdp-setup")["spec"]["template"]["spec"]["containers"][0]["env"]
+    entry = next(e for e in env if e["name"] == "SETUP_PASSWORDS__UC3")
+    assert entry["valueFrom"]["secretKeyRef"] == {"name": "srdp-uc3", "key": "db-password"}
+
+
+def test_image_tag_drops_build_metadata(tmp_path: Path) -> None:
+    """source-controller adds `+<generation>` to the chart version, and an image tag cannot hold a `+`."""
+    subprocess.run(  # noqa: S603
+        ["helm", "package", str(CHART_DIR), "--version", "0.1.0-rc.4+1", "--destination", str(tmp_path)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    package = next(tmp_path.glob("srdp-*.tgz"))
+    with tarfile.open(package) as archive:
+        archive.extractall(tmp_path / "unpacked", filter="data")
+    manifests = render("values.yaml", "values-hhs.yaml", chart=tmp_path / "unpacked" / "srdp-chart")
+    images = manifest_images(manifests)
+    assert not [i for i in images if "+" in i], images
+    assert next(i for i in images if image_name(i) == "srdp-hhs-api").endswith(":0.1.0-rc.4")
+
+
+def seed_job_container(manifests: list[Manifest]) -> Manifest:
+    """Return the container of the hr-source seed Job."""
+    return find(manifests, "Job", "hr-source-seed")["spec"]["template"]["spec"]["containers"][0]
+
+
+def test_seed_job_uses_port_and_tls() -> None:
+    """The seed Job connects to the configured port with the Postgres TLS settings and CA."""
+    manifests = render(
+        "values.yaml",
+        "values-hhs.yaml",
+        set_values=("global.postgresqlPort=25432", "global.postgresqlSslMode=verify-full"),
+    )
+    container = seed_job_container(manifests)
+    env = {e["name"]: e for e in container["env"]}
+    assert ":25432/hr" in env["HR_SOURCE_DSN"]["value"]
+    assert env["PGSSLMODE"]["value"] == "verify-full"
+    assert "postgres-ca" in {m["name"] for m in container["volumeMounts"]}
+    spec = find(manifests, "Job", "hr-source-seed")["spec"]["template"]["spec"]
+    assert "postgres-ca" in {v["name"] for v in spec["volumes"]}
+
+
+def test_seed_job_defaults_to_port_5432() -> None:
+    """Without global.postgresqlPort the seed Job keeps port 5432 and sets no TLS env."""
+    env = {e["name"]: e for e in seed_job_container(render("values.yaml", "values-hhs.yaml"))["env"]}
+    assert ":5432/hr" in env["HR_SOURCE_DSN"]["value"]
+    assert "PGSSLMODE" not in env
+
+
+def test_api_ods_port() -> None:
+    """The API reads the ODS from the configured Postgres port."""
+    manifests = render("values.yaml", "values-hhs.yaml", set_values=("global.postgresqlPort=25432",))
+    container = find(manifests, "Deployment", "api")["spec"]["template"]["spec"]["containers"][0]
+    assert {e["name"]: e.get("value") for e in container["env"]}["ODS_PG_PORT"] == "25432"
+
+
+@pytest.fixture(scope="module")
+def padc() -> list[Manifest]:
+    """Render the four layers of path C with the scalar paths that valuesFrom sets."""
+    return render(*PADC_FILES, set_values=PADC_SCALARS)
+
+
+def padc_pod_env(manifests: list[Manifest]) -> list[tuple[str, Manifest]]:
+    """Return (workload name, env entry) for every container of every pod template."""
+    entries = []
+    for manifest in manifests:
+        spec = manifest.get("spec", {}).get("template", {}).get("spec")
+        if spec:
+            entries += [(manifest["metadata"]["name"], e) for c in containers(spec) for e in c.get("env", [])]
+    return entries
+
+
+def test_padc_renders_no_db_postgresql(padc: list[Manifest]) -> None:
+    """The render names no in-cluster Postgres and leaves no placeholder."""
+    text = json.dumps(padc)
+    assert "db-postgresql" not in text
+    assert "CHANGE_ME" not in text
+
+
+def test_padc_hosts_come_from_secret(padc: list[Manifest]) -> None:
+    """Every Postgres host env is the host that valuesFrom sets or a key of srdp-chart-values."""
+    hosts = [
+        (w, e)
+        for w, e in padc_pod_env(padc)
+        if e["name"] in {"PGHOST", "DUCKLAKE_PG_HOST", "SRDP_PG_HOST", "ODS_PG_HOST"}
+    ]
+    assert {e["name"] for _, e in hosts} >= {"PGHOST", "DUCKLAKE_PG_HOST", "SRDP_PG_HOST", "ODS_PG_HOST"}
+    secret = {"name": CHART_VALUES_NAME, "key": "postgres-host"}
+    bad = [
+        (w, e["name"])
+        for w, e in hosts
+        if e.get("value") != "pg.example.internal" and e.get("valueFrom", {}).get("secretKeyRef") != secret
+    ]
+    assert not bad
+
+
+def test_padc_ports_come_from_secret(padc: list[Manifest]) -> None:
+    """Every Postgres port env is the port that valuesFrom sets or a key of srdp-chart-values."""
+    ports = [(w, e) for w, e in padc_pod_env(padc) if e["name"].endswith("PG_PORT") or e["name"] == "PGPORT"]
+    assert {e["name"] for _, e in ports} >= {"PGPORT", "DUCKLAKE_PG_PORT", "SRDP_PG_PORT", "ODS_PG_PORT"}
+    secret = {"name": CHART_VALUES_NAME, "key": "postgres-port"}
+    bad = [
+        (w, e["name"])
+        for w, e in ports
+        if e.get("value") != "25432" and e.get("valueFrom", {}).get("secretKeyRef") != secret
+    ]
+    assert not bad
+    assert not [w for w, e in padc_pod_env(padc) if ":5432" in str(e.get("value", ""))]
+
+
+def test_padc_setup_has_uc3(padc: list[Manifest]) -> None:
+    """Setup creates database and role uc3 and reads its password from srdp-uc3."""
+    toml = tomllib.loads(find(padc, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
+    assert {"name": "uc3", "role": "uc3", "ducklake_catalog": False}.items() <= next(
+        d for d in toml["setup"]["databases"] if d["name"] == "uc3"
+    ).items()
+    env = pod_env(padc, "Job", "srdp-setup")
+    assert secret_ref(env, "SETUP_PASSWORDS__UC3") == ("srdp-uc3", "db-password")
+
+
+def test_padc_no_zitadel_db(padc: list[Manifest]) -> None:
+    """No in-cluster Postgres StatefulSet and no certificate Job."""
+    assert not [m for m in padc if m["kind"] == "StatefulSet" and "postgresql" in m["metadata"]["name"]]
+    assert not [m for m in padc if m["kind"] == "Job" and "certs" in m["metadata"]["name"]]
+
+
+def test_padc_no_secret_in_layer() -> None:
+    """The layer holds no literal value under a key named password, secret or token, apart from the Secret names of extraPasswords."""
+    found = []
+
+    def walk(node: object, path: str) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(value, str) and key in {"password", "secret", "token"} and "extraPasswords" not in path:
+                    found.append(f"{path}.{key}")
+                walk(value, f"{path}.{key}")
+        elif isinstance(node, list):
+            for i, item in enumerate(node):
+                walk(item, f"{path}[{i}]")
+
+    walk(yaml.safe_load((CHART_DIR / "values-padc.yaml").read_text()), "")
+    assert not found
+
+
+def _user_deployments(values_file: str) -> list[Manifest]:
+    values = yaml.safe_load((CHART_DIR / values_file).read_text())
+    return values["dagster"]["dagster-user-deployments"]["deployments"]
+
+
+def _replace_host(node: object) -> object:
+    """Rename the single-node host db-postgresql to db-postgresql-primary in every string."""
+    if isinstance(node, str):
+        return re.sub(r"db-postgresql(?!-primary)", "db-postgresql-primary", node)
+    if isinstance(node, list):
+        return [_replace_host(item) for item in node]
+    if isinstance(node, dict):
+        return {key: _replace_host(value) for key, value in node.items()}
+    return node
+
+
+def test_ovhcloud_hhs_hr_item_follows_values_hhs() -> None:
+    """The hhs-hr copy equals values-hhs.yaml with the replicated host and no ducklake-data volume."""
+    source = next(d for d in _user_deployments("values-hhs.yaml") if d["name"] == "hhs-hr")
+    copy = next(d for d in _user_deployments("values-ovhcloud-hhs.yaml") if d["name"] == "hhs-hr")
+    expected = deepcopy(_replace_host(source))
+    expected["volumes"] = [v for v in expected["volumes"] if v["name"] != "ducklake-data"]
+    expected["volumeMounts"] = [m for m in expected["volumeMounts"] if m["name"] != "ducklake-data"]
+    expected.pop("initContainers")
+    actual = deepcopy(copy)
+    actual.pop("initContainers")
+    assert actual == expected
+
+
+def test_ovhcloud_hhs_keeps_cbs_example_first() -> None:
+    """The Justfile registry_args sets deployments[0], so cbs-example must stay first."""
+    assert _user_deployments("values-ovhcloud-hhs.yaml")[0]["name"] == "cbs-example"

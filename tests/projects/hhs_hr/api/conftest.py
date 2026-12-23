@@ -116,19 +116,19 @@ class OdsRoles(NamedTuple):
 
 
 @pytest.fixture(scope="module")
-def ods_roles(postgres: "Postgres") -> OdsRoles:
+def ods_roles(postgres_cluster: "Postgres") -> OdsRoles:
     """An empty `ods` database with the roles `ods_writer` and `ods_reader`, made by the setup step."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("POSTGRES_PASSWORD", SUPERUSER_PW)
         setup = SetupSettings(  # ty: ignore[missing-argument]
             pg_host="127.0.0.1",
-            pg_port=postgres.port,
+            pg_port=postgres_cluster.port,
             databases=[DatabaseTarget(name="ods", role="ods_writer", reader_role="ods_reader", ducklake_catalog=False)],
             passwords={"ods_writer": SecretStr(WRITER_PW), "ods_reader": SecretStr(READER_PW)},
         )
         bootstrap_databases(setup)
         setup_catalogs(setup)
-    common = {"host": "127.0.0.1", "port": postgres.port, "db": "ods"}
+    common = {"host": "127.0.0.1", "port": postgres_cluster.port, "db": "ods"}
     return OdsRoles(
         writer=OdsSettings(**common, user="ods_writer", password=SecretStr(WRITER_PW)),
         reader=OdsSettings(**common, user="ods_reader", password=SecretStr(READER_PW)),

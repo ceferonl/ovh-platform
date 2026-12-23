@@ -1,0 +1,47 @@
+# external-dns for the traefik-proxy source. A cluster leaf sets txtOwnerId and domainFilters.
+# The legacy traefik.containo.us API is off by default in app 0.24.0 (--traefik-enable-legacy=false).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: external-dns-traefik
+  namespace: external-dns
+spec:
+  releaseName: external-dns-traefik
+  interval: 30m
+  dependsOn:
+    - name: srdp
+      namespace: srdp
+  install:
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: external-dns
+      version: "1.24.0" # app version 0.24.0; pin, bump deliberately
+      sourceRef:
+        kind: HelmRepository
+        name: external-dns
+  values:
+    provider:
+      name: ovh
+    policy: sync
+    registry: txt
+    # The final dot keeps the TXT record of the zone apex inside the zone. Do not change it once records exist.
+    txtPrefix: "extdns-%{record_type}."
+    sources:
+      - traefik-proxy
+    extraArgs:
+      - "--annotation-filter=kubernetes.io/ingress.class=srdp-traefik"
+    env:
+      - name: OVH_ENDPOINT
+        value: ovh-eu
+      - name: OVH_CLIENT_ID
+        valueFrom:
+          secretKeyRef:
+            name: srdp-external-dns
+            key: client-id
+      - name: OVH_CLIENT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: srdp-external-dns
+            key: client-secret

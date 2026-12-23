@@ -1,0 +1,48 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  version: "0.1.0-rc.5"
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  values:
+    global:
+      domain: dev.hhs.demo-platform.eu
+    ducklakeStorage:
+      s3:
+        prefix: dev
+    # The Zitadel and oauth2-proxy subcharts cannot template global.domain.
+    zitadel:
+      zitadel:
+        configmapConfig:
+          ExternalDomain: auth.dev.hhs.demo-platform.eu
+          FirstInstance:
+            Org:
+              Human:
+                Email:
+                  Address: zitadel-admin@auth.dev.hhs.demo-platform.eu
+      login:
+        customConfigmapConfig: |
+          ZITADEL_SERVICE_USER_TOKEN_FILE="/login-client/pat"
+          ZITADEL_API_URL="http://srdp-zitadel:8080"
+          CUSTOM_REQUEST_HEADERS="Host:auth.dev.hhs.demo-platform.eu,X-Zitadel-Public-Host:auth.dev.hhs.demo-platform.eu"
+    oauth2-proxy:
+      extraArgs:
+        cookie-domain: ".dev.hhs.demo-platform.eu"
+        whitelist-domain: ".dev.hhs.demo-platform.eu"
+        oidc-issuer-url: "https://auth.dev.hhs.demo-platform.eu"
+        extra-jwt-issuers: "https://auth.dev.hhs.demo-platform.eu=$(OAUTH2_PROXY_CLIENT_ID)"
+      customRequestHeaders:
+        - "Host:auth.dev.hhs.demo-platform.eu"
+    zitadelIngressRoute:
+      annotations:
+        # The traefik-proxy source of external-dns makes a CNAME auth.D to api.D.
+        # The ingress source publishes api.D with the IP from the Ingress status.
+        external-dns.kubernetes.io/target: api.dev.hhs.demo-platform.eu

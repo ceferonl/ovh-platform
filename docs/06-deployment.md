@@ -312,7 +312,9 @@ Run the recipes in this order.
 3. Run `just padc-access <env>` again.
 4. Run `just padc-plan <env>`.
 5. Run `just padc-apply <env>`.
-6. Run `just padc-use-kubeconfig <env>`.
+6. Run `just padc-secrets <env>`.
+   Run it again after every apply that changes one of the values of the output `okms_secrets`.
+7. Run `just padc-use-kubeconfig <env>`.
 
 The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
 The recipe writes the plan and apply keys to the same secrets file.
@@ -321,8 +323,8 @@ Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
 The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
 The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
-The recipe `just padc-secrets <env>` puts the generated platform secrets and the DNS key in Secret Manager.
-It keeps a value that already exists, and it replaces the DNS key.
+The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu and the DNS key in Secret Manager.
+It keeps a generated value that already exists, and it replaces the DNS key.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
 The section [Build and remove an environment](#pad-c-build-and-remove-an-environment) gives the recipes that run these steps in order.
 
@@ -354,11 +356,11 @@ First run steps 1 to 4 of [the account section](#pad-c-accounts-per-environment)
 Then run `just padc-up <env>`.
 The recipe does these steps.
 
-1. It applies `pad-c/envs/<env>` and writes the kubeconfig.
+1. It applies `pad-c/envs/<env>` in two passes and writes the kubeconfig.
 2. It runs `just padc-secrets <env>`.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
-5. It runs `just padc-oidc <env>`, which comes with #131.
+5. It runs `just padc-oidc <env>`, which creates the OIDC client of oauth2-proxy in Zitadel.
 6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, which comes with #117.
 
 The recipe stops when the hub plan has changes.
@@ -408,20 +410,189 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
 
-1. It checks the DNS key of the environment.
-2. It suspends the Flux Kustomizations `infra` and `apps`.
-3. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
-4. It waits until the load balancers and the DNS records are gone.
-5. It deletes the HelmReleases of external-dns.
-6. It deletes the volumes.
-7. It stops with an error, because `tofu destroy` through Atlantis comes with #237.
+1. It reads the state of `pad-d/envs/<env>` and stops while that state has resources.
+2. It checks the DNS key of the environment.
+3. It suspends the Flux Kustomizations `infra` and `apps`.
+4. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
+5. It waits until the load balancers and the DNS records are gone.
+6. It deletes the HelmReleases of external-dns.
+7. It deletes the volumes.
+8. It stops with an error, because `tofu destroy` through Atlantis comes with #237.
 
-After step 7, the cluster, the gateway and Postgres still run and cost money.
+After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
 Run `just padc-up <env>` to install SRDP again.
 The recipe keeps each value in Secret Manager.
 
-If path D runs in the environment, remove path D first.
-The recipe does not check this yet (#104).
+If path D runs in the environment, step 1 stops the recipe before any change.
+Run `just padd-down <env>` first, as [the pad D section](#pad-d-integration-cluster-per-environment) describes.
+The recipe also stops when it cannot read the state of path D.
+Run `just padc-access <env>` first if the access state of the environment predates the pad D policy.
+The PLAN account reads `pad-d/<env>.tfstate` only after that run.
+A state that does not exist yet counts as empty.
+
+## Pad D: integration cluster per environment
+
+Pad D gives each environment a second Kubernetes cluster for the integration layer.
+The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
+[ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
+No environment has run these steps live yet.
+The live run in dev follows in issue #246.
+The results below are the expected results.
+
+Pad D uses the secrets file of pad C, `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+Run `just padc-access <env>` first.
+It adds an own Secret Manager domain for the integration layer and these keys to the file.
+
+- `INTEGRATION_OKMS_ID` is the ID of the integration domain.
+- `INTEGRATION_OKMS_REST_ENDPOINT` is the REST endpoint of that domain.
+- `TF_VAR_integration_eso_okms_token` is the token that External Secrets on the integration cluster uses.
+  The token reads only the integration domain.
+
+Pad C must be applied before pad D, because pad D reads its outputs.
+Run the recipes in this order.
+
+1. Run `just padc-access <env>`.
+2. Run `just padc-apply <env>`.
+3. Run `just padd-apply <env>`.
+4. Set `okmsid` in `deploy/gitops/clusters/ovhcloud/integration-<env>/config/clustersecretstore.yaml` to `INTEGRATION_OKMS_ID`.
+5. Merge that change to `main`, because Flux reads `main`.
+6. Run `just padd-use-kubeconfig <env>`.
+7. Run `just padc-secrets <env>`.
+8. Wait until `srdp-setup` has created the roles.
+9. Run `just padd-secrets <env>`.
+10. Run `just padc-use-kubeconfig <env>`.
+11. Run `just padd-netcheck <env>`.
+
+Use `just padd-plan <env>` before step 3 to see the plan.
+The recipes `padd-plan` and `padd-apply` use the same keys as the recipes of pad C.
+Each stack sees only its own External Secrets token.
+
+The recipe `padd-apply` makes the subnet, the gateway, the cluster and Flux.
+It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
+The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
+Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
+The ClusterSecretStore in that leaf has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
+Set the `okmsid` field in `config/clustersecretstore.yaml` of the leaf `integration-<env>` before the Kustomization `config` can become ready.
+
+The recipe `padd-secrets` copies the passwords of the roles `ods_reader` and `uc3` to the integration domain.
+It keeps a value that is the same, and it never prints a value.
+Run it after `just padc-secrets <env>` and after `srdp-setup` has created the roles.
+The recipe writes `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` outside OpenTofu.
+
+The recipe `padd-netcheck` starts a pod in the namespace `integration` and prints the expected and the measured result for each destination.
+The expected result is that the pod reaches the OEAPI router, the database `ods` and the database `uc3`.
+It also expects that the pod cannot reach the database `ducklake`, the Dagster UI, a node of the data cluster or the API of the data cluster.
+The recipe exits with a non-zero code on any difference.
+It needs the kubeconfig of both clusters, so run `just padc-use-kubeconfig <env>` first.
+The pod uses a community image, which the ADR records as an exception.
+
+After pad D wrote `integration/api-address`, give the address to the mesh.
+
+1. Set `TF_VAR_integration_api=true` in the secrets file.
+2. Run `just padc-apply <env>`.
+3. If the mesh router is on, apply the hub again, because it reads `mesh/routes`.
+
+Before any teardown of pad C, remove pad D first.
+Run `just padd-down <env>` before you destroy pad C.
+The recipe `padd-down` leaves `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` in the integration domain, because `padd-secrets` writes them outside OpenTofu.
+The recipe `padc-down` stops while the state of pad D has resources.
+The recipe suspends the Flux Kustomizations and deletes the HelmReleases.
+It waits until no LoadBalancer Service is left, and then it runs `tofu destroy`.
+It skips these steps only when the state has no cluster.
+It stops without a destroy when a `kubectl` command fails.
+After the destroy, `integration/api-address` is gone.
+Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
+The recipes read that file, so an inline variable does not override it.
+Then run `just padc-apply <env>`.
+
+## Pad C: SRDP through Flux
+
+Pad C installs SRDP as a HelmRelease of Flux.
+The files are in `deploy/gitops/srdp/`.
+The HelmChart `srdp` reads the chart from `oci://ghcr.io/ceferonl/charts` and checks its cosign signature.
+The HelmRelease `srdp` installs that HelmChart.
+The leaf `deploy/gitops/clusters/ovhcloud/<env>/apps` sets the chart version, the domain and the prefix.
+Two external-dns releases create the DNS records, one for the ingress and one for Traefik.
+Each release has its own `txtOwnerId`.
+Each DNS record gets a TXT record with the owner, such as `extdns-a.<domain>`.
+Do not change `txtPrefix` while the zone holds these TXT records, because external-dns then loses its ownership.
+
+Run these steps in this order.
+
+1. Run `just padc-secrets <env>`.
+2. Let Flux install the HelmRelease.
+3. Run `just padc-oidc <env>`.
+
+The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certificate.
+It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
+It keeps other keys in that secret.
+It also creates the HHs project in Zitadel and writes its ID to the ConfigMap `srdp-hhs-oeapi`, so the API pod can start.
+The service accounts go to `~/.config/srdp-hhs/hhs-padc-<env>-accounts` with mode 600.
+It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
+You can run the recipe again.
+It makes a new client only when the stored client is not usable.
+
+## Pad C: public load balancer
+
+An MKS cluster with `disable_public_networking` makes only private load balancers.
+So OpenTofu makes the public load balancer of each environment in the module `pad-c/modules/public-lb`.
+The load balancer has its own Floating IP, TCP listeners on 80 and 443, and one pool per port.
+Each node is a member of each pool, on the NodePorts 30080 and 30443 of the public Traefik.
+The pools send a PROXY v2 header, and Traefik trusts that header only from the subnet of the environment.
+The Service of the public Traefik has `externalTrafficPolicy: Local`.
+So only the node with the Traefik pod takes traffic, and the members of the other nodes show `ERROR`.
+That status is normal.
+
+Traefik trusts the whole subnet for the PROXY header.
+The load balancer connects from the address of its amphora, and the OVHcloud API and the OpenTofu state do not give that address.
+The address can change when OVHcloud rebuilds or replaces the amphora.
+A pod cannot forge the header, because Cilium keeps the address of the pod as the source, also for a node address on 30080 or 30443.
+A host with its own address on the subnet can forge the header, such as a node or the mesh router.
+No public route uses the client IP for access, so a forged header changes only the logs and the forwarded headers.
+
+Traefik writes the Floating IP into the status of each Ingress of class `srdp-traefik`.
+external-dns publishes the DNS records from that status.
+The IP comes from the key `public-ip` of `srdp/srdp-chart-values`, which `just padc-secrets <env>` writes.
+
+The recipe `just padc-apply <env>` runs two passes.
+The first pass applies only the network and the cluster.
+The second pass reads the nodes of the cluster and saves a plan of the rest.
+The recipe stops when that plan deletes something in `module.storage`.
+It also stops when the plan creates storage that is already in the state.
+In a new environment the state holds no storage, so the first create goes on.
+
+**Recover tainted DuckLake storage.**
+The first create of the bucket can fail while a new S3 user propagates.
+The bucket is then in the state as tainted, and each next `just padc-apply <env>` stops with `tainted` in the message.
+Do these steps. They are not tested live.
+
+1. Look in the OVHcloud console whether the bucket exists.
+2. If the bucket exists, run `just _padc-tofu <env> APPLY untaint <address>` with the address from the message.
+3. If the bucket does not exist, run `just _padc-tofu <env> APPLY state rm <address>`.
+4. Run `just padc-apply <env>` again.
+
+In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
+Run `just padc-up <env>` or `just padc-apply <env>` for the first build.
+
+OpenTofu updates the members only during an apply.
+A new node gets no traffic until the next apply.
+The health monitor takes a removed node out of the pools without an apply.
+Run `just padc-apply <env>` after each change of the nodes.
+
+- Run it after the autoscaler adds or removes a node.
+- Run it after an MKS upgrade, when all nodes are `Ready`.
+- Run it after a node replacement.
+
+**Caution:** an MKS upgrade replaces every node.
+After the last old node is gone, all members are `ERROR` and the public sites are down.
+They come back after the next `just padc-apply <env>`.
+
+A full plan can show `ovh_cloud_storage_object_bucket.ducklake` or an S3 credential of DuckLake as deleted.
+The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
+An apply of such a plan tries to create the bucket again.
+So `just padc-apply <env>` and `just padc-up <env>` stop with an error that names the storage resource.
+Run `just padc-apply <env>` again, because the next plan usually has no storage change.
+Never apply a plan from `just padc-plan <env>` by hand while #261 is open.
 
 ## Pad C: managed PostgreSQL
 
@@ -432,8 +603,8 @@ Prod uses plan `production` and flavor `b3-8` with 2 nodes.
 The service runs in region `RBX`.
 The module accepts only RFC 1918 addresses in `allowed_cidrs`.
 The service therefore has no public access.
-Set `postgres_allow_integration_subnet` to `true` to add the integration subnet (#104).
-The default is `false`.
+The variable `postgres_allow_integration_subnet` adds the integration subnet of pad D (#104).
+The default is `true`, and the database roles limit what that subnet can reach.
 
 The root module has these outputs.
 
@@ -442,15 +613,16 @@ The root module has these outputs.
 - `postgres_admin_password`, which is sensitive.
 - `postgres_ca_certificate`.
 
-The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` writes the Postgres and DuckLake S3 secrets to the Secret Manager of the environment.
+The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` builds the data of the Postgres and DuckLake S3 secrets of the environment.
 Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
 Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
-The same module writes `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region` and `ducklake-bucket`.
-The `valuesFrom` of the HelmRelease reads this secret (#131).
-`just padc-apply <env>` writes these secrets.
-The plan needs `TF_VAR_okms_id`.
-`just padc-secrets <env>` skips these secrets.
+The same module builds `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region`, `ducklake-bucket`, `public-ip` and `subnet-cidr`.
+The `valuesFrom` of the HelmRelease `srdp` reads this secret (#131).
+OpenTofu does not write these secrets.
+It gives their data in the sensitive output `okms_secrets`, and `just padc-secrets <env>` writes them to Secret Manager.
+A secret with new data gets a new version, and a secret with equal data stays as it is.
+Only `mesh_router` needs `TF_VAR_okms_id`, because the mesh router reads data sources of the OKMS.
 
 To use the service, deploy the chart with `values-external-postgres.example.yaml` on top of `values-prod.yaml`.
 Replace `CHANGE_ME_POSTGRES_HOST` with `postgres_host`.
@@ -477,9 +649,18 @@ just prod-use-kubeconfig
 just prod-traefik-only
 just prod-get-values                    # note the LOAD_BALANCER_IP
 # → Update values-prod.yaml with LB IP in domain fields
+# → For the HHs layer: set setup.image.tag in values-prod.yaml to the HHs release tag
 just prod-auth-only
 # → Create the Zitadel app and store its client in the srdp-oauth2-proxy Secret (step D)
 just prod-full
+
+# 5. HHs layer on path B (instead of just prod-full)
+just prod-full-hhs <version>
+just prod-hhs
+KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml \
+  uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp <LB_IP>.nip.io
+just prod-hhs-chain
+just prod-hhs-oeapi-check
 ```
 
 ## Verifying published images
@@ -529,6 +710,11 @@ For these images, an image with `hhs: true` takes the chart version as its tag.
 The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
 An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
+
+The `srdp-setup` Job always runs the HHs setup image, because the SRDP image does not know every key of `setup.databases`.
+The chart in a checkout has the SRDP version, and no HHs image exists with that version.
+Set `setup.image.tag` in `values-prod.yaml` to a published HHs version before you run `just prod-auth-only` or `just prod-full`.
+
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
 ### What the workflow publishes
@@ -541,6 +727,7 @@ It publishes these artifacts:
 | HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
 | HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
 | HHs dashboard image | `ghcr.io/ceferonl/srdp-hhs-streamlit:<version>` |
+| HHs setup image | `ghcr.io/ceferonl/srdp-hhs-setup:<version>` |
 | Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
 
 The workflow runs these jobs in order:
@@ -575,8 +762,15 @@ The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
 With `api.oeapi.enabled`, `/persons` and `/organisations` skip the login, as [Who Can Sign In](security.md#who-can-sign-in) describes.
 It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
 The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
-Do not combine the layer with `values-prod.example.yaml`, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.
-Pad C adds an HHs layer for production.
+Do not load `values-hhs.yaml` with `values-prod.example.yaml` without the path B overlay.
+The example file uses a replicated database with the host `db-postgresql-primary`.
+It also has its own list of user deployments.
+On the OVHcloud cluster of path B, load `values-ovhcloud-hhs.yaml` after `values-hhs.yaml`.
+The overlay sets the host `db-postgresql-primary` for the code locations and keeps DuckLake in the bucket, without the `ducklake-data` volume.
+The overlay repeats the `cbs-example` item of `values-prod.example.yaml`, because Helm replaces lists.
+A custom `cbs-example` item in `values-prod.yaml` therefore has no effect.
+Keep `cbs-example` as the first item.
+Pad C adds an HHs layer for its own environments.
 The file is part of the chart package.
 Pull the chart of the release to get the file that matches it, then add the file with `-f`:
 
@@ -597,6 +791,37 @@ Without the ConfigMap, the API pod does not start.
 
 The release pins the tag of `hhs-hr` in the chart with `scripts/hhs_release.py pin-chart`.
 The tag then follows the HHs version.
+
+### Run the HHs layer on path B
+
+Four recipes run the HHs layer on the OVHcloud cluster of path B.
+The Job `srdp-setup` runs at `just prod-auth-only`, before the four recipes.
+The Job uses the image `srdp-hhs-setup`.
+Follow these steps in order.
+
+1. Set `setup.image.tag` in `values-prod.yaml` to the HHs release tag, for example `0.1.0-rc.6`.
+   Do this before `just prod-auth-only`.
+   The tag defaults to the SRDP version, which has no HHs setup image.
+2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
+3. Run `just prod-full-hhs <version>`.
+   The recipe installs the released chart with `values-prod.yaml`, `values-hhs.yaml` and `values-ovhcloud-hhs.yaml`.
+4. Run `just prod-hhs`.
+   The recipe creates the HHs project, the roles and the service accounts in Zitadel, and the ConfigMap `srdp-hhs-oeapi`.
+5. Run the command `oidc-kind` of `src/srdp/setup/local_secrets.py` again, as step D of section 7 shows.
+   This adds the redirect URIs of the apps `api`, `dagster`, `duckdb`, `marimo`, `marquez` and `streamlit`, which login needs.
+6. Run `just prod-hhs-chain`.
+   The recipe starts the job `hhs_hr_chain_job` and waits for its result.
+   The recipe logs the launched run and each status change at INFO.
+7. Run `just prod-hhs-oeapi-check`.
+   The recipe prints the status code of the OEAPI for three calls.
+   A call without a token returns `401`, a call without the role returns `403`, and a call with the role returns `200`.
+   If the recipe cannot get a token, it stops and names the account (`NO_ROLE` or `WITH_ROLE`).
+   Each call stops after 20 seconds without an answer.
+
+Until `just prod-hhs` runs, the `api` pod stays in `CreateContainerConfigError`, because the ConfigMap `srdp-hhs-oeapi` does not exist yet.
+This state is expected.
+The API restarts when the recipe creates the ConfigMap.
+The recipe `prod-hhs` writes the service accounts to `~/.config/srdp-hhs/ovhcloud/zitadel-service-accounts-kind.secrets`.
 
 To run the HHs layer in kind, run `just local-deploy-hhs`.
 The recipe loads the HHs images, deploys the chart with `values-hhs.yaml` and `values-local-hhs.yaml`, and runs `just local-hhs`.

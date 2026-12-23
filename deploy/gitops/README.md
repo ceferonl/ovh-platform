@@ -8,6 +8,9 @@ The OVHcloud OpenTofu stack installs Flux in `deploy/opentofu/ovhcloud/flux.tf`.
 deploy/gitops/
   platform/
     base/                    # cloud-agnostic platform controllers (External Secrets)
+  srdp/
+    base/                    # HelmRepository srdp-hhs, HelmChart srdp and HelmRelease srdp
+    ovhcloud/                # ExternalSecrets and external-dns for OVHcloud
   clusters/
     <cloud>/<env>/           # one leaf per cluster
       kustomization.yaml     #   pulls in infra and apps, Flux does not read it
@@ -20,6 +23,12 @@ The pad B leaf `clusters/ovhcloud/demo` is flat and has no `infra/` or `apps/` f
 The pad C leaves `dev`, `stage` and `prod` have both folders.
 The flux module of pad C makes the Flux Kustomizations `infra` and `apps` with the paths `<env>/infra` and `<env>/apps`.
 The ClusterSecretStore `ovh-secret-manager` exists for pad C and reads OVHcloud Secret Manager (OKMS) with a token.
+
+One environment can have two leaves, one for each cluster.
+The leaf `<env>` is the data cluster of pad C.
+The leaf `integration-<env>` is the integration cluster of pad D.
+The leaf of pad D has four folders, `infra`, `config`, `network` and `apps`, and the Kustomizations depend on each other in the order `infra`, `config`, `network`, `apps`.
+Only `network` has `postBuild.substituteFrom`, so a `${...}` in a HelmRelease under `apps` stays as it is.
 
 The Flux path of a cluster is `deploy/gitops/clusters/<cloud>/<env>`.
 The `flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf` sets this path.
@@ -44,6 +53,11 @@ add the bindings of the new env, and point the new cluster's Flux at the new pat
 Create `clusters/<cloud>/<env>/` leaves with that cloud's ClusterSecretStore
 (ESO supports most providers) and reuse `platform/base` unchanged.
 
-The SRDP application itself (HelmRelease + values) is **not here yet**. The
-`just prod-*` recipes install it with Helm. Pad C brings it as a sibling of
-`platform/` in issue #131.
+Pad C installs SRDP as a HelmRelease from `srdp/base`.
+The HelmChart `srdp` reads the OCI chart `oci://ghcr.io/ceferonl/charts`, merges four values layers and checks the cosign signature.
+The HelmRelease `srdp` installs that HelmChart through `chartRef`.
+A chart template in the HelmRelease cannot check the signer, because helm-controller does not copy `matchOIDCIdentity` into its HelmChart.
+The HelmRelease sets twelve chart values with `valuesFrom` from seven keys of the Secret `srdp-chart-values`.
+`srdp/ovhcloud` adds the ExternalSecrets for namespace `srdp` and two external-dns releases.
+Each leaf `clusters/ovhcloud/<env>/apps` references both and patches the chart version, the domain and the external-dns owner ids.
+Pad B (`demo`) still installs SRDP with the `just prod-*` recipes.

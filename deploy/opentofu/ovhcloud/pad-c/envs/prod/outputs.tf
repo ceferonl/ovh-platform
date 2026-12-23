@@ -123,3 +123,24 @@ output "postgres_network_type" {
   description = "Network type of the managed PostgreSQL, private when it sits on the subnet."
   value       = module.postgres.network_type
 }
+
+output "okms_secrets" {
+  description = "Secret Manager path to the data of that secret, for just padc-secrets."
+  value = merge(module.secrets.secrets, {
+    for path in var.mesh_router ? ["mesh/routes"] : [] : path => {
+      routes    = local.mesh_routes
+      ops_lb_ip = local.ops_lb_ip
+    }
+  })
+  sensitive = true
+}
+
+output "public_lb_id" {
+  description = "ID of the public load balancer."
+  value       = module.public_lb.id
+}
+
+output "public_lb_floating_ip" {
+  description = "Public IPv4 address of the public load balancer."
+  value       = module.public_lb.floating_ip
+}

@@ -17,8 +17,8 @@ global:
   # repository below, a subchart value the chart cannot template. This
   # default must match srdp.toml, tests/deploy checks it.
   srdpRegistry: "ghcr.io/srdp-hub"
-  # Registry of the platform images SRDP publishes (srdp-setup, dagster-webserver,
-  # duckdb-ui, hub). Images marked `platform: true` come from here.
+  # Registry of the platform images SRDP publishes (dagster-webserver, duckdb-ui,
+  # hub). Images marked `platform: true` come from here.
   platformRegistry: "ghcr.io/srdp-hub"
   # Registry of the images this demo adds. Images marked `hhs: true` come from
   # here, with the chart version as tag.
@@ -51,6 +51,10 @@ traefik:
       nodePort: 30080
     websecure:
       nodePort: 30443
+  # Only IngressRoutes with the class annotation srdp-traefik are served (ADR 0014).
+  providers:
+    kubernetesCRD:
+      ingressClass: srdp-traefik
   # Same version as Compose (tested). Subchart images without a digest field are pinned by tag.
   image:
     tag: "v3.6.2@sha256:aaf0f6185419a50c74651448c1a5bf4606bd2d2ddb7b8749eed505d55bf8b8ea"
@@ -702,8 +706,14 @@ quarto:
     repository: quarto
     pullPolicy: IfNotPresent
 
+# Extra annotations on the Zitadel IngressRoute, next to the fixed class annotation.
+zitadelIngressRoute:
+  annotations: {}
+
 # Setup: database/role bootstrap Job
 setup:
+  # Extra role passwords for SETUP_PASSWORDS__<ROLE>, as a list of {role, secret, key}.
+  extraPasswords: []
   # Superuser role that srdp-setup logs in as. Managed Postgres names it differently, such as avnadmin.
   pgUser: postgres
   # Database that srdp-setup connects to for role and database changes. Managed Postgres names it differently, such as defaultdb.
@@ -712,8 +722,9 @@ setup:
   # Zitadel needs the Job, see templates/validate.yaml.
   enabled: true
   image:
-    repository: srdp-setup
-    platform: true
+    # The setup code of this demo, which reads ducklake_catalog and pgDatabase below.
+    repository: srdp-hhs-setup
+    hhs: true
     pullPolicy: IfNotPresent
   # false when someone else creates the databases and roles. The Job then only checks them.
   manageDatabases: true
@@ -722,7 +733,7 @@ setup:
   # src/srdp/setup/), a test checks. A deadline kill fails `helm install`, so
   # this matches the Zitadel Jobs.
   activeDeadlineSeconds: 900
-  # Keep in step with srdp.toml [setup]. A new role needs its SETUP_PASSWORDS__<ROLE> on the Job.
+  # Keep in step with srdp.toml [setup]. A new role needs its SETUP_PASSWORDS__<ROLE> on the Job, see extraPasswords.
   databases:
     - name: zitadel
       role: zitadel

@@ -40,6 +40,7 @@ from stack import (
     docker_runner,
     read_frame,
     seed,
+    seed_log,
     stopped_schedule,
     wait_for_cdc,
 )
@@ -158,6 +159,26 @@ def test_materialize_returns_run_id() -> None:
     assert "__repository__" in variables
     assert CHAIN_JOB_NAME in variables
     assert clock.sleeps == [2.0]
+
+
+def test_launch_then_await_returns_none() -> None:
+    """Launch returns the id and await_run accepts a successful run."""
+    graphql = FakeGraphQL()
+    graphql.add(LAUNCH_RUN, launched())
+    graphql.add(RUN_STATUS, status("SUCCESS"))
+    graphql.add(LOCATION_RUNS, runs(("run-1", {})))
+    chain = make_chain(graphql, FakeClock())
+    assert chain.launch() == "run-1"
+    assert chain.await_run("run-1", frozenset()) is None
+
+
+def test_await_run_flags_foreign_run() -> None:
+    """A foreign run that appears during the cut fails await_run."""
+    graphql = FakeGraphQL()
+    graphql.add(RUN_STATUS, status("SUCCESS"))
+    graphql.add(LOCATION_RUNS, runs(("run-1", {}), ("other", {})))
+    with pytest.raises(StackError, match="another session uses the stack: other"):
+        make_chain(graphql, FakeClock()).await_run("run-1", frozenset())
 
 
 def test_launch_failure_names_typename() -> None:
@@ -396,6 +417,29 @@ def test_seed_failure_names_command() -> None:
     assert "seed reset" in message
     assert "just hhs-seed reset" in message
     assert "7" in message
+
+
+def test_seed_log_returns_output() -> None:
+    """seed_log sends the stderr log to stdout and returns it as text."""
+    calls: list[Sequence[str]] = []
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        calls.append(argv)
+        return b"INFO seed.source: Set fte 1.0 on contract 100042-1.\n"
+
+    assert "Set fte 1.0 on contract 100042-1." in seed_log(runner, "mutate-fte")
+    assert list(calls[0][:4]) == ["exec", DAGSTER_CONTAINER, "python", "-c"]
+    assert calls[0][-1] == "mutate-fte"
+
+
+def test_seed_log_failure_names_command() -> None:
+    """A failing seed_log names the command and the exit code, not the output."""
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        raise CommandError(argv, 1)
+
+    with pytest.raises(StackError, match="seed mutate-fte failed with exit code 1"):
+        seed_log(runner, "mutate-fte")
 
 
 def test_read_frame_error_names_class_only() -> None:

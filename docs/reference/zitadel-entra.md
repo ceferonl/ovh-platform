@@ -162,7 +162,8 @@ Entra toont de *Value* één keer, direct na het aanmaken.
 5. Open *Token configuration*, klik op *Add groups claim* en kies *Security groups*.
 
 De demo gebruikt de groups-claim nog niet.
-Een latere automatische omzetting van groepen naar rollen heeft hem nodig.
+Een automatische omzetting van groepen naar rollen heeft hem nodig.
+De [spike van #167](../research/2026-12-23-entra-groepen-naar-rollen.md) laat zien hoe dat werkt.
 
 Een testgebruiker kan de app-registratie niet wijzigen.
 Log daarom in als beheerder.

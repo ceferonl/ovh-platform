@@ -30,16 +30,8 @@ locals {
       "s3-host"         = var.chart_values.s3_host
       "s3-region"       = var.chart_values.s3_region
       "ducklake-bucket" = var.chart_values.ducklake_bucket
+      "public-ip"       = var.chart_values.public_ip
+      "subnet-cidr"     = var.chart_values.subnet_cidr
     }
-  }
-}
-
-resource "ovh_okms_secret" "this" {
-  for_each = local.paths
-
-  okms_id = var.okms_id
-  path    = each.value
-  version = {
-    data = jsonencode(local.data[each.key])
   }
 }

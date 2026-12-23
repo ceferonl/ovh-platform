@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 
 locals {
-  # Read the zone and manage its records. No zone-level management
-  # (DNSSEC, reset), so no wildcard action.
+  # Read the zone and its SOA, and manage its records. external-dns reads
+  # the SOA serial before each change. No zone-level management (DNSSEC,
+  # reset), so no wildcard action.
   dns_record_actions = [
     "dnsZone:apiovh:get",
     "dnsZone:apiovh:record/get",
@@ -10,6 +11,7 @@ locals {
     "dnsZone:apiovh:record/edit",
     "dnsZone:apiovh:record/delete",
     "dnsZone:apiovh:refresh",
+    "dnsZone:apiovh:soa/get",
   ]
 }
 

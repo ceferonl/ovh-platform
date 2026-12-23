@@ -54,6 +54,25 @@ module "cluster" {
   }
 }
 
+# The autoscaler changes the nodes. A new apply updates the members.
+data "kubernetes_nodes" "all" {}
+
+# The cluster has no public networking, so the cloud controller makes only private load balancers.
+module "public_lb" {
+  source = "../../modules/public-lb"
+
+  service_name = var.service_name
+  region       = local.region
+  name         = "${local.name}-public"
+  network_id   = module.network.network_id
+  subnet_id    = module.network.subnet_id
+  node_addresses = sort(flatten([
+    for node in data.kubernetes_nodes.all.nodes : [
+      for address in node.status[0].addresses : address.address if address.type == "InternalIP"
+    ]
+  ]))
+}
+
 module "storage" {
   source = "../../modules/storage"
 
@@ -78,10 +97,25 @@ module "postgres" {
   ])
 }
 
+removed {
+  from = module.secrets.ovh_okms_secret.this
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = ovh_okms_secret.mesh_routes
+
+  lifecycle {
+    destroy = false
+  }
+}
+
 module "secrets" {
   source = "../../modules/secrets"
 
-  okms_id = var.okms_id
   postgres = {
     admin_user     = module.postgres.admin_user
     admin_password = module.postgres.admin_password
@@ -100,6 +134,8 @@ module "secrets" {
     s3_host         = module.storage.s3_host
     s3_region       = module.storage.s3_region
     ducklake_bucket = module.storage.ducklake_bucket
+    public_ip       = module.public_lb.floating_ip
+    subnet_cidr     = module.network.subnet_cidr
   }
 }
 

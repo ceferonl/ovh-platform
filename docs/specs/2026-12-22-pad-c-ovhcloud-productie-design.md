@@ -56,7 +56,7 @@ De ADR vult daarnaast de vijftien DICTU-criteria in voor de diensten uit de tabe
 
 | # | Beslissing | Waarom |
 |---|---|---|
-| C1 | MKS op plan `standard` met `disable_public_networking = true`, private nodes in een vRack-subnet en een eigen `ovh_cloud_gateway` per omgeving | Maintainer-besluit na §1. `disable_public_networking` en `use_user_gateway` bestaan alleen op `standard` (Context7, `/ovh/terraform-provider-ovh`, `docs/resources/cloud_project_kube.md`). Pad B draait `free` (`deploy/opentofu/ovhcloud/variables.tf`, `kube_plan`) |
+| C1 | MKS op plan `standard` met `disable_public_networking = true`, private nodes in een vRack-subnet en een eigen `ovh_cloud_gateway` per omgeving | Maintainer-besluit na §1. `disable_public_networking` en `use_user_gateway` bestaan alleen op `standard` (Context7, `/ovh/terraform-provider-ovh`, `docs/resources/cloud_project_kube.md`). Pad B draait `free` (`deploy/opentofu/ovhcloud/variables.tf`, `kube_plan`). Met `disable_public_networking` maakt MKS alleen interne load balancers, en de vlag ligt vast na het aanmaken. C1 blijft staan, en OpenTofu maakt daarom per omgeving zelf een publieke load balancer met Floating IP (§3.2, §7) *(uitkomst #131)* |
 | C2 | Een hub-project plus één Public Cloud-project per omgeving, elk met een eigen vRack, state-bucket, serviceaccount en budgetalert | Maintainer-besluit A1. Een project per omgeving geeft de grens van ADR 0006 voor IAM, netwerk en facturering. Eén project met drie VLAN's laat een dev-sleutel prod wijzigen |
 | C3 | Pad C staat naast pad B, in `deploy/opentofu/ovhcloud/pad-c/` met modules en een root per `hub/` en `envs/<env>/` | Maintainer-besluit B1. De DoD vraagt pad C naast pad B in `docs/06-deployment.md` |
 | C4 | Headscale-mesh in het hub-project, een mesh-router zonder publiek IP per omgeving | Maintainer-besluit. OVHcloud heeft geen client-VPN, en de Site-to-Site IPsec-dienst is alpha in alleen GRA7 ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/network-services/site-to-site-vpn-getting-started)). De router belt uit, dus een omgeving houdt nul inkomende paden voor beheer |
@@ -104,6 +104,10 @@ Dat volgt ADR 0019: een gekoppelde hub zou een netwerkpad naar elke omgeving zij
 - MKS gebruikt `private_network_configuration.use_user_gateway = true` met die gateway. Alle nodes gaan dan via het gateway-IP naar buiten.
 - Geen node heeft een publiek IP.
 - De publieke load balancer van de publieke Traefik is het enige inkomende pad voor eindgebruikers.
+  OpenTofu maakt hem per omgeving in de module `pad-c/modules/public-lb`, met een eigen Floating IP en een VIP op het subnet.
+  De leden zijn de nodes op de NodePorts 30080 en 30443 van de publieke Traefik *(uitkomst #131)*.
+- Alleen het subnet bereikt de NodePorts.
+  De nodes hebben geen publiek adres, en het Floating IP en het gateway-IP geven geen antwoord op 30080 en 30443 (2026-12-23, dev) *(uitkomst #131)*.
 - De privé load balancer van de tweede Traefik staat alleen op het subnet.
 
 ### 3.3 De Kubernetes-API
@@ -120,6 +124,8 @@ MKS documenteert geen privé API-endpoint.
 De DoD-regel "de API-server heeft geen publiek endpoint" wordt zo: de API accepteert alleen verkeer van het gateway-IP en de break-glass-`/32`.
 Het eerste bouwissue (§8, C-net) zoekt uit of MKS `standard` met `disable_public_networking` de API toch alleen privé aanbiedt, en legt de uitkomst vast in de ADR.
 De uitkomst staat in §12: de API blijft publiek en de restrictie is de enige netwerkbescherming.
+Dezelfde vlag geldt voor load balancers.
+De cloud controller van MKS maakt dan alleen interne load balancers, dus de publieke ingang komt uit OpenTofu (§3.2, §7) *(uitkomst #131)*.
 
 ## 4. OpenTofu
 
@@ -152,11 +158,16 @@ Met het vaste pad van nu (`Justfile`, recept `prod-bootstrap`) zou een tweede pr
 
 ### 4.2 Secrets en outputs
 
-OpenTofu schrijft naar Secret Manager van de omgeving:
+OpenTofu geeft deze waarden als gevoelige output `okms_secrets` van `envs/<env>`, een map van pad naar data *(uitkomst #229)*:
 
 - de admin-gegevens van managed Postgres,
 - de S3-sleutels van DuckLake (writer en reader),
-- de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen.
+- de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen,
+- `mesh/routes`, alleen als `mesh_router` aan staat.
+
+`just padc-secrets <env>` leest die output met het plan-account en schrijft de paden met het apply-account.
+OpenTofu schrijft ze zelf niet, want `ovh_okms_secret` kent geen import en weigert een bestaand pad.
+Het apply-account houdt zo geen delete-recht.
 
 ESO leest Secret Manager met een token dat OpenTofu als Kubernetes-Secret in de namespace `external-secrets` zet.
 Dat is de enige plek waar OpenTofu in het cluster schrijft, naast Flux.
@@ -166,13 +177,15 @@ De overige secrets uit `deploy/secrets.toml` maakt niemand in het cluster.
 `srdp-setup` leest ze alleen (`deploy/kubernetes/srdp-chart/templates/setup-job.yaml`), en in kind maakt `just local-secrets` ze (`src/srdp/setup/local_secrets.py:1-8`).
 Pad C krijgt daarom een recept `just padc-secrets <env>`.
 Het maakt elke secret uit `deploy/secrets.toml` met het formaat dat daar staat, en zet hem in Secret Manager van de omgeving.
-Het slaat drie groepen over *(eigen keuze na spec-review, r2-f3)*:
+Het schrijft ook de paden uit de output `okms_secrets`.
+Het slaat twee groepen over *(eigen keuze na spec-review, r2-f3)*:
 
-- `srdp-postgres`, `srdp-ducklake-s3-writer` en `srdp-ducklake-s3-reader`, want die schrijft OpenTofu,
 - `srdp-garage`, want pad C gebruikt Object Storage van OVHcloud en geen Garage,
 - `srdp-oauth2-proxy/client-id` en `client-secret`, want die vult het OIDC-recept (§6.4).
 
-Een waarde die al bestaat, vervangt het niet, zodat een herbouwde omgeving dezelfde Zitadel-masterkey en rolwachtwoorden houdt.
+Een gegenereerde waarde die al bestaat, vervangt het niet, zodat een herbouwde omgeving dezelfde Zitadel-masterkey en rolwachtwoorden houdt.
+Een pad uit `okms_secrets` met andere data krijgt een nieuwe versie met de volledige data, en een gelijk pad blijft ongemoeid.
+Zonder de output stopt het voordat het iets schrijft, dus het recept draait na de eerste apply.
 De secrets met formaat `placeholder` (de OIDC-client) vult het recept uit §6.4.
 Het recept zet ook de DNS-sleutel van de omgeving (§7) in Secret Manager.
 Die waarde overschrijft het wel, want de hub is de bron van de sleutel *(uitkomst #123)*.
@@ -344,8 +357,13 @@ Een recept `just padc-down <env>` werkt in deze volgorde:
 2. De HelmReleases van SRDP en de tweede Traefik verwijderen, zodat helm-controller ze uninstallt, de load balancers vrijkomen en external-dns de publieke records weghaalt.
 3. Wachten tot OVHcloud de load balancers heeft vrijgegeven.
 4. `tofu destroy` op `envs/<env>` via Atlantis.
+   De publieke load balancer en zijn Floating IP staan in die state.
+   De load balancer hangt aan het subnet, en het subnet wacht op de gateway, dus `tofu destroy` haalt de leden, listeners, pools en de load balancer weg voordat het subnet en de gateway gaan *(uitkomst #131)*.
+   Stap 3 wacht daarom alleen op de load balancers van de cloud controller, zoals die van de tweede Traefik.
 
-`just padc-up <env>` draait de apply, wacht op Flux en draait daarna het OIDC-recept.
+`just padc-up <env>` draait de apply en direct daarna `just padc-secrets <env>` *(uitkomst #229)*.
+Na een herbouw staan de oude waarden in Secret Manager tot dat recept klaar is.
+Daarna wacht het op Flux, laat het ESO opnieuw synchroniseren en draait het OIDC-recept.
 De volledige volgorde van beide recepten staat in `docs/specs/2026-12-23-issue-134-padc-up-down-design.md`.
 external-dns gaat daar pas weg na stap 3, want het moet eerst de records opruimen.
 
@@ -381,6 +399,13 @@ De zones en de delegatie komen in een vroeg issue (C-dns), want Headscale, Atlan
 
 De publieke hostnamen, zoals `auth.dev.hhs.platform.cefero.nl`, zijn zichtbaar voor gebruikers.
 De load balancers krijgen hun IP pas als Flux de Services van Traefik maakt, en bij elke herbouw een nieuw IP.
+Voor de publieke Traefik is dat anders *(uitkomst #131)*.
+OpenTofu maakt zijn load balancer en Floating IP, en het Floating IP is een eigen resource, zodat het adres een nieuwe load balancer overleeft.
+De Service van de publieke Traefik is een `NodePort` met `externalTrafficPolicy: Local`, en heeft dus geen load balancer-status.
+Traefik zet het Floating IP daarom zelf in de status van elke Ingress van klasse `srdp-traefik` (`--providers.kubernetesingress.ingressendpoint.ip`).
+Het adres komt uit de key `public-ip` van `srdp/srdp-chart-values`, en een template van de ExternalSecret maakt er het argument van.
+De pools sturen een PROXY v2-header, en Traefik vertrouwt die header alleen vanaf het subnet van de omgeving, op `web` en `websecure`.
+Bij een nieuwe node werkt alleen een nieuwe `just padc-apply <env>` de leden bij (`docs/06-deployment.md`).
 Daarom beheert external-dns met de OVH-provider in elk cluster de publieke records van zijn omgeving *(eigen keuze na spec-review, r1-f11)*.
 Het haalt ze ook weg als de Services verdwijnen (§6.5), zodat geen record naar een vrijgegeven IP wijst.
 De instanties delen dezelfde keten van bovenliggende zones, dus elke instantie krijgt naast haar eigen zone ook grenzen als tweede bescherming *(eigen keuze na spec-review, r2-f2; uitkomst #123)*:
@@ -504,11 +529,24 @@ Per omgeving:
   `ovh_okms_secret` roept de OVHcloud-API aan (`/v2/okms/resource/<id>/secret`), en die controleert `okms:apiovh:secret/...`.
   `pad-c/access` geeft het plan- en het apply-account daarom beide sets.
   De KMS-API wil een slash in een pad als `%2F`, en geeft anders `404 page not found`.
+- Of de KMS-API een lijst als waarde aanneemt in `mesh/routes` *(uitkomst #229)*.
+  `padc-secrets` schrijft `routes` als lijst, en de live run op dev bewijst dat zodra dev een mesh-router heeft.
+  De paden komen sinds #229 uit `padc-secrets` en niet uit `ovh_okms_secret`, zodat een apply ook slaagt als een pad al bestaat.
+  De live run op dev (2026-12-23, OpenTofu 1.13.13, upgrade van een bestaande state) gaf dit resultaat.
+  De eerste apply meldde `0 added, 0 changed, 0 destroyed, 5 forgotten`, en daarna stond geen `ovh_okms_secret` meer in de state.
+  De tweede apply meldde `No changes`, terwijl `srdp/postgres-ca` wel in Secret Manager stond en niet in de state.
+  `just padc-secrets dev` schreef de eerste keer alleen drie ontbrekende platformsecrets, en de tweede keer niets.
+  De SHA-256 van `ca.crt` in `srdp/postgres-ca` is gelijk aan die van de output `postgres_ca_certificate`.
+  `postgres-port` in `srdp/srdp-chart-values` komt als getal terug, dus een gelijk getal geeft geen nieuwe versie.
+  Dev had de vijf paden al, dus `padc-secrets` schreef daar geen OpenTofu-pad.
+  Een create of update via de REST-API met een getal of een lijst is daarom nog niet bewezen.
+  Dat bewijs volgt bij de eerste herbouw (#134 of #230).
 - Of ESO de key `ca.crt` van `srdp/postgres-ca` als één property leest *(uitkomst #183)*.
   Ja, met `property: ca\.crt` (2026-12-23, dev).
   ESO leest een punt in `property` als een stap in het pad, en meldt met `property: ca.crt` dat de property ontbreekt.
   Het Secret bevat één PEM-certificaat, dus de waarde is niet dubbel gecodeerd.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
+  Ja, `srdp-setup` maakte alle databases en rollen *(uitkomst #131, 2026-12-23, dev)*.
 - Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
   Een zone krijgt twee naamservers.
@@ -531,7 +569,42 @@ Per omgeving:
   De handleiding beschrijft alleen een applicatiesleutel met consumer key.
   De provider gebruikt go-ovh 1.10.0, dat `OVH_CLIENT_ID` en `OVH_CLIENT_SECRET` uit de omgeving leest.
   Issue #131 test dat.
+  De OAuth2-client werkt, want external-dns vindt zijn zone (2026-12-23, dev).
+  external-dns heeft ook `dnsZone:apiovh:soa/get` nodig en stopt anders met 403.
+  Die actie staat sinds 2026-12-23 met de hand op de drie DNS-policies, gelijk aan `pad-c/hub/keys.tf`.
+  De eerstvolgende hub-apply zet alleen nog de omschrijving van die policies terug.
   lego ondersteunt OAuth2 met `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` en `OVH_ENDPOINT` *(uitkomst #123)*.
+- Of SRDP zonder handwerk uit git komt *(uitkomst #131)*.
+  Flux installeert de chart uit de OCI-registry met de vier lagen uit `valuesFiles`, en alle ExternalSecrets lezen hun pad met `extract` (2026-12-23, dev).
+  Na `just padc-oidc dev` werkt de login op `auth.dev.hhs.demo-platform.eu`.
+  Zonder DNS-record mislukken de eerste certificaataanvragen, en na vijf fouten per host per uur weigert Let's Encrypt nieuwe aanvragen.
+  Dev kreeg de certificaten na een herstart van Traefik, toen de records er waren.
+  Of Traefik ze op een verse omgeving zonder herstart ophaalt, is niet getest.
+- Of een cluster met `disable_public_networking` een publieke load balancer krijgt *(uitkomst #131)*.
+  Nee, de cloud controller maakt alleen interne load balancers (2026-12-23, dev).
+  Een Service met de annotatie `loadbalancer.openstack.org/load-balancer-id` van een load balancer uit OpenTofu weigert hij met `internal Service cannot share a load balancer`, ook met `service.beta.kubernetes.io/openstack-internal-load-balancer: "false"`.
+  OpenTofu beheert daarom de listeners, de pools en de leden zelf, met de nodes uit `data.kubernetes_nodes`.
+- Hoe de leden een nodewissel volgen *(uitkomst #131)*.
+  Een nieuwe node krijgt pas verkeer na de volgende apply, en een weggehaalde node valt uit de pools door de TCP-health-monitor (2026-12-23, dev).
+  De apply daarna haalt de leden van de weggehaalde node weg.
+  Een MKS-upgrade vervangt elke node, dus dan zijn alle leden `ERROR` tot de volgende `just padc-apply <env>`.
+  Dat is afgeleid uit de test met één node en niet live getest.
+  In een verse omgeving zijn de nodes onbekend tot het cluster bestaat.
+  `just padc-apply <env>` past daarom eerst alleen het cluster toe en daarna de rest.
+  Dat is offline getest en niet als verse installatie.
+- Of Traefik het adres van de client ziet achter de load balancer *(uitkomst #131)*.
+  Ja, met PROXY v2 op de pools en `externalTrafficPolicy: Local` op de Service (2026-12-23, dev).
+  Met `Cluster` ging een deel van het verkeer via de andere node, en Traefik zag dan een pod-adres (`10.240.x`).
+  Via de eigen node zag Traefik het adres van de amphora op het subnet.
+  Een PROXY-header van een pod buiten het subnet negeert Traefik.
+  Hij toont dan het pod-adres.
+  Dat geldt ook voor een pod die een vervalste PROXY v2-header naar een node-adres op 30080 of 30443 stuurt, op beide nodes, want Cilium houdt het pod-adres als bron (2026-12-23, dev).
+- Of `trustedIPs` smaller kan dan het subnet *(uitkomst #131)*.
+  Nee, nog niet.
+  De load balancer verbindt vanaf het adres van zijn amphora (`10.10.0.131` op dev), en dat adres is niet de VIP (`10.10.1.195`).
+  De OVHcloud-API en de state van OpenTofu geven alleen de VIP en het Floating IP, en het adres van de amphora kan wisselen als OVHcloud de amphora vervangt (2026-12-23, dev).
+  Het restrisico is een host met een eigen adres op het subnet, zoals een node of de mesh-router, die een clientadres kan vervalsen.
+  Geen publieke route gebruikt het clientadres voor toegang, dus het raakt alleen de logs en de doorgestuurde headers.
 - Of Cilium in MKS NetworkPolicy afdwingt zonder extra instellingen.
 
 ## Bronnen

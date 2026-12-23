@@ -60,8 +60,22 @@ jobs:
           echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum --check
           tar --extract --gzip --file "$archive" gitleaks
           ./gitleaks git --redact --no-banner --log-opts "${BASE_SHA}..${HEAD_SHA}" .
-  test:
+  pytest:
+    name: test (${{ matrix.part }})
     runs-on: ubuntu-24.04
+    # tests/projects/hhs_hr/etl takes about half of the serial test time, so it runs as a part of
+    # its own. Its slowest module, test_cdc_chain.py, runs as a third part. `fail-fast: false`
+    # lets the other parts finish, so every duration stays visible.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: cdc
+            args: tests/projects/hhs_hr/etl/test_cdc_chain.py
+          - part: hhs-etl
+            args: tests/projects/hhs_hr/etl --ignore=tests/projects/hhs_hr/etl/test_cdc_chain.py
+          - part: rest
+            args: tests --ignore=tests/projects/hhs_hr/etl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -92,7 +106,20 @@ jobs:
       # oversubscribe a smaller runner. `--dist loadgroup` spreads the tests one by one and keeps
       # the `xdist_group("tofu")` tests on one worker, because they run `tofu init` in a
       # directory of the repo. A local `uv run pytest` and the commit gate stay serial.
-      - run: uv run pytest -n auto --dist loadgroup --durations=25 tests
+      # PYTEST_ARGS stays unquoted, so the shell splits it into the paths and options of the part.
+      - run: uv run pytest -n auto --dist loadgroup --durations=25 $PYTEST_ARGS
+        env:
+          PYTEST_ARGS: ${{ matrix.args }}
+  # Branch protection on main requires a check named `test`. This job gives one result for the
+  # matrix parts, and fails when a part fails or is skipped.
+  test:
+    needs: pytest
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "$PYTEST_RESULT" = success
+        env:
+          PYTEST_RESULT: ${{ needs.pytest.result }}
   architecture:
     runs-on: ubuntu-24.04
     steps:

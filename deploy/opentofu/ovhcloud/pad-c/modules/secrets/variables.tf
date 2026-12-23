@@ -1,13 +1,3 @@
-variable "okms_id" {
-  type        = string
-  description = "ID of the Secret Manager (OKMS) of the environment."
-
-  validation {
-    condition     = try(length(trimspace(var.okms_id)) > 0, false)
-    error_message = "okms_id must name the Secret Manager of the environment. Set TF_VAR_okms_id with just padc-access <env>."
-  }
-}
-
 variable "postgres" {
   type = object({
     admin_user     = string
@@ -37,6 +27,8 @@ variable "chart_values" {
     s3_host         = string
     s3_region       = string
     ducklake_bucket = string
+    public_ip       = string
+    subnet_cidr     = string
   })
-  description = "Non-secret chart values: Postgres host and port, S3 host and region, and the DuckLake bucket, from the root outputs of the environment."
+  description = "Non-secret chart values: Postgres host and port, S3 host and region, the DuckLake bucket, the Floating IP of the public load balancer and the subnet CIDR, from the root outputs of the environment."
 }

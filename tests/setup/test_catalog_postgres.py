@@ -21,7 +21,7 @@ READER_PW = "re ad'er\\pw"
 
 
 @pytest.fixture(scope="module")
-def catalog(postgres: "Postgres", tmp_path_factory: pytest.TempPathFactory) -> tuple["Postgres", Path]:
+def catalog(postgres_cluster: "Postgres", tmp_path_factory: pytest.TempPathFactory) -> tuple["Postgres", Path]:
     """Run the setup bootstrap and the catalog step once, and return the data path."""
     data_path = tmp_path_factory.mktemp("lake")
     with pytest.MonkeyPatch.context() as mp:
@@ -29,13 +29,13 @@ def catalog(postgres: "Postgres", tmp_path_factory: pytest.TempPathFactory) -> t
         mp.setenv("DUCKLAKE_DATA_PATH", str(data_path))
         settings = SetupSettings(  # ty: ignore[missing-argument]
             pg_host="127.0.0.1",
-            pg_port=postgres.port,
+            pg_port=postgres_cluster.port,
             databases=[DatabaseTarget(name="ducklake", role="ducklake_writer", reader_role="ducklake_reader")],
             passwords={"ducklake_writer": SecretStr(WRITER_PW), "ducklake_reader": SecretStr(READER_PW)},
         )
         bootstrap_databases(settings)
         setup_catalogs(settings)
-    return postgres, data_path
+    return postgres_cluster, data_path
 
 
 def _connect(

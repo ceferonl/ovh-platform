@@ -1,8 +1,9 @@
 locals {
-  name        = "srdp-hhs-${var.env}"
-  project_urn = data.ovh_cloud_project.this.iam.urn
-  vrack_urn   = "${regex("^urn:v1:[a-z]+:", local.project_urn)}resource:vrack:${var.vrack_id}"
-  state_key   = "pad-c/${var.env}.tfstate"
+  name           = "srdp-hhs-${var.env}"
+  project_urn    = data.ovh_cloud_project.this.iam.urn
+  vrack_urn      = "${regex("^urn:v1:[a-z]+:", local.project_urn)}resource:vrack:${var.vrack_id}"
+  state_key      = "pad-c/${var.env}.tfstate"
+  padd_state_key = "pad-d/${var.env}.tfstate"
 
   plan_refresh_actions = [
     "publicCloudProject:apiovh:kube/kubeconfig/create",
@@ -75,10 +76,13 @@ resource "ovh_cloud_project_user_s3_policy" "plan_state" {
   policy = jsonencode({
     Statement = [
       {
-        Sid      = "ReadState"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject"]
-        Resource = ["arn:aws:s3:::${var.state_bucket}/${local.state_key}"]
+        Sid    = "ReadState"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "arn:aws:s3:::${var.state_bucket}/${local.state_key}",
+          "arn:aws:s3:::${var.state_bucket}/${local.padd_state_key}",
+        ]
       },
       {
         Sid      = "FindBucket"
@@ -87,10 +91,13 @@ resource "ovh_cloud_project_user_s3_policy" "plan_state" {
         Resource = ["arn:aws:s3:::${var.state_bucket}"]
       },
       {
-        Sid      = "HoldLock"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-        Resource = ["arn:aws:s3:::${var.state_bucket}/${local.state_key}.tflock"]
+        Sid    = "HoldLock"
+        Effect = "Allow"
+        Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = [
+          "arn:aws:s3:::${var.state_bucket}/${local.state_key}.tflock",
+          "arn:aws:s3:::${var.state_bucket}/${local.padd_state_key}.tflock",
+        ]
       },
     ]
   })
@@ -100,6 +107,13 @@ resource "ovh_okms" "this" {
   ovh_subsidiary = data.ovh_me.this.ovh_subsidiary
   region         = "eu-west-rbx"
   display_name   = local.name
+}
+
+# The integration layer of pad D has its own domain, so its ESO token cannot read the secrets of the data platform.
+resource "ovh_okms" "integration" {
+  ovh_subsidiary = data.ovh_me.this.ovh_subsidiary
+  region         = "eu-west-rbx"
+  display_name   = "${local.name}-integration"
 }
 
 data "ovh_me" "this" {}
@@ -139,11 +153,45 @@ resource "ovh_iam_policy" "eso_read" {
   ]
 }
 
+resource "random_password" "eso_integration" {
+  length = 32
+}
+
+resource "ovh_me_identity_group" "eso_integration" {
+  name        = "${local.name}-eso-integration"
+  description = "ESO reader of the integration layer of ${local.name}, no role"
+  role        = "NONE"
+}
+
+resource "ovh_me_identity_user" "eso_integration" {
+  login    = "${local.name}-eso-integration"
+  group    = ovh_me_identity_group.eso_integration.name
+  email    = data.ovh_me.this.email
+  password = random_password.eso_integration.result
+}
+
+resource "ovh_me_identity_user_token" "eso_integration" {
+  user_login  = ovh_me_identity_user.eso_integration.login
+  name        = "${local.name}-eso-integration"
+  description = "ESO reader for the integration layer of ${local.name}"
+}
+
+resource "ovh_iam_policy" "eso_read_integration" {
+  name        = "${local.name}-eso-read-integration"
+  description = "Read the secrets of the integration OKMS domain of ${local.name}"
+  identities  = [ovh_me_identity_user.eso_integration.urn]
+  resources   = [ovh_okms.integration.iam.urn]
+  allow = [
+    "okms:apikms:secret/get",
+    "okms:apikms:secret/version/getData",
+  ]
+}
+
 resource "ovh_iam_policy" "apply_secrets" {
   name        = "${local.name}-apply-secrets"
   description = "Write the secrets of the OKMS domain of ${local.name}"
   identities  = [ovh_me_api_oauth2_client.apply.identity]
-  resources   = [ovh_okms.this.iam.urn]
+  resources   = [ovh_okms.this.iam.urn, ovh_okms.integration.iam.urn]
   allow = [
     "okms:apikms:secret/get",
     "okms:apikms:secret/create",
@@ -159,13 +207,13 @@ resource "ovh_iam_policy" "apply_secrets" {
   ]
 }
 
-# The environment root reads mesh/router-auth-key and refreshes mesh/routes with the plan account.
+# The environment root reads mesh/router-auth-key and integration/api-address with the plan account.
 # ovh_okms_secret calls the OVHcloud API, which checks okms:apiovh actions; the KMS REST API checks okms:apikms.
 resource "ovh_iam_policy" "okms_plan" {
   name        = "${local.name}-okms-plan"
   description = "Read the secrets of the OKMS domain of ${local.name}"
   identities  = [ovh_me_api_oauth2_client.plan.identity]
-  resources   = [ovh_okms.this.iam.urn]
+  resources   = [ovh_okms.this.iam.urn, ovh_okms.integration.iam.urn]
   allow = [
     "okms:apikms:secret/get",
     "okms:apikms:secret/version/getData",
