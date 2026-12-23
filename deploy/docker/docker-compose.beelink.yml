@@ -137,3 +137,15 @@ services:
   soap-keys-init:
     volumes:
       - "./soap-keys-init.sh:/usr/local/bin/soap-keys-init.sh:ro,z"
+  # UC3, see docker-compose.pad-d.yml.
+  uc3-setup:
+    volumes:
+      - "./pad-d-setup.toml:/etc/srdp/srdp.toml:ro,z"
+  uc3-camel:
+    volumes:
+      - uc3-client-keys:/run/uc3-keys:ro
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+  uc3-replay:
+    volumes:
+      - uc3-client-keys:/run/uc3-keys:ro
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"

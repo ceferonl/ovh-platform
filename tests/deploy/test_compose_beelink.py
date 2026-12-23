@@ -40,6 +40,11 @@ HHS_REQUIRED_ENV = {
     "GRAVITEE_JWT_SECRET": "synthetic",
     "GRAVITEE_NODE_PASSWORD": "synthetic",
     "GRAFANA_ADMIN_PASSWORD": "synthetic",
+    "KAFKA_UC3_PASSWORD": "synthetic",
+    "KAFKA_LINEAGE_PASSWORD": "synthetic",
+    "UC3_DB_PASSWORD": "synthetic",
+    "UC3_SFTP_CLIENT_PRIVATE_KEY": "synthetic-client-key",
+    "UC3_SFTP_HOST_PRIVATE_KEY": "synthetic-host-key",
 }
 
 

@@ -28,9 +28,25 @@ SOAP_RECIPES = (("hhs-soap-send", "valid"), ("hhs-soap-events", "dump"))
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
+class OverlayLoader(yaml.SafeLoader):
+    """Safe YAML loader that reads a Compose merge tag such as !override as its plain value."""
+
+
+def _construct_tagged(loader: OverlayLoader, tag_suffix: str, node: yaml.Node) -> Any:
+    """Return the value under a Compose merge tag."""
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_scalar(node)
+
+
+OverlayLoader.add_multi_constructor("!", _construct_tagged)
+
+
 def pad_d_config() -> dict[str, Any]:
     """Load the pad D overlay without interpolating it."""
-    return yaml.safe_load(PAD_D_COMPOSE.read_text())
+    return yaml.load(PAD_D_COMPOSE.read_text(), Loader=OverlayLoader)  # noqa: S506
 
 
 def pad_d_services() -> dict[str, Any]:
