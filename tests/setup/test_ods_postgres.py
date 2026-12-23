@@ -20,13 +20,13 @@ ODS_DB = "ods"
 
 
 @pytest.fixture(scope="module")
-def ods_db(postgres: "Postgres") -> "Postgres":
+def ods_db(postgres_cluster: "Postgres") -> "Postgres":
     """Run the setup bootstrap and the catalog step once for an ODS target."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("POSTGRES_PASSWORD", SUPERUSER_PW)
         settings = SetupSettings(  # ty: ignore[missing-argument]
             pg_host="127.0.0.1",
-            pg_port=postgres.port,
+            pg_port=postgres_cluster.port,
             databases=[
                 DatabaseTarget(name=ODS_DB, role="ods_writer", reader_role="ods_reader", ducklake_catalog=False)
             ],
@@ -34,7 +34,7 @@ def ods_db(postgres: "Postgres") -> "Postgres":
         )
         bootstrap_databases(settings)
         setup_catalogs(settings)
-    return postgres
+    return postgres_cluster
 
 
 def _connect(postgres: "Postgres", user: str, password: str) -> psycopg2.extensions.connection:

@@ -4,7 +4,8 @@ import socket
 import subprocess
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import dagster as dg
@@ -48,9 +49,9 @@ class Postgres:
         assert docker("exec", self.name, "createdb", "-U", "postgres", database).returncode == 0
 
 
-@pytest.fixture(scope="module")
-def postgres() -> Iterator[Postgres]:
-    """Start a throwaway Postgres for the tests of one module."""
+@contextmanager
+def _run_postgres() -> Generator[Postgres]:
+    """Start a throwaway Postgres container, wait until it is ready, and remove it afterwards."""
     name = f"srdp-test-pg-{uuid.uuid4().hex[:8]}"
     port = _free_port()
     started = docker(
@@ -68,6 +69,23 @@ def postgres() -> Iterator[Postgres]:
         yield Postgres(name, port)
     finally:
         docker("rm", "-f", "-v", name)
+
+
+@pytest.fixture(scope="session")
+def postgres() -> Iterator[Postgres]:
+    """Start one throwaway Postgres per test session, or per pytest-xdist worker.
+
+    Every user creates its own database with a unique name, so the tests share the container.
+    """
+    with _run_postgres() as server:
+        yield server
+
+
+@pytest.fixture(scope="module")
+def postgres_cluster() -> Iterator[Postgres]:
+    """Start a throwaway Postgres for one module that creates a fixed database or cluster-wide roles."""
+    with _run_postgres() as server:
+        yield server
 
 
 @pytest.fixture
