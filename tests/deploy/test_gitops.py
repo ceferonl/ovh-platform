@@ -9,12 +9,13 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import CHART_DIR, PADC_FILES, PADC_SCALARS, find, render
+from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, find, render
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
 PAD_C_PROD_PATH = "clusters/ovhcloud/prod"
 PADC_ENVS = ("dev", "stage", "prod")
+PRIVATE_CLASS = "srdp-traefik-private"
 OKMS_SERVER = "https://eu-west-rbx.okms.ovh.net"
 PAD_C_PROD_FILES = {
     "deploy/opentofu/ovhcloud/pad-c/envs/prod/main.tf",
@@ -332,6 +333,48 @@ def test_leaf_zitadel_route_target(env: str, tmp_path: Path) -> None:
         for rule in m["spec"]["rules"]
     }
     assert target in hosts
+
+
+def ingress_hosts(manifest: dict) -> list[str]:
+    """Return the hosts of the rules of an Ingress."""
+    return [rule["host"] for rule in manifest["spec"]["rules"]]
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_public_ingress_filter(env: str, tmp_path: Path) -> None:
+    """The public Traefik reads only Ingresses of class srdp-traefik."""
+    args = traefik_args(render_leaf(env, tmp_path))
+    assert "--providers.kubernetesingress.ingressClass=srdp-traefik" in args
+    assert "--providers.kubernetescrd.ingressClass=srdp-traefik" in args
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_public_class_not_default(env: str, tmp_path: Path) -> None:
+    """The IngressClass srdp-traefik is not the default of the cluster."""
+    ingress_class = find(render_leaf(env, tmp_path), "IngressClass", "srdp-traefik")
+    annotations = ingress_class["metadata"].get("annotations", {})
+    assert annotations.get("ingressclass.kubernetes.io/is-default-class") == "false"
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_zitadel_route_class(env: str, tmp_path: Path) -> None:
+    """The Zitadel IngressRoute of each leaf carries the class annotation srdp-traefik."""
+    route = find(render_leaf(env, tmp_path), "IngressRoute", "zitadel-ingressroute")
+    assert route["metadata"]["annotations"][CLASS_ANNOTATION] == "srdp-traefik"
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_chart_ops_routes_private(env: str, tmp_path: Path) -> None:
+    """An ops host is served only with class srdp-traefik-private, and every IngressRoute has a class."""
+    manifests_ = render_leaf(env, tmp_path)
+    ops = f".ops.{env}.{DOMAIN_ROOT}"
+    for m in manifests_:
+        if m["kind"] == "Ingress" and any(h.endswith(ops) for h in ingress_hosts(m)):
+            assert m["spec"]["ingressClassName"] == PRIVATE_CLASS
+        if m["kind"] == "IngressRoute":
+            annotation = m["metadata"].get("annotations", {}).get(CLASS_ANNOTATION)
+            assert annotation
+            assert ops not in json.dumps(m["spec"]) or annotation == PRIVATE_CLASS
 
 
 class StrictLoader(yaml.SafeLoader):
