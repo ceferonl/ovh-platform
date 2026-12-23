@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+# Dynamic Traefik config. One router passes POST /events to Atlantis and nothing else.
+http:
+  routers:
+    webhook:
+      rule: ${jsonencode("Host(`${hostname}`) && Path(`/events`) && Method(`POST`)")}
+      entryPoints: [websecure]
+      service: atlantis
+      tls:
+        certResolver: le
+  services:
+    atlantis:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:4141"

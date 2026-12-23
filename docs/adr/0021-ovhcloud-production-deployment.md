@@ -91,8 +91,9 @@ The operator host inside the restriction gets HTTP 200 on `/version`.
   The private key lives in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` with mode 600.
   With the token of the maintainer, every pull request would carry the maintainer as author, and GitHub does not let an author approve their own pull request.
   The review of prod could then never succeed.
-- C13. Only prod needs the review of the maintainer (`@CorneeldH`).
-  The agent plans, applies and merges dev and stage by itself.
+- C13. No environment needs a review.
+  The maintainer decided on 2026-12-23 (#133) that the agent also plans, applies and merges prod by itself, as a test for a later demo.
+  #178 brings back the review of prod.
   The three upstream names in `.github/CODEOWNERS` are removed, because they do not own this copy.
 
 ### State and secrets
@@ -149,7 +150,7 @@ It also changes every other service in the table that is unqualified today, such
 
 - Good, because path B stays as the cheap demo route, and path C comes next to it.
 - Good, because each environment has its own IAM, network and billing, and management goes over the mesh, with the Kubernetes API limited to the gateway IP, the Atlantis IP and a break-glass address.
-- Good, because Flux installs SRDP from git, and a change to prod needs the review of the maintainer.
+- Good, because Flux installs SRDP from git, and a change to prod needs green checks; #178 brings back the review of the maintainer (decision of 2026-12-23, #133).
 - Bad, because three environments cost money.
   Dev keeps running, and stage and prod go away between verifications (C14).
 - Bad, because the agent now works as a GitHub App, and the maintainer creates and installs that App by hand (C19).
