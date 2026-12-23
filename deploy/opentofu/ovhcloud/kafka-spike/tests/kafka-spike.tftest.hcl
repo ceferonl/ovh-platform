@@ -176,6 +176,16 @@ run "phase3_on_by_default" {
   }
 
   assert {
+    condition     = length(ovh_cloud_project_database.pg[0].nodes) == 1 && ovh_cloud_project_database.pg[0].nodes[0].region == "GRA"
+    error_message = "PostgreSQL essential must have one node in GRA, because RBX has no essential plan."
+  }
+
+  assert {
+    condition     = ovh_cloud_project_database.connect[0].plan == "discovery" && ovh_cloud_project_database.connect[0].flavor == "b3-8"
+    error_message = "Kafka Connect must be discovery on b3-8, the smallest plan in RBX."
+  }
+
+  assert {
     condition     = ovh_cloud_project_database.connect[0].engine == "kafkaConnect" && ovh_cloud_project_database.connect[0].version == "4.3"
     error_message = "Phase 3 must create Kafka Connect 4.3."
   }

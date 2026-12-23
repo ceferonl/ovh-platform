@@ -23,8 +23,10 @@ locals {
 
   acls = { for r in local.acl_rules : "${r.username}/${r.topic}" => r }
 
+  # The smallest Connect plan and the essential PostgreSQL region that availability showed on 2026-12-23.
   connect_plan   = "discovery"
-  connect_flavor = "b3-4"
+  connect_flavor = "b3-8"
+  pg_region      = "GRA"
   vm_region      = "RBX-A"
 
   # Outbound addresses of managed Kafka Connect: DNS of its endpoint plus measured extras.

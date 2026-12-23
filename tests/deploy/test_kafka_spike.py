@@ -511,3 +511,55 @@ def test_vm_allows_client_on_postgres_port() -> None:
     """The VM init opens 5432 to the client IP, so the vm target can reach Postgres."""
     template = (SPIKE_DIR / "vm-init.yaml.tftpl").read_text()
     assert "ufw allow from ${client_ip} to any port 5432 proto tcp" in template
+
+
+def test_availability_shows_essential_postgres(tmp_path: Path) -> None:
+    """kafka-spike-availability prints the public essential db1-4 PostgreSQL 18 lines of every region."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    rows = [
+        {
+            "engine": "postgresql",
+            "version": "18",
+            "plan": "essential",
+            "flavor": "db1-4",
+            "region": "GRA",
+            "network": "public",
+            "status": "STABLE",
+        },
+        {
+            "engine": "postgresql",
+            "version": "18",
+            "plan": "essential",
+            "flavor": "db1-4",
+            "region": "GRA",
+            "network": "private",
+            "status": "STABLE",
+        },
+        {
+            "engine": "postgresql",
+            "version": "17",
+            "plan": "essential",
+            "flavor": "db1-4",
+            "region": "SBG",
+            "network": "public",
+            "status": "STABLE",
+        },
+        {
+            "engine": "postgresql",
+            "version": "18",
+            "plan": "discovery",
+            "flavor": "b3-4",
+            "region": "RBX",
+            "network": "public",
+            "status": "STABLE",
+        },
+    ]
+    env = stub_curl(
+        tmp_path,
+        f'cat >/dev/null 2>&1 || true\ncase "$*" in *oauth2*) echo \'{{"access_token":"t"}}\';; '
+        f"*) echo '{json.dumps(rows)}';; esac",
+    )
+    result = run_just("kafka-spike-availability", env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["postgresql 18 essential db1-4 GRA STABLE"]

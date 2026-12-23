@@ -88,7 +88,7 @@ def test_cost_warnings(cost, total: str, count: int) -> None:
     [
         (("kafka", "production", "b3-8"), 3, "0.83"),
         (("kafka", "business", "db1-4"), 3, "0.48"),
-        (("kafkaConnect", "discovery", "b3-4"), 1, "0.11"),
+        (("kafkaConnect", "discovery", "b3-8"), 1, "0.20"),
         (("kafkaConnect", "production", "b3-8"), 3, "0.60"),
         (("postgresql", "essential", "db1-4"), 1, "0.07"),
     ],

@@ -11,7 +11,7 @@ resource "ovh_cloud_project_database" "pg" {
   deletion_protection = false
 
   nodes {
-    region = "RBX"
+    region = local.pg_region
   }
 
   ip_restrictions {

@@ -1359,13 +1359,15 @@ kafka-spike-destroy:
 	rm -rf "${dir:?}"
 	echo "no spike resource left"
 
-# Kafka spike (#165): print the availability lines for the Kafka and Kafka Connect plans in RBX as engine plan flavor region status
+# Kafka spike (#165): print the availability lines for the Kafka and Kafka Connect plans in RBX as engine plan flavor region status, then the public essential db1-4 PostgreSQL 18 regions as engine version plan flavor region status
 kafka-spike-availability:
 	#!/usr/bin/env bash
 	umask 077
 	{{_kafka_spike_prelude}}
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
-	api GET "/cloud/project/$TF_VAR_service_name/database/availability" | jq -r '.[] | select(.region == "RBX" and ((.engine == "kafka" and .plan == "production" and .flavor == "b3-8") or .engine == "kafkaConnect")) | [.engine, .plan, .flavor, .region, .status] | map(. // "") | join(" ")' | redact
+	avail=$(api GET "/cloud/project/$TF_VAR_service_name/database/availability")
+	jq -r '.[] | select(.region == "RBX" and ((.engine == "kafka" and .plan == "production" and .flavor == "b3-8") or .engine == "kafkaConnect")) | [.engine, .plan, .flavor, .region, .status] | map(. // "") | join(" ")' <<< "$avail" | redact
+	jq -r '.[] | select(.engine == "postgresql" and .version == "18" and .plan == "essential" and .flavor == "db1-4" and .network == "public") | [.engine, .version, .plan, .flavor, .region, .status] | map(. // "") | join(" ")' <<< "$avail" | redact
 
 # Kafka spike (#165): build the Connect and Camel images of the local Compose project.
 kafka-spike-build:

@@ -21,7 +21,7 @@ WARN_LEVELS = (Decimal(50), Decimal(100))
 PRICES: dict[tuple[str, str, str], Decimal] = {
     ("kafka", "production", "b3-8"): Decimal("0.2782"),
     ("kafka", "business", "db1-4"): Decimal("0.1612"),
-    ("kafkaConnect", "discovery", "b3-4"): Decimal("0.1057"),
+    ("kafkaConnect", "discovery", "b3-8"): Decimal("0.2009"),
     ("kafkaConnect", "production", "b3-8"): Decimal("0.2008"),
     ("postgresql", "essential", "db1-4"): Decimal("0.0746"),
     ("instance", "", "d2-2"): Decimal("0.0104"),
