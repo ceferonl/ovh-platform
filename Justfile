@@ -1325,9 +1325,9 @@ kafka-spike-destroy:
 	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
 	if [ -f "$compose" ]; then
 		if [ -f "$dir/spike.env" ]; then
-			docker compose -f "$compose" --env-file "$dir/spike.env" down -v || echo "compose down failed" >&2
+			docker compose -f "$compose" --env-file "$dir/spike.env" --profile run down -v || echo "compose down failed" >&2
 		else
-			KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused docker compose -f "$compose" down -v || echo "compose down failed" >&2
+			KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused docker compose -f "$compose" --profile run down -v || echo "compose down failed" >&2
 		fi
 	fi
 	vf=()
@@ -1477,7 +1477,7 @@ kafka-spike-run target:
 						drop_slot;;
 					*) connector_delete "spike-local-$run";;
 				esac
-				dc down -v || true
+				dc --profile run down -v || true
 			} 2>&1 | redact | tee -a "$log" || true
 		fi
 		rm -f "$hdr" "$state"

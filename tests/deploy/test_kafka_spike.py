@@ -570,3 +570,11 @@ def test_camel_roundtrip_prints_received_line() -> None:
     shown = run_just("--show", "kafka-spike-run").stdout
     assert 'grep "CAMEL-SPIKE received spike-$run" <<< "$out"' in shown
     assert 'grep -q "CAMEL-SPIKE' not in shown
+
+
+@pytest.mark.parametrize("recipe", ["kafka-spike-run", "kafka-spike-destroy"])
+def test_compose_down_removes_profile_volumes(recipe: str) -> None:
+    """Every compose down of the spike loads profile run, so the uv-cache volume of the runner goes too."""
+    downs = [line for line in run_just("--show", recipe).stdout.splitlines() if "down -v" in line]
+    assert downs
+    assert all("--profile run down -v" in line for line in downs)
