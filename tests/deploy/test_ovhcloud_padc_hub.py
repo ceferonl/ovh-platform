@@ -8,6 +8,10 @@ from pathlib import Path
 
 import pytest
 
+# `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
+# pytest-xdist worker (`--dist loadgroup` in CI).
+pytestmark = pytest.mark.xdist_group("tofu")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OVHCLOUD_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
 HUB_DIR = OVHCLOUD_DIR / "pad-c" / "hub"
