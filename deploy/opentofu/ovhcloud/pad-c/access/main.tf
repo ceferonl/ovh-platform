@@ -95,3 +95,60 @@ resource "ovh_cloud_project_user_s3_policy" "plan_state" {
     ]
   })
 }
+
+resource "ovh_okms" "this" {
+  ovh_subsidiary = data.ovh_me.this.ovh_subsidiary
+  region         = "eu-west-rbx"
+  display_name   = local.name
+}
+
+data "ovh_me" "this" {}
+
+resource "random_password" "eso" {
+  length = 32
+}
+
+# Without a group the user lands in DEFAULT, which grants write access to the account.
+resource "ovh_me_identity_group" "eso" {
+  name        = "${local.name}-eso"
+  description = "ESO reader of ${local.name}, no role"
+  role        = "NONE"
+}
+
+resource "ovh_me_identity_user" "eso" {
+  login    = "${local.name}-eso"
+  group    = ovh_me_identity_group.eso.name
+  email    = data.ovh_me.this.email
+  password = random_password.eso.result
+}
+
+resource "ovh_me_identity_user_token" "eso" {
+  user_login  = ovh_me_identity_user.eso.login
+  name        = "${local.name}-eso"
+  description = "ESO reader for ${local.name}"
+}
+
+resource "ovh_iam_policy" "eso_read" {
+  name        = "${local.name}-eso-read"
+  description = "Read the secrets of the OKMS domain of ${local.name}"
+  identities  = [ovh_me_identity_user.eso.urn]
+  resources   = [ovh_okms.this.iam.urn]
+  allow = [
+    "okms:apikms:secret/get",
+    "okms:apikms:secret/version/getData",
+  ]
+}
+
+resource "ovh_iam_policy" "apply_secrets" {
+  name        = "${local.name}-apply-secrets"
+  description = "Write the secrets of the OKMS domain of ${local.name}"
+  identities  = [ovh_me_api_oauth2_client.apply.identity]
+  resources   = [ovh_okms.this.iam.urn]
+  allow = [
+    "okms:apikms:secret/get",
+    "okms:apikms:secret/create",
+    "okms:apikms:secret/version/getData",
+    "okms:apikms:secret/version/create",
+    "okms:apikms:secret/updateMetadata",
+  ]
+}

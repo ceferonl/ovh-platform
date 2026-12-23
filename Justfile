@@ -256,6 +256,30 @@ hhs-check-kafka-access:
 hhs-demo:
 	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
 
+# Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
+hhs-openmetadata-env mode="on":
+	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/srdp-hhs' {{quote(mode)}}
+
+# Replace the OpenMetadata admin password and register the hhs-hr tables and source lines.
+hhs-openmetadata-setup:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_setup
+
+# Check that every hhs-hr table and its lineage is in OpenMetadata.
+hhs-check-openmetadata:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_check
+
+# Stop only the OpenMetadata server, so the chain runs without it.
+hhs-openmetadata-stop:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} stop openmetadata
+
+# Start the OpenMetadata server again after hhs-openmetadata-stop.
+hhs-openmetadata-start:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} start openmetadata
+
+# Stop and remove the four OpenMetadata containers after hhs-openmetadata-env off. The volumes stay.
+hhs-openmetadata-remove:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} --profile openmetadata rm -sf openmetadata openmetadata-migrate openmetadata-search openmetadata-db
+
 # Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
 hhs-zitadel secrets_dir="~/.config/srdp-hhs":
@@ -412,6 +436,9 @@ padc-access env:
 	put_output OVH_PLAN_CLIENT_SECRET plan_client_secret
 	put_output OVH_APPLY_CLIENT_ID apply_client_id
 	put_output OVH_APPLY_CLIENT_SECRET apply_client_secret
+	put_output OKMS_ID okms_id
+	put_output OKMS_REST_ENDPOINT okms_rest_endpoint
+	put_output TF_VAR_eso_okms_token eso_okms_token
 	if plan_key=$(tofu output -raw plan_s3_access_key_id 2>/dev/null) && plan_secret=$(tofu output -raw plan_s3_secret_access_key 2>/dev/null); then
 	  put PADC_PLAN_S3_ACCESS_KEY_ID "$plan_key"
 	  put PADC_PLAN_S3_SECRET_ACCESS_KEY "$plan_secret"
@@ -460,6 +487,18 @@ padc-use-kubeconfig env:
 	just _padc-tofu {{quote(env)}} PLAN output -raw kubeconfig > "$f.tmp"
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
+
+# Pad C: put every generated secret and the DNS key of one environment in its Secret Manager. An existing value stays, the DNS key is overwritten.
+padc-secrets env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
+	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:

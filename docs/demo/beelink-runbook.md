@@ -256,6 +256,36 @@ Het bestand moet bestaan in de thuismap van de Beelink-gebruiker die `beelink-ru
 De Entra-login is een handmatige test (#28).
 Draai op de Mac `just hhs-demo`.
 
+## OpenMetadata aanzetten
+
+OpenMetadata is een opt-in catalogus met het Compose-profiel `openmetadata`.
+`docs/reference/srdp.md` beschrijft het profiel en de volgorde.
+Wijzig de `.env` van de eigenaar-clone niet met de hand.
+Doe deze stappen in een eigen worktree, met de lease.
+
+1. Zet het profiel en de secrets in de `.env` van de eigenaar met `just beelink-run hhs-openmetadata-env`.
+2. Start de stack opnieuw met `just beelink-up`.
+   Wacht tot de keten minstens één keer gedraaid heeft.
+3. Registreer de callback van `openmetadata.<domein>` met `just beelink-oidc`.
+   Doe dit één keer, na de eerste start met het profiel.
+4. Vervang het admin-wachtwoord en vul de catalogus met `just beelink-run hhs-openmetadata-setup`.
+5. Zet de sensor aan met `just beelink-run hhs-openmetadata-env sensor=on`.
+6. Start de stack opnieuw met `just beelink-up`.
+7. Controleer de catalogus en de lineage met `just beelink-run hhs-check-openmetadata`.
+
+Met het profiel toont `docker compose ps -a` vier diensten extra.
+De eenmalige dienst `openmetadata-migrate` toont `exited` met code 0.
+De diensten `openmetadata-db`, `openmetadata-search` en `openmetadata` tonen `running`.
+
+`just beelink-run hhs-openmetadata-stop` en `just beelink-run hhs-openmetadata-start` stoppen en starten alleen de dienst `openmetadata`.
+
+Zet OpenMetadata uit in deze volgorde.
+
+1. Haal het profiel en de sensor uit de `.env` met `just beelink-run hhs-openmetadata-env off`.
+2. Stop en verwijder de vier OpenMetadata-containers met `just beelink-run hhs-openmetadata-remove`.
+   De volumes met de catalogus blijven staan.
+3. Start de stack opnieuw met `just beelink-up 9`, zodat `dagster-code-hhs` de sensor niet meer laadt.
+
 ## De stack openen vanaf de Mac
 
 1. Kopieer alleen `rootCA.pem` uit de map die `mkcert -CAROOT` op de Beelink toont naar een eigen map op de Mac.

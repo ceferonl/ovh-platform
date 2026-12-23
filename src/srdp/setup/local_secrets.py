@@ -88,6 +88,7 @@ class LocalSecret:
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SECRETS_FILE = REPO_ROOT / "deploy" / "secrets.toml"
 TRAEFIK_ROUTES = REPO_ROOT / "config" / "traefik" / "dynamic" / "srdp.yml"
+TRAEFIK_DYNAMIC_DIR = TRAEFIK_ROUTES.parent
 
 
 def load_secrets(path: Path = SECRETS_FILE) -> tuple[LocalSecret, ...]:
@@ -486,6 +487,17 @@ def compose_gated_hosts(routes: str, domain: str) -> list[str]:
     return [h for h in hosts if h != f"auth.{domain}"]
 
 
+def extra_gated_hosts(routes: str, domain: str) -> list[str]:
+    """Return the hosts of every router named ``oauth2-proxy-*``, which also need a Zitadel callback."""
+    rules = re.finditer(r"^ {4}oauth2-proxy-[\w-]+:\n(?: {6}.*\n)*? {6}rule: (.*)$", routes, re.MULTILINE)
+    hosts = [
+        h.replace('{{ env "SRDP_DOMAIN" }}', domain)
+        for rule in rules
+        for h in re.findall(r"Host\(`([^`]*)`\)", rule[1])
+    ]
+    return [h for h in dict.fromkeys(hosts) if h != f"auth.{domain}"]
+
+
 def _read_private(path: Path) -> str | None:
     """Return the content of a token file and make it readable only by the user, or ``None`` when it is missing."""
     if not path.exists():
@@ -507,6 +519,9 @@ def ensure_compose_oidc(env_path: Path, domain: str) -> None:
     api = _zitadel_admin(lambda: _read_private(pat), missing, domain)
     text = env_path.read_text()
     hosts = compose_gated_hosts(TRAEFIK_ROUTES.read_text(), domain)
+    for route_file in sorted(TRAEFIK_DYNAMIC_DIR.glob("*.yml")):
+        if route_file != TRAEFIK_ROUTES:
+            hosts += [h for h in extra_gated_hosts(route_file.read_text(), domain) if h not in hosts]
     stored = usable_client_id(env_value(text, "OAUTH2_PROXY_CLIENT_ID"), env_value(text, "OAUTH2_PROXY_CLIENT_SECRET"))
     client = provision_oidc(api, hosts, stored)
     if client is None:
@@ -727,6 +742,85 @@ def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
     ensure_entra_idp(_zitadel_api(f"https://auth.{domain}", (_read_private(pat) or "").strip(), "admin/v1"), entra)
 
 
+OPENMETADATA_SECRETS_FILE = "openmetadata.secrets"
+OPENMETADATA_PROFILE = "openmetadata"
+OPENMETADATA_ADMIN_EMAIL = "admin@open-metadata.org"
+OPENMETADATA_MODES = ("on", "sensor=on", "off")
+_OPENMETADATA_SECRETS = ("OPENMETADATA_DB_PASSWORD", "OPENMETADATA_ADMIN_PASSWORD", "OPENMETADATA_FERNET_KEY")
+_OPENMETADATA_PASSWORD_LENGTH = 24
+
+
+def _openmetadata_password() -> str:
+    """Return a 24-character password with an uppercase letter, a lowercase letter, a digit and one of ``!@#``."""
+    chars = [
+        secrets.choice(string.ascii_uppercase),
+        secrets.choice(string.ascii_lowercase),
+        secrets.choice(string.digits),
+        secrets.choice("!@#"),
+        *(secrets.choice(_ALNUM) for _ in range(_OPENMETADATA_PASSWORD_LENGTH - 4)),
+    ]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+def openmetadata_env(text: str, stored: str, mode: str) -> dict[str, str]:
+    """Return the ``.env`` values for an OpenMetadata mode.
+
+    Args:
+        text: The content of ``.env``.
+        stored: The content of ``openmetadata.secrets``, or an empty string.
+        mode: One of ``OPENMETADATA_MODES``.
+
+    Returns:
+        The variables to set. A secret comes from ``.env``, then from ``stored``, and otherwise is new.
+
+    Raises:
+        ValueError: When ``mode`` is not in ``OPENMETADATA_MODES``.
+    """
+    if mode not in OPENMETADATA_MODES:
+        msg = f"Unknown OpenMetadata mode '{mode}', use one of {', '.join(OPENMETADATA_MODES)}"
+        raise ValueError(msg)
+    profiles = [p for p in (env_value(text, "COMPOSE_PROFILES") or "").split(",") if p]
+    profiles = [p for p in dict.fromkeys(profiles) if p != OPENMETADATA_PROFILE]
+    if mode == "off":
+        return {"COMPOSE_PROFILES": ",".join(profiles), "OPENMETADATA_ENABLED": "false"}
+    generators = {
+        "OPENMETADATA_DB_PASSWORD": lambda: _alnum(32),
+        "OPENMETADATA_ADMIN_PASSWORD": _openmetadata_password,
+        "OPENMETADATA_FERNET_KEY": lambda: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+    }
+    values = {
+        name: env_value(text, name) or env_value(stored, name) or generators[name]() for name in _OPENMETADATA_SECRETS
+    }
+    enabled = "true" if mode == "sensor=on" else env_value(text, "OPENMETADATA_ENABLED") or "false"
+    return {"COMPOSE_PROFILES": ",".join([*profiles, OPENMETADATA_PROFILE]), "OPENMETADATA_ENABLED": enabled, **values}
+
+
+def ensure_openmetadata_env(env_path: Path, secrets_dir: Path, mode: str) -> None:
+    """Set the OpenMetadata profile and sensor in ``.env`` and keep its secrets in ``openmetadata.secrets``.
+
+    Args:
+        env_path: The Compose ``.env`` file.
+        secrets_dir: The folder for ``openmetadata.secrets``, made with mode 0700 when it is missing.
+        mode: One of ``OPENMETADATA_MODES``.
+    """
+    text = env_path.read_text()
+    secrets_path = secrets_dir / OPENMETADATA_SECRETS_FILE
+    values = openmetadata_env(text, _read_private(secrets_path) or "", mode)
+    if mode != "off":
+        secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lines = {
+            "OPENMETADATA_DB_PASSWORD": values["OPENMETADATA_DB_PASSWORD"],
+            "OPENMETADATA_ADMIN_EMAIL": OPENMETADATA_ADMIN_EMAIL,
+            "OPENMETADATA_ADMIN_PASSWORD": values["OPENMETADATA_ADMIN_PASSWORD"],
+            "OPENMETADATA_FERNET_KEY": values["OPENMETADATA_FERNET_KEY"],
+        }
+        _write_private(secrets_path, "".join(f"{name}={value}\n" for name, value in lines.items()))
+        logger.info("Saved %s in %s.", ", ".join(lines), secrets_path)
+    _replace_env(env_path, set_env(text, values))
+    logger.info("Set %s in %s.", ", ".join(values), env_path)
+
+
 def ensure_kind_oidc(namespace: str, domain: str) -> None:
     """Create or update the oauth2-proxy app, store its client in ``srdp-oauth2-proxy`` and restart oauth2-proxy.
 
@@ -871,11 +965,14 @@ def main(argv: list[str]) -> None:
             ensure_compose_hhs(Path(env_path), domain, Path(secrets_dir).expanduser())
         case ["hhs-kind", namespace, domain, secrets_dir]:
             ensure_kind_hhs(namespace, domain, Path(secrets_dir).expanduser())
+        case ["openmetadata-env", env_path, secrets_dir, mode]:
+            ensure_openmetadata_env(Path(env_path), Path(secrets_dir).expanduser(), mode)
         case _:
             sys.exit(
                 "usage: local_secrets.py compose <env> <example> | kind <namespace>"
                 " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain>"
                 " | hhs-compose <env> <domain> <secrets-dir> | hhs-kind <namespace> <domain> <secrets-dir>"
+                " | openmetadata-env <env> <secrets-dir> <mode>"
             )
 
 

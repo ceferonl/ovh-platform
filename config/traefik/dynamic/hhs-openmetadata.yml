@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MPL-2.0
+# Routing for the opt-in OpenMetadata catalog of the HHs demo:
+# docker-compose.hhs.yml mounts this file next to srdp.yml, also when the
+# openmetadata profile is off. The host then answers with a 502 of Traefik.
+# The routers set no entryPoints, like the dagster router in srdp.yml.
+# just docker-oidc registers the callback of every router named oauth2-proxy-*.
+# zitadel-errors turns every 401 and 403 into the login page, so the API paths
+# skip it: the UI must see the 401 of OpenMetadata for an expired token.
+# Traefik ranks by rule length, so the PathPrefix routers win without priority.
+http:
+  routers:
+    oauth2-proxy-openmetadata:
+      service: "oauth2-proxy"
+      rule: 'Host(`openmetadata.{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/oauth2/`)'
+    openmetadata:
+      service: "openmetadata"
+      rule: 'Host(`openmetadata.{{ env "SRDP_DOMAIN" }}`)'
+      middlewares:
+        - "zitadel-errors"
+        - "zitadel-auth"
+    openmetadata-api:
+      service: "openmetadata"
+      rule: 'Host(`openmetadata.{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/api/`)'
+      middlewares:
+        - "zitadel-auth"
+  services:
+    openmetadata:
+      loadBalancer:
+        servers:
+          - url: "http://openmetadata:8585"
