@@ -20,6 +20,9 @@ MUTATION_FTE_AFTER = Decimal("1.0")
 CDC_DEMO_EMPLOYEE_ID = "999001"
 # Below every pad A cursor, so pad A never loads the demo row.
 CDC_DEMO_MUTATED_AT = datetime(2000, 1, 1, tzinfo=UTC)
+CDC_STEP_EMPLOYEE_ID = "100050"
+CDC_STEP_CONTRACT_ID = "100050-1"
+CDC_STEP_SURNAME = "Verbeek"
 
 _DDL = (
     """CREATE TABLE IF NOT EXISTS organisation_unit (
@@ -185,6 +188,46 @@ def cdc_demo(conn: connection) -> None:
     with conn, conn.cursor() as cur:
         cur.execute("DELETE FROM employee WHERE employee_id = %s", (CDC_DEMO_EMPLOYEE_ID,))
     logger.info("Inserted, updated and deleted employee %s.", CDC_DEMO_EMPLOYEE_ID)
+
+
+def cdc_update(conn: connection) -> None:
+    """Change the surname of employee ``CDC_STEP_EMPLOYEE_ID`` and keep its ``mutatiedatum``.
+
+    Raises:
+        SourceStateError: If the employee is missing or already has the new surname.
+    """
+    with conn, conn.cursor() as cur:
+        _require_table(cur, "employee")
+        cur.execute("SELECT achternaam FROM employee WHERE employee_id = %s", (CDC_STEP_EMPLOYEE_ID,))
+        row = cur.fetchone()
+        if row is None or row[0] == CDC_STEP_SURNAME:
+            msg = f"employee {CDC_STEP_EMPLOYEE_ID} must exist without surname {CDC_STEP_SURNAME}, found {row}"
+            raise SourceStateError(msg)
+        cur.execute(
+            "UPDATE employee SET achternaam = %s WHERE employee_id = %s", (CDC_STEP_SURNAME, CDC_STEP_EMPLOYEE_ID)
+        )
+    logger.info("Set surname %s on employee %s.", CDC_STEP_SURNAME, CDC_STEP_EMPLOYEE_ID)
+
+
+def cdc_delete(conn: connection) -> None:
+    """Delete employee ``CDC_STEP_EMPLOYEE_ID`` and leave its contract.
+
+    Raises:
+        SourceStateError: If the employee or contract ``CDC_STEP_CONTRACT_ID`` is missing.
+    """
+    with conn, conn.cursor() as cur:
+        _require_table(cur, "employee")
+        _require_contract_table(cur)
+        cur.execute("SELECT count(*) FROM employee WHERE employee_id = %s", (CDC_STEP_EMPLOYEE_ID,))
+        if cur.fetchone()[0] == 0:
+            msg = f"employee {CDC_STEP_EMPLOYEE_ID} does not exist"
+            raise SourceStateError(msg)
+        cur.execute("SELECT count(*) FROM contract WHERE contract_id = %s", (CDC_STEP_CONTRACT_ID,))
+        if cur.fetchone()[0] == 0:
+            msg = f"contract {CDC_STEP_CONTRACT_ID} does not exist"
+            raise SourceStateError(msg)
+        cur.execute("DELETE FROM employee WHERE employee_id = %s", (CDC_STEP_EMPLOYEE_ID,))
+    logger.info("Deleted employee %s and kept contract %s.", CDC_STEP_EMPLOYEE_ID, CDC_STEP_CONTRACT_ID)
 
 
 def _values(row: ContractRow) -> tuple[object, ...]:
