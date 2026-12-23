@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+STUB_RUN_TIMEOUT_SECONDS = 60
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OVHCLOUD_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
 GITOPS_CLUSTERS = REPO_ROOT / "deploy" / "gitops" / "clusters"
@@ -239,7 +240,7 @@ def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
     )
     kubeconfig = tmp_path / "kubeconfig.yaml"
     kubeconfig.touch()
-    write_stub(tmp_path / "kubectl", 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"')
+    write_stub(tmp_path / "kubectl", 'while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"')
     write_stub(tmp_path / "python", f'exec "{sys.executable}" "$@"')
     result = subprocess.run(  # noqa: S603
         ["just", f"kubeconfig={kubeconfig}", "prod-hhs-chain"],  # noqa: S607
@@ -248,6 +249,7 @@ def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=STUB_RUN_TIMEOUT_SECONDS,
     )
     assert result.returncode == 0, result.stderr
     assert "synthetic chain step chain" in result.stderr
@@ -278,10 +280,24 @@ CLIENT_SECRET_WITH_ROLE=synthetic-secret-with-role
 """
 OEAPI_SENSITIVE = (
     "synthetic-token",
+    "synthetic-token-no-role",
+    "synthetic-token-with-role",
     "synthetic-secret-no-role",
     "synthetic-secret-with-role",
     "synthetic-id-no-role",
     "synthetic-id-with-role",
+)
+
+
+OEAPI_HAPPY_BODY = (
+    'case "$all" in\n'
+    "*oauth/v2/token*)\n"
+    '  case "$cfg" in *synthetic-id-no-role*) echo \'{"access_token":"synthetic-token-no-role"}\';;'
+    ' *) echo \'{"access_token":"synthetic-token-with-role"}\';; esac;;\n'
+    "*)\n"
+    '  case "$cfg" in *synthetic-token-no-role*) printf 403;; *synthetic-token-with-role*) printf 200;;'
+    " *) printf 401;; esac;;\n"
+    "esac"
 )
 
 
@@ -324,6 +340,7 @@ def run_oeapi_check(tmp_path: Path, curl_body: str) -> subprocess.CompletedProce
         capture_output=True,
         text=True,
         check=False,
+        timeout=STUB_RUN_TIMEOUT_SECONDS,
     )
 
 
@@ -333,6 +350,31 @@ def test_oeapi_check_curls_have_max_time() -> None:
     curls = [line for line in recipe.splitlines() if re.search(r"\bcurl\b", line)]
     assert curls
     assert all("--max-time" in line for line in curls), curls
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+def test_oeapi_check_prints_three_codes(tmp_path: Path) -> None:
+    """With both tokens the check prints 401, 403 and 200 and shows no secret."""
+    result = run_oeapi_check(tmp_path, OEAPI_HAPPY_BODY)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "no-token=401 no-role=403 with-role=200"
+    for sensitive in OEAPI_SENSITIVE:
+        assert sensitive not in output
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+def test_oeapi_check_reports_failed_api_call(tmp_path: Path) -> None:
+    """A time-out of the API call stops the check with a message and shows no secret."""
+    body = 'case "$all" in\n*oauth/v2/token*) echo \'{"access_token":"synthetic-token"}\';;\n*) exit 28;;\nesac'
+    result = run_oeapi_check(tmp_path, body)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "API call to /persons failed with exit 28" in result.stderr
+    for sensitive in OEAPI_SENSITIVE:
+        assert sensitive not in output
 
 
 @pytest.mark.skipif(shutil.which("just") is None, reason="needs just")

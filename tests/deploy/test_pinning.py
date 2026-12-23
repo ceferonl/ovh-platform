@@ -209,11 +209,16 @@ def test_compose_loader_reads_null_merge_tags() -> None:
     assert loaded == {"a": None, "b": None, "c": ["x"]}
 
 
+GIT_ENV_NAMES = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
+
+
 @pytest.fixture
-def git_repo(tmp_path: Path) -> Path:
+def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A git repo with a gitignored file, a tracked file and a tracked file that .gitignore matches."""
     if shutil.which("git") is None:
         pytest.skip("needs git")
+    for name in GIT_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)  # noqa: S607
     (tmp_path / ".gitignore").write_text("values-prod.yaml\nvalues-hhs.yaml\n")
     for name in ("values.yaml", "values-prod.yaml", "values-hhs.yaml"):
@@ -236,6 +241,10 @@ def test_repo_files_keeps_tracked_ignored_file(git_repo: Path) -> None:
 
 def test_ignored_by_git_fails_outside_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Without a git repo the check cannot tell what is ignored, so it fails loudly."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    for name in GIT_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="git check-ignore failed"):
         ignored_by_git([tmp_path / "values.yaml"], tmp_path)

@@ -1245,9 +1245,9 @@ prod-hhs-oeapi-check secrets_dir="~/.config/srdp-hhs/ovhcloud":
 	}
 	status() {
 		if [ -z "$1" ]; then
-			curl -s --max-time "$curl_max_time" -o /dev/null -w '%{http_code}' "https://api.$domain/persons"
+			curl -s --max-time "$curl_max_time" -o /dev/null -w '%{http_code}' "https://api.$domain/persons" || { rc=$?; echo "API call to /persons failed with exit $rc" >&2; return 1; }
 		else
-			curl -s --max-time "$curl_max_time" -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$1") "https://api.$domain/persons"
+			curl -s --max-time "$curl_max_time" -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$1") "https://api.$domain/persons" || { rc=$?; echo "API call to /persons failed with exit $rc" >&2; return 1; }
 		fi
 	}
 	code_none="$(status "")"
