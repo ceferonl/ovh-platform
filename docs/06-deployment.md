@@ -325,7 +325,7 @@ The recipe `just padc-access <env>` creates the Secret Manager domain and the to
 The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu and the DNS key in Secret Manager.
 It keeps a generated value that already exists, and it replaces the DNS key.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
-The full pad C text comes with #134.
+The section [Build and remove an environment](#pad-c-build-and-remove-an-environment) gives the recipes that run these steps in order.
 
 The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
 The failed apply leaves the bucket in state as tainted.
@@ -344,6 +344,45 @@ A bucket name without `<project>/<REGION>_` gives the error "expected REGION_NAM
 The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file with secrets in the current directory.
 Delete that file after the import.
 Git ignores it.
+
+## Pad C: build and remove an environment
+
+The recipes `just padc-up <env>` and `just padc-down <env>` build and remove one environment.
+Offline tests cover both recipes.
+A live run comes with #134.
+
+First run steps 1 to 4 of [the account section](#pad-c-accounts-per-environment).
+Then run `just padc-up <env>`.
+The recipe does these steps.
+
+1. It applies `pad-c/envs/<env>` and writes the kubeconfig.
+2. It runs `just padc-secrets <env>`.
+3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
+4. It waits until Flux, the secrets and each HelmRelease are ready.
+5. It runs `just padc-oidc <env>`, which comes with #131.
+6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, which comes with #117.
+
+The recipe stops when the hub plan has changes.
+Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
+You can run the recipe again after each failure.
+
+**Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
+The recipe does these steps.
+
+1. It checks the DNS key of the environment.
+2. It suspends the Flux Kustomizations `infra` and `apps`.
+3. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
+4. It waits until the load balancers and the DNS records are gone.
+5. It deletes the HelmReleases of external-dns.
+6. It deletes the volumes.
+7. It stops with an error, because `tofu destroy` through Atlantis comes with #133.
+
+After step 7, the cluster, the gateway and Postgres still run and cost money.
+Run `just padc-up <env>` to install SRDP again.
+The recipe keeps each value in Secret Manager.
+
+If path D runs in the environment, remove path D first.
+The recipe does not check this yet (#104).
 
 ## Pad C: managed PostgreSQL
 

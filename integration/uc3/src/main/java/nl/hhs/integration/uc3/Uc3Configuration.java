@@ -9,6 +9,7 @@ import java.time.Duration;
 import javax.sql.DataSource;
 import org.apache.camel.BindToRegistry;
 import org.apache.camel.CamelConfiguration;
+import org.apache.camel.CamelContext;
 import org.apache.camel.PropertyInject;
 import org.apache.camel.processor.idempotent.jdbc.JdbcMessageIdRepository;
 import org.postgresql.ds.PGSimpleDataSource;
@@ -19,6 +20,12 @@ public class Uc3Configuration implements CamelConfiguration {
   private static final String DATABASE_USER = "uc3";
   private static final String PROCESSOR_NAME = "uc3-hr-csv-delivery";
   private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
+
+  /** Adds the listener that registers the UC3 meters at 0 when the context has started. */
+  @Override
+  public void configure(CamelContext context) throws Exception {
+    context.addStartupListener(new Uc3Meters());
+  }
 
   @PropertyInject("uc3.db-url")
   private String databaseUrl;

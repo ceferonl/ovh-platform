@@ -158,7 +158,8 @@ services:
       api:
         condition: service_started
 
-  # Short-lived metrics of the gateway for the monitoring dashboard. It has no
+  # Short-lived metrics of the gateway and of uc3-camel for the monitoring
+  # dashboard. Prometheus reaches uc3-camel over the uc3-metrics network. It has no
   # read_only because Compose copies a secret with the source environment into
   # the container and refuses that on a read-only root. The image entrypoint is
   # prometheus, so command holds only the flags. It runs as 65532 and keeps its
@@ -184,6 +185,7 @@ services:
     networks:
       - monitoring
       - gravitee
+      - uc3-metrics
     depends_on:
       - gravitee-gateway
 
@@ -440,6 +442,10 @@ services:
   uc3-camel:
     <<: *uc3-camel
     container_name: srdp-uc3-camel
+    networks:
+      - integration
+      - uc3
+      - uc3-metrics
     environment:
       <<: *uc3-camel-env
       CAMEL_MAIN_ROUTESINCLUDEPATTERN: "classpath:routes/common.camel.yaml,classpath:routes/deliver.camel.yaml,classpath:routes/gold-event.camel.yaml"
@@ -490,6 +496,8 @@ networks:
     name: srdp-integration
   uc3:
     name: srdp-uc3
+  uc3-metrics:
+    name: srdp-uc3-metrics
 
 volumes:
   gravitee-db-data:

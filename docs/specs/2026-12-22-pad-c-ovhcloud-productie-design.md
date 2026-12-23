@@ -328,9 +328,11 @@ Een recept `just padc-down <env>` werkt in deze volgorde:
 3. Wachten tot OVHcloud de load balancers heeft vrijgegeven.
 4. `tofu destroy` op `envs/<env>` via Atlantis.
 
-`just padc-up <env>` draait de apply en direct daarna `just padc-secrets <env>`, en laat ESO daarna opnieuw synchroniseren *(uitkomst #229)*.
+`just padc-up <env>` draait de apply en direct daarna `just padc-secrets <env>` *(uitkomst #229)*.
 Na een herbouw staan de oude waarden in Secret Manager tot dat recept klaar is.
-Daarna wacht het op Flux en draait het OIDC-recept.
+Daarna wacht het op Flux, laat het ESO opnieuw synchroniseren en draait het OIDC-recept.
+De volledige volgorde van beide recepten staat in `docs/specs/2026-12-23-issue-134-padc-up-down-design.md`.
+external-dns gaat daar pas weg na stap 3, want het moet eerst de records opruimen.
 
 ## 7. Ingress en certificaten
 
