@@ -1,24 +1,31 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Silver layer of pad D: versions of the source rows from the Debezium change events."""
+"""Silver layer of pad D: versions of the source rows from the Debezium change events, and their assets."""
 
+import dagster as dg
 import polars as pl
 import polars.selectors as cs
 
-from etl.cdc import CDC_KEYS, CHANGE_ORDER, DELETE_OP, OP_COLUMN, TS_COLUMN
+from etl.cdc import CDC_KEYS, CHANGE_ORDER, DELETE_OP, OP_COLUMN, TS_COLUMN, cdc_bronze_key
 from etl.silver import (
     DELETED_AT_COLUMN,
+    DUCKLAKE_IO_MANAGER_KEY,
     EMPLOYMENT_REFERENCE_RULES,
     LOAD_COLUMNS,
     RULE_COLUMN,
+    SILVER_SCHEMA,
     SUPERSEDED_COLUMN,
     VALID_VERSION_ORDER,
+    SilverOutputs,
     SilverSplit,
+    as_outputs,
     clean_employment_rows,
     clean_organisations,
     clean_persons,
     employment_versions,
     first_failed_rule,
     latest_versions,
+    silver_in,
+    silver_outs,
     split_latest,
     with_reference_columns,
 )
@@ -32,6 +39,8 @@ SOURCE_SCHEMAS: dict[str, pl.Schema] = {
     "contract": CONTRACT_SCHEMA,
 }
 MICROSECONDS_PER_MILLISECOND = 1000
+LINKED_ENTITY = "employment_linked"
+UNLINKED_TABLE = "hr_employment_unlinked"
 RANK_COLUMN = "_rank"
 CHANGED_AT_COLUMN = "_changed_at"
 UTC = "UTC"
@@ -251,3 +260,62 @@ def link_employments(
         .select(employments.columns)
     )
     return SilverSplit(valid=valid, rejected=rejected)
+
+
+def _cdc_bronze_in(table: str) -> dg.AssetIn:
+    """Build the input of bronze table `hr_cdc_<table>`, loaded from DuckLake by the default IO manager."""
+    return dg.AssetIn(key=cdc_bronze_key(table), input_manager_key=DUCKLAKE_IO_MANAGER_KEY)
+
+
+@dg.multi_asset(name="cdc_silver_hr_person", outs=silver_outs("person"), ins={"changes": _cdc_bronze_in("employee")})
+def cdc_silver_hr_person(changes: pl.LazyFrame) -> SilverOutputs:
+    """Clean and validate the employee versions of pad D into `silver.hr_person`."""
+    return as_outputs(cdc_persons(changes.collect()))
+
+
+@dg.multi_asset(
+    name="cdc_silver_hr_organisation",
+    outs=silver_outs("organisation"),
+    ins={"changes": _cdc_bronze_in("organisation_unit"), "persons": silver_in("person")},
+)
+def cdc_silver_hr_organisation(changes: pl.LazyFrame, persons: pl.LazyFrame) -> SilverOutputs:
+    """Clean and validate the organisation unit versions of pad D into `silver.hr_organisation`."""
+    return as_outputs(cdc_organisations(changes.collect(), persons.collect()))
+
+
+@dg.multi_asset(
+    name="cdc_silver_hr_employment", outs=silver_outs("employment"), ins={"changes": _cdc_bronze_in("contract")}
+)
+def cdc_silver_hr_employment(changes: pl.LazyFrame) -> SilverOutputs:
+    """Clean and validate the contract versions of pad D on their own columns into `silver.hr_employment`."""
+    return as_outputs(cdc_employments(changes.collect()))
+
+
+@dg.multi_asset(
+    name="silver_hr_employment_links",
+    outs={
+        "valid": dg.AssetOut(key=[SILVER_SCHEMA, f"hr_{LINKED_ENTITY}"]),
+        "rejected": dg.AssetOut(key=[SILVER_SCHEMA, UNLINKED_TABLE]),
+    },
+    ins={
+        "changes": _cdc_bronze_in("contract"),
+        "employments": silver_in("employment"),
+        "persons": silver_in("person"),
+        "organisations": silver_in("organisation"),
+    },
+)
+def silver_hr_employment_links(
+    changes: pl.LazyFrame, employments: pl.LazyFrame, persons: pl.LazyFrame, organisations: pl.LazyFrame
+) -> SilverOutputs:
+    """Check the references of the valid contract versions of pad D into `silver.hr_employment_linked`."""
+    return as_outputs(
+        link_employments(changes.collect(), employments.collect(), persons.collect(), organisations.collect())
+    )
+
+
+CDC_SILVER_ASSETS: list[dg.AssetsDefinition] = [
+    cdc_silver_hr_person,
+    cdc_silver_hr_organisation,
+    cdc_silver_hr_employment,
+    silver_hr_employment_links,
+]

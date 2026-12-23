@@ -25,6 +25,7 @@ CDC_KEYS = {
     for layer in ("bronze", "silver")
     for table in ("organisation_unit", "employee", "contract")
 }
+LINK_KEYS = {dg.AssetKey(["silver", "hr_employment_linked"]), dg.AssetKey(["silver", "hr_employment_unlinked"])}
 
 
 def _load_defs() -> dg.Definitions:
@@ -95,12 +96,18 @@ def test_gold_ods_opts_out_of_default_io_manager(minimal_env):
     assert graph.get(dg.AssetKey("gold_ods")).io_manager_key == "gold_ods_postgres"
 
 
-def test_cdc_assets_come_with_the_broker(cdc_env):
-    """With HR_CDC_BOOTSTRAP_SERVERS set, the definitions also hold the bronze and silver CDC keys."""
+def test_pad_d_holds_its_own_route(cdc_env):
+    """With the broker the graph holds the CDC route and no bronze.hr_<table>."""
     defs = _load_defs()
-
     dg.Definitions.validate_loadable(defs)
-    assert (
-        set(defs.resolve_asset_graph().get_all_asset_keys())
-        == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS | CDC_KEYS
+    assert set(defs.resolve_asset_graph().get_all_asset_keys()) == (
+        CDC_KEYS | SILVER_KEYS | LINK_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS
     )
+
+
+def test_pad_d_gold_reads_linked(cdc_env):
+    """In pad D gold.hr_contract reads silver.hr_employment_linked."""
+    graph = _load_defs().resolve_asset_graph()
+    parents = graph.get(dg.AssetKey(["gold", "hr_contract"])).parent_keys
+    assert dg.AssetKey(["silver", "hr_employment_linked"]) in parents
+    assert dg.AssetKey(["silver", "hr_employment"]) not in parents
