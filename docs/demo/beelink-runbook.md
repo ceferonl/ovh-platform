@@ -164,10 +164,13 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 ## Pad D: monitoring van de API-gateway
 
 `docker-compose.pad-d.yml` bevat ook `srdp-prometheus` en `srdp-grafana`.
-Elke container heeft een geheugenlimiet van 256m.
+Prometheus heeft een geheugenlimiet van 256m en Grafana een van 384m.
 Prometheus bewaart de metrics van de gateway 24 uur, met een bovengrens van 256 MB aan schijf.
 Grafana draait op `https://<domein>/grafana/` achter de SRDP-login.
 Het dashboard `Pad D: API gateway` staat in `docs/demo/api-gateway.md`.
+`GRAFANA_ADMIN_PASSWORD` geldt alleen als Compose het volume `srdp-grafana-data` voor het eerst maakt.
+Grafana negeert daarna een nieuwe waarde.
+De eigen login van Grafana staat uit, dus het wachtwoord opent geen sessie.
 
 1. Controleer dat beide containers draaien.
 
@@ -194,8 +197,16 @@ De getallen komen uit `docker stats --no-stream`, na verkeer op beide API-versie
 
 De monitoring kost samen ongeveer 293 MiB extra.
 Dat is de som van Prometheus, Grafana en de toename van de gateway.
-Grafana gebruikt 96 procent van zijn limiet van 256m.
+Grafana had bij deze meting een limiet van 256m en gebruikte daarvan 96 procent.
 De cgroup van Grafana bereikte de limiet 430 keer, zonder dat de kernel Grafana stopte.
+
+Daarom heeft Grafana nu een limiet van 384m, met `GOMEMLIMIT` op 300MiB.
+Grafana slaat ook alerting, de nieuwsfeed, de preinstall van plugins en de check op plugin-updates over.
+De nieuwe limiet is gemeten op 2026-12-23 in een losse testcontainer op de Beelink, met dezelfde image, provisioning en instellingen.
+Na drie keer laden van het dashboard toonde `docker stats` 270,4 MiB, dat is 70 procent van 384m.
+De cgroup had 257 MiB anoniem geheugen en 45 MiB bestandscache, bereikte de limiet niet en gebruikte geen swap.
+Met dezelfde instellingen en een limiet van 256m was `memory.current` 252 MiB, met 37 MiB swap en 15 keer de limiet.
+De stack zelf is nog niet gemeten met de limiet van 384m.
 Controleer na een update van Grafana of `docker inspect srdp-grafana --format '{{.State.OOMKilled}}'` `false` toont.
 
 ## Pad A: Kafka-events
