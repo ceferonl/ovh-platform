@@ -544,13 +544,39 @@ padc-mesh-probe env:
 	echo "== 2. API /version through the mesh"
 	curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version" || status=1
 	echo
-	# A port counts as open when the SOCKS server grants the connection.
+	# Dial host:port through the SOCKS proxy. Sets dial_granted (yes or no) and dial_rc (curl exit code).
+	dial() {
+		local out
+		set +e
+		out="$(curl -sv --max-time 10 --socks5-hostname "$proxy" -o /dev/null "telnet://$1:$2" </dev/null 2>&1)"
+		dial_rc=$?
+		set -e
+		dial_granted=no
+		if grep -q 'SOCKS5 request granted' <<<"$out"; then dial_granted=yes; fi
+		dial_socks_reply=no
+		if grep -q 'SOCKS5 connect to .* failed' <<<"$out"; then dial_socks_reply=yes; fi
+	}
+	# Control: port 443 on the API host is allowed by the ACL, so the negative checks below mean something.
+	api_host="${server#https://}"
+	api_host="${api_host%%/*}"
+	dial "$api_host" 443
+	if [ "$dial_granted" != yes ]; then
+		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing" >&2
+		exit 1
+	fi
+	echo "control: $api_host:443 granted (expected)"
+	# Blocked means the SOCKS server refused (curl 7 with a SOCKS5 failure reply, or 97) or the dial timed out (28).
+	# Any other failure, such as a dead proxy, counts as an error.
 	port_blocked() {
-		if curl -sv --max-time 10 --socks5-hostname "$proxy" -o /dev/null "telnet://$1:$2" 2>&1 | grep -q 'SOCKS5 request granted'; then
+		dial "$1" "$2"
+		if [ "$dial_granted" = yes ]; then
 			echo "$1:$2 reachable (expected to fail)"
 			status=1
+		elif [ "$dial_rc" = 97 ] || [ "$dial_rc" = 28 ] || { [ "$dial_rc" = 7 ] && [ "$dial_socks_reply" = yes ]; }; then
+			echo "$1:$2 blocked (expected, curl exit $dial_rc)"
 		else
-			echo "$1:$2 blocked (expected)"
+			echo "$1:$2 error (curl exit $dial_rc, no SOCKS answer)" >&2
+			status=1
 		fi
 	}
 	echo "== 3. port 22 on the router subnet IP"

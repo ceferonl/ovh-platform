@@ -417,3 +417,25 @@ def test_env_roots_output_router_private_ip() -> None:
         outputs = (OVHCLOUD_DIR / "pad-c" / "envs" / env / "outputs.tf").read_text()
         assert 'output "mesh_router_private_ip"' in outputs
         assert "one(module.mesh_router[*].private_ip)" in outputs
+
+
+def test_probe_checks_open_path_before_blocked_ones() -> None:
+    """A granted control dial on the API port comes before every blocked check, and failure exits non-zero."""
+    shown = run_just("--show", "padc-mesh-probe")
+    control = shown.index('dial "$api_host" 443')
+    assert control < shown.index('port_blocked "$router_ip" 22')
+    assert control < shown.index('port_blocked "$node_ip" 10250')
+    assert control < shown.index('port_blocked "$mesh_ip" 22')
+    assert '"$dial_granted" != yes' in shown
+    assert re.search(r"control failed.*\n\s*exit 1", shown)
+    assert shown.rstrip().endswith('exit "$status"')
+
+
+def test_probe_blocked_needs_a_socks_answer() -> None:
+    """Only curl exit 97, 28 or 7 with a SOCKS5 failure reply counts as blocked, other failures are errors."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert '"$dial_rc" = 97' in shown
+    assert '"$dial_rc" = 28' in shown
+    assert '"$dial_rc" = 7' in shown
+    assert "SOCKS5 connect to .* failed" in shown
+    assert re.search(r"error \(curl exit.*\n\s*status=1", shown)
