@@ -23,6 +23,10 @@ locals {
 
   acls = { for r in local.acl_rules : "${r.username}/${r.topic}" => r }
 
-  # Outbound addresses of managed Kafka Connect, filled in by phase3.tf.
-  connect_egress = []
+  connect_plan   = "discovery"
+  connect_flavor = "b3-4"
+  vm_region      = "RBX-A"
+
+  # Outbound addresses of managed Kafka Connect: DNS of its endpoint plus measured extras.
+  connect_egress = var.phase3 ? sort(distinct(concat(data.dns_a_record_set.connect[0].addrs, var.connect_egress_extra))) : []
 }

@@ -46,6 +46,11 @@ variable "fallback_vm" {
   description = "Create the fallback VM that runs Kafka Connect."
   type        = bool
   default     = false
+
+  validation {
+    condition     = !var.fallback_vm || var.phase3
+    error_message = "fallback_vm needs phase3, because the VM allows the Connect egress addresses."
+  }
 }
 
 variable "connect_egress_extra" {

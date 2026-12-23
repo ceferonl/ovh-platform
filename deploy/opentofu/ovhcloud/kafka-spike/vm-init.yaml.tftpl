@@ -1,0 +1,18 @@
+#cloud-config
+package_update: true
+packages:
+  - docker.io
+  - ufw
+write_files:
+  - path: /root/source.sql
+    permissions: "0644"
+    content: |
+${indent(6, source_sql)}
+runcmd:
+  - ufw default deny incoming
+  - ufw allow from ${client_ip} to any port 22 proto tcp
+%{ for ip in connect_egress ~}
+  - ufw allow from ${ip} to any port 5432 proto tcp
+%{ endfor ~}
+  - ufw --force enable
+  - docker run -d --name hr --restart unless-stopped --network host -e POSTGRES_DB=hr -e POSTGRES_PASSWORD=${pg_password} -v /root/source.sql:/docker-entrypoint-initdb.d/source.sql:ro postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873 -c wal_level=logical -c listen_addresses=*

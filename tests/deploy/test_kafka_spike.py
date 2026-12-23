@@ -90,7 +90,7 @@ def test_spike_tofu_state_is_private() -> None:
 
 def test_kafka_spike_tofu_tests_pass() -> None:
     """Tofu test passes on the spike root and on its access root."""
-    for stack, passed in ((SPIKE_DIR, 5), (ACCESS_DIR, 1)):
+    for stack, passed in ((SPIKE_DIR, 12), (ACCESS_DIR, 1)):
         init = run_tofu(stack, "init", "-backend=false", "-input=false")
         assert init.returncode == 0, init.stderr
         result = run_tofu(stack, "test")
