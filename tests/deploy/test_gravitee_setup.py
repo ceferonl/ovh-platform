@@ -277,6 +277,39 @@ def test_old_version_needs_publish() -> None:
     assert not gs.needs_publish({**api, "apiVersion": "1"}, gs.V1)
 
 
+def test_portal_access_url_is_the_gateway() -> None:
+    """General information shows the gateway of the stack domain as Access URL."""
+    portal = gs.portal_settings("hhs.example")["portal"]
+    assert portal["entrypoint"] == "https://gateway.hhs.example"
+
+
+def test_portal_catalog_opens_all_apis() -> None:
+    """Without category mode the portal sends Explore APIs to the list of all APIs."""
+    portal = gs.portal_settings("hhs.example")["portal"]
+    assert portal["apis"]["categoryMode"] == {"enabled": False}
+
+
+def test_portal_keeps_registration_off() -> None:
+    """Nobody can create an account in the portal."""
+    portal = gs.portal_settings("hhs.example")["portal"]
+    assert portal["userCreation"] == {"enabled": False}
+
+
+def test_rerun_posts_the_same_settings() -> None:
+    """A second run of configure_portal sends the same body to the same path."""
+    calls: list[tuple[str, str, dict | None]] = []
+
+    class Recorder:
+        def call(self, method: str, path: str, body: dict | None = None) -> dict:
+            calls.append((method, path, body))
+            return {}
+
+    gs.configure_portal(Recorder(), "hhs.example")
+    gs.configure_portal(Recorder(), "hhs.example")
+    assert calls[0] == calls[1]
+    assert calls[0][:2] == ("POST", f"{gs.MGMT_V1}/settings")
+
+
 class FakeGravitee:
     """Records the calls of ensure_subscription and answers like the management API."""
 
@@ -316,7 +349,7 @@ def test_every_consumer_is_subscribed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gs, "ensure_plan", lambda _client, api_id, _plan: f"plan-{api_id}")
     monkeypatch.setattr(gs, "ensure_page", lambda *_args: None)
     monkeypatch.setattr(gs, "ensure_published", lambda *_args: None)
-    monkeypatch.setattr(gs, "disable_registration", lambda _client: None)
+    monkeypatch.setattr(gs, "configure_portal", lambda *_args: None)
     settings = gs.Settings(management_url="http://m", admin_password="x", spec_url="http://s", domain="srdp.localhost")  # noqa: S106
 
     gs.run(settings)

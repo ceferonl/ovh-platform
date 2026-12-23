@@ -20,11 +20,10 @@ mock_provider "kubernetes" {}
 override_module {
   target = module.network
   outputs = {
-    network_id              = "net-1"
-    subnet_id               = "subnet-1"
-    gateway_ip              = "198.51.100.1"
-    subnet_cidr             = "10.10.0.0/20"
-    integration_subnet_cidr = "10.10.16.0/20"
+    network_id  = "net-1"
+    subnet_id   = "subnet-1"
+    gateway_ip  = "198.51.100.1"
+    subnet_cidr = "10.10.0.0/20"
   }
 }
 

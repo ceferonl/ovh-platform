@@ -143,6 +143,25 @@ def read_env_key(path: Path, key: str) -> str | None:
     return env_value(path.read_text(encoding="utf-8"), key)
 
 
+def project_id_or_env_file(value: str) -> str:
+    """Give the project ID, or read it from the Compose env file when the value is empty.
+
+    Args:
+        value: The project ID from the environment.
+
+    Returns:
+        The project ID.
+
+    Raises:
+        ValueError: The value is empty and the env file has no project ID.
+    """
+    found = value or read_env_key(ENV_FILE_PATH, PROJECT_ID_KEY)
+    if not found:
+        msg = f"{PROJECT_ID_KEY} is not set and {ENV_FILE_PATH} has no {PROJECT_ID_KEY} line"
+        raise ValueError(msg)
+    return found
+
+
 class DemoSettings(BaseSettings):
     """Settings of the demo-script run, read from the environment.
 
@@ -165,11 +184,7 @@ class DemoSettings(BaseSettings):
     @classmethod
     def _project_id_from_env_file(cls, value: str) -> str:
         """Use the project ID of the Compose env file when the variable is empty."""
-        found = value or read_env_key(ENV_FILE_PATH, PROJECT_ID_KEY)
-        if not found:
-            msg = f"{PROJECT_ID_KEY} is not set and {ENV_FILE_PATH} has no {PROJECT_ID_KEY} line"
-            raise ValueError(msg)
-        return found
+        return project_id_or_env_file(value)
 
     @property
     def api_url(self) -> str:

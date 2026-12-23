@@ -9,12 +9,13 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import CHART_DIR, PADC_FILES, PADC_SCALARS, find, render
+from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, find, render
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
 PAD_C_PROD_PATH = "clusters/ovhcloud/prod"
 PADC_ENVS = ("dev", "stage", "prod")
+PRIVATE_CLASS = "srdp-traefik-private"
 OKMS_SERVER = "https://eu-west-rbx.okms.ovh.net"
 PAD_C_PROD_FILES = {
     "deploy/opentofu/ovhcloud/pad-c/envs/prod/main.tf",
@@ -334,6 +335,48 @@ def test_leaf_zitadel_route_target(env: str, tmp_path: Path) -> None:
     assert target in hosts
 
 
+def ingress_hosts(manifest: dict) -> list[str]:
+    """Return the hosts of the rules of an Ingress."""
+    return [rule["host"] for rule in manifest["spec"]["rules"]]
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_public_ingress_filter(env: str, tmp_path: Path) -> None:
+    """The public Traefik reads only Ingresses of class srdp-traefik."""
+    args = traefik_args(render_leaf(env, tmp_path))
+    assert "--providers.kubernetesingress.ingressClass=srdp-traefik" in args
+    assert "--providers.kubernetescrd.ingressClass=srdp-traefik" in args
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_public_class_not_default(env: str, tmp_path: Path) -> None:
+    """The IngressClass srdp-traefik is not the default of the cluster."""
+    ingress_class = find(render_leaf(env, tmp_path), "IngressClass", "srdp-traefik")
+    annotations = ingress_class["metadata"].get("annotations", {})
+    assert annotations.get("ingressclass.kubernetes.io/is-default-class") == "false"
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_zitadel_route_class(env: str, tmp_path: Path) -> None:
+    """The Zitadel IngressRoute of each leaf carries the class annotation srdp-traefik."""
+    route = find(render_leaf(env, tmp_path), "IngressRoute", "zitadel-ingressroute")
+    assert route["metadata"]["annotations"][CLASS_ANNOTATION] == "srdp-traefik"
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_chart_ops_routes_private(env: str, tmp_path: Path) -> None:
+    """An ops host is served only with class srdp-traefik-private, and every IngressRoute has a class."""
+    manifests_ = render_leaf(env, tmp_path)
+    ops = f".ops.{env}.{DOMAIN_ROOT}"
+    for m in manifests_:
+        if m["kind"] == "Ingress" and any(h.endswith(ops) for h in ingress_hosts(m)):
+            assert m["spec"]["ingressClassName"] == PRIVATE_CLASS
+        if m["kind"] == "IngressRoute":
+            annotation = m["metadata"].get("annotations", {}).get(CLASS_ANNOTATION)
+            assert annotation
+            assert ops not in json.dumps(m["spec"]) or annotation == PRIVATE_CLASS
+
+
 class StrictLoader(yaml.SafeLoader):
     """A YAML loader that rejects a duplicate mapping key."""
 
@@ -391,6 +434,7 @@ def test_leaf_render_has_unique_keys(env: str, tmp_path: Path) -> None:
 TRAEFIK_NODE_PORTS = {"web": 30080, "websecure": 30443}
 FLOATING_IP = "192.0.2.10"
 SUBNET_CIDR = "10.99.0.0/20"
+OPS_LB_IP = "10.99.15.254"
 FAKE_CHART_VALUES = {
     "postgres-host": "pg.example.internal",
     "postgres-port": "25432",
@@ -399,6 +443,7 @@ FAKE_CHART_VALUES = {
     "ducklake-bucket": "lake-example",
     "public-ip": FLOATING_IP,
     "subnet-cidr": SUBNET_CIDR,
+    "ops-lb-ip": OPS_LB_IP,
 }
 
 
@@ -691,7 +736,7 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_allowlist_opens_no_private_range(leaf: str) -> None:
-    """Only ${DATA_SUBNET_CIDR} on ${POSTGRES_PORT} is private; 0.0.0.0/0 excepts the private ranges."""
+    """Only ${DATA_SUBNET_CIDR} on ${POSTGRES_PORT:=0} is private; 0.0.0.0/0 excepts the private ranges."""
     rules = [(p, r) for p in egress_policies(leaf) for r in p["spec"].get("egress", [])]
     assert rules
     for _, rule in rules:
@@ -704,7 +749,37 @@ def test_allowlist_opens_no_private_range(leaf: str) -> None:
                 assert sorted(block["except"]) == sorted(PRIVATE_RANGES)
             else:
                 assert block["cidr"] == DATA_CIDR
-                assert rule["ports"] == [{"protocol": "TCP", "port": "${POSTGRES_PORT}"}]
+                assert rule["ports"] == [{"protocol": "TCP", "port": "${POSTGRES_PORT:=0}"}]
+
+
+SUBSTITUTION = re.compile(r"\$\{(\w+)(?::=([^}]*))?\}")
+
+
+def flux_substitute(text: str, values: dict[str, str]) -> str:
+    """Replace ${NAME} and ${NAME:=default} like Flux postBuild without strict mode.
+
+    Args:
+        text: Manifest text with variables.
+        values: Variable values by name.
+
+    Returns:
+        The text, where a missing ${NAME} is empty and a missing ${NAME:=default} is the default.
+    """
+    return SUBSTITUTION.sub(lambda m: values.get(m.group(1), m.group(2) or ""), text)
+
+
+@pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
+def test_postgres_port_missing_opens_no_port(leaf: str) -> None:
+    """Without POSTGRES_PORT the port is invalid, so the API server rejects allow-postgres."""
+    values = {"DATA_SUBNET_CIDR": "10.0.1.0/24", "INTEGRATION_SUBNET_CIDR": "10.0.2.0/24"}
+    text = flux_substitute(kustomize_build(ovhcloud(leaf)), values)
+    policy = next(
+        d for d in yaml.safe_load_all(text) if isinstance(d, dict) and d["metadata"]["name"] == "allow-postgres"
+    )
+    ports = [port["port"] for rule in policy["spec"]["egress"] for port in rule["ports"]]
+    assert len(ports) == 1
+    assert isinstance(ports[0], int)
+    assert ports[0] not in range(1, 65536)
 
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
@@ -767,3 +842,261 @@ def test_no_remote_property_holds_a_dot(leaf: str) -> None:
     ]
     assert refs
     assert not [r for r in refs if "." in r["property"]]
+
+
+TRAEFIK_PRIVATE = GITOPS / "srdp/ovhcloud/traefik-private"
+PRIVATE_NAMESPACE = "traefik-private"
+PRIVATE_VALUES_NAME = "srdp-traefik-private-values"
+PRIVATE_DNS_NAME = "srdp-traefik-private-dns"
+INTERNAL_LB_ANNOTATION = "service.beta.kubernetes.io/openstack-internal-load-balancer"
+TRAEFIK_UID = 65532
+
+
+def private_docs() -> list[dict]:
+    """Return every document of the traefik-private build."""
+    return built_documents(TRAEFIK_PRIVATE)
+
+
+def private_release() -> dict:
+    """Return the HelmRelease srdp-traefik-private of the traefik-private build."""
+    return next(
+        d for d in private_docs() if d["kind"] == "HelmRelease" and d["metadata"]["name"] == "srdp-traefik-private"
+    )
+
+
+def render_private_traefik(tmp_path: Path) -> list[dict]:
+    """Render the Traefik subchart with the values that helm-controller gives srdp-traefik-private."""
+    release = private_release()
+    values: dict = {}
+    for ref in release["spec"]["valuesFrom"]:
+        assert ref["name"] == PRIVATE_VALUES_NAME
+        set_path(values, ref["targetPath"], FAKE_CHART_VALUES[ref["valuesKey"]])
+    values_file = tmp_path / "private-traefik-values.yaml"
+    values_file.write_text(json.dumps(merge_values(values, release["spec"]["values"])))
+    chart = CHART_DIR / "charts/traefik-37.4.0.tgz"
+    args = [
+        "helm",
+        "template",
+        "srdp-traefik-private",
+        str(chart),
+        "--namespace",
+        PRIVATE_NAMESPACE,
+        "-f",
+        str(values_file),
+    ]
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
+    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+
+def private_pod_spec(manifests_: list[dict]) -> dict:
+    """Return the pod spec of the rendered private Traefik Deployment."""
+    return find(manifests_, "Deployment", "srdp-traefik-private")["spec"]["template"]["spec"]
+
+
+def test_private_traefik_pins_subchart() -> None:
+    """The private Traefik uses the chart version and image of the SRDP subchart."""
+    chart = yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())
+    (dependency,) = [d for d in chart["dependencies"] if d["name"] == "traefik"]
+    subchart_tag = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["traefik"]["image"]["tag"]
+    spec = private_release()["spec"]
+    assert spec["chart"]["spec"]["version"] == dependency["version"]
+    assert spec["values"]["image"]["tag"] == subchart_tag
+
+
+def test_private_traefik_ingress_class(tmp_path: Path) -> None:
+    """The private Traefik owns the default IngressClass srdp-traefik-private and filters on it."""
+    manifests_ = render_private_traefik(tmp_path)
+    ingress_class = find(manifests_, "IngressClass", PRIVATE_CLASS)
+    assert ingress_class["metadata"]["annotations"]["ingressclass.kubernetes.io/is-default-class"] == "true"
+    (container,) = private_pod_spec(manifests_)["containers"]
+    assert f"--providers.kubernetesingress.ingressClass={PRIVATE_CLASS}" in container["args"]
+    assert f"--providers.kubernetescrd.ingressClass={PRIVATE_CLASS}" in container["args"]
+
+
+def test_private_traefik_private_lb(tmp_path: Path) -> None:
+    """The rendered Service is a private load balancer on the fixed IP, open to the pad C subnet only."""
+    service = find(render_private_traefik(tmp_path), "Service", "srdp-traefik-private")
+    assert service["spec"]["type"] == "LoadBalancer"
+    assert service["metadata"]["annotations"][INTERNAL_LB_ANNOTATION] == "true"
+    assert service["spec"]["loadBalancerIP"] == OPS_LB_IP
+    assert service["spec"]["loadBalancerSourceRanges"] == [SUBNET_CIDR]
+    spec = private_release()["spec"]
+    assert {(r["kind"], r["name"], r["valuesKey"]) for r in spec["valuesFrom"]} == {
+        ("Secret", PRIVATE_VALUES_NAME, "ops-lb-ip"),
+        ("Secret", PRIVATE_VALUES_NAME, "subnet-cidr"),
+    }
+    assert "loadBalancerIP" not in spec["values"]["service"].get("spec", {})
+    assert "loadBalancerSourceRanges" not in spec["values"]["service"]
+
+
+def test_private_traefik_acme_volume(tmp_path: Path) -> None:
+    """The rendered Deployment can write acme.json and never runs two pods on the RWO volume."""
+    manifests_ = render_private_traefik(tmp_path)
+    pod = private_pod_spec(manifests_)
+    context = pod["securityContext"]
+    assert context["fsGroup"] == context["runAsUser"] == context["runAsGroup"] == TRAEFIK_UID
+    assert context["runAsNonRoot"] is True
+    (init,) = [c for c in pod["initContainers"] if c["name"] == "fix-acme-perms"]
+    assert "chmod 600 /data/acme.json" in " ".join(init["command"])
+    assert [m["name"] for m in init["volumeMounts"]] == ["data"]
+    deployment = find(manifests_, "Deployment", "srdp-traefik-private")
+    assert deployment["spec"]["strategy"]["rollingUpdate"] == {"maxUnavailable": 1, "maxSurge": 0}
+    assert [m for m in manifests_ if m["kind"] == "PersistentVolumeClaim"]
+
+
+def test_private_traefik_after_srdp() -> None:
+    """The release waits for srdp and skips the Traefik CRDs that srdp installs."""
+    spec = private_release()["spec"]
+    assert spec["dependsOn"] == [{"name": "srdp", "namespace": "srdp"}]
+    assert spec["install"]["crds"] == "Skip"
+    assert spec["upgrade"]["crds"] == "Skip"
+
+
+def test_private_traefik_dns_challenge() -> None:
+    """The resolver le-dns uses DNS-01 with the OVH key from an ExternalSecret."""
+    values = private_release()["spec"]["values"]
+    assert values["certificatesResolvers"]["le-dns"]["acme"]["dnsChallenge"]["provider"] == "ovh"
+    env = {e["name"]: e for e in values["env"]}
+    assert env["OVH_ENDPOINT"]["value"] == "ovh-eu"
+    assert env["OVH_CLIENT_ID"]["valueFrom"]["secretKeyRef"] == {"name": PRIVATE_DNS_NAME, "key": "client-id"}
+    assert env["OVH_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"] == {"name": PRIVATE_DNS_NAME, "key": "client-secret"}
+    secrets = {
+        d["metadata"]["name"]: d
+        for d in private_docs()
+        if d["kind"] == "ExternalSecret" and d["metadata"]["namespace"] == PRIVATE_NAMESPACE
+    }
+    assert secrets[PRIVATE_DNS_NAME]["spec"]["dataFrom"] == [{"extract": {"key": "srdp/srdp-external-dns"}}]
+    assert secrets[PRIVATE_VALUES_NAME]["spec"]["dataFrom"] == [{"extract": {"key": "srdp/srdp-chart-values"}}]
+
+
+OPS_PLACEHOLDER = "example.invalid"
+OAUTH_ERRORS_AND_AUTH = "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd"
+MIDDLEWARES_KEY = "traefik.ingress.kubernetes.io/router.middlewares"
+
+
+def ops_build(env: str) -> list[dict]:
+    """Return every document of the ops build of a leaf."""
+    return built_documents(GITOPS / f"clusters/ovhcloud/{env}/apps/ops")
+
+
+def ops_ingresses(env: str) -> dict[str, dict]:
+    """Return the Ingresses of the ops build of a leaf by name."""
+    return {d["metadata"]["name"]: d for d in ops_build(env) if d["kind"] == "Ingress"}
+
+
+def selects(selector: dict, labels: dict) -> bool:
+    """Return True when every matchLabels pair of the selector is in the labels."""
+    return all(labels.get(key) == value for key, value in selector["matchLabels"].items())
+
+
+def ingress_paths(manifest: dict) -> list[tuple[str, str, str, int]]:
+    """Return the (host, path, service, port) tuples of an Ingress."""
+    return [
+        (rule["host"], path["path"], path["backend"]["service"]["name"], path["backend"]["service"]["port"]["number"])
+        for rule in manifest["spec"]["rules"]
+        for path in rule["http"]["paths"]
+    ]
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_ops_routes_are_private(env: str) -> None:
+    """Every Ingress in the ops build has class srdp-traefik-private and a host of its leaf."""
+    ingresses = ops_ingresses(env)
+    assert ingresses
+    for ingress in ingresses.values():
+        assert ingress["spec"]["ingressClassName"] == PRIVATE_CLASS
+        assert all(host.endswith(f".ops.{env}.{DOMAIN_ROOT}") for host in ingress_hosts(ingress))
+    assert OPS_PLACEHOLDER not in yaml.safe_dump(ops_build(env))
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_dagster_ops_route(env: str) -> None:
+    """dagster.ops.<domain> goes to the read-write webserver behind the login."""
+    host = f"dagster.ops.{env}.{DOMAIN_ROOT}"
+    ingresses = ops_ingresses(env)
+    expected = {
+        "dagster-ops-ingress": ("/", OAUTH_ERRORS_AND_AUTH),
+        "dagster-ops-graphql-ingress": ("/graphql", "srdp-oauth-auth@kubernetescrd"),
+    }
+    for name, (path, middlewares) in expected.items():
+        ingress = ingresses[name]
+        annotations = ingress["metadata"]["annotations"]
+        assert ingress_paths(ingress) == [(host, path, "srdp-dagster-webserver", 80)]
+        assert annotations[MIDDLEWARES_KEY] == middlewares
+        assert annotations["traefik.ingress.kubernetes.io/router.tls.certresolver"] == "le-dns"
+        assert annotations["traefik.ingress.kubernetes.io/router.tls.domains.0.main"] == f"*.ops.{env}.{DOMAIN_ROOT}"
+        assert annotations["traefik.ingress.kubernetes.io/router.entrypoints"] == "websecure"
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_ops_oauth2_route(env: str) -> None:
+    """The /oauth2 route of dagster.ops goes to oauth2-proxy without forward-auth."""
+    ingresses = ops_ingresses(env)
+    auth = ingresses["dagster-ops-auth-ingress"]
+    assert ingress_paths(auth) == [(f"dagster.ops.{env}.{DOMAIN_ROOT}", "/oauth2", "srdp-oauth2-proxy", 80)]
+    assert MIDDLEWARES_KEY not in auth["metadata"].get("annotations", {})
+    assert auth["metadata"]["labels"]["srdp-oauth2-callback"] == "true"
+    others = [i for name, i in ingresses.items() if name != "dagster-ops-auth-ingress"]
+    assert all(path != "/oauth2" for i in others for _, path, _, _ in ingress_paths(i))
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_rw_dagster_policy(env: str, tmp_path: Path) -> None:
+    """Only the private Traefik reaches the read-write Dagster, and the read-only one stays open."""
+    policy = find(ops_build(env), "NetworkPolicy", "dagster-webserver-read-write")
+    chart = render_leaf(env, tmp_path)
+    rw = find(chart, "Deployment", "srdp-dagster-webserver")["spec"]["template"]["metadata"]["labels"]
+    ro = find(chart, "Deployment", "srdp-dagster-webserver-read-only")["spec"]["template"]["metadata"]["labels"]
+    assert policy["metadata"]["namespace"] == "srdp"
+    assert selects(policy["spec"]["podSelector"], rw)
+    assert not selects(policy["spec"]["podSelector"], ro)
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    (rule,) = policy["spec"]["ingress"]
+    assert rule["from"] == [
+        {
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": PRIVATE_NAMESPACE}},
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}},
+        }
+    ]
+    assert "ports" not in rule
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_policy_source_matches_traefik_pods(env: str, tmp_path: Path) -> None:
+    """The policy source selector matches the pod labels of the rendered private Traefik."""
+    policy = find(ops_build(env), "NetworkPolicy", "dagster-webserver-read-write")
+    deployment = next(d for d in render_private_traefik(tmp_path) if d["kind"] == "Deployment")
+    labels = deployment["spec"]["template"]["metadata"]["labels"]
+    assert selects(policy["spec"]["ingress"][0]["from"][0]["podSelector"], labels)
+
+
+def private_traefik_container(tmp_path: Path) -> dict:
+    """Return the Traefik container of the rendered private Traefik Deployment."""
+    deployment = next(d for d in render_private_traefik(tmp_path) if d["kind"] == "Deployment")
+    return deployment["spec"]["template"]["spec"]["containers"][0]
+
+
+def test_private_traefik_resolver_args(tmp_path: Path) -> None:
+    """The render gives le-dns the OVH DNS-01 provider and the ACME store on the volume."""
+    args = private_traefik_container(tmp_path)["args"]
+    assert "--certificatesresolvers.le-dns.acme.dnsChallenge.provider=ovh" in args
+    assert "--certificatesresolvers.le-dns.acme.storage=/data/acme.json" in args
+
+
+def test_private_traefik_ovh_env(tmp_path: Path) -> None:
+    """The render sets the three OVH variables on the Traefik container."""
+    names = {e["name"] for e in private_traefik_container(tmp_path)["env"]}
+    assert {"OVH_ENDPOINT", "OVH_CLIENT_ID", "OVH_CLIENT_SECRET"} <= names
+
+
+# #236 removes this test when it adds the ops layer to the leaf.
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_apps_without_ops(env: str) -> None:
+    """Until #236 the apps build of a leaf holds no part of the ops layer."""
+    for doc in built_documents(GITOPS / f"clusters/ovhcloud/{env}/apps"):
+        name = doc["metadata"]["name"]
+        assert doc["metadata"].get("namespace") != PRIVATE_NAMESPACE
+        assert not (doc["kind"] == "HelmRelease" and name == "srdp-traefik-private")
+        assert doc["kind"] != "NetworkPolicy"
+        assert doc["kind"] != "Ingress"

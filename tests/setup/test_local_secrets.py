@@ -823,11 +823,25 @@ def test_hhs_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: pyt
     kind = _KindHhs(monkeypatch, None)
     accounts = tmp_path / "hhs-padc-dev-accounts"
 
-    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts)
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, None)
 
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
     assert kind.applied[0]["data"] == {"project-id": "p1"}
     assert "secret" not in str(kind.applied[0]).lower().replace("srdp-hhs-oeapi", "")
+
+
+def test_hhs_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A known Entra user gets hr-reader through the shared step, and a rerun writes nothing."""
+    kind = _KindHhs(monkeypatch, None)
+    kind.zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
+    accounts = tmp_path / "hhs-padc-dev-accounts"
+
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    assert kind.zitadel.grants["e1"] == ["hr-reader"]
+
+    kind.zitadel.writes.clear()
+    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    assert kind.zitadel.writes == []
 
 
 OM_ROUTES = (
@@ -986,3 +1000,74 @@ def test_om_cli_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     assert (tmp_path / ".config/srdp-hhs/openmetadata.secrets").exists()
     assert not (work / "~").exists()
+
+
+def test_zitadel_admin_api_uses_admin_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The admin caller targets the admin/v1 service on auth.<domain>."""
+    seen: list[tuple[str, str, str]] = []
+
+    def fake_api(base: str, token: str, service: str) -> str:
+        seen.append((base, token, service))
+        return "caller"
+
+    monkeypatch.setattr(local_secrets, "_zitadel_api", fake_api)
+    assert local_secrets.zitadel_admin_api("dev.example", "pat") == "caller"
+    assert seen == [("https://auth.dev.example", "pat", "admin/v1")]
+
+
+def _ingress_json(*hosts: str) -> str:
+    return json.dumps({"spec": {"rules": [{"host": host} for host in hosts]}})
+
+
+def _fake_gated_kubectl(monkeypatch: pytest.MonkeyPatch, labelled: list[str]) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str, **_kwargs: str) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if "--selector" in args:
+            items = [{"spec": {"rules": [{"host": host}]}} for host in labelled]
+            out = json.dumps({"items": items})
+        else:
+            out = _ingress_json("auth.dev.example.test", "dagster.dev.example.test")
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(local_secrets, "_kubectl", fake)
+    return calls
+
+
+def test_gated_hosts_adds_labelled_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """gated_hosts also returns the hosts of every Ingress with the label srdp-oauth2-callback."""
+    calls = _fake_gated_kubectl(monkeypatch, ["dagster.ops.dev.example.test"])
+
+    hosts = local_secrets.gated_hosts("srdp")
+
+    assert hosts == ["auth.dev.example.test", "dagster.dev.example.test", "dagster.ops.dev.example.test"]
+    assert any("srdp-oauth2-callback=true" in call for call in calls)
+
+
+def test_gated_hosts_without_labelled_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a labelled Ingress gated_hosts returns only the hosts of auth-routes-ingress."""
+    _fake_gated_kubectl(monkeypatch, [])
+
+    assert local_secrets.gated_hosts("srdp") == ["auth.dev.example.test", "dagster.dev.example.test"]
+
+
+def test_gated_hosts_skips_duplicate_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A labelled Ingress on a host that auth-routes-ingress already has adds no second entry."""
+    _fake_gated_kubectl(monkeypatch, ["dagster.dev.example.test"])
+
+    assert local_secrets.gated_hosts("srdp") == ["auth.dev.example.test", "dagster.dev.example.test"]
+
+
+def test_gated_hosts_raises_on_selector_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing kubectl call for the labelled Ingresses raises RuntimeError with its stderr."""
+
+    def fake(*args: str, **_kwargs: str) -> subprocess.CompletedProcess[str]:
+        if "--selector" in args:
+            return subprocess.CompletedProcess(args, 1, "", "boom\n")
+        return subprocess.CompletedProcess(args, 0, _ingress_json("a.example.test"), "")
+
+    monkeypatch.setattr(local_secrets, "_kubectl", fake)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        local_secrets.gated_hosts("srdp")

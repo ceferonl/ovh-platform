@@ -198,6 +198,107 @@ run "state_policy_locks_only_tflock" {
   }
 }
 
+run "demo_policies_for_dev" {
+  variables {
+    integration_service_name = "demo-project"
+  }
+
+  assert {
+    condition = (
+      ovh_iam_policy.apply_integration[0].resources == toset(["urn:v1:eu:resource:publicCloudProject:demo-project"])
+      && ovh_iam_policy.apply_integration[0].identities == toset([ovh_me_api_oauth2_client.apply.identity])
+      && ovh_iam_policy.apply_integration[0].allow == toset([
+        "publicCloudProject:apiovh:network/create",
+        "publicCloudProject:apiovh:network/get",
+        "publicCloudProject:apiovh:network/edit",
+        "publicCloudProject:apiovh:network/delete",
+        "publicCloudProject:apiovh:network/subnet/create",
+        "publicCloudProject:apiovh:network/subnet/get",
+        "publicCloudProject:apiovh:network/subnet/edit",
+        "publicCloudProject:apiovh:network/subnet/delete",
+        "publicCloudProject:apiovh:gateway/create",
+        "publicCloudProject:apiovh:gateway/get",
+        "publicCloudProject:apiovh:gateway/edit",
+        "publicCloudProject:apiovh:gateway/delete",
+        "publicCloudProject:apiovh:kube/create",
+        "publicCloudProject:apiovh:kube/get",
+        "publicCloudProject:apiovh:kube/edit",
+        "publicCloudProject:apiovh:kube/delete",
+        "publicCloudProject:apiovh:kube/kubeconfig/create",
+        "publicCloudProject:apiovh:kube/update",
+        "publicCloudProject:apiovh:kube/customization/edit",
+        "publicCloudProject:apiovh:kube/updateLoadBalancersSubnetId",
+        "publicCloudProject:apiovh:kube/nodepool/create",
+        "publicCloudProject:apiovh:kube/nodepool/get",
+        "publicCloudProject:apiovh:kube/nodepool/edit",
+        "publicCloudProject:apiovh:kube/nodepool/delete",
+        "publicCloudProject:apiovh:kube/ipRestrictions/get",
+        "publicCloudProject:apiovh:kube/ipRestrictions/edit",
+      ])
+      && ovh_iam_policy.apply_integration[0].permissions_groups == null
+    )
+    error_message = "The apply account may only change the network, gateway and integration cluster in srdp-hhs-demo."
+  }
+
+  assert {
+    condition = (
+      !contains(ovh_iam_policy.apply_integration[0].allow, "publicCloudProject:apiovh:*")
+      && !anytrue([for action in ovh_iam_policy.apply_integration[0].allow : startswith(action, "vrack:")])
+    )
+    error_message = "The apply policy in srdp-hhs-demo must hold no project wildcard and no vRack action."
+  }
+
+  assert {
+    condition = (
+      ovh_iam_policy.plan_integration[0].resources == toset(["urn:v1:eu:resource:publicCloudProject:demo-project"])
+      && ovh_iam_policy.plan_integration[0].identities == toset([ovh_me_api_oauth2_client.plan.identity])
+      && ovh_iam_policy.plan_integration[0].permissions_groups == toset(["urn:v1:eu:permissionsGroup:ovh:globalReadOnly"])
+      && ovh_iam_policy.plan_integration[0].allow == toset(["publicCloudProject:apiovh:kube/kubeconfig/create"])
+    )
+    error_message = "The plan account may only read srdp-hhs-demo and fetch the kubeconfig of the integration cluster."
+  }
+
+  assert {
+    condition = (
+      !contains(ovh_iam_policy.plan.resources, "urn:v1:eu:resource:publicCloudProject:demo-project")
+      && !contains(ovh_iam_policy.apply.resources, "urn:v1:eu:resource:publicCloudProject:demo-project")
+    )
+    error_message = "The policies of the dev project must not cover srdp-hhs-demo."
+  }
+}
+
+run "no_demo_policy_without_project" {
+  variables {
+    env = "stage"
+  }
+
+  assert {
+    condition     = length(ovh_iam_policy.apply_integration) == 0 && length(ovh_iam_policy.plan_integration) == 0
+    error_message = "Without integration_service_name the root makes no policy for a second project."
+  }
+}
+
+run "demo_project_only_for_dev" {
+  command = plan
+
+  variables {
+    env                      = "prod"
+    integration_service_name = "x"
+  }
+
+  expect_failures = [var.integration_service_name]
+}
+
+run "demo_project_not_empty" {
+  command = plan
+
+  variables {
+    integration_service_name = ""
+  }
+
+  expect_failures = [var.integration_service_name]
+}
+
 run "env_must_be_known" {
   command = plan
 

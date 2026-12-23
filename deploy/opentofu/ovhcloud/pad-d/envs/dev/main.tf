@@ -36,20 +36,28 @@ provider "kubernetes" {
   cluster_ca_certificate = base64decode(local.kube.cluster_ca_certificate)
 }
 
-# The second subnet in the private network of pad C. The gateway IP is the first host address.
-resource "ovh_cloud_network_private_vrack_subnet" "integration" {
-  service_name = var.service_name
+# The network of srdp-hhs-demo on VLAN 10 of the vRack of dev (ADR 0023). The subnet has the CIDR of dev and a pool that dev does not hand out.
+resource "ovh_cloud_network_private_vrack" "integration" {
+  service_name = var.integration_service_name
   region       = local.padc.region
-  network_id   = local.padc.network_id
   name         = "${local.name}-integration"
-  cidr         = local.padc.integration_subnet_cidr
-  dhcp_enabled = true
-  gateway_ip   = cidrhost(local.padc.integration_subnet_cidr, 1)
+  vlan_id      = local.padc.vlan_id
+}
+
+resource "ovh_cloud_network_private_vrack_subnet" "integration" {
+  service_name     = var.integration_service_name
+  region           = local.padc.region
+  network_id       = ovh_cloud_network_private_vrack.integration.id
+  name             = "${local.name}-integration"
+  cidr             = local.padc.subnet_cidr
+  dhcp_enabled     = true
+  gateway_ip       = local.padc.integration_gateway_ip
+  allocation_pools = [local.padc.integration_pool]
 }
 
 # NAT and an own outbound IP, separate from the gateway of pad C.
 resource "ovh_cloud_gateway" "integration" {
-  service_name = var.service_name
+  service_name = var.integration_service_name
   region       = local.padc.region
   name         = "${local.name}-integration"
   subnet_ids   = [ovh_cloud_network_private_vrack_subnet.integration.id]
@@ -63,11 +71,11 @@ resource "ovh_cloud_gateway" "integration" {
 module "cluster" {
   source = "../../../pad-c/modules/cluster"
 
-  service_name = var.service_name
+  service_name = var.integration_service_name
   region       = local.padc.region
   name         = "${local.name}-integration"
   kube_version = local.padc.kubernetes_version
-  network_id   = local.padc.network_id
+  network_id   = ovh_cloud_network_private_vrack.integration.id
   subnet_id    = ovh_cloud_network_private_vrack_subnet.integration.id
   api_allowed_cidrs = compact([
     "${data.terraform_remote_state.padc.outputs.gateway_ip}/32",
@@ -113,7 +121,7 @@ resource "ovh_okms_secret" "network" {
   version = {
     data = jsonencode({
       "data-subnet-cidr"        = local.padc.subnet_cidr
-      "integration-subnet-cidr" = local.padc.integration_subnet_cidr
+      "integration-subnet-cidr" = local.padc.integration_range
       "postgres-port"           = tostring(local.padc.postgres_port)
     })
   }

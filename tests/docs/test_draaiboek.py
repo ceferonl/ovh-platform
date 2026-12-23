@@ -407,6 +407,32 @@ def test_monitoring_shows_uc3_panels() -> None:
     assert "`UC3 dead letters`" in seen
 
 
+def test_replay_output_in_sb4() -> None:
+    """SB-4 names the outcome lines that hhs-uc3-replay prints."""
+    seen = _step("SB-4")["Wat de kijker ziet"]
+    assert "`INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows`" in seen
+    assert "`INFO uc3-report - reported hhs-hr-medewerkers-<run_id>.csv" in seen
+    assert "exit code 0" in seen
+
+
+def _agent_lines() -> list[str]:
+    """Return the lines of the SB block that state a rule for a run by an agent."""
+    section = _subsection("De stappen", "Servicebus (SB)")
+    return [line for line in section.splitlines() if line.startswith("Bij een doorloop door een agent")]
+
+
+def test_agent_waits_for_dead_letter() -> None:
+    """An agent starts SB-3 only after the dead letter with the DP-3 run id."""
+    assert any(
+        "SB-3 pas" in line and "dead-letter-topic" in line and "run-id van DP-3" in line for line in _agent_lines()
+    )
+
+
+def test_agent_waits_between_sb3_and_sb4() -> None:
+    """An agent leaves at least two minutes between SB-3 and SB-4."""
+    assert any("tussen SB-3 en SB-4 minstens twee minuten" in line for line in _agent_lines())
+
+
 def test_presentation_is_main_screen() -> None:
     """TL-1 and TL-2 name the presentation as screen and the tables as fallback."""
     for step in ("TL-1", "TL-2"):

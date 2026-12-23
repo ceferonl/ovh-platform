@@ -54,7 +54,10 @@ Waiting stops path D for an unknown time.
 - The single load balancer of demo goes to the second Traefik of dev ([#236](https://github.com/ceferonl/srdp-hhs-demo/issues/236)).
   The API gateway of the integration layer is first tested inside the network, and [#105](https://github.com/ceferonl/srdp-hhs-demo/issues/105) designs a public entry for it later.
 - The integration cluster gets an address range that dev does not hand out.
-  [#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274) measures whether a separate subnet works, and chooses the layout.
+  The [subnet trial](../research/2026-12-23-subnetproef.md) ([#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274)) chose one shared subnet `10.10.0.0/20` with separate pools.
+  Dev gets the smaller pool `10.10.0.2` to `10.10.11.254`, and demo gets addresses from `10.10.12.0` to `10.10.15.253`.
+  Dev still hands out the whole `/20`, so its smaller pool must be live before the integration cluster uses an address.
+  [#275](https://github.com/ceferonl/srdp-hhs-demo/issues/275) builds this layout, and [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) applies it in that order.
 
 ### Access to demo
 
@@ -66,13 +69,19 @@ On 2026-12-23 these identities had rights in `srdp-hhs-demo`:
 | Identity | Rights | Follow-up |
 |:---|:---|:---|
 | The account owner | All | None |
-| OAuth2 client `srdp-hhs-demo-opentofu`, from path B | All actions on the project, without an end date | [#275](https://github.com/ceferonl/srdp-hhs-demo/issues/275) limits or removes this policy before the cluster runs |
+| `srdp-hhs-dev-plan` | The permission group `globalReadOnly` on the demo project only, plus the action `kube/kubeconfig/create` | None |
+| `srdp-hhs-dev-apply` | 26 explicit actions in demo for the vRack network, the subnet, the gateway, the Kubernetes cluster, the node pool and the IP restrictions, without a wildcard and without a vRack action | None |
+| OAuth2 client `srdp-hhs-demo-opentofu`, from path B | 13 actions: bucket get, create, edit and delete, user get, openrc get and delete, S3 credential create, get, delete and secret display, and user policy create and get | The policy no longer allows `user/create` or a role change. A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create`, so a path B cluster root no longer works in demo |
 
-The project also has two project users, which the IAM policies do not cover.
-#275 lists their roles and removes the users that nothing needs.
+The apply key of dev also runs on the Atlantis server of nonprod.
+That server therefore holds the cluster actions in demo as well.
 
-No other identity gets rights in demo until #275 is merged.
-That issue gives the apply and plan accounts of dev only the actions that the integration cluster needs.
+The project has two project users, "srdp-hhs OpenTofu state" and "srdp-hhs Iceberg spike".
+Both have the role `objectstore_operator`, and the maintainer decided to keep them.
+A policy of the Managed Kafka spike ([#165](https://github.com/ceferonl/srdp-hhs-demo/issues/165)) with all actions existed for a few hours on 2026-12-23, and #165 removed it on the same day.
+
+No other identity has rights in demo.
+A new identity needs a change to this table and to `pad-c/access`.
 
 ### Consequences
 
@@ -92,7 +101,8 @@ That issue gives the apply and plan accounts of dev only the actions that the in
 - The network trial is live evidence for Postgres, a load balancer, a gateway and DHCP on the shared network.
 - No Managed Kubernetes cluster has run in demo on this network yet.
   [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) proves that.
-- A separate subnet for demo is not proven yet, and #274 measures it.
+- A separate subnet for demo does not reach the Traefik of dev, also not with an extra gateway port in demo ([subnet trial](../research/2026-12-23-subnetproef.md)).
+  The smaller pool of dev is an in-place update in `tofu plan`, and no apply has confirmed it yet.
 
 ## More Information
 

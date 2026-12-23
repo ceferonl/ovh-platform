@@ -23,9 +23,27 @@ output "subnet_cidr" {
   value       = module.network.subnet_cidr
 }
 
-output "integration_subnet_cidr" {
-  description = "CIDR reserved for the integration cluster subnet."
-  value       = module.network.integration_subnet_cidr
+output "vlan_id" {
+  description = "VLAN of the shared subnet in the vRack."
+  value       = local.vlan_id
+}
+
+output "integration_range" {
+  description = "CIDR of the top quarter of the subnet, for the integration cluster of dev."
+  value       = local.integration_range
+}
+
+output "integration_gateway_ip" {
+  description = "Private gateway address of the integration cluster of dev."
+  value       = cidrhost(local.integration_range, 1)
+}
+
+output "integration_pool" {
+  description = "Address pool of the integration cluster of dev, below the ops load balancer IP."
+  value = {
+    start = cidrhost(local.integration_range, 2)
+    end   = cidrhost(local.subnet_cidr, -3)
+  }
 }
 
 output "api_allowed_cidrs" {

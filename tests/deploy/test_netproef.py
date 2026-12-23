@@ -1,5 +1,6 @@
-"""Check the network trial (#265) OpenTofu roots and recipes offline, without credentials."""
+"""Check the network trial (#274) OpenTofu roots and recipes offline, without credentials."""
 
+import json
 import os
 import re
 import shutil
@@ -17,13 +18,34 @@ NETPROEF_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "netproef"
 ACCESS_DIR = NETPROEF_DIR / "access"
 STATE_DIR = "$HOME/.config/srdp-hhs"
 
-DEV_VRACK_ACTIONS = {
-    "vrack:apiovh:get",
-    "vrack:apiovh:task/get",
-    "vrack:apiovh:cloudProject/get",
-    "vrack:apiovh:cloudProject/attach",
+PLAN_KEYS = {
+    "OVH_PLAN_CLIENT_ID": "x",
+    "OVH_PLAN_CLIENT_SECRET": "x",
+    "PADC_PLAN_S3_ACCESS_KEY_ID": "x",
+    "PADC_PLAN_S3_SECRET_ACCESS_KEY": "x",
 }
-DEMO_VRACK_ACTIONS = DEV_VRACK_ACTIONS | {"vrack:apiovh:cloudProject/detach"}
+# Logs each call and the override of each plan, and answers `show` with a fixed plan.
+FAKE_TOFU = """#!/usr/bin/env bash
+root="${1#-chdir=}"
+echo "$*" >> "$FAKE_LOG/argv"
+case "$2" in
+  plan) { echo "--"; cat "$root/../../modules/network/zz_netproef_override.tf" 2>/dev/null || true; } >> "$FAKE_LOG/overrides"; echo hidden-value ;;
+  show) cat "$FAKE_LOG/show.json" ;;
+esac
+"""
+FAILING_TOFU = """#!/usr/bin/env bash
+[ "$2" != plan ] || { echo "Error: denied" >&2; exit 1; }
+"""
+CLIENT_KEYS = {"NETPROEF_CLIENT_ID": "x", "NETPROEF_CLIENT_SECRET": "y"}
+# Answers the token call, gives FAKE_BODY for the path FAKE_BUSY, and an empty list for every other path.
+FAKE_CURL = """#!/usr/bin/env bash
+url="${@: -1}"
+case "$url" in
+  */oauth2/token) cat > /dev/null; echo '{"access_token":"t"}' ;;
+  *"$FAKE_BUSY") [ "$FAKE_BODY" != error ] || exit 22; echo "$FAKE_BODY" ;;
+  *) echo '[]' ;;
+esac
+"""
 
 
 def policy_block(name: str) -> str:
@@ -63,14 +85,36 @@ def run_just(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
     )
 
 
-def test_dev_vrack_policy_cannot_detach() -> None:
-    """The policy on the dev vRack allows read and attach, and no detach."""
-    assert policy_actions("dev_vrack") == DEV_VRACK_ACTIONS
+def write_secrets(home: Path, name: str, **values: str) -> None:
+    """Write a KEY=value file in the config directory of a temporary home."""
+    cfg = home / ".config" / "srdp-hhs"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / name).write_text("".join(f"{key}={value}\n" for key, value in values.items()))
 
 
-def test_demo_vrack_policy_can_move_demo() -> None:
-    """The policy on the demo vRack allows read, attach and detach."""
-    assert policy_actions("demo_vrack") == DEMO_VRACK_ACTIONS
+def fake_command(home: Path, name: str, script: str) -> str:
+    """Write an executable to a temporary bin directory and return the PATH that finds it first."""
+    fake_bin = home / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    (fake_bin / name).write_text(script)
+    (fake_bin / name).chmod(0o755)
+    return f"{fake_bin}:{os.environ['PATH']}"
+
+
+def test_access_root_has_no_vrack_right() -> None:
+    """The access root holds one policy and no vRack action or vRack URN."""
+    text = "".join(path.read_text() for path in ACCESS_DIR.glob("*.tf"))
+    assert text.count('resource "ovh_iam_policy"') == 1
+    assert "vrack" not in text.lower()
+
+
+def test_apply_refuses_dev_project(tmp_path: Path) -> None:
+    """netproef-apply exits 1 when the demo project ID equals the dev project ID."""
+    write_secrets(tmp_path, "ovhcloud-dev.secrets", TF_VAR_service_name="same-project")
+    write_secrets(tmp_path, "ovhcloud-netproef.secrets", TF_VAR_service_name="same-project")
+    result = run_just("netproef-apply", "0", env={**os.environ, "HOME": str(tmp_path)})
+    assert result.returncode == 1
+    assert "refuse" in result.stderr
 
 
 def test_demo_project_policy_is_demo_only() -> None:
@@ -80,45 +124,12 @@ def test_demo_project_policy_is_demo_only() -> None:
     assert policy_actions("demo_project") == {"publicCloudProject:apiovh:*"}
 
 
-def test_each_vrack_policy_has_one_vrack() -> None:
-    """The dev vRack URN appears only in the dev policies, the demo URN only in the demo policy."""
-    for name in ("dev_vrack", "dev_vrack_rollback"):
-        assert re.search(r"resources\s*=\s*\[local\.dev_vrack_urn\]", policy_block(name)), name
-    assert re.search(r"resources\s*=\s*\[local\.demo_vrack_urn\]", policy_block("demo_vrack"))
-    text = (ACCESS_DIR / "main.tf").read_text()
-    assert text.count("resources   = [local.dev_vrack_urn]") == 2
-    assert text.count("local.demo_vrack_urn]") == 1
-
-
-def test_rollback_policy_is_detach_only() -> None:
-    """The rollback policy is off by default and allows only detach."""
-    assert policy_actions("dev_vrack_rollback") == {"vrack:apiovh:cloudProject/detach"}
-    assert "count = var.rollback ? 1 : 0" in policy_block("dev_vrack_rollback")
-    variables = (ACCESS_DIR / "variables.tf").read_text()
-    assert re.search(r'variable "rollback" \{[^}]*default\s*=\s*false', variables, re.DOTALL)
-
-
 def test_policies_bind_only_netproef_client() -> None:
     """Every policy binds only the trial OAuth2 client."""
     text = (ACCESS_DIR / "main.tf").read_text()
     identities = re.findall(r"identities\s*=\s*\[([^\]]*)\]", text)
-    assert len(identities) == 4
+    assert len(identities) == 1
     assert set(identities) == {"ovh_me_api_oauth2_client.netproef.identity"}
-
-
-def test_vrack_back_refuses_dev_project(tmp_path: Path) -> None:
-    """netproef-vrack-back exits 1 when the demo project ID equals the dev project ID."""
-    cfg = tmp_path / ".config" / "srdp-hhs"
-    cfg.mkdir(parents=True)
-    (cfg / "ovhcloud-dev.secrets").write_text("TF_VAR_service_name=same-project\n")
-    (cfg / "ovhcloud-netproef.secrets").write_text(
-        "TF_VAR_service_name=same-project\nTF_VAR_demo_vrack_id=pn-1\nTF_VAR_dev_vrack_id=pn-2\n"
-    )
-    (cfg / "ovhcloud-admin.secrets").write_text("OVH_CLIENT_ID=x\nOVH_CLIENT_SECRET=y\n")
-    env = {**os.environ, "HOME": str(tmp_path), "PATH": os.environ["PATH"]}
-    result = run_just("netproef-vrack-back", env=env)
-    assert result.returncode == 1
-    assert "refuse" in result.stderr
 
 
 def test_netproef_state_is_private() -> None:
@@ -139,11 +150,142 @@ def test_netproef_has_no_public_address() -> None:
     assert "floating_ip" not in text
 
 
+def test_probe_line_has_trial_fields() -> None:
+    """The probe reports address, Postgres, TLS, Traefik and egress."""
+    text = (NETPROEF_DIR / "cloud-init.yaml.tftpl").read_text()
+    line = re.search(r'echo "NETPROEF ([^"]*)" > /dev/ttyS0', text)
+    assert line
+    assert re.findall(r"(\w+)=", line[1]) == ["ts", "addr", "pg", "pgtls", "traefik", "egress"]
+
+
 def test_netproef_tofu_tests_pass() -> None:
     """Tofu test passes on the trial root and on its access root."""
-    for stack, passed in ((NETPROEF_DIR, 7), (ACCESS_DIR, 4)):
+    for stack, passed in ((NETPROEF_DIR, 6), (ACCESS_DIR, 1)):
         init = run_tofu(stack, "init", "-backend=false", "-input=false")
         assert init.returncode == 0, init.stderr
         result = run_tofu(stack, "test")
         assert result.returncode == 0, result.stdout + result.stderr
         assert re.search(rf"\b{passed} passed\b", result.stdout), result.stdout
+
+
+def test_dev_plan_works_on_a_copy_only() -> None:
+    """The recipe never applies, and every tofu call runs in the temporary copy."""
+    recipe = run_just("--show", "netproef-dev-plan").stdout
+    assert not re.search(r"\bapply\b", recipe)
+    assert "work=$(mktemp -d)" in recipe
+    assert 'cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"' in recipe
+    assert 'root="$work/pad-c/envs/dev"' in recipe
+    calls = re.findall(r"\btofu (\S+) (\S+)", recipe)
+    assert {target for target, _ in calls} == {'-chdir="$root"'}
+    assert {command for _, command in calls} == {"init", "plan", "show"}
+
+
+def test_dev_plan_runs_four_variants(tmp_path: Path) -> None:
+    """Base, pool, route and both each get a plan without a lock, and only actions are printed."""
+    write_secrets(tmp_path, "ovhcloud-dev.secrets", **PLAN_KEYS)
+    log, temp = tmp_path / "log", tmp_path / "temp"
+    log.mkdir()
+    temp.mkdir()
+    subnet = "module.network.ovh_cloud_network_private_vrack_subnet.this"
+    change = {"actions": ["delete", "create"], "replace_paths": [["cidr"]], "after": {"name": "hidden-value"}}
+    changes = [
+        {"address": subnet, "change": change},
+        {"address": "module.network.ovh_cloud_gateway.this", "change": {"actions": ["no-op"]}},
+        {"address": "module.cluster.ovh_cloud_project_kube.this", "change": change},
+    ]
+    (log / "show.json").write_text(json.dumps({"resource_changes": changes}))
+    path = fake_command(tmp_path, "tofu", FAKE_TOFU)
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": path, "TMPDIR": str(temp), "FAKE_LOG": str(log)}
+
+    result = run_just("netproef-dev-plan", env=env)
+
+    assert result.returncode == 0, result.stderr
+    line = f'{subnet} delete/create replace_paths=[["cidr"]]'
+    assert result.stdout.splitlines() == ["== base", line, "== pool", line, "== route", line, "== both", line]
+    argv = (log / "argv").read_text().splitlines()
+    assert all(call.startswith(f"-chdir={temp}/") for call in argv)
+    plans = [call for call in argv if " plan " in call]
+    assert len(plans) == 4
+    assert all("-lock=false" in call for call in plans)
+    base, pool, route, both = (log / "overrides").read_text().split("--\n")[1:]
+    pool_line = 'allocation_pools = [{ start = "10.10.0.2", end = "10.10.11.254" }]'
+    route_line = 'host_routes = [{ destination = "10.10.16.0/20", next_hop = "10.10.15.1" }]'
+    assert base == ""
+    assert (pool_line in pool, route_line in pool) == (True, False)
+    assert (pool_line in route, route_line in route) == (False, True)
+    assert (pool_line in both, route_line in both) == (True, True)
+    assert not list(temp.glob("tmp.*"))
+
+
+def test_dev_plan_stops_on_failed_plan(tmp_path: Path) -> None:
+    """A failed plan gives a non-zero exit code, and the copy is removed."""
+    write_secrets(tmp_path, "ovhcloud-dev.secrets", **PLAN_KEYS)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    path = fake_command(tmp_path, "tofu", FAILING_TOFU)
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": path, "TMPDIR": str(temp)}
+    result = run_just("netproef-dev-plan", env=env)
+    assert result.returncode == 1
+    assert "Error: denied" in result.stderr
+    assert "==" not in result.stdout
+    assert not list(temp.glob("tmp.*"))
+
+
+def run_netproef_empty(home: Path, busy: str, body: str) -> subprocess.CompletedProcess[str]:
+    """Run netproef-empty against a fake API that answers one path with a body."""
+    write_secrets(home, "ovhcloud-dev.secrets", TF_VAR_service_name="dev-project")
+    write_secrets(home, "ovhcloud-netproef.secrets", TF_VAR_service_name="demo-project", **CLIENT_KEYS)
+    path = fake_command(home, "curl", FAKE_CURL)
+    env = {**os.environ, "HOME": str(home), "PATH": path, "FAKE_BUSY": busy, "FAKE_BODY": body}
+    return run_just("netproef-empty", env=env)
+
+
+@pytest.mark.parametrize(("busy", "body"), [("/none", "[]"), ("/user", '[{"description":"other"}]')])
+def test_netproef_empty_passes(tmp_path: Path, busy: str, body: str) -> None:
+    """A project without trial resources is empty, also with a user of someone else."""
+    result = run_netproef_empty(tmp_path, busy, body)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "srdp-hhs-demo is empty\n"
+
+
+@pytest.mark.parametrize(
+    ("busy", "body", "left"),
+    [
+        ("/user", '[{"description":"srdp-hhs-netproef console reader"}]', "user srdp-hhs-netproef console reader"),
+        ("/instance", '[{"name":"srdp-hhs-netproef-probe"}]', "instance srdp-hhs-netproef-probe"),
+        ("/network/private", '[{"name":"srdp-hhs-netproef"}]', "network/private srdp-hhs-netproef"),
+        ("/gateway", '[{"name":"srdp-hhs-netproef"}]', "region/RBX-A/gateway srdp-hhs-netproef"),
+        ("/loadbalancer", '[{"name":"other"}]', "region/RBX-A/loadbalancing/loadbalancer other"),
+    ],
+)
+def test_netproef_empty_names_leftover(tmp_path: Path, busy: str, body: str, left: str) -> None:
+    """A resource that is left gives exit code 1 and its name."""
+    result = run_netproef_empty(tmp_path, busy, body)
+    assert result.returncode == 1
+    assert f"left in srdp-hhs-demo:\n{left}\n" in result.stderr
+    assert "is empty" not in result.stdout
+
+
+@pytest.mark.parametrize("busy", ["/instance", "/user"])
+@pytest.mark.parametrize("body", ["", "{}"])
+def test_netproef_empty_needs_a_list(tmp_path: Path, busy: str, body: str) -> None:
+    """A successful answer without a list never counts as an empty project."""
+    result = run_netproef_empty(tmp_path, busy, body)
+    assert result.returncode != 0
+    assert "is empty" not in result.stdout
+
+
+@pytest.mark.parametrize("busy", ["/instance", "/user"])
+def test_netproef_empty_fails_on_api_error(tmp_path: Path, busy: str) -> None:
+    """A failed API call gives a non-zero exit code and never reports an empty project."""
+    result = run_netproef_empty(tmp_path, busy, "error")
+    assert result.returncode != 0
+    assert "is empty" not in result.stdout
+
+
+def test_dev_read_only_reads() -> None:
+    """The recipe sends only GET requests, with the plan client of dev."""
+    recipe = run_just("--show", "netproef-dev-read").stdout
+    assert set(re.findall(r"\bapi (\w+)", recipe)) == {"GET"}
+    assert "OVH_PLAN_CLIENT_ID" in recipe
+    assert "OVH_APPLY" not in recipe

@@ -1,6 +1,7 @@
 """Check the pad C hub OpenTofu root offline, without credentials."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -172,6 +173,54 @@ def test_hub_apply_uses_saved_plan() -> None:
     assert "-auto-approve" not in shown
 
 
+def test_hub_apply_checks_plan() -> None:
+    """padc-hub-apply runs the plan check before it applies the saved plan."""
+    shown = run_just("--show", "padc-hub-apply")
+    for needle in (
+        "tofu state list",
+        "tofu show -json",
+        "srdp.setup.plan_guard",
+        "just padc-hub-plan, then just padc-hub-apply",
+    ):
+        assert needle in shown, needle
+    assert shown.index("srdp.setup.plan_guard") < shown.index("tofu apply -input=false")
+
+
+def test_hub_apply_stops_when_guard_fails(tmp_path: Path) -> None:
+    """A plan guard exit above 0 stops padc-hub-apply before any tofu apply call."""
+    home = tmp_path / "home"
+    (home / ".config" / "srdp-hhs").mkdir(parents=True)
+    (home / ".config" / "srdp-hhs" / "ovhcloud-hub.secrets").write_text("")
+    (home / ".config" / "srdp-hhs" / "ovhcloud-padc-hub.tfplan").write_text("plan")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    (bin_dir / "tofu").write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    # The Justfile reads srdp.toml through uv, so only the plan guard call fails.
+    real_uv = shutil.which("uv")
+    (bin_dir / "uv").write_text(
+        f'#!/bin/sh\ncase "$*" in *srdp.setup.plan_guard*) exit 1;; esac\nexec {real_uv} "$@"\n'
+    )
+    for fake in bin_dir.iterdir():
+        fake.chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    # Fixed argv, no shell: the recipe comes from the Justfile in this repo.
+    result = subprocess.run(
+        ["just", "padc-hub-apply"],  # noqa: S607
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    logged = calls.read_text().splitlines()
+    assert any(line.startswith("state list") for line in logged)
+    assert any(line.startswith("show") for line in logged)
+    assert "apply" not in calls.read_text().split()
+    assert (home / ".config" / "srdp-hhs" / "ovhcloud-padc-hub.tfplan").exists()
+
+
 def test_dns_keys_go_to_secrets_file() -> None:
     """padc-hub-apply sends the DNS keys through jq to a new file under umask 077."""
     shown = run_just("--show", "padc-hub-apply")
@@ -268,14 +317,14 @@ def test_hub_mesh_tests_pass() -> None:
     """ACL, auto-approvers, tag owners, records, ports, cloud-init and config hold."""
     result = run_hub_tofu("test", "-filter=tests/mesh.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b11 passed\b", result.stdout)
+    assert re.search(r"\b15 passed\b", result.stdout)
 
 
 def test_hub_atlantis_tests_pass() -> None:
     """Atlantis is off by default and builds two isolated servers when on."""
     result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b32 passed\b", result.stdout)
+    assert re.search(r"\b37 passed\b", result.stdout)
 
 
 def test_hub_never_reads_agent_pem() -> None:
@@ -310,6 +359,66 @@ def test_atlantis_is_pinned() -> None:
         assert re.search(rf'{name}_version\s*=\s*"v?\d+\.\d+\.\d+"', atlantis)
         assert re.search(rf'{name}_sha256\s*=\s*"[0-9a-f]{{64}}"', atlantis)
         assert re.search(rf"\$\{{{name}_sha256\}}\s+.*sha256sum -c", template)
+
+
+ATLANTIS_UPLOAD_RESOURCES = {"atlantis_files", "atlantis_env"}
+
+
+def atlantis_provisioners() -> dict[str, list[tuple[str, str]]]:
+    """Return the (kind, body) provisioners of the Atlantis upload resources, in file order."""
+    text = (HUB_DIR / "atlantis.tf").read_text()
+    found: dict[str, list[tuple[str, str]]] = {}
+    for block in re.finditer(r'resource "terraform_data" "(atlantis_(?:files|env))" \{.*?\n\}', text, re.DOTALL):
+        found[block[1]] = [
+            (m[1], m[2]) for m in re.finditer(r'provisioner "(file|remote-exec)" \{(.*?)\n  \}', block[0], re.DOTALL)
+        ]
+    assert set(found) == ATLANTIS_UPLOAD_RESOURCES
+    return found
+
+
+def test_atlantis_uploads_avoid_tmp() -> None:
+    """No file provisioner writes to /tmp; each writes into its upload dir."""
+    for name, provisioners in atlantis_provisioners().items():
+        files = [body for kind, body in provisioners if kind == "file"]
+        assert files, name
+        for body in files:
+            destination = re.search(r'destination\s*=\s*"([^"]*)"', body)
+            assert destination, body
+            assert not destination[1].startswith("/tmp"), destination[1]  # noqa: S108
+            assert destination[1].startswith("${local.atlantis_upload_dirs[each.key]}/"), destination[1]
+
+
+def test_atlantis_destinations_avoid_tmp() -> None:
+    """No file provisioner in atlantis.tf writes to /tmp."""
+    destinations = re.findall(r'destination\s*=\s*"([^"]*)"', (HUB_DIR / "atlantis.tf").read_text())
+    assert destinations
+    for destination in destinations:
+        assert not destination.startswith("/tmp"), destination  # noqa: S108
+
+
+def test_atlantis_scripts_avoid_tmp() -> None:
+    """Every connection block puts its remote-exec script in the 0700 ~/.ssh of debian."""
+    text = (HUB_DIR / "atlantis.tf").read_text()
+    assert re.search(
+        r'atlantis_script_path\s*=\s*"/home/\$\{local\.atlantis_ssh_user\}/\.ssh/terraform_%RAND%\.sh"', text
+    )
+    connections = re.findall(r"\n  connection \{(.*?)\n  \}", text, re.DOTALL)
+    assert len(connections) == len(ATLANTIS_UPLOAD_RESOURCES)
+    for body in connections:
+        assert re.search(r"script_path\s*=\s*local\.atlantis_script_path\b", body), body
+
+
+def test_atlantis_uploads_reach_cleanup() -> None:
+    """The upload dir is prepared first and every upload continues on failure."""
+    for name, provisioners in atlantis_provisioners().items():
+        kind, body = provisioners[0]
+        assert kind == "remote-exec", name
+        assert re.search(r"inline\s*=\s*local\.atlantis_upload_prepare_commands\[each\.key\]", body), name
+        assert "on_failure" not in body, name
+        for kind, body in provisioners:
+            if kind == "file":
+                assert re.search(r"on_failure\s*=\s*continue", body), (name, body)
+        assert provisioners[-1][0] == "remote-exec", name
 
 
 def test_headscale_vm_ignores_user_data() -> None:
@@ -535,3 +644,41 @@ def test_headscale_files_follow_the_vm() -> None:
     """A replaced Headscale VM triggers a new copy of the config, the policy and the records."""
     code = (HUB_DIR / "headscale.tf").read_text()
     assert re.search(r"triggers_replace\s*=\s*sha256\(join\(\"\", \[ovh_cloud_instance\.headscale\.id,", code)
+
+
+def test_headscale_files_sync_firewall() -> None:
+    """headscale_files reinstalls and reloads the nftables ruleset when it changes."""
+    code = (HUB_DIR / "headscale.tf").read_text()
+    files = re.search(r'resource "terraform_data" "headscale_files" \{.*?\n\}', code, re.DOTALL)
+    assert files
+    block = files[0]
+    triggers = re.search(r"triggers_replace\s*=\s*sha256\(join\(\"\", \[([^\]]*)\]", block)
+    assert triggers
+    assert "local.headscale_nftables" in triggers[1]
+    assert re.search(
+        r'provisioner "file" \{\s*content\s*=\s*local\.headscale_nftables\s*destination\s*=\s*"/tmp/nftables\.conf"',
+        block,
+    )
+    inline = re.search(r"inline\s*=\s*\[(.*?)\n\s*\]", block, re.DOTALL)
+    assert inline
+    lines = [line.strip().strip(",").strip('"') for line in inline[1].splitlines() if line.strip()]
+    wait = lines.index("sudo cloud-init status --wait")
+    install = lines.index("sudo install -m 0644 -o root -g root /tmp/nftables.conf /etc/nftables.conf")
+    reload = lines.index("sudo nft -f /etc/nftables.conf")
+    assert wait < install < reload
+    assert any(line.startswith("rm -f ") and "/tmp/nftables.conf" in line for line in lines)  # noqa: S108
+
+
+def test_security_groups_default_to_null() -> None:
+    """Each VM sets security_group_ids to null when the switch is off, never to []."""
+    pad_c = OVHCLOUD_DIR / "pad-c"
+    files = [
+        pad_c / "hub" / "mesh.tf",
+        pad_c / "hub" / "atlantis.tf",
+        pad_c / "modules" / "mesh-router" / "main.tf",
+    ]
+    for path in files:
+        lines = [line for line in path.read_text().splitlines() if line.strip().startswith("security_group_ids")]
+        assert len(lines) == 1, path
+        assert lines[0].rstrip().endswith(": null"), path
+        assert "[]" not in lines[0], path

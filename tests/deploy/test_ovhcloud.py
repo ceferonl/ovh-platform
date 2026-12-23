@@ -433,6 +433,7 @@ def test_bootstrap_state_is_private(tmp_path: Path) -> None:
     (stack / "bootstrap").mkdir(parents=True)
     (stack / "secrets.sh").touch()
     write_stub(tmp_path / "tofu", f'echo state > "{tmp_path}/state"')
+    write_stub(tmp_path / "uv", "exit 0")
     subprocess.run(
         ["just", "prod-bootstrap"],  # noqa: S607
         cwd=tmp_path,
