@@ -508,6 +508,33 @@ spike-cube-down:
 	rm -rf .data/cube-spike
 	rm -f {{quote(spike_cube_secrets)}}
 
+# ─── Spike Entra groups to roles (#167, separate Compose project) ─────────────
+
+_spike_entra := 'uv run --extra ducklake --extra api --extra hhs --with playwright'
+
+# Create the TLS certificate of the spike when it is missing. Needs mkcert.
+_spike-entra-cert:
+	d=.data/entra-spike; mkdir -p $d/certs $d/pat; if [ ! -f $d/certs/tls.crt ]; then unset JAVA_HOME; export TRUST_STORES=system; mkcert -install && mkcert -cert-file $d/certs/tls.crt -key-file $d/certs/tls.key auth.spike167.localhost idp.spike167.localhost && cp "$(mkcert -CAROOT)/rootCA.pem" $d/certs/; fi
+
+# Start the Entra groups spike stack and set up Zitadel. It never touches the shared SRDP stack.
+spike-entra-up: _spike-entra-cert
+	{{_spike_entra}} python spikes/entra-groepen/run.py up
+	if [ ! -f .data/entra-spike/state.json ]; then {{_spike_entra}} python spikes/entra-groepen/run.py provision; fi
+
+# Run the webhook, the stub IdP and the HR API of the spike until interrupted.
+spike-entra-serve:
+	{{_spike_entra}} python spikes/entra-groepen/run.py serve
+
+# Run the login tests of the spike. Needs spike-entra-up, spike-entra-serve and Google Chrome.
+spike-entra-test *args:
+	SRDP_SPIKE_ENTRA=1 {{_spike_entra}} pytest tests/spikes/test_entra_groepen.py -p no:cacheprovider {{args}}
+
+# Stop the spike stack and remove its volumes, data and generated secrets.
+spike-entra-down:
+	{{_spike_entra}} python spikes/entra-groepen/run.py down
+	rm -rf .data/entra-spike
+	rm -f {{quote(home_directory() / ".config" / "srdp-hhs" / "entra-spike.secrets")}}
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
