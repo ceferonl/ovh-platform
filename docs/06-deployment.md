@@ -384,16 +384,16 @@ Give the Apps `srdp-hhs-atlantis-nonprod` and `srdp-hhs-atlantis-prod` the same 
 | Administration | No access | Read-only |
 | Actions | No access | Read-only |
 | Webhooks | No access | Read and write |
-| Members (organization) | No access | Read-only |
+| Members (organization) | Read-only | Read-only |
 | Workflows | No access | No access |
 
 The manifest is in `server/controllers/github_app_controller.go` of Atlantis v0.50.0.
-This demo lowers Contents, Checks, Administration, Actions, Webhooks and Members.
+This demo lowers Contents, Checks, Administration, Actions and Webhooks.
 With read-only Contents, the App cannot push a branch or merge a pull request.
 Atlantis v0.50.0 writes commit statuses only, and it creates no check runs.
 The `mergeable` requirement reads the mergeable state of the pull request through the Pull requests permission.
 Only the server flag `gh-allow-mergeable-bypass-apply` reads branch protection, rulesets and workflow runs, and this demo does not set it.
-The server allowlist names users, so the App does not read team members.
+Atlantis reads the teams of the commenting user for `team_authz` on every command, so the App needs Members (organization).
 Each App sends its own webhook, so it does not manage repository webhooks.
 
 Subscribe each App to these webhook events.

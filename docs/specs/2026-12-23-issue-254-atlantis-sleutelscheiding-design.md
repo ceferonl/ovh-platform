@@ -111,8 +111,8 @@ Er komen twee scripts, elk aan één kant van de grens.
 - Het pakt de tar uit in een nieuwe map onder de eigen home-map, met `umask 077`.
 - Het laadt alleen `/etc/padc/<env>/<account>.secrets` en zet `OVH_*` en `AWS_*` zoals nu (`hub/templates/padc-tofu.sh.tftpl:45-48`).
 - Het controleert `REPO_REL_DIR` niet meer, want `env_reset` haalt die variabele weg. Die controle zit in `padc-run`, en de argumenten van sudo liggen vast.
-- `TF_DATA_DIR` en `TF_PLUGIN_CACHE_DIR` liggen in de eigen home-map. De plan-gebruiker kan daardoor de providers van de apply-gebruiker niet vervangen.
-- `HOME`, `TF_DATA_DIR` en `TF_PLUGIN_CACHE_DIR` liggen in de map van de run, en `TF_CLI_CONFIG_FILE` is `/dev/null`.
+- `HOME`, `TF_DATA_DIR` en `TF_PLUGIN_CACHE_DIR` liggen in de map van de run onder de eigen home-map, die na elke run weggaat, en `TF_CLI_CONFIG_FILE` is `/dev/null`.
+  De plan-gebruiker kan daardoor de providers van de apply-gebruiker niet vervangen.
   Bij de start en bij elke afloop stopt `padc-tofu` elk ander proces van zijn gebruiker.
   De provisioner zet elke `padc-`-gebruiker in `/etc/cron.deny` en `/etc/at.deny`.
   Zo houdt een run geen staat of proces over voor een latere run *(eigen keuze na de review van de branch)*.
