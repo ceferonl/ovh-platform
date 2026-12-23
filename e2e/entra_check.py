@@ -39,6 +39,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import ValidationError
 from record import trusted_ca_home
+from secret_guard import UnsafeEnvironmentError, check_debug_env
 
 from oeapi import HTTP_OK, demo_http_client
 
@@ -49,6 +50,7 @@ MS_USER_FIELD = "input[name=loginfmt]"
 MS_PASSWORD_FIELD = "input[name=passwd]"  # noqa: S105  # CSS selector, not a password
 MS_PRIMARY_BUTTON = "#idSIButton9"
 MS_STAY_SIGNED_IN_NO = "#idBtn_Back"
+MS_STAY_SIGNED_IN_MARKER = "input[name=DontShowAgain]"
 PAGE_TIMEOUT_MS = 20_000
 LOGIN_TIMEOUT_SECONDS = 120
 POLL_INTERVAL_MS = 500
@@ -93,10 +95,11 @@ def _poll_until_token_page(page: Page, api_host: str) -> TokenPage:
     deadline = time.monotonic() + LOGIN_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if _is_token_page(page.url, api_host):
+            page.wait_for_load_state()
             return parse_token_page(page.inner_text("body"))
         if COMPLETE_DATA_TEXT in page.inner_text("body"):
             raise StepFailedError(FIRST_LOGIN_REASON)
-        if page.is_visible(MS_STAY_SIGNED_IN_NO):
+        if page.is_visible(MS_STAY_SIGNED_IN_MARKER) and page.is_visible(MS_STAY_SIGNED_IN_NO):
             page.click(MS_STAY_SIGNED_IN_NO)
         elif _on_microsoft_host(page.url) and page.is_visible(MS_PRIMARY_BUTTON):
             page.click(MS_PRIMARY_BUTTON)
@@ -171,9 +174,10 @@ def main() -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     try:
+        check_debug_env(os.environ)
         settings = EntraCheckSettings()
         user = load_entra_user(settings.entra_user_file)
-    except (ValidationError, FileNotFoundError, PermissionError, KeyError, ValueError) as err:
+    except (UnsafeEnvironmentError, ValidationError, FileNotFoundError, PermissionError, KeyError, ValueError) as err:
         failed = [StepResult(name="settings", status=StepStatus.FAIL, reason=settings_reason(err))]
         failed += [
             StepResult(name=name, status=StepStatus.SKIP, reason="settings failed")
