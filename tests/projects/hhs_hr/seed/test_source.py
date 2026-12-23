@@ -48,6 +48,14 @@ def test_load_refuses_filled_tables(loaded):
     assert _query(loaded, "SELECT count(*) FROM contract")[0][0] == 212
 
 
+def test_load_if_empty_loads_once(conn):
+    """A second call leaves the rows of the first call."""
+    assert source.load_if_empty(conn, generate()) is True
+    before = _all_rows(conn)
+    assert source.load_if_empty(conn, generate()) is False
+    assert _all_rows(conn) == before
+
+
 def test_reset_then_init_gives_same_rows(loaded):
     """Load, drop and load again give the same rows."""
     before = _all_rows(loaded)

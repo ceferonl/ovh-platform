@@ -112,7 +112,16 @@ def test_dns_key_identity_is_its_client() -> None:
     assert re.search(r"identities\s*=\s*\[ovh_me_api_oauth2_client\.dns\[each\.key\]\.identity\]", keys)
 
 
-HUB_VARIABLES = {"OVH_ENDPOINT", "OVH_CLIENT_ID", "OVH_CLIENT_SECRET"}
+HUB_VARIABLES = {
+    "OVH_ENDPOINT",
+    "OVH_CLIENT_ID",
+    "OVH_CLIENT_SECRET",
+    "TF_VAR_hub_service_name",
+    "TF_VAR_operator_ssh_cidr",
+    "TF_VAR_operator_ssh_public_key",
+    "TF_VAR_operators",
+    "TF_VAR_environments",
+}
 
 
 def run_just(*args: str) -> str:
@@ -127,11 +136,13 @@ def run_just(*args: str) -> str:
 
 
 def test_hub_secrets_example_has_placeholders() -> None:
-    """The hub operator file needs only the three provider variables, as CHANGE_ME_ values."""
+    """The hub operator file exports the provider and hub variables, as CHANGE_ME_ values."""
     text = (HUB_DIR / "secrets.sh.example").read_text()
-    exports = dict(re.findall(r'^export (\w+)="([^"]*)"$', text, re.MULTILINE))
+    exports = dict(re.findall(r"^export (\w+)=(\"[^\"]*\"|'[^']*')$", text, re.MULTILINE))
     assert set(exports) == HUB_VARIABLES
-    assert all(PLACEHOLDER.fullmatch(value) for value in exports.values()), exports
+    assert all(PLACEHOLDER.search(value) for value in exports.values()), exports
+    assignments = re.findall(r"^\s*(\w+)=", text, re.MULTILINE)
+    assert not assignments, assignments
 
 
 def test_hub_plan_state_is_private() -> None:
@@ -226,3 +237,271 @@ def test_key_check_keeps_secrets_out_of_argv() -> None:
     argv_credential = r"(-H|--header|-u|--user|-d|--data\S*)\s+[\"']?(Authorization|client_secret|client_id)[^\n]*\$"
     assert not re.search(argv_credential, shown)
     assert "set -x" not in shown
+
+
+def run_hub_tofu(*args: str) -> subprocess.CompletedProcess[str]:
+    """Initialise the hub root without backend and run one tofu command in it."""
+    tofu = shutil.which("tofu")
+    if tofu is None:
+        pytest.skip("needs tofu")
+    # Fixed argv, no shell: every argument comes from this test module.
+    init = subprocess.run(  # noqa: S603
+        [tofu, f"-chdir={HUB_DIR}", "init", "-backend=false", "-input=false"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert init.returncode == 0, init.stderr
+    # Fixed argv, no shell: every argument comes from this test module.
+    return subprocess.run(  # noqa: S603
+        [tofu, f"-chdir={HUB_DIR}", *args], capture_output=True, text=True, check=False
+    )
+
+
+def test_hub_mesh_tests_pass() -> None:
+    """ACL, auto-approvers, tag owners, records, ports, cloud-init and config hold."""
+    result = run_hub_tofu("test")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b11 passed\b", result.stdout)
+
+
+def test_hub_validates() -> None:
+    """The hub root initialises without backend and validates."""
+    result = run_hub_tofu("validate")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_headscale_is_pinned() -> None:
+    """Cloud-init checks the Headscale package against a version and sha256 from locals."""
+    mesh = (HUB_DIR / "mesh.tf").read_text()
+    template = (HUB_DIR / "templates" / "cloud-init.yaml.tftpl").read_text()
+    assert re.search(r'headscale_version\s*=\s*"\d+\.\d+\.\d+"', mesh)
+    assert re.search(r'headscale_sha256\s*=\s*"[0-9a-f]{64}"', mesh)
+    assert re.search(
+        r"\$\{headscale_sha256\}\s+headscale_\$\{headscale_version\}_linux_amd64\.deb.*sha256sum -c", template
+    )
+
+
+def test_headscale_vm_ignores_user_data() -> None:
+    """A changed cloud-init never reinstalls the Headscale VM, which holds the node database."""
+    mesh = (HUB_DIR / "mesh.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "headscale" \{.*?\n\}', mesh, re.DOTALL)
+    assert instance
+    assert re.search(r"ignore_changes\s*=\s*\[[^\]]*\buser_data\b", instance[0])
+
+
+def test_headscale_vm_ignores_image_and_key() -> None:
+    """A new Debian 12 image ID or a new operator key never rebuilds the Headscale VM."""
+    mesh = (HUB_DIR / "mesh.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "headscale" \{.*?\n\}', mesh, re.DOTALL)
+    assert instance
+    ignored = re.search(r"ignore_changes\s*=\s*\[([^\]]*)\]", instance[0])
+    assert ignored
+    assert {"user_data", "image_id", "ssh_key_name"} <= {name.strip() for name in ignored[1].split(",")}
+
+
+def test_mesh_key_stays_out_of_argv() -> None:
+    """The key travels over ssh stdout and files, never as an argument or with set -x."""
+    shown = run_just("--show", "padc-mesh-key")
+    assert "set -x" not in shown
+    assert "ssh -i" in shown
+    assert "jq -er .key" in shown
+    for line in shown.splitlines():
+        if re.search(r"\b(tofu|curl)\b", line):
+            assert "$key" not in line
+            assert "-var=" not in line
+    plan = run_just("--show", "padc-hub-plan")
+    assert "-var=router_auth_keys" not in plan
+    assert '-var="router_auth_keys' not in plan
+    assert 'export TF_VAR_router_auth_keys="$' in plan
+    assert "--arg k" not in plan
+    assert "--arg key" not in plan
+
+
+def test_mesh_key_file_is_private() -> None:
+    """The recipe sets umask 077 and replaces the key file through a new file and mv."""
+    shown = run_just("--show", "padc-mesh-key")
+    assert "umask 077" in shown
+    assert re.search(r'> "\$f\.new"', shown)
+    assert 'mv "$f.new" "$f"' in shown
+    assert "ovhcloud-padc-router-$env.key" in shown
+    assert "set -euo pipefail" in shown
+
+
+def test_mesh_key_tag_matches_env() -> None:
+    """The pre-auth key carries tag:router-<env>, the tag that the ACL auto-approves."""
+    shown = run_just("--show", "padc-mesh-key")
+    assert '--tags "tag:router-$env"' in shown
+    assert "--reusable --expiration 2160h" in shown
+    assert "-o json" in shown
+
+
+def test_router_keys_write_okms_secret() -> None:
+    """router-keys.tf writes {"auth_key": key} to mesh/router-auth-key and guards routed environments."""
+    keys = (HUB_DIR / "router-keys.tf").read_text()
+    assert 'variable "router_auth_keys"' in keys
+    assert "sensitive   = true" in keys
+    assert "for_each = nonsensitive(toset(keys(var.router_auth_keys)))" in keys
+    assert 'path    = "mesh/router-auth-key"' in keys
+    assert "jsonencode({ auth_key = var.router_auth_keys[each.key] })" in keys
+    code = (HUB_DIR / "headscale.tf").read_text()
+    files = re.search(r'resource "terraform_data" "headscale_files" \{.*?\n\}', code, re.DOTALL)
+    assert files
+    assert re.search(r"precondition\s*\{", files[0])
+    assert "ignore_changes" not in keys
+
+
+def test_probe_never_touches_system_tailscale() -> None:
+    """Every tailscale call of padc-mesh-probe uses the private socket and userspace networking."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert "set -x" not in shown
+    assert "set -euo pipefail" in shown
+    assert "trap " in shown
+    assert re.search(r"tailscaled\b[^\n]*--tun=userspace-networking", shown)
+    for line in shown.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if re.search(r"(^|[\s;&|(])tailscaled\s", stripped):
+            assert "--socket=" in stripped, stripped
+            assert "--tun=userspace-networking" in stripped, stripped
+        for call in re.finditer(r"(?:^|[\s;&|(])tailscale\s", stripped):
+            assert "--socket=" in stripped[call.start() :], stripped
+    assert re.search(r"tailscale\s+--socket=\S+\s+up\b", shown)
+    assert not re.search(r"tailscale\s+(up|set|down|logout)\b", shown)
+    assert "systemctl" not in shown
+    assert "--auth-key=file:" in shown
+    assert not re.search(r"--auth-key=(?!file:)", shown)
+
+
+def test_probe_names_login_server_and_hostname() -> None:
+    """The probe joins the hub tailnet as probe-<env> and accepts the advertised routes."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert "--login-server=" in shown
+    assert "--accept-routes" in shown
+    assert '--hostname="probe-$env"' in shown
+    assert "mesh_login_server" in shown
+    assert "--expiration 10m" in shown
+    assert "--reusable" not in shown
+
+
+def test_probe_proves_four_things_through_socks() -> None:
+    """The probe reaches the API through the mesh and fails on port 22, 10250 and the mesh IP."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert "proxy-url=socks5://localhost:1055" in shown
+    assert "kubectl get nodes -o wide" in shown
+    assert "proxy=localhost:1055" in shown
+    assert '--socks5-hostname "$proxy"' in shown
+    assert "/version" in shown
+    assert "mesh_router_private_ip" in shown
+    for port in ("22", "10250"):
+        assert f":{port}" in shown or f" {port}" in shown
+    assert 'port_blocked "$router_ip" 22' in shown
+    assert 'port_blocked "$node_ip" 10250' in shown
+    assert 'port_blocked "$mesh_ip" 22' in shown
+
+
+def test_probe_cleans_up_node_and_user() -> None:
+    """The EXIT trap stops the private tailscaled and removes the node, the user and the temp dir."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert re.search(r"trap '?cleanup'? EXIT", shown)
+    assert "headscale nodes delete --identifier" in shown
+    assert "headscale users destroy --identifier" in shown
+    assert "rm -rf" in shown
+    assert 'kill "$tsd_pid"' in shown
+
+
+def test_env_roots_output_router_private_ip() -> None:
+    """Each env root exposes the router private IP, so the probe can test port 22 on it."""
+    for env in ENVIRONMENTS:
+        outputs = (OVHCLOUD_DIR / "pad-c" / "envs" / env / "outputs.tf").read_text()
+        assert 'output "mesh_router_private_ip"' in outputs
+        assert "one(module.mesh_router[*].private_ip)" in outputs
+
+
+def test_probe_checks_open_path_before_blocked_ones() -> None:
+    """A granted control dial on the API port comes before every blocked check, and failure exits non-zero."""
+    shown = run_just("--show", "padc-mesh-probe")
+    control = shown.index('dial "$api_host" 443')
+    assert control < shown.index('port_blocked "$router_ip" 22')
+    assert control < shown.index('port_blocked "$node_ip" 10250')
+    assert control < shown.index('port_blocked "$mesh_ip" 22')
+    assert '"$dial_granted" != yes' in shown
+    assert re.search(r"control failed.*\n\s*exit 1", shown)
+    assert shown.rstrip().endswith('exit "$status"')
+
+
+def test_probe_blocked_needs_a_socks_answer() -> None:
+    """Only curl exit 97, 28 or 7 with a SOCKS5 failure reply counts as blocked, other failures are errors."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert '"$dial_rc" = 97' in shown
+    assert '"$dial_rc" = 28' in shown
+    assert '"$dial_rc" = 7' in shown
+    assert "SOCKS5 connect to .* failed" in shown
+    assert re.search(r"error \(curl exit.*\n\s*status=1", shown)
+
+
+def test_mesh_recipes_quote_env_first() -> None:
+    """Both mesh recipes bind env with quote() and check it before any other use."""
+    for recipe in ("padc-mesh-key", "padc-mesh-probe"):
+        shown = run_just("--show", recipe)
+        assert "env={{ quote(env) }}" in shown
+        assert "{{ env }}" not in shown
+        assert shown.index("env={{ quote(env) }}") < shown.index('case "$env" in')
+
+
+def test_mesh_key_stops_after_the_plan() -> None:
+    """padc-mesh-key plans the hub and asks for a review, so the apply stays a separate step."""
+    shown = run_just("--show", "padc-mesh-key")
+    assert "just padc-hub-plan" in shown
+    assert "just padc-hub-apply" not in shown.replace("then run: just padc-hub-apply", "")
+    assert "review the plan, then run: just padc-hub-apply" in shown
+
+
+def test_probe_closes_direct_path_first() -> None:
+    """A direct curl without the proxy must fail before the control dial, so break-glass is proven closed."""
+    shown = run_just("--show", "padc-mesh-probe")
+    direct = [line for line in shown.splitlines() if "--noproxy" in line and "/version" in line]
+    assert len(direct) == 1
+    assert "--socks5" not in direct[0]
+    assert shown.index(direct[0]) < shown.index('dial "$api_host" 443')
+    assert "API reachable without the mesh: break-glass still open" in shown
+
+
+def test_probe_checks_router_routes_in_status() -> None:
+    """The router peer must hold the subnet and the API /32 in PrimaryRoutes before the control dial."""
+    shown = run_just("--show", "padc-mesh-probe")
+    status = [line for line in shown.splitlines() if "status --json" in line]
+    assert len(status) == 1
+    assert '--socket="$sock"' in status[0]
+    assert "PrimaryRoutes" in status[0]
+    assert '"tag:router-$env"' in status[0]
+    assert shown.index(status[0]) < shown.index('dial "$api_host" 443')
+
+
+def test_probe_control_failure_names_operators() -> None:
+    """A failed control dial tells the operator that probe belongs in TF_VAR_operators."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert "probe (the ACL holds probe@) is in TF_VAR_operators" in shown
+
+
+def test_router_keys_refuse_an_empty_key() -> None:
+    """router-keys.tf validates that no key is empty, so a missing key line never reaches OKMS."""
+    keys = (HUB_DIR / "router-keys.tf").read_text()
+    assert re.search(r"validation\s*\{[^}]*length\(k\) > 0", keys)
+
+
+def test_headscale_vm_cannot_be_destroyed() -> None:
+    """The Headscale VM holds the node database, so prevent_destroy guards it."""
+    mesh = (HUB_DIR / "mesh.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "headscale" \{.*?\n\}', mesh, re.DOTALL)
+    assert instance
+    assert re.search(r"prevent_destroy\s*=\s*true", instance[0])
+    assert "try(local.headscale_image_ids[0], null)" in instance[0]
+    assert "try(local.headscale_flavor_ids[0], null)" in instance[0]
+
+
+def test_headscale_files_follow_the_vm() -> None:
+    """A replaced Headscale VM triggers a new copy of the config, the policy and the records."""
+    code = (HUB_DIR / "headscale.tf").read_text()
+    assert re.search(r"triggers_replace\s*=\s*sha256\(join\(\"\", \[ovh_cloud_instance\.headscale\.id,", code)

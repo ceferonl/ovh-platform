@@ -291,6 +291,11 @@ jobs:
       # registry credentials.
       - run: just chart-deps
 
+      # A subchart value cannot read .Chart.Version, so the marked tags in
+      # values-hhs.yaml get the release version before packaging.
+      - name: Pin HHs tags
+        run: uv run --no-project python scripts/hhs_release.py pin-chart deploy/kubernetes/srdp-chart/values-hhs.yaml "$VERSION"
+
       - name: Package
         run: helm package deploy/kubernetes/srdp-chart --version "$VERSION" --destination dist
 

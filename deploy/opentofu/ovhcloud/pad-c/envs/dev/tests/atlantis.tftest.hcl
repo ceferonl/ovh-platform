@@ -11,6 +11,8 @@ mock_provider "ovh" {
   }
 }
 
+mock_provider "dns" {}
+
 mock_provider "helm" {}
 
 mock_provider "kubernetes" {}
@@ -36,6 +38,14 @@ override_module {
     ducklake_writer_secret_access_key = "w"
     ducklake_reader_access_key_id     = "r"
     ducklake_reader_secret_access_key = "r"
+  }
+}
+
+override_module {
+  target = module.mesh_router
+  outputs = {
+    private_ip  = "10.10.0.5"
+    instance_id = "instance-1"
   }
 }
 
