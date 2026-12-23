@@ -696,6 +696,78 @@ padd-secrets env:
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
 	uv run python -m srdp.setup.okms_integration
 
+# Image of the padd-netcheck pod: psql 18, curl 8 and OpenBSD nc, pinned by the digest of its multi-arch index.
+padd_netcheck_image := "docker.io/wbitt/network-multitool:sha-a180b64-extra@sha256:4f0eb76de357295b7753d809c1f9ef1d8922cb76de288edbb3873aad7bea383d"
+
+# Pad D: check from a pod in the integration cluster what it can and cannot reach (spec #104, section 6). Needs both kubeconfigs.
+padd-netcheck env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	padc="$cfg/kubeconfig-padc-$env.yaml"
+	padd="$cfg/kubeconfig-padd-$env.yaml"
+	[ -f "$padc" ] || { echo "$padc not found, run padc-use-kubeconfig $env" >&2; exit 1; }
+	[ -f "$padd" ] || { echo "$padd not found, run padd-use-kubeconfig $env" >&2; exit 1; }
+	ops_lb_ip="$(just _padc-tofu "$env" PLAN output -raw ops_lb_ip)"
+	data_api_url="$(kubectl --kubeconfig "$padc" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+	data_node_ip="$(kubectl --kubeconfig "$padc" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')" \
+		|| { echo "cannot read the nodes of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
+	# The private Traefik is the LoadBalancer Service on ops_lb_ip. Until #132 it does not exist, and the NodePort check is skipped.
+	nodeport="$(kubectl --kubeconfig "$padc" get services -A -o json | jq -r --arg ip "$ops_lb_ip" '[.items[] | select(.spec.type == "LoadBalancer") | select(.spec.loadBalancerIP == $ip or (((.status.loadBalancer.ingress // []) | map(.ip) | index($ip)) != null)) | .spec.ports[] | select(.port == 443) | .nodePort] | first // empty')"
+	[ -n "$nodeport" ] || echo "no private Traefik Service on the ops load balancer, the NodePort check is skipped"
+	targets="$(jq -cn --arg api "https://api.$env.hhs.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
+		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end)}')"
+	pod=padd-netcheck
+	k() { kubectl --kubeconfig "$padd" -n integration "$@"; }
+	trap 'k delete pod "$pod" --ignore-not-found >/dev/null' EXIT
+	k delete pod "$pod" --ignore-not-found >/dev/null
+	k apply -f - <<EOF
+	apiVersion: v1
+	kind: Pod
+	metadata:
+	  name: $pod
+	  namespace: integration
+	  labels:
+	    app.kubernetes.io/name: padd-netcheck
+	spec:
+	  restartPolicy: Never
+	  terminationGracePeriodSeconds: 1
+	  activeDeadlineSeconds: 900
+	  automountServiceAccountToken: false
+	  securityContext:
+	    runAsNonRoot: true
+	    runAsUser: 65534
+	    runAsGroup: 65534
+	    seccompProfile:
+	      type: RuntimeDefault
+	  containers:
+	    - name: netcheck
+	      image: {{padd_netcheck_image}}
+	      command: ["sleep", "900"]
+	      envFrom:
+	        - secretRef:
+	            name: integration-db
+	      securityContext:
+	        allowPrivilegeEscalation: false
+	        readOnlyRootFilesystem: true
+	        capabilities:
+	          drop: ["ALL"]
+	      volumeMounts:
+	        - name: pg-ca
+	          mountPath: /etc/pg
+	          readOnly: true
+	  volumes:
+	    - name: pg-ca
+	      secret:
+	        secretName: integration-db
+	        items:
+	          - key: ca.crt
+	            path: ca.crt
+	EOF
+	k wait --for=condition=Ready "pod/$pod" --timeout=180s
+	uv run python -m srdp.setup.padd_netcheck "$padd" "$pod" "$targets"
+
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
