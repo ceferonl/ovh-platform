@@ -264,9 +264,16 @@ def run_hub_tofu(*args: str) -> subprocess.CompletedProcess[str]:
 
 def test_hub_mesh_tests_pass() -> None:
     """ACL, auto-approvers, tag owners, records, ports, cloud-init and config hold."""
-    result = run_hub_tofu("test")
+    result = run_hub_tofu("test", "-filter=tests/mesh.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
     assert re.search(r"\b11 passed\b", result.stdout)
+
+
+def test_hub_atlantis_tests_pass() -> None:
+    """Atlantis is off by default and builds two isolated servers when on."""
+    result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b8 passed\b", result.stdout)
 
 
 def test_hub_validates() -> None:

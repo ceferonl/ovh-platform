@@ -1,0 +1,284 @@
+# SPDX-License-Identifier: MPL-2.0
+
+mock_provider "ovh" {
+  mock_data "ovh_domain_zone" {
+    defaults = {
+      name_servers = ["dns1.example.test", "ns1.example.test"]
+      urn          = "urn:v1:eu:resource:dnsZone:mock"
+    }
+  }
+
+  mock_resource "ovh_cloud_instance" {
+    defaults = {
+      current_state = {
+        flavor          = { disk = 25, ephemeral = 0, id = "mock-flavor", name = "d2-2", ram = 2048, swap = 0, vcpus = 1 }
+        group           = null
+        host_id         = "mock-host"
+        image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
+        location        = { availability_zone = null, region = "GRA11" }
+        locked          = false
+        name            = "srdp-hhs-headscale"
+        power_state     = "running"
+        project_id      = "mock-hub-project"
+        security_groups = []
+        shares          = []
+        ssh_key_name    = "srdp-hhs-hub-operator"
+        user_id         = "mock-user"
+        volumes         = []
+        networks = [{
+          addresses = [
+            { ip = "198.51.100.10", mac = "fa:16:3e:00:00:01", type = "FIXED", version = 4 },
+            { ip = "2001:db8::10", mac = "fa:16:3e:00:00:01", type = "FIXED", version = 6 },
+          ]
+          gateway_id = null
+          id         = "mock-port"
+          subnet_id  = null
+        }]
+      }
+    }
+  }
+
+  mock_data "ovh_cloud_instance_images" {
+    defaults = {
+      images = [{
+        availability_zone = null
+        created_at        = "2026-01-01T00:00:00Z"
+        id                = "mock-image"
+        location          = null
+        min_disk          = 0
+        min_ram           = 0
+        name              = "Debian 12"
+        os_type           = "linux"
+        region            = "GRA11"
+        size              = 0
+        status            = "active"
+        updated_at        = "2026-01-01T00:00:00Z"
+        visibility        = "public"
+      }]
+    }
+  }
+
+  mock_data "ovh_cloud_instance_flavors" {
+    defaults = {
+      flavors = [{
+        availability_zone = null
+        description       = "mock"
+        disk              = 25
+        ephemeral         = 0
+        id                = "mock-flavor"
+        is_public         = true
+        location          = null
+        name              = "d2-2"
+        ram               = 2048
+        region            = "GRA11"
+        swap              = 0
+        vcpus             = 1
+      }]
+    }
+  }
+}
+
+override_data {
+  target = data.ovh_okms_secret.mesh_routes["dev"]
+  values = {
+    data = "{\"routes\":[\"10.10.0.0/20\",\"198.51.100.9/32\"],\"ops_lb_ip\":\"10.10.15.254\"}"
+  }
+}
+
+variables {
+  parent_zone             = "example.test"
+  hub_service_name        = "mock-hub-project"
+  operator_ssh_cidr       = "203.0.113.7/32"
+  operator_ssh_public_key = "ssh-ed25519 AAAAmock operator"
+  operators               = ["alice", "bob"]
+  router_auth_keys        = { dev = "k" }
+  # Plan never reads the key, so the tests do not touch the real one.
+  operator_ssh_private_key_file = "/nonexistent/padc-hub-ssh"
+  github_hook_cidrs             = ["192.0.2.0/24", "198.51.100.0/24"]
+  github_app                    = { app_id = 1, installation_id = 2 }
+  atlantis_secrets_dir          = "/nonexistent"
+  environments = {
+    dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+    stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+  }
+}
+
+run "atlantis_off_by_default" {
+  command = plan
+
+  variables {
+    github_app        = null
+    github_hook_cidrs = []
+  }
+
+  assert {
+    condition = alltrue([
+      length(ovh_cloud_security_group.atlantis) == 0,
+      length(ovh_cloud_instance.atlantis) == 0,
+      length(ovh_domain_zone_record.atlantis) == 0,
+      length(ovh_me_api_oauth2_client.atlantis_dns) == 0,
+      length(ovh_iam_policy.atlantis_dns) == 0,
+    ])
+    error_message = "With the default settings the hub must plan no Atlantis resource."
+  }
+}
+
+run "atlantis_on_two_servers" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      toset(keys(ovh_cloud_instance.atlantis)) == toset(["nonprod", "prod"]),
+      ovh_cloud_security_group.atlantis["nonprod"].name == "srdp-hhs-atlantis-nonprod",
+      ovh_cloud_security_group.atlantis["prod"].name == "srdp-hhs-atlantis-prod",
+      alltrue([for i in values(ovh_cloud_instance.atlantis) : length(i.security_group_ids) == 1]),
+      ovh_cloud_instance.atlantis["prod"].name == "srdp-hhs-atlantis-prod",
+    ])
+    error_message = "Two servers, nonprod and prod, each with its own security group."
+  }
+}
+
+run "atlantis_ingress_is_webhook_and_ssh" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      for sg in values(ovh_cloud_security_group.atlantis) : toset([
+        for r in sg.rule : { port = r.port_range_min, cidr = r.remote_ip_prefix } if r.direction == "INGRESS"
+        ]) == toset(concat(
+        [for c in var.github_hook_cidrs : { port = 443, cidr = c }],
+        [{ port = 22, cidr = "203.0.113.7/32" }],
+      ))
+    ])
+    error_message = "Ingress must be 443 from each GitHub hook CIDR and 22 from the operator."
+  }
+
+  assert {
+    condition = alltrue([
+      for sg in values(ovh_cloud_security_group.atlantis) : alltrue([
+        for r in sg.rule : r.remote_ip_prefix != "0.0.0.0/0" if r.direction == "INGRESS"
+      ])
+    ])
+    error_message = "No ingress rule may open to 0.0.0.0/0."
+  }
+}
+
+run "atlantis_records_in_env_zones" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      ovh_domain_zone_record.atlantis["nonprod"].zone == "dev.hhs.example.test",
+      ovh_domain_zone_record.atlantis["nonprod"].subdomain == "atlantis",
+      ovh_domain_zone_record.atlantis["prod"].zone == "prod.hhs.example.test",
+      ovh_domain_zone_record.atlantis["prod"].subdomain == "atlantis",
+    ])
+    error_message = "Each Atlantis record must live in the zone of its environment."
+  }
+}
+
+run "atlantis_dns_key_scoped" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  override_data {
+    target = data.ovh_domain_zone.parent
+    values = {
+      name_servers = ["dns1.example.test", "ns1.example.test"]
+      urn          = "urn:v1:eu:resource:dnsZone:example.test"
+    }
+  }
+
+  override_data {
+    target = data.ovh_domain_zone.env["dev"]
+    values = {
+      name_servers = ["dns1.example.test", "ns1.example.test"]
+      urn          = "urn:v1:eu:resource:dnsZone:dev.hhs.example.test"
+    }
+  }
+
+  override_data {
+    target = data.ovh_domain_zone.env["stage"]
+    values = {
+      name_servers = ["dns1.example.test", "ns1.example.test"]
+      urn          = "urn:v1:eu:resource:dnsZone:stage.hhs.example.test"
+    }
+  }
+
+  override_data {
+    target = data.ovh_domain_zone.env["prod"]
+    values = {
+      name_servers = ["dns1.example.test", "ns1.example.test"]
+      urn          = "urn:v1:eu:resource:dnsZone:prod.hhs.example.test"
+    }
+  }
+
+  override_resource {
+    target = ovh_me_api_oauth2_client.atlantis_dns["nonprod"]
+    values = { identity = "urn:v1:eu:identity:credential:atlantis-nonprod" }
+  }
+
+  override_resource {
+    target = ovh_me_api_oauth2_client.atlantis_dns["prod"]
+    values = { identity = "urn:v1:eu:identity:credential:atlantis-prod" }
+  }
+
+  assert {
+    condition = alltrue([
+      ovh_iam_policy.atlantis_dns["prod"].allow == toset(local.dns_record_actions),
+      ovh_iam_policy.atlantis_dns["nonprod"].allow == toset(local.dns_record_actions),
+      ovh_iam_policy.atlantis_dns["prod"].resources == toset(["urn:v1:eu:resource:dnsZone:prod.hhs.example.test"]),
+      ovh_iam_policy.atlantis_dns["nonprod"].resources == toset(["urn:v1:eu:resource:dnsZone:dev.hhs.example.test"]),
+      ovh_iam_policy.atlantis_dns["prod"].identities == toset(["urn:v1:eu:identity:credential:atlantis-prod"]),
+      ovh_iam_policy.atlantis_dns["nonprod"].identities == toset(["urn:v1:eu:identity:credential:atlantis-nonprod"]),
+    ])
+    error_message = "Each DNS policy must bind its own client to the DNS record actions on its own zone only."
+  }
+}
+
+run "atlantis_needs_hook_cidrs" {
+  command = plan
+
+  variables {
+    atlantis_enabled  = true
+    github_hook_cidrs = []
+  }
+
+  expect_failures = [ovh_cloud_security_group.atlantis]
+}
+
+run "atlantis_rejects_open_cidr" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["0.0.0.0/0"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
+}
+
+run "atlantis_needs_github_app" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+    github_app       = null
+  }
+
+  expect_failures = [ovh_cloud_instance.atlantis]
+}
