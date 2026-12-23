@@ -129,7 +129,7 @@ def test_down_order(rollout: Rollout) -> None:
     result = rollout.run("padc-down")
     assert result.returncode == 0, result.stderr
     assert rollout.calls == [
-        "just _padd-tofu stage PLAN state list",
+        "just _ovhcloud-tofu pad-d stage PLAN state list",
         "just padc-use-kubeconfig stage",
         "module drain",
         "just _padc-destroy stage",

@@ -19,6 +19,7 @@ from tests.deploy.test_pad_c import (
     STACK_REL,
     STUB_TOFU,
     Sandbox,
+    install_stub_uv,
     run_tofu,
 )
 
@@ -413,3 +414,43 @@ def test_padc_down_goes_on_without_padd(down_sandbox: Sandbox, state: str) -> No
     assert result.returncode != 0
     assert "padd-down" not in result.stderr
     assert [call["inputs"] for call in padc_calls(down_sandbox)] == ["init", "output"]
+
+
+def test_padc_down_needs_no_integration_okms_id(down_sandbox: Sandbox) -> None:
+    """A secrets file without INTEGRATION_OKMS_ID and an empty pad D state let padc-down go on."""
+    down_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + "OKMS_ID=okms-data\n")
+    result = down_sandbox.just("padc-down", "dev", extra_env={"STATE_EMPTY": "1", "TOFU_FAIL": "output"})
+    assert "INTEGRATION_OKMS_ID" not in result.stderr
+    assert [call["inputs"] for call in padc_calls(down_sandbox)] == ["init", "output"]
+
+
+def test_padc_down_says_padd_has_no_state(down_sandbox: Sandbox) -> None:
+    """A missing pad D state gives one line on stdout."""
+    result = down_sandbox.just("padc-down", "dev", extra_env={"STATE_MISSING": "1", "TOFU_FAIL": "output"})
+    assert "pad-d/envs/dev has no state, go on" in result.stdout
+
+
+def test_padc_down_stops_without_backend(down_sandbox: Sandbox) -> None:
+    """A missing backend file stops padc-down before pad C is touched."""
+    (down_sandbox.cfg / "ovhcloud-dev-backend.hcl").unlink()
+    result = down_sandbox.just("padc-down", "dev", extra_env={"STATE_EMPTY": "1", "TOFU_FAIL": "init"})
+    assert result.returncode == 1
+    assert "cannot read the state of pad-d/envs/dev" in result.stderr
+    assert padc_calls(down_sandbox) == []
+
+
+PADD_SECRETS_KEYS = (
+    "OKMS_ID=okms-data\nOKMS_REST_ENDPOINT=https://okms.example\n"
+    "INTEGRATION_OKMS_ID=okms-integration\nINTEGRATION_OKMS_REST_ENDPOINT=https://okms-i.example\n"
+)
+
+
+def test_padd_secrets_hides_both_eso_tokens(padd_sandbox: Sandbox) -> None:
+    """The okms_integration module sees neither ESO token."""
+    install_stub_uv(padd_sandbox)
+    padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS_KEYS + ESO_TOKENS)
+    result = padd_sandbox.just("padd-secrets", "dev")
+    assert result.returncode == 0, result.stderr
+    (line,) = [line for line in padd_sandbox.log if "srdp.setup.okms_integration" in line]
+    assert f"client={APPLY_ID} okms=okms-data other=||| ieso= " in line + " "
+    assert "eso-" not in line

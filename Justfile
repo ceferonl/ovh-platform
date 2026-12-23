@@ -741,7 +741,7 @@ padc-secrets env:
 	set -a; . "$secrets"; set +a
 	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
-	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
 	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
 
 # Pad D: copy the ods_reader and uc3 role passwords from the data-platform OKMS domain to the integration OKMS domain
@@ -1095,10 +1095,11 @@ padc-down env:
 	# The integration cluster hangs on the network of pad C, so pad D goes first (spec #104, section 7).
 	err="$(mktemp)"
 	trap 'rm -f "$err"' EXIT
-	if padd_state="$(just _padd-tofu "$env" PLAN state list 2>"$err")"; then
+	# state list needs none of the TF_VAR_* of _padd-tofu, so a secrets file without INTEGRATION_OKMS_ID still works.
+	if padd_state="$(just _ovhcloud-tofu pad-d "$env" PLAN state list 2>"$err")"; then
 	  :
 	elif grep -qF 'No state file was found' "$err"; then
-	  # pad D never ran in this environment.
+	  echo "pad-d/envs/$env has no state, go on"
 	  padd_state=""
 	else
 	  cat "$err" >&2
