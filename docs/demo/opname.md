@@ -3,16 +3,20 @@
 Deze pagina beschrijft hoe de uitvoerder de opname van de keten maakt, controleert, verpakt en publiceert.
 De opname toont de bronwijziging van contract `100042-1` tot en met het API-antwoord via de gateway.
 Ze duurt hooguit 180 seconden.
+Draai `just hhs-record` nooit rechtstreeks op de Beelink, want dat omzeilt de lease.
+Draai het altijd met `just beelink-run hhs-record`.
 De presentatie in `demo/presentatie/` gebruikt de opname als terugval en als slide 17.
 [Het draaiboek](draaiboek.md) verwijst naar deze pagina bij TL-1, TL-2 en regel 4 van de terugval.
 
 ## Voorwaarden
 
-- Installeer `ffmpeg` en `ffprobe` op de Beelink. Zie de [downloadpagina van FFmpeg](https://ffmpeg.org/download.html).
-- Installeer `certutil` uit de NSS-tools. Zie de [documentatie van NSS](https://firefox-source-docs.mozilla.org/security/nss/index.html).
-- Installeer `git`. Zie de [downloadpagina van Git](https://git-scm.com/downloads).
+- Installeer `ffmpeg` en `ffprobe` op de Beelink (zie de [downloadpagina van FFmpeg](https://ffmpeg.org/download.html)).
+- Installeer `certutil` uit de NSS-tools (zie de [documentatie van NSS](https://firefox-source-docs.mozilla.org/security/nss/index.html)).
+- Installeer `git` (zie de [downloadpagina van Git](https://git-scm.com/downloads)).
+- Installeer `mkcert` (zie de [installatie-instructies van mkcert](https://github.com/FiloSottile/mkcert#installation)).
 - Rol de commit met de code van de opname uit met `just beelink-up`.
-- Houd de lease van de Beelink-stack vast. [Het Beelink-runbook](beelink-runbook.md#de-stack-delen) beschrijft de lease.
+- Houd de lease van de Beelink-stack vast.
+  [Het Beelink-runbook](beelink-runbook.md#de-stack-delen) beschrijft de lease.
 - Gebruik `gh` met rechten om een release te maken.
 
 Het script controleert `ffmpeg`, `ffprobe`, `certutil` en `git` bij de start.
@@ -21,7 +25,8 @@ Het script stopt als `DEBUG` of `PWDEBUG` een waarde heeft.
 ## Eenmalig na elke verse stack
 
 Een verse stack heeft de kijkgebruiker `hhs-demo-viewer` niet.
-Maak hem aan met dit commando.
+Neem eerst de lease met `just beelink-up`, zoals bij Opnemen.
+Maak de gebruiker dan aan met dit commando.
 
 ```bash
 just beelink-run hhs-record-viewer
@@ -34,10 +39,11 @@ Het recept laat de bestaande gebruiker ongemoeid.
 
 ## Opnemen
 
-Draai het recept niet tussen VB-5 en het einde van een demo.
-`hhs-record` wist de demodata.
+Draai `hhs-record` niet tussen VB-5 en het einde van een demo.
+Het recept `hhs-record` wist de demodata.
 
-1. Rol de stack uit en neem de lease.
+1. Rol de stack uit.
+   Dit commando neemt ook de lease.
 
    ```bash
    just beelink-up
@@ -55,16 +61,15 @@ Draai het recept niet tussen VB-5 en het einde van een demo.
    just beelink-release
    ```
 
-Draai nooit `just hhs-record` rechtstreeks op de Beelink.
-Dat omzeilt de lease.
-
 Geeft een `beelink-*`-commando exitcode 75, dan houdt een andere sessie de lease.
 Rond dan eerst ander werk af.
 Probeer het daarna opnieuw met `just beelink-up 9`.
 
 Het script roept zelf geen `beelink-*`-recept aan.
 Het gebruikt alleen `docker exec` en start, stopt of herstart geen container.
-Elke wachttijd heeft een maximum, dus de lease komt altijd vrij.
+Elke wachttijd heeft een maximum, dus het script blijft niet hangen.
+Het script geeft de lease niet vrij.
+Alleen `just beelink-release` of het verlopen van de lease geeft haar vrij.
 
 Het script schrijft naar `~/.local/share/srdp-hhs/opname/<YYYYMMDD-HHMMSS>/`.
 Die map bevat vier bestanden.
@@ -84,15 +89,17 @@ Elke opname laat een "Untitled Notebook" achter in de DuckDB UI.
 
 Publiceer de opname pas na deze controle.
 
-1. Lees `rapport.txt`. Elke scène noemt een gecontroleerde waarde, en `proef` meldt `geslaagd`.
-2. Controleer dat de duur hooguit 180 seconden is.
-3. Bekijk `contactvel.png`.
-4. Speel de hele video af.
-5. Zoek in beeld naar een token, een wachtwoord, een geheim of een inlogscherm.
-6. Controleer dat `rapport.txt` bij "niet gescand (te kort)" geen onverwachte key noemt.
+1. Lees `rapport.txt`.
+2. Controleer dat elke scène een gecontroleerde waarde noemt.
+3. Controleer dat `proef` de waarde `geslaagd` heeft.
+4. Controleer dat de duur hooguit 180 seconden is.
+5. Bekijk `contactvel.png`.
+6. Speel de hele video af.
+7. Zoek in beeld naar een token, een wachtwoord, een geheim of een inlogscherm.
+8. Controleer dat `rapport.txt` bij "niet gescand (te kort)" geen onverwachte key noemt.
 
 Staat er een geheim in beeld, dan publiceert de uitvoerder de opname niet.
-Noem in de release dat je het contactvel en de video hebt bekeken.
+Noem in de release dat de uitvoerder het contactvel en de video heeft bekeken.
 
 ## Verpakken
 
@@ -146,14 +153,16 @@ Open elke link zonder login om te controleren dat hij werkt.
 
 Neem opnieuw op in deze twee gevallen.
 
-- Na de merge van #150. De opname van vóór #150 is dan verouderd.
+- Na de merge van #150.
 - Na een wijziging in de keten die de scènes raakt.
 
+De opname van vóór #150 is na die merge verouderd.
 Volg dan de stappen van Opnemen tot en met Publiceren.
 De nieuwe release krijgt een nieuwe tag en een nieuwe comment op #144.
 
-Na de merge van #98 verandert de slide van SB, en SB-V vervalt.
-Maak dan een nieuw pakket met `just hhs-presentation` en de bestaande video.
+Na de merge van #98 verandert de slide van SB.
+Stap SB-V vervalt dan.
+Maak een nieuw pakket met `just hhs-presentation` en de bestaande video.
 De opname bevat SB-3 en SB-4 niet, dus een nieuwe opname is niet nodig.
 Publiceer het nieuwe pakket als nieuwe release met een nieuwe comment.
 
@@ -173,8 +182,11 @@ Het draaiboek en de comment op #144 verwijzen naar die release.
 De opname toont echte uitvoer van de stack.
 Twee onderdelen wijken af van de live demo.
 
-- DP-2 en GW-3 tonen een nagemaakte terminalpagina. De uitvoer is echt, maar de opmaak van de terminal is nagebootst.
-- DP-3 toont een knip. Het bijschrift noemt de echte duur van de run.
+- DP-2 en GW-3 tonen een nagemaakte terminalpagina.
+  De uitvoer op die pagina is echt.
+  De opmaak van de terminal is nagebootst.
+- DP-3 toont een knip.
+  Het bijschrift noemt de echte duur van de run.
 
 De DuckDB UI en de andere schermen zijn de echte pagina's van de stack.
 De release noemt deze afwijkingen ook.

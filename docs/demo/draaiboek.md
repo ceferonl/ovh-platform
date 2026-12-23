@@ -226,7 +226,7 @@ De regels voor de terugval zijn deze.
 2. Voer daarna de terugval uit de tabel uit en ga door naar de volgende stap.
 3. Faalt ook de terugval, dan toont de presentator het stapbeeld.
    Dat is een schermafbeelding met de naam `<stap-id>.png` uit de laatste doorloop waarin die stap slaagde.
-4. Valt de hele stack weg, dan toont de presentator de opname op slide 17 van de presentatie ([Opname en presentatie](opname.md)) en daarna de stapbeelden van de rest.
+4. Valt de hele stack weg, dan toont de presentator de opname op slide 17 van de presentatie (anker `#/opname`, zie [Opname en presentatie](opname.md)) en daarna de stapbeelden van de rest.
 
 De stapbeelden staan buiten de repo, op de machine van de presentator.
 Ze bevatten geen tokens en geen inlogschermen.
