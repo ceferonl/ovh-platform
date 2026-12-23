@@ -634,6 +634,34 @@ padc-secrets env:
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
 
+# Pad C (#131): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. Needs the mesh or the break-glass address.
+padc-oidc env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
+	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token
+	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
+	domain="$env.hhs.{{padc_zone}}"
+	# Zitadel fails on a TLS error at once, so wait until auth.<domain> has a valid certificate.
+	deadline=$((SECONDS + 300))
+	until curl -sf -o /dev/null "https://auth.$domain/.well-known/openid-configuration"; do
+		[ "$SECONDS" -lt "$deadline" ] || { echo "auth.$domain has no valid certificate after 300 s" >&2; exit 1; }
+		sleep 10
+	done
+	client_id="$(PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_oidc srdp "$domain" | tail -n 1)"
+	kubectl -n srdp annotate externalsecret srdp-oauth2-proxy force-sync="$(date +%s)" --overwrite
+	# Ready is not enough: the ExternalSecret is Ready with only the cookie secret, so wait for the new client ID.
+	deadline=$((SECONDS + 120))
+	until [ "$(kubectl -n srdp get secret srdp-oauth2-proxy -o jsonpath='{.data.client-id}' 2>/dev/null | base64 -d 2>/dev/null)" = "$client_id" ]; do
+		[ "$SECONDS" -lt "$deadline" ] || { echo "Secret srdp-oauth2-proxy does not carry the new client after 120 s" >&2; exit 1; }
+		sleep 5
+	done
+	kubectl -n srdp rollout restart deployment/srdp-oauth2-proxy
+
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"

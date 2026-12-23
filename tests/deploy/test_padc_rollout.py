@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# Recipes that another issue adds: padc-oidc in #131 and padc-openmetadata-setup in #117.
-PENDING_RECIPES = {"padc-oidc", "padc-openmetadata-setup"}
+# Recipes that another issue adds: padc-openmetadata-setup in #117.
+PENDING_RECIPES = {"padc-openmetadata-setup"}
 STUBS = {
     "just": 'echo "just $*" >> "$LOG"\n[ "$1" = "$FAIL_RECIPE" ] && exit 1\n'
     '[ "$1" = padc-hub-plan ] && echo "$HUB_PLAN"\nexit 0\n',

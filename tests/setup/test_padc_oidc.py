@@ -1,0 +1,114 @@
+"""Tests for storing the Zitadel OIDC client of oauth2-proxy in Secret Manager."""
+
+from dataclasses import dataclass, field
+
+import pytest
+
+from srdp.setup import padc_oidc
+from srdp.setup.padc_oidc import OIDC_PATH, put_oidc_client, stored_client
+
+
+@dataclass
+class FakeStore:
+    """An in-memory secret store that records its writes."""
+
+    data: dict[str, dict[str, str]] = field(default_factory=dict)
+    writes: list[tuple[str, str, dict[str, str]]] = field(default_factory=list)
+
+    def read(self, path: str) -> dict[str, str] | None:
+        """Return the data on a path."""
+        return self.data.get(path)
+
+    def create(self, path: str, data: dict[str, str]) -> None:
+        """Record a create."""
+        self.writes.append(("create", path, data))
+        self.data[path] = data
+
+    def update(self, path: str, data: dict[str, str]) -> None:
+        """Record an update."""
+        self.writes.append(("update", path, data))
+        self.data[path] = data
+
+
+def test_put_keeps_cookie_secret() -> None:
+    """The cookie secret on the path stays when the client is written."""
+    store = FakeStore({OIDC_PATH: {"cookie-secret": "c"}})
+    put_oidc_client(store, "id", "s")
+    assert store.data[OIDC_PATH] == {"cookie-secret": "c", "client-id": "id", "client-secret": "s"}
+    assert store.writes[0][0] == "update"
+
+
+def test_put_creates_missing_path() -> None:
+    """A missing path is created with both keys."""
+    store = FakeStore()
+    put_oidc_client(store, "id", "s")
+    assert store.writes == [("create", OIDC_PATH, {"client-id": "id", "client-secret": "s"})]
+
+
+def test_put_overwrites_old_client() -> None:
+    """A new client replaces the old client ID."""
+    store = FakeStore({OIDC_PATH: {"client-id": "old", "client-secret": "x"}})
+    put_oidc_client(store, "new", "s")
+    assert store.data[OIDC_PATH]["client-id"] == "new"
+
+
+def test_stored_client_missing_path() -> None:
+    """A missing path gives no client."""
+    assert stored_client(FakeStore()) == (None, None)
+
+
+def test_stored_client_reads_both_keys() -> None:
+    """Both keys come back when the path has them."""
+    store = FakeStore({OIDC_PATH: {"client-id": "i", "client-secret": "s"}})
+    assert stored_client(store) == ("i", "s")
+
+
+@pytest.fixture
+def edges(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the network and cluster edges of main."""
+    monkeypatch.setenv("OVH_CLIENT_ID", "ovh-id")
+    monkeypatch.setenv("OVH_CLIENT_SECRET", "ovh-secret")
+    monkeypatch.setenv("OKMS_ID", "okms")
+    monkeypatch.setenv("OKMS_REST_ENDPOINT", "https://okms.example")
+    monkeypatch.setattr(padc_oidc, "fetch_token", lambda *_a: "tok")
+    monkeypatch.setattr(padc_oidc, "gated_hosts", lambda _ns: ["a.example"])
+    monkeypatch.setattr(padc_oidc, "secret_value", lambda *_a: "pat")
+    monkeypatch.setattr(padc_oidc, "zitadel_admin", lambda *_a: object())
+
+
+def _run_main(monkeypatch: pytest.MonkeyPatch, store: FakeStore, result: tuple[str, str] | None) -> list[str | None]:
+    seen: list[str | None] = []
+
+    def fake_provision(_api: object, _hosts: list[str], stored: str | None) -> tuple[str, str] | None:
+        seen.append(stored)
+        return result
+
+    monkeypatch.setattr(padc_oidc, "provision_oidc", fake_provision)
+    monkeypatch.setattr(padc_oidc, "OkmsClient", lambda *_a: store)
+    padc_oidc.main(["srdp", "dev.example"])
+    return seen
+
+
+def test_main_keeps_valid_client(
+    edges: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A valid stored client is not written again and its ID goes to stdout."""
+    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}})
+    seen = _run_main(monkeypatch, store, None)
+    assert seen == ["keep"]
+    assert store.writes == []
+    assert capsys.readouterr().out.strip() == "keep"
+
+
+def test_main_replaces_unknown_client(
+    edges: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A new client is written once, next to the cookie secret, and its ID goes to stdout."""
+    store = FakeStore({OIDC_PATH: {"cookie-secret": "c"}})
+    seen = _run_main(monkeypatch, store, ("new-id", "new-secret"))
+    assert seen == [None]
+    assert len(store.writes) == 1
+    assert store.data[OIDC_PATH] == {"cookie-secret": "c", "client-id": "new-id", "client-secret": "new-secret"}
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "new-id"
+    assert "new-secret" not in captured.out + captured.err
