@@ -101,7 +101,9 @@ def login(context: BrowserContext, idp: str, prompt: str | None = None, timeout:
 
 
 def step(page: Page, idp: str, screens: list[str]) -> None:
-    """Press the one button that moves the current Zitadel screen forward."""
+    """Press the one button that moves a Zitadel screen forward, and leave the screens of the IdP alone."""
+    if not page.url.startswith(ZITADEL):
+        return
     path = urlparse(page.url).path
     if not screens or screens[-1] != path:
         screens.append(path)

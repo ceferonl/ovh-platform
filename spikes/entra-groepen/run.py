@@ -22,6 +22,7 @@ HERE = ROOT / "spikes" / "entra-groepen"
 DATA = ROOT / ".data" / "entra-spike"
 CA = DATA / "certs" / "rootCA.pem"
 SECRETS = Path.home() / ".config" / "srdp-hhs" / "entra-spike.secrets"
+APP_SECRETS = SECRETS.with_name("entra-spike-app.secrets")
 ZITADEL = "https://auth.spike167.localhost:8443"
 ROLE = "hr-reader"
 STUB_GROUP = "11111111-1111-1111-1111-111111111111"
@@ -32,9 +33,9 @@ PYTHON_PATH = [str(ROOT), str(ROOT / "projects" / "hhs-hr" / "src")]
 sys.path[:0] = PYTHON_PATH
 
 
-def read_secrets() -> dict[str, str]:
-    """Read the secret file of the spike."""
-    pairs = (line.split("=", 1) for line in SECRETS.read_text().splitlines() if "=" in line)
+def read_secrets(path: Path = SECRETS) -> dict[str, str]:
+    """Read a secret file of the spike."""
+    pairs = (line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
     return dict(pairs)
 
 
@@ -135,6 +136,23 @@ def provision() -> None:
     logger.info("provisioned project %s", project)
 
 
+def entra(group_id: str) -> None:
+    """Add the Entra ID test app as the IdP Microsoft and map one of its groups to the role."""
+    ids = json.loads(STATE.read_text())
+    if "entra_idp" not in ids:
+        app = read_secrets(APP_SECRETS)
+        body = {
+            "name": "Microsoft", "clientId": app["ENTRA_SPIKE_APP_CLIENT_ID"],
+            "clientSecret": app["ENTRA_SPIKE_APP_CLIENT_SECRET"],
+            "tenant": {"tenantId": app["ENTRA_SPIKE_APP_TENANT_ID"]}, "emailVerified": True,
+        }  # fmt: skip
+        with admin() as api:
+            ids["entra_idp"] = add_idp(api, "/admin/v1/idps/azure", body)
+    ids["groups"][group_id] = ROLE
+    STATE.write_text(json.dumps(ids, indent=2))
+    logger.info("group %s gives %s, restart the webhook", group_id, ROLE)
+
+
 def seed_ods() -> dict[str, str]:
     """Fill the ODS of the spike with the synthetic HR seed and return the reader settings."""
     from pydantic import SecretStr  # noqa: PLC0415
@@ -230,6 +248,7 @@ if __name__ == "__main__":
     actions = {
         "up": up,
         "provision": provision,
+        "entra": lambda: entra(sys.argv[2]),
         "serve": serve,
         "webhook": webhook,
         "down": lambda: compose("down", "-v"),
