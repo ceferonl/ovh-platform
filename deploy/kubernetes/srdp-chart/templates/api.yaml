@@ -36,7 +36,7 @@ spec:
           env:
             {{- include "srdp.ducklakeEnv" . | nindent 12 }}
             - name: DAGSTER_GRAPHQL_URL
-              value: "http://{{ .Release.Name }}-dagster-webserver{{ if .Values.dagster.dagsterWebserver.enableReadOnly }}-read-only{{ end }}.{{ .Release.Namespace }}.svc.cluster.local:80/graphql"
+              value: "http://{{ .Release.Name }}-dagster-webserver{{ if and .Values.api.dagsterReadOnlyWebserver .Values.dagster.dagsterWebserver.enableReadOnly }}-read-only{{ end }}.{{ .Release.Namespace }}.svc.cluster.local:80/graphql"
             - name: DAGSTER_REPOSITORY_LOCATION
               value: {{ (index (index .Values.dagster "dagster-user-deployments" "deployments") 0).name | quote }}
             {{- if .Values.api.oeapi.enabled }}

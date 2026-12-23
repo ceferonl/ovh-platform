@@ -573,13 +573,15 @@ The layer is in the folder `apps/ops/` of each leaf under `deploy/gitops/cluster
 No leaf lists that folder in `apps/kustomization.yaml` yet, so a merge changes no environment.
 The layer serves `dagster.ops.<domain>` and gives a read-write Dagster webserver to operators only.
 A NetworkPolicy keeps the read-write webserver away from all other pods.
-The API uses the read-only webserver.
+The pad C layer `values-padc.yaml` sets `api.dagsterReadOnlyWebserver`, so the API uses the read-only webserver.
+The core chart keeps the read-write webserver as the default.
 
 To add the layer to a leaf, do these steps.
 
-1. Release the chart with the class filters and the read-only API URL.
+1. Release the chart with the class filters and the pad C API switch.
 2. Set the new chart pin in the leaf.
 3. Add `ops` to `apps/kustomization.yaml` of the leaf.
+   Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
 
 The live proof is open in #236.
