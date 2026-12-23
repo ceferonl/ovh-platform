@@ -24,6 +24,8 @@ resource "ovh_cloud_network_private_vrack_subnet" "this" {
   cidr         = var.subnet_cidr
   dhcp_enabled = true
   gateway_ip   = cidrhost(var.subnet_cidr, 1)
+
+  allocation_pools = var.allocation_pool == null ? null : [var.allocation_pool]
 }
 
 # NAT and one fixed outbound IP, because no node has a public IP.

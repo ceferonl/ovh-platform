@@ -184,7 +184,7 @@ def test_network_rejects_overlap() -> None:
     """A contained integration range and an MKS-internal range fail."""
     result = run_module_tests("network")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b3 passed\b", result.stdout)
+    assert re.search(r"\b6 passed\b", result.stdout)
 
 
 def test_mesh_router_checks_inputs() -> None:
