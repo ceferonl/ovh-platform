@@ -1,9 +1,15 @@
 """Tests for the demo script (draaiboek) under docs/demo/."""
 
+import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRAAIBOEK = REPO_ROOT / "docs" / "demo" / "draaiboek.md"
+BASH = shutil.which("bash")
 
 STEP_IDS: tuple[str, ...] = (
     "TL-1",
@@ -119,6 +125,11 @@ def _seconds(clock: str) -> int:
     return int(minutes) * 60 + int(seconds)
 
 
+def _bash_blocks() -> list[str]:
+    """Return the content of every bash code block in the draaiboek."""
+    return re.findall(r"^```bash\n(.*?)^```", _text(), flags=re.DOTALL | re.MULTILINE)
+
+
 def test_sections_in_order() -> None:
     """The H2 headings of the draaiboek follow spec §10 exactly."""
     headings = [line[3:] for line in _text().splitlines() if line.startswith("## ")]
@@ -170,3 +181,44 @@ def test_source_change_row_per_step() -> None:
     rows = _table_rows(_section("De bronwijziging per stap"))
     assert [r[0] for r in rows] == list(STEP_IDS)
     assert all(r[1] for r in rows)
+
+
+def test_prep_and_reset_steps() -> None:
+    """Preparation lists VB-1 to VB-9 and reset lists RS-1 to RS-3."""
+    prep = [r[0] for r in _table_rows(_section("Voorbereiding"))]
+    assert prep[:9] == [f"VB-{n}" for n in range(1, 10)]
+    assert [r[0] for r in _table_rows(_section("Reset"))] == ["RS-1", "RS-2", "RS-3"]
+
+
+def test_no_secrets_or_hosts() -> None:
+    """The draaiboek holds no IPv4 address, local host name or secret value."""
+    text = _text()
+    assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)
+    assert "srdp.localhost" not in text
+    assert not re.search(r"CLIENT_(ID|SECRET)_\w+=\S", text)
+    assert "/token" not in text.replace("/oauth/v2/token", "")
+
+
+def test_no_line_references() -> None:
+    """The draaiboek cites no file:line references (choice P1)."""
+    assert not re.search(r"(\.(md|py|ya?ml|json|toml)|Justfile):\d+", _text())
+
+
+def test_bash_blocks_parse() -> None:
+    """Every bash block passes `bash -n` and holds no bare placeholder."""
+    if BASH is None:
+        pytest.skip("needs bash")
+    blocks = _bash_blocks()
+    assert blocks
+    bare = re.compile(r"(?<![\"'])<(datum|domein|start|run|events|exclusief|toegang)>")
+    for block in blocks:
+        subprocess.run([BASH, "-n"], input=block, text=True, check=True)  # noqa: S603
+        assert not bare.search(block), block
+
+
+def test_no_blocking_recipes() -> None:
+    """No step runs hhs-events through beelink-run or follows SOAP events."""
+    text = _text()
+    assert "beelink-run hhs-events" not in text
+    assert "<run> hhs-events" not in text
+    assert not re.search(r"hhs-soap-events(?! dump)", text.replace("hhs-soap-events` zonder `dump", ""))

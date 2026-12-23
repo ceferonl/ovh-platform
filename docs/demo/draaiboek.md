@@ -125,7 +125,77 @@ De presentator zegt dat hardop, zodat niemand denkt dat de API op CDC draait.
 
 ## Voorbereiding
 
-Volgt.
+De tijden zijn relatief ten opzichte van het begin van de demo.
+De eerste doorloop meet de echte duur en past de tijden aan.
+
+| Stap | Wanneer | Actie | Klaar als |
+|---|---|---|---|
+| VB-1 | uiterlijk 2 dagen ervoor | De controles van #89 op de omgeving van de demo | #89 noemt datum en uitkomst |
+| VB-2 | T−75 min | `<start>`, `<exclusief>` en `just beelink-status` | De stack draait op de gekozen commit, `srdp-gravitee-setup` is gestopt met exitcode 0, en geen andere sessie kan de stack overnemen |
+| VB-3 | T−65 min | `<run> hhs-demo` | Twee keer `6 passed` |
+| VB-4 | T−50 min | Zet `hhs_hr_chain_schedule` en `hhs_hr_cdc_schedule` uit in Dagster, en wacht tot geen run meer actief is | Beide schedules staan uit |
+| VB-5 | T−45 min | `<run> hhs-seed reset`, `<run> hhs-seed init`, een ketenrun en een CDC-run | Beide runs eindigen in `SUCCESS` |
+| VB-6 | T−15 min | `<run> hhs-seed inject-bad`, en daarna een ketenrun en een CDC-run | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
+| VB-7 | T−12 min | `<run> hhs-check-lineage`, `<run> hhs-check-kafka-access` en, zolang #98 open is, `<run> hhs-soap-send tampered` | De eerste twee eindigen met exitcode 0, en het derde bouwt zijn image en eindigt met exitcode 2 |
+| VB-8 | T−10 min | Maak de terminal klaar: de tokens, `$GW`, `$T0` en `call`; open alle tabs en log in; doe de aanroepen van GW-2, GW-3 en GW-4 één keer | De aanroep van GW-3 geeft een lege lijst, en Grafana toont na 15 seconden verkeer op beide versies |
+| VB-9 | T−8 min | Pas vanaf #98: controleer de levering van de run van VB-6, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont het bestand van VB-6 en nog geen bestand van de demo |
+
+De volgorde heeft vier redenen.
+
+- `hhs-demo` wist de demodata en zet de schedules aan het eind terug naar de stand in de code. VB-3 komt dus vóór VB-4 en VB-5.
+- Beide schedules draaien elke tien minuten. Een tick tussen DP-2 en DP-3 zou de wijziging buiten beeld verwerken.
+- Een goud- of platinumtabel kleurt na 30 minuten zonder update rood. De run van VB-6 ligt daarom 15 minuten voor het begin, en de run van DP-3 ververst de tabellen tot na het einde.
+- `$T0` ligt na VB-6, zodat `changed_since` alleen de wijziging van DP-2 geeft.
+
+Vanaf #98 hoort bij VB-5 ook `<run> hhs-uc3-reset`, omdat de levering een eigen stand bijhoudt.
+Die reset leegt de dead-letter-topic niet.
+Start daarom eerst de ontvanger en draai `<run> hhs-uc3-replay` vóór de reset.
+Zo verschijnt een bericht van een afgebroken doorloop niet in SB-4 als tweede CSV.
+
+### De terminal klaarmaken (VB-8)
+
+De terminal van de presentator is een SSH-sessie op de Beelink.
+Daar staan de secrets, de eigenaar-clone en `just beelink-run`.
+Het blok draait in die sessie.
+`mkcert -CAROOT` wijst dan naar de CA op de Beelink, zoals [het Beelink-runbook](beelink-runbook.md#de-stack-openen-vanaf-de-mac) beschrijft.
+Vervang `<domein>` door het domein uit [Invulpunten](#invulpunten) voordat je plakt.
+
+```bash
+DOMEIN="<domein>"
+CA="$(mkcert -CAROOT)/rootCA.pem"
+
+STAPLOG="$HOME/draaiboek-stappen.log"
+stap() { printf '%s\t%s\n' "$(date +%T)" "$1" | tee -a "$STAPLOG"; }
+
+call() { curl -4 -s --cacert "$CA" "$@"; }
+GW="https://gateway.$DOMEIN"
+
+set -a; . ~/.config/srdp-hhs/zitadel-service-accounts.secrets; set +a
+SRDP_PROJECT_ID="$(grep -m1 '^SRDP_PROJECT_ID=' "${SRDP_STACK_OWNER:-$HOME/repositories/srdp-hhs-demo-stack}/deploy/docker/.env" | cut -d= -f2-)"
+
+token() {
+  curl -4 -s --cacert "$CA" "https://auth.$DOMEIN/oauth/v2/token" \
+    -u "$1:$2" -d grant_type=client_credentials \
+    --data-urlencode "scope=openid urn:zitadel:iam:org:project:id:$SRDP_PROJECT_ID:aud urn:zitadel:iam:org:projects:roles" |
+    jq -r .access_token
+}
+TOKEN="$(token "$CLIENT_ID_WITH_ROLE" "$CLIENT_SECRET_WITH_ROLE")"
+TOKEN_NOROLE="$(token "$CLIENT_ID_NO_ROLE" "$CLIENT_SECRET_NO_ROLE")"
+
+T0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+Het blok toont geen waarde van een secret en geen token.
+Het bestand met de secrets heeft de keys `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
+De functie `token` komt uit [Controleren](../reference/zitadel-entra.md#controleren).
+Het project-id komt uit `deploy/docker/.env` van de eigenaar-clone.
+
+Volg daarna deze stappen.
+
+1. Open een tweede terminal met `<events>`.
+2. Open alle tabs van [Invulpunten](#invulpunten) en log overal in.
+3. Doe GW-2, GW-3 en GW-4 één keer.
+4. Laat de tokenpagina van de API buiten beeld, want die pagina toont een token.
 
 ## De stappen
 
@@ -133,7 +203,17 @@ Volgt.
 
 ## Reset
 
-Volgt.
+| Stap | Wanneer | Actie |
+|---|---|---|
+| RS-1 | tussen twee doorlopen | Voer VB-5 tot en met VB-9 opnieuw uit |
+| RS-2 | na afloop | Zet beide schedules aan, start `gold-event-listener` of `uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
+| RS-3 | na de laatste demo via de tunnel | Trek het vertrouwen in de CA in, zoals [het Beelink-runbook](beelink-runbook.md#de-stack-openen-vanaf-de-mac) beschrijft |
+
+Een reset is altijd nodig.
+`mutate-fte` werkt alleen bij fte 0,6.
+`inject-bad` werkt alleen als de foute contracten ontbreken.
+De CDC-topics hoeven niet leeg.
+RS-2 geldt ook als een doorloop halverwege stopt.
 
 ## Bouwblokken per usecase
 
