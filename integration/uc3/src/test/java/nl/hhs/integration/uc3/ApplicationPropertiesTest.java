@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package nl.hhs.integration.uc3;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -32,5 +33,11 @@ class ApplicationPropertiesTest {
     assertTrue(replay.contains("groupId=uc3-replay"), replay);
     assertTrue(replay.contains("sessionTimeoutMs=6000"), replay);
     assertTrue(replay.contains("heartbeatIntervalMs=2000"), replay);
+  }
+
+  /** A poll error, such as a missing ACL at the first start, reconnects the consumer instead of stopping it. */
+  @Test
+  void pollErrorReconnects() throws Exception {
+    assertEquals("RECONNECT", load().getProperty("camel.component.kafka.poll-on-error"));
   }
 }
