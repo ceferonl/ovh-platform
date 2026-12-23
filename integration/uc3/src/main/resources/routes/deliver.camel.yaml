@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: MPL-2.0
+# Deliver one gold event from the exchange properties uc3Event and uc3Replay: skip a reported or old
+# event, report a written one again, else write the CSV over SFTP, record it and report it.
+- route:
+    id: uc3-deliver
+    errorHandler:
+      noErrorHandler: {}
+    from:
+      uri: direct:uc3-deliver
+      steps:
+        - setProperty:
+            name: uc3Row
+            method:
+              ref: deliveryStore
+              method: "find(${exchangeProperty.uc3Event.sourceCeId()})"
+        - setProperty:
+            name: uc3Watermark
+            method:
+              ref: deliveryStore
+              method: watermark
+        - choice:
+            when:
+              - simple: "${exchangeProperty.uc3Row.isPresent()} && ${exchangeProperty.uc3Row.get().reported()}"
+                steps:
+                  - log: "already reported ce_id=${exchangeProperty.uc3Event.sourceCeId()}"
+              - simple: "${exchangeProperty.uc3Row.isPresent()}"
+                steps:
+                  - to: direct:uc3-report
+              - method:
+                  beanType: nl.hhs.integration.uc3.Watermarks
+                  method: "isNew(${exchangeProperty.uc3Event.maxModifiedAt()}, ${exchangeProperty.uc3Watermark})"
+                steps:
+                  - setBody:
+                      method:
+                        ref: personSource
+                        method: "changedPersons(${exchangeProperty.uc3Watermark})"
+                  - setProperty:
+                      name: uc3RowCount
+                      simple: "${body.size()}"
+                  - setBody:
+                      method:
+                        beanType: nl.hhs.integration.uc3.PersonCsv
+                        method: render
+                  - setHeader:
+                      name: CamelFileName
+                      simple: "${exchangeProperty.uc3Event.fileName()}"
+                  - to: "{{uc3.sftp.uri}}"
+                  - process:
+                      ref: haltAfterWrite
+                  - bean:
+                      ref: deliveryStore
+                      method: "record(${exchangeProperty.uc3Event}, ${exchangeProperty.uc3Watermark}, ${exchangeProperty.uc3RowCount})"
+                  - to: direct:uc3-report
+            otherwise:
+              steps:
+                - log: "already delivered ce_id=${exchangeProperty.uc3Event.sourceCeId()}"
+
+# Publish the delivery event of the stored row on srdp.uc3.delivered, then mark the row reported.
+- route:
+    id: uc3-report
+    errorHandler:
+      noErrorHandler: {}
+    from:
+      uri: direct:uc3-report
+      steps:
+        - setProperty:
+            name: uc3Row
+            method:
+              ref: deliveryStore
+              method: "find(${exchangeProperty.uc3Event.sourceCeId()})"
+        - filter:
+            simple: "${exchangeProperty.uc3Replay} == null"
+            steps:
+              - setProperty:
+                  name: uc3Replay
+                  constant: "false"
+        - setProperty:
+            name: uc3Delivery
+            method:
+              beanType: nl.hhs.integration.uc3.DeliveryEvent
+              method: "from(${exchangeProperty.uc3Row.get()}, ${exchangeProperty.uc3Event.runId()}, ${exchangeProperty.uc3Replay})"
+        - setProperty:
+            name: uc3Headers
+            simple: "${exchangeProperty.uc3Delivery.headers()}"
+        - removeHeaders:
+            pattern: "*"
+            excludePattern: CamelKafkaManualCommit
+        - setHeaders:
+            headers:
+              - name: ce_specversion
+                simple: "${exchangeProperty.uc3Headers[ce_specversion]}"
+              - name: ce_id
+                simple: "${exchangeProperty.uc3Headers[ce_id]}"
+              - name: ce_source
+                simple: "${exchangeProperty.uc3Headers[ce_source]}"
+              - name: ce_type
+                simple: "${exchangeProperty.uc3Headers[ce_type]}"
+              - name: ce_time
+                simple: "${exchangeProperty.uc3Headers[ce_time]}"
+              - name: ce_subject
+                simple: "${exchangeProperty.uc3Headers[ce_subject]}"
+              - name: content-type
+                simple: "${exchangeProperty.uc3Headers[content-type]}"
+              - name: CamelKafkaKey
+                simple: "${exchangeProperty.uc3Headers[CamelKafkaKey]}"
+        - setBody:
+            simple: "${exchangeProperty.uc3Delivery.toJson()}"
+        - to: "{{uc3.delivered.uri}}"
+        - bean:
+            ref: deliveryStore
+            method: "markReported(${exchangeProperty.uc3Event.sourceCeId()})"

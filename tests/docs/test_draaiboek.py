@@ -1,5 +1,6 @@
 """Tests for the demo script (draaiboek) under docs/demo/."""
 
+import importlib
 import re
 import shutil
 import subprocess
@@ -47,14 +48,14 @@ BUILDING_BLOCKS: tuple[str, ...] = (
     "DuckDB en DuckLake",
     "Polars",
     "PostgreSQL",
+    "Debezium",
+    "Apache Kafka",
     "Marquez en OpenLineage",
     "Streamlit (het HR-rapport)",
     "FastAPI (de OEAPI-router)",
     "Gravitee APIM, Community Edition",
     "Prometheus",
     "Grafana",
-    "Apache Kafka",
-    "Debezium",
     "Apache Camel",
     "Zitadel",
     "Traefik en oauth2-proxy",
@@ -98,15 +99,21 @@ SECONDS_PER_MINUTE = 60
 QUERIES: tuple[str, ...] = (
     (
         "SELECT contract_id, fte, valid_from, valid_to, is_current "
-        "FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1' ORDER BY valid_from;"
+        "FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1' "
+        "AND valid_from >= (SELECT max(to_timestamp(_cdc_ts_ms / 1000)) FROM ducklake.bronze.hr_cdc_contract "
+        "WHERE contract_id = '100042-1' AND _cdc_op IN ('c', 'r')) ORDER BY valid_from;"
     ),
     (
-        "SELECT contract_id, fte, mutatiedatum "
-        "FROM ducklake.bronze.hr_contract WHERE contract_id = '100042-1' ORDER BY mutatiedatum;"
+        "SELECT _cdc_op, contract_id, fte, mutatiedatum "
+        "FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' "
+        "AND _kafka_offset >= (SELECT max(_kafka_offset) FROM ducklake.bronze.hr_cdc_contract "
+        "WHERE contract_id = '100042-1' AND _cdc_op IN ('c', 'r')) ORDER BY _kafka_offset;"
     ),
     (
         "SELECT employment_id, fte, modified_at "
-        "FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1' ORDER BY modified_at;"
+        "FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1' "
+        "AND modified_at >= (SELECT max(to_timestamp(_cdc_ts_ms / 1000)) FROM ducklake.bronze.hr_cdc_contract "
+        "WHERE contract_id = '100042-1' AND _cdc_op IN ('c', 'r')) ORDER BY modified_at;"
     ),
     "SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;",
     (
@@ -121,6 +128,7 @@ QUERIES: tuple[str, ...] = (
     ),
 )
 TABLE_HEADER_LINES = 2
+NAME_PATTERN = re.compile(r"\b([a-z0-9_]+_(?:job|schedule))\b")
 
 
 def _text() -> str:
@@ -357,7 +365,8 @@ def test_presentation_is_main_screen() -> None:
 def test_required_spoken_lines() -> None:
     """The spoken text keeps the three remarks spec §5 and §6.5 require."""
     assert "langs deze weg" in _step("ML-1")["Wat de presentator zegt"]
-    assert "zilver" in _step("SB-1")["Wat de presentator zegt"]
+    assert "goud" in _step("SB-1")["Wat de presentator zegt"]
+    assert "zilver" not in _step("SB-1")["Wat de presentator zegt"]
     assert "#98" in _step("SB-V")["Wat de presentator zegt"]
 
 
@@ -398,3 +407,25 @@ def test_outcome_form() -> None:
     """The form block holds the fields and table header of spec §8.4."""
     blocks = re.findall(r"^```text\n(.*?)^```", _section("Formulier voor de uitkomst"), flags=re.DOTALL | re.MULTILINE)
     assert any(all(field in block for field in FORM_FIELDS) and FORM_TABLE_HEADER in block for block in blocks)
+
+
+@pytest.fixture
+def pad_d_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Environment of the pad D overlay, so the code location loads without a database or broker."""
+    monkeypatch.setenv("HR_SOURCE_DSN", "postgresql://u:p@127.0.0.1:1/none")
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
+    monkeypatch.setenv("ODS_PG_USER", "ods_writer")
+    monkeypatch.setenv("ODS_PG_PASSWORD", "pw")
+    monkeypatch.setenv("HR_CDC_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
+    monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
+    monkeypatch.setenv("MARQUEZ_URL", "http://marquez.invalid:5000")
+
+
+def test_job_and_schedule_names_exist(pad_d_env: None) -> None:
+    """Every job and schedule name in the runbook exists in the hhs-hr definitions."""
+    defs = importlib.reload(importlib.import_module("etl.definitions")).defs
+    known = {job.name for job in defs.jobs} | {schedule.name for schedule in defs.schedules}
+    named = set(NAME_PATTERN.findall(_text()))
+    assert {"hhs_hr_chain_job", "hhs_hr_chain_schedule"} <= named
+    assert named <= known, sorted(named - known)

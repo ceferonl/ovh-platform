@@ -120,7 +120,9 @@ Deze stappen wissen de Zitadel-database met alle gebruikers, apps en sleutels.
 De Beelink-stack laadt `docker-compose.pad-d.yml` na de HHs-override.
 Die overlay bevat naast Gravitee ook `srdp-hr-source-cdc-init` en `srdp-kafka-connect`.
 Debezium in `srdp-kafka-connect` leest de wijzigingen van `srdp-hr-source` en publiceert ze op `srdp-kafka`.
-De job `hhs_hr_cdc_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
+De job `hhs_hr_chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
+Dezelfde job bouwt daarna Silver, de koppelingen, de quarantaine, Gold, de ODS en Platinum uit die tabellen.
+Er is geen aparte CDC-job meer.
 Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
 
 ### De demo draaien
@@ -133,9 +135,31 @@ Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
 
    De eenmalige diensten `srdp-kafka-init` en `srdp-hr-source-cdc-init` tonen `exited` met code 0.
 2. Voeg medewerker `999001` toe, wijzig hem en verwijder hem met `just beelink-run hhs-seed cdc-demo`.
-3. Start de job `hhs_hr_cdc_job` in Dagster, of wacht op de volgende tick van `hhs_hr_cdc_schedule`.
+3. Start de job `hhs_hr_chain_job` in Dagster, of wacht op de volgende tick van `hhs_hr_chain_schedule`.
 4. Toon de drie events in `bronze.hr_cdc_employee` met `_cdc_op` `c`, `u` en `d`.
    Toon de medewerker in `silver.hr_cdc_employee` met `is_deleted = true`.
+
+### Een wijziging en een verwijdering tot in de API
+
+Medewerker `100050` heeft één actief contract en komt in geen ander seed-commando voor.
+
+1. Wijzig de achternaam met `just beelink-run hhs-seed cdc-update`.
+   Het commando zet de achternaam op `Verbeek` en laat `mutatiedatum` staan.
+2. Wacht 60 seconden, zodat Debezium de wijziging in de CDC-topics zet.
+   Start dan de job `hhs_hr_chain_job`, of wacht op de volgende tick van `hhs_hr_chain_schedule`.
+3. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `u` voor medewerker `100050` heeft.
+   Controleer dat Gold en `GET /persons/{id}` de achternaam `Verbeek` tonen.
+   Ontbreekt de `u`-rij, wacht dan 30 seconden en start de job opnieuw.
+4. Verwijder de medewerker met `just beelink-run hhs-seed cdc-delete`.
+   Het commando laat contract `100050-1` in de bron staan.
+5. Wacht weer 60 seconden en start de job `hhs_hr_chain_job`.
+6. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `d` voor medewerker `100050` heeft.
+   Controleer dat Gold geen actuele rij voor de medewerker heeft.
+   Controleer dat `GET /persons/{id}` een 404 geeft met `application/problem+json`.
+   Controleer dat `quarantine.hr_employment` contract `100050-1` bevat met de regel `person_deleted`.
+
+Een seed-commando geeft een `SourceStateError` als medewerker `100050` niet in de verwachte staat is.
+Draai dan eerst `just beelink-run hhs-seed reset` en daarna `just beelink-run hhs-seed init`.
 
 ### Een vervallen slot
 
@@ -146,7 +170,9 @@ De connector faalt dan, en de healthcheck van `srdp-kafka-connect` wordt `unheal
 2. Verwijder het slot met `just beelink-run hhs-cdc-drop-slot`.
 3. Start de stack opnieuw met `just beelink-up`.
    De connector heeft `snapshot.mode=when_needed`, dus Debezium maakt een nieuw slot en een nieuwe snapshot.
-   Een rij die tijdens de storing verdween, krijgt geen `d`-event en blijft in Silver staan tot de volgende `seed reset`.
+   Een rij die tijdens de storing verdween, krijgt geen `d`-event en blijft in Silver en in Gold actueel.
+   Een `seed reset` haalt haar niet weg, omdat de topics het oude INSERT zonder DELETE bewaren.
+   Voeg de sleutel in de bron opnieuw toe en verwijder haar weer, of maak de topics opnieuw aan.
 4. Geef de lease vrij met `just beelink-release`.
 
 ### Terugdraaien naar een commit zonder logische replicatie
@@ -293,6 +319,17 @@ Als ze niet weigeren, geven ze de exitcode van het recept bij de eigenaar door.
 Een andere exitcode dan 0 kan dus ook betekenen dat dat recept faalde.
 Exitcode 2 betekent een fout in het gebruik.
 
+### Runs zonder proces na een uitrol
+
+`just beelink-up` maakt elke container opnieuw aan.
+Een Dagster-run die tijdens de uitrol liep, verliest zo zijn proces, want dat proces draait in de container van de code-server.
+Na een geslaagde start draait `beelink-up` daarom het private recept `_beelink-fail-orphaned-runs`.
+Dat recept zet een run met status `STARTED` op `FAILURE` als de container van zijn code-server na de start van de run is gestart.
+Een run die na de nieuwe container startte, blijft lopen.
+Een run zonder starttijd of zonder bekende container blijft ook staan.
+De volgende `just beelink-run hhs-demo` wacht in stap 0 daardoor niet op een run zonder proces.
+Het recept draait `scripts/orphaned_runs.py` in de container `dagster-daemon` (#215).
+
 `just beelink-status` leest de lease zonder er een te nemen.
 Elke sessie mag dat altijd doen.
 
@@ -305,7 +342,9 @@ Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
 
 ### Het demoscript
 
-Het demoscript doorloopt stap 0 tot en met 5 van pad A tegen de live stack.
+Het demoscript doorloopt stap 0 tot en met 5 tegen de live stack.
+Stap 6 draait alleen in pad D en voert `cdc-update` en `cdc-delete` uit, met een run na elk commando.
+In pad D wacht het script na elk seed-commando maximaal 60 seconden op de CDC-topics.
 Het draait twee keer achter elkaar.
 Draai het op de Beelink zo.
 
@@ -315,7 +354,7 @@ just beelink-run hhs-demo
 ```
 
 Elke run begint met `seed reset` en wist dus de demodata.
-Het script pauzeert `hhs_hr_chain_schedule` en `hhs_hr_cdc_schedule` tijdens de run.
+Het script pauzeert alleen `hhs_hr_chain_schedule` tijdens de run.
 Draai `just hhs-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
 Het script heeft het secretbestand `~/.config/srdp-hhs/zitadel-service-accounts.secrets` nodig (#64).
 `just beelink-zitadel` maakt dit bestand aan.

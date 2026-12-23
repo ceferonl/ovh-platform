@@ -16,7 +16,7 @@ DOCKER = shutil.which("docker")
 JUSTFILE = REPO_ROOT / "Justfile"
 JUST = shutil.which("just")
 BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
-RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down")
+RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down", "_beelink-fail-orphaned-runs")
 # Services that read the 0600 mkcert key or the Zitadel admin token of the host user.
 HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
 # The HHs and pad D overrides require these variables; synthetic test values.
@@ -40,6 +40,11 @@ HHS_REQUIRED_ENV = {
     "GRAVITEE_JWT_SECRET": "synthetic",
     "GRAVITEE_NODE_PASSWORD": "synthetic",
     "GRAFANA_ADMIN_PASSWORD": "synthetic",
+    "KAFKA_UC3_PASSWORD": "synthetic",
+    "KAFKA_LINEAGE_PASSWORD": "synthetic",
+    "UC3_DB_PASSWORD": "synthetic",
+    "UC3_SFTP_CLIENT_PRIVATE_KEY": "synthetic-client-key",
+    "UC3_SFTP_HOST_PRIVATE_KEY": "synthetic-host-key",
 }
 
 
@@ -228,3 +233,12 @@ def test_ods_roles_split_between_api_and_dagster(tmp_path: Path, monkeypatch: py
     dagster_env = services["dagster-code-hhs"]["environment"]
     assert dagster_env["ODS_PG_USER"] == "ods_writer"
     assert dagster_env["ODS_PG_PASSWORD"] == HHS_REQUIRED_ENV["ODS_PG_WRITER_PASSWORD"]
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_beelink_run_sets_compose_file() -> None:
+    """The beelink-run dry run sets COMPOSE_FILE to beelink_compose_files before the run command."""
+    value = run_just("--evaluate", "beelink_compose_files").stdout.strip()
+    line = run_just("--dry-run", "beelink-run", "hhs-uc3-files").stderr
+    assert f"COMPOSE_FILE='{value}' " in line
+    assert line.index("COMPOSE_FILE=") < line.index(" run ")

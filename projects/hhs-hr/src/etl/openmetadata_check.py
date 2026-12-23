@@ -12,6 +12,7 @@ import urllib.parse
 from collections.abc import Collection, Iterable
 
 import dagster as dg
+from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNode
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from etl.lineage_check import ods_asset_keys
@@ -64,18 +65,20 @@ class _LineageBody(BaseModel):
     upstream_edges: dict[str, object] = Field(alias="upstreamEdges")
 
 
-def expected_tables(asset_keys: Iterable[dg.AssetKey], ods_keys: Collection[dg.AssetKey] = ()) -> set[str]:
+def expected_tables(nodes: Iterable[BaseAssetNode], ods_keys: Collection[dg.AssetKey] = ()) -> set[str]:
     """Derive the table FQNs that OpenMetadata must hold.
 
     Args:
-        asset_keys: The asset keys of the code location.
+        nodes: The asset nodes of the code location. A node that is not materializable is skipped.
         ods_keys: The keys of the assets that write to the ODS, which have no DuckLake table.
 
     Returns:
-        The DuckLake table of each asset key and the three source tables.
+        The DuckLake table of each materializable asset and the three source tables.
     """
     tables = {
-        f"{DUCKLAKE_SERVICE}.{asset_key_path_to_table_ref(list(key.path))}" for key in asset_keys if key not in ods_keys
+        f"{DUCKLAKE_SERVICE}.{asset_key_path_to_table_ref(list(node.key.path))}"
+        for node in nodes
+        if node.is_materializable and node.key not in ods_keys
     }
     return tables | {f"{SOURCE_SERVICE}.{SOURCE_DATABASE}.{SOURCE_SCHEMA}.{table}" for table in TABLES}
 
@@ -151,7 +154,7 @@ def main() -> None:
     settings = OpenMetadataSettings()
     defs = importlib.import_module("etl.definitions").defs
     assets = [asset for asset in defs.assets or [] if isinstance(asset, dg.AssetsDefinition)]
-    expected = expected_tables(defs.resolve_asset_graph().get_all_asset_keys(), ods_asset_keys(assets))
+    expected = expected_tables(defs.resolve_asset_graph().asset_nodes, ods_asset_keys(assets))
     try:
         base_url, password = credentials(settings)
         client = OpenMetadataClient(base_url, login(base_url, ADMIN_EMAIL, password))

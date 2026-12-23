@@ -7,6 +7,11 @@ graph, plus whatever metadata `DuckLakeIOManager` (schema, row count, null count
 and `srdp.lineage.column_lineage_metadata` (opt-in column lineage) already attached
 to it — and translates that into OpenLineage `RunEvent`s for a backend like Marquez.
 
+An asset names its own dataset with the metadata keys `openlineage/namespace` and
+`openlineage/name`; without them the dataset is its DuckLake table. `dataset_identity`,
+`materialization_events` and `lineage_run_id` are public, so a sensor outside a run
+gives the same dataset name and run id as the run sensor.
+
 Register `emit_openlineage_events` as a `@run_status_sensor(run_status=DagsterRunStatus.SUCCESS)`
 in a project's `definitions.py`; this module does not register sensors itself, since
 that has to happen per code location.
@@ -19,14 +24,18 @@ from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 
 from dagster import (
+    AssetKey,
     DagsterInstance,
     DagsterRun,
+    EventLogRecord,
     IntMetadataValue,
     MetadataValue,
     RepositoryDefinition,
     TableColumnLineageMetadataValue,
     TableSchemaMetadataValue,
+    TextMetadataValue,
 )
+from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetGraph, BaseAssetNode
 from dagster._core.events import DagsterEventType
 from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import (
@@ -48,8 +57,11 @@ from srdp.io.ducklake import asset_key_path_to_table_ref
 
 logger = logging.getLogger("srdp.lineage.openlineage_bridge")
 
+OPENLINEAGE_NAMESPACE_KEY = "openlineage/namespace"
+OPENLINEAGE_NAME_KEY = "openlineage/name"
 _NAMESPACE = "ducklake"
 _JOB_NAMESPACE = "srdp"
+OPENLINEAGE_PRODUCER = "https://github.com/srdp-hub/srdp"
 
 
 def _job_facets(kinds: AbstractSet[str]) -> dict:
@@ -119,6 +131,97 @@ def _output_facets(metadata: Mapping[str, MetadataValue]) -> dict:
     }
 
 
+def dataset_identity(node: BaseAssetNode) -> tuple[str, str]:
+    """Return the OpenLineage namespace and dataset name of an asset.
+
+    Args:
+        node: The asset node. With both `openlineage/namespace` and `openlineage/name`
+            in its metadata, those texts are the identity.
+
+    Returns:
+        The namespace and name from the metadata, else `ducklake` and the DuckLake table reference.
+    """
+    namespace = node.metadata.get(OPENLINEAGE_NAMESPACE_KEY)
+    name = node.metadata.get(OPENLINEAGE_NAME_KEY)
+    if namespace is not None and name is not None:
+        return _metadata_text(namespace), _metadata_text(name)
+    return _NAMESPACE, asset_key_path_to_table_ref(list(node.key.path))
+
+
+def _metadata_text(value: object) -> str:
+    return value.value if isinstance(value, TextMetadataValue) else str(value)
+
+
+def lineage_run_id(run_key: str, asset_key: AssetKey) -> str:
+    """Derive the OpenLineage run id of one asset in one run.
+
+    Args:
+        run_key: The Dagster run id, or another key that names the run.
+        asset_key: The materialized asset.
+
+    Returns:
+        A stable UUID string for the pair.
+    """
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run_key}:{asset_key.to_user_string()}"))
+
+
+def materialization_events(record: EventLogRecord, asset_graph: BaseAssetGraph, run_key: str) -> list[RunEvent]:
+    """Translate one materialization record into an OpenLineage RunEvent.
+
+    Args:
+        record: The asset materialization event log record.
+        asset_graph: Used to read the asset's parents, kind tags and dataset identity.
+        run_key: Key for the run id, see `lineage_run_id`.
+
+    Returns:
+        One COMPLETE `RunEvent`, or an empty list when the record has no asset key or materialization.
+    """
+    asset_key = record.asset_key
+    asset_materialization = record.asset_materialization
+    if asset_key is None or asset_materialization is None:
+        logger.warning("Skipping materialization record with no asset key or materialization event.")
+        return []
+    metadata = asset_materialization.metadata
+    node = asset_graph.get(asset_key)
+
+    job = Job(namespace=_JOB_NAMESPACE, name=asset_key.to_user_string(), facets=_job_facets(node.kinds))
+    run = Run(runId=lineage_run_id(run_key, asset_key))
+
+    has_dataset = (
+        "dagster/row_count" in metadata
+        or "dagster/column_schema" in metadata
+        or (OPENLINEAGE_NAMESPACE_KEY in node.metadata and OPENLINEAGE_NAME_KEY in node.metadata)
+    )
+    outputs = None
+    if has_dataset:
+        namespace, name = dataset_identity(node)
+        outputs = [
+            OutputDataset(
+                namespace=namespace,
+                name=name,
+                facets=_dataset_facets(metadata),
+                outputFacets=_output_facets(metadata),
+            ),
+        ]
+
+    inputs = [
+        InputDataset(namespace=parent_namespace, name=parent_name)
+        for parent_namespace, parent_name in (dataset_identity(parent) for parent in asset_graph.get_parents(node))
+    ] or None
+
+    return [
+        RunEvent(
+            eventTime=datetime.fromtimestamp(record.timestamp, tz=UTC).isoformat().replace("+00:00", "Z"),
+            producer=OPENLINEAGE_PRODUCER,
+            run=run,
+            job=job,
+            eventType=RunState.COMPLETE,
+            inputs=inputs,
+            outputs=outputs,
+        )
+    ]
+
+
 def build_run_events(
     dagster_run: DagsterRun,
     instance: DagsterInstance,
@@ -139,50 +242,9 @@ def build_run_events(
         run_id=dagster_run.run_id,
         of_type=DagsterEventType.ASSET_MATERIALIZATION,
     ).records
-
-    events = []
-    for record in event_records:
-        asset_key = record.asset_key
-        asset_materialization = record.asset_materialization
-        if asset_key is None or asset_materialization is None:
-            logger.warning("Skipping materialization record with no asset key or materialization event.")
-            continue
-        metadata = asset_materialization.metadata
-        node = asset_graph.get(asset_key)
-
-        job = Job(namespace=_JOB_NAMESPACE, name=asset_key.to_user_string(), facets=_job_facets(node.kinds))
-        run = Run(runId=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{dagster_run.run_id}:{asset_key.to_user_string()}")))
-
-        has_dataset = "dagster/row_count" in metadata or "dagster/column_schema" in metadata
-        outputs = None
-        if has_dataset:
-            table_ref = asset_key_path_to_table_ref(list(asset_key.path))
-            outputs = [
-                OutputDataset(
-                    namespace=_NAMESPACE,
-                    name=table_ref,
-                    facets=_dataset_facets(metadata),
-                    outputFacets=_output_facets(metadata),
-                ),
-            ]
-
-        inputs = [
-            InputDataset(namespace=_NAMESPACE, name=asset_key_path_to_table_ref(list(parent.key.path)))
-            for parent in asset_graph.get_parents(node)
-        ] or None
-
-        events.append(
-            RunEvent(
-                eventTime=datetime.fromtimestamp(record.timestamp, tz=UTC).isoformat().replace("+00:00", "Z"),
-                producer="https://github.com/srdp-hub/srdp",
-                run=run,
-                job=job,
-                eventType=RunState.COMPLETE,
-                inputs=inputs,
-                outputs=outputs,
-            )
-        )
-    return events
+    return [
+        event for record in event_records for event in materialization_events(record, asset_graph, dagster_run.run_id)
+    ]
 
 
 def emit_openlineage_events(

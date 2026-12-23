@@ -197,3 +197,56 @@ def test_fix_bad_twice_fails_without_change(loaded):
     with pytest.raises(source.SourceStateError, match="injected state"):
         source.fix_bad(loaded)
     assert _all_rows(loaded) == before
+
+
+def test_cdc_update_keeps_mutatiedatum(loaded):
+    """cdc-update changes only the surname of 100050."""
+    select = "SELECT mutatiedatum FROM employee WHERE employee_id = %s"
+    before = _query(loaded, select, (source.CDC_STEP_EMPLOYEE_ID,))
+    source.cdc_update(loaded)
+    after = _query(
+        loaded,
+        "SELECT achternaam, mutatiedatum FROM employee WHERE employee_id = %s",
+        (source.CDC_STEP_EMPLOYEE_ID,),
+    )
+    assert after == [(source.CDC_STEP_SURNAME, before[0][0])]
+
+
+def test_cdc_update_twice_fails(loaded):
+    """A second cdc-update finds the new surname and fails."""
+    source.cdc_update(loaded)
+    with pytest.raises(source.SourceStateError, match=source.CDC_STEP_SURNAME):
+        source.cdc_update(loaded)
+
+
+def test_cdc_update_without_init_fails(conn):
+    """cdc-update without init fails and tells to run init first."""
+    with pytest.raises(source.SourceStateError, match="run init first"):
+        source.cdc_update(conn)
+
+
+def test_cdc_delete_keeps_the_contract(loaded):
+    """cdc-delete removes the employee and leaves contract 100050-1."""
+    before = {table: _query(loaded, f"SELECT * FROM {table} ORDER BY 1") for table in ("organisation_unit", "contract")}
+    source.cdc_delete(loaded)
+    after = {table: _query(loaded, f"SELECT * FROM {table} ORDER BY 1") for table in ("organisation_unit", "contract")}
+    assert after == before
+    assert _query(loaded, "SELECT count(*) FROM employee")[0][0] == 199
+    assert _query(loaded, "SELECT count(*) FROM employee WHERE employee_id = %s", (source.CDC_STEP_EMPLOYEE_ID,)) == [
+        (0,)
+    ]
+
+
+def test_cdc_delete_twice_fails(loaded):
+    """A second cdc-delete finds no employee and fails."""
+    source.cdc_delete(loaded)
+    with pytest.raises(source.SourceStateError, match=source.CDC_STEP_EMPLOYEE_ID):
+        source.cdc_delete(loaded)
+
+
+def test_cdc_delete_without_contract_fails(loaded):
+    """cdc-delete fails when contract 100050-1 is missing."""
+    with loaded, loaded.cursor() as cur:
+        cur.execute("DELETE FROM contract WHERE contract_id = %s", (source.CDC_STEP_CONTRACT_ID,))
+    with pytest.raises(source.SourceStateError, match=source.CDC_STEP_CONTRACT_ID):
+        source.cdc_delete(loaded)

@@ -3,7 +3,9 @@ from contextlib import closing
 
 import dagster as dg
 import psycopg2
+import pytest
 
+from etl.uc3 import API_ASSET_KEY, DELIVERY_ASSET_KEY
 from srdp.io.ducklake import setup_ducklake
 
 BRONZE_KEYS = {
@@ -25,6 +27,7 @@ CDC_KEYS = {
     for layer in ("bronze", "silver")
     for table in ("organisation_unit", "employee", "contract")
 }
+LINK_KEYS = {dg.AssetKey(["silver", "hr_employment_linked"]), dg.AssetKey(["silver", "hr_employment_unlinked"])}
 
 
 def _load_defs() -> dg.Definitions:
@@ -95,12 +98,45 @@ def test_gold_ods_opts_out_of_default_io_manager(minimal_env):
     assert graph.get(dg.AssetKey("gold_ods")).io_manager_key == "gold_ods_postgres"
 
 
-def test_cdc_assets_come_with_the_broker(cdc_env):
-    """With HR_CDC_BOOTSTRAP_SERVERS set, the definitions also hold the bronze and silver CDC keys."""
+def test_pad_d_holds_its_own_route(cdc_env):
+    """With the broker the graph holds the CDC route and no bronze.hr_<table>."""
+    defs = _load_defs()
+    dg.Definitions.validate_loadable(defs)
+    assert set(defs.resolve_asset_graph().get_all_asset_keys()) == (
+        CDC_KEYS | SILVER_KEYS | LINK_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS
+    )
+
+
+def _sensor_names(defs: dg.Definitions) -> set[str]:
+    return {sensor.name for sensor in defs.sensors or []}
+
+
+def test_uc3_off_without_event_servers(minimal_env):
+    """Without HHS_UC3_EVENTS_BOOTSTRAP_SERVERS the location has no UC3 assets or sensors."""
+    defs = _load_defs()
+
+    keys = set(defs.resolve_asset_graph().get_all_asset_keys())
+    assert not {API_ASSET_KEY, DELIVERY_ASSET_KEY} & keys
+    assert not {"hhs_uc3_delivery_sensor", "hhs_uc3_lineage_sensor"} & _sensor_names(defs)
+
+
+@pytest.mark.filterwarnings("ignore:Initializing OpenLineageClient with url:DeprecationWarning")
+def test_uc3_on_with_pad_d_env(uc3_env):
+    """With the pad D variables the location has both assets and both sensors, outside the chain job."""
     defs = _load_defs()
 
     dg.Definitions.validate_loadable(defs)
-    assert (
-        set(defs.resolve_asset_graph().get_all_asset_keys())
-        == BRONZE_KEYS | SILVER_KEYS | QUARANTINE_KEYS | GOLD_KEYS | PLATINUM_KEYS | ODS_KEYS | CDC_KEYS
-    )
+    keys = set(defs.resolve_asset_graph().get_all_asset_keys())
+    chain_job_keys = defs.resolve_job_def("hhs_hr_chain_job").asset_layer.executable_asset_keys
+    assert {API_ASSET_KEY, DELIVERY_ASSET_KEY} <= keys
+    assert {"hhs_uc3_delivery_sensor", "hhs_uc3_lineage_sensor"} <= _sensor_names(defs)
+    assert DELIVERY_ASSET_KEY not in chain_job_keys
+    assert API_ASSET_KEY not in chain_job_keys
+
+
+def test_pad_d_gold_reads_linked(cdc_env):
+    """In pad D gold.hr_contract reads silver.hr_employment_linked."""
+    graph = _load_defs().resolve_asset_graph()
+    parents = graph.get(dg.AssetKey(["gold", "hr_contract"])).parent_keys
+    assert dg.AssetKey(["silver", "hr_employment_linked"]) in parents
+    assert dg.AssetKey(["silver", "hr_employment"]) not in parents

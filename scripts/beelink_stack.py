@@ -590,7 +590,7 @@ def _check_worktree(holder: Holder, owner: Path) -> None:
 
 
 def up(store: LeaseStore, owner: Path, holder: Holder, wait_minutes: int) -> int:
-    """Move the owner to the worktree commit and start the stack.
+    """Move the owner to the worktree commit, start the stack and fail the runs without a process.
 
     Args:
         store: The lease store.
@@ -599,7 +599,7 @@ def up(store: LeaseStore, owner: Path, holder: Holder, wait_minutes: int) -> int
         wait_minutes: Minutes to retry while another worktree holds the lease.
 
     Returns:
-        The exit code of the start recipe.
+        The exit code of the start recipe, or of the orphaned-runs recipe after a successful start.
 
     Raises:
         StackBusyError: Another worktree holds the lease after the wait.
@@ -622,6 +622,7 @@ def up(store: LeaseStore, owner: Path, holder: Holder, wait_minutes: int) -> int
                     commit = _owner_commit(owner)
                     store.write(replace(lease, deployed_commit=commit))
                     logger.info("stack runs %s", commit)
+                    code = owner_just(owner, "_beelink-fail-orphaned-runs", ())
                 return code
         except StackBusyError:
             if time.monotonic() >= deadline:

@@ -6,6 +6,7 @@ import logging
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from typing import NotRequired, TypedDict
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -174,10 +175,26 @@ def _parse_response(raw: bytes) -> GraphQLResponse:
         raise OrchestrationCheckError(msg) from err
 
 
-def _post(url: str, query: str) -> GraphQLResponse:
+def post_graphql(url: str, query: str, variables: Mapping[str, object] | None = None) -> GraphQLResponse:
+    """Post a GraphQL document to the webserver.
+
+    Args:
+        url: The GraphQL endpoint.
+        query: The query or mutation.
+        variables: The variables of the document, if it has any.
+
+    Returns:
+        The parsed response body.
+
+    Raises:
+        OrchestrationCheckError: The response is not GraphQL JSON.
+    """
+    body: dict[str, object] = {"query": query}
+    if variables is not None:
+        body["variables"] = variables
     request = urllib.request.Request(  # noqa: S310
         url,
-        data=json.dumps({"query": query}).encode(),
+        data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )
     try:
@@ -198,10 +215,10 @@ def main() -> None:
     settings = CheckSettings()
     try:
         evidence = parse_evidence(
-            _post(settings.graphql_url, RUNS_QUERY),
-            _post(settings.graphql_url, SENSOR_TICKS_QUERY),
-            _post(settings.graphql_url, FRESHNESS_TICKS_QUERY),
-            _post(settings.graphql_url, FAILURE_TICKS_QUERY),
+            post_graphql(settings.graphql_url, RUNS_QUERY),
+            post_graphql(settings.graphql_url, SENSOR_TICKS_QUERY),
+            post_graphql(settings.graphql_url, FRESHNESS_TICKS_QUERY),
+            post_graphql(settings.graphql_url, FAILURE_TICKS_QUERY),
         )
     except (OSError, OrchestrationCheckError) as err:
         logger.exception("Orchestration check failed")

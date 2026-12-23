@@ -8,7 +8,7 @@ import psycopg2
 from dagster import MetadataValue
 
 from etl.events import MAX_MODIFIED_AT_KEY, format_utc_micros
-from etl.gold import TREE_CHECK_NAME, gold_hr_organisation, watermark_metadata
+from etl.gold import TREE_CHECK_NAME, gold_hr_organisation, make_gold_assets, watermark_metadata
 from seed import source
 from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
 
@@ -125,3 +125,11 @@ def test_gold_sets_max_modified_at(chain_defs, ducklake_settings):
     latest = _query(ducklake_settings, "SELECT max(modified_at) FROM ducklake.gold.hr_employee")[0][0]
     employee_key = dg.AssetKey(["gold", "hr_employee"])
     assert metadata[employee_key][MAX_MODIFIED_AT_KEY].text == format_utc_micros(latest)
+
+
+def test_contract_asset_reads_other_silver():
+    """make_gold_assets points gold.hr_contract at the given silver employments."""
+    contract = make_gold_assets("employment_linked")[1]
+    parents = set(contract.asset_deps[dg.AssetKey(["gold", "hr_contract"])])
+    assert dg.AssetKey(["silver", "hr_employment_linked"]) in parents
+    assert dg.AssetKey(["silver", "hr_employment"]) not in parents

@@ -1,12 +1,14 @@
+import importlib
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
+from typing import NamedTuple
 
-import confluent_kafka as ck
+import dagster as dg
 import polars as pl
 import pytest
-from confluent_kafka.admin import ClusterMetadata, PartitionMetadata, TopicMetadata
+from tests.projects.hhs_hr.etl.cdc_events import EventLog, FakeConsumer
 
 TIED_LOAD_ID = "9000.1"
 
@@ -64,57 +66,40 @@ def tied_version(
     return pl.concat([frame, copy])
 
 
-class FakeConsumer:
-    """A Kafka consumer over fixed messages per topic, each topic with one partition."""
-
-    def __init__(self, topics: Mapping[str, Sequence[tuple[bytes | None, bytes]]], *, deliver: bool = True) -> None:
-        """Store the messages per topic; with ``deliver`` false, poll never returns a message."""
-        self.topics = topics
-        self.deliver = deliver
-        self.assigned: list[ck.TopicPartition] = []
-        self.closed = False
-        self._queue: list[ck.Message] = []
-
-    def list_topics(self, topic: str, timeout: float, /) -> ClusterMetadata:
-        """Return metadata with one partition for a known topic, and no topic otherwise."""
-        del timeout
-        metadata = ClusterMetadata()
-        if topic in self.topics:
-            found = TopicMetadata()
-            found.partitions = {0: PartitionMetadata()}
-            metadata.topics = {topic: found}
-        return metadata
-
-    def get_watermark_offsets(
-        self, partition: ck.TopicPartition, timeout: float, /, *, cached: bool
-    ) -> tuple[int, int]:
-        """Return 0 and the number of messages of the topic."""
-        del timeout, cached
-        return 0, len(self.topics[partition.topic])
-
-    def assign(self, partitions: list[ck.TopicPartition], /) -> None:
-        """Queue the messages of the partitions from their offsets."""
-        self.assigned = partitions
-        self._queue = [
-            ck.Message(topic=tp.topic, partition=0, offset=offset, key=key, value=value, error=None)
-            for tp in partitions
-            for offset, (key, value) in enumerate(self.topics[tp.topic])
-            if offset >= tp.offset
-        ]
-
-    def poll(self, timeout: float, /) -> ck.Message | None:
-        """Return the next queued message, or None."""
-        del timeout
-        if not self.deliver or not self._queue:
-            return None
-        return self._queue.pop(0)
-
-    def close(self) -> None:
-        """Remember that the consumer was closed."""
-        self.closed = True
-
-
 @pytest.fixture
 def fake_consumer():
     """Factory of a fake Kafka consumer over fixed messages per topic."""
     return FakeConsumer
+
+
+@pytest.fixture
+def uc3_env(minimal_env, monkeypatch):
+    """Environment of the pad D overlay, which adds the UC3 assets and sensors; no broker is reached."""
+    monkeypatch.setenv("HHS_UC3_SFTP_LINEAGE_NAMESPACE", "sftp://uc3-sftp-receiver:2222")
+    monkeypatch.setenv("HHS_UC3_OEAPI_LINEAGE_NAMESPACE", "https://api.srdp.localhost")
+    monkeypatch.setenv("HHS_UC3_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("HHS_UC3_EVENTS_USERNAME", "lineage")
+    monkeypatch.setenv("HHS_UC3_EVENTS_PASSWORD", "synthetic")
+
+
+class PadD(NamedTuple):
+    """The event log of the fake CDC topics and a run of every asset of pad D over it."""
+
+    log: EventLog
+    run: Callable[[], dg.ExecuteInProcessResult]
+
+
+@pytest.fixture
+def pad_d(ducklake_settings, monkeypatch):
+    """The pad D definitions against a fresh DuckLake and ODS, reading the CDC topics from an event log."""
+    monkeypatch.setenv("HR_CDC_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
+    monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
+    log = EventLog()
+    monkeypatch.setattr("etl.cdc.kafka_consumer", lambda _settings: log.consumer())
+    defs = importlib.reload(importlib.import_module("etl.definitions")).defs
+
+    def run() -> dg.ExecuteInProcessResult:
+        return dg.materialize(list(defs.assets), resources=defs.resources, raise_on_error=True)
+
+    return PadD(log=log, run=run)

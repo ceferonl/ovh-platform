@@ -198,6 +198,43 @@ De regel staat in de functie `is_active` in `etl/rules.py`, met de peildatum als
 Goud (status) en platinum roepen allebei die functie aan (spec:89).
 De regel staat op één plaats, zodat goud en platinum niet uiteenlopen (spec:89).
 
+### Pad D: CDC tot en met Gold
+
+In pad D is `modified_at` het tijdstip van de wijziging in de bron.
+Een UPDATE die `mutatiedatum` laat staan, geeft dus toch een nieuwe versie.
+`valid_to` is het vroegste van de `valid_from` van de volgende geldige versie en het tijdstip van een DELETE.
+Een sleutel zonder volgende versie en zonder DELETE blijft actueel.
+`hr_employee.modified_at` neemt ook de `valid_to` van de contractversies mee, zodat een verwijderd contract de medewerker als gewijzigd toont.
+
+| Gebeurtenis | Gevolg in Gold |
+|:---|:---|
+| UPDATE zonder nieuwe `mutatiedatum` | De vorige versie sluit, en er komt een nieuwe actuele versie. |
+| DELETE | De actuele versie krijgt `valid_to` met het tijdstip van de DELETE, en de sleutel heeft geen actuele rij meer. |
+| INSERT van dezelfde sleutel na een DELETE | Er komt een nieuwe actuele versie, en de historie toont het gat. |
+| Ongeldige UPDATE | De laatste geldige versie blijft actueel. |
+| Ongeldige UPDATE, daarna DELETE | De laatste geldige versie sluit op het tijdstip van de DELETE. |
+
+De Silver-tabellen van pad D hebben geen kolomlineage, omdat `modified_at` uit het tijdstip van het event komt.
+`quarantine.hr_employment` heeft in pad D ook geen kolomlineage, omdat de tabel twee bovenliggende tabellen heeft, namelijk `silver.hr_employment_rejected` en `silver.hr_employment_unlinked`.
+`passthrough_lineage` in `projects/hhs-hr/src/etl/lineage.py` kent maar één bovenliggende tabel.
+
+Pad D toetst de verwijzingen tussen contract, medewerker en eenheid in `silver.hr_employment_linked` en `silver.hr_employment_unlinked`.
+Elke run beoordeelt alle versies opnieuw tegen de actuele stand.
+De regels gelden in deze volgorde.
+
+| Regel | Geschonden als |
+|:---|:---|
+| `person_unknown` | de medewerker geen enkele geldige versie heeft |
+| `person_deleted` | de medewerker nu verwijderd is |
+| `organisation_not_department` | de eenheid geen geldige versie heeft, of op het tijdstip van de contractversie geen afdeling is |
+| `organisation_deleted` | de eenheid nu verwijderd is |
+| `cost_centre_unknown` | een gevulde kostenplaats op dat tijdstip bij geen eenheid hoort |
+
+Een contractversie van vóór de DELETE van haar medewerker of eenheid blijft als historie in Gold, en Gold sluit haar af op dat tijdstip.
+Tegelijk staat het contract in `quarantine.hr_employment`, omdat de bron het nog steeds levert.
+Een contractversie van na die DELETE komt niet in Gold.
+Komt de medewerker of eenheid terug, dan verlaat het contract de quarantaine.
+
 ## Validatie en quarantaine
 
 Bron voor dit onderdeel is HR-gold-model §5.

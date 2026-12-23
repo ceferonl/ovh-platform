@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from etl.ingest import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, ducklake_destination
-from etl.silver import BRONZE_SCHEMA, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
+from etl.silver import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
 from seed.lakehouse import CDC_PIPELINE_NAME
 from seed.source import TABLES
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
@@ -38,7 +38,6 @@ CHANGE_ORDER = [PARTITION_COLUMN, OFFSET_COLUMN]
 DELETE_OP = "d"
 ROW_OPS = frozenset({"r", "c", "u"})
 DELETED_COLUMN = "is_deleted"
-DELETED_AT_COLUMN = "deleted_at"
 METADATA_PREFIXES = ("_cdc_", "_kafka_", "_dlt_")
 EPOCH = date(1970, 1, 1)
 DATE_TYPE = "io.debezium.time.Date"
@@ -328,7 +327,8 @@ def _change_resource(reader: KafkaChangeReader, table: str):  # noqa: ANN202 - d
     return changes
 
 
-def _bronze_key(table: str) -> dg.AssetKey:
+def cdc_bronze_key(table: str) -> dg.AssetKey:
+    """Return the key of the bronze table with the changes of one source table."""
     return dg.AssetKey([BRONZE_SCHEMA, f"hr_cdc_{table}"])
 
 
@@ -337,7 +337,7 @@ def _make_bronze(
 ) -> dg.AssetsDefinition:
     """Build the multi-asset that loads the changes of all CDC topics into bronze in one dlt run."""
     specs = [
-        dg.AssetSpec(key=_bronze_key(table), group_name=CDC_GROUP, skippable=True).with_io_manager_key(
+        dg.AssetSpec(key=cdc_bronze_key(table), group_name=CDC_GROUP, skippable=True).with_io_manager_key(
             BRONZE_IO_MANAGER_KEY
         )
         for table in TABLES
@@ -362,7 +362,7 @@ def _make_bronze(
         for table in TABLES:
             if f"hr_cdc_{table}" in loaded:
                 yield dg.MaterializeResult(
-                    asset_key=_bronze_key(table), metadata={"dlt_load_ids": ", ".join(load_info.loads_ids)}
+                    asset_key=cdc_bronze_key(table), metadata={"dlt_load_ids": ", ".join(load_info.loads_ids)}
                 )
 
     return hr_cdc_bronze
@@ -374,7 +374,7 @@ def _make_silver(table: str) -> dg.AssetsDefinition:
     @dg.asset(
         key=[SILVER_SCHEMA, f"hr_cdc_{table}"],
         group_name=CDC_GROUP,
-        ins={"changes": dg.AssetIn(key=_bronze_key(table), input_manager_key=DUCKLAKE_IO_MANAGER_KEY)},
+        ins={"changes": dg.AssetIn(key=cdc_bronze_key(table), input_manager_key=DUCKLAKE_IO_MANAGER_KEY)},
     )
     def silver(changes: pl.LazyFrame) -> pl.DataFrame:
         """Derive the current state, with deleted rows flagged, from all bronze changes."""

@@ -442,8 +442,9 @@ def test_up_moves_owner_to_worktree_commit(repos, stack_env):
     assert head(repos["owner"], stack_env) == sha
     assert (repos["owner"] / ".env").exists()
     lines = fake_log(stack_env)
-    assert len(lines) == 1
+    assert len(lines) == 2
     assert lines[0].endswith(f"--working-directory {repos['owner']} _beelink-up --force-recreate --remove-orphans")
+    assert lines[1].endswith(f"--working-directory {repos['owner']} _beelink-fail-orphaned-runs")
     assert read_lease(stack_env)["deployed_commit"] == sha
     assert sha in done.stderr
 
@@ -488,6 +489,7 @@ def test_failed_up_leaves_commit_empty(repos, stack_env):
     lease = read_lease(stack_env)
     assert lease["worktree"] == str(repos["a"])
     assert lease["deployed_commit"] is None
+    assert [line.split()[-1] for line in fake_log(stack_env)] == ["--remove-orphans"]
 
 
 def test_up_git_failure_is_refused(repos, stack_env, tmp_path):
@@ -700,6 +702,14 @@ def test_public_recipe_calls_the_script(args, sub, tmp_path):
     """Each public recipe passes the owner and its subcommand to the script."""
     result = run_just(just_env(SRDP_STACK_OWNER=str(tmp_path)), "--dry-run", *args)
     assert f"scripts/beelink_stack.py --owner '{tmp_path}' {sub}" in result.stderr
+
+
+@needs_just
+def test_demo_ca_reaches_pytest_only():
+    """hhs-demo sets the local CA for pytest, so uv itself still trusts PyPI."""
+    command = run_just(just_env(), "--dry-run", "hhs-demo").stderr
+    assert command.index("uv run ") < command.index(" env SSL_CERT_FILE=") < command.index(" pytest e2e ")
+    assert command.count("SSL_CERT_FILE=") == 1
 
 
 @needs_just

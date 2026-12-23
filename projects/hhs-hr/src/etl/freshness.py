@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import dagster as dg
 
-from etl.gold import GOLD_ASSETS
+from etl.gold import GOLD_ASSET_KEYS
 from etl.platinum import PLATINUM_ASSETS
 
 FRESHNESS_LOWER_BOUND = timedelta(minutes=30)
@@ -17,7 +17,7 @@ FRESHNESS_SENSOR_NAME = "hhs_hr_freshness_sensor"
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", category=dg.SupersessionWarning)
     FRESHNESS_CHECKS: Sequence[dg.AssetChecksDefinition] = dg.build_last_update_freshness_checks(
-        assets=[*GOLD_ASSETS, *PLATINUM_ASSETS],
+        assets=[*GOLD_ASSET_KEYS, *PLATINUM_ASSETS],
         lower_bound_delta=FRESHNESS_LOWER_BOUND,
         severity=dg.AssetCheckSeverity.ERROR,
     )

@@ -14,6 +14,7 @@ from etl.gold import (
     current_rows,
 )
 from etl.ods import OdsSettings, OdsTable, checksum, connect, project, read_table
+from srdp.lineage.openlineage_bridge import OPENLINEAGE_NAME_KEY, OPENLINEAGE_NAMESPACE_KEY
 
 ODS_DROPPED_COLUMNS = ("valid_from", "valid_to", "is_current")
 ODS_CHECK_NAME = "ods_matches_gold"
@@ -32,6 +33,21 @@ ODS_TABLES: dict[str, OdsTable] = {
     "contract": _ods_table("contract", "contract_id", CONTRACT_COLUMNS),
     "employee": _ods_table("employee", "employee_id", EMPLOYEE_COLUMNS),
 }
+
+
+def ods_lineage_metadata(settings: OdsSettings) -> dict[str, str]:
+    """Name the ODS table that `/persons` reads as the lineage dataset of `gold_ods`.
+
+    Args:
+        settings: Connection settings of the ODS.
+
+    Returns:
+        The OpenLineage namespace and dataset name for the asset metadata.
+    """
+    return {
+        OPENLINEAGE_NAMESPACE_KEY: f"postgres://{settings.host}:{settings.port}",
+        OPENLINEAGE_NAME_KEY: f"{settings.db}.public.{ODS_TABLES['employee'].name}",
+    }
 
 
 def ods_check(gold: Mapping[str, pl.DataFrame], ods: Mapping[str, pl.DataFrame]) -> dg.AssetCheckResult:
@@ -91,6 +107,7 @@ def make_gold_ods_asset(settings: OdsSettings) -> dg.AssetsDefinition:
     @dg.asset(
         key=ODS_ASSET_KEY,
         io_manager_key=ODS_IO_MANAGER_KEY,
+        metadata=ods_lineage_metadata(settings),
         ins={entity: dg.AssetIn(key=[GOLD_SCHEMA, f"hr_{entity}"]) for entity in ODS_TABLES},
         check_specs=[dg.AssetCheckSpec(ODS_CHECK_NAME, asset=ODS_ASSET_KEY)],
     )

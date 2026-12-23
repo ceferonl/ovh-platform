@@ -217,11 +217,115 @@ hhs-soap-send case:
 hhs-soap-events mode='follow':
 	case {{quote(mode)}} in follow|dump) ;; *) echo "Unknown mode '"{{quote(mode)}}"'. Use follow or dump." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} exec -T kafka bash -c 'set -eu; conf=/tmp/soap-events.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; consume=/opt/kafka/bin/kafka-console-consumer.sh; if [ "$1" = dump ]; then eol=$(printf "|EOR|\n_"); rc=0; for topic in srdp.hr.contract.changed srdp.hr.contract.changed.dlt; do echo "== $topic"; "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --topic "$topic" --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property headers.separator="|#|" --formatter-property key.separator="|K|" --formatter-property line.separator="${eol%_}" || rc=$?; done; exit "$rc"; else "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --include "srdp[.]hr[.]contract[.]changed([.]dlt)?" --formatter-property print.headers=true --formatter-property print.topic=true; fi' bash {{quote(mode)}}
 
+# Stop or start uc3-camel or uc3-sftp-receiver, to show a delivery with a stopped receiver.
+hhs-uc3 action service:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	action={{quote(action)}}
+	service={{quote(service)}}
+	case "$action $service" in
+		"stop uc3-camel"|"start uc3-camel"|"stop uc3-sftp-receiver"|"start uc3-sftp-receiver") ;;
+		*) echo "hhs-uc3: use stop or start on uc3-camel or uc3-sftp-receiver" >&2; exit 2 ;;
+	esac
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose "$action" "$service"
+
+# Replay the UC3 deliveries with uc3-camel stopped, then start uc3-camel again. The mode halt-after-write kills the replay after the write.
+# The exit code is the one of the replay run, also 137 after a halt.
+hhs-uc3-replay mode='':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	mode={{quote(mode)}}
+	case "$mode" in
+		""|halt-after-write) ;;
+		*) echo "hhs-uc3-replay: unknown mode '$mode'. Use halt-after-write or no mode." >&2; exit 2 ;;
+	esac
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
+	export SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}'
+	$compose stop uc3-camel
+	rc=0
+	DOCKER_BUILDKIT=0 COMPOSE_BAKE=false $compose --profile uc3-replay run --build --rm --no-deps --name srdp-uc3-replay {{ if mode == "halt-after-write" { "-e UC3_HALT_AFTER_WRITE=true" } else { "" } }} uc3-replay || rc=$?
+	$compose start uc3-camel
+	exit "$rc"
+
+# Turn the UC3 schedule of Dagster on or off.
+hhs-uc3-schedule state:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	state={{quote(state)}}
+	case "$state" in
+		on|off) ;;
+		*) echo "hhs-uc3-schedule: use on or off" >&2; exit 2 ;;
+	esac
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T dagster-code-hhs python -m etl.uc3_stack schedule "$state"
+
+# Run the UC3 chain once in Dagster.
+hhs-uc3-chain:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T dagster-code-hhs python -m etl.uc3_stack chain
+
+# Dump the headers of the UC3 dead-letter topic as admin, one line per message.
+# The client config is built in the kafka container from its own JAAS setting, so the password stays there.
+hhs-uc3-dlt:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T kafka bash -c 'set -eu; conf=/tmp/uc3-dlt.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 --command-config "$conf" --topic srdp.uc3.dlt --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property print.value=false --formatter-property headers.separator="|#|"'
+
+# List the CSV files in the SFTP receiver, or show one file by name.
+hhs-uc3-files name='':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	name={{quote(name)}}
+	if [ -n "$name" ] && ! [[ "$name" =~ ^hhs-hr-medewerkers-[0-9a-f-]+\.csv$ ]]; then
+		echo "hhs-uc3-files: unknown file name '$name'" >&2
+		exit 2
+	fi
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
+	export SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}'
+	if [ -z "$name" ]; then
+		$compose exec -T uc3-sftp-receiver ls -1 /srv/sftp/upload/hr
+	else
+		$compose exec -T uc3-sftp-receiver cat "/srv/sftp/upload/hr/$name"
+	fi
+
+# Empty the UC3 delivery state and the idempotent repository of Camel.
+hhs-uc3-reset:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T postgres psql -U postgres -d uc3 -v ON_ERROR_STOP=1 -c "TRUNCATE uc3_watermark, uc3_delivery; DELETE FROM camel_messageprocessed WHERE processorname = 'uc3-hr-csv-delivery'"
+
+# Check the UC3 deliveries. Pass no argument, or deliveries <ce_id> for the deliveries of one dataset version.
+hhs-check-uc3 *args:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	args={{quote(args)}}
+	if [ -n "$args" ] && ! [[ "$args" =~ ^deliveries\ [0-9a-f-]+:gold/hr_employee$ ]]; then
+		echo "hhs-check-uc3: use no argument or deliveries <ce_id>" >&2
+		exit 2
+	fi
+	parts=()
+	if [ -n "$args" ]; then read -r -a parts <<< "$args"; fi
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T dagster-code-hhs python -m etl.uc3_check ${parts[@]+"${parts[@]}"}
+
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
 hhs-cdc-drop-slot:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
 
-# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad or cdc-demo.
+# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad, cdc-demo, cdc-update or cdc-delete.
 hhs-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
 
@@ -253,9 +357,9 @@ hhs-kafka action service:
 hhs-check-kafka-access:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T gold-event-listener python -m etl.event_access_check
 
-# Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
+# Run the demo script twice against the pad A or pad D stack: steps 0 to 5 on both, step 6 (CDC) on pad D only. It wipes the demo data, see docs/demo/beelink-runbook.md.
 hhs-demo:
-	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
+	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e -x -vv --tb=short || exit 1; done
 
 # Create the Zitadel user hhs-demo-viewer for hhs-record, without admin rights. Run it through beelink-run.
 # Only Python gets the stack CA, so that uv keeps the system trust store for PyPI.
@@ -313,7 +417,7 @@ beelink-up wait='0':
 
 # Run an hhs recipe of the owner clone, at the deployed commit, on the shared stack, such as hhs-seed.
 beelink-run recipe *args:
-	{{beelink_stack}} run {{quote(recipe)}} {{args}}
+	COMPOSE_FILE='{{beelink_compose_files}}' {{beelink_stack}} run {{quote(recipe)}} {{args}}
 
 # Create or update the oauth2-proxy app in the Beelink Zitadel and recreate oauth2-proxy.
 beelink-oidc:
@@ -342,6 +446,10 @@ beelink-status:
 # Owner recipe for beelink-up. Start the Compose stack on the Beelink, detached. See docs/demo/beelink-runbook.md.
 _beelink-up *args:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-up -d {{args}}
+
+# Owner recipe for beelink-up. Mark a STARTED run as failed when its code server container started after the run.
+_beelink-fail-orphaned-runs:
+	cd deploy/docker && export COMPOSE_FILE='{{beelink_compose_files}}' SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' && starts=$(docker inspect --format '{{{{.Name}}={{{{.State.StartedAt}}' $(docker compose ps -q)) && docker exec -i "$(docker compose ps -q dagster-daemon)" python - $starts < ../../scripts/orphaned_runs.py
 
 _beelink-oidc:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-oidc
@@ -375,6 +483,30 @@ spike-camel-test *args: _spike-camel-secret
 # Stop the spike stack and remove its volumes.
 spike-camel-down: _spike-camel-secret
 	{{_spike_camel_env}}; docker compose -f spikes/camel-kafka/compose.yml --profile replay down -v --remove-orphans
+
+# ─── Spike Cube Core (#155, separate Compose project) ────────────────────────
+
+# Secret file of the spike: each user on the line before its password.
+spike_cube_secrets := home_directory() / ".config" / "srdp-hhs" / "cube-spike.secrets"
+# Use the rootless Podman socket of the user when DOCKER_HOST is empty. The env variant also loads the spike secrets.
+_spike_cube_docker := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi'
+_spike_cube_env := _spike_cube_docker + '; set -a; . ' + quote(spike_cube_secrets) + '; set +a'
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-cube-secret:
+	f={{quote(spike_cube_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CUBE_SPIKE_PG_USER=spike\nCUBE_SPIKE_PG_PASSWORD=%s\nCUBE_SPIKE_PG_WRITER_PASSWORD=%s\nCUBE_SPIKE_PG_READER_PASSWORD=%s\nCUBE_SPIKE_SQL_USER=bi\nCUBE_SPIKE_SQL_PASSWORD=%s\nCUBE_SPIKE_API_SECRET=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Cube Core spike tests; the test starts and removes the stack. The data directory goes under .data.
+# Keep --tb=short: a long traceback prints the arguments of a failing call, and those hold passwords.
+[positional-arguments]
+spike-cube-test *args: _spike-cube-secret
+	mkdir -p .data; {{_spike_cube_env}}; SRDP_SPIKE_CUBE=1 uv run --extra ducklake --extra hhs pytest tests/spikes/test_cube_core.py -p no:cacheprovider --basetemp={{justfile_directory()}}/.data/cube-spike --tb=short -o log_cli=true --log-cli-level=INFO "$@"
+
+# Stop the Cube Core spike stack, then remove its data directory and its secret file.
+spike-cube-down:
+	{{_spike_cube_docker}}; f={{quote(spike_cube_secrets)}}; if [ -f "$f" ]; then set -a; . "$f"; set +a; fi; CUBE_SPIKE_PG_USER=${CUBE_SPIKE_PG_USER:-unused} CUBE_SPIKE_PG_PASSWORD=${CUBE_SPIKE_PG_PASSWORD:-unused} CUBE_SPIKE_PG_READER_PASSWORD=${CUBE_SPIKE_PG_READER_PASSWORD:-unused} CUBE_SPIKE_SQL_USER=${CUBE_SPIKE_SQL_USER:-unused} CUBE_SPIKE_SQL_PASSWORD=${CUBE_SPIKE_SQL_PASSWORD:-unused} CUBE_SPIKE_API_SECRET=${CUBE_SPIKE_API_SECRET:-unused} CUBE_SPIKE_DATA_DIR={{justfile_directory()}}/.data/cube-spike CUBE_SPIKE_ROUTE=unused CUBE_SPIKE_REFERENCE_DATE=unused docker compose -f spikes/cube-core/compose.yml down -v --remove-orphans
+	rm -rf .data/cube-spike
+	rm -f {{quote(spike_cube_secrets)}}
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 

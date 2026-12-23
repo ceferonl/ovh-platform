@@ -1,4 +1,7 @@
-"""Demo script steps 0 to 5 of path A against a running Compose stack."""
+"""Demo script steps 0 to 6 against a running Compose stack, on path A and on path D.
+
+Step 6 runs on path D only, because it needs the CDC chain.
+"""
 
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
@@ -11,7 +14,7 @@ from pydantic import SecretStr
 from etl.gold import GOLD_SCHEMA
 from etl.platinum import PLATINUM_SCHEMA
 from etl.quarantine import CHECK_NAME, ENTITIES, QUARANTINE_ASSETS, QUARANTINE_SCHEMA
-from etl.rules import EMPLOYEE_ROLE
+from etl.rules import EMPLOYEE_ROLE, PERSON_ID_NAMESPACE, stable_uuid
 from etl.silver import BRONZE_SCHEMA, FTE_DTYPE, SILVER_SCHEMA
 from oeapi import (
     HTTP_OK,
@@ -24,12 +27,19 @@ from oeapi import (
 )
 from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import MUTATION_CONTRACT_ID, SourceTables, generate
-from seed.source import MUTATION_FTE_AFTER, MUTATION_FTE_BEFORE
-from stack import Chain, Runner, container_now, read_frame, seed
+from seed.source import (
+    CDC_STEP_CONTRACT_ID,
+    CDC_STEP_EMPLOYEE_ID,
+    CDC_STEP_SURNAME,
+    MUTATION_FTE_AFTER,
+    MUTATION_FTE_BEFORE,
+)
+from stack import Chain, Clock, Runner, cdc_offsets, container_now, read_frame, seed, wait_for_cdc
 
 CATALOG = "ducklake"
 LAYER_SCHEMAS = (BRONZE_SCHEMA, SILVER_SCHEMA, GOLD_SCHEMA, PLATINUM_SCHEMA, QUARANTINE_SCHEMA)
 CONTRACT_TABLE = f"{CATALOG}.{GOLD_SCHEMA}.hr_contract"
+EMPLOYEE_TABLE = f"{CATALOG}.{GOLD_SCHEMA}.hr_employee"
 FTE_PER_OU_TABLE = f"{CATALOG}.{PLATINUM_SCHEMA}.fte_per_ou"
 QUARANTINE_KEYS = {entity: asset.key.path for entity, asset in zip(ENTITIES, QUARANTINE_ASSETS, strict=True)}
 QUARANTINE_TABLES = {entity: ".".join([CATALOG, *path]) for entity, path in QUARANTINE_KEYS.items()}
@@ -41,20 +51,26 @@ FTE_QUANTUM = Decimal(1).scaleb(-FTE_DTYPE.scale)
 CHECK_SEVERITY_WARN = "WARN"
 HTTP_UNAUTHORIZED = 401
 HTTP_FORBIDDEN = 403
+HTTP_NOT_FOUND = 404
+CDC_BRONZE_ASSET = (BRONZE_SCHEMA, "hr_cdc_employee")
+PERSON_DELETED_RULE = "person_deleted"
+CDC_STEP_PERSON_ID = stable_uuid(PERSON_ID_NAMESPACE, pl.Series([CDC_STEP_EMPLOYEE_ID]))[0]
 
 
 class DemoStack(NamedTuple):
-    """The `docker` runner, the chain control and the run ids that are not foreign."""
+    """The `docker` runner, the chain control, the run ids that are not foreign, the clock and the path."""
 
     runner: Runner
     chain: Chain
     known_run_ids: set[str]
+    clock: Clock
+    cdc: bool
 
 
 @pytest.fixture(scope="module")
-def demo_stack(runner: Runner, chain: Chain, known_run_ids: set[str]) -> DemoStack:
-    """Bundle the stack fixtures that the steps with a chain run share."""
-    return DemoStack(runner, chain, known_run_ids)
+def demo_stack(runner: Runner, chain: Chain, known_run_ids: set[str], clock: Clock) -> DemoStack:
+    """Bundle the stack fixtures that the steps with a seed command share, and detect path D."""
+    return DemoStack(runner, chain, known_run_ids, clock, chain.has_asset(CDC_BRONZE_ASSET))
 
 
 @pytest.fixture(scope="module")
@@ -68,6 +84,16 @@ def _materialize(chain: Chain, known_run_ids: set[str]) -> str:
     run_id = chain.materialize(frozenset(known_run_ids))
     known_run_ids.add(run_id)
     return run_id
+
+
+def _seed(stack: DemoStack, command: str) -> None:
+    """Run a seed command and, on path D, wait until its changes are in the CDC topics."""
+    if not stack.cdc:
+        seed(stack.runner, command)
+        return
+    before = cdc_offsets(stack.runner)
+    seed(stack.runner, command)
+    wait_for_cdc(stack.runner, stack.clock, before)
 
 
 def _placeholders(count: int) -> str:
@@ -128,26 +154,26 @@ def _first_id(oeapi: OeapiClient, path: str, token: SecretStr, field: str) -> st
 
 
 @pytest.mark.usefixtures("tokens", "oeapi")
-def test_step_0_reset(runner: Runner) -> None:
+def test_step_0_reset(demo_stack: DemoStack) -> None:
     """`seed reset` leaves no table in the five schemas of the catalog.
 
     The fixtures check the settings, the secrets file and the tokens before the data is wiped.
     """
-    seed(runner, "reset")
+    _seed(demo_stack, "reset")
     sql = (
         "SELECT count(*) AS n FROM duckdb_tables() "
         f"WHERE database_name = ? AND schema_name IN ({_placeholders(len(LAYER_SCHEMAS))})"
     )
-    assert read_frame(runner, sql, [CATALOG, *LAYER_SCHEMAS]).item() == 0
+    assert read_frame(demo_stack.runner, sql, [CATALOG, *LAYER_SCHEMAS]).item() == 0
 
 
 def test_step_1_init(
     demo_stack: DemoStack, oeapi: OeapiClient, tokens: dict[str, SecretStr], source: SourceTables
 ) -> None:
     """After `seed init` and a chain run the API serves exactly the seeded persons and units."""
-    runner, chain, known_run_ids = demo_stack
-    seed(runner, "init")
-    run_id = _materialize(chain, known_run_ids)
+    runner, chain = demo_stack.runner, demo_stack.chain
+    _seed(demo_stack, "init")
+    run_id = _materialize(chain, demo_stack.known_run_ids)
     token = tokens[ROLE_ACCOUNT]
 
     persons = oeapi.collect("/persons", token, {"affiliations": EMPLOYEE_ROLE})
@@ -173,14 +199,18 @@ def test_step_2_mutate(
     demo_stack: DemoStack, oeapi: OeapiClient, tokens: dict[str, SecretStr], source: SourceTables
 ) -> None:
     """`mutate-fte` adds a contract version, one changed person and the fte delta up the tree."""
-    runner, chain, known_run_ids = demo_stack
+    runner = demo_stack.runner
     before = _fte_per_ou(runner)
     since = container_now(runner)
-    seed(runner, "mutate-fte")
-    _materialize(chain, known_run_ids)
+    _seed(demo_stack, "mutate-fte")
+    _materialize(demo_stack.chain, demo_stack.known_run_ids)
 
-    sql = f"SELECT org_unit_id, fte, valid_from, valid_to, is_current FROM {CONTRACT_TABLE} WHERE contract_id = ?"
-    versions = read_frame(runner, f"{sql} ORDER BY is_current", [MUTATION_CONTRACT_ID]).to_dicts()
+    sql = (
+        f"SELECT org_unit_id, fte, valid_from, valid_to, is_current FROM {CONTRACT_TABLE} "
+        "WHERE contract_id = ? AND (valid_to IS NULL OR valid_to > CAST(? AS TIMESTAMPTZ))"
+    )
+    params = [MUTATION_CONTRACT_ID, since.isoformat()]
+    versions = read_frame(runner, f"{sql} ORDER BY is_current", params).to_dicts()
     assert len(versions) == 2
     old, new = versions
     assert (_fte(old["fte"]), old["is_current"]) == (_fte(MUTATION_FTE_BEFORE), False)
@@ -189,8 +219,8 @@ def test_step_2_mutate(
 
     contracts = source.contracts
     employee_id = contracts.filter(pl.col("contract_id") == MUTATION_CONTRACT_ID)["employee_id"].item()
-    params = {"affiliations": EMPLOYEE_ROLE, "changed_since": since.isoformat()}
-    assert _codes(oeapi.collect("/persons", tokens[ROLE_ACCOUNT], params)) == [employee_id]
+    changed = {"affiliations": EMPLOYEE_ROLE, "changed_since": since.isoformat()}
+    assert _codes(oeapi.collect("/persons", tokens[ROLE_ACCOUNT], changed)) == [employee_id]
 
     after = _fte_per_ou(runner)
     if set(before["reference_date"].to_list()) != set(after["reference_date"].to_list()):
@@ -203,13 +233,16 @@ def test_step_2_mutate(
 
 def test_step_3_inject_bad(demo_stack: DemoStack) -> None:
     """`inject-bad` puts the three contracts in quarantine with their rule, and the check warns."""
-    runner, chain, known_run_ids = demo_stack
-    seed(runner, "inject-bad")
-    run_id = _materialize(chain, known_run_ids)
+    runner, chain = demo_stack.runner, demo_stack.chain
+    _seed(demo_stack, "inject-bad")
+    run_id = _materialize(chain, demo_stack.known_run_ids)
 
     quarantined = read_frame(runner, f"SELECT contract_id, rejection_rule FROM {QUARANTINE_TABLES[EMPLOYMENT]}", [])
     assert sorted(quarantined.rows()) == sorted(zip(BAD_CONTRACT_IDS, BAD_RULES, strict=True))
-    sql = f"SELECT contract_id FROM {CONTRACT_TABLE} WHERE contract_id IN ({_placeholders(len(BAD_CONTRACT_IDS))})"
+    sql = (
+        f"SELECT contract_id FROM {CONTRACT_TABLE} "
+        f"WHERE is_current AND contract_id IN ({_placeholders(len(BAD_CONTRACT_IDS))})"
+    )
     assert read_frame(runner, sql, BAD_CONTRACT_IDS).is_empty()
 
     check = chain.latest_check(QUARANTINE_KEYS[EMPLOYMENT], CHECK_NAME)
@@ -220,13 +253,13 @@ def test_step_3_inject_bad(demo_stack: DemoStack) -> None:
 
 def test_step_4_fix_bad(demo_stack: DemoStack) -> None:
     """`fix-bad` gives each contract one current gold row, empties the quarantine and the check passes."""
-    runner, chain, known_run_ids = demo_stack
-    seed(runner, "fix-bad")
-    run_id = _materialize(chain, known_run_ids)
+    runner, chain = demo_stack.runner, demo_stack.chain
+    _seed(demo_stack, "fix-bad")
+    run_id = _materialize(chain, demo_stack.known_run_ids)
 
     sql = (
         f"SELECT contract_id, is_current FROM {CONTRACT_TABLE} "
-        f"WHERE contract_id IN ({_placeholders(len(BAD_CONTRACT_IDS))}) ORDER BY contract_id"
+        f"WHERE is_current AND contract_id IN ({_placeholders(len(BAD_CONTRACT_IDS))}) ORDER BY contract_id"
     )
     rows = read_frame(runner, sql, BAD_CONTRACT_IDS).rows()
     assert rows == [(contract_id, True) for contract_id in sorted(BAD_CONTRACT_IDS)]
@@ -261,3 +294,29 @@ def test_step_5_access(oeapi: OeapiClient, tokens: dict[str, SecretStr]) -> None
             if found != (status, media_type):
                 deviations.append(f"{access}: GET {path} returned {found}, expected {(status, media_type)}")
     assert not deviations
+
+
+def test_step_6_cdc(demo_stack: DemoStack, oeapi: OeapiClient, tokens: dict[str, SecretStr]) -> None:
+    """On path D `cdc-update` renames a person in the API, and `cdc-delete` removes the person."""
+    if not demo_stack.cdc:
+        pytest.skip("path A has no CDC chain")
+    runner, token = demo_stack.runner, tokens[ROLE_ACCOUNT]
+    path = f"/persons/{CDC_STEP_PERSON_ID}"
+
+    _seed(demo_stack, "cdc-update")
+    _materialize(demo_stack.chain, demo_stack.known_run_ids)
+    response = oeapi.get(path, token)
+    assert response.status_code == HTTP_OK
+    assert response.json()["surname"] == CDC_STEP_SURNAME
+
+    _seed(demo_stack, "cdc-delete")
+    _materialize(demo_stack.chain, demo_stack.known_run_ids)
+    response = oeapi.get(path, token)
+    assert (response.status_code, _media_type(response.headers.get("content-type", ""))) == (
+        HTTP_NOT_FOUND,
+        PROBLEM_MEDIA_TYPE,
+    )
+    current = f"SELECT employee_id FROM {EMPLOYEE_TABLE} WHERE employee_id = ? AND is_current"
+    assert read_frame(runner, current, [CDC_STEP_EMPLOYEE_ID]).is_empty()
+    quarantined = read_frame(runner, f"SELECT contract_id, rejection_rule FROM {QUARANTINE_TABLES[EMPLOYMENT]}", [])
+    assert (CDC_STEP_CONTRACT_ID, PERSON_DELETED_RULE) in quarantined.rows()

@@ -37,7 +37,8 @@ def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | Non
         s3: S3 settings and writer key, required when the storage backend is ``s3``.
 
     Returns:
-        A dlt ``ducklake`` destination with the same Postgres catalog and data path.
+        A dlt ``ducklake`` destination with the same Postgres catalog and data path. With
+        ``extension_directory`` set, its connections load DuckDB extensions from there and download none.
 
     Raises:
         ValueError: If the storage backend is ``s3`` and ``s3`` is None.
@@ -61,14 +62,18 @@ def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | Non
         )
     else:
         storage = catalog_data_path(settings)
-    return dlt.destinations.ducklake(
-        credentials=DuckLakeCredentials(
-            ducklake_name=DUCKLAKE_NAME,
-            catalog=catalog,
-            metadata_schema=METADATA_SCHEMA,
-            storage=storage,
-        ),
+    credentials = DuckLakeCredentials(
+        ducklake_name=DUCKLAKE_NAME,
+        catalog=catalog,
+        metadata_schema=METADATA_SCHEMA,
+        storage=storage,
     )
+    if settings.extension_directory is not None:
+        credentials.global_config = {
+            "extension_directory": settings.extension_directory,
+            "autoinstall_known_extensions": False,
+        }
+    return dlt.destinations.ducklake(credentials=credentials)
 
 
 def _require_table(table: str) -> None:

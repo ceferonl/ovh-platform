@@ -22,8 +22,10 @@ PROBLEM_MEDIA_TYPE = "application/problem+json"
 ENV_FILE_PATH = Path("deploy/docker/.env")
 PROJECT_ID_KEY = "SRDP_PROJECT_ID"
 HTTP_OK = 200
-ROLE_ACCOUNT = HHS_ACCOUNTS[0][0]
-NO_ROLE_ACCOUNT = HHS_ACCOUNTS[1][0]
+# The two OEAPI demo accounts lead HHS_ACCOUNTS; the accounts after them serve other clients, such as UC3.
+OEAPI_ACCOUNTS = HHS_ACCOUNTS[:2]
+ROLE_ACCOUNT = OEAPI_ACCOUNTS[0][0]
+NO_ROLE_ACCOUNT = OEAPI_ACCOUNTS[1][0]
 HTTP_TIMEOUT_SECONDS = 30
 PAGE_SIZE = 100
 TOKEN_SCOPE = "openid urn:zitadel:iam:org:project:id:{project_id}:aud urn:zitadel:iam:org:projects:roles"  # noqa: S105  # scope template, not a password
@@ -189,7 +191,7 @@ class ServiceAccount(BaseModel):
 
 
 def load_accounts(path: Path) -> tuple[ServiceAccount, ServiceAccount]:
-    """Read both service accounts from the secrets file.
+    """Read both OEAPI demo accounts from the secrets file.
 
     Args:
         path: The secrets file with `KEY=value` lines.
@@ -204,7 +206,7 @@ def load_accounts(path: Path) -> tuple[ServiceAccount, ServiceAccount]:
         msg = f"secrets file {path} not found"
         raise ValueError(msg)
     accounts: list[ServiceAccount] = []
-    for name, suffix, _with_role in HHS_ACCOUNTS:
+    for name, suffix, _with_role in OEAPI_ACCOUNTS:
         values: list[str] = []
         for key in (f"CLIENT_ID_{suffix}", f"CLIENT_SECRET_{suffix}"):
             value = read_env_key(path, key)
