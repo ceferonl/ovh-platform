@@ -15,7 +15,7 @@ Bouwt voort op pad B (`docs/specs/2026-12-21-issue-55-ovhcloud-deployment-design
 - **Pad B blijft:** de bestaande stack in `deploy/opentofu/ovhcloud/` blijft de goedkope demo-route. Pad C komt ernaast.
 - **Workloads:** pad C draait de SRDP-chart plus de HHs-onderdelen `hr-source`, `hhs-hr` en de OEAPI-API. Ze komen uit een eigen release van deze repo.
 - **Domein:** prod, stage en dev draaien naast elkaar op `prod.hhs.platform.cefero.nl`, `stage.hhs.platform.cefero.nl` en `dev.hhs.platform.cefero.nl`. De zone `platform.cefero.nl` en een gedelegeerde zone per omgeving staan bij OVHcloud *(uitkomst #123)*.
-- **Goedkeuring:** de maintainer keurt elke wijziging aan prod goed. Dev en stage gaan zonder review.
+- **Goedkeuring:** de agent plant, past toe en merget ook prod zelf (besluit van de maintainer, 2026-12-23, #133). #178 zet de goedkeuring van prod later terug.
 - **Kosten:** dev blijft draaien. Stage en prod gaan na hun verificatie weer weg en komen met dezelfde stappen terug.
 
 ## 1. SecNumCloud-toets
@@ -68,7 +68,7 @@ De ADR vult daarnaast de vijftien DICTU-criteria in voor de diensten uit de tabe
 | C10 | De leaf van pad B heet `clusters/ovhcloud/demo`. Pad C gebruikt `clusters/ovhcloud/{dev,stage,prod}` | Eigen keuze van de ontwerper. Pad B is een demo, en de naam `prod` botst met de prod-omgeving van pad C. De hernoeming komt na de merge van PR #118 en raakt `deploy/opentofu/ovhcloud/flux.tf`, `tests/deploy/test_ovhcloud.py`, `deploy/gitops/README.md`, `docs/06-deployment.md`, `docs/10-kubernetes-primer.md`, ADR 0020 en `DEMO-CHANGES.md`. Een draaiend pad B-cluster heeft daarna een nieuwe `just prod-apply` nodig *(eigen keuze na spec-review, r1-f17)* |
 | C11 | Een nieuwe ADR, de eerstvolgende vrije (verwacht 0021): "OVHcloud production deployment" | DoD van de milestone. ADR 0020 blijft geldig voor pad B, en ADR 0019 is ontwerpbron |
 | C12 | Zone `platform.cefero.nl`, en tot de delegatie bij Antagonist er staat het testdomein `demo-platform.eu` (§7). De maintainer delegeert hem met NS-records bij Antagonist naar OVHcloud, en OpenTofu beheert de zone en één gedelegeerde zone per omgeving *(uitkomst #123)*. De HHs-omgevingen staan naast elkaar onder `hhs.platform.cefero.nl`, ook prod (`prod.hhs.platform.cefero.nl`). Het domein is per omgeving één waarde (`global.domain` in de leaf) | Maintainer-besluit. `platform.cefero.nl` blijft vrij voor een andere klant of een landingspagina. Geen omgeving ligt onder het domein van een andere, dus geen DNS-sleutel van een omgeving raakt de delegatie van een andere. DNS-01 voor `ops.`-namen en een hostnaam voor Headscale werken niet met nip.io. `cefero.nl` staat bij Antagonist (whois van SIDN) |
-| C13 | Alleen prod vraagt de review van de maintainer (`@CorneeldH`). Dev en stage plant, past toe en merget de agent zelf | Maintainer-besluit. De drie upstream-namen in `.github/CODEOWNERS` gaan eruit, want ze zijn geen eigenaar van deze kopie |
+| C13 | Geen omgeving vraagt een review. De agent plant, past toe en merget dev, stage en prod zelf (besluit van de maintainer, 2026-12-23, #133). #178 zet de review van prod terug | Maintainer-besluit van 2026-12-23, als test voor een latere demo. De drie upstream-namen in `.github/CODEOWNERS` gaan eruit, want ze zijn geen eigenaar van deze kopie, en er komt geen nieuwe eigenaar voor in de plaats |
 | C19 | De agent werkt in pad C als GitHub App `srdp-hhs-agent`. Hij opent PR's en geeft Atlantis-commando's met een kortlevend app-token. De private key staat in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` (mode 600) | Maintainer-besluit na spec-review (r1-f2). Met het gh-token van de maintainer staat elke PR op naam van `@CorneeldH`, en GitHub laat een auteur zijn eigen PR niet goedkeuren. De prod-review kon dus nooit slagen |
 | C14 | Dev draait door. Stage en prod gaan na de verse-installatieverificatie weg en komen met dezelfde stappen terug. Na het afbreken blijven per omgeving alleen de state-bucket en Secret Manager over. De zones en de delegatie blijven in de hub *(eigen keuze na spec-review, r2-f1)*. De Atlantis-VM van prod wordt dan geshelved. Elk project krijgt een budgetalert | Maintainer-besluit. Drie omgevingen kosten drie keer geld (risico in de milestone). Stage en prod kosten geld zolang ze draaien. Bij een verificatie is dat enkele uren tot dagen |
 | C15 | Pad C draait ook `hr-source`, de code location `hhs-hr` en de OEAPI-API (`srdp-hhs-api`). De bron `hr-source` wordt een database op de managed Postgres van de omgeving, met een eigen rol en Secret *(eigen keuze na spec-review, r1-f15)* | Keuze van de ontwerper, uit de milestone: "bron, lakehouse en API op Gold". Die onderdelen staan nu alleen in `deploy/docker/docker-compose.hhs.yml`, en pad B liet `hhs-hr` buiten de chart (`docs/specs/2026-12-21-issue-55-ovhcloud-deployment-design.md`, §4.5). In Compose is `hr-source` een eigen Postgres-container (`deploy/docker/docker-compose.hhs.yml:16-27`) |
@@ -223,19 +223,24 @@ Sleutels *(eigen keuze na spec-review, r1-f9)*:
 
 ### 5.3 Atlantis
 
-De regels van ADR 0019, deel 3, gelden ongewijzigd.
-De belangrijkste:
+De regels van ADR 0019, deel 3, gelden met deze afwijkingen.
+Goedkeuring, `CODEOWNERS` en review vervallen tot #178 (besluit van 2026-12-23, #133).
+Het GitHub-team wordt een allowlist van gebruikers (besluit 3 hieronder), en de workflow van een project volgt uit het repo-bestand van de server (besluit 4).
+`allowed_workflows` en de mapcontrole in `padc-tofu` houden de regel dat een PR de workflow van een omgeving niet kan wisselen.
+De belangrijkste regels:
 
 - GitHub stuurt alleen webhooks, ondertekend met een gedeeld secret, en houdt geen OVHcloud-sleutel.
 - Een security group laat alleen poort 443 toe, vanaf de webhook-ranges die GitHub publiceert. Het certificaat komt daarom via DNS-01 *(eigen keuze na spec-review, r1-f19)*.
 - Er zijn twee Atlantis-servers. Elke server heeft een eigen server-side repo-config die alleen zijn eigen projecten toestaat: `envs/dev` en `envs/stage` op de ene, `envs/prod` op de andere. Ze hebben ook een eigen commandonaam (`atlantis` en `atlantis-prod`) en een eigen statusnaam, zodat een PR die `modules/` raakt geen dubbele plan of apply start *(eigen keuze na spec-review, r1-f8)*.
-- Atlantis meldt zich bij GitHub aan als de GitHub App `srdp-hhs-agent` (C19) of een eigen app per server. Dat kiest de bouwer.
-- Een reverse proxy laat alleen het webhook-pad door. De UI van Atlantis is alleen op de mesh bereikbaar.
-- Voor het project `envs/prod` vraagt Atlantis `approved` en `mergeable` vóór plan en apply. Voor `envs/dev` en `envs/stage` vraagt het alleen `mergeable`.
-- `CODEOWNERS` noemt `@CorneeldH` voor `deploy/opentofu/ovhcloud/pad-c/envs/prod/`, `deploy/opentofu/ovhcloud/pad-c/modules/`, `deploy/gitops/clusters/ovhcloud/prod/`, `deploy/gitops/srdp/` en `deploy/gitops/platform/`. Een module of base bereikt prod bij de volgende apply of reconcile, dus die vallen er ook onder.
-- De regel `* @dkapitan @thomasstart @yannick-vinkesteijn` gaat uit `.github/CODEOWNERS`, anders blokkeert branch protection elke PR.
-- Branch protection op `main` vraagt de review van code owners. De agent merget een PR zonder prod-pad zelf.
-- Atlantis negeert PR's uit forks. Alleen leden van één GitHub-team mogen Atlantis-commando's geven.
+- Beide servers melden zich aan als de GitHub App `srdp-hhs-agent` (C19), omdat een GitHub App één webhook-URL heeft en dus elke server een eigen repo-webhook met een eigen secret krijgt. #237 maakt die webhooks aan. Atlantis v0.50.0 voert geldige commando's van zijn eigen account uit en onderdrukt alleen zijn eigen automatische antwoorden (besluit 1 van #133, 2026-12-23).
+- Een reverse proxy laat alleen het webhook-pad door. De security group laat poort 4141 niet toe, en Traefik stuurt alleen `POST /events` door. Toegang tot de UI over de mesh komt met #237, als de VM in de mesh zit (besluit 5 van #133, 2026-12-23).
+- De hostnamen liggen in de zone van de omgeving, `atlantis.dev.hhs.<parent_zone>` voor `nonprod` en `atlantis.prod.hhs.<parent_zone>` voor `prod`. De DNS-01-sleutel van een server mag dan alleen records in die ene zone wijzigen, want een sleutel op de bovenste zone kan de NS-delegaties wijzigen. Elke server houdt al de apply-sleutels van die omgeving, dus de DNS-sleutel geeft geen extra macht (besluit 2 van #133, 2026-12-23).
+- De server-side config van Atlantis kent geen `projects`. Elke server zet daarom `repo_config_file` op zijn eigen bestand in de repo (`deploy/opentofu/ovhcloud/pad-c/atlantis-nonprod.yaml` of `atlantis-prod.yaml`). `allowed_workflows` staat alleen op de workflows van de eigen omgevingen en `allow_custom_workflows` is `false`. Een PR kan het repo-bestand wijzigen, dus de grens blijven de sleutels, want de server van `nonprod` heeft geen sleutel van prod (besluit 4 van #133, 2026-12-23).
+- Voor elk project, ook `envs/prod`, vraagt Atlantis alleen `mergeable`, door het besluit van de maintainer van 2026-12-23 (#133). #178 zet `approved` voor prod terug.
+- `CODEOWNERS` noemt geen eigenaar, door het besluit van de maintainer van 2026-12-23 (#133). #178 zet de eigenaar van de prod-paden terug.
+- De regel `* @dkapitan @thomasstart @yannick-vinkesteijn` gaat uit `.github/CODEOWNERS`, omdat deze kopie geen upstream-eigenaar heeft.
+- Branch protection op `main` vraagt groene checks en geen review, door het besluit van de maintainer van 2026-12-23 (#133). #178 zet de review terug. De agent merget elke PR zelf.
+- Atlantis negeert PR's uit forks (`allow-fork-prs: false`). Alleen gebruikers op een allowlist mogen Atlantis-commando's geven. De bot `srdp-hhs-agent[bot]` kan geen lid van een team zijn, dus de server-side config gebruikt `team_authz` met een script dat `USER_NAME` toetst aan `var.atlantis_command_users` (standaard `srdp-hhs-agent[bot]` en `CorneeldH`). Atlantis keurt goed bij exit 0 als de laatste regel `pass` is (besluit 3 van #133, 2026-12-23).
 - Atlantis zet geen volledige plan-uitvoer in een publieke PR-reactie.
 - De Atlantis-config noemt alleen `envs/dev`, `envs/stage` en `envs/prod`, zodat een andere PR geen plan start (C18).
 
@@ -283,7 +288,7 @@ C-flux test die leaf mee *(eigen keuze na spec-review, r1-f18)*.
 - Een merge op `main` die de dev-leaf wijzigt, is een deploy naar dev.
 - Promotie naar stage en prod is een PR die de bewezen pin en waarden kopieert.
 - Prod pint alleen releases. Dev en stage mogen een release candidate pinnen.
-- `CODEOWNERS` noemt de eigenaars van de prod-leaf en van de gedeelde bases.
+- `CODEOWNERS` noemt geen eigenaar tot #178 (besluit van 2026-12-23, #133).
 
 ### 6.3 De chart
 
@@ -405,12 +410,13 @@ Elk issue met een live stap noemt de regio, de Kubernetes-versie en een verse in
 | #133 C-atlantis | Atlantis in de hub, de GitHub App, `CODEOWNERS` en branch protection | C-mesh, C-dns |
 | #134 C-rollout | Stage en prod via promotie, `just padc-up` en `just padc-down`, en `docs/06-deployment.md` voor pad C | C-ops, C-atlantis |
 
-De maintainer doet vier dingen buiten de issues om.
+De maintainer doet drie dingen buiten de issues om.
 
 1. De vier Public Cloud-projecten aanmaken.
 2. De NS-records voor `platform.cefero.nl` bij Antagonist zetten, vóór de overstap van het testdomein (§7, #171).
 3. De GitHub App `srdp-hhs-agent` aanmaken en op de repo installeren (C19).
-4. De PR's met een prod-pad goedkeuren.
+
+Het goedkeuren van PR's met een prod-pad vervalt tot #178 (besluit van 2026-12-23, #133).
 
 #104 (integratiecluster, pad D) is blocked-by #124 en #127.
 #117 (OpenMetadata op pad C) is blocked-by #126 en #127.
