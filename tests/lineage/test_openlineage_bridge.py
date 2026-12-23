@@ -105,6 +105,13 @@ def test_no_output_without_signal():
     assert event.outputs is None
 
 
+def test_no_output_with_only_namespace_key():
+    """An asset with only the namespace key and no other signal gets no output dataset."""
+    spec = dg.AssetSpec(["gold", "hr_employee"], metadata={"openlineage/namespace": "x"})
+    (event,) = materialization_events(record_of(spec, {}), _graph([spec]), "run-1")
+    assert event.outputs is None
+
+
 def test_inputs_use_parent_identity():
     """The child of the ODS asset gets the ODS identity as input."""
     graph = _graph([ODS_SPEC, API_SPEC])

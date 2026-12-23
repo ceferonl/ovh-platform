@@ -16,10 +16,12 @@ import org.postgresql.ds.PGSimpleDataSource;
 /** Binds the beans of the UC3 routes: database, OEAPI client, SFTP key and route processors. */
 public class Uc3Configuration implements CamelConfiguration {
 
-  private static final String DATABASE_URL = "jdbc:postgresql://postgres:5432/uc3";
   private static final String DATABASE_USER = "uc3";
   private static final String PROCESSOR_NAME = "uc3-hr-csv-delivery";
   private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
+
+  @PropertyInject("uc3.db-url")
+  private String databaseUrl;
 
   @PropertyInject("uc3.db-password")
   private String databasePassword;
@@ -55,7 +57,7 @@ public class Uc3Configuration implements CamelConfiguration {
   public synchronized DataSource uc3DataSource() {
     if (dataSource == null) {
       dataSource = new PGSimpleDataSource();
-      dataSource.setURL(DATABASE_URL);
+      dataSource.setURL(databaseUrl);
       dataSource.setUser(DATABASE_USER);
       dataSource.setPassword(databasePassword);
     }

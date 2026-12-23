@@ -40,7 +40,7 @@ public class OeapiClient implements PersonSource {
     for (var page = 1; hasNext; page++) {
       var body = fetchPage(page, changedSince);
       body.path("items").forEach(item -> persons.add(Person.fromJson(item)));
-      hasNext = body.path("hasNextPage").asBoolean(false);
+      hasNext = body.path("hasNextPage").asBoolean();
     }
     return persons;
   }
@@ -65,11 +65,16 @@ public class OeapiClient implements PersonSource {
     if (status != 200) {
       throw new IOException("OEAPI request failed with HTTP " + status);
     }
+    JsonNode body;
     try {
-      return MAPPER.readTree(response.body());
+      body = MAPPER.readTree(response.body());
     } catch (JsonProcessingException e) {
       throw new IOException("OEAPI response is not valid JSON");
     }
+    if (!body.path("items").isArray() || !body.path("hasNextPage").isBoolean()) {
+      throw new IOException("OEAPI response has no persons page");
+    }
+    return body;
   }
 
   private HttpResponse<String> send(HttpRequest request) throws IOException {

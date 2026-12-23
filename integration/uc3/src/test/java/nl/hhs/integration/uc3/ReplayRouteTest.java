@@ -2,6 +2,7 @@
 package nl.hhs.integration.uc3;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -74,6 +75,7 @@ class ReplayRouteTest extends RouteTestSupport {
     assertEquals(0, commits.get(), "commits");
     assertEquals(0, deadLetters().getReceivedCounter(), "dead letters");
     assertEquals(1, exitCode.get(EXIT_WAIT_SECONDS, TimeUnit.SECONDS));
+    assertFalse(repository.contains(CE_ID), "a failed replay must stay replayable");
   }
 
   /** A configuration error stops the replay at once: one person call, no commit, exit 1. */
@@ -87,5 +89,6 @@ class ReplayRouteTest extends RouteTestSupport {
     assertEquals(0, commits.get(), "commits");
     assertEquals(0, deadLetters().getReceivedCounter(), "dead letters");
     assertEquals(1, exitCode.get(EXIT_WAIT_SECONDS, TimeUnit.SECONDS));
+    assertFalse(repository.contains(CE_ID), "a failed replay must stay replayable");
   }
 }

@@ -90,7 +90,8 @@ Zonder `seed reset` en `seed init` werkt `mutate-fte` niet, omdat stap 1 de fte 
 
 ### Een run van de schedule tussen stap 4 en 5
 
-Laat de schedule in stap 4 aan, dan kan er een run tussen stap 4 en 5 komen.
+Laat de schedule in stap 4 aan.
+Dan kan er een run tussen stap 4 en 5 komen.
 Die run geeft een nieuw goudevent.
 Als de ontvanger dan weer draait, levert `uc3-camel` de wijziging met dat event.
 De replay in stap 5 slaat het oude event dan over, omdat het watermerk al verder staat.
@@ -161,6 +162,9 @@ Een bericht dat blijvend faalt, houdt zo elke latere replay tegen.
 2. Lees de log van de replay in de uitvoer van `just hhs-uc3-replay`.
 3. Herstel de oorzaak, bijvoorbeeld de ontvanger, de gateway of het service account.
 4. Draai `just hhs-uc3-replay` opnieuw.
+
+Een replay die Kafka niet kan lezen, bijvoorbeeld door een ontbrekende ACL, stopt na 15 seconden met exitcode 0 en levert niets.
+Zoek in de log van de replay naar `Requesting the consumer to re-connect`.
 
 Het recept kan een bericht niet overslaan.
 Een bericht overslaan vraagt een nieuwe offset voor de consumer group `uc3-replay`, en daarvoor is geen recept.

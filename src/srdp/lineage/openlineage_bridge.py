@@ -61,6 +61,7 @@ OPENLINEAGE_NAMESPACE_KEY = "openlineage/namespace"
 OPENLINEAGE_NAME_KEY = "openlineage/name"
 _NAMESPACE = "ducklake"
 _JOB_NAMESPACE = "srdp"
+OPENLINEAGE_PRODUCER = "https://github.com/srdp-hub/srdp"
 
 
 def _job_facets(kinds: AbstractSet[str]) -> dict:
@@ -189,7 +190,7 @@ def materialization_events(record: EventLogRecord, asset_graph: BaseAssetGraph, 
     has_dataset = (
         "dagster/row_count" in metadata
         or "dagster/column_schema" in metadata
-        or OPENLINEAGE_NAMESPACE_KEY in node.metadata
+        or (OPENLINEAGE_NAMESPACE_KEY in node.metadata and OPENLINEAGE_NAME_KEY in node.metadata)
     )
     outputs = None
     if has_dataset:
@@ -211,7 +212,7 @@ def materialization_events(record: EventLogRecord, asset_graph: BaseAssetGraph, 
     return [
         RunEvent(
             eventTime=datetime.fromtimestamp(record.timestamp, tz=UTC).isoformat().replace("+00:00", "Z"),
-            producer="https://github.com/srdp-hub/srdp",
+            producer=OPENLINEAGE_PRODUCER,
             run=run,
             job=job,
             eventType=RunState.COMPLETE,

@@ -122,6 +122,16 @@ class OeapiClientTest {
   }
 
   @Test
+  void responseWithoutPersonsPageIsRejected() throws Exception {
+    for (var body : new String[] {"", "{}", "{\"items\":{},\"hasNextPage\":false}", "{\"items\":[]}"}) {
+      try (var server = new StubServer(r -> new StubServer.Response(200, body))) {
+        var error = assertThrows(IOException.class, () -> client(server).changedPersons(null));
+        assertEquals("OEAPI response has no persons page", error.getMessage(), body);
+      }
+    }
+  }
+
+  @Test
   void connectionFailureMessageHasNoUrl() throws Exception {
     var server = new StubServer(r -> new StubServer.Response(200, EMPTY_LAST_PAGE));
     var base = server.uri("/v2/oeapi");

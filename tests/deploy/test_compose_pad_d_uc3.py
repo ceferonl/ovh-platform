@@ -339,6 +339,13 @@ def test_check_passes_valid_ce_id() -> None:
 
 
 @needs_just
+def test_check_without_args_guards_empty_array() -> None:
+    """Without arguments the recipe expands the empty array in a way that bash 3.2 accepts under set -u."""
+    out = run_just("--dry-run", "hhs-check-uc3").stderr
+    assert 'etl.uc3_check ${parts[@]+"${parts[@]}"}' in out
+
+
+@needs_just
 def test_uc3_recipes_pass_beelink_run() -> None:
     """Every new recipe name starts with hhs-, so beelink-run accepts it."""
     assert all(name.startswith("hhs-") for name in UC3_RECIPES)

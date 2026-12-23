@@ -14,13 +14,17 @@ from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetGra
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
 
 from etl.uc3 import API_ASSET_KEY, DELIVERY_ASSET_KEY, UC3_SENSOR_INTERVAL_SECONDS
-from srdp.lineage.openlineage_bridge import dataset_identity, lineage_run_id, materialization_events
+from srdp.lineage.openlineage_bridge import (
+    OPENLINEAGE_PRODUCER,
+    dataset_identity,
+    lineage_run_id,
+    materialization_events,
+)
 
 LINEAGE_SENSOR_NAME = "hhs_uc3_lineage_sensor"
 FETCH_LIMIT = 25
 CE_ID_KEY = "uc3/ce_id"
 JOB_NAMESPACE = "srdp"
-PRODUCER = "https://github.com/srdp-hub/srdp"
 
 
 class Uc3LineageError(RuntimeError):
@@ -55,7 +59,7 @@ def delivery_lineage_events(record: EventLogRecord, asset_graph: BaseAssetGraph)
     namespace, name = dataset_identity(api_node)
     api_event = RunEvent(
         eventTime=datetime.fromtimestamp(record.timestamp, tz=UTC).isoformat().replace("+00:00", "Z"),
-        producer=PRODUCER,
+        producer=OPENLINEAGE_PRODUCER,
         run=Run(runId=lineage_run_id(ce_id, API_ASSET_KEY)),
         job=Job(namespace=JOB_NAMESPACE, name=API_ASSET_KEY.to_user_string()),
         eventType=RunState.COMPLETE,

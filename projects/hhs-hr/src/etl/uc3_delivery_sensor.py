@@ -73,6 +73,7 @@ def kafka_delivery_consumer(settings: Uc3DeliveryEventSettings) -> DeliveryConsu
             "sasl.username": settings.username,
             "sasl.password": settings.password.get_secret_value(),
             "group.id": DELIVERY_SENSOR_GROUP,
+            "auto.offset.reset": "earliest",
             "enable.auto.commit": False,
             "enable.auto.offset.store": False,
         }

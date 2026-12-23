@@ -245,6 +245,7 @@ def test_consumer_never_commits(monkeypatch):
     (config,) = made
     assert (config["enable.auto.commit"], config["group.id"]) == (False, DELIVERY_SENSOR_GROUP)
     assert config["enable.auto.offset.store"] is False
+    assert config["auto.offset.reset"] == "earliest"
     assert config["sasl.mechanism"] == "PLAIN"
 
 

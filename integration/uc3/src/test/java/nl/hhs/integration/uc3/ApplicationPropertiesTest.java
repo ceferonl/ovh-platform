@@ -40,4 +40,10 @@ class ApplicationPropertiesTest {
   void pollErrorReconnects() throws Exception {
     assertEquals("RECONNECT", load().getProperty("camel.component.kafka.poll-on-error"));
   }
+
+  /** The database URL is a property with the Compose host as default. */
+  @Test
+  void databaseUrlIsAProperty() throws Exception {
+    assertEquals("{{env:UC3_DB_URL:jdbc:postgresql://postgres:5432/uc3}}", load().getProperty("uc3.db-url"));
+  }
 }

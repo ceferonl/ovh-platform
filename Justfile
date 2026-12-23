@@ -295,10 +295,11 @@ hhs-check-uc3 *args:
 		echo "hhs-check-uc3: use no argument or deliveries <ce_id>" >&2
 		exit 2
 	fi
-	read -r -a parts <<< "$args"
+	parts=()
+	if [ -n "$args" ]; then read -r -a parts <<< "$args"; fi
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T dagster-code-hhs python -m etl.uc3_check "${parts[@]}"
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T dagster-code-hhs python -m etl.uc3_check ${parts[@]+"${parts[@]}"}
 
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
 hhs-cdc-drop-slot:
