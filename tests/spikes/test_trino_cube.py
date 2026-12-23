@@ -740,6 +740,8 @@ SNAPSHOT_QUERY = (
 )
 # Trino 484: No version history table gold."hr_contract" at or before 2026-06-01T00:00:00Z
 TIME_TRAVEL_ERROR = "No version history table .+ at or before 2026-06-01"
+# Trino 484: Value cannot be cast to date: 2026-06-01' OR 1=1
+BAD_DATE_ERROR = "Value cannot be cast to date"
 
 
 def expected_history(tables: SpikeTables) -> dict[str, UnitFigures]:
@@ -804,5 +806,5 @@ def test_time_travel_before_first_commit_fails(lake: tuple[SpikeTables, Snapshot
 
 def test_history_rejects_bad_date(lake: tuple[SpikeTables, Snapshots]) -> None:
     """A filter value that is not YYYY-MM-DD gives an error and no rows."""
-    with pytest.raises(psycopg2.Error):
+    with pytest.raises(psycopg2.Error, match=BAD_DATE_ERROR):
         sql_api(HISTORY_QUERY.replace("'2026-06-01'", "'2026-06-01'' OR 1=1'"))
