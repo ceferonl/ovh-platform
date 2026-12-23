@@ -308,6 +308,15 @@ Run the recipes in this order.
 The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
 The recipe writes the plan and apply keys to the same secrets file.
 
+Pad C installs Flux and External Secrets on each cluster.
+Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
+The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
+The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
+The recipe `just padc-secrets <env>` puts the generated platform secrets and the DNS key in Secret Manager.
+It keeps a value that already exists, and it replaces the DNS key.
+The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
+The full pad C text comes with #134.
+
 The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
 The failed apply leaves the bucket in state as tainted.
 Recover with these steps.

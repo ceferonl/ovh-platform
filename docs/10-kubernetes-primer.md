@@ -182,7 +182,8 @@ Secrets must not go into Git, but Flux only reads Git.
 - An **ExternalSecret** says "create a Kubernetes Secret with this name, filled with these values from the secret manager".
 
 Git then only holds a reference to a secret, and the value itself stays in the secret manager.
-The OVHcloud stack does not connect ESO to a secret manager yet, so the operator creates the Secrets by hand.
+Pad C connects ESO to OVHcloud Secret Manager through a ClusterSecretStore.
+Pad B does not connect ESO to a secret manager, so the operator creates the Secrets by hand.
 
 ## OpenTofu and state
 

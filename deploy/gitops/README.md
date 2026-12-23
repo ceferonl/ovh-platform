@@ -32,7 +32,7 @@ The `flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf` sets this path.
   another leaf; envs upgrade independently by construction.
 - **Secrets are referenced, never inlined.** The leaves map External Secrets
   from the cloud's secret manager. The store credentials come with the leaf's
-  ClusterSecretStore in path C. The pad B leaf has no store.
+  ClusterSecretStore in pad C. The pad B leaf has no store.
 
 ## Adding an environment
 
@@ -45,5 +45,5 @@ Create `clusters/<cloud>/<env>/` leaves with that cloud's ClusterSecretStore
 (ESO supports most providers) and reuse `platform/base` unchanged.
 
 The SRDP application itself (HelmRelease + values) is **not here yet**. The
-`just prod-*` recipes install it with Helm. It lands as a sibling of
-`platform/` via the shared multi-cloud deployment layer (issue #38).
+`just prod-*` recipes install it with Helm. Pad C brings it as a sibling of
+`platform/` in issue #131.
