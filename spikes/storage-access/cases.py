@@ -16,6 +16,7 @@ KEY_PLACEHOLDER = "<key>"
 # An OVHcloud access key id is 32 characters of lowercase hex.
 OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 DENIED_CODES = frozenset({"AccessDenied"})
+KEY_REFUSAL_CODES = frozenset({"InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied"})
 OPERATIONS: tuple[Operation, ...] = ("get", "put", "list")
 S3_FORBIDDEN = re.compile(r"\b403\b|AccessDenied|Forbidden")
 # Name prefix of the spike bucket, as local.bucket in deploy/opentofu/ovhcloud/storage-access-spike/main.tf.
@@ -60,10 +61,20 @@ def redact(text: str, key_ids: set[str]) -> str:
     return OVH_KEY_ID.sub(KEY_PLACEHOLDER, text)
 
 
+def is_key_refusal(code: str) -> bool:
+    """Return whether an S3 error code means the service refuses the access key.
+
+    Args:
+        code: The ``Error.Code`` of the S3 error, or ``HTTP <status>`` when it has none.
+
+    Returns:
+        True for ``InvalidAccessKeyId``, ``SignatureDoesNotMatch`` and ``AccessDenied``.
+    """
+    return code in KEY_REFUSAL_CODES
+
+
 def clip(text: str, key_ids: set[str], limit: int) -> str:
     """Redact the text, put it on one line and cut it to the limit, in that order.
-
-    Redacting first means a key that straddles the limit cannot leave a fragment behind.
 
     Args:
         text: The text to log.

@@ -196,3 +196,11 @@ def test_empty_refusal_same_bucket() -> None:
 def test_empty_refusal_bare_prefix() -> None:
     """The bare prefix without a suffix is refused."""
     assert cases.empty_refusal("srdp-hhs-storage-access-spike-", ICEBERG_BUCKET) is not None
+
+
+def test_key_refusal_codes() -> None:
+    """Only the three S3 codes for a bad or denied key count as a refusal of a revoked key."""
+    for code in ("InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied"):
+        assert cases.is_key_refusal(code)
+    for code in ("HTTP 404", "NoSuchBucket", "SlowDown", "HTTP 503", ""):
+        assert not cases.is_key_refusal(code)

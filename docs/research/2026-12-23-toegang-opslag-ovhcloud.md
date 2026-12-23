@@ -197,7 +197,8 @@ RESULT {"part": "prefix", "case": "duckdb glob bronze/* met silver-sleutel", "ou
 
 `just spike-access-rotate` maakt een tweede generatie sleutels naast de eerste, schakelt over, trekt de eerste in en meet hoe lang de oude sleutel van bronze nog leest.
 Het recept meldde `ROTATION steps=8 seconds=193`, dus acht stappen in 193 s, inclusief de grens van 120 s na het intrekken.
-Het recept telt de volgende acht stappen.
+Het recept meldt een vaste waarde van acht stappen.
+De acht stappen waren:
 
 1. `tofu apply` met `key_generations=["1","2"]` maakte `bronze_2`, `silver_2` en `gold_2`.
 2. Het recept las de oude sleutel van bronze uit de uitvoer van OpenTofu.
@@ -208,7 +209,7 @@ Het recept telt de volgende acht stappen.
 7. `tofu apply` met `key_generations=["2"]` verwijderde `bronze_1`, `silver_1` en `gold_1`, met "Destruction complete after 0s".
 8. `revoked` las daarna elke 5 s met de oude sleutel.
 
-Nieuwe sleutels werkten direct, dus aanmaken en overschakelen kan zonder onderbreking.
+Nieuwe sleutels werkten binnen ongeveer een minuut na het aanmaken, dus aanmaken en overschakelen kan zonder onderbreking.
 De ingetrokken sleutel werd binnen de grens van 120 s niet geweigerd:
 
 ```text

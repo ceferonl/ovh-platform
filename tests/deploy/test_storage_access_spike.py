@@ -75,6 +75,7 @@ def test_spike_bucket_differs_from_ducklake() -> None:
 
 ACCESS_RECIPES = ["spike-access-bucket", "spike-access-rotate", "spike-access-destroy"]
 ROTATE_REVOKE_SECONDS = "120"
+TOFU_MARKER = "tofu-was-called"
 
 
 def run_just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -138,25 +139,32 @@ def test_access_prelude_reads_demo_project() -> None:
 
 
 def refuse_env(tmp_path: Path, *, demo: bool) -> dict[str, str]:
-    """Return an environment with a temporary home and the dev project, with or without a demo file."""
+    """Return an environment with a temporary home, the dev project and a tofu stub that marks its call."""
     write_secrets(tmp_path, "ovhcloud-dev.secrets", TF_VAR_service_name="same-project", OVH_APPLY_CLIENT_ID="x")
     if demo:
         write_secrets(tmp_path, "ovhcloud.secrets", TF_VAR_service_name="same-project")
-    return {**os.environ, "HOME": str(tmp_path)}
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "tofu"
+    stub.write_text(f'#!/bin/sh\ntouch "{tmp_path / TOFU_MARKER}"\nexit 99\n')
+    stub.chmod(0o755)
+    return {**os.environ, "HOME": str(tmp_path), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
 
 
 def test_bucket_refuses_demo_project(tmp_path: Path) -> None:
-    """spike-access-bucket exits 1 when the demo project ID equals the dev project ID."""
+    """spike-access-bucket exits 1 before any tofu call when the demo project ID equals the dev one."""
     result = run_just("spike-access-bucket", env=refuse_env(tmp_path, demo=True))
     assert result.returncode == 1
     assert "refuse" in result.stderr
+    assert not (tmp_path / TOFU_MARKER).exists()
 
 
 def test_bucket_refuses_missing_demo_project(tmp_path: Path) -> None:
-    """spike-access-bucket exits 1 when ovhcloud.secrets is missing."""
+    """spike-access-bucket exits 1 before any tofu call when ovhcloud.secrets is missing."""
     result = run_just("spike-access-bucket", env=refuse_env(tmp_path, demo=False))
     assert result.returncode == 1
     assert "refuse" in result.stderr
+    assert not (tmp_path / TOFU_MARKER).exists()
 
 
 def test_access_keys_go_to_secrets_file() -> None:
@@ -307,7 +315,9 @@ def test_access_compose_reads_own_secrets() -> None:
     text = COMPOSE_FILE.read_text()
     assert "${STORAGE_ACCESS_SPIKE_PG_PASSWORD:?" in text
     assert "${STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:?" in text
-    assert "silo" not in compose_file()["services"]
+    services = compose_file()["services"]
+    assert isinstance(services, dict)
+    assert "silo" not in services
 
 
 def run_env(tmp_path: Path, own: dict[str, str] | None = None) -> tuple[dict[str, str], Path]:

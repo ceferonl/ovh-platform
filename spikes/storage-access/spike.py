@@ -33,6 +33,7 @@ from cases import (
     classify_isolation,
     clip,
     empty_refusal,
+    is_key_refusal,
     layer_policy_expectations,
     redact,
     result_line,
@@ -496,7 +497,7 @@ def run_pyiceberg(base_url: str, variant: Variant, warehouse: str) -> None:
     """Read the table back with PyIceberg.
 
     In the remote-signing variant PyIceberg first appends the expected end state through the
-    signer of Lakekeeper, because DuckDB cannot write there.
+    signer of Lakekeeper.
     """
     case = f"{variant.name} pyiceberg"
     properties = {"uri": f"{base_url}/catalog", "warehouse": warehouse}
@@ -749,6 +750,16 @@ def part_revoked(_run_id: str) -> int:
         try:
             read_bronze_seed(key)
         except ClientError as err:
+            if not is_key_refusal(error_code(err)):
+                if time.time() - revoked_at >= timeout:
+                    detail = (
+                        f"{clock}geen weigering van de sleutel na {time.time() - revoked_at:.0f} s sinds intrekken, "
+                        f"{attempts} pogingen, laatste fout {error_code(err)}, grens {timeout} s"
+                    )
+                    emit(Result("revoked", "ingetrokken sleutel", "faalt", detail))
+                    return 0
+                time.sleep(REVOKE_POLL_SECONDS)
+                continue
             now = time.time()
             detail = (
                 f"{clock}geweigerd na {now - revoked_at:.0f} s sinds intrekken en {now - script_start:.0f} s "
