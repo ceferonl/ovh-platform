@@ -151,6 +151,42 @@ def test_padd_api_allows_both_gateways(env: str) -> None:
     assert "ovh_cloud_gateway.integration.current_state.external_ip" in block
 
 
+SERVICE_NAME = re.compile(r"^\s*service_name\s*=\s*(\S+)", re.MULTILINE)
+
+
+@pytest.mark.parametrize("env", ("stage", "prod"))
+def test_padd_stage_prod_use_one_project(env: str) -> None:
+    """Stage and prod keep every resource in the project of the environment (D8-1)."""
+    projects = SERVICE_NAME.findall(root_text(env, "main.tf"))
+    assert projects
+    assert set(projects) == {"var.service_name"}
+    assert "integration_service_name" not in root_text(env, "variables.tf")
+
+
+def test_padd_dev_builds_in_demo_project() -> None:
+    """Every service_name in the pad D dev root is the project srdp-hhs-demo."""
+    projects = SERVICE_NAME.findall(root_text("dev", "main.tf"))
+    assert projects
+    assert set(projects) == {"var.integration_service_name"}
+
+
+def test_padd_dev_root_tests_pass() -> None:
+    """The pad D dev root builds every resource in the demo project, offline."""
+    stack = PAD_D_DIR / "envs" / "dev"
+    init = run_tofu(stack, "init", "-backend=false", "-input=false")
+    assert init.returncode == 0, init.stderr
+    result = run_tofu(stack, "test")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b1 passed, 0 failed\b", result.stdout), result.stdout
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_padd_network_secret_has_postgres_port(env: str) -> None:
+    """integration/network holds postgres-port, which allow-postgres substitutes."""
+    block = hcl_block(root_text(env, "main.tf"), 'resource "ovh_okms_secret" "network"')
+    assert '"postgres-port"' in block
+
+
 @pytest.mark.parametrize("env", ("stage", "prod"))
 def test_postgres_allows_integration_subnet(env: str) -> None:
     """The pad C variable that lets the integration subnet reach Postgres defaults to true."""
