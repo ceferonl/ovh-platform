@@ -1,8 +1,9 @@
-"""Fill the OVHcloud Secret Manager of one pad C environment with the platform secrets and its DNS key.
+"""Fill the OVHcloud Secret Manager of one pad C environment with the platform secrets, its DNS key and the OpenTofu values.
 
 Each Kubernetes Secret from ``deploy/secrets.toml`` is one OKMS secret on ``srdp/<secret>``, with its
 keys as data fields. A value that exists is never replaced. The DNS key is overwritten from the hub file.
-Every path is read before the first write, so a failed read writes nothing.
+The OpenTofu paths come as the JSON of the ``okms_secrets`` output on stdin, and each one is written with its
+full data when the stored data differs. Every path is read before the first write, so a failed read writes nothing.
 
 Run through ``just padc-secrets <env>``.
 """
@@ -14,7 +15,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from http.client import HTTPResponse
 from pathlib import Path
@@ -29,20 +30,30 @@ SKIPPED_KEYS = frozenset({("srdp-oauth2-proxy", "client-id"), ("srdp-oauth2-prox
 DNS_PATH = "srdp/srdp-external-dns"
 TOKEN_URL = "https://www.ovh.com/auth/oauth2/token"  # noqa: S105
 REQUEST_TIMEOUT_SECONDS = 30
+REQUIRED_TOFU_PATHS = frozenset(
+    {
+        "srdp/srdp-postgres",
+        "srdp/postgres-ca",
+        "srdp/srdp-ducklake-s3-writer",
+        "srdp/srdp-ducklake-s3-reader",
+        "srdp/srdp-chart-values",
+    }
+)
+OPTIONAL_TOFU_PATHS = frozenset({"mesh/routes"})
 
 
 class SecretStore(Protocol):
     """A secret store with one data map per path."""
 
-    def read(self, path: str) -> dict[str, str] | None:
+    def read(self, path: str) -> dict[str, object] | None:
         """Return the data on a path, or None when the path does not exist."""
         ...
 
-    def create(self, path: str, data: dict[str, str]) -> None:
+    def create(self, path: str, data: Mapping[str, object]) -> None:
         """Create a path with its first data."""
         ...
 
-    def update(self, path: str, data: dict[str, str]) -> None:
+    def update(self, path: str, data: Mapping[str, object]) -> None:
         """Replace the data on an existing path."""
         ...
 
@@ -50,17 +61,17 @@ class SecretStore(Protocol):
 class _ReadAhead:
     """A store that serves reads from a snapshot and passes writes to the real store."""
 
-    def __init__(self, store: SecretStore, snapshot: dict[str, dict[str, str] | None]) -> None:
+    def __init__(self, store: SecretStore, snapshot: dict[str, dict[str, object] | None]) -> None:
         self._store = store
         self._snapshot = snapshot
 
-    def read(self, path: str) -> dict[str, str] | None:
+    def read(self, path: str) -> dict[str, object] | None:
         return self._snapshot[path]
 
-    def create(self, path: str, data: dict[str, str]) -> None:
+    def create(self, path: str, data: Mapping[str, object]) -> None:
         self._store.create(path, data)
 
-    def update(self, path: str, data: dict[str, str]) -> None:
+    def update(self, path: str, data: Mapping[str, object]) -> None:
         self._store.update(path, data)
 
 
@@ -133,18 +144,58 @@ def read_dns_key(path: Path, env: str) -> dict[str, str]:
     return {field: lines[name].strip() for field, name in names.items()}
 
 
-def put_dns_key(store: SecretStore, key: dict[str, str]) -> None:
-    """Create the DNS key on ``DNS_PATH``, or overwrite it when the stored value differs.
+def read_tofu_secrets(text: str) -> dict[str, dict[str, object]]:
+    """Parse the JSON of the ``okms_secrets`` output into a data map per path.
+
+    Args:
+        text: The JSON object from path to data.
+
+    Returns:
+        The data per path.
+
+    Raises:
+        ValueError: If the JSON is broken, a required path is missing, a path is unknown, or a path has
+            no data or a null value. The message names paths only, never a value.
+    """
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as err:
+        msg = "okms_secrets is not valid JSON"
+        raise ValueError(msg) from err
+    if not isinstance(raw, dict):
+        msg = "okms_secrets is not a JSON object"
+        raise ValueError(msg)  # noqa: TRY004
+    unknown = sorted(set(raw) - REQUIRED_TOFU_PATHS - OPTIONAL_TOFU_PATHS)
+    missing = sorted(REQUIRED_TOFU_PATHS - set(raw))
+    if unknown or missing:
+        msg = f"okms_secrets has unknown paths {unknown} and misses paths {missing}"
+        raise ValueError(msg)
+    for path, data in raw.items():
+        if not isinstance(data, dict) or not data or any(value is None for value in data.values()):
+            msg = f"okms_secrets path {path} has no data or a null value"
+            raise ValueError(msg)
+    return raw
+
+
+def put_data(store: SecretStore, path: str, data: Mapping[str, object]) -> bool:
+    """Create a path, or replace its data when the stored data differs.
 
     Args:
         store: The secret store.
-        key: The DNS key as ``client-id`` and ``client-secret``.
+        path: The path to write.
+        data: The full data of the path.
+
+    Returns:
+        True when the call wrote a version.
     """
-    current = store.read(DNS_PATH)
+    current = store.read(path)
     if current is None:
-        store.create(DNS_PATH, key)
-    elif current != key:
-        store.update(DNS_PATH, key)
+        store.create(path, data)
+    elif current != data:
+        store.update(path, data)
+    else:
+        return False
+    return True
 
 
 class OkmsClient:
@@ -175,12 +226,12 @@ class OkmsClient:
     def _url(self, path: str, suffix: str = "") -> str:
         return f"{self._base}/{urllib.parse.quote(path, safe='')}{suffix}"
 
-    def read(self, path: str) -> dict[str, str] | None:
+    def read(self, path: str) -> dict[str, object] | None:
         """Return the data of the current version, or None for a 404.
 
         Raises:
             urllib.error.HTTPError: For any other error status.
-            ValueError: If the response has no data map of strings.
+            ValueError: If the response has no data map.
         """
         try:
             body = json.loads(self._call("GET", self._url(path, "?includeData=true")))
@@ -189,16 +240,16 @@ class OkmsClient:
                 return None
             raise
         data = body.get("version", {}).get("data") if isinstance(body, dict) else None
-        if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
-            msg = f"OKMS secret {path} has no data map of strings"
-            raise ValueError(msg)
+        if not isinstance(data, dict):
+            msg = f"OKMS secret {path} has no data map"
+            raise ValueError(msg)  # noqa: TRY004
         return {str(k): v for k, v in data.items()}
 
-    def create(self, path: str, data: dict[str, str]) -> None:
+    def create(self, path: str, data: Mapping[str, object]) -> None:
         """Create a secret with its first version."""
         self._call("POST", self._base, {"path": path, "version": {"data": data}})
 
-    def update(self, path: str, data: dict[str, str]) -> None:
+    def update(self, path: str, data: Mapping[str, object]) -> None:
         """Create a new version of a secret with the full data."""
         self._call("POST", self._url(path, "/version"), {"data": data})
 
@@ -224,38 +275,45 @@ def fetch_token(
     return token
 
 
-def run(store: SecretStore, specs: tuple[LocalSecret, ...], dns_key: dict[str, str]) -> list[str]:
-    """Read every path, then fill the platform secrets and the DNS key, and log the paths and key names.
+def run(
+    store: SecretStore,
+    specs: tuple[LocalSecret, ...],
+    dns_key: dict[str, str],
+    tofu: Mapping[str, Mapping[str, object]],
+) -> list[str]:
+    """Read every path, then fill the platform, DNS and OpenTofu paths, and log the paths and field names.
 
     Args:
         store: The secret store.
         specs: The credentials from ``deploy/secrets.toml``.
         dns_key: The DNS key as ``client-id`` and ``client-secret``.
+        tofu: The data per OpenTofu path.
 
     Returns:
         The paths that were written.
     """
     wanted = _platform_paths(specs)
-    snapshot = {path: store.read(path) for path in (*wanted, DNS_PATH)}
+    snapshot = {path: store.read(path) for path in (*wanted, DNS_PATH, *tofu)}
     view = _ReadAhead(store, snapshot)
     written = sync_platform_secrets(view, specs)
     for path in written:
         logger.info("wrote %s with keys %s", path, ", ".join(s.key for s in wanted[path]))
-    put_dns_key(view, dns_key)
-    if snapshot[DNS_PATH] != dns_key:
-        logger.info("wrote %s with keys %s", DNS_PATH, ", ".join(dns_key))
-        written.append(DNS_PATH)
+    for path, data in {DNS_PATH: dns_key, **tofu}.items():
+        if put_data(view, path, data):
+            logger.info("wrote %s with keys %s", path, ", ".join(data))
+            written.append(path)
     return written
 
 
 def main(argv: list[str]) -> None:
-    """Fill Secret Manager for ``argv = [env, dns_file]`` with the keys from the environment."""
+    """Fill Secret Manager for ``argv = [env, dns_file]``, the ``okms_secrets`` JSON on stdin and the environment."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     env, dns_file = argv
+    tofu = read_tofu_secrets(sys.stdin.read())
     dns_key = read_dns_key(Path(dns_file), env)
     token = fetch_token(os.environ["OVH_CLIENT_ID"], os.environ["OVH_CLIENT_SECRET"])
     store = OkmsClient(os.environ["OKMS_REST_ENDPOINT"], os.environ["OKMS_ID"], token)
-    run(store, load_secrets(), dns_key)
+    run(store, load_secrets(), dns_key, tofu)
 
 
 if __name__ == "__main__":
