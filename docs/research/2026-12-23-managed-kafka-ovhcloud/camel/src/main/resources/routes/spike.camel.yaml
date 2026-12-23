@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MPL-2.0
+# Send one message to spike.camel and read it back, so the log proves the Camel Kafka component works against the managed Kafka.
+- route:
+    id: spike-send
+    from:
+      uri: timer:once
+      parameters:
+        repeatCount: 1
+        delay: 5000
+      steps:
+        - setBody:
+            simple: "spike-{{env:KAFKA_SPIKE_RUN_ID}}"
+        - to: kafka:spike.camel
+- route:
+    id: spike-receive
+    from:
+      uri: kafka:spike.camel
+      parameters:
+        groupId: "spike-camel-{{env:KAFKA_SPIKE_RUN_ID}}"
+        autoOffsetReset: earliest
+      steps:
+        - log: "CAMEL-SPIKE received ${body}"

@@ -6,3 +6,7 @@ a18bdd6e9b209ca08cca8907c37bae0fea8dbed2:tests/deploy/test_pad_c.py:generic-api-
 # Import line with constant names, no secret (projects/hhs-hr/src/etl/uc3_lineage_sensor.py).
 242246fee416d79806ff4e586a18162fa13c3c72:projects/hhs-hr/src/etl/uc3_lineage_sensor.py:generic-api-key:16
 26f5753f58dfd6a14820aa6477aa05abbb516d9e:projects/hhs-hr/src/etl/uc3_lineage_sensor.py:generic-api-key:16
+# Assert on the PEM header of a key the test makes itself, no secret (tests/deploy/test_kafka_spike.py).
+c570155544c3ee35c3ab66ba88cc2aebb92a27db:tests/deploy/test_kafka_spike.py:private-key:182
+# File name of a keystore in prose, no secret (docs/research/2026-12-23-managed-kafka-ovhcloud.md).
+b0303f8212af30e19cf65e2206e7900b9c4cb225:docs/research/2026-12-23-managed-kafka-ovhcloud.md:generic-api-key:206
