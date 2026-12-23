@@ -125,8 +125,9 @@ De bridge leidt per asset een eigen run-UUID af.
 De presentator zegt bij ML-1 dus "langs deze weg".
 Voor het run-id verwijst de presentator naar ML-2.
 
-SB-1 toont het begin van dezelfde stroom die de keten voedt.
-Dezelfde stroom uit het databaselog loopt van DP-3 tot goud en de API.
+Het databaselog levert één stroom van wijzigingen.
+Die stroom voedt de keten van brons tot goud en de API.
+SB-1 toont het begin van die stroom.
 
 ## Voorbereiding
 
@@ -328,7 +329,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 | Scherm of commando | Dagster, start `hhs_hr_chain_job` ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd |
 | Wat de kijker ziet | De assets lopen van brons naar platinum en de run eindigt in `SUCCESS` |
 | Wat de presentator zegt | Wij starten de keten met de hand. Het run-id van deze run volgt de wijziging tot het einde van de demo. |
-| Terugval | Toont Q2 geen `u`, wacht dan 30 seconden en start de job opnieuw.<br>Start de job anders één keer opnieuw en vertel intussen DP-5. |
+| Terugval | Toont Q2 geen `u`, wacht dan 30 seconden.<br>Start de job daarna opnieuw.<br>Faalt de run, start de job dan één keer opnieuw en vertel intussen DP-5. |
 
 #### DP-4 De wijziging door de lagen
 
@@ -460,7 +461,7 @@ De presentator wijst daarom op het run-id.
 | Tijd | 22:00 tot 23:30 |
 | Scherm of commando | DuckDB UI, query Q7 |
 | Wat de kijker ziet | Het nieuwste event is een `u` met fte 1,0, en daaronder de `c` met 0,6 |
-| Wat de presentator zegt | Dezelfde stroom uit het databaselog voedt de keten van DP-3 tot goud en de API. Hier zien wij het begin van die stroom. |
+| Wat de presentator zegt | Het databaselog levert één stroom van wijzigingen. Die stroom voedt de keten van brons tot goud en de API. Hier zien wij het begin van die stroom. |
 | Terugval | Het stapbeeld |
 
 #### SB-2 Het goudevent
@@ -680,7 +681,8 @@ Leg per stap vast of de kijker zag wat de stap noemt, en of de terugval nodig wa
 - De namen van knoppen en menu's in Dagster, Marquez en de portal.
   Neem ze over van het scherm.
 - Of de DuckDB UI laadt zonder internettoegang vanuit de stack.
-- De duur van een ketenrun en de wachttijd op Debezium, van de sensoren en van `beelink-run` in SB-V, dat binnen drie minuten moet passen.
+- De wachttijd op Debezium na DP-2.
+- De duur van een ketenrun, van de sensoren en van `beelink-run` in SB-V, dat binnen drie minuten moet passen.
 - De duur van `beelink-up` bij VB-2 als de images opnieuw gebouwd worden.
 - De duur van `hhs-soap-send` en `hhs-soap-events dump`, de terugval van SB-V.
 - De duur van SB-4 na de merge van #98, want de replay wacht aan het eind 15 seconden.
