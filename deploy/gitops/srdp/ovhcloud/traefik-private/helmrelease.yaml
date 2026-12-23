@@ -78,6 +78,7 @@ spec:
     persistence:
       enabled: true
       path: /data
+      size: 1Gi
     # Let's Encrypt cannot reach a private load balancer, so the resolver uses DNS-01.
     certificatesResolvers:
       le-dns:

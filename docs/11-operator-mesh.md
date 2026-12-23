@@ -85,7 +85,7 @@ The hub already holds the DNS record of that host, in `deploy/opentofu/ovhcloud/
 The record points to the fixed address `ops-lb-ip`.
 The public Traefik answers 404 on this host.
 The route is not live yet, because no leaf lists the folder `apps/ops/`.
-See [Pad C: private Traefik for operator routes](06-deployment.md) for the rollout.
+See [Pad C: private Traefik for operator routes](06-deployment.md#pad-c-private-traefik-for-operator-routes) for the rollout.
 
 ## Remove an operator
 
