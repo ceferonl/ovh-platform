@@ -16,7 +16,7 @@ repos:
         # The Compose merge tag !override is a valid YAML local tag, but a safe
         # loader has no constructor for it, so this hook can't load the file.
         # test_pinning reads the file with ComposeLoader instead.
-        exclude: ^(deploy/kubernetes/srdp-chart/templates/|deploy/opentofu/ovhcloud/pad-c/modules/flux/chart/templates/|docs/reference/oeapi-v6/source/|deploy/docker/docker-compose\.beelink\.yml$)
+        exclude: ^(deploy/kubernetes/srdp-chart/templates/|deploy/opentofu/ovhcloud/pad-c/modules/flux/chart/templates/|docs/reference/oeapi-v6/source/|deploy/docker/docker-compose\.(beelink|pad-d)\.yml$)
       - id: check-toml
       - id: check-added-large-files
         # Pinned upstream copy, unmodified; it ships bundled specs over 500 KB.

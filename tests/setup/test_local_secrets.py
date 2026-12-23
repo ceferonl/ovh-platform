@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -709,12 +710,20 @@ def test_uc3_env_maps_accounts() -> None:
     }
 
 
-def test_ssh_key_is_one_base64_line() -> None:
-    """ssh-ed25519 gives one base64 line that decodes to an OpenSSH private key."""
+def test_ssh_key_is_one_base64_line(tmp_path: Path) -> None:
+    """ssh-ed25519 gives one base64 line that decodes to a key ssh-keygen can read."""
     value = local_secrets._generator("ssh-ed25519", "UC3_SFTP_HOST_PRIVATE_KEY")()
+    key_file = tmp_path / "key"
+    key_file.write_bytes(base64.b64decode(value))
+    key_file.chmod(0o600)
+
+    keygen = shutil.which("ssh-keygen")
+    assert keygen, "ssh-keygen not found"
+
+    public = subprocess.run([keygen, "-y", "-f", str(key_file)], capture_output=True, text=True, check=True)  # noqa: S603
 
     assert "\n" not in value
-    assert base64.b64decode(value).startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----")
+    assert public.stdout.startswith("ssh-ed25519 ")
 
 
 def test_ssh_keys_differ_per_call() -> None:
