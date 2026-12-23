@@ -365,8 +365,9 @@ spike-camel-down: _spike-camel-secret
 
 # Secret file of the spike: each user on the line before its password.
 spike_cube_secrets := home_directory() / ".config" / "srdp-hhs" / "cube-spike.secrets"
-# Use the user's rootless Podman socket when DOCKER_HOST is empty, and load the spike secrets into the environment.
-_spike_cube_env := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi; set -a; . ' + quote(spike_cube_secrets) + '; set +a'
+# Use the rootless Podman socket of the user when DOCKER_HOST is empty. The env variant also loads the spike secrets.
+_spike_cube_docker := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi'
+_spike_cube_env := _spike_cube_docker + '; set -a; . ' + quote(spike_cube_secrets) + '; set +a'
 
 # Create the spike secret file with mode 600 when it is missing.
 _spike-cube-secret:
@@ -378,7 +379,7 @@ spike-cube-test *args: _spike-cube-secret
 
 # Stop the Cube Core spike stack, then remove its data directory and its secret file.
 spike-cube-down:
-	{{_spike_cube_env}}; CUBE_SPIKE_DATA_DIR=unused CUBE_SPIKE_ROUTE=unused CUBE_SPIKE_REFERENCE_DATE=unused docker compose -f spikes/cube-core/compose.yml down -v --remove-orphans
+	{{_spike_cube_docker}}; f={{quote(spike_cube_secrets)}}; if [ -f "$f" ]; then set -a; . "$f"; set +a; fi; CUBE_SPIKE_PG_USER=${CUBE_SPIKE_PG_USER:-unused} CUBE_SPIKE_PG_PASSWORD=${CUBE_SPIKE_PG_PASSWORD:-unused} CUBE_SPIKE_DATA_DIR=unused CUBE_SPIKE_ROUTE=unused CUBE_SPIKE_REFERENCE_DATE=unused docker compose -f spikes/cube-core/compose.yml down -v --remove-orphans
 	rm -rf .data/cube-spike
 	rm -f {{quote(spike_cube_secrets)}}
 
