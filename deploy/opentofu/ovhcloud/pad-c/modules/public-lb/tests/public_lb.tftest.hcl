@@ -94,6 +94,15 @@ run "listens_on_80_and_443_over_tcp" {
   }
 }
 
+run "sets_tls_versions_of_the_api" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for l in ovh_cloud_loadbalancer_listener.this : l.tls_versions == tolist(["TLSv1.2", "TLSv1.3"])])
+    error_message = "Each listener must state the TLS versions that the API sets, or an update of the listener fails."
+  }
+}
+
 run "sends_each_port_to_its_node_port" {
   command = plan
 
@@ -106,6 +115,15 @@ run "sends_each_port_to_its_node_port" {
   assert {
     condition     = alltrue([for m in ovh_cloud_loadbalancer_pool_member.this : m.subnet_id == "mock-subnet"])
     error_message = "The members must sit on the subnet of the nodes."
+  }
+}
+
+run "sends_proxy_header_to_traefik" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for p in ovh_cloud_loadbalancer_pool.this : p.protocol == "PROXYV2"])
+    error_message = "Each pool must send a PROXY v2 header, so Traefik sees the address of the client."
   }
 }
 

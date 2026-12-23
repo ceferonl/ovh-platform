@@ -32,14 +32,15 @@ resource "ovh_cloud_loadbalancer" "this" {
   }
 }
 
-# TCP passes TLS through, so Traefik keeps its own certificates.
+# TCP listeners pass TLS through, so Traefik keeps its own certificates.
+# The pools put a PROXY v2 header in front, so Traefik sees the address of the client.
 resource "ovh_cloud_loadbalancer_pool" "this" {
   for_each = local.node_ports
 
   service_name    = var.service_name
   loadbalancer_id = ovh_cloud_loadbalancer.this.id
   name            = "${var.name}-${each.key}"
-  protocol        = "TCP"
+  protocol        = "PROXYV2"
   algorithm       = "ROUND_ROBIN"
 
   health_monitor = {
@@ -59,6 +60,8 @@ resource "ovh_cloud_loadbalancer_listener" "this" {
   protocol        = "TCP"
   protocol_port   = tonumber(each.key)
   default_pool_id = ovh_cloud_loadbalancer_pool.this[each.key].id
+  # The API sets these versions also on a TCP listener. Without them an update fails with an inconsistent result.
+  tls_versions = ["TLSv1.2", "TLSv1.3"]
 }
 
 resource "ovh_cloud_loadbalancer_pool_member" "this" {
