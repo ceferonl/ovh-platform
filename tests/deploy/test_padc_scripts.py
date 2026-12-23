@@ -66,9 +66,9 @@ HOSTILE_SUDO = r"""#!/bin/sh
 cat > /dev/null
 printf '\000evil ../../escape /tmp/x'
 printf '%s\n' 'Plan: 9 to add, 0 to change, 0 to destroy.' \
+  'No changes. Your infrastructure matches the configuration.' \
   'Plan: 1 to add, 0 to change, 0 to destroy. extra' \
-  'OVH_APPLY_CLIENT_SECRET=leak' \
-  'No changes. Your infrastructure matches the configuration.' >&2
+  'OVH_APPLY_CLIENT_SECRET=leak' >&2
 """
 
 
@@ -322,6 +322,28 @@ def test_padc_run_rejects_oversized_plan(padc_vm: PadcVm) -> None:
     result = run_padc_run(padc_vm, "dev", "plan")
     assert result.returncode != 0
     assert not plan_file(padc_vm).exists()
+
+
+def test_padc_run_rejects_empty_plan(padc_vm: PadcVm) -> None:
+    """A tofu that exits 0 without plan bytes fails and leaves no PLANFILE."""
+    replace_sudo(padc_vm, "#!/bin/sh\ncat > /dev/null\nexit 0\n")
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode != 0
+    assert not plan_file(padc_vm).exists()
+
+
+@pytest.mark.parametrize("component", [f"{ENVS_DIR}/dev", PAD_C_DIR, "deploy/opentofu"])
+def test_padc_run_rejects_dir_symlink(padc_vm: PadcVm, tmp_path: Path, component: str) -> None:
+    """A symlink in the path from the checkout to DIR exits 2 before any write."""
+    victim = tmp_path / "victim"
+    shutil.move(padc_vm.checkout / component, victim)
+    (padc_vm.checkout / component).symlink_to(victim)
+    plan_file(padc_vm).write_text("keep\n")
+    before = {p: p.read_bytes() for p in victim.rglob("*") if p.is_file()}
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 2
+    assert not padc_vm.log.exists()
+    assert {p: p.read_bytes() for p in victim.rglob("*") if p.is_file()} == before
 
 
 def test_padc_run_fails_on_tofu_error(padc_vm: PadcVm) -> None:

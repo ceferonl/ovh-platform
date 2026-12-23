@@ -37,6 +37,15 @@ case "$${PLANFILE:-}" in
   *) echo "padc-run: PLANFILE is not a plan file in DIR" >&2; exit 2 ;;
 esac
 root="$${DIR%/"$expected"}"
+# A symlink from the checkout in the path would send the writes and the tar
+# elsewhere, so the real path of DIR must be the real path of root plus expected.
+unset CDPATH
+real_dir=$(cd "$DIR" && pwd -P) || real_dir=""
+real_root=$(cd "$root" && pwd -P) || real_root=""
+if [ -z "$real_root" ] || [ "$real_dir" != "$real_root/$expected" ]; then
+  echo "padc-run: DIR is not a plain directory under the checkout" >&2
+  exit 2
+fi
 summary="$DIR/padc-summary.txt"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

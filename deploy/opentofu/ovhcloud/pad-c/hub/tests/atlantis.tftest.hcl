@@ -682,6 +682,19 @@ run "atlantis_no_tofu_outside_padc_run" {
     ]))
     error_message = "No workflow step may call tofu; only padc-run runs it."
   }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        for w in values(yamldecode(local.atlantis_repos_config[k]).workflows) : [
+          for stage in ["plan", "apply", "import", "state_rm"] : [
+            for st in w[stage].steps : can(st.run)
+          ]
+        ]
+      ]
+    ]))
+    error_message = "Every workflow step must be a run step, so no built-in step runs tofu as atlantis."
+  }
 }
 
 run "atlantis_stages_fail_closed" {
