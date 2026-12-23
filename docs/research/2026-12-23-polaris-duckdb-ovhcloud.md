@@ -13,7 +13,8 @@ Het advies is Lakekeeper te houden als Iceberg-catalogus, met Polaris als beweze
 Deze notitie hoort bij #163 en bij de rij "Catalogus van de tabellen" in [keuzes nu en later](../reference/keuzes-nu-en-later.md).
 Alle runs zijn gedaan op 23 december 2026 op de Beelink, met een verse installatie van de spike-stack per run.
 De uitkomsten komen uit de laatste twee runs, `just spike-polaris-run local` (run `20261223T223223Z-3246fa`) en `just spike-polaris-run ovh` (run `20261223T223325Z-96f19d`).
-Drie eerdere lokale runs en een eerdere OVHcloud-run gaven dezelfde uitkomsten, op een fout in het script van de eerste lokale run na.
+Drie eerdere lokale runs en een eerdere OVHcloud-run gaven dezelfde uitkomsten.
+Alleen de eerste lokale run week af, door een fout in het script die daarna is hersteld.
 De tabellen bevatten alleen synthetische rijen.
 
 ## Versies en omgeving
@@ -197,7 +198,7 @@ Tijdelijke toegang per tabel kan dat verschil opheffen, en die vraag ligt bij sp
 | Beheer, herstart | gemeten, catalogi, tabellen, principal en grants blijven | niet gemeten in #94 |
 | Beheer, upgrade | niet gemeten | niet gemeten; het image heeft het commando `migrate`, dat #94 bij elke start draait |
 | Geheugen | 674 tot 714 MiB in zes metingen, na de herstart en een korte controle | 40 MiB in één meting in #163, direct na een volledige lokale run van #94 |
-| Extra dienst voor de login | Keycloak in `start-dev`, 975 tot 1021 MiB in zes metingen | geen in #94 |
+| Extra dienst voor de login | Keycloak in `start-dev`, 975 tot 1028 MiB in zes metingen | geen in #94 |
 | Image, volgens `docker image ls` | 742 MB, plus 555 MB voor de admin-tool | 229 MB, één image voor `migrate` en `serve` |
 | Database | PostgreSQL 18, getest | PostgreSQL 17, getest |
 | Leverancier en licentie | Apache-2.0, Apache Software Foundation (VS), gestart door Snowflake; [eusovereigntyscore](https://eusovereigntyscore.eu) 10 / 80 / 65 | Apache-2.0, Vakamo (Duitsland); geen score |
@@ -205,7 +206,7 @@ Tijdelijke toegang per tabel kan dat verschil opheffen, en die vraag ligt bij sp
 Het geheugen is niet onder gelijke omstandigheden gemeten.
 Polaris is gemeten na de herstart, toen de JVM sinds zijn start alleen de korte herstartcontrole had gedaan.
 Lakekeeper is in deze spike gemeten met `just iceberg-spike-run local` van #94, direct na de volledige reeks van die spike.
-Geen van beide containers had een geheugenlimiet, op een host met 124,9 GiB.
+Geen van beide containers had een geheugenlimiet, en de host heeft 124,9 GiB.
 Polaris is een JVM met Quarkus en Lakekeeper is een Rust-binary, dus een groot verschil ligt in de lijn der verwachting.
 De exacte verhouding na dezelfde werklast is niet gemeten.
 Keycloak hoort bij de kosten van de IdP, en een platform met Zitadel heeft die dienst al.
@@ -214,9 +215,12 @@ Keycloak hoort bij de kosten van de IdP, en een platform met Zitadel heeft die d
 
 Houd Lakekeeper als Iceberg-catalogus voor pad D, en houd Apache Polaris als terugvaloptie.
 Op OVHcloud doen beide catalogi hetzelfde, want DuckDB schrijft de hele keten alleen met eigen sleutels en tijdelijke sleutels falen bij beide op dezelfde STS-fout.
-De sterke punten van Polaris die deze spike bewijst, rechten per tabel met een login via OIDC, schermen zonder STS alleen de catalogus af, zoals de geweigerde INSERT met twee achtergebleven bestanden laat zien.
-De data zijn dan even goed beschermd als bij Lakekeeper en DuckLake, met een writer- en een reader-sleutel per rol.
-Polaris kost daarbij meer, met een JVM van ongeveer 700 MiB tegen 40 MiB voor Lakekeeper, een aparte bootstrap-tool en een schema dat de beheerder vooraf aanmaakt.
+Deze spike bewijst dat de rechten per tabel en de login via OIDC van Polaris werken.
+Zonder STS schermen die rechten alleen de catalogus af, zoals de geweigerde INSERT met twee achtergebleven bestanden laat zien.
+De data zijn dan even goed beschermd als bij Lakekeeper en DuckLake, die elk een writer- en een reader-sleutel per rol gebruiken.
+Polaris kost daarbij meer.
+De JVM van Polaris gebruikte ongeveer 700 MiB en Lakekeeper 40 MiB, maar die waarden zijn niet onder gelijke omstandigheden gemeten.
+Polaris vraagt ook een aparte bootstrap-tool en een schema dat de beheerder vooraf aanmaakt.
 Lakekeeper komt van een Duitse leverancier en Polaris van een Amerikaanse stichting, en dat weegt mee in de keuze voor een Europees platform.
 Het open punt is dat de login via OIDC en de rechten van Lakekeeper nog niet getest zijn.
 Faalt Lakekeeper daarop, dan is Polaris de terugvaloptie waarvan de rechten en de login nu bewezen zijn.
