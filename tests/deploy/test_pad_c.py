@@ -26,14 +26,12 @@ MODULES_DIR = PAD_C_DIR / "modules"
 ENVS = ("dev", "stage", "prod")
 OPENTOFU_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"})
 MKS_INTERNAL = (ipaddress.ip_network("10.2.0.0/16"), ipaddress.ip_network("10.3.0.0/16"))
-OUTPUTS_FOR_INTEGRATION = (
-    "network_id",
-    "region",
-    "gateway_ip",
-    "kubernetes_version",
-    "subnet_cidr",
-    "integration_subnet_cidr",
-)
+SHARED_OUTPUTS = ("network_id", "region", "gateway_ip", "kubernetes_version", "subnet_cidr")
+OUTPUTS_FOR_INTEGRATION = {
+    "dev": (*SHARED_OUTPUTS, "vlan_id", "integration_range", "integration_gateway_ip", "integration_pool"),
+    "stage": (*SHARED_OUTPUTS, "integration_subnet_cidr"),
+    "prod": (*SHARED_OUTPUTS, "integration_subnet_cidr"),
+}
 
 
 def run_tofu(stack: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -184,7 +182,7 @@ def test_network_rejects_overlap() -> None:
     """A contained integration range and an MKS-internal range fail."""
     result = run_module_tests("network")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b3 passed\b", result.stdout)
+    assert re.search(r"\b6 passed\b", result.stdout)
 
 
 def test_mesh_router_checks_inputs() -> None:
@@ -210,7 +208,7 @@ def env_cidrs() -> list[ipaddress.IPv4Network]:
     for env in ENVS:
         text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
         found = re.findall(r'^\s*(?:integration_)?subnet_cidr\s*=\s*"([^"]+)"', text, re.MULTILINE)
-        assert len(found) == 2, (env, found)
+        assert len(found) == (1 if env == "dev" else 2), (env, found)
         cidrs.extend(ipaddress.IPv4Network(cidr) for cidr in found)
     return cidrs
 
@@ -218,7 +216,7 @@ def env_cidrs() -> list[ipaddress.IPv4Network]:
 def test_env_ranges_do_not_overlap() -> None:
     """No two env ranges overlap and none touches the MKS-internal ranges."""
     cidrs = env_cidrs()
-    assert len(cidrs) == 6
+    assert len(cidrs) == 5
     overlaps = [(a, b) for i, a in enumerate(cidrs) for b in cidrs[i + 1 :] if a.overlaps(b)]
     assert not overlaps, overlaps
     internal = [cidr for cidr in cidrs if any(cidr.overlaps(mks) for mks in MKS_INTERNAL)]
@@ -227,20 +225,27 @@ def test_env_ranges_do_not_overlap() -> None:
 
 @pytest.mark.parametrize("env", ENVS)
 def test_env_outputs_serve_pad_d(env: str) -> None:
-    """The root exposes the six outputs that the integration cluster needs."""
+    """The root exposes the outputs that the integration cluster needs."""
     text = (PAD_C_DIR / "envs" / env / "outputs.tf").read_text()
     names = set(re.findall(r'^output "(\w+)"', text, re.MULTILINE))
-    assert set(OUTPUTS_FOR_INTEGRATION) <= names
+    assert set(OUTPUTS_FOR_INTEGRATION[env]) <= names
+
+
+def test_dev_pool_leaves_integration_quarter() -> None:
+    """The dev root text pins the pool start at host 2 and its end at the end of the third quarter."""
+    text = (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text()
+    assert "start = cidrhost(local.subnet_cidr, 2)" in text
+    assert "end   = cidrhost(cidrsubnet(local.subnet_cidr, 2, 2), -2)" in text
 
 
 def test_dev_root_tests_pass() -> None:
-    """The atlantis and mesh runs of the dev root pass offline."""
+    """The atlantis, mesh and network runs of the dev root pass offline."""
     stack = PAD_C_DIR / "envs" / "dev"
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b8 passed\b", result.stdout)
+    assert re.search(r"\b9 passed\b", result.stdout)
 
 
 def test_access_validates() -> None:
@@ -253,13 +258,13 @@ def test_access_validates() -> None:
 
 
 def test_access_grants_least_privilege() -> None:
-    """Plan reads plus two refresh POSTs, apply attaches only, env and bucket gate."""
+    """Plan reads plus two refresh POSTs, apply attaches only, env, bucket and demo gate."""
     stack = PAD_C_DIR / "access"
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b10 passed\b", result.stdout)
+    assert re.search(r"\b14 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
@@ -761,7 +766,9 @@ def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
         'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
     )
     sandbox.write_secrets(
-        "ovhcloud-dev.secrets", KEYED_SECRETS + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\n"
+        "ovhcloud-dev.secrets",
+        KEYED_SECRETS
+        + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_integration_service_name=demo-project\n",
     )
     result = sandbox.just("_ovhcloud-guarded-apply", "pad-d", "dev")
     assert result.returncode == 0, result.stderr

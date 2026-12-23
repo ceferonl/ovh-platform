@@ -9,7 +9,7 @@ output "gateway_ip" {
 }
 
 output "subnet_cidr" {
-  description = "CIDR of the integration subnet, from the pad C state."
+  description = "CIDR of the integration subnet in srdp-hhs-demo, the shared CIDR of dev from the pad C state."
   value       = ovh_cloud_network_private_vrack_subnet.integration.cidr
 }
 

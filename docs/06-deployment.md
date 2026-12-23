@@ -52,6 +52,9 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
    Leave the two `AWS_*` values for section 2.
 
+In the project `srdp-hhs-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
+A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create` there.
+
 ## 2) Create the state bucket
 
 ```bash
@@ -439,8 +442,18 @@ Pad D gives each environment a second Kubernetes cluster for the integration lay
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
 For dev, the cluster goes into the project `srdp-hhs-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
-The OpenTofu root still uses the project of dev, and issue #275 changes that.
-Do not run `just padd-apply dev` before that change.
+The root `pad-d/envs/dev` builds the network, the subnet, the gateway and the cluster in `srdp-hhs-demo`.
+Its state stays in the bucket of dev.
+The key `TF_VAR_integration_service_name` in `ovhcloud-dev.secrets` holds the project ID of demo.
+Set this key before you run `just padc-access dev`.
+`padc-access` creates the demo policies only when the key is set, and it gives no error without the key.
+`_padd-tofu dev` stops when that key is missing.
+`just padc-access dev` gives the PLAN and APPLY accounts of dev only the cluster actions in demo.
+The APPLY key of dev also runs on the Atlantis server of nonprod, so that server now has rights in demo.
+The smaller pool of dev must be live before the cluster uses an address.
+Run `just padc-apply dev` before `just padd-apply dev`.
+A smaller pool does not move a dev port that already has an address in the top quarter.
+Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
 No environment has run these steps live yet.
 The live run in dev follows in issue #246.
 The results below are the expected results.
@@ -474,6 +487,7 @@ The recipes `padd-plan` and `padd-apply` use the same keys as the recipes of pad
 Each stack sees only its own External Secrets token.
 
 The recipe `padd-apply` makes the subnet, the gateway, the cluster and Flux.
+For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
 Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
@@ -659,8 +673,9 @@ Prod uses plan `production` and flavor `b3-8` with 2 nodes.
 The service runs in region `RBX`.
 The module accepts only RFC 1918 addresses in `allowed_cidrs`.
 The service therefore has no public access.
-The variable `postgres_allow_integration_subnet` adds the integration subnet of pad D (#104).
+In stage and prod, the variable `postgres_allow_integration_subnet` adds the integration subnet of pad D (#104).
 The default is `true`, and the database roles limit what that subnet can reach.
+Dev has no such variable, because the subnet of dev already covers the pool of the integration cluster (#275).
 
 The root module has these outputs.
 

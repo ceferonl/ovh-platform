@@ -151,12 +151,55 @@ def test_padd_api_allows_both_gateways(env: str) -> None:
     assert "ovh_cloud_gateway.integration.current_state.external_ip" in block
 
 
+SERVICE_NAME = re.compile(r"^\s*service_name\s*=\s*(\S+)", re.MULTILINE)
+
+
+@pytest.mark.parametrize("env", ["stage", "prod"])
+def test_padd_stage_prod_use_one_project(env: str) -> None:
+    """Stage and prod keep every resource in the project of the environment (D8-1)."""
+    projects = SERVICE_NAME.findall(root_text(env, "main.tf"))
+    assert projects
+    assert set(projects) == {"var.service_name"}
+    assert "integration_service_name" not in root_text(env, "variables.tf")
+
+
+def test_padd_dev_builds_in_demo_project() -> None:
+    """Every service_name in the pad D dev root is the project srdp-hhs-demo."""
+    projects = SERVICE_NAME.findall(root_text("dev", "main.tf"))
+    assert projects
+    assert set(projects) == {"var.integration_service_name"}
+
+
+def test_padd_dev_root_tests_pass() -> None:
+    """The pad D dev root builds every resource in the demo project, offline."""
+    stack = PAD_D_DIR / "envs" / "dev"
+    init = run_tofu(stack, "init", "-backend=false", "-input=false")
+    assert init.returncode == 0, init.stderr
+    result = run_tofu(stack, "test")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b1 passed, 0 failed\b", result.stdout), result.stdout
+
+
 @pytest.mark.parametrize("env", ENVS)
+def test_padd_network_secret_has_postgres_port(env: str) -> None:
+    """integration/network holds postgres-port, which allow-postgres substitutes."""
+    block = hcl_block(root_text(env, "main.tf"), 'resource "ovh_okms_secret" "network"')
+    assert '"postgres-port"' in block
+
+
+@pytest.mark.parametrize("env", ["stage", "prod"])
 def test_postgres_allows_integration_subnet(env: str) -> None:
     """The pad C variable that lets the integration subnet reach Postgres defaults to true."""
     variables = (PAD_C_DIR / "envs" / env / "variables.tf").read_text()
     block = hcl_block(variables, 'variable "postgres_allow_integration_subnet"')
     assert "default     = true" in block
+
+
+def test_dev_postgres_allows_dev_subnet_only() -> None:
+    """The shared subnet of dev already covers the demo pool, so Postgres lists only that subnet."""
+    block = hcl_block((PAD_C_DIR / "envs" / "dev" / "main.tf").read_text(), 'module "postgres"')
+    assert "allowed_cidrs = [module.network.subnet_cidr]" in block
+    assert "integration" not in block
 
 
 def test_padc_api_does_not_allow_integration() -> None:
@@ -174,7 +217,8 @@ echo "inputs=$1 dir=$(pwd) okms=$TF_VAR_okms_id iokms=$TF_VAR_integration_okms_i
   "region=$TF_VAR_state_s3_region endpoint=$TF_VAR_state_s3_endpoint" \\
   "eso=$TF_VAR_eso_okms_token ieso=$TF_VAR_integration_eso_okms_token" >> "$LOG"
 """
-PADD_SECRETS = "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_okms_id=okms-data\n"
+DEMO_PROJECT = "TF_VAR_integration_service_name=demo-project\n"
+PADD_SECRETS = "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_okms_id=okms-data\n" + DEMO_PROJECT
 ESO_TOKENS = "TF_VAR_eso_okms_token=eso-data\nTF_VAR_integration_eso_okms_token=eso-integration\n"
 PADD_BACKEND = 'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
 
@@ -250,6 +294,26 @@ def test_padd_needs_integration_okms_id(padd_sandbox: Sandbox) -> None:
     assert result.returncode != 0
     assert "INTEGRATION_OKMS_ID" in result.stderr
     assert not padd_sandbox.log
+
+
+def test_padd_dev_needs_demo_project(padd_sandbox: Sandbox) -> None:
+    """Without TF_VAR_integration_service_name the padd recipe of dev stops before tofu runs."""
+    padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS.replace(DEMO_PROJECT, ""))
+    result = padd_sandbox.just("padd-plan", "dev")
+    assert result.returncode != 0
+    assert "TF_VAR_integration_service_name missing in" in result.stderr
+    assert "set the project ID of srdp-hhs-demo, then run just padc-access dev" in result.stderr
+    assert not padd_sandbox.log
+
+
+def test_padd_stage_needs_no_demo_project(padd_sandbox: Sandbox) -> None:
+    """Stage runs without TF_VAR_integration_service_name."""
+    (padd_sandbox.root / STACK_REL / "pad-d/envs/stage").mkdir(parents=True)
+    (padd_sandbox.cfg / "ovhcloud-stage-backend.hcl").write_text(PADD_BACKEND)
+    padd_sandbox.write_secrets("ovhcloud-stage.secrets", KEYED_SECRETS + PADD_SECRETS.replace(DEMO_PROJECT, ""))
+    result = padd_sandbox.just("padd-plan", "stage")
+    assert result.returncode == 0, result.stderr
+    assert "TF_VAR_integration_service_name" not in result.stderr
 
 
 @pytest.mark.parametrize("recipe", ["padd-plan", "padd-apply", "padd-use-kubeconfig"])
@@ -402,6 +466,18 @@ def test_padc_down_stops_on_padd_resources(down_sandbox: Sandbox) -> None:
     assert result.returncode == 1
     assert "just padd-down dev" in result.stderr
     assert [call["inputs"] for call in padd_calls(down_sandbox)] == ["init", "state"]
+    assert padc_calls(down_sandbox) == []
+
+
+@pytest.mark.parametrize("demo_key", [DEMO_PROJECT, ""])
+def test_padc_down_dev_stops_on_padd_in_demo(down_sandbox: Sandbox, demo_key: str) -> None:
+    """The pad D state of dev lives in the bucket of dev, also with the cluster in demo."""
+    secrets = PADD_SECRETS.replace(DEMO_PROJECT, demo_key)
+    down_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + secrets)
+    result = down_sandbox.just("padc-down", "dev")
+    assert result.returncode == 1
+    assert "pad-d/envs/dev still has resources" in result.stderr
+    assert "call=destroy" not in "\n".join(down_sandbox.log)
     assert padc_calls(down_sandbox) == []
 
 

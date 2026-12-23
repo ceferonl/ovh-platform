@@ -38,3 +38,43 @@ run "accepts_disjoint_ranges" {
     integration_subnet_cidr = "10.10.16.0/20"
   }
 }
+
+run "pool_sets_allocation_pools" {
+  command = plan
+
+  variables {
+    subnet_cidr     = "10.10.0.0/20"
+    allocation_pool = { start = "10.10.0.2", end = "10.10.11.254" }
+  }
+
+  assert {
+    condition     = ovh_cloud_network_private_vrack_subnet.this.allocation_pools == tolist([{ start = "10.10.0.2", end = "10.10.11.254" }])
+    error_message = "allocation_pool must reach the subnet as its only pool."
+  }
+}
+
+run "no_pool_leaves_provider_default" {
+  command = plan
+
+  variables {
+    subnet_cidr = "10.10.0.0/20"
+  }
+
+  assert {
+    condition     = length(ovh_cloud_network_private_vrack_subnet.this.allocation_pools) == 0
+    error_message = "Without allocation_pool the root must not set allocation_pools."
+  }
+}
+
+run "integration_cidr_is_optional" {
+  command = plan
+
+  variables {
+    subnet_cidr = "10.10.0.0/20"
+  }
+
+  assert {
+    condition     = output.integration_subnet_cidr == null
+    error_message = "integration_subnet_cidr must be null when the variable is absent."
+  }
+}

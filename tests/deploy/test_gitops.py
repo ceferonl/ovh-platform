@@ -736,7 +736,7 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_allowlist_opens_no_private_range(leaf: str) -> None:
-    """Only ${DATA_SUBNET_CIDR} on ${POSTGRES_PORT} is private; 0.0.0.0/0 excepts the private ranges."""
+    """Only ${DATA_SUBNET_CIDR} on ${POSTGRES_PORT:=0} is private; 0.0.0.0/0 excepts the private ranges."""
     rules = [(p, r) for p in egress_policies(leaf) for r in p["spec"].get("egress", [])]
     assert rules
     for _, rule in rules:
@@ -749,7 +749,37 @@ def test_allowlist_opens_no_private_range(leaf: str) -> None:
                 assert sorted(block["except"]) == sorted(PRIVATE_RANGES)
             else:
                 assert block["cidr"] == DATA_CIDR
-                assert rule["ports"] == [{"protocol": "TCP", "port": "${POSTGRES_PORT}"}]
+                assert rule["ports"] == [{"protocol": "TCP", "port": "${POSTGRES_PORT:=0}"}]
+
+
+SUBSTITUTION = re.compile(r"\$\{(\w+)(?::=([^}]*))?\}")
+
+
+def flux_substitute(text: str, values: dict[str, str]) -> str:
+    """Replace ${NAME} and ${NAME:=default} like Flux postBuild without strict mode.
+
+    Args:
+        text: Manifest text with variables.
+        values: Variable values by name.
+
+    Returns:
+        The text, where a missing ${NAME} is empty and a missing ${NAME:=default} is the default.
+    """
+    return SUBSTITUTION.sub(lambda m: values.get(m.group(1), m.group(2) or ""), text)
+
+
+@pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
+def test_postgres_port_missing_opens_no_port(leaf: str) -> None:
+    """Without POSTGRES_PORT the port is invalid, so the API server rejects allow-postgres."""
+    values = {"DATA_SUBNET_CIDR": "10.0.1.0/24", "INTEGRATION_SUBNET_CIDR": "10.0.2.0/24"}
+    text = flux_substitute(kustomize_build(ovhcloud(leaf)), values)
+    policy = next(
+        d for d in yaml.safe_load_all(text) if isinstance(d, dict) and d["metadata"]["name"] == "allow-postgres"
+    )
+    ports = [port["port"] for rule in policy["spec"]["egress"] for port in rule["ports"]]
+    assert len(ports) == 1
+    assert isinstance(ports[0], int)
+    assert ports[0] not in range(1, 65536)
 
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
