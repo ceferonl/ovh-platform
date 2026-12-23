@@ -30,41 +30,41 @@ def guard() -> SecretGuard:
 
 
 def test_finds_known_value_in_text(guard):
-    """Covers: finds known value in text."""
+    """A known value inside longer text gives one finding that names its key and place."""
     assert guard.scan(f"before {FAKE} after", "p") == [Finding("KEY", "p")]
 
 
 def test_clean_text_has_no_finding(guard):
-    """Covers: clean text has no finding."""
+    """Text without any known value or pattern gives no finding."""
     assert guard.scan("nothing here", "p") == []
 
 
 def test_finds_value_split_over_lines(guard):
-    """Covers: finds value split over lines."""
+    """A known value broken over two lines by a newline and spaces is still found."""
     assert guard.scan(FAKE[:9] + "\n  " + FAKE[9:], "p") == [Finding("KEY", "p")]
 
 
 def test_finds_value_in_url_encoded_form():
-    """Covers: finds value in url encoded form."""
+    """A known value with `+/=` percent-encoded in a query is found by `scan_url`."""
     value = FAKE + "+/="
     url = f"https://dagster.d.test/runs?x={quote(value, safe='')}"
     assert SecretGuard({"KEY": value}).scan_url(url, "u") == [Finding("KEY", "u")]
 
 
 def test_finds_value_encoded_in_url_path():
-    """Covers: finds value encoded in url path."""
+    """A known value percent-encoded in a URL path is found by `scan_url`."""
     value = FAKE + "+/="
     url = f"https://dagster.d.test/{quote(value, safe='')}/x"
     assert SecretGuard({"KEY": value}).scan_url(url, "u") == [Finding("KEY", "u")]
 
 
 def test_finds_value_in_plain_url(guard):
-    """Covers: finds value in plain url."""
+    """A known value written plainly in a URL path is found by `scan_url`."""
     assert Finding("KEY", "u") in guard.scan_url(f"https://d.test/{FAKE}", "u")
 
 
 def test_finding_hides_value(guard):
-    """Covers: finding hides value."""
+    """A finding shows name and place in str and repr, and never the secret value."""
     findings = guard.scan(FAKE, "p")
     assert FAKE not in str(findings[0])
     assert FAKE not in repr(findings)
@@ -72,7 +72,7 @@ def test_finding_hides_value(guard):
 
 
 def test_short_value_is_ignored():
-    """Covers: short value is ignored."""
+    """A value shorter than the minimum gives no finding and is listed in ignored_names."""
     guard = SecretGuard({"FLAG": "true", "LONG": FAKE})
     assert guard.scan("true true", "p") == []
     assert guard.ignored_names == ("FLAG",)
@@ -80,7 +80,7 @@ def test_short_value_is_ignored():
 
 
 def test_value_at_minimum_length_is_scanned():
-    """Covers: value at minimum length is scanned."""
+    """A value of exactly the minimum length is scanned and not listed as ignored."""
     value = "q" * MIN_KNOWN_LENGTH
     guard = SecretGuard({"EDGE": value})
     assert guard.scan(value, "p") == [Finding("EDGE", "p")]
@@ -98,46 +98,46 @@ def test_value_at_minimum_length_is_scanned():
     ],
 )
 def test_patterns_found(text, name):
-    """Covers: patterns found."""
+    """Each secret pattern (JWT, bearer, private key, query parameters) gives one finding with its name."""
     findings = SecretGuard({}).scan(text, "p")
     assert [f.name for f in findings] == [name]
 
 
 def test_bearer_placeholder_allowed():
-    """Covers: bearer placeholder allowed."""
+    """The text `Bearer $TOKEN` is a placeholder and gives no finding."""
     assert SecretGuard({}).scan('curl -H "Authorization: Bearer $TOKEN"', "p") == []
 
 
 def test_short_bearer_value_allowed():
-    """Covers: short bearer value allowed."""
+    """A Bearer value shorter than eight characters gives no finding."""
     assert SecretGuard({}).scan("Bearer abc", "p") == []
 
 
 def test_scan_bytes_finds_value(guard):
-    """Covers: scan bytes finds value."""
+    """A known value between NUL bytes is found by `scan_bytes`."""
     assert guard.scan_bytes(b"\x00" + FAKE.encode() + b"\x00", "f") == [Finding("KEY", "f")]
 
 
 def test_scan_bytes_finds_pattern():
-    """Covers: scan bytes finds pattern."""
+    """A JWT in bytes with undecodable prefix bytes is found by `scan_bytes`."""
     data = b"\xff\xfe" + FAKE_JWT.encode() + b"\x00"
     assert [f.name for f in SecretGuard({}).scan_bytes(data, "f")] == ["jwt"]
 
 
 def test_scan_url_checks_query_values():
-    """Covers: scan url checks query values."""
+    """A known value percent-encoded in a query value is found by `scan_url`."""
     guard = SecretGuard({"KEY": FAKE})
     url = "https://d.test/x?a=" + quote(FAKE, safe="")
     assert guard.scan_url(url, "u") == [Finding("KEY", "u")]
 
 
 def test_scan_url_finds_query_pattern(guard):
-    """Covers: scan url finds query pattern."""
+    """A `state` query parameter in a URL gives a `query state` finding."""
     assert Finding("query state", "u") in guard.scan_url("https://d.test/?state=abc", "u")
 
 
 def test_with_values_keeps_old(guard):
-    """Covers: with values keeps old."""
+    """`with_values` returns a guard that finds old and new values, and leaves the original unchanged."""
     token = "tok" + "en" + "-" + "y" * 12
     extended = guard.with_values({"TOKEN": token})
     assert {f.name for f in extended.scan(FAKE + token, "p")} == {"KEY", "TOKEN"}
@@ -145,13 +145,13 @@ def test_with_values_keeps_old(guard):
 
 
 def test_with_values_keeps_ignored_names():
-    """Covers: with values keeps ignored names."""
+    """`with_values` keeps the ignored names of both the old and the new values."""
     guard = SecretGuard({"FLAG": "true"}).with_values({"OTHER": "no"})
     assert guard.ignored_names == ("FLAG", "OTHER")
 
 
 def test_load_env_keeps_secret_keys(tmp_path: Path):
-    """Covers: load env keeps secret keys."""
+    """Only .env keys that point to a secret are loaded, with quotes removed and comments skipped."""
     env = tmp_path / ".env"
     env.write_text(
         f"ZITADEL_MASTERKEY={FAKE}\nPOSTGRES_PASSWORD='{FAKE}2'\nSRDP_DOMAIN=demo.test\n# comment\n\nGH_PAT={FAKE}3\nAPI_KEY={FAKE}4\n",
@@ -167,14 +167,14 @@ def test_load_env_keeps_secret_keys(tmp_path: Path):
 
 
 def test_load_env_skips_empty_value(tmp_path: Path):
-    """Covers: load env skips empty value."""
+    """A secret key with an empty value in .env is not loaded."""
     env = tmp_path / ".env"
     env.write_text("POSTGRES_PASSWORD=\n", encoding="utf-8")
     assert load_known_secrets(env, []) == {}
 
 
 def test_load_secret_file_keeps_all(tmp_path: Path):
-    """Covers: load secret file keeps all."""
+    """Every non-empty value of a secret file is loaded under the name `<stem>:<KEY>`."""
     env = tmp_path / ".env"
     env.write_text("SRDP_DOMAIN=demo.test\n", encoding="utf-8")
     secrets = tmp_path / "demo-viewer.secrets"
@@ -184,7 +184,7 @@ def test_load_secret_file_keeps_all(tmp_path: Path):
 
 
 def test_missing_file_names_path(tmp_path: Path):
-    """Covers: missing file names path."""
+    """A missing secret file raises FileNotFoundError with the path in the message."""
     missing = tmp_path / "missing.secrets"
     env = tmp_path / ".env"
     env.write_text("", encoding="utf-8")
@@ -193,20 +193,20 @@ def test_missing_file_names_path(tmp_path: Path):
 
 
 def test_missing_env_names_path(tmp_path: Path):
-    """Covers: missing env names path."""
+    """A missing .env file raises FileNotFoundError with the path in the message."""
     with pytest.raises(FileNotFoundError, match=r"no-such\.env"):
         load_known_secrets(tmp_path / "no-such.env", [])
 
 
 @pytest.mark.parametrize("environ", [{"DEBUG": "pw:api"}, {"PWDEBUG": "1"}])
 def test_debug_env_stops(environ):
-    """Covers: debug env stops."""
+    """`DEBUG` or `PWDEBUG` with a value raises UnsafeEnvironmentError."""
     with pytest.raises(UnsafeEnvironmentError):
         check_debug_env(environ)
 
 
 def test_empty_debug_env_passes():
-    """Covers: empty debug env passes."""
+    """An empty `DEBUG` value does not stop the run."""
     check_debug_env({"DEBUG": "", "HOME": "/x"})
 
 
@@ -223,13 +223,13 @@ def test_empty_debug_env_passes():
     ],
 )
 def test_unsafe_navigation_stops(url):
-    """Covers: unsafe navigation stops."""
+    """A URL on auth, a token path, a token query parameter, plain http or another host raises NavigationError."""
     with pytest.raises(NavigationError):
         check_navigation(url, "d.test")
 
 
 def test_navigation_message_hides_query():
-    """Covers: navigation message hides query."""
+    """The NavigationError message names host and first path segment, and never the query."""
     secret = "q" * 12
     with pytest.raises(NavigationError) as err:
         check_navigation(f"https://dagster.d.test/oauth2/cb?code={secret}", "d.test")
@@ -248,7 +248,7 @@ def test_navigation_message_hides_query():
     ],
 )
 def test_allowed_screen_passes(url):
-    """Covers: allowed screen passes."""
+    """The allowed screens and `about:blank` pass `check_navigation`."""
     check_navigation(url, "d.test")
 
 
@@ -257,36 +257,36 @@ def _report(**tags: str) -> MediaReport:
 
 
 def test_metadata_unknown_tag_flagged(guard):
-    """Covers: metadata unknown tag flagged."""
+    """A format tag outside the allowed list gives a `tag comment` finding."""
     findings = check_media_metadata(_report(comment="x"), guard)
     assert findings == [Finding("tag comment", "format")]
 
 
 def test_metadata_allowed_tags_pass(guard):
-    """Covers: metadata allowed tags pass."""
+    """The allowed tags ENCODER and DURATION give no finding, in any letter case."""
     assert check_media_metadata(_report(encoder="Lavf", DURATION="1"), guard) == []
 
 
 def test_metadata_without_tags_passes(guard):
-    """Covers: metadata without tags passes."""
+    """A report without any tags gives no finding."""
     report = MediaReport.model_validate({"format": {}, "streams": [{}]})
     assert check_media_metadata(report, guard) == []
 
 
 def test_metadata_stream_tag_flagged(guard):
-    """Covers: metadata stream tag flagged."""
+    """A stream tag outside the allowed list gives a finding for that stream."""
     report = MediaReport.model_validate({"format": {}, "streams": [{"tags": {"title": "t"}}]})
     assert check_media_metadata(report, guard) == [Finding("tag title", "stream 0")]
 
 
 def test_metadata_value_scanned(guard):
-    """Covers: metadata value scanned."""
+    """A known value inside an allowed tag gives a finding that names the key and the tag."""
     findings = check_media_metadata(_report(ENCODER=FAKE), guard)
     assert findings == [Finding("KEY", "format tag ENCODER")]
 
 
 def test_probe_value_is_random_and_prefixed():
-    """Covers: probe value is random and prefixed."""
+    """`probe_value` starts with `probe-`, has 24 hex characters and differs per call."""
     first, second = probe_value(), probe_value()
     assert first.startswith("probe-")
     assert first != second
@@ -294,7 +294,7 @@ def test_probe_value_is_random_and_prefixed():
 
 
 def test_probe_page_holds_value_in_text_and_input():
-    """Covers: probe page holds value in text and input."""
+    """`probe_page` is an HTML document with the value in body text and in an input value."""
     value = probe_value()
     page = probe_page(value)
     assert page.lstrip().lower().startswith("<!doctype html>")
