@@ -186,6 +186,40 @@ def test_prod_recipe_runs_in_ovhcloud_stack(recipe: str) -> None:
     assert "deploy/opentofu/ovhcloud" in run_just("--show", recipe)
 
 
+def test_prod_full_hhs_loads_three_layers() -> None:
+    """The HHs deploy loads the three value files in order, at the given version."""
+    recipe = run_just("--show", "prod-full-hhs")
+    assert recipe.index("values-prod.yaml") < recipe.index("values-hhs.yaml") < recipe.index("values-ovhcloud-hhs.yaml")
+    assert re.search(r"--version \{\{\s*version\s*\}\}", recipe)
+
+
+def test_prod_hhs_keeps_kind_secrets_apart() -> None:
+    """The HHs secrets default to the ovhcloud folder and need no kind or mkcert."""
+    recipe = run_just("--show", "prod-hhs")
+    assert "~/.config/srdp-hhs/ovhcloud" in recipe
+    assert "mkcert" not in recipe
+    assert "kind-srdp" not in recipe
+
+
+def test_prod_hhs_chain_launches_chain_job() -> None:
+    """The chain recipe starts the chain job in the HHs code location."""
+    recipe = run_just("--show", "prod-hhs-chain")
+    assert "etl.uc3_stack chain" in recipe
+    assert "srdp-dagster-user-deployments-hhs-hr" in recipe
+
+
+def test_oeapi_check_prints_only_codes() -> None:
+    """The OEAPI check prints status codes and keeps tokens off the command line."""
+    recipe = run_just("--show", "prod-hhs-oeapi-check")
+    for needle in ("%{http_code}", "401", "403", "200"):
+        assert needle in recipe
+    for banned in ("set -x", '-u "$', '-H "Authorization'):
+        assert banned not in recipe
+    for line in recipe.splitlines():
+        if re.search(r"\b(echo|printf)\b.*\$\{?\w*(token|secret)", line, re.IGNORECASE):
+            assert "--config <(" in line
+
+
 def write_stub(path: Path, body: str) -> None:
     """Write an executable shell script that stands in for a cloud tool."""
     path.write_text(f"#!/bin/sh\n{body}\n")
