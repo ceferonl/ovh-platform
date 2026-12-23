@@ -32,6 +32,7 @@ from cases import (
     classify,
     classify_isolation,
     clip,
+    empty_refusal,
     layer_policy_expectations,
     redact,
     result_line,
@@ -822,6 +823,10 @@ def part_clean(_run_id: str) -> int:
         emit(Result("clean", "spike-bucket", "faalt", "overgeslagen: bucket of seed-sleutel van de spike ontbreekt"))
         return 0
     spike = access_target()
+    refusal = empty_refusal(spike.bucket, target.bucket)
+    if refusal is not None:
+        emit(Result("clean", "spike-bucket", "faalt", refusal))
+        return 0
     empty_prefix(s3_client(spike, access_key("SEED")), spike.bucket, "", "spike-bucket")
     return 0
 

@@ -18,6 +18,8 @@ OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 DENIED_CODES = frozenset({"AccessDenied"})
 OPERATIONS: tuple[Operation, ...] = ("get", "put", "list")
 S3_FORBIDDEN = re.compile(r"\b403\b|AccessDenied|Forbidden")
+# Name prefix of the spike bucket, as local.bucket in deploy/opentofu/ovhcloud/storage-access-spike/main.tf.
+SPIKE_BUCKET_PREFIX = "srdp-hhs-storage-access-spike-"
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,24 @@ def revoke_clock(revoked_at: str | None, script_start: float) -> tuple[float, bo
         return float(revoked_at or ""), True
     except ValueError:
         return script_start, False
+
+
+def empty_refusal(spike_bucket: str, other_bucket: str) -> str | None:
+    """Decide whether the clean part may empty the whole spike bucket.
+
+    Args:
+        spike_bucket: The bucket that would be emptied.
+        other_bucket: The bucket of #94, which must never be emptied.
+
+    Returns:
+        None when the bucket has the spike prefix with a suffix and differs from the other bucket,
+        else the reason for the refusal.
+    """
+    if not spike_bucket.startswith(SPIKE_BUCKET_PREFIX) or spike_bucket == SPIKE_BUCKET_PREFIX:
+        return f"geweigerd: bucket {spike_bucket!r} heeft niet de naam {SPIKE_BUCKET_PREFIX}<suffix>"
+    if spike_bucket == other_bucket:
+        return f"geweigerd: bucket {spike_bucket!r} is ook de bucket van #94"
+    return None
 
 
 def layer_policy_expectations(layers: list[str]) -> list[PrefixCase]:

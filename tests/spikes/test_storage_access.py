@@ -170,3 +170,29 @@ def test_revoke_clock_falls_back_to_start() -> None:
     assert cases.revoke_clock(None, SCRIPT_START) == (SCRIPT_START, False)
     assert cases.revoke_clock("", SCRIPT_START) == (SCRIPT_START, False)
     assert cases.revoke_clock("soon", SCRIPT_START) == (SCRIPT_START, False)
+
+
+SPIKE_BUCKET = "srdp-hhs-storage-access-spike-1a2b3c4d"
+ICEBERG_BUCKET = "srdp-hhs-iceberg-spike-4a0b4a9c"
+
+
+def test_empty_refusal_allows_own_bucket() -> None:
+    """A spike bucket with the spike prefix that differs from the other bucket may be emptied."""
+    assert cases.empty_refusal(SPIKE_BUCKET, ICEBERG_BUCKET) is None
+
+
+def test_empty_refusal_foreign_prefix() -> None:
+    """A bucket without the spike prefix is refused, and the reason names it."""
+    reason = cases.empty_refusal(ICEBERG_BUCKET, "other-bucket")
+    assert reason is not None
+    assert ICEBERG_BUCKET in reason
+
+
+def test_empty_refusal_same_bucket() -> None:
+    """A spike bucket equal to the other bucket is refused, also with the spike prefix."""
+    assert cases.empty_refusal(SPIKE_BUCKET, SPIKE_BUCKET) is not None
+
+
+def test_empty_refusal_bare_prefix() -> None:
+    """The bare prefix without a suffix is refused."""
+    assert cases.empty_refusal("srdp-hhs-storage-access-spike-", ICEBERG_BUCKET) is not None
