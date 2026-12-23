@@ -1,4 +1,15 @@
-mock_provider "ovh" {}
+mock_provider "ovh" {
+  mock_resource "ovh_cloud_project_kube" {
+    defaults = {
+      kubeconfig_attributes = [{
+        host                   = "https://h"
+        client_certificate     = "eA=="
+        client_key             = "eA=="
+        cluster_ca_certificate = "eA=="
+      }]
+    }
+  }
+}
 
 variables {
   service_name = "mock-project"

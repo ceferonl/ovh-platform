@@ -188,6 +188,15 @@ pad-d-up *args: _refuse-stack-owner docker-tls docker-secrets
 pad-d-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} down --remove-orphans
 
+# Send one SOAP case to camel with the soap-stub: valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype. The exit code is the one of the sender.
+hhs-soap-send case:
+	case {{quote(case)}} in valid|xsd-invalid|tampered|untrusted|unsigned|body-not-signed|expired|resend|doctype) ;; *) echo "Unknown case '"{{quote(case)}}"'. Use valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' DOCKER_BUILDKIT=0 COMPOSE_BAKE=false {{pad_d_compose}} run --build --rm --no-deps soap-stub send {{quote(case)}}
+
+# Read the event topic and the dead-letter topic of camel as admin: follow them, or dump both from the start.
+# The client config is built in the kafka container from its own JAAS setting, so the password stays there.
+hhs-soap-events mode='follow':
+	case {{quote(mode)}} in follow|dump) ;; *) echo "Unknown mode '"{{quote(mode)}}"'. Use follow or dump." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} exec -T kafka bash -c 'set -eu; conf=/tmp/soap-events.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; consume=/opt/kafka/bin/kafka-console-consumer.sh; if [ "$1" = dump ]; then eol=$(printf "|EOR|\n_"); rc=0; for topic in srdp.hr.contract.changed srdp.hr.contract.changed.dlt; do echo "== $topic"; "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --topic "$topic" --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property headers.separator="|#|" --formatter-property key.separator="|K|" --formatter-property line.separator="${eol%_}" || rc=$?; done; exit "$rc"; else "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --include "srdp[.]hr[.]contract[.]changed([.]dlt)?" --formatter-property print.headers=true --formatter-property print.topic=true; fi' bash {{quote(mode)}}
+
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
 hhs-cdc-drop-slot:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
@@ -227,6 +236,30 @@ hhs-check-kafka-access:
 # Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
 hhs-demo:
 	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
+
+# Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
+hhs-openmetadata-env mode="on":
+	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/srdp-hhs' {{quote(mode)}}
+
+# Replace the OpenMetadata admin password and register the hhs-hr tables and source lines.
+hhs-openmetadata-setup:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_setup
+
+# Check that every hhs-hr table and its lineage is in OpenMetadata.
+hhs-check-openmetadata:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_check
+
+# Stop only the OpenMetadata server, so the chain runs without it.
+hhs-openmetadata-stop:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} stop openmetadata
+
+# Start the OpenMetadata server again after hhs-openmetadata-stop.
+hhs-openmetadata-start:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} start openmetadata
+
+# Stop and remove the four OpenMetadata containers after hhs-openmetadata-env off. The volumes stay.
+hhs-openmetadata-remove:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} --profile openmetadata rm -sf openmetadata openmetadata-migrate openmetadata-search openmetadata-db
 
 # Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
@@ -380,10 +413,14 @@ padc-access env:
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
 	tofu apply -auto-approve -input=false
 	put_output TF_VAR_vrack_id vrack_id
+	put_output TF_VAR_okms_id okms_id
 	put_output OVH_PLAN_CLIENT_ID plan_client_id
 	put_output OVH_PLAN_CLIENT_SECRET plan_client_secret
 	put_output OVH_APPLY_CLIENT_ID apply_client_id
 	put_output OVH_APPLY_CLIENT_SECRET apply_client_secret
+	put_output OKMS_ID okms_id
+	put_output OKMS_REST_ENDPOINT okms_rest_endpoint
+	put_output TF_VAR_eso_okms_token eso_okms_token
 	if plan_key=$(tofu output -raw plan_s3_access_key_id 2>/dev/null) && plan_secret=$(tofu output -raw plan_s3_secret_access_key 2>/dev/null); then
 	  put PADC_PLAN_S3_ACCESS_KEY_ID "$plan_key"
 	  put PADC_PLAN_S3_SECRET_ACCESS_KEY "$plan_secret"
@@ -433,6 +470,18 @@ padc-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
+# Pad C: put every generated secret and the DNS key of one environment in its Secret Manager. An existing value stays, the DNS key is overwritten.
+padc-secrets env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
+	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
+
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
@@ -456,8 +505,157 @@ padc_zone := "demo-platform.eu"
 
 # Pad C hub (#123): plan the DNS zones and keys, and save the plan for review before padc-hub-apply
 padc-hub-plan:
+	#!/usr/bin/env bash
+	set -euo pipefail
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	# Every plan reads all router key files, so a plain plan never deletes a key. printf is a builtin, so no key reaches an argument list.
+	export TF_VAR_router_auth_keys="$(
+		for f in "$HOME"/.config/srdp-hhs/ovhcloud-padc-router-*.key; do
+			[ -e "$f" ] || continue
+			name="${f##*/ovhcloud-padc-router-}"
+			printf '%s\t%s\n' "${name%.key}" "$(sed -n 's/^ROUTER_[A-Z]*_AUTH_KEY=//p' "$f")"
+		done | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}'
+	)"
 	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+
+# Pad C hub (#125): create a reusable pre-auth key for the mesh router of one environment, store it and write it to OKMS
+padc-mesh-key env:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	env={{quote(env)}}
+	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
+	cfg="$HOME/.config/srdp-hhs"
+	mkdir -p "$cfg" && chmod 700 "$cfg"
+	f="$cfg/ovhcloud-padc-router-$env.key"
+	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
+	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
+	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:router-$env" -o json | jq -er .key)"
+	printf 'ROUTER_%s_AUTH_KEY=%s\n' "$(echo "$env" | tr a-z A-Z)" "$key" > "$f.new" && mv "$f.new" "$f"
+	echo "key written to $f"
+	just padc-hub-plan
+	echo "review the plan, then run: just padc-hub-apply"
+
+# Pad C hub (#125): prove the mesh from a private userspace tailscaled, so the tailnet of this host stays untouched
+padc-mesh-probe env:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	env={{quote(env)}}
+	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
+	cfg="$HOME/.config/srdp-hhs"
+	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	tmp="$(mktemp -d)"
+	sock="$tmp/ts.sock"
+	proxy=localhost:1055
+	tsd_pid=""
+	user_id=""
+	ip=""
+	cleanup() {
+		set +e
+		if [ -n "$tsd_pid" ]; then kill "$tsd_pid" 2>/dev/null; fi
+		if [ -n "$ip" ]; then
+			node_id="$(hub_ssh sudo headscale nodes list -o json 2>/dev/null | jq -r --arg n "probe-$env" '[.[] | select(.name == $n)][0].id // empty')"
+			if [ -n "$node_id" ]; then hub_ssh sudo headscale nodes delete --identifier "$node_id" --force; fi
+			if [ -n "$user_id" ]; then hub_ssh sudo headscale users destroy --identifier "$user_id" --force; fi
+		fi
+		rm -rf "$tmp"
+	}
+	trap cleanup EXIT
+	# Read only the two outputs that are no secret, so the other hub outputs stay out of this shell.
+	tofu_hub() { (cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw "$1"); }
+	ip="$(tofu_hub mesh_public_ip)"
+	login_server="$(tofu_hub mesh_login_server)"
+	hub_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" "$@"; }
+	# A user from an earlier failed run is reused, the trap removes it again.
+	user_id="$(hub_ssh sudo headscale users list -o json | jq -r '[.[] | select(.name == "probe")][0].id // empty')"
+	if [ -z "$user_id" ]; then
+		user_id="$(hub_ssh sudo headscale users create probe -o json | jq -er .id)"
+	fi
+	# The key leaves the VM on stdout of ssh and goes into a file by a builtin, never into an argument.
+	key="$(hub_ssh sudo headscale preauthkeys create --user "$user_id" --expiration 10m -o json | jq -er .key)"
+	printf '%s' "$key" > "$tmp/auth.key"
+	unset key
+	tailscaled --tun=userspace-networking --statedir="$tmp/state" --socket="$sock" --socks5-server="$proxy" --port=0 >"$tmp/tailscaled.log" 2>&1 &
+	tsd_pid=$!
+	for _ in $(seq 1 30); do [ -S "$sock" ] && break; sleep 1; done
+	tailscale --socket="$sock" up --login-server="$login_server" --auth-key=file:"$tmp/auth.key" --accept-routes --hostname="probe-$env" --timeout=60s
+	router_ip="$(just _padc-tofu "$env" PLAN output -raw mesh_router_private_ip)"
+	just _padc-tofu "$env" PLAN output -raw kubeconfig > "$tmp/kubeconfig"
+	export KUBECONFIG="$tmp/kubeconfig"
+	cluster="$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')"
+	server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+	kubectl config set-cluster "$cluster" --proxy-url=socks5://localhost:1055 >/dev/null
+	mesh_ip="$(hub_ssh sudo headscale nodes list -o json | jq -er --arg tag "tag:router-$env" '[.[] | select((.tags // []) | index($tag))][0].ip_addresses | map(select(contains("."))) | first')"
+	status=0
+	# A userspace tailscaled sends every destination outside the tailnet through the host dialer, so this check proves the API is closed without the mesh.
+	echo "== 0. API without the mesh and the router routes in the tailnet"
+	if curl -sk --noproxy '*' --max-time 10 "$server/version" >/dev/null 2>&1; then
+		echo "API reachable without the mesh: break-glass still open" >&2
+		exit 1
+	fi
+	echo "API unreachable without the mesh (expected)"
+	subnet="$(just _padc-tofu "$env" PLAN output -raw subnet_cidr)"
+	api_host="${server#https://}"
+	api_host="${api_host%%/*}"
+	api_host="${api_host%%:*}"
+	api_ip="$(getent ahostsv4 "$api_host" | awk 'NR == 1 {print $1}')"
+	route_ok=no
+	for _ in $(seq 1 15); do
+		if tailscale --socket="$sock" status --json | jq -e --arg tag "tag:router-$env" --arg subnet "$subnet" --arg api "$api_ip/32" '[.Peer[] | select((.Tags // []) | index($tag)) | select((.PrimaryRoutes // []) | (index($subnet) != null and index($api) != null))] | length > 0' >/dev/null; then route_ok=yes; break; fi
+		sleep 2
+	done
+	if [ "$route_ok" != yes ]; then
+		echo "no peer tag:router-$env with PrimaryRoutes $subnet and $api_ip/32: the router did not join or its routes are not approved" >&2
+		exit 1
+	fi
+	echo "router peer holds $subnet and $api_ip/32 (expected)"
+	echo "== 1. kubectl get nodes -o wide through the mesh"
+	kubectl get nodes -o wide || status=1
+	echo "== 2. API /version through the mesh"
+	curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version" || status=1
+	echo
+	# Dial host:port through the SOCKS proxy. Sets dial_granted (yes or no) and dial_rc (curl exit code).
+	dial() {
+		local out
+		set +e
+		out="$(curl -sv --max-time 10 --socks5-hostname "$proxy" -o /dev/null "telnet://$1:$2" </dev/null 2>&1)"
+		dial_rc=$?
+		set -e
+		dial_granted=no
+		if grep -q 'SOCKS5 request granted' <<<"$out"; then dial_granted=yes; fi
+		dial_socks_reply=no
+		if grep -q 'SOCKS5 connect to .* failed' <<<"$out"; then dial_socks_reply=yes; fi
+	}
+	# Control: port 443 on the API host is allowed by the ACL, so the negative checks below mean something.
+	dial "$api_host" 443
+	if [ "$dial_granted" != yes ]; then
+		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe (the ACL holds probe@) is in TF_VAR_operators, so the ACL admits the probe user." >&2
+		exit 1
+	fi
+	echo "control: $api_host:443 granted (expected)"
+	# Blocked means the SOCKS server refused (curl 7 with a SOCKS5 failure reply, or 97) or the dial timed out (28).
+	# Any other failure, such as a dead proxy, counts as an error.
+	port_blocked() {
+		dial "$1" "$2"
+		if [ "$dial_granted" = yes ]; then
+			echo "$1:$2 reachable (expected to fail)"
+			status=1
+		elif [ "$dial_rc" = 97 ] || [ "$dial_rc" = 28 ] || { [ "$dial_rc" = 7 ] && [ "$dial_socks_reply" = yes ]; }; then
+			echo "$1:$2 blocked (expected, curl exit $dial_rc)"
+		else
+			echo "$1:$2 error (curl exit $dial_rc, no SOCKS answer)" >&2
+			status=1
+		fi
+	}
+	echo "== 3. port 22 on the router subnet IP"
+	port_blocked "$router_ip" 22
+	echo "== 4. port 10250 on a node and port 22 on the router mesh IP"
+	node_ip="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+	port_blocked "$node_ip" 10250
+	port_blocked "$mesh_ip" 22
+	exit "$status"
 
 # Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
 padc-hub-apply:
@@ -629,3 +827,7 @@ c4-build:
 # Cut a release: bump version, run CI, commit, tag
 release version:
 	./scripts/release.sh "{{version}}"
+
+# Run Maven for integration/ in the pinned dhi.io build image, with a persistent repository volume
+integration-mvn *args:
+	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-hhs-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}

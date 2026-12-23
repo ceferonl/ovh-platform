@@ -47,9 +47,10 @@ Het ontwerp staat in [de spec van pad C](../specs/2026-12-22-pad-c-ovhcloud-prod
 | Regio | Gravelines, met één zone | Parijs, met drie zones | De dienst overleeft de uitval van een datacenter | Alleen Gravelines is getest. De regio van pad C wordt gekozen in #124 |
 | PostgreSQL | Eén container voor alle databases | Managed PostgreSQL per omgeving | Back-up, herstel en minder gedeelde uitval | Gepland in #126 |
 | Secrets | Bestanden op de machine | External Secrets met een secret manager | Rotatie en controle op toegang | Gepland in #127 |
+| Toegang voor operators | Headscale op een eigen VM, met een mesh-router per omgeving | Een beheerde dienst of een Headscale met hoge beschikbaarheid | Eén VM met een SQLite-database is een enkel punt van uitval, en een versie-upgrade is nu handwerk | Offline getest in #125. De live run in dev staat open |
 | Rollen | Met de hand toegekend in Zitadel | Afgeleid uit groepen in Entra ID | Wie uit dienst gaat, verliest de toegang zonder handwerk in Zitadel | Inloggen met Entra werkt sinds #28. Rollen uit groepen zijn niet getest en staan in #167 |
 | Datacatalogus | De assetcatalogus van Dagster, met lineage in Marquez | OpenMetadata-server | Data stewards zoeken en beschrijven data zonder Dagster | De server is getest in een spike. De inrichting staat in #31 voor Compose en in #117 voor pad C. Spike #168 toetst de keuze vanuit data stewards |
-| Monitoring | Runs en checks in Dagster | Dashboards voor API, servicebus en platform samen | Een storing is zichtbaar voordat een afnemer belt | Uit te werken in #147 |
+| Monitoring | Prometheus en Grafana in de Compose-overlay van pad D, met 24 uur bewaartijd en zonder alerting. Runs en checks staan in Dagster | Langere bewaartijd, Alertmanager en dashboards voor API, servicebus en platform samen (het UC3-deel) | Een storing is zichtbaar voordat een afnemer belt | Het dashboard toont aanroepen, gemiddelde responstijd en fouten per API-versie (#147) |
 
 ## Later: volledig Europees
 
@@ -80,7 +81,7 @@ De deelscores voor dataresidentie en sleutels laten wij weg, omdat wij de softwa
 | Inlogdienst | [Zitadel](https://eusovereigntyscore.eu/nl/vendors/zitadel), Zwitserland | 100 / 100 / 90 | Ja | Dit draait nu al |
 | Bron van de accounts | [Nubus](https://eusovereigntyscore.eu/nl/vendors/nubus) van Univention, Duitsland | 100 / 95 / 100 | Ja | Vervangt Entra ID (10 / 40 / 15). Dat besluit gaat over de hele instelling. Zolang Entra ID blijft, staat Zitadel ertussen |
 | Datacatalogus | [EntryScape Catalog](https://eusovereigntyscore.eu/nl/vendors/entryscape-catalog), Zweden | 100 / 80 / 100 | Ja | Beschrijft datasets volgens DCAT-AP. Lineage uit de pijplijn is niet nagegaan. OpenMetadata scoort 10 / 80 / 75 |
-| Monitoring | [Prometheus](https://eusovereigntyscore.eu/nl/vendors/prometheus), Europese gemeenschap | 100 / 95 / 100 | Ja | Voor dashboards is geen passende kandidaat gevonden. Grafana scoort 10 / 60 / 65 |
+| Monitoring | [Prometheus](https://eusovereigntyscore.eu/nl/vendors/prometheus), Europese gemeenschap | 100 / 95 / 100 | Ja | Voor dashboards is geen passende kandidaat gevonden. De demo gebruikt toch Grafana, dat 10 / 60 / 65 scoort, omdat het Prometheus direct leest (#147) |
 | Kubernetes | [Gardener](https://eusovereigntyscore.eu/nl/vendors/gardener), Duitsland, of [K3s](https://eusovereigntyscore.eu/nl/vendors/k3s) van SUSE, Luxemburg | 100 / 95 / 100 en 100 / 80 / 100 | Ja | De instelling of een partner beheert de clusters zelf |
 | Cloud | [OVHcloud](https://eusovereigntyscore.eu/nl/vendors/ovhcloud), Frankrijk | 100 / 60 / 55 | Nee | Europees, met gesloten software. Hetzner en Aruba Cloud hebben dezelfde totaalscore van 75. Met open software erop blijft een overstap mogelijk |
 | Code en images | [Forgejo](https://eusovereigntyscore.eu/nl/vendors/forgejo) met [Woodpecker CI](https://eusovereigntyscore.eu/nl/vendors/woodpecker-ci), Duitsland | 100 / 95 / 100 en 100 / 85 / 100 | Ja | Vervangt GitHub. Lighthouse ondersteunt Forgejo nog niet. Dat staat in [een spike in lighthouse](https://github.com/CorneeldH/lighthouse/issues/1123) |

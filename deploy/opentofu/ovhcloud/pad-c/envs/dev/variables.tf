@@ -18,3 +18,56 @@ variable "atlantis_cidr" {
   type        = string
   default     = null
 }
+
+variable "mesh_router" {
+  description = "Create the mesh router of this environment and publish its routes to the Secret Manager. Set TF_VAR_mesh_router=true."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.mesh_router || (var.okms_id != null && var.mesh_login_server != null)
+    error_message = "mesh_router needs okms_id and mesh_login_server."
+  }
+}
+
+variable "okms_id" {
+  description = "ID of the Secret Manager of the environment. padc-access writes it as TF_VAR_okms_id."
+  type        = string
+  default     = null
+}
+
+variable "mesh_login_server" {
+  description = "URL of the Headscale server, for example https://mesh.hhs.example.org. Set TF_VAR_mesh_login_server."
+  type        = string
+  default     = null
+}
+
+variable "integration_api" {
+  description = "Read integration/api-address from the Secret Manager and route it through the mesh router. Set it once pad D has published the address."
+  type        = bool
+  default     = false
+}
+
+variable "postgres_allow_integration_subnet" {
+  description = "Allow the integration subnet to reach the database. Set it to true when the integration cluster joins (#104)."
+  type        = bool
+  default     = false
+}
+
+variable "eso_okms_token" {
+  description = "Token with which External Secrets reads OVHcloud Secret Manager. padc-access writes it as TF_VAR_eso_okms_token in ~/.config/srdp-hhs/ovhcloud-<env>.secrets."
+  type        = string
+  sensitive   = true
+}
+
+variable "git_url" {
+  description = "Repository that Flux reads. It is public, so Flux needs no deploy key."
+  type        = string
+  default     = "https://github.com/ceferonl/srdp-hhs-demo.git"
+}
+
+variable "git_branch" {
+  description = "Branch that Flux reads."
+  type        = string
+  default     = "main"
+}

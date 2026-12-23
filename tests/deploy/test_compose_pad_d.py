@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check the pad D overlay: Gravitee APIM in front of the OEAPI router."""
 
+import os
 import re
+import shutil
 import subprocess
+from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from tests.deploy.test_compose_hhs_login import DOMAIN, JUSTFILE, REPO_ROOT, routing
 
@@ -13,13 +17,25 @@ BASE_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.yml"
 MANAGEMENT_CONFIG = REPO_ROOT / "config" / "gravitee" / "management-api.yml"
 KAFKA_CONNECT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-connect"
 ROUTING_MOUNT = "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro"
-GRAVITEE_SECRETS = {"GRAVITEE_DB_PASSWORD", "GRAVITEE_ADMIN_PASSWORD", "GRAVITEE_JWT_SECRET"}
+GRAVITEE_SECRETS = {"GRAVITEE_DB_PASSWORD", "GRAVITEE_ADMIN_PASSWORD", "GRAVITEE_JWT_SECRET", "GRAVITEE_NODE_PASSWORD"}
+HHS_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.hhs.yml"
+KAFKA_INIT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-init.sh"
+SECRETS_TOML = REPO_ROOT / "deploy" / "secrets.toml"
+SOAP_SECRETS = {"SOAP_SENDER_KEYSTORE_PASSWORD", "SOAP_TRUSTSTORE_PASSWORD", "KAFKA_CAMEL_SOAP_PASSWORD"}
+SOAP_TOPICS = ("srdp.hr.contract.changed", "srdp.hr.contract.changed.dlt")
+JUST = shutil.which("just")
+SOAP_RECIPES = (("hhs-soap-send", "valid"), ("hhs-soap-events", "dump"))
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+
+def pad_d_config() -> dict[str, Any]:
+    """Load the pad D overlay without interpolating it."""
+    return yaml.safe_load(PAD_D_COMPOSE.read_text())
 
 
 def pad_d_services() -> dict[str, Any]:
     """Load the services of the pad D overlay without interpolating it."""
-    return yaml.safe_load(PAD_D_COMPOSE.read_text())["services"]
+    return pad_d_config()["services"]
 
 
 def gateway_routing() -> dict[str, Any]:
@@ -120,6 +136,178 @@ def test_pad_d_recipes_load_the_overlay() -> None:
         body = re.search(rf"^{recipe}.*\n((?:\t.*\n)+)", justfile, re.MULTILINE)
         assert body is not None, recipe
         assert "{{pad_d_compose}}" in body.group(1), recipe
+
+
+def test_camel_is_hardened() -> None:
+    """The SOAP endpoint runs read-only as 65532 without ports or dependencies."""
+    camel = pad_d_services()["camel"]
+    assert camel["container_name"] == "srdp-camel"
+    assert camel["read_only"] is True
+    assert str(camel["user"]) == "65532"
+    assert camel["cap_drop"] == ["ALL"]
+    assert camel["security_opt"] == ["no-new-privileges:true"]
+    assert camel["tmpfs"] == ["/tmp"]  # noqa: S108
+    assert camel["restart"] == "unless-stopped"
+    assert "ports" not in camel
+    assert "depends_on" not in camel
+
+
+def test_camel_sees_no_private_key() -> None:
+    """The camel service mounts the trust volume only, never the sender keys."""
+    volumes = pad_d_services()["camel"]["volumes"]
+    assert volumes == ["soap-camel-trust:/etc/soap/trust:ro"]
+
+
+def test_keys_init_writes_a_volume_of_camel() -> None:
+    """soap-keys-init runs as root and may write a volume that camel mounted first."""
+    keys_init = pad_d_services()["soap-keys-init"]
+    assert str(keys_init["user"]) == "0:0"
+    assert keys_init["cap_drop"] == ["ALL"]
+    assert sorted(keys_init["cap_add"]) == ["CHOWN", "DAC_OVERRIDE"]
+
+
+def test_soap_stub_is_a_tool() -> None:
+    """The sender starts only with the tools profile."""
+    assert pad_d_services()["soap-stub"]["profiles"] == ["tools"]
+
+
+def test_soap_secrets_come_from_env() -> None:
+    """Every SOAP credential is a required variable of .env."""
+    text = PAD_D_COMPOSE.read_text() + HHS_COMPOSE.read_text()
+    assert {name for name in SOAP_SECRETS if f"${{{name}:?" in text} == SOAP_SECRETS
+
+
+def test_kafka_init_creates_soap_topics() -> None:
+    """Both topics get the retention of the eventing spec and camel-soap may only write."""
+    text = KAFKA_INIT.read_text()
+    for topic in SOAP_TOPICS:
+        assert f"--topic {topic} " in text or f"--topic {topic}\n" in text, topic
+    assert text.count("retention.ms=604800000") >= 2
+    assert text.count("retention.bytes=67108864") >= 2
+    acls = [line for line in text.splitlines() if "User:camel-soap" in line]
+    assert acls
+    assert all("Write" in line and "Describe" in line for line in acls)
+    assert not any(op in line for line in acls for op in ("Read", "All"))
+
+
+def test_soap_secrets_are_listed() -> None:
+    """secrets.toml lists the three SOAP credentials."""
+    text = SECRETS_TOML.read_text()
+    for secret, key in (
+        ("srdp-soap", "sender-keystore-password"),
+        ("srdp-soap", "truststore-password"),
+        ("srdp-kafka", "camel-soap-password"),
+    ):
+        assert f'secret = "{secret}"\nkey = "{key}"\nformat = "alnum:24"' in text, key
+
+
+def run_just(*args: str, path: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Run just on the repo Justfile with fixed arguments and return the result."""
+    assert JUST is not None
+    env = {**os.environ, "PATH": path} if path else None
+    # Fixed argv, no shell: every argument comes from this test module.
+    return subprocess.run(  # noqa: S603
+        [JUST, "--justfile", str(JUSTFILE), *args], capture_output=True, text=True, check=False, env=env
+    )
+
+
+def refused_before_compose(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run a recipe with a fake docker on PATH and assert that docker never ran."""
+    fake = tmp_path / "docker"
+    fake.write_text(f"#!/bin/sh\ntouch {tmp_path}/called\n")
+    fake.chmod(0o755)
+    result = run_just(*args, path=f"{tmp_path}:{os.environ['PATH']}")
+    assert not (tmp_path / "called").exists()
+    return result
+
+
+def test_soap_recipes_load_the_overlay() -> None:
+    """Both SOAP recipes use pad_d_compose, so soap-stub and kafka are found."""
+    justfile = JUSTFILE.read_text()
+    for recipe in ("hhs-soap-send", "hhs-soap-events"):
+        body = re.search(rf"^{recipe} .*\n((?:\t.*\n)+)", justfile, re.MULTILINE)
+        assert body is not None, recipe
+        assert "{{pad_d_compose}}" in body.group(1), recipe
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+@pytest.mark.parametrize(("recipe", "arg"), SOAP_RECIPES)
+def test_soap_recipes_set_compose_env(recipe: str, arg: str) -> None:
+    """Each SOAP recipe sets SRDP_DOMAIN and SRDP_LOGIN_PUBLIC_HOST as hhs-down does."""
+    # A dry run keeps the backtick of domain, so the assignment is compared as text.
+    hhs_down = run_just("--dry-run", "hhs-down").stderr
+    assignment = (
+        "SRDP_LOGIN_PUBLIC_HOST=" + hhs_down.split("SRDP_LOGIN_PUBLIC_HOST=", 1)[1].split(" docker compose", 1)[0]
+    )
+    dry_run = run_just("--dry-run", recipe, arg).stderr
+    assert "cd deploy/docker" in dry_run
+    assert "SRDP_DOMAIN=" in dry_run
+    assert assignment in dry_run
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_soap_send_rejects_unknown_case(tmp_path: Path) -> None:
+    """An unknown case exits 2 with a message before Compose runs."""
+    result = refused_before_compose(tmp_path, "hhs-soap-send", "foo")
+    assert result.returncode == 2
+    assert "Unknown case" in result.stderr
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_soap_send_passes_known_cases() -> None:
+    """The recipe accepts every case of spec section 10 and passes it to the sender."""
+    cases = [
+        "valid",
+        "xsd-invalid",
+        "tampered",
+        "untrusted",
+        "unsigned",
+        "body-not-signed",
+        "expired",
+        "resend",
+        "doctype",
+    ]
+    for case in cases:
+        dry_run = run_just("--dry-run", "hhs-soap-send", case).stderr
+        assert f"soap-stub send '{case}'" in dry_run, case
+    assert "DOCKER_BUILDKIT=0 COMPOSE_BAKE=false" in dry_run
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_soap_events_rejects_other_modes(tmp_path: Path) -> None:
+    """Only follow and dump reach Compose, any other mode exits 2."""
+    result = refused_before_compose(tmp_path, "hhs-soap-events", "tail")
+    assert result.returncode == 2
+    assert "Unknown mode" in result.stderr
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_soap_dump_keeps_password_inside() -> None:
+    """The dump builds its client config in the container and uses unique separators."""
+    dry_run = run_just("--dry-run", "hhs-soap-events", "dump").stderr
+    assert "exec -T kafka bash -c" in dry_run
+    assert "${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%%" in dry_run
+    assert "KAFKA_ADMIN_PASSWORD" not in dry_run
+    for option in ("--from-beginning --timeout-ms 10000", "print.headers=true", 'headers.separator="|#|"'):
+        assert option in dry_run, option
+    for separator in ('key.separator="|K|"', "|EOR|"):
+        assert separator in dry_run, separator
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_soap_events_config_holds_only_admin() -> None:
+    """The client config cuts the server JAAS at the first user_ entry and is removed on exit."""
+    dry_run = run_just("--dry-run", "hhs-soap-events", "dump").stderr
+    assert "%% user_*}" in dry_run
+    assert 'trap "rm -f $conf" EXIT' in dry_run
+    assert "exec " not in dry_run.split("bash -c", 1)[1]
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_soap_events_dump_reads_both_topics_on_error() -> None:
+    """A failing consumer does not stop the dump before the second topic, and the recipe still fails."""
+    dry_run = run_just("--dry-run", "hhs-soap-events", "dump").stderr
+    assert '|| rc=$?; done; exit "$rc"' in dry_run
 
 
 def run_wait(seconds: int, command: str) -> subprocess.CompletedProcess[str]:

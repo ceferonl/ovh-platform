@@ -9,6 +9,32 @@ mock_provider "ovh" {
       }
     }
   }
+
+  mock_resource "ovh_okms" {
+    defaults = {
+      id            = "okms-0000"
+      rest_endpoint = "https://eu-west-rbx.okms.ovh.net"
+      iam = {
+        urn          = "urn:v1:eu:resource:okms:okms-0000"
+        id           = "okms-0000"
+        display_name = "okms"
+        tags         = {}
+      }
+    }
+  }
+
+  mock_resource "ovh_me_identity_user" {
+    defaults = {
+      urn = "urn:v1:eu:identity:user:xx1-ovh/srdp-hhs-dev-eso"
+    }
+  }
+
+  mock_data "ovh_me" {
+    defaults = {
+      email          = "admin@example.invalid"
+      ovh_subsidiary = "IE"
+    }
+  }
 }
 
 variables {
@@ -51,6 +77,73 @@ run "plan_reads_and_refreshes_only" {
   assert {
     condition     = output.vrack_id == "pn-0000" && ovh_me_api_oauth2_client.plan.flow == "CLIENT_CREDENTIALS"
     error_message = "The root must expose the vRack and use client credentials."
+  }
+}
+
+run "eso_reads_only" {
+  assert {
+    condition = (
+      ovh_iam_policy.eso_read.allow == toset([
+        "okms:apikms:secret/get",
+        "okms:apikms:secret/version/getData",
+      ])
+      && ovh_iam_policy.eso_read.resources == toset(["urn:v1:eu:resource:okms:okms-0000"])
+      && ovh_iam_policy.eso_read.identities == toset(["urn:v1:eu:identity:user:xx1-ovh/srdp-hhs-dev-eso"])
+    )
+    error_message = "The ESO user may only read secrets of the OKMS domain."
+  }
+}
+
+run "okms_orders_on_account_subsidiary" {
+  assert {
+    condition     = ovh_okms.this.ovh_subsidiary == "IE"
+    error_message = "The OKMS domain must be ordered on the subsidiary of the account."
+  }
+}
+
+run "eso_user_has_no_group_role" {
+  assert {
+    condition = (
+      ovh_me_identity_group.eso.role == "NONE"
+      && ovh_me_identity_user.eso.group == ovh_me_identity_group.eso.name
+      && ovh_me_identity_user.eso.group == "srdp-hhs-dev-eso"
+    )
+    error_message = "The ESO user must sit in its own group with role NONE, not in DEFAULT."
+  }
+}
+
+run "apply_writes_only_secrets" {
+  assert {
+    condition = (
+      !anytrue([for action in ovh_iam_policy.apply_secrets.allow : strcontains(action, "delete") || strcontains(action, "*")])
+      && ovh_iam_policy.apply_secrets.resources == toset(["urn:v1:eu:resource:okms:okms-0000"])
+    )
+    error_message = "The apply secrets policy must hold no delete and no wildcard action and cover only the OKMS domain."
+  }
+}
+
+run "plan_reads_okms_secrets_only" {
+  assert {
+    condition = (
+      ovh_iam_policy.okms_plan.allow == toset([
+        "okms:apikms:secret/get",
+        "okms:apikms:secret/version/getData",
+      ])
+      && ovh_iam_policy.okms_plan.resources == toset(["urn:v1:eu:resource:okms:okms-0000"])
+      && ovh_iam_policy.okms_plan.identities == toset([ovh_me_api_oauth2_client.plan.identity])
+    )
+    error_message = "The plan account may only read the secrets of its own OKMS domain."
+  }
+
+  assert {
+    condition = alltrue([for action in [
+      "okms:apikms:secret/get",
+      "okms:apikms:secret/create",
+      "okms:apikms:secret/version/getData",
+      "okms:apikms:secret/version/create",
+      "okms:apikms:secret/updateMetadata",
+    ] : contains(ovh_iam_policy.apply_secrets.allow, action)])
+    error_message = "The apply account must be able to create and version mesh/routes."
   }
 }
 

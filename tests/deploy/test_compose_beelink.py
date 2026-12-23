@@ -30,11 +30,16 @@ HHS_REQUIRED_ENV = {
     "KAFKA_CDC_READER_PASSWORD": "synthetic",
     "KAFKA_PUBLISHER_PASSWORD": "synthetic",
     "KAFKA_SUBSCRIBER_PASSWORD": "synthetic",
+    "KAFKA_CAMEL_SOAP_PASSWORD": "synthetic",
+    "SOAP_SENDER_KEYSTORE_PASSWORD": "synthetic",
+    "SOAP_TRUSTSTORE_PASSWORD": "synthetic",
     "SRDP_PROJECT_ID": "000000000000000000",
     "SRDP_LOGIN_PUBLIC_HOST": "auth.SRDP.LOCALHOST",
     "GRAVITEE_DB_PASSWORD": "synthetic",
     "GRAVITEE_ADMIN_PASSWORD": "synthetic",
     "GRAVITEE_JWT_SECRET": "synthetic",
+    "GRAVITEE_NODE_PASSWORD": "synthetic",
+    "GRAFANA_ADMIN_PASSWORD": "synthetic",
 }
 
 
@@ -99,6 +104,16 @@ def test_beelink_stack_publishes_only_loopback(tmp_path: Path, monkeypatch: pyte
     )
     assert all(host_ip == "127.0.0.1" for _, host_ip, _ in published), published
     assert sorted(port for name, _, port in published if name == "traefik") == ["443", "80"]
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_gateway_has_no_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Beelink file list publishes no port of the Gravitee gateway, so only Traefik reaches it."""
+    for name in HHS_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    assert "gravitee-gateway" in services
+    assert services["gravitee-gateway"].get("ports", []) == []
 
 
 @pytest.mark.skipif(JUST is None, reason="needs just")
