@@ -424,7 +424,8 @@ The IP comes from the key `public-ip` of `srdp/srdp-chart-values`, which `just p
 
 The recipe `just padc-apply <env>` runs two passes.
 The first pass applies only the network and the cluster.
-The second pass reads the nodes of the cluster and applies the rest.
+The second pass reads the nodes of the cluster and saves a plan of the rest.
+The recipe applies that saved plan only when it changes nothing in `module.storage`.
 In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
 Run `just padc-up <env>` or `just padc-apply <env>` for the first build.
 
@@ -442,9 +443,11 @@ After the last old node is gone, all members are `ERROR` and the public sites ar
 They come back after the next `just padc-apply <env>`.
 
 A full plan can show `ovh_cloud_storage_object_bucket.ducklake` or an S3 credential of DuckLake as deleted.
-The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state.
-Do not apply such a plan, because the apply tries to create the bucket again.
-Run the plan again, and apply only a plan without that change.
+The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
+An apply of such a plan tries to create the bucket again.
+So `just padc-apply <env>` and `just padc-up <env>` stop with an error that names the storage resource.
+Run `just padc-apply <env>` again, because the next plan usually has no storage change.
+Never apply a plan from `just padc-plan <env>` by hand while #261 is open.
 
 ## Pad C: managed PostgreSQL
 

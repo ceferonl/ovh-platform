@@ -1,5 +1,6 @@
 """Tests for the recipes padc-up and padc-down, with a stub for just, uv and kubectl."""
 
+import json
 import os
 import re
 import shutil
@@ -14,7 +15,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PENDING_RECIPES = {"padc-openmetadata-setup"}
 STUBS = {
     "just": 'echo "just $*" >> "$LOG"\n[ "$1" = "$FAIL_RECIPE" ] && exit 1\n'
-    '[ "$1" = padc-hub-plan ] && echo "$HUB_PLAN"\nexit 0\n',
+    '[ "$1" = padc-hub-plan ] && echo "$HUB_PLAN"\n'
+    '[ "$1" = _padc-tofu ] && [ "$4" = show ] && printf "%s" "$PLAN_JSON"\nexit 0\n',
     "uv": 'echo "uv $* kubeconfig=$KUBECONFIG" >> "$LOG"\n',
     "kubectl": 'printf "%s" "$OPENMETADATA"\n',
 }
@@ -38,6 +40,7 @@ class Rollout:
                 "HOME": str(self.root),
                 "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
                 "LOG": str(self.root / "log"),
+                "PLAN_JSON": json.dumps({"resource_changes": []}),
                 **extra,
             },
             capture_output=True,
@@ -149,20 +152,67 @@ def test_destroy_fails_until_atlantis(rollout: Rollout) -> None:
     assert "public load balancer" in result.stderr
 
 
-APPLY = "just _padc-tofu stage APPLY apply -input=false -auto-approve"
+TOFU = "just _padc-tofu stage APPLY"
+PLAN_FILE = re.compile(r"/\S+\.tfplan")
+
+
+def plan_calls(rollout: Rollout) -> list[str]:
+    """Return the calls with the path of the saved plan replaced by <plan>."""
+    return [PLAN_FILE.sub("<plan>", call) for call in rollout.calls]
+
+
+def plan_with(*changes: tuple[str, list[str]]) -> str:
+    """Return the JSON of a saved plan with these resource addresses and actions."""
+    return json.dumps({"resource_changes": [{"address": a, "change": {"actions": acts}} for a, acts in changes]})
 
 
 def test_apply_builds_cluster_first(rollout: Rollout) -> None:
-    """The first pass builds the cluster, so the second pass can read its nodes for the load balancer."""
+    """The first pass builds the cluster, and the second pass applies the saved plan that it checked."""
     result = rollout.run("padc-apply")
     assert result.returncode == 0, result.stderr
-    assert rollout.calls == [f"{APPLY} -target=module.cluster", APPLY]
+    assert plan_calls(rollout) == [
+        f"{TOFU} apply -input=false -auto-approve -target=module.cluster",
+        f"{TOFU} plan -input=false -out=<plan>",
+        f"{TOFU} show -json <plan>",
+        f"{TOFU} apply -input=false <plan>",
+    ]
 
 
 def test_apply_stops_on_failed_cluster(rollout: Rollout) -> None:
-    """A failed first pass runs no full apply."""
+    """A failed first pass runs no full plan."""
     assert rollout.run("padc-apply", FAIL_RECIPE="_padc-tofu").returncode != 0
-    assert rollout.calls == [f"{APPLY} -target=module.cluster"]
+    assert plan_calls(rollout) == [f"{TOFU} apply -input=false -auto-approve -target=module.cluster"]
+
+
+@pytest.mark.parametrize("actions", [["create"], ["delete"], ["delete", "create"], ["update"]])
+def test_apply_stops_on_storage_change(rollout: Rollout, actions: list[str]) -> None:
+    """A plan that changes DuckLake storage is never applied, and the error names the resource and #261."""
+    bucket = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
+    result = rollout.run("padc-apply", PLAN_JSON=plan_with((bucket, actions)))
+    assert result.returncode != 0
+    assert f"{TOFU} show -json <plan>" in plan_calls(rollout)
+    assert not [c for c in plan_calls(rollout) if c.startswith(f"{TOFU} apply -input=false <plan>")]
+    assert bucket in result.stderr
+    assert "#261" in result.stderr
+
+
+def test_apply_goes_on_without_storage_change(rollout: Rollout) -> None:
+    """A storage resource without a change lets the plan apply, also when other resources change."""
+    plan = plan_with(
+        ("module.storage.ovh_cloud_storage_object_bucket.ducklake", ["no-op"]),
+        ("module.public_lb.ovh_cloud_loadbalancer_pool_member.this", ["create"]),
+    )
+    result = rollout.run("padc-apply", PLAN_JSON=plan)
+    assert result.returncode == 0, result.stderr
+    assert plan_calls(rollout)[-1] == f"{TOFU} apply -input=false <plan>"
+
+
+def test_apply_removes_saved_plan(rollout: Rollout) -> None:
+    """The saved plan holds secret values, so the recipe removes it after the run."""
+    rollout.run("padc-apply")
+    (path,) = {m[0] for call in rollout.calls for m in [PLAN_FILE.search(call)] if m}
+    assert not Path(path).exists()
+    assert not Path(path).parent.exists()
 
 
 @pytest.mark.parametrize("recipe", ["padc-up", "padc-down", "_padc-destroy"])

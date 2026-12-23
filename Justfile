@@ -621,9 +621,25 @@ padc-plan env:
 	just _padc-tofu {{quote(env)}} PLAN plan -input=false
 
 # Pad C: apply one environment with the apply account. The first pass builds the cluster, so the second pass can read its nodes for the public load balancer.
+# The second pass applies a saved plan, and stops when that plan changes DuckLake storage (#261).
 padc-apply env:
-	just _padc-tofu {{quote(env)}} APPLY apply -input=false -auto-approve -target=module.cluster
-	just _padc-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	just _padc-tofu "$env" APPLY apply -input=false -auto-approve -target=module.cluster
+	# The saved plan holds secret values.
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' EXIT
+	plan="$dir/$env.tfplan"
+	just _padc-tofu "$env" APPLY plan -input=false -out="$plan"
+	storage=$(just _padc-tofu "$env" APPLY show -json "$plan" | jq -r '.resource_changes[]? | select(.address | startswith("module.storage.")) | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | "\(.address) (\(.change.actions | join("/")))"')
+	if [ -n "$storage" ]; then
+	  printf 'the plan changes DuckLake storage, so padc-apply does not apply it:\n%s\n' "$storage" >&2
+	  printf 'The OVHcloud API can answer 404 for an object that exists (#261). Run just padc-apply %s again.\n' "$env" >&2
+	  exit 1
+	fi
+	just _padc-tofu "$env" APPLY apply -input=false "$plan"
 
 # Pad C: write the kubeconfig of one environment to ~/.config/srdp-hhs/kubeconfig-padc-<env>.yaml
 padc-use-kubeconfig env:
