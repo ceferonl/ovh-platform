@@ -355,7 +355,7 @@ First run steps 1 to 4 of [the account section](#pad-c-accounts-per-environment)
 Then run `just padc-up <env>`.
 The recipe does these steps.
 
-1. It applies `pad-c/envs/<env>` and writes the kubeconfig.
+1. It applies `pad-c/envs/<env>` in two passes and writes the kubeconfig.
 2. It runs `just padc-secrets <env>`.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
@@ -377,7 +377,7 @@ The recipe does these steps.
 6. It deletes the volumes.
 7. It stops with an error, because `tofu destroy` through Atlantis comes with #133.
 
-After step 7, the cluster, the gateway and Postgres still run and cost money.
+After step 7, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
 Run `just padc-up <env>` to install SRDP again.
 The recipe keeps each value in Secret Manager.
 
@@ -406,6 +406,45 @@ It keeps other keys in that secret.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.
+
+## Pad C: public load balancer
+
+An MKS cluster with `disable_public_networking` makes only private load balancers.
+So OpenTofu makes the public load balancer of each environment in the module `pad-c/modules/public-lb`.
+The load balancer has its own Floating IP, TCP listeners on 80 and 443, and one pool per port.
+Each node is a member of each pool, on the NodePorts 30080 and 30443 of the public Traefik.
+The pools send a PROXY v2 header, and Traefik trusts that header only from the subnet of the environment.
+The Service of the public Traefik has `externalTrafficPolicy: Local`.
+So only the node with the Traefik pod takes traffic, and the members of the other nodes show `ERROR`.
+That status is normal.
+
+Traefik writes the Floating IP into the status of each Ingress of class `srdp-traefik`.
+external-dns publishes the DNS records from that status.
+The IP comes from the key `public-ip` of `srdp/srdp-chart-values`, which `just padc-secrets <env>` writes.
+
+The recipe `just padc-apply <env>` runs two passes.
+The first pass applies only the network and the cluster.
+The second pass reads the nodes of the cluster and applies the rest.
+In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
+Run `just padc-up <env>` or `just padc-apply <env>` for the first build.
+
+OpenTofu updates the members only during an apply.
+A new node gets no traffic until the next apply.
+The health monitor takes a removed node out of the pools without an apply.
+Run `just padc-apply <env>` after each change of the nodes.
+
+- Run it after the autoscaler adds or removes a node.
+- Run it after an MKS upgrade, when all nodes are `Ready`.
+- Run it after a node replacement.
+
+**Caution:** an MKS upgrade replaces every node.
+After the last old node is gone, all members are `ERROR` and the public sites are down.
+They come back after the next `just padc-apply <env>`.
+
+A full plan can show `ovh_cloud_storage_object_bucket.ducklake` or an S3 credential of DuckLake as deleted.
+The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state.
+Do not apply such a plan, because the apply tries to create the bucket again.
+Run the plan again, and apply only a plan without that change.
 
 ## Pad C: managed PostgreSQL
 
