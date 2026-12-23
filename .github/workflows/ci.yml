@@ -85,7 +85,11 @@ jobs:
           tofu_wrapper: false
       - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra hhs
       - run: just chart-deps
-      - run: uv run pytest tests
+      # `-n auto` starts one pytest-xdist worker per vCPU of the runner; a fixed count would
+      # oversubscribe a smaller runner. `--dist loadfile` keeps the tests of one file on one
+      # worker, because tests/deploy runs `tofu init` in a directory of the repo, not in tmp_path.
+      # A local `uv run pytest` and the commit gate stay serial: addopts has no `-n`.
+      - run: uv run pytest -n auto --dist loadfile --durations=25 tests
   architecture:
     runs-on: ubuntu-24.04
     steps:
