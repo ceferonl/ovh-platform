@@ -33,7 +33,7 @@ DELIVERIES_QUERY = (
     + ", ".join(f'"{part}"' for part in DELIVERY_ASSET_KEY.path)
     + "]}) { ... on Asset { assetMaterializations(limit: 1000) "
     "{ metadataEntries { label ... on TextMetadataEntry { text } } } } "
-    "... on AssetNotFoundError { message } ... on PythonError { message } } }"
+    "... on AssetNotFoundError { message } } }"
 )
 
 

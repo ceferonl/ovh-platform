@@ -3,6 +3,7 @@
 
 import io
 import json
+import re
 import urllib.parse
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from etl.orchestration_check import GraphQLResponse, OrchestrationCheckError
 from etl.uc3 import Uc3LineageSettings
 from etl.uc3_check import (
+    DELIVERIES_QUERY,
     GOLD_NODE,
     LineageGraph,
     count_deliveries,
@@ -189,6 +191,12 @@ def test_count_deliveries_matches_ce_id() -> None:
     """Only materializations with that uc3/ce_id count."""
     response = _materializations("r1:gold/hr_employee", "r2:gold/hr_employee")
     assert count_deliveries(response, "r1:gold/hr_employee") == 1
+
+
+def test_deliveries_query_spreads_known_types() -> None:
+    """The query spreads only the AssetOrError members of Dagster 1.13 and TextMetadataEntry."""
+    spreads = set(re.findall(r"\.\.\. on (\w+)", DELIVERIES_QUERY))
+    assert spreads == {"Asset", "AssetNotFoundError", "TextMetadataEntry"}
 
 
 def test_count_deliveries_error_raises() -> None:
