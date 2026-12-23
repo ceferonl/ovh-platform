@@ -728,6 +728,29 @@ def _write_private(path: Path, text: str) -> None:
     Path(tmp).replace(path)
 
 
+_UC3_ENV = {"HHS_UC3_CLIENT_ID": "CLIENT_ID_UC3", "HHS_UC3_CLIENT_SECRET": "CLIENT_SECRET_UC3"}
+
+
+def uc3_env(accounts: str) -> dict[str, str]:
+    """Return the ``.env`` variables of the UC3 client from the stored service accounts.
+
+    Args:
+        accounts: The text of the service accounts file.
+
+    Returns:
+        ``HHS_UC3_CLIENT_ID`` and ``HHS_UC3_CLIENT_SECRET`` with their values.
+
+    Raises:
+        RuntimeError: A key of the UC3 account is missing. The message names the key and no value.
+    """
+    values = {name: env_value(accounts, key) for name, key in _UC3_ENV.items()}
+    missing = [_UC3_ENV[name] for name, value in values.items() if not value]
+    if missing:
+        msg = f"The service accounts lack {', '.join(missing)}, so .env gets no UC3 client."
+        raise RuntimeError(msg)
+    return {name: value for name, value in values.items() if value}
+
+
 def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
     """Set the Zitadel settings of the HHs demo and save the project ID and the service accounts.
 
@@ -750,10 +773,7 @@ def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
     if env_value(text, "SRDP_PROJECT_ID") != setup.project_id:
         _replace_env(env_path, set_env(text, {"SRDP_PROJECT_ID": setup.project_id}))
         logger.info("Saved SRDP_PROJECT_ID in %s.", env_path)
-    uc3 = {
-        "HHS_UC3_CLIENT_ID": env_value(setup.accounts, "CLIENT_ID_UC3"),
-        "HHS_UC3_CLIENT_SECRET": env_value(setup.accounts, "CLIENT_SECRET_UC3"),
-    }
+    uc3 = uc3_env(setup.accounts)
     text = env_path.read_text()
     changed = [name for name, value in uc3.items() if env_value(text, name) != value]
     if changed:

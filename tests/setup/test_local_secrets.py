@@ -688,6 +688,26 @@ def test_compose_env_gets_uc3_client(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert env.read_text() == first
 
 
+def test_uc3_env_needs_both_values() -> None:
+    """uc3_env raises RuntimeError that names the missing key and not the other value."""
+    accounts = "CLIENT_ID_UC3=hhs-uc3-camel\n"
+
+    with pytest.raises(RuntimeError, match="CLIENT_SECRET_UC3") as err:
+        local_secrets.uc3_env(accounts)
+
+    assert "hhs-uc3-camel" not in str(err.value)
+
+
+def test_uc3_env_maps_accounts() -> None:
+    """uc3_env maps the stored UC3 account to HHS_UC3_CLIENT_ID and HHS_UC3_CLIENT_SECRET."""
+    accounts = "CLIENT_ID_UC3=hhs-uc3-camel\nCLIENT_SECRET_UC3=secret3\n"
+
+    assert local_secrets.uc3_env(accounts) == {
+        "HHS_UC3_CLIENT_ID": "hhs-uc3-camel",
+        "HHS_UC3_CLIENT_SECRET": "secret3",
+    }
+
+
 def test_ssh_key_is_one_base64_line() -> None:
     """ssh-ed25519 gives one base64 line that decodes to an OpenSSH private key."""
     value = local_secrets._generator("ssh-ed25519", "UC3_SFTP_HOST_PRIVATE_KEY")()
