@@ -5,6 +5,11 @@ variable "router_auth_keys" {
   type        = map(string)
   sensitive   = true
   default     = {}
+
+  validation {
+    condition     = alltrue([for k in values(var.router_auth_keys) : length(k) > 0])
+    error_message = "A router key file has no ROUTER_<ENV>_AUTH_KEY= line. Run just padc-mesh-key <env>."
+  }
 }
 
 # A changed key writes a new version of the secret. The router reads it in

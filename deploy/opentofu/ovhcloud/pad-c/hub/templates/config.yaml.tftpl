@@ -24,10 +24,9 @@ derp:
     private_key_path: /var/lib/headscale/derp_server_private.key
     automatically_add_embedded_derp_region: true
     ipv4: ${public_ipv4}
-  urls:
-    - https://controlplane.tailscale.com/derpmap/default
+  urls: []
   paths: []
-  auto_update_enabled: true
+  auto_update_enabled: false
   update_frequency: 3h
 
 database:

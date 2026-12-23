@@ -38,6 +38,7 @@ locals {
     }
     acls = length(local.all_routes) > 0 ? [{
       action = "accept"
+      proto  = "tcp"
       src    = ["group:operators"]
       dst    = [for route in local.all_routes : "${route}:443"]
     }] : []
@@ -65,7 +66,7 @@ locals {
 # Copies the config, the policy and the records to the VM. A change replaces
 # this resource only, so the VM and its node database stay.
 resource "terraform_data" "headscale_files" {
-  triggers_replace = sha256(join("", [local.config, local.policy, local.extra_records]))
+  triggers_replace = sha256(join("", [ovh_cloud_instance.headscale.id, local.config, local.policy, local.extra_records]))
 
   # An empty key map would give router_key no instances, so a missing key file
   # would pass. This resource has one instance, so every plan runs the check.

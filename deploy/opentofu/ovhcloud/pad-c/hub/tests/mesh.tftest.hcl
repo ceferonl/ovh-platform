@@ -105,6 +105,7 @@ run "acl_allows_only_443" {
     condition = alltrue([
       length(jsondecode(local.policy).acls) == 1,
       alltrue([for acl in jsondecode(local.policy).acls : acl.src == ["group:operators"]]),
+      alltrue([for acl in jsondecode(local.policy).acls : acl.proto == "tcp"]),
       alltrue(flatten([for acl in jsondecode(local.policy).acls : [for dst in acl.dst : endswith(dst, ":443")]])),
     ])
     error_message = "The ACL must hold one rule from group:operators to port 443 only."
@@ -186,6 +187,10 @@ run "config_points_to_policy" {
     condition = alltrue([
       strcontains(local.config, "path: /etc/headscale/policy.hujson"),
       strcontains(local.config, "extra_records_path: /etc/headscale/extra-records.json"),
+      !strcontains(local.config, "controlplane.tailscale.com"),
+      strcontains(local.config, "urls: []"),
+      strcontains(local.config, "auto_update_enabled: false"),
+      strcontains(local.config, "automatically_add_embedded_derp_region: true"),
     ])
     error_message = "The config must load the policy file and the extra records file."
   }
@@ -212,4 +217,34 @@ run "routed_env_needs_key" {
   }
 
   expect_failures = [terraform_data.headscale_files]
+}
+
+run "empty_key_is_refused" {
+  command = plan
+
+  variables {
+    router_auth_keys = { dev = "" }
+  }
+
+  expect_failures = [var.router_auth_keys]
+}
+
+run "no_routed_env_denies_all" {
+  command = plan
+
+  variables {
+    router_auth_keys = {}
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = false }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      strcontains(local.policy, "\"acls\":[]"),
+      length(jsondecode(local.policy).autoApprovers.routes) == 0,
+    ])
+    error_message = "Without a routed environment the policy must hold an empty acls list, which denies all."
+  }
 }

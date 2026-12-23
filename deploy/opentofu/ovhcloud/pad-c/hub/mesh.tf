@@ -137,8 +137,8 @@ resource "ovh_cloud_instance" "headscale" {
   service_name       = var.hub_service_name
   region             = var.hub_region
   name               = "srdp-hhs-headscale"
-  flavor_id          = local.headscale_flavor_ids[0]
-  image_id           = local.headscale_image_ids[0]
+  flavor_id          = try(local.headscale_flavor_ids[0], null)
+  image_id           = try(local.headscale_image_ids[0], null)
   ssh_key_name       = ovh_cloud_ssh_key.operator.name
   security_group_ids = [ovh_cloud_security_group.headscale.id]
   user_data          = base64encode(local.cloud_init)
@@ -148,7 +148,8 @@ resource "ovh_cloud_instance" "headscale" {
   }]
 
   lifecycle {
-    ignore_changes = [user_data, image_id, ssh_key_name]
+    prevent_destroy = true
+    ignore_changes  = [user_data, image_id, ssh_key_name]
 
     precondition {
       condition     = length(local.headscale_image_ids) > 0 && length(local.headscale_flavor_ids) > 0

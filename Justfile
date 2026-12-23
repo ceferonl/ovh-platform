@@ -475,25 +475,27 @@ padc-mesh-key env:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
-	case "{{ env }}" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
+	env={{quote(env)}}
+	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
 	cfg="$HOME/.config/srdp-hhs"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
-	f="$cfg/ovhcloud-padc-router-{{ env }}.key"
+	f="$cfg/ovhcloud-padc-router-$env.key"
 	hub=deploy/opentofu/ovhcloud/pad-c/hub
 	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
 	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
-	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags tag:router-{{ env }} -o json | jq -er .key)"
-	printf 'ROUTER_%s_AUTH_KEY=%s\n' "$(echo "{{ env }}" | tr a-z A-Z)" "$key" > "$f.new" && mv "$f.new" "$f"
+	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:router-$env" -o json | jq -er .key)"
+	printf 'ROUTER_%s_AUTH_KEY=%s\n' "$(echo "$env" | tr a-z A-Z)" "$key" > "$f.new" && mv "$f.new" "$f"
 	echo "key written to $f"
 	just padc-hub-plan
-	just padc-hub-apply
+	echo "review the plan, then run: just padc-hub-apply"
 
 # Pad C hub (#125): prove the mesh from a private userspace tailscaled, so the tailnet of this host stays untouched
 padc-mesh-probe env:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
-	case "{{ env }}" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
+	env={{quote(env)}}
+	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
 	cfg="$HOME/.config/srdp-hhs"
 	hub=deploy/opentofu/ovhcloud/pad-c/hub
 	tmp="$(mktemp -d)"
@@ -506,7 +508,7 @@ padc-mesh-probe env:
 		set +e
 		if [ -n "$tsd_pid" ]; then kill "$tsd_pid" 2>/dev/null; fi
 		if [ -n "$ip" ]; then
-			node_id="$(hub_ssh sudo headscale nodes list -o json 2>/dev/null | jq -r '[.[] | select(.name == "probe-{{ env }}")][0].id // empty')"
+			node_id="$(hub_ssh sudo headscale nodes list -o json 2>/dev/null | jq -r --arg n "probe-$env" '[.[] | select(.name == $n)][0].id // empty')"
 			if [ -n "$node_id" ]; then hub_ssh sudo headscale nodes delete --identifier "$node_id" --force; fi
 			if [ -n "$user_id" ]; then hub_ssh sudo headscale users destroy --identifier "$user_id" --force; fi
 		fi
@@ -530,15 +532,37 @@ padc-mesh-probe env:
 	tailscaled --tun=userspace-networking --statedir="$tmp/state" --socket="$sock" --socks5-server="$proxy" --port=0 >"$tmp/tailscaled.log" 2>&1 &
 	tsd_pid=$!
 	for _ in $(seq 1 30); do [ -S "$sock" ] && break; sleep 1; done
-	tailscale --socket="$sock" up --login-server="$login_server" --auth-key=file:"$tmp/auth.key" --accept-routes --hostname=probe-{{ env }} --timeout=60s
-	router_ip="$(just _padc-tofu {{ env }} PLAN output -raw mesh_router_private_ip)"
-	just _padc-tofu {{ env }} PLAN output -raw kubeconfig > "$tmp/kubeconfig"
+	tailscale --socket="$sock" up --login-server="$login_server" --auth-key=file:"$tmp/auth.key" --accept-routes --hostname="probe-$env" --timeout=60s
+	router_ip="$(just _padc-tofu "$env" PLAN output -raw mesh_router_private_ip)"
+	just _padc-tofu "$env" PLAN output -raw kubeconfig > "$tmp/kubeconfig"
 	export KUBECONFIG="$tmp/kubeconfig"
 	cluster="$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')"
 	server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
 	kubectl config set-cluster "$cluster" --proxy-url=socks5://localhost:1055 >/dev/null
-	mesh_ip="$(hub_ssh sudo headscale nodes list -o json | jq -er '[.[] | select((.tags // []) | index("tag:router-{{ env }}"))][0].ip_addresses | map(select(contains("."))) | first')"
+	mesh_ip="$(hub_ssh sudo headscale nodes list -o json | jq -er --arg tag "tag:router-$env" '[.[] | select((.tags // []) | index($tag))][0].ip_addresses | map(select(contains("."))) | first')"
 	status=0
+	# A userspace tailscaled sends every destination outside the tailnet through the host dialer, so this check proves the API is closed without the mesh.
+	echo "== 0. API without the mesh and the router routes in the tailnet"
+	if curl -sk --noproxy '*' --max-time 10 "$server/version" >/dev/null 2>&1; then
+		echo "API reachable without the mesh: break-glass still open" >&2
+		exit 1
+	fi
+	echo "API unreachable without the mesh (expected)"
+	subnet="$(just _padc-tofu "$env" PLAN output -raw subnet_cidr)"
+	api_host="${server#https://}"
+	api_host="${api_host%%/*}"
+	api_host="${api_host%%:*}"
+	api_ip="$(getent ahostsv4 "$api_host" | awk 'NR == 1 {print $1}')"
+	route_ok=no
+	for _ in $(seq 1 15); do
+		if tailscale --socket="$sock" status --json | jq -e --arg tag "tag:router-$env" --arg subnet "$subnet" --arg api "$api_ip/32" '[.Peer[] | select((.Tags // []) | index($tag)) | select((.PrimaryRoutes // []) | (index($subnet) != null and index($api) != null))] | length > 0' >/dev/null; then route_ok=yes; break; fi
+		sleep 2
+	done
+	if [ "$route_ok" != yes ]; then
+		echo "no peer tag:router-$env with PrimaryRoutes $subnet and $api_ip/32: the router did not join or its routes are not approved" >&2
+		exit 1
+	fi
+	echo "router peer holds $subnet and $api_ip/32 (expected)"
 	echo "== 1. kubectl get nodes -o wide through the mesh"
 	kubectl get nodes -o wide || status=1
 	echo "== 2. API /version through the mesh"
@@ -557,11 +581,9 @@ padc-mesh-probe env:
 		if grep -q 'SOCKS5 connect to .* failed' <<<"$out"; then dial_socks_reply=yes; fi
 	}
 	# Control: port 443 on the API host is allowed by the ACL, so the negative checks below mean something.
-	api_host="${server#https://}"
-	api_host="${api_host%%/*}"
 	dial "$api_host" 443
 	if [ "$dial_granted" != yes ]; then
-		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing" >&2
+		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe@ is in TF_VAR_operators, so the ACL admits the probe user." >&2
 		exit 1
 	fi
 	echo "control: $api_host:443 granted (expected)"
