@@ -601,8 +601,10 @@ They come back after the next `just padc-apply <env>`.
 A full plan can show any object as deleted and created again, such as the bucket `ovh_cloud_storage_object_bucket.ducklake` or the S3 key `ducklake_writer`.
 The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
 An apply of such a plan tries to create the object again.
-So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>` and `just padc-hub-apply` stop with an error that names the object.
+So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>`, `just padc-hub-apply`, `just padc-access <env>`, `just padc-bootstrap <env>` and `just prod-bootstrap` stop with an error that names the object.
+An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports `padc-run: the plan of <env> creates an object that is already in the state, or deletes protected storage (#261).`
 Run the recipe again, because the next plan usually has no such change.
+For Atlantis, comment `atlantis plan` and then `atlantis apply`.
 Never run `tofu apply` without the recipe.
 
 **Recover a falsely deleted object.**
@@ -615,6 +617,9 @@ Do these steps. They are not tested live.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
+   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
+   - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
+   - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
    For the hub, run `just padc-hub-plan` before each new `just padc-hub-apply`, because the saved hub plan is stale after `state rm`.
 
