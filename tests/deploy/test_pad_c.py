@@ -59,6 +59,13 @@ def test_network_rejects_overlap() -> None:
     assert re.search(r"\b3 passed\b", result.stdout)
 
 
+def test_mesh_router_checks_inputs() -> None:
+    """A default route, no routes, a bare tag and a public interface fail."""
+    result = run_module_tests("mesh-router")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b6 passed\b", result.stdout)
+
+
 @pytest.mark.parametrize("env", ENVS)
 def test_envs_validate(env: str) -> None:
     """Each root initialises without backend and validates."""
