@@ -222,7 +222,12 @@ def _register_tables(client: OpenMetadataClient, service: str, database: str, re
         client.call("PUT", "/api/v1/tables", request.model_dump(by_alias=True))
 
 
-def _ducklake_columns() -> list[SourceColumn]:
+def ducklake_columns() -> list[SourceColumn]:
+    """Read the column of every table that exists in DuckLake.
+
+    Returns:
+        One entry per column, from ``information_schema.columns`` of the DuckLake catalog.
+    """
     with setup_ducklake(DuckLakeSettings()) as conn:
         rows = conn.execute(COLUMNS_QUERY.format(where=DUCKLAKE_WHERE)).fetchall()
     return [SourceColumn(schema_name=r[0], table_name=r[1], column_name=r[2], data_type=r[3]) for r in rows]
@@ -264,7 +269,7 @@ def _run() -> list[str]:
     client = OpenMetadataClient(base_url, ensure_admin_password(base_url, password))
     _register_services(client)
     client.call("PUT", "/api/v1/system/settings", OPEN_LINEAGE_SETTINGS)
-    ducklake = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, _ducklake_columns())
+    ducklake = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_columns())
     _register_tables(client, DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake)
     source = table_requests(SOURCE_SERVICE, SOURCE_DATABASE, _source_columns())
     _register_tables(client, SOURCE_SERVICE, SOURCE_DATABASE, source)

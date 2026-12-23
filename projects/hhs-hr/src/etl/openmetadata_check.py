@@ -2,6 +2,7 @@
 """Check that OpenMetadata holds every hhs-hr table and the upstream lineage of the platinum table.
 
 Run with ``python -m etl.openmetadata_check``. Exit code 1 means a table or the lineage is missing.
+An asset table that does not exist in DuckLake is not expected: the check writes an info line for it and does not fail.
 """
 
 import importlib
@@ -22,7 +23,15 @@ from etl.openmetadata import (
     credentials,
     login,
 )
-from etl.openmetadata_setup import DUCKLAKE_SERVICE, SOURCE_DATABASE, SOURCE_SCHEMA, SOURCE_SERVICE
+from etl.openmetadata_setup import (
+    DUCKLAKE_DATABASE,
+    DUCKLAKE_SERVICE,
+    SOURCE_DATABASE,
+    SOURCE_SCHEMA,
+    SOURCE_SERVICE,
+    ducklake_columns,
+    table_requests,
+)
 from seed.source import TABLES
 from srdp.io.ducklake import asset_key_path_to_table_ref
 
@@ -69,6 +78,20 @@ def expected_tables(asset_keys: Iterable[dg.AssetKey], ods_keys: Collection[dg.A
         f"{DUCKLAKE_SERVICE}.{asset_key_path_to_table_ref(list(key.path))}" for key in asset_keys if key not in ods_keys
     }
     return tables | {f"{SOURCE_SERVICE}.{SOURCE_DATABASE}.{SOURCE_SCHEMA}.{table}" for table in TABLES}
+
+
+def split_absent(expected: set[str], ducklake_tables: set[str]) -> tuple[set[str], set[str]]:
+    """Split the expected tables into those to check and the DuckLake tables that do not exist.
+
+    Args:
+        expected: The expected table FQNs.
+        ducklake_tables: The FQNs of the tables that exist in DuckLake.
+
+    Returns:
+        The tables to check and the DuckLake tables that are absent. A source table is always checked.
+    """
+    absent = {fqn for fqn in expected if fqn.startswith(f"{DUCKLAKE_SERVICE}.") and fqn not in ducklake_tables}
+    return expected - absent, absent
 
 
 def missing_lines(expected: set[str], state: CatalogState) -> list[str]:
@@ -120,7 +143,11 @@ def fetch_state(client: OpenMetadataClient, expected: set[str]) -> CatalogState:
 
 
 def main() -> None:
-    """Query OpenMetadata, write the counts and exit 1 when a table or the lineage is missing."""
+    """Query OpenMetadata and write the counts.
+
+    Writes ``not in DuckLake: <fqn>`` for an asset table that does not exist in DuckLake.
+    Exits 1 when an existing table or the lineage is missing.
+    """
     settings = OpenMetadataSettings()
     defs = importlib.import_module("etl.definitions").defs
     assets = [asset for asset in defs.assets or [] if isinstance(asset, dg.AssetsDefinition)]
@@ -128,14 +155,18 @@ def main() -> None:
     try:
         base_url, password = credentials(settings)
         client = OpenMetadataClient(base_url, login(base_url, ADMIN_EMAIL, password))
-        state = fetch_state(client, expected)
+        ducklake = {r.fqn for r in table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_columns())}
+        checked, absent = split_absent(expected, ducklake)
+        state = fetch_state(client, checked)
     except (OSError, OpenMetadataError) as err:
         logger.exception("OpenMetadata check failed")
         raise SystemExit(1) from err
-    lines = missing_lines(expected, state)
+    lines = missing_lines(checked, state)
     sys.stdout.write(f"version: {state.version}\n")
-    sys.stdout.write(f"tables found: {len(expected & state.tables)} of {len(expected)}\n")
+    sys.stdout.write(f"tables found: {len(checked & state.tables)} of {len(checked)}\n")
     sys.stdout.write(f"platinum upstream edges: {state.platinum_upstream_edges}\n")
+    for fqn in sorted(absent):
+        sys.stdout.write(f"not in DuckLake: {fqn}\n")
     for line in lines:
         sys.stdout.write(f"MISSING: {line}\n")
     if lines:

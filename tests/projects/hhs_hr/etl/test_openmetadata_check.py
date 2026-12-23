@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Tests for the smoke test of the OpenMetadata catalog and lineage."""
 
+import importlib
+
 import dagster as dg
 import pytest
 from pydantic import JsonValue
@@ -16,7 +18,10 @@ from etl.openmetadata_check import (
     fetch_state,
     main,
     missing_lines,
+    split_absent,
 )
+from etl.openmetadata_setup import SourceColumn
+from srdp.io.ducklake import asset_key_path_to_table_ref
 
 SOURCE_TABLES = {
     "hr_source.hr.public.organisation_unit",
@@ -106,10 +111,30 @@ def test_fetch_state_raises_on_other_http_error():
         fetch_state(Broken(set(), {}), {PLATINUM_FQN})
 
 
-def _env(monkeypatch):
+def _env(monkeypatch, ducklake_tables=None):
     monkeypatch.setenv("OPENMETADATA_URL", "http://om.invalid:8585")
     monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "pw")
     monkeypatch.setattr(openmetadata_check, "login", lambda *_: "t")
+    columns = [
+        SourceColumn(schema_name=schema, table_name=table, column_name="id", data_type="integer")
+        for schema, table in (ducklake_tables if ducklake_tables is not None else _all_ducklake_tables())
+    ]
+    monkeypatch.setattr(openmetadata_check, "ducklake_columns", lambda: columns)
+
+
+def _all_ducklake_tables() -> list[tuple[str, str]]:
+    keys = importlib.import_module("etl.definitions").defs.resolve_asset_graph().get_all_asset_keys()
+    refs = [asset_key_path_to_table_ref(list(key.path)).split(".")[1:] for key in keys]
+    return [(schema, table) for schema, table in refs]
+
+
+def test_split_absent_keeps_source_tables():
+    """A source table stays checked, a DuckLake table that is not in DuckLake is absent."""
+    source = "hr_source.hr.public.employee"
+    present = "srdp_ducklake.ducklake.gold.hr_employee"
+    gone = "srdp_ducklake.ducklake.bronze.hr_cdc_employee"
+    checked, absent = split_absent({source, present, gone}, {present})
+    assert (checked, absent) == ({source, present}, {gone})
 
 
 def test_main_exits_1_on_missing(monkeypatch, capsys, minimal_env):
@@ -136,6 +161,22 @@ def test_main_passes_on_complete(monkeypatch, capsys, minimal_env):
     monkeypatch.setattr(openmetadata_check, "fetch_state", complete)
     main()
     assert "platinum upstream edges: 1" in capsys.readouterr().out
+
+
+def test_main_reports_absent_without_failing(monkeypatch, capsys, minimal_env):
+    """A table that is not in DuckLake gets an info line and no MISSING line."""
+    tables = _all_ducklake_tables()
+    gone = tables[0]
+    _env(monkeypatch, tables[1:])
+
+    def complete(_client: OpenMetadataClient, expected: set[str]) -> CatalogState:
+        return CatalogState(version="2.1.2", tables=expected, platinum_upstream_edges=1)
+
+    monkeypatch.setattr(openmetadata_check, "fetch_state", complete)
+    main()
+    out = capsys.readouterr().out
+    assert f"not in DuckLake: srdp_ducklake.ducklake.{gone[0]}.{gone[1]}" in out
+    assert "MISSING:" not in out
 
 
 def test_main_exits_1_on_error(monkeypatch, minimal_env):
