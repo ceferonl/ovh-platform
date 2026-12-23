@@ -25,3 +25,8 @@ output "mesh_login_server" {
   description = "Headscale URL for tailscale up --login-server and for mesh_login_server in envs/<env>."
   value       = "https://${local.mesh_hostname}"
 }
+
+output "atlantis_public_ips" {
+  description = "Public IPv4 address per Atlantis server. Set them as TF_VAR_atlantis_cidr in each environment."
+  value       = local.atlantis_public_ips
+}

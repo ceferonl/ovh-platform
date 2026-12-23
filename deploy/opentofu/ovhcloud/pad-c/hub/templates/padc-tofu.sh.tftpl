@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Runs tofu for one environment with the keys of one account. Atlantis calls it as
+# padc-tofu <env> <ACCOUNT> <tofu arguments>, in the project directory.
+set -eu
+umask 077
+if [ "$#" -lt 3 ]; then
+  echo "usage: padc-tofu <dev|stage|prod> <PLAN|APPLY> <tofu arguments>" >&2
+  exit 2
+fi
+env="$1"
+account="$2"
+shift 2
+case "$env" in
+  dev|stage|prod) ;;
+  *) echo "padc-tofu: environment must be dev, stage or prod" >&2; exit 2 ;;
+esac
+case "$account" in
+  PLAN|APPLY) ;;
+  *) echo "padc-tofu: account must be PLAN or APPLY" >&2; exit 2 ;;
+esac
+if [ "$${REPO_REL_DIR:-}" != "deploy/opentofu/ovhcloud/pad-c/envs/$env" ]; then
+  echo "padc-tofu: project directory does not match environment $env" >&2
+  exit 2
+fi
+secrets="${env_dir}/$env.secrets"
+backend="${env_dir}/$env-backend.hcl"
+set -a
+. "$secrets"
+set +a
+case "$account" in
+  PLAN)
+    key_id="$${OVH_PLAN_CLIENT_ID:?OVH_PLAN_CLIENT_ID missing in $secrets}"
+    key_secret="$${OVH_PLAN_CLIENT_SECRET:?OVH_PLAN_CLIENT_SECRET missing in $secrets}"
+    s3_id="$${PADC_PLAN_S3_ACCESS_KEY_ID:?PADC_PLAN_S3_ACCESS_KEY_ID missing in $secrets}"
+    s3_secret="$${PADC_PLAN_S3_SECRET_ACCESS_KEY:?PADC_PLAN_S3_SECRET_ACCESS_KEY missing in $secrets}"
+    ;;
+  APPLY)
+    key_id="$${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets}"
+    key_secret="$${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets}"
+    s3_id="$${PADC_APPLY_S3_ACCESS_KEY_ID:?PADC_APPLY_S3_ACCESS_KEY_ID missing in $secrets}"
+    s3_secret="$${PADC_APPLY_S3_SECRET_ACCESS_KEY:?PADC_APPLY_S3_SECRET_ACCESS_KEY missing in $secrets}"
+    ;;
+esac
+export OVH_ENDPOINT=ovh-eu
+export OVH_CLIENT_ID="$key_id" OVH_CLIENT_SECRET="$key_secret"
+export AWS_ACCESS_KEY_ID="$s3_id" AWS_SECRET_ACCESS_KEY="$s3_secret"
+unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+${tofu_bin} init -input=false -backend-config="$backend" >&2
+exec ${tofu_bin} "$@"

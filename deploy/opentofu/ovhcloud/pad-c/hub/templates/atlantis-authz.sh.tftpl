@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Atlantis team_authz command for ${command}. Prints pass for an allowed user.
+# A pattern is quoted, or [bot] would be a glob that matches one character.
+case "$USER_NAME" in
+%{ for user in users ~}
+  ${jsonencode(user)})
+    echo pass
+    exit 0
+    ;;
+%{ endfor ~}
+  *)
+    echo "user $USER_NAME may not run atlantis commands"
+    exit 0
+    ;;
+esac

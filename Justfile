@@ -1143,12 +1143,12 @@ padc-down env:
 	just _padc-destroy "$env"
 
 # Owner recipe of padc-down: destroy pad-c/envs/<env>.
-# TODO(#133): run tofu destroy through Atlantis.
+# TODO(#237): run tofu destroy through Atlantis.
 _padc-destroy env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	{{_padc_prelude}}
-	echo "tofu destroy of $env comes with #133. The cluster, the gateway and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
+	echo "tofu destroy of $env comes with #237. The cluster, the gateway and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
 	exit 1
 
 # Provision the OVHcloud cluster with OpenTofu
