@@ -78,6 +78,21 @@ output "ducklake_reader_secret_access_key" {
   sensitive   = true
 }
 
+output "mesh_routes" {
+  description = "CIDRs that the mesh router advertises, empty without mesh_router."
+  value       = local.mesh_routes
+}
+
+output "ops_lb_ip" {
+  description = "Fixed IPv4 address of the private operations load balancer."
+  value       = local.ops_lb_ip
+}
+
+output "mesh_router_private_ip" {
+  description = "Private IPv4 address of the mesh router, null without mesh_router."
+  value       = one(module.mesh_router[*].private_ip)
+}
+
 output "postgres_host" {
   description = "Private host of the managed PostgreSQL, for the external Postgres values."
   value       = module.postgres.host
