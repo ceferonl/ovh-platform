@@ -519,9 +519,18 @@ just prod-use-kubeconfig
 just prod-traefik-only
 just prod-get-values                    # note the LOAD_BALANCER_IP
 # → Update values-prod.yaml with LB IP in domain fields
+# → For the HHs layer: set setup.image.tag in values-prod.yaml to the HHs release tag
 just prod-auth-only
 # → Create the Zitadel app and store its client in the srdp-oauth2-proxy Secret (step D)
 just prod-full
+
+# 5. HHs layer on path B (instead of just prod-full)
+just prod-full-hhs <version>
+just prod-hhs
+KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml \
+  uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp <LB_IP>.nip.io
+just prod-hhs-chain
+just prod-hhs-oeapi-check
 ```
 
 ## Verifying published images
@@ -623,8 +632,15 @@ The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
 With `api.oeapi.enabled`, `/persons` and `/organisations` skip the login, as [Who Can Sign In](security.md#who-can-sign-in) describes.
 It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
 The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
-Do not combine the layer with `values-prod.example.yaml`, because that file uses a replicated database with the host `db-postgresql-primary` and its own list of user deployments.
-Pad C adds an HHs layer for production.
+Do not load `values-hhs.yaml` with `values-prod.example.yaml` without the path B overlay.
+The example file uses a replicated database with the host `db-postgresql-primary`.
+It also has its own list of user deployments.
+On the OVHcloud cluster of path B, load `values-ovhcloud-hhs.yaml` after `values-hhs.yaml`.
+The overlay sets the host `db-postgresql-primary` for the code locations and keeps DuckLake in the bucket, without the `ducklake-data` volume.
+The overlay repeats the `cbs-example` item of `values-prod.example.yaml`, because Helm replaces lists.
+A custom `cbs-example` item in `values-prod.yaml` therefore has no effect.
+Keep `cbs-example` as the first item.
+Pad C adds an HHs layer for its own environments.
 The file is part of the chart package.
 Pull the chart of the release to get the file that matches it, then add the file with `-f`:
 
@@ -645,6 +661,34 @@ Without the ConfigMap, the API pod does not start.
 
 The release pins the tag of `hhs-hr` in the chart with `scripts/hhs_release.py pin-chart`.
 The tag then follows the HHs version.
+
+### Run the HHs layer on path B
+
+Four recipes run the HHs layer on the OVHcloud cluster of path B.
+The Job `srdp-setup` runs at `just prod-auth-only`, before the four recipes.
+The Job uses the image `srdp-hhs-setup`.
+Follow these steps in order.
+
+1. Set `setup.image.tag` in `values-prod.yaml` to the HHs release tag, for example `0.1.0-rc.6`.
+   Do this before `just prod-auth-only`.
+   The tag defaults to the SRDP version, which has no HHs setup image.
+2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
+3. Run `just prod-full-hhs <version>`.
+   The recipe installs the released chart with `values-prod.yaml`, `values-hhs.yaml` and `values-ovhcloud-hhs.yaml`.
+4. Run `just prod-hhs`.
+   The recipe creates the HHs project, the roles and the service accounts in Zitadel, and the ConfigMap `srdp-hhs-oeapi`.
+5. Run the command `oidc-kind` of `src/srdp/setup/local_secrets.py` again, as step D of section 7 shows.
+   This adds the redirect URIs of the apps `api`, `dagster`, `duckdb`, `marimo`, `marquez` and `streamlit`, which login needs.
+6. Run `just prod-hhs-chain`.
+   The recipe starts the job `hhs_hr_chain_job` and waits for its result.
+7. Run `just prod-hhs-oeapi-check`.
+   The recipe prints the status code of the OEAPI for three calls.
+   A call without a token returns `401`, a call without the role returns `403`, and a call with the role returns `200`.
+
+Until `just prod-hhs` runs, the `api` pod stays in `CreateContainerConfigError`, because the ConfigMap `srdp-hhs-oeapi` does not exist yet.
+This state is expected.
+The API restarts when the recipe creates the ConfigMap.
+The recipe `prod-hhs` writes the service accounts to `~/.config/srdp-hhs/ovhcloud/zitadel-service-accounts-kind.secrets`.
 
 To run the HHs layer in kind, run `just local-deploy-hhs`.
 The recipe loads the HHs images, deploys the chart with `values-hhs.yaml` and `values-local-hhs.yaml`, and runs `just local-hhs`.

@@ -1191,6 +1191,67 @@ prod-full:
 		export KUBECONFIG="{{kubeconfig}}"; \
 		helm upgrade srdp srdp-chart --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml {{registry_args}}
 
+# Deploy the released chart with the HHs layers, the pinned HHs tags come from the package
+prod-full-hhs version:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cd deploy/kubernetes
+	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
+	export KUBECONFIG="{{kubeconfig}}"
+	tmp="$(mktemp -d)"
+	trap 'rm -rf "$tmp"' EXIT
+	helm pull oci://{{hhs_registry}}/charts/srdp-chart --version {{version}} --untar --untardir "$tmp"
+	helm upgrade srdp "$tmp/srdp-chart" --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml -f "$tmp/srdp-chart/values-hhs.yaml" -f "$tmp/srdp-chart/values-ovhcloud-hhs.yaml" {{registry_args}}
+
+# Set the HHs project, roles and service accounts in Zitadel and the project ID ConfigMap on the OVHcloud cluster
+prod-hhs secrets_dir="~/.config/srdp-hhs/ovhcloud":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
+	export KUBECONFIG="{{kubeconfig}}"
+	dir={{quote(secrets_dir)}}
+	dir="${dir/#\~/$HOME}"
+	mkdir -p -m 700 "$dir"
+	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -r .global.domain)"
+	uv run --no-project python src/srdp/setup/local_secrets.py hhs-kind {{namespace}} "$domain" "$dir"
+
+# Start the HHs chain job in the HHs code location and wait for its result
+prod-hhs-chain:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
+	export KUBECONFIG="{{kubeconfig}}"
+	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hhs-hr -c dagster-user-deployments -- python -c "import os; os.environ['HHS_CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; from etl.uc3_stack import main; main(['chain'])"
+
+# Check the OEAPI of the HHs API without token, without role and with role, and print the status codes only
+prod-hhs-oeapi-check secrets_dir="~/.config/srdp-hhs/ovhcloud":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
+	export KUBECONFIG="{{kubeconfig}}"
+	dir={{quote(secrets_dir)}}
+	dir="${dir/#\~/$HOME}"
+	accounts="$dir/zitadel-service-accounts-kind.secrets"
+	value() { grep -m1 "^$1=" "$accounts" | cut -d= -f2-; }
+	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -r .global.domain)"
+	project_id="$(kubectl -n {{namespace}} get configmap srdp-hhs-oeapi -o jsonpath='{.data.project-id}')"
+	scope="openid urn:zitadel:iam:org:project:id:$project_id:aud urn:zitadel:iam:org:projects:roles"
+	fetch_token() {
+		curl -s --config <(printf 'user = "%s:%s"\n' "$(value "CLIENT_ID_$1")" "$(value "CLIENT_SECRET_$1")") "https://auth.$domain/oauth/v2/token" -d grant_type=client_credentials --data-urlencode "scope=$scope" | jq -r .access_token
+	}
+	status() {
+		if [ -z "$1" ]; then
+			curl -s -o /dev/null -w '%{http_code}' "https://api.$domain/persons"
+		else
+			curl -s -o /dev/null -w '%{http_code}' --config <(printf 'header = "Authorization: Bearer %s"\n' "$1") "https://api.$domain/persons"
+		fi
+	}
+	code_none="$(status "")"
+	code_norole="$(status "$(fetch_token NO_ROLE)")"
+	code_role="$(status "$(fetch_token WITH_ROLE)")"
+	echo "no-token=$code_none no-role=$code_norole with-role=$code_role"
+	[ "$code_none $code_norole $code_role" = "401 403 200" ]
+
 # Uninstall the production Helm release and release the LoadBalancer
 prod-uninstall:
 	cd deploy/kubernetes && \

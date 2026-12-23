@@ -200,6 +200,15 @@ def test_chart_is_pinned_before_package() -> None:
     assert 'values-hhs.yaml "$VERSION"' in steps[pin]["run"]
 
 
+def test_workflow_pins_ovhcloud_overlay() -> None:
+    """The chart job pins values-hhs.yaml and values-ovhcloud-hhs.yaml before helm package."""
+    steps = workflow()["jobs"]["chart"]["steps"]
+    package = next(i for i, s in enumerate(steps) if "helm package" in s.get("run", ""))
+    before = "\n".join(s.get("run", "") for s in steps[:package])
+    for name in ("values-hhs.yaml", "values-ovhcloud-hhs.yaml"):
+        assert f'pin-chart deploy/kubernetes/srdp-chart/{name} "$VERSION"' in before
+
+
 def test_verify_pulls_without_login() -> None:
     """Verify has no login and inspects every ref with --no-creds."""
     verify = workflow()["jobs"]["verify"]
