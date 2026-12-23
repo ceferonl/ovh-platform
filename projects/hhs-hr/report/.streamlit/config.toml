@@ -1,0 +1,10 @@
+# The only place with colours of the HR report dashboard.
+[theme]
+base = "light"
+primaryColor = "#3d6a8a"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f4f6"
+textColor = "#1f2933"
+
+[browser]
+gatherUsageStats = false
