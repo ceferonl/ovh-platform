@@ -32,7 +32,7 @@ Deze keuzes staan in de issuecomment van 2026-12-22, en deze spec heropent ze ni
 - Controles op een verwijderde leidinggevende of een verwijderde bovenliggende eenheid (§4.4).
 - Fysiek verwijderen van persoonsgegevens uit de historie.
 - Incrementeel bijwerken van Silver of Gold, en streaming.
-- Wijzigingen aan Debezium, Kafka, de Compose-bestanden of Kubernetes.
+- Wijzigingen aan Debezium, Kafka, de Compose-bestanden of Kubernetes. Alleen het commentaar in `deploy/docker/docker-compose.pad-d.yml:174-175` verandert, omdat een Kafka-storing in pad D voortaan de ketenjob stopt (§4.1). *(eigen keuze na spec-review, r1-f8)*
 - De platen en teksten van de ontsluitingslaag. Dat is #157.
 
 ## 2. Wat er nu is
@@ -118,7 +118,7 @@ De pure functie `change_versions(changes, key)` zet de events om in versies die 
 1. Houd één rij per `(_kafka_partition, _kafka_offset)`.
 2. Sorteer per sleutel op `CHANGE_ORDER` (`cdc.py:37`).
 3. Bereken `changed_at` uit `_cdc_ts_ms`, strikt oplopend per sleutel (§5.1).
-4. Zet op elke rij `deleted_at`, het tijdstip van de eerste DELETE erna, of `null`.
+4. Zet op elke rij `deleted_at`, de `changed_at` uit stap 3 van de eerste DELETE erna, of `null`. *(eigen keuze na spec-review, r1-f3)*
 5. Laat de DELETE-rijen weg.
 6. Bewaar de bronwaarde van `mutatiedatum` in `source_mutatiedatum`, en zet `changed_at` in `mutatiedatum`.
 
@@ -155,14 +155,18 @@ Een pure functie `link_employments` bevat de regels, in deze volgorde.
 | `organisation_deleted` | de eenheid nu verwijderd is |
 | `cost_centre_unknown` | een gevulde kostenplaats op dat tijdstip bij geen eenheid hoort |
 
+Een medewerker of eenheid is nu verwijderd als haar laatste geldige Silver-versie een gevulde `deleted_at` heeft. *(eigen keuze na spec-review, r1-f4)*
+
 `organisation_not_department` en `cost_centre_unknown` houden de betekenis van #74, met de intervallen van `silver.py:331-341`.
 Die intervallen negeren `deleted_at`, want de regels met `_deleted` toetsen het bestaan.
+`link_employments` laat daarom de kolom `deleted_at` van de eenheden weg voordat hij `add_validity` aanroept, want `add_validity` sluit af op die kolom als zij bestaat (§4.5). *(eigen keuze na spec-review, r1-f2)*
 Zo wordt een contract dat tijdens een gat in de bron binnenkwam, alsnog geldig als de eenheid terugkomt.
 `cost_centre_unknown` gaat mee omdat het ook een verwijzing naar een andere tabel is, en omdat pad D anders een controle van pad A verliest.
 
 **Verwijzing later verwijderd.**
 Een contractversie die van vóór de DELETE van haar medewerker of eenheid is, blijft als historie in Gold.
 Haar `deleted_at` wordt het vroegste van haar eigen DELETE en die van haar verwijzingen, dus Gold sluit haar af.
+De verwijzingen zijn hier de medewerker en de eenheid, en de eenheid achter de kostenplaats telt niet mee. *(eigen keuze na spec-review, r1-f4)*
 Tegelijk staat het contract in quarantaine met `person_deleted` of `organisation_deleted`, omdat de bron het nog steeds levert.
 Een contractversie van na die DELETE komt helemaal niet in Gold.
 
@@ -179,6 +183,7 @@ Een medewerker met alleen afgekeurde contracten blijft in Gold, zonder primaire 
 
 De rijen van `silver.hr_employment_unlinked` hebben dezelfde vorm als `silver.hr_employment_rejected`: de bronrij met `rejection_rule` en `superseded`.
 `superseded` is waar als de sleutel een latere versie heeft of als de contractversie zelf verwijderd is.
+Een latere versie telt over alle rijen die `change_versions` uit `bronze.hr_cdc_contract` maakt, dus ook over versies die Silver afkeurde. *(eigen keuze na spec-review, r1-f5)*
 
 ### 4.4 Controles die in Silver blijven
 
@@ -214,6 +219,9 @@ Deze kolom is nu het maximum van de wijzigingstijden van de persoon en zijn cont
 Een verwijderd contract verandert de fte van de persoon, maar verhoogt dat maximum niet (gemeten).
 De builder neemt daarom ook `valid_to` van de contractversies mee in het maximum.
 In pad A verandert dat niets, want daar is elke gevulde `valid_to` de `modified_at` van een latere versie van hetzelfde contract (`silver.py:106-107`).
+Die gelijkheid geldt zolang een contract bij dezelfde medewerker blijft, want `valid_to` volgt per contract en het maximum per medewerker. *(eigen keuze na spec-review, r1-f6)*
+Verhuist een contract in pad A naar een andere medewerker, dan telt de vorige medewerker het tijdstip van die verhuizing mee, omdat hij een contract verloor.
+De bron van de demo doet dat niet, want elk contractnummer begint met het nummer van zijn medewerker.
 De meting op de seed is daarvoor geen bewijs, omdat de seed één versie per contract heeft.
 Een eigen test met meer versies dekt deze gelijkheid (§8).
 
@@ -330,7 +338,9 @@ Beide commando's geven een `SourceStateError` als de medewerker niet in de verwa
 - Stap 2 verwacht precies twee versies van een contract (`e2e/test_demo.py:182-184`). In pad D staat er ook historie van vóór de reset. De test selecteert voortaan versies zonder einde of met een einde na het begin van de stap.
 - Stap 3 en 4 kijken alleen naar actuele Gold-rijen (`e2e/test_demo.py:212-213`, `:227-232`), om dezelfde reden.
 - Na elk seed-commando wacht het script in pad D tot de som van de eindoffsets van de drie topics is gestegen en drie seconden stil staat, met een maximum van zestig seconden. Zo wint de run niet van Debezium.
+- Het script herkent pad D aan het asset `bronze/hr_cdc_employee` in de code location, via GraphQL. Het leest de eindoffsets in de service `dagster-code-hhs`, met de `HR_CDC_*`-instellingen van die service. Het leest de beginstand vóór het seed-commando. Stijgt de som binnen zestig seconden niet, dan faalt de stap met een melding. *(eigen keuze na spec-review, r1-f1)*
 - Een nieuwe stap voert `cdc-update` en `cdc-delete` uit, met een run na elk commando. Pad A slaat deze stap over.
+- Die stap komt als laatste, na stap 5, omdat contract `100050-1` daarna in quarantaine blijft en stap 3 en 4 een vaste inhoud van de quarantaine verwachten (`e2e/test_demo.py:210-211`, `:233`). *(eigen keuze na spec-review, r1-f9)*
 - `stopped_schedule` pauzeert alleen nog het schedule van de keten (`e2e/stack.py:539`).
 
 ## 8. Teststrategie
@@ -343,7 +353,7 @@ De events komen uit de seed, omdat de opgenomen events maar enkele rijen hebben.
 |:---|:---|
 | `change_versions` | volgorde op offset bij gelijke en teruglopende tijd, één rij per offset, `deleted_at` per versie, INSERT na DELETE |
 | Silver | elke regel per rij keurt af, en een afgekeurde rij die daarna verwijderd is, heeft `superseded = true` |
-| `link_employments` | één test per regel uit §4.3, een verwijzing die later komt, en een verwijzing die verdwijnt en terugkomt |
+| `link_employments` | één test per regel uit §4.3, een verwijzing die later komt, een verwijzing die verdwijnt en terugkomt, en een niet-gekoppelde versie met daarna een afgekeurde versie |
 | `add_validity` | afsluiten op `deleted_at`, en dezelfde uitkomst als nu zonder die kolom |
 | Gold | UPDATE zonder nieuwe `mutatiedatum`, DELETE, en `modified_at` van de medewerker na een verwijderd contract |
 | Gold in pad A | `valid_to` meenemen verandert `modified_at` niet bij een contract met meer versies |
@@ -389,6 +399,8 @@ Een versie waarvan de verwijzing later verdween, blijft alleen als afgesloten hi
 ## 11. Documentatie
 
 - `docs/demo/beelink-runbook.md`: één job, de nieuwe seed-commando's, en Gold bij een vervallen slot.
+- `docs/demo/beelink-runbook.md:148`: een `seed reset` haalt een rij die tijdens een vervallen slot verdween niet weg, omdat de topics het oude INSERT zonder DELETE bewaren. Het herstel is de sleutel in de bron opnieuw toevoegen en weer verwijderen, of de topics opnieuw aanmaken. *(eigen keuze na spec-review, r1-f7)*
+- `deploy/docker/docker-compose.pad-d.yml:174-175`: het commentaar zegt dat een Kafka-storing in pad D de ketenjob laat falen. *(eigen keuze na spec-review, r1-f8)*
 - `docs/reference/hr-model.md`: de betekenis van `modified_at` en `valid_to` in pad D, en de regels van §4.3.
 - `docs/reference/oeapi-mapping.md`: 404 na een DELETE, en `changed_since` zonder verwijderde personen.
 - `docs/reference/keuzes-nu-en-later.md:25`: Debezium loopt nu tot en met Gold.
