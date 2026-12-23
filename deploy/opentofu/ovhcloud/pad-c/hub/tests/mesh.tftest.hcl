@@ -197,6 +197,8 @@ run "headscale_firewall_before_service" {
       length([for f in yamldecode(local.cloud_init).write_files : f if f.path == "/etc/nftables.conf"]) == 1,
       alltrue([for f in yamldecode(local.cloud_init).write_files : trimspace(f.content) == trimspace(local.headscale_nftables) if f.path == "/etc/nftables.conf"]),
       alltrue([for f in yamldecode(local.cloud_init).write_files : f.defer == true if f.path == "/etc/nftables.conf"]),
+      length([for f in yamldecode(local.cloud_init).write_files : f if f.path == "/etc/systemd/system/nftables.service.d/override.conf"]) == 1,
+      alltrue([for f in yamldecode(local.cloud_init).write_files : f.permissions == "0644" && strcontains(f.content, "ExecStop=/usr/sbin/nft delete table inet srdp_firewall") && strcontains(f.content, "ExecStop=\n") if f.path == "/etc/systemd/system/nftables.service.d/override.conf"]),
       length(yamldecode(local.cloud_init).runcmd) == 1,
       yamldecode(local.cloud_init).runcmd[0] == ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec sh /usr/local/sbin/headscale-install.sh"],
     ])

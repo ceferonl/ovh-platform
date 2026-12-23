@@ -667,3 +667,18 @@ def test_headscale_files_sync_firewall() -> None:
     reload = lines.index("sudo nft -f /etc/nftables.conf")
     assert wait < install < reload
     assert any(line.startswith("rm -f ") and "/tmp/nftables.conf" in line for line in lines)
+
+
+def test_security_groups_default_to_null() -> None:
+    """Each VM sets security_group_ids to null when the switch is off, never to []."""
+    pad_c = OVHCLOUD_DIR / "pad-c"
+    files = [
+        pad_c / "hub" / "mesh.tf",
+        pad_c / "hub" / "atlantis.tf",
+        pad_c / "modules" / "mesh-router" / "main.tf",
+    ]
+    for path in files:
+        lines = [line for line in path.read_text().splitlines() if line.strip().startswith("security_group_ids")]
+        assert len(lines) == 1, path
+        assert lines[0].rstrip().endswith(": null"), path
+        assert "[]" not in lines[0], path
