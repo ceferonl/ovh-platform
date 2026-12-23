@@ -3,11 +3,6 @@ output "vrack_id" {
   value       = var.vrack_id
 }
 
-output "okms_id" {
-  description = "The Secret Manager of the environment, TF_VAR_okms_id of the environment root and the hub."
-  value       = ovh_okms.this.id
-}
-
 output "plan_client_id" {
   description = "Client ID of the plan service account."
   value       = ovh_me_api_oauth2_client.plan.client_id
@@ -39,5 +34,26 @@ output "plan_s3_access_key_id" {
 output "plan_s3_secret_access_key" {
   description = "S3 secret key of the plan account on the state bucket. Null without state_bucket."
   value       = one(ovh_cloud_project_user_s3_credential.plan_state[*].secret_access_key)
+  sensitive   = true
+}
+
+output "okms_id" {
+  description = "ID of the OKMS domain of the environment, okmsid of the ClusterSecretStore, TF_VAR_okms_id of the environment root and okms_id of the hub."
+  value       = ovh_okms.this.id
+}
+
+output "okms_rest_endpoint" {
+  description = "REST endpoint of the OKMS domain, server of the ClusterSecretStore."
+  value       = ovh_okms.this.rest_endpoint
+}
+
+output "okms_swagger_endpoint" {
+  description = "Swagger endpoint of the OKMS domain."
+  value       = ovh_okms.this.swagger_endpoint
+}
+
+output "eso_okms_token" {
+  description = "Personal access token of the ESO reader user."
+  value       = ovh_me_identity_user_token.eso.token
   sensitive   = true
 }

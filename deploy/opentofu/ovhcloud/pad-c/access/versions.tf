@@ -6,6 +6,10 @@ terraform {
       source  = "ovh/ovh"
       version = "~> 2.27"
     }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.9"
+    }
   }
 
   # The path comes from just padc-access and lies outside the checkout,

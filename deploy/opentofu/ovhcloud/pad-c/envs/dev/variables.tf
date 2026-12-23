@@ -47,3 +47,21 @@ variable "integration_api" {
   type        = bool
   default     = false
 }
+
+variable "eso_okms_token" {
+  description = "Token with which External Secrets reads OVHcloud Secret Manager. padc-access writes it as TF_VAR_eso_okms_token in ~/.config/srdp-hhs/ovhcloud-<env>.secrets."
+  type        = string
+  sensitive   = true
+}
+
+variable "git_url" {
+  description = "Repository that Flux reads. It is public, so Flux needs no deploy key."
+  type        = string
+  default     = "https://github.com/ceferonl/srdp-hhs-demo.git"
+}
+
+variable "git_branch" {
+  description = "Branch that Flux reads."
+  type        = string
+  default     = "main"
+}

@@ -201,7 +201,7 @@ Nothing was applied at OVHcloud yet, so the live run in dev is still open.
   It has `prevent_destroy`.
   A `headscale_version` bump does not upgrade an existing VM, and that stays a manual step.
 
-Open until the live run in dev are TLS-ALPN-01 issuance, whether the IAM policy covers the `okms/secret` actions, the image and flavor lookups, route approval, resolution of the extra records on clients, the SOCKS5 behaviour of the probe, and acceptance criteria 2 to 4 of #125.
+Open until the live run in dev are TLS-ALPN-01 issuance, whether the IAM policies with the `okms:apikms:secret/...` actions cover the secret calls, the image and flavor lookups, route approval, resolution of the extra records on clients, the SOCKS5 behaviour of the probe, and acceptance criteria 2 to 4 of #125.
 The [operator mesh runbook](../11-operator-mesh.md) lists them.
 
 ## SecNumCloud status

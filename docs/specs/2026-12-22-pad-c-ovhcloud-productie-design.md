@@ -485,7 +485,7 @@ Per omgeving:
   Dit is offline getest en nog niet live bewezen.
 - Wat van #125 open blijft tot de live run in dev. Er is niets toegepast bij OVHcloud, dus de volgende punten zijn niet live bewezen.
   - TLS-ALPN-01-uitgifte door Headscale, en de volgorde van het A-record en de eerste handshake.
-  - Of het IAM-beleid op de OKMS-URN de acties van `okms/secret` dekt, of dat een secret een eigen URN heeft, en of `secretConfig/get` nodig is.
+  - Of de IAM-policies op de OKMS-URN met de acties `okms:apikms:secret/...` de secret-aanroepen dekken. `pad-c/access` gebruikt sinds #127 die actienamen, en #125 neemt ze over voor het plan-account en de hub. Een live run met deze policies is er nog niet.
   - De opzoeking van image "Debian 12" en flavor `d2-2`, het `private_ip` van de router uit `current_state`, het uitgaande verkeer van de security groups en de afdwinging van de hub-SG op de publieke poort.
   - Routegoedkeuring via `autoApprovers` na een policy-reload, of met de hand via `headscale nodes approve-routes`.
   - Of de extra records buiten `base_domain` oplossen op de clients van operators. De DNS-config gebruikt nu `override_local_dns` met publieke resolvers.

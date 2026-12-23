@@ -7,7 +7,9 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+import dagster as dg
 import pytest
+from dagster import DagsterInstance, DagsterRun, RepositoryDefinition
 
 DOCKER = shutil.which("docker")
 
@@ -66,3 +68,19 @@ def postgres() -> Iterator[Postgres]:
         yield Postgres(name, port)
     finally:
         docker("rm", "-f", "-v", name)
+
+
+@pytest.fixture
+def materialized_run() -> Iterator[tuple[DagsterRun, DagsterInstance, RepositoryDefinition]]:
+    """Materialize one synthetic asset and yield its run, instance and repository definition."""
+
+    @dg.asset
+    def synthetic_asset() -> dg.MaterializeResult:
+        return dg.MaterializeResult(metadata={"dagster/row_count": 1})
+
+    repository_def = dg.Definitions(assets=[synthetic_asset]).get_repository_def()
+    with dg.instance_for_test() as instance:
+        result = dg.materialize([synthetic_asset], instance=instance)
+        run = instance.get_run_by_id(result.run_id)
+        assert run is not None
+        yield run, instance, repository_def

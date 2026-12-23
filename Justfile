@@ -188,6 +188,15 @@ pad-d-up *args: _refuse-stack-owner docker-tls docker-secrets
 pad-d-down: _refuse-stack-owner
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} down --remove-orphans
 
+# Send one SOAP case to camel with the soap-stub: valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype. The exit code is the one of the sender.
+hhs-soap-send case:
+	case {{quote(case)}} in valid|xsd-invalid|tampered|untrusted|unsigned|body-not-signed|expired|resend|doctype) ;; *) echo "Unknown case '"{{quote(case)}}"'. Use valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' DOCKER_BUILDKIT=0 COMPOSE_BAKE=false {{pad_d_compose}} run --build --rm --no-deps soap-stub send {{quote(case)}}
+
+# Read the event topic and the dead-letter topic of camel as admin: follow them, or dump both from the start.
+# The client config is built in the kafka container from its own JAAS setting, so the password stays there.
+hhs-soap-events mode='follow':
+	case {{quote(mode)}} in follow|dump) ;; *) echo "Unknown mode '"{{quote(mode)}}"'. Use follow or dump." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} exec -T kafka bash -c 'set -eu; conf=/tmp/soap-events.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; consume=/opt/kafka/bin/kafka-console-consumer.sh; if [ "$1" = dump ]; then eol=$(printf "|EOR|\n_"); rc=0; for topic in srdp.hr.contract.changed srdp.hr.contract.changed.dlt; do echo "== $topic"; "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --topic "$topic" --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property headers.separator="|#|" --formatter-property key.separator="|K|" --formatter-property line.separator="${eol%_}" || rc=$?; done; exit "$rc"; else "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --include "srdp[.]hr[.]contract[.]changed([.]dlt)?" --formatter-property print.headers=true --formatter-property print.topic=true; fi' bash {{quote(mode)}}
+
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
 hhs-cdc-drop-slot:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
@@ -227,6 +236,30 @@ hhs-check-kafka-access:
 # Run the demo script twice: steps 0 to 5 of pad A. It wipes the demo data, see docs/demo/beelink-runbook.md.
 hhs-demo:
 	for run in 1 2; do echo "Demo run $run of 2"; SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage pytest e2e -x -vv --tb=short || exit 1; done
+
+# Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
+hhs-openmetadata-env mode="on":
+	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/srdp-hhs' {{quote(mode)}}
+
+# Replace the OpenMetadata admin password and register the hhs-hr tables and source lines.
+hhs-openmetadata-setup:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_setup
+
+# Check that every hhs-hr table and its lineage is in OpenMetadata.
+hhs-check-openmetadata:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_check
+
+# Stop only the OpenMetadata server, so the chain runs without it.
+hhs-openmetadata-stop:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} stop openmetadata
+
+# Start the OpenMetadata server again after hhs-openmetadata-stop.
+hhs-openmetadata-start:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} start openmetadata
+
+# Stop and remove the four OpenMetadata containers after hhs-openmetadata-env off. The volumes stay.
+hhs-openmetadata-remove:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} --profile openmetadata rm -sf openmetadata openmetadata-migrate openmetadata-search openmetadata-db
 
 # Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
@@ -385,6 +418,9 @@ padc-access env:
 	put_output OVH_PLAN_CLIENT_SECRET plan_client_secret
 	put_output OVH_APPLY_CLIENT_ID apply_client_id
 	put_output OVH_APPLY_CLIENT_SECRET apply_client_secret
+	put_output OKMS_ID okms_id
+	put_output OKMS_REST_ENDPOINT okms_rest_endpoint
+	put_output TF_VAR_eso_okms_token eso_okms_token
 	if plan_key=$(tofu output -raw plan_s3_access_key_id 2>/dev/null) && plan_secret=$(tofu output -raw plan_s3_secret_access_key 2>/dev/null); then
 	  put PADC_PLAN_S3_ACCESS_KEY_ID "$plan_key"
 	  put PADC_PLAN_S3_SECRET_ACCESS_KEY "$plan_secret"
@@ -433,6 +469,18 @@ padc-use-kubeconfig env:
 	just _padc-tofu {{quote(env)}} PLAN output -raw kubeconfig > "$f.tmp"
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
+
+# Pad C: put every generated secret and the DNS key of one environment in its Secret Manager. An existing value stays, the DNS key is overwritten.
+padc-secrets env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	set -a; . "$secrets"; set +a
+	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
+	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:
@@ -779,3 +827,7 @@ c4-build:
 # Cut a release: bump version, run CI, commit, tag
 release version:
 	./scripts/release.sh "{{version}}"
+
+# Run Maven for integration/ in the pinned dhi.io build image, with a persistent repository volume
+integration-mvn *args:
+	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-hhs-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}

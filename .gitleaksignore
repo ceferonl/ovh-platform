@@ -1,0 +1,3 @@
+# Test fixture with a fake ESO token (tests/deploy/test_pad_c.py, OKMS_SECRETS).
+512074ae780c4d5e1504730118efd20131501d26:tests/deploy/test_pad_c.py:generic-api-key:396
+a18bdd6e9b209ca08cca8907c37bae0fea8dbed2:tests/deploy/test_pad_c.py:generic-api-key:396
