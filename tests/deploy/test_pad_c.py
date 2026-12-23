@@ -56,7 +56,7 @@ def test_postgres_rejects_public_cidrs() -> None:
     """The managed Postgres allows only private ranges."""
     result = run_module_tests("postgres")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b5 passed\b", result.stdout)
+    assert re.search(r"\b6 passed\b", result.stdout)
 
 
 def test_network_rejects_overlap() -> None:

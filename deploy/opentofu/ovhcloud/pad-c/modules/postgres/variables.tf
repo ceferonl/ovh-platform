@@ -69,3 +69,14 @@ variable "deletion_protection" {
   type        = bool
   default     = true
 }
+
+variable "admin_password_reset" {
+  description = "Change this value to rotate the avnadmin password. The provider resets the password whenever it changes."
+  type        = string
+  default     = "1"
+
+  validation {
+    condition     = length(var.admin_password_reset) > 0
+    error_message = "admin_password_reset must not be empty."
+  }
+}

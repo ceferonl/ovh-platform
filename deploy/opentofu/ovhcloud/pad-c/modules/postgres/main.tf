@@ -32,9 +32,10 @@ resource "ovh_cloud_project_database" "this" {
 }
 
 resource "ovh_cloud_project_database_postgresql_user" "admin" {
-  service_name = var.service_name
-  cluster_id   = ovh_cloud_project_database.this.id
-  name         = "avnadmin"
+  service_name   = var.service_name
+  cluster_id     = ovh_cloud_project_database.this.id
+  name           = "avnadmin"
+  password_reset = var.admin_password_reset
 }
 
 data "ovh_cloud_project_database_certificates" "this" {
