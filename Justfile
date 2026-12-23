@@ -601,6 +601,53 @@ spike-unity-down:
 	{{_spike_cube_docker}}; f={{quote(spike_unity_secrets)}}; if [ -f "$f" ]; then cd spikes/unity-catalog && docker compose --env-file "$f" --profile local --profile auth --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_unity_secrets)}}
 
+# ─── Spike Apache Polaris (#163, separate Compose project) ───────────────────
+
+# Secret file of the spike: each user on the line before its password.
+spike_polaris_secrets := home_directory() / ".config" / "srdp-hhs" / "polaris-spike.secrets"
+# The OVHcloud bucket and S3 user of the Iceberg spike (#94); the spike writes only under polaris-spike/.
+spike_polaris_ovh_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-polaris-secret:
+	f={{quote(spike_polaris_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'POLARIS_SPIKE_PG_PASSWORD=%s\nPOLARIS_SPIKE_ROOT_CLIENT_ID=root\nPOLARIS_SPIKE_ROOT_CLIENT_SECRET=%s\nPOLARIS_SPIKE_KEYCLOAK_ADMIN=admin\nPOLARIS_SPIKE_KEYCLOAK_ADMIN_PASSWORD=%s\nPOLARIS_SPIKE_READER_CLIENT_SECRET=%s\nPOLARIS_SPIKE_LOCAL_S3_ACCESS_KEY_ID=spike\nPOLARIS_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Polaris spike against the local S3 store or the OVHcloud bucket (target local or ovh). Logs a RESULT line per outcome.
+spike-polaris-run target: _spike-polaris-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	cd spikes/polaris
+	compose=(docker compose --env-file {{quote(spike_polaris_secrets)}})
+	services=(polaris-db keycloak)
+	case "{{target}}" in
+	  local) compose+=(--profile local); services+=(silo) ;;
+	  ovh)
+	    if [ ! -f {{quote(spike_polaris_ovh_secrets)}} ]; then echo "missing "{{quote(spike_polaris_ovh_secrets)}}": run just iceberg-spike-bucket first" >&2; exit 2; fi
+	    compose+=(--env-file {{quote(spike_polaris_ovh_secrets)}}) ;;
+	  *) echo "target must be local or ovh" >&2; exit 2 ;;
+	esac
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile local --profile bootstrap --profile run down -v --remove-orphans
+	run_id=$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)
+	# Remove the prefix of this run from the bucket, also after a failure.
+	trap '"${compose[@]}" --profile run run --rm -T runner cleanup {{target}} "$run_id" || true' EXIT
+	"${compose[@]}" up -d --wait "${services[@]}"
+	# The admin tool echoes its command line, which holds the root secret: mask it.
+	"${compose[@]}" --profile bootstrap run --rm polaris-bootstrap 2>&1 | sed -E 's/(--credential=[^,]*,[^,]*,)[^ ]+/\1***/'
+	"${compose[@]}" up -d --wait polaris
+	"${compose[@]}" --profile run run --rm -T runner run {{target}} "$run_id"
+	# Restart Polaris and check that its catalogs survive; docker compose restart has no --wait.
+	"${compose[@]}" restart polaris
+	"${compose[@]}" up -d --wait polaris
+	"${compose[@]}" --profile run run --rm -T runner restart {{target}} "$run_id"
+	docker stats --no-stream srdp-polaris-spike-polaris-1 srdp-polaris-spike-polaris-db-1 srdp-polaris-spike-keycloak-1
+
+# Stop the Polaris spike stack, then remove its volumes and its secret file. The OVHcloud bucket stays.
+spike-polaris-down:
+	{{_spike_cube_docker}}; f={{quote(spike_polaris_secrets)}}; if [ -f "$f" ]; then cd spikes/polaris && docker compose --env-file "$f" --profile local --profile bootstrap --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_polaris_secrets)}}
+
 # ─── Spike Apache Flink to Iceberg (#247, separate Compose project) ──────────
 
 # Secret file of the spike, for the containers of the spike only.

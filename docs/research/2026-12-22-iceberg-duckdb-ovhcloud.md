@@ -24,7 +24,8 @@ De tabel bevat alleen synthetische rijen.
 | Lokale baseline | S3-store `pgsty/silo` (MinIO-fork met STS), zelfde script en zelfde warehouses |
 | Runtime | rootless Podman 5.8.4 met Docker Compose v5.8.1 |
 
-Apache Polaris is niet getest.
+Apache Polaris is in deze spike niet getest.
+[Spike #163](2026-12-23-polaris-duckdb-ovhcloud.md) test Polaris met dezelfde versies van DuckDB en PyIceberg naast Lakekeeper.
 Lakekeeper faalde niet, dus de terugvaloptie uit het issue was niet nodig.
 
 ## Opzet
