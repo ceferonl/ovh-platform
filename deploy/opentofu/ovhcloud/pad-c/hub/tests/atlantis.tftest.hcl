@@ -126,6 +126,11 @@ run "atlantis_off_by_default" {
     ])
     error_message = "With the default settings the hub must plan no Atlantis resource."
   }
+
+  assert {
+    condition     = length(regexall("\\{\\s*\\}", local.atlantis_nftables)) == 0
+    error_message = "Without GitHub hook CIDRs the ruleset must not hold an empty set."
+  }
 }
 
 run "atlantis_on_two_servers" {
@@ -138,12 +143,9 @@ run "atlantis_on_two_servers" {
   assert {
     condition = alltrue([
       toset(keys(ovh_cloud_instance.atlantis)) == toset(["nonprod", "prod"]),
-      ovh_cloud_security_group.atlantis["nonprod"].name == "srdp-hhs-atlantis-nonprod",
-      ovh_cloud_security_group.atlantis["prod"].name == "srdp-hhs-atlantis-prod",
-      alltrue([for i in values(ovh_cloud_instance.atlantis) : length(i.security_group_ids) == 1]),
       ovh_cloud_instance.atlantis["prod"].name == "srdp-hhs-atlantis-prod",
     ])
-    error_message = "Two servers, nonprod and prod, each with its own security group."
+    error_message = "Two servers, nonprod and prod."
   }
 }
 
@@ -151,7 +153,8 @@ run "atlantis_vm_uses_own_group" {
   command = plan
 
   variables {
-    atlantis_enabled = true
+    atlantis_enabled        = true
+    security_groups_enabled = true
   }
 
   override_resource {
@@ -166,6 +169,9 @@ run "atlantis_vm_uses_own_group" {
 
   assert {
     condition = alltrue([
+      ovh_cloud_security_group.atlantis["nonprod"].name == "srdp-hhs-atlantis-nonprod",
+      ovh_cloud_security_group.atlantis["prod"].name == "srdp-hhs-atlantis-prod",
+      alltrue([for i in values(ovh_cloud_instance.atlantis) : length(i.security_group_ids) == 1]),
       toset(ovh_cloud_instance.atlantis["nonprod"].security_group_ids) == toset(["sg-nonprod"]),
       toset(ovh_cloud_instance.atlantis["prod"].security_group_ids) == toset(["sg-prod"]),
     ])
@@ -177,7 +183,8 @@ run "atlantis_ingress_is_webhook_and_ssh" {
   command = plan
 
   variables {
-    atlantis_enabled = true
+    atlantis_enabled        = true
+    security_groups_enabled = true
   }
 
   assert {
@@ -199,6 +206,83 @@ run "atlantis_ingress_is_webhook_and_ssh" {
       ])
     ])
     error_message = "No ingress rule may open to 0.0.0.0/0."
+  }
+}
+
+run "atlantis_sg_off_by_default" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      length(ovh_cloud_security_group.atlantis) == 0,
+      length(ovh_cloud_instance.atlantis) == 2,
+    ])
+    error_message = "The security groups must not exist unless security_groups_enabled is true."
+  }
+}
+
+run "atlantis_firewall_ports" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      strcontains(local.atlantis_nftables, "policy drop;"),
+      toset(regexall("ip saddr \\{ ([^}]+) \\} (tcp|udp) dport (\\d+) accept", local.atlantis_nftables)) == toset([
+        [join(", ", var.github_hook_cidrs), "tcp", "443"],
+        [var.operator_ssh_cidr, "tcp", "22"],
+      ]),
+      length(regexall("dport 4141", local.atlantis_nftables)) == 0,
+      !strcontains(local.atlantis_nftables, "0.0.0.0/0"),
+    ])
+    error_message = "The ruleset must drop by default and open 443/tcp to the GitHub hook CIDRs and 22/tcp to the operator only."
+  }
+}
+
+run "atlantis_firewall_ipv6" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      strcontains(local.atlantis_nftables, "table inet srdp_firewall"),
+      length(regexall("ip6 saddr [^\\n]*(tcp|udp) dport (22|443|4141)", local.atlantis_nftables)) == 0,
+      !strcontains(local.atlantis_nftables, "hook forward"),
+      !strcontains(local.atlantis_nftables, "flush ruleset"),
+      strcontains(local.atlantis_nftables, "nd-neighbor-solicit"),
+      strcontains(local.atlantis_nftables, "ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"),
+    ])
+    error_message = "The ruleset must open no service port on IPv6, keep ND and DHCPv6, add no forward chain and never flush the ruleset."
+  }
+}
+
+run "atlantis_firewall_before_service" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      contains(yamldecode(local.atlantis_cloud_init).packages, "nftables"),
+      length([for f in yamldecode(local.atlantis_cloud_init).write_files : f if f.path == "/etc/nftables.conf"]) == 1,
+      alltrue([for f in yamldecode(local.atlantis_cloud_init).write_files : trimspace(f.content) == trimspace(local.atlantis_nftables) if f.path == "/etc/nftables.conf"]),
+      alltrue([for f in yamldecode(local.atlantis_cloud_init).write_files : f.defer == true if f.path == "/etc/nftables.conf"]),
+      length(yamldecode(local.atlantis_cloud_init).runcmd) == 1,
+      yamldecode(local.atlantis_cloud_init).runcmd[0] == ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec /usr/local/sbin/atlantis-install.sh"],
+    ])
+    error_message = "The cloud-init must write the ruleset deferred, install nftables and load the ruleset before the Atlantis install."
   }
 }
 
@@ -290,7 +374,7 @@ run "atlantis_needs_hook_cidrs" {
     github_hook_cidrs = []
   }
 
-  expect_failures = [ovh_cloud_security_group.atlantis]
+  expect_failures = [ovh_cloud_instance.atlantis]
 }
 
 run "atlantis_rejects_open_cidr" {
