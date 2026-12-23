@@ -90,6 +90,7 @@ FIELDS: tuple[str, ...] = (
     "Wat de presentator zegt",
     "Terugval",
 )
+CLOSED_ISSUES: tuple[str, ...] = ("#98", "#193", "#199", "#203")
 DEMO_TOTAL_SECONDS = 30 * 60
 SECONDS_PER_MINUTE = 60
 QUERIES: tuple[str, ...] = (
@@ -471,3 +472,18 @@ def test_job_and_schedule_names_exist(pad_d_env: None) -> None:
     named = set(NAME_PATTERN.findall(_text()))
     assert {"hhs_hr_chain_job", "hhs_hr_chain_schedule"} <= named
     assert named <= known, sorted(named - known)
+
+
+def test_no_pending_closed_issue() -> None:
+    """The draaiboek names #98, #193, #199 and #203 nowhere, and #149 only as torn down."""
+    text = _text()
+    assert not [i for i in CLOSED_ISSUES if re.search(rf"{i}\b", text)]
+    assert all("afgebroken" in line for line in text.splitlines() if re.search(r"#149\b", line))
+
+
+def test_ovhcloud_column_current() -> None:
+    """The OVHcloud column and text wait only on #105, with no running cluster."""
+    section = _section("Invulpunten")
+    assert "na #149" not in section
+    assert "#105" in section
+    assert "geen cluster" in section

@@ -207,7 +207,7 @@
             <li><span class="block-name">Polars</span> <span class="licence">MIT</span></li>
             <li><span class="block-name">Debezium</span> <span class="licence">Apache 2.0, ook usecase 3</span></li>
             <li><span class="block-name">Apache Kafka</span> <span class="licence">Apache 2.0, ook usecase 3</span></li>
-            <li><span class="block-name">Marquez en OpenLineage</span> <span class="licence">Apache 2.0</span></li>
+            <li><span class="block-name">Marquez en OpenLineage</span> <span class="licence">Apache 2.0, ook usecase 3</span></li>
             <li><span class="block-name">Streamlit (het HR-rapport)</span> <span class="licence">Apache 2.0</span></li>
           </ul>
         </div>
@@ -266,9 +266,9 @@
         <div class="card fragment">
           <h3>Usecase 3: servicebus</h3>
           <ul>
-            <li>De levering zelf is niet te zien zolang #98 open is.</li>
-            <li>Een schema registry (#166) en monitoring van berichten (#203) ontbreken.</li>
-            <li>De SOAP-koppeling draait, en komt alleen in beeld als terugval van SB-V.</li>
+            <li>Een schema registry (#166) ontbreekt.</li>
+            <li>De SOAP-koppeling draait, en de demo toont haar niet.</li>
+            <li>De panels van UC3 tellen een replay niet mee.</li>
           </ul>
         </div>
         <div class="card fragment">
@@ -356,7 +356,7 @@
           </div>
           <div class="card">
             <h3>Servicebus</h3>
-            <p>CDC leest de wijziging uit het databaselog, en elke goudtabel meldt de run als event. De levering als CSV is gepland in #98.</p>
+            <p>CDC leest de wijziging uit het databaselog, en elke goudtabel meldt de run als event. Camel levert de wijziging als CSV op SFTP, met retry, dead-letter-topic en replay.</p>
           </div>
         </div>
         <img class="brand-animation small" src="brand/cefero-datastroom.svg" alt="">

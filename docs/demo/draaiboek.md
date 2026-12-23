@@ -12,8 +12,8 @@ Een andere omgeving wijzigt alleen deze tabel.
 |---|---|---|
 | `<datum>` | in te vullen | in te vullen |
 | `<domein>` | de uitvoer van `just --evaluate domain` | in te vullen |
-| `<start>` | `just beelink-up` | in te vullen na #149 |
-| `<run>` | `just beelink-run`, gevolgd door een `hhs-*`-recept | in te vullen na #149 |
+| `<start>` | `just beelink-up` | de uitrol uit [ADR 0020](../adr/0020-ovhcloud-reference-deployment.md), zonder GW en SB |
+| `<run>` | `just beelink-run`, gevolgd door een `hhs-*`-recept | in te vullen, want alleen de ketenrun en de OEAPI-check hebben een recept, `just prod-hhs-chain` en `just prod-hhs-oeapi-check` |
 | `<events>` | `just hhs-events`, zonder `beelink-run` | in te vullen na #105 |
 | `<exclusief>` | `just beelink-claim 480` | in te vullen |
 | `<toegang>` | de SSH-tunnel en de CA uit [het Beelink-runbook](beelink-runbook.md) | in te vullen |
@@ -30,14 +30,13 @@ De schermen zijn de volgende adressen.
 - Portal: `https://portal.<domein>`
 
 **De kolom OVHcloud is nu niet uitvoerbaar.**
-De HHs-laag van de chart bevat sinds #130 de API, `hr-source` en `hhs-hr`.
-Het HR-rapport ontbreekt daar nog (#193).
-De API geeft een service account met een geldig token een `302` naar de login (#199).
+Op OVHcloud draait nu geen cluster.
+Op 2026-12-23 draaide de HR-keten op een cluster van pad B, dat daarna is afgebroken (#149, ADR 0020 onder "HR chain of path A on the cluster of path B").
+Op dat cluster gaf de OEAPI-check `401` zonder token, `403` zonder rol en `200` met de rol (ADR 0020).
+De HHs-laag van de chart bevat de API, `hr-source`, `hhs-hr` en het HR-rapport.
 Een zoekopdracht naar Kafka en Gravitee in `deploy/kubernetes/` geeft geen resultaat.
-De blokken GW en SB hebben daar dus nog geen uitrol.
-De keuze voor OVHcloud vraagt eerst #149, #193 en #199.
-Voor de volle keten vraagt zij ook de uitrol van de integratielaag uit #105.
-Daarna is een nieuwe doorloop op die omgeving nodig.
+De blokken GW en SB hebben daar dus nog geen uitrol, en die wacht op de integratielaag uit #105.
+Daarna zijn een nieuwe uitrol en een doorloop op die omgeving nodig.
 Een repetitie op de Beelink bewijst niets over een andere omgeving.
 
 ## Indeling
@@ -549,13 +548,13 @@ De licenties zijn op 23-12-2026 opgevraagd bij de GitHub-API voor de repository 
 | PostgreSQL | 1, 2, 3 | open source, PostgreSQL License (de GitHub-API herkent de licentie niet) |
 | Debezium | 1, 3 | open source, Apache 2.0 |
 | Apache Kafka | 1, 3 | open source, Apache 2.0 |
-| Marquez en OpenLineage | 1 | open source, Apache 2.0 |
+| Marquez en OpenLineage | 1, 3 | open source, Apache 2.0 |
 | Streamlit (het HR-rapport) | 1 | open source, Apache 2.0 |
 | FastAPI (de OEAPI-router) | 2 | open source, MIT |
 | Gravitee APIM, Community Edition | 2 | open source, Apache 2.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
 | Prometheus | 2 | open source, Apache 2.0 |
 | Grafana | 2 | open source, AGPL 3.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
-| Apache Camel | 3 | open source, Apache 2.0; draait voor de SOAP-koppeling, en de CSV-levering is gepland in #98 |
+| Apache Camel | 3 | open source, Apache 2.0; draait voor de SOAP-koppeling en de CSV-levering |
 | Zitadel | alle | open source, AGPL 3.0 |
 | Traefik en oauth2-proxy | alle | open source, MIT |
 | Microsoft Entra ID | alle | propriëtair, alleen als bron van accounts |
@@ -573,9 +572,9 @@ Wat de demo niet dekt, per usecase:
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
   De portal is alleen-lezen en de setup maakt het abonnement (zie [de API-gateway](api-gateway.md)).
   Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.
-- **Usecase 3:** De demo toont de levering zelf niet zolang #98 open is.
-  Een schema registry (#166) en monitoring van berichten (#203) ontbreken ook.
-  De SOAP-koppeling draait.
+- **Usecase 3:** Een schema registry (#166) ontbreekt.
+  De SOAP-koppeling draait, en de demo toont haar niet.
+  De panels van UC3 tellen een replay niet mee.
 - **Alle usecases:** De demo heeft geen hoge beschikbaarheid, back-up en herstel, en geen scheiding tussen dev, stage en prod.
   De demo draait als één stack op één machine (zie `docs/reference/keuzes-nu-en-later.md`).
 
