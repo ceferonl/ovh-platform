@@ -214,6 +214,9 @@ def test_hub_apply_stops_when_guard_fails(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode != 0
+    logged = calls.read_text().splitlines()
+    assert any(line.startswith("state list") for line in logged)
+    assert any(line.startswith("show") for line in logged)
     assert "apply" not in calls.read_text().split()
     assert (home / ".config" / "srdp-hhs" / "ovhcloud-padc-hub.tfplan").exists()
 

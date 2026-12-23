@@ -1,11 +1,13 @@
 """Tests for the pad C OpenTofu modules."""
 
 import ipaddress
+import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -297,7 +299,7 @@ echo "call=$1 client=$OVH_CLIENT_ID aws=$AWS_ACCESS_KEY_ID tfenv=$TF_VAR_env" \
 [ "$1" = "$TOFU_FAIL" ] && exit 1
 [ "$1" = state ] && [ -n "$STATE_LIST" ] && printf '%s\n' "$STATE_LIST"
 [ "$1" = state ] && [ -n "$STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
-[ "$1" = show ] && printf '{}'
+[ "$1" = show ] && printf '%s' "${PLAN_JSON:-{\\}}"
 if [ "$1 $2" = "output -raw" ]; then
   case "$3" in plan_s3_*) [ -n "$PLAN_S3_NULL" ] && exit 1;; esac
   printf 'fake-%s' "$3"
@@ -520,7 +522,10 @@ STUB_UV = """case "$*" in *srdp.setup.okms_secrets*) in=$(cat);; *) in=;; esac
 echo "uv=$* client=$OVH_CLIENT_ID okms=$OKMS_ID" \
   "other=$OVH_PLAN_CLIENT_ID|$TF_VAR_eso_okms_token|$AWS_ACCESS_KEY_ID|$OVH_CONSUMER_KEY" \
   "ieso=$TF_VAR_integration_eso_okms_token" "${in:+stdin=$in}" >> "$LOG"
-case "$*" in *srdp.setup.plan_guard*) [ -n "$GUARD_FAIL" ] && exit 1;; esac
+case "$*" in *srdp.setup.plan_guard*)
+  [ -n "$GUARD_FAIL" ] && exit 1
+  [ -n "$REAL_PY" ] && { shift 4; PYTHONPATH="$REAL_SRC" exec "$REAL_PY" -m "$@"; };;
+esac
 exit 0
 """
 ESO_VALUE = "eso-token"
@@ -704,6 +709,26 @@ def test_guarded_apply_fresh_state(sandbox: Sandbox) -> None:
     assert sandbox.calls("plan")
     assert sandbox.calls("apply")
     assert [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
+
+
+def test_guarded_apply_feeds_state_to_guard(sandbox: Sandbox) -> None:
+    """The real guard stops a plan that creates an address from the state list."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    bucket = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
+    plan = json.dumps({"resource_changes": [{"address": bucket, "change": {"actions": ["create"]}}]})
+    result = sandbox.just(
+        *GUARDED,
+        extra_env={
+            "STATE_LIST": bucket,
+            "PLAN_JSON": plan,
+            "REAL_PY": sys.executable,
+            "REAL_SRC": str(REPO_ROOT / "src"),
+        },
+    )
+    assert result.returncode != 0
+    assert not sandbox.calls("apply")
+    assert bucket in result.stderr
 
 
 def test_guarded_apply_removes_plan(sandbox: Sandbox) -> None:

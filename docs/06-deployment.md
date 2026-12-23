@@ -559,9 +559,11 @@ The first pass applies only the network and the cluster.
 The second pass reads the nodes of the cluster and saves a plan of the rest.
 Both passes apply a saved plan that the recipe checks first.
 The recipe stops when the plan creates an object that is already in the state.
-It also stops when the plan deletes anything in `module.storage`, also as part of a replace.
+It also stops when the plan deletes anything in `module.storage`, as part of a replace too.
 In a new environment the state holds no objects, so the first create goes on.
-The recipes `just padd-apply <env>` and `just padc-hub-apply` run the same check on their saved plan.
+The recipes `just padd-apply <env>` and `just padc-hub-apply` also apply a saved plan.
+They stop only when the plan creates an object that is already in the state.
+They have no protected prefix, so a plan that deletes an object does not stop them.
 For `just padc-hub-apply`, run `just padc-hub-plan` first.
 
 **Recover tainted DuckLake storage.**
@@ -598,7 +600,7 @@ Run the recipe again, because the next plan usually has no such change.
 Never run `tofu apply` without the recipe.
 
 **Recover a falsely deleted object.**
-The recipe stops again with the same address in the message.
+Use these steps when the recipe stops again with the same address.
 Do these steps. They are not tested live.
 
 1. Look in the OVHcloud console whether the object exists.
@@ -608,6 +610,7 @@ Do these steps. They are not tested live.
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
 4. Run the recipe again.
+   For the hub, run `just padc-hub-plan` before each new `just padc-hub-apply`, because the saved hub plan is stale after `state rm`.
 
 ## Pad C: managed PostgreSQL
 
