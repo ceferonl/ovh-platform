@@ -15,3 +15,5 @@ c570155544c3ee35c3ab66ba88cc2aebb92a27db:tests/deploy/test_kafka_spike.py:privat
 # File name of a keystore in prose, no secret (docs/research/2026-12-23-managed-kafka-ovhcloud.md).
 b0303f8212af30e19cf65e2206e7900b9c4cb225:docs/research/2026-12-23-managed-kafka-ovhcloud.md:generic-api-key:206
 bb5aa86d11ccfa7858aada8c07bc0ee045d37003:docs/research/2026-12-23-managed-kafka-ovhcloud.md:generic-api-key:378
+# Test fixture with a fake bucket name in the iceberg spike secrets, no secret (tests/deploy/test_storage_access_spike.py).
+19ac768c73652fe4f489764a3f1f287e7158c21a:tests/deploy/test_storage_access_spike.py:generic-api-key:326
