@@ -35,7 +35,16 @@ just beelink-run hhs-record-viewer
 Het recept maakt de gebruiker zonder rol en zonder beheerrechten.
 Het schrijft login en wachtwoord naar `~/.config/srdp-hhs/demo-viewer.secrets` met mode 600.
 De keys heten `VIEWER_LOGIN_NAME` en `VIEWER_PASSWORD`.
-Het recept laat de bestaande gebruiker ongemoeid.
+Een bestaande gebruiker blijft bestaan.
+Het recept schrijft het bestand opnieuw als het ontbreekt, als een key leeg is of als de mode niet 600 is.
+Het zet dan ook een nieuw wachtwoord.
+
+Zet zo een nieuw wachtwoord voor de kijkgebruiker.
+
+```bash
+rm ~/.config/srdp-hhs/demo-viewer.secrets
+just beelink-run hhs-record-viewer
+```
 
 ## Opnemen
 
@@ -49,13 +58,26 @@ Het recept `hhs-record` wist de demodata.
    just beelink-up
    ```
 
-2. Neem de keten op.
+2. Controleer in Dagster dat geen run zonder proces actief is.
+   Compose heeft geen run monitoring van Dagster.
+   Een uitrol tijdens een ketenrun kan daarom een run op `Started` achterlaten zonder proces.
+   `beelink-up` zet zo'n run op `Failure` ([#215](https://github.com/ceferonl/srdp-hhs-demo/issues/215)).
+   Controleer het toch, want zonder deze controle wacht `hhs-record` 600 seconden en stopt het daarna.
+   De melding is dan `run <id> of job hhs_hr_chain_job is still active`.
+   1. Open `https://dagster.<domein>` en open de lijst met runs.
+   2. Filter op de status `Started`.
+   3. Zoek een run die vóór de uitrol is gestart.
+   4. Open die run en klik op `Terminate`.
+   5. Kies `Force termination immediately` en bevestig.
+   6. Controleer dat de run de status `Canceled` heeft.
+
+3. Neem de keten op.
 
    ```bash
    just beelink-run hhs-record
    ```
 
-3. Geef de lease vrij.
+4. Geef de lease vrij.
 
    ```bash
    just beelink-release
@@ -67,7 +89,9 @@ Probeer het daarna opnieuw met `just beelink-up 9`.
 
 Het script roept zelf geen `beelink-*`-recept aan.
 Het gebruikt alleen `docker exec` en start, stopt of herstart geen container.
-Elke wachttijd heeft een maximum, dus het script blijft niet hangen.
+Elke wachttijd van Playwright heeft een maximum.
+De aanroepen van `evaluate` en `playwright install` hebben geen maximum.
+Stop het script met Ctrl-C als het blijft hangen.
 Het script geeft de lease niet vrij.
 Alleen `just beelink-release` of het verlopen van de lease geeft haar vrij.
 
@@ -83,7 +107,7 @@ Die map bevat vier bestanden.
 
 Na een fout verwijdert het script al deze bestanden en de losse scènebestanden.
 Het script zet na elke fout ook de schedules van de keten terug.
-Dat geldt ook na Ctrl-C en na het signaal SIGTERM.
+Dat geldt ook na Ctrl-C en na de signalen SIGTERM en SIGHUP.
 Start dan een nieuwe opname.
 Elke opname laat een "Untitled Notebook" achter in de DuckDB UI.
 
@@ -107,6 +131,9 @@ Noem in de release dat de uitvoerder het contactvel en de video heeft bekeken.
 
 Het pakket bevat de presentatie en de opname.
 Het commando heeft de stack en de lease niet nodig.
+Het recept leest wel `deploy/docker/.env` in de eigenaar-clone van de stack, voor de geheimencontrole.
+De eigenaar-clone is `~/repositories/srdp-hhs-demo-stack`, of het pad in `SRDP_STACK_OWNER`.
+Ontbreekt dat bestand, dan stopt het recept met exitcode 1 en noemt het het pad.
 
 ```bash
 just hhs-presentation ~/.local/share/srdp-hhs/opname/<YYYYMMDD-HHMMSS>/demo-keten.webm 2026-12-23
