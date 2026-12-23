@@ -1,14 +1,16 @@
 import importlib
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
+from typing import NamedTuple
 
+import dagster as dg
 import polars as pl
 import psycopg2
 import pytest
-from tests.projects.hhs_hr.etl.cdc_events import FakeConsumer
+from tests.projects.hhs_hr.etl.cdc_events import EventLog, FakeConsumer
 
 from seed import source
 from seed.generate import generate
@@ -139,3 +141,26 @@ def tied_version(
 def fake_consumer():
     """Factory of a fake Kafka consumer over fixed messages per topic."""
     return FakeConsumer
+
+
+class PadD(NamedTuple):
+    """The event log of the fake CDC topics and a run of every asset of pad D over it."""
+
+    log: EventLog
+    run: Callable[[], dg.ExecuteInProcessResult]
+
+
+@pytest.fixture
+def pad_d(ducklake_settings, monkeypatch):
+    """The pad D definitions against a fresh DuckLake and ODS, reading the CDC topics from an event log."""
+    monkeypatch.setenv("HR_CDC_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
+    monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
+    log = EventLog()
+    monkeypatch.setattr("etl.cdc.kafka_consumer", lambda _settings: log.consumer())
+    defs = importlib.reload(importlib.import_module("etl.definitions")).defs
+
+    def run() -> dg.ExecuteInProcessResult:
+        return dg.materialize(list(defs.assets), resources=defs.resources, raise_on_error=True)
+
+    return PadD(log=log, run=run)
