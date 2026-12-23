@@ -6,7 +6,7 @@ import secrets
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import parse_qsl, unquote, unquote_plus, urlsplit
+from urllib.parse import SplitResult, parse_qsl, unquote, unquote_plus, urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -17,10 +17,13 @@ SECRET_KEY_PATTERN = re.compile(r"PASSWORD|SECRET|TOKEN|MASTERKEY|_KEY$|PAT$")
 QUERY_PARAMETERS = ("code", "state", "token", "access_token", "id_token")
 PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("jwt", re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
-    ("bearer", re.compile(r"Bearer\s+(?!\$TOKEN\b)[A-Za-z0-9._~+/=-]{8,}")),
+    ("bearer", re.compile(r"Bearer\s+(?!\$TOKEN\b)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)),
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 )
-QUERY_PATTERN = re.compile(r"[?&](" + "|".join(QUERY_PARAMETERS) + r")=")
+QUERY_PATTERN = re.compile(r"[?&#](" + "|".join(QUERY_PARAMETERS) + r")=", re.IGNORECASE)
+MAX_DECODE_ROUNDS = 5
+INLINE_COMMENT = re.compile(r"\s+#.*$")
+QUOTED_VALUE = re.compile(r"(['\"])(.*?)\1")
 PROBE_PREFIX = "probe-"
 PROBE_BYTES = 12
 
@@ -74,6 +77,24 @@ def _dedupe(findings: Sequence[Finding]) -> list[Finding]:
     return list(dict.fromkeys(findings))
 
 
+def _url_pairs(parts: SplitResult) -> list[tuple[str, str]]:
+    """Return the query and fragment parameters of a split URL."""
+    return [*parse_qsl(parts.query, keep_blank_values=True), *parse_qsl(parts.fragment, keep_blank_values=True)]
+
+
+def _decoded_forms(url: str) -> list[str]:
+    """Return the URL after each round of percent-decoding, up to `MAX_DECODE_ROUNDS`."""
+    forms: list[str] = []
+    current = url
+    for _ in range(MAX_DECODE_ROUNDS):
+        forms.extend(form for form in (unquote_plus(current), unquote(current)) if form != url)
+        decoded = unquote(current)
+        if decoded == current:
+            break
+        current = decoded
+    return list(dict.fromkeys(forms))
+
+
 class SecretGuard:
     """Scans text, bytes and URLs for known secret values and for secret patterns."""
 
@@ -84,7 +105,8 @@ class SecretGuard:
             known: Secret values by name. A value shorter than `MIN_KNOWN_LENGTH` is not scanned.
         """
         self._known = dict(known)
-        self._scanned = {name: _squash(value) for name, value in self._known.items() if len(value) >= MIN_KNOWN_LENGTH}
+        squashed = {name: _squash(value) for name, value in self._known.items()}
+        self._scanned = {name: value for name, value in squashed.items() if len(value) >= MIN_KNOWN_LENGTH}
 
     @property
     def ignored_names(self) -> tuple[str, ...]:
@@ -105,22 +127,41 @@ class SecretGuard:
         Returns:
             One finding per known value and per pattern that matches.
         """
-        squashed = _squash(text)
-        findings = [Finding(name, place) for name, value in self._scanned.items() if value in squashed]
-        findings.extend(Finding(name, place) for name, pattern in PATTERNS if pattern.search(text))
-        findings.extend(Finding(f"query {match}", place) for match in dict.fromkeys(QUERY_PATTERN.findall(text)))
+        findings: list[Finding] = []
+        for variant in dict.fromkeys((text, html.unescape(text))):
+            squashed = _squash(variant)
+            findings.extend(Finding(name, place) for name, value in self._scanned.items() if value in squashed)
+            findings.extend(Finding(name, place) for name, pattern in PATTERNS if pattern.search(variant))
+            found = dict.fromkeys(match.lower() for match in QUERY_PATTERN.findall(variant))
+            findings.extend(Finding(f"query {match}", place) for match in found)
         return _dedupe(findings)
 
     def scan_bytes(self, data: bytes, place: str) -> list[Finding]:
-        """Scan the bytes of a file as text, ignoring bytes that do not decode."""
+        """Scan the bytes of a file as text, ignoring bytes that do not decode.
+
+        Args:
+            data: The file content.
+            place: Where the data came from, used in a finding.
+
+        Returns:
+            The findings of `scan` on the decoded text.
+        """
         return self.scan(data.decode("utf-8", errors="replace"), place)
 
     def scan_url(self, url: str, place: str) -> list[Finding]:
-        """Scan a URL as given, percent-decoded and as separate query values."""
+        """Scan a URL as given, percent-decoded and as separate query and fragment values.
+
+        Args:
+            url: The URL to scan.
+            place: Where the URL came from, used in a finding.
+
+        Returns:
+            The findings, without values.
+        """
         findings = self.scan(url, place)
-        for decoded in (unquote(url), unquote_plus(url)):
+        for decoded in _decoded_forms(url):
             findings.extend(self.scan(decoded, place))
-        for _key, value in parse_qsl(urlsplit(url).query, keep_blank_values=True):
+        for _key, value in _url_pairs(urlsplit(url)):
             findings.extend(self.scan(value, place))
         return _dedupe(findings)
 
@@ -133,9 +174,8 @@ def _parse_env_lines(text: str) -> dict[str, str]:
             continue
         key, _, value = line.partition("=")
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        values[key.strip()] = value
+        quoted = QUOTED_VALUE.match(value)
+        values[key.strip()] = quoted.group(2) if quoted else INLINE_COMMENT.sub("", value)
     return values
 
 
@@ -168,6 +208,12 @@ def load_known_secrets(env_file: Path, secret_files: Sequence[Path]) -> dict[str
 def check_debug_env(environ: Mapping[str, str]) -> None:
     """Stop when `DEBUG` or `PWDEBUG` has a value, because Playwright then logs its calls.
 
+    Args:
+        environ: The process environment.
+
+    Returns:
+        None. The function raises when the environment is unsafe.
+
     Raises:
         UnsafeEnvironmentError: One of the variables is set.
     """
@@ -190,14 +236,16 @@ def check_navigation(url: str, domain: str) -> None:
     if url == "about:blank":
         return
     parts = urlsplit(url)
-    segments = [segment for segment in parts.path.split("/") if segment]
+    segments = [unquote(segment) for segment in parts.path.split("/") if segment]
     where = f"{parts.hostname or '?'}/{segments[0] if segments else ''}"
     allowed_hosts = {f"{prefix}.{domain}" for prefix in ALLOWED_HOST_PREFIXES}
-    query_keys = {key for key, _ in parse_qsl(parts.query, keep_blank_values=True)}
+    query_keys = {key.lower() for key, _ in _url_pairs(parts)}
     reason = None
-    if parts.scheme != "https" or parts.hostname not in allowed_hosts:
+    if parts.username is not None or parts.password is not None:
+        reason = "userinfo in URL"
+    elif parts.scheme != "https" or parts.hostname not in allowed_hosts:
         reason = "host not allowed"
-    elif parts.path.startswith("/oauth2/"):
+    elif segments and segments[0].lower() == "oauth2":
         reason = "oauth2 path"
     elif any("token" in segment.lower() for segment in segments):
         reason = "token path"
