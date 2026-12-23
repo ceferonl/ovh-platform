@@ -975,7 +975,7 @@ prod-full-hhs version:
 	tmp="$(mktemp -d)"
 	trap 'rm -rf "$tmp"' EXIT
 	helm pull oci://{{hhs_registry}}/charts/srdp-chart --version {{version}} --untar --untardir "$tmp"
-	helm upgrade srdp oci://{{hhs_registry}}/charts/srdp-chart --version {{version}} --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml -f "$tmp/srdp-chart/values-hhs.yaml" -f "$tmp/srdp-chart/values-ovhcloud-hhs.yaml" {{registry_args}}
+	helm upgrade srdp "$tmp/srdp-chart" --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml -f "$tmp/srdp-chart/values-hhs.yaml" -f "$tmp/srdp-chart/values-ovhcloud-hhs.yaml" {{registry_args}}
 
 # Set the HHs project, roles and service accounts in Zitadel and the project ID ConfigMap on the OVHcloud cluster
 prod-hhs secrets_dir="~/.config/srdp-hhs/ovhcloud":

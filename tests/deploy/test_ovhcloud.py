@@ -193,6 +193,13 @@ def test_prod_full_hhs_loads_three_layers() -> None:
     assert re.search(r"--version \{\{\s*version\s*\}\}", recipe)
 
 
+def test_prod_full_hhs_installs_pulled_chart() -> None:
+    """The HHs deploy installs the chart it pulled, so chart and values match."""
+    recipe = run_just("--show", "prod-full-hhs")
+    assert 'helm upgrade srdp "$tmp/srdp-chart"' in recipe
+    assert recipe.count("oci://") == 1
+
+
 def test_prod_hhs_keeps_kind_secrets_apart() -> None:
     """The HHs secrets default to the ovhcloud folder and need no kind or mkcert."""
     recipe = run_just("--show", "prod-hhs")
