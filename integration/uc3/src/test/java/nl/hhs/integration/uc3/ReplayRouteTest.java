@@ -49,6 +49,15 @@ class ReplayRouteTest extends RouteTestSupport {
     assertEquals(1, commits.get(), "commits");
   }
 
+  /** A replay has no running timer, yet the delivery still goes out and counts. */
+  @Test
+  void replayWithoutTimerStillDelivers() {
+    sendGold();
+
+    assertEquals(1, sftp().getReceivedCounter(), "sftp");
+    assertEquals(1.0, count("uc3.deliveries", "succeeded"));
+  }
+
   /** The row is reported already: the replay only commits. */
   @Test
   void replayOfReportedEventOnlyCommits() {
