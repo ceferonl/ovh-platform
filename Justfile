@@ -6,7 +6,7 @@ namespace := "srdp"
 # deploy recipes pass it to the chart as global.srdpRegistry and as the Dagster
 # code location's repository, a subchart value the chart cannot template.
 registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["registry"])'`
-# Registry of the HHs images (hhs-hr, srdp-hhs-api), from srdp.toml [deploy]. The chart reads it as global.hhsRegistry.
+# Registry of the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit), from srdp.toml [deploy]. The chart reads it as global.hhsRegistry.
 hhs_registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["hhs_registry"])'`
 # Registry of the platform images SRDP publishes, the chart's global.platformRegistry.
 platform_registry := "ghcr.io/srdp-hub"
@@ -45,11 +45,12 @@ help:
 
 # ─── Local development ────────────────────────────────────────────────────────
 
-# Build the HHs images (hhs-hr, srdp-hhs-api), tagged dev, and load them into kind
+# Build the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit), tagged dev, and load them into kind
 kind-load-hhs-images: kind-up
 	docker build -t {{hhs_registry}}/hhs-hr:dev -f projects/hhs-hr/Dockerfile .
 	docker build -t {{hhs_registry}}/srdp-hhs-api:dev -f projects/hhs-hr/api/Dockerfile .
-	kind load docker-image {{hhs_registry}}/hhs-hr:dev {{hhs_registry}}/srdp-hhs-api:dev --name srdp
+	docker build -t {{hhs_registry}}/srdp-hhs-streamlit:dev -f projects/hhs-hr/report/Dockerfile .
+	kind load docker-image {{hhs_registry}}/hhs-hr:dev {{hhs_registry}}/srdp-hhs-api:dev {{hhs_registry}}/srdp-hhs-streamlit:dev --name srdp
 
 # Trust mkcert's local CA (no-op once done) and generate TLS certs for the local Docker Compose stack
 docker-tls:
