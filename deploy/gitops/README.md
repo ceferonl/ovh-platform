@@ -8,6 +8,9 @@ The OVHcloud OpenTofu stack installs Flux in `deploy/opentofu/ovhcloud/flux.tf`.
 deploy/gitops/
   platform/
     base/                    # cloud-agnostic platform controllers (External Secrets)
+  srdp/
+    base/                    # HelmRepository srdp-hhs and HelmRelease srdp
+    ovhcloud/                # ExternalSecrets and external-dns for OVHcloud
   clusters/
     <cloud>/<env>/           # one leaf per cluster
       kustomization.yaml     #   pulls in infra and apps, Flux does not read it
@@ -44,6 +47,9 @@ add the bindings of the new env, and point the new cluster's Flux at the new pat
 Create `clusters/<cloud>/<env>/` leaves with that cloud's ClusterSecretStore
 (ESO supports most providers) and reuse `platform/base` unchanged.
 
-The SRDP application itself (HelmRelease + values) is **not here yet**. The
-`just prod-*` recipes install it with Helm. Pad C brings it as a sibling of
-`platform/` in issue #131.
+Pad C installs SRDP as a HelmRelease from `srdp/base`.
+The HelmRelease reads the OCI chart `oci://ghcr.io/ceferonl/charts` and checks its cosign signature.
+It uses four values layers and nine `valuesFrom` keys from the Secret `srdp-chart-values`.
+`srdp/ovhcloud` adds the ExternalSecrets for namespace `srdp` and two external-dns releases.
+Each leaf `clusters/ovhcloud/<env>/apps` references both and patches the version, the domain and the external-dns owner ids.
+Pad B (`demo`) still installs SRDP with the `just prod-*` recipes.

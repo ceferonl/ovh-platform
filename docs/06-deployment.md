@@ -357,12 +357,34 @@ The recipe does these steps.
 2. It runs `just padc-secrets <env>`.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
-5. It runs `just padc-oidc <env>`, which comes with #131.
+5. It runs `just padc-oidc <env>`, which creates the OIDC client of oauth2-proxy in Zitadel.
 6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, which comes with #117.
 
 The recipe stops when the hub plan has changes.
 Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
 You can run the recipe again after each failure.
+
+## Pad C: SRDP through Flux
+
+Pad C installs SRDP as a HelmRelease of Flux.
+The files are in `deploy/gitops/srdp/`.
+The HelmRelease `srdp` reads the chart from `oci://ghcr.io/ceferonl/charts`.
+The leaf `deploy/gitops/clusters/ovhcloud/<env>/apps` sets the chart version, the domain and the prefix.
+Two external-dns releases create the DNS records, one for the ingress and one for Traefik.
+Each release has its own `txtOwnerId`.
+
+Run these steps in this order.
+
+1. Run `just padc-secrets <env>`.
+2. Let Flux install the HelmRelease.
+3. Run `just padc-oidc <env>`.
+
+The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certificate.
+It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
+It keeps other keys in that secret.
+It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
+You can run the recipe again.
+It makes a new client only when the stored client is not usable.
 
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
@@ -406,7 +428,7 @@ Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
 Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
 The same module writes `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region` and `ducklake-bucket`.
-The `valuesFrom` of the HelmRelease reads this secret (#131).
+The `valuesFrom` of the HelmRelease `srdp` reads this secret.
 `just padc-apply <env>` writes these secrets.
 The plan needs `TF_VAR_okms_id`.
 `just padc-secrets <env>` skips these secrets.
