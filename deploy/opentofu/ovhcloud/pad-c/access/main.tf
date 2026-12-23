@@ -97,7 +97,7 @@ resource "ovh_cloud_project_user_s3_policy" "plan_state" {
 }
 
 resource "ovh_okms" "this" {
-  ovh_subsidiary = "FR"
+  ovh_subsidiary = data.ovh_me.this.ovh_subsidiary
   region         = "eu-west-rbx"
   display_name   = local.name
 }

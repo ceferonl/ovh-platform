@@ -31,7 +31,8 @@ mock_provider "ovh" {
 
   mock_data "ovh_me" {
     defaults = {
-      email = "admin@example.invalid"
+      email          = "admin@example.invalid"
+      ovh_subsidiary = "IE"
     }
   }
 }
@@ -90,6 +91,13 @@ run "eso_reads_only" {
       && ovh_iam_policy.eso_read.identities == toset(["urn:v1:eu:identity:user:xx1-ovh/srdp-hhs-dev-eso"])
     )
     error_message = "The ESO user may only read secrets of the OKMS domain."
+  }
+}
+
+run "okms_orders_on_account_subsidiary" {
+  assert {
+    condition     = ovh_okms.this.ovh_subsidiary == "IE"
+    error_message = "The OKMS domain must be ordered on the subsidiary of the account."
   }
 }
 
