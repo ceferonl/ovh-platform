@@ -3,6 +3,7 @@
 import logging
 import os
 import sys
+from collections.abc import Mapping
 
 from srdp.setup.local_secrets import gated_hosts, provision_oidc, secret_value, usable_client_id, zitadel_admin
 from srdp.setup.okms_secrets import OkmsClient, SecretStore, fetch_token
@@ -30,9 +31,22 @@ def put_oidc_client(store: SecretStore, client_id: str, client_secret: str) -> N
 
 
 def stored_client(store: SecretStore) -> tuple[str | None, str | None]:
-    """Return the client ID and secret on the oauth2-proxy path, with ``None`` for a missing value."""
+    """Return the client ID and secret on the oauth2-proxy path, with ``None`` for a missing value.
+
+    Raises:
+        TypeError: If a key holds a value that is not a string.
+    """
     current = store.read(OIDC_PATH) or {}
-    return current.get("client-id"), current.get("client-secret")
+    return _optional_text(current, "client-id"), _optional_text(current, "client-secret")
+
+
+def _optional_text(data: Mapping[str, object], key: str) -> str | None:
+    """Return the string on ``key``, or ``None`` when the key is missing."""
+    value = data.get(key)
+    if value is None or isinstance(value, str):
+        return value
+    msg = f"key {key} on {OIDC_PATH} is not a string but {type(value).__name__}"
+    raise TypeError(msg)
 
 
 def main(argv: list[str]) -> None:

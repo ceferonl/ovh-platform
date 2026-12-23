@@ -1,5 +1,6 @@
 """Tests for storing the Zitadel OIDC client of oauth2-proxy in Secret Manager."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import pytest
@@ -12,22 +13,22 @@ from srdp.setup.padc_oidc import OIDC_PATH, put_oidc_client, stored_client
 class FakeStore:
     """An in-memory secret store that records its writes."""
 
-    data: dict[str, dict[str, str]] = field(default_factory=dict)
-    writes: list[tuple[str, str, dict[str, str]]] = field(default_factory=list)
+    data: dict[str, dict[str, object]] = field(default_factory=dict)
+    writes: list[tuple[str, str, dict[str, object]]] = field(default_factory=list)
 
-    def read(self, path: str) -> dict[str, str] | None:
+    def read(self, path: str) -> dict[str, object] | None:
         """Return the data on a path."""
         return self.data.get(path)
 
-    def create(self, path: str, data: dict[str, str]) -> None:
+    def create(self, path: str, data: Mapping[str, object]) -> None:
         """Record a create."""
-        self.writes.append(("create", path, data))
-        self.data[path] = data
+        self.writes.append(("create", path, dict(data)))
+        self.data[path] = dict(data)
 
-    def update(self, path: str, data: dict[str, str]) -> None:
+    def update(self, path: str, data: Mapping[str, object]) -> None:
         """Record an update."""
-        self.writes.append(("update", path, data))
-        self.data[path] = data
+        self.writes.append(("update", path, dict(data)))
+        self.data[path] = dict(data)
 
 
 def test_put_keeps_cookie_secret() -> None:
@@ -61,6 +62,13 @@ def test_stored_client_reads_both_keys() -> None:
     """Both keys come back when the path has them."""
     store = FakeStore({OIDC_PATH: {"client-id": "i", "client-secret": "s"}})
     assert stored_client(store) == ("i", "s")
+
+
+def test_stored_client_rejects_non_text() -> None:
+    """A key that is not a string raises TypeError with the key name."""
+    store = FakeStore({OIDC_PATH: {"client-id": 7, "client-secret": "s"}})
+    with pytest.raises(TypeError, match="client-id"):
+        stored_client(store)
 
 
 @pytest.fixture
