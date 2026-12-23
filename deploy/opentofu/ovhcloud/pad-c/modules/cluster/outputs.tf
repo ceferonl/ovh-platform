@@ -18,3 +18,9 @@ output "api_allowed_cidrs" {
   description = "CIDR ranges that may reach the Kubernetes API server."
   value       = var.api_allowed_cidrs
 }
+
+output "kubeconfig_attributes" {
+  description = "Host, client certificate, client key and CA of the admin kubeconfig, for the helm and kubernetes providers."
+  value       = ovh_cloud_project_kube.this.kubeconfig_attributes[0]
+  sensitive   = true
+}

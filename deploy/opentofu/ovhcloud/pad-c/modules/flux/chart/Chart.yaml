@@ -1,0 +1,4 @@
+apiVersion: v2
+name: flux-kustomizations
+description: One Flux Kustomization per item of the kustomizations value.
+version: 0.1.0

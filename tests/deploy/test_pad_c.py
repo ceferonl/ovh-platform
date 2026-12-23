@@ -52,6 +52,22 @@ def test_cluster_rejects_wide_api_cidrs() -> None:
     assert re.search(r"\b6 passed\b", result.stdout)
 
 
+def test_flux_module_points_at_leaf() -> None:
+    """The flux module plans the leaf path, the token Secret and rejects a non-leaf path."""
+    result = run_module_tests("flux")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b4 passed\b", result.stdout)
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_flux_path_is_own_leaf(env: str) -> None:
+    """Each root points infra and apps at the folders of its own leaf, and those folders exist."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    paths = re.findall(r'\bpath\s*=\s*"([^"]+)"', text)
+    assert paths == [f"deploy/gitops/clusters/ovhcloud/{env}/infra", f"deploy/gitops/clusters/ovhcloud/{env}/apps"]
+    assert all((REPO_ROOT / p / "kustomization.yaml").is_file() for p in paths)
+
+
 def test_network_rejects_overlap() -> None:
     """A contained integration range and an MKS-internal range fail."""
     result = run_module_tests("network")
