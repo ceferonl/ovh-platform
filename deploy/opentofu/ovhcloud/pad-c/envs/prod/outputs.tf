@@ -87,3 +87,8 @@ output "ops_lb_ip" {
   description = "Fixed IPv4 address of the private operations load balancer."
   value       = local.ops_lb_ip
 }
+
+output "mesh_router_private_ip" {
+  description = "Private IPv4 address of the mesh router, null without mesh_router."
+  value       = one(module.mesh_router[*].private_ip)
+}

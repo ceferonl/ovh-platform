@@ -349,3 +349,71 @@ def test_router_keys_write_okms_secret() -> None:
     assert files
     assert re.search(r"precondition\s*\{", files[0])
     assert "ignore_changes" not in keys
+
+
+def test_probe_never_touches_system_tailscale() -> None:
+    """Every tailscale call of padc-mesh-probe uses the private socket and userspace networking."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert "set -x" not in shown
+    assert "set -euo pipefail" in shown
+    assert "trap " in shown
+    assert re.search(r"tailscaled\b[^\n]*--tun=userspace-networking", shown)
+    for line in shown.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if re.search(r"(^|[\s;&|(])tailscaled\s", stripped):
+            assert "--socket=" in stripped, stripped
+            assert "--tun=userspace-networking" in stripped, stripped
+        for call in re.finditer(r"(?:^|[\s;&|(])tailscale\s", stripped):
+            assert "--socket=" in stripped[call.start() :], stripped
+    assert re.search(r"tailscale\s+--socket=\S+\s+up\b", shown)
+    assert not re.search(r"tailscale\s+(up|set|down|logout)\b", shown)
+    assert "systemctl" not in shown
+    assert "--auth-key=file:" in shown
+    assert not re.search(r"--auth-key=(?!file:)", shown)
+
+
+def test_probe_names_login_server_and_hostname() -> None:
+    """The probe joins the hub tailnet as probe-<env> and accepts the advertised routes."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert "--login-server=" in shown
+    assert "--accept-routes" in shown
+    assert "--hostname=probe-{{ env }}" in shown
+    assert "mesh_login_server" in shown
+    assert "--expiration 10m" in shown
+    assert "--reusable" not in shown
+
+
+def test_probe_proves_four_things_through_socks() -> None:
+    """The probe reaches the API through the mesh and fails on port 22, 10250 and the mesh IP."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert "proxy-url=socks5://localhost:1055" in shown
+    assert "kubectl get nodes -o wide" in shown
+    assert "proxy=localhost:1055" in shown
+    assert '--socks5-hostname "$proxy"' in shown
+    assert "/version" in shown
+    assert "mesh_router_private_ip" in shown
+    for port in ("22", "10250"):
+        assert f":{port}" in shown or f" {port}" in shown
+    assert 'port_blocked "$router_ip" 22' in shown
+    assert 'port_blocked "$node_ip" 10250' in shown
+    assert 'port_blocked "$mesh_ip" 22' in shown
+
+
+def test_probe_cleans_up_node_and_user() -> None:
+    """The EXIT trap stops the private tailscaled and removes the node, the user and the temp dir."""
+    shown = run_just("--show", "padc-mesh-probe")
+    assert re.search(r"trap '?cleanup'? EXIT", shown)
+    assert "headscale nodes delete --identifier" in shown
+    assert "headscale users destroy --identifier" in shown
+    assert "rm -rf" in shown
+    assert 'kill "$tsd_pid"' in shown
+
+
+def test_env_roots_output_router_private_ip() -> None:
+    """Each env root exposes the router private IP, so the probe can test port 22 on it."""
+    for env in ENVIRONMENTS:
+        outputs = (OVHCLOUD_DIR / "pad-c" / "envs" / env / "outputs.tf").read_text()
+        assert 'output "mesh_router_private_ip"' in outputs
+        assert "one(module.mesh_router[*].private_ip)" in outputs

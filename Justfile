@@ -488,6 +488,79 @@ padc-mesh-key env:
 	just padc-hub-plan
 	just padc-hub-apply
 
+# Pad C hub (#125): prove the mesh from a private userspace tailscaled, so the tailnet of this host stays untouched
+padc-mesh-probe env:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	case "{{ env }}" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
+	cfg="$HOME/.config/srdp-hhs"
+	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	tmp="$(mktemp -d)"
+	sock="$tmp/ts.sock"
+	proxy=localhost:1055
+	tsd_pid=""
+	user_id=""
+	ip=""
+	cleanup() {
+		set +e
+		if [ -n "$tsd_pid" ]; then kill "$tsd_pid" 2>/dev/null; fi
+		if [ -n "$ip" ]; then
+			node_id="$(hub_ssh sudo headscale nodes list -o json 2>/dev/null | jq -r '[.[] | select(.name == "probe-{{ env }}")][0].id // empty')"
+			if [ -n "$node_id" ]; then hub_ssh sudo headscale nodes delete --identifier "$node_id" --force; fi
+			if [ -n "$user_id" ]; then hub_ssh sudo headscale users destroy --identifier "$user_id" --force; fi
+		fi
+		rm -rf "$tmp"
+	}
+	trap cleanup EXIT
+	# Read only the two outputs that are no secret, so the other hub outputs stay out of this shell.
+	tofu_hub() { (cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw "$1"); }
+	ip="$(tofu_hub mesh_public_ip)"
+	login_server="$(tofu_hub mesh_login_server)"
+	hub_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" "$@"; }
+	# A user from an earlier failed run is reused, the trap removes it again.
+	user_id="$(hub_ssh sudo headscale users list -o json | jq -r '[.[] | select(.name == "probe")][0].id // empty')"
+	if [ -z "$user_id" ]; then
+		user_id="$(hub_ssh sudo headscale users create probe -o json | jq -er .id)"
+	fi
+	# The key leaves the VM on stdout of ssh and goes into a file by a builtin, never into an argument.
+	key="$(hub_ssh sudo headscale preauthkeys create --user "$user_id" --expiration 10m -o json | jq -er .key)"
+	printf '%s' "$key" > "$tmp/auth.key"
+	unset key
+	tailscaled --tun=userspace-networking --statedir="$tmp/state" --socket="$sock" --socks5-server="$proxy" --port=0 >"$tmp/tailscaled.log" 2>&1 &
+	tsd_pid=$!
+	for _ in $(seq 1 30); do [ -S "$sock" ] && break; sleep 1; done
+	tailscale --socket="$sock" up --login-server="$login_server" --auth-key=file:"$tmp/auth.key" --accept-routes --hostname=probe-{{ env }} --timeout=60s
+	router_ip="$(just _padc-tofu {{ env }} PLAN output -raw mesh_router_private_ip)"
+	just _padc-tofu {{ env }} PLAN output -raw kubeconfig > "$tmp/kubeconfig"
+	export KUBECONFIG="$tmp/kubeconfig"
+	cluster="$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')"
+	server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+	kubectl config set-cluster "$cluster" --proxy-url=socks5://localhost:1055 >/dev/null
+	mesh_ip="$(hub_ssh sudo headscale nodes list -o json | jq -er '[.[] | select((.tags // []) | index("tag:router-{{ env }}"))][0].ip_addresses | map(select(contains("."))) | first')"
+	status=0
+	echo "== 1. kubectl get nodes -o wide through the mesh"
+	kubectl get nodes -o wide || status=1
+	echo "== 2. API /version through the mesh"
+	curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version" || status=1
+	echo
+	# A port counts as open when the SOCKS server grants the connection.
+	port_blocked() {
+		if curl -sv --max-time 10 --socks5-hostname "$proxy" -o /dev/null "telnet://$1:$2" 2>&1 | grep -q 'SOCKS5 request granted'; then
+			echo "$1:$2 reachable (expected to fail)"
+			status=1
+		else
+			echo "$1:$2 blocked (expected)"
+		fi
+	}
+	echo "== 3. port 22 on the router subnet IP"
+	port_blocked "$router_ip" 22
+	echo "== 4. port 10250 on a node and port 22 on the router mesh IP"
+	node_ip="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+	port_blocked "$node_ip" 10250
+	port_blocked "$mesh_ip" 22
+	exit "$status"
+
 # Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
 padc-hub-apply:
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
