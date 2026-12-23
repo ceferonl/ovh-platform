@@ -5,6 +5,7 @@ CREATE met partitie, INSERT, MERGE INTO en DELETE werken dan, en PyIceberg leest
 Remote signing werkt op OVHcloud wel tussen Lakekeeper en PyIceberg, maar DuckDB kan het niet gebruiken.
 DuckDB stuurt elke S3-aanroep dan zonder credentials en krijgt een 403.
 OVHcloud heeft een STS-endpoint, maar Lakekeeper krijgt er geen tijdelijke sleutel van (HTTP 400), dus vended credentials vallen af.
+Spike #164 vond later dat OVHcloud geen STS-endpoint heeft, want het S3-endpoint weigert de STS-aanvraag (zie [de notitie van #164](2026-12-23-toegang-opslag-ovhcloud.md) en ovh/public-cloud-roadmap#1328).
 Het advies is dat Iceberg een optie blijft in pad D, met eigen sleutels per rol, op dezelfde manier als DuckLake nu met een writer- en een reader-sleutel werkt.
 
 Deze notitie hoort bij #94 en bij de open vraag "Iceberg naast DuckLake" van milestone 6 (pad D).
