@@ -295,6 +295,9 @@ echo "call=$1 client=$OVH_CLIENT_ID aws=$AWS_ACCESS_KEY_ID tfenv=$TF_VAR_env" \
   "other=$OVH_PLAN_CLIENT_ID|$OVH_APPLY_CLIENT_ID|$PADC_PLAN_S3_ACCESS_KEY_ID|$PADC_APPLY_S3_ACCESS_KEY_ID" \
   "ambient=$OVH_CONSUMER_KEY$OVH_ACCESS_TOKEN$AWS_PROFILE" >> "$LOG"
 [ "$1" = "$TOFU_FAIL" ] && exit 1
+[ "$1" = state ] && [ -n "$STATE_LIST" ] && printf '%s\n' "$STATE_LIST"
+[ "$1" = state ] && [ -n "$STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
+[ "$1" = show ] && printf '{}'
 if [ "$1 $2" = "output -raw" ]; then
   case "$3" in plan_s3_*) [ -n "$PLAN_S3_NULL" ] && exit 1;; esac
   printf 'fake-%s' "$3"
@@ -501,6 +504,7 @@ def test_padc_recipe_uses_its_account(
     sandbox: Sandbox, recipe: str, calls: tuple[str, ...], client: str, aws: str
 ) -> None:
     """Plan recipes carry the plan keys, apply recipes the apply keys, and no other keys or ambient ones."""
+    install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
     result = sandbox.just(recipe, "dev", extra_env=AMBIENT)
     assert result.returncode == 0, result.stderr
@@ -516,6 +520,8 @@ STUB_UV = """case "$*" in *srdp.setup.okms_secrets*) in=$(cat);; *) in=;; esac
 echo "uv=$* client=$OVH_CLIENT_ID okms=$OKMS_ID" \
   "other=$OVH_PLAN_CLIENT_ID|$TF_VAR_eso_okms_token|$AWS_ACCESS_KEY_ID|$OVH_CONSUMER_KEY" \
   "ieso=$TF_VAR_integration_eso_okms_token" "${in:+stdin=$in}" >> "$LOG"
+case "$*" in *srdp.setup.plan_guard*) [ -n "$GUARD_FAIL" ] && exit 1;; esac
+exit 0
 """
 ESO_VALUE = "eso-token"
 OKMS_SECRETS = f"OKMS_ID=okms-test\nOKMS_REST_ENDPOINT=https://okms.example\nTF_VAR_eso_okms_token={ESO_VALUE}\n"
@@ -647,3 +653,89 @@ def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
     assert all(line == 'keys={"dev":"hskey-test-1"}' for line in env_log)
     assert not [line for line in sandbox.log if "hskey-test-1" in line]
     assert "hskey-test-1" not in result.stdout + result.stderr
+
+
+GUARDED = ("_ovhcloud-guarded-apply", "pad-c", "dev", "-target=module.cluster")
+
+
+def tofu_subcommands(sandbox: Sandbox) -> list[str]:
+    """Return the logged tofu sub-commands without init."""
+    return [call["call"] for call in sandbox.calls("state", "plan", "show", "apply", "destroy", "output")]
+
+
+def test_guarded_apply_order(sandbox: Sandbox) -> None:
+    """The recipe lists the state, plans, shows, checks and then applies the saved plan."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    result = sandbox.just(*GUARDED)
+    assert result.returncode == 0, result.stderr
+    assert tofu_subcommands(sandbox) == ["state", "plan", "show", "apply"]
+    assert "-target=module.cluster" in sandbox.log
+    assert [line for line in sandbox.log if line.endswith(".tfplan")]
+    (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
+    assert "just padc-apply dev" in guard
+    assert "module.storage." in guard
+
+
+def test_guarded_apply_stops_on_guard(sandbox: Sandbox) -> None:
+    """A finding of the check stops the recipe before apply."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    result = sandbox.just(*GUARDED, extra_env={"GUARD_FAIL": "1"})
+    assert result.returncode != 0
+    assert not sandbox.calls("apply")
+
+
+def test_guarded_apply_stops_on_state(sandbox: Sandbox) -> None:
+    """A state list that fails for another reason stops the recipe before plan."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    result = sandbox.just(*GUARDED, extra_env={"TOFU_FAIL": "state"})
+    assert result.returncode != 0
+    assert not sandbox.calls("plan")
+
+
+def test_guarded_apply_fresh_state(sandbox: Sandbox) -> None:
+    """A fresh environment without a state object counts as an empty state."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    result = sandbox.just(*GUARDED, extra_env={"STATE_MISSING": "1"})
+    assert result.returncode == 0, result.stderr
+    assert sandbox.calls("plan")
+    assert sandbox.calls("apply")
+    assert [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
+
+
+def test_guarded_apply_removes_plan(sandbox: Sandbox) -> None:
+    """The saved plan and its directory are gone after a stopped run."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    result = sandbox.just(*GUARDED, extra_env={"GUARD_FAIL": "1"})
+    assert result.returncode != 0
+    (plan,) = {line.removeprefix("-out=") for line in sandbox.log if line.endswith(".tfplan")}
+    assert not Path(plan).exists()
+    assert not Path(plan).parent.exists()
+
+
+def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
+    """Pad D runs through _padd-tofu and the check has no protected prefix."""
+    install_stub_uv(sandbox)
+    (sandbox.root / STACK_REL / "pad-d/envs/dev").mkdir(parents=True)
+    (sandbox.cfg / "ovhcloud-dev-backend.hcl").write_text(
+        'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
+    )
+    sandbox.write_secrets(
+        "ovhcloud-dev.secrets", KEYED_SECRETS + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\n"
+    )
+    result = sandbox.just("_ovhcloud-guarded-apply", "pad-d", "dev")
+    assert result.returncode == 0, result.stderr
+    (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
+    assert "just padd-apply dev  client=" in guard
+
+
+def test_guarded_apply_rejects_stack(sandbox: Sandbox) -> None:
+    """An unknown stack stops the recipe before any tofu call."""
+    result = sandbox.just("_ovhcloud-guarded-apply", "pad-x", "dev")
+    assert result.returncode != 0
+    assert "unknown stack 'pad-x'" in result.stderr
+    assert not sandbox.log

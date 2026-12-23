@@ -695,6 +695,36 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
+# Owner recipe of padc-apply and padd-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+_ovhcloud-guarded-apply stack env *plan_args:
+	#!/usr/bin/env bash
+	stack={{quote(stack)}}
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	case "$stack" in
+	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage.";;
+	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix="";;
+	  *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;;
+	esac
+	# The saved plan holds secret values.
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' EXIT
+	# A plan does not save its refresh, so this list still holds an object that the API reports as gone.
+	if ! just "$wrapper" "$env" APPLY state list > "$dir/state" 2> "$dir/state.err"; then
+	  if grep -qF 'No state file was found' "$dir/state.err"; then
+	    : > "$dir/state"
+	  else
+	    cat "$dir/state.err" >&2
+	    echo "cannot read the state of $stack/envs/$env, nothing was planned or applied" >&2
+	    exit 1
+	  fi
+	fi
+	just "$wrapper" "$env" APPLY plan -input=false {{plan_args}} -out="$dir/plan.tfplan"
+	just "$wrapper" "$env" APPLY show -json "$dir/plan.tfplan" > "$dir/plan.json"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "$retry" "$prefix"
+	just "$wrapper" "$env" APPLY apply -input=false "$dir/plan.tfplan"
+
 # Pad C: plan one environment with the plan account.
 padc-plan env:
 	just _padc-tofu {{quote(env)}} PLAN plan -input=false
