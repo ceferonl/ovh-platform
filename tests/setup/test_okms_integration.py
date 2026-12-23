@@ -79,7 +79,7 @@ def test_missing_key_writes_nothing_and_hides_value() -> None:
 def test_non_string_value_writes_nothing() -> None:
     """Source key with a non-string value fails with path and key only."""
     target = FakeStore()
-    with pytest.raises(ValueError, match=f"{UC3}.*db-password") as err:
+    with pytest.raises(TypeError, match=f"{UC3}.*db-password") as err:
         copy_secrets(FakeStore({READER: {"password": "a"}, UC3: {"db-password": {"x": "secret-y"}}}), target, COPIES)
     assert "secret-y" not in str(err.value)
     assert target.writes == []

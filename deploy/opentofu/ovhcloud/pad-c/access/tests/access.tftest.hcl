@@ -170,9 +170,9 @@ run "state_policy_locks_only_tflock" {
   assert {
     condition = jsondecode(ovh_cloud_project_user_s3_policy.plan_state[0].policy).Statement == [
       {
-        Sid      = "ReadState"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject"]
+        Sid    = "ReadState"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
         Resource = [
           "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-c/dev.tfstate",
           "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev.tfstate",
@@ -185,9 +185,9 @@ run "state_policy_locks_only_tflock" {
         Resource = ["arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d"]
       },
       {
-        Sid      = "HoldLock"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Sid    = "HoldLock"
+        Effect = "Allow"
+        Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
         Resource = [
           "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-c/dev.tfstate.tflock",
           "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev.tfstate.tflock",
