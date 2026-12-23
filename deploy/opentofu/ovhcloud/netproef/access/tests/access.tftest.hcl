@@ -1,15 +1,4 @@
 mock_provider "ovh" {
-  mock_data "ovh_cloud_project" {
-    defaults = {
-      iam = {
-        urn          = "urn:v1:eu:resource:publicCloudProject:demo"
-        id           = "demo"
-        display_name = "demo"
-        tags         = {}
-      }
-    }
-  }
-
   mock_resource "ovh_me_api_oauth2_client" {
     defaults = {
       identity = "urn:v1:eu:identity:credential:xx1-ovh/oauth2-netproef"
@@ -45,4 +34,31 @@ run "same_vrack_is_rejected" {
   }
 
   expect_failures = [var.dev_vrack_id]
+}
+
+run "rollback_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(ovh_iam_policy.dev_vrack_rollback) == 0
+    error_message = "The rollback policy must not exist by default."
+  }
+
+  assert {
+    condition     = ovh_iam_policy.demo_project.resources == toset(["urn:v1:eu:resource:publicCloudProject:demo"])
+    error_message = "The project policy must name only the demo project."
+  }
+}
+
+run "rollback_adds_detach_only" {
+  command = plan
+
+  variables {
+    rollback = true
+  }
+
+  assert {
+    condition     = ovh_iam_policy.dev_vrack_rollback[0].allow == toset(["vrack:apiovh:cloudProject/detach"]) && ovh_iam_policy.dev_vrack_rollback[0].resources == toset(["urn:v1:eu:resource:vrack:pn-2"])
+    error_message = "The rollback policy adds only detach on the dev vRack."
+  }
 }

@@ -902,11 +902,12 @@ wait_task() { local code; for _ in $(seq 1 90); do code=$(curl -s -o /dev/null -
 move() { local task; task=$(api DELETE "/vrack/$1/cloudProject/$TF_VAR_service_name" | jq -r .id); wait_task "$1" "$task"; task=$(api POST "/vrack/$2/cloudProject" "{\"project\":\"$TF_VAR_service_name\"}" | jq -r .id); wait_task "$2" "$task"; echo "$1: $(api GET "/vrack/$1/cloudProject")" | names; echo "$2: $(api GET "/vrack/$2/cloudProject")" | names; }
 '''
 
-# Netwerkproef (#265): create the temporary OAuth2 client and its three policies with the admin account, and write its keys to ovhcloud-netproef.secrets
-netproef-access:
+# Netwerkproef (#265): create the temporary OAuth2 client and its three policies with the admin account, and write its keys to ovhcloud-netproef.secrets. rollback=true adds detach on the dev vRack, only after a failed trial and a new approval.
+netproef-access rollback="false":
 	#!/usr/bin/env bash
 	umask 077
 	{{_netproef_prelude}}
+	case {{quote(rollback)}} in true|false) export TF_VAR_rollback={{quote(rollback)}};; *) echo "rollback must be true or false" >&2; exit 1;; esac
 	: "${TF_VAR_demo_vrack_id:?TF_VAR_demo_vrack_id missing in $secrets}" "${TF_VAR_dev_vrack_id:?TF_VAR_dev_vrack_id missing in $secrets}"
 	set -a; . "$cfg/ovhcloud-admin.secrets"; set +a
 	export OVH_ENDPOINT=ovh-eu
@@ -968,24 +969,23 @@ netproef-vrack-move:
 	login "${NETPROEF_CLIENT_ID:?NETPROEF_CLIENT_ID missing, run netproef-access}" "${NETPROEF_CLIENT_SECRET:?NETPROEF_CLIENT_SECRET missing, run netproef-access}"
 	move "${TF_VAR_demo_vrack_id:?}" "${TF_VAR_dev_vrack_id:?}"
 
-# Netwerkproef (#265): move srdp-hhs-demo back to its own vRack, with the admin account. Refuses the dev project.
+# Netwerkproef (#265): move srdp-hhs-demo back to its own vRack, with the trial client after netproef-access rollback=true. Refuses the dev project.
 netproef-vrack-back:
 	#!/usr/bin/env bash
 	umask 077
 	{{_netproef_prelude}}
-	admin_id=$(set -a; . "$cfg/ovhcloud-admin.secrets"; printf '%s' "$OVH_CLIENT_ID")
-	admin_secret=$(set -a; . "$cfg/ovhcloud-admin.secrets"; printf '%s' "$OVH_CLIENT_SECRET")
-	login "$admin_id" "$admin_secret"
+	login "${NETPROEF_CLIENT_ID:?NETPROEF_CLIENT_ID missing, run netproef-access}" "${NETPROEF_CLIENT_SECRET:?NETPROEF_CLIENT_SECRET missing, run netproef-access}"
 	move "${TF_VAR_dev_vrack_id:?}" "${TF_VAR_demo_vrack_id:?}"
 
-# Owner recipe of netproef-baseline and netproef-watch. Print the state of dev: nodes, failing pods in srdp, instances, load balancers and gateway. Reads dev only.
+# Owner recipe of netproef-baseline and netproef-watch. Print the state of dev: nodes, unhealthy pods in srdp, instances, load balancers and gateway. Reads dev only.
 _netproef-snapshot:
 	#!/usr/bin/env bash
 	umask 077
 	{{_netproef_prelude}}
 	export KUBECONFIG="$cfg/kubeconfig-padc-dev.yaml"
 	kubectl get nodes --no-headers -o custom-columns='NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,IP:.status.addresses[?(@.type=="InternalIP")].address' | sort | sed 's/^/node /'
-	echo "srdp_not_running $(kubectl get pods -n srdp --no-headers --field-selector=status.phase!=Running,status.phase!=Succeeded 2>/dev/null | wc -l)"
+	# Dagster run pods come and go, so only the long-running pods count: Failed, Unknown, or Running with a container that is not ready.
+	echo "srdp_not_running $(kubectl get pods -n srdp -o json | jq '[.items[] | select(.metadata.name | startswith("dagster-run-") | not) | select(.status.phase == "Failed" or .status.phase == "Unknown" or (.status.phase == "Running" and ([.status.containerStatuses[]?.ready] | all | not)))] | length')"
 	plan_id=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "$OVH_PLAN_CLIENT_ID")
 	plan_secret=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "$OVH_PLAN_CLIENT_SECRET")
 	login "$plan_id" "$plan_secret"

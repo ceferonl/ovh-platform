@@ -27,3 +27,9 @@ variable "dev_vrack_id" {
     error_message = "dev_vrack_id and demo_vrack_id must differ."
   }
 }
+
+variable "rollback" {
+  description = "Add the detach right on the dev vRack for the rollback. Set it only after a failed trial and a new approval."
+  type        = bool
+  default     = false
+}
