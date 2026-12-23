@@ -64,13 +64,16 @@ jobs:
     name: test (${{ matrix.part }})
     runs-on: ubuntu-24.04
     # tests/projects/hhs_hr/etl takes about half of the serial test time, so it runs as a part of
-    # its own. `fail-fast: false` lets the other part finish, so both durations stay visible.
+    # its own. Its slowest module, test_cdc_chain.py, runs as a third part. `fail-fast: false`
+    # lets the other parts finish, so every duration stays visible.
     strategy:
       fail-fast: false
       matrix:
         include:
+          - part: cdc
+            args: tests/projects/hhs_hr/etl/test_cdc_chain.py
           - part: hhs-etl
-            args: tests/projects/hhs_hr/etl
+            args: tests/projects/hhs_hr/etl --ignore=tests/projects/hhs_hr/etl/test_cdc_chain.py
           - part: rest
             args: tests --ignore=tests/projects/hhs_hr/etl
     steps:
