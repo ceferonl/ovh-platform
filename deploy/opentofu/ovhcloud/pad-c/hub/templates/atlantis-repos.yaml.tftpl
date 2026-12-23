@@ -13,6 +13,8 @@ team_authz:
   command: ${jsonencode(paths.authz)}
 workflows:
   # Overrides the built-in default workflow, so a project without workflow cannot plan.
+  # Each workflow defines import and state_rm as well: Atlantis fills a missing stage
+  # with built-in tofu steps, and those would run as atlantis in the checkout.
   default:
     plan:
       steps:
@@ -20,18 +22,28 @@ workflows:
     apply:
       steps:
         - run: ${jsonencode("echo \"set workflow per project\" >&2; exit 1")}
+%{ for stage in ["import", "state_rm"] ~}
+    ${stage}:
+      steps:
+        - run: ${jsonencode("echo \"import and state rm run only on the machine of the operator\" >&2; exit 1")}
+%{ endfor ~}
 %{ for env in envs ~}
   ${env}:
     plan:
       steps:
         - run:
-            command: ${jsonencode("${paths.padc_tofu} ${env} PLAN plan -input=false -no-color -lock-timeout=60s -out \"$PLANFILE\"")}
+            command: ${jsonencode("${paths.padc_run} ${env} plan")}
             output: hide
-        - run: ${jsonencode("tofu show -no-color \"$PLANFILE\" | grep -E \"^(Plan: |No changes\\.)\" || true")}
+        - run: ${jsonencode("cat padc-summary.txt")}
     apply:
       steps:
         - run:
-            command: ${jsonencode("${paths.padc_tofu} ${env} APPLY apply -input=false -no-color \"$PLANFILE\"")}
+            command: ${jsonencode("${paths.padc_run} ${env} apply")}
             output: hide
         - run: ${jsonencode("echo \"apply of ${env} finished\"")}
+%{ for stage in ["import", "state_rm"] ~}
+    ${stage}:
+      steps:
+        - run: ${jsonencode("echo \"import and state rm run only on the machine of the operator\" >&2; exit 1")}
+%{ endfor ~}
 %{ endfor ~}
