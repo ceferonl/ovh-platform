@@ -3,7 +3,8 @@
 Gemeten op 2026-12-23 vanaf de Beelink, tegen het project `srdp-hhs-demo` bij OVHcloud.
 Het ontwerp staat in [de spec](../specs/2026-12-23-issue-165-managed-kafka-spike-design.md).
 De recepten staan in het blok "Kafka spike (#165)" van de `Justfile`, de OpenTofu-code in `deploy/opentofu/ovhcloud/kafka-spike/` en de clients in `docs/research/2026-12-23-managed-kafka-ovhcloud/`.
-Alle uitvoer in deze notitie is geredigeerd: het project-ID heet `srdp-hhs-demo`, het eigen IP heet `<client-ip>` en een databasehost heet `<host>.database.cloud.ovh.net`.
+Alle uitvoer in deze notitie is geredigeerd.
+Het project-ID heet `srdp-hhs-demo`, het eigen IP heet `<client-ip>` en een databasehost heet `<host>.database.cloud.ovh.net`.
 
 ## Opzet
 
@@ -101,16 +102,163 @@ Kafka en Postgres laten het publieke adres van de Beelink toe, plus de adressen 
 De managed Connect laat alleen de Beelink toe.
 #105 zet Kafka op het privénetwerk van het integratiecluster in `srdp-hhs-demo`, dus deze opzet test het privénetwerk niet.
 
+## Vraag 2: authenticatie per client
+
+Alle drie de clients van de demo werken met mTLS tegen de managed Kafka.
+Fase 2 draaide drie keer met `just kafka-spike-run local`, en elke run gaf `OK` op alle acht stappen, zonder `FAILED` of `SKIPPED`.
+Geen client kreeg een SSL-fout of een weigering op een ACL.
+Elke client gebruikt `security.protocol=SSL`, het certificaat en de sleutel van zijn eigen Kafka-gebruiker en de CA van de dienst.
+SASL is niet nodig en niet getest.
+
+| Client | Versie | Kafka-gebruiker | Topic | Uitkomst |
+|:---|:---|:---|:---|:---|
+| Debezium in een lokale Kafka Connect | Kafka 4.4.0, Debezium 3.8.0.Final | `spike-connect` | `spike.hr-cdc.public.employee` en de interne topics `spike.connect-*` | werkt |
+| Python met `confluent-kafka`, zoals Dagster | `confluent-kafka` 2.16.2 | `spike-dagster` | `spike.gold.events` | werkt |
+| Camel met `camel-kafka` | Camel 4.22.3 | `spike-camel` | `spike.camel` | werkt |
+
+De ACL `readwrite` op een topic was genoeg voor de consumer groups van elke client.
+De groepen heten naar de run, zoals `spike-dagster-<run>` en `spike-camel-<run>`, en geen ACL noemt ze apart.
+
+### Debezium in Kafka Connect
+
+`kafka-spike-apply` zet de sleutel van OVHcloud met `openssl` om naar een PKCS#12-keystore, `spike-connect.p12`.
+De CA blijft een PEM-bestand.
+De workerconfig `connect-worker.properties` zet dezelfde zeven regels vier keer, voor de worker zelf en met de voorvoegsels `producer.`, `consumer.` en `admin.`:
+
+```properties
+security.protocol=SSL
+ssl.keystore.type=PKCS12
+ssl.keystore.location=/secrets/spike-connect.p12
+ssl.keystore.password=<redacted>
+ssl.key.password=<redacted>
+ssl.truststore.type=PEM
+ssl.truststore.location=/secrets/ca.pem
+```
+
+Kafka Connect geeft de SSL-regels van de worker niet door aan de producer, de consumer en de admin-client, en daarom herhaalt de config ze.
+De spike testte de config zonder voorvoegsels niet.
+De Compose-service start `connect-distributed.sh` met die config, en `start.sh` van de demo-image blijft ongebruikt.
+De worker maakte zijn interne topics `spike.connect-configs`, `spike.connect-offsets` en `spike.connect-status` zelf, met de ACL `admin` op `spike.connect-*`.
+De connector stond 6 tot 8 seconden na de `PUT` op `RUNNING`, met één taak.
+
+Na de `UPDATE employee SET unit = 'HR-<run>' WHERE id = 2` stond dit bericht op `spike.hr-cdc.public.employee`.
+Het is het veld `payload` van de envelop `spike.hr-cdc.public.employee.Envelope` uit run `20261223200050`, en het bevat geen secret:
+
+```json
+{
+  "before": null,
+  "after": {
+    "id": 2,
+    "name": "Medewerker Twee",
+    "unit": "HR-20261223200050",
+    "probe_run": null,
+    "probe_seq": 0
+  },
+  "source": {
+    "version": "3.8.0.Final",
+    "connector": "postgresql",
+    "name": "spike.hr-cdc",
+    "ts_ms": 1798056070044,
+    "snapshot": "false",
+    "db": "hr",
+    "sequence": "[null,\"29093848\"]",
+    "ts_us": 1798056070044157,
+    "ts_ns": 1798056070044157000,
+    "schema": "public",
+    "table": "employee",
+    "txId": 760,
+    "lsn": 29093848,
+    "xmin": null,
+    "origin": null,
+    "origin_lsn": null
+  },
+  "transaction": null,
+  "op": "u",
+  "ts_ms": 1798056070351,
+  "ts_us": 1798056070351659,
+  "ts_ns": 1798056070351659584
+}
+```
+
+`before` is leeg, omdat de tabel de standaard `REPLICA IDENTITY` heeft.
+De consumer die het bericht las, is het Python-script met het certificaat van `spike-connect`.
+
+### Python met `confluent-kafka`
+
+`ssl_config` in `spike.py` geeft librdkafka de PEM-bestanden van OVHcloud direct, zonder keystore:
+
+```python
+{
+    "bootstrap.servers": settings.bootstrap,
+    "security.protocol": "SSL",
+    "ssl.ca.location": "/secrets/ca.pem",
+    "ssl.certificate.location": "/secrets/spike-dagster.cert",
+    "ssl.key.location": "/secrets/spike-dagster.key",
+}
+```
+
+Het script schreef een CloudEvent in binaire modus naar `spike.gold.events` en las het terug op de header `ce_id`.
+Elke run gaf `event ok <run>`, zoals `event ok 20261223200050`.
+In de demo zet `projects/hhs-hr/src/etl/events.py` `SASL_PLAINTEXT` met `PLAIN`, dus #105 vervangt die regels door deze vijf.
+
+### Camel
+
+Camel gebruikt dezelfde PKCS#12-keystore, `spike-camel.p12`, en de CA als PEM-bestand.
+De route schrijft `spike-<run>` naar `spike.camel` en leest het terug.
+Elke run gaf de regel `CAMEL-SPIKE received spike-<run>`, zoals deze uit run `20261223200050`:
+
+```text
+[Camel (camel-1) thread #3 - KafkaConsumer[spike.camel]] INFO spike-receive - CAMEL-SPIKE received spike-20261223200050
+```
+
+De instellingen staan in `JAVA_TOOL_OPTIONS`, als JVM-properties met Camel-placeholders:
+
+```text
+-Dcamel.component.kafka.brokers={{env:KAFKA_SPIKE_BOOTSTRAP}}
+-Dcamel.component.kafka.security-protocol=SSL
+-Dcamel.component.kafka.ssl-keystore-type=PKCS12
+-Dcamel.component.kafka.ssl-keystore-location=/secrets/spike-camel.p12
+-Dcamel.component.kafka.ssl-keystore-password={{env:KAFKA_SPIKE_KEYSTORE_PASSWORD}}
+-Dcamel.component.kafka.ssl-key-password={{env:KAFKA_SPIKE_KEYSTORE_PASSWORD}}
+-Dcamel.component.kafka.ssl-truststore-type=PEM
+-Dcamel.component.kafka.ssl-truststore-location=/secrets/ca.pem
+```
+
+De spike gebruikt geen `CAMEL_COMPONENT_KAFKA_*`-variabelen.
+Camel 4.22 Main laat `application.properties` voorgaan op die variabelen, en de `application.properties` van de demo zet `SASL_PLAINTEXT` voor `kafka:9092`.
+Een JVM-property gaat wel voor op het bestand.
+Java drukt `JAVA_TOOL_OPTIONS` bij de start af, en de placeholders `{{env:...}}` houden het wachtwoord uit die regel.
+De SASL-regels uit `application.properties` bleven staan, en de rondgang werkte toch.
+Voor #105 is het eenvoudiger om de Kafka-regels in `application.properties` zelf door deze SSL-regels te vervangen.
+
 ## Aan en uit
 
 | Recept | Exitcode | Duur |
 |:---|---:|---:|
 | `just kafka-spike-access` | 0 | 3,5 s |
 | `just kafka-spike-apply`, standaardwaarden, verse installatie | 0 | 580 s |
+| `just kafka-spike-run local`, run `20261223195440` | 0 | 126 s |
+| `just kafka-spike-run local`, run `20261223195746` | 0 | 129 s |
+| `just kafka-spike-run local`, run `20261223200050` | 0 | 130 s |
 
 `kafka-spike-access` maakte de client en de policy elk in minder dan één seconde.
 `kafka-spike-apply` draaide in een eigen user-unit via `just kafka-spike-bg`, en `just kafka-spike-bg-wait` gaf eerst 75 en daarna 0.
 De apply maakte 21 resources.
 De managed Connect kwam eerst, na 3 min 7 s, omdat de IP-restricties van Kafka en Postgres zijn adres uit DNS nodig hebben.
-Daarna was Kafka klaar na 4 min 51 s en Postgres na 6 min 15 s.
+Kafka en Postgres begonnen pas na Connect, en hun tijden tellen vanaf het einde van Connect.
+Kafka was klaar na 4 min 51 s en Postgres na 6 min 15 s.
 Gebruikers, topics, ACL's, de database en de integratie duurden elk 10 tot 13 seconden.
+
+### Fase 2
+
+Een run van `kafka-spike-run local` start de lokale Postgres en Connect in het Compose-project `kafka-spike`, en ruimt ze bij het einde op.
+Camel neemt ongeveer 90 seconden van elke run, omdat de route met `camel.main.duration-max-seconds = 90` stopt.
+De run leest bij OVHcloud alleen de kosten, en Kafka, Connect en Postgres draaien na fase 2 door voor fase 3.
+Na de runs stond er geen container en geen volume van het project `kafka-spike` meer.
+
+De eerste twee runs toonden twee fouten in een recept, en elke fix heeft een eigen commit met een test.
+Na run 1 stond de regel `CAMEL-SPIKE received` niet in het log, omdat `camel_roundtrip` er alleen met `grep -q` naar zocht.
+Commit `30c44a0` drukt die regel nu af.
+Na run 1 en run 2 bleef het volume `kafka-spike_uv-cache` staan, omdat de runner alleen in het profiel `run` zit.
+Commit `c590f6b` laadt dat profiel bij `down -v` in `kafka-spike-run` en `kafka-spike-destroy`.
+Run 3 toonde beide fixes.
