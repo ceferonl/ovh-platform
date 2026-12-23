@@ -43,16 +43,6 @@ variable "routes" {
   }
 }
 
-variable "tag" {
-  description = "Headscale ACL tag of the router, for example tag:router-dev. It must equal the tag of the pre-auth key, which sets the tag at registration."
-  type        = string
-
-  validation {
-    condition     = can(regex("^tag:router-(dev|stage|prod)$", var.tag))
-    error_message = "tag must be tag:router-dev, tag:router-stage or tag:router-prod."
-  }
-}
-
 variable "login_server" {
   description = "URL of the Headscale server, for example https://mesh.hhs.example.org."
   type        = string

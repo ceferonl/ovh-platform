@@ -46,7 +46,6 @@ variables {
   network_id   = "mock-network"
   subnet_id    = "mock-subnet"
   routes       = ["10.10.0.0/20", "198.51.100.9/32"]
-  tag          = "tag:router-dev"
   login_server = "https://mesh.example.test"
   auth_key     = "mock-key"
 }
@@ -69,16 +68,6 @@ run "rejects_empty_routes" {
   }
 
   expect_failures = [var.routes]
-}
-
-run "rejects_untagged" {
-  command = plan
-
-  variables {
-    tag = "router-dev"
-  }
-
-  expect_failures = [var.tag]
 }
 
 run "has_no_public_interface" {

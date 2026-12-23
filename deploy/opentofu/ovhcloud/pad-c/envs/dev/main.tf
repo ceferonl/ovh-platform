@@ -1,7 +1,6 @@
 locals {
   name   = "srdp-hhs-dev"
   region = "RBX-A"
-  env    = "dev"
 }
 
 module "network" {

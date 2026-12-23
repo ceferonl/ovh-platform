@@ -40,7 +40,6 @@ module "mesh_router" {
   network_id   = module.network.network_id
   subnet_id    = module.network.subnet_id
   routes       = local.mesh_routes
-  tag          = "tag:router-${local.env}"
   login_server = var.mesh_login_server
   auth_key     = jsondecode(one(data.ovh_okms_secret.router_key).data).auth_key
 }
