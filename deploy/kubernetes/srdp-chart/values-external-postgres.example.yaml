@@ -1,0 +1,331 @@
+# External PostgreSQL, such as a managed service. Layer it on values-prod.example.yaml:
+#   helm install srdp ... -f values-prod.example.yaml -f values-external-postgres.example.yaml
+#
+# The leaf of #131 takes this file over and sets the host of its environment.
+# Change CHANGE_ME_POSTGRES_HOST everywhere in this file, and setup.pgUser to the admin role of the service.
+# Create Secret postgres-ca with key ca.crt, the CA that signs the server certificate.
+# The chart then makes no Postgres CA and no certificates, and every client verifies the server (verify-full).
+#
+# A Helm overlay replaces a whole list. Each list below is a copy of the list in values.yaml or
+# values-prod.example.yaml, with this host and the TLS settings added. Keep each copy equal to its
+# source. tests/deploy/test_chart.py compares them.
+
+global:
+  postgresqlHost: CHANGE_ME_POSTGRES_HOST
+  postgresqlSslMode: verify-full
+
+setup:
+  pgUser: avnadmin
+
+zitadel-db:
+  enabled: false
+
+zitadel:
+  zitadel:
+    configmapConfig:
+      Database:
+        Postgres:
+          Host: CHANGE_ME_POSTGRES_HOST
+    # The service has no client certificate for Zitadel, the server is verified with the CA only.
+    dbSslUserCrtSecret: ""
+    initContainers:
+      - name: wait-for-zitadel-db
+        image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        command:
+          - sh
+          - -c
+          - |
+            for i in $(seq 1 60); do
+              psql -tAc "SELECT 1" >/dev/null && exit 0
+              echo "waiting for $PGUSER to log in to $PGDATABASE ($i/60)..."
+              sleep 2
+            done
+            exit 1
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 70
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        env:
+          - name: PGHOST
+            value: CHANGE_ME_POSTGRES_HOST
+          - name: PGUSER
+            value: zitadel
+          - name: PGDATABASE
+            value: zitadel
+          - name: PGPASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: srdp-zitadel
+                key: db-password
+          - name: PGSSLMODE
+            value: verify-full
+          - name: PGSSLROOTCERT
+            value: /db-ssl-ca-crt/ca.crt
+        volumeMounts:
+          - name: db-ssl-ca-crt
+            mountPath: /db-ssl-ca-crt
+            readOnly: true
+
+# Dagster reads the host and TLS settings of its instance from postgresql, and mounts the CA itself.
+dagster:
+  postgresql:
+    postgresqlHost: CHANGE_ME_POSTGRES_HOST
+    postgresqlParams:
+      sslmode: verify-full
+      sslrootcert: /etc/srdp/postgres-ca/ca.crt
+  dagsterWebserver:
+    volumes: &dagster-volumes
+      - name: tmp
+        emptyDir: {}
+      - name: home
+        emptyDir: {}
+      - name: dagster-storage
+        emptyDir: {}
+      - name: postgres-ca
+        secret:
+          secretName: postgres-ca
+    volumeMounts: &dagster-mounts
+      - name: tmp
+        mountPath: /tmp
+      - name: home
+        mountPath: /home/nonroot
+      - name: dagster-storage
+        mountPath: /opt/dagster/dagster_home/storage
+      - name: postgres-ca
+        mountPath: /etc/srdp/postgres-ca
+        readOnly: true
+    extraPrependedInitContainers: &wait-for-dagster-db-external
+      - name: wait-for-dagster-db
+        image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        command:
+          - sh
+          - -c
+          - |
+            for i in $(seq 1 60); do
+              psql -tAc "SELECT 1" >/dev/null && exit 0
+              echo "waiting for $PGUSER to log in to $PGDATABASE ($i/60)..."
+              sleep 2
+            done
+            exit 1
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 70
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        env:
+          - name: PGHOST
+            value: CHANGE_ME_POSTGRES_HOST
+          - name: PGUSER
+            value: dagster
+          - name: PGDATABASE
+            value: dagster
+          - name: PGPASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: srdp-dagster
+                key: postgresql-password
+          - name: PGSSLMODE
+            value: verify-full
+          - name: PGSSLROOTCERT
+            value: /etc/srdp/postgres-ca/ca.crt
+        volumeMounts:
+          - name: postgres-ca
+            mountPath: /etc/srdp/postgres-ca
+            readOnly: true
+  dagsterDaemon:
+    volumes: *dagster-volumes
+    volumeMounts: *dagster-mounts
+    extraPrependedInitContainers: *wait-for-dagster-db-external
+  # The whole entry of values-prod.example.yaml, which has no ducklake-data volume.
+  # includeConfigInLaunchedRuns copies its env and volumes into every run pod.
+  dagster-user-deployments:
+    deployments:
+      - name: cbs-example
+        image:
+          repository: "ghcr.io/srdp-hub/cbs-example" # Set from srdp.toml by the Justfile
+          tag: "0.4.0-rc.2" # release-tag
+          pullPolicy: IfNotPresent
+        dagsterApiGrpcArgs:
+          - "-m"
+          - "etl.definitions"
+        port: 3030
+        initContainers:
+          - name: wait-for-ducklake-db
+            image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+            command:
+              - sh
+              - -c
+              - |
+                for i in $(seq 1 60); do
+                  psql -tAc "SELECT 1" >/dev/null && exit 0
+                  echo "waiting for $PGUSER to log in to $PGDATABASE ($i/60)..."
+                  sleep 2
+                done
+                exit 1
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 70
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: [ALL]
+            env:
+              - name: PGHOST
+                value: CHANGE_ME_POSTGRES_HOST
+              - name: PGUSER
+                value: ducklake_writer
+              - name: PGDATABASE
+                value: ducklake
+              - name: PGPASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: srdp-ducklake-pg-writer
+                    key: password
+              - name: PGSSLMODE
+                value: verify-full
+              - name: PGSSLROOTCERT
+                value: /etc/srdp/postgres-ca/ca.crt
+            volumeMounts:
+              - name: postgres-ca
+                mountPath: /etc/srdp/postgres-ca
+                readOnly: true
+          - name: wait-for-ducklake-bucket
+            # Same container as srdp.waitForDucklakeBucket in templates/_helpers.tpl,
+            # with the writer key. includeConfigInLaunchedRuns copies it into
+            # every run pod, so no run starts before the bucket exists.
+            image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 100
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: [ALL]
+            envFrom:
+              - configMapRef:
+                  name: srdp-ducklake-storage
+            env:
+              - name: DUCKLAKE_S3_KEY_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: srdp-ducklake-s3-writer
+                    key: key-id
+                    optional: true
+              - name: DUCKLAKE_S3_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: srdp-ducklake-s3-writer
+                    key: secret
+                    optional: true
+            command:
+              - sh
+              - -c
+              - |
+                if [ "$DUCKLAKE_STORAGE_BACKEND" != "s3" ]; then exit 0; fi
+                scheme=https
+                if [ "$DUCKLAKE_S3_USE_SSL" = "false" ]; then scheme=http; fi
+                # The list request DuckDB makes on s3://<bucket>/<prefix>/, in its URL style,
+                # so a key scoped to the prefix passes too. The chart allows only
+                # [A-Za-z0-9._/-] in the prefix, so / is the one character to encode.
+                prefix=$(printf '%s' "$DUCKLAKE_S3_PREFIX" | sed -e 's#^/*##' -e 's#/*$##')
+                if [ -n "$prefix" ]; then prefix="$(printf '%s' "$prefix" | sed 's#/#%2F#g')%2F"; fi
+                query="list-type=2&max-keys=1&prefix=$prefix"
+                if [ "$DUCKLAKE_S3_URL_STYLE" = "vhost" ]; then
+                  url="$scheme://$DUCKLAKE_S3_BUCKET.$DUCKLAKE_S3_ENDPOINT/?$query"
+                else
+                  url="$scheme://$DUCKLAKE_S3_ENDPOINT/$DUCKLAKE_S3_BUCKET?$query"
+                fi
+                for i in $(seq 1 60); do
+                  # The key goes in through stdin, so it never shows in the process list.
+                  code=$(printf 'user = "%s:%s"\n' "$DUCKLAKE_S3_KEY_ID" "$DUCKLAKE_S3_SECRET" |
+                    curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 10 \
+                        -K - --aws-sigv4 "aws:amz:$DUCKLAKE_S3_REGION:s3" "$url")
+                  if [ "$code" = "200" ]; then exit 0; fi
+                  echo "waiting for bucket $DUCKLAKE_S3_BUCKET at $DUCKLAKE_S3_ENDPOINT, HTTP $code ($i/60)..."
+                  sleep 2
+                done
+                echo "bucket $DUCKLAKE_S3_BUCKET still unreachable with this pod's key after 60 attempts, giving up." >&2
+                exit 1
+        podSecurityContext:
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          fsGroup: 65532
+          seccompProfile:
+            type: RuntimeDefault
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumes:
+          - name: tmp
+            emptyDir: {}
+          - name: home
+            emptyDir: {}
+          - name: dagster-home
+            emptyDir: {}
+          - name: dbt-target
+            emptyDir: {}
+          - name: dbt-logs
+            emptyDir: {}
+          - name: postgres-ca
+            secret:
+              secretName: postgres-ca
+        volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+          - name: home
+            mountPath: /home/nonroot
+          - name: dagster-home
+            mountPath: /opt/dagster/dagster_home
+          - name: dbt-target
+            mountPath: /app/projects/cbs-example/dbt/target
+          - name: dbt-logs
+            mountPath: /app/projects/cbs-example/dbt/logs
+          - name: postgres-ca
+            mountPath: /etc/srdp/postgres-ca
+            readOnly: true
+        # No ducklake-data volume: DuckLake keeps its files in the bucket, see
+        # ducklakeStorage above.
+        # DUCKLAKE_STORAGE_BACKEND and the S3 settings, see ducklakeStorage.
+        envConfigMaps:
+          - name: srdp-ducklake-storage
+        env:
+          - name: DUCKLAKE_PG_HOST
+            value: CHANGE_ME_POSTGRES_HOST
+          - name: DUCKLAKE_PG_USER
+            value: ducklake_writer
+          - name: DUCKLAKE_PG_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: srdp-ducklake-pg-writer
+                key: password
+          - name: DUCKLAKE_PG_DB
+            value: ducklake
+          - name: PGSSLMODE
+            value: verify-full
+          - name: PGSSLROOTCERT
+            value: /etc/srdp/postgres-ca/ca.crt
+          - name: DUCKLAKE_DATA_PATH
+            value: /data/ducklake
+          # The writer key, for DUCKLAKE_STORAGE_BACKEND=s3. Optional, so
+          # local storage needs no such Secret. Only this code location and
+          # its run pods hold it, the apps get the read-only key.
+          - name: DUCKLAKE_S3_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: srdp-ducklake-s3-writer
+                key: key-id
+                optional: true
+          - name: DUCKLAKE_S3_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: srdp-ducklake-s3-writer
+                key: secret
+                optional: true
