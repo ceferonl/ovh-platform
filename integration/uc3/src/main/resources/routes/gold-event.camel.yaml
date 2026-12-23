@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Read gold events, deliver each new gold/hr_employee event once, dead-letter a failed delivery, commit.
+# Read gold events, time and deliver each new gold/hr_employee event once, dead-letter a failed delivery, commit.
 - routeConfiguration:
     id: uc3-gold-event-errors
     onException:
@@ -42,6 +42,7 @@
                   eager: false
                   completionEager: true
                   steps:
+                    - to: micrometer:timer:uc3.delivery.duration?action=start
                     - process:
                         ref: goldEventReader
                     - to: direct:uc3-deliver

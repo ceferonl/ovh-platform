@@ -6,7 +6,7 @@ namespace := "srdp"
 # deploy recipes pass it to the chart as global.srdpRegistry and as the Dagster
 # code location's repository, a subchart value the chart cannot template.
 registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["registry"])'`
-# Registry of the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit), from srdp.toml [deploy]. The chart reads it as global.hhsRegistry.
+# Registry of the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit, srdp-hhs-setup), from srdp.toml [deploy]. The chart reads it as global.hhsRegistry.
 hhs_registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["hhs_registry"])'`
 # Registry of the platform images SRDP publishes, the chart's global.platformRegistry.
 platform_registry := "ghcr.io/srdp-hub"
@@ -74,7 +74,7 @@ dhi-login:
 
 # Build all images, tagged dev, and load them into kind
 kind-load-images: kind-up
-	docker build -t {{platform_registry}}/srdp-setup:dev -f deploy/docker/srdp-setup.Dockerfile .
+	docker build -t {{hhs_registry}}/srdp-hhs-setup:dev -f deploy/docker/srdp-setup.Dockerfile .
 	docker build -t {{platform_registry}}/dagster-webserver:dev -f deploy/docker/dagster-webserver.Dockerfile .
 	docker build -t {{platform_registry}}/duckdb-ui:dev --build-arg DUCKDB_EXTENSIONS="${DUCKDB_EXTENSIONS:-}" -f services/duckdb-ui/Dockerfile .
 	docker build -t {{platform_registry}}/hub:dev services/hub
@@ -83,7 +83,7 @@ kind-load-images: kind-up
 	docker build -t {{registry}}/srdp-api:dev -f projects/cbs-example/api/Dockerfile .
 	docker build -t {{registry}}/streamlit:dev -f projects/cbs-example/streamlit/Dockerfile .
 	kind load docker-image \
-		{{platform_registry}}/srdp-setup:dev \
+		{{hhs_registry}}/srdp-hhs-setup:dev \
 		{{platform_registry}}/dagster-webserver:dev \
 		{{platform_registry}}/duckdb-ui:dev \
 		{{platform_registry}}/hub:dev \
@@ -361,6 +361,20 @@ hhs-check-kafka-access:
 hhs-demo:
 	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e -x -vv --tb=short || exit 1; done
 
+# Create the Zitadel user hhs-demo-viewer for hhs-record, without admin rights. Run it through beelink-run.
+# Only Python gets the stack CA, so that uv keeps the system trust store for PyPI.
+hhs-record-viewer:
+	PYTHONPATH=projects/hhs-hr/src:e2e uv run env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' python e2e/record_viewer.py
+
+# Record the chain from source change to gateway answer (<= 180 s). It wipes the demo data. Run it through beelink-run, see docs/demo/opname.md.
+# Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
+hhs-record:
+	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hhs-hr/src:e2e uv run --group recording --extra api --extra ducklake --extra hhs --extra openlineage sh -c 'playwright install chromium && SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" python e2e/record.py'
+
+# Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
+hhs-presentation video date="":
+	PYTHONPATH=projects/hhs-hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
+
 # Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
 hhs-openmetadata-env mode="on":
 	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/srdp-hhs' {{quote(mode)}}
@@ -494,6 +508,33 @@ spike-cube-down:
 	rm -rf .data/cube-spike
 	rm -f {{quote(spike_cube_secrets)}}
 
+# ─── Spike Entra groups to roles (#167, separate Compose project) ─────────────
+
+_spike_entra := 'uv run --extra ducklake --extra api --extra hhs --with playwright'
+
+# Create the TLS certificate of the spike when it is missing. Needs mkcert.
+_spike-entra-cert:
+	d=.data/entra-spike; mkdir -p $d/certs $d/pat; if [ ! -f $d/certs/tls.crt ]; then unset JAVA_HOME; export TRUST_STORES=system; mkcert -install && mkcert -cert-file $d/certs/tls.crt -key-file $d/certs/tls.key auth.spike167.localhost idp.spike167.localhost && cp "$(mkcert -CAROOT)/rootCA.pem" $d/certs/; fi
+
+# Start the Entra groups spike stack and set up Zitadel. It never touches the shared SRDP stack.
+spike-entra-up: _spike-entra-cert
+	{{_spike_entra}} python spikes/entra-groepen/run.py up
+	if [ ! -f .data/entra-spike/state.json ]; then {{_spike_entra}} python spikes/entra-groepen/run.py provision; fi
+
+# Run the webhook, the stub IdP and the HR API of the spike until interrupted.
+spike-entra-serve:
+	{{_spike_entra}} python spikes/entra-groepen/run.py serve
+
+# Run the login tests of the spike. Needs spike-entra-up, spike-entra-serve and Google Chrome.
+spike-entra-test *args:
+	SRDP_SPIKE_ENTRA=1 {{_spike_entra}} pytest tests/spikes/test_entra_groepen.py -p no:cacheprovider {{args}}
+
+# Stop the spike stack and remove its volumes, data and generated secrets.
+spike-entra-down:
+	{{_spike_entra}} python spikes/entra-groepen/run.py down
+	rm -rf .data/entra-spike
+	rm -f {{quote(home_directory() / ".config" / "srdp-hhs" / "entra-spike.secrets")}}
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
@@ -573,6 +614,9 @@ padc-access env:
 	put_output OKMS_ID okms_id
 	put_output OKMS_REST_ENDPOINT okms_rest_endpoint
 	put_output TF_VAR_eso_okms_token eso_okms_token
+	put_output INTEGRATION_OKMS_ID integration_okms_id
+	put_output INTEGRATION_OKMS_REST_ENDPOINT integration_okms_rest_endpoint
+	put_output TF_VAR_integration_eso_okms_token integration_eso_okms_token
 	if plan_key=$(tofu output -raw plan_s3_access_key_id 2>/dev/null) && plan_secret=$(tofu output -raw plan_s3_secret_access_key 2>/dev/null); then
 	  put PADC_PLAN_S3_ACCESS_KEY_ID "$plan_key"
 	  put PADC_PLAN_S3_SECRET_ACCESS_KEY "$plan_secret"
@@ -584,23 +628,31 @@ padc-access env:
 	fi
 	echo "keys written to $secrets"
 
-# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
-_padc-tofu env account *args:
+# Owner recipe of _padc-tofu and _padd-tofu. Run tofu in <stack>/envs/<env> (pad-c or pad-d) with the keys of an account (PLAN or APPLY).
+_ovhcloud-tofu stack env account *args:
 	#!/usr/bin/env bash
+	stack={{quote(stack)}}
 	env={{quote(env)}}
 	account={{quote(account)}}
 	umask 077
 	{{_padc_prelude}}
+	case "$stack" in pad-c|pad-d) ;; *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;; esac
 	set -a; . "$secrets"; set +a
+	# Each stack keeps only its own ESO token.
+	case "$stack" in pad-c) unset TF_VAR_integration_eso_okms_token;; pad-d) unset TF_VAR_eso_okms_token;; esac
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
 	export OVH_ENDPOINT=ovh-eu
 	export OVH_CLIENT_ID="${!key_id:?$key_id missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${!key_secret:?$key_secret missing in $secrets, run padc-access}"
 	export AWS_ACCESS_KEY_ID="${!s3_id:?$s3_id missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${!s3_secret:?$s3_secret missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-	cd "deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	cd "deploy/opentofu/ovhcloud/$stack/envs/$env"
 	tofu init -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
 	tofu {{args}}
+
+# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
+_padc-tofu env account *args:
+	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad C: plan one environment with the plan account.
 padc-plan env:
@@ -622,17 +674,188 @@ padc-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
-# Pad C: put every generated secret and the DNS key of one environment in its Secret Manager. An existing value stays, the DNS key is overwritten.
+# Owner recipe of padd-plan, padd-apply and padd-use-kubeconfig. Run tofu in pad-d/envs/<env> with both OKMS IDs and the region and endpoint of the state bucket.
+_padd-tofu env account *args:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	backend="$cfg/ovhcloud-$env-backend.hcl"
+	[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
+	# Without set -a: this recipe exports only the four TF_VAR_* below. _ovhcloud-tofu loads the secrets file again.
+	. "$secrets"
+	export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
+	export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
+	region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+	endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+	export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"
+	export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
+	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
+
+# Pad D: plan the integration cluster of one environment with the plan account.
+padd-plan env:
+	just _padd-tofu {{quote(env)}} PLAN plan -input=false
+
+# Pad D: apply the integration cluster of one environment with the apply account.
+padd-apply env:
+	just _padd-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
+
+# Pad D: write the kubeconfig of the integration cluster of one environment to ~/.config/srdp-hhs/kubeconfig-padd-<env>.yaml
+padd-use-kubeconfig env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	f="$cfg/kubeconfig-padd-$env.yaml"
+	trap 'rm -f "$f.tmp"' EXIT
+	just _padd-tofu {{quote(env)}} PLAN output -raw kubeconfig > "$f.tmp"
+	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
+	echo "kubeconfig written to $f"
+
+# Pad D: remove the integration cluster of one environment. Suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
+padd-down env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	lb_timeout="${PADD_DOWN_LB_TIMEOUT:-600}"
+	lb_interval="${PADD_DOWN_LB_INTERVAL:-10}"
+	api_tries=3
+	padd="$cfg/kubeconfig-padd-$env.yaml"
+	# The state tells whether the cluster exists. A failure here stops the recipe, so it never reads as "no cluster".
+	state="$(just _padd-tofu "$env" PLAN state list)"
+	if grep -q '^module\.cluster\.' <<<"$state"; then
+		just padd-use-kubeconfig "$env"
+		k() { kubectl --kubeconfig "$padd" "$@"; }
+		tries=0
+		until k get namespace flux-system >/dev/null; do
+			tries=$((tries + 1))
+			[ "$tries" -lt "$api_tries" ] || { echo "the API of the integration cluster does not answer, destroy not started" >&2; exit 1; }
+			sleep "$lb_interval"
+		done
+		flux --kubeconfig "$padd" suspend kustomization infra config network apps -n flux-system
+		# Delete every HelmRelease outside flux-system and external-secrets, so its LoadBalancer Service goes away before the destroy.
+		releases="$(k get helmreleases -A -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}')"
+		while read -r ns name; do
+			case "$ns" in ""|flux-system|external-secrets) continue;; esac
+			k delete helmrelease "$name" -n "$ns"
+		done <<<"$releases"
+		waited=0
+		while :; do
+			# Capture first: a failing kubectl must stop the recipe, not end the wait.
+			types="$(k get svc -A -o jsonpath='{range .items[*]}{.spec.type}{"\n"}{end}')"
+			grep -qx LoadBalancer <<<"$types" || break
+			if [ "$waited" -ge "$lb_timeout" ]; then
+				echo "a LoadBalancer Service is still present after $lb_timeout seconds, destroy not started" >&2
+				exit 1
+			fi
+			sleep "$lb_interval"
+			waited=$((waited + lb_interval))
+		done
+	else
+		echo "no integration cluster for $env in the state, skip Flux, HelmRelease and LoadBalancer steps"
+	fi
+	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
+	echo "integration cluster of $env destroyed. integration/api-address is gone: set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply $env"
+
+# Pad C: write the generated secrets, the okms_secrets output (read with the plan account) and the DNS key of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path or the DNS key with other data gets a new version.
 padc-secrets env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	okms_secrets=$(just _padc-tofu "$env" PLAN output -json okms_secrets)
+	set -a; . "$secrets"; set +a
+	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
+	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
+	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
+
+# Pad D: copy the ods_reader and uc3 role passwords from the data-platform OKMS domain to the integration OKMS domain
+padd-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
 	set -a; . "$secrets"; set +a
 	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
+	: "${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}" "${INTEGRATION_OKMS_REST_ENDPOINT:?INTEGRATION_OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
-	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token
-	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets"
+	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
+	uv run python -m srdp.setup.okms_integration
+
+# Image of the padd-netcheck pod: psql 18, curl 8 and OpenBSD nc, pinned by the digest of its multi-arch index.
+padd_netcheck_image := "docker.io/wbitt/network-multitool:sha-a180b64-extra@sha256:4f0eb76de357295b7753d809c1f9ef1d8922cb76de288edbb3873aad7bea383d"
+
+# Pad D: check from a pod in the integration cluster what it can and cannot reach (spec #104, section 6). Needs both kubeconfigs.
+padd-netcheck env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	padc="$cfg/kubeconfig-padc-$env.yaml"
+	padd="$cfg/kubeconfig-padd-$env.yaml"
+	[ -f "$padc" ] || { echo "$padc not found, run padc-use-kubeconfig $env" >&2; exit 1; }
+	[ -f "$padd" ] || { echo "$padd not found, run padd-use-kubeconfig $env" >&2; exit 1; }
+	ops_lb_ip="$(just _padc-tofu "$env" PLAN output -raw ops_lb_ip)"
+	data_api_url="$(kubectl --kubeconfig "$padc" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+	data_node_ip="$(kubectl --kubeconfig "$padc" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')" \
+		|| { echo "cannot read the nodes of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
+	# The private Traefik is the LoadBalancer Service on ops_lb_ip. Until #132 it does not exist, and the NodePort check is skipped.
+	nodeport="$(kubectl --kubeconfig "$padc" get services -A -o json | jq -r --arg ip "$ops_lb_ip" '[.items[] | select(.spec.type == "LoadBalancer") | select(.spec.loadBalancerIP == $ip or (((.status.loadBalancer.ingress // []) | map(.ip) | index($ip)) != null)) | .spec.ports[] | select(.port == 443) | .nodePort] | first // empty')"
+	# TODO(#132): make a missing NodePort a FOUT once the private Traefik exists
+	[ -n "$nodeport" ] || echo "no private Traefik Service on the ops load balancer, the NodePort check is skipped"
+	targets="$(jq -cn --arg api "https://api.$env.hhs.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
+		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end)}')"
+	pod=padd-netcheck
+	k() { kubectl --kubeconfig "$padd" -n integration "$@"; }
+	trap 'k delete pod "$pod" --ignore-not-found >/dev/null' EXIT
+	k delete pod "$pod" --ignore-not-found >/dev/null
+	k apply -f - <<EOF
+	apiVersion: v1
+	kind: Pod
+	metadata:
+	  name: $pod
+	  namespace: integration
+	  labels:
+	    app.kubernetes.io/name: padd-netcheck
+	spec:
+	  restartPolicy: Never
+	  terminationGracePeriodSeconds: 1
+	  activeDeadlineSeconds: 900
+	  automountServiceAccountToken: false
+	  securityContext:
+	    runAsNonRoot: true
+	    runAsUser: 65534
+	    runAsGroup: 65534
+	    seccompProfile:
+	      type: RuntimeDefault
+	  containers:
+	    - name: netcheck
+	      image: {{padd_netcheck_image}}
+	      command: ["sleep", "900"]
+	      envFrom:
+	        - secretRef:
+	            name: integration-db
+	      securityContext:
+	        allowPrivilegeEscalation: false
+	        readOnlyRootFilesystem: true
+	        capabilities:
+	          drop: ["ALL"]
+	      volumeMounts:
+	        - name: pg-ca
+	          mountPath: /etc/pg
+	          readOnly: true
+	  volumes:
+	    - name: pg-ca
+	      secret:
+	        secretName: integration-db
+	        items:
+	          - key: ca.crt
+	            path: ca.crt
+	EOF
+	k wait --for=condition=Ready "pod/$pod" --timeout=180s
+	uv run python -m srdp.setup.padd_netcheck "$padd" "$pod" "$targets"
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:
@@ -890,12 +1113,30 @@ padc-up env:
 	  just padc-openmetadata-setup "$env"
 	fi
 
-# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then destroy it. Secret Manager keeps its values.
+# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then destroy it. Secret Manager keeps its values. Stops while pad-d/envs/<env> has resources.
 padc-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
+	# The integration cluster hangs on the network of pad C, so pad D goes first (spec #104, section 7).
+	err="$(mktemp)"
+	trap 'rm -f "$err"' EXIT
+	# state list needs none of the TF_VAR_* of _padd-tofu, so a secrets file without INTEGRATION_OKMS_ID still works.
+	if padd_state="$(just _ovhcloud-tofu pad-d "$env" PLAN state list 2>"$err")"; then
+	  :
+	elif grep -qF 'No state file was found' "$err"; then
+	  echo "pad-d/envs/$env has no state, go on"
+	  padd_state=""
+	else
+	  cat "$err" >&2
+	  echo "cannot read the state of pad-d/envs/$env, padc-down stopped before any change; run just padc-access $env first if its access state predates the pad D policy" >&2
+	  exit 1
+	fi
+	if [ -n "$padd_state" ]; then
+	  echo "pad-d/envs/$env still has resources: run just padd-down $env first, then run just padc-down $env again" >&2
+	  exit 1
+	fi
 	just padc-use-kubeconfig "$env"
 	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env drain "$env" "$env.hhs.{{padc_zone}}" "$cfg/ovhcloud-padc-dns.secrets"

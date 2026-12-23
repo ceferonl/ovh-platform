@@ -38,7 +38,7 @@ variable "operators" {
 }
 
 variable "environments" {
-  description = "Environments that the mesh serves. routed is true once the environment wrote mesh/routes to its OKMS."
+  description = "Environments that the mesh serves. routed is true once `just padc-secrets <env>` wrote mesh/routes to its OKMS."
   type = map(object({
     service_name = string
     okms_id      = string

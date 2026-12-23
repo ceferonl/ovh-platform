@@ -1,0 +1,25 @@
+output "kubernetes_version" {
+  description = "Kubernetes version of the integration cluster, the same as the data cluster."
+  value       = module.cluster.kubernetes_version
+}
+
+output "gateway_ip" {
+  description = "External IPv4 address of the integration gateway, the single outbound IP of the integration cluster."
+  value       = ovh_cloud_gateway.integration.current_state.external_ip
+}
+
+output "subnet_cidr" {
+  description = "CIDR of the integration subnet, from the pad C state."
+  value       = ovh_cloud_network_private_vrack_subnet.integration.cidr
+}
+
+output "api_allowed_cidrs" {
+  description = "CIDR ranges that may reach the Kubernetes API server of the integration cluster."
+  value       = module.cluster.api_allowed_cidrs
+}
+
+output "kubeconfig" {
+  description = "Admin kubeconfig of the integration cluster."
+  value       = module.cluster.kubeconfig
+  sensitive   = true
+}

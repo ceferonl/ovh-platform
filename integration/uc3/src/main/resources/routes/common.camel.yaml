@@ -20,7 +20,8 @@
                       loggingLevel: WARN
                       message: "commit failed ce_id=${header.ce_id}: ${exception.class.simpleName}: ${exception.message}"
 
-# Dead-letter a gold event: add the uc3_* headers, write the original record to the DLT, then commit.
+# Dead-letter a gold event: add the uc3_* headers, count it as failed, write the original record to the DLT,
+# count the dead letter, then commit.
 - route:
     id: uc3-dead
     errorHandler:
@@ -33,5 +34,7 @@
         - log:
             loggingLevel: WARN
             message: "dead letter ce_id=${header.ce_id} error=${header.uc3_error} attempts=${header.uc3_attempts}"
+        - to: micrometer:counter:uc3.deliveries?tags=outcome=failed
         - to: "{{uc3.dlt.uri}}"
+        - to: micrometer:counter:uc3.dead.letters
         - to: direct:uc3-commit

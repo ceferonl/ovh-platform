@@ -1,0 +1,409 @@
+@font-face {
+  font-family: "Geist";
+  src: url("fonts/geist-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Fraunces";
+  src: url("fonts/fraunces-latin-400-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: block;
+}
+
+:root {
+  --surface: #EDE6DA;
+  --raised: #FAF7F1;
+  --ink: #1F1B16;
+  --ink-soft: rgba(31, 27, 22, 0.72);
+  --line: rgba(31, 27, 22, 0.22);
+  --accent: #F27A21;
+  --r-link-color: var(--ink);
+  --r-link-color-hover: var(--ink);
+}
+
+html,
+body,
+.reveal-viewport {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.reveal {
+  font-family: "Geist", system-ui, sans-serif;
+  font-size: 26px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.reveal .controls,
+.reveal .progress {
+  color: var(--ink);
+}
+
+.reveal .slides {
+  text-align: left;
+}
+
+.reveal .slides > section {
+  box-sizing: border-box;
+  height: 700px;
+  padding: 8px 0 40px;
+}
+
+.reveal h1,
+.reveal h2,
+.reveal h3 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.reveal h1 {
+  font-size: 58px;
+  line-height: 1.1;
+}
+
+.reveal h2 {
+  font-size: 40px;
+  line-height: 1.15;
+}
+
+.reveal h3 {
+  font-size: 19px;
+  margin-bottom: 10px;
+}
+
+:where(.reveal) p,
+:where(.reveal) ul,
+:where(.reveal) ol {
+  margin: 0;
+}
+
+.reveal code {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.92em;
+}
+
+/* Slide head: kicker, title and the one accent line of the slide. */
+
+.slide-head {
+  margin-bottom: 30px;
+}
+
+.slide-head::after {
+  content: "";
+  display: block;
+  width: 64px;
+  height: 5px;
+  margin-top: 16px;
+  background: var(--accent);
+}
+
+.kicker {
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  margin-bottom: 6px;
+}
+
+.kicker .step-id {
+  font-weight: 600;
+  color: var(--ink);
+  margin-right: 4px;
+}
+
+/* Link to the recording, bottom right on slides 2 to 9. */
+
+.reveal a.to-recording {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  font-size: 15px;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.reveal a.to-recording:hover,
+.reveal a.to-recording:focus {
+  color: var(--ink);
+}
+
+/* Slide 1: title. */
+
+.title-slide .lockup {
+  display: block;
+  height: 64px;
+  width: auto;
+  margin: 0 0 96px;
+}
+
+.title-body {
+  display: grid;
+  grid-template-columns: 1fr 240px;
+  gap: 40px;
+  align-items: center;
+}
+
+.title-text h1::after {
+  content: "";
+  display: block;
+  width: 64px;
+  height: 5px;
+  margin: 22px 0 18px;
+  background: var(--accent);
+}
+
+.accent-line {
+  font-family: "Fraunces", Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  font-size: 34px;
+  margin-bottom: 18px;
+}
+
+.subtitle {
+  font-size: 22px;
+  color: var(--ink-soft);
+  max-width: 560px;
+}
+
+.demo-date {
+  margin-top: 26px;
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.brand-animation {
+  display: block;
+  width: 240px;
+  height: 240px;
+}
+
+.brand-animation.small {
+  width: 150px;
+  height: 150px;
+  margin: 26px auto 0;
+}
+
+/* Slide 2 (TL-1): the change moves along the chain. */
+
+.chain,
+.track {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 10px;
+}
+
+.chain {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.groups {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 10px;
+  margin: 70px 0 12px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.groups span {
+  padding-top: 6px;
+  border-top: 2px solid var(--line);
+}
+
+.groups .g1 { grid-column: 1 / span 5; }
+.groups .g2 { grid-column: 6 / span 2; }
+.groups .g3 { grid-column: 8; }
+
+.station {
+  box-sizing: border-box;
+  padding: 26px 4px;
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  text-align: center;
+  font-size: 19px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.station.is-here {
+  border-color: var(--ink);
+  background: var(--raised);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.track {
+  margin-top: 22px;
+  min-height: 82px;
+}
+
+.change-card {
+  box-sizing: border-box;
+  padding: 10px 4px;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  background: var(--raised);
+  text-align: center;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.change-card span {
+  display: block;
+}
+
+.at-1 { grid-column: 1; }
+.at-2 { grid-column: 2; }
+.at-3 { grid-column: 3; }
+.at-4 { grid-column: 4; }
+.at-5 { grid-column: 5; }
+.at-6 { grid-column: 6; }
+.at-7 { grid-column: 7; }
+.at-8 { grid-column: 8; }
+
+.station-note {
+  margin-top: 48px;
+  font-size: 26px;
+  max-width: 760px;
+}
+
+/* Slides 3, 4 and 9: cards in columns. */
+
+.columns {
+  display: grid;
+  gap: 16px;
+}
+
+.columns.two { grid-template-columns: repeat(2, 1fr); }
+.columns.three { grid-template-columns: repeat(3, 1fr); }
+.columns.four { grid-template-columns: repeat(4, 1fr); }
+
+.card {
+  box-sizing: border-box;
+  padding: 16px 16px 14px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.card ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 18px;
+}
+
+.card li + li {
+  margin-top: 6px;
+}
+
+.card p {
+  font-size: 19px;
+}
+
+.blocks {
+  list-style: none;
+}
+
+.reveal .card ul.blocks {
+  padding-left: 0;
+  font-size: 16px;
+}
+
+.blocks li + li {
+  margin-top: 9px;
+}
+
+.block-name {
+  display: block;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.licence {
+  display: block;
+  font-size: 14px;
+  color: var(--ink-soft);
+  line-height: 1.25;
+}
+
+.footnote {
+  margin-top: 18px;
+  font-size: 15px;
+  color: var(--ink-soft);
+}
+
+/* Slides 5 to 8: the steps of a block. */
+
+.steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.steps li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 27px;
+}
+
+.steps .step-id {
+  flex: 0 0 76px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.steps .in-recording {
+  font-size: 15px;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-soft);
+}
+
+.steps li.planned {
+  color: var(--ink-soft);
+}
+
+.steps li.substitute {
+  background: var(--raised);
+  border-radius: 10px;
+  border-bottom: 0;
+  padding: 13px 14px;
+  margin-top: 8px;
+}
+
+.steps .step-note {
+  flex-basis: 100%;
+  margin-left: 92px;
+  margin-top: 2px;
+  font-size: 17px;
+  color: var(--ink-soft);
+}
+
+/* Slide 10: the recording. */
+
+.recording {
+  display: block;
+  width: 800px;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  margin: 0 auto;
+  border-radius: 10px;
+  background: var(--ink);
+}

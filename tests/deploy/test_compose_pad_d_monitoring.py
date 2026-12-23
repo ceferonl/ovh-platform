@@ -22,6 +22,8 @@ API_LABEL = "api"
 STATUS_LABEL = "code"
 NODE_AUTH_FILE = "/etc/prometheus/gravitee-node-password"
 PODMAN_SECRETS_DIR = "/run/secrets/"
+UC3_PROPERTIES = REPO_ROOT / "integration" / "uc3" / "src" / "main" / "resources" / "application.properties"
+UC3_TARGET = "uc3-camel:9876"
 
 
 def test_gateway_exposes_prometheus() -> None:
@@ -47,6 +49,22 @@ def test_prometheus_scrapes_gateway() -> None:
     assert job["metrics_path"] == "/_node/metrics/prometheus"
     assert job["static_configs"] == [{"targets": ["gravitee-gateway:18082"]}]
     assert job["basic_auth"] == {"username": "admin", "password_file": NODE_AUTH_FILE}
+
+
+def test_prometheus_scrapes_uc3_camel() -> None:
+    """The UC3 job scrapes the Camel management port without auth."""
+    config = yaml.safe_load(PROMETHEUS_CONFIG.read_text())
+    (job,) = [job for job in config["scrape_configs"] if job["job_name"] == "uc3-camel"]
+    assert job["metrics_path"] == "/observe/metrics"
+    assert job["static_configs"] == [{"targets": [UC3_TARGET]}]
+    assert "basic_auth" not in job
+
+
+def test_scrape_target_matches_camel_port() -> None:
+    """The port of the UC3 target is the management port of Camel."""
+    lines = (line.partition("=") for line in UC3_PROPERTIES.read_text().splitlines() if "=" in line)
+    properties = {key.strip(): value.strip() for key, _, value in lines}
+    assert UC3_TARGET.endswith(":" + properties["camel.management.port"])
 
 
 def test_prometheus_secret_target_path() -> None:
@@ -117,10 +135,10 @@ def test_gateway_publishes_no_port() -> None:
 
 
 def test_prometheus_is_internal() -> None:
-    """Prometheus publishes no port and joins only the monitoring and gravitee networks."""
+    """Prometheus publishes no port and joins only the monitoring, gravitee and uc3-metrics networks."""
     prometheus = pad_d_services()["prometheus"]
     assert "ports" not in prometheus
-    assert set(prometheus["networks"]) == {"monitoring", "gravitee"}
+    assert set(prometheus["networks"]) == {"monitoring", "gravitee", "uc3-metrics"}
 
 
 def test_env_secret_not_on_read_only() -> None:
@@ -166,16 +184,59 @@ def test_traefik_mounts_monitoring_routing() -> None:
     assert mount in pad_d_services()["traefik"]["volumes"]
 
 
+def panel_exprs() -> dict[str, str]:
+    """Map each dashboard panel title to the joined expressions of its targets."""
+    dashboard = json.loads(DASHBOARD.read_text())
+    return {panel["title"]: " ".join(t["expr"] for t in panel["targets"]) for panel in dashboard["panels"]}
+
+
 def test_dashboard_shows_calls_latency_status() -> None:
     """The dashboard has panels for calls, latency and errors by status code."""
     dashboard = json.loads(DASHBOARD.read_text())
-    exprs = {panel["title"]: " ".join(t["expr"] for t in panel["targets"]) for panel in dashboard["panels"]}
+    exprs = panel_exprs()
     assert set(exprs) >= {"Calls per API", LATENCY_TITLE, "Errors per status code"}
     assert CALLS_METRIC in exprs["Calls per API"]
     assert LATENCY_METRIC in exprs[LATENCY_TITLE]
     assert STATUS_LABEL in exprs["Errors per status code"]
     assert API_LABEL in exprs["Errors per status code"]
     assert (dashboard["uid"], dashboard["title"]) == ("pad-d-api-gateway", "Pad D: API gateway")
+
+
+def test_dashboard_shows_uc3_deliveries() -> None:
+    """The UC3 deliveries panel counts deliveries by outcome."""
+    expr = panel_exprs()["UC3 deliveries"]
+    assert "uc3_deliveries_total" in expr
+    assert "outcome" in expr
+
+
+def test_dashboard_shows_uc3_delivery_time() -> None:
+    """The UC3 delivery time panel uses the sum and count of the duration histogram."""
+    expr = panel_exprs()["UC3 delivery time (mean)"]
+    assert "uc3_delivery_duration_seconds_sum" in expr
+    assert "uc3_delivery_duration_seconds_count" in expr
+    assert expr.index("_sum") < expr.index("/") < expr.index("_count")
+
+
+def test_uc3_panels_filter_on_scrape_job() -> None:
+    """Every UC3 panel selects the series of the uc3-camel scrape job."""
+    exprs = panel_exprs()
+    for title in ("UC3 deliveries", "UC3 delivery time (mean)", "UC3 dead letters"):
+        assert 'job="uc3-camel"' in exprs[title], title
+
+
+def test_dashboard_shows_uc3_dead_letters() -> None:
+    """The UC3 dead letters panel shows the running total, not a rate."""
+    expr = panel_exprs()["UC3 dead letters"]
+    assert "uc3_dead_letters_total" in expr
+    assert "increase(" not in expr
+    assert "rate(" not in expr
+
+
+def test_dashboard_panel_ids_unique() -> None:
+    """Every panel of the dashboard has its own id."""
+    dashboard = json.loads(DASHBOARD.read_text())
+    ids = [panel["id"] for panel in dashboard["panels"]]
+    assert len(ids) == len(set(ids))
 
 
 def test_grafana_provisions_the_dashboard() -> None:

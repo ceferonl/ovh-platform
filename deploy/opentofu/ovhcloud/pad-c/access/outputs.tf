@@ -57,3 +57,19 @@ output "eso_okms_token" {
   value       = ovh_me_identity_user_token.eso.token
   sensitive   = true
 }
+
+output "integration_okms_id" {
+  description = "ID of the OKMS domain of the integration layer, okmsid of its ClusterSecretStore."
+  value       = ovh_okms.integration.id
+}
+
+output "integration_okms_rest_endpoint" {
+  description = "REST endpoint of the integration OKMS domain, server of its ClusterSecretStore."
+  value       = ovh_okms.integration.rest_endpoint
+}
+
+output "integration_eso_okms_token" {
+  description = "Personal access token of the integration ESO reader user."
+  value       = ovh_me_identity_user_token.eso_integration.token
+  sensitive   = true
+}

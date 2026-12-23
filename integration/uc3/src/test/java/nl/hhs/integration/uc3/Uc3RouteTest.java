@@ -3,10 +3,13 @@ package nl.hhs.integration.uc3;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -32,6 +35,29 @@ class Uc3RouteTest extends RouteTestSupport {
   @Override
   Map.Entry<String, String> input() {
     return Map.entry("uc3.gold.uri", "direct:gold");
+  }
+
+  /** The meters exist at 0 before the first event, so Prometheus sees a series from the start. */
+  @Test
+  void metersExistAtZeroBeforeFirstEvent() {
+    var succeeded = meters().find("uc3.deliveries").tag("outcome", "succeeded").counter();
+    var failed = meters().find("uc3.deliveries").tag("outcome", "failed").counter();
+    var dead = meters().find("uc3.dead.letters").counter();
+    var timer = meters().find("uc3.delivery.duration").timer();
+    assertNotNull(succeeded, "succeeded");
+    assertNotNull(failed, "failed");
+    assertNotNull(dead, "dead letters");
+    assertNotNull(timer, "timer");
+    assertEquals(0.0, succeeded.count());
+    assertEquals(0.0, failed.count());
+    assertEquals(0.0, dead.count());
+    assertEquals(0L, timer.count());
+  }
+
+  /** The tests measure the same registry type as /observe/metrics serves. */
+  @Test
+  void metersArePrometheus() {
+    assertInstanceOf(PrometheusMeterRegistry.class, meters());
   }
 
   /** M is after W: one CSV file, one delivery event with the seven headers, one commit. */
@@ -67,6 +93,10 @@ class Uc3RouteTest extends RouteTestSupport {
     assertTrue(store.rows.get(CE_ID).reported(), "reported");
     assertEquals(EVENT_MAX, store.watermark);
     assertEquals(1, commits.get(), "commits");
+    assertEquals(1.0, count("uc3.deliveries", "succeeded"));
+    assertEquals(1L, timerCount());
+    assertEquals(1, meters().find("uc3.deliveries").tag("outcome", "succeeded").counters().size());
+    assertEquals(1, meters().find("uc3.delivery.duration").timers().size());
   }
 
   /** An event for gold/hr_contract only commits. */
@@ -90,6 +120,20 @@ class Uc3RouteTest extends RouteTestSupport {
     assertEquals(0, sftp().getReceivedCounter(), "sftp");
     assertEquals(0, delivered().getReceivedCounter(), "delivered");
     assertEquals(1, commits.get(), "commits");
+    assertEquals(0.0, count("uc3.deliveries", "succeeded"));
+    assertEquals(0L, timerCount());
+  }
+
+  /** The row is reported already: no file, and no delivery counted. */
+  @Test
+  void alreadyReportedCountsNothing() {
+    storeRow(true);
+
+    sendGold();
+
+    assertEquals(0, sftp().getReceivedCounter(), "sftp");
+    assertEquals(0.0, count("uc3.deliveries", "succeeded"));
+    assertEquals(0L, timerCount());
   }
 
   /** max_modified_at is null: no person call, one commit. */
@@ -139,6 +183,8 @@ class Uc3RouteTest extends RouteTestSupport {
     assertTrue(store.rows.get(CE_ID).reported(), "reported");
     assertEquals(0, deadLetters().getReceivedCounter(), "dead letters");
     assertEquals(1, commits.get(), "commits");
+    assertEquals(1.0, count("uc3.deliveries", "succeeded"));
+    assertEquals(1L, timerCount());
   }
 
   /** The store has the row with reported=false: only the delivery event goes out. */
@@ -153,6 +199,8 @@ class Uc3RouteTest extends RouteTestSupport {
     assertEquals(1, delivered().getReceivedCounter(), "delivered");
     assertTrue(store.rows.get(CE_ID).reported(), "reported");
     assertEquals(1, commits.get(), "commits");
+    assertEquals(0.0, count("uc3.deliveries", "succeeded"));
+    assertEquals(0L, timerCount());
   }
 
   /** SFTP always fails: five attempts, then the original record on the DLT with uc3_attempts 5. */
@@ -179,6 +227,9 @@ class Uc3RouteTest extends RouteTestSupport {
     assertEquals(1, commits.get(), "commits");
     assertEquals(WATERMARK, store.watermark);
     assertFalse(repository.contains(CE_ID), "a replay must still deliver the event");
+    assertEquals(1.0, count("uc3.deliveries", "failed"));
+    assertEquals(1.0, count("uc3.dead.letters", null));
+    assertEquals(0.0, count("uc3.deliveries", "succeeded"));
   }
 
   /** The person source throws a configuration error: no retry, one dead letter without the message. */
@@ -196,6 +247,7 @@ class Uc3RouteTest extends RouteTestSupport {
     record.getHeaders().values().forEach(value -> assertFalse(String.valueOf(value).contains(SECRET_TEXT)));
     assertEquals(1, commits.get(), "commits");
     assertFalse(repository.contains(CE_ID), "a replay must still deliver the event");
+    assertEquals(1.0, count("uc3.deliveries", "failed"));
   }
 
   /** The dead-letter topic fails: no commit, so Kafka gives the record again. */
@@ -212,6 +264,22 @@ class Uc3RouteTest extends RouteTestSupport {
 
     assertTrue(exchange.isFailed(), "failed exchange");
     assertEquals(0, commits.get(), "commits");
+  }
+
+  /** The dead-letter write fails: the delivery counts as failed, but no dead letter is counted. */
+  @Test
+  void deadLetterFailureCountsNoDeadLetter() {
+    sftp().whenAnyExchangeReceived(exchange -> {
+      throw new IOException("receiver down");
+    });
+    deadLetters().whenAnyExchangeReceived(exchange -> {
+      throw new IOException("broker down");
+    });
+
+    sendGold();
+
+    assertEquals(1.0, count("uc3.deliveries", "failed"));
+    assertEquals(0.0, count("uc3.dead.letters", null));
   }
 
   /** ce_subject arrives as Kafka header bytes and passes the filter as text. */
