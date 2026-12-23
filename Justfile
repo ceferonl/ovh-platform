@@ -2148,7 +2148,7 @@ padc-mesh-probe env:
 		set +e
 		if [ -n "$tsd_pid" ]; then kill "$tsd_pid" 2>/dev/null; fi
 		if [ -n "$ip" ]; then
-			node_id="$(hub_ssh sudo headscale nodes list -o json 2>/dev/null | jq -r --arg n "probe-$env" '[.[] | select(.name == $n)][0].id // empty')"
+			node_id="$(hub_ssh sudo headscale nodes list -o json 2>/dev/null | jq -r --arg n "probe-$env" '[.[]? | select(.name == $n)][0].id // empty')"
 			if [ -n "$node_id" ]; then hub_ssh sudo headscale nodes delete --identifier "$node_id" --force; fi
 			if [ -n "$user_id" ]; then hub_ssh sudo headscale users destroy --identifier "$user_id" --force; fi
 		fi
@@ -2161,7 +2161,7 @@ padc-mesh-probe env:
 	login_server="$(tofu_hub mesh_login_server)"
 	hub_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" "$@"; }
 	# A user from an earlier failed run is reused, the trap removes it again.
-	user_id="$(hub_ssh sudo headscale users list -o json | jq -r '[.[] | select(.name == "probe")][0].id // empty')"
+	user_id="$(hub_ssh sudo headscale users list -o json | jq -r '[.[]? | select(.name == "probe")][0].id // empty')"
 	if [ -z "$user_id" ]; then
 		user_id="$(hub_ssh sudo headscale users create probe -o json | jq -er .id)"
 	fi
@@ -2206,7 +2206,13 @@ padc-mesh-probe env:
 	echo "== 1. kubectl get nodes -o wide through the mesh"
 	kubectl get nodes -o wide || status=1
 	echo "== 2. API /version through the mesh"
-	curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version" || status=1
+	# A new connection through the mesh times out now and then (#323), so the call tries again.
+	version_ok=no
+	for _ in $(seq 1 5); do
+		if curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version"; then version_ok=yes; break; fi
+		sleep 2
+	done
+	if [ "$version_ok" != yes ]; then status=1; fi
 	echo
 	# Dial host:port through the SOCKS proxy. Sets dial_granted (yes or no) and dial_rc (curl exit code).
 	dial() {
@@ -2215,13 +2221,19 @@ padc-mesh-probe env:
 		out="$(curl -sv --max-time 10 --socks5-hostname "$proxy" -o /dev/null "telnet://$1:$2" </dev/null 2>&1)"
 		dial_rc=$?
 		set -e
+		# curl 7 and curl 8 word the SOCKS grant and the SOCKS refusal differently.
 		dial_granted=no
-		if grep -q 'SOCKS5 request granted' <<<"$out"; then dial_granted=yes; fi
+		if grep -qE 'SOCKS5 request granted|Opened SOCKS connection' <<<"$out"; then dial_granted=yes; fi
 		dial_socks_reply=no
-		if grep -q 'SOCKS5 connect to .* failed' <<<"$out"; then dial_socks_reply=yes; fi
+		if grep -qE 'SOCKS5 connect to .* failed|cannot complete SOCKS5 connection to' <<<"$out"; then dial_socks_reply=yes; fi
 	}
 	# Control: port 443 on the API host is allowed by the ACL, so the negative checks below mean something.
-	dial "$api_host" 443
+	# A new connection through the mesh times out now and then (#323), so the control tries again.
+	for _ in $(seq 1 5); do
+		dial "$api_host" 443
+		if [ "$dial_granted" = yes ]; then break; fi
+		sleep 2
+	done
 	if [ "$dial_granted" != yes ]; then
 		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe (the ACL holds probe@) is in TF_VAR_operators, so the ACL admits the probe user." >&2
 		exit 1
