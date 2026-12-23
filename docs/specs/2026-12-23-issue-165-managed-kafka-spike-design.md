@@ -85,7 +85,8 @@ De maintainer koos aanpak 1, met b als terugval.
   De client is tijdelijk, en `kafka-spike-access-destroy` verwijdert hem na fase 5.
   Het patroon is `deploy/opentofu/ovhcloud/netproef/access/main.tf:17-23` en het recept `netproef-access` (`Justfile:1005-1031`).
 - Het recept weigert te draaien als het project-ID dat van `srdp-hhs-dev` is, zoals de prelude van de netwerkproef (`Justfile:970-996`).
-- Een budgetalert op `srdp-hhs-demo` zet de maintainer in de console, vóór fase 1.
+- `kafka-spike-access` zet vóór fase 1 een budgetalert op `srdp-hhs-demo`, met `POST /cloud/project/{id}/alerting` en een maandgrens van € 100.
+  De alert is een waarschuwing per e-mail en geen grens. Werkt het endpoint niet, dan noemt de notitie de foutmelding en gaat de spike door.
 
 ### Fase 1: Kafka
 
@@ -213,13 +214,17 @@ Daarom mount de spike-Compose `~/.config/srdp-hhs/kafka-spike/` met `:ro,z`, en 
 De map krijgt mode 700 en elk bestand krijgt mode 600.
 Geen bestand heet `.env` of `credentials*`.
 
-## Wat de maintainer eerst moet doen
+## Akkoord van de maintainer
 
-`needs-action` blijft staan tot het volgende er is:
+Op 2026-12-23 heeft de maintainer akkoord gegeven op alle kosten van deze spike.
+Er is geen harde kostengrens, er zijn alleen waarschuwingen (zie *Kosten bewaken*).
+Dat akkoord geldt voor:
 
-- akkoord op de kosten. Een schatting is ongeveer € 50 voor twee dagen, zonder harde grens. De terugval-VM is vooraf goedgekeurd, dus de policy krijgt de instance-acties meteen;
-- akkoord op de tijdelijke client `srdp-hhs-kafka-spike` met rechten in `srdp-hhs-demo`;
-- een budgetalert op `srdp-hhs-demo`.
+- alle resources van deze spec: Kafka, Kafka Connect, de managed Postgres en de terugval-VM;
+- de tijdelijke client `srdp-hhs-kafka-spike` met rechten in alleen `srdp-hhs-demo`.
+
+De bouwer zet de budgetalert zelf in fase 0.
+Er is geen stap meer die op de maintainer wacht, dus `needs-action` is van #165 af.
 
 ## Aan de bouwer
 
