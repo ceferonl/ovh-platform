@@ -1538,6 +1538,17 @@ def test_chart_clients_use_postgres_port(kind: str, name: str, var: str) -> None
             assert env["PGPORT"] == "20184"
 
 
+def test_setup_job_gets_setup_pg_database() -> None:
+    """setup.pgDatabase reaches srdp-setup as SETUP_PG_DATABASE."""
+    env = pod_env(render("values.yaml", set_values=("setup.pgDatabase=defaultdb",)), "Job", "srdp-setup")
+    assert env["SETUP_PG_DATABASE"]["value"] == "defaultdb"
+
+
+def test_kind_setup_job_keeps_database_postgres(local: list[Manifest]) -> None:
+    """The kind render still sends srdp-setup to database postgres."""
+    assert pod_env(local, "Job", "srdp-setup")["SETUP_PG_DATABASE"]["value"] == "postgres"
+
+
 def test_setup_job_logs_in_as_setup_pg_user() -> None:
     """setup.pgUser reaches srdp-setup as SETUP_PG_USER."""
     env = pod_env(render("values.yaml", set_values=("setup.pgUser=avnadmin",)), "Job", "srdp-setup")
@@ -1567,6 +1578,11 @@ EXTERNAL_COMPONENTS = [
 def external() -> list[Manifest]:
     """Render the chart with the external Postgres overlay on the prod example."""
     return render("values.yaml", *EXTERNAL_POSTGRES_FILES)
+
+
+def test_external_overlay_uses_defaultdb(external: list[Manifest]) -> None:
+    """The external Postgres overlay points srdp-setup at defaultdb."""
+    assert pod_env(external, "Job", "srdp-setup")["SETUP_PG_DATABASE"]["value"] == "defaultdb"
 
 
 def ca_secret_behind(spec: Manifest, container: Manifest, cert_path: str) -> str:

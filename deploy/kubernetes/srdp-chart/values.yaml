@@ -706,6 +706,8 @@ quarto:
 setup:
   # Superuser role that srdp-setup logs in as. Managed Postgres names it differently, such as avnadmin.
   pgUser: postgres
+  # Database that srdp-setup connects to for role and database changes. Managed Postgres names it differently, such as defaultdb.
+  pgDatabase: postgres
   # When disabled, the databases must exist already, consumers wait for them.
   # Zitadel needs the Job, see templates/validate.yaml.
   enabled: true
