@@ -6,6 +6,8 @@ import pytest
 from pydantic import JsonValue
 
 from etl import openmetadata_check
+from etl.gold_ods import ODS_IO_MANAGER_KEY
+from etl.lineage_check import ods_asset_keys
 from etl.openmetadata import OpenMetadataClient, OpenMetadataError
 from etl.openmetadata_check import (
     PLATINUM_FQN,
@@ -53,6 +55,20 @@ def test_expected_holds_source_and_assets():
     """An asset key maps to its DuckLake FQN next to the three source tables."""
     tables = expected_tables([dg.AssetKey(["platinum", "fte_per_ou"])])
     assert tables == {PLATINUM_FQN, *SOURCE_TABLES}
+
+
+def test_ods_asset_is_no_expected_table():
+    """An ODS asset has no DuckLake table, so it is no expected table."""
+
+    @dg.asset(key="gold_ods", io_manager_key=ODS_IO_MANAGER_KEY)
+    def gold_ods() -> None: ...
+
+    @dg.asset(key=["gold", "hr_employee"])
+    def gold_employee() -> None: ...
+
+    tables = expected_tables([*gold_ods.keys, *gold_employee.keys], ods_asset_keys([gold_ods, gold_employee]))
+
+    assert tables == {"srdp_ducklake.ducklake.gold.hr_employee", *SOURCE_TABLES}
 
 
 def test_complete_catalog_gives_no_lines():
