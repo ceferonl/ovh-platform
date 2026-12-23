@@ -16,6 +16,8 @@ from streamlit.testing.v1 import AppTest
 
 APP = Path(data.__file__).with_name("app.py")
 DECIMAL = pl.Decimal(10, 2)
+# The Streamlit default of 3 s is too short when pytest-xdist workers share the CPU.
+APP_TIMEOUT_SECONDS = 30
 
 
 def stub_report(*, previous: bool) -> data.Report:
@@ -50,7 +52,7 @@ def run_app(monkeypatch: pytest.MonkeyPatch, *, previous: bool) -> AppTest:
     st.cache_resource.clear()
     monkeypatch.setattr(data, "load_report", lambda _conn: stub_report(previous=previous))
     monkeypatch.setattr("srdp.io.ducklake.setup_ducklake", lambda: None)
-    return AppTest.from_file(str(APP)).run()
+    return AppTest.from_file(str(APP), default_timeout=APP_TIMEOUT_SECONDS).run()
 
 
 def test_app_shows_metrics_with_delta(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,7 +84,7 @@ def test_app_informs_without_platinum_table(monkeypatch: pytest.MonkeyPatch) -> 
     st.cache_resource.clear()
     monkeypatch.setattr(data, "load_report", missing_table)
     monkeypatch.setattr("srdp.io.ducklake.setup_ducklake", lambda: None)
-    at = AppTest.from_file(str(APP)).run()
+    at = AppTest.from_file(str(APP), default_timeout=APP_TIMEOUT_SECONDS).run()
     assert not at.exception
     assert [i.value for i in at.info] == ["Nog geen platinumstand; wacht op de eerste run van de keten."]
     assert not at.metric
