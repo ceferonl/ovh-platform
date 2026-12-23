@@ -396,3 +396,12 @@ def test_run_stubs_later_targets(tmp_path: Path) -> None:
     result = run_just("kafka-spike-run", "managed", env={**os.environ, "HOME": str(tmp_path)})
     assert result.returncode == 1
     assert "target managed not implemented" in result.stderr
+
+
+def test_camel_ssl_is_set_by_system_properties() -> None:
+    """Camel gets its SSL settings as JVM properties with placeholders, not as env names Camel Main ignores."""
+    camel = load_compose()["services"]["camel"]
+    options = camel["environment"]["JAVA_TOOL_OPTIONS"].split()
+    assert "-Dcamel.component.kafka.security-protocol=SSL" in options
+    assert "-Dcamel.component.kafka.ssl-keystore-password={{env:KAFKA_SPIKE_KEYSTORE_PASSWORD}}" in options
+    assert not [name for name in camel["environment"] if name.startswith("CAMEL_COMPONENT_")]

@@ -70,14 +70,19 @@ services:
       - ${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z
     environment:
       KAFKA_SPIKE_RUN_ID: ${KAFKA_SPIKE_RUN_ID:-}
-      CAMEL_COMPONENT_KAFKA_BROKERS: ${KAFKA_SPIKE_BOOTSTRAP:?}
-      CAMEL_COMPONENT_KAFKA_SECURITY_PROTOCOL: SSL
-      CAMEL_COMPONENT_KAFKA_SSL_KEYSTORE_TYPE: PKCS12
-      CAMEL_COMPONENT_KAFKA_SSL_KEYSTORE_LOCATION: /secrets/spike-camel.p12
-      CAMEL_COMPONENT_KAFKA_SSL_KEYSTORE_PASSWORD: ${KAFKA_SPIKE_KEYSTORE_PASSWORD:?}
-      CAMEL_COMPONENT_KAFKA_SSL_KEY_PASSWORD: ${KAFKA_SPIKE_KEYSTORE_PASSWORD:?}
-      CAMEL_COMPONENT_KAFKA_SSL_TRUSTSTORE_TYPE: PEM
-      CAMEL_COMPONENT_KAFKA_SSL_TRUSTSTORE_LOCATION: /secrets/ca.pem
+      KAFKA_SPIKE_BOOTSTRAP: ${KAFKA_SPIKE_BOOTSTRAP:?}
+      KAFKA_SPIKE_KEYSTORE_PASSWORD: ${KAFKA_SPIKE_KEYSTORE_PASSWORD:?}
+      # Camel Main lets application.properties win over CAMEL_COMPONENT_* variables, but a JVM system property wins over the file.
+      # The values are Camel placeholders, so the JVM startup line shows no password.
+      JAVA_TOOL_OPTIONS: >-
+        -Dcamel.component.kafka.brokers={{env:KAFKA_SPIKE_BOOTSTRAP}}
+        -Dcamel.component.kafka.security-protocol=SSL
+        -Dcamel.component.kafka.ssl-keystore-type=PKCS12
+        -Dcamel.component.kafka.ssl-keystore-location=/secrets/spike-camel.p12
+        -Dcamel.component.kafka.ssl-keystore-password={{env:KAFKA_SPIKE_KEYSTORE_PASSWORD}}
+        -Dcamel.component.kafka.ssl-key-password={{env:KAFKA_SPIKE_KEYSTORE_PASSWORD}}
+        -Dcamel.component.kafka.ssl-truststore-type=PEM
+        -Dcamel.component.kafka.ssl-truststore-location=/secrets/ca.pem
     networks: [spike]
 
 networks:

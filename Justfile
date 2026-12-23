@@ -1399,9 +1399,10 @@ kafka-spike-run target:
 	step() {
 		local name=$1 out; shift
 		if out=$("$@" 2>&1); then
+			last=0
 			printf 'OK %s\n%s\n' "$name" "$out"
 		else
-			failed=1
+			failed=1; last=1
 			printf 'FAILED %s\n%s\n--- last 50 lines of connect\n' "$name" "$out"
 			dc logs --no-color --tail 50 connect 2>&1 || true
 		fi
@@ -1435,7 +1436,7 @@ kafka-spike-run target:
 		local out
 		out=$(dc --profile run run --rm -T camel 2>&1) || { printf '%s\n' "$out"; return 1; }
 		printf '%s\n' "$out" | tail -n 20
-		printf '%s\n' "$out" | grep -q "CAMEL-SPIKE received spike-$run"
+		grep -q "CAMEL-SPIKE received spike-$run" <<< "$out"
 	}
 	# One EXIT trap, in this order: delete the connector, stop the project, remove the bearer header file of the prelude.
 	cleanup() {
@@ -1443,21 +1444,27 @@ kafka-spike-run target:
 		rm -f "$hdr"
 	}
 	trap cleanup EXIT
-	main() {
+	# chain_step NAME CMD...: like step, but print SKIPPED NAME when the previous step of the chain failed.
+	last=0
+	chain_step() {
+		if [ "$last" = 0 ]; then step "$@"; else printf 'SKIPPED %s\n' "$1"; fi
+	}
+	run_local() {
 		echo "run $run, target $target"
-		just kafka-spike-cost
-		if step "compose up" dc up -d --wait source connect; then :; fi
-		if [ "$failed" = 0 ]; then
-			step "connector put" connector_put "spike-local-$run"
-			if [ "$failed" = 0 ]; then step "connector running" connector_wait "spike-local-$run" 180; fi
-			if [ "$failed" = 0 ]; then step "source update" source_update; fi
-			if [ "$failed" = 0 ]; then step "cdc read" cdc_read spike.hr-cdc.public.employee; fi
-		fi
+		step "cost" just kafka-spike-cost
+		last=0
+		chain_step "compose up" dc up -d --wait source connect
+		chain_step "connector put" connector_put "spike-local-$run"
+		chain_step "connector running" connector_wait "spike-local-$run" 180
+		chain_step "source update" source_update
+		chain_step "cdc read" cdc_read spike.hr-cdc.public.employee
 		step "python event" dc --profile run run --rm -T runner event
 		step "camel roundtrip" camel_roundtrip
 		return "$failed"
 	}
-	main 2>&1 | redact | tee "$log"
+	case "$target" in
+		local) run_local 2>&1 | redact | tee "$log";;
+	esac
 
 # Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy or kafka-spike-build) in its own user unit, outside the session
 [positional-arguments]
