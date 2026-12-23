@@ -603,10 +603,11 @@ Do these steps. They are not tested live.
 
 1. Look in the OVHcloud console whether the object exists.
 2. If the object exists, wait a few minutes and run the recipe again.
-3. If the object does not exist, run `just _padc-tofu <env> APPLY state rm <address>`.
-4. For pad D, run `just _padd-tofu <env> APPLY state rm <address>`.
-5. For the hub, run `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`.
-6. Run the recipe again.
+3. If the object does not exist, remove the address from the state with the command for your stack.
+   - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
+   - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
+   - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
+4. Run the recipe again.
 
 ## Pad C: managed PostgreSQL
 
