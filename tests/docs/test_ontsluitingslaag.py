@@ -183,3 +183,156 @@ def test_edges_read_dash_and_label() -> None:
 def test_checker_needs_flowchart_lr() -> None:
     """A block that starts with another diagram type fails."""
     assert _violations("graph TD\n  src_a --> con_b\n") != []
+
+
+FLOW_HEADINGS = (
+    "### Via het lakehouse",
+    "### Direct",
+    "### Van Gold naar de API",
+    "### Van Platinum naar rapportage",
+)
+OVERVIEW_HEADING = "## Overzicht"
+OVERVIEW_GROUPS = {"src", "con", "bus", "lh", "ods", "gw", "dst"}
+DIAGRAM_COUNT = 5
+DELIVERY_DASHED = True  # PR #216 is open, see task 2 step 1.
+REQUIRED_OVERVIEW_EDGES = {
+    ("src_db", "con_dbz", False),
+    ("src_db", "con_dlt", False),
+    ("src_soap", "con_camel", False),
+    ("src_saas", "con_dlt", True),
+    ("src_saas", "con_camel", True),
+    ("src_files", "con_dlt", True),
+    ("src_files", "con_camel", True),
+    ("con_dbz", "bus_kafka", False),
+    ("con_camel", "bus_kafka", False),
+    ("bus_kafka", "lh_bronze", False),
+    ("con_dlt", "lh_bronze", False),
+    ("con_camel", "gw_gravitee", True),
+    ("lh_bronze", "lh_silver", False),
+    ("lh_silver", "lh_gold", False),
+    ("lh_gold", "lh_platinum", False),
+    ("lh_gold", "bus_kafka", False),
+    ("lh_gold", "ods_ods", False),
+    ("ods_ods", "api_oeapi", False),
+    ("api_oeapi", "gw_gravitee", False),
+    ("gw_gravitee", "dst_api", False),
+    ("bus_kafka", "out_camel", DELIVERY_DASHED),
+    ("gw_gravitee", "out_camel", DELIVERY_DASHED),
+    ("out_camel", "dst_sftp", DELIVERY_DASHED),
+    ("lh_platinum", "rpt_report", False),
+}
+OVERVIEW_LABELS = {
+    ("src_db", "con_dlt"): "pad A",
+    ("con_dlt", "lh_bronze"): "pad A",
+    ("bus_kafka", "lh_bronze"): "CDC, geladen door Dagster",
+    ("lh_gold", "bus_kafka"): "goudevent",
+}
+EXCLUSIVE_PATHS = "nooit tegelijk"
+HEADING = re.compile(r"^(?P<level>#+) ")
+FENCED_BLOCK = re.compile(r"^```.*?^```", re.DOTALL | re.MULTILINE)
+INLINE_CODE = re.compile(r"`([^`\n]+)`")
+TEST_NAME_SEPARATOR = "::"
+
+
+def _section(text: str, heading: str) -> str:
+    """Return the text after a heading line up to the next heading of the same or a higher level.
+
+    Raises:
+        KeyError: If no line equals ``heading``.
+    """
+    lines = text.splitlines()
+    if heading not in lines:
+        raise KeyError(heading)
+    start = lines.index(heading) + 1
+    level = len(heading) - len(heading.lstrip("#"))
+    body = []
+    for line in lines[start:]:
+        match = HEADING.match(line)
+        if match and len(match["level"]) <= level:
+            break
+        body.append(line)
+    return "\n".join(body) + "\n"
+
+
+def _path_tokens(text: str) -> list[str]:
+    """Return the inline code tokens outside fenced blocks that hold a path, cut at '::'."""
+    prose = FENCED_BLOCK.sub("", text)
+    tokens = INLINE_CODE.findall(prose)
+    return [token.split(TEST_NAME_SEPARATOR)[0] for token in tokens if "/" in token and not token.startswith("/")]
+
+
+@pytest.fixture(scope="module")
+def page_text() -> str:
+    """Return the text of the access-layer page."""
+    return PAGE.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def overview(page_text: str) -> str:
+    """Return the Mermaid block of the overview section."""
+    return _mermaid_blocks(_section(page_text, OVERVIEW_HEADING))[0]
+
+
+def test_page_has_five_diagrams(page_text: str) -> None:
+    """The page holds exactly five Mermaid blocks (AC 5)."""
+    assert len(_mermaid_blocks(page_text)) == DIAGRAM_COUNT
+
+
+@pytest.mark.parametrize("index", range(DIAGRAM_COUNT))
+def test_diagram_follows_rules(page_text: str, index: int) -> None:
+    """Each diagram passes the form, source-arrow and return-path checks."""
+    assert _violations(_mermaid_blocks(page_text)[index]) == []
+
+
+def test_overview_has_all_groups(overview: str) -> None:
+    """P1 has a node of every group of spec §5.3."""
+    assert {node_id.split("_")[0] for node_id in _ids(overview)} >= OVERVIEW_GROUPS
+
+
+def test_overview_has_required_edges(overview: str) -> None:
+    """P1 draws every arrow of spec §5.1 with the right line style."""
+    assert REQUIRED_OVERVIEW_EDGES - {(e.source, e.target, e.dashed) for e in _edges(overview)} == set()
+
+
+def test_overview_has_edge_labels(overview: str) -> None:
+    """P1 labels the pad A, CDC and gold-event arrows as spec §5.1 says."""
+    labels = {(edge.source, edge.target): edge.label for edge in _edges(overview)}
+    assert {pair: labels.get(pair) for pair in OVERVIEW_LABELS} == OVERVIEW_LABELS
+
+
+@pytest.mark.parametrize("heading", [OVERVIEW_HEADING, "### Via het lakehouse"])
+def test_legend_says_paths_exclusive(page_text: str, heading: str) -> None:
+    """The text after the P1 and P2 block says pad A and pad D never run together."""
+    section = _section(page_text, heading)
+    block = MERMAID_BLOCK.search(section)
+    assert block is not None
+    assert EXCLUSIVE_PATHS in section[block.end() :]
+
+
+@pytest.mark.parametrize("heading", FLOW_HEADINGS)
+def test_flow_heading_has_diagram(page_text: str, heading: str) -> None:
+    """Each flow heading has a Mermaid block in its section."""
+    assert len(_mermaid_blocks(_section(page_text, heading))) == 1
+
+
+def test_page_paths_exist(page_text: str) -> None:
+    """Every backtick path on the page exists in the repo."""
+    assert [path for path in _path_tokens(page_text) if not (REPO_ROOT / path).exists()] == []
+
+
+def test_path_tokens_skip_names() -> None:
+    """Names without a slash and routes drop out; '::' cuts the test name off."""
+    sample = '`bronze.hr_<tabel>` `/persons` `docs/reference/` `tests/a.py::test_b`\n```mermaid\nx["`no/path`"]\n```'
+    assert _path_tokens(sample) == ["docs/reference/", "tests/a.py"]
+
+
+def test_section_stops_at_same_level() -> None:
+    """A section runs past deeper headings and stops at one of its own level."""
+    sample = "## A\nx\n### B\ny\n## C\nz\n"
+    assert _section(sample, "## A") == "x\n### B\ny\n"
+
+
+def test_section_missing_heading_raises() -> None:
+    """A heading that is not in the text raises KeyError."""
+    with pytest.raises(KeyError):
+        _section("## A\n", "## B")
