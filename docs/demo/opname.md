@@ -185,8 +185,7 @@ Volg dan de stappen van Opnemen tot en met Publiceren.
 De nieuwe release krijgt een nieuwe tag en een nieuwe comment op #144.
 
 Sinds #263 toont de slide van SB de stappen SB-3 en SB-4, zonder SB-V.
-Maak daarom voor de volgende demo een nieuw pakket.
-Maak een nieuw pakket met `just hhs-presentation` en de bestaande video.
+Maak daarom voor de volgende demo een nieuw pakket met `just hhs-presentation` en de bestaande video.
 De opname bevat SB-3 en SB-4 niet, dus een nieuwe opname is niet nodig.
 Publiceer het nieuwe pakket als nieuwe release met een nieuwe comment.
 
