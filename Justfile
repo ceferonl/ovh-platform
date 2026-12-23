@@ -597,6 +597,8 @@ _ovhcloud-tofu stack env account *args:
 	{{_padc_prelude}}
 	case "$stack" in pad-c|pad-d) ;; *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;; esac
 	set -a; . "$secrets"; set +a
+	# Each stack keeps only its own ESO token.
+	case "$stack" in pad-c) unset TF_VAR_integration_eso_okms_token;; pad-d) unset TF_VAR_eso_okms_token;; esac
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
 	export OVH_ENDPOINT=ovh-eu
@@ -609,7 +611,7 @@ _ovhcloud-tofu stack env account *args:
 
 # Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
 _padc-tofu env account *args:
-	just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
+	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad C: plan one environment with the plan account.
 padc-plan env:
@@ -639,7 +641,7 @@ _padd-tofu env account *args:
 	{{_padc_prelude}}
 	backend="$cfg/ovhcloud-$env-backend.hcl"
 	[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
-	# Without set -a, so only the four TF_VAR_* below reach the environment.
+	# Without set -a: this recipe exports only the four TF_VAR_* below. _ovhcloud-tofu loads the secrets file again.
 	. "$secrets"
 	export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
 	export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"

@@ -158,10 +158,12 @@ def test_padc_api_does_not_allow_integration() -> None:
         assert "integration.current_state" not in text, main
 
 
-STUB_PADD = """echo "padd=$1 dir=$(pwd) okms=$TF_VAR_okms_id iokms=$TF_VAR_integration_okms_id" \\
-  "region=$TF_VAR_state_s3_region endpoint=$TF_VAR_state_s3_endpoint" >> "$LOG"
+STUB_PADD = """echo "inputs=$1 dir=$(pwd) okms=$TF_VAR_okms_id iokms=$TF_VAR_integration_okms_id" \\
+  "region=$TF_VAR_state_s3_region endpoint=$TF_VAR_state_s3_endpoint" \\
+  "eso=$TF_VAR_eso_okms_token ieso=$TF_VAR_integration_eso_okms_token" >> "$LOG"
 """
 PADD_SECRETS = "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_okms_id=okms-data\n"
+ESO_TOKENS = "TF_VAR_eso_okms_token=eso-data\nTF_VAR_integration_eso_okms_token=eso-integration\n"
 PADD_BACKEND = 'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
 
 
@@ -184,11 +186,11 @@ def padd_sandbox(tmp_path: Path) -> Sandbox:
 
 
 def padd_calls(sandbox: Sandbox) -> list[dict[str, str]]:
-    """Return the logged pad D inputs of each tofu call as key-value maps."""
+    """Return the logged stack inputs of each tofu call as key-value maps."""
     return [
         dict(part.split("=", 1) for part in line.split() if "=" in part)
         for line in sandbox.log
-        if line.startswith("padd=")
+        if line.startswith("inputs=")
     ]
 
 
@@ -205,7 +207,9 @@ def test_padd_recipe_uses_its_account(padd_sandbox: Sandbox, recipe: str, client
     assert len(calls) == 2, calls
     for call in calls:
         assert (call["client"], call["aws"], call["other"], call["ambient"]) == (client, aws, "|||", ""), call
-    for call in padd_calls(padd_sandbox):
+    inputs = padd_calls(padd_sandbox)
+    assert len(inputs) == 2, inputs
+    for call in inputs:
         assert call["dir"] == str(padd_sandbox.root / STACK_REL / "pad-d" / "envs" / "dev"), call
         assert (call["okms"], call["iokms"]) == ("okms-data", "okms-integration"), call
         assert (call["region"], call["endpoint"]) == ("gra", "https://s3.gra.example"), call
@@ -235,4 +239,21 @@ def test_padd_recipe_rejects_unknown_env(padd_sandbox: Sandbox, recipe: str) -> 
     """An env outside dev, stage and prod stops the padd recipe before tofu runs."""
     result = padd_sandbox.just(recipe, "test")
     assert result.returncode != 0
+    assert "unknown env 'test', use dev, stage or prod" in result.stderr
     assert not padd_sandbox.log
+
+
+@pytest.mark.parametrize(
+    ("recipe", "stack", "tokens"),
+    [("padd-plan", "pad-d", ("", "eso-integration")), ("padc-plan", "pad-c", ("eso-data", ""))],
+)
+def test_stack_sees_only_own_eso_token(padd_sandbox: Sandbox, recipe: str, stack: str, tokens: tuple[str, str]) -> None:
+    """With both ESO tokens in the secrets file, tofu of each stack sees only its own token."""
+    padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS + ESO_TOKENS)
+    result = padd_sandbox.just(recipe, "dev")
+    assert result.returncode == 0, result.stderr
+    inputs = padd_calls(padd_sandbox)
+    assert len(inputs) == 2, inputs
+    for call in inputs:
+        assert call["dir"] == str(padd_sandbox.root / STACK_REL / stack / "envs" / "dev"), call
+        assert (call["eso"], call["ieso"]) == tokens, call
