@@ -134,7 +134,7 @@ services:
       - sh
       - -c
       - >-
-        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra api
+        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra api --extra openlineage
         && exec /cache/venv/bin/python spikes/schema-registry/runner/spike.py "$$@"
       - spike
 
