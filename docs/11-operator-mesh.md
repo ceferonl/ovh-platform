@@ -11,20 +11,26 @@ The mesh gives operators access to the private addresses of each environment, on
 
 ## Status
 
-The offline tests cover the OpenTofu code and the recipes.
-The operator CLI commands on this page have not been run yet.
-The live run in dev is still open.
-Until that run, these items are not proven on OVHcloud.
+The live run in dev on 2026-12-23 was a fresh install of the Headscale VM and the dev router.
+It used OpenTofu 1.13.13, Headscale 0.29.9 and Tailscale 1.106.6 on the router.
+The run proved these items.
 
-- TLS-ALPN-01 certificate issuance by Headscale, and the order of the A-record and the first handshake.
-- The lookups of the image "Debian 12" and the flavor `d2-2`.
-- The `private_ip` of the router, read from `current_state`.
-- The nftables firewall on each VM, and the refusal of other ports on IPv4 and IPv6.
-- Route approval through `autoApprovers`, or by hand with `headscale nodes approve-routes`.
+- Headscale gets its certificate through TLS-ALPN-01 at the first start.
+- The router joins with the tag `tag:router-dev`, and `autoApprovers` approves its routes.
+- `kubectl get nodes -o wide` works through the mesh with break-glass off.
+- The mesh refuses port 22 on the router and port 10250 on a node.
+- The nftables firewall of the Headscale VM refuses every other port on IPv4.
+
+These items are still open.
+
+- The refusal of other ports on IPv6.
 - Name resolution of the extra records on operator clients.
-- The SOCKS5 behaviour of `just padc-mesh-probe`, and the resolution of the API host through SOCKS.
 - The in-place update of `ovh_okms_secret` with a new router key.
-- A `kubectl` call through the mesh with break-glass off.
+- About one in four new connections through the mesh to the API times out after 5 seconds.
+  Run the command again when a `kubectl` call times out.
+
+With the router, dev uses all 3 instances of its quota in `RBX-A`.
+The autoscaler cannot add a node, and an upgrade with an extra node does not fit.
 
 The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
 
@@ -169,6 +175,20 @@ Replace it with the environment recipes.
 2. Replace the router.
    Run `just _padc-tofu <env> APPLY apply -input=false -replace='module.mesh_router[0].ovh_cloud_instance.this'`.
 3. Delete the stale node with `headscale nodes delete`, as in the section above.
+
+A create can fail with `No valid host was found`.
+OVHcloud then has no capacity for the flavor in the region.
+Apply again later.
+The apply replaces the instance in `ERROR` state.
+
+A create can also end with `Provider produced inconsistent result after apply`, while the instance is `READY`.
+OpenTofu then marks the router as tainted.
+
+1. Check that the router is online with `headscale nodes list`.
+2. Run `just _padc-tofu <env> APPLY untaint 'module.mesh_router[0].ovh_cloud_instance.this'`.
+
+After that, each plan shows an in-place update of the router for `auto_assign_public_ip`.
+The provider does not store that value in the state.
 
 ## Bootstrap order for a new environment
 
