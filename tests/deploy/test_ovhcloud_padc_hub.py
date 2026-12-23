@@ -172,6 +172,19 @@ def test_hub_apply_uses_saved_plan() -> None:
     assert "-auto-approve" not in shown
 
 
+def test_hub_apply_checks_plan() -> None:
+    """padc-hub-apply runs the plan check before it applies the saved plan."""
+    shown = run_just("--show", "padc-hub-apply")
+    for needle in (
+        "tofu state list",
+        "tofu show -json",
+        "srdp.setup.plan_guard",
+        "just padc-hub-plan, then just padc-hub-apply",
+    ):
+        assert needle in shown, needle
+    assert shown.index("srdp.setup.plan_guard") < shown.index("tofu apply -input=false")
+
+
 def test_dns_keys_go_to_secrets_file() -> None:
     """padc-hub-apply sends the DNS keys through jq to a new file under umask 077."""
     shown = run_just("--show", "padc-hub-apply")

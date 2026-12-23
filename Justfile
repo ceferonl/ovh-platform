@@ -1151,10 +1151,32 @@ padc-mesh-probe env:
 
 # Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
 padc-hub-apply:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	root="$PWD"
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
-	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" && rm -f "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	# The saved plan holds secret values.
+	umask 077
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' EXIT
+	(
+	  cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate"
+	  # A plan does not save its refresh, so this list still holds an object that the API reports as gone (#261).
+	  if ! tofu state list > "$dir/state" 2> "$dir/state.err"; then
+	    if grep -qF 'No state file was found' "$dir/state.err"; then
+	      : > "$dir/state"
+	    else
+	      cat "$dir/state.err" >&2
+	      echo "cannot read the hub state, nothing was applied" >&2
+	      exit 1
+	    fi
+	  fi
+	  tofu show -json "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" > "$dir/plan.json"
+	  PYTHONPATH="$root/src" uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "just padc-hub-plan, then just padc-hub-apply" ""
+	  tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" && rm -f "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	)
 	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f"
-	cd deploy/opentofu/ovhcloud/pad-c/hub && tofu output parent_name_servers
+	tofu output parent_name_servers
 
 # Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
 padc-dns-key-check:
