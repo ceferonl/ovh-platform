@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #155: Cube Core as semantic layer on the HR tables.
+# A separate Compose project: it never touches the shared SRDP stack.
+name: srdp-cube-spike
+
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  postgres:
+    <<: *hardened
+    image: dhi.io/postgres:18-alpine@sha256:8bffc47fc01fbad9a7346bb6ec483363bbf1731bf21e2981e4f18630a10bac75
+    networks: [spike]
+    ports:
+      - "127.0.0.1::5432"
+    environment:
+      POSTGRES_USER: ${CUBE_SPIKE_PG_USER:?run just spike-cube-test}
+      POSTGRES_DB: ${CUBE_SPIKE_PG_USER:?run just spike-cube-test}
+      POSTGRES_PASSWORD: ${CUBE_SPIKE_PG_PASSWORD:?run just spike-cube-test}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "sh", "-c", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -h 127.0.0.1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+networks:
+  spike:
+
+volumes:
+  postgres-data:
