@@ -4,7 +4,7 @@
 import logging
 import math
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 
 import anyio
@@ -24,6 +24,7 @@ from api.auth import TokenValidator
 from api.ods import POOL_SIZE, OdsReader, open_pool
 from api.oeapi import build_router, reference_date
 from etl.ods import OdsSettings
+from etl.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE, stable_uuid
 from seed.generate import REFERENCE_DATE
 from srdp.api import main
 from srdp.api.main import create_app
@@ -265,6 +266,86 @@ def test_unknown_person_is_404(client: Get, oeapi_schema):
 def test_unknown_organisation_is_404(client: Get, oeapi_schema):
     """An unknown organisation uuid gives a 404 problem."""
     _assert_problem(client(f"/organisations/{UNKNOWN_ID}"), 404, oeapi_schema)
+
+
+class VanishingReader(OdsReader):
+    """An `OdsReader` whose by-key reads give no rows, as after a delete between two reads."""
+
+    def frame(self, query: str, params: Mapping[str, object]) -> pl.DataFrame:
+        """Run the query, and return its frame without rows when it reads by key."""
+        result = super().frame(query, params)
+        return result.clear() if "= %(key)s" in query else result
+
+
+@pytest.fixture
+def app_with_vanishing(rsa_key: rsa.RSAPrivateKey, ods: OdsSettings) -> Iterator[FastAPI]:
+    """App whose by-key reads find no row, after the key lookup found one."""
+    pool = open_pool(ods)
+    reader = VanishingReader(pool, threading.BoundedSemaphore(POOL_SIZE))
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key)), reader)])
+    app.dependency_overrides[reference_date] = lambda: REFERENCE_DATE
+    yield app
+    pool().closeall()
+
+
+def _get_with(app: FastAPI, rsa_key: rsa.RSAPrivateKey, path: str) -> httpx.Response:
+    token = "Bearer " + mint(None, rsa_key)
+
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
+            return await http.get(path, headers={"Authorization": token})
+
+    return anyio.run(run)
+
+
+def test_person_gone_between_reads_is_404(app_with_vanishing, rsa_key, oeapi_schema):
+    """A person row removed after the key lookup gives a 404 problem."""
+    person_id = stable_uuid(PERSON_ID_NAMESPACE, pl.Series(["100050"]))[0]
+    _assert_problem(_get_with(app_with_vanishing, rsa_key, f"/persons/{person_id}"), 404, oeapi_schema)
+
+
+def test_unit_gone_between_reads_is_404(app_with_vanishing, rsa_key, oeapi_schema, gold_tables):
+    """An organisation row removed after the key lookup gives a 404 problem."""
+    unit = gold_tables.organisations.filter(pl.col("is_current"))["org_unit_id"][0]
+    unit_id = stable_uuid(ORGANISATION_ID_NAMESPACE, pl.Series([unit]))[0]
+    _assert_problem(_get_with(app_with_vanishing, rsa_key, f"/organisations/{unit_id}"), 404, oeapi_schema)
+
+
+def _project_employees(ods_roles: OdsRoles, gold_tables, employees: pl.DataFrame) -> None:
+    project_gold(
+        ods_roles.writer,
+        {
+            "employee": employees,
+            "contract": gold_tables.contracts,
+            "organisation": gold_tables.organisations,
+        },
+    )
+
+
+def test_updated_person_shows_new_name(client: Get, gold_tables, ods_roles: OdsRoles):
+    """A projected Gold row with a new surname is served by GET /persons/{id}."""
+    employees = gold_tables.employees.with_columns(
+        pl.when(pl.col("employee_id") == "100050").then(pl.lit("Verbeek")).otherwise(pl.col("surname")).alias("surname")
+    )
+    _project_employees(ods_roles, gold_tables, employees)
+    person_id = stable_uuid(PERSON_ID_NAMESPACE, pl.Series(["100050"]))[0]
+    response = client(f"/persons/{person_id}")
+    assert response.status_code == 200
+    assert response.json()["surname"] == "Verbeek"
+
+
+def test_deleted_person_is_404(client: Get, gold_tables, ods_roles: OdsRoles, oeapi_schema):
+    """A person without a current Gold row gives a 404 problem."""
+    employees = gold_tables.employees.with_columns(
+        pl.when(pl.col("employee_id") == "100050")
+        .then(pl.lit(value=False))
+        .otherwise(pl.col("is_current"))
+        .alias("is_current")
+    )
+    _project_employees(ods_roles, gold_tables, employees)
+    person_id = stable_uuid(PERSON_ID_NAMESPACE, pl.Series(["100050"]))[0]
+    _assert_problem(client(f"/persons/{person_id}"), 404, oeapi_schema)
 
 
 def test_no_token_is_401_problem(client: Get, oeapi_schema):
