@@ -8,7 +8,8 @@ De exit-test toont aan of en hoe één dataketen buiten de hyperscaler draait.
 De instelling krijgt een getest exitplan.
 De instelling houdt haar huidige omgeving.
 Het Rijkscloudbeleid van 3 juli 2026 beschrijft zo'n zelf getest exitplan, met een geplande exit, een verstoring en een back-up buiten de cloud.
-Dat beleid bindt een hogeschool niet, maar dient als sjabloon (zie [de onderzoeksnotitie](../research/2026-12-20-eu-soevereiniteit-srdp-tooling.md)).
+Dat beleid bindt een hogeschool niet.
+Het is bruikbaar als sjabloon (zie [de onderzoeksnotitie](../research/2026-12-20-eu-soevereiniteit-srdp-tooling.md)).
 
 ## Doelgroep
 
@@ -77,6 +78,6 @@ De kolom "Ontbreekt" noemt wat nog niet bestaat.
 |---|---|---|
 | 1 | De HR-keten van bron tot OEAPI-API en rapport in de demo ([ontsluitingslaag](../reference/ontsluitingslaag.md), [HR-model](../reference/hr-model.md), [draaiboek](../demo/draaiboek.md)) | Een keuze van een keten met de instelling, en een bron in Azure |
 | 2 | De HR-keten met DuckLake op S3 op het OVHcloud-cluster van pad B, met `prod-apply` en `prod-uninstall` als opbouw en opruimstap ([ADR 0020](../adr/0020-ovhcloud-reference-deployment.md#hr-chain-of-path-a-on-the-cluster-of-path-b), #149). Entra als IdP achter Zitadel op dev van pad C ([Zitadel en Entra](../reference/zitadel-entra.md)) | Een koppeling van een Azure-bron naar SRDP, en een opslagbackend voor Azure Blob |
-| 3 | Checks binnen één omgeving (`hhs-check-orchestration` en `hhs-check-lineage`, zie [keuzes nu en later](../reference/keuzes-nu-en-later.md)) en DuckLake time travel (#145, zelfde pagina) | Een vergelijking van de uitkomsten van twee omgevingen |
+| 3 | Checks binnen één omgeving (`hhs-check-orchestration` in het [Beelink-runbook](../demo/beelink-runbook.md), `hhs-check-lineage` in het [draaiboek](../demo/draaiboek.md)) en DuckLake time travel (#145, [keuzes nu en later](../reference/keuzes-nu-en-later.md)) | Een vergelijking van de uitkomsten van twee omgevingen |
 | 4 | Een PostgreSQL-back-up per CronJob in de chart, beschreven, niet getest ([implementatie](../06-deployment.md#backup-and-recovery)) | Een geteste herstelrun. De demo heeft geen back-up en herstel ([draaiboek](../demo/draaiboek.md)) |
 | 5 | Het formulier voor de uitkomst van een demo-doorloop, beschreven, niet getest als exitplan ([draaiboek](../demo/draaiboek.md#formulier-voor-de-uitkomst)) | Een ingevuld exitplan. Het sjabloon voor het exitplan hoort bij deze dienst |
