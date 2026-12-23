@@ -177,21 +177,46 @@ def test_srdp_chart_verifies_cosign() -> None:
     assert "hhs-release\\.yml" in verify["matchOIDCIdentity"][0]["subject"]
 
 
-def test_values_from_keys_exist() -> None:
-    """Every valuesKey is a key of the srdp-chart-values secret in OpenTofu."""
+def opentofu_chart_values() -> set[str]:
+    """Return the keys of the srdp-chart-values secret in OpenTofu."""
     block = re.search(r'"srdp-chart-values"\s*=\s*\{(.*?)\n\s*\}', SECRETS_TF.read_text(), re.DOTALL)
     assert block, "srdp-chart-values block not found"
-    keys = set(re.findall(r'"([a-z0-9-]+)"\s*=', block.group(1)))
+    return set(re.findall(r'"([a-z0-9-]+)"\s*=', block.group(1)))
+
+
+def chart_values_template() -> dict:
+    """Return the template of the ExternalSecret srdp-chart-values."""
+    docs = yaml.safe_load_all((GITOPS / "srdp/ovhcloud/externalsecrets.yaml").read_text())
+    secret = next(d for d in docs if d and d["metadata"]["name"] == "srdp-chart-values")
+    return secret["spec"]["target"].get("template", {})
+
+
+def test_values_from_keys_exist() -> None:
+    """Every valuesKey comes from the srdp-chart-values secret in OpenTofu or from its ExternalSecret template."""
+    keys = opentofu_chart_values() | set(chart_values_template().get("data", {}))
     wanted = {item["valuesKey"] for item in srdp_release()["spec"]["valuesFrom"]}
-    assert len(srdp_release()["spec"]["valuesFrom"]) == 9
+    assert len(srdp_release()["spec"]["valuesFrom"]) == 12
     assert wanted <= keys
 
 
+def test_chart_values_template_keeps_keys() -> None:
+    """The template adds its keys to the OpenTofu keys and reads only OpenTofu keys."""
+    template = chart_values_template()
+    assert template["mergePolicy"] == "Merge"
+    used = set(re.findall(r'index \. "([a-z0-9-]+)"', json.dumps(template["data"]).replace('\\"', '"')))
+    assert used
+    assert used <= opentofu_chart_values()
+
+
+# valuesFrom replaces these lists of values-padc.yaml on purpose. The HelmRelease sets what the list held.
+REPLACED_LAYER_LISTS = {"traefik.additionalArguments"}
+
+
 def test_values_from_paths_not_in_layer() -> None:
-    """No valuesFrom targetPath is also set in values-padc.yaml."""
+    """No valuesFrom targetPath is also set in values-padc.yaml, except a list that the HelmRelease replaces."""
     layer = yaml.safe_load(PADC_VALUES.read_text())
-    paths = [item["targetPath"] for item in srdp_release()["spec"]["valuesFrom"]]
-    assert not [p for p in paths if has_path(layer, p)]
+    paths = {re.sub(r"\[\d+\]$", "", item["targetPath"]) for item in srdp_release()["spec"]["valuesFrom"]}
+    assert {p for p in paths if has_path(layer, p)} == REPLACED_LAYER_LISTS
 
 
 def test_srdp_repo_is_oci() -> None:
@@ -364,6 +389,129 @@ def test_leaf_render_has_unique_keys(env: str, tmp_path: Path) -> None:
 
 
 TRAEFIK_NODE_PORTS = {"web": 30080, "websecure": 30443}
+FLOATING_IP = "192.0.2.10"
+SUBNET_CIDR = "10.99.0.0/20"
+FAKE_CHART_VALUES = {
+    "postgres-host": "pg.example.internal",
+    "postgres-port": "25432",
+    "s3-host": "s3.example.internal",
+    "s3-region": "gra",
+    "ducklake-bucket": "lake-example",
+    "public-ip": FLOATING_IP,
+    "subnet-cidr": SUBNET_CIDR,
+}
+
+
+def set_path(tree: dict, path: str, text: str) -> None:
+    """Set a value at a Helm --set path, where only the last part may carry a list index.
+
+    Like Helm --set, a value of only digits becomes a number.
+    """
+    value: str | int = int(text) if text.isdigit() else text
+    *parents, last = path.split(".")
+    node = tree
+    for part in parents:
+        node = node.setdefault(part, {})
+    indexed = re.fullmatch(r"([\w-]+)\[(\d+)\]", last)
+    if indexed is None:
+        node[last] = value
+        return
+    items = node.setdefault(indexed[1], [])
+    index = int(indexed[2])
+    items.extend([None] * (index + 1 - len(items)))
+    items[index] = value
+
+
+def secret_from_template() -> dict[str, str]:
+    """Return the srdp-chart-values Secret that ESO builds from the fake OpenTofu keys and the template."""
+    rendered = {
+        key: re.sub(r'\{\{\s*index \. "([a-z0-9-]+)"\s*\}\}', lambda m: FAKE_CHART_VALUES[m[1]], value)
+        for key, value in chart_values_template()["data"].items()
+    }
+    return {**FAKE_CHART_VALUES, **rendered}
+
+
+def flux_values(env: str) -> dict:
+    """Merge the values of a leaf as helm-controller does: valuesFrom first, then spec.values on top."""
+    release = built_release(env)
+    secret = secret_from_template()
+    values: dict = {}
+    for ref in release["spec"]["valuesFrom"]:
+        assert ref["name"] == "srdp-chart-values"
+        set_path(values, ref["targetPath"], secret[ref["valuesKey"]])
+    return merge_values(values, release["spec"]["values"])
+
+
+def render_flux(env: str, tmp_path: Path) -> list[dict]:
+    """Render the packaged chart with the values that helm-controller gives a leaf."""
+    values_file = tmp_path / "flux-values.yaml"
+    values_file.write_text(json.dumps(flux_values(env)))
+    args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
+    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+
+def traefik_args(manifests_: list[dict]) -> list[str]:
+    """Return the arguments of the public Traefik container."""
+    deployment = find(manifests_, "Deployment", "srdp-traefik")
+    (container,) = [c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "srdp-traefik"]
+    return container["args"]
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_ingress_status_is_floating_ip(env: str, tmp_path: Path) -> None:
+    """Traefik writes the Floating IP into the Ingress status, and not the status of its NodePort Service."""
+    args = traefik_args(render_flux(env, tmp_path))
+    assert f"--providers.kubernetesingress.ingressendpoint.ip={FLOATING_IP}" in args
+    assert not [a for a in args if "ingressendpoint.publishedservice" in a]
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_traefik_keeps_acme_resolver(env: str, tmp_path: Path) -> None:
+    """The ACME resolver le with the TLS challenge and its storage stays, although valuesFrom sets the arguments."""
+    args = {a.lower() for a in traefik_args(render_flux(env, tmp_path))}
+    assert "--certificatesresolvers.le.acme.tlschallenge=true" in args
+    assert "--certificatesresolvers.le.acme.storage=/data/acme.json" in args
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_proxy_protocol_from_subnet(env: str, tmp_path: Path) -> None:
+    """Both entry points read the PROXY header, and trust it only from the subnet of the environment."""
+    args = traefik_args(render_flux(env, tmp_path))
+    for entry_point in TRAEFIK_NODE_PORTS:
+        assert f"--entryPoints.{entry_point}.proxyProtocol.trustedIPs={SUBNET_CIDR}" in args
+    assert not [a for a in args if "proxyProtocol.insecure" in a]
+
+
+def apply_json_patch(document: dict, operations: list[dict]) -> dict:
+    """Apply the add and replace operations of a JSON patch to a copy of a document."""
+    patched = json.loads(json.dumps(document))
+    for operation in operations:
+        assert operation["op"] in {"add", "replace"}
+        *parents, last = operation["path"].lstrip("/").split("/")
+        node = patched
+        for part in parents:
+            node = node[part]
+        node[last] = operation["value"]
+    return patched
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_leaf_traefik_keeps_lb_source(env: str, tmp_path: Path) -> None:
+    """The post-renderer sends NodePort traffic only to a node with Traefik, so no node hop hides the source."""
+    service = find(render_flux(env, tmp_path), "Service", "srdp-traefik")
+    renderers = built_release(env)["spec"]["postRenderers"]
+    patches = [
+        p
+        for r in renderers
+        for p in r["kustomize"]["patches"]
+        if p["target"] == {"kind": "Service", "name": "srdp-traefik"}
+    ]
+    assert len(patches) == 1
+    patched = apply_json_patch(service, yaml.safe_load(patches[0]["patch"]))
+    assert patched["spec"]["externalTrafficPolicy"] == "Local"
+    assert patched["spec"]["type"] == "NodePort"
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)

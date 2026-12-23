@@ -30,6 +30,29 @@ spec:
         # The post-renderer of helm-controller rejects the duplicate key.
         # Helm 4 renders a null spec.type as "type: null", so null removes the whole spec.
         spec: null
+      providers:
+        kubernetesIngress:
+          # A NodePort Service has no load balancer status. valuesFrom gives Traefik the Floating IP for the Ingress status.
+          publishedService:
+            enabled: false
+      # valuesFrom sets additionalArguments, and a list replaces the list of values-padc.yaml.
+      # So the ACME resolver of that list is set here.
+      certificatesResolvers:
+        le:
+          acme:
+            tlsChallenge: true
+            storage: /data/acme.json
+  postRenderers:
+    - kustomize:
+        patches:
+          # Only a node with a Traefik pod takes NodePort traffic. A hop to another node hides the source behind a pod address.
+          - target:
+              kind: Service
+              name: srdp-traefik
+            patch: |
+              - op: add
+                path: /spec/externalTrafficPolicy
+                value: Local
   valuesFrom:
     - kind: Secret
       name: srdp-chart-values
@@ -67,3 +90,16 @@ spec:
       name: srdp-chart-values
       valuesKey: ducklake-bucket
       targetPath: ducklakeStorage.s3.bucket
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: traefik-ingress-endpoint
+      targetPath: traefik.additionalArguments[0]
+    # The load balancer sends a PROXY header. Its source address is on the subnet.
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: subnet-cidr
+      targetPath: traefik.ports.web.proxyProtocol.trustedIPs[0]
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: subnet-cidr
+      targetPath: traefik.ports.websecure.proxyProtocol.trustedIPs[0]
