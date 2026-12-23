@@ -18,6 +18,7 @@ pytestmark = pytest.mark.xdist_group("tofu")
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/pad-c/hub/templates"
 SPLIT = TEMPLATES.parent / "scripts/padc-split-secrets.sh"
+UPLOAD_DIR = TEMPLATES.parent / "scripts/padc-upload-dir.sh"
 PLAN_ONLY = {"OVH_PLAN_CLIENT_ID", "OVH_PLAN_CLIENT_SECRET", *PLAN_S3_KEYS}
 APPLY_ONLY = {
     "OVH_APPLY_CLIENT_ID",
@@ -630,3 +631,62 @@ def test_padc_sudoers_passes_visudo(tmp_path: Path) -> None:
     # Fixed argv, no shell string: the only value is a test path.
     result = subprocess.run([visudo, "-cf", str(sudoers)], capture_output=True, text=True, check=False)  # noqa: S603
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def run_upload_dir(target: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run padc-upload-dir on target, with an optional environment."""
+    # Fixed argv, no shell string: the only value is a test path.
+    return subprocess.run(  # noqa: S603
+        ["/bin/sh", str(UPLOAD_DIR), str(target)], capture_output=True, text=True, check=False, env=env
+    )
+
+
+def test_upload_dir_creates_private_dir(tmp_path: Path) -> None:
+    """A missing dir is created empty with mode 0700."""
+    target = tmp_path / "upload"
+    result = run_upload_dir(target)
+    assert result.returncode == 0, result.stderr
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700
+    assert list(target.iterdir()) == []
+
+
+def test_upload_dir_replaces_leftover(tmp_path: Path) -> None:
+    """An own leftover dir with a file and mode 0755 becomes empty and 0700."""
+    target = tmp_path / "upload"
+    target.mkdir()
+    (target / "old.secrets").write_text("OVH_PLAN_CLIENT_ID=a\n")
+    target.chmod(0o755)
+    result = run_upload_dir(target)
+    assert result.returncode == 0, result.stderr
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700
+    assert list(target.iterdir()) == []
+
+
+def test_upload_dir_rejects_symlink(tmp_path: Path) -> None:
+    """A symlink to an existing dir fails with rc 1 and is left in place."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "upload"
+    link.symlink_to(real)
+    result = run_upload_dir(link)
+    assert result.returncode == 1
+    assert "symlink" in result.stderr
+    assert link.is_symlink()
+    assert real.is_dir()
+
+
+def test_upload_dir_rejects_other_owner(tmp_path: Path) -> None:
+    """An existing dir of another uid fails with rc 1 and is left in place."""
+    target = tmp_path / "upload"
+    target.mkdir()
+    (target / "keep").write_text("x")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_id = fake_bin / "id"
+    fake_id.write_text(f"#!/bin/sh\necho {os.getuid() + 1}\n")
+    fake_id.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+    result = run_upload_dir(target, env)
+    assert result.returncode == 1
+    assert "owner" in result.stderr
+    assert (target / "keep").exists()
