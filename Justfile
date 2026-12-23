@@ -695,35 +695,48 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
+# Owner recipe of padc-apply and padd-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+_ovhcloud-guarded-apply stack env *plan_args:
+	#!/usr/bin/env bash
+	stack={{quote(stack)}}
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	case "$stack" in
+	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage.";;
+	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix="";;
+	  *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;;
+	esac
+	# The saved plan holds secret values.
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' EXIT
+	# A plan does not save its refresh, so this list still holds an object that the API reports as gone.
+	if ! just "$wrapper" "$env" APPLY state list > "$dir/state" 2> "$dir/state.err"; then
+	  if grep -qF 'No state file was found' "$dir/state.err"; then
+	    : > "$dir/state"
+	  else
+	    cat "$dir/state.err" >&2
+	    echo "cannot read the state of $stack/envs/$env, nothing was planned or applied" >&2
+	    exit 1
+	  fi
+	fi
+	just "$wrapper" "$env" APPLY plan -input=false {{plan_args}} -out="$dir/plan.tfplan"
+	just "$wrapper" "$env" APPLY show -json "$dir/plan.tfplan" > "$dir/plan.json"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "$retry" "$prefix"
+	just "$wrapper" "$env" APPLY apply -input=false "$dir/plan.tfplan"
+
 # Pad C: plan one environment with the plan account.
 padc-plan env:
 	just _padc-tofu {{quote(env)}} PLAN plan -input=false
 
 # Pad C: apply one environment with the apply account. The first pass builds the cluster, so the second pass can read its nodes for the public load balancer.
-# The second pass applies a saved plan, and stops when that plan deletes DuckLake storage or creates existing storage again (#261).
+# Both passes apply a checked saved plan (#261).
 padc-apply env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
-	umask 077
 	{{_padc_prelude}}
-	just _padc-tofu "$env" APPLY apply -input=false -auto-approve -target=module.cluster
-	# The saved plan holds secret values.
-	dir=$(mktemp -d)
-	trap 'rm -rf "$dir"' EXIT
-	plan="$dir/$env.tfplan"
-	# A plan does not save its refresh, so this list still holds an object that the API reports as gone.
-	existing=$(just _padc-tofu "$env" APPLY state list)
-	just _padc-tofu "$env" APPLY plan -input=false -out="$plan"
-	storage=$(just _padc-tofu "$env" APPLY show -json "$plan" | jq -r --arg existing "$existing" '($existing | split("\n")) as $known | .resource_changes[]? | select(.address | startswith("module.storage.")) | select((.change.actions | index("delete")) or ((.change.actions | index("create")) and (.address | IN($known[])))) | "\(.address) (\(.change.actions | join("/"))\(if .action_reason == "replace_because_tainted" then ", tainted" else "" end))"')
-	if [ -n "$storage" ]; then
-	  printf 'the plan creates existing DuckLake storage again, or deletes it, so padc-apply does not apply it:\n%s\n' "$storage" >&2
-	  case "$storage" in
-	    *", tainted)"*) printf 'A tainted object was only half made, and a new run does not help. See "Recover tainted DuckLake storage" in docs/06-deployment.md.\n' >&2;;
-	    *) printf 'The OVHcloud API can answer 404 for an object that exists (#261). Run just padc-apply %s again.\n' "$env" >&2;;
-	  esac
-	  exit 1
-	fi
-	just _padc-tofu "$env" APPLY apply -input=false "$plan"
+	just _ovhcloud-guarded-apply pad-c "$env" -target=module.cluster
+	just _ovhcloud-guarded-apply pad-c "$env"
 
 # Pad C: write the kubeconfig of one environment to ~/.config/srdp-hhs/kubeconfig-padc-<env>.yaml
 padc-use-kubeconfig env:
@@ -759,9 +772,9 @@ _padd-tofu env account *args:
 padd-plan env:
 	just _padd-tofu {{quote(env)}} PLAN plan -input=false
 
-# Pad D: apply the integration cluster of one environment with the apply account.
+# Pad D: apply the integration cluster of one environment with the apply account. The recipe applies a checked saved plan (#261).
 padd-apply env:
-	just _padd-tofu {{quote(env)}} APPLY apply -input=false -auto-approve
+	just _ovhcloud-guarded-apply pad-d {{quote(env)}}
 
 # Pad D: write the kubeconfig of the integration cluster of one environment to ~/.config/srdp-hhs/kubeconfig-padd-<env>.yaml
 padd-use-kubeconfig env:
@@ -1280,10 +1293,35 @@ padc-mesh-probe env:
 
 # Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
 padc-hub-apply:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	root="$PWD"
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
-	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" && rm -f "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
-	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f"
-	cd deploy/opentofu/ovhcloud/pad-c/hub && tofu output parent_name_servers
+	# The saved plan holds secret values.
+	umask 077
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' EXIT
+	(
+	  cd deploy/opentofu/ovhcloud/pad-c/hub
+	  source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets"
+	  tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate"
+	  # A plan does not save its refresh, so this list still holds an object that the API reports as gone (#261).
+	  if ! tofu state list > "$dir/state" 2> "$dir/state.err"; then
+	    if grep -qF 'No state file was found' "$dir/state.err"; then
+	      : > "$dir/state"
+	    else
+	      cat "$dir/state.err" >&2
+	      echo "cannot read the hub state, nothing was applied" >&2
+	      exit 1
+	    fi
+	  fi
+	  tofu show -json "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" > "$dir/plan.json"
+	  PYTHONPATH="$root/src" uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "just padc-hub-plan, then just padc-hub-apply" ""
+	  tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	  rm -f "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	)
+	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f" || exit 1
+	tofu output parent_name_servers
 
 # Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
 padc-dns-key-check:
