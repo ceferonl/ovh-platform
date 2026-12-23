@@ -287,4 +287,14 @@ def test_headscale_vm_ignores_user_data() -> None:
     mesh = (HUB_DIR / "mesh.tf").read_text()
     instance = re.search(r'resource "ovh_cloud_instance" "headscale" \{.*?\n\}', mesh, re.DOTALL)
     assert instance
-    assert re.search(r"ignore_changes\s*=\s*\[user_data\]", instance[0])
+    assert re.search(r"ignore_changes\s*=\s*\[[^\]]*\buser_data\b", instance[0])
+
+
+def test_headscale_vm_ignores_image_and_key() -> None:
+    """A new Debian 12 image ID or a new operator key never rebuilds the Headscale VM."""
+    mesh = (HUB_DIR / "mesh.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "headscale" \{.*?\n\}', mesh, re.DOTALL)
+    assert instance
+    ignored = re.search(r"ignore_changes\s*=\s*\[([^\]]*)\]", instance[0])
+    assert ignored
+    assert {"user_data", "image_id", "ssh_key_name"} <= {name.strip() for name in ignored[1].split(",")}

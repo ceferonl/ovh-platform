@@ -131,7 +131,8 @@ resource "ovh_cloud_ssh_key" "operator" {
 }
 
 # The VM holds the SQLite database with every node, so no change may rebuild it.
-# A new user_data reinstalls the instance, hence ignore_changes.
+# A new user_data or image_id reinstalls the instance. OVHcloud publishes each
+# Debian 12 build under a new image ID, and the SSH key only matters at create.
 resource "ovh_cloud_instance" "headscale" {
   service_name       = var.hub_service_name
   region             = var.hub_region
@@ -147,7 +148,7 @@ resource "ovh_cloud_instance" "headscale" {
   }]
 
   lifecycle {
-    ignore_changes = [user_data]
+    ignore_changes = [user_data, image_id, ssh_key_name]
 
     precondition {
       condition     = length(local.headscale_image_ids) > 0 && length(local.headscale_flavor_ids) > 0
