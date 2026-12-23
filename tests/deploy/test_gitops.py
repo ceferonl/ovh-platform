@@ -1032,6 +1032,34 @@ def test_leaf_rw_dagster_policy(env: str, tmp_path: Path) -> None:
     assert "ports" not in rule
 
 
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_policy_source_matches_traefik_pods(env: str, tmp_path: Path) -> None:
+    """The policy source selector matches the pod labels of the rendered private Traefik."""
+    policy = find(ops_build(env), "NetworkPolicy", "dagster-webserver-read-write")
+    deployment = next(d for d in render_private_traefik(tmp_path) if d["kind"] == "Deployment")
+    labels = deployment["spec"]["template"]["metadata"]["labels"]
+    assert selects(policy["spec"]["ingress"][0]["from"][0]["podSelector"], labels)
+
+
+def private_traefik_container(tmp_path: Path) -> dict:
+    """Return the Traefik container of the rendered private Traefik Deployment."""
+    deployment = next(d for d in render_private_traefik(tmp_path) if d["kind"] == "Deployment")
+    return deployment["spec"]["template"]["spec"]["containers"][0]
+
+
+def test_private_traefik_resolver_args(tmp_path: Path) -> None:
+    """The render gives le-dns the OVH DNS-01 provider and the ACME store on the volume."""
+    args = private_traefik_container(tmp_path)["args"]
+    assert "--certificatesresolvers.le-dns.acme.dnsChallenge.provider=ovh" in args
+    assert "--certificatesresolvers.le-dns.acme.storage=/data/acme.json" in args
+
+
+def test_private_traefik_ovh_env(tmp_path: Path) -> None:
+    """The render sets the three OVH variables on the Traefik container."""
+    names = {e["name"] for e in private_traefik_container(tmp_path)["env"]}
+    assert {"OVH_ENDPOINT", "OVH_CLIENT_ID", "OVH_CLIENT_SECRET"} <= names
+
+
 # #236 removes this test when it adds the ops layer to the leaf.
 @pytest.mark.parametrize("env", PADC_ENVS)
 def test_leaf_apps_without_ops(env: str) -> None:
