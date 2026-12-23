@@ -147,12 +147,73 @@ run "extra_records_are_full_names" {
   }
 }
 
-run "sg_opens_only_mesh_ports" {
+run "headscale_sg_off_by_default" {
   command = plan
 
   assert {
+    condition     = length(ovh_cloud_security_group.headscale) == 0
+    error_message = "The security group must not exist unless security_groups_enabled is true."
+  }
+}
+
+run "headscale_firewall_ports" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      strcontains(local.headscale_nftables, "policy drop;"),
+      toset(regexall("ip saddr \\{ ([^}]+) \\} (tcp|udp) dport (\\d+) accept", local.headscale_nftables)) == toset([
+        ["0.0.0.0/0", "tcp", "443"],
+        ["0.0.0.0/0", "udp", "3478"],
+        [var.operator_ssh_cidr, "tcp", "22"],
+      ]),
+    ])
+    error_message = "The ruleset must drop by default and open exactly 443/tcp and 3478/udp to anywhere and 22/tcp to the operator."
+  }
+}
+
+run "headscale_firewall_ipv6" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      strcontains(local.headscale_nftables, "table inet srdp_firewall"),
+      length(regexall("ip6 saddr [^\\n]*(tcp|udp) dport (22|443|3478)", local.headscale_nftables)) == 0,
+      !strcontains(local.headscale_nftables, "hook forward"),
+      !strcontains(local.headscale_nftables, "flush ruleset"),
+      strcontains(local.headscale_nftables, "nd-neighbor-solicit"),
+      strcontains(local.headscale_nftables, "ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"),
+    ])
+    error_message = "The ruleset must open no service port on IPv6, keep ND and DHCPv6, add no forward chain and never flush the ruleset."
+  }
+}
+
+run "headscale_firewall_before_service" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      contains(yamldecode(local.cloud_init).packages, "nftables"),
+      length([for f in yamldecode(local.cloud_init).write_files : f if f.path == "/etc/nftables.conf"]) == 1,
+      alltrue([for f in yamldecode(local.cloud_init).write_files : trimspace(f.content) == trimspace(local.headscale_nftables) if f.path == "/etc/nftables.conf"]),
+      alltrue([for f in yamldecode(local.cloud_init).write_files : f.defer == true if f.path == "/etc/nftables.conf"]),
+      length(yamldecode(local.cloud_init).runcmd) == 1,
+      yamldecode(local.cloud_init).runcmd[0] == ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec sh /usr/local/sbin/headscale-install.sh"],
+    ])
+    error_message = "The cloud-init must write the ruleset deferred, install nftables and load the ruleset before the Headscale install."
+  }
+}
+
+run "sg_opens_only_mesh_ports" {
+  command = plan
+
+  variables {
+    security_groups_enabled = true
+  }
+
+  assert {
     condition = toset([
-      for r in ovh_cloud_security_group.headscale.rule : {
+      for r in ovh_cloud_security_group.headscale[0].rule : {
         port     = r.port_range_min
         max      = r.port_range_max
         protocol = r.protocol

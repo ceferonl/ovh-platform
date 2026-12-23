@@ -21,6 +21,12 @@ variable "operator_ssh_cidr" {
   }
 }
 
+variable "security_groups_enabled" {
+  description = "Create the OVHcloud security groups for the hub VMs. Off by default: the account refuses them, and nftables on each VM is the firewall (#276, #281)."
+  type        = bool
+  default     = false
+}
+
 variable "operator_ssh_public_key" {
   description = "OpenSSH public key of the operator, injected for the user debian."
   type        = string
@@ -58,9 +64,18 @@ locals {
 
   mesh_hostname = "mesh.hhs.${var.parent_zone}"
 
+  headscale_nftables = templatefile("${path.module}/../templates/nftables.conf.tftpl", {
+    rules = [
+      { comment = "Headscale control and DERP over HTTPS, ACME TLS-ALPN-01", protocol = "tcp", port = 443, sources = ["0.0.0.0/0"] },
+      { comment = "STUN of the embedded DERP server", protocol = "udp", port = 3478, sources = ["0.0.0.0/0"] },
+      { comment = "SSH of the operator", protocol = "tcp", port = 22, sources = [var.operator_ssh_cidr] },
+    ]
+  })
+
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
     headscale_version = local.headscale_version
     headscale_sha256  = local.headscale_sha256
+    nftables_ruleset  = local.headscale_nftables
   })
 
   headscale_image_ids  = [for i in data.ovh_cloud_instance_images.hub.images : i.id if i.name == "Debian 12" && i.region == var.hub_region]
@@ -82,6 +97,8 @@ data "ovh_cloud_instance_flavors" "hub" {
 }
 
 resource "ovh_cloud_security_group" "headscale" {
+  count = var.security_groups_enabled ? 1 : 0
+
   service_name = var.hub_service_name
   region       = var.hub_region
   name         = "srdp-hhs-headscale"
@@ -124,6 +141,11 @@ resource "ovh_cloud_security_group" "headscale" {
   ]
 }
 
+moved {
+  from = ovh_cloud_security_group.headscale
+  to   = ovh_cloud_security_group.headscale[0]
+}
+
 resource "ovh_cloud_ssh_key" "operator" {
   service_name = var.hub_service_name
   name         = "srdp-hhs-hub-operator"
@@ -134,13 +156,14 @@ resource "ovh_cloud_ssh_key" "operator" {
 # A new user_data or image_id reinstalls the instance. OVHcloud publishes each
 # Debian 12 build under a new image ID, and the SSH key only matters at create.
 resource "ovh_cloud_instance" "headscale" {
-  service_name       = var.hub_service_name
-  region             = var.hub_region
-  name               = "srdp-hhs-headscale"
-  flavor_id          = try(local.headscale_flavor_ids[0], null)
-  image_id           = try(local.headscale_image_ids[0], null)
-  ssh_key_name       = ovh_cloud_ssh_key.operator.name
-  security_group_ids = [ovh_cloud_security_group.headscale.id]
+  service_name = var.hub_service_name
+  region       = var.hub_region
+  name         = "srdp-hhs-headscale"
+  flavor_id    = try(local.headscale_flavor_ids[0], null)
+  image_id     = try(local.headscale_image_ids[0], null)
+  ssh_key_name = ovh_cloud_ssh_key.operator.name
+  # null gives the group default, [] would accept no inbound traffic at all.
+  security_group_ids = var.security_groups_enabled ? [ovh_cloud_security_group.headscale[0].id] : null
   user_data          = base64encode(local.cloud_init)
 
   networks = [{

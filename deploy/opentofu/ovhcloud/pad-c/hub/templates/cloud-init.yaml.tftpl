@@ -2,6 +2,12 @@
 # Installs the Headscale package only. The provisioner in headscale.tf writes the
 # config, the policy and the extra records, then enables and starts the service.
 write_files:
+  # Deferred, so it runs after the nftables package install replaces its default.
+  - path: /etc/nftables.conf
+    permissions: "0644"
+    defer: true
+    content: |
+      ${indent(6, nftables_ruleset)}
   - path: /usr/local/sbin/headscale-install.sh
     permissions: "0700"
     content: |
@@ -15,7 +21,9 @@ write_files:
 packages:
   - curl
   - ca-certificates
-# One command, so a failed install is the exit status of runcmd and
-# cloud-init status --wait reports it to the provisioner.
+  - nftables
+# One command, so a failed step is the exit status of runcmd and
+# cloud-init status --wait reports it to the provisioner. The firewall loads
+# before the Headscale install.
 runcmd:
-  - [sh, /usr/local/sbin/headscale-install.sh]
+  - ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec sh /usr/local/sbin/headscale-install.sh"]
