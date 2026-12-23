@@ -1,5 +1,6 @@
 """Browser-free part of a recording session: cleanup, scene timing, ffmpeg calls and the report."""
 
+import math
 import shutil
 import subprocess
 from collections.abc import Callable, Generator, Sequence
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, SecretStr
 from recording_plan import RECORDING_LIMIT_SECONDS, RecordingMeta, Scene
-from secret_guard import MediaReport, _read_lines
+from secret_guard import MediaReport, read_env_file
 
 VIDEO_NAME = "demo-keten.webm"
 SCENES_DIR_NAME = "scenes"
@@ -67,14 +68,11 @@ def load_viewer(path: Path) -> ViewerLogin:
         PermissionError: The file mode is not 600.
         KeyError: A key is missing or empty. The message names the key and no value.
     """
-    if not path.is_file():
-        msg = f"viewer file not found: {path}"
-        raise FileNotFoundError(msg)
     mode = path.stat().st_mode & 0o777
     if mode != VIEWER_FILE_MODE:
         msg = f"viewer file {path} has mode {mode:o}, expected 600"
         raise PermissionError(msg)
-    values = _read_lines(path)
+    values = read_env_file(path)
     for key in (VIEWER_LOGIN_KEY, VIEWER_PASSWORD_KEY):
         if not values.get(key):
             raise KeyError(key)
@@ -199,17 +197,28 @@ def media_duration(report: MediaReport) -> float:
         Duration of the video.
 
     Raises:
-        ValueError: The report has no duration.
+        ValueError: The report has no duration, or it is not a finite number.
         RecordingTooLongError: The duration is above `RECORDING_LIMIT_SECONDS`.
     """
     if report.format.duration is None:
         msg = "ffprobe report has no format duration"
         raise ValueError(msg)
-    seconds = float(report.format.duration)
+    try:
+        seconds = float(report.format.duration)
+    except ValueError as err:
+        msg = f"ffprobe format duration {report.format.duration!r} is not a number"
+        raise ValueError(msg) from err
+    if not math.isfinite(seconds):
+        msg = f"ffprobe format duration {report.format.duration!r} is not finite"
+        raise ValueError(msg)
     if seconds > RECORDING_LIMIT_SECONDS:
         msg = f"recording lasts {seconds:.1f}s, limit {RECORDING_LIMIT_SECONDS}s"
         raise RecordingTooLongError(msg)
     return seconds
+
+
+def _measurement_text(count: int | None) -> str:
+    return "niet gemeten" if count is None else f"{count} metingen"
 
 
 def render_report(report: RecordingReport) -> str:
@@ -223,7 +232,7 @@ def render_report(report: RecordingReport) -> str:
         f"duur: {report.duration_seconds:.1f} seconden",
     ]
     lines.extend(
-        f"scène {number}: {report.measurements.get(number, 0)} metingen, {check}"
+        f"scène {number}: {_measurement_text(report.measurements.get(number))}, {check}"
         for number, check in sorted(report.checks.items())
     )
     lines.append("metadata: " + (", ".join(f"{k}={v}" for k, v in report.metadata.items()) or "geen"))

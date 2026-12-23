@@ -252,17 +252,25 @@ def test_duration_over_limit_fails():
         media_duration(_report("180.5"))
 
 
+@pytest.mark.parametrize("value", ["abc", "nan", "inf", "-inf", ""])
+def test_duration_invalid_value_fails(value):
+    """A non-numeric or non-finite duration raises ValueError that names the value."""
+    with pytest.raises(ValueError, match="duration") as info:
+        media_duration(_report(value))
+    assert repr(value) in str(info.value)
+
+
 def test_duration_missing_fails():
     """A report without a duration raises ValueError."""
     with pytest.raises(ValueError, match="duration"):
         media_duration(_report(None))
 
 
-def _recording_report(*, probe_ok: bool = True) -> RecordingReport:
+def _recording_report(*, probe_ok: bool = True, skip_measurement: int | None = None) -> RecordingReport:
     return RecordingReport(
         meta=RecordingMeta(environment="lokaal", commit="abc1234", recorded_on=date(2026, 12, 23)),
         probe_ok=probe_ok,
-        measurements={scene.number: scene.number + 1 for scene in SCENES},
+        measurements={scene.number: scene.number + 1 for scene in SCENES if scene.number != skip_measurement},
         checks={scene.number: f"controle {scene.number}" for scene in SCENES},
         duration_seconds=164.25,
         metadata={"encoder": "Lavf"},
@@ -281,6 +289,14 @@ def test_report_names_probe_and_scenes():
     assert "encoder" in text
     assert "SHORT_KEY" in text
     assert "abc1234" in text
+
+
+def test_report_marks_missing_measurement():
+    """A scene without a measurement says niet gemeten and not 0 metingen."""
+    text = render_report(_recording_report(skip_measurement=SCENES[0].number))
+    first = next(line for line in text.splitlines() if line.startswith(f"scène {SCENES[0].number}:"))
+    assert "niet gemeten" in first
+    assert "0 metingen" not in first
 
 
 def test_report_failed_probe():

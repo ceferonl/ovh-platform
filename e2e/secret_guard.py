@@ -180,7 +180,18 @@ def _parse_env_lines(text: str) -> dict[str, str]:
     return values
 
 
-def _read_lines(path: Path) -> dict[str, str]:
+def read_env_file(path: Path) -> dict[str, str]:
+    """Parse a `.env` or `.secrets` file.
+
+    Args:
+        path: The file.
+
+    Returns:
+        Values by key.
+
+    Raises:
+        FileNotFoundError: The file is missing. The message names the path.
+    """
     if not path.is_file():
         msg = f"secret file not found: {path}"
         raise FileNotFoundError(msg)
@@ -200,9 +211,9 @@ def load_known_secrets(env_file: Path, secret_files: Sequence[Path]) -> dict[str
     Raises:
         FileNotFoundError: A file is missing. The message names the path.
     """
-    known = {key: value for key, value in _read_lines(env_file).items() if value and SECRET_KEY_PATTERN.search(key)}
+    known = {key: value for key, value in read_env_file(env_file).items() if value and SECRET_KEY_PATTERN.search(key)}
     for path in secret_files:
-        known.update({f"{path.stem}:{key}": value for key, value in _read_lines(path).items() if value})
+        known.update({f"{path.stem}:{key}": value for key, value in read_env_file(path).items() if value})
     return known
 
 
