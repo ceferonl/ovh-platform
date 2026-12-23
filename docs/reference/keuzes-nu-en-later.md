@@ -22,7 +22,7 @@ Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 | Tabelformaat | DuckLake | Apache Iceberg | Meer engines lezen het, dus een opvolger of tweede tool kan erbij | Spike #94: `CREATE`, `INSERT`, `MERGE` en `DELETE` met DuckDB werken op OVHcloud. De HR-keten draait er nog niet op |
 | Catalogus van de tabellen | PostgreSQL, als deel van DuckLake | Lakekeeper of Apache Polaris | Iceberg heeft een REST-catalogus nodig | Lakekeeper werkt in spike #94. Polaris is niet getest en krijgt spike #163 |
 | Toegang tot de opslag | Eén schrijf- en één leessleutel | Tijdelijke toegang per tabel, uitgegeven door de catalogus | Een gelekte sleutel opent dan minder | Lukt nog niet met DuckDB op OVHcloud (spike #94). OVHcloud gaf Lakekeeper geen tijdelijke sleutels, en DuckDB kan geen remote signing. PyIceberg kan dat wel. Vervolg in spike #164 |
-| Wijzigingen uit de bron | Debezium tot en met Silver, en Gold op `mutatiedatum` | Debezium tot en met Gold | Een verwijderd record verdwijnt dan ook uit Gold en de API | Tot en met Silver getest in #102. De rest staat in #150 |
+| Wijzigingen uit de bron | Debezium tot en met Gold | Debezium tot en met Gold, op een platform in productie | Een verwijderd record verdwijnt dan ook uit Gold en de API | Getest in #102 en #150. Een DELETE van een medewerker meldt `changed_since` niet |
 | Opslag voor de API | Een PostgreSQL-ODS naast Gold | Dezelfde ODS, op managed PostgreSQL | Veel gelijktijdige aanroepen, en los van analytische verwerking | De ODS draait in de demo sinds #96. Managed PostgreSQL is gepland in #126 |
 | Semantische laag | Geen | Definities in het platform, bijvoorbeeld met Cube Core | Elke BI-tool gebruikt dan dezelfde definitie | Spike #155 |
 

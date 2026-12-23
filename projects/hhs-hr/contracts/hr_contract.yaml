@@ -133,7 +133,7 @@ schema:
     businessName: Gewijzigd op
     logicalType: timestamp
     required: true
-    description: Het tijdstip in UTC waarop de bron deze versie van het contract wijzigde.
+    description: Het tijdstip in UTC waarop de bron deze versie van het contract wijzigde. In pad D is dit het tijdstip van de wijziging in de bron.
     transformSourceObjects:
     - silver.hr_employment
     transformLogic: Neemt de wijzigingstijd van de bronversie over.
@@ -149,7 +149,7 @@ schema:
     businessName: Geldig tot
     logicalType: timestamp
     required: false
-    description: Het einde van de geldigheid, exclusief, gelijk aan het begin van de volgende versie en leeg bij de laatste versie.
+    description: Het einde van de geldigheid, exclusief, gelijk aan het begin van de volgende versie en leeg bij de laatste versie. In pad D sluit ook een DELETE in de bron de geldigheid af.
     transformSourceObjects:
     - silver.hr_employment
     transformLogic: Is de wijzigingstijd van de volgende versie van dezelfde sleutel.
@@ -157,7 +157,7 @@ schema:
     businessName: Huidige versie
     logicalType: boolean
     required: true
-    description: De waarde is waar als de versie geen einde van de geldigheid heeft.
+    description: De waarde is waar als de versie geen einde van de geldigheid heeft. In pad D is de versie na een DELETE niet meer actueel.
     transformSourceObjects:
     - silver.hr_employment
     transformLogic: Is waar als de geldigheid geen einde heeft.

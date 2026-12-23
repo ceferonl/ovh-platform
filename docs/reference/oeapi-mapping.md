@@ -83,6 +83,8 @@ Bron voor dit onderdeel is `parameters/pageNumber.yaml`, `parameters/pageSize.ya
 
 Een collectie zonder resultaat geeft een lege `items` en geen 404 (`schemas/ErrorNotFound.yaml`).
 Een onbekende `personId` of `organisationId` geeft wel een 404.
+In pad D geeft `GET /persons/{id}` ook een 404 na een DELETE van de medewerker in de bron, omdat de ODS alleen de actuele stand bevat.
+Na een nieuwe INSERT met dezelfde sleutel geeft hetzelfde adres weer 200.
 
 ## changed_since
 
@@ -90,6 +92,7 @@ Een filter "gewijzigd sinds" bestaat niet in v6 (spec:112).
 `changed_since` is daarom een eigen parameter en is niet interoperabel.
 
 - De vergelijking is inclusief en werkt op `modified_at` van de persoon.
+- `changed_since` meldt geen verwijderde personen. Een afnemer die verwijderingen moet verwerken, vergelijkt de volledige lijst.
 - `hr_employee.modified_at` is het maximum over de persoonsversie en de contractversies, in UTC (spec:87).
 - Het generieke `filter_query[<veld>][gt_date]` (`parameters/filterQuery.yaml`) vervangt `changed_since` niet.
   Het is optioneel voor implementeerders.

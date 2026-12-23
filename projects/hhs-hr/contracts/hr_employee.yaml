@@ -134,7 +134,7 @@ schema:
     businessName: Gewijzigd op
     logicalType: timestamp
     required: true
-    description: Het tijdstip in UTC van de laatste wijziging van de persoon of van een van zijn contracten, als watermark voor het incrementeel laden.
+    description: Het tijdstip in UTC van de laatste wijziging van de persoon of van een van zijn contracten, als watermark voor het incrementeel laden. In pad D is dit het tijdstip van de wijziging in de bron. Een DELETE van een contract telt ook mee.
     transformSourceObjects:
     - silver.hr_person
     - gold.hr_contract
@@ -151,7 +151,7 @@ schema:
     businessName: Geldig tot
     logicalType: timestamp
     required: false
-    description: Het einde van de geldigheid, exclusief, gelijk aan het begin van de volgende versie en leeg bij de laatste versie.
+    description: Het einde van de geldigheid, exclusief, gelijk aan het begin van de volgende versie en leeg bij de laatste versie. In pad D sluit ook een DELETE in de bron de geldigheid af.
     transformSourceObjects:
     - silver.hr_person
     transformLogic: Is de wijzigingstijd van de volgende persoonsversie van dezelfde medewerker.
@@ -159,7 +159,7 @@ schema:
     businessName: Huidige versie
     logicalType: boolean
     required: true
-    description: De waarde is waar als de versie geen einde van de geldigheid heeft.
+    description: De waarde is waar als de versie geen einde van de geldigheid heeft. In pad D is de versie na een DELETE niet meer actueel.
     transformSourceObjects:
     - silver.hr_person
     transformLogic: Is waar als de persoonsversie geen volgende versie heeft.

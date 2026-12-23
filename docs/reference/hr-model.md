@@ -175,6 +175,39 @@ Het interval is halfopen.
 `valid_to` is de `valid_from` van de volgende geldige versie van dezelfde sleutel, en leeg bij de laatste.
 `is_current` is waar als `valid_to` leeg is.
 Twee versies met dezelfde sleutel en dezelfde `modified_at` worden één rij.
+
+### Pad D: CDC tot en met Gold
+
+In pad D is `modified_at` het tijdstip van de wijziging in de bron.
+Een UPDATE die `mutatiedatum` laat staan, geeft dus toch een nieuwe versie.
+`valid_to` is het vroegste van de `valid_from` van de volgende geldige versie en het tijdstip van een DELETE.
+Een sleutel zonder volgende versie en zonder DELETE blijft actueel.
+`hr_employee.modified_at` neemt ook de `valid_to` van de contractversies mee, zodat een verwijderd contract de medewerker als gewijzigd toont.
+
+| Gebeurtenis | Gevolg in Gold |
+|:---|:---|
+| UPDATE zonder nieuwe `mutatiedatum` | De vorige versie sluit, en er komt een nieuwe actuele versie. |
+| DELETE | De actuele versie krijgt `valid_to` met het tijdstip van de DELETE, en de sleutel heeft geen actuele rij meer. |
+| INSERT van dezelfde sleutel na een DELETE | Er komt een nieuwe actuele versie, en de historie toont het gat. |
+| Ongeldige UPDATE | De laatste geldige versie blijft actueel. |
+| Ongeldige UPDATE, daarna DELETE | De laatste geldige versie sluit op het tijdstip van de DELETE. |
+
+Pad D toetst de verwijzingen tussen contract, medewerker en eenheid in `silver.hr_employment_linked` en `silver.hr_employment_unlinked`.
+Elke run beoordeelt alle versies opnieuw tegen de actuele stand.
+De regels gelden in deze volgorde.
+
+| Regel | Geschonden als |
+|:---|:---|
+| `person_unknown` | de medewerker geen enkele geldige versie heeft |
+| `person_deleted` | de medewerker nu verwijderd is |
+| `organisation_not_department` | de eenheid geen geldige versie heeft, of op het tijdstip van de contractversie geen afdeling is |
+| `organisation_deleted` | de eenheid nu verwijderd is |
+| `cost_centre_unknown` | een gevulde kostenplaats op dat tijdstip bij geen eenheid hoort |
+
+Een contractversie van vóór de DELETE van haar medewerker of eenheid blijft als historie in Gold, en Gold sluit haar af op dat tijdstip.
+Tegelijk staat het contract in `quarantine.hr_employment`, omdat de bron het nog steeds levert.
+Een contractversie van na die DELETE komt niet in Gold.
+Komt de medewerker of eenheid terug, dan verlaat het contract de quarantaine.
 `path` en de terugval op de kostenplaats komen uit de huidige versie van de eenheid, op elke rij.
 De leidinggevende van een medewerker is die van de primaire eenheid.
 Is de medewerker daar zelf leidinggevende, dan is het de leidinggevende van de bovenliggende eenheid, een niveau omhoog.
