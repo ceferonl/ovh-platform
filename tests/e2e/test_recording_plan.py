@@ -14,6 +14,7 @@ from recording_plan import (
     QUERIES,
     RECORDING_LIMIT_SECONDS,
     SCENES,
+    SEGMENT_TAIL_SECONDS,
     RecordingCheckError,
     RecordingMeta,
     check_gateway,
@@ -104,6 +105,11 @@ def test_scene_steps_in_order() -> None:
 def test_hold_fits_scene_max() -> None:
     """Each scene holds its screens for less than its maximum."""
     assert all(s.hold_seconds * s.screens < s.max_seconds for s in SCENES)
+
+
+def test_hold_leaves_room_for_segment_tail() -> None:
+    """Each scene stays below its maximum with one tail per screen after its holds."""
+    assert all((s.hold_seconds + SEGMENT_TAIL_SECONDS) * s.screens < s.max_seconds for s in SCENES)
 
 
 def test_queries_match_draaiboek() -> None:

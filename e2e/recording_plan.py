@@ -14,6 +14,8 @@ from seed.source import MUTATION_FTE_AFTER, MUTATION_FTE_BEFORE
 from stack import CheckExecution
 
 RECORDING_LIMIT_SECONDS = 180
+# Playwright ends each recorded file about one second after `screencast.stop`.
+SEGMENT_TAIL_SECONDS = 1
 MUTATION_COMMAND = "hhs-seed mutate-fte"
 GATEWAY_COMMAND = (
     'call -H "Authorization: Bearer $TOKEN" '
@@ -78,7 +80,7 @@ SCENES: tuple[Scene, ...] = (
         screen="title",
         caption="Synthetische data, één keten.",
         screens=1,
-        hold_seconds=4,
+        hold_seconds=3,
         max_seconds=5,
     ),
     Scene(
@@ -150,7 +152,7 @@ SCENES: tuple[Scene, ...] = (
         screen="closing",
         caption="Eén bronwijziging, van bron tot API.",
         screens=1,
-        hold_seconds=4,
+        hold_seconds=3,
         max_seconds=5,
     ),
 )
