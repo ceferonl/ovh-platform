@@ -26,6 +26,7 @@ Een omgeving van pad C krijgt dezelfde Entra-instellingen met twee recepten.
 Het recept stopt als een bestand of een key ontbreekt.
 `just padc-oidc <env>` (en dus `just padc-up <env>`) leest die waarden daar.
 Het zet de IdP `Microsoft` en geeft de Entra-gebruiker `hr-demo` de rol `hr-reader`, zodra die één keer heeft ingelogd.
+De rol komt bij de eerstvolgende run van `just padc-oidc <env>` na die eerste Microsoft-login, dus de operator draait het recept dan opnieuw.
 
 De secrets van de service accounts komen in `~/.config/srdp-hhs/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
@@ -168,7 +169,8 @@ Entra toont de *Value* één keer, direct na het aanmaken.
 5. Open *Token configuration*, klik op *Add groups claim* en kies *Security groups*.
 
 Een omgeving van pad C gebruikt dezelfde app-registratie.
-Voeg per omgeving twee eigen redirect-URI's toe, met `<padc_zone>` uit de variabele `padc_zone` in de `Justfile`:
+Voeg per omgeving twee eigen redirect-URI's toe.
+`<padc_zone>` is de waarde van de variabele `padc_zone` in de `Justfile`.
 
 - `https://auth.<env>.hhs.<padc_zone>/idps/callback` (Login V2)
 - `https://auth.<env>.hhs.<padc_zone>/ui/login/login/externalidp/callback` (Login V1)
