@@ -214,7 +214,9 @@ Een sleutel zonder volgende versie en zonder DELETE blijft actueel.
 | Ongeldige UPDATE | De laatste geldige versie blijft actueel. |
 | Ongeldige UPDATE, daarna DELETE | De laatste geldige versie sluit op het tijdstip van de DELETE. |
 
-De Silver-tabellen van pad D hebben geen kolomlineage, en `quarantine.hr_employment` ook niet, omdat `modified_at` uit het tijdstip van het event komt.
+De Silver-tabellen van pad D hebben geen kolomlineage, omdat `modified_at` uit het tijdstip van het event komt.
+`quarantine.hr_employment` heeft in pad D ook geen kolomlineage, omdat de tabel twee bovenliggende tabellen heeft, namelijk `silver.hr_employment_rejected` en `silver.hr_employment_unlinked`.
+`passthrough_lineage` in `projects/hhs-hr/src/etl/lineage.py` kent maar één bovenliggende tabel.
 
 Pad D toetst de verwijzingen tussen contract, medewerker en eenheid in `silver.hr_employment_linked` en `silver.hr_employment_unlinked`.
 Elke run beoordeelt alle versies opnieuw tegen de actuele stand.
