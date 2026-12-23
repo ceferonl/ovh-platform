@@ -136,8 +136,8 @@ dagster:
           - name: dbt-logs
             mountPath: /app/projects/cbs-example/dbt/logs
         # No ducklake-data volume: DuckLake keeps its files in the bucket, see
-        # ducklakeStorage above.
-        # DUCKLAKE_STORAGE_BACKEND and the S3 settings, see ducklakeStorage.
+        # ducklakeStorage in values-prod.yaml.
+        # DUCKLAKE_STORAGE_BACKEND and the S3 settings, see ducklakeStorage in values-prod.yaml.
         envConfigMaps:
           - name: srdp-ducklake-storage
         env:
@@ -299,7 +299,7 @@ dagster:
             mountPath: /opt/dagster/dagster_home
           - name: dlt-state
             mountPath: /var/lib/dlt
-        # No ducklake-data volume: DuckLake keeps its files in the bucket, see ducklakeStorage.
+        # No ducklake-data volume: DuckLake keeps its files in the bucket, see ducklakeStorage in values-prod.yaml.
         envConfigMaps:
           - name: srdp-ducklake-storage
         env:
