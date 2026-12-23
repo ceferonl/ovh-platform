@@ -551,7 +551,24 @@ Per omgeving:
   Het Secret bevat één PEM-certificaat, dus de waarde is niet dubbel gecodeerd.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
   Ja, `srdp-setup` maakte alle databases en rollen *(uitkomst #131, 2026-12-23, dev)*.
-- Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7).
+- Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7) *(uitkomst #132, uit docs; live in #236)*.
+  De keuze is `spec.loadBalancerIP` met het vaste IP en de annotatie `service.beta.kubernetes.io/openstack-internal-load-balancer: "true"`.
+  De OpenStack-controller zet `spec.loadBalancerIP` als VIP-adres van de load balancer zodra de Service intern is ([cloud-provider-openstack, `pkg/openstack/loadbalancer.go`](https://github.com/kubernetes/cloud-provider-openstack/blob/a8a25b1768f35345dbc32b4d474523206c43ecfb/pkg/openstack/loadbalancer.go#L320-L326)).
+  De docs van de controller en van OVHcloud noemen `spec.loadBalancerIP` alleen als Floating IP van een publieke load balancer ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/expose-applications-using-load-balancer), [cloud-provider-openstack](https://github.com/kubernetes/cloud-provider-openstack/blob/master/docs/openstack-cloud-controller-manager/expose-applications-using-loadbalancer-type-service.md)).
+  Voor een vast privé-IP noemt OVHcloud de annotatie `loadbalancer.openstack.org/port-id`, met een poort op het netwerk en subnet van het cluster.
+  Die poort moet vooraf bestaan, en pad C heeft geen OpenStack-provider in OpenTofu die hem kan maken.
+  Faalt `spec.loadBalancerIP` in #236, dan is `port-id` met een poort op `ops_lb_ip` de terugvaloptie.
+  Bij `disable_public_networking` is de interne annotatie niet nodig.
+  Met `internal-lb` in de config van de controller is elke Service intern, en een cluster met `disable_public_networking` maakt alleen interne load balancers (uitkomst #131 hieronder).
+  De annotatie houdt de Service ook privé als die instelling ooit wegvalt.
+  `spec.loadBalancerSourceRanges` werkt met Octavia vanaf API-versie 2.12, en een Service zonder lijst heeft geen restrictie (OVHcloud, zelfde gids).
+  De Traefik-chart 37.4.0 schrijft `service.spec` letterlijk in de Service, dus het waardenpad is `service.spec.loadBalancerIP`, en `service.loadBalancerSourceRanges` voor de bronlijst.
+  Dat de VIP live op `ops_lb_ip` komt, is niet bewezen.
+  Open punt voor #236: `ops-lb-ip` is `cidrhost(subnet, -2)` en het subnet heeft geen allocation pool (`deploy/opentofu/ovhcloud/pad-c/modules/network/main.tf`, DHCP staat aan).
+  Neutron kan dat adres dus aan een andere poort geven voordat de load balancer bestaat.
+  #236 controleert dit, en een smallere allocation pool is de oplossing bij een botsing.
+  Open punt voor #236: `spec.loadBalancerIP` is verouderd sinds Kubernetes 1.24.
+  De Octavia-controller zet de VIP alleen als hij de load balancer maakt, dus een latere wijziging van `ops-lb-ip` verplaatst de VIP niet.
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
   Een zone krijgt twee naamservers.
   OVHcloud nam op 2026-12-22 de vier zones aan, terwijl `cefero.nl` niet bij OVHcloud staat.

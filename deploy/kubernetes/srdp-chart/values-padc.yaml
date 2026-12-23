@@ -96,6 +96,10 @@ zitadel:
             mountPath: /db-ssl-ca-crt
             readOnly: true
 
+api:
+  # The NetworkPolicy of the private Traefik layer closes the read-write webserver, and the HHs API only queries Dagster.
+  dagsterReadOnlyWebserver: true
+
 # Dagster reads the host and TLS settings of its instance from postgresql, and mounts the CA itself.
 dagster:
   postgresql:
@@ -509,8 +513,12 @@ traefik:
   additionalArguments:
     - "--certificatesresolvers.le.acme.tlschallenge=true"
     - "--certificatesresolvers.le.acme.storage=/data/acme.json"
+  # With a second Traefik in the cluster, this Traefik serves only its own class (ADR 0014).
+  ingressClass:
+    isDefaultClass: false
   providers:
     kubernetesIngress:
+      ingressClass: srdp-traefik
       # An Ingress gets the IP of the load balancer in its status.
       publishedService:
         enabled: true
