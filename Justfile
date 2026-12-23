@@ -1171,6 +1171,8 @@ kafka-spike-access-destroy:
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"
 	tofu destroy -auto-approve -input=false
 	sed -i '/^KAFKA_SPIKE_CLIENT_/d' "$secrets"
+	# The prelude makes the secrets dir again, so remove it when it holds nothing.
+	rmdir "$dir" 2>/dev/null || true
 
 # Kafka spike (#165): one API call as the spike client, output through redact. Owner recipe of the other kafka-spike recipes.
 _kafka-spike-api method path body="":

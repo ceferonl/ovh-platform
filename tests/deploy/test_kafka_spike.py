@@ -578,3 +578,16 @@ def test_compose_down_removes_profile_volumes(recipe: str) -> None:
     downs = [line for line in run_just("--show", recipe).stdout.splitlines() if "down -v" in line]
     assert downs
     assert all("--profile run down -v" in line for line in downs)
+
+
+def test_access_destroy_removes_empty_dir(tmp_path: Path) -> None:
+    """kafka-spike-access-destroy removes the client lines and the empty secrets dir the prelude makes."""
+    env = stub_curl(tmp_path, "exit 0")
+    tofu = tmp_path / "bin" / "tofu"
+    tofu.write_text("#!/bin/sh\nexit 0\n")
+    tofu.chmod(0o755)
+    cfg = tmp_path / ".config" / "srdp-hhs"
+    result = run_just("kafka-spike-access-destroy", env=env)
+    assert result.returncode == 0, result.stderr
+    assert "KAFKA_SPIKE_CLIENT_" not in (cfg / "ovhcloud-kafka-spike.secrets").read_text()
+    assert not (cfg / "kafka-spike").exists()
