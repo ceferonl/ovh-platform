@@ -150,14 +150,17 @@ flowchart LR
   end
   external -- "HTTPS" --> edge
   edge -- "routes" --> services
-  sources -- "push via platform API" --> edge
-  sources -- "direct pull, validated" --> services
+  access["Access layer<br/>reads or receives each source once"]
+  sources -- "read or receive" --> access
+  access -- "push via platform API" --> edge
+  access -- "pull, validated" --> services
   services -- "DuckLake" --> data
 ```
 
 External data enters through the platform API and the landing zone.
 A Dagster asset can also pull data.
 The asset must validate the data before it loads it.
+The part of such an asset that pulls the data fills the role of the access layer, see [the access layer page](reference/ontsluitingslaag.md).
 Dagster and DuckLake work together.
 Dagster records the lineage and DuckLake keeps the catalog.
 So pipelines write to DuckLake through Dagster, including the dlt and dbt ones ([ADR-0004](adr/0004-data-organization-and-ingestion.md), [ADR-0012](adr/0012-dlt-alongside-dagster.md)).

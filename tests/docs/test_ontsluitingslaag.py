@@ -400,3 +400,55 @@ def test_not_built_section_lists_items(page_text: str) -> None:
     """The not-built section is a list with at least one item."""
     section = _section(page_text, NOT_BUILT_HEADING)
     assert any(line.startswith(LIST_ITEM_PREFIX) for line in section.splitlines())
+
+
+OVERVIEW_DOC = REPO_ROOT / "docs" / "02-platform-overview.md"
+SOURCES_WORD = re.compile(r"\bsources\b")
+SOURCES_NODE = "sources"
+ACCESS_NODE = "access"
+
+
+def _overview_source_errors(block: str) -> list[str]:
+    """Return the lines of a block where `sources` has an arrow that does not end at `access`.
+
+    A block with a `sources` node needs one arrow `sources --> access`.
+    A block without a `sources` node has no errors.
+    """
+    errors = []
+    has_sources = False
+    has_valid_arrow = False
+    for line in _code_lines(block):
+        if not SOURCES_WORD.search(QUOTED.sub("", line)):
+            continue
+        has_sources = True
+        if not _has_arrow(line):
+            continue
+        arrow = ARROW.fullmatch(line)
+        if arrow and arrow["source"] == SOURCES_NODE and arrow["target"] == ACCESS_NODE:
+            has_valid_arrow = True
+        else:
+            errors.append(f"sources arrow: {line}")
+    if has_sources and not has_valid_arrow:
+        errors.append("no arrow from sources to access")
+    return errors
+
+
+def test_platform_overview_uses_access() -> None:
+    """In docs/02-platform-overview.md every arrow from sources ends at access."""
+    blocks = _mermaid_blocks(OVERVIEW_DOC.read_text(encoding="utf-8"))
+    assert any("sources" in b for b in blocks)
+    assert [e for b in blocks for e in _overview_source_errors(b)] == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["sources --> edge", "edge --> sources", "x & sources --> access", "sources --> access --> edge"],
+)
+def test_overview_check_rejects_line(line: str) -> None:
+    """The overview check rejects a direct, reversed, grouped or chained source arrow."""
+    assert _overview_source_errors(f'flowchart LR\n  sources(["s"])\n  {line}\n') != []
+
+
+def test_overview_check_needs_arrow() -> None:
+    """A sources node without an arrow to access fails."""
+    assert _overview_source_errors('flowchart LR\n  sources(["s"])\n') != []
