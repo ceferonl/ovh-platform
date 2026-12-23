@@ -124,7 +124,7 @@ local-hhs secrets_dir="~/.config/srdp-hhs":
 	kubectl create configmap srdp-hhs-oeapi-ca --namespace {{namespace}} --from-file=ca.pem="$(mkcert -CAROOT)/rootCA.pem" --dry-run=client -o yaml | kubectl apply -f -
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py hhs-kind {{namespace}} '{{domain}}' '{{secrets_dir}}'
 
-# Deploy the full stack plus the HHs layer (HR source, hhs-hr, OEAPI API) to local kind
+# Deploy the full stack plus the HHs layer (HR source, hhs-hr, OEAPI API, HR dashboard) to local kind
 local-deploy-hhs: kind-load-hhs-images
 	just local-deploy -f srdp-chart/values-hhs.yaml -f srdp-chart/values-local-hhs.yaml
 	just local-hhs

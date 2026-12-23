@@ -1456,7 +1456,8 @@ def test_hhs_streamlit_is_the_hr_report() -> None:
     env = pod_env(manifests, "Deployment", "streamlit")
     assert env["DUCKLAKE_PG_USER"]["value"] == "ducklake_reader"
     ingress = find(manifests, "Ingress", "streamlit-ingress")
-    assert "oauth-auth" in ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
+    middlewares = ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
+    assert "srdp-oauth-auth@kubernetescrd" in [name.strip() for name in middlewares.split(",")]
 
 
 def test_image_cannot_be_platform_and_hhs() -> None:

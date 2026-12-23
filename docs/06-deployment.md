@@ -482,9 +482,9 @@ Push a new version tag to fix this.
 ### Choosing the HHs images
 
 The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` is the HHs layer of the chart.
-It sets the HHs API image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
+It sets the HHs API image, the HR dashboard image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
 The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
-It sets `streamlit.image.repository` to `srdp-hhs-streamlit` and `streamlit.image.hhs` to `true` in the same way.
+The file sets `streamlit.image.repository` to `srdp-hhs-streamlit` and `streamlit.image.hhs` to `true`.
 The `srdp.image` helper then takes the image from `global.hhsRegistry`.
 The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
 It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
