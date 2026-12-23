@@ -4,22 +4,34 @@ import logging
 import os
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from srdp.setup.local_secrets import (
+    ensure_entra_idp,
     ensure_hhs_project,
     gated_hosts,
     provision_oidc,
     secret_value,
     usable_client_id,
     zitadel_admin,
+    zitadel_admin_api,
 )
-from srdp.setup.okms_secrets import OkmsClient, SecretStore, fetch_token
+from srdp.setup.okms_secrets import ENTRA_FIELDS, ENTRA_PATH, OkmsClient, SecretStore, fetch_token
 
 logger = logging.getLogger(__name__)
 
 OIDC_PATH = "srdp/srdp-oauth2-proxy"
 PAT_SECRET = "iam-admin-pat"  # noqa: S105  # name of a Secret, not a value
+IDP_FIELDS = ("tenant-id", "client-id", "client-secret")
+
+
+@dataclass(frozen=True)
+class EntraLogin:
+    """The Entra IdP settings and the Entra test user of pad C."""
+
+    idp: str = field(repr=False)
+    user: str
 
 
 def put_oidc_client(store: SecretStore, client_id: str, client_secret: str) -> None:
@@ -57,10 +69,40 @@ def _optional_text(data: Mapping[str, object], key: str) -> str | None:
     raise TypeError(msg)
 
 
+def stored_entra(store: SecretStore) -> EntraLogin:
+    """Read the Entra login settings from ``srdp/srdp-entra``.
+
+    Args:
+        store: The secret store.
+
+    Returns:
+        The IdP settings as ``KEY=value`` lines and the Entra test user.
+
+    Raises:
+        RuntimeError: If the path is missing, or a field is missing, empty or not a string.
+            The message names the path and the field, never a value.
+    """
+    current = store.read(ENTRA_PATH)
+    if current is None:
+        msg = f"{ENTRA_PATH} missing in Secret Manager, run just padc-secrets"
+        raise RuntimeError(msg)
+    values: dict[str, str] = {}
+    for name in ENTRA_FIELDS:
+        value = current.get(name)
+        if not isinstance(value, str) or not value.strip():
+            msg = f"field {name} on {ENTRA_PATH} is missing or empty"
+            raise RuntimeError(msg)
+        values[name] = value.strip()
+    idp = "\n".join(f"{ENTRA_FIELDS[name]}={values[name]}" for name in IDP_FIELDS)
+    return EntraLogin(idp=idp, user=values["hr-demo-user"])
+
+
 def main(argv: list[str]) -> None:
     """Provision the Zitadel client for ``argv = [namespace, domain, env]`` and write its client ID to stdout.
 
-    It also makes the HHs project, writes its ID to ConfigMap ``srdp-hhs-oeapi`` and keeps the service accounts
+    The Entra values come from ``srdp/srdp-entra`` in Secret Manager, where ``just padc-secrets`` puts them.
+    It sets the Zitadel IdP ``Microsoft`` from them. It also makes the HHs project, gives the Entra user the role
+    ``hr-reader``, writes the project ID to ConfigMap ``srdp-hhs-oeapi`` and keeps the service accounts
     in ``~/.config/srdp-hhs/hhs-padc-<env>-accounts`` with mode 600.
 
     The credentials for Secret Manager come from ``OVH_CLIENT_ID``, ``OVH_CLIENT_SECRET``, ``OKMS_ID``
@@ -70,6 +112,7 @@ def main(argv: list[str]) -> None:
     namespace, domain, env = argv
     token = fetch_token(os.environ["OVH_CLIENT_ID"], os.environ["OVH_CLIENT_SECRET"])
     store = OkmsClient(os.environ["OKMS_REST_ENDPOINT"], os.environ["OKMS_ID"], token)
+    entra = stored_entra(store)
     api = zitadel_admin(
         lambda: secret_value(namespace, PAT_SECRET, "pat"),
         f"Secret {PAT_SECRET} not found, is Zitadel deployed?",
@@ -83,8 +126,10 @@ def main(argv: list[str]) -> None:
         client_id = new[0]
         put_oidc_client(store, *new)
         logger.info("wrote %s with keys client-id, client-secret", OIDC_PATH)
+    pat = (secret_value(namespace, PAT_SECRET, "pat") or "").strip()
+    ensure_entra_idp(zitadel_admin_api(domain, pat), entra.idp)
     accounts_path = Path.home() / ".config" / "srdp-hhs" / f"hhs-padc-{env}-accounts"
-    ensure_hhs_project(api, namespace, accounts_path, None)
+    ensure_hhs_project(api, namespace, accounts_path, entra.user)
     sys.stdout.write(f"{client_id}\n")
 
 

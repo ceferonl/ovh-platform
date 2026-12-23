@@ -1,5 +1,7 @@
 """Tests for storing the Zitadel OIDC client of oauth2-proxy in Secret Manager."""
 
+import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -7,7 +9,10 @@ from pathlib import Path
 import pytest
 
 from srdp.setup import padc_oidc
+from srdp.setup.okms_secrets import ENTRA_PATH
 from srdp.setup.padc_oidc import OIDC_PATH, put_oidc_client, stored_client
+
+ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-demo-user": "hr-demo@tenant.test"}
 
 
 @dataclass
@@ -79,7 +84,18 @@ def hhs_calls() -> list[tuple[object, ...]]:
 
 
 @pytest.fixture
-def edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hhs_calls: list[tuple[object, ...]]) -> None:
+def idp_calls() -> list[tuple[object, ...]]:
+    """Record the calls of the Entra IdP step."""
+    return []
+
+
+@pytest.fixture
+def edges(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    hhs_calls: list[tuple[object, ...]],
+    idp_calls: list[tuple[object, ...]],
+) -> None:
     """Replace the network and cluster edges of main."""
     monkeypatch.setenv("OVH_CLIENT_ID", "ovh-id")
     monkeypatch.setenv("OVH_CLIENT_SECRET", "ovh-secret")
@@ -91,6 +107,8 @@ def edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hhs_calls: list[tuple
     monkeypatch.setattr(padc_oidc, "zitadel_admin", lambda *_a: object())
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(padc_oidc, "ensure_hhs_project", lambda *a: hhs_calls.append(a))
+    monkeypatch.setattr(padc_oidc, "ensure_entra_idp", lambda *a: idp_calls.append(a))
+    monkeypatch.setattr(padc_oidc, "zitadel_admin_api", lambda domain, token: ("admin", domain, token))
 
 
 def _run_main(monkeypatch: pytest.MonkeyPatch, store: FakeStore, result: tuple[str, str] | None) -> list[str | None]:
@@ -110,7 +128,7 @@ def test_main_keeps_valid_client(
     edges: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A valid stored client is not written again and its ID goes to stdout."""
-    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}})
+    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
     seen = _run_main(monkeypatch, store, None)
     assert seen == ["keep"]
     assert store.writes == []
@@ -121,7 +139,7 @@ def test_main_replaces_unknown_client(
     edges: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A new client is written once, next to the cookie secret, and its ID goes to stdout."""
-    store = FakeStore({OIDC_PATH: {"cookie-secret": "c"}})
+    store = FakeStore({OIDC_PATH: {"cookie-secret": "c"}, ENTRA_PATH: dict(ENTRA)})
     seen = _run_main(monkeypatch, store, ("new-id", "new-secret"))
     assert seen == [None]
     assert len(store.writes) == 1
@@ -135,10 +153,76 @@ def test_main_creates_hhs_project_with_private_accounts(
     edges: None, monkeypatch: pytest.MonkeyPatch, hhs_calls: list[tuple[object, ...]], tmp_path: Path
 ) -> None:
     """The HHs step runs once, in the namespace, with an accounts file that names the environment."""
-    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}})
+    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
     _run_main(monkeypatch, store, None)
     assert len(hhs_calls) == 1
     _api, namespace, accounts, entra_user = hhs_calls[0]
     assert namespace == "srdp"
     assert accounts == tmp_path / ".config" / "srdp-hhs" / "hhs-padc-dev-accounts"
-    assert entra_user is None
+    assert entra_user == "hr-demo@tenant.test"
+
+
+def test_main_sets_entra_idp(edges: None, monkeypatch: pytest.MonkeyPatch, idp_calls: list[tuple[object, ...]]) -> None:
+    """The IdP step runs once, on the admin API of the domain, with the Entra values from Secret Manager."""
+    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
+    _run_main(monkeypatch, store, None)
+    assert len(idp_calls) == 1
+    admin, text = idp_calls[0]
+    assert admin == ("admin", "dev.example", "pat")
+    assert "ENTRA_CLIENT_SECRET_ZITADEL=s3cr3t" in text
+    assert "ENTRA_TENANT_ID=t1" in text
+
+
+def test_main_passes_entra_user(
+    edges: None, monkeypatch: pytest.MonkeyPatch, hhs_calls: list[tuple[object, ...]]
+) -> None:
+    """The HHs step gets the Entra user from Secret Manager."""
+    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
+    _run_main(monkeypatch, store, None)
+    assert hhs_calls[0][3] == "hr-demo@tenant.test"
+
+
+def test_main_ignores_local_entra_file(
+    edges: None, monkeypatch: pytest.MonkeyPatch, hhs_calls: list[tuple[object, ...]], tmp_path: Path
+) -> None:
+    """A local entra-user.secrets does not change the user that comes from Secret Manager."""
+    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg.mkdir(parents=True)
+    (cfg / "entra-user.secrets").write_text("ENTRA_USER_HR_DEMO=local@tenant.test\n")
+    store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
+    _run_main(monkeypatch, store, None)
+    assert hhs_calls[0][3] == "hr-demo@tenant.test"
+
+
+def test_main_stops_without_entra_path(edges: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing srdp-entra stops main before any write, and the message names the path."""
+    store = FakeStore({OIDC_PATH: {"cookie-secret": "c"}})
+    with pytest.raises(RuntimeError, match=ENTRA_PATH):
+        _run_main(monkeypatch, store, ("new-id", "new-secret"))
+    assert store.writes == []
+
+
+def test_stored_entra_rejects_empty_field() -> None:
+    """An empty hr-demo-user raises with the field and no secret value."""
+    store = FakeStore({ENTRA_PATH: {**ENTRA, "hr-demo-user": ""}})
+    with pytest.raises(RuntimeError, match="hr-demo-user") as err:
+        padc_oidc.stored_entra(store)
+    assert "s3cr3t" not in str(err.value)
+
+
+def test_entra_login_hides_secret() -> None:
+    """The repr of the Entra settings does not show the client secret."""
+    assert "s3cr3t" not in repr(padc_oidc.stored_entra(FakeStore({ENTRA_PATH: dict(ENTRA)})))
+
+
+def test_setup_modules_need_no_project() -> None:
+    """padc_oidc and okms_secrets import with the stdlib only, as uv run --no-project runs them."""
+    src = Path(__file__).resolve().parents[2] / "src"
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", "import srdp.setup.padc_oidc, srdp.setup.okms_secrets"],
+        env={"PYTHONPATH": str(src)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
