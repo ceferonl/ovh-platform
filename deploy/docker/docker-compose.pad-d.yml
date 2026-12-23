@@ -164,12 +164,15 @@ services:
     container_name: srdp-grafana
     read_only: true
     <<: *gravitee-hardened
-    mem_limit: 256m
+    # Grafana 13 uses about 250 MiB when idle. GOMEMLIMIT makes the Go runtime
+    # collect garbage before the cgroup limit, so the kernel does not swap it.
+    mem_limit: 384m
     restart: unless-stopped
     # The bundled plugins write to /tmp as 65532, so the tmpfs needs mode 1777.
     tmpfs:
       - /tmp:mode=1777
     environment:
+      GOMEMLIMIT: 300MiB
       GF_SERVER_ROOT_URL: "https://${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}/grafana/"
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
       GF_AUTH_DISABLE_LOGIN: "true"

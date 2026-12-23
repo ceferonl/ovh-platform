@@ -79,7 +79,12 @@ def test_monitoring_has_memory_limits() -> None:
     """Every monitoring service has a memory limit."""
     services = pad_d_services()
     limits = {name: services[name].get("mem_limit") for name in ("prometheus", "grafana")}
-    assert limits == {"prometheus": "256m", "grafana": "256m"}
+    assert limits == {"prometheus": "256m", "grafana": "384m"}
+
+
+def test_grafana_go_heap_below_limit() -> None:
+    """The Go runtime of Grafana collects garbage before the memory limit."""
+    assert pad_d_services()["grafana"]["environment"]["GOMEMLIMIT"] == "300MiB"
 
 
 def test_monitoring_restarts_after_a_stop() -> None:
