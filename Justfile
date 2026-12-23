@@ -591,6 +591,46 @@ spike-unity-down:
 	{{_spike_cube_docker}}; f={{quote(spike_unity_secrets)}}; if [ -f "$f" ]; then cd spikes/unity-catalog && docker compose --env-file "$f" --profile local --profile auth --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_unity_secrets)}}
 
+# ─── Spike Apache Flink to Iceberg (#247, separate Compose project) ──────────
+
+# Secret file of the spike, for the containers of the spike only.
+spike_flink_secrets := home_directory() / ".config" / "srdp-hhs" / "flink-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-flink-secret:
+	f={{quote(spike_flink_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'FLINK_SPIKE_PG_PASSWORD=%s\nFLINK_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=%s\nFLINK_SPIKE_S3_ACCESS_KEY_ID=spike\nFLINK_SPIKE_S3_SECRET_ACCESS_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Flink spike from empty volumes: all scenarios and measurements. Logs a RESULT line per outcome and the memory of Flink.
+spike-flink-run: _spike-flink-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	cd spikes/flink-iceberg
+	compose=(docker compose --env-file {{quote(spike_flink_secrets)}})
+	runner=("${compose[@]}" --profile run run --rm -T runner)
+	flink=(srdp-flink-spike-jobmanager-1 srdp-flink-spike-taskmanager-1)
+	memory() { docker stats --no-stream --format "MEMORY $1 {{{{.Name}} {{{{.MemUsage}}" "${flink[@]}"; }
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" --profile run build
+	"${compose[@]}" up -d --wait
+	"${runner[@]}" setup
+	"${compose[@]}" --profile run run --rm -T submit /sql/pipeline.sql
+	"${runner[@]}" scenarios
+	"${runner[@]}" latency
+	memory rest
+	"${runner[@]}" volume &
+	volume=$!
+	while kill -0 "$volume" 2>/dev/null; do memory volume; sleep 2; done
+	wait "$volume"
+	"${runner[@]}" orchestration
+	"${runner[@]}" compare
+	memory end
+
+# Stop the Flink spike stack, then remove its volumes and its secret file.
+spike-flink-down:
+	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_flink_secrets)}}
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
