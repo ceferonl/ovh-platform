@@ -211,8 +211,17 @@ def test_prod_hhs_keeps_kind_secrets_apart() -> None:
 def test_prod_hhs_chain_launches_chain_job() -> None:
     """The chain recipe starts the chain job in the HHs code location."""
     recipe = run_just("--show", "prod-hhs-chain")
-    assert "etl.uc3_stack chain" in recipe
+    assert "from etl.uc3_stack import main" in recipe
     assert "srdp-dagster-user-deployments-hhs-hr" in recipe
+
+
+def test_prod_hhs_chain_needs_no_shell_tools() -> None:
+    """The hardened hhs-hr image has no env or sh, so the recipe must not exec them."""
+    recipe = run_just("--show", "prod-hhs-chain")
+    assert "-- env " not in recipe
+    assert "-- sh " not in recipe
+    for needle in ("main(['chain'])", "HHS_CHECK_GRAPHQL_URL", "srdp-dagster-webserver."):
+        assert needle in recipe
 
 
 def test_oeapi_check_prints_only_codes() -> None:

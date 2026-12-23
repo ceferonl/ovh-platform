@@ -995,7 +995,7 @@ prod-hhs-chain:
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
 	export KUBECONFIG="{{kubeconfig}}"
-	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hhs-hr -- env HHS_CHECK_GRAPHQL_URL=http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql python -m etl.uc3_stack chain
+	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hhs-hr -c dagster-user-deployments -- python -c "import os; os.environ['HHS_CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; from etl.uc3_stack import main; main(['chain'])"
 
 # Check the OEAPI of the HHs API without token, without role and with role, and print the status codes only
 prod-hhs-oeapi-check secrets_dir="~/.config/srdp-hhs/ovhcloud":
