@@ -142,8 +142,7 @@ def main() -> int:
         The exit code.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    # pydantic-settings reads `domain` from SRDP_DOMAIN, so ty sees a missing argument.
-    settings = ViewerSettings()  # ty: ignore[missing-argument]
+    settings = ViewerSettings()
     pat = SecretStr(settings.admin_pat_path.read_text(encoding="utf-8").strip())
     secrets_file = SECRETS_DIR.expanduser() / VIEWER_FILE
     with httpx.Client() as client:
