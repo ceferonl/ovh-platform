@@ -1218,7 +1218,7 @@ _kafka-spike-tfvars *changes:
 	umask 077
 	f="$HOME/.config/srdp-hhs/kafka-spike.tfvars"
 	mkdir -p "$HOME/.config/srdp-hhs"
-	work=$(mktemp)
+	work=$(mktemp "$f.XXXXXX")
 	trap 'rm -f "$work"' EXIT
 	if [ -f "$f" ]; then cat "$f" > "$work"; else printf 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n' > "$work"; fi
 	bad() { echo "bad change '$1': use kafka_version=<n.n>, kafka_flavor=<flavor>, phase3=true|false, fallback_vm=true|false or connect_egress_extra=<ipv4>[,<ipv4>]" >&2; exit 1; }
@@ -1272,28 +1272,34 @@ _kafka-spike-files:
 	{{_kafka_spike_prelude}}
 	out=$(just _kafka-spike-tofu output -json)
 	val() { jq -r --arg k "$1" '.[$k].value | select(. != null)' <<< "$out"; }
-	val ca > "$dir/ca.pem"
+	bootstrap=$(val bootstrap)
+	ca=$(val ca)
+	[ -n "$bootstrap" ] || { echo "tofu output bootstrap is empty or null" >&2; exit 1; }
+	[ -n "$ca" ] || { echo "tofu output ca is empty or null" >&2; exit 1; }
+	printf '%s\n' "$ca" > "$dir/ca.pem"
 	for u in $(jq -r '.user_access.value | keys[]' <<< "$out"); do
 		jq -r --arg u "$u" '.user_access.value[$u].cert' <<< "$out" > "$dir/$u.cert"
 		jq -r --arg u "$u" '.user_access.value[$u].key' <<< "$out" > "$dir/$u.key"
 		just _kafka-spike-keystore "$u"
 	done
 	keystore_password=$(cat "$dir/keystore.password")
-	local_pg=$(sed -n 's/^KAFKA_SPIKE_LOCAL_PG_PASSWORD=//p' "$dir/spike.env" 2>/dev/null || true)
+	local_pg=$(sed -n "s/^KAFKA_SPIKE_LOCAL_PG_PASSWORD='\(.*\)'\$/\1/p" "$dir/spike.env" 2>/dev/null || true)
 	[ -n "$local_pg" ] || local_pg=$(openssl rand -hex 24)
 	env_new=$(mktemp "$dir/spike.env.XXXXXX")
+	# Values are single-quoted so $, # and double quotes survive docker compose --env-file and bash; a single quote cannot be quoted.
+	quoted() { case "$2" in *"'"*) echo "value of $1 contains a single quote" >&2; exit 1;; esac; printf "KAFKA_SPIKE_%s='%s'\n" "$1" "$2"; }
 	{
-		printf 'KAFKA_SPIKE_BOOTSTRAP=%s\n' "$(val bootstrap)"
-		printf 'KAFKA_SPIKE_KEYSTORE_PASSWORD=%s\n' "$keystore_password"
-		printf 'KAFKA_SPIKE_LOCAL_PG_PASSWORD=%s\n' "$local_pg"
+		quoted BOOTSTRAP "$bootstrap"
+		quoted KEYSTORE_PASSWORD "$keystore_password"
+		quoted LOCAL_PG_PASSWORD "$local_pg"
 		for pair in PG_HOST:pg_host PG_PORT:pg_port PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
 			v=$(val "${pair#*:}")
-			[ -z "$v" ] || printf 'KAFKA_SPIKE_%s=%s\n' "${pair%%:*}" "$v"
+			[ -z "$v" ] || quoted "${pair%%:*}" "$v"
 		done
 	} > "$env_new"
 	chmod 600 "$env_new"
 	mv "$env_new" "$dir/spike.env"
-	sed -e "s|@BOOTSTRAP@|$(val bootstrap)|g" -e "s|@KEYSTORE_PASSWORD@|$keystore_password|g" docs/research/2026-12-23-managed-kafka-ovhcloud/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
+	sed -e "s|@BOOTSTRAP@|$bootstrap|g" -f <(printf 's|@KEYSTORE_PASSWORD@|%s|g\n' "$keystore_password") docs/research/2026-12-23-managed-kafka-ovhcloud/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
 	chmod 600 "$dir/connect-worker.properties"
 	echo "files written to $dir"
 
@@ -1332,12 +1338,17 @@ kafka-spike-destroy:
 	base="/cloud/project/$TF_VAR_service_name"
 	left=""
 	for path in database/kafka database/kafkaConnect database/postgresql; do
-		for id in $(api GET "$base/$path" | jq -r '.[]'); do
-			item=$(api GET "$base/$path/$id" | jq -c --arg path "$path" 'select((.description // "") | startswith("srdp-hhs-kafka-spike-")) | {path: $path, id, description}')
-			left+="$item"$'\n'
+		ids=$(api GET "$base/$path" | jq -r '.[]')
+		echo "GET $path: $(printf '%s' "$ids" | tr '\n' ' ')" | redact
+		for id in $ids; do
+			item=$(api GET "$base/$path/$id" | jq -c --arg path "$path" '{path: $path, id, description: (.description // "")}')
+			printf '%s\n' "$item" | redact
+			left+=$(printf '%s' "$item" | jq -c 'select(.description | startswith("srdp-hhs-kafka-spike-"))')$'\n'
 		done
 	done
-	left+=$(api GET "$base/instance" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-spike-")) | {path: "instance", id, name}')
+	instances=$(api GET "$base/instance")
+	printf '%s' "$instances" | jq -c '{path: "instance", names: [.[].name]}' | redact
+	left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-spike-")) | {path: "instance", id, name}')
 	left=$(printf '%s' "$left" | sed '/^$/d')
 	if [ -n "$left" ] || [ "$destroy_rc" != 0 ]; then
 		printf '%s\n' "$left" | redact
@@ -1371,7 +1382,7 @@ kafka-spike-bg recipe *args:
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
 	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" -p WorkingDirectory="$PWD" \
-		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
+		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
 	fi
@@ -1382,6 +1393,7 @@ kafka-spike-bg recipe *args:
 kafka-spike-bg-wait recipe timeout="540":
 	#!/usr/bin/env bash
 	set -euo pipefail
+	umask 077
 	recipe=$1; timeout=$2
 	[[ "$recipe" =~ ^kafka-spike-[a-z-]+$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
 	[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "bad timeout '$timeout'" >&2; exit 1; }

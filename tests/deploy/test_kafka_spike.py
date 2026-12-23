@@ -275,3 +275,47 @@ def test_worker_template_is_ssl_only() -> None:
         assert f"{prefix}security.protocol=SSL" in lines
     assert "sasl" not in text.lower()
     assert text.count("replication.factor=3") == 3
+
+
+def stub_curl(home: Path, body: str) -> dict[str, str]:
+    """Write dummy spike secrets and a curl stub with the given shell body, and return the environment."""
+    env = write_secrets(
+        home,
+        "dev-project",
+        "TF_VAR_service_name=demo-project\nTF_VAR_client_cidr=192.0.2.1/32\n"
+        "KAFKA_SPIKE_CLIENT_ID=cid\nKAFKA_SPIKE_CLIENT_SECRET=csecret\n",
+    )
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "curl"
+    stub.write_text(f"#!/bin/sh\n{body}\n")
+    stub.chmod(0o755)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    return env
+
+
+def test_destroy_keeps_files_on_api_error(tmp_path: Path) -> None:
+    """A failing list call makes kafka-spike-destroy exit non-zero and keep the tfvars file."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = stub_curl(
+        tmp_path,
+        'cat >/dev/null 2>&1 || true\ncase "$*" in *oauth2*) echo \'{"access_token":"t"}\';; *) echo boom >&2; exit 22;; esac',
+    )
+    tofu = tmp_path / "bin" / "tofu"
+    tofu.write_text("#!/bin/sh\nexit 0\n")
+    tofu.chmod(0o755)
+    tfvars = tfvars_path(tmp_path)
+    tfvars.write_text(TFVARS_DEFAULT)
+    result = run_just("kafka-spike-destroy", env=env)
+    assert result.returncode != 0
+    assert tfvars.exists()
+    assert "no spike resource left" not in result.stdout
+
+
+def test_files_keep_secret_out_of_argv() -> None:
+    """_kafka-spike-files passes the keystore password to sed through a file, not an argument."""
+    shown = run_just("--show", "_kafka-spike-files").stdout
+    assert '-e "s|@KEYSTORE_PASSWORD@' not in shown
+    assert "-f <(printf" in shown
+    assert "KEYSTORE_PASSWORD='" in shown or "quoted KEYSTORE_PASSWORD" in shown
