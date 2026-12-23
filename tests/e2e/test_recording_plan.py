@@ -65,6 +65,10 @@ def _two_versions() -> pl.DataFrame:
     return pl.DataFrame({"fte": [Decimal("0.6"), Decimal("1.0")]})
 
 
+def _q2(ops: tuple[str, str] = ("c", "u")) -> pl.DataFrame:
+    return _two_versions().with_columns(_cdc_op=pl.Series(ops))
+
+
 def _q4() -> pl.DataFrame:
     return pl.DataFrame(
         {
@@ -191,13 +195,31 @@ def test_check_seed_output_fails() -> None:
 
 def test_check_layers_passes() -> None:
     """Two versions in bronze and silver, closed and current in gold, pass."""
-    assert check_layers(_two_versions(), _two_versions(), _q4())
+    assert "bronze (c, u)" in check_layers(_q2(), _two_versions(), _q4())
+
+
+def test_check_layers_passes_after_snapshot() -> None:
+    """A snapshot event `r` before the update passes like a create."""
+    assert check_layers(_q2(("r", "u")), _two_versions(), _q4())
+
+
+@pytest.mark.parametrize("ops", [("c", "c"), ("u", "u"), ("c", "d")])
+def test_check_layers_fails_on_bronze_ops(ops: tuple[str, str]) -> None:
+    """Bronze events other than a create or snapshot and then an update fail."""
+    with pytest.raises(RecordingCheckError, match="_cdc_op"):
+        check_layers(_q2(ops), _two_versions(), _q4())
+
+
+def test_check_layers_fails_without_ops() -> None:
+    """A bronze frame without `_cdc_op` fails."""
+    with pytest.raises(RecordingCheckError, match="_cdc_op"):
+        check_layers(_two_versions(), _two_versions(), _q4())
 
 
 def test_check_layers_fails_on_gold() -> None:
     """A gold frame whose first version is still current fails."""
     with pytest.raises(RecordingCheckError):
-        check_layers(_two_versions(), _two_versions(), _q4().with_columns(is_current=pl.Series([True, True])))
+        check_layers(_q2(), _two_versions(), _q4().with_columns(is_current=pl.Series([True, True])))
 
 
 def test_check_quarantine_passes() -> None:
@@ -249,14 +271,14 @@ def test_check_gateway_fails_on_wrong_code() -> None:
 def test_check_layers_fails_on_bronze() -> None:
     """A bronze frame with one row fails."""
     with pytest.raises(RecordingCheckError):
-        check_layers(_two_versions().head(1), _two_versions(), _q4())
+        check_layers(_q2().head(1), _two_versions(), _q4())
 
 
 def test_check_layers_fails_on_silver() -> None:
     """A silver frame with the wrong fte fails."""
     silver = pl.DataFrame({"fte": [Decimal("0.6"), Decimal("0.8")]})
     with pytest.raises(RecordingCheckError):
-        check_layers(_two_versions(), silver, _q4())
+        check_layers(_q2(), silver, _q4())
 
 
 def test_check_quarantine_fails_on_wrong_rules() -> None:

@@ -1,4 +1,4 @@
-"""Browser-free part of a recording session: cleanup, scene timing, ffmpeg calls and the report."""
+"""Browser-free part of a recording session: cleanup, seed commands, scene timing, ffmpeg calls and the report."""
 
 import logging
 import math
@@ -14,6 +14,8 @@ from types import FrameType
 from pydantic import BaseModel, SecretStr
 from recording_plan import RECORDING_LIMIT_SECONDS, RecordingMeta, Scene
 from secret_guard import MediaReport, read_env_file
+
+from stack import Clock, Runner, cdc_offsets, seed_log, wait_for_cdc
 
 VIDEO_NAME = "demo-keten.webm"
 SCENES_DIR_NAME = "scenes"
@@ -104,12 +106,32 @@ def exit_on_stop_signals() -> None:
         signal.signal(stop_signal, _raise_exit)
 
 
-@contextmanager
-def recording_guard(schedules: AbstractContextManager[frozenset[str]], output_dir: Path) -> Generator[frozenset[str]]:
-    """Hold the schedules stopped and remove the video and scenes after any exit with an error.
+def seed_published(runner: Runner, clock: Clock, command: str) -> str:
+    """Run a seed command and wait until Debezium published its changes to the CDC topics.
 
     Args:
-        schedules: Context manager that stops the schedules and resets them on exit.
+        runner: Runner that calls `docker`.
+        clock: Clock that waits between the polls of the topics.
+        command: Seed command, such as `mutate-fte`.
+
+    Returns:
+        Stdout and stderr of the seed command as text.
+
+    Raises:
+        StackError: The seed command failed, or the topics did not grow and settle in time.
+    """
+    before = cdc_offsets(runner)
+    output = seed_log(runner, command)
+    wait_for_cdc(runner, clock, before)
+    return output
+
+
+@contextmanager
+def recording_guard(schedules: AbstractContextManager[frozenset[str]], output_dir: Path) -> Generator[frozenset[str]]:
+    """Hold the chain schedule stopped and remove the video and scenes after any exit with an error.
+
+    Args:
+        schedules: Context manager that stops the chain schedule and resets it on exit.
         output_dir: Folder that holds `demo-keten.webm` and `scenes/`.
 
     Yields:

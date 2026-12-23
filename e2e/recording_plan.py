@@ -9,6 +9,7 @@ from types import MappingProxyType
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
+from etl.cdc import OP_COLUMN
 from seed.generate import MUTATION_CONTRACT_ID
 from seed.source import MUTATION_FTE_AFTER, MUTATION_FTE_BEFORE
 from stack import CheckExecution
@@ -26,6 +27,8 @@ JQ_FILTER = '.items[] | {medewerker: .primaryCode.code, naam: .displayName, fte:
 EXPECTED_REJECTION_RULES = ("cost_centre_unknown", "end_before_start", "fte_missing")
 GATEWAY_EMPLOYEE_CODE = "100042"
 WARN_SEVERITY = "WARN"
+CREATE_OPS = frozenset({"c", "r"})
+UPDATE_OP = "u"
 MONTHS_NL = (
     "januari",
     "februari",
@@ -157,19 +160,27 @@ SCENES: tuple[Scene, ...] = (
     ),
 )
 
-_Q1 = """\
+# The draaiboek limits Q1 to Q4 to the versions since the last create or snapshot event of the contract.
+_SINCE_CREATE_TS = """(SELECT max(to_timestamp(_cdc_ts_ms / 1000)) FROM ducklake.bronze.hr_cdc_contract
+WHERE contract_id = '100042-1' AND _cdc_op IN ('c', 'r'))"""
+
+_Q1 = f"""\
 SELECT contract_id, fte, valid_from, valid_to, is_current
-FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1' ORDER BY valid_from;"""
+FROM ducklake.gold.hr_contract WHERE contract_id = '100042-1'
+AND valid_from >= {_SINCE_CREATE_TS} ORDER BY valid_from;"""
 
 QUERIES: Mapping[str, str] = MappingProxyType(
     {
         "Q1": _Q1,
         "Q2": """\
-SELECT contract_id, fte, mutatiedatum
-FROM ducklake.bronze.hr_contract WHERE contract_id = '100042-1' ORDER BY mutatiedatum;""",
-        "Q3": """\
+SELECT _cdc_op, contract_id, fte, mutatiedatum
+FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1'
+AND _kafka_offset >= (SELECT max(_kafka_offset) FROM ducklake.bronze.hr_cdc_contract
+WHERE contract_id = '100042-1' AND _cdc_op IN ('c', 'r')) ORDER BY _kafka_offset;""",
+        "Q3": f"""\
 SELECT employment_id, fte, modified_at
-FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1' ORDER BY modified_at;""",
+FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1'
+AND modified_at >= {_SINCE_CREATE_TS} ORDER BY modified_at;""",
         "Q4": _Q1,
         "Q5": "SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;",
     }
@@ -351,11 +362,22 @@ def check_seed_output(text: str) -> str:
     return f"DP-2: the output holds {line!r}."
 
 
+def _bronze_ops(q2: pl.DataFrame) -> str:
+    if OP_COLUMN not in q2.columns:
+        msg = f"Q2 has no column {OP_COLUMN}, columns are {q2.columns}"
+        raise RecordingCheckError(msg)
+    ops = q2[OP_COLUMN].to_list()
+    if not ops or ops[0] not in CREATE_OPS or ops[1:] != [UPDATE_OP]:
+        msg = f"Q2 must give {OP_COLUMN} c or r and then {UPDATE_OP}, got {ops}"
+        raise RecordingCheckError(msg)
+    return ", ".join(ops)
+
+
 def check_layers(q2: pl.DataFrame, q3: pl.DataFrame, q4: pl.DataFrame) -> str:
     """Check the bronze, silver and gold versions of DP-4.
 
     Args:
-        q2: Result of Q2 (bronze).
+        q2: Result of Q2 (bronze change events since the last create or snapshot).
         q3: Result of Q3 (silver).
         q4: Result of Q4 (gold).
 
@@ -363,7 +385,8 @@ def check_layers(q2: pl.DataFrame, q3: pl.DataFrame, q4: pl.DataFrame) -> str:
         Short description of what was seen.
 
     Raises:
-        RecordingCheckError: A layer does not show the expected versions.
+        RecordingCheckError: A layer does not show the expected versions, or bronze does not show
+            a create or snapshot event and then an update event.
     """
     expected = [MUTATION_FTE_BEFORE, MUTATION_FTE_AFTER]
     for name, frame in (("Q2", q2), ("Q3", q3)):
@@ -371,13 +394,14 @@ def check_layers(q2: pl.DataFrame, q3: pl.DataFrame, q4: pl.DataFrame) -> str:
         if len(values) != len(expected) or not all(_same_number(v, e) for v, e in zip(values, expected, strict=True)):
             msg = f"{name} must give two rows with fte {expected}, got {values}"
             raise RecordingCheckError(msg)
+    ops = _bronze_ops(q2)
     values = _fte_values(q4, "Q4")
     closed = q4.height == len(expected) and q4["valid_to"][0] is not None and q4["is_current"][0] is False
     current = q4.height == len(expected) and _same_number(values[1], MUTATION_FTE_AFTER) and q4["is_current"][1] is True
     if not (closed and current):
         msg = f"Q4 must give a closed version and a current version with fte {MUTATION_FTE_AFTER}, got {q4.rows()}"
         raise RecordingCheckError(msg)
-    return "DP-4: two versions in bronze and silver, a closed and a current version in gold."
+    return f"DP-4: two versions in bronze ({ops}) and silver, a closed and a current version in gold."
 
 
 def check_quarantine(q5: pl.DataFrame, check: CheckExecution) -> str:

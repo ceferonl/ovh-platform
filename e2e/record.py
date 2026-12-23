@@ -43,6 +43,7 @@ from record_session import (
     recording_guard,
     render_report,
     run_tool,
+    seed_published,
 )
 from recording_plan import (
     GATEWAY_COMMAND,
@@ -81,14 +82,13 @@ from etl.quarantine import CHECK_NAME
 from oeapi import ENV_FILE_PATH, DemoSettings, demo_http_client, fetch_token, load_accounts
 from stack import (
     Chain,
+    Clock,
     RunLimits,
     Runner,
     container_now,
     docker_graphql,
     docker_runner,
     read_frame,
-    seed,
-    seed_log,
     stopped_schedule,
 )
 
@@ -560,11 +560,12 @@ class DuckDbScreen:
 
 
 class Stack(NamedTuple):
-    """The `docker` runner, the chain control and the run ids that are not foreign."""
+    """The `docker` runner, the chain control, the run ids that are not foreign and the clock."""
 
     runner: Runner
     chain: Chain
     known: set[str]
+    clock: Clock
 
 
 class Pages(NamedTuple):
@@ -670,7 +671,7 @@ class SceneRecorder:
         return SceneResult(segments=[segment], check=check)
 
     def _mutation(self, scene: Scene) -> SceneResult:
-        output = seed_log(self._stack.runner, "mutate-fte")
+        output = seed_published(self._stack.runner, self._stack.clock, "mutate-fte")
         check = check_seed_output(output)
         return self._local(scene, terminal_page(MUTATION_COMMAND, output), check)
 
@@ -738,16 +739,18 @@ class SceneRecorder:
 def prepare_start(stack: Stack) -> str:
     """Set the starting position of VB-5 and VB-6 and return `$T0`.
 
+    Each seed command waits until Debezium published its changes, before the next step.
+
     Args:
-        stack: The runner, the chain and the run ids that are not foreign.
+        stack: The runner, the chain, the run ids that are not foreign and the clock.
 
     Returns:
         The container time after the last preparing run, formatted for `changed_since`.
     """
-    seed(stack.runner, "reset")
-    seed(stack.runner, "init")
+    for command in ("reset", "init"):
+        seed_published(stack.runner, stack.clock, command)
     stack.known.add(stack.chain.materialize(frozenset(stack.known)))
-    seed(stack.runner, "inject-bad")
+    seed_published(stack.runner, stack.clock, "inject-bad")
     stack.known.add(stack.chain.materialize(frozenset(stack.known)))
     return format_t0(container_now(stack.runner))
 
@@ -862,10 +865,11 @@ def record() -> Path:
             scenes_dir = output_dir / SCENES_DIR_NAME
             with logged_output(output_dir):
                 runner = docker_runner()
-                chain = Chain(docker_graphql(runner), RunLimits(), SystemClock())
+                clock = SystemClock()
+                chain = Chain(docker_graphql(runner), RunLimits(), clock)
                 with recording_guard(stopped_schedule(chain), output_dir) as snapshot:
                     scenes_dir.mkdir(mode=SCENES_DIR_MODE)
-                    stack = Stack(runner, chain, set(snapshot))
+                    stack = Stack(runner, chain, set(snapshot), clock)
                     t0 = prepare_start(stack)
                     logger.info("The starting position is ready, T0 is %s.", t0)
                     duckdb = open_screen(context, guard, demo.domain, scenes_dir)

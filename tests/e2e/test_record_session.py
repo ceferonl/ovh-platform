@@ -33,9 +33,12 @@ from record_session import (
     recording_guard,
     render_report,
     run_tool,
+    seed_published,
 )
 from recording_plan import SCENES, RecordingMeta
 from secret_guard import MediaReport
+
+from stack import CDC_OFFSETS_SCRIPT, SEED_LOG_SCRIPT, Runner, StackError
 
 DP3 = next(scene for scene in SCENES if scene.step == "DP-3")
 SIGNAL_WAIT_SECONDS = 5
@@ -429,3 +432,46 @@ def test_output_dir_is_new(tmp_path):
     assert first.stat().st_mode & 0o777 == 0o700
     with pytest.raises(FileExistsError):
         output_dir_for(tmp_path / "opname", moment)
+
+
+class _Clock:
+    """Clock that advances on each sleep."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _cdc_runner(log: list[str], before: int, after: int) -> Runner:
+    """Answer the offsets script with `before` until the seed command ran, and with `after` from then on."""
+
+    def runner(argv, stdin):
+        if CDC_OFFSETS_SCRIPT in argv:
+            log.append("offsets")
+            return f"{after if 'seed' in log else before}\n".encode()
+        if SEED_LOG_SCRIPT in argv:
+            log.append("seed")
+            return f"seed {argv[-1]} done".encode()
+        raise AssertionError(argv)
+
+    return runner
+
+
+def test_seed_published_waits_for_cdc():
+    """The offsets are read before the seed command, and polled after it until they grew and settled."""
+    log: list[str] = []
+    output = seed_published(_cdc_runner(log, 10, 11), _Clock(), "mutate-fte")
+    assert output == "seed mutate-fte done"
+    assert log[:2] == ["offsets", "seed"]
+    assert log.count("offsets") > 2
+
+
+def test_seed_published_fails_without_change():
+    """Offsets that do not grow after the seed command fail the wait."""
+    with pytest.raises(StackError, match="did not grow"):
+        seed_published(_cdc_runner([], 10, 10), _Clock(), "mutate-fte")
