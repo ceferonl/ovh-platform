@@ -582,7 +582,7 @@ Faalt het versturen naar Marquez, dan gooit de sensor een fout met de `ce_id`. O
 Na een levering kent Marquez dit pad.
 
 ```text
-ducklake:gold.hr_employee
+ducklake:ducklake.gold.hr_employee
   -> job srdp:<ODS-asset van #96>
   -> dataset van de ODS (#96)
   -> job srdp:hhs_api/oeapi_persons
@@ -596,7 +596,8 @@ Het eerste en tweede deel komen uit de run-sensor, het derde en vierde uit de UC
 ### 10.6 De controle
 
 `projects/hhs-hr/src/etl/uc3_check.py` vraagt Marquez om de lineage van de SFTP-dataset met `GET /api/v1/lineage?nodeId=dataset:<namespace>:<naam>&depth=20`.
-Hij loopt de `inEdges` terug en slaagt als hij `dataset:ducklake:gold.hr_employee` bereikt.
+Hij loopt de `inEdges` terug en slaagt als hij `dataset:ducklake:ducklake.gold.hr_employee` bereikt.
+Marquez slaat een DuckLake-tabel op met de volledige naam van `asset_key_path_to_table_ref` (code, `src/srdp/io/ducklake.py:491-512`, en het opgenomen antwoord in `tests/projects/hhs_hr/etl/test_lineage_check.py:18-21`).
 `just hhs-check-uc3` draait de controle in `dagster-code-hhs`, zoals `hhs-check-lineage` (code, `Justfile:187-189`).
 Een namespace met `:` en `/` in een `nodeId` is niet getest in Marquez 0.51.1 (§14).
 
@@ -871,7 +872,7 @@ De criteria van het issue, met de test die elk bewijst.
 - [ ] **AC1.** `just padd-up` start pad D. Na `seed mutate-fte` en één run staat er op de ontvanger één bestand `hhs-hr-medewerkers-<run_id>.csv` met medewerker `100042` en fte `1.0`. Bewijs: de PR-body met `just hhs-uc3-files` en de inhoud.
 - [ ] **AC2.** Met een gestopte ontvanger toont de log van `uc3-camel` vijf pogingen, en daarna staat er precies één bericht op `srdp.uc3.dlq` met de `ce_id` van die run. Bewijs: stap 2 tot en met 5 van de test in §9.3.
 - [ ] **AC3.** Na herstel levert `just hhs-uc3-replay` het bestand precies één keer, ook als het recept twee keer draait en Camel tussendoor herstart. Bewijs: de twee tests van §9.3.
-- [ ] **AC4.** Marquez toont een pad van `ducklake:gold.hr_employee` naar de SFTP-dataset. Bewijs: `just hhs-check-uc3` geeft exit 0 (§10.6).
+- [ ] **AC4.** Marquez toont een pad van `ducklake:ducklake.gold.hr_employee` naar de SFTP-dataset. Bewijs: `just hhs-check-uc3` geeft exit 0 (§10.6).
 - [ ] **AC5.** `DEMO-CHANGES.md` noemt de nieuwe diensten, de overlay, de topics, de recepten, de secrets en de twee wijzigingen in de SRDP-bridge.
 
 Tests zonder stack dekken de leversensor (offset als cursor, filter op `ce_type` en `ce_subject`, metadata uit de value, fout bij een onleesbaar event), de lineage-sensor (cursor, twee events per levering, run-id, datasetnamen), het model `Uc3DeliveryEvent`, `dataset_identity`, `materialization_events`, het format `ssh-ed25519`, de externe assets in `Definitions` en de controle van §10.6 met een nagemaakt antwoord van Marquez.
