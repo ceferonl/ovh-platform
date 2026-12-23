@@ -1,0 +1,21 @@
+#cloud-config
+# Installs the Headscale package only. The provisioner in headscale.tf writes the
+# config, the policy and the extra records, then enables and starts the service.
+write_files:
+  - path: /usr/local/sbin/headscale-install.sh
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      cd /tmp
+      curl -fsSLO https://github.com/juanfont/headscale/releases/download/v${headscale_version}/headscale_${headscale_version}_linux_amd64.deb
+      echo "${headscale_sha256}  headscale_${headscale_version}_linux_amd64.deb" | sha256sum -c -
+      dpkg -i headscale_${headscale_version}_linux_amd64.deb
+      rm -f headscale_${headscale_version}_linux_amd64.deb
+packages:
+  - curl
+  - ca-certificates
+# One command, so a failed install is the exit status of runcmd and
+# cloud-init status --wait reports it to the provisioner.
+runcmd:
+  - [sh, /usr/local/sbin/headscale-install.sh]

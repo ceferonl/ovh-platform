@@ -38,7 +38,7 @@ output "plan_s3_secret_access_key" {
 }
 
 output "okms_id" {
-  description = "ID of the OKMS domain of the environment, okmsid of the ClusterSecretStore."
+  description = "ID of the OKMS domain of the environment, okmsid of the ClusterSecretStore, TF_VAR_okms_id of the environment root and okms_id of the hub."
   value       = ovh_okms.this.id
 }
 

@@ -82,6 +82,13 @@ def test_network_rejects_overlap() -> None:
     assert re.search(r"\b3 passed\b", result.stdout)
 
 
+def test_mesh_router_checks_inputs() -> None:
+    """A default route, no routes and a public interface fail."""
+    result = run_module_tests("mesh-router")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b5 passed\b", result.stdout)
+
+
 @pytest.mark.parametrize("env", ENVS)
 def test_envs_validate(env: str) -> None:
     """Each root initialises without backend and validates."""
@@ -121,14 +128,14 @@ def test_env_outputs_serve_pad_d(env: str) -> None:
     assert set(OUTPUTS_FOR_INTEGRATION) <= names
 
 
-def test_atlantis_may_be_absent() -> None:
-    """With atlantis_cidr null the API list holds the gateway and break-glass only."""
+def test_dev_root_tests_pass() -> None:
+    """The atlantis and mesh runs of the dev root pass offline."""
     stack = PAD_C_DIR / "envs" / "dev"
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b2 passed\b", result.stdout)
+    assert re.search(r"\b6 passed\b", result.stdout)
 
 
 def test_access_validates() -> None:
@@ -147,12 +154,13 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b9 passed\b", result.stdout)
+    assert re.search(r"\b10 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
 ACCESS_KEYS = (
     "TF_VAR_vrack_id",
+    "TF_VAR_okms_id",
     "OVH_PLAN_CLIENT_ID",
     "OVH_PLAN_CLIENT_SECRET",
     "OVH_APPLY_CLIENT_ID",
@@ -476,3 +484,22 @@ def test_failed_kubeconfig_leaves_no_tmp(sandbox: Sandbox) -> None:
     result = sandbox.just("padc-use-kubeconfig", "dev", extra_env={"TOFU_FAIL": "output"})
     assert result.returncode != 0
     assert not list(sandbox.cfg.glob("kubeconfig-padc-*"))
+
+
+def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
+    """padc-hub-plan hands every router key file to tofu in TF_VAR_router_auth_keys, not in argv."""
+    hub = sandbox.root / STACK_REL / "pad-c" / "hub"
+    hub.mkdir(parents=True)
+    sandbox.write_secrets("ovhcloud-hub.secrets", "")
+    sandbox.write_secrets("ovhcloud-padc-router-dev.key", "ROUTER_DEV_AUTH_KEY=hskey-test-1\n")
+    stub = sandbox.root / "tofu"
+    stub.write_text(
+        '#!/bin/sh\nfor a in "$@"; do echo "$a" >> "$LOG"; done\necho "keys=$TF_VAR_router_auth_keys" >> "$LOG.env"\n'
+    )
+    result = sandbox.just("padc-hub-plan")
+    assert result.returncode == 0, result.stderr
+    env_log = (sandbox.root / "log.env").read_text().splitlines()
+    assert env_log
+    assert all(line == 'keys={"dev":"hskey-test-1"}' for line in env_log)
+    assert not [line for line in sandbox.log if "hskey-test-1" in line]
+    assert "hskey-test-1" not in result.stdout + result.stderr

@@ -122,6 +122,31 @@ run "apply_writes_only_secrets" {
   }
 }
 
+run "plan_reads_okms_secrets_only" {
+  assert {
+    condition = (
+      ovh_iam_policy.okms_plan.allow == toset([
+        "okms:apikms:secret/get",
+        "okms:apikms:secret/version/getData",
+      ])
+      && ovh_iam_policy.okms_plan.resources == toset(["urn:v1:eu:resource:okms:okms-0000"])
+      && ovh_iam_policy.okms_plan.identities == toset([ovh_me_api_oauth2_client.plan.identity])
+    )
+    error_message = "The plan account may only read the secrets of its own OKMS domain."
+  }
+
+  assert {
+    condition = alltrue([for action in [
+      "okms:apikms:secret/get",
+      "okms:apikms:secret/create",
+      "okms:apikms:secret/version/getData",
+      "okms:apikms:secret/version/create",
+      "okms:apikms:secret/updateMetadata",
+    ] : contains(ovh_iam_policy.apply_secrets.allow, action)])
+    error_message = "The apply account must be able to create and version mesh/routes."
+  }
+}
+
 run "no_state_user_without_bucket" {
   assert {
     condition     = length(ovh_cloud_project_user.plan_state) == 0 && output.plan_s3_access_key_id == null
