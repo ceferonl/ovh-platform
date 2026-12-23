@@ -45,7 +45,6 @@ write_files:
       EnvironmentFile=${paths.atlantis_env}
       ExecStart=/usr/local/bin/atlantis server --config ${paths.server_config}
       Restart=on-failure
-      NoNewPrivileges=true
       ProtectSystem=full
       PrivateTmp=true
 

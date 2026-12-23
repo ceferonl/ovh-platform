@@ -1,0 +1,367 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Tests for padc-run and padc-tofu of the Atlantis VMs, with a fake tofu and a fake sudo."""
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import NamedTuple
+
+import pytest
+
+pytestmark = pytest.mark.xdist_group("tofu")
+
+TEMPLATES = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/pad-c/hub/templates"
+PAD_C_DIR = "deploy/opentofu/ovhcloud/pad-c"
+ENVS_DIR = f"{PAD_C_DIR}/envs"
+PLAN_BYTES = b"PLAN\x00\xffbytes"
+SUMMARY = "Plan: 1 to add, 0 to change, 0 to destroy."
+PLAN_MAX_BYTES = 1024
+
+# The fake tofu logs one key=value line per item, so a test can read each call.
+FAKE_TOFU = r"""#!/bin/sh
+log=@LOG@
+{
+  echo "pwd=$(pwd)"
+  echo "args=$*"
+  echo "client=${OVH_CLIENT_ID:-}"
+  echo "aws=${AWS_ACCESS_KEY_ID:-}"
+  echo "plan_client=${OVH_PLAN_CLIENT_ID:-}"
+  echo "apply_client=${OVH_APPLY_CLIENT_ID:-}"
+  echo "data_dir=${TF_DATA_DIR:-}"
+  echo "plugin_cache=${TF_PLUGIN_CACHE_DIR:-}"
+  echo "caller_env=${LEAK:-}"
+  echo "excluded=$(find ../.. -name .git -o -name .terraform -o -name '*.tfplan' | tr '\n' ' ')"
+  echo "links=$(find ../.. -type l | tr '\n' ' ')"
+} >> "$log"
+case "$1" in
+  plan)
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = -out ]; then printf 'PLAN\000\377bytes' > "$2"; fi
+      shift
+    done
+    ;;
+  show) echo "Plan: 1 to add, 0 to change, 0 to destroy." ;;
+  apply)
+    for last; do :; done
+    echo "sha256=$(sha256sum "$last" | cut -d ' ' -f 1)" >> "$log"
+    ;;
+esac
+"""
+
+# The fake sudo checks -n -u <user>, logs the user and resets the environment like env_reset.
+FAKE_SUDO = r"""#!/bin/sh
+if [ "$1" != -n ] || [ "$2" != -u ]; then
+  echo "fake sudo: expected -n -u <user>" >&2
+  exit 97
+fi
+echo "user=$3" >> @LOG@
+shift 3
+exec env -i PATH=/usr/bin:/bin "$@"
+"""
+
+HOSTILE_SUDO = r"""#!/bin/sh
+cat > /dev/null
+printf '\000evil ../../escape /tmp/x'
+printf '%s\n' 'Plan: 9 to add, 0 to change, 0 to destroy.' \
+  'Plan: 1 to add, 0 to change, 0 to destroy. extra' \
+  'OVH_APPLY_CLIENT_SECRET=leak' \
+  'No changes. Your infrastructure matches the configuration.' >&2
+"""
+
+
+class PadcVm(NamedTuple):
+    """Paths of a fake Atlantis VM under one temporary directory."""
+
+    run: Path
+    checkout: Path
+    etc: Path
+    home: Path
+    log: Path
+
+
+def render_template(template: Path, variables: dict[str, str | int]) -> str:
+    """Render one template with tofu console."""
+    tofu = shutil.which("tofu")
+    if tofu is None:
+        pytest.skip("needs tofu")
+    fields = ", ".join(f"{k} = {json.dumps(v)}" for k, v in variables.items())
+    expr = f"jsonencode(templatefile({json.dumps(str(template))}, {{{fields}}}))"
+    with tempfile.TemporaryDirectory() as empty:
+        # Fixed argv, no shell: the expression is built from test paths and constants.
+        result = subprocess.run(  # noqa: S603
+            [tofu, f"-chdir={empty}", "console"],
+            input=expr,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    assert result.returncode == 0, result.stderr
+    return json.loads(json.loads(result.stdout))
+
+
+def write_script(path: Path, text: str) -> None:
+    """Write an executable script."""
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+def replace_sudo(vm: PadcVm, text: str) -> None:
+    """Replace the fake sudo of the VM with another script."""
+    write_script(vm.run.parent / "sudo", text)
+
+
+@pytest.fixture
+def padc_vm(tmp_path: Path) -> PadcVm:
+    """Build a fake VM with a checkout, secrets, homes, a fake tofu and a fake sudo."""
+    checkout = tmp_path / "checkout"
+    for name in (
+        ".git/config",
+        f"{ENVS_DIR}/dev/main.tf",
+        f"{PAD_C_DIR}/modules/x/main.tf",
+        f"{PAD_C_DIR}/.git/config",
+        f"{ENVS_DIR}/dev/.terraform/x",
+        f"{ENVS_DIR}/dev/old.tfplan",
+    ):
+        (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / name).write_text("x\n")
+
+    etc = tmp_path / "etc"
+    (etc / "dev").mkdir(parents=True)
+    (etc / "dev/plan.secrets").write_text(
+        "OVH_PLAN_CLIENT_ID=plan-id\nOVH_PLAN_CLIENT_SECRET=plan-secret\n"
+        "PADC_PLAN_S3_ACCESS_KEY_ID=plan-s3\nPADC_PLAN_S3_SECRET_ACCESS_KEY=plan-s3-secret\n"
+        "TF_VAR_service_name=test-project\n"
+    )
+    (etc / "dev/apply.secrets").write_text(
+        "OVH_APPLY_CLIENT_ID=apply-id\nOVH_APPLY_CLIENT_SECRET=apply-secret\n"
+        "PADC_APPLY_S3_ACCESS_KEY_ID=apply-s3\nPADC_APPLY_S3_SECRET_ACCESS_KEY=apply-s3-secret\n"
+        "TF_VAR_service_name=test-project\n"
+    )
+    (etc / "dev/backend.hcl").write_text('bucket = "state"\n')
+    home = tmp_path / "home"
+    (home / "dev-plan").mkdir(parents=True)
+    (home / "dev-apply").mkdir()
+    (tmp_path / "tmp").mkdir()
+
+    log = tmp_path / "log"
+    write_script(tmp_path / "tofu", FAKE_TOFU.replace("@LOG@", str(log)))
+    write_script(tmp_path / "sudo", FAKE_SUDO.replace("@LOG@", str(log)))
+    padc_tofu = tmp_path / "padc-tofu"
+    write_script(
+        padc_tofu,
+        render_template(
+            TEMPLATES / "padc-tofu.sh.tftpl",
+            {"etc_dir": str(etc), "home_dir": str(home), "tofu_bin": str(tmp_path / "tofu")},
+        ),
+    )
+    run = tmp_path / "padc-run"
+    run.write_text(
+        render_template(
+            TEMPLATES / "padc-run.sh.tftpl",
+            {"sudo_bin": str(tmp_path / "sudo"), "padc_tofu": str(padc_tofu), "plan_max_bytes": PLAN_MAX_BYTES},
+        )
+    )
+    return PadcVm(run=run, checkout=checkout, etc=etc, home=home, log=log)
+
+
+def project_dir(vm: PadcVm, env: str) -> Path:
+    """Return the project directory of one environment in the checkout."""
+    return vm.checkout / ENVS_DIR / env
+
+
+def plan_file(vm: PadcVm) -> Path:
+    """Return the PLANFILE that Atlantis gives for dev."""
+    return project_dir(vm, "dev") / "default.tfplan"
+
+
+def run_padc_run(
+    vm: PadcVm, env: str, account: str, repo_rel_dir: str | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Run padc-run with sh as Atlantis does, in one environment and account."""
+    directory = project_dir(vm, env)
+    # Fixed argv, no shell string: all values are test paths and constants.
+    return subprocess.run(  # noqa: S603
+        ["/bin/sh", str(vm.run), env, account],
+        env={
+            "DIR": str(directory),
+            "REPO_REL_DIR": f"{ENVS_DIR}/{env}" if repo_rel_dir is None else repo_rel_dir,
+            "PLANFILE": str(directory / "default.tfplan"),
+            "TMPDIR": str(vm.run.parent / "tmp"),
+            "LEAK": "atlantis-only",
+            "PATH": "/usr/bin:/bin",
+        },
+        cwd=directory if directory.is_dir() else vm.checkout,
+        capture_output=True,
+        check=False,
+    )
+
+
+def log_values(vm: PadcVm, key: str) -> list[str]:
+    """Return the values of one key in the log, one per logged call."""
+    prefix = f"{key}="
+    return [line.removeprefix(prefix) for line in vm.log.read_text().splitlines() if line.startswith(prefix)]
+
+
+@pytest.mark.parametrize(
+    ("env", "repo_rel_dir"),
+    [("dev", f"{ENVS_DIR}/prod"), ("prod", f"{ENVS_DIR}/dev"), ("dev", ""), ("dev", f"{ENVS_DIR}/dev/x")],
+)
+def test_padc_run_rejects_wrong_dir(padc_vm: PadcVm, env: str, repo_rel_dir: str) -> None:
+    """A project directory of another environment exits 2 before sudo runs."""
+    result = run_padc_run(padc_vm, env, "plan", repo_rel_dir)
+    assert result.returncode == 2
+    assert b"does not match" in result.stderr
+    assert not padc_vm.log.exists()
+
+
+def test_padc_run_rejects_unknown_env(padc_vm: PadcVm) -> None:
+    """An environment other than dev, stage or prod exits 2."""
+    result = run_padc_run(padc_vm, "qa", "plan")
+    assert result.returncode == 2
+    assert b"environment must be" in result.stderr
+
+
+def test_padc_run_tar_has_no_git(padc_vm: PadcVm) -> None:
+    """The unpacked pad-c has no .git, .terraform or plan file."""
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert log_values(padc_vm, "excluded")
+    assert all(v == "" for v in log_values(padc_vm, "excluded"))
+
+
+def test_padc_run_tars_symlink_as_link(padc_vm: PadcVm, tmp_path: Path) -> None:
+    """A symlink in pad-c arrives as a link, so its target is never sent."""
+    pem = tmp_path / "app.pem"
+    pem.write_text("PEM-SECRET\n")
+    (padc_vm.checkout / PAD_C_DIR / "leak").symlink_to(pem)
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert log_values(padc_vm, "links")
+    assert all(v == "../../leak " for v in log_values(padc_vm, "links"))
+    assert "PEM-SECRET" not in padc_vm.log.read_text()
+
+
+def test_padc_tofu_loads_own_account(padc_vm: PadcVm) -> None:
+    """A plan reads plan.secrets only, even when apply.secrets would fail."""
+    with (padc_vm.etc / "dev/apply.secrets").open("a") as secrets:
+        secrets.write("exit 99\n")
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert set(log_values(padc_vm, "client")) == {"plan-id"}
+    assert set(log_values(padc_vm, "aws")) == {"plan-s3"}
+    assert set(log_values(padc_vm, "apply_client")) == {""}
+
+
+def test_padc_tofu_drops_caller_env(padc_vm: PadcVm) -> None:
+    """A variable of the caller does not reach tofu."""
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert set(log_values(padc_vm, "caller_env")) == {""}
+    assert "atlantis-only" not in padc_vm.log.read_text()
+
+
+def test_padc_tofu_dirs_in_own_home(padc_vm: PadcVm) -> None:
+    """Data and plugin cache lie in the own home, and the work directory goes."""
+    own_home = padc_vm.home / "dev-plan"
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert all(v.startswith(f"{own_home}/") for v in log_values(padc_vm, "data_dir"))
+    assert set(log_values(padc_vm, "plugin_cache")) == {str(own_home / "plugin-cache")}
+    assert [p.name for p in own_home.iterdir()] == ["plugin-cache"]
+
+
+def test_padc_plan_round_trip(padc_vm: PadcVm) -> None:
+    """The plan file goes back to PLANFILE and on to apply as padc-dev-apply."""
+    plan = run_padc_run(padc_vm, "dev", "plan")
+    assert plan.returncode == 0, plan.stderr
+    assert plan_file(padc_vm).read_bytes() == PLAN_BYTES
+    apply = run_padc_run(padc_vm, "dev", "apply")
+    assert apply.returncode == 0, apply.stderr
+    assert log_values(padc_vm, "user") == ["padc-dev-plan", "padc-dev-apply"]
+    assert log_values(padc_vm, "sha256") == [hashlib.sha256(PLAN_BYTES).hexdigest()]
+
+
+def test_padc_run_writes_summary_only(padc_vm: PadcVm) -> None:
+    """padc-summary.txt holds only the summary line of show."""
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert (project_dir(padc_vm, "dev") / "padc-summary.txt").read_text() == f"{SUMMARY}\n"
+
+
+def test_padc_run_summary_empty_ok(padc_vm: PadcVm) -> None:
+    """A plan without a summary line still passes, with an empty summary."""
+    replace_sudo(padc_vm, "#!/bin/sh\ncat > /dev/null\nprintf PLAN\necho 'Changes to Outputs:' >&2\n")
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert (project_dir(padc_vm, "dev") / "padc-summary.txt").read_text() == ""
+    assert plan_file(padc_vm).is_file()
+
+
+def test_padc_run_hostile_output(padc_vm: PadcVm, tmp_path: Path) -> None:
+    """Hostile output gives only PLANFILE and whitelisted summary lines."""
+    replace_sudo(padc_vm, HOSTILE_SUDO)
+    before = set(padc_vm.checkout.rglob("*"))
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    summary = project_dir(padc_vm, "dev") / "padc-summary.txt"
+    assert set(padc_vm.checkout.rglob("*")) == before | {plan_file(padc_vm), summary}
+    assert plan_file(padc_vm).read_bytes() == b"\x00evil ../../escape /tmp/x"
+    assert summary.read_text() == "No changes. Your infrastructure matches the configuration.\n"
+    hostile_sudo = padc_vm.run.parent / "sudo"
+    leaking = [p for p in tmp_path.rglob("*") if p.is_file() and p != hostile_sudo and b"leak" in p.read_bytes()]
+    assert leaking == []
+    assert b"leak" not in result.stdout + result.stderr
+
+
+def test_padc_run_rejects_oversized_plan(padc_vm: PadcVm) -> None:
+    """A plan above the size limit fails and leaves no PLANFILE."""
+    replace_sudo(padc_vm, "#!/bin/sh\ncat > /dev/null\nhead -c 2000 /dev/zero\n")
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode != 0
+    assert not plan_file(padc_vm).exists()
+
+
+def test_padc_run_fails_on_tofu_error(padc_vm: PadcVm) -> None:
+    """A failed tofu with output fails and removes the old PLANFILE."""
+    plan_file(padc_vm).write_bytes(b"old plan")
+    replace_sudo(padc_vm, "#!/bin/sh\ncat > /dev/null\nprintf 0123456789\nexit 1\n")
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode != 0
+    assert not plan_file(padc_vm).exists()
+    assert not plan_file(padc_vm).is_symlink()
+
+
+def test_padc_run_ignores_planted_symlink(padc_vm: PadcVm, tmp_path: Path) -> None:
+    """Planted links at the summary and PLANFILE are replaced, not written through."""
+    summary = project_dir(padc_vm, "dev") / "padc-summary.txt"
+    targets = {summary: tmp_path / "summary-target", plan_file(padc_vm): tmp_path / "plan-target"}
+    for link, target in targets.items():
+        target.write_text("keep\n")
+        link.symlink_to(target)
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert all(t.read_text() == "keep\n" for t in targets.values())
+    assert all(link.is_file() and not link.is_symlink() for link in targets)
+
+
+def test_padc_run_apply_rejects_link(padc_vm: PadcVm, tmp_path: Path) -> None:
+    """Apply on a PLANFILE that is a symlink fails before sudo runs."""
+    target = tmp_path / "plan-target"
+    target.write_bytes(PLAN_BYTES)
+    plan_file(padc_vm).symlink_to(target)
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode != 0
+    assert not padc_vm.log.exists()
+
+
+def test_padc_run_leaves_no_temp(padc_vm: PadcVm) -> None:
+    """TMPDIR is empty after a plan and after a failed plan."""
+    tmpdir = padc_vm.run.parent / "tmp"
+    assert run_padc_run(padc_vm, "dev", "plan").returncode == 0
+    assert list(tmpdir.iterdir()) == []
+    replace_sudo(padc_vm, "#!/bin/sh\ncat > /dev/null\nexit 1\n")
+    assert run_padc_run(padc_vm, "dev", "plan").returncode != 0
+    assert list(tmpdir.iterdir()) == []

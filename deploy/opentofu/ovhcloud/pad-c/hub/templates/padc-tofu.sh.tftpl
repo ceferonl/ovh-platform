@@ -1,50 +1,72 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# Runs tofu for one environment with the keys of one account. Atlantis calls it as
-# padc-tofu <env> <ACCOUNT> <tofu arguments>, in the project directory.
+# Runs tofu for one environment with the keys of one account, as the user
+# padc-<env>-<account>. padc-run calls it through sudo as
+# padc-tofu <env> <plan|apply>, with a tar of pad-c on stdin. At plan it writes
+# only the plan file to stdout and all other output to stderr.
 set -eu
 umask 077
-if [ "$#" -lt 3 ]; then
-  echo "usage: padc-tofu <dev|stage|prod> <PLAN|APPLY> <tofu arguments>" >&2
+if [ "$#" -ne 2 ]; then
+  echo "usage: padc-tofu <dev|stage|prod> <plan|apply>" >&2
   exit 2
 fi
 env="$1"
 account="$2"
-shift 2
 case "$env" in
   dev|stage|prod) ;;
   *) echo "padc-tofu: environment must be dev, stage or prod" >&2; exit 2 ;;
 esac
 case "$account" in
-  PLAN|APPLY) ;;
-  *) echo "padc-tofu: account must be PLAN or APPLY" >&2; exit 2 ;;
+  plan|apply) ;;
+  *) echo "padc-tofu: account must be plan or apply" >&2; exit 2 ;;
 esac
-if [ "$${REPO_REL_DIR:-}" != "deploy/opentofu/ovhcloud/pad-c/envs/$env" ]; then
-  echo "padc-tofu: project directory does not match environment $env" >&2
+home="${home_dir}/$env-$account"
+secrets="${etc_dir}/$env/$account.secrets"
+backend="${etc_dir}/$env/backend.hcl"
+work=$(mktemp -d "$home/run.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+tar -xf - -C "$work" --no-same-owner --no-same-permissions
+project="$work/deploy/opentofu/ovhcloud/pad-c/envs/$env"
+if [ ! -d "$project" ]; then
+  echo "padc-tofu: the input has no project directory for $env" >&2
   exit 2
 fi
-secrets="${env_dir}/$env.secrets"
-backend="${env_dir}/$env-backend.hcl"
 set -a
 . "$secrets"
 set +a
+export OVH_ENDPOINT=ovh-eu
 case "$account" in
-  PLAN)
-    key_id="$${OVH_PLAN_CLIENT_ID:?OVH_PLAN_CLIENT_ID missing in $secrets}"
-    key_secret="$${OVH_PLAN_CLIENT_SECRET:?OVH_PLAN_CLIENT_SECRET missing in $secrets}"
-    s3_id="$${PADC_PLAN_S3_ACCESS_KEY_ID:?PADC_PLAN_S3_ACCESS_KEY_ID missing in $secrets}"
-    s3_secret="$${PADC_PLAN_S3_SECRET_ACCESS_KEY:?PADC_PLAN_S3_SECRET_ACCESS_KEY missing in $secrets}"
+  plan)
+    export OVH_CLIENT_ID="$${OVH_PLAN_CLIENT_ID:?OVH_PLAN_CLIENT_ID missing in $secrets}"
+    export OVH_CLIENT_SECRET="$${OVH_PLAN_CLIENT_SECRET:?OVH_PLAN_CLIENT_SECRET missing in $secrets}"
+    export AWS_ACCESS_KEY_ID="$${PADC_PLAN_S3_ACCESS_KEY_ID:?PADC_PLAN_S3_ACCESS_KEY_ID missing in $secrets}"
+    export AWS_SECRET_ACCESS_KEY="$${PADC_PLAN_S3_SECRET_ACCESS_KEY:?PADC_PLAN_S3_SECRET_ACCESS_KEY missing in $secrets}"
     ;;
-  APPLY)
-    key_id="$${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets}"
-    key_secret="$${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets}"
-    s3_id="$${PADC_APPLY_S3_ACCESS_KEY_ID:?PADC_APPLY_S3_ACCESS_KEY_ID missing in $secrets}"
-    s3_secret="$${PADC_APPLY_S3_SECRET_ACCESS_KEY:?PADC_APPLY_S3_SECRET_ACCESS_KEY missing in $secrets}"
+  apply)
+    export OVH_CLIENT_ID="$${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets}"
+    export OVH_CLIENT_SECRET="$${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets}"
+    export AWS_ACCESS_KEY_ID="$${PADC_APPLY_S3_ACCESS_KEY_ID:?PADC_APPLY_S3_ACCESS_KEY_ID missing in $secrets}"
+    export AWS_SECRET_ACCESS_KEY="$${PADC_APPLY_S3_SECRET_ACCESS_KEY:?PADC_APPLY_S3_SECRET_ACCESS_KEY missing in $secrets}"
     ;;
 esac
-export OVH_ENDPOINT=ovh-eu
-export OVH_CLIENT_ID="$key_id" OVH_CLIENT_SECRET="$key_secret"
-export AWS_ACCESS_KEY_ID="$s3_id" AWS_SECRET_ACCESS_KEY="$s3_secret"
 unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
+export TF_DATA_DIR="$work/.tfdata" TF_PLUGIN_CACHE_DIR="$home/plugin-cache" TF_IN_AUTOMATION=1
+mkdir -p "$TF_PLUGIN_CACHE_DIR"
+cd "$project"
+# No exec: the EXIT trap must remove the work directory.
 ${tofu_bin} init -input=false -backend-config="$backend" >&2
-exec ${tofu_bin} "$@"
+case "$account" in
+  plan)
+    ${tofu_bin} plan -input=false -no-color -lock-timeout=60s -out "$work/padc.plan" >&2
+    ${tofu_bin} show -no-color "$work/padc.plan" >&2
+    cat "$work/padc.plan"
+    ;;
+  apply)
+    if [ ! -f "$work/padc.plan" ] || [ -L "$work/padc.plan" ]; then
+      echo "padc-tofu: the input has no plan file" >&2
+      exit 2
+    fi
+    ${tofu_bin} apply -input=false -no-color "$work/padc.plan" >&2
+    ;;
+esac

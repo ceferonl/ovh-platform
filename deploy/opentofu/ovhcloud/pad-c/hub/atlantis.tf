@@ -83,6 +83,10 @@ locals {
     app_key        = "/etc/atlantis/github-app.pem"
     authz          = "/usr/local/bin/atlantis-authz"
     padc_tofu      = "/usr/local/bin/padc-tofu"
+    padc_run       = "/usr/local/bin/padc-run"
+    padc_etc       = "/etc/padc"
+    padc_home      = "/var/lib/padc"
+    sudo           = "/usr/bin/sudo"
     tofu           = "/usr/local/bin/tofu"
     data_dir       = "/var/lib/atlantis"
     env_dir        = "/etc/atlantis/env"
@@ -94,9 +98,19 @@ locals {
     traefik_acme   = "/var/lib/traefik/acme.json"
   }
 
+  # Upper limit on the plan file that padc-run takes back from padc-tofu: 32 MiB.
+  atlantis_plan_max_bytes = 33554432
+
   atlantis_padc_tofu = templatefile("${path.module}/templates/padc-tofu.sh.tftpl", {
-    env_dir  = local.atlantis_vm_paths.env_dir
+    etc_dir  = local.atlantis_vm_paths.padc_etc
+    home_dir = local.atlantis_vm_paths.padc_home
     tofu_bin = local.atlantis_vm_paths.tofu
+  })
+
+  atlantis_padc_run = templatefile("${path.module}/templates/padc-run.sh.tftpl", {
+    sudo_bin       = local.atlantis_vm_paths.sudo
+    padc_tofu      = local.atlantis_vm_paths.padc_tofu
+    plan_max_bytes = local.atlantis_plan_max_bytes
   })
 
   atlantis_traefik_static = {
@@ -116,6 +130,7 @@ locals {
   atlantis_install_commands = [
     "sudo install -m 0755 -o root -g root /tmp/atlantis-authz ${local.atlantis_vm_paths.authz}",
     "sudo install -m 0755 -o root -g root /tmp/padc-tofu ${local.atlantis_vm_paths.padc_tofu}",
+    "sudo install -m 0755 -o root -g root /tmp/padc-run ${local.atlantis_vm_paths.padc_run}",
     "sudo install -m 0600 -o atlantis -g atlantis /tmp/github-app.pem ${local.atlantis_vm_paths.app_key}",
     "sudo install -m 0600 -o atlantis -g atlantis /tmp/atlantis.env ${local.atlantis_vm_paths.atlantis_env}",
     "sudo install -m 0600 -o root -g root /tmp/traefik.env ${local.atlantis_vm_paths.traefik_env}",
@@ -123,7 +138,7 @@ locals {
     "sudo install -m 0640 -o root -g atlantis /tmp/atlantis-repos.yaml ${local.atlantis_vm_paths.repos_config}",
     "sudo install -m 0640 -o root -g traefik /tmp/traefik.yaml ${local.atlantis_vm_paths.traefik_static}",
     "sudo install -m 0640 -o root -g traefik /tmp/traefik-routes.yaml ${local.atlantis_vm_paths.traefik_routes}",
-    "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml",
+    "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/padc-run /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml",
   ]
 
   atlantis_server_config = {
@@ -304,6 +319,7 @@ resource "terraform_data" "atlantis_files" {
     local.atlantis_repos_config[each.key],
     local.atlantis_authz[each.key],
     local.atlantis_padc_tofu,
+    local.atlantis_padc_run,
     local.atlantis_traefik_static[each.key],
     local.atlantis_traefik_routes[each.key],
     join("\n", local.atlantis_install_commands),
@@ -339,6 +355,11 @@ resource "terraform_data" "atlantis_files" {
   provisioner "file" {
     content     = local.atlantis_padc_tofu
     destination = "/tmp/padc-tofu"
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_padc_run
+    destination = "/tmp/padc-run"
   }
 
   provisioner "file" {

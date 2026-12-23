@@ -1,0 +1,73 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Runs as atlantis and reads no secret. Atlantis calls it as
+# padc-run <env> <plan|apply> in the project directory, with DIR, REPO_REL_DIR
+# and PLANFILE set. It sends a tar of pad-c through sudo to padc-tofu as the
+# user padc-<env>-<account>. Everything that comes back is output of PR code:
+# at plan it keeps only the plan bytes, within a size limit, and the summary
+# lines that match a fixed pattern.
+set -eu
+umask 077
+if [ "$#" -ne 2 ]; then
+  echo "usage: padc-run <dev|stage|prod> <plan|apply>" >&2
+  exit 2
+fi
+env="$1"
+account="$2"
+case "$env" in
+  dev|stage|prod) ;;
+  *) echo "padc-run: environment must be dev, stage or prod" >&2; exit 2 ;;
+esac
+case "$account" in
+  plan|apply) ;;
+  *) echo "padc-run: account must be plan or apply" >&2; exit 2 ;;
+esac
+expected="deploy/opentofu/ovhcloud/pad-c/envs/$env"
+if [ "$${REPO_REL_DIR:-}" != "$expected" ]; then
+  echo "padc-run: project directory does not match environment $env" >&2
+  exit 2
+fi
+case "$${DIR:-}" in
+  */"$expected") ;;
+  *) echo "padc-run: DIR does not end in $expected" >&2; exit 2 ;;
+esac
+case "$${PLANFILE:-}" in
+  "$DIR"/*/*) echo "padc-run: PLANFILE is not a plan file in DIR" >&2; exit 2 ;;
+  "$DIR"/*.tfplan) ;;
+  *) echo "padc-run: PLANFILE is not a plan file in DIR" >&2; exit 2 ;;
+esac
+root="$${DIR%/"$expected"}"
+summary="$DIR/padc-summary.txt"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+if [ "$account" = apply ]; then
+  if [ ! -f "$PLANFILE" ] || [ -L "$PLANFILE" ]; then
+    echo "padc-run: PLANFILE is not a regular file" >&2
+    exit 2
+  fi
+  cp "$PLANFILE" "$tmp/padc.plan"
+  tar -cf "$tmp/src.tar" --exclude=.git --exclude=.terraform --exclude='*.tfplan' --exclude=padc-summary.txt \
+    -C "$root" deploy/opentofu/ovhcloud/pad-c -C "$tmp" padc.plan
+  if ! "${sudo_bin}" -n -u "padc-$env-apply" "${padc_tofu}" "$env" apply < "$tmp/src.tar" > /dev/null 2> "$tmp/err"; then
+    echo "padc-run: apply of $env failed" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+tar -cf "$tmp/src.tar" --exclude=.git --exclude=.terraform --exclude='*.tfplan' --exclude=padc-summary.txt \
+  -C "$root" deploy/opentofu/ovhcloud/pad-c
+rm -f "$PLANFILE" "$summary"
+{ rc=0; "${sudo_bin}" -n -u "padc-$env-plan" "${padc_tofu}" "$env" plan < "$tmp/src.tar" 2> "$tmp/err" || rc=$?; echo "$rc" > "$tmp/rc"; } | head -c $((${plan_max_bytes} + 1)) > "$tmp/plan"
+rc=$(cat "$tmp/rc")
+size=$(wc -c < "$tmp/plan")
+if [ "$rc" != 0 ] || [ "$size" -eq 0 ] || [ "$size" -gt ${plan_max_bytes} ]; then
+  echo "padc-run: plan of $env failed (rc $rc)" >&2
+  exit 1
+fi
+# noclobber: a path that appeared after the rm is never written through.
+set -C
+cat "$tmp/plan" > "$PLANFILE"
+grep -E '^(Plan: ([0-9]+ to import, )?[0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy(, [0-9]+ to forget)?\.|No changes\. Your infrastructure matches the configuration\.)$' "$tmp/err" | tail -n 1 > "$summary"
