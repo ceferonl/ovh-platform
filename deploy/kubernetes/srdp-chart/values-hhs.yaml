@@ -3,6 +3,8 @@ api:
   image:
     repository: srdp-hhs-api
     hhs: true
+  oeapi:
+    enabled: true
 hrSource:
   enabled: true
 # Helm replaces a list, so this repeats the cbs-example item of values.yaml before hhs-hr.

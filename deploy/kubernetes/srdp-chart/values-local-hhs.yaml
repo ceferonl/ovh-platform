@@ -2,6 +2,10 @@
 hrSource:
   image:
     pullPolicy: Never
+api:
+  oeapi:
+    caConfigMap: srdp-hhs-oeapi-ca
+    authHostAliases: true
 dagster:
   dagster-user-deployments:
     deployments:

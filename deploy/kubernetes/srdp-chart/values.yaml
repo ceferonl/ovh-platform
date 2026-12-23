@@ -743,6 +743,14 @@ api:
   image:
     repository: srdp-api
     pullPolicy: IfNotPresent
+  # OEAPI settings of the HHs API (#130). values-hhs.yaml turns them on.
+  oeapi:
+    # Adds the HHS_OEAPI_* and ODS_PG_* env. The project ID comes from ConfigMap srdp-hhs-oeapi.
+    enabled: false
+    # A ConfigMap with key ca.pem that the API trusts for auth.<domain>. Empty uses the system CAs.
+    caConfigMap: ""
+    # Copies oauth2-proxy.hostAliases, for kind where auth.<domain> is reachable only through Traefik.
+    authHostAliases: false
 
 # DuckDB UI, reverse-proxied through Traefik (see services/duckdb-ui and
 # projects/cbs-example/README.md for why it needs the internal route below)

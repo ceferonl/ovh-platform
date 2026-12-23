@@ -17,6 +17,10 @@ spec:
     spec:
       {{- include "srdp.imagePullSecrets" . | nindent 6 }}
       {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      {{- if and .Values.api.oeapi.enabled .Values.api.oeapi.authHostAliases }}
+      hostAliases:
+        {{- index .Values "oauth2-proxy" "hostAliases" | toYaml | nindent 8 }}
+      {{- end }}
       initContainers:
         {{- include "srdp.waitForDucklakeDb" . | nindent 8 }}
         {{- include "srdp.waitForDucklakeBucket" "srdp-ducklake-s3-reader" | nindent 8 }}
@@ -35,8 +39,44 @@ spec:
               value: "http://{{ .Release.Name }}-dagster-webserver.{{ .Release.Namespace }}.svc.cluster.local:80/graphql"
             - name: DAGSTER_REPOSITORY_LOCATION
               value: {{ (index (index .Values.dagster "dagster-user-deployments" "deployments") 0).name | quote }}
+            {{- if .Values.api.oeapi.enabled }}
+            - name: HHS_OEAPI_ISSUER
+              value: {{ printf "https://auth.%s" .Values.global.domain | quote }}
+            - name: HHS_OEAPI_JWKS_URL
+              value: {{ printf "https://auth.%s/oauth/v2/keys" .Values.global.domain | quote }}
+            - name: HHS_OEAPI_PROJECT_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: srdp-hhs-oeapi
+                  key: project-id
+            {{- if .Values.api.oeapi.caConfigMap }}
+            - name: HHS_OEAPI_CA_BUNDLE
+              value: /etc/hhs-oeapi-ca/ca.pem
+            {{- end }}
+            - name: ODS_PG_HOST
+              value: {{ .Values.global.postgresqlHost | quote }}
+            - name: ODS_PG_DB
+              value: ods
+            - name: ODS_PG_USER
+              value: ods_reader
+            - name: ODS_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-ods-pg-reader
+                  key: password
+            {{- end }}
           {{- include "srdp.ducklakeVolumeMounts" . | nindent 10 }}
+          {{- if and .Values.api.oeapi.enabled .Values.api.oeapi.caConfigMap }}
+            - name: hhs-oeapi-ca
+              mountPath: /etc/hhs-oeapi-ca
+              readOnly: true
+          {{- end }}
       {{- include "srdp.ducklakeVolumes" . | nindent 6 }}
+      {{- if and .Values.api.oeapi.enabled .Values.api.oeapi.caConfigMap }}
+        - name: hhs-oeapi-ca
+          configMap:
+            name: {{ .Values.api.oeapi.caConfigMap | quote }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

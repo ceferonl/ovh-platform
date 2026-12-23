@@ -1545,3 +1545,43 @@ def test_hhs_hr_security_matches_cbs_example(files: tuple[str, ...]) -> None:
     assert hhs["securityContext"] == cbs["securityContext"]
     assert hhs["containers"][0]["securityContext"] == cbs["containers"][0]["securityContext"]
     assert hhs["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True
+
+
+def test_oeapi_env_is_off_by_default(local: list[Manifest]) -> None:
+    """Without the HHs layer the API has no OEAPI or ODS settings."""
+    container = find(local, "Deployment", "api")["spec"]["template"]["spec"]["containers"][0]
+    names = {e["name"] for e in container["env"]}
+    assert not {n for n in names if n.startswith(("HHS_OEAPI_", "ODS_PG_"))}
+
+
+def test_oeapi_env_with_hhs_layer() -> None:
+    """The HHs API validates tokens of auth.<domain> and reads the ODS as reader."""
+    spec = find(render(*HHS), "Deployment", "api")["spec"]["template"]["spec"]
+    env = {e["name"]: e for e in spec["containers"][0]["env"]}
+    assert env["HHS_OEAPI_ISSUER"]["value"] == "https://auth.srdp.localhost"
+    assert env["HHS_OEAPI_JWKS_URL"]["value"] == "https://auth.srdp.localhost/oauth/v2/keys"
+    project_id = env["HHS_OEAPI_PROJECT_ID"]["valueFrom"]["configMapKeyRef"]
+    assert project_id == {"name": "srdp-hhs-oeapi", "key": "project-id"}
+    assert env["ODS_PG_USER"]["value"] == "ods_reader"
+    assert env["ODS_PG_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "srdp-ods-pg-reader"
+    assert "HHS_OEAPI_CA_BUNDLE" not in env
+    assert "hostAliases" not in spec
+
+
+def test_oeapi_kind_trusts_local_issuer() -> None:
+    """On kind the API gets the mkcert CA and reaches auth.<domain> through Traefik."""
+    spec = find(render(*LOCAL_HHS), "Deployment", "api")["spec"]["template"]["spec"]
+    env = {e["name"]: e for e in spec["containers"][0]["env"]}
+    assert env["HHS_OEAPI_CA_BUNDLE"]["value"] == "/etc/hhs-oeapi-ca/ca.pem"
+    assert {"name": "hhs-oeapi-ca", "configMap": {"name": "srdp-hhs-oeapi-ca"}} in spec["volumes"]
+    mounts = spec["containers"][0]["volumeMounts"]
+    assert {"name": "hhs-oeapi-ca", "mountPath": "/etc/hhs-oeapi-ca", "readOnly": True} in mounts
+    assert spec["hostAliases"][0]["hostnames"] == ["auth.srdp.localhost"]
+
+
+def test_oeapi_route_is_behind_login() -> None:
+    """The API route uses srdp-traefik and the login middlewares with the HHs layer."""
+    ingress = find(render(*HHS), "Ingress", "api-ingress")
+    assert ingress["spec"]["ingressClassName"] == "srdp-traefik"
+    middlewares = ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
+    assert middlewares == "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth-token@kubernetescrd"
