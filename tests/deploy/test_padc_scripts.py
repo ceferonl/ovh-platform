@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -35,6 +36,7 @@ SUMMARY = "Plan: 1 to add, 0 to change, 0 to destroy."
 PLAN_MAX_BYTES = 1024
 
 # The fake tofu logs one key=value line per item, so a test can read each call.
+# Its init starts a daemon, and it fails while the file @FAIL@ exists.
 FAKE_TOFU = r"""#!/bin/sh
 log=@LOG@
 {
@@ -44,13 +46,23 @@ log=@LOG@
   echo "aws=${AWS_ACCESS_KEY_ID:-}"
   echo "plan_client=${OVH_PLAN_CLIENT_ID:-}"
   echo "apply_client=${OVH_APPLY_CLIENT_ID:-}"
+  echo "home=${HOME:-}"
   echo "data_dir=${TF_DATA_DIR:-}"
   echo "plugin_cache=${TF_PLUGIN_CACHE_DIR:-}"
+  echo "cli_config=${TF_CLI_CONFIG_FILE:-}"
   echo "caller_env=${LEAK:-}"
   echo "excluded=$(find ../.. -name .git -o -name .terraform -o -name '*.tfplan' | tr '\n' ' ')"
   echo "links=$(find ../.. -type l | tr '\n' ' ')"
+  echo "link_target=$(readlink ../../pem-link || true)"
 } >> "$log"
+if [ -e @FAIL@ ]; then
+  exit 1
+fi
 case "$1" in
+  init)
+    sleep 300 < /dev/null > /dev/null 2>&1 &
+    echo "daemon=$!" >> "$log"
+    ;;
   plan)
     while [ "$#" -gt 0 ]; do
       if [ "$1" = -out ]; then printf 'PLAN\000\377bytes' > "$2"; fi
@@ -65,6 +77,11 @@ case "$1" in
 esac
 """
 
+# padc-tofu runs kill -KILL -1, which would hit every process of the test user. The
+# fake sudo therefore runs it under a PID 1 in new user and PID namespaces, and refuses
+# to run it when it is not PID 1. After padc-tofu it logs the state of the daemon.
+UNSHARE = ("unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc")
+
 # The fake sudo checks -n -u <user>, logs the user and resets the environment like env_reset.
 FAKE_SUDO = r"""#!/bin/sh
 if [ "$1" != -n ] || [ "$2" != -u ]; then
@@ -73,7 +90,20 @@ if [ "$1" != -n ] || [ "$2" != -u ]; then
 fi
 echo "user=$3" >> @LOG@
 shift 3
-exec env -i PATH=/usr/bin:/bin "$@"
+exec @UNSHARE@ /bin/sh -c '
+[ "$$" -eq 1 ] || exit 98
+rc=0
+env -i PATH=/usr/bin:/bin "$@" || rc=$?
+daemon=$(sed -n "s/^daemon=//p" @LOG@ | tail -n 1)
+if [ -n "$daemon" ]; then
+  state=gone
+  if [ -r "/proc/$daemon/stat" ]; then
+    read -r _ _ state _ < "/proc/$daemon/stat" || state=gone
+  fi
+  echo "daemon_state=$state" >> @LOG@
+fi
+exit "$rc"
+' fake-sudo "$@"
 """
 
 HOSTILE_SUDO = r"""#!/bin/sh
@@ -94,6 +124,25 @@ class PadcVm(NamedTuple):
     etc: Path
     home: Path
     log: Path
+    tofu_fails: Path
+
+
+@pytest.fixture(scope="module")
+def pid_namespace() -> None:
+    """Skip without unprivileged user and PID namespaces, and fail in CI."""
+    unshare = shutil.which(UNSHARE[0])
+    # Fixed argv, no shell string: the arguments are constants of this module.
+    usable = (
+        unshare is not None
+        and subprocess.run(  # noqa: S603
+            [unshare, *UNSHARE[1:], "/bin/sh", "-c", '[ "$$" -eq 1 ]'], capture_output=True, check=False
+        ).returncode
+        == 0
+    )
+    if not usable:
+        if os.environ.get("CI"):
+            pytest.fail("padc-tofu needs unprivileged user and PID namespaces in CI")
+        pytest.skip("needs unprivileged user and PID namespaces")
 
 
 def render_template(template: Path, variables: dict[str, object]) -> str:
@@ -128,7 +177,7 @@ def replace_sudo(vm: PadcVm, text: str) -> None:
 
 
 @pytest.fixture
-def padc_vm(tmp_path: Path) -> PadcVm:
+def padc_vm(tmp_path: Path, pid_namespace: None) -> PadcVm:
     """Build a fake VM with a checkout, secrets, homes, a fake tofu and a fake sudo."""
     checkout = tmp_path / "checkout"
     for name in (
@@ -161,8 +210,9 @@ def padc_vm(tmp_path: Path) -> PadcVm:
     (tmp_path / "tmp").mkdir()
 
     log = tmp_path / "log"
-    write_script(tmp_path / "tofu", FAKE_TOFU.replace("@LOG@", str(log)))
-    write_script(tmp_path / "sudo", FAKE_SUDO.replace("@LOG@", str(log)))
+    tofu_fails = tmp_path / "tofu-fails"
+    write_script(tmp_path / "tofu", FAKE_TOFU.replace("@LOG@", str(log)).replace("@FAIL@", str(tofu_fails)))
+    write_script(tmp_path / "sudo", FAKE_SUDO.replace("@LOG@", str(log)).replace("@UNSHARE@", " ".join(UNSHARE)))
     padc_tofu = tmp_path / "padc-tofu"
     write_script(
         padc_tofu,
@@ -178,7 +228,7 @@ def padc_vm(tmp_path: Path) -> PadcVm:
             {"sudo_bin": str(tmp_path / "sudo"), "padc_tofu": str(padc_tofu), "plan_max_bytes": PLAN_MAX_BYTES},
         )
     )
-    return PadcVm(run=run, checkout=checkout, etc=etc, home=home, log=log)
+    return PadcVm(run=run, checkout=checkout, etc=etc, home=home, log=log, tofu_fails=tofu_fails)
 
 
 def project_dir(vm: PadcVm, env: str) -> Path:
@@ -250,12 +300,12 @@ def test_padc_run_tars_symlink_as_link(padc_vm: PadcVm, tmp_path: Path) -> None:
     """A symlink in pad-c arrives as a link, so its target is never sent."""
     pem = tmp_path / "app.pem"
     pem.write_text("PEM-SECRET\n")
-    (padc_vm.checkout / PAD_C_DIR / "leak").symlink_to(pem)
+    (padc_vm.checkout / PAD_C_DIR / "pem-link").symlink_to(pem)
     result = run_padc_run(padc_vm, "dev", "plan")
     assert result.returncode == 0, result.stderr
     assert log_values(padc_vm, "links")
-    assert all(v == "../../leak " for v in log_values(padc_vm, "links"))
-    assert "PEM-SECRET" not in padc_vm.log.read_text()
+    assert all(v == "../../pem-link " for v in log_values(padc_vm, "links"))
+    assert set(log_values(padc_vm, "link_target")) == {str(pem)}
 
 
 def test_padc_tofu_loads_own_account(padc_vm: PadcVm) -> None:
@@ -278,13 +328,72 @@ def test_padc_tofu_drops_caller_env(padc_vm: PadcVm) -> None:
 
 
 def test_padc_tofu_dirs_in_own_home(padc_vm: PadcVm) -> None:
-    """Data and plugin cache lie in the own home, and the work directory goes."""
+    """HOME, data and plugin cache lie in the run directory, which then goes."""
     own_home = padc_vm.home / "dev-plan"
     result = run_padc_run(padc_vm, "dev", "plan")
     assert result.returncode == 0, result.stderr
-    assert all(v.startswith(f"{own_home}/") for v in log_values(padc_vm, "data_dir"))
-    assert set(log_values(padc_vm, "plugin_cache")) == {str(own_home / "plugin-cache")}
-    assert [p.name for p in own_home.iterdir()] == ["plugin-cache"]
+    homes = set(log_values(padc_vm, "home"))
+    assert len(homes) == 1
+    work = Path(homes.pop())
+    assert work.parent == own_home
+    assert work.name.startswith("run.")
+    assert set(log_values(padc_vm, "data_dir")) == {str(work / ".tfdata")}
+    assert set(log_values(padc_vm, "plugin_cache")) == {str(work / ".plugins")}
+    assert list(own_home.iterdir()) == []
+
+
+def test_padc_tofu_reads_no_cli_config(padc_vm: PadcVm) -> None:
+    """Every tofu call gets TF_CLI_CONFIG_FILE=/dev/null."""
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert set(log_values(padc_vm, "cli_config")) == {"/dev/null"}
+
+
+def test_padc_tofu_kills_daemon(padc_vm: PadcVm) -> None:
+    """A process that tofu leaves running is dead when padc-tofu ends."""
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    states = log_values(padc_vm, "daemon_state")
+    assert states
+    assert set(states) <= {"Z", "gone"}
+
+
+def test_padc_tofu_cleans_after_failure(padc_vm: PadcVm) -> None:
+    """A failing tofu still leaves no work directory in the own home."""
+    padc_vm.tofu_fails.touch()
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert b"plan of dev failed (rc 1)" in result.stderr
+    assert log_values(padc_vm, "args")
+    assert list((padc_vm.home / "dev-plan").iterdir()) == []
+
+
+@pytest.mark.parametrize(("broken", "code"), [("plan.secrets", 3), ("backend.hcl", 4)])
+def test_padc_tofu_exit_code_of_file(padc_vm: PadcVm, broken: str, code: int) -> None:
+    """A missing secrets file exits 3 and a missing backend.hcl 4, before tofu."""
+    (padc_vm.etc / "dev" / broken).unlink()
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 1
+    assert f"padc-run: plan of dev failed (rc {code})".encode() in result.stderr
+    assert log_values(padc_vm, "args") == []
+
+
+def test_padc_tofu_missing_key_exits_3(padc_vm: PadcVm) -> None:
+    """plan.secrets without OVH_PLAN_CLIENT_SECRET exits 3 before tofu."""
+    secrets = padc_vm.etc / "dev/plan.secrets"
+    lines = secrets.read_text().splitlines(keepends=True)
+    secrets.write_text("".join(line for line in lines if not line.startswith("OVH_PLAN_CLIENT_SECRET=")))
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert b"padc-run: plan of dev failed (rc 3)" in result.stderr
+    assert log_values(padc_vm, "args") == []
+
+
+def test_padc_run_apply_failure_shows_rc(padc_vm: PadcVm) -> None:
+    """A failed apply names the exit code of padc-tofu, here 3."""
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    (padc_vm.etc / "dev/apply.secrets").unlink()
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert b"padc-run: apply of dev failed (rc 3)" in result.stderr
 
 
 def test_padc_plan_round_trip(padc_vm: PadcVm) -> None:

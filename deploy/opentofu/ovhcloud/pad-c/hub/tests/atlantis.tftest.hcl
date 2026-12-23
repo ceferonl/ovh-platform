@@ -686,6 +686,20 @@ run "atlantis_padc_run_checks_dir" {
   }
 }
 
+run "atlantis_padc_tofu_kills_leftovers" {
+  command = plan
+
+  assert {
+    condition     = strcontains(split("tar -xf -", local.atlantis_padc_tofu)[0], "\nkill -KILL -1 2>/dev/null || true\n")
+    error_message = "padc-tofu must kill every process of its user before it unpacks the input."
+  }
+
+  assert {
+    condition     = strcontains(local.atlantis_padc_tofu, "\ntrap 'kill -KILL -1 2>/dev/null || true; rm -rf \"$work\"' EXIT\n")
+    error_message = "The EXIT trap of padc-tofu must kill every process of its user and then remove the work directory."
+  }
+}
+
 run "atlantis_no_tofu_outside_padc_run" {
   command = plan
 
@@ -839,6 +853,20 @@ run "atlantis_padc_accounts_per_server" {
     ]))
     error_message = "Each environment must get /etc/padc/<env> for its group and a private home per account."
   }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, s in local.atlantis_servers : [
+        for e in s.envs : [
+          for a in ["plan", "apply"] : [
+            for f in ["cron", "at"] :
+            contains(local.atlantis_padc_setup_commands[k], "grep -qx padc-${e}-${a} /etc/${f}.deny 2>/dev/null || echo padc-${e}-${a} | sudo tee -a /etc/${f}.deny >/dev/null")
+          ]
+        ]
+      ]
+    ]))
+    error_message = "Each padc user must be in /etc/cron.deny and /etc/at.deny, so no job of PR code outlives its run."
+  }
 }
 
 run "atlantis_split_cleans_tmp" {
@@ -867,6 +895,52 @@ run "atlantis_split_cleans_tmp" {
       index(cmds, "sudo /usr/local/sbin/padc-split-secrets /tmp/${split("/", key)[1]}.secrets /tmp/padc-${split("/", key)[1]}") > 0
     ])
     error_message = "The split must run after the trap."
+  }
+}
+
+run "atlantis_files_cleans_tmp" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for k, cmds in local.atlantis_files_commands : alltrue([
+        cmds[0] == "set -eu",
+        startswith(cmds[1], "trap 'sudo rm -f "),
+        endswith(cmds[1], "' EXIT"),
+        cmds[2] == "sudo cloud-init status --wait",
+      ])
+    ])
+    error_message = "The files install must set a trap right after set -eu, before any other command."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, cmds in local.atlantis_files_commands :
+      toset(split(" ", trimsuffix(trimprefix(cmds[1], "trap 'sudo rm -f "), "' EXIT"))) == toset([
+        "/tmp/atlantis-server.yaml",
+        "/tmp/atlantis-repos.yaml",
+        "/tmp/atlantis-authz",
+        "/tmp/padc-tofu",
+        "/tmp/padc-run",
+        "/tmp/padc-split-secrets",
+        "/tmp/padc-sudoers",
+        "/tmp/traefik.yaml",
+        "/tmp/traefik-routes.yaml",
+        "/tmp/traefik.env",
+        "/tmp/github-app.pem",
+        "/tmp/atlantis.env",
+      ])
+    ])
+    error_message = "The trap must remove every file that the files install copies to /tmp."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for l in local.atlantis_install_commands : [
+        for p in regexall("/tmp/[^ ]+", l) : contains(local.atlantis_files_tmp, p)
+      ]
+    ]))
+    error_message = "Each /tmp file that an install line reads must be in the trap."
   }
 }
 

@@ -59,8 +59,10 @@ if [ "$account" = apply ]; then
   cp "$PLANFILE" "$tmp/padc.plan"
   tar -cf "$tmp/src.tar" --exclude=.git --exclude=.terraform --exclude='*.tfplan' --exclude=padc-summary.txt \
     -C "$root" deploy/opentofu/ovhcloud/pad-c -C "$tmp" padc.plan
-  if ! "${sudo_bin}" -n -u "padc-$env-apply" "${padc_tofu}" "$env" apply < "$tmp/src.tar" > /dev/null 2> "$tmp/err"; then
-    echo "padc-run: apply of $env failed" >&2
+  rc=0
+  "${sudo_bin}" -n -u "padc-$env-apply" "${padc_tofu}" "$env" apply < "$tmp/src.tar" > /dev/null 2> "$tmp/err" || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "padc-run: apply of $env failed (rc $rc)" >&2
     exit 1
   fi
   exit 0

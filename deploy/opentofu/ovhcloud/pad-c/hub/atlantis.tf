@@ -134,6 +134,8 @@ locals {
             for a in ["plan", "apply"] : [
               "id -u padc-${e}-${a} >/dev/null 2>&1 || sudo useradd --system --user-group --groups padc-${e} --home-dir ${local.atlantis_vm_paths.padc_home}/${e}-${a} --no-create-home --shell /usr/sbin/nologin padc-${e}-${a}",
               "sudo install -d -m 0700 -o padc-${e}-${a} -g padc-${e}-${a} ${local.atlantis_vm_paths.padc_home}/${e}-${a}",
+              "grep -qx padc-${e}-${a} /etc/cron.deny 2>/dev/null || echo padc-${e}-${a} | sudo tee -a /etc/cron.deny >/dev/null",
+              "grep -qx padc-${e}-${a} /etc/at.deny 2>/dev/null || echo padc-${e}-${a} | sudo tee -a /etc/at.deny >/dev/null",
             ]
           ]),
           ["sudo install -d -m 0750 -o root -g padc-${e} ${local.atlantis_vm_paths.padc_etc}/${e}"],
@@ -155,6 +157,23 @@ locals {
     })
   }
 
+  # Files that atlantis_files copies to /tmp. Its first command sets a trap that
+  # removes them on every outcome.
+  atlantis_files_tmp = [
+    "/tmp/atlantis-server.yaml",
+    "/tmp/atlantis-repos.yaml",
+    "/tmp/atlantis-authz",
+    "/tmp/padc-tofu",
+    "/tmp/padc-run",
+    "/tmp/padc-split-secrets",
+    "/tmp/padc-sudoers",
+    "/tmp/traefik.yaml",
+    "/tmp/traefik-routes.yaml",
+    "/tmp/traefik.env",
+    "/tmp/github-app.pem",
+    "/tmp/atlantis.env",
+  ]
+
   # Install modes and owners of the files that the provisioner copies to /tmp.
   atlantis_install_commands = [
     "sudo install -m 0755 -o root -g root /tmp/atlantis-authz ${local.atlantis_vm_paths.authz}",
@@ -172,8 +191,16 @@ locals {
     "sudo install -m 0440 -o root -g root /tmp/padc-sudoers ${local.atlantis_vm_paths.sudoers}",
     # Older VMs kept the env secrets there, readable by atlantis.
     "sudo rm -rf /etc/atlantis/env",
-    "sudo rm -f /tmp/atlantis-authz /tmp/padc-tofu /tmp/padc-run /tmp/github-app.pem /tmp/atlantis.env /tmp/traefik.env /tmp/atlantis-server.yaml /tmp/atlantis-repos.yaml /tmp/traefik.yaml /tmp/traefik-routes.yaml /tmp/padc-split-secrets /tmp/padc-sudoers",
   ]
+
+  atlantis_files_commands = {
+    for k, s in local.atlantis_servers : k => concat(
+      ["set -eu", "trap 'sudo rm -f ${join(" ", local.atlantis_files_tmp)}' EXIT", "sudo cloud-init status --wait"],
+      local.atlantis_padc_setup_commands[k],
+      local.atlantis_install_commands,
+      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
+    )
+  }
 
   atlantis_server_config = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-server.yaml.tftpl", {
@@ -359,10 +386,9 @@ resource "terraform_data" "atlantis_files" {
     local.atlantis_padc_run,
     local.atlantis_padc_split,
     local.atlantis_padc_sudoers[each.key],
-    join("\n", local.atlantis_padc_setup_commands[each.key]),
+    join("\n", local.atlantis_files_commands[each.key]),
     local.atlantis_traefik_static[each.key],
     local.atlantis_traefik_routes[each.key],
-    join("\n", local.atlantis_install_commands),
     ovh_me_api_oauth2_client.atlantis_dns[each.key].client_id,
     sha256(ovh_me_api_oauth2_client.atlantis_dns[each.key].client_secret),
     try(filesha256(local.atlantis_app_key_files[each.key]), ""),
@@ -438,12 +464,7 @@ resource "terraform_data" "atlantis_files" {
   }
 
   provisioner "remote-exec" {
-    inline = concat(
-      ["set -eu", "sudo cloud-init status --wait"],
-      local.atlantis_padc_setup_commands[each.key],
-      local.atlantis_install_commands,
-      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
-    )
+    inline = local.atlantis_files_commands[each.key]
   }
 }
 

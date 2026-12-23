@@ -4,6 +4,11 @@
 # padc-<env>-<account>. padc-run calls it through sudo as
 # padc-tofu <env> <plan|apply>, with a tar of pad-c on stdin. At plan it writes
 # only the plan file to stdout and all other output to stderr.
+# Exit codes:
+#   2  bad arguments.
+#   3  the secrets file is missing, or lacks a key of the account.
+#   4  backend.hcl is missing, or the input has no project directory or plan file.
+#   Any other code comes from tofu or another failed command.
 set -eu
 umask 077
 if [ "$#" -ne 2 ]; then
@@ -20,39 +25,64 @@ case "$account" in
   plan|apply) ;;
   *) echo "padc-tofu: account must be plan or apply" >&2; exit 2 ;;
 esac
+# kill -1 signals every process of this user except this shell, so no process
+# of an earlier run lives on into this run or after it.
+kill -KILL -1 2>/dev/null || true
 home="${home_dir}/$env-$account"
 secrets="${etc_dir}/$env/$account.secrets"
 backend="${etc_dir}/$env/backend.hcl"
+if [ ! -f "$secrets" ] || [ ! -r "$secrets" ]; then
+  echo "padc-tofu: no readable $secrets" >&2
+  exit 3
+fi
+if [ ! -f "$backend" ] || [ ! -r "$backend" ]; then
+  echo "padc-tofu: no readable $backend" >&2
+  exit 4
+fi
 work=$(mktemp -d "$home/run.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+trap 'kill -KILL -1 2>/dev/null || true; rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-tar -xf - -C "$work" --no-same-owner --no-same-permissions
+if ! tar -xf - -C "$work" --no-same-owner --no-same-permissions; then
+  echo "padc-tofu: the input is not a valid tar" >&2
+  exit 4
+fi
 project="$work/deploy/opentofu/ovhcloud/pad-c/envs/$env"
 if [ ! -d "$project" ]; then
   echo "padc-tofu: the input has no project directory for $env" >&2
-  exit 2
+  exit 4
+fi
+if [ "$account" = apply ] && { [ ! -f "$work/padc.plan" ] || [ -L "$work/padc.plan" ]; }; then
+  echo "padc-tofu: the input has no plan file" >&2
+  exit 4
 fi
 set -a
 . "$secrets"
 set +a
-export OVH_ENDPOINT=ovh-eu
 case "$account" in
   plan)
-    export OVH_CLIENT_ID="$${OVH_PLAN_CLIENT_ID:?OVH_PLAN_CLIENT_ID missing in $secrets}"
-    export OVH_CLIENT_SECRET="$${OVH_PLAN_CLIENT_SECRET:?OVH_PLAN_CLIENT_SECRET missing in $secrets}"
-    export AWS_ACCESS_KEY_ID="$${PADC_PLAN_S3_ACCESS_KEY_ID:?PADC_PLAN_S3_ACCESS_KEY_ID missing in $secrets}"
-    export AWS_SECRET_ACCESS_KEY="$${PADC_PLAN_S3_SECRET_ACCESS_KEY:?PADC_PLAN_S3_SECRET_ACCESS_KEY missing in $secrets}"
+    ovh_id="$${OVH_PLAN_CLIENT_ID:-}"
+    ovh_secret="$${OVH_PLAN_CLIENT_SECRET:-}"
+    s3_id="$${PADC_PLAN_S3_ACCESS_KEY_ID:-}"
+    s3_secret="$${PADC_PLAN_S3_SECRET_ACCESS_KEY:-}"
     ;;
   apply)
-    export OVH_CLIENT_ID="$${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets}"
-    export OVH_CLIENT_SECRET="$${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets}"
-    export AWS_ACCESS_KEY_ID="$${PADC_APPLY_S3_ACCESS_KEY_ID:?PADC_APPLY_S3_ACCESS_KEY_ID missing in $secrets}"
-    export AWS_SECRET_ACCESS_KEY="$${PADC_APPLY_S3_SECRET_ACCESS_KEY:?PADC_APPLY_S3_SECRET_ACCESS_KEY missing in $secrets}"
+    ovh_id="$${OVH_APPLY_CLIENT_ID:-}"
+    ovh_secret="$${OVH_APPLY_CLIENT_SECRET:-}"
+    s3_id="$${PADC_APPLY_S3_ACCESS_KEY_ID:-}"
+    s3_secret="$${PADC_APPLY_S3_SECRET_ACCESS_KEY:-}"
     ;;
 esac
+if [ -z "$ovh_id" ] || [ -z "$ovh_secret" ] || [ -z "$s3_id" ] || [ -z "$s3_secret" ]; then
+  echo "padc-tofu: $secrets lacks an OVH_ or PADC_ S3 key of account $account" >&2
+  exit 3
+fi
+export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="$ovh_id" OVH_CLIENT_SECRET="$ovh_secret"
+export AWS_ACCESS_KEY_ID="$s3_id" AWS_SECRET_ACCESS_KEY="$s3_secret"
+unset ovh_id ovh_secret s3_id s3_secret
 unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-export TF_DATA_DIR="$work/.tfdata" TF_PLUGIN_CACHE_DIR="$home/plugin-cache" TF_IN_AUTOMATION=1
-mkdir -p "$TF_PLUGIN_CACHE_DIR"
+# All state of tofu lies in the work directory, and tofu reads no CLI config.
+export HOME="$work" TF_DATA_DIR="$work/.tfdata" TF_PLUGIN_CACHE_DIR="$work/.plugins" TF_CLI_CONFIG_FILE=/dev/null TF_IN_AUTOMATION=1
+mkdir "$TF_PLUGIN_CACHE_DIR"
 cd "$project"
 # No exec: the EXIT trap must remove the work directory.
 ${tofu_bin} init -input=false -backend-config="$backend" >&2
@@ -63,10 +93,6 @@ case "$account" in
     cat "$work/padc.plan"
     ;;
   apply)
-    if [ ! -f "$work/padc.plan" ] || [ -L "$work/padc.plan" ]; then
-      echo "padc-tofu: the input has no plan file" >&2
-      exit 2
-    fi
     ${tofu_bin} apply -input=false -no-color "$work/padc.plan" >&2
     ;;
 esac
