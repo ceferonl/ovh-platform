@@ -231,6 +231,16 @@ def test_env_outputs_serve_pad_d(env: str) -> None:
     assert set(OUTPUTS_FOR_INTEGRATION[env]) <= names
 
 
+def test_dev_pool_leaves_integration_quarter() -> None:
+    """The dev root passes a pool from host 2 to the end of the third quarter, 10.10.0.2 to 10.10.11.254."""
+    text = (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text()
+    assert "start = cidrhost(local.subnet_cidr, 2)" in text
+    assert "end   = cidrhost(cidrsubnet(local.subnet_cidr, 2, 2), -2)" in text
+    subnet = ipaddress.IPv4Network("10.10.0.0/20")
+    third = list(subnet.subnets(prefixlen_diff=2))[2]
+    assert (subnet[2], third[-2]) == (ipaddress.IPv4Address("10.10.0.2"), ipaddress.IPv4Address("10.10.11.254"))
+
+
 def test_dev_root_tests_pass() -> None:
     """The atlantis, mesh and network runs of the dev root pass offline."""
     stack = PAD_C_DIR / "envs" / "dev"
