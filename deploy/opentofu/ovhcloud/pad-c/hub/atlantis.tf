@@ -35,6 +35,11 @@ variable "atlantis_command_users" {
   description = "GitHub user names that may give Atlantis commands."
   type        = list(string)
   default     = ["srdp-hhs-agent[bot]", "CorneeldH"]
+
+  validation {
+    condition     = alltrue([for u in var.atlantis_command_users : can(regex("^[A-Za-z0-9-]+(\\[bot\\])?$", u))])
+    error_message = "Each Atlantis command user must be a GitHub user name, with an optional [bot] suffix."
+  }
 }
 
 variable "atlantis_secrets_dir" {

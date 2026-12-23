@@ -366,8 +366,8 @@ Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
-Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_app` and the files `github-app-srdp-hhs-agent.pem` and `atlantis-<env>.secrets` in `~/.config/srdp-hhs/`.
-The file `atlantis-<env>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_app` and the files `github-app-srdp-hhs-agent.pem` and `atlantis-{nonprod,prod}.secrets` in `~/.config/srdp-hhs/`.
+Each file `atlantis-{nonprod,prod}.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
 Issue #237 describes the live run.
 
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.

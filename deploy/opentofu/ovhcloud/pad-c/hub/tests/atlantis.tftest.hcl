@@ -300,6 +300,16 @@ run "atlantis_rejects_open_cidr" {
   expect_failures = [var.github_hook_cidrs]
 }
 
+run "atlantis_rejects_unsafe_user" {
+  command = plan
+
+  variables {
+    atlantis_command_users = ["$(id)"]
+  }
+
+  expect_failures = [var.atlantis_command_users]
+}
+
 run "atlantis_needs_github_app" {
   command = plan
 
@@ -346,6 +356,7 @@ run "atlantis_server_flags" {
         yamldecode(local.atlantis_server_config[k])["gh-app-id"] == 1,
         yamldecode(local.atlantis_server_config[k])["gh-app-installation-id"] == 2,
         yamldecode(local.atlantis_server_config[k])["gh-app-key-file"] == "/etc/atlantis/github-app.pem",
+        yamldecode(local.atlantis_server_config[k])["write-git-creds"] == true,
         yamldecode(local.atlantis_server_config[k])["repo-config"] == "/etc/atlantis/repos.yaml",
         yamldecode(local.atlantis_server_config[k])["port"] == 4141,
         yamldecode(local.atlantis_server_config[k])["atlantis-url"] == "https://${local.atlantis_hostnames[k]}",
