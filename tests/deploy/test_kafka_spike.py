@@ -79,3 +79,20 @@ def test_spike_state_is_private() -> None:
     shown = run_just("--show", "kafka-spike-access").stdout
     assert "umask 077" in shown
     assert f"path={STATE_DIR}/ovhcloud-kafka-spike-access.tfstate" in shown
+
+
+def test_spike_tofu_state_is_private() -> None:
+    """_kafka-spike-tofu uses umask 077 and its state under ~/.config/srdp-hhs."""
+    shown = run_just("--show", "_kafka-spike-tofu").stdout
+    assert "umask 077" in shown
+    assert f"path={STATE_DIR}/ovhcloud-kafka-spike.tfstate" in shown
+
+
+def test_kafka_spike_tofu_tests_pass() -> None:
+    """Tofu test passes on the spike root and on its access root."""
+    for stack, passed in ((SPIKE_DIR, 5), (ACCESS_DIR, 1)):
+        init = run_tofu(stack, "init", "-backend=false", "-input=false")
+        assert init.returncode == 0, init.stderr
+        result = run_tofu(stack, "test")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert re.search(rf"\b{passed} passed\b", result.stdout), result.stdout

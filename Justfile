@@ -1180,6 +1180,17 @@ _kafka-spike-api method path body="":
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
 	api {{quote(method)}} {{quote(path)}} {{quote(body)}} | redact
 
+# Kafka spike (#165): run tofu in kafka-spike with the spike client. Owner recipe of the other kafka-spike recipes.
+_kafka-spike-tofu *args:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" OVH_CLIENT_SECRET="${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	unset KAFKA_SPIKE_CLIENT_ID KAFKA_SPIKE_CLIENT_SECRET
+	cd deploy/opentofu/ovhcloud/kafka-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike.tfstate" >&2
+	tofu {{args}}
+
 # Netwerkproef (#265): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
 netproef-watch:
 	#!/usr/bin/env bash
