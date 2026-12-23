@@ -29,6 +29,7 @@ variable "chart_values" {
     ducklake_bucket = string
     public_ip       = string
     subnet_cidr     = string
+    ops_lb_ip       = string
   })
-  description = "Non-secret chart values: Postgres host and port, S3 host and region, the DuckLake bucket, the Floating IP of the public load balancer and the subnet CIDR, from the root outputs of the environment."
+  description = "Non-secret chart values: Postgres host and port, S3 host and region, the DuckLake bucket, the Floating IP of the public load balancer, the subnet CIDR and the fixed private IP of the operator load balancer, from the root outputs of the environment."
 }

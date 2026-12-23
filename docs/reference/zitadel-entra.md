@@ -236,6 +236,23 @@ Met dit token geeft `GET https://api.srdp.localhost/catalog/tables` status 200 (
 oauth2-proxy logt opnieuw in met de nieuwste Zitadel-sessie.
 Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stappen hierboven.
 
+Het recept `hhs-entra-check` doet deze stappen automatisch en controleert ook `GET /catalog/tables`.
+Het recept `hhs-entra-check` heeft een argument `env` met de waarden `beelink`, `dev`, `stage` en `prod`.
+De standaard is `beelink`.
+Draai het op de Beelink met `just beelink-run hhs-entra-check`.
+Draai het voor een omgeving van pad C met `just hhs-entra-check dev` (of `stage` of `prod`).
+Het domein is dan `<env>.hhs.demo-platform.eu` en het recept zet geen eigen CA.
+Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
+Anders leest de check het ID uit `deploy/docker/.env`.
+Een andere waarde van `env` stopt het recept met exitcode 1.
+Het recept leest de gebruiker en het wachtwoord uit `~/.config/srdp-hhs/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.
+Het geeft één regel per stap en eindigt met het domein en de exitcode.
+Exitcode 0 betekent dat alle stappen slagen en 1 dat een stap faalt.
+Exitcode 2 betekent dat een instelling ontbreekt of niet klopt.
+Dat geldt ook voor een secretsbestand zonder mode 600, een bestand van de CA dat ontbreekt en een gezette variabele `DEBUG` of `PWDEBUG`.
+Via `beelink-run` geven 1 en 2 ook een weigering van de stack, dus lees de laatste regel van de uitvoer.
+Het recept vult *Complete your data* niet in, dus log de eerste keer zelf in volgens [Inloggen met Entra](#inloggen-met-entra).
+
 ## Controleren met de API
 
 De OEAPI-route `/persons` controleert de JWT en de rol.

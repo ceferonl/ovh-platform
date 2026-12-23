@@ -317,14 +317,14 @@ def test_hub_mesh_tests_pass() -> None:
     """ACL, auto-approvers, tag owners, records, ports, cloud-init and config hold."""
     result = run_hub_tofu("test", "-filter=tests/mesh.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b11 passed\b", result.stdout)
+    assert re.search(r"\b15 passed\b", result.stdout)
 
 
 def test_hub_atlantis_tests_pass() -> None:
     """Atlantis is off by default and builds two isolated servers when on."""
     result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b33 passed\b", result.stdout)
+    assert re.search(r"\b37 passed\b", result.stdout)
 
 
 def test_hub_never_reads_agent_pem() -> None:
@@ -644,3 +644,41 @@ def test_headscale_files_follow_the_vm() -> None:
     """A replaced Headscale VM triggers a new copy of the config, the policy and the records."""
     code = (HUB_DIR / "headscale.tf").read_text()
     assert re.search(r"triggers_replace\s*=\s*sha256\(join\(\"\", \[ovh_cloud_instance\.headscale\.id,", code)
+
+
+def test_headscale_files_sync_firewall() -> None:
+    """headscale_files reinstalls and reloads the nftables ruleset when it changes."""
+    code = (HUB_DIR / "headscale.tf").read_text()
+    files = re.search(r'resource "terraform_data" "headscale_files" \{.*?\n\}', code, re.DOTALL)
+    assert files
+    block = files[0]
+    triggers = re.search(r"triggers_replace\s*=\s*sha256\(join\(\"\", \[([^\]]*)\]", block)
+    assert triggers
+    assert "local.headscale_nftables" in triggers[1]
+    assert re.search(
+        r'provisioner "file" \{\s*content\s*=\s*local\.headscale_nftables\s*destination\s*=\s*"/tmp/nftables\.conf"',
+        block,
+    )
+    inline = re.search(r"inline\s*=\s*\[(.*?)\n\s*\]", block, re.DOTALL)
+    assert inline
+    lines = [line.strip().strip(",").strip('"') for line in inline[1].splitlines() if line.strip()]
+    wait = lines.index("sudo cloud-init status --wait")
+    install = lines.index("sudo install -m 0644 -o root -g root /tmp/nftables.conf /etc/nftables.conf")
+    reload = lines.index("sudo nft -f /etc/nftables.conf")
+    assert wait < install < reload
+    assert any(line.startswith("rm -f ") and "/tmp/nftables.conf" in line for line in lines)  # noqa: S108
+
+
+def test_security_groups_default_to_null() -> None:
+    """Each VM sets security_group_ids to null when the switch is off, never to []."""
+    pad_c = OVHCLOUD_DIR / "pad-c"
+    files = [
+        pad_c / "hub" / "mesh.tf",
+        pad_c / "hub" / "atlantis.tf",
+        pad_c / "modules" / "mesh-router" / "main.tf",
+    ]
+    for path in files:
+        lines = [line for line in path.read_text().splitlines() if line.strip().startswith("security_group_ids")]
+        assert len(lines) == 1, path
+        assert lines[0].rstrip().endswith(": null"), path
+        assert "[]" not in lines[0], path

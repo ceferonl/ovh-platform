@@ -136,6 +136,7 @@ module "secrets" {
     ducklake_bucket = module.storage.ducklake_bucket
     public_ip       = module.public_lb.floating_ip
     subnet_cidr     = module.network.subnet_cidr
+    ops_lb_ip       = local.ops_lb_ip
   }
 }
 

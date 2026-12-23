@@ -1013,3 +1013,61 @@ def test_zitadel_admin_api_uses_admin_service(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(local_secrets, "_zitadel_api", fake_api)
     assert local_secrets.zitadel_admin_api("dev.example", "pat") == "caller"
     assert seen == [("https://auth.dev.example", "pat", "admin/v1")]
+
+
+def _ingress_json(*hosts: str) -> str:
+    return json.dumps({"spec": {"rules": [{"host": host} for host in hosts]}})
+
+
+def _fake_gated_kubectl(monkeypatch: pytest.MonkeyPatch, labelled: list[str]) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str, **_kwargs: str) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if "--selector" in args:
+            items = [{"spec": {"rules": [{"host": host}]}} for host in labelled]
+            out = json.dumps({"items": items})
+        else:
+            out = _ingress_json("auth.dev.example.test", "dagster.dev.example.test")
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(local_secrets, "_kubectl", fake)
+    return calls
+
+
+def test_gated_hosts_adds_labelled_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """gated_hosts also returns the hosts of every Ingress with the label srdp-oauth2-callback."""
+    calls = _fake_gated_kubectl(monkeypatch, ["dagster.ops.dev.example.test"])
+
+    hosts = local_secrets.gated_hosts("srdp")
+
+    assert hosts == ["auth.dev.example.test", "dagster.dev.example.test", "dagster.ops.dev.example.test"]
+    assert any("srdp-oauth2-callback=true" in call for call in calls)
+
+
+def test_gated_hosts_without_labelled_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a labelled Ingress gated_hosts returns only the hosts of auth-routes-ingress."""
+    _fake_gated_kubectl(monkeypatch, [])
+
+    assert local_secrets.gated_hosts("srdp") == ["auth.dev.example.test", "dagster.dev.example.test"]
+
+
+def test_gated_hosts_skips_duplicate_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A labelled Ingress on a host that auth-routes-ingress already has adds no second entry."""
+    _fake_gated_kubectl(monkeypatch, ["dagster.dev.example.test"])
+
+    assert local_secrets.gated_hosts("srdp") == ["auth.dev.example.test", "dagster.dev.example.test"]
+
+
+def test_gated_hosts_raises_on_selector_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing kubectl call for the labelled Ingresses raises RuntimeError with its stderr."""
+
+    def fake(*args: str, **_kwargs: str) -> subprocess.CompletedProcess[str]:
+        if "--selector" in args:
+            return subprocess.CompletedProcess(args, 1, "", "boom\n")
+        return subprocess.CompletedProcess(args, 0, _ingress_json("a.example.test"), "")
+
+    monkeypatch.setattr(local_secrets, "_kubectl", fake)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        local_secrets.gated_hosts("srdp")

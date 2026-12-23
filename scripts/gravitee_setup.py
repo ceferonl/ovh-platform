@@ -5,7 +5,8 @@ The one-shot Compose service gravitee-setup runs this script with the
 standard library only. It sets up the OEAPI in every version of
 ``VERSIONS``, each with its own context path, plan, documentation page and
 subscription. Each run is idempotent: it creates what is missing and
-updates the plan, the documentation page and the deployment.
+updates the plan, the documentation page, the deployment and the portal
+settings.
 """
 
 import base64
@@ -75,6 +76,11 @@ V2 = ApiVersion("OEAPI v2", "/v2/oeapi", "2", "OEAPI v2", "OEAPI-router van de H
 VERSIONS: tuple[ApiVersion, ...] = (V1, V2)
 
 
+def gateway_url(domain: str) -> str:
+    """Return the public URL of the gateway of the stack."""
+    return f"https://gateway.{domain}"
+
+
 def oeapi_spec(spec: Json, gateway_url: str) -> Json:
     """Keep only the OEAPI paths of an OpenAPI document and point it at the gateway.
 
@@ -118,7 +124,7 @@ def version_spec(spec: Json, version: ApiVersion, domain: str) -> Json:
     Returns:
         A new document. A version with a retirement has every operation marked deprecated.
     """
-    result = oeapi_spec(spec, f"https://gateway.{domain}{version.context_path}")
+    result = oeapi_spec(spec, gateway_url(domain) + version.context_path)
     info = spec.get("info")
     result["info"] = {**(info if isinstance(info, dict) else {}), "version": version.api_version}
     if version.retirement is not None:
@@ -412,9 +418,29 @@ def ensure_subscription(client: Gravitee, api_id: str, plan_id: str, client_id: 
         logger.info("Subscribed %s to %s.", client_id, PLAN_NAME)
 
 
-def disable_registration(client: Gravitee) -> None:
-    """Turn off self-registration in the portal."""
-    client.call("POST", f"{MGMT_V1}/settings", {"portal": {"userCreation": {"enabled": False}}})
+def portal_settings(domain: str) -> Json:
+    """Return the portal settings of the stack.
+
+    Args:
+        domain: The domain of the stack.
+
+    Returns:
+        The settings body that turns off self-registration, sets the gateway as
+        the entrypoint of every API and turns off category mode, so that the
+        catalog opens on the list of all APIs.
+    """
+    return {
+        "portal": {
+            "entrypoint": gateway_url(domain),
+            "userCreation": {"enabled": False},
+            "apis": {"categoryMode": {"enabled": False}},
+        }
+    }
+
+
+def configure_portal(client: Gravitee, domain: str) -> None:
+    """Write the portal settings of the stack."""
+    client.call("POST", f"{MGMT_V1}/settings", portal_settings(domain))
 
 
 def fetch_spec(url: str) -> Json:
@@ -439,7 +465,7 @@ def run(settings: Settings) -> None:
         for client_id in CONSUMER_CLIENT_IDS:
             ensure_subscription(client, api_id, plan_id, client_id)
         logger.info("The %s is published on the gateway and in the portal.", version.name)
-    disable_registration(client)
+    configure_portal(client, settings.domain)
 
 
 def main() -> int:

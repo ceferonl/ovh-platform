@@ -59,3 +59,9 @@ variable "flavor" {
   type        = string
   default     = "d2-2"
 }
+
+variable "security_groups_enabled" {
+  description = "Create the OVHcloud security group for the router VM. Off by default: the account refuses them, and nftables on each VM is the firewall (#276, #281)."
+  type        = bool
+  default     = false
+}

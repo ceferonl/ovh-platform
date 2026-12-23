@@ -1,0 +1,19 @@
+#!/usr/sbin/nft -f
+# SPDX-License-Identifier: MPL-2.0
+table inet srdp_firewall
+delete table inet srdp_firewall
+
+table inet srdp_firewall {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } accept
+    ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+    udp sport 67 udp dport 68 accept
+%{ for r in rules ~}
+    ip saddr { ${join(", ", r.sources)} } ${r.protocol} dport ${r.port} accept comment "${r.comment}"
+%{ endfor ~}
+  }
+}
