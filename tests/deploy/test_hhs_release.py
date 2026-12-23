@@ -191,12 +191,15 @@ def test_pin_chart_cli_pins_file(tmp_path: Path) -> None:
 
 
 def test_chart_is_pinned_before_package() -> None:
-    """The chart job pins values-hhs.yaml before helm package."""
+    """The chart job pins values-hhs.yaml and values-padc.yaml before helm package."""
     steps = workflow()["jobs"]["chart"]["steps"]
     pin = next(i for i, s in enumerate(steps) if "hhs_release.py pin-chart" in s.get("run", ""))
     package = next(i for i, s in enumerate(steps) if "helm package" in s.get("run", ""))
     assert pin < package
     assert 'values-hhs.yaml "$VERSION"' in steps[pin]["run"]
+    padc = next(i for i, s in enumerate(steps) if 'values-padc.yaml "$VERSION"' in s.get("run", ""))
+    assert "hhs_release.py pin-chart" in steps[padc]["run"]
+    assert padc < package
 
 
 def test_verify_pulls_without_login() -> None:

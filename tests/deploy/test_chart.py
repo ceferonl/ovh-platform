@@ -24,6 +24,20 @@ CHART_DIR = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart"
 DEFAULT_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["registry"]
 
 EXTERNAL_POSTGRES_FILES = ("values-prod.example.yaml", "values-external-postgres.example.yaml")
+PADC_FILES = ("values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-padc.yaml")
+PADC_SCALARS = (
+    "global.postgresqlHost=pg.example.internal",
+    "global.postgresqlPort=25432",
+    "zitadel.zitadel.configmapConfig.Database.Postgres.Host=pg.example.internal",
+    "zitadel.zitadel.configmapConfig.Database.Postgres.Port=25432",
+    "dagster.postgresql.postgresqlHost=pg.example.internal",
+    "dagster.postgresql.service.port=25432",
+    "ducklakeStorage.s3.endpoint=s3.example.internal",
+    "ducklakeStorage.s3.region=gra",
+    "ducklakeStorage.s3.bucket=lake-example",
+    "global.domain=dev.hhs.example.test",
+)
+CHART_VALUES_NAME = "srdp-chart-values"
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
 
@@ -799,8 +813,9 @@ def test_local_storage_needs_the_ducklake_volume() -> None:
         ("values.yaml", "values-local.yaml", "values-local-s3.yaml"),
         ("values.yaml", "values-prod.example.yaml"),
         ("values.yaml", *EXTERNAL_POSTGRES_FILES),
+        PADC_FILES,
     ],
-    ids=["default", "local", "local-s3", "prod-example", "external-postgres"],
+    ids=["default", "local", "local-s3", "prod-example", "external-postgres", "padc"],
 )
 def test_every_claim_a_pod_mounts_exists(values_files: tuple[str, ...]) -> None:
     manifests = render(*values_files)
@@ -987,7 +1002,13 @@ def chart_app_version() -> str:
 
 @pytest.mark.parametrize(
     "values_file",
-    ["values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-external-postgres.example.yaml"],
+    [
+        "values.yaml",
+        "values-prod.example.yaml",
+        "values-hhs.yaml",
+        "values-external-postgres.example.yaml",
+        "values-padc.yaml",
+    ],
 )
 def test_release_tags_follow_the_chart_app_version(values_file: str) -> None:
     """Subchart image tags cannot be templated, so the release script keeps them in step with appVersion."""
@@ -2064,3 +2085,91 @@ def test_api_ods_port() -> None:
     manifests = render("values.yaml", "values-hhs.yaml", set_values=("global.postgresqlPort=25432",))
     container = find(manifests, "Deployment", "api")["spec"]["template"]["spec"]["containers"][0]
     assert {e["name"]: e.get("value") for e in container["env"]}["ODS_PG_PORT"] == "25432"
+
+
+@pytest.fixture(scope="module")
+def padc() -> list[Manifest]:
+    """Render the four layers of path C with the scalar paths that valuesFrom sets."""
+    return render(*PADC_FILES, set_values=PADC_SCALARS)
+
+
+def padc_pod_env(manifests: list[Manifest]) -> list[tuple[str, Manifest]]:
+    """Return (workload name, env entry) for every container of every pod template."""
+    entries = []
+    for manifest in manifests:
+        spec = manifest.get("spec", {}).get("template", {}).get("spec")
+        if spec:
+            entries += [(manifest["metadata"]["name"], e) for c in containers(spec) for e in c.get("env", [])]
+    return entries
+
+
+def test_padc_renders_no_db_postgresql(padc: list[Manifest]) -> None:
+    """The render names no in-cluster Postgres and leaves no placeholder."""
+    text = json.dumps(padc)
+    assert "db-postgresql" not in text
+    assert "CHANGE_ME" not in text
+
+
+def test_padc_hosts_come_from_secret(padc: list[Manifest]) -> None:
+    """Every Postgres host env is the host that valuesFrom sets or a key of srdp-chart-values."""
+    hosts = [
+        (w, e)
+        for w, e in padc_pod_env(padc)
+        if e["name"] in {"PGHOST", "DUCKLAKE_PG_HOST", "SRDP_PG_HOST", "ODS_PG_HOST"}
+    ]
+    assert {e["name"] for _, e in hosts} >= {"PGHOST", "DUCKLAKE_PG_HOST", "SRDP_PG_HOST", "ODS_PG_HOST"}
+    secret = {"name": CHART_VALUES_NAME, "key": "postgres-host"}
+    bad = [
+        (w, e["name"])
+        for w, e in hosts
+        if e.get("value") != "pg.example.internal" and e.get("valueFrom", {}).get("secretKeyRef") != secret
+    ]
+    assert not bad
+
+
+def test_padc_ports_come_from_secret(padc: list[Manifest]) -> None:
+    """Every Postgres port env is the port that valuesFrom sets or a key of srdp-chart-values."""
+    ports = [(w, e) for w, e in padc_pod_env(padc) if e["name"].endswith("PG_PORT") or e["name"] == "PGPORT"]
+    assert {e["name"] for _, e in ports} >= {"PGPORT", "DUCKLAKE_PG_PORT", "SRDP_PG_PORT", "ODS_PG_PORT"}
+    secret = {"name": CHART_VALUES_NAME, "key": "postgres-port"}
+    bad = [
+        (w, e["name"])
+        for w, e in ports
+        if e.get("value") != "25432" and e.get("valueFrom", {}).get("secretKeyRef") != secret
+    ]
+    assert not bad
+    assert not [w for w, e in padc_pod_env(padc) if ":5432" in str(e.get("value", ""))]
+
+
+def test_padc_setup_has_uc3(padc: list[Manifest]) -> None:
+    """Setup creates database and role uc3 and reads its password from srdp-uc3."""
+    toml = tomllib.loads(find(padc, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
+    assert {"name": "uc3", "role": "uc3", "ducklake_catalog": False}.items() <= next(
+        d for d in toml["setup"]["databases"] if d["name"] == "uc3"
+    ).items()
+    env = pod_env(padc, "Job", "srdp-setup")
+    assert secret_ref(env, "SETUP_PASSWORDS__UC3") == ("srdp-uc3", "db-password")
+
+
+def test_padc_no_zitadel_db(padc: list[Manifest]) -> None:
+    """No in-cluster Postgres StatefulSet and no certificate Job."""
+    assert not [m for m in padc if m["kind"] == "StatefulSet" and "postgresql" in m["metadata"]["name"]]
+    assert not [m for m in padc if m["kind"] == "Job" and "certs" in m["metadata"]["name"]]
+
+
+def test_padc_no_secret_in_layer() -> None:
+    """The layer holds no literal value under a key named password, secret or token, apart from the Secret names of extraPasswords."""
+    found = []
+
+    def walk(node: object, path: str) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(value, str) and key in {"password", "secret", "token"} and "extraPasswords" not in path:
+                    found.append(f"{path}.{key}")
+                walk(value, f"{path}.{key}")
+        elif isinstance(node, list):
+            for i, item in enumerate(node):
+                walk(item, f"{path}[{i}]")
+
+    walk(yaml.safe_load((CHART_DIR / "values-padc.yaml").read_text()), "")
+    assert not found
