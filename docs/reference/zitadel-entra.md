@@ -28,6 +28,9 @@ Het recept stopt als een bestand of een key ontbreekt.
 Het zet de IdP `Microsoft` en geeft de Entra-gebruiker `hr-demo` de rol `hr-reader`, zodra die één keer heeft ingelogd.
 De rol komt bij de eerstvolgende run van `just padc-oidc <env>` na die eerste Microsoft-login, dus de operator draait het recept dan opnieuw.
 
+Getest op 2026-12-23 op dev van pad C, met Kubernetes `v1.35.11`, als upgrade van een bestaande omgeving (#292).
+`hr-demo` logde in via de knop Microsoft, en `just hhs-entra-check dev` vond de rol `hr-reader` in het token.
+
 De secrets van de service accounts komen in `~/.config/srdp-hhs/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
 Een andere map geef je mee als argument, bijvoorbeeld `just hhs-zitadel /pad/naar/map`.
@@ -243,6 +246,7 @@ Draai het op de Beelink met `just beelink-run hhs-entra-check`.
 Draai het voor een omgeving van pad C met `just hhs-entra-check dev` (of `stage` of `prod`).
 Het domein is dan `<env>.hhs.demo-platform.eu` en het recept zet geen eigen CA.
 Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
+Dat ID staat in de ConfigMap `srdp-hhs-oeapi` in namespace `srdp`, onder de key `project-id`.
 Anders leest de check het ID uit `deploy/docker/.env`.
 Een andere waarde van `env` stopt het recept met exitcode 1.
 Het recept leest de gebruiker en het wachtwoord uit `~/.config/srdp-hhs/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.
