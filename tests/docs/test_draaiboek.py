@@ -193,7 +193,7 @@ def _seconds(clock: str) -> int:
     minutes, separator, seconds = clock.partition(":")
     if not (separator and minutes.isdigit() and seconds.isdigit()):
         raise ValueError(clock)
-    return int(minutes) * 60 + int(seconds)
+    return int(minutes) * SECONDS_PER_MINUTE + int(seconds)
 
 
 def _bash_blocks() -> list[str]:
@@ -310,7 +310,8 @@ def _step(step_id: str) -> dict[str, str]:
         if line.startswith("#"):
             break
         body.append(line)
-    return {row[0]: row[1] for row in _table_rows("\n".join(body))}
+    first_table = "\n".join(_table_blocks("\n".join(body))[0])
+    return {row[0]: row[1] for row in _table_rows(first_table)}
 
 
 def _clock(seconds: int) -> str:
