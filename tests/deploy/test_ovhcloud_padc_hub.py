@@ -666,7 +666,7 @@ def test_headscale_files_sync_firewall() -> None:
     install = lines.index("sudo install -m 0644 -o root -g root /tmp/nftables.conf /etc/nftables.conf")
     reload = lines.index("sudo nft -f /etc/nftables.conf")
     assert wait < install < reload
-    assert any(line.startswith("rm -f ") and "/tmp/nftables.conf" in line for line in lines)
+    assert any(line.startswith("rm -f ") and "/tmp/nftables.conf" in line for line in lines)  # noqa: S108
 
 
 def test_security_groups_default_to_null() -> None:
