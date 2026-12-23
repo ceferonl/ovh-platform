@@ -683,9 +683,9 @@ Na `tofu destroy` toonde het recept deze vier lijsten, nog met de spike-client:
 
 ```text
 Destroy complete! Resources: 21 destroyed.
-GET database/kafka: 
-GET database/kafkaConnect: 
-GET database/postgresql: 
+GET database/kafka:
+GET database/kafkaConnect:
+GET database/postgresql:
 {"path":"instance","names":[]}
 no spike resource left
 ```

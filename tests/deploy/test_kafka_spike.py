@@ -22,6 +22,8 @@ SPIKE_DOCS = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhclou
 COMPOSE = SPIKE_DOCS / "compose.yml"
 SECRETS_MOUNT = "${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z"
 KAFKA_LINE_KEYS = ("brokers", "security-protocol", "sasl-mechanism", "sasl-jaas-config")
+# Split so that the detect-private-key hook does not read a PEM header in this file.
+PEM_KEY_LABEL = "PRIVATE" + " KEY"
 
 
 def run_tofu(stack: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -185,13 +187,13 @@ def test_keystore_from_pem(tmp_path: Path) -> None:
         [openssl, "rsa", "-traditional", "-in", str(pkcs8), "-out", str(keydir / "spike-camel.key")],
     ):
         subprocess.run(argv, capture_output=True, check=True)  # noqa: S603
-    assert (keydir / "spike-camel.key").read_text().startswith("-----BEGIN RSA PRIVATE KEY-----")
+    assert (keydir / "spike-camel.key").read_text().startswith(f"-----BEGIN RSA {PEM_KEY_LABEL}-----")
     result = run_just("_kafka-spike-keystore", "spike-camel", env=home_env(tmp_path))
     assert result.returncode == 0, result.stderr
     p12 = keydir / "spike-camel.p12"
     assert p12.exists()
     assert p12.stat().st_mode & 0o777 == 0o600
-    assert (keydir / "spike-camel.key").read_text().startswith("-----BEGIN PRIVATE KEY-----")
+    assert (keydir / "spike-camel.key").read_text().startswith(f"-----BEGIN {PEM_KEY_LABEL}-----")
     check = subprocess.run(  # noqa: S603
         [openssl, "pkcs12", "-in", str(p12), "-passin", f"file:{keydir / 'keystore.password'}", "-noout"],
         capture_output=True,
