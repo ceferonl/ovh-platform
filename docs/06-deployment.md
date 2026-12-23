@@ -436,8 +436,14 @@ Pad D gives each environment a second Kubernetes cluster for the integration lay
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
 For dev, the cluster goes into the project `srdp-hhs-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
-The OpenTofu root still uses the project of dev, and issue #275 changes that.
-Do not run `just padd-apply dev` before that change.
+The root `pad-d/envs/dev` builds the network, the subnet, the gateway and the cluster in `srdp-hhs-demo`.
+Its state stays in the bucket of dev.
+The key `TF_VAR_integration_service_name` in `ovhcloud-dev.secrets` holds the project ID of demo.
+`_padd-tofu dev` stops when that key is missing.
+`just padc-access dev` gives the PLAN and APPLY accounts of dev only the cluster actions in demo.
+The APPLY key of dev also runs on the Atlantis server of nonprod, so that server now has rights in demo.
+The smaller pool of dev must be live before the cluster uses an address.
+Run `just padc-apply dev` before `just padd-apply dev`.
 No environment has run these steps live yet.
 The live run in dev follows in issue #246.
 The results below are the expected results.

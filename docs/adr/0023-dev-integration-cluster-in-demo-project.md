@@ -69,13 +69,20 @@ On 2026-12-23 these identities had rights in `srdp-hhs-demo`:
 | Identity | Rights | Follow-up |
 |:---|:---|:---|
 | The account owner | All | None |
-| OAuth2 client `srdp-hhs-demo-opentofu`, from path B | All actions on the project, without an end date | [#275](https://github.com/ceferonl/srdp-hhs-demo/issues/275) limits or removes this policy before the cluster runs |
+| `srdp-hhs-dev-plan` | Read-only on the whole account, plus the action `kube/kubeconfig/create` in demo | None |
+| `srdp-hhs-dev-apply` | 26 explicit actions in demo for the vRack network, the subnet, the gateway, the Kubernetes cluster, the node pool and the IP restrictions, without a wildcard and without a vRack action | None |
+| OAuth2 client `srdp-hhs-demo-opentofu`, from path B | 13 actions: bucket get, create, edit and delete, user get, openrc get and delete, S3 credential create, get, delete and secret display, and user policy create and get | The policy no longer allows `user/create` or a role change. A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create`, so a path B cluster root no longer works in demo |
+| The policy `srdp-hhs-kafka-spike-demo` of the Managed Kafka spike ([#165](https://github.com/ceferonl/srdp-hhs-demo/issues/165)) | All actions on the project, without an end date | #165 limits or removes it before [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) runs the cluster. Until then it reaches the network of dev like every right in demo |
 
-The project also has two project users, which the IAM policies do not cover.
-#275 lists their roles and removes the users that nothing needs.
+The apply key of dev also runs on the Atlantis server of nonprod.
+That server therefore holds the cluster actions in demo as well.
 
-No other identity gets rights in demo until #275 is merged.
-That issue gives the apply and plan accounts of dev only the actions that the integration cluster needs.
+The project has two project users, "srdp-hhs OpenTofu state" and "srdp-hhs Iceberg spike".
+Both have the role `objectstore_operator`, and the maintainer decided to keep them.
+The policy of the Kafka spike was created after the inventory of this ADR, so it is outside the scope of #275.
+
+No other identity has rights in demo.
+A new identity needs a change to this table and to `pad-c/access`.
 
 ### Consequences
 
