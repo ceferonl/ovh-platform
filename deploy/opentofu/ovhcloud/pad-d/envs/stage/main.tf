@@ -125,7 +125,7 @@ resource "ovh_okms_secret" "postgres" {
     data = jsonencode({
       host     = local.padc.postgres_host
       port     = local.padc.postgres_port
-      "ca.crt" = local.padc.postgres_ca_certificate
+      "ca-crt" = local.padc.postgres_ca_certificate
     })
   }
 }

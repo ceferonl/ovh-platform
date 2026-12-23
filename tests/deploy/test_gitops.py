@@ -220,5 +220,18 @@ def test_db_secret_lands_in_integration(leaf: str) -> None:
         ("UC3_PASSWORD", "integration/srdp-uc3", "db-password"),
         ("PGHOST", "integration/postgres", "host"),
         ("PGPORT", "integration/postgres", "port"),
-        ("ca.crt", "integration/postgres", "ca.crt"),
+        ("ca.crt", "integration/postgres", "ca-crt"),
     }
+
+
+@pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
+def test_no_remote_property_holds_a_dot(leaf: str) -> None:
+    """ESO reads a dot in property as a path step, so no integration remoteRef.property has one."""
+    refs = [
+        item["remoteRef"]
+        for d in manifests(ovhcloud(leaf))
+        if d.get("kind") == "ExternalSecret"
+        for item in d["spec"]["data"]
+    ]
+    assert refs
+    assert not [r for r in refs if "." in r["property"]]
