@@ -64,14 +64,14 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   De [architectuurpagina](../04-architecture.md#lake-catalog-and-table-format) beschrijft de varianten en wat nog niet werkt.
 - **Lineage.**
   De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
-  De code location `hr` heeft de sensor `hr_openlineage_sensor` (`projects/hr/src/etl/lineage.py`).
+  De code location `hr` heeft de sensor `hr_openlineage_sensor` (`src/srdp/lineage/sensor.py`).
   De sensor reageert op elke geslaagde run van de code location `hr`.
   De sensor leest de Marquez-URL uit `MARQUEZ_URL`.
   De assets `silver.hr_person`, `silver.hr_person_rejected`, `quarantine.hr_person`, `quarantine.hr_organisation`, `quarantine.hr_employment` en `gold.hr_organisation` hebben kolomlineage.
   Marquez bewaart kolomlineage alleen als de invoerdataset kolommen heeft, dus bronze meldt zijn kolomschema.
   `just check-lineage` meldt elke asset die niet als job en dataset in Marquez staat.
 - **Orchestration.**
-  De code location `hr` heeft de job `hr_chain_job`, de schedule `hr_chain_schedule` en de sensor `hr_run_success_sensor` (`projects/hr/src/etl/orchestration.py`).
+  De code location `hr` heeft de job `hr_chain_job`, de schedule `hr_chain_schedule` en de sensor `hr_run_success_sensor` (`src/srdp/orchestration/chain.py`).
   De schedule draait elke tien minuten en staat standaard aan.
   De schedule slaat een tick over zolang een ketenrun loopt.
   `just check-orchestration` bewijst de run en de tick via de daemon.
