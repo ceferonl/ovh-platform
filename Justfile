@@ -2522,6 +2522,149 @@ padc-mesh-probe env:
 	port_blocked "$mesh_ip" 22
 	exit "$status"
 
+# Pad C hub (#338): prove that the Atlantis UI answers only through the mesh and that the public path passes only POST /events
+padc-atlantis-probe server:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	server={{quote(server)}}
+	case "$server" in
+		nonprod) zone_env=dev ;;
+		prod) zone_env=prod ;;
+		*) echo "server must be nonprod or prod" >&2; exit 2 ;;
+	esac
+	host="atlantis.$zone_env.hhs.{{padc_zone}}"
+	cfg="$HOME/.config/srdp-hhs"
+	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	tmp="$(mktemp -d)"
+	sock="$tmp/ts.sock"
+	proxy=localhost:1055
+	tsd_pid=""
+	user_id=""
+	hub_ip=""
+	public_ip=""
+	status=0
+	# ssh names the address in its warnings and errors, so its stderr stays in the temp dir.
+	hub_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$hub_ip" "$@" 2>>"$tmp/ssh.log"; }
+	vm_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$public_ip" "$@" 2>>"$tmp/ssh.log"; }
+	cleanup() {
+		set +e
+		if [ -n "$tsd_pid" ]; then kill "$tsd_pid" 2>/dev/null; fi
+		if [ -n "$hub_ip" ]; then
+			node_id="$(hub_ssh sudo headscale nodes list -o json | jq -r --arg n "probe-atlantis-$server" '[.[]? | select(.name == $n)][0].id // empty')"
+			if [ -n "$node_id" ]; then hub_ssh sudo headscale nodes delete --identifier "$node_id" --force >/dev/null; fi
+			if [ -n "$user_id" ]; then hub_ssh sudo headscale users destroy --identifier "$user_id" --force >/dev/null; fi
+		fi
+		rm -rf "$tmp"
+	}
+	trap cleanup EXIT
+	# Read only the outputs that are no secret, so the other hub outputs stay out of this shell.
+	tofu_hub() { (cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output "$@"); }
+	public_ip="$(tofu_hub -json atlantis_public_ips | jq -er --arg s "$server" '.[$s] // empty')" || { echo "atlantis-$server has no public IP in the hub outputs: is atlantis_enabled on?" >&2; exit 1; }
+	# Port 443 is open only to GitHub, so the public path is checked on the VM itself.
+	# --resolve keeps the Traefik router and the certificate that GitHub sees. Prints the HTTP status, or 000 without an answer.
+	public_status() {
+		local method="$1" path="$2" code
+		code="$(vm_ssh "curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 10 -X $method --resolve $host:443:127.0.0.1 https://$host$path" || true)"
+		[ -n "$code" ] || echo "no answer over ssh from atlantis-$server" >&2
+		case "$code" in [0-9][0-9][0-9]) printf '%s' "$code" ;; *) printf '000' ;; esac
+	}
+	public_check() {
+		local nr="$1" method="$2" path="$3" want="$4" code
+		code="$(public_status "$method" "$path")"
+		if [ "$code" = "$want" ]; then
+			echo "== $nr. $host $method $path: HTTP $code (expected)"
+		else
+			echo "== $nr. $host $method $path: HTTP $code (unexpected, want $want)"
+			status=1
+		fi
+	}
+	public_check 1 GET / 404
+	public_check 2 GET /events 404
+	code="$(public_status POST /events)"
+	if [ "$code" -ge 400 ] && [ "$code" -le 499 ] && [ "$code" != 404 ]; then
+		echo "== 3. $host POST /events without a signature: HTTP $code from Atlantis (expected)"
+	else
+		echo "== 3. $host POST /events without a signature: HTTP $code (unexpected, want 4xx except 404)"
+		status=1
+	fi
+	# Outside the mesh: dial the public IP from this host and print only the label. --noproxy '*' keeps a proxy from the environment out of the way.
+	outside_blocked() {
+		local label="$1" port="$2" out rc
+		set +e
+		out="$(curl -sv --noproxy '*' --connect-timeout 10 --max-time 15 -o /dev/null "telnet://$public_ip:$port" </dev/null 2>&1)"
+		rc=$?
+		set -e
+		if grep -qE 'Connected to|Established connection' <<<"$out"; then
+			echo "== 4. $label from outside the mesh: connected, curl exit $rc (unexpected)"
+			status=1
+		elif [ "$rc" = 28 ] || [ "$rc" = 7 ]; then
+			echo "== 4. $label from outside the mesh: no connection, curl exit $rc (expected)"
+		else
+			echo "== 4. $label from outside the mesh: error, curl exit $rc (unexpected)" >&2
+			status=1
+		fi
+	}
+	outside_blocked "$host:4141" 4141
+	outside_blocked "$host:443" 443
+	login_server="$(tofu_hub -raw mesh_login_server)"
+	hub_ip="$(tofu_hub -raw mesh_public_ip)"
+	# A user from an earlier failed run is reused, the trap removes it again.
+	user_id="$(hub_ssh sudo headscale users list -o json | jq -r '[.[]? | select(.name == "probe")][0].id // empty')"
+	if [ -z "$user_id" ]; then
+		user_id="$(hub_ssh sudo headscale users create probe -o json | jq -er .id)"
+	fi
+	# The key goes from stdout of ssh straight into a file, never into a variable or an argument.
+	hub_ssh sudo headscale preauthkeys create --user "$user_id" --expiration 10m -o json | jq -er .key > "$tmp/auth.key"
+	tailscaled --tun=userspace-networking --statedir="$tmp/state" --socket="$sock" --socks5-server="$proxy" --port=0 >"$tmp/tailscaled.log" 2>&1 &
+	tsd_pid=$!
+	for _ in $(seq 1 30); do [ -S "$sock" ] && break; sleep 1; done
+	if ! tailscale --socket="$sock" up --login-server="$login_server" --auth-key=file:"$tmp/auth.key" --hostname="probe-atlantis-$server" --timeout=60s >"$tmp/up.log" 2>&1; then
+		echo "== 5. probe-atlantis-$server did not join the mesh (unexpected)" >&2
+		exit 1
+	fi
+	mesh_ip="$(hub_ssh sudo headscale nodes list -o json | jq -r --arg tag "tag:atlantis-$server" '[.[]? | select(.online == true) | select((.tags // []) | index($tag))][0].ip_addresses // [] | map(select(contains("."))) | first // empty')"
+	if [ -z "$mesh_ip" ]; then
+		echo "== 5. atlantis-$server: no online node with tag:atlantis-$server (unexpected)"
+		exit 1
+	fi
+	ui_code=000
+	for _ in $(seq 1 10); do
+		ui_code="$(curl -s --max-time 20 --socks5-hostname "$proxy" -o "$tmp/ui.html" -w '%{http_code}' "http://$mesh_ip:4141/" || true)"
+		[ "$ui_code" = 200 ] && break
+		sleep 3
+	done
+	if [ "$ui_code" = 200 ] && grep -qi atlantis "$tmp/ui.html"; then
+		echo "== 5. atlantis-$server:4141 through the mesh: HTTP $ui_code with the Atlantis page (expected)"
+	else
+		echo "== 5. atlantis-$server:4141 through the mesh: HTTP $ui_code (unexpected, want 200 with the Atlantis page)"
+		echo "The ACL admits group:operators only, so check that probe is in TF_VAR_operators." >&2
+		status=1
+	fi
+	# Dial through the SOCKS proxy and print only the label.
+	# Blocked means a SOCKS refusal (curl 7 with a SOCKS5 failure reply, or 97) or a timeout (28). Any other failure is an error.
+	atlantis_port_blocked() {
+		local label="$1" target="$2" port="$3" out rc granted=no socks_reply=no
+		set +e
+		out="$(curl -sv --max-time 10 --socks5-hostname "$proxy" -o /dev/null "telnet://$target:$port" </dev/null 2>&1)"
+		rc=$?
+		set -e
+		# curl 7 and curl 8 word the SOCKS grant and the SOCKS refusal differently.
+		if grep -qE 'SOCKS5 request granted|Opened SOCKS connection' <<<"$out"; then granted=yes; fi
+		if grep -qE 'SOCKS5 connect to .* failed|cannot complete SOCKS5 connection to' <<<"$out"; then socks_reply=yes; fi
+		if [ "$granted" = yes ]; then
+			echo "== 6. $label through the mesh: reachable, curl exit $rc (unexpected)"
+			status=1
+		elif [ "$rc" = 97 ] || [ "$rc" = 28 ] || { [ "$rc" = 7 ] && [ "$socks_reply" = yes ]; }; then
+			echo "== 6. $label through the mesh: blocked, curl exit $rc (expected)"
+		else
+			echo "== 6. $label through the mesh: error, curl exit $rc, no SOCKS answer (unexpected)" >&2
+			status=1
+		fi
+	}
+	atlantis_port_blocked "atlantis-$server:22" "$mesh_ip" 22
+	exit "$status"
+
 # Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
 padc-hub-apply:
 	#!/usr/bin/env bash

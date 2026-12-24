@@ -519,9 +519,10 @@ def test_router_keys_write_okms_secret() -> None:
     assert "ignore_changes" not in keys
 
 
-def test_probe_never_touches_system_tailscale() -> None:
-    """Every tailscale call of padc-mesh-probe uses the private socket and userspace networking."""
-    shown = run_just("--show", "padc-mesh-probe")
+@pytest.mark.parametrize("recipe", ["padc-mesh-probe", "padc-atlantis-probe"])
+def test_probe_never_touches_system_tailscale(recipe: str) -> None:
+    """Every tailscale call of the probe uses the private socket and userspace networking."""
+    shown = run_just("--show", recipe)
     assert "set -x" not in shown
     assert "set -euo pipefail" in shown
     assert "trap " in shown
@@ -540,6 +541,94 @@ def test_probe_never_touches_system_tailscale() -> None:
     assert "systemctl" not in shown
     assert "--auth-key=file:" in shown
     assert not re.search(r"--auth-key=(?!file:)", shown)
+
+
+# A shell expansion that holds an address or a key; $label is the only thing a helper prints.
+ADDRESS_EXPANSION = re.compile(r"\$(?:\{?[12]\b|\{?(?:ip|public_ip|mesh_ip|host_ip|hub_ip|target|key)\b)")
+PRINT_CALL = re.compile(r"(?:^|[\s;&|({])(?:echo|printf)\s")
+
+
+def test_atlantis_probe_prints_no_address() -> None:
+    """No echo or printf of padc-atlantis-probe, also to stderr, expands an address or a key."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    printed = 0
+    for line in shown.splitlines():
+        for call in PRINT_CALL.finditer(line):
+            printed += 1
+            assert not ADDRESS_EXPANSION.search(line[call.start() :]), line
+    assert printed > 0
+    assert 'atlantis_port_blocked "atlantis-$server:22" "$mesh_ip" 22' in shown
+    assert 'outside_blocked "$host:4141" 4141' in shown
+    assert 'outside_blocked "$host:443" 443' in shown
+
+
+def test_atlantis_probe_ssh_errors_stay_in_a_log() -> None:
+    """ssh, the mesh join and the private tailscaled write stderr to the temp dir, not the terminal."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    wrappers = [line.strip() for line in shown.splitlines() if re.match(r"\s*(hub_ssh|vm_ssh)\(\) \{ ssh ", line)]
+    assert len(wrappers) == 2
+    for wrapper in wrappers:
+        assert '2>>"$tmp/ssh.log"' in wrapper, wrapper
+    assert re.search(r"tailscale\s+--socket=\S+\s+up\b[^\n]*>\"\$tmp/up\.log\" 2>&1", shown)
+    assert '>"$tmp/tailscaled.log" 2>&1 &' in shown
+    assert 'jq -er .key > "$tmp/auth.key"' in shown
+    assert not re.search(r"(^|\s)key=", shown)
+
+
+def test_atlantis_probe_picks_online_node() -> None:
+    """The mesh IP comes from the node with tag:atlantis-<server> that is online."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    lines = [line for line in shown.splitlines() if line.strip().startswith("mesh_ip=")]
+    assert len(lines) == 1
+    assert "headscale nodes list -o json" in lines[0]
+    assert '--arg tag "tag:atlantis-$server"' in lines[0]
+    assert "select(.online == true)" in lines[0]
+    assert "index($tag)" in lines[0]
+
+
+def test_atlantis_probe_curl_bypasses_proxies() -> None:
+    """Every curl of padc-atlantis-probe either goes through the mesh SOCKS proxy or uses --noproxy '*'."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    curls = [line for line in shown.splitlines() if re.search(r"(?:^|[\s\"(])curl\s+-", line)]
+    assert len(curls) >= 3
+    for line in curls:
+        assert '--socks5-hostname "$proxy"' in line or "--noproxy '*'" in line, line
+    assert "--resolve $host:443:127.0.0.1 https://$host$path" in shown
+
+
+def test_atlantis_probe_names_host_per_server() -> None:
+    """The recipe checks the server first and maps nonprod to dev and prod to prod, as local.atlantis_servers does."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    assert "set -euo pipefail" in shown
+    assert "set -x" not in shown
+    assert "server={{ quote(server) }}" in shown
+    assert "{{ server }}" not in shown
+    assert shown.index("server={{ quote(server) }}") < shown.index('case "$server" in')
+    assert "nonprod) zone_env=dev ;;" in shown
+    assert "prod) zone_env=prod ;;" in shown
+    assert f'host="atlantis.$zone_env.hhs.{ZONE_VARIABLE}"' in shown
+    servers = (HUB_DIR / "atlantis.tf").read_text()
+    assert 'nonprod = { envs = ["dev", "stage"], command = "atlantis", zone_env = "dev" }' in servers
+    assert 'prod    = { envs = ["prod"], command = "atlantis-prod", zone_env = "prod" }' in servers
+
+
+def test_atlantis_probe_checks_six_things() -> None:
+    """The probe checks the public path, the closed ports outside the mesh, the UI and port 22 in the mesh."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    assert "public_check 1 GET / 404" in shown
+    assert "public_check 2 GET /events 404" in shown
+    assert "public_status POST /events" in shown
+    assert '[ "$code" -ge 400 ] && [ "$code" -le 499 ] && [ "$code" != 404 ]' in shown
+    assert "atlantis_public_ips" in shown
+    assert "mesh_login_server" in shown
+    assert '--hostname="probe-atlantis-$server"' in shown
+    assert "--expiration 10m" in shown
+    assert '"http://$mesh_ip:4141/"' in shown
+    assert "grep -qi atlantis" in shown
+    assert shown.index('"http://$mesh_ip:4141/"') < shown.index('atlantis_port_blocked "atlantis-$server:22"')
+    assert re.search(r"trap '?cleanup'? EXIT", shown)
+    assert "headscale nodes delete --identifier" in shown
+    assert shown.rstrip().endswith('exit "$status"')
 
 
 def test_probe_names_login_server_and_hostname() -> None:
