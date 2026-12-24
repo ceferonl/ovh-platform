@@ -1256,7 +1256,7 @@ spike-iceberg-s3-run part mode='both': _spike-iceberg-s3-secret
 spike-iceberg-s3-layout: _spike-iceberg-s3-secret
 	#!/usr/bin/env bash
 	{{_spike_access_prelude}}
-	# PyArrow cannot read from OVHcloud without both variables.
+	# PyArrow reads from OVHcloud only with the response variable. Mode "both" sets the two variables.
 	unset ICEBERG_S3_SPIKE_TRINO_CHECKSUM
 	export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
 	export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required

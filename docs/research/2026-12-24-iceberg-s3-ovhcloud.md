@@ -1,4 +1,4 @@
-# Iceberg op de S3 van OVHcloud werkt met een leessleutel per tabel, vraagt alleen voor PyArrow een checksum-instelling, en ruimt op met Trino en een drempel van 7 dagen
+# Iceberg op de S3 van OVHcloud werkt met een leessleutel per tabel, vraagt alleen voor PyArrow een checksum-instelling, en verwijdert oude bestanden met onderhoud in Trino
 
 **Indeling en policy.**
 Beide indelingen van Iceberg werken met een S3-policy per tabel, dus ook `write.object-storage.enabled=true`.
@@ -13,7 +13,8 @@ Alleen PyIceberg met PyArrow 27 kan zonder instelling niet lezen, en `AWS_RESPON
 Trino verwijdert met `expire_snapshots` en `remove_orphan_files` echt objecten van S3, en Lakekeeper doet dat met een purge van een hele tabel.
 `expire_snapshots` van PyIceberg verwijdert geen enkel object.
 `remove_orphan_files` met een drempel van `0s` beschadigde een tabel waar Flink op dat moment naar schreef, terwijl de job op `RUNNING` bleef staan.
-Houd daarom de ondergrens van `7d` die Trino standaard heeft.
+Het advies is om de ondergrens van `7d` te houden die Trino standaard heeft.
+Die waarde is deels redenering, want alleen `0s` en `1h` zijn gemeten.
 
 Deze notitie hoort bij #369.
 Ze bouwt voort op #94, #164, #226 en #247, en is de tegenhanger van [de notitie over DuckLake](2026-12-24-ducklake-s3-ovhcloud.md) van #368.
@@ -31,7 +32,7 @@ Hij gaf 108 regels `RESULT`, waarvan 104 met `werkt` en 4 met `faalt`.
 | PyIceberg | 0.12.0, met PyArrow 27.0.0 of met s3fs 2026.9.0, aiobotocore 3.10.0 en botocore 1.43.117 |
 | Trino | 484, image `dhi.io/trino:484-compat` op digest `sha256:31919c97…`, meldt zich als `484-dirty` |
 | Flink | 2.3.1, eigen image op `dhi.io/flink:2.3` met digest `sha256:6db47301…`, met `iceberg-flink-runtime-2.3` 1.12.0 en `iceberg-aws-bundle` 1.12.0 |
-| Catalogus | Lakekeeper v0.15.3, image `quay.io/lakekeeper/catalog` op digest `sha256:44c71546…`, met delete-profiel `hard` en zonder STS en remote signing |
+| Catalogus | Lakekeeper v0.15.3, image `quay.io/lakekeeper/catalog` op digest `sha256:44c71546…`, met delete-profiel `hard` (een drop geldt direct, zonder bewaartijd), zonder STS (tijdelijke S3-sleutels) en zonder remote signing (de catalogus ondertekent elk S3-verzoek) |
 | Catalogusdatabase | PostgreSQL 18, image `dhi.io/postgres:18-alpine` op digest `sha256:8bffc47f…` |
 | Runner | `ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim` op digest `sha256:531f855b…`, met boto3 1.43.117 |
 | OpenTofu | v1.13.13, met de providers `ovh/ovh` 2.27.0 en `hashicorp/random` 3.9.1 |
@@ -103,15 +104,19 @@ Volgens de broncode van Lakekeeper v0.15.3 (`crates/lakekeeper/src/server/tables
 
 Elke lezer is een eigen S3-gebruiker met een policy op de map van één tabel.
 De policy geeft `s3:GetObject` op `<map>/*` en `s3:ListBucket` met een `Condition` op `s3:prefix`.
-De map heeft een UUID die Lakekeeper kiest, zonder de naam van de tabel of de namespace.
+De spike maakte deze tabellen via PyIceberg, en dan is de map alleen een UUID die Lakekeeper kiest, zonder de naam van de tabel of de namespace.
+In een eerdere proef kreeg een tabel die Trino maakte een map met een andere vorm, `<tabel>-<32 hextekens>`.
+Wie een policy schrijft, kan de map dus niet uit de naam van de tabel afleiden.
 De spike leest de map daarom uit de catalogus en zet hem daarna in de policy.
 
 ```text
 POLICY {"default": {"objects": ["w/20261224-205343/01a2a9d7-a915-72c1-a0c3-510ad045fb3a/*"], "list_prefixes": ["w/20261224-205343/01a2a9d7-a915-72c1-a0c3-510ad045fb3a/", "w/20261224-205343/01a2a9d7-a915-72c1-a0c3-510ad045fb3a/*"]}, "hash": {"objects": ["w/20261224-205343/01a2a9d7-bab9-70b4-b501-1f63f3e3aa81/*"], "list_prefixes": ["w/20261224-205343/01a2a9d7-bab9-70b4-b501-1f63f3e3aa81/", "w/20261224-205343/01a2a9d7-bab9-70b4-b501-1f63f3e3aa81/*"]}}
 ```
 
-De lezer van `own` probeerde daarna alle bestanden van beide tabellen, met boto3, PyIceberg en DuckDB.
-De 17 bestanden per tabel zijn data en metadata samen.
+De lezer van `own` probeerde daarna beide tabellen te lezen.
+Met boto3 vroeg hij elk bestand apart op, en de 17 bestanden per tabel zijn data en metadata samen.
+Met PyIceberg en DuckDB las hij de tabel als geheel, en op de andere tabel stopte die read bij de eerste weigering.
+`found=17` telt de objecten in de LIST, en `found=10` telt de rijen die de engine las, wat alle rijen van de tabel zijn.
 
 ```text
 RESULT {"part": "layout", "case": "default boto3 reader", "outcome": "werkt", "detail": "own allowed=17 denied=0, other allowed=0 denied=17"}
@@ -137,7 +142,7 @@ RESULT {"part": "layout", "case": "hash duckdb reader own", "outcome": "werkt", 
 RESULT {"part": "layout", "case": "hash duckdb reader other", "outcome": "werkt", "detail": "refused: HTTPException: HTTP Error: HTTP GET error reading 's3://srdp-iceberg-s3-spike-f1d4060b/w/20261224-205343/01a2a9d7-c4a8-7688-a1b3-b47f72337232/metadata/snap-849180664336711560-1-2da977cc-b563-4bf3-9d3a-8084c1e60dac.avro' (HTTP 403 Forbidden) AccessDenied: Access Denied. Authentication Failure - this is usually caused by invalid or missing credentials. * Credentials are provided, but they did not wo"}
 ```
 
-Beide indelingen werken dus met een sleutel per tabel.
+Beide indelingen werken dus met een leessleutel per tabel.
 De lezer leest zijn eigen tabel volledig, en S3 weigert elk bestand van de andere tabel, de LIST daarvan en de LIST van de hele bucket.
 De weigering komt van S3 zelf, want Lakekeeper draaide in de spike zonder authenticatie.
 
@@ -155,7 +160,7 @@ GET, HEAD en LIST veranderden niet tegelijk.
 | Proef direct daarna | 3 weigeringen in 4560 verzoeken, ongeveer 160 s na de wijziging |
 | Tweede proef | 0 weigeringen in 5976 verzoeken, van ongeveer 4,5 tot 7 minuten na de wijziging |
 | Proef met 6 minuten rust na de wijziging | De eerste verzoeken kregen nog ongeveer 7 s lang af en toe een weigering |
-| Laatste run vóór de volledige run | HEAD en LIST op `hash` geweigerd tot 73,3 s na het eerste verzoek |
+| Laatste run vóór de volledige run | HEAD en LIST op `hash` geweigerd tot 73,3 s na het eerste verzoek, en dat was ongeveer 5 minuten na de wijziging |
 | Volledige run | 0 weigeringen in 436 en 396 rondes |
 
 In de volledige run waren de sleutels nieuw, en ze hadden nog geen verzoek gedaan toen de policy veranderde.
@@ -165,7 +170,7 @@ Die verklaring is een afleiding, en één run bewijst haar niet.
 
 **Niet getest is of een ingetrokken recht direct stopt.**
 Ga er voor de beveiliging van uit dat een sleutel na het beperken van zijn policy nog een tijd kan lezen.
-Spike #164 mat iets verwants, want een ingetrokken credential las daar nog ongeveer 1540 s.
+[Spike #164](2026-12-23-toegang-opslag-ovhcloud.md) mat iets verwants, want een ingetrokken credential las daar nog ongeveer 1540 s.
 Het verwijderen van de hele gebruiker leidde in die spike binnen 34 s en 177 s tot een weigering.
 
 ## Checksums
@@ -183,11 +188,14 @@ Trino draaide daarnaast met `s3.checksum-algorithm=CRC32` (`crc32`).
 | Trino 484 | eigen S3-bestandssysteem op de AWS SDK voor Java v2 | 2.55.12 | `s3.checksum-algorithm`, standaard `DEFAULT` | werkt in `default`, `request`, `both` en `crc32` |
 | Flink 2.3.1 | `S3FileIO` van Iceberg op de AWS SDK voor Java v2 | 2.54.17 | geen nodig, de request-variabele heeft effect | werkt in `default`, `request` en `both` |
 
+Wat DuckDB, PyArrow en s3fs per stand aan headers sturen, en de versie van de AWS SDK voor C++, komt uit een proef tegen een lokale HTTP-server.
+
 "Werkt" betekent hier een kleine write, een multipart upload en een volledige read.
 Bij PyIceberg en Trino hoort daar ook het verwijderen van objecten bij.
 De spike stuurt vanuit DuckDB en Flink geen delete, dus daarover zegt deze meting niets.
 
 In `default` waren dit de regels, met de multipart uploads van elke client.
+Bij `delete` is `planted` het aantal objecten dat de spike neerzette om te verwijderen, en `left` het aantal daarvan dat bleef staan.
 
 ```text
 RESULT {"part": "checksums", "case": "duckdb small mode=default", "outcome": "werkt", "detail": "data files=1"}
@@ -213,6 +221,7 @@ RESULT {"part": "checksums", "case": "flink read mode=default", "outcome": "werk
 De regel `pyiceberg-pyarrow multipart` met `faalt` is een fout bij het lezen.
 De upload in 8 delen was gelukt.
 Voor de commit las PyIceberg daarna de manifest list van de vorige snapshot, en die GetObject weigerde OVHcloud.
+Een manifest list is het bestand dat de manifests van één snapshot opsomt, en een manifest somt databestanden op.
 De stappen `read` en `delete` draaiden daarna niet meer.
 Met alleen de request-variabele bleef de fout gelijk.
 
@@ -259,6 +268,7 @@ Een proef las die waarde uit bij alle objecten van vier eerdere runs, met dezelf
 | Trino | CRC64NVME | CRC64NVME | CRC64NVME | CRC32 |
 
 De tabel geldt voor databestanden en Avro-bestanden die in één PUT zijn geschreven.
+PyArrow ontbreekt, omdat het elk bestand als multipart upload schrijft en OVHcloud voor die objecten geen checksum toont.
 DuckDB stuurt geen checksum mee en heeft toch CRC64NVME, dus die waarde voegt OVHcloud waarschijnlijk zelf toe.
 CRC32 komt dan van de client.
 Flink reageert dus op de request-variabele, en Trino niet.
@@ -297,7 +307,10 @@ De aantallen per soort waren in beide indelingen gelijk.
 | `drop_table` zonder purge | Lakekeeper | geen, alle 41 van de tabel blijven staan | geen | 52 → 52 | 104 → 104 |
 
 De aantallen voor en na volgen uit `removed`, `added` en `kept` in de regels hieronder.
-Een wees is een object in de map van de tabel waar geen metadata naar verwijst.
+`kept` is het aantal objecten dat er zowel voor als na de actie was.
+`leftover` telt de objecten die de actie had moeten verwijderen en die er nog staan.
+`unreferenced` telt de objecten in de map van de tabel waar de metadata na de actie niet naar verwijst.
+Een wees is zo'n object zonder verwijzing.
 
 ```text
 RESULT {"part": "maintenance", "case": "default trino rewrite_data_files", "outcome": "werkt", "detail": "removed=0 added=18 kept=133 leftover=0 dangling=0 neighbour_dangling=0"}
@@ -372,7 +385,15 @@ De warehouse had het delete-profiel `hard`, en met een ander profiel is de wacht
 ### Trino weigert standaard een korte drempel
 
 Trino 484 accepteert standaard geen `retention_threshold` onder `7d` voor `expire_snapshots` en `remove_orphan_files`.
-Een proef met die ondergrens gaf `Retention specified (0.00s) is shorter than the minimum retention configured in the system (7.00d)`.
+Een proef met die ondergrens gaf bij `expire_snapshots` deze fout, en bij `remove_orphan_files` dezelfde met zijn eigen namen.
+
+```text
+Retention specified (0.00s) is shorter than the minimum retention configured in the system (7.00d). Minimum retention can be changed with iceberg.expire-snapshots.min-retention configuration property or iceberg.expire_snapshots_min_retention session property
+```
+
+De tekst komt uit het log van die proef, `iceberg-s3-probe-maintenance.log`.
+Volgens die tekst en de broncode van Trino 484 kan een sessie de ondergrens dus zelf verlagen, met `iceberg.expire_snapshots_min_retention` en `iceberg.remove_orphan_files_min_retention`.
+Dat verlagen is niet gemeten.
 De spike zet `iceberg.expire-snapshots.min-retention=0s` en `iceberg.remove-orphan-files.min-retention=0s`, omdat zijn bestanden pas seconden oud zijn.
 Die twee regels horen niet op een platform, zoals de volgende sectie laat zien.
 
@@ -446,16 +467,26 @@ De metingen hebben daarnaast deze grenzen.
 
 - De tabellen zijn klein, met hoogstens 10 rijen bij het onderhoud en bestanden tot ongeveer 82 MB bij de checksums.
   Over snelheid, kosten en de duur van onderhoud zegt de spike niets.
-- Alles draaide in één regio, GRA, en het bewijs komt uit één run van 43 minuten.
+- Alles draaide in één regio, GRA.
+- De regels `RESULT` komen uit één volledige run van 43 minuten, op de vier regels van de proef met PyArrow na.
+  De andere proeven en de eerdere runs vullen die run aan, en elke proef liep één of enkele keren.
 - Het onderhoud draaide steeds met `0s`.
   Een run met `7d` op bestanden die ouder zijn dan 7 dagen is niet gedaan.
 - `optimize` en `expire_snapshots` zijn niet gemeten terwijl een andere engine schrijft.
-- De checksums en de Flink-job zijn alleen op de indeling `default` gemeten.
+- De checksums en het opruimen terwijl Flink schrijft, zijn alleen op de indeling `default` gemeten.
 
 ## Herhalen
 
 De spike draait in een eigen Compose-project zonder poorten op de host, en deelt niets met `deploy/docker/`.
 De recepten weigeren het demo-project en werken alleen in `srdp-hhs-dev`.
+
+De recepten hebben `docker`, `tofu`, `jq` en `openssl` nodig.
+Ze lezen `ovhcloud-dev.secrets` en `ovhcloud.secrets` in `~/.config/platform/`, zonder ze te wijzigen.
+Het eerste bestand geeft de toegang tot `srdp-hhs-dev`, en het tweede het demo-project dat de recepten weigeren.
+
+`just spike-iceberg-s3` draait alles in de goede volgorde.
+Draai voor een los deel eerst `just spike-iceberg-s3-bucket`.
+Alleen `just spike-iceberg-s3-layout` wacht tot de policy van de eigenaar actief is, dus draai dat deel op een nieuwe bucket als eerste.
 
 | Recept | Wat het doet |
 |---|---|
@@ -496,7 +527,6 @@ Het secrets-bestand heeft deze sleutels.
 | `ICEBERG_S3_SPIKE_BUCKET`, `ICEBERG_S3_SPIKE_ENDPOINT`, `ICEBERG_S3_SPIKE_REGION` | bucket, endpoint en regio, geen secret |
 
 `just spike-iceberg-s3-destroy` laat alleen de eerste twee regels staan.
-De recepten lezen ook `ovhcloud-dev.secrets` en `ovhcloud.secrets` in dezelfde map, zonder ze te wijzigen.
 
 ## Advies
 
@@ -542,14 +572,22 @@ Laat Trino het onderhoud per tabel draaien, in de volgorde van de tabel, als een
 | 2 | Manifests samenvoegen | Trino | `ALTER TABLE <tabel> EXECUTE optimize_manifests`, zonder tijdsdrempel |
 | 3 | Oude snapshots verwijderen | Trino | `ALTER TABLE <tabel> EXECUTE expire_snapshots(retention_threshold => '7d')`, of langer als time travel verder terug moet |
 | 4 | Wezen verwijderen | Trino | `ALTER TABLE <tabel> EXECUTE remove_orphan_files(retention_threshold => '7d')` |
-| Bij het verwijderen van een tabel | Alle objecten van de tabel verwijderen | Lakekeeper | `purge_table`, zonder drempel, met daarna een LIST op de map als controle |
+| 5 | Kolomstatistieken opnieuw maken | Trino | `ANALYZE <tabel>`, niet getest |
+| Bij het verwijderen van een tabel | Alle objecten van de tabel verwijderen | Lakekeeper, na een aanroep van `purge_table` in PyIceberg | geen drempel, met daarna een LIST op de map als controle |
+
+De stappen 1 tot en met 3 zijn alleen gemeten op tabellen zonder andere schrijver.
+Test ze eerst op een tabel waar Flink naar schrijft, of plan ze buiten de tijden waarop er geschreven wordt.
+Stap 5 is een advies omdat een expire de kolomstatistieken kan meenemen.
 
 - Laat `iceberg.expire-snapshots.min-retention` en `iceberg.remove-orphan-files.min-retention` op hun standaard van `7d`.
-  Dan kan niemand per ongeluk `0s` draaien op een tabel met een schrijver.
+  Trino weigert dan een kortere drempel, zolang een sessie de ondergrens niet verlaagt.
+  Laat daarom een vaste job het onderhoud draaien, die de twee sessie-instellingen voor de ondergrens niet zet.
   Gemeten is dat `0s` schade geeft en `1h` bij korte checkpoints niet, en de keuze voor `7d` is deels redenering.
 - Verhoog de drempel als een schrijver na een storing langer dan 7 dagen stil kan staan en daarna oude bestanden alsnog commit.
   Ook dit is redenering.
 - Gebruik `expire_snapshots` van PyIceberg alleen als Trino daarna `remove_orphan_files` draait.
+- Beslis apart over de metadata-JSON-bestanden, want geen van de gemeten stappen verwijdert ze en elke commit voegt er een toe.
+  `write.metadata.delete-after-commit.enabled` met `write.metadata.previous-versions-max` is daarvoor de kandidaat, en dat is een open punt.
 - Controleer een tabel met een scan van een kolom, zoals `SELECT sum(length(<kolom>)) FROM <tabel>`, in een Trino-catalogus met `iceberg.metadata-cache.enabled=false`.
 
 Een platform met Iceberg en Lakekeeper maar zonder Trino heeft nu geen gemeten manier om oude databestanden van een levende tabel te verwijderen.
