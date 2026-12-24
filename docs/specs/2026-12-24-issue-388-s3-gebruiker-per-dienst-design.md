@@ -2,7 +2,7 @@
 
 Issue: #388.
 Basis: `main` op `bc352330`.
-Status: concept, wacht op goedkeuring van de maintainer.
+Status: goedgekeurd door de maintainer op 2026-12-24.
 
 ## Doel en reden
 
