@@ -44,7 +44,7 @@ Uitkomsten die niet uit deze regels komen, heten hieronder een losse controle, e
 | Dezelfde BSN krijgt steeds hetzelfde pseudoniem | Gehaald over drie volledige laadbeurten en een laadbeurt met wijzigingen. Alle 121 geldige verzuimrijen koppelen aan 68 personen, net als in de bron |
 | De behandeling van salaris en verzuim ligt vast | Gehaald. Een salaris wordt een fictief bedrag binnen de schaal, en verzuim schuift per persoon een vast aantal weken |
 | OpenBao berekent de HMAC en de pipeline kan de sleutel niet uitlezen | Gehaald. Het token van de pipeline krijgt HTTP 200 op de HMAC. Het krijgt HTTP 403 op vijf andere acties, namelijk de sleutel exporteren, een back-up maken, de sleutelgegevens lezen, de instellingen wijzigen en de sleutel roteren |
-| De doorlooptijd van een volledige laadbeurt | Tussen 2,0 en 2,6 seconden voor 200 medewerkers, met en zonder pseudonimisering |
+| De doorlooptijd van een volledige laadbeurt | Een mediaan tussen 2,0 en 2,6 seconden voor 200 medewerkers, met en zonder pseudonimisering |
 | Verzegelen met een klantsleutel | Werkt met OpenBao 2.7.4 onder rootless Podman. Intrekken werkt pas na een herstart van de kluis |
 | Verslag met een advies | Deze notitie, met het advies "bouwen, met voorwaarden" |
 
@@ -421,6 +421,7 @@ OpenBao 2.7.4 weigerde vooraf de opslag `file`, en het pad met een algoritme era
 - **CDC.** Het platform leest wijzigingen ook uit Kafka, met Debezium. Een bewerking in dlt komt pas na Kafka, dus de waarden in de Kafka-topics blijven leesbaar. De spike heeft deze route niet gebouwd.
 - **Rotatie.** De pipeline vraagt een vaste versie van de sleutel. Een nieuwe versie geeft voor dezelfde BSN een ander pseudoniem. Omdat Bronze alleen rijen toevoegt, vraagt rotatie dan een volledige nieuwe laadbeurt.
 - **Omgevingen.** Met dezelfde sleutel in O en T zijn de gegevens van beide omgevingen aan elkaar te koppelen. Elke omgeving heeft daarom een eigen sleutel nodig. De spike bouwde één omgeving.
+- **Bewerken vóór Bronze.** De pipeline leest dan zelf uit de echte bron en heeft de leesbare waarden in het geheugen. Fouten in namen, zoals hoofdletters en spaties, zijn daarna in het platform niet meer te testen.
 
 ## Niet getest
 
@@ -476,6 +477,7 @@ De techniek blijft dan gelijk, en de eerste voorwaarde wordt een eis vooraf.
 6. **`kluis` heeft een herstartbeleid en bewaking.** Anders blijft hij gestopt na een start tegen een verzegelde klantkluis.
 7. **De gepseudonimiseerde omgeving houdt toegangsbeheer.** De gegevens zijn persoonsgegevens, en bijna elke actieve medewerker in de spike was met drie leesbare kolommen aan te wijzen.
 8. **Rotatie is gepland als volledige nieuwe laadbeurt.**
+9. **De toestand van dlt is afgeschermd voor lezers van Bronze.** Die toestand bevat de nieuwste echte wijzigingsdatum per tabel. Deze voorwaarde geldt als dlt de gegevens pseudonimiseert.
 
 ### Wat dit advies openlaat
 
