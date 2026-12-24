@@ -19,6 +19,7 @@ OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 # Name prefix of the spike bucket, as local.bucket in the OpenTofu module of this spike.
 SPIKE_BUCKET_PREFIX = "srdp-hhs-ducklake-s3-spike-"
 PYTHON_VERSION = "3.13"
+RETRIED_PREFIX = "retried: "
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ class ClientRow:
     checksum_env: bool
 
 
-def _rows(client: ClientName, lock: tuple[str, ...], newest: tuple[str, ...], both: bool) -> tuple[ClientRow, ...]:
+def _rows(client: ClientName, lock: tuple[str, ...], newest: tuple[str, ...], *, both: bool) -> tuple[ClientRow, ...]:
     flags = (True, False) if both else (False,)
     return tuple(
         ClientRow(client=client, label=label, pins=pins, checksum_env=flag)
@@ -132,7 +133,7 @@ def diff_listing(before: set[str], after: set[str]) -> ListingDiff:
     )
 
 
-def maintenance_result(function: str, diff: ListingDiff, expect_removed: bool, error: str | None) -> Result:
+def maintenance_result(function: str, diff: ListingDiff, *, expect_removed: bool, error: str | None) -> Result:
     """Judge one DuckLake maintenance function from the bucket listing before and after.
 
     Args:
@@ -152,6 +153,28 @@ def maintenance_result(function: str, diff: ListingDiff, expect_removed: bool, e
     if not expect_removed and diff.removed:
         return Result(part="maintenance", case=function, outcome="faalt", detail=f"{detail} (unexpected removal)")
     return Result(part="maintenance", case=function, outcome="werkt", detail=detail)
+
+
+def concurrency_result(case: str, rows: int, expected_rows: int, errors: list[str]) -> Result:
+    """Judge one concurrency case from the row count and the writer errors.
+
+    Args:
+        case: The name of the case.
+        rows: The rows in the table after both writers ended.
+        expected_rows: The rows that both writers wrote together.
+        errors: The writer errors. A conflict that the retry solved starts with ``retried: ``.
+
+    Returns:
+        ``werkt`` for all rows and no error, ``werkt met omweg`` for all rows and only retried conflicts,
+        and ``faalt`` for lost rows or for an error that stayed.
+    """
+    if rows != expected_rows:
+        return Result("concurrency", case, "faalt", f"rows={rows} expected={expected_rows} errors={len(errors)}")
+    if not errors:
+        return Result("concurrency", case, "werkt", f"rows={rows}")
+    if all(error.startswith(RETRIED_PREFIX) for error in errors):
+        return Result("concurrency", case, "werkt met omweg", f"rows={rows}; {len(errors)} conflicts solved by retry")
+    return Result("concurrency", case, "faalt", f"rows={rows}; errors={len(errors)}; first: {errors[0]}")
 
 
 def orphans(listed: set[str], cataloged: set[str]) -> frozenset[str]:

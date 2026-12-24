@@ -1,19 +1,22 @@
 # SPDX-License-Identifier: MPL-2.0
 """DuckLake on S3 spike (#368): a Postgres catalog and its data on OVHcloud Object Storage.
 
-Usage: ``python spike.py <part>``, with part ``maintenance``.
+Usage: ``python spike.py <part>``, with part ``maintenance``, ``concurrency``, ``multipart`` or ``multipart-check``.
 Every outcome is one ``RESULT`` log line.
 Every log line passes through ``cases.redact`` first.
 """
 
 import logging
+import multiprocessing
 import os
 import re
 import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
+from queue import Empty
 from typing import TYPE_CHECKING
 
 import boto3
@@ -21,9 +24,11 @@ import duckdb
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from cases import (
+    RETRIED_PREFIX,
     ListingDiff,
     Result,
     clip,
+    concurrency_result,
     dangling,
     diff_listing,
     maintenance_result,
@@ -33,6 +38,9 @@ from cases import (
 )
 
 if TYPE_CHECKING:
+    from multiprocessing.process import BaseProcess
+    from multiprocessing.queues import Queue
+
     from botocore.client import BaseClient
     from cases import Outcome
 
@@ -54,6 +62,30 @@ HTTP_NOT_FOUND = "404"
 METADATA_SCHEMA = "__ducklake_metadata_lake"
 FILE_TABLES = ("ducklake_data_file", "ducklake_delete_file")
 ORPHAN_BODY = b"synthetic orphan file of the DuckLake S3 spike\n"
+WRITERS = (1, 2)
+WRITER_INSERTS = 100
+WRITER_UPDATES = 20
+WRITER_TIMEOUT = 300
+JOIN_TIMEOUT = 30
+INSERT_SQL = "INSERT INTO lake.events VALUES (?, ?)"
+UPDATE_SQL = "UPDATE lake.events SET n = n + 1 WHERE writer = 1"
+RETRY_OPTION = "ducklake_max_retry_count"
+LIFECYCLE_RULE_ID = "abort-incomplete-multipart"
+LIFECYCLE_PREFIX = "multipart/"
+LIFECYCLE_DAYS = 1
+# A rule of one day starts at midnight UTC after one day, and the store runs rules in a daily window.
+LIFECYCLE_GRACE = timedelta(hours=72)
+# A part is about 5 MB at this size, where the default of 800GB over 10000 parts gives about 80 MB.
+UPLOADER_MAX_FILESIZE = "50GB"
+UPLOADER_OPTIONS = ("s3_uploader_max_filesize", "s3_uploader_max_parts_per_file")
+MIN_PARTS = 2
+POLL_TIMEOUT = 300
+POLL_INTERVAL = 1
+BIG_INSERT = (
+    "INSERT INTO lake.big "
+    "SELECT range AS id, md5(range::VARCHAR) || md5((range + 1)::VARCHAR) AS pad FROM range(20_000_000)"
+)
+Statement = tuple[str, list[int]]
 
 
 # ─── Shared helpers ───────────────────────────────────────────────────────────
@@ -93,6 +125,14 @@ class RedactFilter(logging.Filter):
         record.msg = redact(record.getMessage(), self.values)
         record.args = ()
         return True
+
+
+def install_redaction() -> None:
+    """Log to stdout through a ``RedactFilter``, in this process only (a spawned child starts without it)."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    redact_filter = RedactFilter(secret_values())
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(redact_filter)
 
 
 def secret_values() -> set[str]:
@@ -362,7 +402,7 @@ class MaintenanceRun:
         except duckdb.Error as err:
             error = describe(err)
         diff = diff_listing(before, self.keys())
-        result = maintenance_result(function, diff, expect_removed, error)
+        result = maintenance_result(function, diff, expect_removed=expect_removed, error=error)
         if must_remove is not None and result.outcome == "werkt":
             if must_remove in diff.removed:
                 result = replace(result, detail=f"{result.detail}; removed {must_remove}")
@@ -396,8 +436,13 @@ def time_travel_result(con: duckdb.DuckDBPyConnection, snapshot: int) -> Result:
     return Result("maintenance", case, "faalt", f"verlopen snapshot leest nog: {row}")
 
 
-def final_check(run: MaintenanceRun) -> Result:
+def catalog_check(run: MaintenanceRun, part: str, case: str) -> Result:
     """Compare the listing with the catalog and the files that wait for cleanup.
+
+    Args:
+        run: The run with the connection, the S3 client and the listing prefix.
+        part: The part of the result.
+        case: The case of the result.
 
     Returns:
         ``werkt`` when there is no orphan and no dangling path.
@@ -411,7 +456,7 @@ def final_check(run: MaintenanceRun) -> Result:
     for name, keys in (("orphan", lost), ("dangling", missing)):
         if keys:
             detail += f"; {name} e.g. {min(keys)}"
-    return Result("maintenance", "final-check", outcome, detail)
+    return Result(part, case, outcome, detail)
 
 
 def part_maintenance(run_id: str) -> int:
@@ -458,9 +503,319 @@ def part_maintenance(run_id: str) -> int:
         populate(con, "second")
         enable_immediate_cleanup(con)
         run.call("CHECKPOINT", "CHECKPOINT lake", expect_removed=True)
-        emit(final_check(run))
+        emit(catalog_check(run, "maintenance", "final-check"))
     finally:
         con.close()
+    return 0
+
+
+# ─── Part concurrency ─────────────────────────────────────────────────────────
+
+
+def run_statement(con: duckdb.DuckDBPyConnection, statement: Statement, errors: list[str]) -> None:
+    """Run one statement, try it one more time after a DuckDB error and record the error.
+
+    Args:
+        con: The connection with ``lake`` attached.
+        statement: The SQL and its parameters, constants of the spike.
+        errors: Receives ``retried: <message>`` when the retry worked and ``<message>`` when it failed too.
+    """
+    sql, params = statement
+    try:
+        con.execute(sql, params or None)
+    except duckdb.Error as first:
+        first_message = describe(first)
+        try:
+            con.execute(sql, params or None)
+        except duckdb.Error as second:
+            errors.append(describe(second))
+        else:
+            errors.append(f"{RETRIED_PREFIX}{first_message}")
+
+
+def writer_process(data_path: str, statements: list[Statement], queue: "Queue[list[str]]") -> None:
+    """Run the statements on an own connection and put the list of errors on the queue.
+
+    This runs in a spawned child, so it installs the redaction itself.
+    """
+    install_redaction()
+    errors: list[str] = []
+    try:
+        con = lake_connection(spike_target(), spike_key(), data_path)
+        try:
+            for statement in statements:
+                run_statement(con, statement, errors)
+        finally:
+            con.close()
+    except Exception as err:  # noqa: BLE001 - a broken writer is a spike result, logged without a secret
+        errors.append(describe(err))
+    queue.put(errors)
+
+
+def run_writers(data_path: str, jobs: list[list[Statement]]) -> list[str]:
+    """Run one writer process for each list of statements and wait for all of them.
+
+    Returns:
+        The errors of every writer, with ``timeout`` for a writer that sent nothing.
+    """
+    ctx = multiprocessing.get_context("spawn")
+    queue: Queue[list[str]] = ctx.Queue()
+    processes = [ctx.Process(target=writer_process, args=(data_path, job, queue)) for job in jobs]
+    for process in processes:
+        process.start()
+    errors: list[str] = []
+    try:
+        for _ in processes:
+            try:
+                errors.extend(queue.get(timeout=WRITER_TIMEOUT))
+            except Empty:
+                errors.append("timeout: a writer sent no result")
+    finally:
+        for process in processes:
+            process.join(timeout=JOIN_TIMEOUT)
+            if process.is_alive():
+                process.kill()
+                process.join()
+    return errors
+
+
+def scalar(con: duckdb.DuckDBPyConnection, sql: str) -> int:
+    """Return the integer of a query that gives one row with one column, a constant of the spike."""
+    row = con.execute(sql).fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+def log_retry_option(con: duckdb.DuckDBPyConnection) -> None:
+    """Log the DuckLake retry option, when this DuckDB has it."""
+    try:
+        row = con.execute(f"SELECT current_setting('{RETRY_OPTION}')").fetchone()
+    except duckdb.Error as err:
+        logger.info("%s does not exist: %s", RETRY_OPTION, describe(err))
+        return
+    logger.info("%s = %s", RETRY_OPTION, row[0] if row else None)
+
+
+def part_concurrency(run_id: str) -> int:
+    """Let two processes write to one lake under ``concurrency/<run_id>/`` and judge rows and catalog.
+
+    Returns:
+        0, also when a case fails: a failure is a spike result.
+    """
+    target, key = spike_target(), spike_key()
+    prefix = f"concurrency/{run_id}/"
+    data_path = f"s3://{target.bucket}/{prefix}data/"
+    con = lake_connection(target, key, data_path)
+    try:
+        log_retry_option(con)
+        con.execute("CREATE TABLE lake.events (writer INTEGER, n INTEGER)")
+        inserts = [[(INSERT_SQL, [writer, 0])] * WRITER_INSERTS for writer in WRITERS]
+        errors = run_writers(data_path, inserts)
+        rows = scalar(con, "SELECT count(*) FROM lake.events")
+        emit(concurrency_result("twee schrijvers insert", rows, WRITER_INSERTS * len(WRITERS), errors))
+
+        updated_rows = scalar(con, "SELECT count(*) FROM lake.events WHERE writer = 1")
+        updates = [[(UPDATE_SQL, [])] * WRITER_UPDATES for _ in WRITERS]
+        errors = run_writers(data_path, updates)
+        total = scalar(con, "SELECT sum(n) FROM lake.events")
+        emit(concurrency_result("twee schrijvers update", total, updated_rows * WRITER_UPDATES * len(WRITERS), errors))
+
+        snapshots = scalar(con, "SELECT count(*) FROM lake.snapshots()")
+        enable_immediate_cleanup(con)
+        try:
+            con.execute("CHECKPOINT lake")
+        except duckdb.Error as err:
+            emit(Result("concurrency", "catalogus", "faalt", f"CHECKPOINT: {describe(err)}"))
+            return 0
+        run = MaintenanceRun(con, s3_client(target, key), target.bucket, prefix)
+        checked = catalog_check(run, "concurrency", "catalogus")
+        emit(replace(checked, detail=f"snapshots={snapshots}; {checked.detail}"))
+    finally:
+        con.close()
+    return 0
+
+
+# ─── Part multipart ───────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class OpenUpload:
+    """A multipart upload that S3 lists as not completed."""
+
+    key: str
+    upload_id: str
+    initiated: datetime
+
+
+def open_uploads(client: "BaseClient", bucket: str, prefix: str) -> list[OpenUpload]:
+    """Return every open multipart upload under the prefix, across all pages."""
+    uploads: list[OpenUpload] = []
+    for page in client.get_paginator("list_multipart_uploads").paginate(Bucket=bucket, Prefix=prefix):
+        uploads.extend(OpenUpload(item["Key"], item["UploadId"], item["Initiated"]) for item in page.get("Uploads", []))
+    return uploads
+
+
+def count_parts(client: "BaseClient", bucket: str, upload: OpenUpload) -> int:
+    """Return the number of parts of an upload, or 0 when the upload ended in the meantime."""
+    try:
+        return sum(
+            len(page.get("Parts", []))
+            for page in client.get_paginator("list_parts").paginate(
+                Bucket=bucket, Key=upload.key, UploadId=upload.upload_id
+            )
+        )
+    except ClientError as err:
+        if err.response.get("Error", {}).get("Code") == "NoSuchUpload":
+            return 0
+        raise
+
+
+def lifecycle_result(client: "BaseClient", bucket: str) -> Result:
+    """Put the abort rule on the bucket and read it back."""
+    case = "lifecycle-regel"
+    rule = {
+        "ID": LIFECYCLE_RULE_ID,
+        "Status": "Enabled",
+        "Filter": {"Prefix": LIFECYCLE_PREFIX},
+        "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": LIFECYCLE_DAYS},
+    }
+    try:
+        client.put_bucket_lifecycle_configuration(Bucket=bucket, LifecycleConfiguration={"Rules": [rule]})
+        rules = client.get_bucket_lifecycle_configuration(Bucket=bucket).get("Rules", [])
+    except ClientError as err:
+        return Result("multipart", case, "faalt", describe(err))
+    if any(item.get("ID") == LIFECYCLE_RULE_ID for item in rules):
+        return Result("multipart", case, "werkt", f"{LIFECYCLE_RULE_ID} on {LIFECYCLE_PREFIX}, {LIFECYCLE_DAYS} day")
+    return Result("multipart", case, "faalt", f"rule put, but not returned: {rules}")
+
+
+def big_writer(data_path: str) -> None:
+    """Write a large file to the lake with small parts, until the parent kills this process.
+
+    This runs in a spawned child, so it installs the redaction itself.
+    """
+    install_redaction()
+    try:
+        con = lake_connection(spike_target(), spike_key(), data_path)
+        con.execute(f"SET s3_uploader_max_filesize = '{UPLOADER_MAX_FILESIZE}'")
+        for option in UPLOADER_OPTIONS:
+            row = con.execute(f"SELECT current_setting('{option}')").fetchone()
+            logger.info("%s = %s", option, row[0] if row else None)
+        con.execute(BIG_INSERT)
+    except Exception as err:  # noqa: BLE001 - the parent reads the exit code; the message is logged without a secret
+        logger.error("big writer failed: %s", describe(err))  # noqa: TRY400 - a traceback is not redacted
+        sys.exit(1)
+
+
+@dataclass(frozen=True)
+class PollOutcome:
+    """How the wait for a multipart upload with parts ended."""
+
+    reason: str
+    parts: int
+
+
+def poll_parts(child: "BaseProcess", client: "BaseClient", bucket: str, prefix: str) -> PollOutcome:
+    """Wait until an upload under the prefix has two parts, the child ends or the time is up."""
+    deadline = time.monotonic() + POLL_TIMEOUT
+    seen = 0
+    while time.monotonic() < deadline:
+        seen = max([seen, *(count_parts(client, bucket, upload) for upload in open_uploads(client, bucket, prefix))])
+        if seen >= MIN_PARTS:
+            return PollOutcome("parts", seen)
+        if not child.is_alive():
+            return PollOutcome("exited", seen)
+        time.sleep(POLL_INTERVAL)
+    return PollOutcome("timeout", seen)
+
+
+def uploads_result(client: "BaseClient", bucket: str, prefix: str) -> tuple[Result, list[OpenUpload]]:
+    """Count the open uploads and their parts under the prefix.
+
+    Returns:
+        A ``werkt`` result when ListMultipartUploads shows an upload, and the uploads.
+    """
+    uploads = open_uploads(client, bucket, prefix)
+    parts = [count_parts(client, bucket, upload) for upload in uploads]
+    outcome: Outcome = "werkt" if uploads else "faalt"
+    return Result("multipart", "open uploads", outcome, f"uploads={len(uploads)} parts={parts}"), uploads
+
+
+def orphan_cleanup_result(run: MaintenanceRun) -> Result:
+    """Run ``ducklake_delete_orphaned_files`` and report which orphans are still on S3."""
+    case = "ducklake_delete_orphaned_files"
+    try:
+        run.con.execute("CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)")
+    except duckdb.Error as err:
+        return Result("multipart", case, "faalt", describe(err))
+    left = orphans(run.keys(), cataloged_paths(run.con) | scheduled_paths(run.con))
+    outcome: Outcome = "werkt" if not left else "faalt"
+    return Result("multipart", case, outcome, f"orphans left={len(left)}")
+
+
+def part_multipart(run_id: str) -> int:
+    """Kill a large write in the middle of its multipart upload and measure what stays behind.
+
+    Returns:
+        0, also when a step fails: a failure is a spike result.
+    """
+    target, key = spike_target(), spike_key()
+    client = s3_client(target, key)
+    emit(lifecycle_result(client, target.bucket))
+    prefix = f"{LIFECYCLE_PREFIX}{run_id}/"
+    data_path = f"s3://{target.bucket}/{prefix}data/"
+    con = lake_connection(target, key, data_path)
+    child = multiprocessing.get_context("spawn").Process(target=big_writer, args=(data_path,))
+    try:
+        con.execute("CREATE TABLE lake.big (id BIGINT, pad VARCHAR)")
+        child.start()
+        polled = poll_parts(child, client, target.bucket, prefix)
+        if polled.reason != "parts":
+            detail = "timeout" if polled.reason == "timeout" else f"kind klaar vóór twee delen (exit {child.exitcode})"
+            emit(Result("multipart", "open uploads", "faalt", f"{detail}; delen gezien: {polled.parts}"))
+            return 0
+        child.kill()
+        child.join()
+        result, uploads = uploads_result(client, target.bucket, prefix)
+        emit(result)
+
+        run = MaintenanceRun(con, client, target.bucket, prefix)
+        rows = scalar(con, "SELECT count(*) FROM lake.big")
+        lost = orphans(run.keys(), cataloged_paths(con) | scheduled_paths(con))
+        outcome: Outcome = "werkt" if rows == 0 else "faalt"
+        emit(Result("multipart", "catalogus", outcome, f"rows={rows} (expected 0) orphans={len(lost)}"))
+        emit(orphan_cleanup_result(run))
+        after = open_uploads(client, target.bucket, prefix)
+        emit(Result("multipart", "uploads na cleanup", "werkt", f"before={len(uploads)} after={len(after)}"))
+        now = datetime.now(UTC).isoformat()
+        for upload in after:
+            logger.info("MULTIPART_PENDING %s %s", upload.upload_id, now)
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join()
+        con.close()
+    return 0
+
+
+def part_multipart_check(run_id: str) -> int:  # noqa: ARG001 - every part takes the run id
+    """Check whether the lifecycle rule aborted the uploads of ``part_multipart``.
+
+    Returns:
+        0, also when an upload is too young to judge.
+    """
+    target, key = spike_target(), spike_key()
+    now = datetime.now(UTC)
+    logger.info("MULTIPART_CHECK at %s", now.isoformat())
+    uploads = open_uploads(s3_client(target, key), target.bucket, LIFECYCLE_PREFIX)
+    if not uploads:
+        emit(Result("multipart", "lifecycle-check", "werkt", "no open uploads under multipart/"))
+    for upload in uploads:
+        earliest = upload.initiated + LIFECYCLE_GRACE
+        if now > earliest:
+            detail = f"lifecycle ruimde niet op: {upload.upload_id} initiated {upload.initiated.isoformat()}"
+            emit(Result("multipart", "lifecycle-check", "faalt", detail))
+        else:
+            logger.info("MULTIPART_WAIT %s %s", upload.upload_id, earliest.isoformat())
     return 0
 
 
@@ -468,6 +823,9 @@ def part_maintenance(run_id: str) -> int:
 
 PARTS: dict[str, Callable[[str], int]] = {
     "maintenance": part_maintenance,
+    "concurrency": part_concurrency,
+    "multipart": part_multipart,
+    "multipart-check": part_multipart_check,
 }
 
 
@@ -493,10 +851,7 @@ def main(part: str) -> int:
     Raises:
         ValueError: If the part is unknown.
     """
-    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
-    redact_filter = RedactFilter(secret_values())
-    for handler in logging.getLogger().handlers:
-        handler.addFilter(redact_filter)
+    install_redaction()
     if part not in PARTS:
         msg = f"Unknown part {part!r}, expected one of {', '.join(PARTS)}"
         raise ValueError(msg)

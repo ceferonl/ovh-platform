@@ -51,7 +51,7 @@ def test_diff_listing_splits_keys() -> None:
 def test_maintenance_removed_as_expected() -> None:
     """A function that removes files as expected works."""
     diff = cases.ListingDiff(removed=frozenset({"x"}), added=frozenset(), kept=frozenset())
-    result = cases.maintenance_result("ducklake_delete_orphaned_files", diff, True, None)
+    result = cases.maintenance_result("ducklake_delete_orphaned_files", diff, expect_removed=True, error=None)
     assert result.outcome == "werkt"
     assert result.part == "maintenance"
     assert result.case == "ducklake_delete_orphaned_files"
@@ -61,22 +61,45 @@ def test_maintenance_removed_as_expected() -> None:
 def test_maintenance_nothing_removed_fails() -> None:
     """A function that must remove files and removes none fails."""
     diff = cases.diff_listing({"a"}, {"a"})
-    assert cases.maintenance_result("f", diff, True, None).outcome == "faalt"
+    assert cases.maintenance_result("f", diff, expect_removed=True, error=None).outcome == "faalt"
 
 
 def test_maintenance_unexpected_removal_fails() -> None:
     """A function that may not remove files and does fails."""
     diff = cases.diff_listing({"a"}, set())
-    assert cases.maintenance_result("f", diff, False, None).outcome == "faalt"
+    assert cases.maintenance_result("f", diff, expect_removed=False, error=None).outcome == "faalt"
 
 
 def test_maintenance_error_fails() -> None:
     """An error fails the result and shows in the detail."""
     error = "Catalog Error: Table Function ... does not exist"
     diff = cases.diff_listing(set(), set())
-    result = cases.maintenance_result("f", diff, True, error)
+    result = cases.maintenance_result("f", diff, expect_removed=True, error=error)
     assert result.outcome == "faalt"
     assert error in result.detail
+
+
+def test_concurrency_all_rows_works() -> None:
+    """All expected rows and no error works."""
+    result = cases.concurrency_result("twee schrijvers insert", 200, 200, [])
+    assert result.outcome == "werkt"
+    assert result.part == "concurrency"
+    assert result.case == "twee schrijvers insert"
+
+
+def test_concurrency_lost_rows_fails() -> None:
+    """Fewer rows than expected fails, also when every error was retried."""
+    result = cases.concurrency_result("c", 190, 200, ["retried: conflict"])
+    assert result.outcome == "faalt"
+    assert "190" in result.detail
+
+
+def test_concurrency_retried_conflict_is_detour() -> None:
+    """All rows after retried conflicts is a detour, and the detail counts them."""
+    result = cases.concurrency_result("c", 200, 200, ["retried: a", "retried: b"])
+    assert result.outcome == "werkt met omweg"
+    assert "2" in result.detail
+    assert cases.concurrency_result("c", 200, 200, ["retried: a", "plain error"]).outcome == "faalt"
 
 
 def test_orphans_and_dangling() -> None:
