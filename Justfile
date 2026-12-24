@@ -1642,6 +1642,28 @@ padc-oidc env:
 	done
 	kubectl -n srdp rollout restart deployment/srdp-oauth2-proxy
 
+# Pad C (#117): replace the default admin password of OpenMetadata, register the tables and lineage, and start its sensor. Retries for 30 minutes. Needs the mesh or the break-glass address.
+padc-openmetadata-setup env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	kubeconfig="$cfg/kubeconfig-padc-$env.yaml"
+	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+	export KUBECONFIG="$kubeconfig"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_openmetadata setup
+
+# Pad C (#117): check that OpenMetadata holds every hr table and the lineage of the platinum table. Needs the mesh or the break-glass address.
+padc-check-openmetadata env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	kubeconfig="$cfg/kubeconfig-padc-$env.yaml"
+	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+	export KUBECONFIG="$kubeconfig"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_openmetadata check
+
 # Pad D: copy the ods_reader and uc3 role passwords from the data-platform OKMS domain to the integration OKMS domain
 padd-secrets env:
 	#!/usr/bin/env bash

@@ -1,0 +1,289 @@
+"""Tests for the OpenMetadata setup and check of a pad C environment."""
+
+import json
+import subprocess
+from collections.abc import Sequence
+
+import pytest
+
+from srdp.setup import padc_openmetadata
+from srdp.setup.padc_env import Cluster, Waiter
+from srdp.setup.padc_openmetadata import Dagster, ModuleResult, SensorRef, check, find_sensor, main, setup
+
+RUNNING = SensorRef("hr", "__repository__", "hr_openmetadata_sensor", "state-1", "RUNNING")
+STOPPED = SensorRef("hr", "__repository__", "hr_openmetadata_sensor", "state-1", "STOPPED")
+RC5 = SensorRef("hhs-hr", "__repository__", "hhs_hr_openmetadata_sensor", "state-2", "RUNNING")
+OK = ModuleResult(0, "", "")
+
+
+class FakeDagster(Dagster):
+    """A workspace that shows its sensors from the given reload on."""
+
+    def __init__(self, events: list[str], sensors: Sequence[SensorRef] = (RUNNING,), shown_after: int = 1) -> None:
+        """Store the event list, the sensors and the number of reloads before they show."""
+        self.events = events
+        self.sensors = tuple(sensors)
+        self.shown_after = shown_after
+        self.reloads = 0
+
+    def reload(self) -> None:
+        """Record a reload."""
+        self.reloads += 1
+        self.events.append("reload")
+
+    def openmetadata_sensors(self) -> tuple[SensorRef, ...]:
+        """Return the sensors once enough reloads ran."""
+        return self.sensors if self.reloads >= self.shown_after else ()
+
+    def start(self, sensor: SensorRef) -> None:
+        """Record a start."""
+        self.events.append(f"start {sensor.name}")
+
+    def stop(self, sensor: SensorRef) -> None:
+        """Record a stop."""
+        self.events.append(f"stop {sensor.name}")
+
+
+def waiter(attempts: int = 30) -> Waiter:
+    """Return a waiter that does not sleep."""
+    return Waiter(attempts=attempts, sleep=lambda _: None)
+
+
+def cluster(events: list[str], ready: Sequence[bool] = (True,)) -> Cluster:
+    """Return a cluster whose openmetadata HelmRelease has the next readiness on each list call."""
+    answers = iter(ready)
+
+    def kubectl(*_args: str) -> str:
+        status = "True" if next(answers) else "False"
+        events.append("ready openmetadata" if status == "True" else "not ready openmetadata")
+        item = {
+            "metadata": {"namespace": "srdp", "name": "openmetadata"},
+            "status": {"conditions": [{"type": "Ready", "status": status, "message": "installing"}]},
+        }
+        return json.dumps({"items": [item]})
+
+    return Cluster(kubectl)
+
+
+def run_setup(
+    results: Sequence[ModuleResult],
+    attempts: int = 30,
+    sensor: SensorRef = RUNNING,
+    events: list[str] | None = None,
+    ready: Sequence[bool] = (True,),
+) -> list[str]:
+    """Run ``setup`` without sleeps and give each module call the next result."""
+    events = [] if events is None else events
+    answers = iter(results)
+
+    def run_module(_location: str, module: str) -> ModuleResult:
+        events.append(f"module {module}")
+        return next(answers)
+
+    waiters = (waiter(), waiter(attempts))
+    setup(cluster(events, ready), FakeDagster(events, [sensor]), run_module, waiters)
+    return events
+
+
+def test_setup_order() -> None:
+    """The sensor stops first and starts only after the setup exits 0."""
+    events = run_setup(results=[OK])
+    assert events == [
+        "reload",
+        "stop hr_openmetadata_sensor",
+        "ready openmetadata",
+        "module etl.openmetadata_setup",
+        "start hr_openmetadata_sensor",
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ModuleResult(1, "MISSING: table hr_source.hr.public.x\n", ""),
+        ModuleResult(1, "", "OPENMETADATA_URL is not set\n"),
+    ],
+)
+def test_setup_retries(failure: ModuleResult) -> None:
+    """A missing table, an old pod or a blocked account is tried again."""
+    events = run_setup(results=[failure, OK])
+    assert events.count("module etl.openmetadata_setup") == 2
+    assert events[-1] == "start hr_openmetadata_sensor"
+
+
+def test_setup_waits_for_the_release() -> None:
+    """The module runs only after the HelmRelease is Ready."""
+    events = run_setup(results=[OK], ready=[False, True])
+    assert events[2:5] == ["not ready openmetadata", "ready openmetadata", "module etl.openmetadata_setup"]
+
+
+def test_setup_timeout_keeps_sensor_stopped() -> None:
+    """After the last attempt the error holds the last output and the sensor stays stopped."""
+    events: list[str] = []
+    with pytest.raises(TimeoutError, match="MISSING: table x"):
+        run_setup(results=[ModuleResult(1, "MISSING: table x\n", "")] * 2, attempts=2, events=events)
+    assert not [event for event in events if event.startswith("start")]
+
+
+def test_stopped_sensor_is_not_stopped_again() -> None:
+    """A stopped sensor is only started."""
+    events = run_setup(results=[OK], sensor=STOPPED)
+    assert not [event for event in events if event.startswith("stop")]
+    assert events[-1] == "start hr_openmetadata_sensor"
+
+
+def test_sensor_appears_after_reload() -> None:
+    """Each search reloads first, until the sensor shows."""
+    events: list[str] = []
+    assert find_sensor(FakeDagster(events, shown_after=2), waiter()) == RUNNING
+    assert events == ["reload", "reload"]
+
+
+def test_check_reloads_before_the_search() -> None:
+    """The check finds a sensor that shows after a reload and runs in its location."""
+    calls: list[tuple[str, str]] = []
+
+    def run_module(location: str, module: str) -> ModuleResult:
+        calls.append((location, module))
+        return ModuleResult(1, "MISSING: table x\n", "")
+
+    result = check(FakeDagster([], [RC5], shown_after=2), run_module, waiter())
+    assert result.code == 1
+    assert calls == [("hhs-hr", "etl.openmetadata_check")]
+
+
+def test_two_sensors_are_refused() -> None:
+    """Two matching sensors stop the recipe with both names."""
+    with pytest.raises(ValueError, match=r"hr_openmetadata_sensor.*hhs_hr_openmetadata_sensor"):
+        find_sensor(FakeDagster([], [RUNNING, RC5]), waiter())
+
+
+def test_no_sensor_times_out() -> None:
+    """A workspace without the sensor ends in a timeout."""
+    with pytest.raises(TimeoutError, match="openmetadata_sensor"):
+        find_sensor(FakeDagster([], []), waiter(2))
+
+
+def graphql_kubectl(answer: object, calls: list[tuple[str, ...]]) -> Dagster:
+    """Return a Dagster whose webserver gives one answer."""
+
+    def kubectl(*args: str) -> str:
+        calls.append(args)
+        return json.dumps(answer)
+
+    return Dagster(kubectl)
+
+
+def test_reload_sends_mutation() -> None:
+    """The reload goes to the webserver pod as a GraphQL mutation."""
+    calls: list[tuple[str, ...]] = []
+    graphql_kubectl({"data": {"reloadWorkspace": {"__typename": "Workspace"}}}, calls).reload()
+    (args,) = calls
+    assert args[:6] == ("exec", "--namespace", "srdp", "--container", "dagster", "deployment/srdp-dagster-webserver")
+    assert "http://localhost:80/graphql" in args[-2]
+    assert "reloadWorkspace" in json.loads(args[-1])["query"]
+
+
+def test_sensors_match_on_the_suffix() -> None:
+    """Both location names give their sensor, and other sensors and failed locations are left out."""
+
+    def sensor(name: str, state_id: str) -> dict[str, object]:
+        return {"name": name, "sensorState": {"id": state_id, "status": "RUNNING"}}
+
+    repository = {
+        "name": "__repository__",
+        "sensors": [sensor("hhs_hr_openmetadata_sensor", "state-2"), sensor("a", "b")],
+    }
+    entries = [
+        {"name": "broken", "locationOrLoadError": {"__typename": "PythonError"}},
+        {"name": "loading", "locationOrLoadError": None},
+        {"name": "hhs-hr", "locationOrLoadError": {"__typename": "RepositoryLocation", "repositories": [repository]}},
+    ]
+    answer = {"data": {"workspaceOrError": {"__typename": "Workspace", "locationEntries": entries}}}
+    assert graphql_kubectl(answer, []).openmetadata_sensors() == (RC5,)
+
+
+@pytest.mark.parametrize(
+    ("sensor_call", "field", "variables"),
+    [
+        (
+            Dagster.start,
+            "startSensor",
+            {
+                "sensorSelector": {
+                    "repositoryLocationName": "hr",
+                    "repositoryName": "__repository__",
+                    "sensorName": "hr_openmetadata_sensor",
+                }
+            },
+        ),
+        (Dagster.stop, "stopSensor", {"id": "state-1"}),
+    ],
+)
+def test_sensor_mutations(sensor_call: object, field: str, variables: dict[str, object]) -> None:
+    """A start names the sensor by its selector and a stop by its state ID."""
+    assert callable(sensor_call)
+    typename = "Sensor" if field == "startSensor" else "StopSensorMutationResult"
+    calls: list[tuple[str, ...]] = []
+    sensor_call(graphql_kubectl({"data": {field: {"__typename": typename}}}, calls), RUNNING)
+    body = json.loads(calls[0][-1])
+    assert field in body["query"]
+    assert body["variables"] == variables
+
+
+@pytest.mark.parametrize(
+    ("answer", "match"),
+    [
+        ({"errors": [{"message": "Unknown field"}]}, "Unknown field"),
+        ({"data": {"reloadWorkspace": {"__typename": "UnauthorizedError", "message": "no"}}}, "UnauthorizedError"),
+    ],
+)
+def test_graphql_error_raises(answer: object, match: str) -> None:
+    """An error answer raises with its message or type."""
+    with pytest.raises(RuntimeError, match=match):
+        graphql_kubectl(answer, []).reload()
+
+
+def test_check_passes_exit_code(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """``check`` writes the output of the module and ends with its exit code."""
+    sensor = {"name": "hr_openmetadata_sensor", "sensorState": {"id": "state-1", "status": "RUNNING"}}
+    location = {"__typename": "RepositoryLocation", "repositories": [{"name": "r", "sensors": [sensor]}]}
+    entries = [{"name": "hr", "locationOrLoadError": location}]
+
+    def kubectl(*args: str) -> str:
+        if "reloadWorkspace" in args[-1]:
+            return json.dumps({"data": {"reloadWorkspace": {"__typename": "Workspace"}}})
+        return json.dumps({"data": {"workspaceOrError": {"__typename": "Workspace", "locationEntries": entries}}})
+
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 3, "tables found: 1 of 2\n", "a log line\n")
+
+    monkeypatch.setattr(padc_openmetadata, "run_kubectl", kubectl)
+    monkeypatch.setattr(padc_openmetadata.shutil, "which", lambda _: "kubectl")
+    monkeypatch.setattr(padc_openmetadata.subprocess, "run", run)
+    with pytest.raises(SystemExit) as stop:
+        main(["check"])
+    assert stop.value.code == 3
+    assert capsys.readouterr() == ("tables found: 1 of 2\n", "a log line\n")
+    assert commands == [
+        [
+            "kubectl",
+            "exec",
+            "--namespace",
+            "srdp",
+            "deployment/srdp-dagster-user-deployments-hr",
+            "--",
+            "python",
+            "-m",
+            "etl.openmetadata_check",
+        ]
+    ]
+
+
+def test_unknown_command_shows_usage() -> None:
+    """A command other than setup or check ends with the usage line."""
+    with pytest.raises(SystemExit, match="usage"):
+        main(["drain"])
