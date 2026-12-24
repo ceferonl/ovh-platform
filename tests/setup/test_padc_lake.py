@@ -220,6 +220,7 @@ def test_make_client_sets_checksum_when_required() -> None:
     }
 
     def fake_import(name: str) -> ModuleType:
+        # The fake modules are SimpleNamespace objects, not ModuleType.
         return modules[name]  # ty: ignore[invalid-return-type]
 
     settings = LakeSettings("lake", "https://s3.example.test", "gra", "id-value", "secret-value")

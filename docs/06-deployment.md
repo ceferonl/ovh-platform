@@ -446,7 +446,12 @@ The recipe does these steps.
 Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
 They stay until Atlantis applies the destroy, as [Destroy through Atlantis](#destroy-through-atlantis) describes.
-Run `just padc-up <env>` to install SRDP again before that apply.
+To keep the environment and install SRDP again, first stop the destroy.
+Close the destroy pull request and delete the branch `padc-destroy-<env>` on origin.
+An apply on that pull request would destroy the rebuilt environment, and the next `just padc-down <env>` stops at its check while the branch exists.
+The bucket is empty, but the Postgres that still runs holds a DuckLake catalog that points to the deleted files.
+Restore the lake objects from the copy, or accept that Dagster builds the synthetic lake again.
+Then run `just padc-up <env>` to install SRDP again.
 The recipe keeps each value in Secret Manager.
 
 Run `just padc-up <env>` to rebuild the environment.
@@ -475,6 +480,8 @@ Use `atlantis-prod` instead of `atlantis` for prod.
 3. Read the plan in the pull request.
    The destroy guard accepts only delete, forget, no-op and read of a data source.
    It stops the plan on a delete of `ovh_okms_secret`.
+   When the guard stops a destroy plan, the pull request shows only a generic message, because `padc-run` drops the error output of `padc-tofu`.
+   To see the addresses, run `just _padc-tofu <env> PLAN plan -destroy -input=false` on your own machine.
 4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
    For prod, only an approver from `atlantis_destroy_approvers` can apply.
    The hub variable defaults to `["CorneeldH"]`.
@@ -497,9 +504,8 @@ Use `atlantis-prod` for prod.
 
 The hub change for `atlantis_destroy_approvers` is live on the VM only after `just padc-hub-apply`.
 
-If `just padc-down <env>` stops after the drain, the HelmRelease `external-secrets` stays suspended.
-Run `just padc-down <env>` again.
-`padc_env sync` does not resume a HelmRelease, so `padc-up` waits for it until the timeout.
+If `just padc-down <env>` stops after the drain, run `just padc-down <env>` again.
+`just padc-up <env>` resumes each suspended HelmRelease.
 
 If the destroy stops halfway, the cluster can be gone while the state still lists it.
 Then every plan fails on `data.kubernetes_nodes.all`.

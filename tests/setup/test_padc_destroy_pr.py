@@ -96,6 +96,13 @@ def test_parse_repo_rejects_other_host() -> None:
         parse_repo("https://gitlab.com/example/demo.git")
 
 
+def test_parse_repo_hides_userinfo_token() -> None:
+    """An origin with a token in the URL raises without the token in the message."""
+    with pytest.raises(ValueError, match=r"gitlab\.com") as caught:
+        parse_repo("https://user:tok-secret@gitlab.com/example/demo.git")
+    assert "tok-secret" not in str(caught.value)
+
+
 def test_read_app_ids(tmp_path: Path) -> None:
     """The two keys of the .ids file give the App and installation id."""
     path = tmp_path / "app.ids"

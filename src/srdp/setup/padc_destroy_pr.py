@@ -130,7 +130,8 @@ def parse_repo(url: str) -> str:
     """
     match = ORIGIN_PATTERN.match(url)
     if match is None:
-        msg = f"origin {url!r} is not a github.com repository"
+        shown = re.sub(r"//[^/@]*@", "//", url)
+        msg = f"origin {shown!r} is not a github.com repository"
         raise ValueError(msg)
     return match["repo"]
 

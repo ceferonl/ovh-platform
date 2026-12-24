@@ -260,7 +260,9 @@ def _refresh_secrets(cluster: Cluster, waiter: Waiter, token: str) -> None:
 
 
 def sync(cluster: Cluster, waiter: Waiter, token: str) -> None:
-    """Wait for Flux, refresh the secrets, and reconcile the HelmReleases that read them.
+    """Resume and reconcile Flux, refresh the secrets, then resume and reconcile the HelmReleases.
+
+    The sync resumes each Kustomization and each HelmRelease, because a drain leaves them suspended.
 
     Args:
         cluster: The cluster of the environment.
@@ -274,6 +276,9 @@ def sync(cluster: Cluster, waiter: Waiter, token: str) -> None:
         cluster.suspend(KUSTOMIZATION, kustomization, suspended=False)
         _reconcile(cluster, waiter, KUSTOMIZATION, [kustomization], token)
     _refresh_secrets(cluster, waiter, token)
+    # A drain leaves each remaining HelmRelease suspended, and a suspended release never handles the token.
+    for release in cluster.list(HELM_RELEASE):
+        cluster.suspend(HELM_RELEASE, release, suspended=False)
     # A rebuilt environment can hold a release that read the values of the old Postgres.
     _reconcile(cluster, waiter, HELM_RELEASE, list(cluster.list(HELM_RELEASE)), token)
     logger.info("waiting for deployment srdp/srdp-zitadel")

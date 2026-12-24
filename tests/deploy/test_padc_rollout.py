@@ -202,7 +202,7 @@ def test_destroy_hides_lake_key(rollout: Rollout) -> None:
     """The writer secret never shows in argv or output, and reaches the module as env."""
     result = rollout.run("_padc-destroy")
     log = (rollout.root / "log").read_text()
-    secret = "value-of-ducklake_writer_secret_access_key"
+    secret = "value-of-ducklake_writer_secret_access_key"  # noqa: S105  # synthetic test value
     assert secret not in result.stdout + result.stderr
     assert not [line for line in log.splitlines() if line.startswith("uv ") and secret in line]
     assert "lake_secret=set" in log
@@ -225,7 +225,7 @@ def test_destroy_stops_on_marker_on_main(rollout: Rollout) -> None:
         ("padc_destroy_pr open", 9, "step 4 (open)", True),
     ],
 )
-def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int, step: str, hint: bool) -> None:
+def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int, step: str, hint: bool) -> None:  # noqa: FBT001  # parametrized flag
     """A failed step stops the recipe, names the step, and runs nothing after it."""
     result = rollout.run("_padc-destroy", FAIL_MODULE=module)
     assert result.returncode != 0

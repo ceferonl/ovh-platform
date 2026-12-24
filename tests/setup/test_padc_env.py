@@ -167,6 +167,18 @@ def test_sync_order() -> None:
     assert [events.index(e) for e in order] == sorted(events.index(e) for e in order)
 
 
+def test_sync_after_drain_resumes_releases() -> None:
+    """A drain suspends each HelmRelease, and the next sync resumes it before it waits."""
+    kubectl = FakeKubectl(full_cluster())
+    run_drain(kubectl)
+    kubectl.objects[HELM_RELEASE] = [resource("external-secrets", "external-secrets")]
+    kubectl.objects[HELM_RELEASE][0]["spec"]["suspend"] = True
+    kubectl.events.clear()
+    run_sync(kubectl)
+    events = kubectl.events
+    assert events.index("resume release external-secrets") < events.index("refresh release external-secrets")
+
+
 def test_sync_refreshes_every_release() -> None:
     """Each HelmRelease reconciles, so none keeps the values of the old Postgres."""
     kubectl = FakeKubectl(full_cluster())
