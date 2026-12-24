@@ -2423,6 +2423,66 @@ def test_unclear_half_cluster_is_refused(
     assert world.count("tofu platform destroy") == 0
 
 
+@pytest.mark.parametrize("named", ["", "c2"], ids=["unnamed", "named"])
+def test_refused_cluster_is_never_adopted(ctx: "rt_cluster.Context", world: World, named: str) -> None:
+    """When c1 of two refused clusters is gone, `down` only deletes c2 when the provider named it."""
+    world.failures["tofu platform apply"] = 1
+    world.named = named
+    add = world.add_half_cluster
+
+    def two() -> None:
+        add()
+        world.clusters["c2"] = world.clusters["c1"] | {"id": "c2"}
+
+    world.add_half_cluster = two
+    with pytest.raises(rt_shell.ShellError):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    # The operator deletes c1 with its gateway and network by hand.
+    del world.clusters["c1"]
+    world.region |= {"gateway": [], "network": []}
+    world.networks = [dict(DEV_NETWORK)]
+    if named:
+        rt_phases.down(ctx)
+        assert list(world.clusters) == ["dev"]
+        return
+    with pytest.raises(rt_cluster.StepError, match="cluster added: c2"):
+        rt_phases.down(ctx)
+    assert world.clusters["c2"]["status"] == "INSTALLING"
+    assert world.count(f"DELETE {DEMO_CLOUD}/kube") == 0
+    # The own resources in the tofu state still go.
+    assert world.count("tofu platform destroy") == 1
+
+
+def test_later_cluster_after_refusal_stays(half: "rt_cluster.Context", world: World) -> None:
+    """After a refusal no other new cluster is adopted either, because no apply ran since."""
+    changes = {"cluster_ids": (), "refused_ids": ("c8", "c9")}
+    half.store.save(half.store.load().model_copy(update=changes))
+    with pytest.raises(rt_cluster.StepError, match=r"refuse.*c1"):
+        rt_phases.down(half)
+    assert world.count(f"DELETE {DEMO_CLOUD}/kube") == 0
+
+
+def test_recorded_cluster_goes_first(half: "rt_cluster.Context", world: World) -> None:
+    """A second new cluster does not block the deletion of c1, and only the last check reports it."""
+    world.clusters["c2"] = world.clusters["c1"] | {"id": "c2"}
+    with pytest.raises(rt_cluster.StepError, match="cluster added: c2") as error:
+        rt_phases.down(half)
+    assert "refuse" not in str(error.value)
+    assert list(world.clusters) == ["dev", "c2"]
+    assert world.count(f"DELETE {DEMO_CLOUD}/kube/c2") == 0
+
+
+def test_failed_apply_warns_about_costs(
+    ctx: "rt_cluster.Context", world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log says that the cluster still costs money and which command removes it."""
+    world.failures["tofu platform apply"] = 1
+    with pytest.raises(rt_shell.ShellError):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    assert [text for text in warnings if "c1" in text and "costs money" in text and "restore-test-down" in text]
+
+
 def test_provider_names_the_cluster(ctx: "rt_cluster.Context", world: World) -> None:
     """The ID in the message of the provider fits the cluster in the project."""
     world.failures["tofu platform apply"] = 1

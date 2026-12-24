@@ -506,8 +506,12 @@ def cluster_name(repo_root: Path) -> str:
 def find_half_cluster(ctx: Context) -> str:
     """Find a cluster whose creation did not finish, so that the tofu state does not hold it, and save its ID.
 
+    A cluster that the state already names goes first.
+    After a refusal, only a cluster that the provider named is accepted.
+
     Returns:
-        The cluster ID, or an empty text when no creation is open or the project has no new cluster.
+        The cluster ID, or an empty text when no creation is open, when the project has no new cluster,
+        or when it only has a part of the clusters that were refused before.
 
     Raises:
         OvhError: The new clusters are not exactly the one that the platform root creates, or cannot be read.
@@ -524,12 +528,19 @@ def find_half_cluster(ctx: Context) -> str:
     new = [item for item in clusters if item.id not in before.clusters]
     if not new:
         return ""
+    recorded = [item.id for item in new if item.id in state.cluster_ids]
+    if recorded:
+        return recorded[-1]
+    listed = ", ".join(f"{item.id} ({item.name} {item.region} {item.status})" for item in new)
+    ids = {item.id for item in new}
+    if ids < set(state.refused_ids) and state.created_id not in ids:
+        logger.warning("Refused before and not deleted, because they can be of somebody else: %s", listed)
+        return ""
     name = cluster_name(ctx.repo_root)
-    fits = [
-        item.id for item in new if (item.name, item.region) == (name, KUBE_REGION) and state.created_id in {"", item.id}
-    ]
+    allowed = {state.created_id} if state.created_id or state.refused_ids else ids
+    fits = [item.id for item in new if (item.name, item.region) == (name, KUBE_REGION) and item.id in allowed]
     if len(new) > 1 or not fits:
-        listed = ", ".join(f"{item.id} ({item.name} {item.region} {item.status})" for item in new)
+        save(ctx, refused_ids=tuple(sorted(ids | set(state.refused_ids))))
         wanted = f"one cluster {state.created_id or name} in {KUBE_REGION}"
         msg = f"refuse: expected {wanted}, but the new clusters are {listed}; delete the one of this run by hand"
         raise OvhError(msg)
@@ -543,10 +554,12 @@ def _record_failed_apply(ctx: Context, error: str) -> None:
     if named:
         save(ctx, created_id=named[1])
     try:
-        if not record_cluster(ctx, read_tofu(ctx, PLATFORM)):
-            find_half_cluster(ctx)
+        cluster_id = record_cluster(ctx, read_tofu(ctx, PLATFORM)) or find_half_cluster(ctx)
     except (ShellError, StepError, OvhError) as err:
         logger.warning("Cannot record the cluster of the failed apply: %s", err)
+        return
+    if cluster_id:
+        logger.warning("Cluster %s still exists and costs money. restore-test-down removes it.", cluster_id)
 
 
 def build_cluster(ctx: Context) -> None:
@@ -556,7 +569,7 @@ def build_cluster(ctx: Context) -> None:
         ShellError: tofu fails.
         StepError: The state holds no kubeconfig afterwards.
     """
-    save(ctx, creating=True, created_id="")
+    save(ctx, creating=True, created_id="", refused_ids=())
     try:
         apply_root(ctx, PLATFORM)
     except ShellError as err:

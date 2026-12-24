@@ -62,6 +62,7 @@ class RunState(BaseModel):
 
     While `creating` is True, a cluster of the run can exist that the tofu state does not hold.
     `created_id` is the ID of that cluster, when the provider named it.
+    `refused_ids` are new clusters that can be of somebody else.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -72,6 +73,7 @@ class RunState(BaseModel):
     stamps: dict[str, AwareDatetime] = {}
     creating: bool = False
     created_id: str = ""
+    refused_ids: tuple[str, ...] = ()
     cluster_ids: tuple[str, ...] = ()
     volume_ids: tuple[str, ...] = ()
     lb_ips: tuple[str, ...] = ()
