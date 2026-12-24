@@ -921,7 +921,8 @@ The live proof is open in #236.
 
 ### Dev: temporary route through the demo project
 
-Dev has no own private load balancer yet.
+Dev has a quota of one load balancer, and the public Traefik uses it ([#264](https://github.com/ceferonl/srdp-hhs-demo/issues/264)).
+Dev therefore has no private load balancer of its own yet.
 Until #278, the operator route of dev runs through a load balancer in `srdp-hhs-demo`.
 The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state key `ops-lb/dev.tfstate`.
 
@@ -935,8 +936,10 @@ The route is this.
 The load balancer has size `SMALL`, no Floating IP and one TCP listener on port 443.
 The listener allows only the `/32` of the mesh router (`allowed_cidrs`).
 The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
-Only the node with the Traefik pod is healthy, because the Service uses `externalTrafficPolicy: Local`.
-The other members show `ERROR`, and that is normal.
+The Service uses `externalTrafficPolicy: Local`.
+Therefore expect only the node with the Traefik pod to be healthy.
+Expect the other members to show `ERROR`.
+The live run has not checked this on this load balancer.
 An apply without `mesh_router_private_ip` stops at a precondition.
 A destroy works without it.
 
@@ -947,6 +950,7 @@ The policy takes its CIDR from the key `ops-lb-source-cidr` of `srdp/srdp-chart-
 The dev leaf does not list `ops` yet.
 
 **Rights.**
+These steps are step 1 of "Build it the first time".
 The policy `srdp-hhs-dev-apply-ops-lb` in `pad-c/access` gives the apply account of dev 16 actions in `srdp-hhs-demo`.
 They are create, get, edit and delete for the load balancer, the listener, the pool and the member.
 The list is the local `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/pad-c/access/main.tf`.
@@ -954,8 +958,41 @@ The policy is off by default.
 To turn it on, do these steps.
 
 1. Set `TF_VAR_ops_lb_access=true` in `~/.config/platform/ovhcloud-dev.secrets`.
-2. Make sure that `integration_service_name` is set, because the switch needs it.
+2. Make sure that `TF_VAR_integration_service_name` is set, because the switch needs it.
 3. Run `just padc-access dev`.
+
+**Build it the first time.**
+The live run has not tested these steps.
+Pad C and pad D of dev must exist, and the mesh router must be on.
+Do these steps in this order.
+
+1. Turn on the policy with the steps under "Rights".
+2. Run `just padc-apply dev`.
+   If it ends with the `auto_assign_public_ip` error, do steps 2 and 3 of "After a new mesh router".
+3. Run `just padd-apply dev`, which writes the network outputs of demo.
+4. Run `just ops-lb-apply dev`.
+   Until step 10, expect no healthy member.
+5. Run `just padc-secrets dev`, which writes `ops-lb-source-cidr`, `ops-lb-ip` and `mesh/routes`.
+6. Run `just padc-hub-plan` and review the plan.
+7. If the plan changes the hub, run `just padc-hub-apply`.
+8. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
+9. Run `just padd-netcheck dev`.
+10. Do the steps under "To add the layer to a leaf" for the dev leaf.
+    The chart release must have the class filters of [#297](https://github.com/ceferonl/srdp-hhs-demo/issues/297).
+    Merge the chart pin first.
+    Check that the public Traefik and the API run the new version.
+    Merge `ops` last, in a separate change.
+11. Run `just padd-netcheck dev` again, which now checks the NodePort.
+
+Step 4 can fail because another port in demo already has `10.10.15.253`.
+
+1. Choose a free address in the integration pool.
+2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/pad-c/envs/dev/mesh.tf` through a pull request.
+   Change the tests that expect `10.10.15.253` in the same pull request.
+3. Do "Build it the first time" again from step 2.
+
+`just padd-down dev` needs `just ops-lb-down dev` first.
+After the next `just padd-apply dev`, run `just ops-lb-apply dev` again.
 
 **Recipes.**
 
@@ -976,7 +1013,22 @@ Do these steps after each node change, such as an MKS upgrade or a node replacem
 
 After step 1 the public route works again.
 After step 2 the operator route works again.
-A new mesh router has a new address, and it needs the same two steps.
+
+**After a new mesh router.**
+A new mesh router has a new private address.
+The listener allows the old address until `ops-lb-apply` reads the new one.
+
+1. Run `just padc-apply dev`.
+2. If it ends with the `auto_assign_public_ip` error, untaint the router.
+   [The mesh page](11-operator-mesh.md#recover-a-router-that-did-not-join) describes how.
+3. After that error, run `just _padc-tofu dev APPLY apply -refresh-only -input=false -auto-approve`.
+4. Run `just ops-lb-apply dev`.
+5. Check that the plan shows the new `/32` in `allowed_cidrs`.
+
+Do not skip step 3.
+After the error, the pad C state keeps the old `mesh_router_private_ip`.
+`ops-lb-apply` then reads the old address and exits green, while the listener blocks the new router.
+The output `node_addresses` is stale in the same way.
 
 **Roll back.**
 

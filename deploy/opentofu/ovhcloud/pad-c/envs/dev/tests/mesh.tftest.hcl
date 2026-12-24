@@ -130,7 +130,7 @@ run "ops_lb_ip_below_last_host" {
 
   assert {
     condition     = local.ops_lb_ip == "10.10.15.253"
-    error_message = "The ops load balancer IP must be the third-to-last host of the node subnet, inside the demo pool."
+    error_message = "The ops load balancer IP must be the second-to-last host of the node subnet, inside the demo pool."
   }
 }
 

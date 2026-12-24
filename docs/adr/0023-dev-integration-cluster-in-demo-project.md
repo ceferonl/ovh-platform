@@ -76,6 +76,7 @@ On 2026-12-23 these identities had rights in `srdp-hhs-demo`:
 
 The apply key of dev also runs on the Atlantis server of nonprod.
 That server therefore holds the cluster actions in demo as well.
+With `TF_VAR_ops_lb_access` on, it also holds the 16 load balancer actions.
 
 The project has two project users, "srdp-hhs OpenTofu state" and "srdp-hhs Iceberg spike".
 Both have the role `objectstore_operator`, and the maintainer decided to keep them.
