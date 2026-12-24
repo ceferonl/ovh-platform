@@ -248,7 +248,12 @@ def test_only_proxy_mounts_the_socket(services: dict[str, Any]) -> None:
     """Only the socket proxy mounts the container socket, read-only, from SRDP_CONTAINER_SOCKET."""
     raw = "${SRDP_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"
     assert raw in base_services()["socket-proxy"]["volumes"]
-    holders = {name for name, service in services.items() if SOCKET in bind_mounts(service)}
+    holders = {
+        name
+        for name, service in services.items()
+        for target, mount in bind_mounts(service).items()
+        if SOCKET in (target, mount["source"])
+    }
     assert holders == {"socket-proxy"}
     assert bind_mounts(services["socket-proxy"])[SOCKET].get("read_only") is True
 

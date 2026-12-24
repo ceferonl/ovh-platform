@@ -13,7 +13,7 @@ discovery.docker "srdp" {
 		values = ["com.docker.compose.project=srdp"]
 	}
 
-	// Without a status filter the socket proxy lists only running containers, so an
+	// Without a status filter the API lists only running containers, so an
 	// init container that stops before the next refresh would stay unread.
 	filter {
 		name   = "status"

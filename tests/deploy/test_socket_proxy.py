@@ -47,12 +47,24 @@ def test_proxy_refuses_other_paths(path: str) -> None:
     assert not allowed_path().search(path)
 
 
+def config_lines(prefix: str) -> list[str]:
+    """Return the stripped lines of the proxy config that start with the prefix, in order."""
+    return [line.strip() for line in PROXY_CONFIG.read_text().splitlines() if line.strip().startswith(prefix)]
+
+
 def test_proxy_allows_get_only() -> None:
-    """The proxy allows the GET method and denies every other request with 403."""
-    config = PROXY_CONFIG.read_text()
-    assert "acl allowed_method method GET\n" in config
-    assert "METH_GET" not in config
-    assert "http-request deny deny_status 403 unless allowed_method allowed_path\n" in config
+    """The allowed_method ACL is one line that matches the GET method only."""
+    assert config_lines("acl allowed_method ") == ["acl allowed_method method GET"]
+
+
+def test_proxy_request_rules() -> None:
+    """Only refusals reach the log, other requests get 403 and no request keeps an Upgrade header."""
+    assert config_lines("http-request ") == [
+        "http-request set-log-level silent if allowed_method allowed_path",
+        "http-request set-log-level silent if ping",
+        "http-request deny deny_status 403 unless allowed_method allowed_path",
+        "http-request del-header Upgrade",
+    ]
 
 
 def test_proxy_keeps_log_streams_open() -> None:
@@ -60,10 +72,3 @@ def test_proxy_keeps_log_streams_open() -> None:
     config = PROXY_CONFIG.read_text()
     assert re.search(r"timeout client\s+1h\n", config)
     assert re.search(r"timeout server\s+1h\n", config)
-
-
-def test_proxy_logs_refusals_only() -> None:
-    """Allowed requests and pings are silenced in the log, refusals are not."""
-    config = PROXY_CONFIG.read_text()
-    assert "http-request set-log-level silent if allowed_method allowed_path\n" in config
-    assert "http-request set-log-level silent if ping\n" in config

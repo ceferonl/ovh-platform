@@ -231,7 +231,8 @@ Alloy vervangt `code`, `state` en de waarde van `password=` door `<redacted>` vo
 Alloy heeft geen containersocket en leest de logs via `tcp://socket-proxy:2375`.
 De Beelink-override koppelt de rootless Podman-socket alleen aan `socket-proxy`.
 De proxy draait met `user: "65532:0"`, en groep 0 is de groep van de eigenaar van de socket.
-Node-exporter en `socket-proxy` hebben `label=disable`, en de host-paden hebben geen `z`.
+Node-exporter en `socket-proxy` hebben `label=disable`.
+De Podman-socket en de host-root `/` van node-exporter zijn zonder `z` gekoppeld.
 
 De proxy laat alleen `GET` door op deze paden:
 
@@ -242,18 +243,28 @@ De proxy laat alleen `GET` door op deze paden:
 - `/containers/{id}/logs`
 
 Voor elk pad mag een versie staan, zoals `/v1.44`.
+`{id}` is de volledige container-ID van 64 tekens, dus een verzoek met een containernaam krijgt 403.
 Elk ander verzoek krijgt 403, zie `config/haproxy/socket-proxy.cfg`.
 De proxy logt alleen weigeringen en ongeldige verzoeken.
-Een geweigerde `HEAD /_ping` logt de proxy niet.
+Een geweigerd verzoek op `/_ping` zonder versie logt de proxy nooit, ook niet bij `HEAD`.
 
-Elke container op `srdp-monitoring` kan via de proxy de logs en de `inspect`-gegevens van alle containers van de engine lezen.
+De proxy geeft de andere containers op `srdp-monitoring` nieuwe leestoegang.
+Vóór deze wijziging bereikte alleen Alloy de container-API.
+Nu kunnen ook Prometheus, Loki, Grafana, node-exporter en postgres-exporter die API lezen, zonder login.
+Ze lezen daarmee de logs en de `inspect`-gegevens van alle containers van de engine.
 Die gegevens bevatten ook omgevingsvariabelen met secrets.
+Dat is de prijs van TCP op een gedeeld netwerk.
+Issue #459 plant een apart netwerk voor alleen de proxy en Alloy.
 Starten, stoppen, verwijderen en volumes koppelen kan niet meer via de proxy.
 
 In de basis-Compose draait `socket-proxy` ook als `65532:0`.
 Bij rootful Docker met een `docker`-groep heeft die gebruiker geen toegang tot de socket.
 Zet dan in een eigen override `user` van `socket-proxy` op `65532:<gid van die groep>`.
 Rootful Docker en Docker Desktop zijn niet getest.
+
+Kan de proxy de socket niet openen, dan geeft een toegestaan pad een 503.
+De proxy logt die 503 niet en de container blijft `Up`.
+`docker logs srdp-alloy` toont de fout.
 
 1. Controleer dat de zeven containers draaien.
 

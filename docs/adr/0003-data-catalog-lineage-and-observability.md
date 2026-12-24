@@ -137,11 +137,14 @@ The container socket gives full access to the container API, and a read-only mou
 Since issue #392 Alloy therefore has no socket and reads the API through a HAProxy socket proxy.
 Only the proxy mounts the socket.
 The proxy passes `GET` on `/_ping`, `/networks`, `/containers/json`, `/containers/{id}/json` and `/containers/{id}/logs`, with an optional version prefix such as `/v1.44`.
+Here `{id}` is the full 64-character container ID, so a request with a container name gets 403.
 It answers 403 to every other request.
 
-A residual risk remains.
-Every container on `srdp-monitoring` can read, through the proxy, the logs and the `inspect` data of all containers of the engine.
+The proxy also gives the other containers on `srdp-monitoring` a new kind of read access.
+Before this change only Alloy reached the container API.
+Now Prometheus, Loki, Grafana, node-exporter and postgres-exporter can also read, without a login, the logs and the `inspect` data of all containers of the engine.
 That data includes environment variables with secrets.
+This is the price of serving the API over TCP on a shared network, and issue #459 plans a separate network for only the proxy and Alloy.
 Starting, stopping and removing containers and mounting volumes is no longer possible through the proxy.
 
 Host metrics from node-exporter exist only in Compose.
