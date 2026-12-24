@@ -35,13 +35,14 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$HEAD_BRANCH" --jq '.[0].number // empty')
+          pr=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="$GITHUB_REPOSITORY_OWNER:$HEAD_BRANCH" --jq '.[0].number // empty')
           if [ -z "$pr" ]; then
             echo "no open pull request for $HEAD_BRANCH"
             exit 0
           fi
 
-          commands=$(gh pr diff "$pr" --name-only --repo "$GITHUB_REPOSITORY" | sh scripts/atlantis-plan-commands.sh)
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr/files" --jq '.[].filename')
+          commands=$(printf '%s\n' "$files" | sh scripts/atlantis-plan-commands.sh)
           if [ -z "$commands" ]; then
             echo "no atlantis plan needed for pull request $pr"
             exit 0
@@ -54,6 +55,10 @@ jobs:
             state=${info#*$'\t'}
             if [ "$sha" != "$HEAD_SHA" ]; then
               echo "a newer push exists on pull request $pr"
+              exit 0
+            fi
+            if [ "$state" = draft ]; then
+              echo "pull request $pr is a draft, no atlantis plan"
               exit 0
             fi
             case "$state" in

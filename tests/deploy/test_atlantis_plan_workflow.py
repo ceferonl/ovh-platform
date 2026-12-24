@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import yaml
@@ -15,14 +16,19 @@ PLAN_SCRIPT = REPO_ROOT / "scripts" / "atlantis-plan-commands.sh"
 HEAD_SHA = "a" * 40
 PAD_C = "deploy/opentofu/ovhcloud/pad-c"
 LOOP_TIMEOUT_SECONDS = 30
+DRAFT_MAX_SECONDS = 10
 
 STUB_GH = """#!/bin/sh
 case "$1 $2" in
-  "api repos/"*"/pulls?"*) echo 7 ;;
-  "api repos/"*"/pulls/"*) printf '%s\\t%s\\n' "$STUB_SHA" "$STUB_STATE" ;;
-  "pr diff")
-    [ "${STUB_DIFF_FAILS:-}" = 1 ] && exit 1
+  "api -X")
+    case "$*" in
+      *"head=owner:feature"*) echo 7 ;;
+      *) echo "unexpected pulls lookup: $*" >&2; exit 2 ;;
+    esac ;;
+  "api --paginate")
+    [ "${STUB_FILES_FAIL:-}" = 1 ] && exit 1
     echo "$STUB_FILE" ;;
+  "api repos/"*"/pulls/"*) printf '%s\\t%s\\n' "$STUB_SHA" "$STUB_STATE" ;;
   "pr comment") echo "$7" >> "$STUB_LOG" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
@@ -55,7 +61,7 @@ def run_script() -> str:
 
 
 def run_loop(
-    tmp_path: Path, pr_sha: str, state: str, *, diff_fails: bool = False
+    tmp_path: Path, pr_sha: str, state: str, *, files_fail: bool = False, poll: str = "1"
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the comment script against a stub gh and return the result and the comments."""
     bin_dir = tmp_path / "bin"
@@ -73,12 +79,12 @@ def run_loop(
         "GITHUB_REPOSITORY": "owner/repo",
         "GITHUB_REPOSITORY_OWNER": "owner",
         "WAIT_SECONDS": "2",
-        "POLL_SECONDS": "1",
+        "POLL_SECONDS": poll,
         "STUB_SHA": pr_sha,
         "STUB_STATE": state,
         "STUB_FILE": f"{PAD_C}/envs/dev/main.tf",
         "STUB_LOG": str(log),
-        "STUB_DIFF_FAILS": "1" if diff_fails else "0",
+        "STUB_FILES_FAIL": "1" if files_fail else "0",
     }
     # Fixed argv with the script text from our own workflow file.
     result = subprocess.run(  # noqa: S603
@@ -161,8 +167,25 @@ def test_loop_stops_when_blocked(tmp_path: Path) -> None:
     assert "::warning::" in result.stdout
 
 
-def test_loop_fails_on_diff_error(tmp_path: Path) -> None:
-    """A failing gh pr diff fails the step and posts nothing."""
-    result, comments = run_loop(tmp_path, HEAD_SHA, "clean", diff_fails=True)
+def test_loop_comments_when_unstable(tmp_path: Path) -> None:
+    """An unstable pull request on the head sha gets one plan comment."""
+    result, comments = run_loop(tmp_path, HEAD_SHA, "unstable")
+    assert result.returncode == 0
+    assert comments == ["atlantis plan"]
+
+
+def test_loop_skips_draft(tmp_path: Path) -> None:
+    """A draft pull request gets no comment and no wait."""
+    start = time.monotonic()
+    result, comments = run_loop(tmp_path, HEAD_SHA, "draft", poll="25")
+    assert result.returncode == 0
+    assert comments == []
+    assert time.monotonic() - start < DRAFT_MAX_SECONDS
+    assert "::warning::" not in result.stdout
+
+
+def test_loop_fails_on_files_error(tmp_path: Path) -> None:
+    """A failing pull request files call fails the step and posts nothing."""
+    result, comments = run_loop(tmp_path, HEAD_SHA, "clean", files_fail=True)
     assert result.returncode != 0
     assert comments == []

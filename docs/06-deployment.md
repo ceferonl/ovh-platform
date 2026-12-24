@@ -439,12 +439,26 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 - A change under `pad-c/modules/` plans both servers.
 - A change in the hub or in the docs posts no comment.
 - The authz script on the hub lets `github-actions[bot]` run only `plan`.
-- The variable `atlantis_plan_users` lists the users that may run only `plan`. Its default is `["github-actions[bot]"]`.
+- The variable `atlantis_plan_users` lists the users that may run only `plan`.
+- Its default is `["github-actions[bot]"]`.
 - A manual `atlantis plan` comment still works.
 - The workaround with a comment of `srdp-hhs-agent` after a green `CI` run is no longer needed.
+- The workflow skips a draft pull request without a wait.
+
+Every push to a pull request of an environment shows `atlantis/plan`, `atlantis/policy_check` and `atlantis/apply` as success with "0/0 projects".
+This green status is false, because `silence-vcs-status-no-projects` is not set and autoplan is off.
+A real plan shows the status `atlantis/plan: deploy/opentofu/ovhcloud/pad-c/envs/<env>/default` and the plan comment.
+Check the per-project status or the plan comment, and ignore the "0/0 projects" status.
+
+The workflow does not check the author of the pull request.
+`github-actions[bot]` may run `plan`, so anyone who can run a workflow with `pull-requests: write` in this repository can start a plan of a pull request.
+A plan runs the code of the pull request with the plan key.
+Today only the maintainer and the Apps have write access.
 
 The workflow is live only after its merge to `main`, because `workflow_run` uses the workflow file of the default branch.
 The authz change is live after a hub apply.
+
+### Remove an environment
 
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
