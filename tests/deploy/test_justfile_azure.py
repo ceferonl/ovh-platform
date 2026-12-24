@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,6 +18,7 @@ JUSTFILE = REPO_ROOT / "Justfile"
 JUST = shutil.which("just")
 REAL_UV = shutil.which("uv")
 OUTPUTS_TF = REPO_ROOT / "deploy" / "opentofu" / "azure" / "outputs.tf"
+REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["registry"]
 ESO_HELMRELEASE = REPO_ROOT / "deploy" / "gitops" / "platform" / "base" / "helmrelease.yaml"
 RECIPE_TIMEOUT_SECONDS = 180
 # A common login umask, so that a file the recipe does not protect ends up world-readable.
@@ -335,12 +337,15 @@ def test_azure_up_waits_for_externalsecrets(stubs: Stubs) -> None:
 
 
 def test_azure_up_installs_chart_with_azure_layers(stubs: Stubs) -> None:
-    """The srdp release loads the five Azure layers in order."""
+    """The srdp release loads the five Azure layers in order, with the registry from srdp.toml."""
     run_ok(stubs, "azure-up")
     argv = helm_srdp_argv(stubs)
     assert argv[3] == CHART
     assert values_after(argv, "-f") == [f"{CHART}/{layer}" for layer in AZURE_LAYERS]
     assert values_after(argv, "--namespace") == ["srdp"]
+    strings = values_after(argv, "--set-string")
+    assert f"global.srdpRegistry={REGISTRY}" in strings
+    assert f"dagster.dagster-user-deployments.deployments[0].image.repository={REGISTRY}/cbs-example" in strings
 
 
 def test_azure_up_sets_domain_paths(stubs: Stubs) -> None:

@@ -2985,7 +2985,7 @@ azure-up: chart-deps
 	layer_args=()
 	for layer in {{azure_layers}}; do layer_args+=(-f "deploy/kubernetes/srdp-chart/$layer"); done
 	annotation='traefik.service.annotations.service\.beta\.kubernetes\.io'
-	helm upgrade --install srdp deploy/kubernetes/srdp-chart --namespace {{namespace}} "${layer_args[@]}" "${chart_args[@]}" \
+	helm upgrade --install srdp deploy/kubernetes/srdp-chart --namespace {{namespace}} "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
 		--set-string "$annotation/azure-pip-name=$pip_name" \
 		--set-string "$annotation/azure-load-balancer-resource-group=$TF_VAR_resource_group_name"
 	# oidc-kind trusts the system store, so wait until Traefik serves the Let's Encrypt certificate and Zitadel answers.
