@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
@@ -306,6 +307,11 @@ def project_dir(vm: PadcVm, env: str) -> Path:
     return vm.checkout / ENVS_DIR / env
 
 
+def mark_destroy(vm: PadcVm) -> None:
+    """Write the DESTROY marker in the dev project directory of the checkout."""
+    (project_dir(vm, "dev") / "DESTROY").write_text("destroy dev\n")
+
+
 def plan_file(vm: PadcVm) -> Path:
     """Return the PLANFILE that Atlantis gives for dev."""
     return project_dir(vm, "dev") / "default.tfplan"
@@ -537,6 +543,87 @@ def test_padc_tofu_plan_skips_guard(padc_vm: PadcVm) -> None:
     assert result.returncode == 0, result.stderr
     args = log_values(padc_vm, "args")
     assert not any(a.startswith(("state list", "show -json")) for a in args)
+
+
+def delete_plan(address: str, resource_type: str) -> dict[str, list[dict[str, object]]]:
+    """Return a plan JSON that deletes one managed resource."""
+    change = {"address": address, "type": resource_type, "change": {"actions": ["delete"]}}
+    return {"resource_changes": [change]}
+
+
+def test_padc_tofu_plans_destroy_with_marker(padc_vm: PadcVm) -> None:
+    """With DESTROY, the plan runs tofu plan -destroy."""
+    mark_destroy(padc_vm)
+    assert run_padc_run(padc_vm, "dev", "plan").returncode == 0
+    assert any(a.startswith("plan -destroy ") for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_plans_normal_without_marker(padc_vm: PadcVm) -> None:
+    """Without DESTROY, the plan has no -destroy."""
+    assert run_padc_run(padc_vm, "dev", "plan").returncode == 0
+    assert not any("-destroy" in a for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_destroy_applies_storage_delete(padc_vm: PadcVm) -> None:
+    """With DESTROY, a plan that deletes the bucket applies."""
+    mark_destroy(padc_vm)
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text(f"{BUCKET}\n")
+    padc_vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 0, result.stderr
+    assert any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_destroy_stops_secret_delete(padc_vm: PadcVm) -> None:
+    """With DESTROY, a delete of ovh_okms_secret stops with rc 5 before apply."""
+    mark_destroy(padc_vm)
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text("ovh_okms_secret.db\n")
+    padc_vm.plan_json.write_text(json.dumps(delete_plan("ovh_okms_secret.db", "ovh_okms_secret")))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert b"(rc 5)" in result.stderr
+    assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_storage_guard_without_marker(padc_vm: PadcVm) -> None:
+    """Without DESTROY, a delete of the bucket still stops with rc 5."""
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text(f"{BUCKET}\n")
+    padc_vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert b"(rc 5)" in result.stderr
+    assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+@pytest.mark.parametrize("kind", ["symlink", "directory"])
+def test_padc_tofu_rejects_odd_marker(padc_vm: PadcVm, tmp_path: Path, kind: str) -> None:
+    """A DESTROY that is no regular file makes padc-tofu exit 4, before tofu."""
+    tar_path = tmp_path / "odd.tar"
+    with tarfile.open(tar_path, "w") as tar:
+        tar.add(padc_vm.checkout / PAD_C_DIR, arcname=PAD_C_DIR)
+        entry = tarfile.TarInfo(f"{ENVS_DIR}/dev/DESTROY")
+        if kind == "symlink":
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = "main.tf"
+        else:
+            entry.type = tarfile.DIRTYPE
+            entry.mode = 0o755
+        tar.addfile(entry)
+    tmp = padc_vm.run.parent
+    with tar_path.open("rb") as stdin:
+        # Fixed argv, no shell string: all values are test paths and constants.
+        result = subprocess.run(  # noqa: S603
+            ["/bin/sh", str(tmp / "sudo"), "-n", "-u", "padc-dev-plan", str(tmp / "padc-tofu"), "dev", "plan"],
+            stdin=stdin,
+            env={"TMPDIR": str(tmp / "tmp"), "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            check=False,
+        )
+    assert result.returncode == 4
+    assert b"not a regular file" in result.stderr
+    assert log_values(padc_vm, "args") == []
 
 
 def test_padc_plan_round_trip(padc_vm: PadcVm) -> None:
