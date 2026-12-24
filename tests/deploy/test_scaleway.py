@@ -291,6 +291,24 @@ def test_scaleway_up_waits_for_eso_first() -> None:
     assert script.index(ESO_READY_WAIT) < script.index("local_secrets.py kind")
 
 
+@pytest.mark.parametrize("recipe", ["scaleway-up", "scaleway-down"])
+def test_scaleway_recipe_has_no_ip_literal(recipe: str) -> None:
+    """The recipe text, with its preludes filled in, holds no IPv4 address."""
+    assert not IPV4.search(recipe_script(recipe))
+
+
+def test_operator_acl_rule_is_optional() -> None:
+    """operator_cidr may be null, and then the ACL has no operator rule."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    operator = re.search(r'^variable "operator_cidr" \{.*?^\}', variables, re.DOTALL | re.MULTILINE)
+    assert operator
+    assert re.search(r"^\s*default\s*=\s*null$", operator[0], re.MULTILINE)
+    assert "var.operator_cidr == null ||" in operator[0]
+    acl = resource_block((SCALEWAY_DIR / "cluster.tf").read_text(), "scaleway_k8s_acl")
+    assert len(acl) == 1
+    assert re.search(r'dynamic "acl_rules" \{\s*for_each\s*=\s*var\.operator_cidr == null \? \[\] :', acl[0])
+
+
 def test_scaleway_down_checks_leftovers() -> None:
     """After the last tofu destroy, the recipe asks the Scaleway API per kind, with the token on stdin."""
     script = recipe_script("scaleway-down")
@@ -327,8 +345,9 @@ def run_recipe(tmp_path: Path, recipe: str, env: dict[str, str]) -> subprocess.C
     )
 
 
-def down_sandbox(tmp_path: Path, api_count: int) -> dict[str, str]:
+def down_sandbox(tmp_path: Path, api_count: int, *, ipify: bool = True) -> dict[str, str]:
     """Prepare scaleway-down with stubs: the cluster is gone, and every Scaleway API list counts api_count."""
+    ipify_answer = "printf 192.0.2.10" if ipify else "exit 6"
     env = scaleway_sandbox(tmp_path)
     write_stub(tmp_path / "git", "echo testbranch")
     write_stub(tmp_path / "kubectl", "exit 1")
@@ -338,7 +357,7 @@ def down_sandbox(tmp_path: Path, api_count: int) -> dict[str, str]:
         f"""case " $* " in *" --config - "*) cat > /dev/null;; esac
 for arg; do url="$arg"; done
 case "$url" in
-  https://api.ipify.org) printf 192.0.2.10;;
+  https://api.ipify.org) {ipify_answer};;
   https://api.scaleway.com/*) printf '{{"total_count": {api_count}}}';;
   https://s3.*) printf '<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>';;
   *) exit 7;;
@@ -394,4 +413,30 @@ esac""",
     assert STACK_DESTROY in calls
     assert not [call for call in calls if call.startswith("bootstrap destroy")]
     assert boot_state.exists()
+    assert "k8s clusters: 0" in result.stdout
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_scaleway_down_runs_without_operator_ip(tmp_path: Path) -> None:
+    """Without the operator IP, scaleway-down warns, unsets TF_VAR_operator_cidr for tofu and still destroys."""
+    env = down_sandbox(tmp_path, 0, ipify=False)
+    (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
+    (tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
+    log = tmp_path / "tofu.log"
+    write_stub(
+        tmp_path / "tofu",
+        f"""echo "$(basename "$PWD") $* cidr=${{TF_VAR_operator_cidr-unset}}" >> "{log}"
+case "$*" in
+  "output -raw state_bucket") printf synthetic-bucket;;
+  "output -raw region") printf nl-ams;;
+  "output -raw s3_endpoint") printf https://s3.nl-ams.scw.cloud;;
+  "output -raw kubeconfig") exit 1;;
+esac""",
+    )
+    result = run_recipe(tmp_path, "scaleway-down", {**env, "TF_VAR_operator_cidr": "192.0.2.20/32"})
+    destroys = [call for call in log.read_text().splitlines() if " destroy " in call]
+    assert result.returncode == 0, result.stderr
+    assert "TF_VAR_operator_cidr stays unset" in result.stderr
+    assert [call.split()[0] for call in destroys] == ["scaleway", "bootstrap"]
+    assert all(call.endswith("cidr=unset") for call in destroys), destroys
     assert "k8s clusters: 0" in result.stdout

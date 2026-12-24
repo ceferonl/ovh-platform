@@ -16,11 +16,12 @@ variable "project_id" {
 }
 
 variable "operator_cidr" {
-  description = "Public IP of the operator as a /32, the only address besides the Public Gateway that reaches the Kubernetes API."
+  description = "Public IP of the operator as a /32, the only address besides the Public Gateway that reaches the Kubernetes API. Null drops the operator rule; just scaleway-down passes null when it cannot read the IP."
   type        = string
+  default     = null
 
   validation {
-    condition     = can(cidrhost(var.operator_cidr, 0))
+    condition     = var.operator_cidr == null || can(cidrhost(var.operator_cidr, 0))
     error_message = "operator_cidr must be a CIDR, the public IP of the operator followed by /32."
   }
 }

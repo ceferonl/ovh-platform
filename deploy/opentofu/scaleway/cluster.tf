@@ -32,9 +32,13 @@ resource "scaleway_k8s_pool" "default" {
 resource "scaleway_k8s_acl" "srdp" {
   cluster_id = scaleway_k8s_cluster.srdp.id
 
-  acl_rules {
-    ip          = var.operator_cidr
-    description = "Operator"
+  dynamic "acl_rules" {
+    for_each = var.operator_cidr == null ? [] : [var.operator_cidr]
+
+    content {
+      ip          = acl_rules.value
+      description = "Operator"
+    }
   }
 
   acl_rules {

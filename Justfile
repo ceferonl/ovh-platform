@@ -2822,19 +2822,19 @@ write_backend() {
 
 # Environment of tofu for the Scaleway recipes: S3 backend keys, stack variables and the operator /32 for the Kubernetes API ACL.
 _scaleway_env := '''
-# A recipe that sets operator_ip_optional=yes goes on without the IP. tofu destroy does not use the ACL value.
+# A recipe that sets operator_ip_optional=yes goes on without the IP and leaves TF_VAR_operator_cidr unset (null in tofu).
+# tofu destroy does not use the ACL value.
 if operator_ip="$(curl -4 -sSf --max-time 10 https://api.ipify.org)" && [[ "$operator_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-  :
+  export TF_VAR_operator_cidr="$operator_ip/32"
 elif [ "${operator_ip_optional:-no}" = yes ]; then
-  # 192.0.2.1 is a documentation address (RFC 5737), never a real operator.
-  operator_ip=192.0.2.1
-  echo "warning: no public IP of the operator from api.ipify.org, TF_VAR_operator_cidr is the placeholder $operator_ip/32" >&2
+  unset TF_VAR_operator_cidr
+  echo "warning: no public IP of the operator from api.ipify.org, TF_VAR_operator_cidr stays unset" >&2
 else
   echo "cannot read the public IPv4 address of the operator from api.ipify.org" >&2
   exit 1
 fi
 export AWS_ACCESS_KEY_ID="$SCW_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SCW_SECRET_KEY"
-export TF_VAR_project_id="$SCW_DEFAULT_PROJECT_ID" TF_VAR_tofu_access_key="$SCW_ACCESS_KEY" TF_VAR_operator_cidr="$operator_ip/32"
+export TF_VAR_project_id="$SCW_DEFAULT_PROJECT_ID" TF_VAR_tofu_access_key="$SCW_ACCESS_KEY"
 TF_VAR_git_branch="$(git branch --show-current)"
 export TF_VAR_git_branch
 '''
