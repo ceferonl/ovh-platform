@@ -1,3 +1,4 @@
+import uuid
 from pathlib import Path
 from typing import cast
 
@@ -13,6 +14,7 @@ from srdp.io.ducklake import (
     S3StorageSettings,
     _attach_with_retry,
     _configure_extension_directory,
+    attach_catalog,
     catalog_data_path,
     create_connection,
     get_storage_backend,
@@ -410,3 +412,36 @@ def test_other_schema_conflict_is_raised() -> None:
     conn = _SchemaConnection(_schema_error("has dropped it"))
     with pytest.raises(duckdb.TransactionException, match="has dropped it"):
         DuckLakeIOManager(cast("duckdb.DuckDBPyConnection", conn))._ensure_schema("silver")
+
+
+# Tuning options
+
+
+@pytest.mark.parametrize(
+    ("value", "stored"),
+    [("1", "1"), ("64000000", "64000000"), ("9007199254740992", "9007199254740992")],
+)
+def test_a_writer_sets_the_target_file_size(monkeypatch, postgres, tmp_path, value, stored):
+    """The number of bytes in the environment ends up unchanged in the options of a real catalog."""
+    database = f"ducklake_{uuid.uuid4().hex[:8]}"
+    postgres.createdb(database)
+    monkeypatch.setenv("DUCKLAKE_TARGET_FILE_SIZE", value)
+    settings = _settings(pg_host="127.0.0.1", pg_port=postgres.port, pg_db=database, data_path=str(tmp_path / "lake"))
+
+    with duckdb.connect() as conn:
+        attach_catalog(conn, settings)
+        rows = conn.execute("SELECT value FROM ducklake.options() WHERE option_name = 'target_file_size'").fetchall()
+
+    assert rows == [(stored,)]
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "1.5", "64MB", "lots", "9007199254740993"])
+def test_an_invalid_target_file_size_is_named(monkeypatch, value):
+    """The settings refuse the value before any connection, and the error repeats it."""
+    monkeypatch.setenv("DUCKLAKE_TARGET_FILE_SIZE", value)
+
+    with pytest.raises(ValidationError) as exc:
+        _settings()
+
+    assert _invalid_fields(exc) == {"target_file_size"}
+    assert f"got '{value}'" in str(exc.value)
