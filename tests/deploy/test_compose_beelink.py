@@ -245,13 +245,14 @@ def test_beelink_run_sets_compose_file() -> None:
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 def test_beelink_runs_monitoring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Beelink file list renders every monitoring service without a profile flag."""
+    """The Beelink file list renders every monitoring service without a profile flag, one Prometheus and one Grafana."""
     for name in HHS_REQUIRED_ENV:
         monkeypatch.delenv(name, raising=False)
     services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
     assert set(MONITORING_SERVICES) <= set(services)
-    assert [name for name in services if name == "prometheus"] == ["prometheus"]
-    assert [name for name in services if name == "grafana"] == ["grafana"]
+    images = [service.get("image", "") for service in services.values()]
+    assert sum(image.startswith("dhi.io/prometheus:") for image in images) == 1
+    assert sum(image.startswith("dhi.io/grafana:") for image in images) == 1
 
 
 def test_beelink_alloy_uses_podman_socket() -> None:
