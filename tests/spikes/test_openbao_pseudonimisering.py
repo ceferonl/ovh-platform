@@ -9,12 +9,13 @@ import re
 import sys
 import traceback
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
+import anyio
 import dlt
 import duckdb
 import httpx
@@ -22,9 +23,10 @@ import polars as pl
 import pytest
 from dlt.pipeline.exceptions import PipelineStepFailed
 from faker.providers.person.nl_NL import Provider as DutchPerson
+from fastapi import FastAPI
 
 from seed.bad_rows import BAD_CONTRACTS
-from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA, generate
+from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA, REFERENCE_DATE, generate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNNER = REPO_ROOT / "spikes" / "openbao-pseudonimisering" / "runner"
@@ -44,6 +46,8 @@ bao = load("ps_bao")
 source = load("ps_source")
 scan = load("ps_scan")
 spike_ingest = load("ps_ingest")
+chain = load("ps_chain")
+spike_api = load("ps_api")
 
 MUTATED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 EMPLOYEE = {
@@ -851,3 +855,373 @@ def test_runs_have_their_own_state(lake: Lake, tmp_path: Path) -> None:
     lake.ingest(run="bron", treat=spike_ingest.keep_page, workdir=tmp_path / "bron")
     lake.ingest(run="pseudo", workdir=tmp_path / "pseudo")
     assert lake.last_values["verzuim"] == [None, None]
+
+
+LAYERS = ("bronze", "silver", "quarantine", "gold", "ods")
+BRONZE_NUMBER = pl.Decimal(38, 9)
+UTC_TIME = pl.Datetime("us", "UTC")
+
+type Tables = dict[str, pl.DataFrame]
+
+
+def bronze_of(treat: Treat, *loads: source.SpikeSource) -> Tables:
+    """Load the sources one after the other, and return the tables as DuckLake returns them.
+
+    A number is a wide decimal, a time has the zone of the session, and a column without any value does not exist.
+    """
+    bronze = {}
+    for table, *frames in zip(source.TABLES, *loads, strict=True):
+        rows = [
+            {**row, "_dlt_load_id": f"load-{load}", "_dlt_id": f"{table}-{load}-{number}"}
+            for load, frame in enumerate(frames)
+            for number, row in enumerate(treat(table, frame.to_dicts()))
+        ]
+        frame = pl.DataFrame(rows, infer_schema_length=None)
+        numbers = [name for name in ("fte", "salaris") if name in frame.columns]
+        bronze[f"hr_{table}"] = frame.select(
+            column.name for column in frame if column.null_count() < frame.height
+        ).with_columns(
+            pl.col(numbers).cast(BRONZE_NUMBER), pl.col("mutatiedatum").dt.convert_time_zone("Europe/Amsterdam")
+        )
+    return bronze
+
+
+def chain_of(treat: Treat, *loads: source.SpikeSource) -> Tables:
+    """Run the whole chain and return each table as ``<layer>.<table>``. Without ``loads``, load the source once."""
+    bronze = bronze_of(treat, *(loads or (source.build_source(),)))
+    silver = chain.build_silver(bronze)
+    gold = chain.build_gold(silver, REFERENCE_DATE)
+    layers = (bronze, silver, chain.build_quarantine(silver, "run-1"), gold, chain.ods_rows(gold))
+    return {
+        f"{layer}.{name}": frame for layer, tables in zip(LAYERS, layers, strict=True) for name, frame in tables.items()
+    }
+
+
+def rejections(tables: Tables) -> dict[str, dict[str, int]]:
+    """Count the rejected rows per table and rule."""
+    return {
+        name: dict(frame.group_by("rejection_rule").len().sort("rejection_rule").rows())
+        for name, frame in tables.items()
+        if name.endswith("_rejected")
+    }
+
+
+def unit_sizes(employees: pl.DataFrame) -> dict[str | None, int]:
+    """Count the current employees per primary unit."""
+    return dict(employees.filter("is_current").group_by("primary_org_unit_id").len().rows())
+
+
+BOTH_TREATMENTS = pytest.mark.parametrize(
+    "treat", [spike_ingest.keep_page, treat_with_fake_hmac], ids=["bron", "pseudo"]
+)
+
+
+def test_pseudonyms_change_no_counts() -> None:
+    plain, pseudo = chain_of(spike_ingest.keep_page), chain_of(treat_with_fake_hmac)
+    assert {k: v.height for k, v in plain.items()} == {k: v.height for k, v in pseudo.items()}
+    assert rejections(plain) == rejections(pseudo)
+
+
+@BOTH_TREATMENTS
+def test_rejections_follow_the_planted_rows(treat: Treat) -> None:
+    """Each planted bad row is rejected by its own rule, and reaches the quarantine."""
+    tables = chain_of(treat)
+    assert rejections(tables) == {
+        "silver.hr_person_rejected": {"status_unknown": 1},
+        "silver.hr_organisation_rejected": {},
+        "silver.hr_employment_rejected": {"cost_centre_unknown": 1, "end_before_start": 1, "fte_missing": 1},
+        "silver.hr_absence_rejected": {"end_before_start": 1},
+    }
+    quarantined = {name: frame.height for name, frame in tables.items() if name.startswith("quarantine.")}
+    assert quarantined == {
+        "quarantine.hr_person": 1,
+        "quarantine.hr_organisation": 0,
+        "quarantine.hr_employment": 3,
+        "quarantine.hr_absence": 1,
+    }
+    assert tables["quarantine.hr_absence"]["run_id"].to_list() == ["run-1"]
+
+
+@BOTH_TREATMENTS
+def test_absences_join_on_the_bsn(treat: Treat) -> None:
+    """Also a BSN with spaces or without its leading zero finds its employee."""
+    built = source.build_source()
+    valid = built.absences.filter(pl.col("mutatiedatum") != BAD_AT)
+    wanted = {bsn.strip().zfill(9) for bsn in valid["bsn"]}
+    absences = chain_of(treat, built)["gold.hr_absence"]
+    assert absences.height == valid.height
+    assert absences["employee_id"].null_count() == 0
+    assert absences["employee_id"].n_unique() == len(wanted)
+
+
+def test_absence_belongs_to_the_right_person() -> None:
+    built = source.build_source()
+    bsn_of = dict(built.employees.select("employee_id", "bsn").rows())
+    absences = chain_of(spike_ingest.keep_page, built)["gold.hr_absence"]
+    assert all(bsn_of[employee_id] == bsn for employee_id, bsn in absences.select("employee_id", "bsn").rows())
+
+
+def test_primary_unit_stays_equal() -> None:
+    """With an equal fte and start date, the contract number still chooses the same primary unit."""
+    built = source.build_source()
+    tied = built._replace(contracts=built.contracts.with_columns(pl.lit(0.5).alias("fte")))
+    plain, pseudo = chain_of(spike_ingest.keep_page, tied), chain_of(treat_with_fake_hmac, tied)
+    assert unit_sizes(plain["gold.hr_employee"]) == unit_sizes(pseudo["gold.hr_employee"])
+
+
+def test_untreated_chain_shows_the_values() -> None:
+    """Every layer holds all five kinds, otherwise finding none after the treatment proves nothing."""
+    secrets = source.secret_values(source.build_source())
+    tables = chain_of(spike_ingest.keep_page)
+    for layer in LAYERS:
+        text = "\n".join(scan.frame_text(frame) for name, frame in tables.items() if name.startswith(f"{layer}."))
+        assert set(scan.find_values(text, secrets)) == set(ALL_KINDS), layer
+
+
+def test_treated_chain_shows_none() -> None:
+    secrets = source.secret_values(source.build_source())
+    tables = chain_of(treat_with_fake_hmac)
+    found = {name: scan.find_values(scan.frame_text(frame), secrets) for name, frame in tables.items()}
+    assert found == {name: {} for name in tables}
+
+
+def changed_source() -> source.SpikeSource:
+    """Build the later version of employee 100050 and contract 100050-1, with another BSN, scale and salary."""
+    changes = source.build_changes()
+    return changes._replace(
+        employees=changes.employees.with_columns(pl.lit("900000001").alias("bsn")),
+        contracts=changes.contracts.with_columns(
+            pl.lit("S9").alias("schaal"), pl.lit(Decimal("9999.37")).cast(pl.Decimal(10, 2)).alias("salaris")
+        ),
+    )
+
+
+def test_new_version_keeps_the_bsn() -> None:
+    """Each version of a person and of a contract has the values of its own source row."""
+    built = source.build_source()
+    (old_person,) = built.employees.filter(employee_id="100050").to_dicts()
+    (old_contract,) = built.contracts.filter(contract_id="100050-1").to_dicts()
+    tables = chain_of(spike_ingest.keep_page, built, changed_source())
+    persons = tables["gold.hr_employee"].filter(employee_id="100050").sort("valid_from")
+    assert persons.select("bsn", "is_current").rows() == [(old_person["bsn"], False), ("900000001", True)]
+    contracts = tables["gold.hr_contract"].filter(contract_id="100050-1").sort("valid_from")
+    assert contracts.select("scale", "salary", "is_current").rows() == [
+        (old_contract["schaal"], old_contract["salaris"], False),
+        ("S9", Decimal("9999.37"), True),
+    ]
+
+
+def test_same_moment_gives_one_version() -> None:
+    """Of two rows with one ``mutatiedatum``, Gold keeps the last load, with the values of that row."""
+    first, last = source.build_changes(), changed_source()
+    tables = chain_of(spike_ingest.keep_page, source.build_source(), first, last)
+    persons = tables["gold.hr_employee"].filter(employee_id="100050").sort("valid_from")
+    contracts = tables["gold.hr_contract"].filter(contract_id="100050-1").sort("valid_from")
+    absences = tables["gold.hr_absence"].filter(absence_id=first.absences["verzuim_id"].item())
+    assert (persons.height, contracts.height, absences.height) == (2, 2, 1)
+    assert persons["bsn"][-1] == "900000001"
+    assert contracts["salary"][-1] == Decimal("9999.37")
+
+
+@BOTH_TREATMENTS
+def test_added_columns_have_fixed_types(treat: Treat) -> None:
+    """The ODS makes its columns from these types, also when Bronze has no ``reden``."""
+    tables = chain_of(treat)
+    assert dict(tables["gold.hr_absence"].schema) == {
+        "absence_id": pl.String,
+        "employee_id": pl.String,
+        "bsn": pl.String,
+        "start_date": pl.Date,
+        "end_date": pl.Date,
+        "reason": pl.String,
+        "modified_at": UTC_TIME,
+        "valid_from": UTC_TIME,
+        "valid_to": UTC_TIME,
+        "is_current": pl.Boolean,
+    }
+    assert tables["gold.hr_employee"].schema["bsn"] == pl.String
+    assert tables["gold.hr_contract"].schema["scale"] == pl.String
+    assert tables["gold.hr_contract"].schema["salary"] == pl.Decimal(10, 2)
+
+
+def test_absent_bronze_columns_stay_empty() -> None:
+    """Bronze has no ``einddatum`` when all absences are open, and no ``reden`` after the treatment."""
+    built = source.build_source()
+    still_open = built._replace(absences=built.absences.filter(pl.col("einddatum").is_null()))
+    assert not {"einddatum", "reden"} & set(bronze_of(treat_with_fake_hmac, still_open)["hr_verzuim"].columns)
+    absences = chain_of(treat_with_fake_hmac, still_open)["gold.hr_absence"]
+    assert absences.select("end_date", "reason").null_count().row(0) == (14, 14)
+    assert (absences.height, absences.schema["end_date"]) == (14, pl.Date)
+
+
+def test_ods_holds_only_current_versions() -> None:
+    """The ODS has one row per key, as its primary key demands, without the validity interval."""
+    tables = chain_of(spike_ingest.keep_page, source.build_source(), changed_source())
+    for name, table in chain.ODS_TABLES.items():
+        rows = tables[f"ods.{name}"]
+        assert table.name == name
+        assert rows[table.key].is_unique().all()
+        assert not {"valid_from", "valid_to", "is_current"} & set(rows.columns)
+    assert tables["ods.hr_employee"].filter(employee_id="100050")["bsn"].to_list() == ["900000001"]
+
+
+PERSONS = pl.DataFrame({"bsn": ["012345678", None]})
+
+
+def split_absence(changes: Mapping[str, object]) -> tuple[Rows, Rows]:
+    """Clean one absence and return its valid and its rejected rows."""
+    row = {**ABSENCE, "_dlt_load_id": "load-0", "_dlt_id": "row-0", **changes}
+    schema = {"bsn": pl.String, "einddatum": pl.Date}
+    split = chain.clean_absences(pl.DataFrame([row], schema_overrides=schema), PERSONS)
+    return split.valid.to_dicts(), split.rejected.to_dicts()
+
+
+@pytest.mark.parametrize("bsn", ["012345679", "", "  ", None])
+def test_unknown_bsn_is_rejected(bsn: str | None) -> None:
+    """An empty BSN does not match a person without a BSN. The row keeps its source values."""
+    valid, (rejected,) = split_absence({"bsn": bsn})
+    assert valid == []
+    assert rejected["rejection_rule"] == "bsn_unknown"
+    assert (rejected["bsn"], rejected["reden"]) == (bsn, "kwibbelgriep")
+
+
+def test_absence_ending_early_is_rejected() -> None:
+    valid, (rejected,) = split_absence({"einddatum": date(2026, 3, 1)})
+    assert valid == []
+    assert rejected["rejection_rule"] == "end_before_start"
+
+
+def test_unknown_bsn_goes_before_early_end() -> None:
+    _, (rejected,) = split_absence({"bsn": "012345679", "einddatum": date(2026, 3, 1)})
+    assert rejected["rejection_rule"] == "bsn_unknown"
+
+
+@pytest.mark.parametrize("end", [date(2026, 3, 2), None])
+def test_short_or_open_absence_is_valid(end: date | None) -> None:
+    """An absence of one day or without an end date is valid, and gets a clean BSN."""
+    (valid,), rejected = split_absence({"bsn": " 12345678 ", "einddatum": end})
+    assert rejected == []
+    assert (valid["bsn"], valid["end_date"]) == ("012345678", end)
+
+
+def test_blank_bsns_do_not_match() -> None:
+    """Employees without a BSN do not get the absences without a BSN."""
+    built = source.build_source()
+    blank = pl.when(pl.int_range(pl.len()) < 2).then(pl.lit("  ")).otherwise("bsn").alias("bsn")
+    absences = built.absences.filter(pl.col("mutatiedatum") != BAD_AT).with_columns(blank)
+    tables = chain_of(
+        spike_ingest.keep_page, built._replace(employees=built.employees.with_columns(blank), absences=absences)
+    )
+    assert tables["gold.hr_employee"]["bsn"].null_count() == 2
+    rejected = tables["silver.hr_absence_rejected"].filter(bsn="  ")
+    assert rejected["rejection_rule"].to_list() == ["bsn_unknown", "bsn_unknown"]
+
+
+def test_shared_bsn_stops() -> None:
+    """A BSN of two employees would give an absence twice."""
+    built = source.build_source()
+    shared = built.employees["bsn"][0]
+    employees = built.employees.with_columns(pl.lit(shared).alias("bsn"))
+    absences = built.absences.head(1)
+    with pytest.raises(pl.exceptions.ComputeError) as error:
+        chain_of(spike_ingest.keep_page, built._replace(employees=employees, absences=absences))
+    assert shared not in str(error.value)
+
+
+class FakeOds:
+    """Runs the queries of the API on ODS frames in DuckDB, which reads the same SQL as Postgres."""
+
+    def __init__(self, tables: Tables) -> None:
+        """Store the ODS frames by table name."""
+        self.tables = tables
+
+    def frame(self, query: str, params: Mapping[str, object]) -> pl.DataFrame:
+        """Run a query with ``%(name)s`` parameters, and build the frame as ``OdsReader`` does."""
+        with duckdb.connect() as conn:
+            for name, rows in self.tables.items():
+                conn.register(name, rows.to_arrow())
+            found = conn.execute(re.sub(r"%\((\w+)\)s", r"$\1", query), dict(params))
+            names = [column[0] for column in found.description]
+            return pl.DataFrame(found.fetchall(), schema=names, orient="row", infer_schema_length=None)
+
+
+def get(app: FastAPI, path: str, params: Mapping[str, int]) -> httpx.Response:
+    """Send one request to the app in this process."""
+
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
+            return await client.get(path, params=params)
+
+    return anyio.run(run)
+
+
+def api_of(treat: Treat) -> FastAPI:
+    """Build the API on the ODS rows of one chain."""
+    tables = chain_of(treat)
+    ods = {name.removeprefix("ods."): frame for name, frame in tables.items() if name.startswith("ods.")}
+    return spike_api.create_app(FakeOds(ods))
+
+
+def all_pages(app: FastAPI, path: str, page_size: int) -> list[Rows]:
+    """Follow ``has_next`` from page 1 and return the rows of each page."""
+    pages: list[Rows] = []
+    more = True
+    while more:
+        response = get(app, path, {"page": len(pages) + 1, "page_size": page_size})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["page"] == len(pages) + 1
+        pages.append(body["items"])
+        more = body["has_next"]
+    return pages
+
+
+@pytest.mark.parametrize(
+    ("path", "key", "page_size", "sizes"),
+    [
+        ("/persons", "employee_id", 100, [100, 100]),
+        ("/persons", "employee_id", 90, [90, 90, 20]),
+        ("/absences", "absence_id", 50, [50, 50, 20]),
+    ],
+)
+def test_api_pages_through_all_rows(path: str, key: str, page_size: int, sizes: list[int]) -> None:
+    """Every row occurs once, and a full last page has no next page."""
+    pages = all_pages(api_of(spike_ingest.keep_page), path, page_size)
+    assert [len(page) for page in pages] == sizes
+    assert len({row[key] for page in pages for row in page}) == sum(sizes)
+
+
+def test_api_rows_have_the_agreed_fields() -> None:
+    app = api_of(spike_ingest.keep_page)
+    persons = [row for page in all_pages(app, "/persons", 100) for row in page]
+    (absences, *_) = all_pages(app, "/absences", 100)
+    assert set(persons[0]) == {
+        "employee_id", "given_name", "surname_prefix", "surname", "display_name", "bsn", "contracts"}  # fmt: skip
+    assert set(absences[0]) == {"absence_id", "employee_id", "bsn", "start_date", "end_date", "reason"}
+    contracts = [(row["employee_id"], contract) for row in persons for contract in row["contracts"]]
+    assert len(contracts) == 212
+    assert all(set(contract) == {"contract_id", "scale", "salary"} for _, contract in contracts)
+    assert all(contract["contract_id"].startswith(f"{employee_id}-") for employee_id, contract in contracts)
+
+
+@pytest.mark.parametrize(
+    ("treat", "kinds"),
+    [(spike_ingest.keep_page, set(ALL_KINDS)), (treat_with_fake_hmac, set())],
+    ids=["bron", "pseudo"],
+)
+def test_api_shows_values_only_untreated(treat: Treat, kinds: set[str]) -> None:
+    app = api_of(treat)
+    text = json.dumps([all_pages(app, path, 100) for path in ("/persons", "/absences")])
+    assert set(scan.find_values(text, source.secret_values(source.build_source()))) == kinds
+
+
+def test_page_after_the_last_is_empty() -> None:
+    response = get(api_of(spike_ingest.keep_page), "/persons", {"page": 9, "page_size": 100})
+    assert response.json() == {"items": [], "page": 9, "has_next": False}
+
+
+@pytest.mark.parametrize("params", [{"page": 0}, {"page_size": 0}, {"page_size": 101}])
+def test_api_refuses_other_pages(params: dict[str, int]) -> None:
+    app = spike_api.create_app(FakeOds({}))
+    assert [get(app, path, params).status_code for path in ("/persons", "/absences")] == [422, 422]
