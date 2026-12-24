@@ -904,7 +904,8 @@ Traefik gets a wildcard certificate through DNS-01 with the resolver `le-dns`.
 The OVHcloud key for DNS-01 comes from `srdp/srdp-external-dns`, through the ExternalSecret `srdp-traefik-private-dns`.
 
 The layer is in the folder `apps/ops/` of each leaf under `deploy/gitops/clusters/ovhcloud/`.
-No leaf lists that folder in `apps/kustomization.yaml` yet, so a merge changes no environment.
+The leaf of dev lists that folder in `apps/kustomization.yaml`, so Flux applies the layer on dev.
+The leaves of stage and prod do not list it yet.
 The layer serves `dagster.ops.<domain>` and gives a read-write Dagster webserver to operators only.
 A NetworkPolicy keeps the read-write webserver away from all other pods.
 The pad C layer `values-padc.yaml` sets `api.dagsterReadOnlyWebserver`, so the API uses the read-only webserver.
@@ -949,7 +950,7 @@ The dev patch `deploy/gitops/clusters/ovhcloud/dev/apps/ops/traefik-private-node
 It sets the Service to NodePort `30444` with `externalTrafficPolicy: Local` and removes the web port.
 It adds a NetworkPolicy through `extraObjects`.
 The policy takes its CIDR from the key `ops-lb-source-cidr` of `srdp/srdp-chart-values`, which holds `integration_range`.
-The dev leaf does not list `ops` yet.
+The dev leaf lists `ops`.
 
 **Rights.**
 These steps are step 1 of "Build it the first time".
