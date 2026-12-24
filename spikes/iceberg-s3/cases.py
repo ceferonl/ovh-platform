@@ -29,7 +29,8 @@ WRITERS: dict[Writer, tuple[int, ...]] = {
 DATA_FILE_SUFFIX = ".parquet"
 # The S3 operations that a reader needs on its own table.
 READ_OPERATIONS = ("GET", "HEAD", "LIST")
-# After a policy change OVHcloud allows and refuses in turn. Trials gave refusals until 160 s after the change.
+# OVHcloud refuses the first requests of a key after a policy change, also when they come 6 minutes after it, and
+# then allows and refuses in turn. A trial gave a refusal after more than 40 s of allowed requests.
 ACTIVE_SECONDS = 180
 SPIKE_BUCKET_PREFIX = "srdp-iceberg-s3-spike-"
 KEY_PLACEHOLDER = "<key>"

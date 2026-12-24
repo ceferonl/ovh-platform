@@ -227,7 +227,7 @@ def try_operations(target: "S3Target", layout: "Layout", key: str) -> dict[str, 
 def wait_policy(target: "S3Target", layout: "Layout", key: str) -> list[PolicyRound]:
     """Try the read operations on an object of the own table until the policy of the reader is active.
 
-    There is no pause between the rounds, because each connection can reach a server with the old policy.
+    There is no pause between the rounds, because the number of connections counts, and not only the time.
 
     Returns:
         All rounds. The policy is not active when the rounds end at the time limit.
