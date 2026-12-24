@@ -46,7 +46,6 @@ def init_script_topic_configs() -> dict[str, dict[str, str]]:
         "hr-cdc.public.$table": [f"hr-cdc.public.{n}" for n in tables[1].split()],
         "hr-cdc.connect-$name": [f"hr-cdc.connect-{n}" for n in names[1].split()],
     }
-    }
     result: dict[str, dict[str, str]] = {}
     for line in text.splitlines():
         match = re.match(r"\s*topic --topic (\S+)(.*)", line)
