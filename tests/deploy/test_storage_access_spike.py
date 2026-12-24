@@ -242,6 +242,7 @@ def test_destroy_keeps_lakekeeper_secrets(tmp_path: Path) -> None:
         for line in (tmp_path / ".config" / "platform" / "storage-access-spike.secrets").read_text().splitlines()
     )
     assert left == kept
+    assert not list((tmp_path / ".config" / "platform").glob("*.bak"))
 
 
 @pytest.mark.parametrize("recipe", ACCESS_RECIPES)

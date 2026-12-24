@@ -141,6 +141,7 @@ def test_tfvars_changes_one_key(tmp_path: Path) -> None:
     text = path.read_text()
     assert 'kafka_version = "4.3"' in text
     assert "phase3        = false" in text
+    assert list(path.parent.iterdir()) == [path]
 
 
 def test_tfvars_formats_egress_list(tmp_path: Path) -> None:
@@ -693,4 +694,5 @@ def test_access_destroy_removes_empty_dir(tmp_path: Path) -> None:
     result = run_just("kafka-spike-access-destroy", env=env)
     assert result.returncode == 0, result.stderr
     assert "KAFKA_SPIKE_CLIENT_" not in (cfg / "ovhcloud-kafka-spike.secrets").read_text()
+    assert not list(cfg.glob("*.bak"))
     assert not (cfg / "kafka-spike").exists()

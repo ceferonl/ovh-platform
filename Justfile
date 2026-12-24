@@ -1000,6 +1000,14 @@ spike-stackable-down:
 # Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
 spike_access_secrets := home_directory() / ".config" / "platform" / "storage-access-spike.secrets"
 
+# Shell functions that change the file "$secrets" of the caller. The suffix of sed works on Linux and macOS.
+_secrets_edit := '''
+# Edit the secrets file in place with these sed arguments. The trap removes the copy that sed makes, also after an error or a signal.
+edit_secrets() ( trap 'rm -f "$secrets.bak"' EXIT; sed -i.bak "$@" "$secrets" )
+# Replace one KEY=value line and keep every other line of the secrets file.
+put() { touch "$secrets"; chmod 600 "$secrets"; edit_secrets "/^$1=/d"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
+'''
+
 # Shell prelude of the access recipes: apply account of srdp-hhs-dev, refuse the demo project, define put, get and put_layer_keys.
 _spike_access_prelude := '''
 set -euo pipefail
@@ -1017,13 +1025,11 @@ demo_project=$(set -a; . "$demo"; printf '%s' "${TF_VAR_service_name:-}")
 if [ -z "${TF_VAR_service_name:-}" ] || [ -z "$demo_project" ] || [ "$demo_project" = "$TF_VAR_service_name" ]; then echo "refuse: the spike project is empty or equals the demo project, or a secrets file has no TF_VAR_service_name" >&2; exit 1; fi
 export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $dev, run padc-access first}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $dev, run padc-access first}"
 unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-# Replace one KEY=value line and keep every other line of the secrets file.
-put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 # Print the value of one KEY of the secrets file, or nothing when it is missing.
 get() { [ -f "$secrets" ] && sed -n "s/^$1=//p" "$secrets" || true; }
 # Write the layer keys of one generation (the current directory is the root) straight from tofu output into the secrets file.
 put_layer_keys() { tofu output -json layer_keys | jq -r --arg g "$1" 'to_entries[] | select(.key | endswith("_" + $g)) | [(.key | sub("_" + $g + "$"; "") | ascii_upcase), .value.access_key_id, .value.secret_access_key] | @tsv' | while IFS=$'\t' read -r layer id sec; do put "STORAGE_ACCESS_SPIKE_${layer}_ACCESS_KEY_ID" "$id"; put "STORAGE_ACCESS_SPIKE_${layer}_SECRET_ACCESS_KEY" "$sec"; done; }
-'''
+''' + _secrets_edit
 
 # Spike #164: create the bucket and one S3 user per layer in srdp-hhs-dev and write their keys to the spike secret file. Extra arguments go to tofu apply, such as -var list_prefix_condition=false.
 spike-access-bucket *args:
@@ -1084,7 +1090,7 @@ spike-access-destroy:
 	tofu destroy -auto-approve -input=false -var "key_generations=[\"$n\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
 	left=$(tofu state list)
 	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
-	[ ! -f "$secrets" ] || sed -i -e '/^STORAGE_ACCESS_SPIKE_S3_/d' -e '/^STORAGE_ACCESS_SPIKE_SEED_/d' -e '/^STORAGE_ACCESS_SPIKE_GENERATION=/d' -e '/^STORAGE_ACCESS_SPIKE_LIST_CONDITION=/d' -e '/^STORAGE_ACCESS_SPIKE_\(BRONZE\|SILVER\|GOLD\)_/d' "$secrets"
+	[ ! -f "$secrets" ] || edit_secrets -e '/^STORAGE_ACCESS_SPIKE_S3_/d' -e '/^STORAGE_ACCESS_SPIKE_SEED_/d' -e '/^STORAGE_ACCESS_SPIKE_GENERATION=/d' -e '/^STORAGE_ACCESS_SPIKE_LIST_CONDITION=/d' -e '/^STORAGE_ACCESS_SPIKE_BRONZE_/d' -e '/^STORAGE_ACCESS_SPIKE_SILVER_/d' -e '/^STORAGE_ACCESS_SPIKE_GOLD_/d'
 	echo "destroyed, state is empty"
 
 # The bucket and S3 user of the Iceberg spike (#94), read-only here; STS and remote signing write only under storage-access-spike/.
@@ -1214,7 +1220,7 @@ spike-ducklake-destroy:
 	tofu destroy -auto-approve -input=false | sed -E 's/[0-9a-f]{32}/<key>/g'
 	left=$(tofu state list)
 	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
-	[ ! -f "$secrets" ] || sed -i -e '/^DUCKLAKE_S3_SPIKE_S3_/d' -e '/^DUCKLAKE_S3_SPIKE_\(ACCESS_KEY_ID\|SECRET_ACCESS_KEY\)=/d' "$secrets"
+	[ ! -f "$secrets" ] || edit_secrets -e '/^DUCKLAKE_S3_SPIKE_S3_/d' -e '/^DUCKLAKE_S3_SPIKE_ACCESS_KEY_ID=/d' -e '/^DUCKLAKE_S3_SPIKE_SECRET_ACCESS_KEY=/d'
 	echo "destroyed, state is empty"
 
 # Stop the DuckLake S3 spike stack and remove its volumes. The secret file and the bucket stay.
@@ -1231,11 +1237,9 @@ unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_K
 cfg="$HOME/.config/platform"
 secrets="$cfg/ovhcloud-$env.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
-# Replace one KEY=value line and keep every other line of the secrets file.
-put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 # Write a tofu output (the current directory) under a key, without printing it.
 put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
-'''
+''' + _secrets_edit
 
 # Shell function of the pad C recipes that read the marker of a destroy on main (#337).
 # destroy_on_main <message> [fetch_message] fetches origin/main and prints the message and exits when the DESTROY file of the env is on it. A failed fetch prints fetch_message and exits.
@@ -1726,9 +1730,21 @@ padd-netcheck env:
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/platform/iceberg-spike.secrets
 iceberg-spike-bucket:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	secrets="$HOME/.config/platform/iceberg-spike.secrets"
+	{{_secrets_edit}}
 	mkdir -p "$HOME/.config/platform" && chmod 700 "$HOME/.config/platform"
-	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-iceberg-spike.tfstate" && tofu apply -auto-approve
-	cd deploy/opentofu/ovhcloud/iceberg-spike && f="$HOME/.config/platform/iceberg-spike.secrets" && touch "$f" && chmod 600 "$f" && sed -i '/^ICEBERG_SPIKE_S3_/d' "$f" && { echo "ICEBERG_SPIKE_S3_BUCKET=$(tofu output -raw bucket)"; echo "ICEBERG_SPIKE_S3_ENDPOINT=$(tofu output -raw s3_endpoint)"; echo "ICEBERG_SPIKE_S3_REGION=$(tofu output -raw s3_region)"; echo "ICEBERG_SPIKE_S3_ACCESS_KEY_ID=$(tofu output -raw access_key_id)"; echo "ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY=$(tofu output -raw secret_access_key)"; } >> "$f" && echo "keys written to $f"
+	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike
+	source ../secrets.sh
+	tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-iceberg-spike.tfstate"
+	tofu apply -auto-approve
+	put ICEBERG_SPIKE_S3_BUCKET "$(tofu output -raw bucket)"
+	put ICEBERG_SPIKE_S3_ENDPOINT "$(tofu output -raw s3_endpoint)"
+	put ICEBERG_SPIKE_S3_REGION "$(tofu output -raw s3_region)"
+	put ICEBERG_SPIKE_S3_ACCESS_KEY_ID "$(tofu output -raw access_key_id)"
+	put ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY "$(tofu output -raw secret_access_key)"
+	echo "keys written to $secrets"
 
 # Iceberg spike (#94): remove its bucket and S3 user
 iceberg-spike-destroy:
@@ -1754,14 +1770,12 @@ set -a; . "$secrets"; set +a
 : "${TF_VAR_service_name:?TF_VAR_service_name of srdp-hhs-demo missing in $secrets}"
 dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "${TF_VAR_service_name:-}")
 if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then echo "refuse: the trial project is the dev project, or ovhcloud-dev.secrets has no TF_VAR_service_name" >&2; exit 1; fi
-# Replace one KEY=value line and keep every other line of the secrets file.
-put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 hdr=$(mktemp)
 trap 'rm -f "$hdr"' EXIT
 # Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
 login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); if [ -z "$tok" ] || [ "$tok" = null ]; then echo "login failed: no access token" >&2; return 1; fi; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
 api() { curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; }
-'''
+''' + _secrets_edit
 
 # Netwerkproef (#274): OpenStack login of the console user from the trial state; needs _netproef_prelude first.
 _netproef_openstack := '''
@@ -1795,7 +1809,7 @@ netproef-access-destroy:
 	cd deploy/opentofu/ovhcloud/netproef/access
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-netproef-access.tfstate"
 	tofu destroy -auto-approve -input=false
-	sed -i '/^NETPROEF_CLIENT_/d' "$secrets"
+	edit_secrets '/^NETPROEF_CLIENT_/d'
 
 # Owner recipe of netproef-apply, netproef-destroy and netproef-log. Run tofu in netproef with the trial client.
 _netproef-tofu *args:
@@ -1865,8 +1879,6 @@ set -a; . "$secrets"; set +a
 case "$TF_VAR_client_cidr" in */32) ;; *) echo "TF_VAR_client_cidr must end in /32" >&2; exit 1;; esac
 dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets" 2>/dev/null; printf '%s' "${TF_VAR_service_name:-}")
 if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then echo "refuse: the spike project is the dev project, or ovhcloud-dev.secrets has no TF_VAR_service_name" >&2; exit 1; fi
-# Replace one KEY=value line and keep every other line of the secrets file.
-put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 # Hide the project ID, the own IP, database hosts and every password or secret field.
 redact() { local ip; ip=$(printf '%s' "${TF_VAR_client_cidr%/32}" | sed 's/\./\\./g'); sed -E -e "s/$TF_VAR_service_name/srdp-hhs-demo/g" -e "s/$ip/<client-ip>/g" -e 's/[A-Za-z0-9-]+\.database\.cloud\.ovh\.net/<host>.database.cloud.ovh.net/g' -e 's/("[^"]*(password|secret)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"<redacted>"/Ig'; }
 hdr=$(mktemp)
@@ -1875,7 +1887,7 @@ trap 'rm -f "$hdr"' EXIT
 login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); if [ -z "$tok" ] || [ "$tok" = null ]; then echo "login failed: no access token" >&2; return 1; fi; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
 # api METHOD PATH [BODY]: a BODY of - reads the body from stdin, so a secret stays out of the argument list.
 api() { if [ "${3:-}" = "-" ]; then curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' -d @- "https://eu.api.ovh.com/v1$2"; else curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; fi; }
-'''
+''' + _secrets_edit
 
 # Kafka spike (#165): create the temporary OAuth2 client and its policy with the admin account, write its keys to ovhcloud-kafka-spike.secrets and set a budget alert on srdp-hhs-demo.
 kafka-spike-access:
@@ -1921,7 +1933,7 @@ kafka-spike-access-destroy:
 	export OVH_ENDPOINT=ovh-eu
 	cd deploy/opentofu/ovhcloud/kafka-spike/access
 	{ tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"; tofu destroy -auto-approve -input=false; } 2>&1 | redact
-	sed -i '/^KAFKA_SPIKE_CLIENT_/d' "$secrets"
+	edit_secrets '/^KAFKA_SPIKE_CLIENT_/d'
 	# The prelude makes the secrets dir again, so remove it when it holds nothing.
 	rmdir "$dir" 2>/dev/null || true
 
@@ -1972,7 +1984,7 @@ _kafka-spike-tfvars *changes:
 	f="$HOME/.config/platform/kafka-spike.tfvars"
 	mkdir -p "$HOME/.config/platform"
 	work=$(mktemp "$f.XXXXXX")
-	trap 'rm -f "$work"' EXIT
+	trap 'rm -f "$work" "$work.bak"' EXIT
 	if [ -f "$f" ]; then cat "$f" > "$work"; else printf 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n' > "$work"; fi
 	bad() { echo "bad change '$1': use kafka_version=<n.n>, kafka_flavor=<flavor>, phase3=true|false, fallback_vm=true|false or connect_egress_extra=<ipv4>[,<ipv4>]" >&2; exit 1; }
 	for change in "$@"; do
@@ -1996,7 +2008,7 @@ _kafka-spike-tfvars *changes:
 				hcl="[$hcl]" ;;
 			*) bad "$key" ;;
 		esac
-		if grep -q "^$key *=" "$work"; then sed -i -E "s/^($key *= *).*/\1$hcl/" "$work"; else printf '%s = %s\n' "$key" "$hcl" >> "$work"; fi
+		if grep -q "^$key *=" "$work"; then sed -i.bak -E "s/^($key *= *).*/\1$hcl/" "$work"; else printf '%s = %s\n' "$key" "$hcl" >> "$work"; fi
 	done
 	chmod 600 "$work"
 	mv "$work" "$f"
@@ -3027,7 +3039,7 @@ netproef-dev-plan:
 	export OVH_CLIENT_ID="${OVH_PLAN_CLIENT_ID:?OVH_PLAN_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_PLAN_CLIENT_SECRET:?OVH_PLAN_CLIENT_SECRET missing in $secrets, run padc-access}"
 	export AWS_ACCESS_KEY_ID="${PADC_PLAN_S3_ACCESS_KEY_ID:?PADC_PLAN_S3_ACCESS_KEY_ID missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${PADC_PLAN_S3_SECRET_ACCESS_KEY:?PADC_PLAN_S3_SECRET_ACCESS_KEY missing in $secrets, run padc-access}"
 	unset TF_VAR_integration_eso_okms_token OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-	work=$(mktemp -d)
+	work=$(mktemp -d "${TMPDIR:-/tmp}/netproef.XXXXXX")
 	trap 'rm -rf "$work"' EXIT
 	cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"
 	root="$work/pad-c/envs/dev"
