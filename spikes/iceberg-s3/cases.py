@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Pure functions of the Iceberg on S3 spike (#369): redaction, paths, the reader policy and outcomes.
+
+Uses the standard library only.
+"""
+
+import json
+import re
+from dataclasses import asdict, dataclass
+from typing import Literal
+
+Outcome = Literal["werkt", "werkt met omweg", "faalt"]
+Layout = Literal["default", "hash"]
+Placement = Literal["table-prefix", "table-prefix-hash", "elsewhere"]
+
+LAYOUTS: tuple[Layout, ...] = ("default", "hash")
+SPIKE_BUCKET_PREFIX = "srdp-iceberg-s3-spike-"
+KEY_PLACEHOLDER = "<key>"
+# An OVHcloud access key id is 32 characters of lowercase hex.
+OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
+# The hash directories that Iceberg and PyIceberg add for object storage.
+OBJECT_HASH = re.compile(r"(?:[01]{4}/){3}[01]{8}(?:/|$)")
+REFUSAL = re.compile(r"\b403\b|AccessDenied|ACCESS_DENIED|Forbidden")
+MULTIPART_ETAG = re.compile(r'-\d+"?$')
+
+
+@dataclass(frozen=True)
+class Result:
+    """Outcome of one case in one part of the spike."""
+
+    part: str
+    case: str
+    outcome: Outcome
+    detail: str
+
+
+@dataclass(frozen=True)
+class ListingDiff:
+    """Difference between two listings of the bucket."""
+
+    removed: frozenset[str]
+    added: frozenset[str]
+    kept: frozenset[str]
+
+
+@dataclass(frozen=True)
+class AccessCount:
+    """Allowed, denied and erroneous reads of a set of objects."""
+
+    allowed: int
+    denied: int
+    errors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StepEvidence:
+    """What one maintenance step did to the bucket.
+
+    ``leftover`` counts the keys that the step had to remove and that are still in the bucket.
+    """
+
+    diff: ListingDiff
+    leftover: int
+    dangling: int
+    neighbour_dangling: int
+    error: str | None
+
+
+def redact(text: str, values: set[str]) -> str:
+    """Replace every known value and every 32-character lowercase hex string by ``<key>``.
+
+    Args:
+        text: The text to log.
+        values: Access key ids, or other values, that the text must not show.
+
+    Returns:
+        The text without the values.
+    """
+    for value in sorted((value for value in values if value), key=len, reverse=True):
+        text = text.replace(value, KEY_PLACEHOLDER)
+    return OVH_KEY_ID.sub(KEY_PLACEHOLDER, text)
+
+
+def clip(text: str, values: set[str], limit: int) -> str:
+    """Redact the text, put it on one line and cut it to the limit, in that order.
+
+    Args:
+        text: The text to log.
+        values: Access key ids, or other values, that the text must not show.
+        limit: The maximum length of the result.
+
+    Returns:
+        The redacted text on one line, at most ``limit`` characters long.
+    """
+    return " ".join(redact(text, values).split())[:limit]
+
+
+def result_line(result: Result) -> str:
+    """Return the log line of a result: ``RESULT`` and the result as JSON."""
+    return f"RESULT {json.dumps(asdict(result), ensure_ascii=False)}"
+
+
+def empty_refusal(bucket: str) -> str | None:
+    """Return the reason to refuse emptying a bucket, or None when the bucket is a spike bucket.
+
+    Args:
+        bucket: The bucket name.
+
+    Returns:
+        None when the name is ``SPIKE_BUCKET_PREFIX`` plus at least one character, else a reason starting with ``refuse:``.
+    """
+    if bucket.startswith(SPIKE_BUCKET_PREFIX) and len(bucket) > len(SPIKE_BUCKET_PREFIX):
+        return None
+    return f"refuse: bucket {bucket!r} does not start with {SPIKE_BUCKET_PREFIX!r} plus a suffix"
+
+
+def diff_listing(before: set[str], after: set[str]) -> ListingDiff:
+    """Split two key listings into removed, added and kept keys.
+
+    Args:
+        before: Keys before the call.
+        after: Keys after the call.
+
+    Returns:
+        The keys only in ``before``, only in ``after`` and in both.
+    """
+    return ListingDiff(
+        removed=frozenset(before - after),
+        added=frozenset(after - before),
+        kept=frozenset(before & after),
+    )
+
+
+def key_of(location: str, bucket: str) -> str:
+    """Return the object key of an ``s3://`` location in the bucket.
+
+    Args:
+        location: The location, such as ``s3://bucket/x/y``.
+        bucket: The bucket that the location must be in.
+
+    Returns:
+        The key without the scheme and the bucket.
+
+    Raises:
+        ValueError: The location is not in the bucket.
+    """
+    prefix = f"s3://{bucket}/"
+    if not location.startswith(prefix):
+        msg = f"location {location!r} is not in bucket {bucket!r}"
+        raise ValueError(msg)
+    return location.removeprefix(prefix)
+
+
+def table_properties(layout: Layout) -> dict[str, str]:
+    """Return the table properties of a layout."""
+    return {"write.object-storage.enabled": "true"} if layout == "hash" else {}
+
+
+def placement(key: str, table_prefix: str) -> Placement:
+    """Return where an object key lies relative to a table.
+
+    Args:
+        key: The object key.
+        table_prefix: The key prefix of the table, without a slash at the end.
+
+    Returns:
+        ``table-prefix-hash`` for a key under the table with hash directories, ``table-prefix`` for another
+        key under the table, else ``elsewhere``.
+    """
+    directory = f"{table_prefix}/"
+    if not key.startswith(directory):
+        return "elsewhere"
+    return "table-prefix-hash" if OBJECT_HASH.search(key.removeprefix(directory)) else "table-prefix"
+
+
+def reader_policy(table_prefix: str) -> dict[str, list[str]]:
+    """Return the object patterns and list prefixes of a reader of one table.
+
+    Args:
+        table_prefix: The key prefix of the table, without a slash at the end.
+
+    Returns:
+        The ``objects`` and the ``list_prefixes`` of the policy.
+    """
+    return {"objects": [f"{table_prefix}/*"], "list_prefixes": [f"{table_prefix}/", f"{table_prefix}/*"]}
+
+
+def is_refusal(text: str) -> bool:
+    """Return whether an error text reports that the service refuses the access."""
+    return REFUSAL.search(text) is not None
+
+
+def access_result(layout: Layout, engine: str, own: AccessCount, other: AccessCount) -> Result:
+    """Judge the reads of one reader key on its own table and on another table.
+
+    Args:
+        layout: The layout of the tables.
+        engine: The client that read.
+        own: The reads inside the own table.
+        other: The reads outside the own table.
+
+    Returns:
+        ``werkt`` when every own read is allowed, every other read is denied, both sets have reads and
+        there is no error, else ``faalt``.
+    """
+    detail = f"own allowed={own.allowed} denied={own.denied}, other allowed={other.allowed} denied={other.denied}"
+    errors = (*own.errors, *other.errors)
+    if errors:
+        detail = f"{detail}; errors: {'; '.join(errors)}"
+    only_own = own.allowed > 0 and own.denied == 0 and other.allowed == 0 and other.denied > 0
+    outcome: Outcome = "werkt" if only_own and not errors else "faalt"
+    return Result(part="layout", case=f"{layout} {engine} reader", outcome=outcome, detail=detail)
+
+
+def maintenance_result(case: str, evidence: StepEvidence, *, expect_removed: bool) -> Result:
+    """Judge one maintenance step from its evidence.
+
+    Args:
+        case: The name of the case.
+        evidence: What the step did to the bucket.
+        expect_removed: Whether the step must remove objects.
+
+    Returns:
+        A ``maintenance`` result that fails on an error, on a leftover or dangling file, on no removal when
+        one is expected and on a removal when none is allowed.
+    """
+    if evidence.error is not None:
+        return Result(part="maintenance", case=case, outcome="faalt", detail=evidence.error)
+    diff = evidence.diff
+    detail = (
+        f"removed={len(diff.removed)} added={len(diff.added)} kept={len(diff.kept)} leftover={evidence.leftover} "
+        f"dangling={evidence.dangling} neighbour_dangling={evidence.neighbour_dangling}"
+    )
+    complete = not (evidence.leftover or evidence.dangling or evidence.neighbour_dangling)
+    if expect_removed and not diff.removed:
+        return Result(part="maintenance", case=case, outcome="faalt", detail=f"{detail} (expected a removal)")
+    if not expect_removed and diff.removed:
+        return Result(part="maintenance", case=case, outcome="faalt", detail=f"{detail} (unexpected removal)")
+    return Result(part="maintenance", case=case, outcome="werkt" if complete else "faalt", detail=detail)
+
+
+def is_multipart_etag(etag: str) -> bool:
+    """Return whether an ETag ends in a part count, as that of a multipart upload does."""
+    return MULTIPART_ETAG.search(etag) is not None
