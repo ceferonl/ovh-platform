@@ -197,7 +197,8 @@ def trino_query(sql: str) -> list[tuple[object, ...]]:
         All rows of the result.
 
     Raises:
-        RuntimeError: Trino reports an error. The message starts with its deepest cause and is not redacted.
+        RuntimeError: Trino reports an error. The message has the error name, the deepest cause and the message of
+            Trino, in that order. It is not redacted.
     """
     with closing(trino.dbapi.connect(host=TRINO_HOST, port=TRINO_PORT, user="spike", catalog="iceberg")) as con:
         cursor = con.cursor()
@@ -205,7 +206,7 @@ def trino_query(sql: str) -> list[tuple[object, ...]]:
             cursor.execute(sql)
             return [tuple(row) for row in cursor.fetchall()]
         except TrinoQueryError as err:
-            # The cause comes first, because the log cuts long texts and the message can hold a long path.
+            # The cause comes before the message, because the log cuts long texts and the message can hold a long path.
             msg = "; ".join(part for part in (err.error_name, trino_cause(err), err.message) if part)
             raise RuntimeError(msg) from err
 
@@ -335,7 +336,7 @@ class FlinkSession:
             All rows of the result.
 
         Raises:
-            RuntimeError: The query fails.
+            RuntimeError: The query fails, or a page that is not the last one has no next page.
             TimeoutError: The result is not complete in time.
         """
         url = self.submit(statement, {"execution.runtime-mode": "batch"})
@@ -345,8 +346,11 @@ class FlinkSession:
             page = ResultPage.model_validate_json(call_json("GET", url))
             if page.results is not None:
                 rows.extend(tuple(row.fields) for row in page.results.data)
-            if page.kind == "EOS" or page.next_uri is None:
+            if page.kind == "EOS":
                 return rows
+            if page.next_uri is None:
+                msg = f"Flink result page {page.kind} has no next page after {len(rows)} rows"
+                raise RuntimeError(msg)
             if time.monotonic() > deadline:
                 msg = f"Flink result not complete after {OPERATION_TIMEOUT} s"
                 raise TimeoutError(msg)

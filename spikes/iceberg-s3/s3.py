@@ -178,9 +178,9 @@ def count_access(client: "BaseClient", bucket: str, keys: set[str]) -> AccessCou
             if error_code(err) == ACCESS_DENIED:
                 denied += 1
             else:
-                errors.append(short(f"{describe(err)} on {key}"))
+                errors.append(short(f"{key}: {describe(err)}"))
         except BotoCoreError as err:
-            errors.append(short(f"{describe(err)} on {key}"))
+            errors.append(short(f"{key}: {describe(err)}"))
     return AccessCount(allowed=allowed, denied=denied, errors=tuple(errors))
 
 

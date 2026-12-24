@@ -19,11 +19,14 @@ KEY_PLACEHOLDER = "<key>"
 # An OVHcloud access key id is 32 characters of lowercase hex.
 OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 # The hash directories that Iceberg and PyIceberg add for object storage.
-OBJECT_HASH = re.compile(r"(?:[01]{4}/){3}[01]{8}(?:/|$)")
-REFUSAL = re.compile(r"\b403\b|AccessDenied|ACCESS_DENIED|Forbidden")
+OBJECT_HASH = re.compile(r"(?:^|/)(?:[01]{4}/){3}[01]{8}(?:/|$)")
+# A status such as "HTTP 403" or "Status Code: 403". A bare 403 can be part of a key name.
+STATUS_403 = r"(?i:\bHTTP(?:/[\d.]+)?(?: error| status)?|\bstatus[ _]?code|\bstatus)[\"']?\s*[:=]?\s*403\b"
+REFUSAL = re.compile(rf"{STATUS_403}|AccessDenied|ACCESS_DENIED|Forbidden")
 MULTIPART_ETAG = re.compile(r'-\d+"?$')
 # The message of a cause in a Java stack trace. A JSON body escapes the newline and the tab.
-JAVA_CAUSE = re.compile(r"Caused by: (.*?)(?:\n|\\n)(?:\t|\\t)(?:at |\.\.\. )", re.DOTALL)
+# The cause of a suppressed exception is indented, so it does not match.
+JAVA_CAUSE = re.compile(r"(?:^|\n|\\n)Caused by: (.*?)(?:\n|\\n)(?:\t|\\t)+(?:at |\.\.\. )", re.DOTALL)
 
 
 @dataclass(frozen=True)

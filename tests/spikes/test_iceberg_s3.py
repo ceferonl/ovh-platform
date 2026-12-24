@@ -46,6 +46,7 @@ cases = load_cases()
         (f"w/r1/ns-1/tbl-1/data/{HASH}/a.parquet", "table-prefix-hash"),
         (f"shared/r1/{HASH}/ns-1/tbl-1/a.parquet", "elsewhere"),
         ("w/r1/ns-1/tbl-10/data/a.parquet", "elsewhere"),
+        ("w/r1/ns-1/tbl-1/data/x0101/0110/1001/10110010/a.parquet", "table-prefix"),
     ],
 )
 def test_placement(key: str, expected: str) -> None:
@@ -73,7 +74,11 @@ def test_reader_policy_own_prefix() -> None:
         (PYARROW_REFUSAL, True),
         ("HTTP Error: HTTP GET error (HTTP 403 Forbidden)", True),
         ("An error occurred (AccessDenied) when calling the GetObject operation", True),
+        ("PermissionError: Forbidden", True),
+        ("S3Exception: denied (Service: S3, Status Code: 403, Request ID: x)", True),
         ("HTTP 404 NoSuchKey", False),
+        ("HTTP 404 NoSuchKey: s3://bkt/data/00000-403-6f1c.parquet", False),
+        ("HTTP 404 NoSuchKey: s3://bkt/data/403/a.parquet", False),
         ("Value for x-amz-checksum-mode header is invalid", False),
     ],
 )
@@ -99,8 +104,9 @@ def test_access_works_when_only_own() -> None:
         ((5, 0, ()), (0, 0, ())),
         ((0, 0, ()), (0, 4, ())),
         ((5, 0, ()), (0, 3, ("HTTP 404 NoSuchKey",))),
+        ((5, 0, ("HTTP 500 InternalError",)), (0, 4, ())),
     ],
-    ids=["reads-other", "misses-own", "no-outside", "no-inside", "error"],
+    ids=["reads-other", "misses-own", "no-outside", "no-inside", "other-error", "own-error"],
 )
 def test_access_fails(
     own: tuple[int, int, tuple[str, ...]],
@@ -240,10 +246,28 @@ JAVA_TRACE = (
     "\tat software.amazon.C.run(C.java:3)\n"
     "\t... 12 more\n"
 )
+SUPPRESSED = (
+    "\tSuppressed: java.lang.IllegalStateException: close twice\n"
+    "\t\tat org.apache.flink.D.run(D.java:4)\n"
+    "\tCaused by: java.io.EOFException: suppressed cause\n"
+    "\t\tat org.apache.flink.E.run(E.java:5)\n"
+    "\t\t... 3 more\n"
+)
+# The suppressed block comes before the deepest cause, and after it.
+SUPPRESSED_TRACE = JAVA_TRACE.replace("Caused by: software", f"{SUPPRESSED}Caused by: software") + SUPPRESSED
 JAVA_CAUSE = "software.amazon.awssdk.services.s3.model.S3Exception: denied (Status Code: 403)"
 
 
-@pytest.mark.parametrize("text", [JAVA_TRACE, json.dumps({"errors": [JAVA_TRACE]})])
+@pytest.mark.parametrize(
+    "text",
+    [
+        JAVA_TRACE,
+        json.dumps({"errors": [JAVA_TRACE]}),
+        SUPPRESSED_TRACE,
+        json.dumps({"errors": [SUPPRESSED_TRACE]}),
+    ],
+    ids=["plain", "json", "suppressed", "suppressed-json"],
+)
 def test_root_cause_of_java_trace(text: str) -> None:
     """The deepest cause is found in a plain trace and in one inside a JSON body."""
     assert cases.root_cause(text) == JAVA_CAUSE
