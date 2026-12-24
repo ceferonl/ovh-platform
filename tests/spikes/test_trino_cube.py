@@ -947,6 +947,63 @@ def test_memory_is_readable(lake: tuple[SpikeTables, Snapshots]) -> None:
     measure_load()
 
 
+CLEAN_TIMEOUT_SECONDS = 300
+
+
+def prefix_objects(target: Target) -> int:
+    """Count the objects under ``trino-spike/<target>/`` in the bucket of the target.
+
+    Args:
+        target: The storage target, with its host endpoint.
+
+    Returns:
+        The number of objects that DuckDB ``glob`` finds.
+    """
+    conn = duckdb.connect()
+    conn.execute("INSTALL httpfs; LOAD httpfs;")
+    scheme, _, endpoint = target.endpoint_on_host.partition("://")
+    conn.execute(
+        "CREATE SECRET trino_spike_count (TYPE s3, KEY_ID ?, SECRET ?, REGION ?, ENDPOINT ?, URL_STYLE ?, USE_SSL ?)",
+        [
+            target.access_key_id.get_secret_value(),
+            target.secret_access_key.get_secret_value(),
+            target.region,
+            endpoint,
+            "path" if path_style(target) else "vhost",
+            scheme == "https",
+        ],
+    )
+    row = conn.execute(
+        "SELECT count(*) FROM glob(?)", [f"s3://{target.bucket}/{WAREHOUSE_PREFIX}/{target.name}/**"]
+    ).fetchone()
+    assert row is not None
+    count = int(row[0])
+    logger.info("objects under %s/%s/: %s", WAREHOUSE_PREFIX, target.name, count)
+    return count
+
+
+@pytest.mark.skipif(
+    os.environ.get("TRINO_SPIKE_TARGET") != OVH or os.environ.get("SRDP_SPIKE_TRINO_CLEAN") != "1",
+    reason="set TRINO_SPIKE_TARGET=ovh and SRDP_SPIKE_TRINO_CLEAN=1 to delete the prefix, see just spike-trino-clean",
+)
+def test_prefix_empty_after_clean() -> None:
+    """After spike-trino-clean ovh the prefix trino-spike/ovh/ holds no objects."""
+    target = read_target(OVH)
+    before = prefix_objects(target)
+    result = subprocess.run(  # noqa: S603
+        ["just", "spike-trino-clean", OVH],  # noqa: S607
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=CLEAN_TIMEOUT_SECONDS,
+        check=False,
+    )
+    logger.info("clean output: %s", mask_secrets(result.stdout.strip()))
+    assert result.returncode == 0, f"spike-trino-clean exited {result.returncode}: {mask_secrets(result.stderr)}"
+    logger.info("objects before clean: %s", before)
+    assert prefix_objects(target) == 0
+
+
 # Seconds to wait until the recreated worker is active in the coordinator.
 WORKER_WAIT_SECONDS = 120
 WORKER_POLL_SECONDS = 1
