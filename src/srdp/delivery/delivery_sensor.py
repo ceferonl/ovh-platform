@@ -20,10 +20,8 @@ from etl.uc3 import (
     DELIVERY_ASSET_KEY,
     DELIVERY_SUBJECT,
     UC3_SENSOR_INTERVAL_SECONDS,
-    Uc3DeliveryEvent,
-    Uc3DeliveryEventSettings,
-    delivery_metadata,
 )
+from srdp.delivery.model import Uc3DeliveryEvent, Uc3DeliveryEventSettings, delivery_metadata
 from srdp.events.model import EVENT_TYPE
 
 DELIVERY_SENSOR_NAME = "uc3_delivery_sensor"
@@ -82,7 +80,8 @@ def kafka_delivery_consumer(settings: Uc3DeliveryEventSettings) -> DeliveryConsu
 
 def _is_delivery(message: Message) -> bool:
     """Tell whether the CloudEvents headers mark a delivery event."""
-    headers = {name: raw.decode("utf-8", errors="replace") for name, raw in message.headers() or []}
+    # A consumed message gives each header value as bytes.
+    headers = {name: raw.decode("utf-8", errors="replace") for name, raw in message.headers() or []}  # ty: ignore[missing-union-attribute]
     return headers.get("ce_type") == EVENT_TYPE and headers.get("ce_subject") == DELIVERY_SUBJECT
 
 
@@ -134,7 +133,8 @@ def read_deliveries(
                 break
             if _is_delivery(message):
                 events.append(_materialization(message))
-            next_offset = message.offset() + 1
+            # A consumed message has an offset.
+            next_offset = message.offset() + 1  # ty: ignore[unsupported-operator]
             if clock() - started >= MAX_TICK_SECONDS:
                 break
     finally:

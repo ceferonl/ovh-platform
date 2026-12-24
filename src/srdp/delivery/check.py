@@ -15,7 +15,8 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from etl.uc3 import DELIVERY_ASSET_KEY, SFTP_DATASET_NAME, Uc3LineageSettings
+from etl.uc3 import DELIVERY_ASSET_KEY, SFTP_DATASET_NAME
+from srdp.delivery.model import Uc3LineageSettings
 from srdp.io.lake import LakeSettings, lineage_namespace, table_ref
 from srdp.lineage.check import ERROR_BODY_PREVIEW_CHARS, REQUEST_TIMEOUT_SECONDS, LineageCheckError
 from srdp.lineage.sensor import LineageSettings

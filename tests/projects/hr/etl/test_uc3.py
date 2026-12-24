@@ -6,11 +6,9 @@ from pydantic import ValidationError
 from etl.gold_ods import ODS_ASSET_KEY
 from etl.uc3 import (
     API_ASSET_KEY,
-    Uc3DeliveryEvent,
-    Uc3LineageSettings,
-    delivery_metadata,
     make_uc3_assets,
 )
+from srdp.delivery.model import Uc3DeliveryEvent, Uc3LineageSettings, delivery_metadata
 
 EXAMPLE = """{
   "asset_key": ["uc3", "hr_csv_delivery"],

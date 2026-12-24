@@ -16,11 +16,12 @@ from etl.location import EVENT_SOURCE
 from etl.platinum import PLATINUM_ASSETS
 from etl.quarantine import make_quarantine_assets, rejected_table
 from etl.silver import SILVER_ASSETS
-from etl.uc3 import Uc3DeliveryEventSettings, Uc3LineageSettings, make_uc3_assets
-from etl.uc3_delivery_sensor import kafka_delivery_consumer, make_uc3_delivery_sensor
-from etl.uc3_lineage_sensor import make_uc3_lineage_sensor
+from etl.uc3 import make_uc3_assets
 from seed.settings import SourceSettings
 from srdp.cdc import CdcSettings, kafka_consumer, make_cdc_assets
+from srdp.delivery.delivery_sensor import kafka_delivery_consumer, make_uc3_delivery_sensor
+from srdp.delivery.lineage_sensor import make_uc3_lineage_sensor
+from srdp.delivery.model import Uc3DeliveryEventSettings, Uc3LineageSettings
 from srdp.events.model import GoldEventSettings
 from srdp.events.sensor import make_gold_event_sensor
 from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager

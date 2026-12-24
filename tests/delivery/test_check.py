@@ -8,8 +8,7 @@ import urllib.parse
 
 import pytest
 
-from etl.uc3 import Uc3LineageSettings
-from etl.uc3_check import (
+from srdp.delivery.check import (
     DELIVERIES_QUERY,
     LineageGraph,
     count_deliveries,
@@ -18,6 +17,7 @@ from etl.uc3_check import (
     main,
     upstream_path,
 )
+from srdp.delivery.model import Uc3LineageSettings
 from srdp.orchestration.check import GraphQLResponse, OrchestrationCheckError
 
 NAMESPACE = "sftp://uc3-sftp-receiver:2222"
@@ -209,6 +209,6 @@ def test_count_deliveries_error_raises() -> None:
 @pytest.mark.usefixtures("_env")
 def test_main_deliveries_writes_count(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """`deliveries <ce_id>` writes the count and returns."""
-    monkeypatch.setattr("etl.uc3_check.post_graphql", lambda *_a, **_k: _materializations("a", "b", "a"))
+    monkeypatch.setattr("srdp.delivery.check.post_graphql", lambda *_a, **_k: _materializations("a", "b", "a"))
     main(["deliveries", "a"])
     assert capsys.readouterr().out == "2\n"

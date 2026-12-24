@@ -9,13 +9,14 @@ from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetGra
 from openlineage.client.generated.base import RunEvent
 
 from etl.gold_ods import ODS_ASSET_KEY
-from etl.uc3 import DELIVERY_ASSET_KEY, Uc3LineageSettings, make_uc3_assets
-from etl.uc3_lineage_sensor import (
+from etl.uc3 import DELIVERY_ASSET_KEY, make_uc3_assets
+from srdp.delivery.lineage_sensor import (
     LINEAGE_SENSOR_NAME,
     Uc3LineageError,
     delivery_lineage_events,
     make_uc3_lineage_sensor,
 )
+from srdp.delivery.model import Uc3LineageSettings
 
 CE_ID = "3417c8a5-1430-48af-badb-9518dc7ccccb:gold/hr_employee"
 OTHER_CE_ID = "4417c8a5-1430-48af-badb-9518dc7ccccb:gold/hr_employee"

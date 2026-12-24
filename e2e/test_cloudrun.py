@@ -127,7 +127,7 @@ def test_uc3_delivery_lineage(runner: Runner, clock: Clock, target_settings: Tar
     deadline = clock.monotonic() + UC3_WAIT_SECONDS
     while True:
         try:
-            runner(["exec", DAGSTER_CONTAINER, "python", "-m", "etl.uc3_check"], None)
+            runner(["exec", DAGSTER_CONTAINER, "python", "-m", "srdp.delivery.check"], None)
         except CommandError:
             if clock.monotonic() >= deadline:
                 raise

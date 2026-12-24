@@ -13,9 +13,8 @@ from etl.uc3 import (
     DELIVERY_ASSET_KEY,
     DELIVERY_SUBJECT,
     UC3_SENSOR_INTERVAL_SECONDS,
-    Uc3DeliveryEventSettings,
 )
-from etl.uc3_delivery_sensor import (
+from srdp.delivery.delivery_sensor import (
     DELIVERY_SENSOR_GROUP,
     DELIVERY_SENSOR_NAME,
     IDLE_SECONDS,
@@ -26,6 +25,7 @@ from etl.uc3_delivery_sensor import (
     make_uc3_delivery_sensor,
     read_deliveries,
 )
+from srdp.delivery.model import Uc3DeliveryEventSettings
 from srdp.events.model import EVENT_TYPE
 
 VALUE = b"""{
@@ -224,7 +224,7 @@ def test_message_error_stops_without_moving(caplog):
     error = ck.KafkaError(ck.KafkaError._TRANSPORT)
     consumer = FakeConsumer([delivery(offset=4), delivery(offset=5, error=error), delivery(offset=6)])
 
-    with caplog.at_level(logging.WARNING, logger="etl.uc3_delivery_sensor"):
+    with caplog.at_level(logging.WARNING, logger="srdp.delivery.delivery_sensor"):
         events, next_offset = read_deliveries(consumer, 4)
 
     assert (len(events), next_offset) == (1, 5)
@@ -234,7 +234,7 @@ def test_message_error_stops_without_moving(caplog):
 def test_consumer_never_commits(monkeypatch):
     """The config has auto commit off and the group of the sensor."""
     made = []
-    monkeypatch.setattr("etl.uc3_delivery_sensor.confluent_kafka.Consumer", made.append)
+    monkeypatch.setattr("srdp.delivery.delivery_sensor.confluent_kafka.Consumer", made.append)
     monkeypatch.setenv("UC3_EVENTS_BOOTSTRAP_SERVERS", "kafka.example.test:9092")
     monkeypatch.setenv("UC3_EVENTS_USERNAME", "uc3")
     monkeypatch.setenv("UC3_EVENTS_PASSWORD", "synthetic-password")
