@@ -895,6 +895,74 @@ spike-flink-down:
 	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_flink_secrets)}}
 
+# ─── Spike pseudonymisation with OpenBao (#380, separate Compose project) ────
+
+# Secret file of the spike, for the containers of the spike only.
+spike_openbao_secrets := home_directory() / ".config" / "platform" / "openbao-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing. The run adds the tokens and keys of both vaults.
+_spike-openbao-secret:
+	f={{quote(spike_openbao_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'OPENBAO_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the OpenBao spike from empty volumes: load with and without pseudonyms, check every place, measure, and close and revoke the customer vault. Logs a RESULT line per outcome, and exits with 1 if a check fails.
+spike-openbao-run: _spike-openbao-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	secrets={{quote(spike_openbao_secrets)}}
+	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
+	cd spikes/openbao-pseudonimisering
+	compose=(docker compose --env-file "$secrets")
+	# An init phase prints secrets on stdout, so only its stderr goes to the screen and to a log that the scan reads.
+	run_init() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
+	# Every other phase logs both streams, because a library can print a source value on stdout.
+	run() { local log=$1; shift; "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 | tee -a "$logs/$log.log" >&2; }
+	mkdir -p "$logs"
+	"${compose[@]}" --profile run down -v --remove-orphans
+	rm -f "$logs"/*.log
+	chmod 600 "$secrets"
+	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
+	"${compose[@]}" up -d --wait hr-source lake-db
+	"${compose[@]}" up -d klantkluis
+	run_init setup init-klant >> "$secrets"
+	"${compose[@]}" up -d kluis
+	run_init setup init-kluis >> "$secrets"
+	run setup source
+	run bron load bron
+	run pseudo load pseudo
+	run setup change
+	run bron load-again bron
+	run pseudo load-again pseudo
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	rc=0
+	run check check || rc=1
+	run check measure || rc=1
+	# Case 1: the customer vault is up. Case 2: it is down.
+	"${compose[@]}" restart kluis
+	run byok byok klant-aan || rc=1
+	"${compose[@]}" stop klantkluis
+	"${compose[@]}" restart kluis
+	run byok byok klant-uit || rc=1
+	"${compose[@]}" start klantkluis
+	run byok unseal-klant || rc=1
+	"${compose[@]}" up -d kluis
+	run byok byok hersteld || rc=1
+	# Case 4 goes before case 3, because after case 3 the vault never opens again.
+	run byok byok exporteerbaar || rc=1
+	run byok byok ingetrokken || rc=1
+	"${compose[@]}" restart kluis || true
+	run byok byok na-intrekken || rc=1
+	"${compose[@]}" ps -a --format 'STATE {{{{.Service}} {{{{.Status}}' kluis
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	run check scan-logs || rc=1
+	exit "$rc"
+
+# Stop the OpenBao spike stack, then remove its volumes, its logs and its secret file.
+spike-openbao-down:
+	{{_spike_cube_docker}}; f={{quote(spike_openbao_secrets)}}; if [ -f "$f" ]; then cd spikes/openbao-pseudonimisering && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -rf .data/openbao-spike
+	rm -f {{quote(spike_openbao_secrets)}}
+
 # ─── Spike schema registry (#166, separate Compose project) ───
 
 # Secret file of the spike, for the containers of the spike only.
