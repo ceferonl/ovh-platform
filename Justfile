@@ -481,6 +481,59 @@ beelink-release:
 beelink-status:
 	{{beelink_stack}} status
 
+# Settings of the Strix pentest. The image is pinned by digest and the sandbox joins the host network to reach the loopback ports of Traefik.
+strix_secrets := home_directory() / ".config" / "srdp-hhs" / "strix.secrets"
+strix_home := home_directory() / ".local" / "state" / "srdp-hhs" / "strix"
+strix_image := "ghcr.io/usestrix/strix-sandbox:1.4.2@sha256:278421f85a204e4c406e4924277624607bf57eb9cd540ec8ca5ce3eb6011f759"
+strix_network := "host"
+strix_quick_turns := "30"
+strix_deep_turns := "300"
+strix_deep_budget := "25"
+# Subdomains of the targets. The empty entry is the root domain.
+strix_hosts := "'' auth api dagster marquez duckdb marimo streamlit gateway portal openmetadata"
+
+# Run one Strix pentest against the Compose stack on the Beelink. Mode is quick or deep. See deploy/pentest/strix-instructions.md.
+beelink-pentest mode='quick':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	case {{quote(mode)}} in
+		quick) limits=(--max-turns {{strix_quick_turns}} --max-budget 2) ;;
+		deep) limits=(--max-turns {{strix_deep_turns}} --max-budget {{strix_deep_budget}}) ;;
+		*) echo "unknown mode '{{mode}}': use quick or deep" >&2; exit 2 ;;
+	esac
+	secrets={{quote(strix_secrets)}}
+	if [ ! -f "$secrets" ] || [ "$(stat -c %a "$secrets")" != 600 ]; then
+		echo "$secrets must exist with mode 600" >&2
+		exit 1
+	fi
+	set -a
+	. "$secrets"
+	. {{quote(home_directory() / ".config" / "srdp-hhs" / "zitadel-service-accounts.secrets")}}
+	. {{quote(home_directory() / ".config" / "srdp-hhs" / "demo-viewer.secrets")}}
+	set +a
+	export SRDP_DOMAIN={{quote(domain)}}
+	if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi
+	home={{quote(strix_home)}}
+	mkdir -p "$home"
+	chmod 700 "$home"
+	instructions="$home/instructions-{{mode}}.md"
+	(umask 077; envsubst '$SRDP_DOMAIN $CLIENT_ID_WITH_ROLE $CLIENT_SECRET_WITH_ROLE $CLIENT_ID_NO_ROLE $CLIENT_SECRET_NO_ROLE $VIEWER_LOGIN_NAME $VIEWER_PASSWORD' < deploy/pentest/strix-instructions.md > "$instructions")
+	targets=()
+	for h in {{strix_hosts}}; do targets+=(--target "https://${h:+$h.}{{domain}}"); done
+	log="$home/run-{{mode}}-$(date -u +%Y%m%dT%H%M%SZ).log"
+	export STRIX_IMAGE={{quote(strix_image)}} STRIX_DOCKER_SANDBOX_NETWORK={{quote(strix_network)}} STRIX_TELEMETRY=false
+	cd "$home"
+	rc=0
+	(umask 077; strix -n -m {{quote(mode)}} "${limits[@]}" --instruction-file "$instructions" "${targets[@]}" > "$log" 2>&1) || rc=$?
+	echo "log: $log"
+	echo "results: $home/strix_runs/"
+	case "$rc" in
+		0) echo "strix finished: no findings" ;;
+		2) echo "strix finished: findings present" ; rc=0 ;;
+		*) echo "strix failed with exit $rc" >&2 ;;
+	esac
+	exit "$rc"
+
 # Owner recipe for beelink-up. Start the Compose stack on the Beelink, detached. See docs/demo/beelink-runbook.md.
 _beelink-up *args:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-up -d {{args}}
