@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Register the DuckLake and source tables and the source-to-bronze lineage in OpenMetadata with the bot token.
 
-Run with ``python -m om_ingest`` in the dagster container, after a chain run, because the DuckLake catalog lists the tables.
+Run with ``python -m om_ingest`` in the dagster container, after a chain run.
 Every run puts a new run id in the ``sourceHash`` and the description of each table, and writes it to
 ``om-ingest.json`` at the end.
 """

@@ -3,7 +3,6 @@
 
 import argparse
 import logging
-import os
 import sys
 import time
 from collections.abc import Sequence
@@ -11,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from datahub_probe import DataHubProbe
 from openmetadata_probe import OpenMetadataProbe
-from probe import EXIT_FAILED, CatalogProbe, ChainRun, OidcApp, Step, run_phase
+from probe import EXIT_FAILED, CatalogProbe, ChainRun, Step, run_phase
 from pydantic import SecretStr
 from results import Recorder
 from zitadel import LOGIN_CLIENT_PAT, read_credentials, setup_zitadel
@@ -58,14 +57,10 @@ class DagsterChainRunner:
 
 def make_probe(catalog: str) -> CatalogProbe:
     """Build the probe of a catalog from the environment of the runner."""
-    app = OidcApp(
-        client_id=os.environ["CATALOG_SPIKE_OIDC_CLIENT_ID"],
-        client_secret=SecretStr(os.environ["CATALOG_SPIKE_OIDC_CLIENT_SECRET"]),
-    )
     login_token = SecretStr(LOGIN_CLIENT_PAT.read_text().strip())
     if catalog == "openmetadata":
-        return OpenMetadataProbe(app, login_token)
-    return DataHubProbe(app, login_token, read_credentials("DATAHUB_ROOT"))
+        return OpenMetadataProbe(login_token)
+    return DataHubProbe(login_token, read_credentials("DATAHUB_ROOT"))
 
 
 def bootstrap(catalog: str) -> str:

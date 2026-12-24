@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
-from probe import TERM_FQN, CatalogTable, OidcApp, dump
+from probe import TERM_FQN, CatalogTable, dump
 from pydantic import JsonValue, SecretStr
 from zitadel import Credentials, browser_login
 
@@ -114,9 +114,8 @@ class DataHubProbe:
     steward_role = "Editor"
     ingestion_workaround = "custom asset_keys_to_dataset_urn_converter; the plugin default skips two-part asset keys"
 
-    def __init__(self, app: OidcApp, login_token: SecretStr, root: Credentials) -> None:
-        """Store the OIDC app, the token of the Zitadel login client and the root login of DataHub."""
-        self.app = app
+    def __init__(self, login_token: SecretStr, root: Credentials) -> None:
+        """Store the token of the Zitadel login client and the root login of DataHub."""
         self.login_token = login_token
         self.root = root
 

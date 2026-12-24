@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import httpx
-from probe import GLOSSARY, CatalogTable, ImportReply, OidcApp, dump, out_dir
+from probe import GLOSSARY, CatalogTable, ImportReply, dump, out_dir
 from pydantic import SecretStr
 from zitadel import Credentials, browser_login, read_credentials
 
@@ -23,7 +23,7 @@ WAIT_SECONDS = 5.0
 JSON_PATCH = {"Content-Type": "application/json-patch+json"}
 STEWARD_ROLE = "DataSteward"
 ORGANISATION_TEAM = "Organization"
-# OpenMetadata reads roles only from a list claim `roles`. Zitadel sends its project roles as a map in another claim.
+# By its documentation OpenMetadata reads roles from a list claim `roles`. Zitadel sends its project roles as a map in another claim. The spike did not test the role setting of the provider.
 MANUAL_ROLE = "role set by hand, because OpenMetadata reads only a list claim roles"
 READER_ROLE = "CatalogReader"
 ROLE_BY_LABEL = {"steward": STEWARD_ROLE, "reader": READER_ROLE}
@@ -51,9 +51,8 @@ class OpenMetadataProbe:
     steward_role = STEWARD_ROLE
     ingestion_workaround = None
 
-    def __init__(self, app: OidcApp, login_token: SecretStr) -> None:
-        """Store the OIDC app and the token of the Zitadel login client."""
-        self.app = app
+    def __init__(self, login_token: SecretStr) -> None:
+        """Store the token of the Zitadel login client."""
         self.login_token = login_token
 
     def login(self, user: Credentials) -> httpx.Client:
@@ -101,9 +100,6 @@ class OpenMetadataProbe:
 
     def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> str | None:
         """Remove the default roles of the organisation team and give each user the role of its label.
-
-        Every user inherits the default roles of the team ``Organization``. The default role DataConsumer may edit
-        descriptions and tags, so a reader with it is not read-only.
 
         Returns:
             What was set by hand, or None if nothing was.

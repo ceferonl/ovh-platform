@@ -407,7 +407,7 @@ def test_om_login_takes_token_from_fragment(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(
         om.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs)
     )
-    probe = om.OpenMetadataProbe(load("probe").OidcApp(client_id="c", client_secret=SecretStr("s")), SecretStr("pat"))
+    probe = om.OpenMetadataProbe(SecretStr("pat"))
     session = probe.login(load("zitadel").Credentials(username="steward", password=SecretStr("pw")))
     assert session.headers["authorization"] == "Bearer tok.en.x"
     assert seen[0] == "openmetadata /api/v1/auth/login"
@@ -656,7 +656,7 @@ def test_om_edit_patches_given_fields() -> None:
 
     session = httpx.Client(base_url=om.OM_URL, transport=httpx.MockTransport(handler))
     probe = load("probe")
-    om_probe = om.OpenMetadataProbe(probe.OidcApp(client_id="c", client_secret=SecretStr("s")), SecretStr("pat"))
+    om_probe = om.OpenMetadataProbe(SecretStr("pat"))
     assert om_probe.edit_table(session, "gold.hr_employee", probe.CatalogTable(description="new")) == 200
     assert sent == [[{"op": "add", "path": "/description", "value": "new"}]]
 
@@ -895,9 +895,7 @@ def test_dh_marker_is_newest_producing_run() -> None:
         return httpx.Response(200, json={"data": {"dataset": dataset}})
 
     session = httpx.Client(base_url=dh.FRONTEND, transport=httpx.MockTransport(handler))
-    probe = load("probe")
     dh_probe = dh.DataHubProbe(
-        probe.OidcApp(client_id="c", client_secret=SecretStr("s")),
         SecretStr("pat"),
         load("zitadel").Credentials(username="datahub", password=SecretStr("pw")),
     )
@@ -920,9 +918,7 @@ def test_dh_role_detail_names_sso_groups(monkeypatch: pytest.MonkeyPatch) -> Non
         return httpx.Response(200, json={"data": {"corpUser": {"relationships": {"relationships": []}}}})
 
     session = httpx.Client(base_url=dh.FRONTEND, transport=httpx.MockTransport(handler))
-    probe = load("probe")
     dh_probe = dh.DataHubProbe(
-        probe.OidcApp(client_id="c", client_secret=SecretStr("s")),
         SecretStr("pat"),
         load("zitadel").Credentials(username="datahub", password=SecretStr("pw")),
     )

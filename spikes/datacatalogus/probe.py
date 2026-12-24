@@ -11,7 +11,7 @@ from types import TracebackType
 from typing import Literal, Protocol, Self
 
 import httpx
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 from results import Recorder, Status
 from zitadel import Credentials, read_credentials
 
@@ -43,13 +43,6 @@ class CatalogTable(BaseModel):
     description: str | None = None
     owners: list[str] = Field(default_factory=list)
     glossary_terms: list[str] = Field(default_factory=list)
-
-
-class OidcApp(BaseModel):
-    """Client id and secret of the Zitadel app of the catalog."""
-
-    client_id: str
-    client_secret: SecretStr
 
 
 class ImportReply(BaseModel):
@@ -348,7 +341,7 @@ def record_reader_edit(
 def run_edit_phase(catalog: str, probe: CatalogProbe, record: Recorder) -> None:
     """Sign in, try a reader edit with the default rights, assign roles, record the contract, edit and save the state.
 
-    The first reader edit runs before any role change, so it shows what a user gets from the SSO login alone.
+    The first reader edit runs before any role change.
     """
     sessions, names = sign_in(probe, record)
     admin = sessions["catalog-admin"]
