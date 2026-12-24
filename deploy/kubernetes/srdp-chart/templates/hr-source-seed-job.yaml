@@ -1,3 +1,31 @@
+{{- /* One container of the seed Job. Takes (list root name command). */}}
+{{- define "srdp.hrSeedContainer" }}
+{{- $root := index . 0 }}
+{{- $name := index . 1 }}
+{{- $command := index . 2 }}
+- name: {{ $name }}
+  {{- include "srdp.containerSecurityContext" $root | nindent 2 }}
+  resources:
+    {{- toYaml $root.Values.hrSource.resources | nindent 4 }}
+  image: {{ include "srdp.image" (list $root $root.Values.hrSource.image) }}
+  imagePullPolicy: {{ $root.Values.hrSource.image.pullPolicy }}
+  command: ["python", "-m", "seed", {{ $command | quote }}]
+  env:
+    - name: HR_SOURCE_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: srdp-hr-source
+          key: password
+    {{- include "srdp.postgresTlsEnv" $root | nindent 4 }}
+    # Kubernetes expands $(HR_SOURCE_PASSWORD) because it is defined above.
+    - name: HR_SOURCE_DSN
+      value: {{ printf "postgresql://hr:$(HR_SOURCE_PASSWORD)@%s:%v/hr" $root.Values.global.postgresqlHost ($root.Values.global.postgresqlPort | default 5432) | quote }}
+  volumeMounts:
+    - name: tmp
+      mountPath: /tmp
+    {{- include "srdp.postgresCaVolumeMount" $root | nindent 4 }}
+{{- end }}
+
 {{- if and .Values.hrSource.enabled .Values.setup.enabled }}
 apiVersion: batch/v1
 kind: Job
@@ -17,28 +45,15 @@ spec:
       automountServiceAccountToken: false
       {{- include "srdp.imagePullSecrets" . | nindent 6 }}
       {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      {{- if .Values.hrSource.cdcPublication }}
+      initContainers:
+        {{- include "srdp.hrSeedContainer" (list . "hr-source-seed" "init-if-empty") | nindent 8 }}
       containers:
-        - name: hr-source-seed
-          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
-          resources:
-            {{- toYaml .Values.hrSource.resources | nindent 12 }}
-          image: {{ include "srdp.image" (list . .Values.hrSource.image) }}
-          imagePullPolicy: {{ .Values.hrSource.image.pullPolicy }}
-          command: ["python", "-m", "seed", "init-if-empty"]
-          env:
-            - name: HR_SOURCE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: srdp-hr-source
-                  key: password
-            {{- include "srdp.postgresTlsEnv" . | nindent 12 }}
-            # Kubernetes expands $(HR_SOURCE_PASSWORD) because it is defined above.
-            - name: HR_SOURCE_DSN
-              value: {{ printf "postgresql://hr:$(HR_SOURCE_PASSWORD)@%s:%v/hr" .Values.global.postgresqlHost (.Values.global.postgresqlPort | default 5432) | quote }}
-          volumeMounts:
-            - name: tmp
-              mountPath: /tmp
-            {{- include "srdp.postgresCaVolumeMount" . | nindent 12 }}
+        {{- include "srdp.hrSeedContainer" (list . "hr-source-cdc-publication" "cdc-publication") | nindent 8 }}
+      {{- else }}
+      containers:
+        {{- include "srdp.hrSeedContainer" (list . "hr-source-seed" "init-if-empty") | nindent 8 }}
+      {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}

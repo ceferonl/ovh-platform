@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from tests.deploy.hcl import SENSITIVE_OUTPUT_NAME, policy_actions, sensitive_outputs
-from tests.deploy.test_chart import PADC_SCALARS, find
+from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find
 from tests.deploy.test_gitops import StrictLoader, chart_with_layers, kustomize_build
 from tests.deploy.test_ovhcloud import run_just, write_stub
 
@@ -195,6 +195,38 @@ def leaf_release(built: list[dict]) -> dict:
 def leaf_documents(built: list[dict], kind: str) -> list[dict]:
     """Return every built document of one kind from the Scaleway leaf."""
     return [d for d in built if d["kind"] == kind]
+
+
+def leaf_chart(built: list[dict]) -> dict:
+    """Return the HelmChart srdp of the built Scaleway leaf."""
+    return next(d for d in built if d["kind"] == "HelmChart" and d["metadata"]["name"] == "srdp")
+
+
+def test_leaf_chart_merges_platform_layers(leaf_build: list[dict]) -> None:
+    """The leaf merges the five layers of a platform-v* chart in the order of the chart tests."""
+    assert tuple(leaf_chart(leaf_build)["spec"]["valuesFiles"]) == PADC_FILES
+
+
+def test_leaf_chart_verifies_platform_release(leaf_build: list[dict]) -> None:
+    """Cosign accepts only the platform-release workflow of ceferonl/polder on a platform-v* tag."""
+    spec = leaf_chart(leaf_build)["spec"]
+    assert spec["verify"]["provider"] == "cosign"
+    identities = spec["verify"]["matchOIDCIdentity"]
+    assert len(identities) == 1
+    repo = "https://github.com/ceferonl/polder/.github/workflows"
+    accepted = f"{repo}/platform-release.yml@refs/tags/platform-v{spec['version']}"
+    assert re.search(identities[0]["subject"], accepted)
+    for refused in (f"{repo}/platform-release.yml@refs/heads/main", f"{repo}/images.yml@refs/tags/platform-v0.1.0"):
+        assert not re.search(identities[0]["subject"], refused), refused
+
+
+def test_scaleway_files_have_no_hhs_name() -> None:
+    """The stack, the leaf and the overlay use platform names, and Flux reads the renamed repository."""
+    roots = (SCALEWAY_DIR, SCALEWAY_CLUSTERS, OVERLAY_DIR)
+    files = [f for root in roots for f in root.rglob("*") if f.is_file() and ".terraform" not in f.parts]
+    assert files
+    assert not [f for f in files if "hhs" in f.read_text().lower()]
+    assert '"https://github.com/ceferonl/polder.git"' in (SCALEWAY_DIR / "variables.tf").read_text()
 
 
 def test_leaf_traefik_is_a_load_balancer(leaf_build: list[dict]) -> None:
@@ -464,6 +496,14 @@ def test_down_deletes_jobs_before_pod_wait(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_deletes_externalsecrets_first(tmp_path: Path) -> None:
+    """The ExternalSecrets go before tofu destroy, because destroy removes the controller that clears their finalizer."""
+    calls = down_with_cluster(tmp_path)
+    deleted = first_index(calls, " delete externalsecrets.external-secrets.io --all")
+    assert first_index(calls, " delete helmrelease") < deleted < first_index(calls, " destroy ")
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
 def test_down_reports_http_code(tmp_path: Path) -> None:
     """A Scaleway API answer other than 200 prints its HTTP code and counts as a leftover."""
     result = run_recipe(tmp_path, "scaleway-down", down_sandbox(tmp_path, 0, api_code=403))
@@ -613,3 +653,34 @@ esac""",
     assert [call.split()[0] for call in destroys] == ["scaleway", "bootstrap"]
     assert all(call.endswith("cidr=unset") for call in destroys), destroys
     assert "k8s clusters: 0" in result.stdout
+
+
+def test_node_pool_fits_default_quota() -> None:
+    """The node pool uses the x86_64 type DEV1-L and stays within its quota of 5 without a verified identity."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    cluster = (SCALEWAY_DIR / "cluster.tf").read_text()
+    assert re.search(r'variable "node_type" \{[^}]*default\s+= "DEV1-L"', variables)
+    maximum = re.search(r"max_size\s+= (\d+)", cluster)
+    assert maximum is not None
+    assert int(maximum[1]) <= 5
+
+
+def test_setup_admin_can_assume_new_roles(leaf_build: list[dict]) -> None:
+    """The setup Job sets createrole_self_grant, because the admin of the managed Postgres is no superuser."""
+    patch = leaf_release(leaf_build)["spec"]["postRenderers"][0]["kustomize"]["patches"][0]
+    assert patch["target"] == {"kind": "Job", "name": "srdp-setup"}
+    assert yaml.safe_load(patch["patch"]) == [
+        {
+            "op": "add",
+            "path": "/spec/template/spec/containers/0/env/-",
+            "value": {"name": "PGOPTIONS", "value": "-c createrole_self_grant=set,inherit"},
+        }
+    ]
+
+
+def test_api_keys_survive_a_second_apply() -> None:
+    """Scaleway fills in expires_at itself, so every API key ignores it. Otherwise each apply replaces the keys."""
+    stack = "\n".join(path.read_text() for path in sorted(SCALEWAY_DIR.glob("*.tf")))
+    keys = re.findall(r'^resource "scaleway_iam_api_key" "(\w+)" \{\n(.*?)^\}', stack, re.MULTILINE | re.DOTALL)
+    assert len(keys) == 3
+    assert [name for name, body in keys if "ignore_changes = [expires_at]" not in body] == []

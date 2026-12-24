@@ -996,6 +996,12 @@ hrSource:
     repository: hr
     project: true
     pullPolicy: IfNotPresent
+  # Publishes the source tables for CDC. The role hr_cdc must exist in Postgres.
+  cdcPublication: false
+
+# The lineage namespaces of UC3 in the ConfigMap srdp-uc3-lineage, for a code location that reads UC3 deliveries.
+uc3Lineage:
+  enabled: false
 
 # SRDP API (core routes + cbs-example's income-ingest router)
 api:

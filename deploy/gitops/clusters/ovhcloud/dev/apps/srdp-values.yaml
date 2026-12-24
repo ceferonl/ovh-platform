@@ -15,6 +15,9 @@ spec:
   values:
     global:
       domain: dev.hhs.demo-platform.eu
+    # The role hr_cdc comes from pad-c/envs/dev.
+    hrSource:
+      cdcPublication: true
     ducklakeStorage:
       s3:
         prefix: dev
