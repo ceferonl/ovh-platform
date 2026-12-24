@@ -57,6 +57,7 @@ SPIKE_LINES = (
 )
 BROKER_HOSTS = ("0=192.0.2.10", "1=192.0.2.11", "2=192.0.2.12")
 JUST_TIMEOUT_S = 120
+PVC_UUID = "b4b75618-f360-406f-b7d5-8e8639f36b41"
 
 
 def run_just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -329,7 +330,13 @@ def test_down_removes_files_when_clean(tmp_path: Path) -> None:
     """When the API lists no spike resource, down removes the state files and says so."""
     if shutil.which("jq") is None:
         pytest.skip("needs jq")
-    env = stub_down(tmp_path, [{"id": "vol-dev", "name": "pvc-2", "region": "RBX-A"}])
+    env = stub_down(
+        tmp_path,
+        [
+            {"id": "vol-dev", "name": "pvc-2", "region": "RBX-A"},
+            {"id": "vol-dev-mks", "name": f"ovh-managed-kubernetes-dev123-pvc-{PVC_UUID}", "region": "RBX-A"},
+        ],
+    )
     result = run_just("kafka-profile-spike-down", env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no spike resource left" in result.stdout
@@ -360,6 +367,20 @@ def test_down_flags_orphan_pvc_volume(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "no spike resource left" not in result.stdout
     assert "vol-9" in result.stdout
+    assert not [line for line in calls(tmp_path) if line.startswith("kubectl delete")]
+    assert (tmp_path / TFSTATE).exists()
+
+
+def test_down_flags_orphan_mks_volume(tmp_path: Path) -> None:
+    """A volume named ovh-managed-kubernetes-<id>-pvc-<uuid> in the spike region keeps down at exit 1."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    name = f"ovh-managed-kubernetes-9y4ese-pvc-{PVC_UUID}"
+    env = stub_down(tmp_path, [{"id": "vol-8", "name": name, "region": "DE1"}], pv_ids="", reachable=False)
+    result = run_just("kafka-profile-spike-down", env=env)
+    assert result.returncode == 1
+    assert "no spike resource left" not in result.stdout
+    assert "vol-8" in result.stdout
     assert not [line for line in calls(tmp_path) if line.startswith("kubectl delete")]
     assert (tmp_path / TFSTATE).exists()
 

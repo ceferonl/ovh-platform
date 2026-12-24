@@ -2626,9 +2626,9 @@ kafka-profile-spike-down:
 		volumes=$(api GET "$base/volume")
 		printf '%s' "$volumes" | jq -c '{path: "volume", ids: [.[].id]}'
 		want=$(cat "$pdir/pv-volumes.txt" 2>/dev/null || true)
-		# The CSI driver names its volumes pvc-*, and MKS leaves them when the cluster goes. Without a region file, every candidate region counts.
+		# The CSI driver names its volumes pvc-* or ovh-managed-kubernetes-<id>-pvc-*, and MKS leaves them when the cluster goes. Without a region file, every candidate region counts.
 		regions=${region:-GRA11 SBG5 DE1 WAW1 UK1 GRA9}
-		left+=$(printf '%s' "$volumes" | jq -c --arg want "$want" --arg regions "$regions" '($want | split("\n") | map(select(length > 0))) as $w | ($regions | split(" ")) as $r | .[] | select((.id as $v | any($w[]; . == $v)) or (((.name // "") | startswith("pvc-")) and (.region as $g | any($r[]; . == $g)))) | {path: "volume", id, name, region}')
+		left+=$(printf '%s' "$volumes" | jq -c --arg want "$want" --arg regions "$regions" '($want | split("\n") | map(select(length > 0))) as $w | ($regions | split(" ")) as $r | .[] | select((.id as $v | any($w[]; . == $v)) or (((.name // "") | startswith("pvc-") or test("^ovh-managed-kubernetes-[a-z0-9]+-pvc-")) and (.region as $g | any($r[]; . == $g)))) | {path: "volume", id, name, region}')
 		left=$(printf '%s' "$left" | sed '/^$/d')
 		if [ -n "$left" ] || [ "$destroy_rc" != 0 ]; then
 			printf '%s\n' "$left"
