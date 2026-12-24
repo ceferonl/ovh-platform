@@ -2635,6 +2635,22 @@ def azure() -> list[Manifest]:
     return render(*AZURE_FILES, extra_args=azure_helm_args())
 
 
+def _setup_env(manifests: list[Manifest]) -> dict[str, str | None]:
+    """Return the literal env values of the srdp-setup Job."""
+    job = next(m for m in manifests if m["kind"] == "Job" and m["metadata"]["name"] == "srdp-setup")
+    return {item["name"]: item.get("value") for item in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+
+def test_azure_setup_grants_itself_new_roles(azure: list[Manifest]) -> None:
+    """The admin of a Flexible Server is no superuser, so it needs SET on the roles it creates."""
+    assert _setup_env(azure)["PGOPTIONS"] == "-c createrole_self_grant=set,inherit"
+
+
+def test_setup_has_no_pgoptions_by_default() -> None:
+    """Without setup.pgOptions the Job sets no PGOPTIONS."""
+    assert "PGOPTIONS" not in _setup_env(render())
+
+
 def _secret_reads(node: object) -> set[tuple[str, bool]]:
     """Return (Secret name, optional) for every Secret a manifest reads, also in the run pod context of Dagster."""
     if isinstance(node, list):

@@ -39,6 +39,10 @@ spec:
               value: {{ .Values.setup.pgUser | quote }}
             - name: SETUP_PG_DATABASE
               value: {{ .Values.setup.pgDatabase | quote }}
+            {{- with .Values.setup.pgOptions }}
+            - name: PGOPTIONS
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.global.postgresqlSslMode }}
             {{- include "srdp.postgresTlsEnv" . | nindent 12 }}
             {{- end }}

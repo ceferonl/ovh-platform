@@ -26,6 +26,9 @@ garage:
 setup:
   pgUser: platformadmin
   pgDatabase: postgres
+  # The admin is no superuser, and the server default of this setting is empty and read-only.
+  # Without SET on a new role, CREATE DATABASE ... OWNER fails.
+  pgOptions: "-c createrole_self_grant=set,inherit"
 
 # The load balancer of AKS takes the static public IP from the resource group of the maintainer.
 traefik:
