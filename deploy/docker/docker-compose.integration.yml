@@ -135,7 +135,7 @@ services:
       - app
 
   # Publishes the OEAPI with its JWT plan, its OpenAPI page and the subscription
-  # of hhs-demo-client, see scripts/gravitee_setup.py. A rerun updates them.
+  # of demo-client, see scripts/gravitee_setup.py. A rerun updates them.
   gravitee-setup:
     image: dhi.io/python:3.13@sha256:43b01c42d91a2e2ae676f974778518661c2fa97cb2b85c3fc737f75545524eb9
     container_name: srdp-gravitee-setup

@@ -202,9 +202,9 @@ def test_load_accounts_reads_four_keys(tmp_path):
     path = tmp_path / "accounts.secrets"
     path.write_text(ACCOUNTS_TEXT)
     with_role, no_role = load_accounts(path)
-    assert (with_role.name, with_role.client_id) == ("hhs-demo-client", "id-role")
+    assert (with_role.name, with_role.client_id) == ("demo-client", "id-role")
     assert with_role.client_secret.get_secret_value() == "secret-role"
-    assert (no_role.name, no_role.client_id) == ("hhs-demo-norole", "id-norole")
+    assert (no_role.name, no_role.client_id) == ("demo-norole", "id-norole")
     assert no_role.client_secret.get_secret_value() == "secret-norole"
 
 

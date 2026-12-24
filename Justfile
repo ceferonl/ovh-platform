@@ -416,7 +416,7 @@ testset domain profile target="compose" ca="":
 	  fi
 	fi
 
-# Create the Zitadel user hhs-demo-viewer for demo-record, without admin rights. Run it through beelink-run.
+# Create the Zitadel user demo-viewer for demo-record, without admin rights. Run it through beelink-run.
 # Only Python gets the stack CA, so that uv keeps the system trust store for PyPI.
 demo-record-viewer:
 	PYTHONPATH=projects/hr/src:e2e uv run env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' python e2e/record_viewer.py
