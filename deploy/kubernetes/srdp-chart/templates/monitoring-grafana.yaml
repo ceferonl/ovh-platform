@@ -1,0 +1,131 @@
+{{- /*
+Grafana of the monitoring component, the counterpart of the grafana service in
+docker-compose.yml. It serves /grafana on global.domain behind the login, see
+monitoring-grafana-ingress in ingress-auth.yaml. Grafana sees every visitor as
+an anonymous viewer. Its own login is off, so the admin password from
+srdp-grafana opens no session. The datasources keep the uids of
+config/grafana/provisioning/datasources/.
+The dashboards of config/grafana/dashboards/ follow in the chart with the OVHcloud issue.
+*/ -}}
+{{- if .Values.monitoring.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-grafana-datasources
+data:
+  datasources.yml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://monitoring-prometheus:9090
+        isDefault: true
+        editable: false
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://monitoring-loki:3100
+        isDefault: false
+        editable: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring-grafana
+  labels:
+    app: monitoring-grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: monitoring-grafana
+  template:
+    metadata:
+      labels:
+        app: monitoring-grafana
+    spec:
+      automountServiceAccountToken: false
+      {{- include "srdp.imagePullSecrets" . | nindent 6 }}
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: grafana
+          image: "{{ .Values.monitoring.grafana.image.repository }}:{{ .Values.monitoring.grafana.image.tag }}@{{ .Values.monitoring.grafana.image.digest }}"
+          imagePullPolicy: {{ .Values.monitoring.grafana.image.pullPolicy }}
+          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          env:
+            - name: GOMEMLIMIT
+              value: 300MiB
+            - name: GF_SERVER_ROOT_URL
+              value: "https://{{ .Values.global.domain }}/grafana/"
+            - name: GF_SERVER_SERVE_FROM_SUB_PATH
+              value: "true"
+            - name: GF_AUTH_DISABLE_LOGIN
+              value: "true"
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+            - name: GF_AUTH_BASIC_ENABLED
+              value: "false"
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: Viewer
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-grafana
+                  key: admin-password
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+              value: "false"
+            - name: GF_PLUGINS_PREINSTALL_DISABLED
+              value: "true"
+            - name: GF_UNIFIED_ALERTING_ENABLED
+              value: "false"
+            - name: GF_NEWS_NEWS_FEED_ENABLED
+              value: "false"
+          resources:
+            limits:
+              memory: 384Mi
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+              readOnly: true
+            # Grafana keeps nothing that the provisioning does not bring back.
+            - name: data
+              mountPath: /var/lib/grafana
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: datasources
+          configMap:
+            name: monitoring-grafana-datasources
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: monitoring-grafana
+spec:
+  type: ClusterIP
+  selector:
+    app: monitoring-grafana
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+{{- end }}

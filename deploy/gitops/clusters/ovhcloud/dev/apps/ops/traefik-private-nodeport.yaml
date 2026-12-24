@@ -1,0 +1,47 @@
+# Temporary until #278: in dev the private Traefik sits behind the ops load balancer in demo.
+# The Service becomes a NodePort with only websecure, and keeps the client address for the NetworkPolicy.
+- op: replace
+  path: /spec/values/service
+  value:
+    type: NodePort
+    spec:
+      externalTrafficPolicy: Local
+- op: add
+  path: /spec/values/ports/websecure
+  value:
+    nodePort: 30444
+- op: add
+  path: /spec/values/ports/web/expose
+  value:
+    default: false
+# Only the demo address range reaches the Traefik pods, and only on websecure.
+# valuesFrom fills the range from ops-lb-source-cidr, so no address is in git.
+- op: add
+  path: /spec/values/extraObjects
+  value:
+    - apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: srdp-traefik-private-ingress
+        namespace: traefik-private
+      spec:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: traefik
+            app.kubernetes.io/instance: srdp-traefik-private-traefik-private
+        policyTypes:
+          - Ingress
+        ingress:
+          - from:
+              - ipBlock:
+                  cidr: "{{ .Values.global.opsLbSourceCidr }}"
+            ports:
+              - protocol: TCP
+                port: websecure
+- op: replace
+  path: /spec/valuesFrom
+  value:
+    - kind: Secret
+      name: srdp-traefik-private-values
+      valuesKey: ops-lb-source-cidr
+      targetPath: global.opsLbSourceCidr

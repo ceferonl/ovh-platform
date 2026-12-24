@@ -4,10 +4,12 @@
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, render_project
+from tests.deploy.test_compose_monitoring import MONITORING_SERVICES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKER_DIR = REPO_ROOT / "deploy" / "docker"
@@ -42,6 +44,8 @@ PLATFORM_REQUIRED_ENV = {
     "GRAVITEE_JWT_SECRET": "synthetic",
     "GRAVITEE_NODE_PASSWORD": "synthetic",
     "GRAFANA_ADMIN_PASSWORD": "synthetic",
+    "POSTGRES_MONITORING_PASSWORD": "synthetic",
+    "XDG_RUNTIME_DIR": "/run/user/1000",
     "KAFKA_UC3_PASSWORD": "synthetic",
     "KAFKA_LINEAGE_PASSWORD": "synthetic",
     "UC3_DB_PASSWORD": "synthetic",
@@ -170,16 +174,11 @@ def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.Mo
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 def test_beelink_bind_mounts_have_selinux_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every bind mount of the Beelink stack carries the shared SELinux label z, so Podman relabels it."""
+    """Every bind mount of the Beelink stack carries the shared SELinux label z, except a host path of a service with label=disable."""
     for name in PLATFORM_REQUIRED_ENV:
         monkeypatch.delenv(name, raising=False)
     services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
-    unlabelled = sorted(
-        f"{name}: {mount['target']}"
-        for name, service in services.items()
-        for mount in service.get("volumes", [])
-        if mount["type"] == "bind" and mount.get("bind", {}).get("selinux") != "z"
-    )
+    unlabelled = unlabelled_mounts(services)
     assert not unlabelled, unlabelled
 
 
@@ -246,3 +245,61 @@ def test_beelink_run_sets_compose_file() -> None:
     line = run_just("--dry-run", "beelink-run", "uc3-files").stderr
     assert f"COMPOSE_FILE='{value}' " in line
     assert line.index("COMPOSE_FILE=") < line.index(" run ")
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_runs_monitoring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Beelink file list renders every monitoring service without a profile flag, one Prometheus and one Grafana."""
+    for name in PLATFORM_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    assert set(MONITORING_SERVICES) <= set(services)
+    images = [service.get("image", "") for service in services.values()]
+    assert sum(image.startswith("dhi.io/prometheus:") for image in images) == 1
+    assert sum(image.startswith("dhi.io/grafana:") for image in images) == 1
+
+
+def test_beelink_alloy_uses_podman_socket() -> None:
+    """The Beelink override mounts the Podman socket for Alloy and runs it as container root."""
+    services = mapping_value(yaml.compose(BEELINK_FILE.read_text()), "services")
+    alloy = mapping_value(services, "alloy")
+    mounts = [item.value for item in mapping_value(alloy, "volumes").value]
+    assert (
+        "${XDG_RUNTIME_DIR:?set XDG_RUNTIME_DIR, use just beelink-up}/podman/podman.sock:/var/run/docker.sock:ro"
+        in mounts
+    )
+    assert mapping_value(alloy, "user").value == "0:0"
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_host_paths_are_not_relabelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Host root, /proc, /sys and Podman socket mounts keep no label z, and their services disable labels."""
+    for name in PLATFORM_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    host_mounts = {
+        name: [mount for mount in service.get("volumes", []) if is_host_path(mount.get("source", ""))]
+        for name, service in services.items()
+    }
+    host_mounts = {name: mounts for name, mounts in host_mounts.items() if mounts}
+    assert {"alloy", "node-exporter"} <= set(host_mounts)
+    relabelled = [m for mounts in host_mounts.values() for m in mounts if m.get("bind", {}).get("selinux") == "z"]
+    assert not relabelled, relabelled
+    assert all("label=disable" in services[name].get("security_opt", []) for name in host_mounts), host_mounts
+
+
+def unlabelled_mounts(services: dict[str, Any]) -> list[str]:
+    """Return the bind mounts without label z, except host paths of a service with label=disable."""
+    return sorted(
+        f"{name}: {mount['target']}"
+        for name, service in services.items()
+        for mount in service.get("volumes", [])
+        if mount["type"] == "bind"
+        and mount.get("bind", {}).get("selinux") != "z"
+        and not (is_host_path(mount["source"]) and "label=disable" in service.get("security_opt", []))
+    )
+
+
+def is_host_path(source: str) -> bool:
+    """Return whether a mount source is the host root, /proc, /sys or a Podman socket."""
+    return source in ("/", "/proc", "/sys") or source.endswith("podman.sock")
