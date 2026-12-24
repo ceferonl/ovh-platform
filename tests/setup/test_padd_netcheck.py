@@ -1,9 +1,13 @@
 """Tests for the network check of the integration cluster."""
 
 import logging
+import shutil
+import socket
 import subprocess
+import time
 from collections.abc import Callable
 from ipaddress import IPv4Address
+from pathlib import Path
 
 import pytest
 
@@ -35,9 +39,12 @@ NAMES = (
 PSQL_ROW = "rij-uit-psql-42"
 KUBECONFIG = "kubeconfig-padd-dev.yaml"
 DENIED = 'FATAL:  permission denied for database "ducklake"'
+BOOTSTRAP = "kafka.example.org:20184"
+ESTABLISHED = "CONNECTION ESTABLISHED\n"
+ALERT = "error:0A00045C:SSL routines:ssl3_read_bytes:alert:rec_layer_s3.c:918:SSL alert number "
 
 
-def make_targets(nodeport: int | None = 30443) -> Targets:
+def make_targets(nodeport: int | None = 30443, kafka_bootstrap: str | None = None) -> Targets:
     """Return targets with documentation addresses."""
     return Targets(
         api_url="https://api.dev.hhs.example.org/persons",
@@ -45,6 +52,7 @@ def make_targets(nodeport: int | None = 30443) -> Targets:
         ops_lb_ip=IPv4Address("192.0.2.20"),
         data_api_url="https://data-api.example.org",
         traefik_nodeport=nodeport,
+        kafka_bootstrap=kafka_bootstrap,
     )
 
 
@@ -65,6 +73,127 @@ def test_no_nodeport_drops_check() -> None:
     assert len(names) == len(NAMES) - 1
     assert "node :10250" in names
     assert not [name for name in names if name.startswith("NodePort")]
+
+
+def test_kafka_checks_only_with_bootstrap() -> None:
+    """The two Kafka checks come after the other checks, and only with a bootstrap address."""
+    names = [check.name for check in build_checks(make_targets(kafka_bootstrap=BOOTSTRAP))]
+    assert names == [*NAMES, "kafka mTLS", "kafka zonder certificaat"]
+
+
+def kafka_check(name: str) -> Check:
+    """Return a Kafka check."""
+    return check_named(name, make_targets(kafka_bootstrap=BOOTSTRAP))
+
+
+def test_kafka_mtls_uses_the_verify_files() -> None:
+    """The mTLS check verifies the broker and offers the certificate of the mounted Secret."""
+    command = kafka_check("kafka mTLS").command
+    assert f"-connect {BOOTSTRAP} " in command
+    assert "-CAfile /etc/kafka/ca.crt" in command
+    assert "-verify_return_error" in command
+    assert "-cert /etc/kafka/client.crt -key /etc/kafka/client.key" in command
+
+
+def test_kafka_without_cert_offers_none() -> None:
+    """The second check verifies the broker too, but offers no certificate."""
+    command = kafka_check("kafka zonder certificaat").command
+    assert f"-connect {BOOTSTRAP} " in command
+    assert "-CAfile /etc/kafka/ca.crt" in command
+    assert "-verify_return_error" in command
+    assert "-cert" not in command
+    assert "-key" not in command
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "expected"),
+    [
+        (0, f"{ESTABLISHED}Verification: OK\n", True),
+        # In TLS 1.3 the client is done before the broker refuses the certificate.
+        (1, f"{ESTABLISHED}{ALERT}116\n", False),
+        (1, "connect:errno=111\n", False),
+        (0, "", False),
+    ],
+)
+def test_judge_kafka_mtls(returncode: int, stderr: str, *, expected: bool) -> None:
+    """Only an established connection that the broker keeps open passes."""
+    assert judge(kafka_check("kafka mTLS"), probe(returncode=returncode, stderr=stderr)) is expected
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "expected"),
+    [
+        (1, f"{ESTABLISHED}{ALERT}116\n", True),
+        (1, f"{ALERT}42\n", True),
+        (1, f"{ALERT}40\n", True),
+        (0, f"{ESTABLISHED}Verification: OK\n", False),
+        (1, "connect:errno=111\n", False),
+        (1, "error:0A000086:SSL routines::certificate verify failed\n", False),
+        (1, f"{ALERT}80\n", False),
+        (127, "sh: openssl: not found\n", False),
+        (1, "", False),
+    ],
+)
+def test_kafka_without_cert_expects_refusal(returncode: int, stderr: str, *, expected: bool) -> None:
+    """Only a TLS alert about the certificate is a refusal, a broken network or a wrong CA is not."""
+    assert judge(kafka_check("kafka zonder certificaat"), probe(returncode=returncode, stderr=stderr)) is expected
+
+
+@pytest.mark.parametrize("name", ["kafka mTLS", "kafka zonder certificaat"])
+def test_describe_kafka_hides_output(name: str) -> None:
+    """The description holds the exit code and no output of openssl."""
+    text = describe(kafka_check(name), probe(returncode=1, stderr=f"{PSQL_ROW} {ALERT}116"))
+    assert "exit 1" in text
+    assert PSQL_ROW not in text
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
+@pytest.mark.parametrize("version", ["-tls1_2", "-tls1_3"])
+@pytest.mark.parametrize(("server_name", "expected"), [("localhost", True), ("other.example.org", False)])
+def test_kafka_checks_against_a_tls_server(tmp_path: Path, version: str, server_name: str, *, expected: bool) -> None:
+    """Both checks pass on a server that needs a client certificate, and fail when its certificate has another name."""
+    for name, subject in (("server", server_name), ("client", "verify")):
+        run_openssl(
+            f"req -x509 -newkey rsa:2048 -nodes -days 1 -addext subjectAltName=DNS:{subject}",
+            f"-subj /CN={subject} -keyout {tmp_path}/{name}.key -out {tmp_path}/{name}.crt",
+        )
+    (tmp_path / "server.crt").rename(tmp_path / "ca.crt")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    command = (
+        f"openssl s_server -accept 127.0.0.1:{port} -cert {tmp_path}/ca.crt -key {tmp_path}/server.key"
+        f" -CAfile {tmp_path}/client.crt -Verify 1 -verify_return_error -quiet {version}"
+    )
+    with subprocess.Popen(  # noqa: S603
+        command.split(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ) as server:
+        try:
+            wait_for_port(port)
+            for check in build_checks(make_targets(kafka_bootstrap=f"localhost:{port}"))[-2:]:
+                line = check.command.replace("/etc/kafka", str(tmp_path))
+                done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, check=False)  # noqa: S603, S607
+                result = ProbeResult(returncode=done.returncode, stdout=done.stdout, stderr=done.stderr)
+                assert judge(check, result) is expected, (check.name, result)
+                if not expected:
+                    assert result.returncode != 0, (check.name, result)
+        finally:
+            server.kill()
+
+
+def run_openssl(*args: str) -> None:
+    """Run openssl with the words of the arguments."""
+    subprocess.run(["openssl", *" ".join(args).split()], check=True, capture_output=True)  # noqa: S603, S607
+
+
+def wait_for_port(port: int) -> None:
+    """Wait until a local port accepts a connection."""
+    for _ in range(100):
+        with socket.socket() as client:
+            if client.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.05)
+    pytest.fail(f"port {port} does not answer")
 
 
 def test_commands_hold_no_password() -> None:

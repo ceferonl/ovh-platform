@@ -12,8 +12,10 @@ from etl.cdc import CDC_KEYS
 from etl.gold_ods import ODS_TABLES
 from etl.ods import OdsSettings, connect, read_table
 from seed.generate import generate
+from seed.lakehouse import drop_cdc_generation
 from seed.source import TABLES
 from srdp.io.ducklake import DuckLakeSettings
+from srdp.io.lake import LakeSettings, get_lake_catalog
 
 CHANGE_MS = SNAPSHOT_TS_MS + 1000
 LATER_CHANGE_MS = SNAPSHOT_TS_MS + 2000
@@ -243,3 +245,54 @@ def test_empty_topic_skips_downstream(pad_d, ducklake_settings):
     assert result.success
     assert dg.AssetKey(["silver", "hr_person"]) in materialized
     assert dg.AssetKey(["gold", "hr_organisation"]) not in materialized
+
+
+def test_new_generation_keeps_current_gold(pad_d, ducklake_settings):
+    """A reset and a new snapshot from offset 0 keep the current Gold rows equal."""
+    pad_d.log.snapshot(generate(), SNAPSHOT_TS_MS)
+    pad_d.run()
+    before = _current_gold(ducklake_settings)
+    drop_cdc_generation(get_lake_catalog(LakeSettings()))
+    pad_d.new_generation().snapshot(generate(), CHANGE_MS)
+    pad_d.run()
+
+    after = _current_gold(ducklake_settings)
+    for table, frame in before.items():
+        assert_frame_equal(after[table], frame)
+
+
+def test_new_generation_drops_vanished_row(pad_d, ducklake_settings):
+    """An employee missing from the new snapshot has no current Gold row."""
+    seed = generate()
+    pad_d.log.snapshot(seed, SNAPSHOT_TS_MS)
+    pad_d.run()
+    drop_cdc_generation(get_lake_catalog(LakeSettings()))
+    without_employee = pl.col("employee_id") != "100050"
+    pad_d.new_generation().snapshot(
+        seed._replace(
+            employees=seed.employees.filter(without_employee), contracts=seed.contracts.filter(without_employee)
+        ),
+        CHANGE_MS,
+    )
+    pad_d.run()
+
+    current = _current_gold(ducklake_settings)
+    assert "100050" not in current["hr_employee"]["employee_id"]
+    assert "100050-1" not in current["hr_contract"]["contract_id"]
+    assert current["hr_employee"].height == SEED_EMPLOYEES - 1
+
+
+def test_mode_switch_keeps_gold(mode_switch, ducklake_settings):
+    """Pad A, then CDC from a new generation, then pad A again, give the same current Gold."""
+    mode_switch.run_pad_a()
+    pad_a = _current_gold(ducklake_settings)
+    assert pad_a["hr_employee"].height == SEED_EMPLOYEES
+    drop_cdc_generation(get_lake_catalog(LakeSettings()))
+    mode_switch.run_pad_d()
+    pad_d = _current_gold(ducklake_settings)
+    mode_switch.run_pad_a()
+    pad_a_again = _current_gold(ducklake_settings)
+
+    for table, frame in pad_a.items():
+        assert_frame_equal(pad_d[table], frame)
+        assert_frame_equal(pad_a_again[table], frame)

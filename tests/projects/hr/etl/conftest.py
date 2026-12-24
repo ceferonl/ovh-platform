@@ -8,7 +8,9 @@ from typing import NamedTuple
 import dagster as dg
 import polars as pl
 import pytest
-from tests.projects.hr.etl.cdc_events import EventLog, FakeConsumer
+from tests.projects.hr.etl.cdc_events import SNAPSHOT_TS_MS, EventLog, FakeConsumer
+
+from seed.generate import generate
 
 TIED_LOAD_ID = "9000.1"
 
@@ -83,23 +85,64 @@ def uc3_env(minimal_env, monkeypatch):
 
 
 class PadD(NamedTuple):
-    """The event log of the fake CDC topics and a run of every asset of pad D over it."""
+    """The event log of the fake CDC topics and a run of every asset of pad D over it.
+
+    ``new_generation`` returns an empty log that the runs read from then on, with offsets from 0.
+    """
 
     log: EventLog
     run: Callable[[], dg.ExecuteInProcessResult]
+    new_generation: Callable[[], EventLog]
+
+
+def _materialize_definitions() -> Callable[[], dg.ExecuteInProcessResult]:
+    """Reload `etl.definitions` in the current environment and return a run of all its assets."""
+    defs = importlib.reload(importlib.import_module("etl.definitions")).defs
+    return lambda: dg.materialize(list(defs.assets), resources=defs.resources, raise_on_error=True)
+
+
+def _set_cdc_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set the variables of the pad D overlay; no broker is reached."""
+    monkeypatch.setenv("HR_CDC_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
+    monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
 
 
 @pytest.fixture
 def pad_d(ducklake_settings, monkeypatch):
     """The pad D definitions against a fresh DuckLake and ODS, reading the CDC topics from an event log."""
-    monkeypatch.setenv("HR_CDC_BOOTSTRAP_SERVERS", "127.0.0.1:1")
-    monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
-    monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
+    _set_cdc_env(monkeypatch)
+    logs = [EventLog()]
+    monkeypatch.setattr("etl.cdc.kafka_consumer", lambda _settings: logs[-1].consumer())
+
+    def new_generation() -> EventLog:
+        logs.append(EventLog())
+        return logs[-1]
+
+    return PadD(log=logs[0], run=_materialize_definitions(), new_generation=new_generation)
+
+
+class ModeSwitch(NamedTuple):
+    """A run of pad A and a run of pad D against the same DuckLake and source."""
+
+    run_pad_a: Callable[[], dg.ExecuteInProcessResult]
+    run_pad_d: Callable[[], dg.ExecuteInProcessResult]
+
+
+@pytest.fixture
+def mode_switch(source_dsn, ducklake_settings, monkeypatch):
+    """Switch the definitions between the seeded source and CDC topics with a snapshot of the same seed."""
+    monkeypatch.setenv("HR_SOURCE_DSN", source_dsn)
     log = EventLog()
+    log.snapshot(generate(), SNAPSHOT_TS_MS)
     monkeypatch.setattr("etl.cdc.kafka_consumer", lambda _settings: log.consumer())
-    defs = importlib.reload(importlib.import_module("etl.definitions")).defs
 
-    def run() -> dg.ExecuteInProcessResult:
-        return dg.materialize(list(defs.assets), resources=defs.resources, raise_on_error=True)
+    def run_pad_a() -> dg.ExecuteInProcessResult:
+        monkeypatch.delenv("HR_CDC_BOOTSTRAP_SERVERS", raising=False)
+        return _materialize_definitions()()
 
-    return PadD(log=log, run=run)
+    def run_pad_d() -> dg.ExecuteInProcessResult:
+        _set_cdc_env(monkeypatch)
+        return _materialize_definitions()()
+
+    return ModeSwitch(run_pad_a=run_pad_a, run_pad_d=run_pad_d)
