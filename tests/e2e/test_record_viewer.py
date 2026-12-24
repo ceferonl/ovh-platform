@@ -33,9 +33,19 @@ USER_ID = "u1"
 class FakeZitadel:
     """Record the calls and answer like the Zitadel user API v2."""
 
-    def __init__(self, *, existing: bool = False, create_status: int = 200, create_answer: bool = True) -> None:
-        """Set the user state, and the status and the shape of the answer to the create call."""
+    def __init__(
+        self,
+        *,
+        existing: bool = False,
+        create_status: int = 200,
+        create_answer: bool = True,
+        old_login: str | None = None,
+        delete_status: int = 200,
+    ) -> None:
+        """Set the users, and the status and the shape of the answers to the create and delete calls."""
         self.existing = existing
+        self.old_login = old_login
+        self.delete_status = delete_status
         self.create_status = create_status
         self.create_answer = create_answer
         self.calls: list[tuple[str, str, dict]] = []
@@ -46,8 +56,10 @@ class FakeZitadel:
         body = json.loads(request.content or b"{}")
         self.calls.append((request.method, request.url.path, body))
         self.headers.append(request.headers.get("Authorization", ""))
+        if request.method == "DELETE":
+            return httpx.Response(self.delete_status, json={})
         if request.url.path == "/v2/users":
-            return httpx.Response(200, json={"result": [{"userId": USER_ID}] if self.existing else []})
+            return self._search(body["queries"][0]["userNameQuery"]["userName"])
         if request.url.path == "/v2/users/human":
             if self.create_status != httpx.codes.OK:
                 return httpx.Response(self.create_status, json={"message": body["password"]["password"]})
@@ -56,9 +68,16 @@ class FakeZitadel:
             return httpx.Response(200, json={"userId": USER_ID})
         return httpx.Response(200, json={})
 
+    def _search(self, name: str) -> httpx.Response:
+        """Answer a search on a user name."""
+        if name == self.old_login:
+            return httpx.Response(200, json={"result": [{"userId": "old1"}]})
+        found = self.existing and name == VIEWER_USERNAME
+        return httpx.Response(200, json={"result": [{"userId": USER_ID}] if found else []})
+
     @property
     def paths(self) -> list[str]:
-        """Return the posted paths in order."""
+        """Return the called paths in order."""
         return [path for _, path, _ in self.calls]
 
     def body(self, path: str) -> dict:
@@ -115,12 +134,12 @@ def test_password_alphabet_needs_no_quoting() -> None:
 def test_existing_viewer_with_file_is_kept(tmp_path: Path) -> None:
     """With a user and a complete file with mode 600, it changes nothing."""
     secrets_file = tmp_path / VIEWER_FILE
-    secrets_file.write_text("VIEWER_LOGIN_NAME=keep\nVIEWER_PASSWORD=kept-value\n")
+    secrets_file.write_text(f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD=kept-value\n")
     secrets_file.chmod(0o600)
     fake = FakeZitadel(existing=True)
     run(fake, secrets_file)
     assert fake.paths == ["/v2/users"]
-    assert secrets_file.read_text() == "VIEWER_LOGIN_NAME=keep\nVIEWER_PASSWORD=kept-value\n"
+    assert secrets_file.read_text() == f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD=kept-value\n"
 
 
 def test_existing_viewer_without_file_resets(tmp_path: Path) -> None:
@@ -182,7 +201,7 @@ def test_file_without_valid_keys_is_rewritten(tmp_path: Path, content: str) -> N
 def test_file_with_wrong_mode_is_rewritten(tmp_path: Path) -> None:
     """A complete file with mode 644 counts as missing, so a rerun sets a new password and mode 600."""
     secrets_file = tmp_path / VIEWER_FILE
-    secrets_file.write_text("VIEWER_LOGIN_NAME=keep\nVIEWER_PASSWORD=kept-value\n")
+    secrets_file.write_text(f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD=kept-value\n")
     secrets_file.chmod(0o644)
     fake = FakeZitadel(existing=True)
     run(fake, secrets_file)
@@ -190,6 +209,48 @@ def test_file_with_wrong_mode_is_rewritten(tmp_path: Path) -> None:
     assert fake.paths[-1] == f"/v2/users/{USER_ID}/mfa_init_skipped"
     assert secrets_file.read_text() == f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\nVIEWER_PASSWORD={password}\n"
     assert secrets_file.stat().st_mode & 0o777 == 0o600
+
+
+def _old_file(path: Path, login: str) -> Path:
+    """Write a complete viewer file with mode 600 for a login."""
+    path.write_text(f"VIEWER_LOGIN_NAME={login}\nVIEWER_PASSWORD=kept-value\n")
+    path.chmod(0o600)
+    return path
+
+
+def test_renamed_viewer_replaces_old_one(tmp_path: Path) -> None:
+    """An upgrade creates the new user, deletes the old one and rewrites the file."""
+    secrets_file = _old_file(tmp_path / VIEWER_FILE, "old-demo-viewer")
+    fake = FakeZitadel(old_login="old-demo-viewer")
+    run(fake, secrets_file)
+    assert ("DELETE", "/v2/users/old1") in [(method, path) for method, path, _ in fake.calls]
+    assert f"VIEWER_LOGIN_NAME={VIEWER_USERNAME}\n" in secrets_file.read_text()
+
+
+def test_file_of_another_login_is_rewritten(tmp_path: Path) -> None:
+    """An existing viewer next to a file with the old login gets a new password."""
+    secrets_file = _old_file(tmp_path / VIEWER_FILE, "old-demo-viewer")
+    fake = FakeZitadel(existing=True)
+    run(fake, secrets_file)
+    assert f"/v2/users/{USER_ID}/password" in fake.paths
+    assert "kept-value" not in secrets_file.read_text()
+
+
+def test_foreign_login_is_never_deleted(tmp_path: Path) -> None:
+    """A file with an admin login never leads to a DELETE."""
+    secrets_file = _old_file(tmp_path / VIEWER_FILE, "zitadel-admin")
+    fake = FakeZitadel(old_login="zitadel-admin")
+    run(fake, secrets_file)
+    assert not [method for method, _, _ in fake.calls if method == "DELETE"]
+
+
+def test_failed_delete_keeps_old_file(tmp_path: Path) -> None:
+    """A refused DELETE raises and leaves the old login in the file for the next run."""
+    secrets_file = _old_file(tmp_path / VIEWER_FILE, "old-demo-viewer")
+    fake = FakeZitadel(old_login="old-demo-viewer", delete_status=403)
+    with pytest.raises(ViewerApiError, match=r"Zitadel DELETE /v2/users/old1: HTTP 403$"):
+        run(fake, secrets_file)
+    assert secrets_file.read_text() == "VIEWER_LOGIN_NAME=old-demo-viewer\nVIEWER_PASSWORD=kept-value\n"
 
 
 @pytest.mark.skipif(JUST is None, reason="just is not installed")
