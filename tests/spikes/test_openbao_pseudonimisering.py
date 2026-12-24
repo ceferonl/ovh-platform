@@ -9,15 +9,18 @@ import re
 import sys
 import traceback
 import zlib
-from collections.abc import Callable
-from datetime import UTC, date, datetime
+from collections.abc import Callable, Iterator
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
+import dlt
+import duckdb
 import httpx
 import polars as pl
 import pytest
+from dlt.pipeline.exceptions import PipelineStepFailed
 from faker.providers.person.nl_NL import Provider as DutchPerson
 
 from seed.bad_rows import BAD_CONTRACTS
@@ -40,6 +43,7 @@ treatment = load("ps_treatment")
 bao = load("ps_bao")
 source = load("ps_source")
 scan = load("ps_scan")
+spike_ingest = load("ps_ingest")
 
 MUTATED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 EMPLOYEE = {
@@ -715,3 +719,135 @@ def test_result_holds_no_value() -> None:
     result = str(scan.find_values(scan.plant("", SECRETS), SECRETS)).casefold()
     values = (SECRETS.names, SECRETS.reasons, SECRETS.bsns, SECRETS.employee_ids, SECRETS.salaries)
     assert not [value for kind in values for value in kind if value.casefold() in result]
+
+
+NEWEST = MUTATED + timedelta(days=2)
+NEWER_ABSENCE = {**ABSENCE, "verzuim_id": "V-0004", "mutatiedatum": NEWEST + timedelta(days=1)}
+FAKE_PAGE_ROWS = 2
+
+type Rows = list[dict[str, object]]
+type Treat = Callable[[str, Rows], Rows]
+
+
+def treat_with_fake_hmac(table: str, rows: Rows) -> Rows:
+    return treatment.treat_page(table, rows, fake_hmac)
+
+
+def fail_on(failing_table: str) -> Treat:
+    """Treat every table, but let the HMAC fail for ``failing_table``."""
+
+    def failing(_values: list[str]) -> list[bytes]:
+        reason = "sealed"
+        raise treatment.HmacError(reason, ())
+
+    def treat(table: str, rows: Rows) -> Rows:
+        return treatment.treat_page(table, rows, failing if table == failing_table else fake_hmac)
+
+    return treat
+
+
+class Lake:
+    """A DuckDB destination, with a source in memory that records the cursor of each read."""
+
+    def __init__(self, path: Path) -> None:
+        """Fill the source with one row per table, and three absences."""
+        self.path = path / "lake.duckdb"
+        self.workdir = path / "work"
+        self.rows: dict[str, Rows] = {
+            "organisation_unit": [dict(ORG_UNIT)],
+            "employee": [dict(EMPLOYEE)],
+            "contract": [{**CONTRACT, "einddatum": date(2027, 1, 1)}],
+            "verzuim": [
+                {**ABSENCE, "verzuim_id": f"V-000{n + 1}", "bsn": "012345678", "mutatiedatum": MUTATED + timedelta(n)}
+                for n in range(3)
+            ],
+        }
+        self.last_values: dict[str, list[datetime | None]] = {table: [] for table in self.rows}
+
+    def read(self, table: str, last_value: datetime | None) -> Iterator[Rows]:
+        """Yield the rows newer than the cursor in small pages, newest first, as Postgres gives no order."""
+        self.last_values[table].append(last_value)
+        newer = [dict(r) for r in self.rows[table] if last_value is None or r["mutatiedatum"] > last_value][::-1]
+        for start in range(0, len(newer), FAKE_PAGE_ROWS):
+            yield newer[start : start + FAKE_PAGE_ROWS]
+
+    def ingest(self, treat: Treat = treat_with_fake_hmac, run: str = "pseudo", workdir: Path | None = None) -> None:
+        """Load with a new pipeline object, as a new runner process does."""
+        destination = dlt.destinations.duckdb(str(self.path))
+        pipeline = spike_ingest.make_pipeline(run, destination, workdir or self.workdir)
+        spike_ingest.ingest(pipeline, self.read, treat)
+
+    def query(self, sql: str) -> list[tuple]:
+        """Return the rows of a query on the lake."""
+        with duckdb.connect(str(self.path)) as conn:
+            return conn.execute(sql).fetchall()
+
+    def count(self, table: str) -> int:
+        """Count the rows of a bronze table."""
+        ((rows,),) = self.query(f"SELECT count(*) FROM bronze.{table}")
+        return rows
+
+    def columns(self, table: str) -> set[str]:
+        """Return the source columns of a bronze table."""
+        found = self.query(f"SELECT column_name FROM (DESCRIBE bronze.{table})")
+        return {name for (name,) in found if not name.startswith("_dlt")}
+
+    def tables(self) -> list[tuple]:
+        """Return the schema and name of every table in the lake."""
+        return self.query("SELECT table_schema, table_name FROM information_schema.tables")
+
+
+@pytest.fixture
+def lake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lake:
+    """A lake without dlt telemetry and with all dlt files in ``tmp_path``."""
+    monkeypatch.setenv("RUNTIME__DLTHUB_TELEMETRY", "false")
+    monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))
+    return Lake(tmp_path)
+
+
+def test_cursor_uses_the_real_date(lake: Lake) -> None:
+    """A shifted ``mutatiedatum`` skips no rows and loads none twice."""
+    lake.ingest()
+    lake.ingest()
+    assert lake.count("hr_verzuim") == 3
+    lake.rows["verzuim"].append(NEWER_ABSENCE)
+    lake.ingest()
+    assert lake.count("hr_verzuim") == 4
+    assert lake.last_values["verzuim"] == [None, NEWEST, NEWEST]
+    loaded = {value for (value,) in lake.query("SELECT mutatiedatum FROM bronze.hr_verzuim")}
+    assert not loaded & {row["mutatiedatum"] for row in lake.rows["verzuim"]}
+
+
+def test_only_treated_tables_reach_bronze(lake: Lake) -> None:
+    """The reading resources are not loaded, and no source value is in the loaded rows."""
+    lake.ingest()
+    names = {name for _, name in lake.tables() if not name.startswith("_dlt")}
+    assert names == {f"hr_{table}" for table in source.TABLES}
+    assert "reden" not in lake.columns("hr_verzuim")
+    assert all(bsn.startswith("bsn_") for (bsn,) in lake.query("SELECT bsn FROM bronze.hr_verzuim"))
+
+
+def test_failure_in_a_later_table_loads_nothing(lake: Lake) -> None:
+    """OpenBao fails for the last table. The next load still gets every row."""
+    with pytest.raises(PipelineStepFailed) as error:
+        lake.ingest(treat=fail_on("verzuim"))
+    assert lake.tables() == []
+    shown = "".join(traceback.format_exception(error.value))
+    assert "HMAC failed" in str(error.value)
+    assert not [value for value in ("012345678", "kwibbelgriep", "Zorvik") if value in shown]
+    lake.ingest()
+    assert [lake.count(f"hr_{table}") for table in source.TABLES] == [1, 1, 1, 3]
+
+
+def test_untreated_load_keeps_every_column(lake: Lake) -> None:
+    lake.ingest(treat=spike_ingest.keep_page, run="bron")
+    for table in source.TABLES:
+        assert lake.columns(f"hr_{table}") == set(lake.rows[table][0])
+    assert lake.query("SELECT DISTINCT bsn FROM bronze.hr_verzuim") == [("012345678",)]
+
+
+def test_runs_have_their_own_state(lake: Lake, tmp_path: Path) -> None:
+    """Two runs in two work directories both read from the start."""
+    lake.ingest(run="bron", treat=spike_ingest.keep_page, workdir=tmp_path / "bron")
+    lake.ingest(run="pseudo", workdir=tmp_path / "pseudo")
+    assert lake.last_values["verzuim"] == [None, None]
