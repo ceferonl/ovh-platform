@@ -101,12 +101,25 @@ local-tls: kind-up
 	kubectl create namespace {{namespace}} --dry-run=client -o yaml | kubectl apply -f -
 	kubectl create secret tls custom-ingress-cert --namespace {{namespace}} --key deploy/kubernetes/certs/selfsigned.key --cert deploy/kubernetes/certs/selfsigned.crt --dry-run=client -o yaml | kubectl apply -f -
 
+# Attempts of `helm dependency build` in chart-deps, and the seconds before the
+# next attempt, times the attempt number. Docker Hub can refuse an anonymous pull
+# of the Bitnami subchart for a while with a 403 or 429.
+chart_deps_attempts := "3"
+chart_deps_retry_delay := "20"
+
 # Fetch the subcharts pinned in Chart.lock into srdp-chart/charts/
 chart-deps:
 	cd deploy/kubernetes/srdp-chart && \
 		awk '$2 == "name:" {name = $3} $1 == "repository:" {print name, $2}' Chart.yaml | \
 		while read -r name url; do helm repo add --force-update "srdp-$name" "$url" >/dev/null; done && \
-		helm dependency build
+		for attempt in $(seq 1 {{chart_deps_attempts}}); do \
+			helm dependency build && exit 0; \
+			if [ "$attempt" -lt {{chart_deps_attempts}} ]; then \
+				echo "helm dependency build failed, attempt $attempt of {{chart_deps_attempts}}" >&2; \
+				sleep $((attempt * {{chart_deps_retry_delay}})); \
+			fi; \
+		done; \
+		exit 1
 
 # Generate the credentials of the kind stack as Secrets, once. Existing values stay.
 local-secrets: kind-up
