@@ -25,7 +25,7 @@ from etl.events import (
     subject,
 )
 from etl.gold import GOLD_SCHEMA
-from srdp.io.ducklake import asset_key_path_to_table_ref
+from srdp.io.lake import table_ref
 
 GOLD_EVENT_SENSOR_NAME = "hr_gold_event_sensor"
 PRODUCER_CLIENT_ID = "hr-gold-event-sensor"
@@ -115,7 +115,7 @@ def event_from_materialization(materialization: dg.AssetMaterialization, run: dg
         raise ValueError(msg)
     return GoldMaterializedEvent(
         asset_key=path,
-        table=asset_key_path_to_table_ref(path),
+        table=table_ref(path),
         run_id=run.run_id,
         job_name=run.job_name,
         row_count=row_count.value,

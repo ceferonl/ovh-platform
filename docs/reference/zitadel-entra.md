@@ -157,7 +157,7 @@ Bewaar de waarden in `~/.config/platform/entra.secrets`, met mode 600.
 | Key | Waarde |
 |:---|:---|
 | `ENTRA_TENANT_ID` | *Directory (tenant) ID* van de app-registratie |
-| `ENTRA_CLIENT_ID_ZITADEL` | *Application (client) ID* van `srdp-hhs-demo-zitadel` |
+| `ENTRA_CLIENT_ID_ZITADEL` | *Application (client) ID* van `platform-zitadel` |
 | `ENTRA_CLIENT_SECRET_ZITADEL` | de *Value* van het client secret |
 
 Gebruik de kolom *Value* van het client secret.
@@ -167,7 +167,7 @@ Entra toont de *Value* één keer, direct na het aanmaken.
 ### Entra instellen
 
 1. Log in in het Entra admin center met een beheerder van de tenant.
-2. Open *App registrations* en kies `srdp-hhs-demo-zitadel`.
+2. Open *App registrations* en kies `platform-zitadel`.
 3. Open *Authentication* en voeg het platform *Web* toe.
 4. Voeg deze twee redirect-URI's toe:
    - `https://auth.srdp.localhost/idps/callback` (Login V2)
@@ -215,7 +215,7 @@ Zonder *Automatic creation* toont Zitadel het formulier *Complete your data*.
 
 1. Open `https://auth.srdp.localhost/ui/v2/login/loginname`.
 2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `hr-demo@<tenant>`.
-3. Accepteer bij de eerste login de gevraagde rechten van `srdp-hhs-demo-zitadel`.
+3. Accepteer bij de eerste login de gevraagde rechten van `platform-zitadel`.
 4. Vul bij de eerste login in *Complete your data* de voornaam en de achternaam in.
 5. Klik op *Continue*.
 
