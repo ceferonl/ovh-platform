@@ -22,7 +22,7 @@ Alle data is synthetisch, en alle tijden zijn UTC.
 
 ## Versies en omgeving
 
-De uitkomsten komen uit één volledige run van `just spike-iceberg-s3` op commit `d0799f2c`.
+De regels `RESULT` komen uit één volledige run van `just spike-iceberg-s3` op commit `d0799f2c`, tenzij de tekst een andere bron noemt.
 De run begon met een nieuwe bucket en liep op 24 december 2026 van 20:52:14 tot 21:35:32, met exit 0.
 Hij gaf 108 regels `RESULT`, waarvan 104 met `werkt` en 4 met `faalt`.
 
@@ -501,7 +501,12 @@ Alleen `just spike-iceberg-s3-layout` wacht tot de policy van de eigenaar actief
 | `just spike-iceberg-s3-destroy` | leegt de bucket, verwijdert alles van de spike op OVHcloud en controleert dat de state leeg is |
 
 Draai na een volledige run altijd `just spike-iceberg-s3-destroy`, want `just spike-iceberg-s3` laat de bucket staan.
-Vóór de volledige run ruimde dat recept de bucket van de eerdere runs op, met 1894 objecten en 11 resources, en het eindigde met `destroyed, state is empty`.
+
+Het recept draaide twee keer, en beide keren eindigde het met `destroyed, state is empty`.
+De eerste keer was vóór de volledige run, op de eerste bucket van de spike, en verwijderde 1894 objecten en 11 resources.
+De tweede keer ruimde de bucket `srdp-iceberg-s3-spike-f1d4060b` op, op 24 december 2026 van 21:50:57 tot 21:52:02 UTC, met `CLEAN aborted=0 deleted=426`, 11 resources en de regel `destroyed, state is empty`.
+Daarna had het secrets-bestand alleen de twee secrets van het Compose-project, en had dat project geen containers, volumes of netwerken meer.
+De bucket van #94 bleef onaangeroerd, en zijn state `ovhcloud-iceberg-spike.tfstate` had voor en na de opruiming 5 resources en dezelfde wijzigingstijd.
 
 Een herhaalde destroy kan in `clean` stoppen als een eerdere poging halverwege brak en de sleutel van de eigenaar al weg is.
 Verwijder dan de regel `ICEBERG_S3_SPIKE_BUCKET` uit `~/.config/platform/iceberg-s3-spike.secrets` en draai `just spike-iceberg-s3-destroy` opnieuw.
@@ -586,7 +591,7 @@ Stap 5 is een advies omdat een expire de kolomstatistieken kan meenemen.
 - Verhoog de drempel als een schrijver na een storing langer dan 7 dagen stil kan staan en daarna oude bestanden alsnog commit.
   Ook dit is redenering.
 - Gebruik `expire_snapshots` van PyIceberg alleen als Trino daarna `remove_orphan_files` draait.
-- Beslis apart over de metadata-JSON-bestanden, want geen van de gemeten stappen verwijdert ze en elke commit voegt er een toe.
+- Beslis apart over de metadata-JSON-bestanden, want geen van de stappen 1 tot en met 4 verwijdert ze en elke commit voegt er een toe.
   `write.metadata.delete-after-commit.enabled` met `write.metadata.previous-versions-max` is daarvoor de kandidaat, en dat is een open punt.
 - Controleer een tabel met een scan van een kolom, zoals `SELECT sum(length(<kolom>)) FROM <tabel>`, in een Trino-catalogus met `iceberg.metadata-cache.enabled=false`.
 
