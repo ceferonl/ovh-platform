@@ -3,7 +3,7 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  ducklake_bucket = "srdp-hhs-lakehouse-${random_id.suffix.hex}"
+  ducklake_bucket = "platform-lakehouse-${random_id.suffix.hex}"
   ducklake_paths  = [local.ducklake_bucket, "${local.ducklake_bucket}/*"]
   s3_host         = "s3.${var.region}.scw.cloud"
 }
@@ -26,17 +26,17 @@ resource "scaleway_object_bucket" "ducklake" {
 }
 
 resource "scaleway_iam_application" "ducklake_writer" {
-  name        = "srdp-hhs-lakehouse-ducklake-writer"
-  description = "srdp-hhs DuckLake writer (Dagster)"
+  name        = "platform-lakehouse-ducklake-writer"
+  description = "Platform DuckLake writer (Dagster)"
 }
 
 resource "scaleway_iam_application" "ducklake_reader" {
-  name        = "srdp-hhs-lakehouse-ducklake-reader"
-  description = "srdp-hhs DuckLake reader (apps)"
+  name        = "platform-lakehouse-ducklake-reader"
+  description = "Platform DuckLake reader (apps)"
 }
 
 resource "scaleway_iam_policy" "ducklake_writer" {
-  name           = "srdp-hhs-lakehouse-ducklake-writer"
+  name           = "platform-lakehouse-ducklake-writer"
   application_id = scaleway_iam_application.ducklake_writer.id
 
   rule {
@@ -46,7 +46,7 @@ resource "scaleway_iam_policy" "ducklake_writer" {
 }
 
 resource "scaleway_iam_policy" "ducklake_reader" {
-  name           = "srdp-hhs-lakehouse-ducklake-reader"
+  name           = "platform-lakehouse-ducklake-reader"
   application_id = scaleway_iam_application.ducklake_reader.id
 
   rule {

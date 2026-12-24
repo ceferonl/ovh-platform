@@ -34,7 +34,7 @@ variable "tofu_access_key" {
 variable "git_url" {
   description = "Repository that Flux reads. It is public, so Flux needs no deploy key."
   type        = string
-  default     = "https://github.com/ceferonl/srdp-hhs-demo.git"
+  default     = "https://github.com/ceferonl/polder.git"
 }
 
 variable "git_branch" {

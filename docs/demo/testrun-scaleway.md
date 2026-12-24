@@ -176,10 +176,8 @@ Verwijder het daar.
 ## Na de run
 
 1. Verwijder de regel `IAMManager` uit de policy.
-2. Trek de API-sleutel van `platform-tofu` in.
-3. Verwijder de applicatie `platform-tofu`, als je haar niet meer nodig hebt.
-4. Verwijder de regels met secrets uit `~/.config/platform/scaleway.secrets`, of verwijder het bestand.
-5. Noteer het domein, de versie van Kubernetes, de versie van PostgreSQL en de revisie van `flux2-sync` in het issue.
+2. Laat de applicatie `platform-tofu`, haar API-sleutel en `~/.config/platform/scaleway.secrets` staan voor de volgende run (#350).
+3. Noteer het domein, de versie van Kubernetes, de versie van PostgreSQL en de revisie van `flux2-sync` in het issue.
 
 ## Verschillen met OVHcloud
 

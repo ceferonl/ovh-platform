@@ -3,7 +3,7 @@ data "scaleway_k8s_version" "latest" {
 }
 
 resource "scaleway_k8s_cluster" "srdp" {
-  name                        = "srdp-hhs-lakehouse"
+  name                        = "platform-lakehouse"
   version                     = coalesce(var.kube_version, data.scaleway_k8s_version.latest.name)
   cni                         = "cilium"
   private_network_id          = scaleway_vpc_private_network.srdp.id

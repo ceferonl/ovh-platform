@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from tests.deploy.hcl import SENSITIVE_OUTPUT_NAME, policy_actions, sensitive_outputs
-from tests.deploy.test_chart import PADC_SCALARS, find
+from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find
 from tests.deploy.test_gitops import StrictLoader, chart_with_layers, kustomize_build
 from tests.deploy.test_ovhcloud import run_just, write_stub
 
@@ -195,6 +195,38 @@ def leaf_release(built: list[dict]) -> dict:
 def leaf_documents(built: list[dict], kind: str) -> list[dict]:
     """Return every built document of one kind from the Scaleway leaf."""
     return [d for d in built if d["kind"] == kind]
+
+
+def leaf_chart(built: list[dict]) -> dict:
+    """Return the HelmChart srdp of the built Scaleway leaf."""
+    return next(d for d in built if d["kind"] == "HelmChart" and d["metadata"]["name"] == "srdp")
+
+
+def test_leaf_chart_merges_platform_layers(leaf_build: list[dict]) -> None:
+    """The leaf merges the five layers of a platform-v* chart in the order of the chart tests."""
+    assert tuple(leaf_chart(leaf_build)["spec"]["valuesFiles"]) == PADC_FILES
+
+
+def test_leaf_chart_verifies_platform_release(leaf_build: list[dict]) -> None:
+    """Cosign accepts only the platform-release workflow of ceferonl/polder on a platform-v* tag."""
+    spec = leaf_chart(leaf_build)["spec"]
+    assert spec["verify"]["provider"] == "cosign"
+    identities = spec["verify"]["matchOIDCIdentity"]
+    assert len(identities) == 1
+    repo = "https://github.com/ceferonl/polder/.github/workflows"
+    accepted = f"{repo}/platform-release.yml@refs/tags/platform-v{spec['version']}"
+    assert re.search(identities[0]["subject"], accepted)
+    for refused in (f"{repo}/platform-release.yml@refs/heads/main", f"{repo}/images.yml@refs/tags/platform-v0.1.0"):
+        assert not re.search(identities[0]["subject"], refused), refused
+
+
+def test_scaleway_files_have_no_hhs_name() -> None:
+    """The stack, the leaf and the overlay use platform names, and Flux reads the renamed repository."""
+    roots = (SCALEWAY_DIR, SCALEWAY_CLUSTERS, OVERLAY_DIR)
+    files = [f for root in roots for f in root.rglob("*") if f.is_file() and ".terraform" not in f.parts]
+    assert files
+    assert not [f for f in files if "hhs" in f.read_text().lower()]
+    assert '"https://github.com/ceferonl/polder.git"' in (SCALEWAY_DIR / "variables.tf").read_text()
 
 
 def test_leaf_traefik_is_a_load_balancer(leaf_build: list[dict]) -> None:
