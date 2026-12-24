@@ -1,7 +1,12 @@
 # OpenBao pseudonimiseert HR-gegevens zonder dat koppelingen breken, en de klant sluit de kluis pas met een herstart
 
-Het advies is de pseudonimisering met OpenBao te bouwen, met de voorwaarden aan het einde van deze notitie.
+Het advies is bouwen, met de voorwaarden aan het einde van deze notitie.
+Het advies geldt voor de techniek, namelijk een HMAC uit OpenBao met een kluis die opengaat met een sleutel van de klant.
+Het advies gaat niet over het gebruik van deze kolombehandeling in productie.
+Geen enkele omgeving heeft de techniek vandaag nodig, want O, T en A draaien volgens [#421](https://github.com/ceferonl/polder/issues/421) op simulatiedata en krijgen geen gegevens uit productie.
+
 In een keten met synthetische HR-gegevens stond na de bewerking geen BSN, personeelsnummer, naam, salarisbedrag of verzuimreden meer leesbaar op de doorzochte plekken.
+De toestand van dlt in Bronze bevat wel de nieuwste echte wijzigingsdatum per tabel, en daarmee waren de verzuimdatums van één persoon terug te rekenen.
 Dezelfde BSN kreeg steeds hetzelfde pseudoniem, dus verzuim bleef aan de juiste persoon gekoppeld.
 De pipeline laat de pseudoniemen berekenen in OpenBao en kan de sleutel zelf niet lezen of wijzigen.
 Een klant kan met een eigen sleutel bepalen of OpenBao na een herstart nog opengaat.
@@ -12,8 +17,9 @@ De gegevens blijven na de bewerking persoonsgegevens.
 Deze notitie hoort bij #380 en bij de rij "Pseudonimisering" in [keuzes nu en later](../reference/keuzes-nu-en-later.md).
 Het ontwerp staat in [de spec van de spike](../specs/2026-12-24-issue-380-pseudonimisering-openbao-design.md).
 De uitkomsten komen uit twee runs van `just spike-openbao-run` op 24 december 2026.
-Beide runs eindigden met exitcode 0 en gaven 82 regels `RESULT`, namelijk 64 keer `ok`, 18 keer `measured` en geen enkele keer `fails`.
-De runs verschillen alleen in de laadtijden, de snelheid van de HMAC's en het verschil in gemiddeld salaris.
+Beide runs eindigden met exitcode 0 en gaven 118 regels `RESULT`, namelijk 100 keer `ok`, 18 keer `measured` en geen enkele keer `fails`.
+De regels van de runs verschillen alleen in de laadtijden, de snelheid van de HMAC's en het verschil in gemiddeld salaris.
+De logs tonen nog een verschil, namelijk in de manier waarop de kluis na een storing terugkwam.
 Uitkomsten die niet uit deze regels komen, heten hieronder een losse controle, een telling of een eerdere run.
 
 ## Begrippen
@@ -34,11 +40,11 @@ Uitkomsten die niet uit deze regels komen, heten hieronder een losse controle, e
 
 | Criterium | Uitkomst |
 |---|---|
-| BSN, salaris en verzuim zijn niet leesbaar in Bronze, Silver, Gold, de ODS en de data-API | Gehaald. De zoektest vond niets, en dezelfde test vond in de onbewerkte laadbeurt wel waarden op al die plekken |
+| BSN, salaris en verzuim zijn niet leesbaar in Bronze, Silver, Gold, de ODS en de data-API | Gehaald. De zoektest vond niets, en dezelfde test vond in de onbewerkte laadbeurt wel waarden op al die plekken. Eén rest is aanvaard: de toestand van dlt in Bronze bevat de nieuwste echte wijzigingsdatum, zie [wat dlt onthoudt](#wat-dlt-onthoudt) |
 | Dezelfde BSN krijgt steeds hetzelfde pseudoniem | Gehaald over drie volledige laadbeurten en een laadbeurt met wijzigingen. Alle 121 geldige verzuimrijen koppelen aan 68 personen, net als in de bron |
 | De behandeling van salaris en verzuim ligt vast | Gehaald. Een salaris wordt een fictief bedrag binnen de schaal, en verzuim schuift per persoon een vast aantal weken |
-| OpenBao berekent de HMAC en de pipeline kan de sleutel niet uitlezen | Gehaald. Het token van de pipeline krijgt HTTP 200 op de HMAC en HTTP 403 op alles wat de sleutel leest of wijzigt |
-| De doorlooptijd van een volledige laadbeurt | Ongeveer 1,8 seconde voor 200 medewerkers, met en zonder pseudonimisering |
+| OpenBao berekent de HMAC en de pipeline kan de sleutel niet uitlezen | Gehaald. Het token van de pipeline krijgt HTTP 200 op de HMAC. Het krijgt HTTP 403 op vijf andere acties, namelijk de sleutel exporteren, een back-up maken, de sleutelgegevens lezen, de instellingen wijzigen en de sleutel roteren |
+| De doorlooptijd van een volledige laadbeurt | Tussen 2,0 en 2,6 seconden voor 200 medewerkers, met en zonder pseudonimisering |
 | Verzegelen met een klantsleutel | Werkt met OpenBao 2.7.4 onder rootless Podman. Intrekken werkt pas na een herstart van de kluis |
 | Verslag met een advies | Deze notitie, met het advies "bouwen, met voorwaarden" |
 
@@ -52,9 +58,9 @@ Uitkomsten die niet uit deze regels komen, heten hieronder een losse controle, e
 | Bibliotheken | dlt 1.33.0, DuckDB 2.0.0 met de extensie `ducklake`, httpx 0.28.1 en Polars 2.1.0 | niet van toepassing |
 | Runtime | rootless Podman 5.8.4 met Docker Compose v5.8.1 | niet van toepassing |
 | Machine | de Beelink, met een AMD Ryzen AI Max+ 395, 32 threads en 124 GiB geheugen, Fedora 44 en kernel 7.3.9 | niet van toepassing |
-| Runs | om 20:39 UTC in 205 seconden en om 20:43 UTC in 261 seconden, elk vanuit lege volumes | niet van toepassing |
+| Runs | op commit `65c743c7`, om 21:29 UTC in 221 seconden en om 21:33 UTC in 236 seconden, elk vanuit lege volumes | niet van toepassing |
 
-Op dezelfde machine draaiden tijdens de runs ook andere containers.
+Op dezelfde machine draaiden tijdens de runs ook andere containers en testen.
 
 ## Opzet
 
@@ -96,11 +102,11 @@ Een kolom zonder behandeling stopt de laadbeurt, zodat een nieuwe bronkolom niet
 | Salaris | Fictief bedrag in hele euro's tussen het minimum en maximum van de schaal | De schaal, en de orde van grootte van het bedrag | Het bedrag, elke som of gemiddelde, en of een wijziging een verhoging of verlaging was |
 | Verzuimdatums | Per persoon 4 tot 26 hele weken verschoven, naar voren of naar achteren | Duur, weekdag en volgorde per persoon | Seizoenspatronen, en de ligging binnen het contract |
 | Verzuimreden | Weggelaten | Niets | Rapportage over redenen |
-| Afdeling, schaal, fte, status en contractdatums | Ongewijzigd | Alles | Niets |
+| Afdeling, schaal, fte, status, contractdatums en de `mutatiedatum` buiten verzuim | Ongewijzigd | Alles | Niets |
 
 Een HMAC over een salarisbedrag zou een tekst geven waarmee niet te rekenen is.
 Daarom gebruikt de spike de HMAC alleen om een fictief bedrag te kiezen.
-Het gemiddelde salaris per schaal week in run 1 tussen -3,6 en 0,1 procent af van de bron, en in run 2 tussen -1,3 en 2,2 procent.
+Het gemiddelde salaris per schaal week in run 1 tussen -1,7 en 3,4 procent af van de bron, en in run 2 tussen -1,3 en 2,5 procent.
 Het verschil wisselt omdat elke run een nieuwe sleutel maakt.
 De gegevens zijn dus geschikt om berekeningen en schermen te testen, en ongeschikt voor een echte salarisrapportage.
 
@@ -135,18 +141,40 @@ Op elke plek die schoon moet zijn, plant de test daarna zelf waarden in een kopi
 Hij vond die geplante waarden overal, dus een lege uitkomst komt niet door een kapotte test.
 In de acht plekken van de tabel moest `pseudo` bovendien een volledig pseudoniem bevatten, en dat was zo.
 
-Een eerdere run met een opzettelijk lek toont dat het recept een fout ook meldt.
-In die run, op commit `418cc7bb`, bleef de BSN in `employee` onbewerkt.
-Het recept stopte met exitcode 1 en vond BSN's op alle acht plekken van de tabel.
-Daarna zijn enkele toetsen strenger gemaakt, en de run met het lek is toen niet herhaald.
+### Wijzigingsdatums van verzuim
 
-De zoektest heeft deze grenzen:
+Een echte `mutatiedatum` verraadt een ziekmelding ook als de begindatum verschoven is.
+De test vergelijkt daarom elke `mutatiedatum`, `modified_at`, `valid_from` en `valid_to` van een verzuimrij met de bronrij.
+
+| Plek | Waarden gelijk aan de bron in `bron` | In `pseudo` |
+|---|---|---|
+| Bronze | 122 van 122 | 0 van 122 |
+| Silver | 122 van 122 | 0 van 122 |
+| Gold | 242 van 242 | 0 van 242 |
+| Quarantaine | 1 van 1 | 0 van 1 |
+| ODS | 121 van 121 | 0 van 121 |
+| Werkmap van dlt | 122 van 122 | 0 van 122 |
+
+De data-API geeft deze kolommen niet terug.
+De kolom `valid_to` was in beide runs leeg, omdat geen enkele verzuimrij een tweede versie kreeg.
+
+### Bewijs dat de toetsen een lek vinden
+
+Vóór de twee runs is het recept gedraaid met een opzettelijk lek, op dezelfde commit.
+In die run bleef de BSN in `employee` onbewerkt.
+Het recept stopte met exitcode 1 en gaf 20 regels met `fails`.
+Acht daarvan melden BSN's, namelijk één voor elke plek van de eerste tabel.
+De andere regels komen doordat het verzuim niet meer aan een persoon koppelde.
+
+### Grenzen van de zoektest
 
 - Hij leest de tabellen in hun huidige versie. De Parquet-bestanden van oudere snapshots van DuckLake in `/lake` zijn niet doorzocht.
+- Hij zoekt geen `tussenvoegsel`, omdat woorden als `de` en `van` overal voorkomen. Een offline test toont dat de bewerking het vervangt.
+- Hij herkent een salaris alleen met de 37 cent van de bron. Een afgerond bedrag mist hij.
 - Hij mist een BSN die als decimaal getal is opgeslagen, zoals `12345678.0`.
 - Hij mist waarden met URL-codering en bedragen met een scheidingsteken voor duizendtallen.
-- Hij vergelijkt van verzuim de begin- en einddatum. Offline tests dekken de verschuiving van `mutatiedatum` en van de geldigheidskolommen.
-- Hij haalt UUID's uit de tekst, omdat daar door toeval een personeelsnummer in kan staan. Een `personId` valt dus buiten de zoektest.
+- Hij vergelijkt de datums in de catalogus van DuckLake niet met de bron.
+- Hij zoekt leesbare waarden. Van afgeleide waarden kent hij er twee, namelijk het `personId` van de demo en de hashes in de toestand van dlt.
 
 ### Het `personId` van de demo
 
@@ -154,9 +182,10 @@ De demo berekent `personId` met `uuid5` uit het personeelsnummer en een vaste wa
 Wie die vaste waarde kent, kan alle personeelsnummers proberen en zo het nummer bij een `personId` vinden.
 Het `personId` van de demo is dus zelf geen pseudoniem.
 
-Een losse controle na run 2 vergeleek de `personId`'s in Silver met die van de echte nummers.
-In `bron` kwamen alle 200 overeen, en in `pseudo` geen enkele.
-In `pseudo` komt het `personId` namelijk uit het pseudoniem.
+De runs zoeken op elke plek naar het `personId` van elk echt nummer.
+In `bron` stonden er 200 in Silver en 2 in de catalogus van DuckLake, en op de andere plekken geen.
+In `pseudo` stond er nergens een.
+Silver en de catalogus bevatten daar 200 en 2 `personId`'s die uit een pseudoniem komen.
 Dit geldt alleen als het personeelsnummer vóór Silver al vervangen is.
 
 ## Koppelingen
@@ -174,12 +203,46 @@ De verschuiving van de datums verstoort het incrementeel laden dus niet, omdat d
 ### Wat dlt onthoudt
 
 dlt bewaart per tabel de nieuwste `mutatiedatum`, om te weten waar een volgende laadbeurt begint.
-In `pseudo` is dat de echte datum uit de bron.
-Bij verzuim is dat een datum die één echte verzuimrij verraadt, en de spec aanvaardt die rest.
-De toestand bevat per tabel de velden `initial_value`, `last_value`, `start_value` en `unique_hashes`.
-Een losse controle na run 2 toonde dat `unique_hashes` één hash van 12 tekens per tabel bevat.
-Volgens de [documentatie van dlt](https://dlthub.com/docs/general-usage/incremental/cursor) dient zo'n hash om dubbele rijen te herkennen, en is dat met `range_start="open"` niet nodig.
-Die instelling laat de hash mogelijk weg, en dat is niet getest.
+Die toestand staat in de werkmap van dlt en in Bronze, in de tabel `_dlt_pipeline_state`.
+Wie Bronze mag lezen, kan de toestand dus ook lezen.
+
+#### Een hash gaf een echt personeelsnummer terug
+
+Met de standaardinstelling bewaart dlt ook een hash van elke bronrij met de nieuwste datum.
+Volgens de [documentatie van dlt](https://dlthub.com/docs/general-usage/incremental/cursor) dient zo'n hash om dubbele rijen te herkennen.
+dlt berekent de hash zonder sleutel, over de rij van vóór de bewerking.
+
+In `organisation_unit` blijft elke kolom leesbaar, behalve `leidinggevende_id`.
+Een lezer van Bronze kan daarom elk mogelijk nummer in die rij invullen tot de hash klopt.
+Een losse controle deed dat op een run met de standaardinstelling.
+Alle 900.000 nummers proberen kostte 1,0 seconde in gewone Python en gaf het juiste personeelsnummer van één leidinggevende.
+Daar was geen sleutel en geen recht op HMAC's voor nodig, en OpenBao ziet er niets van.
+
+De eindreview vond dit lek nadat alle toetsen van de spike groen waren.
+De zoektest zocht naar leesbare waarden en herkende een hash niet als lek.
+
+De cursor staat nu op `range_start="open"`, en dan bewaart dlt geen hash.
+De controlefase keurt een run voortaan af als een toestand in Bronze of in de werkmap een hash bevat.
+Met de standaardinstelling telde die toets 10 hashes en gaf hij `fails`, en in de twee runs telde hij er 0.
+Een rij die later binnenkomt met precies de nieuwste `mutatiedatum`, slaat dlt nu over.
+Voor de spike verandert dat niets, omdat de query alleen rijen met een latere datum leest.
+
+#### De nieuwste echte datum blijft staan
+
+De toestand van `pseudo` bevat per tabel nog de nieuwste echte `mutatiedatum`, en na een volgende laadbeurt ook de vorige.
+Bronze bewaart elke versie van de toestand.
+Er komt dus een echte datum bij met elke laadbeurt die nieuwe rijen vindt.
+De spec aanvaardt de nieuwste datum per tabel als rest.
+
+Bij verzuim weegt die rest zwaarder dan één datum.
+Verzuim schuift hele weken op, dus de weekdag en het tijdstip van `mutatiedatum` blijven gelijk.
+Een losse controle op de gegevens van run 2 zocht de rij die bij de echte datum past.
+In de eerste laadbeurt paste één van de 121 rijen, omdat die rij in de synthetische bron een eigen tijdstip heeft.
+Dat gaf de verschuiving van die persoon, en daarmee de echte datums van de twee andere verzuimrijen van die persoon.
+Bevat een laadbeurt maar één verzuimrij, dan is de verschuiving van die persoon altijd bekend.
+
+Wie deze behandeling gebruikt, moet de toestand van dlt daarom afschermen van lezers van Bronze of de cursor van verzuim elders bewaren.
+Geen van beide is getest.
 
 ## Rechten in OpenBao
 
@@ -208,7 +271,7 @@ De foutmelding noemt de tabel, de kolom en het aantal waarden, en noemt geen waa
 |---|---|
 | `kluis` herstart en `klantkluis` is open | `kluis` ontsluit zichzelf en geeft HMAC's |
 | `kluis` herstart en `klantkluis` staat uit | Er zijn geen HMAC's, en een laadbeurt stopt voordat er rijen in Bronze staan |
-| `klantkluis` komt terug en wordt ontsloten | `kluis` ging in beide runs vanzelf open, binnen 2 seconden na `klantkluis` volgens de logs |
+| `klantkluis` komt terug en wordt ontsloten | `kluis` geeft weer HMAC's. In run 1 ging hij vanzelf open, en in run 2 was een nieuwe start nodig |
 | De klant trekt het token in terwijl `kluis` draait | HMAC's werken direct na het intrekken nog |
 | `kluis` herstart na het intrekken | `kluis` stopt met exitcode 1 en geeft geen HMAC's |
 | De beheerder van `kluis` zet `exportable` aan | Dat lukt, en daarna lukt ook het exporteren van de sleutel |
@@ -224,15 +287,15 @@ Het intrekken is dus de oorzaak.
 
 ### Een verzegelde `klantkluis` stopt `kluis`
 
-`kluis` komt niet in elke situatie vanzelf terug.
-In beide runs was `klantkluis` eerst onbereikbaar, daarna ongeveer 3 seconden gestart en nog verzegeld, en toen open.
-`kluis` bleef in die tijd draaien en ging daarna open.
-In een losse controle startte `kluis` terwijl `klantkluis` verzegeld was.
-`kluis` kreeg toen HTTP 503 met de melding `Vault is sealed` en stopte met exitcode 1.
-Het token was op dat moment al ingetrokken, en dat geeft bij een open `klantkluis` HTTP 403.
-De melding toont dus dat de verzegeling de oorzaak was.
-In twee eerdere runs van de spike gebeurde hetzelfde met een geldig token, en daar was een nieuwe start van `kluis` nodig.
-De logs van die twee runs zijn niet bewaard.
+`kluis` komt niet in elke situatie vanzelf terug, en de twee runs verschilden daarin.
+In beide runs herstartte `kluis` terwijl `klantkluis` uit stond.
+Daarna startte `klantkluis`, bleef ongeveer 4 seconden verzegeld en ging toen open.
+
+- **Run 1.** `kluis` bleef wachten en ging 1,3 seconden na `klantkluis` open. Docker Compose meldde dat `kluis` al draaide, dus er was geen nieuwe start.
+- **Run 2.** `kluis` riep `klantkluis` aan terwijl die nog verzegeld was. Hij kreeg HTTP 503 met de melding `Vault is sealed` en stopte, 0,3 seconden voordat `klantkluis` openging. Het token was toen nog geldig.
+
+Het recept voert na het ontsluiten zelf `up -d kluis` uit, en dat startte `kluis` in run 2 opnieuw.
+De regel `hersteld` was in beide runs `ok` en toont dus alleen dat `kluis` na die stap weer werkt.
 Het moment waarop `kluis` de klantkluis aanroept, lijkt dus te bepalen of hij vanzelf terugkomt.
 Een echte inrichting heeft een herstartbeleid en bewaking op `kluis` nodig.
 
@@ -242,7 +305,8 @@ De sleutel was bij het begin niet exporteerbaar.
 Het beheertoken van `kluis` zette `exportable` aan en exporteerde daarna de sleutel, allebei met HTTP 200.
 Terugzetten gaf ook HTTP 200, maar de sleutel bleef exporteerbaar.
 De [documentatie](https://github.com/openbao/openbao/blob/v2.7.4/website/content/docs/api/secret/transit.mdx) zegt dat ook, want de instelling is na het aanzetten niet meer uit te zetten.
-De uitspraak "de sleutel verlaat de kluis niet" geldt dus voor de pipeline en niet voor de beheerder.
+De uitspraak "de sleutel verlaat de kluis niet" geldt dus voor de pipeline.
+Voor de beheerder geldt ze niet.
 
 ### Het token waarmee `kluis` opengaat
 
@@ -257,7 +321,14 @@ Het vernieuwen zelf viel buiten de duur van de runs.
 
 De gegevens in `pseudo` blijven persoonsgegevens onder de [AVG](https://eur-lex.europa.eu/eli/reg/2016/679/oj), zoals overweging 26 zegt over gepseudonimiseerde gegevens.
 De omgeving heeft dus nog steeds toegangsbeheer nodig.
-De spike heeft drie manieren om een persoon terug te vinden bekeken.
+De spike heeft vier manieren om een persoon of een echte waarde terug te vinden bekeken.
+
+### Wat een hulpmiddel zelf bewaart
+
+De bewerking maakt de rijen onherkenbaar, en het laadprogramma bewaart daarnaast eigen gegevens over de bronrijen.
+Bij dlt was dat een hash zonder sleutel die een echt personeelsnummer teruggaf, en de nieuwste echte datum.
+De paragraaf [Wat dlt onthoudt](#wat-dlt-onthoudt) beschrijft beide.
+Elke plek in de keten vraagt dus een controle op wat het gebruikte hulpmiddel over de ruwe rijen opslaat.
 
 ### Alle nummers proberen
 
@@ -266,15 +337,22 @@ De elfproef laat 90.909.091 geldige BSN's over, en er zijn 900.000 personeelsnum
 
 | Waarden per aanroep | HMAC's per seconde, run 1 | HMAC's per seconde, run 2 |
 |---|---|---|
-| 100 | 40.767 | 43.628 |
-| 1.000 | 53.285 | 53.150 |
-| 5.000 | 59.590 | 60.634 |
+| 100 | 32.500 | 36.152 |
+| 1.000 | 42.617 | 44.536 |
+| 5.000 | 53.795 | 52.229 |
 
-Met de hoogste snelheid zijn alle BSN's in ongeveer 25 minuten geprobeerd, namelijk 1.525,6 seconden in run 1 en 1.499,3 seconden in run 2.
-Alle personeelsnummers kosten ongeveer 15 seconden, namelijk 15,1 en 14,8.
+Met de hoogste snelheid zijn alle BSN's in 28 tot 29 minuten geprobeerd, namelijk 1.689,9 seconden in run 1 en 1.740,6 seconden in run 2.
+Alle personeelsnummers kosten ongeveer 17 seconden, namelijk 16,7 en 17,2.
 Deze tijden zijn berekend uit de snelheid, want de spike heeft de aanval niet uitgevoerd.
-OpenBao staat standaard hooguit 1.000 teksten per aanroep toe ([bron](https://github.com/openbao/openbao/blob/v2.7.4/website/content/docs/configuration/listener/tcp.mdx)), en de spike heeft die grens voor de meting verhoogd.
-Een lagere grens helpt nauwelijks, want met 100 waarden per aanroep kosten alle BSN's 35 tot 37 minuten.
+Ze gelden voor één client die steeds één aanroep tegelijk doet.
+Meer aanroepen tegelijk kunnen sneller zijn, en dat is niet gemeten.
+
+OpenBao staat standaard hooguit 1.000 JSON-teksten per aanroep toe ([bron](https://github.com/openbao/openbao/blob/v2.7.4/website/content/docs/configuration/listener/tcp.mdx)).
+Elke waarde telt voor twee, dus een aanroep bevat standaard hooguit 499 waarden.
+De metingen met 1.000 en 5.000 waarden konden daarom alleen met de verhoogde grens `max_request_json_strings = 12000` in `kluis/config.hcl`.
+De standaardgrens houdt deze aanval niet tegen.
+Met 100 waarden per aanroep blijft een aanvaller daaronder, en dan kosten alle BSN's 42 tot 47 minuten met één client.
+Een limiet op het aantal aanroepen per seconde is niet getest.
 Het recht om HMAC's te berekenen is dus even gevoelig als de sleutel.
 
 ### Leesbare kolommen combineren
@@ -296,14 +374,15 @@ Het totaal is de mediaan van de drie totalen, en wijkt daarom iets af van de som
 
 | Laag | `bron`, run 1 | `pseudo`, run 1 | `bron`, run 2 | `pseudo`, run 2 |
 |---|---|---|---|---|
-| Bronze, met de HMAC's | 0,774 | 0,803 | 0,770 | 0,778 |
-| Silver, met de quarantaine | 0,740 | 0,707 | 0,731 | 0,677 |
-| Gold | 0,241 | 0,241 | 0,247 | 0,213 |
-| ODS | 0,044 | 0,041 | 0,040 | 0,041 |
-| **Totaal** | **1,780** | **1,799** | **1,788** | **1,760** |
+| Bronze, in `pseudo` met de HMAC's | 1,069 | 0,915 | 1,053 | 0,902 |
+| Silver, met de quarantaine | 0,975 | 0,977 | 1,061 | 0,815 |
+| Gold | 0,338 | 0,327 | 0,329 | 0,284 |
+| ODS | 0,061 | 0,058 | 0,056 | 0,040 |
+| **Totaal** | **2,584** | **2,374** | **2,499** | **2,000** |
 
-De totalen van de twaalf losse laadbeurten in beide runs lopen uiteen van 1,613 tot 2,357 seconden.
+De totalen van de twaalf losse laadbeurten in beide runs lopen uiteen van 1,892 tot 3,374 seconden.
 Die spreiding is groter dan het verschil tussen `bron` en `pseudo`.
+Het totaal van `pseudo` was in beide runs zelfs lager, terwijl die laadbeurt meer werk doet.
 De meting toont dus geen vertraging en sluit een kleine vertraging ook niet uit.
 
 Voor een echte instelling zegt de snelheid per HMAC meer.
@@ -311,7 +390,7 @@ Een telling met de code van de spike geeft 1.525 HMAC's voor een volledige laadb
 Het volgende voorbeeld gebruikt twee aannames, namelijk 5.000 medewerkers en gemiddeld 20 versies per medewerker in de historie.
 
 1. Dat zijn 5.000 × 20 × 8 = 800.000 HMAC's.
-2. Met de laagst gemeten snelheid van 40.767 per seconde duurt dat ongeveer 20 seconden.
+2. Met de laagst gemeten snelheid van 32.500 per seconde duurt dat ongeveer 25 seconden.
 
 De berekening telt alleen de aanroepen naar OpenBao.
 Ze telt de verwerking van de rijen in Python, een netwerk tussen twee machines en TLS niet mee.
@@ -327,13 +406,14 @@ De twee runs geven daarover dit beeld.
 | De opslag `raft` werkt voor beide kluizen | Bevestigd |
 | Een recht op het pad zonder algoritme is genoeg voor de HMAC | Bevestigd |
 | Na het intrekken werken HMAC's door, en na een herstart stopt `kluis` met exitcode 1 | Bevestigd |
-| `kluis` ontsluit zichzelf zodra `klantkluis` weer open is | Deels bevestigd, want een start tegen een verzegelde `klantkluis` stopt `kluis` |
+| `kluis` ontsluit zichzelf zodra `klantkluis` weer open is | Bevestigd in run 1. In run 2 stopte `kluis` op een verzegelde `klantkluis` |
 | De beheerder kan `exportable` aanzetten en niet terugzetten | Bevestigd |
 | De auditlog toont de invoer alleen als hash | Bevestigd |
-| De bewerking werkt achter de cursor van dlt, en de toestand bevat de echte datum en een hash | Bevestigd |
-| Snelheid bij 100 waarden per aanroep van ongeveer 17.000 per seconde | Niet bevestigd, want de runs geven 40.767 en 43.628 |
+| De bewerking werkt achter de cursor van dlt, en de toestand bevat de echte datum en een hash | Bevestigd. De hash is daarna weggehaald met een andere instelling |
+| Een aanroep bevat standaard hooguit 499 waarden, want OpenBao telt 1.000 JSON-teksten en elke waarde telt voor twee | Niet herhaald, want de spike draait met een verhoogde grens |
+| Snelheid bij 100 waarden per aanroep van ongeveer 17.000 per seconde | Niet bevestigd, want de runs geven 32.500 en 36.152 |
 
-Twee eigenschappen heeft de spike overgenomen zonder ze te herhalen.
+Naast de grens van 499 waarden heeft de spike twee eigenschappen overgenomen zonder ze te herhalen.
 OpenBao 2.7.4 weigerde vooraf de opslag `file`, en het pad met een algoritme erachter gaf HTTP 403 met het recht van de pipeline.
 
 ## Gevolgen voor de rest van het platform
@@ -355,6 +435,10 @@ OpenBao 2.7.4 weigerde vooraf de opslag `file`, en het pad met een algoritme era
 - Het vernieuwen van het token waarmee `kluis` opengaat.
 - Het aanzetten van `allow_plaintext_backup` door de beheerder.
 - Of de auditlog een wijziging of export van de sleutel door de beheerder toont.
+- Een beheerder van `kluis` die de verzegeling met de herstelsleutel overzet naar een andere sleutel dan die van de klant. Dat zou de klantsleutel buiten spel kunnen zetten.
+- Meer HMAC-aanroepen tegelijk, en een limiet op het aantal aanroepen per seconde.
+- Een nieuwe verzuimrij voor een persoon die in een eerdere laadbeurt al verzuim had. De ene nieuwe rij in de runs hoorde bij een persoon zonder eerder verzuim.
+- Het afschermen van de toestand van dlt voor lezers van Bronze.
 - Volumes van een echte instelling, en de grootte van de auditlog daarbij.
 - De Parquet-bestanden van oudere snapshots.
 
@@ -373,8 +457,10 @@ De spec legde de regel vooraf vast.
 | Niet doen | De zoektest vindt bronwaarden, of koppelingen breken zonder oplossing |
 
 Alle testen slaagden in beide runs.
-De spec telt intrekken als aantoonbaar als `kluis` na de herstart gesloten blijft, en dat was in beide runs zo.
-De regel geeft daarmee "bouwen".
+Volgens de spec is intrekken aantoonbaar als `kluis` na de herstart verzegeld blijft.
+Letterlijk verzegeld was `kluis` in geen van beide runs, want het proces stopte.
+Het plan van de spike leest "verzegeld" als "geeft geen HMAC meer, verzegeld of gestopt".
+Met die lezing geeft de regel "bouwen".
 
 Een lezer kan hier anders over oordelen.
 Wie vindt dat intrekken meteen moet werken, ziet de verplichte herstart als een omweg en komt uit op "aanpassen".
@@ -388,7 +474,7 @@ De techniek blijft dan gelijk, en de eerste voorwaarde wordt een eis vooraf.
 4. **Alle verkeer met de kluizen loopt via TLS.** De leesbare BSN's gaan van de pipeline naar OpenBao.
 5. **Elke omgeving heeft een eigen sleutel.**
 6. **`kluis` heeft een herstartbeleid en bewaking.** Anders blijft hij gestopt na een start tegen een verzegelde klantkluis.
-7. **De gepseudonimiseerde omgeving houdt toegangsbeheer.** De gegevens zijn persoonsgegevens, en bijna elke medewerker in de spike was met drie leesbare kolommen aan te wijzen.
+7. **De gepseudonimiseerde omgeving houdt toegangsbeheer.** De gegevens zijn persoonsgegevens, en bijna elke actieve medewerker in de spike was met drie leesbare kolommen aan te wijzen.
 8. **Rotatie is gepland als volledige nieuwe laadbeurt.**
 
 ### Wat dit advies openlaat
@@ -398,6 +484,10 @@ De spike deed het in dlt vóór Bronze, als werkhypothese.
 [#421](https://github.com/ceferonl/polder/issues/421) zoekt het juiste moment uit.
 Dat issue zegt ook dat O, T en A op simulatiedata draaien en geen gegevens uit productie krijgen.
 Zolang dat zo is, hebben die omgevingen deze pseudonimisering niet nodig.
+
+Het advies keurt de kolombehandeling van de spike niet goed voor productie.
+Een fictief salaris en verschoven verzuim zijn bedoeld om te testen, en geven in productie verkeerde cijfers.
+Ook de echte datum in de toestand van dlt vraagt dan eerst een oplossing.
 De uitkomsten over OpenBao, de klantsleutel en het terugvinden van personen gelden ook voor een andere plek in de keten.
 
 Deze uitkomsten zouden het advies veranderen.
@@ -412,10 +502,22 @@ Deze uitkomsten zouden het advies veranderen.
 | Wat | Waar |
 |---|---|
 | Compose en instellingen van de kluizen | `spikes/openbao-pseudonimisering/compose.yml`, `spikes/openbao-pseudonimisering/kluis/config.hcl` en `spikes/openbao-pseudonimisering/klantkluis/config.hcl` |
+| Startpunt van de runner, met alle fasen | `spikes/openbao-pseudonimisering/runner/spike.py` |
+| Instellingen, en de opslag per laadbeurt | `spikes/openbao-pseudonimisering/runner/ps_settings.py` |
+| Synthetische bron, en de te zoeken waarden | `spikes/openbao-pseudonimisering/runner/ps_source.py` |
 | Behandeling per kolom | `spikes/openbao-pseudonimisering/runner/ps_treatment.py` |
-| Zoektest en plekken | `spikes/openbao-pseudonimisering/runner/ps_scan.py` en `spikes/openbao-pseudonimisering/runner/ps_places.py` |
-| Klantsleutel en metingen | `spikes/openbao-pseudonimisering/runner/ps_byok.py` en `spikes/openbao-pseudonimisering/runner/ps_measure.py` |
-| Overige modules | `spikes/openbao-pseudonimisering/runner/`, met `spike.py` als startpunt |
+| HMAC's in batches uit OpenBao | `spikes/openbao-pseudonimisering/runner/ps_bao.py` |
+| Laden naar Bronze met dlt, met de cursor | `spikes/openbao-pseudonimisering/runner/ps_ingest.py` |
+| Silver, quarantaine, Gold en rijen voor de ODS | `spikes/openbao-pseudonimisering/runner/ps_chain.py` |
+| Een hele laadbeurt, met de laadtijden | `spikes/openbao-pseudonimisering/runner/ps_load.py` |
+| Data-API op de ODS | `spikes/openbao-pseudonimisering/runner/ps_api.py` |
+| Zoeken naar waarden, datums en `personId`'s in tekst | `spikes/openbao-pseudonimisering/runner/ps_scan.py` |
+| Lezen van alle doorzochte plekken | `spikes/openbao-pseudonimisering/runner/ps_places.py` |
+| Oordeel per plek, vergelijking van de laadbeurten, rechten en auditlog | `spikes/openbao-pseudonimisering/runner/ps_checks.py` |
+| Snelheid en herkenbaarheid | `spikes/openbao-pseudonimisering/runner/ps_measure.py` |
+| Inrichting van beide kluizen | `spikes/openbao-pseudonimisering/runner/ps_vault.py` |
+| Klantsleutel sluiten en intrekken | `spikes/openbao-pseudonimisering/runner/ps_byok.py` |
+| Regels `RESULT` | `spikes/openbao-pseudonimisering/runner/ps_results.py` |
 | Recepten | `just spike-openbao-run` en `just spike-openbao-down`, met het hulprecept `_spike-openbao-secret` |
 | Tests | `tests/spikes/test_openbao_pseudonimisering.py` |
 
@@ -430,7 +532,7 @@ Elke run maakt nieuwe tokens en sleutels voor beide kluizen.
 | `OPENBAO_SPIKE_KLANT_UNSEAL_KEY` | sleutel waarmee `klantkluis` opengaat |
 | `OPENBAO_SPIKE_SEAL_TOKEN`, `OPENBAO_SPIKE_SEAL_ACCESSOR` | token waarmee `kluis` zich bij `klantkluis` ontsluit, en de verwijzing om het in te trekken |
 | `OPENBAO_SPIKE_KLUIS_TOKEN` | beheertoken van `kluis` |
-| `OPENBAO_SPIKE_KLUIS_RECOVERY_KEY` | herstelsleutel van `kluis` |
+| `OPENBAO_SPIKE_KLUIS_RECOVERY_KEY` | herstelsleutel van `kluis`. Geen fase leest hem, dus de runner krijgt hem niet |
 | `OPENBAO_SPIKE_PIPELINE_TOKEN` | token van de pipeline, met alleen het recht op de HMAC |
 
 ## Reproduceren

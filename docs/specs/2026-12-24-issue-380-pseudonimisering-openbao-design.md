@@ -161,6 +161,7 @@ dlt voert de cursor standaard uit ná een bewerking met `add_map`, en `insert_at
 De spike zet de bewerking daarom achter de cursor. Of dat werkt, is niet geverifieerd.
 Lukt het niet, dan houdt de spike de cursor buiten de geladen rij bij en noemt het verslag dat als kosten.
 De toestand van dlt bevat in beide gevallen de nieuwste echte `mutatiedatum`, en mogelijk ook hashes van bronrijen. De spike legt vast wat er precies in staat.
+Uitkomst: met de standaardinstelling van dlt stond er een hash zonder sleutel in die een echt personeelsnummer teruggaf, en met `range_start="open"` bevat de toestand geen hash meer.
 Die ene datum per tabel is een aanvaarde rest en telt niet als leesbare bronwaarde in §10.
 
 ### 5.4 Synthetische bron
