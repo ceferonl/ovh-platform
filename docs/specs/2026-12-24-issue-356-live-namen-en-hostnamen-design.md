@@ -2,7 +2,7 @@
 
 Issues: #356 (live namen) en #358 (hostnamen), met de domeinoverstap van #171.
 Bouwt voort op `docs/specs/2026-12-24-generieke-namen-design.md`, sectie 2.2 en 9.
-Status: ter goedkeuring bij de maintainer.
+Status: goedgekeurd door de maintainer op 2026-12-24.
 Deze spec bevat geen implementatie en geen plan.
 
 ## 1. Doel en waarom
