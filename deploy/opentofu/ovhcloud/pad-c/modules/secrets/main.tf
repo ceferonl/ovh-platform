@@ -24,15 +24,16 @@ locals {
       "key-id" = var.ducklake_s3.reader_access_key_id
       secret   = var.ducklake_s3.reader_secret_access_key
     }
-    "srdp-chart-values" = {
-      "postgres-host"   = var.chart_values.postgres_host
-      "postgres-port"   = var.chart_values.postgres_port
-      "s3-host"         = var.chart_values.s3_host
-      "s3-region"       = var.chart_values.s3_region
-      "ducklake-bucket" = var.chart_values.ducklake_bucket
-      "public-ip"       = var.chart_values.public_ip
-      "subnet-cidr"     = var.chart_values.subnet_cidr
-      "ops-lb-ip"       = var.chart_values.ops_lb_ip
-    }
+    "srdp-chart-values" = { for key, value in {
+      "postgres-host"      = var.chart_values.postgres_host
+      "postgres-port"      = var.chart_values.postgres_port
+      "s3-host"            = var.chart_values.s3_host
+      "s3-region"          = var.chart_values.s3_region
+      "ducklake-bucket"    = var.chart_values.ducklake_bucket
+      "public-ip"          = var.chart_values.public_ip
+      "subnet-cidr"        = var.chart_values.subnet_cidr
+      "ops-lb-ip"          = var.chart_values.ops_lb_ip
+      "ops-lb-source-cidr" = var.chart_values.ops_lb_source_cidr
+    } : key => value if value != null }
   }
 }
