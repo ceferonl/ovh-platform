@@ -439,6 +439,14 @@ def test_headscale_vm_ignores_image_and_key() -> None:
     assert {"user_data", "image_id", "ssh_key_name"} <= {name.strip() for name in ignored[1].split(",")}
 
 
+def test_atlantis_vm_ignores_user_data() -> None:
+    """A changed cloud-init never reaches an Atlantis VM, only an explicit replace does."""
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "atlantis" \{.*?\n\}', atlantis, re.DOTALL)
+    assert instance
+    assert re.search(r"ignore_changes\s*=\s*\[[^\]]*\buser_data\b", instance[0])
+
+
 def test_mesh_key_stays_out_of_argv() -> None:
     """The key travels over ssh stdout and files, never as an argument or with set -x."""
     shown = run_just("--show", "padc-mesh-key")
@@ -752,20 +760,59 @@ def test_probe_dial_reads_curl_messages(tmp_path: Path, stderr: str, rc: int, gr
     assert result == {"granted": granted, "socks_reply": socks_reply, "rc": str(rc)}
 
 
-def test_probe_control_dial_retries() -> None:
-    """The control dial on the API port tries again before the probe gives up."""
-    shown = run_just("--show", "padc-mesh-probe")
-    assert re.search(
-        r'for _ in \$\(seq 1 \d+\); do\n\s*dial "\$api_host" 443\n\s*if \[ "\$dial_granted" = yes \]; then break; fi',
-        shown,
-    )
+MESH_TIMEOUT_HINT = '"Connections through the mesh time out" in docs/11-operator-mesh.md'
 
 
-def test_probe_version_call_retries() -> None:
-    """The /version call through the mesh tries again, and only the last failure sets status 1."""
+def run_probe_functions(tmp_path: Path, curl_rc: int, call: str) -> subprocess.CompletedProcess[str]:
+    """Run the dial and check functions of padc-mesh-probe with a fake curl that logs each call."""
     shown = run_just("--show", "padc-mesh-probe")
-    assert re.search(
-        r'for _ in \$\(seq 1 \d+\); do\n\s*if curl -sk --max-time \d+ --socks5-hostname "\$proxy" "\$server/version"; then version_ok=yes; break; fi',
-        shown,
+    functions = re.findall(
+        r"^\s*(?:dial|check_version|check_control)\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL
     )
-    assert re.search(r'if \[ "\$version_ok" != yes \]; then status=1; fi', shown)
+    assert len(functions) == 3, "padc-mesh-probe lacks dial, check_version or check_control"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "calls"
+    fake_curl = fake_bin / "curl"
+    fake_curl.write_text(f"#!/bin/sh\necho call >> '{calls}'\nexit {curl_rc}\n")
+    fake_curl.chmod(0o700)
+    body = "\n".join(functions)
+    script = f'{body}\nproxy=localhost:1055\nserver=https://api.example\napi_host=api.example\nstatus=0\n{call}\necho "status=$status"\n'
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [bash, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+    )
+    result.stdout += f"calls={len(calls.read_text().splitlines()) if calls.exists() else 0}\n"
+    return result
+
+
+def test_probe_version_fails_on_first_timeout(tmp_path: Path) -> None:
+    """A timed-out /version call sets status 1 after one try and names the runbook."""
+    result = run_probe_functions(tmp_path, 97, "check_version")
+    assert result.returncode == 0, result.stderr
+    assert "status=1" in result.stdout
+    assert "calls=1" in result.stdout
+    assert MESH_TIMEOUT_HINT in result.stderr
+
+
+def test_probe_version_passes_on_success(tmp_path: Path) -> None:
+    """A /version call that succeeds keeps status 0 after one call."""
+    result = run_probe_functions(tmp_path, 0, "check_version")
+    assert "status=0" in result.stdout
+    assert "calls=1" in result.stdout
+    assert result.stderr == ""
+
+
+def test_probe_control_exits_on_first_timeout(tmp_path: Path) -> None:
+    """A control dial without a SOCKS grant exits 1 after one try and names the runbook."""
+    result = run_probe_functions(tmp_path, 97, "check_control")
+    assert result.returncode == 1
+    assert "calls=1" in result.stdout
+    assert "status=" not in result.stdout
+    assert "control failed" in result.stderr
+    assert MESH_TIMEOUT_HINT in result.stderr
