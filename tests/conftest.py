@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import dagster as dg
 import polars as pl
@@ -16,6 +17,11 @@ from dagster import DagsterInstance, DagsterRun, RepositoryDefinition
 from srdp.io.ducklake import DuckLakeSettings
 from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.lineage import column_lineage_metadata
+
+if TYPE_CHECKING:
+    from tests.events.fakes import ProducerFactory
+
+    from srdp.events.model import GoldEventSettings
 
 DOCKER = shutil.which("docker")
 
@@ -92,6 +98,32 @@ def gold_events_env(monkeypatch):
     monkeypatch.setenv("GOLD_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
     monkeypatch.setenv("GOLD_EVENTS_USERNAME", "publisher")
     monkeypatch.setenv("GOLD_EVENTS_PASSWORD", "synthetic")
+
+
+@pytest.fixture
+def dagster_instance() -> Iterator[DagsterInstance]:
+    """An ephemeral Dagster instance."""
+    with dg.instance_for_test() as test_instance:
+        yield test_instance
+
+
+# The fixtures below import inside their body, so a run without the `platform` extra still loads this file.
+@pytest.fixture
+def gold_event_settings() -> "GoldEventSettings":
+    """Kafka settings from the synthetic ``GOLD_EVENTS_*`` variables."""
+    from srdp.events.model import GoldEventSettings
+
+    return GoldEventSettings()
+
+
+@pytest.fixture
+def producer_factory(monkeypatch) -> "ProducerFactory":
+    """A fake producer factory in place of ``kafka_producer``."""
+    from tests.events.fakes import FakeProducer, ProducerFactory
+
+    fake = ProducerFactory(FakeProducer())
+    monkeypatch.setattr("srdp.events.sensor.kafka_producer", fake)
+    return fake
 
 
 @pytest.fixture
