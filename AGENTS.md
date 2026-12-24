@@ -18,6 +18,13 @@ The demo runs on Docker Compose with synthetic data only.
 - When a `beelink-*` recipe exits with 75, finish other work first.
 - Then retry with `just beelink-up 9`.
 
+## Test runs on a cloud
+
+- Make a demo video of every test run on a cloud. A test run without a video is not complete.
+- Use the `demo-video` skill from [cedanl/.github](https://github.com/cedanl/.github/tree/main/.claude/skills/demo-video).
+- Record the video after the test set and before the teardown.
+- Follow the section "Demo-video van de run" in `docs/demo/testset-cloudrun.md`.
+
 ## Demo secrets
 
 - Create demo secrets yourself, such as passwords, client secrets and tokens.
