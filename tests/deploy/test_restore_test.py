@@ -2555,6 +2555,16 @@ def test_pending_release_is_cleared(
     assert world.count("helm upgrade") == ("uninstall" in expected)
 
 
+def test_crds_are_ready_before_helm(built: "rt_cluster.Context", world: World) -> None:
+    """The definitions of Traefik are applied and established before the release that uses them."""
+    world.events.clear()
+    rt_phases.install(built, "traefik")
+    steps = [" ".join(event.split()[:2]) for event in world.events]
+    assert steps == ["kubectl apply", "kubectl wait", "helm upgrade"]
+    assert "--for=condition=Established" in world.events[1]
+    assert all("charts/traefik/crds" in event for event in world.events[:2])
+
+
 def test_helm_outlives_its_hooks(built: "rt_cluster.Context", world: World) -> None:
     """The call lasts longer than all five hook Jobs of the chart at their full timeout."""
     rt_phases.install(built, "full")

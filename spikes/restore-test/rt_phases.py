@@ -11,6 +11,7 @@ import shutil
 import string
 from collections.abc import Callable, Sequence
 from functools import partial
+from pathlib import Path
 from typing import Literal
 
 import rt_ovh
@@ -63,6 +64,7 @@ RELEASE = "srdp"
 CHART_NAME = "srdp-chart"
 VALUES_FILE = "values.yaml"
 HELM_TIMEOUT = "15m"
+CRD_TIMEOUT = "120s"
 # Helm waits up to HELM_TIMEOUT for each of the five hook Jobs of the chart, one after the other.
 HELM_CALL_TIMEOUT = 6 * 15 * 60
 ROLLOUT_TIMEOUT = "900s"
@@ -374,9 +376,18 @@ def clear_release(ctx: Context) -> None:
     _helm(ctx, "uninstall", RELEASE, "--no-hooks", "--wait", "--timeout", HELM_TIMEOUT)
 
 
+def _apply_crds(ctx: Context, chart: Path) -> None:
+    """Apply the custom resource definitions of Traefik and wait until the API server serves them."""
+    crds = str(chart / "charts" / "traefik" / "crds")
+    kubectl(ctx, "apply", "--server-side", "--force-conflicts", "-f", crds)
+    kubectl(ctx, "wait", "--for=condition=Established", "-f", crds, f"--timeout={CRD_TIMEOUT}")
+
+
 def install(ctx: Context, layer: rt_values.Layer) -> None:
     """Install or upgrade the release with the switches of a layer."""
     chart = ctx.state_dir / f"chart-{ctx.store.load().version}" / CHART_NAME
+    # Helm 4.3 does not wait until the API server serves the definitions that it creates.
+    _apply_crds(ctx, chart)
     _helm(
         ctx,
         *("upgrade", "--install", RELEASE, str(chart), "--reset-values"),
