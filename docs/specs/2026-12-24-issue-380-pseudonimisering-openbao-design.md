@@ -197,7 +197,7 @@ hr-source (Postgres) -> runner: dlt --+--> Bronze -> Silver -> Gold -> ODS -> da
 ### 6.1 Rechten in OpenBao
 
 - De pipeline krijgt een token met alleen `update` op `transit/hmac/hr-pseudoniem`.
-- `kluis` krijgt een los, periodiek token van `klantkluis` met alleen `update` op `encrypt` en `decrypt` van de ontsluitsleutel.
+- `kluis` krijgt een los, periodiek token van `klantkluis` met `update` op `encrypt` en `decrypt` van de ontsluitsleutel. Het token heeft daarnaast het standaardbeleid `default` van OpenBao (gemeten). Dat beleid geeft het recht `auth/token/renew-self`, waarmee een token zichzelf kan vernieuwen (docs, [broncode van OpenBao 2.7.4](https://github.com/openbao/openbao/blob/v2.7.4/internal/vault/policy/policy_store.go)).
 - Het beheertoken van elke kluis dient alleen voor de inrichting en voor de testen in §7.
 
 ### 6.2 De keten
