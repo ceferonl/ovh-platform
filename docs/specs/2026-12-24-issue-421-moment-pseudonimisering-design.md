@@ -108,8 +108,8 @@ De notitie formuleert het advies daarom per canonieke laag en noemt beide indeli
 
 ### 5.1 Sleutels
 
-- Silver krijgt twee tabellen: `silver.hr_person_key` met `employee_id` en `person_key`, en `silver.hr_contract_key` met `contract_id` en `contract_key`.
-- De sleutel is een HMAC uit OpenBao over de opgeschoonde waarde, met de client en het formaat van #380. De domeinen zijn `persnr` en `contract`.
+- Silver krijgt drie tabellen: `silver.hr_person_key` met `employee_id` en `person_key`, `silver.hr_contract_key` met `contract_id` en `contract_key`, en `silver.hr_absence_key` met `absence_id` en `absence_key`.
+- De sleutel is een HMAC uit OpenBao over de opgeschoonde waarde, met de client en het formaat van #380. De domeinen zijn `persnr`, `contract` en `verzuim`.
 - De HMAC komt na het opschonen, zodat een persoon via batch en CDC dezelfde sleutel krijgt.
 - In een echte inrichting heeft alleen de taak die deze tabellen vult het HMAC-recht. Gold is opnieuw te bouwen zonder de kluis. In de spike doet één runner alles, en de dienst `analist` heeft het recht niet.
 - De naam is `person_key` en niet `personId`, omdat `personId` in de OEAPI-uitvoer al de waarde uit §3.2 heeft. *(eigen keuze)*
@@ -121,17 +121,24 @@ Die is niet te berekenen, ook niet met het HMAC-recht, maar gaat verloren als de
 
 | Catalogus | Tabel | Kolommen |
 |---|---|---|
-| `gold` | `hr_employee` | `person_key`, `manager_person_key`, status, hoofdafdeling, eerste en laatste datum, geldigheid |
-| `gold` | `hr_contract` | `contract_key`, `person_key` en de overige kolommen van nu, zonder `contract_id` en `employee_id` |
+| `gold` | `hr_employee` | `person_key`, `manager_person_key`, status, hoofdafdeling, eerste en laatste datum, geldigheid als datum |
+| `gold` | `hr_contract` | `contract_key`, `person_key` en de overige kolommen van nu, zonder `contract_id` en `employee_id`, geldigheid als datum |
 | `gold` | `hr_organisation` | de kolommen van nu, met `manager_person_key` in plaats van `manager_employee_id` |
 | `gold` | `fte_per_ou` (Platinum) | ongewijzigd |
-| `identity` | `hr_employee_identity` | `person_key`, `employee_id`, `bsn`, de vier naamkolommen, geldigheid |
-| `identity` | `hr_contract_identity` | `contract_key`, `contract_id` |
-| `sensitive` | `hr_contract_salary` | `contract_key`, `schaal`, `salaris`, geldigheid |
-| `sensitive` | `hr_absence` | `person_key`, start- en einddatum, reden, geldigheid |
+| `identity` | `hr_employee_identity` | `person_key`, `employee_id`, `bsn`, de vier naamkolommen, exacte geldigheid |
+| `identity` | `hr_contract_identity` | `contract_key`, `contract_id`, exacte geldigheid |
+| `identity` | `hr_absence_identity` | `absence_key`, `absence_id`, exacte geldigheid |
+| `sensitive` | `hr_contract_salary` | `contract_key`, `scale`, `salary`, geldigheid als datum |
+| `sensitive` | `hr_absence` | `absence_key`, `person_key`, `start_date`, `end_date`, `reason`, geldigheid als datum |
 
 Bronze, Silver en de quarantaine staan in een vierde catalogus, `werk`.
 Elke catalogus heeft een eigen PostgreSQL-database, een eigen leesrol en een eigen map met databestanden.
+
+**Exacte geldigheid** zijn de vier kolommen van nu: `modified_at`, `valid_from`, `valid_to` en `is_current` (code, `projects/hr/src/etl/gold.py:24`).
+**Geldigheid als datum** is `valid_from` en `valid_to` als datum, met `is_current` en zonder `modified_at`. *(eigen keuze na spec-review, r1-f2)*
+Het exacte tijdstip is namelijk een verborgen sleutel: `mutatiedatum` is in de demobron uniek voor alle 200 medewerkers en alle 212 contracten (gemeten met `seed.generate`), en de ODS heeft het ook.
+Afgerond op een datum is de waarde nog uniek voor 149 van de 200 medewerkers. Afronden verkleint het risico dus, en neemt het niet weg.
+`hr_organisation` houdt de exacte geldigheid, omdat een afdeling geen persoon is.
 
 Salaris en identiteit staan in aparte catalogi, zodat iemand twee rechten nodig heeft om een salaris aan een naam te koppelen.
 
@@ -140,13 +147,16 @@ Salaris en identiteit staan in aparte catalogi, zodat iemand twee rechten nodig 
 - De bestaande functies `build_organisations`, `build_contracts` en `build_employees` rekenen op de echte id's. Pas daarna splitst een pure functie het resultaat. De keuze van de hoofdafdeling en de leidinggevende verandert dan niet, want die gebruikt `contract_id` als sorteersleutel en vergelijkt personeelsnummers (code, `projects/hr/src/etl/gold.py:243` en `:290`).
 - De herleidbare Gold staat alleen in het geheugen en komt in geen tabel, log of tijdelijk bestand.
 - Een vaste tabel in de code wijst elke Gold-kolom toe aan een catalogus. Een kolom zonder toewijzing stopt de run.
-- Een rij zonder sleutel stopt de run. De melding noemt tabel, kolom en aantal, en nooit de waarde.
+- Een rij met een gevuld bron-id en zonder sleutel stopt de run. De melding noemt tabel, kolom en aantal, en nooit de waarde. Een lege leidinggevende blijft leeg, want die komt gewoon voor (code, `projects/hr/src/etl/gold.py:285-294`).
 - Splitsen maakt de BIV van `gold.hr_employee` niet vanzelf lager. Afdeling, fte en datums kunnen samen één persoon aanwijzen. De notitie legt de BIV per tabel voor als open vraag voor een FG.
 
 ### 5.4 De ODS
 
-- De ODS-taak leest `gold`, `identity` en `sensitive`, koppelt op de sleutels en schrijft dezelfde tabellen als nu, met de echte id's.
-- De ODS bevat geen `person_key` en geen `contract_key`. Een afnemer van de API kan anders zijn gegevens rechtstreeks met Gold koppelen.
+- De ODS-taak leest `gold`, `identity` en `sensitive`, en schrijft dezelfde tabellen als nu, met de echte id's.
+- De taak koppelt alleen de actuele rijen, met `is_current` aan beide kanten. Per sleutel is dat aan elke kant hoogstens één rij. `modified_at` komt uit `identity`.
+- De leidinggevende zoekt de taak op in alle versies van `hr_employee_identity`, omdat een verwijderde medewerker geen actuele rij heeft maar nog wel leidinggevende van een afdeling kan zijn. Elke `person_key` heeft precies één personeelsnummer.
+- Een actuele rij zonder tegenhanger in een andere catalogus stopt de taak voordat ze iets schrijft. Dat geldt in beide richtingen. Zonder die regel verwijdert `project` de ontbrekende rijen uit de ODS (code, `projects/hr/src/etl/ods.py:146-150`), bijvoorbeeld als een run stopt nadat `gold` is geschreven en vóór `identity`.
+- De ODS bevat geen `person_key` en geen `contract_key`. Een afnemer van de API kan anders zijn gegevens rechtstreeks met Gold koppelen. Helemaal uit te sluiten is dat niet (§7, *Rest die overblijft*), dus niemand hoort zowel Gold als de ODS te lezen.
 - De ODS van de spike heeft dezelfde kolommen als in #380, ook BSN, salaris en verzuim. Zo is de inhoud te vergelijken. In een echte inrichting krijgt een koppeling alleen de velden die ze nodig heeft.
 
 Een instelling kan de ODS ook zien als opgeschoonde brondata, dus als Silver.
@@ -172,7 +182,7 @@ Wijkt de code daar af van de spec van #380, dan volgt deze spike de code.
 | De diensten van #380 | Ongewijzigd |
 | `lake-db` | Extra databases voor `werk`, `gold`, `identity` en `sensitive`, elk met een schrijfrol en een leesrol |
 | `runner` | Draait de keten, de splitsing en de ODS-taak |
-| `analist` | Dezelfde image als `runner`, met alleen de leesrol en de databestanden van `gold`, alleen-lezen |
+| `analist` | Dezelfde image als `runner`, met alleen de leesrol en de databestanden van `gold`, alleen-lezen. Staat op een eigen netwerk waarop verder alleen `lake-db` zit |
 
 Geen dienst publiceert een poort.
 
@@ -181,6 +191,10 @@ Geen dienst publiceert een poort.
 De runner maakt uit de synthetische bron berichten in de vorm van Debezium, met inserts, updates en een delete.
 `parse_change` leest die (code, `projects/hr/src/etl/cdc.py:107-147`), en de functies uit `cdc_silver.py` maken er Silver van.
 Daarna volgen dezelfde sleutels en dezelfde splitsing.
+
+Die functies kennen alleen organisaties, medewerkers en contracten, met vaste kolommen (code, `projects/hr/src/etl/cdc_silver.py:36-40`).
+De spike voegt BSN, schaal, salaris en verzuim daarom zelf toe aan Silver van de CDC-route, zoals #380 dat voor batch doet.
+Een verwijderde medewerker sluit ook zijn verzuim af, met dezelfde regel als `link_employments` voor contracten: de verwijdertijd van de medewerker telt als verwijdertijd van de rij. *(eigen keuze na spec-review, r1-f6)*
 
 Kafka draait niet mee, omdat de splitsing na Silver zit en de topics niet verandert. *(eigen keuze)*
 De notitie zegt dat de berichten zijn nagemaakt en dat de topics leesbaar blijven.
@@ -203,7 +217,9 @@ De zoektest van #380 doorzoekt per catalogus de tabellen, de databestanden en de
 
 Bij "wel" moet de test elke genoemde soort waarde vinden, anders telt de uitslag niet.
 In de logs plant de test een bronwaarde in een kopie, zoals in #380.
-De einddatum en startdatum van verzuim horen alleen in `werk`, `sensitive`, de ODS en de API.
+De begin- en einddatum van verzuim horen op dezelfde plekken als salaris en reden.
+De datumtest van #380 koppelt verzuimrijen en ziet dus niets in een tabel zonder verzuim.
+Deze spike geeft het verzuim daarom datums die nergens anders in de bron voorkomen, en zoekt die datums als waarde. *(eigen keuze na spec-review, r1-f9)*
 
 **ODS gelijk.**
 De runner bouwt de ODS twee keer: rechtstreeks uit de ongesplitste Gold, en uit de drie catalogi.
@@ -215,18 +231,24 @@ Beide hebben dezelfde kolommen en dezelfde rijen.
 **De analist kan niet koppelen.**
 De dienst `analist` probeert dit:
 
-1. De databases `werk`, `identity`, `sensitive` en de ODS openen. Elke poging geeft een weigering.
+1. De databases `werk`, `identity`, `sensitive` en de ODS openen. Elke poging geeft een weigering. Als controle opent hij `gold` wel.
 2. De databestanden van die catalogi lezen. Ze zijn er niet.
-3. Voor alle personeelsnummers van zes cijfers de `uuid5` uit §3.2 berekenen en in Gold zoeken. Dat geeft nul treffers. Als controle geeft dezelfde poging op `personId` in Silver, gedraaid in de runner, alle medewerkers.
+3. De data-API en OpenBao aanroepen. Beide zijn vanaf zijn netwerk niet bereikbaar. De API van #380 heeft geen login, dus dit netwerk is in de spike de enige afscherming.
+4. `person_key` zelf berekenen. Voor alle personeelsnummers van zes cijfers rekent hij de `uuid5` uit §3.2 en hashes zonder sleutel uit (MD5, SHA-1 en SHA-256), over `<nummer>` en over `persnr:<nummer>`. Hij vergelijkt de eerste 128 bits met `person_key`. Dat geeft nul treffers.
+
+Als controle op stap 4 berekent de runner met het HMAC-recht de sleutel van elk personeelsnummer uit de bron, en vindt hij daarmee alle medewerkers in Gold.
+De runner vraagt ook een HMAC aan OpenBao zonder geldig token, en krijgt een weigering.
 
 **Rest die overblijft.**
-De spike meet welk deel van de medewerkers uniek is op afdeling, fte en startdatum.
-Een afnemer van de ODS die ook Gold leest, kan die medewerkers zonder sleutel koppelen.
-De notitie noemt dat getal en geeft er geen oordeel over.
+Wie zowel Gold als de ODS leest, kan rijen koppelen op kolommen die in beide staan.
+De spike meet welk deel van de medewerkers zo één op één te koppelen is, in drie stappen: op afdeling, fte en startdatum, daarna met de datums van geldigheid erbij, en ter vergelijking met het exacte `modified_at` erbij.
+De notitie noemt de drie getallen en de eis dat niemand beide rechten heeft.
 
 **Sleutelrotatie, alleen batch.**
 De runner roteert de sleutel, vult de sleuteltabellen opnieuw en bouwt Gold opnieuw.
 Alle sleutels zijn dan anders, de ODS is gelijk, en Bronze heeft geen nieuwe rijen.
+DuckLake bewaart eerdere snapshots, en daarin staan de oude sleutels nog naast dezelfde gegevens.
+De runner laat die snapshots daarom verlopen en ruimt de bestanden op. Daarna vindt de zoektest geen oude sleutel meer in `gold`. *(eigen keuze na spec-review, r1-f10)*
 
 **Afgekeurde rijen.**
 De afgekeurde rijen uit #380 staan leesbaar in de quarantaine in `werk`, en geen ervan komt in `gold`, `identity` of `sensitive`.
@@ -259,11 +281,18 @@ Per plek staat er, voor batch en CDC apart:
 
 Een plek zonder eigen test krijgt het label "niet getest".
 
-De notitie eindigt met een advies voor één plek per route, volgens deze regel *(eigen keuze)*:
+De notitie eindigt met een advies voor één plek per route.
+Eerst krijgt de geteste splitsing een oordeel *(eigen keuze)*:
 
 - **Bouwen** als alle testen uit §7 slagen.
-- **Aanpassen** als de zoektest slaagt, maar de ODS, Platinum of de rotatie een omweg vraagt.
 - **Niet doen** als de zoektest een bronwaarde vindt in `gold`, of als de analist de koppeling kan maken.
+- **Aanpassen** bij elke andere fout. De notitie noemt de fout en de aanpassing.
+
+Daarna kiest de notitie per route de plek, met deze regel *(eigen keuze na spec-review, r1-f7)*:
+
+1. Een plek valt af als een analist er leesbare waarden kan lezen, als de ODS niet meer herleidbaar is, of als afgekeurde rijen voor een analist leesbaar zijn.
+2. Van de plekken die overblijven wint die met het minste werk bij sleutelrotatie, en daarna die met de laagste kosten.
+3. Wint een plek die niet is getest, dan zegt het advies dat en vraagt het eerst een eigen test.
 
 Het advies noemt ook wat er naast de splitsing nodig is: rechten per laag in de catalogus en de opslag, afgeschermde topics met een bewaartermijn, en de plekken buiten de keten die waarden kunnen bevatten, zoals lineage, OpenMetadata en de events.
 Voor die laatste drie leest de spike de code en noemt hij bestand en regel.
