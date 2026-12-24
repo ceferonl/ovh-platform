@@ -152,6 +152,12 @@ def secret_values(*sources: SpikeSource) -> SecretValues:
     )
 
 
+def source_moments(*sources: SpikeSource) -> dict[str, frozenset[datetime]]:
+    """Return every ``mutatiedatum`` of each absence, by ``verzuim_id``."""
+    rows = [row for source in sources for row in source.absences.select("verzuim_id", "mutatiedatum").rows()]
+    return {key: frozenset(moment for other, moment in rows if other == key) for key, _ in rows}
+
+
 def split_source(source: SpikeSource) -> tuple[SourceTables, SpikeSource]:
     """Split the source into the rows that ``seed.source.load`` writes and the rows that the spike adds.
 

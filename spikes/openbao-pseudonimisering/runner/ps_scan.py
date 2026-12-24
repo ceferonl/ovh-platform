@@ -5,10 +5,12 @@ import base64
 import re
 import zlib
 from collections.abc import Iterable, Mapping
-from datetime import date
+from datetime import UTC, date, datetime
 
 import polars as pl
 from ps_source import SecretValues
+
+from etl.rules import PERSON_ID_NAMESPACE, stable_uuid
 
 KINDS = frozenset({"naam", "reden", "bsn", "persnr", "salaris"})
 _BSN_DIGITS = 9
@@ -99,6 +101,41 @@ def count_real_dates(
         KeyError: If a row has no source row.
     """
     return sum(start == real[key][0] or (end is not None and end == real[key][1]) for key, start, end in rows)
+
+
+def count_real_moments(
+    rows: Iterable[tuple[str, Mapping[str, datetime | None]]], real: Mapping[str, frozenset[datetime]]
+) -> int:
+    """Count the moments that are equal to a moment of their source row, in any time zone.
+
+    Args:
+        rows: The key and the moments per column of each row to check. Every moment has a time zone.
+        real: The moments of the source row per key.
+
+    Returns:
+        The number of equal moments. An empty moment does not count.
+
+    Raises:
+        KeyError: If a row has no source row.
+    """
+    # Two moments in different zones are never equal in the hour that the clock repeats, so compare in UTC.
+    source = {key: {moment.astimezone(UTC) for moment in moments} for key, moments in real.items()}
+    return sum(
+        moment is not None and moment.astimezone(UTC) in source[key]
+        for key, moments in rows
+        for moment in moments.values()
+    )
+
+
+def person_ids(codes: Iterable[str]) -> frozenset[str]:
+    """Return the ``personId`` that the demo derives from each employee code."""
+    return frozenset(stable_uuid(PERSON_ID_NAMESPACE, pl.Series(sorted(codes), dtype=pl.String)))
+
+
+def count_person_ids(text: str, ids: Iterable[str]) -> int:
+    """Count the distinct ``ids`` that occur in the raw ``text``, in capitals or not."""
+    text = text.casefold()
+    return sum(person_id in text for person_id in ids)
 
 
 def plant(text: str, secrets: SecretValues) -> str:

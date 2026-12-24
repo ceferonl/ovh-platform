@@ -913,8 +913,10 @@ spike-openbao-run: _spike-openbao-secret
 	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
 	cd spikes/openbao-pseudonimisering
 	compose=(docker compose --env-file "$secrets")
-	# stdout stays free for the secrets of the init phases; stderr goes to the screen and to a log that the scan reads.
-	run() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
+	# An init phase prints secrets on stdout, so only its stderr goes to the screen and to a log that the scan reads.
+	run_init() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
+	# Every other phase logs both streams, because a library can print a source value on stdout.
+	run() { local log=$1; shift; "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 | tee -a "$logs/$log.log" >&2; }
 	mkdir -p "$logs"
 	"${compose[@]}" --profile run down -v --remove-orphans
 	rm -f "$logs"/*.log
@@ -922,9 +924,9 @@ spike-openbao-run: _spike-openbao-secret
 	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
 	"${compose[@]}" up -d --wait hr-source lake-db
 	"${compose[@]}" up -d klantkluis
-	run setup init-klant >> "$secrets"
+	run_init setup init-klant >> "$secrets"
 	"${compose[@]}" up -d kluis
-	run setup init-kluis >> "$secrets"
+	run_init setup init-kluis >> "$secrets"
 	run setup source
 	run bron load bron
 	run pseudo load pseudo

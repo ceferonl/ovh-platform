@@ -3,7 +3,7 @@
 
 import base64
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date
+from datetime import date, datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import NamedTuple
@@ -13,11 +13,20 @@ import polars as pl
 from ps_bao import KEY_NAME, BaoHmac
 from ps_chain import Tables
 from ps_load import UNTREATED_RUN
-from ps_places import AUDIT_LOG, LAKE_LAYERS, AbsenceRow, Place, PlaceReader, absence_rows
+from ps_places import AUDIT_LOG, LAKE_LAYERS, PERSON_ID_PLACES, AbsenceRow, Place, PlaceReader, absence_rows
 from ps_results import record
-from ps_scan import KINDS, count_real_dates, find_values, holds_pseudonym, plant
+from ps_scan import (
+    KINDS,
+    count_person_ids,
+    count_real_dates,
+    count_real_moments,
+    find_values,
+    holds_pseudonym,
+    person_ids,
+    plant,
+)
 from ps_settings import SpikeSettings
-from ps_source import SecretValues, build_changes, build_source, secret_values
+from ps_source import SecretValues, build_changes, build_source, secret_values, source_moments
 from ps_treatment import ColumnRule, HmacBatch, normalise, pseudonym
 from ps_vault import call, token_policies, vault_client
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
@@ -33,6 +42,8 @@ _KEY_PATH = f"transit/keys/{KEY_NAME}"
 _HMAC_PATH = f"transit/hmac/{KEY_NAME}"
 _AUDIT_HASH = "hmac-sha256:"
 _NO_UNIT = "none"
+# The only moment column that may be empty: the current version of a row has no end.
+_OPEN_END = "valid_to"
 
 
 class AuditSummary(NamedTuple):
@@ -65,6 +76,17 @@ class _AuditEntry(_AuditModel):
     request: _AuditRequest = _AuditRequest()
 
 
+class _Cursor(BaseModel):
+    """The cursor of one table. A field that is missing or new makes the state unreadable."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    initial_value: JsonValue
+    last_value: JsonValue
+    start_value: JsonValue
+    unique_hashes: list[str]
+
+
 class _Resource(BaseModel):
     incremental: dict[str, dict[str, JsonValue]] = {}
 
@@ -74,7 +96,10 @@ class _StateSource(BaseModel):
 
 
 class _State(BaseModel):
-    sources: dict[str, _StateSource]
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    # The first state in the work directory is from before the first load, and has no sources.
+    sources: dict[str, _StateSource] = {}
 
 
 def judge_place(place: Place, run: str, secrets: SecretValues) -> tuple[bool, str]:
@@ -125,6 +150,79 @@ def judge_dates(place: Place, run: str, real: Mapping[str, tuple[date, date | No
         return False, f"{len(rows)} rows, {unlinked} without a source row, {undated} without plain dates"
     count = count_real_dates(rows, real)
     return count == (len(rows) if run == UNTREATED_RUN else 0), f"{count} of {len(rows)} rows hold a source date"
+
+
+def judge_moments(place: Place, run: str, real: Mapping[str, frozenset[datetime]]) -> tuple[bool, str]:
+    """Judge whether the absences of a place hold the ``mutatiedatum`` of their source rows.
+
+    Args:
+        place: A place with ``moments``.
+        run: ``UNTREATED_RUN``, where every moment must be real, or a run that may hold none.
+        real: The moments of the source rows, by the absence key of this run.
+
+    Returns:
+        Whether the place passes, and a detail with counts only. No rows, a row without a
+        source row, a row without a moment, or a value that is not a moment with a time zone
+        fails in every run.
+    """
+    rows = place.moments or ()
+    unlinked = sum(key not in real for key, _ in rows)
+    odd = sum(not _has_plain_moments(moments) for _, moments in rows)
+    if not rows or unlinked or odd:
+        return False, f"{len(rows)} rows, {unlinked} without a source row, {odd} without plain moments"
+    total = sum(moment is not None for _, moments in rows for moment in moments.values())
+    count = count_real_moments(rows, real)
+    return count == (total if run == UNTREATED_RUN else 0), f"{count} of {total} moments are a source moment"
+
+
+def judge_person_ids(place: Place, run: str, real: frozenset[str], own: frozenset[str]) -> tuple[bool, str]:
+    """Judge whether a place holds a ``personId`` that leads back to an employee number.
+
+    Args:
+        place: The place to judge.
+        run: ``UNTREATED_RUN``, or a run with pseudonyms.
+        real: The ``personId`` of each employee number in the source.
+        own: The ``personId`` of each pseudonym of those numbers.
+
+    Returns:
+        Whether the place passes, and a detail with counts only. In ``PERSON_ID_PLACES``, and only
+        there, the run without treatment must hold one of ``real``, and the other run one of ``own``.
+        A run with pseudonyms may hold none of ``real``, and the search must find a planted one.
+    """
+    if not place.text.strip():
+        return False, "no text"
+    found, treated = count_person_ids(place.text, real), count_person_ids(place.text, own)
+    control = count_person_ids(f"{place.text}\n{min(real)}", real) > 0
+    expected = place.name in PERSON_ID_PLACES
+    if run == UNTREATED_RUN:
+        passed = (found > 0) is expected
+    else:
+        passed = not found and (treated > 0) is expected
+    detail = f"{found} from an employee number, {treated} from a pseudonym"
+    return passed and control, f"{detail}; planted id {'found' if control else 'missed'}"
+
+
+def judge_states(states: Sequence[str]) -> tuple[bool, str]:
+    """Judge whether the states of dlt hold a hash of a source row.
+
+    dlt hashes the row before the treatment and without a key, so a reader can try values until the hash is equal.
+
+    Returns:
+        Whether no cursor holds a hash, and a detail with counts only. No cursor, or a state in
+        another format, fails.
+    """
+    try:
+        cursors = [
+            _Cursor.model_validate(cursor)
+            for state in states
+            for source in _State.model_validate_json(state).sources.values()
+            for resource in source.resources.values()
+            for cursor in resource.incremental.values()
+        ]
+    except ValidationError:
+        return False, "a state has an unknown format"
+    hashes = sum(len(cursor.unique_hashes) for cursor in cursors)
+    return bool(cursors) and not hashes, f"{hashes} row hashes in {len(cursors)} cursors"
 
 
 def audit_summary(lines: Iterable[str]) -> AuditSummary:
@@ -320,10 +418,19 @@ def check_runs(settings: SpikeSettings) -> bool:
         _check_places(reader, hmac),
         _check_chain(reader, hmac),
         check_rights(http, settings.required("pipeline_token"), settings.required("kluis_token")),
+        _check_state_hashes(reader),
         record(_PHASE, "dlt-state-keys", "measured", incremental_keys(reader.dlt_states(TREATED_RUN)[-1])),
         _measure_seal_token(settings),
     ]
     return all(outcomes)
+
+
+def _has_plain_moments(moments: Mapping[str, object]) -> bool:
+    """Return whether a row has a moment, and each value is one with a time zone. Only the end may be empty."""
+    filled = {name: moment for name, moment in moments.items() if name != _OPEN_END or moment is not None}
+    return bool(filled) and all(
+        isinstance(moment, datetime) and moment.utcoffset() is not None for moment in filled.values()
+    )
 
 
 def _counts(found: Mapping[str, int]) -> str:
@@ -337,18 +444,39 @@ def _record_verdict(phase: str, name: str, verdict: tuple[bool, str]) -> bool:
 
 def _check_places(reader: PlaceReader, hmac: HmacBatch) -> bool:
     """Search every place of both runs."""
-    secrets = secret_values(build_source(), build_changes())
-    keys = pseudonyms(ColumnRule.ABSENCE_ID, list(secrets.absences), hmac)
-    real = {
-        UNTREATED_RUN: secrets.absences,
-        TREATED_RUN: {keys[key]: dates for key, dates in secrets.absences.items()},
+    sources = build_source(), build_changes()
+    secrets, moments = secret_values(*sources), source_moments(*sources)
+    real_ids = person_ids(secrets.employee_ids)
+    own_ids = person_ids(pseudonyms(ColumnRule.PERSNR, sorted(secrets.employee_ids), hmac).values())
+    keys = {
+        UNTREATED_RUN: {key: key for key in secrets.absences},
+        TREATED_RUN: pseudonyms(ColumnRule.ABSENCE_ID, list(secrets.absences), hmac),
     }
     passed = True
-    for run, dates in real.items():
+    for run, names in keys.items():
+        run_dates = {names[key]: dates for key, dates in secrets.absences.items()}
+        run_moments = {names[key]: found for key, found in moments.items()}
         for place in reader.read_places(run):
-            passed &= _record_verdict(_PHASE, f"{run}-{place.name}", judge_place(place, run, secrets))
+            verdicts = {"": judge_place(place, run, secrets)}
             if place.absences is not None:
-                passed &= _record_verdict(_PHASE, f"{run}-{place.name}-dates", judge_dates(place, run, dates))
+                verdicts["-dates"] = judge_dates(place, run, run_dates)
+            if place.moments is not None:
+                verdicts["-moments"] = judge_moments(place, run, run_moments)
+            verdicts["-personid"] = judge_person_ids(place, run, real_ids, own_ids)
+            for suffix, verdict in verdicts.items():
+                passed &= _record_verdict(_PHASE, f"{run}-{place.name}{suffix}", verdict)
+    return passed
+
+
+def _check_state_hashes(reader: PlaceReader) -> bool:
+    """Check every state of the treated run, in bronze and in the work directory of dlt."""
+    passed = True
+    for place, states in (
+        ("bronze", reader.dlt_states(TREATED_RUN)),
+        ("werkmap", reader.workdir_states(TREATED_RUN)),
+    ):
+        name = f"{TREATED_RUN}-dlt-state-hashes-{place}"
+        passed &= _record_verdict(_PHASE, name, judge_states(states))
     return passed
 
 

@@ -9,14 +9,17 @@ import importlib.util
 import json
 import logging
 import re
+import subprocess
 import sys
 import traceback
+import uuid
 import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
+from zoneinfo import ZoneInfo
 
 import anyio
 import dlt
@@ -25,10 +28,12 @@ import httpx
 import polars as pl
 import pytest
 import yaml
+from dlt.extract.utils import digest_dedup_value
 from dlt.pipeline.exceptions import PipelineStepFailed
 from faker.providers.person.nl_NL import Provider as DutchPerson
 from fastapi import FastAPI
 
+from etl.rules import PERSON_ID_NAMESPACE
 from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA, REFERENCE_DATE, generate
 
@@ -823,6 +828,11 @@ class Lake:
         found = self.query(f"SELECT column_name FROM (DESCRIBE bronze.{table})")
         return {name for (name,) in found if not name.startswith("_dlt")}
 
+    def states(self) -> list[str]:
+        """Return the dlt states in bronze and in the work directory."""
+        stored = [scan.decode_state(state) for (state,) in self.query("SELECT state FROM bronze._dlt_pipeline_state")]
+        return [*stored, *places.workdir_states(self.workdir)]
+
     def tables(self) -> list[tuple]:
         """Return the schema and name of every table in the lake."""
         return self.query("SELECT table_schema, table_name FROM information_schema.tables")
@@ -847,6 +857,40 @@ def test_cursor_uses_the_real_date(lake: Lake) -> None:
     assert lake.last_values["verzuim"] == [None, NEWEST, NEWEST]
     loaded = {value for (value,) in lake.query("SELECT mutatiedatum FROM bronze.hr_verzuim")}
     assert not loaded & {row["mutatiedatum"] for row in lake.rows["verzuim"]}
+
+
+def test_state_holds_no_hash(lake: Lake) -> None:
+    """Every state of two treated loads holds the cursor, and nothing that comes from the rest of a row."""
+    lake.ingest()
+    lake.rows["verzuim"].append(NEWER_ABSENCE)
+    lake.ingest()
+    assert len(lake.query("SELECT state FROM bronze._dlt_pipeline_state")) == 2
+    assert {hashes for state in lake.states() for hashes in re.findall(r'"unique_hashes": ?(\[.*?\])', state)} == {"[]"}
+    assert checks.judge_states(lake.states()) == (True, "0 row hashes in 16 cursors")
+
+
+def test_changed_row_loads_once(lake: Lake) -> None:
+    """A new version of an employee loads in the next load, and not again in the load after that."""
+    lake.ingest()
+    lake.rows["employee"] = [{**EMPLOYEE, "achternaam": "Kwartel", "mutatiedatum": NEWEST}]
+    lake.ingest()
+    assert [lake.count(f"hr_{table}") for table in source.TABLES] == [1, 2, 1, 3]
+    lake.ingest()
+    assert [lake.count(f"hr_{table}") for table in source.TABLES] == [1, 2, 1, 3]
+
+
+def test_default_cursor_reveals_a_number(lake: Lake, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the default range of dlt, a reader of bronze finds the manager without a key. The check fails then."""
+    monkeypatch.setattr(spike_ingest, "CURSOR_RANGE", "closed")
+    lake.ingest()
+    assert checks.judge_states(lake.states()) == (False, "8 row hashes in 8 cursors")
+    names = sorted(lake.columns("hr_organisation_unit"))
+    ((*values,),) = lake.query(f"SELECT {', '.join(names)} FROM bronze.hr_organisation_unit")
+    readable = dict(zip(names, values, strict=True))
+    assert readable["leidinggevende_id"].startswith("persnr_")
+    state = "".join(lake.states())
+    numbers = [str(number) for number in range(100_000, 100_100)]
+    assert [n for n in numbers if digest_dedup_value({**readable, "leidinggevende_id": n}) in state] == ["100042"]
 
 
 def test_only_treated_tables_reach_bronze(lake: Lake) -> None:
@@ -1315,6 +1359,14 @@ def test_runner_gets_every_setting() -> None:
     assert {name for name in environment if name.startswith("OPENBAO_SPIKE_")} == wanted
 
 
+def test_runner_gets_only_the_secrets_it_reads() -> None:
+    """The recovery key stays in the secret file, because no phase needs it."""
+    code = "".join(path.read_text() for path in RUNNER.glob("*.py"))
+    unread = {name for name in settings.SpikeSettings.model_fields if f'required("{name}")' not in code}
+    assert unread == {"pg_password"}
+    assert "RECOVERY" not in (SPIKE / "compose.yml").read_text()
+
+
 def test_run_starts_from_empty_volumes() -> None:
     body = recipe("spike-openbao-run")
     assert body.index("down -v --remove-orphans") < body.index("up -d")
@@ -1726,6 +1778,162 @@ def test_unlinked_absence_fails(run: str, rows: tuple[places.AbsenceRow, ...]) -
     assert "VZ-" not in detail
 
 
+REAL_MOMENT = datetime(2026, 5, 4, 8, tzinfo=UTC)
+SHIFTED = REAL_MOMENT + timedelta(weeks=4)
+SUMMER_TIME = timezone(timedelta(hours=2))
+
+
+def judge_moment_rows(run: str, *rows: places.MomentRow) -> tuple[bool, str]:
+    """Judge rows of a place against one source moment."""
+    place = places.Place("gold", "tekst", frozenset(), moments=rows)
+    return checks.judge_moments(place, run, {"VZ-ABCD": frozenset({REAL_MOMENT})})
+
+
+@pytest.mark.parametrize("column", ["mutatiedatum", "modified_at", "valid_from", "valid_to"])
+@pytest.mark.parametrize("moment", [REAL_MOMENT, REAL_MOMENT.astimezone(SUMMER_TIME)], ids=["utc", "summer-time"])
+def test_real_moment_is_a_leak(column: str, moment: datetime) -> None:
+    """One real moment fails ``pseudo``, in every column and time zone, also next to shifted ones."""
+    assert judge_moment_rows("bron", ("VZ-ABCD", {column: moment}))[0] is True
+    assert judge_moment_rows("pseudo", ("VZ-ABCD", {column: moment}))[0] is False
+    mixed = {"modified_at": SHIFTED, "valid_from": SHIFTED} | {column: moment}
+    assert judge_moment_rows("pseudo", ("VZ-ABCD", mixed))[0] is False
+
+
+def test_repeated_hour_is_equal() -> None:
+    """Python calls two equal moments in different zones unequal in the hour that the clock repeats."""
+    moment = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+    rows = [("VZ-ABCD", {"modified_at": moment.astimezone(ZoneInfo("Europe/Amsterdam"))})]
+    assert scan.count_real_moments(rows, {"VZ-ABCD": frozenset({moment})}) == 1
+
+
+def test_shifted_moment_is_clean() -> None:
+    """One shifted moment in ``bron`` shows that the link or the read is wrong."""
+    assert judge_moment_rows("pseudo", ("VZ-ABCD", {"modified_at": SHIFTED, "valid_to": None}))[0] is True
+    assert judge_moment_rows("bron", ("VZ-ABCD", {"modified_at": SHIFTED}))[0] is False
+    mixed = {"modified_at": REAL_MOMENT, "valid_from": SHIFTED}
+    assert judge_moment_rows("bron", ("VZ-ABCD", mixed))[0] is False
+
+
+@pytest.mark.parametrize("run", ["bron", "pseudo"])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        (),
+        (("VZ-ZZZZ", {"modified_at": SHIFTED}),),
+        (("VZ-ABCD", {}),),
+        (("VZ-ABCD", {"valid_to": None}),),
+        (("VZ-ABCD", {"modified_at": None}),),
+        (("VZ-ABCD", {"modified_at": None, "valid_from": SHIFTED}),),
+        (("VZ-ABCD", {"modified_at": REAL_MOMENT.replace(tzinfo=None)}),),
+        (("VZ-ABCD", {"modified_at": REAL_MOMENT.date()}),),
+        (("VZ-ABCD", {"modified_at": REAL_MOMENT.isoformat()}),),
+        (("VZ-ABCD", {"modified_at": SHIFTED, "valid_from": SHIFTED.date()}),),
+        (("VZ-ABCD", {"modified_at": SHIFTED}), ("VZ-ABCD", {})),
+    ],
+    ids=[
+        "no-rows", "unlinked", "no-columns", "only-empty-end", "empty", "one-empty", "naive", "date", "text", "one-date", "one-bare",
+    ],
+)  # fmt: skip
+def test_odd_moment_always_fails(run: str, rows: tuple[places.MomentRow, ...]) -> None:
+    """A value that cannot be compared does not count as shifted, and the detail shows no value."""
+    passed, detail = judge_moment_rows(run, *rows)
+    assert passed is False
+    assert "VZ-" not in detail
+    assert "2026" not in detail
+
+
+ABSENCE_LAYERS = {"bronze": 121, "silver": 121, "quarantine": 1, "gold": 120, "ods": 120}
+
+
+def judge_layers(treat: Treat, run: str) -> dict[str, tuple[bool, str]]:
+    """Judge the absence moments of every layer of the chain."""
+    built, tables = source.build_source(), chain_of(treat)
+    real = source.source_moments(built)
+    keys = checks.pseudonyms("verzuim", list(real), fake_hmac) if run == "pseudo" else {key: key for key in real}
+    real = {keys[key]: moments for key, moments in real.items()}
+    verdicts = {}
+    for layer in LAYERS:
+        moments = places.absence_moments(frame for name, frame in tables.items() if name.startswith(f"{layer}."))
+        assert len(moments) == ABSENCE_LAYERS[layer]
+        verdicts[layer] = checks.judge_moments(places.Place(layer, "tekst", frozenset(), moments=moments), run, real)
+    return verdicts
+
+
+def test_moments_are_judged_in_every_layer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a shift of ``mutatiedatum``, each layer of ``pseudo`` fails."""
+    assert {passed for passed, _ in judge_layers(spike_ingest.keep_page, "bron").values()} == {True}
+    assert {passed for passed, _ in judge_layers(treat_with_fake_hmac, "pseudo").values()} == {True}
+    monkeypatch.setitem(treatment.TREATMENTS["verzuim"], "mutatiedatum", treatment.ColumnRule.KEEP)
+    assert {passed for passed, _ in judge_layers(treat_with_fake_hmac, "pseudo").values()} == {False}
+
+
+def test_gold_moments_have_three_columns() -> None:
+    gold = chain_of(spike_ingest.keep_page)["gold.hr_absence"]
+    assert {tuple(columns) for _, columns in places.absence_moments([gold])} == {
+        ("modified_at", "valid_from", "valid_to")
+    }
+
+
+def person_id(code: str) -> str:
+    """Return the ``personId`` that the demo makes from a code."""
+    return str(uuid.uuid5(PERSON_ID_NAMESPACE, code))
+
+
+REAL_IDS = scan.person_ids(["100042", "100043"])
+OWN_IDS = scan.person_ids(["persnr_a", "persnr_b"])
+
+
+def test_person_ids_are_those_of_the_demo() -> None:
+    assert scan.person_ids(["100042"]) == {person_id("100042")}
+
+
+@pytest.mark.parametrize(
+    ("name", "code", "bron_ok", "pseudo_ok"),
+    [
+        ("silver", "100042", True, False),
+        ("silver", "persnr_a", False, True),
+        ("silver", "999999", False, False),
+        ("catalogus", "100042", True, False),
+        ("gold", "100042", False, False),
+        ("gold", "persnr_a", True, False),
+        ("gold", "999999", True, True),
+    ],
+)
+def test_person_id_of_a_number_is_a_leak(name: str, code: str, *, bron_ok: bool, pseudo_ok: bool) -> None:
+    """A ``personId`` must occur where the chain writes one, and in ``pseudo`` only that of a pseudonym."""
+    for text in (f"rij {person_id(code)}", person_id(code).upper()):
+        place = places.Place(name, text, frozenset())
+        assert checks.judge_person_ids(place, "bron", REAL_IDS, OWN_IDS)[0] is bron_ok
+        assert checks.judge_person_ids(place, "pseudo", REAL_IDS, OWN_IDS)[0] is pseudo_ok
+
+
+def test_one_real_person_id_is_a_leak() -> None:
+    """The ids of the pseudonyms do not hide it, and the detail holds no id."""
+    place = places.Place("silver", " ".join([*OWN_IDS, person_id("100042")]), frozenset())
+    passed, detail = checks.judge_person_ids(place, "pseudo", REAL_IDS, OWN_IDS)
+    assert passed is False
+    assert person_id("100042") not in detail
+
+
+@pytest.mark.parametrize("run", ["bron", "pseudo"])
+def test_person_id_check_needs_text_and_sight(monkeypatch: pytest.MonkeyPatch, run: str) -> None:
+    """An empty place fails, and so does a search that misses a planted id."""
+    assert checks.judge_person_ids(places.Place("gold", " ", frozenset()), run, REAL_IDS, OWN_IDS)[0] is False
+    monkeypatch.setattr(checks, "count_person_ids", lambda _text, _ids: 0)
+    assert checks.judge_person_ids(places.Place("gold", "tekst", frozenset()), run, REAL_IDS, OWN_IDS)[0] is False
+
+
+def test_only_silver_holds_a_person_id() -> None:
+    """This is why the check requires one in ``silver``, and none in the other layers."""
+    ids = scan.person_ids(source.secret_values(source.build_source()).employee_ids)
+    tables = chain_of(spike_ingest.keep_page)
+    texts = {
+        layer: "\n".join(scan.frame_text(frame) for name, frame in tables.items() if name.startswith(f"{layer}."))
+        for layer in LAYERS
+    }
+    assert {layer for layer, text in texts.items() if scan.count_person_ids(text, ids)} == {"silver"}
+
+
 def test_verdict_holds_no_value() -> None:
     """The details name kinds and counts only."""
     text = scan.plant("", SECRETS)
@@ -1793,8 +2001,19 @@ def test_changed_audit_format_fails(
     assert result_lines(caplog)["audit-log"]["outcome"] == outcome
 
 
+CURSOR = {"initial_value": None, "last_value": "2026-12-02", "start_value": None, "unique_hashes": []}
+
+
+def state_with(*cursors: Mapping[str, object]) -> str:
+    """Return a dlt state with one resource per cursor."""
+    resources = {f"read_{n}": {"incremental": {"mutatiedatum": cursor}} for n, cursor in enumerate(cursors)}
+    return json.dumps({"sources": {"spike": {"resources": resources}}})
+
+
 class FakeReader:
     """The tables and the dlt state of both runs, without a database. The places are tested on their own."""
+
+    state = work_state = state_with(CURSOR)
 
     def __init__(self, _settings: object) -> None:
         """Build both runs with both loads."""
@@ -1812,16 +2031,18 @@ class FakeReader:
         return {n.removeprefix(f"{layer}."): f for n, f in self.runs[run].items() if n.startswith(f"{layer}.")}
 
     def dlt_states(self, _run: str) -> list[str]:
-        """Return an empty state."""
-        return ['{"sources": {}}']
+        """Return the planned state."""
+        return [self.state]
+
+    def workdir_states(self, _run: str) -> list[str]:
+        """Return the planned state."""
+        return [self.work_state]
 
 
-@pytest.mark.parametrize(("loads", "passed"), [([audit_line("hmac-sha256:ab")], True), ([], False)])
-def test_own_calls_do_not_prove_the_audit_log(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, loads: list[str], *, passed: bool
-) -> None:
-    """The check phase also computes HMACs, and those calls say nothing about the loads."""
-    audit = tmp_path / "audit.log"
+def run_check_phase(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, audit: Path, loads: list[str]
+) -> tuple[bool, dict[str, dict]]:
+    """Run the whole check phase offline, and return its verdict and its lines."""
     audit.write_text("".join(f"{line}\n" for line in loads))
     signer = FakeBao()
 
@@ -1842,10 +2063,62 @@ def test_own_calls_do_not_prove_the_audit_log(
     monkeypatch.setattr(checks, "PlaceReader", FakeReader)
     tokens = {"pipeline_token": "s.pipe", "kluis_token": "s.admin", "klant_token": "s.klant", "seal_accessor": "a"}
     with caplog.at_level(logging.INFO):
-        assert checks.check_runs(spike_settings(**tokens)) is passed
-    lines = result_lines(caplog)
+        verdict = checks.check_runs(spike_settings(**tokens))
+    return verdict, result_lines(caplog)
+
+
+@pytest.mark.parametrize(("loads", "passed"), [([audit_line("hmac-sha256:ab")], True), ([], False)])
+def test_own_calls_do_not_prove_the_audit_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, loads: list[str], *, passed: bool
+) -> None:
+    """The check phase also computes HMACs, and those calls say nothing about the loads."""
+    verdict, lines = run_check_phase(monkeypatch, caplog, tmp_path / "audit.log", loads)
+    assert verdict is passed
     assert lines["audit-log"]["detail"] == {"calls": len(loads), "readable_inputs": 0}
     assert [name for name, line in lines.items() if line["outcome"] == "fails"] == ([] if passed else ["audit-log"])
+
+
+@pytest.mark.parametrize(("where", "name"), [("state", "bronze"), ("work_state", "werkmap")])
+def test_check_phase_reads_both_states(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, where: str, name: str
+) -> None:
+    """A row hash in bronze or in the work directory of dlt fails the phase."""
+    monkeypatch.setattr(FakeReader, where, state_with(CURSOR | {"unique_hashes": ["5Tzb"]}))
+    verdict, lines = run_check_phase(monkeypatch, caplog, tmp_path / "audit.log", [audit_line("hmac-sha256:ab")])
+    assert verdict is False
+    assert [key for key, line in lines.items() if line["outcome"] == "fails"] == [f"pseudo-dlt-state-hashes-{name}"]
+
+
+def placed(tables: Tables, layer: str) -> places.Place:
+    """Return one layer of the chain as a place."""
+    frames = [frame for name, frame in tables.items() if name.startswith(f"{layer}.")]
+    text = "\n".join(map(scan.frame_text, frames))
+    return places.read_place(
+        layer, lambda: places.Content(text, places.absence_rows(frames), places.absence_moments(frames))
+    )
+
+
+@pytest.mark.parametrize(
+    ("leak", "failing"),
+    [(None, set()), ("moment", {"pseudo-silver-moments", "pseudo-gold-moments"}), ("id", {"pseudo-silver-personid"})],
+)
+def test_check_phase_judges_moments_and_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, leak: str | None, failing: set
+) -> None:
+    """A real ``mutatiedatum`` or ``personId`` in the treated run fails the phase."""
+    if leak == "moment":
+        monkeypatch.setitem(treatment.TREATMENTS["verzuim"], "mutatiedatum", treatment.ColumnRule.KEEP)
+
+    def read_places(reader: FakeReader, run: str) -> list[places.Place]:
+        """Return the places of two layers."""
+        silver, gold = (placed(reader.runs[run], layer) for layer in ("silver", "gold"))
+        extra = f"\n{person_id('100042')}" if (leak, run) == ("id", "pseudo") else ""
+        return [silver._replace(text=silver.text + extra), gold]
+
+    monkeypatch.setattr(FakeReader, "read_places", read_places)
+    verdict, lines = run_check_phase(monkeypatch, caplog, tmp_path / "audit.log", [audit_line("hmac-sha256:ab")])
+    assert {name for name, line in lines.items() if line["outcome"] == "fails"} == failing
+    assert verdict is (not failing)
 
 
 def test_workdir_reads_every_file_type(tmp_path: Path) -> None:
@@ -1854,7 +2127,7 @@ def test_workdir_reads_every_file_type(tmp_path: Path) -> None:
     pl.DataFrame({"reden": ["Rezqomifa"]}).write_parquet(tmp_path / "loaded" / "rows.parquet", compression="zstd")
     (tmp_path / "rows.jsonl.gz").write_bytes(gzip.compress(b"persoon 100042"))
     (tmp_path / "trace.pickle").write_bytes(b"\x80\x04\xffVexobadolu\x00")
-    text, _ = places.workdir_content(tmp_path)
+    text = places.workdir_content(tmp_path).text
     assert scan.find_values(text, SECRETS) == {"reden": 1, "persnr": 1, "naam": 1}
 
 
@@ -1864,8 +2137,15 @@ def test_workdir_gives_the_absence_rows(tmp_path: Path) -> None:
     pl.DataFrame(absence | {"einddatum": [date(2026, 5, 8)]}).write_parquet(tmp_path / "1.parquet")
     pl.DataFrame(absence).write_parquet(tmp_path / "2.parquet")
     pl.DataFrame({"employee_id": ["100042"]}).write_parquet(tmp_path / "3.parquet")
-    _, rows = places.workdir_content(tmp_path)
+    rows = places.workdir_content(tmp_path).absences
     assert rows == (("VZ-ABCD", date(2026, 5, 4), date(2026, 5, 8)), ("VZ-ABCD", date(2026, 5, 4), None))
+
+
+def test_workdir_gives_the_moments(tmp_path: Path) -> None:
+    pl.DataFrame(
+        {"verzuim_id": ["VZ-ABCD"], "startdatum": [date(2026, 5, 4)], "mutatiedatum": [REAL_MOMENT]}
+    ).write_parquet(tmp_path / "1.parquet")
+    assert places.workdir_content(tmp_path).moments == (("VZ-ABCD", {"mutatiedatum": REAL_MOMENT}),)
 
 
 def test_every_table_with_absences_counts() -> None:
@@ -1876,12 +2156,12 @@ def test_every_table_with_absences_counts() -> None:
         for layer in LAYERS
     }
     found = {layer: len(places.absence_rows(frames.values())) for layer, frames in layers.items()}
-    assert found == {"bronze": 121, "silver": 121, "quarantine": 1, "gold": 120, "ods": 120}
+    assert found == ABSENCE_LAYERS
 
 
 def test_api_dates_become_dates() -> None:
     """The API gives text, which never equals a date."""
-    text, rows = places.api_content(api_of(spike_ingest.keep_page))
+    text, rows, _ = places.api_content(api_of(spike_ingest.keep_page))
     real = source.secret_values(source.build_source()).absences
     assert len(rows) == 120
     assert {key: (start, end) for key, start, end in rows}.items() <= real.items()
@@ -1901,9 +2181,9 @@ def test_one_empty_log_empties_the_place(tmp_path: Path, blank: str) -> None:
     paths = [tmp_path / name for name in ("openbao.log", "audit.log")]
     for path in paths:
         path.write_text("regel")
-    assert places.logs_content(*paths) == ("regel\nregel", ())
+    assert places.logs_content(*paths) == places.Content("regel\nregel")
     (tmp_path / blank).write_text("\n")
-    assert places.logs_content(*paths) == ("", ())
+    assert places.logs_content(*paths) == places.Content("")
 
 
 def test_last_state_is_the_newest(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1918,16 +2198,16 @@ def test_last_state_is_the_newest(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_unreadable_place_has_no_text() -> None:
     """A failed read gives an empty place, which always fails, and logs no source value."""
 
-    def broken() -> tuple[str, tuple[places.AbsenceRow, ...]]:
+    def broken() -> places.Content:
         message = "row 100042"
         raise OSError(message)
 
     place = places.read_place("gold", broken)
-    assert place == places.Place("gold", "", frozenset(ALL_KINDS), absences=())
+    assert place == places.Place("gold", "", frozenset(ALL_KINDS), absences=(), moments=())
 
 
 def test_unreadable_place_logs_no_value(caplog: pytest.LogCaptureFixture) -> None:
-    def broken() -> tuple[str, tuple[places.AbsenceRow, ...]]:
+    def broken() -> places.Content:
         message = "row 100042"
         raise ValueError(message)
 
@@ -1947,9 +2227,10 @@ def test_unreadable_place_logs_no_value(caplog: pytest.LogCaptureFixture) -> Non
     ],
 )
 def test_places_expect_the_agreed_kinds(name: str, expected: set[str], *, dated: bool) -> None:
-    place = places.read_place(name, lambda: ("tekst", ()))
+    place = places.read_place(name, lambda: places.Content("tekst"))
     assert place.expect_in_bron == expected
     assert (place.absences is not None) is dated
+    assert (place.moments is not None) is (dated and name != "api")
 
 
 def test_pseudonym_map_uses_the_treatment() -> None:
@@ -2041,6 +2322,28 @@ def test_every_absence_keeps_its_duration() -> None:
     assert checks.check_durations(bron, pseudo, fake_hmac)
     assert not checks.check_durations(bron, longer, fake_hmac)
     assert not checks.check_durations(bron, pseudo[1:], fake_hmac)
+
+
+@pytest.mark.parametrize(
+    ("states", "passed"),
+    [
+        ([state_with(CURSOR)], True),
+        ([state_with(), state_with(CURSOR)], True),
+        ([state_with(CURSOR, CURSOR | {"unique_hashes": ["5Tzb"]})], False),
+        ([state_with(CURSOR | {"unique_hashes": ["5Tzb"]}), state_with(CURSOR)], False),
+        ([state_with({name: value for name, value in CURSOR.items() if name != "unique_hashes"})], False),
+        ([state_with(CURSOR | {"row_hashes": ["5Tzb"]})], False),
+        (["geen json"], False),
+        ([state_with()], False),
+        ([], False),
+    ],
+    ids=["clean", "first-is-empty", "hash", "older-hash", "no-field", "new-field", "no-json", "no-cursor", "no-state"],
+)
+def test_row_hash_in_a_state_fails(states: list[str], *, passed: bool) -> None:
+    """A state in another format does not count as clean."""
+    verdict, detail = checks.judge_states(states)
+    assert verdict is passed
+    assert "5Tzb" not in detail
 
 
 def test_state_shows_only_its_keys() -> None:
@@ -2412,6 +2715,43 @@ def test_run_returns_the_failure() -> None:
     phases = [line.strip() for line in later.splitlines() if line.strip().startswith("run ")]
     assert phases
     assert [line for line in phases if not line.endswith("|| rc=1")] == []
+
+
+def run_function(name: str, log_dir: Path) -> subprocess.CompletedProcess[str]:
+    """Run one shell function of the recipe, with a phase that writes to stdout and to stderr and then fails."""
+    functions = [line.strip() for line in recipe("spike-openbao-run").splitlines() if re.match(r"\s*run\w*\(\) ", line)]
+    script = [
+        "set -euo pipefail",
+        "phase() { echo naar-stdout; echo naar-stderr >&2; return 3; }",
+        "compose=(phase)",
+        f"logs={log_dir}",
+        *functions,
+        f"{name} check check",
+    ]
+    return subprocess.run(["bash", "-c", "\n".join(script)], capture_output=True, text=True, check=False)  # noqa: S603, S607 - fixed script
+
+
+def test_log_holds_both_streams(tmp_path: Path) -> None:
+    """A library can print a source value to stdout, and then ``scan-logs`` must see it."""
+    done = run_function("run", tmp_path)
+    assert (done.returncode, done.stdout) == (3, "")
+    for text in (done.stderr, (tmp_path / "check.log").read_text()):
+        assert sorted(text.split()) == ["naar-stderr", "naar-stdout"]
+
+
+def test_log_holds_no_new_secret(tmp_path: Path) -> None:
+    """The stdout of an init phase is a secret, so it goes only to the file."""
+    done = run_function("run_init", tmp_path)
+    assert (done.returncode, done.stdout) == (3, "naar-stdout\n")
+    assert done.stderr == (tmp_path / "check.log").read_text() == "naar-stderr\n"
+
+
+def test_only_init_phases_keep_stdout_apart() -> None:
+    lines = [line.strip() for line in recipe("spike-openbao-run").splitlines()]
+    phases = [line for line in lines if re.match(r"run\w* ", line)]
+    init = [line for line in phases if line.startswith("run_init ")]
+    assert init == ['run_init setup init-klant >> "$secrets"', 'run_init setup init-kluis >> "$secrets"']
+    assert [line for line in phases if ("init-" in line or ">>" in line) and line not in init] == []
 
 
 def test_run_uses_every_byok_case() -> None:

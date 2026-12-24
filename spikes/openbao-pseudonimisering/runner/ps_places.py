@@ -8,7 +8,7 @@ import logging
 import zlib
 from collections.abc import Callable, Iterable
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 from threading import BoundedSemaphore
@@ -37,7 +37,8 @@ from srdp.io.ducklake import create_connection
 logger = logging.getLogger(__name__)
 
 type AbsenceRow = tuple[str, date, date | None]
-type Content = tuple[str, tuple[AbsenceRow, ...]]
+# The key of an absence, and its moments by column.
+type MomentRow = tuple[str, dict[str, datetime | None]]
 
 LAKE_LAYERS = (BRONZE_DATASET, SILVER_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA)
 LOG_DIR = Path("/logs")
@@ -46,24 +47,39 @@ AUDIT_LOG = Path("/audit/audit.log")
 _API_PATHS = ("/persons", "/absences")
 # The absence columns of the source, and of the tables from silver on.
 _ABSENCE_COLUMNS = (("verzuim_id", "startdatum", "einddatum"), ("absence_id", "start_date", "end_date"))
-_DATA_PLACES = (*LAKE_LAYERS, "ods", "api", "dlt-werkmap")
+# The columns that hold the moment of a change. In a later layer they come from ``mutatiedatum``.
+_MOMENT_COLUMNS = ("mutatiedatum", "modified_at", "valid_from", "valid_to")
+_MOMENT_PLACES = (*LAKE_LAYERS, "ods", "dlt-werkmap")
+_DATA_PLACES = (*_MOMENT_PLACES, "api")
+# Only silver has a column with a ``personId``. The catalog keeps the lowest and the highest one.
+PERSON_ID_PLACES = frozenset({SILVER_SCHEMA, "catalogus"})
 # The catalog holds the lowest and the highest value of a column, and few whole rows.
 _EXPECTED_IN_BRON = {**dict.fromkeys(_DATA_PLACES, KINDS), "catalogus": frozenset({"naam"})}
 _LIBRARY_ERRORS = (duckdb.Error, psycopg2.Error, httpx.HTTPError, pl.exceptions.PolarsError)
 _READ_ERRORS = (OSError, ValueError, LookupError, EOFError, zlib.error, *_LIBRARY_ERRORS)
 
 
+class Content(NamedTuple):
+    """What one place holds: its text, and the dates and the moments of its absences."""
+
+    text: str
+    absences: tuple[AbsenceRow, ...] = ()
+    moments: tuple[MomentRow, ...] = ()
+
+
 class Place(NamedTuple):
     """The content of one place.
 
     ``expect_in_bron`` holds the kinds that the scan must find in the run without treatment.
-    ``absences`` is None if the place has no absence rows of its own.
+    ``absences`` is None if the place has no absence rows of its own, and ``moments`` is None
+    if those rows hold no moment of a change.
     """
 
     name: str
     text: str
     expect_in_bron: frozenset[str]
     absences: tuple[AbsenceRow, ...] | None = None
+    moments: tuple[MomentRow, ...] | None = None
 
 
 class _PostgresTable(NamedTuple):
@@ -76,18 +92,24 @@ def read_place(name: str, read: Callable[[], Content]) -> Place:
 
     Args:
         name: Name of the place.
-        read: Returns the text and the absence rows.
+        read: Returns the content.
 
     Returns:
         The place, with the kinds that it must hold in the run without treatment.
     """
     try:
-        text, absences = read()
+        content = read()
     except _READ_ERRORS as err:
         # The message can hold a source value.
         logger.error("Cannot read %s: %s", name, type(err).__name__)  # noqa: TRY400
-        text, absences = "", ()
-    return Place(name, text, _EXPECTED_IN_BRON.get(name, frozenset()), absences if name in _DATA_PLACES else None)
+        content = Content("")
+    return Place(
+        name,
+        content.text,
+        _EXPECTED_IN_BRON.get(name, frozenset()),
+        content.absences if name in _DATA_PLACES else None,
+        content.moments if name in _MOMENT_PLACES else None,
+    )
 
 
 def absence_rows(frames: Iterable[pl.DataFrame]) -> tuple[AbsenceRow, ...]:
@@ -102,6 +124,22 @@ def absence_rows(frames: Iterable[pl.DataFrame]) -> tuple[AbsenceRow, ...]:
     return tuple(rows)
 
 
+def absence_moments(frames: Iterable[pl.DataFrame]) -> tuple[MomentRow, ...]:
+    """Return the key and the moments of each absence, from the frames that hold absences."""
+    rows: list[MomentRow] = []
+    for frame in frames:
+        columns = [column for column in _MOMENT_COLUMNS if column in frame.columns]
+        for key, *_ in _ABSENCE_COLUMNS:
+            if key in frame.columns:
+                rows += [(row[key], {column: row[column] for column in columns}) for row in frame.to_dicts()]
+    return tuple(rows)
+
+
+def workdir_states(root: Path) -> list[str]:
+    """Return the dlt states that are files below ``root``."""
+    return [path.read_text() for path in sorted(root.rglob("state.json"))]
+
+
 def workdir_content(root: Path) -> Content:
     """Read all files below ``root``: Parquet as a table, ``.gz`` unpacked, and any other file as bytes."""
     texts: list[str] = []
@@ -113,13 +151,14 @@ def workdir_content(root: Path) -> Content:
             texts.append(to_text(gzip.decompress(path.read_bytes())))
         else:
             texts.append(to_text(path.read_bytes()))
-    return "\n".join([*texts, *map(frame_text, frames)]), absence_rows(frames)
+    text = "\n".join([*texts, *map(frame_text, frames)])
+    return Content(text, absence_rows(frames), absence_moments(frames))
 
 
 def logs_content(*paths: Path) -> Content:
     """Return the text of the log files, or no text if one of them is empty."""
     texts = [path.read_text(errors="replace") for path in paths]
-    return "\n".join(texts) if all(text.strip() for text in texts) else "", ()
+    return Content("\n".join(texts) if all(text.strip() for text in texts) else "")
 
 
 def api_content(app: FastAPI) -> Content:
@@ -138,7 +177,7 @@ def api_content(app: FastAPI) -> Content:
         )
         for item in items
     )
-    return "\n".join(body for pages in bodies.values() for body in pages), rows
+    return Content("\n".join(body for pages in bodies.values() for body in pages), rows)
 
 
 class PlaceReader:
@@ -159,7 +198,7 @@ class PlaceReader:
             "api": partial(self._api_content, run),
             "catalogus": partial(self._catalog_content, run),
             "dlt-werkmap": partial(workdir_content, run_paths(run).workdir),
-            "dlt-toestand": lambda: ("\n".join(self.dlt_states(run)), ()),
+            "dlt-toestand": lambda: Content("\n".join(self.dlt_states(run))),
             "runner-log": partial(logs_content, LOG_DIR / f"{run}.log"),
             "openbao-log": partial(logs_content, OPENBAO_LOG, AUDIT_LOG),
         }
@@ -183,13 +222,17 @@ class PlaceReader:
         states = self.tables(run, BRONZE_DATASET)["_dlt_pipeline_state"].sort("version")
         return [decode_state(state) for state in states["state"]]
 
+    def workdir_states(self, run: str) -> list[str]:
+        """Return the states that dlt keeps in its work directory."""
+        return workdir_states(run_paths(run).workdir)
+
     def _layer_content(self, run: str, layer: str) -> Content:
         frames = self.tables(run, layer).values()
-        return "\n".join(map(frame_text, frames)), absence_rows(frames)
+        return Content("\n".join(map(frame_text, frames)), absence_rows(frames), absence_moments(frames))
 
     def _catalog_content(self, run: str) -> Content:
         tables = _postgres_tables(self._settings.catalog(run))
-        return to_text([[name, table.columns, table.rows] for name, table in tables.items()]), ()
+        return Content(to_text([[name, table.columns, table.rows] for name, table in tables.items()]))
 
     def _api_content(self, run: str) -> Content:
         pool = open_pool(self._settings.ods(run))

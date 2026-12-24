@@ -50,7 +50,6 @@ class SpikeSettings(BaseSettings):
     seal_token: Secret[str] | None = None
     seal_accessor: Secret[str] | None = None
     kluis_token: Secret[str] | None = None
-    kluis_recovery_key: Secret[str] | None = None
     pipeline_token: Secret[str] | None = None
 
     def required(self, name: str) -> str:

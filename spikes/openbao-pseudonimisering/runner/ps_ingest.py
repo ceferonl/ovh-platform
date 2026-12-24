@@ -22,6 +22,8 @@ type ReadPages = Callable[[str, datetime | None], Iterator[Rows]]
 type TreatPage = Callable[[str, Rows], Rows]
 
 PAGE_ROWS = 1000
+# With the default "closed", dlt stores a hash without a key of each source row on the newest moment.
+CURSOR_RANGE = "open"
 
 
 def postgres_pages(dsn: str) -> ReadPages:
@@ -69,7 +71,7 @@ def make_resource(table: str, read: ReadPages, treat: TreatPage) -> DltResource:
 
     @dlt.resource(name=f"read_{table}", selected=False)
     def pages(
-        cursor: dlt.sources.incremental[datetime] = dlt.sources.incremental(CURSOR_COLUMN),  # noqa: B008
+        cursor: dlt.sources.incremental[datetime] = dlt.sources.incremental(CURSOR_COLUMN, range_start=CURSOR_RANGE),  # noqa: B008
     ) -> Iterator[Rows]:
         """Yield the pages of source rows after the last loaded ``mutatiedatum``."""
         yield from read(table, cursor.last_value)
