@@ -330,7 +330,7 @@ Een branch die daarna nog openstaat, wordt bijgewerkt met `git merge origin/main
 
 | Issue | Inhoud | Wanneer |
 |---|---|---|
-| Live namen op OVHcloud | Tofu-resourcenamen, state-bucket, `pad-c/` en de state-key, de Flux-URL, de GitHub Apps en Entra | Op een rustig moment, met een state-migratie en een nieuwe uitrol |
+| Live namen op OVHcloud | Tofu-resourcenamen, state-bucket, `pad-c/` en de state-key, de Flux-URL en `deploy/gitops/` | Op een rustig moment, met een state-migratie en een nieuwe uitrol |
 | GitHub Apps en Entra-app | `srdp-hhs-agent`, `srdp-hhs-atlantis-*`, `srdp-hhs-demo-zitadel`, de namen van hun sleutelbestanden en de verwijzingen in docs en scripts | Na stap A |
 | Hostnamen | `<env>.hhs.<zone>` en andere URL's met `hhs` | Samen met of na het infra-issue |
 | HR-project opsplitsen | Generieke modules uit `projects/hr` naar `src/srdp/`, en de OEAPI-API uit het HR-project | Na stap B |
