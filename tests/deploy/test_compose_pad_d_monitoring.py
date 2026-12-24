@@ -153,13 +153,6 @@ def test_dashboard_shows_uc3_dead_letters() -> None:
     assert "rate(" not in expr
 
 
-def test_dashboard_panel_ids_unique() -> None:
-    """Every panel of the dashboard has its own id."""
-    dashboard = json.loads(DASHBOARD.read_text())
-    ids = [panel["id"] for panel in dashboard["panels"]]
-    assert len(ids) == len(set(ids))
-
-
 def test_grafana_datasource_is_prometheus() -> None:
     """The default datasource is the internal Prometheus."""
     (source,) = yaml.safe_load(DATASOURCE.read_text())["datasources"]

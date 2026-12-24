@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check the monitoring Compose profile: Prometheus, Loki, Alloy, Grafana and the two exporters."""
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ TRAEFIK_STATIC = CONFIG_DIR / "traefik" / "traefik.yml"
 JUSTFILE = REPO_ROOT / "Justfile"
 ROUTING_FILE = "monitoring.yml"
 DASHBOARD_PROVIDER = CONFIG_DIR / "grafana" / "provisioning" / "dashboards" / "dashboards.yml"
+DASHBOARD_DIR = CONFIG_DIR / "grafana" / "dashboards"
 DASHBOARD_MOUNT = "../../config/grafana/dashboards:/var/lib/grafana/dashboards:ro"
 DIGEST = re.compile(r"^dhi\.io/[a-z0-9-]+:[0-9.]+@sha256:[0-9a-f]{64}$")
 SOCKET = "/var/run/docker.sock"
@@ -280,3 +282,58 @@ def test_monitoring_networks(services: dict[str, Any]) -> None:
         "node-exporter": {"monitoring"},
         "postgres-exporter": {"monitoring", "db"},
     }
+
+
+def dashboard_panels(name: str) -> dict[str, str]:
+    """Map each panel title of a dashboard file to the joined expressions of its targets."""
+    dashboard = json.loads((DASHBOARD_DIR / name).read_text())
+    return {p["title"]: " ".join(t["expr"] for t in p["targets"]) for p in dashboard["panels"]}
+
+
+def test_dashboard_provider_is_srdp() -> None:
+    """The dashboard provider is named srdp, because the folder holds more than Pad D."""
+    assert yaml.safe_load(DASHBOARD_PROVIDER.read_text())["providers"][0]["name"] == "srdp"
+
+
+def test_platform_dashboard_panels() -> None:
+    """The platform dashboard shows targets, Traefik, Postgres, Zitadel and the host."""
+    assert json.loads((DASHBOARD_DIR / "platform.json").read_text())["uid"] == "srdp-platform"
+    exprs = dashboard_panels("platform.json")
+    expected = {
+        "Scrape targets up": "up",
+        "Traefik requests per service": "traefik_service_requests_total",
+        "Postgres connections": "pg_stat_database_numbackends",
+        "Zitadel memory": "go_memstats_alloc_bytes",
+        "Host CPU": "node_cpu_seconds_total",
+        "Host memory available": "node_memory_MemAvailable_bytes",
+        "Host disk free": "node_filesystem_avail_bytes",
+    }
+    assert set(exprs) >= set(expected)
+    for title, metric in expected.items():
+        assert metric in exprs[title], title
+    assert 'job="zitadel"' in exprs["Zitadel memory"]
+
+
+def test_platform_rates_use_rate_interval() -> None:
+    """Every rate over a counter in the platform dashboard uses $__rate_interval."""
+    for title, expr in dashboard_panels("platform.json").items():
+        if "rate(" in expr:
+            assert "$__rate_interval" in expr, title
+
+
+def test_logs_dashboard_per_container() -> None:
+    """The logs dashboard filters a Loki log panel on the container variable."""
+    dashboard = json.loads((DASHBOARD_DIR / "logs.json").read_text())
+    assert dashboard["uid"] == "srdp-logs"
+    variables = {v["name"]: v for v in dashboard["templating"]["list"]}
+    assert variables["container"]["datasource"]["uid"] == "loki"
+    logs = [p for p in dashboard["panels"] if p["type"] == "logs"]
+    assert logs
+    assert all('container=~"$container"' in t["expr"] for p in logs for t in p["targets"])
+
+
+@pytest.mark.parametrize("path", sorted(DASHBOARD_DIR.glob("*.json")), ids=lambda p: p.name)
+def test_dashboard_panel_ids_unique(path: Path) -> None:
+    """Every panel of a dashboard file has its own id."""
+    ids = [panel["id"] for panel in json.loads(path.read_text())["panels"]]
+    assert len(ids) == len(set(ids))
