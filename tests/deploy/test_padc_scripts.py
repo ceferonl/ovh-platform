@@ -694,6 +694,15 @@ def test_split_routes_each_key(tmp_path: Path, key: str, prefix: str) -> None:
     assert (line in split_lines(out, "apply")) == (key in APPLY_ONLY or shared)
 
 
+def test_split_skips_integration_okms(tmp_path: Path) -> None:
+    """The OKMS keys of the integration domain go to neither output file."""
+    text = f"{BOTH_OVH}INTEGRATION_OKMS_ID=okms-x\nINTEGRATION_OKMS_REST_ENDPOINT=https://okms.example\n"
+    result, out = split(tmp_path, text)
+    assert result.returncode == 0, result.stderr
+    assert split_lines(out, "plan") == ["OVH_PLAN_CLIENT_ID=a"]
+    assert split_lines(out, "apply") == ["OVH_APPLY_CLIENT_ID=b"]
+
+
 def test_split_skips_blank_and_comment(tmp_path: Path) -> None:
     """An empty line, a comment and a line of spaces go to neither file."""
     result, out = split(tmp_path, f"{BOTH_OVH}\n# x\n   \n")
