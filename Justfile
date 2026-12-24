@@ -1062,6 +1062,90 @@ spike-access-run part: _spike-access-secret
 spike-access-down:
 	{{_spike_cube_docker}}; cd spikes/storage-access && STORAGE_ACCESS_SPIKE_PG_PASSWORD=unused STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=unused docker compose --profile run down -v --remove-orphans
 
+# ─── Spike DuckLake on S3 (#368, separate Compose project) ───────────────────
+
+# Secret file of the spike: the keys of the bucket recipe and the Postgres password of the Compose project.
+spike_ducklake_secrets := home_directory() / ".config" / "srdp-hhs" / "ducklake-s3-spike.secrets"
+
+# Spike #368: create the bucket and one S3 user in srdp-hhs-dev and write their keys to the spike secret file.
+spike-ducklake-bucket:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	secrets="$cfg/ducklake-s3-spike.secrets"
+	cd deploy/opentofu/ovhcloud/ducklake-s3-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-ducklake-s3-spike.tfstate"
+	tofu apply -auto-approve -input=false | sed -E 's/[0-9a-f]{32}/<key>/g'
+	put DUCKLAKE_S3_SPIKE_S3_BUCKET "$(tofu output -raw bucket)"
+	put DUCKLAKE_S3_SPIKE_S3_ENDPOINT "$(tofu output -raw s3_endpoint)"
+	put DUCKLAKE_S3_SPIKE_S3_REGION "$(tofu output -raw s3_region)"
+	put DUCKLAKE_S3_SPIKE_ACCESS_KEY_ID "$(tofu output -raw access_key_id)"
+	put DUCKLAKE_S3_SPIKE_SECRET_ACCESS_KEY "$(tofu output -raw secret_access_key)"
+	echo "keys written to $secrets"
+
+# Add the Postgres password to the spike secret file when its line is missing.
+_spike-ducklake-secret:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f={{quote(spike_ducklake_secrets)}}
+	mkdir -p "$(dirname "$f")"
+	touch "$f"
+	chmod 600 "$f"
+	# A last line without a newline would merge with the appended line.
+	if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
+	grep -q '^DUCKLAKE_S3_SPIKE_PG_PASSWORD=' "$f" || printf 'DUCKLAKE_S3_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> "$f"
+
+# Spike #368: run one part of spike.py: maintenance, concurrency, multipart, multipart-check, restore, clients or clean. Logs a RESULT line per case.
+spike-ducklake-run part: _spike-ducklake-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	part={{quote(part)}}
+	case "$part" in
+	  maintenance|concurrency|multipart|multipart-check|restore|clients|clean) ;;
+	  *) echo "part must be maintenance, concurrency, multipart, multipart-check, restore, clients or clean" >&2; exit 2 ;;
+	esac
+	compose=(docker compose --env-file {{quote(spike_ducklake_secrets)}})
+	cd spikes/ducklake-s3
+	# multipart-check only reads S3 and keeps the volumes of the earlier run.
+	if [ "$part" != multipart-check ]; then
+	  "${compose[@]}" --profile run down -v --remove-orphans
+	fi
+	"${compose[@]}" up -d --wait
+	"${compose[@]}" --profile run run --rm -T runner "$part"
+
+# Spike #368: create the bucket, then run maintenance, concurrency, multipart, restore and clients from empty volumes.
+spike-ducklake:
+	just spike-ducklake-bucket
+	just spike-ducklake-run maintenance
+	just spike-ducklake-run concurrency
+	just spike-ducklake-run multipart
+	just spike-ducklake-run restore
+	just spike-ducklake-run clients
+
+# Spike #368: empty the bucket, destroy everything of the root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The Postgres password stays.
+spike-ducklake-destroy:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	secrets="$cfg/ducklake-s3-spike.secrets"
+	# A failed first apply leaves no bucket line behind, and destroy must still clean up.
+	if [ -n "$(get DUCKLAKE_S3_SPIKE_S3_BUCKET)" ]; then
+	  just spike-ducklake-run clean
+	else
+	  echo "no bucket in $secrets, clean skipped" >&2
+	fi
+	cd deploy/opentofu/ovhcloud/ducklake-s3-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-ducklake-s3-spike.tfstate"
+	tofu destroy -auto-approve -input=false | sed -E 's/[0-9a-f]{32}/<key>/g'
+	left=$(tofu state list)
+	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
+	[ ! -f "$secrets" ] || sed -i -e '/^DUCKLAKE_S3_SPIKE_S3_/d' -e '/^DUCKLAKE_S3_SPIKE_\(ACCESS_KEY_ID\|SECRET_ACCESS_KEY\)=/d' "$secrets"
+	echo "destroyed, state is empty"
+
+# Stop the DuckLake S3 spike stack and remove its volumes. The secret file and the bucket stay.
+spike-ducklake-down:
+	{{_spike_cube_docker}}; cd spikes/ducklake-s3 && DUCKLAKE_S3_SPIKE_PG_PASSWORD=unused docker compose --profile run down -v --remove-orphans
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
