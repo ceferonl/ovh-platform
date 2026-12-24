@@ -129,17 +129,19 @@ zitadel-db:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 60
-  primary:
-    extendedConfiguration: *postgres-fips-tls-groups
     # Bitnami's default resourcesPreset ("nano", 192Mi limit) gets the
     # primary OOMKilled once four databases and their clients connect.
-    resources:
+    # The primary and the replica use these resources.
+    resources: &postgres-resources
       requests:
         cpu: 100m
         memory: 320Mi
       limits:
         cpu: "2"
         memory: 1Gi
+  primary:
+    extendedConfiguration: *postgres-fips-tls-groups
+    resources: *postgres-resources
     persistence:
       enabled: true
       size: 4Gi
@@ -157,6 +159,13 @@ zitadel-db:
     enabled: true
     cronjob:
       schedule: "0 2 * * *"
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: 150m
+          memory: 192Mi
       storage:
         size: 8Gi
         resourcePolicy: "keep"

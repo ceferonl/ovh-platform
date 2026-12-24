@@ -40,7 +40,7 @@ PADC_SCALARS = (
     "global.domain=dev.hhs.example.test",
 )
 CHART_VALUES_NAME = "srdp-chart-values"
-WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"})
+WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "ReplicaSet"})
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
 
@@ -2869,9 +2869,9 @@ def test_every_container_has_resources(case: str) -> None:
 
 
 def is_wait(container: Manifest) -> bool:
-    """Tell whether an init container only waits for another service."""
+    """Tell whether an init container retries until another service answers."""
     name = container["name"]
-    return name.startswith(("wait-for-", "init-user-deployment-")) or name == "check-db-ready"
+    return name.startswith(("wait-for-", "init-user-deployment-")) or name in {"check-db-ready", "template-sql"}
 
 
 @pytest.mark.parametrize("case", RESOURCE_RENDERS)
@@ -2897,18 +2897,32 @@ def test_missing_resources_names_the_gap() -> None:
     assert missing_resources({}) == ["requests.cpu", "requests.memory", "limits.cpu", "limits.memory"]
 
 
-def api_resources(*set_values: str) -> Manifest:
-    """Return the resources of the api container in a default render."""
-    deployment = find(render("values.yaml", set_values=set_values), "Deployment", "api")
-    [api] = deployment["spec"]["template"]["spec"]["containers"]
-    return api["resources"]
+OVERRIDE_TARGETS = {
+    "api": ("api.resources", "Deployment", "api", "api"),
+    "replica": ("zitadel-db.readReplicas.resources", "StatefulSet", "db-postgresql-read", "postgresql"),
+    "backup": (
+        "zitadel-db.backup.cronjob.resources",
+        "CronJob",
+        "db-postgresql-primary-pgdumpall",
+        "db-postgresql-primary-pgdumpall",
+    ),
+}
 
 
-def test_one_limit_can_be_overridden() -> None:
-    """An environment changes one limit and keeps the other defaults."""
-    default = api_resources()
+@pytest.mark.parametrize("target", OVERRIDE_TARGETS)
+def test_one_limit_can_be_overridden(target: str) -> None:
+    """An environment changes one memory limit and keeps the other three values."""
+    key, kind, workload, container = OVERRIDE_TARGETS[target]
+
+    def resources(*set_values: str) -> Manifest:
+        manifests = render("values.yaml", set_values=("zitadel-db.architecture=replication", *set_values))
+        [(_, spec)] = workload_pod_specs([find(manifests, kind, workload)])
+        [match] = [c for c in spec["containers"] if c["name"] == container]
+        return match["resources"]
+
+    default = resources()
     expected = {**default, "limits": {**default["limits"], "memory": "2Gi"}}
-    assert api_resources("api.resources.limits.memory=2Gi") == expected
+    assert resources(f"{key}.limits.memory=2Gi") == expected
 
 
 def run_contexts(manifests: list[Manifest]) -> list[tuple[str, Manifest]]:
@@ -2962,13 +2976,13 @@ def memory_mib(quantity: str) -> int:
     raise ValueError(message)
 
 
-# Half of the two b3-8 nodes of dev (4 vCPU, 16 GB), so a rollout and three runs still fit.
-DEV_CPU_MILLIS = 2000
-DEV_MEMORY_MIB = 7000
+# Twice these requests (a rollout) plus three runs of 250m and 512Mi fit on the two b3-8 nodes of dev (4 vCPU, 16 GB).
+DEV_CPU_MILLIS = 1500
+DEV_MEMORY_MIB = 5000
 
 
 def test_padc_requests_fit_dev(padc: list[Manifest]) -> None:
-    """The requests of the Deployments on dev stay below half of its nodes."""
+    """The requests of the Deployments on dev leave room on its nodes for a rollout and three runs."""
     main = [
         c["resources"]["requests"]
         for m in padc
