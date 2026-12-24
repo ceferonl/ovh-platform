@@ -187,7 +187,9 @@ class Snapshot(BaseModel):
     buckets: tuple[str, ...]
 
 
-class _Cluster(_Answer):
+class Cluster(_Answer):
+    """One MKS cluster."""
+
     id: str
     name: str
     region: str
@@ -222,6 +224,26 @@ def read_networks(api: Api, project: str) -> tuple[Network, ...]:
     return tuple(Network(id=item.id, name=item.name, vlan=item.vlanId) for item in networks)
 
 
+def _read_cluster(api: Api, project: str, cluster_id: str) -> Cluster | None:
+    """Return one cluster, or None when its GET answers 404."""
+    try:
+        return _get(api, f"/v1/cloud/project/{project}/kube/{cluster_id}", Cluster)
+    except OvhError as err:
+        if err.status != NOT_FOUND:
+            raise
+        return None
+
+
+def read_clusters(api: Api, project: str) -> tuple[Cluster, ...]:
+    """Return the clusters of a project, without a listed one whose GET answers 404.
+
+    Raises:
+        OvhError: A read fails.
+    """
+    found = [_read_cluster(api, project, item) for item in _get(api, f"/v1/cloud/project/{project}/kube", list[str])]
+    return tuple(cluster for cluster in found if cluster)
+
+
 def read_snapshot(api: Api, project: str) -> Snapshot:
     """Return the clusters, private networks, users and buckets of a project.
 
@@ -231,15 +253,7 @@ def read_snapshot(api: Api, project: str) -> Snapshot:
         OvhError: A read fails.
     """
     cloud = f"/v1/cloud/project/{project}"
-    clusters: dict[str, str] = {}
-    for cluster_id in _get(api, f"{cloud}/kube", list[str]):
-        try:
-            cluster = _get(api, f"{cloud}/kube/{cluster_id}", _Cluster)
-        except OvhError as err:
-            if err.status != NOT_FOUND:
-                raise
-            continue
-        clusters[cluster.id] = f"{cluster.name} {cluster.region} {cluster.status}"
+    clusters = {item.id: f"{item.name} {item.region} {item.status}" for item in read_clusters(api, project)}
     networks = read_networks(api, project)
     users = _get(api, f"{cloud}/user", list[_User])
     buckets = _get(api, f"/v2/publicCloud/project/{project}/storage/object/bucket", list[_Bucket])
@@ -565,6 +579,24 @@ def require_test_cluster(cluster_id: str, state: RunState) -> None:
     if cluster_id not in state.cluster_ids:
         msg = f"refuse: cluster {cluster_id} is not a cluster of this run"
         raise OvhError(msg)
+
+
+def delete_cluster(api: Api, project: str, cluster_id: str, state: RunState) -> bool:
+    """Ask for the deletion of a cluster of the run, unless it is under way.
+
+    Returns:
+        True when the cluster is gone.
+
+    Raises:
+        OvhError: The cluster is not of this run, or the read or the delete fails.
+    """
+    require_test_cluster(cluster_id, state)
+    cluster = _read_cluster(api, project, cluster_id)
+    if cluster and cluster.status != "DELETING":
+        failures = _delete(api, f"/v1/cloud/project/{project}/kube/{cluster_id}")
+        if failures:
+            raise OvhError(failures[0])
+    return cluster is None
 
 
 def dev_vlans(before: Snapshot, dev_networks: Sequence[Network]) -> frozenset[int]:

@@ -16,6 +16,11 @@ MASK = "***"
 AMBIENT_PREFIXES = ("OVH_", "AWS_", "TF_VAR_")
 AMBIENT_NAMES = frozenset({"KUBECONFIG"})
 ERROR_LINES = 40
+IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
+_GROUP = "[0-9A-Fa-f]{1,4}"
+_GROUPS = f"(?:{_GROUP}(?::{_GROUP}){{0,6}})?"
+# Eight groups, or fewer with a double colon, so a time and a MAC address do not match.
+IPV6 = re.compile(f"(?<![0-9A-Za-z])(?:(?:{_GROUP}:){{7}}{_GROUP}|{_GROUPS}::{_GROUPS})(?![0-9A-Za-z])")
 ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 
@@ -49,6 +54,7 @@ class Call(BaseModel):
     env: dict[str, str] = Field(default={}, repr=False)
     timeout: float = Field(default=1800, gt=0)
     show_output: bool = False
+    hold_lock: bool = False
 
 
 class ShellError(RuntimeError):
@@ -164,14 +170,19 @@ class Shell:
         """Keep the path of the log file."""
         self._log_path = log_path
         self._hidden: set[str] = set()
+        self._lock: tuple[int, ...] = ()
 
     def hide(self, *values: str) -> None:
         """Mask these values in every later log entry and error message."""
         self._hidden.update(values)
 
+    def hold(self, lock: int) -> None:
+        """Give this file descriptor to every later command with `hold_lock`."""
+        self._lock = (lock,)
+
     def clean(self, text: str) -> str:
-        """Return the text with every hidden value masked."""
-        return mask(text, self._hidden)
+        """Return the text with every hidden value and every IP address masked."""
+        return IPV6.sub(MASK, IPV4.sub(MASK, mask(text, self._hidden)))
 
     def run(self, call: Call) -> str:
         """Run a command and return its stdout.
@@ -197,9 +208,16 @@ class Shell:
         } | call.env
         # Masked per argument, because quoting changes a value that holds a quote.
         command = shlex.join(self.clean(arg) for arg in call.argv)
+        kept = self._lock if call.hold_lock else ()
         try:
             done = subprocess.run(  # noqa: S603
-                call.argv, input=call.stdin, env=env, capture_output=True, timeout=call.timeout, check=False
+                call.argv,
+                input=call.stdin,
+                env=env,
+                capture_output=True,
+                timeout=call.timeout,
+                check=False,
+                pass_fds=kept,
             )
         except subprocess.TimeoutExpired as expired:
             status = f"timed out after {call.timeout:g} s"

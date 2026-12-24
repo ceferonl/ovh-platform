@@ -33,7 +33,9 @@ from rt_cluster import (
     demo_project,
     destroy_cluster,
     destroy_root,
+    find_half_cluster,
     guard_network,
+    has_service,
     hide_known,
     kubeconfig,
     kubectl,
@@ -42,6 +44,7 @@ from rt_cluster import (
     read_region,
     read_tofu,
     record_cluster,
+    record_lb_ip,
     save,
     save_volumes,
     stamp,
@@ -60,6 +63,8 @@ RELEASE = "srdp"
 CHART_NAME = "srdp-chart"
 VALUES_FILE = "values.yaml"
 HELM_TIMEOUT = "15m"
+# Helm waits up to HELM_TIMEOUT for each of the five hook Jobs of the chart, one after the other.
+HELM_CALL_TIMEOUT = 6 * 15 * 60
 ROLLOUT_TIMEOUT = "900s"
 PSQL_TIMEOUT = 3600
 PASSWORD_LENGTH = 24
@@ -72,7 +77,7 @@ OK = 200
 NOT_FOUND = 404
 SERVER_ERROR = 500
 DENIED = frozenset({401, 403})
-CLIENT_ERRORS = range(400, 500)
+CLIENT_REFUSED = frozenset({400, 401, 403})
 
 ACCESS_WATCH = Watch(timeout=120, interval=10)
 PRIVATE_WATCH = Watch(timeout=120, interval=10)
@@ -184,13 +189,17 @@ def check_start(ctx: Context) -> None:
 
     Raises:
         OvhError: The project or the zone is not free, or cannot be read.
-        StepError: Another run left resources behind.
+        StepError: Another run left resources behind, or an earlier `up` left a cluster that did not finish.
     """
     platform = read_tofu(ctx, PLATFORM)
     _refuse_leftovers(ctx, platform)
     now = rt_ovh.read_snapshot(demo_api(ctx), demo_project(ctx))
     before = load_before(ctx) or now
     if not record_cluster(ctx, platform):
+        half = find_half_cluster(ctx)
+        if half:
+            msg = f"the creation of cluster {half} did not finish, run restore-test-down first"
+            raise StepError(msg)
         _refuse_busy_project(ctx, before, now)
     foreign = rt_ovh.foreign_records(rt_ovh.read_records(_dns_api(ctx)), ctx.store.load().run_id)
     if foreign:
@@ -310,7 +319,7 @@ def prepare_chart(ctx: Context) -> None:
     shutil.rmtree(chart, ignore_errors=True)
     ref = rt_values.chart_ref(_srdp_toml(ctx))
     pull = ("helm", "pull", ref, "--version", state.version, "--untar", "--untardir", str(chart))
-    ctx.shell.run(Call(argv=pull, show_output=True))
+    ctx.shell.run(Call(argv=pull, show_output=True, hold_lock=True))
     platform = read_tofu(ctx, PLATFORM)
     params = rt_values.ValuesParams(
         domain=domain(state.run_id),
@@ -323,16 +332,58 @@ def prepare_chart(ctx: Context) -> None:
     write_private(ctx.state_dir / VALUES_FILE, rt_values.render_values(example, params))
 
 
+def _helm(ctx: Context, *args: str, show_output: bool = True) -> str:
+    """Run helm on the namespace of the platform and return its stdout."""
+    argv = ("helm", *args, "--namespace", NAMESPACE)
+    env = {"KUBECONFIG": str(kubeconfig(ctx))}
+    call = Call(argv=argv, env=env, timeout=HELM_CALL_TIMEOUT, show_output=show_output, hold_lock=True)
+    return ctx.shell.run(call)
+
+
+class _Revision(BaseModel):
+    """One revision of the release in an answer of helm."""
+
+    model_config = ConfigDict(frozen=True)
+
+    revision: int
+    status: str
+
+
+def _read_revisions(ctx: Context, *args: str) -> list[_Revision]:
+    """Return the revisions that a helm command lists."""
+    return TypeAdapter(list[_Revision]).validate_json(_helm(ctx, *args, "-o", "json", show_output=False))
+
+
+def clear_release(ctx: Context) -> None:
+    """Undo a change of the release that a killed helm left unfinished, because helm refuses an upgrade then.
+
+    The release goes back to its deployed revision, or away when it has none.
+    Its PersistentVolumeClaims and the Secrets of the platform stay.
+    """
+    unfinished = ("--pending", "--uninstalling", "--filter", f"^{RELEASE}$")
+    if not TypeAdapter(list[object]).validate_json(_helm(ctx, "list", *unfinished, "-o", "json", show_output=False)):
+        return
+    deployed = [item.revision for item in _read_revisions(ctx, "history", RELEASE) if item.status == "deployed"]
+    # Without the hooks, because the post-delete hook of Zitadel deletes the Secrets of its setup.
+    if deployed:
+        logger.warning("An earlier helm did not finish; the release goes back to revision %s.", max(deployed))
+        _helm(ctx, "rollback", RELEASE, str(max(deployed)), "--no-hooks", "--timeout", HELM_TIMEOUT)
+        return
+    logger.warning("An earlier helm did not finish and no revision is deployed; the release is removed.")
+    record_lb_ip(ctx)
+    _helm(ctx, "uninstall", RELEASE, "--no-hooks", "--wait", "--timeout", HELM_TIMEOUT)
+
+
 def install(ctx: Context, layer: rt_values.Layer) -> None:
     """Install or upgrade the release with the switches of a layer."""
     chart = ctx.state_dir / f"chart-{ctx.store.load().version}" / CHART_NAME
-    argv = (
-        *("helm", "upgrade", "--install", RELEASE, str(chart), "--namespace", NAMESPACE, "--reset-values"),
+    _helm(
+        ctx,
+        *("upgrade", "--install", RELEASE, str(chart), "--reset-values"),
         *("--timeout", HELM_TIMEOUT, "-f", str(ctx.state_dir / VALUES_FILE)),
         *rt_values.layer_args(layer, chart),
         *rt_values.registry_args(_srdp_toml(ctx)),
     )
-    ctx.shell.run(Call(argv=argv, env={"KUBECONFIG": str(kubeconfig(ctx))}, show_output=True))
 
 
 def _dig(ctx: Context, *args: str) -> list[str]:
@@ -479,7 +530,10 @@ def up(ctx: Context, version: str, stop_after: Literal["", "network"]) -> None:
     stamp(ctx, "cluster_built")
     create_secrets(ctx)
     prepare_chart(ctx)
-    install(ctx, "traefik")
+    clear_release(ctx)
+    # This layer switches off everything else, also what an earlier `up` installed.
+    if not has_service(ctx):
+        install(ctx, "traefik")
     ip = guard_network(ctx)
     save_volumes(ctx)
     stamp(ctx, "network_checked")
@@ -532,7 +586,8 @@ def _attempt(name: str, step: Callable[[], None]) -> list[str]:
 
 def _platform_used(ctx: Context) -> bool:
     """Tell whether the run has or had platform resources; an unreadable tofu state counts as yes."""
-    if ctx.store.load().cluster_ids:
+    state = ctx.store.load()
+    if state.cluster_ids or state.creating:
         return True
     try:
         return bool(read_tofu(ctx, PLATFORM).resources)
@@ -603,7 +658,7 @@ def _remove_access(ctx: Context) -> None:
         try:
             ctx.effects.connect(client_id, client_secret)
         except OvhError as err:
-            return err.status in CLIENT_ERRORS
+            return err.status in CLIENT_REFUSED
         return False
 
     if not poll(ctx, refused, ACCESS_WATCH):

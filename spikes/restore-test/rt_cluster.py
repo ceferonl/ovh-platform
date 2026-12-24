@@ -2,6 +2,7 @@
 """Drive OpenTofu, kubectl and the OVHcloud API for the cluster of the recovery test."""
 
 import logging
+import re
 import shutil
 import time
 from collections.abc import Callable
@@ -32,6 +33,9 @@ CLUSTER_ADDRESS = "ovh_cloud_project_kube.srdp"
 CLUSTER_TYPE = "ovh_cloud_project_kube"
 BUCKET_TYPE = "ovh_cloud_storage_object_bucket"
 HELM_PREFIX = "helm_release."
+NAME_IN_ROOT = re.compile(r'^resource "ovh_cloud_project_kube" "srdp" \{[^}]*?^\s*name\s*=\s*"([^"$]+)"', re.MULTILINE)
+# The provider saves the ID of a new cluster only when it is READY, but names it in this error.
+NAME_IN_ERROR = re.compile(r"waiting\s+kube\s+(\S+)\s+to\s+be\s+READY")
 HTTP_TIMEOUT = 60
 # Longer than the timeouts of the provider, because a killed tofu does not save its state.
 CHANGE_TIMEOUT = 7200
@@ -45,6 +49,7 @@ LB_GONE_WATCH = Watch(timeout=300, interval=10)
 VLAN_WATCH = Watch(timeout=300, interval=15)
 RETRY_WATCH = Watch(timeout=300, interval=15)
 CLEAN_WATCH = Watch(timeout=900, interval=15)
+CLUSTER_GONE_WATCH = Watch(timeout=1800, interval=15)
 
 
 class StepError(RuntimeError):
@@ -251,7 +256,9 @@ def _tofu(ctx: Context, root: Root, *args: str) -> str:
         }
     argv = ("tofu", f"-chdir={ctx.repo_root / root.path}", *args)
     timeout = CHANGE_TIMEOUT if changes else READ_TIMEOUT
-    return ctx.shell.run(Call(argv=argv, env=env, timeout=timeout, show_output=changes))
+    # The output of an apply holds new access key IDs and the client ID, which nothing masks yet.
+    shown = args[0] == "destroy"
+    return ctx.shell.run(Call(argv=argv, env=env, timeout=timeout, show_output=shown, hold_lock=True))
 
 
 def _init(ctx: Context, root: Root) -> None:
@@ -267,7 +274,7 @@ def _init(ctx: Context, root: Root) -> None:
 def _no_lock(root: Root) -> tuple[str, ...]:
     """Return the arguments that ignore a lock in the S3 backend.
 
-    A killed tofu leaves that lock behind. `run.py` lets only one command run at a time.
+    A killed tofu leaves that lock behind. The lock of `run.py` lasts as long as the tofu that it started.
     """
     return () if root.state_file else ("-lock=false",)
 
@@ -403,7 +410,12 @@ def _read_service(ctx: Context) -> _Service | None:
     return _Service.model_validate_json(text) if text.strip() else None
 
 
-def _record_lb_ip(ctx: Context) -> str:
+def has_service(ctx: Context) -> bool:
+    """Tell whether the Traefik Service exists."""
+    return _read_service(ctx) is not None
+
+
+def record_lb_ip(ctx: Context) -> str:
     """Save and mask the public address of the Traefik Service and return it, or an empty text."""
     service = _read_service(ctx)
     ingress = (service.status.loadBalancer.ingress or ()) if service else ()
@@ -442,6 +454,11 @@ def load_before(ctx: Context) -> rt_ovh.Snapshot | None:
     return rt_ovh.Snapshot.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
+def _save_cluster_id(ctx: Context, cluster_id: str) -> None:
+    """Add a cluster to the clusters of the run."""
+    save(ctx, cluster_ids=tuple(dict.fromkeys([*ctx.store.load().cluster_ids, cluster_id])))
+
+
 def record_cluster(ctx: Context, state: TofuState) -> str:
     """Save the ID of the cluster in the own tofu state and write its kubeconfig.
 
@@ -464,12 +481,72 @@ def record_cluster(ctx: Context, state: TofuState) -> str:
     if before and cluster.id in before.clusters:
         msg = f"refuse: cluster {cluster.id} existed before this run"
         raise OvhError(msg)
-    save(ctx, cluster_ids=tuple(dict.fromkeys([*ctx.store.load().cluster_ids, cluster.id])))
+    _save_cluster_id(ctx, cluster.id)
+    save(ctx, creating=False, created_id="")
     if cluster.kubeconfig.get_secret_value():
         write_private(path, cluster.kubeconfig.get_secret_value())
     else:
         path.unlink(missing_ok=True)
     return cluster.id
+
+
+def cluster_name(repo_root: Path) -> str:
+    """Return the name that the platform root gives its cluster.
+
+    Raises:
+        StepError: The root holds no literal name.
+    """
+    found = NAME_IN_ROOT.search((repo_root / PLATFORM.path / "cluster.tf").read_text(encoding="utf-8"))
+    if found is None:
+        msg = f"cannot read the name of the cluster in {PLATFORM.path}/cluster.tf"
+        raise StepError(msg)
+    return found[1]
+
+
+def find_half_cluster(ctx: Context) -> str:
+    """Find a cluster whose creation did not finish, so that the tofu state does not hold it, and save its ID.
+
+    Returns:
+        The cluster ID, or an empty text when no creation is open or the project has no new cluster.
+
+    Raises:
+        OvhError: The new clusters are not exactly the one that the platform root creates, or cannot be read.
+        StepError: The snapshot from before the run is missing.
+    """
+    state = ctx.store.load()
+    if not state.creating:
+        return ""
+    before = load_before(ctx)
+    if before is None:
+        msg = f"cannot look for an unfinished cluster: {BEFORE_FILE} is missing"
+        raise StepError(msg)
+    clusters = rt_ovh.read_clusters(demo_api(ctx), demo_project(ctx))
+    new = [item for item in clusters if item.id not in before.clusters]
+    if not new:
+        return ""
+    name = cluster_name(ctx.repo_root)
+    fits = [
+        item.id for item in new if (item.name, item.region) == (name, KUBE_REGION) and state.created_id in {"", item.id}
+    ]
+    if len(new) > 1 or not fits:
+        listed = ", ".join(f"{item.id} ({item.name} {item.region} {item.status})" for item in new)
+        wanted = f"one cluster {state.created_id or name} in {KUBE_REGION}"
+        msg = f"refuse: expected {wanted}, but the new clusters are {listed}; delete the one of this run by hand"
+        raise OvhError(msg)
+    _save_cluster_id(ctx, fits[0])
+    return fits[0]
+
+
+def _record_failed_apply(ctx: Context, error: str) -> None:
+    """Record the cluster of an apply that failed; a problem is only logged, because `down` looks again."""
+    named = NAME_IN_ERROR.search(error)
+    if named:
+        save(ctx, created_id=named[1])
+    try:
+        if not record_cluster(ctx, read_tofu(ctx, PLATFORM)):
+            find_half_cluster(ctx)
+    except (ShellError, StepError, OvhError) as err:
+        logger.warning("Cannot record the cluster of the failed apply: %s", err)
 
 
 def build_cluster(ctx: Context) -> None:
@@ -479,10 +556,13 @@ def build_cluster(ctx: Context) -> None:
         ShellError: tofu fails.
         StepError: The state holds no kubeconfig afterwards.
     """
+    save(ctx, creating=True, created_id="")
     try:
         apply_root(ctx, PLATFORM)
-    finally:
-        record_cluster(ctx, read_tofu(ctx, PLATFORM))
+    except ShellError as err:
+        _record_failed_apply(ctx, str(err))
+        raise
+    record_cluster(ctx, read_tofu(ctx, PLATFORM))
     if not kubeconfig(ctx).exists():
         msg = "the tofu state holds no kubeconfig of the cluster"
         raise StepError(msg)
@@ -546,7 +626,7 @@ def _release_lb(ctx: Context, *, reachable: bool) -> None:
     """
     try:
         if reachable:
-            _record_lb_ip(ctx)
+            record_lb_ip(ctx)
             kubectl(ctx, "delete", "svc", TRAEFIK_SERVICE, "-n", NAMESPACE, "--ignore-not-found", "--wait=false")
             if poll(ctx, lambda: _service_is_gone(ctx), LB_GONE_WATCH):
                 return
@@ -602,7 +682,7 @@ def guard_network(ctx: Context) -> str:
 
     def addressed() -> bool:
         nonlocal ip
-        ip = _record_lb_ip(ctx)
+        ip = record_lb_ip(ctx)
         return bool(ip)
 
     if not poll(ctx, addressed, LB_IP_WATCH):
@@ -663,17 +743,62 @@ def _destroy_platform(ctx: Context) -> list[str]:
     return failures
 
 
+def _delete_half_cluster(ctx: Context) -> None:
+    """Delete a cluster of the run that the tofu state does not hold, and wait until it is gone.
+
+    Raises:
+        OvhError: The cluster is not clearly of this run, or it is still there after the timeout.
+    """
+    cluster_id = find_half_cluster(ctx)
+    if not cluster_id:
+        return
+    api, project = demo_api(ctx), demo_project(ctx)
+    reason = "it is being deleted"
+
+    def gone() -> bool:
+        nonlocal reason
+        try:
+            return rt_ovh.delete_cluster(api, project, cluster_id, ctx.store.load())
+        except OvhError as err:
+            reason = str(err)
+            return False
+
+    if not poll(ctx, gone, CLUSTER_GONE_WATCH):
+        msg = f"cluster {cluster_id} is still there after {CLUSTER_GONE_WATCH.timeout:g} s: {reason}"
+        raise OvhError(msg)
+    # From here on, a new cluster with the same name is of somebody else.
+    save(ctx, creating=False, created_id="")
+
+
+def _unknown_balancers(ctx: Context) -> list[str]:
+    """Return a line with the manual step for each load balancer that has no known address of the run."""
+    try:
+        region = read_region(ctx)
+    except OvhError as err:
+        logger.warning("Cannot list the load balancers: %s", err)
+        return []
+    known = rt_ovh.removable(region, ctx.store.load()).loadbalancers
+    return [
+        f"load balancer {item.id} in {region.name} has no address that this run saved: "
+        "check it in the OVHcloud control panel, delete it there by hand and run restore-test-down again"
+        for item in region.loadbalancers
+        if item not in known
+    ]
+
+
 def destroy_cluster(ctx: Context) -> None:
     """Destroy the cluster and the data bucket of the run, with everything that MKS leaves behind.
 
     Raises:
-        OvhError: The cluster is not of this run, or the region stays in use.
+        OvhError: The cluster is not of this run, or a half created one cannot be deleted; tofu destroys nothing then.
         ShellError: The tofu state or the volumes cannot be read; nothing is destroyed then.
-        StepError: Both destroy attempts failed, after the leftovers were removed.
+        StepError: Both destroy attempts failed, or the region stays in use.
     """
     cluster_id = record_cluster(ctx, read_tofu(ctx, PLATFORM))
     if cluster_id:
         rt_ovh.require_test_cluster(cluster_id, ctx.store.load())
+    else:
+        _delete_half_cluster(ctx)
     reachable = bool(cluster_id) and _api_answers(ctx)
     if reachable:
         save_volumes(ctx)
@@ -682,9 +807,11 @@ def destroy_cluster(ctx: Context) -> None:
     failures = _destroy_platform(ctx)
     try:
         clear_region(ctx, CLEAN_WATCH)
+        if not failures:
+            rt_ovh.wait_free(lambda: read_region(ctx), CLEAN_WATCH, ctx.effects.sleep)
     except OvhError as err:
         failures.append(str(err))
     if failures:
-        raise StepError("; ".join(failures))
-    rt_ovh.wait_free(lambda: read_region(ctx), CLEAN_WATCH, ctx.effects.sleep)
+        raise StepError("; ".join([*failures, *_unknown_balancers(ctx)]))
+    save(ctx, creating=False, created_id="")
     kubeconfig(ctx).unlink(missing_ok=True)

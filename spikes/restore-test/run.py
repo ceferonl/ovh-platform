@@ -37,8 +37,11 @@ class MaskingFormatter(logging.Formatter):
 
 
 @contextmanager
-def exclusive(log_dir: Path) -> Generator[None]:
+def exclusive(log_dir: Path) -> Generator[int]:
     """Hold the lock that lets only one command run at a time.
+
+    Yields:
+        The file descriptor of the lock. The lock lasts until every process that has it is gone.
 
     Raises:
         StepError: Another command holds the lock.
@@ -48,9 +51,9 @@ def exclusive(log_dir: Path) -> Generator[None]:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            msg = "another command of the recovery test is active"
+            msg = "another command of the recovery test is active, or a tofu or helm that it left behind"
             raise StepError(msg) from None
-        yield
+        yield file.fileno()
 
 
 def _parse(argv: Sequence[str]) -> argparse.Namespace:
@@ -88,7 +91,8 @@ def main(argv: Sequence[str]) -> int:
     handler.setFormatter(MaskingFormatter(shell.clean))
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
     try:
-        with exclusive(log_dir):
+        with exclusive(log_dir) as lock:
+            shell.hold(lock)
             ctx = _open_context(shell, config_dir)
             if args.command == "up":
                 rt_phases.up(ctx, args.version, args.stop_after)
