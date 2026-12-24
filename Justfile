@@ -763,12 +763,13 @@ spike-lakekeeper-authz-run: _spike-lakekeeper-authz-secret
 	{{_spike_cube_docker}}
 	cd spikes/lakekeeper-authz
 	compose=(docker compose --env-file {{quote(spike_lakekeeper_authz_secrets)}})
-	stats() { docker stats --no-stream $(printf 'srdp-lakekeeper-authz-spike-%s-1 ' lakekeeper openfga db zitadel); }
+	stats() { date -u '+STATS %FT%TZ'; docker stats --no-stream $(printf 'srdp-lakekeeper-authz-spike-%s-1 ' lakekeeper openfga db zitadel); }
 	# Start from a fresh install: remove the containers and volumes of an earlier run first.
 	"${compose[@]}" --profile run down -v --remove-orphans
 	"${compose[@]}" up -d --wait zitadel openfga silo
 	# Lakekeeper checks the audience of a token against the id of the Zitadel project.
 	project=$("${compose[@]}" --profile run run --rm -T runner project | tail -n 1)
+	if [ -z "$project" ]; then echo "The runner gave no id of the Zitadel project, so Lakekeeper has no audience." >&2; exit 1; fi
 	export LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PROJECT_ID="$project"
 	"${compose[@]}" up -d --wait lakekeeper
 	"${compose[@]}" --profile run run --rm -T runner run
@@ -781,7 +782,7 @@ spike-lakekeeper-authz-run: _spike-lakekeeper-authz-secret
 	"${compose[@]}" --profile run run --rm -T runner restart
 	stats
 	# The audit log tells a refusal (cannot_see_resource, action_forbidden) from a missing table.
-	"${compose[@]}" logs --no-log-prefix lakekeeper | grep '"decision":"denied"' || true
+	"${compose[@]}" logs --no-log-prefix lakekeeper | { grep '"decision":"denied"' || true; }
 
 # Stop the Lakekeeper login and privileges spike stack, then remove its volumes and its secret file.
 spike-lakekeeper-authz-down:

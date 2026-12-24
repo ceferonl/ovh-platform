@@ -33,6 +33,18 @@ results = load("lk_results")
 http = load("lk_http")
 zitadel = load("lk_zitadel")
 catalog = load("lk_catalog")
+engines = load("lk_engines")
+checks = load("lk_checks")
+
+
+def load_spike() -> ModuleType:
+    """Import the entry point under its own name, because other spikes also have a ``spike.py``."""
+    spec = importlib.util.spec_from_file_location("lakekeeper_authz_spike", SPIKE / "spike.py")
+    assert spec
+    assert spec.loader
+    spike = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spike)
+    return spike
 
 
 def compose() -> dict:
@@ -278,11 +290,7 @@ def test_user_id_names_the_oidc_subject() -> None:
 
 def test_project_prints_only_the_id(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """The run recipe reads the project id from stdout."""
-    spec = importlib.util.spec_from_file_location("lakekeeper_authz_spike", SPIKE / "spike.py")
-    assert spec
-    assert spec.loader
-    spike = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(spike)
+    spike = load_spike()
     monkeypatch.setattr(zitadel, "ensure_project", lambda: "123")
     spike.main(["project"])
     assert capsys.readouterr().out == "123\n"
@@ -303,3 +311,112 @@ def test_fresh_secret_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(zitadel.time, "sleep", lambda _seconds: None)
     assert zitadel.first_token(zitadel.Account("lezer", "lezer", "x", ""), "openid").status == 401
     assert len(calls) == zitadel.TOKEN_TRIES
+
+
+def test_run_stops_without_project_id() -> None:
+    """The run recipe checks the project id before it exports the audience of Lakekeeper."""
+    body = recipe("spike-lakekeeper-authz-run")
+    assert body.index('[ -z "$project" ]') < body.index("export LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PROJECT_ID")
+
+
+def test_steps_after_names_the_rest() -> None:
+    assert results.steps_after(("a", "b", "c"), "a") == ("b", "c")
+
+
+@pytest.mark.parametrize(
+    ("value", "shape"),
+    [
+        (None, "absent"),
+        ({"lezer": {"1": "x"}}, "object with keys ['lezer']"),
+        (["lezer"], "array ['lezer']"),
+        ("lezer", "string 'lezer'"),
+    ],
+)
+def test_claim_shape_names_the_json_type(value: object, shape: str) -> None:
+    assert results.claim_shape(value) == shape
+
+
+def refuse_login() -> str:
+    """Fail as an engine whose login form is refused."""
+    msg = "invalid_client"
+    raise ValueError(msg)
+
+
+def test_first_login_form_has_a_plain_text() -> None:
+    assert engines.first_form((("form 1", lambda: "con"), ("form 2", refuse_login))) == ("con", "form 1")
+
+
+def test_later_login_form_names_the_error() -> None:
+    """A workaround names the error of each earlier form."""
+    found, text = engines.first_form((("form 1", refuse_login), ("form 2", lambda: "con")))
+    assert found == "con"
+    assert text == "form 2, after form 1 failed: ValueError: invalid_client"
+
+
+def test_no_login_form_raises() -> None:
+    with pytest.raises(engines.LoginError, match=r"form 1 failed: ValueError: invalid_client"):
+        engines.first_form((("form 1", refuse_login),))
+
+
+def scene() -> object:
+    """Return a scene with two actors without real credentials."""
+    keys = catalog.S3Keys("k", "s")
+    actors = [
+        checks.Actor(engines.Login(zitadel.Account(name, name, "x", "1"), "openid", keys), name)
+        for name in ("lezer", "schrijver")
+    ]
+    return checks.Scene(*actors, tables="/t")
+
+
+def outcomes(caplog: pytest.LogCaptureFixture) -> dict[str, str]:
+    """Return the outcome per step of the logged RESULT lines."""
+    lines = [json.loads(m.removeprefix("RESULT ")) for m in caplog.messages if m.startswith("RESULT ")]
+    return {line["step"]: line["outcome"] for line in lines}
+
+
+def test_failed_engine_login_is_no_refusal(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """An engine that cannot log in fails, also when Lakekeeper refuses the direct call."""
+
+    def no_login() -> tuple[bool, str]:
+        msg = "form 1 failed"
+        raise engines.LoginError(msg)
+
+    monkeypatch.setattr(catalog, "count_objects", lambda _s3: 0)
+    monkeypatch.setattr(http, "call", lambda *args: http.Reply(200 if args[2] == "schrijver" else 403, ""))
+    call = checks.Call("GET", "/t/salaries")
+    with caplog.at_level(logging.INFO):
+        checks.check_refusal("run", checks.Attempt("deny", no_login, call, call), scene())
+    assert outcomes(caplog) == {"deny": "fails"}
+
+
+def test_blind_reader_proves_no_refusal(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A reader that cannot see persons gets a 404 on everything, so no refusal counts."""
+    monkeypatch.setattr(http, "call", lambda *args: http.Reply(200 if args[2] == "schrijver" else 404, "{}"))
+    monkeypatch.setattr(engines, "duckdb_state", lambda _login: ((0, 0), "x"))
+    monkeypatch.setattr(engines, "pyiceberg_state", lambda _login: ((0, 0), "x"))
+    with caplog.at_level(logging.INFO):
+        checks.check_reader("run", scene())
+    found = outcomes(caplog)
+    assert tuple(found) == checks.READER_STEPS
+    assert {o for step, o in found.items() if step.startswith("deny") or step == "state-after-deny"} == {"not-reached"}
+
+
+def test_failed_setup_ends_the_phase(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A failed setup step is logged, the later steps are not reached, and the exit code is 1."""
+    spike = load_spike()
+
+    def fail(_project: str, _s3: object) -> None:
+        with checks.step("setup"):
+            msg = "HTTP 409 client_secret=hunter2"
+            raise RuntimeError(msg)
+
+    for name in ("PROJECT_ID", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(f"LAKEKEEPER_AUTHZ_SPIKE_{name.replace('PROJECT', 'ZITADEL_PROJECT')}", "x")
+    monkeypatch.setitem(spike.PHASES, "run", (spike.RUN_STEPS, fail))
+    with caplog.at_level(logging.INFO):
+        assert spike.main(["run"]) == 1
+    found = outcomes(caplog)
+    assert found.pop("setup") == "fails"
+    assert tuple(found) == spike.RUN_STEPS[3:]
+    assert set(found.values()) == {"not-reached"}
+    assert "hunter2" not in caplog.text

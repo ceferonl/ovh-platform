@@ -18,7 +18,7 @@ S3_ENDPOINT = "http://silo:9000"
 S3_REGION = "local-01"
 BUCKET = "lakekeeper-authz-spike"
 WAREHOUSE = "spike"
-PROJECT_ID = "00000000-0000-0000-0000-000000000000"
+LAKEKEEPER_PROJECT_ID = "00000000-0000-0000-0000-000000000000"
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,24 @@ class S3Keys:
 
     access_key_id: str = field(repr=False)
     secret_access_key: str = field(repr=False)
+
+
+def _file_system(s3: S3Keys) -> fs.S3FileSystem:
+    """Return the object store of the spike, with the own key."""
+    return fs.S3FileSystem(
+        access_key=s3.access_key_id,
+        secret_key=s3.secret_access_key,
+        endpoint_override=S3_ENDPOINT,
+        region=S3_REGION,
+        force_virtual_addressing=False,
+        allow_bucket_creation=True,
+    )
+
+
+def count_objects(s3: S3Keys) -> int:
+    """Return the number of objects in the bucket."""
+    selector = fs.FileSelector(BUCKET, recursive=True)
+    return sum(info.type == fs.FileType.File for info in _file_system(s3).get_file_info(selector))
 
 
 def user_id(subject: str) -> str:
@@ -64,7 +82,7 @@ class Catalog:
         reply = lk_http.call(method, f"{LAKEKEEPER_URL}{path}", self._token, body)
         return lk_http.checked(reply, f"Lakekeeper {method} {path}")
 
-    def _prefix(self) -> str:
+    def prefix(self) -> str:
         """Return the path of the catalog API of the warehouse."""
         config = self._call("GET", f"/catalog/v1/config?{urlencode({'warehouse': WAREHOUSE})}")
         for source in ("overrides", "defaults"):
@@ -87,20 +105,13 @@ class Catalog:
         Returns:
             The id of the warehouse.
         """
-        fs.S3FileSystem(
-            access_key=s3.access_key_id,
-            secret_key=s3.secret_access_key,
-            endpoint_override=S3_ENDPOINT,
-            region=S3_REGION,
-            force_virtual_addressing=False,
-            allow_bucket_creation=True,
-        ).create_dir(BUCKET)
+        _file_system(s3).create_dir(BUCKET)
         self._call(
             "POST",
             "/management/v1/warehouse",
             {
                 "warehouse-name": WAREHOUSE,
-                "project-id": PROJECT_ID,
+                "project-id": LAKEKEEPER_PROJECT_ID,
                 "storage-profile": {
                     "type": "s3",
                     "bucket": BUCKET,
@@ -130,12 +141,12 @@ class Catalog:
 
     def create_namespace(self, name: str) -> str:
         """Create a namespace and return its id."""
-        self._call("POST", f"{self._prefix()}/namespaces", {"namespace": [name]})
+        self._call("POST", f"{self.prefix()}/namespaces", {"namespace": [name]})
         return self.namespace_id(name)
 
     def namespace_id(self, name: str) -> str:
         """Return the id of a namespace."""
-        namespace = self._call("GET", f"{self._prefix()}/namespaces/{quote(name)}")
+        namespace = self._call("GET", f"{self.prefix()}/namespaces/{quote(name)}")
         properties = namespace.get("properties")
         if not isinstance(properties, dict) or "namespace_id" not in properties:
             msg = f"Lakekeeper gives no id for namespace {name!r}"
@@ -144,16 +155,25 @@ class Catalog:
 
     def table_id(self, namespace: str, table: str) -> str:
         """Return the uuid of a table."""
-        loaded = self._call("GET", f"{self._prefix()}/namespaces/{quote(namespace)}/tables/{quote(table)}")
+        loaded = self._call("GET", f"{self.prefix()}/namespaces/{quote(namespace)}/tables/{quote(table)}")
         metadata = loaded.get("metadata")
         if not isinstance(metadata, dict) or "table-uuid" not in metadata:
             msg = f"Lakekeeper gives no uuid for table {namespace}.{table}"
             raise LookupError(msg)
         return str(metadata["table-uuid"])
 
-    def create_role(self, name: str) -> str:
-        """Create a role and return its id."""
-        return str(self._call("POST", "/management/v1/role", {"name": name})["id"])
+    def create_role(self, name: str, provider: str = "") -> str:
+        """Create a role.
+
+        Args:
+            name: The name of the role.
+            provider: The identity provider that knows the role under the same name, or empty for a role without provider.
+
+        Returns:
+            The id of the role.
+        """
+        source: dict[str, object] = {"provider-id": provider, "source-id": name} if provider else {}
+        return str(self._call("POST", "/management/v1/role", {"name": name, **source})["id"])
 
     def role_id(self, name: str) -> str:
         """Return the id of a role."""

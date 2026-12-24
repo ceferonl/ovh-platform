@@ -113,6 +113,21 @@ def missing_grants(assignments: list[dict[str, str]], expected: set[tuple[str, s
     return expected - found
 
 
+def claim_shape(value: object) -> str:
+    """Describe the JSON type and the role names of a role claim."""
+    if value is None:
+        return "absent"
+    if isinstance(value, dict):
+        return f"object with keys {sorted(value)}"
+    kind = "array" if isinstance(value, list) else "string" if isinstance(value, str) else type(value).__name__
+    return f"{kind} {value!r}"
+
+
+def steps_after(steps: tuple[str, ...], step: str) -> tuple[str, ...]:
+    """Return the steps that come after a step."""
+    return steps[steps.index(step) + 1 :]
+
+
 def record(phase: str, step: str, outcome: Outcome, detail: str) -> None:
     """Log one result as a RESULT line with a masked detail."""
     line = {"phase": phase, "step": step, "outcome": outcome, "detail": short(detail)}

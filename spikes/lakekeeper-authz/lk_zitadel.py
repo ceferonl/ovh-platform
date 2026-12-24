@@ -6,7 +6,7 @@ import logging
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import lk_http
@@ -87,6 +87,23 @@ def first_token(account: Account, scope: str) -> lk_http.Reply:
     return reply
 
 
+def access_token(account: Account, scope: str) -> str:
+    """Return an access token of an account.
+
+    Args:
+        account: The account that logs in.
+        scope: The scope of the token.
+
+    Returns:
+        The JWT.
+
+    Raises:
+        RuntimeError: Zitadel gives no token.
+    """
+    reply = lk_http.checked(first_token(account, scope), f"Zitadel token of {account.name}")
+    return str(reply["access_token"])
+
+
 def _admin(method: str, path: str, body: dict[str, object]) -> dict[str, object]:
     """Call the management API with the PAT of the spike admin."""
     reply = lk_http.call(method, f"{ZITADEL_URL}{path}", ADMIN_PAT.read_text().strip(), body)
@@ -125,6 +142,7 @@ def _ensure_user(name: str) -> str:
 
 def _ensure_grant(project: str, user: str, role: str) -> None:
     """Give a user a role of the project, when the user has no grant on the project yet."""
+    # Does not compare role keys: an existing grant with another role stays as it is.
     queries: list[dict[str, object]] = [{"userIdQuery": {"userId": user}}, {"projectIdQuery": {"projectId": project}}]
     if not _search("/management/v1/users/grants/_search", queries):
         _admin("POST", f"/management/v1/users/{user}/grants", {"projectId": project, "roleKeys": [role]})
@@ -149,6 +167,5 @@ def ensure_account(project: str, name: str, role: str | None) -> Account:
         _ensure_grant(project, user, role)
     secret = _admin("PUT", f"/management/v1/users/{user}/secret", {})
     account = Account(name, str(secret["clientId"]), str(secret["clientSecret"]), subject="")
-    own = lk_http.checked(first_token(account, scope(project)), f"Zitadel token of {name}")
-    subject = str(lk_results.jwt_claims(str(own["access_token"]))["sub"])
-    return Account(account.name, account.client_id, account.client_secret, subject)
+    claims = lk_results.jwt_claims(access_token(account, scope(project)))
+    return replace(account, subject=str(claims["sub"]))

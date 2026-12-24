@@ -12,8 +12,6 @@ from dataclasses import dataclass, field
 import lk_results
 
 TIMEOUT = 60
-HTTP_OK = 200
-HTTP_MULTIPLE = 300
 
 
 @dataclass(frozen=True)
@@ -31,7 +29,7 @@ class Reply:
     @property
     def ok(self) -> bool:
         """Whether the status is 2xx."""
-        return HTTP_OK <= self.status < HTTP_MULTIPLE
+        return lk_results.HTTP_OK <= self.status < lk_results.HTTP_MULTIPLE
 
 
 def send(request: urllib.request.Request) -> Reply:
