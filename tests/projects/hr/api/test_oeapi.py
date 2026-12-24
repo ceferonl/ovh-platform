@@ -93,7 +93,7 @@ def core_catalog(monkeypatch) -> Iterator[duckdb.DuckDBPyConnection]:
     """An empty in-memory `ducklake` catalog for the core routes of the app."""
     conn = duckdb.connect()
     conn.execute("ATTACH ':memory:' AS ducklake")
-    monkeypatch.setattr(main, "setup_ducklake", lambda: conn)
+    monkeypatch.setattr(main, "open_lake", lambda: conn)
     monkeypatch.setattr(main, "_conn", None)
     yield conn
     conn.close()

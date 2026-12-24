@@ -54,7 +54,7 @@ def test_repo_configs_skip_hub(name: str) -> None:
 
 
 AUTHZ_TEMPLATE = PAD_C / "hub/templates/atlantis-authz.sh.tftpl"
-COMMAND_USERS = ["srdp-hhs-agent[bot]", "CorneeldH"]
+COMMAND_USERS = ["platform-deploy-agent[bot]", "CorneeldH"]
 PLAN_USERS = ["github-actions[bot]"]
 
 
@@ -96,13 +96,13 @@ def run_authz(script: str, user: str, command: str = "plan") -> subprocess.Compl
 @pytest.mark.xdist_group("tofu")
 def test_authz_passes_listed_user() -> None:
     """A listed user, bot suffix included, gets pass as the last line."""
-    result = run_authz(render_authz(), "srdp-hhs-agent[bot]")
+    result = run_authz(render_authz(), "platform-deploy-agent[bot]")
     assert result.returncode == 0
     assert result.stdout.strip().splitlines()[-1] == "pass"
 
 
 @pytest.mark.xdist_group("tofu")
-@pytest.mark.parametrize("user", ["srdp-hhs-agentb", "mallory"])
+@pytest.mark.parametrize("user", ["platform-deploy-agentb", "mallory"])
 def test_authz_denies_other_user(user: str) -> None:
     """An unlisted user gets exit 0 and no pass line."""
     result = run_authz(render_authz(), user)

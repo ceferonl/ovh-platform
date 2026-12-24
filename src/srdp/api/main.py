@@ -23,7 +23,7 @@ import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from srdp.io.ducklake import setup_ducklake
+from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog
 
 logger = logging.getLogger("srdp.api")
 
@@ -37,6 +37,15 @@ _conn: duckdb.DuckDBPyConnection | None = None
 _conn_lock = threading.Lock()
 
 
+def open_lake() -> duckdb.DuckDBPyConnection:
+    """Open a read connection with the lake catalog attached.
+
+    Returns:
+        A DuckDB connection with the ``ducklake`` catalog attached.
+    """
+    return get_lake_catalog(LakeSettings()).connect()
+
+
 def get_connection() -> duckdb.DuckDBPyConnection:
     """Return a new cursor on the shared DuckLake connection, creating that connection on first use.
 
@@ -48,15 +57,15 @@ def get_connection() -> duckdb.DuckDBPyConnection:
     global _conn  # noqa: PLW0603
     with _conn_lock:
         if _conn is None:
-            _conn = setup_ducklake()
+            _conn = open_lake()
     return _conn.cursor()
 
 
 def _table_exists(conn: duckdb.DuckDBPyConnection, schema: str, table: str) -> bool:
     rows = conn.execute(
         "SELECT 1 FROM information_schema.tables "
-        "WHERE table_catalog = 'ducklake' AND table_schema = ? AND table_name = ?",
-        [schema, table],
+        "WHERE table_catalog = ? AND table_schema <> ? AND table_schema = ? AND table_name = ?",
+        [LAKE_ALIAS, TECHNICAL_SCHEMA, schema, table],
     ).fetchall()
     return bool(rows)
 
@@ -157,7 +166,9 @@ def list_schemas() -> dict:
     """
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT schema_name FROM information_schema.schemata WHERE catalog_name = 'ducklake' ORDER BY schema_name",
+            "SELECT schema_name FROM information_schema.schemata "
+            "WHERE catalog_name = ? AND schema_name <> ? ORDER BY schema_name",
+            [LAKE_ALIAS, TECHNICAL_SCHEMA],
         ).fetchall()
     return {"schemas": [r[0] for r in rows]}
 
@@ -177,13 +188,15 @@ def list_tables(schema: str | None = None) -> dict:
         if schema is not None:
             rows = conn.execute(
                 "SELECT table_schema, table_name FROM information_schema.tables "
-                "WHERE table_catalog = 'ducklake' AND table_schema = ? ORDER BY table_schema, table_name",
-                [schema],
+                "WHERE table_catalog = ? AND table_schema <> ? AND table_schema = ? "
+                "ORDER BY table_schema, table_name",
+                [LAKE_ALIAS, TECHNICAL_SCHEMA, schema],
             ).fetchall()
         else:
             rows = conn.execute(
                 "SELECT table_schema, table_name FROM information_schema.tables "
-                "WHERE table_catalog = 'ducklake' ORDER BY table_schema, table_name",
+                "WHERE table_catalog = ? AND table_schema <> ? ORDER BY table_schema, table_name",
+                [LAKE_ALIAS, TECHNICAL_SCHEMA],
             ).fetchall()
     return {"tables": [{"schema": r[0], "table": r[1]} for r in rows]}
 
@@ -207,7 +220,7 @@ def table_info(schema: str, table: str) -> dict:
         if not _table_exists(conn, schema, table):
             raise HTTPException(status_code=404, detail=f"Table {schema}.{table} not found")
 
-        ref = f"ducklake.{_quote_identifier(schema)}.{_quote_identifier(table)}"
+        ref = f"{LAKE_ALIAS}.{_quote_identifier(schema)}.{_quote_identifier(table)}"
         described = conn.sql(f"DESCRIBE {ref}").fetchall()
         row_count = conn.sql(f"SELECT COUNT(*) FROM {ref}").fetchall()[0]  # noqa: S608
 
@@ -238,7 +251,7 @@ def table_preview(schema: str, table: str, limit: int = 10) -> dict:
         if not _table_exists(conn, schema, table):
             raise HTTPException(status_code=404, detail=f"Table {schema}.{table} not found")
 
-        ref = f"ducklake.{_quote_identifier(schema)}.{_quote_identifier(table)}"
+        ref = f"{LAKE_ALIAS}.{_quote_identifier(schema)}.{_quote_identifier(table)}"
         capped_limit = min(limit, 100)
         result = conn.sql(f"SELECT * FROM {ref} LIMIT {capped_limit}")  # noqa: S608
         columns = [d[0] for d in result.description]

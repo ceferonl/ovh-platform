@@ -35,6 +35,21 @@ def install_extensions(directory: str, extra: tuple[str, ...] = ()) -> None:
         logger.info("Installed DuckDB extension %s into %s.", name, directory)
 
 
+def load_extension(conn: duckdb.DuckDBPyConnection, name: str) -> None:
+    """Load a DuckDB extension, installing it first unless ``conn`` may not download extensions.
+
+    With ``DUCKLAKE_EXTENSION_DIRECTORY`` set, the extensions come from the image and
+    nothing is downloaded at start. Without it (local development), ``INSTALL`` runs first.
+
+    Args:
+        conn: An open DuckDB connection.
+        name: The extension name, such as ``ducklake``. It comes from our own code, never from user input.
+    """
+    if conn.execute("SELECT current_setting('autoinstall_known_extensions')").fetchall()[0][0]:
+        conn.execute(f"INSTALL {name}")
+    conn.execute(f"LOAD {name}")
+
+
 def main(argv: list[str]) -> None:
     """Read the directory and the extra extension names from the command line and install them."""
     if not argv:

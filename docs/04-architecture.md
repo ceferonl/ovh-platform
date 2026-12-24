@@ -327,6 +327,38 @@ On Kubernetes, the Bitnami subchart's `auth.*` fields create `zitadel` instead, 
 
 Shared across all services. The `srdp-setup` service (`src/srdp/setup/`) creates the per-service databases and roles before any consumer starts, and it resets each role's password on every run, so it also repairs an existing volume. Adding a new service database means adding an entry to both the `[setup]` table in `srdp.toml` and the chart's `setup.databases`, plus a `SETUP_PASSWORDS__<ROLE>` env var on the setup service if the entry has its own role.
 
+### Lake catalog and table format
+
+Project and app code reaches the lake through the `LakeCatalog` base class in `src/srdp/io/lake.py`.
+It attaches the catalog to a DuckDB connection under the alias `ducklake`, creates, replaces and drops schemas and tables, lists the versions of a table, hands dlt what it needs to write, and prepares the catalog during setup.
+`get_lake_catalog(LakeSettings())` in the same module builds the variant of the deploy.
+
+| Module | What it holds |
+|:---|:---|
+| `srdp.io.lake` | `LakeSettings`, `LakeCatalog`, `get_lake_catalog`, `table_ref` and `lineage_namespace` |
+| `srdp.io.ducklake` | `DuckLakeCatalog`, the DuckLake variant, with its `DUCKLAKE_*` settings |
+| `srdp.io.io_manager` | `LakeIOManager`, registered as `lake_io_manager`, the Dagster IO manager on any `LakeCatalog` |
+| `srdp.io.lake_dlt` | `dlt_destination`, which builds the dlt destination from a `LakeCatalog` |
+| `srdp.io.storage` | `StorageBackend` with its local and S3 variants, which decide where the data files live |
+
+The table format and the storage backend are separate choices.
+`LAKE_FORMAT` selects the table format, with the values `ducklake` and `iceberg`.
+`ducklake` is the default, also when the variable is empty.
+Any other value raises a validation error when a process reads the setting.
+
+Lineage uses one namespace per table format, `ducklake` or `iceberg`, so that the datasets of the two formats do not merge in Marquez.
+The function `lineage_namespace` returns it.
+In OpenMetadata, the setup maps the namespace of the deploy to the service `srdp_ducklake` for both formats, so a table keeps its entity.
+
+Some code still depends on DuckLake.
+The `srdp-setup` service builds a `DuckLakeCatalog` directly, and the report reads an earlier version of a table with `AT (VERSION => ...)` in its own SQL.
+
+#### Not built yet
+
+- `LAKE_FORMAT=iceberg` raises `NotImplementedError` when a process builds its catalog. The Iceberg variant and Lakekeeper are planned (issue #382 of this demo).
+- Neither Docker Compose nor the Helm chart passes `LAKE_FORMAT` to a container.
+- The technical schema `_lake`, for the version register of Iceberg tables, does not exist yet. The API and the OpenMetadata setup already leave it out of their lists.
+
 ### Traefik
 
 - `config/traefik/traefik.yml` holds the static configuration, and the file provider reads the routing from `/etc/traefik/dynamic/`.
@@ -334,6 +366,7 @@ Shared across all services. The `srdp-setup` service (`src/srdp/setup/`) creates
   Zitadel and Zitadel Login use a `serversTransport` with `insecureSkipVerify` for the self-signed backend.
 - Compose mounts each routing file on its own, so an overlay can add a routing file of its own to `/etc/traefik/dynamic/`.
 - TLS: mkcert certificates locally (via `tls.stores.default` in `dynamic/local-tls.yml`, mounted by `docker-compose.override.yml`), Let's Encrypt in production (via the ACME cert resolver on the `websecure` entrypoint in `docker-compose.prod.yml`).
+- `docker-compose.prod.yml` replaces the static configuration with one that has no `metrics` entrypoint, so the `monitoring` profile does not work with it yet.
 
 ### Zitadel
 

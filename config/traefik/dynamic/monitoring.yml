@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
-# Routing for the pad D Grafana: docker-compose.integration.yml mounts this file next
-# to srdp.yml. Grafana serves from /grafana on the main host, behind the SRDP
-# login. The oauth2-proxy router of srdp.yml already covers /oauth2/ on that
-# host. The router sets no entryPoints, like gateway.yml.
+# Routing for the Grafana of the monitoring profile: docker-compose.yml mounts
+# this file next to srdp.yml. Grafana serves from /grafana on the main host,
+# behind the SRDP login. The oauth2-proxy router of srdp.yml already covers
+# /oauth2/ on that host. The router sets no entryPoints, so it uses the default
+# entrypoints web and websecure. Without the profile, /grafana gives 502.
 http:
   routers:
     grafana:

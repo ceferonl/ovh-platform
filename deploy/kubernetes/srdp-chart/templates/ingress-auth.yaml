@@ -1,4 +1,4 @@
-{{- if and (index .Values "oauth2-proxy" "enabled") (or .Values.marimo.enabled .Values.streamlit.enabled .Values.quarto.enabled .Values.dagster.enabled .Values.api.enabled .Values.duckdbUi.enabled .Values.hub.enabled .Values.marquez.enabled) }}
+{{- if and (index .Values "oauth2-proxy" "enabled") (or .Values.marimo.enabled .Values.streamlit.enabled .Values.quarto.enabled .Values.dagster.enabled .Values.api.enabled .Values.duckdbUi.enabled .Values.hub.enabled .Values.marquez.enabled .Values.monitoring.enabled) }}
 # Middlewares
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -79,7 +79,7 @@ spec:
 {{- if .Values.duckdbUi.enabled }}
         - duckdb.{{ .Values.global.domain }}
 {{- end }}
-{{- if .Values.hub.enabled }}
+{{- if or .Values.hub.enabled .Values.monitoring.enabled }}
         - {{ .Values.global.domain }}
 {{- end }}
 {{- if .Values.marquez.enabled }}
@@ -161,7 +161,7 @@ spec:
                 port:
                   number: 80
 {{- end }}
-{{- if .Values.hub.enabled }}
+{{- if or .Values.hub.enabled .Values.monitoring.enabled }}
     - host: {{ .Values.global.domain }}
       http:
         paths:
@@ -576,6 +576,41 @@ spec:
             backend:
               service:
                 name: marquez-web
+                port:
+                  number: 80
+{{- end }}
+
+{{- if .Values.monitoring.enabled }}
+---
+# Protected Grafana Routes of the monitoring component, at /grafana on the bare
+# domain (same as config/traefik/dynamic/monitoring.yml)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: monitoring-grafana-ingress
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
+    {{- end }}
+spec:
+  ingressClassName: srdp-traefik
+  tls:
+    - hosts:
+        - {{ .Values.global.domain }}
+      {{- if not .Values.traefik.certResolver }}
+      secretName: custom-ingress-cert
+      {{- end }}
+  rules:
+    - host: {{ .Values.global.domain }}
+      http:
+        paths:
+          - path: /grafana
+            pathType: Prefix
+            backend:
+              service:
+                name: monitoring-grafana
                 port:
                   number: 80
 {{- end }}

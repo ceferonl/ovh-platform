@@ -33,8 +33,8 @@ pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="needs do
 
 @pytest.fixture
 def project(tmp_path: Path) -> dict[str, Any]:
-    """The pad D project with the uc3-replay profile and no optional variable set."""
-    return render_project(tmp_path, PLATFORM_REQUIRED_ENV, "uc3-replay", files=INTEGRATION_FILES)
+    """The pad D project with the uc3-replay and monitoring profiles and no optional variable set."""
+    return render_project(tmp_path, PLATFORM_REQUIRED_ENV, "uc3-replay", "monitoring", files=INTEGRATION_FILES)
 
 
 @pytest.fixture

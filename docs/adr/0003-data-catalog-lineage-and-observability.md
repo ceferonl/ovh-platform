@@ -53,7 +53,7 @@ The decisive reason is single-node operational simplicity. SRDP's design point i
 
 ### Write path: Dagster IO manager
 
-The IO manager (`srdp.io.ducklake`) is the default write path into DuckLake. Asset code contains no storage logic; the IO manager handles persistence and catalog registration automatically. The asset-key-to-catalog mapping is specified in [ADR-0004](./0004-data-organization-and-ingestion.md), and the catalog dimension (project) in [ADR-0006](./0006-deployment-and-project-isolation-model.md).
+The IO manager (`srdp.io.io_manager`) is the default write path into DuckLake. Asset code contains no storage logic; the IO manager handles persistence and catalog registration automatically. The asset-key-to-catalog mapping is specified in [ADR-0004](./0004-data-organization-and-ingestion.md), and the catalog dimension (project) in [ADR-0006](./0006-deployment-and-project-isolation-model.md).
 
 Other writers, such as dbt or dlt, are only permitted explicitly, each with its own decision (for dlt, [ADR-0012](./0012-dlt-alongside-dagster.md)).
 A permitted writer runs inside Dagster, writes through DuckLake's catalog with the platform's catalog settings, and keeps the catalog and lineage complete.
@@ -93,10 +93,50 @@ Logs and metrics are different signals and use different tools. Prometheus is a 
 |:---|:---|:---|
 | Audit and access logs | Append-only JSONL or Parquet on blob storage | Decoupled from the services they monitor: survives outages of PostgreSQL, Dagster, and the query engine as long as the storage sink is reachable; DuckDB-queryable later |
 | Transformation and pipeline logs | Dagster | `context.log` and `logging`, event log in PostgreSQL, compute-log manager ships to blob |
-| Application logs | stdout and stderr | Aggregated by the hosting environment (Docker log driver, Kubernetes tooling) |
+| Application logs | stdout and stderr | Collected by Grafana Alloy into Loki, as an optional component next to Prometheus and Grafana. Otherwise aggregated by the hosting environment (Docker log driver, Kubernetes tooling) |
 | Metrics and alerting | Prometheus + Grafana (+ Alertmanager) | Optional: self-host by default, managed endpoint as an option |
 
 Instrumentation is via OpenTelemetry so the metrics and tracing backend stays swappable. The responsibility split is: Dagster owns transformation logs, blob audit owns API and access logs, Prometheus owns metrics.
+
+#### Addendum (2026-12): Loki collects application logs
+
+Issue #377 made monitoring an optional platform component, the Compose profile `monitoring` and the chart component `monitoring.enabled`.
+It holds Prometheus, Loki, Grafana Alloy and Grafana, with a retention of 7 days for metrics and logs.
+Grafana Alloy reads the container logs and pushes them to Loki, and Grafana shows both Prometheus and Loki.
+Grafana sits behind the SRDP login, and every logged-in user is a Grafana Viewer.
+A Viewer can query Prometheus and Loki directly, so the logs must hold no secret.
+Traefik and oauth2-proxy log the full OIDC callback URI, so Alloy redacts the values of `code` and `state` before it pushes a line to Loki.
+DuckDB repeats the libpq connection string in a Postgres error, so Alloy also redacts the value of a `password=` field.
+
+The redaction covers Loki only, and the raw container output keeps the full line.
+The platform accepts that for the access logs of Traefik and oauth2-proxy.
+Both log the callback after oauth2-proxy has exchanged the `code`, and a `code` and `state` work only once.
+Traefik 3.6 cannot drop the query string from its access log, and dropping the whole path would make that log useless.
+In Compose only the operator of the host reads the raw output, and that operator can already read the secrets.
+In Kubernetes the right to read pod logs needs the same care as the right to read Secrets.
+Since issue #427 the connection string of the DuckLake `ATTACH` holds no password, so an error of that connection no longer shows it in the raw output either.
+A temporary DuckDB secret supplies the password, and DuckDB redacts it when a user lists the secrets.
+A libpq `passfile` would also keep the password out of the string, but every user of a SQL console could read that file with `read_text`.
+The dlt load into bronze builds its own connection from a URL that still holds the password of the writer role, and the `password=` rule of Alloy does not match that URL.
+Issue #434 tracks that connection.
+
+The sovereignty score of Grafana is 10 / 60 / 65 (see `docs/reference/keuzes-nu-en-later.md`).
+Loki and Alloy come from the same company, Grafana Labs, so they carry the same score.
+They are open source under AGPL and the platform hosts them itself.
+Alloy runs with `--disable-reporting`, so it sends no usage statistics to Grafana Labs and no data leaves the platform.
+The demo already used Grafana for dashboards, so Loki adds no new vendor.
+
+Two other options were dropped.
+Promtail is no longer maintained, and Alloy replaces it.
+The Loki Docker log driver needs a Docker logging plugin, and Podman does not support those plugins.
+The Beelink runs rootless Podman, so Alloy reads the logs through the Docker-compatible socket with `loki.source.docker`.
+In Kubernetes, Alloy reads them with `loki.source.kubernetes`, limited to the namespace by a Role.
+
+The socket gives Alloy full access to the container API, and a read-only mount does not limit the API.
+This is a known risk, and #392 plans a socket proxy in front of Alloy.
+Host metrics from node-exporter exist only in Compose.
+In Kubernetes the host metrics belong to the operator of the cluster, and the Postgres metrics come from the Bitnami subchart with `zitadel-db.metrics.enabled=true`.
+Alertmanager and tracing stay outside this decision.
 
 ### Resilience and data integrity
 
