@@ -379,6 +379,15 @@ resource "ovh_cloud_security_group" "atlantis" {
   )
 }
 
+# The provider ignores user_data here (see ignore_changes), so a new cloud-init never
+# reaches a running VM. The cloud-init holds the three pins and the nftables rules, and
+# both arrive only on a new VM. A new hash of the whole cloud-init replaces that VM.
+resource "terraform_data" "atlantis_cloud_init" {
+  for_each = local.atlantis_enabled_servers
+
+  input = sha256(local.atlantis_cloud_init)
+}
+
 resource "ovh_cloud_instance" "atlantis" {
   for_each = local.atlantis_enabled_servers
 
@@ -398,7 +407,8 @@ resource "ovh_cloud_instance" "atlantis" {
 
   # No prevent_destroy: the switch must be able to remove the VM.
   lifecycle {
-    ignore_changes = [user_data, image_id, ssh_key_name]
+    ignore_changes       = [user_data, image_id, ssh_key_name]
+    replace_triggered_by = [terraform_data.atlantis_cloud_init[each.key]]
 
     precondition {
       condition     = length(var.github_hook_cidrs) > 0

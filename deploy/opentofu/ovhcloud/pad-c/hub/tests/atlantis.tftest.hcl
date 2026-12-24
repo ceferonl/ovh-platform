@@ -1232,3 +1232,18 @@ run "atlantis_accepts_slash_20" {
     error_message = "A /20 range from gh api meta must pass."
   }
 }
+
+run "atlantis_vm_follows_cloud_init" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["nonprod", "prod"] : terraform_data.atlantis_cloud_init[k].input == sha256(base64decode(ovh_cloud_instance.atlantis[k].user_data))
+    ])
+    error_message = "The replace trigger of each VM must hold the hash of its cloud-init."
+  }
+}

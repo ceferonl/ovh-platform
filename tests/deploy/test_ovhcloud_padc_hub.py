@@ -324,7 +324,7 @@ def test_hub_atlantis_tests_pass() -> None:
     """Atlantis is off by default and builds two isolated servers when on."""
     result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b43 passed\b", result.stdout)
+    assert re.search(r"\b44 passed\b", result.stdout)
 
 
 def test_hub_never_reads_agent_pem() -> None:
@@ -440,11 +440,21 @@ def test_headscale_vm_ignores_image_and_key() -> None:
 
 
 def test_atlantis_vm_ignores_user_data() -> None:
-    """A changed cloud-init never reaches an Atlantis VM, only an explicit replace does."""
+    """A changed cloud-init is ignored in place; the cloud-init hash trigger replaces the VM."""
     atlantis = (HUB_DIR / "atlantis.tf").read_text()
     instance = re.search(r'resource "ovh_cloud_instance" "atlantis" \{.*?\n\}', atlantis, re.DOTALL)
     assert instance
     assert re.search(r"ignore_changes\s*=\s*\[[^\]]*\buser_data\b", instance[0])
+
+
+def test_atlantis_vm_replaced_on_new_pin() -> None:
+    """A new cloud-init hash replaces the Atlantis VM through replace_triggered_by."""
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "atlantis" \{.*?\n\}', atlantis, re.DOTALL)
+    assert instance
+    lifecycle = re.search(r"lifecycle \{.*", instance[0], re.DOTALL)
+    assert lifecycle
+    assert "replace_triggered_by = [terraform_data.atlantis_cloud_init[each.key]]" in lifecycle[0]
 
 
 def test_mesh_key_stays_out_of_argv() -> None:
