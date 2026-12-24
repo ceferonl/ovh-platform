@@ -23,3 +23,13 @@ output "kubeconfig" {
   value       = module.cluster.kubeconfig
   sensitive   = true
 }
+
+output "network_id" {
+  description = "ID of the integration network in srdp-hhs-demo, for the Kafka root."
+  value       = ovh_cloud_network_private_vrack.integration.id
+}
+
+output "subnet_id" {
+  description = "ID of the integration subnet in srdp-hhs-demo, for the Kafka root."
+  value       = ovh_cloud_network_private_vrack_subnet.integration.id
+}

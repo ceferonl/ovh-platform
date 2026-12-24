@@ -76,6 +76,55 @@ def test_plan_state_reads_padd_key() -> None:
     assert "${local.padd_state_key}.tflock" in block
 
 
+def test_plan_state_reads_padd_kafka_key() -> None:
+    """The plan S3 policy reads pad-d/<env>-kafka.tfstate and holds its lock."""
+    block = hcl_block(ACCESS_MAIN.read_text(), 'resource "ovh_cloud_project_user_s3_policy" "plan_state"')
+    assert "local.padd_kafka_state_key" in block
+    assert "${local.padd_kafka_state_key}.tflock" in block
+
+
+def kafka_actions_block(text: str) -> str:
+    """Return the text of the `integration_kafka_actions` list in the locals.
+
+    Args:
+        text: The HCL source of the access root.
+
+    Returns:
+        The text from the local name to the first `]`.
+
+    Raises:
+        ValueError: If the local is not in the text.
+    """
+    start = text.find("integration_kafka_actions")
+    if start == -1:
+        msg = "local not found: integration_kafka_actions"
+        raise ValueError(msg)
+    return text[start : text.find("]", start)]
+
+
+def test_apply_integration_has_kafka_actions() -> None:
+    """The apply policy on the demo project holds the Kafka actions, without a wildcard."""
+    text = ACCESS_MAIN.read_text()
+    assert "local.integration_kafka_actions" in hcl_block(text, 'resource "ovh_iam_policy" "apply_integration"')
+    actions = re.findall(r'"(publicCloudProject:apiovh:[^"]+)"', kafka_actions_block(text))
+    assert actions
+    assert all(a.startswith("publicCloudProject:apiovh:database/") for a in actions)
+    assert not [a for a in actions if "*" in a]
+
+
+def test_apply_secrets_deletes_only_on_api() -> None:
+    """The only delete action of apply_secrets is okms:apiovh:secret/delete."""
+    block = hcl_block(ACCESS_MAIN.read_text(), 'resource "ovh_iam_policy" "apply_secrets"')
+    assert [a for a in re.findall(r'"(okms:[^"]+)"', block) if "delete" in a] == ["okms:apiovh:secret/delete"]
+
+
+def test_padd_dev_outputs_network_ids() -> None:
+    """pad-d/envs/dev gives the network and subnet ID to the Kafka root."""
+    outputs = root_text("dev", "outputs.tf")
+    assert 'output "network_id"' in outputs
+    assert 'output "subnet_id"' in outputs
+
+
 def root_text(env: str, name: str) -> str:
     """Return the text of one file of a pad D root."""
     return (PAD_D_DIR / "envs" / env / name).read_text()

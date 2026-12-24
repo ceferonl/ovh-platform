@@ -4,6 +4,8 @@ locals {
   vrack_urn      = "${regex("^urn:v1:[a-z]+:", local.project_urn)}resource:vrack:${var.vrack_id}"
   state_key      = "pad-c/${var.env}.tfstate"
   padd_state_key = "pad-d/${var.env}.tfstate"
+  # The Kafka root of pad D (pad-d/envs/<env>-kafka) has its own state.
+  padd_kafka_state_key = "pad-d/${var.env}-kafka.tfstate"
 
   plan_refresh_actions = [
     "publicCloudProject:apiovh:kube/kubeconfig/create",
@@ -80,6 +82,64 @@ locals {
     "publicCloudProject:apiovh:kube/ipRestrictions/get",
     "publicCloudProject:apiovh:kube/ipRestrictions/edit",
   ]
+  # The API paths that ovh/ovh v2.27.0 calls for the resources of pad-d/envs/dev-kafka in srdp-hhs-demo.
+  # The action per path is the iamActions entry of the OVHcloud API schema /1.0/cloud.json.
+  # Every path starts with /cloud/project/{serviceName}/database.
+  integration_kafka_actions = [
+    # ovh_cloud_project_database (engine kafka), ovh/resource_cloud_project_database.go:
+    # POST /kafka: Create.
+    # GET /kafka/{clusterId}: Create, Read, Update, the wait functions.
+    # GET /kafka/{clusterId}/node and /node/{nodeId}: Read.
+    # GET /kafka/{clusterId}/advancedConfiguration: Read; PUT: Update (advanced_configuration).
+    # PUT /kafka/{clusterId}: Update.
+    # DELETE /kafka/{clusterId}: Delete (padd-kafka-down).
+    # GET /availability: only to explain a create error.
+    "publicCloudProject:apiovh:database/kafka/create",
+    "publicCloudProject:apiovh:database/kafka/get",
+    "publicCloudProject:apiovh:database/kafka/node/get",
+    "publicCloudProject:apiovh:database/kafka/advancedConfiguration/get",
+    "publicCloudProject:apiovh:database/kafka/advancedConfiguration/edit",
+    "publicCloudProject:apiovh:database/kafka/edit",
+    "publicCloudProject:apiovh:database/kafka/delete",
+    "publicCloudProject:apiovh:database/availability/get",
+    # ovh_cloud_project_database_user, ovh/resource_cloud_project_database_user.go:
+    # POST /kafka/{clusterId}/user: Create.
+    # GET /kafka/{clusterId}/user/{userId}: Create, Read.
+    # POST /kafka/{clusterId}/user/{userId}/credentials/reset: Update (password_reset).
+    # DELETE /kafka/{clusterId}/user/{userId}: Delete.
+    "publicCloudProject:apiovh:database/kafka/user/create",
+    "publicCloudProject:apiovh:database/kafka/user/get",
+    "publicCloudProject:apiovh:database/kafka/user/credentials/reset",
+    "publicCloudProject:apiovh:database/kafka/user/delete",
+    # ovh_cloud_project_database_kafka_topic, ovh/resource_cloud_project_database_kafka_topic.go:
+    # POST /kafka/{clusterId}/topic: Create.
+    # GET /kafka/{clusterId}/topic/{topicId}: Create, Read.
+    # PUT /kafka/{clusterId}/topic/{topicId}: Update.
+    # DELETE /kafka/{clusterId}/topic/{topicId}: Delete.
+    "publicCloudProject:apiovh:database/kafka/topic/create",
+    "publicCloudProject:apiovh:database/kafka/topic/get",
+    "publicCloudProject:apiovh:database/kafka/topic/update",
+    "publicCloudProject:apiovh:database/kafka/topic/delete",
+    # ovh_cloud_project_database_kafka_acl, ovh/resource_cloud_project_database_kafka_acl.go (topic ACL, not the legacy /acl):
+    # POST /kafka/{clusterId}/topicAcl: Create.
+    # GET /kafka/{clusterId}/topicAcl/{aclId}: Create, Read.
+    # DELETE /kafka/{clusterId}/topicAcl/{aclId}: Delete.
+    "publicCloudProject:apiovh:database/kafka/topicAcl/create",
+    "publicCloudProject:apiovh:database/kafka/topicAcl/get",
+    "publicCloudProject:apiovh:database/kafka/topicAcl/delete",
+    # Data source ovh_cloud_project_database_kafka_user_access, ovh/data_cloud_project_database_kafka_user_access.go:
+    # GET /kafka/{clusterId}/user/{userId}/access.
+    "publicCloudProject:apiovh:database/kafka/user/access/get",
+    # Data source ovh_cloud_project_database_certificates, ovh/data_cloud_project_database_certificates.go:
+    # GET /kafka/{clusterId}/certificates.
+    "publicCloudProject:apiovh:database/kafka/certificates/get",
+  ]
+  # The plan account reads these two data sources in the Kafka root.
+  # The user access holds the SASL password and the certificates hold the CA, so globalReadOnly may not cover them.
+  integration_kafka_plan_actions = [
+    "publicCloudProject:apiovh:database/kafka/user/access/get",
+    "publicCloudProject:apiovh:database/kafka/certificates/get",
+  ]
 }
 
 data "ovh_cloud_project" "this" {
@@ -126,17 +186,17 @@ resource "ovh_iam_policy" "plan_integration" {
   identities         = [ovh_me_api_oauth2_client.plan.identity]
   resources          = [local.integration_project_urn]
   permissions_groups = ["urn:v1:eu:permissionsGroup:ovh:globalReadOnly"]
-  allow              = ["publicCloudProject:apiovh:kube/kubeconfig/create"]
+  allow              = concat(["publicCloudProject:apiovh:kube/kubeconfig/create"], local.integration_kafka_plan_actions)
 }
 
 resource "ovh_iam_policy" "apply_integration" {
   count = var.integration_service_name == null ? 0 : 1
 
   name        = "${local.name}-apply-integration"
-  description = "Change the network, gateway and integration cluster of dev in srdp-hhs-demo"
+  description = "Change the network, gateway, integration cluster and Kafka of dev in srdp-hhs-demo"
   identities  = [ovh_me_api_oauth2_client.apply.identity]
   resources   = [local.integration_project_urn]
-  allow       = local.integration_apply_actions
+  allow       = concat(local.integration_apply_actions, local.integration_kafka_actions)
 }
 
 resource "ovh_cloud_project_user" "plan_state" {
@@ -168,6 +228,7 @@ resource "ovh_cloud_project_user_s3_policy" "plan_state" {
         Resource = [
           "arn:aws:s3:::${var.state_bucket}/${local.state_key}",
           "arn:aws:s3:::${var.state_bucket}/${local.padd_state_key}",
+          "arn:aws:s3:::${var.state_bucket}/${local.padd_kafka_state_key}",
         ]
       },
       {
@@ -183,6 +244,7 @@ resource "ovh_cloud_project_user_s3_policy" "plan_state" {
         Resource = [
           "arn:aws:s3:::${var.state_bucket}/${local.state_key}.tflock",
           "arn:aws:s3:::${var.state_bucket}/${local.padd_state_key}.tflock",
+          "arn:aws:s3:::${var.state_bucket}/${local.padd_kafka_state_key}.tflock",
         ]
       },
     ]
@@ -290,6 +352,8 @@ resource "ovh_iam_policy" "apply_secrets" {
     "okms:apiovh:secret/version/getData",
     "okms:apiovh:secret/version/create",
     "okms:apiovh:secret/updateMetadata",
+    # padd-kafka-down destroys the Kafka secrets (ovh_okms_secret, DELETE through the OVHcloud API).
+    "okms:apiovh:secret/delete",
   ]
 }
 
