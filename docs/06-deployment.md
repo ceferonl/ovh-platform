@@ -920,7 +920,8 @@ To add the layer to a leaf, do these steps.
    Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
 
-The live proof is open in #236.
+The live proof on dev is in [#236](https://github.com/ceferonl/polder/issues/236#issuecomment-8043956341).
+It ran on 2026-12-24 on Kubernetes 1.35.11, as an upgrade of an existing installation.
 
 ### Dev: temporary route through the demo project
 
@@ -940,9 +941,8 @@ The load balancer has size `SMALL`, no Floating IP and one TCP listener on port 
 The listener allows only the `/32` of the mesh router (`allowed_cidrs`).
 The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
 The Service uses `externalTrafficPolicy: Local`.
-Therefore expect only the node with the Traefik pod to be healthy.
-Expect the other members to show `ERROR`.
-The live run has not checked this on this load balancer.
+Therefore only the node with the Traefik pod is `ONLINE`.
+The other members show `ERROR`, and that is normal.
 An apply without `mesh_router_private_ip` stops at a precondition.
 A destroy works without it.
 
@@ -965,7 +965,7 @@ To turn it on, do these steps.
 3. Run `just padc-access dev`.
 
 **Build it the first time.**
-Steps 1 to 9 ran live on dev on 2026-12-24.
+All steps ran live on dev on 2026-12-24.
 In that run, `apply -refresh-only` replaced step 2, because only the outputs had to change.
 Pad C and pad D of dev must exist, and the mesh router must be on.
 Do these steps in this order.
@@ -1018,10 +1018,29 @@ The members of the load balancer follow the nodes only at an apply.
 Do these steps after each node change, such as an MKS upgrade or a node replacement.
 
 1. Run `just padc-apply dev`.
-2. Run `just ops-lb-apply dev`.
+   While the mesh router is on, expect the recipe to end with the `auto_assign_public_ip` error.
+   The members of the public load balancer are then already replaced.
+2. After that error, run `just _padc-tofu dev PLAN output node_addresses`.
+   Check that the list holds the addresses of the current nodes.
+   If the list is old, do step 3 of "After a new mesh router".
+3. Run `just ops-lb-apply dev`.
 
 After step 1 the public route works again.
-After step 2 the operator route works again.
+After step 3 the operator route works again.
+
+The live run on 2026-12-24 replaced one node and moved the Traefik pod to the new node.
+The operator route failed until step 3.
+The router was not tainted after the error, and it kept its address.
+
+**Replace one node of dev.**
+The delete of a node through the OVHcloud API also lowers `desiredNodes` of the node pool by one.
+`just padc-apply dev` does not set that value back, because OpenTofu ignores it.
+
+1. Delete the node with `DELETE /cloud/project/{serviceName}/kube/{kubeId}/node/{nodeId}`.
+2. Set `desiredNodes` back to 2 with `PUT /cloud/project/{serviceName}/kube/{kubeId}/nodepool/{nodePoolId}`.
+3. Wait until the new node is `Ready`.
+   This took about 3 minutes in the live run.
+4. Do the steps under "After a node change of dev".
 
 **After a new mesh router.**
 A new mesh router has a new private address.
@@ -1037,7 +1056,7 @@ The listener allows the old address until `ops-lb-apply` reads the new one.
 Do not skip step 3.
 After the error, the pad C state keeps the old `mesh_router_private_ip`.
 `ops-lb-apply` then reads the old address and exits green, while the listener blocks the new router.
-The output `node_addresses` is stale in the same way.
+The output `node_addresses` can be stale in the same way.
 
 **Roll back.**
 
