@@ -7,6 +7,8 @@ metadata:
     app: uc3
 spec:
   replicas: {{ .Values.uc3.replicas }}
+  # The container has no probe, so a pod counts as available only after it has run for this time.
+  minReadySeconds: 30
   selector:
     matchLabels:
       app: uc3

@@ -440,6 +440,12 @@ def test_camel_soap_is_ready_when_its_port_answers(full: list[Manifest]) -> None
     assert [port["containerPort"] for port in camel["ports"]] == [8080]
 
 
+def test_uc3_rollout_waits_for_a_stable_pod(full: list[Manifest]) -> None:
+    """Without a probe a pod is available at its start, so padd-kafka-up would accept a pod that crashes."""
+    assert "readinessProbe" not in container(full, "uc3")
+    assert find(full, "Deployment", "uc3")["spec"]["minReadySeconds"] == 30
+
+
 @pytest.mark.parametrize("workload", ENV_READERS)
 def test_every_env_name_is_read_by_its_app(full: list[Manifest], workload: str) -> None:
     """A renamed variable would silently fall back to the Compose default."""

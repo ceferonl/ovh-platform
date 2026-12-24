@@ -1777,6 +1777,8 @@ padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage"
 # Shell lines of the recipes that turn Kafka on or off or check the chain. Needs _padc_prelude first. Refuses every env but dev and finds both kubeconfigs.
 # ki and kd run kubectl in namespace integration of the integration cluster and in namespace srdp of the data cluster.
 # hr_exec <seed command> runs a seed command in the hr Deployment. restart_hr restarts that Deployment and waits for it.
+# reconcile_integration lets Flux apply the HelmRelease integration now. It fails when the upgrade fails.
+# require_ready <deployment> <seconds> <message> waits for a ready pod, or prints the message and stops the recipe.
 # start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
 # wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit PADD_JOB_TIMEOUT (seconds) stops the recipe.
 _padd_chain := '''
@@ -1792,6 +1794,13 @@ hr_exec() { kd exec "deploy/$hr" -c dagster-user-deployments -- python -m seed "
 restart_hr() {
   kd rollout restart "deployment/$hr"
   kd rollout status "deployment/$hr" --timeout=600s
+}
+# After a failed upgrade helm-controller tries no more, so --reset clears its failure count. The HelmRelease has a time limit of 20 minutes, and the wait of flux must be longer.
+reconcile_integration() { flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --reset --timeout=21m; }
+# A Deployment with 0 replicas is Available, so wait for a ready pod.
+require_ready() {
+  ki wait --for=jsonpath='{.status.readyReplicas}'=1 "deployment/$1" --timeout="$2s" \
+    || { echo "$1 is not ready, $3. Is Kafka on? Run just padd-kafka-up $env" >&2; exit 1; }
 }
 start_job() { ki create job "--from=cronjob/$1" "$2" -o jsonpath='{.metadata.creationTimestamp}'; }
 wait_job() {
@@ -1812,7 +1821,7 @@ wait_job() {
 '''
 
 # Pad D: turn on the managed Kafka of dev, which costs padd_kafka_price per month. Needs --yes; --issue <number> puts the price and the start time on that issue.
-# Apply, check the port, sync the Secrets, start the Kafka workloads, reset the CDC generation and restart hr. Env PADD_KAFKA_SECRETS_TIMEOUT, PADD_KAFKA_CONNECT_TIMEOUT and PADD_KAFKA_INTERVAL (seconds) override the waits.
+# Apply, check the port, sync the Secrets, start or restart the Kafka workloads, reset the CDC generation and restart hr. Env PADD_KAFKA_SECRETS_TIMEOUT, PADD_KAFKA_CONNECT_TIMEOUT, PADD_KAFKA_ROLLOUT_TIMEOUT and PADD_KAFKA_INTERVAL (seconds) override the waits.
 padd-kafka-up env *flags:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1840,6 +1849,10 @@ padd-kafka-up env *flags:
 	done
 	policy_port="$(just _padd-tofu "$env" PLAN output -raw kafka_port)" && [[ "$policy_port" =~ ^[0-9]+$ ]] \
 	  || { echo "cannot read the output kafka_port of pad-d/envs/$env, which the network policy uses. Nothing was changed: run just padd-apply $env with that output first" >&2; exit 1; }
+	# Each successful sync gives an ExternalSecret a new refreshTime, so a Secret of an earlier Kafka does not count.
+	refresh_times() { local k="$1"; shift; "$k" get externalsecrets.external-secrets.io "$@" -o jsonpath='{range .items[*]}{.metadata.name}={.status.refreshTime}{"\n"}{end}'; }
+	{ refresh_times ki {{padd_kafka_secrets}} && refresh_times kd {{padc_kafka_secrets}}; } >/dev/null \
+	  || { echo "cannot read the ExternalSecrets of Kafka in both clusters. Nothing was changed: check the API of the cluster and the Flux Kustomization apps first" >&2; exit 1; }
 	trap '[ "$?" = 0 ] || echo "padd-kafka-up stopped. Kafka may be on and cost EUR {{padd_kafka_price}} per month: fix the error and run the recipe again, or run just padd-kafka-down dev" >&2' EXIT
 	started="$(date -u '+%Y-%m-%d %H:%M UTC')"
 	just _ovhcloud-guarded-apply pad-d-kafka "$env"
@@ -1848,8 +1861,6 @@ padd-kafka-up env *flags:
 	  echo "Kafka listens on port '$port', but kafka_port of pad-d/envs/$env is $policy_port, so the network policy blocks Kafka" >&2
 	  exit 1
 	fi
-	# Each successful sync gives an ExternalSecret a new refreshTime, so a Secret of an earlier Kafka does not count.
-	refresh_times() { local k="$1"; shift; "$k" get externalsecrets.external-secrets.io "$@" -o jsonpath='{range .items[*]}{.metadata.name}={.status.refreshTime}{"\n"}{end}'; }
 	wait_secrets() {
 	  local k="$1" before="$2" limit="${PADD_KAFKA_SECRETS_TIMEOUT:-120}" now present name line missing
 	  local deadline=$((SECONDS + limit))
@@ -1883,14 +1894,20 @@ padd-kafka-up env *flags:
 	  values.yaml: |
 	    {kafkaConnect: {replicas: 1}, uc3: {replicas: 1}, camelSoap: {replicas: 1}}
 	EOF
-	# The HelmRelease has a time limit of 15 minutes, which is longer than the default wait of flux.
-	flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --timeout=16m
+	reconcile_integration
+	# A rerun can replace Kafka or a user while the ConfigMap stays the same, and a running client keeps its old certificate.
+	ki rollout restart deployment/kafka-connect deployment/uc3 deployment/camel-soap
 	# Ready of the HelmRelease says nothing about pods (disableWait), so ask the connector itself.
 	connect_limit="${PADD_KAFKA_CONNECT_TIMEOUT:-600}"
 	deadline=$((SECONDS + connect_limit))
 	until health="$(ki exec deploy/kafka-connect -- bash /usr/local/lib/kafka-connect/health.sh 2>&1)"; do
 	  if [ "$SECONDS" -ge "$deadline" ]; then echo "connector hr-source-cdc does not run after $connect_limit seconds: ${health##*$'\n'}" >&2; exit 1; fi
 	  sleep "$interval"
+	done
+	# The health check can reach the old pod of kafka-connect while it stops, so its rollout counts too.
+	for name in kafka-connect uc3 camel-soap; do
+	  ki rollout status "deployment/$name" --timeout="${PADD_KAFKA_ROLLOUT_TIMEOUT:-300}s" \
+	    || { echo "$name does not run after its restart, read its log with kubectl -n integration logs deployment/$name" >&2; exit 1; }
 	done
 	hr_exec cdc-reset || { echo "the reset of the CDC generation failed, so hr is not restarted" >&2; exit 1; }
 	restart_hr
@@ -1922,14 +1939,19 @@ padd-kafka-down env:
 	read_state "$dir/state" "cannot read the state of pad-d/envs/$env-kafka, nothing was changed" just _padd-kafka-tofu "$env" PLAN state list
 	[ ! -s "$dir/state" ] || kafka_on=yes
 	ki delete configmap integration-kafka-replicas --ignore-not-found
-	flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --timeout=16m
+	# Helm sets the Deployments to 0 replicas before it runs the hook gravitee-setup. So a failed upgrade can still stop the pods, and only the pods decide.
+	reconcile_integration \
+	  || echo "WARNING: Flux did not reconcile the HelmRelease integration. The recipe goes on when no pod of kafka-connect is left" >&2
 	limit="${PADD_KAFKA_DOWN_TIMEOUT:-300}"
 	deadline=$((SECONDS + limit))
 	while :; do
 	  # Capture first: a failing kubectl must stop the recipe, not end the wait.
 	  pods="$(ki get pods -l app=kafka-connect -o name)"
 	  [ -n "$pods" ] || break
-	  if [ "$SECONDS" -ge "$deadline" ]; then echo "a pod of kafka-connect is still present after $limit seconds, so the replication slot is in use" >&2; exit 1; fi
+	  if [ "$SECONDS" -ge "$deadline" ]; then
+	    echo "a pod of kafka-connect is still present after $limit seconds, so the replication slot is in use. Follow \"Remove Kafka by hand\" in docs/06-deployment.md when a second run stops here too" >&2
+	    exit 1
+	  fi
 	  sleep "$interval"
 	done
 	slot_pod() {
@@ -2006,20 +2028,19 @@ padd-kafka-down env:
 	echo "Kafka of $env is off. These resources of pad-d/envs/$env still exist:"
 	echo "${remaining:-none}"
 
-# Pad D: send one signed SOAP message in dev, and check as the Kafka user verify that a new event is on srdp.hr.contract.changed. Env PADD_SOAP_READY_TIMEOUT and PADD_JOB_TIMEOUT (seconds) override the waits.
+# Pad D: send one signed SOAP message in dev, and check as the Kafka user verify that srdp.hr.contract.changed has an event with a timestamp from the send or later, with 5 seconds for clock skew. The check reads only timestamps, so it does not show which message made that event. Env PADD_SOAP_READY_TIMEOUT and PADD_JOB_TIMEOUT (seconds) override the waits.
 padd-soap-send env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
 	{{_padd_chain}}
-	# A Deployment with 0 replicas is Available, so wait for a ready pod. Its readiness probe checks the port.
-	ki wait --for=jsonpath='{.status.readyReplicas}'=1 deployment/camel-soap --timeout="${PADD_SOAP_READY_TIMEOUT:-300}s" \
-	  || { echo "camel-soap is not ready, nothing was sent. Is Kafka on? Run just padd-kafka-up $env" >&2; exit 1; }
+	# The readiness probe of camel-soap checks the port that soap-stub sends to.
+	require_ready camel-soap "${PADD_SOAP_READY_TIMEOUT:-300}" "nothing was sent"
 	epoch="$(date +%s)"
 	created="$(start_job soap-stub "soap-send-$epoch")"
 	# The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
-	# Both clocks are in the managed cluster. The allowance covers their skew. It is shorter than the 15 seconds that kafka-verify takes, so an earlier run never counts.
+	# The allowance covers a skew of at most 5 seconds between both clocks. kafka-verify waits 15 seconds after the last event, so within that skew the event of an earlier complete run does not count.
 	skew_ms=5000
 	start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
 	  || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
@@ -2047,7 +2068,7 @@ padd-uc3-replay env:
 	wait_job "$job"
 	echo "job $job is complete"
 
-# Pad D: change one surname in the HR source of dev, and wait until UC3 delivers a new .csv with its .done file. Prints the name and the number of lines. Env PADD_UC3_CHECK_TIMEOUT and PADD_UC3_CHECK_INTERVAL (seconds) override the wait.
+# Pad D: change one surname in the HR source of dev, and wait until a new .csv with its .done file is on the SFTP receiver. Prints the name and the number of lines. The check does not read the file, so it does not show that the file holds the changed surname. Env PADD_UC3_READY_TIMEOUT, PADD_UC3_CHECK_TIMEOUT and PADD_UC3_CHECK_INTERVAL (seconds) override the waits.
 padd-uc3-check env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -2055,6 +2076,9 @@ padd-uc3-check env:
 	umask 077
 	{{_padc_prelude}}
 	{{_padd_chain}}
+	for name in kafka-connect uc3; do
+	  require_ready "$name" "${PADD_UC3_READY_TIMEOUT:-60}" "the source was not changed"
+	done
 	upload=/srv/sftp/upload/hr
 	list() { ki exec deploy/uc3-sftp-receiver -- ls -1 "$upload"; }
 	before="$(list)"

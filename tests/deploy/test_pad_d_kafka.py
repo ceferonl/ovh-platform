@@ -348,13 +348,20 @@ def test_kafka_up_needs_flux(chain_sandbox: Sandbox) -> None:
     assert not steps(chain_sandbox)
 
 
+def reconcile_call(sandbox: Sandbox) -> str:
+    """Return the flux call of both recipes. It clears the failure count and waits longer than the HelmRelease does."""
+    padd = sandbox.cfg / "kubeconfig-padd-dev.yaml"
+    return f"flux --kubeconfig {padd} reconcile helmrelease integration -n integration --reset --timeout=21m"
+
+
 def test_kafka_up_runs_in_order(chain_sandbox: Sandbox) -> None:
     """The recipe runs its steps in the order of the design, and gives each cluster only its own names."""
     result = run_chain(chain_sandbox, "padd-kafka-up", "dev", "--yes", "--issue", "105", HEALTH_POLLS="2")
     assert result.returncode == 0, result.stderr
-    padd = chain_sandbox.cfg / "kubeconfig-padd-dev.yaml"
     assert_in_order(
         chain_sandbox.log,
+        f"kubectl padd -n integration get externalsecrets.external-secrets.io {INTEGRATION_SECRETS}",
+        f"kubectl padc -n srdp get externalsecrets.external-secrets.io {DATA_SECRETS}",
         "tofu dev-kafka plan",
         "srdp.setup.plan_guard",
         "tofu dev-kafka apply",
@@ -364,8 +371,12 @@ def test_kafka_up_runs_in_order(chain_sandbox: Sandbox) -> None:
         "kubectl padd -n integration get secrets -o name",
         "kubectl padc -n srdp get secrets -o name",
         "kubectl padd -n integration apply -f -",
-        f"flux --kubeconfig {padd} reconcile helmrelease integration -n integration",
+        reconcile_call(chain_sandbox),
+        "kubectl padd -n integration rollout restart deployment/kafka-connect deployment/uc3 deployment/camel-soap",
         "kubectl padd -n integration exec deploy/kafka-connect -- bash /usr/local/lib/kafka-connect/health.sh",
+        "kubectl padd -n integration rollout status deployment/kafka-connect --timeout=300s",
+        "kubectl padd -n integration rollout status deployment/uc3 --timeout=300s",
+        "kubectl padd -n integration rollout status deployment/camel-soap --timeout=300s",
         f"kubectl padc -n srdp exec deploy/{HR_DEPLOYMENT} -c dagster-user-deployments -- python -m seed cdc-reset",
         f"kubectl padc -n srdp rollout restart deployment/{HR_DEPLOYMENT}",
         f"kubectl padc -n srdp rollout status deployment/{HR_DEPLOYMENT}",
@@ -402,6 +413,24 @@ def test_kafka_up_needs_the_port_output(chain_sandbox: Sandbox) -> None:
     assert not has_call(chain_sandbox, "tofu dev-kafka")
 
 
+@pytest.mark.parametrize("cluster", ["padd -n integration", "padc -n srdp"])
+def test_kafka_up_reads_secrets_before_apply(chain_sandbox: Sandbox, cluster: str) -> None:
+    """A missing ExternalSecret or a dead API of either cluster stops the recipe before it costs money."""
+    result = run_chain(
+        chain_sandbox,
+        "padd-kafka-up",
+        "dev",
+        "--yes",
+        KUBECTL_FAIL=f"{cluster} get externalsecrets.external-secrets.io",
+    )
+    assert result.returncode == 1
+    assert "cannot read the ExternalSecrets of Kafka" in result.stderr
+    assert "Nothing was changed" in result.stderr
+    assert "Kafka may be on" not in result.stderr
+    assert not has_call(chain_sandbox, "tofu dev-kafka")
+    assert not has_call(chain_sandbox, "annotate")
+
+
 @pytest.mark.parametrize("port", ["20185", "", "null"])
 def test_kafka_up_stops_on_port_mismatch(chain_sandbox: Sandbox, port: str) -> None:
     """Another port, or no port, stops the recipe before it changes a cluster, and says that Kafka costs money."""
@@ -409,25 +438,28 @@ def test_kafka_up_stops_on_port_mismatch(chain_sandbox: Sandbox, port: str) -> N
     assert result.returncode == 1
     assert "20184" in result.stderr
     assert "just padd-kafka-down dev" in result.stderr
-    assert not has_call(chain_sandbox, "kubectl ")
+    assert not has_call(chain_sandbox, "annotate")
 
 
 @pytest.mark.parametrize(
     ("failure", "message", "absent"),
     [
-        ({"TOFU_FAIL": "dev-kafka apply"}, "Kafka may be on", "kubectl "),
+        ({"TOFU_FAIL": "dev-kafka apply"}, "Kafka may be on", "annotate"),
         ({"GUARD_FAIL": "1"}, "Kafka may be on", "tofu dev-kafka apply"),
         ({"KUBECTL_FAIL": "padc -n srdp annotate"}, "stub kubectl failure", "flux "),
-        ({"KUBECTL_FAIL": "get externalsecrets"}, "stub kubectl failure", "flux "),
         ({"KUBECTL_FAIL": "get secrets"}, "stub kubectl failure", "flux "),
         ({"MISSING_SECRET": "kafka-uc3"}, "kafka-uc3 is not synced", "flux "),
         ({"MISSING_SECRET": "kafka-lineage"}, "kafka-lineage is not synced", "flux "),
         ({"STALE_SECRETS": "1"}, "kafka-cdc-connect is not synced", "flux "),
         ({"KUBECTL_FAIL": "apply -f -"}, "stub kubectl failure", "flux "),
         ({"FLUX_FAIL": "1"}, "stub flux failure", "health.sh"),
+        ({"KUBECTL_FAIL": "padd -n integration rollout restart"}, "stub kubectl failure", "health.sh"),
         ({"HEALTH_POLLS": "99999"}, "hr-source-cdc does not run", "cdc-reset"),
-        ({"KUBECTL_FAIL": "rollout restart"}, "stub kubectl failure", "rollout status"),
-        ({"KUBECTL_FAIL": "rollout status"}, "stub kubectl failure", "gh "),
+        ({"KUBECTL_FAIL": "rollout status deployment/kafka-connect"}, "kafka-connect does not run", "cdc-reset"),
+        ({"KUBECTL_FAIL": "rollout status deployment/uc3"}, "uc3 does not run", "cdc-reset"),
+        ({"KUBECTL_FAIL": "rollout status deployment/camel-soap"}, "camel-soap does not run", "cdc-reset"),
+        ({"KUBECTL_FAIL": "padc -n srdp rollout restart"}, "stub kubectl failure", "padc -n srdp rollout status"),
+        ({"KUBECTL_FAIL": "padc -n srdp rollout status"}, "stub kubectl failure", "gh "),
         ({"GH_FAIL": "1"}, "stub gh failure", None),
     ],
 )
@@ -440,6 +472,7 @@ def test_kafka_up_stops_on_each_failure(
     assert result.returncode != 0
     assert message in result.stderr
     assert f"Kafka may be on and cost EUR {PRICE} per month" in result.stderr
+    assert "Kafka of dev is on" not in result.stdout
     assert absent is None or not has_call(chain_sandbox, absent)
 
 
@@ -448,18 +481,17 @@ def test_kafka_up_stops_when_reset_fails(chain_sandbox: Sandbox) -> None:
     result = run_chain(chain_sandbox, "padd-kafka-up", "dev", "--yes", KUBECTL_FAIL="cdc-reset")
     assert result.returncode == 1
     assert "hr is not restarted" in result.stderr
-    assert not has_call(chain_sandbox, "rollout restart")
+    assert not has_call(chain_sandbox, f"rollout restart deployment/{HR_DEPLOYMENT}")
 
 
 def test_kafka_down_runs_in_order(chain_sandbox: Sandbox) -> None:
     """The recipe drops the slot before the destroy and deletes the Secrets after it."""
     result = run_chain(chain_sandbox, "padd-kafka-down", "dev", KAFKA_STATE=KAFKA_RESOURCE, POD_POLLS="2")
     assert result.returncode == 0, result.stderr
-    padd = chain_sandbox.cfg / "kubeconfig-padd-dev.yaml"
     assert_in_order(
         chain_sandbox.log,
         "kubectl padd -n integration delete configmap integration-kafka-replicas --ignore-not-found",
-        f"flux --kubeconfig {padd} reconcile helmrelease integration -n integration",
+        reconcile_call(chain_sandbox),
         "kubectl padd -n integration get pods -l app=kafka-connect",
         "kubectl padd -n integration apply -f -",
         SLOT_SQL,
@@ -472,6 +504,33 @@ def test_kafka_down_runs_in_order(chain_sandbox: Sandbox) -> None:
     )
     assert sum("app=kafka-connect" in line for line in chain_sandbox.log) == 3
     assert "module.cluster.ovh_cloud_kube.this" in result.stdout
+
+
+def test_kafka_down_goes_on_without_flux(chain_sandbox: Sandbox) -> None:
+    """A failed reconcile is a warning: without a kafka-connect pod the recipe still destroys the paid Kafka."""
+    result = run_chain(
+        chain_sandbox, "padd-kafka-down", "dev", KAFKA_STATE=KAFKA_RESOURCE, FLUX_FAIL="1", POD_POLLS="1"
+    )
+    assert result.returncode == 0, result.stderr
+    assert "WARNING: Flux did not reconcile the HelmRelease integration" in result.stderr
+    assert_in_order(chain_sandbox.log, "get pods -l app=kafka-connect", SLOT_SQL, "tofu dev-kafka destroy")
+
+
+def test_kafka_down_without_flux_stops_on_pod(chain_sandbox: Sandbox) -> None:
+    """After a failed reconcile, a pod that stays stops the recipe before the slot drop and names the runbook."""
+    env = {"KAFKA_STATE": KAFKA_RESOURCE, "FLUX_FAIL": "1", "POD_POLLS": "99999", "PADD_KAFKA_DOWN_TIMEOUT": "0"}
+    result = run_chain(chain_sandbox, "padd-kafka-down", "dev", **env)
+    assert result.returncode == 1
+    assert "a pod of kafka-connect is still present" in result.stderr
+    assert '"Remove Kafka by hand" in docs/06-deployment.md' in result.stderr
+    assert "Kafka may still be on" in result.stderr
+    assert not has_call(chain_sandbox, "padd-kafka-slot")
+    assert not has_call(chain_sandbox, "destroy")
+
+
+def test_kafka_down_names_a_real_section() -> None:
+    """The section that the message of padd-kafka-down names is in the runbook."""
+    assert "\n#### Remove Kafka by hand\n" in (REPO_ROOT / "docs" / "06-deployment.md").read_text()
 
 
 def test_kafka_down_slot_pod_reads_secrets(chain_sandbox: Sandbox) -> None:
@@ -536,7 +595,6 @@ def test_kafka_down_stops_on_unreadable_state(chain_sandbox: Sandbox) -> None:
     ("failure", "message", "absent"),
     [
         ({"KUBECTL_FAIL": "delete configmap"}, "stub kubectl failure", "flux "),
-        ({"FLUX_FAIL": "1"}, "stub flux failure", "app=kafka-connect"),
         ({"KUBECTL_FAIL": "app=kafka-connect"}, "stub kubectl failure", "destroy"),
         ({"POD_POLLS": "99999"}, "a pod of kafka-connect is still present", "padd-kafka-slot"),
         ({"TOFU_FAIL": "dev-kafka destroy"}, "Kafka may still be on", "delete secrets"),
@@ -677,11 +735,13 @@ def test_uc3_replay_fails_with_its_job(chain_sandbox: Sandbox, state: str, messa
 
 
 def test_uc3_check_reports_new_file(chain_sandbox: Sandbox) -> None:
-    """The recipe lists the files, changes the source, and waits for a new file with its done file."""
+    """The recipe checks both clients, lists the files, changes the source, and waits for a new file with its done file."""
     result = run_chain(chain_sandbox, "padd-uc3-check", "dev")
     assert result.returncode == 0, result.stderr
     assert_in_order(
         chain_sandbox.log,
+        "wait --for=jsonpath={.status.readyReplicas}=1 deployment/kafka-connect --timeout=60s",
+        "wait --for=jsonpath={.status.readyReplicas}=1 deployment/uc3 --timeout=60s",
         "kubectl padd -n integration exec deploy/uc3-sftp-receiver -- ls -1 /srv/sftp/upload/hr",
         f"kubectl padc -n srdp exec deploy/{HR_DEPLOYMENT} -c dagster-user-deployments -- python -m seed cdc-toggle",
         "ls -1 /srv/sftp/upload/hr",
@@ -696,6 +756,12 @@ def test_uc3_check_reports_new_file(chain_sandbox: Sandbox) -> None:
 @pytest.mark.parametrize(
     ("failure", "message", "absent"),
     [
+        (
+            {"KUBECTL_FAIL": "=1 deployment/kafka-connect"},
+            "kafka-connect is not ready, the source was not",
+            "cdc-toggle",
+        ),
+        ({"KUBECTL_FAIL": "=1 deployment/uc3"}, "uc3 is not ready, the source was not changed", "cdc-toggle"),
         ({"KUBECTL_FAIL": " ls -1 "}, "stub kubectl failure", "cdc-toggle"),
         ({"KUBECTL_FAIL": "cdc-toggle"}, "stub kubectl failure", "wc -l"),
         # The .csv is there, but its .done file never comes.
