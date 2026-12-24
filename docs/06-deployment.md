@@ -524,7 +524,8 @@ Run the recipes in this order.
 2. Run `just padc-apply <env>`.
 3. Run `just padd-apply <env>`.
 4. Set `okmsid` in `deploy/gitops/clusters/ovhcloud/integration-<env>/config/clustersecretstore.yaml` to `INTEGRATION_OKMS_ID`.
-5. Merge that change to `main`, because Flux reads `main`. Then run `just padd-apply <env>` again.
+5. Merge that change to `main`, because Flux reads `main`.
+   Then run `just padd-apply <env>` again.
 6. Run `just padd-use-kubeconfig <env>`.
 7. Run `just padc-secrets <env>`.
 8. Wait until `srdp-setup` has created the roles.
@@ -541,36 +542,13 @@ Flux reads the branch until the merge.
 2. Commit `okmsid` on a branch and push it.
 3. Run `TF_VAR_git_branch=<branch> just padd-plan <env>` and `TF_VAR_git_branch=<branch> just padd-apply <env>`.
 4. Merge the branch to `main`.
-5. Run `just padd-apply <env>` again without `TF_VAR_git_branch`. The default is `main`.
+5. Run `just padd-apply <env>` again without `TF_VAR_git_branch`.
+   The default is `main`.
 6. Delete the branch only after step 5, because Flux reads it until then.
 
 In dev, the four Kustomizations `infra`, `config`, `network` and `apps` were Ready.
 This shows that `postBuild.substituteFrom` reads the Secret that External Secrets made.
 
-#### Repair a tainted OKMS domain
-
-`just padc-access <env>` can end with the error 403 on `account:apiovh:me/order/details/extension/get`.
-The order of the OKMS domain needs this action in the temporary admin policy.
-Without it, the provider fails after the order.
-The state then has a tainted domain.
-Provider `ovh/ovh` 2.27.0 can set the display name `<name>-integration` on the existing domain of the environment.
-Do not identify the new domain by its display name.
-Identify it by its ID. It is the domain that is not in the state as `ovh_okms.this`.
-
-1. Run `just _padc-tofu <env> APPLY state rm 'ovh_okms.integration'`.
-2. Run `just _padc-tofu <env> APPLY import 'ovh_okms.integration' '<new-domain-id>'`.
-3. Run `just padc-access <env>` again. It sets both display names back.
-4. Run the plan. It must show `No changes.`
-
-#### Repair a nodepool that is not in the state
-
-`padd-apply` can stop while it creates the nodepool.
-The nodepool can then exist at OVHcloud without an entry in the state.
-Import it, and then plan again.
-
-```bash
-just _padd-tofu dev APPLY import 'module.cluster.ovh_cloud_project_kube_nodepool.this' '<project>/<kube-id>/<nodepool-id>'
-```
 The recipes `padd-plan` and `padd-apply` use the same keys as the recipes of pad C.
 Each stack sees only its own External Secrets token.
 
@@ -598,6 +576,42 @@ The same pod in the namespace `integration` did not reach it.
 The recipe exits with a non-zero code on any difference.
 It needs the kubeconfig of both clusters, so run `just padc-use-kubeconfig <env>` first.
 The pod uses a community image, which the ADR records as an exception.
+
+#### Repair a tainted OKMS domain
+
+`just padc-access <env>` can end with the error 403 on `account:apiovh:me/order/details/extension/get`.
+The order of the OKMS domain needs this action in the temporary admin policy.
+Without it, the provider fails after the order.
+The state then has a tainted domain.
+Provider `ovh/ovh` 2.27.0 can set the display name `<name>-integration` on the existing domain of the environment.
+Do not identify the new domain by its display name.
+Identify it by its ID.
+It is the domain that is not in the state as `ovh_okms.this`.
+The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/pad-c/access`, not in `pad-c/envs/<env>`.
+
+1. Unset the other `OVH_*` and `AWS_*` variables in the shell.
+2. Run `set -a; . ~/.config/srdp-hhs/ovhcloud-admin.secrets; . ~/.config/srdp-hhs/ovhcloud-<env>.secrets; set +a`.
+3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
+4. Go to `deploy/opentofu/ovhcloud/pad-c/access`.
+5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
+6. Run `tofu state rm ovh_okms.integration`.
+7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
+8. Run `tofu plan -input=false -lock=false` in the same directory.
+9. Run `just padc-access <env>` from the repo root.
+    It sets both display names back.
+10. Run `tofu plan -input=false -lock=false` in the same directory again.
+    It must show `No changes.`
+
+#### Repair a nodepool that is not in the state
+
+`padd-apply` can stop while it creates the nodepool.
+The nodepool can then exist at OVHcloud without an entry in the state.
+Import it, and then plan again.
+Only dev is tested.
+
+```bash
+just _padd-tofu <env> APPLY import 'module.cluster.ovh_cloud_project_kube_nodepool.this' '<project>/<kube-id>/<nodepool-id>'
+```
 
 After pad D wrote `integration/api-address`, give the address to the mesh.
 
