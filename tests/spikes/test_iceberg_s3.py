@@ -475,3 +475,9 @@ def test_failed_step_shows_uploads() -> None:
         "OSError: x; data files stored before the error: 9000000 bytes in 2 parts",
     )
     assert cases.failed_result(case, "OSError: x", []).detail == "OSError: x"
+
+
+def test_failed_step_keeps_error() -> None:
+    """The error stays in the detail when the lookup of the stored files failed too."""
+    detail = cases.failed_result("c", "OSError: x", None).detail
+    assert detail == "OSError: x; data files stored before the error: unknown"

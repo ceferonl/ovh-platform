@@ -23,6 +23,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from cases import (
     LAYOUTS,
     TABLE_NAMES,
+    WRITE_STEPS,
     PolicyRound,
     ReadAttempt,
     Result,
@@ -83,7 +84,7 @@ from s3 import (
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
-    from cases import ChecksumClient, ChecksumStep, Layout, Row, TableName, Writer
+    from cases import ChecksumClient, ChecksumStep, Layout, Row, StoredObject, TableName, Writer
     from engines import FlinkSession
     from pyiceberg.catalog import Catalog
     from pyiceberg.table import Table
@@ -199,15 +200,18 @@ def run_flink_insert(session: "FlinkSession", statement: str) -> None:
 
     Raises:
         RuntimeError: The job does not finish. The message has its deepest cause and is not redacted.
-        TimeoutError: The job does not end in time. It is cancelled first.
+        TimeoutError: The job does not end in time. It is cancelled first, and a failed cancel is only logged.
     """
     job_id = session.execute(statement)
     try:
         state = wait_job(job_id, FLINK_JOB_TIMEOUT)
     except TimeoutError:
         # A job that runs on can commit during a later step.
-        cancel_job(job_id)
-        wait_job(job_id, FLINK_CANCEL_TIMEOUT)
+        try:
+            cancel_job(job_id)
+            wait_job(job_id, FLINK_CANCEL_TIMEOUT)
+        except (RuntimeError, OSError) as err:
+            logger.error("Cancel of the Flink job failed: %s", describe(err))  # noqa: TRY400 - a traceback is not redacted
         raise
     if state != "FINISHED":
         msg = f"Flink job {state}: {job_failure(job_id)}"
@@ -449,6 +453,17 @@ def plant_objects(client: "BaseClient", bucket: str, table: ChecksumTable, count
     return keys
 
 
+def stored_since(
+    client: "BaseClient", bucket: str, table: ChecksumTable, before: set[str]
+) -> "list[StoredObject] | None":
+    """Return the data files of the table that are not in the earlier listing, or None when the lookup fails."""
+    try:
+        return stored_objects(client, bucket, data_files(list_keys(client, bucket, f"{table.prefix}/") - before))
+    except (BotoCoreError, ClientError) as err:
+        logger.error("Lookup of the stored files failed: %s", describe(err))  # noqa: TRY400 - a traceback is not redacted
+        return None
+
+
 def measure_client(target: "S3Target", table: ChecksumTable, actions: ChecksumActions) -> None:
     """Run the steps of one client and log the result of each. The first error ends the client.
 
@@ -492,8 +507,9 @@ def measure_client(target: "S3Target", table: ChecksumTable, actions: ChecksumAc
         try:
             result = run(case, before)
         except Exception as err:  # noqa: BLE001 - the error is the measurement
-            stored = stored_objects(client, target.bucket, data_files(listing() - before))
-            emit(failed_result(case, describe(err), stored))
+            error = describe(err)
+            stored = stored_since(client, target.bucket, table, before) if step in WRITE_STEPS else ()
+            emit(failed_result(case, error, stored))
             if waiting:
                 logger.info("NOT RUN %s mode=%s: %s", table.client, table.mode, ", ".join(waiting))
             return
@@ -611,21 +627,28 @@ CHECKSUM_MEASURES: dict["ChecksumClient", Callable[["S3Target", ChecksumTable], 
 def part_checksums(run_id: str) -> int:
     """Write, read and delete with each client of the checksum mode, each on its own table.
 
+    An error outside the steps, such as a failed connection, ends only that client.
+
     Returns:
-        0, because a measured failure is a result.
+        1 when such an error ended a client, else 0. A measured failure is a result and gives 0.
     """
     target = spike_target()
     mode = env("ICEBERG_S3_SPIKE_MODE")
     create_warehouse(target, owner_key(), run_id)
     catalog = pyiceberg_catalog(target, owner_key(), "pyarrow")
     catalog.create_namespace("checksums")
+    broken = 0
     for client in checksum_clients(mode):
-        created = catalog.create_table(
-            checksum_identifier(client), schema=CHECKSUM_SCHEMA, properties={"format-version": "2"}
-        )
-        table = ChecksumTable(client, mode, key_of(created.location(), target.bucket))
-        CHECKSUM_MEASURES[client](target, table)
-    return 0
+        try:
+            created = catalog.create_table(
+                checksum_identifier(client), schema=CHECKSUM_SCHEMA, properties={"format-version": "2"}
+            )
+            table = ChecksumTable(client, mode, key_of(created.location(), target.bucket))
+            CHECKSUM_MEASURES[client](target, table)
+        except Exception as err:  # noqa: BLE001 - the other clients must still run
+            broken += 1
+            logger.info("NOT RUN %s mode=%s: %s", client, mode, describe(err))
+    return 1 if broken else 0
 
 
 # ─── Part clean ───────────────────────────────────────────────────────────────

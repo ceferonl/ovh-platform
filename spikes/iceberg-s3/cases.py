@@ -30,6 +30,7 @@ WRITERS: dict[Writer, tuple[int, ...]] = {
     "flink": (9, 10),
 }
 CHECKSUM_CLIENTS: tuple[ChecksumClient, ...] = ("duckdb", "pyiceberg-pyarrow", "pyiceberg-fsspec", "trino", "flink")
+WRITE_STEPS: tuple[ChecksumStep, ...] = ("small", "multipart")
 # The mode that sets the checksum algorithm in the S3 file system of Trino.
 TRINO_MODE = "crc32"
 DATA_FILE_SUFFIX = ".parquet"
@@ -527,13 +528,14 @@ def delete_result(case: str, planted: Collection[str], diff: ListingDiff) -> Res
     return Result(part="checksums", case=case, outcome="faalt" if left or other else "werkt", detail=detail)
 
 
-def failed_result(case: str, error: str, stored: Collection[StoredObject]) -> Result:
+def failed_result(case: str, error: str, stored: Collection[StoredObject] | None) -> Result:
     """Report a step that ended in an error.
 
     Args:
         case: The name of the case.
         error: The redacted error text.
-        stored: The data files that the step added to the bucket before the error.
+        stored: The data files that the step added to the bucket before the error, or None when they are unknown.
     """
-    detail = f"{error}; data files stored before the error: {upload_summary(stored)}" if stored else error
+    summary = "unknown" if stored is None else upload_summary(stored)
+    detail = f"{error}; data files stored before the error: {summary}" if summary else error
     return Result(part="checksums", case=case, outcome="faalt", detail=detail)
