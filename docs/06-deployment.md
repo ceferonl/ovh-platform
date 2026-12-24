@@ -437,10 +437,14 @@ The recipe does these steps.
 5. It waits until the load balancers and the DNS records are gone.
 6. It deletes the HelmReleases of external-dns.
 7. It deletes the volumes.
-8. It stops with an error, because `tofu destroy` through Atlantis comes with #337.
+   The drain also stops each remaining HelmRelease and deletes the `HelmChart` and `HelmRepository` objects of Flux.
+8. It checks that `origin/main` and origin hold no open destroy of the environment.
+   It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`, empties the bucket and opens a pull request from `srdp-hhs-agent` that adds `envs/<env>/DESTROY`.
 
+The recipe stops with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
-Run `just padc-up <env>` to install SRDP again.
+They stay until Atlantis applies the destroy, as [Destroy through Atlantis](#destroy-through-atlantis) describes.
+Run `just padc-up <env>` to install SRDP again before that apply.
 The recipe keeps each value in Secret Manager.
 
 Run `just padc-up <env>` to rebuild the environment.
@@ -453,28 +457,45 @@ Run `just padc-access <env>` first if the access state of the environment predat
 The PLAN account reads `pad-d/<env>.tfstate` only after that run.
 A state that does not exist yet counts as empty.
 
-After `just padc-down <env>` stops at step 8, destroy the rest by hand with the apply account.
-The pad D guard of `padc-down` runs first, so pad D is already gone.
-Use an absolute path under `~/.config/srdp-hhs/` for `<file>`, because the plan holds secret values.
+### Destroy through Atlantis
 
-1. Empty the lake bucket.
-   Copy the bucket first if you must keep its data.
-   Empty it after `padc-down`, because Dagster writes until the drain.
-   Use an S3 client with the writer key.
-   Read the key from the Secret `srdp-ducklake-s3-writer`.
-   After the cluster is gone, read the sensitive outputs `ducklake_writer_access_key_id` and `ducklake_writer_secret_access_key`.
-   Never print the key.
-2. Clear `finalizers.fluxcd.io` on the Flux `HelmChart` and `HelmRepository` objects that `padc-down` leaves behind.
-   Without this step, the uninstall of flux2 in the destroy times out.
-   The Helm destroys need the cluster API, so use the break-glass CIDR or the mesh.
-3. Run `just _padc-tofu <env> APPLY plan -destroy -out=<file>`.
-4. Check that the plan holds no delete of `ovh_okms_secret`.
-   Run `just _padc-tofu <env> APPLY show -json <file> | jq -r '.resource_changes[] | select(.change.actions | index("delete")) | .address' | grep -c ovh_okms_secret`.
-   The command must print `0`.
-5. For a new environment root, check that the Postgres has `deletion_protection = false`.
-   Dev, stage and prod set it already.
-6. Apply the plan with `just _padc-tofu <env> APPLY apply <file>`.
-7. Delete `<file>` at once.
+The pull request of step 8 holds one new file, `deploy/opentofu/ovhcloud/pad-c/envs/<env>/DESTROY`.
+The file must be a plain file and not a symlink.
+Atlantis then runs `plan -destroy` and a destroy apply for this root.
+The recipe prints the commands for the next steps.
+Use `atlantis-prod` instead of `atlantis` for prod.
+
+1. Wait until the checks of the pull request are green.
+   The autoplan at the opening of the pull request fails on `mergeable`, because the checks still run.
+   Atlantis does not plan again when the checks turn green.
+2. Comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+3. Read the plan in the pull request.
+   The destroy guard accepts only delete, forget, no-op and read of a data source.
+   It stops the plan on a delete of `ovh_okms_secret`.
+4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+   For prod, only an approver from `atlantis_destroy_approvers` can apply.
+   The hub variable defaults to `["CorneeldH"]`.
+   Each name must match `^[A-Za-z0-9-]+$`, so a `[bot]` name or a glob is refused.
+5. Merge the pull request after the apply.
+   Delete the branch `padc-destroy-<env>`, because the repository does not delete a head branch at the merge.
+   The next `just padc-down <env>` stops at its check while this branch exists on origin.
+6. Open a second pull request that removes `DESTROY` and merge it without an apply.
+7. Run `just padc-up <env>` to build the environment again.
+   The recipe stops while `origin/main` holds `DESTROY`.
+
+The copy of the bucket holds the objects but no DuckLake catalog.
+A destroy that stops after step 3 leaves a catalog that points to objects that are gone.
+Restore the objects from the copy, as the recovery sections of this page describe.
+
+If the guard stops the plan on a delete of `ovh_okms_secret`, the apply account cannot delete in Secret Manager.
+Run `tofu state rm <address>` for each secret on your own machine.
+Then comment `atlantis plan` on the pull request again.
+
+The hub change for `atlantis_destroy_approvers` is live on the VM only after `just padc-hub-apply`.
+
+If `just padc-down <env>` stops after the drain, the HelmRelease `external-secrets` stays suspended.
+Run `just padc-down <env>` again.
+`padc_env sync` does not resume a HelmRelease, so `padc-up` waits for it until the timeout.
 
 If the destroy stops halfway, the cluster can be gone while the state still lists it.
 Then every plan fails on `data.kubernetes_nodes.all`.
