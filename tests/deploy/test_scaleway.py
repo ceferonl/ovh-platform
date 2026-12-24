@@ -496,6 +496,14 @@ def test_down_deletes_jobs_before_pod_wait(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_deletes_externalsecrets_first(tmp_path: Path) -> None:
+    """The ExternalSecrets go before tofu destroy, because destroy removes the controller that clears their finalizer."""
+    calls = down_with_cluster(tmp_path)
+    deleted = first_index(calls, " delete externalsecrets.external-secrets.io --all")
+    assert first_index(calls, " delete helmrelease") < deleted < first_index(calls, " destroy ")
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
 def test_down_reports_http_code(tmp_path: Path) -> None:
     """A Scaleway API answer other than 200 prints its HTTP code and counts as a leftover."""
     result = run_recipe(tmp_path, "scaleway-down", down_sandbox(tmp_path, 0, api_code=403))

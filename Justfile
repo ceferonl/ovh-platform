@@ -3908,6 +3908,8 @@ scaleway-down:
 		# A Job keeps its pods, so the jobs go before the wait on the pods. Their pods go with them.
 		kubectl -n srdp delete jobs --all --ignore-not-found --request-timeout=30s || warn "delete of the jobs in srdp failed"
 		wait_deleted pod -n srdp
+		# External Secrets clears the finalizer of an ExternalSecret. tofu destroy removes that controller, so the ExternalSecrets go first.
+		kubectl -n srdp delete externalsecrets.external-secrets.io --all --ignore-not-found --timeout=300s --request-timeout=30s || warn "delete of the ExternalSecrets in srdp failed"
 		# A PVC that a running pod mounts stays Terminating, so the PVCs go after the pods.
 		kubectl -n srdp delete pvc --all --ignore-not-found --timeout=300s --request-timeout=30s || warn "delete of the PVCs in srdp failed"
 		wait_deleted pv

@@ -166,7 +166,7 @@ Het recept doet deze stappen.
 1. Het zet de ACL op het huidige publieke IP.
 2. Het pauzeert de Kustomization `apps`, zodat Flux niets terugbrengt.
 3. Het verwijdert de Service `srdp-traefik`, zodat de load balancer verdwijnt.
-4. Het verwijdert de HelmRelease, de jobs en de PVC's.
+4. Het verwijdert de HelmRelease, de jobs, de ExternalSecrets en de PVC's.
 5. Het draait `tofu destroy` voor de stack en daarna voor de bootstrap.
 6. Het telt wat er nog in de regio en de zone van de stack staat.
 
@@ -196,3 +196,5 @@ Verwijder het daar.
 | Traefik | Operator-Traefik | Geen operator-Traefik |
 | Secrets | Alle secrets via ExternalSecrets, OKMS-token | Vijf ExternalSecrets, Secret Manager met een IAM-applicatie |
 | ClusterSecretStore | Voor alle namespaces | Alleen voor de namespace `srdp` |
+| Beheerrol van PostgreSQL | `avnadmin` | `srdp_admin` zonder superuser, met `createrole_self_grant` voor de setup-job |
+| API-sleutels | Geen IAM-sleutels | Einddatum van een jaar, die de stack negeert |
