@@ -3165,7 +3165,8 @@ _padc-mesh-probe-checks env:
 	env={{quote(env)}}
 	sock="$MESH_SOCKET"
 	proxy="$MESH_PROXY"
-	hub_ssh() { ssh -i "$HOME/.config/platform/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$MESH_HUB_ADDRESS" "$@"; }
+	# Without -F none, ssh refuses the system config in a sandbox that maps the owner of system files.
+	hub_ssh() { ssh -F none -i "$HOME/.config/platform/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$MESH_HUB_ADDRESS" "$@"; }
 	router_ip="$(just _padc-tofu "$env" PLAN output -raw mesh_router_private_ip)"
 	just _padc-tofu "$env" PLAN output -raw kubeconfig > "$MESH_WORK_DIR/kubeconfig"
 	export KUBECONFIG="$MESH_WORK_DIR/kubeconfig"

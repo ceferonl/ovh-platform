@@ -18,6 +18,8 @@
 set -euo pipefail
 
 STOP_GRACE_SECONDS=10
+CLEANUP_ATTEMPTS=3
+CLEANUP_PAUSE_SECONDS=2
 PROXY=localhost:1055
 
 warn() { printf 'padc-mesh-session: WARNING: %s\n' "$1" >&2; }
@@ -42,8 +44,9 @@ command_pid=""
 stop_signal=TERM
 hub_changed=no
 
+# Without -F none, ssh refuses the system config in a sandbox that maps the owner of system files.
 headscale() {
-  ssh -n -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+  ssh -F none -n -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
     -o ConnectTimeout=15 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "debian@$hub_ip" sudo headscale "$@"
 }
 
@@ -70,13 +73,6 @@ stop_group() {
   done
 }
 
-# Change the hub during the cleanup. A failure prints the command to run by hand.
-hub_remove() {
-  headscale "$@" >/dev/null && return 0
-  warn "a cleanup call failed. Run it on the hub VM: sudo headscale $*"
-  return 1
-}
-
 # Print the ids that a jq filter selects from a headscale list. No answer at all is a failure.
 hub_ids() {
   local list
@@ -84,26 +80,54 @@ hub_ids() {
   jq -r --arg env "$env" --arg user "$user_id" "$2" <<<"$list"
 }
 
+delete_node() { headscale nodes delete --identifier "$1" --force; }
+expire_key() { headscale preauthkeys expire --id "$1"; }
+
+# Run a function for each id that a jq filter selects, and try again after a failure. The ids are looked up
+# again each time, because a dropped connection can hide a call that worked. Sets left to the ids that failed.
+remove_listed() {
+  local attempt ids id
+  left=""
+  for ((attempt = 1; attempt <= CLEANUP_ATTEMPTS; attempt++)); do
+    [ "$attempt" -eq 1 ] || sleep "$CLEANUP_PAUSE_SECONDS"
+    ids="$(hub_ids "$2" "$3")" || continue
+    left=""
+    for id in $ids; do "$1" "$id" >/dev/null || left="$left $id"; done
+    [ -n "$left" ] || return 0
+  done
+  return 1
+}
+
+# Destroy the user probe with its keys. Headscale refuses this for a user that still has a node.
+destroy_user() {
+  local attempt ids
+  for ((attempt = 1; attempt <= CLEANUP_ATTEMPTS; attempt++)); do
+    [ "$attempt" -eq 1 ] || sleep "$CLEANUP_PAUSE_SECONDS"
+    if ids="$(hub_ids users '[.[]? | select(.name == "probe")][0].id // empty')"; then
+      user_id="$ids"
+      [ -n "$user_id" ] || return 0
+    fi
+    [ -n "$user_id" ] || continue
+    headscale users destroy --identifier "$user_id" --force >/dev/null && return 0
+  done
+  return 1
+}
+
 # The names are looked up again, because a setup step can fail after its effect on the hub.
-# `users destroy` also deletes the keys of the user, but it refuses a user that still has a node.
 clean_hub() {
-  local ids id
-  if ids="$(hub_ids nodes '.[]? | select(.name == "probe-" + $env) | .id')"; then
-    for id in $ids; do hub_remove nodes delete --identifier "$id" --force; done
-  else
-    warn "could not list the nodes. Run on the hub VM: sudo headscale nodes list, and delete each node probe-$env with: sudo headscale nodes delete --identifier <id> --force"
+  local id left
+  if ! remove_listed delete_node nodes '.[]? | select(.name == "probe-" + $env) | .id'; then
+    for id in $left; do warn "a node is left. Run on the hub VM: sudo headscale nodes delete --identifier $id --force"; done
+    [ -n "$left" ] || warn "could not list the nodes. Run on the hub VM: sudo headscale nodes list, and delete each node probe-$env with: sudo headscale nodes delete --identifier <id> --force"
   fi
-  if ids="$(hub_ids users '[.[]? | select(.name == "probe")][0].id // empty')"; then
-    user_id="$ids"
-  else
+  destroy_user && return 0
+  if [ -z "$user_id" ]; then
     warn "could not list the users. Run on the hub VM: sudo headscale users list, and check that the user probe is gone. If not, run: sudo headscale users destroy --identifier <id> --force"
+    return 0
   fi
-  [ -n "$user_id" ] || return 0
-  hub_remove users destroy --identifier "$user_id" --force && return 0
-  if ids="$(hub_ids preauthkeys '.[]? | select((.user.id | tostring) == $user) | .id')"; then
-    for id in $ids; do hub_remove preauthkeys expire --id "$id"; done
-  else
-    warn "could not list the keys. The key of this session expires within 10 minutes."
+  warn "the user probe is left. Its nodes of other environments or probes also block the destroy, so check sudo headscale nodes list first. Then run on the hub VM: sudo headscale users destroy --identifier $user_id --force"
+  if ! remove_listed expire_key preauthkeys '.[]? | select((.user.id | tostring) == $user) | .id'; then
+    warn "could not expire the key of this session. It expires by itself within 10 minutes."
   fi
 }
 
@@ -140,17 +164,15 @@ mkdir "$tmp/work"
 sock="$tmp/ts.sock"
 
 # Read only two outputs that are no secret, so the other hub outputs stay out of this shell.
+# The steps are a chain, because bash clears `set -e` inside a command substitution.
 tofu_hub() {
-  (
-    cd "$hub"
-    # shellcheck source=/dev/null
-    source "$cfg/ovhcloud-hub.secrets"
-    tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null
-    tofu output -raw "$1"
-  )
+  # shellcheck source=/dev/null
+  (cd "$hub" && source "$cfg/ovhcloud-hub.secrets" &&
+    tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null &&
+    tofu output -raw "$1")
 }
-hub_ip="$(tofu_hub mesh_public_ip)"
-login_server="$(tofu_hub mesh_login_server)"
+hub_ip="$(tofu_hub mesh_public_ip)" || fail "could not read mesh_public_ip from the hub outputs"
+login_server="$(tofu_hub mesh_login_server)" || fail "could not read mesh_login_server from the hub outputs"
 [ -n "$hub_ip" ] && [ -n "$login_server" ] || fail "the hub has no output mesh_public_ip or mesh_login_server"
 
 # A user of an earlier killed run is reused, and the cleanup removes it.
@@ -178,22 +200,28 @@ start_group tailscale --socket="$sock" up --login-server="$login_server" --auth-
 wait "$started_pid" || fail "probe-$env could not join the mesh"
 rm -f -- "$tmp/auth.key"
 
-# Print the address of the operator host. A record that does not exist gives an empty line without a warning.
+# Print the address of the operator host. A missing record prints nothing, without a warning.
+# The DNS settings can arrive just after the join, so only the last answer counts as missing.
 ops_address() {
-  local host="dagster.ops.$domain" answer code
-  for _ in 1 2 3; do
+  local host="dagster.ops.$domain" answer code address missing
+  for _ in 1 2 3 4 5; do
+    missing=no
     if answer="$(tailscale --socket="$sock" dns query --json "$host" A)" && code="$(jq -er .ResponseCode <<<"$answer")"; then
       case "$code" in
         RCodeSuccess)
-          jq -r '[.Answers[]? | select(.Type == "TypeA") | .Body][0] // empty' <<<"$answer"
-          return 0
+          address="$(jq -r '[.Answers[]? | select(.Type == "TypeA") | .Body][0] // empty' <<<"$answer")"
+          if [ -n "$address" ]; then
+            printf '%s\n' "$address"
+            return 0
+          fi
+          missing=yes
           ;;
-        RCodeNameError) return 0 ;;
+        RCodeNameError) missing=yes ;;
       esac
     fi
     sleep 1
   done
-  warn "could not look up $host in the mesh, so MESH_OPS_ADDRESS is empty"
+  [ "$missing" = yes ] || warn "could not look up $host in the mesh, so MESH_OPS_ADDRESS is empty"
 }
 
 MESH_OPS_ADDRESS="$(ops_address)"

@@ -28,15 +28,19 @@ WAIT_SECONDS = 30
 DELETE_NODE = "nodes delete --identifier 21 --force"
 DESTROY_USER = "users destroy --identifier 7 --force"
 
+# The ssh stub refuses a call that reads the system config, as ssh does in the sandbox of a controller-run.
 # The hub is a directory: user, key and node-<id> exist as files. A line in `fail` makes a matching
-# call exit 255, before or after its effect. A list without entries prints null. As in Headscale 0.29, a user with nodes cannot be destroyed.
+# call exit 255, before its effect or after it without output, and a line that ends in `once` works one time. A list without entries prints null. As in Headscale 0.29, a user with nodes cannot be destroyed.
 FAKE_SSH = r"""#!/bin/sh
 hub=@HUB@
+case " $* " in *" -F none "*) ;; *) echo "Bad owner or permissions on the system config" >&2; exit 255 ;; esac
 while [ "$1" != headscale ]; do shift; done
 shift
 echo "$*" >> "$hub/calls"
-when=$(sed -n "s/^\(before\|after\) $1 $2\$/\1/p" "$hub/fail")
+when=$(sed -nE "s/^(before|after) $1 $2( once)?\$/\1/p" "$hub/fail")
+grep -v " $1 $2 once\$" "$hub/fail" > "$hub/fail.next"; mv "$hub/fail.next" "$hub/fail"
 [ "$when" != before ] || exit 255
+[ "$when" != after ] || exec >/dev/null
 case "$*" in
   "users list -o json")
     if [ -e "$hub/user" ]; then echo '[{"id":1,"name":"operator"},{"id":7,"name":"probe"}]'
@@ -63,7 +67,7 @@ esac
 
 FAKE_TOFU = r"""#!/bin/sh
 case "$*" in
-  init*) ;;
+  init*) [ ! -e @HUB@/init_fails ] || exit 9 ;;
   "output -raw mesh_public_ip") printf '%s' @ADDRESS@ ;;
   "output -raw mesh_login_server") printf 'https://mesh.hhs.example.test' ;;
   *) exit 64 ;;
@@ -93,7 +97,8 @@ case "$*" in
     touch "$hub/node-21"
     [ ! -e "$hub/up_fails" ] || exit 1
     if [ -e "$hub/up_hangs" ]; then echo $$ > "$hub/ready"; exec sleep 120; fi ;;
-  *" dns query --json dagster.ops.@DOMAIN@ A") cat "$hub/dns" ;;
+  *" dns query --json dagster.ops.@DOMAIN@ A")
+    if [ -e "$hub/dns_first" ]; then cat "$hub/dns_first"; rm "$hub/dns_first"; else cat "$hub/dns"; fi ;;
   *) exit 64 ;;
 esac
 """
@@ -264,6 +269,13 @@ def test_missing_ops_record_gives_empty(session: Session) -> None:
     assert (result.returncode, result.stdout, result.stderr) == (0, "[]\n", "")
 
 
+def test_late_ops_record_is_found(session: Session) -> None:
+    """A name error just after the join is asked again, so a record that arrives late still counts."""
+    (session.hub / "dns_first").write_text(dns_answer("RCodeNameError"))
+    result = run(session, "dev", "sh", "-c", 'echo "$MESH_OPS_ADDRESS"')
+    assert (result.returncode, result.stdout, result.stderr) == (0, f"{OPS_ADDRESS}\n", "")
+
+
 def test_failed_ops_query_warns(session: Session) -> None:
     """A resolver that cannot answer gives an empty address and a warning."""
     (session.hub / "dns").write_text(dns_answer("RCodeServerFailure"))
@@ -286,6 +298,16 @@ def test_failed_setup_cleans_up(session: Session, fault: str) -> None:
     assert "padc-mesh-session: " in result.stderr
     assert DESTROY_USER in session.calls()
     assert not (session.hub / "ran").exists()
+    session.assert_clean()
+
+
+def test_failed_tofu_init_stops_first(session: Session) -> None:
+    """A failed `tofu init` stops the script, although `tofu output` would still print an address."""
+    (session.hub / "init_fails").touch()
+    result = run(session, "dev", "true")
+    assert result.returncode == 1
+    assert "could not read mesh_public_ip" in result.stderr
+    assert session.calls() == []
     session.assert_clean()
 
 
@@ -377,14 +399,48 @@ def test_failed_node_delete_warns(session: Session) -> None:
     assert "preauthkeys expire --id 4" not in session.calls()
 
 
-@pytest.mark.parametrize("what", ["nodes", "users"])
-def test_failed_lookup_warns(session: Session, what: str) -> None:
-    """A lookup that fails during the cleanup is a warning, never an empty hub."""
-    script = f'echo "before {what} list" > {session.hub}/fail; exit {COMMAND_EXIT}'
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("call", ["nodes list", "nodes delete", "users list", "users destroy"])
+def test_dropped_cleanup_call_is_retried(session: Session, call: str, when: str) -> None:
+    """One dropped connection in the cleanup, before or after the effect of the call, leaves nothing."""
+    script = f'echo "{when} {call} once" > {session.hub}/fail; exit {COMMAND_EXIT}'
     result = run(session, "dev", "sh", "-c", script)
     assert result.returncode == COMMAND_EXIT
-    assert f"could not list the {what}" in result.stderr
+    assert "WARNING" not in result.stderr
+    session.assert_clean()
+
+
+def test_failed_node_lookup_warns(session: Session) -> None:
+    """A node lookup that keeps failing is a warning, never an empty hub."""
+    script = f'echo "before nodes list" > {session.hub}/fail; exit {COMMAND_EXIT}'
+    result = run(session, "dev", "sh", "-c", script)
+    assert result.returncode == COMMAND_EXIT
+    assert "could not list the nodes" in result.stderr
     assert "key" not in session.left_on_hub()
+
+
+def test_failed_user_lookup_warns(session: Session) -> None:
+    """A user that may exist and cannot be looked up is a warning."""
+    ssh = session.hub.parent / "bin/ssh"
+    ssh.write_text(
+        ssh.read_text().replace('touch "$hub/user";', 'touch "$hub/user"; echo "before users list" > "$hub/fail";')
+    )
+    (session.hub / "fail").write_text("after users create\n")
+    result = run(session, "dev", "true")
+    assert result.returncode == 1
+    assert "could not list the users" in result.stderr
+
+
+def test_other_env_node_is_named(session: Session) -> None:
+    """A node of another environment blocks the destroy, and the warning says so."""
+    ssh = session.hub.parent / "bin/ssh"
+    ssh.write_text(
+        ssh.read_text().replace('for node in "$hub"/node-*; do [ ! -e "$node" ] || { echo', "for node in x; do { echo")
+    )
+    result = run(session, "dev", "true")
+    assert result.returncode == 0
+    assert "nodes of other environments" in result.stderr
+    assert session.left_on_hub() == {"user"}
 
 
 def test_busy_port_stops_first(session: Session) -> None:

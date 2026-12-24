@@ -664,6 +664,13 @@ def test_probe_proves_four_things_through_socks() -> None:
     assert 'port_blocked "$mesh_ip" 22' in shown
 
 
+def test_probe_checks_skip_ssh_config() -> None:
+    """The checks call ssh with -F none, so the sandbox of a controller-run cannot break them."""
+    calls = re.findall(r"\bssh -[^\n]*", run_just("--show", "_padc-mesh-probe-checks"))
+    assert calls
+    assert all(call.startswith("ssh -F none ") for call in calls)
+
+
 def test_env_roots_output_router_private_ip() -> None:
     """Each env root exposes the router private IP, so the probe can test port 22 on it."""
     for env in ENVIRONMENTS:
