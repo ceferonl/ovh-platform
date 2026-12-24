@@ -197,7 +197,7 @@ def _state(http: httpx.Client) -> str:
         status = call(http, "GET", "sys/health", None).status
     except httpx.TransportError:
         return "unreachable"
-    return {HTTPStatus.OK: "open", HTTPStatus.SERVICE_UNAVAILABLE: "sealed"}.get(HTTPStatus(status), f"HTTP {status}")
+    return {HTTPStatus.OK: "open", HTTPStatus.SERVICE_UNAVAILABLE: "sealed"}.get(status, f"HTTP {status}")
 
 
 def _exportable(http: httpx.Client, token: str) -> bool:

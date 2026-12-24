@@ -2094,8 +2094,9 @@ HMAC_TEXT = "vault:v1:" + base64.b64encode(bytes(32)).decode()
         (None, 99, ["unreachable"], True),
         (None, 14, ["open", "unreachable"], False),
         (200, 99, ["open"], False),
+        (473, 99, ["HTTP 473"], False),
     ],
-    ids=["sealed", "stopped", "opens-late", "open-without-hmac"],
+    ids=["sealed", "stopped", "opens-late", "open-without-hmac", "standby"],
 )
 def test_revoked_vault_must_stay_closed(
     monkeypatch: pytest.MonkeyPatch,
