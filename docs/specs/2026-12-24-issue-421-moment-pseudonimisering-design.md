@@ -100,6 +100,12 @@ Bronze -> Silver -> sleuteltabellen (HMAC)
 gold + identity + sensitive -> ODS-taak -> ODS -> API en koppelingen
 ```
 
+De splitsing hoort in de canonieke laag.
+In deze keten met Platinum is dat Gold.
+In het gebruikelijke model met drie lagen, Bronze, Silver en Gold, is Silver canoniek en zit de splitsing daar.
+Dat is ook de indeling van `onderwijsdata-schema` (§3.5).
+De notitie formuleert het advies daarom per canonieke laag en noemt beide indelingen. De spike test de indeling met Platinum.
+
 ### 5.1 Sleutels
 
 - Silver krijgt twee tabellen: `silver.hr_person_key` met `employee_id` en `person_key`, en `silver.hr_contract_key` met `contract_id` en `contract_key`.
@@ -144,7 +150,8 @@ Salaris en identiteit staan in aparte catalogi, zodat iemand twee rechten nodig 
 - De ODS van de spike heeft dezelfde kolommen als in #380, ook BSN, salaris en verzuim. Zo is de inhoud te vergelijken. In een echte inrichting krijgt een koppeling alleen de velden die ze nodig heeft.
 
 Een instelling kan de ODS ook zien als opgeschoonde brondata, dus als Silver.
-Dan voedt Silver de ODS, vervalt de ODS-taak op `identity`, en blijft de splitsing van Gold gelijk.
+In deze keten voedt Silver dan de ODS, vervalt de ODS-taak op `identity`, en blijft de splitsing van Gold gelijk.
+In een keten met drie lagen koppelt de ODS-taak de gesplitste tabellen van Silver, op dezelfde manier als hier die van Gold.
 De spike test alleen de ODS uit Gold. De notitie beschrijft de andere variant.
 
 ## 6. Opzet van de spike
