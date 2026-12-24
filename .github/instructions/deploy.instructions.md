@@ -22,7 +22,7 @@ Work from example counterparts:
 
 - `deploy/docker/.env.example` → `deploy/docker/.env`
 - `deploy/opentofu/ovhcloud/secrets.sh.example` → secrets.sh
-- `deploy/opentofu/ovhcloud/backend.hcl.example` → backend.hcl (symlink to `~/.config/srdp-hhs/ovhcloud-backend.hcl`)
+- `deploy/opentofu/ovhcloud/backend.hcl.example` → backend.hcl (symlink to `~/.config/ovh-platform/ovhcloud-backend.hcl`)
 - `deploy/kubernetes/srdp-chart/values-prod.example.yaml` → values-prod.yaml
 
 Placeholders use the `CHANGE_ME_*` prefix convention.

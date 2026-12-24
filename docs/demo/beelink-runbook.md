@@ -2,7 +2,7 @@
 
 Deze pagina beschrijft hoe de demo-stack op de Beelink start, draait en stopt.
 De stack draait onder rootless Podman van de gebruiker die de eigenaar-clone bezit.
-De eigenaar-clone is `~/repositories/srdp-hhs-demo-stack`.
+De eigenaar-clone is `~/repositories/ovh-platform-stack`.
 De variabele `SRDP_STACK_OWNER` overschrijft dat pad.
 De Docker CLI met de Compose-plugin praat via `DOCKER_HOST` met de Podman-socket van die gebruiker.
 Traefik bindt alleen op `SRDP_BIND_ADDRESS`, standaard `127.0.0.1`, op poort 80 en 443.
@@ -55,7 +55,7 @@ Het eenmalig overzetten van de stack die nu draait, staat in issue #84.
 1. Clone de repo vanuit een bestaande checkout naar de map van de eigenaar.
 
    ```bash
-   git clone "$(git remote get-url origin)" "${SRDP_STACK_OWNER:-$HOME/repositories/srdp-hhs-demo-stack}"
+   git clone "$(git remote get-url origin)" "${SRDP_STACK_OWNER:-$HOME/repositories/ovh-platform-stack}"
    ```
 
 2. Verplaats `deploy/docker/.env`, `deploy/docker/certs/`, `deploy/docker/login-client.pat` en `deploy/zitadel-admin/` uit de oude checkout naar dezelfde paden in de eigenaar-clone.
@@ -414,7 +414,7 @@ just beelink-run hhs-demo
 Elke run begint met `seed reset` en wist dus de demodata.
 Het script pauzeert alleen `hhs_hr_chain_schedule` tijdens de run.
 Draai `just hhs-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
-Het script heeft het secretbestand `~/.config/srdp-hhs/zitadel-service-accounts.secrets` nodig (#64).
+Het script heeft het secretbestand `~/.config/ovh-platform/zitadel-service-accounts.secrets` nodig (#64).
 `just beelink-zitadel` maakt dit bestand aan.
 Het bestand moet bestaan in de thuismap van de Beelink-gebruiker die `beelink-run` draait.
 De Entra-login is een handmatige test (#28).
@@ -442,7 +442,7 @@ De eenmalige dienst `openmetadata-migrate` toont `exited` met code 0.
 De diensten `openmetadata-db`, `openmetadata-search` en `openmetadata` tonen `running`.
 
 Open `https://openmetadata.<domein>/` en log in bij Zitadel.
-Log daarna in bij OpenMetadata met het admin-account uit `~/.config/srdp-hhs/openmetadata.secrets`.
+Log daarna in bij OpenMetadata met het admin-account uit `~/.config/ovh-platform/openmetadata.secrets`.
 Onder Explore staan de tabellen van `srdp_ducklake` en `hr_source`.
 
 ![Explore in OpenMetadata met de hhs-hr-tabellen in srdp_ducklake](../images/beelink-openmetadata-explore.png)

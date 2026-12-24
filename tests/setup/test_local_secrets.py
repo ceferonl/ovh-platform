@@ -788,7 +788,7 @@ def test_kind_hhs_saves_project_and_accounts(tmp_path: Path, monkeypatch: pytest
 def test_kind_hhs_creates_missing_secrets_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A secrets folder that does not exist yet is created with mode 0700."""
     _KindHhs(monkeypatch, None)
-    secrets_dir = tmp_path / "config" / "srdp-hhs"
+    secrets_dir = tmp_path / "config" / "ovh-platform"
 
     local_secrets.ensure_kind_hhs("srdp", "example.test", secrets_dir)
 
@@ -996,9 +996,9 @@ def test_om_cli_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(work)
 
-    local_secrets.main(["openmetadata-env", str(env_path), "~/.config/srdp-hhs", "on"])
+    local_secrets.main(["openmetadata-env", str(env_path), "~/.config/ovh-platform", "on"])
 
-    assert (tmp_path / ".config/srdp-hhs/openmetadata.secrets").exists()
+    assert (tmp_path / ".config/ovh-platform/openmetadata.secrets").exists()
     assert not (work / "~").exists()
 
 

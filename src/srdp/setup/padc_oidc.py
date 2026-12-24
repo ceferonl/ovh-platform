@@ -103,7 +103,7 @@ def main(argv: list[str]) -> None:
     The Entra values come from ``srdp/srdp-entra`` in Secret Manager, where ``just padc-secrets`` puts them.
     It sets the Zitadel IdP ``Microsoft`` from them. It also makes the HHs project, gives the Entra user the role
     ``hr-reader``, writes the project ID to ConfigMap ``srdp-hhs-oeapi`` and keeps the service accounts
-    in ``~/.config/srdp-hhs/hhs-padc-<env>-accounts`` with mode 600.
+    in ``~/.config/ovh-platform/hhs-padc-<env>-accounts`` with mode 600.
 
     The credentials for Secret Manager come from ``OVH_CLIENT_ID``, ``OVH_CLIENT_SECRET``, ``OKMS_ID``
     and ``OKMS_REST_ENDPOINT``. The Zitadel admin token comes from the Secret ``iam-admin-pat``.
@@ -128,7 +128,7 @@ def main(argv: list[str]) -> None:
         logger.info("wrote %s with keys client-id, client-secret", OIDC_PATH)
     pat = (secret_value(namespace, PAT_SECRET, "pat") or "").strip()
     ensure_entra_idp(zitadel_admin_api(domain, pat), entra.idp)
-    accounts_path = Path.home() / ".config" / "srdp-hhs" / f"hhs-padc-{env}-accounts"
+    accounts_path = Path.home() / ".config" / "ovh-platform" / f"hhs-padc-{env}-accounts"
     ensure_hhs_project(api, namespace, accounts_path, entra.user)
     sys.stdout.write(f"{client_id}\n")
 

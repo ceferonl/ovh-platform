@@ -5,7 +5,7 @@ language = "nl"
 
 [forge]
 kind = "github"
-repo = "ceferonl/srdp-hhs-demo"
+repo = "ceferonl/ovh-platform"
 status = "labels"
 
 [paths]

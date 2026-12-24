@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = REPO_ROOT / "spikes" / "trino-cube" / "compose.yml"
-SECRETS_DIR = Path.home() / ".config" / "srdp-hhs"
+SECRETS_DIR = Path.home() / ".config" / "ovh-platform"
 SECRETS_FILE = SECRETS_DIR / "trino-spike.secrets"
 OVH_SECRETS_FILE = SECRETS_DIR / "iceberg-spike.secrets"
 OVH_TFSTATE_FILE = SECRETS_DIR / "ovhcloud-iceberg-spike.tfstate"

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Spike #166: Apicurio Registry with Debezium and JSON Schema.
 # A separate Compose project without published ports: it never touches the shared SRDP stack.
-# Start it through `just spike-registry-run`, which passes ~/.config/srdp-hhs/registry-spike.secrets.
+# Start it through `just spike-registry-run`, which passes ~/.config/ovh-platform/registry-spike.secrets.
 name: srdp-registry-spike
 
 x-hardened: &hardened

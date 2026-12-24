@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Spike #247: CDC events from Kafka to Iceberg with Flink SQL.
 # A separate Compose project: it never touches the shared SRDP stack.
-# Start it through `just spike-flink-run`, which passes ~/.config/srdp-hhs/flink-spike.secrets.
+# Start it through `just spike-flink-run`, which passes ~/.config/ovh-platform/flink-spike.secrets.
 name: srdp-flink-spike
 
 x-hardened: &hardened

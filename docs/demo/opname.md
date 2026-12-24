@@ -33,7 +33,7 @@ just beelink-run hhs-record-viewer
 ```
 
 Het recept maakt de gebruiker zonder rol en zonder beheerrechten.
-Het schrijft login en wachtwoord naar `~/.config/srdp-hhs/demo-viewer.secrets` met mode 600.
+Het schrijft login en wachtwoord naar `~/.config/ovh-platform/demo-viewer.secrets` met mode 600.
 De keys heten `VIEWER_LOGIN_NAME` en `VIEWER_PASSWORD`.
 Een bestaande gebruiker blijft bestaan.
 Het recept schrijft het bestand opnieuw als het ontbreekt, als een key leeg is of als de mode niet 600 is.
@@ -42,7 +42,7 @@ Het zet dan ook een nieuw wachtwoord.
 Zet zo een nieuw wachtwoord voor de kijkgebruiker.
 
 ```bash
-rm ~/.config/srdp-hhs/demo-viewer.secrets
+rm ~/.config/ovh-platform/demo-viewer.secrets
 just beelink-run hhs-record-viewer
 ```
 
@@ -61,7 +61,7 @@ Het recept `hhs-record` wist de demodata.
 2. Controleer in Dagster dat geen run zonder proces actief is.
    Compose heeft geen run monitoring van Dagster.
    Een uitrol tijdens een ketenrun kan daarom een run op `Started` achterlaten zonder proces.
-   `beelink-up` zet zo'n run op `Failure` ([#215](https://github.com/ceferonl/srdp-hhs-demo/issues/215)).
+   `beelink-up` zet zo'n run op `Failure` ([#215](https://github.com/ceferonl/ovh-platform/issues/215)).
    Controleer het toch, want zonder deze controle wacht `hhs-record` 600 seconden en stopt het daarna.
    De melding is dan `run <id> of job hhs_hr_chain_job is still active`.
    1. Open `https://dagster.<domein>` en open de lijst met runs.
@@ -132,7 +132,7 @@ Noem in de release dat de uitvoerder het contactvel en de video heeft bekeken.
 Het pakket bevat de presentatie en de opname.
 Het commando heeft de stack en de lease niet nodig.
 Het recept leest wel `deploy/docker/.env` in de eigenaar-clone van de stack, voor de geheimencontrole.
-De eigenaar-clone is `~/repositories/srdp-hhs-demo-stack`, of het pad in `SRDP_STACK_OWNER`.
+De eigenaar-clone is `~/repositories/ovh-platform-stack`, of het pad in `SRDP_STACK_OWNER`.
 Ontbreekt dat bestand, dan stopt het recept met exitcode 1 en noemt het het pad.
 
 ```bash
