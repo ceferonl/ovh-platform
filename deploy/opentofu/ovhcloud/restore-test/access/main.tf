@@ -9,7 +9,7 @@ locals {
     "kube/create", "kube/get", "kube/edit", "kube/delete", "kube/kubeconfig/create",
     "kube/nodepool/create", "kube/nodepool/get", "kube/nodepool/edit", "kube/nodepool/delete",
     "kube/nodepool/nodes/get",
-    "user/create", "user/get", "user/delete", "user/openrc/get", "user/role/get",
+    "user/create", "user/get", "user/delete", "user/openrc/get", "user/role/get", "role/get",
     "user/s3Credentials/create", "user/s3Credentials/get", "user/s3Credentials/delete",
     "user/s3Credentials/secret/display",
     "user/policy/create", "user/policy/get",

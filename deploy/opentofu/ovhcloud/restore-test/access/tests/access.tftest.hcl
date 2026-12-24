@@ -19,8 +19,8 @@ run "policy_is_demo_only" {
   }
 
   assert {
-    condition     = length(ovh_iam_policy.demo_project.allow) == 43
-    error_message = "The policy must allow the 43 actions that ADR 0023 records."
+    condition     = length(ovh_iam_policy.demo_project.allow) == 44
+    error_message = "The policy must allow the 44 actions that ADR 0023 records."
   }
 
   assert {
