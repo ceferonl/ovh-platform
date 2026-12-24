@@ -1,0 +1,305 @@
+# Ontwerp: waar HR-gegevens in productie gepseudonimiseerd worden (#421)
+
+## 1. Doel en waarom
+
+Een analist heeft geen naam, personeelsnummer of BSN nodig, maar een koppeling met een ander systeem vaak wel.
+Nu staan in Gold beide door elkaar: `gold.hr_employee` bevat het personeelsnummer en de naam naast status en afdeling (code, `projects/hr/src/etl/gold.py:69-83`).
+Wie Gold mag lezen, ziet dus altijd om wie het gaat.
+
+Deze spike zoekt uit op welk moment in de productieketen een platform moet pseudonimiseren.
+Hij test één ontwerp: Gold gesplitst op gevoeligheid, met een pseudoniem in de tabellen voor analisten en een afgeschermde koppeltabel met de echte id's.
+
+De vraag van #421 ging eerst over O, T en A.
+In het gesprek over dit ontwerp bleek dat de verkeerde vraag.
+Productie levert geen gegevens aan die omgevingen, en O, T en A draaien op simulatiedata (§9).
+
+## 2. Doelen, niet-doelen en anti-doelen
+
+Doelen:
+
+- Een vergelijking van zes plekken om te pseudonimiseren in productie, voor batch en CDC, met een advies per route.
+- Een test van de gesplitste Gold met dezelfde zoektest als #380.
+- Bewijs dat de ODS herleidbaar blijft en dezelfde inhoud houdt.
+- Bewijs dat een lezer van Gold de koppeling niet zelf kan maken via een andere laag, de catalogus of een te berekenen id.
+- Een lijst van wat er in `projects/hr` en `src/srdp` moet veranderen als het advies "bouwen" is.
+
+Niet-doelen:
+
+- Geen wijziging aan `projects/`, `src/`, `deploy/docker/` of de Beelink-stack.
+- Geen nieuwe test van OpenBao, BYOK of de snelheid van de HMAC. Dat doet #380.
+- Geen Kafka in de spike (§6.3).
+- Geen realistische simulatiedata voor A. Dat krijgt een eigen issue (§9).
+- Geen rechten per kolom of rij. ADR 0009 houdt die voor de bemiddelde route.
+- Geen beoordeling van de BIV door een FG of privacy officer.
+
+Anti-doelen, die de spike mislukt maken ook als alles draait:
+
+- De zoektest slaagt omdat een plek niet is doorzocht.
+- De notitie noemt gepseudonimiseerde gegevens anoniem. Het blijven persoonsgegevens onder de AVG.
+
+## 3. Feiten vooraf
+
+### 3.1 De huidige keten
+
+- `gold.hr_employee`, `gold.hr_contract` en `gold.hr_organisation` bevatten alle drie een personeelsnummer. Het staat in `employee_id` bij medewerkers en contracten, en in `manager_employee_id` bij medewerkers en organisaties (code, `projects/hr/src/etl/gold.py:27-83`).
+- Het contractnummer bevat het personeelsnummer, zoals `100042-1` (code, `projects/hr/src/seed/generate.py:13`).
+- De ODS krijgt de actuele rijen van Gold, zonder de geldigheidskolommen `valid_from`, `valid_to` en `is_current` (code, `projects/hr/src/etl/gold_ods.py:19-34`). De check `ods_matches_gold` vergelijkt beide.
+- De CSV van usecase 3 bevat `personId`, personeelsnummer, naam en fte (code, `integration/uc3/src/main/java/org/example/integration/uc3/Person.java:8-15`).
+- Platinum leest alleen contracten en organisaties, en telt unieke waarden van `employee_id` (code, `projects/hr/src/etl/platinum.py:38-64`). Het heeft de identiteit dus niet nodig.
+- Silver bewaart van een afgekeurde rij alle Bronze-kolommen zoals geleverd (code, `projects/hr/src/etl/silver.py:157-162`).
+
+### 3.2 `personId` is geen pseudoniem
+
+Silver berekent `personId` met `uuid5` uit het personeelsnummer en een vaste namespace (code, `projects/hr/src/etl/silver.py:194` en `projects/hr/src/etl/rules.py:9`).
+Die namespace staat in de repo.
+Een personeelsnummer heeft zes cijfers, dus iedereen kan alle nummers proberen en de hele koppeling zelf uitrekenen.
+
+### 3.3 Rechten
+
+- De rol `ducklake_reader` krijgt `SELECT` op alle tabellen van de catalogusdatabase (code, `src/srdp/setup/catalog.py:55-67`). De lezers van nu zien dus elke laag.
+- Volgens ADR 0009 dwingen een PostgreSQL-rol, een prefix in de opslag en het koppelen van een catalogus de rechten per tabel af. Voor maskeren per kolom bestaat zo'n middel niet (docs, `docs/adr/0009-data-plane-credential-materialization.md:20-28`).
+- De catalogus van DuckLake bevat ook kolomstatistieken (docs, spec van #380 §7). Een lezer van de catalogus kan daarin echte waarden zien van een tabel waarvan hij de bestanden niet mag lezen.
+
+Een splitsing in tabellen sluit dus aan op wat het platform kan afdwingen, als elke gevoeligheidsgroep een eigen catalogus krijgt.
+
+### 3.4 De CDC-route
+
+- De topics `hr-cdc.public.*` hebben `retention.ms=-1` en bewaren leesbare waarden dus voor altijd (code, `deploy/docker/kafka-init.sh:24-29`).
+- De connector heeft geen transformatie en geen maskering (code, `deploy/docker/kafka-connect/start.sh:36-52`).
+- Debezium kan een tekstkolom vervangen door een hash met een salt (docs, Debezium Postgres-connector, `column.mask.hash.v2`). De salt staat in de connectorconfig. De berichtsleutel blijft leesbaar, want `TableSchemaBuilder` past de maskering niet toe op sleutelkolommen (broncode van Debezium). De primaire sleutel van `employee` is het personeelsnummer. Dit is gelezen in de documentatie van 3.7.1 en niet getest op 3.8.0, de versie van de demo.
+- De batchroute en de CDC-route gebruiken na Silver dezelfde Gold-assets (code, `projects/hr/src/etl/definitions.py:43` en `:55`). Een splitsing na Silver werkt daarom voor beide routes.
+
+### 3.5 Eerder werk
+
+Het ontwerp van `cedanl/onderwijsdata-schema` splitst een persoon in `PersonIdentity` en `Person` (docs, [spec §5 en §6](https://github.com/cedanl/onderwijsdata-schema/blob/b0d9b67/docs/superpowers/specs/2026-12-18-onderwijsdata-schema-design.md)).
+De regel daar is dat identiteit nooit naar goud gaat.
+Goud heet daar wat in deze repo Platinum is, en zilver is daar canoniek, zoals Gold hier.
+Die splitsing is een ontwerp en is nog niet gebouwd.
+
+## 4. Aanpakken
+
+| Aanpak | Voordeel | Nadeel |
+|---|---|---|
+| A. Gold splitsen in tabellen per gevoeligheid, met een koppeltabel | Eén Gold. Rechten per catalogus zijn af te dwingen. De ODS koppelt de echte id's terug | De ODS-taak leest meer dan één catalogus |
+| B. Twee keer Gold: een herleidbare en een analytische kopie | De ODS blijft ongewijzigd | Alle gegevens staan dubbel, en de herleidbare Gold is weer één geheel |
+| C. Pseudonimiseren bij het lezen, met een view | Geen extra tabellen | Werkt alleen op een bemiddelde route. Een directe lezer van DuckLake omzeilt de view |
+
+De maintainer koos aanpak A op 2026-12-24.
+B was het eerste voorstel en verviel toen de maintainer de koppeltabel inbracht.
+
+## 5. Ontwerp van de splitsing
+
+```text
+Bronze -> Silver -> sleuteltabellen (HMAC)
+             |            |
+             +-----> Gold in het geheugen -> splitsen
+                                               |-> gold       analist, Platinum
+                                               |-> identity   alleen de ODS-taak
+                                               '-> sensitive  alleen wie het nodig heeft
+
+gold + identity + sensitive -> ODS-taak -> ODS -> API en koppelingen
+```
+
+### 5.1 Sleutels
+
+- Silver krijgt twee tabellen: `silver.hr_person_key` met `employee_id` en `person_key`, en `silver.hr_contract_key` met `contract_id` en `contract_key`.
+- De sleutel is een HMAC uit OpenBao over de opgeschoonde waarde, met de client en het formaat van #380. De domeinen zijn `persnr` en `contract`.
+- De HMAC komt na het opschonen, zodat een persoon via batch en CDC dezelfde sleutel krijgt.
+- In een echte inrichting heeft alleen de taak die deze tabellen vult het HMAC-recht. Gold is opnieuw te bouwen zonder de kluis. In de spike doet één runner alles, en de dienst `analist` heeft het recht niet.
+- De naam is `person_key` en niet `personId`, omdat `personId` in de OEAPI-uitvoer al de waarde uit §3.2 heeft. *(eigen keuze)*
+
+De notitie beschrijft ook het alternatief zonder kluis: een willekeurige sleutel die alleen in de sleuteltabel staat.
+Die is niet te berekenen, ook niet met het HMAC-recht, maar gaat verloren als de tabel verloren gaat.
+
+### 5.2 Tabellen
+
+| Catalogus | Tabel | Kolommen |
+|---|---|---|
+| `gold` | `hr_employee` | `person_key`, `manager_person_key`, status, hoofdafdeling, eerste en laatste datum, geldigheid |
+| `gold` | `hr_contract` | `contract_key`, `person_key` en de overige kolommen van nu, zonder `contract_id` en `employee_id` |
+| `gold` | `hr_organisation` | de kolommen van nu, met `manager_person_key` in plaats van `manager_employee_id` |
+| `gold` | `fte_per_ou` (Platinum) | ongewijzigd |
+| `identity` | `hr_employee_identity` | `person_key`, `employee_id`, `bsn`, de vier naamkolommen, geldigheid |
+| `identity` | `hr_contract_identity` | `contract_key`, `contract_id` |
+| `sensitive` | `hr_contract_salary` | `contract_key`, `schaal`, `salaris`, geldigheid |
+| `sensitive` | `hr_absence` | `person_key`, start- en einddatum, reden, geldigheid |
+
+Bronze, Silver en de quarantaine staan in een vierde catalogus, `werk`.
+Elke catalogus heeft een eigen PostgreSQL-database, een eigen leesrol en een eigen map met databestanden.
+
+Salaris en identiteit staan in aparte catalogi, zodat iemand twee rechten nodig heeft om een salaris aan een naam te koppelen.
+
+### 5.3 Regels van de splitsing
+
+- De bestaande functies `build_organisations`, `build_contracts` en `build_employees` rekenen op de echte id's. Pas daarna splitst een pure functie het resultaat. De keuze van de hoofdafdeling en de leidinggevende verandert dan niet, want die gebruikt `contract_id` als sorteersleutel en vergelijkt personeelsnummers (code, `projects/hr/src/etl/gold.py:243` en `:290`).
+- De herleidbare Gold staat alleen in het geheugen en komt in geen tabel, log of tijdelijk bestand.
+- Een vaste tabel in de code wijst elke Gold-kolom toe aan een catalogus. Een kolom zonder toewijzing stopt de run.
+- Een rij zonder sleutel stopt de run. De melding noemt tabel, kolom en aantal, en nooit de waarde.
+- Splitsen maakt de BIV van `gold.hr_employee` niet vanzelf lager. Afdeling, fte en datums kunnen samen één persoon aanwijzen. De notitie legt de BIV per tabel voor als open vraag voor een FG.
+
+### 5.4 De ODS
+
+- De ODS-taak leest `gold`, `identity` en `sensitive`, koppelt op de sleutels en schrijft dezelfde tabellen als nu, met de echte id's.
+- De ODS bevat geen `person_key` en geen `contract_key`. Een afnemer van de API kan anders zijn gegevens rechtstreeks met Gold koppelen.
+- De ODS van de spike heeft dezelfde kolommen als in #380, ook BSN, salaris en verzuim. Zo is de inhoud te vergelijken. In een echte inrichting krijgt een koppeling alleen de velden die ze nodig heeft.
+
+Een instelling kan de ODS ook zien als opgeschoonde brondata, dus als Silver.
+Dan voedt Silver de ODS, vervalt de ODS-taak op `identity`, en blijft de splitsing van Gold gelijk.
+De spike test alleen de ODS uit Gold. De notitie beschrijft de andere variant.
+
+## 6. Opzet van de spike
+
+### 6.1 Plek
+
+De spike breidt `spikes/openbao-pseudonimisering/` uit #380 uit, met eigen bestanden en een eigen recept.
+Hij hergebruikt de synthetische bron, beide kluizen, de HMAC-client, de keten en de zoektest.
+De bestanden van #380 blijven werken zoals ze zijn, en `just spike-openbao-run` slaagt na afloop nog.
+
+De bouw begint pas als #380 op `main` staat.
+Wijkt de code daar af van de spec van #380, dan volgt deze spike de code.
+
+### 6.2 Diensten
+
+| Dienst | Inrichting |
+|---|---|
+| De diensten van #380 | Ongewijzigd |
+| `lake-db` | Extra databases voor `werk`, `gold`, `identity` en `sensitive`, elk met een schrijfrol en een leesrol |
+| `runner` | Draait de keten, de splitsing en de ODS-taak |
+| `analist` | Dezelfde image als `runner`, met alleen de leesrol en de databestanden van `gold`, alleen-lezen |
+
+Geen dienst publiceert een poort.
+
+### 6.3 De CDC-route
+
+De runner maakt uit de synthetische bron berichten in de vorm van Debezium, met inserts, updates en een delete.
+`parse_change` leest die (code, `projects/hr/src/etl/cdc.py:107-147`), en de functies uit `cdc_silver.py` maken er Silver van.
+Daarna volgen dezelfde sleutels en dezelfde splitsing.
+
+Kafka draait niet mee, omdat de splitsing na Silver zit en de topics niet verandert. *(eigen keuze)*
+De notitie zegt dat de berichten zijn nagemaakt en dat de topics leesbaar blijven.
+
+## 7. Bewijs
+
+Elke test draait voor batch en voor CDC, behalve waar iets anders staat.
+
+**Zoektest.**
+De zoektest van #380 doorzoekt per catalogus de tabellen, de databestanden en de catalogusdatabase met de statistieken.
+
+| Plek | Personeelsnummer, BSN, naam | Salaris, reden |
+|---|---|---|
+| `werk`, met Silver en de quarantaine | wel | wel |
+| `gold`, met Platinum | **niet** | **niet** |
+| `identity` | wel | **niet** |
+| `sensitive` | **niet** | wel |
+| ODS en API | wel | wel |
+| Logs van de runner, de analist en OpenBao | **niet** | **niet** |
+
+Bij "wel" moet de test elke genoemde soort waarde vinden, anders telt de uitslag niet.
+In de logs plant de test een bronwaarde in een kopie, zoals in #380.
+De einddatum en startdatum van verzuim horen alleen in `werk`, `sensitive`, de ODS en de API.
+
+**ODS gelijk.**
+De runner bouwt de ODS twee keer: rechtstreeks uit de ongesplitste Gold, en uit de drie catalogi.
+Beide hebben dezelfde kolommen en dezelfde rijen.
+
+**Platinum gelijk.**
+`fte_per_ou` uit de gesplitste Gold is gelijk aan die uit de ongesplitste Gold.
+
+**De analist kan niet koppelen.**
+De dienst `analist` probeert dit:
+
+1. De databases `werk`, `identity`, `sensitive` en de ODS openen. Elke poging geeft een weigering.
+2. De databestanden van die catalogi lezen. Ze zijn er niet.
+3. Voor alle personeelsnummers van zes cijfers de `uuid5` uit §3.2 berekenen en in Gold zoeken. Dat geeft nul treffers. Als controle geeft dezelfde poging op `personId` in Silver, gedraaid in de runner, alle medewerkers.
+
+**Rest die overblijft.**
+De spike meet welk deel van de medewerkers uniek is op afdeling, fte en startdatum.
+Een afnemer van de ODS die ook Gold leest, kan die medewerkers zonder sleutel koppelen.
+De notitie noemt dat getal en geeft er geen oordeel over.
+
+**Sleutelrotatie, alleen batch.**
+De runner roteert de sleutel, vult de sleuteltabellen opnieuw en bouwt Gold opnieuw.
+Alle sleutels zijn dan anders, de ODS is gelijk, en Bronze heeft geen nieuwe rijen.
+
+**Afgekeurde rijen.**
+De afgekeurde rijen uit #380 staan leesbaar in de quarantaine in `werk`, en geen ervan komt in `gold`, `identity` of `sensitive`.
+
+**Testen in de repo.**
+`tests/spikes/test_pseudonimisering_splitsing.py` toetst offline de toewijzing van kolommen, de fout bij een onbekende kolom, de fout bij een ontbrekende sleutel, de terugkoppeling naar de ODS en de vorm van het Compose-bestand.
+De testen met draaiende diensten zitten in `just spike-pseudo-split-run`.
+Dat recept stopt met een foutcode als een test uit deze paragraaf faalt.
+
+## 8. De vergelijking in de notitie
+
+De notitie `docs/research/2026-12-24-pseudonimisering-moment.md` vergelijkt zes plekken in productie:
+
+| Plek | Bewijs |
+|---|---|
+| In Kafka Connect, voor CDC | Documentatie en broncode (§3.4) |
+| In dlt, vóór Bronze | Metingen van #380 |
+| Sleutel in Silver en splitsing in Gold | Deze spike |
+| Een aparte analytische kopie van Gold | Redenering uit §4 |
+| Pas in Platinum | Redenering |
+| Bij het lezen, via de bemiddelde route | ADR 0008 en ADR 0009 |
+
+Per plek staat er, voor batch en CDC apart:
+
+- waar leesbare waarden blijven staan en wie erbij kan;
+- of de ODS herleidbaar blijft;
+- wat er met afgekeurde rijen in de quarantaine gebeurt;
+- wat rotatie van de sleutel vraagt;
+- wat het kost aan bouw, opslag en beheer.
+
+Een plek zonder eigen test krijgt het label "niet getest".
+
+De notitie eindigt met een advies voor één plek per route, volgens deze regel *(eigen keuze)*:
+
+- **Bouwen** als alle testen uit §7 slagen.
+- **Aanpassen** als de zoektest slaagt, maar de ODS, Platinum of de rotatie een omweg vraagt.
+- **Niet doen** als de zoektest een bronwaarde vindt in `gold`, of als de analist de koppeling kan maken.
+
+Het advies noemt ook wat er naast de splitsing nodig is: rechten per laag in de catalogus en de opslag, afgeschermde topics met een bewaartermijn, en de plekken buiten de keten die waarden kunnen bevatten, zoals lineage, OpenMetadata en de events.
+Voor die laatste drie leest de spike de code en noemt hij bestand en regel.
+
+## 9. O, T en A
+
+De notitie bevat een korte paragraaf over deze omgevingen, met deze uitgangspunten van de maintainer:
+
+- Productie levert geen gegevens aan O, T of A. Elke omgeving heeft een eigen bron.
+- O bevat weinig gegevens, en T alleen wat een test nodig heeft. Beide zijn synthetisch.
+- A gebruikt simulatiedata die er realistisch uitziet, zodat gebruikers de keten echt kunnen valideren.
+
+Vraagt een instelling toch om echte patronen in A, dan ligt het moment vóór de bron van A: een extract dat al gepseudonimiseerd is.
+De spike test dat niet.
+
+De demobron heeft 200 medewerkers en geen BSN, salaris of verzuim (docs, `docs/reference/hr-model.md`, *Fictieve dataset*).
+Realistische simulatiedata voor A krijgt daarom een eigen issue.
+
+## 10. Recepten, secrets en opruimen
+
+- `just spike-pseudo-split-run` start vanuit lege volumes, draait alle testen en logt per uitkomst een regel `RESULT`.
+- `just spike-openbao-down` uit #380 ruimt ook deze diensten, volumes en secrets op.
+- Nieuwe secrets komen in `~/.config/platform/openbao-spike.secrets`, met modus 600.
+
+## 11. Oplevering
+
+- De code, het recept en de testen in de spike van #380.
+- De notitie uit §8.
+- De rij over pseudonimisering in `docs/reference/keuzes-nu-en-later.md`. Die rij komt van #380 en krijgt de uitkomst van deze spike.
+- De nieuwe bestanden in `DEMO-CHANGES.md`.
+- Bij het advies "bouwen": een issue voor de bouw, met de lijst van wijzigingen uit §2.
+
+## 12. Risico's
+
+| Risico | Aanpak |
+|---|---|
+| #380 wijkt af van zijn spec of adviseert "niet doen" | Het plan begint pas na de merge van #380. Faalt de HMAC daar, dan gebruikt deze spike de willekeurige sleutel uit §5.1 |
+| De spike groeit uit tot een verbouwing van de keten | Geen wijziging in `projects/` en `src/`, en stoppen bij het advies |
+| Vier catalogi maken de keten zwaarder | De notitie meldt de laadtijd met en zonder splitsing |
+| Lokale mappen bewijzen geen rechten op S3 | De notitie zegt dat, en verwijst voor een S3-gebruiker per laag naar #388 |
+
+## 13. Keuzes voor de bouwer
+
+- De indeling van de nieuwe code in bestanden.
+- De manier waarop de runner de Debezium-berichten maakt, binnen §6.3.
+- De namen van rollen, databases en volumes.
