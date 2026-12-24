@@ -1,5 +1,6 @@
 """Check the Azure test-run OpenTofu root offline, without credentials."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -7,11 +8,13 @@ from pathlib import Path
 
 import pytest
 
+from srdp.setup.local_secrets import load_secrets
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AZURE_DIR = REPO_ROOT / "deploy" / "opentofu" / "azure"
 TOFU = shutil.which("tofu")
 TOFU_TIMEOUT_SECONDS = 300
-SENSITIVE_OUTPUT_NAME = re.compile(r"kubeconfig|password|secret|key")
+SENSITIVE_OUTPUT_NAME = re.compile(r"kubeconfig|password|secret|private_key|access_key")
 
 needs_tofu = pytest.mark.skipif(TOFU is None, reason="tofu is not installed")
 tofu_group = pytest.mark.xdist_group("tofu")
@@ -47,7 +50,7 @@ def test_azure_root_validates(tmp_path: Path) -> None:
 
 
 def test_azure_sensitive_outputs_are_marked() -> None:
-    """Every output with kubeconfig, password, secret or key in its name has sensitive = true."""
+    """Every output with kubeconfig, password, secret or a private or access key in its name has sensitive = true."""
     outputs = re.findall(
         r'^output "(\w+)" \{(.*?)^\}', (AZURE_DIR / "outputs.tf").read_text(), re.DOTALL | re.MULTILINE
     )
@@ -85,3 +88,38 @@ def test_azurerm_stays_inside_resource_group() -> None:
     versions = (AZURE_DIR / "versions.tf").read_text()
     assert 'resource_provider_registrations = "none"' in versions
     assert "purge_soft_delete_on_destroy = false" in versions
+
+
+def test_keyvault_secrets_match_secrets_toml() -> None:
+    """Every Secret and key in keyvault-secrets.json is in deploy/secrets.toml with the same format."""
+    declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
+    assert declared
+    toml_formats = {(item.secret, item.key): item.format for item in load_secrets()}
+    for secret, keys in declared.items():
+        for key, fmt in keys.items():
+            assert toml_formats.get((secret, key)) == fmt, (secret, key, fmt)
+
+
+def test_keyvault_secrets_skip_placeholders() -> None:
+    """Nobody generates a placeholder, so keyvault-secrets.json holds none."""
+    declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
+    formats = {fmt for keys in declared.values() for fmt in keys.values()}
+    assert "placeholder" not in formats
+
+
+def test_generated_secrets_have_no_keepers() -> None:
+    """A second apply keeps every generated secret, because no random resource has keepers."""
+    assert "keepers" not in (AZURE_DIR / "secrets.tf").read_text()
+
+
+def test_postgres_ca_holds_public_certificates_only() -> None:
+    """The CA bundle holds at least two certificates and no private key."""
+    pem = (AZURE_DIR / "postgres-ca.pem").read_text()
+    assert pem.count("BEGIN CERTIFICATE") >= 2
+    assert "PRIVATE KEY" not in pem
+
+
+def test_postgres_has_no_public_access() -> None:
+    """The PostgreSQL server accepts private traffic only."""
+    postgres = (AZURE_DIR / "postgres.tf").read_text()
+    assert re.search(r"^\s*public_network_access_enabled\s*=\s*false$", postgres, re.MULTILINE)

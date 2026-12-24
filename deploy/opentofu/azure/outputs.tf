@@ -18,3 +18,33 @@ output "node_resource_group" {
   description = "Resource group that AKS manages for the node resources."
   value       = azurerm_kubernetes_cluster.main.node_resource_group
 }
+
+output "postgres_host" {
+  description = "Private host name of the PostgreSQL server."
+  value       = azurerm_postgresql_flexible_server.main.fqdn
+}
+
+output "postgres_port" {
+  description = "Port of the PostgreSQL server."
+  value       = 5432
+}
+
+output "postgres_admin_user" {
+  description = "Admin user of the PostgreSQL server."
+  value       = azurerm_postgresql_flexible_server.main.administrator_login
+}
+
+output "key_vault_url" {
+  description = "URL of the Key Vault that holds the Secrets."
+  value       = azurerm_key_vault.main.vault_uri
+}
+
+output "key_vault_name" {
+  description = "Name of the Key Vault that holds the Secrets."
+  value       = azurerm_key_vault.main.name
+}
+
+output "eso_client_id" {
+  description = "Client ID of the identity that External Secrets Operator uses."
+  value       = azurerm_user_assigned_identity.eso.client_id
+}
