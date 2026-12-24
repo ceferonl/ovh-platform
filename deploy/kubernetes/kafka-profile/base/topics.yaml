@@ -1,4 +1,4 @@
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: hr-cdc-public-organisation-unit
@@ -12,7 +12,7 @@ spec:
     retention.ms: -1
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: hr-cdc-public-employee
@@ -26,7 +26,7 @@ spec:
     retention.ms: -1
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: hr-cdc-public-contract
@@ -40,7 +40,7 @@ spec:
     retention.ms: -1
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: hr-cdc-connect-configs
@@ -54,7 +54,7 @@ spec:
     cleanup.policy: compact
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: hr-cdc-connect-offsets
@@ -68,7 +68,7 @@ spec:
     cleanup.policy: compact
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: hr-cdc-connect-status
@@ -82,7 +82,7 @@ spec:
     cleanup.policy: compact
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: srdp-gold-materialized
@@ -100,7 +100,7 @@ spec:
     segment.bytes: 16777216
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: srdp-hr-contract-changed
@@ -115,7 +115,7 @@ spec:
     retention.bytes: 67108864
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: srdp-hr-contract-changed-dlt
@@ -130,7 +130,7 @@ spec:
     retention.bytes: 67108864
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: srdp-uc3-dlt
@@ -147,7 +147,7 @@ spec:
     segment.ms: 86400000
     min.insync.replicas: "2"
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaTopic
 metadata:
   name: srdp-uc3-delivered

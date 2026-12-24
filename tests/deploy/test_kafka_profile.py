@@ -187,6 +187,9 @@ def test_connect_worker_config_uses_mtls() -> None:
         for key in ("ssl.keystore.password", "ssl.key.password"):
             assert props[f"{prefix}{key}"] == "${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}"
     assert props["config.providers"] == "env"
+    assert props["bootstrap.servers"] == "srdp-kafka-kafka-bootstrap:9093"
+    for name in ("config", "offset", "status"):
+        assert props[f"{name}.storage.replication.factor"] == "3"
     assert props["group.id"] == "hr-cdc-connect"
 
 
@@ -196,6 +199,18 @@ def test_base_cluster_is_kraft_with_three_nodes() -> None:
     assert pool["spec"]["replicas"] == 3
     assert set(pool["spec"]["roles"]) == {"controller", "broker"}
     kafka = render("Kafka")[0]
-    assert kafka["metadata"]["annotations"]["strimzi.io/kraft"] == "enabled"
     listener = kafka["spec"]["kafka"]["listeners"][0]
     assert (listener["port"], listener["tls"], listener["authentication"]["type"]) == (9093, True, "tls")
+
+
+def test_base_uses_strimzi_v1_api() -> None:
+    """Every Strimzi document uses exactly kafka.strimzi.io/v1."""
+    docs = [d for d in yaml.safe_load_all(kustomize_build(BASE)) if isinstance(d, dict)]
+    versions = {d["apiVersion"] for d in docs if "strimzi.io" in d["apiVersion"]}
+    assert versions == {"kafka.strimzi.io/v1"}
+
+
+def test_base_storage_has_no_class() -> None:
+    """No node pool storage volume sets a class."""
+    pool = render("KafkaNodePool")[0]
+    assert all("class" not in volume for volume in pool["spec"]["storage"]["volumes"])
