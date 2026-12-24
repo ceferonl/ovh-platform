@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -809,6 +810,140 @@ def test_history_rejects_bad_date(lake: tuple[SpikeTables, Snapshots]) -> None:
     """A filter value that is not YYYY-MM-DD gives an error and no rows."""
     with pytest.raises(psycopg2.Error, match=BAD_DATE_ERROR):
         sql_api(HISTORY_QUERY.replace("'2026-06-01'", "'2026-06-01'' OR 1=1'"))
+
+
+MEASURED_SERVICES = ("trino", "trino-worker", "lakekeeper", "postgres", "cube")
+CGROUP_DIR = "/sys/fs/cgroup"
+REST_SECONDS = 60
+LOAD_QUERIES = 100
+CONCURRENT_QUERIES = 10
+MEMORY_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "kB": 1000, "MB": 1000**2, "GB": 1000**3}
+MEMORY_SERVICES_RESTARTED = ("trino", "trino-worker", "cube")
+
+
+def cgroup_value(service: str, name: str) -> int | None:
+    """Read a cgroup file in a service container.
+
+    Args:
+        service: Compose service name.
+        name: File name under the cgroup directory.
+
+    Returns:
+        The number in the file, or None when the image has no cat or the file is not a number.
+    """
+    result = run_compose("exec", "-T", service, "cat", f"{CGROUP_DIR}/{name}")
+    text = result.stdout.strip()
+    return int(text) if result.returncode == 0 and text.isdigit() else None
+
+
+def memory_bytes(service: str) -> tuple[int, int] | None:
+    """Read memory.current and memory.peak of a service container.
+
+    Args:
+        service: Compose service name.
+
+    Returns:
+        Current and peak bytes, or None when the image has no cat or a file is not readable.
+    """
+    current = cgroup_value(service, "memory.current")
+    peak = cgroup_value(service, "memory.peak")
+    if current is None or peak is None:
+        return None
+    return current, peak
+
+
+def docker_stats_bytes(service: str) -> int:
+    """Read the used memory of a service container from docker stats.
+
+    Args:
+        service: Compose service name.
+
+    Returns:
+        Used bytes, as docker stats reports them (without the page cache).
+    """
+    result = subprocess.run(  # noqa: S603
+        [DOCKER or "docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container_id(service)],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    if result.returncode != 0:
+        pytest.fail(mask_secrets(f"docker stats exited {result.returncode}: {result.stderr.strip()}"))
+    used = result.stdout.split("/", 1)[0].strip()
+    unit = used.lstrip("0123456789.")
+    return int(float(used.removesuffix(unit)) * MEMORY_UNITS[unit])
+
+
+def log_memory(moment: str) -> None:
+    """Log memory.current, memory.peak and docker stats per service, as table rows.
+
+    Args:
+        moment: Name of the moment of the reading.
+    """
+    for service in MEASURED_SERVICES:
+        cgroup = memory_bytes(service)
+        stats = docker_stats_bytes(service)
+        if cgroup is None:
+            logger.info("memory | %s | %s | no cat in image | no cat in image | %s", moment, service, stats)
+        else:
+            logger.info("memory | %s | %s | %s | %s | %s", moment, service, cgroup[0], cgroup[1], stats)
+
+
+def try_unit_rows(query: str) -> str | None:
+    """Run a unit query on the Cube SQL API.
+
+    Args:
+        query: SQL for the SQL API.
+
+    Returns:
+        None when the query worked, else the first line of the database error.
+    """
+    try:
+        sql_unit_rows(query)
+    except psycopg2.Error as err:
+        return str(err).splitlines()[0]
+    return None
+
+
+def log_pids(moment: str) -> None:
+    """Log pids.current and pids.max per service, to show the process limit of each container.
+
+    Args:
+        moment: Name of the moment of the reading.
+    """
+    for service in MEASURED_SERVICES:
+        logger.info(
+            "pids | %s | %s | %s | %s",
+            moment, service, cgroup_value(service, "pids.current"), cgroup_value(service, "pids.max"),
+        )  # fmt: skip
+
+
+def measure_load() -> None:
+    """Restart Trino and Cube, then log memory at rest, after one query and after 100 + 10 queries."""
+    compose("up", "-d", "--wait", "--force-recreate", "--no-deps", *MEMORY_SERVICES_RESTARTED)
+    time.sleep(REST_SECONDS)
+    log_memory("rest")
+    sql_unit_rows(WORKFORCE_QUERY)
+    log_memory("first query")
+    for _ in range(LOAD_QUERIES):
+        sql_unit_rows(uncached(WORKFORCE_QUERY))
+    log_pids("after 100 sequential queries")
+    with ThreadPoolExecutor(max_workers=CONCURRENT_QUERIES) as pool:
+        outcomes = list(pool.map(try_unit_rows, (uncached(WORKFORCE_QUERY) for _ in range(CONCURRENT_QUERIES))))
+    failures = [outcome for outcome in outcomes if outcome is not None]
+    logger.info("concurrent queries: %s of %s failed: %s", len(failures), CONCURRENT_QUERIES, sorted(set(failures)))
+    log_pids("after 10 concurrent queries")
+    log_memory("after load")
+
+
+def test_memory_is_readable(lake: tuple[SpikeTables, Snapshots]) -> None:
+    """Each service reports memory.current and memory.peak, peak not below current."""
+    for service in MEASURED_SERVICES:
+        cgroup = memory_bytes(service)
+        if cgroup is None:
+            assert docker_stats_bytes(service) > 0
+        else:
+            current, peak = cgroup
+            assert 0 < current <= peak
+    measure_load()
 
 
 # Seconds to wait until the recreated worker is active in the coordinator.
