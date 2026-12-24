@@ -148,6 +148,7 @@ Salaris en identiteit staan in aparte catalogi, zodat iemand twee rechten nodig 
 - De herleidbare Gold staat alleen in het geheugen en komt in geen tabel, log of tijdelijk bestand.
 - Een vaste tabel in de code wijst elke Gold-kolom toe aan een catalogus. Een kolom zonder toewijzing stopt de run.
 - Een rij met een gevuld bron-id en zonder sleutel stopt de run. De melding noemt tabel, kolom en aantal, en nooit de waarde. Een lege leidinggevende blijft leeg, want die komt gewoon voor (code, `projects/hr/src/etl/gold.py:285-294`).
+- De splitsing sorteert elke tabel op de eigen sleutel voordat ze schrijft. De functies van nu sorteren op personeelsnummer en contractnummer (code, `projects/hr/src/etl/gold.py:226` en `:345`), en die volgorde verraadt anders welke rij bij welk nummer hoort. *(eigen keuze na spec-review, ronde 2)*
 - Splitsen maakt de BIV van `gold.hr_employee` niet vanzelf lager. Afdeling, fte en datums kunnen samen één persoon aanwijzen. De notitie legt de BIV per tabel voor als open vraag voor een FG.
 
 ### 5.4 De ODS
@@ -236,6 +237,8 @@ De dienst `analist` probeert dit:
 3. De data-API en OpenBao aanroepen. Beide zijn vanaf zijn netwerk niet bereikbaar. De API van #380 heeft geen login, dus dit netwerk is in de spike de enige afscherming.
 4. `person_key` zelf berekenen. Voor alle personeelsnummers van zes cijfers rekent hij de `uuid5` uit §3.2 en hashes zonder sleutel uit (MD5, SHA-1 en SHA-256), over `<nummer>` en over `persnr:<nummer>`. Hij vergelijkt de eerste 128 bits met `person_key`. Dat geeft nul treffers.
 
+Een test controleert ook dat de rijen in `gold`, `identity` en `sensitive` op hun eigen sleutel gesorteerd staan, in de volgorde van de databestanden.
+
 Als controle op stap 4 berekent de runner met het HMAC-recht de sleutel van elk personeelsnummer uit de bron, en vindt hij daarmee alle medewerkers in Gold.
 De runner vraagt ook een HMAC aan OpenBao zonder geldig token, en krijgt een weigering.
 
@@ -288,11 +291,12 @@ Eerst krijgt de geteste splitsing een oordeel *(eigen keuze)*:
 - **Niet doen** als de zoektest een bronwaarde vindt in `gold`, of als de analist de koppeling kan maken.
 - **Aanpassen** bij elke andere fout. De notitie noemt de fout en de aanpassing.
 
-Daarna kiest de notitie per route de plek, met deze regel *(eigen keuze na spec-review, r1-f7)*:
+Dat oordeel bepaalt het advies per route *(eigen keuze na spec-review, r1-f7 en r2-f1)*:
 
-1. Een plek valt af als een analist er leesbare waarden kan lezen, als de ODS niet meer herleidbaar is, of als afgekeurde rijen voor een analist leesbaar zijn.
-2. Van de plekken die overblijven wint die met het minste werk bij sleutelrotatie, en daarna die met de laagste kosten.
-3. Wint een plek die niet is getest, dan zegt het advies dat en vraagt het eerst een eigen test.
+1. Bij **bouwen** of **aanpassen** is de splitsing het advies voor die route. De vergelijking met de andere plekken legt uit waarom, en verandert het advies niet.
+2. Bij **niet doen** valt de splitsing af. Van de andere plekken valt af waar een analist leesbare waarden of afgekeurde rijen kan lezen, waar hij de koppeling zelf kan maken, of waar de ODS niet meer herleidbaar is. Van de rest wint die met het minste werk bij sleutelrotatie, en daarna die met de laagste kosten.
+3. Een plek uit stap 2 is hier niet getest, behalve dlt in #380. Het advies vraagt dan eerst een eigen test en geen bouw.
+4. Valt elke plek af, dan zegt de notitie dat en geeft ze geen plek als advies.
 
 Het advies noemt ook wat er naast de splitsing nodig is: rechten per laag in de catalogus en de opslag, afgeschermde topics met een bewaartermijn, en de plekken buiten de keten die waarden kunnen bevatten, zoals lineage, OpenMetadata en de events.
 Voor die laatste drie leest de spike de code en noemt hij bestand en regel.
@@ -323,7 +327,8 @@ Realistische simulatiedata voor A krijgt daarom een eigen issue.
 - De notitie uit §8.
 - De rij over pseudonimisering in `docs/reference/keuzes-nu-en-later.md`. Die rij komt van #380 en krijgt de uitkomst van deze spike.
 - De nieuwe bestanden in `DEMO-CHANGES.md`.
-- Bij het advies "bouwen": een issue voor de bouw, met de lijst van wijzigingen uit §2.
+- Bij het oordeel **bouwen** of **aanpassen** over de splitsing: een issue voor de bouw, met de lijst van wijzigingen uit §2 en de aanpassingen.
+- Bij het oordeel **niet doen**: een issue voor de test van de geadviseerde plek, als er een is.
 
 ## 12. Risico's
 
