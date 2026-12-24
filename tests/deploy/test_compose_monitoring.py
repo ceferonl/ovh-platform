@@ -32,10 +32,11 @@ DIGEST = re.compile(r"^dhi\.io/[a-z0-9-]+:[0-9.]+@sha256:[0-9a-f]{64}$")
 SOCKET = "/var/run/docker.sock"
 MKCERT_CA = "/etc/certs/mkcert-root-ca.pem"
 REDACTED = "<redacted>"
-REDACT_STAGE = re.compile(
-    r'loki\.process "redact" \{\s*stage\.replace \{\s*expression\s*=\s*`([^`]+)`\s*'
-    r'replace\s*=\s*"<redacted>"\s*\}\s*forward_to\s*=\s*\[loki\.write\.loki\.receiver\]'
+REDACT_PROCESS = re.compile(
+    r'loki\.process "redact" \{\s*((?:(?://[^\n]*\s*)*stage\.replace \{[^`]*`[^`]+`\s*replace\s*=\s*"<redacted>"\s*\}\s*)+)'
+    r"forward_to\s*=\s*\[loki\.write\.loki\.receiver\]"
 )
+REDACT_EXPRESSION = re.compile(r"expression\s*=\s*`([^`]+)`")
 
 needs_docker = pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 
@@ -63,16 +64,18 @@ def scrape_jobs(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {job["job_name"]: job for job in config["scrape_configs"]}
 
 
-def redact_expression(config: str) -> str:
-    """Return the expression of the redact stage of an Alloy config, which forwards to Loki."""
-    match = REDACT_STAGE.search(config)
-    assert match, "no loki.process redact stage that forwards to loki.write"
-    return match.group(1)
+def redact_expressions(config: str) -> list[str]:
+    """Return the expressions of the redact stages of an Alloy config, which forward to Loki."""
+    match = REDACT_PROCESS.search(config)
+    assert match, "no loki.process redact stages that forward to loki.write"
+    return REDACT_EXPRESSION.findall(match.group(1))
 
 
-def redact(expression: str, line: str) -> str:
-    """Replace the first capture group of each match with the redacted marker, as stage.replace does."""
-    return re.sub(expression, lambda m: m.group(0)[: m.start(1) - m.start(0)] + REDACTED, line)
+def redact(expressions: list[str], line: str) -> str:
+    """Replace the capture group of each match with the redacted marker, as stage.replace does."""
+    for expression in expressions:
+        line = re.sub(expression, lambda m: m.group(0)[: m.start(1) - m.start(0)] + REDACTED, line)
+    return line
 
 
 def bind_mounts(service: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -191,12 +194,18 @@ def test_alloy_reads_only_srdp_containers() -> None:
     assert '"http://loki:3100/loki/api/v1/push"' in config
 
 
+def test_alloy_reads_stopped_containers() -> None:
+    """Alloy discovers exited containers too, because an init container stops before the next refresh."""
+    config = ALLOY_CONFIG.read_text()
+    assert re.search(r'name\s*=\s*"status"\s*\n\s*values\s*=\s*\["running", "exited"\]', config)
+
+
 def test_alloy_redacts_before_loki() -> None:
     """The Docker logs pass the redact stage, and only that stage writes to Loki."""
     config = ALLOY_CONFIG.read_text()
     assert re.search(r'loki\.source\.docker "srdp" \{[^}]*forward_to\s*=\s*\[loki\.process\.redact\.receiver\]', config)
     assert config.count("loki.write.loki.receiver") == 1
-    redact_expression(config)
+    assert redact_expressions(config)
 
 
 @pytest.mark.parametrize(
@@ -215,11 +224,22 @@ def test_alloy_redacts_before_loki() -> None:
             "GET /oauth/v2/authorize?client_id=1&state=<redacted>&response_type=code",
         ),
         ("method=POST path=/x code=200 error_code=7", "method=POST path=/x code=200 error_code=7"),
+        (
+            "to Postgres at \\\"host='postgres' user='ducklake_reader' password='SYNTH pw1'\\\": connection failed",
+            "to Postgres at \\\"host='postgres' user='ducklake_reader' password=<redacted>\\\": connection failed",
+        ),
+        (r"password='a\'SYNTH' port='5432'", "password=<redacted> port='5432'"),
+        (r"password='a\\\'SYNTH' port='5432'", "password=<redacted> port='5432'"),
+        ("password='SYNTH cut off", "password=<redacted>"),
+        ("DUCKLAKE_PG_PASSWORD=SYNTHpw user=x", "DUCKLAKE_PG_PASSWORD=<redacted> user=x"),
+        ('Password = "SYNTH pw" user=x', "Password = <redacted> user=x"),
+        ('{"msg":"password=\\"SYNTH pw\\" user=x"}', '{"msg":"password=<redacted> user=x"}'),
+        ("password authentication failed for user x", "password authentication failed for user x"),
     ],
 )
 def test_alloy_redact_pattern(line: str, expected: str) -> None:
-    """The values of code and state after ? or & are redacted, a code=200 field stays."""
-    assert redact(redact_expression(ALLOY_CONFIG.read_text()), line) == expected
+    """The values of code and state after ? or & and of a password are redacted, other text stays."""
+    assert redact(redact_expressions(ALLOY_CONFIG.read_text()), line) == expected
 
 
 @needs_docker
@@ -383,6 +403,14 @@ def test_logs_dashboard_per_container() -> None:
     logs = [p for p in dashboard["panels"] if p["type"] == "logs"]
     assert logs
     assert all('container=~"$container"' in t["expr"] for p in logs for t in p["targets"])
+
+
+@pytest.mark.parametrize("path", sorted(DASHBOARD_DIR.glob("*.json")), ids=lambda p: p.name)
+def test_loki_panels_use_auto_interval(path: Path) -> None:
+    """A Loki query uses $__auto as its range, because Grafana fills in $__rate_interval for Prometheus only."""
+    panels = json.loads(path.read_text())["panels"]
+    exprs = [t["expr"] for p in panels for t in p["targets"] if t.get("datasource", {}).get("uid") == "loki"]
+    assert all(set(re.findall(r"\[([^\]]+)\]", expr)) <= {"$__auto"} for expr in exprs), exprs
 
 
 @pytest.mark.parametrize("path", sorted(DASHBOARD_DIR.glob("*.json")), ids=lambda p: p.name)

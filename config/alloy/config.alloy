@@ -2,7 +2,8 @@
 // Alloy of the monitoring profile, see deploy/docker/docker-compose.yml. It
 // reads the logs of the srdp Compose containers through the container socket
 // and pushes them to Loki, with the labels container and service. It redacts
-// the OIDC parameters code and state in logged request URIs before the push.
+// the OIDC parameters code and state in logged request URIs, and the value of
+// a password, before the push.
 
 discovery.docker "srdp" {
 	host = "unix:///var/run/docker.sock"
@@ -10,6 +11,13 @@ discovery.docker "srdp" {
 	filter {
 		name   = "label"
 		values = ["com.docker.compose.project=srdp"]
+	}
+
+	// Without a status filter the socket lists only running containers, so an
+	// init container that stops before the next refresh would stay unread.
+	filter {
+		name   = "status"
+		values = ["running", "exited"]
 	}
 }
 
@@ -39,6 +47,12 @@ loki.source.docker "srdp" {
 loki.process "redact" {
 	stage.replace {
 		expression = `[?&](?:code|state)=([^&\s"]+)`
+		replace    = "<redacted>"
+	}
+
+	// DuckDB repeats the libpq connection string in a Postgres error.
+	stage.replace {
+		expression = `(?i)password\s*=\s*('(?:\\+.|[^'\\])*'?|\\*"[^"]*"?|[^\s'"&]+)`
 		replace    = "<redacted>"
 	}
 
