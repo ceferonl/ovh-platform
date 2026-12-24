@@ -111,9 +111,10 @@ DuckDB repeats the libpq connection string in a Postgres error, so Alloy also re
 The redaction covers Loki only, and the raw container output keeps the full line.
 The platform accepts that for the access logs of Traefik and oauth2-proxy.
 Both log the callback after oauth2-proxy has exchanged the `code`, and a `code` and `state` work only once.
+Traefik 3.6 cannot drop the query string from its access log, and dropping the whole path would make that log useless.
 In Compose only the operator of the host reads the raw output, and that operator can already read the secrets.
 In Kubernetes the right to read pod logs needs the same care as the right to read Secrets.
-Traefik 3.6 cannot drop the query string from its access log, and dropping the whole path would make that log useless.
+Issue #427 plans to keep the DuckLake password out of the connection string, so it no longer reaches the raw output either.
 
 The sovereignty score of Grafana is 10 / 60 / 65 (see `docs/reference/keuzes-nu-en-later.md`).
 Loki and Alloy come from the same company, Grafana Labs, so they carry the same score.
