@@ -433,7 +433,8 @@ Until #237, destroy the rest by hand with the apply account.
 
 1. Run `just _padc-tofu <env> APPLY plan -destroy -out=<file>`.
 2. Check that the plan holds no `ovh_okms_secret`.
-3. Check that the Postgres of the environment has `deletion_protection = false`. Dev, stage and prod set it.
+3. Check that the Postgres of the environment has `deletion_protection = false`.
+   Dev, stage and prod set it.
 4. Apply the plan with `just _padc-tofu <env> APPLY apply <file>`.
 
 The apply account has no delete action on Secret Manager.
