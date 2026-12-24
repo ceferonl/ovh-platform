@@ -24,7 +24,7 @@ repos:
       - id: check-merge-conflict
       - id: detect-private-key
 
-  # Terraform: the OVHcloud stacks under deploy/opentofu/ovhcloud and the Azure root under deploy/opentofu/azure.
+  # Terraform: the OVHcloud and Scaleway stacks and the Azure root under deploy/opentofu/.
   - repo: https://github.com/antonbabenko/pre-commit-terraform
     rev: d61ded22bf9aa0f757303ebcbb0d6d71c4b54015  # frozen: v1.106.0
     hooks:
@@ -34,6 +34,14 @@ repos:
         files: ^deploy/opentofu/ovhcloud/
         args:
           - --args=--config=__GIT_WORKING_DIR__/deploy/opentofu/ovhcloud/.tflint.hcl
+      - id: terraform_fmt
+        alias: terraform_fmt_scaleway
+        files: ^deploy/opentofu/scaleway/
+      - id: terraform_tflint
+        alias: terraform_tflint_scaleway
+        files: ^deploy/opentofu/scaleway/
+        args:
+          - --args=--config=__GIT_WORKING_DIR__/deploy/opentofu/scaleway/.tflint.hcl
 
   - repo: https://github.com/adrienverge/yamllint
     rev: cba56bcde1fdd01c1deb3f945e69764c291a6530  # frozen: v1.38.0

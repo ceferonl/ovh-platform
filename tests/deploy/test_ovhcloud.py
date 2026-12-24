@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.deploy.hcl import SENSITIVE_OUTPUT_NAME, policy_actions, sensitive_outputs
 
 STUB_RUN_TIMEOUT_SECONDS = 60
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -24,9 +25,9 @@ def test_flux_leaf_holds_only_platform_base() -> None:
     assert kustomization["resources"] == ["../../../platform/base"]
 
 
-def test_no_scaleway_gitops_leaf_is_left() -> None:
-    """Only the OVHcloud leaves remain under clusters/."""
-    assert sorted(path.name for path in GITOPS_CLUSTERS.iterdir() if path.is_dir()) == ["ovhcloud"]
+def test_clusters_hold_ovhcloud_and_scaleway() -> None:
+    """The GitOps clusters are the OVHcloud and the Scaleway leaves."""
+    assert sorted(path.name for path in GITOPS_CLUSTERS.iterdir() if path.is_dir()) == ["ovhcloud", "scaleway"]
 
 
 PLACEHOLDER = re.compile(r"CHANGE_ME_[A-Z0-9_]+")
@@ -81,13 +82,6 @@ def test_local_stack_files_are_ignored(local_file: str) -> None:
 
 
 READER_ACTIONS = {"s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"}
-SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig|token|password")
-
-
-def policy_actions(policy: str) -> set[str]:
-    """Return the actions of every statement in an HCL S3 policy."""
-    values = re.findall(r'\bAction\s*=\s*(\[[^\]]*\]|"[^"]*")', policy)
-    return {action for value in values for action in re.findall(r'"([^"]+)"', value)}
 
 
 def test_policy_actions_reads_all_statements() -> None:
@@ -136,10 +130,10 @@ def test_ducklake_reader_policy_is_read_only() -> None:
 )
 def test_secret_outputs_are_sensitive(stack: Path) -> None:
     """Every output with key, secret or kubeconfig in its name has sensitive = true."""
-    outputs = re.findall(r'^output "(\w+)" \{(.*?)^\}', (stack / "outputs.tf").read_text(), re.DOTALL | re.MULTILINE)
-    secret_outputs = [(name, body) for name, body in outputs if SENSITIVE_OUTPUT_NAME.search(name)]
+    outputs = sensitive_outputs((stack / "outputs.tf").read_text())
+    secret_outputs = {name: sensitive for name, sensitive in outputs.items() if SENSITIVE_OUTPUT_NAME.search(name)}
     assert secret_outputs
-    exposed = [name for name, body in secret_outputs if not re.search(r"^\s*sensitive\s*=\s*true$", body, re.MULTILINE)]
+    exposed = [name for name, sensitive in secret_outputs.items() if not sensitive]
     assert not exposed, exposed
 
 
@@ -455,7 +449,7 @@ def test_bootstrap_state_is_private(tmp_path: Path) -> None:
 
 
 def test_justfile_has_no_scaleway_recipe() -> None:
-    """The recipe that delegated to deploy/scaleway is gone."""
+    """No bare scaleway recipe; the testrun recipes carry a suffix."""
     assert "scaleway" not in run_just("--summary").split()
 
 
@@ -481,15 +475,26 @@ def test_values_prod_example_uses_ovhcloud_s3() -> None:
 
 # Files and directories that may still name Scaleway (spec §4.5 and §6, plan P4).
 SCALEWAY_ALLOWED_FILES = {
+    ".gitignore",
+    ".pre-commit-config.yaml",
     "CHANGELOG.md",
     "DEMO-CHANGES.md",
+    "Justfile",
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
+    "docs/demo/testrun-scaleway.md",
     "src/srdp/io/ducklake.py",
     "tests/deploy/test_ovhcloud.py",
+    "tests/deploy/test_scaleway.py",
     "tests/setup/test_bootstrap.py",
 }
-SCALEWAY_ALLOWED_DIRS = ("docs/research/", "docs/specs/")
+SCALEWAY_ALLOWED_DIRS = (
+    "deploy/gitops/clusters/scaleway/",
+    "deploy/gitops/srdp/scaleway/",
+    "deploy/opentofu/scaleway/",
+    "docs/research/",
+    "docs/specs/",
+)
 # A link to ADR-0019 and its title keep the history readable.
 ADR_0019_REFERENCES = re.compile(r"0019-scaleway-reference-deployment|Scaleway reference deployment")
 
