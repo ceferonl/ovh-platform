@@ -485,7 +485,7 @@ Dat volgt uit de opzet van de spike, en de regels zelf zijn niet getest.
 
 ## Niet geverifieerd
 
-- Of Qlik de SQL API van Cube kan lezen. Dat test #306.
+- Of Qlik de SQL API van Cube kan lezen. Dat is later gemeten in [de Qlik-test](2026-12-24-qlik-cube-voorbereiding.md).
 - Of Qlik rechtstreeks op Trino kan lezen.
 - Toegang per rij en per kolom, in Trino en in Cube.
 - Pre-aggregaties met Cube Store, en materialized views in Trino.
@@ -543,7 +543,7 @@ Een gedeelde semantische laag is pas nodig als een tweede afnemer dezelfde defin
 Kies dan Cube op Trino op Iceberg als de metingen ook historie of platinum moeten geven.
 Die route vraagt dat de HR-keten op Iceberg draait, en de rij "Tabelformaat" in [de keuzelijst](../reference/keuzes-nu-en-later.md) noemt Iceberg al als latere keuze.
 Vraagt de tweede afnemer alleen de actuele stand, dan blijft het advies van #155 geldig, want Cube op de ODS is lichter en vraagt geen nieuwe dienst.
-Of Qlik de definities uit de SQL API van Cube kan lezen, test #306.
+Qlik leest de definities uit de SQL API van Cube met een laadscript, zoals [de Qlik-test](2026-12-24-qlik-cube-voorbereiding.md) later mat.
 Of Qlik rechtstreeks op Trino kan lezen, met de historie van Iceberg en de definities nog in Qlik, is niet getest.
 
 Voor een platform in productie tellen nog vier punten.
