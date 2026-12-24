@@ -21,6 +21,33 @@ spec:
       automountServiceAccountToken: false
       {{- include "srdp.imagePullSecrets" . | nindent 6 }}
       {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      {{- if .Values.setup.templateSql }}
+      initContainers:
+        # A new database copies template1, so this runs before setup creates the databases.
+        - name: template-sql
+          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+          command: ["sh", "-c", 'psql -v ON_ERROR_STOP=1 -d template1 -c "$TEMPLATE_SQL"']
+          env:
+            - name: TEMPLATE_SQL
+              value: {{ .Values.setup.templateSql | quote }}
+            - name: PGHOST
+              value: {{ .Values.global.postgresqlHost | quote }}
+            - name: PGPORT
+              value: {{ .Values.global.postgresqlPort | default 5432 | quote }}
+            - name: PGUSER
+              value: {{ .Values.setup.pgUser | quote }}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-postgres
+                  key: password
+            {{- include "srdp.postgresTlsEnv" . | nindent 12 }}
+          {{- if .Values.global.postgresqlSslMode }}
+          volumeMounts:
+            {{- include "srdp.postgresCaVolumeMount" . | nindent 12 }}
+          {{- end }}
+      {{- end }}
       containers:
         - name: srdp-setup
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}

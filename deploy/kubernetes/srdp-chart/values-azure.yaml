@@ -29,6 +29,8 @@ setup:
   # The admin is no superuser, and the server default of this setting is empty and read-only.
   # Without SET on a new role, CREATE DATABASE ... OWNER fails.
   pgOptions: "-c createrole_self_grant=set,inherit"
+  # azure_pg_admin owns schema public, so the owner of a new database cannot create tables in it by default.
+  templateSql: "GRANT USAGE, CREATE ON SCHEMA public TO pg_database_owner"
 
 # The load balancer of AKS takes the static public IP from the resource group of the maintainer.
 traefik:

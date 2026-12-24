@@ -2651,6 +2651,27 @@ def test_setup_has_no_pgoptions_by_default() -> None:
     assert "PGOPTIONS" not in _setup_env(render())
 
 
+def _setup_pod(manifests: list[Manifest]) -> dict[str, Any]:
+    """Return the pod spec of the srdp-setup Job."""
+    return find(manifests, "Job", "srdp-setup")["spec"]["template"]["spec"]
+
+
+def test_azure_owners_can_create_in_public(azure: list[Manifest]) -> None:
+    """On Azure azure_pg_admin owns schema public, so template1 gives the database owner its rights before setup."""
+    [grant] = _setup_pod(azure)["initContainers"]
+    env = {item["name"]: item.get("value") for item in grant["env"]}
+    assert env["TEMPLATE_SQL"] == "GRANT USAGE, CREATE ON SCHEMA public TO pg_database_owner"
+    assert (env["PGHOST"], env["PGPORT"], env["PGUSER"]) == ("pg.example.internal", "5432", "platformadmin")
+    assert env["PGSSLMODE"] == "verify-full"
+    assert "postgres-ca" in {mount["name"] for mount in grant["volumeMounts"]}
+    assert "@sha256:" in grant["image"]
+
+
+def test_setup_leaves_template1_by_default() -> None:
+    """Without setup.templateSql the Job has no init container."""
+    assert "initContainers" not in _setup_pod(render())
+
+
 def _secret_reads(node: object) -> set[tuple[str, bool]]:
     """Return (Secret name, optional) for every Secret a manifest reads, also in the run pod context of Dagster."""
     if isinstance(node, list):
