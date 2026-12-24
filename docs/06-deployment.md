@@ -624,8 +624,9 @@ Untaint the router as [the mesh page](11-operator-mesh.md) describes.
 Because the apply ends in an error, OpenTofu does not write new outputs such as `mesh_router_private_ip`.
 Write them with `just _padc-tofu dev APPLY apply -refresh-only -input=false -auto-approve`.
 Then run `just padc-secrets dev`, which writes `mesh/routes`.
-The hub step is the next step and it has no result yet.
-Run `just padc-hub-plan` and `just padc-hub-apply`.
+Then run `just padc-hub-plan` and `just padc-hub-apply`.
+Apply the hub plan only when it changes `terraform_data.headscale_files` and nothing else.
+In dev the hub step has no result yet, because the live hub differed from the hub code on 2026-12-24 (#393).
 `just padc-mesh-probe dev` stops at step 0 while the break-glass of dev is open.
 
 Before any teardown of pad C, remove pad D first.
