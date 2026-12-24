@@ -214,6 +214,12 @@ Stap 8 en 9 zijn aparte merges *(eigen keuze na spec-review, r1-f1)*.
 Komt `ops` tegelijk met de pin, dan kan de publieke Traefik de read-write Dagster op internet tonen zolang de oude versie nog draait.
 Flux beschermt daar niet tegen, want de HelmRelease wacht niet op de pods (`deploy/gitops/srdp/base/helmrelease.yaml:18,22`).
 
+**Afwijking van stap 7 en 8 (2026-12-24).**
+Dev houdt chart `0.1.0-rc.5`, en de patch `srdp-operator-split.yaml` in de leaf van dev zet het klassenfilter en de read-only Dagster-URL van de API.
+De enige release met die filters is `platform-v0.1.0-rc.7`, en die hernoemt ook de dlt-pipelines en de ConfigMap van de API.
+Het ontwerp van #356 regelt die upgrade, met maatregelen tegen dubbele rijen, en #356 wacht op dit issue.
+De volgorde blijft gelijk: eerst de patch mergen en controleren, daarna pas `ops`.
+
 De PR's met de code en met de pin hebben `Refs #236`, en de PR met `ops` en het bewijs sluit het issue.
 
 ## Bewijs

@@ -21,7 +21,7 @@ variables {
     ducklake_bucket = "mock-bucket"
     public_ip       = "192.0.2.10"
     subnet_cidr     = "10.10.0.0/20"
-    ops_lb_ip       = "10.10.15.254"
+    ops_lb_ip       = "10.10.15.253"
   }
 }
 
@@ -75,8 +75,40 @@ run "chart_values_keys" {
       "ducklake-bucket" = "mock-bucket"
       "public-ip"       = "192.0.2.10"
       "subnet-cidr"     = "10.10.0.0/20"
-      "ops-lb-ip"       = "10.10.15.254"
+      "ops-lb-ip"       = "10.10.15.253"
     }
     error_message = "srdp-chart-values must hold the eight chart value keys."
+  }
+}
+
+run "ops_lb_source_cidr_when_set" {
+  command = plan
+
+  variables {
+    chart_values = {
+      postgres_host      = "pg.example.test"
+      postgres_port      = 20184
+      s3_host            = "s3.gra.io.cloud.ovh.net"
+      s3_region          = "gra"
+      ducklake_bucket    = "mock-bucket"
+      public_ip          = "192.0.2.10"
+      subnet_cidr        = "10.10.0.0/20"
+      ops_lb_ip          = "10.10.15.253"
+      ops_lb_source_cidr = "10.10.12.0/22"
+    }
+  }
+
+  assert {
+    condition     = output.secrets["srdp/srdp-chart-values"]["ops-lb-source-cidr"] == "10.10.12.0/22"
+    error_message = "srdp-chart-values must hold ops-lb-source-cidr when the field is set."
+  }
+}
+
+run "no_ops_lb_source_cidr_by_default" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(output.secrets["srdp/srdp-chart-values"]), "ops-lb-source-cidr")
+    error_message = "srdp-chart-values must not hold ops-lb-source-cidr when the field is unset."
   }
 }

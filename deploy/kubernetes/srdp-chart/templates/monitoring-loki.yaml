@@ -1,0 +1,134 @@
+{{- /*
+Loki of the monitoring component, the counterpart of the loki service in
+docker-compose.yml, with the same config as config/loki/loki.yml (a test
+checks). It keeps the logs that Alloy pushes in /loki and has no route.
+*/ -}}
+{{- if .Values.monitoring.enabled }}
+{{- $retention := .Values.monitoring.retention }}
+{{- if hasSuffix "d" $retention }}
+{{- $retention = printf "%dh" (mul 24 (trimSuffix "d" $retention | atoi)) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-loki-config
+data:
+  loki.yml: |
+    auth_enabled: false
+
+    server:
+      http_listen_port: 3100
+
+    common:
+      path_prefix: /loki
+      storage:
+        filesystem:
+          chunks_directory: /loki/chunks
+          rules_directory: /loki/rules
+      replication_factor: 1
+      ring:
+        instance_addr: 127.0.0.1
+        kvstore:
+          store: inmemory
+
+    schema_config:
+      configs:
+        - from: 2026-12-01
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+
+    limits_config:
+      retention_period: {{ $retention }}
+
+    compactor:
+      working_directory: /loki/compactor
+      retention_enabled: true
+      delete_request_store: filesystem
+
+    analytics:
+      reporting_enabled: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: monitoring-loki-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.monitoring.loki.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring-loki
+  labels:
+    app: monitoring-loki
+spec:
+  replicas: 1
+  # One ReadWriteOnce volume: the old pod must stop before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: monitoring-loki
+  template:
+    metadata:
+      labels:
+        app: monitoring-loki
+    spec:
+      automountServiceAccountToken: false
+      {{- include "srdp.imagePullSecrets" . | nindent 6 }}
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: loki
+          image: "{{ .Values.monitoring.loki.image.repository }}:{{ .Values.monitoring.loki.image.tag }}@{{ .Values.monitoring.loki.image.digest }}"
+          imagePullPolicy: {{ .Values.monitoring.loki.image.pullPolicy }}
+          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          args: ["-config.file=/etc/loki/loki.yml"]
+          resources:
+            limits:
+              memory: 256Mi
+          ports:
+            - name: http
+              containerPort: 3100
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loki
+              readOnly: true
+            - name: data
+              mountPath: /loki
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: monitoring-loki-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: monitoring-loki-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: monitoring-loki
+spec:
+  type: ClusterIP
+  selector:
+    app: monitoring-loki
+  ports:
+    - name: http
+      port: 3100
+      targetPort: http
+{{- end }}

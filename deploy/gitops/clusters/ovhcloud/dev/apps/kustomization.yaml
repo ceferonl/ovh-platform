@@ -4,6 +4,11 @@ resources:
   - clustersecretstore.yaml
   - ../../../../srdp/base
   - ../../../../srdp/ovhcloud
+  - ops
 patches:
   - path: srdp-values.yaml
   - path: external-dns-values.yaml
+  - path: srdp-operator-split.yaml
+    target:
+      kind: HelmRelease
+      name: srdp

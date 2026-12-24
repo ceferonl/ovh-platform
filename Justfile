@@ -52,12 +52,14 @@ kind-load-project-images: kind-up
 	docker build -t {{project_registry}}/srdp-hr-dashboard:dev -f projects/hr/report/Dockerfile .
 	kind load docker-image {{project_registry}}/hr:dev {{project_registry}}/srdp-oeapi-api:dev {{project_registry}}/srdp-hr-dashboard:dev --name srdp
 
-# Trust mkcert's local CA (no-op once done) and generate TLS certs for the local Docker Compose stack
+# Trust mkcert's local CA (no-op once done), generate TLS certs for the local Docker Compose stack
+# and render the Zitadel scrape job of the monitoring profile, which checks that certificate
 docker-tls:
 	mkcert -install
 	mkdir -p deploy/docker/certs
 	mkcert -cert-file deploy/docker/certs/selfsigned.crt -key-file deploy/docker/certs/selfsigned.key {{domain_hosts}}
 	cp "$(mkcert -CAROOT)/rootCA.pem" deploy/docker/certs/mkcert-root-ca.pem
+	sed 's/@SRDP_DOMAIN@/{{domain}}/' config/prometheus/zitadel.yml.in > deploy/docker/certs/prometheus-zitadel.yml
 
 # Create (or reuse) the local kind cluster
 kind-up:
@@ -747,6 +749,49 @@ spike-polaris-down:
 	{{_spike_cube_docker}}; f={{quote(spike_polaris_secrets)}}; if [ -f "$f" ]; then cd spikes/polaris && docker compose --env-file "$f" --profile local --profile bootstrap --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_polaris_secrets)}}
 
+# ─── Spike Lakekeeper login and privileges (#389, separate Compose project) ──
+
+# Secret file of the spike, for the containers of the spike only.
+spike_lakekeeper_authz_secrets := home_directory() / ".config" / "platform" / "lakekeeper-authz-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-lakekeeper-authz-secret:
+	f={{quote(spike_lakekeeper_authz_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'LAKEKEEPER_AUTHZ_SPIKE_PG_PASSWORD=%s\nLAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PG_PASSWORD=%s\nLAKEKEEPER_AUTHZ_SPIKE_ZITADEL_DB_PASSWORD=%s\nLAKEKEEPER_AUTHZ_SPIKE_ZITADEL_MASTERKEY=%s\nLAKEKEEPER_AUTHZ_SPIKE_ZITADEL_ADMIN_PASSWORD=Aa1!%s\nLAKEKEEPER_AUTHZ_SPIKE_ENCRYPTION_KEY=%s\nLAKEKEEPER_AUTHZ_SPIKE_OPENFGA_KEY=%s\nLAKEKEEPER_AUTHZ_SPIKE_S3_ACCESS_KEY_ID=spike\nLAKEKEEPER_AUTHZ_SPIKE_S3_SECRET_ACCESS_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -base64 32)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Lakekeeper login and privileges spike, with a restart of Lakekeeper and OpenFGA. Logs a RESULT line per outcome.
+spike-lakekeeper-authz-run: _spike-lakekeeper-authz-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	cd spikes/lakekeeper-authz
+	compose=(docker compose --env-file {{quote(spike_lakekeeper_authz_secrets)}})
+	stats() { date -u '+STATS %FT%TZ'; docker stats --no-stream $(printf 'srdp-lakekeeper-authz-spike-%s-1 ' lakekeeper openfga db zitadel); }
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" up -d --wait zitadel openfga silo
+	# Lakekeeper checks the audience of a token against the id of the Zitadel project.
+	project=$("${compose[@]}" --profile run run --rm -T runner project | tail -n 1)
+	if [ -z "$project" ]; then echo "The runner gave no id of the Zitadel project, so Lakekeeper has no audience." >&2; exit 1; fi
+	export LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PROJECT_ID="$project"
+	"${compose[@]}" up -d --wait lakekeeper
+	"${compose[@]}" --profile run run --rm -T runner run
+	stats
+	# docker compose restart has no --wait. Lakekeeper stops when OpenFGA is not ready at its start.
+	"${compose[@]}" restart openfga
+	"${compose[@]}" up -d --wait openfga
+	"${compose[@]}" restart lakekeeper
+	"${compose[@]}" up -d --wait lakekeeper
+	"${compose[@]}" --profile run run --rm -T runner restart
+	stats
+	# The audit log tells a refusal (cannot_see_resource, action_forbidden) from a missing table.
+	# A token with a wrong audience has no audit line, only an error line with the cause.
+	"${compose[@]}" logs --no-log-prefix lakekeeper | { grep -E '"decision":"denied"|audience is not accepted' || true; }
+
+# Stop the Lakekeeper login and privileges spike stack, then remove its volumes and its secret file.
+spike-lakekeeper-authz-down:
+	{{_spike_cube_docker}}; f={{quote(spike_lakekeeper_authz_secrets)}}; if [ -f "$f" ]; then cd spikes/lakekeeper-authz && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_lakekeeper_authz_secrets)}}
+
 # ─── Spike data catalog: OpenMetadata and DataHub (#168, separate Compose project) ─
 
 # Secret file of the spike: each user on the line before its password.
@@ -1242,6 +1287,17 @@ guarded_apply() {
 }
 '''
 
+# Shell lines of _padd-tofu and _ops-lb-tofu that read the backend file of the env and export the region and endpoint of the state bucket.
+# A caller sets env and cfg.
+_state_bucket_env := '''
+backend="$cfg/ovhcloud-$env-backend.hcl"
+[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
+region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"
+export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
+'''
+
 # Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/platform. A project such as srdp-hhs-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
 prod-bootstrap project="":
 	#!/usr/bin/env bash
@@ -1327,7 +1383,7 @@ padc-access env:
 	fi
 	echo "keys written to $secrets"
 
-# Owner recipe of _padc-tofu and _padd-tofu. Run tofu in <stack>/envs/<env> (pad-c or pad-d) with the keys of an account (PLAN or APPLY).
+# Owner recipe of _padc-tofu, _padd-tofu and _ops-lb-tofu. Run tofu in <stack>/envs/<env> (pad-c, pad-d or ops-lb) with the keys of an account (PLAN or APPLY).
 _ovhcloud-tofu stack env account *args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -1335,10 +1391,14 @@ _ovhcloud-tofu stack env account *args:
 	account={{quote(account)}}
 	umask 077
 	{{_padc_prelude}}
-	case "$stack" in pad-c|pad-d) ;; *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;; esac
+	case "$stack" in pad-c|pad-d|ops-lb) ;; *) echo "unknown stack '$stack', use pad-c, pad-d or ops-lb" >&2; exit 1;; esac
 	set -a; . "$secrets"; set +a
-	# Each stack keeps only its own ESO token.
-	case "$stack" in pad-c) unset TF_VAR_integration_eso_okms_token;; pad-d) unset TF_VAR_eso_okms_token;; esac
+	# Each stack keeps only its own ESO token. The ops load balancer needs none.
+	case "$stack" in
+	  pad-c) unset TF_VAR_integration_eso_okms_token;;
+	  pad-d) unset TF_VAR_eso_okms_token;;
+	  ops-lb) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;;
+	esac
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
 	export OVH_ENDPOINT=ovh-eu
@@ -1353,7 +1413,7 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padc-apply and padd-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+# Owner recipe of padc-apply, padd-apply and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
 _ovhcloud-guarded-apply stack env *plan_args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -1363,7 +1423,8 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	case "$stack" in
 	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage.";;
 	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix="";;
-	  *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;;
+	  ops-lb) wrapper=_ops-lb-tofu; retry="just ops-lb-apply $env"; prefix="";;
+	  *) echo "unknown stack '$stack', use pad-c, pad-d or ops-lb" >&2; exit 1;;
 	esac
 	root="$PWD"
 	tf=(just "$wrapper" "$env" APPLY)
@@ -1401,17 +1462,12 @@ _padd-tofu env account *args:
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
-	backend="$cfg/ovhcloud-$env-backend.hcl"
-	[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
-	# Without set -a: this recipe exports only the four TF_VAR_* below. _ovhcloud-tofu loads the secrets file again.
+	{{_state_bucket_env}}
+	# Without set -a: this recipe exports only TF_VAR_okms_id, TF_VAR_integration_okms_id and the two TF_VAR_state_s3_* above. _ovhcloud-tofu loads the secrets file again.
 	. "$secrets"
 	export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
 	export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
 	[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
-	region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
-	endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
-	export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"
-	export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
 	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad D: plan the integration cluster of one environment with the plan account.
@@ -1434,7 +1490,28 @@ padd-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
-# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
+# Owner recipe of ops-lb-apply and ops-lb-down. Run tofu in ops-lb/envs/<env> with the project of srdp-hhs-demo and the region and endpoint of the state bucket.
+_ops-lb-tofu env account *args:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	[ -d "deploy/opentofu/ovhcloud/ops-lb/envs/$env" ] || { echo "no ops-lb root for $env" >&2; exit 1; }
+	# Without set -a: _ovhcloud-tofu loads the secrets file again.
+	. "$secrets"
+	: "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
+	{{_state_bucket_env}}
+	just _ovhcloud-tofu ops-lb {{quote(env)}} {{quote(account)}} {{args}}
+
+# Pad C dev (#236): apply the ops load balancer in srdp-hhs-demo with the apply account. Run it after every change of the dev nodes, after just padc-apply dev.
+ops-lb-apply env:
+	just _ovhcloud-guarded-apply ops-lb {{quote(env)}}
+
+# Pad C dev (#236): remove the ops load balancer in srdp-hhs-demo with the apply account.
+ops-lb-down env:
+	just _ops-lb-tofu {{quote(env)}} APPLY destroy -input=false -auto-approve
+
+# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Stops before any change while ops-lb/envs/<env> has resources. Suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
 padd-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1444,6 +1521,18 @@ padd-down env:
 	lb_interval="${PADD_DOWN_LB_INTERVAL:-10}"
 	api_tries=3
 	padd="$cfg/kubeconfig-padd-$env.yaml"
+	# The ops load balancer of dev sits on the network of demo, which this run tears down (#236), so it goes first.
+	if [ -d "deploy/opentofu/ovhcloud/ops-lb/envs/$env" ]; then
+		dir=$(mktemp -d)
+		trap 'rm -rf "$dir"' EXIT
+		{{_tofu_guarded_apply}}
+		# The S3 key of the plan account reaches only the state of pad C and pad D, so the check reads with the apply account.
+		read_state "$dir/ops-lb-state" "cannot read the state of ops-lb/envs/$env, padd-down stopped before any change" just _ops-lb-tofu "$env" APPLY state list
+		if [ -n "$(cat "$dir/ops-lb-state")" ]; then
+			echo "ops-lb/envs/$env still has resources: run just ops-lb-down $env first, then run just padd-down $env again" >&2
+			exit 1
+		fi
+	fi
 	# The state tells whether the cluster exists. A failure here stops the recipe, so it never reads as "no cluster".
 	state="$(just _padd-tofu "$env" PLAN state list)"
 	if grep -q '^module\.cluster\.' <<<"$state"; then
@@ -1562,12 +1651,27 @@ padd-netcheck env:
 	[ -f "$padd" ] || { echo "$padd not found, run padd-use-kubeconfig $env" >&2; exit 1; }
 	ops_lb_ip="$(just _padc-tofu "$env" PLAN output -raw ops_lb_ip)"
 	data_api_url="$(kubectl --kubeconfig "$padc" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
-	data_node_ip="$(kubectl --kubeconfig "$padc" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')" \
-		|| { echo "cannot read the nodes of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
-	# The private Traefik is the LoadBalancer Service on ops_lb_ip. Until #132 it does not exist, and the NodePort check is skipped.
-	nodeport="$(kubectl --kubeconfig "$padc" get services -A -o json | jq -r --arg ip "$ops_lb_ip" '[.items[] | select(.spec.type == "LoadBalancer") | select(.spec.loadBalancerIP == $ip or (((.status.loadBalancer.ingress // []) | map(.ip) | index($ip)) != null)) | .spec.ports[] | select(.port == 443) | .nodePort] | first // empty')"
-	# TODO(#132): make a missing NodePort a FOUT once the private Traefik exists
-	[ -n "$nodeport" ] || echo "no private Traefik Service on the ops load balancer, the NodePort check is skipped"
+	k_padc() { kubectl --kubeconfig "$padc" "$@"; }
+	namespaces="$(k_padc get namespaces -o name)" \
+		|| { echo "cannot list the namespaces of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
+	nodeport=""
+	if grep -qx 'namespace/traefik-private' <<<"$namespaces"; then
+		# The namespace exists, so the private Traefik must exist: a missing Service, NodePort or pod is an error.
+		service="$(k_padc get service srdp-traefik-private -n traefik-private -o json)" \
+			|| { echo "service srdp-traefik-private not found in namespace traefik-private" >&2; exit 1; }
+		nodeport="$(jq -r '[.spec.ports[] | select(.port == 443) | .nodePort] | first // empty' <<<"$service")"
+		[ -n "$nodeport" ] || { echo "service srdp-traefik-private has no NodePort for port 443" >&2; exit 1; }
+		node_name="$(k_padc get pods -n traefik-private -l app.kubernetes.io/name=traefik --field-selector=status.phase=Running -o jsonpath='{.items[0].spec.nodeName}')" \
+			|| { echo "cannot read the Traefik pod in namespace traefik-private" >&2; exit 1; }
+		[ -n "$node_name" ] || { echo "no Traefik pod found in namespace traefik-private" >&2; exit 1; }
+		data_node_ip="$(k_padc get node "$node_name" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')" \
+			|| { echo "cannot read node $node_name of the data cluster" >&2; exit 1; }
+	else
+		echo "namespace traefik-private does not exist, the NodePort check is skipped and the first node is the target"
+		data_node_ip="$(k_padc get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')" \
+			|| { echo "cannot read the nodes of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
+	fi
+	[ -n "$data_node_ip" ] || { echo "no InternalIP found for the data cluster node" >&2; exit 1; }
 	targets="$(jq -cn --arg api "https://api.$env.hhs.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
 		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end)}')"
 	pod=padd-netcheck
@@ -1931,26 +2035,43 @@ _kafka-spike-files:
 		jq -r --arg u "$u" '.user_access.value[$u].key' <<< "$out" > "$dir/$u.key"
 		just _kafka-spike-keystore "$u"
 	done
+	for pair in PG_HOST:pg_host PG_PORT:pg_port PG_ID:pg_id PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
+		v=$(val "${pair#*:}")
+		[ -z "$v" ] || printf '%s=%s\n' "${pair%%:*}" "$v"
+	done | just _kafka-spike-client-env "$bootstrap"
+	echo "files written to $dir"
+
+# Kafka spike (#165): write spike.env and connect-worker.properties to kafka-spike for one bootstrap. Reads extra KEY=value lines for spike.env from stdin, so no secret reaches an argument list.
+[positional-arguments]
+_kafka-spike-client-env bootstrap:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	bootstrap=$1
+	dir="$HOME/.config/platform/kafka-spike"
+	[ -s "$dir/keystore.password" ] || { echo "$dir/keystore.password not found, run _kafka-spike-keystore first" >&2; exit 1; }
 	keystore_password=$(cat "$dir/keystore.password")
 	local_pg=$(sed -n "s/^KAFKA_SPIKE_LOCAL_PG_PASSWORD='\(.*\)'\$/\1/p" "$dir/spike.env" 2>/dev/null || true)
 	[ -n "$local_pg" ] || local_pg=$(openssl rand -hex 24)
 	env_new=$(mktemp "$dir/spike.env.XXXXXX")
+	trap 'rm -f "$env_new"' EXIT
 	# Values are single-quoted so $, # and double quotes survive docker compose --env-file and bash; a single quote cannot be quoted.
 	quoted() { case "$2" in *"'"*) echo "value of $1 contains a single quote" >&2; exit 1;; esac; printf "KAFKA_SPIKE_%s='%s'\n" "$1" "$2"; }
 	{
 		quoted BOOTSTRAP "$bootstrap"
 		quoted KEYSTORE_PASSWORD "$keystore_password"
 		quoted LOCAL_PG_PASSWORD "$local_pg"
-		for pair in PG_HOST:pg_host PG_PORT:pg_port PG_ID:pg_id PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
-			v=$(val "${pair#*:}")
-			[ -z "$v" ] || quoted "${pair%%:*}" "$v"
+		while IFS= read -r line; do
+			[ -n "$line" ] || continue
+			key=${line%%=*}
+			if [ "$key" = "$line" ] || ! [[ "$key" =~ ^[A-Z0-9_]+$ ]]; then echo "bad spike.env line for key '$key', use KEY=value" >&2; exit 1; fi
+			quoted "$key" "${line#*=}"
 		done
 	} > "$env_new"
 	chmod 600 "$env_new"
 	mv "$env_new" "$dir/spike.env"
 	sed -e "s|@BOOTSTRAP@|$bootstrap|g" -f <(printf 's|@KEYSTORE_PASSWORD@|%s|g\n' "$keystore_password") docs/research/2026-12-23-managed-kafka-ovhcloud/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
 	chmod 600 "$dir/connect-worker.properties"
-	echo "files written to $dir"
 
 # Kafka spike (#165): create the spike resources, write the key files and print the cost estimate. Output goes through redact into the logs directory.
 [positional-arguments]
@@ -2339,21 +2460,22 @@ kafka-spike-run target:
 		probe-stop) run_probe_stop 2>&1 | redact | tee "$log";;
 	esac
 
-# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy or kafka-spike-build) in its own user unit, outside the session
+# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
 [positional-arguments]
 kafka-spike-bg recipe *args:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
 	recipe=$1; shift
-	case "$recipe" in kafka-spike-apply|kafka-spike-destroy|kafka-spike-build) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
+	case "$recipe" in kafka-spike-apply|kafka-spike-destroy|kafka-spike-build|kafka-profile-spike-up|kafka-profile-spike-down|kafka-profile-spike-upgrade|kafka-profile-spike-fault) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
 	logs="$HOME/.config/platform/kafka-spike-logs"
 	mkdir -p "$logs" && chmod 700 "$logs"
 	if [ -f "$logs/$recipe.start" ] && [ ! -f "$logs/$recipe.rc" ]; then echo "$recipe is still running" >&2; exit 1; fi
 	rm -f "$logs/$recipe".{start,end,rc,log}
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
-	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" -p WorkingDirectory="$PWD" \
+	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman.
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} -p WorkingDirectory="$PWD" \
 		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
@@ -2367,7 +2489,7 @@ kafka-spike-bg-wait recipe timeout="540":
 	set -euo pipefail
 	umask 077
 	recipe=$1; timeout=$2
-	[[ "$recipe" =~ ^kafka-spike-[a-z-]+$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
+	[[ "$recipe" =~ ^kafka-(profile-)?spike-[a-z-]+$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
 	[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "bad timeout '$timeout'" >&2; exit 1; }
 	logs="$HOME/.config/platform/kafka-spike-logs"
 	[ -f "$logs/$recipe.start" ] || { echo "not started" >&2; exit 1; }
@@ -2377,6 +2499,511 @@ kafka-spike-bg-wait recipe timeout="540":
 	tail -n 40 "$logs/$recipe.log" 2>/dev/null || true
 	echo "duration: $(( $(cat "$logs/$recipe.end") - $(cat "$logs/$recipe.start") )) s"
 	exit "$(cat "$logs/$recipe.rc")"
+
+# Kafka profile spike (#394): Strimzi chart version, the newest release that supports two Kafka versions (4.3.x and 4.4.0).
+# Release notes: https://github.com/strimzi/strimzi-kafka-operator/releases/tag/1.4.0
+kafka_profile_spike_strimzi_version := "1.4.0"
+
+# Kafka profile spike (#394): shared functions, after the prelude and pdir. kubectl and helm reach only the spike cluster.
+_kafka_profile_spike_lib := '''
+ns=kafka-profile
+mkdir -p "$pdir" && chmod 700 "$pdir"
+# Also when the file is missing, so that no other cluster is reached.
+export KUBECONFIG="$pdir/kubeconfig"
+# Hide also the node addresses and the API host of the cluster.
+mask() { redact | sed -E -e 's/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b/<ip>/g' -e 's/[A-Za-z0-9.-]+\.k8s\.ovh\.net/<host>.k8s.ovh.net/g'; }
+spike_login() { login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"; }
+need_kubeconfig() { [ -s "$KUBECONFIG" ] || { echo "$KUBECONFIG not found, run kafka-profile-spike-up" >&2; exit 1; }; }
+stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+# wait_kafka SECONDS: wait until Strimzi has reconciled the last change of the Kafka resource and reports Ready.
+wait_kafka() {
+	local waited=0
+	until kubectl get kafka srdp-kafka -n "$ns" -o json 2>/dev/null | jq -e '.status.observedGeneration == .metadata.generation and any(.status.conditions[]?; .type == "Ready" and .status == "True")' > /dev/null; do
+		[ "$waited" -lt "$1" ] || { echo "Kafka srdp-kafka not Ready after $1 s" >&2; return 1; }
+		sleep 10; waited=$((waited + 10))
+	done
+	echo "$(stamp) Kafka srdp-kafka Ready"
+}
+# record_pvs: add the volume IDs of the PVs of the namespace to pv-volumes.txt.
+record_pvs() {
+	local pvs
+	pvs=$(kubectl get pv -o json | jq -r --arg ns "$ns" '.items[] | select(.spec.claimRef.namespace == $ns) | .spec.csi.volumeHandle // empty') || return 1
+	{ cat "$pdir/pv-volumes.txt" 2>/dev/null || true; printf '%s\n' "$pvs"; } | sed '/^$/d' | sort -u > "$pdir/pv-volumes.txt.new"
+	mv "$pdir/pv-volumes.txt.new" "$pdir/pv-volumes.txt"
+}
+'''
+
+# Kafka profile spike (#394): run tofu in kafka-profile-spike with the spike client. Owner recipe of the other kafka-profile-spike recipes.
+_kafka-profile-spike-tofu *args:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" OVH_CLIENT_SECRET="${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
+	unset KAFKA_SPIKE_CLIENT_ID KAFKA_SPIKE_CLIENT_SECRET
+	cd deploy/opentofu/ovhcloud/kafka-profile-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-profile-spike.tfstate" >&2
+	tofu {{args}}
+
+# Kafka profile spike (#394): write the runtime kustomization with the own IP and Connect at 0 replicas. Takes <broker ID>=<IPv4> per broker to advertise the node IPs.
+[positional-arguments]
+_kafka-profile-spike-kustomization *hosts:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	pdir="$cfg/kafka-profile-spike"
+	mkdir -p "$pdir" && chmod 700 "$pdir"
+	for h in "$@"; do
+		[[ "$h" =~ ^[0-9]+=[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "bad broker host '$h', use <broker ID>=<IPv4>" >&2; exit 1; }
+	done
+	# Kustomize refuses an absolute path to a kustomization directory.
+	profile=$(realpath --relative-to="$pdir" deploy/kubernetes/kafka-profile)
+	work=$(mktemp "$pdir/kustomization.yaml.XXXXXX")
+	trap 'rm -f "$work" "$hdr"' EXIT
+	{
+		printf '%s\n' \
+			'apiVersion: kustomize.config.k8s.io/v1beta1' \
+			'kind: Kustomization' \
+			'resources:' \
+			"  - $profile/overlays/ovhcloud" \
+			'components:' \
+			"  - $profile/components/spike-probes" \
+			'patches:' \
+			'  - target:' \
+			'      group: kafka.strimzi.io' \
+			'      version: v1' \
+			'      kind: Kafka' \
+			'      name: srdp-kafka' \
+			'    patch: |-' \
+			'      - op: test' \
+			'        path: /spec/kafka/listeners/1/name' \
+			'        value: external' \
+			'      - op: replace' \
+			'        path: /spec/kafka/listeners/1/networkPolicyPeers/0/ipBlock/cidr' \
+			"        value: $TF_VAR_client_cidr"
+		if [ "$#" -gt 0 ]; then
+			printf '%s\n' '      - op: add' '        path: /spec/kafka/listeners/1/configuration/brokers' '        value:'
+			for h in "$@"; do printf '          - broker: %s\n            advertisedHost: %s\n' "${h%%=*}" "${h#*=}"; done
+			printf '%s\n' '      - op: add' '        path: /spec/kafka/listeners/1/configuration/bootstrap' '        value:' '          alternativeNames:'
+			for h in "$@"; do printf '            - %s\n' "${h#*=}"; done
+		fi
+		# The Connect image is in no registry that MKS reads, so Connect runs locally as in #165.
+		printf '%s\n' \
+			'  - target:' \
+			'      group: apps' \
+			'      version: v1' \
+			'      kind: Deployment' \
+			'      name: srdp-kafka-connect' \
+			'    patch: |-' \
+			'      - op: add' \
+			'        path: /spec/replicas' \
+			'        value: 0'
+	} > "$work"
+	chmod 600 "$work"
+	mv "$work" "$pdir/kustomization.yaml"
+
+# Kafka profile spike (#394): check the egress IP and the quota, create the MKS cluster, install Strimzi and the profile, and write the client files to kafka-spike. Output goes through redact into the logs directory.
+kafka-profile-spike-up:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	pdir="$cfg/kafka-profile-spike"
+	{{_kafka_profile_spike_lib}}
+	log="$logs/profile-up-$(date -u +%Y%m%dT%H%M%SZ).log"
+	candidates="GRA11 SBG5 DE1 WAW1 UK1 GRA9"
+	# pick_region: print the first candidate region with room for three b3-8 nodes and MKS. Else print the shortfall per region and return 1.
+	pick_region() {
+		local quota kube r short
+		quota=$(api GET "/cloud/project/$TF_VAR_service_name/quota") || return 1
+		kube=$(api GET "/cloud/project/$TF_VAR_service_name/capabilities/kube/regions") || return 1
+		for r in $candidates; do
+			short=$(jq -r --arg r "$r" --argjson kube "$kube" '
+				(map(select(.region == $r))[0].instance) as $i
+				| if (any($kube[]; . == $r) | not) then "no MKS"
+				  elif $i == null then "no quota"
+				  else [
+					((($i.maxCores // 0) - ($i.usedCores // 0)) as $n | if $n < 6 then "\($n) of 6 cores free" else empty end),
+					((($i.maxInstances // 0) - ($i.usedInstances // 0)) as $n | if $n < 3 then "\($n) of 3 instances free" else empty end),
+					((($i.maxRam // 0) - ($i.usedRAM // 0)) as $n | if $n < 24576 then "\($n) of 24576 MB RAM free" else empty end)
+				  ] | join(", ") end' <<< "$quota") || return 1
+			if [ -z "$short" ]; then
+				echo "region $r has room" >&2
+				printf '%s\n' "$r"
+				return 0
+			fi
+			echo "region $r: $short" >&2
+		done
+		echo "no candidate region has room for three b3-8 nodes" >&2
+		return 1
+	}
+	# broker_nodes: print one line per broker pod with its broker ID, the public IPv4 of its node (ExternalIP, else InternalIP) and every address of its node.
+	broker_nodes() {
+		jq -nr --slurpfile n <(kubectl get nodes -o json) --slurpfile p <(kubectl get pods -n "$ns" -l strimzi.io/cluster=srdp-kafka,strimzi.io/pool-name=brokers -o json) '
+			($n[0].items | map({key: .metadata.name, value: .status.addresses}) | from_entries) as $addr
+			| $p[0].items | sort_by(.metadata.name)[]
+			| ($addr[.spec.nodeName] // []) as $a
+			| [(.metadata.name | sub(".*-"; "")),
+			   (([$a[] | select(.type == "ExternalIP")] + [$a[] | select(.type == "InternalIP")]) | map(.address | select(test("^[0-9]+(\\.[0-9]+){3}$"))) | .[0] // "-"),
+			   ($a[].address)] | join(" ")'
+	}
+	# tls_ok HOST PORT: true when the broker behind HOST:PORT shows a certificate of the cluster CA that names HOST.
+	tls_ok() {
+		local check=-verify_ip
+		[[ "$1" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || check=-verify_hostname
+		timeout 30 openssl s_client -connect "$1:$2" -CAfile "$dir/ca.pem" -cert "$dir/spike-probe.cert" -key "$dir/spike-probe.key" "$check" "$1" -verify_return_error < /dev/null > /dev/null 2>&1
+	}
+	# tls_check STEP: append ok or fail for the bootstrap and per broker ID to tls-check.txt, without the address. Returns 1 on a failed check, 2 on an error.
+	tls_check() {
+		local rc=0 nodes addresses host port id
+		nodes=$(broker_nodes) || return 2
+		addresses=$(kubectl get kafka srdp-kafka -n "$ns" -o json | jq -r '.status.listeners[]? | select(.name == "external") | .addresses[]? | "\(.host) \(.port)"') || return 2
+		[ -n "$addresses" ] || { echo "no external address in the status of Kafka srdp-kafka" >&2; return 2; }
+		echo "step $1" >> "$pdir/tls-check.txt"
+		if tls_ok "$bootstrap_host" "$bootstrap_port"; then echo "bootstrap ok"; else echo "bootstrap fail"; rc=1; fi >> "$pdir/tls-check.txt"
+		while read -r host port; do
+			id=$(awk -v h="$host" '{ for (i = 3; i <= NF; i++) if ($i == h) { print $1; exit } }' <<< "$nodes")
+			if tls_ok "$host" "$port"; then echo "broker ${id:-unknown} ok"; else echo "broker ${id:-unknown} fail"; rc=1; fi >> "$pdir/tls-check.txt"
+		done <<< "$addresses"
+		return "$rc"
+	}
+	# client_files BOOTSTRAP: write ca.pem, the cert, key and keystore per user, spike.env and connect-worker.properties to kafka-spike.
+	client_files() {
+		local u
+		kubectl get secret srdp-kafka-cluster-ca-cert -n "$ns" -o jsonpath='{.data.ca\.crt}' | base64 -d > "$dir/ca.pem"
+		[ -s "$dir/ca.pem" ] || { echo "ca.crt of srdp-kafka-cluster-ca-cert is empty" >&2; return 1; }
+		for u in spike-connect spike-dagster spike-camel spike-probe subscriber; do
+			kubectl get secret "$u" -n "$ns" -o jsonpath='{.data.user\.crt}' | base64 -d > "$dir/$u.cert"
+			kubectl get secret "$u" -n "$ns" -o jsonpath='{.data.user\.key}' | base64 -d > "$dir/$u.key"
+			[ -s "$dir/$u.cert" ] && [ -s "$dir/$u.key" ] || { echo "user.crt or user.key of Secret $u is empty" >&2; return 1; }
+			just _kafka-spike-keystore "$u"
+		done
+		just _kafka-spike-client-env "$1" < /dev/null
+	}
+	# no_hostname_check: turn the hostname check off for Connect, Camel and spike.py. Camel and librdkafka take none, Connect an empty value.
+	no_hostname_check() {
+		local p
+		for p in "" producer. consumer. admin.; do printf '%sssl.endpoint.identification.algorithm=\n' "$p"; done >> "$dir/connect-worker.properties"
+		printf "KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM='none'\n" >> "$dir/spike.env"
+	}
+	up() {
+		local egress region tfstate state bootstrap_host bootstrap_port tls_rc=0 id ip hosts=()
+		egress=$(curl -fsS https://api.ipify.org) || { echo "egress IP lookup failed" >&2; return 1; }
+		[ "$egress/32" = "$TF_VAR_client_cidr" ] || { echo "TF_VAR_client_cidr is not the current egress IP" >&2; return 1; }
+		spike_login
+		# A run with resources in the state keeps their region, because apply in another region replaces the cluster.
+		# The quota of that region counts the spike nodes, so the quota check is skipped.
+		region=$(cat "$pdir/region" 2>/dev/null || true)
+		tfstate="$cfg/ovhcloud-kafka-profile-spike.tfstate"
+		state=""
+		# Without a state file, as on a first run, tofu state list also exits 1.
+		if [ -e "$tfstate" ]; then
+			state=$(just _kafka-profile-spike-tofu state list) || { echo "cannot read the state $tfstate, nothing applied" >&2; return 1; }
+		fi
+		if [ -n "$state" ]; then
+			if [[ ! "$region" =~ ^[A-Z0-9-]+$ ]] || [[ " $candidates " != *" $region "* ]]; then
+				# tofu output exits 0 with a warning text when the state has no outputs, so check the value.
+				region=$(just _kafka-profile-spike-tofu output -raw region) || region=""
+				[[ "$region" =~ ^[A-Z0-9-]+$ ]] || { echo "the state has resources but no region, and $pdir/region is lost or invalid: run kafka-profile-spike-down first" >&2; return 1; }
+				printf '%s\n' "$region" > "$pdir/region"
+			fi
+			echo "region $region from an earlier run with resources in the state, quota check skipped"
+		else
+			region=$(pick_region)
+			printf '%s\n' "$region" > "$pdir/region"
+		fi
+		just _kafka-profile-spike-tofu apply -auto-approve -input=false -var "region=$region"
+		just _kafka-profile-spike-tofu output -raw kubeconfig > "$pdir/kubeconfig.new"
+		chmod 600 "$pdir/kubeconfig.new"
+		mv "$pdir/kubeconfig.new" "$KUBECONFIG"
+		kubectl wait --for=condition=Ready nodes --all --timeout=900s
+		kubectl get storageclass csi-cinder-high-speed > /dev/null || { echo "StorageClass csi-cinder-high-speed not found" >&2; return 1; }
+		helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator --version {{kafka_profile_spike_strimzi_version}} --namespace "$ns" --create-namespace --wait
+		just _kafka-profile-spike-kustomization
+		kubectl apply -k "$pdir"
+		record_pvs
+		wait_kafka 1800
+		kubectl wait kafkauser --all -n "$ns" --for=condition=Ready --timeout=300s
+		record_pvs
+		echo "$(grep -c . "$pdir/pv-volumes.txt") PV volume IDs in $pdir/pv-volumes.txt"
+		read -r id bootstrap_host _ <<< "$(broker_nodes | head -n 1)"
+		bootstrap_port=$(kubectl get service srdp-kafka-kafka-external-bootstrap -n "$ns" -o jsonpath='{.spec.ports[0].nodePort}')
+		if [ -z "$bootstrap_host" ] || [ "$bootstrap_host" = - ] || [ -z "$bootstrap_port" ]; then echo "bootstrap address is empty" >&2; return 1; fi
+		client_files "$bootstrap_host:$bootstrap_port"
+		: > "$pdir/tls-check.txt"
+		tls_check default || tls_rc=$?
+		if [ "$tls_rc" = 1 ]; then
+			# Advertise the IP of the node of each broker and name the three node IPs in the bootstrap certificate.
+			while read -r id ip _; do hosts+=("$id=$ip"); done < <(broker_nodes)
+			just _kafka-profile-spike-kustomization "${hosts[@]}"
+			kubectl apply -k "$pdir"
+			wait_kafka 1800
+			tls_rc=0
+			tls_check advertised-host || tls_rc=$?
+			if [ "$tls_rc" = 1 ]; then
+				no_hostname_check
+				echo "result no-hostname-check" >> "$pdir/tls-check.txt"
+			fi
+		fi
+		[ "$tls_rc" != 2 ] || return 1
+		grep -q '^result ' "$pdir/tls-check.txt" || echo "result $(sed -n 's/^step //p' "$pdir/tls-check.txt" | tail -n 1)" >> "$pdir/tls-check.txt"
+		cat "$pdir/tls-check.txt"
+		echo "files written to $dir"
+	}
+	up 2>&1 | mask | tee "$log"
+
+# Kafka profile spike (#394): stop the local Compose project, remove the uv cache volume of the access check, remove the profile, Strimzi and the namespace, wait until the PVs are gone, destroy the cluster and check with the API that nothing is left. Files stay when something is left or a step failed.
+kafka-profile-spike-down:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	pdir="$cfg/kafka-profile-spike"
+	{{_kafka_profile_spike_lib}}
+	log="$logs/profile-down-$(date -u +%Y%m%dT%H%M%SZ).log"
+	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	uv_cache=kafka-profile-spike-uv-cache
+	# remove_uv_cache: remove the volume of kafka-profile-spike-access-check. An absent volume is fine.
+	remove_uv_cache() {
+		local names
+		names=$(docker volume ls -q) || return 1
+		! grep -Fxq "$uv_cache" <<< "$names" || docker volume rm "$uv_cache"
+	}
+	# unfinalize KINDS: remove the finalizers of every resource of KINDS that is left in the namespace.
+	unfinalize() {
+		local r
+		for r in $(kubectl get "$1" -n "$ns" -o name 2>/dev/null); do
+			kubectl patch "$r" -n "$ns" --type=merge -p '{"metadata":{"finalizers":null}}' || true
+		done
+	}
+	# delete_all KINDS: delete every resource of KINDS in the namespace. After a timeout, remove the finalizers of the rest.
+	delete_all() {
+		kubectl delete "$1" --all -n "$ns" --wait --timeout=300s && return 0
+		echo "delete $1 failed or timed out, remove the finalizers of the rest"
+		unfinalize "$1"
+	}
+	# k8s_down: the custom resources while the operator runs, then Strimzi and the namespace, then wait until every recorded PV is gone.
+	k8s_down() {
+		local waited=0 pvs left kinds
+		record_pvs || echo "PV list failed"
+		delete_all kafkatopic,kafkauser
+		delete_all kafka,kafkanodepool
+		helm uninstall strimzi -n "$ns" --wait || echo "helm uninstall failed"
+		if ! kubectl delete namespace "$ns" --ignore-not-found --wait --timeout=300s; then
+			echo "namespace delete failed or timed out, remove the finalizers of the rest"
+			kinds=$(kubectl api-resources --verbs=list --namespaced -o name | paste -sd, -)
+			[ -z "$kinds" ] || unfinalize "$kinds"
+			kubectl wait --for=delete "namespace/$ns" --timeout=120s || echo "namespace $ns still there"
+		fi
+		[ -s "$pdir/pv-volumes.txt" ] || return 0
+		while :; do
+			if pvs=$(kubectl get pv -o json); then
+				left=$(printf '%s' "$pvs" | jq -r '.items[].spec.csi.volumeHandle // empty' | grep -Fxf "$pdir/pv-volumes.txt" || true)
+				[ -n "$left" ] || { echo "every recorded PV is gone"; return 0; }
+			fi
+			[ "$waited" -lt 600 ] || { echo "recorded PVs still there after 600 s"; return 1; }
+			sleep 10; waited=$((waited + 10))
+		done
+	}
+	# read_left: read the kube, instance and volume lists, print them and set left to the spike resources in them.
+	# Call it as a plain command: in a condition it loses errexit, and a failed read then looks like an empty list.
+	read_left() {
+		local ids id cluster clusters="" instances volumes want regions
+		left=""
+		ids=$(api GET "$base/kube" | jq -r '.[]')
+		for id in $ids; do
+			# A deleted cluster can stay in the list while its GET answers 404. An unreadable cluster counts as left.
+			if cluster=$(api GET "$base/kube/$id"); then
+				clusters+=$(printf '%s' "$cluster" | jq -c '{id, name}')$'\n'
+			else
+				echo "GET kube/$id failed: $cluster"
+				left+=$(jq -cn --arg id "$id" '{path: "kube", id: $id}')$'\n'
+			fi
+		done
+		printf '%s' "$clusters" | jq -sc '{path: "kube", names: map(.name)}'
+		left+=$(printf '%s' "$clusters" | jq -c 'select(.name | startswith("srdp-hhs-kafka-profile-spike-")) | {path: "kube", id, name}')$'\n'
+		instances=$(api GET "$base/instance")
+		printf '%s' "$instances" | jq -c '{path: "instance", names: [.[].name]}'
+		left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-profile-spike-")) | {path: "instance", id, name}')$'\n'
+		volumes=$(api GET "$base/volume")
+		printf '%s' "$volumes" | jq -c '{path: "volume", ids: [.[].id]}'
+		want=$(cat "$pdir/pv-volumes.txt" 2>/dev/null || true)
+		# The CSI driver names its volumes pvc-* or ovh-managed-kubernetes-<id>-pvc-*, and MKS leaves them when the cluster goes. Without a region file, every candidate region counts.
+		regions=${region:-GRA11 SBG5 DE1 WAW1 UK1 GRA9}
+		left+=$(printf '%s' "$volumes" | jq -c --arg want "$want" --arg regions "$regions" '($want | split("\n") | map(select(length > 0))) as $w | ($regions | split(" ")) as $r | .[] | select((.id as $v | any($w[]; . == $v)) or (((.name // "") | startswith("pvc-") or test("^ovh-managed-kubernetes-[a-z0-9]+-pvc-")) and (.region as $g | any($r[]; . == $g)))) | {path: "volume", id, name, region}')
+		left=$(printf '%s' "$left" | sed '/^$/d')
+	}
+	down() {
+		local compose_rc=0 volume_rc=0 destroy_rc=0 region base left="" waited=0 failed=""
+		if [ -f "$compose" ]; then
+			if [ -f "$dir/spike.env" ]; then
+				docker compose -f "$compose" --env-file "$dir/spike.env" --profile run down -v || compose_rc=$?
+			else
+				KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused docker compose -f "$compose" --profile run down -v || compose_rc=$?
+			fi
+			[ "$compose_rc" = 0 ] || echo "docker compose down failed (rc $compose_rc), the cloud teardown runs anyway" >&2
+		fi
+		remove_uv_cache || volume_rc=$?
+		if [ -s "$KUBECONFIG" ] && kubectl get --raw=/readyz --request-timeout=20s > /dev/null 2>&1; then
+			k8s_down || echo "Kubernetes cleanup incomplete, tofu destroy runs anyway"
+		else
+			echo "spike cluster not reachable, Kubernetes cleanup skipped"
+		fi
+		# Destroy reads the resources from the state, so any region does when the file is lost.
+		region=$(cat "$pdir/region" 2>/dev/null || true)
+		just _kafka-profile-spike-tofu destroy -auto-approve -input=false -var "region=${region:-none}" || destroy_rc=$?
+		spike_login
+		base="/cloud/project/$TF_VAR_service_name"
+		# The API lists can show a destroyed resource for a while. After a good destroy, read them again for at most 300 s.
+		while :; do
+			read_left
+			[ -n "$left" ] && [ "$destroy_rc" = 0 ] && [ "$waited" -lt 300 ] || break
+			echo "spike resources still listed after $waited s, read again in 10 s"
+			sleep 10; waited=$((waited + 10))
+		done
+		[ -z "$left" ] || { printf '%s\n' "$left"; failed+="spike resources left, "; }
+		[ "$destroy_rc" = 0 ] || failed+="tofu destroy failed (rc $destroy_rc), "
+		[ "$compose_rc" = 0 ] || failed+="docker compose down failed (rc $compose_rc), "
+		[ "$volume_rc" = 0 ] || failed+="docker volume $uv_cache not removed, "
+		if [ -n "$failed" ]; then
+			echo "${failed}files kept" >&2
+			return 1
+		fi
+		rm -rf "${pdir:?}" "${dir:?}"
+		rm -f "$cfg/ovhcloud-kafka-profile-spike.tfstate" "$cfg/ovhcloud-kafka-profile-spike.tfstate.backup"
+		echo "no spike resource left"
+	}
+	down 2>&1 | mask | tee "$log"
+
+# Kafka profile spike (#394): patch the Kafka version and its metadataVersion, and wait until the rolling update is done (4.3.2 or 4.4.0). The overlay keeps its pin on 4.3.2, so a later kafka-profile-spike-up renders 4.3.2 again and asks Strimzi for a downgrade.
+kafka-profile-spike-upgrade version:
+	#!/usr/bin/env bash
+	umask 077
+	version={{quote(version)}}
+	# metadataVersion per Kafka version, from kafka-versions.yaml of Strimzi 1.4.0.
+	case "$version" in
+		4.3.2) metadata=4.3-IV0;;
+		4.4.0) metadata=4.4-IV2;;
+		*) echo "unknown Kafka version '$version', use 4.3.2 or 4.4.0" >&2; exit 1;;
+	esac
+	{{_kafka_spike_prelude}}
+	pdir="$cfg/kafka-profile-spike"
+	{{_kafka_profile_spike_lib}}
+	need_kubeconfig
+	# upgraded: true when the status reports both versions and the three broker pods run the version and are Ready.
+	upgraded() {
+		kubectl get kafka srdp-kafka -n "$ns" -o json | jq -e --arg v "$version" --arg m "$metadata" '.status.kafkaVersion == $v and .status.kafkaMetadataVersion == $m' > /dev/null || return 1
+		kubectl get pods -n "$ns" -l strimzi.io/cluster=srdp-kafka,strimzi.io/pool-name=brokers -o json | jq -e --arg v "$version" '(.items | length) == 3 and all(.items[]; .metadata.annotations["strimzi.io/kafka-version"] == $v and any(.status.conditions[]?; .type == "Ready" and .status == "True"))' > /dev/null
+	}
+	upgrade() {
+		local start waited=0
+		start=$(date +%s)
+		echo "$(stamp) patch Kafka srdp-kafka to version $version with metadataVersion $metadata"
+		kubectl patch kafka srdp-kafka -n "$ns" --type=merge -p "$(jq -nc --arg v "$version" --arg m "$metadata" '{spec: {kafka: {version: $v, metadataVersion: $m}}}')"
+		until upgraded; do
+			[ "$waited" -lt 1800 ] || { echo "rolling update to $version not done after 1800 s" >&2; return 1; }
+			sleep 10; waited=$((waited + 10))
+		done
+		wait_kafka 600
+		echo "$(stamp) upgrade to $version done after $(( $(date +%s) - start )) s"
+	}
+	upgrade 2>&1 | mask | tee "$logs/profile-upgrade-$version-$(date -u +%Y%m%dT%H%M%SZ).log"
+
+# Kafka profile spike (#394): delete one broker pod (broker) or hard reboot the node of one broker (node), then print the UTC times and the seconds until the broker is Ready again.
+kafka-profile-spike-fault kind:
+	#!/usr/bin/env bash
+	umask 077
+	kind={{quote(kind)}}
+	case "$kind" in broker|node) ;; *) echo "unknown kind '$kind', use broker or node" >&2; exit 1;; esac
+	{{_kafka_spike_prelude}}
+	pdir="$cfg/kafka-profile-spike"
+	{{_kafka_profile_spike_lib}}
+	need_kubeconfig
+	pod_ready() { kubectl get pod "$1" -n "$ns" -o json 2>/dev/null | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' > /dev/null; }
+	# wait_pod POD ready|unready SECONDS: wait until the Ready condition of POD has that state.
+	wait_pod() {
+		local waited=0 now
+		while :; do
+			if pod_ready "$1"; then now=ready; else now=unready; fi
+			if [ "$now" = "$2" ]; then return 0; fi
+			[ "$waited" -lt "$3" ] || { echo "pod $1 not $2 after $3 s" >&2; return 1; }
+			sleep 5; waited=$((waited + 5))
+		done
+	}
+	fault() {
+		local pod node base cluster pool instance start
+		pod=$(kubectl get pods -n "$ns" -l strimzi.io/cluster=srdp-kafka,strimzi.io/pool-name=brokers -o jsonpath='{.items[0].metadata.name}')
+		[ -n "$pod" ] || { echo "no broker pod found" >&2; return 1; }
+		if [ "$kind" = broker ]; then
+			start=$(date +%s)
+			echo "$(stamp) delete pod $pod"
+			kubectl delete pod "$pod" -n "$ns" --wait=true
+		else
+			node=$(kubectl get pod "$pod" -n "$ns" -o jsonpath='{.spec.nodeName}')
+			spike_login
+			base="/cloud/project/$TF_VAR_service_name"
+			cluster=$(just _kafka-profile-spike-tofu output -raw cluster_id)
+			pool=$(api GET "$base/kube/$cluster/nodepool" | jq -r '.[] | select(.name == "srdp-hhs-kafka-profile-spike-pool") | .id')
+			[ -n "$pool" ] || { echo "node pool srdp-hhs-kafka-profile-spike-pool not found" >&2; return 1; }
+			instance=$(api GET "$base/kube/$cluster/nodepool/$pool/nodes" | jq -r --arg n "$node" '.[] | select(.name == $n) | .instanceId')
+			[ -n "$instance" ] || { echo "no instance for node $node" >&2; return 1; }
+			start=$(date +%s)
+			echo "$(stamp) hard reboot of node $node with broker pod $pod"
+			api POST "$base/instance/$instance/reboot" '{"type":"hard"}' > /dev/null
+			wait_pod "$pod" unready 300 2> /dev/null || { echo "$(stamp) pod $pod stayed Ready for 300 s" >&2; return 1; }
+			echo "$(stamp) pod $pod not Ready"
+		fi
+		wait_pod "$pod" ready 900
+		echo "$(stamp) pod $pod Ready after $(( $(date +%s) - start )) s"
+		wait_kafka 900
+	}
+	fault 2>&1 | mask | tee "$logs/profile-fault-$kind-$(date -u +%Y%m%dT%H%M%SZ).log"
+
+# Kafka profile spike (#394): print the requests and limits per container, kubectl top of the pods and nodes, and the size of each PVC.
+kafka-profile-spike-usage:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	pdir="$cfg/kafka-profile-spike"
+	{{_kafka_profile_spike_lib}}
+	need_kubeconfig
+	usage() {
+		echo "pod container cpu-request memory-request cpu-limit memory-limit"
+		kubectl get pods -n "$ns" -o json | jq -r '.items[] | .metadata.name as $p | .spec.containers[] | [$p, .name, (.resources.requests.cpu // "-"), (.resources.requests.memory // "-"), (.resources.limits.cpu // "-"), (.resources.limits.memory // "-")] | join(" ")'
+		kubectl top pods -n "$ns" --containers || echo "kubectl top pods failed"
+		kubectl top nodes || echo "kubectl top nodes failed"
+		kubectl get pvc -n "$ns" -o custom-columns=NAME:.metadata.name,SIZE:.status.capacity.storage,CLASS:.spec.storageClassName
+	}
+	usage 2>&1 | mask
+
+# Kafka profile spike (#394): run the three checks of etl.event_access_check with mTLS against the spike cluster, with a stranger certificate of a CA of its own for the third. Output goes through mask into the logs directory.
+kafka-profile-spike-access-check:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	pdir="$cfg/kafka-profile-spike"
+	{{_kafka_profile_spike_lib}}
+	log="$logs/profile-access-check-$(date -u +%Y%m%dT%H%M%SZ).log"
+	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	spike_dir="$PWD/docs/research/2026-12-24-strimzi-profiel-ovhcloud"
+	[ -f "$dir/spike.env" ] || { echo "$dir/spike.env not found, run kafka-profile-spike-up" >&2; exit 1; }
+	# The runner image of the #165 spike, so that the digest lives in one place.
+	image=$(awk '/^  runner:/ { r = 1 } r && $1 == "image:" { print $2; exit }' "$compose")
+	[ -n "$image" ] || { echo "no runner image in $compose" >&2; exit 1; }
+	check() {
+		# A CA that the cluster does not know, and a certificate of it. The keys stay in $dir with mode 600.
+		openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=stranger-ca" -keyout "$dir/stranger-ca.key" -out "$dir/stranger-ca.pem" 2> /dev/null
+		openssl req -newkey rsa:2048 -nodes -subj "/CN=stranger" -keyout "$dir/stranger.key" -out "$dir/stranger.csr" 2> /dev/null
+		openssl x509 -req -days 2 -in "$dir/stranger.csr" -CA "$dir/stranger-ca.pem" -CAkey "$dir/stranger-ca.key" -CAcreateserial -out "$dir/stranger.cert" 2> /dev/null
+		rm -f "$dir/stranger.csr" "$dir/stranger-ca.srl"
+		just _kafka-spike-keystore stranger
+		chmod 600 "$dir"/stranger*
+		set -a; . "$dir/spike.env"; set +a
+		# -e NAME passes the value without a secret in the argument list.
+		docker run --rm --user 0:0 -w /spike --entrypoint uv \
+			-v "$spike_dir:/spike:ro,z" -v "$dir:/secrets:ro,z" -v kafka-profile-spike-uv-cache:/root/.cache/uv \
+			-e KAFKA_SPIKE_BOOTSTRAP -e KAFKA_SPIKE_KEYSTORE_PASSWORD -e KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM \
+			"$image" run --no-project --python=3.13 --with=confluent-kafka==2.16.2 --with=pydantic==2.13.4 --with=pydantic-settings==2.16.2 \
+			python access_check_mtls.py
+	}
+	check 2>&1 | mask | tee "$log"
 
 # Netwerkproef (#274): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
 netproef-watch:
