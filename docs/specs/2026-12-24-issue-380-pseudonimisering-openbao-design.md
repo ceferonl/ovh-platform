@@ -170,7 +170,7 @@ Die ene datum per tabel is een aanvaarde rest en telt niet als leesbare bronwaar
 - Elk bronsalaris eindigt op 37 cent. Een fictief salaris heeft geen centen, zodat de zoektest beide uit elkaar houdt.
 - Elke voornaam, achternaam en verzuimreden wordt vervangen door een verzonnen, uniek woord dat nergens anders in de bron, de namenlijst of de code voorkomt. Echte namen zoals `Bas` en `Post` geven valse treffers in de zoektest. Een deel van de namen houdt spaties of hoofdletters, zoals in de demo.
 - Een deel van de verzuimrijen heeft een BSN met spaties of zonder voorloopnul.
-- De bron bevat afgekeurde rijen, want `generate` levert er geen: de drie contracten van `seed.source.inject_bad` met een ingevuld salaris en een schaal, een medewerker met een onbekende status, en een verzuimrij met een einddatum vóór de startdatum.
+- De bron bevat afgekeurde rijen, want `generate` levert er geen: de drie contracten uit `seed.bad_rows.BAD_CONTRACTS` met een ingevuld salaris en een schaal, een medewerker met een onbekende status, en een verzuimrij met een einddatum vóór de startdatum. De spike voegt deze rijen zelf toe en roept `seed.source.inject_bad` niet aan, omdat die functie de contractnummers logt (code, `projects/hr/src/seed/source.py:153`).
 - De schalen zijn verzonnen en verwijzen niet naar een cao.
 
 ## 6. Opzet
@@ -248,11 +248,11 @@ Een treffer is per soort waarde vastgelegd:
 | Waarde | Treffer |
 |---|---|
 | Voornaam, achternaam, reden | Het woord komt ergens in de tekst voor, ongeacht hoofdletters |
-| BSN, met en zonder voorloopnul, en personeelsnummer | Het getal staat los, zonder cijfer, punt of komma ernaast. `100042-1` is dus een treffer |
+| BSN, met en zonder voorloopnul, en personeelsnummer | Er staat geen cijfer direct naast het getal, en het is geen deel van een decimaal getal: geen punt met aan de andere kant nog een cijfer. `100042-1`, `100042.` aan het eind van een zin en `100042,100043` zijn dus treffers, en de microseconden in `12:00:01.100042` niet |
 | Salaris | Het bedrag met 37 cent, met een punt of een komma |
 | Verzuimdatums | Per verzuimrij is de start- of einddatum gelijk aan die van de bronrij. De test koppelt de rijen met het pseudoniem uit OpenBao |
 
-Vóór het zoeken haalt de test volledige pseudoniemen uit de tekst, omdat daar toevallig een personeelsnummer in kan staan.
+Vóór het zoeken haalt de test volledige pseudoniemen en de hashes `hmac-sha256:<hex>` van de auditlog uit de tekst, omdat daar toevallig een personeelsnummer in kan staan.
 Het tussenvoegsel zoekt hij niet, omdat `de` en `van` overal voorkomen. Een offline test toetst dat het vervangen wordt.
 
 De test doorzoekt deze plekken:
