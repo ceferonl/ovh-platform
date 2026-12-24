@@ -1282,15 +1282,25 @@ Deel 2 start op `main` na de merge van deel 1, in een nieuwe worktree, met `/sup
 
 ### Task 18: Release `0.1.0-rc.8`
 
-Voorwaarde: #356 is gesloten en Flux op dev reconcilieert een `platform-v*`-chart van `srdp-chart`. De chart `0.1.0-rc.5` kent de publicatie `hr_cdc`, de database `gravitee` en de Kafka-instellingen van `hr` niet. Is #356 open, stop dan en meld het op #105.
+Voorwaarde voor alles behalve de eerste opdracht van Step 0: #356 is gesloten en Flux op dev reconcilieert een `platform-v*`-chart van `srdp-chart`. De chart `0.1.0-rc.5` kent de publicatie `hr_cdc`, de database `gravitee` en de Kafka-instellingen van `hr` niet. Is #356 open, stop dan na die eerste opdracht en meld het op #105.
+
+Let op de wachtcirkel. Deel 2 wacht op #356, en #356 staat geparkeerd achter #105. De merge van deel 1 is genoeg om #356 te starten. De blokkade van #356 door #105 kan na die merge dus weg.
 
 Flux volgt `main`. Pin na de tag `srdp-chart` in dev op `0.1.0-rc.8`, in een eigen PR. Flux haalt hem dan op, en de seed-hook `cdc-publication` faalt zonder de rol `hr_cdc` (Task 9). Daarom komen pad C en pad D vóór de tag.
 Gravitee komt uit de upstream-chart en installeert al bij de merge, vóór de database `gravitee` bestaat. Die install faalt, en Task 19 Step 3 herstelt hem.
 
 - [ ] **Step 0: Pas pad C en pad D toe, vóór de tag**
 
-Run, op `main` en in deze volgorde: `just padc-access dev`, `just padc-apply dev`, `just padc-secrets dev`, `just padd-apply dev`, `just padd-secrets dev`, `just padc-oidc dev`.
-Expected: elke stap eindigt zonder fout. `padc-apply` maakt `hr_cdc`, `padd-apply` schrijft `kafka-port`, en de OKMS-paden `integration/srdp-gravitee`, `integration/srdp-hr-cdc` en `integration/uc3-client` bestaan.
+Run als eerste live stap, op `main` en direct na de merge van deel 1: `just padd-apply dev`.
+Expected: `integration/network` krijgt de sleutel `kafka-port`, en de ExternalSecret `integration-network` en de Kustomization `config` worden weer `Ready`.
+Tot die apply mist de ExternalSecret `integration-network` de sleutel `kafka-port`. `config` is dan niet `Ready`, en `network` en `apps` wachten. De bestaande policies blijven staan. Wacht hiervoor dus niet op #356.
+Deze volgorde kan. `padd-apply` leest de state van pad C, maar gebruikt daaruit alleen outputs die er vóór deel 1 al waren. In Task 4 draaide `padd-apply` ook vanaf deze branch vóór een `padc-apply`.
+
+`just padc-access dev` draaide al vanaf de branch van deel 1, in Task 4 op 2026-12-24 (comment op #105). Maak eerst een plan van `pad-c/access`, met stap 1 tot en met 5 en stap 8 uit "Repair a tainted OKMS domain" in `docs/06-deployment.md`. Sla de apply over als het plan geen wijziging toont.
+Een 403 in dat plan telt niet als wijziging. Zonder extra leesrechten op `srdp-hhs-admin-tijdelijk` leest de refresh de OKMS-domeinen als verwijderd, en dat plan mag je nooit toepassen. Een nieuwe verruiming van die admin-policy vraagt een nieuw akkoord van de maintainer, met `lighthouse ask`.
+
+Run daarna, op `main` en in deze volgorde: `just padc-apply dev`, `just padc-secrets dev`, `just padd-plan dev`, `just padd-secrets dev`, `just padc-oidc dev`.
+Expected: elke stap eindigt zonder fout. `padc-apply` maakt `hr_cdc`, `padd-plan` toont geen wijziging, en de OKMS-paden `integration/srdp-gravitee`, `integration/srdp-hr-cdc` en `integration/uc3-client` bestaan. Toont `padd-plan` wel een wijziging, draai dan eerst `just padd-apply dev`.
 
 - [ ] **Step 1: Tag de merge-commit**
 
@@ -1331,6 +1341,14 @@ Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml get helmrele
 Expected: `gravitee` en `integration` zijn `Ready`, met chart `integration-chart` `0.1.0-rc.8` en de revisie van de merge-commit.
 Is een release na de geforceerde reconcile niet `Ready`, lees dan `flux events` en de pods. Een fout in de code herstel je in een PR met een nieuwe versie `0.1.0-rc.9`, via Task 18.
 
+- [ ] **Step 3a: Meet de eerste start van de management-API en de verbindingen**
+
+De management-API maakt bij de eerste start het databaseschema met Liquibase. Haar startup probe staat 300 s toe, en een kill in die tijd kan de lock van Liquibase in de database achterlaten.
+Run: `kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml get pods -n integration` en `kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml logs deployment/gravitee-apim-api -n integration`
+Expected: de pod van `gravitee-apim-api` is `Ready` met 0 herstarts. Noteer de tijd tussen de start van de container en `Ready`. Wacht de log op `DATABASECHANGELOGLOCK`, meld dat dan op #105 vóór je de lock weghaalt.
+Meet daarna het aantal verbindingen op de gedeelde Postgres met `SELECT count(*) FROM pg_stat_activity`, vanuit een tijdelijke pod zoals in Task 4.
+Expected: het aantal blijft ruim onder de limiet van 100. Vóór Gravitee waren er 31 in gebruik, en Gravitee houdt er naar verwachting ongeveer 30 vast (niet gemeten). Meet opnieuw na Step 4, want dan verbinden ook Debezium en UC3.
+
 - [ ] **Step 4: Zet Kafka aan**
 
 Run: `just padd-kafka-up dev --yes --issue 105`
@@ -1362,6 +1380,6 @@ Expected: exitcode 0, geen slot `hr_cdc` meer, een lege state van `dev-kafka`, e
 
 - [ ] **Step 9: Schrijf de verificatie en open de PR**
 
-Maak `docs/research/2026-12-<dag>-issue-105-verificatie-dev.md` met de uitkomst van Step 3 tot en met Step 8, de versies van Step 7, wat er na Step 8 nog draait met de prijs per maand uit de catalogus, en de zin dat niemand een handmatige `helm install` draaide.
+Maak `docs/research/2026-12-<dag>-issue-105-verificatie-dev.md` met de uitkomst van Step 3 tot en met Step 8 (ook de metingen van Step 3a), de versies van Step 7, wat er na Step 8 nog draait met de prijs per maand uit de catalogus, en de zin dat niemand een handmatige `helm install` draaide.
 De PR noemt waar Debezium draait en waarom (D9-1), en gebruikt `Closes #105`.
 Volg daarna de regels van de controller-run voor push, `/lighthouse-write-pr` en de handoff.

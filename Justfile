@@ -1647,7 +1647,7 @@ padc-oidc env:
 	done
 	kubectl -n srdp rollout restart deployment/srdp-oauth2-proxy
 
-# Pad D: copy the ods_reader and uc3 role passwords from the data-platform OKMS domain to the integration OKMS domain
+# Pad D: fill the integration OKMS domain from the data-platform OKMS domain: the passwords of ods_reader, uc3 and hr_cdc, and the secrets of Gravitee, SFTP and SOAP. Makes the public SFTP keys and, one time, the SOAP keystores. Needs ssh-keygen and OpenSSL 3.2 or newer.
 padd-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
