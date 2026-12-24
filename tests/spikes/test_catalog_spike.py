@@ -99,3 +99,16 @@ def test_run_calls_om_ingest_and_mutation() -> None:
     assert "run --rm dagster -m seed mutate-fte" in body
     chain, edit, compare = (body.index(f"run {{{{catalog}}}} {phase}") for phase in ("chain", "edit", "compare"))
     assert chain < edit < compare
+
+
+def test_dagster_starts_only_on_request() -> None:
+    """Dagster has its own profile, so a catalog profile start leaves it out."""
+    assert compose()["services"]["dagster"]["profiles"] == ["dagster"]
+
+
+def test_run_starts_dagster_with_its_profile() -> None:
+    """Every dagster call of the run recipe passes the dagster profile."""
+    body = recipe("spike-catalog-run")
+    assert 'dagster=("${compose[@]}" --profile dagster)' in body
+    assert '"${compose[@]}" run --rm dagster' not in body
+    assert '"${compose[@]}" up -d --wait dagster' not in body

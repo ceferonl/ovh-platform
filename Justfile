@@ -671,8 +671,9 @@ spike-catalog-run catalog: _spike-catalog-secret
 	set -a; . "$f"; set +a
 	compose=(docker compose --env-file "$f")
 	runner=("${compose[@]}" --profile run run --rm -T runner)
+	dagster=("${compose[@]}" --profile dagster)
 	# Start from a fresh install: remove the containers and volumes of an earlier run first.
-	"${compose[@]}" --profile openmetadata --profile datahub --profile run down -v --remove-orphans
+	"${compose[@]}" --profile dagster --profile openmetadata --profile datahub --profile run down -v --remove-orphans
 	rm -rf ../../.data/catalog-spike/run
 	mkdir -p ../../.data/catalog-spike/run ../../.data/catalog-spike/out
 	export CATALOG_SPIKE_CATALOG={{catalog}}
@@ -680,29 +681,33 @@ spike-catalog-run catalog: _spike-catalog-secret
 	(umask 077 && printf '%s:%s\n' "$CATALOG_SPIKE_DATAHUB_ROOT_USER" "$CATALOG_SPIKE_DATAHUB_ROOT_PASSWORD" > ../../.data/catalog-spike/run/user.props)
 	"${compose[@]}" up -d --wait spike-db zitadel
 	# The OIDC client id and secret go to the containers through the environment, never to a file or the log.
-	read -r CATALOG_SPIKE_OIDC_CLIENT_ID CATALOG_SPIKE_OIDC_CLIENT_SECRET < <("${runner[@]}" zitadel {{catalog}} | tail -n 1)
+	# A command substitution keeps pipefail, so a crash of the runner stops the recipe.
+	out=$("${runner[@]}" zitadel {{catalog}} | tail -n 1)
+	read -r CATALOG_SPIKE_OIDC_CLIENT_ID CATALOG_SPIKE_OIDC_CLIENT_SECRET <<<"$out"
+	if [ -z "${CATALOG_SPIKE_OIDC_CLIENT_ID:-}" ] || [ -z "${CATALOG_SPIKE_OIDC_CLIENT_SECRET:-}" ]; then echo "runner zitadel returned no client id and secret" >&2; exit 1; fi
 	export CATALOG_SPIKE_OIDC_CLIENT_ID CATALOG_SPIKE_OIDC_CLIENT_SECRET
 	"${compose[@]}" --profile {{catalog}} up -d --wait
 	token=$("${runner[@]}" bootstrap {{catalog}} | tail -n 1)
+	if [ -z "$token" ]; then echo "runner bootstrap returned no token" >&2; exit 1; fi
 	case "{{catalog}}" in
 	  openmetadata) export CATALOG_SPIKE_OM_BOT_TOKEN="$token" ;;
 	  datahub) export CATALOG_SPIKE_DATAHUB_TOKEN="$token" ;;
 	esac
-	"${compose[@]}" run --rm dagster -m seed init </dev/null
-	"${compose[@]}" up -d --wait dagster
+	"${dagster[@]}" run --rm dagster -m seed init </dev/null
+	"${dagster[@]}" up -d --wait dagster
 	"${runner[@]}" run {{catalog}} chain
-	if [ "{{catalog}}" = openmetadata ]; then "${compose[@]}" run --rm dagster -m om_ingest </dev/null; fi
+	if [ "{{catalog}}" = openmetadata ]; then "${dagster[@]}" run --rm dagster -m om_ingest </dev/null; fi
 	"${runner[@]}" run {{catalog}} edit
 	# A new FTE value in the source, then the chain runs again and the catalog ingests the change.
-	"${compose[@]}" run --rm dagster -m seed mutate-fte </dev/null
+	"${dagster[@]}" run --rm dagster -m seed mutate-fte </dev/null
 	"${runner[@]}" run {{catalog}} chain
-	if [ "{{catalog}}" = openmetadata ]; then "${compose[@]}" run --rm dagster -m om_ingest </dev/null; fi
+	if [ "{{catalog}}" = openmetadata ]; then "${dagster[@]}" run --rm dagster -m om_ingest </dev/null; fi
 	"${runner[@]}" run {{catalog}} compare
 	docker stats --no-stream $("${compose[@]}" --profile {{catalog}} ps -a -q)
 
 # Stop the catalog spike stack, then remove its volumes, its runtime files and its secret file. The logs and exports in .data/catalog-spike/out stay.
 spike-catalog-down:
-	{{_spike_cube_docker}}; f={{quote(spike_catalog_secrets)}}; if [ -f "$f" ]; then cd spikes/datacatalogus && docker compose --env-file "$f" --profile openmetadata --profile datahub --profile run down -v --remove-orphans; fi
+	{{_spike_cube_docker}}; f={{quote(spike_catalog_secrets)}}; if [ -f "$f" ]; then cd spikes/datacatalogus && docker compose --env-file "$f" --profile dagster --profile openmetadata --profile datahub --profile run down -v --remove-orphans; fi
 	rm -rf .data/catalog-spike/run
 	rm -f {{quote(spike_catalog_secrets)}}
 
