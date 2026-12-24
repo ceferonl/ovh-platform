@@ -2351,6 +2351,69 @@ def test_padc_setup_has_uc3(padc: list[Manifest]) -> None:
     assert secret_ref(env, "SETUP_PASSWORDS__UC3") == ("srdp-uc3", "db-password")
 
 
+KAFKA_PREFIXES = {"HR_CDC_": "cdc-reader", "GOLD_EVENTS_": "publisher", "UC3_EVENTS_": "lineage"}
+
+
+def hr_pod_spec(manifests: list[Manifest]) -> Manifest:
+    """Return the pod spec of the hr code location."""
+    return find(manifests, "Deployment", HR_LOCATION)["spec"]["template"]["spec"]
+
+
+def test_padc_kafka_env_is_optional(padc: list[Manifest]) -> None:
+    """Every env and volume of hr that reads a kafka- Secret has optional true."""
+    spec = hr_pod_spec(padc)
+    refs = [
+        e["valueFrom"]["secretKeyRef"]
+        for c in containers(spec)
+        for e in c.get("env", [])
+        if "secretKeyRef" in e.get("valueFrom", {})
+    ]
+    refs = [r for r in refs if r["name"].startswith("kafka-")]
+    volumes = [v["secret"] for v in spec["volumes"] if v.get("secret", {}).get("secretName", "").startswith("kafka-")]
+    assert {(r["name"], r["key"]) for r in refs} == {(f"kafka-{u}", "bootstrap") for u in KAFKA_PREFIXES.values()}
+    assert {v["secretName"] for v in volumes} == {f"kafka-{u}" for u in KAFKA_PREFIXES.values()}
+    assert all(item.get("optional") is True for item in [*refs, *volumes])
+
+
+def test_padc_ssl_paths_match_mounts(padc: list[Manifest]) -> None:
+    """Each SSL path of hr lies under the mount of the Secret of its Kafka user."""
+    spec = hr_pod_spec(padc)
+    env = pod_env(padc, "Deployment", HR_LOCATION)
+    secrets = {v["name"]: v["secret"]["secretName"] for v in spec["volumes"] if "secret" in v}
+    mounts = {m["mountPath"]: secrets.get(m["name"]) for m in spec["containers"][0]["volumeMounts"]}
+    files = {"SSL_CA_LOCATION": "ca.crt", "SSL_CERTIFICATE_LOCATION": "client.crt", "SSL_KEY_LOCATION": "client.key"}
+    for prefix, user in KAFKA_PREFIXES.items():
+        assert env[f"{prefix}SECURITY_PROTOCOL"]["value"] == "SSL"
+        assert secret_ref(env, f"{prefix}BOOTSTRAP_SERVERS") == (f"kafka-{user}", "bootstrap")
+        assert mounts[f"/etc/kafka/{user}"] == f"kafka-{user}"
+        for field, file in files.items():
+            assert env[f"{prefix}{field}"]["value"] == f"/etc/kafka/{user}/{file}"
+
+
+def test_padc_setup_creates_gravitee_db(padc: list[Manifest]) -> None:
+    """The setup ConfigMap lists gravitee with role gravitee and its password from srdp-gravitee."""
+    gravitee = next(d for d in setup_toml(padc)["databases"] if d["name"] == "gravitee")
+    assert gravitee == {"name": "gravitee", "role": "gravitee", "ducklake_catalog": False}
+    env = pod_env(padc, "Job", "srdp-setup")
+    assert secret_ref(env, "SETUP_PASSWORDS__GRAVITEE") == ("srdp-gravitee", "db-password")
+
+
+def test_uc3_lineage_uses_domain() -> None:
+    """With global.domain dev.example the ConfigMap sets https://api.dev.example."""
+    manifests = render(*PADC_FILES, set_values=(*PADC_SCALARS, "global.domain=dev.example"))
+    assert find(manifests, "ConfigMap", "srdp-uc3-lineage")["data"] == {
+        "UC3_SFTP_LINEAGE_NAMESPACE": "sftp://uc3-sftp-receiver:2222",
+        "UC3_OEAPI_LINEAGE_NAMESPACE": "https://api.dev.example",
+    }
+    env_from = hr_pod_spec(manifests)["containers"][0]["envFrom"]
+    assert {"configMapRef": {"name": "srdp-uc3-lineage"}} in env_from
+
+
+def test_uc3_lineage_is_off_by_default(local: list[Manifest]) -> None:
+    """Without the pad C layer the chart renders no srdp-uc3-lineage ConfigMap."""
+    assert not [m for m in local if m["metadata"]["name"] == "srdp-uc3-lineage"]
+
+
 def test_padc_no_zitadel_db(padc: list[Manifest]) -> None:
     """No in-cluster Postgres StatefulSet and no certificate Job."""
     assert not [m for m in padc if m["kind"] == "StatefulSet" and "postgresql" in m["metadata"]["name"]]

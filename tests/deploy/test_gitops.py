@@ -236,6 +236,7 @@ SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
 NO_PADC_SECRETS = {"srdp-garage"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
+KAFKA_SECRETS = {"kafka-cdc-reader": "cdc-reader", "kafka-publisher": "publisher", "kafka-lineage": "lineage"}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 
 
@@ -262,7 +263,7 @@ def built_release(env: str) -> dict:
 def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
     declared = {s["secret"] for s in tomllib.loads(SECRETS_TOML.read_text())["secret"]}
-    expected = declared - NO_PADC_SECRETS | EXTRA_PADC_SECRETS
+    expected = declared - NO_PADC_SECRETS | EXTRA_PADC_SECRETS | set(KAFKA_SECRETS)
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 
 
@@ -278,7 +279,30 @@ def test_externalsecrets_use_okms_store() -> None:
         assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
         assert spec["refreshInterval"] == "1h"
         assert spec["target"]["name"] == name
-        assert spec["dataFrom"] == [{"extract": {"key": f"srdp/{name}"}}]
+        if name not in KAFKA_SECRETS:
+            assert spec["dataFrom"] == [{"extract": {"key": f"srdp/{name}"}}]
+
+
+def test_kafka_secrets_map_okms_fields() -> None:
+    """Each kafka- ExternalSecret reads the shared path and the path of its own user."""
+    docs = {d["metadata"]["name"]: d for d in externalsecrets()}
+    for name, user in KAFKA_SECRETS.items():
+        pairs = {
+            (i["secretKey"], i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in docs[name]["spec"]["data"]
+        }
+        assert pairs == {
+            ("bootstrap", "srdp/kafka", "bootstrap"),
+            ("ca.crt", "srdp/kafka", "ca-crt"),
+            ("client.crt", f"srdp/kafka-{user}", "cert"),
+            ("client.key", f"srdp/kafka-{user}", "key"),
+        }
+
+
+def test_kafka_secrets_keep_retain() -> None:
+    """No ExternalSecret whose target starts with kafka- sets a deletionPolicy."""
+    kafka = [d for d in externalsecrets() if d["spec"]["target"]["name"].startswith("kafka-")]
+    assert len(kafka) == len(KAFKA_SECRETS)
+    assert not [d for d in kafka if "deletionPolicy" in d["spec"]["target"]]
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
