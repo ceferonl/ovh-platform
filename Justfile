@@ -2681,8 +2681,36 @@ kafka-profile-spike-down:
 			sleep 10; waited=$((waited + 10))
 		done
 	}
+	# read_left: read the kube, instance and volume lists, print them and set left to the spike resources in them.
+	# Call it as a plain command: in a condition it loses errexit, and a failed read then looks like an empty list.
+	read_left() {
+		local ids id cluster clusters="" instances volumes want regions
+		left=""
+		ids=$(api GET "$base/kube" | jq -r '.[]')
+		for id in $ids; do
+			# A deleted cluster can stay in the list while its GET answers 404. An unreadable cluster counts as left.
+			if cluster=$(api GET "$base/kube/$id"); then
+				clusters+=$(printf '%s' "$cluster" | jq -c '{id, name}')$'\n'
+			else
+				echo "GET kube/$id failed: $cluster"
+				left+=$(jq -cn --arg id "$id" '{path: "kube", id: $id}')$'\n'
+			fi
+		done
+		printf '%s' "$clusters" | jq -sc '{path: "kube", names: map(.name)}'
+		left+=$(printf '%s' "$clusters" | jq -c 'select(.name | startswith("srdp-hhs-kafka-profile-spike-")) | {path: "kube", id, name}')$'\n'
+		instances=$(api GET "$base/instance")
+		printf '%s' "$instances" | jq -c '{path: "instance", names: [.[].name]}'
+		left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-profile-spike-")) | {path: "instance", id, name}')$'\n'
+		volumes=$(api GET "$base/volume")
+		printf '%s' "$volumes" | jq -c '{path: "volume", ids: [.[].id]}'
+		want=$(cat "$pdir/pv-volumes.txt" 2>/dev/null || true)
+		# The CSI driver names its volumes pvc-* or ovh-managed-kubernetes-<id>-pvc-*, and MKS leaves them when the cluster goes. Without a region file, every candidate region counts.
+		regions=${region:-GRA11 SBG5 DE1 WAW1 UK1 GRA9}
+		left+=$(printf '%s' "$volumes" | jq -c --arg want "$want" --arg regions "$regions" '($want | split("\n") | map(select(length > 0))) as $w | ($regions | split(" ")) as $r | .[] | select((.id as $v | any($w[]; . == $v)) or (((.name // "") | startswith("pvc-") or test("^ovh-managed-kubernetes-[a-z0-9]+-pvc-")) and (.region as $g | any($r[]; . == $g)))) | {path: "volume", id, name, region}')
+		left=$(printf '%s' "$left" | sed '/^$/d')
+	}
 	down() {
-		local destroy_rc=0 region regions base ids id clusters="" instances volumes want left=""
+		local destroy_rc=0 region base left="" waited=0
 		if [ -f "$compose" ]; then
 			if [ -f "$dir/spike.env" ]; then
 				docker compose -f "$compose" --env-file "$dir/spike.env" --profile run down -v || echo "compose down failed" >&2
@@ -2700,20 +2728,13 @@ kafka-profile-spike-down:
 		just _kafka-profile-spike-tofu destroy -auto-approve -input=false -var "region=${region:-none}" || destroy_rc=$?
 		spike_login
 		base="/cloud/project/$TF_VAR_service_name"
-		ids=$(api GET "$base/kube" | jq -r '.[]')
-		for id in $ids; do clusters+=$(api GET "$base/kube/$id" | jq -c '{id, name}')$'\n'; done
-		printf '%s' "$clusters" | jq -sc '{path: "kube", names: map(.name)}'
-		left+=$(printf '%s' "$clusters" | jq -c 'select(.name | startswith("srdp-hhs-kafka-profile-spike-")) | {path: "kube", id, name}')$'\n'
-		instances=$(api GET "$base/instance")
-		printf '%s' "$instances" | jq -c '{path: "instance", names: [.[].name]}'
-		left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-profile-spike-")) | {path: "instance", id, name}')$'\n'
-		volumes=$(api GET "$base/volume")
-		printf '%s' "$volumes" | jq -c '{path: "volume", ids: [.[].id]}'
-		want=$(cat "$pdir/pv-volumes.txt" 2>/dev/null || true)
-		# The CSI driver names its volumes pvc-* or ovh-managed-kubernetes-<id>-pvc-*, and MKS leaves them when the cluster goes. Without a region file, every candidate region counts.
-		regions=${region:-GRA11 SBG5 DE1 WAW1 UK1 GRA9}
-		left+=$(printf '%s' "$volumes" | jq -c --arg want "$want" --arg regions "$regions" '($want | split("\n") | map(select(length > 0))) as $w | ($regions | split(" ")) as $r | .[] | select((.id as $v | any($w[]; . == $v)) or (((.name // "") | startswith("pvc-") or test("^ovh-managed-kubernetes-[a-z0-9]+-pvc-")) and (.region as $g | any($r[]; . == $g)))) | {path: "volume", id, name, region}')
-		left=$(printf '%s' "$left" | sed '/^$/d')
+		# The API lists can show a destroyed resource for a while. After a good destroy, read them again for at most 300 s.
+		while :; do
+			read_left
+			[ -n "$left" ] && [ "$destroy_rc" = 0 ] && [ "$waited" -lt 300 ] || break
+			echo "spike resources still listed after $waited s, read again in 10 s"
+			sleep 10; waited=$((waited + 10))
+		done
 		if [ -n "$left" ] || [ "$destroy_rc" != 0 ]; then
 			printf '%s\n' "$left"
 			echo "spike resources left or tofu destroy failed (rc $destroy_rc), files kept" >&2

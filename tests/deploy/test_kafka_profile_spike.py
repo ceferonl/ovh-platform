@@ -289,6 +289,7 @@ def stub_down(
     )
     logging_stub(home, "helm")
     logging_stub(home, "tofu")
+    logging_stub(home, "sleep")
     stub(home, "docker", "exit 0")
     stub(
         home,
@@ -356,6 +357,83 @@ def test_down_keeps_files_on_destroy_error(tmp_path: Path) -> None:
     assert "no spike resource left" not in result.stdout
     assert (tmp_path / TFSTATE).exists()
     assert (tmp_path / PROFILE_DIR / "region").exists()
+
+
+def stub_kube(home: Path, listed_reads: int, get_cluster: str) -> dict[str, str]:
+    """Stub down so that the API lists cluster c1 in the first listed_reads reads of the kube list."""
+    env = stub_down(home, [])
+    reads = home / "kube-reads"
+    stub(
+        home,
+        "curl",
+        'case "$*" in\n'
+        '*oauth2*) cat >/dev/null; echo \'{"access_token":"t"}\';;\n'
+        f"*/kube/c1) {get_cluster};;\n"
+        f'*/kube) echo >>"{reads}"; if [ "$(wc -l <"{reads}")" -le {listed_reads} ]; '
+        "then echo '[\"c1\"]'; else echo '[]'; fi;;\n"
+        "*) echo '[]';;\n"
+        "esac",
+    )
+    return env
+
+
+SPIKE_CLUSTER = 'echo \'{"id":"c1","name":"srdp-hhs-kafka-profile-spike-kube"}\''
+NOT_FOUND = 'echo \'{"class":"Client::NotFound"}\'; exit 22'
+
+
+@pytest.mark.parametrize("get_cluster", [SPIKE_CLUSTER, NOT_FOUND], ids=["listed", "get-404"])
+def test_down_waits_for_the_lists(tmp_path: Path, get_cluster: str) -> None:
+    """A deleted cluster that leaves the list on a later read gives exit 0 and removes the files."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = stub_kube(tmp_path, 2, get_cluster)
+    result = run_just("kafka-profile-spike-down", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "no spike resource left" in result.stdout
+    assert calls(tmp_path).count("sleep 10") == 2
+    assert not (tmp_path / PROFILE_DIR).exists()
+    assert not (tmp_path / TFSTATE).exists()
+
+
+def test_down_gives_up_after_300_s(tmp_path: Path) -> None:
+    """A cluster that stays listed gives exit 1 after 30 waits of 10 s and keeps the files."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = stub_kube(tmp_path, 1000, SPIKE_CLUSTER)
+    result = run_just("kafka-profile-spike-down", env=env)
+    assert result.returncode == 1
+    assert '"path":"kube","id":"c1"' in result.stdout
+    assert calls(tmp_path).count("sleep 10") == 30
+    assert (tmp_path / TFSTATE).exists()
+
+
+def test_down_does_not_wait_after_tofu_error(tmp_path: Path) -> None:
+    """When tofu destroy fails, down reads the lists one time and exits 1."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = stub_kube(tmp_path, 1000, SPIKE_CLUSTER)
+    logging_stub(tmp_path, "tofu", 'case "$1" in destroy) exit 1;; esac')
+    result = run_just("kafka-profile-spike-down", env=env)
+    assert result.returncode == 1
+    assert "sleep 10" not in calls(tmp_path)
+    assert (tmp_path / TFSTATE).exists()
+
+
+def test_down_fails_on_list_error(tmp_path: Path) -> None:
+    """An API error on a list read fails down and keeps the files."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = stub_down(tmp_path, [])
+    stub(
+        tmp_path,
+        "curl",
+        'case "$*" in\n*oauth2*) cat >/dev/null; echo \'{"access_token":"t"}\';;\n'
+        "*/instance) exit 22;;\n*) echo '[]';;\nesac",
+    )
+    result = run_just("kafka-profile-spike-down", env=env)
+    assert result.returncode != 0
+    assert "no spike resource left" not in result.stdout
+    assert (tmp_path / TFSTATE).exists()
 
 
 def test_down_flags_orphan_pvc_volume(tmp_path: Path) -> None:
