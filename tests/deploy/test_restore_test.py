@@ -3715,6 +3715,15 @@ def test_other_data_path_stops_backup(ready: "rt_cluster.Context", world: World)
     assert world.count("python - stop") == 0
 
 
+def test_changed_source_stops_backup(ready: "rt_cluster.Context", world: World) -> None:
+    """A source that already has the change of the seed stops the backup, because T1 would hold it."""
+    world.tables["hr.public.contract"] = {"rows": 3, "checksum": "b"}
+    with pytest.raises(rt_cluster.StepError, match="already holds the change"):
+        rt_backup.backup(ready)
+    assert world.count("python - stop") == world.count("probe_stand") == 0
+    assert world.stores["rt-backup"].objects == {}
+
+
 def test_failed_query_stops_backup(ready: "rt_cluster.Context", world: World) -> None:
     """An SQL error of psql, which exits with 0, ends the stand."""
     world.sql_errors["marquez"] = 'ERROR:  relation "jobs" does not exist'

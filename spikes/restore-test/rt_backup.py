@@ -132,6 +132,19 @@ def _open_backup(ctx: Context) -> Store:
     return store
 
 
+def _is_changed(ctx: Context) -> bool:
+    """Tell whether the HR source already has the change of the seed.
+
+    Raises:
+        StepError: The source does not hold the demo contract.
+    """
+    rows = query(ctx, "hr", CHANGED_QUERY)
+    if rows not in (["t"], ["f"]):
+        msg = f"the HR source gives {rows} for the demo contract"
+        raise StepError(msg)
+    return rows == ["t"]
+
+
 # Backup
 
 
@@ -468,6 +481,9 @@ def backup(ctx: Context) -> None:
     save(ctx, lake_bucket=lake.bucket)
     stores = _Stores(ctx.effects.open_store(lake), _open_backup(ctx))
     require_data_path(query(ctx, "ducklake", DATA_PATH_QUERY), lake_path(lake.bucket, LAKE_PREFIX))
+    if _is_changed(ctx):
+        msg = "the HR source already holds the change of mutate-fte, so T1 would hide the data loss; start a new run"
+        raise StepError(msg)
     running = _save_running(ctx)
     try:
         stop_all(ctx)
@@ -502,19 +518,6 @@ def _require_backup(ctx: Context) -> None:
     if not sizes or found != expected:
         msg = f"{LAKE_FOLDER} in the backup bucket holds (objects, bytes) {found} instead of {expected}"
         raise StepError(msg)
-
-
-def _is_changed(ctx: Context) -> bool:
-    """Tell whether the HR source already has the change of the seed.
-
-    Raises:
-        StepError: The source does not hold the demo contract.
-    """
-    rows = query(ctx, "hr", CHANGED_QUERY)
-    if rows not in (["t"], ["f"]):
-        msg = f"the HR source gives {rows} for the demo contract"
-        raise StepError(msg)
-    return rows == ["t"]
 
 
 def _change_data(ctx: Context) -> None:
