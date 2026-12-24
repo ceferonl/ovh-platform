@@ -58,6 +58,22 @@ variable "atlantis_command_users" {
   }
 }
 
+variable "atlantis_plan_users" {
+  description = "GitHub user names that may give Atlantis only the plan command."
+  type        = list(string)
+  default     = ["github-actions[bot]"]
+
+  validation {
+    condition     = alltrue([for u in var.atlantis_plan_users : can(regex("^[A-Za-z0-9-]+(\\[bot\\])?$", u))])
+    error_message = "Each Atlantis plan user must be a GitHub user name, with an optional [bot] suffix."
+  }
+
+  validation {
+    condition     = length(setintersection(var.atlantis_plan_users, var.atlantis_command_users)) == 0
+    error_message = "A user must not be both a plan user and a command user."
+  }
+}
+
 variable "atlantis_secrets_dir" {
   description = "Directory with the Atlantis secret files of the operator. The provisioners read it at apply."
   type        = string
@@ -287,8 +303,9 @@ locals {
 
   atlantis_authz = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-authz.sh.tftpl", {
-      command = s.command
-      users   = var.atlantis_command_users
+      command    = s.command
+      users      = var.atlantis_command_users
+      plan_users = var.atlantis_plan_users
     })
   }
 
