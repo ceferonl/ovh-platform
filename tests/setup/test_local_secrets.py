@@ -699,6 +699,29 @@ def test_compose_upgrade_renames_uc3_client(tmp_path: Path, monkeypatch: pytest.
     assert local_secrets.env_value(env.read_text(), "UC3_CLIENT_SECRET") == stored
 
 
+def test_failed_delete_keeps_accounts_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused DELETE of an old account leaves the accounts file for the next run."""
+    zitadel = _zitadel_with_old_accounts()
+
+    def refuse_delete(method: str, path: str, body: dict | None) -> dict:
+        if method == "DELETE":
+            msg = "DELETE refused"
+            raise RuntimeError(msg)
+        return zitadel.management(method, path, body)
+
+    env = tmp_path / "docker" / ".env"
+    env.parent.mkdir()
+    env.write_text("")
+    accounts = tmp_path / local_secrets.DEMO_ACCOUNTS_FILE
+    accounts.write_text(OLD_ACCOUNTS)
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: refuse_delete)
+
+    with pytest.raises(RuntimeError, match="DELETE refused"):
+        local_secrets.ensure_compose_demo_accounts(env, "example.test", tmp_path)
+
+    assert accounts.read_text() == OLD_ACCOUNTS
+
+
 def test_demo_entra_user_gets_role_once_known() -> None:
     """The Entra user gets hr-reader once Zitadel knows it, and a user that never signed in is skipped."""
     zitadel = FakeDemoZitadel()
@@ -921,6 +944,7 @@ def test_kind_upgrade_removes_old_accounts(tmp_path: Path, monkeypatch: pytest.M
     local_secrets.ensure_kind_demo_accounts("srdp", "example.test", tmp_path)
 
     assert {u["userName"] for u in kind.zitadel.users.values()} == {"demo-client", "demo-norole", "uc3-camel"}
+    assert "old-" not in accounts.read_text()
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
 
 

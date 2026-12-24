@@ -241,11 +241,20 @@ def test_old_accounts_file_gets_the_new_name(tmp_path: Path) -> None:
     assert not old.exists()
 
 
-def test_new_accounts_file_is_kept(tmp_path: Path) -> None:
-    """An existing new file is never overwritten by an old one."""
+def test_new_accounts_file_is_kept(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """An existing new file is never overwritten, and the log names the ignored old one."""
     (tmp_path / "padc-dev-accounts").write_text("new")
     (tmp_path / "old-padc-dev-accounts").write_text("old")
     assert padc_oidc.accounts_file(tmp_path, "dev").read_text() == "new"
+    assert (tmp_path / "old-padc-dev-accounts").read_text() == "old"
+    assert "old-padc-dev-accounts" in caplog.text
+
+
+def test_missing_folder_creates_nothing(tmp_path: Path) -> None:
+    """A folder that does not exist gives the new path and stays absent."""
+    folder = tmp_path / "absent"
+    assert padc_oidc.accounts_file(folder, "dev") == folder / "padc-dev-accounts"
+    assert not folder.exists()
 
 
 def test_two_old_accounts_files_are_refused(tmp_path: Path) -> None:

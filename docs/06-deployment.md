@@ -803,7 +803,8 @@ It creates the OIDC client in Zitadel and writes `client-id` and `client-secret`
 It keeps other keys in that secret.
 It also creates the demo project in Zitadel and writes its ID to the ConfigMap `srdp-oeapi`, so the API pod can start.
 The service accounts go to `~/.config/platform/padc-<env>-accounts` with mode 600.
-The recipe renames an accounts file that still has a prefix, and removes the old accounts.
+The recipe renames an accounts file that still has a prefix.
+It removes only the old accounts that this file names.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.

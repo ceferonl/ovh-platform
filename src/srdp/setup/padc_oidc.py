@@ -112,14 +112,17 @@ def accounts_file(folder: Path, env: str) -> Path:
             The message names the variants.
     """
     path = folder / f"padc-{env}-accounts"
-    if path.exists():
-        return path
     old = sorted(folder.glob(f"*-{path.name}"))
+    if path.exists():
+        if old:
+            logger.warning("%s exists, ignored: %s", path.name, ", ".join(p.name for p in old))
+        return path
     if len(old) > 1:
         msg = f"more than one old accounts file in {folder}: {', '.join(p.name for p in old)}"
         raise RuntimeError(msg)
     if old:
         old[0].rename(path)
+        logger.info("Renamed %s to %s.", old[0].name, path.name)
     return path
 
 

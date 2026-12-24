@@ -318,12 +318,27 @@ class FakeGravitee:
         """Start with no applications and no subscriptions."""
         self.apps: dict[str, str] = {}
         self.subscriptions: list[tuple[str, str, str]] = []
+        self.calls: list[tuple[str, str]] = []
         self._ids = itertools.count(1)
 
     def call(self, method: str, path: str, body: dict | None = None) -> dict:
         """Answer an application or subscription call."""
+        self.calls.append((method, path))
         if method == "GET" and path.endswith("/apis?perPage=1"):
             return {}
+        if "/applications" in path:
+            return self._applications(method, path, body)
+        if method == "GET" and "/subscriptions" in path:
+            app_id = path.split("applicationIds=")[1].split("&", maxsplit=1)[0]
+            return {"data": [s for s in self.subscriptions if s[0] == app_id]}
+        if method == "POST" and path.endswith("/subscriptions"):
+            assert body is not None
+            self.subscriptions.append((body["applicationId"], body["planId"], path))
+            return {}
+        raise AssertionError((method, path))
+
+    def _applications(self, method: str, path: str, body: dict | None) -> dict:
+        """Answer an application call."""
         if method == "GET" and "/applications/_paged" in path:
             if "query=" not in path:
                 return {"data": [{"id": app_id, "name": name} for name, app_id in self.apps.items()]}
@@ -337,13 +352,6 @@ class FakeGravitee:
             app_id = path.rsplit("/", maxsplit=1)[1]
             self.apps = {name: other for name, other in self.apps.items() if other != app_id}
             self.subscriptions = [s for s in self.subscriptions if s[0] != app_id]
-            return {}
-        if method == "GET" and "/subscriptions" in path:
-            app_id = path.split("applicationIds=")[1].split("&", maxsplit=1)[0]
-            return {"data": [s for s in self.subscriptions if s[0] == app_id]}
-        if method == "POST" and path.endswith("/subscriptions"):
-            assert body is not None
-            self.subscriptions.append((body["applicationId"], body["planId"], path))
             return {}
         raise AssertionError((method, path))
 
@@ -367,6 +375,9 @@ def test_every_consumer_is_subscribed(monkeypatch: pytest.MonkeyPatch) -> None:
     assert set(gs.CONSUMER_CLIENT_IDS) == {"demo-client", "uc3-camel"}
     assert set(fake.apps) == {"demo-client", "uc3-camel"}
     assert len(fake.subscriptions) == 2 * len(gs.VERSIONS)
+    delete = fake.calls.index(("DELETE", f"{gs.MGMT_V1}/applications/a1"))
+    last_post = max(i for i, (m, path) in enumerate(fake.calls) if m == "POST" and path.endswith("/subscriptions"))
+    assert delete > last_post
 
 
 def test_renamed_applications_are_removed() -> None:
@@ -383,3 +394,4 @@ def test_no_renamed_application_deletes_nothing() -> None:
     fake.apps = {"demo-client": "a1", "uc3-camel": "a2"}
     gs.remove_renamed_applications(fake, gs.CONSUMER_CLIENT_IDS)
     assert set(fake.apps) == {"demo-client", "uc3-camel"}
+    assert not [method for method, _ in fake.calls if method == "DELETE"]

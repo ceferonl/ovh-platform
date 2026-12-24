@@ -35,10 +35,11 @@ just beelink-run demo-record-viewer
 Het recept maakt de gebruiker zonder rol en zonder beheerrechten.
 Het schrijft login en wachtwoord naar `~/.config/platform/demo-viewer.secrets` met mode 600.
 De keys heten `VIEWER_LOGIN_NAME` en `VIEWER_PASSWORD`.
-Een bestaande gebruiker blijft bestaan.
+Een bestaande gebruiker `demo-viewer` blijft bestaan.
 Noemt het bestand nog een oude naam met een voorvoegsel, dan vervangt het recept die kijkgebruiker en schrijft het bestand opnieuw.
 Het recept schrijft het bestand opnieuw als het ontbreekt, als een key leeg is of als de mode niet 600 is.
 Het zet dan ook een nieuw wachtwoord.
+Wijst het recept het bestand zo af, dan blijft een oude kijkgebruiker in Zitadel staan en verwijder je die in de console onder *Users*.
 
 Zet zo een nieuw wachtwoord voor de kijkgebruiker.
 

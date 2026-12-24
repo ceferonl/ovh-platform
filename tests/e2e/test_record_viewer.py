@@ -234,6 +234,7 @@ def test_file_of_another_login_is_rewritten(tmp_path: Path) -> None:
     run(fake, secrets_file)
     assert f"/v2/users/{USER_ID}/password" in fake.paths
     assert "kept-value" not in secrets_file.read_text()
+    assert not [method for method, _, _ in fake.calls if method == "DELETE"]
 
 
 def test_foreign_login_is_never_deleted(tmp_path: Path) -> None:
