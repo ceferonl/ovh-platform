@@ -878,6 +878,48 @@ spike-registry-down:
 	{{_spike_cube_docker}}; f={{quote(spike_registry_secrets)}}; if [ -f "$f" ]; then cd spikes/schema-registry && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_registry_secrets)}}
 
+# ─── Spike Stackable (#176, separate kind cluster) ───────────────────────────
+
+# Secret file of the spike, for the pods of the spike only.
+spike_stackable_secrets := home_directory() / ".config" / "srdp-hhs" / "stackable-spike.secrets"
+
+# Kubeconfig of the spike cluster. Mode 600, removed by spike-stackable-down.
+spike_stackable_kubeconfig := home_directory() / ".config" / "srdp-hhs" / "stackable-spike.kubeconfig"
+
+# Stackable Data Platform release (latest on https://docs.stackable.tech/home/stable/release-notes/, fetched 2026-12-24). It supports Kubernetes 1.33 to 1.37.
+spike_stackable_release := "26.11.0"
+
+# kind node image with Kubernetes 1.36, from the release notes of kind v0.33.0 (fetched 2026-12-24).
+spike_stackable_kind_image := "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-stackable-secret:
+	f={{quote(spike_stackable_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'STACKABLE_SPIKE_PG_PASSWORD=%s\nSTACKABLE_SPIKE_LAKEKEEPER_PG_PASSWORD=%s\nSTACKABLE_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > "$f"); fi
+
+# Run the Stackable spike on its own kind cluster. The steps run in the given order: up, chain, failover, trino, memory.
+spike-stackable-run *steps='up chain failover trino memory': _spike-stackable-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false
+	{{_spike_trino_ovh_env}}
+	set -a; . {{quote(spike_stackable_secrets)}}; set +a
+	export STACKABLE_SPIKE_KUBECONFIG={{quote(spike_stackable_kubeconfig)}} STACKABLE_SPIKE_RELEASE={{quote(spike_stackable_release)}} STACKABLE_SPIKE_KIND_IMAGE={{quote(spike_stackable_kind_image)}} STACKABLE_SPIKE_SECRETS={{quote(spike_stackable_secrets)}}
+	mkdir -p .data/stackable-spike
+	bash spikes/stackable/spike.sh {{steps}}
+
+# Delete the spike cluster, its images and archives, empty stackable-spike/ in the bucket, then remove the secret file and kubeconfig.
+spike-stackable-down:
+	#!/usr/bin/env bash
+	set -uo pipefail
+	{{_spike_cube_docker}}
+	{{_spike_trino_ovh_env}}
+	STACKABLE_SPIKE_KUBECONFIG={{quote(spike_stackable_kubeconfig)}} bash spikes/stackable/spike.sh down
+	rc=0
+	uv run --no-project --python=3.13 --with=boto3==1.44.21 python spikes/stackable/clean.py || rc=$?
+	rm -f {{quote(spike_stackable_secrets)}} {{quote(spike_stackable_kubeconfig)}}
+	exit "$rc"
+
 # ─── Spike storage access (#164, separate Compose project) ───────────────────
 
 # Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
@@ -2585,12 +2627,12 @@ padc-down env:
 	just _padc-destroy "$env"
 
 # Owner recipe of padc-down: destroy pad-c/envs/<env>.
-# TODO(#237): run tofu destroy through Atlantis.
+# TODO(#337): run tofu destroy through Atlantis.
 _padc-destroy env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	{{_padc_prelude}}
-	echo "tofu destroy of $env comes with #237. The cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
+	echo "tofu destroy of $env comes with #337. The cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
 	exit 1
 
 # Provision the OVHcloud cluster with OpenTofu

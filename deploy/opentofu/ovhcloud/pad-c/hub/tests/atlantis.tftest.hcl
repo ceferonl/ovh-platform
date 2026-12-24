@@ -306,6 +306,84 @@ run "atlantis_records_in_env_zones" {
   }
 }
 
+run "atlantis_records_target_own_vm" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  override_resource {
+    target = ovh_cloud_instance.atlantis["nonprod"]
+    values = {
+      current_state = {
+        flavor          = { disk = 25, ephemeral = 0, id = "mock-flavor", name = "d2-2", ram = 2048, swap = 0, vcpus = 1 }
+        group           = null
+        host_id         = "mock-host"
+        image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
+        location        = { availability_zone = null, region = "GRA11" }
+        locked          = false
+        name            = "srdp-hhs-atlantis-nonprod"
+        power_state     = "running"
+        project_id      = "mock-hub-project"
+        security_groups = []
+        shares          = []
+        ssh_key_name    = "srdp-hhs-hub-operator"
+        user_id         = "mock-user"
+        volumes         = []
+        networks = [{
+          addresses = [
+            { ip = "198.51.100.21", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 4 },
+            { ip = "2001:db8::21", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 6 },
+          ]
+          gateway_id = null
+          id         = "mock-port"
+          subnet_id  = null
+        }]
+      }
+    }
+  }
+
+  override_resource {
+    target = ovh_cloud_instance.atlantis["prod"]
+    values = {
+      current_state = {
+        flavor          = { disk = 25, ephemeral = 0, id = "mock-flavor", name = "d2-2", ram = 2048, swap = 0, vcpus = 1 }
+        group           = null
+        host_id         = "mock-host"
+        image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
+        location        = { availability_zone = null, region = "GRA11" }
+        locked          = false
+        name            = "srdp-hhs-atlantis-prod"
+        power_state     = "running"
+        project_id      = "mock-hub-project"
+        security_groups = []
+        shares          = []
+        ssh_key_name    = "srdp-hhs-hub-operator"
+        user_id         = "mock-user"
+        volumes         = []
+        networks = [{
+          addresses = [
+            { ip = "198.51.100.22", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 4 },
+            { ip = "2001:db8::22", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 6 },
+          ]
+          gateway_id = null
+          id         = "mock-port"
+          subnet_id  = null
+        }]
+      }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      ovh_domain_zone_record.atlantis["nonprod"].target == "198.51.100.21",
+      ovh_domain_zone_record.atlantis["prod"].target == "198.51.100.22",
+    ])
+    error_message = "Each Atlantis record must target the public IPv4 of its own VM."
+  }
+}
+
 run "atlantis_dns_key_scoped" {
   command = plan
 
@@ -659,6 +737,11 @@ run "atlantis_env_files_per_server" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
@@ -968,6 +1051,11 @@ run "atlantis_env_cleans_upload_dir" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
@@ -1082,6 +1170,11 @@ run "atlantis_upload_dirs_private" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
@@ -1144,5 +1237,127 @@ run "atlantis_secrets_only_for_atlantis" {
       !strcontains(l, "/etc/atlantis") && !strcontains(l, "/var/lib/atlantis")
     ])
     error_message = "The padc setup and the env install must not touch the files of atlantis."
+  }
+}
+
+run "atlantis_only_listed_servers" {
+  command = plan
+  variables {
+    atlantis_enabled = true
+    atlantis_servers = ["nonprod"]
+    github_apps      = { nonprod = { app_id = 1, installation_id = 2 } }
+  }
+  assert {
+    condition = alltrue([
+      toset(keys(ovh_cloud_instance.atlantis)) == toset(["nonprod"]),
+      toset(keys(ovh_me_api_oauth2_client.atlantis_dns)) == toset(["nonprod"]),
+      toset(keys(ovh_domain_zone_record.atlantis)) == toset(["nonprod"]),
+    ])
+    error_message = "Only the servers in atlantis_servers may be built."
+  }
+}
+
+run "atlantis_env_pairs_known_envs" {
+  command = plan
+  variables {
+    atlantis_enabled = true
+    atlantis_servers = ["nonprod"]
+    github_apps      = { nonprod = { app_id = 1, installation_id = 2 } }
+    environments     = { dev = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true } }
+  }
+  assert {
+    condition     = toset(keys(terraform_data.atlantis_env)) == toset(["nonprod/dev"])
+    error_message = "Atlantis may upload the secrets of an environment only when the hub knows that environment."
+  }
+}
+
+run "atlantis_rejects_unknown_server" {
+  command = plan
+  variables { atlantis_servers = ["stage"] }
+  expect_failures = [var.atlantis_servers]
+}
+
+run "atlantis_rejects_wide_cidr" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["10.0.0.0/8"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
+}
+
+run "atlantis_rejects_slash_19" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["140.82.0.0/19"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
+}
+
+run "atlantis_accepts_slash_20" {
+  command = plan
+
+  variables {
+    atlantis_enabled  = true
+    github_hook_cidrs = ["140.82.112.0/20", "192.30.252.0/22"]
+  }
+
+  assert {
+    condition     = length(ovh_cloud_instance.atlantis) == 2
+    error_message = "A /20 range from gh api meta must pass."
+  }
+}
+
+run "atlantis_vm_follows_cloud_init" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["nonprod", "prod"] : terraform_data.atlantis_cloud_init[k].input == sha256(base64decode(ovh_cloud_instance.atlantis[k].user_data))
+    ])
+    error_message = "The replace trigger of each VM must hold the hash of its cloud-init."
+  }
+}
+
+run "atlantis_proxy_hardened" {
+  command = plan
+  assert {
+    condition = alltrue([
+      for k in keys(local.atlantis_servers) : alltrue([
+        yamldecode(local.atlantis_traefik_static[k]).global.checkNewVersion == false,
+        yamldecode(local.atlantis_traefik_static[k]).global.sendAnonymousUsage == false,
+        one(values(yamldecode(local.atlantis_traefik_routes[k]).http.routers)).tls.certResolver == "le",
+        contains(keys(yamldecode(local.atlantis_traefik_static[k]).certificatesResolvers), "le"),
+      ])
+    ])
+    error_message = "Traefik must not phone home, and the webhook router must use the resolver le."
+  }
+  assert {
+    condition = alltrue([
+      for f in yamldecode(local.atlantis_cloud_init).write_files :
+      strcontains(f.content, "ProtectSystem=full\n") && strcontains(f.content, "PrivateTmp=true\n")
+      if f.path == "/etc/systemd/system/traefik.service"
+    ])
+    error_message = "The Traefik unit must set ProtectSystem=full and PrivateTmp=true."
+  }
+  assert {
+    condition     = length([for f in yamldecode(local.atlantis_cloud_init).write_files : f if f.path == "/etc/systemd/system/traefik.service"]) == 1
+    error_message = "The cloud-init must write exactly one Traefik unit."
+  }
+}
+
+run "atlantis_files_checks_services" {
+  command = plan
+  variables { atlantis_enabled = true }
+  assert {
+    condition     = alltrue([for k in ["nonprod", "prod"] : local.atlantis_files_commands[k][length(local.atlantis_files_commands[k]) - 1] == "sleep 5 && sudo systemctl is-active traefik atlantis"])
+    error_message = "The provisioner must fail when traefik or atlantis does not run after the restart."
   }
 }

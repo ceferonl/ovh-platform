@@ -1,0 +1,66 @@
+# Spike #176: Stackable Trino with the Iceberg connector on the Lakekeeper REST catalog.
+# Fields follow https://docs.stackable.tech/home/stable/trino/usage-guide/catalogs/iceberg/ (release 26.11).
+# Release 26.11 supports Trino 483, 481 (deprecated) and 477 (LTS), so the pin is 483.
+# The Secret spike-s3-class (keys accessKey and secretKey) feeds the SecretClass spike-s3.
+apiVersion: secrets.stackable.tech/v1alpha1
+kind: SecretClass
+metadata:
+  name: spike-s3
+spec:
+  backend:
+    k8sSearch:
+      searchNamespace:
+        pod: {}
+---
+apiVersion: trino.stackable.tech/v1alpha1
+kind: TrinoCluster
+metadata:
+  name: spike-trino
+spec:
+  image:
+    productVersion: "483"
+  clusterConfig:
+    catalogLabelSelector:
+      matchLabels:
+        trino: spike-trino
+    tls:
+      serverSecretClass: null
+      internalSecretClass: null
+  coordinators:
+    roleGroups:
+      default:
+        replicas: 1
+  workers:
+    roleGroups:
+      default:
+        replicas: 1
+---
+apiVersion: trino.stackable.tech/v1alpha2
+kind: TrinoCatalog
+metadata:
+  name: iceberg
+  labels:
+    trino: spike-trino
+spec:
+  connector:
+    iceberg:
+      catalog:
+        rest:
+          hostname: lakekeeper.stackable-spike.svc
+          port: 8181
+          path: /catalog
+      s3:
+        inline:
+          host: ${TRINO_SPIKE_S3_HOST}
+          accessStyle: VirtualHosted
+          region:
+            name: ${TRINO_SPIKE_S3_REGION}
+          tls:
+            verification:
+              server:
+                caCert:
+                  webPki: {}
+          credentials:
+            secretClass: spike-s3
+  configOverrides:
+    iceberg.rest-catalog.warehouse: stackable-spike

@@ -64,13 +64,24 @@ A restart or a package upgrade of nftables does not delete the tables of `tailsc
 
 ## Change the operator IP or the GitHub hook ranges
 
-The cloud-init of a VM does not change after the first boot.
-A new `operator_ssh_cidr` or `github_hook_cidrs` needs these steps, in this order.
+The cloud-init of an Atlantis VM holds `operator_ssh_cidr` and `github_hook_cidrs`.
+A change of either value replaces the Atlantis VM on the next apply.
+The new VM accepts SSH only from the new operator IP.
+The cloud-init of the Headscale VM does not change after the first boot.
+Do these steps in this order.
 
-1. Run `tofu apply` from the old IP.
+1. From the old IP, plan and apply the hub without the cloud-init hash of the Atlantis VM.
+   Run `just padc-hub-plan -exclude=ovh_iam_policy.dns -exclude=terraform_data.atlantis_cloud_init`, and then `just padc-hub-apply`.
+   The exclude also skips the Atlantis VM and its provisioners, because they depend on the hash.
    `terraform_data.headscale_files` loads the new rule on the Headscale VM.
-2. For each Atlantis VM, run `tofu apply -replace='ovh_cloud_instance.atlantis["<key>"]'`.
-3. If SSH already times out, use the rescue mode of OVHcloud.
+2. From the new IP, run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and then `just padc-hub-apply`.
+   This replaces the Atlantis VM and provisions it.
+3. Set `TF_VAR_atlantis_cidr` in `ovhcloud-dev.secrets` again.
+   Take the new address from `tofu output -json atlantis_public_ips` in `hub/`.
+   The section "Pad C: accounts per environment" in `docs/06-deployment.md` describes the key.
+4. Apply the dev allow-list with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
+   Then run the hub again, so that the VM gets the new `ovhcloud-dev.secrets`.
+5. If SSH already times out, use the rescue mode of OVHcloud.
    Reboot the instance in rescue mode in the OVHcloud Control Panel.
    Log in with the rescue credentials.
    Mount the system disk of the instance.

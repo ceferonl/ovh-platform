@@ -1,13 +1,24 @@
 # SPDX-License-Identifier: MPL-2.0
 
 variable "atlantis_enabled" {
-  description = "Build the two Atlantis servers, nonprod and prod. Off by default."
+  description = "Build the Atlantis servers in atlantis_servers. Off by default."
   type        = bool
   default     = false
 }
 
+variable "atlantis_servers" {
+  description = "Atlantis servers to build when atlantis_enabled is true."
+  type        = set(string)
+  default     = ["nonprod", "prod"]
+
+  validation {
+    condition     = alltrue([for s in var.atlantis_servers : contains(["nonprod", "prod"], s)])
+    error_message = "atlantis_servers may only contain nonprod and prod."
+  }
+}
+
 variable "github_hook_cidrs" {
-  description = "IPv4 ranges from which GitHub sends webhooks. Required when atlantis_enabled is true."
+  description = "IPv4 ranges from which GitHub sends webhooks, none wider than /20. Required when atlantis_enabled is true."
   type        = list(string)
   default     = []
 
@@ -17,8 +28,8 @@ variable "github_hook_cidrs" {
   }
 
   validation {
-    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c)) ? cidrnetmask(c) != "0.0.0.0" : true])
-    error_message = "github_hook_cidrs takes no open range such as 0.0.0.0/0."
+    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c)) ? tonumber(split("/", c)[1]) >= 20 : true])
+    error_message = "github_hook_cidrs takes no range wider than /20, such as 0.0.0.0/0 or 10.0.0.0/8."
   }
 }
 
@@ -61,7 +72,7 @@ locals {
   atlantis_app_key_files = {
     for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-atlantis-${k}.pem")
   }
-  atlantis_enabled_servers = var.atlantis_enabled ? local.atlantis_servers : {}
+  atlantis_enabled_servers = var.atlantis_enabled ? { for k, s in local.atlantis_servers : k => s if contains(var.atlantis_servers, k) } : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
 
   atlantis_repo = "github.com/ceferonl/srdp-hhs-demo"
@@ -248,7 +259,7 @@ locals {
       ],
       local.atlantis_padc_setup_commands[k],
       local.atlantis_install_commands,
-      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
+      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis", "sleep 5 && sudo systemctl is-active traefik atlantis"],
     )
   }
 
@@ -317,7 +328,7 @@ locals {
 
   atlantis_env_pairs = {
     for p in flatten([
-      for k, s in local.atlantis_enabled_servers : [for e in s.envs : { server = k, env = e }]
+      for k, s in local.atlantis_enabled_servers : [for e in s.envs : { server = k, env = e } if contains(keys(var.environments), e)]
     ]) : "${p.server}/${p.env}" => p
   }
 
@@ -368,6 +379,15 @@ resource "ovh_cloud_security_group" "atlantis" {
   )
 }
 
+# The provider ignores user_data here (see ignore_changes), so a new cloud-init never
+# reaches a running VM. The cloud-init holds the three pins and the nftables rules, and
+# both arrive only on a new VM. A new hash of the whole cloud-init replaces that VM.
+resource "terraform_data" "atlantis_cloud_init" {
+  for_each = local.atlantis_enabled_servers
+
+  input = sha256(local.atlantis_cloud_init)
+}
+
 resource "ovh_cloud_instance" "atlantis" {
   for_each = local.atlantis_enabled_servers
 
@@ -387,7 +407,8 @@ resource "ovh_cloud_instance" "atlantis" {
 
   # No prevent_destroy: the switch must be able to remove the VM.
   lifecycle {
-    ignore_changes = [user_data, image_id, ssh_key_name]
+    ignore_changes       = [user_data, image_id, ssh_key_name]
+    replace_triggered_by = [terraform_data.atlantis_cloud_init[each.key]]
 
     precondition {
       condition     = length(var.github_hook_cidrs) > 0
