@@ -15,6 +15,11 @@ De set dekt de keten van bron tot en met de API, de toegang, de certificaten en 
 Een tweede `azure-up` op dezelfde omgeving liet de infrastructuur ongewijzigd en werkte de chart bij als upgrade.
 Inloggen via Entra ID is niet getest, zie [Afwijkingen per koppeling](#afwijkingen-per-koppeling).
 Na de demo-video is de omgeving afgebroken.
+Alle 53 onderdelen van OpenTofu zijn weg en de resourcegroep is leeg.
+De Key Vault blijft als verwijderd item bewaard tot zijn einddatum.
+De demo-video staat buiten git.
+
+![Beelden uit het begin, het midden en het einde van de demo-video](2026-12-24-testrun-azure-lakehouse/demo-video.jpg)
 
 ## Afwijkingen per onderdeel
 
