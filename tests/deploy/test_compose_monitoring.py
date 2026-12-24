@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check the monitoring Compose profile: Prometheus, Loki, Alloy, Grafana and the two exporters."""
+"""Check the monitoring Compose profile: Prometheus, Loki, Alloy, Grafana, the socket proxy and the two exporters."""
 
 import json
 import re
@@ -14,7 +14,7 @@ from tests.deploy.test_compose_login import DOMAIN, REPO_ROOT, routing
 from srdp.setup.local_secrets import TRAEFIK_ROUTES, compose_gated_hosts
 
 PROFILE = "monitoring"
-MONITORING_SERVICES = ("prometheus", "loki", "alloy", "grafana", "node-exporter", "postgres-exporter")
+MONITORING_SERVICES = ("prometheus", "loki", "alloy", "grafana", "node-exporter", "postgres-exporter", "socket-proxy")
 BASE_FILES = (COMPOSE_FILE, DEV_OVERRIDE_FILE)
 CONFIG_DIR = REPO_ROOT / "config"
 PROMETHEUS_CONFIG = CONFIG_DIR / "prometheus" / "prometheus.yml"
@@ -136,6 +136,7 @@ def test_monitoring_has_memory_limits() -> None:
         "grafana": "384m",
         "node-exporter": "64m",
         "postgres-exporter": "64m",
+        "socket-proxy": "64m",
     }
 
 
@@ -243,12 +244,34 @@ def test_alloy_redact_pattern(line: str, expected: str) -> None:
 
 
 @needs_docker
-def test_alloy_socket_is_read_only(services: dict[str, Any]) -> None:
-    """Alloy mounts the container socket read-only, from SRDP_CONTAINER_SOCKET."""
+def test_only_proxy_mounts_the_socket(services: dict[str, Any]) -> None:
+    """Only the socket proxy mounts the container socket, read-only, from SRDP_CONTAINER_SOCKET."""
     raw = "${SRDP_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"
-    assert raw in base_services()["alloy"]["volumes"]
-    mount = bind_mounts(services["alloy"])[SOCKET]
-    assert (mount["source"], mount.get("read_only")) == (SOCKET, True)
+    assert raw in base_services()["socket-proxy"]["volumes"]
+    holders = {
+        name
+        for name, service in services.items()
+        for target, mount in bind_mounts(service).items()
+        if SOCKET in (target, mount["source"])
+    }
+    assert holders == {"socket-proxy"}
+    assert bind_mounts(services["socket-proxy"])[SOCKET].get("read_only") is True
+
+
+@needs_docker
+def test_socket_proxy_is_hardened(services: dict[str, Any]) -> None:
+    """The proxy drops all capabilities, is read-only and runs as a non-root user with group 0."""
+    proxy = services["socket-proxy"]
+    assert proxy["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in proxy["security_opt"]
+    assert proxy["read_only"] is True
+    assert proxy["user"] == "65532:0"
+
+
+def test_alloy_reads_through_the_proxy() -> None:
+    """Both Docker components of Alloy use the socket proxy."""
+    config = ALLOY_CONFIG.read_text()
+    assert re.findall(r'\bhost\s*=\s*"([^"]+)"', config) == ["tcp://socket-proxy:2375"] * 2
 
 
 @needs_docker
@@ -354,6 +377,7 @@ def test_monitoring_networks(services: dict[str, Any]) -> None:
         "grafana": {"app", "monitoring"},
         "node-exporter": {"monitoring"},
         "postgres-exporter": {"monitoring", "db"},
+        "socket-proxy": {"monitoring"},
     }
 
 
