@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import traceback
+import zlib
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -15,6 +16,7 @@ from pathlib import Path
 from types import ModuleType
 
 import httpx
+import polars as pl
 import pytest
 from faker.providers.person.nl_NL import Provider as DutchPerson
 
@@ -37,6 +39,7 @@ def load(name: str) -> ModuleType:
 treatment = load("ps_treatment")
 bao = load("ps_bao")
 source = load("ps_source")
+scan = load("ps_scan")
 
 MUTATED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 EMPLOYEE = {
@@ -599,3 +602,116 @@ def test_secret_values_cover_both_builds() -> None:
     first = built.absences.row(0, named=True)
     assert values.absences[first["verzuim_id"]] == (first["startdatum"], first["einddatum"])
     assert all(re.fullmatch(r"\d+\.37", salary) for salary in values.salaries)
+
+
+SECRETS = source.SecretValues(
+    names=frozenset({"Vexobadolu"}),
+    reasons=frozenset({"Rezqomifa"}),
+    bsns=frozenset({"012345678", "12345678"}),
+    employee_ids=frozenset({"100042", "100043"}),
+    salaries=frozenset({"3456.37"}),
+    absences={},
+)
+ALL_KINDS = {"naam": 1, "reden": 1, "bsn": 1, "persnr": 1, "salaris": 1}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "100042-1", "nummer 100042.", "100042,100043", '"100042"', "x100042y", "12345678", "012345678",
+        "VEXOBADOLU", "de vexobadolu's", "rezqomifa", "3456.37", "3456,37", "3456.370000000",
+    ],
+)  # fmt: skip
+def test_scan_finds_a_leak(text: str) -> None:
+    assert scan.find_values(text, SECRETS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "12:00:01.100042", "100042.5", "2100042", "1000421", "3456.00", "13456.37", "3456.371",
+        "persnr_" + "100042" + "a" * 26, "hmac-sha256:ab100042cd", "bf338ab9-5755-4c18-8d87-fc100042b69b",
+    ],
+)  # fmt: skip
+def test_scan_ignores_noise(text: str) -> None:
+    assert scan.find_values(text, SECRETS) == {}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        memoryview(b"Vexobadolu"),
+        b"Vexobadolu",
+        ["Vexobadolu"],
+        {"a": "Vexobadolu"},
+        {"Vexobadolu": None},
+        [{"a": (memoryview(b"Vexobadolu"),)}],
+    ],
+)
+def test_binary_and_nested_values_are_read(value: object) -> None:
+    """DuckLake keeps small tables as BYTEA in the catalog."""
+    assert scan.find_values(scan.to_text(value), SECRETS) == {"naam": 1}
+
+
+def test_frame_values_are_read() -> None:
+    """Every column counts, also binary, decimal, nested and the column names."""
+    frame = pl.DataFrame(
+        {
+            "raw": [b"Vexobadolu"],
+            "salary": [Decimal("3456.370000000")],
+            "nested": [{"bsn": "012345678", "ids": ["100042"]}],
+            "Rezqomifa": [date(2026, 3, 2)],
+        }
+    )
+    assert scan.find_values(scan.frame_text(frame), SECRETS) == ALL_KINDS
+
+
+def test_truncated_pseudonym_is_not_removed() -> None:
+    assert scan.find_values("persnr_100042", SECRETS) == {"persnr": 1}
+
+
+def test_distinct_values_are_counted() -> None:
+    """Other spellings of one value count once, and two personnel numbers count twice."""
+    text = "Vexobadolu VEXOBADOLU 012345678 12345678 3456.37 3456,37 100042 100042 100043"
+    assert scan.find_values(text, SECRETS) == {"naam": 1, "bsn": 1, "persnr": 2, "salaris": 1}
+
+
+def test_decode_state_reads_dlt() -> None:
+    state = json.dumps({"last_value": "Vexobadolu"})
+    packed = base64.b64encode(zlib.compress(state.encode())).decode()
+    assert scan.decode_state(packed) == state
+
+
+@pytest.mark.parametrize("text", ["", "100041.", "12:00:01.", "persnr_" + "a" * 32])
+def test_planted_values_are_found(text: str) -> None:
+    """All five kinds are found, whatever the text ends with."""
+    planted = scan.plant(text, SECRETS)
+    assert planted.startswith(text)
+    assert scan.find_values(planted, SECRETS) == ALL_KINDS
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "real_end", "expected"),
+    [
+        (date(2026, 3, 2), date(2026, 4, 1), date(2026, 3, 13), 1),
+        (date(2026, 4, 1), date(2026, 3, 13), date(2026, 3, 13), 1),
+        (date(2026, 3, 2), date(2026, 3, 13), date(2026, 3, 13), 1),
+        (date(2026, 4, 1), date(2026, 4, 2), date(2026, 3, 13), 0),
+        (date(2026, 4, 1), None, None, 0),
+    ],
+)
+def test_one_equal_date_is_a_leak(start: date, end: date | None, real_end: date | None, expected: int) -> None:
+    """A row counts once, and two empty end dates are not equal."""
+    real = {"V-1": (date(2026, 3, 2), real_end)}
+    assert scan.count_real_dates([("V-1", start, end)], real) == expected
+
+
+def test_unknown_absence_row_stops() -> None:
+    with pytest.raises(KeyError):
+        scan.count_real_dates([("V-2", date(2026, 3, 2), None)], {})
+
+
+def test_result_holds_no_value() -> None:
+    result = str(scan.find_values(scan.plant("", SECRETS), SECRETS)).casefold()
+    values = (SECRETS.names, SECRETS.reasons, SECRETS.bsns, SECRETS.employee_ids, SECRETS.salaries)
+    assert not [value for kind in values for value in kind if value.casefold() in result]
