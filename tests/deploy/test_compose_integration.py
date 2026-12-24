@@ -373,7 +373,7 @@ def run_connect_config(
 ) -> subprocess.CompletedProcess[str]:
     """Run one function of connect-config.sh with only the given environment, and write the keystore to a test path."""
     script = 'source "$1"; kafka_keystore=$3; "$2"'
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603  # fixed command, no user input
         ["/usr/bin/env", "bash", "-c", script, "bash", KAFKA_CONNECT / "connect-config.sh", function, keystore],
         capture_output=True,
         text=True,
