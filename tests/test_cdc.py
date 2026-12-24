@@ -1,13 +1,27 @@
 # SPDX-License-Identifier: MPL-2.0
 import json
+import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import dagster as dg
 import polars as pl
 import pytest
+from tests.lake_connection import connect_lake
 
-from srdp.cdc import KafkaChangeReader, current_state, parse_change
+from srdp.cdc import (
+    CdcSettings,
+    CdcSource,
+    KafkaChangeReader,
+    current_state,
+    kafka_consumer,
+    make_cdc_assets,
+    parse_change,
+)
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
+from srdp.io.ducklake import ducklake_catalog_from_env
+from srdp.io.io_manager import lake_io_manager
 
 FIXTURES = Path(__file__).parent / "projects" / "hr" / "etl" / "fixtures" / "debezium"
 
@@ -155,3 +169,60 @@ def test_reader_refuses_a_missing_topic(fake_consumer):
     """A topic that the broker does not know raises LookupError."""
     with pytest.raises(LookupError, match=r"hr-cdc\.public\.employee"):
         list(KafkaChangeReader(fake_consumer({})).read("hr-cdc.public.employee", {}))
+
+
+def _course_source() -> CdcSource:
+    return CdcSource(
+        topic_prefix="edu.public",
+        consumer_group="edu",
+        pipeline_name="edu_cdc",
+        table_prefix="edu_cdc",
+        keys={"course": "course_id"},
+    )
+
+
+def test_cdc_assets_follow_source(ducklake_settings, fake_consumer):
+    """The keys, the group and the op names come from the source description."""
+    source = _course_source()
+
+    assets = make_cdc_assets(source, lambda: fake_consumer({}), ducklake_catalog_from_env())
+
+    keys = {key for asset in assets for key in asset.keys}
+    assert keys == {dg.AssetKey(["bronze", "edu_cdc_course"]), dg.AssetKey(["silver", "edu_cdc_course"])}
+    assert {group for asset in assets for group in asset.group_names_by_key.values()} == {"edu_cdc"}
+    assert [asset.op.name for asset in assets] == ["edu_cdc_bronze", "silver__edu_cdc_course"]
+    assert source.topic_name("course") == "edu.public.course"
+
+
+def test_run_reads_the_topics_of_the_source(ducklake_settings, fake_consumer, monkeypatch, tmp_path):
+    """A run reads the topic, key column and pipeline name of the source description."""
+    monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))
+    columns = [{"field": "course_id"}, {"field": "title"}]
+    event = {
+        "schema": {"fields": [{"field": "after", "fields": columns}]},
+        "payload": {"op": "c", "after": {"course_id": "c1", "title": "Algebra"}, "source": {"lsn": 1, "ts_ms": 1000}},
+    }
+    topics = {"edu.public.course": [(uuid.uuid4().bytes, json.dumps(event).encode())]}
+    assets = make_cdc_assets(_course_source(), lambda: fake_consumer(topics), ducklake_catalog_from_env())
+
+    dg.materialize(
+        assets,
+        resources={"io_manager": lake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()},
+        raise_on_error=True,
+    )
+
+    with connect_lake(ducklake_settings) as conn:
+        rows = conn.execute("SELECT course_id, title, is_deleted FROM ducklake.silver.edu_cdc_course").fetchall()
+    assert rows == [("c1", "Algebra", False)]
+    assert (tmp_path / "dlt" / "pipelines" / "edu_cdc").is_dir()
+
+
+def test_consumer_joins_the_given_group(monkeypatch):
+    """The Kafka consumer signs in with the settings and joins the group of the caller."""
+    configs: list[dict[str, object]] = []
+    monkeypatch.setattr("srdp.cdc.Consumer", configs.append)
+    settings = CdcSettings(bootstrap_servers="127.0.0.1:1", username="reader", password="synthetic")  # noqa: S106 - synthetic test value
+
+    kafka_consumer(settings, "edu-bronze")
+
+    assert (configs[0]["group.id"], configs[0]["sasl.username"]) == ("edu-bronze", "reader")

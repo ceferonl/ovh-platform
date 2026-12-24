@@ -10,9 +10,10 @@ from decimal import Decimal
 import polars as pl
 from tests.fakes import FakeConsumer
 
+from etl.cdc import CDC_KEYS, HR_CDC
 from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA, SourceTables
 from seed.source import TABLES
-from srdp.cdc import CDC_KEYS, DATE_TYPE, DECIMAL_TYPE, EPOCH, ZONED_TIMESTAMP_TYPE, parse_change, topic_name
+from srdp.cdc import DATE_TYPE, DECIMAL_TYPE, EPOCH, ZONED_TIMESTAMP_TYPE, parse_change
 
 SNAPSHOT_TS_MS = 1_797_000_000_000
 LOAD_ID = "1000.1"
@@ -61,7 +62,7 @@ class EventLog:
 
     def __init__(self) -> None:
         """Start with an empty topic per table and no written rows."""
-        self.topics: dict[str, list[tuple[bytes, bytes]]] = {topic_name(table): [] for table in TABLES}
+        self.topics: dict[str, list[tuple[bytes, bytes]]] = {HR_CDC.topic_name(table): [] for table in TABLES}
         self._rows: dict[str, dict[str, dict[str, object]]] = {table: {} for table in TABLES}
         self._lsn = 0
 
@@ -95,7 +96,7 @@ class EventLog:
                 "_dlt_load_id": LOAD_ID,
                 "_dlt_id": f"{table}-{offset}",
             }
-            for offset, (_, value) in enumerate(self.topics[topic_name(table)])
+            for offset, (_, value) in enumerate(self.topics[HR_CDC.topic_name(table)])
         ]
         return pl.DataFrame(rows, infer_schema_length=None)
 
@@ -121,4 +122,4 @@ class EventLog:
             "payload": {"op": op, "before": before, "after": after, "source": {"lsn": self._lsn, "ts_ms": ts_ms}},
         }
         message_key = {"payload": {CDC_KEYS[table]: key}}
-        self.topics[topic_name(table)].append((json.dumps(message_key).encode(), json.dumps(envelope).encode()))
+        self.topics[HR_CDC.topic_name(table)].append((json.dumps(message_key).encode(), json.dumps(envelope).encode()))

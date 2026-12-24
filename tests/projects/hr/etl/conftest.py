@@ -90,7 +90,7 @@ def pad_d(ducklake_settings, monkeypatch):
     monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
     monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
     log = EventLog()
-    monkeypatch.setattr("srdp.cdc.kafka_consumer", lambda _settings: log.consumer())
+    monkeypatch.setattr("srdp.cdc.kafka_consumer", lambda _settings, _group_id: log.consumer())
     defs = importlib.reload(importlib.import_module("etl.definitions")).defs
 
     def run() -> dg.ExecuteInProcessResult:

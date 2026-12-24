@@ -7,6 +7,7 @@ from functools import partial
 import dagster as dg
 from openlineage.client import OpenLineageClient
 
+from etl.cdc import HR_CDC, cdc_settings
 from etl.cdc_silver import CDC_SILVER_ASSETS, LINKED_ENTITY, UNLINKED_TABLE
 from etl.freshness import FRESHNESS_CHECKS, hr_freshness_sensor
 from etl.gold import make_gold_assets
@@ -51,7 +52,7 @@ def _pad_a_assets(catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
 def _pad_d_assets(cdc: CdcSettings, catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
     """Build the assets of pad D from the CDC topics up to gold."""
     return [
-        *make_cdc_assets(partial(kafka_consumer, cdc), catalog),
+        *make_cdc_assets(HR_CDC, partial(kafka_consumer, cdc, HR_CDC.consumer_group), catalog),
         *CDC_SILVER_ASSETS,
         *make_quarantine_assets([rejected_table("employment"), UNLINKED_TABLE]),
         *make_gold_assets(LINKED_ENTITY),
@@ -67,7 +68,7 @@ def _build_definitions() -> dg.Definitions:
     gold_events = GoldEventSettings() if os.environ.get("GOLD_EVENTS_BOOTSTRAP_SERVERS") else None
     ods = OdsSettings()
     if os.environ.get("HR_CDC_BOOTSTRAP_SERVERS"):
-        route = _pad_d_assets(CdcSettings(), catalog)
+        route = _pad_d_assets(cdc_settings(), catalog)
     else:
         route = _pad_a_assets(catalog)
     uc3 = bool(os.environ.get("UC3_EVENTS_BOOTSTRAP_SERVERS"))

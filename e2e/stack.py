@@ -67,12 +67,13 @@ runpy.run_module("seed", run_name="__main__")
 
 CDC_OFFSETS_SCRIPT = """
 from confluent_kafka import TopicPartition
-from srdp.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
-consumer = kafka_consumer(CdcSettings())
+from etl.cdc import HR_CDC, cdc_settings
+from srdp.cdc import BROKER_TIMEOUT_SECONDS, kafka_consumer
+consumer = kafka_consumer(cdc_settings(), HR_CDC.consumer_group)
 try:
     total = 0
-    for table in TABLES:
-        topic = topic_name(table)
+    for table in HR_CDC.keys:
+        topic = HR_CDC.topic_name(table)
         metadata = consumer.list_topics(topic, BROKER_TIMEOUT_SECONDS)
         for partition in metadata.topics[topic].partitions:
             _, high = consumer.get_watermark_offsets(

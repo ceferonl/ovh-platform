@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Debezium change events of the HR source: parsing, reading from Kafka, bronze and silver assets."""
+"""Debezium change events of a source database: parsing, reading from Kafka, bronze and silver assets."""
 
 import base64
 import time
@@ -16,20 +16,14 @@ from confluent_kafka.admin import ClusterMetadata
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from seed.lakehouse import CDC_PIPELINE_NAME
-from seed.source import TABLES
 from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY
 from srdp.io.lake import LakeCatalog
 from srdp.io.lake_dlt import dlt_destination
 from srdp.layers import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
 
-CDC_GROUP = "hr_cdc"
-TOPIC_PREFIX = "hr-cdc.public"
-CONSUMER_GROUP = "hr-cdc-bronze"
 BROKER_TIMEOUT_SECONDS = 10.0
 IDLE_TIMEOUT_SECONDS = 30.0
 POLL_SECONDS = 1.0
-CDC_KEYS = {"organisation_unit": "org_unit_id", "employee": "employee_id", "contract": "contract_id"}
 OP_COLUMN = "_cdc_op"
 LSN_COLUMN = "_cdc_lsn"
 TS_COLUMN = "_cdc_ts_ms"
@@ -170,10 +164,36 @@ def current_state(changes: pl.DataFrame, key: str) -> pl.DataFrame:
     return last.join(values, on=key, how="left").select(*source_columns, DELETED_COLUMN, DELETED_AT_COLUMN).sort(key)
 
 
-class CdcSettings(BaseSettings):
-    """Where the Kafka broker is and how the CDC reader signs in, read from ``HR_CDC_*`` variables."""
+class CdcSource(BaseModel):
+    """Names of the CDC topics, tables and dlt pipeline of one source database."""
 
-    model_config = SettingsConfigDict(env_prefix="HR_CDC_", extra="ignore", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True)
+
+    topic_prefix: str
+    consumer_group: str
+    pipeline_name: str
+    table_prefix: str
+    """Prefix of the bronze and silver tables, also the asset group and the start of the bronze op name."""
+    keys: dict[str, str]
+    """Key column per source table, in load order."""
+
+    def topic_name(self, table: str) -> str:
+        """Return the Debezium topic of a source table."""
+        return f"{self.topic_prefix}.{table}"
+
+    def bronze_key(self, table: str) -> dg.AssetKey:
+        """Return the key of the bronze table with the changes of one source table."""
+        return dg.AssetKey([BRONZE_SCHEMA, f"{self.table_prefix}_{table}"])
+
+
+class CdcSettings(BaseSettings):
+    """Where the Kafka broker is and how the CDC reader signs in.
+
+    The class has no variable prefix of its own. The caller gives it as ``_env_prefix``,
+    because without a prefix the settings read bare variables such as ``USERNAME``.
+    """
+
+    model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
 
     bootstrap_servers: str
     username: str
@@ -213,19 +233,15 @@ class ChangeConsumer(Protocol):
         ...
 
 
-def topic_name(table: str) -> str:
-    """Return the Debezium topic of a source table."""
-    return f"{TOPIC_PREFIX}.{table}"
-
-
-def kafka_consumer(settings: CdcSettings) -> Consumer:
+def kafka_consumer(settings: CdcSettings, group_id: str) -> Consumer:
     """Build a consumer that signs in with SASL/PLAIN and never commits offsets.
 
     Args:
         settings: Broker address and credentials of the CDC reader.
+        group_id: Consumer group that the consumer joins.
 
     Returns:
-        A confluent-kafka consumer in group ``CONSUMER_GROUP``.
+        A confluent-kafka consumer in group ``group_id``.
     """
     return Consumer(
         {
@@ -234,7 +250,7 @@ def kafka_consumer(settings: CdcSettings) -> Consumer:
             "sasl.mechanism": "PLAIN",
             "sasl.username": settings.username,
             "sasl.password": settings.password.get_secret_value(),
-            "group.id": CONSUMER_GROUP,
+            "group.id": group_id,
             "enable.auto.commit": False,
             "enable.auto.offset.store": False,
         }
@@ -310,89 +326,88 @@ class KafkaChangeReader:
                 pending.pop(partition, None)
 
 
-def _change_resource(reader: KafkaChangeReader, table: str):  # noqa: ANN202 - dlt resources have no public type
+def _change_resource(source: CdcSource, reader: KafkaChangeReader, table: str):  # noqa: ANN202 - dlt resources have no public type
     """Build an append resource with the changes of one table after the offsets in its resource state."""
+    name = f"{source.table_prefix}_{table}"
 
-    @dlt.resource(name=f"hr_cdc_{table}", table_name=f"hr_cdc_{table}", write_disposition="append")
+    @dlt.resource(name=name, table_name=name, write_disposition="append")
     def changes() -> Iterator[dict[str, object]]:
         """Yield the parsed changes and keep the next offset per partition in the resource state."""
         offsets: dict[str, int] = dlt.current.resource_state().setdefault("offsets", {})
         start = {int(partition): offset for partition, offset in offsets.items()}
         # dlt runs the resources round-robin and they share one consumer, so each topic
         # is read to its end before the first yield, and no assign interrupts another.
-        raws = list(reader.read(topic_name(table), start))
+        raws = list(reader.read(source.topic_name(table), start))
         for raw in raws:
             offsets[str(raw.partition)] = raw.offset + 1
-        yield from (parse_change(raw.value, CDC_KEYS[table], raw.partition, raw.offset) for raw in raws)
+        yield from (parse_change(raw.value, source.keys[table], raw.partition, raw.offset) for raw in raws)
 
     return changes
 
 
-def cdc_bronze_key(table: str) -> dg.AssetKey:
-    """Return the key of the bronze table with the changes of one source table."""
-    return dg.AssetKey([BRONZE_SCHEMA, f"hr_cdc_{table}"])
-
-
-def _make_bronze(connect: Callable[[], ChangeConsumer], catalog: LakeCatalog) -> dg.AssetsDefinition:
+def _make_bronze(source: CdcSource, connect: Callable[[], ChangeConsumer], catalog: LakeCatalog) -> dg.AssetsDefinition:
     """Build the multi-asset that loads the changes of all CDC topics into bronze in one dlt run."""
     specs = [
-        dg.AssetSpec(key=cdc_bronze_key(table), group_name=CDC_GROUP, skippable=True).with_io_manager_key(
+        dg.AssetSpec(key=source.bronze_key(table), group_name=source.table_prefix, skippable=True).with_io_manager_key(
             BRONZE_IO_MANAGER_KEY
         )
-        for table in TABLES
+        for table in source.keys
     ]
 
-    @dg.multi_asset(name="hr_cdc_bronze", specs=specs)
-    def hr_cdc_bronze() -> Iterator[dg.MaterializeResult]:
+    @dg.multi_asset(name=f"{source.table_prefix}_bronze", specs=specs)
+    def bronze() -> Iterator[dg.MaterializeResult]:
         """Append the new changes and report each bronze table that exists as materialized."""
         target = dlt_destination(catalog)
         pipeline = dlt.pipeline(
-            pipeline_name=CDC_PIPELINE_NAME,
+            pipeline_name=source.pipeline_name,
             destination=target.destination,
             dataset_name=BRONZE_DATASET,
         )
         consumer = connect()
         try:
             reader = KafkaChangeReader(consumer)
-            resources = [_change_resource(reader, table) for table in TABLES]
+            resources = [_change_resource(source, reader, table) for table in source.keys]
             # dlt annotates table_format without None, although None is its default.
             load_info = pipeline.run(resources, table_format=target.table_format)  # ty: ignore[invalid-argument-type]
         finally:
             consumer.close()
         load_info.raise_on_failed_jobs()
         loaded = {table["name"] for table in pipeline.default_schema.data_tables()}
-        for table in TABLES:
-            if f"hr_cdc_{table}" in loaded:
+        for table in source.keys:
+            if f"{source.table_prefix}_{table}" in loaded:
                 yield dg.MaterializeResult(
-                    asset_key=cdc_bronze_key(table), metadata={"dlt_load_ids": ", ".join(load_info.loads_ids)}
+                    asset_key=source.bronze_key(table), metadata={"dlt_load_ids": ", ".join(load_info.loads_ids)}
                 )
 
-    return hr_cdc_bronze
+    return bronze
 
 
-def _make_silver(table: str) -> dg.AssetsDefinition:
+def _make_silver(source: CdcSource, table: str) -> dg.AssetsDefinition:
     """Build the asset with the current state of one source table."""
 
     @dg.asset(
-        key=[SILVER_SCHEMA, f"hr_cdc_{table}"],
-        group_name=CDC_GROUP,
-        ins={"changes": dg.AssetIn(key=cdc_bronze_key(table), input_manager_key=DUCKLAKE_IO_MANAGER_KEY)},
+        key=[SILVER_SCHEMA, f"{source.table_prefix}_{table}"],
+        group_name=source.table_prefix,
+        ins={"changes": dg.AssetIn(key=source.bronze_key(table), input_manager_key=DUCKLAKE_IO_MANAGER_KEY)},
     )
     def silver(changes: pl.LazyFrame) -> pl.DataFrame:
         """Derive the current state, with deleted rows flagged, from all bronze changes."""
-        return current_state(changes.collect(), CDC_KEYS[table])
+        return current_state(changes.collect(), source.keys[table])
 
     return silver
 
 
-def make_cdc_assets(connect: Callable[[], ChangeConsumer], catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
+def make_cdc_assets(
+    source: CdcSource, connect: Callable[[], ChangeConsumer], catalog: LakeCatalog
+) -> list[dg.AssetsDefinition]:
     """Build the CDC assets: one bronze multi-asset and one silver asset per source table.
 
     Args:
+        source: Names of the topics, tables and pipeline of the source database.
         connect: Builds a Kafka consumer; the bronze asset closes it after the run.
         catalog: Lake catalog that dlt writes into.
 
     Returns:
-        The bronze multi-asset ``hr_cdc_bronze`` and the assets ``silver.hr_cdc_<table>``, in group ``CDC_GROUP``.
+        The bronze multi-asset and the assets ``silver.<table_prefix>_<table>``, all in group ``table_prefix``.
     """
-    return [_make_bronze(connect, catalog), *(_make_silver(table) for table in TABLES)]
+    return [_make_bronze(source, connect, catalog), *(_make_silver(source, table) for table in source.keys)]
