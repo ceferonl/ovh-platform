@@ -6,6 +6,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 ALLOWED_ERRORS: tuple[str, ...] = ("current user cannot be dropped", 'role "postgres" already exists')
+# SQL for psql, which fills in the variables `new` and `old` from its -v options.
+UPDATE_DATA_PATH = "UPDATE public.ducklake_metadata SET value = :'new' WHERE key = 'data_path' AND value = :'old';"
 COMPLETE_LINE = "-- PostgreSQL database cluster dump complete"
 # psql reports its own errors as `psql: error:` or `psql:<file>:<line>: error:`.
 ERROR_LINE = re.compile(r"ERROR:|FATAL:|PANIC:|^psql:.*\berror:")

@@ -9,13 +9,23 @@ import shlex
 import subprocess
 import sys
 import tomllib
+import uuid
+from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+import duckdb
+import psycopg2
+import psycopg2.extensions
 import pytest
 import yaml
 from pydantic import SecretStr
 from tests.deploy.test_kafka_profile_spike import run_tofu
+
+if TYPE_CHECKING:
+    from tests.conftest import Postgres
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESTORE_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "restore-test"
@@ -28,6 +38,7 @@ rt_dump = importlib.import_module("rt_dump")
 rt_shell = importlib.import_module("rt_shell")
 rt_secrets = importlib.import_module("rt_secrets")
 rt_values = importlib.import_module("rt_values")
+probe_stand = importlib.import_module("probe_stand")
 
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
@@ -885,3 +896,70 @@ def test_registry_args_follow_justfile() -> None:
     srdp_toml = (REPO_ROOT / "srdp.toml").read_text(encoding="utf-8")
     assert tomllib.loads(srdp_toml)["deploy"]["registry"]
     assert rt_values.registry_args(srdp_toml) == justfile_variable("registry_args")
+
+
+# Two tables with a column `t` that differ only in the column `other`.
+TABLES_WITH_COLUMN_T = (
+    "CREATE TABLE {schema}.one AS SELECT 1 AS t, 10 AS other",
+    "CREATE TABLE {schema}.two AS SELECT 1 AS t, 20 AS other",
+)
+TABLE_WITH_ALIAS_COLUMN = f"CREATE TABLE {{schema}}.clash AS SELECT 1 AS {probe_stand.ROW_ALIAS}"
+
+
+@pytest.fixture
+def lake() -> Iterator[duckdb.DuckDBPyConnection]:
+    """An in-memory database attached under the name of the DuckLake catalog."""
+    with duckdb.connect() as conn:
+        conn.execute("ATTACH ':memory:' AS ducklake")
+        yield conn
+
+
+@pytest.fixture
+def database(postgres: "Postgres") -> Iterator[psycopg2.extensions.connection]:
+    """A connection to a new, empty PostgreSQL database."""
+    name = f"probe_{uuid.uuid4().hex[:8]}"
+    postgres.createdb(name)
+    dsn = f"postgresql://postgres:pw@127.0.0.1:{postgres.port}/{name}"
+    with closing(psycopg2.connect(dsn)) as conn:
+        yield conn
+
+
+def test_lake_checksum_reads_past_column_t(lake: duckdb.DuckDBPyConnection) -> None:
+    """Lake tables with an equal column `t` and another column that differs get different checksums."""
+    for statement in TABLES_WITH_COLUMN_T:
+        lake.execute(statement.format(schema="ducklake.main"))
+    stands = probe_stand.read_lake(lake)
+    assert stands["lake.main.one"]["checksum"] != stands["lake.main.two"]["checksum"]
+
+
+def test_lake_alias_column_is_refused(lake: duckdb.DuckDBPyConnection) -> None:
+    """A lake table with a column named like the row alias stops the probe, and the error names the table."""
+    lake.execute(TABLE_WITH_ALIAS_COLUMN.format(schema="ducklake.main"))
+    with pytest.raises(probe_stand.ProbeError, match=r"lake\.main\.clash"):
+        probe_stand.read_lake(lake)
+
+
+def test_pg_checksum_reads_past_column_t(database: psycopg2.extensions.connection) -> None:
+    """PostgreSQL tables with an equal column `t` and another column that differs get different checksums."""
+    with database.cursor() as cur:
+        for statement in TABLES_WITH_COLUMN_T:
+            cur.execute(statement.format(schema="public"))
+    stands = probe_stand.read_postgres(database, "ods")
+    assert stands["ods.public.one"]["checksum"] != stands["ods.public.two"]["checksum"]
+
+
+def test_pg_alias_column_is_refused(database: psycopg2.extensions.connection) -> None:
+    """A PostgreSQL table with a column named like the row alias stops the probe, and the error names the table."""
+    with database.cursor() as cur:
+        cur.execute(TABLE_WITH_ALIAS_COLUMN.format(schema="public"))
+    with pytest.raises(probe_stand.ProbeError, match=r"ods\.public\.clash"):
+        probe_stand.read_postgres(database, "ods")
+
+
+def test_rehearsal_uses_postgres_of_chart() -> None:
+    """Both PostgreSQL servers of the rehearsal have the repository and the digest of the chart."""
+    values = yaml.safe_load((REPO_ROOT / "deploy/kubernetes/srdp-chart/values.yaml").read_text(encoding="utf-8"))
+    image = values["zitadel-db"]["image"]
+    compose = yaml.safe_load((REPO_ROOT / "spikes/restore-test/compose.yml").read_text(encoding="utf-8"))
+    used = {compose["services"][name]["image"] for name in ("db-old", "db-new")}
+    assert used == {f"docker.io/{image['repository']}@{image['digest']}"}

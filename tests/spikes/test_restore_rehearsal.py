@@ -49,8 +49,6 @@ DUMP_COMMAND = (
     ' --quote-all-identifiers --no-password --file="${PGDUMP_DIR}/rehearsal.pgdump"'
 )
 CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", "hr_chain_job")
-# The SQL that restore-test-restore runs. psql fills in the two variables.
-UPDATE_DATA_PATH = "UPDATE public.ducklake_metadata SET value = :'new' WHERE key = 'data_path' AND value = :'old';"
 LIVE_FILE = """
 SELECT s.path || t.path || f.path
 FROM ducklake_data_file f JOIN ducklake_table t USING (table_id) JOIN ducklake_schema s USING (schema_id)
@@ -186,7 +184,7 @@ def restored(refused: subprocess.CompletedProcess[str]) -> rt_stand.Stand:
     """Point the catalog to the new bucket and return the stand of the restored platform."""
     rt_dump.require_data_path(query("SELECT value FROM public.ducklake_metadata WHERE key = 'data_path';"), OLD_PATH)
     result = psql(
-        "ducklake", UPDATE_DATA_PATH, "-v", "ON_ERROR_STOP=1", "-v", f"new={NEW_PATH}", "-v", f"old={OLD_PATH}"
+        "ducklake", rt_dump.UPDATE_DATA_PATH, "-v", "ON_ERROR_STOP=1", "-v", f"new={NEW_PATH}", "-v", f"old={OLD_PATH}"
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "UPDATE 1"

@@ -23,13 +23,26 @@ from srdp.io.ducklake import setup_ducklake
 logger = logging.getLogger("probe_stand")
 
 EMPTY_CHECKSUM = "0"
+# Names the whole row in the checksum. A column with this name would take its place.
+ROW_ALIAS = "_probe_row"
 LAKE_TABLES = """
 SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'ducklake' ORDER BY ALL
+"""
+LAKE_ALIAS_COLUMNS = """
+SELECT schema_name, table_name FROM duckdb_columns()
+WHERE database_name = 'ducklake' AND lower(column_name) = ? ORDER BY ALL
 """
 POSTGRES_TABLES = """
 SELECT schemaname, tablename FROM pg_tables
 WHERE schemaname <> 'information_schema' AND NOT starts_with(schemaname, 'pg_') ORDER BY 1, 2
 """
+POSTGRES_ALIAS_COLUMNS = """
+SELECT table_schema, table_name FROM information_schema.columns WHERE column_name = %s ORDER BY 1, 2
+"""
+
+
+class ProbeError(RuntimeError):
+    """A table cannot be read in full."""
 
 
 class TableRead(TypedDict):
@@ -45,6 +58,22 @@ def duckdb_identifier(name: str) -> str:
     return f'"{escaped}"'
 
 
+def refuse_alias_columns(tables: list[tuple[str, str]], prefix: str) -> None:
+    """Check that no table has a column with the name of the row alias.
+
+    Args:
+        tables: Schema and name of each table that has such a column.
+        prefix: First part of the keys.
+
+    Raises:
+        ProbeError: There is such a table.
+    """
+    if tables:
+        names = ", ".join(f"{prefix}.{schema}.{table}" for schema, table in tables)
+        msg = f"column {ROW_ALIAS!r} hides the other columns from the checksum in: {names}"
+        raise ProbeError(msg)
+
+
 def read_lake(conn: duckdb.DuckDBPyConnection) -> dict[str, TableRead]:
     """Read every table of the attached DuckLake catalog.
 
@@ -55,13 +84,15 @@ def read_lake(conn: duckdb.DuckDBPyConnection) -> dict[str, TableRead]:
         The stand per table, with keys ``lake.<schema>.<table>``.
 
     Raises:
+        ProbeError: A table has a column with the name of the row alias.
         duckdb.Error: A table does not read, for example because a data file is missing.
     """
+    refuse_alias_columns(conn.execute(LAKE_ALIAS_COLUMNS, [ROW_ALIAS]).fetchall(), "lake")
     stands: dict[str, TableRead] = {}
     for schema, table in conn.execute(LAKE_TABLES).fetchall():
         reference = f"ducklake.{duckdb_identifier(schema)}.{duckdb_identifier(table)}"
-        # The names come from the catalog and are quoted as identifiers.
-        query = f"SELECT count(*), sum(hash(t)::HUGEINT)::VARCHAR FROM {reference} t"  # noqa: S608
+        # The names come from the catalog and are quoted as identifiers. The alias is a constant.
+        query = f"SELECT count(*), sum(hash({ROW_ALIAS})::HUGEINT)::VARCHAR FROM {reference} {ROW_ALIAS}"  # noqa: S608
         ((rows, checksum),) = conn.execute(query).fetchall()
         stands[f"lake.{schema}.{table}"] = TableRead(rows=rows, checksum=checksum or EMPTY_CHECKSUM)
     return stands
@@ -78,14 +109,17 @@ def read_postgres(conn: psycopg2.extensions.connection, prefix: str) -> dict[str
         The stand per table, with keys ``<prefix>.<schema>.<table>``.
 
     Raises:
+        ProbeError: A table has a column with the name of the row alias.
         psycopg2.Error: A table does not read.
     """
     stands: dict[str, TableRead] = {}
     with conn.cursor() as cur:
+        cur.execute(POSTGRES_ALIAS_COLUMNS, (ROW_ALIAS,))
+        refuse_alias_columns(cur.fetchall(), prefix)
         cur.execute(POSTGRES_TABLES)
         for schema, table in cur.fetchall():
-            query = sql.SQL("SELECT count(*), sum(hashtextextended(t::text, 0)::numeric)::text FROM {} t")
-            cur.execute(query.format(sql.Identifier(schema, table)))
+            query = sql.SQL("SELECT count(*), sum(hashtextextended({row}::text, 0)::numeric)::text FROM {table} {row}")
+            cur.execute(query.format(row=sql.Identifier(ROW_ALIAS), table=sql.Identifier(schema, table)))
             ((rows, checksum),) = cur.fetchall()
             stands[f"{prefix}.{schema}.{table}"] = TableRead(rows=rows, checksum=checksum or EMPTY_CHECKSUM)
     return stands
