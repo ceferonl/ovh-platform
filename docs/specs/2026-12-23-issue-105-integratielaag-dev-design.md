@@ -188,8 +188,9 @@ De bouwer controleert of `tests/deploy/test_pinning.py:153` dan een digest eist 
 - MongoDB en Elasticsearch staan uit, zoals op Compose (spec #97:64).
 - De images van Gravitee komen niet van `dhi.io`, net als op Compose (spec #97:88). Ze zijn gepind op digest.
 - De gateway route naar `https://api.<domain>` (spec #104, D8-8, :28).
-- `scripts/gravitee_setup.py` heeft de upstream vast op `http://api:8000` (`:29`, `:155`), en de URL van de spec ook (`:477`). Beide worden een instelling met die waarde als standaard, en de waarden van dev zetten `https://api.<domain>` *(r1-f5)*.
-- `scripts/gravitee_setup.py` draait als Job van de chart. De bouwer kiest de image: een bestaande image met het script, of een nieuwe op `dhi.io/python`.
+- `scripts/gravitee_setup.py` heeft de upstream vast op `http://api:8000` (`:29`, `:155`), en de URL van de spec ook (`:477`). Beide worden een instelling met die waarde als standaard *(r1-f5)*. De waarden van dev zetten de upstream op `https://api.<domain>`.
+- In pad C staat `/openapi.json` achter de login van oauth2-proxy (`deploy/kubernetes/srdp-chart/templates/ingress-auth.yaml:361-389`). Alleen `/persons` en `/organisations` gaan zonder login. Het document openbaar maken toont ook de platformpaden (spec #97:25). Daarom bevat het image van de setup het OpenAPI-document van de API uit dezelfde build, en de chart zet de URL van de spec op dat bestand (`file://`). Compose houdt `http://api:8000/openapi.json` *(planreview r1-f2, besluit van de gebruiker)*.
+- `scripts/gravitee_setup.py` draait als Job van de chart, in een eigen image op `dhi.io/python` met het script en het OpenAPI-document.
 - `helmrelease-integration.yaml` krijgt `dependsOn` op de HelmRelease van Gravitee, want de setup wacht maar 300 s op de management-API (`scripts/gravitee_setup.py:34`) *(eigen keuze na spec-review, r1-f14)*.
 - De gebruiker `admin` en zijn wachtwoord komen uit een Secret, zoals `config/gravitee/management-api.yml` op Compose (spec #97:131-132).
 

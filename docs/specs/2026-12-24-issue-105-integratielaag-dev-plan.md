@@ -875,20 +875,26 @@ git commit -m "feat(padd): padd-secrets en padc-oidc vullen het OKMS-domein van 
 - Produces: veld `upstream: str` in `Settings`, uit `GRAVITEE_UPSTREAM` met standaard `http://api:8000`. Het endpoint van de API-definitie gebruikt `settings.upstream`, en `spec_url` is standaard `f"{upstream}/openapi.json"`.
 - Produces: image `hhs-gravitee-setup` uit `deploy/docker/gravitee-setup.Dockerfile`, context de repo-root, `FROM dhi.io/python:3.13@sha256:43b01c42d91a2e2ae676f974778518661c2fa97cb2b85c3fc737f75545524eb9`, met het script op `/opt/gravitee-setup/gravitee_setup.py` en `ENTRYPOINT ["python3", "/opt/gravitee-setup/gravitee_setup.py"]`.
 
+- Produces, OpenAPI-document in het image (spec §4.3, planreview r1-f2): de Dockerfile heeft een build stage zoals de builder van `projects/hhs-hr/api/Dockerfile:2-17`, op dezelfde gepinde images, met `uv sync --locked --no-dev --no-editable --extra ducklake --extra api` en de bestanden van `projects/hhs-hr/src/api/` en `etl/` die die Dockerfile kopieert. Die stage schrijft `app.openapi()` van `api.app` naar `/out/openapi.json`, met de synthetische env van `tests/projects/hhs_hr/api/test_app.py:16-36` (`HHS_OEAPI_ISSUER`, `HHS_OEAPI_PROJECT_ID`, `HHS_OEAPI_JWKS_URL`, `ODS_PG_USER`, `ODS_PG_PASSWORD`). Die waarden zijn geen secret en komen niet in het document. De runtime-stage kopieert het bestand naar `/opt/gravitee-setup/openapi.json`.
+- Produces: `fetch_spec` leest ook een `file://`-URL. `urllib.request.urlopen` kan dat al, en een test bewijst het.
+- Produces: `spec_url` komt uit `OEAPI_SPEC_URL`, met standaard `f"{upstream}/openapi.json"`. De chart van Task 13 zet `OEAPI_SPEC_URL=file:///opt/gravitee-setup/openapi.json`. Compose zet hem niet, dus daar blijft `http://api:8000/openapi.json`.
+
 Compose blijft het script mounten (`docker-compose.pad-d.yml:141-147`).
-Een eigen image is de keuze van §4.3 voor de bouwer, want de chart kan geen bestand buiten zijn map lezen.
+Een eigen image is de keuze van §4.3, want de chart kan geen bestand buiten zijn map lezen, en in pad C staat `/openapi.json` achter de login.
 
 - [ ] **Step 1: Schrijf de falende tests**
 
 ```python
 def test_upstream_defaults_to_compose_api(monkeypatch): ...
 def test_upstream_from_env_sets_target_and_spec(monkeypatch): ...  # GRAVITEE_UPSTREAM=https://api.dev.example
+def test_spec_url_overrides_upstream(monkeypatch): ...             # OEAPI_SPEC_URL=file:///x wint van GRAVITEE_UPSTREAM
+def test_fetch_spec_reads_file_url(tmp_path): ...                  # file://<tmp>/openapi.json geeft het document terug
 ```
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
 Run: `PYTEST tests/deploy/test_gravitee_setup.py -v`
-Expected: 2 FAIL.
+Expected: de nieuwe tests FAIL, behalve `test_fetch_spec_reads_file_url` als `urlopen` `file://` al leest. Die test bewaakt dan het gedrag.
 
 - [ ] **Step 3: Implementeer de instelling en de Dockerfile**
 
@@ -898,6 +904,8 @@ Run: `PYTEST tests/deploy/test_gravitee_setup.py tests/deploy/test_pinning.py -v
 Expected: PASS.
 Run: `docker build -f deploy/docker/gravitee-setup.Dockerfile -t hhs-gravitee-setup:test .`
 Expected: de build slaagt.
+Run: `docker run --rm --entrypoint python3 hhs-gravitee-setup:test -c "import json; d = json.load(open('/opt/gravitee-setup/openapi.json')); assert {'/persons', '/organisations'} <= set(d['paths'])"`
+Expected: exitcode 0.
 
 - [ ] **Step 5: Commit**
 
@@ -915,6 +923,7 @@ git commit -m "feat(padd): Gravitee-setup met instelbare upstream en een eigen i
 - Modify: `deploy/docker/uc3-sftp-receiver/entrypoint.sh`, `deploy/docker/uc3-sftp-receiver/sshd_config:5`
 
 **Interfaces:**
+- Produces, Gravitee-setup: de Job zet `OEAPI_SPEC_URL=file:///opt/gravitee-setup/openapi.json` (Task 12), en `GRAVITEE_UPSTREAM` uit `graviteeSetup.upstream`.
 - Produces, SFTP-ontvanger: `entrypoint.sh` kopieert `/run/uc3-server-keys/authorized_keys` naar `/tmp/ssh/authorized_keys` met mode 600, onder de `umask 077` die al geldt, en `sshd_config` zet `AuthorizedKeysFile /tmp/ssh/authorized_keys`. Een Secret-volume met `fsGroup` heeft een map die `StrictModes` van sshd weigert, en de kopie in `/tmp` heeft dat probleem niet. Op Compose verandert alleen de plek van de kopie.
 - Produces, CA van UC3: een ConfigMap `uc3-ca` uit `files/uc3-ca.pem`, gekoppeld op `/etc/uc3-ca/ca.pem`, en `UC3_CA_FILE=/etc/uc3-ca/ca.pem` als `uc3.caFile` leeg is. `PemTrust` vertrouwt precies één certificaat (`integration/uc3/src/main/java/nl/hhs/integration/uc3/PemTrust.java:14-55`), en UC3 haalt zijn token over TLS bij `https://auth.<domain>`. Zoek de root-CA van die keten met `openssl s_client -connect auth.dev.hhs.demo-platform.eu:443 -showcerts </dev/null`, en zet het openbare PEM van die root (zoals ISRG Root X1) in `files/uc3-ca.pem`. Een root-certificaat is geen secret.
 - Produces, `values.yaml`:
@@ -973,6 +982,7 @@ def test_on_demand_jobs_are_suspended(): ...
 def test_required_values_fail_when_empty(): ...
 def test_sftp_service_matches_known_hosts(): ...        # Service uc3-sftp-receiver:2222, gelijk aan de standaard in uc3.sftp.uri
 def test_chart_lints(): ...                             # helm lint slaagt
+def test_gravitee_setup_reads_bundled_spec(): ...       # OEAPI_SPEC_URL is file:///opt/gravitee-setup/openapi.json, niet https://api.<domain>
 def test_uc3_ca_file_is_mounted(): ...                  # UC3_CA_FILE ligt onder de mount van ConfigMap uc3-ca, en het PEM heeft precies één certificaat
 
 # tests/deploy/test_compose_pad_d_uc3.py
