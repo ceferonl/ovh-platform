@@ -24,7 +24,7 @@ Een destroy verwijdert die opslag wel, dus de guard houdt hem nu tegen.
 - `just padc-down <env>` stopt niet meer met een fout, maar start de destroy via Atlantis.
 - Een destroy loopt als pull request: Atlantis plant hem, toont het plan in de PR en past hem toe.
 - Een destroy van `nonprod` (dev en stage) volgt dezelfde regel als een apply: geen review, wel groene checks.
-- Een destroy van `prod` vraagt de maintainer, ook zolang #178 de review van prod nog niet terugzet.
+- Een destroy van `prod` via het markeerbestand vraagt de maintainer, ook zolang #178 de review van prod nog niet terugzet.
 - De lokale stappen die Atlantis niet kan doen, doet `padc-down` zelf, met een kopie van de lake-bucket vóór het leegmaken (#230).
 
 Buiten scope:
@@ -32,7 +32,8 @@ Buiten scope:
 - de herbouw zelf, die blijft `just padc-up <env>` (`docs/06-deployment.md:360-375`);
 - pad D, dat al vóór de drain stopt (`Justfile:2610-2622`);
 - de hub, die de operator lokaal past (ADR 0021, C18);
-- stage en prod live; alleen dev draait (milestone, no-gos).
+- stage en prod live; alleen dev draait (milestone, no-gos);
+- een prod-PR die zonder markeerbestand modules weghaalt; dat gat hoort bij #178 (§4). *(r2-f1)*
 
 ## Ontwerp
 
@@ -144,9 +145,10 @@ Het plan toetst dat stap 1 tot 7 van `padc-down` herhaalbaar zijn op een lege om
 
 De kopie in stap 2 en het leegmaken in stap 3 worden een Python-module in `src/srdp/setup/`, naast `padc_env.py`.
 De drain lost het probleem van de Flux-finalizers op, vóór de wachttijd tot de apply.
-`drain` in `src/srdp/setup/padc_env.py:289-312` verwijdert aan het eind de overgebleven `HelmChart`- en `HelmRepository`-objecten, terwijl source-controller nog draait, en wacht tot ze weg zijn.
+`drain` in `src/srdp/setup/padc_env.py:289-312` zet aan het eind elke HelmRelease die nog bestaat stil, zoals `external-secrets` (`deploy/gitops/platform/base/helmrelease.yaml`).
+Daarna verwijdert het de overgebleven `HelmChart`- en `HelmRepository`-objecten, terwijl source-controller nog draait, en wacht tot ze weg zijn.
 Source-controller haalt dan zelf zijn finalizer weg.
-De Kustomizations staan op dat moment al stil (`padc_env.py:302-303`), dus niets maakt de objecten opnieuw.
+De Kustomizations staan op dat moment al stil (`padc_env.py:302-303`), en een stilgezette HelmRelease maakt zijn `HelmChart` niet opnieuw, dus niets maakt de objecten opnieuw. *(r2-f2)*
 Zo hoeft niemand `finalizers.fluxcd.io` met de hand te wissen, en loopt de uninstall van flux2 in de destroy niet uit de tijd (`docs/06-deployment.md:466-469`).
 Een finalizer die opnieuw komt bij een reconcile na 30 minuten (`deploy/gitops/srdp/base/helmrepository.yaml:10`) speelt dan niet meer. *(r1-f3)*
 
