@@ -576,12 +576,28 @@ services:
     networks:
       - monitoring
 
-  # Reads the container logs through the read-only container socket. Read-only
-  # covers the file only: the socket gives full access to the container API.
-  # The image runs as user 473, which owns the tmpfs. With rootful Docker or
-  # Docker Desktop that user cannot read the socket, so an override of user or
-  # group_add is needed there. Under rootless Podman the Beelink override sets
-  # user "0:0", see docker-compose.beelink.yml.
+  # Passes the GET requests of Alloy to the container socket and refuses the
+  # rest, see config/haproxy/socket-proxy.cfg. Group 0 owns the socket under
+  # rootless Podman and Docker Desktop. On rootful Docker with a docker group,
+  # set user to 65532:<gid of that group> in an override.
+  socket-proxy:
+    profiles: [monitoring]
+    <<: *hardened
+    image: dhi.io/haproxy:3.4.11@sha256:e1a6e34af8b80353036a6efef7e4c4d1e1f432c9e170c2e6cb9545a837848709
+    container_name: srdp-socket-proxy
+    user: "65532:0"
+    mem_limit: 64m
+    restart: unless-stopped
+    command: ["-db", "-f", "/etc/haproxy/haproxy.cfg"]
+    tmpfs: []
+    volumes:
+      - "${SRDP_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"
+      - "../../config/haproxy/socket-proxy.cfg:/etc/haproxy/haproxy.cfg:ro"
+    networks:
+      - monitoring
+
+  # Reads the container logs through socket-proxy. It runs as user 473, which
+  # owns the tmpfs.
   alloy:
     profiles: [monitoring]
     <<: *hardened
@@ -594,12 +610,12 @@ services:
       - /tmp
       - /var/lib/alloy:uid=473,gid=473
     volumes:
-      - "${SRDP_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"
       - "../../config/alloy/config.alloy:/etc/alloy/config.alloy:ro"
     networks:
       - monitoring
     depends_on:
       - loki
+      - socket-proxy
 
   # Dashboards at /grafana/, behind the SRDP login of Traefik. Grafana sees
   # every visitor as an anonymous viewer. Its own login, basic auth included,
