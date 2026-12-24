@@ -169,6 +169,10 @@ class Shell:
         """Mask these values in every later log entry and error message."""
         self._hidden.update(values)
 
+    def clean(self, text: str) -> str:
+        """Return the text with every hidden value masked."""
+        return mask(text, self._hidden)
+
     def run(self, call: Call) -> str:
         """Run a command and return its stdout.
 
@@ -192,7 +196,7 @@ class Shell:
             if not key.startswith(AMBIENT_PREFIXES) and key not in AMBIENT_NAMES
         } | call.env
         # Masked per argument, because quoting changes a value that holds a quote.
-        command = shlex.join(mask(arg, self._hidden) for arg in call.argv)
+        command = shlex.join(self.clean(arg) for arg in call.argv)
         try:
             done = subprocess.run(  # noqa: S603
                 call.argv, input=call.stdin, env=env, capture_output=True, timeout=call.timeout, check=False
@@ -226,7 +230,7 @@ class Shell:
 
     def _tail(self, text: str) -> str:
         """Return the last lines of a text, masked before the cut."""
-        return "\n".join(mask(text, self._hidden).splitlines()[-ERROR_LINES:])
+        return "\n".join(self.clean(text).splitlines()[-ERROR_LINES:])
 
     def _log(self, entry: str) -> None:
         """Append a masked entry to the log file, which has mode 600."""
@@ -234,7 +238,7 @@ class Shell:
         handle = os.open(self._log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(handle, "a", encoding="utf-8") as file:
             os.fchmod(file.fileno(), 0o600)
-            file.write(mask(entry, self._hidden))
+            file.write(self.clean(entry))
 
 
 def _decode(output: bytes) -> str:

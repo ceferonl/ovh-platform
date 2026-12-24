@@ -2,11 +2,13 @@
 
 import base64
 import importlib
+import importlib.util
 import io
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -43,6 +45,12 @@ rt_values = importlib.import_module("rt_values")
 probe_stand = importlib.import_module("probe_stand")
 rt_ovh = importlib.import_module("rt_ovh")
 rt_lake = importlib.import_module("rt_lake")
+rt_cluster = importlib.import_module("rt_cluster")
+rt_phases = importlib.import_module("rt_phases")
+# run.py has no rt_ prefix, so it gets a name of its own in sys.modules.
+RUN_SPEC = importlib.util.spec_from_file_location("rt_run_cli", REPO_ROOT / "spikes" / "restore-test" / "run.py")
+run_cli = importlib.util.module_from_spec(RUN_SPEC)
+RUN_SPEC.loader.exec_module(run_cli)
 
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
@@ -1774,3 +1782,881 @@ def test_open_store_uses_its_bucket(monkeypatch: pytest.MonkeyPatch) -> None:
     _, seen, settings = lake_client(monkeypatch)
     assert rt_lake.open_store(settings).sizes("") == {"a": 1, "b": 1}
     assert seen == [settings]
+
+
+DEMO = "demo-project-1"
+DEMO_CLOUD = f"/v1/cloud/project/{DEMO}"
+DEMO_REGION = f"{DEMO_CLOUD}/region/GRA11"
+DEMO_LB = f"{DEMO_REGION}/loadbalancing/loadbalancer"
+DEV_CLUSTER = {"id": "dev", "name": "srdp-hhs-dev-integration", "region": "RBX-A", "status": "READY"}
+DEV_NETWORK = {"id": "pn-dev", "name": "srdp-hhs-dev-integration", "vlanId": 10}
+LB_IP = "203.0.113.1"
+RUN_ID = "12241000"
+TOFU_ROOTS = {"ovhcloud": "platform", "restore-test": "bucket", "access": "access"}
+PLATFORM_OUTPUTS = {
+    "ducklake_bucket": "rt-lake",
+    "s3_host": "s3.gra.example.test",
+    "s3_region": "gra",
+    "ducklake_writer_access_key_id": "writer-id-1",
+    "ducklake_writer_secret_access_key": "writer-secret-1",
+    "ducklake_reader_access_key_id": "reader-id-1",
+    "ducklake_reader_secret_access_key": "reader-secret-1",
+}
+BUCKET_OUTPUTS = {
+    "bucket": "rt-backup",
+    "s3_host": "s3.de.example.test",
+    "s3_region": "de",
+    "access_key_id": "backup-id-1",
+    "secret_access_key": "backup-secret-1",
+}
+ACCESS_OUTPUTS = {"client_id": "rt-id-1", "client_secret": "rt-secret-1"}
+
+
+def tofu_resource(address: str, **values: str) -> dict[str, object]:
+    """Return one resource of `tofu show -json`."""
+    return {"address": address, "type": address.split(".", maxsplit=1)[0], "values": values}
+
+
+BUCKET_RESOURCE = tofu_resource("ovh_cloud_storage_object_bucket.x", id="b")
+
+
+def cluster_resource(cluster_id: str = "c1") -> dict[str, object]:
+    """Return the cluster resource of `tofu show -json`."""
+    return tofu_resource("ovh_cloud_project_kube.srdp", id=cluster_id, kubeconfig=f"kubeconfig of {cluster_id}")
+
+
+class World:
+    """A fake project, cluster, DNS zone and set of tofu states that keep one list of events."""
+
+    def __init__(self) -> None:
+        """Start with the dev cluster and its network, and nothing of the test."""
+        self.events: list[str] = []
+        self.calls: list[object] = []
+        self.failures: dict[str, int] = {}
+        self.tofu: dict[str, tuple[list[object], dict[str, str]]] = {}
+        self.clusters = {"dev": dict(DEV_CLUSTER)}
+        self.networks = [dict(DEV_NETWORK)]
+        self.region: dict[str, list[dict[str, object]]] = {
+            name: [] for name in ("instance", "volume", "loadbalancer", "gateway", "network")
+        }
+        self.buckets: list[str] = ["lake-of-others"]
+        self.records: dict[int, dict[str, object]] = {}
+        self.pvs = ["v1", "v2"]
+        self.service = False
+        self.vlan = 20
+        self.reachable = True
+        self.lb_leaves = True
+        self.bucket_status = 403
+        self.emptied: list[str] = []
+        self.logins: list[str] = []
+        self.slept = 0.0
+
+    def fails(self, event: str) -> bool:
+        """Record an event and tell whether it has to fail this time."""
+        self.events.append(event)
+        left = self.failures.get(event, 0)
+        self.failures[event] = left - 1
+        return left > 0
+
+    def index(self, text: str) -> int:
+        """Return the position of the first event that holds a text."""
+        return next(number for number, event in enumerate(self.events) if text in event)
+
+    def count(self, text: str) -> int:
+        """Return how many events hold a text."""
+        return sum(text in event for event in self.events)
+
+    def add_cluster(self, cluster_id: str = "c1") -> None:
+        """Put a cluster with a node, a load balancer, a gateway and a network in the project."""
+        name = f"k8s-cluster-{cluster_id}"
+        self.clusters[cluster_id] = {"id": cluster_id, "name": "srdp-hhs", "region": "GRA11", "status": "READY"}
+        self.region["instance"] = [{"id": "node", "name": "node", "region": "GRA11"}]
+        self.region["volume"] = [volume(item) for item in self.pvs]
+        self.tofu["platform"] = ([cluster_resource(cluster_id), BUCKET_RESOURCE], PLATFORM_OUTPUTS)
+        self.region["gateway"] = [{"id": f"gw-{cluster_id}", "name": name}]
+        self.region["network"] = [private(f"net-{cluster_id}", name)]
+        self.networks.append({"id": f"pn-{cluster_id}", "name": name, "vlanId": self.vlan})
+        self.add_service()
+
+    def add_service(self) -> None:
+        """Put the Traefik Service and its load balancer in the project."""
+        self.service = True
+        self.region["loadbalancer"] = [balancer("lb-1", "10.0.0.5", LB_IP)]
+
+    def drop_cluster(self) -> None:
+        """Remove what goes with a cluster: its nodes, not its volumes, gateway or network."""
+        for cluster_id in [item for item in self.clusters if item != "dev"]:
+            del self.clusters[cluster_id]
+        self.region["instance"] = []
+        self.service = False
+
+    def sleep(self, seconds: float) -> None:
+        """Count the seconds; a load balancer without its Service leaves meanwhile."""
+        self.slept += seconds
+        if not self.service and self.lb_leaves:
+            self.region["loadbalancer"] = []
+
+    def connect(self, client_id: SecretStr, _secret: SecretStr) -> "World":
+        """Log in; the client of the test works only while tofu holds it."""
+        name = client_id.get_secret_value()
+        self.logins.append(name)
+        if name == "rt-id-1" and "access" not in self.tofu:
+            msg = "login: status 400"
+            raise rt_ovh.OvhError(msg, 400)
+        return self
+
+    def empty(self, settings: object) -> int:
+        """Empty a bucket."""
+        self.events.append(f"empty {settings.bucket}")
+        self.emptied.append(settings.bucket)
+        return 0
+
+    def status(self, url: str) -> int:
+        """Answer an anonymous GET."""
+        return self.bucket_status if "rt-backup" in url else 200
+
+    def call(self, method: str, path: str, body: object = None) -> object:
+        """Answer an API call from the current state."""
+        if method == "GET":
+            return self._get(path)
+        if self.fails(f"{method} {path}"):
+            msg = f"{method} refused"
+            raise rt_ovh.OvhError(msg, 409)
+        if path.startswith(ZONE):
+            self._change_record(method, path, body)
+            return None
+        for items in self.region.values():
+            items[:] = [item for item in items if item["id"] != path.rsplit("/", 1)[1]]
+        gone = path.rsplit("/", 1)[1].replace("net-", "pn-")
+        self.networks = [item for item in self.networks if item["id"] != gone]
+        return None
+
+    def _change_record(self, method: str, path: str, body: object) -> None:
+        """Create or delete a DNS record."""
+        if method == "POST" and path.endswith("/record"):
+            number = len(self.records) + 1
+            self.records[number] = {"id": number, **body}
+        elif method == "DELETE":
+            del self.records[int(path.rsplit("/", 1)[1])]
+
+    def _get(self, path: str) -> object:
+        """Answer a GET."""
+        if path.startswith(f"{ZONE}/record"):
+            name = path.removeprefix(f"{ZONE}/record")
+            return self.records[int(name[1:])] if name else list(self.records)
+        if path.endswith(("/interface", "/subnet")):
+            return []
+        answers = {
+            f"{DEMO_CLOUD}/kube": list(self.clusters),
+            f"{DEMO_CLOUD}/network/private": self.networks,
+            "/v1/cloud/project/dev-project-1/network/private": [{"id": "pn-d", "name": "dev", "vlanId": 30}],
+            f"{DEMO_CLOUD}/user": [{"id": 1}],
+            f"/v2/publicCloud/project/{DEMO}/storage/object/bucket": [
+                {"targetSpec": {"name": name}} for name in self.buckets
+            ],
+            f"{DEMO_CLOUD}/quota": [quota_row(usedInstances=len(self.region["instance"]))],
+            f"{DEMO_CLOUD}/instance": self.region["instance"],
+            f"{DEMO_CLOUD}/volume": self.region["volume"],
+            DEMO_LB: self.region["loadbalancer"],
+            f"{DEMO_REGION}/floatingip": [],
+            f"{DEMO_REGION}/gateway": self.region["gateway"],
+            f"{DEMO_REGION}/network": self.region["network"],
+        }
+        answers |= {f"{DEMO_CLOUD}/kube/{key}": value for key, value in self.clusters.items()}
+        return answers[path]
+
+
+class FakeShell(rt_shell.Shell):
+    """Answer tofu, kubectl and the other programs from a world, and record every call."""
+
+    def __init__(self, log_path: Path, world: World) -> None:
+        """Keep the world."""
+        super().__init__(log_path)
+        self._world = world
+
+    def run_split(self, call: "rt_shell.Call") -> tuple[str, str]:
+        """Return the answer of one command."""
+        self._world.calls.append(call)
+        name = call.argv[0]
+        answer = {"tofu": self._tofu, "kubectl": self._kubectl}.get(name, self._other)(call)
+        return answer, ""
+
+    def _event(self, event: str) -> None:
+        if self._world.fails(event):
+            raise rt_shell.ShellError(event)
+
+    def _tofu(self, call: "rt_shell.Call") -> str:
+        step = call.argv[2]
+        root = TOFU_ROOTS[Path(call.argv[1]).name]
+        if step == "apply":
+            self._tofu_apply(root)
+        self._event(f"tofu {root} {step}")
+        if step == "destroy":
+            self._tofu_destroy(root, call.argv)
+        return self._tofu_show(root) if step == "show" else ""
+
+    def _tofu_apply(self, root: str) -> None:
+        """Create the resources of a root, also when the apply then fails."""
+        world = self._world
+        if root == "platform":
+            if root not in world.tofu:
+                world.add_cluster()
+            return
+        if root == "bucket":
+            world.tofu[root] = ([BUCKET_RESOURCE], BUCKET_OUTPUTS)
+            world.buckets = [name for name in world.buckets if name != "rt-backup"] + ["rt-backup"]
+        else:
+            world.tofu[root] = ([tofu_resource("ovh_me_api_oauth2_client.x", id="o")], ACCESS_OUTPUTS)
+        path = next(arg for arg in self._init_args(root) if "path=" in arg).split("path=")[1]
+        Path(path).write_text("{}")
+
+    def _tofu_destroy(self, root: str, argv: tuple[str, ...]) -> None:
+        """Remove the resources of a root; with a target the data bucket stays."""
+        world = self._world
+        _, outputs = world.tofu.pop(root, ([], {}))
+        if root == "platform":
+            world.drop_cluster()
+            if any(arg.startswith("-target=") for arg in argv):
+                world.tofu[root] = ([BUCKET_RESOURCE], outputs)
+        if root == "bucket":
+            world.buckets.remove("rt-backup")
+
+    def _tofu_show(self, root: str) -> str:
+        """Return the state of a root like `tofu show -json`."""
+        resources, outputs = self._world.tofu.get(root, ([], {}))
+        if not resources:
+            return '{"format_version":"1.0"}'
+        shown = {key: {"sensitive": "key" in key or "secret" in key, "value": value} for key, value in outputs.items()}
+        return json.dumps({"values": {"outputs": shown, "root_module": {"resources": resources}}})
+
+    def _init_args(self, root: str) -> tuple[str, ...]:
+        """Return the arguments of the last init of a root."""
+        inits = [c.argv for c in self._world.calls if c.argv[0] == "tofu" and c.argv[2] == "init"]
+        return [argv for argv in inits if TOFU_ROOTS[Path(argv[1]).name] == root][-1]
+
+    def _kubectl(self, call: "rt_shell.Call") -> str:
+        world, text = self._world, " ".join(call.argv)
+        self._event(text)
+        if not world.reachable:
+            raise rt_shell.ShellError(text)
+        if "delete svc srdp-traefik" in text:
+            world.service = False
+        if "get svc srdp-traefik" in text:
+            return json.dumps({"status": {"loadBalancer": {"ingress": [{"ip": LB_IP}]}}}) if world.service else ""
+        if "get pv" in text:
+            items = [{"spec": {"csi": {"volumeHandle": item}}} for item in world.pvs]
+            return json.dumps({"items": [*items, {"spec": {}}]})
+        if "get secret" in text:
+            return json.dumps({"data": {"pat": base64.b64encode(b"admin-pat-1").decode()}})
+        if "get deployment" in text:
+            return "deployment.apps/api\ndeployment.apps/hub\n"
+        return ""
+
+    def _other(self, call: "rt_shell.Call") -> str:
+        text = shlex.join(call.argv)
+        self._event(text)
+        if text.startswith("helm pull"):
+            chart = Path(call.argv[call.argv.index("--untardir") + 1]) / "srdp-chart"
+            chart.mkdir(parents=True)
+            shutil.copy(CHART / "values-prod.example.yaml", chart)
+        if text.startswith("helm upgrade") and not self._world.service:
+            self._world.add_service()
+        if text.startswith("dig"):
+            return "ns1.example.test.\n" if " NS" in text else f"{LB_IP}\n"
+        return ""
+
+
+@pytest.fixture
+def world() -> World:
+    """Return a project with only the resources of dev."""
+    return World()
+
+
+@pytest.fixture
+def ctx(tmp_path: Path, world: World) -> "rt_cluster.Context":
+    """Return a context on the fake world, without a client of the test."""
+    config = tmp_path / "platform"
+    config.mkdir()
+    write_settings(config)
+    state_dir = config / "restore-test"
+    context = rt_cluster.Context(
+        settings=rt_shell.load_settings(config),
+        shell=FakeShell(tmp_path / "x.log", world),
+        store=rt_state.StateStore(state_dir / "state.json"),
+        state_dir=state_dir,
+        repo_root=REPO_ROOT,
+        effects=rt_cluster.Effects(
+            connect=world.connect,
+            status=world.status,
+            empty=world.empty,
+            sleep=world.sleep,
+            now=lambda: datetime(2026, 12, 24, 10, 0, tzinfo=UTC),
+            which=lambda name: f"/bin/{name}",
+        ),
+    )
+    rt_cluster.hide_known(context)
+    return context
+
+
+@pytest.fixture
+def built(ctx: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
+    """Return a context after `up` stopped at the network check, with cluster c1."""
+    rt_phases.up(ctx, "0.1.0-rc.7", "network")
+    world.events.clear()
+    world.calls.clear()
+    return ctx.model_copy(update={"settings": rt_shell.load_settings(ctx.settings.config_dir)})
+
+
+def test_up_reaches_phase_up(ctx: "rt_cluster.Context", world: World) -> None:
+    """A full `up` runs its steps in the order of the plan."""
+    rt_phases.up(ctx, "0.1.0-rc.7", "")
+    order = [
+        "tofu access apply",
+        "tofu bucket apply",
+        "tofu platform apply",
+        "local_secrets.py kind srdp",
+        "helm pull",
+        "helm upgrade --install srdp",
+        f"POST {ZONE}/record",
+        "@ns1.example.test.",
+        "zitadel.enabled=true",
+        "local_secrets.py oidc-kind srdp",
+        "values-platform.yaml",
+        "prod-demo-accounts",
+        "rollout status",
+        "rt_login.py ensure",
+        "prod-hr-chain",
+        "prod-oeapi-check",
+        "rt_login.py login",
+    ]
+    positions = [world.index(text) for text in order]
+    assert positions == sorted(positions)
+    assert world.count("oidc-kind") == 2
+    state = ctx.store.load()
+    assert (state.phase, state.run_id, state.version) == ("up", RUN_ID, "0.1.0-rc.7")
+    assert (state.cluster_ids, state.lb_ips, state.volume_ids) == (("c1",), (LB_IP,), ("v1", "v2"))
+
+
+def test_up_keeps_secrets_out_of_argv(ctx: "rt_cluster.Context", world: World) -> None:
+    """No secret and no project ID is an argument of a program."""
+    rt_phases.up(ctx, "0.1.0-rc.7", "")
+    text = "\n".join(shlex.join(call.argv) for call in world.calls)
+    hidden = (*VALUES_IN_FILES, "rt-secret-1", "writer-secret-1", "reader-secret-1", "backup-secret-1", "admin-pat-1")
+    assert not [value for value in hidden if value in text]
+    files = [path for path in ctx.settings.config_dir.rglob("*") if path.is_file()]
+    written = [path for path in files if path.name not in SETTINGS_FILES and path.suffix != ".tfstate"]
+    assert {path.name for path in written} >= {"kubeconfig.yaml", "before.json", "ovhcloud-restore-test.secrets"}
+    assert {path.stat().st_mode & 0o777 for path in written if "chart-" not in str(path)} == {0o600}
+
+
+def test_up_resumes_with_own_cluster(built: "rt_cluster.Context", world: World) -> None:
+    """A second `up` keeps the run ID and does not refuse its own cluster in the region."""
+    rt_phases.up(built, "0.1.0-rc.7", "")
+    state = built.store.load()
+    assert (state.phase, state.run_id, state.cluster_ids) == ("up", RUN_ID, ("c1",))
+
+
+@pytest.mark.parametrize("version", ["--set", "0.1.0; id", "latest", ""])
+def test_up_refuses_odd_version(ctx: "rt_cluster.Context", world: World, version: str) -> None:
+    with pytest.raises(rt_cluster.StepError, match="version"):
+        rt_phases.up(ctx, version, "")
+    assert world.events == []
+
+
+def test_up_names_missing_program(ctx: "rt_cluster.Context", world: World) -> None:
+    effects = ctx.effects.model_copy(update={"which": lambda name: None if name == "dig" else name})
+    with pytest.raises(rt_cluster.StepError, match="dig"):
+        rt_phases.up(ctx.model_copy(update={"effects": effects}), "0.1.0-rc.7", "")
+    assert world.events == []
+
+
+def test_up_refuses_busy_region(ctx: "rt_cluster.Context", world: World) -> None:
+    """One instance in GRA11 stops `up` before any paid resource, and `down` then removes the client."""
+    world.region["instance"] = [{"id": "i", "name": "other", "region": "GRA11"}]
+    with pytest.raises(rt_ovh.OvhError, match="GRA11"):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    assert world.count("tofu platform apply") == world.count("tofu bucket apply") == 0
+    rt_phases.down(ctx)
+    assert "access" not in world.tofu
+    assert not ctx.state_dir.exists()
+
+
+def test_up_refuses_stage_records(ctx: "rt_cluster.Context", world: World) -> None:
+    """A record of stage stops `up` before any paid resource."""
+    world.records[1] = {"id": 1, "fieldType": "A", "subDomain": "auth", "target": "203.0.113.9"}
+    with pytest.raises(rt_ovh.OvhError, match="A auth"):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    assert world.count("tofu platform apply") == world.count("tofu bucket apply") == 0
+
+
+def test_up_refuses_leftover_state(ctx: "rt_cluster.Context", world: World) -> None:
+    """Resources in the tofu state without before.json come from another run, and `down` removes them."""
+    world.add_cluster("old")
+    with pytest.raises(rt_cluster.StepError, match="restore-test-down"):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    assert world.count("tofu platform apply") == 0
+    rt_phases.down(ctx)
+    assert list(world.clusters) == ["dev"]
+
+
+def test_up_refuses_unknown_cluster(built: "rt_cluster.Context", world: World) -> None:
+    """A new cluster that the tofu state does not hold stops a resumed `up`."""
+    world.tofu.pop("platform")
+    world.region = {name: [] for name in world.region}
+    with pytest.raises(rt_ovh.OvhError, match="cluster c1"):
+        rt_phases.up(built, "0.1.0-rc.7", "")
+    assert world.count("tofu platform apply") == 0
+
+
+@pytest.mark.parametrize(("status", "slept"), [(200, False), (0, True)])
+def test_public_bucket_stops_up(ctx: "rt_cluster.Context", world: World, status: int, *, slept: bool) -> None:
+    """An anonymous 200 stops at once, and an answer that proves nothing stops after a wait."""
+    world.bucket_status = status
+    with pytest.raises(rt_cluster.StepError, match="backup bucket"):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    assert world.count("tofu platform apply") == 0
+    assert (world.slept > 0) == slept
+
+
+@pytest.mark.parametrize("vlan", [10, 30], ids=["dev-in-demo", "dev-project"])
+def test_dev_vlan_stops_up(ctx: "rt_cluster.Context", world: World, vlan: int) -> None:
+    """A VLAN of dev removes the Service, the gateway and the network, and no layer follows."""
+    world.vlan = vlan
+    with pytest.raises(rt_ovh.OvhError, match=f"VLAN {vlan}"):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    order = [
+        world.index("delete svc srdp-traefik"),
+        world.index(f"DELETE {DEMO_REGION}/gateway/gw-c1"),
+        world.index(f"DELETE {DEMO_REGION}/network/net-c1"),
+    ]
+    assert order == sorted(order)
+    assert not [event for event in world.events[order[0] :] if event.startswith("helm")]
+    assert world.networks == [DEV_NETWORK]
+    assert ctx.store.load().phase == "up_started"
+
+
+def test_unchecked_vlan_disconnects(ctx: "rt_cluster.Context", world: World) -> None:
+    """A network whose VLAN stays unknown is removed like one with a VLAN of dev."""
+    world.vlan = None
+    with pytest.raises(rt_ovh.OvhError, match="cannot check the VLAN"):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    assert world.networks == [DEV_NETWORK]
+
+
+def test_reused_lb_ip_is_returned(built: "rt_cluster.Context", world: World) -> None:
+    """The address of the Service is returned, also when the state knew it before a newer one."""
+    built.store.save(built.store.load().model_copy(update={"lb_ips": (LB_IP, "203.0.113.7")}))
+    assert rt_cluster.guard_network(built) == LB_IP
+
+
+def test_lb_ip_never_comes(ctx: "rt_cluster.Context", world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a load balancer address the wait ends with an error."""
+    monkeypatch.setattr(world, "add_service", lambda: None)
+    with pytest.raises(rt_cluster.StepError, match="address"):
+        rt_phases.up(ctx, "0.1.0-rc.7", "network")
+    assert ctx.store.load().lb_ips == ()
+
+
+def test_failed_apply_records_cluster(ctx: "rt_cluster.Context", world: World) -> None:
+    """A failed apply leaves its cluster ID in the state file."""
+    world.failures["tofu platform apply"] = 1
+    with pytest.raises(rt_shell.ShellError):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    assert ctx.store.load().cluster_ids == ("c1",)
+
+
+def test_platform_state_is_separate(ctx: "rt_cluster.Context", world: World) -> None:
+    """Every init of the platform names the own state key and an own data directory."""
+    rt_phases.up(ctx, "0.1.0-rc.7", "network")
+    calls = [call for call in world.calls if call.argv[0] == "tofu" and call.argv[1].endswith("/ovhcloud")]
+    inits = [call for call in calls if call.argv[2] == "init"]
+    assert inits
+    assert all("-backend-config=key=srdp-hhs/restore-test.tfstate" in call.argv for call in inits)
+    assert {call.env["TF_DATA_DIR"] for call in calls} == {str(ctx.state_dir / "tofu-platform")}
+    assert {call.env["TF_VAR_kube_region"] for call in calls} == {"GRA11"}
+    data_dirs = {call.env["TF_DATA_DIR"] for call in world.calls if call.argv[0] == "tofu"}
+    assert len(data_dirs) == 3
+
+
+def test_access_uses_admin_only(ctx: "rt_cluster.Context", world: World) -> None:
+    """The admin client reaches the access root and no other root."""
+    rt_phases.up(ctx, "0.1.0-rc.7", "network")
+    changes = [call for call in world.calls if call.argv[0] == "tofu" and call.argv[2] == "apply"]
+    used = {TOFU_ROOTS[Path(call.argv[1]).name]: call.env["OVH_CLIENT_ID"] for call in changes}
+    assert used == {"access": "admin-id-1", "bucket": "rt-id-1", "platform": "rt-id-1"}
+
+
+def test_down_removes_client_last(built: "rt_cluster.Context", world: World) -> None:
+    """The last destroy is the access root, and then the client, its file and the state directory are gone."""
+    rt_phases.down(built)
+    destroys = [event for event in world.events if event.startswith("tofu") and event.endswith("destroy")]
+    assert destroys == ["tofu platform destroy", "tofu bucket destroy", "tofu access destroy"]
+    assert world.emptied == ["rt-lake", "rt-backup"]
+    assert world.logins[-1] == "rt-id-1"
+    assert not built.state_dir.exists()
+    assert sorted(path.name for path in built.settings.config_dir.iterdir()) == sorted(SETTINGS_FILES)
+
+
+@pytest.mark.parametrize("rest", ["volume", "user", "bucket"])
+def test_rest_keeps_client(built: "rt_cluster.Context", world: World, rest: str) -> None:
+    """Something that is left makes `down` fail and keeps the client and the state directory."""
+    if rest == "volume":
+        world.region["volume"].append(volume("v-unknown"))
+    if rest == "bucket":
+        world.buckets.append("extra")
+    if rest == "user":
+        before = built.state_dir / "before.json"
+        before.write_text(before.read_text().replace('"1"', ""))
+    with pytest.raises(rt_cluster.StepError, match=rest):
+        rt_phases.down(built)
+    assert world.count("tofu access destroy") == 0
+    assert built.state_dir.exists()
+    assert (built.settings.config_dir / "ovhcloud-restore-test.secrets").exists()
+
+
+def test_down_runs_again_after_failure(built: "rt_cluster.Context", world: World) -> None:
+    """A second `down` finishes what the first one left."""
+    world.buckets.append("extra")
+    with pytest.raises(rt_cluster.StepError):
+        rt_phases.down(built)
+    world.buckets.remove("extra")
+    rt_phases.down(built)
+    assert not built.state_dir.exists()
+
+
+@pytest.mark.parametrize("bucket", [False, True], ids=["access-only", "with-bucket"])
+def test_down_without_cluster(ctx: "rt_cluster.Context", world: World, *, bucket: bool) -> None:
+    """From up_started without a cluster `down` succeeds and the client goes."""
+    world.failures["tofu platform apply" if bucket else "tofu bucket apply"] = 1
+    if bucket:
+        world.tofu["platform"] = ([], {})
+    else:
+        world.records[1] = {"id": 1, "fieldType": "A", "subDomain": "auth", "target": "203.0.113.9"}
+    with pytest.raises((rt_shell.ShellError, rt_ovh.OvhError)):
+        rt_phases.up(ctx, "0.1.0-rc.7", "")
+    assert ctx.store.load().cluster_ids == ()
+    rt_phases.down(ctx)
+    assert "access" not in world.tofu
+    assert not ctx.state_dir.exists()
+
+
+def test_down_without_a_run(ctx: "rt_cluster.Context", world: World) -> None:
+    """A `down` without a run creates no client and changes nothing in the project."""
+    rt_phases.down(ctx)
+    assert world.count("apply") == 0
+    assert not [event for event in world.events if event.startswith("DELETE")]
+    assert not ctx.state_dir.exists()
+
+
+def test_down_finds_unrecorded_cluster(built: "rt_cluster.Context", world: World) -> None:
+    """A cluster that only the tofu state names is destroyed too."""
+    built.store.save(built.store.load().model_copy(update={"cluster_ids": ()}))
+    rt_phases.down(built)
+    assert list(world.clusters) == ["dev"]
+    assert world.region["gateway"] == []
+
+
+def test_cluster_from_before_is_refused(built: "rt_cluster.Context", world: World) -> None:
+    """A cluster that existed before the run is never destroyed, also when the tofu state names it."""
+    world.tofu["platform"] = ([cluster_resource("dev")], PLATFORM_OUTPUTS)
+    built.store.save(built.store.load().model_copy(update={"cluster_ids": ()}))
+    with pytest.raises(rt_cluster.StepError, match="refuse"):
+        rt_phases.down(built)
+    assert world.count("tofu platform destroy") == 0
+    assert not [event for event in world.events if event.startswith("kubectl")]
+    assert "dev" in world.clusters
+
+
+@pytest.mark.parametrize("phase", ["up_started", "checked"])
+def test_down_records_volumes(
+    built: "rt_cluster.Context", world: World, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    """The volumes are in the state before the destroy, and the ones left behind are deleted."""
+    built.store.save(built.store.load().model_copy(update={"volume_ids": (), "phase": rt_state.Phase(phase)}))
+    seen: list[tuple[str, ...]] = []
+    drop = world.drop_cluster
+
+    def watched() -> None:
+        seen.append(built.store.load().volume_ids)
+        drop()
+
+    monkeypatch.setattr(world, "drop_cluster", watched)
+    rt_phases.down(built)
+    assert seen == [("v1", "v2")]
+    for item in ("v1", "v2"):
+        assert world.index("tofu platform destroy") < world.index(f"DELETE {DEMO_CLOUD}/volume/{item}")
+
+
+def test_service_goes_before_destroy(built: "rt_cluster.Context", world: World) -> None:
+    """The Service and its load balancer are gone before the cluster is destroyed."""
+    left: list[int] = []
+    empty = built.effects.empty
+    effects = built.effects.model_copy(
+        update={"empty": lambda lake: left.append(len(world.region["loadbalancer"])) or empty(lake)}
+    )
+    rt_cluster.destroy_cluster(built.model_copy(update={"effects": effects}))
+    assert world.index("delete svc srdp-traefik -n srdp --ignore-not-found") < world.index("tofu platform destroy")
+    assert left == [0]
+    assert world.count(f"DELETE {DEMO_LB}") == 0
+
+
+def test_stuck_lb_goes_through_api(built: "rt_cluster.Context", world: World) -> None:
+    """A load balancer that outlives its Service for five minutes is deleted through the API."""
+    world.lb_leaves = False
+    rt_cluster.destroy_cluster(built)
+    assert world.index(f"DELETE {DEMO_LB}/lb-1") < world.index("tofu platform destroy")
+    assert world.slept >= 300
+
+
+def test_unreachable_cluster_is_destroyed(built: "rt_cluster.Context", world: World) -> None:
+    """Without an API server the load balancer goes through the API and the volume IDs stay."""
+    world.reachable = False
+    before = built.store.load().volume_ids
+    rt_cluster.destroy_cluster(built)
+    kubectl = [event for event in world.events if event.startswith("kubectl")]
+    assert kubectl
+    assert all("--raw=/readyz" in event for event in kubectl)
+    assert world.index(f"DELETE {DEMO_LB}/lb-1") < world.index("tofu platform destroy")
+    assert built.store.load().volume_ids == before == ("v1", "v2")
+
+
+def test_failed_destroy_retries_once(built: "rt_cluster.Context", world: World) -> None:
+    """The leftovers go between a failed and a good destroy, and the second one skips the refresh."""
+    world.failures["tofu platform destroy"] = 1
+    rt_cluster.destroy_cluster(built)
+    destroys = [call.argv for call in world.calls if "destroy" in call.argv]
+    assert [("-refresh=false" in argv) for argv in destroys] == [False, True]
+    first = world.index("tofu platform destroy")
+    second = world.events.index("tofu platform destroy", first + 1)
+    assert first < world.index(f"DELETE {DEMO_REGION}/gateway/gw-c1") < second
+
+
+def test_two_failed_destroys_raise(built: "rt_cluster.Context", world: World) -> None:
+    """After two failed destroys there is no third one, the leftovers still go and the error names it."""
+    world.failures["tofu platform destroy"] = 2
+    with pytest.raises(rt_cluster.StepError, match="tofu platform destroy"):
+        rt_cluster.destroy_cluster(built)
+    assert world.count("tofu platform destroy") == 2
+    assert world.region["gateway"] == world.region["volume"] == []
+
+
+def test_cleanup_error_keeps_second_try(built: "rt_cluster.Context", world: World) -> None:
+    """A delete that is refused between the attempts does not skip the second destroy."""
+    world.failures["tofu platform destroy"] = 1
+    refused = f"DELETE {DEMO_REGION}/network/net-c1"
+    world.failures[refused] = 25
+    rt_cluster.destroy_cluster(built)
+    assert world.count("tofu platform destroy") == 2
+    assert world.region["network"] == []
+
+
+def test_refused_delete_is_retried(built: "rt_cluster.Context", world: World) -> None:
+    """A network that is still in use is deleted in a later round."""
+    refused = f"DELETE {DEMO_REGION}/network/net-c1"
+    world.failures[refused] = 2
+    rt_cluster.destroy_cluster(built)
+    assert world.count(refused) == 3
+    assert world.region["network"] == []
+
+
+def test_refused_delete_times_out(built: "rt_cluster.Context", world: World) -> None:
+    """A delete that stays refused is an error after the timeout, and the state directory stays."""
+    world.failures[f"DELETE {DEMO_REGION}/network/net-c1"] = 10_000
+    with pytest.raises(rt_cluster.StepError, match="network"):
+        rt_phases.down(built)
+    assert world.count("tofu access destroy") == 0
+    assert built.state_dir.exists()
+
+
+def test_full_bucket_keeps_its_keys(built: "rt_cluster.Context", world: World) -> None:
+    """When the data bucket cannot be emptied, only the cluster is destroyed and the error says so."""
+
+    def refuse(_settings: object) -> int:
+        msg = "1 object is left"
+        raise RuntimeError(msg)
+
+    broken = built.model_copy(update={"effects": built.effects.model_copy(update={"empty": refuse})})
+    with pytest.raises(rt_cluster.StepError, match="cannot empty"):
+        rt_cluster.destroy_cluster(broken)
+    destroys = [call.argv for call in world.calls if "destroy" in call.argv]
+    assert destroys
+    assert all("-target=ovh_cloud_project_kube.srdp" in argv for argv in destroys)
+
+
+def test_helm_releases_leave_the_state(built: "rt_cluster.Context", world: World) -> None:
+    """The Helm releases leave the tofu state first, so the destroy needs no API server."""
+    resources, outputs = world.tofu["platform"]
+    world.tofu["platform"] = ([*resources, tofu_resource("helm_release.flux", id="f")], outputs)
+    rt_cluster.destroy_cluster(built)
+    call = next(call for call in world.calls if call.argv[2:4] == ("state", "rm"))
+    assert call.argv[-1] == "helm_release.flux"
+    assert world.index("tofu platform state") < world.index("tofu platform destroy")
+
+
+def test_down_reports_changed_dev(built: "rt_cluster.Context", world: World) -> None:
+    """Another status of the integration cluster of dev makes `down` fail."""
+    world.clusters["dev"]["status"] = "ERROR"
+    with pytest.raises(rt_cluster.StepError, match="cluster changed: dev"):
+        rt_phases.down(built)
+    assert built.state_dir.exists()
+
+
+def test_live_client_makes_down_fail(
+    built: "rt_cluster.Context", world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A login with the old client that still works after the destroy is an error."""
+    monkeypatch.setattr(world, "connect", lambda *_: world)
+    effects = built.effects.model_copy(update={"connect": lambda *_: world})
+    with pytest.raises(rt_cluster.StepError, match="old client"):
+        rt_phases.down(built.model_copy(update={"effects": effects}))
+    assert built.state_dir.exists()
+
+
+def test_unchecked_old_login_fails_down(built: "rt_cluster.Context", world: World) -> None:
+    """A server error at the login with the old client does not prove that the client is gone."""
+
+    def connect(client_id: SecretStr, secret: SecretStr) -> World:
+        if "access" in world.tofu or client_id.get_secret_value() != "rt-id-1":
+            return world.connect(client_id, secret)
+        msg = "login: status 503"
+        raise rt_ovh.OvhError(msg, 503)
+
+    effects = built.effects.model_copy(update={"connect": connect})
+    with pytest.raises(rt_cluster.StepError, match="old client"):
+        rt_phases.down(built.model_copy(update={"effects": effects}))
+    assert built.state_dir.exists()
+
+
+def test_workloads_stop_before_emptying(built: "rt_cluster.Context", world: World) -> None:
+    """The Deployments and Jobs go before the data bucket is emptied, so nothing writes to it."""
+    rt_cluster.destroy_cluster(built)
+    assert world.index("kubectl delete deployment,job") < world.index("empty rt-lake")
+
+
+def test_unknown_error_skips_no_cleanup(built: "rt_cluster.Context", world: World) -> None:
+    """An unexpected error in one step of `down` does not skip the later steps."""
+    world.records["bad"] = {}
+    with pytest.raises(rt_cluster.StepError, match="DNS"):
+        rt_phases.down(built)
+    assert world.count("tofu bucket destroy") == 1
+
+
+def test_down_keeps_foreign_records(built: "rt_cluster.Context", world: World) -> None:
+    """Only the two records of the run leave the zone."""
+    for number, name in enumerate((f"rt-{RUN_ID}", f"*.rt-{RUN_ID}", "auth"), start=1):
+        world.records[number] = {"id": number, "fieldType": "A", "subDomain": name, "target": LB_IP}
+    rt_phases.down(built)
+    assert list(world.records) == [3]
+
+
+def test_psql_reads_password_in_pod(built: "rt_cluster.Context", world: World) -> None:
+    """The script goes through stdin and the password stays in the pod."""
+    rt_phases.psql(built, "zitadel", b"SELECT 1;")
+    call = world.calls[-1]
+    assert call.stdin == b"SELECT 1;"
+    assert "POSTGRES_PASSWORD_FILE" in " ".join(call.argv)
+    assert call.argv[-1] == "zitadel"
+    assert not call.show_output
+
+
+def just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run just in the repo root."""
+    if shutil.which("just") is None:
+        pytest.skip("needs just")
+    command = ["just", *args]
+    return subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=False, env=env)  # noqa: S603
+
+
+def test_recipes_call_run_py() -> None:
+    """Both recipes exist, and a version with shell syntax stays one argument."""
+    for recipe in ("restore-test-up", "restore-test-down"):
+        shown = just("--show", recipe)
+        assert shown.returncode == 0, shown.stderr
+        assert "spikes/restore-test/run.py" in shown.stdout
+    dry = just("--dry-run", "restore-test-up", "0.1.0-rc.7; id")
+    assert dry.returncode == 0, dry.stderr
+    assert shlex.split(dry.stderr)[-3:] == ["up", "0.1.0-rc.7; id", ""]
+
+
+@pytest.mark.parametrize("recipe", ["_restore-test-bg", "_restore-test-wait"])
+def test_background_refuses_other_recipes(tmp_path: Path, recipe: str) -> None:
+    """The background recipes only take the recipes of the recovery test."""
+    done = just(recipe, "prod-destroy", env={**os.environ, "HOME": str(tmp_path)})
+    assert done.returncode == 1
+    assert "prod-destroy" in done.stderr
+
+
+def test_background_run_keeps_its_result(tmp_path: Path) -> None:
+    """A run in a unit passes its arguments on, and the wait recipe returns its exit code."""
+    stubs = {
+        "systemctl": "exit 3",
+        "systemd-run": 'while [ "$1" != bash ]; do shift; done; exec "$@"',
+        "just": "printf '<%s>' \"$@\"; exit 4",
+    }
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in stubs.items():
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    real = shutil.which("just")
+    if real is None:
+        pytest.skip("needs just")
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([real, *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False, env=env)  # noqa: S603
+
+    started = run("_restore-test-bg", "restore-test-up", "0.1.0; id", "network")
+    assert started.returncode == 0, started.stderr
+    done = run("_restore-test-wait", "restore-test-up", "5")
+    assert done.returncode == 4
+    assert "<restore-test-up><0.1.0; id><network>" in done.stdout
+
+
+def test_wait_reports_a_dead_unit(tmp_path: Path) -> None:
+    """A unit that ended without an exit code is an error and not a run that goes on."""
+    logs = tmp_path / ".config/platform/restore-test-logs"
+    logs.mkdir(parents=True)
+    (logs / "restore-test-up.current").write_text("restore-test-up-10")
+    done = just("_restore-test-wait", "restore-test-up", "5", env={**os.environ, "HOME": str(tmp_path)})
+    assert done.returncode == 1
+    assert "without an exit code" in done.stderr
+
+
+def test_wait_reports_the_exit_code(tmp_path: Path) -> None:
+    """The wait recipe returns the exit code of a finished run and shows the end of its log."""
+    logs = tmp_path / ".config/platform/restore-test-logs"
+    logs.mkdir(parents=True)
+    (logs / "restore-test-up.current").write_text("restore-test-up-10")
+    for suffix, text in (("end", "25"), ("rc", "3"), ("log", "last line")):
+        (logs / f"restore-test-up-10.{suffix}").write_text(text)
+    done = just("_restore-test-wait", "restore-test-up", "1", env={**os.environ, "HOME": str(tmp_path)})
+    assert done.returncode == 3
+    assert "last line" in done.stdout
+    assert "duration: 15 s" in done.stdout
+
+
+def test_cli_masks_unexpected_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An error with a project ID reaches the terminal masked, with exit code 1."""
+    config = tmp_path / ".config/platform"
+    config.mkdir(parents=True)
+    write_settings(config)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def broken(_ctx: object) -> None:
+        msg = "boom demo-project-1"
+        raise ValueError(msg)
+
+    monkeypatch.setattr(run_cli.rt_phases, "down", broken)
+    assert run_cli.main(["down"]) == 1
+    shown = capsys.readouterr().err
+    assert "boom ***" in shown
+    assert "demo-project-1" not in shown
+
+
+def test_cli_runs_one_command_at_a_time(tmp_path: Path) -> None:
+    """A second command is refused while the first one holds the lock."""
+    with run_cli.exclusive(tmp_path), pytest.raises(rt_cluster.StepError, match="active"), run_cli.exclusive(tmp_path):
+        pass

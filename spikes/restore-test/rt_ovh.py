@@ -212,6 +212,16 @@ class _Bucket(_Answer):
     targetSpec: _BucketSpec  # noqa: N815
 
 
+def read_networks(api: Api, project: str) -> tuple[Network, ...]:
+    """Return the private networks of a project.
+
+    Raises:
+        OvhError: The read fails.
+    """
+    networks = _get(api, f"/v1/cloud/project/{project}/network/private", list[_PrivateNetwork])
+    return tuple(Network(id=item.id, name=item.name, vlan=item.vlanId) for item in networks)
+
+
 def read_snapshot(api: Api, project: str) -> Snapshot:
     """Return the clusters, private networks, users and buckets of a project.
 
@@ -230,12 +240,12 @@ def read_snapshot(api: Api, project: str) -> Snapshot:
                 raise
             continue
         clusters[cluster.id] = f"{cluster.name} {cluster.region} {cluster.status}"
-    networks = _get(api, f"{cloud}/network/private", list[_PrivateNetwork])
+    networks = read_networks(api, project)
     users = _get(api, f"{cloud}/user", list[_User])
     buckets = _get(api, f"/v2/publicCloud/project/{project}/storage/object/bucket", list[_Bucket])
     return Snapshot(
         clusters=clusters,
-        networks=tuple(Network(id=item.id, name=item.name, vlan=item.vlanId) for item in networks),
+        networks=networks,
         user_ids=tuple(str(user.id) for user in users),
         buckets=tuple(bucket.targetSpec.name for bucket in buckets),
     )

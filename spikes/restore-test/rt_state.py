@@ -110,6 +110,26 @@ def domain(run_id: str) -> str:
     return f"rt-{run_id}.stage.hhs.demo-platform.eu"
 
 
+def write_private(path: Path, content: str) -> None:
+    """Replace a file in one step, with mode 600 in a directory with mode 700.
+
+    Args:
+        path: The file to write.
+        content: The new content.
+    """
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    # mkstemp creates the file with mode 600.
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    temp = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(content)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 class StateStore:
     """Read and write the run state in a file that only its owner can read."""
 
@@ -135,14 +155,4 @@ class StateStore:
         Args:
             state: The state to save.
         """
-        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._path.parent.chmod(0o700)
-        # mkstemp creates the file with mode 600.
-        handle, name = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.")
-        temp = Path(name)
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as file:
-                file.write(state.model_dump_json(indent=2))
-            temp.replace(self._path)
-        finally:
-            temp.unlink(missing_ok=True)
+        write_private(self._path, state.model_dump_json(indent=2))

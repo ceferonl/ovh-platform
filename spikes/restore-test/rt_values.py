@@ -38,6 +38,7 @@ class ValuesParams(BaseModel):
 
 class _Deploy(BaseModel):
     registry: str = Field(min_length=1)
+    project_registry: str = Field(min_length=1)
 
 
 class _Platform(BaseModel):
@@ -94,6 +95,15 @@ def layer_args(layer: Layer, chart_dir: Path) -> list[str]:
     for name, enabled in LAYER_SWITCHES[layer].items():
         args += ["--set", f"{name}.enabled={str(enabled).lower()}"]
     return args
+
+
+def chart_ref(srdp_toml: str) -> str:
+    """Return the OCI reference of the published chart.
+
+    Args:
+        srdp_toml: The content of `srdp.toml`.
+    """
+    return f"oci://{_Platform.model_validate(tomllib.loads(srdp_toml)).deploy.project_registry}/charts/srdp-chart"
 
 
 def registry_args(srdp_toml: str) -> list[str]:

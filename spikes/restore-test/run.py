@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Run one command of the recovery test."""
+
+import argparse
+import fcntl
+import logging
+import sys
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+import rt_phases
+from rt_cluster import Context, StepError, hide_known
+from rt_shell import Shell, load_settings
+from rt_state import StateStore
+
+logger = logging.getLogger(__name__)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_DIR = Path(".config") / "platform"
+STATE_DIR = "restore-test"
+LOG_DIR = "restore-test-logs"
+
+
+class MaskingFormatter(logging.Formatter):
+    """Format a log line, also its traceback, without the hidden values of the shell."""
+
+    def __init__(self, clean: Callable[[str], str]) -> None:
+        """Keep the function that masks a text."""
+        super().__init__("%(asctime)s %(levelname)s %(message)s")
+        self._clean = clean
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Return the masked line."""
+        return self._clean(super().format(record))
+
+
+@contextmanager
+def exclusive(log_dir: Path) -> Generator[None]:
+    """Hold the lock that lets only one command run at a time.
+
+    Raises:
+        StepError: Another command holds the lock.
+    """
+    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (log_dir / "lock").open("w") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            msg = "another command of the recovery test is active"
+            raise StepError(msg) from None
+        yield
+
+
+def _parse(argv: Sequence[str]) -> argparse.Namespace:
+    """Return the parsed command line."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    up = commands.add_parser("up", help="build the platform on a new cluster")
+    up.add_argument("version", help="version of the published chart, such as 0.1.0-rc.7")
+    up.add_argument("stop_after", nargs="?", default="", choices=("", "network"))
+    commands.add_parser("down", help="remove everything of the run")
+    return parser.parse_args(argv)
+
+
+def _open_context(shell: Shell, config_dir: Path) -> Context:
+    """Return the context of the run, with every known secret masked."""
+    state_dir = config_dir / STATE_DIR
+    ctx = Context(
+        settings=load_settings(config_dir),
+        shell=shell,
+        store=StateStore(state_dir / "state.json"),
+        state_dir=state_dir,
+        repo_root=REPO_ROOT,
+    )
+    hide_known(ctx)
+    return ctx
+
+
+def main(argv: Sequence[str]) -> int:
+    """Run one command and return the exit code."""
+    args = _parse(argv)
+    config_dir = Path.home() / CONFIG_DIR
+    log_dir = config_dir / LOG_DIR
+    shell = Shell(log_dir / f"{args.command}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.log")
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(MaskingFormatter(shell.clean))
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    try:
+        with exclusive(log_dir):
+            ctx = _open_context(shell, config_dir)
+            if args.command == "up":
+                rt_phases.up(ctx, args.version, args.stop_after)
+            else:
+                rt_phases.down(ctx)
+    except Exception:
+        logger.exception("restore-test-%s failed.", args.command)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
