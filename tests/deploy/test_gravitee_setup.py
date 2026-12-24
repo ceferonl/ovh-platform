@@ -2,6 +2,7 @@
 """Check the pure parts of scripts/gravitee_setup.py, offline."""
 
 import importlib.util
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -317,18 +318,26 @@ class FakeGravitee:
         """Start with no applications and no subscriptions."""
         self.apps: dict[str, str] = {}
         self.subscriptions: list[tuple[str, str, str]] = []
+        self._ids = itertools.count(1)
 
     def call(self, method: str, path: str, body: dict | None = None) -> dict:
         """Answer an application or subscription call."""
         if method == "GET" and path.endswith("/apis?perPage=1"):
             return {}
         if method == "GET" and "/applications/_paged" in path:
+            if "query=" not in path:
+                return {"data": [{"id": app_id, "name": name} for name, app_id in self.apps.items()]}
             name = path.split("query=")[1].split("&", maxsplit=1)[0]
             return {"data": [{"id": self.apps[name], "name": name}] if name in self.apps else []}
         if method == "POST" and path.endswith("/applications"):
             assert body is not None
-            self.apps[body["name"]] = f"app-{len(self.apps) + 1}"
+            self.apps[body["name"]] = f"app-{next(self._ids)}"
             return {"id": self.apps[body["name"]]}
+        if method == "DELETE" and "/applications/" in path:
+            app_id = path.rsplit("/", maxsplit=1)[1]
+            self.apps = {name: other for name, other in self.apps.items() if other != app_id}
+            self.subscriptions = [s for s in self.subscriptions if s[0] != app_id]
+            return {}
         if method == "GET" and "/subscriptions" in path:
             app_id = path.split("applicationIds=")[1].split("&", maxsplit=1)[0]
             return {"data": [s for s in self.subscriptions if s[0] == app_id]}
@@ -340,8 +349,9 @@ class FakeGravitee:
 
 
 def test_every_consumer_is_subscribed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run subscribes hhs-demo-client and hhs-uc3-camel to every version."""
+    """Run subscribes demo-client and uc3-camel to every version and removes a renamed application."""
     fake = FakeGravitee()
+    fake.apps = {"old-demo-client": "a1"}
     monkeypatch.setattr(gs, "Gravitee", lambda *_args: fake)
     monkeypatch.setattr(gs, "retry", lambda action, _what: action())
     monkeypatch.setattr(gs, "fetch_spec", lambda _url: ROUTER_SPEC)
@@ -354,6 +364,22 @@ def test_every_consumer_is_subscribed(monkeypatch: pytest.MonkeyPatch) -> None:
 
     gs.run(settings)
 
-    assert set(gs.CONSUMER_CLIENT_IDS) == {"hhs-demo-client", "hhs-uc3-camel"}
-    assert set(fake.apps) == set(gs.CONSUMER_CLIENT_IDS)
+    assert set(gs.CONSUMER_CLIENT_IDS) == {"demo-client", "uc3-camel"}
+    assert set(fake.apps) == {"demo-client", "uc3-camel"}
     assert len(fake.subscriptions) == 2 * len(gs.VERSIONS)
+
+
+def test_renamed_applications_are_removed() -> None:
+    """Only an application with a prefix before a consumer name goes away."""
+    fake = FakeGravitee()
+    fake.apps = {"old-demo-client": "a1", "old-uc3-camel": "a2", "demo-client": "a3", "Default application": "a4"}
+    gs.remove_renamed_applications(fake, gs.CONSUMER_CLIENT_IDS)
+    assert set(fake.apps) == {"demo-client", "Default application"}
+
+
+def test_no_renamed_application_deletes_nothing() -> None:
+    """A rerun after the rename sends no DELETE."""
+    fake = FakeGravitee()
+    fake.apps = {"demo-client": "a1", "uc3-camel": "a2"}
+    gs.remove_renamed_applications(fake, gs.CONSUMER_CLIENT_IDS)
+    assert set(fake.apps) == {"demo-client", "uc3-camel"}
