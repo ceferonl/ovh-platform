@@ -1109,7 +1109,7 @@ def test_foreign_cluster_refused() -> None:
 def test_only_known_leftovers_go() -> None:
     """Only resources of the run are deleted, in the order load balancer, volume, gateway, network."""
     api = FakeApi(removal_answers())
-    rt_ovh.remove(api, PROJECT, removable_region())
+    rt_ovh.remove(api, PROJECT, removable_region(), OWN)
     assert api.deletes() == [
         f"{LB}/lb-vip",
         f"{LB}/lb-float",
@@ -1136,7 +1136,7 @@ def test_own_floating_ip_goes() -> None:
     )
     region = rt_ovh.removable(rt_ovh.read_region(FakeApi(answers), PROJECT, "GRA11"), OWN)
     api = FakeApi({f"DELETE {LB}/lb": None, f"DELETE {REGION}/floatingip/fip": None})
-    rt_ovh.remove(api, PROJECT, region)
+    rt_ovh.remove(api, PROJECT, region, OWN)
     assert api.deletes() == [f"{LB}/lb", f"{REGION}/floatingip/fip"]
 
 
@@ -1150,7 +1150,7 @@ def test_interfaces_and_subnets_go_first() -> None:
     answers[f"DELETE {gateway}/interface/if-1"] = None
     answers[f"DELETE {network}/subnet/sub-1"] = None
     api = FakeApi(answers)
-    rt_ovh.remove(api, PROJECT, removable_region())
+    rt_ovh.remove(api, PROJECT, removable_region(), OWN)
     assert api.deletes()[3:] == [f"{gateway}/interface/if-1", gateway, f"{network}/subnet/sub-1", network]
 
 
@@ -1158,7 +1158,7 @@ def test_missing_resource_counts_as_gone() -> None:
     """A 404 on DELETE is no error."""
     answers = removal_answers()
     answers[f"DELETE {LB}/lb-vip"] = rt_ovh.OvhError("DELETE x: status 404", 404)
-    rt_ovh.remove(FakeApi(answers), PROJECT, removable_region())
+    rt_ovh.remove(FakeApi(answers), PROJECT, removable_region(), OWN)
 
 
 def test_failed_delete_tries_the_rest() -> None:
@@ -1168,12 +1168,58 @@ def test_failed_delete_tries_the_rest() -> None:
     answers[f"DELETE {CLOUD}/volume/vol-mine"] = rt_ovh.OvhError("refused", 500)
     api = FakeApi(answers)
     with pytest.raises(rt_ovh.OvhError) as caught:
-        rt_ovh.remove(api, PROJECT, removable_region())
+        rt_ovh.remove(api, PROJECT, removable_region(), OWN)
     assert api.deletes()[-1] == f"{REGION}/network/id-k8s-cluster-mine"
     message = str(caught.value)
     assert "DELETE /v1/cloud/project/{project}/region/GRA11/loadbalancing/loadbalancer/lb-vip" in message
     assert "DELETE /v1/cloud/project/{project}/volume/vol-mine" in message
     assert PROJECT not in message
+
+
+def test_remove_filters_to_own_resources() -> None:
+    """A full region passed straight to remove gives no DELETE for foreign resources."""
+    region = rt_ovh.read_region(FakeApi(leftover_region()), PROJECT, "GRA11")
+    api = FakeApi(removal_answers())
+    rt_ovh.remove(api, PROJECT, region, OWN)
+    assert api.deletes() == [
+        f"{LB}/lb-vip",
+        f"{LB}/lb-float",
+        f"{CLOUD}/volume/vol-mine",
+        f"{REGION}/gateway/id-k8s-cluster-mine",
+        f"{REGION}/network/id-k8s-cluster-mine",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("section", "value"),
+    [
+        ("instance", {"usedInstances": 0}),
+        ("loadbalancer", {}),
+        ("network", {"usedGateways": 0}),
+        ("volume", {}),
+    ],
+)
+def test_missing_quota_key_raises(section: str, value: dict[str, int]) -> None:
+    """A present quota section without a used count is an error."""
+    api = FakeApi(region_answers(quota=[quota_row() | {section: value}]))
+    with pytest.raises(rt_ovh.OvhError, match="unexpected answer"):
+        rt_ovh.read_region(api, PROJECT, "GRA11")
+
+
+def test_null_quota_sections_count_as_zero() -> None:
+    """A null or absent quota section gives no use."""
+    rows = [{"region": "GRA11", "instance": None, "network": None}]
+    region = rt_ovh.read_region(FakeApi(region_answers(quota=rows)), PROJECT, "GRA11")
+    assert rt_ovh.in_use(region) == []
+
+
+def test_full_gateway_page_raises() -> None:
+    """A gateway list as long as the page maximum can be cut off."""
+    names = [f"g{number}" for number in range(50)]
+    with pytest.raises(rt_ovh.OvhError, match="50"):
+        rt_ovh.read_region(FakeApi(region_answers(gateways=resources(*names))), PROJECT, "GRA11")
+    region = rt_ovh.read_region(FakeApi(region_answers(gateways=resources(*names[:49]))), PROJECT, "GRA11")
+    assert len(region.gateways) == 49
 
 
 def test_quota_in_use_blocks() -> None:
@@ -1323,6 +1369,29 @@ def test_dns_removes_own_records_only() -> None:
         f"DELETE {ZONE}/record/2",
         f"POST {ZONE}/refresh",
     ]
+
+
+def test_read_records_returns_the_zone() -> None:
+    """Every record of the zone is returned, own or not."""
+    api = FakeApi(zone_answers((1, "A", "rt-12241000"), (3, "A", "stage")))
+    assert [(item.id, item.subDomain) for item in rt_ovh.read_records(api)] == [(1, "rt-12241000"), (3, "stage")]
+
+
+@pytest.mark.parametrize("refresh", [None, "refused"])
+def test_refused_record_delete_is_reported(refresh: str | None) -> None:
+    """A refused delete is reported, also when the refresh fails too."""
+    answers = zone_answers((1, "A", "rt-12241000"), (2, "A", "*.rt-12241000"))
+    answers |= {f"DELETE {ZONE}/record/1": rt_ovh.OvhError("refused", 403), f"DELETE {ZONE}/record/2": None}
+    if refresh:
+        answers[f"POST {ZONE}/refresh"] = rt_ovh.OvhError(refresh, 500)
+    api = FakeApi(answers)
+    with pytest.raises(rt_ovh.OvhError) as caught:
+        rt_ovh.remove_records(api, "12241000")
+    message = str(caught.value)
+    assert f"DELETE {ZONE}/record/1: status 403" in message
+    assert (f"POST {ZONE}/refresh: status 500" in message) == bool(refresh)
+    assert api.deletes() == [f"{ZONE}/record/1", f"{ZONE}/record/2"]
+    assert api.calls[-1] == f"POST {ZONE}/refresh"
 
 
 def test_dns_creates_and_updates_own_records() -> None:
@@ -1534,6 +1603,18 @@ def test_copy_size_difference_fails() -> None:
         rt_lake.copy_objects(MemoryStore({"lake/a": b"12"}), MemoryStore({}, cut=1), ROUTE)
 
 
+@pytest.mark.parametrize(
+    ("objects", "prefix"), [({}, "lake/"), ({"lake/a": b"1"}, "lak3/")], ids=["empty", "wrong-prefix"]
+)
+def test_empty_source_fails(objects: dict[str, bytes], prefix: str) -> None:
+    """A source listing without objects ends in an error before any write."""
+    target = MemoryStore({"copy/old": b"1"})
+    route = rt_lake.Route(source_prefix=prefix, target_prefix="copy/")
+    with pytest.raises(rt_lake.CopyError, match="no object"):
+        rt_lake.copy_objects(MemoryStore(objects), target, route)
+    assert target.objects == {"copy/old": b"1"}
+
+
 def test_extra_target_object_fails() -> None:
     """A target object without source ends in an error."""
     with pytest.raises(rt_lake.CopyError, match="copy/old"):
@@ -1640,3 +1721,56 @@ def test_s3_store_reads_every_page() -> None:
     assert store.sizes("lake/") == {"lake/a": 1, "lake/b": 2}
     store.write("lake/c", b"333")
     assert store.read("lake/c") == b"333"
+
+
+class BucketS3:
+    """The S3 calls of listing and deleting, over several buckets."""
+
+    def __init__(self, buckets: dict[str, list[str]]) -> None:
+        """Keep the keys of each bucket."""
+        self.buckets = buckets
+
+    def get_paginator(self, operation_name: str) -> "BucketS3":
+        """Return itself as the paginator of the listing."""
+        assert operation_name == "list_objects_v2"
+        return self
+
+    def paginate(self, **listing: str) -> list[dict[str, object]]:
+        """Return one page with the keys of the bucket."""
+        return [{"Contents": [{"Key": key, "Size": 1} for key in self.buckets[listing["Bucket"]]]}]
+
+    def delete_objects(self, **request: object) -> dict[str, object]:
+        """Delete the keys of one batch."""
+        gone = {entry["Key"] for entry in request["Delete"]["Objects"]}
+        name = request["Bucket"]
+        self.buckets[name] = [key for key in self.buckets[name] if key not in gone]
+        return {}
+
+
+def lake_client(monkeypatch: pytest.MonkeyPatch) -> tuple[BucketS3, list[object], object]:
+    """Patch make_client and return the client, the settings it got and the settings to use."""
+    client = BucketS3({"lake": ["a", "b"], "other": ["c"]})
+    seen: list[object] = []
+
+    def make_client(settings: object) -> BucketS3:
+        seen.append(settings)
+        return client
+
+    monkeypatch.setattr(rt_lake.padc_lake, "make_client", make_client)
+    settings = rt_lake.padc_lake.LakeSettings("lake", "https://s3.example.org", "gra", "id", "secret")
+    return client, seen, settings
+
+
+def test_empty_lake_empties_its_bucket_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the bucket of the settings is emptied, with a client from these settings."""
+    client, seen, settings = lake_client(monkeypatch)
+    assert rt_lake.empty_lake(settings) == 2
+    assert client.buckets == {"lake": [], "other": ["c"]}
+    assert seen == [settings]
+
+
+def test_open_store_uses_its_bucket(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store lists the bucket of the settings."""
+    _, seen, settings = lake_client(monkeypatch)
+    assert rt_lake.open_store(settings).sizes("") == {"a": 1, "b": 1}
+    assert seen == [settings]

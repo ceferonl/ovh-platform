@@ -142,13 +142,17 @@ def copy_objects(source: Store, target: Store, route: Route) -> dict[str, int]:
         The size of each object under the target prefix.
 
     Raises:
-        CopyError: A key is missing or extra in the target, or has another size. The message names the first keys.
+        CopyError: The source prefix holds no object, or a key is missing or extra in the target or has another size.
     """
 
     def target_key(key: str) -> str:
         return route.target_prefix + key.removeprefix(route.source_prefix)
 
-    for key in source.sizes(route.source_prefix):
+    keys = source.sizes(route.source_prefix)
+    if not keys:
+        msg = f"no object under the source prefix {route.source_prefix!r}"
+        raise CopyError(msg)
+    for key in keys:
         target.write(target_key(key), source.read(key))
     expected = {target_key(key): size for key, size in source.sizes(route.source_prefix).items()}
     actual = target.sizes(route.target_prefix)

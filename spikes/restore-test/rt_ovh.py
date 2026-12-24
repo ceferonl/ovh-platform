@@ -25,6 +25,7 @@ ZONE_PATH = f"/v1/domain/zone/{DNS_ZONE}"
 RECORD_TTL = 60
 APEX_TYPES = frozenset({"NS", "SOA"})
 DEV_VLAN = 10
+GATEWAY_PAGE = 50
 
 # httpx logs every request URL at INFO level, and these URLs hold the project ID.
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -326,21 +327,21 @@ class _RegionNetwork(_Named):
 
 
 class _InstanceQuota(_Answer):
-    usedInstances: int | None = None  # noqa: N815
-    usedCores: int | None = None  # noqa: N815
+    usedInstances: int | None  # noqa: N815
+    usedCores: int | None  # noqa: N815
 
 
 class _LoadbalancerQuota(_Answer):
-    usedLoadbalancers: int | None = None  # noqa: N815
+    usedLoadbalancers: int | None  # noqa: N815
 
 
 class _NetworkQuota(_Answer):
-    usedGateways: int | None = None  # noqa: N815
-    usedFloatingIPs: int | None = None  # noqa: N815
+    usedGateways: int | None  # noqa: N815
+    usedFloatingIPs: int | None  # noqa: N815
 
 
 class _VolumeQuota(_Answer):
-    volumeCount: int | None = None  # noqa: N815
+    volumeCount: int | None  # noqa: N815
 
 
 class _Quota(_Answer):
@@ -357,16 +358,15 @@ def _resource(item: _Named) -> Resource:
 
 
 def _used(row: _Quota) -> dict[str, int]:
-    """Return the used counts of a quota row, with 0 for an absent value."""
-    instance = row.instance or _InstanceQuota()
-    network = row.network or _NetworkQuota()
+    """Return the used counts of a quota row, with 0 for a null value or an absent section."""
+    instance, balancer, network, volume = row.instance, row.loadbalancer, row.network, row.volume
     counts = {
-        "usedInstances": instance.usedInstances,
-        "usedCores": instance.usedCores,
-        "usedLoadbalancers": (row.loadbalancer or _LoadbalancerQuota()).usedLoadbalancers,
-        "usedGateways": network.usedGateways,
-        "usedFloatingIPs": network.usedFloatingIPs,
-        "volumeCount": (row.volume or _VolumeQuota()).volumeCount,
+        "usedInstances": instance.usedInstances if instance else 0,
+        "usedCores": instance.usedCores if instance else 0,
+        "usedLoadbalancers": balancer.usedLoadbalancers if balancer else 0,
+        "usedGateways": network.usedGateways if network else 0,
+        "usedFloatingIPs": network.usedFloatingIPs if network else 0,
+        "volumeCount": volume.volumeCount if volume else 0,
     }
     return {key: count or 0 for key, count in counts.items()}
 
@@ -375,7 +375,7 @@ def read_region(api: Api, project: str, region: str) -> Region:
     """Return the resources and the used quota of one region, with only the private networks.
 
     Raises:
-        OvhError: A read fails, or the quota answer has no row for the region.
+        OvhError: A read fails, the quota answer has no row for the region, or the gateway list is a full page.
     """
     cloud = f"/v1/cloud/project/{project}"
     zonal = f"{cloud}/region/{region}"
@@ -389,6 +389,9 @@ def read_region(api: Api, project: str, region: str) -> Region:
     floating = _get(api, f"{zonal}/floatingip", list[_FloatingIp])
     gateways = _get(api, f"{zonal}/gateway", list[_Named])
     networks = _get(api, f"{zonal}/network", list[_RegionNetwork])
+    if len(gateways) >= GATEWAY_PAGE:
+        msg = f"the gateway list has {len(gateways)} entries, the page maximum, so it can be cut off"
+        raise OvhError(msg)
     return Region(
         name=region,
         instances=tuple(_resource(item) for item in instances if item.region == region),
@@ -453,14 +456,19 @@ def removable(region: Region, state: RunState) -> Region:
     )
 
 
+def _failure(method: str, path: str, err: OvhError) -> str:
+    """Return the line that reports a failed call."""
+    reason = f"status {err.status}" if err.status else "no valid answer"
+    return str(_failed(method, path, reason))
+
+
 def _delete(api: Api, path: str) -> list[str]:
     """Delete one resource and return the failure, if any; a 404 counts as removed."""
     try:
         api.call("DELETE", path)
     except OvhError as err:
         if err.status != NOT_FOUND:
-            reason = f"status {err.status}" if err.status else "no valid answer"
-            return [str(_failed("DELETE", path, reason))]
+            return [_failure("DELETE", path, err)]
     return []
 
 
@@ -478,29 +486,31 @@ def _delete_with_parts(api: Api, path: str, part: str) -> list[str]:
     return failures + _delete(api, path)
 
 
-def remove(api: Api, project: str, region: Region) -> None:
-    """Delete load balancers, floating IPs, volumes, gateways and networks, in that order.
+def remove(api: Api, project: str, region: Region, state: RunState) -> None:
+    """Delete the load balancers, floating IPs, volumes, gateways and networks of the run, in that order.
 
     Args:
         api: The API.
         project: The project ID.
-        region: Exactly the resources to delete, as `removable` returns them.
+        region: The resources of a region; only those of the run are deleted.
+        state: The run state that names the resources of the run.
 
     Raises:
         OvhError: A read or delete failed, after every resource was tried.
     """
+    own = removable(region, state)
     cloud = f"/v1/cloud/project/{project}"
-    zonal = f"{cloud}/region/{region.name}"
+    zonal = f"{cloud}/region/{own.name}"
     failures: list[str] = []
-    for item in region.loadbalancers:
+    for item in own.loadbalancers:
         failures += _delete(api, f"{zonal}/loadbalancing/loadbalancer/{item.id}")
-    for item in region.floating_ips:
+    for item in own.floating_ips:
         failures += _delete(api, f"{zonal}/floatingip/{item.id}")
-    for item in region.volumes:
+    for item in own.volumes:
         failures += _delete(api, f"{cloud}/volume/{item.id}")
-    for item in region.gateways:
+    for item in own.gateways:
         failures += _delete_with_parts(api, f"{zonal}/gateway/{item.id}", "interface")
-    for item in region.networks:
+    for item in own.networks:
         failures += _delete_with_parts(api, f"{zonal}/network/{item.id}", "subnet")
     if failures:
         msg = "removal failed: " + "; ".join(failures)
@@ -609,11 +619,19 @@ def foreign_records(records: Sequence[Record], run_id: str) -> list[str]:
     ]
 
 
+def read_records(api: Api) -> list[Record]:
+    """Return every record of the zone.
+
+    Raises:
+        OvhError: A read fails.
+    """
+    ids = _get(api, f"{ZONE_PATH}/record", list[int])
+    return [_get(api, f"{ZONE_PATH}/record/{record_id}", Record) for record_id in ids]
+
+
 def _own_records(api: Api, subdomains: tuple[str, str]) -> list[Record]:
     """Return the records of the run in the zone."""
-    ids = _get(api, f"{ZONE_PATH}/record", list[int])
-    records = [_get(api, f"{ZONE_PATH}/record/{record_id}", Record) for record_id in ids]
-    return [record for record in records if _is_own(record, subdomains)]
+    return [record for record in read_records(api) if _is_own(record, subdomains)]
 
 
 def set_records(api: Api, run_id: str, ip: str) -> None:
@@ -641,11 +659,14 @@ def remove_records(api: Api, run_id: str) -> None:
     """Delete the A records of the run, then refresh the zone.
 
     Raises:
-        OvhError: The run ID is empty, or a call fails after every record was tried.
+        OvhError: The run ID is empty, a read fails, or a delete or the refresh fails after every record was tried.
     """
     own = _own_records(api, _own_subdomains(run_id))
     failures = [line for record in own for line in _delete(api, f"{ZONE_PATH}/record/{record.id}")]
-    api.call("POST", f"{ZONE_PATH}/refresh")
+    try:
+        api.call("POST", f"{ZONE_PATH}/refresh")
+    except OvhError as err:
+        failures.append(_failure("POST", f"{ZONE_PATH}/refresh", err))
     if failures:
         msg = "removal failed: " + "; ".join(failures)
         raise OvhError(msg)
