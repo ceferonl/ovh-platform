@@ -81,7 +81,9 @@ def test_recipes_use_own_cluster() -> None:
     for name in ("spike-stackable-run", "spike-stackable-down"):
         body = recipe_body(name)
         assert "spike.sh" in body
-        assert "kind-up" not in body and "--name srdp " not in body and "deploy/" not in body
+        assert "kind-up" not in body
+    assert "--name srdp " not in body
+    assert "deploy/" not in body
     assert f"CLUSTER={CLUSTER}" in SCRIPT.read_text()
 
 
@@ -101,7 +103,8 @@ def test_down_tolerates_missing_cluster() -> None:
 def test_run_uses_classic_builder() -> None:
     """spike-stackable-run builds with DOCKER_BUILDKIT=0 on the Podman socket."""
     body = recipe_body("spike-stackable-run")
-    assert "DOCKER_BUILDKIT=0" in body and "_spike_cube_docker" in body
+    assert "DOCKER_BUILDKIT=0" in body
+    assert "_spike_cube_docker" in body
 
 
 def test_script_echoes_no_secret() -> None:
@@ -154,13 +157,15 @@ def test_debezium_pin_matches_demo() -> None:
 def test_connect_image_on_dhi() -> None:
     """Every FROM line of the connect Dockerfile is a dhi.io image pinned by digest."""
     froms = re.findall(r"^FROM (\S+)", CONNECT_DOCKERFILE.read_text(), re.MULTILINE)
-    assert froms and all(re.fullmatch(r"dhi\.io/[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", ref) for ref in froms)
+    assert froms
+    assert all(re.fullmatch(r"dhi\.io/[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", ref) for ref in froms)
 
 
 def test_topics_replicate_three_times() -> None:
     """connect.sh creates the CDC and storage topics with replication factor 3."""
     text = (SPIKE / "connect" / "connect.sh").read_text()
-    assert "--replication-factor 1" not in text and "replication.factor=1" not in text
+    assert "--replication-factor 1" not in text
+    assert "replication.factor=1" not in text
     assert "min.insync.replicas=2" in text
 
 
@@ -205,7 +210,8 @@ def test_source_loads_sql_through_psql() -> None:
 def test_failover_stops_a_worker_node() -> None:
     """cmd_failover stops the kind node of the partition leader with docker stop."""
     body = script_function("cmd_failover")
-    assert "docker stop" in body and "srdp-stackable-spike-worker" in body
+    assert "docker stop" in body
+    assert "srdp-stackable-spike-worker" in body
 
 
 def test_failover_writes_during_outage() -> None:
@@ -278,6 +284,40 @@ def test_trino_falls_back_to_generic() -> None:
     generic = next(yaml.safe_load_all((MANIFESTS / "trino-generic.yaml").read_text()))["spec"]["connector"]["generic"]
     assert generic["connectorName"] == "iceberg"
     assert generic["properties"]["iceberg.catalog.type"]["value"] == "rest"
+
+
+def trino_catalog() -> dict:
+    """Return the iceberg TrinoCatalog document of trino.yaml."""
+    return next(doc for doc in yaml.safe_load_all(TRINO.read_text()) if doc["kind"] == "TrinoCatalog")
+
+
+def test_trino_version_is_supported() -> None:
+    """The TrinoCluster pins a productVersion that Stackable 26.11 supports."""
+    cluster = next(d for d in yaml.safe_load_all(TRINO.read_text()) if d["kind"] == "TrinoCluster")
+    assert cluster["spec"]["image"]["productVersion"] in {"483", "481", "477"}
+
+
+def test_iceberg_catalog_sets_warehouse_by_override() -> None:
+    """The iceberg TrinoCatalog has no rest.warehouse and sets it in configOverrides."""
+    spec = trino_catalog()["spec"]
+    assert "warehouse" not in spec["connector"]["iceberg"]["catalog"]["rest"]
+    assert spec["configOverrides"]["iceberg.rest-catalog.warehouse"] == "stackable-spike"
+
+
+def test_iceberg_catalog_uses_tls_and_region() -> None:
+    """The iceberg TrinoCatalog S3 block has a webPki TLS block and a region."""
+    inline = trino_catalog()["spec"]["connector"]["iceberg"]["s3"]["inline"]
+    assert inline["tls"]["verification"]["server"]["caCert"] == {"webPki": {}}
+    assert inline["region"]["name"]
+
+
+def test_trino_fallback_restarts_pods_first() -> None:
+    """The generic fallback deletes the coordinator pod before wait_trino."""
+    body = script_function("cmd_trino")
+    generic = body.index("manifests/trino-generic.yaml")
+    delete = body.index("k delete pod", generic)
+    assert generic < delete < body.index("wait_trino", delete)
+    assert "result trino-iceberg-error" in body
 
 
 def test_trino_secret_not_echoed() -> None:

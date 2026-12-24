@@ -26,7 +26,7 @@ De host is niet aangepast, omdat de nodige herstart van de user-manager de demo-
 | Kafka | 4.3.1 met KRaft, 3 brokers en 3 controllers | `productVersion` in `spikes/stackable/manifests/kafka.yaml` |
 | Kafka Connect | Kafka 4.4.0 | `dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57` |
 | Debezium PostgreSQL-connector | 3.8.0.Final, gelijk aan de demo | `--checksum=sha256:2c06bbc7e25dda9c7abcd260fff326896a8b6f54b7e7a77beb1867cd27649346`, uitgepakt in `dhi.io/python:3.13-dev@sha256:5e3256de9b2752db25f3432b7be761cef508fe97e70fed6184bc528100ace7ea` |
-| Trino | `productVersion` 479 | `spikes/stackable/manifests/trino.yaml`, zie vraag 3 |
+| Trino | `productVersion` 483 | `spikes/stackable/manifests/trino.yaml`, zie vraag 3 |
 | Lakekeeper | v0.15.3, gelijk aan #94 en #226 | `quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628` |
 | PostgreSQL voor de bron en voor Lakekeeper | 18 | `dhi.io/postgres:18-alpine@sha256:8bffc47fc01fbad9a7346bb6ec483363bbf1731bf21e2981e4f18630a10bac75` |
 | Opruimer van de prefix | Python 3.13 met `boto3==1.44.21`, via `uv run --no-project` | `spike-stackable-down` in de `Justfile` |
@@ -113,8 +113,8 @@ error: recipe `spike-stackable-run` failed with exit code 1
 ```
 
 De user-manager delegeert de controllers `cpu`, `io`, `memory` en `pids`, zonder `cpuset`.
-`systemctl show user@1000.service` toont `Delegate=yes` met `DelegateControllers=cpu io memory pids`.
-`docker info` via Podman meldt `CPUShares=false`, `CPUSet=false`, `MemoryLimit=true` en `PidsLimit=true`.
+Gemeten op 24 december 2026 op de host (niet in het opgeslagen log) toont `systemctl show user@1000.service` `Delegate=yes` met `DelegateControllers=cpu io memory pids`.
+Ook gemeten op 24 december 2026 meldt `docker info` via Podman `CPUShares=false`, `CPUSet=false`, `MemoryLimit=true` en `PidsLimit=true`.
 kind ziet dan geen ondersteuning voor CPU-shares en stopt met de melding hierboven.
 De controller `cpu` staat wel in de lijst, terwijl Podman geen CPU-shares meldt.
 Of de drop-in uit [Hostinstelling voor een herhaling](#hostinstelling-voor-een-herhaling) alleen genoeg is, toont pas de controle van `cgroup.controllers` en `docker info` na de herstart.
@@ -181,12 +181,14 @@ Een geslaagde run geeft `RESULT trino-rows 3`, en anders `RESULT trino-error` me
 
 Eén omweg is nu al bekend.
 De [pagina van de Trino-operator](https://docs.stackable.tech/home/stable/trino/) (opgehaald op 24 december 2026) noemt voor 26.11 de versies 483, 481 als verouderd en 477 als LTS.
-Versie 479 uit `trino.yaml` staat daar niet bij.
-Zet `productVersion` vóór een volgende run op 483, of op 477 voor de LTS-versie.
+De eerste opzet gebruikte versie 479, en die staat daar niet bij.
+`trino.yaml` pint daarom nu `productVersion` 483, en 477 is de LTS-versie.
 
 Deze delen zijn nog niet live bewezen.
 
-- De velden `rest.warehouse` en de regio van de S3-verbinding in de `TrinoCatalog`.
+- De warehouse via `configOverrides` met de sleutel `iceberg.rest-catalog.warehouse`, want het veld `rest.warehouse` bestaat niet in de CRD van 26.11, en het veld `region` van de S3-verbinding.
+- Het blok `tls` met `webPki` voor de S3-verbinding, zodat Trino geen gewone HTTP naar OVHcloud praat.
+- De vervanging van de pods van Trino bij de omschakeling naar de generieke catalogus.
 - `tls.serverSecretClass: null` en `tls.internalSecretClass: null` voor Trino zonder TLS op poort 8080.
 - Het pad van de CLI `/stackable/trino-cli/trino-cli-executable.jar` in de coordinator.
 - De SecretClass `spike-s3` met de Secret `spike-s3-class` en de sleutels `accessKey` en `secretKey`.
@@ -325,7 +327,7 @@ Een upgrade kan handwerk vragen, zoals de Rego-regels en de StatefulSets van de 
 |:---|:---|:---|
 | 1. Kafka en uitval van een node | faalt op deze host | kind maakt geen rootless cluster zonder CPU-shares, en de user-manager delegeert geen `cpuset` |
 | 2. Debezium ernaast | faalt op deze host | Dezelfde oorzaak. De keten met Kafka Connect in een eigen image staat klaar. Clients moeten van SASL `PLAIN` naar mTLS |
-| 3. Trino op Iceberg | faalt op deze host, met een omweg | Dezelfde oorzaak. `productVersion` 479 moet vóór de volgende run naar 483 of 477 |
+| 3. Trino op Iceberg | faalt op deze host, met een omweg | Dezelfde oorzaak. `productVersion` 479 stond niet in de lijst en is nu 483 |
 | 4. Dagster of Airflow | werkt op papier, met een omweg voor Airflow | Dagster draait ernaast. Airflow vraagt herschreven pijplijnen en voor OIDC Keycloak |
 | 5. Zitadel en secrets | omweg | Zitadel past op papier alleen bij Trino. De secret-operator haalt geen geheim uit een kluis en vraagt External Secrets ervoor |
 | 6. Images | werkt op papier, met een omweg | Spiegelen kan met `spec.image.repo`. De images staan niet op `dhi.io` |
@@ -376,7 +378,7 @@ De log `.data/stackable-spike/up.log` blijft staan als bewijs, buiten git.
    De clients moeten bij Stackable van SASL `PLAIN` naar mTLS (vraag 2).
 3. Trino van Stackable op Iceberg via Lakekeeper is niet getest.
    Op papier werkt het via `catalog.rest` uit 26.11, en #226 toonde dezelfde combinatie zonder Stackable.
-   `productVersion` 479 staat niet in de lijst van 26.11 (vraag 3).
+   `productVersion` 479 stond niet in de lijst van 26.11 en is nu 483 (vraag 3).
 4. Dagster draait naast Stackable met zijn eigen chart.
    Airflow van Stackable is een reële terugval, met herschreven pijplijnen en voor OIDC alleen Keycloak (vraag 4).
 5. Zitadel past op papier als OIDC-provider voor Trino, en Airflow en Superset ondersteunen alleen Keycloak.

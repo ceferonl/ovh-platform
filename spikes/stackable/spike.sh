@@ -160,7 +160,7 @@ cmd_failover() {
 	if ! k exec deploy/hr-source -- psql -U hr -d hr -v ON_ERROR_STOP=1 -c "INSERT INTO employee VALUES ('E9001', 'Uitval', NULL, 'Een', 'active', now()), ('E9002', 'Uitval', NULL, 'Twee', 'active', now()), ('E9003', 'Uitval', NULL, 'Drie', 'active', now())" >/dev/null 2>"$err"; then
 		failover_error insert "$err"
 	else
-		until [ "$(topic_count "$FAILOVER_TOPIC" 2>/dev/null || echo 0)" -ge $((before + FAILOVER_ROWS)) ]; do
+		until [ "$(topic_count "$FAILOVER_TOPIC" 2>/dev/null)" -ge $((before + FAILOVER_ROWS)) ]; do
 			tries=$((tries + 1))
 			[ "$tries" -lt "$OUTAGE_WAIT_TRIES" ] || { result wait-timeout outage; break; }
 			sleep 2
@@ -177,14 +177,12 @@ cmd_failover() {
 	rm -f "$err"
 }
 
-# load_postgres_image: load the local Postgres tag into the nodes unless the chain step did it.
+# load_postgres_image: pull the Postgres image, tag it locally and load the archive into the nodes.
 load_postgres_image() {
-	if ! docker exec "$CLUSTER-control-plane" crictl images 2>/dev/null | grep -q "$POSTGRES_LOCAL_IMAGE"; then
-		mkdir -p .data/stackable-spike
-		docker pull "$POSTGRES_IMAGE"
-		docker tag "$POSTGRES_IMAGE" "$POSTGRES_LOCAL_IMAGE"
-		load_image "$POSTGRES_LOCAL_IMAGE" postgres
-	fi
+	mkdir -p .data/stackable-spike
+	docker pull "$POSTGRES_IMAGE"
+	docker tag "$POSTGRES_IMAGE" "$POSTGRES_LOCAL_IMAGE"
+	load_image "$POSTGRES_LOCAL_IMAGE" postgres
 }
 
 # lakekeeper_post <path>: post the JSON body of stdin to the Lakekeeper management API through the port-forward.
@@ -222,10 +220,10 @@ create_warehouse() {
 	kill "$forward" 2>/dev/null || true
 }
 
-# apply_catalog <manifest>: apply a TrinoCatalog manifest, with the S3 host of the endpoint filled in.
+# apply_catalog <manifest>: apply a TrinoCatalog manifest, with the S3 host and region filled in.
 apply_catalog() {
 	local host=${TRINO_SPIKE_S3_ENDPOINT#*://}
-	sed "s|\${TRINO_SPIKE_S3_HOST}|$host|" "$1" | k apply -f -
+	sed -e "s|\${TRINO_SPIKE_S3_HOST}|$host|" -e "s|\${TRINO_SPIKE_S3_REGION}|$TRINO_SPIKE_S3_REGION|" "$1" | k apply -f -
 }
 
 # trino_query <sql>: run the SQL in the coordinator and print the CLI output.
@@ -239,7 +237,7 @@ run_trino_checks() {
 	local err out
 	err=$(mktemp)
 	if trino_query "CREATE SCHEMA IF NOT EXISTS iceberg.spike" >/dev/null 2>"$err" &&
-		trino_query "CREATE TABLE iceberg.spike.employee AS SELECT * FROM (VALUES ('E0001', 'Een'), ('E0002', 'Twee'), ('E0003', 'Drie')) AS t (employee_id, last_name)" >/dev/null 2>>"$err" &&
+		trino_query "CREATE TABLE IF NOT EXISTS iceberg.spike.employee AS SELECT * FROM (VALUES ('E0001', 'Een'), ('E0002', 'Twee'), ('E0003', 'Drie')) AS t (employee_id, last_name)" >/dev/null 2>>"$err" &&
 		out=$(trino_query "SELECT count(*) FROM iceberg.spike.employee" 2>>"$err"); then
 		result trino-rows "$(tr -d '"' <<<"$out")"
 		rm -f "$err"
@@ -252,7 +250,8 @@ run_trino_checks() {
 
 # cmd_trino: Lakekeeper, then Trino with an iceberg catalog; when that fails, the generic catalog.
 cmd_trino() {
-	local kind=iceberg
+	local kind=iceberg iceberg_out
+	iceberg_out=$(mktemp)
 	load_postgres_image
 	env | grep '^TRINO_SPIKE_S3_' | k create secret generic spike-s3 --from-env-file=/dev/stdin
 	env | sed -n 's/^TRINO_SPIKE_S3_ACCESS_KEY_ID=/accessKey=/p; s/^TRINO_SPIKE_S3_SECRET_ACCESS_KEY=/secretKey=/p' | k create secret generic spike-s3-class --from-env-file=/dev/stdin
@@ -263,19 +262,25 @@ cmd_trino() {
 	k wait --for=condition=Complete --timeout=5m job/lakekeeper-migrate
 	k rollout status deployment/lakekeeper --timeout=5m
 	create_warehouse
-	if ! { apply_catalog spikes/stackable/manifests/trino.yaml && wait_trino && run_trino_checks; }; then
+	if ! { apply_catalog spikes/stackable/manifests/trino.yaml && wait_trino && run_trino_checks >"$iceberg_out"; }; then
 		kind=generic
+		result trino-iceberg-error "$(sed -n 's/^RESULT trino-error //p' "$iceberg_out" | tail -n 1)"
 		k delete trinocatalog iceberg --ignore-not-found
 		apply_catalog spikes/stackable/manifests/trino-generic.yaml
+		k delete pod "$TRINO_COORDINATOR" spike-trino-worker-default-0 --ignore-not-found
 		wait_trino || true
 		run_trino_checks || true
+	else
+		cat "$iceberg_out"
 	fi
+	rm -f "$iceberg_out"
 	result trino-catalog-kind "$kind"
 }
 
 # wait_trino: wait until the coordinator pod exists and the Trino CLI answers.
 wait_trino() {
 	local tries=0
+	k rollout status statefulset/spike-trino-coordinator-default --timeout=900s || true
 	until k get pod "$TRINO_COORDINATOR" >/dev/null 2>&1 && k exec "$TRINO_COORDINATOR" -c trino -- sh -c "$TRINO_CLI --execute 'SELECT 1'" >/dev/null 2>&1; do
 		tries=$((tries + 1))
 		[ "$tries" -lt "$TRINO_WAIT_TRIES" ] || return 1
