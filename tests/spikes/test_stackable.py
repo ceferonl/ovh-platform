@@ -179,3 +179,21 @@ def test_source_loads_sql_through_psql() -> None:
     assert container["args"][0] == "postgres"
     assert "initdb" not in SOURCE.read_text()
     assert "psql -U hr -d hr -v ON_ERROR_STOP=1 -f /sql/source.sql" in script_function("cmd_chain")
+
+
+def test_failover_stops_a_worker_node() -> None:
+    """cmd_failover stops the kind node of the partition leader with docker stop."""
+    body = script_function("cmd_failover")
+    assert "docker stop" in body and "srdp-stackable-spike-worker" in body
+
+
+def test_failover_writes_during_outage() -> None:
+    """cmd_failover inserts rows after docker stop and counts them before docker start."""
+    body = script_function("cmd_failover")
+    assert body.index("docker stop") < body.index("INSERT INTO employee") < body.index("docker start")
+
+
+def test_failover_restarts_node() -> None:
+    """cmd_failover starts the node again and reports the ISR after the restart."""
+    body = script_function("cmd_failover")
+    assert body.index("docker start") < body.index("isr-after-restart")
