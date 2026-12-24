@@ -11,9 +11,11 @@
       - {name: ducklake, role: ducklake_writer, reader_role: ducklake_reader}
       - {name: ods, role: ods_writer, reader_role: ods_reader}
       - {name: uc3, role: uc3, ducklake_catalog: false}
+      - {name: gravitee, role: gravitee, ducklake_catalog: false}
       - {name: openmetadata, role: openmetadata, ducklake_catalog: false}
     extraPasswords:
       - {role: uc3, secret: srdp-uc3, key: db-password}
+      - {role: gravitee, secret: srdp-gravitee, key: db-password}
       - {role: openmetadata, secret: srdp-openmetadata, key: db-password}
 # Until #356 pins a platform-v* chart: chart 0.1.0-rc.5 names the code location hhs-hr, the renamed chart hr.
 # A release with OPENMETADATA_SENSOR_AUTOSTART starts the sensor stopped. The image of rc.5 ignores it.

@@ -48,7 +48,7 @@ REQUIRED_TOFU_PATHS = frozenset(
         "srdp/srdp-chart-values",
     }
 )
-OPTIONAL_TOFU_PATHS = frozenset({"mesh/routes"})
+OPTIONAL_TOFU_PATHS = frozenset({"mesh/routes", "srdp/srdp-hr-cdc"})
 
 
 class SecretStore(Protocol):

@@ -1020,7 +1020,7 @@ def _configmap_value(namespace: str, name: str, key: str) -> str | None:
     return (json.loads(result.stdout).get("data") or {}).get(key)
 
 
-def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> None:
+def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> DemoSetup:
     """Set the Zitadel settings of the platform, save the service accounts and the project ID.
 
     The project ID goes in ConfigMap ``srdp-oeapi``, without a secret. The API restarts when that ID changes.
@@ -1030,6 +1030,9 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
         namespace: The namespace of the release.
         accounts_path: The private file for the service accounts, made with its folder when missing.
         entra_user: The email of the Entra test user, which gets hr-reader once it has signed in, or None.
+
+    Returns:
+        The project ID and the text of the accounts file.
 
     Raises:
         RuntimeError: When ``kubectl`` fails to restart the API.
@@ -1042,7 +1045,7 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
         logger.info("Saved the service accounts in %s.", accounts_path)
     current = _configmap_value(namespace, OEAPI_CONFIGMAP, "project-id")
     if current == setup.project_id:
-        return
+        return setup
     _apply(
         {
             "apiVersion": "v1",
@@ -1056,6 +1059,7 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
     logger.info("The API restarts with the new project ID.")
+    return setup
 
 
 def ensure_kind_demo_accounts(namespace: str, domain: str, secrets_dir: Path) -> None:
