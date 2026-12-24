@@ -150,19 +150,44 @@ def chart_images(node: object, trail: str = "") -> list[tuple[str, str]]:
     return found
 
 
+def unpinned_images(values: object) -> list[str]:
+    """Return the images of a values tree without a digest that SRDP does not build."""
+    return [
+        f"{where}: {reference}"
+        for where, reference in chart_images(values)
+        if not (
+            "release-tag" in reference
+            or reference == "tag=dev"
+            or DIGEST.search(reference)
+            or OWN_CHART_IMAGE.search(reference)
+        )
+    ]
+
+
 def test_every_chart_image_has_a_digest() -> None:
     """Images with a literal reference in a values file carry a digest, except the ones SRDP builds."""
-    unpinned = []
-    for path in repo_files("deploy/kubernetes/srdp-chart/values*.yaml"):
-        for where, reference in chart_images(yaml.safe_load(path.read_text())):
-            if (
-                "release-tag" in reference
-                or reference == "tag=dev"
-                or DIGEST.search(reference)
-                or OWN_CHART_IMAGE.search(reference)
-            ):
-                continue
-            unpinned.append(f"{path.name} {where}: {reference}")
+    unpinned = [
+        f"{path.relative_to(REPO_ROOT)} {image}"
+        for path in repo_files("deploy/kubernetes/*-chart/values*.yaml")
+        for image in unpinned_images(yaml.safe_load(path.read_text()))
+    ]
+    assert not unpinned, unpinned
+
+
+def test_every_gitops_release_image_has_a_digest() -> None:
+    """An image in spec.values of a HelmRelease carries a digest, except the ones SRDP builds."""
+    releases = [
+        (path, document)
+        for path in repo_files("deploy/gitops/**/*.yaml")
+        for document in yaml.safe_load_all(path.read_text())
+        if isinstance(document, dict) and document.get("kind") == "HelmRelease"
+    ]
+    assert releases
+    unpinned = [
+        f"{path.relative_to(REPO_ROOT)} {image}"
+        for path, release in releases
+        for image in unpinned_images(release.get("spec", {}).get("values"))
+    ]
     assert not unpinned, unpinned
 
 
