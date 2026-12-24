@@ -800,7 +800,7 @@ Run these steps in this order.
 The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certificate.
 It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
 It keeps other keys in that secret.
-It also creates the HHs project in Zitadel and writes its ID to the ConfigMap `srdp-hhs-oeapi`, so the API pod can start.
+It also creates the demo project in Zitadel and writes its ID to the ConfigMap `srdp-oeapi`, so the API pod can start.
 The service accounts go to `~/.config/platform/hhs-padc-<env>-accounts` with mode 600.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
@@ -974,18 +974,18 @@ just prod-use-kubeconfig
 just prod-traefik-only
 just prod-get-values                    # note the LOAD_BALANCER_IP
 # → Update values-prod.yaml with LB IP in domain fields
-# → For the HHs layer: set setup.image.tag in values-prod.yaml to the HHs release tag
+# → For the platform layer: set setup.image.tag in values-prod.yaml to the platform release tag
 just prod-auth-only
 # → Create the Zitadel app and store its client in the srdp-oauth2-proxy Secret (step D)
 just prod-full
 
-# 5. HHs layer on path B (instead of just prod-full)
-just prod-full-hhs <version>
-just prod-hhs
+# 5. platform layer on path B (instead of just prod-full)
+just prod-full-platform <version>
+just prod-demo-accounts
 KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml \
   uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp <LB_IP>.nip.io
-just prod-hhs-chain
-just prod-hhs-oeapi-check
+just prod-hr-chain
+just prod-oeapi-check
 ```
 
 ## Verifying published images
@@ -1011,48 +1011,48 @@ cosign verify ghcr.io/srdp-hub/srdp-setup:<version> \
 gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hub/srdp
 ```
 
-## Releasing the HHs demo
+## Releasing the platform
 
-The HHs demo has its own releases, apart from the SRDP releases.
-A release publishes the two HHs images and the Helm chart to `ghcr.io/ceferonl`.
-The registry comes from `[deploy] hhs_registry` in `srdp.toml`.
+The platform has its own releases, apart from the SRDP releases.
+A release publishes the project images and the Helm chart to `ghcr.io/ceferonl`.
+The registry comes from `[deploy] project_registry` in `srdp.toml`.
 
 ### Tags and versions
 
-Push a tag with the form `hhs-vX.Y.Z` for a stable release.
-Push a tag with the form `hhs-vX.Y.Z-rc.N` for a release candidate.
-The workflow refuses any other tag that starts with `hhs-v`.
+Push a tag with the form `platform-vX.Y.Z` for a stable release.
+Push a tag with the form `platform-vX.Y.Z-rc.N` for a release candidate.
+The workflow refuses any other tag that starts with `platform-v`.
 A stable tag must point at a commit on `main`.
-The workflow runs this check from the tagged commit, so protect stable `hhs-v*` tags with a GitHub tag ruleset.
+The workflow runs this check from the tagged commit, so protect stable `platform-v*` tags with a GitHub tag ruleset.
 A release candidate tag can point at a commit on a branch.
 A version tag never moves.
 A fix gets a new version, for example `-rc.2` after `-rc.1`.
 
-The version after `hhs-v` is the chart version and the HHs version.
+The version after `platform-v` is the chart version and the platform version.
 The chart `appVersion` stays the SRDP version.
 The `srdp.image` helper renders the images of the chart's own templates, such as `api`, `hub` and `srdp-setup`.
-For these images, an image with `hhs: true` takes the chart version as its tag.
+For these images, an image with `project: true` takes the chart version as its tag.
 The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
 An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
 
-The `srdp-setup` Job always runs the HHs setup image, because the SRDP image does not know every key of `setup.databases`.
-The chart in a checkout has the SRDP version, and no HHs image exists with that version.
-Set `setup.image.tag` in `values-prod.yaml` to a published HHs version before you run `just prod-auth-only` or `just prod-full`.
+The `srdp-setup` Job always runs the platform setup image, because the SRDP image does not know every key of `setup.databases`.
+The chart in a checkout has the SRDP version, and no project image exists with that version.
+Set `setup.image.tag` in `values-prod.yaml` to a published platform version before you run `just prod-auth-only` or `just prod-full`.
 
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
 ### What the workflow publishes
 
-The workflow `.github/workflows/hhs-release.yml` runs on a pushed `hhs-v*` tag.
+The workflow `.github/workflows/platform-release.yml` runs on a pushed `platform-v*` tag.
 It publishes these artifacts:
 
 | Artifact | Location |
 |:---|:---|
-| HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
-| HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
-| HHs dashboard image | `ghcr.io/ceferonl/srdp-hhs-streamlit:<version>` |
-| HHs setup image | `ghcr.io/ceferonl/srdp-hhs-setup:<version>` |
+| HR code location image | `ghcr.io/ceferonl/hr:<version>` |
+| OEAPI image | `ghcr.io/ceferonl/srdp-oeapi-api:<version>` |
+| HR dashboard image | `ghcr.io/ceferonl/srdp-hr-dashboard:<version>` |
+| Platform setup image | `ghcr.io/ceferonl/srdp-platform-setup:<version>` |
 | Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
 
 The workflow runs these jobs in order:
@@ -1070,91 +1070,93 @@ The workflow treats any registry error other than `manifest unknown` or `name un
 It never reads such an error as a free tag.
 A re-run of the `tag` job skips an image that has its version tag on the right digest.
 It refuses an image whose version tag points at another digest.
-The `tag` and `verify` jobs fail when the digest artifact of an image in `HHS_IMAGES` is missing.
+The `tag` and `verify` jobs fail when the digest artifact of an image in `PROJECT_IMAGES` is missing.
 
 A chart push can succeed while the signing fails.
 That chart version then stays unsigned, and a re-run refuses it because the version exists.
 Push a new version tag to fix this.
 
-### Choosing the HHs images
+### Choosing the project images
 
-The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` is the HHs layer of the chart.
-It sets the HHs API image, the HR dashboard image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
-The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
-The file sets `streamlit.image.repository` to `srdp-hhs-streamlit` and `streamlit.image.hhs` to `true`.
-The `srdp.image` helper then takes the image from `global.hhsRegistry`.
-The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
+Two files in `deploy/kubernetes/srdp-chart/` turn the platform on.
+The file `values-platform.yaml` is the platform layer.
+It sets `api.image.repository` to `srdp-oeapi-api`, `api.image.project` to `true` and `api.oeapi.enabled` to `true`.
 With `api.oeapi.enabled`, `/persons` and `/organisations` skip the login, as [Who Can Sign In](security.md#who-can-sign-in) describes.
-It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
-The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
-Do not load `values-hhs.yaml` with `values-prod.example.yaml` without the path B overlay.
+The file `values-hr.yaml` is the layer of the HR domain.
+Load it after `values-platform.yaml`.
+It sets `streamlit.image.repository` to `srdp-hr-dashboard`, `streamlit.image.project` to `true` and `hrSource.enabled` to `true`.
+It adds `hr` as a Dagster user deployment next to `cbs-example`.
+The `srdp.image` helper takes an image with `project: true` from `global.projectRegistry`.
+The Dagster user deployments of the HR layer use the Postgres host `db-postgresql` of the single-node database.
+Do not load `values-hr.yaml` with `values-prod.example.yaml` without the path B overlay.
 The example file uses a replicated database with the host `db-postgresql-primary`.
 It also has its own list of user deployments.
-On the OVHcloud cluster of path B, load `values-ovhcloud-hhs.yaml` after `values-hhs.yaml`.
+On the OVHcloud cluster of path B, load `values-ovhcloud-hr.yaml` after `values-hr.yaml`.
 The overlay sets the host `db-postgresql-primary` for the code locations and keeps DuckLake in the bucket, without the `ducklake-data` volume.
 The overlay repeats the `cbs-example` item of `values-prod.example.yaml`, because Helm replaces lists.
 A custom `cbs-example` item in `values-prod.yaml` therefore has no effect.
 Keep `cbs-example` as the first item.
-Pad C adds an HHs layer for its own environments.
-The file is part of the chart package.
-Pull the chart of the release to get the file that matches it, then add the file with `-f`:
+Pad C adds its own layer, `values-padc.yaml`, for its environments.
+The files are part of the chart package.
+Pull the chart of the release to get the files that match it, then add them with `-f`:
 
 ```bash
 helm pull oci://ghcr.io/ceferonl/charts/srdp-chart --version <version> --untar
 helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
-  --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
+  --version <version> --namespace srdp \
+  -f srdp-chart/values-platform.yaml -f srdp-chart/values-hr.yaml
 ```
 
 Before you install, create two objects in the namespace `srdp`.
 The Secret `srdp-hr-source` has the key `password`.
 It holds the password of the owner of the `hr` database.
 Use only letters and digits in this password, because the chart puts it into the DSN.
-The ConfigMap `srdp-hhs-oeapi` has the key `project-id`.
-It holds the ID of the HHs project in Zitadel.
-The API reads `HHS_OEAPI_PROJECT_ID` from this key.
+The ConfigMap `srdp-oeapi` has the key `project-id`.
+It holds the ID of the demo project in Zitadel.
+The API reads `OEAPI_PROJECT_ID` from this key.
 Without the ConfigMap, the API pod does not start.
 
-The release pins the tag of `hhs-hr` in the chart with `scripts/hhs_release.py pin-chart`.
-The tag then follows the HHs version.
+The release pins the tag of `hr` in the chart with `scripts/platform_release.py pin-chart`.
+The tag then follows the platform version.
 
-### Run the HHs layer on path B
+### Run the platform layer on path B
 
-Four recipes run the HHs layer on the OVHcloud cluster of path B.
+Four recipes run the platform layer on the OVHcloud cluster of path B.
 The Job `srdp-setup` runs at `just prod-auth-only`, before the four recipes.
-The Job uses the image `srdp-hhs-setup`.
+The Job uses the image `srdp-platform-setup`.
 Follow these steps in order.
 
-1. Set `setup.image.tag` in `values-prod.yaml` to the HHs release tag, for example `0.1.0-rc.6`.
+1. Set `setup.image.tag` in `values-prod.yaml` to the platform release tag, for example `0.1.0-rc.6`.
    Do this before `just prod-auth-only`.
-   The tag defaults to the SRDP version, which has no HHs setup image.
+   The tag defaults to the SRDP version, which has no platform setup image.
 2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
-3. Run `just prod-full-hhs <version>`.
-   The recipe installs the released chart with `values-prod.yaml`, `values-hhs.yaml` and `values-ovhcloud-hhs.yaml`.
-4. Run `just prod-hhs`.
-   The recipe creates the HHs project, the roles and the service accounts in Zitadel, and the ConfigMap `srdp-hhs-oeapi`.
+3. Run `just prod-full-platform <version>`.
+   The recipe installs the released chart with `values-prod.yaml`, `values-platform.yaml`, `values-hr.yaml` and `values-ovhcloud-hr.yaml`.
+4. Run `just prod-demo-accounts`.
+   The recipe creates the demo project, the roles and the service accounts in Zitadel, and the ConfigMap `srdp-oeapi`.
 5. Run the command `oidc-kind` of `src/srdp/setup/local_secrets.py` again, as step D of section 7 shows.
    This adds the redirect URIs of the apps `api`, `dagster`, `duckdb`, `marimo`, `marquez` and `streamlit`, which login needs.
-6. Run `just prod-hhs-chain`.
-   The recipe starts the job `hhs_hr_chain_job` and waits for its result.
+6. Run `just prod-hr-chain`.
+   The recipe starts the job `hr_chain_job` and waits for its result.
    The recipe logs the launched run and each status change at INFO.
-7. Run `just prod-hhs-oeapi-check`.
+7. Run `just prod-oeapi-check`.
    The recipe prints the status code of the OEAPI for three calls.
    A call without a token returns `401`, a call without the role returns `403`, and a call with the role returns `200`.
    If the recipe cannot get a token, it stops and names the account (`NO_ROLE` or `WITH_ROLE`).
    Each call stops after 20 seconds without an answer.
 
-Until `just prod-hhs` runs, the `api` pod stays in `CreateContainerConfigError`, because the ConfigMap `srdp-hhs-oeapi` does not exist yet.
+Until `just prod-demo-accounts` runs, the `api` pod stays in `CreateContainerConfigError`, because the ConfigMap `srdp-oeapi` does not exist yet.
 This state is expected.
 The API restarts when the recipe creates the ConfigMap.
-The recipe `prod-hhs` writes the service accounts to `~/.config/platform/ovhcloud/zitadel-service-accounts-kind.secrets`.
+The recipe `prod-demo-accounts` writes the service accounts to `~/.config/platform/ovhcloud/zitadel-service-accounts-kind.secrets`.
 
-To run the HHs layer in kind, run `just local-deploy-hhs`.
-The recipe loads the HHs images, deploys the chart with `values-hhs.yaml` and `values-local-hhs.yaml`, and runs `just local-hhs`.
-The recipe `local-hhs` creates the HHs project, the roles and the service accounts in Zitadel.
-It also creates the ConfigMap `srdp-hhs-oeapi`.
+To run the platform layer in kind, run `just local-deploy-platform`.
+The recipe loads the project images, deploys the chart with the platform and HR layers and their kind variants, and runs `just local-demo-accounts`.
+The recipe `local-demo-accounts` creates the demo project, the roles and the service accounts in Zitadel.
+It also creates the ConfigMap `srdp-oeapi`.
 It writes the service accounts to `~/.config/platform/zitadel-service-accounts-kind.secrets`.
 
-An image cannot set both `platform: true` and `hhs: true`.
+An image cannot set both `platform: true` and `project: true`.
 The chart fails the render when it does.
 
 ### Make a release
@@ -1164,15 +1166,15 @@ The chart fails the render when it does.
 2. Create the tag and push it:
 
    ```bash
-   git tag -a hhs-v<version> -m "HHs demo <version>"
-   git push origin hhs-v<version>
+   git tag -a platform-v<version> -m "Platform <version>"
+   git push origin platform-v<version>
    ```
 
 3. Follow the run with `gh run watch <run-id> --exit-status`.
 4. After the first release, set each new package to public.
    GitHub has no API for this step.
    Open `https://github.com/orgs/ceferonl/packages/container/<package>/settings` and choose **Change visibility**.
-   Do this for `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `charts/srdp-chart`.
+   Do this for `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard` and `charts/srdp-chart`.
 5. Run `gh run rerun <run-id> --failed`.
    The first `verify` job fails on the anonymous pull, because a new package is private.
    The rerun needs the digest artifacts of that run, which stay for 30 days.
@@ -1196,7 +1198,9 @@ cosign verify ghcr.io/ceferonl/<image>:<version> \
 helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
 ```
 
-Use the same `cosign verify` call for `srdp-hhs-api`, `srdp-hhs-streamlit` and `charts/srdp-chart`.
+A release `platform-v*` has the images `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard` and `srdp-platform-setup`.
+A release `hhs-v*` has the images `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `srdp-hhs-setup`.
+Use the same `cosign verify` call for `charts/srdp-chart`.
 The `helm show chart` output has `name: srdp-chart` and `version: <version>`.
 The log of the `verify` job is the evidence of a release.
 

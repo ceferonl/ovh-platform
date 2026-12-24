@@ -345,7 +345,7 @@ def scaleway_sandbox(tmp_path: Path) -> dict[str, str]:
     """Copy the Justfile into tmp_path with a synthetic secrets file and a uv stub, and return the env of a run."""
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    secrets = tmp_path / ".config" / "srdp-hhs" / "scaleway.secrets"
+    secrets = tmp_path / ".config" / "platform" / "scaleway.secrets"
     secrets.parent.mkdir(parents=True)
     secrets.write_text(SYNTHETIC_SCALEWAY_SECRETS)
     secrets.chmod(0o600)
@@ -411,7 +411,7 @@ def down_with_cluster(tmp_path: Path) -> list[str]:
     """Run scaleway-down with a state that holds the cluster, and return the tofu and kubectl calls in order."""
     env = down_sandbox(tmp_path, 0)
     (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
-    (tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
+    (tmp_path / ".config" / "platform" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
     log = tmp_path / "calls.log"
     write_stub(
         tmp_path / "tofu",
@@ -489,10 +489,10 @@ def up_sandbox(tmp_path: Path, state_list: str) -> tuple[dict[str, str], Path]:
     state_list is the shell body of the tofu state list stub.
     """
     env = scaleway_sandbox(tmp_path)
-    secrets = tmp_path / ".config" / "srdp-hhs" / "scaleway.secrets"
+    secrets = tmp_path / ".config" / "platform" / "scaleway.secrets"
     secrets.write_text(SYNTHETIC_SCALEWAY_SECRETS + "SRDP_BILLING_ALERT=set\n")
     (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
-    (tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
+    (tmp_path / ".config" / "platform" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
     write_stub(
         tmp_path / "git",
         """case "$1" in
@@ -565,7 +565,7 @@ def test_scaleway_down_fails_on_failed_destroy(tmp_path: Path) -> None:
     """A failed stack destroy exits 1, keeps the bootstrap and its state, and still runs the leftover check."""
     env = down_sandbox(tmp_path, 0)
     (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
-    boot_state = tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate"
+    boot_state = tmp_path / ".config" / "platform" / "scaleway-bootstrap.tfstate"
     boot_state.write_text("synthetic state")
     log = tmp_path / "tofu.log"
     write_stub(
@@ -593,7 +593,7 @@ def test_scaleway_down_runs_without_operator_ip(tmp_path: Path) -> None:
     """Without the operator IP, scaleway-down warns, leaves the ACL alone, unsets TF_VAR_operator_cidr and destroys."""
     env = down_sandbox(tmp_path, 0, ipify=False)
     (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
-    (tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
+    (tmp_path / ".config" / "platform" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
     log = tmp_path / "tofu.log"
     write_stub(
         tmp_path / "tofu",

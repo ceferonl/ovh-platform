@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Qlik test on Cube Core (#306): start Cube, compare its figures with platinum, open and close the Qlik route.
 
-Run it with ``PYTHONPATH=projects/hhs-hr/src`` and the extras ``ducklake`` and ``hhs``.
+Run it with ``PYTHONPATH=projects/hr/src`` and the extras ``ducklake`` and ``platform``.
 The Cube secrets come from the ``CUBE_SPIKE_*`` variables and the Qlik account from ``CUBE_QLIK_*``.
 """
 

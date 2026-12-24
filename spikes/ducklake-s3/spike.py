@@ -60,8 +60,8 @@ logger = logging.getLogger(__name__)
 ERROR_LENGTH = 400
 # Shorter values are not real secrets, and replacing them would garble every log line.
 MIN_SECRET_LENGTH = 8
-SEED_ROWS = "(1, 'HHS-ICT', 'Ada', 10), (2, 'HHS-ICT', 'Bas', 11), (3, 'HHS-FIN', 'Cor', 9), (4, 'HHS-HRM', 'Dee', 12)"
-MERGE_ROWS = "(3, 'HHS-FIN', 'Cor', 10), (5, 'HHS-HRM', 'Eef', 8)"
+SEED_ROWS = "(1, 'ORG-ICT', 'Ada', 10), (2, 'ORG-ICT', 'Bas', 11), (3, 'ORG-FIN', 'Cor', 9), (4, 'ORG-HRM', 'Dee', 12)"
+MERGE_ROWS = "(3, 'ORG-FIN', 'Cor', 10), (5, 'ORG-HRM', 'Eef', 8)"
 SMALL_INSERTS = 50
 MANY_INSERTS = 1100
 FIRST_SMALL_ID = 100
@@ -103,11 +103,11 @@ PG_HOST = "db"
 PG_USER = "spike"
 RESTORE_TABLE = "lake.people"
 # Rows of the restore timeline: T1 is the seed plus one row, T2 is a new set after a delete of all rows.
-T1_EXTRA_ROW = "(5, 'HHS-ICT', 'Eef', 8)"
+T1_EXTRA_ROW = "(5, 'ORG-ICT', 'Eef', 8)"
 T1_ROWS = 5
-T2_ROWS_SQL = "(6, 'HHS-FIN', 'Fay', 7), (7, 'HHS-HRM', 'Gus', 6), (8, 'HHS-ICT', 'Hal', 5)"
+T2_ROWS_SQL = "(6, 'ORG-FIN', 'Fay', 7), (7, 'ORG-HRM', 'Gus', 6), (8, 'ORG-ICT', 'Hal', 5)"
 T2_ROWS = 3
-LATER_ROW = "(9, 'HHS-ICT', 'Ian', 4)"
+LATER_ROW = "(9, 'ORG-ICT', 'Ian', 4)"
 DELETE_BATCH = 1000
 CLIENT_TIMEOUT = 600
 CLIENT_CACHE_DIR = "/root/.cache/uv"
@@ -386,7 +386,7 @@ def populate(con: duckdb.DuckDBPyConnection, table: str) -> int:
         "WHEN NOT MATCHED THEN INSERT VALUES (s.person_id, s.org, s.name, s.scale)"
     )
     for offset in range(SMALL_INSERTS):
-        con.execute(f"INSERT INTO {full} VALUES ({FIRST_SMALL_ID + offset}, 'HHS-ICT', 'Small', 1)")  # noqa: S608
+        con.execute(f"INSERT INTO {full} VALUES ({FIRST_SMALL_ID + offset}, 'ORG-ICT', 'Small', 1)")  # noqa: S608
     return seed_snapshot
 
 

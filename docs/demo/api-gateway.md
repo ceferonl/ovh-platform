@@ -19,9 +19,9 @@ Het commando `just --evaluate domain` toont het domein.
 ## Starten
 
 1. Start op de Beelink de stack met `just beelink-up`.
-   De Beelink laadt de overlay `deploy/docker/docker-compose.pad-d.yml` altijd.
-2. Start op een laptop de stack met `just pad-d-up -d`.
-   `just hhs-up` blijft pad A, zonder gateway.
+   De Beelink laadt de overlay `deploy/docker/docker-compose.integration.yml` altijd.
+2. Start op een laptop de stack met `just integration-up -d`.
+   `just platform-up` blijft pad A, zonder gateway.
 3. Wacht tot de dienst `gravitee-setup` stopt met exitcode 0.
    De dienst publiceert elke API-versie met een JWT-plan en een specificatie.
    Daarna maakt de dienst het abonnement van `hhs-demo-client` op elke versie.
@@ -89,7 +89,7 @@ Zo wek je fouten op voor het panel `Errors per status code`.
 De screenshot toont het dashboard op de Beelink op 2026-12-23, na verkeer met een 200, een 401 en een 429 op beide versies.
 De lijnen van `oeapi-v1` en `oeapi-v2` vallen samen, want beide versies kregen hetzelfde verkeer.
 
-![Het dashboard Pad D: API gateway met de drie gateway-panels](../images/pad-d-api-gateway.png)
+![Het dashboard Pad D: API gateway met de drie gateway-panels](../images/api-gateway.png)
 
 Na een herstart van de gateway verschijnen de eerste aanroepen per pad en statuscode niet in de panels.
 De gateway maakt een reeks pas bij de eerste aanroep, dus Prometheus ziet in die reeks geen toename.
@@ -103,7 +103,7 @@ Prometheus bewaart geen gegevens ouder dan 24 uur.
 De beheer-API van Gravitee heeft geen route via Traefik.
 De beheer-API draait in de dienst `gravitee-management-api` op poort 8083.
 Gebruik voor beheer de gebruiker `admin` met `GRAVITEE_ADMIN_PASSWORD`, vanuit het Docker-netwerk.
-Elke `just pad-d-up` of `just beelink-up` draait `gravitee-setup` opnieuw.
+Elke `just integration-up` of `just beelink-up` draait `gravitee-setup` opnieuw.
 De dienst werkt dan het plan en de specificatie van elke versie bij.
 
 ## Versies
@@ -127,13 +127,13 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
    Geef de versie een eigen naam, een eigen paginanaam en een eigen `api_version`.
 4. Kies een contextpad dat geen prefix is van een bestaand pad.
    Gravitee weigert paden die elkaars prefix zijn, dus `/oeapi/v3` mag niet.
-5. Start de stack opnieuw met `just pad-d-up -d` of `just beelink-up`.
+5. Start de stack opnieuw met `just integration-up -d` of `just beelink-up`.
 6. Open de portal en controleer dat de nieuwe versie met haar specificatie in de lijst staat.
 
 ## Een versie uitfaseren
 
 1. Geef de versie in `scripts/gravitee_setup.py` een `Retirement` met `deprecated_at` en `sunset_at`.
-2. Draai de setup opnieuw met `just pad-d-up -d` of `just beelink-up`.
+2. Draai de setup opnieuw met `just integration-up -d` of `just beelink-up`.
 3. Controleer de headers met `curl -s -o /dev/null -D - -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate domain)<pad-van-de-versie>/persons"`.
    Het antwoord bevat `Deprecation` en `Sunset`.
 4. Wacht tot de sunset-datum is verstreken.

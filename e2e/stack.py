@@ -14,7 +14,7 @@ from etl.freshness import FRESHNESS_SENSOR_NAME
 from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
 
-DAGSTER_CONTAINER = "srdp-dagster-code-hhs"
+DAGSTER_CONTAINER = "srdp-dagster-code-hr"
 API_CONTAINER = "srdp-api"
 REPOSITORY_TAG = ".dagster/repository"
 SENSOR_TAG = "dagster/sensor_name"
@@ -48,7 +48,7 @@ finally:
 GRAPHQL_SCRIPT = """
 import os, sys, urllib.request
 request = urllib.request.Request(
-    os.environ.get("HHS_CHECK_GRAPHQL_URL", "http://dagster-webserver:3000/graphql"),
+    os.environ.get("CHECK_GRAPHQL_URL", "http://dagster-webserver:3000/graphql"),
     data=sys.stdin.buffer.read(),
     headers={"Content-Type": "application/json"},
 )
@@ -307,7 +307,7 @@ def docker_runner(timeout_seconds: float = 120) -> Runner:
 
 def _seed_failure(command: str, err: StackError) -> StackError:
     code = err.exit_code if isinstance(err, CommandError) else "timeout"
-    msg = f"seed {command} failed with exit code {code}. Run `just hhs-seed {command}` to see the error."
+    msg = f"seed {command} failed with exit code {code}. Run `just hr-seed {command}` to see the error."
     return StackError(msg)
 
 
@@ -455,7 +455,7 @@ def _check_typename(result: _Typed, expected: str, action: str) -> None:
 
 
 class Chain:
-    """Start and watch the HHs chain job and the schedules of its code location."""
+    """Start and watch the HR chain job and the schedules of its code location."""
 
     def __init__(self, graphql: GraphQL, limits: RunLimits, clock: Clock) -> None:
         """Store the GraphQL caller, the timeouts and the clock."""

@@ -3,7 +3,7 @@
 # Create the topics, start Kafka Connect and put the Debezium connector hr-cdc-stackable of spike #176.
 # Reads KAFKA_BOOTSTRAP and HR_SOURCE_PASSWORD. Every topic has replication factor 3 and min.insync.replicas=2.
 set -euo pipefail
-source /usr/local/lib/hhs-kafka-connect/rest.sh
+source /usr/local/lib/kafka-connect/rest.sh
 
 topics=/opt/kafka/bin/kafka-topics.sh
 create_topic() {

@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MPL-2.0
+# HR part of the integration layer: Debezium reads the write-ahead log of hr-source, and the
+# code location hr loads the CDC topics into bronze and records the UC3 deliveries. See
+# docs/specs/2026-12-22-issue-102-debezium-cdc-design.md.
+# These services need both docker-compose.hr.yml and docker-compose.integration.yml, so load
+# this file after them. `just integration-up` and `just beelink-up` do that.
+services:
+  # Replication role, read rights and publication for Debezium, see hr-cdc-source.sql.
+  hr-source-cdc-init:
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    container_name: srdp-hr-source-cdc-init
+    user: "70:70"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      - db
+    environment:
+      PGHOST: hr-source
+      PGUSER: hr
+      PGDATABASE: hr
+      PGPASSWORD: "${HR_SOURCE_PASSWORD:?set it in deploy/docker/.env}"
+      HR_SOURCE_CDC_PASSWORD: "${HR_SOURCE_CDC_PASSWORD:?set it in deploy/docker/.env}"
+    entrypoint: ["psql", "--no-psqlrc", "--file", "/etc/hr-source/hr-cdc-source.sql"]
+    volumes:
+      - ./hr-cdc-source.sql:/etc/hr-source/hr-cdc-source.sql:ro
+    depends_on:
+      hr-source:
+        condition: service_healthy
+
+  # The connector of start.sh reads hr-source as the replication role.
+  kafka-connect:
+    environment:
+      HR_SOURCE_CDC_PASSWORD: "${HR_SOURCE_CDC_PASSWORD:?set it in deploy/docker/.env}"
+    # No depends_on on kafka, so a Kafka failure stays visible. In pad D that failure makes
+    # the chain job fail, while the API keeps serving the last state from the ODS.
+    depends_on:
+      hr-source:
+        condition: service_healthy
+      hr-source-cdc-init:
+        condition: service_completed_successfully
+
+  dagster-code-hr:
+    environment:
+      HR_CDC_BOOTSTRAP_SERVERS: kafka:9092
+      HR_CDC_USERNAME: cdc-reader
+      HR_CDC_PASSWORD: "${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
+      UC3_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
+      UC3_EVENTS_USERNAME: lineage
+      UC3_EVENTS_PASSWORD: "${KAFKA_LINEAGE_PASSWORD:?set it in deploy/docker/.env}"
+      UC3_SFTP_LINEAGE_NAMESPACE: sftp://uc3-sftp-receiver:2222
+      UC3_OEAPI_LINEAGE_NAMESPACE: "https://api.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}"

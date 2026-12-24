@@ -5,7 +5,7 @@ De indeling volgt `docs/demo/draaiboek.md`, en `tests/demo/test_presentatie.py` 
 Open `index.html` in Chrome of Firefox.
 De presentatie werkt zonder internet, zonder server en zonder bouwstap.
 De opname hoort als `demo-keten.webm` naast `index.html` te staan.
-`just hhs-presentation` zet de presentatie en de opname samen in één zip.
+`just demo-presentation` zet de presentatie en de opname samen in één zip.
 
 ## Licenties
 

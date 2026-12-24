@@ -130,7 +130,7 @@ QUERIES: tuple[str, ...] = (
     ),
 )
 TABLE_HEADER_LINES = 2
-RUN_RECIPE = re.compile(r"<run> (hhs-[a-z0-9-]+)")
+RUN_RECIPE = re.compile(r"<run> ([a-z][a-z0-9-]+)")
 NAME_PATTERN = re.compile(r"\b([a-z0-9_]+_(?:job|schedule))\b")
 
 
@@ -325,11 +325,11 @@ def test_bash_blocks_parse() -> None:
 
 
 def test_no_blocking_recipes() -> None:
-    """No step runs hhs-events through beelink-run or follows SOAP events."""
+    """No step runs events through beelink-run or follows SOAP events."""
     text = _text()
-    assert "beelink-run hhs-events" not in text
-    assert "<run> hhs-events" not in text
-    assert not re.search(r"hhs-soap-events(?! dump)", text.replace("hhs-soap-events` zonder `dump", ""))
+    assert "beelink-run events" not in text
+    assert "<run> events" not in text
+    assert not re.search(r"hr-contract-events(?! dump)", text.replace("hr-contract-events` zonder `dump", ""))
 
 
 def _step(step_id: str) -> dict[str, str]:
@@ -387,12 +387,12 @@ def test_uc3_recipes_exist() -> None:
     """Every <run> recipe in the draaiboek is a Justfile recipe."""
     recipes = set(re.findall(r"^([a-z0-9-]+)[ :]", JUSTFILE.read_text(encoding="utf-8"), re.MULTILINE))
     named = set(RUN_RECIPE.findall(_text()))
-    assert {"hhs-uc3", "hhs-uc3-dlt", "hhs-uc3-replay", "hhs-uc3-files", "hhs-uc3-reset", "hhs-check-uc3"} <= named
+    assert {"uc3", "uc3-dlt", "uc3-replay", "uc3-files", "uc3-reset", "check-uc3"} <= named
     assert named <= recipes, sorted(named - recipes)
 
 
 def test_smoke_test_count() -> None:
-    """VB-3 expects twice 7 passed from hhs-demo."""
+    """VB-3 expects twice 7 passed from platform-demo."""
     row = next(r for r in _table_rows(_section("Voorbereiding")) if r[0] == "VB-3")
     assert row[3] == "Twee keer `7 passed`"
 
@@ -412,10 +412,10 @@ def test_monitoring_shows_uc3_panels() -> None:
 
 
 def test_replay_output_in_sb4() -> None:
-    """SB-4 names the outcome lines that hhs-uc3-replay prints."""
+    """SB-4 names the outcome lines that uc3-replay prints."""
     seen = _step("SB-4")["Wat de kijker ziet"]
-    assert "`INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows`" in seen
-    assert "`INFO uc3-report - reported hhs-hr-medewerkers-<run_id>.csv" in seen
+    assert "`INFO uc3-deliver - wrote hr-medewerkers-<run_id>.csv with <n> rows`" in seen
+    assert "`INFO uc3-report - reported hr-medewerkers-<run_id>.csv" in seen
     assert "exit code 0" in seen
 
 
@@ -535,7 +535,7 @@ def test_outcome_form() -> None:
 
 
 @pytest.fixture
-def pad_d_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def integration_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Environment of the pad D overlay, so the code location loads without a database or broker."""
     monkeypatch.setenv("HR_SOURCE_DSN", "postgresql://u:p@127.0.0.1:1/none")
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
@@ -547,12 +547,12 @@ def pad_d_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MARQUEZ_URL", "http://marquez.invalid:5000")
 
 
-def test_job_and_schedule_names_exist(pad_d_env: None) -> None:
-    """Every job and schedule name in the runbook exists in the hhs-hr definitions."""
+def test_job_and_schedule_names_exist(integration_env: None) -> None:
+    """Every job and schedule name in the runbook exists in the hr definitions."""
     defs = importlib.reload(importlib.import_module("etl.definitions")).defs
     known = {job.name for job in defs.jobs} | {schedule.name for schedule in defs.schedules}
     named = set(NAME_PATTERN.findall(_text()))
-    assert {"hhs_hr_chain_job", "hhs_hr_chain_schedule"} <= named
+    assert {"hr_chain_job", "hr_chain_schedule"} <= named
     assert named <= known, sorted(named - known)
 
 

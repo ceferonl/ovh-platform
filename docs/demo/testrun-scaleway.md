@@ -63,9 +63,9 @@ Zonder het preferred Project leest de telling van buckets het verkeerde Project.
 Maak daarna het secretbestand.
 
 ```bash
-mkdir -p ~/.config/srdp-hhs
-cp deploy/opentofu/scaleway/scaleway.secrets.example ~/.config/srdp-hhs/scaleway.secrets
-chmod 600 ~/.config/srdp-hhs/scaleway.secrets
+mkdir -p ~/.config/platform
+cp deploy/opentofu/scaleway/scaleway.secrets.example ~/.config/platform/scaleway.secrets
+chmod 600 ~/.config/platform/scaleway.secrets
 ```
 
 Vul in het bestand deze vijf sleutels.
@@ -104,7 +104,7 @@ Het recept doet deze stappen.
 7. Het maakt de OIDC-instellingen en de serviceaccounts.
 8. Het toont het domein, de versies en de revisie van `flux2-sync`.
 
-Het recept schrijft deze bestanden in `~/.config/srdp-hhs/`.
+Het recept schrijft deze bestanden in `~/.config/platform/`.
 
 | Bestand | Inhoud |
 |---|---|
@@ -123,19 +123,19 @@ De regel van de operator verdwijnt dan uit de ACL.
 
 ## Testset draaien
 
-Lees het project-ID uit de ConfigMap `srdp-hhs-oeapi`.
+Lees het project-ID uit de ConfigMap `srdp-oeapi`.
 
 ```bash
-export KUBECONFIG=~/.config/srdp-hhs/kubeconfig-scaleway.yaml
-kubectl -n srdp get configmap srdp-hhs-oeapi -o yaml
+export KUBECONFIG=~/.config/platform/kubeconfig-scaleway.yaml
+kubectl -n srdp get configmap srdp-oeapi -o yaml
 ```
 
-De chart zet `HHS_CHECK_GRAPHQL_URL` voor `hhs-hr` via `values-hhs.yaml`.
+De chart zet `CHECK_GRAPHQL_URL` voor `hr` via `values-hr.yaml`.
 
 Draai daarna de testset.
 
 ```bash
-SRDP_TESTSET_NAMESPACE=srdp KUBECONFIG=~/.config/srdp-hhs/kubeconfig-scaleway.yaml SRDP_PROJECT_ID=<project-ID uit de ConfigMap> HHS_DEMO_CLIENTS_FILE=~/.config/srdp-hhs/scaleway/zitadel-service-accounts-kind.secrets just hhs-testset <domein> lakehouse kubernetes
+SRDP_TESTSET_NAMESPACE=srdp KUBECONFIG=~/.config/platform/kubeconfig-scaleway.yaml SRDP_PROJECT_ID=<project-ID uit de ConfigMap> DEMO_CLIENTS_FILE=~/.config/platform/scaleway/zitadel-service-accounts-kind.secrets just testset <domein> lakehouse kubernetes
 ```
 
 Laat het vierde argument `ca` leeg.
@@ -178,7 +178,7 @@ Verwijder het daar.
 1. Verwijder de regel `IAMManager` uit de policy.
 2. Trek de API-sleutel van `srdp-hhs-tofu` in.
 3. Verwijder de applicatie `srdp-hhs-tofu`, als je haar niet meer nodig hebt.
-4. Verwijder de regels met secrets uit `~/.config/srdp-hhs/scaleway.secrets`, of verwijder het bestand.
+4. Verwijder de regels met secrets uit `~/.config/platform/scaleway.secrets`, of verwijder het bestand.
 5. Noteer het domein, de versie van Kubernetes, de versie van PostgreSQL en de revisie van `flux2-sync` in het issue.
 
 ## Verschillen met OVHcloud

@@ -27,7 +27,7 @@ dependabot = false
 [test_gate]
 # The pack selector runs only the test files of the commit; CI runs the whole suite (CorneeldH/lighthouse#1094).
 # The extras match the CI test job, so the gate also works in a fresh worktree.
-command = "uv run python .lighthouse/scripts/gate_python.py -- uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra hhs pytest -q"
+command = "uv run python .lighthouse/scripts/gate_python.py -- uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra platform pytest -q"
 unchecked_exit_codes = [3, 4, 5]
 
 [controller]

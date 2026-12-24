@@ -6,8 +6,8 @@ namespace := "srdp"
 # deploy recipes pass it to the chart as global.srdpRegistry and as the Dagster
 # code location's repository, a subchart value the chart cannot template.
 registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["registry"])'`
-# Registry of the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit, srdp-hhs-setup), from srdp.toml [deploy]. The chart reads it as global.hhsRegistry.
-hhs_registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["hhs_registry"])'`
+# Registry of the project images (hr, srdp-oeapi-api, srdp-hr-dashboard, srdp-platform-setup), from srdp.toml [deploy]. The chart reads it as global.projectRegistry.
+project_registry := `uv run --no-project python -c 'import sys, tomllib; sys.stdout.write(tomllib.load(open("srdp.toml", "rb"))["deploy"]["project_registry"])'`
 # Registry of the platform images SRDP publishes, the chart's global.platformRegistry.
 platform_registry := "ghcr.io/srdp-hub"
 # Helm patches deployments[0] in place only when a -f file defines the list
@@ -28,8 +28,8 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads last, after the HHs and pad D overrides.
-beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hhs.yml") == "true" { ":docker-compose.hhs.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.pad-d.yml") == "true" { ":docker-compose.pad-d.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads last, after the platform, HR and integration overlays.
+beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml"
 # Staged prod rollout: apps that every partial stage leaves off.
 prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
@@ -45,12 +45,12 @@ help:
 
 # ─── Local development ────────────────────────────────────────────────────────
 
-# Build the HHs images (hhs-hr, srdp-hhs-api, srdp-hhs-streamlit), tagged dev, and load them into kind
-kind-load-hhs-images: kind-up
-	docker build -t {{hhs_registry}}/hhs-hr:dev -f projects/hhs-hr/Dockerfile .
-	docker build -t {{hhs_registry}}/srdp-hhs-api:dev -f projects/hhs-hr/api/Dockerfile .
-	docker build -t {{hhs_registry}}/srdp-hhs-streamlit:dev -f projects/hhs-hr/report/Dockerfile .
-	kind load docker-image {{hhs_registry}}/hhs-hr:dev {{hhs_registry}}/srdp-hhs-api:dev {{hhs_registry}}/srdp-hhs-streamlit:dev --name srdp
+# Build the project images (hr, srdp-oeapi-api, srdp-hr-dashboard), tagged dev, and load them into kind
+kind-load-project-images: kind-up
+	docker build -t {{project_registry}}/hr:dev -f projects/hr/Dockerfile .
+	docker build -t {{project_registry}}/srdp-oeapi-api:dev -f projects/hr/api/Dockerfile .
+	docker build -t {{project_registry}}/srdp-hr-dashboard:dev -f projects/hr/report/Dockerfile .
+	kind load docker-image {{project_registry}}/hr:dev {{project_registry}}/srdp-oeapi-api:dev {{project_registry}}/srdp-hr-dashboard:dev --name srdp
 
 # Trust mkcert's local CA (no-op once done) and generate TLS certs for the local Docker Compose stack
 docker-tls:
@@ -74,7 +74,7 @@ dhi-login:
 
 # Build all images, tagged dev, and load them into kind
 kind-load-images: kind-up
-	docker build -t {{hhs_registry}}/srdp-hhs-setup:dev -f deploy/docker/srdp-setup.Dockerfile .
+	docker build -t {{project_registry}}/srdp-platform-setup:dev -f deploy/docker/srdp-setup.Dockerfile .
 	docker build -t {{platform_registry}}/dagster-webserver:dev -f deploy/docker/dagster-webserver.Dockerfile .
 	docker build -t {{platform_registry}}/duckdb-ui:dev --build-arg DUCKDB_EXTENSIONS="${DUCKDB_EXTENSIONS:-}" -f services/duckdb-ui/Dockerfile .
 	docker build -t {{platform_registry}}/hub:dev services/hub
@@ -83,7 +83,7 @@ kind-load-images: kind-up
 	docker build -t {{registry}}/srdp-api:dev -f projects/cbs-example/api/Dockerfile .
 	docker build -t {{registry}}/streamlit:dev -f projects/cbs-example/streamlit/Dockerfile .
 	kind load docker-image \
-		{{hhs_registry}}/srdp-hhs-setup:dev \
+		{{project_registry}}/srdp-platform-setup:dev \
 		{{platform_registry}}/dagster-webserver:dev \
 		{{platform_registry}}/duckdb-ui:dev \
 		{{platform_registry}}/hub:dev \
@@ -131,16 +131,16 @@ local-oidc:
 	kubectl config use-context kind-srdp
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} '{{domain}}'
 
-# Give the API the mkcert CA, then set the HHs project, roles and service accounts in the kind Zitadel and the project ID ConfigMap
-local-hhs secrets_dir="~/.config/platform":
+# Give the API the mkcert CA, then set the demo project, roles and service accounts in the kind Zitadel and the project ID ConfigMap
+local-demo-accounts secrets_dir="~/.config/platform":
 	kubectl config use-context kind-srdp
-	kubectl create configmap srdp-hhs-oeapi-ca --namespace {{namespace}} --from-file=ca.pem="$(mkcert -CAROOT)/rootCA.pem" --dry-run=client -o yaml | kubectl apply -f -
-	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py hhs-kind {{namespace}} '{{domain}}' '{{secrets_dir}}'
+	kubectl create configmap srdp-oeapi-ca --namespace {{namespace}} --from-file=ca.pem="$(mkcert -CAROOT)/rootCA.pem" --dry-run=client -o yaml | kubectl apply -f -
+	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-kind {{namespace}} '{{domain}}' '{{secrets_dir}}'
 
-# Deploy the full stack plus the HHs layer (HR source, hhs-hr, OEAPI API, HR dashboard) to local kind
-local-deploy-hhs: kind-load-hhs-images
-	just local-deploy -f srdp-chart/values-hhs.yaml -f srdp-chart/values-local-hhs.yaml
-	just local-hhs
+# Deploy the full stack plus the platform and HR layers (OEAPI, HR source, code location hr, HR dashboard) to local kind
+local-deploy-platform: kind-load-project-images
+	just local-deploy -f srdp-chart/values-platform.yaml -f srdp-chart/values-hr.yaml -f srdp-chart/values-local-platform.yaml -f srdp-chart/values-local-hr.yaml
+	just local-demo-accounts
 
 # Print the generated password of the Zitadel admin in the kind stack
 local-admin-password:
@@ -191,73 +191,73 @@ docker-oidc:
 docker-down:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' docker compose down
 
-# SPDX-License-Identifier: MPL-2.0 (HHs demo recipes)
+# SPDX-License-Identifier: MPL-2.0 (platform recipes)
 # Explicit -f files make Compose ignore COMPOSE_FILE, so a local extra file goes in this variable.
-hhs_compose := "docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.hhs.yml"
-# Login V2 picks http for a public host with "localhost" in it, see config/traefik/dynamic/hhs-login.yml.
-hhs_login_public_host := "auth." + uppercase(domain)
+platform_compose := "docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.platform.yml -f docker-compose.hr.yml"
+# Login V2 picks http for a public host with "localhost" in it, see config/traefik/dynamic/login.yml.
+login_public_host := "auth." + uppercase(domain)
 
 # Refuse to run when the shared Beelink stack has an owner clone on this host.
 _refuse-stack-owner:
 	owner={{quote(stack_owner)}}; if [ -d "$owner" ]; then echo "The stack owner '$owner' exists, so the Compose stack belongs to the shared Beelink stack. Use 'just beelink-up' and see docs/demo/beelink-runbook.md." >&2; exit 1; fi
 
-# Start the Compose stack with the HHs demo override. Pass -d to detach.
-hhs-up *args: _refuse-stack-owner docker-tls docker-secrets
-	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} up --build {{args}}
+# Start the Compose stack with the platform and HR overlays. Pass -d to detach.
+platform-up *args: _refuse-stack-owner docker-tls docker-secrets
+	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} up --build {{args}}
 
-# Stop the HHs demo stack, including the services only the override defines.
-hhs-down: _refuse-stack-owner
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} down --remove-orphans
+# Stop the platform stack, including the services only the overlays define.
+platform-down: _refuse-stack-owner
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} down --remove-orphans
 
 # Pad D adds Gravitee APIM in front of the OEAPI router, see docs/demo/api-gateway.md,
 # and real CDC from the HR source with Debezium and Kafka Connect.
-pad_d_compose := hhs_compose + " -f docker-compose.pad-d.yml"
+integration_compose := platform_compose + " -f docker-compose.integration.yml -f docker-compose.hr-integration.yml"
 
-# Start the HHs demo stack with the pad D overlay. Pass -d to detach.
-pad-d-up *args: _refuse-stack-owner docker-tls docker-secrets
-	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} up --build {{args}}
+# Start the platform stack with the integration overlays (pad D). Pass -d to detach.
+integration-up *args: _refuse-stack-owner docker-tls docker-secrets
+	cd deploy/docker && SRDP_UID=$(id -u) SRDP_GID=$(id -g) SRDP_DOMAIN='{{domain}}' SRDP_REGISTRY='{{registry}}' SRDP_VERSION=dev SRDP_DEV_PASSWORD_CHANGE_REQUIRED=false SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} up --build {{args}}
 
-# Stop the HHs demo stack with the pad D overlay.
-pad-d-down: _refuse-stack-owner
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} down --remove-orphans
+# Stop the platform stack with the integration overlays.
+integration-down: _refuse-stack-owner
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} down --remove-orphans
 
 # Send one SOAP case to camel with the soap-stub: valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype. The exit code is the one of the sender.
-hhs-soap-send case:
-	case {{quote(case)}} in valid|xsd-invalid|tampered|untrusted|unsigned|body-not-signed|expired|resend|doctype) ;; *) echo "Unknown case '"{{quote(case)}}"'. Use valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' DOCKER_BUILDKIT=0 COMPOSE_BAKE=false {{pad_d_compose}} run --build --rm --no-deps soap-stub send {{quote(case)}}
+soap-send case:
+	case {{quote(case)}} in valid|xsd-invalid|tampered|untrusted|unsigned|body-not-signed|expired|resend|doctype) ;; *) echo "Unknown case '"{{quote(case)}}"'. Use valid, xsd-invalid, tampered, untrusted, unsigned, body-not-signed, expired, resend or doctype." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' DOCKER_BUILDKIT=0 COMPOSE_BAKE=false {{integration_compose}} run --build --rm --no-deps soap-stub send {{quote(case)}}
 
 # Read the event topic and the dead-letter topic of camel as admin: follow them, or dump both from the start.
 # The client config is built in the kafka container from its own JAAS setting, so the password stays there.
-hhs-soap-events mode='follow':
-	case {{quote(mode)}} in follow|dump) ;; *) echo "Unknown mode '"{{quote(mode)}}"'. Use follow or dump." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{pad_d_compose}} exec -T kafka bash -c 'set -eu; conf=/tmp/soap-events.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; consume=/opt/kafka/bin/kafka-console-consumer.sh; if [ "$1" = dump ]; then eol=$(printf "|EOR|\n_"); rc=0; for topic in srdp.hr.contract.changed srdp.hr.contract.changed.dlt; do echo "== $topic"; "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --topic "$topic" --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property headers.separator="|#|" --formatter-property key.separator="|K|" --formatter-property line.separator="${eol%_}" || rc=$?; done; exit "$rc"; else "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --include "srdp[.]hr[.]contract[.]changed([.]dlt)?" --formatter-property print.headers=true --formatter-property print.topic=true; fi' bash {{quote(mode)}}
+hr-contract-events mode='follow':
+	case {{quote(mode)}} in follow|dump) ;; *) echo "Unknown mode '"{{quote(mode)}}"'. Use follow or dump." >&2; exit 2;; esac && cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} exec -T kafka bash -c 'set -eu; conf=/tmp/soap-events.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; consume=/opt/kafka/bin/kafka-console-consumer.sh; if [ "$1" = dump ]; then eol=$(printf "|EOR|\n_"); rc=0; for topic in srdp.hr.contract.changed srdp.hr.contract.changed.dlt; do echo "== $topic"; "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --topic "$topic" --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property headers.separator="|#|" --formatter-property key.separator="|K|" --formatter-property line.separator="${eol%_}" || rc=$?; done; exit "$rc"; else "$consume" --bootstrap-server kafka:9092 --command-config "$conf" --include "srdp[.]hr[.]contract[.]changed([.]dlt)?" --formatter-property print.headers=true --formatter-property print.topic=true; fi' bash {{quote(mode)}}
 
 # Stop or start uc3-camel or uc3-sftp-receiver, to show a delivery with a stopped receiver.
-hhs-uc3 action service:
+uc3 action service:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	action={{quote(action)}}
 	service={{quote(service)}}
 	case "$action $service" in
 		"stop uc3-camel"|"start uc3-camel"|"stop uc3-sftp-receiver"|"start uc3-sftp-receiver") ;;
-		*) echo "hhs-uc3: use stop or start on uc3-camel or uc3-sftp-receiver" >&2; exit 2 ;;
+		*) echo "uc3: use stop or start on uc3-camel or uc3-sftp-receiver" >&2; exit 2 ;;
 	esac
 	cd deploy/docker
-	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose "$action" "$service"
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose "$action" "$service"
 
 # Replay the UC3 deliveries with uc3-camel stopped, then start uc3-camel again. The mode halt-after-write kills the replay after the write.
 # The exit code is the one of the replay run, also 137 after a halt.
 # Exit code 0 prints only the log lines of the UC3 routes and classes. Another exit code prints the full log on stderr.
-hhs-uc3-replay mode='':
+uc3-replay mode='':
 	#!/usr/bin/env bash
 	set -euo pipefail
 	mode={{quote(mode)}}
 	case "$mode" in
 		""|halt-after-write) ;;
-		*) echo "hhs-uc3-replay: unknown mode '$mode'. Use halt-after-write or no mode." >&2; exit 2 ;;
+		*) echo "uc3-replay: unknown mode '$mode'. Use halt-after-write or no mode." >&2; exit 2 ;;
 	esac
 	cd deploy/docker
-	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	export SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}'
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
+	export SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}'
 	log=$(mktemp)
 	trap 'rm -f "$log"' EXIT
 	$compose stop uc3-camel
@@ -266,55 +266,55 @@ hhs-uc3-replay mode='':
 	$compose start uc3-camel
 	if [ "$rc" -ne 0 ]; then
 		cat "$log" >&2
-		echo "hhs-uc3-replay: the replay ended with exit code $rc, the full log is above." >&2
+		echo "uc3-replay: the replay ended with exit code $rc, the full log is above." >&2
 	else
-		sed -nE 's/^.*\] (INFO|WARN|ERROR) (uc3-[a-z-]+|nl\.hhs\.integration\.uc3\.[A-Za-z]+) - /\1 \2 - /p' "$log"
-		echo "hhs-uc3-replay: the replay ended with exit code 0."
+		sed -nE 's/^.*\] (INFO|WARN|ERROR) (uc3-[a-z-]+|org\.example\.integration\.uc3\.[A-Za-z]+) - /\1 \2 - /p' "$log"
+		echo "uc3-replay: the replay ended with exit code 0."
 	fi
 	exit "$rc"
 
 # Turn the UC3 schedule of Dagster on or off.
-hhs-uc3-schedule state:
+uc3-schedule state:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	state={{quote(state)}}
 	case "$state" in
 		on|off) ;;
-		*) echo "hhs-uc3-schedule: use on or off" >&2; exit 2 ;;
+		*) echo "uc3-schedule: use on or off" >&2; exit 2 ;;
 	esac
 	cd deploy/docker
-	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T dagster-code-hhs python -m etl.uc3_stack schedule "$state"
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_stack schedule "$state"
 
 # Run the UC3 chain once in Dagster.
-hhs-uc3-chain:
+uc3-chain:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cd deploy/docker
-	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T dagster-code-hhs python -m etl.uc3_stack chain
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_stack chain
 
 # Dump the headers of the UC3 dead-letter topic as admin, one line per message.
 # The client config is built in the kafka container from its own JAAS setting, so the password stays there.
-hhs-uc3-dlt:
+uc3-dlt:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cd deploy/docker
-	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T kafka bash -c 'set -eu; conf=/tmp/uc3-dlt.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 --command-config "$conf" --topic srdp.uc3.dlt --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property print.value=false --formatter-property headers.separator="|#|"'
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T kafka bash -c 'set -eu; conf=/tmp/uc3-dlt.properties; trap "rm -f $conf" EXIT; umask 077; jaas="${KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG%% user_*};"; printf "security.protocol=SASL_PLAINTEXT\nsasl.mechanism=PLAIN\nsasl.jaas.config=%s\n" "$jaas" > "$conf"; /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 --command-config "$conf" --topic srdp.uc3.dlt --from-beginning --timeout-ms 10000 --formatter-property print.headers=true --formatter-property print.value=false --formatter-property headers.separator="|#|"'
 
 # List the CSV files in the SFTP receiver, or show one file by name.
-hhs-uc3-files name='':
+uc3-files name='':
 	#!/usr/bin/env bash
 	set -euo pipefail
 	name={{quote(name)}}
-	if [ -n "$name" ] && ! [[ "$name" =~ ^hhs-hr-medewerkers-[0-9a-f-]+\.csv$ ]]; then
-		echo "hhs-uc3-files: unknown file name '$name'" >&2
+	if [ -n "$name" ] && ! [[ "$name" =~ ^hr-medewerkers-[0-9a-f-]+\.csv$ ]]; then
+		echo "uc3-files: unknown file name '$name'" >&2
 		exit 2
 	fi
 	cd deploy/docker
-	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	export SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}'
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
+	export SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}'
 	if [ -z "$name" ]; then
 		$compose exec -T uc3-sftp-receiver ls -1 /srv/sftp/upload/hr
 	else
@@ -322,72 +322,72 @@ hhs-uc3-files name='':
 	fi
 
 # Empty the UC3 delivery state and the idempotent repository of Camel.
-hhs-uc3-reset:
+uc3-reset:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cd deploy/docker
-	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T postgres psql -U postgres -d uc3 -v ON_ERROR_STOP=1 -c "TRUNCATE uc3_watermark, uc3_delivery; DELETE FROM camel_messageprocessed WHERE processorname = 'uc3-hr-csv-delivery'"
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T postgres psql -U postgres -d uc3 -v ON_ERROR_STOP=1 -c "TRUNCATE uc3_watermark, uc3_delivery; DELETE FROM camel_messageprocessed WHERE processorname = 'uc3-hr-csv-delivery'"
 
 # Check the UC3 deliveries. Pass no argument, or deliveries <ce_id> for the deliveries of one dataset version.
-hhs-check-uc3 *args:
+check-uc3 *args:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	args={{quote(args)}}
 	if [ -n "$args" ] && ! [[ "$args" =~ ^deliveries\ [0-9a-f-]+:gold/hr_employee$ ]]; then
-		echo "hhs-check-uc3: use no argument or deliveries <ce_id>" >&2
+		echo "check-uc3: use no argument or deliveries <ce_id>" >&2
 		exit 2
 	fi
 	parts=()
 	if [ -n "$args" ]; then read -r -a parts <<< "$args"; fi
 	cd deploy/docker
-	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{pad_d_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose exec -T dagster-code-hhs python -m etl.uc3_check ${parts[@]+"${parts[@]}"}
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_check ${parts[@]+"${parts[@]}"}
 
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
-hhs-cdc-drop-slot:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
+hr-cdc-drop-slot:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
 
-# Run a seed command in the hhs-hr code location: reset, init, mutate-fte, inject-bad, fix-bad, cdc-demo, cdc-update or cdc-delete.
-hhs-seed command:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m seed {{quote(command)}}
+# Run a seed command in the hr code location: reset, init, mutate-fte, inject-bad, fix-bad, cdc-demo, cdc-update or cdc-delete.
+hr-seed command:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m seed {{quote(command)}}
 
 # Check that the daemon started a scheduled chain run and that the run-status sensor fired.
-hhs-check-orchestration:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.orchestration_check
+check-orchestration:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.orchestration_check
 
-# Check that every hhs-hr asset is a job and a dataset in Marquez.
-hhs-check-lineage:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.lineage_check
+# Check that every hr asset is a job and a dataset in Marquez.
+check-lineage:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.lineage_check
 
 # Follow the log of the gold event listener.
-hhs-events:
+events:
 	docker logs --follow srdp-gold-event-listener
 
 # Stop or start kafka or the gold event listener, to show that the sensor does not depend on the listener.
-hhs-kafka action service:
+kafka action service:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	action={{quote(action)}}
 	service={{quote(service)}}
 	case "$action $service" in
 		"stop kafka"|"start kafka"|"stop gold-event-listener"|"start gold-event-listener") ;;
-		*) echo "hhs-kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
+		*) echo "kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
 	esac
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} "$action" "$service"
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} "$action" "$service"
 
 # Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
-hhs-check-kafka-access:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec -T gold-event-listener python -m etl.event_access_check
+check-kafka-access:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m etl.event_access_check
 
 # Run the demo script twice against the pad A or pad D stack: steps 0 to 5 on both, step 6 (CDC) on pad D only. It wipes the demo data, see docs/demo/beelink-runbook.md.
-hhs-demo:
-	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e/test_demo.py -x -vv --tb=short || exit 1; done
+platform-demo:
+	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra platform --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e/test_demo.py -x -vv --tb=short || exit 1; done
 
 # Run the cloud-run test set against a domain, see docs/demo/testset-cloudrun.md. It wipes the demo data.
 # profile is lakehouse or integratie, target compose or kubernetes. An empty ca keeps the system trust store.
 # Only Python gets the CA, so that uv keeps the system trust store for PyPI.
-hhs-testset domain profile target="compose" ca="":
+testset domain profile target="compose" ca="":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	domain={{quote(domain)}}
@@ -405,29 +405,29 @@ hhs-testset domain profile target="compose" ca="":
 	esac
 	if [ -n "$ca" ] && [ ! -f "$ca" ]; then echo "ca file '$ca' not found" >&2; exit 2; fi
 	unset SSL_CERT_FILE
-	SRDP_DOMAIN="$domain" SRDP_TESTSET_TARGET="$target" TESTSET_CA_FILE="$ca" uv run --extra api --extra ducklake --extra hhs --extra openlineage sh -c 'if [ -n "$TESTSET_CA_FILE" ]; then export SSL_CERT_FILE="$TESTSET_CA_FILE"; fi; exec pytest e2e/test_demo.py e2e/test_cloudrun.py -x -vv --tb=short "$@"' sh ${marker[@]+"${marker[@]}"}
+	SRDP_DOMAIN="$domain" SRDP_TESTSET_TARGET="$target" TESTSET_CA_FILE="$ca" uv run --extra api --extra ducklake --extra platform --extra openlineage sh -c 'if [ -n "$TESTSET_CA_FILE" ]; then export SSL_CERT_FILE="$TESTSET_CA_FILE"; fi; exec pytest e2e/test_demo.py e2e/test_cloudrun.py -x -vv --tb=short "$@"' sh ${marker[@]+"${marker[@]}"}
 	if [ "$profile" = integratie ]; then
 	  if [ "$target" = compose ]; then
-	    {{just_executable()}} --justfile {{quote(justfile())}} --set domain "$domain" hhs-soap-send valid
+	    {{just_executable()}} --justfile {{quote(justfile())}} --set domain "$domain" soap-send valid
 	  else
 	    echo "NOT RUN: SOAP case valid, the soap-stub is a Compose run only" >&2
 	  fi
 	fi
 
-# Create the Zitadel user hhs-demo-viewer for hhs-record, without admin rights. Run it through beelink-run.
+# Create the Zitadel user hhs-demo-viewer for demo-record, without admin rights. Run it through beelink-run.
 # Only Python gets the stack CA, so that uv keeps the system trust store for PyPI.
-hhs-record-viewer:
-	PYTHONPATH=projects/hhs-hr/src:e2e uv run env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' python e2e/record_viewer.py
+demo-record-viewer:
+	PYTHONPATH=projects/hr/src:e2e uv run env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" SRDP_DOMAIN='{{domain}}' python e2e/record_viewer.py
 
 # Record the chain from source change to gateway answer (<= 180 s). It wipes the demo data. Run it through beelink-run, see docs/demo/opname.md.
 # Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
-hhs-record:
-	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hhs-hr/src:e2e uv run --group recording --extra api --extra ducklake --extra hhs --extra openlineage sh -c 'playwright install chromium && SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" python e2e/record.py'
+demo-record:
+	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" python e2e/record.py'
 
 # Log in as hr-demo through the Microsoft button, check hr-reader in the token and GET /catalog/tables. Run it through beelink-run, see docs/reference/zitadel-entra.md.
 # The env is beelink (default, mkcert CA), dev, stage or prod. A pad C env uses <env>.hhs.<padc_zone> and sets no CA, so Python trusts the system store.
 # Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
-hhs-entra-check env="beelink":
+entra-check env="beelink":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	env={{quote(env)}}
@@ -437,41 +437,41 @@ hhs-entra-check env="beelink":
 	  *) echo "unknown env '$env', use beelink, dev, stage or prod" >&2; exit 1 ;;
 	esac
 	unset SSL_CERT_FILE
-	SRDP_DOMAIN="$domain" ENTRA_CHECK_CA_FILE="$ca" PYTHONPATH=projects/hhs-hr/src:e2e uv run --group recording --extra api --extra ducklake --extra hhs --extra openlineage sh -c 'playwright install chromium && if [ -n "$ENTRA_CHECK_CA_FILE" ]; then export SSL_CERT_FILE="$ENTRA_CHECK_CA_FILE"; fi && exec python e2e/entra_check.py'
+	SRDP_DOMAIN="$domain" ENTRA_CHECK_CA_FILE="$ca" PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && if [ -n "$ENTRA_CHECK_CA_FILE" ]; then export SSL_CERT_FILE="$ENTRA_CHECK_CA_FILE"; fi && exec python e2e/entra_check.py'
 
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
-hhs-presentation video date="":
-	PYTHONPATH=projects/hhs-hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
+demo-presentation video date="":
+	PYTHONPATH=projects/hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
 
 # Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
-hhs-openmetadata-env mode="on":
+openmetadata-env mode="on":
 	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/platform' {{quote(mode)}}
 
-# Replace the OpenMetadata admin password and register the hhs-hr tables and source lines.
-hhs-openmetadata-setup:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_setup
+# Replace the OpenMetadata admin password and register the hr tables and source lines.
+openmetadata-setup:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.openmetadata_setup
 
-# Check that every hhs-hr table and its lineage is in OpenMetadata.
-hhs-check-openmetadata:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} exec dagster-code-hhs python -m etl.openmetadata_check
+# Check that every hr table and its lineage is in OpenMetadata.
+check-openmetadata:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.openmetadata_check
 
 # Stop only the OpenMetadata server, so the chain runs without it.
-hhs-openmetadata-stop:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} stop openmetadata
+openmetadata-stop:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} stop openmetadata
 
-# Start the OpenMetadata server again after hhs-openmetadata-stop.
-hhs-openmetadata-start:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} start openmetadata
+# Start the OpenMetadata server again after openmetadata-stop.
+openmetadata-start:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} start openmetadata
 
-# Stop and remove the four OpenMetadata containers after hhs-openmetadata-env off. The volumes stay.
-hhs-openmetadata-remove:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' {{hhs_compose}} --profile openmetadata rm -sf openmetadata openmetadata-migrate openmetadata-search openmetadata-db
+# Stop and remove the four OpenMetadata containers after openmetadata-env off. The volumes stay.
+openmetadata-remove:
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} --profile openmetadata rm -sf openmetadata openmetadata-migrate openmetadata-search openmetadata-db
 
-# Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
+# Set the Zitadel roles, service accounts and Entra IdP of the platform, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
-hhs-zitadel secrets_dir="~/.config/platform":
-	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py hhs-compose deploy/docker/.env '{{domain}}' {{quote(secrets_dir)}}
-	cd deploy/docker && if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{hhs_compose}}"; fi && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose up -d --no-deps oauth2-proxy
+demo-accounts secrets_dir="~/.config/platform":
+	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-compose deploy/docker/.env '{{domain}}' {{quote(secrets_dir)}}
+	cd deploy/docker && if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{platform_compose}}"; fi && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose up -d --no-deps oauth2-proxy
 
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
@@ -483,7 +483,7 @@ beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " 
 beelink-up wait='0':
 	{{beelink_stack}} up --wait {{quote(wait)}}
 
-# Run an hhs recipe of the owner clone, at the deployed commit, on the shared stack, such as hhs-seed.
+# Run a stack recipe of the owner clone, at the deployed commit, on the shared stack, such as hr-seed.
 beelink-run recipe *args:
 	COMPOSE_FILE='{{beelink_compose_files}}' {{beelink_stack}} run {{quote(recipe)}} {{args}}
 
@@ -491,7 +491,7 @@ beelink-run recipe *args:
 beelink-oidc:
 	{{beelink_stack}} oidc
 
-# Set the Zitadel settings of the HHs demo in the Beelink stack, see hhs-zitadel.
+# Set the Zitadel settings of the platform in the Beelink stack, see demo-accounts.
 beelink-zitadel *args:
 	{{beelink_stack}} zitadel {{args}}
 
@@ -513,21 +513,21 @@ beelink-status:
 
 # Owner recipe for beelink-up. Start the Compose stack on the Beelink, detached. See docs/demo/beelink-runbook.md.
 _beelink-up *args:
-	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-up -d {{args}}
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-up -d {{args}}
 
 # Owner recipe for beelink-up. Mark a STARTED run as failed when its code server container started after the run.
 _beelink-fail-orphaned-runs:
-	cd deploy/docker && export COMPOSE_FILE='{{beelink_compose_files}}' SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' && starts=$(docker inspect --format '{{{{.Name}}={{{{.State.StartedAt}}' $(docker compose ps -q)) && docker exec -i "$(docker compose ps -q dagster-daemon)" python - $starts < ../../scripts/orphaned_runs.py
+	cd deploy/docker && export COMPOSE_FILE='{{beelink_compose_files}}' SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' && starts=$(docker inspect --format '{{{{.Name}}={{{{.State.StartedAt}}' $(docker compose ps -q)) && docker exec -i "$(docker compose ps -q dagster-daemon)" python - $starts < ../../scripts/orphaned_runs.py
 
 _beelink-oidc:
-	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-oidc
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-oidc
 
-# Owner recipe for beelink-zitadel. Set the Zitadel settings of the HHs demo in the Beelink stack, see hhs-zitadel.
+# Owner recipe for beelink-zitadel. Set the Zitadel settings of the platform in the Beelink stack, see demo-accounts.
 _beelink-zitadel *args:
-	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just hhs-zitadel {{args}}
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just demo-accounts {{args}}
 
 _beelink-down:
-	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' just docker-down
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-down
 
 # ─── Spike Camel with Kafka (#95, separate Compose project) ──────────────────
 
@@ -568,7 +568,7 @@ _spike-cube-secret:
 # Keep --tb=short: a long traceback prints the arguments of a failing call, and those hold passwords.
 [positional-arguments]
 spike-cube-test *args: _spike-cube-secret
-	mkdir -p .data; {{_spike_cube_env}}; SRDP_SPIKE_CUBE=1 uv run --extra ducklake --extra hhs pytest tests/spikes/test_cube_core.py -p no:cacheprovider --basetemp={{justfile_directory()}}/.data/cube-spike --tb=short -o log_cli=true --log-cli-level=INFO "$@"
+	mkdir -p .data; {{_spike_cube_env}}; SRDP_SPIKE_CUBE=1 uv run --extra ducklake --extra platform pytest tests/spikes/test_cube_core.py -p no:cacheprovider --basetemp={{justfile_directory()}}/.data/cube-spike --tb=short -o log_cli=true --log-cli-level=INFO "$@"
 
 # Stop the Cube Core spike stack, then remove its data directory and its secret file.
 spike-cube-down:
@@ -596,7 +596,7 @@ _spike-trino-secret:
 # Keep --tb=short: a long traceback prints the arguments of a failing call, and those hold passwords.
 [positional-arguments]
 spike-trino-test target *args: _spike-trino-secret
-	{{_spike_cube_docker}}; export TRINO_SPIKE_TARGET="$1"; shift; SRDP_SPIKE_TRINO=1 uv run --extra ducklake --extra hhs pytest tests/spikes/test_trino_cube.py -p no:cacheprovider --tb=short -o log_cli=true --log-cli-level=INFO "$@"
+	{{_spike_cube_docker}}; export TRINO_SPIKE_TARGET="$1"; shift; SRDP_SPIKE_TRINO=1 uv run --extra ducklake --extra platform pytest tests/spikes/test_trino_cube.py -p no:cacheprovider --tb=short -o log_cli=true --log-cli-level=INFO "$@"
 
 # Remove every object under trino-spike/<target>/ in the OVHcloud bucket of #94. The bucket stays.
 spike-trino-clean target: _spike-trino-secret
@@ -614,7 +614,7 @@ spike_qlik_secrets := home_directory() / ".config" / "platform" / "qlik-cube.sec
 # Compose file of the Qlik Data Gateway, downloaded from the Qlik tenant by hand.
 qlik_gateway_compose := home_directory() / ".config" / "platform" / "qlik-gateway" / "docker-compose.qlik-data-gateway-direct-access.yml"
 _spike_qlik_env := _spike_cube_docker + '; set -a; . ' + quote(spike_cube_secrets) + '; . ' + quote(spike_qlik_secrets) + '; set +a; export QLIK_GATEWAY_COMPOSE=' + quote(qlik_gateway_compose)
-_spike_qlik_run := 'PYTHONPATH=projects/hhs-hr/src uv run --extra ducklake --extra hhs python spikes/qlik-gateway/run.py'
+_spike_qlik_run := 'PYTHONPATH=projects/hr/src uv run --extra ducklake --extra platform python spikes/qlik-gateway/run.py'
 
 # Create the Qlik secret file with mode 600 when it is missing.
 _spike-qlik-secret:
@@ -634,7 +634,7 @@ spike-qlik-close: _spike-cube-secret _spike-qlik-secret
 
 # ─── Spike Entra groups to roles (#167, separate Compose project) ─────────────
 
-_spike_entra := 'uv run --extra ducklake --extra api --extra hhs --with playwright'
+_spike_entra := 'uv run --extra ducklake --extra api --extra platform --with playwright'
 
 # Create the TLS certificate of the spike when it is missing. Needs mkcert.
 _spike-entra-cert:
@@ -879,7 +879,7 @@ spike-registry-run mode='full': _spike-registry-secret
 	offset() { "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic "$1" | cut -d: -f3; }
 	wait_offset() { local i; for i in $(seq 30); do [ "$(offset "$1" || echo 0)" -ge "$2" ] && return 0; sleep 2; done; echo "RESULT wait-timeout $1 $2"; return 0; }
 	registry_get() { "${compose[@]}" exec -T connect bash -c 'exec 3<>/dev/tcp/registry/8080; printf "GET %s HTTP/1.0\r\nHost: registry\r\n\r\n" "$1" >&3; cat <&3' _ "$1" | tail -n 1; }
-	task_status() { local status; echo "RESULT step $2"; status=$("${compose[@]}" exec -T connect bash -c "source /usr/local/lib/hhs-kafka-connect/rest.sh; connect_rest GET /connectors/$1/status" | sed -n '/^{/,$p'); printf '%s' "$status" | "${runner[@]}" task-status || echo "RESULT task-status-error $1"; }
+	task_status() { local status; echo "RESULT step $2"; status=$("${compose[@]}" exec -T connect bash -c "source /usr/local/lib/kafka-connect/rest.sh; connect_rest GET /connectors/$1/status" | sed -n '/^{/,$p'); printf '%s' "$status" | "${runner[@]}" task-status || echo "RESULT task-status-error $1"; }
 	subject_versions() { echo "RESULT subject-versions-$2 $1 $(registry_get /apis/ccompat/v7/subjects/$1.public.contract-value/versions)"; }
 	"${runner[@]}" rules
 	psql -c "UPDATE employee SET status = 'uit dienst' WHERE employee_id = 'E001'" -c "DELETE FROM contract WHERE contract_id = 'C003'"
@@ -2047,7 +2047,7 @@ kafka-spike-run target:
 	log="$logs/run-$target-$run.log"
 	dc() { docker compose -f "$compose" --env-file "$dir/spike.env" "$@"; }
 	# Run a REST call against the Connect worker through rest.sh inside the container.
-	connect_rest() { dc exec -T connect bash -c 'source /usr/local/lib/hhs-kafka-connect/rest.sh; connect_rest "$@"' bash "$@"; }
+	connect_rest() { dc exec -T connect bash -c 'source /usr/local/lib/kafka-connect/rest.sh; connect_rest "$@"' bash "$@"; }
 	# step NAME CMD...: print the output of CMD; on failure print FAILED NAME with the last 50 connect log lines and count the failure.
 	failed=0
 	step() {
@@ -2991,8 +2991,8 @@ prod-full:
 		export KUBECONFIG="{{kubeconfig}}"; \
 		helm upgrade srdp srdp-chart --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml {{registry_args}}
 
-# Deploy the released chart with the HHs layers, the pinned HHs tags come from the package
-prod-full-hhs version:
+# Deploy the released chart with the platform and HR layers, the pinned project tags come from the package
+prod-full-platform version:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	cd deploy/kubernetes
@@ -3000,11 +3000,11 @@ prod-full-hhs version:
 	export KUBECONFIG="{{kubeconfig}}"
 	tmp="$(mktemp -d)"
 	trap 'rm -rf "$tmp"' EXIT
-	helm pull oci://{{hhs_registry}}/charts/srdp-chart --version {{version}} --untar --untardir "$tmp"
-	helm upgrade srdp "$tmp/srdp-chart" --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml -f "$tmp/srdp-chart/values-hhs.yaml" -f "$tmp/srdp-chart/values-ovhcloud-hhs.yaml" {{registry_args}}
+	helm pull oci://{{project_registry}}/charts/srdp-chart --version {{version}} --untar --untardir "$tmp"
+	helm upgrade srdp "$tmp/srdp-chart" --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml -f "$tmp/srdp-chart/values-platform.yaml" -f "$tmp/srdp-chart/values-hr.yaml" -f "$tmp/srdp-chart/values-ovhcloud-hr.yaml" {{registry_args}}
 
-# Set the HHs project, roles and service accounts in Zitadel and the project ID ConfigMap on the OVHcloud cluster
-prod-hhs secrets_dir="~/.config/platform/ovhcloud":
+# Set the demo project, roles and service accounts in Zitadel and the project ID ConfigMap on the OVHcloud cluster
+prod-demo-accounts secrets_dir="~/.config/platform/ovhcloud":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
@@ -3013,18 +3013,18 @@ prod-hhs secrets_dir="~/.config/platform/ovhcloud":
 	dir="${dir/#\~/$HOME}"
 	mkdir -p -m 700 "$dir"
 	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -r .global.domain)"
-	uv run --no-project python src/srdp/setup/local_secrets.py hhs-kind {{namespace}} "$domain" "$dir"
+	uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-kind {{namespace}} "$domain" "$dir"
 
-# Start the HHs chain job in the HHs code location and wait for its result
-prod-hhs-chain:
+# Start the HR chain job in the HR code location and wait for its result
+prod-hr-chain:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
 	export KUBECONFIG="{{kubeconfig}}"
-	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hhs-hr -c dagster-user-deployments -- python -c "import os; os.environ['HHS_CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.uc3_stack import main; main(['chain'])"
+	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c "import os; os.environ['CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.uc3_stack import main; main(['chain'])"
 
-# Check the OEAPI of the HHs API without token, without role and with role, and print the status codes only
-prod-hhs-oeapi-check secrets_dir="~/.config/platform/ovhcloud":
+# Check the OEAPI without token, without role and with role, and print the status codes only
+prod-oeapi-check secrets_dir="~/.config/platform/ovhcloud":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
@@ -3034,7 +3034,7 @@ prod-hhs-oeapi-check secrets_dir="~/.config/platform/ovhcloud":
 	accounts="$dir/zitadel-service-accounts-kind.secrets"
 	value() { grep -m1 "^$1=" "$accounts" | cut -d= -f2-; }
 	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -r .global.domain)"
-	project_id="$(kubectl -n {{namespace}} get configmap srdp-hhs-oeapi -o jsonpath='{.data.project-id}')"
+	project_id="$(kubectl -n {{namespace}} get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
 	scope="openid urn:zitadel:iam:org:project:id:$project_id:aud urn:zitadel:iam:org:projects:roles"
 	curl_max_time=20
 	fetch_token() {
@@ -3080,7 +3080,7 @@ _scaleway_prelude := '''
 set -euo pipefail
 umask 077
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE SCW_PROFILE SCW_CONFIG_PATH SCW_API_URL SCW_ACCESS_KEY SCW_SECRET_KEY SCW_DEFAULT_ORGANIZATION_ID SCW_DEFAULT_PROJECT_ID SCW_DEFAULT_REGION SCW_DEFAULT_ZONE SRDP_BILLING_ALERT
-cfg="$HOME/.config/srdp-hhs"
+cfg="$HOME/.config/platform"
 secrets="$cfg/scaleway.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
 [ -f "$secrets" ] || { echo "$secrets not found, copy deploy/opentofu/scaleway/scaleway.secrets.example there" >&2; exit 1; }
@@ -3138,7 +3138,7 @@ TF_VAR_git_branch="$(git branch --show-current)"
 export TF_VAR_git_branch
 '''
 
-# Scaleway testrun (#349): build the lakehouse in nl-ams as a fresh install, from the pushed branch. Needs SRDP_BILLING_ALERT=set in ~/.config/srdp-hhs/scaleway.secrets.
+# Scaleway testrun (#349): build the lakehouse in nl-ams as a fresh install, from the pushed branch. Needs SRDP_BILLING_ALERT=set in ~/.config/platform/scaleway.secrets.
 scaleway-up:
 	#!/usr/bin/env bash
 	{{_scaleway_prelude}}
@@ -3216,7 +3216,7 @@ scaleway-up:
 	done
 	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp "$domain"
 	mkdir -p "$cfg/scaleway" && chmod 700 "$cfg/scaleway"
-	uv run --no-project python src/srdp/setup/local_secrets.py hhs-kind srdp "$domain" "$cfg/scaleway"
+	uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-kind srdp "$domain" "$cfg/scaleway"
 	revision="$(kubectl -n flux-system get gitrepository flux2-sync -o jsonpath='{.status.artifact.revision}')"
 	echo "domain: $domain"
 	echo "kubernetes_version: $kubernetes_version"
@@ -3417,7 +3417,7 @@ release version:
 
 # Run Maven for integration/ in the pinned dhi.io build image, with a persistent repository volume
 integration-mvn *args:
-	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-hhs-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}
+	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-integration-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}
 
 # ─── Azure testrun ────────────────────────────────────────────────────────────
 
@@ -3464,7 +3464,7 @@ _azure-postgres-args host port:
 	printf '%s\n' "--set 'global.postgresqlHost=$host' --set 'global.postgresqlPort=$port' --set 'zitadel.zitadel.configmapConfig.Database.Postgres.Host=$host' --set 'zitadel.zitadel.configmapConfig.Database.Postgres.Port=$port' --set 'dagster.postgresql.postgresqlHost=$host' --set 'dagster.postgresql.service.port=$port'"
 
 # Values files of the Azure testrun in load order, relative to the chart.
-azure_layers := "values.yaml values-prod.example.yaml values-hhs.yaml values-padc.yaml values-azure-hhs.yaml"
+azure_layers := "values.yaml values-prod.example.yaml values-platform.yaml values-hr.yaml values-padc.yaml values-azure.yaml"
 # Chart version of External Secrets Operator, the same pin as deploy/gitops/platform/base/helmrelease.yaml.
 azure_eso_version := "2.15.0"
 # Runs a recipe of this Justfile from an Azure recipe.
@@ -3503,7 +3503,7 @@ _azure-tofu *args:
 	tofu -chdir=deploy/opentofu/azure init -input=false -backend-config="path=$cfg/azure-lakehouse.tfstate" >&2
 	tofu -chdir=deploy/opentofu/azure "$@"
 
-# Build the Azure testrun: the budget first, then the OpenTofu stack, External Secrets and the chart with the HHs layers
+# Build the Azure testrun: the budget first, then the OpenTofu stack, External Secrets and the chart with the platform and HR layers
 azure-up: chart-deps
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
@@ -3563,7 +3563,7 @@ azure-up: chart-deps
 		sleep 15
 	done
 	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain"
-	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-hhs "$cfg/azure"
+	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-demo-accounts "$cfg/azure"
 
 # Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.
 # A soft-deleted Key Vault is the expected end state: it is not in the resource group and stays until its purge date.
@@ -3605,7 +3605,7 @@ azure-testset:
 	if [ ! -f "$kubeconfig_file" ]; then echo "kubeconfig not found, run 'just azure-up' first" >&2; exit 1; fi
 	export KUBECONFIG="$kubeconfig_file"
 	domain="$({{_azure_just}} _azure-tofu output -raw domain)"
-	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-hhs-oeapi -o jsonpath='{.data.project-id}')"
+	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
 	export SRDP_PROJECT_ID="$project_id"
-	export HHS_DEMO_CLIENTS_FILE="$cfg/azure/zitadel-service-accounts-kind.secrets"
-	{{_azure_just}} hhs-testset "$domain" lakehouse kubernetes
+	export DEMO_CLIENTS_FILE="$cfg/azure/zitadel-service-accounts-kind.secrets"
+	{{_azure_just}} testset "$domain" lakehouse kubernetes

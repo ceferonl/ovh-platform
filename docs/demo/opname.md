@@ -3,8 +3,8 @@
 Deze pagina beschrijft hoe de uitvoerder de opname van de keten maakt, controleert, verpakt en publiceert.
 De opname toont de bronwijziging van contract `100042-1` tot en met het API-antwoord via de gateway.
 Ze duurt hooguit 180 seconden.
-Draai `just hhs-record` nooit rechtstreeks op de Beelink, want dat omzeilt de lease.
-Draai het altijd met `just beelink-run hhs-record`.
+Draai `just demo-record` nooit rechtstreeks op de Beelink, want dat omzeilt de lease.
+Draai het altijd met `just beelink-run demo-record`.
 De presentatie in `demo/presentatie/` gebruikt de opname als terugval en als slide 17.
 [Het draaiboek](draaiboek.md) verwijst naar deze pagina bij TL-1, TL-2 en regel 4 van de terugval.
 
@@ -29,7 +29,7 @@ Neem eerst de lease met `just beelink-up`, zoals bij Opnemen.
 Maak de gebruiker dan aan met dit commando.
 
 ```bash
-just beelink-run hhs-record-viewer
+just beelink-run demo-record-viewer
 ```
 
 Het recept maakt de gebruiker zonder rol en zonder beheerrechten.
@@ -43,13 +43,13 @@ Zet zo een nieuw wachtwoord voor de kijkgebruiker.
 
 ```bash
 rm ~/.config/platform/demo-viewer.secrets
-just beelink-run hhs-record-viewer
+just beelink-run demo-record-viewer
 ```
 
 ## Opnemen
 
-Draai `hhs-record` niet tussen VB-5 en het einde van een demo.
-Het recept `hhs-record` wist de demodata.
+Draai `demo-record` niet tussen VB-5 en het einde van een demo.
+Het recept `demo-record` wist de demodata.
 
 1. Rol de stack uit.
    Dit commando neemt ook de lease.
@@ -62,8 +62,8 @@ Het recept `hhs-record` wist de demodata.
    Compose heeft geen run monitoring van Dagster.
    Een uitrol tijdens een ketenrun kan daarom een run op `Started` achterlaten zonder proces.
    `beelink-up` zet zo'n run op `Failure` ([#215](https://github.com/ceferonl/polder/issues/215)).
-   Controleer het toch, want zonder deze controle wacht `hhs-record` 600 seconden en stopt het daarna.
-   De melding is dan `run <id> of job hhs_hr_chain_job is still active`.
+   Controleer het toch, want zonder deze controle wacht `demo-record` 600 seconden en stopt het daarna.
+   De melding is dan `run <id> of job hr_chain_job is still active`.
    1. Open `https://dagster.<domein>` en open de lijst met runs.
    2. Filter op de status `Started`.
    3. Zoek een run die vóór de uitrol is gestart.
@@ -74,7 +74,7 @@ Het recept `hhs-record` wist de demodata.
 3. Neem de keten op.
 
    ```bash
-   just beelink-run hhs-record
+   just beelink-run demo-record
    ```
 
 4. Geef de lease vrij.
@@ -136,7 +136,7 @@ De eigenaar-clone is `~/repositories/polder-stack`, of het pad in `SRDP_STACK_OW
 Ontbreekt dat bestand, dan stopt het recept met exitcode 1 en noemt het het pad.
 
 ```bash
-just hhs-presentation ~/.local/share/srdp-hhs/opname/<YYYYMMDD-HHMMSS>/demo-keten.webm 2026-12-23
+just demo-presentation ~/.local/share/srdp-hhs/opname/<YYYYMMDD-HHMMSS>/demo-keten.webm 2026-12-23
 ```
 
 De datum is de demodatum in de vorm `YYYY-MM-DD`.
@@ -158,7 +158,7 @@ Controleer het pakket zo.
 Maak een prerelease met de tag `demo-opname-<YYYYMMDD-HHMMSS>`.
 De tijd in de tag is de tijd van de map met de opname.
 Elke opname krijgt een nieuwe tag, dus een oude link blijft werken.
-De tag past niet op `hhs-v*` en `v*`, dus geen release-workflow start.
+De tag past niet op `platform-v*` en `v*`, dus geen release-workflow start.
 
 ```bash
 gh release create demo-opname-<YYYYMMDD-HHMMSS> --prerelease --title "Demo-opname <YYYYMMDD-HHMMSS>" --notes-file release.md <pad>/demo-keten.webm <pad>/presentatie.zip
@@ -185,7 +185,7 @@ Volg dan de stappen van Opnemen tot en met Publiceren.
 De nieuwe release krijgt een nieuwe tag en een nieuwe comment op #144.
 
 Sinds #263 toont de slide van SB de stappen SB-3 en SB-4, zonder SB-V.
-Maak daarom voor de volgende demo een nieuw pakket met `just hhs-presentation` en de bestaande video.
+Maak daarom voor de volgende demo een nieuw pakket met `just demo-presentation` en de bestaande video.
 De opname bevat SB-3 en SB-4 niet, dus een nieuwe opname is niet nodig.
 Publiceer het nieuwe pakket als nieuwe release met een nieuwe comment.
 

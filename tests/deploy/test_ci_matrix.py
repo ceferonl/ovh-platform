@@ -7,7 +7,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 TESTS_DIR = REPO_ROOT / "tests"
-ETL_TESTS = "tests/projects/hhs_hr/etl"
+ETL_TESTS = "tests/projects/hr/etl"
 CDC_TESTS = f"{ETL_TESTS}/test_cdc_chain.py"
 IGNORE_OPTION = "--ignore="
 
@@ -34,10 +34,10 @@ def _selects(args: str, test_file: Path) -> bool:
 
 
 def test_matrix_parts_split_at_etl_tests() -> None:
-    """The parts cdc, hhs-etl and rest split the tests at the CDC chain and the ETL tests."""
+    """The parts cdc, hr-etl and rest split the tests at the CDC chain and the ETL tests."""
     assert _parts() == {
         "cdc": CDC_TESTS,
-        "hhs-etl": f"{ETL_TESTS} --ignore={CDC_TESTS}",
+        "hr-etl": f"{ETL_TESTS} --ignore={CDC_TESTS}",
         "rest": f"tests --ignore={ETL_TESTS}",
     }
 

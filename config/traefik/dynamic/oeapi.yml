@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+# Routing for the platform: docker-compose.platform.yml mounts this file next to
+# srdp.yml. The OEAPI paths of the api service skip forwardAuth, because the
+# API validates the JWT and the hr-reader role itself. The router sets no
+# entryPoints, like the api router in srdp.yml. The priority beats the length
+# of the api router rule, so this router wins for these paths.
+http:
+  routers:
+    oeapi:
+      service: "api"
+      rule: 'Host(`api.{{ env "SRDP_DOMAIN" }}`) && (PathPrefix(`/persons`) || PathPrefix(`/organisations`))'
+      priority: 1000

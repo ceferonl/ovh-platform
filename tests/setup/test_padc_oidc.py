@@ -78,8 +78,8 @@ def test_stored_client_rejects_non_text() -> None:
 
 
 @pytest.fixture
-def hhs_calls() -> list[tuple[object, ...]]:
-    """Record the calls of the shared HHs step."""
+def demo_calls() -> list[tuple[object, ...]]:
+    """Record the calls of the shared demo accounts step."""
     return []
 
 
@@ -93,7 +93,7 @@ def idp_calls() -> list[tuple[object, ...]]:
 def edges(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    hhs_calls: list[tuple[object, ...]],
+    demo_calls: list[tuple[object, ...]],
     idp_calls: list[tuple[object, ...]],
 ) -> None:
     """Replace the network and cluster edges of main."""
@@ -106,7 +106,7 @@ def edges(
     monkeypatch.setattr(padc_oidc, "secret_value", lambda *_a: "pat")
     monkeypatch.setattr(padc_oidc, "zitadel_admin", lambda *_a: object())
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(padc_oidc, "ensure_hhs_project", lambda *a: hhs_calls.append(a))
+    monkeypatch.setattr(padc_oidc, "ensure_demo_project", lambda *a: demo_calls.append(a))
     monkeypatch.setattr(padc_oidc, "ensure_entra_idp", lambda *a: idp_calls.append(a))
     monkeypatch.setattr(padc_oidc, "zitadel_admin_api", lambda domain, token: ("admin", domain, token))
 
@@ -149,14 +149,14 @@ def test_main_replaces_unknown_client(
     assert "new-secret" not in captured.out + captured.err
 
 
-def test_main_creates_hhs_project_with_private_accounts(
-    edges: None, monkeypatch: pytest.MonkeyPatch, hhs_calls: list[tuple[object, ...]], tmp_path: Path
+def test_main_creates_demo_project_with_private_accounts(
+    edges: None, monkeypatch: pytest.MonkeyPatch, demo_calls: list[tuple[object, ...]], tmp_path: Path
 ) -> None:
-    """The HHs step runs once, in the namespace, with an accounts file that names the environment."""
+    """The demo accounts step runs once, in the namespace, with an accounts file that names the environment."""
     store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
     _run_main(monkeypatch, store, None)
-    assert len(hhs_calls) == 1
-    _api, namespace, accounts, entra_user = hhs_calls[0]
+    assert len(demo_calls) == 1
+    _api, namespace, accounts, entra_user = demo_calls[0]
     assert namespace == "srdp"
     assert accounts == tmp_path / ".config" / "platform" / "hhs-padc-dev-accounts"
     assert entra_user == "hr-demo@tenant.test"
@@ -175,16 +175,16 @@ def test_main_sets_entra_idp(edges: None, monkeypatch: pytest.MonkeyPatch, idp_c
 
 
 def test_main_passes_entra_user(
-    edges: None, monkeypatch: pytest.MonkeyPatch, hhs_calls: list[tuple[object, ...]]
+    edges: None, monkeypatch: pytest.MonkeyPatch, demo_calls: list[tuple[object, ...]]
 ) -> None:
-    """The HHs step gets the Entra user from Secret Manager."""
+    """The demo accounts step gets the Entra user from Secret Manager."""
     store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
     _run_main(monkeypatch, store, None)
-    assert hhs_calls[0][3] == "hr-demo@tenant.test"
+    assert demo_calls[0][3] == "hr-demo@tenant.test"
 
 
 def test_main_ignores_local_entra_file(
-    edges: None, monkeypatch: pytest.MonkeyPatch, hhs_calls: list[tuple[object, ...]], tmp_path: Path
+    edges: None, monkeypatch: pytest.MonkeyPatch, demo_calls: list[tuple[object, ...]], tmp_path: Path
 ) -> None:
     """A local entra-user.secrets does not change the user that comes from Secret Manager."""
     cfg = tmp_path / ".config" / "platform"
@@ -192,7 +192,7 @@ def test_main_ignores_local_entra_file(
     (cfg / "entra-user.secrets").write_text("ENTRA_USER_HR_DEMO=local@tenant.test\n")
     store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
     _run_main(monkeypatch, store, None)
-    assert hhs_calls[0][3] == "hr-demo@tenant.test"
+    assert demo_calls[0][3] == "hr-demo@tenant.test"
 
 
 def test_main_stops_without_entra_path(edges: None, monkeypatch: pytest.MonkeyPatch) -> None:

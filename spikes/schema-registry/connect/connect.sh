@@ -4,7 +4,7 @@
 # With the argument `break` it only adds a third connector, hr-cdc-registry-break, to the running worker.
 # hr-cdc-inline keeps the JsonConverter of the demo. hr-cdc-registry writes through Apicurio.
 set -euo pipefail
-source /usr/local/lib/hhs-kafka-connect/rest.sh
+source /usr/local/lib/kafka-connect/rest.sh
 
 topics=/opt/kafka/bin/kafka-topics.sh
 for prefix in inline registry; do

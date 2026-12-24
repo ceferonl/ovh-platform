@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Dagster definitions of hhs-hr with contract descriptions and the sensor of one data catalog."""
+"""Dagster definitions of hr with contract descriptions and the sensor of one data catalog."""
 
 from collections.abc import Sequence
 from functools import partial
@@ -10,7 +10,7 @@ from contracts import load_contracts, with_contract
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-import etl.definitions as hhs_hr
+import etl.definitions as hr
 from etl.openmetadata import (
     BATCH_PATH,
     BatchSummary,
@@ -21,7 +21,7 @@ from etl.openmetadata import (
 )
 from srdp.lineage.openlineage_bridge import build_run_events
 
-DEFAULT_CONTRACTS_DIR = Path("/repo/projects/hhs-hr/contracts")
+DEFAULT_CONTRACTS_DIR = Path("/repo/projects/hr/contracts")
 OM_SENSOR_NAME = "catalog_spike_openmetadata_sensor"
 DATAHUB_SENSOR_NAME = "catalog_spike_datahub_sensor"
 DATAHUB_SERVER = "http://datahub-gms:8080"
@@ -97,7 +97,7 @@ def make_datahub_sensor(token: str) -> dg.SensorDefinition:
 
 
 def build_defs(settings: CatalogSettings) -> dg.Definitions:
-    """Build the hhs-hr definitions with contracts, without schedules, plus the sensor of the chosen catalog.
+    """Build the hr definitions with contracts, without schedules, plus the sensor of the chosen catalog.
 
     Args:
         settings: The catalog settings.
@@ -116,14 +116,14 @@ def build_defs(settings: CatalogSettings) -> dg.Definitions:
         message = f"CATALOG_SPIKE_CATALOG must be openmetadata or datahub, got {settings.catalog!r}"
         raise ValueError(message)
     assets = dg.map_asset_specs(
-        partial(with_contract, contracts=load_contracts(settings.contracts_dir)), list(hhs_hr.defs.assets or [])
+        partial(with_contract, contracts=load_contracts(settings.contracts_dir)), list(hr.defs.assets or [])
     )
     return dg.Definitions(
         assets=assets,
-        asset_checks=hhs_hr.defs.asset_checks,
-        jobs=hhs_hr.defs.jobs,
-        sensors=[*(hhs_hr.defs.sensors or []), catalog_sensor],
-        resources=hhs_hr.defs.resources,
+        asset_checks=hr.defs.asset_checks,
+        jobs=hr.defs.jobs,
+        sensors=[*(hr.defs.sensors or []), catalog_sensor],
+        resources=hr.defs.resources,
     )
 
 

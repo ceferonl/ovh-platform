@@ -46,7 +46,7 @@ def clock() -> Clock:
 
 @pytest.fixture(scope="session")
 def chain(runner: Runner, clock: Clock) -> Chain:
-    """Control of the HHs chain job through the Dagster GraphQL API."""
+    """Control of the HR chain job through the Dagster GraphQL API."""
     return Chain(docker_graphql(runner), RunLimits(), clock)
 
 
