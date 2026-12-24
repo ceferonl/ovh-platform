@@ -306,6 +306,84 @@ run "atlantis_records_in_env_zones" {
   }
 }
 
+run "atlantis_records_target_own_vm" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  override_resource {
+    target = ovh_cloud_instance.atlantis["nonprod"]
+    values = {
+      current_state = {
+        flavor          = { disk = 25, ephemeral = 0, id = "mock-flavor", name = "d2-2", ram = 2048, swap = 0, vcpus = 1 }
+        group           = null
+        host_id         = "mock-host"
+        image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
+        location        = { availability_zone = null, region = "GRA11" }
+        locked          = false
+        name            = "srdp-hhs-atlantis-nonprod"
+        power_state     = "running"
+        project_id      = "mock-hub-project"
+        security_groups = []
+        shares          = []
+        ssh_key_name    = "srdp-hhs-hub-operator"
+        user_id         = "mock-user"
+        volumes         = []
+        networks = [{
+          addresses = [
+            { ip = "198.51.100.21", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 4 },
+            { ip = "2001:db8::21", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 6 },
+          ]
+          gateway_id = null
+          id         = "mock-port"
+          subnet_id  = null
+        }]
+      }
+    }
+  }
+
+  override_resource {
+    target = ovh_cloud_instance.atlantis["prod"]
+    values = {
+      current_state = {
+        flavor          = { disk = 25, ephemeral = 0, id = "mock-flavor", name = "d2-2", ram = 2048, swap = 0, vcpus = 1 }
+        group           = null
+        host_id         = "mock-host"
+        image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
+        location        = { availability_zone = null, region = "GRA11" }
+        locked          = false
+        name            = "srdp-hhs-atlantis-prod"
+        power_state     = "running"
+        project_id      = "mock-hub-project"
+        security_groups = []
+        shares          = []
+        ssh_key_name    = "srdp-hhs-hub-operator"
+        user_id         = "mock-user"
+        volumes         = []
+        networks = [{
+          addresses = [
+            { ip = "198.51.100.22", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 4 },
+            { ip = "2001:db8::22", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 6 },
+          ]
+          gateway_id = null
+          id         = "mock-port"
+          subnet_id  = null
+        }]
+      }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      ovh_domain_zone_record.atlantis["nonprod"].target == "198.51.100.21",
+      ovh_domain_zone_record.atlantis["prod"].target == "198.51.100.22",
+    ])
+    error_message = "Each Atlantis record must target the public IPv4 of its own VM."
+  }
+}
+
 run "atlantis_dns_key_scoped" {
   command = plan
 
