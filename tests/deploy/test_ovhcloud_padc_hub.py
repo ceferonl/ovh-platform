@@ -324,7 +324,7 @@ def test_hub_atlantis_tests_pass() -> None:
     """Atlantis is off by default and builds two isolated servers when on."""
     result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b49 passed\b", result.stdout)
+    assert re.search(r"\b51 passed\b", result.stdout)
 
 
 def test_hub_never_reads_agent_pem() -> None:
@@ -361,14 +361,22 @@ def test_atlantis_is_pinned() -> None:
         assert re.search(rf"\$\{{{name}_sha256\}}\s+.*sha256sum -c", template)
 
 
-ATLANTIS_UPLOAD_RESOURCES = {"atlantis_files", "atlantis_env"}
+ATLANTIS_UPLOAD_RESOURCES = {"atlantis_files", "atlantis_env", "atlantis_mesh"}
+# The upload dir key of each resource, as it appears in atlantis.tf.
+ATLANTIS_UPLOAD_KEYS = {
+    "atlantis_files": "[each.key]",
+    "atlantis_env": "[each.key]",
+    "atlantis_mesh": '["${each.key}/mesh"]',
+}
+# A destination can hold a quoted key, so the value runs to the end of its line.
+DESTINATION = re.compile(r'^\s*destination\s*=\s*"(.*)"\s*$', re.MULTILINE)
 
 
 def atlantis_provisioners() -> dict[str, list[tuple[str, str]]]:
     """Return the (kind, body) provisioners of the Atlantis upload resources, in file order."""
     text = (HUB_DIR / "atlantis.tf").read_text()
     found: dict[str, list[tuple[str, str]]] = {}
-    for block in re.finditer(r'resource "terraform_data" "(atlantis_(?:files|env))" \{.*?\n\}', text, re.DOTALL):
+    for block in re.finditer(r'resource "terraform_data" "(atlantis_(?:files|env|mesh))" \{.*?\n\}', text, re.DOTALL):
         found[block[1]] = [
             (m[1], m[2]) for m in re.finditer(r'provisioner "(file|remote-exec)" \{(.*?)\n  \}', block[0], re.DOTALL)
         ]
@@ -382,15 +390,17 @@ def test_atlantis_uploads_avoid_tmp() -> None:
         files = [body for kind, body in provisioners if kind == "file"]
         assert files, name
         for body in files:
-            destination = re.search(r'destination\s*=\s*"([^"]*)"', body)
+            destination = DESTINATION.search(body)
             assert destination, body
             assert not destination[1].startswith("/tmp"), destination[1]  # noqa: S108
-            assert destination[1].startswith("${local.atlantis_upload_dirs[each.key]}/"), destination[1]
+            assert destination[1].startswith(f"${{local.atlantis_upload_dirs{ATLANTIS_UPLOAD_KEYS[name]}}}/"), (
+                destination[1]
+            )
 
 
 def test_atlantis_destinations_avoid_tmp() -> None:
     """No file provisioner in atlantis.tf writes to /tmp."""
-    destinations = re.findall(r'destination\s*=\s*"([^"]*)"', (HUB_DIR / "atlantis.tf").read_text())
+    destinations = DESTINATION.findall((HUB_DIR / "atlantis.tf").read_text())
     assert destinations
     for destination in destinations:
         assert not destination.startswith("/tmp"), destination  # noqa: S108
@@ -413,7 +423,8 @@ def test_atlantis_uploads_reach_cleanup() -> None:
     for name, provisioners in atlantis_provisioners().items():
         kind, body = provisioners[0]
         assert kind == "remote-exec", name
-        assert re.search(r"inline\s*=\s*local\.atlantis_upload_prepare_commands\[each\.key\]", body), name
+        prepare = "local.atlantis_upload_prepare_commands" + ATLANTIS_UPLOAD_KEYS[name]
+        assert re.search(rf"inline\s*=\s*{re.escape(prepare)}\s*$", body, re.MULTILINE), name
         assert "on_failure" not in body, name
         for kind, body in provisioners:
             if kind == "file":
@@ -613,6 +624,60 @@ def test_mesh_key_stops_after_the_plan() -> None:
     assert "just padc-hub-plan" in shown
     assert "just padc-hub-apply" not in shown.replace("then run: just padc-hub-apply", "")
     assert "review the plan, then run: just padc-hub-apply" in shown
+
+
+def test_atlantis_mesh_key_recipe() -> None:
+    """padc-atlantis-mesh-key makes a tagged key per server and keeps it out of argv."""
+    shown = run_just("--show", "padc-atlantis-mesh-key")
+    assert "set -euo pipefail" in shown
+    assert "set -x" not in shown
+    assert "umask 077" in shown
+    assert "server={{ quote(server) }}" in shown
+    assert "{{ server }}" not in shown
+    assert shown.index("server={{ quote(server) }}") < shown.index('case "$server" in nonprod|prod) ;;')
+    assert (
+        'sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:atlantis-$server" -o json'
+        " | jq -er .key)" in shown
+    )
+    assert 'f="$cfg/ovhcloud-padc-atlantis-$server.key"' in shown
+    assert re.search(r"printf 'ATLANTIS_%s_MESH_AUTH_KEY=%s\\n' .*> \"\$f\.new\" && mv \"\$f\.new\" \"\$f\"", shown)
+    for line in shown.splitlines():
+        if "$key" in line:
+            assert line.strip().startswith("printf "), line
+    assert "just padc-hub-plan" in shown
+    assert "review the plan, then run: just padc-hub-apply" in shown
+
+
+def atlantis_mesh_block() -> str:
+    """Return the terraform_data.atlantis_mesh block of atlantis.tf."""
+    text = (HUB_DIR / "atlantis.tf").read_text()
+    block = re.search(r'resource "terraform_data" "atlantis_mesh" \{.*?\n\}', text, re.DOTALL)
+    assert block
+    return block[0]
+
+
+def test_atlantis_mesh_triggers_skip_key() -> None:
+    """A new mesh key leaves a logged-in VM alone: only the VM and the commands replace the join."""
+    triggers = re.search(
+        r"triggers_replace\s*=\s*sha256\(join\(\"\", \[\n(.*?)\n  \]\)\)", atlantis_mesh_block(), re.DOTALL
+    )
+    assert triggers
+    entries = {line.strip().rstrip(",") for line in triggers[1].splitlines() if line.strip()}
+    assert entries == {
+        "ovh_cloud_instance.atlantis[each.key].id",
+        'sha256(join("\\n", local.atlantis_mesh_commands[each.key]))',
+        'sha256(join("\\n", local.atlantis_upload_prepare_commands["${each.key}/mesh"]))',
+    }
+
+
+def test_atlantis_mesh_needs_key_message() -> None:
+    """A missing mesh key file fails the plan and names the recipe that makes it."""
+    block = atlantis_mesh_block()
+    assert re.search(r"condition\s*=\s*fileexists\(local\.atlantis_mesh_key_files\[each\.key\]\)", block)
+    assert (
+        'error_message = "Atlantis ${each.key} needs a mesh key. Run just padc-atlantis-mesh-key ${each.key}."' in block
+    )
+    assert re.search(r"depends_on\s*=\s*\[terraform_data\.headscale_files\]", block)
 
 
 def test_probe_closes_direct_path_first() -> None:

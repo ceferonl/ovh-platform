@@ -99,7 +99,7 @@ variables {
     nonprod = { app_id = 1, installation_id = 2 }
     prod    = { app_id = 3, installation_id = 4 }
   }
-  atlantis_secrets_dir = "/nonexistent"
+  atlantis_secrets_dir = "tests/fixtures/secrets"
   environments = {
     dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
     stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
@@ -496,8 +496,8 @@ run "atlantis_own_app_per_server" {
 
   assert {
     condition = alltrue([
-      local.atlantis_app_key_files["nonprod"] == "/nonexistent/github-app-srdp-hhs-atlantis-nonprod.pem",
-      local.atlantis_app_key_files["prod"] == "/nonexistent/github-app-srdp-hhs-atlantis-prod.pem",
+      local.atlantis_app_key_files["nonprod"] == "tests/fixtures/secrets/github-app-srdp-hhs-atlantis-nonprod.pem",
+      local.atlantis_app_key_files["prod"] == "tests/fixtures/secrets/github-app-srdp-hhs-atlantis-prod.pem",
     ])
     error_message = "Each server must read the pem of its own App only."
   }
@@ -1181,13 +1181,13 @@ run "atlantis_upload_dirs_private" {
   }
 
   assert {
-    condition     = toset(keys(local.atlantis_upload_dirs)) == toset(["nonprod", "prod", "nonprod/dev", "nonprod/stage", "prod/prod"])
+    condition     = toset(keys(local.atlantis_upload_dirs)) == toset(["nonprod", "prod", "nonprod/dev", "nonprod/stage", "prod/prod", "nonprod/mesh", "prod/mesh"])
     error_message = "Each server and each environment must have its own upload dir."
   }
 
   assert {
-    condition     = length(distinct([for k, v in local.atlantis_upload_dirs : v if strcontains(k, "/")])) == 3
-    error_message = "The upload dirs of the environments must differ from each other."
+    condition     = length(distinct([for k, v in local.atlantis_upload_dirs : v if strcontains(k, "/")])) == 5
+    error_message = "The upload dirs of the environments and of the mesh keys must differ from each other."
   }
 
   assert {
@@ -1423,4 +1423,77 @@ run "atlantis_ui_acl_without_routes" {
     ])
     error_message = "Without a routed environment the policy must still hold the Atlantis rule."
   }
+}
+
+run "atlantis_mesh_join" {
+  command = plan
+  variables { atlantis_enabled = true }
+
+  assert {
+    condition     = length(terraform_data.atlantis_mesh) == 2
+    error_message = "Each Atlantis server must join the mesh."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, cmds in local.atlantis_mesh_commands : [
+        for flag in [
+          "--login-server=https://mesh.hhs.example.test",
+          "--auth-key=file:/run/ts-authkey",
+          "--hostname=atlantis-${k}",
+          "--accept-dns=false",
+          "--timeout=120s",
+        ] : length([for l in cmds : l if startswith(l, "sudo tailscale up ") && strcontains(l, flag)]) == 1
+      ]
+    ]))
+    error_message = "tailscale up must log in to the hub with the key file, the server hostname, no DNS and a timeout."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, cmds in local.atlantis_mesh_commands : [
+        for l in cmds : !strcontains(l, "--advertise-routes") && !strcontains(l, "--accept-routes") && !strcontains(l, "mock")
+      ]
+    ]))
+    error_message = "The Atlantis node must not route, and no command may hold the key."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, cmds in local.atlantis_mesh_commands : alltrue([
+        cmds[0] == "set -eu",
+        cmds[1] == "trap 'sudo rm -f /run/ts-authkey; sudo rm -rf /home/debian/padc-upload-mesh-${k}' EXIT",
+        cmds[2] == "sudo cloud-init status --wait",
+        cmds[3] == "if sudo tailscale status >/dev/null 2>&1; then exit 0; fi",
+      ])
+    ])
+    error_message = "The join must set the trap, wait for cloud-init and skip a VM that is logged in, before it reads the key."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, cmds in local.atlantis_mesh_commands :
+      cmds[4] == "sudo sh -c 'umask 077; sed -n \"s/^ATLANTIS_${upper(k)}_MESH_AUTH_KEY=//p\" /home/debian/padc-upload-mesh-${k}/mesh.key > /run/ts-authkey'" &&
+      cmds[5] == "sudo test -s /run/ts-authkey" &&
+      startswith(cmds[6], "sudo tailscale up ") &&
+      length(cmds) == 7
+    ])
+    error_message = "The join must copy the key of its own server to a root-only file, check it, then run tailscale up."
+  }
+
+  assert {
+    condition     = !strcontains(local.atlantis_cloud_init, "MESH_AUTH_KEY") && !strcontains(local.atlantis_cloud_init, "ts-authkey") && !strcontains(local.atlantis_cloud_init, "mock")
+    error_message = "The mesh key must never be in user_data."
+  }
+}
+
+run "atlantis_mesh_needs_key" {
+  command = plan
+
+  variables {
+    atlantis_enabled     = true
+    atlantis_secrets_dir = "/nonexistent"
+  }
+
+  expect_failures = [terraform_data.atlantis_mesh]
 }

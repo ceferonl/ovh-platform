@@ -2373,6 +2373,25 @@ padc-mesh-key env:
 	just padc-hub-plan
 	echo "review the plan, then run: just padc-hub-apply"
 
+# Pad C hub (#338): create a reusable pre-auth key for one Atlantis server, store it and plan the hub
+padc-atlantis-mesh-key server:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	server={{quote(server)}}
+	case "$server" in nonprod|prod) ;; *) echo "server must be nonprod or prod" >&2; exit 2;; esac
+	cfg="$HOME/.config/srdp-hhs"
+	mkdir -p "$cfg" && chmod 700 "$cfg"
+	f="$cfg/ovhcloud-padc-atlantis-$server.key"
+	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
+	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
+	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:atlantis-$server" -o json | jq -er .key)"
+	printf 'ATLANTIS_%s_MESH_AUTH_KEY=%s\n' "$(echo "$server" | tr a-z A-Z)" "$key" > "$f.new" && mv "$f.new" "$f"
+	echo "key written to $f"
+	just padc-hub-plan
+	echo "review the plan, then run: just padc-hub-apply"
+
 # Pad C hub (#125): prove the mesh from a private userspace tailscaled, so the tailnet of this host stays untouched
 padc-mesh-probe env:
 	#!/usr/bin/env bash
