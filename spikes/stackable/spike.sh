@@ -87,14 +87,25 @@ partition_field() {
 
 # broker_pod <node id>: print the broker pod whose node.id is <node id>.
 broker_pod() {
-	local pod
+	local pod props
 	for pod in $KAFKA_BROKERS; do
-		if k exec "$pod" -c kafka -- sh -c 'cat /stackable/config/*.properties' 2>/dev/null | grep -qx "node.id=$1"; then
+		props=$(k exec "$pod" -c kafka -- sh -c 'cat /stackable/config/*.properties' 2>/dev/null) || continue
+		if grep -qx "node.id=$1" <<<"$props"; then
 			echo "$pod"
 			return 0
 		fi
 	done
 	return 1
+}
+
+# kafka_pod_nodes: print one "<pod> <node>" line for every pod of the spike Kafka cluster.
+kafka_pod_nodes() {
+	k get pods -l app.kubernetes.io/instance=spike-kafka -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}'
+}
+
+# survivor_broker <node>: print the first broker pod that does not run on <node>.
+survivor_broker() {
+	kafka_pod_nodes | awk -v node="$1" -v brokers="$KAFKA_BROKERS" 'BEGIN { n = split(brokers, b, " "); for (i = 1; i <= n; i++) want[b[i]] = 1 } want[$1] && $2 != node { print $1; exit }'
 }
 
 # wait_isr_size <pod> <size>: wait up to ISR_WAIT_TRIES times 5 s until the ISR has <size> members.
@@ -127,7 +138,10 @@ cmd_failover() {
 	srdp-stackable-spike-worker*) ;;
 	*) result failover-error node "refuse to stop '$node', it is no spike worker"; return 0 ;;
 	esac
-	survivor=$(printf '%s\n' $KAFKA_BROKERS | grep -vx "$pod" | head -n 1)
+	if ! survivor=$(survivor_broker "$node" 2>"$err") || [ -z "$survivor" ]; then
+		failover_error survivor "$err"; return 0
+	fi
+	result pods-on-stopped-node "$(kafka_pod_nodes 2>/dev/null | awk -v node="$node" '$2 == node { printf "%s ", $1 }')"
 	local KAFKA_EXEC_POD=$survivor
 	before=$(topic_count "$FAILOVER_TOPIC" 2>"$err") || { failover_error messages-before "$err"; return 0; }
 	result leader-before "$pod"
