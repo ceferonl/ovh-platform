@@ -48,6 +48,8 @@ class OpenMetadataProbe:
     """Operations of the spike on OpenMetadata."""
 
     export_api = "GET /api/v1/tables/name/{fqn} and GET /api/v1/glossaries/name/HR/export"
+    steward_role = STEWARD_ROLE
+    ingestion_workaround = None
 
     def __init__(self, app: OidcApp, login_token: SecretStr) -> None:
         """Store the OIDC app and the token of the Zitadel login client."""

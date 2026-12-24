@@ -59,12 +59,19 @@ class ImportReply(BaseModel):
     message: str = ""
 
 
-class ReaderAttempt(BaseModel):
-    """One edit attempt of the reader: the result name, the run id and the manual role work before it."""
+class Attempt(BaseModel):
+    """One edit attempt: the result name, the run id and the manual role work before it, or None."""
 
     operation: str
     run_id: str
     workaround: str | None = None
+
+
+class ChainRun(BaseModel):
+    """The run id and the final status of one chain run."""
+
+    run_id: str
+    status: str
 
 
 class RunState(BaseModel):
@@ -79,6 +86,10 @@ class CatalogProbe(Protocol):
     """The operations of the spike on one catalog."""
 
     export_api: str
+    # Name of the catalog role that the steward gets.
+    steward_role: str
+    # Setting outside the stock ingestion that the table needs to reach the catalog, or None.
+    ingestion_workaround: str | None
 
     def login(self, user: Credentials) -> httpx.Client:
         """Sign in with Zitadel and return the session."""
@@ -148,8 +159,8 @@ class CatalogProbe(Protocol):
 class ChainRunner(Protocol):
     """Runs the chain job."""
 
-    def run_chain(self) -> str:
-        """Run the job and return the status of the run."""
+    def run_chain(self) -> ChainRun:
+        """Run the job and return its run id and status."""
         ...
 
 
@@ -211,8 +222,10 @@ def run_chain_phase(record: Recorder, chain: ChainRunner) -> None:
     """Run the chain job. Exit 1 if the run does not end in SUCCESS."""
     status = "not started"
     with Step(record, Q_INGEST, "chain run"):
-        status = chain.run_chain()
-        record(Q_INGEST, "chain run", "werkt" if status == CHAIN_OK else "faalt", f"status {status}")
+        run = chain.run_chain()
+        status = run.status
+        detail = f"status {status}, Dagster run {run.run_id}"
+        record(Q_INGEST, "chain run", "werkt" if status == CHAIN_OK else "faalt", detail)
     if status != CHAIN_OK:
         raise SystemExit(EXIT_FAILED)
 
@@ -276,33 +289,45 @@ def record_contract(probe: CatalogProbe, record: Recorder, session: httpx.Client
         record(Q_CONTRACT, "asset checks", "faalt" if missing else "werkt", detail)
 
 
-def record_glossary_term(probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client]) -> None:
-    """Create the glossary term as steward. If the catalog refuses, create it as admin and record a workaround."""
+def record_glossary_term(
+    probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], role_note: str
+) -> None:
+    """Create the glossary term as steward. If the catalog refuses, create it as admin and record a workaround.
+
+    The role note, such as ``, steward role Editor set by hand``, ends each detail.
+    """
     code = probe.ensure_glossary_term(sessions["steward"], GLOSSARY, TERM)
     if code not in DENIED:
-        record(Q_EDIT, "ensure glossary term", http_status(code), f"HTTP {code}")
+        record(Q_EDIT, "ensure glossary term", http_status(code), f"HTTP {code}{role_note}")
         return
     admin_code = probe.ensure_glossary_term(sessions["catalog-admin"], GLOSSARY, TERM)
     status: Status = "werkt met omweg" if admin_code in HTTP_OK else "faalt"
-    record(Q_EDIT, "ensure glossary term", status, f"steward HTTP {code}, catalog-admin HTTP {admin_code}")
+    detail = f"steward HTTP {code}, catalog-admin HTTP {admin_code}{role_note}"
+    record(Q_EDIT, "ensure glossary term", status, detail)
 
 
 def record_steward_edits(
-    probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], run_id: str
+    probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], attempt: Attempt
 ) -> None:
-    """Create the glossary term and edit description, owner and term as steward."""
-    change = CatalogTable(description=f"Steward description {run_id}", owners=["steward"], glossary_terms=[TERM_FQN])
+    """Create the glossary term and edit description, owner and term as steward.
+
+    The status is the measured one. The detail names the steward role when the probe set the roles by hand.
+    """
+    change = CatalogTable(
+        description=f"Steward description {attempt.run_id}", owners=["steward"], glossary_terms=[TERM_FQN]
+    )
     if "steward" not in sessions:
         return
+    role_note = f", steward role {probe.steward_role} set by hand" if attempt.workaround else ""
     with Step(record, Q_EDIT, "ensure glossary term"):
-        record_glossary_term(probe, record, sessions)
-    with Step(record, Q_EDIT, "edit table steward"):
+        record_glossary_term(probe, record, sessions, role_note)
+    with Step(record, Q_EDIT, attempt.operation):
         code = probe.edit_table(sessions["steward"], TABLE, change)
-        record(Q_EDIT, "edit table steward", http_status(code), f"HTTP {code}")
+        record(Q_EDIT, attempt.operation, http_status(code), f"HTTP {code}{role_note}")
 
 
 def record_reader_edit(
-    probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], attempt: ReaderAttempt
+    probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], attempt: Attempt
 ) -> None:
     """Try a new description as reader. A refusal is ``werkt``, or ``werkt met omweg`` after manual role work."""
     if "reader" not in sessions:
@@ -330,13 +355,19 @@ def run_edit_phase(catalog: str, probe: CatalogProbe, record: Recorder) -> None:
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     with Step(record, Q_CONTRACT, "wait for table"):
         probe.wait_for_table(admin, TABLE)
-        record(Q_CONTRACT, "wait for table", "werkt", TABLE)
-    record_reader_edit(probe, record, sessions, ReaderAttempt(operation="edit table reader default", run_id=run_id))
+        if probe.ingestion_workaround:
+            record(Q_CONTRACT, "wait for table", "werkt met omweg", f"{TABLE}; {probe.ingestion_workaround}")
+        else:
+            record(Q_CONTRACT, "wait for table", "werkt", TABLE)
+    record_reader_edit(probe, record, sessions, Attempt(operation="edit table reader default", run_id=run_id))
     manual = record_roles(probe, record, sessions, names)
     record_contract(probe, record, admin)
-    record_steward_edits(probe, record, sessions, run_id)
-    attempt = ReaderAttempt(operation="edit table reader", run_id=run_id, workaround=manual)
-    record_reader_edit(probe, record, sessions, attempt)
+    record_steward_edits(
+        probe, record, sessions, Attempt(operation="edit table steward", run_id=run_id, workaround=manual)
+    )
+    record_reader_edit(
+        probe, record, sessions, Attempt(operation="edit table reader", run_id=run_id, workaround=manual)
+    )
     with Step(record, Q_INGEST, "save state"):
         before = probe.read_table(admin, TABLE)
         state = RunState(

@@ -111,6 +111,8 @@ class DataHubProbe:
     """Operations of the spike on DataHub."""
 
     export_api = "POST /api/v2/graphql dataset(urn) and glossaryTerm(urn)"
+    steward_role = "Editor"
+    ingestion_workaround = "custom asset_keys_to_dataset_urn_converter; the plugin default skips two-part asset keys"
 
     def __init__(self, app: OidcApp, login_token: SecretStr, root: Credentials) -> None:
         """Store the OIDC app, the token of the Zitadel login client and the root login of DataHub."""

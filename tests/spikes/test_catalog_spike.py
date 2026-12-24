@@ -460,6 +460,8 @@ class FakeProbe:
     """Catalog probe that records its calls and answers from fixed values."""
 
     export_api = "GET /fake/export"
+    steward_role = "FakeSteward"
+    ingestion_workaround: str | None = None
 
     def __init__(self, tmp_path: Path, markers: list[str] | None = None) -> None:
         self.calls: list[str] = []
@@ -552,8 +554,8 @@ class FakeChain:
     def __init__(self, status: str) -> None:
         self.status = status
 
-    def run_chain(self) -> str:
-        return self.status
+    def run_chain(self) -> object:
+        return load("probe").ChainRun(run_id="run-1", status=self.status)
 
 
 @pytest.fixture
@@ -594,10 +596,11 @@ def test_lost_fields_names_dropped_term() -> None:
 
 
 def test_edit_phase_order(phase_env: Path) -> None:
-    """A fake probe sees login, whoami, assign_roles, edit, denied edit and the saved state in that order."""
+    """The fake sees logins, the table wait, the default reader edit, roles, checks, edits and the state in order."""
     probe = FakeProbe(phase_env)
     run_phase("edit", probe)
     calls = probe.calls
+    assert calls.index("whoami reader") < calls.index("wait_for_table") < calls.index("edit reader")
     assert calls.index("whoami catalog-admin") < calls.index(
         "assign_roles [('reader', 'reader'), ('steward', 'steward')]"
     )
@@ -928,3 +931,86 @@ def test_dh_role_detail_names_sso_groups(monkeypatch: pytest.MonkeyPatch) -> Non
     assert assigned == [{"roleUrn": "urn:li:dataHubRole:Reader", "actors": ["urn:li:corpuser:reader"]}]
     assert detail is not None
     assert detail.endswith("groups from the Zitadel roles claim: none")
+
+
+def test_ingestion_workaround_marks_table_wait(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A probe with an ingestion workaround records the table wait as werkt met omweg with that workaround."""
+    probe = FakeProbe(phase_env)
+    probe.ingestion_workaround = "custom converter"
+    run_phase("edit", probe)
+    wait = next(r for r in results(caplog) if r["operation"] == "wait for table")
+    assert (wait["status"], wait["detail"]) == ("werkt met omweg", "gold.hr_employee; custom converter")
+
+
+def test_table_wait_without_workaround(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A probe without an ingestion workaround records the table wait as werkt."""
+    run_phase("edit", FakeProbe(phase_env))
+    wait = next(r for r in results(caplog) if r["operation"] == "wait for table")
+    assert (wait["status"], wait["detail"]) == ("werkt", "gold.hr_employee")
+
+
+def test_probes_name_ingestion_workaround() -> None:
+    """DataHub names the custom converter, OpenMetadata has no ingestion workaround."""
+    assert "asset_keys_to_dataset_urn_converter" in load("datahub_probe").DataHubProbe.ingestion_workaround
+    assert load("openmetadata_probe").OpenMetadataProbe.ingestion_workaround is None
+
+
+def test_steward_details_name_hand_set_role(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """With roles set by hand, the steward results name the role and keep the measured status."""
+    run_phase("edit", FakeProbe(phase_env))
+    by_op = {r["operation"]: r for r in results(caplog)}
+    note = ", steward role FakeSteward set by hand"
+    assert (by_op["edit table steward"]["status"], by_op["edit table steward"]["detail"]) == (
+        "werkt",
+        f"HTTP 200{note}",
+    )
+    assert by_op["ensure glossary term"]["detail"] == f"HTTP 200{note}"
+
+
+def test_steward_details_without_hand_set_role(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """With roles from the claim, the steward results carry only the HTTP status."""
+    probe = FakeProbe(phase_env)
+    probe.role_work = None
+    run_phase("edit", probe)
+    by_op = {r["operation"]: r for r in results(caplog)}
+    assert by_op["edit table steward"]["detail"] == "HTTP 200"
+
+
+def test_chain_detail_names_run_id(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The chain result names the Dagster run id."""
+    run_phase("chain", FakeProbe(phase_env))
+    assert results(caplog)[0]["detail"] == "status SUCCESS, Dagster run run-1"
+
+
+def test_datahub_sensor_gets_converter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """make_datahub_sensor passes a converter that maps gold/hr_employee to the dagster dataset URN."""
+    catalog_env(monkeypatch, "openmetadata")
+    defs_module = load("catalog_defs")
+    captured: dict = {}
+
+    def fake_module(name: str, **attrs: object) -> None:
+        module = ModuleType(name)
+        for key, value in attrs.items():
+            setattr(module, key, value)
+        monkeypatch.setitem(sys.modules, name, module)
+
+    def source_config(**kwargs: object) -> dict:
+        captured.update(kwargs)
+        return kwargs
+
+    def dataset_urn(**kwargs: object) -> dict:
+        return kwargs
+
+    def client_config(**kwargs: object) -> dict:
+        return kwargs
+
+    def plugin_sensor(config: object, **kwargs: object) -> str:
+        return "sensor"
+
+    fake_module("datahub.ingestion.graph.config", DatahubClientConfig=client_config)
+    fake_module("datahub.utilities.urns.dataset_urn", DatasetUrn=dataset_urn)
+    fake_module("datahub_dagster_plugin.client.dagster_generator", DatahubDagsterSourceConfig=source_config)
+    fake_module("datahub_dagster_plugin.sensors.datahub_sensors", make_datahub_sensor=plugin_sensor)
+    assert defs_module.make_datahub_sensor("token") == "sensor"
+    converter = captured["asset_keys_to_dataset_urn_converter"]
+    assert converter(["gold", "hr_employee"]) == {"platform": "dagster", "name": "gold.hr_employee", "env": "PROD"}

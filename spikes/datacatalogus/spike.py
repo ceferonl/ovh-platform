@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from datahub_probe import DataHubProbe
 from openmetadata_probe import OpenMetadataProbe
-from probe import EXIT_FAILED, CatalogProbe, OidcApp, Step, run_phase
+from probe import EXIT_FAILED, CatalogProbe, ChainRun, OidcApp, Step, run_phase
 from pydantic import SecretStr
 from results import Recorder
 from zitadel import LOGIN_CLIENT_PAT, read_credentials, setup_zitadel
@@ -34,8 +34,8 @@ BOOTSTRAP_QUESTION = 2
 class DagsterChainRunner:
     """Run the chain job through the GraphQL API of Dagster."""
 
-    def run_chain(self) -> str:
-        """Submit the job, wait for a final status and return its name.
+    def run_chain(self) -> ChainRun:
+        """Submit the job, wait for a final status and return the run id and the status name.
 
         Raises:
             TimeoutError: If the run does not finish in ``CHAIN_TIMEOUT_S`` seconds.
@@ -50,7 +50,7 @@ class DagsterChainRunner:
         while time.monotonic() < deadline:
             status = client.get_run_status(run_id)
             if status in final:
-                return status.value
+                return ChainRun(run_id=run_id, status=status.value)
             time.sleep(CHAIN_POLL_S)
         msg = f"run {run_id} of {JOB_NAME} not finished after {CHAIN_TIMEOUT_S:.0f} s"
         raise TimeoutError(msg)
