@@ -2,6 +2,7 @@
 """Check the gold topic, the Kafka principals and the listener in the platform overlay."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -126,6 +127,52 @@ def test_init_creates_gold_topic_before_acls() -> None:
     topics = [i for i, line in enumerate(lines) if line.startswith("topic ")]
     acls = [i for i, line in enumerate(lines) if line.startswith("acl ")]
     assert max(topics) < min(acls)
+
+
+def created_topic_policies(tmp_path: Path) -> dict[str, str | None]:
+    """Run the init script against stub Kafka tools, and return the cleanup.policy per topic."""
+    calls = tmp_path / "calls"
+    stubs = {"kafka-topics.sh": f'echo "$*" >> "{calls}"', "kafka-acls.sh": "exit 0"}
+    for name, body in stubs.items():
+        stub = tmp_path / name
+        stub.write_text(f"#!/usr/bin/env bash\n{body}\n")
+        stub.chmod(0o755)
+    script = INIT_SCRIPT.read_text()
+    script = script.replace("/opt/kafka/bin", str(tmp_path))
+    script = script.replace("/tmp/admin.properties", str(tmp_path / "admin.properties"))  # noqa: S108
+    subprocess.run(  # noqa: S603
+        ["bash", "-c", script],  # noqa: S607
+        env={**os.environ, "KAFKA_ADMIN_PASSWORD": "synthetic"},
+        capture_output=True,
+        check=True,
+    )
+    policies: dict[str, str | None] = {}
+    for call in calls.read_text().splitlines():
+        args = call.split()
+        settings = [args[i + 1] for i, arg in enumerate(args) if arg == "--config"]
+        policy = [s.partition("=")[2] for s in settings if s.startswith("cleanup.policy=")]
+        policies[args[args.index("--topic") + 1]] = policy[0] if policy else None
+    return policies
+
+
+def test_every_topic_sets_cleanup_policy(tmp_path: Path) -> None:
+    """No topic falls back on the cleanup.policy default of the broker."""
+    policies = created_topic_policies(tmp_path)
+    assert policies
+    assert [name for name, policy in policies.items() if policy is None] == []
+
+
+def test_history_topics_are_never_compacted(tmp_path: Path) -> None:
+    """The CDC topics and the contract topics have the policy delete."""
+    policies = created_topic_policies(tmp_path)
+    history = [
+        "hr-cdc.public.organisation_unit",
+        "hr-cdc.public.employee",
+        "hr-cdc.public.contract",
+        "srdp.hr.contract.changed",
+        "srdp.hr.contract.changed.dlt",
+    ]
+    assert {name: policies[name] for name in history} == dict.fromkeys(history, "delete")
 
 
 def test_init_grants_publisher_and_subscriber() -> None:
