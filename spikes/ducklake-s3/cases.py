@@ -187,6 +187,29 @@ def dangling(listed: set[str], cataloged: set[str]) -> frozenset[str]:
     return frozenset(cataloged - listed)
 
 
+def restore_result(
+    scenario: str, *, rows_ok: bool, dangling_keys: frozenset[str], orphan_keys: frozenset[str]
+) -> Result:
+    """Judge one restore scenario from the row count, the dangling paths and the orphans.
+
+    Args:
+        scenario: The name of the scenario.
+        rows_ok: Whether the restored table has the rows of the catalog moment.
+        dangling_keys: Catalog paths without an object on S3.
+        orphan_keys: Objects on S3 that the catalog does not know.
+
+    Returns:
+        ``werkt`` for right rows and no difference, ``werkt met omweg`` for right rows and only orphans
+        (``delete_orphaned_files`` removes them), and ``faalt`` otherwise.
+    """
+    detail = f"rows_ok={rows_ok} dangling={len(dangling_keys)} orphans={len(orphan_keys)}"
+    if rows_ok and not dangling_keys and not orphan_keys:
+        return Result("restore", scenario, "werkt", detail)
+    if rows_ok and not dangling_keys:
+        return Result("restore", scenario, "werkt met omweg", f"{detail}; delete_orphaned_files removes the orphans")
+    return Result("restore", scenario, "faalt", detail)
+
+
 def uv_args(row: ClientRow) -> list[str]:
     """Return the ``uv run`` command that runs ``clients.py`` for one matrix row.
 

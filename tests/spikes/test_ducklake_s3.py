@@ -161,3 +161,26 @@ def test_clip_hides_key_in_output() -> None:
     out = cases.clip(f"error {OVH_KEY_ID}\nnext", set(), 200)
     assert OVH_KEY_ID not in out
     assert "\n" not in out
+
+
+def test_restore_clean_works() -> None:
+    """Right rows and no dangling or orphan keys works."""
+    result = cases.restore_result("s", rows_ok=True, dangling_keys=frozenset(), orphan_keys=frozenset())
+    assert (result.part, result.case, result.outcome) == ("restore", "s", "werkt")
+
+
+def test_restore_orphans_is_detour() -> None:
+    """Right rows and only orphans works with a detour."""
+    result = cases.restore_result("s", rows_ok=True, dangling_keys=frozenset(), orphan_keys=frozenset({"a"}))
+    assert result.outcome == "werkt met omweg"
+    assert "orphans=1" in result.detail
+
+
+def test_restore_dangling_fails() -> None:
+    """A dangling key or wrong rows fails and shows both counts."""
+    result = cases.restore_result("s", rows_ok=True, dangling_keys=frozenset({"a", "b"}), orphan_keys=frozenset({"c"}))
+    assert result.outcome == "faalt"
+    assert "dangling=2" in result.detail
+    assert "orphans=1" in result.detail
+    wrong = cases.restore_result("s", rows_ok=False, dangling_keys=frozenset(), orphan_keys=frozenset())
+    assert wrong.outcome == "faalt"

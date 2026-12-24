@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """DuckLake on S3 spike (#368): a Postgres catalog and its data on OVHcloud Object Storage.
 
-Usage: ``python spike.py <part>``, with part ``maintenance``, ``concurrency``, ``multipart`` or ``multipart-check``.
+Usage: ``python spike.py <part>``, with part ``maintenance``, ``concurrency``, ``multipart``, ``multipart-check``, ``restore``, ``clients`` or ``clean``.
 Every outcome is one ``RESULT`` log line.
 Every log line passes through ``cases.redact`` first.
 """
@@ -10,32 +10,42 @@ import logging
 import multiprocessing
 import os
 import re
+import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
+from itertools import batched
 from queue import Empty
 from typing import TYPE_CHECKING
 
 import boto3
 import duckdb
+import psycopg2
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from cases import (
+    CLIENT_MATRIX,
     RETRIED_PREFIX,
+    ClientRow,
     ListingDiff,
     Result,
     clip,
     concurrency_result,
     dangling,
     diff_listing,
+    empty_refusal,
     maintenance_result,
     orphans,
     redact,
+    restore_result,
     result_line,
+    uv_args,
 )
+from psycopg2 import sql
 
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
@@ -43,6 +53,7 @@ if TYPE_CHECKING:
 
     from botocore.client import BaseClient
     from cases import Outcome
+    from psycopg2.extensions import connection
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +97,23 @@ BIG_INSERT = (
     "SELECT range AS id, md5(range::VARCHAR) || md5((range + 1)::VARCHAR) AS pad FROM range(20_000_000)"
 )
 Statement = tuple[str, list[int]]
+CATALOG_DB = "ducklake"
+ADMIN_DB = "postgres"
+PG_HOST = "db"
+PG_USER = "spike"
+RESTORE_TABLE = "lake.people"
+# Rows of the restore timeline: T1 is the seed plus one row, T2 is a new set after a delete of all rows.
+T1_EXTRA_ROW = "(5, 'HHS-ICT', 'Eef', 8)"
+T1_ROWS = 5
+T2_ROWS_SQL = "(6, 'HHS-FIN', 'Fay', 7), (7, 'HHS-HRM', 'Gus', 6), (8, 'HHS-ICT', 'Hal', 5)"
+T2_ROWS = 3
+LATER_ROW = "(9, 'HHS-ICT', 'Ian', 4)"
+DELETE_BATCH = 1000
+CLIENT_TIMEOUT = 600
+CLIENT_CACHE_DIR = "/root/.cache/uv"
+CLIENT_LINE_LENGTH = 4000
+CHECKSUM_VARIABLES = ("AWS_REQUEST_CHECKSUM_CALCULATION", "AWS_RESPONSE_CHECKSUM_VALIDATION")
+SPIKE_CWD = "/spike"
 
 
 # ─── Shared helpers ───────────────────────────────────────────────────────────
@@ -819,6 +847,321 @@ def part_multipart_check(run_id: str) -> int:  # noqa: ARG001 - every part takes
     return 0
 
 
+# ─── Part restore ─────────────────────────────────────────────────────────────
+
+
+def delete_keys(client: "BaseClient", bucket: str, keys: set[str]) -> int:
+    """Delete the keys in batches of 1000.
+
+    Returns:
+        The number of keys that S3 refused to delete.
+    """
+    failed = 0
+    for batch in batched(sorted(keys), DELETE_BATCH, strict=False):
+        response = client.delete_objects(
+            Bucket=bucket, Delete={"Objects": [{"Key": key} for key in batch], "Quiet": True}
+        )
+        failed += len(response.get("Errors", []))
+    return failed
+
+
+def admin_connection(password: str) -> "connection":
+    """Return an autocommit connection to the ``postgres`` database, which CREATE and DROP DATABASE need."""
+    con = psycopg2.connect(host=PG_HOST, user=PG_USER, password=password, dbname=ADMIN_DB)
+    con.autocommit = True
+    return con
+
+
+class RestoreLab:
+    """Backs up and restores the catalog database and the data prefix of one lake, under labels."""
+
+    def __init__(self, target: S3Target, key: S3Key, client: "BaseClient", password: str) -> None:
+        """Store the bucket, the key, the S3 client and the Postgres password."""
+        self.target = target
+        self.key = key
+        self.client = client
+        self.password = password
+
+    def catalog_name(self, label: str) -> str:
+        """Return the name of the backup database for a label, a constant of the spike."""
+        return f"{CATALOG_DB}_backup_{label}"
+
+    def keys(self, prefix: str) -> set[str]:
+        """Return the keys under the prefix."""
+        return list_keys(self.client, self.target.bucket, prefix)
+
+    def copy_prefix(self, source: str, destination: str) -> int:
+        """Copy every object under the source prefix to the same relative key under the destination prefix."""
+        keys = self.keys(source)
+        for source_key in keys:
+            self.client.copy_object(
+                Bucket=self.target.bucket,
+                Key=f"{destination}{source_key[len(source) :]}",
+                CopySource={"Bucket": self.target.bucket, "Key": source_key},
+            )
+        return len(keys)
+
+    def run_admin(self, statement: sql.Composed) -> None:
+        """Run one statement on the ``postgres`` database."""
+        with closing(admin_connection(self.password)) as con, con.cursor() as cursor:
+            cursor.execute(statement)
+
+    def clone_database(self, source: str, name: str) -> None:
+        """Create the database ``name`` as a copy of ``source``. No connection to ``source`` may be open."""
+        self.run_admin(sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(sql.Identifier(name), sql.Identifier(source)))
+
+    def replace_database(self, source: str, name: str) -> None:
+        """Drop the database ``name`` and create it again as a copy of ``source``."""
+        self.run_admin(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+        self.clone_database(source, name)
+
+    def backup(self, label: str, prefix: str) -> None:
+        """Back up the catalog database and the ``<prefix>data/`` prefix under the label."""
+        self.clone_database(CATALOG_DB, self.catalog_name(label))
+        self.copy_prefix(f"{prefix}data/", f"{prefix}backup-{label}/")
+
+    def restore_catalog(self, label: str) -> None:
+        """Restore the catalog database from the backup of the label."""
+        self.replace_database(self.catalog_name(label), CATALOG_DB)
+
+    def restore_bucket(self, label: str, prefix: str) -> None:
+        """Empty the data prefix and copy the backup of the label back.
+
+        Raises:
+            RuntimeError: If S3 refuses to delete a key.
+        """
+        failed = delete_keys(self.client, self.target.bucket, self.keys(f"{prefix}data/"))
+        if failed:
+            msg = f"{failed} keys under {prefix}data/ could not be deleted"
+            raise RuntimeError(msg)
+        self.copy_prefix(f"{prefix}backup-{label}/", f"{prefix}data/")
+
+
+def measure_restore(lab: RestoreLab, prefix: str, scenario: str, expected_rows: int) -> Result:
+    """Open the restored lake and judge its rows, its dangling paths and its orphans.
+
+    Args:
+        lab: The lab with the S3 client and the target.
+        prefix: The ``restore/<run_id>/`` prefix.
+        scenario: The name of the scenario.
+        expected_rows: The rows that the catalog moment had.
+
+    Returns:
+        The restore result. A failing read of the rows makes ``rows_ok`` false and shows the error.
+    """
+    data_prefix = f"{prefix}data/"
+    con = lake_connection(lab.target, lab.key, f"s3://{lab.target.bucket}/{data_prefix}")
+    error = ""
+    rows_ok = False
+    try:
+        try:
+            rows_ok = scalar(con, f"SELECT count(*) FROM {RESTORE_TABLE}") == expected_rows  # noqa: S608
+        except duckdb.Error as err:
+            error = f"; {describe(err)}"
+        listed = lab.keys(data_prefix)
+        cataloged = cataloged_paths(con)
+        lost = orphans(listed, cataloged | scheduled_paths(con))
+        missing = dangling(listed, cataloged)
+    finally:
+        con.close()
+    result = restore_result(scenario, rows_ok=rows_ok, dangling_keys=missing, orphan_keys=lost)
+    return replace(result, detail=f"{result.detail}{error}")
+
+
+def write_timeline(lab: RestoreLab, prefix: str) -> None:
+    """Write T0 and T1 of the restore timeline, back up both stores as T1, then write T2 and back up as T2.
+
+    T2 deletes all rows, inserts new rows and runs ``CHECKPOINT`` with immediate cleanup, which removes the files of T0 and T1.
+    """
+    data_path = f"s3://{lab.target.bucket}/{prefix}data/"
+    con = lake_connection(lab.target, lab.key, data_path)
+    try:
+        con.execute(f"CREATE TABLE {RESTORE_TABLE} (person_id BIGINT, org VARCHAR, name VARCHAR, scale INTEGER)")
+        con.execute(f"INSERT INTO {RESTORE_TABLE} VALUES {SEED_ROWS}")  # noqa: S608
+        con.execute(f"INSERT INTO {RESTORE_TABLE} VALUES {T1_EXTRA_ROW}")  # noqa: S608
+    finally:
+        con.close()
+    t1_keys = lab.keys(f"{prefix}data/")
+    lab.backup("t1", prefix)
+
+    con = lake_connection(lab.target, lab.key, data_path)
+    try:
+        con.execute(f"DELETE FROM {RESTORE_TABLE}")  # noqa: S608
+        con.execute(f"INSERT INTO {RESTORE_TABLE} VALUES {T2_ROWS_SQL}")  # noqa: S608
+        enable_immediate_cleanup(con)
+        con.execute("CHECKPOINT lake")
+    finally:
+        con.close()
+    removed = t1_keys - lab.keys(f"{prefix}data/")
+    if removed:
+        emit(
+            Result(
+                "restore",
+                "tijdlijn",
+                "werkt",
+                f"CHECKPOINT removed {len(removed)} of {len(t1_keys)} files of T0 and T1",
+            )
+        )
+    else:
+        emit(Result("restore", "tijdlijn", "faalt", "CHECKPOINT wiste niets"))
+    lab.backup("t2", prefix)
+
+
+def part_restore(run_id: str) -> int:
+    """Restore the catalog and the bucket from different moments and measure what is left.
+
+    Returns:
+        0, also when a scenario fails: a failure is a spike result.
+    """
+    target, key = spike_target(), spike_key()
+    prefix = f"restore/{run_id}/"
+    lab = RestoreLab(target, key, s3_client(target, key), env("DUCKLAKE_S3_SPIKE_PG_PASSWORD"))
+    write_timeline(lab, prefix)
+    scenarios = (
+        ("catalogus T1, bucket T1", "t1", "t1", T1_ROWS),
+        ("catalogus T1, bucket T2", "t1", "t2", T1_ROWS),
+        ("catalogus T2, bucket T1", "t2", "t1", T2_ROWS),
+    )
+    for scenario, catalog_label, bucket_label, expected_rows in scenarios:
+        try:
+            lab.restore_catalog(catalog_label)
+            lab.restore_bucket(bucket_label, prefix)
+            emit(measure_restore(lab, prefix, scenario, expected_rows))
+        except (duckdb.Error, psycopg2.Error, ClientError, RuntimeError) as err:
+            emit(Result("restore", scenario, "faalt", describe(err)))
+
+    scenario = "catalogus T1, bucket T2 zonder cleanup tussen T1 en T2"
+    try:
+        lab.restore_catalog("t1")
+        lab.restore_bucket("t1", prefix)
+        con = lake_connection(target, key, f"s3://{target.bucket}/{prefix}data/")
+        try:
+            con.execute(f"INSERT INTO {RESTORE_TABLE} VALUES {LATER_ROW}")  # noqa: S608
+        finally:
+            con.close()
+        lab.restore_catalog("t1")
+        emit(measure_restore(lab, prefix, scenario, T1_ROWS))
+    except (duckdb.Error, psycopg2.Error, ClientError, RuntimeError) as err:
+        emit(Result("restore", scenario, "faalt", describe(err)))
+    return 0
+
+
+# ─── Part clients ─────────────────────────────────────────────────────────────
+
+
+def as_text(output: str | bytes | None) -> str:
+    """Return the output of a subprocess as text. A timeout gives bytes or None."""
+    if output is None:
+        return ""
+    return output.decode(errors="replace") if isinstance(output, bytes) else output
+
+
+def tail(text: str) -> str:
+    """Return the last error-length characters of the text, redacted and on one line."""
+    one_line = clip(text, secret_values(), len(text))
+    return one_line[-ERROR_LENGTH:]
+
+
+def client_env(row: ClientRow, run_id: str) -> dict[str, str]:
+    """Return the environment of one ``clients.py`` run.
+
+    The row does not lean on the runner: ``VIRTUAL_ENV``, every ``UV_*`` variable except the cache and the
+    Postgres password are left out, and the checksum variables follow the row.
+    """
+    child = {
+        name: value
+        for name, value in os.environ.items()
+        if name != "VIRTUAL_ENV" and not name.startswith("UV_") and not name.endswith("_PG_PASSWORD")
+    }
+    child["UV_CACHE_DIR"] = CLIENT_CACHE_DIR
+    child["DUCKLAKE_S3_SPIKE_CLIENT_LABEL"] = row.label
+    child["DUCKLAKE_S3_SPIKE_RUN_ID"] = run_id
+    for name in CHECKSUM_VARIABLES:
+        if row.checksum_env:
+            child[name] = "when_required"
+        else:
+            child.pop(name, None)
+    return child
+
+
+def run_client(row: ClientRow, run_id: str) -> None:
+    """Run ``clients.py`` for one row, log its output and log a failure when it gave no result."""
+    case = f"{row.client} {row.label}"
+    detail = f"checksum_env={row.checksum_env}"
+    stdout = stderr = ""
+    problem: str | None = None
+    try:
+        done = subprocess.run(  # noqa: S603 - the arguments are constants of the spike
+            uv_args(row),
+            cwd=SPIKE_CWD,
+            env=client_env(row, run_id),
+            capture_output=True,
+            text=True,
+            timeout=CLIENT_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as err:
+        stdout, stderr = as_text(err.stdout), as_text(err.stderr)
+        problem = f"timeout after {CLIENT_TIMEOUT} s"
+    else:
+        stdout, stderr = done.stdout, done.stderr
+        if done.returncode != 0:
+            problem = f"exit {done.returncode}"
+    results = 0
+    for line in stdout.splitlines():
+        logger.info("%s", clip(line, secret_values(), CLIENT_LINE_LENGTH))
+        results += line.startswith("RESULT ")
+    if problem and not results:
+        emit(Result("clients", case, "faalt", f"{detail}; {problem}; {tail(stderr)}"))
+    elif problem:
+        logger.info("%s ended with %s after %d results", case, problem, results)
+
+
+def part_clients(run_id: str) -> int:
+    """Run every row of the client matrix in its own uv environment.
+
+    Returns:
+        0, also when a client fails: a failure is a spike result.
+    """
+    for row in CLIENT_MATRIX:
+        run_client(row, run_id)
+    return 0
+
+
+# ─── Part clean ───────────────────────────────────────────────────────────────
+
+
+def part_clean(run_id: str) -> int:  # noqa: ARG001 - every part takes the run id
+    """Empty the spike bucket: remove the lifecycle rule, abort every open upload and delete every object.
+
+    Returns:
+        1 when the bucket is not a spike bucket or when an abort or a delete failed, else 0.
+    """
+    target, key = spike_target(), spike_key()
+    reason = empty_refusal(target.bucket)
+    if reason is not None:
+        sys.stderr.write(f"{reason}\n")
+        return 1
+    client = s3_client(target, key)
+    try:
+        client.delete_bucket_lifecycle(Bucket=target.bucket)
+    except ClientError as err:
+        logger.warning("The lifecycle rule was not removed: %s", describe(err))
+    aborted = 0
+    failed = 0
+    for upload in open_uploads(client, target.bucket, ""):
+        try:
+            client.abort_multipart_upload(Bucket=target.bucket, Key=upload.key, UploadId=upload.upload_id)
+            aborted += 1
+        except ClientError as err:
+            failed += 1
+            logger.error("Abort of %s failed: %s", upload.upload_id, describe(err))  # noqa: TRY400 - a traceback is not redacted
+    keys = list_keys(client, target.bucket, "")
+    refused = delete_keys(client, target.bucket, keys)
+    logger.info("CLEAN aborted=%d deleted=%d", aborted, len(keys) - refused)
+    return 1 if failed or refused else 0
+
+
 # ─── Entry point ──────────────────────────────────────────────────────────────
 
 PARTS: dict[str, Callable[[str], int]] = {
@@ -826,6 +1169,9 @@ PARTS: dict[str, Callable[[str], int]] = {
     "concurrency": part_concurrency,
     "multipart": part_multipart,
     "multipart-check": part_multipart_check,
+    "restore": part_restore,
+    "clients": part_clients,
+    "clean": part_clean,
 }
 
 
