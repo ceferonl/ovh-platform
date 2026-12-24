@@ -1,0 +1,54 @@
+# Spike #176: source Postgres with logical WAL. The password comes from Secret spike-source.
+# The ConfigMap spike-source-sql comes from spikes/schema-registry/sql/source.sql.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hr-source
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: hr-source}
+  template:
+    metadata:
+      labels: {app: hr-source}
+    spec:
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: postgres
+          image: localhost/stackable-spike/postgres:18-alpine
+          imagePullPolicy: IfNotPresent
+          args: ["-c", "wal_level=logical"]
+          env:
+            - {name: POSTGRES_USER, value: hr}
+            - {name: POSTGRES_DB, value: hr}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: spike-source, key: STACKABLE_SPIKE_PG_PASSWORD}
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U hr -d hr -h 127.0.0.1"]
+            periodSeconds: 2
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql}
+            - {name: sql, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: sql
+          configMap: {name: spike-source-sql}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hr-source
+spec:
+  selector: {app: hr-source}
+  ports:
+    - port: 5432
