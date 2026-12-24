@@ -9,7 +9,8 @@ resource "ovh_cloud_project_kube" "spike" {
   region       = var.region
   name         = "${local.prefix}-cluster"
   version      = var.kube_version
-  plan         = "standard"
+  # The Standard plan is only offered in 3-AZ regions and Roubaix, so the 1-AZ spike regions take the Free plan.
+  plan = "free"
 }
 
 resource "ovh_cloud_project_kube_nodepool" "spike" {

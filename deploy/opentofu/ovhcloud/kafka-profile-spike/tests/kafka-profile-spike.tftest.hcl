@@ -30,12 +30,12 @@ run "names_carry_the_spike_prefix" {
   }
 }
 
-run "cluster_is_public_standard" {
+run "cluster_is_public_free" {
   command = plan
 
   assert {
-    condition     = ovh_cloud_project_kube.spike.plan == "standard" && ovh_cloud_project_kube.spike.region == "GRA9"
-    error_message = "The cluster must be standard in the given region."
+    condition     = ovh_cloud_project_kube.spike.plan == "free" && ovh_cloud_project_kube.spike.region == "GRA9"
+    error_message = "The cluster must be on the free plan in the given region."
   }
 
   assert {
