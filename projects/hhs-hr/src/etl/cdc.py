@@ -20,7 +20,8 @@ from etl.ingest import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, ducklake_destinati
 from etl.silver import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
 from seed.lakehouse import CDC_PIPELINE_NAME
 from seed.source import TABLES
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
+from srdp.io.ducklake import DuckLakeSettings
+from srdp.io.storage import S3StorageSettings
 
 CDC_GROUP = "hr_cdc"
 TOPIC_PREFIX = "hr-cdc.public"

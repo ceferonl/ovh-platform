@@ -1,8 +1,17 @@
-"""Abstract base class for pluggable storage backends."""
+"""Storage backends for the lake data files, with their settings."""
 
+import logging
 from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Annotated, Literal
 
 import duckdb
+from pydantic import Field, Secret, StringConstraints, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from srdp.io.extensions import load_extension
+
+logger = logging.getLogger(__name__)
 
 
 class StorageBackend(ABC):
@@ -33,3 +42,165 @@ class StorageBackend(ABC):
         Args:
             conn: An open DuckDB connection to configure.
         """
+
+
+# Compose turns an unset ``${VAR:-}`` into an empty string, which DuckDB would
+# read as "use the AWS default". ``env_ignore_empty`` makes an empty variable
+# count as unset, and this type also rejects a blank value passed in directly.
+_Required = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class S3StorageSettings(BaseSettings):
+    """Where and how to reach the bucket that holds the DuckLake data files.
+
+    Read only when ``DUCKLAKE_STORAGE_BACKEND=s3``. Every field can be set via
+    an environment variable prefixed with ``DUCKLAKE_S3_`` (e.g.
+    ``DUCKLAKE_S3_BUCKET``). Endpoint, URL style and region have no AWS
+    fallback on purpose: AWS defaults do not work against Scaleway, Hetzner
+    or Garage.
+
+    Each process gets one key pair. The deployment decides whether that is a
+    read-only key (query-serving apps) or a writer key (Dagster and dbt).
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="DUCKLAKE_S3_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        env_ignore_empty=True,
+        hide_input_in_errors=True,  # errors end up in logs and must not echo a password or key
+    )
+
+    bucket: _Required
+    prefix: str = ""
+    endpoint: _Required = Field(description="Bare host[:port], e.g. s3.nl-ams.scw.cloud or garage:3900.")
+    url_style: Literal["path", "vhost"]
+    region: _Required = Field(description="Region used to sign requests, e.g. nl-ams.")
+    use_ssl: bool = True
+    key_id: _Required
+    secret: Secret[_Required]
+
+    @field_validator("endpoint")
+    @classmethod
+    def _bare_host(cls, endpoint: str) -> str:
+        """Refuse a scheme, because DuckDB builds the URL from ``endpoint`` and ``use_ssl``."""
+        if "://" in endpoint:
+            msg = "takes a bare host[:port]; choose http or https with DUCKLAKE_S3_USE_SSL"
+            raise ValueError(msg)
+        return endpoint
+
+
+# ---------------------------------------------------------------------------
+# Storage backend — local filesystem
+# ---------------------------------------------------------------------------
+
+
+class LocalStorageBackend(StorageBackend):
+    """Store DuckLake data files on the local filesystem.
+
+    Args:
+        base_path: Root directory for file storage. Created automatically
+            if it does not exist.
+    """
+
+    def __init__(self, base_path: str) -> None:
+        """See class docstring for `base_path`."""
+        self._base_path = Path(base_path).resolve()
+        self._base_path.mkdir(parents=True, exist_ok=True)
+
+    def get_base_path(self) -> str:
+        """Return the absolute path to the storage root directory.
+
+        Returns:
+            Absolute filesystem path used as DuckLake's DATA_PATH.
+        """
+        return str(self._base_path)
+
+    def configure_duckdb(self, conn: duckdb.DuckDBPyConnection) -> None:
+        """No-op — local filesystem needs no extra DuckDB configuration.
+
+        Args:
+            conn: An open DuckDB connection (unused for local storage).
+        """
+
+
+# ---------------------------------------------------------------------------
+# Storage backend — S3-compatible object storage
+# ---------------------------------------------------------------------------
+
+
+class S3StorageBackend(StorageBackend):
+    """Store DuckLake data files in an S3-compatible bucket.
+
+    Args:
+        settings: Bucket, endpoint and key to use.
+    """
+
+    def __init__(self, settings: S3StorageSettings) -> None:
+        """See class docstring for `settings`."""
+        self._s3 = settings
+
+    def get_base_path(self) -> str:
+        """Return the ``s3://`` URI of the lake root.
+
+        Returns:
+            ``s3://<bucket>/<prefix>/``, or ``s3://<bucket>/`` without a prefix.
+        """
+        prefix = self._s3.prefix.strip("/")
+        path = f"{self._s3.bucket}/{prefix}" if prefix else self._s3.bucket
+        return f"s3://{path}/"
+
+    def configure_duckdb(self, conn: duckdb.DuckDBPyConnection) -> None:
+        """Load ``httpfs`` and create the S3 secret for this lake.
+
+        The secret is scoped to the lake root, so it is only used for paths
+        under ``s3://<bucket>/<prefix>/``.
+
+        Args:
+            conn: An open DuckDB connection to configure.
+        """
+        s3 = self._s3
+        load_extension(conn, "httpfs")
+        conn.execute(
+            "CREATE OR REPLACE SECRET ducklake_s3 ("
+            "TYPE s3, "
+            f"KEY_ID {sql_string(s3.key_id)}, "
+            f"SECRET {sql_string(s3.secret.get_secret_value())}, "
+            f"ENDPOINT {sql_string(s3.endpoint)}, "
+            f"URL_STYLE {sql_string(s3.url_style)}, "
+            f"REGION {sql_string(s3.region)}, "
+            f"USE_SSL {str(s3.use_ssl).lower()}, "
+            f"SCOPE {sql_string(self.get_base_path())})"
+        )
+        logger.info("Configured S3 secret for %s (endpoint=%s).", self.get_base_path(), s3.endpoint)
+
+
+def sql_string(value: str) -> str:
+    """Quote ``value`` as a SQL string literal, doubling embedded quotes."""
+    escaped = value.replace("'", "''")
+    return f"'{escaped}'"
+
+
+def get_storage_backend(
+    backend: Literal["local", "s3"], data_path: str, s3: S3StorageSettings | None
+) -> StorageBackend:
+    """Build the storage backend that ``backend`` selects.
+
+    Args:
+        backend: ``local`` or ``s3``.
+        data_path: Root directory for ``local``.
+        s3: Bucket, endpoint and key for ``s3``.
+
+    Returns:
+        The configured storage backend.
+
+    Raises:
+        ValueError: If ``s3`` is selected without ``s3`` settings.
+    """
+    if backend == "s3":
+        if s3 is None:
+            msg = "storage backend 's3' needs S3StorageSettings"
+            raise ValueError(msg)
+        return S3StorageBackend(s3)
+    return LocalStorageBackend(data_path)

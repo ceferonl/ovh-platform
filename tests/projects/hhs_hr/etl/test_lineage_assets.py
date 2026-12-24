@@ -2,7 +2,8 @@
 import dagster as dg
 import pytest
 
-from srdp.io.ducklake import asset_key_path_to_table_ref, setup_ducklake
+from srdp.io.ducklake import setup_ducklake
+from srdp.io.lake import table_ref
 
 LINEAGE_KEY = "dagster/column_lineage"
 SCHEMA_KEY = "dagster/column_schema"
@@ -51,7 +52,7 @@ def test_lineage_sources_exist_upstream(chain_run, ducklake_settings):
     with setup_ducklake(ducklake_settings) as conn:
         for key, md in with_lineage.items():
             (upstream,) = parents[key]
-            described = conn.execute(f"DESCRIBE {asset_key_path_to_table_ref(list(upstream.path))}").fetchall()
+            described = conn.execute(f"DESCRIBE {table_ref(list(upstream.path))}").fetchall()
             upstream_columns = {row[0] for row in described}
             for column, deps in md[LINEAGE_KEY].value.deps_by_column.items():
                 for dep in deps:

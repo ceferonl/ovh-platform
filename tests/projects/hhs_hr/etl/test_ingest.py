@@ -8,7 +8,8 @@ import pytest
 from etl.ingest import bronze_column_schema, ducklake_destination, ingest, make_pipeline, make_resource, select_newer
 from seed import source
 from seed.generate import MUTATION_CONTRACT_ID
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings, catalog_data_path, setup_ducklake
+from srdp.io.storage import S3StorageSettings
 
 
 def _s3_env(monkeypatch):

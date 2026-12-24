@@ -5,7 +5,8 @@ import logging
 from pathlib import Path
 
 from srdp.duckdb_ui.proxy import serve
-from srdp.io.ducklake import load_extension, setup_ducklake
+from srdp.io.ducklake import setup_ducklake
+from srdp.io.extensions import load_extension
 
 logging.basicConfig(level=logging.INFO)
 

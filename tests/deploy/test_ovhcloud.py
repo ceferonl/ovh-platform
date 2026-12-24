@@ -485,7 +485,7 @@ SCALEWAY_ALLOWED_FILES = {
     "DEMO-CHANGES.md",
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
-    "src/srdp/io/ducklake.py",
+    "src/srdp/io/storage.py",
     "tests/deploy/test_ovhcloud.py",
     "tests/setup/test_bootstrap.py",
 }

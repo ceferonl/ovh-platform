@@ -53,7 +53,7 @@ from openlineage.client.facet_v2 import (
     schema_dataset,
 )
 
-from srdp.io.ducklake import asset_key_path_to_table_ref
+from srdp.io.lake import table_ref
 
 logger = logging.getLogger("srdp.lineage.openlineage_bridge")
 
@@ -107,7 +107,7 @@ def _dataset_facets(metadata: Mapping[str, MetadataValue]) -> dict:
                 inputFields=[
                     column_lineage_dataset.InputField(
                         namespace=_NAMESPACE,
-                        name=asset_key_path_to_table_ref(list(dep.asset_key.path)),
+                        name=table_ref(list(dep.asset_key.path)),
                         field=dep.column_name,
                     )
                     for dep in deps
@@ -145,7 +145,7 @@ def dataset_identity(node: BaseAssetNode) -> tuple[str, str]:
     name = node.metadata.get(OPENLINEAGE_NAME_KEY)
     if namespace is not None and name is not None:
         return _metadata_text(namespace), _metadata_text(name)
-    return _NAMESPACE, asset_key_path_to_table_ref(list(node.key.path))
+    return _NAMESPACE, table_ref(list(node.key.path))
 
 
 def _metadata_text(value: object) -> str:

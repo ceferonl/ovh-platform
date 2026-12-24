@@ -20,7 +20,8 @@ from psycopg2.extras import RealDictCursor
 from seed.lakehouse import HR_PIPELINE_NAME
 from seed.settings import SourceSettings
 from seed.source import TABLES
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path
+from srdp.io.ducklake import DuckLakeSettings, catalog_data_path
+from srdp.io.storage import S3StorageSettings
 
 METADATA_SCHEMA = "public"
 DUCKLAKE_NAME = "ducklake"

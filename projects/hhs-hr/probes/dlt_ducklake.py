@@ -15,7 +15,8 @@ from typing import Any
 import dlt
 
 from etl.ingest import ducklake_destination
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, initialize_catalog, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings, initialize_catalog, setup_ducklake
+from srdp.io.storage import S3StorageSettings
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 ROWS = [

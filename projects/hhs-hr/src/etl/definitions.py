@@ -31,7 +31,8 @@ from etl.uc3 import Uc3DeliveryEventSettings, Uc3LineageSettings, make_uc3_asset
 from etl.uc3_delivery_sensor import kafka_delivery_consumer, make_uc3_delivery_sensor
 from etl.uc3_lineage_sensor import make_uc3_lineage_sensor
 from seed.settings import SourceSettings
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, ducklake_io_manager
+from srdp.io.ducklake import DuckLakeSettings, ducklake_io_manager
+from srdp.io.storage import S3StorageSettings
 
 
 def _pad_a_assets(ducklake: DuckLakeSettings, s3: S3StorageSettings | None) -> list[dg.AssetsDefinition]:
