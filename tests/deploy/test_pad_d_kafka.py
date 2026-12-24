@@ -61,7 +61,7 @@ def test_kafka_root_holds_no_ip_literal() -> None:
 
 STUB_KAFKA_OUTPUT = """[ "$1 $2 $3" = "output -json verify_access" ] && { printf '{"cert":"fake-cert","key":"fake-key"}'; exit 0; }
 """
-STUB_KUBECTL_PROBE = """echo "kubectl $*" >> "$LOG"
+STUB_KUBECTL_PROBE = r"""printf '%s\n' "kubectl $*" >> "$LOG"
 case "$*" in *" apply "*) cat >> "$LOG.manifest";; esac
 for a in "$@"; do
   case "$a" in --from-file=*) [ -s "${a##*=}" ] || exit 9;; esac
