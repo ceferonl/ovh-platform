@@ -639,3 +639,34 @@ def test_up_falls_back_to_no_hostname_check(tmp_path: Path) -> None:
     worker = (secrets_dir / "connect-worker.properties").read_text().splitlines()
     for prefix in ("", "producer.", "consumer.", "admin."):
         assert f"{prefix}ssl.endpoint.identification.algorithm=" in worker
+
+
+def test_access_check_needs_spike_env(tmp_path: Path) -> None:
+    """kafka-profile-spike-access-check exits 1 and names spike.env when the client files are missing."""
+    result = run_just("kafka-profile-spike-access-check", env=write_spike_env(tmp_path))
+    assert result.returncode == 1
+    assert "spike.env not found" in result.stderr
+
+
+def test_access_check_runs_runner_with_stranger(tmp_path: Path) -> None:
+    """The recipe makes private stranger files and runs the script in a container with the secrets read-only."""
+    if shutil.which("openssl") is None:
+        pytest.skip("needs openssl")
+    env = write_spike_env(tmp_path)
+    secrets_dir = tmp_path / CFG / "kafka-spike"
+    secrets_dir.mkdir(parents=True)
+    (secrets_dir / "keystore.password").write_text("keystore-password-1\n")
+    (secrets_dir / "spike.env").write_text(
+        "KAFKA_SPIKE_BOOTSTRAP='192.0.2.9:32100'\nKAFKA_SPIKE_KEYSTORE_PASSWORD='keystore-password-1'\n"
+    )
+    logging_stub(tmp_path, "docker")
+    result = run_just("kafka-profile-spike-access-check", env=env)
+    assert result.returncode == 0, result.stderr
+    for name in ("stranger.p12", "stranger.key", "stranger-ca.key"):
+        assert (secrets_dir / name).stat().st_mode & 0o777 == 0o600
+    (call,) = calls(tmp_path)
+    assert call.startswith("docker run ")
+    assert f"{secrets_dir}:/secrets:ro" in call
+    assert "access_check_mtls.py" in call
+    assert "keystore-password-1" not in call
+    assert "192.0.2.9" not in result.stdout + result.stderr

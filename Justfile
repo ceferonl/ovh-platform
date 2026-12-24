@@ -2742,6 +2742,38 @@ kafka-profile-spike-usage:
 	}
 	usage 2>&1 | mask
 
+# Kafka profile spike (#394): run the three checks of etl.event_access_check with mTLS against the spike cluster, with a stranger certificate of a CA of its own for the third. Output goes through mask into the logs directory.
+kafka-profile-spike-access-check:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	pdir="$cfg/kafka-profile-spike"
+	{{_kafka_profile_spike_lib}}
+	log="$logs/profile-access-check-$(date -u +%Y%m%dT%H%M%SZ).log"
+	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	spike_dir="$PWD/docs/research/2026-12-24-strimzi-profiel-ovhcloud"
+	[ -f "$dir/spike.env" ] || { echo "$dir/spike.env not found, run kafka-profile-spike-up" >&2; exit 1; }
+	# The runner image of the #165 spike, so that the digest lives in one place.
+	image=$(awk '/^  runner:/ { r = 1 } r && $1 == "image:" { print $2; exit }' "$compose")
+	[ -n "$image" ] || { echo "no runner image in $compose" >&2; exit 1; }
+	check() {
+		# A CA that the cluster does not know, and a certificate of it. The keys stay in $dir with mode 600.
+		openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=stranger-ca" -keyout "$dir/stranger-ca.key" -out "$dir/stranger-ca.pem" 2> /dev/null
+		openssl req -newkey rsa:2048 -nodes -subj "/CN=stranger" -keyout "$dir/stranger.key" -out "$dir/stranger.csr" 2> /dev/null
+		openssl x509 -req -days 2 -in "$dir/stranger.csr" -CA "$dir/stranger-ca.pem" -CAkey "$dir/stranger-ca.key" -CAcreateserial -out "$dir/stranger.cert" 2> /dev/null
+		rm -f "$dir/stranger.csr" "$dir/stranger-ca.srl"
+		just _kafka-spike-keystore stranger
+		chmod 600 "$dir"/stranger*
+		set -a; . "$dir/spike.env"; set +a
+		# -e NAME passes the value without a secret in the argument list.
+		docker run --rm --user 0:0 -w /spike \
+			-v "$spike_dir:/spike:ro,z" -v "$dir:/secrets:ro,z" -v kafka-profile-spike-uv-cache:/root/.cache/uv \
+			-e KAFKA_SPIKE_BOOTSTRAP -e KAFKA_SPIKE_KEYSTORE_PASSWORD -e KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM \
+			"$image" run --no-project --python=3.13 --with=confluent-kafka==2.16.2 --with=pydantic==2.13.4 --with=pydantic-settings==2.16.2 \
+			python access_check_mtls.py
+	}
+	check 2>&1 | mask | tee "$log"
+
 # Netwerkproef (#274): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
 netproef-watch:
 	#!/usr/bin/env bash
