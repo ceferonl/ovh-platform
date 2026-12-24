@@ -22,7 +22,7 @@ REFUSED_PREFIX = "REFUSED "
 # Like READ_SCRIPT, the script moves file descriptor 1 to stderr before any import.
 # The catalog probe uses CREATE SCHEMA: it writes metadata only, so the reader role of Postgres must refuse it.
 WRITE_PROBE_SCRIPT = f"""
-import json, os
+import json, os, pathlib
 out = os.fdopen(os.dup(1), "wb")
 os.dup2(2, 1)
 import duckdb
@@ -56,7 +56,9 @@ def write_storage():
     backend.configure_duckdb(conn)
     target = backend.get_base_path() + "/{STORAGE_PROBE_FILE}"
     conn.execute("COPY (SELECT 1 AS probe) TO '" + target + "'")
-    conn.execute("SELECT 1")
+    # DuckDB cannot delete an object on S3, so the probe file stays there.
+    if not target.startswith("s3://"):
+        pathlib.Path(target).unlink()
 
 
 try:

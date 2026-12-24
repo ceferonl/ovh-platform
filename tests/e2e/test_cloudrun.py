@@ -119,3 +119,10 @@ def test_write_probe_script_is_valid_python() -> None:
     compile(WRITE_PROBE_SCRIPT, "write_probe", "exec")
     assert CATALOG_PROBE_SCHEMA in WRITE_PROBE_SCRIPT
     assert STORAGE_PROBE_FILE in WRITE_PROBE_SCRIPT
+
+
+def test_write_probe_script_cleans_up_local_file() -> None:
+    """The script removes a local probe file and keeps an S3 object."""
+    assert "pathlib.Path(target).unlink()" in WRITE_PROBE_SCRIPT
+    assert 'startswith("s3://")' in WRITE_PROBE_SCRIPT
+    assert 'conn.execute("SELECT 1")' not in WRITE_PROBE_SCRIPT
