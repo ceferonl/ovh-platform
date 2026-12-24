@@ -89,6 +89,7 @@ services:
       SETUP_PASSWORDS__DUCKLAKE_READER: "${DUCKLAKE_PG_READER_PASSWORD}"
       SETUP_PASSWORDS__ODS_WRITER: "${ODS_PG_WRITER_PASSWORD}"
       SETUP_PASSWORDS__ODS_READER: "${ODS_PG_READER_PASSWORD}"
+      SETUP_PASSWORDS__MONITORING: "${POSTGRES_MONITORING_PASSWORD}"
       # The catalog keeps the data path it is created with, so this must match the services.
       <<: *ducklake-storage
       DUCKLAKE_DATA_PATH: /data/ducklake

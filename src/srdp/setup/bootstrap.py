@@ -97,6 +97,8 @@ class SetupSettings(BaseSettings):
     databases: list[DatabaseTarget]
     # False for a managed Postgres. Setup then only checks the databases.
     manage_databases: bool = True
+    # The optional role of the monitoring profile's postgres-exporter. It gets pg_monitor and no database.
+    monitoring_role: Identifier | None = None
     # Keyed by role name, e.g. SETUP_PASSWORDS__MARQUEZ -> passwords["marquez"].
     passwords: dict[str, SecretStr] = Field(default_factory=dict)
     # The optional Garage step, [setup.garage] plus SETUP_GARAGE__* secrets.
@@ -131,15 +133,21 @@ class SetupSettings(BaseSettings):
             msg = f"Role(s) {', '.join(shared)} belong to more than one database, give each database its own roles."
             raise ValueError(msg)
 
+        if self.monitoring_role == self.pg_user:
+            msg = f"Role '{self.pg_user}' is the superuser, it cannot be the `monitoring_role`."
+            raise ValueError(msg)
+        if self.monitoring_role in roles:
+            msg = f"`monitoring_role` '{self.monitoring_role}' is also a database role, give it its own name."
+            raise ValueError(msg)
+
         if not self.manage_databases:
             return self
 
+        required = [role for target in self.databases if target.enabled for role in target.roles]
+        if self.monitoring_role is not None:
+            required.append(self.monitoring_role)
         missing = sorted(
-            role
-            for target in self.databases
-            if target.enabled
-            for role in target.roles
-            if not (role in self.passwords and self.passwords[role].get_secret_value())
+            role for role in required if not (role in self.passwords and self.passwords[role].get_secret_value())
         )
         if missing:
             env_vars = ", ".join(f"SETUP_PASSWORDS__{role.upper()}" for role in missing)
@@ -211,8 +219,23 @@ def ensure_target(cur: psycopg2.extensions.cursor, target: DatabaseTarget, setti
     _restrict_connect(cur, target)
 
 
+def ensure_monitoring_role(cur: psycopg2.extensions.cursor, settings: SetupSettings) -> None:
+    """Idempotently create the monitoring role with login and make it a member of ``pg_monitor``.
+
+    Args:
+        cur: An autocommit cursor connected as the Postgres superuser.
+        settings: Validated settings with ``monitoring_role`` set and its password.
+    """
+    role = settings.monitoring_role
+    if role is None:
+        return
+    _ensure_role(cur, role, settings)
+    cur.execute(sql.SQL("GRANT pg_monitor TO {}").format(sql.Identifier(role)))
+    logger.info("Role '%s' is a member of pg_monitor.", role)
+
+
 def check_targets(cur: psycopg2.extensions.cursor, settings: SetupSettings) -> None:
-    """Fail unless every enabled target database already exists.
+    """Fail unless every enabled target database and the monitoring role already exist.
 
     Used when ``manage_databases`` is off. It changes nothing.
 
@@ -228,6 +251,9 @@ def check_targets(cur: psycopg2.extensions.cursor, settings: SetupSettings) -> N
     ]
     if missing:
         msg = f"Database(s) {', '.join(missing)} do not exist, and manage_databases is off. Create them first."
+        raise RuntimeError(msg)
+    if settings.monitoring_role is not None and not _role_exists(cur, settings.monitoring_role):
+        msg = f"Role '{settings.monitoring_role}' does not exist, and manage_databases is off. Create it first."
         raise RuntimeError(msg)
     logger.info("manage_databases is off, all databases exist.")
 
@@ -300,5 +326,6 @@ def bootstrap_databases(settings: SetupSettings | None = None) -> None:
                     logger.info("Skipping '%s', disabled in setup config.", target.name)
                     continue
                 ensure_target(cur, target, settings)
+            ensure_monitoring_role(cur, settings)
     finally:
         conn.close()
