@@ -114,7 +114,7 @@ def test_public_lb_module_tests_pass() -> None:
     """The public-lb module puts a Floating IP on the VIP and every node on the NodePorts with a PROXY header."""
     result = run_module_tests("public-lb")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b11 passed\b", result.stdout)
+    assert re.search(r"\b12 passed\b", result.stdout)
 
 
 @pytest.mark.parametrize("env", ENVS)
