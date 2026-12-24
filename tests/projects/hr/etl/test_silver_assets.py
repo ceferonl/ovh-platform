@@ -3,9 +3,10 @@ from contextlib import closing
 
 import dagster as dg
 import psycopg2
+from tests.lake_connection import connect_lake
 
 from seed import source
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings
 
 EMPLOYMENT_REJECTED = dg.AssetKey(["silver", "hr_employment_rejected"])
 
@@ -15,7 +16,7 @@ def _materialize(defs: dg.Definitions) -> dg.ExecuteInProcessResult:
 
 
 def _count(settings: DuckLakeSettings, table: str) -> int:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(f"SELECT count(*) FROM ducklake.{table}").fetchone()[0]
 
 
@@ -23,7 +24,7 @@ def test_chain_separates_bad_contracts(chain_defs, ducklake_settings):
     """With the bad contracts injected, silver rejects exactly those three."""
     result = _materialize(chain_defs)
 
-    with setup_ducklake(ducklake_settings) as conn:
+    with connect_lake(ducklake_settings) as conn:
         rejected = conn.execute("SELECT contract_id, rejection_rule FROM ducklake.silver.hr_employment_rejected")
         rules = dict(rejected.fetchall())
     assert rules == {
@@ -48,7 +49,7 @@ def test_fix_bad_empties_rejected(chain_defs, ducklake_settings, source_dsn):
 
     _materialize(chain_defs)
 
-    with setup_ducklake(ducklake_settings) as conn:
+    with connect_lake(ducklake_settings) as conn:
         superseded = conn.execute("SELECT superseded FROM ducklake.silver.hr_employment_rejected").fetchall()
     assert sorted(superseded) == [(True,)] * 3
     assert _count(ducklake_settings, "silver.hr_employment") == 215

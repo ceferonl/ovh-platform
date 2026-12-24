@@ -9,8 +9,9 @@ import duckdb
 import psycopg2
 import pytest
 from pydantic import SecretStr
+from tests.lake_connection import connect_lake
 
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, bootstrap_databases
 from srdp.setup.catalog import setup_catalogs
 
@@ -44,7 +45,7 @@ def _connect(
     catalog: tuple["Postgres", Path], user: str, password: str, *, read_only: bool = False
 ) -> duckdb.DuckDBPyConnection:
     postgres, data_path = catalog
-    return setup_ducklake(
+    return connect_lake(
         DuckLakeSettings(
             _env_file=None,
             pg_host="127.0.0.1",

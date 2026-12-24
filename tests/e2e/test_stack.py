@@ -465,14 +465,21 @@ def test_read_frame_parses_ipc_stream() -> None:
     assert json.loads(seen[0] or b"") == {"sql": "select ?", "params": ["x", 1]}
 
 
-NOISY_DUCKLAKE = """
+NOISY_LAKE = """
 import os
 import duckdb
 
-def setup_ducklake():
-    print("python noise")
-    os.write(1, b"native noise")
-    return duckdb.connect()
+class LakeSettings:
+    pass
+
+class Catalog:
+    def connect(self):
+        print("python noise")
+        os.write(1, b"native noise")
+        return duckdb.connect()
+
+def get_lake_catalog(settings):
+    return Catalog()
 """
 
 
@@ -482,7 +489,7 @@ def test_read_script_keeps_stdout_for_arrow(tmp_path: Path) -> None:
     package.mkdir(parents=True)
     (tmp_path / "srdp" / "__init__.py").write_text("")
     (package / "__init__.py").write_text("")
-    (package / "ducklake.py").write_text(NOISY_DUCKLAKE)
+    (package / "lake.py").write_text(NOISY_LAKE)
     env = {**os.environ, "PYTHONPATH": str(tmp_path)}
 
     def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:

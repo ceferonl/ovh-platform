@@ -272,7 +272,10 @@ De publieke Traefik en het integratiecluster merken daar niets van.
 
 ## Nog te verifiëren
 
-- Of MKS een gewone NetworkPolicy afdwingt.
-- Of de listener van OVHcloud `allowed_cidrs` toepast op een privé load balancer.
-- Of `10.10.15.253` vrij is na de run van #246. Het plan van #275 kan de pool nog wijzigen voordat het gemerged is.
-- Welke acties het apply-account precies nodig heeft. De live run bewijst dat de lijst volstaat.
+De live run van 2026-12-24 op dev beantwoordde deze vragen.
+De uitkomsten staan ook in §12 van de spec van pad C.
+
+- Of MKS een gewone NetworkPolicy afdwingt. Ja, dus er komt geen `CiliumNetworkPolicy`.
+- Of de listener van OVHcloud `allowed_cidrs` toepast op een privé load balancer. Ja.
+- Of `10.10.15.253` vrij is na de run van #246. Ja.
+- Welke acties het apply-account precies nodig heeft. De 16 acties volstaan voor create en read, en voor create en delete van een lid. Een update of delete van de load balancer en de listener is niet live getest.

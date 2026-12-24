@@ -9,6 +9,7 @@ from dagster import (
     run_status_sensor,
 )
 
+from srdp.io.lake import LakeSettings, lineage_namespace
 from srdp.lineage.openlineage_bridge import emit_openlineage_events
 
 MARQUEZ_URL = os.environ.get("MARQUEZ_URL", "http://marquez:5000")
@@ -22,4 +23,5 @@ def openlineage_sensor(context: RunStatusSensorContext) -> None:
         instance=context.instance,
         repository_def=context.repository_def,
         marquez_url=MARQUEZ_URL,
+        namespace=lineage_namespace(LakeSettings().format),
     )

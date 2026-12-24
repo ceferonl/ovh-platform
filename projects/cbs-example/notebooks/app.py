@@ -9,9 +9,9 @@ app = mo.App()
 def __():
     import marimo as mo
 
-    from srdp.io.ducklake import setup_ducklake
+    from srdp.io.lake import LakeSettings, get_lake_catalog
 
-    conn = setup_ducklake()
+    conn = get_lake_catalog(LakeSettings()).connect()
     return conn, mo
 
 
