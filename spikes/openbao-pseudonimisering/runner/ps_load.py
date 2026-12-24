@@ -21,12 +21,12 @@ from ps_vault import vault_client
 from psycopg2 import sql
 
 from etl.gold import GOLD_SCHEMA
-from etl.ingest import BRONZE_DATASET, ducklake_destination
+from etl.ingest import BRONZE_DATASET
 from etl.ods import connect
 from etl.quarantine import QUARANTINE_SCHEMA
 from etl.silver import SILVER_SCHEMA
 from seed.generate import REFERENCE_DATE
-from srdp.io.ducklake import create_connection, initialize_catalog
+from srdp.io.lake_dlt import dlt_destination
 
 LAYERS = ("bronze", "silver", "gold", "ods")
 FULL_LOADS = 3
@@ -68,7 +68,7 @@ class RunLoader:
             if directory.exists():
                 shutil.rmtree(directory)
             directory.mkdir(parents=True)
-        initialize_catalog(self._settings.ducklake(run))
+        self._settings.lake(run).initialize()
 
     def load_run(self, run: str, read: ReadPages, treat: TreatPage) -> dict[str, float]:
         """Load the new source rows, then rebuild the later layers.
@@ -81,12 +81,12 @@ class RunLoader:
         Returns:
             The seconds for each of ``LAYERS``. The quarantine counts as part of ``silver``.
         """
-        ducklake = self._settings.ducklake(run)
+        catalog = self._settings.lake(run)
         moments = [time.perf_counter()]
-        pipeline = make_pipeline(run, ducklake_destination(ducklake, None), run_paths(run).workdir)
+        pipeline = make_pipeline(run, dlt_destination(catalog).destination, run_paths(run).workdir)
         ingest(pipeline, read, treat).raise_on_failed_jobs()
         moments.append(time.perf_counter())
-        with closing(create_connection(ducklake)) as lake:
+        with closing(catalog.connect()) as lake:
             silver = build_silver({name: _bronze_table(lake, name) for name in BRONZE_TABLES})
             _write_tables(lake, SILVER_SCHEMA, silver)
             _write_tables(lake, QUARANTINE_SCHEMA, build_quarantine(silver, str(uuid4())))
@@ -101,18 +101,18 @@ class RunLoader:
 
     def absence_pairs(self, run: str) -> frozenset[tuple[str, str]]:
         """Return the distinct pairs of ``verzuim_id`` and ``bsn`` in bronze."""
-        with closing(create_connection(self._settings.ducklake(run))) as lake:
+        with closing(self._settings.lake(run).connect()) as lake:
             rows = lake.execute(f"SELECT verzuim_id, bsn FROM ducklake.{BRONZE_DATASET}.hr_verzuim").fetchall()  # noqa: S608 - fixed names
         return frozenset(rows)
 
     def bronze_rows(self, run: str) -> dict[str, int]:
         """Return the number of rows of each bronze table."""
-        with closing(create_connection(self._settings.ducklake(run))) as lake:
+        with closing(self._settings.lake(run).connect()) as lake:
             return {name: _bronze_table(lake, name).height for name in BRONZE_TABLES}
 
     def bronze_names(self, run: str) -> list[str]:
         """Return the names of the source tables that exist in bronze."""
-        with closing(create_connection(self._settings.ducklake(run))) as lake:
+        with closing(self._settings.lake(run).connect()) as lake:
             return [name for name in table_names(lake, BRONZE_DATASET) if name.startswith("hr_")]
 
 

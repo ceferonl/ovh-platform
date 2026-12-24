@@ -9,7 +9,7 @@ from pydantic import Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from etl.ods import OdsSettings
-from srdp.io.ducklake import DuckLakeSettings
+from srdp.io.ducklake import DuckLakeCatalog, DuckLakeSettings, storage_backend_from_env
 
 ENV_PREFIX = "OPENBAO_SPIKE_"
 RUNS = ("bron", "pseudo", "storing")
@@ -83,16 +83,17 @@ class SpikeSettings(BaseSettings):
         """Return the connection to the Postgres database behind the DuckLake catalog of a run."""
         return self._lake_db(run_paths(run).catalog_db)
 
-    def ducklake(self, run: str) -> DuckLakeSettings:
-        """Return the settings of the DuckLake catalog of a run."""
+    def lake(self, run: str) -> DuckLakeCatalog:
+        """Return the DuckLake catalog of a run, with its data files in the directory of the run."""
         paths = run_paths(run)
-        return DuckLakeSettings(
+        ducklake = DuckLakeSettings(
             pg_host=_LAKE_HOST,
             pg_user=_LAKE_USER,
             pg_password=self.pg_password.get_secret_value(),
             pg_db=paths.catalog_db,
             data_path=str(paths.data_path),
         )
+        return DuckLakeCatalog(ducklake, storage_backend_from_env(ducklake))
 
     def _lake_db(self, name: str) -> OdsSettings:
         return OdsSettings(host=_LAKE_HOST, db=name, user=_LAKE_USER, password=self.pg_password.get_secret_value())

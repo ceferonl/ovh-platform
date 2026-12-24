@@ -32,7 +32,6 @@ from etl.ingest import BRONZE_DATASET
 from etl.ods import OdsSettings, connect
 from etl.quarantine import QUARANTINE_SCHEMA
 from etl.silver import SILVER_SCHEMA
-from srdp.io.ducklake import create_connection
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +210,7 @@ class PlaceReader:
                 name: pl.DataFrame(table.rows, schema=table.columns, orient="row", infer_schema_length=None)
                 for name, table in _postgres_tables(self._settings.ods(run)).items()
             }
-        with closing(create_connection(self._settings.ducklake(run))) as lake:
+        with closing(self._settings.lake(run).connect()) as lake:
             return {
                 name: lake.sql(f'SELECT * FROM ducklake.{layer}."{name}"').pl()  # noqa: S608 - names come from the catalog
                 for name in table_names(lake, layer)
