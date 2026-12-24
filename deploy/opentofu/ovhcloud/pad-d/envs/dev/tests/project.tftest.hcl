@@ -55,6 +55,7 @@ override_data {
       integration_range       = "10.10.12.0/22"
       integration_gateway_ip  = "10.10.12.1"
       integration_pool        = { start = "10.10.12.2", end = "10.10.15.253" }
+      ops_lb_ip               = "10.10.15.253"
       gateway_ip              = "198.51.100.1"
       kubernetes_version      = "1.35"
       postgres_host           = "pg"
@@ -106,6 +107,11 @@ run "demo_project" {
   assert {
     condition     = jsondecode(ovh_okms_secret.network.version.data)["integration-subnet-cidr"] == "10.10.12.0/22" && jsondecode(ovh_okms_secret.network.version.data)["data-subnet-cidr"] == "10.10.0.0/20"
     error_message = "integration/network must hold the demo range and the subnet of dev."
+  }
+
+  assert {
+    condition     = jsondecode(ovh_okms_secret.network.version.data)["ops-lb-ip"] == "10.10.15.253"
+    error_message = "integration/network must hold the VIP of the ops load balancer."
   }
 }
 

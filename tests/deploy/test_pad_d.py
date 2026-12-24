@@ -184,6 +184,14 @@ def test_padd_network_secret_has_postgres_port(env: str) -> None:
     assert '"postgres-port"' in block
 
 
+@pytest.mark.parametrize("env", ENVS)
+def test_padd_network_secret_ops_lb_ip(env: str) -> None:
+    """Only dev has the ops load balancer, so only its integration/network holds ops-lb-ip."""
+    block = hcl_block(root_text(env, "main.tf"), 'resource "ovh_okms_secret" "network"')
+    values = re.findall(r'"ops-lb-ip"\s*=\s*(\S+)', block)
+    assert values == (["local.padc.ops_lb_ip"] if env == "dev" else [])
+
+
 @pytest.mark.parametrize("env", ["stage", "prod"])
 def test_postgres_allows_integration_subnet(env: str) -> None:
     """The pad C variable that lets the integration subnet reach Postgres defaults to true."""

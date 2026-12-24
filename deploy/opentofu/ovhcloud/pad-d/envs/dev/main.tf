@@ -115,6 +115,7 @@ module "flux" {
 }
 
 # The integration leaf reads both CIDRs through External Secrets, as Flux variables of the network Kustomization.
+# ops-lb-ip is the address to which the monitoring agent of the integration cluster writes its metrics.
 resource "ovh_okms_secret" "network" {
   okms_id = var.integration_okms_id
   path    = "integration/network"
@@ -123,6 +124,7 @@ resource "ovh_okms_secret" "network" {
       "data-subnet-cidr"        = local.padc.subnet_cidr
       "integration-subnet-cidr" = local.padc.integration_range
       "postgres-port"           = tostring(local.padc.postgres_port)
+      "ops-lb-ip"               = local.padc.ops_lb_ip
     })
   }
 }

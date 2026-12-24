@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check the operator monitoring in deploy/gitops: the shared base and the component of the dev leaf."""
+"""Check the operator monitoring in deploy/gitops: the shared base, the dev component and the integration-dev leaf."""
 
 import base64
+import ipaddress
 import subprocess
 from functools import cache
 from pathlib import Path
@@ -13,6 +14,9 @@ from tests.deploy.test_compose import COMPOSE_FILE
 from tests.deploy.test_gitops import (
     GITOPS,
     PRIVATE_CLASS,
+    SUBSTITUTION,
+    built_documents,
+    flux_substitute,
     kustomize_build,
     render_private_traefik,
     render_release,
@@ -23,6 +27,8 @@ MONITORING_BASE = GITOPS / "monitoring/base"
 WORKLOADS = [("Deployment", "monitoring-agent"), ("DaemonSet", "node-exporter")]
 DEV_APPS = GITOPS / "clusters/ovhcloud/dev/apps"
 DEV_COMPONENT = DEV_APPS / "monitoring"
+INTEGRATION_LEAF = GITOPS / "clusters/ovhcloud/integration-dev"
+INTEGRATION_MONITORING = INTEGRATION_LEAF / "monitoring"
 
 
 def write_kustomization(folder: Path, content: Manifest) -> None:
@@ -75,7 +81,7 @@ def config_sources(spec: Manifest) -> dict[str, str]:
     [mount] = [m for m in container["volumeMounts"] if m["mountPath"] == "/etc/prometheus"]
     assert mount["readOnly"] is True
     [volume] = [v for v in spec["volumes"] if v["name"] == mount["name"]]
-    maps = [s["configMap"] for s in volume["projected"]["sources"]]
+    maps = [s["configMap"] for s in volume["projected"]["sources"] if "configMap" in s]
     return {item["path"]: m["name"] for m in maps for item in m["items"]}
 
 
@@ -255,6 +261,19 @@ def render_template(template: str, properties: dict[str, str], folder: Path) -> 
     return yaml.safe_load(result.stdout)
 
 
+def assert_dhi_login(template: Manifest, folder: Path) -> None:
+    """Check that a target template gives a login for dhi.io only, also when both values hold JSON characters."""
+    assert (template["engineVersion"], template["type"]) == ("v2", "kubernetes.io/dockerconfigjson")
+    [(key, text)] = template["data"].items()
+    assert key == ".dockerconfigjson"
+    user, token = 'example"user', 'example"to\\ken'
+    chart = folder / "chart"
+    chart.mkdir()
+    config = render_template(text, {"username": user, "token": token}, chart)
+    auth = base64.b64encode(f"{user}:{token}".encode()).decode()
+    assert config == {"auths": {"dhi.io": {"username": user, "password": token, "auth": auth}}}
+
+
 def test_dev_component_is_not_listed_yet() -> None:
     """The dev leaf does not list the component until dev runs a chart with the monitoring parts."""
     leaf = yaml.safe_load((DEV_APPS / "kustomization.yaml").read_text())
@@ -400,16 +419,7 @@ def test_dev_write_secret_is_basic_auth(tmp_path: Path) -> None:
 def test_dev_pull_secret_is_only_for_dhi(namespace: str, tmp_path: Path) -> None:
     """The kubelet gets a login for dhi.io and for no other registry."""
     template = external_secret(dev_overlay(tmp_path), namespace, "dhi-pull")["target"]["template"]
-    assert (template["engineVersion"], template["type"]) == ("v2", "kubernetes.io/dockerconfigjson")
-    [(key, text)] = template["data"].items()
-    assert key == ".dockerconfigjson"
-    chart = tmp_path / "chart"
-    chart.mkdir()
-    config = render_template(text, {"username": "example-user", "token": "example-token"}, chart)
-    auth = base64.b64encode(b"example-user:example-token").decode()
-    assert config == {
-        "auths": {"dhi.io": {"username": "example-user", "password": "example-token", "auth": auth}},
-    }
+    assert_dhi_login(template, tmp_path)
 
 
 def test_dev_agent_writes_in_cluster(tmp_path: Path) -> None:
@@ -421,3 +431,117 @@ def test_dev_agent_writes_in_cluster(tmp_path: Path) -> None:
     assert [w["url"] for w in config["remote_write"]] == ["http://monitoring-prometheus.srdp.svc:9090/api/v1/write"]
     sources = config_sources(find(docs, "Deployment", "monitoring-agent")["spec"]["template"]["spec"])
     assert sources["prometheus.yml"].startswith("monitoring-agent-config-")
+
+
+def integration_egress() -> list[Manifest]:
+    """Return the egress rules of the agent on integration-dev."""
+    policy = find(built_documents(INTEGRATION_MONITORING), "CiliumNetworkPolicy", "monitoring-agent")
+    return policy["spec"]["egress"]
+
+
+def test_integration_agent_writes_through_ops_lb() -> None:
+    """The agent pushes over TLS with basic auth, and hostAliases points the host at the load balancer."""
+    docs = built_documents(INTEGRATION_MONITORING)
+    config = agent_config(docs)
+    assert config["global"]["external_labels"] == {"cluster": "integration-dev"}
+    assert config["scrape_config_files"] == ["/etc/prometheus/scrape.d/*.yml"]
+    [write] = config["remote_write"]
+    assert write["url"] == "https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write"
+    assert write["basic_auth"] == {"username": "integration", "password_file": "/etc/prometheus/write/password"}
+    assert "tls_config" not in write
+    spec = find(docs, "Deployment", "monitoring-agent")["spec"]["template"]["spec"]
+    assert spec["hostAliases"] == [{"ip": "${OPS_LB_IP}", "hostnames": ["metrics.ops.dev.hhs.demo-platform.eu"]}]
+
+
+def test_integration_agent_mounts_password() -> None:
+    """The write password joins the config volume, next to both ConfigMaps of the agent."""
+    spec = find(built_documents(INTEGRATION_MONITORING), "Deployment", "monitoring-agent")["spec"]["template"]["spec"]
+    assert set(config_sources(spec)) == {"prometheus.yml", "scrape.d/cluster.yml"}
+    [config] = [v for v in spec["volumes"] if v["name"] == "config"]
+    secrets = [s["secret"] for s in config["projected"]["sources"] if "secret" in s]
+    assert secrets == [{"name": "monitoring-write", "items": [{"key": "password", "path": "write/password"}]}]
+
+
+def test_integration_monitoring_secrets(tmp_path: Path) -> None:
+    """Both credentials come from the integration domain, and no document is a Secret."""
+    docs = built_documents(INTEGRATION_MONITORING)
+    expected = {
+        "dhi-pull": {
+            ("username", "integration/dhi-pull", "username"),
+            ("token", "integration/dhi-pull", "token"),
+        },
+        "monitoring-write": {("password", "integration/monitoring-write", "password")},
+    }
+    assert {d["metadata"]["name"] for d in docs if d["kind"] == "ExternalSecret"} == set(expected)
+    for name, pairs in expected.items():
+        spec = external_secret(docs, "monitoring", name)
+        assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
+        assert spec["target"]["name"] == name
+        assert {(i["secretKey"], i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in spec["data"]} == pairs
+    assert not [d for d in docs if d["kind"] == "Secret"]
+    assert_dhi_login(external_secret(docs, "monitoring", "dhi-pull")["target"]["template"], tmp_path)
+
+
+def test_integration_monitoring_one_variable() -> None:
+    """Flux substitutes only OPS_LB_IP, so it empties no other text of the leaf."""
+    text = kustomize_build(INTEGRATION_MONITORING)
+    assert {m.group(0) for m in SUBSTITUTION.finditer(text)} == {"${OPS_LB_IP}"}
+    assert text.count("${") == text.count("${OPS_LB_IP}")
+
+
+def test_integration_monitoring_fails_closed() -> None:
+    """An empty OPS_LB_IP gives the invalid CIDR /32 and a host alias without an address."""
+    assert [c for rule in integration_egress() for c in rule.get("toCIDR", [])] == ["${OPS_LB_IP}/32"]
+    docs = list(yaml.safe_load_all(flux_substitute(kustomize_build(INTEGRATION_MONITORING), {})))
+    policy = find(docs, "CiliumNetworkPolicy", "monitoring-agent")
+    [cidr] = [c for rule in policy["spec"]["egress"] for c in rule.get("toCIDR", [])]
+    with pytest.raises(ValueError, match="does not appear to be an IPv4 or IPv6 network"):
+        ipaddress.ip_network(cidr)
+    [alias] = find(docs, "Deployment", "monitoring-agent")["spec"]["template"]["spec"]["hostAliases"]
+    assert alias["ip"] is None
+
+
+def test_integration_agent_egress() -> None:
+    """The agent reaches DNS, the nodes, the API server, two namespaces and the load balancer, nothing else."""
+    namespace = "k8s:io.kubernetes.pod.namespace"
+
+    def ports(number: int, *protocols: str) -> list[Manifest]:
+        return [{"ports": [{"port": str(number), "protocol": p} for p in protocols]}]
+
+    # The ports of the API server behind its Service and of the pods in integration are not fixed here.
+    assert integration_egress() == [
+        {"toEndpoints": [{"matchLabels": {namespace: "kube-system"}}], "toPorts": ports(53, "UDP", "TCP")},
+        {"toEntities": ["kube-apiserver"]},
+        {"toEntities": ["host", "remote-node"], "toPorts": ports(10250, "TCP")},
+        {
+            "toEndpoints": [{"matchLabels": {namespace: "monitoring", "app": "node-exporter"}}],
+            "toPorts": ports(9100, "TCP"),
+        },
+        {"toEndpoints": [{"matchLabels": {namespace: "integration"}}]},
+        {"toCIDR": ["${OPS_LB_IP}/32"], "toPorts": ports(443, "TCP")},
+    ]
+
+
+def test_integration_monitoring_denies_egress() -> None:
+    """Every pod in monitoring starts without egress, and only the agent gets a policy that opens some."""
+    docs = built_documents(INTEGRATION_MONITORING)
+    deny = find(docs, "NetworkPolicy", "default-deny-egress")
+    assert deny["metadata"]["namespace"] == "monitoring"
+    assert deny["spec"] == {"podSelector": {}, "policyTypes": ["Egress"]}
+    assert [d["metadata"]["name"] for d in docs if d["kind"] == "NetworkPolicy"] == ["default-deny-egress"]
+    [allow] = [d for d in docs if d["kind"] == "CiliumNetworkPolicy"]
+    assert allow["metadata"]["namespace"] == "monitoring"
+    assert set(allow["spec"]) == {"endpointSelector", "egress"}
+    selector = allow["spec"]["endpointSelector"]
+    picked = [
+        d["metadata"]["name"]
+        for d in docs
+        if d["kind"] in {"Deployment", "DaemonSet"} and selects(selector, d["spec"]["template"]["metadata"]["labels"])
+    ]
+    assert picked == ["monitoring-agent"]
+
+
+def test_integration_leaf_without_monitoring() -> None:
+    """The build of the whole leaf leaves monitoring out, because its own Flux Kustomization substitutes OPS_LB_IP."""
+    leaf = yaml.safe_load((INTEGRATION_LEAF / "kustomization.yaml").read_text())
+    assert leaf["resources"] == ["infra", "config", "network", "apps"]
