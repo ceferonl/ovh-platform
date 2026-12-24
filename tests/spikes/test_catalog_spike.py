@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 
 import dagster as dg
+import httpx
 import pytest
 import yaml
 from pydantic import SecretStr
@@ -320,8 +321,6 @@ def test_recorder_logs_redacted_result(caplog: pytest.LogCaptureFixture) -> None
 
 def test_browser_login_sequence() -> None:
     """The login follows redirects to login.invalid, makes a session, finishes the request and follows the callback."""
-    import httpx
-
     zitadel = load("zitadel")
     seen: list[str] = []
 
@@ -360,8 +359,6 @@ def test_browser_login_sequence() -> None:
 
 def test_browser_login_error_hides_secrets() -> None:
     """A failed session call raises without the password or the token in the message."""
-    import httpx
-
     zitadel = load("zitadel")
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -374,3 +371,19 @@ def test_browser_login_error_hides_secrets() -> None:
         zitadel.browser_login(client, "http://openmetadata:8585/start", user, SecretStr("pat-secret"))
     assert "pw-secret" not in str(error.value)
     assert "pat-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ('{"access_token": "eyJabc.def.ghi", "x": 1}', "eyJabc.def.ghi"),
+        ("id_token=eyJid.tok.en&state=1", "eyJid.tok.en"),
+        ("refresh_token=r3fresh", "r3fresh"),
+        ('{"sessionToken": "sess-tok"}', "sess-tok"),
+        ('{"clientSecret": "cl1ent-s3cret"}', "cl1ent-s3cret"),
+        ("password=hunter2", "hunter2"),
+    ],
+)
+def test_redact_removes_token_key_forms(text: str, secret: str) -> None:
+    """Prefixed keys, camelCase keys, key=value and JSON forms lose their value."""
+    assert secret not in load("results").redact(text)

@@ -14,7 +14,7 @@ Status = Literal["werkt", "werkt met omweg", "faalt", "info"]
 
 DETAIL_LENGTH = 400
 BEARER = re.compile(r"(?i)\bBearer\s+[\w.~+/=-]+")
-SECRET_PAIR = re.compile(r"(?i)\b(client_secret|password|token|secret)(\"?\s*[=:]\s*\"?)[^\s\"&,;}]+")
+SECRET_PAIR = re.compile(r"(?i)([\w-]*(?:token|secret|password))(\"?\s*[=:]\s*\"?)[^\s\"&,;}]+")
 
 
 class Result(BaseModel):

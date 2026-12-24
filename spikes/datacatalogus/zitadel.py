@@ -166,7 +166,7 @@ def follow_redirects(client: httpx.Client, url: str) -> httpx.Response:
 def browser_login(client: httpx.Client, start_url: str, user: Credentials, login_token: SecretStr) -> httpx.Response:
     """Sign in through the OIDC code flow without a browser.
 
-    The client keeps the cookies. Zitadel redirects to the login page, which does not exist.
+    The client keeps the cookies. Zitadel redirects to a login page URL that the function never requests.
     The function makes the session with the login client token and finishes the auth request itself.
 
     Args:
