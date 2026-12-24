@@ -145,6 +145,8 @@ Draai haar alleen tegen deze testomgeving.
 
 ## Omgeving afbreken
 
+Maak eerst de demo-video, zoals de sectie "Demo-video van de run" in `docs/demo/testset-cloudrun.md` beschrijft.
+
 `just scaleway-down` zet de ACL van de Kubernetes-API eerst op het huidige publieke IP.
 Het recept werkt dus ook vanaf een ander IP dan `just scaleway-up`.
 Zonder antwoord van `api.ipify.org` blijft de ACL zoals hij is.
