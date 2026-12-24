@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Set up the OEAPI in Gravitee APIM for pad D of the platform.
 
-The one-shot Compose service gravitee-setup runs this script with the
-standard library only. It sets up the OEAPI in every version of
+The one-shot Compose service gravitee-setup and the image
+``gravitee-setup`` run this script with the standard library only. It sets up the OEAPI in every version of
 ``VERSIONS``, each with its own context path, plan, documentation page and
 subscription. Each run is idempotent: it creates what is missing and
 updates the plan, the documentation page, the deployment and the portal
@@ -44,6 +44,7 @@ class Settings(NamedTuple):
     admin_password: str
     spec_url: str
     domain: str
+    upstream: str
 
 
 class Retirement(NamedTuple):
@@ -137,8 +138,8 @@ def version_spec(spec: Json, version: ApiVersion, domain: str) -> Json:
     return result
 
 
-def api_definition(version: ApiVersion) -> Json:
-    """Return the v4 proxy API of one version that sends its context path to the router."""
+def api_definition(version: ApiVersion, upstream: str) -> Json:
+    """Return the v4 proxy API of one version that sends its context path to the router at ``upstream``."""
     return {
         "name": version.name,
         "apiVersion": version.api_version,
@@ -152,7 +153,7 @@ def api_definition(version: ApiVersion) -> Json:
             {
                 "name": "default",
                 "type": "http-proxy",
-                "endpoints": [{"name": "router", "type": "http-proxy", "configuration": {"target": UPSTREAM}}],
+                "endpoints": [{"name": "router", "type": "http-proxy", "configuration": {"target": upstream}}],
             }
         ],
     }
@@ -347,12 +348,12 @@ def _data(answer: Json) -> list[Json]:
     return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
 
 
-def ensure_api(client: Gravitee, version: ApiVersion) -> str:
+def ensure_api(client: Gravitee, version: ApiVersion, upstream: str) -> str:
     """Return the ID of the API of this version, created when it is missing."""
     found = find_by_name(_data(client.call("GET", f"{MGMT_V2}/apis?perPage={PAGE_SIZE}")), version.name)
     if found is not None:
         return str(found["id"])
-    created = client.call("POST", f"{MGMT_V2}/apis", api_definition(version))
+    created = client.call("POST", f"{MGMT_V2}/apis", api_definition(version, upstream))
     logger.info("Created the API %s.", version.name)
     return str(created["id"])
 
@@ -444,7 +445,7 @@ def configure_portal(client: Gravitee, domain: str) -> None:
 
 
 def fetch_spec(url: str) -> Json:
-    """Fetch the OpenAPI document of the router."""
+    """Fetch the OpenAPI document of the router from an HTTP or file URL."""
     with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_SECONDS) as response:  # noqa: S310
         return json.loads(response.read().decode())
 
@@ -456,7 +457,7 @@ def run(settings: Settings) -> None:
     router_spec = retry(lambda: fetch_spec(settings.spec_url), "The OEAPI router")
     jwks_url = f"https://auth.{settings.domain}/oauth/v2/keys"
     for version in VERSIONS:
-        api_id = ensure_api(client, version)
+        api_id = ensure_api(client, version, settings.upstream)
         plan_id = ensure_plan(client, api_id, jwt_plan(jwks_url, version.retirement))
         ensure_page(
             client, api_id, swagger_page(version_spec(router_spec, version, settings.domain), version.page_name)
@@ -471,11 +472,13 @@ def run(settings: Settings) -> None:
 def main() -> int:
     """Read the settings from the environment and run the setup."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    upstream = os.environ.get("GRAVITEE_UPSTREAM", UPSTREAM)
     settings = Settings(
         management_url=os.environ.get("GRAVITEE_MANAGEMENT_URL", "http://gravitee-management-api:8083"),
         admin_password=os.environ["GRAVITEE_ADMIN_PASSWORD"],
-        spec_url=os.environ.get("OEAPI_SPEC_URL", f"{UPSTREAM}/openapi.json"),
+        spec_url=os.environ.get("OEAPI_SPEC_URL", f"{upstream}/openapi.json"),
         domain=os.environ["SRDP_DOMAIN"],
+        upstream=upstream,
     )
     try:
         run(settings)
