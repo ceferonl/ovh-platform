@@ -13,10 +13,10 @@ from ps_source import SecretValues
 KINDS = frozenset({"naam", "reden", "bsn", "persnr", "salaris"})
 _BSN_DIGITS = 9
 _CENTS = "37"
+_PSEUDONYM = re.compile(r"(?:bsn|persnr|verzuim)_[0-9a-f]{32}(?![0-9a-f])")
 # Full pseudonyms, audit log hashes and UUIDs hold digit runs by chance.
 _NOISE = re.compile(
-    r"(?:bsn|persnr|verzuim)_[0-9a-f]{32}(?![0-9a-f])"
-    r"|hmac-sha256:[0-9a-f]+"
+    _PSEUDONYM.pattern + r"|hmac-sha256:[0-9a-f]+"
     r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
 # A whole digit run that is no part of a decimal number.
@@ -76,6 +76,11 @@ def find_values(text: str, secrets: SecretValues) -> dict[str, int]:
         "salaris": len(amounts & secrets.salaries),
     }
     return {kind: count for kind, count in counts.items() if count}
+
+
+def holds_pseudonym(text: str) -> bool:
+    """Return whether ``text`` holds a full pseudonym."""
+    return _PSEUDONYM.search(text) is not None
 
 
 def count_real_dates(

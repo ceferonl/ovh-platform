@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check what the vault with the HMAC key does when the customer closes or revokes the unseal key."""
 
+import base64
 import logging
 import time
 from collections.abc import Callable, Iterator
@@ -14,7 +15,7 @@ from ps_load import RunLoader, treatment_of
 from ps_results import record
 from ps_settings import SpikeSettings
 from ps_treatment import ColumnRule, HmacBatch, HmacError, TreatmentError
-from ps_vault import call, vault_client, wait_until_open
+from ps_vault import SEAL_KEY, Reply, call, vault_client, wait_until_open
 from pydantic import BaseModel, ConfigDict
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,8 @@ _RUN = "storing"
 _KEY_PATH = f"transit/keys/{KEY_NAME}"
 _CLOSED_SECONDS = 15
 _POLL_SECONDS = 0.5
-_CLOSED_STATES = {"sealed", "unreachable"}
+_UNREACHABLE = "unreachable"
+_CLOSED_STATES = {"sealed", _UNREACHABLE}
 
 
 class Loader(Protocol):
@@ -80,15 +82,18 @@ def load_with_closed_vault(loader: Loader, read: ReadPages, treat: TreatPage) ->
     return record(_PHASE, "klant-uit", "ok" if passed else "fails", detail)
 
 
-def stays_closed(http: httpx.Client, hmac: HmacBatch) -> bool:
-    """Check that the vault gives no HMAC for ``_CLOSED_SECONDS`` after the customer revoked the token.
+def stays_closed(http: httpx.Client, hmac: HmacBatch, customer: httpx.Client, seal_token: str) -> bool:
+    """Check that the vault gives no HMAC for ``_CLOSED_SECONDS``, because the customer revoked the token.
 
     Args:
         http: Client of ``kluis``.
         hmac: Computes HMACs with ``kluis``.
+        customer: Client of ``klantkluis``.
+        seal_token: The revoked token that unseals ``kluis``.
 
     Returns:
-        False if an HMAC works, or if the vault is open.
+        False if an HMAC works or ``kluis`` is open. Also False if the revoke is not the cause:
+        ``klantkluis`` is not open, or it does not refuse the token.
     """
     states: set[str] = set()
     worked = False
@@ -97,8 +102,16 @@ def stays_closed(http: httpx.Client, hmac: HmacBatch) -> bool:
         worked |= _hmac_works(hmac)
         states.add(_state(http))
         time.sleep(_POLL_SECONDS)
-    passed = not worked and states <= _CLOSED_STATES
-    detail = {"hmac_works": worked, "states": sorted(states), "seconds": _CLOSED_SECONDS}
+    health, encrypt = _health(customer), _seal_encrypt(customer, seal_token)
+    revoked = (health, encrypt) == (HTTPStatus.OK, HTTPStatus.FORBIDDEN)
+    passed = not worked and states <= _CLOSED_STATES and revoked
+    detail = {
+        "hmac_works": worked,
+        "states": sorted(states),
+        "seconds": _CLOSED_SECONDS,
+        "klantkluis": health,
+        "seal_encrypt": encrypt,
+    }
     return record(_PHASE, "na-intrekken", "ok" if passed else "fails", detail)
 
 
@@ -143,18 +156,23 @@ def _measure_export(settings: SpikeSettings, case: str) -> bool:
 
 
 def _check_revoke(settings: SpikeSettings, case: str) -> bool:
-    """Revoke the unseal token of the running vault, and measure whether it still gives an HMAC."""
+    """Revoke the working unseal token of the running vault, and measure whether it still gives an HMAC."""
+    customer = vault_client("klantkluis")
+    before = _seal_encrypt(customer, settings.required("seal_token"))
     payload = {"accessor": settings.required("seal_accessor")}
     path = "auth/token/revoke-accessor"
-    status = call(vault_client("klantkluis"), "POST", path, settings.required("klant_token"), payload).status
+    status = call(customer, "POST", path, settings.required("klant_token"), payload).status
     works = _hmac_works(_pipeline_hmac(settings, vault_client("kluis")))
     record(_PHASE, "hmac-na-intrekken", "measured", {"hmac_works": works})
-    return record(_PHASE, case, "ok" if status == HTTPStatus.NO_CONTENT else "fails", {"status": status})
+    passed = (before, status) == (HTTPStatus.OK, HTTPStatus.NO_CONTENT)
+    return record(_PHASE, case, "ok" if passed else "fails", {"seal_encrypt_before": before, "revoke": status})
 
 
 def _check_stays_closed(settings: SpikeSettings, _case: str) -> bool:
     http = vault_client("kluis")
-    return stays_closed(http, _pipeline_hmac(settings, http))
+    return stays_closed(
+        http, _pipeline_hmac(settings, http), vault_client("klantkluis"), settings.required("seal_token")
+    )
 
 
 CASES: dict[str, Callable[[SpikeSettings, str], bool]] = {
@@ -191,13 +209,29 @@ def _hmac_works(hmac: HmacBatch) -> bool:
     return True
 
 
+def _status(send: Callable[[], Reply]) -> int | str:
+    """Return the status of a call, or ``unreachable`` if no reply arrives."""
+    try:
+        return send().status
+    except httpx.TransportError:
+        return _UNREACHABLE
+
+
+def _health(http: httpx.Client) -> int | str:
+    return _status(lambda: call(http, "GET", "sys/health", None))
+
+
+def _seal_encrypt(customer: httpx.Client, seal_token: str) -> int | str:
+    """Let the seal token encrypt a test value, as ``kluis`` does when it unseals."""
+    payload = {"plaintext": base64.b64encode(b"test").decode()}
+    return _status(lambda: call(customer, "POST", f"transit/encrypt/{SEAL_KEY}", seal_token, payload))
+
+
 def _state(http: httpx.Client) -> str:
     """Return ``open``, ``sealed``, ``unreachable`` or the unexpected status of the vault."""
-    try:
-        status = call(http, "GET", "sys/health", None).status
-    except httpx.TransportError:
-        return "unreachable"
-    return {HTTPStatus.OK: "open", HTTPStatus.SERVICE_UNAVAILABLE: "sealed"}.get(status, f"HTTP {status}")
+    status = _health(http)
+    names = {HTTPStatus.OK: "open", HTTPStatus.SERVICE_UNAVAILABLE: "sealed", _UNREACHABLE: _UNREACHABLE}
+    return names.get(status, f"HTTP {status}")
 
 
 def _exportable(http: httpx.Client, token: str) -> bool:

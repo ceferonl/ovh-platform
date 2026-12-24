@@ -116,6 +116,12 @@ def workdir_content(root: Path) -> Content:
     return "\n".join([*texts, *map(frame_text, frames)]), absence_rows(frames)
 
 
+def logs_content(*paths: Path) -> Content:
+    """Return the text of the log files, or no text if one of them is empty."""
+    texts = [path.read_text(errors="replace") for path in paths]
+    return "\n".join(texts) if all(text.strip() for text in texts) else "", ()
+
+
 def api_content(app: FastAPI) -> Content:
     """Read all pages of the API.
 
@@ -154,8 +160,8 @@ class PlaceReader:
             "catalogus": partial(self._catalog_content, run),
             "dlt-werkmap": partial(workdir_content, run_paths(run).workdir),
             "dlt-toestand": lambda: ("\n".join(self.dlt_states(run)), ()),
-            "runner-log": lambda: (_log_text(LOG_DIR / f"{run}.log"), ()),
-            "openbao-log": lambda: ("\n".join(map(_log_text, (OPENBAO_LOG, AUDIT_LOG))), ()),
+            "runner-log": partial(logs_content, LOG_DIR / f"{run}.log"),
+            "openbao-log": partial(logs_content, OPENBAO_LOG, AUDIT_LOG),
         }
         return [read_place(name, read) for name, read in readers.items()]
 
@@ -173,8 +179,9 @@ class PlaceReader:
             }
 
     def dlt_states(self, run: str) -> list[str]:
-        """Return the unpacked states that dlt keeps in bronze."""
-        return [decode_state(state) for state in self.tables(run, BRONZE_DATASET)["_dlt_pipeline_state"]["state"]]
+        """Return the unpacked states that dlt keeps in bronze, the newest one last."""
+        states = self.tables(run, BRONZE_DATASET)["_dlt_pipeline_state"].sort("version")
+        return [decode_state(state) for state in states["state"]]
 
     def _layer_content(self, run: str, layer: str) -> Content:
         frames = self.tables(run, layer).values()
@@ -190,10 +197,6 @@ class PlaceReader:
             return api_content(create_app(OdsReader(pool, BoundedSemaphore(POOL_SIZE))))
         finally:
             pool().closeall()
-
-
-def _log_text(path: Path) -> str:
-    return path.read_text(errors="replace")
 
 
 async def _api_bodies(app: FastAPI) -> dict[str, list[str]]:

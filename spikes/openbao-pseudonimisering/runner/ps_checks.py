@@ -15,12 +15,12 @@ from ps_chain import Tables
 from ps_load import UNTREATED_RUN
 from ps_places import AUDIT_LOG, LAKE_LAYERS, AbsenceRow, Place, PlaceReader, absence_rows
 from ps_results import record
-from ps_scan import KINDS, count_real_dates, find_values, plant
+from ps_scan import KINDS, count_real_dates, find_values, holds_pseudonym, plant
 from ps_settings import SpikeSettings
 from ps_source import SecretValues, build_changes, build_source, secret_values
 from ps_treatment import ColumnRule, HmacBatch, normalise, pseudonym
 from ps_vault import call, token_policies, vault_client
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
 from etl.gold import GOLD_SCHEMA, current_rows
 from etl.rules import is_active
@@ -36,7 +36,7 @@ _NO_UNIT = "none"
 
 
 class AuditSummary(NamedTuple):
-    """The number of HMAC requests, and the number of times that an input is not hashed."""
+    """The number of HMAC requests, and the number of times that the log does not show a hashed input."""
 
     calls: int
     readable_inputs: int
@@ -81,7 +81,8 @@ def judge_place(place: Place, run: str, secrets: SecretValues) -> tuple[bool, st
     """Judge whether a place holds the source values that it must or must not hold.
 
     A place without expected kinds must be clean in every run. A clean place only passes
-    if the scan finds all kinds in a copy of the text with planted values.
+    if the scan finds all kinds in a copy of the text with planted values. A place with
+    expected kinds must also hold a full pseudonym in a run with pseudonyms.
 
     Args:
         place: The place to judge.
@@ -98,7 +99,11 @@ def judge_place(place: Place, run: str, secrets: SecretValues) -> tuple[bool, st
         missing = sorted(place.expect_in_bron - found.keys())
         return not missing, f"found {_counts(found)}; missing {', '.join(missing) or 'nothing'}"
     control = find_values(plant(place.text, secrets), secrets).keys() == KINDS
-    return not found and control, f"found {_counts(found)}; planted values {'found' if control else 'missed'}"
+    detail = f"found {_counts(found)}; planted values {'found' if control else 'missed'}"
+    if not place.expect_in_bron:
+        return not found and control, detail
+    treated = holds_pseudonym(place.text)
+    return not found and control and treated, f"{detail}; pseudonyms {'found' if treated else 'missed'}"
 
 
 def judge_dates(place: Place, run: str, real: Mapping[str, tuple[date, date | None]]) -> tuple[bool, str]:
@@ -106,7 +111,7 @@ def judge_dates(place: Place, run: str, real: Mapping[str, tuple[date, date | No
 
     Args:
         place: A place with ``absences``.
-        run: ``UNTREATED_RUN``, which must hold real dates, or a run that may hold none.
+        run: ``UNTREATED_RUN``, where every row must hold a real date, or a run that may hold none.
         real: The dates of the source rows, by the absence key of this run.
 
     Returns:
@@ -119,11 +124,13 @@ def judge_dates(place: Place, run: str, real: Mapping[str, tuple[date, date | No
     if not rows or unlinked or undated:
         return False, f"{len(rows)} rows, {unlinked} without a source row, {undated} without plain dates"
     count = count_real_dates(rows, real)
-    return (count > 0) is (run == UNTREATED_RUN), f"{count} of {len(rows)} rows hold a source date"
+    return count == (len(rows) if run == UNTREATED_RUN else 0), f"{count} of {len(rows)} rows hold a source date"
 
 
 def audit_summary(lines: Iterable[str]) -> AuditSummary:
     """Count the HMAC requests in the audit log, and the inputs that are readable.
+
+    A request without any input counts as one readable input, because it does not show that the input is hashed.
 
     Raises:
         pydantic.ValidationError: If a line is not an audit entry.
@@ -134,9 +141,9 @@ def audit_summary(lines: Iterable[str]) -> AuditSummary:
         if entry.request.path != _HMAC_PATH:
             continue
         calls += entry.type == "request"
-        for data in (entry.request.data, entry.request.original_data):
-            items = data.batch_input if data else []
-            readable += sum(not item.input.startswith(_AUDIT_HASH) for item in items)
+        copies = [data.batch_input for data in (entry.request.data, entry.request.original_data) if data]
+        for items in copies or [[]]:
+            readable += sum(not item.input.startswith(_AUDIT_HASH) for item in items) if items else 1
     return AuditSummary(calls, readable)
 
 
@@ -147,8 +154,8 @@ def pseudonyms(domain: str, values: Sequence[str], hmac: HmacBatch) -> dict[str,
 
 
 def record_equal(name: str, bron: Mapping[str, object], pseudo: Mapping[str, object]) -> bool:
-    """Record whether both runs have the same numbers. Two empty sides fail."""
-    outcome = "ok" if bron and bron == pseudo else "fails"
+    """Record whether both runs have the same numbers. No numbers, or only zeros, fail."""
+    outcome = "ok" if any(bron.values()) and bron == pseudo else "fails"
     return record(_PHASE, name, outcome, {UNTREATED_RUN: bron, TREATED_RUN: pseudo})
 
 
@@ -265,6 +272,17 @@ def check_rights(http: httpx.Client, pipeline_token: str, admin_token: str) -> b
     return record(_PHASE, "pipeline-rights", "ok" if found == wanted else "fails", found)
 
 
+def check_audit(path: Path) -> bool:
+    """Check that the audit log holds HMAC requests, and no readable input. An unknown format fails."""
+    try:
+        with path.open() as lines:
+            summary = audit_summary(lines)
+    except (OSError, ValidationError) as err:
+        return record(_PHASE, "audit-log", "fails", {"error": type(err).__name__})
+    passed = summary.calls > 0 and summary.readable_inputs == 0
+    return record(_PHASE, "audit-log", "ok" if passed else "fails", summary._asdict())
+
+
 def scan_logs(log_dir: Path, audit_log: Path, secrets: SecretValues) -> bool:
     """Search every log file for source values.
 
@@ -297,10 +315,11 @@ def check_runs(settings: SpikeSettings) -> bool:
     hmac = BaoHmac(http, settings.required("pipeline_token"))
     reader = PlaceReader(settings)
     outcomes = [
+        # First, because the next checks also compute HMACs, and those say nothing about the loads.
+        check_audit(AUDIT_LOG),
         _check_places(reader, hmac),
         _check_chain(reader, hmac),
         check_rights(http, settings.required("pipeline_token"), settings.required("kluis_token")),
-        _check_audit(AUDIT_LOG),
         record(_PHASE, "dlt-state-keys", "measured", incremental_keys(reader.dlt_states(TREATED_RUN)[-1])),
         _measure_seal_token(settings),
     ]
@@ -350,13 +369,6 @@ def _check_chain(reader: PlaceReader, hmac: HmacBatch) -> bool:
     differences = salary_differences(*(tables["hr_contract"] for tables in gold))
     record(_PHASE, "salary-difference-percent", "measured", differences)
     return passed
-
-
-def _check_audit(path: Path) -> bool:
-    with path.open() as lines:
-        summary = audit_summary(lines)
-    passed = summary.calls > 0 and summary.readable_inputs == 0
-    return record(_PHASE, "audit-log", "ok" if passed else "fails", summary._asdict())
 
 
 def _measure_seal_token(settings: SpikeSettings) -> bool:
