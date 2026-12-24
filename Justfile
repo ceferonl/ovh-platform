@@ -2895,3 +2895,138 @@ _azure-postgres-args host port:
 		exit 1
 	fi
 	printf '%s\n' "--set 'global.postgresqlHost=$host' --set 'global.postgresqlPort=$port' --set 'zitadel.zitadel.configmapConfig.Database.Postgres.Host=$host' --set 'zitadel.zitadel.configmapConfig.Database.Postgres.Port=$port' --set 'dagster.postgresql.postgresqlHost=$host' --set 'dagster.postgresql.service.port=$port'"
+
+# Values files of the Azure testrun in load order, relative to the chart.
+azure_layers := "values.yaml values-prod.example.yaml values-hhs.yaml values-padc.yaml values-azure-hhs.yaml"
+# Chart version of External Secrets Operator, the same pin as deploy/gitops/platform/base/helmrelease.yaml.
+azure_eso_version := "2.15.0"
+# Runs a recipe of this Justfile from an Azure recipe.
+_azure_just := quote(just_executable()) + " --justfile " + quote(justfile())
+
+# Shell prelude of the Azure recipes: umask 077, the paths in ~/.config/srdp-hhs, and exit 2 when a setting is missing.
+_azure_prelude := '''
+set -euo pipefail
+umask 077
+cfg="$HOME/.config/srdp-hhs"
+settings="$cfg/azure.secrets"
+dns_settings="$cfg/azure-dns.secrets"
+kubeconfig_file="$cfg/kubeconfig-azure.yaml"
+# require <file> <name>... exits 2 when the file is missing or leaves a name empty. Only the file counts, not the environment.
+require() {
+	local file="$1" missing
+	shift
+	if [ ! -f "$file" ]; then echo "$file not found" >&2; exit 2; fi
+	missing="$(env -i "$BASH" -c 'set -a; . "$1"; shift; for name; do [ -n "${!name:-}" ] || printf "%s " "$name"; done' _ "$file" "$@")"
+	if [ -n "$missing" ]; then echo "missing in $file: $missing" >&2; exit 2; fi
+}
+require "$settings" ARM_SUBSCRIPTION_ID TF_VAR_resource_group_name TF_VAR_budget_amount TF_VAR_budget_contact_email TF_VAR_api_authorized_cidrs TF_VAR_dns_zone TF_VAR_dns_subdomain
+require "$dns_settings" OVH_ENDPOINT OVH_CLIENT_ID OVH_CLIENT_SECRET
+'''
+
+# Run tofu in deploy/opentofu/azure with the settings and OVH credentials from ~/.config/srdp-hhs, and the state in azure-lakehouse.tfstate.
+# The init output goes to stderr, so that stdout carries only the output of the tofu command.
+[positional-arguments]
+_azure-tofu *args:
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	set -a
+	. "$settings"
+	. "$dns_settings"
+	set +a
+	tofu -chdir=deploy/opentofu/azure init -input=false -backend-config="path=$cfg/azure-lakehouse.tfstate" >&2
+	tofu -chdir=deploy/opentofu/azure "$@"
+
+# Build the Azure testrun: the budget first, then the OpenTofu stack, External Secrets and the chart with the HHs layers
+azure-up: chart-deps
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	. "$settings"
+	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	tofu_azure apply -auto-approve -input=false -target=azurerm_consumption_budget_resource_group.test
+	tofu_azure apply -auto-approve -input=false
+	tofu_azure output -raw kubeconfig > "$kubeconfig_file"
+	chmod 600 "$kubeconfig_file"
+	export KUBECONFIG="$kubeconfig_file"
+	eso_client_id="$(tofu_azure output -raw eso_client_id)"
+	helm upgrade --install external-secrets external-secrets --repo https://charts.external-secrets.io --version {{azure_eso_version}} \
+		--namespace external-secrets --create-namespace --wait \
+		--set-string "serviceAccount.annotations.azure\.workload\.identity/client-id=$eso_client_id" \
+		--set-string 'podLabels.azure\.workload\.identity/use=true'
+	vault_url="$(tofu_azure output -raw key_vault_url)"
+	kubectl apply -f - <<EOF
+	apiVersion: external-secrets.io/v1
+	kind: ClusterSecretStore
+	metadata:
+	  name: azure-key-vault
+	spec:
+	  provider:
+	    azurekv:
+	      authType: WorkloadIdentity
+	      vaultUrl: "$vault_url"
+	EOF
+	kubectl create namespace {{namespace}} --dry-run=client -o yaml | kubectl apply -f -
+	# srdp-oauth2-proxy stays outside Key Vault. Create it once, oidc-kind fills in the client below.
+	if ! kubectl --namespace {{namespace}} get secret srdp-oauth2-proxy >/dev/null 2>&1; then
+		cookie_dir="$(mktemp -d)"
+		trap 'rm -rf "$cookie_dir"' EXIT
+		head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 32 > "$cookie_dir/cookie-secret"
+		kubectl --namespace {{namespace}} create secret generic srdp-oauth2-proxy --from-file=cookie-secret="$cookie_dir/cookie-secret" \
+			--from-literal=client-id=CHANGE_ME_azure --from-literal=client-secret=CHANGE_ME_azure
+	fi
+	kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml
+	kubectl wait --for=condition=Ready externalsecret --all --namespace {{namespace}} --timeout=300s
+	domain="$(tofu_azure output -raw domain)"
+	pg_host="$(tofu_azure output -raw postgres_host)"
+	pg_port="$(tofu_azure output -raw postgres_port)"
+	pip_name="$(tofu_azure output -raw ingress_ip_name)"
+	domain_args="$({{_azure_just}} _azure-domain-args "$domain")"
+	pg_args="$({{_azure_just}} _azure-postgres-args "$pg_host" "$pg_port")"
+	eval "chart_args=($pg_args $domain_args)"
+	layer_args=()
+	for layer in {{azure_layers}}; do layer_args+=(-f "deploy/kubernetes/srdp-chart/$layer"); done
+	annotation='traefik.service.annotations.service\.beta\.kubernetes\.io'
+	helm upgrade --install srdp deploy/kubernetes/srdp-chart --namespace {{namespace}} "${layer_args[@]}" "${chart_args[@]}" \
+		--set-string "$annotation/azure-pip-name=$pip_name" \
+		--set-string "$annotation/azure-load-balancer-resource-group=$TF_VAR_resource_group_name"
+	# oidc-kind trusts the system store, so wait until Traefik serves the Let's Encrypt certificate and Zitadel answers.
+	attempts=60
+	for attempt in $(seq 1 "$attempts"); do
+		if curl -sf --max-time 10 -o /dev/null "https://auth.$domain/.well-known/openid-configuration"; then break; fi
+		if [ "$attempt" -eq "$attempts" ]; then echo "https://auth.$domain does not answer with a trusted certificate" >&2; exit 1; fi
+		sleep 15
+	done
+	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain"
+	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-hhs "$cfg/azure"
+
+# Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.
+# A soft-deleted Key Vault is the expected end state: it is not in the resource group and stays until its purge date.
+azure-down:
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	. "$settings"
+	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	node_group="$(tofu_azure output -raw node_resource_group 2>/dev/null)" || node_group=""
+	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
+	tofu_azure destroy -auto-approve -input=false
+	leftovers="$(az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" -o table)"
+	state="$(tofu_azure state list)"
+	failed=0
+	if [ -n "$leftovers" ]; then printf 'resources left in %s:\n%s\n' "$TF_VAR_resource_group_name" "$leftovers" >&2; failed=1; fi
+	if [ -n "$state" ]; then printf 'resources left in the state:\n%s\n' "$state" >&2; failed=1; fi
+	if [ -n "$node_group" ]; then
+		exists="$(az group exists --name "$node_group" --subscription "$ARM_SUBSCRIPTION_ID")"
+		if [ "$exists" != false ]; then echo "node resource group $node_group still exists" >&2; failed=1; fi
+	fi
+	exit "$failed"
+
+# Run the lakehouse test set against the Azure testrun, see docs/demo/testset-cloudrun.md. It wipes the demo data.
+azure-testset:
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	if [ ! -f "$kubeconfig_file" ]; then echo "kubeconfig not found, run 'just azure-up' first" >&2; exit 1; fi
+	export KUBECONFIG="$kubeconfig_file"
+	domain="$({{_azure_just}} _azure-tofu output -raw domain)"
+	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-hhs-oeapi -o jsonpath='{.data.project-id}')"
+	export SRDP_PROJECT_ID="$project_id"
+	export HHS_DEMO_CLIENTS_FILE="$cfg/azure/zitadel-service-accounts-kind.secrets"
+	{{_azure_just}} hhs-testset "$domain" lakehouse kubernetes

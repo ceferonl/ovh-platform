@@ -58,3 +58,8 @@ output "domain" {
   description = "Domain of the platform."
   value       = "${var.dns_subdomain}.${var.dns_zone}"
 }
+
+output "ingress_ip_name" {
+  description = "Name of the static public IP, for the Traefik Service annotation."
+  value       = azurerm_public_ip.ingress.name
+}

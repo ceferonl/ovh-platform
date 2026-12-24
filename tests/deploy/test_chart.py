@@ -2433,6 +2433,60 @@ def test_azure_layers_read_only_delivered_secrets(azure: list[Manifest]) -> None
     assert not missing, missing
 
 
+def _secret_key_reads(node: object) -> set[tuple[str, str]]:
+    """Return (Secret name, key) for every required secretKeyRef and Secret volume item, also in the Dagster run pod context."""
+    if isinstance(node, list):
+        return set().union(*(_secret_key_reads(item) for item in node))
+    if not isinstance(node, dict):
+        return set()
+    reads = set()
+    ref = node.get("secretKeyRef")
+    if isinstance(ref, dict) and not ref.get("optional", False):
+        reads.add((ref["name"], ref["key"]))
+    volume = node.get("secret")
+    if isinstance(volume, dict) and not volume.get("optional", False):
+        name = volume.get("secretName") or volume["name"]
+        reads |= {(name, item["key"]) for item in volume.get("items", [])}
+    if node.get("name") == "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT" and "value" in node:
+        reads |= _secret_key_reads(yaml.safe_load(node["value"]))
+    return reads.union(*(_secret_key_reads(value) for value in node.values()))
+
+
+def azure_delivered_keys() -> dict[str, set[str]]:
+    """Return the keys per Secret that Key Vault, secrets.tf and `just azure-up` deliver."""
+    azure_dir = REPO_ROOT / "deploy" / "opentofu" / "azure"
+    keys = {name: set(spec) for name, spec in json.loads((azure_dir / "keyvault-secrets.json").read_text()).items()}
+    resources = re.findall(
+        r'^resource "azurerm_key_vault_secret" "\w+" \{\n\s*name\s*=\s*"([^"]+)"(.*?)^\}',
+        (azure_dir / "secrets.tf").read_text(),
+        re.DOTALL | re.MULTILINE,
+    )
+    for name, body in resources:
+        encoded = re.search(r"jsonencode\(\{(.*?)\}\)", body, re.DOTALL)
+        assert encoded, name
+        keys[name] = set(re.findall(r'^\s*"?([\w.-]+)"?[ \t]*=', encoded.group(1), re.MULTILINE))
+    just = shutil.which("just")
+    if just is None:
+        pytest.skip("needs just")
+    # Fixed argv, no shell: every argument comes from this test module.
+    recipe = subprocess.run(  # noqa: S603
+        [just, "--show", "azure-up"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    keys["srdp-oauth2-proxy"] = set(re.findall(r"--from-(?:file|literal)=([\w-]+)=", recipe))
+    return keys
+
+
+def test_azure_layers_read_only_delivered_keys(azure: list[Manifest]) -> None:
+    """Every key a pod reads from a delivered Secret is a key that Key Vault, secrets.tf or azure-up writes."""
+    reads = {(name, key) for name, key in _secret_key_reads(azure) if name not in chart_made_secrets(azure)}
+    assert reads
+    delivered = azure_delivered_keys()
+    assert delivered["srdp-postgres"]
+    assert delivered["srdp-oauth2-proxy"]
+    missing = {(name, key) for name, key in reads if key not in delivered.get(name, set())}
+    assert not missing, missing
+
+
 def test_azure_layers_store_ducklake_in_garage(azure: list[Manifest]) -> None:
     """DuckLake stores its data on S3 at the bundled Garage, under the prefix azure."""
     storage = find(azure, "ConfigMap", "srdp-ducklake-storage")["data"]
