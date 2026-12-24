@@ -301,6 +301,7 @@ locals {
         { comment = "SSH of the operator", protocol = "tcp", port = 22, sources = [var.operator_ssh_cidr] },
       ],
     )
+    interface_rules = []
   })
 
   atlantis_cloud_init = templatefile("${path.module}/templates/atlantis-cloud-init.yaml.tftpl", {
