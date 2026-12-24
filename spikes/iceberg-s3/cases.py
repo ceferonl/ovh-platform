@@ -7,7 +7,7 @@ Uses the standard library only.
 import json
 import re
 from dataclasses import asdict, dataclass
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from typing import Literal
 
 Outcome = Literal["werkt", "werkt met omweg", "faalt"]
@@ -29,8 +29,8 @@ WRITERS: dict[Writer, tuple[int, ...]] = {
 DATA_FILE_SUFFIX = ".parquet"
 # The S3 operations that a reader needs on its own table.
 READ_OPERATIONS = ("GET", "HEAD", "LIST")
-# After a policy change OVHcloud allows and refuses in turn. A trial gave 9 allowed rounds before the next refusal.
-ACTIVE_ROUNDS = 30
+# After a policy change OVHcloud allows and refuses in turn. Trials gave refusals until 160 s after the change.
+ACTIVE_SECONDS = 180
 SPIKE_BUCKET_PREFIX = "srdp-iceberg-s3-spike-"
 KEY_PLACEHOLDER = "<key>"
 # An OVHcloud access key id is 32 characters of lowercase hex.
@@ -332,8 +332,9 @@ def access_result(layout: Layout, engine: str, own: AccessCount, other: AccessCo
 
 
 def policy_active(rounds: list[PolicyRound]) -> bool:
-    """Return whether the last ``ACTIVE_ROUNDS`` rounds allowed every operation."""
-    return len(rounds) >= ACTIVE_ROUNDS and not any(tried.errors for tried in rounds[-ACTIVE_ROUNDS:])
+    """Return whether every operation is allowed without interruption for the last ``ACTIVE_SECONDS`` seconds."""
+    allowed = list(takewhile(lambda tried: not tried.errors, reversed(rounds)))
+    return bool(allowed) and allowed[0].waited - allowed[-1].waited >= ACTIVE_SECONDS
 
 
 def policy_result(layout: Layout, rounds: list[PolicyRound]) -> Result:
@@ -357,7 +358,7 @@ def policy_result(layout: Layout, rounds: list[PolicyRound]) -> Result:
     for tried, following in pairwise(rounds):
         since.update(dict.fromkeys(tried.errors, following.waited))
     shown = ", ".join(f"{name} {waited:.1f} s" for name, waited in since.items())
-    detail = f"allowed without interruption since: {shown} of waiting"
+    detail = f"allowed without interruption since: {shown} of waiting ({len(rounds)} rounds)"
     return Result(part="layout", case=case, outcome="werkt", detail=detail)
 
 

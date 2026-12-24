@@ -174,23 +174,29 @@ def policy_rounds(*errors: dict[str, str]) -> list[object]:
     return [cases.PolicyRound(float(index), round_errors) for index, round_errors in enumerate(errors)]
 
 
-ALLOWED: list[dict[str, str]] = [{}] * cases.ACTIVE_ROUNDS
+REFUSED = {"LIST": "HTTP 403"}
+# One round per second, from the first allowed second to the one that completes the stretch.
+STRETCH: list[dict[str, str]] = [{}] * (cases.ACTIVE_SECONDS + 1)
 
 
-def test_policy_active_after_allowed_rounds() -> None:
-    """A policy is active when enough rounds in a row allow every operation, counted from the last denial."""
-    assert cases.policy_active(policy_rounds(*ALLOWED)) is True
-    assert cases.policy_active(policy_rounds(*ALLOWED[1:])) is False
-    assert cases.policy_active(policy_rounds(*ALLOWED[1:], {"LIST": "HTTP 403"})) is False
-    assert cases.policy_active(policy_rounds({}, {"LIST": "HTTP 403"}, *ALLOWED[1:])) is False
+def test_policy_active_after_stretch() -> None:
+    """A policy is active after an unbroken stretch of allowed rounds, counted from the last refusal."""
+    assert cases.policy_active(policy_rounds(*STRETCH)) is True
+    assert cases.policy_active(policy_rounds(REFUSED, *STRETCH)) is True
+    assert cases.policy_active(policy_rounds(*STRETCH[1:])) is False
+    assert cases.policy_active(policy_rounds({}, REFUSED, *STRETCH[1:])) is False
+    assert cases.policy_active(policy_rounds(*STRETCH, REFUSED)) is False
+    assert cases.policy_active([]) is False
 
 
 def test_policy_result_active() -> None:
-    """The detail has the time from which each operation stays allowed."""
-    rounds = policy_rounds({"LIST": "HTTP 403", "HEAD": "HTTP 403"}, {}, {"LIST": "HTTP 403"}, *ALLOWED)
+    """The detail has the time from which each operation stays allowed, and the number of rounds."""
+    rounds = policy_rounds({"LIST": "HTTP 403", "HEAD": "HTTP 403"}, {}, REFUSED, *STRETCH)
     result = cases.policy_result("hash", rounds)
     assert (result.part, result.case, result.outcome) == ("layout", "hash policy active", "werkt")
-    assert result.detail == "allowed without interruption since: GET 0.0 s, HEAD 1.0 s, LIST 3.0 s of waiting"
+    assert result.detail == (
+        f"allowed without interruption since: GET 0.0 s, HEAD 1.0 s, LIST 3.0 s of waiting ({len(rounds)} rounds)"
+    )
 
 
 def test_policy_result_inactive() -> None:

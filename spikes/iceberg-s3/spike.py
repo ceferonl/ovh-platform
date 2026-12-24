@@ -81,8 +81,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 NO_BUCKET = "NoSuchBucket"
-POLICY_TIMEOUT = 180
-POLICY_POLL_SECONDS = 1
+POLICY_TIMEOUT = 480
 FLINK_JOB_TIMEOUT = 120
 TABLE_SCHEMA = pa.schema([("id", pa.int64()), ("org", pa.string()), ("name", pa.string()), ("scale", pa.int32())])
 
@@ -210,23 +209,25 @@ def try_operations(target: "S3Target", layout: "Layout", key: str) -> dict[str, 
     Returns:
         The redacted error text of each operation that fails.
     """
-    reader = s3_client(target, reader_key(layout))
-    operations: dict[str, Callable[[], object]] = {
-        "GET": lambda: reader.get_object(Bucket=target.bucket, Key=key),
-        "HEAD": lambda: reader.head_object(Bucket=target.bucket, Key=key),
-        "LIST": lambda: list_keys(reader, target.bucket, key),
-    }
     errors: dict[str, str] = {}
-    for name, operation in operations.items():
-        try:
-            operation()
-        except (BotoCoreError, ClientError) as err:
-            errors[name] = describe(err)
+    with closing(s3_client(target, reader_key(layout))) as reader:
+        operations: dict[str, Callable[[], object]] = {
+            "GET": lambda: reader.get_object(Bucket=target.bucket, Key=key),
+            "HEAD": lambda: reader.head_object(Bucket=target.bucket, Key=key),
+            "LIST": lambda: list_keys(reader, target.bucket, key),
+        }
+        for name, operation in operations.items():
+            try:
+                operation()
+            except (BotoCoreError, ClientError) as err:
+                errors[name] = describe(err)
     return errors
 
 
 def wait_policy(target: "S3Target", layout: "Layout", key: str) -> list[PolicyRound]:
     """Try the read operations on an object of the own table until the policy of the reader is active.
+
+    There is no pause between the rounds, because each connection can reach a server with the old policy.
 
     Returns:
         All rounds. The policy is not active when the rounds end at the time limit.
@@ -238,7 +239,6 @@ def wait_policy(target: "S3Target", layout: "Layout", key: str) -> list[PolicyRo
         if waited > POLICY_TIMEOUT:
             break
         rounds.append(PolicyRound(waited, try_operations(target, layout, key)))
-        time.sleep(POLICY_POLL_SECONDS)
     return rounds
 
 
