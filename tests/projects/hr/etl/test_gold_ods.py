@@ -12,18 +12,16 @@ from pydantic import SecretStr
 
 from etl.gold_ods import (
     ODS_ASSET_KEY,
-    ODS_CHECK_NAME,
     ODS_DROPPED_COLUMNS,
-    ODS_IO_MANAGER_KEY,
     ODS_TABLES,
-    OdsIOManager,
     make_gold_ods_asset,
     ods_check,
     ods_lineage_metadata,
 )
-from etl.ods import OdsSettings, read_table
 from srdp.layers import GOLD_SCHEMA, current_rows
 from srdp.lineage.openlineage_bridge import dataset_identity
+from srdp.ods.assets import ODS_CHECK_NAME, ODS_IO_MANAGER_KEY, OdsIOManager
+from srdp.ods.tables import OdsSettings, read_table
 
 if TYPE_CHECKING:
     from tests.conftest import Postgres

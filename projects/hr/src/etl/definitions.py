@@ -11,10 +11,9 @@ from etl.cdc import CdcSettings, kafka_consumer, make_cdc_assets
 from etl.cdc_silver import CDC_SILVER_ASSETS, LINKED_ENTITY, UNLINKED_TABLE
 from etl.freshness import FRESHNESS_CHECKS, hr_freshness_sensor
 from etl.gold import make_gold_assets
-from etl.gold_ods import ODS_IO_MANAGER_KEY, OdsIOManager, make_gold_ods_asset
+from etl.gold_ods import make_gold_ods_asset
 from etl.ingest import make_hr_assets
 from etl.location import EVENT_SOURCE
-from etl.ods import OdsSettings
 from etl.openmetadata import OpenMetadataSettings, make_openmetadata_sensor
 from etl.orchestration import (
     hr_chain_job,
@@ -35,6 +34,8 @@ from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.io_manager import lake_io_manager
 from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog, lineage_namespace
 from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
+from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
+from srdp.ods.tables import OdsSettings
 
 
 def _pad_a_assets(catalog: LakeCatalog) -> list[dg.AssetsDefinition]:

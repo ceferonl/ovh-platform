@@ -10,7 +10,7 @@ import polars as pl
 import psycopg2
 import pytest
 
-from etl.ods import OdsTable, checksum, pg_type, project, read_table
+from srdp.ods.tables import OdsTable, checksum, pg_type, project, read_table
 
 if TYPE_CHECKING:
     from tests.conftest import Postgres

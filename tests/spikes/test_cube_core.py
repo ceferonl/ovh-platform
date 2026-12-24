@@ -28,9 +28,9 @@ import pytest
 from pydantic import SecretStr
 
 from etl.gold_ods import ODS_TABLES
-from etl.ods import project
 from seed.generate import REFERENCE_DATE
 from srdp.layers import current_rows
+from srdp.ods.tables import project
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, bootstrap_databases
 from srdp.setup.catalog import setup_catalogs
 

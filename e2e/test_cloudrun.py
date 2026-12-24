@@ -11,8 +11,9 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 from cloudrun import MIN_CERT_DAYS, days_left, peer_certificate, redirect_hosts, write_probe
-from etl.gold_ods import ODS_ASSET_KEY, ODS_CHECK_NAME
+from etl.gold_ods import ODS_ASSET_KEY
 from oeapi import HTTP_OK, ROLE_ACCOUNT, DemoSettings, OeapiClient, load_validator
+from srdp.ods.assets import ODS_CHECK_NAME
 from stack import DAGSTER_CONTAINER, Chain, Clock, CommandError, Runner
 from targets import TargetSettings
 from test_demo import CDC_BRONZE_ASSET, HTTP_UNAUTHORIZED
