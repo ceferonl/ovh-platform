@@ -16,7 +16,7 @@ Draai eerst `just docker-oidc` of `just beelink-oidc`, zodat project `srdp` en a
 Het recept doet het volgende:
 
 - Het zet de instellingen uit [Project en app instellen](#project-en-app-instellen).
-- Het maakt de service accounts uit [Service accounts voor de API-test](#service-accounts-voor-de-api-test) en geeft `hhs-demo-client` de rol `hr-reader`.
+- Het maakt de service accounts uit [Service accounts voor de API-test](#service-accounts-voor-de-api-test) en geeft `demo-client` de rol `hr-reader`.
 - Het zet `SRDP_PROJECT_ID` in `deploy/docker/.env` en maakt oauth2-proxy opnieuw aan.
 - Met `entra.secrets` zet het de IdP uit [De IdP in Zitadel toevoegen](#de-idp-in-zitadel-toevoegen).
 - Met `entra-user.secrets` geeft het de Entra-gebruiker de rol `hr-reader`, zodra die één keer heeft ingelogd.
@@ -37,6 +37,9 @@ Een andere map geef je mee als argument, bijvoorbeeld `just demo-accounts /pad/n
 
 Het recept verandert alleen wat ontbreekt.
 Een tweede run schrijft niets.
+Het recept verwijdert een account waarvan het secrets-bestand nog de oude naam met een voorvoegsel noemt.
+Zonder dat bestand blijft het oude account staan.
+Verwijder het dan in de console onder *Users*.
 Een service account krijgt alleen een nieuw secret als het account nieuw is of als het secret niet in het bestand staat.
 Een bestaande IdP `Microsoft` houdt zijn instellingen.
 
@@ -68,11 +71,11 @@ De optie in stap 5 heet daar "User roles inside Access Token".
 ## Service accounts voor de API-test
 
 1. Open *Users*, tab *Service Accounts*, en klik op *New*.
-2. Maak `hhs-demo-client` met **Access Token Type** `JWT`.
-3. Maak `hhs-demo-norole` met **Access Token Type** `JWT`.
+2. Maak `demo-client` met **Access Token Type** `JWT`.
+3. Maak `demo-norole` met **Access Token Type** `JWT`.
 4. Kies per account ⋮ rechtsboven en dan **Generate Client Secret**.
 5. Kopieer de client secret meteen, want Zitadel toont hem één keer.
-6. Open *Authorizations*, klik op *New* en geef `hhs-demo-client` de rol `hr-reader` op `srdp`.
+6. Open *Authorizations*, klik op *New* en geef `demo-client` de rol `hr-reader` op `srdp`.
 7. Controleer in de kolom *Roles* dat `hr-reader` staat.
 
 De client-id van een service account is zijn gebruikersnaam.
@@ -283,9 +286,10 @@ call -H "Authorization: Bearer $USER_TOKEN" "$API/catalog/tables"
 | Aanroep | Verwacht |
 |:---|:---|
 | Zonder token | 401 met een OEAPI-foutbody |
-| Met het token van `hhs-demo-norole` | 403 met een OEAPI-foutbody |
+| Met het token van `demo-norole` | 403 met een OEAPI-foutbody |
 | Met `USER_TOKEN` van de Entra-gebruiker met `hr-reader` | 200 |
 | Met `USER_TOKEN` op `/catalog/tables` | 200, nu, zonder rolcontrole |
 
 De aanroep op `/catalog/tables` gaf 200 op 2026-12-22 op de Beelink.
-De aanroepen op `/persons` gaven op 2026-12-22 op de Beelink 401 zonder token, 403 met het token van `hhs-demo-norole` en 200 met `USER_TOKEN` van de Entra-gebruiker.
+De aanroepen op `/persons` gaven op 2026-12-22 op de Beelink 401 zonder token, 403 met het token van `demo-norole` en 200 met `USER_TOKEN` van de Entra-gebruiker.
+Het account `demo-norole` had op 2026-12-22 nog een voorvoegsel in zijn naam.

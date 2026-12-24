@@ -12,11 +12,33 @@ Het ontwerp staat in `docs/specs/2026-12-22-issue-98-uc3-camel-design.md`.
 ## Voorwaarden
 
 - De stack van pad D draait met `docker-compose.integration.yml`.
-- `just demo-accounts` heeft het service account `hhs-uc3-camel` gemaakt.
+- `just demo-accounts` heeft het service account `uc3-camel` gemaakt.
   Op de Beelink doet `just beelink-zitadel` dat.
 - Na die stap is de stack opnieuw gestart, zodat `uc3-camel` de client-waarden heeft en `gravitee-setup` het abonnement maakt.
+- Na een hernoeming van de accounts is de volgorde uit [Na een hernoeming van de accounts](#na-een-hernoeming-van-de-accounts) uitgevoerd.
 - De diensten `uc3-camel` en `uc3-sftp-receiver` draaien en publiceren geen poort.
 - De eenmalige diensten `uc3-setup` en `uc3-sftp-keys` tonen `exited` met code 0.
+
+## Na een hernoeming van de accounts
+
+Voer op de Beelink deze stappen in deze volgorde uit.
+
+1. Draai `just beelink-up`.
+   Dit brengt de nieuwe code op de stack.
+   `gravitee-setup` verwijdert de oude applicaties, dus vanaf hier weigert de gateway de oude accounts.
+2. Zet de schedule uit met `just beelink-run uc3-schedule off`.
+   Een levering die tussen deze stappen draait, faalt en komt op `srdp.uc3.dlt`.
+3. Draai `just beelink-zitadel`.
+   Dit hernoemt de accounts.
+4. Draai `just beelink-up` opnieuw.
+   `uc3-camel` krijgt dan de nieuwe client-waarden.
+5. Zet de schedule aan met `just beelink-run uc3-schedule on`.
+6. Bekijk mislukte leveringen met `just beelink-run uc3-dlt`.
+   Het recept toont de headers van alle berichten op `srdp.uc3.dlt`.
+7. Verstuur ze opnieuw met `just beelink-run uc3-replay`.
+   Het recept stopt `uc3-camel`, draait de replay en start `uc3-camel` weer.
+
+Lokaal is de volgorde eerst `just demo-accounts` en daarna `just integration-up -d`.
 
 ## De demo lokaal draaien
 

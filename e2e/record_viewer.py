@@ -16,7 +16,7 @@ from record_session import VIEWER_FILE_MODE, VIEWER_LOGIN_KEY, VIEWER_PASSWORD_K
 
 logger = logging.getLogger(__name__)
 
-VIEWER_USERNAME = "hhs-demo-viewer"
+VIEWER_USERNAME = "demo-viewer"
 VIEWER_FILE = "demo-viewer.secrets"
 SECRETS_DIR = Path("~/.config/platform")
 ADMIN_PAT_PATH = Path("deploy/zitadel-admin/admin.pat")
@@ -170,13 +170,38 @@ def _post[AnswerT: _Answer](api: _ZitadelApi, path: str, body: BaseModel, answer
         raise ViewerAnswerError(msg) from err
 
 
-def _has_login(secrets_file: Path) -> bool:
-    """Tell whether `load_viewer` accepts the file: mode 600 and a value for both keys."""
+def _find_users(api: _ZitadelApi, username: str) -> list[_UserRef]:
+    """Return the users with exactly this username."""
+    search = _SearchBody(queries=[_SearchQuery(userNameQuery=_UserNameQuery(userName=username))])
+    return _post(api, "/v2/users", search, _SearchAnswer).result
+
+
+def _delete(api: _ZitadelApi, path: str) -> None:
+    """Send a DELETE with the admin token.
+
+    Args:
+        api: The client, the Zitadel URL and the admin token.
+        path: The API path, such as `/v2/users/<id>`.
+
+    Raises:
+        ViewerApiError: The status is not a success. The message holds no body.
+    """
+    response = api.client.delete(
+        f"{api.auth_url}{path}",
+        headers={"Authorization": f"Bearer {api.pat.get_secret_value()}"},
+        timeout=HTTP_TIMEOUT_SECONDS,
+    )
+    if response.is_error:
+        msg = f"Zitadel DELETE {path}: HTTP {response.status_code}"
+        raise ViewerApiError(msg)
+
+
+def _stored_login(secrets_file: Path) -> str | None:
+    """Return the login name in the file, or `None` when `load_viewer` does not accept the file."""
     try:
-        load_viewer(secrets_file)
+        return load_viewer(secrets_file).login_name
     except (FileNotFoundError, PermissionError, KeyError):
-        return False
-    return True
+        return None
 
 
 def _write_secrets(secrets_file: Path, password: SecretStr) -> None:
@@ -192,20 +217,22 @@ def _write_secrets(secrets_file: Path, password: SecretStr) -> None:
 def ensure_viewer(client: httpx.Client, auth_url: str, admin_pat: SecretStr, secrets_file: Path) -> None:
     """Make sure the viewer user exists and the secrets file holds its login.
 
+    A login in the file that ends in `-demo-viewer` names a user that this function deletes.
+
     Args:
         client: The HTTP client.
         auth_url: The Zitadel URL, `https://auth.<domain>`.
         admin_pat: The admin token.
-        secrets_file: The file for the login. A user with a file that `load_viewer` accepts stays as it is.
+        secrets_file: The file for the login. A user with a file that holds its login stays as it is.
 
     Raises:
         ViewerApiError: Zitadel refused a call.
         ViewerAnswerError: Zitadel answered with an unexpected shape.
     """
     api = _ZitadelApi(client, auth_url, admin_pat)
-    search = _SearchBody(queries=[_SearchQuery(userNameQuery=_UserNameQuery(userName=VIEWER_USERNAME))])
-    found = _post(api, "/v2/users", search, _SearchAnswer).result
-    if found and _has_login(secrets_file):
+    found = _find_users(api, VIEWER_USERNAME)
+    stored = _stored_login(secrets_file)
+    if found and stored == VIEWER_USERNAME:
         logger.info("The viewer %s exists and its file stays.", VIEWER_USERNAME)
         return
     password = SecretStr(generate_password())
@@ -222,6 +249,9 @@ def ensure_viewer(client: httpx.Client, auth_url: str, admin_pat: SecretStr, sec
         )
         user_id = _post(api, "/v2/users/human", body, _CreatedAnswer).userId
     _post(api, f"/v2/users/{user_id}/mfa_init_skipped", _EmptyBody(), _EmptyAnswer)
+    if stored and stored.endswith(f"-{VIEWER_USERNAME}"):
+        for user in _find_users(api, stored):
+            _delete(api, f"/v2/users/{user.userId}")
     _write_secrets(secrets_file, password)
     logger.info("The viewer %s is ready.", VIEWER_USERNAME)
 

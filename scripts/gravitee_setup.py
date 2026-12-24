@@ -29,7 +29,7 @@ type Json = dict[str, object]
 UPSTREAM = "http://api:8000"
 OEAPI_PREFIXES = ("/persons", "/organisations")
 PLAN_NAME = "JWT Zitadel"
-CONSUMER_CLIENT_IDS = ("hhs-demo-client", "hhs-uc3-camel")
+CONSUMER_CLIENT_IDS = ("demo-client", "uc3-camel")
 RATE_LIMIT_PER_MINUTE = 60
 READY_TIMEOUT_SECONDS = 300
 READY_POLL_SECONDS = 5
@@ -418,6 +418,24 @@ def ensure_subscription(client: Gravitee, api_id: str, plan_id: str, client_id: 
         logger.info("Subscribed %s to %s.", client_id, PLAN_NAME)
 
 
+def remove_renamed_applications(client: Gravitee, client_ids: tuple[str, ...]) -> None:
+    """Delete every application whose name has a prefix before a consumer name.
+
+    Args:
+        client: The client of the management API.
+        client_ids: The names of the consumers.
+
+    Raises:
+        GraviteeError: If the management API answers with an error status.
+    """
+    suffixes = tuple(f"-{client_id}" for client_id in client_ids)
+    apps = client.call("GET", f"{MGMT_V1}/applications/_paged?status=ACTIVE&size={PAGE_SIZE}")
+    for app in _data(apps):
+        if str(app.get("name")).endswith(suffixes):
+            client.call("DELETE", f"{MGMT_V1}/applications/{app['id']}")
+            logger.info("Removed the application %s.", app["name"])
+
+
 def portal_settings(domain: str) -> Json:
     """Return the portal settings of the stack.
 
@@ -465,6 +483,7 @@ def run(settings: Settings) -> None:
         for client_id in CONSUMER_CLIENT_IDS:
             ensure_subscription(client, api_id, plan_id, client_id)
         logger.info("The %s is published on the gateway and in the portal.", version.name)
+    remove_renamed_applications(client, CONSUMER_CLIENT_IDS)
     configure_portal(client, settings.domain)
 
 
