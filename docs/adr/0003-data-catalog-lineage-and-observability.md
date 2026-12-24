@@ -53,7 +53,7 @@ The decisive reason is single-node operational simplicity. SRDP's design point i
 
 ### Write path: Dagster IO manager
 
-The IO manager (`srdp.io.ducklake`) is the default write path into DuckLake. Asset code contains no storage logic; the IO manager handles persistence and catalog registration automatically. The asset-key-to-catalog mapping is specified in [ADR-0004](./0004-data-organization-and-ingestion.md), and the catalog dimension (project) in [ADR-0006](./0006-deployment-and-project-isolation-model.md).
+The IO manager (`srdp.io.io_manager`) is the default write path into DuckLake. Asset code contains no storage logic; the IO manager handles persistence and catalog registration automatically. The asset-key-to-catalog mapping is specified in [ADR-0004](./0004-data-organization-and-ingestion.md), and the catalog dimension (project) in [ADR-0006](./0006-deployment-and-project-isolation-model.md).
 
 Other writers, such as dbt or dlt, are only permitted explicitly, each with its own decision (for dlt, [ADR-0012](./0012-dlt-alongside-dagster.md)).
 A permitted writer runs inside Dagster, writes through DuckLake's catalog with the platform's catalog settings, and keeps the catalog and lineage complete.
