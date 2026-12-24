@@ -441,13 +441,13 @@ entra-check env="beelink":
 	unset SSL_CERT_FILE
 	SRDP_DOMAIN="$domain" ENTRA_CHECK_CA_FILE="$ca" PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && if [ -n "$ENTRA_CHECK_CA_FILE" ]; then export SSL_CERT_FILE="$ENTRA_CHECK_CA_FILE"; fi && exec python e2e/entra_check.py'
 
-# Film the platform on a pad C env (dev, stage or prod) as video 2: Entra login, HR chain, API and operator access over the mesh.
+# Film the platform on dev, the only env that the subtitles fit, as video 2: Entra login, HR chain, API and operator access over the mesh.
 # The mesh session starts after the installs, because its key lives 10 minutes. The host needs the hub access of padc-mesh-probe.
 demo-record-platform env="dev":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	env={{quote(env)}}
-	case "$env" in dev|stage|prod) ;; *) echo "unknown env '$env', use dev, stage or prod" >&2; exit 2;; esac
+	[ "$env" = dev ] || { echo "cannot film env '$env', use dev" >&2; exit 2; }
 	unset SSL_CERT_FILE
 	export SRDP_DOMAIN="$env.hhs.{{padc_zone}}" SRDP_RECORD_ENV="$env" PYTHONPATH=projects/hr/src:e2e
 	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)

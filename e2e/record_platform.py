@@ -1,4 +1,4 @@
-"""Film the platform on a cloud environment: login, HR chain, API and the operator access over the mesh."""
+"""Film the platform on the dev environment: login, HR chain, API and the operator access over the mesh."""
 
 import logging
 import os
@@ -99,8 +99,8 @@ OPS = "dagster.ops"
 RELOAD_BUTTON = "button:enabled:has(:text-is('Reload'))"
 PROXY_PATTERN = r"^[A-Za-z0-9.-]+:\d+$"
 SETTINGS_HINT = (
-    "Run the recording with `just demo-record-platform <env>`. "
-    "An empty MESH_OPS_ADDRESS means that the mesh has no address for dagster.ops of this environment."
+    "Run the recording with `just demo-record-platform`. "
+    "An empty MESH_OPS_ADDRESS means that the mesh has no address for dagster.ops of dev."
 )
 
 Shot = Callable[[], None]
@@ -114,7 +114,7 @@ class PlatformSettings(BaseSettings):
     """Settings of the platform recording, read from the environment.
 
     Attributes:
-        record_env: Cloud environment that is filmed.
+        record_env: Cloud environment that is filmed. The subtitles name dev.
         domain: Base domain of that environment.
         mesh_proxy: SOCKS5 proxy into the mesh as `host:port`, from `MESH_PROXY`.
         mesh_ops_address: Address of `dagster.ops.<domain>` in the mesh, from `MESH_OPS_ADDRESS`.
@@ -124,7 +124,7 @@ class PlatformSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
-    record_env: Literal["dev", "stage", "prod"]
+    record_env: Literal["dev"]
     domain: str
     mesh_proxy: str = Field(validation_alias="MESH_PROXY", pattern=PROXY_PATTERN)
     mesh_ops_address: IPv4Address = Field(validation_alias="MESH_OPS_ADDRESS")
@@ -404,8 +404,10 @@ def finish_recording(
         SecretLeakError: An output or the log holds a secret or private data.
     """
     scenes_dir = output_dir / SCENES_DIR_NAME
-    film_meta = FilmMeta(**meta.model_dump(), name=VIDEO_STEM, limit_seconds=RECORDING_LIMIT_SECONDS)
-    video = finish_film(output_dir, segments, film_meta, scenes_dir / LABEL_NAME, guard)
+    film_meta = FilmMeta(
+        **meta.model_dump(), name=VIDEO_STEM, limit_seconds=RECORDING_LIMIT_SECONDS, label=scenes_dir / LABEL_NAME
+    )
+    video = finish_film(output_dir, segments, film_meta, guard)
     check_log(output_dir, guard)
     shutil.rmtree(scenes_dir)
     return video

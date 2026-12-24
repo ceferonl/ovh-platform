@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import create_autospec
 
 import pytest
-from film import FilmSegment
+from film import FilmSegment, finish_film
 from film_screen import FilmScreen
 from platform_plan import PLATFORM_SCENES, PlatformScene
 from playwright.sync_api import Error as PlaywrightError
@@ -53,6 +53,8 @@ def stage() -> Stage:
         ("MESH_OPS_ADDRESS", None),
         ("MESH_OPS_ADDRESS", ""),
         ("SRDP_RECORD_ENV", "beelink"),
+        ("SRDP_RECORD_ENV", "stage"),
+        ("SRDP_RECORD_ENV", "prod"),
     ],
 )
 def test_bad_setting_stops_before_filming(
@@ -193,7 +195,8 @@ def test_log_is_checked_at_the_end(
     (tmp_path / "scenes").mkdir()
     (tmp_path / "record.log").write_text(line, encoding="utf-8")
     video = tmp_path / "video.webm"
-    monkeypatch.setattr("record_platform.finish_film", lambda *_: video)
+    finish = create_autospec(finish_film, return_value=video)
+    monkeypatch.setattr("record_platform.finish_film", finish)
     meta = RecordingMeta(environment="OVHcloud dev", commit="abc1234", recorded_on=date(2027, 1, 14))
 
     if refused:
@@ -201,4 +204,5 @@ def test_log_is_checked_at_the_end(
             finish_recording(tmp_path, [], meta, SecretGuard({}))
     else:
         assert finish_recording(tmp_path, [], meta, SecretGuard({})) == video
+        assert finish.call_args.args[2].label == tmp_path / "scenes" / "label.png"
         assert not (tmp_path / "scenes").exists()

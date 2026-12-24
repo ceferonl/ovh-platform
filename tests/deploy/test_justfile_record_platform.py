@@ -51,23 +51,24 @@ def run_recipe(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess[
     return result, log.read_text().splitlines()
 
 
-@pytest.mark.parametrize(("args", "env_name"), [((), "dev"), (("stage",), "stage")], ids=["default", "stage"])
-def test_recorder_runs_in_mesh_session(tmp_path: Path, args: tuple[str, ...], env_name: str) -> None:
+@pytest.mark.parametrize("args", [(), ("dev",)], ids=["default", "dev"])
+def test_recorder_runs_in_mesh_session(tmp_path: Path, args: tuple[str, ...]) -> None:
     """The installs come first, the recorder runs inside the session, and its exit code stays."""
     result, calls = run_recipe(tmp_path, *args)
 
     assert result.returncode == 3, result.stderr
     install, session, recorder = calls
     assert install.endswith("playwright install chromium")
-    assert session == f"session {env_name} {env_name}.hhs.example.test {env_name} unset"
+    assert session == "session dev dev.hhs.example.test dev unset"
     assert recorder.startswith("uv run --no-sync ")
     assert recorder.endswith("python e2e/record_platform.py")
 
 
-@pytest.mark.parametrize("env_name", ["beelink", "", "Dev"])
-def test_unknown_env_starts_nothing(tmp_path: Path, env_name: str) -> None:
+@pytest.mark.parametrize("env_name", ["stage", "prod", "beelink", "", "Dev"])
+def test_other_env_starts_nothing(tmp_path: Path, env_name: str) -> None:
+    """Every environment except dev stops the recipe before the installs and the mesh session."""
     result, calls = run_recipe(tmp_path, env_name)
 
     assert result.returncode == 2
-    assert f"unknown env '{env_name}'" in result.stderr
+    assert f"cannot film env '{env_name}', use dev" in result.stderr
     assert calls == []

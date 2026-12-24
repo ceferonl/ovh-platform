@@ -13,7 +13,12 @@ from subtitles import SubtitleError
 NO_FFMPEG = shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None
 SECRET = "sec" + "ret-" + "x" * 12
 META = FilmMeta(
-    name="video-test", environment="lokaal", commit="abc1234", recorded_on=date(2026, 12, 24), limit_seconds=360
+    name="video-test",
+    environment="lokaal",
+    commit="abc1234",
+    recorded_on=date(2026, 12, 24),
+    limit_seconds=360,
+    label=Path("label.png"),
 )
 FRAMES = ("begin.png", "midden.png", "einde.png")
 OUTPUTS = ("video-test.webm", "video-test.srt", *FRAMES, "ondertitels.md", "rapport.txt")
@@ -64,14 +69,14 @@ def _lavfi(source: str, output: Path, *options: str) -> Path:
     return output
 
 
-def _inputs(folder: Path, check: str = "kleur gezien", first: str = "Stap een.") -> tuple[list[FilmSegment], Path]:
+def _inputs(folder: Path, check: str = "kleur gezien", first: str = "Stap een.") -> tuple[list[FilmSegment], FilmMeta]:
     segments = []
     for number, text in enumerate((first, "Stap twee."), start=1):
         path = _lavfi("color=c=blue:s=1280x720:r=25:d=2", folder / f"segment-{number}.webm", "-c:v", "libvpx")
         # The claimed length differs from the file, so only the measured one gives the right times.
         segments.append(FilmSegment(path=path, seconds=5, texts=(text,), check=check))
     label = _lavfi("color=c=red:s=100x40", folder / "label.png", "-frames:v", "1")
-    return segments, label
+    return segments, META.model_copy(update={"label": label})
 
 
 def _pixel(image: Path) -> bytes:
@@ -87,9 +92,9 @@ def _pixel(image: Path) -> bytes:
 @pytest.mark.skipif(NO_FFMPEG, reason="ffmpeg and ffprobe are needed")
 def test_finish_film(tmp_path: Path) -> None:
     """All files exist, the label is in the frames and the times follow the files."""
-    segments, label = _inputs(tmp_path)
+    segments, meta = _inputs(tmp_path)
 
-    video = finish_film(tmp_path, segments, META, label, SecretGuard({}))
+    video = finish_film(tmp_path, segments, meta, SecretGuard({}))
 
     assert video == tmp_path / "video-test.webm"
     assert [name for name in OUTPUTS if not (tmp_path / name).is_file()] == []
@@ -115,10 +120,10 @@ def test_finish_film(tmp_path: Path) -> None:
 @pytest.mark.skipif(NO_FFMPEG, reason="ffmpeg and ffprobe are needed")
 def test_secret_removes_all_files(tmp_path: Path) -> None:
     """A secret in the report removes the outputs and the segments."""
-    segments, label = _inputs(tmp_path, check=SECRET)
+    segments, meta = _inputs(tmp_path, check=SECRET)
 
     with pytest.raises(SecretLeakError, match=r"probe in rapport\.txt"):
-        finish_film(tmp_path, segments, META, label, SecretGuard({"probe": SECRET}))
+        finish_film(tmp_path, segments, meta, SecretGuard({"probe": SECRET}))
 
     assert [path.name for path in tmp_path.iterdir()] == ["label.png"]
 
@@ -134,10 +139,10 @@ def test_secret_removes_all_files(tmp_path: Path) -> None:
 )
 def test_private_data_removes_all(tmp_path: Path, inputs: dict[str, str], match: str) -> None:
     """Private data in a text file removes the outputs and the segments."""
-    segments, label = _inputs(tmp_path, **inputs)
+    segments, meta = _inputs(tmp_path, **inputs)
 
     with pytest.raises(SecretLeakError, match=match):
-        finish_film(tmp_path, segments, META, label, SecretGuard({}))
+        finish_film(tmp_path, segments, meta, SecretGuard({}))
 
     assert [path.name for path in tmp_path.iterdir()] == ["label.png"]
 
@@ -148,11 +153,11 @@ KEPT = ["label.png", "segment-1.webm", "segment-2.webm"]
 @pytest.mark.skipif(NO_FFMPEG, reason="ffmpeg and ffprobe are needed")
 def test_ffmpeg_failure_keeps_segments(tmp_path: Path) -> None:
     """A failing join keeps the segments and leaves no output."""
-    segments, label = _inputs(tmp_path)
-    label.rename(tmp_path / "moved.png")
+    segments, meta = _inputs(tmp_path)
+    meta.label.rename(tmp_path / "moved.png")
 
     with pytest.raises(RuntimeError, match="ffmpeg failed"):
-        finish_film(tmp_path, segments, META, label, SecretGuard({}))
+        finish_film(tmp_path, segments, meta, SecretGuard({}))
 
     assert sorted(path.name for path in tmp_path.iterdir()) == ["moved.png", *KEPT[1:]]
 
@@ -160,10 +165,10 @@ def test_ffmpeg_failure_keeps_segments(tmp_path: Path) -> None:
 @pytest.mark.skipif(NO_FFMPEG, reason="ffmpeg and ffprobe are needed")
 def test_too_long_video_keeps_segments(tmp_path: Path) -> None:
     """A recording above the limit of the video stops and keeps the segments."""
-    segments, label = _inputs(tmp_path)
+    segments, meta = _inputs(tmp_path)
 
     with pytest.raises(RecordingTooLongError):
-        finish_film(tmp_path, segments, META.model_copy(update={"limit_seconds": 1}), label, SecretGuard({}))
+        finish_film(tmp_path, segments, meta.model_copy(update={"limit_seconds": 1}), SecretGuard({}))
 
     assert sorted(path.name for path in tmp_path.iterdir()) == KEPT
 
@@ -172,9 +177,9 @@ def test_too_long_video_keeps_segments(tmp_path: Path) -> None:
 def test_short_segment_keeps_segments(tmp_path: Path) -> None:
     """A segment shorter than its subtitles writes no `.srt` and keeps the segments."""
     # The text needs 5.1 s and the segment file lasts 2 s.
-    segments, label = _inputs(tmp_path, first="Deze ondertitel duurt veel langer dan het beeld zelf.")
+    segments, meta = _inputs(tmp_path, first="Deze ondertitel duurt veel langer dan het beeld zelf.")
 
     with pytest.raises(SubtitleError, match="shorter than its subtitles"):
-        finish_film(tmp_path, segments, META, label, SecretGuard({}))
+        finish_film(tmp_path, segments, meta, SecretGuard({}))
 
     assert sorted(path.name for path in tmp_path.iterdir()) == KEPT

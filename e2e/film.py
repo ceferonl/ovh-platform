@@ -37,13 +37,14 @@ class FilmSegment(BaseModel, frozen=True):
 
 
 class FilmMeta(BaseModel, frozen=True):
-    """Name, origin and maximum length of one video."""
+    """Name, origin, maximum length and AI label image of one video."""
 
     name: str
     environment: str
     commit: str
     recorded_on: date
     limit_seconds: float
+    label: Path
 
 
 def label_page(svg: str) -> str:
@@ -117,9 +118,7 @@ def _raise_on_leak(probe_output: bytes, video: Path, text_files: Sequence[Path],
     raise_findings(findings)
 
 
-def finish_film(
-    output_dir: Path, segments: Sequence[FilmSegment], meta: FilmMeta, label: Path, guard: SecretGuard
-) -> Path:
+def finish_film(output_dir: Path, segments: Sequence[FilmSegment], meta: FilmMeta, guard: SecretGuard) -> Path:
     """Make the video, its subtitle file, three frames, the subtitle table and the report.
 
     The subtitle times follow the measured lengths of the segment files.
@@ -129,8 +128,7 @@ def finish_film(
     Args:
         output_dir: Folder of the video.
         segments: Filmed segments in video order.
-        meta: Name, origin and maximum length of the video.
-        label: Image of the AI label.
+        meta: Name, origin, maximum length and AI label image of the video.
         guard: The guard that scans the video, the subtitles and the report.
 
     Returns:
@@ -154,7 +152,7 @@ def finish_film(
         ]
         cues = place_cues(narrations)
         list_file.write_text(concat_list([segment.path.absolute() for segment in segments]), encoding="utf-8")
-        run_tool(labelled_concat_argv(list_file, label, video), ENCODE_TIMEOUT_SECONDS)
+        run_tool(labelled_concat_argv(list_file, meta.label, video), ENCODE_TIMEOUT_SECONDS)
         list_file.unlink()
         probe_output, media = _probe(video)
         seconds = media_duration(media, meta.limit_seconds)
