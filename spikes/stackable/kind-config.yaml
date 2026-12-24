@@ -1,0 +1,9 @@
+# Spike #176: one control plane and three workers, with no host port mapping.
+# A separate cluster: the demo cluster keeps the host ports 80 and 443.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
+  - role: worker
