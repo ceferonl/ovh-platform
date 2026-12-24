@@ -160,7 +160,8 @@ run "allows_no_ingress" {
 }
 
 # The provider updates user_data in place, and OVHcloud then keeps the old VM.
-# tests/deploy/test_pad_c.py reads the plan of the last two runs from `tofu test -verbose`.
+# tests/deploy/test_pad_c.py reads the plans of the runs new_user_data_replaces_router
+# and same_user_data_keeps_router from `tofu test -verbose`.
 run "router_created" {
   command = apply
 }
