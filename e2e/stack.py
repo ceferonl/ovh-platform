@@ -1,4 +1,4 @@
-"""Drive Dagster and read DuckLake through `docker exec`."""
+"""Drive Dagster and read DuckLake through `docker exec` or `kubectl exec`."""
 
 import json
 import subprocess
@@ -45,10 +45,11 @@ finally:
     out.flush()
 """
 
+# TODO(#345): set HHS_CHECK_GRAPHQL_URL for the hhs-hr user deployment in the chart
 GRAPHQL_SCRIPT = """
-import sys, urllib.request
+import os, sys, urllib.request
 request = urllib.request.Request(
-    "http://dagster-webserver:3000/graphql",
+    os.environ.get("HHS_CHECK_GRAPHQL_URL", "http://dagster-webserver:3000/graphql"),
     data=sys.stdin.buffer.read(),
     headers={"Content-Type": "application/json"},
 )
@@ -166,11 +167,11 @@ class StackError(AssertionError):
 
 
 class CommandError(StackError):
-    """A `docker` call ended with a non-zero exit code."""
+    """A call to a program such as `docker` ended with a non-zero exit code."""
 
-    def __init__(self, argv: Sequence[str], exit_code: int) -> None:
+    def __init__(self, argv: Sequence[str], exit_code: int, program: str = "docker") -> None:
         """Store the exit code and name the call without its input or output."""
-        super().__init__(f"docker {' '.join(argv)} exited with {exit_code}")
+        super().__init__(f"{program} {' '.join(argv)} exited with {exit_code}")
         self.exit_code = exit_code
 
 
@@ -263,6 +264,36 @@ class _CheckRow(BaseModel):
     evaluation: _Evaluation | None = None
 
 
+def command_runner(program: str, timeout_seconds: float = 120) -> Runner:
+    """Build a runner that calls a CLI program.
+
+    Args:
+        program: Program to run, such as `docker` or `kubectl`.
+        timeout_seconds: Time limit of one call.
+
+    Returns:
+        A function that takes the argv after the program and stdin, and returns stdout.
+    """
+
+    def run(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        try:
+            done = subprocess.run(  # noqa: S603
+                [program, *argv],
+                input=stdin,
+                capture_output=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as err:
+            msg = f"{program} {' '.join(argv)} timed out after {timeout_seconds} s"
+            raise StackError(msg) from err
+        if done.returncode != 0:
+            raise CommandError(argv, done.returncode, program)
+        return done.stdout
+
+    return run
+
+
 def docker_runner(timeout_seconds: float = 120) -> Runner:
     """Build a runner that calls the `docker` CLI.
 
@@ -272,24 +303,7 @@ def docker_runner(timeout_seconds: float = 120) -> Runner:
     Returns:
         A function that takes the argv after `docker` and stdin, and returns stdout.
     """
-
-    def run(argv: Sequence[str], stdin: bytes | None) -> bytes:
-        try:
-            done = subprocess.run(  # noqa: S603
-                ["docker", *argv],  # noqa: S607
-                input=stdin,
-                capture_output=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as err:
-            msg = f"docker {' '.join(argv)} timed out after {timeout_seconds} s"
-            raise StackError(msg) from err
-        if done.returncode != 0:
-            raise CommandError(argv, done.returncode)
-        return done.stdout
-
-    return run
+    return command_runner("docker", timeout_seconds)
 
 
 def _seed_failure(command: str, err: StackError) -> StackError:
