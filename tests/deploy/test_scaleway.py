@@ -655,3 +655,16 @@ def test_node_pool_fits_default_quota() -> None:
     maximum = re.search(r"max_size\s+= (\d+)", cluster)
     assert maximum is not None
     assert int(maximum[1]) <= 5
+
+
+def test_setup_admin_can_assume_new_roles(leaf_build: list[dict]) -> None:
+    """The setup Job sets createrole_self_grant, because the admin of the managed Postgres is no superuser."""
+    patch = leaf_release(leaf_build)["spec"]["postRenderers"][0]["kustomize"]["patches"][0]
+    assert patch["target"] == {"kind": "Job", "name": "srdp-setup"}
+    assert yaml.safe_load(patch["patch"]) == [
+        {
+            "op": "add",
+            "path": "/spec/template/spec/containers/0/env/-",
+            "value": {"name": "PGOPTIONS", "value": "-c createrole_self_grant=set,inherit"},
+        }
+    ]
