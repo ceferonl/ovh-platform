@@ -48,13 +48,13 @@ def test_dbt_connection_gets_the_s3_secret_and_the_attached_lake(monkeypatch, du
     assert data_path == "s3://lake/dev/"
 
 
-def test_dbt_connection_on_local_storage_attaches_the_lake_without_a_secret(ducklake_env, tmp_path):
+def test_dbt_on_local_storage_needs_no_s3_secret(ducklake_env, tmp_path):
     plugin = BasePlugin.create("srdp.io.dbt_plugin")
     conn = duckdb.connect()
 
     plugin.configure_connection(conn)
 
-    assert conn.execute("SELECT count(*) FROM duckdb_secrets()").fetchone() == (0,)
+    assert conn.execute("SELECT type FROM duckdb_secrets()").fetchall() == [("postgres",)]
     [(data_path,)] = conn.execute("SELECT value FROM ducklake.options() WHERE option_name = 'data_path'").fetchall()
     assert data_path.rstrip("/") == str(tmp_path / "lake")
 

@@ -1,5 +1,7 @@
 """The catalog step against a real Postgres: the reader can read the catalog and cannot change it."""
 
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -103,3 +105,46 @@ def test_read_only_reader_reads_and_cannot_write(catalog: tuple["Postgres", Path
     assert reader.execute("SELECT name FROM ducklake.main.rivers").fetchall() == [("Maas",)]
     with pytest.raises(duckdb.Error, match="read-only"):
         reader.execute("CREATE TABLE ducklake.main.nope AS SELECT 1 AS x")
+
+
+def _run_as_admin(postgres: "Postgres", *statements: str) -> None:
+    with closing(
+        psycopg2.connect(host="127.0.0.1", port=postgres.port, user="postgres", password="pw", dbname="postgres")  # noqa: S106  # throwaway test value
+    ) as conn:
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+
+
+@contextmanager
+def _reader_locked_out(postgres: "Postgres") -> Iterator[None]:
+    """Drop the reader's connections and refuse new ones, as a stopping Postgres does."""
+    _run_as_admin(
+        postgres,
+        "ALTER ROLE ducklake_reader NOLOGIN",
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'ducklake_reader'",
+    )
+    try:
+        yield
+    finally:
+        _run_as_admin(postgres, "ALTER ROLE ducklake_reader LOGIN")
+
+
+def test_query_error_hides_the_password(catalog: tuple["Postgres", Path]) -> None:
+    """A query that cannot reach Postgres after a good attach fails without showing the password."""
+    postgres, _ = catalog
+    reader = _connect(catalog, "ducklake_reader", READER_PW, read_only=True)
+
+    with _reader_locked_out(postgres), pytest.raises(duckdb.Error, match="Unable to connect to Postgres") as raised:
+        reader.execute("FROM ducklake.snapshots()")
+
+    assert "re ad" not in str(raised.value)
+
+
+def test_attach_error_hides_the_password(catalog: tuple["Postgres", Path]) -> None:
+    """An attach that Postgres refuses fails without showing the password."""
+    with pytest.raises(duckdb.Error, match="password authentication failed") as raised:
+        _connect(catalog, "ducklake_reader", "wr'ong\\pw")
+
+    assert "ong" not in str(raised.value)
