@@ -866,9 +866,12 @@ def private_release() -> dict:
     )
 
 
-def render_private_traefik(tmp_path: Path) -> list[dict]:
-    """Render the Traefik subchart with the values that helm-controller gives srdp-traefik-private."""
-    release = private_release()
+def render_private_traefik(tmp_path: Path, release: dict | None = None) -> list[dict]:
+    """Render the Traefik chart with the values that helm-controller gives a srdp-traefik-private release.
+
+    Without a release, it renders the release of the shared traefik-private build.
+    """
+    release = release or private_release()
     values: dict = {}
     for ref in release["spec"]["valuesFrom"]:
         assert ref["name"] == PRIVATE_VALUES_NAME
@@ -1090,6 +1093,65 @@ def test_private_traefik_ovh_env(tmp_path: Path) -> None:
     """The render sets the three OVH variables on the Traefik container."""
     names = {e["name"] for e in private_traefik_container(tmp_path)["env"]}
     assert {"OVH_ENDPOINT", "OVH_CLIENT_ID", "OVH_CLIENT_SECRET"} <= names
+
+
+DEV_OPS = GITOPS / "clusters/ovhcloud/dev/apps/ops"
+OPS_NODE_PORT = 30444
+
+
+def dev_private_release() -> dict:
+    """Return the HelmRelease srdp-traefik-private of the dev ops build."""
+    return next(
+        d
+        for d in built_documents(DEV_OPS)
+        if d["kind"] == "HelmRelease" and d["metadata"]["name"] == "srdp-traefik-private"
+    )
+
+
+def test_dev_private_traefik_nodeport(tmp_path: Path) -> None:
+    """In dev the private Traefik Service is a NodePort with only websecure on 30444."""
+    service = find(render_private_traefik(tmp_path, dev_private_release()), "Service", "srdp-traefik-private")
+    assert service["spec"]["type"] == "NodePort"
+    assert INTERNAL_LB_ANNOTATION not in (service["metadata"].get("annotations") or {})
+    assert service["spec"]["externalTrafficPolicy"] == "Local"
+    ports = {p["name"]: p for p in service["spec"]["ports"]}
+    assert set(ports) == {"websecure"}
+    assert ports["websecure"]["nodePort"] == OPS_NODE_PORT
+
+
+def test_dev_private_traefik_network_policy(tmp_path: Path) -> None:
+    """In dev one NetworkPolicy lets only the demo range reach the Traefik pods on websecure."""
+    manifests_ = render_private_traefik(tmp_path, dev_private_release())
+    (policy,) = [m for m in manifests_ if m["kind"] == "NetworkPolicy"]
+    assert policy["metadata"]["namespace"] == PRIVATE_NAMESPACE
+    deployment = find(manifests_, "Deployment", "srdp-traefik-private")
+    labels = deployment["spec"]["template"]["metadata"]["labels"]
+    selector = policy["spec"]["podSelector"]
+    assert selector["matchLabels"]
+    assert selects(selector, labels)
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    (rule,) = policy["spec"]["ingress"]
+    assert rule["from"] == [{"ipBlock": {"cidr": INTEGRATION_RANGE}}]
+    assert rule["ports"] == [{"protocol": "TCP", "port": "websecure"}]
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    assert "websecure" in {p["name"] for p in container["ports"]}
+
+
+def test_dev_private_traefik_values_from() -> None:
+    """In dev valuesFrom only reads ops-lb-source-cidr, a key of the OpenTofu chart values."""
+    value_refs = dev_private_release()["spec"]["valuesFrom"]
+    assert {(r["kind"], r["name"], r["valuesKey"]) for r in value_refs} == {
+        ("Secret", PRIVATE_VALUES_NAME, "ops-lb-source-cidr"),
+    }
+    assert [r["targetPath"] for r in value_refs] == ["global.opsLbSourceCidr"]
+    assert "ops-lb-source-cidr" in opentofu_chart_values()
+
+
+def test_dev_ops_patch_targets_release() -> None:
+    """The NodePort patch of the dev ops folder targets only the HelmRelease srdp-traefik-private."""
+    kustomization = yaml.safe_load((DEV_OPS / "kustomization.yaml").read_text())
+    (patch,) = [p for p in kustomization["patches"] if p["path"] == "traefik-private-nodeport.yaml"]
+    assert patch["target"] == {"kind": "HelmRelease", "name": "srdp-traefik-private"}
 
 
 # #236 removes this test when it adds the ops layer to the leaf.
