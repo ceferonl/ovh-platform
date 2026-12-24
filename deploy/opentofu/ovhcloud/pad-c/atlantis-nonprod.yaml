@@ -7,8 +7,8 @@ projects:
   - dir: deploy/opentofu/ovhcloud/pad-c/envs/dev
     workflow: dev
     autoplan:
-      when_modified: ["*.tf", "../../modules/**/*.tf"]
+      when_modified: ["*.tf", "../../modules/**/*.tf", "DESTROY"]
   - dir: deploy/opentofu/ovhcloud/pad-c/envs/stage
     workflow: stage
     autoplan:
-      when_modified: ["*.tf", "../../modules/**/*.tf"]
+      when_modified: ["*.tf", "../../modules/**/*.tf", "DESTROY"]
