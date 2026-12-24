@@ -130,8 +130,8 @@ class DataHubProbe:
         )
         return str(data["createAccessToken"]["accessToken"])
 
-    def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> bool:  # noqa: ARG002
-        """Give each user without its role that role as root. Return True if any role was set by hand."""
+    def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> str | None:  # noqa: ARG002
+        """Give each user without its role that role as root. Return ``role set by hand``, or None if none was."""
         root = self.bootstrap_login()
         read = """query($u: String!) { corpUser(urn: $u) { relationships(input: {types: ["IsMemberOfRole"],
           direction: OUTGOING, start: 0, count: 10}) { relationships { entity { urn } } } } }"""
@@ -143,7 +143,7 @@ class DataHubProbe:
                 continue
             graphql_data(root, query, {"input": {"roleUrn": ROLE_BY_LABEL[label], "actors": [f"{URN_USER}{name}"]}})
             manual = True
-        return manual
+        return "role set by hand" if manual else None
 
     def ingestion_marker(self, admin: httpx.Client, table: str) -> str:
         """Return ``lastIngested`` of the dataset."""
@@ -190,7 +190,7 @@ class DataHubProbe:
         )
 
     def edit_table(self, session: httpx.Client, table: str, change: CatalogTable) -> int:
-        """Set description, owners and terms. Return the first status that is not 200."""
+        """Set the description, and the owners and terms that the change names. Return the first status that is not 200."""
         urn = dataset_urn(session, table)
         calls = [
             (
@@ -211,11 +211,14 @@ class DataHubProbe:
                 )
                 for owner in change.owners
             ),
-            (
-                "mutation($i: AddTermsInput!) { addTerms(input: $i) }",
-                {"i": {"termUrns": [f"{URN_TERM}{t}" for t in change.glossary_terms], "resourceUrn": urn}},
-            ),
         ]
+        if change.glossary_terms:
+            calls.append(
+                (
+                    "mutation($i: AddTermsInput!) { addTerms(input: $i) }",
+                    {"i": {"termUrns": [f"{URN_TERM}{t}" for t in change.glossary_terms], "resourceUrn": urn}},
+                )
+            )
         for query, variables in calls:
             code = graphql_status(session, query, variables)
             if code != httpx.codes.OK:
@@ -245,9 +248,9 @@ class DataHubProbe:
         found = graphql_data(session, query, {"u": urn})["dataset"]["assertions"]["assertions"]
         return [str((a.get("info") or {}).get("description") or a["urn"]) for a in found]
 
-    def import_contract(self, session: httpx.Client, table: str, source: Path) -> int | None:  # noqa: ARG002
+    def import_contract(self, session: httpx.Client, table: str, source: Path) -> None:  # noqa: ARG002
         """Return None, because DataHub has no ODCS import in its GraphQL API."""
-        return None
+        return
 
     def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
         """Return the assertion URNs of the data contract of the dataset, or an empty list without a contract."""

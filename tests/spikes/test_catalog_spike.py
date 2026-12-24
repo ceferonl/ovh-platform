@@ -451,6 +451,9 @@ class FakeProbe:
         self.denied_status = 403
         self.marker_error = ""
         self.failing_users: set[str] = set()
+        self.glossary_status = 200
+        self.changes: dict[str, dict] = {}
+        self.import_reply: object = None
         self.table = load("probe").CatalogTable(description="d", owners=["steward"], glossary_terms=["HR.Medewerker"])
 
     def login(self, user: object) -> httpx.Client:
@@ -472,9 +475,9 @@ class FakeProbe:
     def bootstrap(self, admin: httpx.Client) -> str:
         return "token"
 
-    def assign_roles(self, admin: httpx.Client, users: dict[str, str]) -> bool:
+    def assign_roles(self, admin: httpx.Client, users: dict[str, str]) -> str | None:
         self.calls.append(f"assign_roles {sorted(users.items())}")
-        return True
+        return "role set by hand; default role removed"
 
     def ingestion_marker(self, admin: httpx.Client, table: str) -> str:
         self.calls.append("ingestion_marker")
@@ -498,19 +501,22 @@ class FakeProbe:
     def edit_table(self, session: httpx.Client, table: str, change: object) -> int:
         who = session.headers["x-user"]
         self.calls.append(f"edit {who}")
+        # The fake takes the change untyped, because the spike modules load at run time.
+        self.changes[who] = change.model_dump()  # ty: ignore[unresolved-attribute]
         return 200 if who == "steward" else self.denied_status
 
     def ensure_glossary_term(self, session: httpx.Client, glossary: str, term: str) -> int:
-        self.calls.append("ensure_glossary_term")
-        return 200
+        who = session.headers["x-user"]
+        self.calls.append(f"ensure_glossary_term {who}")
+        return self.glossary_status if who == "steward" else 201
 
     def asset_checks(self, session: httpx.Client, table: str) -> list[str]:
         self.calls.append("asset_checks")
         return ["employment_status_matches_source", "organisation_tree_is_valid"]
 
-    def import_contract(self, session: httpx.Client, table: str, source: Path) -> int | None:
+    def import_contract(self, session: httpx.Client, table: str, source: Path) -> object:
         self.calls.append("import_contract")
-        return None
+        return self.import_reply
 
     def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
         self.calls.append("contract_fields")
@@ -594,6 +600,63 @@ def test_edit_phase_records_each_question(phase_env: Path, caplog: pytest.LogCap
     assert by_op["asset checks"]["status"] == "werkt"
     assert by_op["edit table steward"]["question"] == 1
     assert by_op["edit table reader"]["status"] == "werkt"
+
+
+def test_role_detail_comes_from_probe(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The role results carry the manual work that the probe names."""
+    run_phase("edit", FakeProbe(phase_env))
+    role = next(r for r in results(caplog) if r["operation"] == "role reader")
+    assert role["status"] == "werkt met omweg"
+    assert "default role removed" in role["detail"]
+
+
+def test_reader_tries_description_only(phase_env: Path) -> None:
+    """The reader tries a new description only, so a refused owner or term change cannot hide an allowed edit."""
+    probe = FakeProbe(phase_env)
+    run_phase("edit", probe)
+    reader, steward = probe.changes["reader"], probe.changes["steward"]
+    assert reader["owners"] == []
+    assert reader["glossary_terms"] == []
+    assert reader["description"] != steward["description"]
+
+
+def test_om_edit_patches_given_fields() -> None:
+    """An edit with only a description sends one patch operation, on the description."""
+    om = load("openmetadata_probe")
+    sent: list[list[dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PATCH":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={})
+        return httpx.Response(200, json={"id": "t1", "tags": []})
+
+    session = httpx.Client(base_url=om.OM_URL, transport=httpx.MockTransport(handler))
+    probe = load("probe")
+    om_probe = om.OpenMetadataProbe(probe.OidcApp(client_id="c", client_secret=SecretStr("s")), SecretStr("pat"))
+    assert om_probe.edit_table(session, "gold.hr_employee", probe.CatalogTable(description="new")) == 200
+    assert sent == [[{"op": "add", "path": "/description", "value": "new"}]]
+
+
+def test_denied_glossary_falls_back_to_admin(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A steward without create right gets the term from the admin, recorded as a workaround."""
+    probe = FakeProbe(phase_env)
+    probe.glossary_status = 403
+    run_phase("edit", probe)
+    assert "ensure_glossary_term catalog-admin" in probe.calls
+    term = next(r for r in results(caplog) if r["operation"] == "ensure glossary term")
+    assert term["status"] == "werkt met omweg"
+    assert "HTTP 403" in term["detail"]
+
+
+def test_failed_import_names_the_reason(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A refused contract import is faalt with the message of the catalog in the detail."""
+    probe = FakeProbe(phase_env)
+    probe.import_reply = load("probe").ImportReply(code=400, message="Unsupported ODCS version v3.2.0")
+    run_phase("edit", probe)
+    found = next(r for r in results(caplog) if r["operation"] == "contract import")
+    assert found["status"] == "faalt"
+    assert "Unsupported ODCS version v3.2.0" in found["detail"]
 
 
 def test_compare_waits_for_new_marker(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:

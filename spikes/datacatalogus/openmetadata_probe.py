@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import httpx
-from probe import GLOSSARY, CatalogTable, OidcApp, dump, out_dir
+from probe import GLOSSARY, CatalogTable, ImportReply, OidcApp, dump, out_dir
 from pydantic import SecretStr
 from zitadel import Credentials, browser_login, read_credentials
 
@@ -22,6 +22,9 @@ WAIT_TRIES = 60
 WAIT_SECONDS = 5.0
 JSON_PATCH = {"Content-Type": "application/json-patch+json"}
 STEWARD_ROLE = "DataSteward"
+ORGANISATION_TEAM = "Organization"
+# OpenMetadata reads roles only from a list claim `roles`. Zitadel sends its project roles as a map in another claim.
+MANUAL_ROLE = "role set by hand, because OpenMetadata reads only a list claim roles"
 READER_ROLE = "CatalogReader"
 ROLE_BY_LABEL = {"steward": STEWARD_ROLE, "reader": READER_ROLE}
 READER_POLICY = {
@@ -94,8 +97,27 @@ class OpenMetadataProbe:
         response.raise_for_status()
         return str(response.json()["id"])
 
-    def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> bool:
-        """Give each user the role of its label when the claim did not. Return True if any role was set by hand."""
+    def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> str | None:
+        """Remove the default roles of the organisation team and give each user the role of its label.
+
+        Every user inherits the default roles of the team ``Organization``. The default role DataConsumer may edit
+        descriptions and tags, so a reader with it is not read-only.
+
+        Returns:
+            What was set by hand, or None if nothing was.
+        """
+        work = []
+        organisation = admin.get(api_path("teams", ORGANISATION_TEAM), params={"fields": "defaultRoles"})
+        organisation.raise_for_status()
+        defaults = [role["name"] for role in organisation.json().get("defaultRoles", [])]
+        if defaults:
+            cleared = admin.patch(
+                f"/api/v1/teams/{organisation.json()['id']}",
+                headers=JSON_PATCH,
+                json=[{"op": "replace", "path": "/defaultRoles", "value": []}],
+            )
+            cleared.raise_for_status()
+            work.append(f"default role {', '.join(defaults)} removed from team {ORGANISATION_TEAM}")
         policy = admin.put("/api/v1/policies", json=READER_POLICY)
         policy.raise_for_status()
         reader_role = admin.put(
@@ -103,21 +125,21 @@ class OpenMetadataProbe:
             json={"name": READER_ROLE, "description": "View only", "policies": [READER_POLICY["name"]]},
         )
         reader_role.raise_for_status()
-        manual = False
         for name, label in users.items():
             role = ROLE_BY_LABEL[label]
             user = admin.get(api_path("users", name), params={"fields": "roles"})
             user.raise_for_status()
             if any(r["name"] == role for r in user.json().get("roles", [])):
                 continue
-            manual = True
             patch = admin.patch(
                 f"/api/v1/users/{user.json()['id']}",
                 headers=JSON_PATCH,
                 json=[{"op": "add", "path": "/roles", "value": [{"id": self._role_id(admin, role), "type": "role"}]}],
             )
             patch.raise_for_status()
-        return manual
+            if MANUAL_ROLE not in work:
+                work.insert(0, MANUAL_ROLE)
+        return "; ".join(work) or None
 
     def _table(self, session: httpx.Client, table: str, fields: str) -> httpx.Response:
         return session.get(api_path("tables", table_fqn(table)), params={"fields": fields})
@@ -162,33 +184,30 @@ class OpenMetadataProbe:
         )
 
     def edit_table(self, session: httpx.Client, table: str, change: CatalogTable) -> int:
-        """Patch description, owners and glossary tags. Return the HTTP status of the first failing call."""
+        """Patch the description, and the owners and glossary tags when the change names them.
+
+        Returns:
+            The HTTP status of the first failing call, or of the patch.
+        """
         current = self._table(session, table, "owners,tags")
         if current.is_error:
             return current.status_code
-        owners = []
-        for name in change.owners:
-            user = session.get(api_path("users", name))
-            if user.is_error:
-                return user.status_code
-            owners.append({"id": user.json()["id"], "type": "user"})
-        tags = [
-            *current.json().get("tags", []),
-            *(
+        operations = [{"op": "add", "path": "/description", "value": change.description}]
+        if change.owners:
+            owners = []
+            for name in change.owners:
+                user = session.get(api_path("users", name))
+                if user.is_error:
+                    return user.status_code
+                owners.append({"id": user.json()["id"], "type": "user"})
+            operations.append({"op": "add", "path": "/owners", "value": owners})
+        if change.glossary_terms:
+            terms = [
                 {"tagFQN": term, "source": "Glossary", "labelType": "Manual", "state": "Confirmed"}
                 for term in change.glossary_terms
-            ),
-        ]
-        patch = session.patch(
-            f"/api/v1/tables/{current.json()['id']}",
-            headers=JSON_PATCH,
-            json=[
-                {"op": "add", "path": "/description", "value": change.description},
-                {"op": "add", "path": "/owners", "value": owners},
-                {"op": "add", "path": "/tags", "value": tags},
-            ],
-        )
-        return patch.status_code
+            ]
+            operations.append({"op": "add", "path": "/tags", "value": [*current.json().get("tags", []), *terms]})
+        return session.patch(f"/api/v1/tables/{current.json()['id']}", headers=JSON_PATCH, json=operations).status_code
 
     def ensure_glossary_term(self, session: httpx.Client, glossary: str, term: str) -> int:
         """Create or update the glossary and the term."""
@@ -210,16 +229,18 @@ class OpenMetadataProbe:
         response.raise_for_status()
         return [str(case["name"]) for case in response.json().get("data", [])]
 
-    def import_contract(self, session: httpx.Client, table: str, source: Path) -> int:
-        """Import the ODCS YAML file as the data contract of the table. Return the HTTP status."""
+    def import_contract(self, session: httpx.Client, table: str, source: Path) -> ImportReply:
+        """Import the ODCS YAML file as the data contract of the table. Return the status and the message."""
         found = self._table(session, table, "")
         found.raise_for_status()
-        return session.put(
+        reply = session.put(
             "/api/v1/dataContracts/odcs/yaml",
             params={"entityId": found.json()["id"], "entityType": "table"},
             content=source.read_bytes(),
             headers={"Content-Type": "application/yaml"},
-        ).status_code
+        )
+        message = str(reply.json().get("message", "")) if reply.is_error else ""
+        return ImportReply(code=reply.status_code, message=message)
 
     def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
         """Return the schema fields of the data contract of the table, or an empty list without a contract."""

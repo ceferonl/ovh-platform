@@ -52,6 +52,13 @@ class OidcApp(BaseModel):
     client_secret: SecretStr
 
 
+class ImportReply(BaseModel):
+    """HTTP status of an import call and the message of the catalog."""
+
+    code: int
+    message: str = ""
+
+
 class RunState(BaseModel):
     """What the edit phase hands to the compare phase."""
 
@@ -81,8 +88,8 @@ class CatalogProbe(Protocol):
         """Return the ingestion token."""
         ...
 
-    def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> bool:
-        """Give each user (name to ``steward`` or ``reader``) a role. Return True if that took manual work."""
+    def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> str | None:
+        """Give each user (name to ``steward`` or ``reader``) a role. Return the manual work, or None without it."""
         ...
 
     def ingestion_marker(self, admin: httpx.Client, table: str) -> str:
@@ -117,8 +124,8 @@ class CatalogProbe(Protocol):
         """Return the names of the checks on the table."""
         ...
 
-    def import_contract(self, session: httpx.Client, table: str, source: Path) -> int | None:
-        """Import the ODCS contract file. Return the HTTP status, or None if the catalog has no import endpoint."""
+    def import_contract(self, session: httpx.Client, table: str, source: Path) -> ImportReply | None:
+        """Import the ODCS contract file. Return the reply, or None if the catalog has no import endpoint."""
         ...
 
     def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
@@ -230,18 +237,19 @@ def record_roles(
         manual = probe.assign_roles(sessions["catalog-admin"], users)
         status: Status = "werkt met omweg" if manual else "werkt"
         for user, role in users.items():
-            detail = "role set by hand" if manual else "role from the Zitadel claim"
-            record(Q_ROLES, f"role {user}", status, f"{role}: {detail}")
+            record(Q_ROLES, f"role {user}", status, f"{role}: {manual or 'role from the Zitadel claim'}")
 
 
 def record_contract(probe: CatalogProbe, record: Recorder, session: httpx.Client) -> None:
     """Record the contract fields and the asset checks that the catalog holds."""
     with Step(record, Q_CONTRACT, "contract import"):
-        code = probe.import_contract(session, TABLE, CONTRACT_FILE)
-        if code is None:
+        reply = probe.import_contract(session, TABLE, CONTRACT_FILE)
+        if reply is None:
             record(Q_CONTRACT, "contract import", "info", "no ODCS import endpoint in this catalog")
         else:
-            record(Q_CONTRACT, "contract import", http_status(code), f"HTTP {code}")
+            status = http_status(reply.code)
+            detail = f"HTTP {reply.code}" if status == "werkt" else f"HTTP {reply.code}: {reply.message}"
+            record(Q_CONTRACT, "contract import", status, detail)
     with Step(record, Q_CONTRACT, "contract fields"):
         fields = probe.contract_fields(session, TABLE)
         record(Q_CONTRACT, "contract fields", "werkt" if fields else "faalt", ", ".join(fields) or "none")
@@ -249,7 +257,20 @@ def record_contract(probe: CatalogProbe, record: Recorder, session: httpx.Client
         checks = probe.asset_checks(session, TABLE)
         missing = [name for name in CHAIN_CHECKS if not any(name in check for check in checks)]
         detail = ", ".join(checks) or "none"
+        if missing:
+            detail = f"{detail}; missing: {', '.join(missing)}"
         record(Q_CONTRACT, "asset checks", "faalt" if missing else "werkt", detail)
+
+
+def record_glossary_term(probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client]) -> None:
+    """Create the glossary term as steward. If the catalog refuses, create it as admin and record a workaround."""
+    code = probe.ensure_glossary_term(sessions["steward"], GLOSSARY, TERM)
+    if code not in DENIED:
+        record(Q_EDIT, "ensure glossary term", http_status(code), f"HTTP {code}")
+        return
+    admin_code = probe.ensure_glossary_term(sessions["catalog-admin"], GLOSSARY, TERM)
+    status: Status = "werkt met omweg" if admin_code in HTTP_OK else "faalt"
+    record(Q_EDIT, "ensure glossary term", status, f"steward HTTP {code}, catalog-admin HTTP {admin_code}")
 
 
 def record_edits(probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], run_id: str) -> None:
@@ -257,8 +278,7 @@ def record_edits(probe: CatalogProbe, record: Recorder, sessions: Mapping[str, h
     change = CatalogTable(description=f"Steward description {run_id}", owners=["steward"], glossary_terms=[TERM_FQN])
     if "steward" in sessions:
         with Step(record, Q_EDIT, "ensure glossary term"):
-            code = probe.ensure_glossary_term(sessions["steward"], GLOSSARY, TERM)
-            record(Q_EDIT, "ensure glossary term", http_status(code), f"HTTP {code}")
+            record_glossary_term(probe, record, sessions)
         with Step(record, Q_EDIT, "edit table steward"):
             code = probe.edit_table(sessions["steward"], TABLE, change)
             record(Q_EDIT, "edit table steward", http_status(code), f"HTTP {code}")
@@ -266,7 +286,7 @@ def record_edits(probe: CatalogProbe, record: Recorder, sessions: Mapping[str, h
         record(Q_ROLES, "edit table reader", "faalt", "reader login failed, so a refusal proves nothing")
         return
     with Step(record, Q_ROLES, "edit table reader"):
-        code = probe.edit_table(sessions["reader"], TABLE, change)
+        code = probe.edit_table(sessions["reader"], TABLE, CatalogTable(description=f"Reader description {run_id}"))
         if code in DENIED:
             record(Q_ROLES, "edit table reader", "werkt", f"refused with HTTP {code}")
         else:
