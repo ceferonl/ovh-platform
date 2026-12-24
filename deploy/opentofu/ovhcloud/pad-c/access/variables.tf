@@ -41,7 +41,7 @@ variable "integration_service_name" {
 }
 
 variable "ops_lb_access" {
-  description = "Let the apply account manage the ops load balancer of dev in srdp-hhs-demo until #278. Needs integration_service_name. Set it as TF_VAR_ops_lb_access=true in ~/.config/srdp-hhs/ovhcloud-dev.secrets."
+  description = "Let the apply account manage the ops load balancer of dev in srdp-hhs-demo until #278. Needs integration_service_name. Set it as TF_VAR_ops_lb_access=true in ~/.config/platform/ovhcloud-dev.secrets."
   type        = bool
   default     = false
   nullable    = false

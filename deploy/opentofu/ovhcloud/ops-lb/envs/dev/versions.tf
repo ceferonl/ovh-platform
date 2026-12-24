@@ -8,8 +8,8 @@ terraform {
     }
   }
 
-  # Bucket, region and endpoints come from ~/.config/srdp-hhs/ovhcloud-<env>-backend.hcl, written by padc-bootstrap.
-  # The keys come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, which the ops-lb-* recipes map from ~/.config/srdp-hhs/ovhcloud-<env>.secrets.
+  # Bucket, region and endpoints come from ~/.config/platform/ovhcloud-<env>-backend.hcl, written by padc-bootstrap.
+  # The keys come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, which the ops-lb-* recipes map from ~/.config/platform/ovhcloud-<env>.secrets.
   backend "s3" {
     key                         = "ops-lb/dev.tfstate"
     skip_credentials_validation = true
@@ -22,6 +22,6 @@ terraform {
   }
 }
 
-# Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET, which the ops-lb-* recipes map from ~/.config/srdp-hhs/ovhcloud-<env>.secrets.
+# Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET, which the ops-lb-* recipes map from ~/.config/platform/ovhcloud-<env>.secrets.
 # Every resource takes the project srdp-hhs-demo from var.integration_service_name; the state stays in the bucket of dev.
 provider "ovh" {}

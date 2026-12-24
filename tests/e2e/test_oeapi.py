@@ -23,7 +23,7 @@ from oeapi import (
     load_validator,
     read_env_key,
 )
-from srdp.setup.local_secrets import HHS_ACCOUNTS
+from srdp.setup.local_secrets import DEMO_ACCOUNTS
 
 BASE_URL = "https://api.example.test"
 PERSON_ID = "123e4567-e89b-12d3-a456-426614174000"
@@ -359,8 +359,8 @@ def test_read_env_key_last_line_wins_and_unquotes(tmp_path):
 
 
 def test_account_names_come_from_secrets_module():
-    """The two OEAPI demo accounts are the first two of HHS_ACCOUNTS."""
-    assert tuple(name for name, _suffix, _with_role in HHS_ACCOUNTS[:2]) == (ROLE_ACCOUNT, NO_ROLE_ACCOUNT)
+    """The two OEAPI demo accounts are the first two of DEMO_ACCOUNTS."""
+    assert tuple(name for name, _suffix, _with_role in DEMO_ACCOUNTS[:2]) == (ROLE_ACCOUNT, NO_ROLE_ACCOUNT)
 
 
 def test_load_accounts_skips_other_clients(tmp_path):

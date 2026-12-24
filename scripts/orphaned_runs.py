@@ -4,7 +4,7 @@
 The run process lives in the code server container, so a container that started later proves the process is gone.
 Run it in the daemon container, with one ``NAME=STARTED_AT`` argument per container::
 
-    docker exec -i srdp-dagster-daemon python - /srdp-dagster-code-hhs=2026-12-23T05:31:02Z < scripts/orphaned_runs.py
+    docker exec -i srdp-dagster-daemon python - /srdp-dagster-code-hr=2026-12-23T05:31:02Z < scripts/orphaned_runs.py
 """
 
 import logging

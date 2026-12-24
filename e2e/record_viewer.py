@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 VIEWER_USERNAME = "hhs-demo-viewer"
 VIEWER_FILE = "demo-viewer.secrets"
-SECRETS_DIR = Path("~/.config/srdp-hhs")
+SECRETS_DIR = Path("~/.config/platform")
 ADMIN_PAT_PATH = Path("deploy/zitadel-admin/admin.pat")
 PASSWORD_LENGTH = 24
 PASSWORD_SYMBOLS = "-_.!@%"  # noqa: S105  # allowed symbols, not a password

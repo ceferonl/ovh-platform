@@ -3,16 +3,16 @@
 Deze pagina laat zien hoe Camel een wijziging in Gold als CSV-bestand op een SFTP-ontvanger zet.
 De dienst `uc3-camel` leest het goudevent `gold/hr_employee` op `srdp.gold.materialized`.
 `uc3-camel` haalt de personen op via de OEAPI-router achter de gateway.
-`uc3-camel` schrijft het bestand `hhs-hr-medewerkers-<run_id>.csv` met een `.done`-bestand naar `uc3-sftp-receiver`.
+`uc3-camel` schrijft het bestand `hr-medewerkers-<run_id>.csv` met een `.done`-bestand naar `uc3-sftp-receiver`.
 Daarna meldt `uc3-camel` de levering op `srdp.uc3.delivered`.
-Dagster maakt van die melding een materialisatie van `hhs_uc3/hr_csv_delivery`, en Marquez toont het pad van Gold naar de levering.
+Dagster maakt van die melding een materialisatie van `uc3/hr_csv_delivery`, en Marquez toont het pad van Gold naar de levering.
 Een levering die na vijf pogingen faalt, komt op de dead-letter-topic `srdp.uc3.dlt`.
 Het ontwerp staat in `docs/specs/2026-12-22-issue-98-uc3-camel-design.md`.
 
 ## Voorwaarden
 
-- De stack van pad D draait met `docker-compose.pad-d.yml`.
-- `just hhs-zitadel` heeft het service account `hhs-uc3-camel` gemaakt.
+- De stack van pad D draait met `docker-compose.integration.yml`.
+- `just demo-accounts` heeft het service account `hhs-uc3-camel` gemaakt.
   Op de Beelink doet `just beelink-zitadel` dat.
 - Na die stap is de stack opnieuw gestart, zodat `uc3-camel` de client-waarden heeft en `gravitee-setup` het abonnement maakt.
 - De diensten `uc3-camel` en `uc3-sftp-receiver` draaien en publiceren geen poort.
@@ -20,42 +20,42 @@ Het ontwerp staat in `docs/specs/2026-12-22-issue-98-uc3-camel-design.md`.
 
 ## De demo lokaal draaien
 
-Start de stack van pad D lokaal met `just pad-d-up -d`.
+Start de stack van pad D lokaal met `just integration-up -d`.
 
 1. Wijzig de fte van medewerker `100042` en laat de keten draaien.
 
    ```bash
-   just hhs-seed mutate-fte
-   just hhs-uc3-chain
+   just hr-seed mutate-fte
+   just uc3-chain
    ```
 
-   Het recept `hhs-uc3-chain` toont `run_id=<run_id>` als de run klaar is.
-   Of wacht op de volgende run van `hhs_hr_chain_schedule`.
+   Het recept `uc3-chain` toont `run_id=<run_id>` als de run klaar is.
+   Of wacht op de volgende run van `hr_chain_schedule`.
    `mutate-fte` werkt alleen als de fte nog 0,6 is.
-   Draai anders eerst `just hhs-seed reset` en `just hhs-seed init`.
+   Draai anders eerst `just hr-seed reset` en `just hr-seed init`.
 2. Toon de bestanden op de ontvanger.
 
    ```bash
-   just hhs-uc3-files
-   just hhs-uc3-files hhs-hr-medewerkers-<run_id>.csv
+   just uc3-files
+   just uc3-files hr-medewerkers-<run_id>.csv
    ```
 
    Er staat een nieuw bestand met een `.done`-bestand ernaast.
    De rij van medewerker `100042` heeft fte `1.0`.
-3. Toon in Dagster de materialisatie van `hhs_uc3/hr_csv_delivery`.
+3. Toon in Dagster de materialisatie van `uc3/hr_csv_delivery`.
    De metadata `uc3/ce_id` is `<run_id>:gold/hr_employee`.
    Toon in Marquez het pad van `ducklake.gold.hr_employee` naar de SFTP-dataset.
-   Controleer het pad met `just hhs-check-uc3`.
+   Controleer het pad met `just check-uc3`.
    Het recept toont elke node van het pad en eindigt met exitcode 0.
 4. Zet de schedule uit, stop de ontvanger en laat een wijziging door de keten gaan.
 
    ```bash
-   just hhs-uc3-schedule off
-   just hhs-uc3 stop uc3-sftp-receiver
-   just hhs-seed reset
-   just hhs-seed init
-   just hhs-seed mutate-fte
-   just hhs-uc3-chain
+   just uc3-schedule off
+   just uc3 stop uc3-sftp-receiver
+   just hr-seed reset
+   just hr-seed init
+   just hr-seed mutate-fte
+   just uc3-chain
    ```
 
    De log van `uc3-camel` toont vijf regels `Failed delivery` met `On delivery attempt: 0` tot en met `4`.
@@ -69,22 +69,22 @@ Start de stack van pad D lokaal met `just pad-d-up -d`.
    Toon het bericht op de dead-letter-topic.
 
    ```bash
-   just hhs-uc3-dlt
+   just uc3-dlt
    ```
 
    Elke regel is één bericht, met de headers `ce_id`, `uc3_error`, `uc3_failed_at` en `uc3_attempts`.
 5. Start de ontvanger en speel de dead-letter-topic opnieuw af.
 
    ```bash
-   just hhs-uc3 start uc3-sftp-receiver
-   just hhs-uc3-replay
-   just hhs-uc3-files
-   just hhs-uc3-schedule on
+   just uc3 start uc3-sftp-receiver
+   just uc3-replay
+   just uc3-files
+   just uc3-schedule on
    ```
 
    Het bestand van die run verschijnt één keer.
-   `just hhs-uc3-replay` toont alleen de logregels van UC3, zoals `INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows`.
-   Een tweede `just hhs-uc3-replay` vindt geen nieuw bericht en stopt na 15 seconden.
+   `just uc3-replay` toont alleen de logregels van UC3, zoals `INFO uc3-deliver - wrote hr-medewerkers-<run_id>.csv with <n> rows`.
+   Een tweede `just uc3-replay` vindt geen nieuw bericht en stopt na 15 seconden.
 
 `seed reset` in stap 4 wist de demodata.
 Zonder `seed reset` en `seed init` werkt `mutate-fte` niet, omdat stap 1 de fte al op 1,0 zette.
@@ -111,14 +111,14 @@ just beelink-up
 Draai daarna elk recept met `just beelink-run`, bijvoorbeeld zo.
 
 ```bash
-just beelink-run hhs-seed mutate-fte
-just beelink-run hhs-uc3-chain
-just beelink-run hhs-uc3-files
-just beelink-run hhs-uc3 stop uc3-sftp-receiver
-just beelink-run hhs-uc3-dlt
-just beelink-run hhs-uc3 start uc3-sftp-receiver
-just beelink-run hhs-uc3-replay
-just beelink-run hhs-check-uc3
+just beelink-run hr-seed mutate-fte
+just beelink-run uc3-chain
+just beelink-run uc3-files
+just beelink-run uc3 stop uc3-sftp-receiver
+just beelink-run uc3-dlt
+just beelink-run uc3 start uc3-sftp-receiver
+just beelink-run uc3-replay
+just beelink-run check-uc3
 ```
 
 ## De stacktest draaien
@@ -130,13 +130,13 @@ Op de Beelink duurden de twee tests samen ongeveer twaalf minuten.
 Draai de test lokaal zo.
 
 ```bash
-SRDP_PAD_D_UC3=1 uv run pytest tests/integration/test_uc3_replay.py -v
+SRDP_INTEGRATION_UC3=1 uv run pytest tests/integration/test_uc3_replay.py -v
 ```
 
 Draai de test op de Beelink zo.
 
 ```bash
-SRDP_PAD_D_UC3=1 SRDP_UC3_RUNNER=beelink uv run pytest tests/integration/test_uc3_replay.py -v
+SRDP_INTEGRATION_UC3=1 SRDP_UC3_RUNNER=beelink uv run pytest tests/integration/test_uc3_replay.py -v
 ```
 
 ## Monitoring
@@ -178,17 +178,17 @@ Zo'n afnemer moet daarom ontdubbelen op de bestandsnaam.
 ### Een replay die blijft falen
 
 Een replay die na vijf pogingen faalt, commit de offset niet.
-De JVM stopt dan, en `just hhs-uc3-replay` eindigt met een exitcode ongelijk aan 0.
+De JVM stopt dan, en `just uc3-replay` eindigt met een exitcode ongelijk aan 0.
 De log toont `replay stops at event <ce_id>`.
 Elke volgende replay begint weer bij dat bericht.
 Een bericht dat blijvend faalt, houdt zo elke latere replay tegen.
 
-1. Lees de oorzaak in de headers van het bericht met `just hhs-uc3-dlt`.
+1. Lees de oorzaak in de headers van het bericht met `just uc3-dlt`.
    De header `uc3_error` heeft de klasse van de exception.
-2. Lees de log van de replay in de uitvoer van `just hhs-uc3-replay`.
+2. Lees de log van de replay in de uitvoer van `just uc3-replay`.
    Bij een exitcode ongelijk aan 0 toont het recept de volledige log op stderr.
 3. Herstel de oorzaak, bijvoorbeeld de ontvanger, de gateway of het service account.
-4. Draai `just hhs-uc3-replay` opnieuw.
+4. Draai `just uc3-replay` opnieuw.
 
 Een replay die Kafka niet kan lezen, bijvoorbeeld door een ontbrekende ACL, stopt na 15 seconden met exitcode 0 en levert niets.
 Zoek in de log van de replay naar `Requesting the consumer to re-connect`.
@@ -198,6 +198,6 @@ Een bericht overslaan vraagt een nieuwe offset voor de consumer group `uc3-repla
 
 ### De leverstatus wissen
 
-`just hhs-uc3-reset` leegt het watermerk, de leverrijen en de idempotentie-tabel van Camel.
+`just uc3-reset` leegt het watermerk, de leverrijen en de idempotentie-tabel van Camel.
 Daarna levert `uc3-camel` het volgende goudevent opnieuw, ook als er niets nieuws is.
 Gebruik het recept na `seed reset`, omdat de seed oude wijzigingsdatums geeft.

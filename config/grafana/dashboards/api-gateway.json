@@ -1,0 +1,209 @@
+{
+  "uid": "api-gateway",
+  "title": "Pad D: API gateway",
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": false,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "tags": [
+    "pad-d"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Calls per API",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (api) (label_replace(label_replace(rate(http_server_requests_total{path=~\"/oeapi(/.*)?|/v2/oeapi(/.*)?\"}[5m]), \"api\", \"oeapi-v1\", \"path\", \"/oeapi(/.*)?\"), \"api\", \"oeapi-v2\", \"path\", \"/v2/oeapi(/.*)?\"))",
+          "legendFormat": "{{api}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Response time per API (mean)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (api) (label_replace(label_replace(rate(http_server_response_time_seconds_sum{path=~\"/oeapi(/.*)?|/v2/oeapi(/.*)?\"}[5m]), \"api\", \"oeapi-v1\", \"path\", \"/oeapi(/.*)?\"), \"api\", \"oeapi-v2\", \"path\", \"/v2/oeapi(/.*)?\")) / sum by (api) (label_replace(label_replace(rate(http_server_response_time_seconds_count{path=~\"/oeapi(/.*)?|/v2/oeapi(/.*)?\"}[5m]), \"api\", \"oeapi-v1\", \"path\", \"/oeapi(/.*)?\"), \"api\", \"oeapi-v2\", \"path\", \"/v2/oeapi(/.*)?\"))",
+          "legendFormat": "{{api}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Errors per status code",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (api, code) (label_replace(label_replace(increase(http_server_requests_total{path=~\"/oeapi(/.*)?|/v2/oeapi(/.*)?\",code=~\"4..|5..\"}[5m]), \"api\", \"oeapi-v1\", \"path\", \"/oeapi(/.*)?\"), \"api\", \"oeapi-v2\", \"path\", \"/v2/oeapi(/.*)?\"))",
+          "legendFormat": "{{api}} {{code}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "UC3 deliveries",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (outcome) (increase(uc3_deliveries_total{job=\"uc3-camel\"}[5m]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "UC3 delivery time (mean)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(uc3_delivery_duration_seconds_sum{job=\"uc3-camel\"}[5m])) / sum(rate(uc3_delivery_duration_seconds_count{job=\"uc3-camel\"}[5m]))",
+          "legendFormat": "mean"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "UC3 dead letters",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(uc3_dead_letters_total{job=\"uc3-camel\"})",
+          "legendFormat": "srdp.uc3.dlt since start of uc3-camel"
+        }
+      ]
+    }
+  ]
+}

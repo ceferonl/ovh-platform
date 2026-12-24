@@ -9,4 +9,4 @@ FROM dhi.io/eclipse-temurin:21@sha256:940d52bfd2320ff4c8e4c1281e929afdb7640f15a8
 WORKDIR /app
 COPY --from=builder /build/soap-stub/target/soap-stub-1.0.jar /build/soap-stub/target/lib/ /app/
 USER 65532
-ENTRYPOINT ["java", "-cp", "/app/*", "nl.hhs.integration.soap.stub.SendCommand"]
+ENTRYPOINT ["java", "-cp", "/app/*", "org.example.integration.soap.stub.SendCommand"]

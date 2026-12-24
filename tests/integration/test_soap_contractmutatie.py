@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Acceptance tests T1-T10 for the SOAP contract mutation integration (#103).
 
-The stack tests run only with SRDP_PAD_D_SOAP=1 and the docker and just CLIs.
-They send a case with ``just hhs-soap-send`` and read both topics with ``just hhs-soap-events dump``.
+The stack tests run only with SRDP_INTEGRATION_SOAP=1 and the docker and just CLIs.
+They send a case with ``just soap-send`` and read both topics with ``just hr-contract-events dump``.
 SRDP_SOAP_RUNNER=beelink runs every recipe through ``just beelink-run``.
 The parser tests run offline.
 """
@@ -64,8 +64,8 @@ RECOVERY_WINDOW_S = 120
 RECOVERY_POLL_S = 5
 
 stack_only = pytest.mark.skipif(
-    os.environ.get("SRDP_PAD_D_SOAP") != "1" or shutil.which("docker") is None or shutil.which("just") is None,
-    reason="set SRDP_PAD_D_SOAP=1 and install docker and just, see docs/demo/",
+    os.environ.get("SRDP_INTEGRATION_SOAP") != "1" or shutil.which("docker") is None or shutil.which("just") is None,
+    reason="set SRDP_INTEGRATION_SOAP=1 and install docker and just, see docs/demo/",
 )
 
 
@@ -89,7 +89,7 @@ class Record(BaseModel):
 
 
 def parse_dump(text: str) -> dict[str, list[Record]]:
-    """Parse the output of ``hhs-soap-events dump`` into records per topic.
+    """Parse the output of ``hr-contract-events dump`` into records per topic.
 
     Text before the first topic marker and a tail without a record end are ignored.
 
@@ -167,23 +167,23 @@ def _run(command: list[str], timeout_s: int) -> subprocess.CompletedProcess[str]
 
 def send(case: str) -> SendResult:
     """Send one case with the soap-stub."""
-    result = _run(_recipe("hhs-soap-send", case), SEND_TIMEOUT_S)
+    result = _run(_recipe("soap-send", case), SEND_TIMEOUT_S)
     return parse_send(result.returncode, result.stdout, result.stderr)
 
 
 def dump() -> dict[str, list[Record]]:
     """Read both topics from the start."""
-    result = _run(_recipe("hhs-soap-events", "dump"), DUMP_TIMEOUT_S)
+    result = _run(_recipe("hr-contract-events", "dump"), DUMP_TIMEOUT_S)
     if result.returncode != 0:
-        pytest.fail(f"hhs-soap-events dump exited {result.returncode}: {result.stderr.strip()[-300:]}")
+        pytest.fail(f"hr-contract-events dump exited {result.returncode}: {result.stderr.strip()[-300:]}")
     return parse_dump(result.stdout)
 
 
 def kafka(action: str) -> None:
     """Stop or start the kafka service."""
-    result = _run(_recipe("hhs-kafka", action, "kafka"), SEND_TIMEOUT_S)
+    result = _run(_recipe("kafka", action, "kafka"), SEND_TIMEOUT_S)
     if result.returncode != 0:
-        pytest.fail(f"hhs-kafka {action} exited {result.returncode}: {result.stderr.strip()[-300:]}")
+        pytest.fail(f"kafka {action} exited {result.returncode}: {result.stderr.strip()[-300:]}")
 
 
 def send_one(case: str, exit_code: int) -> str:

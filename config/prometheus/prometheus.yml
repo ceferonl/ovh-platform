@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Prometheus of pad D, see deploy/docker/docker-compose.pad-d.yml.
+# Prometheus of pad D, see deploy/docker/docker-compose.integration.yml.
 global:
   scrape_interval: 15s
 

@@ -83,7 +83,7 @@ def netcheck(tmp_path: Path) -> Netcheck:
         pytest.skip("needs just and jq")
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg = tmp_path / ".config" / "platform"
     cfg.mkdir(parents=True)
     for name in ("kubeconfig-padc-dev.yaml", "kubeconfig-padd-dev.yaml"):
         (cfg / name).write_text("")

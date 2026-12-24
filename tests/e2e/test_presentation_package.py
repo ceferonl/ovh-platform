@@ -100,11 +100,11 @@ def test_main_empty_date_is_no_date(source_dir: Path, video: Path, tmp_path: Pat
 
 
 def test_main_reads_home_secret_files(source_dir: Path, video: Path, tmp_path: Path, monkeypatch) -> None:
-    """Main scans for the values in ~/.config/srdp-hhs/*.secrets."""
+    """Main scans for the values in ~/.config/platform/*.secrets."""
     home = tmp_path / "home"
-    (home / ".config" / "srdp-hhs").mkdir(parents=True)
+    (home / ".config" / "platform").mkdir(parents=True)
     secret = _fake_secret()
-    (home / ".config" / "srdp-hhs" / "x.secrets").write_text(f"VIEWER_PASSWORD={secret}\n", encoding="utf-8")
+    (home / ".config" / "platform" / "x.secrets").write_text(f"VIEWER_PASSWORD={secret}\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     (source_dir / "leak.txt").write_text(secret, encoding="utf-8")
     monkeypatch.setattr("presentation_package.SOURCE_DIR", source_dir)
@@ -130,6 +130,6 @@ def test_real_deck_has_one_date_slot(video: Path) -> None:
 
 
 def test_recipe_path_imports_module() -> None:
-    """A subprocess with PYTHONPATH=projects/hhs-hr/src:e2e imports presentation_package."""
-    env = {**os.environ, "PYTHONPATH": f"{ROOT / 'projects/hhs-hr/src'}:{ROOT / 'e2e'}"}
+    """A subprocess with PYTHONPATH=projects/hr/src:e2e imports presentation_package."""
+    env = {**os.environ, "PYTHONPATH": f"{ROOT / 'projects/hr/src'}:{ROOT / 'e2e'}"}
     subprocess.run([sys.executable, "-c", "import presentation_package"], env=env, check=True)

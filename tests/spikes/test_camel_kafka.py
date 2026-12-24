@@ -16,7 +16,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = REPO_ROOT / "spikes" / "camel-kafka" / "compose.yml"
-SECRETS_FILE = Path.home() / ".config" / "srdp-hhs" / "camel-spike.secrets"
+SECRETS_FILE = Path.home() / ".config" / "platform" / "camel-spike.secrets"
 DOCKER = shutil.which("docker")
 TOPIC = "srdp.gold.materialized"
 DLT = "srdp.gold.materialized.dlt"
@@ -79,9 +79,7 @@ def publish(ce_ids: list[str], traceparent: str | None = None) -> None:
     """Publish one synthetic gold event per ce_id, in CloudEvents binary mode."""
     lines = []
     for ce_id in ce_ids:
-        headers = (
-            f"ce_specversion:1.0,ce_id:{ce_id},ce_source:/srdp/hhs-hr,ce_type:{CE_TYPE},content-type:application/json"
-        )
+        headers = f"ce_specversion:1.0,ce_id:{ce_id},ce_source:/srdp/hr,ce_type:{CE_TYPE},content-type:application/json"
         if traceparent:
             headers += f",traceparent:{traceparent}"
         value = f'{{"asset_key":["gold","hr_employee"],"run_id":"{ce_id}","row_count":200}}'

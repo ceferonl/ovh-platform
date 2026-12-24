@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Set up the OEAPI in Gravitee APIM for pad D of the HHs demo.
+"""Set up the OEAPI in Gravitee APIM for pad D of the platform.
 
 The one-shot Compose service gravitee-setup runs this script with the
 standard library only. It sets up the OEAPI in every version of
@@ -69,10 +69,10 @@ V1 = ApiVersion(
     "/oeapi",
     "1",
     "OEAPI",
-    "OEAPI-router van de HHs-demo, versie 1 (uitgefaseerd)",
+    "OEAPI-router van het platform, versie 1 (uitgefaseerd)",
     Retirement(datetime(2026, 12, 22, tzinfo=UTC), datetime(2027, 6, 30, 23, 59, 59, tzinfo=UTC)),
 )
-V2 = ApiVersion("OEAPI v2", "/v2/oeapi", "2", "OEAPI v2", "OEAPI-router van de HHs-demo, versie 2", None)
+V2 = ApiVersion("OEAPI v2", "/v2/oeapi", "2", "OEAPI v2", "OEAPI-router van het platform, versie 2", None)
 VERSIONS: tuple[ApiVersion, ...] = (V1, V2)
 
 

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MPL-2.0
--- The two HR source tables of the spike. The DDL follows projects/hhs-hr/src/seed/source.py,
+-- The two HR source tables of the spike. The DDL follows projects/hr/src/seed/source.py,
 -- without NOT NULL on the columns that a rule must be able to find empty.
 CREATE TABLE employee (
     employee_id text PRIMARY KEY,

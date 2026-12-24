@@ -15,7 +15,7 @@ from dagster._core.events import DagsterEvent, DagsterEventType
 from dagster._core.test_utils import create_run_for_test, instance_for_test
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CODE_SERVER = "srdp-dagster-code-hhs"
+CODE_SERVER = "srdp-dagster-code-hr"
 GRPC_INFO = json.dumps({"host": CODE_SERVER, "port": 3031})
 RUN_START = datetime(2026, 12, 23, 5, 30, tzinfo=UTC)
 
@@ -41,8 +41,8 @@ def instance() -> Iterator[dg.DagsterInstance]:
 
 def started_run(instance: dg.DagsterInstance, tags: dict[str, str]) -> str:
     """Create a run with `tags` and move it to STARTED."""
-    run = create_run_for_test(instance, job_name="hhs_hr_chain_job", status=dg.DagsterRunStatus.STARTING, tags=tags)
-    event = DagsterEvent(event_type_value=DagsterEventType.RUN_START.value, job_name="hhs_hr_chain_job")
+    run = create_run_for_test(instance, job_name="hr_chain_job", status=dg.DagsterRunStatus.STARTING, tags=tags)
+    event = DagsterEvent(event_type_value=DagsterEventType.RUN_START.value, job_name="hr_chain_job")
     instance.report_dagster_event(event, run_id=run.run_id)
     return run.run_id
 
@@ -55,7 +55,7 @@ def status_of(instance: dg.DagsterInstance, run_id: str) -> dg.DagsterRunStatus:
 
 
 def run_of(orphans: ModuleType, started_at: datetime | None, code_server: str | None = CODE_SERVER):
-    """Build a started run on the hhs code server."""
+    """Build a started run on the HR code server."""
     return orphans.StartedRun(run_id="r1", started_at=started_at, code_server=code_server)
 
 

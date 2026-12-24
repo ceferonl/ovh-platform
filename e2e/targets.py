@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from stack import API_CONTAINER, DAGSTER_CONTAINER, Runner, StackError, command_runner, docker_runner
 
 KUBERNETES_WORKLOADS: Mapping[str, str] = {
-    DAGSTER_CONTAINER: "deploy/srdp-dagster-user-deployments-hhs-hr",
+    DAGSTER_CONTAINER: "deploy/srdp-dagster-user-deployments-hr",
     API_CONTAINER: "deploy/api",
 }
 

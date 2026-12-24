@@ -60,17 +60,17 @@ DELETE_BATCH = 1000
 # Shorter values are not real keys, and replacing them would garble every log line.
 MIN_SECRET_LENGTH = 8
 SEED_BODY = b"synthetic seed file of the storage access spike\n"
-SEED_ROWS = "(1, 'HHS-ICT', 'Ada', 10), (2, 'HHS-ICT', 'Bas', 11), (3, 'HHS-FIN', 'Cor', 9), (4, 'HHS-HRM', 'Dee', 12)"
-MERGE_ROWS = "(3, 'HHS-FIN', 'Cor', 10), (5, 'HHS-HRM', 'Eef', 8)"
+SEED_ROWS = "(1, 'ORG-ICT', 'Ada', 10), (2, 'ORG-ICT', 'Bas', 11), (3, 'ORG-FIN', 'Cor', 9), (4, 'ORG-HRM', 'Dee', 12)"
+MERGE_ROWS = "(3, 'ORG-FIN', 'Cor', 10), (5, 'ORG-HRM', 'Eef', 8)"
 # Iceberg after merge and the delete of person 2: persons 1, 3, 4 and 5.
 ICEBERG_EXPECTED = (4, 10 + 10 + 12 + 8)
 # DuckLake after the delete of person 2: persons 1, 3 and 4.
 DUCKLAKE_EXPECTED = (3, 10 + 9 + 12)
 END_STATE = [
-    {"person_id": 1, "org": "HHS-ICT", "name": "Ada", "scale": 10},
-    {"person_id": 3, "org": "HHS-FIN", "name": "Cor", "scale": 10},
-    {"person_id": 4, "org": "HHS-HRM", "name": "Dee", "scale": 12},
-    {"person_id": 5, "org": "HHS-HRM", "name": "Eef", "scale": 8},
+    {"person_id": 1, "org": "ORG-ICT", "name": "Ada", "scale": 10},
+    {"person_id": 3, "org": "ORG-FIN", "name": "Cor", "scale": 10},
+    {"person_id": 4, "org": "ORG-HRM", "name": "Dee", "scale": 12},
+    {"person_id": 5, "org": "ORG-HRM", "name": "Eef", "scale": 8},
 ]
 # RoleArn templates. OVHcloud documents no STS and no RoleArn form, see the note of #164.
 ROLE_ARN_FORMS = (

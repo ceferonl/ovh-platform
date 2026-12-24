@@ -155,7 +155,7 @@ def test_materialize_returns_run_id() -> None:
     graphql.add(LOCATION_RUNS, runs(("run-1", {})))
     assert make_chain(graphql, clock).materialize(frozenset()) == "run-1"
     variables = str(graphql.calls[0][1])
-    assert "hhs-hr" in variables
+    assert "hr" in variables
     assert "__repository__" in variables
     assert CHAIN_JOB_NAME in variables
     assert clock.sleeps == [2.0]
@@ -415,7 +415,7 @@ def test_seed_failure_names_command() -> None:
         seed(runner, "reset")
     message = str(err.value)
     assert "seed reset" in message
-    assert "just hhs-seed reset" in message
+    assert "just hr-seed reset" in message
     assert "7" in message
 
 

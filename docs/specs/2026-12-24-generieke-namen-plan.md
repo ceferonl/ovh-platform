@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** De repo heet `ceferonl/ovh-platform`, en `hhs` staat alleen nog op de plekken van sectie 5.7 van de spec.
+**Goal:** De repo heet `ceferonl/polder`, en `hhs` staat alleen nog op de plekken van sectie 5.7 van de spec.
 
 **Architecture:** Stap A hernoemt de repo, de mappen en de configuratie buiten de repo, met één kleine PR voor de verwijzingen naar de reponaam en de paden. Stap B is één branch met één PR, die per gebied commit. Een script buiten de repo past de naamtabel mechanisch toe. Gelijke uitvoer van `docker compose config` en `helm template` voor en na bewijst dat er niets anders verandert. Na de merge wordt de Beelink-stack opnieuw gebouwd en gevuld.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Nieuwe reponaam `ceferonl/ovh-platform`, hoofdcheckout `~/repositories/ovh-platform`, stack-clone `~/repositories/ovh-platform-stack`, secrets-map `~/.config/ovh-platform/`.
+- Reponaam `ceferonl/polder`, hoofdcheckout `~/repositories/polder`, stack-clone `~/repositories/polder-stack`, secrets-map `~/.config/platform/`. Taak 1 tot en met 3 zijn uitgevoerd met de tussennaam `ovh-platform` en houden die naam als verslag. De map `~/.local/state/ovh-platform-rename/` met de nulmeting houdt zijn naam.
 - De naamtabel van sectie 5 van de spec wint van de regels in sectie 4. Een naam die er niet in staat, volgt de regels 0 tot en met 9.
 - Niet aanraken: `docs/specs/`, `docs/research/`, `docs/adr/`, `deploy/opentofu/`, `deploy/gitops/`, hostnamen met `.hhs.`, de stringwaarden `hhs-demo-client`, `hhs-demo-norole`, `hhs-demo-viewer` en `hhs-padc-`.
 - `git diff --stat origin/main -- deploy/opentofu deploy/gitops docs/specs docs/research docs/adr` is leeg in elke PR van dit plan.
