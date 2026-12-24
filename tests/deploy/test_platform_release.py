@@ -285,8 +285,9 @@ echo "$*" >> "$COPY_LOG"
 FAKE_COSIGN = """#!/usr/bin/env bash
 echo "$*" >> "$COSIGN_LOG"
 """
-# `helm push` prints a digest that ends in the length of the chart name.
+# The fake helm logs each call. `helm push` prints a digest that ends in the length of the chart name.
 FAKE_HELM = """#!/usr/bin/env bash
+echo "$*" >> "$HELM_LOG"
 if [ "$1" = push ]; then
   name="${2##*/}"
   name="${name%-*-*}"
@@ -331,6 +332,7 @@ def run_script(tmp_path: Path, job: str, step_name: str) -> subprocess.Completed
         "FAKE_MODES": str(tmp_path / "modes"),
         "COPY_LOG": str(tmp_path / "copies.log"),
         "COSIGN_LOG": str(tmp_path / "cosign.log"),
+        "HELM_LOG": str(tmp_path / "helm.log"),
     }
     assert set(step.get("env", {})) <= set(env)
     # Fixed argv, no shell: the script is the workflow step under test.
@@ -497,6 +499,17 @@ def test_chart_refuses_either_version(tmp_path: Path, chart: str) -> None:
     assert f"charts/{chart}:{FAKE_VERSION} already exists" in result.stdout
     names = [s.get("name") for s in workflow()["jobs"]["chart"]["steps"]]
     assert names.index(REFUSE_STEP) < names.index(PUSH_STEP)
+
+
+@needs_bash
+def test_package_step_packages_both_charts(tmp_path: Path) -> None:
+    """The Package step packages each chart with the release version into the directory that the push step reads."""
+    result = run_script(tmp_path, "chart", "Package")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "helm.log").read_text().splitlines() == [
+        "package deploy/kubernetes/srdp-chart --version 0.1.0-rc.1 --destination dist",
+        "package deploy/kubernetes/integration-chart --version 0.1.0-rc.1 --destination dist",
+    ]
 
 
 @needs_bash

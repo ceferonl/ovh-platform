@@ -182,12 +182,9 @@ def test_every_gitops_release_image_has_a_digest() -> None:
         for document in yaml.safe_load_all(path.read_text())
         if isinstance(document, dict) and document.get("kind") == "HelmRelease"
     ]
-    assert releases
-    unpinned = [
-        f"{path.relative_to(REPO_ROOT)} {image}"
-        for path, release in releases
-        for image in unpinned_images(release.get("spec", {}).get("values"))
-    ]
+    values = [(path, release.get("spec", {}).get("values")) for path, release in releases]
+    assert [image for _, tree in values for image in chart_images(tree)], "no image found, so nothing was checked"
+    unpinned = [f"{path.relative_to(REPO_ROOT)} {image}" for path, tree in values for image in unpinned_images(tree)]
     assert not unpinned, unpinned
 
 

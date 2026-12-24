@@ -317,8 +317,9 @@ jobs:
       # registry credentials.
       - run: just chart-deps
 
-      # A subchart value cannot read .Chart.Version, so the marked tags in
-      # values-hr.yaml, values-ovhcloud-hr.yaml and values-padc.yaml get the release version before packaging.
+      # A values file cannot read .Chart.Version, so the next three steps write the release version
+      # to the marked tags: values-hr.yaml, values-ovhcloud-hr.yaml and values-padc.yaml of srdp-chart,
+      # and values.yaml of integration-chart.
       - name: Pin project tags
         run: |
           uv run --no-project python scripts/platform_release.py pin-chart deploy/kubernetes/srdp-chart/values-hr.yaml "$VERSION"
