@@ -97,7 +97,7 @@ zitadel:
             readOnly: true
 
 api:
-  # The NetworkPolicy of the private Traefik layer closes the read-write webserver, and the OEAPI API only queries Dagster.
+  # The NetworkPolicy of the private Traefik layer closes the read-write webserver, and the OEAPI only queries Dagster.
   dagsterReadOnlyWebserver: true
 
 # Dagster reads the host and TLS settings of its instance from postgresql, and mounts the CA itself.

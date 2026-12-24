@@ -1804,7 +1804,7 @@ def test_oeapi_env_is_off_by_default(local: list[Manifest]) -> None:
 
 
 def test_oeapi_env_with_platform_layer() -> None:
-    """The OEAPI API validates tokens of auth.<domain> and reads the ODS as reader."""
+    """The OEAPI validates tokens of auth.<domain> and reads the ODS as reader."""
     spec = find(render(*PLATFORM), "Deployment", "api")["spec"]["template"]["spec"]
     env = {e["name"]: e for e in spec["containers"][0]["env"]}
     assert env["OEAPI_ISSUER"]["value"] == "https://auth.srdp.localhost"
