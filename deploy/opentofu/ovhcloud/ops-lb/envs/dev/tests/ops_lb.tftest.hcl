@@ -1,16 +1,6 @@
 mock_provider "ovh" {}
 
-override_data {
-  target = data.terraform_remote_state.padc
-  values = {
-    outputs = {
-      region                 = "RBX-A"
-      ops_lb_ip              = "10.10.15.253"
-      mesh_router_private_ip = "10.10.0.5"
-      node_addresses         = ["10.10.1.10", "10.10.1.11"]
-    }
-  }
-}
+# Each run sets the pad C state itself, because two runs leave out the mesh router.
 
 override_data {
   target = data.terraform_remote_state.padd
@@ -31,6 +21,18 @@ variables {
 
 run "lb_in_demo_project" {
   command = plan
+
+  override_data {
+    target = data.terraform_remote_state.padc
+    values = {
+      outputs = {
+        region                 = "RBX-A"
+        ops_lb_ip              = "10.10.15.253"
+        mesh_router_private_ip = "10.10.0.5"
+        node_addresses         = ["10.10.1.10", "10.10.1.11"]
+      }
+    }
+  }
 
   assert {
     condition = alltrue(concat(
@@ -63,6 +65,18 @@ run "lb_in_demo_project" {
 run "listener_only_for_router" {
   command = plan
 
+  override_data {
+    target = data.terraform_remote_state.padc
+    values = {
+      outputs = {
+        region                 = "RBX-A"
+        ops_lb_ip              = "10.10.15.253"
+        mesh_router_private_ip = "10.10.0.5"
+        node_addresses         = ["10.10.1.10", "10.10.1.11"]
+      }
+    }
+  }
+
   assert {
     condition     = ovh_cloud_loadbalancer_listener.this.protocol == "TCP" && ovh_cloud_loadbalancer_listener.this.protocol_port == 443
     error_message = "The listener must be TCP on port 443."
@@ -82,6 +96,18 @@ run "listener_only_for_router" {
 run "pool_and_monitor" {
   command = plan
 
+  override_data {
+    target = data.terraform_remote_state.padc
+    values = {
+      outputs = {
+        region                 = "RBX-A"
+        ops_lb_ip              = "10.10.15.253"
+        mesh_router_private_ip = "10.10.0.5"
+        node_addresses         = ["10.10.1.10", "10.10.1.11"]
+      }
+    }
+  }
+
   assert {
     condition     = ovh_cloud_loadbalancer_pool.this.protocol == "TCP" && ovh_cloud_loadbalancer_pool.this.algorithm == "ROUND_ROBIN"
     error_message = "The pool must be TCP with ROUND_ROBIN."
@@ -95,6 +121,18 @@ run "pool_and_monitor" {
 
 run "one_member_per_node" {
   command = apply
+
+  override_data {
+    target = data.terraform_remote_state.padc
+    values = {
+      outputs = {
+        region                 = "RBX-A"
+        ops_lb_ip              = "10.10.15.253"
+        mesh_router_private_ip = "10.10.0.5"
+        node_addresses         = ["10.10.1.10", "10.10.1.11"]
+      }
+    }
+  }
 
   assert {
     condition     = length(ovh_cloud_loadbalancer_pool_member.this) == 2

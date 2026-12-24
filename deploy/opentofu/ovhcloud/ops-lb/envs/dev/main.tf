@@ -83,7 +83,8 @@ resource "ovh_cloud_loadbalancer_listener" "this" {
   protocol_port   = 443
   default_pool_id = ovh_cloud_loadbalancer_pool.this.id
   # The pre-destroy refresh evaluates this list also without a router, and the precondition below stops every other plan.
-  allowed_cidrs = local.mesh_router_ip == null ? [] : ["${local.mesh_router_ip}/32"]
+  # The fallback is the limited broadcast address, which is never the source of a TCP connection, so it fails closed.
+  allowed_cidrs = ["${coalesce(local.mesh_router_ip, "255.255.255.255")}/32"]
   # The API sets these versions also on a TCP listener. Without them an update fails with an inconsistent result.
   tls_versions = ["TLSv1.2", "TLSv1.3"]
 
