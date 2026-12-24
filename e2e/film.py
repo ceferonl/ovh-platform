@@ -107,9 +107,8 @@ def _write_frames(video: Path, seconds: float, frames: Sequence[Path]) -> None:
             raise RuntimeError(msg)
 
 
-def _raise_on_leak(
-    media: MediaReport, probe_output: bytes, video: Path, text_files: Sequence[Path], guard: SecretGuard
-) -> None:
+def _raise_on_leak(probe_output: bytes, video: Path, text_files: Sequence[Path], guard: SecretGuard) -> None:
+    media = MediaReport.model_validate_json(probe_output)
     findings = [*check_media_metadata(media, guard), *guard.scan_bytes(probe_output, "ffprobe output")]
     findings.extend(guard.scan_bytes(video.read_bytes(), video.name))
     for path in text_files:
@@ -163,7 +162,7 @@ def finish_film(
         srt.write_text(render_srt(cues), encoding="utf-8")
         table.write_text(cue_table(cues), encoding="utf-8")
         report.write_text(_report_text(meta, seconds, video.name, segments), encoding="utf-8")
-        _raise_on_leak(media, probe_output, video, (srt, report), guard)
+        _raise_on_leak(probe_output, video, (srt, report), guard)
     except BaseException as error:
         written = [video, srt, *frames, list_file, table, report]
         if isinstance(error, SecretLeakError):

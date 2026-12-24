@@ -117,16 +117,76 @@ def test_during_runs_and_is_scanned(clock: FakeClock, tmp_path: Path) -> None:
 
     def during() -> None:
         events.append("during")
-        clock.wait(5000)
+        clock.wait(1500)
 
     segment = _film(page, tmp_path, during=during)
 
     assert events == ["during", "stop"]
-    assert segment.seconds == pytest.approx(7.3, abs=0.01)
+    assert segment.seconds == pytest.approx(3.8, abs=0.01)
 
     page = _page(clock, ["schoon", "10.0.0.1"])
     with pytest.raises(SecretLeakError):
         _film(page, tmp_path, during=lambda: None)
+
+
+def test_value_inside_pause_stops_film(clock: FakeClock, tmp_path: Path) -> None:
+    """A value that shows and disappears while `during` pauses is seen."""
+    page = _page(clock, ["schoon", "schoon", "10.0.0.1", "schoon"])
+    screen = FilmScreen(page, SecretGuard({}), tmp_path)
+
+    with pytest.raises(SecretLeakError, match="ipv4 in 01 text"):
+        screen.film("01", TEXTS, "gezien", during=lambda: screen.pause(3))
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_long_pause_is_scanned(clock: FakeClock, tmp_path: Path) -> None:
+    """A clean pause longer than the scan gap limit keeps the segment."""
+    page = _page(clock, ["schoon"])
+    screen = FilmScreen(page, SecretGuard({}), tmp_path)
+
+    segment = screen.film("01", TEXTS, "gezien", during=lambda: screen.pause(5))
+
+    assert segment.seconds == pytest.approx(7.3, abs=0.01)
+
+
+def test_blocking_action_stops_film(clock: FakeClock, tmp_path: Path) -> None:
+    """A `during` that blocks longer than the scan gap limit is not kept."""
+    page = _page(clock, ["schoon"])
+
+    with pytest.raises(SecretLeakError, match="01 was not scanned for more than 2 s"):
+        _film(page, tmp_path, during=lambda: clock.wait(2100))
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pause_needs_a_segment(tmp_path: Path) -> None:
+    """Pausing outside a segment is an error."""
+    page = create_autospec(Page, instance=True)
+
+    with pytest.raises(RuntimeError, match="no segment"):
+        FilmScreen(page, SecretGuard({}), tmp_path).pause(1)
+
+
+@pytest.mark.parametrize(
+    ("words", "error", "match"),
+    [
+        ((("a@example.org",), "gezien"), SecretLeakError, "email in 01 subtitle"),
+        ((("Stap een.",), "op 10.0.0.1"), SecretLeakError, "ipv4 in 01 check"),
+        ((("x" * 50,), "gezien"), SubtitleError, "does not fit"),
+    ],
+    ids=["private-text", "private-check", "wrap"],
+)
+def test_bad_words_are_not_filmed(
+    clock: FakeClock, tmp_path: Path, words: tuple[tuple[str, ...], str], error: type[Exception], match: str
+) -> None:
+    """A subtitle or check that cannot be used stops before the screencast starts."""
+    page = _page(clock, ["schoon"])
+
+    with pytest.raises(error, match=match):
+        FilmScreen(page, SecretGuard({}), tmp_path).film("01", *words)
+
+    page.screencast.start.assert_not_called()
 
 
 def test_missed_last_scan_is_retried(clock: FakeClock, tmp_path: Path) -> None:
@@ -142,7 +202,7 @@ def test_unscanned_end_stops_film(clock: FakeClock, tmp_path: Path) -> None:
     """A page that cannot be scanned at the end is not kept."""
     page = _page(clock, ["schoon", PlaywrightError("Execution context was destroyed")])
 
-    with pytest.raises(SecretLeakError, match="01 has no complete scan"):
+    with pytest.raises(SecretLeakError, match="01 was not scanned for more than 2 s"):
         _film(page, tmp_path)
 
     assert list(tmp_path.iterdir()) == []
