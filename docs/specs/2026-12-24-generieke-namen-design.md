@@ -237,7 +237,8 @@ De upstream-workflow `release.yml` gebruikt `v*`. Daarom houdt de eigen release 
 | `HHS_ROLE`, `HHS_IDP`, `HHS_ACCOUNTS`, `HhsSetup`, `provision_hhs`, `ensure_kind_hhs`, `ensure_compose_hhs` | `HR_READER_ROLE`, `LOGIN_IDP`, `DEMO_ACCOUNTS`, `DemoSetup`, `provision_demo_accounts`, `ensure_kind_demo_accounts`, `ensure_compose_demo_accounts` |
 | `FakeHhsZitadel`, `_KindHhs` | `FakeZitadel`, `_KindDemoAccounts` |
 | tests `test_*hhs*` | dezelfde test met het nieuwe woord |
-| Java `nl.hhs.integration.soap`, `nl.hhs.spike` | `org.example.integration.soap`, `org.example.spike` |
+| Java `nl.hhs.integration` (`soap`, `soap.stub`, `soap.contract`, `uc3`), `nl.hhs.spike` | `org.example.integration` met dezelfde subpackages, `org.example.spike` |
+| UC3-bestand `hhs-hr-medewerkers-<run_id>.csv` | `hr-medewerkers-<run_id>.csv` |
 | synthetische codes `HHS-ICT`, `HHS-FIN`, `HHS-HRM` | `ORG-ICT`, `ORG-FIN`, `ORG-HRM` |
 
 De stringwaarden van de Zitadel-accounts blijven staan (sectie 2.2). Alleen de Python-namen eromheen veranderen.
@@ -249,6 +250,30 @@ De stringwaarden van de Zitadel-accounts blijven staan (sectie 2.2). Alleen de P
 - "HHs" als organisatie wordt "de instelling". "De HHs-demo" wordt "het platform".
 - `docs/reference/lighthouse-init.md` noemt de forge-naam en gaat mee.
 - `DEMO-CHANGES.md` krijgt één regel over de rename, met de oude en nieuwe reponaam.
+
+### 5.7 Wat overblijft
+
+Na stap B staat `hhs` nog op deze plekken, en nergens anders.
+De cijfers zijn gemeten op `e0b269a`.
+
+| Plek | Treffers | Tot wanneer |
+|---|---|---|
+| `docs/specs/`, `docs/research/`, `docs/adr/` | 981, enkele, 48 | Blijvend, het zijn verslagen |
+| `deploy/opentofu/` | 166 in 62 bestanden | Infra-issue |
+| `deploy/gitops/` | 56 in 12 bestanden | Infra-issue |
+| Hostnamen `*.hhs.demo-platform.eu`, `mesh.hhs.*` | enkele tientallen | Hostnamen-issue |
+| Zitadel-accounts `hhs-demo-*`, bestanden `hhs-padc-<env>-accounts` | 72 | Zitadel-issue |
+| De regel over de rename in `DEMO-CHANGES.md` en de oude cosign-identity in `docs/06-deployment.md` | enkele | Blijvend |
+| Buiten de repo: de GitHub Apps `srdp-hhs-agent` en `srdp-hhs-atlantis-*`, de Entra-app `srdp-hhs-demo-zitadel`, oude tags `hhs-v*` en oude images | | Infra-issue, tags en images blijvend |
+
+`hr` blijft staan op wat echt HR is.
+Dat zijn de HR-tabellen (`hr_employee`, `hr_contract`, `hr_organisation`, `silver.hr_*`, `gold.hr_*`), de bron `hr-source` met database `hr`, de topics `srdp.hr.contract.changed` en `hr-cdc.*`, de rol `hr-reader`, de gebruiker `hr-demo`, de contracten `hr_*.yaml`, `docs/reference/hr-model.md`, `projects/hr`, `dagster-code-hr`, `docker-compose.hr.yml`, `values-hr.yaml`, de recepten `hr-*`, het image `hr` en `srdp-hr-dashboard`.
+
+Op drie plekken is `hr` na stap B nog te breed, tot het HR-split-issue klaar is:
+
+- de generieke modules in `projects/hr` (sectie 4.3);
+- de generieke sensoren met een `hr_`-naam: run-success, run-failure, freshness, lineage, OpenLineage, OpenMetadata en het gold-event;
+- de OEAPI-API in `projects/hr/api`.
 
 ## 6. Aanpakken
 
