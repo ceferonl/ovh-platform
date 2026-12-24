@@ -454,7 +454,7 @@ def test_atlantis_vm_replaced_on_new_pin() -> None:
     assert instance
     lifecycle = re.search(r"lifecycle \{.*", instance[0], re.DOTALL)
     assert lifecycle
-    assert "replace_triggered_by = [terraform_data.atlantis_cloud_init[each.key]]" in lifecycle[0]
+    assert re.search(r"replace_triggered_by\s*=\s*\[terraform_data\.atlantis_cloud_init\[each\.key\]\]", lifecycle[0])
 
 
 def test_mesh_key_stays_out_of_argv() -> None:

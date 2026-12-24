@@ -377,13 +377,15 @@ To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
-Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-{nonprod,prod}.pem` and `atlantis-{nonprod,prod}.secrets` in `~/.config/srdp-hhs/`.
-Each file `atlantis-{nonprod,prod}.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/srdp-hhs/`, for each server in `TF_VAR_atlantis_servers`.
+Each file `atlantis-<server>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
 `TF_VAR_github_apps` is a map with the keys `nonprod` and `prod`, and each key holds `app_id` and `installation_id`.
 `TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
-Each entry of `TF_VAR_github_hook_cidrs` must be a range of `/20` or smaller.
+Each entry of `TF_VAR_github_hook_cidrs` must be a prefix of `/20` or longer.
 Get the ranges with `gh api meta --jq '[.hooks[] | select(contains("."))]'`.
-A new Atlantis pin or a new hook range replaces the VM, and the hub plan shows this.
+A new Atlantis pin, a new hook range or a new `operator_ssh_cidr` replaces the VM, and the hub plan shows this.
+For a new operator IP or hook range, follow the steps in `docs/11-operator-mesh.md`.
+Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, as described above.
 After a change of `ovhcloud-dev.secrets`, a hub run copies the new file to the VM (replace of `terraform_data.atlantis_env["nonprod/dev"]`).
 
 On 2026-12-24 Atlantis `nonprod` ran live for `envs/dev` only, as a fresh install.
