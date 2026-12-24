@@ -11,6 +11,7 @@ from types import ModuleType
 import dagster as dg
 import pytest
 import yaml
+from pydantic import SecretStr
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = REPO_ROOT / "spikes" / "datacatalogus" / "compose.yml"
@@ -268,3 +269,108 @@ def test_catalog_defs_rejects_unknown_catalog(monkeypatch: pytest.MonkeyPatch) -
     catalog_env(monkeypatch, "bogus")
     with pytest.raises(ValueError, match="bogus"):
         load("catalog_defs")
+
+
+def test_auth_request_id_from_redirect() -> None:
+    """The id is the authRequest value of the login redirect."""
+    assert load("zitadel").auth_request_id("http://login.invalid/login?authRequest=V2_123") == "V2_123"
+
+
+def test_auth_request_id_missing_fails() -> None:
+    """A redirect without authRequest raises, and the message has no query."""
+    with pytest.raises(ValueError, match=r"http://login\.invalid/login") as error:
+        load("zitadel").auth_request_id("http://login.invalid/login?x=1")
+    assert "x=1" not in str(error.value)
+
+
+def test_role_keys_from_map_claim() -> None:
+    """The role keys are the keys of the roles claim."""
+    claims = {"urn:zitadel:iam:org:project:roles": {"catalog-steward": {"1": "org"}}}
+    assert load("zitadel").role_keys(claims) == ["catalog-steward"]
+
+
+def test_role_keys_missing_claim() -> None:
+    """A token without the roles claim gives an empty list."""
+    assert load("zitadel").role_keys({}) == []
+
+
+def test_role_keys_ignores_non_map_claim() -> None:
+    """A roles claim that is not a map gives an empty list."""
+    assert load("zitadel").role_keys({"urn:zitadel:iam:org:project:roles": ["x"]}) == []
+
+
+def test_redact_removes_tokens() -> None:
+    """Bearer tokens and client secrets leave the text."""
+    text = "Authorization: Bearer abc.def.ghi client_secret=s3cr3t"
+    assert "abc.def.ghi" not in load("results").redact(text)
+    assert "s3cr3t" not in load("results").redact(text)
+
+
+def test_recorder_logs_redacted_result(caplog: pytest.LogCaptureFixture) -> None:
+    """A RESULT line has the catalog, the question and a redacted detail."""
+    caplog.set_level("INFO")
+    results = load("results")
+    results.Recorder("datahub")(2, "login", "werkt", "Bearer abc.def client_secret=zzz")
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("RESULT "))
+    data = json.loads(line.removeprefix("RESULT "))
+    assert (data["catalog"], data["question"], data["operation"], data["status"]) == ("datahub", 2, "login", "werkt")
+    assert "abc.def" not in data["detail"]
+    assert "zzz" not in data["detail"]
+
+
+def test_browser_login_sequence() -> None:
+    """The login follows redirects to login.invalid, makes a session, finishes the request and follows the callback."""
+    import httpx
+
+    zitadel = load("zitadel")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.method} {request.url.path}")
+        if request.url.host == "openmetadata" and request.url.path == "/start":
+            return httpx.Response(302, headers={"location": "http://zitadel:8080/oauth/v2/authorize?x=1"})
+        if request.url.path == "/oauth/v2/authorize":
+            return httpx.Response(302, headers={"location": "http://login.invalid/login?authRequest=V2_9"})
+        if request.url.path == "/v2/sessions":
+            assert request.headers["authorization"] == "Bearer pat"
+            body = json.loads(request.content)
+            assert body["checks"]["user"]["loginName"] == "steward"
+            assert body["checks"]["password"]["password"] == "pw"  # noqa: S105
+            return httpx.Response(201, json={"sessionId": "S1", "sessionToken": "T1"})
+        if request.url.path == "/v2/oidc/auth_requests/V2_9":
+            assert request.headers["authorization"] == "Bearer pat"
+            assert json.loads(request.content) == {"session": {"sessionId": "S1", "sessionToken": "T1"}}
+            return httpx.Response(200, json={"callbackUrl": "http://openmetadata:8585/callback?code=c"})
+        if request.url.path == "/callback":
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(404)
+
+    user = zitadel.Credentials(username="steward", password=SecretStr("pw"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        response = zitadel.browser_login(client, "http://openmetadata:8585/start", user, SecretStr("pat"))
+    assert response.status_code == 200
+    assert seen == [
+        "GET /start",
+        "GET /oauth/v2/authorize",
+        "POST /v2/sessions",
+        "POST /v2/oidc/auth_requests/V2_9",
+        "GET /callback",
+    ]
+
+
+def test_browser_login_error_hides_secrets() -> None:
+    """A failed session call raises without the password or the token in the message."""
+    import httpx
+
+    zitadel = load("zitadel")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/sessions":
+            return httpx.Response(400, json={"message": "bad"})
+        return httpx.Response(302, headers={"location": "http://login.invalid/login?authRequest=V2_9"})
+
+    user = zitadel.Credentials(username="steward", password=SecretStr("pw-secret"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client, pytest.raises(RuntimeError) as error:
+        zitadel.browser_login(client, "http://openmetadata:8585/start", user, SecretStr("pat-secret"))
+    assert "pw-secret" not in str(error.value)
+    assert "pat-secret" not in str(error.value)
