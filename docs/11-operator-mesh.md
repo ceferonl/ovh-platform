@@ -214,19 +214,25 @@ The Atlantis VM of each server joins with a reusable pre-auth key that has the t
 The key is valid for 2160 hours.
 A new VM logs in again with the same key while it is valid.
 
-1. Run `just padc-atlantis-mesh-key <server>`.
-2. The recipe makes the key over SSH.
-   It writes the key to `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key`, in the line `ATLANTIS_<SERVER>_MESH_AUTH_KEY`.
-3. The recipe then runs `just padc-hub-plan` and stops.
-4. Check the plan.
-5. Run `just padc-hub-apply`.
-   The Atlantis VM is replaced when the key has changed.
-6. Delete the old node of the VM.
-   Run `headscale nodes list`, find the old, offline node `atlantis-<server>`, and run `headscale nodes delete --identifier <node-id>`.
-7. Run `headscale nodes list` again.
-   If the new node has another name, run `headscale nodes rename --identifier <node-id> atlantis-<server>`.
+A new key does not replace the Atlantis VM.
+The key is not in the `user_data` of the VM and not in the triggers of `terraform_data.atlantis_mesh`.
+A hub plan after a new key shows no change for Atlantis.
+A VM that is logged in stays logged in.
+The new key is used at the next replace of the VM.
 
-You can make the key before the first hub apply, because Headscale accepts the tag before the policy knows it.
+1. Run `just padc-atlantis-mesh-key <server>`.
+2. Check the plan that the recipe shows.
+3. Run `just padc-hub-apply` only for other changes in the plan.
+
+The recipe makes the key over SSH.
+It writes the key to `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key`, in the line `ATLANTIS_<SERVER>_MESH_AUTH_KEY`.
+It then runs `just padc-hub-plan` and stops.
+To replace the VM, follow the steps in [docs/06-deployment.md](06-deployment.md).
+
+The recipe needs a running Headscale VM, because it reads `mesh_public_ip` and connects over SSH.
+On a running hub, make the key before the hub apply that turns the mesh join on.
+On a fresh hub, apply with `TF_VAR_atlantis_enabled=false`, make the key, and then turn Atlantis on.
+This order for a fresh hub was not tested live.
 
 ## Recover a router that did not join
 

@@ -988,5 +988,8 @@ def test_atlantis_tailscale_pin_matches_router() -> None:
     atlantis = (HUB_DIR / "atlantis.tf").read_text()
     for key in ("tailscale_version", "tailscale_sha256"):
         pattern = rf'{key}\s*=\s*"([^"]+)"'
-        assert re.search(pattern, atlantis), key
-        assert re.search(pattern, atlantis)[1] == re.search(pattern, router)[1], key
+        atlantis_match = re.search(pattern, atlantis)
+        router_match = re.search(pattern, router)
+        assert atlantis_match, key
+        assert router_match, key
+        assert atlantis_match[1] == router_match[1], key

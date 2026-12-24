@@ -398,7 +398,10 @@ Open the UI through the mesh name instead.
 
 A plan with Atlantis on needs the file `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key` for each server in `TF_VAR_atlantis_servers`.
 Run `just padc-atlantis-mesh-key <server>` to make it.
-You can run the recipe before the first hub apply.
+The recipe needs a running Headscale VM, because it reads `mesh_public_ip` and connects over SSH.
+On a running hub, make the key before the hub apply that turns the mesh join on.
+On a fresh hub, apply with `TF_VAR_atlantis_enabled=false`, make the key, and then turn Atlantis on.
+This order for a fresh hub was not tested live.
 The key is reusable and valid for 2160 hours.
 A new VM logs in again with the same key while the key is valid.
 
@@ -420,6 +423,10 @@ Run `just padc-hub-plan` and `just padc-hub-apply` again some minutes later.
 After the replace, put the new public address in `TF_VAR_atlantis_cidr` and apply the API allow-list, as described in [Operator mesh](11-operator-mesh.md).
 
 On 2026-12-24 Atlantis `nonprod` ran live for `envs/dev` only, as a fresh install.
+The run of #338 was an upgrade of the running hub, with a replace of the Atlantis VM.
+It used OpenTofu 1.13.13, Headscale 0.29.9 and tailscale 1.106.6, and the probe passed all six checks.
+The UI was reached through the mesh IP of the node.
+The name `atlantis-<server>.nodes.mesh.internal` was not tested live.
 The versions were Atlantis 0.50.0, OpenTofu 1.13.13 and Traefik 3.8.3 on Debian 12, with a Let's Encrypt certificate through DNS-01.
 On dev, the plan also held the replace of the mesh router (#326) and drift of the load balancer (#246).
 Only the API allow-list was applied there, with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.

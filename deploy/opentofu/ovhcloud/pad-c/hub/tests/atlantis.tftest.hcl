@@ -1402,6 +1402,11 @@ run "atlantis_ui_acl" {
     condition     = alltrue([for acl in jsondecode(local.policy).acls : length(regexall("tag:atlantis-", jsonencode(acl.src))) == 0])
     error_message = "An Atlantis node must get no src rights."
   }
+
+  assert {
+    condition     = length([for acl in jsondecode(local.policy).acls : acl if anytrue([for dst in acl.dst : endswith(dst, ":443")])]) == 1
+    error_message = "The route rule on port 443 must stay in the policy when Atlantis is on."
+  }
 }
 
 run "atlantis_ui_acl_without_routes" {
