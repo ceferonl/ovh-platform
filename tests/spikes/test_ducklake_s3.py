@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Spike #368: the pure functions of spikes/ducklake-s3/cases.py.
+
+The test loads only cases.py, because the other spike files need boto3, which is not in uv.lock.
+"""
+
+import importlib.util
+import sys
+import tomllib
+from pathlib import Path
+from types import ModuleType
+
+ROOT = Path(__file__).resolve().parents[2]
+CASES_FILE = ROOT / "spikes" / "ducklake-s3" / "cases.py"
+OVH_KEY_ID = "0123456789abcdef0123456789abcdef"
+COMBINATIONS = {
+    (client, label) for client in ("dlt-s3fs", "boto3", "duckdb-httpfs", "polars") for label in ("lock", "newest")
+}
+BOTH_CHECKSUM_CLIENTS = ("dlt-s3fs", "boto3")
+MATRIX_ROWS = 12
+
+
+def load_cases() -> ModuleType:
+    """Import cases.py of the spike by its file path."""
+    spec = importlib.util.spec_from_file_location("ducklake_s3_cases", CASES_FILE)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["ducklake_s3_cases"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cases = load_cases()
+
+
+def locked_version(name: str) -> str:
+    """Return the version of a package in uv.lock."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    return next(p["version"] for p in lock["package"] if p["name"] == name)
+
+
+def test_diff_listing_splits_keys() -> None:
+    """Keys split into removed, added and kept."""
+    diff = cases.diff_listing({"a", "b"}, {"b", "c"})
+    assert diff.removed == {"a"}
+    assert diff.added == {"c"}
+    assert diff.kept == {"b"}
+
+
+def test_maintenance_removed_as_expected() -> None:
+    """A function that removes files as expected works."""
+    diff = cases.ListingDiff(removed=frozenset({"x"}), added=frozenset(), kept=frozenset())
+    result = cases.maintenance_result("ducklake_delete_orphaned_files", diff, True, None)
+    assert result.outcome == "werkt"
+    assert result.part == "maintenance"
+    assert result.case == "ducklake_delete_orphaned_files"
+    assert "removed=1" in result.detail
+
+
+def test_maintenance_nothing_removed_fails() -> None:
+    """A function that must remove files and removes none fails."""
+    diff = cases.diff_listing({"a"}, {"a"})
+    assert cases.maintenance_result("f", diff, True, None).outcome == "faalt"
+
+
+def test_maintenance_unexpected_removal_fails() -> None:
+    """A function that may not remove files and does fails."""
+    diff = cases.diff_listing({"a"}, set())
+    assert cases.maintenance_result("f", diff, False, None).outcome == "faalt"
+
+
+def test_maintenance_error_fails() -> None:
+    """An error fails the result and shows in the detail."""
+    error = "Catalog Error: Table Function ... does not exist"
+    diff = cases.diff_listing(set(), set())
+    result = cases.maintenance_result("f", diff, True, error)
+    assert result.outcome == "faalt"
+    assert error in result.detail
+
+
+def test_orphans_and_dangling() -> None:
+    """Objects without catalog entry are orphans, entries without object dangle."""
+    assert cases.orphans({"a", "b"}, {"b", "c"}) == {"a"}
+    assert cases.dangling({"a", "b"}, {"b", "c"}) == {"c"}
+
+
+def test_empty_refusal_own_bucket() -> None:
+    """A bucket with the own prefix may be emptied."""
+    assert cases.empty_refusal("srdp-hhs-ducklake-s3-spike-1a2b3c4d") is None
+
+
+def test_empty_refusal_foreign_bucket() -> None:
+    """A bucket of another spike is refused."""
+    for bucket in ("srdp-hhs-storage-access-spike-1a2b3c4d", "srdp-hhs-iceberg-spike-4a0b4a9c"):
+        reason = cases.empty_refusal(bucket)
+        assert reason is not None
+        assert reason.startswith("refuse:")
+
+
+def test_empty_refusal_bare_prefix() -> None:
+    """The bare prefix is refused."""
+    reason = cases.empty_refusal(cases.SPIKE_BUCKET_PREFIX)
+    assert reason is not None
+    assert reason.startswith("refuse:")
+
+
+def test_matrix_covers_clients() -> None:
+    """The matrix has every client and label, with both checksum settings where needed."""
+    matrix = cases.CLIENT_MATRIX
+    assert len(matrix) == MATRIX_ROWS
+    assert {(row.client, row.label) for row in matrix} == COMBINATIONS
+    for client in BOTH_CHECKSUM_CLIENTS:
+        for label in ("lock", "newest"):
+            flags = {r.checksum_env for r in matrix if (r.client, r.label) == (client, label)}
+            assert flags == {True, False}
+
+
+def test_matrix_lock_pins_match_uv_lock() -> None:
+    """The lock rows pin the version that uv.lock has."""
+    expected = {"duckdb-httpfs": "duckdb", "polars": "polars", "dlt-s3fs": "dlt"}
+    for row in cases.CLIENT_MATRIX:
+        if row.label == "lock" and row.client in expected:
+            name = expected[row.client]
+            assert any(pin.startswith(name) and pin.endswith(f"=={locked_version(name)}") for pin in row.pins)
+
+
+def test_uv_args_runs_clients_py() -> None:
+    """The uv command runs clients.py with the client and the pins."""
+    row = next(r for r in cases.CLIENT_MATRIX if (r.client, r.label) == ("duckdb-httpfs", "lock"))
+    args = cases.uv_args(row)
+    assert args[-3:] == ["python", "clients.py", row.client]
+    assert "--with=duckdb==2.0.0" in args
+
+
+def test_clip_hides_key_in_output() -> None:
+    """A key and a newline do not survive clip."""
+    out = cases.clip(f"error {OVH_KEY_ID}\nnext", set(), 200)
+    assert OVH_KEY_ID not in out
+    assert "\n" not in out
