@@ -16,6 +16,7 @@ from confluent_kafka import OFFSET_BEGINNING, Message, TopicPartition
 from pydantic import ValidationError
 
 from etl.events import EVENT_TYPE
+from etl.kafka_auth import kafka_auth_config
 from etl.uc3 import (
     DELIVERED_TOPIC,
     DELIVERY_ASSET_KEY,
@@ -57,21 +58,17 @@ class DeliveryEventError(ValueError):
 
 
 def kafka_delivery_consumer(settings: Uc3DeliveryEventSettings) -> DeliveryConsumer:
-    """Make a consumer that signs in with SASL/PLAIN and never commits offsets.
+    """Make a consumer that signs in as the settings say and never commits offsets.
 
     Args:
-        settings: Broker address and credentials.
+        settings: Broker address and sign-in.
 
     Returns:
         A confluent-kafka consumer in group ``DELIVERY_SENSOR_GROUP``.
     """
     return confluent_kafka.Consumer(
         {
-            "bootstrap.servers": settings.bootstrap_servers,
-            "security.protocol": "SASL_PLAINTEXT",
-            "sasl.mechanism": "PLAIN",
-            "sasl.username": settings.username,
-            "sasl.password": settings.password.get_secret_value(),
+            **kafka_auth_config(settings),
             "group.id": DELIVERY_SENSOR_GROUP,
             "auto.offset.reset": "earliest",
             "enable.auto.commit": False,
