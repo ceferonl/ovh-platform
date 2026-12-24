@@ -110,6 +110,18 @@ def test_closed_report_lists_names() -> None:
     assert "direct-access-agent-1" in text
 
 
+def test_context_repr_hides_secrets() -> None:
+    """The repr of a context shows no password."""
+    context = run.Context(
+        paths=_paths(Path("qlik.yml")),
+        env={"PGPASSWORD": "dummy-pg"},
+        secret_values=["dummy-pg"],
+        secrets=_secrets(),
+        account=_account(),
+    )
+    assert "dummy-" not in repr(context)
+
+
 def test_run_masked_hides_secret() -> None:
     """A failing command shows *** instead of the secret in stderr."""
     with pytest.raises(subprocess.CalledProcessError) as caught:

@@ -20,7 +20,7 @@ from types import ModuleType
 
 import polars as pl
 import psycopg2
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from etl.gold import current_rows
@@ -49,7 +49,6 @@ def _load_figures() -> ModuleType:
 figures = _load_figures()
 UnitFigures = figures.UnitFigures
 SpikeTables = figures.SpikeTables
-NO_FIGURES = figures.NO_FIGURES
 SQL_API_PORT = figures.SQL_API_PORT
 SQL_API_DATABASE = figures.SQL_API_DATABASE
 WORKFORCE_QUERY = figures.WORKFORCE_QUERY
@@ -69,6 +68,8 @@ ROUTE = "b"
 LOOPBACK = "127.0.0.1"
 POSTGRES_PORT = 5432
 LOG_TAIL = "20"
+TOTAL_COLUMNS = 2
+UNIT_COLUMNS = 3
 MASK = "***"
 HEADER = "| Meting | Onderdeel | Platinum | Cube | Gelijk |\n| --- | --- | --- | --- | --- |"
 
@@ -292,9 +293,9 @@ def parse_psql(output: str) -> dict[str, UnitFigures]:
         if not line.strip():
             continue
         fields = line.split(",")
-        if len(fields) == 2:  # noqa: PLR2004 -- the total row has no unit column
+        if len(fields) == TOTAL_COLUMNS:  # the total row has no unit column
             fields = [TOTAL_KEY, *fields]
-        if len(fields) != 3:  # noqa: PLR2004 -- unit, count, fte
+        if len(fields) != UNIT_COLUMNS:
             msg = f"psql row has {len(fields)} columns, expected 2 or 3: {line}"
             raise ValueError(msg)
         unit, count, fte = fields
@@ -357,9 +358,11 @@ def closed_report(names: list[str]) -> tuple[bool, str]:
 class Context(BaseModel):
     """Everything a command needs, built once in ``main``."""
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     paths: GatewayPaths
-    env: dict[str, str]
-    secret_values: list[str]
+    env: dict[str, str] = Field(repr=False)
+    secret_values: list[str] = Field(repr=False)
     secrets: CubeSpikeSecrets
     account: QlikAccount
 
@@ -514,8 +517,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return COMMANDS[command](ctx)
     except (FileNotFoundError, subprocess.CalledProcessError) as err:
-        # The traceback holds the arguments, so log the masked stderr and no traceback.
-        logger.error("%s failed: %s: %s", command, err, getattr(err, "stderr", ""))  # noqa: TRY400
+        stderr = getattr(err, "stderr", "") or ""
+        logger.exception("%s failed%s", command, f": {stderr}" if stderr else "")
         return 1
 
 

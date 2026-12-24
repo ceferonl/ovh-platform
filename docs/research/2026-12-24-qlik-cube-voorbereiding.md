@@ -5,7 +5,7 @@ De commando's waren tweemaal `just spike-qlik-check`, daarna `just spike-qlik-op
 De Qlik Data Gateway is niet gestart.
 Het compose-bestand van Qlik was op de Beelink niet beschikbaar, en de maintainer koos ervoor de eerste start van de gateway te verplaatsen naar #317.
 Deze notitie legt vast wat wel is gemeten en wat nog moet gebeuren.
-De cijfers van Cube komen uit de eerdere spike ([notitie over #155](2026-12-23-cube-core-semantische-laag.md)).
+Het Cube-model en de opzet van de ODS komen uit de eerdere spike ([notitie over #155](2026-12-23-cube-core-semantische-laag.md)).
 De code staat in `spikes/cube-core/figures.py`, `spikes/qlik-gateway/run.py`, `spikes/qlik-gateway/cube.override.yml` en `spikes/qlik-gateway/gateway.override.yml`.
 De tests staan in `tests/spikes/test_qlik_gateway.py` en de recepten in de `Justfile`.
 
@@ -87,8 +87,9 @@ De verbinding in Qlik gebruikt deze waarden.
 
 Dit is de letterlijke uitvoer van de eerste run van `just spike-qlik-check` (exit 0).
 De regels `INFO` komen van het opzetten van de ODS.
-`active_employees` is een telling van verschillende medewerkers en is daarom niet optelbaar over onderdelen.
-`total_fte` is de som van de FTE.
+De organisatieonderdelen vormen een boom, en elk onderdeel telt zijn onderliggende onderdelen mee.
+Geen enkele meting is daarom op te tellen over alle onderdelen.
+`active_employees` is een telling van verschillende medewerkers en `total_fte` is de som van de FTE.
 
 ```text
 INFO Created role 'ods_writer'.
@@ -177,8 +178,11 @@ De kolom Platinum komt uit `platinum.fte_per_ou`, opgebouwd uit dezelfde seed.
 | total_fte | total | 143.2000 | 143.2000 | ja |
 
 Alle 44 rijen zijn gelijk.
-De som van `active_employees` over de onderdelen is groter dan het totaal van 186, omdat een medewerker bij meerdere onderdelen in de boom telt.
-Een Qlik-app die `active_employees` over onderdelen optelt, krijgt dus een te hoog getal en moet het totaal uit Cube halen.
+Geen enkele meting is op te tellen over alle onderdelen, omdat elk onderdeel zijn onderliggende onderdelen meetelt.
+Een Qlik-app die over alle onderdelen optelt, krijgt een te hoog getal en moet het totaal uit Cube halen.
+Binnen één bovenliggend onderdeel verschillen de metingen.
+De drie onderdelen onder BEC tellen samen 9,4 + 10,9 + 10,4 = 30,7 FTE, en dat is precies de FTE van BEC.
+Hun `active_employees` tellen samen 39 op, terwijl BEC er 36 heeft, omdat sommige medewerkers een contract bij twee onderdelen hebben.
 
 ## Voor #317
 
@@ -194,5 +198,4 @@ De stappen in de sessie van #317 zijn deze.
 6. Test de verbinding en de cijfers in Qlik, en vergelijk ze met de tabel hierboven.
 7. Draai `just spike-qlik-close` en noteer de regel `qlik route: closed, 0 containers in project srdp-qlik-gateway`.
 
-De stappen voor de container staan op de Qlik-pagina [Setting up Qlik Data Gateway - Direct Access](https://help.qlik.com/en-US/cloud-services/Subsystems/Hub/Content/Sense_Hub/Gateways/direct-access-gateway-setting-up.htm).
-Die pagina beschrijft ook de installatie in een container.
+De stappen voor de container staan op de Qlik-pagina [Setting up Qlik Data Gateway - Direct Access in a container](https://help.qlik.com/en-US/cloud-services/Subsystems/Hub/Content/Sense_Hub/Gateways/direct-access-gateway-setup-container.htm).
