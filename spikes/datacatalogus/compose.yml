@@ -409,11 +409,22 @@ services:
       AUTH_OIDC_BASE_URL: http://datahub-frontend:9002
       AUTH_OIDC_SCOPE: "openid profile email urn:zitadel:iam:org:project:roles"
       AUTH_OIDC_JIT_PROVISIONING_ENABLED: "true"
+      # The user name is the local part of the e-mail address, as in OpenMetadata.
+      AUTH_OIDC_USER_NAME_CLAIM: email
+      AUTH_OIDC_USER_NAME_CLAIM_REGEX: "([^@]+)"
+      # DataHub reads groups from a list claim. Zitadel sends its project roles as a map in this claim.
       AUTH_OIDC_EXTRACT_GROUPS_ENABLED: "true"
-      AUTH_OIDC_GROUPS_CLAIM: groups
+      AUTH_OIDC_GROUPS_CLAIM: "urn:zitadel:iam:org:project:roles"
     volumes:
-      - ../../.data/catalog-spike/run/user.props:/datahub-frontend/conf/user.props:ro
+      - ../../.data/catalog-spike/run/user.props:/datahub-frontend/conf/user.props:ro,z
     networks: [spike]
+    # The image has no healthcheck, so `up --wait` would return before the frontend listens.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail -o /dev/null http://localhost:9002/admin"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
     depends_on:
       datahub-gms:
         condition: service_healthy
