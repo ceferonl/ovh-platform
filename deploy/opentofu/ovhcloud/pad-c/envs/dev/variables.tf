@@ -48,12 +48,6 @@ variable "integration_api" {
   default     = false
 }
 
-variable "postgres_allow_integration_subnet" {
-  description = "Allow the integration subnet of pad D to reach the database. The role limits it to ods and uc3 (#104)."
-  type        = bool
-  default     = true
-}
-
 variable "eso_okms_token" {
   description = "Token with which External Secrets reads OVHcloud Secret Manager. padc-access writes it as TF_VAR_eso_okms_token in ~/.config/srdp-hhs/ovhcloud-<env>.secrets."
   type        = string

@@ -4,7 +4,8 @@ locals {
   tailscale_sha256  = "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
 
   nftables = templatefile("${path.module}/../../templates/nftables.conf.tftpl", {
-    rules = []
+    rules           = []
+    interface_rules = []
   })
 
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
@@ -56,6 +57,13 @@ moved {
   to   = ovh_cloud_security_group.this[0]
 }
 
+# The provider updates user_data in place, and OVHcloud then keeps the old VM and its
+# configuration. A new hash of the cloud-init replaces this resource, and that
+# replaces the router VM.
+resource "terraform_data" "cloud_init" {
+  triggers_replace = sha256(local.cloud_init)
+}
+
 # The only interface is private. The gateway of the network gives the outbound path.
 resource "ovh_cloud_instance" "this" {
   service_name = var.service_name
@@ -74,6 +82,8 @@ resource "ovh_cloud_instance" "this" {
   }]
 
   lifecycle {
+    replace_triggered_by = [terraform_data.cloud_init]
+
     precondition {
       condition     = length(local.image_ids) > 0 && length(local.flavor_ids) > 0
       error_message = "Debian 12 or the flavor was not found in the region."

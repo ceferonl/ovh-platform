@@ -426,7 +426,9 @@ Deze lijst noemt wat niet of deels gebouwd is, wat geen test heeft en wat nog op
 - Het herstel na een vervallen replicatieslot is handwerk, en geen test dekt het.
 - De plek van Debezium en het integratieplatform in productie is open in #105.
 - Managed Kafka en Kafka Connect van OVHcloud zijn een spike in #165.
-- Een schema registry voor de berichten op Kafka is een spike in #166.
+- Een schema registry voor de berichten op Kafka is getest in een spike (#166).
+  De uitkomst staat in [de keuzes nu en later](keuzes-nu-en-later.md).
+  De demo heeft er geen.
 
 ### Open vragen
 

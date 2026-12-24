@@ -324,7 +324,7 @@ def test_hub_atlantis_tests_pass() -> None:
     """Atlantis is off by default and builds two isolated servers when on."""
     result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b37 passed\b", result.stdout)
+    assert re.search(r"\b54 passed\b", result.stdout)
 
 
 def test_hub_never_reads_agent_pem() -> None:
@@ -352,23 +352,31 @@ def test_headscale_is_pinned() -> None:
 
 
 def test_atlantis_is_pinned() -> None:
-    """Atlantis, tofu and Traefik each have a version and sha256 in locals, and cloud-init checks all three."""
+    """Atlantis, tofu, Traefik and tailscale each have a version and sha256 in locals, and cloud-init checks all four."""
     atlantis = (HUB_DIR / "atlantis.tf").read_text()
     template = (HUB_DIR / "templates" / "atlantis-cloud-init.yaml.tftpl").read_text()
-    for name in ("atlantis", "tofu", "traefik"):
+    for name in ("atlantis", "tofu", "traefik", "tailscale"):
         assert re.search(rf'{name}_version\s*=\s*"v?\d+\.\d+\.\d+"', atlantis)
         assert re.search(rf'{name}_sha256\s*=\s*"[0-9a-f]{{64}}"', atlantis)
         assert re.search(rf"\$\{{{name}_sha256\}}\s+.*sha256sum -c", template)
 
 
-ATLANTIS_UPLOAD_RESOURCES = {"atlantis_files", "atlantis_env"}
+ATLANTIS_UPLOAD_RESOURCES = {"atlantis_files", "atlantis_env", "atlantis_mesh"}
+# The upload dir key of each resource, as it appears in atlantis.tf.
+ATLANTIS_UPLOAD_KEYS = {
+    "atlantis_files": "[each.key]",
+    "atlantis_env": "[each.key]",
+    "atlantis_mesh": '["${each.key}/mesh"]',
+}
+# A destination can hold a quoted key, so the value runs to the end of its line.
+DESTINATION = re.compile(r'^\s*destination\s*=\s*"(.*)"\s*$', re.MULTILINE)
 
 
 def atlantis_provisioners() -> dict[str, list[tuple[str, str]]]:
     """Return the (kind, body) provisioners of the Atlantis upload resources, in file order."""
     text = (HUB_DIR / "atlantis.tf").read_text()
     found: dict[str, list[tuple[str, str]]] = {}
-    for block in re.finditer(r'resource "terraform_data" "(atlantis_(?:files|env))" \{.*?\n\}', text, re.DOTALL):
+    for block in re.finditer(r'resource "terraform_data" "(atlantis_(?:files|env|mesh))" \{.*?\n\}', text, re.DOTALL):
         found[block[1]] = [
             (m[1], m[2]) for m in re.finditer(r'provisioner "(file|remote-exec)" \{(.*?)\n  \}', block[0], re.DOTALL)
         ]
@@ -382,15 +390,17 @@ def test_atlantis_uploads_avoid_tmp() -> None:
         files = [body for kind, body in provisioners if kind == "file"]
         assert files, name
         for body in files:
-            destination = re.search(r'destination\s*=\s*"([^"]*)"', body)
+            destination = DESTINATION.search(body)
             assert destination, body
             assert not destination[1].startswith("/tmp"), destination[1]  # noqa: S108
-            assert destination[1].startswith("${local.atlantis_upload_dirs[each.key]}/"), destination[1]
+            assert destination[1].startswith(f"${{local.atlantis_upload_dirs{ATLANTIS_UPLOAD_KEYS[name]}}}/"), (
+                destination[1]
+            )
 
 
 def test_atlantis_destinations_avoid_tmp() -> None:
     """No file provisioner in atlantis.tf writes to /tmp."""
-    destinations = re.findall(r'destination\s*=\s*"([^"]*)"', (HUB_DIR / "atlantis.tf").read_text())
+    destinations = DESTINATION.findall((HUB_DIR / "atlantis.tf").read_text())
     assert destinations
     for destination in destinations:
         assert not destination.startswith("/tmp"), destination  # noqa: S108
@@ -413,7 +423,8 @@ def test_atlantis_uploads_reach_cleanup() -> None:
     for name, provisioners in atlantis_provisioners().items():
         kind, body = provisioners[0]
         assert kind == "remote-exec", name
-        assert re.search(r"inline\s*=\s*local\.atlantis_upload_prepare_commands\[each\.key\]", body), name
+        prepare = "local.atlantis_upload_prepare_commands" + ATLANTIS_UPLOAD_KEYS[name]
+        assert re.search(rf"inline\s*=\s*{re.escape(prepare)}\s*$", body, re.MULTILINE), name
         assert "on_failure" not in body, name
         for kind, body in provisioners:
             if kind == "file":
@@ -437,6 +448,24 @@ def test_headscale_vm_ignores_image_and_key() -> None:
     ignored = re.search(r"ignore_changes\s*=\s*\[([^\]]*)\]", instance[0])
     assert ignored
     assert {"user_data", "image_id", "ssh_key_name"} <= {name.strip() for name in ignored[1].split(",")}
+
+
+def test_atlantis_vm_ignores_user_data() -> None:
+    """A changed cloud-init is ignored in place; the cloud-init hash trigger replaces the VM."""
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "atlantis" \{.*?\n\}', atlantis, re.DOTALL)
+    assert instance
+    assert re.search(r"ignore_changes\s*=\s*\[[^\]]*\buser_data\b", instance[0])
+
+
+def test_atlantis_vm_replaced_on_new_pin() -> None:
+    """A new cloud-init hash replaces the Atlantis VM through replace_triggered_by."""
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "atlantis" \{.*?\n\}', atlantis, re.DOTALL)
+    assert instance
+    lifecycle = re.search(r"lifecycle \{.*", instance[0], re.DOTALL)
+    assert lifecycle
+    assert re.search(r"replace_triggered_by\s*=\s*\[terraform_data\.atlantis_cloud_init\[each\.key\]\]", lifecycle[0])
 
 
 def test_mesh_key_stays_out_of_argv() -> None:
@@ -490,9 +519,10 @@ def test_router_keys_write_okms_secret() -> None:
     assert "ignore_changes" not in keys
 
 
-def test_probe_never_touches_system_tailscale() -> None:
-    """Every tailscale call of padc-mesh-probe uses the private socket and userspace networking."""
-    shown = run_just("--show", "padc-mesh-probe")
+@pytest.mark.parametrize("recipe", ["padc-mesh-probe", "padc-atlantis-probe"])
+def test_probe_never_touches_system_tailscale(recipe: str) -> None:
+    """Every tailscale call of the probe uses the private socket and userspace networking."""
+    shown = run_just("--show", recipe)
     assert "set -x" not in shown
     assert "set -euo pipefail" in shown
     assert "trap " in shown
@@ -511,6 +541,94 @@ def test_probe_never_touches_system_tailscale() -> None:
     assert "systemctl" not in shown
     assert "--auth-key=file:" in shown
     assert not re.search(r"--auth-key=(?!file:)", shown)
+
+
+# A shell expansion that holds an address or a key; $label is the only thing a helper prints.
+ADDRESS_EXPANSION = re.compile(r"\$(?:\{?[12]\b|\{?(?:ip|public_ip|mesh_ip|host_ip|hub_ip|target|key)\b)")
+PRINT_CALL = re.compile(r"(?:^|[\s;&|({])(?:echo|printf)\s")
+
+
+def test_atlantis_probe_prints_no_address() -> None:
+    """No echo or printf of padc-atlantis-probe, also to stderr, expands an address or a key."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    printed = 0
+    for line in shown.splitlines():
+        for call in PRINT_CALL.finditer(line):
+            printed += 1
+            assert not ADDRESS_EXPANSION.search(line[call.start() :]), line
+    assert printed > 0
+    assert 'atlantis_port_blocked "atlantis-$server:22" "$mesh_ip" 22' in shown
+    assert 'outside_blocked "$host:4141" 4141' in shown
+    assert 'outside_blocked "$host:443" 443' in shown
+
+
+def test_atlantis_probe_ssh_errors_stay_in_a_log() -> None:
+    """ssh, the mesh join and the private tailscaled write stderr to the temp dir, not the terminal."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    wrappers = [line.strip() for line in shown.splitlines() if re.match(r"\s*(hub_ssh|vm_ssh)\(\) \{ ssh ", line)]
+    assert len(wrappers) == 2
+    for wrapper in wrappers:
+        assert '2>>"$tmp/ssh.log"' in wrapper, wrapper
+    assert re.search(r"tailscale\s+--socket=\S+\s+up\b[^\n]*>\"\$tmp/up\.log\" 2>&1", shown)
+    assert '>"$tmp/tailscaled.log" 2>&1 &' in shown
+    assert 'jq -er .key > "$tmp/auth.key"' in shown
+    assert not re.search(r"(^|\s)key=", shown)
+
+
+def test_atlantis_probe_picks_online_node() -> None:
+    """The mesh IP comes from the node with tag:atlantis-<server> that is online."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    lines = [line for line in shown.splitlines() if line.strip().startswith("mesh_ip=")]
+    assert len(lines) == 1
+    assert "headscale nodes list -o json" in lines[0]
+    assert '--arg tag "tag:atlantis-$server"' in lines[0]
+    assert "select(.online == true)" in lines[0]
+    assert "index($tag)" in lines[0]
+
+
+def test_atlantis_probe_curl_bypasses_proxies() -> None:
+    """Every curl of padc-atlantis-probe either goes through the mesh SOCKS proxy or uses --noproxy '*'."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    curls = [line for line in shown.splitlines() if re.search(r"(?:^|[\s\"(])curl\s+-", line)]
+    assert len(curls) >= 3
+    for line in curls:
+        assert '--socks5-hostname "$proxy"' in line or "--noproxy '*'" in line, line
+    assert "--resolve $host:443:127.0.0.1 https://$host$path" in shown
+
+
+def test_atlantis_probe_names_host_per_server() -> None:
+    """The recipe checks the server first and maps nonprod to dev and prod to prod, as local.atlantis_servers does."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    assert "set -euo pipefail" in shown
+    assert "set -x" not in shown
+    assert "server={{ quote(server) }}" in shown
+    assert "{{ server }}" not in shown
+    assert shown.index("server={{ quote(server) }}") < shown.index('case "$server" in')
+    assert "nonprod) zone_env=dev ;;" in shown
+    assert "prod) zone_env=prod ;;" in shown
+    assert f'host="atlantis.$zone_env.hhs.{ZONE_VARIABLE}"' in shown
+    servers = (HUB_DIR / "atlantis.tf").read_text()
+    assert 'nonprod = { envs = ["dev", "stage"], command = "atlantis", zone_env = "dev" }' in servers
+    assert 'prod    = { envs = ["prod"], command = "atlantis-prod", zone_env = "prod" }' in servers
+
+
+def test_atlantis_probe_checks_six_things() -> None:
+    """The probe checks the public path, the closed ports outside the mesh, the UI and port 22 in the mesh."""
+    shown = run_just("--show", "padc-atlantis-probe")
+    assert "public_check 1 GET / 404" in shown
+    assert "public_check 2 GET /events 404" in shown
+    assert "public_status POST /events" in shown
+    assert '[ "$code" -ge 400 ] && [ "$code" -le 499 ] && [ "$code" != 404 ]' in shown
+    assert "atlantis_public_ips" in shown
+    assert "mesh_login_server" in shown
+    assert '--hostname="probe-atlantis-$server"' in shown
+    assert "--expiration 10m" in shown
+    assert '"http://$mesh_ip:4141/"' in shown
+    assert "grep -qi atlantis" in shown
+    assert shown.index('"http://$mesh_ip:4141/"') < shown.index('atlantis_port_blocked "atlantis-$server:22"')
+    assert re.search(r"trap '?cleanup'? EXIT", shown)
+    assert "headscale nodes delete --identifier" in shown
+    assert shown.rstrip().endswith('exit "$status"')
 
 
 def test_probe_names_login_server_and_hostname() -> None:
@@ -595,6 +713,60 @@ def test_mesh_key_stops_after_the_plan() -> None:
     assert "just padc-hub-plan" in shown
     assert "just padc-hub-apply" not in shown.replace("then run: just padc-hub-apply", "")
     assert "review the plan, then run: just padc-hub-apply" in shown
+
+
+def test_atlantis_mesh_key_recipe() -> None:
+    """padc-atlantis-mesh-key makes a tagged key per server and keeps it out of argv."""
+    shown = run_just("--show", "padc-atlantis-mesh-key")
+    assert "set -euo pipefail" in shown
+    assert "set -x" not in shown
+    assert "umask 077" in shown
+    assert "server={{ quote(server) }}" in shown
+    assert "{{ server }}" not in shown
+    assert shown.index("server={{ quote(server) }}") < shown.index('case "$server" in nonprod|prod) ;;')
+    assert (
+        'sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:atlantis-$server" -o json'
+        " | jq -er .key)" in shown
+    )
+    assert 'f="$cfg/ovhcloud-padc-atlantis-$server.key"' in shown
+    assert re.search(r"printf 'ATLANTIS_%s_MESH_AUTH_KEY=%s\\n' .*> \"\$f\.new\" && mv \"\$f\.new\" \"\$f\"", shown)
+    for line in shown.splitlines():
+        if "$key" in line:
+            assert line.strip().startswith("printf "), line
+    assert "just padc-hub-plan" in shown
+    assert "review the plan, then run: just padc-hub-apply" in shown
+
+
+def atlantis_mesh_block() -> str:
+    """Return the terraform_data.atlantis_mesh block of atlantis.tf."""
+    text = (HUB_DIR / "atlantis.tf").read_text()
+    block = re.search(r'resource "terraform_data" "atlantis_mesh" \{.*?\n\}', text, re.DOTALL)
+    assert block
+    return block[0]
+
+
+def test_atlantis_mesh_triggers_skip_key() -> None:
+    """A new mesh key leaves a logged-in VM alone: only the VM and the commands replace the join."""
+    triggers = re.search(
+        r"triggers_replace\s*=\s*sha256\(join\(\"\", \[\n(.*?)\n  \]\)\)", atlantis_mesh_block(), re.DOTALL
+    )
+    assert triggers
+    entries = {line.strip().rstrip(",") for line in triggers[1].splitlines() if line.strip()}
+    assert entries == {
+        "ovh_cloud_instance.atlantis[each.key].id",
+        'sha256(join("\\n", local.atlantis_mesh_commands[each.key]))',
+        'sha256(join("\\n", local.atlantis_upload_prepare_commands["${each.key}/mesh"]))',
+    }
+
+
+def test_atlantis_mesh_needs_key_message() -> None:
+    """A missing mesh key file fails the plan and names the recipe that makes it."""
+    block = atlantis_mesh_block()
+    assert re.search(r"condition\s*=\s*fileexists\(local\.atlantis_mesh_key_files\[each\.key\]\)", block)
+    assert (
+        'error_message = "Atlantis ${each.key} needs a mesh key. Run just padc-atlantis-mesh-key ${each.key}."' in block
+    )
+    assert re.search(r"depends_on\s*=\s*\[terraform_data\.headscale_files\]", block)
 
 
 def test_probe_closes_direct_path_first() -> None:
@@ -682,3 +854,142 @@ def test_security_groups_default_to_null() -> None:
         assert len(lines) == 1, path
         assert lines[0].rstrip().endswith(": null"), path
         assert "[]" not in lines[0], path
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+def test_probe_jq_accepts_empty_headscale_list() -> None:
+    """Each jq filter on headscale list JSON in the probe accepts null, the output without entries."""
+    shown = run_just("--show", "padc-mesh-probe")
+    filters = re.findall(
+        r"headscale (?:users|nodes) list -o json[^|]*\| jq -r (?:--arg \w+ \"[^\"]+\" )?'([^']+)'", shown
+    )
+    assert len(filters) == 2
+    jq = shutil.which("jq")
+    assert jq is not None
+    for jq_filter in filters:
+        result = subprocess.run(  # noqa: S603
+            [jq, "-r", "--arg", "n", "probe-dev", jq_filter],
+            input="null",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, (jq_filter, result.stderr)
+        assert result.stdout.strip() == ""
+
+
+CURL_8_GRANTED = "* Opened SOCKS connection from 127.0.0.1 port 1 to api.example port 443 (via 127.0.0.1 port 1055)"
+CURL_8_REFUSED = "* cannot complete SOCKS5 connection to 10.0.0.5. (1)"
+CURL_7_GRANTED = "* SOCKS5 request granted."
+CURL_7_REFUSED = "* SOCKS5 connect to 10.0.0.5:22 (remotely resolved) failed: general failure"
+
+
+def run_probe_dial(tmp_path: Path, curl_stderr: str, curl_rc: int) -> dict[str, str]:
+    """Run the dial function of padc-mesh-probe with a fake curl and return its result variables."""
+    shown = run_just("--show", "padc-mesh-probe")
+    match = re.search(r"^\s*dial\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL)
+    assert match, "no dial function in padc-mesh-probe"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_curl = fake_bin / "curl"
+    fake_curl.write_text(f"#!/bin/sh\nprintf '%s\\n' '{curl_stderr}' >&2\nexit {curl_rc}\n")
+    fake_curl.chmod(0o700)
+    script = f'{match.group(0)}\nproxy=localhost:1055\ndial host 443\necho "$dial_granted $dial_socks_reply $dial_rc"\n'
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [bash, "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+    )
+    granted, socks_reply, rc = result.stdout.split()
+    return {"granted": granted, "socks_reply": socks_reply, "rc": rc}
+
+
+@pytest.mark.parametrize(
+    ("stderr", "rc", "granted", "socks_reply"),
+    [
+        (CURL_8_GRANTED, 0, "yes", "no"),
+        (CURL_7_GRANTED, 0, "yes", "no"),
+        (CURL_8_REFUSED, 97, "no", "yes"),
+        (CURL_7_REFUSED, 7, "no", "yes"),
+        ("* Failed to connect to localhost port 1055", 7, "no", "no"),
+    ],
+)
+def test_probe_dial_reads_curl_messages(tmp_path: Path, stderr: str, rc: int, granted: str, socks_reply: str) -> None:
+    """The dial function reads a SOCKS grant and a SOCKS refusal from curl 7 and curl 8."""
+    result = run_probe_dial(tmp_path, stderr, rc)
+    assert result == {"granted": granted, "socks_reply": socks_reply, "rc": str(rc)}
+
+
+MESH_TIMEOUT_HINT = '"Connections through the mesh time out" in docs/11-operator-mesh.md'
+
+
+def run_probe_functions(tmp_path: Path, curl_rc: int, call: str) -> subprocess.CompletedProcess[str]:
+    """Run the dial and check functions of padc-mesh-probe with a fake curl that logs each call."""
+    shown = run_just("--show", "padc-mesh-probe")
+    functions = re.findall(
+        r"^\s*(?:dial|check_version|check_control)\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL
+    )
+    assert len(functions) == 3, "padc-mesh-probe lacks dial, check_version or check_control"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "calls"
+    fake_curl = fake_bin / "curl"
+    fake_curl.write_text(f"#!/bin/sh\necho call >> '{calls}'\nexit {curl_rc}\n")
+    fake_curl.chmod(0o700)
+    body = "\n".join(functions)
+    script = f'{body}\nproxy=localhost:1055\nserver=https://api.example\napi_host=api.example\nstatus=0\n{call}\necho "status=$status"\n'
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [bash, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+    )
+    result.stdout += f"calls={len(calls.read_text().splitlines()) if calls.exists() else 0}\n"
+    return result
+
+
+def test_probe_version_fails_on_first_timeout(tmp_path: Path) -> None:
+    """A timed-out /version call sets status 1 after one try and names the runbook."""
+    result = run_probe_functions(tmp_path, 97, "check_version")
+    assert result.returncode == 0, result.stderr
+    assert "status=1" in result.stdout
+    assert "calls=1" in result.stdout
+    assert MESH_TIMEOUT_HINT in result.stderr
+
+
+def test_probe_version_passes_on_success(tmp_path: Path) -> None:
+    """A /version call that succeeds keeps status 0 after one call."""
+    result = run_probe_functions(tmp_path, 0, "check_version")
+    assert "status=0" in result.stdout
+    assert "calls=1" in result.stdout
+    assert result.stderr == ""
+
+
+def test_probe_control_exits_on_first_timeout(tmp_path: Path) -> None:
+    """A control dial without a SOCKS grant exits 1 after one try and names the runbook."""
+    result = run_probe_functions(tmp_path, 97, "check_control")
+    assert result.returncode == 1
+    assert "calls=1" in result.stdout
+    assert "status=" not in result.stdout
+    assert "control failed" in result.stderr
+    assert MESH_TIMEOUT_HINT in result.stderr
+
+
+def test_atlantis_tailscale_pin_matches_router() -> None:
+    """The tailscale version and sha256 of the Atlantis VM equal those of the mesh router."""
+    router = (HUB_DIR.parent / "modules" / "mesh-router" / "main.tf").read_text()
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    for key in ("tailscale_version", "tailscale_sha256"):
+        pattern = rf'{key}\s*=\s*"([^"]+)"'
+        atlantis_match = re.search(pattern, atlantis)
+        router_match = re.search(pattern, router)
+        assert atlantis_match, key
+        assert router_match, key
+        assert atlantis_match[1] == router_match[1], key

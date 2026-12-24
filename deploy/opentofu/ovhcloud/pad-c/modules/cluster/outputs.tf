@@ -3,6 +3,11 @@ output "kube_id" {
   value       = ovh_cloud_project_kube.this.id
 }
 
+output "service_name" {
+  description = "Public Cloud project of the cluster."
+  value       = ovh_cloud_project_kube.this.service_name
+}
+
 output "kubernetes_version" {
   description = "Kubernetes version of the cluster."
   value       = ovh_cloud_project_kube.this.version

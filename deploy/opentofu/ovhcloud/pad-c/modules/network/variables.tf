@@ -45,16 +45,17 @@ variable "subnet_cidr" {
 }
 
 variable "integration_subnet_cidr" {
-  description = "CIDR that the integration cluster (#104) uses for its own subnet. This module creates no resource for it."
+  description = "CIDR that the integration cluster (#104) uses for its own subnet. Null when none is reserved. This module creates no resource for it."
   type        = string
+  default     = null
 
   validation {
-    condition     = can(cidrnetmask(var.integration_subnet_cidr))
+    condition     = var.integration_subnet_cidr == null || can(cidrnetmask(var.integration_subnet_cidr))
     error_message = "integration_subnet_cidr must be a valid IPv4 CIDR."
   }
 
   validation {
-    condition = try(alltrue([
+    condition = var.integration_subnet_cidr == null || try(alltrue([
       for mks in ["10.2.0.0/16", "10.3.0.0/16"] :
       cidrhost("${cidrhost(var.integration_subnet_cidr, 0)}/${min(tonumber(split("/", var.integration_subnet_cidr)[1]), 16)}", 0)
       != cidrhost("${cidrhost(mks, 0)}/${min(tonumber(split("/", var.integration_subnet_cidr)[1]), 16)}", 0)
@@ -63,11 +64,20 @@ variable "integration_subnet_cidr" {
   }
 
   validation {
-    condition = try(
+    condition = var.integration_subnet_cidr == null || try(
       cidrhost("${cidrhost(var.integration_subnet_cidr, 0)}/${min(tonumber(split("/", var.integration_subnet_cidr)[1]), tonumber(split("/", var.subnet_cidr)[1]))}", 0)
       != cidrhost("${cidrhost(var.subnet_cidr, 0)}/${min(tonumber(split("/", var.integration_subnet_cidr)[1]), tonumber(split("/", var.subnet_cidr)[1]))}", 0),
       true
     )
     error_message = "integration_subnet_cidr must not overlap subnet_cidr."
   }
+}
+
+variable "allocation_pool" {
+  description = "Address pool that DHCP of this subnet hands out. Null keeps the provider default, the whole subnet."
+  type = object({
+    start = string
+    end   = string
+  })
+  default = null
 }

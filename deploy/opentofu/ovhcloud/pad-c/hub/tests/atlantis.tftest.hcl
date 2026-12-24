@@ -99,7 +99,7 @@ variables {
     nonprod = { app_id = 1, installation_id = 2 }
     prod    = { app_id = 3, installation_id = 4 }
   }
-  atlantis_secrets_dir = "/nonexistent"
+  atlantis_secrets_dir = "tests/fixtures/secrets"
   environments = {
     dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
     stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
@@ -239,10 +239,11 @@ run "atlantis_firewall_ports" {
         [join(", ", var.github_hook_cidrs), "tcp", "443"],
         [var.operator_ssh_cidr, "tcp", "22"],
       ]),
-      length(regexall("dport 4141", local.atlantis_nftables)) == 0,
+      length(regexall("ip saddr [^\\n]*dport 4141", local.atlantis_nftables)) == 0,
+      jsonencode(regexall("iifname \"([^\"]+)\" (tcp|udp) dport (\\d+) accept", local.atlantis_nftables)) == jsonencode([["tailscale0", "tcp", "4141"]]),
       !strcontains(local.atlantis_nftables, "0.0.0.0/0"),
     ])
-    error_message = "The ruleset must drop by default and open 443/tcp to the GitHub hook CIDRs and 22/tcp to the operator only."
+    error_message = "The ruleset must drop by default and open 443/tcp to the GitHub hook CIDRs and 22/tcp to the operator only, and 4141/tcp on tailscale0 only."
   }
 }
 
@@ -282,7 +283,9 @@ run "atlantis_firewall_before_service" {
       length([for f in yamldecode(local.atlantis_cloud_init).write_files : f if f.path == "/etc/systemd/system/nftables.service.d/override.conf"]) == 1,
       alltrue([for f in yamldecode(local.atlantis_cloud_init).write_files : f.permissions == "0644" && strcontains(f.content, "ExecStop=/usr/sbin/nft delete table inet srdp_firewall") && strcontains(f.content, "ExecStop=\n") if f.path == "/etc/systemd/system/nftables.service.d/override.conf"]),
       length(yamldecode(local.atlantis_cloud_init).runcmd) == 1,
-      yamldecode(local.atlantis_cloud_init).runcmd[0] == ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec /usr/local/sbin/atlantis-install.sh"],
+      yamldecode(local.atlantis_cloud_init).runcmd[0] == ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && /usr/local/sbin/atlantis-install.sh && exec /usr/local/sbin/tailscale-install.sh"],
+      length([for f in yamldecode(local.atlantis_cloud_init).write_files : f if f.path == "/usr/local/sbin/tailscale-install.sh"]) == 1,
+      alltrue([for f in yamldecode(local.atlantis_cloud_init).write_files : f.permissions == "0700" && strcontains(f.content, "sha256sum -c") && strcontains(f.content, "systemctl enable --now tailscaled") && !strcontains(f.content, "tailscale up") if f.path == "/usr/local/sbin/tailscale-install.sh"]),
     ])
     error_message = "The cloud-init must write the ruleset deferred, install nftables and load the ruleset before the Atlantis install."
   }
@@ -303,6 +306,84 @@ run "atlantis_records_in_env_zones" {
       ovh_domain_zone_record.atlantis["prod"].subdomain == "atlantis",
     ])
     error_message = "Each Atlantis record must live in the zone of its environment."
+  }
+}
+
+run "atlantis_records_target_own_vm" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  override_resource {
+    target = ovh_cloud_instance.atlantis["nonprod"]
+    values = {
+      current_state = {
+        flavor          = { disk = 25, ephemeral = 0, id = "mock-flavor", name = "d2-2", ram = 2048, swap = 0, vcpus = 1 }
+        group           = null
+        host_id         = "mock-host"
+        image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
+        location        = { availability_zone = null, region = "GRA11" }
+        locked          = false
+        name            = "srdp-hhs-atlantis-nonprod"
+        power_state     = "running"
+        project_id      = "mock-hub-project"
+        security_groups = []
+        shares          = []
+        ssh_key_name    = "srdp-hhs-hub-operator"
+        user_id         = "mock-user"
+        volumes         = []
+        networks = [{
+          addresses = [
+            { ip = "198.51.100.21", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 4 },
+            { ip = "2001:db8::21", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 6 },
+          ]
+          gateway_id = null
+          id         = "mock-port"
+          subnet_id  = null
+        }]
+      }
+    }
+  }
+
+  override_resource {
+    target = ovh_cloud_instance.atlantis["prod"]
+    values = {
+      current_state = {
+        flavor          = { disk = 25, ephemeral = 0, id = "mock-flavor", name = "d2-2", ram = 2048, swap = 0, vcpus = 1 }
+        group           = null
+        host_id         = "mock-host"
+        image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
+        location        = { availability_zone = null, region = "GRA11" }
+        locked          = false
+        name            = "srdp-hhs-atlantis-prod"
+        power_state     = "running"
+        project_id      = "mock-hub-project"
+        security_groups = []
+        shares          = []
+        ssh_key_name    = "srdp-hhs-hub-operator"
+        user_id         = "mock-user"
+        volumes         = []
+        networks = [{
+          addresses = [
+            { ip = "198.51.100.22", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 4 },
+            { ip = "2001:db8::22", mac = "fa:16:3e:00:00:02", type = "FIXED", version = 6 },
+          ]
+          gateway_id = null
+          id         = "mock-port"
+          subnet_id  = null
+        }]
+      }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      ovh_domain_zone_record.atlantis["nonprod"].target == "198.51.100.21",
+      ovh_domain_zone_record.atlantis["prod"].target == "198.51.100.22",
+    ])
+    error_message = "Each Atlantis record must target the public IPv4 of its own VM."
   }
 }
 
@@ -399,6 +480,42 @@ run "atlantis_rejects_unsafe_user" {
   expect_failures = [var.atlantis_command_users]
 }
 
+run "atlantis_rejects_bot_approver" {
+  command = plan
+
+  variables {
+    atlantis_destroy_approvers = ["srdp-hhs-agent[bot]"]
+  }
+
+  expect_failures = [var.atlantis_destroy_approvers]
+}
+
+run "atlantis_rejects_glob_approver" {
+  command = plan
+
+  variables {
+    atlantis_destroy_approvers = ["*"]
+  }
+
+  expect_failures = [var.atlantis_destroy_approvers]
+}
+
+run "atlantis_padc_run_destroy_approvers" {
+  command = plan
+  assert {
+    condition     = strcontains(local.atlantis_padc_run, "CorneeldH) ;;")
+    error_message = "padc-run must list the destroy approvers in a case pattern."
+  }
+  assert {
+    condition     = strcontains(local.atlantis_padc_run, "$DIR/DESTROY")
+    error_message = "padc-run must check the DESTROY marker in DIR."
+  }
+  assert {
+    condition     = !strcontains(local.atlantis_padc_run, "srdp-hhs-agent")
+    error_message = "The agent App must not be a destroy approver."
+  }
+}
+
 run "atlantis_needs_app_per_server" {
   command = plan
 
@@ -415,8 +532,8 @@ run "atlantis_own_app_per_server" {
 
   assert {
     condition = alltrue([
-      local.atlantis_app_key_files["nonprod"] == "/nonexistent/github-app-srdp-hhs-atlantis-nonprod.pem",
-      local.atlantis_app_key_files["prod"] == "/nonexistent/github-app-srdp-hhs-atlantis-prod.pem",
+      local.atlantis_app_key_files["nonprod"] == "tests/fixtures/secrets/github-app-srdp-hhs-atlantis-nonprod.pem",
+      local.atlantis_app_key_files["prod"] == "tests/fixtures/secrets/github-app-srdp-hhs-atlantis-prod.pem",
     ])
     error_message = "Each server must read the pem of its own App only."
   }
@@ -600,9 +717,28 @@ run "atlantis_authz_allowlist" {
 
   assert {
     condition = alltrue([
-      for k, t in local.atlantis_authz : length(regexall("echo pass", t)) == length(var.atlantis_command_users)
+      for k, t in local.atlantis_authz : length(regexall("echo pass", t)) == length(var.atlantis_command_users) + length(var.atlantis_plan_users)
     ])
     error_message = "Only the allowed users may reach echo pass."
+  }
+
+  assert {
+    condition = alltrue([
+      for u in var.atlantis_plan_users : strcontains(local.atlantis_authz["prod"], "\"${u}\")")
+    ])
+    error_message = "Every plan user must be a double-quoted case pattern, or [bot] is a glob."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, t in local.atlantis_authz : strcontains(t, "if [ \"$1\" = plan ]; then")
+    ])
+    error_message = "A plan user must pass only when the command is plan."
+  }
+
+  assert {
+    condition     = alltrue([for u in var.atlantis_plan_users : !startswith(u, "srdp-hhs-atlantis")])
+    error_message = "No plan user may be the bot of an Atlantis App."
   }
 
   assert {
@@ -659,6 +795,11 @@ run "atlantis_env_files_per_server" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
@@ -701,6 +842,13 @@ run "atlantis_vm_paths_match" {
 
   assert {
     condition = alltrue([
+      strcontains(local.atlantis_padc_tofu, "/usr/bin/python3 -I /usr/local/lib/padc/plan_guard.py"),
+    ])
+    error_message = "padc-tofu must run the plan guard installed on the VM, isolated with -I, not one from the checkout."
+  }
+
+  assert {
+    condition = alltrue([
       strcontains(local.atlantis_cloud_init, local.atlantis_vm_paths.atlantis_env),
       strcontains(local.atlantis_cloud_init, local.atlantis_vm_paths.traefik_env),
       strcontains(local.atlantis_cloud_init, "/usr/local/bin/tofu"),
@@ -713,6 +861,7 @@ run "atlantis_vm_paths_match" {
       for line in [
         "sudo install -m 0755 -o root -g root /home/debian/padc-upload/atlantis-authz /usr/local/bin/atlantis-authz",
         "sudo install -m 0755 -o root -g root /home/debian/padc-upload/padc-tofu /usr/local/bin/padc-tofu",
+        "sudo install -D -m 0644 -o root -g root /home/debian/padc-upload/plan-guard /usr/local/lib/padc/plan_guard.py",
         "sudo install -m 0755 -o root -g root /home/debian/padc-upload/padc-run /usr/local/bin/padc-run",
         "sudo install -m 0600 -o atlantis -g atlantis /home/debian/padc-upload/github-app.pem /etc/atlantis/github-app.pem",
         "sudo install -m 0600 -o atlantis -g atlantis /home/debian/padc-upload/atlantis.env /etc/atlantis/atlantis.env",
@@ -730,7 +879,7 @@ run "atlantis_vm_paths_match" {
   }
 
   assert {
-    condition     = length([for l in local.atlantis_install_commands : l if startswith(l, "sudo install ")]) == 12
+    condition     = length([for l in local.atlantis_install_commands : l if startswith(l, "sudo install ")]) == 13
     error_message = "No install line may be added or dropped without a test."
   }
 
@@ -960,6 +1109,11 @@ run "atlantis_env_cleans_upload_dir" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
@@ -1074,16 +1228,21 @@ run "atlantis_upload_dirs_private" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
-    condition     = toset(keys(local.atlantis_upload_dirs)) == toset(["nonprod", "prod", "nonprod/dev", "nonprod/stage", "prod/prod"])
+    condition     = toset(keys(local.atlantis_upload_dirs)) == toset(["nonprod", "prod", "nonprod/dev", "nonprod/stage", "prod/prod", "nonprod/mesh", "prod/mesh"])
     error_message = "Each server and each environment must have its own upload dir."
   }
 
   assert {
-    condition     = length(distinct([for k, v in local.atlantis_upload_dirs : v if strcontains(k, "/")])) == 3
-    error_message = "The upload dirs of the environments must differ from each other."
+    condition     = length(distinct([for k, v in local.atlantis_upload_dirs : v if strcontains(k, "/")])) == 5
+    error_message = "The upload dirs of the environments and of the mesh keys must differ from each other."
   }
 
   assert {
@@ -1137,4 +1296,264 @@ run "atlantis_secrets_only_for_atlantis" {
     ])
     error_message = "The padc setup and the env install must not touch the files of atlantis."
   }
+}
+
+run "atlantis_only_listed_servers" {
+  command = plan
+  variables {
+    atlantis_enabled = true
+    atlantis_servers = ["nonprod"]
+    github_apps      = { nonprod = { app_id = 1, installation_id = 2 } }
+  }
+  assert {
+    condition = alltrue([
+      toset(keys(ovh_cloud_instance.atlantis)) == toset(["nonprod"]),
+      toset(keys(ovh_me_api_oauth2_client.atlantis_dns)) == toset(["nonprod"]),
+      toset(keys(ovh_domain_zone_record.atlantis)) == toset(["nonprod"]),
+    ])
+    error_message = "Only the servers in atlantis_servers may be built."
+  }
+}
+
+run "atlantis_env_pairs_known_envs" {
+  command = plan
+  variables {
+    atlantis_enabled = true
+    atlantis_servers = ["nonprod"]
+    github_apps      = { nonprod = { app_id = 1, installation_id = 2 } }
+    environments     = { dev = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true } }
+  }
+  assert {
+    condition     = toset(keys(terraform_data.atlantis_env)) == toset(["nonprod/dev"])
+    error_message = "Atlantis may upload the secrets of an environment only when the hub knows that environment."
+  }
+}
+
+run "atlantis_rejects_unknown_server" {
+  command = plan
+  variables { atlantis_servers = ["stage"] }
+  expect_failures = [var.atlantis_servers]
+}
+
+run "atlantis_rejects_wide_cidr" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["10.0.0.0/8"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
+}
+
+run "atlantis_rejects_slash_19" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["140.82.0.0/19"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
+}
+
+run "atlantis_accepts_slash_20" {
+  command = plan
+
+  variables {
+    atlantis_enabled  = true
+    github_hook_cidrs = ["140.82.112.0/20", "192.30.252.0/22"]
+  }
+
+  assert {
+    condition     = length(ovh_cloud_instance.atlantis) == 2
+    error_message = "A /20 range from gh api meta must pass."
+  }
+}
+
+run "atlantis_vm_follows_cloud_init" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["nonprod", "prod"] : terraform_data.atlantis_cloud_init[k].input == sha256(base64decode(ovh_cloud_instance.atlantis[k].user_data))
+    ])
+    error_message = "The replace trigger of each VM must hold the hash of its cloud-init."
+  }
+}
+
+run "atlantis_proxy_hardened" {
+  command = plan
+  assert {
+    condition = alltrue([
+      for k in keys(local.atlantis_servers) : alltrue([
+        yamldecode(local.atlantis_traefik_static[k]).global.checkNewVersion == false,
+        yamldecode(local.atlantis_traefik_static[k]).global.sendAnonymousUsage == false,
+        one(values(yamldecode(local.atlantis_traefik_routes[k]).http.routers)).tls.certResolver == "le",
+        contains(keys(yamldecode(local.atlantis_traefik_static[k]).certificatesResolvers), "le"),
+      ])
+    ])
+    error_message = "Traefik must not phone home, and the webhook router must use the resolver le."
+  }
+  assert {
+    condition = alltrue([
+      for f in yamldecode(local.atlantis_cloud_init).write_files :
+      strcontains(f.content, "ProtectSystem=full\n") && strcontains(f.content, "PrivateTmp=true\n")
+      if f.path == "/etc/systemd/system/traefik.service"
+    ])
+    error_message = "The Traefik unit must set ProtectSystem=full and PrivateTmp=true."
+  }
+  assert {
+    condition     = length([for f in yamldecode(local.atlantis_cloud_init).write_files : f if f.path == "/etc/systemd/system/traefik.service"]) == 1
+    error_message = "The cloud-init must write exactly one Traefik unit."
+  }
+}
+
+run "atlantis_files_checks_services" {
+  command = plan
+  variables { atlantis_enabled = true }
+  assert {
+    condition     = alltrue([for k in ["nonprod", "prod"] : local.atlantis_files_commands[k][length(local.atlantis_files_commands[k]) - 1] == "sleep 5 && sudo systemctl is-active traefik atlantis"])
+    error_message = "The provisioner must fail when traefik or atlantis does not run after the restart."
+  }
+}
+
+run "atlantis_ui_acl" {
+  command = plan
+  variables { atlantis_enabled = true }
+
+  assert {
+    condition = alltrue([
+      jsonencode(jsondecode(local.policy).tagOwners["tag:atlantis-nonprod"]) == "[]",
+      jsonencode(jsondecode(local.policy).tagOwners["tag:atlantis-prod"]) == "[]",
+    ])
+    error_message = "tagOwners must define an ownerless tag for each Atlantis server."
+  }
+
+  assert {
+    condition = alltrue([
+      length([for acl in jsondecode(local.policy).acls : acl if contains(acl.dst, "tag:atlantis-nonprod:4141")]) == 1,
+      length([for acl in jsondecode(local.policy).acls : acl if length(regexall("tag:atlantis-", jsonencode(acl.dst))) > 0]) == 1,
+    ])
+    error_message = "Exactly one ACL rule may name the Atlantis tags."
+  }
+
+  assert {
+    condition = alltrue([
+      for acl in jsondecode(local.policy).acls : (
+        length(regexall("tag:atlantis-", jsonencode(acl.dst))) == 0 || (
+          jsonencode(acl.src) == jsonencode(["group:operators"]) &&
+          acl.proto == "tcp" &&
+          jsonencode(acl.dst) == jsonencode(["tag:atlantis-nonprod:4141", "tag:atlantis-prod:4141"])
+        )
+      )
+    ])
+    error_message = "The Atlantis rule must run from group:operators over tcp to port 4141 of both tags."
+  }
+
+  assert {
+    condition     = alltrue([for acl in jsondecode(local.policy).acls : length(regexall("tag:atlantis-", jsonencode(acl.src))) == 0])
+    error_message = "An Atlantis node must get no src rights."
+  }
+
+  assert {
+    condition     = length([for acl in jsondecode(local.policy).acls : acl if anytrue([for dst in acl.dst : endswith(dst, ":443")])]) == 1
+    error_message = "The route rule on port 443 must stay in the policy when Atlantis is on."
+  }
+}
+
+run "atlantis_ui_acl_without_routes" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+    router_auth_keys = {}
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = false }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      length(jsondecode(local.policy).acls) == 1,
+      jsonencode(jsondecode(local.policy).acls[0].dst) == jsonencode(["tag:atlantis-nonprod:4141", "tag:atlantis-prod:4141"]),
+    ])
+    error_message = "Without a routed environment the policy must still hold the Atlantis rule."
+  }
+}
+
+run "atlantis_mesh_join" {
+  command = plan
+  variables { atlantis_enabled = true }
+
+  assert {
+    condition     = length(terraform_data.atlantis_mesh) == 2
+    error_message = "Each Atlantis server must join the mesh."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, cmds in local.atlantis_mesh_commands : [
+        for flag in [
+          "--login-server=https://mesh.hhs.example.test",
+          "--auth-key=file:/run/ts-authkey",
+          "--hostname=atlantis-${k}",
+          "--accept-dns=false",
+          "--timeout=120s",
+        ] : length([for l in cmds : l if startswith(l, "sudo tailscale up ") && strcontains(l, flag)]) == 1
+      ]
+    ]))
+    error_message = "tailscale up must log in to the hub with the key file, the server hostname, no DNS and a timeout."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, cmds in local.atlantis_mesh_commands : [
+        for l in cmds : !strcontains(l, "--advertise-routes") && !strcontains(l, "--accept-routes") && !strcontains(l, "mock")
+      ]
+    ]))
+    error_message = "The Atlantis node must not route, and no command may hold the key."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, cmds in local.atlantis_mesh_commands : alltrue([
+        cmds[0] == "set -eu",
+        cmds[1] == "trap 'sudo rm -f /run/ts-authkey; sudo rm -rf /home/debian/padc-upload-mesh-${k}' EXIT",
+        cmds[2] == "sudo cloud-init status --wait",
+        cmds[3] == "if sudo tailscale status >/dev/null 2>&1; then exit 0; fi",
+      ])
+    ])
+    error_message = "The join must set the trap, wait for cloud-init and skip a VM that is logged in, before it reads the key."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, cmds in local.atlantis_mesh_commands :
+      cmds[4] == "sudo sh -c 'umask 077; sed -n \"s/^ATLANTIS_${upper(k)}_MESH_AUTH_KEY=//p\" /home/debian/padc-upload-mesh-${k}/mesh.key > /run/ts-authkey'" &&
+      cmds[5] == "sudo test -s /run/ts-authkey" &&
+      startswith(cmds[6], "sudo tailscale up ") &&
+      length(cmds) == 7
+    ])
+    error_message = "The join must copy the key of its own server to a root-only file, check it, then run tailscale up."
+  }
+
+  assert {
+    condition     = !strcontains(local.atlantis_cloud_init, "MESH_AUTH_KEY") && !strcontains(local.atlantis_cloud_init, "ts-authkey") && !strcontains(local.atlantis_cloud_init, "mock")
+    error_message = "The mesh key must never be in user_data."
+  }
+}
+
+run "atlantis_mesh_needs_key" {
+  command = plan
+
+  variables {
+    atlantis_enabled     = true
+    atlantis_secrets_dir = "/nonexistent"
+  }
+
+  expect_failures = [terraform_data.atlantis_mesh]
 }

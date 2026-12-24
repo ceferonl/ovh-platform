@@ -1,0 +1,522 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #168: OpenMetadata and DataHub next to each other on the hhs-hr chain, with SSO through a local Zitadel.
+# A separate Compose project: it never touches the shared SRDP stack or the Beelink stack.
+# Start it through `just spike-catalog-run <openmetadata|datahub>`, which passes
+# ~/.config/srdp-hhs/catalog-spike.secrets as env file. One run starts one catalog profile.
+# The spike builds no runtime image, so the dhi.io rule does not apply.
+name: srdp-catalog-spike
+
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+
+# Database and index settings that the OpenMetadata server and its migration share.
+x-openmetadata-env: &openmetadata-env
+  DB_DRIVER_CLASS: org.postgresql.Driver
+  DB_SCHEME: postgresql
+  DB_PARAMS: "allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC"
+  DB_HOST: spike-db
+  DB_PORT: "5432"
+  DB_USER: postgres
+  DB_USER_PASSWORD: ${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}
+  OM_DATABASE: openmetadata
+  SEARCH_TYPE: elasticsearch
+  ELASTICSEARCH_HOST: openmetadata-search
+  ELASTICSEARCH_PORT: "9200"
+  ELASTICSEARCH_SCHEME: http
+  PIPELINE_SERVICE_CLIENT_ENABLED: "false"
+  FERNET_KEY: ${CATALOG_SPIKE_OM_FERNET_KEY:?run just spike-catalog-run}
+  OPENMETADATA_HEAP_OPTS: "-Xmx1G -Xms1G"
+  # OpenMetadata creates an SSO user at the first login. The local part of the e-mail address is the principal.
+  AUTHENTICATION_ENABLE_SELF_SIGNUP: "true"
+  AUTHORIZER_PRINCIPAL_DOMAIN: catalog-spike.invalid
+  AUTHORIZER_ADMIN_PRINCIPALS: "[catalog-admin]"
+  AUTHENTICATION_PROVIDER: custom-oidc
+  CUSTOM_OIDC_AUTHENTICATION_PROVIDER_NAME: zitadel
+  AUTHENTICATION_AUTHORITY: http://zitadel:8080
+  AUTHENTICATION_PUBLIC_KEYS: "[http://zitadel:8080/oauth/v2/keys,http://openmetadata:8585/api/v1/system/config/jwks]"
+  AUTHENTICATION_CLIENT_TYPE: confidential
+  AUTHENTICATION_CLIENT_ID: ${CATALOG_SPIKE_OIDC_CLIENT_ID:-unset}
+  AUTHENTICATION_CALLBACK_URL: http://openmetadata:8585/callback
+  OIDC_TYPE: custom
+  OIDC_CLIENT_ID: ${CATALOG_SPIKE_OIDC_CLIENT_ID:-unset}
+  OIDC_CLIENT_SECRET: ${CATALOG_SPIKE_OIDC_CLIENT_SECRET:-unset}
+  OIDC_DISCOVERY_URI: http://zitadel:8080/.well-known/openid-configuration
+  # The Zitadel app authenticates the client with HTTP Basic.
+  OIDC_CLIENT_AUTH_METHOD: client_secret_basic
+  OIDC_SCOPE: "openid email profile urn:zitadel:iam:org:project:roles"
+  OIDC_CALLBACK: http://openmetadata:8585/callback
+  OIDC_SERVER_URL: http://openmetadata:8585
+
+# Settings that the DataHub system update and the GMS share.
+x-datahub-env: &datahub-env
+  DATAHUB_BASE_PATH: /
+  DATAHUB_GMS_BASE_PATH: /
+  DATAHUB_GMS_HOST: datahub-gms
+  DATAHUB_GMS_PORT: "8080"
+  DATAHUB_SYSTEM_CLIENT_SECRET: ${CATALOG_SPIKE_DATAHUB_SYSTEM_SECRET:?run just spike-catalog-run}
+  DATAHUB_TOKEN_SERVICE_SALT: ${CATALOG_SPIKE_DATAHUB_TOKEN_SALT:?run just spike-catalog-run}
+  DATAHUB_TOKEN_SERVICE_SIGNING_KEY: ${CATALOG_SPIKE_DATAHUB_SIGNING_KEY:?run just spike-catalog-run}
+  EBEAN_DATASOURCE_DRIVER: com.mysql.jdbc.Driver
+  EBEAN_DATASOURCE_HOST: datahub-mysql:3306
+  EBEAN_DATASOURCE_PASSWORD: ${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}
+  EBEAN_DATASOURCE_URL: jdbc:mysql://datahub-mysql:3306/datahub?verifyServerCertificate=false&useSSL=true&useUnicode=yes&characterEncoding=UTF-8&rewriteBatchedStatements=true&enabledTLSProtocols=TLSv1.2
+  EBEAN_DATASOURCE_USERNAME: root
+  ELASTICSEARCH_HOST: datahub-search
+  ELASTICSEARCH_IMPLEMENTATION: opensearch
+  ELASTICSEARCH_PORT: "9200"
+  ELASTICSEARCH_PROTOCOL: http
+  ELASTICSEARCH_USE_SSL: "false"
+  ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX: "true"
+  ELASTICSEARCH_INDEX_BUILDER_SETTINGS_REINDEX: "true"
+  ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED: "true"
+  ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS: "3"
+  ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS: "3"
+  ENTITY_REGISTRY_CONFIG_PATH: /datahub/datahub-gms/resources/entity-registry.yml
+  ENTITY_VERSIONING_ENABLED: "true"
+  GRAPH_SERVICE_IMPL: elasticsearch
+  KAFKA_BOOTSTRAP_SERVER: datahub-kafka:29092
+  KAFKA_SCHEMAREGISTRY_URL: http://datahub-gms:8080/schema-registry/api/
+  LOG_AGGREGATOR_ENDPOINT: ""
+  SCHEMA_REGISTRY_TYPE: INTERNAL
+  VIEW_AUTHORIZATION_ENABLED: "false"
+  ZDU_STAGE_10: "true"
+  ZDU_STAGE_20: "true"
+
+# Settings of the Dagster code of hhs-hr and of the one-off steps that run in the same environment.
+x-dagster-env: &dagster-env
+  UV_PROJECT_ENVIRONMENT: /cache/venv
+  UV_CACHE_DIR: /cache/uv
+  UV_LINK_MODE: copy
+  HOME: /cache
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONPATH: /repo/src:/repo/projects/hhs-hr/src:/spike
+  DAGSTER_HOME: /dagster-home
+  HR_SOURCE_DSN: postgresql://postgres:${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}@spike-db:5432/hr
+  ODS_PG_HOST: spike-db
+  ODS_PG_DB: ods
+  ODS_PG_USER: postgres
+  ODS_PG_PASSWORD: ${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}
+  DUCKLAKE_PG_HOST: spike-db
+  DUCKLAKE_PG_USER: postgres
+  DUCKLAKE_PG_PASSWORD: ${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}
+  DUCKLAKE_PG_DB: ducklake
+  DUCKLAKE_DATA_PATH: /data/ducklake
+  # The spike has no Marquez: the lineage sensor logs connection errors.
+  MARQUEZ_URL: http://marquez.invalid
+  OPENMETADATA_URL: http://openmetadata:8585
+  CATALOG_SPIKE_CATALOG: ${CATALOG_SPIKE_CATALOG:-unset}
+  CATALOG_SPIKE_OM_BOT_TOKEN: ${CATALOG_SPIKE_OM_BOT_TOKEN:-unset}
+  CATALOG_SPIKE_DATAHUB_TOKEN: ${CATALOG_SPIKE_DATAHUB_TOKEN:-unset}
+
+services:
+  spike-db:
+    <<: *hardened
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      POSTGRES_PASSWORD: ${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}
+    command: ["postgres", "-c", "max_connections=200"]
+    volumes:
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro,z
+    networks: [spike]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 30
+
+  zitadel:
+    <<: *hardened
+    image: ghcr.io/zitadel/zitadel:v4.11.1@sha256:a9f1ed98e0ab7f98cadecab90a47226b735ffad3ed0f318abd7817839518fb1a
+    # Root inside the rootless Podman namespace, so Zitadel can write the PATs to the named volume.
+    user: "0:0"
+    command: start-from-init --masterkeyFromEnv
+    environment:
+      ZITADEL_MASTERKEY: ${CATALOG_SPIKE_ZITADEL_MASTERKEY:?run just spike-catalog-run}
+      ZITADEL_EXTERNALDOMAIN: zitadel
+      ZITADEL_EXTERNALPORT: 8080
+      ZITADEL_EXTERNALSECURE: false
+      ZITADEL_TLS_ENABLED: false
+      ZITADEL_DATABASE_POSTGRES_HOST: spike-db
+      ZITADEL_DATABASE_POSTGRES_PORT: 5432
+      ZITADEL_DATABASE_POSTGRES_DATABASE: zitadel
+      ZITADEL_DATABASE_POSTGRES_USER_USERNAME: postgres
+      ZITADEL_DATABASE_POSTGRES_USER_PASSWORD: ${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}
+      ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE: disable
+      ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME: postgres
+      ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD: ${CATALOG_SPIKE_PG_PASSWORD}
+      ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE: disable
+      ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER: false
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: ${CATALOG_SPIKE_ZITADEL_ADMIN_PASSWORD:?run just spike-catalog-run}
+      ZITADEL_FIRSTINSTANCE_PATPATH: /pat/admin.pat
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: iam-admin
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: IAM admin
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2029-01-01T00:00:00Z"
+      ZITADEL_FIRSTINSTANCE_LOGINCLIENTPATPATH: /pat/login-client.pat
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_USERNAME: login-client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_NAME: Login client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_PAT_EXPIRATIONDATE: "2029-01-01T00:00:00Z"
+      # The runner signs in without a login UI: the auth request URL points to a host that does not exist.
+      ZITADEL_OIDC_DEFAULTLOGINURLV2: http://login.invalid/login?authRequest=
+    volumes:
+      - zitadel-pat:/pat
+    networks: [spike]
+    healthcheck:
+      test: ["CMD", "/app/zitadel", "ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      spike-db:
+        condition: service_healthy
+
+  openmetadata-search:
+    <<: *hardened
+    profiles: [openmetadata]
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.3.0@sha256:4f6bdcb742e892539c6ac49b0dd3e4e182e90218546e8c6a22db378c344acb60
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms1024m -Xmx1024m"
+    volumes:
+      - openmetadata-search-data:/usr/share/elasticsearch/data
+    networks: [spike]
+    healthcheck:
+      test: "curl -s http://localhost:9200/_cluster/health?pretty | grep status | grep -qE 'green|yellow' || exit 1"
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # One-off service: it creates or updates the schema, then exits with code 0.
+  openmetadata-migrate:
+    <<: *hardened
+    profiles: [openmetadata]
+    image: docker.io/openmetadata/server:2.1.2@sha256:0a9eebfc52f076373d3e4b2fb7cc9986b638f0ee3d75a2ef532ee3eee2ced515
+    user: "65532"
+    cap_drop: [ALL]
+    entrypoint: /bin/bash
+    command: ["./bootstrap/openmetadata-ops.sh", "migrate"]
+    environment: *openmetadata-env
+    networks: [spike]
+    depends_on:
+      spike-db:
+        condition: service_healthy
+      openmetadata-search:
+        condition: service_healthy
+
+  # The server writes to /opt/openmetadata/logs, so it has no read_only.
+  openmetadata:
+    <<: *hardened
+    profiles: [openmetadata]
+    image: docker.io/openmetadata/server:2.1.2@sha256:0a9eebfc52f076373d3e4b2fb7cc9986b638f0ee3d75a2ef532ee3eee2ced515
+    user: "65532"
+    cap_drop: [ALL]
+    environment: *openmetadata-env
+    networks: [spike]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8586/healthcheck"]
+      interval: 10s
+      retries: 30
+      start_period: 30s
+    depends_on:
+      openmetadata-search:
+        condition: service_healthy
+      openmetadata-migrate:
+        condition: service_completed_successfully
+
+  # DataHub v1.10.0: the services of docker/quickstart/docker-compose.quickstart-profile.yml, without actions and AI service.
+  datahub-mysql:
+    <<: *hardened
+    profiles: [datahub]
+    image: mysql:8.2@sha256:212fe73edca5df6ff14826d5eb975c914bfb91f82a2e923f9050568f99525da1
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+      - --default-authentication-plugin=caching_sha2_password
+    environment:
+      MYSQL_DATABASE: datahub
+      MYSQL_ROOT_HOST: "%"
+      MYSQL_ROOT_PASSWORD: ${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}
+    volumes:
+      - datahub-mysql-data:/var/lib/mysql
+    networks: [spike]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root --password=$$MYSQL_ROOT_PASSWORD"]
+      timeout: 10s
+      interval: 2s
+      retries: 10
+      start_period: 20s
+
+  datahub-search:
+    <<: *hardened
+    profiles: [datahub]
+    image: opensearchproject/opensearch:3.7.0@sha256:44ba7ea58a319adf61c33ab16873f9ef5dbb30b291a832d375172f0b2d24e3c9
+    environment:
+      DISABLE_SECURITY_PLUGIN: "true"
+      ES_JAVA_OPTS: -Xms256m -Xmx512m -Dlog4j2.formatMsgNoLookups=true
+      OPENSEARCH_JAVA_OPTS: -Xms768m -Xmx1024m -Dlog4j2.formatMsgNoLookups=true
+      discovery.type: single-node
+    volumes:
+      - datahub-search-data:/usr/share/opensearch/data
+    networks: [spike]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail 'http://datahub-search:9200/_cluster/health?wait_for_status=yellow&timeout=0s'"]
+      timeout: 15s
+      interval: 5s
+      retries: 10
+      start_period: 1m
+
+  datahub-kafka:
+    <<: *hardened
+    profiles: [datahub]
+    image: confluentinc/cp-kafka:8.2.2@sha256:8e01c0305844d6c05bfb8e86479f5f363bb6a53497625395943a9da780de67ce
+    command:
+      - /bin/bash
+      - -c
+      - |
+        file_path="/var/lib/kafka/data/clusterID"
+        if [ ! -f "$$file_path" ]; then
+           /bin/kafka-storage random-uuid > $$file_path
+           kafka-storage format --ignore-formatted -t $$(cat "$$file_path") -c /etc/kafka/kafka.properties
+        fi
+        export CLUSTER_ID=$$(cat "$$file_path")
+        /etc/confluent/docker/run
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: BROKER://datahub-kafka:29092
+      KAFKA_BROKER_ID: "1"
+      KAFKA_CONFLUENT_SUPPORT_METRICS_ENABLE: "false"
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@datahub-kafka:39092
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+      KAFKA_INTER_BROKER_LISTENER_NAME: BROKER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,BROKER:PLAINTEXT
+      KAFKA_LISTENERS: BROKER://datahub-kafka:29092,CONTROLLER://datahub-kafka:39092
+      KAFKA_LOG4J_LOGGERS: org.apache.kafka.image.loader.MetadataLoader=WARN
+      KAFKA_MAX_MESSAGE_BYTES: "5242880"
+      KAFKA_MESSAGE_MAX_BYTES: "5242880"
+      KAFKA_NODE_ID: "1"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_PROCESS_ROLES: controller, broker
+      KAFKA_ZOOKEEPER_CONNECT: null
+    volumes:
+      - datahub-kafka-data:/var/lib/kafka/data
+    networks: [spike]
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server datahub-kafka:29092 >/dev/null 2>&1"]
+      timeout: 10s
+      interval: 5s
+      retries: 12
+      start_period: 1m
+
+  # One-off service: it creates the topics and the indices, then exits with code 0.
+  datahub-upgrade:
+    <<: *hardened
+    profiles: [datahub]
+    image: acryldata/datahub-upgrade:v1.10.0@sha256:e3e0942868e0dcf94f9b38b2dccddfb696fa32e6ff81edabf2c5687e69752d52
+    command: ["-u", "SystemUpdate"]
+    environment:
+      <<: *datahub-env
+      BACKFILL_BROWSE_PATHS_V2: "true"
+      CREATE_USER: "false"
+      DATAHUB_PRECREATE_TOPICS: "true"
+      DATAHUB_SQL_SETUP_ENABLED: "true"
+      ELASTICSEARCH_BUILD_INDICES_CLONE_INDICES: "false"
+      ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS: "3"
+      PARTITIONS: "3"
+      REPROCESS_DEFAULT_BROWSE_PATHS_V2: "false"
+      SCHEMA_REGISTRY_SYSTEM_UPDATE: "true"
+      SPRING_KAFKA_PROPERTIES_AUTO_REGISTER_SCHEMAS: "true"
+      SPRING_KAFKA_PROPERTIES_USE_LATEST_VERSION: "true"
+      USE_CONFLUENT_SCHEMA_REGISTRY: "false"
+    networks: [spike]
+    depends_on:
+      datahub-kafka:
+        condition: service_healthy
+      datahub-mysql:
+        condition: service_healthy
+      datahub-search:
+        condition: service_healthy
+
+  datahub-gms:
+    <<: *hardened
+    profiles: [datahub]
+    image: acryldata/datahub-gms:v1.10.0@sha256:682c9d7bdc015a78b711f1decf3268efe3181d67147e56732c46c73f8f2fc570
+    environment:
+      <<: *datahub-env
+      ALTERNATE_MCP_VALIDATION: "true"
+      CONFIG_ENTITY_REGISTRY_USE_OPTIMIZED_LOADING: "true"
+      DATAHUB_SERVER_TYPE: quickstart
+      DATAHUB_TELEMETRY_ENABLED: "false"
+      DEV_TOOLING_ENABLED: "false"
+      ELASTICSEARCH_LIMIT_RESULTS_STRICT: "true"
+      ENTITY_SERVICE_ENABLE_RETENTION: "true"
+      ES_BULK_REFRESH_POLICY: NONE
+      EXTRACT_JAR_ENABLED: "true"
+      GMS_LIFECYCLE_TIMEOUT: 65s
+      GRAPH_SERVICE_DIFF_MODE_ENABLED: "true"
+      JAVA_OPTS: -Xms1g -Xmx1g -Dhazelcast.wait.seconds.before.join=0
+      MAE_CONSUMER_ENABLED: "true"
+      MCE_CONSUMER_ENABLED: "true"
+      MCL_CONSUMER_BATCH_ENABLED: "true"
+      MCP_CONSUMER_BATCH_ENABLED: "true"
+      MCP_SERVER_ENABLED: "true"
+      METADATA_SERVICE_AUTH_ENABLED: "true"
+      PE_CONSUMER_ENABLED: "true"
+      POLICY_CACHE_REFRESH_INTERVAL_SECONDS: "120"
+      SERVER_SHUTDOWN_MODE: immediate
+      STRICT_URN_VALIDATION_ENABLED: "true"
+      UI_INGESTION_ENABLED: "true"
+    networks: [spike]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail http://datahub-gms:8080/health"]
+      timeout: 5s
+      interval: 5s
+      retries: 30
+      start_period: 1m30s
+    depends_on:
+      datahub-upgrade:
+        condition: service_completed_successfully
+
+  datahub-frontend:
+    <<: *hardened
+    profiles: [datahub]
+    image: acryldata/datahub-frontend-react:v1.10.0@sha256:591c7e89d5b538075787bbfb4168c1342adc3be3d19cd2d43662313f601e0b40
+    # Root inside the rootless Podman namespace, so the frontend can read user.props, which the recipe writes with mode 600.
+    user: "0:0"
+    environment:
+      DATAHUB_APP_VERSION: v1.10.0
+      DATAHUB_BASE_PATH: /
+      DATAHUB_GMS_BASE_PATH: /
+      DATAHUB_GMS_HOST: datahub-gms
+      DATAHUB_GMS_PORT: "8080"
+      DATAHUB_PLAY_MEM_BUFFER_SIZE: 10MB
+      DATAHUB_SECRET: ${CATALOG_SPIKE_DATAHUB_SECRET:?run just spike-catalog-run}
+      DATAHUB_SYSTEM_CLIENT_SECRET: ${CATALOG_SPIKE_DATAHUB_SYSTEM_SECRET:?run just spike-catalog-run}
+      DATAHUB_TRACKING_TOPIC: DataHubUsageEvent_v1
+      ELASTIC_CLIENT_HOST: datahub-search
+      ELASTIC_CLIENT_PORT: "9200"
+      JAVA_OPTS: >-
+        -Xms512m -Xmx512m -Dhttp.port=9002 -Dconfig.file=datahub-frontend/conf/application.conf
+        -Djava.security.auth.login.config=datahub-frontend/conf/jaas.conf
+        -Dlogback.configurationFile=datahub-frontend/conf/logback.xml -Dlogback.debug=false -Dpidfile.path=/dev/null
+      KAFKA_BOOTSTRAP_SERVER: datahub-kafka:29092
+      LOG_AGGREGATOR_ENDPOINT: ""
+      PLAY_HTTP_CONTEXT: /
+      METADATA_SERVICE_AUTH_ENABLED: "true"
+      AUTH_OIDC_ENABLED: "true"
+      AUTH_OIDC_CLIENT_ID: ${CATALOG_SPIKE_OIDC_CLIENT_ID:-unset}
+      AUTH_OIDC_CLIENT_SECRET: ${CATALOG_SPIKE_OIDC_CLIENT_SECRET:-unset}
+      AUTH_OIDC_DISCOVERY_URI: http://zitadel:8080/.well-known/openid-configuration
+      AUTH_OIDC_BASE_URL: http://datahub-frontend:9002
+      AUTH_OIDC_SCOPE: "openid profile email urn:zitadel:iam:org:project:roles"
+      AUTH_OIDC_JIT_PROVISIONING_ENABLED: "true"
+      # The user name is the local part of the e-mail address, as in OpenMetadata.
+      AUTH_OIDC_USER_NAME_CLAIM: email
+      AUTH_OIDC_USER_NAME_CLAIM_REGEX: "([^@]+)"
+      # DataHub reads groups from a list claim. Zitadel sends its project roles as a map in this claim.
+      AUTH_OIDC_EXTRACT_GROUPS_ENABLED: "true"
+      AUTH_OIDC_GROUPS_CLAIM: "urn:zitadel:iam:org:project:roles"
+    volumes:
+      - ../../.data/catalog-spike/run/user.props:/datahub-frontend/conf/user.props:ro,z
+    networks: [spike]
+    # The image has no healthcheck, so `up --wait` would return before the frontend listens.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail -o /dev/null http://localhost:9002/admin"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    depends_on:
+      datahub-gms:
+        condition: service_healthy
+
+  # The Dagster code of hhs-hr with the DataHub plugin. `docker compose run --rm dagster -m <module>` runs a one-off step.
+  dagster:
+    # Own profile: the recipe starts it after seed init, when the tokens exist.
+    profiles: [dagster]
+    # The repo is mounted read-only without a new SELinux label.
+    security_opt: ["no-new-privileges:true", "label=disable"]
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    working_dir: /repo
+    environment: *dagster-env
+    volumes:
+      - ../../src:/repo/src:ro
+      - ../../projects:/repo/projects:ro
+      - ../../pyproject.toml:/repo/pyproject.toml:ro
+      - ../../uv.lock:/repo/uv.lock:ro
+      - ../../README.md:/repo/README.md:ro
+      - .:/spike:ro
+      - ../../.data/catalog-spike/out:/out
+      - dagster-cache:/cache
+      - dagster-home:/dagster-home
+      - ducklake-data:/data/ducklake
+    networks: [spike]
+    # The DataHub plugin lags the server release: v1.9.0.7 is the latest on PyPI, the server is v1.10.0.
+    # Only the datahub run installs it, so the openmetadata run keeps the versions of uv.lock.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra openlineage --extra infra
+        && if [ "$$CATALOG_SPIKE_CATALOG" = datahub ]; then uv pip install -q --python /cache/venv/bin/python acryl-datahub-dagster-plugin==1.9.0.7; fi
+        && exec /cache/venv/bin/python "$$@"
+      - dagster
+    command: ["-m", "dagster", "dev", "-h", "0.0.0.0", "-p", "3000", "-m", "catalog_defs"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/server_info', timeout=5)"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
+      start_period: 60s
+    depends_on:
+      spike-db:
+        condition: service_healthy
+
+  runner:
+    <<: *hardened
+    # The contracts are mounted read-only without a new SELinux label.
+    security_opt: ["no-new-privileges:true", "label=disable"]
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: [run]
+    working_dir: /spike
+    networks: [spike]
+    volumes:
+      - .:/spike:ro,z
+      - zitadel-pat:/zitadel-pat:ro
+      - ../../projects/hhs-hr/contracts:/contracts:ro
+      - ../../.data/catalog-spike/out:/out
+      - uv-cache:/root/.cache/uv
+    environment:
+      CATALOG_SPIKE_STEWARD_USER: ${CATALOG_SPIKE_STEWARD_USER:?run just spike-catalog-run}
+      CATALOG_SPIKE_STEWARD_PASSWORD: ${CATALOG_SPIKE_STEWARD_PASSWORD:?run just spike-catalog-run}
+      CATALOG_SPIKE_READER_USER: ${CATALOG_SPIKE_READER_USER:?run just spike-catalog-run}
+      CATALOG_SPIKE_READER_PASSWORD: ${CATALOG_SPIKE_READER_PASSWORD:?run just spike-catalog-run}
+      CATALOG_SPIKE_ADMIN_USER: ${CATALOG_SPIKE_ADMIN_USER:?run just spike-catalog-run}
+      CATALOG_SPIKE_ADMIN_PASSWORD: ${CATALOG_SPIKE_ADMIN_PASSWORD:?run just spike-catalog-run}
+      CATALOG_SPIKE_DATAHUB_ROOT_USER: ${CATALOG_SPIKE_DATAHUB_ROOT_USER:?run just spike-catalog-run}
+      CATALOG_SPIKE_DATAHUB_ROOT_PASSWORD: ${CATALOG_SPIKE_DATAHUB_ROOT_PASSWORD:?run just spike-catalog-run}
+      CATALOG_SPIKE_OM_BOT_TOKEN: ${CATALOG_SPIKE_OM_BOT_TOKEN:-unset}
+      CATALOG_SPIKE_DATAHUB_TOKEN: ${CATALOG_SPIKE_DATAHUB_TOKEN:-unset}
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=httpx==0.28.1
+      - --with=pydantic==2.*
+      - --with=dagster-graphql==1.13.20
+      - python
+      - spike.py
+
+networks:
+  spike:
+
+volumes:
+  zitadel-pat:
+  dagster-cache:
+  dagster-home:
+  ducklake-data:
+  uv-cache:
+  openmetadata-search-data:
+  datahub-mysql-data:
+  datahub-search-data:
+  datahub-kafka-data:

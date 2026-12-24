@@ -11,20 +11,27 @@ The mesh gives operators access to the private addresses of each environment, on
 
 ## Status
 
-The offline tests cover the OpenTofu code and the recipes.
-The operator CLI commands on this page have not been run yet.
-The live run in dev is still open.
-Until that run, these items are not proven on OVHcloud.
+The live run in dev on 2026-12-23 was a fresh install of the Headscale VM and the dev router.
+It used OpenTofu 1.13.13, Headscale 0.29.9 and Tailscale 1.106.6 on the router.
+The run proved these items.
 
-- TLS-ALPN-01 certificate issuance by Headscale, and the order of the A-record and the first handshake.
-- The lookups of the image "Debian 12" and the flavor `d2-2`.
-- The `private_ip` of the router, read from `current_state`.
-- The nftables firewall on each VM, and the refusal of other ports on IPv4 and IPv6.
-- Route approval through `autoApprovers`, or by hand with `headscale nodes approve-routes`.
+- Headscale gets its certificate through TLS-ALPN-01 at the first start.
+- The router joins with the tag `tag:router-dev`, and `autoApprovers` approves its routes.
+- `kubectl get nodes -o wide` works through the mesh with break-glass off.
+- The mesh refuses port 22 on the router and port 10250 on a node.
+- The nftables firewall of the Headscale VM refuses every other port on IPv4.
+
+These items are still open.
+
+- The refusal of other ports on IPv6.
 - Name resolution of the extra records on operator clients.
-- The SOCKS5 behaviour of `just padc-mesh-probe`, and the resolution of the API host through SOCKS.
 - The in-place update of `ovh_okms_secret` with a new router key.
-- A `kubectl` call through the mesh with break-glass off.
+
+On 2026-12-24 the dev router got a new VM on another hypervisor.
+After that, 2 series of 100 calls of `/version` through the mesh gave 0 time-outs (#323).
+
+With the router, dev uses all 3 instances of its quota in `RBX-A`.
+The autoscaler cannot add a node, and an upgrade with an extra node does not fit.
 
 The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
 
@@ -57,13 +64,24 @@ A restart or a package upgrade of nftables does not delete the tables of `tailsc
 
 ## Change the operator IP or the GitHub hook ranges
 
-The cloud-init of a VM does not change after the first boot.
-A new `operator_ssh_cidr` or `github_hook_cidrs` needs these steps, in this order.
+The cloud-init of an Atlantis VM holds `operator_ssh_cidr` and `github_hook_cidrs`.
+A change of either value replaces the Atlantis VM on the next apply.
+The new VM accepts SSH only from the new operator IP.
+The cloud-init of the Headscale VM does not change after the first boot.
+Do these steps in this order.
 
-1. Run `tofu apply` from the old IP.
+1. From the old IP, plan and apply the hub without the cloud-init hash of the Atlantis VM.
+   Run `just padc-hub-plan -exclude=ovh_iam_policy.dns -exclude=terraform_data.atlantis_cloud_init`, and then `just padc-hub-apply`.
+   The exclude also skips the Atlantis VM and its provisioners, because they depend on the hash.
    `terraform_data.headscale_files` loads the new rule on the Headscale VM.
-2. For each Atlantis VM, run `tofu apply -replace='ovh_cloud_instance.atlantis["<key>"]'`.
-3. If SSH already times out, use the rescue mode of OVHcloud.
+2. From the new IP, run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and then `just padc-hub-apply`.
+   This replaces the Atlantis VM and provisions it.
+3. Set `TF_VAR_atlantis_cidr` in `ovhcloud-dev.secrets` again.
+   Take the new address from `tofu output -json atlantis_public_ips` in `hub/`.
+   The section "Pad C: accounts per environment" in `docs/06-deployment.md` describes the key.
+4. Apply the dev allow-list with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
+   Then run the hub again, so that the VM gets the new `ovhcloud-dev.secrets`.
+5. If SSH already times out, use the rescue mode of OVHcloud.
    Reboot the instance in rescue mode in the OVHcloud Control Panel.
    Log in with the rescue credentials.
    Mount the system disk of the instance.
@@ -118,6 +136,32 @@ The public Traefik answers 404 on this host.
 The route is not live yet, because no leaf lists the folder `apps/ops/`.
 See [Pad C: private Traefik for operator routes](06-deployment.md#pad-c-private-traefik-for-operator-routes) for the rollout.
 
+## Reach the Atlantis UI
+
+The Atlantis VM of each server joins the mesh as `atlantis-<server>`, with the tag `tag:atlantis-<server>`.
+The ACL lets `group:operators` reach this tag on port 4141 only.
+The firewall of the VM opens port 4141 on `tailscale0` only.
+
+1. Join the mesh, as in the section "Join the mesh".
+2. Run `tailscale set --accept-dns`.
+   The name `atlantis-<server>.nodes.mesh.internal` then resolves.
+3. Open `http://atlantis-<server>.nodes.mesh.internal:4141`.
+4. To test the access, add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+5. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+   The plan replaces only `terraform_data.headscale_files`, which holds the policy.
+6. Run `just padc-hub-apply`.
+7. Run `just padc-atlantis-probe <server>`.
+8. Remove `probe` from `TF_VAR_operators`.
+9. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, check the plan, and run `just padc-hub-apply`.
+
+The probe runs six checks.
+
+- `GET /` and `GET /events` on the public name answer 404.
+- `POST /events` without a signature answers HTTP 400 from Atlantis.
+- Ports 4141 and 443 of the VM give no connection from outside the mesh.
+- `atlantis-<server>:4141` through the mesh answers HTTP 200 with the Atlantis page.
+- `atlantis-<server>:22` through the mesh is blocked.
+
 ## Remove an operator
 
 1. List the nodes of the operator.
@@ -153,12 +197,42 @@ The policy has empty owner lists in `tagOwners`, so no user can tag a node as a 
    This writes the key to the OKMS of the environment.
 7. Apply `pad-c/envs/<env>` again.
    The environment reads the new key from its OKMS and passes it to the router.
+   Check that the plan shows `ovh_cloud_instance.this will be replaced due to changes in replace_triggered_by`.
 8. Delete the old node of the router.
    Run `headscale nodes list`, find the old `router-<env>` node, and run `headscale nodes delete --identifier <node-id>`.
 
-A new key changes the `user_data` of the router, so OpenTofu replaces the router VM.
+A new key changes the `user_data` of the router.
+The provider `ovh/ovh` 2.27.0 updates `user_data` in place, and OVHcloud then keeps the old VM with its old configuration (#326).
+The module `mesh-router` therefore replaces the VM through `replace_triggered_by` on `terraform_data.cloud_init`, which holds a hash of the cloud-init.
+The new VM runs cloud-init again and joins with the new key as a new node.
 The old node stays in Headscale until step 8.
-The VM can also be replaced when the API address changes, because the address is part of the routes in its `user_data`.
+A new API address also replaces the router VM, because the address is part of the routes in its `user_data`.
+
+## Make a new Atlantis mesh key
+
+The Atlantis VM of each server joins with a reusable pre-auth key that has the tag `tag:atlantis-<server>`.
+The key is valid for 2160 hours.
+A new VM logs in again with the same key while it is valid.
+
+A new key does not replace the Atlantis VM.
+The key is not in the `user_data` of the VM and not in the triggers of `terraform_data.atlantis_mesh`.
+A hub plan after a new key shows no change for Atlantis.
+A VM that is logged in stays logged in.
+The new key is used at the next replace of the VM.
+
+1. Run `just padc-atlantis-mesh-key <server>`.
+2. Check the plan that the recipe shows.
+3. Run `just padc-hub-apply` only for other changes in the plan.
+
+The recipe makes the key over SSH.
+It writes the key to `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key`, in the line `ATLANTIS_<SERVER>_MESH_AUTH_KEY`.
+It then runs `just padc-hub-plan` and stops.
+To replace the VM, follow the steps in [docs/06-deployment.md](06-deployment.md).
+
+The recipe needs a running Headscale VM, because it reads `mesh_public_ip` and connects over SSH.
+On a running hub, make the key before the hub apply that turns the mesh join on.
+On a fresh hub, apply with `TF_VAR_atlantis_enabled=false`, make the key, and then turn Atlantis on.
+This order for a fresh hub was not tested live.
 
 ## Recover a router that did not join
 
@@ -169,6 +243,54 @@ Replace it with the environment recipes.
 2. Replace the router.
    Run `just _padc-tofu <env> APPLY apply -input=false -replace='module.mesh_router[0].ovh_cloud_instance.this'`.
 3. Delete the stale node with `headscale nodes delete`, as in the section above.
+
+A create can fail with `No valid host was found`.
+OVHcloud then has no capacity for the flavor in the region.
+Apply again later.
+The apply replaces the instance in `ERROR` state.
+
+A create can also end with `Provider produced inconsistent result after apply`, while the instance is `READY`.
+OpenTofu then marks the router as tainted.
+
+1. Check that the router is online with `headscale nodes list`.
+2. Run `just _padc-tofu <env> APPLY untaint 'module.mesh_router[0].ovh_cloud_instance.this'`.
+
+After that, each plan shows an in-place update of the router for `auto_assign_public_ip`.
+The provider does not store that value in the state.
+
+## Connections through the mesh time out
+
+On 2026-12-23 about one in five new connections through the mesh to the dev API timed out after 5 seconds (#323).
+The cause was the hypervisor of the router VM at OVHcloud.
+The SYN packets of about 20% of the connections from that router to the public API address got no answer.
+The same router configuration on two other hypervisors gave 0 time-outs in 200 calls.
+The measurements are in issue #323.
+
+These are the symptoms.
+
+- A `kubectl` call through the mesh hangs.
+- The log of `tailscaled` on the client shows `socks5: client connection failed: context deadline exceeded`.
+- `just padc-mesh-probe <env>` fails at step 2 or at the control dial.
+
+Do these steps.
+
+1. Measure the failure rate through the SOCKS5 port of your `tailscaled`.
+   Run `for i in $(seq 1 50); do curl -sk --max-time 10 --socks5-hostname localhost:<port> -o /dev/null https://<api-host>/version || echo fail; done`.
+   One failure or more means that the path is not healthy.
+2. Read the hypervisor of the router.
+   Run `just _padc-tofu <env> APPLY state show 'module.mesh_router[0].ovh_cloud_instance.this'` and find `host_id`.
+3. Replace the router VM and change nothing else.
+   Run `just _padc-tofu <env> APPLY apply -input=false -target=module.mesh_router -replace='module.mesh_router[0].ovh_cloud_instance.this'`.
+4. If the apply shows `Provider produced inconsistent result after apply`, check that the VM is `ACTIVE`.
+   Then run `just _padc-tofu <env> APPLY untaint 'module.mesh_router[0].ovh_cloud_instance.this'`.
+5. Read `host_id` again.
+   OVHcloud can put the new VM on the same hypervisor.
+   If `host_id` did not change, do step 3 again.
+6. Delete the old node of the router, as in [Make a new router key](#make-a-new-router-key) step 8.
+7. Do step 1 again.
+
+The new VM can get a new private IP address.
+Nothing else reads that address, because the routes of the router hold only the subnet and the API address.
 
 ## Bootstrap order for a new environment
 

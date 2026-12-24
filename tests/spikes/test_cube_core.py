@@ -1,19 +1,22 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #155: Cube Core as semantic layer on the HR tables."""
 
+import importlib
 import json
 import logging
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from decimal import Decimal
 from functools import cache
 from pathlib import Path
+from types import ModuleType
 from typing import NamedTuple, TypedDict, cast
 
 import duckdb
@@ -24,18 +27,42 @@ import psycopg2.extensions
 import pytest
 from pydantic import SecretStr
 
-from etl.gold import build_contracts, build_organisations, current_rows
+from etl.gold import current_rows
 from etl.gold_ods import ODS_TABLES
 from etl.ods import project
-from etl.platinum import build_fte_per_ou
-from etl.silver import clean_employments, clean_organisations, clean_persons
-from seed.generate import REFERENCE_DATE, SourceTables, generate
+from seed.generate import REFERENCE_DATE
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, bootstrap_databases
 from srdp.setup.catalog import setup_catalogs
 
 logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+SPIKE = REPO_ROOT / "spikes" / "cube-core"
+
+
+def _load_figures() -> ModuleType:
+    """Import the figure logic of the spike."""
+    sys.path.insert(0, str(SPIKE))
+    try:
+        return importlib.import_module("figures")
+    finally:
+        sys.path.remove(str(SPIKE))
+
+
+figures = _load_figures()
+UnitFigures = figures.UnitFigures
+SpikeTables = figures.SpikeTables
+NO_FIGURES = figures.NO_FIGURES
+FTE_QUANTUM = figures.FTE_QUANTUM
+SQL_API_PORT = figures.SQL_API_PORT
+SQL_API_DATABASE = figures.SQL_API_DATABASE
+WORKFORCE_QUERY = figures.WORKFORCE_QUERY
+TOTAL_QUERY = figures.TOTAL_QUERY
+TOTAL_KEY = figures.TOTAL_KEY
+to_fte = figures.to_fte
+compare_figures = figures.compare_figures
+cube_rows = figures.cube_rows
+build_tables = figures.build_tables
 COMPOSE_FILE = REPO_ROOT / "spikes" / "cube-core" / "compose.yml"
 SECRETS_FILE = Path.home() / ".config" / "srdp-hhs" / "cube-spike.secrets"
 DOCKER = shutil.which("docker")
@@ -44,7 +71,6 @@ DEFAULT_ROUTE = "a1"
 DEFAULT_REFERENCE_DATE = REFERENCE_DATE.isoformat()
 MASK = "***"
 FORBIDDEN_DATA_ROOT = "/tmp"  # noqa: S108
-FTE_QUANTUM = Decimal("0.0001")
 LAKE_CURRENT = "lake11"
 LAKE_PREVIOUS = "lake10"
 ODS_DATABASE = "ods"
@@ -55,16 +81,6 @@ PROBE_ERROR: dict[str, str] = {"a1": "catalog version is 1.1, but the extension 
 # A deliberately wrong reader password, not a secret.
 WRONG_READER_PASSWORD = "wrong-reader-password"  # noqa: S105
 BAD_REFERENCE_DATE = "2027-01-04' OR 1=1"
-
-
-class UnitFigures(NamedTuple):
-    """Headcount figures of one organisational unit."""
-
-    active_employees: int
-    total_fte: Decimal
-
-
-NO_FIGURES = UnitFigures(0, Decimal("0.0000"))
 
 
 def _secret_env() -> dict[str, str]:
@@ -161,72 +177,6 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
             compose("down", "-v", "--remove-orphans")
 
 
-def to_fte(value: float | Decimal) -> Decimal:
-    """Round an FTE value to four decimals.
-
-    Args:
-        value: FTE as a double from Cube or a Decimal from platinum.
-
-    Returns:
-        The value as a Decimal with four decimals.
-    """
-    return Decimal(str(value)).quantize(FTE_QUANTUM)
-
-
-def _rounded(figures: UnitFigures) -> UnitFigures:
-    return UnitFigures(figures.active_employees, to_fte(figures.total_fte))
-
-
-def compare_figures(platinum: Mapping[str, UnitFigures], cube: Mapping[str, UnitFigures]) -> list[str]:
-    """Compare Cube figures with platinum figures, exactly.
-
-    A unit missing at Cube is correct only when platinum has no employees and no FTE.
-
-    Args:
-        platinum: Figures per unit from the platinum table.
-        cube: Figures per unit from the Cube SQL API.
-
-    Returns:
-        One text per difference, empty when both sides are equal.
-    """
-    differences: list[str] = []
-    for unit, raw in sorted(platinum.items()):
-        expected = _rounded(raw)
-        if unit not in cube:
-            if expected != NO_FIGURES:
-                differences.append(f"{unit}: missing at Cube, platinum has {expected}")
-            continue
-        actual = _rounded(cube[unit])
-        if actual != expected:
-            differences.append(f"{unit}: platinum {expected}, Cube {actual}")
-    differences.extend(f"{unit}: only at Cube, {cube[unit]}" for unit in sorted(set(cube) - set(platinum)))
-    return differences
-
-
-def cube_rows(rows: Iterable[tuple[str, int | None, float | Decimal | None]]) -> dict[str, UnitFigures]:
-    """Turn SQL API rows into figures per unit.
-
-    Args:
-        rows: Tuples of unit, active employees and total FTE.
-
-    Returns:
-        Figures per unit, with the FTE rounded to four decimals.
-
-    Raises:
-        ValueError: When a unit comes twice or a measure is None.
-    """
-    figures: dict[str, UnitFigures] = {}
-    for unit, count, fte in rows:
-        if unit in figures:
-            msg = f"unit {unit} comes twice in the Cube rows"
-            raise ValueError(msg)
-        if count is None or fte is None:
-            msg = f"unit {unit} has a None measure at Cube: {count}, {fte}"
-            raise ValueError(msg)
-        figures[unit] = UnitFigures(count, to_fte(fte))
-    return figures
-
-
 def test_compare_equal_is_empty() -> None:
     """Equal figures on both sides give no difference."""
     same = {"OU1": UnitFigures(3, Decimal("2.5000"))}
@@ -284,41 +234,6 @@ def test_cube_rows_refuses_none(row: tuple[str, int | None, float | None]) -> No
 def test_postgres_only_on_loopback(stack: Path) -> None:
     """The spike Postgres is published on 127.0.0.1 only."""
     assert published_port("postgres", 5432) > 0
-
-
-class SpikeTables(NamedTuple):
-    """The HR frames that every spike source holds."""
-
-    organisations: pl.DataFrame
-    contracts: pl.DataFrame
-    platinum: pl.DataFrame
-
-
-def _as_bronze(frame: pl.DataFrame) -> pl.DataFrame:
-    """Add the dlt load columns to a seed frame, with fte as decimal."""
-    frame = frame.with_columns(
-        pl.lit("1000.1").alias("_dlt_load_id"),
-        pl.int_range(pl.len()).cast(pl.String).alias("_dlt_id"),
-    )
-    if "fte" in frame.columns:
-        frame = frame.with_columns(pl.col("fte").cast(pl.Decimal(38, 9)))
-    return frame
-
-
-def build_tables() -> SpikeTables:
-    """Build gold organisations, gold contracts and platinum from the seed, as the assets chain them.
-
-    Returns:
-        The three frames on the seed reference date.
-    """
-    bronze = SourceTables(*(_as_bronze(frame) for frame in generate()))
-    persons = clean_persons(bronze.employees).valid
-    organisations = clean_organisations(bronze.organisation_units, persons).valid
-    employments = clean_employments(bronze.contracts, persons, organisations).valid
-    gold_organisations = build_organisations(organisations)
-    contracts = build_contracts(employments, persons, organisations)
-    platinum = build_fte_per_ou(contracts, gold_organisations, REFERENCE_DATE)
-    return SpikeTables(gold_organisations, contracts, platinum)
 
 
 def _pg_connect(database: str, user: str, password: str) -> psycopg2.extensions.connection:
@@ -632,19 +547,12 @@ def test_bad_reference_date_refused(lake: SpikeTables) -> None:
 
 
 WORKING_ROUTES: tuple[str, ...] = ("a2", "b")
-SQL_API_PORT = 15432
-SQL_API_DATABASE = "db"
-WORKFORCE_QUERY = (
-    "SELECT org_unit_id, MEASURE(active_employees), MEASURE(total_fte) FROM workforce GROUP BY 1 ORDER BY 1"
-)
 AGGREGATE_QUERY = (
     "SELECT org_unit_id, COUNT(DISTINCT active_employees), SUM(total_fte) FROM workforce GROUP BY 1 ORDER BY 1"
 )
-TOTAL_QUERY = "SELECT MEASURE(active_employees), MEASURE(total_fte) FROM workforce"
 JOINED_TOTAL_QUERY = f"{TOTAL_QUERY} WHERE org_unit_id IS NOT NULL"
 SCHEMA_QUERY = "SELECT column_name FROM information_schema.columns WHERE table_name = 'workforce'"
 WORKFORCE_FIELDS = frozenset({"org_unit_id", "active_employees", "total_fte"})
-TOTAL_KEY = "total"
 # A deliberately wrong SQL API password, not a secret.
 WRONG_SQL_PASSWORD = "wrong"  # noqa: S105
 

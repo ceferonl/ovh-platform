@@ -37,7 +37,7 @@ De reden staat in [Advies](#advies).
 
 Lakekeeper is in deze spike niet opnieuw gedraaid.
 De vergelijking met Lakekeeper gebruikt de uitkomst van #94.
-Apache Polaris is nog niet getest, want #163 is nog open.
+Apache Polaris is apart getest in [spike #163](2026-12-23-polaris-duckdb-ovhcloud.md), en de kolom Polaris in de vergelijking komt uit die spike.
 Ook #164 over tijdelijke toegang is nog open, dus vraag 4 steunt op deze spike en op #94.
 
 ## Opzet
@@ -202,16 +202,16 @@ Unity Catalog kan dus tijdelijke toegang per tabel geven, zodra de opslag STS me
 
 | Punt | Unity Catalog OSS 0.8.0 (deze spike) | Lakekeeper v0.15.3 (#94) | Apache Polaris (#163) |
 |---|---|---|---|
-| Tabelformaat | Delta, en native Iceberg via de Iceberg-REST-API | Iceberg | Iceberg, niet getest |
-| DuckDB schrijft op OVHcloud | werkt met eigen sleutel; Delta alleen INSERT, Iceberg ook MERGE en DELETE | werkt met eigen sleutel, met MERGE en DELETE | niet getest |
-| Rechten per tabel | ingebouwd, grants per catalogus, schema en tabel, of via OPA | ingebouwd, met OpenFGA | niet getest |
-| Login via OIDC | token exchange, elke gebruiker en client vooraf via SCIM in Unity Catalog | niet getest in #94 | niet getest |
-| Tijdelijke toegang op OVHcloud | faalt, STS HTTP 400 | faalt, STS HTTP 400 | niet getest |
-| Remote signing | niet aanwezig | werkt voor PyIceberg, niet voor DuckDB | niet getest |
-| Beheer | REST-API en CLI; de UI is een los Node-project met alleen Google-login | REST-API voor management | niet getest |
-| Geheugen na de run | 460 tot 560 MiB per server, JVM zonder heap-limiet op een host van 124 GiB | niet gemeten in #94 | niet gemeten |
-| Image | 1,17 GB | niet gemeten in #94 | niet gemeten |
-| Database | H2 in de container in de spike; PostgreSQL en MySQL kunnen | PostgreSQL | niet getest |
+| Tabelformaat | Delta, en native Iceberg via de Iceberg-REST-API | Iceberg | Iceberg |
+| DuckDB schrijft op OVHcloud | werkt met eigen sleutel; Delta alleen INSERT, Iceberg ook MERGE en DELETE | werkt met eigen sleutel, met MERGE en DELETE | werkt met eigen sleutel en `stsUnavailable: true`, met MERGE en DELETE |
+| Rechten per tabel | ingebouwd, grants per catalogus, schema en tabel, of via OPA | ingebouwd, met OpenFGA | ingebouwd, grants per catalogus, namespace en tabel; lezen op één tabel werkt, de rest geeft HTTP 403, en een eigen sleutel schrijft toch in de bucket |
+| Login via OIDC | token exchange, elke gebruiker en client vooraf via SCIM in Unity Catalog | niet getest in #94 | werkt met Keycloak; de principal en zijn rol staan vooraf in Polaris |
+| Tijdelijke toegang op OVHcloud | faalt, STS HTTP 400 | faalt, STS HTTP 400 | faalt, STS HTTP 400 bij CREATE TABLE |
+| Remote signing | niet aanwezig | werkt voor PyIceberg, niet voor DuckDB | `REMOTE_SIGNING` in de code van 1.9.1, niet getest |
+| Beheer | REST-API en CLI; de UI is een los Node-project met alleen Google-login | REST-API voor management | REST-API voor management en een admin-tool voor de bootstrap; catalogi en grants blijven na een herstart |
+| Geheugen na de run | 460 tot 560 MiB per server, JVM zonder heap-limiet op een host van 124 GiB | 40 MiB na een volledige lokale run, gemeten in #163 | 674 tot 714 MiB na de herstart, JVM zonder heap-limiet op een host van 124 GiB |
+| Image | 1,17 GB | 229 MB, gemeten in #163 | 742 MB, plus 555 MB voor de admin-tool |
+| Database | H2 in de container in de spike; PostgreSQL en MySQL kunnen | PostgreSQL | PostgreSQL |
 | Leverancier en licentie | Apache-2.0, LF AI & Data, gestart en grotendeels gedragen door Databricks (VS) | Apache-2.0, Vakamo (Duitsland) | Apache-2.0, ASF, gestart door Snowflake |
 
 De rol van datacatalogus voor data stewards uit #168 vervult Unity Catalog OSS niet.

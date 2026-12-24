@@ -1,13 +1,24 @@
 # SPDX-License-Identifier: MPL-2.0
 
 variable "atlantis_enabled" {
-  description = "Build the two Atlantis servers, nonprod and prod. Off by default."
+  description = "Build the Atlantis servers in atlantis_servers. Off by default."
   type        = bool
   default     = false
 }
 
+variable "atlantis_servers" {
+  description = "Atlantis servers to build when atlantis_enabled is true."
+  type        = set(string)
+  default     = ["nonprod", "prod"]
+
+  validation {
+    condition     = alltrue([for s in var.atlantis_servers : contains(["nonprod", "prod"], s)])
+    error_message = "atlantis_servers may only contain nonprod and prod."
+  }
+}
+
 variable "github_hook_cidrs" {
-  description = "IPv4 ranges from which GitHub sends webhooks. Required when atlantis_enabled is true."
+  description = "IPv4 ranges from which GitHub sends webhooks, none wider than /20. Required when atlantis_enabled is true."
   type        = list(string)
   default     = []
 
@@ -17,8 +28,8 @@ variable "github_hook_cidrs" {
   }
 
   validation {
-    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c)) ? cidrnetmask(c) != "0.0.0.0" : true])
-    error_message = "github_hook_cidrs takes no open range such as 0.0.0.0/0."
+    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c)) ? tonumber(split("/", c)[1]) >= 20 : true])
+    error_message = "github_hook_cidrs takes no range wider than /20, such as 0.0.0.0/0 or 10.0.0.0/8."
   }
 }
 
@@ -47,6 +58,33 @@ variable "atlantis_command_users" {
   }
 }
 
+variable "atlantis_plan_users" {
+  description = "GitHub user names that may give Atlantis only the plan command."
+  type        = list(string)
+  default     = ["github-actions[bot]"]
+
+  validation {
+    condition     = alltrue([for u in var.atlantis_plan_users : can(regex("^[A-Za-z0-9-]+(\\[bot\\])?$", u))])
+    error_message = "Each Atlantis plan user must be a GitHub user name, with an optional [bot] suffix."
+  }
+
+  validation {
+    condition     = length(setintersection(var.atlantis_plan_users, var.atlantis_command_users)) == 0
+    error_message = "A user must not be both a plan user and a command user."
+  }
+}
+
+variable "atlantis_destroy_approvers" {
+  description = "GitHub user names whose atlantis-prod apply may run a destroy of prod (#337). A bot may not be one."
+  type        = list(string)
+  default     = ["CorneeldH"]
+
+  validation {
+    condition     = length(var.atlantis_destroy_approvers) > 0 && alltrue([for u in var.atlantis_destroy_approvers : can(regex("^[A-Za-z0-9-]+$", u))])
+    error_message = "atlantis_destroy_approvers needs at least one GitHub user name, without a [bot] suffix or glob characters."
+  }
+}
+
 variable "atlantis_secrets_dir" {
   description = "Directory with the Atlantis secret files of the operator. The provisioners read it at apply."
   type        = string
@@ -61,7 +99,10 @@ locals {
   atlantis_app_key_files = {
     for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-atlantis-${k}.pem")
   }
-  atlantis_enabled_servers = var.atlantis_enabled ? local.atlantis_servers : {}
+  atlantis_mesh_key_files = {
+    for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/ovhcloud-padc-atlantis-${k}.key")
+  }
+  atlantis_enabled_servers = var.atlantis_enabled ? { for k, s in local.atlantis_servers : k => s if contains(var.atlantis_servers, k) } : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
 
   atlantis_repo = "github.com/ceferonl/srdp-hhs-demo"
@@ -75,6 +116,10 @@ locals {
   traefik_version  = "3.8.3"
   traefik_sha256   = "363fd1d499dd6a17b9acab8650a254f9d3581f115c0d46c8f6ad21fc98743cd1"
 
+  # Same pin as modules/mesh-router/main.tf.
+  tailscale_version = "1.106.6"
+  tailscale_sha256  = "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
+
   atlantis_tofu_version = "v${local.tofu_version}"
 
   atlantis_vm_paths = {
@@ -84,6 +129,8 @@ locals {
     authz          = "/usr/local/bin/atlantis-authz"
     padc_tofu      = "/usr/local/bin/padc-tofu"
     padc_run       = "/usr/local/bin/padc-run"
+    plan_guard     = "/usr/local/lib/padc/plan_guard.py"
+    python         = "/usr/bin/python3"
     padc_etc       = "/etc/padc"
     padc_home      = "/var/lib/padc"
     padc_split     = "/usr/local/sbin/padc-split-secrets"
@@ -102,16 +149,23 @@ locals {
   # Upper limit on the plan file that padc-run takes back from padc-tofu: 32 MiB.
   atlantis_plan_max_bytes = 33554432
 
+  # The plan guard of the repository. The hub installs it on the VM, and padc-tofu runs only that copy.
+  atlantis_plan_guard = file("${path.module}/../../../../../src/srdp/setup/plan_guard.py")
+
   atlantis_padc_tofu = templatefile("${path.module}/templates/padc-tofu.sh.tftpl", {
-    etc_dir  = local.atlantis_vm_paths.padc_etc
-    home_dir = local.atlantis_vm_paths.padc_home
-    tofu_bin = local.atlantis_vm_paths.tofu
+    etc_dir    = local.atlantis_vm_paths.padc_etc
+    home_dir   = local.atlantis_vm_paths.padc_home
+    tofu_bin   = local.atlantis_vm_paths.tofu
+    plan_guard = local.atlantis_vm_paths.plan_guard
+    python_bin = local.atlantis_vm_paths.python
   })
 
   atlantis_padc_run = templatefile("${path.module}/templates/padc-run.sh.tftpl", {
     sudo_bin       = local.atlantis_vm_paths.sudo
     padc_tofu      = local.atlantis_vm_paths.padc_tofu
     plan_max_bytes = local.atlantis_plan_max_bytes
+
+    destroy_approvers = var.atlantis_destroy_approvers
   })
 
   atlantis_padc_split = file("${path.module}/scripts/padc-split-secrets.sh")
@@ -163,12 +217,13 @@ locals {
   # The default remote-exec script in /tmp is world-writable before it runs; ~/.ssh is 0700.
   atlantis_script_path = "/home/${local.atlantis_ssh_user}/.ssh/terraform_%RAND%.sh"
 
-  # Private upload directory of each server (key: server) and of each environment
-  # (key: server/env). The upload dir of an environment sits next to the one of its
-  # server on the same VM, so the names must differ.
+  # Private upload directory of each server (key: server), of each environment
+  # (key: server/env) and of the mesh key of each server (key: server/mesh). These dirs
+  # sit next to each other on the same VM, so the names must differ.
   atlantis_upload_dirs = merge(
     { for k in keys(local.atlantis_servers) : k => local.atlantis_files_upload_dir },
     { for key, p in local.atlantis_env_pairs : key => "/home/${local.atlantis_ssh_user}/padc-upload-${p.env}" },
+    { for k in keys(local.atlantis_servers) : "${k}/mesh" => "/home/${local.atlantis_ssh_user}/padc-upload-mesh-${k}" },
   )
 
   # Makes each upload dir empty, mode 0700 and owned by the SSH user. A symlink or
@@ -192,6 +247,7 @@ locals {
       "atlantis-repos.yaml"  = sha256(local.atlantis_repos_config[k])
       "atlantis-authz"       = sha256(local.atlantis_authz[k])
       "padc-tofu"            = sha256(local.atlantis_padc_tofu)
+      "plan-guard"           = sha256(local.atlantis_plan_guard)
       "padc-run"             = sha256(local.atlantis_padc_run)
       "padc-split-secrets"   = sha256(local.atlantis_padc_split)
       "padc-sudoers"         = sha256(local.atlantis_padc_sudoers[k])
@@ -214,6 +270,7 @@ locals {
   atlantis_install_commands = [
     "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/atlantis-authz ${local.atlantis_vm_paths.authz}",
     "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/padc-tofu ${local.atlantis_vm_paths.padc_tofu}",
+    "sudo install -D -m 0644 -o root -g root ${local.atlantis_files_upload_dir}/plan-guard ${local.atlantis_vm_paths.plan_guard}",
     "sudo install -m 0755 -o root -g root ${local.atlantis_files_upload_dir}/padc-run ${local.atlantis_vm_paths.padc_run}",
     "sudo install -m 0600 -o atlantis -g atlantis ${local.atlantis_files_upload_dir}/github-app.pem ${local.atlantis_vm_paths.app_key}",
     "sudo install -m 0600 -o atlantis -g atlantis ${local.atlantis_files_upload_dir}/atlantis.env ${local.atlantis_vm_paths.atlantis_env}",
@@ -239,8 +296,22 @@ locals {
       ],
       local.atlantis_padc_setup_commands[k],
       local.atlantis_install_commands,
-      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
+      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis", "sleep 5 && sudo systemctl is-active traefik atlantis"],
     )
+  }
+
+  # Logs the VM in to Headscale once. A VM that is logged in stops at the status check,
+  # so a re-run never makes a second node. The key goes to a root-only file, never to argv.
+  atlantis_mesh_commands = {
+    for k in keys(local.atlantis_servers) : k => [
+      "set -eu",
+      "trap 'sudo rm -f /run/ts-authkey; sudo rm -rf ${local.atlantis_upload_dirs["${k}/mesh"]}' EXIT",
+      "sudo cloud-init status --wait",
+      "if sudo tailscale status >/dev/null 2>&1; then exit 0; fi",
+      "sudo sh -c 'umask 077; sed -n \"s/^ATLANTIS_${upper(k)}_MESH_AUTH_KEY=//p\" ${local.atlantis_upload_dirs["${k}/mesh"]}/mesh.key > /run/ts-authkey'",
+      "sudo test -s /run/ts-authkey",
+      "sudo tailscale up --login-server=https://${local.mesh_hostname} --auth-key=file:/run/ts-authkey --hostname=atlantis-${k} --accept-dns=false --timeout=120s",
+    ]
   }
 
   atlantis_server_config = {
@@ -267,8 +338,9 @@ locals {
 
   atlantis_authz = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-authz.sh.tftpl", {
-      command = s.command
-      users   = var.atlantis_command_users
+      command    = s.command
+      users      = var.atlantis_command_users
+      plan_users = var.atlantis_plan_users
     })
   }
 
@@ -281,17 +353,22 @@ locals {
         { comment = "SSH of the operator", protocol = "tcp", port = 22, sources = [var.operator_ssh_cidr] },
       ],
     )
+    interface_rules = [
+      { comment = "Atlantis UI over the mesh", interface = "tailscale0", protocol = "tcp", port = 4141 },
+    ]
   })
 
   atlantis_cloud_init = templatefile("${path.module}/templates/atlantis-cloud-init.yaml.tftpl", {
-    nftables_ruleset = local.atlantis_nftables
-    atlantis_version = local.atlantis_version
-    atlantis_sha256  = local.atlantis_sha256
-    tofu_version     = local.tofu_version
-    tofu_sha256      = local.tofu_sha256
-    traefik_version  = local.traefik_version
-    traefik_sha256   = local.traefik_sha256
-    paths            = local.atlantis_vm_paths
+    nftables_ruleset  = local.atlantis_nftables
+    atlantis_version  = local.atlantis_version
+    atlantis_sha256   = local.atlantis_sha256
+    tofu_version      = local.tofu_version
+    tofu_sha256       = local.tofu_sha256
+    traefik_version   = local.traefik_version
+    traefik_sha256    = local.traefik_sha256
+    tailscale_version = local.tailscale_version
+    tailscale_sha256  = local.tailscale_sha256
+    paths             = local.atlantis_vm_paths
   })
 
   atlantis_env_install_commands = {
@@ -308,7 +385,7 @@ locals {
 
   atlantis_env_pairs = {
     for p in flatten([
-      for k, s in local.atlantis_enabled_servers : [for e in s.envs : { server = k, env = e }]
+      for k, s in local.atlantis_enabled_servers : [for e in s.envs : { server = k, env = e } if contains(keys(var.environments), e)]
     ]) : "${p.server}/${p.env}" => p
   }
 
@@ -359,6 +436,15 @@ resource "ovh_cloud_security_group" "atlantis" {
   )
 }
 
+# The provider ignores user_data here (see ignore_changes), so a new cloud-init never
+# reaches a running VM. The cloud-init holds the three pins and the nftables rules, and
+# both arrive only on a new VM. A new hash of the whole cloud-init replaces that VM.
+resource "terraform_data" "atlantis_cloud_init" {
+  for_each = local.atlantis_enabled_servers
+
+  input = sha256(local.atlantis_cloud_init)
+}
+
 resource "ovh_cloud_instance" "atlantis" {
   for_each = local.atlantis_enabled_servers
 
@@ -378,7 +464,8 @@ resource "ovh_cloud_instance" "atlantis" {
 
   # No prevent_destroy: the switch must be able to remove the VM.
   lifecycle {
-    ignore_changes = [user_data, image_id, ssh_key_name]
+    ignore_changes       = [user_data, image_id, ssh_key_name]
+    replace_triggered_by = [terraform_data.atlantis_cloud_init[each.key]]
 
     precondition {
       condition     = length(var.github_hook_cidrs) > 0
@@ -438,6 +525,7 @@ resource "terraform_data" "atlantis_files" {
     local.atlantis_repos_config[each.key],
     local.atlantis_authz[each.key],
     local.atlantis_padc_tofu,
+    local.atlantis_plan_guard,
     local.atlantis_padc_run,
     local.atlantis_padc_split,
     local.atlantis_padc_sudoers[each.key],
@@ -485,6 +573,12 @@ resource "terraform_data" "atlantis_files" {
   provisioner "file" {
     content     = local.atlantis_padc_tofu
     destination = "${local.atlantis_upload_dirs[each.key]}/padc-tofu"
+    on_failure  = continue
+  }
+
+  provisioner "file" {
+    content     = local.atlantis_plan_guard
+    destination = "${local.atlantis_upload_dirs[each.key]}/plan-guard"
     on_failure  = continue
   }
 
@@ -586,4 +680,52 @@ resource "terraform_data" "atlantis_env" {
   }
 
   depends_on = [terraform_data.atlantis_files]
+}
+
+# Joins each VM to the mesh with a pre-auth key that the operator made on the hub
+# (just padc-atlantis-mesh-key). The key goes over SSH to a private dir of the SSH user,
+# never into user_data. A new key does not replace this resource, so a VM that is
+# logged in stays as it is. The upload continues on failure, so that remote-exec still
+# runs and removes the dir.
+resource "terraform_data" "atlantis_mesh" {
+  for_each = local.atlantis_enabled_servers
+
+  triggers_replace = sha256(join("", [
+    ovh_cloud_instance.atlantis[each.key].id,
+    sha256(join("\n", local.atlantis_mesh_commands[each.key])),
+    sha256(join("\n", local.atlantis_upload_prepare_commands["${each.key}/mesh"])),
+  ]))
+
+  lifecycle {
+    precondition {
+      condition     = fileexists(local.atlantis_mesh_key_files[each.key])
+      error_message = "Atlantis ${each.key} needs a mesh key. Run just padc-atlantis-mesh-key ${each.key}."
+    }
+  }
+
+  connection {
+    type        = "ssh"
+    host        = local.atlantis_public_ips[each.key]
+    user        = local.atlantis_ssh_user
+    agent       = false
+    private_key = file(pathexpand(var.operator_ssh_private_key_file))
+    script_path = local.atlantis_script_path
+  }
+
+  provisioner "remote-exec" {
+    inline = local.atlantis_upload_prepare_commands["${each.key}/mesh"]
+  }
+
+  provisioner "file" {
+    source      = local.atlantis_mesh_key_files[each.key]
+    destination = "${local.atlantis_upload_dirs["${each.key}/mesh"]}/mesh.key"
+    on_failure  = continue
+  }
+
+  provisioner "remote-exec" {
+    inline = local.atlantis_mesh_commands[each.key]
+  }
+
+  # Headscale must know tag:atlantis-<server> before the VM logs in.
+  depends_on = [terraform_data.headscale_files]
 }

@@ -43,6 +43,25 @@ write_files:
       install -d -m 0750 -o root -g atlantis /etc/atlantis
       install -d -m 0750 -o root -g traefik ${paths.traefik_dir}
       install -d -m 0700 -o atlantis -g atlantis ${paths.data_dir}
+  - path: /usr/local/sbin/tailscale-install.sh
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      work=$(mktemp -d)
+      cd "$work"
+      curl -fsSLO https://pkgs.tailscale.com/stable/tailscale_${tailscale_version}_amd64.tgz
+      echo "${tailscale_sha256}  tailscale_${tailscale_version}_amd64.tgz" | sha256sum -c -
+      tar -xzf tailscale_${tailscale_version}_amd64.tgz
+      install -m 0755 tailscale_${tailscale_version}_amd64/tailscale /usr/bin/tailscale
+      install -m 0755 tailscale_${tailscale_version}_amd64/tailscaled /usr/sbin/tailscaled
+      install -m 0644 tailscale_${tailscale_version}_amd64/systemd/tailscaled.service /etc/systemd/system/tailscaled.service
+      install -m 0644 tailscale_${tailscale_version}_amd64/systemd/tailscaled.defaults /etc/default/tailscaled
+      install -d /var/lib/tailscale
+      cd /
+      rm -rf "$work"
+      systemctl daemon-reload
+      systemctl enable --now tailscaled
   - path: /etc/systemd/system/atlantis.service
     permissions: "0644"
     content: |
@@ -81,6 +100,8 @@ write_files:
       CapabilityBoundingSet=CAP_NET_BIND_SERVICE
       NoNewPrivileges=true
       Restart=on-failure
+      ProtectSystem=full
+      PrivateTmp=true
 
       [Install]
       WantedBy=multi-user.target
@@ -92,6 +113,6 @@ packages:
   - nftables
 # One command, so a failed step is the exit status of runcmd and
 # cloud-init status --wait reports it to the provisioner. The firewall loads
-# before the Atlantis install.
+# before the Atlantis and tailscale installs. Tailscale is installed but not logged in.
 runcmd:
-  - ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec /usr/local/sbin/atlantis-install.sh"]
+  - ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && /usr/local/sbin/atlantis-install.sh && exec /usr/local/sbin/tailscale-install.sh"]

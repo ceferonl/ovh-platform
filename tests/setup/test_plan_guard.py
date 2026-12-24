@@ -1,15 +1,22 @@
 """Tests for the plan guard that stops a false re-create in a saved plan."""
 
+import ast
 import json
 import logging
+import sys
 from pathlib import Path
 
 import pytest
 
+from srdp.setup import plan_guard
 from srdp.setup.plan_guard import (
+    DESTROY_MODE,
+    DestroyRule,
     Finding,
     ResourceChange,
+    find_destroy_violations,
     find_false_recreates,
+    format_destroy_stop,
     format_stop,
     main,
     parse_plan,
@@ -21,10 +28,21 @@ PREFIX = "module.storage."
 RETRY = "just padc-apply dev"
 
 
-def _change(address: str, actions: list[str], reason: str | None = None) -> ResourceChange:
+def _change(
+    address: str,
+    actions: list[str],
+    reason: str | None = None,
+    *,
+    resource_type: str | None = None,
+    mode: str | None = None,
+) -> ResourceChange:
     change: ResourceChange = {"address": address, "change": {"actions": actions}}
     if reason is not None:
         change["action_reason"] = reason
+    if resource_type is not None:
+        change["type"] = resource_type
+    if mode is not None:
+        change["mode"] = mode
     return change
 
 
@@ -133,3 +151,80 @@ def test_main_exit_codes(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> No
     assert main([str(state), str(plan), RETRY, PREFIX]) == 2
     assert main([str(state), str(tmp_path / "missing"), RETRY, PREFIX]) == 2
     assert main([str(state), str(plan), RETRY]) == 2
+
+
+def test_destroy_plan_passes() -> None:
+    """Deletes, forgets, no-ops and reads of data sources are a destroy."""
+    changes = [
+        _change("module.cluster.ovh_cloud_project_kube.this", ["delete"]),
+        _change("ovh_okms_secret.old", ["forget"], resource_type="ovh_okms_secret"),
+        _change("ovh_okms_secret.kept", ["no-op"], resource_type="ovh_okms_secret"),
+        _change("data.kubernetes_nodes.all", ["read"], mode="data"),
+    ]
+    assert find_destroy_violations(changes) == []
+
+
+@pytest.mark.parametrize("actions", [["create"], ["update"], ["delete", "create"], ["create", "delete"]])
+def test_destroy_stops_create_or_update(actions: list[str]) -> None:
+    """A plan that makes or changes an object is no destroy."""
+    (violation,) = find_destroy_violations([_change("module.network.x", actions)])
+    assert violation.rule is DestroyRule.NOT_A_DESTROY
+
+
+def test_destroy_stops_managed_read() -> None:
+    """A read counts only for a data source; a missing mode counts as managed."""
+    (violation,) = find_destroy_violations([_change("module.network.x", ["read"])])
+    assert violation.rule is DestroyRule.NOT_A_DESTROY
+
+
+@pytest.mark.parametrize("mode", ["managed", None])
+def test_destroy_stops_secret_delete(mode: str | None) -> None:
+    """A delete of ovh_okms_secret stops, also without a mode in the plan."""
+    change = _change("module.secrets.ovh_okms_secret.db", ["delete"], resource_type="ovh_okms_secret", mode=mode)
+    (violation,) = find_destroy_violations([change])
+    assert violation.rule is DestroyRule.DELETES_SECRET
+
+
+def test_destroy_allows_storage_delete() -> None:
+    """The destroy mode lets module.storage. go."""
+    assert find_destroy_violations([_change(BUCKET, ["delete"])]) == []
+
+
+def test_destroy_message_names_state_rm() -> None:
+    """The stop names the address, the rule and tofu state rm for a secret."""
+    change = _change("module.secrets.ovh_okms_secret.db", ["delete"], resource_type="ovh_okms_secret")
+    text = format_destroy_stop(find_destroy_violations([change]))
+    assert "module.secrets.ovh_okms_secret.db (delete)" in text
+    assert str(DestroyRule.DELETES_SECRET) in text
+    assert "tofu state rm" in text
+
+
+def test_destroy_message_names_destroy_file() -> None:
+    """The stop for a create says that a destroy PR changes only the file DESTROY."""
+    text = format_destroy_stop(find_destroy_violations([_change("module.network.x", ["create"])]))
+    assert "changes nothing but the file DESTROY" in text
+
+
+def test_main_destroy_mode(tmp_path: Path) -> None:
+    """--destroy lets a pure destroy pass and stops a create."""
+    state = tmp_path / "state"
+    state.write_text("")
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"resource_changes": [_change(BUCKET, ["delete"])]}))
+    assert main([str(state), str(plan), RETRY, DESTROY_MODE]) == 0
+    plan.write_text(json.dumps({"resource_changes": [_change(BUCKET, ["create"])]}))
+    assert main([str(state), str(plan), RETRY, DESTROY_MODE]) == 1
+
+
+def test_guard_source_is_stdlib_py311() -> None:
+    """The guard parses as Python 3.11 and imports only the stdlib."""
+    source = Path(plan_guard.__file__).read_text()
+    tree = ast.parse(source, feature_version=(3, 11))
+    roots = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            roots |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0
+            roots.add((node.module or "").split(".")[0])
+    assert roots <= set(sys.stdlib_module_names)
