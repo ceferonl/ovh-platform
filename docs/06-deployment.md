@@ -439,9 +439,11 @@ The recipe does these steps.
 7. It deletes the volumes.
    The drain also stops each remaining HelmRelease and deletes the `HelmChart` and `HelmRepository` objects of Flux.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
-   It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`, empties the bucket and opens a pull request from `srdp-hhs-agent` that adds `envs/<env>/DESTROY`.
+   It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`.
+   It empties the bucket.
+   It opens a pull request from `srdp-hhs-agent` that adds `envs/<env>/DESTROY`.
 
-The recipe stops with a clear message when `git fetch origin main` fails.
+Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
 They stay until Atlantis applies the destroy, as [Destroy through Atlantis](#destroy-through-atlantis) describes.
 Run `just padc-up <env>` to install SRDP again before that apply.
@@ -460,7 +462,8 @@ A state that does not exist yet counts as empty.
 ### Destroy through Atlantis
 
 The pull request of step 8 holds one new file, `deploy/opentofu/ovhcloud/pad-c/envs/<env>/DESTROY`.
-The file must be a plain file and not a symlink.
+The file must be a regular file.
+A symlink is refused.
 Atlantis then runs `plan -destroy` and a destroy apply for this root.
 The recipe prints the commands for the next steps.
 Use `atlantis-prod` instead of `atlantis` for prod.
@@ -484,12 +487,13 @@ Use `atlantis-prod` instead of `atlantis` for prod.
    The recipe stops while `origin/main` holds `DESTROY`.
 
 The copy of the bucket holds the objects but no DuckLake catalog.
-A destroy that stops after step 3 leaves a catalog that points to objects that are gone.
+A destroy that stops after the recipe empties the bucket and before the apply finishes leaves a catalog that points to objects that are gone.
 Restore the objects from the copy, as the recovery sections of this page describe.
 
 If the guard stops the plan on a delete of `ovh_okms_secret`, the apply account cannot delete in Secret Manager.
 Run `tofu state rm <address>` for each secret on your own machine.
-Then comment `atlantis plan` on the pull request again.
+Then comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` on the pull request again.
+Use `atlantis-prod` for prod.
 
 The hub change for `atlantis_destroy_approvers` is live on the VM only after `just padc-hub-apply`.
 
