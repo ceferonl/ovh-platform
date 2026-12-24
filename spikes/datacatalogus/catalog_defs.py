@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Dagster definitions of hhs-hr with contract descriptions and the sensor of one data catalog."""
+
+from functools import partial
+from pathlib import Path
+
+import dagster as dg
+from contracts import load_contracts, with_contract
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from etl.definitions import defs as hhs_hr_defs
+from etl.openmetadata import (
+    BATCH_PATH,
+    BatchSummary,
+    OpenMetadataClient,
+    batch_body,
+    check_batch_summary,
+    ducklake_datasets_only,
+)
+from srdp.lineage.openlineage_bridge import build_run_events
+
+DEFAULT_CONTRACTS_DIR = Path("/repo/projects/hhs-hr/contracts")
+OM_SENSOR_NAME = "catalog_spike_openmetadata_sensor"
+DATAHUB_SENSOR_NAME = "catalog_spike_datahub_sensor"
+DATAHUB_SERVER = "http://datahub-gms:8080"
+
+
+class CatalogSettings(BaseSettings):
+    """The catalog choice and the tokens of the spike."""
+
+    model_config = SettingsConfigDict(env_prefix="CATALOG_SPIKE_", hide_input_in_errors=True)
+
+    catalog: str
+    contracts_dir: Path = DEFAULT_CONTRACTS_DIR
+    om_bot_token: SecretStr
+    datahub_token: SecretStr
+    openmetadata_url: str = Field(default="http://openmetadata:8585", validation_alias="OPENMETADATA_URL")
+
+
+def make_om_bot_sensor(base_url: str, token: str) -> dg.SensorDefinition:
+    """Build the sensor that posts OpenLineage events to OpenMetadata with a bot token.
+
+    Args:
+        base_url: The OpenMetadata URL.
+        token: The access token of the ingestion bot.
+
+    Returns:
+        A run-status sensor on SUCCESS that is running by default.
+    """
+
+    @dg.run_status_sensor(
+        name=OM_SENSOR_NAME, run_status=dg.DagsterRunStatus.SUCCESS, default_status=dg.DefaultSensorStatus.RUNNING
+    )
+    def catalog_spike_openmetadata_sensor(context: dg.RunStatusSensorContext) -> None:
+        events = ducklake_datasets_only(build_run_events(context.dagster_run, context.instance, context.repository_def))
+        if not events:
+            context.log.info("Run has no materializations, so nothing goes to OpenMetadata")
+            return
+        response = OpenMetadataClient(base_url, token).call("POST", BATCH_PATH, batch_body(events))
+        check_batch_summary(BatchSummary.model_validate(response))
+
+    return catalog_spike_openmetadata_sensor
+
+
+def make_datahub_sensor(token: str) -> dg.SensorDefinition:
+    """Build the sensor of the DataHub Dagster plugin, which is only installed for the datahub profile.
+
+    Args:
+        token: The DataHub access token.
+
+    Returns:
+        The plugin sensor, running by default.
+    """
+    from datahub.ingestion.graph.config import DatahubClientConfig  # noqa: PLC0415
+    from datahub_dagster_plugin.client.dagster_generator import DatahubDagsterSourceConfig  # noqa: PLC0415
+    from datahub_dagster_plugin.sensors.datahub_sensors import make_datahub_sensor as plugin_sensor  # noqa: PLC0415
+
+    config = DatahubDagsterSourceConfig(datahub_client_config=DatahubClientConfig(server=DATAHUB_SERVER, token=token))
+    return plugin_sensor(config, name=DATAHUB_SENSOR_NAME, default_status=dg.DefaultSensorStatus.RUNNING)
+
+
+def build_defs(settings: CatalogSettings) -> dg.Definitions:
+    """Build the hhs-hr definitions with contracts, without schedules, plus the sensor of the chosen catalog.
+
+    Args:
+        settings: The catalog settings.
+
+    Returns:
+        The definitions. The chain schedule stays out, because the runner starts every chain run.
+
+    Raises:
+        ValueError: If the catalog is not ``openmetadata`` or ``datahub``.
+    """
+    if settings.catalog == "openmetadata":
+        catalog_sensor = make_om_bot_sensor(settings.openmetadata_url, settings.om_bot_token.get_secret_value())
+    elif settings.catalog == "datahub":
+        catalog_sensor = make_datahub_sensor(settings.datahub_token.get_secret_value())
+    else:
+        message = f"CATALOG_SPIKE_CATALOG must be openmetadata or datahub, got {settings.catalog!r}"
+        raise ValueError(message)
+    assets = dg.map_asset_specs(
+        partial(with_contract, contracts=load_contracts(settings.contracts_dir)), list(hhs_hr_defs.assets or [])
+    )
+    return dg.Definitions(
+        assets=assets,
+        asset_checks=hhs_hr_defs.asset_checks,
+        jobs=hhs_hr_defs.jobs,
+        sensors=[*(hhs_hr_defs.sensors or []), catalog_sensor],
+        resources=hhs_hr_defs.resources,
+    )
+
+
+defs = build_defs(CatalogSettings())

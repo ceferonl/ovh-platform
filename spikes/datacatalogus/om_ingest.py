@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Register the DuckLake and source tables and the source-to-bronze lineage in OpenMetadata with the bot token.
+
+Run with ``python -m om_ingest`` in the dagster container, after a chain run, because the DuckLake catalog lists the tables.
+Every run puts a new run id in the ``sourceHash`` of each table and writes it to ``om-ingest.json`` at the end.
+"""
+
+import json
+import logging
+import uuid
+from collections.abc import Sequence
+from pathlib import Path
+
+import duckdb
+import psycopg2
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from etl.openmetadata import OpenMetadataClient, OpenMetadataError
+from etl.openmetadata_setup import (
+    DUCKLAKE_DATABASE,
+    DUCKLAKE_SERVICE,
+    OPEN_LINEAGE_SETTINGS,
+    SOURCE_DATABASE,
+    SOURCE_SERVICE,
+    SourceColumn,
+    TableRequest,
+    _add_lineage,
+    _register_services,
+    _source_columns,
+    ducklake_columns,
+    missing_tables,
+    source_edges,
+    table_requests,
+)
+
+logger = logging.getLogger(__name__)
+
+OUT_DIR = Path("/out")
+OUT_FILE = "om-ingest.json"
+SETTINGS_PATH = "/api/v1/system/settings"
+
+
+class IngestSettings(BaseSettings):
+    """The OpenMetadata address and bot token of the spike."""
+
+    model_config = SettingsConfigDict(env_prefix="CATALOG_SPIKE_", hide_input_in_errors=True)
+
+    openmetadata_url: str = Field(default="http://openmetadata:8585", validation_alias="OPENMETADATA_URL")
+    om_bot_token: SecretStr
+
+
+def _put_tables(
+    client: OpenMetadataClient, service: str, database: str, requests: Sequence[TableRequest], run_id: str
+) -> None:
+    client.call("PUT", "/api/v1/databases", {"name": database, "service": service})
+    for schema in dict.fromkeys(request.database_schema for request in requests):
+        client.call(
+            "PUT", "/api/v1/databaseSchemas", {"name": schema.rsplit(".", 1)[1], "database": f"{service}.{database}"}
+        )
+    for request in requests:
+        client.call("PUT", "/api/v1/tables", {**request.model_dump(by_alias=True), "sourceHash": run_id})
+
+
+def ingest(
+    client: OpenMetadataClient,
+    ducklake: Sequence[SourceColumn],
+    source: Sequence[SourceColumn],
+    out_dir: Path,
+    run_id: str,
+) -> list[str]:
+    """Register services, tables and lineage, and write the run id after the last PUT.
+
+    Args:
+        client: The OpenMetadata client with the bot token.
+        ducklake: The columns of the DuckLake tables.
+        source: The columns of the source tables.
+        out_dir: The folder for ``om-ingest.json``.
+        run_id: The id of this run, sent as ``sourceHash`` of every table.
+
+    Returns:
+        The fully qualified names of lineage tables that are absent. Then no lineage is written and
+        ``om-ingest.json`` stays unwritten.
+
+    Raises:
+        OpenMetadataError: If a call fails, except the settings PUT, which only logs a warning.
+    """
+    _register_services(client)
+    try:
+        client.call("PUT", SETTINGS_PATH, OPEN_LINEAGE_SETTINGS)
+    except OpenMetadataError:
+        logger.warning(
+            "OpenMetadata refused the OpenLineage settings for the bot token, so the tables go on without them"
+        )
+    ducklake_requests = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake)
+    source_requests = table_requests(SOURCE_SERVICE, SOURCE_DATABASE, source)
+    _put_tables(client, DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_requests, run_id)
+    _put_tables(client, SOURCE_SERVICE, SOURCE_DATABASE, source_requests, run_id)
+    edges = source_edges()
+    missing = missing_tables(source_requests, [s for s, _ in edges]) + missing_tables(
+        ducklake_requests, [t for _, t in edges]
+    )
+    if missing:
+        return missing
+    _add_lineage(client, edges)
+    tables = [request.fqn for request in (*ducklake_requests, *source_requests)]
+    (out_dir / OUT_FILE).write_text(json.dumps({"run_id": run_id, "tables": tables}, indent=2))
+    return missing
+
+
+def main() -> int:
+    """Register the tables and lineage of this run.
+
+    Returns:
+        0 on success, 1 on a failure or a missing table.
+    """
+    try:
+        settings = IngestSettings()
+        client = OpenMetadataClient(settings.openmetadata_url, settings.om_bot_token.get_secret_value())
+        missing = ingest(client, ducklake_columns(), _source_columns(), OUT_DIR, uuid.uuid4().hex)
+    except (OSError, OpenMetadataError, psycopg2.Error, duckdb.Error):
+        logger.exception("OpenMetadata ingest failed")
+        return 1
+    for fqn in missing:
+        logger.error("MISSING: table %s", fqn)
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    raise SystemExit(main())

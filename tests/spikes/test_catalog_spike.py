@@ -1,14 +1,31 @@
 # SPDX-License-Identifier: MPL-2.0
 """Static checks of the data catalog spike (#168): the Compose file and the just recipes."""
 
+import importlib
+import json
 import re
+import sys
 from pathlib import Path
+from types import ModuleType
 
+import dagster as dg
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = REPO_ROOT / "spikes" / "datacatalogus" / "compose.yml"
 JUSTFILE = REPO_ROOT / "Justfile"
+SPIKE = REPO_ROOT / "spikes" / "datacatalogus"
+CONTRACTS = REPO_ROOT / "projects" / "hhs-hr" / "contracts"
+
+
+def load(name: str) -> ModuleType:
+    """Import a module of the spike."""
+    sys.path.insert(0, str(SPIKE))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.remove(str(SPIKE))
 
 
 def compose() -> dict:
@@ -112,3 +129,107 @@ def test_run_starts_dagster_with_its_profile() -> None:
     assert 'dagster=("${compose[@]}" --profile dagster)' in body
     assert '"${compose[@]}" run --rm dagster' not in body
     assert '"${compose[@]}" up -d --wait dagster' not in body
+
+
+def employee_spec(columns: list[str] | None = None) -> dg.AssetSpec:
+    """Build a gold/hr_employee spec, with a column schema when columns are given."""
+    metadata = {}
+    if columns is not None:
+        schema = dg.TableSchema(columns=[dg.TableColumn(name, "string") for name in columns])
+        metadata["dagster/column_schema"] = schema
+    return dg.AssetSpec(dg.AssetKey(["gold", "hr_employee"]), metadata=metadata)
+
+
+def schema_of(spec: dg.AssetSpec) -> dict[str, dg.TableColumn]:
+    """Return the columns of the schema of a spec by name."""
+    return {column.name: column for column in spec.metadata["dagster/column_schema"].columns}
+
+
+def contracts() -> dict:
+    """Load the contracts of hhs-hr."""
+    return load("contracts").load_contracts(CONTRACTS)
+
+
+def test_load_contract_reads_columns() -> None:
+    """The contract of hr_employee gives its names and its column descriptions."""
+    table = load("contracts").load_contract(CONTRACTS / "hr_employee.yaml")
+    assert table.physical_name == "gold.hr_employee"
+    assert table.business_name == "Medewerker"
+    assert table.columns["employee_id"].startswith("Het personeelsnummer is de businesssleutel")
+
+
+def test_with_contract_sets_descriptions() -> None:
+    """A gold asset gets the table and column descriptions of its contract."""
+    table = contracts()["gold.hr_employee"]
+    spec = load("contracts").with_contract(employee_spec(["employee_id", "unknown_col"]), contracts())
+    columns = schema_of(spec)
+    assert spec.description == table.description
+    assert columns["employee_id"].description == table.columns["employee_id"]
+    assert columns["unknown_col"].description is None
+
+
+def test_with_contract_drops_unknown_column() -> None:
+    """A contract column that the asset lacks does not appear in the schema."""
+    spec = load("contracts").with_contract(employee_spec(["employee_id"]), contracts())
+    assert list(schema_of(spec)) == ["employee_id"]
+
+
+def test_with_contract_leaves_other_assets() -> None:
+    """An asset without a contract comes back unchanged."""
+    spec = dg.AssetSpec(dg.AssetKey(["gold", "other"]), description="own")
+    assert load("contracts").with_contract(spec, contracts()) == spec
+
+
+class RecordingClient:
+    """An OpenMetadata client that records the calls and answers every GET with an id."""
+
+    def __init__(self) -> None:
+        """Start with no calls."""
+        self.calls: list[tuple[str, str, object]] = []
+
+    def call(self, method: str, path: str, body: object = None) -> object:
+        """Record the call."""
+        self.calls.append((method, path, body))
+        return {"id": "table-id"} if method == "GET" else None
+
+
+def test_om_ingest_marks_each_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two om_ingest runs with the same tables give two different run ids in sourceHash and in om-ingest.json."""
+    monkeypatch.syspath_prepend(str(SPIKE))
+    setup = importlib.import_module("etl.openmetadata_setup")
+    om_ingest = load("om_ingest")
+    column = setup.SourceColumn
+    ducklake = [
+        column(schema_name="bronze", table_name=f"hr_{t}", column_name="id", data_type="VARCHAR") for t in setup.TABLES
+    ]
+    source = [column(schema_name="public", table_name=t, column_name="id", data_type="text") for t in setup.TABLES]
+    seen = []
+    for run_id in ("run-1", "run-2"):
+        client = RecordingClient()
+        assert om_ingest.ingest(client, ducklake, source, tmp_path, run_id) == []
+        hashes = {
+            body["sourceHash"] for method, path, body in client.calls if path == "/api/v1/tables" and method == "PUT"
+        }
+        assert hashes == {run_id}
+        seen.append(json.loads((tmp_path / "om-ingest.json").read_text())["run_id"])
+    assert seen == ["run-1", "run-2"]
+
+
+def test_with_contract_builds_schema_from_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real gold.hr_employee spec of etl.definitions gets one column per contract column."""
+    for name, value in {
+        "HR_SOURCE_DSN": "postgresql://u:p@127.0.0.1:1/none",
+        "MARQUEZ_URL": "http://marquez.invalid",
+        "DUCKLAKE_PG_PASSWORD": "pw",
+        "ODS_PG_USER": "ods_writer",
+        "ODS_PG_PASSWORD": "pw",
+    }.items():
+        monkeypatch.setenv(name, value)
+    defs = importlib.reload(importlib.import_module("etl.definitions")).defs
+    spec = next(s for a in defs.assets for s in a.specs if s.key.path == ["gold", "hr_employee"])
+    assert "dagster/column_schema" not in spec.metadata
+    table = contracts()["gold.hr_employee"]
+    columns = schema_of(load("contracts").with_contract(spec, contracts()))
+    assert list(columns) == list(table.columns)
+    assert columns["employee_id"].type == "string"
+    assert columns["employee_id"].description == table.columns["employee_id"]
