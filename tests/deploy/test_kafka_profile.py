@@ -38,14 +38,14 @@ def init_script_text() -> str:
 
 def init_script_topic_configs() -> dict[str, dict[str, str]]:
     """Return topic name to config of every topic the init script creates."""
-    text = init_script_text()
+    tables = re.search(r"for table in ([\w ]+); do", text)
+    names = re.search(r"for name in ([\w ]+); do", text)
+    assert tables
+    assert names
     loops = {
-        "hr-cdc.public.$table": [
-            f"hr-cdc.public.{n}" for n in re.search(r"for table in ([\w ]+); do", text)[1].split()
-        ],
-        "hr-cdc.connect-$name": [
-            f"hr-cdc.connect-{n}" for n in re.search(r"for name in ([\w ]+); do", text)[1].split()
-        ],
+        "hr-cdc.public.$table": [f"hr-cdc.public.{n}" for n in tables[1].split()],
+        "hr-cdc.connect-$name": [f"hr-cdc.connect-{n}" for n in names[1].split()],
+    }
     }
     result: dict[str, dict[str, str]] = {}
     for line in text.splitlines():
