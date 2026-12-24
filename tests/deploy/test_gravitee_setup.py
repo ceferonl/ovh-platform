@@ -353,7 +353,11 @@ def test_every_consumer_is_subscribed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gs, "ensure_published", lambda *_args: None)
     monkeypatch.setattr(gs, "configure_portal", lambda *_args: None)
     settings = gs.Settings(
-        management_url="http://m", admin_password="x", spec_url="http://s", domain="srdp.localhost", upstream=UPSTREAM
+        management_url="http://m",
+        admin_password="x",  # noqa: S106
+        spec_url="http://s",
+        domain="srdp.localhost",
+        upstream=UPSTREAM,
     )
 
     gs.run(settings)
