@@ -777,7 +777,7 @@ padc-access env:
 	fi
 	echo "keys written to $secrets"
 
-# Owner recipe of _padc-tofu and _padd-tofu. Run tofu in <stack>/envs/<env> (pad-c or pad-d) with the keys of an account (PLAN or APPLY).
+# Owner recipe of _padc-tofu, _padd-tofu and _padd-kafka-tofu. Run tofu in <stack>/envs/<env> (pad-c or pad-d) or in pad-d/envs/<env>-kafka (pad-d-kafka) with the keys of an account (PLAN or APPLY).
 _ovhcloud-tofu stack env account *args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -785,17 +785,21 @@ _ovhcloud-tofu stack env account *args:
 	account={{quote(account)}}
 	umask 077
 	{{_padc_prelude}}
-	case "$stack" in pad-c|pad-d) ;; *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;; esac
+	case "$stack" in
+	  pad-c|pad-d) root_dir="$stack/envs/$env";;
+	  pad-d-kafka) root_dir="pad-d/envs/$env-kafka";;
+	  *) echo "unknown stack '$stack', use pad-c, pad-d or pad-d-kafka" >&2; exit 1;;
+	esac
 	set -a; . "$secrets"; set +a
-	# Each stack keeps only its own ESO token.
-	case "$stack" in pad-c) unset TF_VAR_integration_eso_okms_token;; pad-d) unset TF_VAR_eso_okms_token;; esac
+	# Each stack keeps only its own ESO token. The Kafka root reads no secret from OKMS, so it keeps neither.
+	case "$stack" in pad-c) unset TF_VAR_integration_eso_okms_token;; pad-d) unset TF_VAR_eso_okms_token;; pad-d-kafka) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;; esac
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
 	export OVH_ENDPOINT=ovh-eu
 	export OVH_CLIENT_ID="${!key_id:?$key_id missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${!key_secret:?$key_secret missing in $secrets, run padc-access}"
 	export AWS_ACCESS_KEY_ID="${!s3_id:?$s3_id missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${!s3_secret:?$s3_secret missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-	cd "deploy/opentofu/ovhcloud/$stack/envs/$env"
+	cd "deploy/opentofu/ovhcloud/$root_dir"
 	tofu init -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
 	tofu {{args}}
 
@@ -803,7 +807,7 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padc-apply and padd-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+# Owner recipe of padc-apply, padd-apply and padd-kafka-up. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
 _ovhcloud-guarded-apply stack env *plan_args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -811,14 +815,15 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	umask 077
 	{{_padc_prelude}}
 	case "$stack" in
-	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage.";;
-	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix="";;
-	  *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;;
+	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage."; where="pad-c/envs/$env";;
+	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix=""; where="pad-d/envs/$env";;
+	  pad-d-kafka) wrapper=_padd-kafka-tofu; retry="just padd-kafka-up $env --yes"; prefix=""; where="pad-d/envs/$env-kafka";;
+	  *) echo "unknown stack '$stack', use pad-c, pad-d or pad-d-kafka" >&2; exit 1;;
 	esac
 	root="$PWD"
 	tf=(just "$wrapper" "$env" APPLY)
 	{{_tofu_guarded_apply}}
-	guarded_apply "$retry" "$prefix" "$stack/envs/$env" {{plan_args}}
+	guarded_apply "$retry" "$prefix" "$where" {{plan_args}}
 
 # Pad C: plan one environment with the plan account.
 padc-plan env:
@@ -845,24 +850,39 @@ padc-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
+# Shell lines of _padd-tofu and _padd-kafka-tofu: export the TF_VAR_* of the pad D roots. Needs _padc_prelude first.
+_padd_tfvars := '''
+backend="$cfg/ovhcloud-$env-backend.hcl"
+[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
+# Without set -a: the caller exports only the four TF_VAR_* below. _ovhcloud-tofu loads the secrets file again.
+. "$secrets"
+export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
+export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
+[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
+region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"
+export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
+'''
+
 # Owner recipe of padd-plan, padd-apply and padd-use-kubeconfig. Run tofu in pad-d/envs/<env> with both OKMS IDs and the region and endpoint of the state bucket.
 _padd-tofu env account *args:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
-	backend="$cfg/ovhcloud-$env-backend.hcl"
-	[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
-	# Without set -a: this recipe exports only the four TF_VAR_* below. _ovhcloud-tofu loads the secrets file again.
-	. "$secrets"
-	export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
-	export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
-	[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
-	region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
-	endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
-	export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"
-	export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
+	{{_padd_tfvars}}
 	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
+
+# Owner recipe of padd-kafka-plan, padd-kafka-up and padd-kafka-probe. Run tofu in pad-d/envs/dev-kafka with the same TF_VAR_* as _padd-tofu. Only dev has a Kafka root.
+_padd-kafka-tofu env account *args:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	[ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
+	{{_padd_tfvars}}
+	just _ovhcloud-tofu pad-d-kafka {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad D: plan the integration cluster of one environment with the plan account.
 padd-plan env:
@@ -1057,6 +1077,116 @@ padd-netcheck env:
 	EOF
 	k wait --for=condition=Ready "pod/$pod" --timeout=180s
 	uv run python -m srdp.setup.padd_netcheck "$padd" "$pod" "$targets"
+
+# Pad D: plan the managed Kafka of dev with the plan account.
+padd-kafka-plan env:
+	just _padd-kafka-tofu {{quote(env)}} PLAN plan -input=false
+
+# Image of the Java client pod of padd-kafka-probe: the dhi.io Kafka image of hhs-kafka-connect, pinned by digest.
+padd_kafka_client_image := "dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57"
+
+# Pad D: probe the mTLS listener of the managed Kafka of dev from a pod in each cluster, and with the Java client (PEM keystore) from the integration cluster. Pods run in the default namespace, which has no egress policy, so the probe measures the network only. Needs both kubeconfigs. Prints no certificate or key.
+padd-kafka-probe env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	padc="$cfg/kubeconfig-padc-$env.yaml"
+	padd="$cfg/kubeconfig-padd-$env.yaml"
+	[ -f "$padc" ] || { echo "$padc not found, run padc-use-kubeconfig $env" >&2; exit 1; }
+	[ -f "$padd" ] || { echo "$padd not found, run padd-use-kubeconfig $env" >&2; exit 1; }
+	dir=$(mktemp -d)
+	name=padd-kafka-probe
+	k() { local cfg_file="$1"; shift; kubectl --kubeconfig "$cfg_file" -n default "$@"; }
+	cleanup() {
+	  local f
+	  for f in "$padc" "$padd"; do
+	    k "$f" delete pod "$name" "$name-java" --ignore-not-found >/dev/null 2>&1 || true
+	    k "$f" delete secret "$name" --ignore-not-found >/dev/null 2>&1 || true
+	  done
+	  rm -rf "$dir"
+	}
+	trap cleanup EXIT
+	bootstrap="$(just _padd-kafka-tofu "$env" PLAN output -raw bootstrap)"
+	just _padd-kafka-tofu "$env" PLAN output -raw ca > "$dir/ca.pem"
+	just _padd-kafka-tofu "$env" PLAN output -json verify_access > "$dir/verify_access.json"
+	jq -r .cert "$dir/verify_access.json" > "$dir/tls.crt"
+	jq -r .key "$dir/verify_access.json" > "$dir/tls.key"
+	rm -f "$dir/verify_access.json"
+	# The Java PEM keystore takes key and certificate in one file.
+	cat "$dir/tls.key" "$dir/tls.crt" > "$dir/keystore.pem"
+	pod_manifest() {
+	  local pod="$1" image="$2"
+	cat <<MANIFEST
+	apiVersion: v1
+	kind: Pod
+	metadata:
+	  name: $pod
+	  namespace: default
+	  labels:
+	    app.kubernetes.io/name: padd-kafka-probe
+	spec:
+	  restartPolicy: Never
+	  terminationGracePeriodSeconds: 1
+	  activeDeadlineSeconds: 900
+	  automountServiceAccountToken: false
+	  securityContext:
+	    runAsNonRoot: true
+	    runAsUser: 65534
+	    runAsGroup: 65534
+	    fsGroup: 65534
+	    seccompProfile:
+	      type: RuntimeDefault
+	  containers:
+	    - name: probe
+	      image: $image
+	      command: ["sleep", "900"]
+	      securityContext:
+	        allowPrivilegeEscalation: false
+	        readOnlyRootFilesystem: true
+	        capabilities:
+	          drop: ["ALL"]
+	      volumeMounts:
+	        - name: probe
+	          mountPath: /etc/probe
+	          readOnly: true
+	        - name: tmp
+	          mountPath: /tmp
+	  volumes:
+	    - name: probe
+	      secret:
+	        secretName: $name
+	        defaultMode: 0440
+	    - name: tmp
+	      emptyDir: {}
+	MANIFEST
+	}
+	failed=0
+	# probe <label> <kubeconfig> <pod> <image> <command...>: start the pod, run the command in it and report its result.
+	probe() {
+	  local label="$1" f="$2" pod="$3" image="$4" out
+	  shift 4
+	  pod_manifest "$pod" "$image" | k "$f" apply -f - >/dev/null
+	  if out=$(k "$f" wait --for=condition=Ready "pod/$pod" --timeout=180s 2>&1 && k "$f" exec "$pod" -- "$@" 2>&1); then
+	    echo "$label ok"
+	  else
+	    echo "$label FAILED"
+	    # openssl prints the server certificate and the client prints brokers, so show only the lines that explain the error.
+	    printf '%s\n' "$out" | grep -iE 'error|fail|refused|timed out|timeout|denied|unable|exception|verif' | head -n 5 >&2 || true
+	    failed=1
+	  fi
+	}
+	tls_check='openssl s_client -brief -connect "$1" -CAfile /etc/probe/ca.pem -cert /etc/probe/tls.crt -key /etc/probe/tls.key -verify_return_error </dev/null'
+	java_check='printf "%s\n" security.protocol=SSL ssl.keystore.type=PEM ssl.keystore.location=/etc/probe/keystore.pem ssl.truststore.type=PEM ssl.truststore.location=/etc/probe/ca.pem > /tmp/client.properties && /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$1" --command-config /tmp/client.properties'
+	for target in "data:$padc" "integration:$padd"; do
+	  cluster="${target%%:*}"
+	  f="${target#*:}"
+	  k "$f" delete secret "$name" --ignore-not-found >/dev/null
+	  k "$f" create secret generic "$name" --from-file=ca.pem="$dir/ca.pem" --from-file=tls.crt="$dir/tls.crt" --from-file=tls.key="$dir/tls.key" --from-file=keystore.pem="$dir/keystore.pem" >/dev/null
+	  probe "$cluster cluster: kafka mTLS" "$f" "$name" {{padd_netcheck_image}} sh -c "$tls_check" sh "$bootstrap"
+	  [ "$cluster" != integration ] || probe "$cluster cluster: kafka java PEM" "$f" "$name-java" {{padd_kafka_client_image}} sh -c "$java_check" sh "$bootstrap"
+	done
+	exit "$failed"
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
 iceberg-spike-bucket:
