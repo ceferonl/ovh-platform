@@ -3,6 +3,7 @@
 
 import base64
 import importlib
+import importlib.util
 import json
 import logging
 import re
@@ -29,6 +30,9 @@ def load(name: str) -> ModuleType:
 
 
 results = load("lk_results")
+http = load("lk_http")
+zitadel = load("lk_zitadel")
+catalog = load("lk_catalog")
 
 
 def compose() -> dict:
@@ -171,6 +175,9 @@ def test_short_masks_tokens_and_secrets() -> None:
         '{"aws-secret-access-key": "hunter2"}',
         '{"secret-access-key":"hunter2"}',
         "s3.secret-access-key=hunter2",
+        "SECRET_ACCESS_KEY 'hunter2'",
+        "s3_secret_access_key='hunter2'",
+        '{"secret_access_key": "hunter2"}',
     ],
 )
 def test_short_masks_other_secret_forms(text: str) -> None:
@@ -222,3 +229,77 @@ def test_jwt_claims_pads_the_payload() -> None:
 def test_missing_grants_names_the_lost_one() -> None:
     found = [{"type": "select", "role": "r1"}, {"type": "ownership", "user": "oidc~1"}]
     assert results.missing_grants(found, {("select", "r1"), ("describe", "r1")}) == {("describe", "r1")}
+
+
+def test_scope_asks_audience_and_roles() -> None:
+    assert zitadel.scope("123") == ("openid urn:zitadel:iam:org:project:id:123:aud urn:zitadel:iam:org:projects:roles")
+
+
+def test_account_repr_hides_the_secret() -> None:
+    assert "hunter2" not in repr(zitadel.Account("lezer", "lezer", "hunter2", "42"))
+
+
+def test_reply_repr_hides_the_body() -> None:
+    """A token reply does not show its body in a traceback."""
+    assert "hunter2" not in repr(http.Reply(200, '{"access_token":"hunter2"}'))
+
+
+def test_s3_keys_repr_hides_both_keys() -> None:
+    text = repr(catalog.S3Keys("hunter2", "hunter3"))
+    assert "hunter2" not in text
+    assert "hunter3" not in text
+
+
+@pytest.mark.parametrize("status", [200, 204, 302, 404])
+def test_reply_ok_means_2xx(status: int) -> None:
+    assert http.Reply(status, "").ok is (status < 300)
+
+
+def test_checked_masks_and_names_the_action() -> None:
+    with pytest.raises(RuntimeError, match=r"create role: HTTP 409") as err:
+        http.checked(http.Reply(409, "client_secret=hunter2"), "create role")
+    assert "hunter2" not in str(err.value)
+
+
+@pytest.mark.parametrize(("text", "body"), [("", {}), ('{"id":"r1"}', {"id": "r1"})])
+def test_checked_returns_the_body(text: str, body: dict[str, str]) -> None:
+    """An empty body of a 204 reads as an empty object."""
+    assert http.checked(http.Reply(200, text), "x") == body
+
+
+def test_checked_rejects_a_non_object() -> None:
+    with pytest.raises(RuntimeError, match="not a JSON object"):
+        http.checked(http.Reply(200, "[1]"), "x")
+
+
+def test_user_id_names_the_oidc_subject() -> None:
+    assert catalog.user_id("42") == "oidc~42"
+
+
+def test_project_prints_only_the_id(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The run recipe reads the project id from stdout."""
+    spec = importlib.util.spec_from_file_location("lakekeeper_authz_spike", SPIKE / "spike.py")
+    assert spec
+    assert spec.loader
+    spike = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spike)
+    monkeypatch.setattr(zitadel, "ensure_project", lambda: "123")
+    spike.main(["project"])
+    assert capsys.readouterr().out == "123\n"
+
+
+def test_fresh_secret_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zitadel takes a moment before it accepts a new client secret."""
+    replies = iter([http.Reply(400, "Errors.User.Machine.Secret.NotExisting"), http.Reply(200, "{}")])
+    monkeypatch.setattr(zitadel, "token", lambda _account, _scope: next(replies))
+    monkeypatch.setattr(zitadel.time, "sleep", lambda _seconds: None)
+    assert zitadel.first_token(zitadel.Account("lezer", "lezer", "x", ""), "openid").status == 200
+
+
+def test_fresh_secret_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused secret ends with the answer of Zitadel after a fixed number of tries."""
+    calls: list[str] = []
+    monkeypatch.setattr(zitadel, "token", lambda _account, scope: calls.append(scope) or http.Reply(401, "no"))
+    monkeypatch.setattr(zitadel.time, "sleep", lambda _seconds: None)
+    assert zitadel.first_token(zitadel.Account("lezer", "lezer", "x", ""), "openid").status == 401
+    assert len(calls) == zitadel.TOKEN_TRIES

@@ -27,7 +27,7 @@ SECRET_PATTERNS = (
     # A secret key, then "=" or a quoted value, also with backslash-escaped quotes.
     (
         re.compile(
-            r"((?:secret(?:-access-key)?|token|credential)(?:\\*[\"'])?(?:\s*=\s*|(?:\s*:\s*|\s+)\\*[\"']))"
+            r"((?:secret(?:[-_]access[-_]key)?|token|credential)(?:\\*[\"'])?(?:\s*=\s*|(?:\s*:\s*|\s+)\\*[\"']))"
             r"(?:\\*[\"'][^\"'\\]+\\*[\"']|(?<=[\"'])[^\"'\\]+|[^&\s\"',;\\]+)",
             re.IGNORECASE,
         ),
