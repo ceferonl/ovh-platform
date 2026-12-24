@@ -96,12 +96,12 @@ run "shared_subnet_with_integration_pool" {
 
   assert {
     condition     = output.integration_pool == { start = "10.10.12.2", end = "10.10.15.253" }
-    error_message = "The integration pool must stop before the ops load balancer IP."
+    error_message = "The integration pool must end at the ops load balancer IP."
   }
 
   assert {
     condition     = output.ops_lb_ip == "10.10.15.253"
-    error_message = "The ops load balancer IP must lie outside the integration pool."
+    error_message = "The ops load balancer IP must be the last address of the integration pool."
   }
 }
 

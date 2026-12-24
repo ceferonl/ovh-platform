@@ -74,7 +74,7 @@ def test_postgres_module_tests_pass() -> None:
 
 
 def test_secrets_module_tests_pass() -> None:
-    """The secrets module outputs five paths with their keys."""
+    """The secrets module outputs five paths with their keys and the optional ops-lb-source-cidr key."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
     assert re.search(r"\b7 passed\b", result.stdout)
