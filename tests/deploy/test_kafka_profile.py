@@ -38,6 +38,7 @@ def init_script_text() -> str:
 
 def init_script_topic_configs() -> dict[str, dict[str, str]]:
     """Return topic name to config of every topic the init script creates."""
+    text = init_script_text()
     tables = re.search(r"for table in ([\w ]+); do", text)
     names = re.search(r"for name in ([\w ]+); do", text)
     assert tables
