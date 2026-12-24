@@ -141,6 +141,41 @@ def test_setup_timeout_keeps_sensor_stopped() -> None:
     assert not [event for event in events if event.startswith("start")]
 
 
+class RestartingDagster(FakeDagster):
+    """A webserver that fails the first reload and the first start, such as during a rollout."""
+
+    @override
+    def reload(self) -> None:
+        """Fail the first reload."""
+        super().reload()
+        if self.reloads == 1:
+            msg = "kubectl exec failed: connection refused"
+            raise RuntimeError(msg)
+
+    @override
+    def start(self, sensor: SensorRef) -> None:
+        """Fail the first start."""
+        first = not any(event.startswith("start") for event in self.events)
+        super().start(sensor)
+        if first:
+            msg = "kubectl exec failed: connection refused"
+            raise RuntimeError(msg)
+
+
+def test_restarting_webserver_is_retried() -> None:
+    """A webserver that is briefly away does not end the reload or the start of the sensor."""
+    events: list[str] = []
+    setup(cluster(events), RestartingDagster(events), lambda *_: OK, (waiter(), waiter()))
+    assert events.count("reload") == 2
+    assert events.count("start hr_openmetadata_sensor") == 2
+
+
+def test_lasting_error_is_in_the_timeout() -> None:
+    """The timeout of the search holds the last error of the webserver."""
+    with pytest.raises(TimeoutError, match="connection refused"):
+        find_sensor(RestartingDagster([]), waiter(attempts=1))
+
+
 def test_stopped_sensor_is_not_stopped_again() -> None:
     """A stopped sensor is only started."""
     events = run_setup(results=[OK], sensor=STOPPED)

@@ -231,6 +231,15 @@ class Dagster:
         return result
 
 
+def _errors_of(call: Callable[[], None]) -> list[str]:
+    """Run a call to the webserver and return its error as a pending item, because a rollout can interrupt it."""
+    try:
+        call()
+    except RuntimeError as err:
+        return [str(err)]
+    return []
+
+
 def find_sensor(dagster: Dagster, waiter: Waiter) -> SensorRef:
     """Reload the workspace until it shows the OpenMetadata sensor.
 
@@ -244,21 +253,22 @@ def find_sensor(dagster: Dagster, waiter: Waiter) -> SensorRef:
         The sensor.
 
     Raises:
-        TimeoutError: If no sensor shows. The message holds the load error of each code location that failed.
+        TimeoutError: If no sensor shows. The message holds the last error of the webserver and of each code location.
         ValueError: If more than one sensor matches.
     """
     found: list[SensorRef] = []
 
-    def pending() -> list[str]:
+    def search() -> None:
         dagster.reload()
         sensors = dagster.openmetadata_sensors()
         if len(sensors) > 1:
             msg = f"more than one OpenMetadata sensor: {', '.join(s.name for s in sensors)}"
             raise ValueError(msg)
         found.extend(sensors)
-        return [] if sensors else [f"no sensor *{SENSOR_SUFFIX}", *dagster.load_errors()]
+        if not sensors:
+            raise RuntimeError(", ".join((f"no sensor *{SENSOR_SUFFIX}", *dagster.load_errors())))
 
-    waiter.until_empty("the OpenMetadata sensor", pending)
+    waiter.until_empty("the OpenMetadata sensor", lambda: _errors_of(search))
     return found[0]
 
 
@@ -288,7 +298,7 @@ def setup(cluster: Cluster, dagster: Dagster, run_module: RunModule, waiters: tu
         cluster: The cluster of the environment.
         dagster: The Dagster webserver.
         run_module: Runs a module in the pod of a code location.
-        waiters: The limit of the sensor and release waits, and the limit of the module attempts.
+        waiters: The limit of the sensor, release and start waits, and the limit of the module attempts.
 
     Raises:
         TimeoutError: If a wait or the last module attempt fails. The message holds the last output.
@@ -308,8 +318,7 @@ def setup(cluster: Cluster, dagster: Dagster, run_module: RunModule, waiters: tu
         return [] if result.code == 0 else [output]
 
     attempts.until_empty("the OpenMetadata setup", pending)
-    logger.info("starting sensor %s", sensor.name)
-    dagster.start(sensor)
+    wait.until_empty(f"the start of sensor {sensor.name}", lambda: _errors_of(lambda: dagster.start(sensor)))
 
 
 def check(dagster: Dagster, run_module: RunModule, waiter: Waiter) -> ModuleResult:
