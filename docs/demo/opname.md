@@ -24,7 +24,7 @@ Het script stopt als `DEBUG` of `PWDEBUG` een waarde heeft.
 
 ## Eenmalig na elke verse stack
 
-Een verse stack heeft de kijkgebruiker `hhs-demo-viewer` niet.
+Een verse stack heeft de kijkgebruiker `demo-viewer` niet.
 Neem eerst de lease met `just beelink-up`, zoals bij Opnemen.
 Maak de gebruiker dan aan met dit commando.
 
@@ -36,6 +36,7 @@ Het recept maakt de gebruiker zonder rol en zonder beheerrechten.
 Het schrijft login en wachtwoord naar `~/.config/platform/demo-viewer.secrets` met mode 600.
 De keys heten `VIEWER_LOGIN_NAME` en `VIEWER_PASSWORD`.
 Een bestaande gebruiker blijft bestaan.
+Noemt het bestand nog een oude naam met een voorvoegsel, dan vervangt het recept die kijkgebruiker en schrijft het bestand opnieuw.
 Het recept schrijft het bestand opnieuw als het ontbreekt, als een key leeg is of als de mode niet 600 is.
 Het zet dan ook een nieuw wachtwoord.
 

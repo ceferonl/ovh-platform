@@ -12,9 +12,10 @@ Het ontwerp staat in `docs/specs/2026-12-22-issue-98-uc3-camel-design.md`.
 ## Voorwaarden
 
 - De stack van pad D draait met `docker-compose.integration.yml`.
-- `just demo-accounts` heeft het service account `hhs-uc3-camel` gemaakt.
+- `just demo-accounts` heeft het service account `uc3-camel` gemaakt.
   Op de Beelink doet `just beelink-zitadel` dat.
 - Na die stap is de stack opnieuw gestart, zodat `uc3-camel` de client-waarden heeft en `gravitee-setup` het abonnement maakt.
+- Na een hernoeming van de accounts gelden dezelfde twee stappen, namelijk `just beelink-zitadel` en daarna opnieuw starten.
 - De diensten `uc3-camel` en `uc3-sftp-receiver` draaien en publiceren geen poort.
 - De eenmalige diensten `uc3-setup` en `uc3-sftp-keys` tonen `exited` met code 0.
 

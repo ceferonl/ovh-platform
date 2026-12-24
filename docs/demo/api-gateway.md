@@ -24,7 +24,7 @@ Het commando `just --evaluate domain` toont het domein.
    `just platform-up` blijft pad A, zonder gateway.
 3. Wacht tot de dienst `gravitee-setup` stopt met exitcode 0.
    De dienst publiceert elke API-versie met een JWT-plan en een specificatie.
-   Daarna maakt de dienst het abonnement van `hhs-demo-client` op elke versie.
+   Daarna maakt de dienst het abonnement van `demo-client` op elke versie.
    Ten slotte zet de dienst de gateway als Access URL van elke API in de portal.
    De knop "Explore APIs" opent dan de lijst met alle API's, want de portal gebruikt geen categorieën.
 
@@ -32,7 +32,7 @@ Het commando `just --evaluate domain` toont het domein.
 
 ## Een aanroep via de gateway
 
-Haal een token op zoals `docs/reference/zitadel-entra.md` beschrijft, met het serviceaccount `hhs-demo-client`.
+Haal een token op zoals `docs/reference/zitadel-entra.md` beschrijft, met het serviceaccount `demo-client`.
 Roep daarna de gateway aan.
 Gebruik `/v2/oeapi/persons` in plaats van `/oeapi/persons` voor versie 2.
 
@@ -43,8 +43,8 @@ curl -s -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate dom
 | Aanroep | Antwoord |
 |---|---|
 | zonder token | 401 van de gateway |
-| met een token van `hhs-demo-norole` | 401 van de gateway, want dit account heeft geen abonnement |
-| met een token van `hhs-demo-client` | hetzelfde antwoord als `https://api.<domein>/persons` |
+| met een token van `demo-norole` | 401 van de gateway, want dit account heeft geen abonnement |
+| met een token van `demo-client` | hetzelfde antwoord als `https://api.<domein>/persons` |
 | een pad buiten `/persons` en `/organisations` | 403 van de gateway |
 | meer dan 60 aanroepen per minuut per versie | 429 van de gateway |
 
@@ -150,6 +150,7 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 9. Verwijder de API met `DELETE <MGMT_V2>/apis/<api-id>`.
 
 `gravitee-setup` verwijdert nooit een API.
+De dienst verwijdert wel een applicatie met een voorvoegsel voor de naam van een afnemer.
 Een versie die alleen uit `VERSIONS` verdwijnt, blijft dus op de gateway staan.
 
 Roep de beheer-API aan met `curl` in de container `srdp-gravitee-management-api`, als gebruiker `admin`.
