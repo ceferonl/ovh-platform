@@ -102,6 +102,37 @@ def test_concurrency_retried_conflict_is_detour() -> None:
     assert cases.concurrency_result("c", 200, 200, ["retried: a", "plain error"]).outcome == "faalt"
 
 
+def test_concurrency_detail_quotes_first_stayed_error() -> None:
+    """Lost rows name the retried and stayed counts and quote the first error that stayed."""
+    errors = ["retried: conflict one", "TransactionException: stayed one", "IOException: stayed two"]
+    detail = cases.concurrency_result("c", 190, 200, errors).detail
+    assert "1 retried" in detail
+    assert "2 stayed" in detail
+    assert "TransactionException: stayed one" in detail
+    assert "IOException: stayed two" not in detail
+
+
+def test_concurrency_detail_quotes_retried_without_stayed() -> None:
+    """Lost rows with only retried errors quote the first retried one, clipped."""
+    detail = cases.concurrency_result("c", 190, 200, ["retried: " + "x" * 1000]).detail
+    assert "1 retried" in detail
+    assert "0 stayed" in detail
+    assert len(detail) < 500
+
+
+def test_concurrency_rows_label_names_the_sum() -> None:
+    """The label of the count is replaceable, so an update case says ``sum_n``."""
+    detail = cases.concurrency_result("c", 3400, 4000, [], rows_label="sum_n").detail
+    assert detail.startswith("sum_n=3400 expected=4000")
+    assert "rows=" not in detail
+
+
+def test_virtual_host_endpoint_puts_bucket_first() -> None:
+    """The bucket becomes the first host label and the scheme stays."""
+    url = cases.virtual_host_endpoint("https://s3.gra.io.cloud.ovh.net", "my-bucket")
+    assert url == "https://my-bucket.s3.gra.io.cloud.ovh.net"
+
+
 def test_orphans_and_dangling() -> None:
     """Objects without catalog entry are orphans, entries without object dangle."""
     assert cases.orphans({"a", "b"}, {"b", "c"}) == {"a"}

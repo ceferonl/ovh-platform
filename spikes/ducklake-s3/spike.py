@@ -645,7 +645,8 @@ def part_concurrency(run_id: str) -> int:
         updates = [[(UPDATE_SQL, [])] * WRITER_UPDATES for _ in WRITERS]
         errors = run_writers(data_path, updates)
         total = scalar(con, "SELECT sum(n) FROM lake.events")
-        emit(concurrency_result("twee schrijvers update", total, updated_rows * WRITER_UPDATES * len(WRITERS), errors))
+        expected_sum = updated_rows * WRITER_UPDATES * len(WRITERS)
+        emit(concurrency_result("twee schrijvers update", total, expected_sum, errors, rows_label="sum_n"))
 
         snapshots = scalar(con, "SELECT count(*) FROM lake.snapshots()")
         enable_immediate_cleanup(con)
@@ -955,7 +956,8 @@ def measure_restore(lab: RestoreLab, prefix: str, scenario: str, expected_rows: 
     rows_ok = False
     try:
         try:
-            rows_ok = scalar(con, f"SELECT count(*) FROM {RESTORE_TABLE}") == expected_rows  # noqa: S608
+            # count(*) comes from the catalog statistics, so read every row to open the data files.
+            rows_ok = len(con.execute(f"SELECT * FROM {RESTORE_TABLE}").fetchall()) == expected_rows  # noqa: S608
         except duckdb.Error as err:
             error = f"; {describe(err)}"
         listed = lab.keys(data_prefix)

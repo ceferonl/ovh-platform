@@ -8,6 +8,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
 Outcome = Literal["werkt", "werkt met omweg", "faalt"]
 ClientName = Literal["dlt-s3fs", "boto3", "duckdb-httpfs", "polars"]
@@ -20,6 +21,7 @@ OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 SPIKE_BUCKET_PREFIX = "srdp-hhs-ducklake-s3-spike-"
 PYTHON_VERSION = "3.13"
 RETRIED_PREFIX = "retried: "
+QUOTE_LENGTH = 200
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,20 @@ def clip(text: str, key_ids: set[str], limit: int) -> str:
     return " ".join(redact(text, key_ids).split())[:limit]
 
 
+def virtual_host_endpoint(endpoint: str, bucket: str) -> str:
+    """Return the endpoint URL with the bucket as first host label, for virtual-hosted style requests.
+
+    Args:
+        endpoint: The regional endpoint URL, without the bucket.
+        bucket: The bucket name.
+
+    Returns:
+        The endpoint URL with the same scheme, port and path and ``<bucket>.`` before the host.
+    """
+    parts = urlsplit(endpoint)
+    return urlunsplit(parts._replace(netloc=f"{bucket}.{parts.netloc}"))
+
+
 def result_line(result: Result) -> str:
     """Return the log line of a result: ``RESULT`` and the result as JSON."""
     return f"RESULT {json.dumps(asdict(result), ensure_ascii=False)}"
@@ -155,26 +171,49 @@ def maintenance_result(function: str, diff: ListingDiff, *, expect_removed: bool
     return Result(part="maintenance", case=function, outcome="werkt", detail=detail)
 
 
-def concurrency_result(case: str, rows: int, expected_rows: int, errors: list[str]) -> Result:
+def error_summary(errors: list[str]) -> str:
+    """Count the retried and the stayed errors and quote the first stayed one, else the first retried one.
+
+    Args:
+        errors: The writer errors. A conflict that the retry solved starts with ``retried: ``.
+
+    Returns:
+        The counts and the clipped quote, or an empty string for no errors.
+    """
+    if not errors:
+        return ""
+    retried = [error for error in errors if error.startswith(RETRIED_PREFIX)]
+    stayed = [error for error in errors if not error.startswith(RETRIED_PREFIX)]
+    first = clip((stayed or retried)[0], set(), QUOTE_LENGTH)
+    return f"{len(retried)} retried, {len(stayed)} stayed; first: {first}"
+
+
+def concurrency_result(
+    case: str, rows: int, expected_rows: int, errors: list[str], *, rows_label: str = "rows"
+) -> Result:
     """Judge one concurrency case from the row count and the writer errors.
 
     Args:
         case: The name of the case.
-        rows: The rows in the table after both writers ended.
-        expected_rows: The rows that both writers wrote together.
+        rows: The number to compare, the row count or a sum.
+        expected_rows: The number that both writers wrote together.
         errors: The writer errors. A conflict that the retry solved starts with ``retried: ``.
+        rows_label: The name of the number in the detail.
 
     Returns:
         ``werkt`` for all rows and no error, ``werkt met omweg`` for all rows and only retried conflicts,
         and ``faalt`` for lost rows or for an error that stayed.
     """
+    count = f"{rows_label}={rows}"
+    summary = error_summary(errors)
     if rows != expected_rows:
-        return Result("concurrency", case, "faalt", f"rows={rows} expected={expected_rows} errors={len(errors)}")
+        detail = f"{count} expected={expected_rows} errors={len(errors)}"
+        return Result("concurrency", case, "faalt", f"{detail}; {summary}" if summary else detail)
     if not errors:
-        return Result("concurrency", case, "werkt", f"rows={rows}")
+        return Result("concurrency", case, "werkt", count)
     if all(error.startswith(RETRIED_PREFIX) for error in errors):
-        return Result("concurrency", case, "werkt met omweg", f"rows={rows}; {len(errors)} conflicts solved by retry")
-    return Result("concurrency", case, "faalt", f"rows={rows}; errors={len(errors)}; first: {errors[0]}")
+        return Result("concurrency", case, "werkt met omweg", f"{count}; {len(errors)} conflicts solved by retry")
+    return Result("concurrency", case, "faalt", f"{count}; errors={len(errors)}; {summary}")
 
 
 def orphans(listed: set[str], cataloged: set[str]) -> frozenset[str]:

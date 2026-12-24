@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Protocol
 
-from cases import Result, clip, redact, result_line
+from cases import Result, clip, redact, result_line, virtual_host_endpoint
 
 if TYPE_CHECKING:
     import duckdb
@@ -251,7 +251,7 @@ class PolarsClient:
             "aws_access_key_id": settings.key_id,
             "aws_secret_access_key": settings.secret,
             "aws_region": settings.region,
-            "aws_endpoint_url": settings.endpoint,
+            "aws_endpoint_url": virtual_host_endpoint(settings.endpoint, settings.bucket),
             "aws_virtual_hosted_style_request": "true",
         }
 
