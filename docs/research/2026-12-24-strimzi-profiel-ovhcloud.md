@@ -5,7 +5,7 @@ De spike draait een eigen Kafka-cluster met Strimzi op Managed Kubernetes (MKS) 
 De kolom "Managed Kafka (#165)" in elke tabel komt uit die notitie, en de kolom "Strimzi (#394)" komt uit deze run.
 Het profiel staat in `deploy/kubernetes/kafka-profile/` en de OpenTofu-code in `deploy/opentofu/ovhcloud/kafka-profile-spike/`.
 De recepten staan in het blok "Kafka profile spike (#394)" van de `Justfile`.
-De clients zijn die van #165, met daarnaast de toegangscontrole in `docs/research/2026-12-24-strimzi-profiel-ovhcloud/`.
+De clients zijn de testclients van #165, met daarnaast de toegangscontrole in `docs/research/2026-12-24-strimzi-profiel-ovhcloud/`.
 Alle tijden zijn UTC.
 Alle uitvoer in deze notitie is geredigeerd, en een IP-adres heet `<ip>`.
 Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).
@@ -14,7 +14,7 @@ Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-adv
 
 | Meting | Managed Kafka (#165) | Strimzi (#394) |
 |:---|:---|:---|
-| 1. Drie clients met mTLS | Werken alle drie | Werken alle drie |
+| 1. Drie testclients met mTLS | Werken alle drie | Werken alle drie |
 | 2. Toegangscontrole | Niet gemeten in #165 | Drie keer `PASS` |
 | 3. Upgrade | 1440 s, niets verloren en niets dubbel | 154 s, niets verloren en niets dubbel, met een beperking bij de CDC-telling |
 | 4. Uitval van een broker of een node | Niet gemeten in #165 | Niets verloren en niets dubbel, broker terug na 36 tot 80 s |
@@ -51,8 +51,12 @@ De overlay noemt `csi-cinder-high-speed` daarom bij naam.
 
 - De `base` bevat het cluster, de topics, de gebruikers met hun ACL's en Kafka Connect, zonder waarden van OVHcloud.
   De topics en ACL's zijn gelijk aan die van `deploy/docker/kafka-init.sh`, en een test bewaakt dat.
-- De overlay `ovhcloud` voegt de StorageClass, de resources van de brokers, de spreiding over nodes, de versie van Kafka en de externe listener toe.
+  De base zet ook de spreiding van de brokers over de nodes, hun requests en limieten, en hun heap.
+- De overlay `ovhcloud` voegt de StorageClass, de grootte van de schijf, de versie van Kafka en de externe listener toe.
 - De component `spike-probes` bevat de topics en gebruikers van de metingen.
+
+Tijdens de live run stonden de spreiding, de resources en de heap nog in de overlay `ovhcloud`.
+Ze zijn daarna naar de base verplaatst, en de gerenderde overlay is daarbij gelijk gebleven.
 
 Het recept schrijft het eigen IP en de adressen van de nodes in een kustomization in `~/.config/platform/`, buiten de repository.
 
@@ -99,8 +103,10 @@ Het integratiecluster van dev draait op `standard`, dus het control plane van de
 
 ## Meting 1: de clients met mTLS
 
-Alle drie de clients van de demo werken met mTLS tegen het eigen cluster, met dezelfde versies als in #165.
+De drie testclients van #165 werken met mTLS tegen het eigen cluster, met dezelfde versies als in #165.
+De clients van de demo zelf loggen nog in met SASL, zoals [Grenzen van deze run](#de-clients-van-de-demo-loggen-nog-in-met-sasl) beschrijft.
 Run `20261224135905` duurde ongeveer 140 seconden en eindigde met exitcode 0.
+De run draaide op Kafka 4.3.2, vóór de upgrade van meting 3.
 
 | Onderwerp | Managed Kafka (#165) | Strimzi (#394) |
 |:---|:---|:---|
@@ -201,7 +207,8 @@ Over de wijzigingen in de laatste seconden vóór 16:18:36 zegt deze meting dus 
 De upgrade zelf valt helemaal binnen het gemeten bereik.
 
 Het recept past `version` en `metadataVersion` tegelijk aan.
-Een terugkeer naar een oudere versie is niet getest.
+De overlay `ovhcloud` zet Kafka nog vast op 4.3.2.
+Een nieuwe `just kafka-profile-spike-up` na de upgrade vraagt Strimzi dus om een oudere versie, en die terugkeer is niet getest.
 
 ## Meting 4: uitval van een broker en van een node
 
@@ -271,6 +278,16 @@ Het cluster en de instance in die lijst zijn van het integratiecluster van dev (
 Het recept leest de lijsten nu opnieuw, tot ten hoogste 300 seconden.
 Die wijziging kwam na de live run en is alleen met stubs getest.
 
+Na de live run zijn ook deze punten in de recepten gewijzigd, en ook die zijn alleen met stubs getest:
+
+- `kafka-profile-spike-down` houdt de bestanden en stopt met exitcode 1 als `docker compose down` faalt.
+  Het recept breekt daarvoor nog wel alles in de cloud af.
+- `kafka-profile-spike-down` verwijdert ook het Docker-volume `kafka-profile-spike-uv-cache` van de toegangscontrole.
+- `kafka-profile-spike-up` stopt als het de state niet kan lezen.
+  Staan er resources in de state en is het bestand met de regio weg, dan neemt het recept de regio uit de state.
+- `kafka-profile-spike-fault node` stopt met exitcode 1 als de broker na de reboot 300 seconden `Ready` blijft.
+- `kafka-spike-bg` geeft `DOCKER_HOST` door aan het recept dat het start.
+
 De live run toonde ook een fout in de controle op achtergebleven schijven.
 MKS noemt een Cinder-volume `ovh-managed-kubernetes-<id>-pvc-<uuid>`, en het recept zocht alleen namen die met `pvc-` beginnen.
 Het recept herkent nu beide vormen, met een test.
@@ -309,14 +326,34 @@ De prijzen komen uit de notitie van #165, gelezen op 2026-12-23, zonder btw en m
 | Onderwerp | Managed Kafka (#165) | Strimzi (#394) |
 |:---|:---|:---|
 | Per maand | € 609,26 voor `production` met 3 nodes `b3-8` | € 138,19 met MKS `free` en € 203,89 met MKS `standard` |
-| Inhoud | 3 nodes, zonder extra opslag en verkeer | 3 nodes `b3-8` en 300 GB schijf, zonder verkeer |
+| Inhoud | 3 nodes, zonder extra opslag en verkeer | 3 nodes `b3-8` en 300 GB schijf als aanname, zonder verkeer |
 | Kosten van de spike | € 2,22, geschat, met Connect en Postgres | Ongeveer € 0,48, geschat |
+
+De 300 GB in de maandprijs van Strimzi is een aanname van #165, met 100 GB per broker.
+De spike zelf gebruikte drie schijven van 10Gi.
 
 Het cluster van deze spike bestond van ongeveer 13:47 tot 16:55, dus ruim drie uur.
 De schatting rekent met € 0,0512 per node per uur en telt schijven en verkeer niet mee.
 De factuur van OVHcloud geeft het echte bedrag.
 
 ## Grenzen van deze run
+
+### De clients van de demo loggen nog in met SASL
+
+De clients van de demo kunnen nog niet inloggen op dit profiel.
+Elke `KafkaUser` van de base heeft `type: tls`, en de listener eist mTLS.
+De clients van de demo zetten `SASL_PLAINTEXT` met `PLAIN` vast in de code of in hun configuratie:
+
+- `projects/hr/src/etl/events.py`, en daarmee ook `event_sensor.py`, `event_listener.py` en `event_access_check.py`, die er hun instellingen uit halen;
+- `projects/hr/src/etl/cdc.py`;
+- `projects/hr/src/etl/uc3_delivery_sensor.py`;
+- `integration/camel/src/main/resources/application.properties`;
+- `integration/uc3/src/main/resources/application.properties`.
+
+Gemeten zijn de testclients van #165, die van zichzelf mTLS gebruiken.
+De clients van de demo moeten dus eerst van SASL naar mTLS.
+De managed Kafka vraagt dezelfde wijziging, zoals de [notitie van #165](2026-12-23-managed-kafka-ovhcloud.md#verschillen-met-105) beschrijft.
+Op Compose zet ook `deploy/docker/kafka-connect/start.sh` SASL, en de base slaat dat script over en geeft Connect een eigen config met mTLS.
 
 ### Kafka Connect uit de base is niet getest tegen Strimzi
 
@@ -339,12 +376,16 @@ De run bewijst dus dat de image en het startcommando met mTLS tegen Strimzi werk
 De ConfigMap van de base is alleen met statische tests gecontroleerd.
 De base slaat `start.sh` over, en dat script zet op Compose de connector.
 Wie de base met Connect gebruikt, moet de connector dus zelf aanmaken.
+De REST-API van Connect luistert in de base alleen op `127.0.0.1`, dus dat kan alleen vanuit de pod zelf of met `kubectl port-forward`.
+De connector van de demo leest zijn wachtwoord uit `HR_SOURCE_CDC_PASSWORD`, en de Deployment van de base zet die variabele niet.
 
 ### Andere grenzen
 
 - De clients draaiden buiten het cluster en gebruikten de externe listener.
-  Geen client van de demo gebruikte de interne listener op poort 9093.
+  Geen client gebruikte de interne listener op poort 9093.
 - De run gebruikte het publieke netwerk, en het privénetwerk van dev is niet getest.
+- De externe listener liet volgens de configuratie alleen het eigen IP toe.
+  Een geweigerde verbinding vanaf een ander adres is niet gemeten.
 - De connector van run `20261224140318` bleef na het verdwijnen van de containers in het configuratietopic van Connect staan.
   De volgende start van de probe weigerde daarom, en de connector is met de REST-API van Connect verwijderd.
 - De belasting was licht, met 10 berichten per seconde en één partitie per topic.
@@ -363,6 +404,8 @@ De betrouwbaarheid is in deze metingen gelijk en beslist dus niets.
 Deze twee redenen geven de doorslag:
 
 - Drie brokers op `b3-8` passen niet naast het integratiecluster van dev.
+  Kafka op dev moet in de regio van dat cluster staan, `RBX-A`, omdat #105 Kafka op het privénetwerk van het integratiecluster zet.
+  De spike draaide zelf in `GRA11` en op het publieke netwerk, en had dus geen last van die grens.
   Een project heeft per regio plaats voor 3 VM's en 6 cores (#264), en het integratiecluster gebruikt tot 4 van die cores ([ADR 0023](../adr/0023-dev-integration-cluster-in-demo-project.md)).
 - Het team neemt met Strimzi het beheer van de operator, de brokers en de schijven over.
 
@@ -373,8 +416,10 @@ Voor Strimzi pleiten deze punten:
 - De uitval van een node en de weigeringen van de ACL's zijn gemeten.
 
 Weeg de keuze opnieuw als het quotum groeit (#264), of als de maandprijs de grens wordt.
-De clients gebruiken op beide varianten dezelfde instellingen voor mTLS.
-Een latere overstap wijzigt het bootstrap-adres, de certificaten en de ACL's voor de consumer groups, en vraagt geen wijziging in de code van de clients.
+De clients van de demo moeten voor beide varianten eerst van SASL naar mTLS.
+De [Grenzen van deze run](#de-clients-van-de-demo-loggen-nog-in-met-sasl) noemen de plaatsen in de code, en de [notitie van #165](2026-12-23-managed-kafka-ovhcloud.md#verschillen-met-105) noemt dezelfde stap voor de managed Kafka.
+Clients die al mTLS gebruiken, hebben op beide varianten dezelfde instellingen.
+Voor die clients wijzigt een latere overstap het bootstrap-adres, de certificaten en de ACL's voor de consumer groups, en vraagt hij geen wijziging in de code.
 
 ### Advies voor #346 en #350
 
@@ -384,18 +429,29 @@ De waarden van Azure en Scaleway komen uit de documentatie en uit de OpenTofu-co
 
 Deze punten gelden voor beide clouds:
 
+- Zet de clients van de demo eerst om van SASL naar mTLS.
+  De [Grenzen van deze run](#de-clients-van-de-demo-loggen-nog-in-met-sasl) noemen de plaatsen, en tot die tijd weigert het profiel deze clients.
+- Regel de certificaten voor de namespace `srdp`.
+  Strimzi zet het Secret van elke gebruiker en het CA-certificaat van het cluster in de namespace `kafka-profile`.
+  Een pod in `srdp` kan een Secret uit een andere namespace niet mounten, dus daar is een kopie nodig.
 - Laat de externe listener weg.
   Alle clients draaien in hetzelfde cluster, dus de interne listener `tls` op poort 9093 is genoeg.
   Zonder externe listener zijn er geen publieke nodes, geen load balancer en geen `advertisedHost` nodig.
 - Kies het type `loadbalancer` als er toch een client buiten het cluster komt.
   Strimzi maakt dan [één load balancer per broker en één voor de bootstrap](https://strimzi.io/docs/operators/latest/configuring.html), dus vier in totaal.
   Beperk de toegang met `loadBalancerSourceRanges` en `networkPolicyPeers`.
-- Neem de `podAntiAffinity` van de overlay `ovhcloud` over, zodat de uitval van één node één broker raakt.
+- Laat de spreiding over nodes, de resources en de heap van de brokers uit de overlay.
+  De base zet ze, en door de `podAntiAffinity` raakt de uitval van één node één broker.
 - Zet Kafka op 4.4.0 met `metadataVersion` 4.4-IV2.
   Strimzi 1.4.0 ondersteunt die versie, en de metingen van uitval en verbruik draaiden erop.
+  Debezium, de probeclient en de toegangscontrole draaiden op 4.4.0.
+  De Python-client voor de events en Camel draaiden alleen op 4.3.2, dus test die twee opnieuw.
   Een verse installatie op 4.4.0 is niet getest, want de spike kwam er met een upgrade.
+  De overlay `ovhcloud` zet Kafka nog vast op 4.3.2, dus neem de versie daar niet uit over.
 - Publiceer de image `srdp-kafka-connect` in een registry die het cluster kan lezen, en maak de connector zelf aan.
   Test Connect als eerste, want de config van de base draaide nog nergens tegen Strimzi.
+  De REST-API luistert alleen op `127.0.0.1`, dus maak de connector aan vanuit de pod of met `kubectl port-forward`.
+  Geef de Deployment ook `HR_SOURCE_CDC_PASSWORD` mee, want de connector van de demo leest die variabele en de base zet hem niet.
 - Laat het afbreekrecept eerst de namespace verwijderen en wachten tot elke PV weg is.
   De base zet `deleteClaim: false`, dus een schijf blijft anders staan.
 
@@ -406,7 +462,7 @@ Deze punten gelden voor beide clouds:
 | StorageClass | `managed-csi-premium` | AKS levert deze klasse mee, en Microsoft [raadt Premium SSD aan voor de meeste workloads](https://learn.microsoft.com/en-us/azure/aks/concepts-storage). De standaardklasse is gelijk aan `managed-csi` en gebruikt Standard SSD. `Standard_D4s_v5` [ondersteunt Premium Storage](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv5-series) |
 | Nodes | Drie nodes `Standard_D4s_v5`, met `node_count = 3` | `deploy/opentofu/azure/variables.tf` geeft standaard twee nodes, en met de `podAntiAffinity` blijft de derde broker dan op `Pending` staan. Een node heeft 4 vCPU en 16 GiB, dus meer dan de gemeten `b3-8` |
 | Externe listener | Geen. Zo nodig `loadbalancer` | AKS-nodes [hebben geen eigen publiek IP nodig](https://learn.microsoft.com/en-us/azure/aks/use-node-public-ips), en `aks.tf` zet het niet aan. Het type `nodeport` van de spike werkt daar dus niet vanaf het internet |
-| Resources van een broker | Request 500m en 2Gi, limiet 2Gi, heap 1 GiB | Dit zijn de waarden van de spike, met een gemeten verbruik tot 57m en 1244Mi |
+| Resources van een broker | Niets in de overlay | De base zet een request van 500m en 2Gi, een limiet van 2Gi en een heap van 1 GiB. De spike mat met die waarden een verbruik tot 57m en 1244Mi |
 
 #### Overlay voor Scaleway (#350)
 
@@ -415,8 +471,8 @@ Deze punten gelden voor beide clouds:
 | StorageClass | `sbs-default` | De [CSI-driver van Scaleway](https://github.com/scaleway/scaleway-csi/blob/master/examples/kubernetes/README.md) noemt deze klasse als basis, en Kapsule [levert de driver mee](https://github.com/scaleway/docs-content/blob/main/pages/kubernetes/storage/managing-storage.mdx). Een volume krijgt [standaard 5000 IOPS](https://github.com/scaleway/scaleway-csi). `sbs-15k` bestaat voor een zwaardere belasting |
 | Nodes | Drie nodes `PRO2-S`, met `size = 3` en `min_size = 3` | `deploy/opentofu/scaleway/cluster.tf` start met twee nodes en schaalt tussen één en drie. Een vast aantal van drie voorkomt dat een broker op een nieuwe node wacht. Een `PRO2-S` heeft [8 vCPU en 32 GiB](https://github.com/scaleway/docs-content/blob/main/pages/instances/reference-content/instances-datasheet.mdx) |
 | Externe listener | Geen. Zo nodig `loadbalancer` | `cluster.tf` zet `public_ip_disabled = true`, dus de nodes [hebben alleen een privé-IP](https://github.com/scaleway/docs-content/blob/main/pages/kubernetes/networking/secure-cluster-with-private-network.mdx). Het type `nodeport` van de spike werkt daar dus niet vanaf het internet |
-| Resources van een broker | Request 500m en 2Gi, limiet 2Gi, heap 1 GiB | Dit zijn de waarden van de spike, met een gemeten verbruik tot 57m en 1244Mi |
-| Login | mTLS per gebruiker | De [verkenning](2026-12-24-scaleway-verkenning.md) stelde SCRAM per gebruiker voor. Het profiel gebruikt mTLS, en dat is hier met alle drie de clients gemeten |
+| Resources van een broker | Niets in de overlay | De base zet een request van 500m en 2Gi, een limiet van 2Gi en een heap van 1 GiB. De spike mat met die waarden een verbruik tot 57m en 1244Mi |
+| Login | mTLS per gebruiker | De [verkenning](2026-12-24-scaleway-verkenning.md) stelde SCRAM per gebruiker voor. Het profiel gebruikt mTLS, en dat is hier gemeten met de drie testclients van #165. De clients van de demo loggen nog in met SASL en gaan eerst over op mTLS |
 
 #### Overige resources op beide clouds
 
