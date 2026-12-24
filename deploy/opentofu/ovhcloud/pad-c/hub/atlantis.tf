@@ -99,6 +99,9 @@ locals {
   atlantis_app_key_files = {
     for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-atlantis-${k}.pem")
   }
+  atlantis_mesh_key_files = {
+    for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/ovhcloud-padc-atlantis-${k}.key")
+  }
   atlantis_enabled_servers = var.atlantis_enabled ? { for k, s in local.atlantis_servers : k => s if contains(var.atlantis_servers, k) } : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
 
@@ -112,6 +115,10 @@ locals {
   tofu_sha256      = "fd5382d25a14f19fd03c6190407bd1e940492b81cbf72c00a6d0743a0eba7068"
   traefik_version  = "3.8.3"
   traefik_sha256   = "363fd1d499dd6a17b9acab8650a254f9d3581f115c0d46c8f6ad21fc98743cd1"
+
+  # Same pin as modules/mesh-router/main.tf.
+  tailscale_version = "1.106.6"
+  tailscale_sha256  = "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
 
   atlantis_tofu_version = "v${local.tofu_version}"
 
@@ -210,12 +217,13 @@ locals {
   # The default remote-exec script in /tmp is world-writable before it runs; ~/.ssh is 0700.
   atlantis_script_path = "/home/${local.atlantis_ssh_user}/.ssh/terraform_%RAND%.sh"
 
-  # Private upload directory of each server (key: server) and of each environment
-  # (key: server/env). The upload dir of an environment sits next to the one of its
-  # server on the same VM, so the names must differ.
+  # Private upload directory of each server (key: server), of each environment
+  # (key: server/env) and of the mesh key of each server (key: server/mesh). These dirs
+  # sit next to each other on the same VM, so the names must differ.
   atlantis_upload_dirs = merge(
     { for k in keys(local.atlantis_servers) : k => local.atlantis_files_upload_dir },
     { for key, p in local.atlantis_env_pairs : key => "/home/${local.atlantis_ssh_user}/padc-upload-${p.env}" },
+    { for k in keys(local.atlantis_servers) : "${k}/mesh" => "/home/${local.atlantis_ssh_user}/padc-upload-mesh-${k}" },
   )
 
   # Makes each upload dir empty, mode 0700 and owned by the SSH user. A symlink or
@@ -292,6 +300,20 @@ locals {
     )
   }
 
+  # Logs the VM in to Headscale once. A VM that is logged in stops at the status check,
+  # so a re-run never makes a second node. The key goes to a root-only file, never to argv.
+  atlantis_mesh_commands = {
+    for k in keys(local.atlantis_servers) : k => [
+      "set -eu",
+      "trap 'sudo rm -f /run/ts-authkey; sudo rm -rf ${local.atlantis_upload_dirs["${k}/mesh"]}' EXIT",
+      "sudo cloud-init status --wait",
+      "if sudo tailscale status >/dev/null 2>&1; then exit 0; fi",
+      "sudo sh -c 'umask 077; sed -n \"s/^ATLANTIS_${upper(k)}_MESH_AUTH_KEY=//p\" ${local.atlantis_upload_dirs["${k}/mesh"]}/mesh.key > /run/ts-authkey'",
+      "sudo test -s /run/ts-authkey",
+      "sudo tailscale up --login-server=https://${local.mesh_hostname} --auth-key=file:/run/ts-authkey --hostname=atlantis-${k} --accept-dns=false --timeout=120s",
+    ]
+  }
+
   atlantis_server_config = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-server.yaml.tftpl", {
       command         = s.command
@@ -331,17 +353,22 @@ locals {
         { comment = "SSH of the operator", protocol = "tcp", port = 22, sources = [var.operator_ssh_cidr] },
       ],
     )
+    interface_rules = [
+      { comment = "Atlantis UI over the mesh", interface = "tailscale0", protocol = "tcp", port = 4141 },
+    ]
   })
 
   atlantis_cloud_init = templatefile("${path.module}/templates/atlantis-cloud-init.yaml.tftpl", {
-    nftables_ruleset = local.atlantis_nftables
-    atlantis_version = local.atlantis_version
-    atlantis_sha256  = local.atlantis_sha256
-    tofu_version     = local.tofu_version
-    tofu_sha256      = local.tofu_sha256
-    traefik_version  = local.traefik_version
-    traefik_sha256   = local.traefik_sha256
-    paths            = local.atlantis_vm_paths
+    nftables_ruleset  = local.atlantis_nftables
+    atlantis_version  = local.atlantis_version
+    atlantis_sha256   = local.atlantis_sha256
+    tofu_version      = local.tofu_version
+    tofu_sha256       = local.tofu_sha256
+    traefik_version   = local.traefik_version
+    traefik_sha256    = local.traefik_sha256
+    tailscale_version = local.tailscale_version
+    tailscale_sha256  = local.tailscale_sha256
+    paths             = local.atlantis_vm_paths
   })
 
   atlantis_env_install_commands = {
@@ -653,4 +680,52 @@ resource "terraform_data" "atlantis_env" {
   }
 
   depends_on = [terraform_data.atlantis_files]
+}
+
+# Joins each VM to the mesh with a pre-auth key that the operator made on the hub
+# (just padc-atlantis-mesh-key). The key goes over SSH to a private dir of the SSH user,
+# never into user_data. A new key does not replace this resource, so a VM that is
+# logged in stays as it is. The upload continues on failure, so that remote-exec still
+# runs and removes the dir.
+resource "terraform_data" "atlantis_mesh" {
+  for_each = local.atlantis_enabled_servers
+
+  triggers_replace = sha256(join("", [
+    ovh_cloud_instance.atlantis[each.key].id,
+    sha256(join("\n", local.atlantis_mesh_commands[each.key])),
+    sha256(join("\n", local.atlantis_upload_prepare_commands["${each.key}/mesh"])),
+  ]))
+
+  lifecycle {
+    precondition {
+      condition     = fileexists(local.atlantis_mesh_key_files[each.key])
+      error_message = "Atlantis ${each.key} needs a mesh key. Run just padc-atlantis-mesh-key ${each.key}."
+    }
+  }
+
+  connection {
+    type        = "ssh"
+    host        = local.atlantis_public_ips[each.key]
+    user        = local.atlantis_ssh_user
+    agent       = false
+    private_key = file(pathexpand(var.operator_ssh_private_key_file))
+    script_path = local.atlantis_script_path
+  }
+
+  provisioner "remote-exec" {
+    inline = local.atlantis_upload_prepare_commands["${each.key}/mesh"]
+  }
+
+  provisioner "file" {
+    source      = local.atlantis_mesh_key_files[each.key]
+    destination = "${local.atlantis_upload_dirs["${each.key}/mesh"]}/mesh.key"
+    on_failure  = continue
+  }
+
+  provisioner "remote-exec" {
+    inline = local.atlantis_mesh_commands[each.key]
+  }
+
+  # Headscale must know tag:atlantis-<server> before the VM logs in.
+  depends_on = [terraform_data.headscale_files]
 }

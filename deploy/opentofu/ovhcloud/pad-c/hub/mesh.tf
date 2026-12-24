@@ -70,6 +70,7 @@ locals {
       { comment = "STUN of the embedded DERP server", protocol = "udp", port = 3478, sources = ["0.0.0.0/0"] },
       { comment = "SSH of the operator", protocol = "tcp", port = 22, sources = [var.operator_ssh_cidr] },
     ]
+    interface_rules = []
   })
 
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {

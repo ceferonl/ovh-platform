@@ -383,12 +383,50 @@ Each file `atlantis-<server>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`
 `TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
 Each entry of `TF_VAR_github_hook_cidrs` must be a prefix of `/20` or longer.
 Get the ranges with `gh api meta --jq '[.hooks[] | select(contains("."))]'`.
-A new Atlantis pin, a new hook range or a new `operator_ssh_cidr` replaces the VM, and the hub plan shows this.
+A new Atlantis pin, a new tailscale pin, a new hook range or a new `operator_ssh_cidr` replaces the VM, and the hub plan shows this.
 For a new operator IP or hook range, follow the steps in `docs/11-operator-mesh.md`.
 Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, as described above.
 After a change of `ovhcloud-dev.secrets`, a hub run copies the new file to the VM (replace of `terraform_data.atlantis_env["nonprod/dev"]`).
 
+The Atlantis UI on port 4141 is reachable only over the mesh.
+The VM joins the mesh as `atlantis-<server>`, and the firewall opens port 4141 on `tailscale0` only.
+Users in `TF_VAR_operators` open `http://atlantis-<server>.nodes.mesh.internal:4141`.
+See [Reach the Atlantis UI](11-operator-mesh.md#reach-the-atlantis-ui).
+The public name `atlantis.<zone>` still passes only `POST /events`, and every other path answers 404.
+The links to the UI in the comments of Atlantis on a pull request point to the public name, so they give 404.
+Open the UI through the mesh name instead.
+
+A plan with Atlantis on needs the file `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key` for each server in `TF_VAR_atlantis_servers`.
+Run `just padc-atlantis-mesh-key <server>` to make it.
+The recipe needs a running Headscale VM, because it reads `mesh_public_ip` and connects over SSH.
+On a running hub, make the key before the hub apply that turns the mesh join on.
+On a fresh hub, apply with `TF_VAR_atlantis_enabled=false`, make the key, and then turn Atlantis on.
+This order for a fresh hub was not tested live.
+The key is reusable and valid for 2160 hours.
+A new VM logs in again with the same key while the key is valid.
+
+After a replace of the Atlantis VM, remove the old node from Headscale.
+
+1. Run `headscale nodes list` on the Headscale VM.
+2. Find the old node `atlantis-<server>`, which is offline.
+3. Run `headscale nodes delete --identifier <node-id>`.
+4. Run `headscale nodes list` again.
+5. Find the new, online node and read its name.
+6. If the name is not `atlantis-<server>`, run `headscale nodes rename --identifier <node-id> atlantis-<server>`.
+
+The new VM logs in while the old node still exists, so Headscale can give the new node another name.
+Only after step 6 does `atlantis-<server>.nodes.mesh.internal` point to the new node.
+
+A create of the new VM can fail with `No valid host was found`.
+The old VM is already gone then, so Atlantis is down.
+Run `just padc-hub-plan` and `just padc-hub-apply` again some minutes later.
+After the replace, put the new public address in `TF_VAR_atlantis_cidr` and apply the API allow-list, as described in [Operator mesh](11-operator-mesh.md).
+
 On 2026-12-24 Atlantis `nonprod` ran live for `envs/dev` only, as a fresh install.
+The run of #338 was an upgrade of the running hub, with a replace of the Atlantis VM.
+It used OpenTofu 1.13.13, Headscale 0.29.9 and tailscale 1.106.6, and the probe passed all six checks.
+The UI was reached through the mesh IP of the node.
+The name `atlantis-<server>.nodes.mesh.internal` was not tested live.
 The versions were Atlantis 0.50.0, OpenTofu 1.13.13 and Traefik 3.8.3 on Debian 12, with a Let's Encrypt certificate through DNS-01.
 On dev, the plan also held the replace of the mesh router (#326) and drift of the load balancer (#246).
 Only the API allow-list was applied there, with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
