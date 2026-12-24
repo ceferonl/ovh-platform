@@ -16,12 +16,12 @@ from etl.location import EVENT_SOURCE
 from etl.platinum import PLATINUM_ASSETS
 from etl.quarantine import make_quarantine_assets, rejected_table
 from etl.silver import SILVER_ASSETS
-from etl.uc3 import make_uc3_assets
+from etl.uc3 import UC3_ROUTE, uc3_event_settings, uc3_lineage_settings
 from seed.settings import SourceSettings
 from srdp.cdc import CdcSettings, kafka_consumer, make_cdc_assets
-from srdp.delivery.delivery_sensor import kafka_delivery_consumer, make_uc3_delivery_sensor
-from srdp.delivery.lineage_sensor import make_uc3_lineage_sensor
-from srdp.delivery.model import Uc3DeliveryEventSettings, Uc3LineageSettings
+from srdp.delivery.delivery_sensor import kafka_delivery_consumer, make_delivery_sensor
+from srdp.delivery.lineage_sensor import make_delivery_lineage_sensor
+from srdp.delivery.model import make_delivery_assets
 from srdp.events.model import GoldEventSettings
 from srdp.events.sensor import make_gold_event_sensor
 from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
@@ -76,11 +76,15 @@ def _build_definitions() -> dg.Definitions:
     freshness_checks = make_freshness_checks([*GOLD_ASSET_KEYS, *PLATINUM_ASSETS])
     chain_job = make_chain_job(freshness_checks)
     uc3 = bool(os.environ.get("UC3_EVENTS_BOOTSTRAP_SERVERS"))
-    uc3_assets = make_uc3_assets(Uc3LineageSettings()) if uc3 else []
+    uc3_assets = make_delivery_assets(UC3_ROUTE, uc3_lineage_settings()) if uc3 else []
     uc3_sensors = (
         [
-            make_uc3_delivery_sensor(partial(kafka_delivery_consumer, Uc3DeliveryEventSettings())),
-            make_uc3_lineage_sensor(OpenLineageClient(url=lineage.url).emit),
+            make_delivery_sensor(
+                UC3_ROUTE, partial(kafka_delivery_consumer, uc3_event_settings(), UC3_ROUTE.consumer_group)
+            ),
+            make_delivery_lineage_sensor(
+                UC3_ROUTE, OpenLineageClient(url=lineage.url).emit, lineage_namespace(lake.format)
+            ),
         ]
         if uc3
         else []

@@ -1,41 +1,20 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check the UC3 lineage path in Marquez and count the deliveries in Dagster.
+"""Check the lineage path of a delivery in Marquez and count the deliveries in Dagster."""
 
-Without arguments the module follows the lineage from the SFTP dataset back to the gold dataset.
-With ``deliveries <ce_id>`` it counts the delivery materializations of one ``ce_id``.
-"""
-
-import logging
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from etl.uc3 import DELIVERY_ASSET_KEY, SFTP_DATASET_NAME
-from srdp.delivery.model import Uc3LineageSettings
-from srdp.io.lake import LakeSettings, lineage_namespace, table_ref
+from srdp.delivery.model import DeliveryLineageSettings, DeliveryRoute
 from srdp.lineage.check import ERROR_BODY_PREVIEW_CHARS, REQUEST_TIMEOUT_SECONDS, LineageCheckError
 from srdp.lineage.sensor import LineageSettings
 from srdp.orchestration.check import CheckSettings, GraphQLResponse, OrchestrationCheckError, post_graphql
 
-logger = logging.getLogger(__name__)
-
 LINEAGE_DEPTH = 20
-CE_ID_LABEL = "uc3/ce_id"
-EXIT_USAGE = 2
-DELIVERIES_ARGS = 2
-
-DELIVERIES_QUERY = (
-    "query { assetOrError(assetKey: {path: ["
-    + ", ".join(f'"{part}"' for part in DELIVERY_ASSET_KEY.path)
-    + "]}) { ... on Asset { assetMaterializations(limit: 1000) "
-    "{ metadataEntries { label ... on TextMetadataEntry { text } } } } "
-    "... on AssetNotFoundError { message } } }"
-)
 
 
 class Edge(BaseModel):
@@ -83,28 +62,35 @@ class _Asset(BaseModel):
     materializations: list[_Materialization] = Field(alias="assetMaterializations")
 
 
-def delivery_node_id(settings: Uc3LineageSettings) -> str:
-    """Build the Marquez node id of the SFTP dataset.
+def delivery_node_id(settings: DeliveryLineageSettings, route: DeliveryRoute) -> str:
+    """Build the Marquez node id of the delivery dataset.
 
     Args:
         settings: The lineage namespaces.
+        route: The name of the delivery dataset.
 
     Returns:
         The node id as ``dataset:<namespace>:<name>``.
     """
-    return f"dataset:{settings.sftp_lineage_namespace}:{SFTP_DATASET_NAME}"
+    return f"dataset:{settings.sftp_lineage_namespace}:{route.delivery_dataset_name}"
 
 
-def gold_node(namespace: str) -> str:
-    """Build the Marquez node id of the gold employee dataset.
+def deliveries_query(route: DeliveryRoute) -> str:
+    """Build the GraphQL query of the materializations of the delivery asset.
 
     Args:
-        namespace: The lineage namespace of the lake tables.
+        route: The delivery asset key.
 
     Returns:
-        The node id as ``dataset:<namespace>:<name>``.
+        The query.
     """
-    return f"dataset:{namespace}:{table_ref(['gold', 'hr_employee'])}"
+    path = ", ".join(f'"{part}"' for part in route.delivery_asset_key.path)
+    return (
+        f"query {{ assetOrError(assetKey: {{path: [{path}]}}) "
+        "{ ... on Asset { assetMaterializations(limit: 1000) "
+        "{ metadataEntries { label ... on TextMetadataEntry { text } } } } "
+        "... on AssetNotFoundError { message } } }"
+    )
 
 
 def upstream_path(graph: LineageGraph, start: str, target: str) -> list[str] | None:
@@ -139,15 +125,16 @@ def upstream_path(graph: LineageGraph, start: str, target: str) -> list[str] | N
     return None
 
 
-def count_deliveries(response: GraphQLResponse, ce_id: str) -> int:
-    """Count the delivery materializations of one gold event.
+def count_deliveries(response: GraphQLResponse, ce_id: str, route: DeliveryRoute) -> int:
+    """Count the delivery materializations of one source event.
 
     Args:
-        response: The response to ``DELIVERIES_QUERY``.
-        ce_id: The ``ce_id`` of the gold event.
+        response: The response to ``deliveries_query``.
+        ce_id: The ``ce_id`` of the source event.
+        route: The metadata prefix.
 
     Returns:
-        The number of materializations with ``uc3/ce_id`` equal to ``ce_id``.
+        The number of materializations with ``<prefix>/ce_id`` equal to ``ce_id``.
 
     Raises:
         OrchestrationCheckError: The response holds an error or lacks the materializations.
@@ -165,10 +152,11 @@ def count_deliveries(response: GraphQLResponse, ce_id: str) -> int:
         msg = f"GraphQL assetOrError returned an error: {result.get('message')}"
         raise OrchestrationCheckError(msg)
     asset = _Asset.model_validate(result)
+    label = f"{route.metadata_prefix}/ce_id"
     return sum(
         1
         for materialization in asset.materializations
-        if any(entry.label == CE_ID_LABEL and entry.text == ce_id for entry in materialization.metadata_entries)
+        if any(entry.label == label and entry.text == ce_id for entry in materialization.metadata_entries)
     )
 
 
@@ -190,14 +178,20 @@ def _get_graph(base_url: str, node_id: str) -> LineageGraph:
         raise LineageCheckError(msg) from err
 
 
-def _check_path(target: str) -> None:
-    start = delivery_node_id(Uc3LineageSettings())
-    try:
-        graph = _get_graph(LineageSettings().url, start)
-    except (OSError, LineageCheckError) as err:
-        logger.exception("UC3 lineage check failed")
-        raise SystemExit(1) from err
-    path = upstream_path(graph, start, target)
+def check_delivery_path(settings: LineageSettings, start: str, target: str) -> None:
+    """Write the lineage path from one Marquez node upstream to another.
+
+    Args:
+        settings: Where Marquez is.
+        start: The node to start from.
+        target: The upstream node to reach.
+
+    Raises:
+        SystemExit: Code 1 when there is no path.
+        LineageCheckError: Marquez answers with an error or without a lineage graph.
+        OSError: Marquez is not reachable.
+    """
+    path = upstream_path(_get_graph(settings.url, start), start, target)
     if path is None:
         sys.stdout.write(f"MISSING: no lineage path from {start} to {target}\n")
         raise SystemExit(1)
@@ -205,34 +199,17 @@ def _check_path(target: str) -> None:
         sys.stdout.write(f"{node}\n")
 
 
-def _count(ce_id: str) -> None:
-    try:
-        response = post_graphql(CheckSettings().graphql_url, DELIVERIES_QUERY)
-        count = count_deliveries(response, ce_id)
-    except (OSError, OrchestrationCheckError) as err:
-        logger.exception("UC3 delivery count failed")
-        raise SystemExit(1) from err
-    sys.stdout.write(f"{count}\n")
-
-
-def main(argv: Sequence[str]) -> None:
-    """Check the lineage path or count the deliveries of one ``ce_id``.
+def print_delivery_count(settings: CheckSettings, route: DeliveryRoute, ce_id: str) -> None:
+    """Write the number of delivery materializations of one ``ce_id``.
 
     Args:
-        argv: Nothing for the lineage path, or ``deliveries <ce_id>``.
+        settings: Where the Dagster GraphQL endpoint is.
+        route: The delivery asset key and metadata prefix.
+        ce_id: The ``ce_id`` of the source event.
 
     Raises:
-        SystemExit: Code 1 when the path is missing or a request fails, code 2 on a wrong argument.
+        OrchestrationCheckError: The response holds an error or lacks the materializations.
+        OSError: Dagster is not reachable.
     """
-    if not argv:
-        _check_path(gold_node(lineage_namespace(LakeSettings().format)))
-    elif len(argv) == DELIVERIES_ARGS and argv[0] == "deliveries":
-        _count(argv[1])
-    else:
-        sys.stderr.write("usage: uc3_check [deliveries <ce_id>]\n")
-        raise SystemExit(EXIT_USAGE)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    main(sys.argv[1:])
+    response = post_graphql(settings.graphql_url, deliveries_query(route))
+    sys.stdout.write(f"{count_deliveries(response, ce_id, route)}\n")

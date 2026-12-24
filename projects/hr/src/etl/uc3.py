@@ -1,47 +1,44 @@
 # SPDX-License-Identifier: MPL-2.0
-"""UC3 building blocks: the names of the delivery and its two external assets.
-
-The delivery sensor, the lineage sensor and the checks share these names.
-"""
+"""The HR values of UC3: the delivery route, the gold node of the lineage check and the settings."""
 
 import dagster as dg
 
 from etl.gold_ods import ODS_ASSET_KEY
-from srdp.delivery.model import Uc3LineageSettings
-from srdp.lineage.openlineage_bridge import OPENLINEAGE_NAME_KEY, OPENLINEAGE_NAMESPACE_KEY
+from srdp.delivery.model import DeliveryEventSettings, DeliveryLineageSettings, DeliveryRoute
+from srdp.io.lake import table_ref
 
-DELIVERED_TOPIC = "srdp.uc3.delivered"
-DELIVERY_SUBJECT = "uc3/hr_csv_delivery"
-API_ASSET_KEY = dg.AssetKey(["oeapi", "oeapi_persons"])
-DELIVERY_ASSET_KEY = dg.AssetKey(["uc3", "hr_csv_delivery"])
-API_DATASET_NAME = "/persons"
-SFTP_DATASET_NAME = "/upload/hr"
-UC3_SENSOR_INTERVAL_SECONDS = 30
+UC3_ROUTE = DeliveryRoute(
+    topic="srdp.uc3.delivered",
+    subject="uc3/hr_csv_delivery",
+    consumer_group="uc3-delivery-sensor",
+    metadata_prefix="uc3",
+    upstream_asset_key=ODS_ASSET_KEY,
+    api_asset_key=dg.AssetKey(["oeapi", "oeapi_persons"]),
+    delivery_asset_key=dg.AssetKey(["uc3", "hr_csv_delivery"]),
+    api_dataset_name="/persons",
+    delivery_dataset_name="/upload/hr",
+    delivery_sensor_name="uc3_delivery_sensor",
+    lineage_sensor_name="uc3_lineage_sensor",
+)
 
 
-def make_uc3_assets(settings: Uc3LineageSettings) -> list[dg.AssetSpec]:
-    """Build the two external assets of UC3.
+def gold_node(namespace: str) -> str:
+    """Build the Marquez node id of the gold employee dataset.
 
     Args:
-        settings: The lineage namespaces.
+        namespace: The lineage namespace of the lake tables.
 
     Returns:
-        The API asset, which depends on ``gold_ods``, and the delivery asset, which depends on the API asset.
+        The node id as ``dataset:<namespace>:<name>``.
     """
-    api = dg.AssetSpec(
-        key=API_ASSET_KEY,
-        deps=[ODS_ASSET_KEY],
-        metadata={
-            OPENLINEAGE_NAMESPACE_KEY: settings.oeapi_lineage_namespace,
-            OPENLINEAGE_NAME_KEY: API_DATASET_NAME,
-        },
-    )
-    delivery = dg.AssetSpec(
-        key=DELIVERY_ASSET_KEY,
-        deps=[API_ASSET_KEY],
-        metadata={
-            OPENLINEAGE_NAMESPACE_KEY: settings.sftp_lineage_namespace,
-            OPENLINEAGE_NAME_KEY: SFTP_DATASET_NAME,
-        },
-    )
-    return [api, delivery]
+    return f"dataset:{namespace}:{table_ref(['gold', 'hr_employee'])}"
+
+
+def uc3_lineage_settings() -> DeliveryLineageSettings:
+    """Read the lineage namespaces from the ``UC3_*`` variables."""
+    return DeliveryLineageSettings(_env_prefix="UC3_")
+
+
+def uc3_event_settings() -> DeliveryEventSettings:
+    """Read the broker and the credentials of the delivery sensor from the ``UC3_EVENTS_*`` variables."""
+    return DeliveryEventSettings(_env_prefix="UC3_EVENTS_")

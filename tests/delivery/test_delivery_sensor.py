@@ -1,38 +1,30 @@
 # SPDX-License-Identifier: MPL-2.0
 import logging
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import confluent_kafka as ck
 import dagster as dg
 import pytest
 from confluent_kafka import OFFSET_BEGINNING, TopicPartition
+from tests.delivery.fakes import ROUTE
 
-from etl.uc3 import (
-    DELIVERED_TOPIC,
-    DELIVERY_ASSET_KEY,
-    DELIVERY_SUBJECT,
-    UC3_SENSOR_INTERVAL_SECONDS,
-)
 from srdp.delivery.delivery_sensor import (
-    DELIVERY_SENSOR_GROUP,
-    DELIVERY_SENSOR_NAME,
     IDLE_SECONDS,
     MAX_MESSAGES,
     MAX_TICK_SECONDS,
     DeliveryEventError,
     kafka_delivery_consumer,
-    make_uc3_delivery_sensor,
+    make_delivery_sensor,
     read_deliveries,
 )
-from srdp.delivery.model import Uc3DeliveryEventSettings
+from srdp.delivery.model import DeliveryEventSettings
 from srdp.events.model import EVENT_TYPE
 
 VALUE = b"""{
-  "asset_key": ["uc3", "hr_csv_delivery"],
-  "source_ce_id": "3417c8a5-1430-48af-badb-9518dc7ccccb:gold/hr_employee",
+  "asset_key": ["edu", "roster_delivery"],
+  "source_ce_id": "3417c8a5-1430-48af-badb-9518dc7ccccb:gold/roster",
   "run_id": "3417c8a5-1430-48af-badb-9518dc7ccccb",
-  "file_name": "hr-medewerkers-3417c8a5-1430-48af-badb-9518dc7ccccb.csv",
+  "file_name": "roster-3417c8a5-1430-48af-badb-9518dc7ccccb.csv",
   "changed_since": null,
   "max_modified_at": "2026-12-22T08:09:41.123456Z",
   "replay": false,
@@ -91,7 +83,7 @@ class FakeConsumer:
 
 def delivery(
     offset: int,
-    subject: str = DELIVERY_SUBJECT,
+    subject: str = ROUTE.subject,
     event_type: str = EVENT_TYPE,
     value: bytes = VALUE,
     error: ck.KafkaError | None = None,
@@ -112,69 +104,57 @@ def fake_clock(*times: float):
     return clock
 
 
-@pytest.fixture
-def instance() -> Iterator[dg.DagsterInstance]:
-    """An ephemeral Dagster instance."""
-    with dg.instance_for_test() as test_instance:
-        yield test_instance
-
-
-def test_first_tick_starts_at_beginning(instance):
+def test_first_tick_starts_at_beginning(dagster_instance):
     """Without a cursor the sensor assigns partition 0 at OFFSET_BEGINNING."""
     consumer = FakeConsumer()
-    sensor = make_uc3_delivery_sensor(lambda: consumer)
+    sensor = make_delivery_sensor(ROUTE, lambda: consumer)
 
-    sensor(dg.build_sensor_context(instance=instance))
+    sensor(dg.build_sensor_context(instance=dagster_instance))
 
-    assert consumer.assigned == [TopicPartition("srdp.uc3.delivered", 0, OFFSET_BEGINNING)]
+    assert consumer.assigned == [TopicPartition("demo.edu.delivered", 0, OFFSET_BEGINNING)]
 
 
-def test_cursor_is_next_offset(instance):
+def test_cursor_is_next_offset(dagster_instance):
     """The sensor assigns the cursor offset and stores the offset after the last message."""
     consumer = FakeConsumer([delivery(offset=7), delivery(offset=8)])
-    sensor = make_uc3_delivery_sensor(lambda: consumer)
+    sensor = make_delivery_sensor(ROUTE, lambda: consumer)
 
-    result = sensor(dg.build_sensor_context(cursor="7", instance=instance))
+    result = sensor(dg.build_sensor_context(cursor="7", instance=dagster_instance))
 
-    assert consumer.assigned == [TopicPartition(DELIVERED_TOPIC, 0, 7)]
+    assert consumer.assigned == [TopicPartition(ROUTE.topic, 0, 7)]
     assert (len(result.asset_events), result.cursor) == (2, "9")
 
 
 def test_delivery_becomes_materialization():
     """A delivery event becomes one materialization with the metadata of the value."""
-    (mat,), next_offset = read_deliveries(FakeConsumer([delivery(offset=7)]), 7)
-    assert (mat.asset_key, next_offset) == (DELIVERY_ASSET_KEY, 8)
+    (mat,), next_offset = read_deliveries(FakeConsumer([delivery(offset=7)]), 7, ROUTE)
+    assert (mat.asset_key, next_offset) == (ROUTE.delivery_asset_key, 8)
     assert mat.metadata["dagster/row_count"] == dg.MetadataValue.int(1)
-
-
-def test_other_subject_is_skipped():
-    """A message with another ce_subject gives no event and moves the offset."""
-    assert read_deliveries(FakeConsumer([delivery(offset=3, subject="gold/hr_employee")]), 3) == ([], 4)
 
 
 def test_other_type_is_skipped():
     """A message with another ce_type gives no event and moves the offset."""
-    assert read_deliveries(FakeConsumer([delivery(offset=3, event_type="other.type")]), 3) == ([], 4)
+    assert read_deliveries(FakeConsumer([delivery(offset=3, event_type="other.type")]), 3, ROUTE) == ([], 4)
 
 
 def test_bad_value_names_offset():
     """An unparsable value raises DeliveryEventError with its offset."""
     with pytest.raises(DeliveryEventError, match="offset 5"):
-        read_deliveries(FakeConsumer([delivery(offset=5, value=b"{}")]), 5)
+        read_deliveries(FakeConsumer([delivery(offset=5, value=b"{}")]), 5, ROUTE)
 
 
 def test_bad_value_not_in_message():
     """The error message names the offset and not the value."""
     with pytest.raises(DeliveryEventError) as raised:
-        read_deliveries(FakeConsumer([delivery(offset=5, value=b'{"secret": "hunter2"}')]), 5)
+        read_deliveries(FakeConsumer([delivery(offset=5, value=b'{"secret": "hunter2"}')]), 5, ROUTE)
     assert "hunter2" not in str(raised.value)
 
 
-def test_empty_topic_keeps_cursor(instance):
+def test_empty_topic_keeps_cursor(dagster_instance):
     """No message (Kafka down or empty topic) keeps the cursor and gives no events."""
-    sensor = make_uc3_delivery_sensor(FakeConsumer)
+    sensor = make_delivery_sensor(ROUTE, FakeConsumer)
 
-    result = sensor(dg.build_sensor_context(cursor="12", instance=instance))
+    result = sensor(dg.build_sensor_context(cursor="12", instance=dagster_instance))
 
     assert (result.asset_events, result.cursor) == ([], "12")
 
@@ -182,14 +162,14 @@ def test_empty_topic_keeps_cursor(instance):
 def test_polls_with_idle_timeout():
     """The consumer polls with IDLE_SECONDS."""
     consumer = FakeConsumer([delivery(offset=0)])
-    read_deliveries(consumer, 0)
+    read_deliveries(consumer, 0, ROUTE)
     assert consumer.timeouts == [IDLE_SECONDS, IDLE_SECONDS]
 
 
 def test_stops_after_max_messages():
     """Reading stops after MAX_MESSAGES messages."""
     consumer = FakeConsumer([delivery(offset=n, subject="x") for n in range(MAX_MESSAGES + 5)])
-    events, next_offset = read_deliveries(consumer, 0)
+    events, next_offset = read_deliveries(consumer, 0, ROUTE)
     assert (events, next_offset) == ([], MAX_MESSAGES)
 
 
@@ -198,7 +178,7 @@ def test_stops_after_max_tick_seconds():
     consumer = FakeConsumer([delivery(offset=n) for n in range(5)])
     clock = fake_clock(0.0, 1.0, MAX_TICK_SECONDS + 1)
 
-    events, next_offset = read_deliveries(consumer, 0, clock)
+    events, next_offset = read_deliveries(consumer, 0, ROUTE, clock)
 
     assert (len(events), next_offset) == (2, 2)
     assert len(consumer.messages) == 3
@@ -208,14 +188,14 @@ def test_consumer_closed_on_error():
     """The consumer closes also when a value fails."""
     consumer = FakeConsumer([delivery(offset=5, value=b"{}")])
     with pytest.raises(DeliveryEventError):
-        read_deliveries(consumer, 5)
+        read_deliveries(consumer, 5, ROUTE)
     assert consumer.closed == 1
 
 
 def test_consumer_closed_after_read():
     """The consumer closes after a normal read."""
     consumer = FakeConsumer([delivery(offset=1)])
-    read_deliveries(consumer, 1)
+    read_deliveries(consumer, 1, ROUTE)
     assert consumer.closed == 1
 
 
@@ -225,35 +205,39 @@ def test_message_error_stops_without_moving(caplog):
     consumer = FakeConsumer([delivery(offset=4), delivery(offset=5, error=error), delivery(offset=6)])
 
     with caplog.at_level(logging.WARNING, logger="srdp.delivery.delivery_sensor"):
-        events, next_offset = read_deliveries(consumer, 4)
+        events, next_offset = read_deliveries(consumer, 4, ROUTE)
 
     assert (len(events), next_offset) == (1, 5)
     assert "_TRANSPORT" in caplog.text
 
 
 def test_consumer_never_commits(monkeypatch):
-    """The config has auto commit off and the group of the sensor."""
+    """The config has auto commit off and the group of the caller."""
     made = []
     monkeypatch.setattr("srdp.delivery.delivery_sensor.confluent_kafka.Consumer", made.append)
-    monkeypatch.setenv("UC3_EVENTS_BOOTSTRAP_SERVERS", "kafka.example.test:9092")
-    monkeypatch.setenv("UC3_EVENTS_USERNAME", "uc3")
-    monkeypatch.setenv("UC3_EVENTS_PASSWORD", "synthetic-password")
-    settings = Uc3DeliveryEventSettings()
+    settings = DeliveryEventSettings.model_validate(
+        {"bootstrap_servers": "kafka.example.test:9092", "username": "edu", "password": "synthetic-password"}
+    )
 
-    kafka_delivery_consumer(settings)
+    kafka_delivery_consumer(settings, ROUTE.consumer_group)
 
     (config,) = made
-    assert (config["enable.auto.commit"], config["group.id"]) == (False, DELIVERY_SENSOR_GROUP)
+    assert (config["enable.auto.commit"], config["group.id"]) == (False, "edu-delivery-group")
     assert config["enable.auto.offset.store"] is False
     assert config["auto.offset.reset"] == "earliest"
     assert config["sasl.mechanism"] == "PLAIN"
 
 
-def test_sensor_name():
-    """The sensor has the fixed name."""
-    assert make_uc3_delivery_sensor(FakeConsumer).name == DELIVERY_SENSOR_NAME
+def test_message_of_other_subject_is_skipped():
+    """An event with a subject other than route.subject gives no materialization and moves the offset."""
+    consumer = FakeConsumer([delivery(offset=3, subject="uc3/hr_csv_delivery")])
+
+    assert read_deliveries(consumer, 3, ROUTE) == ([], 4)
 
 
-def test_sensor_interval_is_30_seconds():
-    """The sensor ticks every 30 seconds."""
-    assert make_uc3_delivery_sensor(FakeConsumer).minimum_interval_seconds == UC3_SENSOR_INTERVAL_SECONDS == 30
+def test_sensor_name_and_interval():
+    """The sensor has the name of the route and ticks every 30 seconds."""
+    sensor = make_delivery_sensor(ROUTE, FakeConsumer)
+
+    assert (sensor.name, sensor.minimum_interval_seconds) == ("edu_delivery_sensor", 30)
+    assert sensor.default_status == dg.DefaultSensorStatus.RUNNING

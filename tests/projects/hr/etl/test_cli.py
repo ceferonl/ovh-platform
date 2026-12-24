@@ -36,7 +36,7 @@ def test_unknown_command_exits_two(
     assert calls == []
     assert capsys.readouterr().err == (
         "usage: etl.cli check-orchestration | check-lineage | openmetadata-setup | check-openmetadata"
-        " | schedule on|off | chain\n"
+        " | schedule on|off | chain | check-uc3 [deliveries <ce_id>]\n"
     )
 
 

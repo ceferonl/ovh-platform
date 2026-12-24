@@ -391,14 +391,14 @@ def test_check_refuses_other_args(tmp_path: Path) -> None:
 def test_check_passes_valid_ce_id() -> None:
     """A valid ce_id reaches the dry-run command line."""
     out = run_just("--dry-run", "check-uc3", "deliveries", "0a-1f:gold/hr_employee").stderr
-    assert "srdp.delivery.check" in out
+    assert "etl.cli check-uc3" in out
 
 
 @needs_just
 def test_check_without_args_guards_empty_array() -> None:
     """Without arguments the recipe expands the empty array in a way that bash 3.2 accepts under set -u."""
     out = run_just("--dry-run", "check-uc3").stderr
-    assert 'srdp.delivery.check ${parts[@]+"${parts[@]}"}' in out
+    assert 'etl.cli check-uc3 ${parts[@]+"${parts[@]}"}' in out
 
 
 @needs_just
