@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Remove what ingestion left in DuckLake and in the local dlt working folder."""
+"""Remove what ingestion left in the lake and in the local dlt working folder."""
 
 import logging
 
 import dlt
-import duckdb
 
-from srdp.io.ducklake import DuckLakeSettings, attach_catalog
+from srdp.io.lake import LakeCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -22,18 +21,15 @@ def drop_pipeline_state() -> None:
         logger.info("Dropped the local state of dlt pipeline %s.", name)
 
 
-def drop_schemas(settings: DuckLakeSettings) -> None:
+def drop_schemas(catalog: LakeCatalog) -> None:
     """Drop the five lakehouse schemas with their tables, if they exist.
 
     Args:
-        settings: DuckLake settings of the writer role.
+        catalog: The lake catalog, with the settings of the writer role.
 
     Raises:
         duckdb.Error: If the catalog cannot be attached or a schema cannot be dropped.
     """
-    with duckdb.connect() as conn:
-        attach_catalog(conn, settings)
-        for schema in LAKEHOUSE_SCHEMAS:
-            # The schema name comes from the fixed tuple above, never from input.
-            conn.execute(f"DROP SCHEMA IF EXISTS ducklake.{schema} CASCADE")
-    logger.info("Dropped the DuckLake schemas %s.", ", ".join(LAKEHOUSE_SCHEMAS))
+    with catalog.connect(writer=True) as conn:
+        catalog.drop_schemas(conn, LAKEHOUSE_SCHEMAS)
+    logger.info("Dropped the lake schemas %s.", ", ".join(LAKEHOUSE_SCHEMAS))

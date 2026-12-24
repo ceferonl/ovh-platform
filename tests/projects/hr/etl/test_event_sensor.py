@@ -11,6 +11,7 @@ import dagster as dg
 import pytest
 from dagster import MetadataValue
 from pydantic import ValidationError
+from tests.lake_connection import connect_lake
 
 from etl.event_sensor import (
     GOLD_EVENT_SENSOR_NAME,
@@ -21,7 +22,6 @@ from etl.event_sensor import (
     publish_events,
 )
 from etl.events import MAX_MODIFIED_AT_KEY, TOPIC, GoldEventSettings
-from srdp.io.ducklake import setup_ducklake
 
 WATERMARK = "2026-12-22T08:09:41.123456Z"
 ROW_COUNT = 3
@@ -275,7 +275,7 @@ def test_chain_event_matches_gold_watermark(settings, factory, instance, chain_d
 
     values = {call.key: json.loads(call.value) for call in factory.producer.calls}
     assert sorted(values) == [b"gold/hr_contract", b"gold/hr_employee", b"gold/hr_organisation"]
-    with setup_ducklake(ducklake_settings) as conn:
+    with connect_lake(ducklake_settings) as conn:
         latest = conn.execute("SELECT max(modified_at) FROM ducklake.gold.hr_employee").fetchall()[0][0]
     published = values[b"gold/hr_employee"]["max_modified_at"]
     assert datetime.fromisoformat(published) == latest

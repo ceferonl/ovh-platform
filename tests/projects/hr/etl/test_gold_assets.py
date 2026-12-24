@@ -6,11 +6,12 @@ import dagster as dg
 import polars as pl
 import psycopg2
 from dagster import MetadataValue
+from tests.lake_connection import connect_lake
 
 from etl.events import MAX_MODIFIED_AT_KEY, format_utc_micros
 from etl.gold import TREE_CHECK_NAME, gold_hr_organisation, make_gold_assets, watermark_metadata
 from seed import source
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings
 
 BAD_CONTRACT_IDS = ("100017-9", "100063-9", "100121-9")
 MUTATED_CONTRACT_ID = "100042-1"
@@ -22,7 +23,7 @@ def _materialize(defs: dg.Definitions) -> dg.ExecuteInProcessResult:
 
 
 def _query(settings: DuckLakeSettings, sql: str, params: list[str] | None = None) -> list[tuple]:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(sql, params or []).fetchall()
 
 

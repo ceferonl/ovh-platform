@@ -21,7 +21,6 @@ from etl.openmetadata import OpenMetadataClient, OpenMetadataError
 from etl.openmetadata_setup import (
     DUCKLAKE_DATABASE,
     DUCKLAKE_SERVICE,
-    OPEN_LINEAGE_SETTINGS,
     SOURCE_DATABASE,
     SOURCE_SERVICE,
     SourceColumn,
@@ -31,9 +30,11 @@ from etl.openmetadata_setup import (
     _source_columns,
     ducklake_columns,
     missing_tables,
+    open_lineage_settings,
     source_edges,
     table_requests,
 )
+from srdp.io.lake import lineage_namespace
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +95,7 @@ def ingest(
     """
     _register_services(client)
     try:
-        client.call("PUT", SETTINGS_PATH, OPEN_LINEAGE_SETTINGS)
+        client.call("PUT", SETTINGS_PATH, open_lineage_settings(lineage_namespace("ducklake")))
     except OpenMetadataError:
         logger.warning(
             "OpenMetadata refused the OpenLineage settings for the bot token, so the tables go on without them"

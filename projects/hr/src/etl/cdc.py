@@ -16,11 +16,12 @@ from confluent_kafka.admin import ClusterMetadata
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.ingest import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, ducklake_destination
+from etl.ingest import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY
 from etl.silver import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
 from seed.lakehouse import CDC_PIPELINE_NAME
 from seed.source import TABLES
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
+from srdp.io.lake import LakeCatalog
+from srdp.io.lake_dlt import dlt_destination
 
 CDC_GROUP = "hr_cdc"
 TOPIC_PREFIX = "hr-cdc.public"
@@ -332,9 +333,7 @@ def cdc_bronze_key(table: str) -> dg.AssetKey:
     return dg.AssetKey([BRONZE_SCHEMA, f"hr_cdc_{table}"])
 
 
-def _make_bronze(
-    connect: Callable[[], ChangeConsumer], ducklake: DuckLakeSettings, s3: S3StorageSettings | None
-) -> dg.AssetsDefinition:
+def _make_bronze(connect: Callable[[], ChangeConsumer], catalog: LakeCatalog) -> dg.AssetsDefinition:
     """Build the multi-asset that loads the changes of all CDC topics into bronze in one dlt run."""
     specs = [
         dg.AssetSpec(key=cdc_bronze_key(table), group_name=CDC_GROUP, skippable=True).with_io_manager_key(
@@ -346,15 +345,18 @@ def _make_bronze(
     @dg.multi_asset(name="hr_cdc_bronze", specs=specs)
     def hr_cdc_bronze() -> Iterator[dg.MaterializeResult]:
         """Append the new changes and report each bronze table that exists as materialized."""
+        target = dlt_destination(catalog)
         pipeline = dlt.pipeline(
             pipeline_name=CDC_PIPELINE_NAME,
-            destination=ducklake_destination(ducklake, s3),
+            destination=target.destination,
             dataset_name=BRONZE_DATASET,
         )
         consumer = connect()
         try:
             reader = KafkaChangeReader(consumer)
-            load_info = pipeline.run([_change_resource(reader, table) for table in TABLES])
+            resources = [_change_resource(reader, table) for table in TABLES]
+            # dlt annotates table_format without None, although None is its default.
+            load_info = pipeline.run(resources, table_format=target.table_format)  # ty: ignore[invalid-argument-type]
         finally:
             consumer.close()
         load_info.raise_on_failed_jobs()
@@ -383,17 +385,14 @@ def _make_silver(table: str) -> dg.AssetsDefinition:
     return silver
 
 
-def make_cdc_assets(
-    connect: Callable[[], ChangeConsumer], ducklake: DuckLakeSettings, s3: S3StorageSettings | None
-) -> list[dg.AssetsDefinition]:
+def make_cdc_assets(connect: Callable[[], ChangeConsumer], catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
     """Build the CDC assets: one bronze multi-asset and one silver asset per source table.
 
     Args:
         connect: Builds a Kafka consumer; the bronze asset closes it after the run.
-        ducklake: DuckLake catalog and storage settings.
-        s3: S3 settings and writer key, required when the storage backend is ``s3``.
+        catalog: Lake catalog that dlt writes into.
 
     Returns:
         The bronze multi-asset ``hr_cdc_bronze`` and the assets ``silver.hr_cdc_<table>``, in group ``CDC_GROUP``.
     """
-    return [_make_bronze(connect, ducklake, s3), *(_make_silver(table) for table in TABLES)]
+    return [_make_bronze(connect, catalog), *(_make_silver(table) for table in TABLES)]

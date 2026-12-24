@@ -61,7 +61,7 @@ def test_two_events_per_delivery(instance):
     _deliver(instance, CE_ID)
     (record,) = _records(instance)
 
-    api, delivery = delivery_lineage_events(record, _graph())
+    api, delivery = delivery_lineage_events(record, _graph(), "ducklake")
 
     assert (api.job.name, delivery.job.name) == ("oeapi/oeapi_persons", "uc3/hr_csv_delivery")
     assert [(i.namespace, i.name) for i in api.inputs] == [("postgres://postgres:5432", "ods.public.hr_employee")]
@@ -77,7 +77,7 @@ def test_run_id_follows_gold_ce_id(instance):
     _deliver(instance, CE_ID)
     (record,) = _records(instance)
 
-    api, delivery = delivery_lineage_events(record, _graph())
+    api, delivery = delivery_lineage_events(record, _graph(), "ducklake")
 
     assert api.run.runId == str(uuid.uuid5(uuid.NAMESPACE_URL, f"{CE_ID}:oeapi/oeapi_persons"))
     assert delivery.run.runId == str(uuid.uuid5(uuid.NAMESPACE_URL, f"{CE_ID}:uc3/hr_csv_delivery"))
