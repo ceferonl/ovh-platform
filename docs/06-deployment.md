@@ -904,6 +904,7 @@ The Service of the private Traefik is an internal load balancer with a fixed add
 Only the pad C subnet can reach that address.
 Traefik gets a wildcard certificate through DNS-01 with the resolver `le-dns`.
 The OVHcloud key for DNS-01 comes from `srdp/srdp-external-dns`, through the ExternalSecret `srdp-traefik-private-dns`.
+The HelmRelease sets CPU and memory requests and limits on the containers `srdp-traefik-private` and `fix-acme-perms`.
 
 The layer is in the folder `apps/ops/` of each leaf under `deploy/gitops/clusters/ovhcloud/`.
 The leaf of dev lists that folder in `apps/kustomization.yaml`, so Flux applies the layer on dev.
