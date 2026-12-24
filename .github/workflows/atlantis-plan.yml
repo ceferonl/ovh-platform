@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: MPL-2.0
+# Post the Atlantis plan comments after CI is green (#379).
+# Atlantis autoplan is off, because it plans while the pull request is still blocked.
+# The workflow_run trigger runs the workflow file of the default branch.
+# A pull request cannot change it, and the token has write access to the pull request.
+name: Atlantis plan
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions: {}
+
+concurrency:
+  group: atlantis-plan-${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  plan:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Comment the Atlantis plan commands
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$HEAD_BRANCH" --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "no open pull request for $HEAD_BRANCH"
+            exit 0
+          fi
+
+          commands=$(gh pr diff "$pr" --name-only --repo "$GITHUB_REPOSITORY" | sh scripts/atlantis-plan-commands.sh)
+          if [ -z "$commands" ]; then
+            echo "no atlantis plan needed for pull request $pr"
+            exit 0
+          fi
+
+          deadline=$(( $(date +%s) + ${WAIT_SECONDS:-900} ))
+          while :; do
+            info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '[.head.sha, .mergeable_state] | @tsv')
+            sha=${info%%$'\t'*}
+            state=${info#*$'\t'}
+            if [ "$sha" != "$HEAD_SHA" ]; then
+              echo "a newer push exists on pull request $pr"
+              exit 0
+            fi
+            case "$state" in
+              clean | unstable | has_hooks) break ;;
+            esac
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::warning::pull request $pr is not mergeable (state $state), no atlantis plan"
+              exit 0
+            fi
+            sleep "${POLL_SECONDS:-20}"
+          done
+
+          printf '%s\n' "$commands" | while IFS= read -r line; do
+            gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body "$line"
+          done
