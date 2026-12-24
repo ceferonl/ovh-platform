@@ -288,6 +288,8 @@ RESULT {"part": "checksums", "case": "trino delete mode=crc32", "outcome": "werk
 
 De spike vulde per indeling drie tabellen met Trino.
 `by_trino` en `by_pyiceberg` kregen elk 10 inserts, een update en een delete, en `neighbour` kreeg 2 inserts en geen onderhoud.
+De vier acties van Trino en de purge draaiden op `by_trino`.
+De expire van PyIceberg, de opruiming daarna en de drop zonder purge draaiden op `by_pyiceberg`.
 Voor en na elke actie maakte de spike een LIST van alle objecten van de run.
 Na elke actie las Trino de eigen tabel, als die nog bestond, en `neighbour` volledig terug.
 Geen enkele actie liet een verwijzing naar een ontbrekend bestand achter (`dangling=0`), en geen enkele raakte de buurtabel (`neighbour_dangling=0`).
@@ -470,7 +472,7 @@ De metingen hebben daarnaast deze grenzen.
 - Alles draaide in één regio, GRA.
 - De regels `RESULT` komen uit één volledige run van 43 minuten, op de vier regels van de proef met PyArrow na.
   De andere proeven en de eerdere runs vullen die run aan, en elke proef liep één of enkele keren.
-- Het onderhoud draaide steeds met `0s`.
+- De meting van het onderhoud draaide steeds met `0s`, en alleen de meting met Flink ook met `1h`.
   Een run met `7d` op bestanden die ouder zijn dan 7 dagen is niet gedaan.
 - `optimize` en `expire_snapshots` zijn niet gemeten terwijl een andere engine schrijft.
 - De checksums en het opruimen terwijl Flink schrijft, zijn alleen op de indeling `default` gemeten.
@@ -502,11 +504,13 @@ Alleen `just spike-iceberg-s3-layout` wacht tot de policy van de eigenaar actief
 
 Draai na een volledige run altijd `just spike-iceberg-s3-destroy`, want `just spike-iceberg-s3` laat de bucket staan.
 
-Het recept draaide twee keer, en beide keren eindigde het met `destroyed, state is empty`.
+`just spike-iceberg-s3-destroy` draaide twee keer, en beide keren eindigde het met `destroyed, state is empty`.
 De eerste keer was vóór de volledige run, op de eerste bucket van de spike, en verwijderde 1894 objecten en 11 resources.
 De tweede keer ruimde de bucket `srdp-iceberg-s3-spike-f1d4060b` op, op 24 december 2026 van 21:50:57 tot 21:52:02 UTC, met `CLEAN aborted=0 deleted=426`, 11 resources en de regel `destroyed, state is empty`.
 Daarna had het secrets-bestand alleen de twee secrets van het Compose-project, en had dat project geen containers, volumes of netwerken meer.
-De bucket van #94 bleef onaangeroerd, en zijn state `ovhcloud-iceberg-spike.tfstate` had voor en na de opruiming 5 resources en dezelfde wijzigingstijd.
+De destroy verwijderde alleen de 11 resources van deze spike.
+De state van #94, `ovhcloud-iceberg-spike.tfstate`, had voor en na de opruiming 5 resources en dezelfde wijzigingstijd.
+De bucket van #94 zelf is niet opgevraagd.
 
 Een herhaalde destroy kan in `clean` stoppen als een eerdere poging halverwege brak en de sleutel van de eigenaar al weg is.
 Verwijder dan de regel `ICEBERG_S3_SPIKE_BUCKET` uit `~/.config/platform/iceberg-s3-spike.secrets` en draai `just spike-iceberg-s3-destroy` opnieuw.
@@ -569,7 +573,7 @@ Geef de variabelen nooit een lege waarde, want de AWS SDK voor Java weigert die.
 
 ### Onderhoud
 
-Laat Trino het onderhoud per tabel draaien, in de volgorde van de tabel, als een geplande job.
+Laat Trino het onderhoud per tabel draaien als een geplande job, in de volgorde van het overzicht hieronder.
 
 | Volgorde | Actie | Wie | Aanroep en drempel |
 |---|---|---|---|
