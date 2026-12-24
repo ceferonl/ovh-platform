@@ -43,6 +43,7 @@ Doe deze stappen eenmalig in de console van Scaleway.
 |---|---|
 | Kapsule | `KubernetesFullAccess` |
 | VPC en Public Gateway | `VPCFullAccess`, `VPCGatewayFullAccess` |
+| Private Network, dat niet in `VPCFullAccess` zit | `PrivateNetworksFullAccess` |
 | Load Balancer | `LoadBalancersFullAccess` |
 | Managed Databases | `RelationalDatabasesFullAccess` |
 | Object Storage | `ObjectStorageFullAccess` |
@@ -59,6 +60,12 @@ Verwijder de regel `IAMManager` na de run.
 
 Zonder `BlockStorageReadOnly` eindigt de controle op restanten van `just scaleway-down` altijd met code 1.
 Zonder het preferred Project leest de telling van buckets het verkeerde Project.
+
+Een nieuwe Organization heeft een quotum per type node.
+Zonder geverifieerde identiteit is het quotum 0 voor `PRO2-S` en 5 voor `DEV1-L`.
+De stack start daarom met drie nodes `DEV1-L` en schaalt tot vijf.
+Verifieer de identiteit in de console voor een run met grotere nodes en zet dan `TF_VAR_node_type`.
+Kies een type met x86_64, want de image van Marquez heeft geen arm64-versie.
 
 Maak daarna het secretbestand.
 
@@ -161,7 +168,7 @@ Het recept doet deze stappen.
 1. Het zet de ACL op het huidige publieke IP.
 2. Het pauzeert de Kustomization `apps`, zodat Flux niets terugbrengt.
 3. Het verwijdert de Service `srdp-traefik`, zodat de load balancer verdwijnt.
-4. Het verwijdert de HelmRelease, de jobs en de PVC's.
+4. Het verwijdert de HelmRelease, de jobs, de ExternalSecrets en de PVC's.
 5. Het draait `tofu destroy` voor de stack en daarna voor de bootstrap.
 6. Het telt wat er nog in de regio en de zone van de stack staat.
 
@@ -178,10 +185,8 @@ Verwijder het daar.
 ## Na de run
 
 1. Verwijder de regel `IAMManager` uit de policy.
-2. Trek de API-sleutel van `platform-tofu` in.
-3. Verwijder de applicatie `platform-tofu`, als je haar niet meer nodig hebt.
-4. Verwijder de regels met secrets uit `~/.config/platform/scaleway.secrets`, of verwijder het bestand.
-5. Noteer het domein, de versie van Kubernetes, de versie van PostgreSQL en de revisie van `flux2-sync` in het issue.
+2. Laat de applicatie `platform-tofu`, haar API-sleutel en `~/.config/platform/scaleway.secrets` staan voor de volgende run (#350).
+3. Noteer het domein, de versie van Kubernetes, de versie van PostgreSQL en de revisie van `flux2-sync` in het issue.
 
 ## Verschillen met OVHcloud
 
@@ -193,3 +198,5 @@ Verwijder het daar.
 | Traefik | Operator-Traefik | Geen operator-Traefik |
 | Secrets | Alle secrets via ExternalSecrets, OKMS-token | Vijf ExternalSecrets, Secret Manager met een IAM-applicatie |
 | ClusterSecretStore | Voor alle namespaces | Alleen voor de namespace `srdp` |
+| Beheerrol van PostgreSQL | `avnadmin` | `srdp_admin` zonder superuser, met `createrole_self_grant` voor de setup-job |
+| API-sleutels | Geen IAM-sleutels | Einddatum van een jaar, die de stack negeert |
