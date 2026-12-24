@@ -93,6 +93,16 @@ def test_postgres_size_is_a_variable() -> None:
     assert re.search(r"^  sku_name\s*= var\.postgres_sku_name$", postgres, re.MULTILINE)
 
 
+def test_second_apply_keeps_azure_defaults() -> None:
+    """Values that Azure fills in stay as they are, because a second apply that resets the zone fails."""
+    server = (AZURE_DIR / "postgres.tf").read_text()
+    subnet = (AZURE_DIR / "network.tf").read_text().split('resource "azurerm_subnet" "postgres"')[1]
+    pool = (AZURE_DIR / "aks.tf").read_text().split("default_node_pool {")[1]
+    assert re.search(r"^\s*ignore_changes\s*= \[zone\]$", server, re.MULTILINE)
+    assert re.search(r'^\s*service_endpoints\s*= \["Microsoft\.Storage"\]$', subnet, re.MULTILINE)
+    assert re.search(r'upgrade_settings \{\s*max_surge\s*= "10%"', pool)
+
+
 def test_azurerm_stays_inside_resource_group() -> None:
     """The provider neither registers resource providers nor purges a soft-deleted vault."""
     versions = (AZURE_DIR / "versions.tf").read_text()

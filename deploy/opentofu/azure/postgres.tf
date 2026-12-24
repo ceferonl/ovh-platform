@@ -32,4 +32,9 @@ resource "azurerm_postgresql_flexible_server" "main" {
   private_dns_zone_id           = azurerm_private_dns_zone.postgres.id
 
   depends_on = [azurerm_private_dns_zone_virtual_network_link.postgres]
+
+  # Azure picks the zone. The provider refuses to change it, so a second apply would fail.
+  lifecycle {
+    ignore_changes = [zone]
+  }
 }

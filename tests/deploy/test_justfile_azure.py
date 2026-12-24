@@ -142,6 +142,7 @@ def write_stubs(stub_dir: Path) -> None:
         '    echo "testset SRDP_PROJECT_ID=${SRDP_PROJECT_ID-unset} KUBECONFIG=${KUBECONFIG-unset}" >> "$STUB_LOG"\n'
         '    echo "testset DEMO_CLIENTS_FILE=${DEMO_CLIENTS_FILE-unset}" >> "$STUB_LOG"\n'
         "    exit 0 ;;\n"
+        '  *platform_release.py*) echo "uv $*" >> "$STUB_LOG" ;;\n'
         "esac\n"
         f'HOME="$REAL_HOME" exec {REAL_UV} "$@"\n',
     )

@@ -109,9 +109,9 @@ Op drie punten wijkt een testrun af van de skill.
 
 - Neem de echte omgeving op en gebruik geen mockdata, want de data is al synthetisch.
 - Toon geen secret, IP-adres, e-mailadres, subscription-ID of bedrag.
-- Maak geen GitHub-release voor de video.
+- Publiceer de video alleen als de maintainer daarom vraagt, en volg dan `docs/demo/opname.md`.
 
-Noem in de pull request van de run dat de video gemaakt is.
+Noem in de pull request van de run de bestandsnaam en de duur van de video.
 
 ## Een rode controle zonder uitvoer
 
