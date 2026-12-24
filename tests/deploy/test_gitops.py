@@ -1067,6 +1067,13 @@ def test_integration_release_skips_pod_wait() -> None:
     assert spec["upgrade"]["disableWait"] is True
 
 
+def test_integration_timeout_fits_the_hook(tmp_path: Path) -> None:
+    """The time limit leaves room for the pauses between the attempts of gravitee-setup, 300 seconds each."""
+    attempts = find(render_integration(tmp_path), "Job", "gravitee-setup")["spec"]["backoffLimit"] + 1
+    assert attempts * 300 == 15 * 60
+    assert integration_object("HelmRelease", "integration")["spec"]["timeout"] == "20m"
+
+
 def test_integration_chart_is_verified() -> None:
     """The release installs the chart from ghcr.io that platform-release.yml in ceferonl/polder signed."""
     release = integration_object("HelmRelease", "integration")["spec"]
@@ -1147,6 +1154,9 @@ def test_gravitee_admin_password_from_secret() -> None:
     for part in ("api", "gateway"):
         node_password = secret_refs(values[part]["env"])["gravitee_services_core_http_authentication_users_admin"]
         assert node_password == ("integration-gravitee", "node-password")
+    # Without these values the chart writes its default node password to the ConfigMap.
+    for services in (values["api"]["http"]["services"], values["gateway"]["services"]):
+        assert services["core"]["http"]["authentication"]["password"] == "set-by-the-environment"  # noqa: S105
     # Index 0 in the name of the variable is the memory provider. The chart adds its own providers after this list.
     compose = yaml.safe_load((REPO_ROOT / "config/gravitee/management-api.yml").read_text())
     assert values["security"]["providers"] == compose["security"]["providers"]

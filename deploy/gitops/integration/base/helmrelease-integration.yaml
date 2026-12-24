@@ -7,8 +7,9 @@ metadata:
 spec:
   releaseName: integration
   interval: 30m
-  # The hook gravitee-setup waits up to 5 minutes for the management API in each of its attempts.
-  timeout: 15m
+  # The hook gravitee-setup has three attempts, and each waits up to 5 minutes for the management API.
+  # The recipes padd-kafka-up and padd-kafka-down wait 1 minute longer than this limit.
+  timeout: 20m
   chartRef:
     kind: HelmChart
     name: integration-chart

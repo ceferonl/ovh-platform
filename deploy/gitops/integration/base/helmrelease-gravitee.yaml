@@ -76,6 +76,12 @@ spec:
         - type: gravitee
     api:
       enabled: true
+      http:
+        services:
+          core:
+            http:
+              authentication:
+                password: set-by-the-environment
       analytics:
         type: none
       autoscaling:
@@ -139,6 +145,11 @@ spec:
           readOnly: true
     gateway:
       enabled: true
+      services:
+        core:
+          http:
+            authentication:
+              password: set-by-the-environment
       reporters:
         elasticsearch:
           enabled: false
