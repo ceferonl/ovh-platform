@@ -59,6 +59,14 @@ class ImportReply(BaseModel):
     message: str = ""
 
 
+class ReaderAttempt(BaseModel):
+    """One edit attempt of the reader: the result name, the run id and the manual role work before it."""
+
+    operation: str
+    run_id: str
+    workaround: str | None = None
+
+
 class RunState(BaseModel):
     """What the edit phase hands to the compare phase."""
 
@@ -230,14 +238,20 @@ def sign_in(probe: CatalogProbe, record: Recorder) -> tuple[dict[str, httpx.Clie
 
 def record_roles(
     probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], names: Mapping[str, str]
-) -> None:
-    """Assign the roles after the logins and record the way per user."""
+) -> str | None:
+    """Assign the roles after the logins and record the way per user.
+
+    Returns:
+        The manual role work that the probe names, or None without it or on a failure.
+    """
     users = {names[label]: label for label in ("steward", "reader") if label in sessions}
+    manual = None
     with Step(record, Q_ROLES, "assign roles"):
         manual = probe.assign_roles(sessions["catalog-admin"], users)
         status: Status = "werkt met omweg" if manual else "werkt"
         for user, role in users.items():
             record(Q_ROLES, f"role {user}", status, f"{role}: {manual or 'role from the Zitadel claim'}")
+    return manual
 
 
 def record_contract(probe: CatalogProbe, record: Recorder, session: httpx.Client) -> None:
@@ -273,37 +287,56 @@ def record_glossary_term(probe: CatalogProbe, record: Recorder, sessions: Mappin
     record(Q_EDIT, "ensure glossary term", status, f"steward HTTP {code}, catalog-admin HTTP {admin_code}")
 
 
-def record_edits(probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], run_id: str) -> None:
-    """Edit as steward, then try the same edit as reader."""
+def record_steward_edits(
+    probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], run_id: str
+) -> None:
+    """Create the glossary term and edit description, owner and term as steward."""
     change = CatalogTable(description=f"Steward description {run_id}", owners=["steward"], glossary_terms=[TERM_FQN])
-    if "steward" in sessions:
-        with Step(record, Q_EDIT, "ensure glossary term"):
-            record_glossary_term(probe, record, sessions)
-        with Step(record, Q_EDIT, "edit table steward"):
-            code = probe.edit_table(sessions["steward"], TABLE, change)
-            record(Q_EDIT, "edit table steward", http_status(code), f"HTTP {code}")
-    if "reader" not in sessions:
-        record(Q_ROLES, "edit table reader", "faalt", "reader login failed, so a refusal proves nothing")
+    if "steward" not in sessions:
         return
-    with Step(record, Q_ROLES, "edit table reader"):
-        code = probe.edit_table(sessions["reader"], TABLE, CatalogTable(description=f"Reader description {run_id}"))
-        if code in DENIED:
-            record(Q_ROLES, "edit table reader", "werkt", f"refused with HTTP {code}")
+    with Step(record, Q_EDIT, "ensure glossary term"):
+        record_glossary_term(probe, record, sessions)
+    with Step(record, Q_EDIT, "edit table steward"):
+        code = probe.edit_table(sessions["steward"], TABLE, change)
+        record(Q_EDIT, "edit table steward", http_status(code), f"HTTP {code}")
+
+
+def record_reader_edit(
+    probe: CatalogProbe, record: Recorder, sessions: Mapping[str, httpx.Client], attempt: ReaderAttempt
+) -> None:
+    """Try a new description as reader. A refusal is ``werkt``, or ``werkt met omweg`` after manual role work."""
+    if "reader" not in sessions:
+        record(Q_ROLES, attempt.operation, "faalt", "reader login failed, so a refusal proves nothing")
+        return
+    with Step(record, Q_ROLES, attempt.operation):
+        change = CatalogTable(description=f"Reader description {attempt.run_id}")
+        code = probe.edit_table(sessions["reader"], TABLE, change)
+        if code not in DENIED:
+            record(Q_ROLES, attempt.operation, "faalt", f"HTTP {code}, expected 401 or 403")
+        elif attempt.workaround:
+            detail = f"refused with HTTP {code}, only after the workaround: {attempt.workaround}"
+            record(Q_ROLES, attempt.operation, "werkt met omweg", detail)
         else:
-            record(Q_ROLES, "edit table reader", "faalt", f"HTTP {code}, expected 401 or 403")
+            record(Q_ROLES, attempt.operation, "werkt", f"refused with HTTP {code}")
 
 
 def run_edit_phase(catalog: str, probe: CatalogProbe, record: Recorder) -> None:
-    """Sign in, assign roles, record the contract, edit as steward and reader, and save the state."""
+    """Sign in, try a reader edit with the default rights, assign roles, record the contract, edit and save the state.
+
+    The first reader edit runs before any role change, so it shows what a user gets from the SSO login alone.
+    """
     sessions, names = sign_in(probe, record)
     admin = sessions["catalog-admin"]
-    record_roles(probe, record, sessions, names)
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     with Step(record, Q_CONTRACT, "wait for table"):
         probe.wait_for_table(admin, TABLE)
         record(Q_CONTRACT, "wait for table", "werkt", TABLE)
+    record_reader_edit(probe, record, sessions, ReaderAttempt(operation="edit table reader default", run_id=run_id))
+    manual = record_roles(probe, record, sessions, names)
     record_contract(probe, record, admin)
-    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    record_edits(probe, record, sessions, run_id)
+    record_steward_edits(probe, record, sessions, run_id)
+    attempt = ReaderAttempt(operation="edit table reader", run_id=run_id, workaround=manual)
+    record_reader_edit(probe, record, sessions, attempt)
     with Step(record, Q_INGEST, "save state"):
         before = probe.read_table(admin, TABLE)
         state = RunState(

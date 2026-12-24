@@ -604,7 +604,9 @@ def test_edit_phase_order(phase_env: Path) -> None:
     assert calls.index("assign_roles [('reader', 'reader'), ('steward', 'steward')]") < calls.index("edit steward")
     for earlier in ("wait_for_table", "import_contract", "contract_fields", "asset_checks"):
         assert calls.index(earlier) < calls.index("edit steward")
-    assert calls.index("edit steward") < calls.index("edit reader") < calls.index("read_table")
+    assert calls.index("edit reader") < calls.index("assign_roles [('reader', 'reader'), ('steward', 'steward')]")
+    last_reader = len(calls) - 1 - calls[::-1].index("edit reader")
+    assert calls.index("edit steward") < last_reader < calls.index("read_table")
     state = json.loads((phase_env / "state-fake.json").read_text())
     assert state["marker"] == "m1"
     assert state["before"]["glossary_terms"] == ["HR.Medewerker"]
@@ -617,7 +619,7 @@ def test_edit_phase_records_each_question(phase_env: Path, caplog: pytest.LogCap
     assert by_op["role steward"]["status"] == "werkt met omweg"
     assert by_op["asset checks"]["status"] == "werkt"
     assert by_op["edit table steward"]["question"] == 1
-    assert by_op["edit table reader"]["status"] == "werkt"
+    assert by_op["edit table reader"]["status"] == "werkt met omweg"
 
 
 def test_role_detail_comes_from_probe(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -828,6 +830,30 @@ def test_dataset_name_joins_two_part_key(monkeypatch: pytest.MonkeyPatch) -> Non
     """A two-part asset key gives the dataset name that the probe looks up."""
     catalog_env(monkeypatch, "openmetadata")
     assert load("catalog_defs").dataset_name(["gold", "hr_employee"]) == "gold.hr_employee"
+
+
+def test_reader_default_edit_before_roles(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The first reader edit has no workaround, because it runs before the roles change."""
+    run_phase("edit", FakeProbe(phase_env))
+    default = next(r for r in results(caplog) if r["operation"] == "edit table reader default")
+    assert (default["question"], default["status"], default["detail"]) == (2, "werkt", "refused with HTTP 403")
+
+
+def test_reader_refusal_names_workaround(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A refusal after roles set by hand is werkt met omweg and names that work."""
+    run_phase("edit", FakeProbe(phase_env))
+    after = next(r for r in results(caplog) if r["operation"] == "edit table reader")
+    assert after["status"] == "werkt met omweg"
+    assert "only after the workaround: role set by hand" in after["detail"]
+
+
+def test_reader_refusal_without_workaround(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A refusal with roles from the claim is plain werkt."""
+    probe = FakeProbe(phase_env)
+    probe.role_work = None
+    run_phase("edit", probe)
+    after = next(r for r in results(caplog) if r["operation"] == "edit table reader")
+    assert (after["status"], after["detail"]) == ("werkt", "refused with HTTP 403")
 
 
 def test_dh_graphql_error_without_code_raises() -> None:
