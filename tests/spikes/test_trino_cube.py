@@ -304,6 +304,36 @@ def trino_sql(query: str) -> list[list[str]]:
     return [line.split(",") for line in result.stdout.splitlines()]
 
 
+# Seconds to wait until the worker is active in the coordinator.
+WORKER_WAIT_SECONDS = 120
+WORKER_POLL_SECONDS = 1
+TRINO_NODES = 2
+
+
+def active_nodes() -> int:
+    """Count the active Trino nodes that the coordinator sees.
+
+    Returns:
+        The number of active nodes, coordinator included.
+    """
+    return int(trino_sql("SELECT count(*) FROM system.runtime.nodes WHERE state = 'active'")[0][0])
+
+
+def wait_for_worker(image: str) -> None:
+    """Wait until the coordinator sees the worker as active.
+
+    Args:
+        image: The Trino image, for the failure message.
+
+    Raises:
+        AssertionError: The worker is not active within ``WORKER_WAIT_SECONDS``.
+    """
+    deadline = time.monotonic() + WORKER_WAIT_SECONDS
+    while active_nodes() < TRINO_NODES:
+        assert time.monotonic() < deadline, f"the worker is not active after {WORKER_WAIT_SECONDS} s on {image}"
+        time.sleep(WORKER_POLL_SECONDS)
+
+
 @pytest.fixture(scope="module")
 def stack() -> Iterator[Target]:
     """Start the spike stack for the target in TRINO_SPIKE_TARGET and remove it afterwards; yield the target."""
@@ -323,6 +353,7 @@ def stack() -> Iterator[Target]:
             patch.setenv(key, value)
         try:
             compose(*profiles, "up", "-d", "--wait")
+            wait_for_worker(os.environ.get("TRINO_SPIKE_IMAGE", DEFAULT_TRINO_IMAGE))
             if name == LOCAL:
                 endpoint_on_host = f"http://{LOOPBACK}:{published_port('silo', SILO_PORT)}"
                 target = target._replace(endpoint_on_host=endpoint_on_host)
@@ -982,32 +1013,6 @@ def prefix_objects(target: Target) -> int:
     return count
 
 
-@pytest.mark.skipif(
-    os.environ.get("TRINO_SPIKE_TARGET") != OVH or os.environ.get("SRDP_SPIKE_TRINO_CLEAN") != "1",
-    reason="set TRINO_SPIKE_TARGET=ovh and SRDP_SPIKE_TRINO_CLEAN=1 to delete the prefix, see just spike-trino-clean",
-)
-def test_prefix_empty_after_clean() -> None:
-    """After spike-trino-clean ovh the prefix trino-spike/ovh/ holds no objects."""
-    target = read_target(OVH)
-    before = prefix_objects(target)
-    result = subprocess.run(  # noqa: S603
-        ["just", "spike-trino-clean", OVH],  # noqa: S607
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=CLEAN_TIMEOUT_SECONDS,
-        check=False,
-    )
-    logger.info("clean output: %s", mask_secrets(result.stdout.strip()))
-    assert result.returncode == 0, f"spike-trino-clean exited {result.returncode}: {mask_secrets(result.stderr)}"
-    logger.info("objects before clean: %s", before)
-    assert prefix_objects(target) == 0
-
-
-# Seconds to wait until the recreated worker is active in the coordinator.
-WORKER_WAIT_SECONDS = 120
-WORKER_POLL_SECONDS = 1
-TRINO_NODES = 2
 GROUP_BY = " GROUP BY "
 # The queries of Cube on Trino that read the model; the refresh key queries do not count.
 CUBE_DATA_QUERIES = (
@@ -1015,15 +1020,6 @@ CUBE_DATA_QUERIES = (
 )
 GOLD_CONTRACTS = "hr_contract"
 ICEBERG_FORMAT_V3 = 3
-
-
-def active_nodes() -> int:
-    """Count the active Trino nodes that the coordinator sees.
-
-    Returns:
-        The number of active nodes, coordinator included.
-    """
-    return int(trino_sql("SELECT count(*) FROM system.runtime.nodes WHERE state = 'active'")[0][0])
 
 
 def upgrade_trino(image: str) -> None:
@@ -1036,10 +1032,7 @@ def upgrade_trino(image: str) -> None:
     """
     trino_env = {"TRINO_SPIKE_IMAGE": image}
     compose("up", "-d", "--wait", "--force-recreate", "--no-deps", "trino", "trino-worker", env=trino_env)
-    deadline = time.monotonic() + WORKER_WAIT_SECONDS
-    while active_nodes() < TRINO_NODES:
-        assert time.monotonic() < deadline, f"the worker is not active after {WORKER_WAIT_SECONDS} s on {image}"
-        time.sleep(WORKER_POLL_SECONDS)
+    wait_for_worker(image)
     nodes = trino_sql("SELECT node_id, node_version, coordinator, state FROM system.runtime.nodes")
     logger.info("Trino on %s: %s", image, nodes)
 
@@ -1155,3 +1148,25 @@ def test_format_v3_upgrade(lake: tuple[SpikeTables, Snapshots]) -> None:
     assert format_before < ICEBERG_FORMAT_V3
     assert format_after == ICEBERG_FORMAT_V3
     assert compare_figures(platinum, cube) == []
+
+
+@pytest.mark.skipif(
+    os.environ.get("TRINO_SPIKE_TARGET") != OVH or os.environ.get("SRDP_SPIKE_TRINO_CLEAN") != "1",
+    reason="set TRINO_SPIKE_TARGET=ovh and SRDP_SPIKE_TRINO_CLEAN=1 to delete the prefix, see just spike-trino-clean",
+)
+def test_prefix_empty_after_clean() -> None:
+    """After spike-trino-clean ovh the prefix trino-spike/ovh/ holds no objects."""
+    target = read_target(OVH)
+    before = prefix_objects(target)
+    result = subprocess.run(  # noqa: S603
+        ["just", "spike-trino-clean", OVH],  # noqa: S607
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=CLEAN_TIMEOUT_SECONDS,
+        check=False,
+    )
+    logger.info("clean output: %s", mask_secrets(result.stdout.strip()))
+    assert result.returncode == 0, f"spike-trino-clean exited {result.returncode}: {mask_secrets(result.stderr)}"
+    logger.info("objects before clean: %s", before)
+    assert prefix_objects(target) == 0

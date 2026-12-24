@@ -5,11 +5,12 @@ Elke run is een verse installatie van de spike-stack, want de test start de stac
 De spike draait op twee targets.
 Op `local` staat de opslag als S3-store `silo` in de stack.
 Op `ovh` staat de opslag in de bucket van #94 op OVHcloud, onder de prefix `trino-spike/ovh`.
-De getallen in deze notitie komen uit de laatste volledige runs van 2026-12-24 (`just spike-trino-test local` en `just spike-trino-test ovh`), tenzij een zin iets anders zegt.
+De getallen in deze notitie komen uit de laatste runs van 2026-12-24, tenzij een zin iets anders zegt.
+Op `local` was dat één volledige run van `just spike-trino-test local`, en op `ovh` waren het twee runs met `-k`, zoals [Herhalen](#herhalen) beschrijft.
 De code staat in `spikes/trino-cube/`, de test in `tests/spikes/test_trino_cube.py`.
 Het datamodel van Cube is dat van [spike #155](2026-12-23-cube-core-semantische-laag.md), met dezelfde SQL.
 
-## Samenvatting en advies
+## Samenvatting
 
 Cube 1.8.46 leest via zijn Trino-driver de HR-tabellen die DuckDB 2.0.0 als Iceberg in Lakekeeper schreef, op beide targets.
 Voor alle 21 organisatieonderdelen en voor het totaal geeft Cube exact de cijfers van `platinum.fte_per_ou`.
@@ -26,21 +27,7 @@ Onder rootless Podman faalden 6 van 10 gelijktijdige query's op de standaardgren
 Trino kost geheugen.
 De coordinator en de worker samen gebruikten 1,3 tot 1,4 GiB in rust en 4,5 tot 5,4 GiB na belasting.
 Cube op de ODS gebruikte in #155 359,2 MiB na belasting, en de ODS draait al in de demo.
-
-Het advies is om de definities nu in Qlik te laten, zoals HHs wil.
-De definities in Qlik gelden alleen voor Qlik, en dat is genoeg zolang Qlik de enige afnemer van de metingen is.
-Een gedeelde semantische laag is pas nodig als een tweede afnemer dezelfde definities moet gebruiken, zoals een API, een notebook of een tweede BI-tool.
-Kies dan Cube op Trino op Iceberg als de metingen ook historie of platinum moeten geven.
-Die route vraagt dat de HR-keten op Iceberg draait, en de rij "Tabelformaat" in [de keuzelijst](../reference/keuzes-nu-en-later.md) noemt Iceberg al als latere keuze.
-Vraagt de tweede afnemer alleen de actuele stand, dan blijft het advies van #155 geldig, want Cube op de ODS is lichter en vraagt geen nieuwe dienst.
-Of Qlik de definities uit de SQL API van Cube kan lezen, test #306.
-Of Qlik rechtstreeks op Trino kan lezen, met de historie van Iceberg en de definities nog in Qlik, is niet getest.
-
-Voor een platform in productie tellen nog vier punten.
-Het platform heeft een eigen Cube-image op `dhi.io` nodig, zoals #155 al vond.
-De Trino-image van `dhi.io` bestaat, maar alleen in de grote variant `484-compat` heeft hij de Iceberg-plugin, en `dhi.io` toont alleen de tags van de nieuwste versie.
-Trino draait in de spike zonder authenticatie en zonder TLS, en schrijft de S3-sleutel-ID in zijn startlog.
-Trino scoort 10 / 80 / 75 op [EU Sovereignty Score](https://eusovereigntyscore.eu/nl/vendors/trino), gelijk aan Cube en Dagster (volgens #226, opgehaald op 23 december 2026), en de maintainer weegt dat los van deze technische uitkomst.
+Het advies staat aan het eind van de notitie.
 
 ## Versies
 
@@ -316,11 +303,14 @@ Cube had geen verlopen verbinding in zijn pool, want de Trino-driver gebruikt HT
 De readiness probe van Cube was wel rood zolang Trino weg was.
 
 ```text
-{"level":"error","message":"Internal Server Error on readiness probe","driverType":"internal","error":"FetchError: request to http://trino:8080/v1/info failed, reason: connect ECONNREFUSED 10.89.14.10:8080"}
+{"level":"error","message":"Internal Server Error on readiness probe","driverType":"internal","error":"FetchError: request to http://trino:8080/v1/info failed, reason: connect ECONNREFUSED <ip>:8080"}
 {"level":"error","message":"Internal Server Error on readiness probe","driverType":"internal","error":"FetchError: request to http://trino:8080/v1/info failed, reason: getaddrinfo ENOTFOUND trino"}
 ```
 
-De healthcheck van Compose werd niet rood, en Compose startte Cube niet opnieuw.
+Losse proeven van de healthcheck van Compose faalden, want die vraagt dezelfde `/readyz`.
+De status bleef toch healthy, want met `retries: 60` en een interval van 2 seconden wordt de status pas na 120 seconden rood.
+De wissel van Trino duurde 9,1 seconden.
+Compose startte Cube daarom niet opnieuw.
 Een orchestrator die `/readyz` gebruikt voor verkeer, haalt Cube tijdens de herstart van Trino wel uit dienst.
 
 Dezelfde query van Cube gaf vóór en na de upgrade deze rijen, op `local` en op `ovh`.
@@ -524,6 +514,7 @@ just spike-trino-down
 docker ps -a --filter label=com.docker.compose.project=srdp-trino-spike --format '{{.Names}}'
 ```
 
+Voor het bewijs in deze notitie draaide `just spike-trino-test ovh` niet in één stuk, want op `ovh` kwamen de cijfers uit twee runs met `-k`.
 De test start het Compose-project `srdp-trino-spike`, draait alle vragen en verwijdert de containers en volumes, ook na een rode test.
 Het recept maakt `~/.config/srdp-hhs/trino-spike.secrets` met mode 600 als het bestand ontbreekt.
 Dat bestand heeft de sleutels `TRINO_SPIKE_PG_USER`, `TRINO_SPIKE_PG_PASSWORD`, `TRINO_SPIKE_LAKEKEEPER_ENCRYPTION_KEY`, `TRINO_SPIKE_LOCAL_S3_ACCESS_KEY_ID`, `TRINO_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY`, `TRINO_SPIKE_SQL_USER`, `TRINO_SPIKE_SQL_PASSWORD` en `TRINO_SPIKE_API_SECRET`.
@@ -543,3 +534,20 @@ De opruimtest wiste 57 objecten, en daarna stonden er 0 objecten onder de prefix
 De bucket gaf daarna nog HTTP 200 op een `HEAD`.
 Na `just spike-trino-down` gaf de laatste regel geen uitvoer.
 Rootless Podman liet daarna een paar minuten `conmon`-processen staan van de verwijderde containers, en die verdwenen vanzelf.
+
+## Advies
+
+Het advies is om de definities nu in Qlik te laten, zoals HHs wil.
+De definities in Qlik gelden alleen voor Qlik, en dat is genoeg zolang Qlik de enige afnemer van de metingen is.
+Een gedeelde semantische laag is pas nodig als een tweede afnemer dezelfde definities moet gebruiken, zoals een API, een notebook of een tweede BI-tool.
+Kies dan Cube op Trino op Iceberg als de metingen ook historie of platinum moeten geven.
+Die route vraagt dat de HR-keten op Iceberg draait, en de rij "Tabelformaat" in [de keuzelijst](../reference/keuzes-nu-en-later.md) noemt Iceberg al als latere keuze.
+Vraagt de tweede afnemer alleen de actuele stand, dan blijft het advies van #155 geldig, want Cube op de ODS is lichter en vraagt geen nieuwe dienst.
+Of Qlik de definities uit de SQL API van Cube kan lezen, test #306.
+Of Qlik rechtstreeks op Trino kan lezen, met de historie van Iceberg en de definities nog in Qlik, is niet getest.
+
+Voor een platform in productie tellen nog vier punten.
+Het platform heeft een eigen Cube-image op `dhi.io` nodig, zoals #155 al vond.
+De Trino-image van `dhi.io` bestaat, maar alleen in de grote variant `484-compat` heeft hij de Iceberg-plugin, en `dhi.io` toont alleen de tags van de nieuwste versie.
+Trino draait in de spike zonder authenticatie en zonder TLS, en schrijft de S3-sleutel-ID in zijn startlog.
+Trino scoort 10 / 80 / 75 op [EU Sovereignty Score](https://eusovereigntyscore.eu/nl/vendors/trino), gelijk aan Cube en Dagster (volgens #226, opgehaald op 23 december 2026), en de maintainer weegt dat los van deze technische uitkomst.
