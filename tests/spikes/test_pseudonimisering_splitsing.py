@@ -6,16 +6,19 @@ import functools
 import hmac
 import importlib
 import json
+import logging
 import re
 import shutil
 import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, date, datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
+import duckdb
 import httpx
 import polars as pl
 import pytest
@@ -49,6 +52,8 @@ chain = load("ps_chain")
 split = load("ps_split")
 cdc_route = load("ps_split_cdc")
 storage = load("ps_split_storage")
+loading = load("ps_split_load")
+write_tables = load("ps_load").write_tables
 
 Tables = dict[str, pl.DataFrame]
 DATED = ["valid_from", "valid_to", "is_current"]
@@ -542,3 +547,293 @@ def test_runner_starts_the_chosen_script(tmp_path: Path, chosen: dict[str, str],
     env = {"PATH": f"{tmp_path}:/usr/bin:/bin"} | chosen
     done = subprocess.run(command, env=env, capture_output=True, text=True, check=True)  # noqa: S603 - fixed command
     assert done.stdout.split() == [f"spikes/openbao-pseudonimisering/runner/{started}", "load", "batch"]
+
+
+def result_lines(caplog: pytest.LogCaptureFixture) -> dict[str, dict]:
+    """Return the logged RESULT lines by name."""
+    lines = [json.loads(m.removeprefix("RESULT ")) for m in caplog.messages if m.startswith("RESULT ")]
+    return {line["name"]: line for line in lines}
+
+
+def test_unequal_platinum_fails_the_build(caplog: pytest.LogCaptureFixture) -> None:
+    times = dict.fromkeys(loading.STEPS, 0.1)
+    loader = SimpleNamespace(build=lambda _route, _hmac: next(answers))
+    answers = iter([(times, True), (times, False), (times, True)])
+    with caplog.at_level(logging.INFO):
+        assert loading.measure_builds(loader, "batch", fake_hmac) is False
+    assert result_lines(caplog)["batch-platinum-equal"]["outcome"] == "fails"
+
+
+def test_build_times_are_the_median(caplog: pytest.LogCaptureFixture) -> None:
+    answers = iter([(dict.fromkeys(loading.STEPS, seconds), True) for seconds in (0.5, 0.1, 0.2)])
+    loader = SimpleNamespace(build=lambda _route, _hmac: next(answers))
+    with caplog.at_level(logging.INFO):
+        assert loading.measure_builds(loader, "cdc", fake_hmac) is True
+    lines = result_lines(caplog)
+    assert set(lines) == {
+        "cdc-keys", "cdc-gold", "cdc-ods-direct", "cdc-split", "cdc-write", "cdc-platinum", "cdc-ods-split",
+        "cdc-platinum-equal",
+    }  # fmt: skip
+    assert lines["cdc-write"]["outcome"] == "measured"
+    assert lines["cdc-write"]["detail"] == {"median_seconds": 0.2, "seconds": [0.5, 0.1, 0.2]}
+    assert lines["cdc-platinum-equal"]["outcome"] == "ok"
+
+
+def test_expire_removes_old_files(tmp_path: Path) -> None:
+    """The statements of ``expire`` leave no file and no row of an older table."""
+    with duckdb.connect() as lake:
+        lake.execute("INSTALL ducklake; LOAD ducklake")
+        lake.execute(f"ATTACH 'ducklake:{tmp_path}/meta.db' AS ducklake (DATA_PATH '{tmp_path}/data')")
+        for prefix in ("old", "new"):
+            rows = pl.DataFrame({"key": [f"{prefix}{number}" for number in range(100)]})
+            write_tables(lake, "gold", {"hr_employee": rows})
+        for statement in loading.EXPIRE_SQL:
+            lake.execute(statement)
+    files = [pl.read_parquet(path) for path in (tmp_path / "data").rglob("*.parquet")]
+    assert [rows["key"].str.starts_with("new").all() for rows in files] == [True]
+
+
+class LocalCatalogs:
+    """The catalogs of ``SplitSettings`` as DuckLake files below one directory. A reader cannot write."""
+
+    def __init__(self, root: Path) -> None:
+        """Store the directory."""
+        self.root = root
+
+    def catalog(self, route: str, catalog: str, *, writer: bool = False) -> SimpleNamespace:
+        """Return an object with the ``connect`` of a ``DuckLakeCatalog``."""
+        return SimpleNamespace(connect=functools.partial(self._connect, f"{route}_{catalog}", writer=writer))
+
+    def _connect(self, db: str, *, writer: bool) -> duckdb.DuckDBPyConnection:
+        lake = duckdb.connect()
+        lake.execute("INSTALL ducklake; LOAD ducklake")
+        mode = "" if writer else ", READ_ONLY"
+        lake.execute(f"ATTACH 'ducklake:{self.root}/{db}.db' AS ducklake (DATA_PATH '{self.root}/{db}'{mode})")
+        return lake
+
+
+class FakeVault:
+    """Answers the rotation and the HMAC calls of OpenBao, with another digest for each key version."""
+
+    def __init__(self) -> None:
+        """Start with version 1 of the key."""
+        self.version = 1
+        self.rotates = True
+
+    def client(self, _host: str) -> httpx.Client:
+        """Return a client that asks this vault."""
+        return httpx.Client(transport=httpx.MockTransport(self._answer), base_url="http://kluis/v1/")
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        token = request.headers["X-Vault-Token"]
+        if request.url.path == "/v1/transit/keys/hr-pseudoniem/rotate":
+            if (request.method, token) != ("POST", "beheer"):
+                return httpx.Response(403)
+            self.version += 1
+            return httpx.Response(200)
+        body = json.loads(request.content)
+        if token != "pipeline" or body["key_version"] > self.version:  # noqa: S105 - a made-up token
+            return httpx.Response(403)
+        key = b"k%d" % (body["key_version"] if self.rotates else 1)
+        results = [
+            {"hmac": f"vault:v{body['key_version']}:{base64.b64encode(digest).decode()}"}
+            for digest in (hmac.digest(key, base64.b64decode(item["input"]), "sha256") for item in body["batch_input"])
+        ]
+        return httpx.Response(200, json={"data": {"batch_results": results}})
+
+
+class LocalRun(SimpleNamespace):
+    """A ``SplitLoader`` on local files, with its settings, its vault and the rows of each ODS."""
+
+    loader: "loading.SplitLoader"
+    vault: FakeVault
+    ods: dict[str, Tables]
+
+
+@pytest.fixture
+def local_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
+    """Replace the Postgres databases and OpenBao by local ones, and keep the lake real."""
+    spike = loading.SpikeSettings(pg_password="x", kluis_token="beheer", pipeline_token="pipeline")  # noqa: S106 - made-up secrets
+    catalogs, vault, projected = LocalCatalogs(tmp_path), FakeVault(), {}
+
+    def postgres_tables(settings: SimpleNamespace) -> dict[str, SimpleNamespace]:
+        if settings.db in projected:
+            tables = projected[settings.db]
+        else:
+            with closing(duckdb.connect(tmp_path / f"{settings.db}.db", read_only=True)) as db:
+                tables = {name: db.table(name).pl() for (name,) in db.execute("SHOW TABLES").fetchall()}
+        return {name: SimpleNamespace(columns=rows.columns, rows=rows.rows()) for name, rows in tables.items()}
+
+    def local_storage(route: str, catalog: str) -> storage.Storage:
+        return storage.storage(route, catalog)._replace(data_path=tmp_path / f"{route}_{catalog}")
+
+    monkeypatch.setattr(loading, "connect", lambda settings: SimpleNamespace(db=settings.db, close=lambda: None))
+    monkeypatch.setattr(loading, "project_rows", lambda conn, rows: projected.update({conn.db: rows}))
+    monkeypatch.setattr(loading, "postgres_tables", postgres_tables)
+    monkeypatch.setattr(loading, "storage", local_storage)
+    monkeypatch.setattr(loading, "vault_client", vault.client)
+    loader = loading.SplitLoader(spike, catalogs)
+    return LocalRun(loader=loader, spike=spike, catalogs=catalogs, vault=vault, ods=projected)
+
+
+def load_local(run: LocalRun, route: str) -> None:
+    """Fill bronze and build silver. The batch route skips dlt."""
+    if route == "cdc":
+        run.loader.load_cdc()
+    else:
+        with closing(run.catalogs.catalog(route, "werk", writer=True).connect()) as lake:
+            write_tables(lake, "bronze", bronze(*cdc_route.split_sources()))
+    run.loader.build_silver(route)
+
+
+@pytest.mark.parametrize("route", ["batch", "cdc"])
+def test_build_fills_every_catalog(local_run: LocalRun, route: str) -> None:
+    load_local(local_run, route)
+    loader = local_run.loader
+    times, equal = loader.build(route, fake_hmac)
+    assert tuple(times) == loading.STEPS
+    assert equal is True
+    parts = loader.parts(route)._asdict()
+    assert {f"{part}.{name}": rows.columns for part, tables in parts.items() for name, rows in tables.items()} == OUTPUT
+    assert set(loader.layer(route, "gold", "platinum")) == {"fte_per_ou"}
+    assert loader.layer(route, "werk", "gold") == {}
+    assert set(loader.layer(route, "werk", "quarantine")) == {
+        "hr_person", "hr_organisation", "hr_employment", "hr_absence"
+    }  # fmt: skip
+    assert loader.layer(route, "werk", "silver")["hr_person_key"].columns == ["employee_id", "person_key"]
+    direct, joined = (loader.ods_tables(route, kind) for kind in ("direct", "split"))
+    assert all(rows.height for rows in direct.values())
+    assert_same_ods(joined, direct)
+
+
+def test_build_judges_the_stored_platinum(local_run: LocalRun, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_local(local_run, "batch")
+    build = loading.build_platinum
+    monkeypatch.setattr(loading, "build_platinum", lambda *args: build(*args).with_columns(pl.col("total_fte") + 1))
+    assert local_run.loader.build("batch", fake_hmac)[1] is False
+
+
+def test_broken_split_keeps_the_ods(local_run: LocalRun, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row without a counterpart stops the build before the ODS of the split changes."""
+    load_local(local_run, "batch")
+    split_gold = loading.split_gold
+
+    def lose_identities(gold: Tables, keys: Tables) -> split.SplitGold:
+        parts = split_gold(gold, keys)
+        fewer = parts.identity["hr_employee_identity"].head(5)
+        return parts._replace(identity=parts.identity | {"hr_employee_identity": fewer})
+
+    monkeypatch.setattr(loading, "split_gold", lose_identities)
+    with pytest.raises(split.SplitError):
+        local_run.loader.build("batch", fake_hmac)
+    assert set(local_run.ods) == {"batch_ods_direct"}
+
+
+ROTATE_CHECKS = {
+    "rotate-control", "rotate-new-keys", "rotate-ods-equal", "rotate-bronze-rows", "rotate-no-old-key",
+    "rotate-platinum-equal",
+}  # fmt: skip
+
+
+def failed(caplog: pytest.LogCaptureFixture) -> set[str]:
+    return {name for name, line in result_lines(caplog).items() if line["outcome"] == "fails"}
+
+
+def after_build(run: LocalRun, change: Callable[[], None]) -> None:
+    """Make the next build of the loader end with ``change``."""
+    build = run.loader.build
+
+    def changed_build(route: str, hmac_batch: Callable) -> tuple[dict[str, float], bool]:
+        found = build(route, hmac_batch)
+        change()
+        return found
+
+    run.loader.build = changed_build
+
+
+def add_bronze_row(run: LocalRun) -> None:
+    with closing(run.catalogs.catalog("batch", "werk", writer=True).connect()) as lake:
+        lake.execute("INSERT INTO ducklake.bronze.hr_employee SELECT * FROM ducklake.bronze.hr_employee LIMIT 1")
+
+
+def change_ods(run: LocalRun) -> None:
+    rows = run.ods["batch_ods_split"]
+    run.ods["batch_ods_split"] = rows | {"hr_contract": rows["hr_contract"].with_columns(pl.col("fte") + 1)}
+
+
+def break_nothing(_run: LocalRun) -> None:
+    """Leave the rotation as it is."""
+
+
+def keep_the_key(run: LocalRun) -> None:
+    run.vault.rotates = False
+
+
+def keep_snapshots(run: LocalRun) -> None:
+    run.loader.expire = lambda _route: None
+
+
+def differ_in_platinum(run: LocalRun) -> None:
+    build = run.loader.build
+    run.loader.build = lambda route, hmac_batch: (build(route, hmac_batch)[0], False)
+
+
+def hide_the_catalog(run: LocalRun) -> None:
+    """Read the catalog database of ``gold`` as an empty one."""
+    run.ods["batch_gold"] = {}
+
+
+@pytest.mark.parametrize(
+    ("sabotage", "failures"),
+    [
+        (break_nothing, set()),
+        (keep_the_key, {"rotate-new-keys", "rotate-no-old-key"}),
+        (keep_snapshots, {"rotate-no-old-key"}),
+        (lambda run: after_build(run, lambda: run.loader.expire("batch")), {"rotate-control"}),
+        (lambda run: after_build(run, lambda: add_bronze_row(run)), {"rotate-bronze-rows"}),
+        (lambda run: after_build(run, lambda: change_ods(run)), {"rotate-ods-equal"}),
+        (differ_in_platinum, {"rotate-platinum-equal"}),
+        (hide_the_catalog, {"rotate-no-old-key"}),
+    ],
+    ids=["nothing", "same-key", "no-expire", "early-expire", "bronze", "ods", "platinum", "blind-search"],
+)
+def test_rotation_finds_each_fault(
+    local_run: LocalRun, caplog: pytest.LogCaptureFixture, sabotage: Callable[[LocalRun], None], failures: set[str]
+) -> None:
+    """Rotate for real on local files, with one fault at a time."""
+    load_local(local_run, "batch")
+    local_run.loader.build("batch", loading.BaoHmac(local_run.vault.client("kluis"), "pipeline"))
+    sabotage(local_run)
+    with caplog.at_level(logging.INFO):
+        assert loading.rotate(local_run.loader, local_run.spike) is not bool(failures)
+    lines = result_lines(caplog)
+    assert set(lines) == ROTATE_CHECKS
+    assert failed(caplog) == failures
+    # 200 employees and 212 contracts are valid in the source.
+    assert lines["rotate-control"]["detail"]["old_keys"] == 412
+    assert not re.search(r"(persnr|contract|verzuim)_[0-9a-f]", caplog.text)
+
+
+def test_rotation_of_nothing_fails(local_run: LocalRun, caplog: pytest.LogCaptureFixture) -> None:
+    """Empty tables, no files and an empty catalog prove nothing."""
+    empty = split.SplitGold(*({name: rows.clear() for name, rows in tables.items()} for tables in split_batch()))
+    loader = SimpleNamespace(
+        parts=lambda _route: empty,
+        layer=lambda _route, _catalog, _schema: {},
+        ods_tables=lambda _route, _kind: {},
+        build=lambda _route, _hmac: ({}, True),
+        expire=lambda _route: None,
+    )
+    local_run.ods["batch_gold"] = {}
+    with caplog.at_level(logging.INFO):
+        assert loading.rotate(loader, local_run.spike) is False
+    assert failed(caplog) == ROTATE_CHECKS - {"rotate-platinum-equal"}
+
+
+def test_refused_rotation_stops(local_run: LocalRun) -> None:
+    """Without the rotation there is no key version 2 to build with."""
+    load_local(local_run, "batch")
+    local_run.loader.build("batch", loading.BaoHmac(local_run.vault.client("kluis"), "pipeline"))
+    refused = local_run.spike.model_copy(update={"kluis_token": local_run.spike.pipeline_token})
+    with pytest.raises(loading.VaultError, match="403"):
+        loading.rotate(local_run.loader, refused)
