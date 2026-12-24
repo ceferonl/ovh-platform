@@ -11,6 +11,8 @@ Voor later zijn er twee richtingen.
 
 Een instelling kan de richtingen per onderdeel mengen.
 
+De [roadmap](roadmap.md) zegt op welk moment later werk aan de beurt komt.
+
 Werk een rij bij zodra een spike of issue iets bewijst.
 De kolom "Bewijs" zegt wat wij zelf hebben getest, en welk issue de volgende stap zet.
 Een issue met het label `needs-session` start pas als de maintainer het oppakt.
@@ -53,6 +55,8 @@ Het ontwerp staat in [de spec van pad C](../specs/2026-12-22-pad-c-ovhcloud-prod
 | Rollen | Met de hand toegekend in Zitadel | Afgeleid uit groepen in Entra ID | Wie uit dienst gaat, verliest de toegang zonder handwerk in Zitadel | Inloggen met Entra werkt sinds #28. Rollen uit groepen werken in een [spike](../research/2026-12-23-entra-groepen-naar-rollen.md) met een echte Entra-tenant (#167). Dat vraagt een webhook naast Zitadel. De rol verdwijnt pas bij een nieuwe login via Entra, dus pad C heeft kortere sessies en tokens nodig |
 | Datacatalogus | De assetcatalogus van Dagster, met lineage in Marquez | OpenMetadata-server | Data stewards zoeken en beschrijven data zonder Dagster | De server is getest in een spike. De inrichting staat in #31 voor Compose en in #117 voor pad C. Een [spike](../research/2026-12-24-datacatalogus-data-stewards.md) toetste de keuze vanuit data stewards (#168). DataHub heeft dezelfde gaten in rollen, contracten en asset checks en kost meer geheugen, dus OpenMetadata blijft. Rollen uit Zitadel, ODCS-contracten en asset checks komen nog niet in OpenMetadata aan |
 | Monitoring | Het profiel `monitoring` met Prometheus, Loki, Grafana Alloy en Grafana, plus node-exporter en postgres-exporter in Compose. De bewaartijd is 7 dagen. Dashboards tonen API, platform, host en logs per container. Runs en checks staan in Dagster. De demo telt dead letters in Camel | Alertmanager, tracing en een socket-proxy voor Alloy (#392). Langere bewaartijd en dashboards voor servicebus en platform samen (het UC3-deel). Voor dead letters past een Kafka-exporter of de metrics van de managed Kafka beter | Een storing is zichtbaar voordat een afnemer belt, en de logs van elke container staan op één plek | Het dashboard van pad D toont aanroepen, gemiddelde responstijd en fouten per API-versie (#147) en de leveringen, de doorlooptijd en de dead letters van UC3 (#203). De dashboards `srdp-platform` en `srdp-logs` en het profiel komen uit #377 |
+| Registry voor images | Publieke registries, met onze eigen images op `ghcr.io` | Een beheerde Harbor naast de publieke registry, waar het cluster al zijn images ophaalt | Een storing bij een publieke registry of een verdwenen image houdt dan geen nieuwe pod tegen | Alleen op papier vergeleken in de [vergelijking met een developer platform](../research/2026-12-24-vergelijking-developer-platform.md#registry). Uitgewerkt in #439 |
+| Hoge beschikbaarheid | Eén container per dienst | Meer pods voor de API, de hub en de login, verdeeld over nodes en zones, met één schakelaar in de chart | Uitval of onderhoud van één node stopt de dienst niet | Niet getest. Uitgewerkt in #411 |
 
 ## Later: volledig Europees
 
