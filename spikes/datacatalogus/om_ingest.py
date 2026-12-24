@@ -2,7 +2,8 @@
 """Register the DuckLake and source tables and the source-to-bronze lineage in OpenMetadata with the bot token.
 
 Run with ``python -m om_ingest`` in the dagster container, after a chain run, because the DuckLake catalog lists the tables.
-Every run puts a new run id in the ``sourceHash`` of each table and writes it to ``om-ingest.json`` at the end.
+Every run puts a new run id in the ``sourceHash`` and the description of each table, and writes it to
+``om-ingest.json`` at the end.
 """
 
 import json
@@ -39,6 +40,8 @@ logger = logging.getLogger(__name__)
 OUT_DIR = Path("/out")
 OUT_FILE = "om-ingest.json"
 SETTINGS_PATH = "/api/v1/system/settings"
+# Each run sends its own description, so the second run competes with the description of the steward.
+DESCRIPTION = "Description from ingestion run"
 
 
 class IngestSettings(BaseSettings):
@@ -59,7 +62,11 @@ def _put_tables(
             "PUT", "/api/v1/databaseSchemas", {"name": schema.rsplit(".", 1)[1], "database": f"{service}.{database}"}
         )
     for request in requests:
-        client.call("PUT", "/api/v1/tables", {**request.model_dump(by_alias=True), "sourceHash": run_id})
+        client.call(
+            "PUT",
+            "/api/v1/tables",
+            {**request.model_dump(by_alias=True), "sourceHash": run_id, "description": f"{DESCRIPTION} {run_id}"},
+        )
 
 
 def ingest(
@@ -76,7 +83,7 @@ def ingest(
         ducklake: The columns of the DuckLake tables.
         source: The columns of the source tables.
         out_dir: The folder for ``om-ingest.json``.
-        run_id: The id of this run, sent as ``sourceHash`` of every table.
+        run_id: The id of this run, sent as ``sourceHash`` and in the description of every table.
 
     Returns:
         The fully qualified names of lineage tables that are absent. Then no lineage is written and

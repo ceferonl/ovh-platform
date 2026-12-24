@@ -219,6 +219,23 @@ def test_om_ingest_marks_each_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert seen == ["run-1", "run-2"]
 
 
+def test_om_ingest_sends_a_description(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each table PUT carries a description with the run id, so a second run competes with a steward edit."""
+    monkeypatch.syspath_prepend(str(SPIKE))
+    setup = importlib.import_module("etl.openmetadata_setup")
+    om_ingest = load("om_ingest")
+    column = setup.SourceColumn
+    ducklake = [
+        column(schema_name="bronze", table_name=f"hr_{t}", column_name="id", data_type="VARCHAR") for t in setup.TABLES
+    ]
+    source = [column(schema_name="public", table_name=t, column_name="id", data_type="text") for t in setup.TABLES]
+    client = RecordingClient()
+    om_ingest.ingest(client, ducklake, source, tmp_path, "run-7")
+    puts = [body for method, path, body in client.calls if path == "/api/v1/tables" and method == "PUT"]
+    assert puts
+    assert all("run-7" in body["description"] for body in puts)
+
+
 def test_with_contract_builds_schema_from_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real gold.hr_employee spec of etl.definitions gets one column per contract column."""
     for name, value in {
