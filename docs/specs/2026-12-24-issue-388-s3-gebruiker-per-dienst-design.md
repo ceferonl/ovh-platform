@@ -189,6 +189,7 @@ Dev blijft staan, en de data gaat mee. *(r1-f2, r1-f5)*
 
 De wissel begint pas als #356 klaar is met de namen en de upgrade van de chart.
 Dan kent `deploy/gitops/srdp/base/helmchart.yaml` de nieuwe `valuesFiles` en de nieuwe cosign-regex.
+#356 hernoemt ook de map `pad-c`, dus de paden en regelnummers in deze spec gelden voor `main` op `bc352330`.
 De stappen komen uit sectie 5.4 van het ontwerp van #356, aangevuld met de sleutels per dienst.
 
 1. PR 1 zet de nieuwe module op dev naast `module.storage`, met zes nieuwe paden en ExternalSecrets, de bewaking op beide adressen en de chart met `keySecrets`.
