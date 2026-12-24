@@ -911,8 +911,9 @@ def log_pids(moment: str) -> None:
     """
     for service in MEASURED_SERVICES:
         logger.info(
-            "pids | %s | %s | %s | %s",
-            moment, service, cgroup_value(service, "pids.current"), cgroup_value(service, "pids.max"),
+            "pids | %s | %s | current %s | peak %s | max %s",
+            moment, service, cgroup_value(service, "pids.current"),
+            cgroup_value(service, "pids.peak"), cgroup_value(service, "pids.max"),
         )  # fmt: skip
 
 
