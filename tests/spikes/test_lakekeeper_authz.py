@@ -1,14 +1,34 @@
 # SPDX-License-Identifier: MPL-2.0
 """Static checks of the Lakekeeper authorization spike (#389): the Compose file and the just recipes."""
 
+import base64
+import importlib
+import json
+import logging
 import re
+import sys
 from pathlib import Path
+from types import ModuleType
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = REPO_ROOT / "spikes" / "lakekeeper-authz" / "compose.yml"
 JUSTFILE = REPO_ROOT / "Justfile"
+SPIKE = REPO_ROOT / "spikes" / "lakekeeper-authz"
+
+
+def load(name: str) -> ModuleType:
+    """Import a module of the spike."""
+    sys.path.insert(0, str(SPIKE))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.remove(str(SPIKE))
+
+
+results = load("lk_results")
 
 
 def compose() -> dict:
@@ -74,3 +94,90 @@ def test_run_restarts_openfga_before_lakekeeper() -> None:
     """Lakekeeper restarts only when OpenFGA is ready again."""
     body = recipe("spike-lakekeeper-authz-run")
     assert body.index("restart openfga") < body.index("up -d --wait openfga\n") < body.index("restart lakekeeper")
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_refusal_by_lakekeeper_works(status: int) -> None:
+    refusal = results.Refusal(
+        engine_refused=True, engine_text="Forbidden by engine", probe=(status, "TableActionForbidden"), control=200
+    )
+    outcome, detail = results.judge_refusal(refusal)
+    assert outcome == "works"
+    assert all(text in detail for text in (str(status), "TableActionForbidden", "Forbidden by engine"))
+
+
+def test_refusal_needs_a_working_control() -> None:
+    assert (
+        results.judge_refusal(results.Refusal(engine_refused=True, engine_text="x", probe=(404, "x"), control=404))[0]
+        == "fails"
+    )
+
+
+def test_engine_error_alone_is_no_refusal() -> None:
+    assert (
+        results.judge_refusal(
+            results.Refusal(engine_refused=True, engine_text="S3 timeout", probe=(200, ""), control=200)
+        )[0]
+        == "fails"
+    )
+
+
+def test_engine_that_gets_through_fails() -> None:
+    assert (
+        results.judge_refusal(
+            results.Refusal(engine_refused=False, engine_text="4 rows", probe=(403, "x"), control=200)
+        )[0]
+        == "fails"
+    )
+
+
+def test_long_texts_keep_the_verdict_facts() -> None:
+    """Long error texts do not push the control status or the engine text out of the RESULT line."""
+    refusal = results.Refusal(
+        engine_refused=True, engine_text="engine " + "e" * 900, probe=(403, "probe " + "p" * 900), control=200
+    )
+    detail = results.short(results.judge_refusal(refusal)[1])
+    assert all(text in detail for text in ("403", "probe p", "control 200", "engine e"))
+
+
+def test_short_masks_tokens_and_secrets() -> None:
+    text = results.short("Bearer abc.def eyJhbGciOi.eyJzdWIi.c2ln client_secret=hunter2&x=1")
+    assert not any(secret in text for secret in ("abc.def", "eyJhbGciOi", "hunter2"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'client_secret="hunter2"',
+        '{"clientSecret":"hunter2"}',
+        '{"client_secret": "hunter2"}',
+        "X-Amz-Signature=hunter2",
+    ],
+)
+def test_short_masks_other_secret_forms(text: str) -> None:
+    assert "hunter2" not in results.short(text)
+
+
+def test_short_cuts_after_600_characters() -> None:
+    assert results.short("a" * 700) == "a" * 600
+
+
+def test_record_logs_one_masked_line(caplog: pytest.LogCaptureFixture) -> None:
+    """A RESULT line has a fixed key order and no secret."""
+    with caplog.at_level(logging.INFO):
+        results.record("auth", "token", "fails", "client_secret=hunter2")
+    (message,) = caplog.messages
+    line = json.loads(message.removeprefix("RESULT "))
+    assert message.startswith("RESULT ")
+    assert list(line) == ["phase", "step", "outcome", "detail"]
+    assert line["detail"] == "client_secret=***"
+
+
+def test_jwt_claims_pads_the_payload() -> None:
+    payload = base64.urlsafe_b64encode(b'{"sub":"42"}').decode().rstrip("=")
+    assert results.jwt_claims(f"h.{payload}.s") == {"sub": "42"}
+
+
+def test_missing_grants_names_the_lost_one() -> None:
+    found = [{"type": "select", "role": "r1"}, {"type": "ownership", "user": "oidc~1"}]
+    assert results.missing_grants(found, {("select", "r1"), ("describe", "r1")}) == {("describe", "r1")}
