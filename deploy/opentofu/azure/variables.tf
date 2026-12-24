@@ -6,7 +6,7 @@ variable "resource_group_name" {
 variable "location" {
   description = "Azure region of every resource."
   type        = string
-  default     = "westeurope"
+  default     = "swedencentral"
 }
 
 variable "budget_amount" {
@@ -29,13 +29,19 @@ variable "kube_version" {
 variable "node_vm_size" {
   description = "VM size of the AKS node pool."
   type        = string
-  default     = "Standard_D4s_v5"
+  default     = "Standard_D4s_v6"
 }
 
 variable "node_count" {
   description = "Number of nodes in the AKS node pool."
   type        = number
   default     = 2
+}
+
+variable "postgres_sku_name" {
+  description = "SKU of the PostgreSQL Flexible Server, with the tier as prefix."
+  type        = string
+  default     = "GP_Standard_D2ads_v5"
 }
 
 variable "api_authorized_cidrs" {

@@ -415,8 +415,8 @@ De terminal staat klaar sinds VB-8, dus geen commando toont een token of een geh
 |---|---|
 | `$GW` | `https://gateway.<domein>` |
 | `$T0` | Een tijdstip na de laatste voorbereidende run, zonder `+` in de URL |
-| `$TOKEN` | Het token van `hhs-demo-client` |
-| `$TOKEN_NOROLE` | Het token van `hhs-demo-norole` |
+| `$TOKEN` | Het token van `demo-client` |
+| `$TOKEN_NOROLE` | Het token van `demo-norole` |
 | `call` | `curl` met de CA van de omgeving en zonder voortgangsbalk |
 
 #### GW-1 De developer portal

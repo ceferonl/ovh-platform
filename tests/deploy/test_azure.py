@@ -77,14 +77,31 @@ def test_azure_state_stays_out_of_git(local_file: str) -> None:
 
 
 def test_azure_root_pins_region_and_tier() -> None:
-    """The region defaults to westeurope, and AKS uses the Free tier with Cilium."""
+    """The region and sizes default to what the live run used, and AKS uses the Free tier with Cilium."""
     variables = (AZURE_DIR / "variables.tf").read_text()
-    location = re.search(r'variable "location" \{(.*?)^\}', variables, re.DOTALL | re.MULTILINE)
-    assert location
-    assert re.search(r'default\s*=\s*"westeurope"', location[1])
+    defaults = dict(re.findall(r'variable "(\w+)" \{[^}]*?default\s*=\s*"([^"]+)"', variables))
+    assert defaults["location"] == "swedencentral"
+    assert defaults["node_vm_size"] == "Standard_D4s_v6"
+    assert defaults["postgres_sku_name"] == "GP_Standard_D2ads_v5"
     aks = (AZURE_DIR / "aks.tf").read_text()
     assert re.search(r'^\s*sku_tier\s*=\s*"Free"$', aks, re.MULTILINE)
     assert re.search(r'^\s*network_data_plane\s*=\s*"cilium"$', aks, re.MULTILINE)
+
+
+def test_postgres_size_is_a_variable() -> None:
+    """The size of the Flexible Server is a variable, because a region can run out of capacity for one size."""
+    postgres = (AZURE_DIR / "postgres.tf").read_text()
+    assert re.search(r"^  sku_name\s*= var\.postgres_sku_name$", postgres, re.MULTILINE)
+
+
+def test_second_apply_keeps_azure_defaults() -> None:
+    """Values that Azure fills in stay as they are, because a second apply that resets the zone fails."""
+    server = (AZURE_DIR / "postgres.tf").read_text()
+    subnet = (AZURE_DIR / "network.tf").read_text().split('resource "azurerm_subnet" "postgres"')[1]
+    pool = (AZURE_DIR / "aks.tf").read_text().split("default_node_pool {")[1]
+    assert re.search(r"^\s*ignore_changes\s*= \[zone\]$", server, re.MULTILINE)
+    assert re.search(r'^\s*service_endpoints\s*= \["Microsoft\.Storage"\]$', subnet, re.MULTILINE)
+    assert re.search(r'upgrade_settings \{\s*max_surge\s*= "10%"', pool)
 
 
 def test_azurerm_stays_inside_resource_group() -> None:
@@ -92,6 +109,23 @@ def test_azurerm_stays_inside_resource_group() -> None:
     versions = (AZURE_DIR / "versions.tf").read_text()
     assert 'resource_provider_registrations = "none"' in versions
     assert "purge_soft_delete_on_destroy = false" in versions
+
+
+def test_cloud_names_are_generic() -> None:
+    """No Azure resource name holds srdp or hhs. Vault secrets keep the names of their cluster Secrets."""
+    blocks = [
+        block
+        for path in sorted(AZURE_DIR.glob("*.tf"))
+        for block in re.findall(r'^resource "(\w+)" "\w+" \{(.*?)^\}', path.read_text(), re.DOTALL | re.MULTILINE)
+    ]
+    names = [
+        name
+        for kind, body in blocks
+        if kind != "azurerm_key_vault_secret"
+        for name in re.findall(r'^  (?:name|administrator_login)\s+= "(.*)"$', body, re.MULTILINE)
+    ]
+    assert names
+    assert [name for name in names if re.search("srdp|hhs", name)] == []
 
 
 def test_keyvault_secrets_match_secrets_toml() -> None:

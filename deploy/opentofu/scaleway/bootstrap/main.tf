@@ -1,6 +1,6 @@
 locals {
   region       = "nl-ams"
-  state_bucket = "srdp-hhs-tfstate-${random_id.suffix.hex}"
+  state_bucket = "platform-tfstate-${random_id.suffix.hex}"
 }
 
 resource "random_id" "suffix" {

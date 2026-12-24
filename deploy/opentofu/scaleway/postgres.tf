@@ -11,7 +11,7 @@ resource "random_password" "postgres" {
 }
 
 resource "scaleway_rdb_instance" "postgres" {
-  name               = "srdp-hhs-lakehouse"
+  name               = "platform-lakehouse"
   node_type          = var.postgres_node_type
   engine             = var.postgres_engine
   is_ha_cluster      = false
