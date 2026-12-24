@@ -331,14 +331,14 @@ model {
       }
 
       prometheus = container 'Prometheus' {
-        #planned #adr-0003
+        #adr-0003
         description 'Stores metrics and raises alerts. It is optional. Self-hosted by default, or a managed endpoint.'
         link https://github.com/srdp-hub/srdp/blob/main/docs/adr/0003-data-catalog-lineage-and-observability.md 'ADR-0003: Data catalog, lineage and observability'
         link https://prometheus.io/docs/introduction/overview/ 'Prometheus documentation'
       }
 
       metrics-ui = container 'Metrics UI (Grafana)' {
-        #planned #adr-0003
+        #adr-0003
         description 'Shows dashboards of the metrics in Prometheus.'
         link https://github.com/srdp-hub/srdp/blob/main/docs/adr/0003-data-catalog-lineage-and-observability.md 'ADR-0003: Data catalog, lineage and observability'
         link https://grafana.com/docs/ 'Grafana documentation'

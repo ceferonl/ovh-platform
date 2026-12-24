@@ -588,7 +588,7 @@ Wat de demo niet dekt, per usecase:
   Zij komt in de demo niet in beeld (zie `docs/reference/srdp.md`).
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
   De portal is alleen-lezen en de setup maakt het abonnement (zie [de API-gateway](api-gateway.md)).
-  Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.
+  Het dashboard heeft geen alerting en bewaart 7 dagen aan metrics.
 - **Usecase 3:** Een schema registry ontbreekt (spike #166 adviseert hem alleen voor productie).
   De SOAP-koppeling draait, en de demo toont haar niet.
   De panels van UC3 tellen een replay niet mee.
