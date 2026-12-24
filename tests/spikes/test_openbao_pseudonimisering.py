@@ -1,15 +1,20 @@
 # SPDX-License-Identifier: MPL-2.0
 """Offline tests of the OpenBao pseudonymisation spike (#380)."""
 
+import base64
 import hmac
 import importlib
+import json
 import re
 import sys
+import traceback
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
+import httpx
 import pytest
 from faker.providers.person.nl_NL import Provider as DutchPerson
 
@@ -29,6 +34,7 @@ def load(name: str) -> ModuleType:
 
 
 treatment = load("ps_treatment")
+bao = load("ps_bao")
 
 MUTATED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 EMPLOYEE = {
@@ -297,3 +303,157 @@ def test_failed_batch_names_all_columns() -> None:
 
     with pytest.raises(treatment.TreatmentError, match=r"contract.*contract_id.*salaris.*3 value.*sealed"):
         treatment.treat_page("contract", [{**CONTRACT, "employee_id": "100043"}], failing)
+
+
+TOKEN = "s.zeergeheim"  # noqa: S105 - fake token
+INPUTS = ["bsn:123456782", "naam:achternaam:1:zorvik"]
+
+
+class FakeBao:
+    """A transit endpoint that signs with the key of ``fake_hmac`` and records the requests."""
+
+    def __init__(self, failing_at: int | None = None, error_status: int = 200, version: int = 1) -> None:
+        """Fail the value at position ``failing_at``, with ``error_status`` for its call."""
+        self.failing_at = failing_at
+        self.error_status = error_status
+        self.version = version
+        self.requests: list[dict] = []
+        self.paths: list[str] = []
+        self.tokens: list[str] = []
+        self.seen = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        """Answer one request."""
+        body = json.loads(request.content)
+        self.requests.append(body)
+        self.paths.append(request.url.path)
+        self.tokens.append(request.headers["X-Vault-Token"])
+        results = []
+        for item in body["batch_input"]:
+            value = base64.b64decode(item["input"]).decode()
+            if self.seen == self.failing_at:
+                results.append({"error": f"cannot sign {value}"})
+            else:
+                digest = base64.b64encode(fake_hmac([value])[0]).decode()
+                results.append({"hmac": f"vault:v{self.version}:{digest}"})
+            self.seen += 1
+        status = self.error_status if any("error" in result for result in results) else 200
+        return httpx.Response(status, json={"data": {"batch_results": results}})
+
+
+def bao_client(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[[list[str]], list[bytes]]:
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://kluis:8200/v1/")
+    return bao.BaoHmac(http, TOKEN)
+
+
+def replying(response: httpx.Response) -> Callable[[httpx.Request], httpx.Response]:
+    return lambda _request: response
+
+
+def raising(error: type[httpx.TransportError]) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        message = f"failed for {TOKEN} {INPUTS}"
+        raise error(message, request=request)
+
+    return handler
+
+
+def results(*items: dict[str, str]) -> dict[str, object]:
+    return {"data": {"batch_results": list(items)}}
+
+
+def test_batches_keep_their_order() -> None:
+    server = FakeBao()
+    values = [f"bsn:{n:09d}" for n in range(1001)]
+    assert bao_client(server)(values) == fake_hmac(values)
+    assert [len(r["batch_input"]) for r in server.requests] == [400, 400, 201]
+
+
+def test_request_pins_the_key_version() -> None:
+    server = FakeBao()
+    bao_client(server)(["bsn:1"])
+    assert server.requests[0]["key_version"] == 1
+    assert server.paths == ["/v1/transit/hmac/hr-pseudoniem"]
+    assert server.tokens == [TOKEN]
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_item_error_gives_its_position(status: int) -> None:
+    """An error in the second batch counts from the start of the list."""
+    with pytest.raises(treatment.HmacError) as error:
+        bao_client(FakeBao(failing_at=402, error_status=status))([f"bsn:{n}" for n in range(500)])
+    assert error.value.failed == (402,)
+    assert error.value.reason == "item error"
+
+
+def assert_call_fails(handler: Callable[[httpx.Request], httpx.Response], reason: str) -> None:
+    with pytest.raises(treatment.HmacError) as error:
+        bao_client(handler)(INPUTS)
+    assert error.value.reason == reason
+    assert error.value.failed == (0, 1)
+
+
+def test_sealed_vault_stops() -> None:
+    assert_call_fails(replying(httpx.Response(503, json={"errors": ["Vault is sealed"]})), "HTTP 503")
+
+
+def test_unreachable_vault_stops() -> None:
+    assert_call_fails(raising(httpx.ConnectError), "ConnectError")
+
+
+def test_short_reply_stops() -> None:
+    assert_call_fails(replying(httpx.Response(200, json=results())), "expected 2 results, got 0")
+
+
+def test_other_key_version_stops() -> None:
+    assert_call_fails(FakeBao(version=2), "unexpected key version")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(httpx.Response(400, json={"errors": ["bad"]}), id="no-results"),
+        pytest.param(httpx.Response(400, json=results(*[{"hmac": "vault:v1:"}] * 2)), id="no-item-error"),
+    ],
+)
+def test_bad_request_stops(response: httpx.Response) -> None:
+    assert_call_fails(replying(response), "HTTP 400")
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        pytest.param([{}, {}], id="empty-result"),
+        pytest.param([{"hmac": "vault:v1:!"}] * 2, id="not-base64"),
+        pytest.param([{"hmac": "vault:v1:"}] * 2, id="no-digest"),
+    ],
+)
+def test_unreadable_result_stops(items: list[dict[str, str]]) -> None:
+    assert_call_fails(replying(httpx.Response(200, json=results(*items))), "invalid reply")
+
+
+def test_unreadable_reply_stops() -> None:
+    assert_call_fails(replying(httpx.Response(200, text="<html>")), "invalid reply")
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        pytest.param(FakeBao(failing_at=0), id="item-error"),
+        pytest.param(replying(httpx.Response(503, text=f"{TOKEN} {INPUTS}")), id="status"),
+        pytest.param(
+            replying(httpx.Response(200, json={"data": {"batch_results": f"{TOKEN} {INPUTS}"}})), id="wrong-shape"
+        ),
+        pytest.param(
+            replying(httpx.Response(200, json=results(*[{"hmac": f"{TOKEN} {INPUTS}"}] * 2))), id="wrong-hmac"
+        ),
+        pytest.param(raising(httpx.LocalProtocolError), id="transport"),
+    ],
+)
+def test_no_error_shows_a_value(handler: Callable[[httpx.Request], httpx.Response]) -> None:
+    """Neither the error nor its shown cause holds an input, its base64 form or the token."""
+    with pytest.raises(treatment.HmacError) as error:
+        bao_client(handler)(INPUTS)
+    shown = "".join(traceback.format_exception(error.value)) + repr(error.value) + repr(error.value.__cause__)
+    for secret in (TOKEN, *INPUTS, *(base64.b64encode(v.encode()).decode() for v in INPUTS)):
+        assert secret not in shown
