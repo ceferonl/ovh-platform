@@ -808,7 +808,7 @@ def cancel_and_wait(
     """Cancel a job and wait until it ends. The cancel always goes first, and no error is raised.
 
     Args:
-        cancel: Asks for the cancel. It fails when the job has already ended.
+        cancel: Asks for the cancel. It can fail when the job has already ended.
         wait: Waits for the end of the job and returns its state.
         pause: Waits between two tries of the same request.
         report: Receives each error.
