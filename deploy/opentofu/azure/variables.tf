@@ -40,3 +40,13 @@ variable "api_authorized_cidrs" {
   description = "CIDR ranges that may reach the Kubernetes API."
   type        = list(string)
 }
+
+variable "dns_zone" {
+  description = "DNS zone at OVHcloud that holds the records of the test run."
+  type        = string
+}
+
+variable "dns_subdomain" {
+  description = "Subdomain in the DNS zone, for the platform and its wildcard."
+  type        = string
+}

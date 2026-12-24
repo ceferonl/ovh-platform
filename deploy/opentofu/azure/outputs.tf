@@ -48,3 +48,13 @@ output "eso_client_id" {
   description = "Client ID of the identity that External Secrets Operator uses."
   value       = azurerm_user_assigned_identity.eso.client_id
 }
+
+output "ingress_ip" {
+  description = "Static public IP for the Traefik Service."
+  value       = azurerm_public_ip.ingress.ip_address
+}
+
+output "domain" {
+  description = "Domain of the platform."
+  value       = "${var.dns_subdomain}.${var.dns_zone}"
+}

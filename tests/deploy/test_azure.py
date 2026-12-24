@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 AZURE_DIR = REPO_ROOT / "deploy" / "opentofu" / "azure"
 TOFU = shutil.which("tofu")
 TOFU_TIMEOUT_SECONDS = 300
-SENSITIVE_OUTPUT_NAME = re.compile(r"kubeconfig|password|secret|private_key|access_key")
+SENSITIVE_OUTPUT_NAME = re.compile(r"^(?!key_vault_).*(kubeconfig|password|secret|token|key)")
 
 needs_tofu = pytest.mark.skipif(TOFU is None, reason="tofu is not installed")
 tofu_group = pytest.mark.xdist_group("tofu")
@@ -50,7 +50,7 @@ def test_azure_root_validates(tmp_path: Path) -> None:
 
 
 def test_azure_sensitive_outputs_are_marked() -> None:
-    """Every output with kubeconfig, password, secret or a private or access key in its name has sensitive = true."""
+    """Every output named kubeconfig, password, secret, token or key (not key_vault_*) has sensitive = true."""
     outputs = re.findall(
         r'^output "(\w+)" \{(.*?)^\}', (AZURE_DIR / "outputs.tf").read_text(), re.DOTALL | re.MULTILINE
     )
@@ -109,7 +109,16 @@ def test_keyvault_secrets_skip_placeholders() -> None:
 
 def test_generated_secrets_have_no_keepers() -> None:
     """A second apply keeps every generated secret, because no random resource has keepers."""
-    assert "keepers" not in (AZURE_DIR / "secrets.tf").read_text()
+    files = sorted(AZURE_DIR.glob("*.tf"))
+    assert files
+    with_keepers = [path.name for path in files if "keepers" in path.read_text()]
+    assert not with_keepers, with_keepers
+
+
+def test_keyvault_secrets_json_skips_resource_secrets() -> None:
+    """Secrets.tf writes three Secrets from resources, so keyvault-secrets.json must not list them."""
+    declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
+    assert not {"srdp-postgres", "srdp-chart-values", "postgres-ca"} & declared.keys()
 
 
 def test_postgres_ca_holds_public_certificates_only() -> None:
@@ -123,3 +132,45 @@ def test_postgres_has_no_public_access() -> None:
     """The PostgreSQL server accepts private traffic only."""
     postgres = (AZURE_DIR / "postgres.tf").read_text()
     assert re.search(r"^\s*public_network_access_enabled\s*=\s*false$", postgres, re.MULTILINE)
+
+
+def test_dns_records_use_variables_only() -> None:
+    """Ingress.tf has no IPv4 address and no literal zone name, and both records read var.dns_zone."""
+    ingress = (AZURE_DIR / "ingress.tf").read_text()
+    assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", ingress)
+    assert not re.search(r'"[a-z0-9-]+(\.[a-z0-9-]+)*\.(nl|com|eu|org|net|io)"', ingress)
+    records = re.findall(r'^resource "ovh_domain_zone_record" "\w+" \{(.*?)^\}', ingress, re.DOTALL | re.MULTILINE)
+    assert len(records) == 2
+    assert all(re.search(r"^\s*zone\s*=\s*var\.dns_zone$", body, re.MULTILINE) for body in records)
+    assert all(re.search(r'^\s*fieldtype\s*=\s*"A"$', body, re.MULTILINE) for body in records)
+    assert all(re.search(r"^\s*ttl\s*=\s*60$", body, re.MULTILINE) for body in records)
+
+
+def test_ingress_ip_lives_in_own_resource_group() -> None:
+    """The public IP sits in the maintainer resource group, and AKS gets Network Contributor on it."""
+    ingress = (AZURE_DIR / "ingress.tf").read_text()
+    ip = re.search(r'^resource "azurerm_public_ip" "\w+" \{(.*?)^\}', ingress, re.DOTALL | re.MULTILINE)
+    assert ip
+    assert "data.azurerm_resource_group.test.name" in ip[1]
+    assert re.search(r'^\s*sku\s*=\s*"Standard"$', ip[1], re.MULTILINE)
+    assert re.search(r'^\s*allocation_method\s*=\s*"Static"$', ip[1], re.MULTILINE)
+    assert '"Network Contributor"' in ingress
+    assert "azurerm_kubernetes_cluster.main.identity[0].principal_id" in ingress
+
+
+def test_ovh_provider_reads_credentials_from_env() -> None:
+    """The ovh provider block is empty, so credentials come from OVH_* environment variables."""
+    versions = (AZURE_DIR / "versions.tf").read_text()
+    assert re.search(r'^provider "ovh" \{\}$', versions, re.MULTILINE)
+
+
+def test_dns_variables_have_no_default() -> None:
+    """The DNS zone and subdomain have no default, and the outputs expose the IP and the domain."""
+    variables = (AZURE_DIR / "variables.tf").read_text()
+    for name in ("dns_zone", "dns_subdomain"):
+        body = re.search(rf'variable "{name}" \{{(.*?)^\}}', variables, re.DOTALL | re.MULTILINE)
+        assert body, name
+        assert "default" not in body[1], name
+    outputs = (AZURE_DIR / "outputs.tf").read_text()
+    assert 'output "ingress_ip"' in outputs
+    assert re.search(r'output "domain" \{.*?"\$\{var\.dns_subdomain\}\.\$\{var\.dns_zone\}"', outputs, re.DOTALL)

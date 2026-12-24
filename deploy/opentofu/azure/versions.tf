@@ -36,3 +36,6 @@ provider "azurerm" {
     }
   }
 }
+
+# Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET from the environment.
+provider "ovh" {}

@@ -51,10 +51,10 @@ resource "azurerm_role_assignment" "eso_reader" {
 }
 
 resource "azurerm_federated_identity_credential" "eso" {
-  name                = "external-secrets"
-  resource_group_name = data.azurerm_resource_group.test.name
-  parent_id           = azurerm_user_assigned_identity.eso.id
-  audience            = ["api://AzureADTokenExchange"]
-  issuer              = azurerm_kubernetes_cluster.main.oidc_issuer_url
-  subject             = "system:serviceaccount:external-secrets:external-secrets"
+  name                      = "external-secrets"
+  resource_group_name       = data.azurerm_resource_group.test.name
+  user_assigned_identity_id = azurerm_user_assigned_identity.eso.id
+  audience                  = ["api://AzureADTokenExchange"]
+  issuer                    = azurerm_kubernetes_cluster.main.oidc_issuer_url
+  subject                   = "system:serviceaccount:external-secrets:external-secrets"
 }
