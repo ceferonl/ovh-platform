@@ -558,6 +558,45 @@ def control_error(table: str, found: tuple[object, object], expected: tuple[int,
     return f"{table}: count={found[0]} scanned characters={found[1]}, expected {expected[0]} and {expected[1]}"
 
 
+def expire_error(table: str, snapshots: Collection[int]) -> str | None:
+    """Return why an expire is not complete, or None when at most one snapshot is left.
+
+    Args:
+        table: The name of the table.
+        snapshots: The ids of the snapshots after the expire.
+    """
+    if len(snapshots) <= 1:
+        return None
+    return f"{table}: {len(snapshots)} snapshots left after the expire, expected 1"
+
+
+def rewrite_error(table: str, before: Collection[int], after: Collection[int]) -> str | None:
+    """Return that a rewrite did nothing, or None when it added a snapshot.
+
+    Args:
+        table: The name of the table.
+        before: The ids of the snapshots before the rewrite.
+        after: The ids of the snapshots after the rewrite.
+    """
+    return None if set(after) - set(before) else f"{table}: the rewrite added no snapshot"
+
+
+def drop_error(table: str, *, exists: bool) -> str | None:
+    """Return that a dropped table is still in the catalog, or None when it is gone."""
+    return f"{table}: still in the catalog after the drop" if exists else None
+
+
+def overreach_error(removed: Collection[str], table_prefix: str) -> str | None:
+    """Return that a step removed objects outside its own table, or None when it did not.
+
+    Args:
+        removed: The removed keys.
+        table_prefix: The key prefix of the own table, without a slash at the end.
+    """
+    outside = sorted(key for key in removed if not key.startswith(f"{table_prefix}/"))
+    return f"removed {len(outside)} objects outside the table, such as {outside[0]}" if outside else None
+
+
 def is_multipart_etag(etag: str) -> bool:
     """Return whether an ETag ends in a part count, as that of a multipart upload does."""
     return MULTIPART_ETAG.search(etag) is not None

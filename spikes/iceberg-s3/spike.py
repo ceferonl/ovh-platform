@@ -37,7 +37,9 @@ from cases import (
     data_files,
     delete_result,
     diff_listing,
+    drop_error,
     empty_refusal,
+    expire_error,
     failed_result,
     is_refusal,
     key_of,
@@ -47,11 +49,13 @@ from cases import (
     orphan_keys,
     orphans_line,
     other_read_result,
+    overreach_error,
     own_read_result,
     policy_active,
     policy_result,
     read_result,
     reader_policy,
+    rewrite_error,
     rows_of,
     run_id_of,
     small_result,
@@ -87,6 +91,7 @@ from s3 import (
     owner_key,
     reader_key,
     s3_client,
+    short,
     spike_target,
     stored_objects,
 )
@@ -702,20 +707,28 @@ class MaintenanceRun:
 
 
 @dataclass(frozen=True)
+class TableState:
+    """The keys to which a table refers and the ids of its snapshots, none for a table that is gone."""
+
+    keys: frozenset[str] = frozenset()
+    snapshots: frozenset[int] = frozenset()
+
+
+@dataclass(frozen=True)
 class MaintenanceStep:
     """One maintenance action on a table.
 
-    ``due`` has the keys that the action must remove. With ``lost_is_due`` these are the keys to which the table
+    ``kind`` tells which proof the action needs besides the keys. ``due`` has the keys that the action must remove. With ``lost_is_due`` these are the keys to which the table
     no longer refers after the action.
     """
 
     case: str
+    kind: Literal["rewrite", "expire", "orphans", "drop"]
     table: MaintenanceTable
     run: Callable[[], object]
     expect_removed: bool
     due: frozenset[str] = frozenset()
     lost_is_due: bool = False
-    drops_table: bool = False
 
 
 def create_maintained(
@@ -752,8 +765,29 @@ def check_rows(table: MaintenanceTable) -> str | None:
     return control_error(table.name, (count, scanned), table.expected)
 
 
+def read_state(run: MaintenanceRun, table: MaintenanceTable) -> TableState:
+    """Load a table and return its state. This reads every manifest."""
+    loaded = run.catalog.load_table(table.identifier)
+    snapshots = frozenset(snapshot.snapshot_id for snapshot in loaded.metadata.snapshots)
+    return TableState(frozenset(referenced_keys(loaded, run.bucket)), snapshots)
+
+
+def action_error(run: MaintenanceRun, step: MaintenanceStep, old: TableState, new: TableState) -> str | None:
+    """Return why the catalog or the metadata shows that the action is not complete, or None."""
+    table = step.table
+    if step.kind == "drop":
+        return drop_error(table.name, exists=run.catalog.table_exists(table.identifier))
+    if step.kind == "expire":
+        return expire_error(table.name, new.snapshots)
+    if step.kind == "rewrite":
+        return rewrite_error(table.name, old.snapshots, new.snapshots)
+    return None
+
+
 def measure_step(run: MaintenanceRun, step: MaintenanceStep) -> frozenset[str]:
     """Run one maintenance action between two listings and log its result and the kinds of the objects.
+
+    An error of the action or of a check does not break off the layout.
 
     Returns:
         The keys to which the table no longer refers after the action, or no keys for a dropped table.
@@ -762,27 +796,34 @@ def measure_step(run: MaintenanceRun, step: MaintenanceStep) -> frozenset[str]:
     def listing() -> frozenset[str]:
         return frozenset(list_keys(run.client, run.bucket, run.listed_prefix))
 
-    referenced = frozenset(referenced_keys(run.catalog.load_table(step.table.identifier), run.bucket))
-    before = listing()
     errors: list[str] = []
+    old = new = neighbour = TableState()
+    lost: frozenset[str] = frozenset()
+    dropped = step.kind == "drop"
+    if not dropped:
+        try:
+            old = read_state(run, step.table)
+        except Exception as err:  # noqa: BLE001 - an earlier action can have removed a manifest
+            errors.append(describe(err))
+    before = listing()
     try:
         step.run()
     except Exception as err:  # noqa: BLE001 - a failed action is a measurement
         errors.append(describe(err))
     after = listing()
-    own: frozenset[str] = frozenset()
-    neighbour: frozenset[str] = frozenset()
-    lost: frozenset[str] = frozenset()
+    found = [overreach_error(before - after, step.table.prefix)]
     try:
-        neighbour = frozenset(referenced_keys(run.catalog.load_table(run.neighbour.identifier), run.bucket))
-        if not step.drops_table:
-            own = frozenset(referenced_keys(run.catalog.load_table(step.table.identifier), run.bucket))
-            lost = referenced - own
-        checked = (run.neighbour,) if step.drops_table else (step.table, run.neighbour)
-        errors.extend(error for error in map(check_rows, checked) if error is not None)
+        if not dropped:
+            new = read_state(run, step.table)
+            lost = old.keys - new.keys
+        found.append(action_error(run, step, old, new))
+        neighbour = read_state(run, run.neighbour)
+        found.extend(check_rows(table) for table in ((run.neighbour,) if dropped else (step.table, run.neighbour)))
     except Exception as err:  # noqa: BLE001 - a table that is no longer readable is a measurement
         errors.append(describe(err))
-    keys = StepKeys(before, after, lost if step.lost_is_due else step.due, own, neighbour, step.table.delete_files)
+    errors.extend(short(error) for error in found if error is not None)
+    due = lost if step.lost_is_due else step.due
+    keys = StepKeys(before, after, due, new.keys, neighbour.keys, step.table.delete_files)
     evidence = step_evidence(keys, "; ".join(errors) or None)
     emit(maintenance_result(step.case, evidence, expect_removed=step.expect_removed))
     logger.info("%s", objects_line(step.case, keys, step.table.prefix))
@@ -842,7 +883,7 @@ def drop_step(run: MaintenanceRun, table: MaintenanceTable, *, purge: bool) -> M
         watch_directory(run, case, table, PURGE_TIMEOUT if purge else DROP_WATCH)
 
     due = frozenset(list_keys(run.client, run.bucket, f"{table.prefix}/")) if purge else frozenset()
-    return MaintenanceStep(case, table, drop, expect_removed=purge, due=due, drops_table=True)
+    return MaintenanceStep(case, "drop", table, drop, expect_removed=purge, due=due)
 
 
 def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", run_id: str) -> None:
@@ -865,6 +906,7 @@ def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", ru
         run,
         MaintenanceStep(
             f"{layout} trino rewrite_data_files",
+            "rewrite",
             by_trino,
             lambda: execute_in_trino(by_trino, "optimize"),
             expect_removed=False,
@@ -874,6 +916,7 @@ def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", ru
         run,
         MaintenanceStep(
             f"{layout} trino rewrite_manifests",
+            "rewrite",
             by_trino,
             lambda: execute_in_trino(by_trino, "optimize_manifests"),
             expect_removed=False,
@@ -883,6 +926,7 @@ def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", ru
         run,
         MaintenanceStep(
             f"{layout} trino expire_snapshots",
+            "expire",
             by_trino,
             lambda: execute_without_retention(by_trino, "expire_snapshots"),
             expect_removed=True,
@@ -895,6 +939,7 @@ def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", ru
         run,
         MaintenanceStep(
             case,
+            "orphans",
             by_trino,
             lambda: execute_without_retention(by_trino, "remove_orphan_files"),
             expect_removed=True,
@@ -907,6 +952,7 @@ def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", ru
         run,
         MaintenanceStep(
             f"{layout} pyiceberg expire_snapshots",
+            "expire",
             by_pyiceberg,
             lambda: expire_with_pyiceberg(run, by_pyiceberg),
             expect_removed=False,
@@ -916,6 +962,7 @@ def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", ru
         run,
         MaintenanceStep(
             f"{layout} trino remove_orphan_files after pyiceberg",
+            "orphans",
             by_pyiceberg,
             lambda: execute_without_retention(by_pyiceberg, "remove_orphan_files"),
             expect_removed=True,

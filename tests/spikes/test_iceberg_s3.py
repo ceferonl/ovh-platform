@@ -587,3 +587,33 @@ def test_control_error(found: tuple[object, object], expected: str | None) -> No
     """A control is an error when the count or the scan differs."""
     error = cases.control_error("by_trino", found, (9, 48))
     assert error is None if expected is None else expected in error
+
+
+def test_expire_leaves_one_snapshot() -> None:
+    """An expire that leaves an old snapshot is not complete."""
+    assert cases.expire_error("by_trino", {7}) is None
+    assert cases.expire_error("by_trino", {5, 6, 7}) == "by_trino: 3 snapshots left after the expire, expected 1"
+
+
+def test_rewrite_needs_new_snapshot() -> None:
+    """A rewrite without a new snapshot did nothing, also when the table lost a snapshot."""
+    assert cases.rewrite_error("by_trino", {1, 2}, {1, 2, 3}) is None
+    for after in ({1, 2}, {2}):
+        assert cases.rewrite_error("by_trino", {1, 2}, after) == "by_trino: the rewrite added no snapshot"
+
+
+def test_drop_needs_table_gone() -> None:
+    """A dropped table that the catalog still has is an error."""
+    assert cases.drop_error("by_trino", exists=False) is None
+    assert cases.drop_error("by_trino", exists=True) == "by_trino: still in the catalog after the drop"
+
+
+def test_removal_outside_table() -> None:
+    """A removed key outside the directory of the own table is an error, also with a longer name."""
+    own = f"{OWN}/data/a.parquet"
+    others = {f"{OWN}0/data/b.parquet", "w/r1/ns-1/tbl-2/data/c.parquet"}
+    assert cases.overreach_error({own}, OWN) is None
+    assert cases.overreach_error(set(), OWN) is None
+    assert cases.overreach_error({own, *others}, OWN) == (
+        f"removed 2 objects outside the table, such as {OWN}0/data/b.parquet"
+    )
