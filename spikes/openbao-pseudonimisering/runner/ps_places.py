@@ -208,7 +208,7 @@ class PlaceReader:
         if layer == "ods":
             return {
                 name: pl.DataFrame(table.rows, schema=table.columns, orient="row", infer_schema_length=None)
-                for name, table in _postgres_tables(self._settings.ods(run)).items()
+                for name, table in postgres_tables(self._settings.ods(run)).items()
             }
         with closing(self._settings.lake(run).connect()) as lake:
             return {
@@ -230,7 +230,7 @@ class PlaceReader:
         return Content("\n".join(map(frame_text, frames)), absence_rows(frames), absence_moments(frames))
 
     def _catalog_content(self, run: str) -> Content:
-        tables = _postgres_tables(self._settings.catalog(run))
+        tables = postgres_tables(self._settings.catalog(run))
         return Content(to_text([[name, table.columns, table.rows] for name, table in tables.items()]))
 
     def _api_content(self, run: str) -> Content:
@@ -254,7 +254,7 @@ async def _api_bodies(app: FastAPI) -> dict[str, list[str]]:
     return bodies
 
 
-def _postgres_tables(settings: OdsSettings) -> dict[str, _PostgresTable]:
+def postgres_tables(settings: OdsSettings) -> dict[str, _PostgresTable]:
     """Return all tables of a database, in every schema that is not part of Postgres."""
     tables: dict[str, _PostgresTable] = {}
     with closing(connect(settings)) as conn, conn.cursor() as cur:

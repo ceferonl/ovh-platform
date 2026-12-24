@@ -88,11 +88,11 @@ class RunLoader:
         moments.append(time.perf_counter())
         with closing(catalog.connect()) as lake:
             silver = build_silver({name: _bronze_table(lake, name) for name in BRONZE_TABLES})
-            _write_tables(lake, SILVER_SCHEMA, silver)
-            _write_tables(lake, QUARANTINE_SCHEMA, build_quarantine(silver, str(uuid4())))
+            write_tables(lake, SILVER_SCHEMA, silver)
+            write_tables(lake, QUARANTINE_SCHEMA, build_quarantine(silver, str(uuid4())))
             moments.append(time.perf_counter())
             gold = build_gold(silver, REFERENCE_DATE)
-            _write_tables(lake, GOLD_SCHEMA, gold)
+            write_tables(lake, GOLD_SCHEMA, gold)
             moments.append(time.perf_counter())
         with closing(connect(self._settings.ods(run))) as conn:
             project_ods(conn, gold)
@@ -184,7 +184,7 @@ def _bronze_table(lake: DuckDBPyConnection, name: str) -> pl.DataFrame:
     return lake.sql(f"SELECT * FROM ducklake.{BRONZE_DATASET}.{name}").pl()  # noqa: S608 - name comes from BRONZE_TABLES
 
 
-def _write_tables(lake: DuckDBPyConnection, schema: str, tables: Tables) -> None:
+def write_tables(lake: DuckDBPyConnection, schema: str, tables: Tables) -> None:
     """Replace the tables of one layer."""
     lake.execute(f"CREATE SCHEMA IF NOT EXISTS ducklake.{schema}")
     for name, rows in tables.items():

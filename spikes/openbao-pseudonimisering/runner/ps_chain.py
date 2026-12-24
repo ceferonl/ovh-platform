@@ -56,7 +56,7 @@ ODS_TABLES: dict[str, OdsTable] = {
 }
 
 
-def _clean_bsn() -> pl.Expr:
+def clean_bsn() -> pl.Expr:
     """Strip the ``bsn`` column and pad it with leading zeros. A blank value becomes null."""
     stripped = pl.col("bsn").str.strip_chars()
     return pl.when(stripped != "").then(stripped.str.zfill(_BSN_DIGITS))
@@ -79,7 +79,7 @@ def clean_absences(bronze: pl.DataFrame, persons: pl.DataFrame) -> SilverSplit:
         for name, dtype in _OPTIONAL_ABSENCE_DTYPES.items()
         if name not in bronze.columns
     ]
-    versions = bronze.with_columns(*missing, _clean_bsn().alias("c_bsn"))
+    versions = bronze.with_columns(*missing, clean_bsn().alias("c_bsn"))
     rules = {
         "bsn_unknown": ~pl.col("c_bsn").fill_null("").is_in(persons["bsn"].drop_nulls().unique().implode()),
         "end_before_start": pl.col("einddatum") < pl.col("startdatum"),
@@ -97,7 +97,7 @@ def clean_absences(bronze: pl.DataFrame, persons: pl.DataFrame) -> SilverSplit:
     return SilverSplit(valid=valid, rejected=split.rejected.select(*bronze.columns, RULE_COLUMN, SUPERSEDED_COLUMN))
 
 
-def _add_columns(rows: pl.DataFrame, added: pl.DataFrame, key: list[str]) -> pl.DataFrame:
+def add_columns(rows: pl.DataFrame, added: pl.DataFrame, key: list[str]) -> pl.DataFrame:
     """Add the columns of the one row in ``added`` with the same key."""
     return rows.join(added, on=key, how="left", validate="1:1", maintain_order="left")
 
@@ -114,7 +114,7 @@ def build_silver(bronze: Tables) -> Tables:
     """
     employees, contracts = bronze["hr_employee"], bronze["hr_contract"]
     person_split = clean_persons(employees)
-    persons = _add_columns(person_split.valid, employees.select(_ROW_ID, _clean_bsn().alias("bsn")), [_ROW_ID])
+    persons = add_columns(person_split.valid, employees.select(_ROW_ID, clean_bsn().alias("bsn")), [_ROW_ID])
     organisation_split = clean_organisations(bronze["hr_organisation_unit"], persons)
     employment_split = clean_employments(contracts, persons, organisation_split.valid)
     pay = contracts.select(
@@ -123,7 +123,7 @@ def build_silver(bronze: Tables) -> Tables:
     splits = {
         "person": person_split._replace(valid=persons),
         "organisation": organisation_split,
-        "employment": employment_split._replace(valid=_add_columns(employment_split.valid, pay, [_ROW_ID])),
+        "employment": employment_split._replace(valid=add_columns(employment_split.valid, pay, [_ROW_ID])),
         "absence": clean_absences(bronze["hr_verzuim"], persons),
     }
     return {f"hr_{entity}": split.valid for entity, split in splits.items()} | {
@@ -158,7 +158,7 @@ def _add_versioned(gold: pl.DataFrame, silver: pl.DataFrame, key: str, columns: 
     """
     # The demo builds valid_from with the same function, so both sides keep the same row per moment.
     versions = add_validity(silver, key).select(key, "valid_from", *columns)
-    return _add_columns(gold, versions, [key, "valid_from"])
+    return add_columns(gold, versions, [key, "valid_from"])
 
 
 def _build_absences(absences: pl.DataFrame, persons: pl.DataFrame) -> pl.DataFrame:
@@ -204,6 +204,18 @@ def ods_rows(gold: Tables) -> Tables:
     return {name: current_rows(gold[name]).select(table.columns) for name, table in ODS_TABLES.items()}
 
 
+def project_rows(conn: connection, rows: Tables) -> None:
+    """Make each ODS table hold exactly the given rows, in one transaction.
+
+    Args:
+        conn: Connection to the ODS, without autocommit.
+        rows: The rows by table name of ``ODS_TABLES``.
+    """
+    with conn, conn.cursor() as cur:
+        for name, table_rows in rows.items():
+            project(cur, ODS_TABLES[name], table_rows)
+
+
 def project_ods(conn: connection, gold: Tables) -> None:
     """Make the ODS hold exactly the current gold rows, in one transaction.
 
@@ -211,6 +223,4 @@ def project_ods(conn: connection, gold: Tables) -> None:
         conn: Connection to the ODS, without autocommit.
         gold: The tables of ``build_gold``.
     """
-    with conn, conn.cursor() as cur:
-        for name, rows in ods_rows(gold).items():
-            project(cur, ODS_TABLES[name], rows)
+    project_rows(conn, ods_rows(gold))
