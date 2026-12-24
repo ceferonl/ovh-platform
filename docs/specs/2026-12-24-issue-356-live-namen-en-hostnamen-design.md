@@ -24,6 +24,7 @@ De maintainer nam deze besluiten op 24 december 2026.
 4. De drie overgebleven buckets van sectie 5.6 mogen weg, zodra niets ze nog leest.
 5. `demo-platform.eu` wordt niet verlengd. #425 regelt dat en is geblokkeerd tot 1 oktober 2027.
 6. `polder.cefero.nl` wordt later een publieke projectpagina. #426 regelt dat, en het valt buiten deze spec.
+7. De wissel van de lakehouse-bucket verhuist naar #388. Dat issue geeft de bucket een andere eigenaar en sleutels per dienst, en dat vraagt ook een nieuwe bucket. Zo wisselt dev maar één keer van bucket, na de rest van ronde 1.
 
 ## 3. Huidige situatie
 
@@ -119,27 +120,18 @@ Elke ronde begint daarom met een `tofu plan` die dit bevestigt.
 | SSH-sleutel van de hub | `srdp-hhs-hub-operator` | vervangen, met dezelfde publieke sleutel | geen |
 | ESO-gebruikers, -groepen en -tokens | `srdp-hhs-dev-eso`, `srdp-hhs-dev-eso-integration` | vervangen, daarna het nieuwe token uitrollen | geen |
 | S3-gebruiker voor de plan-state | `srdp-hhs-dev plan state reader` | vervangen, daarna de nieuwe sleutel uitrollen | geen |
-| Lakehouse-bucket en zijn S3-gebruikers | `srdp-hhs-dev-lakehouse-cc7760dd` | nieuwe bucket ernaast (5.4) | **ja** |
+| Lakehouse-bucket en zijn S3-gebruikers | `srdp-hhs-dev-lakehouse-cc7760dd` | nieuwe bucket ernaast, in #388 (5.4) | **ja** |
 | State-bucket van dev en zijn S3-gebruiker | `srdp-hhs-tfstate-5c67147c` | nieuwe bucket ernaast (5.5) | **ja** |
 | Public Cloud-projecten | `srdp-hhs-dev`, `-demo`, `-hub` | beschrijving wijzigen via de API of de console, want de projecten staan buiten tofu | geen |
 | Stage, prod, Scaleway, Azure, afgeronde spikes | alleen code | hernoemen in de code | geen |
 
 ### 5.4 Lakehouse-bucket
 
-1. Een PR zet een tweede storage-module naast `module.storage`, met de nieuwe naam. De guard in de `Justfile` en die op de Atlantis-VM beschermen voortaan beide adressen, en een hub-apply zet het script op de VM. Een test dekt beide adressen.
-2. De apply maakt de nieuwe bucket en zijn gebruikers. Het platform schrijft nog naar de oude bucket.
-3. Alles wat schrijft, staat stil. De bouwer legt het aantal rijen per tabel vast.
-4. De bouwer kopieert alle objecten en vergelijkt aantal, grootte en checksum.
-5. De bouwer controleert in de catalogus dat elk bestandspad relatief is. Bij een absoluut pad stopt de ronde.
-6. Een tweede PR laat de outputs naar de nieuwe module wijzen. De oude module blijft in de code en in de state staan.
-7. De bouwer zet het bewaarde basispad in de catalogus op de nieuwe bucket en bewaart de oude waarde. Zo werkt ook de koppeling van dlt, zonder codewijziging. *(eigen keuze na spec-review, r1-f1)*
-8. De nieuwe bucketnaam en sleutels gaan via Secret Manager naar het cluster.
-9. Het aantal rijen per tabel is gelijk aan stap 3, terwijl de schrijvers nog stilstaan.
-10. De schrijvers starten. Eén load via dlt en één run van de asset-keten slagen op de nieuwe bucket.
-11. Pas daarna haalt een derde PR de oude module uit de state met `removed` en `destroy = false`. Dat patroon staat al in `deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf:108-122`.
+#388 doet de wissel van deze bucket, nadat ronde 1 klaar is.
+De stappen, de terugweg en het bewijs staan in `docs/specs/2026-12-24-issue-388-s3-gebruiker-per-dienst-design.md`, onder "Uitrol op dev".
 
-Tot stap 10 is de terugweg eenvoudig: outputs en basispad terugzetten, want de oude bucket is niet gewijzigd.
-Vanaf stap 10 staan er nieuwe bestanden in de nieuwe bucket. Terug vraagt dan eerst een kopie van die bestanden naar de oude bucket, met de schrijvers weer stil.
+In ronde 1 houdt `module.storage` op dev het voorvoegsel `srdp-hhs-dev` als vaste waarde, zodat de bucket en zijn S3-gebruikers niet meegaan.
+De bewaking op het adres `module.storage.` blijft in deze ronde gelijk.
 
 ### 5.5 State-bucket en mappen
 
@@ -167,7 +159,7 @@ Deze resources verdwijnen in plaats van een nieuwe naam te krijgen.
 
 | Resource | Voorwaarde |
 |---|---|
-| Oude lakehouse-bucket en zijn gebruikers | 5.4 stap 11 is klaar |
+| Oude lakehouse-bucket en zijn gebruikers | valt onder #388 |
 | Oude state-bucket `srdp-hhs-tfstate-5c67147c` | een plan en een apply op de nieuwe bucket zijn geslaagd, en de hub heeft het nieuwe backend-bestand |
 | `srdp-hhs-tfstate-e8bd3948` in demo | de inhoud is bekeken, en geen state erin beschrijft een resource die nog bestaat |
 | `srdp-hhs-iceberg-spike-4a0b4a9c` | het issue van de spike is dicht; verwijderen met het eigen destroy-recept |
@@ -210,10 +202,11 @@ De staat moet daarom goed staan **voordat** de gitops-PR wordt gemerged.
 2. Namen in de hub, de allowlist en de guard op de VM, met één hub-apply. Daarna plant Atlantis weer.
 3. Namen in `access`, met de nieuwe ESO-tokens en de nieuwe S3-sleutel. Direct daarna volgen `lakehouse` en `integration`, zodat het cluster de nieuwe tokens krijgt.
 4. Namen in `lakehouse` en `integration`. `module.storage` houdt hierbij zijn oude voorvoegsel als vaste waarde, zodat de bucket niet meegaat.
-5. Lakehouse-bucket (5.4).
-6. De upgrade van de chart (5.7 en 5.8).
-7. Controle en opruimen (5.6).
-8. De break-glass-toegang dicht.
+5. De upgrade van de chart (5.7 en 5.8).
+6. Controle en opruimen (5.6).
+7. De break-glass-toegang dicht.
+
+Daarna volgt de wissel van de lakehouse-bucket in #388 (5.4).
 
 Na elke stap die `ovhcloud-dev.secrets` wijzigt, volgt een hub-apply.
 Zonder die apply werkt Atlantis met een sleutel die niet meer bestaat.
@@ -284,10 +277,9 @@ Na de controle verwijdert de maintainer de oude redirect-URI's in Entra en de ze
 
 ### 7.1 Ronde 1 (#356)
 
-- `git grep -i hhs -- deploy/opentofu deploy/gitops` geeft alleen treffers van het hostnaamlabel `hhs`. Dat zijn namen met `.hhs.` en de subdomeinen `<env>.hhs` en `mesh.hhs` in `hub/dns.tf`, `hub/mesh.tf` en hun tests. Die gaan in ronde 2 weg.
+- `git grep -i hhs -- deploy/opentofu deploy/gitops` geeft alleen treffers van het hostnaamlabel `hhs`. Dat zijn namen met `.hhs.` en de subdomeinen `<env>.hhs` en `mesh.hhs` in `hub/dns.tf`, `hub/mesh.tf` en hun tests. Die gaan in ronde 2 weg. Het vaste voorvoegsel `srdp-hhs-dev` van `module.storage` mag ook blijven, tot #388 de bucket wisselt.
 - Het plan van elke root toont voor de apply geen delete of replace van een cluster, Postgres, de Headscale-VM of een bucket met data. De PR toont de samenvatting per root.
-- De API van OVHcloud toont geen resource met `hhs` meer, op de resources van 5.6 na die nog op hun voorwaarde wachten.
-- Het aantal rijen per tabel is gelijk voor en na de bucketwissel, en een load via dlt slaagt op de nieuwe bucket.
+- De API van OVHcloud toont geen resource met `hhs` meer, op de lakehouse-bucket met zijn gebruikers (#388) en de resources van 5.6 na die nog op hun voorwaarde wachten.
 - Na de upgrade van de chart klopt het aantal rijen met de nulmeting van vóór de merge (5.8 stap 2 en 7), zonder dubbele rijen in bronze.
 - Flux op dev staat op Ready met een `platform-v*`-chart, en de cosign-verificatie slaagt.
 - De pods van de API en de HR-codelocatie draaien, en de API antwoordt met een geldig token.
@@ -296,7 +288,7 @@ Na de controle verwijdert de maintainer de oude redirect-URI's in Entra en de ze
 ### 7.2 Ronde 2 (#358 en #171)
 
 - `git grep -E '\.hhs\.' -- . ':!docs/specs' ':!docs/research' ':!docs/adr'` geeft geen treffer.
-- `git grep -i hhs -- deploy/opentofu deploy/gitops` geeft geen treffer.
+- `git grep -i hhs -- deploy/opentofu deploy/gitops` geeft geen treffer, op het vaste voorvoegsel van `module.storage` na als #388 nog niet klaar is.
 - `just padc-dns-key-check` geeft exitcode 0 voor de nieuwe zones.
 - `just entra-check dev` slaagt op `auth.dev.platform.cefero.nl`.
 - `just padc-mesh-probe dev` slaagt met de break-glass gesloten.
@@ -324,7 +316,8 @@ Elke PR noemt het doel, de versie, en dat het een upgrade van een bestaande omge
 
 ## 10. Gevolgen voor de issues
 
-- #356 krijgt een aangepast tweede criterium: het hostnaamlabel `hhs` telt pas in #358 mee.
+- #356 krijgt een aangepast tweede criterium: het hostnaamlabel `hhs` telt pas in #358 mee, en het vaste voorvoegsel van de oude lakehouse-bucket in #388.
+- #388 wacht op #356 en doet de wissel van de lakehouse-bucket.
 - #356 noemt `ceferonl/ovh-platform` in zijn vierde criterium. Dat wordt `ceferonl/polder`.
 - #356 wacht op #357, #105 en #236.
 - #358 wacht op #356. De stappen van #171 gaan op in ronde 2, en de hostnamen in #171 verliezen `hhs`.
@@ -335,7 +328,6 @@ Elke PR noemt het doel, de versie, en dat het een upgrade van een bestaande omge
 Dit zijn keuzes van de schrijver of open details. Een bouwer mag ervan afwijken als de reden in de PR staat.
 
 - De mapnamen `lakehouse/` en `integration/` volgen regel 9 van het naamontwerp. `hub/`, `access/` en `modules/` blijven onder `lakehouse/`, zodat het bij een verplaatsing blijft.
-- De naam van de tweede storage-module, en of hij na het opruimen met `moved` weer `module.storage` wordt.
 - Het gereedschap voor de kopie van de buckets en de manier waarop de schrijvers stilstaan.
 - Hoe de setup-fase van Zitadel opnieuw start: door de Helm-upgrade zelf of met een losse Job.
 - De verdeling over PR's, zolang de volgorde van 5.9 en 6.3 klopt.
