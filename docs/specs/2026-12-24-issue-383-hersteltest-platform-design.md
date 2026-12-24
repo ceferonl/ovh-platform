@@ -72,7 +72,12 @@ Anti-doelen, die de test mislukt maken ook als alles draait:
   Met een andere `masterkey` kan Zitadel de geheimen in de herstelde database niet ontsleutelen.
 - **De bucket krijgt een nieuwe naam.** De naam heeft een willekeurig achtervoegsel (`storage.tf`).
   De platformcode hangt de catalogus aan met `OVERRIDE_DATA_PATH TRUE` (`src/srdp/io/ducklake.py:484`), dus zij leest het nieuwe pad.
-  Of dlt dat ook doet, is niet bekend, en de test meet het met een nieuwe run van de keten.
+  dlt doet dat niet: `ducklake_destination` geeft geen override mee (`projects/hr/src/etl/ingest.py:65-80`), en dlt 1.33.0 zet hem standaard uit.
+  DuckLake weigert dan het nieuwe pad met `DATA_PATH parameter ... does not match existing data path in the catalog`.
+  Een proef op DuckDB 2.0.0 met een lokale catalogus gaf die fout, en na een `UPDATE` van `data_path` in `ducklake_metadata` werkten lezen en schrijven weer.
+- **Zitadel maakt `login-client` niet opnieuw.** De troubleshooting-pagina zegt dat al over een database met bestaande data (`docs/07-troubleshooting.md`, *Zitadel login-client missing*) en raadt een lege database aan.
+  Bij een herstel is dat advies geen optie.
+- **Dagster bewaart de stand van schedules en sensors in zijn database.** Een dump van na het stilzetten bevat ze dus als gestopt.
 - **De volgorde ligt vast.** Eerst de catalogus, dan de bestanden, zonder opruiming ertussen (`docs/research/2026-12-24-ducklake-s3-ovhcloud.md:233-244`).
   De platformcode draait nu nergens zelf een opruiming.
 
@@ -106,21 +111,33 @@ De test gebruikt de bestaande root `deploy/opentofu/ovhcloud` in het project `sr
 Die root krijgt voor de test een eigen state-key `srdp-hhs/restore-test.tfstate` en een eigen `TF_DATA_DIR`, zodat de state van pad B onaangeraakt blijft.
 Het cluster zit niet op een privénetwerk van dev.
 MKS maakt voor de load balancer zelf een privénetwerk, en het project hangt aan het vRack van dev.
-`restore-test-up` controleert daarom dat dit netwerk een ander VLAN heeft dan de netwerken van dev, en stopt anders.
+Het integratienetwerk van dev gebruikt VLAN 10 (`deploy/opentofu/ovhcloud/pad-d/envs/dev/main.tf:39-44`).
+Elk cluster krijgt zo'n eigen netwerk, dus `restore-test-up` en `restore-test-restore` controleren het VLAN allebei, direct nadat de load balancer van Traefik er is.
+De controle kan pas kijken als MKS het netwerk heeft gemaakt.
+Heeft het netwerk een VLAN van dev, dan verwijdert het recept de Service, de gateway en het netwerk meteen, en stopt het.
 
-Een tijdelijke OAuth2-client krijgt een policy op alleen `srdp-hhs-demo` en op de DNS-zone van de test.
+Een tijdelijke OAuth2-client krijgt een policy op alleen `srdp-hhs-demo`, zonder rechten op een DNS-zone.
 De opzet volgt `deploy/opentofu/ovhcloud/kafka-spike/access`.
 Anders dan daar noemt de policy losse acties en geen wildcard, en geen enkele vRack-actie.
 ADR 0023 krijgt een rij voor deze client, met de datum waarop hij weer weg is.
+De ADR vraagt bij een nieuwe identiteit ook een wijziging in `pad-c/access`.
+De rij zegt waarom dat hier niet gebeurt: de client is tijdelijk en heeft een eigen root met een eigen opruiming. *(eigen keuze na spec-review, r1-f9)*
 
 Voor en na de test leest een recept de status van het integratiecluster van dev en de lijst met privénetwerken van het project.
 Die twee moeten gelijk zijn.
 
 ### Domein
 
-De test gebruikt een vast subdomein onder `demo-platform.eu`, met een run-id in de naam, zoals `rt-<run-id>.demo-platform.eu`.
+De test gebruikt een vast subdomein onder `stage.hhs.demo-platform.eu`, met een run-id in de naam, zoals `rt-<run-id>.stage.hhs.demo-platform.eu`. *(eigen keuze na spec-review, r1-f6)*
+Die zone is gedelegeerd, en stage bestaat nog niet.
+De bestaande sleutel `DNS_STAGE_*` in `~/.config/platform/ovhcloud-padc-dns.secrets` mag alleen records in die zone wijzigen (`deploy/opentofu/ovhcloud/pad-c/hub/keys.tf`).
+De bovenste zone `demo-platform.eu` bevat de delegaties van dev, stage en prod, en de test krijgt daar geen rechten op.
+`restore-test-up` weigert als er al records van stage zelf in de zone staan.
+
 Binnen één run blijft het domein voor en na het verlies gelijk.
 Het run-id voorkomt dat herhaalde runs tegen de limiet van Let's Encrypt op gelijke certificaten lopen.
+Elk nieuw run-id vraagt wel ongeveer acht nieuwe certificaten onder `demo-platform.eu`, en Let's Encrypt geeft er 50 per week voor alle omgevingen samen.
+Het runbook staat daarom ten hoogste twee nieuwe run-id's per week toe. *(eigen keuze na spec-review, r1-f7)*
 Een A-record en een wildcard met een TTL van 60 seconden wijzen naar de load balancer, zoals in `deploy/opentofu/azure/ingress.tf`.
 
 ### Back-upbucket
@@ -148,18 +165,20 @@ De test schrijft een eigen values-bestand buiten de repository en raakt `values-
 | `restore-test-down` | Ruimt alles op en faalt als er iets blijft staan |
 
 Elk recept weigert te starten als de vorige fase niet klaar is.
+Er is één uitzondering: `restore-test-lose` mag ook na een herstel draaien, ook als dat herstel is mislukt.
+Het gebruikt dan dezelfde back-up en de stand T2 van het eerste verlies, en wijzigt geen data. *(eigen keuze na spec-review, r1-f8)*
 Een statusbestand in `~/.config/platform/restore-test/` houdt de fase, het run-id en de tijdstippen bij.
 `restore-test-down` werkt vanuit elke fase, ook na een half mislukte `up`.
 
 ### Back-up
 
-1. Controleer dat geen Dagster-run loopt, en zet de schedules en sensors stil.
+1. Leg vast welke schedules en sensors aan staan, zet ze stil, en wacht daarna tot geen Dagster-run meer loopt.
 2. Schrijf de stand T1 weg, zie *Bewijs dat de data terug is*.
 3. Start de CronJob van de chart met `kubectl create job --from=cronjob/...` en wacht op succes.
 4. Haal de dump van de PVC, zet hem in de back-upbucket en vergelijk de checksum.
 5. Kopieer daarna alle objecten uit de databucket naar de back-upbucket en vergelijk aantal en grootte.
 6. Schrijf de geheimen naar `~/.config/platform/restore-test/` met mode 600, nooit naar de back-upbucket.
-7. Zet de schedules en sensors weer aan.
+7. Zet de schedules en sensors van stap 1 weer aan.
 
 Stap 4 komt voor stap 5, zodat de catalogus nooit nieuwer is dan de bestanden.
 
@@ -170,8 +189,14 @@ Het recept legt dan T2 vast.
 Daarna vernietigt het het cluster, de PVC's en de databucket, ook de PVC met de back-up van de CronJob.
 Het recept controleert eerst dat het cluster in de state het testcluster is.
 
+GRA11 heeft plaats voor één gateway en één load balancer, en het herstel heeft die nodig voor het nieuwe cluster.
+`restore-test-lose` ruimt daarom ook op wat MKS achterlaat, zoals *Opruimen* beschrijft: de load balancer, de volumes, de gateway en het privénetwerk van het verloren cluster.
+De fase is pas klaar als de quota van GRA11 weer leeg is.
+Bij een echt verlies ligt die rest er ook, dus het runbook in `docs/06-deployment.md` noemt deze stap als voorwaarde voor het herstel.
+
 De hersteltijd begint op het moment dat `restore-test-restore` start.
-Tijd om het verlies te ontdekken of een besluit te nemen telt niet mee, en de notitie zegt dat.
+Tijd om het verlies te ontdekken, een besluit te nemen of resten op te ruimen telt niet mee, en de notitie zegt dat.
+De notitie noemt de tijd van het opruimen apart.
 
 ### Herstel
 
@@ -184,18 +209,34 @@ Tijd om het verlies te ontdekken of een besluit te nemen telt niet mee, en de no
 6. Laad de dump met `psql` als superuser.
    Een vaste lijst in de code noemt de fouten die mogen, zoals het verwijderen van de rol waarmee `psql` zelf is ingelogd.
    Elke andere fout stopt het herstel.
-7. Installeer de rest van het platform.
+7. Zet `data_path` in `ducklake_metadata` op het pad in de nieuwe databucket, voordat een app of Dagster start.
+   Het recept wijzigt precies één rij en controleert de oude waarde eerst.
+8. Installeer de rest van het platform.
    `srdp-setup` zet dan de wachtwoorden van de rollen gelijk aan de teruggezette geheimen.
-8. Draai `restore-test-check`.
+9. Maak de ConfigMap `srdp-oeapi` opnieuw met het project-ID uit de herstelde Zitadel, met `prod-demo-accounts` en het bewaarde bestand met serviceaccounts.
+   Zonder dat bestand krijgt elk account een nieuw geheim (`src/srdp/setup/local_secrets.py`, `_ensure_account`).
+10. Draai `restore-test-check`.
+
+De schedules en sensors staan na het herstel uit, omdat de dump ze zo bevat.
+`restore-test-check` zet ze pas aan na de vergelijking met T1, zodat geen run de data eerder wijzigt.
 
 ### Geheimen
 
-De set bestaat uit de Secrets uit `deploy/secrets.toml` die de installatie gebruikt, `replication-password` in `srdp-postgres`, en de drie Secrets die Zitadel zelf maakt.
-De verwachting is dat de setup-Job van Zitadel die drie niet opnieuw maakt op een herstelde database, omdat de eerste installatie daar al is vastgelegd.
+De set bestaat uit:
+
+- de Secrets uit `deploy/secrets.toml` die de installatie gebruikt;
+- `replication-password` in `srdp-postgres`;
+- de drie Secrets die Zitadel zelf maakt;
+- het bestand met de serviceaccounts van de OEAPI;
+- het wachtwoord van de testgebruiker.
+
+Voor `login-client` zegt de documentatie al dat de setup-Job hem niet opnieuw maakt op een bestaande database.
+De verwachting is dat dit voor `iam-admin` en `iam-admin-pat` ook geldt.
 
 De test toetst die verwachting in een verkennende run.
 Die run laat de drie Secrets weg met `restore-test-restore omit-zitadel-secrets` en legt vast wat er misgaat.
-De gemeten run daarna zet alle geheimen terug.
+Daarna draait `restore-test-lose` opnieuw, en de gemeten run zet vanaf dezelfde back-up alle geheimen terug.
+De hele test bouwt dus drie keer een cluster, en de kostenschatting rekent daarmee.
 Zo zegt de notitie per geheim of het nodig is, en waarom.
 
 De notitie noemt per geheim de naam, de herkomst en wat zonder dat geheim faalt, en nooit een waarde.
@@ -219,7 +260,8 @@ Met data van na de back-up kan dat niet, dus het criterium wordt "als op het mom
 - **Login.** Een browser logt in bij Zitadel met een gebruiker en een wachtwoord van vóór het verlies, en komt op Dagster uit.
   De testgebruiker ontstaat in `restore-test-up`.
 - **Oude run.** Dagster toont de run van vóór de back-up.
-- **Nieuwe run.** De keten draait opnieuw en slaagt, zoals `prod-hr-chain` (`Justfile:3019`).
+- **Schedules en sensors.** Precies de schedules en sensors die voor de back-up aan stonden, staan weer aan.
+- **Nieuwe run.** De keten draait opnieuw en slaagt, zoals `prod-hr-chain` (`Justfile:3019`). dlt schrijft daarbij naar de nieuwe databucket.
 - **API.** De OEAPI geeft `401` zonder token, `403` zonder rol en `200` met de rol, met de serviceaccounts van vóór het verlies, zoals `prod-oeapi-check` (`Justfile:3027`).
 
 De vergelijking met T1 draait voor de nieuwe run, want die run verandert de data.
@@ -249,7 +291,9 @@ Ze dekken ten minste:
 
 - een ontbrekende rij, een gewijzigde waarde en een ontbrekende tabel geven elk een fout;
 - een onbekende `psql`-fout stopt het herstel;
-- `lose` en `down` weigeren een cluster dat niet van de test is;
+- `lose` en `down` weigeren een cluster dat niet van de test is, en verwijderen alleen een gateway en netwerk met een bekend cluster-ID;
+- `lose` meldt de fase niet klaar zolang de quota van GRA11 niet leeg is;
+- een netwerk op een VLAN van dev stopt `up` en `restore`;
 - een fase start niet voor de vorige klaar is;
 - de policy bevat geen wildcard en geen vRack-actie;
 - geen uitvoer bevat de waarde van een geheim.
@@ -257,7 +301,7 @@ Ze dekken ten minste:
 ### Documentatie
 
 - `docs/research/<datum>-hersteltest-platform.md` met omgeving, versies, datum, tijden, dataverlies, geheimen en advies.
-- `docs/06-deployment.md` krijgt onder *Backup and recovery* de geteste stappen en het runbook. De kop blijft, want de exit-test linkt ernaar. "All four databases" wordt gecorrigeerd.
+- `docs/06-deployment.md` krijgt onder *Backup and recovery* de geteste stappen en het runbook. `docs/07-troubleshooting.md` verwijst bij `login-client` naar het herstel met bewaarde geheimen. De kop blijft, want de exit-test linkt ernaar. "All four databases" wordt gecorrigeerd.
 - `docs/aanbod/exit-test.md` noemt bij stap 4 de uitkomst en wat nog ontbreekt.
 - `tests/docs/test_aanbod.py:104` eist nu de tekst "beschreven, niet getest" in die rij, en verandert mee.
 - `docs/reference/keuzes-nu-en-later.md` krijgt een rij over back-up en herstel.
@@ -271,8 +315,9 @@ Dan blijft de exit-test eerlijk over wat niet werkt, en krijgt elke oorzaak een 
 | Risico | Maatregel |
 |---|---|
 | De test raakt het netwerk van dev | Eigen regio, geen privénetwerk van dev, geen vRack-rechten en een vergelijking voor en na |
-| Dagster of dlt weigert het nieuwe bucketpad | De nieuwe run van de keten toont het. Een oplossing in `src/srdp/` krijgt een eigen issue |
-| Let's Encrypt weigert een certificaat | Een run-id in het domein, en ten hoogste twee volledige runs per dag |
+| De proef met `data_path` geldt niet voor een catalogus in PostgreSQL met S3 | De nieuwe run van de keten toont het. Dan krijgt een override in `ducklake_destination` een eigen issue |
+| Let's Encrypt weigert een certificaat | Een run-id in het domein, en ten hoogste twee nieuwe run-id's per week |
+| De maintainer bouwt stage tijdens de test | `restore-test-up` weigert bij records van stage, en `restore-test-down` wist alleen de twee eigen records |
 | De maintainer of dev heeft GRA11 nodig | `restore-test-up` leest eerst de quota en weigert als GRA11 niet leeg is |
 | Een run blijft staan | `restore-test-down` vanuit elke fase, de budgetalert en de regel in het runbook |
 
