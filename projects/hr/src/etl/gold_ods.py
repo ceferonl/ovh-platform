@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """The `gold_ods` asset. Projects the current Gold rows into the ODS and checks the result against Gold."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 
 import dagster as dg
 import polars as pl
@@ -9,12 +9,11 @@ import polars as pl
 from etl.gold import CONTRACT_COLUMNS, EMPLOYEE_COLUMNS, ORGANISATION_COLUMNS
 from srdp.layers import GOLD_SCHEMA, current_rows
 from srdp.lineage.openlineage_bridge import OPENLINEAGE_NAME_KEY, OPENLINEAGE_NAMESPACE_KEY
-from srdp.ods.assets import ODS_CHECK_NAME, ODS_IO_MANAGER_KEY
-from srdp.ods.tables import OdsSettings, OdsTable, checksum, connect, project, read_table
+from srdp.ods.assets import ODS_CHECK_NAME, ODS_IO_MANAGER_KEY, ods_check
+from srdp.ods.tables import OdsSettings, OdsTable, connect, project, read_table
 
 ODS_DROPPED_COLUMNS = ("valid_from", "valid_to", "is_current")
 ODS_ASSET_KEY = dg.AssetKey("gold_ods")
-MISMATCH_SEPARATOR = ", "
 
 
 def _ods_table(entity: str, key: str, gold_columns: tuple[str, ...]) -> OdsTable:
@@ -42,34 +41,6 @@ def ods_lineage_metadata(settings: OdsSettings) -> dict[str, str]:
         OPENLINEAGE_NAMESPACE_KEY: f"postgres://{settings.host}:{settings.port}",
         OPENLINEAGE_NAME_KEY: f"{settings.db}.public.{ODS_TABLES['employee'].name}",
     }
-
-
-def ods_check(gold: Mapping[str, pl.DataFrame], ods: Mapping[str, pl.DataFrame]) -> dg.AssetCheckResult:
-    """Compare the ODS tables with the current Gold rows.
-
-    Args:
-        gold: The Gold frames by entity, with all versions.
-        ods: The ODS frames by entity, with the columns of `ODS_TABLES`.
-
-    Returns:
-        A result that passes only when every entity has the same row count and checksum.
-    """
-    metadata: dict[str, dg.MetadataValue] = {}
-    mismatched: list[str] = []
-    for entity, table in ODS_TABLES.items():
-        expected = current_rows(gold[entity]).select(table.columns)
-        actual = ods[entity]
-        metadata[f"{entity}_gold_rows"] = dg.MetadataValue.int(expected.height)
-        metadata[f"{entity}_ods_rows"] = dg.MetadataValue.int(actual.height)
-        if expected.height != actual.height or checksum(expected, table.key) != checksum(actual, table.key):
-            mismatched.append(entity)
-    metadata["mismatched"] = dg.MetadataValue.text(MISMATCH_SEPARATOR.join(mismatched))
-    return dg.AssetCheckResult(
-        passed=not mismatched,
-        severity=dg.AssetCheckSeverity.ERROR,
-        check_name=ODS_CHECK_NAME,
-        metadata=metadata,
-    )
 
 
 def make_gold_ods_asset(settings: OdsSettings) -> dg.AssetsDefinition:
@@ -109,6 +80,6 @@ def make_gold_ods_asset(settings: OdsSettings) -> dg.AssetsDefinition:
         finally:
             conn.close()
         yield dg.MaterializeResult(metadata={f"{entity}_rows": frame.height for entity, frame in current.items()})
-        yield ods_check(gold, ods)
+        yield ods_check(gold, ods, ODS_TABLES)
 
     return gold_ods
