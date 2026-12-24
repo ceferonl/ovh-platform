@@ -2,7 +2,12 @@
 
 import json
 import subprocess
-from collections.abc import Sequence
+import sys
+import threading
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import override
 
 import pytest
 
@@ -242,6 +247,57 @@ def test_graphql_error_raises(answer: object, match: str) -> None:
     """An error answer raises with its message or type."""
     with pytest.raises(RuntimeError, match=match):
         graphql_kubectl(answer, []).reload()
+
+
+@contextmanager
+def webserver(status: int, body: str) -> Generator[Dagster]:
+    """Yield a Dagster whose real pod script posts to a local server with one answer."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def kubectl(*args: str) -> str:
+        script = args[-2].replace("localhost:80", f"127.0.0.1:{server.server_port}")
+        # Fixed argv, no shell: the script is the one under test.
+        done = subprocess.run([sys.executable, "-c", script, args[-1]], capture_output=True, text=True, check=False)  # noqa: S603
+        if done.returncode != 0:
+            raise RuntimeError(done.stderr)
+        return done.stdout
+
+    try:
+        yield Dagster(kubectl)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "match"),
+    [
+        (
+            500,
+            '{"data": {"reloadWorkspace": {"__typename": "PythonError", "message": "boom"}}}',
+            "^reloadWorkspace gave PythonError: boom$",
+        ),
+        (400, '{"errors": [{"message": "Unknown field"}]}', "^reloadWorkspace failed: Unknown field$"),
+        (400, "No GraphQL query found in the request.", "^reloadWorkspace got no JSON: No GraphQL query found"),
+    ],
+)
+def test_http_error_keeps_the_cause(status: int, body: str, match: str) -> None:
+    """An HTTP error answer reaches the operator with its message."""
+    with webserver(status, body) as dagster, pytest.raises(RuntimeError, match=match):
+        dagster.reload()
 
 
 def test_check_passes_exit_code(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

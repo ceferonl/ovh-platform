@@ -29,13 +29,19 @@ CHECK_MODULE = "etl.openmetadata_check"
 SETUP_ATTEMPTS = 30
 SETUP_INTERVAL_SECONDS = 60
 LOG_LINES = 10
+ERROR_TEXT_LENGTH = 200
 USAGE = "usage: padc_openmetadata setup | check"
 
 # A NetworkPolicy closes the webserver for other pods, so the request runs in its own pod.
-GRAPHQL_SCRIPT = """import sys, urllib.request
+# An HTTP error answer holds the cause in its body, so the script passes that body on.
+GRAPHQL_SCRIPT = """import sys, urllib.error, urllib.request
 headers = {"Content-Type": "application/json"}
 request = urllib.request.Request("http://localhost:80/graphql", data=sys.argv[1].encode(), headers=headers)
-sys.stdout.write(urllib.request.urlopen(request, timeout=300).read().decode())
+try:
+    response = urllib.request.urlopen(request, timeout=300)
+except urllib.error.HTTPError as err:
+    response = err
+sys.stdout.write(response.read().decode())
 """
 ERRORS = "... on PythonError { message } ... on UnauthorizedError { message }"
 RELOAD_MUTATION = f"mutation {{ reloadWorkspace {{ __typename {ERRORS} }} }}"
@@ -189,7 +195,11 @@ class Dagster:
             GRAPHQL_SCRIPT,
             body,
         )
-        response: _Response = json.loads(output)
+        try:
+            response: _Response = json.loads(output)
+        except json.JSONDecodeError as err:
+            msg = f"{field} got no JSON: {output[:ERROR_TEXT_LENGTH]}"
+            raise RuntimeError(msg) from err
         if errors := response.get("errors"):
             msg = f"{field} failed: {'; '.join(error['message'] for error in errors)}"
             raise RuntimeError(msg)
