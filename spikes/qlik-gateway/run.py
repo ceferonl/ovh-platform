@@ -448,8 +448,8 @@ def _down(ctx: Context) -> bool:
     files = gateway_files(ctx.paths)
     try:
         _compose(ctx, files, ["config", "--quiet"])
-    except subprocess.CalledProcessError:
-        logger.exception("the gateway files do not validate, falling back to the Cube files")
+    except subprocess.CalledProcessError as err:
+        logger.exception("the gateway files do not validate, falling back to the Cube files: %s", err.stderr)
         _compose(ctx, cube_files(ctx.paths), ["down", "-v", "--remove-orphans"])
         return False
     _compose(ctx, files, ["down", "-v", "--remove-orphans"])
@@ -514,7 +514,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return COMMANDS[command](ctx)
     except (FileNotFoundError, subprocess.CalledProcessError) as err:
-        logger.error("%s failed: %s", command, err)  # noqa: TRY400 -- the traceback holds the arguments
+        # The traceback holds the arguments, so log the masked stderr and no traceback.
+        logger.error("%s failed: %s: %s", command, err, getattr(err, "stderr", ""))  # noqa: TRY400
         return 1
 
 

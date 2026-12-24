@@ -153,10 +153,11 @@ def test_gateway_merged_config() -> None:
     output = run.run_masked([docker, "compose", "-p", run.PROJECT, *files, "config", "--format", "json"], env, [])
     merged = json.loads(output)["services"]
     override = _override("gateway.override.yml")
-    assert set(override) <= set(merged)
+    assert set(merged) - {"postgres", "cube"} == set(override)
     for name in override:
         assert merged[name].get("image")
-        assert not merged[name].get("ports")
+        assert list(merged[name]["networks"]) == ["spike"]
+    assert [name for name, service in merged.items() if service.get("ports")] == ["postgres"]
 
 
 def test_cube_publishes_no_port() -> None:
