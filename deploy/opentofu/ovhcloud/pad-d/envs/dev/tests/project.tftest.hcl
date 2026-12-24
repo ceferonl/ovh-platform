@@ -108,3 +108,17 @@ run "demo_project" {
     error_message = "integration/network must hold the demo range and the subnet of dev."
   }
 }
+
+run "network_outputs" {
+  command = apply
+
+  assert {
+    condition     = output.network_id == ovh_cloud_network_private_vrack.integration.id
+    error_message = "network_id must be the ID of the network in the demo project."
+  }
+
+  assert {
+    condition     = output.subnet_id == ovh_cloud_network_private_vrack_subnet.integration.id
+    error_message = "subnet_id must be the ID of the subnet in the demo project."
+  }
+}
