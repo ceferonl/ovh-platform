@@ -198,6 +198,16 @@ def test_bucket_name_matches_cases_prefix() -> None:
     assert '"srdp-iceberg-s3-spike-${random_id.suffix.hex}"' in root_file("main.tf")
 
 
+def test_bucket_goes_before_the_owner_rights() -> None:
+    """The bucket depends on the key and the policy of its owner, so tofu deletes the bucket before them."""
+    depends = re.search(r"depends_on\s*=\s*\[(.*?)\]", resource("ovh_cloud_storage_object_bucket", "spike"), re.DOTALL)
+    assert depends
+    assert {name.strip() for name in depends[1].split(",") if name.strip()} == {
+        "ovh_cloud_project_user_s3_credential.owner",
+        "ovh_cloud_project_user_s3_policy.owner",
+    }
+
+
 def test_owner_policy_is_bucket_only() -> None:
     """The owner policy names only the bucket and its objects, and no lifecycle action."""
     owner = resource("ovh_cloud_project_user_s3_policy", "owner")
@@ -249,9 +259,17 @@ def test_bucket_refuses_demo_project(tmp_path: Path) -> None:
     assert not (tmp_path / TOFU_MARKER).exists()
 
 
-@pytest.mark.parametrize("args", [("nope",), ("checksums", "nope")], ids=["part", "mode"])
-def test_run_rejects_unknown_argument(tmp_path: Path, args: tuple[str, ...]) -> None:
-    """An unknown part or mode exits 2 before any docker call."""
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("nope",),
+        ("checksums", "nope"),
+        *((part, mode) for part in ("maintenance", "race") for mode in ("default", "request", "crc32", "nope")),
+    ],
+    ids="-".join,
+)
+def test_run_rejects_argument(tmp_path: Path, args: tuple[str, ...]) -> None:
+    """An unknown part or mode, or a mode other than both for maintenance and race, exits 2 before any docker call."""
     docker_stub(tmp_path)
     result = run_just("spike-iceberg-s3-run", *args, env=stub_env(tmp_path))
     assert result.returncode == 2
@@ -299,10 +317,11 @@ def test_run_fails_with_the_runner(tmp_path: Path) -> None:
     assert run_just("spike-iceberg-s3-run", "race", env=stub_env(tmp_path)).returncode != 0
 
 
-def test_run_clean_starts_only_the_runner(tmp_path: Path) -> None:
-    """The part clean starts no engine and keeps the volumes."""
+@pytest.mark.parametrize("mode", [(), ("crc32",), ("nope",)], ids=["no-mode", "mode", "unknown-mode"])
+def test_run_clean_starts_only_the_runner(tmp_path: Path, mode: tuple[str, ...]) -> None:
+    """The part clean starts no engine, keeps the volumes and ignores the mode."""
     docker_stub(tmp_path)
-    result = run_just("spike-iceberg-s3-run", "clean", env=stub_env(tmp_path))
+    result = run_just("spike-iceberg-s3-run", "clean", *mode, env=stub_env(tmp_path))
     assert result.returncode == 0, result.stderr
     log = calls(tmp_path, "docker.log")
     assert len(log.splitlines()) == 1
@@ -314,30 +333,72 @@ def test_run_defaults_to_both() -> None:
     assert "spike-iceberg-s3-run part mode='both'" in shown("spike-iceberg-s3-run")
 
 
-def test_destroy_cleans_before_tofu_destroy() -> None:
-    """The destroy recipe empties the bucket before tofu destroy."""
-    text = shown("spike-iceberg-s3-destroy")
-    assert text.index("spike-iceberg-s3-run clean") < text.index("tofu destroy")
+STACK_SECRETS = {
+    "ICEBERG_S3_SPIKE_PG_PASSWORD": "p",
+    "ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY": "k",
+}
+KEY_SECRETS = {
+    "ICEBERG_S3_SPIKE_ENDPOINT": "e",
+    "ICEBERG_S3_SPIKE_READER_HASH_SECRET_ACCESS_KEY": "s",
+}
+BUCKET_SECRET = {"ICEBERG_S3_SPIKE_BUCKET": "b"}
+
+
+def destroy_run(
+    home: Path, secrets: dict[str, str], *, failing: str = "nothing-fails", destroy: str = "exit 0"
+) -> subprocess.CompletedProcess[str]:
+    """Run the destroy recipe against stubs of docker and tofu, which log their calls in one file."""
+    env = project_env(home, demo_project="demo-project")
+    docker_stub(home, failing=failing)
+    stub(home, "tofu", f'echo "tofu $*" >> "{home}/docker.log"; case "$1" in destroy) {destroy} ;; esac')
+    write_secrets(home, SECRETS_FILE, **secrets)
+    return run_just("spike-iceberg-s3-destroy", env=env)
+
+
+def destroy_steps(home: Path) -> list[str]:
+    """Return the order of the stops of the stack, the clean and the tofu destroy."""
+    words = {" down ": "down", "runner clean": "clean", "tofu destroy": "destroy"}
+    lines = calls(home, "docker.log").splitlines()
+    return [step for line in lines for word, step in words.items() if word in line]
+
+
+def test_destroy_stops_the_stack_around_clean(tmp_path: Path) -> None:
+    """The stack stops before clean, so no job refills the bucket, and again after tofu destroy."""
+    result = destroy_run(tmp_path, STACK_SECRETS | KEY_SECRETS | BUCKET_SECRET)
+    assert result.returncode == 0, result.stderr
+    assert "destroyed, state is empty" in result.stdout
+    assert destroy_steps(tmp_path) == ["down", "clean", "destroy", "down"]
 
 
 def test_destroy_keeps_only_stack_secrets(tmp_path: Path) -> None:
     """After a failed first apply, destroy skips clean and keeps only the two lines of the stack."""
-    env = project_env(tmp_path, demo_project="demo-project")
-    stub(tmp_path, "tofu", "exit 0")
-    docker_stub(tmp_path)
-    write_secrets(
-        tmp_path,
-        SECRETS_FILE,
-        ICEBERG_S3_SPIKE_PG_PASSWORD="p",  # noqa: S106
-        ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY="k",
-        ICEBERG_S3_SPIKE_ENDPOINT="e",
-        ICEBERG_S3_SPIKE_READER_HASH_SECRET_ACCESS_KEY="s",  # noqa: S106
-    )
-    result = run_just("spike-iceberg-s3-destroy", env=env)
+    result = destroy_run(tmp_path, STACK_SECRETS | KEY_SECRETS)
     assert result.returncode == 0, result.stderr
     left = (tmp_path / ".config" / "platform" / SECRETS_FILE).read_text()
     assert left == "ICEBERG_S3_SPIKE_PG_PASSWORD=p\nICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=k\n"
-    assert not calls(tmp_path, "docker.log")
+    assert destroy_steps(tmp_path) == ["down", "destroy", "down"]
+
+
+def test_destroy_stops_on_failed_clean(tmp_path: Path) -> None:
+    """A failing clean stops the recipe before tofu destroy, and every secret stays."""
+    secrets = STACK_SECRETS | KEY_SECRETS | BUCKET_SECRET
+    result = destroy_run(tmp_path, secrets, failing="runner clean")
+    assert result.returncode != 0
+    assert destroy_steps(tmp_path) == ["down", "clean"]
+    left = (tmp_path / ".config" / "platform" / SECRETS_FILE).read_text()
+    assert left == "".join(f"{key}={value}\n" for key, value in secrets.items())
+
+
+def test_destroy_fails_with_tofu(tmp_path: Path) -> None:
+    """A failing tofu destroy fails the recipe behind the mask, and the key lines stay for a retry."""
+    secrets = STACK_SECRETS | KEY_SECRETS | BUCKET_SECRET
+    result = destroy_run(tmp_path, secrets, destroy=f'echo "id {"0123456789abcdef" * 2}" >&2; exit 1')
+    assert result.returncode != 0
+    assert "id <key>" in result.stdout
+    assert "0123456789abcdef" not in result.stdout + result.stderr
+    assert "destroyed" not in result.stdout
+    left = (tmp_path / ".config" / "platform" / SECRETS_FILE).read_text()
+    assert left == "".join(f"{key}={value}\n" for key, value in secrets.items())
 
 
 def test_bucket_stops_on_failed_apply(tmp_path: Path) -> None:
@@ -406,7 +467,7 @@ def test_layout_sets_both_variables() -> None:
 
 
 def test_full_run_order() -> None:
-    """The spike recipe runs every measurement in order and neither cleans nor destroys."""
+    """The spike recipe runs every measurement in order, stops the stack last and neither cleans nor destroys."""
     text = shown("spike-iceberg-s3")
     steps = [
         "just spike-iceberg-s3-bucket",
@@ -417,9 +478,11 @@ def test_full_run_order() -> None:
         "run checksums crc32",
         "run maintenance",
         "run race",
+        "just spike-iceberg-s3-down",
     ]
     positions = [text.index(step) for step in steps]
     assert positions == sorted(positions)
+    assert text.splitlines()[-1].strip() == "just spike-iceberg-s3-down"
     assert "run clean" not in text
     assert "destroy" not in text.split(":\n", 1)[1]
 
@@ -430,6 +493,19 @@ def test_recipes_leave_first_spike_alone(recipe: str) -> None:
     text = shown(recipe)
     assert "iceberg-spike.secrets" not in text
     assert "ovhcloud-iceberg-spike.tfstate" not in text
+
+
+def test_stack_gets_the_own_secrets_file(tmp_path: Path) -> None:
+    """Every docker call that needs a secret gets the secrets file of this spike, and none gets another file."""
+    assert layout_run(tmp_path, policy=POLICY) == 0
+    for part in ("checksums", "clean"):
+        assert run_just("spike-iceberg-s3-run", part, env=stub_env(tmp_path)).returncode == 0
+    own = str(tmp_path / ".config" / "platform" / SECRETS_FILE)
+    log = calls(tmp_path, "docker.log")
+    assert set(re.findall(r"--env-file (\S+)", log)) == {own}
+    needy = [line for line in log.splitlines() if line.startswith("compose ")]
+    assert needy
+    assert all(line.startswith(f"compose --env-file {own} ") for line in needy)
 
 
 @pytest.mark.parametrize("recipe", ["spike-iceberg-s3-bucket", "spike-iceberg-s3-layout", "spike-iceberg-s3-destroy"])

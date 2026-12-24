@@ -27,6 +27,11 @@ resource "ovh_cloud_storage_object_bucket" "spike" {
   name          = local.bucket
   region        = var.storage_region
   owner_user_id = ovh_cloud_project_user.owner.id
+  # tofu deletes the bucket before the key and the policy that emptying it needs.
+  depends_on = [
+    ovh_cloud_project_user_s3_credential.owner,
+    ovh_cloud_project_user_s3_policy.owner,
+  ]
 }
 
 resource "ovh_cloud_project_user_s3_policy" "owner" {

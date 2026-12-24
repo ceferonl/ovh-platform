@@ -1211,14 +1211,16 @@ _spike-iceberg-s3-secret:
 	grep -q '^ICEBERG_S3_SPIKE_PG_PASSWORD=' "$f" || printf 'ICEBERG_S3_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> "$f"
 	grep -q '^ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=' "$f" || printf 'ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" >> "$f"
 
-# Spike #369: run one part of spike.py (checksums, maintenance, race or clean) from empty volumes. The mode (default, request, both or crc32) sets the checksum variables.
+# Spike #369: run one part of spike.py (checksums, maintenance, race or clean) from empty volumes. The mode (default, request, both or crc32) sets the checksum variables of checksums. maintenance and race take only both, and clean ignores it.
 spike-iceberg-s3-run part mode='both': _spike-iceberg-s3-secret
 	#!/usr/bin/env bash
 	set -euo pipefail
 	part={{quote(part)}}
 	mode={{quote(mode)}}
 	case "$part" in
-	  checksums|maintenance|race|clean) ;;
+	  checksums) ;;
+	  maintenance|race) [ "$mode" = both ] || { echo "the mode of $part must be both" >&2; exit 2; } ;;
+	  clean) mode=both ;;
 	  *) echo "part must be checksums, maintenance, race or clean" >&2; exit 2 ;;
 	esac
 	# The Java SDK rejects an empty variable, so a mode removes what it does not set.
@@ -1282,7 +1284,7 @@ spike-iceberg-s3-layout: _spike-iceberg-s3-secret
 	# The same stack reads the tables, because the catalog lives in its volume.
 	"${compose[@]}" --profile run run --rm -T runner layout
 
-# Spike #369: create the bucket, then measure layout, checksums per mode, maintenance and the race.
+# Spike #369: create the bucket, measure layout, checksums per mode, maintenance and the race, then stop the stack. The bucket stays.
 spike-iceberg-s3:
 	just spike-iceberg-s3-bucket
 	just spike-iceberg-s3-layout
@@ -1292,12 +1294,15 @@ spike-iceberg-s3:
 	just spike-iceberg-s3-run checksums crc32
 	just spike-iceberg-s3-run maintenance
 	just spike-iceberg-s3-run race
+	just spike-iceberg-s3-down
 
-# Spike #369: empty the bucket, destroy everything of the root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The two secrets of the Compose project stay.
+# Spike #369: stop the stack, empty the bucket, destroy everything of the root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The two secrets of the Compose project stay.
 spike-iceberg-s3-destroy:
 	#!/usr/bin/env bash
 	{{_spike_access_prelude}}
 	secrets="$cfg/iceberg-s3-spike.secrets"
+	# A job that still writes would fill the bucket again.
+	just spike-iceberg-s3-down
 	# A failed first apply leaves no bucket line behind, and destroy must still clean up.
 	if [ -n "$(get ICEBERG_S3_SPIKE_BUCKET)" ]; then
 	  just spike-iceberg-s3-run clean
@@ -1311,6 +1316,8 @@ spike-iceberg-s3-destroy:
 	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
 	[ ! -f "$secrets" ] || sed -i -n '/^ICEBERG_S3_SPIKE_\(PG_PASSWORD\|LAKEKEEPER_ENCRYPTION_KEY\)=/p' "$secrets"
 	echo "destroyed, state is empty"
+	# clean makes the network and the uv-cache volume again.
+	just spike-iceberg-s3-down
 
 # Stop the Iceberg S3 spike stack and remove its volumes. The secret file and the bucket stay.
 spike-iceberg-s3-down:
