@@ -251,8 +251,8 @@ def _pr_body(env: str) -> str:
     return (
         f"Deze PR voegt alleen het markeerbestand `{directory}/DESTROY` toe.\n\n"
         "Lees eerst het plan van Atlantis. Het plan toont alles wat de destroy verwijdert.\n\n"
-        "De autoplan bij het openen van de PR faalt zolang er checks lopen. "
-        f"Vraag het plan aan met `{agent} plan -d {directory}` als de checks groen zijn.\n\n"
+        "Na groene checks plaatst de workflow `Atlantis plan` het plan-commentaar. "
+        f"Komt er geen plan, vraag het dan aan met `{agent} plan -d {directory}`.\n\n"
         f"Voer de destroy uit met `{agent} apply -d {directory}`.\n\n"
         "Hoort bij #337."
     )

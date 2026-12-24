@@ -427,6 +427,40 @@ The manifest also asks for Check run, Create, Delete, Issues, Pull request revie
 The events handler of Atlantis v0.50.0 ignores these events, so this demo does not subscribe to them.
 Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own server.
 
+### When the plan runs
+
+- Autoplan is off in `atlantis-nonprod.yaml` and `atlantis-prod.yaml`, because the `mergeable` requirement fails while `CI` is still running.
+- `when_modified` and `plan_requirements: [mergeable]` stay in both files.
+- After a green `CI` run on a pull request from this repository, the workflow `Atlantis plan` waits until the pull request is mergeable.
+- It waits at most 15 minutes.
+- It stops without a comment when a newer push arrives.
+- It gives a warning and posts no comment when the pull request is still not mergeable after 15 minutes.
+- It then posts `atlantis plan` for dev and stage, `atlantis-prod plan` for prod, or both, as `github-actions[bot]`.
+- A change under `pad-c/modules/` plans both servers.
+- A change of `envs/<env>/DESTROY` plans the server of that environment.
+- A change in the hub or in the docs posts no comment.
+- The authz script on the hub lets `github-actions[bot]` run only `plan`.
+- The variable `atlantis_plan_users` lists the users that may run only `plan`.
+- Its default is `["github-actions[bot]"]`.
+- A manual `atlantis plan` comment still works.
+- The workaround with a comment of `srdp-hhs-agent` after a green `CI` run is no longer needed.
+- The workflow skips a draft pull request without a wait.
+
+Every push to a pull request of an environment shows `atlantis/plan`, `atlantis/policy_check` and `atlantis/apply` as success with "0/0 projects".
+This green status is false, because `silence-vcs-status-no-projects` is not set and autoplan is off.
+A real plan shows the status `atlantis/plan: deploy/opentofu/ovhcloud/pad-c/envs/<env>/default` and the plan comment.
+Check the per-project status or the plan comment, and ignore the "0/0 projects" status.
+
+The workflow does not check the author of the pull request.
+`github-actions[bot]` may run `plan`, so anyone who can run a workflow with `pull-requests: write` in this repository can start a plan of a pull request.
+A plan runs the code of the pull request with the plan key.
+Today only the maintainer and the Apps have write access.
+
+The workflow is live only after its merge to `main`, because `workflow_run` uses the workflow file of the default branch.
+The authz change is live after a hub apply.
+
+### Remove an environment
+
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
 
@@ -474,9 +508,8 @@ The recipe prints the commands for the next steps.
 Use `atlantis-prod` instead of `atlantis` for prod.
 
 1. Wait until the checks of the pull request are green.
-   The autoplan at the opening of the pull request fails on `mergeable`, because the checks still run.
-   Atlantis does not plan again when the checks turn green.
-2. Comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+   The workflow `Atlantis plan` then posts the plan comment, as [When the plan runs](#when-the-plan-runs) describes.
+2. If no plan appears, comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
 3. Read the plan in the pull request.
    The destroy guard accepts only delete, forget, no-op and read of a data source.
    It stops the plan on a delete of `ovh_okms_secret`.

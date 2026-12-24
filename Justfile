@@ -2701,7 +2701,7 @@ _padc-destroy env:
 	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "; the copy of the bucket is in $copy"
 	case "$env" in prod) atlantis=atlantis-prod;; *) atlantis=atlantis;; esac
 	echo "Destroy PR of $env: $url"
-	echo "Wait for green checks, then comment: $atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	echo "Wait for green checks and the plan of Atlantis. Without a plan, comment: $atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
 	echo "Read the plan in the PR."
 	echo "Then comment: $atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
 

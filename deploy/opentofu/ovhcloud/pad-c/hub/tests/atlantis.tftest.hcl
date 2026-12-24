@@ -714,9 +714,28 @@ run "atlantis_authz_allowlist" {
 
   assert {
     condition = alltrue([
-      for k, t in local.atlantis_authz : length(regexall("echo pass", t)) == length(var.atlantis_command_users)
+      for k, t in local.atlantis_authz : length(regexall("echo pass", t)) == length(var.atlantis_command_users) + length(var.atlantis_plan_users)
     ])
     error_message = "Only the allowed users may reach echo pass."
+  }
+
+  assert {
+    condition = alltrue([
+      for u in var.atlantis_plan_users : strcontains(local.atlantis_authz["prod"], "\"${u}\")")
+    ])
+    error_message = "Every plan user must be a double-quoted case pattern, or [bot] is a glob."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, t in local.atlantis_authz : strcontains(t, "if [ \"$1\" = plan ]; then")
+    ])
+    error_message = "A plan user must pass only when the command is plan."
+  }
+
+  assert {
+    condition     = alltrue([for u in var.atlantis_plan_users : !startswith(u, "srdp-hhs-atlantis")])
+    error_message = "No plan user may be the bot of an Atlantis App."
   }
 
   assert {
