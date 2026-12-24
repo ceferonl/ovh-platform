@@ -4,6 +4,7 @@ resources:
   - clustersecretstore.yaml
   - ../../../../srdp/base
   - ../../../../srdp/ovhcloud
+  - ops
 patches:
   - path: srdp-values.yaml
   - path: external-dns-values.yaml
