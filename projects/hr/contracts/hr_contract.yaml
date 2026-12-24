@@ -1,0 +1,163 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: gold-hr-contract
+name: gold.hr_contract
+version: 1.0.0
+status: active
+description:
+  purpose: Eén rij per versie van een dienstbetrekking, met de kostenplaats van de eenheid als terugval.
+schema:
+- name: hr_contract
+  physicalName: gold.hr_contract
+  logicalType: object
+  businessName: Dienstbetrekking
+  synonyms:
+  - locale: nl
+    value: Contract
+  - locale: nl
+    value: Dienstverband
+  classification: l·m·m
+  quality:
+  - type: sql
+    description: De einddatum ligt niet voor de startdatum.
+    query: SELECT COUNT(*) FROM gold.hr_contract WHERE end_date IS NOT NULL AND NOT (end_date >= start_date)
+    mustBe: 0
+  - type: sql
+    description: De fte ligt boven 0 en ten hoogste op 1,2.
+    query: SELECT COUNT(*) FROM gold.hr_contract WHERE NOT (fte > 0 AND fte <= 1.2)
+    mustBe: 0
+  properties:
+  - name: contract_id
+    businessName: Contractnummer
+    logicalType: string
+    required: true
+    description: Het contractnummer is uniek per versie samen met valid_from en uniek onder de rijen met is_current. Het heeft de vorm personeelsnummer, een streepje en een volgnummer.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt employment_id over.
+  - name: employee_id
+    businessName: Personeelsnummer
+    logicalType: string
+    required: true
+    description: Het personeelsnummer van de medewerker, dat in de tabel hr_employee voorkomt.
+    transformSourceObjects:
+    - silver.hr_employment
+    - silver.hr_person
+    transformLogic: Zoekt de code van de persoon bij person_id.
+    relationships:
+    - type: foreignKey
+      to: hr_employee.employee_id
+  - name: org_unit_id
+    businessName: Afdeling
+    logicalType: string
+    required: true
+    description: De eenheid waar het contract bij hoort. De eenheid had op de wijzigingstijd van de versie het type `department`.
+    transformSourceObjects:
+    - silver.hr_employment
+    - silver.hr_organisation
+    transformLogic: Zoekt de code van de eenheid bij organisation_id.
+    relationships:
+    - type: foreignKey
+      to: hr_organisation.org_unit_id
+  - name: cost_centre_code
+    businessName: Kostenplaats
+    logicalType: string
+    required: false
+    description: De kostenplaats van het contract, met de kostenplaats van de huidige versie van de eenheid als terugval als het contract er geen heeft.
+    transformSourceObjects:
+    - silver.hr_employment
+    - silver.hr_organisation
+    transformLogic: Neemt de kostenplaats van het contract, met de kostenplaats van de huidige eenheid als terugval.
+  - name: contract_type
+    businessName: Contracttype
+    logicalType: string
+    required: true
+    description: De waarde permanent betekent vast (onbepaalde tijd) en temporary_fixed betekent tijdelijk (bepaalde tijd), waarbij temporary_fixed een einddatum vraagt.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt employment_type over.
+    enum:
+    - value: permanent
+      label: vast (onbepaalde tijd)
+    - value: temporary_fixed
+      label: tijdelijk (bepaalde tijd)
+  - name: fte
+    businessName: FTE
+    logicalType: number
+    required: true
+    description: De contractuele fte, groter dan 0 en ten hoogste 1,2.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt fte over.
+  - name: fte_total
+    businessName: Totaal FTE
+    logicalType: number
+    required: true
+    description: De totale fte, in de demo gelijk aan de fte van het contract.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt fte_total over.
+  - name: employer_id
+    businessName: Werkgever
+    logicalType: string
+    required: true
+    description: De code van de werkgever, in de demo altijd DH.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt employer_id over.
+  - name: employer_name
+    businessName: Naam werkgever
+    logicalType: string
+    required: true
+    description: De naam van de werkgever, in de demo altijd Demo Hogeschool.
+    transformSourceObjects:
+    - constant
+    transformLogic: Is de vaste waarde Demo Hogeschool.
+  - name: start_date
+    businessName: Startdatum
+    logicalType: date
+    required: true
+    description: De eerste dag van het contract.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt start_date over.
+  - name: end_date
+    businessName: Einddatum
+    logicalType: date
+    required: false
+    description: De laatste dag van het contract, die meetelt, en leeg of niet eerder dan de startdatum.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt end_date over.
+  - name: modified_at
+    businessName: Gewijzigd op
+    logicalType: timestamp
+    required: true
+    description: Het tijdstip in UTC waarop de bron deze versie van het contract wijzigde. In pad D is dit het tijdstip van de wijziging in de bron.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt de wijzigingstijd van de bronversie over.
+  - name: valid_from
+    businessName: Geldig vanaf
+    logicalType: timestamp
+    required: true
+    description: Het begin van de geldigheid van deze versie, gelijk aan de wijzigingstijd van de versie.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Neemt de wijzigingstijd van de versie over.
+  - name: valid_to
+    businessName: Geldig tot
+    logicalType: timestamp
+    required: false
+    description: Het einde van de geldigheid, exclusief, gelijk aan het begin van de volgende versie en leeg bij de laatste versie. In pad D sluit ook een DELETE van het contract, van de medewerker of van de eenheid de geldigheid af.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Is de wijzigingstijd van de volgende versie van dezelfde sleutel.
+  - name: is_current
+    businessName: Huidige versie
+    logicalType: boolean
+    required: true
+    description: De waarde is waar als de versie geen einde van de geldigheid heeft. In pad D is de versie na een DELETE niet meer actueel.
+    transformSourceObjects:
+    - silver.hr_employment
+    transformLogic: Is waar als de geldigheid geen einde heeft.

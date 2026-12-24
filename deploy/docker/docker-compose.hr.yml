@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MPL-2.0
+# HR overlay: the HR source database, the code location hr and the HR dashboard.
+# Load it after docker-compose.platform.yml, which has the broker that hr publishes to.
+# docker-compose.hr-integration.yml adds the HR part of the integration layer.
+services:
+  hr-source:
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    container_name: srdp-hr-source
+    # Logical replication for Debezium in docker-compose.integration.yml. It stays on without
+    # that overlay, because Postgres refuses to start with a logical slot and a lower
+    # wal_level. The cap ends a slot that holds more WAL than 1 GB.
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_slot_wal_keep_size=1GB"]
+    environment:
+      POSTGRES_DB: hr
+      POSTGRES_USER: hr
+      POSTGRES_PASSWORD: "${HR_SOURCE_PASSWORD:?set it in deploy/docker/.env}"
+    ports:
+      - "127.0.0.1:5433:5432"
+    networks:
+      - db
+    volumes:
+      - hr-source-data:/var/lib/postgresql:rw
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "hr", "-d", "hr"]
+      interval: 5s
+      retries: 10
+
+  # extends reads docker-compose.yml alone, so the dev settings of
+  # docker-compose.override.yml do not reach this service through it.
+  # extends joins tmpfs lists, so this service keeps every tmpfs of dagster-code,
+  # also the two dbt paths of cbs-example, which stay empty here.
+  dagster-code-hr:
+    extends:
+      file: docker-compose.yml
+      service: dagster-code
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/hr:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: projects/hr/Dockerfile
+    container_name: srdp-dagster-code-hr
+    command: ["dagster", "code-server", "start", "-h", "0.0.0.0", "-p", "3031", "-m", "etl.definitions"]
+    environment:
+      DAGSTER_CURRENT_IMAGE: srdp-dagster-code-hr
+      HR_SOURCE_DSN: "postgresql://hr:${HR_SOURCE_PASSWORD:?set it in deploy/docker/.env}@hr-source:5432/hr"
+      # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
+      OPENSSL_armcap: "0"
+      DLT_DATA_DIR: /var/lib/dlt
+      GOLD_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
+      GOLD_EVENTS_USERNAME: publisher
+      GOLD_EVENTS_PASSWORD: "${KAFKA_PUBLISHER_PASSWORD:?set it in deploy/docker/.env}"
+      ODS_PG_HOST: postgres
+      ODS_PG_DB: ods
+      ODS_PG_USER: ods_writer
+      ODS_PG_PASSWORD: "${ODS_PG_WRITER_PASSWORD:?set it in deploy/docker/.env}"
+      # The OpenMetadata sensor stays off until OPENMETADATA_ENABLED is true.
+      OPENMETADATA_ENABLED: "${OPENMETADATA_ENABLED:-false}"
+      OPENMETADATA_URL: http://openmetadata:8585
+      OPENMETADATA_ADMIN_PASSWORD: "${OPENMETADATA_ADMIN_PASSWORD:-}"
+    # dlt keeps its local working directory here, with pending load packages. A run
+    # that stops mid-load finishes those packages after a restart and does not append
+    # the same rows twice. dlt restores the cursor from bronze._dlt_pipeline_state.
+    # The image owns the directory as 65532, so the new volume is writable.
+    volumes:
+      - dlt-state:/var/lib/dlt
+    healthcheck:
+      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "3031"]
+      timeout: 10s
+      start_period: 120s
+    depends_on:
+      hr-source:
+        condition: service_healthy
+
+  # Dagster loads the code location hr of config/dagster/workspace.platform.yaml at its start.
+  dagster-webserver:
+    depends_on:
+      dagster-code-hr:
+        condition: service_healthy
+
+  dagster-daemon:
+    depends_on:
+      dagster-code-hr:
+        condition: service_healthy
+
+  # Replaces the cbs-example dashboard with the HR report. Everything else,
+  # including the reader role, comes from docker-compose.yml.
+  streamlit:
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/srdp-hr-dashboard:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: projects/hr/report/Dockerfile
+
+volumes:
+  hr-source-data:
+  dlt-state:
+    name: srdp-dlt-state

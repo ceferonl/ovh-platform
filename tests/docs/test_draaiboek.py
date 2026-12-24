@@ -23,6 +23,7 @@ STEP_IDS: tuple[str, ...] = (
     "DP-4",
     "DP-5",
     "DP-6",
+    "DP-7",
     "GW-1",
     "GW-2",
     "GW-3",
@@ -54,6 +55,8 @@ BUILDING_BLOCKS: tuple[str, ...] = (
     "Apache Kafka",
     "Marquez en OpenLineage",
     "Streamlit (het HR-rapport)",
+    "Cube Core",
+    "Qlik Cloud Analytics",
     "FastAPI (de OEAPI-router)",
     "Gravitee APIM, Community Edition",
     "Prometheus",
@@ -83,6 +86,7 @@ PLACEHOLDERS: tuple[str, ...] = (
     "<events>",
     "<exclusief>",
     "<toegang>",
+    "<qlik>",
 )
 FIELDS: tuple[str, ...] = (
     "Tijd",
@@ -126,7 +130,7 @@ QUERIES: tuple[str, ...] = (
     ),
 )
 TABLE_HEADER_LINES = 2
-RUN_RECIPE = re.compile(r"<run> (hhs-[a-z0-9-]+)")
+RUN_RECIPE = re.compile(r"<run> ([a-z][a-z0-9-]+)")
 NAME_PATTERN = re.compile(r"\b([a-z0-9_]+_(?:job|schedule))\b")
 
 
@@ -288,10 +292,10 @@ def test_source_change_row_per_step() -> None:
 
 
 def test_prep_and_reset_steps() -> None:
-    """Preparation lists VB-1 to VB-9 and reset lists RS-1 to RS-3."""
+    """Preparation lists VB-1 to VB-9 and reset lists RS-1 to RS-4."""
     prep = [r[0] for r in _table_rows(_section("Voorbereiding"))]
     assert prep[:9] == [f"VB-{n}" for n in range(1, 10)]
-    assert [r[0] for r in _table_rows(_section("Reset"))] == ["RS-1", "RS-2", "RS-3"]
+    assert [r[0] for r in _table_rows(_section("Reset"))] == ["RS-1", "RS-2", "RS-3", "RS-4"]
 
 
 def test_no_secrets_or_hosts() -> None:
@@ -314,18 +318,18 @@ def test_bash_blocks_parse() -> None:
         pytest.skip("needs bash")
     blocks = _bash_blocks()
     assert blocks
-    bare = re.compile(r"(?<![\"'])<(datum|domein|start|run|events|exclusief|toegang)>")
+    bare = re.compile(r"(?<![\"'])<(datum|domein|start|run|events|exclusief|toegang|qlik)>")
     for block in blocks:
         subprocess.run([BASH, "-n"], input=block, text=True, check=True)  # noqa: S603
         assert not bare.search(block), block
 
 
 def test_no_blocking_recipes() -> None:
-    """No step runs hhs-events through beelink-run or follows SOAP events."""
+    """No step runs events through beelink-run or follows SOAP events."""
     text = _text()
-    assert "beelink-run hhs-events" not in text
-    assert "<run> hhs-events" not in text
-    assert not re.search(r"hhs-soap-events(?! dump)", text.replace("hhs-soap-events` zonder `dump", ""))
+    assert "beelink-run events" not in text
+    assert "<run> events" not in text
+    assert not re.search(r"hr-contract-events(?! dump)", text.replace("hr-contract-events` zonder `dump", ""))
 
 
 def _step(step_id: str) -> dict[str, str]:
@@ -383,12 +387,12 @@ def test_uc3_recipes_exist() -> None:
     """Every <run> recipe in the draaiboek is a Justfile recipe."""
     recipes = set(re.findall(r"^([a-z0-9-]+)[ :]", JUSTFILE.read_text(encoding="utf-8"), re.MULTILINE))
     named = set(RUN_RECIPE.findall(_text()))
-    assert {"hhs-uc3", "hhs-uc3-dlt", "hhs-uc3-replay", "hhs-uc3-files", "hhs-uc3-reset", "hhs-check-uc3"} <= named
+    assert {"uc3", "uc3-dlt", "uc3-replay", "uc3-files", "uc3-reset", "check-uc3"} <= named
     assert named <= recipes, sorted(named - recipes)
 
 
 def test_smoke_test_count() -> None:
-    """VB-3 expects twice 7 passed from hhs-demo."""
+    """VB-3 expects twice 7 passed from platform-demo."""
     row = next(r for r in _table_rows(_section("Voorbereiding")) if r[0] == "VB-3")
     assert row[3] == "Twee keer `7 passed`"
 
@@ -408,10 +412,10 @@ def test_monitoring_shows_uc3_panels() -> None:
 
 
 def test_replay_output_in_sb4() -> None:
-    """SB-4 names the outcome lines that hhs-uc3-replay prints."""
+    """SB-4 names the outcome lines that uc3-replay prints."""
     seen = _step("SB-4")["Wat de kijker ziet"]
-    assert "`INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows`" in seen
-    assert "`INFO uc3-report - reported hhs-hr-medewerkers-<run_id>.csv" in seen
+    assert "`INFO uc3-deliver - wrote hr-medewerkers-<run_id>.csv with <n> rows`" in seen
+    assert "`INFO uc3-report - reported hr-medewerkers-<run_id>.csv" in seen
     assert "exit code 0" in seen
 
 
@@ -531,7 +535,7 @@ def test_outcome_form() -> None:
 
 
 @pytest.fixture
-def pad_d_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def integration_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Environment of the pad D overlay, so the code location loads without a database or broker."""
     monkeypatch.setenv("HR_SOURCE_DSN", "postgresql://u:p@127.0.0.1:1/none")
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
@@ -543,13 +547,43 @@ def pad_d_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MARQUEZ_URL", "http://marquez.invalid:5000")
 
 
-def test_job_and_schedule_names_exist(pad_d_env: None) -> None:
-    """Every job and schedule name in the runbook exists in the hhs-hr definitions."""
+def test_job_and_schedule_names_exist(integration_env: None) -> None:
+    """Every job and schedule name in the runbook exists in the hr definitions."""
     defs = importlib.reload(importlib.import_module("etl.definitions")).defs
     known = {job.name for job in defs.jobs} | {schedule.name for schedule in defs.schedules}
     named = set(NAME_PATTERN.findall(_text()))
-    assert {"hhs_hr_chain_job", "hhs_hr_chain_schedule"} <= named
+    assert {"hr_chain_job", "hr_chain_schedule"} <= named
     assert named <= known, sorted(named - known)
+
+
+def test_qlik_step_expected_figures() -> None:
+    """DP-7 compares BEC and tells that Qlik shows the last load."""
+    fields = _step("DP-7")
+    assert "`cubetest`" in fields["Scherm of commando"]
+    assert "36 medewerkers en 30,7 FTE" in fields["Wat de kijker ziet"]
+    assert "laatste laadactie" in fields["Wat de presentator zegt"]
+
+
+def test_qlik_tenant_and_end_date() -> None:
+    """The draaiboek names the tenant, its end date and the choice not to load live."""
+    section = _subsection("De stappen", "Dataplatform (DP)")
+    assert "proeftenant" in section
+    assert "2027-01-23" in section
+    assert "laadt niet live" in section
+
+
+def test_qlik_address_stays_outside_repo() -> None:
+    """The draaiboek points to the address file and holds no Qlik host name."""
+    assert "QLIK_TENANT_URL" in _section("Invulpunten")
+    assert not re.search(r"\w+\.\w+\.qlikcloud\.com", _text())
+
+
+def test_qlik_cleanup_in_reset() -> None:
+    """RS-4 removes every part in the Qlik tenant and reports on #414."""
+    row = next(r for r in _table_rows(_section("Reset")) if r[0] == "RS-4")
+    assert "#414" in row[2]
+    for part in ("`cubetest`", "`cubedirect`", "`cube_gateway`", "`beelink`", "`spike317`"):
+        assert part in _section("Reset"), part
 
 
 def test_no_pending_closed_issue() -> None:

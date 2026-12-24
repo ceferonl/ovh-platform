@@ -14,7 +14,7 @@ from openapi_core.validation.exceptions import ValidationError
 from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.setup.local_secrets import HHS_ACCOUNTS, HHS_ACCOUNTS_FILE, env_value
+from srdp.setup.local_secrets import DEMO_ACCOUNTS, DEMO_ACCOUNTS_FILE, env_value
 
 OEAPI_SPEC_PATH = Path(__file__).parents[1] / "docs" / "reference" / "oeapi-v6" / "source" / "spec.yaml"
 OEAPI_MEDIA_TYPE = "application/vnd.oeapi+json"
@@ -22,8 +22,8 @@ PROBLEM_MEDIA_TYPE = "application/problem+json"
 ENV_FILE_PATH = Path("deploy/docker/.env")
 PROJECT_ID_KEY = "SRDP_PROJECT_ID"
 HTTP_OK = 200
-# The two OEAPI demo accounts lead HHS_ACCOUNTS; the accounts after them serve other clients, such as UC3.
-OEAPI_ACCOUNTS = HHS_ACCOUNTS[:2]
+# The two OEAPI demo accounts lead DEMO_ACCOUNTS; the accounts after them serve other clients, such as UC3.
+OEAPI_ACCOUNTS = DEMO_ACCOUNTS[:2]
 ROLE_ACCOUNT = OEAPI_ACCOUNTS[0][0]
 NO_ROLE_ACCOUNT = OEAPI_ACCOUNTS[1][0]
 HTTP_TIMEOUT_SECONDS = 30
@@ -176,8 +176,8 @@ class DemoSettings(BaseSettings):
     domain: str
     project_id: str = Field(default="", validate_default=True)
     clients_file: Path = Field(
-        default_factory=lambda: Path.home() / ".config/srdp-hhs" / HHS_ACCOUNTS_FILE,
-        validation_alias="HHS_DEMO_CLIENTS_FILE",
+        default_factory=lambda: Path.home() / ".config/platform" / DEMO_ACCOUNTS_FILE,
+        validation_alias="DEMO_CLIENTS_FILE",
     )
 
     @field_validator("project_id", mode="before")

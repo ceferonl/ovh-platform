@@ -27,7 +27,7 @@
                 steps:
                   - to: direct:uc3-report
               - method:
-                  beanType: nl.hhs.integration.uc3.Watermarks
+                  beanType: org.example.integration.uc3.Watermarks
                   method: "isNew(${exchangeProperty.uc3Event.maxModifiedAt()}, ${exchangeProperty.uc3Watermark})"
                 steps:
                   - setBody:
@@ -39,7 +39,7 @@
                       simple: "${body.size()}"
                   - setBody:
                       method:
-                        beanType: nl.hhs.integration.uc3.PersonCsv
+                        beanType: org.example.integration.uc3.PersonCsv
                         method: render
                   - setHeader:
                       name: CamelFileName
@@ -80,7 +80,7 @@
         - setProperty:
             name: uc3Delivery
             method:
-              beanType: nl.hhs.integration.uc3.DeliveryEvent
+              beanType: org.example.integration.uc3.DeliveryEvent
               method: "from(${exchangeProperty.uc3Row.get()}, ${exchangeProperty.uc3Event.runId()}, ${exchangeProperty.uc3Replay})"
         - setProperty:
             name: uc3Headers

@@ -1,0 +1,414 @@
+# SPDX-License-Identifier: MPL-2.0
+# Integration overlay (pad D): Gravitee APIM in front of the OEAPI router, see
+# docs/specs/2026-12-22-issue-97-api-gateway-design.md. It also runs Kafka Connect with
+# Debezium, see docs/specs/2026-12-22-issue-102-debezium-cdc-design.md. It also runs the SOAP
+# integration: camel receives signed SOAP messages and writes events to Kafka, soap-stub
+# sends them, see docs/specs/2026-12-22-issue-103-soap-koppeling-design.md.
+# It also runs UC3: uc3-camel delivers the HR employees from the OEAPI as a CSV
+# file to an SFTP receiver, see docs/specs/2026-12-22-issue-98-uc3-camel-design.md.
+# Load it after docker-compose.platform.yml, and load docker-compose.hr-integration.yml after it.
+# `just integration-up` does that on a laptop, `just beelink-up` on the Beelink.
+x-gravitee-hardened: &gravitee-hardened
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-gravitee-jdbc: &gravitee-jdbc
+  gravitee_management_type: jdbc
+  gravitee_management_jdbc_url: jdbc:postgresql://gravitee-db:5432/gravitee
+  gravitee_management_jdbc_username: gravitee
+  gravitee_management_jdbc_password: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
+
+# The two Camel services of UC3. uc3-replay adds its own routes and idle limit.
+x-uc3-camel: &uc3-camel
+  build:
+    context: ../../integration
+    dockerfile: uc3/Dockerfile
+  user: "65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp
+  networks:
+    - integration
+    - uc3
+  environment: &uc3-camel-env
+    KAFKA_UC3_PASSWORD: "${KAFKA_UC3_PASSWORD:?set it in deploy/docker/.env}"
+    UC3_DB_PASSWORD: "${UC3_DB_PASSWORD:?set it in deploy/docker/.env}"
+    UC3_SFTP_CLIENT_PRIVATE_KEY: "${UC3_SFTP_CLIENT_PRIVATE_KEY:?set it in deploy/docker/.env}"
+    UC3_CLIENT_ID: "${UC3_CLIENT_ID:-}"
+    UC3_CLIENT_SECRET: "${UC3_CLIENT_SECRET:-}"
+    SRDP_PROJECT_ID: "${SRDP_PROJECT_ID:?set it in deploy/docker/.env}"
+    UC3_OEAPI_BASE_URL: http://gravitee-gateway:8082/v2/oeapi
+    UC3_TOKEN_URL: "https://auth.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}/oauth/v2/token"
+  volumes:
+    - uc3-client-keys:/run/uc3-keys:ro
+    - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
+
+services:
+  gravitee-db:
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    container_name: srdp-gravitee-db
+    environment:
+      POSTGRES_DB: gravitee
+      POSTGRES_USER: gravitee
+      POSTGRES_PASSWORD: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
+    networks:
+      - gravitee
+    volumes:
+      - gravitee-db-data:/var/lib/postgresql:rw
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gravitee", "-d", "gravitee"]
+      interval: 5s
+      retries: 10
+
+  # The management API and the portal API. Only /portal/ gets a Traefik route.
+  gravitee-management-api:
+    <<: *gravitee-hardened
+    image: graviteeio/apim-management-api:4.14.17@sha256:339f2cac2a7684dc5a93669aca8682aee764140f4e32b0e3985483a6df6f602d
+    container_name: srdp-gravitee-management-api
+    environment:
+      <<: *gravitee-jdbc
+      gravitee_analytics_type: none
+      gravitee_jwt_secret: "${GRAVITEE_JWT_SECRET:?set it in deploy/docker/.env}"
+      # config/gravitee/management-api.yml defines admin as the only in-memory user.
+      gravitee_security_providers_0_users_0_password: "${GRAVITEE_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      gravitee_installation_standalone_portal_url: "https://portal.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}"
+    volumes:
+      - "../../config/gravitee/management-api.yml:/opt/graviteeio-management-api/config/gravitee.yml:ro"
+    networks:
+      - app
+      - gravitee
+    depends_on:
+      gravitee-db:
+        condition: service_healthy
+
+  # The gateway fetches the Zitadel keys over TLS. The entrypoint copies the JVM
+  # trust store and adds the mkcert root CA that just docker-tls copies. The
+  # DNS resolver of Vert.x answers loopback for every *.localhost name, so the
+  # JVM resolver finds auth.<domain> through the Traefik alias instead.
+  gravitee-gateway:
+    <<: *gravitee-hardened
+    image: graviteeio/apim-gateway:4.14.17@sha256:45454728e38f9cd0c8845580153321f769448030a9eb3409b5bf429a6aedb2b5
+    container_name: srdp-gravitee-gateway
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        cp "$$JAVA_HOME/lib/security/cacerts" /tmp/truststore.p12 &&
+        keytool -importcert -noprompt -alias mkcert -file /etc/certs/mkcert-root-ca.pem
+        -keystore /tmp/truststore.p12 -storepass changeit &&
+        exec ./bin/gravitee
+    environment:
+      <<: *gravitee-jdbc
+      gravitee_ratelimit_type: jdbc
+      gravitee_ratelimit_jdbc_url: jdbc:postgresql://gravitee-db:5432/gravitee
+      gravitee_ratelimit_jdbc_username: gravitee
+      gravitee_ratelimit_jdbc_password: "${GRAVITEE_DB_PASSWORD:?set it in deploy/docker/.env}"
+      gravitee_reporters_elasticsearch_enabled: "false"
+      # Prometheus scrapes the node API; it binds on loopback by default.
+      gravitee_services_core_http_host: 0.0.0.0
+      gravitee_services_core_http_authentication_users_admin: "${GRAVITEE_NODE_PASSWORD:?set it in deploy/docker/.env}"
+      gravitee_services_metrics_enabled: "true"
+      gravitee_services_metrics_prometheus_enabled: "true"
+      gravitee_services_metrics_labels_0: http_method
+      gravitee_services_metrics_labels_1: http_code
+      gravitee_services_metrics_labels_2: http_path
+      JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/tmp/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Dvertx.disableDnsResolver=true"
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
+    networks:
+      - app
+      - gravitee
+      - integration
+    depends_on:
+      gravitee-db:
+        condition: service_healthy
+
+  gravitee-portal:
+    <<: *gravitee-hardened
+    image: graviteeio/apim-portal-ui:4.14.17@sha256:6b4e0ed42f07f6d9e68c18c5257b4b234303204f3c2ba4725c8f1f05d914c72b
+    container_name: srdp-gravitee-portal
+    environment:
+      PORTAL_API_URL: "https://portal.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}/portal/environments/DEFAULT"
+    networks:
+      - app
+
+  # Publishes the OEAPI with its JWT plan, its OpenAPI page and the subscription
+  # of hhs-demo-client, see scripts/gravitee_setup.py. A rerun updates them.
+  gravitee-setup:
+    image: dhi.io/python:3.13@sha256:43b01c42d91a2e2ae676f974778518661c2fa97cb2b85c3fc737f75545524eb9
+    container_name: srdp-gravitee-setup
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["python3", "/opt/gravitee-setup/gravitee_setup.py"]
+    environment:
+      GRAVITEE_ADMIN_PASSWORD: "${GRAVITEE_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      SRDP_DOMAIN: "${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}"
+    volumes:
+      - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro"
+    networks:
+      - app
+    depends_on:
+      gravitee-management-api:
+        condition: service_started
+      api:
+        condition: service_started
+
+  # Pad D extension of the Prometheus of the monitoring profile. It scrapes the
+  # gateway and uc3-camel, so it joins the gravitee and uc3-metrics networks.
+  # read_only is off because Compose copies a secret with the source environment
+  # into the container and refuses that on a read-only root. The secret lands
+  # outside /run/secrets, because Podman mounts its own directory there at
+  # start and hides the copied file.
+  prometheus:
+    read_only: false
+    secrets:
+      - source: gravitee-node-password
+        target: /etc/prometheus/gravitee-node-password
+    volumes:
+      - "../../config/prometheus/scrape.d/integration.yml:/etc/prometheus/scrape.d/integration.yml:ro"
+    networks:
+      - gravitee
+      - uc3-metrics
+    depends_on:
+      - gravitee-gateway
+
+  # The alias auth.<domain> lets uc3-camel fetch its token on the integration network.
+  traefik:
+    networks:
+      app:
+        aliases:
+          - "auth.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}"
+      integration:
+        aliases:
+          - "auth.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}"
+    volumes:
+      - "../../config/traefik/dynamic/gateway.yml:/etc/traefik/dynamic/gateway.yml:ro"
+
+  # Kafka Connect with the Debezium Postgres connector. The REST API listens on
+  # loopback in the container only; start.sh puts the connector config.
+  # docker-compose.hr-integration.yml adds the password of the source and the dependencies.
+  kafka-connect:
+    build:
+      context: kafka-connect
+    container_name: srdp-kafka-connect
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      KAFKA_CDC_CONNECT_PASSWORD: "${KAFKA_CDC_CONNECT_PASSWORD:?set it in deploy/docker/.env}"
+      KAFKA_HEAP_OPTS: -Xmx256m -Xms256m
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+      KAFKA_GC_LOG_OPTS: -Xlog:disable -Xlog:all=warning:stderr
+    healthcheck:
+      test: ["CMD", "bash", "/usr/local/lib/kafka-connect/health.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    restart: on-failure
+
+  # Creates the sender and untrusted keys and the trust store of camel, once.
+  # It runs as root to give the files to 65532 and restarts until it succeeds.
+  # DAC_OVERRIDE lets root write a fresh volume that camel mounted first, which
+  # rootless Podman may have given to 65532.
+  soap-keys-init:
+    image: dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2
+    container_name: srdp-soap-keys-init
+    entrypoint: ["bash", "/usr/local/bin/soap-keys-init.sh"]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      SOAP_SENDER_KEYSTORE_PASSWORD: "${SOAP_SENDER_KEYSTORE_PASSWORD:?set it in deploy/docker/.env}"
+      SOAP_TRUSTSTORE_PASSWORD: "${SOAP_TRUSTSTORE_PASSWORD:?set it in deploy/docker/.env}"
+    volumes:
+      - ./soap-keys-init.sh:/usr/local/bin/soap-keys-init.sh:ro
+      - soap-sender-keys:/out/keys
+      - soap-camel-trust:/out/trust
+    restart: on-failure
+
+  # The SOAP endpoint on port 8080 inside the db network. It has no depends_on.
+  # WSS4J loads the trust store at the first signed request, so until soap-keys-init
+  # is done a request gets a SOAP fault.
+  camel:
+    build:
+      context: ../../integration
+      dockerfile: camel/Dockerfile
+    container_name: srdp-camel
+    user: "65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      SOAP_TRUSTSTORE_PASSWORD: "${SOAP_TRUSTSTORE_PASSWORD:?set it in deploy/docker/.env}"
+      KAFKA_CAMEL_SOAP_PASSWORD: "${KAFKA_CAMEL_SOAP_PASSWORD:?set it in deploy/docker/.env}"
+    volumes:
+      - soap-camel-trust:/etc/soap/trust:ro
+    restart: unless-stopped
+
+  # The sender. Only `docker compose run` starts it, through the tools profile.
+  soap-stub:
+    build:
+      context: ../../integration
+      dockerfile: soap-stub/Dockerfile
+    container_name: srdp-soap-stub
+    profiles: ["tools"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      SOAP_SENDER_KEYSTORE_PASSWORD: "${SOAP_SENDER_KEYSTORE_PASSWORD:?set it in deploy/docker/.env}"
+    volumes:
+      - soap-sender-keys:/etc/soap/keys:ro
+
+  # UC3 (#98): Camel reaches Kafka and Postgres on the integration network, and the gateway too.
+  kafka:
+    networks:
+      - integration
+  postgres:
+    networks:
+      - integration
+  # Creates the database uc3 and its role, once. It reads its own integration-setup.toml,
+  # so it leaves the databases of the platform alone. It writes no file, so the
+  # read_only of srdp-setup stays. The check of the data directory is off without
+  # SETUP_DATA_DIR, and the ducklake volume is not mounted.
+  uc3-setup:
+    extends:
+      file: docker-compose.yml
+      service: srdp-setup
+    container_name: srdp-uc3-setup
+    environment: !override
+      SETUP_PG_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      SETUP_PASSWORDS__UC3: "${UC3_DB_PASSWORD:?set it in deploy/docker/.env}"
+    volumes: !override
+      - "./integration-setup.toml:/etc/srdp/srdp.toml:ro"
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
+  # Writes known_hosts for Camel and authorized_keys for the receiver from the two
+  # private keys, once. It has no network and runs read-only with a tmpfs /tmp.
+  uc3-sftp-keys:
+    build:
+      context: uc3-sftp-receiver
+    container_name: srdp-uc3-sftp-keys
+    entrypoint: ["/usr/local/bin/keys.sh"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    network_mode: none
+    environment:
+      UC3_SFTP_HOST_PRIVATE_KEY: "${UC3_SFTP_HOST_PRIVATE_KEY:?set it in deploy/docker/.env}"
+      UC3_SFTP_CLIENT_PRIVATE_KEY: "${UC3_SFTP_CLIENT_PRIVATE_KEY:?set it in deploy/docker/.env}"
+    volumes:
+      - uc3-client-keys:/out/client
+      - uc3-server-keys:/out/server
+    restart: on-failure
+
+  # The SFTP receiver on port 2222, only on the uc3 network. It has no depends_on and
+  # waits for the key files itself. It gets the host key and never the client key.
+  uc3-sftp-receiver:
+    build:
+      context: uc3-sftp-receiver
+    container_name: srdp-uc3-sftp-receiver
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - uc3
+    environment:
+      UC3_SFTP_HOST_PRIVATE_KEY: "${UC3_SFTP_HOST_PRIVATE_KEY:?set it in deploy/docker/.env}"
+    volumes:
+      - uc3-server-keys:/run/uc3-server-keys:ro
+      - uc3-sftp-data:/srv/sftp
+    restart: unless-stopped
+
+  # Reads the gold event, fetches the persons and delivers the CSV file. It has no
+  # depends_on on kafka or the receiver, so a failure of one does not stop the stack.
+  uc3-camel:
+    <<: *uc3-camel
+    container_name: srdp-uc3-camel
+    networks:
+      - integration
+      - uc3
+      - uc3-metrics
+    environment:
+      <<: *uc3-camel-env
+      CAMEL_MAIN_ROUTESINCLUDEPATTERN: "classpath:routes/common.camel.yaml,classpath:routes/deliver.camel.yaml,classpath:routes/gold-event.camel.yaml"
+    restart: unless-stopped
+    depends_on:
+      uc3-setup:
+        condition: service_completed_successfully
+      uc3-sftp-keys:
+        condition: service_completed_successfully
+
+  # Starts only on demand, through the uc3-replay profile.
+  uc3-replay:
+    <<: *uc3-camel
+    container_name: srdp-uc3-replay
+    environment:
+      <<: *uc3-camel-env
+      CAMEL_MAIN_ROUTESINCLUDEPATTERN: "classpath:routes/common.camel.yaml,classpath:routes/deliver.camel.yaml,classpath:routes/replay.camel.yaml"
+      CAMEL_MAIN_DURATIONMAXIDLESECONDS: "15"
+    profiles: [uc3-replay]
+    restart: "no"
+    depends_on:
+      uc3-setup:
+        condition: service_completed_successfully
+      uc3-sftp-keys:
+        condition: service_completed_successfully
+
+secrets:
+  gravitee-node-password:
+    environment: GRAVITEE_NODE_PASSWORD
+
+networks:
+  gravitee:
+    name: srdp-gravitee
+  integration:
+    name: srdp-integration
+  uc3:
+    name: srdp-uc3
+  uc3-metrics:
+    name: srdp-uc3-metrics
+
+volumes:
+  gravitee-db-data:
+    name: srdp-gravitee-db-data
+  soap-sender-keys:
+    name: srdp-soap-sender-keys
+  soap-camel-trust:
+    name: srdp-soap-camel-trust
+  uc3-client-keys:
+    name: srdp-uc3-client-keys
+  uc3-server-keys:
+    name: srdp-uc3-server-keys
+  uc3-sftp-data:
+    name: srdp-uc3-sftp-data

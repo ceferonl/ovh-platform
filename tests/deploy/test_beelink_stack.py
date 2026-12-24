@@ -160,9 +160,9 @@ def test_busy_message_names_holder(stack, tmp_path):
 
 def test_foreign_containers_outside_owner(stack, tmp_path):
     """Only containers outside the owner directory are reported."""
-    owner = tmp_path / "srdp-hhs-demo-stack"
-    rows = f"srdp-postgres\t{owner}/deploy/docker\nsrdp-dagster-code-hhs\t{tmp_path}/srdp-hhs-demo/deploy/docker\n\n"
-    assert stack.foreign_containers(rows, owner) == ["srdp-dagster-code-hhs"]
+    owner = tmp_path / "polder-stack"
+    rows = f"srdp-postgres\t{owner}/deploy/docker\nsrdp-dagster-code-hr\t{tmp_path}/polder/deploy/docker\n\n"
+    assert stack.foreign_containers(rows, owner) == ["srdp-dagster-code-hr"]
 
 
 SCRIPT = REPO_ROOT / "scripts" / "beelink_stack.py"
@@ -579,7 +579,7 @@ def test_held_lock_gives_75_in_bound(stack, repos, stack_env, run_in_process, st
 
 def test_run_refuses_without_lease(repos, stack_env):
     """Run without a lease is refused and calls no recipe."""
-    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hr-seed", "reset")
     assert done.returncode == 1
     assert fake_log(stack_env) == []
 
@@ -587,7 +587,7 @@ def test_run_refuses_without_lease(repos, stack_env):
 def test_run_refuses_without_successful_up(repos, stack_env):
     """Run after claim but before a good up is refused."""
     run_stack(repos["a"], stack_env, repos["owner"], "claim")
-    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hr-seed", "reset")
     assert done.returncode == 1
     assert fake_log(stack_env) == []
 
@@ -596,12 +596,12 @@ def test_run_refuses_foreign_container(repos, stack_env, tmp_path):
     """Run is refused while a container runs outside the owner."""
     up_ok(repos, stack_env)
     Path(stack_env["FAKE_DOCKER_PS"]).write_text(f"srdp-stray\t{tmp_path}/elsewhere\n")
-    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hr-seed", "reset")
     assert done.returncode == 1
     assert "srdp-stray" in done.stderr
 
 
-@pytest.mark.parametrize("recipe", ["hhs-up", "hhs-down", "hhs-zitadel", "docker-up"])
+@pytest.mark.parametrize("recipe", ["platform-up", "platform-down", "demo-accounts", "docker-up"])
 def test_run_refuses_recipe(repos, stack_env, recipe):
     """Run refuses recipes that start or stop the stack."""
     done = run_stack(repos["a"], stack_env, repos["owner"], "run", recipe)
@@ -613,16 +613,16 @@ def test_run_refuses_recipe(repos, stack_env, recipe):
 def test_run_calls_recipe_in_owner(repos, stack_env):
     """Run calls the recipe in the owner and names the stack commit."""
     up_ok(repos, stack_env)
-    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "run", "hr-seed", "reset")
     assert done.returncode == 0
-    assert fake_log(stack_env)[-1].endswith("hhs-seed reset")
+    assert fake_log(stack_env)[-1].endswith("hr-seed reset")
     assert head(repos["owner"], stack_env) in done.stderr
 
 
 def test_run_by_other_gets_75(repos, stack_env):
     """Another worktree cannot run on the stack of the holder."""
     up_ok(repos, stack_env)
-    done = run_stack(repos["b"], stack_env, repos["owner"], "run", "hhs-seed", "reset")
+    done = run_stack(repos["b"], stack_env, repos["owner"], "run", "hr-seed", "reset")
     assert done.returncode == 75
 
 
@@ -680,7 +680,7 @@ def just_env(**extra):
 def test_stack_owner_defaults_to_home(tmp_path):
     """Without SRDP_STACK_OWNER the owner is a clone under HOME."""
     result = run_just(just_env(HOME=str(tmp_path)), "--evaluate", "stack_owner")
-    assert result.stdout.strip() == f"{tmp_path}/repositories/srdp-hhs-demo-stack"
+    assert result.stdout.strip() == f"{tmp_path}/repositories/polder-stack"
 
 
 @needs_just
@@ -689,7 +689,7 @@ def test_stack_owner_defaults_to_home(tmp_path):
     [
         (["beelink-up"], "up --wait '0'"),
         (["beelink-up", "9"], "up --wait '9'"),
-        (["beelink-run", "hhs-seed", "reset"], "run 'hhs-seed' reset"),
+        (["beelink-run", "hr-seed", "reset"], "run 'hr-seed' reset"),
         (["beelink-oidc"], "oidc"),
         (["beelink-zitadel", "/secrets"], "zitadel /secrets"),
         (["beelink-down"], "down"),
@@ -706,19 +706,27 @@ def test_public_recipe_calls_the_script(args, sub, tmp_path):
 
 @needs_just
 def test_demo_ca_reaches_pytest_only():
-    """hhs-demo sets the local CA for pytest, so uv itself still trusts PyPI."""
-    command = run_just(just_env(), "--dry-run", "hhs-demo").stderr
+    """platform-demo sets the local CA for pytest, so uv itself still trusts PyPI."""
+    command = run_just(just_env(), "--dry-run", "platform-demo").stderr
     assert command.index("uv run ") < command.index(" env SSL_CERT_FILE=") < command.index(" pytest e2e/test_demo.py ")
     assert command.count("SSL_CERT_FILE=") == 1
 
 
 @needs_just
-@pytest.mark.parametrize("recipe", ["hhs-up", "hhs-down"])
-def test_hhs_recipes_depend_on_the_guard(recipe):
-    """The guard is the first dependency of hhs-up and hhs-down."""
+@pytest.mark.parametrize("recipe", ["platform-up", "platform-down"])
+def test_platform_recipes_depend_on_the_guard(recipe):
+    """The guard is the first dependency of platform-up and platform-down."""
     result = run_just(just_env(), "--dump", "--dump-format", "json")
     dependencies = json.loads(result.stdout)["recipes"][recipe]["dependencies"]
     assert dependencies[0]["recipe"] == "_refuse-stack-owner"
+
+
+@needs_just
+def test_allowed_recipes_exist_in_justfile(stack):
+    """Every recipe that beelink-run accepts is a recipe of the Justfile."""
+    result = run_just(just_env(), "--dump", "--dump-format", "json")
+    assert len(stack.ALLOWED_RECIPES) > 1
+    assert set(json.loads(result.stdout)["recipes"]) >= stack.ALLOWED_RECIPES
 
 
 @needs_just

@@ -4,7 +4,7 @@
 # binds to SRDP_BIND_ADDRESS (loopback by default) only. !override replaces the
 # port list of the base file and of docker-compose.override.yml, which also
 # drops the dashboard port 8080. just beelink-up loads this file last, after
-# the HHs override, because the HHs override copies dagster-code's tmpfs list.
+# the platform overlay, because the platform overlay copies dagster-code's tmpfs list.
 services:
   # docker-compose.override.yml runs Traefik and Zitadel as SRDP_UID, the owner
   # of the 0600 mkcert key. Under rootless Podman that uid maps to a sub-uid on
@@ -27,11 +27,11 @@ services:
       - "./certs/selfsigned.crt:/etc/certs/selfsigned.crt:ro,z"
       - "./certs/selfsigned.key:/etc/certs/selfsigned.key:ro,z"
       - "../../config/traefik/dynamic/local-tls.yml:/etc/traefik/dynamic/local-tls.yml:ro,z"
-      - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro,z"
-      - "../../config/traefik/dynamic/hhs-oeapi.yml:/etc/traefik/dynamic/hhs-oeapi.yml:ro,z"
-      - "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro,z"
+      - "../../config/traefik/dynamic/login.yml:/etc/traefik/dynamic/login.yml:ro,z"
+      - "../../config/traefik/dynamic/oeapi.yml:/etc/traefik/dynamic/oeapi.yml:ro,z"
+      - "../../config/traefik/dynamic/gateway.yml:/etc/traefik/dynamic/gateway.yml:ro,z"
       - "../../config/traefik/dynamic/monitoring.yml:/etc/traefik/dynamic/monitoring.yml:ro,z"
-      - "../../config/traefik/dynamic/hhs-openmetadata.yml:/etc/traefik/dynamic/hhs-openmetadata.yml:ro,z"
+      - "../../config/traefik/dynamic/openmetadata.yml:/etc/traefik/dynamic/openmetadata.yml:ro,z"
 
   # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
   # writable for the nonroot user (65532) that the images run as.
@@ -69,7 +69,7 @@ services:
       - /app/config/dagster:mode=1777
       - /app/projects/cbs-example/dbt/target:mode=1777
       - /app/projects/cbs-example/dbt/logs:mode=1777
-  dagster-code-hhs:
+  dagster-code-hr:
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
@@ -110,7 +110,7 @@ services:
     user: "0:0"
     volumes:
       - "../zitadel-admin/admin.pat:/zitadel-admin/admin.pat:ro,z"
-  # Pad D, see docker-compose.pad-d.yml.
+  # Pad D, see docker-compose.integration.yml.
   gravitee-management-api:
     volumes:
       - "../../config/gravitee/management-api.yml:/opt/graviteeio-management-api/config/gravitee.yml:ro,z"
@@ -122,18 +122,18 @@ services:
       - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro,z"
   kafka-init:
     volumes:
-      - "./hhs-kafka-init.sh:/usr/local/bin/hhs-kafka-init.sh:ro,z"
+      - "./kafka-init.sh:/usr/local/bin/kafka-init.sh:ro,z"
   hr-source-cdc-init:
     volumes:
-      - "./hhs-cdc-source.sql:/etc/hhs/hhs-cdc-source.sql:ro,z"
-  # SOAP integration, see docker-compose.pad-d.yml.
+      - "./hr-cdc-source.sql:/etc/hr-source/hr-cdc-source.sql:ro,z"
+  # SOAP integration, see docker-compose.integration.yml.
   soap-keys-init:
     volumes:
       - "./soap-keys-init.sh:/usr/local/bin/soap-keys-init.sh:ro,z"
-  # UC3, see docker-compose.pad-d.yml.
+  # UC3, see docker-compose.integration.yml.
   uc3-setup:
     volumes:
-      - "./pad-d-setup.toml:/etc/srdp/srdp.toml:ro,z"
+      - "./integration-setup.toml:/etc/srdp/srdp.toml:ro,z"
   uc3-camel:
     volumes:
       - uc3-client-keys:/run/uc3-keys:ro
@@ -155,7 +155,7 @@ services:
       - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z"
       - "./certs/prometheus-zitadel.yml:/etc/prometheus/scrape.d/zitadel.yml:ro,z"
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
-      - "../../config/prometheus/scrape.d/pad-d.yml:/etc/prometheus/scrape.d/pad-d.yml:ro,z"
+      - "../../config/prometheus/scrape.d/integration.yml:/etc/prometheus/scrape.d/integration.yml:ro,z"
   loki:
     profiles: !reset []
     tmpfs: !override

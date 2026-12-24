@@ -51,9 +51,10 @@ OUTPUTS = {
 AZURE_LAYERS = [
     "values.yaml",
     "values-prod.example.yaml",
-    "values-hhs.yaml",
+    "values-platform.yaml",
+    "values-hr.yaml",
     "values-padc.yaml",
-    "values-azure-hhs.yaml",
+    "values-azure.yaml",
 ]
 CHART = "deploy/kubernetes/srdp-chart"
 BUDGET_TARGET = "-target=azurerm_consumption_budget_resource_group.test"
@@ -61,7 +62,7 @@ EXTERNALSECRETS_APPLY = "kubectl apply -f deploy/kubernetes/azure/externalsecret
 NODE_GROUP_MAX_CHECKS = 10
 AZURE_RECIPES = ("_azure-tofu", "azure-up", "azure-down", "azure-testset")
 AMBIENT_PREFIXES = ("ARM_", "TF_VAR_", "OVH_", "AZURE_")
-AMBIENT_NAMES = ("KUBECONFIG", "SSL_CERT_FILE", "SRDP_PROJECT_ID", "HHS_DEMO_CLIENTS_FILE")
+AMBIENT_NAMES = ("KUBECONFIG", "SSL_CERT_FILE", "SRDP_PROJECT_ID", "DEMO_CLIENTS_FILE")
 
 pytestmark = pytest.mark.skipif(JUST is None, reason="just is not installed")
 
@@ -128,7 +129,7 @@ def write_stubs(stub_dir: Path) -> None:
         '  *"get secret srdp-oauth2-proxy"*) if [ -z "$STUB_OAUTH2_EXISTS" ]; then echo NotFound >&2; exit 1; fi ;;\n'
         "  *\"create namespace\"*) printf 'apiVersion: v1\\nkind: Namespace\\nmetadata:\\n  name: srdp\\n' ;;\n"
         '  *"apply -f -"*) echo "stdin: ---" >> "$STUB_LOG"; sed "s/^/stdin: /" >> "$STUB_LOG" ;;\n'
-        "  *\"get configmap srdp-hhs-oeapi\"*) printf 'project-example' ;;\n"
+        "  *\"get configmap srdp-oeapi\"*) printf 'project-example' ;;\n"
         "esac\n"
         "exit 0\n",
     )
@@ -139,7 +140,7 @@ def write_stubs(stub_dir: Path) -> None:
         "  *test_cloudrun.py*)\n"
         '    echo "testset SRDP_DOMAIN=$SRDP_DOMAIN SRDP_TESTSET_TARGET=$SRDP_TESTSET_TARGET" >> "$STUB_LOG"\n'
         '    echo "testset SRDP_PROJECT_ID=${SRDP_PROJECT_ID-unset} KUBECONFIG=${KUBECONFIG-unset}" >> "$STUB_LOG"\n'
-        '    echo "testset HHS_DEMO_CLIENTS_FILE=${HHS_DEMO_CLIENTS_FILE-unset}" >> "$STUB_LOG"\n'
+        '    echo "testset DEMO_CLIENTS_FILE=${DEMO_CLIENTS_FILE-unset}" >> "$STUB_LOG"\n'
         "    exit 0 ;;\n"
         "esac\n"
         f'HOME="$REAL_HOME" exec {REAL_UV} "$@"\n',
@@ -155,7 +156,7 @@ def stubs(tmp_path: Path) -> Stubs:
     stub_dir.mkdir()
     write_stubs(stub_dir)
     home = tmp_path / "home"
-    config = home / ".config" / "srdp-hhs"
+    config = home / ".config" / "platform"
     config.mkdir(parents=True)
     write_settings(config / "azure.secrets", SETTINGS)
     write_settings(config / "azure-dns.secrets", DNS_SETTINGS)
@@ -186,7 +187,7 @@ def stubs(tmp_path: Path) -> Stubs:
 
 def config_dir(stubs: Stubs) -> Path:
     """Return the folder of the Azure settings, state and kubeconfig."""
-    return stubs.home / ".config" / "srdp-hhs"
+    return stubs.home / ".config" / "platform"
 
 
 def kubeconfig_path(stubs: Stubs) -> Path:
@@ -246,7 +247,7 @@ def test_azure_up_applies_budget_first(stubs: Stubs) -> None:
 
 
 def test_azure_tofu_keeps_state_in_config(stubs: Stubs) -> None:
-    """Tofu init uses the state file in ~/.config/srdp-hhs and never asks for input."""
+    """Tofu init uses the state file in ~/.config/platform and never asks for input."""
     inits = [line for line in run_ok(stubs, "azure-up") if line.startswith("tofu ") and " init " in line]
     assert inits
     state = config_dir(stubs) / "azure-lakehouse.tfstate"
@@ -400,15 +401,16 @@ def test_azure_up_closes_old_kubeconfig(stubs: Stubs) -> None:
     assert stat.S_IMODE(kubeconfig.stat().st_mode) == 0o600
 
 
-def test_azure_up_ends_with_oidc_and_hhs(stubs: Stubs) -> None:
-    """After the chart, oidc-kind and prod-hhs run against the Azure kubeconfig."""
+def test_azure_up_ends_with_oidc_and_demo_accounts(stubs: Stubs) -> None:
+    """After the chart, oidc-kind and prod-demo-accounts run against the Azure kubeconfig."""
     lines = run_ok(stubs, "azure-up")
     kubeconfig = kubeconfig_path(stubs)
     oidc = first_index(lines, f"local_secrets.py oidc-kind srdp {DOMAIN} KUBECONFIG={kubeconfig}")
-    hhs = first_index(
-        lines, f"local_secrets.py hhs-kind srdp {DOMAIN} {config_dir(stubs) / 'azure'} KUBECONFIG={kubeconfig}"
+    accounts = first_index(
+        lines,
+        f"local_secrets.py demo-accounts-kind srdp {DOMAIN} {config_dir(stubs) / 'azure'} KUBECONFIG={kubeconfig}",
     )
-    assert first_index(lines, "helm upgrade --install srdp") < oidc < hhs
+    assert first_index(lines, "helm upgrade --install srdp") < oidc < accounts
 
 
 def test_azure_up_waits_for_trusted_zitadel(stubs: Stubs) -> None:
@@ -517,13 +519,13 @@ def test_azure_down_leftover_test_uses_ids(stubs: Stubs) -> None:
 
 
 def test_azure_testset_passes_cluster_env(stubs: Stubs) -> None:
-    """azure-testset runs hhs-testset on kubernetes with the Azure kubeconfig, project ID and clients file."""
+    """azure-testset runs testset on kubernetes with the Azure kubeconfig, project ID and clients file."""
     kubeconfig_path(stubs).write_text(OUTPUTS["kubeconfig"])
     lines = run_ok(stubs, "azure-testset")
     assert f"testset SRDP_DOMAIN={DOMAIN} SRDP_TESTSET_TARGET=kubernetes" in lines
     assert f"testset SRDP_PROJECT_ID=project-example KUBECONFIG={kubeconfig_path(stubs)}" in lines
     clients = config_dir(stubs) / "azure" / "zitadel-service-accounts-kind.secrets"
-    assert f"testset HHS_DEMO_CLIENTS_FILE={clients}" in lines
+    assert f"testset DEMO_CLIENTS_FILE={clients}" in lines
 
 
 def show_recipe(recipe: str) -> str:

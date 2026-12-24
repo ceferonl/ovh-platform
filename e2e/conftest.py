@@ -11,7 +11,7 @@ from oeapi import DemoSettings, OeapiClient, demo_http_client, fetch_token, load
 from stack import Chain, Clock, RunLimits, Runner, docker_graphql, stopped_schedule
 from targets import TargetSettings, target_runner
 
-ENTRA_NOTE = "NOT TESTED: Entra login. It is a manual test, see https://github.com/ceferonl/srdp-hhs-demo/issues/28"
+ENTRA_NOTE = "NOT TESTED: Entra login. It is a manual test, see https://github.com/ceferonl/polder/issues/28"
 
 
 class SystemClock:
@@ -46,7 +46,7 @@ def clock() -> Clock:
 
 @pytest.fixture(scope="session")
 def chain(runner: Runner, clock: Clock) -> Chain:
-    """Control of the HHs chain job through the Dagster GraphQL API."""
+    """Control of the HR chain job through the Dagster GraphQL API."""
     return Chain(docker_graphql(runner), RunLimits(), clock)
 
 

@@ -66,7 +66,7 @@ cmd_chain() {
 	k apply -f spikes/stackable/manifests/kafka.yaml
 	env | grep '^STACKABLE_SPIKE_PG_PASSWORD=' | k create secret generic spike-source --from-env-file=/dev/stdin
 	k create configmap spike-source-sql --from-file=source.sql=spikes/schema-registry/sql/source.sql
-	k create configmap connect-scripts --from-file=deploy/docker/hhs-kafka-connect/rest.sh --from-file=spikes/stackable/connect/connect.sh
+	k create configmap connect-scripts --from-file=deploy/docker/kafka-connect/rest.sh --from-file=spikes/stackable/connect/connect.sh
 	k apply -f spikes/stackable/manifests/source.yaml
 	k wait --for=condition=Available --timeout=10m kafkacluster/spike-kafka
 	k rollout status deployment/hr-source --timeout=5m

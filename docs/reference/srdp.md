@@ -38,10 +38,10 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
 - **Compose en workspace.**
   De compose en de Dagster-workspace staan vast op `cbs-example` (`config/dagster/workspace.yaml`, spec:20).
   De demo laat die bestanden ongewijzigd.
-  De demo voegt de override `docker-compose.hhs.yml` en `workspace.hhs.yaml` toe (spec:60-62).
+  De demo voegt de overlays `docker-compose.platform.yml` en `docker-compose.hr.yml` en de workspace `workspace.platform.yaml` toe (spec:60-62).
 - **Traefik-router voor OEAPI.**
   De API-router van SRDP gebruikt `zitadel-errors` (`config/traefik/dynamic/srdp.yml:58-63`).
-  De demo heeft een eigen router `hhs-oeapi.yml` zonder die middleware (B10, spec:28 en spec:64).
+  De demo heeft een eigen router `oeapi.yml` zonder die middleware (B10, spec:28 en spec:64).
   De uitleg staat in `oeapi-mapping.md`.
 - **IO-manager.**
   De IO-manager leidt de tabel af uit de asset key (`src/srdp/io/ducklake.py:489-510`).
@@ -57,58 +57,58 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
 - **Lineage.**
   De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
-  De code location `hhs-hr` heeft de sensor `hhs_hr_openlineage_sensor` (`projects/hhs-hr/src/etl/lineage.py`).
-  De sensor reageert op elke geslaagde run van de code location `hhs-hr`.
+  De code location `hr` heeft de sensor `hr_openlineage_sensor` (`projects/hr/src/etl/lineage.py`).
+  De sensor reageert op elke geslaagde run van de code location `hr`.
   De sensor leest de Marquez-URL uit `MARQUEZ_URL`.
   De assets `silver.hr_person`, `silver.hr_person_rejected`, `quarantine.hr_person`, `quarantine.hr_organisation`, `quarantine.hr_employment` en `gold.hr_organisation` hebben kolomlineage.
   Marquez bewaart kolomlineage alleen als de invoerdataset kolommen heeft, dus bronze meldt zijn kolomschema.
-  `just hhs-check-lineage` meldt elke asset die niet als job en dataset in Marquez staat.
+  `just check-lineage` meldt elke asset die niet als job en dataset in Marquez staat.
 - **Orchestration.**
-  De code location `hhs-hr` heeft de job `hhs_hr_chain_job`, de schedule `hhs_hr_chain_schedule` en de sensor `hhs_hr_run_success_sensor` (`projects/hhs-hr/src/etl/orchestration.py`).
+  De code location `hr` heeft de job `hr_chain_job`, de schedule `hr_chain_schedule` en de sensor `hr_run_success_sensor` (`projects/hr/src/etl/orchestration.py`).
   De schedule draait elke tien minuten en staat standaard aan.
   De schedule slaat een tick over zolang een ketenrun loopt.
-  `just hhs-check-orchestration` bewijst de run en de tick via de daemon.
+  `just check-orchestration` bewijst de run en de tick via de daemon.
 
 ## OpenMetadata (opt-in)
 
 OpenMetadata is een opt-in catalogus naast Marquez.
-Het Compose-profiel `openmetadata` in `docker-compose.hhs.yml` start vier diensten: `openmetadata-db`, `openmetadata-search`, `openmetadata-migrate` en `openmetadata`.
+Het Compose-profiel `openmetadata` in `docker-compose.platform.yml` start vier diensten: `openmetadata-db`, `openmetadata-search`, `openmetadata-migrate` en `openmetadata`.
 Geen dienst publiceert een hostpoort.
 De UI staat op `https://openmetadata.<domein>`, achter de SRDP-login.
-Traefik leest de routes uit `config/traefik/dynamic/hhs-openmetadata.yml`.
+Traefik leest de routes uit `config/traefik/dynamic/openmetadata.yml`.
 Je logt twee keer in, eerst bij Zitadel en daarna bij OpenMetadata met het admin-account.
-Het e-mailadres en het wachtwoord van dat account staan in `~/.config/srdp-hhs/openmetadata.secrets`.
-De sensor `hhs_hr_openmetadata_sensor` stuurt de lineage naar OpenMetadata als `OPENMETADATA_ENABLED` op `true` staat.
+Het e-mailadres en het wachtwoord van dat account staan in `~/.config/platform/openmetadata.secrets`.
+De sensor `hr_openmetadata_sensor` stuurt de lineage naar OpenMetadata als `OPENMETADATA_ENABLED` op `true` staat.
 Het image ondertekent zijn tokens met een publiek bekende sleutel, wat de demo alleen accepteert omdat de route achter de SRDP-login zit en de data synthetisch is.
 
 ### Aanzetten
 
-Begin met een draaiende HHs-stack.
+Begin met een draaiende platformstack.
 Zorg dat Docker minstens 3 GB vrij geheugen heeft naast die stack.
 
-1. Zet het profiel en de secrets in `deploy/docker/.env` met `just hhs-openmetadata-env`.
+1. Zet het profiel en de secrets in `deploy/docker/.env` met `just openmetadata-env`.
    Het recept laat `OPENMETADATA_ENABLED` op `false` staan.
 2. Registreer de callback van `openmetadata.<domein>` in Zitadel met `just docker-oidc`.
    Doe dit één keer.
-   Het recept leest de host uit `hhs-openmetadata.yml` en maakt oauth2-proxy zonder de HHs-override opnieuw aan.
-3. Start de stack opnieuw met `just hhs-up -d`.
-   oauth2-proxy krijgt daarmee de HHs-override terug.
+   Het recept leest de host uit `openmetadata.yml` en maakt oauth2-proxy zonder de platform-overlay opnieuw aan.
+3. Start de stack opnieuw met `just platform-up -d`.
+   oauth2-proxy krijgt daarmee de platform-overlay terug.
    Wacht tot de keten minstens één keer gedraaid heeft, zodat de tabellen bestaan.
-4. Vervang het admin-wachtwoord en vul de catalogus met `just hhs-openmetadata-setup`.
-5. Zet de sensor aan met `just hhs-openmetadata-env sensor=on`.
-6. Start de stack opnieuw met `just hhs-up -d`, zodat `dagster-code-hhs` de sensor laadt.
-7. Controleer de catalogus en de lineage met `just hhs-check-openmetadata`.
+4. Vervang het admin-wachtwoord en vul de catalogus met `just openmetadata-setup`.
+5. Zet de sensor aan met `just openmetadata-env sensor=on`.
+6. Start de stack opnieuw met `just platform-up -d`, zodat `dagster-code-hr` de sensor laadt.
+7. Controleer de catalogus en de lineage met `just check-openmetadata`.
 
-`just hhs-openmetadata-stop` en `just hhs-openmetadata-start` stoppen en starten alleen de dienst `openmetadata`.
+`just openmetadata-stop` en `just openmetadata-start` stoppen en starten alleen de dienst `openmetadata`.
 Daarmee controleer je dat de keten ook zonder OpenMetadata slaagt.
 
 ### Uitzetten
 
-1. Haal het profiel en de sensor uit `.env` met `just hhs-openmetadata-env off`.
-2. Stop en verwijder de vier OpenMetadata-containers met `just hhs-openmetadata-remove`.
+1. Haal het profiel en de sensor uit `.env` met `just openmetadata-env off`.
+2. Stop en verwijder de vier OpenMetadata-containers met `just openmetadata-remove`.
    Het recept zet het profiel zelf aan, want Compose slaat een inactief profiel over.
    De volumes met de catalogus blijven staan.
-3. Start de stack opnieuw met `just hhs-up -d`, zodat `dagster-code-hhs` de sensor niet meer laadt.
+3. Start de stack opnieuw met `just platform-up -d`, zodat `dagster-code-hr` de sensor niet meer laadt.
 
 ## Bekende valkuilen
 
@@ -122,7 +122,7 @@ In de compose delen Zitadel, Dagster, Marquez en de catalogus één Postgres met
 Voer `SET pg_pool_max_connections = 64` uit vóór de `ATTACH`.
 De pool-fix staat in `src/srdp/io/ducklake.py` (spec:76).
 De demo legt hem vast in `DEMO-CHANGES.md` als SRDP-wijziging (spec:125).
-De compose-override zet `max_connections = 200` (`deploy/docker/docker-compose.hhs.yml`, spec:125).
+De compose-override zet `max_connections = 200` (`deploy/docker/docker-compose.platform.yml`, spec:125).
 
 ### Wachtwoord in de ATTACH-string
 
@@ -137,7 +137,7 @@ Die voorwaarde is niet uitgekomen.
 Op 22 december 2026 is SRDP-PR 208 nog open en niet gemerged, en P11 is diezelfde dag gemerged.
 Commit `8f928a0` staat alleen op de upstream-branch `fix/ducklake-catalog-secret` en is niet toegepast in deze kopie.
 Een proef-cherry-pick op P11 botst alleen tekstueel met de constante van de pool-fix, en een 3-way-apply lost dat op.
-Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/projects/hhs_hr` groen.
+Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/projects/hr` groen.
 Issue #34 houdt de status en de mogelijke feedback bij.
 
 ### LazyFrame-crash

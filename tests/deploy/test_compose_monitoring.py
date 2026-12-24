@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import yaml
 from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, DOCKER, MONITORING_TEST_ENV, render_project
-from tests.deploy.test_compose_hhs_login import DOMAIN, REPO_ROOT, routing
+from tests.deploy.test_compose_login import DOMAIN, REPO_ROOT, routing
 
 from srdp.setup.local_secrets import TRAEFIK_ROUTES, compose_gated_hosts
 

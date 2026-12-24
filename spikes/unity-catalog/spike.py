@@ -49,10 +49,10 @@ PERSON_SCHEMA = pa.schema(
     [("person_id", pa.int64()), ("org", pa.string()), ("name", pa.string()), ("scale", pa.int32())]
 )
 SEED = [
-    {"person_id": 1, "org": "HHS-ICT", "name": "Ada", "scale": 10},
-    {"person_id": 2, "org": "HHS-ICT", "name": "Bas", "scale": 11},
-    {"person_id": 3, "org": "HHS-FIN", "name": "Cor", "scale": 9},
-    {"person_id": 4, "org": "HHS-HRM", "name": "Dee", "scale": 12},
+    {"person_id": 1, "org": "ORG-ICT", "name": "Ada", "scale": 10},
+    {"person_id": 2, "org": "ORG-ICT", "name": "Bas", "scale": 11},
+    {"person_id": 3, "org": "ORG-FIN", "name": "Cor", "scale": 9},
+    {"person_id": 4, "org": "ORG-HRM", "name": "Dee", "scale": 12},
 ]
 UC_COLUMNS = [
     ("person_id", "long", "LONG", "bigint"),
@@ -60,8 +60,8 @@ UC_COLUMNS = [
     ("name", "string", "STRING", "string"),
     ("scale", "integer", "INT", "int"),
 ]
-SEED_SQL = "(1, 'HHS-ICT', 'Ada', 10), (2, 'HHS-ICT', 'Bas', 11), (3, 'HHS-FIN', 'Cor', 9), (4, 'HHS-HRM', 'Dee', 12)"
-MERGE_SQL = "(3, 'HHS-FIN', 'Cor', 10), (5, 'HHS-HRM', 'Eef', 8)"
+SEED_SQL = "(1, 'ORG-ICT', 'Ada', 10), (2, 'ORG-ICT', 'Bas', 11), (3, 'ORG-FIN', 'Cor', 9), (4, 'ORG-HRM', 'Dee', 12)"
+MERGE_SQL = "(3, 'ORG-FIN', 'Cor', 10), (5, 'ORG-HRM', 'Eef', 8)"
 # Seed, then the merge (person 3 to scale 10, person 5 added), then the delete of person 2.
 ICEBERG_END = (4, 40)
 
@@ -436,7 +436,7 @@ def run_duckdb_delta(base_url: str, token: str, target: Target, lake: Lake, reco
                 duckdb_own_secret(con, target, scope)
             before = count_and_sum(con, f"uc.{SCHEMA}.person")
             record(question, f"DuckDB lezen ({mode})", "werkt", f"count, sum = {before}")
-            con.execute(f"INSERT INTO uc.{SCHEMA}.person VALUES (6, 'HHS-FIN', 'Fee', 7)")  # noqa: S608 - fixed spike names
+            con.execute(f"INSERT INTO uc.{SCHEMA}.person VALUES (6, 'ORG-FIN', 'Fee', 7)")  # noqa: S608 - fixed spike names
             after = count_and_sum(con, f"uc.{SCHEMA}.person")
             record(question, f"DuckDB INSERT ({mode})", "werkt", f"count, sum = {after}")
         except duckdb.Error as err:
@@ -479,7 +479,7 @@ def run_deltalake_uc(base_url: str, token: str, target: Target, lake: Lake, reco
         )
         write_deltalake(
             table,
-            pa.Table.from_pylist([{"person_id": 7, "org": "HHS-ICT", "name": "Gus", "scale": 6}], schema=PERSON_SCHEMA),
+            pa.Table.from_pylist([{"person_id": 7, "org": "ORG-ICT", "name": "Gus", "scale": 6}], schema=PERSON_SCHEMA),
             mode="append",
         )
         table = DeltaTable(uri, storage_options=options)
@@ -490,7 +490,7 @@ def run_deltalake_uc(base_url: str, token: str, target: Target, lake: Lake, reco
             f"count, sum = {arrow_count_and_sum(table.to_pyarrow_table())}",
         )
         source = pa.Table.from_pylist(
-            [{"person_id": 3, "org": "HHS-FIN", "name": "Cor", "scale": 10}], schema=PERSON_SCHEMA
+            [{"person_id": 3, "org": "ORG-FIN", "name": "Cor", "scale": 10}], schema=PERSON_SCHEMA
         )
         (
             table.merge(source, predicate="t.person_id = s.person_id", source_alias="s", target_alias="t")
@@ -838,7 +838,7 @@ def check_access(base_url: str, tokens: dict[str, str], target: Target, lake: La
                 sql = f"SELECT count(*) FROM uc.{SCHEMA}.{table}"  # noqa: S608 - fixed spike names
                 result = try_duckdb((base_url, token), target, lake, sql, read_only=read_only)
                 record(question, f"{who}: DuckDB SELECT {table} (READ_ONLY {read_only})", "info", result)
-        insert = f"INSERT INTO uc.{SCHEMA}.t_open VALUES (9, 'HHS-ICT', 'Ivo', 5)"  # noqa: S608 - fixed spike names
+        insert = f"INSERT INTO uc.{SCHEMA}.t_open VALUES (9, 'ORG-ICT', 'Ivo', 5)"  # noqa: S608 - fixed spike names
         result = try_duckdb((base_url, token), target, lake, insert)
         record(question, f"{who}: DuckDB INSERT t_open", "info", result)
 

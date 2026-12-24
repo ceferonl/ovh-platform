@@ -3,7 +3,7 @@
 # A runner for spike.py, without a local S3 store.
 # A separate Compose project: it shares no network, volume or name with the SRDP stack.
 # Start it through `just spike-ducklake-run <part>`, which passes
-# ~/.config/srdp-hhs/ducklake-s3-spike.secrets.
+# ~/.config/platform/ducklake-s3-spike.secrets.
 name: srdp-ducklake-s3-spike
 
 x-hardened: &hardened
