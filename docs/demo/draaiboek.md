@@ -589,7 +589,7 @@ Wat de demo niet dekt, per usecase:
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
   De portal is alleen-lezen en de setup maakt het abonnement (zie [de API-gateway](api-gateway.md)).
   Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.
-- **Usecase 3:** Een schema registry (#166) ontbreekt.
+- **Usecase 3:** Een schema registry ontbreekt (spike #166 adviseert hem alleen voor productie).
   De SOAP-koppeling draait, en de demo toont haar niet.
   De panels van UC3 tellen een replay niet mee.
 - **Alle usecases:** De demo heeft geen hoge beschikbaarheid, back-up en herstel, en geen scheiding tussen dev, stage en prod.

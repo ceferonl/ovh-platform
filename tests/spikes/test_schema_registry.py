@@ -20,6 +20,7 @@ SPIKE = REPO_ROOT / "spikes" / "schema-registry"
 COMPOSE = SPIKE / "compose.yml"
 SPIKE_DOCKERFILE = SPIKE / "connect" / "Dockerfile"
 JUSTFILE = REPO_ROOT / "Justfile"
+CHOICES = REPO_ROOT / "docs" / "reference" / "keuzes-nu-en-later.md"
 RUNNER = SPIKE / "runner"
 FIXTURES = SPIKE / "fixtures"
 DEMO_CONNECT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-connect" / "Dockerfile"
@@ -295,3 +296,14 @@ def test_note_names_versions() -> None:
     assert "Apicurio Registry 3." in text
     assert "3.8.0.Final" in text
     assert "4.4.0" in text
+
+
+def test_schema_row_links_the_note() -> None:
+    """The Berichtschema's row of the Integratie table links the note and is no longer untested."""
+    row = next(
+        line
+        for line in CHOICES.read_text().splitlines()
+        if line.startswith("| Berichtschema's | JSON met het schema in elk bericht")
+    )
+    assert note().name in row
+    assert "Niet getest" not in row
