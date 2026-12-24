@@ -1,13 +1,19 @@
 """Check the recovery test (#383) offline, without credentials."""
 
+import base64
 import importlib
 import os
 import re
+import shlex
+import subprocess
 import sys
+import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
+from pydantic import SecretStr
 from tests.deploy.test_kafka_profile_spike import run_tofu
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +24,9 @@ sys.path.insert(0, str(REPO_ROOT / "spikes" / "restore-test"))
 rt_state = importlib.import_module("rt_state")
 rt_stand = importlib.import_module("rt_stand")
 rt_dump = importlib.import_module("rt_dump")
+rt_shell = importlib.import_module("rt_shell")
+rt_secrets = importlib.import_module("rt_secrets")
+rt_values = importlib.import_module("rt_values")
 
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
@@ -414,3 +423,369 @@ def test_table_stand_refuses_bad_value(rows: int, checksum: str) -> None:
     """A negative row count or an empty checksum fails validation."""
     with pytest.raises(ValueError, match="validation error"):
         rt_stand.TableStand(rows=rows, checksum=checksum)
+
+
+HIDDEN = "s3cr3t-value"
+ENCODED = base64.b64encode(HIDDEN.encode()).decode()
+ECHO = "import os, sys; v = os.environ['V']; print(v); print(v, file=sys.stderr); sys.exit(int(os.environ['RC']))"
+
+
+def echo_call(value: str, rc: int = 0) -> "rt_shell.Call":
+    """Return a call that writes a value to stdout and stderr and exits with rc."""
+    return rt_shell.Call(argv=(sys.executable, "-c", ECHO), env={"V": value, "RC": str(rc)})
+
+
+@pytest.mark.parametrize("value", [HIDDEN, ENCODED], ids=["plain", "base64"])
+def test_shell_masks_secret(tmp_path: Path, value: str) -> None:
+    """A failed command shows and logs a hidden value only as stars."""
+    log = tmp_path / "run.log"
+    shell = rt_shell.Shell(log)
+    shell.hide(HIDDEN)
+    with pytest.raises(rt_shell.ShellError) as error:
+        shell.run(echo_call(value, rc=3))
+    for text in (str(error.value), log.read_text(encoding="utf-8")):
+        assert "***" in text
+        assert value not in text
+    assert "3" in str(error.value)
+
+
+def test_shell_log_is_private(tmp_path: Path) -> None:
+    """The log file has mode 600, also when it existed with mode 644."""
+    log = tmp_path / "run.log"
+    log.touch()
+    log.chmod(0o644)
+    rt_shell.Shell(log).run(echo_call("x"))
+    assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_shell_returns_raw_output(tmp_path: Path) -> None:
+    """The caller gets the output unmasked, and the log gets it masked."""
+    shell = rt_shell.Shell(tmp_path / "run.log")
+    shell.hide(HIDDEN)
+    assert shell.run(echo_call(HIDDEN)) == f"{HIDDEN}\n"
+    assert shell.run_split(echo_call(HIDDEN)) == (f"{HIDDEN}\n", f"{HIDDEN}\n")
+    assert HIDDEN not in (tmp_path / "run.log").read_text(encoding="utf-8")
+    with pytest.raises(rt_shell.ShellError):
+        shell.run_split(echo_call("x", rc=1))
+
+
+def test_shell_masks_argv(tmp_path: Path) -> None:
+    """A hidden value in argv is masked in the log and in the error."""
+    shell = rt_shell.Shell(tmp_path / "run.log")
+    shell.hide(HIDDEN)
+    with pytest.raises(rt_shell.ShellError) as error:
+        shell.run(rt_shell.Call(argv=(sys.executable, "-c", "raise SystemExit(1)", HIDDEN)))
+    assert HIDDEN not in str(error.value) + (tmp_path / "run.log").read_text(encoding="utf-8")
+
+
+def test_shell_masks_quoted_argv(tmp_path: Path) -> None:
+    """A hidden value with a quote in argv is masked before shell quoting."""
+    shell = rt_shell.Shell(tmp_path / "run.log")
+    shell.hide("pa'ss-word")
+    with pytest.raises(rt_shell.ShellError) as error:
+        shell.run(rt_shell.Call(argv=(sys.executable, "-c", "raise SystemExit(1)", "pa'ss-word")))
+    assert "ss-word" not in str(error.value) + (tmp_path / "run.log").read_text(encoding="utf-8")
+
+
+def test_timeout_is_masked(tmp_path: Path) -> None:
+    """A timeout raises ShellError that holds no hidden value and no cause."""
+    shell = rt_shell.Shell(tmp_path / "run.log")
+    shell.hide(HIDDEN)
+    code = "import os, time; print(os.environ['V'], flush=True); time.sleep(30)"
+    call = rt_shell.Call(argv=(sys.executable, "-c", code, HIDDEN), env={"V": HIDDEN}, timeout=1)
+    with pytest.raises(rt_shell.ShellError, match="timed out") as error:
+        shell.run(call)
+    assert error.value.__context__ is None
+    log = (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert "***" in log
+    assert HIDDEN not in str(error.value) + log
+
+
+def test_missing_program_raises(tmp_path: Path) -> None:
+    """A program that cannot start raises ShellError."""
+    with pytest.raises(rt_shell.ShellError, match="no-such-program"):
+        rt_shell.Shell(tmp_path / "run.log").run(rt_shell.Call(argv=("no-such-program",)))
+
+
+def test_shell_passes_stdin(tmp_path: Path) -> None:
+    """The bytes of stdin reach the command and do not reach the log."""
+    code = "import sys; print(len(sys.stdin.buffer.read()))"
+    call = rt_shell.Call(argv=(sys.executable, "-c", code), stdin=HIDDEN.encode())
+    assert rt_shell.Shell(tmp_path / "run.log").run(call) == f"{len(HIDDEN)}\n"
+    assert HIDDEN not in (tmp_path / "run.log").read_text(encoding="utf-8")
+
+
+def test_ambient_keys_are_dropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OVH_ and AWS_ variables of the parent are dropped, those of the call stay."""
+    monkeypatch.setenv("OVH_CLIENT_ID", "ambient")
+    monkeypatch.setenv("AWS_PROFILE", "ambient")
+    monkeypatch.setenv("KEPT", "kept")
+    code = "import os; print([os.environ.get(k) for k in ('OVH_CLIENT_ID', 'AWS_PROFILE', 'KEPT', 'AWS_REGION')])"
+    call = rt_shell.Call(argv=(sys.executable, "-c", code), env={"AWS_REGION": "gra"})
+    assert rt_shell.Shell(tmp_path / "run.log").run(call) == "[None, None, 'kept', 'gra']\n"
+
+
+def test_call_repr_hides_env_and_stdin() -> None:
+    call = rt_shell.Call(argv=("x",), env={"V": HIDDEN}, stdin=HIDDEN.encode())
+    assert HIDDEN not in repr(call)
+
+
+def test_mask_ignores_empty_values() -> None:
+    assert rt_shell.mask("abc", ["", "b"]) == "a***c"
+
+
+def test_mask_takes_longest_first() -> None:
+    assert rt_shell.mask("abcdef ab", ["ab", "abcdef"]) == "*** ***"
+
+
+SETTINGS_FILES = {
+    "ovhcloud.secrets": (
+        "# demo project\n"
+        'export TF_VAR_service_name="demo-project-1"\n'
+        "export AWS_ACCESS_KEY_ID=state-key-1\n"
+        "export AWS_SECRET_ACCESS_KEY='state#secret 1'\n"
+        'export OVH_CLIENT_ID="other-client-1"\n'
+    ),
+    "ovhcloud-admin.secrets": "OVH_CLIENT_ID=admin-id-1\nOVH_CLIENT_SECRET=admin-secret-1 # admin\n",
+    "ovhcloud-dev.secrets": (
+        "TF_VAR_service_name=dev-project-1\n"
+        "OVH_PLAN_CLIENT_ID=plan-id-1\n"
+        "OVH_PLAN_CLIENT_SECRET=plan-secret-1\n"
+        "TF_VAR_environments='{\n  \"not-read\": 1\n}'\n"
+    ),
+    "ovhcloud-padc-dns.secrets": "DNS_STAGE_CLIENT_ID=dns-id-1\nDNS_STAGE_CLIENT_SECRET=dns-secret-1\n",
+}
+VALUES_IN_FILES = (
+    "demo-project-1",
+    "state-key-1",
+    "state#secret 1",
+    "admin-id-1",
+    "admin-secret-1",
+    "dev-project-1",
+    "plan-id-1",
+    "plan-secret-1",
+    "dns-id-1",
+    "dns-secret-1",
+)
+
+
+def write_settings(directory: Path, **changes: str) -> Path:
+    """Write the synthetic settings files, with whole files replaced by name."""
+    for name, content in {**SETTINGS_FILES, **changes}.items():
+        (directory / name).write_text(content, encoding="utf-8")
+    return directory
+
+
+def test_settings_read_each_file(tmp_path: Path) -> None:
+    """Each field comes from its own file and key, without shell quotes."""
+    settings = rt_shell.load_settings(write_settings(tmp_path))
+    values = {name: value.get_secret_value() for name, value in settings if isinstance(value, SecretStr)}
+    assert values == {
+        "demo_project": "demo-project-1",
+        "dev_project": "dev-project-1",
+        "admin_id": "admin-id-1",
+        "admin_secret": "admin-secret-1",
+        "dev_plan_id": "plan-id-1",
+        "dev_plan_secret": "plan-secret-1",
+        "dns_id": "dns-id-1",
+        "dns_secret": "dns-secret-1",
+        "state_key_id": "state-key-1",
+        "state_secret": "state#secret 1",
+    }
+    assert settings.client_id is None
+    assert settings.client_secret is None
+
+
+def test_settings_read_restore_client(tmp_path: Path) -> None:
+    """The client of the test comes from its file once that file exists."""
+    client = "RESTORE_TEST_CLIENT_ID=rt-id-1\nRESTORE_TEST_CLIENT_SECRET=rt-secret-1\n"
+    settings = rt_shell.load_settings(write_settings(tmp_path, **{"ovhcloud-restore-test.secrets": client}))
+    assert settings.client_id.get_secret_value() == "rt-id-1"
+    assert settings.client_secret.get_secret_value() == "rt-secret-1"
+
+
+def test_settings_repr_hides_values(tmp_path: Path) -> None:
+    text = repr(rt_shell.load_settings(write_settings(tmp_path)))
+    assert not [value for value in VALUES_IN_FILES if value in text]
+
+
+def test_same_project_refused(tmp_path: Path) -> None:
+    """The demo project may not be the dev project, and the error hides it."""
+    same = SETTINGS_FILES["ovhcloud-dev.secrets"].replace("dev-project-1", "demo-project-1")
+    with pytest.raises(rt_shell.ShellError) as error:
+        rt_shell.load_settings(write_settings(tmp_path, **{"ovhcloud-dev.secrets": same}))
+    assert "demo-project-1" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "key"),
+    [
+        ("ovhcloud-admin.secrets", "OVH_CLIENT_ID=admin-id-1\n", "OVH_CLIENT_SECRET"),
+        ("ovhcloud-admin.secrets", "OVH_CLIENT_ID=admin-id-1\nOVH_CLIENT_SECRET=\n", "OVH_CLIENT_SECRET"),
+        ("ovhcloud-admin.secrets", "OVH_CLIENT_ID='admin-id-1\n", "OVH_CLIENT_ID"),
+        ("ovhcloud-restore-test.secrets", "RESTORE_TEST_CLIENT_ID=rt-id-1\n", "RESTORE_TEST_CLIENT_SECRET"),
+    ],
+    ids=["absent", "empty", "open-quote", "half-client"],
+)
+def test_bad_key_names_file_and_key(tmp_path: Path, name: str, content: str, key: str) -> None:
+    """A missing or unreadable key names the file and the key, without values."""
+    with pytest.raises(rt_shell.ShellError) as error:
+        rt_shell.load_settings(write_settings(tmp_path, **{name: content}))
+    assert name in str(error.value)
+    assert key in str(error.value)
+    assert "-id-1" not in str(error.value)
+
+
+def test_missing_file_is_named(tmp_path: Path) -> None:
+    with pytest.raises(rt_shell.ShellError, match=re.escape("ovhcloud.secrets")):
+        rt_shell.load_settings(tmp_path)
+
+
+SECRETS_TOML = (REPO_ROOT / "deploy" / "secrets.toml").read_text(encoding="utf-8")
+
+
+def saved_secrets() -> "list[rt_secrets.SavedSecret]":
+    """Return a complete set of saved Secrets with synthetic base64 data."""
+    keys = {
+        "srdp-zitadel": ("masterkey",),
+        "srdp-postgres": ("password", "replication-password"),
+        "srdp-oauth2-proxy": ("client-id",),
+        "iam-admin": ("key",),
+        "iam-admin-pat": ("pat",),
+        "login-client": ("pat",),
+    }
+    return [
+        rt_secrets.SavedSecret(name=name, type="Opaque", data=dict.fromkeys(names, ENCODED))
+        for name, names in keys.items()
+    ]
+
+
+def test_s3_secrets_are_not_saved() -> None:
+    names = rt_secrets.names_to_save(SECRETS_TOML)
+    assert {"srdp-zitadel", "srdp-postgres", "login-client", "iam-admin", "iam-admin-pat"} <= set(names)
+    assert not set(rt_secrets.S3_SECRETS) & set(names)
+    assert len(names) == len(set(names))
+
+
+def test_manifests_hold_every_secret() -> None:
+    """Each saved Secret becomes one Secret manifest with its type and data."""
+    documents = list(yaml.safe_load_all(rt_secrets.manifests(saved_secrets(), frozenset())))
+    assert [document["metadata"]["name"] for document in documents] == [item.name for item in saved_secrets()]
+    assert documents[0] == {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": "srdp-zitadel"},
+        "type": "Opaque",
+        "data": {"masterkey": ENCODED},
+    }
+
+
+def test_omit_leaves_out_zitadel_secrets() -> None:
+    text = rt_secrets.manifests(saved_secrets(), frozenset(rt_secrets.ZITADEL_SECRETS))
+    assert "srdp-zitadel" in text
+    assert "iam-admin-pat" not in text
+
+
+def test_complete_secret_set_passes() -> None:
+    rt_secrets.require_complete(saved_secrets())
+
+
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("srdp-zitadel", "masterkey"),
+        ("srdp-postgres", "replication-password"),
+        ("srdp-oauth2-proxy", "client-id"),
+        ("iam-admin", None),
+        ("iam-admin-pat", None),
+        ("login-client", None),
+    ],
+)
+def test_incomplete_secret_set_stops(name: str, key: str | None) -> None:
+    """A missing Secret or key stops and is named."""
+    saved = [item for item in saved_secrets() if item.name != name]
+    if key:
+        saved += [
+            item.model_copy(update={"data": {k: v for k, v in item.data.items() if k != key}})
+            for item in saved_secrets()
+            if item.name == name
+        ]
+    expected = f"{name}/{key}" if key else name
+    with pytest.raises(rt_secrets.SecretsError, match=re.escape(expected)):
+        rt_secrets.require_complete(saved)
+
+
+def test_saved_secret_repr_hides_data() -> None:
+    assert ENCODED not in repr(saved_secrets())
+
+
+CHART = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart"
+PARAMS = {
+    "domain": "rt-12241930.stage.example.test",
+    "version": "0.1.0-rc.7",
+    "bucket": "rt-bucket",
+    "s3_host": "s3.gra.example.test",
+    "s3_region": "gra",
+}
+
+
+def test_values_hold_no_placeholder() -> None:
+    """The rendered values hold the run settings and no example value."""
+    example = (CHART / "values-prod.example.yaml").read_text(encoding="utf-8")
+    text = rt_values.render_values(example, rt_values.ValuesParams(**PARAMS))
+    values = yaml.safe_load(text)
+    assert values["global"]["domain"] == PARAMS["domain"]
+    assert values["zitadel"]["zitadel"]["configmapConfig"]["ExternalDomain"] == f"auth.{PARAMS['domain']}"
+    s3 = values["ducklakeStorage"]["s3"]
+    assert (s3["bucket"], s3["endpoint"], s3["region"], s3["prefix"]) == (
+        "rt-bucket",
+        "s3.gra.example.test",
+        "gra",
+        "restore-test",
+    )
+    assert values["setup"]["image"]["tag"] == "0.1.0-rc.7"
+    assert values["zitadel-db"]["backup"]["enabled"] is True
+    assert "--certificatesresolvers.le.acme.tlschallenge=true" in values["traefik"]["additionalArguments"]
+    for unwanted in ("LOAD_BALANCER_IP", "john@doe.com", "acme.email"):
+        assert unwanted not in text
+
+
+def justfile_variable(name: str) -> list[str]:
+    """Return a Justfile variable, split like a shell does."""
+    command = ["just", "--justfile", str(REPO_ROOT / "Justfile"), "--evaluate", name]
+    done = subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
+    return shlex.split(done.stdout)
+
+
+def test_database_layer_starts_no_app(tmp_path: Path) -> None:
+    args = rt_values.layer_args("database", tmp_path)
+    for off in ("setup", "zitadel", "oauth2-proxy", "dagster", "api"):
+        assert f"{off}.enabled=false" in args
+    assert "zitadel-db.enabled=false" not in args
+    assert "-f" not in args
+
+
+@pytest.mark.parametrize(
+    ("layer", "variable"), [("traefik", "prod_traefik_only_args"), ("auth", "prod_auth_only_args")]
+)
+def test_layer_follows_justfile(tmp_path: Path, layer: str, variable: str) -> None:
+    """The traefik and auth layers set what the Justfile variables set."""
+    assert rt_values.layer_args(layer, tmp_path) == justfile_variable(variable)
+
+
+def test_database_layer_is_traefik_plus_db(tmp_path: Path) -> None:
+    traefik = justfile_variable("prod_traefik_only_args")
+    index = traefik.index("zitadel-db.enabled=false")
+    assert rt_values.layer_args("database", tmp_path) == traefik[: index - 1] + traefik[index + 1 :]
+
+
+def test_full_layer_loads_values_in_order(tmp_path: Path) -> None:
+    names = ("values-platform.yaml", "values-hr.yaml", "values-ovhcloud-hr.yaml")
+    expected = [arg for name in names for arg in ("-f", str(tmp_path / name))]
+    assert rt_values.layer_args("full", tmp_path) == expected
+
+
+def test_registry_args_follow_justfile() -> None:
+    srdp_toml = (REPO_ROOT / "srdp.toml").read_text(encoding="utf-8")
+    assert tomllib.loads(srdp_toml)["deploy"]["registry"]
+    assert rt_values.registry_args(srdp_toml) == justfile_variable("registry_args")
