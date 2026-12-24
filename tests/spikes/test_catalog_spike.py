@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
+# ruff: noqa: ARG002, D102, D107
 """Static checks of the data catalog spike (#168): the Compose file and the just recipes."""
 
 import importlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -387,3 +389,232 @@ def test_browser_login_error_hides_secrets() -> None:
 def test_redact_removes_token_key_forms(text: str, secret: str) -> None:
     """Prefixed keys, camelCase keys, key=value and JSON forms lose their value."""
     assert secret not in load("results").redact(text)
+
+
+PEOPLE_ENV = {
+    "CATALOG_SPIKE_STEWARD_USER": "steward",
+    "CATALOG_SPIKE_STEWARD_PASSWORD": "pw-steward",
+    "CATALOG_SPIKE_READER_USER": "reader",
+    "CATALOG_SPIKE_READER_PASSWORD": "pw-reader",
+    "CATALOG_SPIKE_ADMIN_USER": "catalog-admin",
+    "CATALOG_SPIKE_ADMIN_PASSWORD": "pw-admin",
+}
+
+
+class FakeProbe:
+    """Catalog probe that records its calls and answers from fixed values."""
+
+    export_api = "GET /fake/export"
+
+    def __init__(self, tmp_path: Path, markers: list[str] | None = None) -> None:
+        self.calls: list[str] = []
+        self.out = tmp_path
+        self.markers = markers or ["m1"]
+        self.denied_status = 403
+        self.failing_users: set[str] = set()
+        self.table = load("probe").CatalogTable(description="d", owners=["steward"], glossary_terms=["HR.Medewerker"])
+
+    def login(self, user: object) -> httpx.Client:
+        name = user.username  # ty: ignore[unresolved-attribute]
+        self.calls.append(f"login {name}")
+        return httpx.Client(headers={"x-user": name})
+
+    def whoami(self, session: httpx.Client) -> str:
+        name = session.headers["x-user"]
+        self.calls.append(f"whoami {name}")
+        if name in self.failing_users:
+            msg = "401"
+            raise RuntimeError(msg)
+        return name
+
+    def bootstrap_login(self) -> httpx.Client:
+        return httpx.Client()
+
+    def bootstrap(self, admin: httpx.Client) -> str:
+        return "token"
+
+    def assign_roles(self, admin: httpx.Client, users: dict[str, str]) -> bool:
+        self.calls.append(f"assign_roles {sorted(users.items())}")
+        return True
+
+    def ingestion_marker(self, admin: httpx.Client, table: str) -> str:
+        self.calls.append("ingestion_marker")
+        return self.markers.pop(0) if len(self.markers) > 1 else self.markers[0]
+
+    def ingestion_info(self, admin: httpx.Client, table: str) -> str:
+        return "version=1"
+
+    def versions(self, admin: httpx.Client) -> str:
+        return "fake 1.0"
+
+    def wait_for_table(self, admin: httpx.Client, table: str) -> None:
+        self.calls.append("wait_for_table")
+
+    def read_table(self, session: httpx.Client, table: str) -> object:
+        self.calls.append("read_table")
+        return self.table
+
+    def edit_table(self, session: httpx.Client, table: str, change: object) -> int:
+        who = session.headers["x-user"]
+        self.calls.append(f"edit {who}")
+        return 200 if who == "steward" else self.denied_status
+
+    def ensure_glossary_term(self, session: httpx.Client, glossary: str, term: str) -> int:
+        self.calls.append("ensure_glossary_term")
+        return 200
+
+    def asset_checks(self, session: httpx.Client, table: str) -> list[str]:
+        self.calls.append("asset_checks")
+        return ["employment_status_matches_source", "organisation_tree_is_valid"]
+
+    def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
+        self.calls.append("contract_fields")
+        return ["employee_id"]
+
+    def export(self, session: httpx.Client, table: str, target: Path) -> Path:
+        self.calls.append("export")
+        target.write_text("{}")
+        return target
+
+
+class FakeChain:
+    """Chain runner with a fixed status."""
+
+    def __init__(self, status: str) -> None:
+        self.status = status
+
+    def run_chain(self) -> str:
+        return self.status
+
+
+@pytest.fixture
+def phase_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Path:
+    """Set the person variables and the out dir, and capture INFO logs."""
+    for key, value in PEOPLE_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("CATALOG_SPIKE_OUT_DIR", str(tmp_path))
+    monkeypatch.setattr(load("probe"), "MARKER_TIMEOUT_S", 0.0)
+    caplog.set_level("INFO")
+    return tmp_path
+
+
+def results(caplog: pytest.LogCaptureFixture) -> list[dict]:
+    """Return the RESULT lines of the log as dicts."""
+    return [json.loads(r.getMessage()[7:]) for r in caplog.records if r.getMessage().startswith("RESULT ")]
+
+
+def run_phase(phase: str, probe: FakeProbe, chain: str = "SUCCESS") -> None:
+    """Run one phase of the fake probe."""
+    probe_mod = load("probe")
+    probe_mod.run_phase(phase, probe, load("results").Recorder("fake"), FakeChain(chain))
+
+
+def test_lost_fields_none_when_equal() -> None:
+    """Equal tables lose nothing."""
+    probe = load("probe")
+    t = probe.CatalogTable(description="d", owners=["steward"], glossary_terms=["HR.Medewerker"])
+    assert probe.lost_fields(t, t) == []
+
+
+def test_lost_fields_names_dropped_term() -> None:
+    """A dropped glossary term is named."""
+    probe = load("probe")
+    before = probe.CatalogTable(description="d", owners=["steward"], glossary_terms=["HR.Medewerker"])
+    after = before.model_copy(update={"glossary_terms": []})
+    assert probe.lost_fields(before, after) == ["glossary_terms"]
+
+
+def test_edit_phase_order(phase_env: Path) -> None:
+    """A fake probe sees login, whoami, assign_roles, edit, denied edit and the saved state in that order."""
+    probe = FakeProbe(phase_env)
+    run_phase("edit", probe)
+    calls = probe.calls
+    assert calls.index("whoami catalog-admin") < calls.index(
+        "assign_roles [('reader', 'reader'), ('steward', 'steward')]"
+    )
+    assert calls.index("assign_roles [('reader', 'reader'), ('steward', 'steward')]") < calls.index("edit steward")
+    assert calls.index("edit steward") < calls.index("edit reader") < calls.index("read_table")
+    state = json.loads((phase_env / "state-fake.json").read_text())
+    assert state["marker"] == "m1"
+    assert state["before"]["glossary_terms"] == ["HR.Medewerker"]
+
+
+def test_edit_phase_records_each_question(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The edit phase records roles by way, checks, edits and the denied edit."""
+    run_phase("edit", FakeProbe(phase_env))
+    by_op = {r["operation"]: r for r in results(caplog)}
+    assert by_op["role steward"]["status"] == "werkt met omweg"
+    assert by_op["asset checks"]["status"] == "werkt"
+    assert by_op["edit table steward"]["question"] == 1
+    assert by_op["edit table reader"]["status"] == "werkt"
+
+
+def test_compare_waits_for_new_marker(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """An unchanged ingestion marker gives status faalt with detail no new ingestion, and no lost_fields result."""
+    run_phase("edit", FakeProbe(phase_env))
+    caplog.clear()
+    run_phase("compare", FakeProbe(phase_env, markers=["m1"]))
+    found = results(caplog)
+    assert any(r["status"] == "faalt" and r["detail"] == "no new ingestion" for r in found)
+    assert not any(r["operation"] == "lost fields" for r in found)
+
+
+def test_compare_with_new_marker_compares(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A changed marker leads to an empty lost_fields result and an export file."""
+    run_phase("edit", FakeProbe(phase_env))
+    caplog.clear()
+    run_phase("compare", FakeProbe(phase_env, markers=["m2"]))
+    by_op = {r["operation"]: r for r in results(caplog)}
+    assert by_op["lost fields"]["status"] == "werkt"
+    assert (phase_env / "export-fake.json").exists()
+
+
+def test_failed_admin_login_stops_edit(phase_env: Path) -> None:
+    """A failed whoami of catalog-admin makes the edit phase exit 1 before any edit."""
+    probe = FakeProbe(phase_env)
+    probe.failing_users = {"catalog-admin"}
+    with pytest.raises(SystemExit) as stop:
+        run_phase("edit", probe)
+    assert stop.value.code == 1
+    assert not [c for c in probe.calls if c.startswith("edit")]
+
+
+def test_reader_success_records_fails(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A 2xx on the edit by reader gives a RESULT with status faalt for question 2."""
+    probe = FakeProbe(phase_env)
+    probe.denied_status = 200
+    run_phase("edit", probe)
+    denied = [r for r in results(caplog) if r["operation"] == "edit table reader"]
+    assert [(r["question"], r["status"]) for r in denied] == [(2, "faalt")]
+
+
+def test_reader_denied_without_login_is_not_refusal(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A reader whose login failed gives no refusal result."""
+    probe = FakeProbe(phase_env)
+    probe.failing_users = {"reader"}
+    run_phase("edit", probe)
+    assert "edit reader" not in probe.calls
+    assert not [r for r in results(caplog) if r["operation"] == "edit table reader" and r["status"] == "werkt"]
+
+
+def test_chain_failure_exits_one(phase_env: Path) -> None:
+    """A chain run that does not end in SUCCESS stops the recipe."""
+    with pytest.raises(SystemExit) as stop:
+        run_phase("chain", FakeProbe(phase_env), chain="FAILURE")
+    assert stop.value.code == 1
+
+
+def test_chain_success_records_werkt(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A successful chain run is one werkt result."""
+    run_phase("chain", FakeProbe(phase_env))
+    assert [r["status"] for r in results(caplog)] == ["werkt"]
+
+
+def test_spike_imports_in_isolation(tmp_path: Path) -> None:
+    """spike.py imports its sibling modules when started as python spike.py from the spike directory."""
+    code = "import runpy, sys; sys.argv=['spike.py','--help']; runpy.run_path('spike.py', run_name='__main__')"
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=SPIKE, capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    assert "zitadel" in done.stdout
