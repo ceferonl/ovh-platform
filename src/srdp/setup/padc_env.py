@@ -2,6 +2,7 @@
 
 ``sync`` waits for Flux, lets External Secrets read Secret Manager again and reconciles each HelmRelease.
 ``drain`` removes the HelmReleases, and waits until the load balancers, the DNS records and the volumes are gone.
+It also removes the HelmCharts and HelmRepositories, so none stays behind with a finalizer.
 Both commands can run again after a failure.
 
 Run through ``just padc-up <env>`` and ``just padc-down <env>``.
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 KUSTOMIZATION = "kustomizations.kustomize.toolkit.fluxcd.io"
 HELM_RELEASE = "helmreleases.helm.toolkit.fluxcd.io"
+HELM_CHART = "helmcharts.source.toolkit.fluxcd.io"
+HELM_REPOSITORY = "helmrepositories.source.toolkit.fluxcd.io"
 EXTERNAL_SECRET = "externalsecrets.external-secrets.io"  # noqa: S105
 SERVICE = "services"
 VOLUME = "persistentvolumes"
@@ -289,13 +292,15 @@ def _delete_releases(cluster: Cluster, names: tuple[str, ...]) -> None:
 def drain(cluster: Cluster, open_zone: Callable[[], Zone], waiter: Waiter) -> None:
     """Remove everything from the cluster that keeps a paid or public resource outside it.
 
+    The drain leaves no HelmChart or HelmRepository with a finalizer behind.
+
     Args:
         cluster: The cluster of the environment.
         open_zone: Opens the DNS zone with a new token, because the first token can expire during the drain.
         waiter: The limit of each wait step.
 
     Raises:
-        TimeoutError: If a load balancer, a DNS record or a volume remains. The message names it.
+        TimeoutError: If a load balancer, a DNS record, a volume or a Flux source remains. The message names it.
         urllib.error.HTTPError: If the DNS key does not work. Before the first change this stops the drain.
     """
     open_zone().owned_records()
@@ -309,6 +314,15 @@ def drain(cluster: Cluster, open_zone: Callable[[], Zone], waiter: Waiter) -> No
     _delete_releases(cluster, DNS_RELEASES)
     cluster.delete_all(VOLUME_CLAIM)
     waiter.until_empty("the volumes to go", lambda: [r.label for r in cluster.list(VOLUME)])
+    # A HelmRelease that remains must not delete its chart again, so it is suspended before the sources go.
+    for release in cluster.list(HELM_RELEASE):
+        cluster.suspend(HELM_RELEASE, release, suspended=True)
+    cluster.delete_all(HELM_CHART)
+    cluster.delete_all(HELM_REPOSITORY)
+    waiter.until_empty(
+        "the Flux sources to go",
+        lambda: [r.label for kind in (HELM_CHART, HELM_REPOSITORY) for r in cluster.list(kind)],
+    )
 
 
 def run_kubectl(*args: str) -> str:
