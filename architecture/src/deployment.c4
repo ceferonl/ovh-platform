@@ -186,6 +186,8 @@ deployment {
           query-engine = instanceOf srdp.core.lakehouse.query-engine 'Query engine'
           telemetry = instanceOf srdp.observability.telemetry 'Telemetry'
           prometheus = instanceOf srdp.observability.prometheus 'Prometheus'
+          loki = instanceOf srdp.observability.loki 'Loki'
+          log-collector = instanceOf srdp.observability.log-collector 'Grafana Alloy'
           metrics-ui = instanceOf srdp.observability.metrics-ui 'Grafana'
           alertmanager = instanceOf srdp.observability.alertmanager 'Alertmanager'
         }

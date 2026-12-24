@@ -52,13 +52,16 @@ De gateway geeft het token door, dus de router controleert de rol `hr-reader` oo
 
 ## Monitoring
 
-Pad D bevat Prometheus en Grafana.
-Prometheus schraapt elke 15 seconden de metrics van de gateway en van `uc3-camel`, en bewaart ze 24 uur.
+Prometheus en Grafana horen bij het profiel `monitoring` van het platform en niet meer bij de overlay van pad D.
+De overlay breidt Prometheus alleen uit met de scrape-jobs `gravitee-gateway` en `uc3-camel`.
+Prometheus schraapt elke 15 seconden de metrics van de gateway en van `uc3-camel`, en bewaart ze 7 dagen.
 Grafana toont het dashboard `Pad D: API gateway` op `https://<domein>/grafana/`.
 Traefik zet Grafana achter de SRDP-login.
 Wie niet is ingelogd, komt eerst bij Zitadel.
 Grafana toont elke bezoeker als anonieme kijker, dus een bezoeker kan niets wijzigen.
 De eigen login van Grafana staat uit.
+Op de Beelink staat het profiel aan.
+Elders start je het profiel met `--profile monitoring`.
 
 Het dashboard heeft zes panels.
 
@@ -96,7 +99,7 @@ De gateway maakt een reeks pas bij de eerste aanroep, dus Prometheus ziet in die
 Herhaal stap 1 en 2 na de eerste scrape, zodat de panels de fouten tonen.
 
 Prometheus en Grafana hebben geen alerting.
-Prometheus bewaart geen gegevens ouder dan 24 uur.
+Prometheus bewaart geen gegevens ouder dan 7 dagen.
 
 ## Beheer
 
