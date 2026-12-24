@@ -23,6 +23,11 @@ output "subnet_cidr" {
   value       = ovh_cloud_network_private_vrack_subnet.integration.cidr
 }
 
+output "kafka_port" {
+  description = "Port that the policy allow-kafka opens, which padd-kafka-up compares with the port of Kafka."
+  value       = var.kafka_port
+}
+
 output "api_allowed_cidrs" {
   description = "CIDR ranges that may reach the Kubernetes API server of the integration cluster."
   value       = module.cluster.api_allowed_cidrs

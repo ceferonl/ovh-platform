@@ -223,7 +223,7 @@ def test_padd_dev_root_tests_pass() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b2 passed, 0 failed\b", result.stdout), result.stdout
+    assert re.search(r"\b4 passed, 0 failed\b", result.stdout), result.stdout
 
 
 @pytest.mark.parametrize("env", ENVS)
@@ -231,6 +231,12 @@ def test_padd_network_secret_has_postgres_port(env: str) -> None:
     """integration/network holds postgres-port, which allow-postgres substitutes."""
     block = hcl_block(root_text(env, "main.tf"), 'resource "ovh_okms_secret" "network"')
     assert '"postgres-port"' in block
+
+
+def test_padd_dev_network_secret_has_kafka_port() -> None:
+    """integration/network of dev holds kafka-port, which allow-kafka substitutes."""
+    block = hcl_block(root_text("dev", "main.tf"), 'resource "ovh_okms_secret" "network"')
+    assert re.search(r'"kafka-port"\s*=\s*tostring\(var\.kafka_port\)', block), block
 
 
 @pytest.mark.parametrize("env", ["stage", "prod"])

@@ -738,6 +738,14 @@ INTEGRATION_LEAVES = tuple(f"integration-{e}" for e in PADC_ENVS)
 PRIVATE_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 UNGUARDED = {"flux-system", "external-secrets"}
 DATA_CIDR = "${DATA_SUBNET_CIDR}"
+POSTGRES_PORT = "${POSTGRES_PORT:=0}"
+KAFKA_PORT = "${KAFKA_PORT:=0}"
+BASE_POLICIES = {"default-deny-egress", "allow-dns", "allow-public", "allow-postgres"}
+EXPECTED_INTEGRATION_POLICIES = {
+    "integration-dev": BASE_POLICIES | {"allow-kafka", "allow-same-namespace"},
+    "integration-stage": BASE_POLICIES,
+    "integration-prod": BASE_POLICIES,
+}
 
 
 def built_documents(path: Path) -> list[dict]:
@@ -785,7 +793,7 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
         for ns in ("integration", "srdp")
     }
     assert names == {
-        "integration": {"default-deny-egress", "allow-dns", "allow-public", "allow-postgres"},
+        "integration": EXPECTED_INTEGRATION_POLICIES[leaf],
         "srdp": {"default-deny-egress", "allow-dns"},
     }
     public = next(p for p in policies if p["metadata"]["name"] == "allow-public")
@@ -795,7 +803,9 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_allowlist_opens_no_private_range(leaf: str) -> None:
-    """Only ${DATA_SUBNET_CIDR} on ${POSTGRES_PORT:=0} is private; 0.0.0.0/0 excepts the private ranges."""
+    """Only ${DATA_SUBNET_CIDR} is private, on Postgres and in dev on Kafka; 0.0.0.0/0 excepts private ranges."""
+    ports = [POSTGRES_PORT, KAFKA_PORT] if leaf == "integration-dev" else [POSTGRES_PORT]
+    allowed = [[{"protocol": "TCP", "port": port}] for port in ports]
     rules = [(p, r) for p in egress_policies(leaf) for r in p["spec"].get("egress", [])]
     assert rules
     for _, rule in rules:
@@ -808,7 +818,7 @@ def test_allowlist_opens_no_private_range(leaf: str) -> None:
                 assert sorted(block["except"]) == sorted(PRIVATE_RANGES)
             else:
                 assert block["cidr"] == DATA_CIDR
-                assert rule["ports"] == [{"protocol": "TCP", "port": "${POSTGRES_PORT:=0}"}]
+                assert rule["ports"] in allowed
 
 
 SUBSTITUTION = re.compile(r"\$\{(\w+)(?::=([^}]*))?\}")
@@ -830,15 +840,34 @@ def flux_substitute(text: str, values: dict[str, str]) -> str:
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_postgres_port_missing_opens_no_port(leaf: str) -> None:
     """Without POSTGRES_PORT the port is invalid, so the API server rejects allow-postgres."""
-    values = {"DATA_SUBNET_CIDR": "10.0.1.0/24", "INTEGRATION_SUBNET_CIDR": "10.0.2.0/24"}
-    text = flux_substitute(kustomize_build(ovhcloud(leaf)), values)
-    policy = next(
-        d for d in yaml.safe_load_all(text) if isinstance(d, dict) and d["metadata"]["name"] == "allow-postgres"
-    )
-    ports = [port["port"] for rule in policy["spec"]["egress"] for port in rule["ports"]]
+    ports = ports_without_port_variables(leaf, "allow-postgres")
     assert len(ports) == 1
     assert isinstance(ports[0], int)
     assert ports[0] not in range(1, 65536)
+
+
+def ports_without_port_variables(leaf: str, name: str) -> list[int]:
+    """Return the ports of a policy that Flux renders with both CIDRs and no port variable."""
+    values = {"DATA_SUBNET_CIDR": "10.0.1.0/24", "INTEGRATION_SUBNET_CIDR": "10.0.2.0/24"}
+    text = flux_substitute(kustomize_build(ovhcloud(leaf)), values)
+    policy = next(d for d in yaml.safe_load_all(text) if isinstance(d, dict) and d["metadata"]["name"] == name)
+    return [port["port"] for rule in policy["spec"]["egress"] for port in rule["ports"]]
+
+
+def test_kafka_port_missing_opens_no_port() -> None:
+    """Without KAFKA_PORT, allow-kafka renders port 0 in integration-dev."""
+    assert ports_without_port_variables("integration-dev", "allow-kafka") == [0]
+
+
+def test_same_namespace_policy_stays_inside() -> None:
+    """allow-same-namespace selects only pods of its own namespace, with no ipBlock or namespaceSelector."""
+    policy = next(p for p in egress_policies("integration-dev") if p["metadata"]["name"] == "allow-same-namespace")
+    assert policy["metadata"]["namespace"] == "integration"
+    assert policy["spec"] == {
+        "podSelector": {},
+        "policyTypes": ["Egress"],
+        "egress": [{"to": [{"podSelector": {}}]}],
+    }
 
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
@@ -859,7 +888,7 @@ def test_integration_store_reads_own_okms(leaf: str) -> None:
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_network_secret_lands_in_flux_system(leaf: str) -> None:
-    """ExternalSecret integration-network targets flux-system with both CIDR keys and the Postgres port."""
+    """ExternalSecret integration-network targets flux-system with both CIDR keys and the ports of its leaf."""
     secret = next(
         d
         for d in manifests(ovhcloud(f"{leaf}/config"))
@@ -872,7 +901,7 @@ def test_network_secret_lands_in_flux_system(leaf: str) -> None:
         ("DATA_SUBNET_CIDR", "integration/network", "data-subnet-cidr"),
         ("INTEGRATION_SUBNET_CIDR", "integration/network", "integration-subnet-cidr"),
         ("POSTGRES_PORT", "integration/network", "postgres-port"),
-    }
+    } | ({("KAFKA_PORT", "integration/network", "kafka-port")} if leaf == "integration-dev" else set())
 
 
 DB_PAIRS = {

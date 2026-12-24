@@ -45,6 +45,17 @@ variable "state_s3_endpoint" {
   type        = string
 }
 
+variable "kafka_port" {
+  description = "Port of the managed Kafka of pad-d/envs/dev-kafka, which the policy allow-kafka opens."
+  type        = number
+  default     = 20186
+
+  validation {
+    condition     = var.kafka_port >= 1 && var.kafka_port <= 65535
+    error_message = "kafka_port must be between 1 and 65535."
+  }
+}
+
 variable "git_url" {
   description = "Repository that Flux reads. It is public, so Flux needs no deploy key."
   type        = string
