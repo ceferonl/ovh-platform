@@ -645,3 +645,13 @@ esac""",
     assert [call.split()[0] for call in destroys] == ["scaleway", "bootstrap"]
     assert all(call.endswith("cidr=unset") for call in destroys), destroys
     assert "k8s clusters: 0" in result.stdout
+
+
+def test_node_pool_fits_default_quota() -> None:
+    """The node pool uses the x86_64 type DEV1-L and stays within its quota of 5 without a verified identity."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    cluster = (SCALEWAY_DIR / "cluster.tf").read_text()
+    assert re.search(r'variable "node_type" \{[^}]*default\s+= "DEV1-L"', variables)
+    maximum = re.search(r"max_size\s+= (\d+)", cluster)
+    assert maximum is not None
+    assert int(maximum[1]) <= 5

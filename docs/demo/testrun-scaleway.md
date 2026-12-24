@@ -61,6 +61,12 @@ Verwijder de regel `IAMManager` na de run.
 Zonder `BlockStorageReadOnly` eindigt de controle op restanten van `just scaleway-down` altijd met code 1.
 Zonder het preferred Project leest de telling van buckets het verkeerde Project.
 
+Een nieuwe Organization heeft een quotum per type node.
+Zonder geverifieerde identiteit is het quotum 0 voor `PRO2-S` en 5 voor `DEV1-L`.
+De stack start daarom met drie nodes `DEV1-L` en schaalt tot vijf.
+Verifieer de identiteit in de console voor een run met grotere nodes en zet dan `TF_VAR_node_type`.
+Kies een type met x86_64, want de image van Marquez heeft geen arm64-versie.
+
 Maak daarna het secretbestand.
 
 ```bash
