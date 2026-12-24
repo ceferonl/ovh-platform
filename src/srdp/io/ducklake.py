@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import quote
 
 import duckdb
-from pydantic import Field
+from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
@@ -34,6 +34,7 @@ logger = logging.getLogger("srdp.io.ducklake")
 _CATALOG_SECRET = "ducklake_catalog"  # noqa: S105  # the name of a DuckDB secret
 _SCHEMA_RACE_ERROR = "another transaction has created a schema with this name already"
 PG_POOL_MAX_CONNECTIONS = 64
+MAX_TARGET_FILE_SIZE = 2**53  # DuckDB rounds a larger number of bytes
 
 
 # ---------------------------------------------------------------------------
@@ -77,9 +78,19 @@ class DuckLakeSettings(BaseSettings):
 
     extension_directory: str | None = None
 
-    target_file_size: int | None = None
+    target_file_size: int | None = Field(default=None, ge=1, le=MAX_TARGET_FILE_SIZE, description="Size in bytes.")
     parquet_compression: str | None = None
     per_thread_output: bool | None = None
+
+    @field_validator("target_file_size", mode="wrap")
+    @classmethod
+    def _name_invalid_size(cls, value: object, handler: ValidatorFunctionWrapHandler) -> int | None:
+        """Repeat an invalid size in the error, because ``hide_input_in_errors`` leaves it out."""
+        try:
+            return handler(value)
+        except ValidationError as err:
+            msg = f"takes a whole number of bytes from 1 to {MAX_TARGET_FILE_SIZE}, got {value!r}"
+            raise ValueError(msg) from err
 
     @property
     def pg_connection_string(self) -> str:
@@ -125,21 +136,16 @@ def _libpq_value(value: str) -> str:
 
 def _apply_tuning_options(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
     """Write the ``DUCKLAKE_*`` tuning options into the catalog. Only the writer role may do this."""
-    tuning: list[tuple[str, int | str | bool]] = []
+    tuning: list[tuple[str, str | bool]] = []
     if settings.target_file_size is not None:
-        tuning.append(("target_file_size", settings.target_file_size))
+        tuning.append(("target_file_size", f"{settings.target_file_size}B"))  # DuckDB refuses a size without a unit
     if settings.parquet_compression is not None:
         tuning.append(("parquet_compression", settings.parquet_compression))
     if settings.per_thread_output is not None:
         tuning.append(("per_thread_output", settings.per_thread_output))
 
     for option, value in tuning:
-        if isinstance(value, str):
-            sql_value = f"'{value}'"
-        elif isinstance(value, bool):
-            sql_value = str(value).lower()
-        else:
-            sql_value = str(value)
+        sql_value = f"'{value}'" if isinstance(value, str) else str(value).lower()
         conn.execute(f"CALL ducklake_set_option('{LAKE_ALIAS}', '{option}', {sql_value})")
         logger.info("DuckLake option %s = %s", option, value)
 
