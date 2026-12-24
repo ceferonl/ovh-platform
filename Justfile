@@ -2766,7 +2766,7 @@ kafka-profile-spike-access-check:
 		chmod 600 "$dir"/stranger*
 		set -a; . "$dir/spike.env"; set +a
 		# -e NAME passes the value without a secret in the argument list.
-		docker run --rm --user 0:0 -w /spike \
+		docker run --rm --user 0:0 -w /spike --entrypoint uv \
 			-v "$spike_dir:/spike:ro,z" -v "$dir:/secrets:ro,z" -v kafka-profile-spike-uv-cache:/root/.cache/uv \
 			-e KAFKA_SPIKE_BOOTSTRAP -e KAFKA_SPIKE_KEYSTORE_PASSWORD -e KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM \
 			"$image" run --no-project --python=3.13 --with=confluent-kafka==2.16.2 --with=pydantic==2.13.4 --with=pydantic-settings==2.16.2 \

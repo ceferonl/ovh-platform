@@ -668,5 +668,8 @@ def test_access_check_runs_runner_with_stranger(tmp_path: Path) -> None:
     assert call.startswith("docker run ")
     assert f"{secrets_dir}:/secrets:ro" in call
     assert "access_check_mtls.py" in call
+    assert "--entrypoint uv" in call
+    assert "run --no-project --python=3.13 --with=confluent-kafka==2.16.2" in call
+    assert "-w /spike" in call
     assert "keystore-password-1" not in call
     assert "192.0.2.9" not in result.stdout + result.stderr
