@@ -64,6 +64,7 @@ class RunState(BaseModel):
     `created_id` is the ID of that cluster, when the provider named it.
     `refused_ids` are new clusters that can be of somebody else.
     `cron_suspended` is the suspend value of the dump CronJob from before a backup changed it, until it is back.
+    `lake_bucket` is the data bucket of the backup, also after a restore made a new one.
     `lake_objects` and `lake_bytes` are the size of the copy of the lake.
     """
 

@@ -11,8 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import rt_backup
+import rt_check
 import rt_phases
+import rt_restore
 from rt_cluster import Context, StepError, hide_known
+from rt_findings import LOG_DIR
 from rt_shell import Shell, load_settings
 from rt_state import StateStore
 
@@ -21,7 +24,6 @@ logger = logging.getLogger(__name__)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = Path(".config") / "platform"
 STATE_DIR = "restore-test"
-LOG_DIR = "restore-test-logs"
 
 
 class MaskingFormatter(logging.Formatter):
@@ -66,6 +68,9 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     up.add_argument("stop_after", nargs="?", default="", choices=("", "network"))
     commands.add_parser("backup", help="make a backup outside the cluster")
     commands.add_parser("lose", help="change data after the backup and destroy the cluster and the data bucket")
+    restore = commands.add_parser("restore", help="restore the platform on a new cluster from the backup")
+    restore.add_argument("mode", nargs="?", default="full", choices=("full", "omit-zitadel-secrets"))
+    commands.add_parser("check", help="compare the restored platform with the backup, use it and write the report")
     commands.add_parser("down", help="remove everything of the run")
     return parser.parse_args(argv)
 
@@ -104,6 +109,10 @@ def main(argv: Sequence[str]) -> int:
                     rt_backup.backup(ctx)
                 case "lose":
                     rt_backup.lose(ctx)
+                case "restore":
+                    rt_restore.restore(ctx, args.mode)
+                case "check":
+                    rt_check.check(ctx)
                 case _:
                     rt_phases.down(ctx)
     except Exception:

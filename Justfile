@@ -3017,6 +3017,14 @@ restore-test-backup:
 restore-test-lose:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py lose
 
+# Recovery test (#383): build a new cluster and restore the platform from the backup. It costs money until restore-test-lose or restore-test-down. With mode=omit-zitadel-secrets it leaves out the Secrets that Zitadel makes, and records what fails. After a failure, run restore-test-lose first.
+restore-test-restore mode="full":
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py restore {{quote(mode)}}
+
+# Recovery test (#383): compare the restored platform with the backup, start the schedules, run the HR chain, check the OEAPI and the login, and write the report to ~/.config/platform/restore-test-logs/<run ID>/. After a failure, a second call goes on after the comparison.
+restore-test-check:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py check
+
 # Recovery test (#383): remove everything of the run, from every phase, and check with the API that nothing is left. The client and the state directory stay when a step failed, so that a second call can finish.
 restore-test-down:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py down

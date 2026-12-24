@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""List, stop and start the schedules and sensors of Dagster, and count its active runs.
+"""List, stop and start the schedules and sensors of Dagster, count its active runs and read the status of a run.
 
 Runs in the hr image as ``python - <command> < probe_dagster.py``.
 ``stop`` and ``start`` take a list from ``list`` as their second argument.
@@ -49,6 +49,15 @@ query Active($statuses: [RunStatus!]) {
   runsOrError(filter: {statuses: $statuses}) {
     __typename
     ... on Runs { count }
+    ... on Error { message }
+  }
+}
+"""
+RUN_STATUS = """
+query Status($id: ID!) {
+  runOrError(runId: $id) {
+    __typename
+    ... on Run { status }
     ... on Error { message }
   }
 }
@@ -148,6 +157,10 @@ class _Repositories(BaseModel):
 
 class _Runs(BaseModel):
     count: int
+
+
+class _Run(BaseModel):
+    status: str
 
 
 class Document(BaseModel):
@@ -265,11 +278,21 @@ def count_active() -> int:
     return _Runs.model_validate(ask(document, {"statuses": list(ACTIVE)})).count
 
 
+def run_status(run_id: str) -> str:
+    """Return the status of one run.
+
+    Raises:
+        ProbeError: Dagster gives an error, such as for an unknown run.
+    """
+    document = Document(text=RUN_STATUS, field="runOrError", expected="Run")
+    return _Run.model_validate(ask(document, {"id": run_id})).status
+
+
 def main(argv: Sequence[str]) -> None:
     """Run one command and write its answer to stdout.
 
     Args:
-        argv: ``list``, ``active``, ``stop <json>`` or ``start <json>``.
+        argv: ``list``, ``active``, ``run <id>``, ``stop <json>`` or ``start <json>``.
 
     Raises:
         ProbeError: The command is unknown, or Dagster gives an error.
@@ -279,12 +302,14 @@ def main(argv: Sequence[str]) -> None:
             sys.stdout.write(json.dumps([item.model_dump() for item in list_instigators()]) + "\n")
         case ["active"]:
             sys.stdout.write(f"{count_active()}\n")
+        case ["run", run_id]:
+            sys.stdout.write(f"{run_status(run_id)}\n")
         case ["stop" | "start" as command, text]:
             items = TypeAdapter(list[Instigator]).validate_json(text)
             switch_all(items, "STOPPED" if command == "stop" else "RUNNING")
             logger.info("%s: %d schedules and sensors.", command, len(items))
         case _:
-            msg = "usage: probe_dagster.py list | active | stop <json> | start <json>"
+            msg = "usage: probe_dagster.py list | active | run <id> | stop <json> | start <json>"
             raise ProbeError(msg)
 
 

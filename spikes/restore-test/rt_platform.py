@@ -3,12 +3,13 @@
 
 import json
 import logging
+import re
 from collections.abc import Callable, Sequence
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
-from rt_cluster import NAMESPACE, Context, StepError, kubeconfig, kubectl, kubectl_once, poll
-from rt_dump import unexpected_errors
+from rt_cluster import NAMESPACE, Context, StepError, kubeconfig, kubectl, kubectl_once, poll, redial
+from rt_dump import ERROR_LINE, unexpected_errors
 from rt_ovh import Watch
 from rt_shell import Call
 from rt_stand import Stand, TableStand, require_layers
@@ -17,8 +18,12 @@ logger = logging.getLogger(__name__)
 
 PSQL_TIMEOUT = 3600
 DATABASE_POD = "db-postgresql-primary-0"
-# The password stays in the pod, and psql gets the database as an argument.
-PSQL = 'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" exec psql -X -q -A -t -h 127.0.0.1 -U postgres -d "$1"'
+# The password stays in the pod, and psql gets the database and the variables as arguments.
+PSQL = 'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" exec psql -X -q -A -t -h 127.0.0.1 -U postgres -d "$1" "${@:2}"'
+# The errors of psql and of kubectl itself. Other lines, such as CONTEXT and DETAIL, can hold rows of a table.
+PSQL_STDERR = re.compile(
+    rf"{ERROR_LINE.pattern}|^(?:error: |Error from server|Unable to connect|The connection to|command terminated)"
+)
 HR_EXEC = ("exec", "-i", "-n", NAMESPACE, "deploy/srdp-dagster-user-deployments-hr", "-c", "dagster-user-deployments")
 PROBE_DIR = "spikes/restore-test"
 STAND_PROBE = "probe_stand.py"
@@ -56,15 +61,17 @@ class _Tables(BaseModel):
     tables: dict[str, TableStand]
 
 
-def psql(ctx: Context, database: str, script: bytes) -> tuple[str, str]:
+def psql(ctx: Context, database: str, script: bytes, **variables: str) -> tuple[str, str]:
     """Run a script as the superuser in the PostgreSQL pod.
 
     psql goes on after an SQL error, so the caller has to judge stderr.
+    A script that loses the connection runs again, so it must be safe to repeat.
 
     Args:
         ctx: The context.
         database: The database to connect to.
         script: The SQL, which goes through stdin.
+        variables: The psql variables that the script uses.
 
     Returns:
         The rows as unaligned text without headers, and stderr.
@@ -73,9 +80,11 @@ def psql(ctx: Context, database: str, script: bytes) -> tuple[str, str]:
         ShellError: psql cannot connect or cannot run the script.
     """
     pod = ("exec", "-i", "-n", NAMESPACE, DATABASE_POD, "-c", "postgresql", "--")
-    argv = ("kubectl", *pod, "bash", "-c", PSQL, "psql", database)
+    options = [arg for name, value in variables.items() for arg in ("-v", f"{name}={value}")]
+    argv = ("kubectl", *pod, "bash", "-c", PSQL, "psql", database, *options)
     env = {"KUBECONFIG": str(kubeconfig(ctx))}
-    return ctx.shell.run_split(Call(argv=argv, stdin=script, env=env, timeout=PSQL_TIMEOUT))
+    call = Call(argv=argv, stdin=script, env=env, timeout=PSQL_TIMEOUT, stderr_lines=PSQL_STDERR)
+    return redial(ctx, lambda: ctx.shell.run_split(call))
 
 
 def query(ctx: Context, database: str, sql: str) -> list[str]:
@@ -173,6 +182,15 @@ def run_chain(ctx: Context) -> None:
     """
     wait_idle(ctx)
     run_just(ctx, "prod-hr-chain")
+
+
+def read_run_status(ctx: Context, run_id: str) -> str:
+    """Return the status of a run, as the webserver of Dagster gives it.
+
+    Raises:
+        ShellError: The webserver does not know the run.
+    """
+    return _probe(ctx, DAGSTER_PROBE, "run", run_id).strip()
 
 
 def read_runs(ctx: Context) -> frozenset[str]:

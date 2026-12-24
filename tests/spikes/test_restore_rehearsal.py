@@ -65,10 +65,11 @@ pytestmark = pytest.mark.xdist_group("restore-rehearsal")
 
 
 class ObjectCounts(NamedTuple):
-    """Number of objects in the new bucket around one run of the chain."""
+    """Number of objects in the new bucket before a run of the chain, after it, and after a run with a change."""
 
     before: int
-    after: int
+    same: int
+    changed: int
 
 
 def run_compose(*args: str, stdin: str | None = None, target: dict[str, str] = OLD) -> subprocess.CompletedProcess[str]:
@@ -170,7 +171,7 @@ def loaded(t1: rt_stand.Stand) -> subprocess.CompletedProcess[str]:
     assert object_count("lake-new") == object_count("lake-old") > 0
     mc("rb", "--force", "lake/lake-old")
     compose("rm", "--stop", "--force", "--volumes", "db-old")
-    return psql("postgres", dump)
+    return psql("postgres", rt_dump.load_script(dump.encode()).decode(), "-q", "-A", "-t")
 
 
 @pytest.fixture(scope="module")
@@ -193,12 +194,14 @@ def restored(refused: subprocess.CompletedProcess[str]) -> rt_stand.Stand:
 
 @pytest.fixture(scope="module")
 def rerun(restored: rt_stand.Stand) -> ObjectCounts:
-    """Change the source and run the chain on the restored platform."""
-    before = object_count("lake-new")
-    for command in (("python", "-m", "seed", "mutate-fte"), CHAIN):
-        result = run_hr(*command, target=NEW)
-        assert result.returncode == 0, result.stderr[-3000:]
-    return ObjectCounts(before=before, after=object_count("lake-new"))
+    """Run the chain on the restored platform, change the source and run it again."""
+    counts = [object_count("lake-new")]
+    for commands in ((CHAIN,), (("python", "-m", "seed", "mutate-fte"), CHAIN)):
+        for command in commands:
+            result = run_hr(*command, target=NEW)
+            assert result.returncode == 0, result.stderr[-3000:]
+        counts.append(object_count("lake-new"))
+    return ObjectCounts(*counts)
 
 
 def test_stand_covers_every_layer(t1: rt_stand.Stand) -> None:
@@ -209,6 +212,7 @@ def test_stand_covers_every_layer(t1: rt_stand.Stand) -> None:
 def test_dump_loads_with_allowed_errors(loaded: subprocess.CompletedProcess[str]) -> None:
     """The dump of the CronJob loads in a new server as postgres, with only the allowed errors."""
     assert loaded.returncode == 0
+    assert loaded.stdout.splitlines()[-1] == rt_dump.LOADED_LINE
     assert rt_dump.unexpected_errors(loaded.stderr) == []
 
 
@@ -240,8 +244,8 @@ def test_missing_file_fails_stand() -> None:
 
 
 def test_chain_writes_new_bucket(rerun: ObjectCounts) -> None:
-    """The chain succeeds after a change in the source and adds objects to the new bucket."""
-    assert rerun.after > rerun.before
+    """The chain adds objects to the new bucket, also when the source did not change."""
+    assert rerun.before < rerun.same < rerun.changed
 
 
 @pytest.mark.usefixtures("rerun")

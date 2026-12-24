@@ -67,7 +67,7 @@ def differences(t1: Stand, now: Stand) -> list[str]:
         now: The stand to compare.
 
     Returns:
-        One line per table or service that differs, or an empty list.
+        One line per table or service that differs, with counts and no IDs, or an empty list.
     """
     result: list[str] = []
     for name in sorted(t1.tables.keys() | now.tables.keys()):
@@ -83,7 +83,7 @@ def differences(t1: Stand, now: Stand) -> list[str]:
     for service, ids in sorted(t1.services.items()):
         lost = ids - now.services.get(service, frozenset())
         if lost:
-            result.append(f"{service}: lost IDs {', '.join(sorted(lost))}")
+            result.append(f"{service}: {len(lost)} of {len(ids)} IDs are missing")
     return result
 
 

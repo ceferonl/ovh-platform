@@ -4,7 +4,7 @@
 import hashlib
 import json
 import logging
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import NamedTuple
@@ -47,7 +47,7 @@ from rt_platform import (
 )
 from rt_secrets import SECRETS_FILE, SavedSecret, dump_saved, names_to_save, require_complete, values_of
 from rt_shell import ShellError
-from rt_state import Command, Phase, is_first_loss, require, write_private
+from rt_state import Command, Phase, RunState, is_first_loss, require, write_private
 from rt_values import LAKE_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -202,7 +202,7 @@ def _suspend_cronjob(ctx: Context, *, suspend: bool) -> None:
 
 
 @contextmanager
-def _cronjob_off(ctx: Context) -> Generator[None]:
+def cronjob_off(ctx: Context) -> Generator[None]:
     """Suspend the CronJob, and give it its old value back at the end, also after a failure.
 
     The state keeps the old value, so an attempt after a killed one restores the right value.
@@ -220,7 +220,7 @@ def _cronjob_off(ctx: Context) -> Generator[None]:
         save(ctx, cron_suspended=None)
 
 
-def _wait_for_nightly(ctx: Context) -> None:
+def wait_for_nightly(ctx: Context) -> None:
     """Wait until no Job of the CronJob runs.
 
     Raises:
@@ -267,7 +267,7 @@ def _run_dump_job(ctx: Context) -> datetime:
     clean = ("--ignore-not-found", "--cascade=foreground", "--wait", "--timeout=300s")
     kubectl(ctx, "delete", "job", DUMP_JOB, "-n", NAMESPACE, *clean)
     # Two Jobs in the same minute write to the same file.
-    _wait_for_nightly(ctx)
+    wait_for_nightly(ctx)
     stamp(ctx, "backup_dump")
     _create_dump_job(ctx)
     created: datetime | None = None
@@ -384,7 +384,7 @@ def _back_up_databases(ctx: Context, backup: Store) -> None:
         StepError: The Job fails.
     """
     try:
-        with _cronjob_off(ctx):
+        with cronjob_off(ctx):
             started = _run_dump_job(ctx)
             with _dump_reader(ctx):
                 name = pick_dump(_list_dumps(ctx), started)
@@ -499,8 +499,33 @@ def backup(ctx: Context) -> None:
 # Loss
 
 
-def _require_backup(ctx: Context) -> None:
-    """Check that the files and the objects of the backup are there.
+def read_dump(store: Store, name: str) -> bytes:
+    """Return a dump from the backup bucket.
+
+    Raises:
+        DumpError: The dump has another checksum than at the time of the backup.
+    """
+    body = store.read(f"{DUMP_FOLDER}{name}")
+    if store.read(f"{DUMP_FOLDER}{name}.sha256") != _checksum_line(name, body):
+        msg = f"dump {name} in the backup bucket has another checksum than at the time of the backup"
+        raise DumpError(msg)
+    return body
+
+
+def require_lake_size(state: RunState, sizes: Mapping[str, int]) -> None:
+    """Check that a copy of the lake has as many objects and bytes as at the time of the backup.
+
+    Raises:
+        StepError: The number of objects or bytes differs, or there is no object.
+    """
+    found, expected = (len(sizes), sum(sizes.values())), (state.lake_objects, state.lake_bytes)
+    if not sizes or found != expected:
+        msg = f"the copy of the lake holds (objects, bytes) {found} instead of {expected}"
+        raise StepError(msg)
+
+
+def require_backup(ctx: Context) -> Store:
+    """Check that the files and the objects of the backup are there, and return the backup bucket.
 
     Raises:
         DumpError: The dump has another checksum than at the time of the backup.
@@ -509,15 +534,9 @@ def _require_backup(ctx: Context) -> None:
     state = ctx.store.load()
     _require_files(ctx, T1_FILE, INSTIGATORS_FILE, SECRETS_FILE, *LOGIN_FILES)
     store = _open_backup(ctx)
-    name = state.dump_name
-    if store.read(f"{DUMP_FOLDER}{name}.sha256") != _checksum_line(name, store.read(f"{DUMP_FOLDER}{name}")):
-        msg = f"dump {name} in the backup bucket has another checksum than at the time of the backup"
-        raise DumpError(msg)
-    sizes = store.sizes(LAKE_FOLDER)
-    found, expected = (len(sizes), sum(sizes.values())), (state.lake_objects, state.lake_bytes)
-    if not sizes or found != expected:
-        msg = f"{LAKE_FOLDER} in the backup bucket holds (objects, bytes) {found} instead of {expected}"
-        raise StepError(msg)
+    read_dump(store, state.dump_name)
+    require_lake_size(state, store.sizes(LAKE_FOLDER))
+    return store
 
 
 def _change_data(ctx: Context) -> None:
@@ -544,7 +563,7 @@ def lose(ctx: Context) -> None:
     """
     state = ctx.store.load()
     require(Command.LOSE, state)
-    _require_backup(ctx)
+    require_backup(ctx)
     again = state.phase == Phase.LOSE_STARTED
     _begin(ctx, Phase.LOSE_STARTED, () if again else ("cleanup_started", "cleanup_ended"))
     # The next restore needs its own comparison with T1.

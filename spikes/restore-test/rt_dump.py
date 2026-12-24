@@ -8,6 +8,8 @@ from datetime import datetime
 ALLOWED_ERRORS: tuple[str, ...] = ("current user cannot be dropped", 'role "postgres" already exists')
 # SQL for psql, which fills in the variables `new` and `old` from its -v options.
 UPDATE_DATA_PATH = "UPDATE public.ducklake_metadata SET value = :'new' WHERE key = 'data_path' AND value = :'old';"
+# psql writes this after the last statement of a dump, so a load that ended early shows.
+LOADED_LINE = "restore-test-loaded"
 COMPLETE_LINE = "-- PostgreSQL database cluster dump complete"
 # psql reports its own errors as `psql: error:` or `psql:<file>:<line>: error:`.
 ERROR_LINE = re.compile(r"ERROR:|FATAL:|PANIC:|^psql:.*\berror:")
@@ -20,6 +22,11 @@ class DumpError(RuntimeError):
 def unexpected_errors(stderr: str) -> list[str]:
     """Return the error lines of psql that do not end in an allowed text."""
     return [line for line in stderr.splitlines() if ERROR_LINE.search(line) and not line.endswith(ALLOWED_ERRORS)]
+
+
+def load_script(dump: bytes) -> bytes:
+    """Return the script for psql that loads a dump and then writes `LOADED_LINE` to stdout."""
+    return dump + f"\n\\echo {LOADED_LINE}\n".encode()
 
 
 def is_complete(tail: str) -> bool:

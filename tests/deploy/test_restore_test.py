@@ -1,6 +1,7 @@
 """Check the recovery test (#383) offline, without credentials."""
 
 import base64
+import contextlib
 import hashlib
 import importlib
 import importlib.util
@@ -51,6 +52,11 @@ rt_platform = importlib.import_module("rt_platform")
 rt_backup = importlib.import_module("rt_backup")
 probe_dagster = importlib.import_module("probe_dagster")
 rt_phases = importlib.import_module("rt_phases")
+rt_report = importlib.import_module("rt_report")
+rt_findings = importlib.import_module("rt_findings")
+rt_diagnose = importlib.import_module("rt_diagnose")
+rt_restore = importlib.import_module("rt_restore")
+rt_check = importlib.import_module("rt_check")
 seed_source = importlib.import_module("seed.source")
 # run.py has no rt_ prefix, so it gets a name of its own in sys.modules.
 RUN_SPEC = importlib.util.spec_from_file_location("rt_run_cli", REPO_ROOT / "spikes" / "restore-test" / "run.py")
@@ -302,13 +308,13 @@ def test_new_run_is_no_difference(t1: "rt_stand.Stand") -> None:
 def test_lost_run_fails(t1: "rt_stand.Stand") -> None:
     """An ID of T1 that is gone gives one difference."""
     result = rt_stand.differences(t1, with_ids(t1, "dagster_runs", {"2"}))
-    assert result == ["dagster_runs: lost IDs 1"]
+    assert result == ["dagster_runs: 1 of 1 IDs are missing"]
 
 
 def test_lost_service_fails(t1: "rt_stand.Stand") -> None:
     """A service that is gone as a whole gives one difference."""
     now = t1.model_copy(update={"services": {k: v for k, v in t1.services.items() if k != "marquez_jobs"}})
-    assert rt_stand.differences(t1, now) == ["marquez_jobs: lost IDs 1"]
+    assert rt_stand.differences(t1, now) == ["marquez_jobs: 1 of 1 IDs are missing"]
 
 
 def test_complete_layers_pass(t1: "rt_stand.Stand") -> None:
@@ -1856,9 +1862,22 @@ BUCKET_OUTPUTS = {
     "access_key_id": "backup-id-1",
     "secret_access_key": "backup-secret-1",
 }
+NEW_PLATFORM_OUTPUTS = PLATFORM_OUTPUTS | {
+    "ducklake_bucket": "rt-lake-2",
+    "ducklake_writer_secret_access_key": "writer-secret-2",
+    "ducklake_reader_secret_access_key": "reader-secret-2",
+}
+DATABASES = ("zitadel", "dagster", "marquez", "ducklake", "ods", "hr")
+ALLOWED_LOAD_ERRORS = 'ERROR:  current user cannot be dropped\nERROR:  role "postgres" already exists\n'
 ACCESS_OUTPUTS = {"client_id": "rt-id-1", "client_secret": "rt-secret-1"}
 NOT_TEXT = b"\xff\xfe\x00\r\n\x80 "
 DUMP_BODY = b"--\n" + NOT_TEXT + b"\n-- PostgreSQL database cluster dump complete\n--\n\n"
+
+
+def pod_item(name: str, *, ready: bool = True, phase: str = "Running", **spec: object) -> dict[str, object]:
+    """Return one pod of `kubectl get pods -o json`."""
+    status = {"phase": phase, "conditions": [{"type": "Ready", "status": str(ready)}]}
+    return {"kind": "Pod", "metadata": {"name": name}, "spec": spec, "status": status}
 
 
 def tofu_resource(address: str, **values: str) -> dict[str, object]:
@@ -1949,6 +1968,23 @@ class World:
         self.on_active: Callable[[], object] = lambda: None
         self.pod = False
         self.lost_bytes = 0
+        self._prepare_restore()
+
+    def _prepare_restore(self) -> None:
+        """Set what only a restore and its check read."""
+        self.new_platform = ("c1", PLATFORM_OUTPUTS)
+        self.lost = False
+        self.databases: set[str] = set()
+        self.loaded_databases = set(DATABASES)
+        self.load_errors = ALLOWED_LOAD_ERRORS
+        self.load_reaches_end = True
+        self.update_works = True
+        self.old_runs = {"run-1": "SUCCESS"}
+        self.pods = [pod_item("srdp-traefik-1"), pod_item("db-postgresql-primary-0")]
+        self.logs = "log line"
+        self.workloads: list[dict[str, object]] = []
+        self.chain_writes = True
+        self.on_accounts: Callable[[], object] = lambda: None
 
     def now(self) -> datetime:
         """Return a clock that moves with each sleep."""
@@ -1972,6 +2008,21 @@ class World:
             for name, names in keys.items()
         }
 
+    def lose_everything(self) -> None:
+        """Leave only what survives a real loss, and let the next apply make a cluster and a bucket with new names."""
+        self.lost = True
+        self.secrets = {}
+        self.databases = set()
+        self.stores["rt-lake"].objects.clear()
+        self.stores["rt-lake-2"] = LoggedStore("rt-lake-2", self.events)
+        self.new_platform = ("c2", NEW_PLATFORM_OUTPUTS)
+
+    def load_dump(self, script: str) -> str:
+        """Load a dump, which needs the CronJob to be off, and return the last line when the script asks for it."""
+        assert self.cron_suspended
+        self.databases = set(self.loaded_databases)
+        return "restore-test-loaded\n" if self.load_reaches_end and "\\echo restore-test-loaded" in script else "\n"
+
     def running(self) -> list[str]:
         """Return the names of the schedules and sensors that are on."""
         return [item["name"] for item in self.instigators if item["status"] == "RUNNING"]
@@ -1982,6 +2033,11 @@ class World:
 
     def probe(self, command: str, items: str = "[]") -> str:
         """Answer probe_dagster.py."""
+        if command == "run":
+            if items not in self.old_runs:
+                msg = "ProbeError: runOrError: RunNotFoundError"
+                raise rt_shell.ShellError(msg)
+            return f"{self.old_runs[items]}\n"
         if command == "active":
             self.on_active()
             return f"{self.active.pop(0) if self.active else 0}\n"
@@ -1993,9 +2049,24 @@ class World:
             ]
         return json.dumps(self.instigators) if command == "list" else ""
 
-    def query(self, database: str) -> str:
+    def query(self, database: str, script: str, variables: dict[str, str]) -> str:
         """Answer psql."""
         if database in self.sql_errors:
+            return ""
+        if self.lost and database != "postgres" and database not in self.databases:
+            msg = f'psql: error: FATAL:  database "{database}" does not exist'
+            raise rt_shell.ShellError(msg)
+        if database == "postgres":
+            answers = {
+                "SELECT 1;": "1\n",
+                "SELECT datname FROM pg_database;": "".join(f"{name}\n" for name in ["postgres", *self.databases]),
+                "SHOW server_version;": "18.6\n",
+            }
+            return answers[script] if script in answers else self.load_dump(script)
+        if script.startswith("UPDATE"):
+            assert script == rt_dump.UPDATE_DATA_PATH
+            if self.update_works and self.data_path == variables["old"]:
+                self.data_path = variables["new"]
             return ""
         rows = {
             "zitadel": ["user-1", "user-2"],
@@ -2034,19 +2105,21 @@ class World:
         """Return how many events hold a text."""
         return sum(text in event for event in self.events)
 
-    def add_cluster(self, cluster_id: str = "c1") -> None:
+    def add_cluster(self, cluster_id: str = "") -> None:
         """Put a cluster with a node, a gateway and a network in the project."""
+        cluster_id = cluster_id or self.new_platform[0]
         name = f"k8s-cluster-{cluster_id}"
         self.clusters[cluster_id] = {"id": cluster_id, "name": "srdp-hhs", "region": "GRA11", "status": "READY"}
         self.region["instance"] = [{"id": "node", "name": "node", "region": "GRA11"}]
         self.region["volume"] = [volume(item) for item in self.pvs]
-        self.tofu["platform"] = ([cluster_resource(cluster_id), BUCKET_RESOURCE], PLATFORM_OUTPUTS)
+        self.tofu["platform"] = ([cluster_resource(cluster_id), BUCKET_RESOURCE], self.new_platform[1])
         self.region["gateway"] = [{"id": f"gw-{cluster_id}", "name": name}]
         self.region["network"] = [private(f"net-{cluster_id}", name)]
         self.networks.append({"id": f"pn-{cluster_id}", "name": name, "vlanId": self.vlan})
 
-    def add_half_cluster(self, cluster_id: str = "c1") -> None:
+    def add_half_cluster(self, cluster_id: str = "") -> None:
         """Put a cluster that never became READY in the project; the tofu state holds only the data bucket."""
+        cluster_id = cluster_id or self.new_platform[0]
         self.add_cluster(cluster_id)
         self.clusters[cluster_id]["status"] = "INSTALLING"
         self.region |= {"instance": [], "volume": []}
@@ -2171,8 +2244,11 @@ class FakeShell(rt_shell.Shell):
             self._world.lost_answers.remove(lost)
             msg = "Unable to connect to the server: EOF"
             raise rt_shell.ShellError(msg)
-        error = self._world.sql_errors.get(call.argv[-1], "") if "psql" in call.argv else ""
-        return answer, error
+        if "psql" not in call.argv:
+            return answer, ""
+        if DUMP_BODY in call.stdin:
+            return answer, self._world.load_errors
+        return answer, self._world.sql_errors.get(call.argv[call.argv.index("psql") + 1], "")
 
     def _event(self, event: str) -> None:
         if self._world.fails(event):
@@ -2232,31 +2308,54 @@ class FakeShell(rt_shell.Shell):
         return [argv for argv in inits if TOFU_ROOTS[Path(argv[1]).name] == root][-1]
 
     def _kubectl(self, call: "rt_shell.Call") -> str:
-        world, text = self._world, " ".join(call.argv)
+        text = " ".join(call.argv)
         self._event(text)
-        if not world.reachable:
+        if not self._world.reachable:
             raise rt_shell.ShellError(text)
+        return self._exec(call) if "exec" in call.argv else self._objects(call, text)
+
+    def _objects(self, call: "rt_shell.Call", text: str) -> str:
+        """Answer a command on the objects of the cluster."""
+        world = self._world
         if "delete svc srdp-traefik" in text:
             world.service = False
         if "get svc srdp-traefik" in text:
             return json.dumps({"status": {"loadBalancer": {"ingress": [{"ip": LB_IP}]}}}) if world.service else ""
-        if "get pv" in text:
-            items = [{"spec": {"csi": {"volumeHandle": item}}} for item in world.pvs]
-            return json.dumps({"items": [*items, {"spec": {}}]})
-        if "exec" in call.argv or any(
-            part in text for part in (" job ", " jobs ", "cronjob", "pod", "apply -n srdp -f -")
-        ):
-            return self._exec(call) if "exec" in call.argv else self._dump_objects(text)
+        if (answer := self._installed(call, text)) is not None:
+            return answer
+        if any(part in text for part in (" job ", " jobs ", "cronjob", "pod", "apply -n srdp -f -")):
+            return self._dump_objects(text)
         if "get secret" in text:
             return self._secret(call.argv[call.argv.index("secret") + 1])
         if "get deployment" in text:
             return "deployment.apps/api\ndeployment.apps/hub\n"
         return ""
 
+    def _installed(self, call: "rt_shell.Call", text: str) -> str | None:
+        """Answer a command that mostly a restore or its check gives, or return None."""
+        world = self._world
+        volumes = [{"spec": {"csi": {"volumeHandle": item}}} for item in world.pvs]
+        if world.lost and "apply --server-side" in text and text.endswith("-f -"):
+            for item in yaml.safe_load_all(call.stdin):
+                if item["kind"] == "Secret":
+                    world.events.append(f"secret {item['metadata']['name']}")
+                    world.secrets[item["metadata"]["name"]] = item["data"]
+            return ""
+        answers = {
+            " get pv ": json.dumps({"items": [*volumes, {"spec": {}}]}),
+            " get pods ": json.dumps({"items": world.pods}),
+            " get events ": json.dumps({"items": [{"reason": "FailedMount", "message": 'secret "x" not found'}]}),
+            " logs ": world.logs,
+            " get deployment,statefulset,": json.dumps({"items": world.workloads}),
+            " get deployment srdp-zitadel ": "ghcr.io/zitadel/zitadel:v4.11.1@sha256:1",
+            " version ": json.dumps({"serverVersion": {"gitVersion": "v1.35.1"}}),
+        }
+        return next((answer for part, answer in answers.items() if part in text), None)
+
     def _secret(self, name: str) -> str:
         """Return a Secret; before `fill`, every Secret holds the admin token."""
         secrets = self._world.secrets
-        data = secrets.get(name) if secrets else {"pat": base64.b64encode(b"admin-pat-1").decode()}
+        data = secrets.get(name) if secrets or self._world.lost else {"pat": base64.b64encode(b"admin-pat-1").decode()}
         return json.dumps({"metadata": {"name": name}, "type": "Opaque", "data": data}) if data else ""
 
     def _dump_objects(self, text: str) -> str:
@@ -2324,7 +2423,11 @@ class FakeShell(rt_shell.Shell):
             world.tables["hr.public.contract"] = {"rows": 3, "checksum": "b"}
             return ""
         if "psql" in command:
-            return world.query(command[-1])
+            rest = command[command.index("psql") + 1 :]
+            variables = dict(arg.split("=", 1) for arg in rest[2::2])
+            return world.query(rest[0], call.stdin.decode(errors="replace"), variables)
+        if command[:2] == ("python", "-c"):
+            return {"dagster": "1.13.20", "duckdb": "2.0.0", "dlt": "1.33.0"}[command[-1]] + "\n"
         return self._read_dump(command, call.stdout_path)
 
     def _read_dump(self, command: tuple[str, ...], target: Path | None) -> str:
@@ -2338,6 +2441,21 @@ class FakeShell(rt_shell.Shell):
             return f"{hashlib.sha256(body).hexdigest()}  {command[-1]}\n"
         target.write_bytes(body[: len(body) - world.lost_bytes])
         return ""
+
+    def _recipe(self, argv: tuple[str, ...]) -> None:
+        """Run a recipe of the Justfile."""
+        world = self._world
+        if "prod-demo-accounts" in argv:
+            if world.lost and "iam-admin-pat" not in world.secrets:
+                msg = "Secret iam-admin-pat not found, is Zitadel deployed?"
+                raise rt_shell.ShellError(msg)
+            world.on_accounts()
+        if argv[-1] == "prod-hr-chain":
+            if world.lost and world.chain_writes:
+                world.stores["rt-lake-2"].objects["restore-test/gold/new.parquet"] = b"new"
+            world.runs.append(f"run-{len(world.runs) + 1}")
+            if world.tables["hr.public.contract"]["checksum"] == "b":
+                world.tables["lake.gold.contract"] = {"rows": 4, "checksum": "b"}
 
     def _other(self, call: "rt_shell.Call") -> str:
         text = shlex.join(call.argv)
@@ -2355,10 +2473,7 @@ class FakeShell(rt_shell.Shell):
         if text.startswith("helm uninstall"):
             self._world.service = False
             self._world.releases.clear()
-        if call.argv[-1] == "prod-hr-chain":
-            self._world.runs.append(f"run-{len(self._world.runs) + 1}")
-            if self._world.tables["hr.public.contract"]["checksum"] == "b":
-                self._world.tables["lake.gold.contract"] = {"rows": 4, "checksum": "b"}
+        self._recipe(call.argv)
         if text.startswith("dig"):
             return "ns1.example.test.\n" if " NS" in text else f"{LB_IP}\n"
         return ""
@@ -3278,6 +3393,11 @@ class FakeDagster:
         return {
             "workspaceOrError": lambda: {"__typename": "Workspace", "locationEntries": [self.entry]},
             "repositoriesOrError": lambda: {"__typename": "RepositoryConnection", "nodes": [repository]},
+            "runOrError": lambda: (
+                {"__typename": "Run", "status": "SUCCESS"}
+                if variables == {"id": "run-1"}
+                else {"__typename": "RunNotFoundError", "message": "no run"}
+            ),
             "runsOrError": lambda: {"__typename": "Runs", "count": 2},
             "stopRunningSchedule": lambda: {
                 "__typename": done,
@@ -3966,6 +4086,760 @@ def test_outputs_hold_no_secret(ready: "rt_cluster.Context", world: World) -> No
     assert not [call for call in world.calls if call.show_output and call.argv[0] == "kubectl"]
 
 
+# Restore and check
+
+
+NEW_PATH = "s3://rt-lake-2/restore-test/"
+OLD_PATH = "s3://rt-lake/restore-test/"
+ZITADEL = ("iam-admin", "iam-admin-pat", "login-client")
+
+
+@pytest.fixture
+def lost(backed_up: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
+    """Return a context after a loss, where the dump gives back the services of T1."""
+    before = {name: dict(table) for name, table in world.tables.items()}
+    runs = list(world.runs)
+    rt_backup.lose(backed_up)
+    world.tables, world.runs = before, runs
+    world.lose_everything()
+    world.events.clear()
+    world.calls.clear()
+    return backed_up
+
+
+@pytest.fixture
+def restored(lost: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
+    """Return a context after a full restore."""
+    rt_restore.restore(lost, "full")
+    world.events.clear()
+    world.calls.clear()
+    return lost
+
+
+def findings(ctx: "rt_cluster.Context", mode: str = "full") -> dict[str, "rt_report.Finding"]:
+    """Return the last finding of each step."""
+    return {item.step: item for item in rt_findings.load(rt_findings.findings_file(ctx, mode))}
+
+
+def report(ctx: "rt_cluster.Context") -> str:
+    """Return the report of the run."""
+    return rt_findings.report_file(ctx).read_text(encoding="utf-8")
+
+
+def test_restore_order(lost: "rt_cluster.Context", world: World) -> None:
+    """A restore runs its steps in the order of the spec, and changes data_path before the layer `full`."""
+    rt_restore.restore(lost, "full")
+    order = [
+        "tofu platform apply",
+        "secret srdp-zitadel",
+        "secret srdp-ducklake-s3-writer",
+        "put rt-lake-2 restore-test/",
+        "zitadel.enabled=false",
+        "get svc srdp-traefik",
+        f"PUT {ZONE}/record",
+        "@ns1.example.test.",
+        "values-platform.yaml",
+        "prod-demo-accounts",
+    ]
+    assert in_order(world, *order)
+    scripts = [call.stdin for call in world.calls if "psql" in call.argv]
+    load = next(number for number, script in enumerate(scripts) if DUMP_BODY in script)
+    assert load < scripts.index(rt_dump.UPDATE_DATA_PATH.encode())
+    texts = [" ".join(call.argv) for call in world.calls]
+    update = next(number for number, call in enumerate(world.calls) if (call.stdin or b"").startswith(b"UPDATE"))
+    dns = max(number for number, text in enumerate(texts) if "@ns1.example.test." in text)
+    first_sql = next(number for number, call in enumerate(world.calls) if "psql" in call.argv)
+    full = next(number for number, text in enumerate(texts) if "values-platform.yaml" in text)
+    assert dns < first_sql < update < full
+    assert world.data_path == NEW_PATH
+    state = lost.store.load()
+    assert (state.phase, state.lake_bucket, state.cluster_ids[-1]) == ("restored", "rt-lake", "c2")
+    stamps = state.stamps
+    assert stamps["lost_at"] < stamps["restore_started"] < stamps["restore_dump"] <= stamps["restore_ended"]
+
+
+def test_restore_forgets_an_earlier_one(lost: "rt_cluster.Context", world: World) -> None:
+    """The times and the comparison of an earlier restore do not count for this one."""
+    old = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
+    names = ("restore_started", "restore_dump", "restore_ended", "check_started", "usable_at")
+    stamps = dict.fromkeys(names, old) | lost.store.load().stamps
+    set_state(lost, stamps=stamps, compared=True)
+    world.failures["tofu platform apply"] = 1
+    with pytest.raises(rt_shell.ShellError):
+        rt_restore.restore(lost, "full")
+    state = lost.store.load()
+    assert set(names) & state.stamps.keys() == {"restore_started"}
+    assert state.stamps["restore_started"] > old
+    assert "lost_at" in state.stamps
+    assert not state.compared
+
+
+def test_restore_uses_new_s3_keys(lost: "rt_cluster.Context", world: World) -> None:
+    """The S3 Secrets hold the keys of the new bucket, also when secrets.json has an old one."""
+    path = lost.state_dir / "secrets.json"
+    saved = json.loads(path.read_text())
+    old = {"name": "srdp-ducklake-s3-writer", "type": "Opaque", "data": {"secret": base64.b64encode(b"old").decode()}}
+    rt_state.write_private(path, json.dumps([*saved, old]))
+    rt_restore.restore(lost, "full")
+    for role in ("writer", "reader"):
+        secret = world.secrets[f"srdp-ducklake-s3-{role}"]["secret"]
+        assert base64.b64decode(secret) == f"{role}-secret-2".encode()
+    assert world.count("secret srdp-ducklake-s3-writer") == 1
+
+
+def test_restore_gives_back_saved_secrets(lost: "rt_cluster.Context", world: World) -> None:
+    """Every saved Secret is in the cluster with its old value before helm runs."""
+    saved = {item["name"]: item["data"] for item in json.loads((lost.state_dir / "secrets.json").read_text())}
+    rt_restore.restore(lost, "full")
+    assert {name: world.secrets[name] for name in saved} == saved
+    assert set(ZITADEL) <= saved.keys()
+    first_helm = world.index("helm upgrade")
+    assert max(world.index(f"secret {name}") for name in saved) < first_helm
+
+
+def test_restore_generates_no_secret(lost: "rt_cluster.Context", world: World) -> None:
+    """No step makes a new value for a Secret, an account, a login client or a test user."""
+    rt_restore.restore(lost, "full")
+    assert world.count("local_secrets.py") == world.count("rt_login.py ensure") == 0
+
+
+def test_restored_lake_equals_backup(lost: "rt_cluster.Context", world: World) -> None:
+    """The new bucket gets every object of the copy under the prefix of the platform."""
+    rt_restore.restore(lost, "full")
+    assert world.stores["rt-lake-2"].objects == {
+        "restore-test/bronze/a.parquet": b"a1",
+        "restore-test/gold/b.parquet": b"b22",
+    }
+    assert world.stores["rt-lake"].objects == {}
+
+
+@pytest.mark.parametrize("damage", ["object", "dump", "used-bucket", "stand-t1.json", "secrets.json"])
+def test_unusable_backup_stops_restore(lost: "rt_cluster.Context", world: World, damage: str) -> None:
+    """A backup that is not whole, or a new bucket that is not empty, stops the restore before helm."""
+    objects = world.stores["rt-backup"].objects
+    if damage == "object":
+        del objects["lake/gold/b.parquet"]
+    elif damage == "dump":
+        objects[SAVED_DUMP] += b"x"
+    elif damage == "used-bucket":
+        world.stores["rt-lake-2"].objects["restore-test/old.parquet"] = b"old"
+    else:
+        (lost.state_dir / damage).unlink()
+    with pytest.raises((rt_cluster.StepError, rt_dump.DumpError)):
+        rt_restore.restore(lost, "full")
+    assert world.count("helm upgrade") == 0
+    # Only the new bucket needs a paid cluster before it can be judged.
+    assert world.count("tofu platform apply") == (damage == "used-bucket")
+
+
+def test_changed_copy_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """A copy with other sizes than at the time of the backup stops the restore after the copy too."""
+    real = lost.effects.open_store
+
+    def open_store(settings: object) -> LoggedStore:
+        if settings.bucket == "rt-lake-2":
+            world.stores["rt-backup"].objects["lake/late.parquet"] = b"late"
+        return real(settings)
+
+    ctx = lost.model_copy(update={"effects": lost.effects.model_copy(update={"open_store": open_store})})
+    with pytest.raises(rt_cluster.StepError, match=re.escape("(3, 9)")):
+        rt_restore.restore(ctx, "full")
+    assert world.count("helm upgrade") == 0
+
+
+def test_unknown_dump_error_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """An unknown psql error stops before the layer `full`, and no context line with row data gets out."""
+    world.load_errors += 'ERROR:  permission denied\nCONTEXT:  COPY users, line 1: "row-data"\nDETAIL:  row-data\n'
+    with pytest.raises(rt_dump.DumpError, match="permission denied") as error:
+        rt_restore.restore(lost, "full")
+    assert "row-data" not in str(error.value)
+    assert "restore-test-lose" in " ".join(error.value.__notes__)
+    assert lost.store.load().phase == "restore_started"
+    assert world.count("values-platform.yaml") == 0
+    assert world.data_path == OLD_PATH
+    written = rt_findings.findings_file(lost, "full").read_text()
+    assert "permission denied" in written
+    assert "row-data" not in written
+    world.load_errors = ALLOWED_LOAD_ERRORS
+    rt_backup.lose(lost)
+    assert lost.store.load().phase == "lost"
+
+
+def test_many_dump_errors_are_counted(lost: "rt_cluster.Context", world: World) -> None:
+    """The error gives the number of unexpected lines and names the first ones, masked."""
+    world.load_errors = "".join(f"ERROR:  bad {number} masterkey-value\n" for number in range(50))
+    with pytest.raises(rt_dump.DumpError, match="50 unexpected errors") as error:
+        rt_restore.restore(lost, "full")
+    assert "bad 0 ***" in str(error.value)
+    assert "bad 49" not in str(error.value)
+
+
+def test_cut_load_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """A stream that ends early gives no psql error, so the last line of the script has to come back."""
+    world.load_reaches_end = False
+    with pytest.raises(rt_dump.DumpError, match="end of the dump"):
+        rt_restore.restore(lost, "full")
+    assert world.count("values-platform.yaml") == 0
+
+
+@pytest.mark.parametrize("name", DATABASES)
+def test_missing_database_stops_restore(lost: "rt_cluster.Context", world: World, name: str) -> None:
+    """Every database of the platform must exist after the load."""
+    world.loaded_databases.remove(name)
+    with pytest.raises(rt_dump.DumpError, match=name):
+        rt_restore.restore(lost, "full")
+    assert world.count("values-platform.yaml") == 0
+
+
+def test_unchanged_data_path_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """The path is read back after the UPDATE, because psql gives no error when no row changes."""
+    world.update_works = False
+    with pytest.raises(rt_dump.DumpError, match="rt-lake-2"):
+        rt_restore.restore(lost, "full")
+    assert world.count("values-platform.yaml") == 0
+
+
+def test_other_data_path_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """A dump of another catalog stops the restore before the UPDATE."""
+    world.data_path = "s3://other/restore-test/"
+    with pytest.raises(rt_dump.DumpError, match="other"):
+        rt_restore.restore(lost, "full")
+    assert not [call for call in world.calls if (call.stdin or b"").startswith(b"UPDATE")]
+
+
+def test_failed_update_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """An SQL error of the UPDATE, which psql exits with 0, is in the message."""
+    run = lost.shell.run_split
+
+    def refuse(call: "rt_shell.Call") -> tuple[str, str]:
+        answer, error = run(call)
+        return answer, "ERROR:  read-only" if (call.stdin or b"").startswith(b"UPDATE") else error
+
+    lost.shell.run_split = refuse
+    with pytest.raises(rt_cluster.StepError, match="read-only"):
+        rt_restore.restore(lost, "full")
+    assert world.count("values-platform.yaml") == 0
+
+
+@pytest.mark.parametrize("name", ["srdp-zitadel-1", "srdp-setup-1", "srdp-dagster-daemon-1", "marquez-1"])
+@pytest.mark.parametrize(("phase", "refused"), [("Running", True), ("Pending", True), ("Succeeded", False)])
+def test_other_pod_stops_the_load(
+    lost: "rt_cluster.Context", world: World, name: str, phase: str, *, refused: bool
+) -> None:
+    """No pod that can use a database runs while the dump loads."""
+    world.pods.append(pod_item(name, phase=phase))
+    if not refused:
+        rt_restore.restore(lost, "full")
+        return
+    with pytest.raises(rt_cluster.StepError, match=name):
+        rt_restore.restore(lost, "full")
+    assert world.databases == set()
+
+
+def test_load_waits_for_the_database(lost: "rt_cluster.Context", world: World) -> None:
+    """The dump loads after the primary is rolled out and accepts a connection."""
+    run = lost.shell.run_split
+    refusals = [1, 1]
+
+    def starting(call: "rt_shell.Call") -> tuple[str, str]:
+        if call.stdin == b"SELECT 1;" and refusals:
+            refusals.pop()
+            msg = "psql: error: FATAL:  the database system is starting up"
+            raise rt_shell.ShellError(msg)
+        return run(call)
+
+    lost.shell.run_split = starting
+    rt_restore.restore(lost, "full")
+    assert refusals == []
+    assert in_order(world, "rollout status statefulset/db-postgresql-primary", '"suspend": true', '"suspend": false')
+    assert lost.store.load().cron_suspended is None
+
+
+def test_dev_vlan_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """A network of the new cluster on a VLAN of dev goes at once, and no dump loads."""
+    world.vlan = 10
+    with pytest.raises(rt_ovh.OvhError, match="VLAN 10"):
+        rt_restore.restore(lost, "full")
+    assert world.count("delete svc srdp-traefik") == 1
+    assert world.databases == set()
+    assert lost.store.load().phase == "restore_started"
+
+
+def test_new_account_secret_fails_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """New service accounts prove that the old ones are not back, and the saved file stays."""
+    path = lost.state_dir / rt_backup.ACCOUNTS_FILE
+    before = path.read_text()
+    world.on_accounts = lambda: path.write_text("KEY=new\n")
+    with pytest.raises(rt_cluster.StepError, match="service account"):
+        rt_restore.restore(lost, "full")
+    assert path.read_text() == before
+
+
+def test_failed_accounts_keep_saved_file(lost: "rt_cluster.Context", world: World) -> None:
+    """The saved service accounts stay for the next restore, also when the recipe fails after a change."""
+    path = lost.state_dir / rt_backup.ACCOUNTS_FILE
+    before = path.read_text()
+
+    def change() -> None:
+        path.write_text("KEY=new\n")
+        msg = "the API does not restart"
+        raise rt_shell.ShellError(msg)
+
+    world.on_accounts = change
+    with pytest.raises(rt_shell.ShellError, match="restart"):
+        rt_restore.restore(lost, "full")
+    assert path.read_text() == before
+
+
+@pytest.mark.parametrize("script", [b"SELECT 1;", b"UPDATE", b"--"], ids=["query", "update", "load"])
+def test_restore_survives_lost_psql(lost: "rt_cluster.Context", script: bytes) -> None:
+    """A psql call that loses the API server runs again."""
+    run = lost.shell.run_split
+    lost_calls: list[bytes] = []
+
+    def drop(call: "rt_shell.Call") -> tuple[str, str]:
+        if "psql" in call.argv and call.stdin.startswith(script) and not lost_calls:
+            lost_calls.append(call.stdin)
+            msg = "Unable to connect to the server: dial tcp: i/o timeout"
+            raise rt_shell.ShellError(msg)
+        return run(call)
+
+    lost.shell.run_split = drop
+    rt_restore.restore(lost, "full")
+    assert len(lost_calls) == 1
+    assert lost.store.load().phase == "restored"
+
+
+def test_restore_starts_no_schedule(restored: "rt_cluster.Context", world: World) -> None:
+    """The schedules stay off until the check has compared the stand."""
+    assert world.running() == []
+    assert restored.store.load().phase == "restored"
+
+
+def test_omit_mode_records_failures(lost: "rt_cluster.Context", world: World) -> None:
+    """Without the Zitadel Secrets the failures become findings, and each Secret is present or absent."""
+    login = pod_item("srdp-zitadel-login-1", ready=False, volumes=[{"secret": {"secretName": "login-client"}}])
+    login["status"]["containerStatuses"] = [
+        {"name": "zitadel-login", "ready": False, "state": {"waiting": {"reason": "ContainerCreating"}}}
+    ]
+    template = {"spec": {"volumes": [{"secret": {"secretName": "login-client"}}]}}
+    script = "kubectl create secret generic iam-admin-pat --from-file=pat"
+    writer = {"spec": {"containers": [{"name": "w", "command": ["sh", "-c", script]}]}}
+    world.workloads = [
+        {"kind": "Deployment", "metadata": {"name": "srdp-zitadel-login"}, "spec": {"template": template}},
+        {"kind": "Job", "metadata": {"name": "srdp-zitadel-setup"}, "spec": {"template": writer}},
+    ]
+    apply = lost.shell.run_split
+
+    def install(call: "rt_shell.Call") -> tuple[str, str]:
+        if any("values-platform.yaml" in arg for arg in call.argv):
+            world.pods.append(login)
+        return apply(call)
+
+    lost.shell.run_split = install
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    assert lost.store.load().phase == "explored"
+    found = findings(lost, "omit-zitadel-secrets")
+    assert not found["prod-demo-accounts"].ok
+    assert "iam-admin-pat not found" in found["prod-demo-accounts"].detail
+    assert [found[f"Secret {name}"].ok for name in ZITADEL] == [False] * 3
+    assert all("afwezig" in found[f"Secret {name}"].detail for name in ZITADEL)
+    assert "Deployment/srdp-zitadel-login" in found["Secret login-client"].detail
+    assert "Job/srdp-zitadel-setup" in found["Secret iam-admin-pat"].detail
+    assert "Job/" not in found["Secret iam-admin"].detail
+    pod = found["Pod srdp-zitadel-login-1"]
+    assert not pod.ok
+    assert "ContainerCreating" in pod.detail
+    assert "FailedMount" in pod.detail
+    assert not set(ZITADEL) & world.secrets.keys()
+    assert not rt_findings.findings_file(lost, "full").exists()
+
+
+def test_omit_mode_limits_helm(lost: "rt_cluster.Context", world: World) -> None:
+    """The layer `full` gets 15 minutes in total, and a failed helm does not stop the exploration."""
+    run = lost.shell.run_split
+
+    def fail(call: "rt_shell.Call") -> tuple[str, str]:
+        answer = run(call)
+        if any("values-platform.yaml" in arg for arg in call.argv):
+            msg = "helm timed out"
+            raise rt_shell.ShellError(msg)
+        return answer
+
+    lost.shell.run_split = fail
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    (full,) = [call for call in world.calls if any("values-platform.yaml" in arg for arg in call.argv)]
+    assert full.timeout == 900
+    found = findings(lost, "omit-zitadel-secrets")
+    assert "helm timed out" in found["laag full"].detail
+    assert world.count("prod-demo-accounts") == 1
+    assert lost.store.load().phase == "explored"
+
+
+def test_omit_mode_stops_before_the_dump(lost: "rt_cluster.Context", world: World) -> None:
+    """A failure up to and including the load of the dump also stops the exploring restore."""
+    world.load_reaches_end = False
+    with pytest.raises(rt_dump.DumpError):
+        rt_restore.restore(lost, "omit-zitadel-secrets")
+    assert lost.store.load().phase == "restore_started"
+
+
+def test_explore_present_secret(lost: "rt_cluster.Context", world: World) -> None:
+    """A Secret that the setup Job makes anyway is reported as present."""
+    world.on_accounts = lambda: None
+    run = lost.shell.run_split
+
+    def create(call: "rt_shell.Call") -> tuple[str, str]:
+        if any("values-platform.yaml" in arg for arg in call.argv):
+            world.secrets["iam-admin"] = {"key": "eA=="}
+        return run(call)
+
+    lost.shell.run_split = create
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    found = findings(lost, "omit-zitadel-secrets")
+    assert found["Secret iam-admin"].ok
+    assert "aanwezig" in found["Secret iam-admin"].detail
+    assert not found["Secret login-client"].ok
+
+
+def crashed_pod(**state: object) -> dict[str, object]:
+    """Return a pod with one container that restarts."""
+    pod = pod_item("api-1", ready=False)
+    pod["status"]["containerStatuses"] = [{"name": "api", "ready": False, **state}]
+    return pod
+
+
+def test_pod_problem_names_reason_and_log(lost: "rt_cluster.Context", world: World) -> None:
+    """A crashing container gives its exit code and at most 20 masked log lines of the run that failed."""
+    ended = {"terminated": {"exitCode": 3, "reason": "Error"}}
+    waiting = {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off"}}
+    world.pods = [crashed_pod(state=waiting, lastState=ended), pod_item("ok-1"), pod_item("done-1", phase="Succeeded")]
+    world.logs = "".join(f"line {number} masterkey-value 203.0.113.9 {'x' * 5000}\n" for number in range(40))
+    (found,) = rt_diagnose.pod_problems(lost)
+    assert found.step == "Pod api-1"
+    for text in ("CrashLoopBackOff", "Error", "3"):
+        assert text in found.detail
+    lines = [line for line in found.detail.splitlines() if line.startswith("line ")]
+    assert len(lines) == 20
+    assert lines[-1].startswith("line 39 *** *** ")
+    assert max(map(len, lines)) <= 400
+    call = next(call for call in world.calls if "logs" in call.argv)
+    assert {"--previous", "--tail=20"} <= set(call.argv)
+
+
+def test_running_pod_log_is_the_current_one(lost: "rt_cluster.Context", world: World) -> None:
+    """A container that runs without being ready has no earlier run to read."""
+    world.pods = [crashed_pod(state={"running": {"startedAt": "2026-12-24T10:00:00Z"}})]
+    (found,) = rt_diagnose.pod_problems(lost)
+    assert "log line" in found.detail
+    call = next(call for call in world.calls if "logs" in call.argv)
+    assert "--previous" not in call.argv
+
+
+def test_failed_job_is_a_problem(lost: "rt_cluster.Context", world: World) -> None:
+    """A Job that ran out of time is reported, because its pods can be gone."""
+    condition = {"type": "Failed", "status": "True", "reason": "DeadlineExceeded", "message": "too long"}
+    world.workloads = [
+        {"kind": "Job", "metadata": {"name": "srdp-zitadel-setup"}, "status": {"conditions": [condition]}},
+        {
+            "kind": "Job",
+            "metadata": {"name": "srdp-setup"},
+            "status": {"conditions": [{"type": "Failed", "status": "False"}]},
+        },
+    ]
+    (found,) = rt_diagnose.job_problems(rt_diagnose.read_workloads(lost))
+    assert found.step == "Job srdp-zitadel-setup"
+    assert "DeadlineExceeded" in found.detail
+
+
+def test_check_passes(restored: "rt_cluster.Context", world: World) -> None:
+    """After the comparison the schedules start, the chain runs, and the platform counts as usable."""
+    rt_check.check(restored)
+    order = (
+        "rollout status",
+        "probe_stand",
+        "python - start",
+        "python - run run-1",
+        "prod-hr-chain",
+        "prod-oeapi-check",
+        "rt_login.py login",
+    )
+    assert in_order(world, *order)
+    state = restored.store.load()
+    assert (state.phase, state.compared) == ("checked", True)
+    assert state.stamps["restore_ended"] <= state.stamps["usable_at"]
+    assert world.running() == ["hr_chain_schedule", "hr_run_success_sensor"]
+    assert all(item.ok for item in findings(restored).values())
+    assert world.count("rt_login.py ensure") == world.count("local_secrets.py") == 0
+    assert rt_findings.report_file(restored).stat().st_mode & 0o777 == 0o600
+    assert "Het herstel is geslaagd" in report(restored)
+
+
+def test_check_compares_before_new_run(restored: "rt_cluster.Context", world: World) -> None:
+    """With a difference no schedule starts and no chain runs, and the report names the difference."""
+    world.tables["lake.gold.contract"] = {"rows": 2, "checksum": "a"}
+    world.tables["ods.public.contract"] = {"rows": 3, "checksum": "z"}
+    with pytest.raises(rt_cluster.StepError, match="2 differences"):
+        rt_check.check(restored)
+    assert world.count("python - start") == world.count("prod-hr-chain") == 0
+    state = restored.store.load()
+    assert (state.phase, state.compared) == ("check_started", False)
+    assert "usable_at" not in state.stamps
+    written = rt_findings.findings_file(restored, "full").read_text()
+    for text in ("lake.gold.contract: 2 rows instead of 3", "ods.public.contract: checksum differs"):
+        assert text in written
+        assert text in report(restored)
+    assert "niet geslaagd" in report(restored)
+
+
+def test_report_shows_no_old_stand(restored: "rt_cluster.Context", world: World) -> None:
+    """A check that stops before the comparison does not show the stand of an earlier restore."""
+    rt_state.write_private(restored.state_dir / rt_check.NOW_FILE, (restored.state_dir / "stand-t1.json").read_text())
+    world.failures["kubectl rollout status deployment.apps/api -n srdp --timeout=900s"] = 1
+    with pytest.raises(rt_shell.ShellError):
+        rt_check.check(restored)
+    assert "De stand na het herstel is niet gelezen" in report(restored)
+
+
+def test_long_error_is_cut(restored: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
+    """A finding keeps the first and the last lines of an error, without the end of a long line."""
+
+    def refuse(_ctx: object) -> None:
+        raise rt_shell.ShellError("\n".join(f"{number} {'x' * 5000}" for number in range(100)))
+
+    monkeypatch.setattr(rt_check, "check_login", refuse)
+    with pytest.raises(rt_shell.ShellError):
+        rt_check.check(restored)
+    lines = findings(restored)["inloggen"].detail.splitlines()
+    assert (len(lines), max(map(len, lines))) == (25, 400)
+    assert lines[-1].startswith("99 ")
+
+
+@pytest.mark.parametrize("service", ["runs", "layer"])
+def test_lost_service_or_layer_fails_check(restored: "rt_cluster.Context", world: World, service: str) -> None:
+    """A run of T1 that is gone, or a layer without rows, fails the check without an ID in the findings."""
+    if service == "runs":
+        world.runs = ["run-other"]
+    else:
+        world.tables["lake.platinum.contract"] = {"rows": 0, "checksum": "a"}
+    with pytest.raises((rt_cluster.StepError, rt_stand.StandError)):
+        rt_check.check(restored)
+    assert world.count("python - start") == 0
+    text = rt_findings.findings_file(restored, "full").read_text()
+    assert "run-1" not in text
+    assert "dagster_runs: 2 of 2 IDs are missing" in text or "lake.platinum." in text
+
+
+def test_check_resume_skips_compare(restored: "rt_cluster.Context", world: World) -> None:
+    """A check that already compared goes on without a comparison against data that a run changed."""
+    chain = shlex.join(
+        ("just", "--justfile", str(REPO_ROOT / "Justfile"), f"kubeconfig={rt_cluster.kubeconfig(restored)}")
+    )
+    world.failures[f"{chain} prod-hr-chain"] = 1
+    with pytest.raises(rt_shell.ShellError):
+        rt_check.check(restored)
+    state = restored.store.load()
+    assert (state.phase, state.compared, "usable_at" in state.stamps) == ("check_started", True, False)
+    world.tables["lake.gold.contract"] = {"rows": 9, "checksum": "new"}
+    world.events.clear()
+    rt_check.check(restored)
+    assert world.count("probe_stand") == 0
+    assert restored.store.load().phase == "checked"
+    text = report(restored)
+    assert "| lake.gold | 1 | 3 | 1 | 3 |" in text
+    assert "nieuwe run: mislukt" in text
+    assert "nieuwe run: gelukt" in text
+
+
+@pytest.mark.parametrize("other", ["extra", "missing"])
+def test_other_schedules_fail_check(restored: "rt_cluster.Context", world: World, other: str) -> None:
+    """Exactly the saved schedules and sensors must run, not one more and not one less."""
+    if other == "extra":
+        world.instigators[2]["status"] = "RUNNING"
+    else:
+        world.instigators.pop(0)
+    with pytest.raises(rt_cluster.StepError, match="optional_sensor" if other == "extra" else "hr_chain_schedule"):
+        rt_check.check(restored)
+    assert world.count("prod-hr-chain") == 0
+
+
+def test_unreadable_old_run_fails_check(restored: "rt_cluster.Context", world: World) -> None:
+    world.old_runs = {}
+    with pytest.raises(rt_shell.ShellError, match="RunNotFoundError"):
+        rt_check.check(restored)
+    assert not findings(restored)["oude run"].ok
+
+
+def test_chain_without_new_objects_fails(restored: "rt_cluster.Context", world: World) -> None:
+    """A chain that leaves the new bucket as it was did not write to it."""
+    world.chain_writes = False
+    with pytest.raises(rt_cluster.StepError, match="objects"):
+        rt_check.check(restored)
+    assert "usable_at" not in restored.store.load().stamps
+
+
+def test_failed_login_is_not_usable(restored: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
+    """The platform is usable only after the login, and the report still comes."""
+
+    def refuse(_ctx: object) -> None:
+        msg = "login failed at 203.0.113.9"
+        raise rt_shell.ShellError(msg)
+
+    monkeypatch.setattr(rt_check, "check_login", refuse)
+    with pytest.raises(rt_shell.ShellError):
+        rt_check.check(restored)
+    assert "usable_at" not in restored.store.load().stamps
+    assert "login failed at ***" in report(restored)
+
+
+def test_unreadable_version_keeps_the_report(restored: "rt_cluster.Context", world: World) -> None:
+    """A version that cannot be read is unknown and does not fail the check."""
+    world.sql_errors["postgres"] = "ERROR:  no"
+    rt_check.check(restored)
+    text = report(restored)
+    assert "| PostgreSQL | onbekend |" in text
+    for version in ("0.1.0-rc.7", "v1.35.1", "1.13.20", "v4.11.1", "2.0.0"):
+        assert version in text
+
+
+@pytest.mark.parametrize("phase", ["restore_started", "restored", "explored", "check_started", "checked"])
+def test_down_after_restore(lost: "rt_cluster.Context", world: World, phase: str) -> None:
+    """`down` removes the new cluster and bucket from every phase of the restore, and the findings stay."""
+    mode = "omit-zitadel-secrets" if phase == "explored" else "full"
+    if phase == "restore_started":
+        world.load_reaches_end = False
+        with pytest.raises(rt_dump.DumpError):
+            rt_restore.restore(lost, mode)
+    else:
+        rt_restore.restore(lost, mode)
+    if phase in ("check_started", "checked"):
+        world.chain_writes = phase == "checked"
+        with pytest.raises(rt_cluster.StepError) if phase == "check_started" else contextlib.nullcontext():
+            rt_check.check(lost)
+    assert lost.store.load().phase == phase
+    kept = rt_findings.findings_file(lost, mode)
+    before = kept.read_text()
+    rt_phases.down(lost)
+    assert world.tofu == {}
+    assert "rt-lake-2" in world.emptied
+    assert not lost.state_dir.exists()
+    assert kept.read_text() == before
+
+
+def test_whole_run_after_exploring(lost: "rt_cluster.Context", world: World) -> None:
+    """The measured restore after an exploring one passes, and its report also holds the exploration."""
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    first = lost.store.load().stamps["restore_started"]
+    rt_backup.lose(lost)
+    world.secrets, world.databases, world.data_path = {}, set(), OLD_PATH
+    world.slept += 600
+    rt_restore.restore(lost, "full")
+    rt_check.check(lost)
+    state = lost.store.load()
+    assert state.phase == "checked"
+    assert state.stamps["restore_started"] > first
+    text = report(lost)
+    assert "geslaagd" in text
+    assert "Secret iam-admin-pat: mislukt" in text
+
+
+def test_report_holds_no_secret(restored: "rt_cluster.Context") -> None:
+    """No saved value, S3 key, project ID or address is in the report, and the names of the Secrets are."""
+    saved = rt_secrets.load_saved((restored.state_dir / "secrets.json").read_text())
+    path = rt_findings.findings_file(restored, "full")
+    restored.shell.hide("v1.35.1")
+    leak = "masterkey-value demo-project-1 203.0.113.9 writer-secret-2"
+    rt_findings.record(restored, path, rt_report.Finding(step="lek", ok=False, detail=leak))
+    rt_check.check(restored)
+    for text in (report(restored), path.read_text()):
+        assert not [value for value in rt_secrets.values_of(saved) if value in text]
+        assert not [value for value in leak.split() if value in text]
+        assert "*** *** *** ***" in text
+    assert all(item.name in report(restored) for item in saved)
+    assert "| Kubernetes | *** |" in report(restored)
+
+
+def at(hour: int, minute: int, second: int = 0) -> datetime:
+    """Return a moment on the day of the run."""
+    return datetime(2026, 12, 24, hour, minute, second, tzinfo=UTC)
+
+
+def made_report(t1: "rt_stand.Stand", **stamps: datetime) -> "rt_report.Report":
+    """Return a report where the loss took one changed table and one new table."""
+    t2 = with_table(with_table(t1, CONTRACT, rows=5, checksum="b"), "hr.public.contract", checksum="b")
+    state = rt_state.RunState(run_id=RUN_ID, version="0.1.0-rc.7", compared=True, stamps=stamps)
+    return rt_report.Report(state=state, t1=t1, t2=t2, now=t1, findings=(), versions={})
+
+
+def test_report_names_times_and_loss(t1: "rt_stand.Stand") -> None:
+    """The report gives the recovery times, the lost time and the lost rows per table."""
+    text = rt_report.render(
+        made_report(
+            t1,
+            backup_dump=at(10, 0),
+            lost_at=at(10, 30),
+            cleanup_started=at(10, 31),
+            cleanup_ended=at(10, 35, 5),
+            restore_started=at(12, 0),
+            restore_ended=at(12, 40),
+            usable_at=at(12, 50),
+        )
+    )
+    assert "eind van het herstel: 40 min\n" in text
+    assert "bruikbaar platform: 50 min\n" in text
+    assert "Verloren tijd, van de dump tot het verlies: 30 min\n" in text
+    assert "4 min 5 s" in text
+    assert f"| {CONTRACT} | 3 | 5 | 2 | ja |" in text
+    assert "| hr.public.contract | 3 | 3 | 0 | ja |" in text
+    assert "| lake.gold | 1 | 3 | 1 | 3 |" in text
+    assert "| dagster_runs | 1 | 1 | 0 |" in text
+    assert "Het herstel is geslaagd" in text
+
+
+def test_report_without_usable_platform(t1: "rt_stand.Stand") -> None:
+    """Without `usable_at` the report does not claim success, and a time that is missing is not measured."""
+    text = rt_report.render(made_report(t1, restore_started=at(12, 0)))
+    assert "niet geslaagd" in text
+    assert "Het herstel is geslaagd" not in text
+    assert "bruikbaar platform: niet gemeten" in text
+
+
+def test_report_shows_lines_of_a_finding(t1: "rt_stand.Stand") -> None:
+    """The lines of a detail stay in a code block, also with backticks or a pipe in them."""
+    found = rt_report.Finding(step="Pod api-1", ok=False, detail="a | b\n```\n# c")
+    text = rt_report.render(made_report(t1).model_copy(update={"findings": (found,), "explored": (found,)}))
+    assert text.count("- Pod api-1: mislukt\n\n  ````text\n  a | b\n  ```\n  # c\n  ````\n") == 2
+
+
+def test_failed_psql_hides_row_data(tmp_path: Path) -> None:
+    """A failed command with `stderr_lines` shows and logs only the lines that match."""
+    shell = rt_shell.Shell(tmp_path / "x.log")
+    script = "printf 'ERROR:  bad\\nDETAIL:  row-data\\n' >&2; exit 3"
+    call = rt_shell.Call(argv=("bash", "-c", script, "row"), stderr_lines=rt_platform.PSQL_STDERR)
+    with pytest.raises(rt_shell.ShellError) as error:
+        shell.run(call)
+    for text in (str(error.value).split("--- stderr")[1], (tmp_path / "x.log").read_text().split("--- stderr")[1]):
+        assert "ERROR:  bad" in text
+        assert "row-data" not in text
+
+
+def test_psql_hides_row_data(built: "rt_cluster.Context", world: World) -> None:
+    """Psql only shows error lines, and a lost connection is still recognised."""
+    rt_platform.psql(built, "zitadel", b"SELECT 1;")
+    pattern = world.calls[-1].stderr_lines
+    shown = ("ERROR:  x", "psql: error: x", "error: unable to upgrade connection", *rt_cluster.LOST_CONNECTION[:1])
+    assert all(pattern.search(line) for line in shown)
+    assert pattern.search("The connection to the server x was refused - did you specify the right host or port?")
+    assert not any(pattern.search(line) for line in ("CONTEXT:  COPY a", "DETAIL:  x", "LINE 1: INSERT", "HINT:  x"))
+
+
+def test_probe_reads_one_run(dagster: FakeDagster, capsys: pytest.CaptureFixture[str]) -> None:
+    probe_dagster.main(["run", "run-1"])
+    assert capsys.readouterr().out == "SUCCESS\n"
+    with pytest.raises(probe_dagster.ProbeError, match="RunNotFoundError"):
+        probe_dagster.main(["run", "run-2"])
+
+
 def just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Run just in the repo root."""
     if shutil.which("just") is None:
@@ -3976,13 +4850,17 @@ def just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
 
 def test_recipes_call_run_py() -> None:
     """Every recipe exists, and a version with shell syntax stays one argument."""
-    for recipe in ("restore-test-up", "restore-test-backup", "restore-test-lose", "restore-test-down"):
+    for name in ("up", "backup", "lose", "restore", "check", "down"):
+        recipe = f"restore-test-{name}"
         shown = just("--show", recipe)
         assert shown.returncode == 0, shown.stderr
         assert "spikes/restore-test/run.py" in shown.stdout
     dry = just("--dry-run", "restore-test-up", "0.1.0-rc.7; id")
     assert dry.returncode == 0, dry.stderr
     assert shlex.split(dry.stderr)[-3:] == ["up", "0.1.0-rc.7; id", ""]
+    for args, mode in (((), "full"), (("omit-zitadel-secrets",), "omit-zitadel-secrets")):
+        dry = just("--dry-run", "restore-test-restore", *args)
+        assert shlex.split(dry.stderr)[-2:] == ["restore", mode]
 
 
 @pytest.mark.parametrize("recipe", ["_restore-test-bg", "_restore-test-wait"])
@@ -4091,14 +4969,25 @@ def test_cli_runs_one_command_at_a_time(tmp_path: Path) -> None:
         pass
 
 
-@pytest.mark.parametrize("command", ["backup", "lose"])
-def test_cli_runs_the_new_phases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
-    """`run.py` passes the context of the run to the phase."""
+@pytest.mark.parametrize(
+    ("args", "module", "extra"),
+    [
+        (("backup",), "rt_backup", ()),
+        (("lose",), "rt_backup", ()),
+        (("restore",), "rt_restore", ("full",)),
+        (("restore", "omit-zitadel-secrets"), "rt_restore", ("omit-zitadel-secrets",)),
+        (("check",), "rt_check", ()),
+    ],
+)
+def test_cli_runs_the_new_phases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...], module: str, extra: tuple[str, ...]
+) -> None:
+    """`run.py` passes the context of the run, and the mode of a restore, to the phase."""
     config = tmp_path / ".config/platform"
     config.mkdir(parents=True)
     write_settings(config)
     monkeypatch.setenv("HOME", str(tmp_path))
-    seen: list[Path] = []
-    monkeypatch.setattr(run_cli.rt_backup, command, lambda ctx: seen.append(ctx.state_dir))
-    assert run_cli.main([command]) == 0
-    assert seen == [config / "restore-test"]
+    seen: list[tuple[object, ...]] = []
+    monkeypatch.setattr(getattr(run_cli, module), args[0], lambda ctx, *rest: seen.append((ctx.state_dir, *rest)))
+    assert run_cli.main(args) == 0
+    assert seen == [(config / "restore-test", *extra)]

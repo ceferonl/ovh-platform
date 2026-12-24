@@ -58,6 +58,7 @@ class Call(BaseModel):
     show_output: bool = False
     hold_lock: bool = False
     stdout_path: Path | None = None
+    stderr_lines: re.Pattern[str] | None = None
 
 
 class ShellError(RuntimeError):
@@ -202,6 +203,7 @@ class Shell:
 
         The command gets the environment without `OVH_*`, `AWS_*`, `TF_VAR_*` and `KUBECONFIG`, plus `call.env`.
         The log holds the output only with `call.show_output`, and the last lines of stderr of a failed command.
+        With `call.stderr_lines`, the log and the error only hold the lines of stderr that match it.
 
         Raises:
             ShellError: The command cannot start, times out or exits with another code than 0.
@@ -237,13 +239,14 @@ class Shell:
             stdout, stderr = done.stdout or b"", done.stderr
         head = f"$ {command}\n{status}"
         out, err_text = _decode(stdout), _decode(stderr)
+        err_shown = _matching(err_text, call.stderr_lines)
         if code == 0:
             written = call.stdout_path.stat().st_size if call.stdout_path else len(stdout)
             sizes = f"stdout {written} bytes, stderr {len(stderr)} bytes"
-            full = f"--- stdout\n{out}\n--- stderr\n{err_text}"
+            full = f"--- stdout\n{out}\n--- stderr\n{err_shown}"
             self._log(f"{head}\n{full if call.show_output else sizes}\n")
             return out, err_text
-        report = f"{head}\n{self._failure(out, err_text, show_output=call.show_output)}"
+        report = f"{head}\n{self._failure(out, err_shown, show_output=call.show_output)}"
         self._log(f"{report}\n")
         # Raised outside the except block, so the unmasked TimeoutExpired is not kept as context.
         raise ShellError(report)
@@ -277,6 +280,11 @@ def _stdout_target(path: Path | None) -> Generator[BinaryIO | int]:
     with os.fdopen(handle, "wb") as file:
         os.fchmod(file.fileno(), 0o600)
         yield file
+
+
+def _matching(text: str, pattern: re.Pattern[str] | None) -> str:
+    """Return the lines that match a pattern, or the whole text without a pattern."""
+    return text if pattern is None else "\n".join(line for line in text.splitlines() if pattern.search(line))
 
 
 def _decode(output: bytes) -> str:

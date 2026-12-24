@@ -429,10 +429,9 @@ def kubectl_once(ctx: Context, *args: str, stdin: bytes | None = None, stdout_pa
     return ctx.shell.run(call)
 
 
-def kubectl(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: Path | None = None) -> str:
-    """Run kubectl on the test cluster and return its stdout, or write it to a private file.
+def redial[T](ctx: Context, run: Callable[[], T]) -> T:
+    """Call a function that runs kubectl, and call it again when kubectl loses the connection.
 
-    A command that loses the connection runs again.
     The server can have done the work of the lost attempt, so the command must be safe to repeat.
 
     Raises:
@@ -440,13 +439,24 @@ def kubectl(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: P
     """
     for _ in range(DIAL_RETRIES):
         try:
-            return kubectl_once(ctx, *args, stdin=stdin, stdout_path=stdout_path)
+            return run()
         except ShellError as err:
             if not _is_lost(err):
                 raise
             logger.warning("The API server of the test cluster cannot be reached, trying again.")
         ctx.effects.sleep(DIAL_PAUSE)
-    return kubectl_once(ctx, *args, stdin=stdin, stdout_path=stdout_path)
+    return run()
+
+
+def kubectl(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: Path | None = None) -> str:
+    """Run kubectl on the test cluster and return its stdout, or write it to a private file.
+
+    A command that loses the connection runs again, so it must be safe to repeat.
+
+    Raises:
+        ShellError: kubectl fails, or loses the connection in every attempt.
+    """
+    return redial(ctx, lambda: kubectl_once(ctx, *args, stdin=stdin, stdout_path=stdout_path))
 
 
 def save_volumes(ctx: Context) -> None:

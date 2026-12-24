@@ -331,11 +331,11 @@ def prepare_chart(ctx: Context) -> None:
     write_private(ctx.state_dir / VALUES_FILE, rt_values.render_values(example, params))
 
 
-def _helm(ctx: Context, *args: str, show_output: bool = True) -> str:
-    """Run helm on the namespace of the platform and return its stdout."""
+def _helm(ctx: Context, *args: str, show_output: bool = True, limit: float = HELM_CALL_TIMEOUT) -> str:
+    """Run helm on the namespace of the platform for at most `limit` seconds and return its stdout."""
     argv = ("helm", *args, "--namespace", NAMESPACE)
     env = {"KUBECONFIG": str(kubeconfig(ctx))}
-    call = Call(argv=argv, env=env, timeout=HELM_CALL_TIMEOUT, show_output=show_output, hold_lock=True)
+    call = Call(argv=argv, env=env, timeout=limit, show_output=show_output, hold_lock=True)
     return ctx.shell.run(call)
 
 
@@ -380,8 +380,8 @@ def _apply_crds(ctx: Context, chart: Path) -> None:
     kubectl(ctx, "wait", "--for=condition=Established", "-f", crds, f"--timeout={CRD_TIMEOUT}")
 
 
-def install(ctx: Context, layer: rt_values.Layer) -> None:
-    """Install or upgrade the release with the switches of a layer."""
+def install(ctx: Context, layer: rt_values.Layer, limit: float = HELM_CALL_TIMEOUT) -> None:
+    """Install or upgrade the release with the switches of a layer, in at most `limit` seconds of helm."""
     chart = ctx.state_dir / f"chart-{ctx.store.load().version}" / CHART_NAME
     # Helm 4.3 does not wait until the API server serves the definitions that it creates.
     _apply_crds(ctx, chart)
@@ -391,6 +391,7 @@ def install(ctx: Context, layer: rt_values.Layer) -> None:
         *("--timeout", HELM_TIMEOUT, "-f", str(ctx.state_dir / VALUES_FILE)),
         *rt_values.layer_args(layer, chart),
         *rt_values.registry_args(_srdp_toml(ctx)),
+        limit=limit,
     )
 
 
@@ -422,7 +423,7 @@ def set_dns(ctx: Context, ip: str) -> None:
         raise StepError(msg)
 
 
-def _wait_https(ctx: Context, url: str) -> None:
+def wait_https(ctx: Context, url: str) -> None:
     """Wait until a route answers with a trusted certificate.
 
     Raises:
@@ -455,7 +456,7 @@ def _install_platform(ctx: Context) -> None:
     """Install the login layer and the full platform, with the login client and the accounts."""
     name = domain(ctx.store.load().run_id)
     install(ctx, "auth")
-    _wait_https(ctx, f"https://auth.{name}/debug/healthz")
+    wait_https(ctx, f"https://auth.{name}/debug/healthz")
     _local_secrets(ctx, "oidc-kind", NAMESPACE, name)
     install(ctx, "full")
     set_accounts(ctx)
@@ -504,7 +505,7 @@ def _fill_and_check(ctx: Context) -> None:
     """Create the test user, run the HR chain, and check the OEAPI and the login."""
     name = domain(ctx.store.load().run_id)
     for url in (f"https://api.{name}/persons", f"https://dagster.{name}/"):
-        _wait_https(ctx, url)
+        wait_https(ctx, url)
     ensure_viewer(ctx)
     run_chain(ctx)
     check_oeapi(ctx)
