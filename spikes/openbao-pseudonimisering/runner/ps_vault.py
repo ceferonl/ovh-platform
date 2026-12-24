@@ -58,6 +58,14 @@ class _CreatedToken(_SecretReply):
     auth: _Auth
 
 
+class _TokenData(_SecretReply):
+    policies: list[str]
+
+
+class _TokenLookup(_SecretReply):
+    data: _TokenData
+
+
 def vault_client(host: str) -> httpx.Client:
     """Return a client for the API of the OpenBao server ``host``."""
     return httpx.Client(base_url=f"http://{host}:8200/v1/", timeout=_TIMEOUT_SECONDS)
@@ -166,6 +174,22 @@ def init_kluis(http: httpx.Client) -> dict[str, str]:
         "KLUIS_RECOVERY_KEY": recovery_key,
         "PIPELINE_TOKEN": pipeline.client_token,
     }
+
+
+def token_policies(http: httpx.Client, token: str, accessor: str) -> list[str]:
+    """Return the names of the policies of another token.
+
+    Args:
+        http: Client of the vault that made the token.
+        token: Token that may look up accessors.
+        accessor: Accessor of the token to look up.
+
+    Raises:
+        VaultError: If the vault refuses the call.
+        pydantic.ValidationError: If the reply has no policies.
+    """
+    reply = _write(http, "auth/token/lookup-accessor", token, {"accessor": accessor})
+    return _TokenLookup.model_validate_json(reply.body).data.policies
 
 
 def _wait(http: httpx.Client, seconds: float, accept: Callable[[int], bool]) -> bool:

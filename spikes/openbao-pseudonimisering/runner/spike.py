@@ -13,10 +13,14 @@ from contextlib import closing
 from typing import NamedTuple
 
 import psycopg2
+from ps_byok import CASES, run_case
+from ps_checks import check_runs, scan_logs
 from ps_ingest import postgres_pages
 from ps_load import RunLoader, load_changes, measure_loads, treatment_of
+from ps_measure import measure
+from ps_places import AUDIT_LOG, LOG_DIR
 from ps_settings import ENV_PREFIX, SpikeSettings
-from ps_source import apply_changes, build_changes, build_source, load_source
+from ps_source import apply_changes, build_changes, build_source, load_source, secret_values
 from ps_vault import init_klant, init_kluis, unseal_klant, vault_client
 
 
@@ -67,6 +71,18 @@ def _load_again(settings: SpikeSettings, run: str) -> bool:
     return load_changes(RunLoader(settings), run, postgres_pages(settings.source_dsn()), treatment_of(run, settings))
 
 
+def _check(settings: SpikeSettings, _target: str) -> bool:
+    return check_runs(settings)
+
+
+def _scan_logs(_settings: SpikeSettings, _target: str) -> bool:
+    return scan_logs(LOG_DIR, AUDIT_LOG, secret_values(build_source(), build_changes()))
+
+
+def _measure(settings: SpikeSettings, _target: str) -> bool:
+    return measure(settings)
+
+
 _LOADED_RUNS = ("bron", "pseudo")
 PHASES = {
     "init-klant": Phase(_init_klant),
@@ -76,6 +92,10 @@ PHASES = {
     "load": Phase(_load, _LOADED_RUNS),
     "change": Phase(_change),
     "load-again": Phase(_load_again, _LOADED_RUNS),
+    "check": Phase(_check),
+    "measure": Phase(_measure),
+    "byok": Phase(run_case, tuple(CASES)),
+    "scan-logs": Phase(_scan_logs),
 }
 
 

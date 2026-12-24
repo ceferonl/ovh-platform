@@ -10,6 +10,7 @@ from datetime import date
 import polars as pl
 from ps_source import SecretValues
 
+KINDS = frozenset({"naam", "reden", "bsn", "persnr", "salaris"})
 _BSN_DIGITS = 9
 _CENTS = "37"
 # Full pseudonyms, audit log hashes and UUIDs hold digit runs by chance.

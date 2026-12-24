@@ -904,7 +904,7 @@ spike_openbao_secrets := home_directory() / ".config" / "platform" / "openbao-sp
 _spike-openbao-secret:
 	f={{quote(spike_openbao_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'OPENBAO_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
 
-# Run the OpenBao spike from empty volumes: set up both vaults, then load with and without pseudonyms. Logs a RESULT line per outcome.
+# Run the OpenBao spike from empty volumes: load with and without pseudonyms, check every place, measure, and close and revoke the customer vault. Logs a RESULT line per outcome, and exits with 1 if a check fails.
 spike-openbao-run: _spike-openbao-secret
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -918,6 +918,7 @@ spike-openbao-run: _spike-openbao-secret
 	mkdir -p "$logs"
 	"${compose[@]}" --profile run down -v --remove-orphans
 	rm -f "$logs"/*.log
+	chmod 600 "$secrets"
 	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
 	"${compose[@]}" up -d --wait hr-source lake-db
 	"${compose[@]}" up -d klantkluis
@@ -930,6 +931,29 @@ spike-openbao-run: _spike-openbao-secret
 	run setup change
 	run bron load-again bron
 	run pseudo load-again pseudo
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	rc=0
+	run check check || rc=1
+	run check measure || rc=1
+	# Case 1: the customer vault is up. Case 2: it is down.
+	"${compose[@]}" restart kluis
+	run byok byok klant-aan || rc=1
+	"${compose[@]}" stop klantkluis
+	"${compose[@]}" restart kluis
+	run byok byok klant-uit || rc=1
+	"${compose[@]}" start klantkluis
+	run byok unseal-klant || rc=1
+	"${compose[@]}" up -d kluis
+	run byok byok hersteld || rc=1
+	# Case 4 goes before case 3, because after case 3 the vault never opens again.
+	run byok byok exporteerbaar || rc=1
+	run byok byok ingetrokken || rc=1
+	"${compose[@]}" restart kluis || true
+	run byok byok na-intrekken || rc=1
+	"${compose[@]}" ps -a --format 'STATE {{{{.Service}} {{{{.Status}}' kluis
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	run check scan-logs || rc=1
+	exit "$rc"
 
 # Stop the OpenBao spike stack, then remove its volumes, its logs and its secret file.
 spike-openbao-down:

@@ -2,6 +2,7 @@
 """Offline tests of the OpenBao pseudonymisation spike (#380)."""
 
 import base64
+import gzip
 import hmac
 import importlib
 import importlib.util
@@ -57,6 +58,10 @@ results_log = load("ps_results")
 vault = load("ps_vault")
 settings = load("ps_settings")
 loading = load("ps_load")
+places = load("ps_places")
+checks = load("ps_checks")
+measure = load("ps_measure")
+byok = load("ps_byok")
 
 
 def load_spike() -> ModuleType:
@@ -1430,6 +1435,8 @@ def test_customer_vault_gives_a_seal_token() -> None:
     assert fake.calls["sys/unseal"] == {"key": "unseal"}
     assert fake.calls["auth/token/create-orphan"]["period"] == "24h"
     assert "transit/keys/ontsluit" in fake.calls
+    (policy,) = fake.calls["auth/token/create-orphan"]["policies"]
+    assert fake.calls[f"sys/policies/acl/{policy}"] == {"policy": vault.SEAL_POLICY}
 
 
 def test_vault_gives_a_pipeline_token() -> None:
@@ -1627,3 +1634,602 @@ def test_wrong_arguments_stop(monkeypatch: pytest.MonkeyPatch, arguments: list[s
     with pytest.raises(SystemExit) as error:
         spike.main(arguments)
     assert error.value.code == 2
+
+
+def test_a_leak_fails_the_pseudo_run() -> None:
+    place = places.Place("gold", "rij 100042", expect_in_bron=frozenset({"persnr"}))
+    assert checks.judge_place(place, "pseudo", SECRETS)[0] is False
+    assert checks.judge_place(place, "bron", SECRETS)[0] is True
+
+
+def test_a_silent_place_fails_the_bron_run() -> None:
+    place = places.Place("gold", "niets te zien", expect_in_bron=frozenset({"persnr"}))
+    assert checks.judge_place(place, "bron", SECRETS)[0] is False
+    assert checks.judge_place(place, "pseudo", SECRETS)[0] is True
+
+
+def test_a_missing_kind_fails_the_bron_run() -> None:
+    place = places.Place("gold", "rij 100042", expect_in_bron=frozenset({"persnr", "salaris"}))
+    assert checks.judge_place(place, "bron", SECRETS)[0] is False
+
+
+@pytest.mark.parametrize("run", ["bron", "pseudo"])
+@pytest.mark.parametrize(("text", "passed"), [("cursor 2026-12-02", True), ("rij 100042", False)])
+def test_a_clean_place_stays_clean_in_both_runs(run: str, text: str, *, passed: bool) -> None:
+    """The logs and the dlt state may hold no source value, also without a treatment."""
+    assert checks.judge_place(places.Place("runner-log", text, frozenset()), run, SECRETS)[0] is passed
+
+
+@pytest.mark.parametrize("run", ["bron", "pseudo"])
+def test_a_blind_scan_proves_nothing(monkeypatch: pytest.MonkeyPatch, run: str) -> None:
+    """If the scan does not find the planted values, a clean place fails."""
+    monkeypatch.setattr(checks, "find_values", lambda _text, _secrets: {})
+    assert checks.judge_place(places.Place("runner-log", "tekst", frozenset()), run, SECRETS)[0] is False
+
+
+@pytest.mark.parametrize("run", ["bron", "pseudo"])
+def test_an_empty_place_always_fails(run: str) -> None:
+    assert checks.judge_place(places.Place("ods", "", expect_in_bron=frozenset({"naam"})), run, SECRETS)[0] is False
+    assert checks.judge_place(places.Place("openbao-log", "\n", frozenset()), run, SECRETS)[0] is False
+
+
+@pytest.mark.parametrize(
+    ("start", "bron_ok", "pseudo_ok"), [(date(2026, 5, 4), True, False), (date(2026, 6, 1), False, True)]
+)
+def test_real_dates_are_judged_both_ways(start: date, *, bron_ok: bool, pseudo_ok: bool) -> None:
+    """A real date is a leak in ``pseudo`` and a required find in ``bron``."""
+    real = {"VZ-ABCD": (date(2026, 5, 4), None)}
+    place = places.Place("gold", "tekst", frozenset(), absences=(("VZ-ABCD", start, None),))
+    assert checks.judge_dates(place, "bron", real)[0] is bron_ok
+    assert checks.judge_dates(place, "pseudo", real)[0] is pseudo_ok
+
+
+REAL_DATES = {"VZ-ABCD": (date(2026, 5, 4), date(2026, 5, 8))}
+
+
+@pytest.mark.parametrize("run", ["bron", "pseudo"])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        (),
+        (("VZ-ABCD", date(2026, 5, 4), None), ("VZ-ZZZZ", date(2026, 6, 1), None)),
+        (("VZ-ABCD", date(2026, 6, 1), None), ("VZ-ZZZZ", date(2026, 6, 1), None)),
+        (("VZ-ABCD", date(2026, 5, 4), None), ("VZ-ABCD", datetime(2026, 5, 4, tzinfo=UTC), None)),
+        (("VZ-ABCD", date(2026, 6, 1), "2026-05-08"),),
+        (("VZ-ABCD", None, None),),
+    ],
+    ids=["no-rows", "unlinked-in-bron", "unlinked-in-pseudo", "datetime", "text", "no-start"],
+)
+def test_unlinked_absence_fails(run: str, rows: tuple[places.AbsenceRow, ...]) -> None:
+    """A row that cannot be compared does not count as clean, and its key is not shown."""
+    passed, detail = checks.judge_dates(places.Place("gold", "tekst", frozenset(), absences=rows), run, REAL_DATES)
+    assert passed is False
+    assert "VZ-" not in detail
+
+
+def test_verdict_holds_no_value() -> None:
+    """The details name kinds and counts only."""
+    text = scan.plant("", SECRETS)
+    place = places.Place("gold", text, frozenset(ALL_KINDS), absences=(("VZ-ABCD", date(2026, 5, 4), None),))
+    details = [checks.judge_place(place, run, SECRETS)[1] for run in ("bron", "pseudo")]
+    details += [checks.judge_dates(place, run, REAL_DATES)[1] for run in ("bron", "pseudo")]
+    assert scan.find_values("\n".join(details), SECRETS) == {}
+    assert "2026" not in "".join(details)
+    assert all(kind in details[1] for kind in ALL_KINDS)
+
+
+def audit_line(value: str, field: str = "data") -> str:
+    """Return the audit entry of one HMAC call with one value."""
+    request = {"path": "transit/hmac/hr-pseudoniem", field: {"batch_input": [{"input": value}]}}
+    return json.dumps({"type": "request", "request": request})
+
+
+def test_audit_counts_readable_inputs() -> None:
+    assert checks.audit_summary([audit_line("hmac-sha256:ab")]) == (1, 0)
+    assert checks.audit_summary([audit_line("YnNuOjEyMw==")]) == (1, 1)
+
+
+def test_audit_reads_both_copies_of_the_request() -> None:
+    """OpenBao logs the request a second time in ``original_data``."""
+    assert checks.audit_summary([audit_line("YnNuOjEyMw==", "original_data")]) == (1, 1)
+
+
+def test_audit_counts_only_hmac_requests() -> None:
+    """An answer repeats its request, and other paths compute no HMAC."""
+    answer = json.loads(audit_line("hmac-sha256:ab")) | {"type": "response"}
+    other = {"type": "request", "request": {"path": "sys/mounts/transit", "data": {"type": "hmac-sha256:cd"}}}
+    lines = [audit_line("hmac-sha256:ab"), json.dumps(answer), json.dumps(other)]
+    assert checks.audit_summary(lines) == (1, 0)
+
+
+def test_workdir_reads_every_file_type(tmp_path: Path) -> None:
+    """Parquet is read as a table, gzip is unpacked, and any other file is read as bytes."""
+    (tmp_path / "loaded").mkdir()
+    pl.DataFrame({"reden": ["Rezqomifa"]}).write_parquet(tmp_path / "loaded" / "rows.parquet", compression="zstd")
+    (tmp_path / "rows.jsonl.gz").write_bytes(gzip.compress(b"persoon 100042"))
+    (tmp_path / "trace.pickle").write_bytes(b"\x80\x04\xffVexobadolu\x00")
+    text, _ = places.workdir_content(tmp_path)
+    assert scan.find_values(text, SECRETS) == {"reden": 1, "persnr": 1, "naam": 1}
+
+
+def test_workdir_gives_the_absence_rows(tmp_path: Path) -> None:
+    """The dates come from the tables. A file without absences adds none, and dlt leaves out an empty column."""
+    absence = {"verzuim_id": ["VZ-ABCD"], "startdatum": [date(2026, 5, 4)]}
+    pl.DataFrame(absence | {"einddatum": [date(2026, 5, 8)]}).write_parquet(tmp_path / "1.parquet")
+    pl.DataFrame(absence).write_parquet(tmp_path / "2.parquet")
+    pl.DataFrame({"employee_id": ["100042"]}).write_parquet(tmp_path / "3.parquet")
+    _, rows = places.workdir_content(tmp_path)
+    assert rows == (("VZ-ABCD", date(2026, 5, 4), date(2026, 5, 8)), ("VZ-ABCD", date(2026, 5, 4), None))
+
+
+def test_every_table_with_absences_counts() -> None:
+    """Silver has the valid rows and the rejected rows, each with their own column names."""
+    tables = chain_of(spike_ingest.keep_page)
+    layers = {
+        layer: {n.removeprefix(f"{layer}."): f for n, f in tables.items() if n.startswith(f"{layer}.")}
+        for layer in LAYERS
+    }
+    found = {layer: len(places.absence_rows(frames.values())) for layer, frames in layers.items()}
+    assert found == {"bronze": 121, "silver": 121, "quarantine": 1, "gold": 120, "ods": 120}
+
+
+def test_api_dates_become_dates() -> None:
+    """The API gives text, which never equals a date."""
+    text, rows = places.api_content(api_of(spike_ingest.keep_page))
+    real = source.secret_values(source.build_source()).absences
+    assert len(rows) == 120
+    assert {key: (start, end) for key, start, end in rows}.items() <= real.items()
+    assert set(scan.find_values(text, source.secret_values(source.build_source()))) == set(ALL_KINDS)
+
+
+def test_api_failure_stops() -> None:
+    """An answer with an error is not a clean page."""
+    app = FastAPI()
+    with pytest.raises(httpx.HTTPStatusError):
+        places.api_content(app)
+
+
+def test_unreadable_place_has_no_text() -> None:
+    """A failed read gives an empty place, which always fails, and logs no source value."""
+
+    def broken() -> tuple[str, tuple[places.AbsenceRow, ...]]:
+        message = "row 100042"
+        raise OSError(message)
+
+    place = places.read_place("gold", broken)
+    assert place == places.Place("gold", "", frozenset(ALL_KINDS), absences=())
+
+
+def test_unreadable_place_logs_no_value(caplog: pytest.LogCaptureFixture) -> None:
+    def broken() -> tuple[str, tuple[places.AbsenceRow, ...]]:
+        message = "row 100042"
+        raise ValueError(message)
+
+    places.read_place("dlt-toestand", broken)
+    assert "dlt-toestand" in caplog.text
+    assert "ValueError" in caplog.text
+    assert "100042" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("name", "expected", "dated"),
+    [
+        *[(name, set(ALL_KINDS), True) for name in ("bronze", "silver", "gold", "quarantine", "ods", "api")],
+        ("dlt-werkmap", set(ALL_KINDS), True),
+        ("catalogus", {"naam"}, False),
+        *[(name, set(), False) for name in ("dlt-toestand", "runner-log", "openbao-log")],
+    ],
+)
+def test_places_expect_the_agreed_kinds(name: str, expected: set[str], *, dated: bool) -> None:
+    place = places.read_place(name, lambda: ("tekst", ()))
+    assert place.expect_in_bron == expected
+    assert (place.absences is not None) is dated
+
+
+def test_pseudonym_map_uses_the_treatment() -> None:
+    """The scan links absences with the same pseudonyms as the loaded rows."""
+    assert checks.pseudonyms("verzuim", ["V-0001"], fake_hmac) == {
+        "V-0001": treat_one("verzuim", ABSENCE)["verzuim_id"]
+    }
+
+
+def test_unit_totals_count_active_fte() -> None:
+    """The fte of a contract that ended does not count, and a former employee has no unit."""
+    employees = pl.DataFrame(
+        {
+            "employee_id": ["a", "b", "c", "a"],
+            "primary_org_unit_id": ["ICT", "ICT", None, "HR"],
+            "is_current": [True, True, True, False],
+        }
+    )
+    contracts = pl.DataFrame(
+        {
+            "employee_id": ["a", "a", "b", "b"],
+            "fte": [Decimal("0.5"), Decimal("0.25"), Decimal("1.0"), Decimal("0.75")],
+            "start_date": [date(2020, 1, 1)] * 4,
+            "end_date": [None, None, None, date(2021, 1, 1)],
+            "is_current": [True] * 4,
+        }
+    )
+    totals = checks.unit_totals({"hr_employee": employees, "hr_contract": contracts}, date(2026, 9, 1))
+    assert totals == {"ICT": {"persons": 2, "fte": 1.75}, "none": {"persons": 1, "fte": 0.0}}
+
+
+def test_durations_ignore_the_shift() -> None:
+    rows = (("VZ-A", date(2026, 5, 4), date(2026, 5, 8)), ("VZ-B", date(2026, 5, 4), None))
+    assert checks.durations(rows) == {"VZ-A": 4, "VZ-B": None}
+
+
+def test_salary_difference_is_relative() -> None:
+    """Only the difference is shown, because an average could equal a salary."""
+    bron = pl.DataFrame({"scale": ["S1", "S1", "S2"], "salary": [100.0, 300.0, 400.0], "is_current": [True] * 3})
+    pseudo = pl.DataFrame({"scale": ["S1", "S1", "S2"], "salary": [200.0, 220.0, 300.0], "is_current": [True] * 3})
+    assert checks.salary_differences(bron, pseudo) == {"S1": 5.0, "S2": -25.0}
+
+
+@pytest.mark.parametrize(
+    ("bron", "pseudo", "passed"), [({"a": 1}, {"a": 1}, True), ({"a": 1}, {"a": 2}, False), ({}, {}, False)]
+)
+def test_comparison_needs_equal_numbers(
+    caplog: pytest.LogCaptureFixture, bron: dict[str, int], pseudo: dict[str, int], *, passed: bool
+) -> None:
+    """Two empty sides prove nothing."""
+    with caplog.at_level(logging.INFO):
+        assert checks.record_equal("rows", bron, pseudo) is passed
+    assert result_lines(caplog)["rows"]["detail"] == {"bron": bron, "pseudo": pseudo}
+
+
+@pytest.mark.parametrize(
+    ("employee_ids", "expected"), [(["a", "a", "b"], (2, 0)), (["a", None], (1, 1))], ids=["linked", "unlinked"]
+)
+def test_absent_people_are_counted(employee_ids: list[str | None], expected: tuple[int, int]) -> None:
+    assert checks.absent_people(pl.DataFrame({"employee_id": employee_ids})) == expected
+
+
+def gold_absences(treat: Treat) -> pl.DataFrame:
+    """Build the gold absences of both loads."""
+    return chain_of(treat, source.build_source(), source.build_changes())["gold.hr_absence"]
+
+
+def test_absences_must_reach_the_generated_people() -> None:
+    """One person less, or one absence without a person, fails."""
+    bron, pseudo = gold_absences(spike_ingest.keep_page), gold_absences(treat_with_fake_hmac)
+    person = pseudo["employee_id"][0]
+    unlinked = pseudo.with_columns(pl.when(pl.int_range(pl.len()) > 0).then("employee_id"))
+    assert checks.check_links(bron, pseudo)
+    assert not checks.check_links(bron, pseudo.filter(pl.col("employee_id") != person))
+    assert not checks.check_links(bron, unlinked)
+
+
+def test_every_absence_keeps_its_duration() -> None:
+    """One absence that lasts a day longer, or that is gone, fails."""
+    bron, pseudo = gold_absences(spike_ingest.keep_page), gold_absences(treat_with_fake_hmac)
+    first = pl.int_range(pl.len()) == pseudo["end_date"].is_not_null().arg_max()
+    longer = pseudo.with_columns(pl.col("end_date") + pl.duration(days=first.cast(pl.Int8)))
+    assert checks.check_durations(bron, pseudo, fake_hmac)
+    assert not checks.check_durations(bron, longer, fake_hmac)
+    assert not checks.check_durations(bron, pseudo[1:], fake_hmac)
+
+
+def test_state_shows_only_its_keys() -> None:
+    cursor = {"last_value": "2026-12-02", "unique_hashes": ["5Tzb"]}
+    state = {"sources": {"spike": {"resources": {"read_verzuim": {"incremental": {"mutatiedatum": cursor}}}}}}
+    assert checks.incremental_keys(json.dumps(state)) == {"read_verzuim": ["last_value", "unique_hashes"]}
+
+
+def rights_client(statuses: Mapping[tuple[str, str], int]) -> httpx.Client:
+    """An OpenBao that gives the admin 200, and the pipeline 200 on the HMAC and 403 on the rest."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v1/")
+        role = request.headers["X-Vault-Token"]
+        default = 200 if role == "admin" or path.startswith("transit/hmac/") else 403
+        return httpx.Response(statuses.get((role, path), default), json={})
+
+    return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://kluis:8200/v1/")
+
+
+@pytest.mark.parametrize(
+    ("statuses", "passed"),
+    [
+        ({}, True),
+        ({("pipeline", "transit/hmac/hr-pseudoniem"): 403}, False),
+        ({("pipeline", "transit/export/hmac-key/hr-pseudoniem"): 400}, False),
+        ({("pipeline", "transit/backup/hr-pseudoniem"): 200}, False),
+        ({("pipeline", "transit/keys/hr-pseudoniem"): 200}, False),
+        ({("pipeline", "transit/keys/hr-pseudoniem/config"): 200}, False),
+        ({("pipeline", "transit/keys/hr-pseudoniem/rotate"): 404}, False),
+        ({("admin", "transit/keys/hr-pseudoniem"): 404}, False),
+    ],
+    ids=["as-agreed", "no-hmac", "export", "backup", "read", "config", "rotate", "wrong-path"],
+)
+def test_every_right_is_checked(statuses: dict[tuple[str, str], int], *, passed: bool) -> None:
+    assert checks.check_rights(rights_client(statuses), "pipeline", "admin") is passed
+
+
+def test_token_policies_leave_out_the_token() -> None:
+    reply = {"data": {"policies": ["default", "seal"], "accessor": "hunter2", "id": ""}}
+    fake = FakeVault("never", {"auth/token/lookup-accessor": reply})
+    assert vault.token_policies(fake.client(), "s.root", "created-accessor") == ["default", "seal"]
+    assert fake.calls["auth/token/lookup-accessor"] == {"accessor": "created-accessor"}
+
+
+@pytest.mark.parametrize(
+    ("files", "passed"),
+    [
+        ({"byok.log": "stopped"}, True),
+        ({"byok.log": "stopped", "sub/other.log": "nummer 100042"}, False),
+        ({"byok.log": "stopped", "empty.log": ""}, False),
+    ],
+    ids=["clean", "leak", "empty"],
+)
+def test_log_scan_reads_every_file(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, files: dict[str, str], *, passed: bool
+) -> None:
+    for name, text in files.items():
+        path = tmp_path / "logs" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    audit = tmp_path / "audit.log"
+    audit.write_text(audit_line("hmac-sha256:ab"))
+    with caplog.at_level(logging.INFO):
+        assert checks.scan_logs(tmp_path / "logs", audit, SECRETS) is passed
+    assert set(result_lines(caplog)) == {*files, "audit.log"}
+    assert "100042" not in caplog.text
+
+
+def test_missing_logs_fail(tmp_path: Path) -> None:
+    (tmp_path / "logs").mkdir()
+    audit = tmp_path / "audit.log"
+    audit.write_text("tekst")
+    assert not checks.scan_logs(tmp_path / "logs", audit, SECRETS)
+    (tmp_path / "logs" / "byok.log").write_text("tekst")
+    assert not checks.scan_logs(tmp_path / "logs", tmp_path / "gone.log", SECRETS)
+
+
+def raised_by(lake: Lake, treat: Treat) -> PipelineStepFailed:
+    """Return the error of a load, with every layer that dlt puts around it."""
+    with pytest.raises(PipelineStepFailed) as error:
+        lake.ingest(treat=treat)
+    return error.value
+
+
+def fail_otherwise(_table: str, _rows: Rows) -> Rows:
+    message = "database is gone"
+    raise OSError(message)
+
+
+def test_only_an_hmac_failure_proves_the_stop(lake: Lake) -> None:
+    """An unknown column, another error or no error at all does not show that a closed vault stops the load."""
+    assert byok.stopped_by_hmac(raised_by(lake, fail_on("verzuim")))
+    assert not byok.stopped_by_hmac(raised_by(lake, fail_otherwise))
+    lake.rows["employee"] = [{**EMPLOYEE, "iban": "x"}]
+    assert not byok.stopped_by_hmac(raised_by(lake, treat_with_fake_hmac))
+    assert not byok.stopped_by_hmac(treatment.HmacError("sealed", ()))
+    assert not byok.stopped_by_hmac(None)
+    upside_down = treatment.HmacError("sealed", ())
+    upside_down.__cause__ = treatment.TreatmentError("employee: no treatment for column(s) iban")
+    assert not byok.stopped_by_hmac(upside_down)
+
+
+class StoringLoader:
+    """A loader whose load ends with ``error``, and that then holds ``tables`` in bronze."""
+
+    def __init__(self, error: Exception | None, tables: Sequence[str]) -> None:
+        """Plan the outcome of the load."""
+        self.error = error
+        self.tables = tables
+        self.steps: list[str] = []
+
+    def reset_run(self, run: str) -> None:
+        """Record the reset."""
+        self.steps.append(f"reset {run}")
+
+    def load_run(self, run: str, _read: object, _treat: object) -> None:
+        """Record the load, and raise the planned error."""
+        self.steps.append(f"load {run}")
+        if self.error:
+            raise self.error
+
+    def bronze_names(self, _run: str) -> list[str]:
+        """Return the planned tables."""
+        return list(self.tables)
+
+
+@pytest.mark.parametrize(
+    ("other_error", "tables", "passed"), [(False, [], True), (False, ["hr_employee"], False), (True, [], False)]
+)
+def test_closed_vault_must_stop_the_load(
+    lake: Lake, caplog: pytest.LogCaptureFixture, tables: list[str], *, other_error: bool, passed: bool
+) -> None:
+    """The load starts from empty storage, and loads no table."""
+    loader = StoringLoader(raised_by(lake, fail_otherwise if other_error else fail_on("verzuim")), tables)
+    with caplog.at_level(logging.INFO):
+        assert byok.load_with_closed_vault(loader, None, None) is passed
+    assert loader.steps == ["reset storing", "load storing"]
+    assert "Traceback" in caplog.text
+
+
+def test_a_load_without_a_vault_must_not_succeed() -> None:
+    assert not byok.load_with_closed_vault(StoringLoader(None, []), None, None)
+
+
+class Clock:
+    """A clock that only moves when the code sleeps."""
+
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        """Return the time."""
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """Move the time."""
+        self.now += seconds
+
+
+def closed_vault(clock: Clock, health: int | None, opens_at: float) -> httpx.Client:
+    """An OpenBao with a fixed health status, or none, which gives an HMAC from ``opens_at`` on."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if clock.now >= opens_at:
+            return httpx.Response(200, json={"data": {"batch_results": [{"hmac": HMAC_TEXT}]}})
+        if health is None:
+            message = "refused"
+            raise httpx.ConnectError(message, request=request)
+        return httpx.Response(health if request.url.path.endswith("/health") else 503, json={"errors": ["sealed"]})
+
+    return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://kluis:8200/v1/")
+
+
+HMAC_TEXT = "vault:v1:" + base64.b64encode(bytes(32)).decode()
+
+
+@pytest.mark.parametrize(
+    ("health", "opens_at", "states", "passed"),
+    [
+        (503, 99, ["sealed"], True),
+        (None, 99, ["unreachable"], True),
+        (None, 14, ["open", "unreachable"], False),
+        (200, 99, ["open"], False),
+    ],
+    ids=["sealed", "stopped", "opens-late", "open-without-hmac"],
+)
+def test_revoked_vault_must_stay_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    health: int | None,
+    opens_at: float,
+    states: list[str],
+    *,
+    passed: bool,
+) -> None:
+    clock = Clock()
+    monkeypatch.setattr(byok, "time", clock)
+    http = closed_vault(clock, health, opens_at)
+    with caplog.at_level(logging.INFO):
+        assert byok.stays_closed(http, bao.BaoHmac(http, TOKEN)) is passed
+    assert result_lines(caplog)["na-intrekken"]["detail"]["states"] == states
+    assert clock.now >= 15
+
+
+def test_working_hmac_fails_whatever_the_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(byok, "time", clock)
+    assert not byok.stays_closed(closed_vault(clock, 503, 99), fake_hmac)
+
+
+def answering(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:
+    """Let ``handler`` answer for both vaults."""
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        byok, "vault_client", lambda host: httpx.Client(transport=transport, base_url=f"http://{host}:8200/v1/")
+    )
+
+
+@pytest.mark.parametrize(("status", "passed"), [(204, True), (400, False)])
+def test_revoke_needs_a_confirmation(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, status: int, *, passed: bool
+) -> None:
+    """The customer vault gets the accessor. Whether an HMAC still works is only a measurement."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "kluis":
+            return httpx.Response(503, json={"errors": ["sealed"]})
+        assert request.url.path == "/v1/auth/token/revoke-accessor"
+        assert json.loads(request.content) == {"accessor": "seal-accessor"}
+        return httpx.Response(status)
+
+    answering(monkeypatch, handler)
+    tokens = {"klant_token": "s.klant", "seal_accessor": "seal-accessor", "pipeline_token": "s.pipeline"}
+    with caplog.at_level(logging.INFO):
+        assert byok.run_case(spike_settings(**tokens), "ingetrokken") is passed
+    lines = result_lines(caplog)
+    assert lines["ingetrokken"]["detail"] == {"status": status}
+    assert lines["hmac-na-intrekken"]["detail"] == {"hmac_works": False}
+
+
+def test_export_logs_no_key(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The log has the statuses and the setting, and not the exported key."""
+    exportable = iter([False, True])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/config"):
+            return httpx.Response(200, json={"data": {"keys": {"1": "hunter2"}}})
+        if "/export/" in request.url.path:
+            return httpx.Response(200, json={"data": {"keys": {"1": "hunter2"}}})
+        return httpx.Response(200, json={"data": {"exportable": next(exportable), "keys": {"1": 1}}})
+
+    answering(monkeypatch, handler)
+    with caplog.at_level(logging.INFO):
+        assert byok.run_case(spike_settings(kluis_token="s.kluis"), "exporteerbaar")  # noqa: S106 - fake token
+    detail = result_lines(caplog)["exporteerbaar"]["detail"]
+    assert detail == {"exportable_before": False, "config": 200, "export": 200, "undo": 200, "exportable_after": True}
+    assert "hunter2" not in caplog.text
+
+
+def test_brute_force_time() -> None:
+    assert measure.brute_force_seconds(90_909_091, 1_000_000) == pytest.approx(91, abs=0.1)
+
+
+def test_unique_share() -> None:
+    """Two of the four active employees share all three values."""
+    employees = pl.DataFrame(
+        {
+            "primary_org_unit_id": ["ICT", "ICT", "ICT", "HR"],
+            "fte": [1.0, 1.0, 0.5, 1.0],
+            "first_start_date": [date(2020, 1, 1)] * 4,
+        }
+    )
+    assert measure.unique_share(employees) == 0.5
+
+
+def test_active_employees_have_their_total_fte() -> None:
+    """The profile leaves out former employees, and adds up the active contracts."""
+    gold = {name.removeprefix("gold."): f for name, f in chain_of(treat_with_fake_hmac).items() if "gold." in name}
+    active = measure.active_employees(gold, REFERENCE_DATE)
+    assert active["employee_id"].n_unique() == active.height
+    assert active["fte"].null_count() == 0
+    assert active.height == gold["hr_employee"].filter(pl.col("is_current"), employment_status="A").height
+
+
+def test_manager_share() -> None:
+    active = pl.DataFrame({"employee_id": ["a", "b", "c", "d"]})
+    units = pl.DataFrame({"manager_employee_id": ["a", "a", "z", None, "b"], "is_current": [True] * 4 + [False]})
+    assert measure.manager_share(active, units) == 0.25
+
+
+def test_rate_counts_every_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(measure, "time", clock)
+
+    def slow_hmac(values: Sequence[str]) -> list[bytes]:
+        clock.sleep(4)
+        return fake_hmac(values)
+
+    assert measure.hmacs_per_second(slow_hmac, ["persnr:1"] * 1000) == 250
+
+
+def test_run_returns_the_failure() -> None:
+    """The recipe goes on after a failed check, ends with its code, and breaks the vault last."""
+    body = recipe("spike-openbao-run")
+    assert "set -euo pipefail" in body
+    assert body.rstrip().endswith('exit "$rc"')
+    assert body.index("byok exporteerbaar") < body.index("byok ingetrokken") < body.index("byok na-intrekken")
+    later = body[body.index("rc=0") :]
+    phases = [line.strip() for line in later.splitlines() if line.strip().startswith("run ")]
+    assert phases
+    assert [line for line in phases if not line.endswith("|| rc=1")] == []
+
+
+def test_run_uses_every_byok_case() -> None:
+    body = recipe("spike-openbao-run")
+    assert set(re.findall(r"run byok byok (\S+)", body)) == set(spike.PHASES["byok"].targets)
+
+
+def test_existing_secret_file_becomes_private() -> None:
+    """A file with a wider mode gets mode 600 before the first token goes in."""
+    body = recipe("spike-openbao-run")
+    assert body.index('chmod 600 "$secrets"') < body.index('>> "$secrets"')

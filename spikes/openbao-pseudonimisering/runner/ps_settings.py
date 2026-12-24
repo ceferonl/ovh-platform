@@ -80,6 +80,10 @@ class SpikeSettings(BaseSettings):
         """Return the connection to the ODS of a run."""
         return self._lake_db(run_paths(run).ods_db)
 
+    def catalog(self, run: str) -> OdsSettings:
+        """Return the connection to the Postgres database behind the DuckLake catalog of a run."""
+        return self._lake_db(run_paths(run).catalog_db)
+
     def ducklake(self, run: str) -> DuckLakeSettings:
         """Return the settings of the DuckLake catalog of a run."""
         paths = run_paths(run)

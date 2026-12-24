@@ -20,6 +20,7 @@ from ps_treatment import treat_page
 from ps_vault import vault_client
 from psycopg2 import sql
 
+from etl.gold import GOLD_SCHEMA
 from etl.ingest import BRONZE_DATASET, ducklake_destination
 from etl.ods import connect
 from etl.quarantine import QUARANTINE_SCHEMA
@@ -29,7 +30,6 @@ from srdp.io.ducklake import create_connection, initialize_catalog
 
 LAYERS = ("bronze", "silver", "gold", "ods")
 FULL_LOADS = 3
-GOLD_SCHEMA = "gold"
 BRONZE_TABLES = tuple(f"hr_{table}" for table in TABLES)
 UNTREATED_RUN = "bron"
 # build_changes changes one employee and one contract, and adds one absence.
@@ -109,6 +109,20 @@ class RunLoader:
         """Return the number of rows of each bronze table."""
         with closing(create_connection(self._settings.ducklake(run))) as lake:
             return {name: _bronze_table(lake, name).height for name in BRONZE_TABLES}
+
+    def bronze_names(self, run: str) -> list[str]:
+        """Return the names of the source tables that exist in bronze."""
+        with closing(create_connection(self._settings.ducklake(run))) as lake:
+            return [name for name in table_names(lake, BRONZE_DATASET) if name.startswith("hr_")]
+
+
+def table_names(lake: DuckDBPyConnection, schema: str) -> list[str]:
+    """Return the names of the tables in one schema of the lake, or none if the schema does not exist."""
+    query = (
+        "SELECT table_name FROM information_schema.tables"
+        " WHERE table_catalog = 'ducklake' AND table_schema = ? ORDER BY table_name"
+    )
+    return [name for (name,) in lake.execute(query, [schema]).fetchall()]
 
 
 def measure_loads(loader: RunLoader, run: str, read: ReadPages, treat: TreatPage) -> bool:
