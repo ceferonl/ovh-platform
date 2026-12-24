@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 # Static Traefik config for the webhook proxy on ${hostname}. OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET come from the environment.
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
 entryPoints:
   websecure:
     address: ":443"

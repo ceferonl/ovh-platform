@@ -150,7 +150,7 @@ def test_destroy_fails_until_atlantis(rollout: Rollout) -> None:
     """The open step fails and says that the environment, with its public load balancer, still costs money."""
     result = rollout.run("_padc-destroy")
     assert result.returncode != 0
-    assert "#237" in result.stderr
+    assert "#337" in result.stderr
     assert "cost" in result.stderr
     assert "public load balancer" in result.stderr
 
