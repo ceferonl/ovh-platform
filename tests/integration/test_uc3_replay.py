@@ -2,7 +2,7 @@
 """Stack tests for the UC3 retry, dead-letter topic and replay (#98, AC2 and AC3).
 
 The stack tests run only with SRDP_INTEGRATION_UC3=1 and the docker and just CLIs.
-They touch the stack only through ``hhs-`` recipes.
+They touch the stack only through recipes of the Justfile.
 SRDP_UC3_RUNNER=beelink runs every recipe through ``just beelink-run``.
 The parser test runs offline.
 """
@@ -44,7 +44,7 @@ stack_only = pytest.mark.skipif(
 
 
 def recipe(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    """Run a ``hhs-`` recipe from the repo root, through ``beelink-run`` on the Beelink.
+    """Run a recipe from the repo root, through ``beelink-run`` on the Beelink.
 
     Args:
         *args: The recipe name and its arguments.
