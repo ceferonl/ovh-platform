@@ -16,6 +16,7 @@ import pytest
 import yaml
 from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expressions
 
+from srdp.resources.k8s import BASE_RUN_K8S_CONFIG
 from srdp.setup.bootstrap import DATABASE_WAIT_SECONDS, DatabaseTarget
 from srdp.setup.garage import GARAGE_WAIT_SECONDS
 from srdp.setup.local_secrets import compose_gated_hosts, load_secrets
@@ -2858,10 +2859,83 @@ def test_missing_resources_names_the_gap() -> None:
     assert missing_resources({}) == ["requests.cpu", "requests.memory", "limits.cpu", "limits.memory"]
 
 
+def api_resources(*set_values: str) -> Manifest:
+    """Return the resources of the api container in a default render."""
+    deployment = find(render("values.yaml", set_values=set_values), "Deployment", "api")
+    [api] = deployment["spec"]["template"]["spec"]["containers"]
+    return api["resources"]
+
+
 def test_one_limit_can_be_overridden() -> None:
     """An environment changes one limit and keeps the other defaults."""
-    [api] = find(render("values.yaml", set_values=("api.resources.limits.memory=2Gi",)), "Deployment", "api")["spec"][
-        "template"
-    ]["spec"]["containers"]
-    assert api["resources"]["limits"]["memory"] == "2Gi"
-    assert missing_resources(api) == []
+    default = api_resources()
+    expected = {**default, "limits": {**default["limits"], "memory": "2Gi"}}
+    assert api_resources("api.resources.limits.memory=2Gi") == expected
+
+
+def run_contexts(manifests: list[Manifest]) -> list[tuple[str, Manifest]]:
+    """Return (name, k8s container context) for every Dagster code location."""
+    return [
+        (name, json.loads(entry["value"])["k8s"])
+        for name, spec in workload_pod_specs(manifests)
+        for container in containers(spec)
+        for entry in container.get("env", [])
+        if entry["name"] == "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT"
+    ]
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_untagged_runs_get_the_base_run_limits(case: str) -> None:
+    """A run without a dagster-k8s/config tag takes the resources of its code location."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    contexts = run_contexts(render(*values_files, set_values=set_values))
+    assert contexts
+    for name, k8s in contexts:
+        assert k8s["resources"]["limits"] == BASE_RUN_K8S_CONFIG["container_config"]["resources"]["limits"], name
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_run_pod_init_containers_have_resources(case: str) -> None:
+    """A quota rejects a run pod when one of its init containers has no resources."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    for name, k8s in run_contexts(render(*values_files, set_values=set_values)):
+        inits = k8s["run_k8s_config"]["pod_spec_config"]["init_containers"]
+        assert [c["name"] for c in inits if missing_resources(c)] == [], name
+
+
+def cpu_millis(quantity: str) -> int:
+    """Return a CPU quantity in millicores, given as millicores (250m) or whole cores (1)."""
+    if quantity.endswith("m"):
+        return int(quantity.removesuffix("m"))
+    return int(quantity) * 1000
+
+
+def memory_mib(quantity: str) -> int:
+    """Return a memory quantity in MiB, given in Mi or Gi.
+
+    Raises:
+        ValueError: The quantity has another unit.
+    """
+    if quantity.endswith("Mi"):
+        return int(quantity.removesuffix("Mi"))
+    if quantity.endswith("Gi"):
+        return int(quantity.removesuffix("Gi")) * 1024
+    message = f"memory quantity without Mi or Gi: {quantity}"
+    raise ValueError(message)
+
+
+# Half of the two b3-8 nodes of dev (4 vCPU, 16 GB), so a rollout and three runs still fit.
+DEV_CPU_MILLIS = 2000
+DEV_MEMORY_MIB = 7000
+
+
+def test_padc_requests_fit_dev(padc: list[Manifest]) -> None:
+    """The requests of the Deployments on dev stay below half of its nodes."""
+    main = [
+        c["resources"]["requests"]
+        for m in padc
+        if m["kind"] == "Deployment"
+        for c in m["spec"]["template"]["spec"]["containers"]
+    ]
+    assert sum(cpu_millis(r["cpu"]) for r in main) <= DEV_CPU_MILLIS
+    assert sum(memory_mib(r["memory"]) for r in main) <= DEV_MEMORY_MIB
