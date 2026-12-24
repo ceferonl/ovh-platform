@@ -525,7 +525,6 @@ Run the recipes in this order.
 3. Run `just padd-apply <env>`.
 4. Set `okmsid` in `deploy/gitops/clusters/ovhcloud/integration-<env>/config/clustersecretstore.yaml` to `INTEGRATION_OKMS_ID`.
 5. Merge that change to `main`, because Flux reads `main`.
-   Then run `just padd-apply <env>` again.
 6. Run `just padd-use-kubeconfig <env>`.
 7. Run `just padc-secrets <env>`.
 8. Wait until `srdp-setup` has created the roles.
@@ -535,8 +534,10 @@ Run the recipes in this order.
 
 Use `just padd-plan <env>` before step 3 to see the plan.
 
-The tested order for a first run puts `okmsid` on a branch.
+The order of the dev run puts `okmsid` on a branch.
 Flux reads the branch until the merge.
+In dev, Flux reconciled at the branch `issue-246-…@sha1:bf55af7`.
+Steps 4 to 6 follow after the merge and have no result yet.
 
 1. Run `just padc-access <env>` and `just padc-apply <env>`.
 2. Commit `okmsid` on a branch and push it.
@@ -557,8 +558,9 @@ For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
 Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
-The ClusterSecretStore in that leaf has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
-Set the `okmsid` field in `config/clustersecretstore.yaml` of the leaf `integration-<env>` before the Kustomization `config` can become ready.
+The ClusterSecretStore in the leaves for stage and prod has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
+The leaf `integration-dev` has its ID already.
+Set the `okmsid` field in `config/clustersecretstore.yaml` of the leaf for stage or prod before the Kustomization `config` can become ready.
 
 The recipe `padd-secrets` copies the passwords of the roles `ods_reader` and `uc3` to the integration domain.
 It keeps a value that is the same, and it never prints a value.
@@ -596,10 +598,12 @@ The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/pad
 5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
 6. Run `tofu state rm ovh_okms.integration`.
 7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
-8. Run `tofu plan -input=false -lock=false` in the same directory.
+8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access`.
+    It can show a change of `display_name`.
+    Stop when it shows a destroy or a replace of `ovh_okms.integration`.
 9. Run `just padc-access <env>` from the repo root.
     It sets both display names back.
-10. Run `tofu plan -input=false -lock=false` in the same directory again.
+10. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access` again.
     It must show `No changes.`
 
 #### Repair a nodepool that is not in the state
@@ -612,6 +616,8 @@ Only dev is tested.
 ```bash
 just _padd-tofu <env> APPLY import 'module.cluster.ovh_cloud_project_kube_nodepool.this' '<project>/<kube-id>/<nodepool-id>'
 ```
+
+In dev, `<project>` is the project `srdp-hhs-demo` (`TF_VAR_integration_service_name`), not the project of dev.
 
 After pad D wrote `integration/api-address`, give the address to the mesh.
 
@@ -640,10 +646,12 @@ It stops without a destroy when a `kubectl` command fails.
 It also stops when the `flux` CLI is missing and the state has `module.cluster.*` resources.
 Then use `kubectl` with the kubeconfig of the integration cluster.
 
-1. Suspend the Kustomizations `infra`, `config`, `network` and `apps`. Use `kubectl patch kustomization <name> --type merge -p '{"spec":{"suspend":true}}'`.
+1. Suspend the Kustomizations `infra`, `config`, `network` and `apps`.
+   Use `kubectl patch kustomization <name> -n flux-system --type merge -p '{"spec":{"suspend":true}}'`.
 2. Delete each HelmRelease outside the namespaces `flux-system` and `external-secrets`.
-3. Wait until no Service of type LoadBalancer is left. Wait at most 600 s.
-4. Run `just _padd-tofu dev APPLY destroy -input=false -auto-approve`.
+3. Wait until no Service of type LoadBalancer is left.
+   Wait at most 600 s.
+4. Run `just _padd-tofu <env> APPLY destroy -input=false -auto-approve`.
 
 After the destroy, `integration/api-address` is gone.
 Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
