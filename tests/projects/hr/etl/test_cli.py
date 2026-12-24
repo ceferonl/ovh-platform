@@ -73,3 +73,17 @@ def test_check_lineage_passes_namespace(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("LAKE_FORMAT", "iceberg")
     main(["check-lineage"])
     assert passed == [(defs, "iceberg")]
+
+
+def test_control_reads_url_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A control command posts to the endpoint in CHECK_GRAPHQL_URL."""
+    urls: list[str] = []
+
+    def post(url: str, _query: str, _variables: Mapping[str, object] | None = None) -> GraphQLResponse:
+        urls.append(url)
+        return STOPPED[len(urls) - 1]
+
+    monkeypatch.setenv("CHECK_GRAPHQL_URL", "http://webserver.invalid/graphql")
+    monkeypatch.setattr("srdp.orchestration.control.post_graphql", post)
+    main(["schedule", "off"])
+    assert urls == ["http://webserver.invalid/graphql"] * 2
