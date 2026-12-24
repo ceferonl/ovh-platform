@@ -575,6 +575,17 @@ def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
     assert "fake-ca" not in args + result.stdout + result.stderr
 
 
+def test_secret_paths_env_is_apply_only(sandbox: Sandbox) -> None:
+    """padc-secret-paths runs okms_paths with the apply account and no plan key or ESO token."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
+    result = sandbox.just("padc-secret-paths", "dev", extra_env=AMBIENT)
+    assert result.returncode == 0, result.stderr
+    (line,) = [line for line in sandbox.log if "srdp.setup.okms_paths" in line]
+    assert f"client={APPLY_ID} okms=okms-test other=||| ieso=" in line
+    assert ESO_VALUE not in line + result.stdout + result.stderr
+
+
 def test_padc_secrets_hides_integration_token(sandbox: Sandbox) -> None:
     """The okms_secrets module does not see the ESO token of the integration cluster."""
     install_stub_uv(sandbox)
