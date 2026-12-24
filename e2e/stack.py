@@ -276,7 +276,7 @@ def command_runner(program: str, timeout_seconds: float = 120) -> Runner:
 
     def run(argv: Sequence[str], stdin: bytes | None) -> bytes:
         try:
-            done = subprocess.run(
+            done = subprocess.run(  # noqa: S603
                 [program, *argv],
                 input=stdin,
                 capture_output=True,
