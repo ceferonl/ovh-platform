@@ -8,6 +8,7 @@ import pytest
 from film import FilmMeta, FilmSegment, finish_film, frame_argv, label_page, labelled_concat_argv
 from record_session import RecordingTooLongError, media_duration, run_tool
 from secret_guard import MediaReport, SecretGuard, SecretLeakError
+from subtitles import SubtitleError
 
 NO_FFMPEG = shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None
 SECRET = "sec" + "ret-" + "x" * 12
@@ -63,9 +64,9 @@ def _lavfi(source: str, output: Path, *options: str) -> Path:
     return output
 
 
-def _inputs(folder: Path, check: str = "kleur gezien") -> tuple[list[FilmSegment], Path]:
+def _inputs(folder: Path, check: str = "kleur gezien", first: str = "Stap een.") -> tuple[list[FilmSegment], Path]:
     segments = []
-    for number, text in enumerate(("Stap een.", "Stap twee."), start=1):
+    for number, text in enumerate((first, "Stap twee."), start=1):
         path = _lavfi("color=c=blue:s=1280x720:r=25:d=2", folder / f"segment-{number}.webm", "-c:v", "libvpx")
         # The claimed length differs from the file, so only the measured one gives the right times.
         segments.append(FilmSegment(path=path, seconds=5, texts=(text,), check=check))
@@ -123,12 +124,57 @@ def test_secret_removes_all_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(NO_FFMPEG, reason="ffmpeg and ffprobe are needed")
-def test_ffmpeg_failure_removes_all_files(tmp_path: Path) -> None:
-    """A failing join removes the segments and leaves no output."""
+@pytest.mark.parametrize(
+    ("inputs", "match"),
+    [
+        ({"check": "gezien op 10.0.0.1"}, r"ipv4 in rapport\.txt"),
+        ({"first": "a@example.org"}, r"email in video-test\.srt"),
+    ],
+    ids=["report", "srt"],
+)
+def test_private_data_removes_all(tmp_path: Path, inputs: dict[str, str], match: str) -> None:
+    """Private data in a text file removes the outputs and the segments."""
+    segments, label = _inputs(tmp_path, **inputs)
+
+    with pytest.raises(SecretLeakError, match=match):
+        finish_film(tmp_path, segments, META, label, SecretGuard({}))
+
+    assert [path.name for path in tmp_path.iterdir()] == ["label.png"]
+
+
+KEPT = ["label.png", "segment-1.webm", "segment-2.webm"]
+
+
+@pytest.mark.skipif(NO_FFMPEG, reason="ffmpeg and ffprobe are needed")
+def test_ffmpeg_failure_keeps_segments(tmp_path: Path) -> None:
+    """A failing join keeps the segments and leaves no output."""
     segments, label = _inputs(tmp_path)
-    label.unlink()
+    label.rename(tmp_path / "moved.png")
 
     with pytest.raises(RuntimeError, match="ffmpeg failed"):
         finish_film(tmp_path, segments, META, label, SecretGuard({}))
 
-    assert list(tmp_path.iterdir()) == []
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["moved.png", *KEPT[1:]]
+
+
+@pytest.mark.skipif(NO_FFMPEG, reason="ffmpeg and ffprobe are needed")
+def test_too_long_video_keeps_segments(tmp_path: Path) -> None:
+    """A recording above the limit of the video stops and keeps the segments."""
+    segments, label = _inputs(tmp_path)
+
+    with pytest.raises(RecordingTooLongError):
+        finish_film(tmp_path, segments, META.model_copy(update={"limit_seconds": 1}), label, SecretGuard({}))
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == KEPT
+
+
+@pytest.mark.skipif(NO_FFMPEG, reason="ffmpeg and ffprobe are needed")
+def test_short_segment_keeps_segments(tmp_path: Path) -> None:
+    """A segment shorter than its subtitles writes no `.srt` and keeps the segments."""
+    # The text needs 5.1 s and the segment file lasts 2 s.
+    segments, label = _inputs(tmp_path, first="Deze ondertitel duurt veel langer dan het beeld zelf.")
+
+    with pytest.raises(SubtitleError, match="shorter than its subtitles"):
+        finish_film(tmp_path, segments, META, label, SecretGuard({}))
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == KEPT

@@ -65,7 +65,6 @@ from recording_plan import (
     title_page,
 )
 from secret_guard import (
-    Finding,
     MediaReport,
     SecretGuard,
     SecretLeakError,
@@ -75,6 +74,7 @@ from secret_guard import (
     load_known_secrets,
     probe_page,
     probe_value,
+    raise_findings,
 )
 
 from etl.orchestration import CHAIN_JOB_NAME
@@ -235,17 +235,6 @@ class Screens:
     def gateway(self) -> str:
         """Return the URL of the persons endpoint on the gateway."""
         return f"{self.host('gateway')}{GATEWAY_PATH}"
-
-
-def raise_findings(findings: Sequence[Finding]) -> None:
-    """Stop when there is a finding.
-
-    Raises:
-        SecretLeakError: There is at least one finding. The message names keys and places only.
-    """
-    if findings:
-        msg = "secret found: " + "; ".join(str(finding) for finding in findings)
-        raise SecretLeakError(msg)
 
 
 class Watch:

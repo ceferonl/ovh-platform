@@ -15,10 +15,9 @@ from record import (
     SCREEN_TIMEOUT_MS,
     SCREENCAST_SIZE,
     ScreenText,
-    raise_findings,
 )
 from recording_plan import SEGMENT_TAIL_SECONDS, terminal_page
-from secret_guard import Finding, SecretGuard, SecretLeakError, private_findings
+from secret_guard import Finding, SecretGuard, SecretLeakError, private_findings, raise_findings
 from subtitles import hold_seconds
 
 logger = logging.getLogger(__name__)

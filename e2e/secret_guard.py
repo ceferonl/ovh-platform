@@ -58,6 +58,17 @@ class SecretLeakError(AssertionError):
     """A secret showed up where it must not."""
 
 
+def raise_findings(findings: Sequence[Finding]) -> None:
+    """Stop when there is a finding.
+
+    Raises:
+        SecretLeakError: There is at least one finding. The message names keys and places only.
+    """
+    if findings:
+        msg = "secret found: " + "; ".join(str(finding) for finding in findings)
+        raise SecretLeakError(msg)
+
+
 class NavigationError(AssertionError):
     """The page went to a host or path outside the allowed list."""
 

@@ -6,7 +6,14 @@ from pathlib import Path
 
 from pydantic import BaseModel
 from record_session import concat_list, media_duration, probe_argv, run_tool
-from secret_guard import MediaReport, SecretGuard, SecretLeakError, check_media_metadata
+from secret_guard import (
+    MediaReport,
+    SecretGuard,
+    SecretLeakError,
+    check_media_metadata,
+    private_findings,
+    raise_findings,
+)
 from subtitles import Narration, cue_table, place_cues, render_srt
 
 LABEL_TEXT = "Gemaakt met AI"
@@ -100,13 +107,15 @@ def _write_frames(video: Path, seconds: float, frames: Sequence[Path]) -> None:
             raise RuntimeError(msg)
 
 
-def _raise_on_leak(media: MediaReport, probe_output: bytes, files: Sequence[Path], guard: SecretGuard) -> None:
+def _raise_on_leak(
+    media: MediaReport, probe_output: bytes, video: Path, text_files: Sequence[Path], guard: SecretGuard
+) -> None:
     findings = [*check_media_metadata(media, guard), *guard.scan_bytes(probe_output, "ffprobe output")]
-    for path in files:
-        findings.extend(guard.scan_bytes(path.read_bytes(), path.name))
-    if findings:
-        msg = "secret found: " + "; ".join(str(finding) for finding in findings)
-        raise SecretLeakError(msg)
+    findings.extend(guard.scan_bytes(video.read_bytes(), video.name))
+    for path in text_files:
+        text = path.read_text(encoding="utf-8")
+        findings.extend([*guard.scan(text, path.name), *private_findings(text, path.name)])
+    raise_findings(findings)
 
 
 def finish_film(
@@ -115,7 +124,8 @@ def finish_film(
     """Make the video, its subtitle file, three frames, the subtitle table and the report.
 
     The subtitle times follow the measured lengths of the segment files.
-    Any error removes the segment files and every file that this function wrote.
+    Any error removes every file that this function wrote.
+    A `SecretLeakError` also removes the segment files.
 
     Args:
         output_dir: Folder of the video.
@@ -129,7 +139,8 @@ def finish_film(
 
     Raises:
         SubtitleError: A subtitle breaks a limit or a segment is shorter than its subtitles.
-        SecretLeakError: An output or the metadata holds a secret or an unknown tag.
+        SecretLeakError: An output or the metadata holds a secret or an unknown tag, or the subtitles or
+            the report hold private data.
         RecordingTooLongError: The video is longer than `meta.limit_seconds`.
         RuntimeError: An ffmpeg or ffprobe call failed, or wrote no frame.
     """
@@ -152,9 +163,12 @@ def finish_film(
         srt.write_text(render_srt(cues), encoding="utf-8")
         table.write_text(cue_table(cues), encoding="utf-8")
         report.write_text(_report_text(meta, seconds, video.name, segments), encoding="utf-8")
-        _raise_on_leak(media, probe_output, (video, srt, report), guard)
-    except BaseException:
-        for path in (video, srt, *frames, list_file, table, report, *(segment.path for segment in segments)):
+        _raise_on_leak(media, probe_output, video, (srt, report), guard)
+    except BaseException as error:
+        written = [video, srt, *frames, list_file, table, report]
+        if isinstance(error, SecretLeakError):
+            written.extend(segment.path for segment in segments)
+        for path in written:
             path.unlink(missing_ok=True)
         raise
     return video
