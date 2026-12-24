@@ -38,6 +38,12 @@ variable "node_count" {
   default     = 2
 }
 
+variable "postgres_sku_name" {
+  description = "SKU of the PostgreSQL Flexible Server, with the tier as prefix."
+  type        = string
+  default     = "B_Standard_B2s"
+}
+
 variable "api_authorized_cidrs" {
   description = "CIDR ranges that may reach the Kubernetes API."
   type        = list(string)

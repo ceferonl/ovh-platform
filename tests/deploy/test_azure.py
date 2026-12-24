@@ -87,6 +87,12 @@ def test_azure_root_pins_region_and_tier() -> None:
     assert re.search(r'^\s*network_data_plane\s*=\s*"cilium"$', aks, re.MULTILINE)
 
 
+def test_postgres_size_is_a_variable() -> None:
+    """The size of the Flexible Server is a variable, because a region can run out of capacity for one size."""
+    postgres = (AZURE_DIR / "postgres.tf").read_text()
+    assert re.search(r"^  sku_name\s*= var\.postgres_sku_name$", postgres, re.MULTILINE)
+
+
 def test_azurerm_stays_inside_resource_group() -> None:
     """The provider neither registers resource providers nor purges a soft-deleted vault."""
     versions = (AZURE_DIR / "versions.tf").read_text()

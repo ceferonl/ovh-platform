@@ -23,7 +23,7 @@ resource "azurerm_postgresql_flexible_server" "main" {
   location                      = var.location
   resource_group_name           = data.azurerm_resource_group.test.name
   version                       = "18"
-  sku_name                      = "B_Standard_B2s"
+  sku_name                      = var.postgres_sku_name
   storage_mb                    = 32768
   administrator_login           = "platformadmin"
   administrator_password        = random_password.postgres_admin.result
