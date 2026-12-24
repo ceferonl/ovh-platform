@@ -117,11 +117,22 @@ def test_ducklake_reader_policy_is_read_only() -> None:
         OVHCLOUD_DIR,
         OVHCLOUD_DIR / "bootstrap",
         OVHCLOUD_DIR / "iceberg-spike",
+        OVHCLOUD_DIR / "storage-access-spike",
         OVHCLOUD_DIR / "pad-c" / "hub",
         *(OVHCLOUD_DIR / "pad-c" / "envs" / env for env in ("dev", "stage", "prod")),
         OVHCLOUD_DIR / "pad-c" / "access",
     ],
-    ids=["main", "bootstrap", "iceberg-spike", "padc-hub", "pad-c-dev", "pad-c-stage", "pad-c-prod", "pad-c-access"],
+    ids=[
+        "main",
+        "bootstrap",
+        "iceberg-spike",
+        "storage-access-spike",
+        "padc-hub",
+        "pad-c-dev",
+        "pad-c-stage",
+        "pad-c-prod",
+        "pad-c-access",
+    ],
 )
 def test_secret_outputs_are_sensitive(stack: Path) -> None:
     """Every output with key, secret or kubeconfig in its name has sensitive = true."""
