@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Dagster definitions of hhs-hr with contract descriptions and the sensor of one data catalog."""
 
+from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 
@@ -24,6 +25,8 @@ DEFAULT_CONTRACTS_DIR = Path("/repo/projects/hhs-hr/contracts")
 OM_SENSOR_NAME = "catalog_spike_openmetadata_sensor"
 DATAHUB_SENSOR_NAME = "catalog_spike_datahub_sensor"
 DATAHUB_SERVER = "http://datahub-gms:8080"
+DATAHUB_PLATFORM = "dagster"
+DATAHUB_ENV = "PROD"
 
 
 class CatalogSettings(BaseSettings):
@@ -63,6 +66,11 @@ def make_om_bot_sensor(base_url: str, token: str) -> dg.SensorDefinition:
     return catalog_spike_openmetadata_sensor
 
 
+def dataset_name(asset_key: Sequence[str]) -> str:
+    """Return the DataHub dataset name of an asset key, such as ``gold.hr_employee``."""
+    return ".".join(asset_key)
+
+
 def make_datahub_sensor(token: str) -> dg.SensorDefinition:
     """Build the sensor of the DataHub Dagster plugin, which is only installed for the datahub profile.
 
@@ -70,13 +78,21 @@ def make_datahub_sensor(token: str) -> dg.SensorDefinition:
         token: The DataHub access token.
 
     Returns:
-        The plugin sensor, running by default.
+        The plugin sensor, running by default. Each asset key maps to the dataset ``dagster,<key>,PROD``.
     """
     from datahub.ingestion.graph.config import DatahubClientConfig  # noqa: PLC0415
+    from datahub.utilities.urns.dataset_urn import DatasetUrn  # noqa: PLC0415
     from datahub_dagster_plugin.client.dagster_generator import DatahubDagsterSourceConfig  # noqa: PLC0415
     from datahub_dagster_plugin.sensors.datahub_sensors import make_datahub_sensor as plugin_sensor  # noqa: PLC0415
 
-    config = DatahubDagsterSourceConfig(datahub_client_config=DatahubClientConfig(server=DATAHUB_SERVER, token=token))
+    # The default converter of the plugin needs an asset key of three parts or more and skips two-part keys.
+    def to_urn(asset_key: Sequence[str]) -> DatasetUrn:
+        return DatasetUrn(platform=DATAHUB_PLATFORM, name=dataset_name(asset_key), env=DATAHUB_ENV)
+
+    config = DatahubDagsterSourceConfig(
+        datahub_client_config=DatahubClientConfig(server=DATAHUB_SERVER, token=token),
+        asset_keys_to_dataset_urn_converter=to_urn,
+    )
     return plugin_sensor(config, name=DATAHUB_SENSOR_NAME, default_status=dg.DefaultSensorStatus.RUNNING)
 
 

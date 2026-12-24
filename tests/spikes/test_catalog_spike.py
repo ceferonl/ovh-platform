@@ -471,6 +471,7 @@ class FakeProbe:
         self.glossary_status = 200
         self.changes: dict[str, dict] = {}
         self.import_reply: object = None
+        self.role_work: str | None = "role set by hand; default role removed"
         self.table = load("probe").CatalogTable(description="d", owners=["steward"], glossary_terms=["HR.Medewerker"])
 
     def login(self, user: object) -> httpx.Client:
@@ -494,7 +495,7 @@ class FakeProbe:
 
     def assign_roles(self, admin: httpx.Client, users: dict[str, str]) -> str | None:
         self.calls.append(f"assign_roles {sorted(users.items())}")
-        return "role set by hand; default role removed"
+        return self.role_work
 
     def ingestion_marker(self, admin: httpx.Client, table: str) -> str:
         self.calls.append("ingestion_marker")
@@ -794,3 +795,110 @@ def test_runner_mounts_pat_and_contracts() -> None:
     volumes = compose()["services"]["runner"]["volumes"]
     assert "zitadel-pat:/zitadel-pat:ro" in volumes
     assert "../../projects/hhs-hr/contracts:/contracts:ro" in volumes
+
+
+def datahub_search(urns: list[str]) -> httpx.Client:
+    """Return a session whose GraphQL search finds the given dataset URNs."""
+    dh = load("datahub_probe")
+    hits = [{"entity": {"urn": urn}} for urn in urns]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": {"search": {"searchResults": hits}}})
+
+    return httpx.Client(base_url=dh.FRONTEND, transport=httpx.MockTransport(handler))
+
+
+def test_dh_dataset_urn_matches_exact_name() -> None:
+    """A search that also finds bronze.hr_employee returns the gold dataset."""
+    dh = load("datahub_probe")
+    bronze = "urn:li:dataset:(urn:li:dataPlatform:dagster,bronze.hr_employee,PROD)"
+    gold = "urn:li:dataset:(urn:li:dataPlatform:dagster,gold.hr_employee,PROD)"
+    assert dh.dataset_urn(datahub_search([bronze, gold]), "gold.hr_employee") == gold
+
+
+def test_dh_dataset_urn_without_match_fails() -> None:
+    """A search that finds only other datasets raises LookupError."""
+    dh = load("datahub_probe")
+    other = "urn:li:dataset:(urn:li:dataPlatform:dagster,gold.hr_employment,PROD)"
+    with pytest.raises(LookupError):
+        dh.dataset_urn(datahub_search([other]), "gold.hr_employee")
+
+
+def test_dataset_name_joins_two_part_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A two-part asset key gives the dataset name that the probe looks up."""
+    catalog_env(monkeypatch, "openmetadata")
+    assert load("catalog_defs").dataset_name(["gold", "hr_employee"]) == "gold.hr_employee"
+
+
+def test_dh_graphql_error_without_code_raises() -> None:
+    """A GraphQL validation error without a code raises with its message."""
+    dh = load("datahub_probe")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"errors": [{"message": "Unknown field type", "extensions": {}}]})
+
+    session = httpx.Client(base_url=dh.FRONTEND, transport=httpx.MockTransport(handler))
+    with pytest.raises(dh.GraphQLError, match="Unknown field type"):
+        dh.graphql_status(session, "mutation { x }")
+
+
+def test_dh_graphql_error_code_is_status() -> None:
+    """A GraphQL error with code 403 gives status 403."""
+    dh = load("datahub_probe")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"errors": [{"message": "Unauthorized", "extensions": {"code": 403}}]})
+
+    session = httpx.Client(base_url=dh.FRONTEND, transport=httpx.MockTransport(handler))
+    assert dh.graphql_status(session, "mutation { x }") == 403
+
+
+def test_dh_marker_is_newest_producing_run() -> None:
+    """The marker is the name of the newest run that produced the dataset."""
+    dh = load("datahub_probe")
+    gold = "urn:li:dataset:(urn:li:dataPlatform:dagster,gold.hr_employee,PROD)"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "search" in json.loads(request.content)["query"]:
+            return httpx.Response(200, json={"data": {"search": {"searchResults": [{"entity": {"urn": gold}}]}}})
+        runs = {"total": 2, "runs": [{"name": "run-2.catalog_defs/gold__hr_employee"}]}
+        dataset = {"lastIngested": None, "properties": {"description": None}, "runs": runs}
+        return httpx.Response(200, json={"data": {"dataset": dataset}})
+
+    session = httpx.Client(base_url=dh.FRONTEND, transport=httpx.MockTransport(handler))
+    probe = load("probe")
+    dh_probe = dh.DataHubProbe(
+        probe.OidcApp(client_id="c", client_secret=SecretStr("s")),
+        SecretStr("pat"),
+        load("zitadel").Credentials(username="datahub", password=SecretStr("pw")),
+    )
+    assert dh_probe.ingestion_marker(session, "gold.hr_employee") == "run-2.catalog_defs/gold__hr_employee"
+    assert dh_probe.ingestion_info(session, "gold.hr_employee") == (
+        "lastIngested=None ingestion description=None runs=2 latest=run-2.catalog_defs/gold__hr_employee"
+    )
+
+
+def test_dh_role_detail_names_sso_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A role set by hand names the groups that the SSO login gave, or none."""
+    dh = load("datahub_probe")
+    assigned: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "batchAssignRole" in body["query"]:
+            assigned.append(body["variables"]["input"])
+            return httpx.Response(200, json={"data": {"batchAssignRole": True}})
+        return httpx.Response(200, json={"data": {"corpUser": {"relationships": {"relationships": []}}}})
+
+    session = httpx.Client(base_url=dh.FRONTEND, transport=httpx.MockTransport(handler))
+    probe = load("probe")
+    dh_probe = dh.DataHubProbe(
+        probe.OidcApp(client_id="c", client_secret=SecretStr("s")),
+        SecretStr("pat"),
+        load("zitadel").Credentials(username="datahub", password=SecretStr("pw")),
+    )
+    monkeypatch.setattr(dh_probe, "bootstrap_login", lambda: session)
+    detail = dh_probe.assign_roles(session, {"reader": "reader"})
+    assert assigned == [{"roleUrn": "urn:li:dataHubRole:Reader", "actors": ["urn:li:corpuser:reader"]}]
+    assert detail is not None
+    assert detail.endswith("groups from the Zitadel roles claim: none")

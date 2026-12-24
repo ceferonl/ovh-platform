@@ -19,10 +19,15 @@ WAIT_SECONDS = 5.0
 URN_USER = "urn:li:corpuser:"
 URN_TERM = "urn:li:glossaryTerm:"
 URN_NODE = "urn:li:glossaryNode:"
+URN_GROUP = "urn:li:corpGroup:"
 ROLE_BY_LABEL = {"steward": "urn:li:dataHubRole:Editor", "reader": "urn:li:dataHubRole:Reader"}
-DEFAULT_ERROR = 500
+TECHNICAL_OWNER = "urn:li:ownershipType:__system__technical_owner"
 FIND_DATASET = """query($q: String!) { search(input: {type: DATASET, query: $q, start: 0, count: 10})
   { searchResults { entity { urn } } } }"""
+MEMBERSHIPS = """query($u: String!) { corpUser(urn: $u) { relationships(input: {types: ["IsMemberOfRole",
+  "IsMemberOfGroup"], direction: OUTGOING, start: 0, count: 20}) { relationships { entity { urn } } } } }"""
+PRODUCING_RUNS = """query($u: String!) { dataset(urn: $u) { lastIngested properties { description }
+  runs(start: 0, count: 1, direction: OUTGOING) { total runs { name } } } }"""
 DATASET_FIELDS = """editableProperties { description }
   ownership { owners { owner { ... on CorpUser { username } } } }
   glossaryTerms { terms { term { urn } } }"""
@@ -38,12 +43,19 @@ def graphql(session: httpx.Client, query: str, variables: Mapping[str, JsonValue
 
 
 def graphql_status(session: httpx.Client, query: str, variables: Mapping[str, JsonValue] | None = None) -> int:
-    """Return the HTTP status, or the error code that GraphQL gives in a 200 response."""
+    """Return the HTTP status, or the error code that GraphQL gives in a 200 response.
+
+    Raises:
+        GraphQLError: If an error has no code, such as a validation error. The message holds the error message.
+    """
     response = graphql(session, query, variables)
     errors = response.json().get("errors") if response.status_code == httpx.codes.OK else None
     if not errors:
         return response.status_code
-    code = errors[0].get("extensions", {}).get("code", DEFAULT_ERROR)
+    code = (errors[0].get("extensions") or {}).get("code")
+    if code is None:
+        msg = f"GraphQL error: {errors[0].get('message')}"
+        raise GraphQLError(msg)
     return int(code)
 
 
@@ -65,18 +77,34 @@ def graphql_data(
 
 
 def dataset_urn(session: httpx.Client, table: str) -> str:
-    """Return the URN of the dataset whose name matches the table.
+    """Return the URN of the dataset whose name is the table, such as ``(...,gold.hr_employee,PROD)``.
 
     Raises:
-        LookupError: If the search finds no dataset.
+        LookupError: If the search finds no dataset with that exact name.
     """
-    name = table.rsplit(".", 1)[-1]
-    hits = graphql_data(session, FIND_DATASET, {"q": name})["search"]["searchResults"]
-    urns = [hit["entity"]["urn"] for hit in hits if name in hit["entity"]["urn"]]
+    hits = graphql_data(session, FIND_DATASET, {"q": table.rsplit(".", 1)[-1]})["search"]["searchResults"]
+    urns = [hit["entity"]["urn"] for hit in hits if f",{table}," in hit["entity"]["urn"]]
     if not urns:
         msg = f"no dataset for {table} in DataHub"
         raise LookupError(msg)
     return str(urns[0])
+
+
+def producing_runs(session: httpx.Client, table: str) -> dict[str, JsonValue]:
+    """Return ``lastIngested``, the ingestion ``description``, the ``total`` and the newest ``runs`` of the dataset.
+
+    The Dagster plugin emits a data process instance per step run, with the dataset as output.
+    """
+    urn = dataset_urn(session, table)
+    dataset = graphql_data(session, PRODUCING_RUNS, {"u": urn})["dataset"]
+    runs = dataset["runs"]
+    description = (dataset.get("properties") or {}).get("description")
+    return {
+        "lastIngested": dataset["lastIngested"],
+        "description": description,
+        "total": runs["total"],
+        "runs": runs["runs"],
+    }
 
 
 class DataHubProbe:
@@ -123,7 +151,7 @@ class DataHubProbe:
                 "input": {
                     "type": "PERSONAL",
                     "actorUrn": f"{URN_USER}{self.root.username}",
-                    "duration": "NO_EXPIRY",
+                    "duration": "ONE_DAY",
                     "name": "catalog-spike",
                 }
             },
@@ -131,29 +159,43 @@ class DataHubProbe:
         return str(data["createAccessToken"]["accessToken"])
 
     def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> str | None:  # noqa: ARG002
-        """Give each user without its role that role as root. Return ``role set by hand``, or None if none was."""
+        """Give each user without its role that role as root.
+
+        Returns:
+            ``role set by hand`` with the groups that the SSO login gave the users, or None if no role was set.
+        """
         root = self.bootstrap_login()
-        read = """query($u: String!) { corpUser(urn: $u) { relationships(input: {types: ["IsMemberOfRole"],
-          direction: OUTGOING, start: 0, count: 10}) { relationships { entity { urn } } } } }"""
         query = "mutation($input: BatchAssignRoleInput!) { batchAssignRole(input: $input) }"
         manual = False
+        groups: set[str] = set()
         for name, label in users.items():
-            found = graphql_data(root, read, {"u": f"{URN_USER}{name}"})["corpUser"]["relationships"]["relationships"]
-            if ROLE_BY_LABEL[label] in {r["entity"]["urn"] for r in found}:
+            found = graphql_data(root, MEMBERSHIPS, {"u": f"{URN_USER}{name}"})["corpUser"]["relationships"]
+            urns = {str(r["entity"]["urn"]) for r in found["relationships"]}
+            groups |= {urn for urn in urns if urn.startswith(URN_GROUP)}
+            if ROLE_BY_LABEL[label] in urns:
                 continue
             graphql_data(root, query, {"input": {"roleUrn": ROLE_BY_LABEL[label], "actors": [f"{URN_USER}{name}"]}})
             manual = True
-        return "role set by hand" if manual else None
+        if not manual:
+            return None
+        return (
+            "role set by hand, because DataHub maps no OIDC claim to a role; "
+            f"groups from the Zitadel roles claim: {', '.join(sorted(groups)) or 'none'}"
+        )
 
     def ingestion_marker(self, admin: httpx.Client, table: str) -> str:
-        """Return ``lastIngested`` of the dataset."""
-        urn = dataset_urn(admin, table)
-        data = graphql_data(admin, "query($u: String!) { dataset(urn: $u) { lastIngested } }", {"u": urn})
-        return str(data["dataset"]["lastIngested"])
+        """Return the name of the newest run that produced the dataset, which holds the Dagster run id, or ``none``."""
+        latest = producing_runs(admin, table)["runs"]
+        return str(latest[0]["name"]) if latest else "none"
 
     def ingestion_info(self, admin: httpx.Client, table: str) -> str:
-        """Return ``lastIngested`` as text."""
-        return f"lastIngested={self.ingestion_marker(admin, table)}"
+        """Return ``lastIngested``, the ingestion description, the number of producing runs and the newest one."""
+        runs = producing_runs(admin, table)
+        latest = runs["runs"][0]["name"] if runs["runs"] else "none"
+        return (
+            f"lastIngested={runs['lastIngested']} ingestion description={runs['description']} "
+            f"runs={runs['total']} latest={latest}"
+        )
 
     def versions(self, admin: httpx.Client) -> str:
         """Return the application version of DataHub."""
@@ -205,7 +247,7 @@ class DataHubProbe:
                             "ownerUrn": f"{URN_USER}{owner}",
                             "resourceUrn": urn,
                             "ownerEntityType": "CORP_USER",
-                            "type": "TECHNICAL_OWNER",
+                            "ownershipTypeUrn": TECHNICAL_OWNER,
                         }
                     },
                 )
@@ -271,7 +313,9 @@ class DataHubProbe:
         """Write the dataset and the glossary term to the target file."""
         urn = dataset_urn(session, table)
         dataset = graphql_data(
-            session, f"query($u: String!) {{ dataset(urn: $u) {{ urn {DATASET_FIELDS} }} }}", {"u": urn}
+            session,
+            f"query($u: String!) {{ dataset(urn: $u) {{ urn properties {{ name description }} {DATASET_FIELDS} }} }}",
+            {"u": urn},
         )
         term = graphql_data(
             session,
