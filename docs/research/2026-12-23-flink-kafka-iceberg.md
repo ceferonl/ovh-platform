@@ -6,7 +6,7 @@ Een contract dat vóór de persoon binnenkomt, herstelt vanzelf zodra de persoon
 Het advies is om Flink nu niet in te voeren.
 Flink is de kandidaat voor het stuk van Kafka tot en met Silver zodra Gold binnen seconden actueel moet zijn en het platform op Iceberg draait.
 
-Deze notitie hoort bij #247 en milestone 7 (pad E).
+Deze notitie hoort bij #247 en milestone 7 (Verkenning: keuzes naar een platform in productie).
 Alle runs zijn gedaan op 23 december 2026 op de Beelink, lokaal en met synthetische data.
 
 ## Versies en omgeving
