@@ -1522,12 +1522,27 @@ padd-netcheck env:
 	[ -f "$padd" ] || { echo "$padd not found, run padd-use-kubeconfig $env" >&2; exit 1; }
 	ops_lb_ip="$(just _padc-tofu "$env" PLAN output -raw ops_lb_ip)"
 	data_api_url="$(kubectl --kubeconfig "$padc" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
-	data_node_ip="$(kubectl --kubeconfig "$padc" get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')" \
-		|| { echo "cannot read the nodes of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
-	# The private Traefik is the LoadBalancer Service on ops_lb_ip. Until #132 it does not exist, and the NodePort check is skipped.
-	nodeport="$(kubectl --kubeconfig "$padc" get services -A -o json | jq -r --arg ip "$ops_lb_ip" '[.items[] | select(.spec.type == "LoadBalancer") | select(.spec.loadBalancerIP == $ip or (((.status.loadBalancer.ingress // []) | map(.ip) | index($ip)) != null)) | .spec.ports[] | select(.port == 443) | .nodePort] | first // empty')"
-	# TODO(#132): make a missing NodePort a FOUT once the private Traefik exists
-	[ -n "$nodeport" ] || echo "no private Traefik Service on the ops load balancer, the NodePort check is skipped"
+	k_padc() { kubectl --kubeconfig "$padc" "$@"; }
+	namespaces="$(k_padc get namespaces -o name)" \
+		|| { echo "cannot list the namespaces of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
+	nodeport=""
+	if grep -qx 'namespace/traefik-private' <<<"$namespaces"; then
+		# The namespace exists, so the private Traefik must exist: a missing Service, NodePort or pod is an error.
+		service="$(k_padc get service srdp-traefik-private -n traefik-private -o json)" \
+			|| { echo "service srdp-traefik-private not found in namespace traefik-private" >&2; exit 1; }
+		nodeport="$(jq -r '[.spec.ports[] | select(.port == 443) | .nodePort] | first // empty' <<<"$service")"
+		[ -n "$nodeport" ] || { echo "service srdp-traefik-private has no NodePort for port 443" >&2; exit 1; }
+		node_name="$(k_padc get pods -n traefik-private -l app.kubernetes.io/name=traefik -o jsonpath='{.items[0].spec.nodeName}')" \
+			|| { echo "cannot read the Traefik pod in namespace traefik-private" >&2; exit 1; }
+		[ -n "$node_name" ] || { echo "no Traefik pod found in namespace traefik-private" >&2; exit 1; }
+		data_node_ip="$(k_padc get node "$node_name" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')" \
+			|| { echo "cannot read node $node_name of the data cluster" >&2; exit 1; }
+	else
+		echo "namespace traefik-private does not exist, the NodePort check is skipped and the first node is the target"
+		data_node_ip="$(k_padc get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')" \
+			|| { echo "cannot read the nodes of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
+	fi
+	[ -n "$data_node_ip" ] || { echo "no InternalIP found for the data cluster node" >&2; exit 1; }
 	targets="$(jq -cn --arg api "https://api.$env.hhs.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
 		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end)}')"
 	pod=padd-netcheck
