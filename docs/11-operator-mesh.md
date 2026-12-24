@@ -70,8 +70,9 @@ The new VM accepts SSH only from the new operator IP.
 The cloud-init of the Headscale VM does not change after the first boot.
 Do these steps in this order.
 
-1. From the old IP, plan and apply the hub without the Atlantis VM.
-   Run `just padc-hub-plan -exclude=ovh_iam_policy.dns -exclude=ovh_cloud_instance.atlantis`, and then `just padc-hub-apply`.
+1. From the old IP, plan and apply the hub without the cloud-init hash of the Atlantis VM.
+   Run `just padc-hub-plan -exclude=ovh_iam_policy.dns -exclude=terraform_data.atlantis_cloud_init`, and then `just padc-hub-apply`.
+   The exclude also skips the Atlantis VM and its provisioners, because they depend on the hash.
    `terraform_data.headscale_files` loads the new rule on the Headscale VM.
 2. From the new IP, run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and then `just padc-hub-apply`.
    This replaces the Atlantis VM and provisions it.
