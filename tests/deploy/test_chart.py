@@ -887,6 +887,7 @@ def test_quarto_runs_hardened() -> None:
 
 MONITORING_WORKLOADS = ("monitoring-prometheus", "monitoring-loki", "monitoring-alloy", "monitoring-grafana")
 GRAFANA_DATASOURCES = REPO_ROOT / "config" / "grafana" / "provisioning" / "datasources"
+GRAFANA_DASHBOARDS = REPO_ROOT / "config" / "grafana" / "dashboards"
 # Every app of ingress-auth.yaml except Grafana, to render the login with Grafana alone.
 LOGIN_APPS = ("marimo", "streamlit", "quarto", "dagster", "api", "duckdbUi", "hub", "marquez")
 
@@ -915,6 +916,36 @@ def test_monitoring_renders_four_parts(local_monitoring: list[Manifest]) -> None
     assert find(local_monitoring, "Role", "monitoring-alloy")
     cluster_roles = [m for m in local_monitoring if m["kind"] in {"ClusterRole", "ClusterRoleBinding"}]
     assert [m for m in cluster_roles if m["metadata"]["name"].startswith("monitoring-")] == []
+
+
+def test_monitoring_ships_compose_dashboards(local_monitoring: list[Manifest]) -> None:
+    """Grafana gets every Compose dashboard with equal content, plus the logs per pod."""
+    data = find(local_monitoring, "ConfigMap", "monitoring-grafana-dashboards")["data"]
+    compose = {path.name: path.read_text() for path in GRAFANA_DASHBOARDS.glob("*.json")}
+    assert {"platform.json", "api-gateway.json", "logs.json"} <= set(compose)
+    assert {name: json.loads(data[name]) for name in compose} == {n: json.loads(t) for n, t in compose.items()}
+    assert set(data) == {*compose, "logs-per-pod.json"}
+
+
+def test_monitoring_dashboard_provider(local_monitoring: list[Manifest]) -> None:
+    """The provider of the chart equals the one of Compose, and its path holds the dashboards."""
+    provider = find(local_monitoring, "ConfigMap", "monitoring-grafana-dashboard-provider")["data"]["dashboards.yml"]
+    source = REPO_ROOT / "config/grafana/provisioning/dashboards/dashboards.yml"
+    assert yaml.safe_load(provider) == yaml.safe_load(source.read_text())
+    [container] = find(local_monitoring, "Deployment", "monitoring-grafana")["spec"]["template"]["spec"]["containers"]
+    mounts = {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+    assert mounts["dashboards"] == "/var/lib/grafana/dashboards"
+    assert mounts["dashboard-provider"] == "/etc/grafana/provisioning/dashboards"
+
+
+def test_monitoring_logs_per_pod(local_monitoring: list[Manifest]) -> None:
+    """The dashboard srdp-logs-per-pod selects on the Loki label pod, which Alloy sets."""
+    data = find(local_monitoring, "ConfigMap", "monitoring-grafana-dashboards")["data"]
+    dashboard = json.loads(data["logs-per-pod.json"])
+    assert dashboard["uid"] == "srdp-logs-per-pod"
+    assert [v["query"] for v in dashboard["templating"]["list"]] == ["label_values(pod)"]
+    exprs = [t["expr"] for p in dashboard["panels"] for t in p["targets"]]
+    assert exprs == ['sum by (pod) (count_over_time({pod=~"$pod"}[$__auto]))', '{pod=~"$pod"}']
 
 
 def test_monitoring_alloy_reads_its_namespace(local_monitoring: list[Manifest]) -> None:
