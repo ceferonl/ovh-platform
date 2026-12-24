@@ -49,7 +49,7 @@ services:
     environment:
       KAFKA_SPIKE_BOOTSTRAP: ${KAFKA_SPIKE_BOOTSTRAP:?}
       KAFKA_SPIKE_RUN_ID: ${KAFKA_SPIKE_RUN_ID:-}
-      # Empty in spike.env turns the hostname check off; unset keeps it on.
+      # none in spike.env turns the hostname check off; unset keeps it on.
       KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM: ${KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM-https}
     entrypoint:
       - uv

@@ -135,8 +135,8 @@ def test_ssl_config_names_user_files(spike) -> None:
 
 
 def test_ssl_config_can_skip_hostname_check(spike) -> None:
-    """An empty KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM turns the librdkafka hostname check off."""
-    s = spike.SpikeSettings(bootstrap="b:1", run_id="20261223120000", ssl_endpoint_algorithm="")
+    """KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM=none turns the librdkafka hostname check off."""
+    s = spike.SpikeSettings(bootstrap="b:1", run_id="20261223120000", ssl_endpoint_algorithm="none")
     assert spike.ssl_config(s, "spike-probe")["ssl.endpoint.identification.algorithm"] == "none"
 
 

@@ -130,7 +130,7 @@ def ssl_config(settings: SpikeSettings, user: str) -> dict[str, str]:
         "ssl.ca.location": str(settings.secrets_dir / "ca.pem"),
         "ssl.certificate.location": str(settings.secrets_dir / f"{user}.cert"),
         "ssl.key.location": str(settings.secrets_dir / f"{user}.key"),
-        "ssl.endpoint.identification.algorithm": settings.ssl_endpoint_algorithm or "none",
+        "ssl.endpoint.identification.algorithm": settings.ssl_endpoint_algorithm,
     }
 
 

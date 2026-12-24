@@ -1847,26 +1847,43 @@ _kafka-spike-files:
 		jq -r --arg u "$u" '.user_access.value[$u].key' <<< "$out" > "$dir/$u.key"
 		just _kafka-spike-keystore "$u"
 	done
+	for pair in PG_HOST:pg_host PG_PORT:pg_port PG_ID:pg_id PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
+		v=$(val "${pair#*:}")
+		[ -z "$v" ] || printf '%s=%s\n' "${pair%%:*}" "$v"
+	done | just _kafka-spike-client-env "$bootstrap"
+	echo "files written to $dir"
+
+# Kafka spike (#165): write spike.env and connect-worker.properties to kafka-spike for one bootstrap. Reads extra KEY=value lines for spike.env from stdin, so no secret reaches an argument list.
+[positional-arguments]
+_kafka-spike-client-env bootstrap:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	bootstrap=$1
+	dir="$HOME/.config/srdp-hhs/kafka-spike"
+	[ -s "$dir/keystore.password" ] || { echo "$dir/keystore.password not found, run _kafka-spike-keystore first" >&2; exit 1; }
 	keystore_password=$(cat "$dir/keystore.password")
 	local_pg=$(sed -n "s/^KAFKA_SPIKE_LOCAL_PG_PASSWORD='\(.*\)'\$/\1/p" "$dir/spike.env" 2>/dev/null || true)
 	[ -n "$local_pg" ] || local_pg=$(openssl rand -hex 24)
 	env_new=$(mktemp "$dir/spike.env.XXXXXX")
+	trap 'rm -f "$env_new"' EXIT
 	# Values are single-quoted so $, # and double quotes survive docker compose --env-file and bash; a single quote cannot be quoted.
 	quoted() { case "$2" in *"'"*) echo "value of $1 contains a single quote" >&2; exit 1;; esac; printf "KAFKA_SPIKE_%s='%s'\n" "$1" "$2"; }
 	{
 		quoted BOOTSTRAP "$bootstrap"
 		quoted KEYSTORE_PASSWORD "$keystore_password"
 		quoted LOCAL_PG_PASSWORD "$local_pg"
-		for pair in PG_HOST:pg_host PG_PORT:pg_port PG_ID:pg_id PG_PASSWORD:pg_password CONNECT_ID:connect_id KAFKA_ID:kafka_id VM_ID:vm_id VM_PG_PASSWORD:vm_pg_password; do
-			v=$(val "${pair#*:}")
-			[ -z "$v" ] || quoted "${pair%%:*}" "$v"
+		while IFS= read -r line; do
+			[ -n "$line" ] || continue
+			key=${line%%=*}
+			if [ "$key" = "$line" ] || ! [[ "$key" =~ ^[A-Z0-9_]+$ ]]; then echo "bad spike.env line for key '$key', use KEY=value" >&2; exit 1; fi
+			quoted "$key" "${line#*=}"
 		done
 	} > "$env_new"
 	chmod 600 "$env_new"
 	mv "$env_new" "$dir/spike.env"
 	sed -e "s|@BOOTSTRAP@|$bootstrap|g" -f <(printf 's|@KEYSTORE_PASSWORD@|%s|g\n' "$keystore_password") docs/research/2026-12-23-managed-kafka-ovhcloud/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
 	chmod 600 "$dir/connect-worker.properties"
-	echo "files written to $dir"
 
 # Kafka spike (#165): create the spike resources, write the key files and print the cost estimate. Output goes through redact into the logs directory.
 [positional-arguments]
@@ -2403,12 +2420,13 @@ kafka-profile-spike-up:
 	pdir="$cfg/kafka-profile-spike"
 	{{_kafka_profile_spike_lib}}
 	log="$logs/profile-up-$(date -u +%Y%m%dT%H%M%SZ).log"
+	candidates="GRA11 SBG5 DE1 WAW1 UK1 GRA9"
 	# pick_region: print the first candidate region with room for three b3-8 nodes and MKS. Else print the shortfall per region and return 1.
 	pick_region() {
 		local quota kube r short
 		quota=$(api GET "/cloud/project/$TF_VAR_service_name/quota") || return 1
 		kube=$(api GET "/cloud/project/$TF_VAR_service_name/capabilities/kube/regions") || return 1
-		for r in GRA11 SBG5 DE1 WAW1 UK1 GRA9; do
+		for r in $candidates; do
 			short=$(jq -r --arg r "$r" --argjson kube "$kube" '
 				(map(select(.region == $r))[0].instance) as $i
 				| if (any($kube[]; . == $r) | not) then "no MKS"
@@ -2458,9 +2476,9 @@ kafka-profile-spike-up:
 		done <<< "$addresses"
 		return "$rc"
 	}
-	# client_files BOOTSTRAP: write ca.pem, the cert, key and keystore per user, spike.env and connect-worker.properties to kafka-spike, as _kafka-spike-files does.
+	# client_files BOOTSTRAP: write ca.pem, the cert, key and keystore per user, spike.env and connect-worker.properties to kafka-spike.
 	client_files() {
-		local u keystore_password local_pg env_new
+		local u
 		kubectl get secret srdp-kafka-cluster-ca-cert -n "$ns" -o jsonpath='{.data.ca\.crt}' | base64 -d > "$dir/ca.pem"
 		[ -s "$dir/ca.pem" ] || { echo "ca.crt of srdp-kafka-cluster-ca-cert is empty" >&2; return 1; }
 		for u in spike-connect spike-dagster spike-camel spike-probe subscriber; do
@@ -2469,33 +2487,27 @@ kafka-profile-spike-up:
 			[ -s "$dir/$u.cert" ] && [ -s "$dir/$u.key" ] || { echo "user.crt or user.key of Secret $u is empty" >&2; return 1; }
 			just _kafka-spike-keystore "$u"
 		done
-		keystore_password=$(cat "$dir/keystore.password")
-		local_pg=$(sed -n "s/^KAFKA_SPIKE_LOCAL_PG_PASSWORD='\(.*\)'\$/\1/p" "$dir/spike.env" 2>/dev/null || true)
-		[ -n "$local_pg" ] || local_pg=$(openssl rand -hex 24)
-		env_new=$(mktemp "$dir/spike.env.XXXXXX")
-		# Values are single-quoted so $, # and double quotes survive docker compose --env-file and bash; a single quote cannot be quoted.
-		quoted() { case "$2" in *"'"*) echo "value of $1 contains a single quote" >&2; return 1;; esac; printf "KAFKA_SPIKE_%s='%s'\n" "$1" "$2"; }
-		{ quoted BOOTSTRAP "$1" && quoted KEYSTORE_PASSWORD "$keystore_password" && quoted LOCAL_PG_PASSWORD "$local_pg"; } > "$env_new"
-		chmod 600 "$env_new"
-		mv "$env_new" "$dir/spike.env"
-		sed -e "s|@BOOTSTRAP@|$1|g" -f <(printf 's|@KEYSTORE_PASSWORD@|%s|g\n' "$keystore_password") docs/research/2026-12-23-managed-kafka-ovhcloud/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
-		chmod 600 "$dir/connect-worker.properties"
+		just _kafka-spike-client-env "$1" < /dev/null
 	}
-	# no_hostname_check: turn the hostname check off for Connect, Camel and spike.py.
+	# no_hostname_check: turn the hostname check off for Connect, Camel and spike.py. Camel and librdkafka take none, Connect an empty value.
 	no_hostname_check() {
 		local p
 		for p in "" producer. consumer. admin.; do printf '%sssl.endpoint.identification.algorithm=\n' "$p"; done >> "$dir/connect-worker.properties"
-		printf "KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM=''\n" >> "$dir/spike.env"
+		printf "KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM='none'\n" >> "$dir/spike.env"
 	}
 	up() {
-		local egress region bootstrap_host bootstrap_port tls_rc=0 id ip hosts=()
+		local egress region state bootstrap_host bootstrap_port tls_rc=0 id ip hosts=()
 		egress=$(curl -fsS https://api.ipify.org) || { echo "egress IP lookup failed" >&2; return 1; }
 		[ "$egress/32" = "$TF_VAR_client_cidr" ] || { echo "TF_VAR_client_cidr is not the current egress IP" >&2; return 1; }
 		spike_login
-		# The quota of a region in use counts the spike nodes, so a second run keeps the region of the first.
-		if [ -s "$pdir/region" ]; then
-			region=$(cat "$pdir/region")
-			echo "region $region from an earlier run, quota check skipped"
+		# The quota of a region in use counts the spike nodes, so a run with resources in the state keeps the region of the first.
+		region=$(cat "$pdir/region" 2>/dev/null || true)
+		state=""
+		if [[ "$region" =~ ^[A-Z0-9-]+$ ]] && [[ " $candidates " == *" $region "* ]]; then
+			state=$(just _kafka-profile-spike-tofu state list 2>/dev/null || true)
+		fi
+		if [ -n "$state" ]; then
+			echo "region $region from an earlier run with resources in the state, quota check skipped"
 		else
 			region=$(pick_region)
 			printf '%s\n' "$region" > "$pdir/region"
@@ -2509,6 +2521,7 @@ kafka-profile-spike-up:
 		helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator --version {{kafka_profile_spike_strimzi_version}} --namespace "$ns" --create-namespace --wait
 		just _kafka-profile-spike-kustomization
 		kubectl apply -k "$pdir"
+		record_pvs
 		wait_kafka 1800
 		kubectl wait kafkauser --all -n "$ns" --for=condition=Ready --timeout=300s
 		record_pvs
@@ -2585,7 +2598,7 @@ kafka-profile-spike-down:
 		done
 	}
 	down() {
-		local destroy_rc=0 region base ids id clusters="" instances volumes want left=""
+		local destroy_rc=0 region regions base ids id clusters="" instances volumes want left=""
 		if [ -f "$compose" ]; then
 			if [ -f "$dir/spike.env" ]; then
 				docker compose -f "$compose" --env-file "$dir/spike.env" --profile run down -v || echo "compose down failed" >&2
@@ -2613,7 +2626,9 @@ kafka-profile-spike-down:
 		volumes=$(api GET "$base/volume")
 		printf '%s' "$volumes" | jq -c '{path: "volume", ids: [.[].id]}'
 		want=$(cat "$pdir/pv-volumes.txt" 2>/dev/null || true)
-		left+=$(printf '%s' "$volumes" | jq -c --arg want "$want" '($want | split("\n") | map(select(length > 0))) as $w | .[] | select(.id as $v | any($w[]; . == $v)) | {path: "volume", id, name}')
+		# The CSI driver names its volumes pvc-*, and MKS leaves them when the cluster goes. Without a region file, every candidate region counts.
+		regions=${region:-GRA11 SBG5 DE1 WAW1 UK1 GRA9}
+		left+=$(printf '%s' "$volumes" | jq -c --arg want "$want" --arg regions "$regions" '($want | split("\n") | map(select(length > 0))) as $w | ($regions | split(" ")) as $r | .[] | select((.id as $v | any($w[]; . == $v)) or (((.name // "") | startswith("pvc-")) and (.region as $g | any($r[]; . == $g)))) | {path: "volume", id, name, region}')
 		left=$(printf '%s' "$left" | sed '/^$/d')
 		if [ -n "$left" ] || [ "$destroy_rc" != 0 ]; then
 			printf '%s\n' "$left"

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_kafka_spike import home_env, run_just, write_secrets
+from tests.deploy.test_kafka_spike import home_env, write_secrets
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
 # pytest-xdist worker (`--dist loadgroup` in CI).
@@ -56,6 +56,24 @@ SPIKE_LINES = (
     "KAFKA_SPIKE_CLIENT_ID=cid\nKAFKA_SPIKE_CLIENT_SECRET=csecret\n"
 )
 BROKER_HOSTS = ("0=192.0.2.10", "1=192.0.2.11", "2=192.0.2.12")
+JUST_TIMEOUT_S = 120
+
+
+def run_just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run a just command in the repo root with a timeout, or skip when just is not installed."""
+    just = shutil.which("just")
+    if just is None:
+        pytest.skip("needs just")
+    # Fixed argv, no shell: every argument comes from this test module.
+    return subprocess.run(  # noqa: S603
+        [just, *args],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+        timeout=JUST_TIMEOUT_S,
+    )
 
 
 def write_spike_env(home: Path) -> dict[str, str]:
@@ -171,6 +189,52 @@ def test_up_keeps_candidate_order(tmp_path: Path) -> None:
     assert (tmp_path / PROFILE_DIR / "region").read_text() == "SBG5\n"
 
 
+def test_up_rechecks_quota_without_state(tmp_path: Path) -> None:
+    """With a region file from a failed run and an empty state, up checks the quota again."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = write_spike_env(tmp_path)
+    (tmp_path / PROFILE_DIR).mkdir(mode=0o700)
+    (tmp_path / PROFILE_DIR / "region").write_text("DE1\n")
+    stub_up_curl(tmp_path, "192.0.2.1", set())
+    logging_stub(tmp_path, "tofu")
+    result = run_just("kafka-profile-spike-up", env=env)
+    assert result.returncode == 1
+    assert "DE1: 4 of 6 cores free" in result.stdout + result.stderr
+    assert "tofu state list" in calls(tmp_path)
+    assert not [line for line in calls(tmp_path) if line.startswith("tofu apply")]
+
+
+def test_up_reuses_region_with_state(tmp_path: Path) -> None:
+    """With a region file and resources in the state, up keeps the region and skips the quota check."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = write_spike_env(tmp_path)
+    (tmp_path / PROFILE_DIR).mkdir(mode=0o700)
+    (tmp_path / PROFILE_DIR / "region").write_text("DE1\n")
+    stub_up_curl(tmp_path, "192.0.2.1", set())
+    logging_stub(
+        tmp_path, "tofu", 'case "$*" in "state list") echo ovh_cloud_project_kube.spike;; apply*) exit 1;; esac'
+    )
+    run_just("kafka-profile-spike-up", env=env)
+    applies = [line for line in calls(tmp_path) if line.startswith("tofu apply")]
+    assert applies == ["tofu apply -auto-approve -input=false -var region=DE1"]
+
+
+def test_up_rechecks_quota_for_bad_region(tmp_path: Path) -> None:
+    """A region file outside the candidates, such as RBX-A, does not skip the quota check."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = write_spike_env(tmp_path)
+    (tmp_path / PROFILE_DIR).mkdir(mode=0o700)
+    (tmp_path / PROFILE_DIR / "region").write_text("RBX-A\n")
+    stub_up_curl(tmp_path, "192.0.2.1", set())
+    logging_stub(tmp_path, "tofu", 'case "$*" in "state list") echo ovh_cloud_project_kube.spike;; esac')
+    result = run_just("kafka-profile-spike-up", env=env)
+    assert result.returncode == 1
+    assert calls(tmp_path) == []
+
+
 def test_up_stops_on_stale_client_cidr(tmp_path: Path) -> None:
     """With a stubbed egress IP that differs from TF_VAR_client_cidr, up exits 1 before tofu."""
     env = write_spike_env(tmp_path)
@@ -204,17 +268,23 @@ def test_down_deletes_custom_resources_first() -> None:
     assert topics < kafka < helm < namespace
 
 
-def stub_down(home: Path, volumes: list[dict[str, str]]) -> dict[str, str]:
+def stub_down(
+    home: Path, volumes: list[dict[str, str]], *, pv_ids: str = "vol-1\n", reachable: bool = True
+) -> dict[str, str]:
     """Stub the tools of down; the namespace delete fails and the API lists the given volumes."""
     env = write_spike_env(home)
     pdir = home / PROFILE_DIR
     pdir.mkdir(mode=0o700)
     (pdir / "kubeconfig").write_text("dummy\n")
     (pdir / "region").write_text("DE1\n")
-    (pdir / "pv-volumes.txt").write_text("vol-1\n")
+    (pdir / "pv-volumes.txt").write_text(pv_ids)
     (home / TFSTATE).write_text("{}\n")
+    readyz = "exit 0" if reachable else "exit 1"
     logging_stub(
-        home, "kubectl", 'case "$*" in\n"get pv"*) echo \'{"items":[]}\';;\n"delete namespace"*) exit 1;;\nesac'
+        home,
+        "kubectl",
+        'case "$*" in\n"get pv"*) echo \'{"items":[]}\';;\n"delete namespace"*) exit 1;;\n'
+        f'"get --raw"*) {readyz};;\nesac',
     )
     logging_stub(home, "helm")
     logging_stub(home, "tofu")
@@ -259,7 +329,7 @@ def test_down_removes_files_when_clean(tmp_path: Path) -> None:
     """When the API lists no spike resource, down removes the state files and says so."""
     if shutil.which("jq") is None:
         pytest.skip("needs jq")
-    env = stub_down(tmp_path, [{"id": "vol-other", "name": "pvc-2"}])
+    env = stub_down(tmp_path, [{"id": "vol-dev", "name": "pvc-2", "region": "RBX-A"}])
     result = run_just("kafka-profile-spike-down", env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no spike resource left" in result.stdout
@@ -279,6 +349,19 @@ def test_down_keeps_files_on_destroy_error(tmp_path: Path) -> None:
     assert "no spike resource left" not in result.stdout
     assert (tmp_path / TFSTATE).exists()
     assert (tmp_path / PROFILE_DIR / "region").exists()
+
+
+def test_down_flags_orphan_pvc_volume(tmp_path: Path) -> None:
+    """With an unreachable cluster and no recorded PV, a pvc- volume in the spike region keeps down at exit 1."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    env = stub_down(tmp_path, [{"id": "vol-9", "name": "pvc-x", "region": "DE1"}], pv_ids="", reachable=False)
+    result = run_just("kafka-profile-spike-down", env=env)
+    assert result.returncode == 1
+    assert "no spike resource left" not in result.stdout
+    assert "vol-9" in result.stdout
+    assert not [line for line in calls(tmp_path) if line.startswith("kubectl delete")]
+    assert (tmp_path / TFSTATE).exists()
 
 
 def render_runtime(home: Path, *hosts: str) -> list[dict[str, object]]:
@@ -552,7 +635,7 @@ def test_up_falls_back_to_no_hostname_check(tmp_path: Path) -> None:
     assert tls[0] == "step default"
     assert "step advertised-host" in tls
     assert tls[-1] == "result no-hostname-check"
-    assert "KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM=''" in (secrets_dir / "spike.env").read_text()
+    assert "KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM='none'" in (secrets_dir / "spike.env").read_text()
     worker = (secrets_dir / "connect-worker.properties").read_text().splitlines()
     for prefix in ("", "producer.", "consumer.", "admin."):
         assert f"{prefix}ssl.endpoint.identification.algorithm=" in worker
