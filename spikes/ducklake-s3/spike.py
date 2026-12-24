@@ -19,7 +19,6 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from itertools import batched
-from pathlib import Path
 from queue import Empty
 from typing import TYPE_CHECKING
 
@@ -45,7 +44,6 @@ from cases import (
     restore_result,
     result_line,
     uv_args,
-    without_path_entry,
 )
 from psycopg2 import sql
 
@@ -1069,8 +1067,7 @@ def tail(text: str) -> str:
 def client_env(row: ClientRow, run_id: str) -> dict[str, str]:
     """Return the environment of one ``clients.py`` run.
 
-    ``VIRTUAL_ENV``, every ``UV_*`` variable and the Postgres password are left out, the ``bin`` directory
-    of the runner's own environment (``sys.prefix``) is removed from ``PATH``, ``UV_CACHE_DIR`` is set
+    ``VIRTUAL_ENV``, every ``UV_*`` variable and the Postgres password are left out, ``UV_CACHE_DIR`` is set
     to the client cache, and the checksum variables follow the row.
     """
     child = {
@@ -1078,8 +1075,6 @@ def client_env(row: ClientRow, run_id: str) -> dict[str, str]:
         for name, value in os.environ.items()
         if name != "VIRTUAL_ENV" and not name.startswith("UV_") and not name.endswith("_PG_PASSWORD")
     }
-    if "PATH" in child:
-        child["PATH"] = without_path_entry(child["PATH"], str(Path(sys.prefix) / "bin"))
     child["UV_CACHE_DIR"] = CLIENT_CACHE_DIR
     child["DUCKLAKE_S3_SPIKE_CLIENT_LABEL"] = row.label
     child["DUCKLAKE_S3_SPIKE_RUN_ID"] = run_id

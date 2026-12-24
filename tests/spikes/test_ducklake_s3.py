@@ -5,7 +5,6 @@ The test loads only cases.py.
 """
 
 import importlib.util
-import os
 import sys
 import tomllib
 from pathlib import Path
@@ -187,6 +186,7 @@ def test_uv_args_runs_clients_py() -> None:
     """The uv command runs clients.py with the client and the pins."""
     row = next(r for r in cases.CLIENT_MATRIX if (r.client, r.label) == ("duckdb-httpfs", "lock"))
     args = cases.uv_args(row)
+    assert args[:4] == ["uv", "run", "--isolated", "--no-project"]
     assert args[-3:] == ["python", "clients.py", row.client]
     assert "--with=duckdb==2.0.0" in args
 
@@ -209,12 +209,6 @@ def test_clip_cuts_at_limit() -> None:
     """The result is at most limit characters long."""
     assert cases.clip("a b " * 50, set(), 10) == "a b a b a "[:10]
     assert len(cases.clip("x" * 500, set(), 200)) == 200
-
-
-def test_without_path_entry_removes_directory() -> None:
-    """Only the entries equal to the directory leave PATH."""
-    path = os.pathsep.join(["/venv/bin", "/usr/bin", "/venv/bin/sub"])
-    assert cases.without_path_entry(path, "/venv/bin") == os.pathsep.join(["/usr/bin", "/venv/bin/sub"])
 
 
 def test_restore_clean_works() -> None:

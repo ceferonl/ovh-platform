@@ -5,7 +5,6 @@ Uses the standard library only.
 """
 
 import json
-import os
 import re
 from dataclasses import asdict, dataclass
 from typing import Literal
@@ -96,19 +95,6 @@ def clip(text: str, key_ids: set[str], limit: int) -> str:
         The redacted text on one line, at most ``limit`` characters long.
     """
     return " ".join(redact(text, key_ids).split())[:limit]
-
-
-def without_path_entry(path: str, directory: str) -> str:
-    """Remove one directory from a ``PATH`` value.
-
-    Args:
-        path: The ``PATH`` value, entries joined by ``os.pathsep``.
-        directory: The directory to remove.
-
-    Returns:
-        The ``PATH`` value without the entries equal to ``directory``.
-    """
-    return os.pathsep.join(entry for entry in path.split(os.pathsep) if entry != directory)
 
 
 def virtual_host_endpoint(endpoint: str, bucket: str) -> str:
@@ -271,4 +257,14 @@ def uv_args(row: ClientRow) -> list[str]:
         The command as an argument list.
     """
     pins = [f"--with={pin}" for pin in row.pins]
-    return ["uv", "run", "--no-project", f"--python={PYTHON_VERSION}", *pins, "python", "clients.py", row.client]
+    return [
+        "uv",
+        "run",
+        "--isolated",
+        "--no-project",
+        f"--python={PYTHON_VERSION}",
+        *pins,
+        "python",
+        "clients.py",
+        row.client,
+    ]
