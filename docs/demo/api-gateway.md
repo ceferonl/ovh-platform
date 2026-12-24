@@ -152,7 +152,8 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 `gravitee-setup` verwijdert nooit een API.
 Een versie die alleen uit `VERSIONS` verdwijnt, blijft dus op de gateway staan.
 De dienst verwijdert wel een applicatie met een voorvoegsel vóór de naam van een afnemer.
-Vanaf dat moment weigert de gateway het oude account, tot de accounts hun nieuwe naam hebben.
+Vanaf dat moment weigert de gateway het oude account.
+Gebruik daarna het account met de nieuwe naam.
 
 Roep de beheer-API aan met `curl` in de container `srdp-gravitee-management-api`, als gebruiker `admin`.
 De functie leest het wachtwoord van `admin` in de container.
