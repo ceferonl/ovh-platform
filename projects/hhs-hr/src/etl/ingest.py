@@ -1,80 +1,28 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Ingestion of the HR source into the DuckLake bronze schema with dlt."""
+"""Ingestion of the HR source into the lake bronze schema with dlt."""
 
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime
-from urllib.parse import quote
+from typing import Literal
 
 import dagster as dg
 import dlt
 import psycopg2
-from dlt.common.configuration.specs import AwsCredentials
 from dlt.common.destination import Destination
 from dlt.common.pipeline import LoadInfo
-from dlt.common.storages.configuration import FilesystemConfiguration
-from dlt.destinations.impl.ducklake.configuration import DuckLakeCredentials
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
 from seed.lakehouse import HR_PIPELINE_NAME
 from seed.settings import SourceSettings
 from seed.source import TABLES
-from srdp.io.ducklake import DuckLakeSettings, catalog_data_path
-from srdp.io.storage import S3StorageSettings
+from srdp.io.lake import LakeCatalog
+from srdp.io.lake_dlt import dlt_destination
 
-METADATA_SCHEMA = "public"
-DUCKLAKE_NAME = "ducklake"
 BRONZE_DATASET = "bronze"
 CURSOR_COLUMN = "mutatiedatum"
 BRONZE_IO_MANAGER_KEY = "dlt_bronze"
-
-
-def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | None) -> Destination:
-    """Build the dlt destination for SRDP's own DuckLake catalog.
-
-    Args:
-        settings: DuckLake catalog and storage settings.
-        s3: S3 settings and writer key, required when the storage backend is ``s3``.
-
-    Returns:
-        A dlt ``ducklake`` destination with the same Postgres catalog and data path. With
-        ``extension_directory`` set, its connections load DuckDB extensions from there and download none.
-
-    Raises:
-        ValueError: If the storage backend is ``s3`` and ``s3`` is None.
-    """
-    user = quote(settings.pg_user, safe="")
-    password = quote(settings.pg_password, safe="")
-    catalog = f"postgresql://{user}:{password}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
-    if settings.storage_backend == "s3":
-        if s3 is None:
-            msg = "storage_backend is 's3' but no S3 settings were given"
-            raise ValueError(msg)
-        scheme = "https" if s3.use_ssl else "http"
-        storage: str | FilesystemConfiguration = FilesystemConfiguration(
-            bucket_url=f"s3://{s3.bucket}/{s3.prefix}".rstrip("/"),
-            credentials=AwsCredentials(
-                aws_access_key_id=s3.key_id,
-                aws_secret_access_key=s3.secret.get_secret_value(),
-                endpoint_url=f"{scheme}://{s3.endpoint}",
-                region_name=s3.region,
-            ),
-        )
-    else:
-        storage = catalog_data_path(settings)
-    credentials = DuckLakeCredentials(
-        ducklake_name=DUCKLAKE_NAME,
-        catalog=catalog,
-        metadata_schema=METADATA_SCHEMA,
-        storage=storage,
-    )
-    if settings.extension_directory is not None:
-        credentials.global_config = {
-            "extension_directory": settings.extension_directory,
-            "autoinstall_known_extensions": False,
-        }
-    return dlt.destinations.ducklake(credentials=credentials)
 
 
 def _require_table(table: str) -> None:
@@ -148,17 +96,20 @@ def make_pipeline(destination: Destination) -> dlt.Pipeline:
     return dlt.pipeline(pipeline_name=HR_PIPELINE_NAME, destination=destination, dataset_name=BRONZE_DATASET)
 
 
-def ingest(pipeline: dlt.Pipeline, source_dsn: str) -> LoadInfo:
+def ingest(pipeline: dlt.Pipeline, source_dsn: str, table_format: Literal["iceberg"] | None = None) -> LoadInfo:
     """Run one load over the resources of all source tables.
 
     Args:
         pipeline: Pipeline from ``make_pipeline``.
         source_dsn: Connection string of the source Postgres.
+        table_format: Table format of the destination, from ``DltWriteTarget``.
 
     Returns:
         The dlt load info of the run.
     """
-    return pipeline.run([make_resource(source_dsn, table) for table in TABLES])
+    resources = [make_resource(source_dsn, table) for table in TABLES]
+    # dlt annotates table_format without None, although None is its default.
+    return pipeline.run(resources, table_format=table_format)  # ty: ignore[invalid-argument-type]
 
 
 def bronze_column_schema(pipeline: dlt.Pipeline, table: str) -> dg.TableSchema:
@@ -177,15 +128,12 @@ def bronze_column_schema(pipeline: dlt.Pipeline, table: str) -> dg.TableSchema:
     )
 
 
-def make_hr_assets(
-    source: SourceSettings, ducklake: DuckLakeSettings, s3: S3StorageSettings | None
-) -> dg.AssetsDefinition:
+def make_hr_assets(source: SourceSettings, catalog: LakeCatalog) -> dg.AssetsDefinition:
     """Build the multi-asset that loads all HR source tables into bronze in one dlt run.
 
     Args:
         source: Settings of the HR source Postgres.
-        ducklake: DuckLake catalog and storage settings.
-        s3: S3 settings and writer key, required when the storage backend is ``s3``.
+        catalog: Lake catalog that dlt writes into.
 
     Returns:
         A multi-asset with one asset ``["bronze", "hr_<table>"]`` for each source table.
@@ -195,8 +143,9 @@ def make_hr_assets(
     @dg.multi_asset(name="hr_bronze", specs=specs)
     def hr_bronze() -> Iterator[dg.MaterializeResult]:
         """Run one dlt load of all source tables and report each asset as materialized."""
-        pipeline = make_pipeline(ducklake_destination(ducklake, s3))
-        load_info = ingest(pipeline, source.dsn.get_secret_value())
+        target = dlt_destination(catalog)
+        pipeline = make_pipeline(target.destination)
+        load_info = ingest(pipeline, source.dsn.get_secret_value(), target.table_format)
         load_info.raise_on_failed_jobs()
         for table, spec in zip(TABLES, specs, strict=True):
             yield dg.MaterializeResult(

@@ -32,6 +32,9 @@ ducklake = [
     "pydantic-settings>=2.9.0",
     "pyarrow>=23.0.0",
 ]
+dlt = [
+    "dlt[ducklake]",
+]
 openlineage = [
     "openlineage-python>=1.53.0",
 ]

@@ -5,6 +5,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 import duckdb
 from dagster import InitResourceContext, io_manager
@@ -13,7 +14,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
 from srdp.io.io_manager import LakeIOManager
-from srdp.io.lake import LAKE_ALIAS, LakeCatalog, LakeFormat, TableVersion
+from srdp.io.lake import (
+    LAKE_ALIAS,
+    DltLakeStorage,
+    DltLakeTarget,
+    DltS3Access,
+    LakeCatalog,
+    LakeFormat,
+    TableVersion,
+)
 from srdp.io.storage import (
     S3StorageBackend,
     S3StorageSettings,
@@ -331,6 +340,22 @@ class DuckLakeCatalog(LakeCatalog):
         for schema in schemas:
             conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
 
+    def dlt_credentials(self) -> DltLakeTarget:
+        """Return the Postgres catalog URL, the data location and the extension directory for dlt.
+
+        The catalog URL carries the percent-encoded user and password.
+        """
+        settings = self._settings
+        user = quote(settings.pg_user, safe="")
+        password = quote(settings.pg_password, safe="")
+        catalog_url = f"postgresql://{user}:{password}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
+        return DltLakeTarget(
+            kind="ducklake",
+            catalog_url=catalog_url,
+            storage=_dlt_storage(self._storage),
+            extension_directory=settings.extension_directory,
+        )
+
     def initialize(self) -> None:
         """Create the catalog's metadata tables in PostgreSQL, if they do not exist yet.
 
@@ -351,6 +376,23 @@ class DuckLakeCatalog(LakeCatalog):
         finally:
             conn.close()
         logger.info("DuckLake catalog '%s' is initialized.", settings.pg_db)
+
+
+def _dlt_storage(storage: StorageBackend) -> DltLakeStorage:
+    """Describe ``storage`` for dlt: the bucket URL and key for S3, the path otherwise."""
+    if not isinstance(storage, S3StorageBackend):
+        return DltLakeStorage(bucket_url=storage.get_base_path())
+    s3 = storage.settings
+    scheme = "https" if s3.use_ssl else "http"
+    return DltLakeStorage(
+        bucket_url=f"s3://{s3.bucket}/{s3.prefix}".rstrip("/"),
+        s3=DltS3Access(
+            key_id=s3.key_id,
+            secret=s3.secret,
+            endpoint_url=f"{scheme}://{s3.endpoint}",
+            region=s3.region,
+        ),
+    )
 
 
 def ducklake_catalog_from_env() -> DuckLakeCatalog:

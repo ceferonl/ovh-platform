@@ -14,7 +14,7 @@ COPY src/ src/
 # dagster-postgres isn't imported by any project code, but the code server still
 # needs it importable: launching a run means it deserializes the platform's
 # DagsterInstance, which references Postgres-backed storage.
-RUN uv sync --locked --no-dev --no-editable --extra ducklake --extra hhs --extra dagster-postgres --extra openlineage \
+RUN uv sync --locked --no-dev --no-editable --extra ducklake --extra dlt --extra hhs --extra dagster-postgres --extra openlineage \
     && mkdir -p /opt/dagster/dagster_home /app/compute_logs /var/lib/dlt
 
 # DuckDB extensions are baked in, so no container downloads code at start.

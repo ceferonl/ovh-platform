@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal
 
 import duckdb
-from pydantic import BaseModel
+from pydantic import BaseModel, Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LakeFormat = Literal["ducklake", "iceberg"]
@@ -35,6 +35,34 @@ class TableVersion(BaseModel):
 
     snapshot_id: int
     snapshot_time: datetime
+
+
+class DltS3Access(BaseModel):
+    """S3 access that dlt uses to write data files."""
+
+    key_id: str
+    secret: Secret[str]
+    endpoint_url: str
+    region: str
+
+
+class DltLakeStorage(BaseModel):
+    """Where dlt writes data files: a path or bucket URL, with S3 access for a bucket."""
+
+    bucket_url: str
+    s3: DltS3Access | None = None
+
+
+class DltLakeTarget(BaseModel):
+    """What a dlt destination needs to write into the lake.
+
+    ``kind`` names the dlt destination: ``ducklake`` or ``filesystem``.
+    """
+
+    kind: Literal["ducklake", "filesystem"]
+    catalog_url: Secret[str]
+    storage: DltLakeStorage
+    extension_directory: str | None = None
 
 
 def table_ref(asset_key_path: list[str]) -> str:
@@ -132,6 +160,10 @@ class LakeCatalog(ABC):
             conn: A connection with the catalog attached.
             schemas: Schema names.
         """
+
+    @abstractmethod
+    def dlt_credentials(self) -> DltLakeTarget:
+        """Return what a dlt destination needs to write into this lake."""
 
     @abstractmethod
     def initialize(self) -> None:

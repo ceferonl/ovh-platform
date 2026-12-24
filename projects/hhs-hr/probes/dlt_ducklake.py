@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
-"""F3 probe: does dlt's ducklake destination write into SRDP's own DuckLake catalog.
+"""F3 probe: does dlt's destination write into SRDP's own lake catalog.
 
-Pass: the rows dlt loads are visible through srdp's setup_ducklake(), and a second
+Pass: the rows dlt loads are visible through the lake catalog, and a second
 load with one newer cursor value appends exactly one row instead of replacing the table.
 Every run uses a fresh pipeline and table name, so a rerun starts clean.
 """
@@ -14,9 +14,8 @@ from typing import Any
 
 import dlt
 
-from etl.ingest import ducklake_destination
-from srdp.io.ducklake import DuckLakeSettings, initialize_catalog, setup_ducklake
-from srdp.io.storage import S3StorageSettings
+from srdp.io.lake import LakeSettings, get_lake_catalog
+from srdp.io.lake_dlt import dlt_destination
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 ROWS = [
@@ -42,20 +41,20 @@ def make_resource(table: str) -> Any:  # noqa: ANN401 - dlt resources have no pu
 
 def bronze_count(table: str) -> int:
     """Count the rows of bronze.<table> through SRDP's own connection."""
-    with setup_ducklake() as conn:
+    with get_lake_catalog(LakeSettings()).connect() as conn:
         # DuckDB 2.0 relations have no fetchone(); execute() returns a cursor that does.
         return conn.execute(f"SELECT count(*) FROM ducklake.bronze.{table}").fetchone()[0]  # noqa: S608
 
 
 def main() -> int:
     """Run two loads and compare the row counts."""
-    settings, s3 = DuckLakeSettings(), S3StorageSettings()
-    initialize_catalog(settings)
+    catalog = get_lake_catalog(LakeSettings())
+    catalog.initialize()
     suffix = uuid.uuid4().hex[:8]
     table = f"hr_employee_probe_{suffix}"
     pipeline = dlt.pipeline(
         pipeline_name=f"probe_hhs_hr_{suffix}",
-        destination=ducklake_destination(settings, s3),
+        destination=dlt_destination(catalog).destination,
         dataset_name="bronze",
     )
     resource = make_resource(table)

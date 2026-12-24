@@ -141,6 +141,11 @@ class S3StorageBackend(StorageBackend):
         """See class docstring for `settings`."""
         self._s3 = settings
 
+    @property
+    def settings(self) -> S3StorageSettings:
+        """The bucket, endpoint and key of this backend."""
+        return self._s3
+
     def get_base_path(self) -> str:
         """Return the ``s3://`` URI of the lake root.
 
