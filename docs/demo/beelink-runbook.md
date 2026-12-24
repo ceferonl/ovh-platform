@@ -227,7 +227,7 @@ Alloy leest de logs met `loki.source.docker`, gefilterd op `com.docker.compose.p
 Daarvoor koppelt de Beelink-override de rootless Podman-socket aan Alloy en draait Alloy met `user: "0:0"`.
 Node-exporter en Alloy hebben `label=disable`, en de host-paden hebben geen `z`.
 De socket geeft Alloy volledige toegang tot de container-API, en `:ro` beperkt die API niet.
-Een vervolgissue regelt een socket-proxy.
+Issue #392 zet een socket-proxy voor Alloy.
 
 In de basis-Compose draait Alloy als gebruiker 473 van het image.
 Bij rootful Docker of Docker Desktop kan die gebruiker de socket niet lezen.

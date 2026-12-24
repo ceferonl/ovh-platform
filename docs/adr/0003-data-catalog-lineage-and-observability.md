@@ -117,7 +117,7 @@ The Beelink runs rootless Podman, so Alloy reads the logs through the Docker-com
 In Kubernetes, Alloy reads them with `loki.source.kubernetes`, limited to the namespace by a Role.
 
 The socket gives Alloy full access to the container API, and a read-only mount does not limit the API.
-This is a known risk and a follow-up issue covers a socket proxy.
+This is a known risk, and #392 puts a socket proxy in front of Alloy.
 Host metrics from node-exporter exist only in Compose.
 In Kubernetes the host metrics belong to the operator of the cluster, and the Postgres metrics come from the Bitnami subchart with `zitadel-db.metrics.enabled=true`.
 Alertmanager and tracing stay outside this decision.
