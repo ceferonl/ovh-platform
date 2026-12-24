@@ -103,11 +103,14 @@ Instrumentation is via OpenTelemetry so the metrics and tracing backend stays sw
 Issue #377 made monitoring an optional platform component, the Compose profile `monitoring` and the chart component `monitoring.enabled`.
 It holds Prometheus, Loki, Grafana Alloy and Grafana, with a retention of 7 days for metrics and logs.
 Grafana Alloy reads the container logs and pushes them to Loki, and Grafana shows both Prometheus and Loki.
-Grafana sits behind the SRDP login and only shows dashboards.
+Grafana sits behind the SRDP login, and every logged-in user is a Grafana Viewer.
+A Viewer can query Prometheus and Loki directly, so the logs must hold no secret.
+Traefik and oauth2-proxy log the full OIDC callback URI, so Alloy redacts the values of `code` and `state` before it pushes a line to Loki.
 
 The sovereignty score of Grafana is 10 / 60 / 65 (see `docs/reference/keuzes-nu-en-later.md`).
 Loki and Alloy come from the same company, Grafana Labs, so they carry the same score.
-They are open source under AGPL and the platform hosts them itself, so no data leaves the platform.
+They are open source under AGPL and the platform hosts them itself.
+Alloy runs with `--disable-reporting`, so it sends no usage statistics to Grafana Labs and no data leaves the platform.
 The demo already used Grafana for dashboards, so Loki adds no new vendor.
 
 Two other options were dropped.

@@ -31,6 +31,11 @@ DASHBOARD_MOUNT = "../../config/grafana/dashboards:/var/lib/grafana/dashboards:r
 DIGEST = re.compile(r"^dhi\.io/[a-z0-9-]+:[0-9.]+@sha256:[0-9a-f]{64}$")
 SOCKET = "/var/run/docker.sock"
 MKCERT_CA = "/etc/certs/mkcert-root-ca.pem"
+REDACTED = "<redacted>"
+REDACT_STAGE = re.compile(
+    r'loki\.process "redact" \{\s*stage\.replace \{\s*expression\s*=\s*`([^`]+)`\s*'
+    r'replace\s*=\s*"<redacted>"\s*\}\s*forward_to\s*=\s*\[loki\.write\.loki\.receiver\]'
+)
 
 needs_docker = pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 
@@ -56,6 +61,18 @@ def services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def scrape_jobs(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Map each job name of a Prometheus config to its scrape config."""
     return {job["job_name"]: job for job in config["scrape_configs"]}
+
+
+def redact_expression(config: str) -> str:
+    """Return the expression of the redact stage of an Alloy config, which forwards to Loki."""
+    match = REDACT_STAGE.search(config)
+    assert match, "no loki.process redact stage that forwards to loki.write"
+    return match.group(1)
+
+
+def redact(expression: str, line: str) -> str:
+    """Replace the first capture group of each match with the redacted marker, as stage.replace does."""
+    return re.sub(expression, lambda m: m.group(0)[: m.start(1) - m.start(0)] + REDACTED, line)
 
 
 def bind_mounts(service: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -174,6 +191,37 @@ def test_alloy_reads_only_srdp_containers() -> None:
     assert '"http://loki:3100/loki/api/v1/push"' in config
 
 
+def test_alloy_redacts_before_loki() -> None:
+    """The Docker logs pass the redact stage, and only that stage writes to Loki."""
+    config = ALLOY_CONFIG.read_text()
+    assert re.search(r'loki\.source\.docker "srdp" \{[^}]*forward_to\s*=\s*\[loki\.process\.redact\.receiver\]', config)
+    assert config.count("loki.write.loki.receiver") == 1
+    redact_expression(config)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (
+            '"GET /oauth2/callback?code=SYNTHcode1&state=SYNTHstate1:https://x/grafana/ HTTP/2.0" 302',
+            '"GET /oauth2/callback?code=<redacted>&state=<redacted> HTTP/2.0" 302',
+        ),
+        (
+            'GET - "/oauth2/callback?state=s-2&code=c.2" 302',
+            'GET - "/oauth2/callback?state=<redacted>&code=<redacted>" 302',
+        ),
+        (
+            "GET /oauth/v2/authorize?client_id=1&state=s3&response_type=code",
+            "GET /oauth/v2/authorize?client_id=1&state=<redacted>&response_type=code",
+        ),
+        ("method=POST path=/x code=200 error_code=7", "method=POST path=/x code=200 error_code=7"),
+    ],
+)
+def test_alloy_redact_pattern(line: str, expected: str) -> None:
+    """The values of code and state after ? or & are redacted, a code=200 field stays."""
+    assert redact(redact_expression(ALLOY_CONFIG.read_text()), line) == expected
+
+
 @needs_docker
 def test_alloy_socket_is_read_only(services: dict[str, Any]) -> None:
     """Alloy mounts the container socket read-only, from SRDP_CONTAINER_SOCKET."""
@@ -235,6 +283,11 @@ def test_grafana_skips_unused_features() -> None:
     assert env["GF_UNIFIED_ALERTING_ENABLED"] == "false"
     assert env["GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES"] == "false"
     assert env["GF_NEWS_NEWS_FEED_ENABLED"] == "false"
+
+
+def test_alloy_sends_no_usage_stats() -> None:
+    """Alloy runs with --disable-reporting, so it sends no usage statistics to Grafana Labs."""
+    assert "--disable-reporting" in base_services()["alloy"]["command"]
 
 
 def test_grafana_go_heap_below_limit() -> None:

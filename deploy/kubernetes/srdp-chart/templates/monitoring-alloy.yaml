@@ -3,6 +3,8 @@ Alloy of the monitoring component, the counterpart of the alloy service in
 docker-compose.yml. It tails the logs of the pods in the release namespace
 through the Kubernetes API and pushes them to Loki, with the labels pod,
 container and service. A namespaced Role gives it that access, no ClusterRole.
+It redacts the OIDC parameters code and state in logged request URIs before
+the push, as config/alloy/config.alloy does.
 */ -}}
 {{- if .Values.monitoring.enabled }}
 apiVersion: v1
@@ -44,6 +46,16 @@ data:
 
     loki.source.kubernetes "pods" {
       targets    = discovery.relabel.pods.output
+      forward_to = [loki.process.redact.receiver]
+    }
+
+    // Traefik and oauth2-proxy log /oauth2/callback?code=...&state=... in full.
+    loki.process "redact" {
+      stage.replace {
+        expression = `[?&](?:code|state)=([^&\s"]+)`
+        replace    = "<redacted>"
+      }
+
       forward_to = [loki.write.loki.receiver]
     }
 
@@ -106,7 +118,7 @@ spec:
           image: "{{ .Values.monitoring.alloy.image.repository }}:{{ .Values.monitoring.alloy.image.tag }}@{{ .Values.monitoring.alloy.image.digest }}"
           imagePullPolicy: {{ .Values.monitoring.alloy.image.pullPolicy }}
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
-          args: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy"]
+          args: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy", "--disable-reporting"]
           resources:
             limits:
               memory: 128Mi

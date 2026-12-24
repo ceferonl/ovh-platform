@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expression
 
 from srdp.setup.bootstrap import DATABASE_WAIT_SECONDS, DatabaseTarget
 from srdp.setup.garage import GARAGE_WAIT_SECONDS
@@ -930,6 +931,22 @@ def test_monitoring_alloy_reads_its_namespace(local_monitoring: list[Manifest]) 
     assert "loki.source.kubernetes" in config
     assert 'names = ["srdp"]' in config
     assert "http://monitoring-loki:3100/loki/api/v1/push" in config
+
+
+def test_monitoring_alloy_redacts_oidc(local_monitoring: list[Manifest]) -> None:
+    """The pod logs pass the same redact stage as in Compose before Loki."""
+    config = find(local_monitoring, "ConfigMap", "monitoring-alloy-config")["data"]["config.alloy"]
+    assert re.search(
+        r'loki\.source\.kubernetes "pods" \{[^}]*forward_to\s*=\s*\[loki\.process\.redact\.receiver\]', config
+    )
+    assert config.count("loki.write.loki.receiver") == 1
+    assert redact_expression(config) == redact_expression(ALLOY_CONFIG.read_text())
+
+
+def test_monitoring_alloy_no_usage_stats(local_monitoring: list[Manifest]) -> None:
+    """Alloy runs with --disable-reporting, so it sends no usage statistics to Grafana Labs."""
+    [container] = find(local_monitoring, "Deployment", "monitoring-alloy")["spec"]["template"]["spec"]["containers"]
+    assert "--disable-reporting" in container["args"]
 
 
 @pytest.mark.parametrize("name", MONITORING_WORKLOADS)

@@ -589,7 +589,7 @@ services:
     container_name: srdp-alloy
     mem_limit: 128m
     restart: unless-stopped
-    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy"]
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy", "--disable-reporting"]
     tmpfs:
       - /tmp
       - /var/lib/alloy:uid=473,gid=473
