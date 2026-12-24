@@ -77,7 +77,7 @@ def test_secrets_module_tests_pass() -> None:
     """The secrets module outputs five paths with their keys."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b5 passed\b", result.stdout)
+    assert re.search(r"\b7 passed\b", result.stdout)
 
 
 def test_secrets_output_is_sensitive() -> None:
@@ -126,8 +126,9 @@ def test_env_calls_public_lb_module(env: str) -> None:
     assert re.search(r'source\s*=\s*"\.\./\.\./modules/public-lb"', block.group(1))
     assert re.search(r"network_id\s*=\s*module\.network\.network_id", block.group(1))
     assert re.search(r"subnet_id\s*=\s*module\.network\.subnet_id", block.group(1))
-    assert "data.kubernetes_nodes.all.nodes" in block.group(1)
-    assert '"InternalIP"' in block.group(1)
+    assert re.search(r"node_addresses\s*=\s*(local\.node_addresses|sort\(flatten)", block.group(1))
+    assert "data.kubernetes_nodes.all.nodes" in text
+    assert '"InternalIP"' in text
     assert re.search(r'^data "kubernetes_nodes" "all" \{\}$', text, re.MULTILINE), (
         "the node list must not wait on the cluster"
     )
@@ -261,7 +262,7 @@ def test_dev_root_tests_pass() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b9 passed\b", result.stdout)
+    assert re.search(r"\b10 passed\b", result.stdout)
 
 
 def test_access_validates() -> None:

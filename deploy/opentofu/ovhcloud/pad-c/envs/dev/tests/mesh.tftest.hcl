@@ -125,11 +125,11 @@ run "routes_with_integration" {
   }
 }
 
-run "ops_lb_ip_is_last_host" {
+run "ops_lb_ip_below_last_host" {
   command = plan
 
   assert {
-    condition     = local.ops_lb_ip == "10.10.15.254"
+    condition     = local.ops_lb_ip == "10.10.15.253"
     error_message = "The ops load balancer IP must be the last host of the node subnet."
   }
 }
@@ -137,7 +137,7 @@ run "ops_lb_ip_is_last_host" {
 run "okms_secrets_with_router" {
   command = plan
   assert {
-    condition     = length(output.okms_secrets) == 6 && output.okms_secrets["mesh/routes"].ops_lb_ip == "10.10.15.254" && output.okms_secrets["mesh/routes"].routes == tolist(["10.10.0.0/20", "198.51.100.9/32"])
+    condition     = length(output.okms_secrets) == 6 && output.okms_secrets["mesh/routes"].ops_lb_ip == "10.10.15.253" && output.okms_secrets["mesh/routes"].routes == tolist(["10.10.0.0/20", "198.51.100.9/32"])
     error_message = "With mesh_router the output must hold six paths, with the routes and the ops IP on mesh/routes."
   }
 }

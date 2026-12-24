@@ -434,7 +434,8 @@ def test_leaf_render_has_unique_keys(env: str, tmp_path: Path) -> None:
 TRAEFIK_NODE_PORTS = {"web": 30080, "websecure": 30443}
 FLOATING_IP = "192.0.2.10"
 SUBNET_CIDR = "10.99.0.0/20"
-OPS_LB_IP = "10.99.15.254"
+INTEGRATION_RANGE = "10.99.12.0/22"
+OPS_LB_IP = "10.99.15.253"
 FAKE_CHART_VALUES = {
     "postgres-host": "pg.example.internal",
     "postgres-port": "25432",
@@ -444,6 +445,7 @@ FAKE_CHART_VALUES = {
     "public-ip": FLOATING_IP,
     "subnet-cidr": SUBNET_CIDR,
     "ops-lb-ip": OPS_LB_IP,
+    "ops-lb-source-cidr": INTEGRATION_RANGE,
 }
 
 

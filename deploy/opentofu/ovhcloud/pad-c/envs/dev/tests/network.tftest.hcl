@@ -100,7 +100,34 @@ run "shared_subnet_with_integration_pool" {
   }
 
   assert {
-    condition     = output.ops_lb_ip == "10.10.15.254"
+    condition     = output.ops_lb_ip == "10.10.15.253"
     error_message = "The ops load balancer IP must lie outside the integration pool."
+  }
+}
+
+run "node_addresses_output" {
+  command = plan
+
+  override_data {
+    target = data.kubernetes_nodes.all
+    values = {
+      nodes = [
+        {
+          metadata = [{ annotations = {}, generation = 0, labels = {}, name = "n", resource_version = "1", uid = "u" }]
+          spec     = [{ pod_cidr = "", pod_cidrs = [], provider_id = "", taints = [], unschedulable = false }]
+          status   = [{ allocatable = {}, capacity = {}, conditions = [], node_info = [], addresses = [{ type = "InternalIP", address = "10.10.1.11" }] }]
+        },
+        {
+          metadata = [{ annotations = {}, generation = 0, labels = {}, name = "n", resource_version = "1", uid = "u" }]
+          spec     = [{ pod_cidr = "", pod_cidrs = [], provider_id = "", taints = [], unschedulable = false }]
+          status   = [{ allocatable = {}, capacity = {}, conditions = [], node_info = [], addresses = [{ type = "InternalIP", address = "10.10.1.10" }] }]
+        },
+      ]
+    }
+  }
+
+  assert {
+    condition     = output.node_addresses == tolist(["10.10.1.10", "10.10.1.11"])
+    error_message = "node_addresses must list the sorted InternalIP addresses of the nodes."
   }
 }
