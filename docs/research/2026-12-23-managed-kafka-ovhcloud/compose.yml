@@ -49,6 +49,8 @@ services:
     environment:
       KAFKA_SPIKE_BOOTSTRAP: ${KAFKA_SPIKE_BOOTSTRAP:?}
       KAFKA_SPIKE_RUN_ID: ${KAFKA_SPIKE_RUN_ID:-}
+      # Empty in spike.env turns the hostname check off; unset keeps it on.
+      KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM: ${KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM-https}
     entrypoint:
       - uv
       - run
@@ -83,6 +85,7 @@ services:
         -Dcamel.component.kafka.ssl-key-password={{env:KAFKA_SPIKE_KEYSTORE_PASSWORD}}
         -Dcamel.component.kafka.ssl-truststore-type=PEM
         -Dcamel.component.kafka.ssl-truststore-location=/secrets/ca.pem
+        -Dcamel.component.kafka.ssl-endpoint-algorithm=${KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM-https}
     networks: [spike]
 
 networks:
