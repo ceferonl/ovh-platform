@@ -28,8 +28,8 @@ SCALES: dict[str, tuple[int, int]] = {
     "S5": (5900, 8000),
 }
 FIRST_NAMES: tuple[str, ...] = (
-    "Alvi", "Brenno", "Cato", "Dunja", "Elvo", "Fenne", "Gijs", "Hedda", "Ivo", "Jorun",
-    "Kesi", "Lorin", "Mirthe", "Nalo", "Orla", "Pim", "Runa", "Sverre", "Tove", "Wout",
+    "Alvi", "Brenno", "Zefro", "Dunja", "Elvo", "Quilan", "Tavik", "Hedda", "Ivo", "Jorun",
+    "Kesi", "Lorin", "Vessa", "Nalo", "Orla", "Ketra", "Runa", "Sverre", "Tove", "Nerin",
 )  # fmt: skip
 PREFIXES: tuple[str, ...] = ("op", "aan", "uit", "bij", "onder")
 SURNAMES: tuple[str, ...] = (

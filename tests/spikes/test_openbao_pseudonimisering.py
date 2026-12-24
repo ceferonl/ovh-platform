@@ -11,8 +11,9 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from faker.providers.person.nl_NL import Provider as DutchPerson
 
-from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA
+from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA, generate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNNER = REPO_ROOT / "spikes" / "openbao-pseudonimisering" / "runner"
@@ -146,6 +147,22 @@ def test_names_come_from_the_lists() -> None:
     for column, names in NAME_COLUMNS.items():
         assert treated[0][column] in getattr(treatment, names)
         assert {row[column] for row in treated} == {treated[0][column]}
+
+
+@pytest.mark.parametrize(
+    ("names", "column", "pools"),
+    [
+        ("FIRST_NAMES", "voornaam", ("first_names", "first_names_male", "first_names_female")),
+        ("SURNAMES", "achternaam", ("last_names",)),
+    ],
+)
+def test_fictitious_names_are_not_source_names(names: str, column: str, pools: tuple[str, ...]) -> None:
+    """No name of the list occurs in the generated source or in the Faker pool it draws from."""
+    source = {name for pool in pools for name in getattr(DutchPerson, pool, ())}
+    assert source
+    source |= set(generate().employees[column])
+    fictitious = {name.casefold() for name in getattr(treatment, names)}
+    assert not fictitious & {name.strip().casefold() for name in source}
 
 
 def test_new_name_changes_the_result() -> None:
