@@ -2,14 +2,15 @@
 
 Debezium schrijft via Apicurio Registry 3.4.0 berichten met JSON Schema die de Bronze-parser van de demo na een vertaalstap exact zo leest als de huidige berichten.
 De berichten zijn 81 tot 84 procent kleiner.
-Met een gesloten contentmodel en de regel `BACKWARD` laat de registry een kolom erbij door en stopt hij de connector bij een verwijderde kolom, voordat er een bericht op het topic komt.
-Met het open contentmodel van de standaardinstelling en de regel `FULL` stopt de registry de connector bij elke kolom erbij of eraf.
+Met een gesloten contentmodel en de regel `BACKWARD` laat de registry een kolom erbij door en zet hij de taak van de connector op `FAILED` bij een verwijderde kolom, voordat er een bericht op het topic komt.
+Met het open contentmodel van de standaardinstelling en de regel `FULL` zet de registry de taak van de connector op `FAILED` bij elke kolom erbij of eraf.
 Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).
 
 Deze notitie hoort bij #166 en milestone pad E.
 De code staat in `spikes/schema-registry/`, en de recepten heten `spike-registry-run` en `spike-registry-down` in de `Justfile`.
 Alle runs draaiden op 24 december 2026 op de Beelink, elk vanaf lege volumes en met synthetische data.
-De spike kent twee modi, `full` en `closed`, en elke modus draaide twee keer.
+De spike kent twee modi, `full` en `closed`, en de modus `full` draaide drie keer en de modus `closed` twee keer.
+Van de modus `full` bestaan nog twee logs.
 De logs staan buiten git in `.data/`.
 De modus `full` staat in `registry-run-2.log` (00:26 CET, vóór de toevoeging van de modus `closed`) en `registry-run.log` (00:45 CET, erna).
 De modus `closed` staat in `registry-run-closed.log` (00:40 CET) en `registry-run-closed-2.log` (00:42 CET).
@@ -67,7 +68,6 @@ De spike test de registry, en de SASL-instellingen van de demo (`deploy/docker/h
 8. Het logt de grootte van de registry-image en het geheugen van de registry en Connect (vraag 6).
 
 Elke uitkomst staat als regel `RESULT <sleutel> <waarde>` of `MEMORY <container> <gebruik>` in de uitvoer.
-Met een gevulde build-cache duurt een run ongeveer 4 minuten.
 
 Herhaal de spike zo.
 
@@ -127,7 +127,7 @@ RESULT bronze-employee-rows 4 4
 RESULT bronze-employee-diff 0
 RESULT bronze-contract-rows 4 4
 RESULT bronze-contract-diff 0
-RESULT bronze-contract-sample {"_cdc_lsn": "29094544", "_cdc_op": "r", "_cdc_ts_ms": "1798067957763", "_kafka_offset": "0", "_kafka_partition": "0", "contract_id": "C001", "contracttype": "permanent", "einddatum": "None", "employee_id": "E001", "fte": "1.0000", "kostenplaats": "KP-100", "mutatiedatum": "2026-01-05 09:00:00+00:00", "org_unit_id": "OU-1", "startdatum": "2024-09-01"}
+RESULT bronze-contract-sample {"_cdc_lsn": "29094544", "_cdc_op": "r", "_cdc_ts_ms": "1798068177625", "_kafka_offset": "0", "_kafka_partition": "0", "contract_id": "C001", "contracttype": "permanent", "einddatum": "None", "employee_id": "E001", "fte": "1.0000", "kostenplaats": "KP-100", "mutatiedatum": "2026-01-05 09:00:00+00:00", "org_unit_id": "OU-1", "startdatum": "2024-09-01"}
 ```
 
 Het eerste getal van `rows` telt de rijen uit het inline-topic en het tweede die uit het registry-topic.
@@ -143,7 +143,7 @@ De demo verandert in deze spike niet.
 
 ## Vraag 2: brekende wijziging
 
-Ja, de registry weigert een brekende wijziging, en de connector stopt dan zonder bericht op het topic.
+Ja, de registry weigert een brekende wijziging, en de taak van de connector gaat dan naar `FAILED` zonder bericht op het topic, terwijl de connector zelf `RUNNING` blijft.
 Of hij een compatibele wijziging accepteert, hangt af van het contentmodel van JSON Schema en de regel.
 Met een gesloten contentmodel en `BACKWARD` accepteert hij de toegevoegde kolom en weigert hij de verwijderde, ook via de connector.
 Met het open contentmodel weigert `FULL` beide, en accepteert `BACKWARD` juist de verwijdering.
@@ -245,7 +245,8 @@ RESULT subject-versions-after-breaking registrybreak [1]
 De trace noemt dezelfde fout met dezelfde twee verschillen, nu voor `registrybreak.public.contract-value`.
 Het topic bleef op de drie berichten van de snapshot.
 
-In dezelfde stack bleef `hr-cdc-inline` na beide wijzigingen `RUNNING`, en `inline.public.contract` had na de run zes berichten.
+In dezelfde stack bleef `hr-cdc-inline` na beide wijzigingen `RUNNING`, en `inline.public.contract` had volgens een handmatige controle van de draaiende stack na de run zes berichten.
+Die telling staat in geen `RESULT`-regel.
 Zonder registry kwamen beide wijzigingen dus zonder controle op het topic.
 Of de Bronze-job van de demo die berichten goed leest, is niet getest.
 
@@ -450,7 +451,8 @@ Het beheer vraagt op papier deze taken.
 ## Opruimen
 
 `just spike-registry-down` stopt de stack en verwijdert de containers, de volumes, het netwerk en het secretbestand `~/.config/srdp-hhs/registry-spike.secrets`.
-Bij het schrijven van deze notitie draait de stack van de laatste run nog op de Beelink, en het opruimen volgt bij het afronden van #166.
+Op 24 december 2026 draaide `just spike-registry-down` op de Beelink.
+Daarna was `docker compose -p srdp-registry-spike ps -a` leeg en bestond `~/.config/srdp-hhs/registry-spike.secrets` niet meer.
 De logs in `.data/` blijven staan als bewijs, buiten git.
 Er draait niets van deze spike op OVHcloud.
 
@@ -459,8 +461,8 @@ Er draait niets van deze spike op OVHcloud.
 1. Debezium werkt met Apicurio via de JSON Schema-converter van Confluent, en Bronze is gelijk aan de huidige keten, 4 van 4 rijen per tabel met diff 0.
    De afnemer moet daarvoor het schema uit de registry halen (vraag 1).
 2. Met een gesloten contentmodel en `BACKWARD` accepteert de registry een kolom erbij en weigert hij een kolom eraf, op een artifact en via de connector.
-   Bij de weigering stopt de connector zonder bericht op het topic.
-   Met het open model van de standaardinstelling en `FULL` stopt elke kolom erbij of eraf de connector (vraag 2).
+   Bij de weigering gaat de taak van de connector naar `FAILED` zonder bericht op het topic, en de connector blijft `RUNNING`.
+   Met het open model van de standaardinstelling en `FULL` zet elke kolom erbij of eraf de taak van de connector op `FAILED` (vraag 2).
 3. De CloudEvents van #30 kunnen een JSON Schema krijgen via `ce_dataschema`, zonder prefix in de value, en Camel kan dat valideren met `json-validator` (op papier, vraag 3).
 4. Met de registry zijn de berichten 81 tot 84 procent kleiner.
    JSON Schema met een gesloten model past bij de CDC-keten, Avro zou op papier ook een kolom met `NULL` eraf toelaten, en `ExtJsonConverter` past niet (vraag 4).

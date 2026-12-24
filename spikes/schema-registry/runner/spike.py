@@ -167,7 +167,19 @@ def _probe_artifact(client: httpx.Client, artifacts: str, artifact_id: str, labe
 
 
 def run_rules(settings: RegistrySpikeSettings) -> int:
-    """Set the global rules and probe a breaking and a compatible schema change."""
+    """Set the global rules, probe the global rule and probe two artifacts with a BACKWARD rule.
+
+    Sets the global rules VALIDITY=FULL and COMPATIBILITY from the settings, then posts a breaking and a
+    compatible version to an artifact that has only the global rules. The backward probe uses an open
+    schema and the closed probe a schema closed with `close_schema`. Each probe artifact has its own
+    BACKWARD rule and gets the compatible version before the breaking one.
+
+    Args:
+        settings: Registry settings with the URL and the global compatibility rule.
+
+    Returns:
+        0 when every artifact was created, 1 when the registry refuses one.
+    """
     artifacts = f"/groups/{PROBE_GROUP}/artifacts"
     with httpx.Client(base_url=settings.registry_url, timeout=HTTP_TIMEOUT_SECONDS) as client:
         _put_rule(client, "VALIDITY", "FULL")
