@@ -1,9 +1,28 @@
 # SPDX-License-Identifier: MPL-2.0
-# Prometheus of pad D, see deploy/docker/docker-compose.pad-d.yml.
+# Prometheus of the monitoring profile, see deploy/docker/docker-compose.yml.
+# Every file in /etc/prometheus/scrape.d/ adds its own scrape jobs: the Zitadel
+# job that just docker-tls renders, and the jobs of an overlay.
 global:
   scrape_interval: 15s
 
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+
 scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  # The metrics entrypoint of config/traefik/traefik.yml.
+  - job_name: traefik
+    static_configs:
+      - targets: ["traefik:8082"]
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+  # Pad D, see deploy/docker/docker-compose.pad-d.yml.
   - job_name: gravitee-gateway
     metrics_path: /_node/metrics/prometheus
     basic_auth:

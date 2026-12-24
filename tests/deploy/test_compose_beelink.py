@@ -40,6 +40,7 @@ HHS_REQUIRED_ENV = {
     "GRAVITEE_JWT_SECRET": "synthetic",
     "GRAVITEE_NODE_PASSWORD": "synthetic",
     "GRAFANA_ADMIN_PASSWORD": "synthetic",
+    "POSTGRES_MONITORING_PASSWORD": "synthetic",
     "KAFKA_UC3_PASSWORD": "synthetic",
     "KAFKA_LINEAGE_PASSWORD": "synthetic",
     "UC3_DB_PASSWORD": "synthetic",

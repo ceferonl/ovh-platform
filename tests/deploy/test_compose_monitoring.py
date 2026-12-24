@@ -1,0 +1,236 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Check the monitoring Compose profile: Prometheus, Loki, Alloy, Grafana and the two exporters."""
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, DOCKER, MONITORING_TEST_ENV, render_project
+from tests.deploy.test_compose_hhs_login import DOMAIN, REPO_ROOT, routing
+
+PROFILE = "monitoring"
+MONITORING_SERVICES = ("prometheus", "loki", "alloy", "grafana", "node-exporter", "postgres-exporter")
+BASE_FILES = (COMPOSE_FILE, DEV_OVERRIDE_FILE)
+CONFIG_DIR = REPO_ROOT / "config"
+PROMETHEUS_CONFIG = CONFIG_DIR / "prometheus" / "prometheus.yml"
+ZITADEL_SCRAPE_TEMPLATE = CONFIG_DIR / "prometheus" / "zitadel.yml.in"
+LOKI_CONFIG = CONFIG_DIR / "loki" / "loki.yml"
+ALLOY_CONFIG = CONFIG_DIR / "alloy" / "config.alloy"
+LOKI_DATASOURCE = CONFIG_DIR / "grafana" / "provisioning" / "datasources" / "loki.yml"
+TRAEFIK_STATIC = CONFIG_DIR / "traefik" / "traefik.yml"
+JUSTFILE = REPO_ROOT / "Justfile"
+ROUTING_FILE = "monitoring.yml"
+DIGEST = re.compile(r"^dhi\.io/[a-z0-9-]+:[0-9.]+@sha256:[0-9a-f]{64}$")
+SOCKET = "/var/run/docker.sock"
+MKCERT_CA = "/etc/certs/mkcert-root-ca.pem"
+
+needs_docker = pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+
+
+def base_services() -> dict[str, Any]:
+    """Load the services of the base Compose file without interpolating it."""
+    return yaml.safe_load(COMPOSE_FILE.read_text())["services"]
+
+
+def clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove the variables of this profile from the test process, so only the .env file sets them."""
+    for name in (*MONITORING_TEST_ENV, "SRDP_CONTAINER_SOCKET"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The base stack with the dev override, rendered with the monitoring profile."""
+    clear_env(monkeypatch)
+    return render_project(tmp_path, {}, PROFILE, files=BASE_FILES)["services"]
+
+
+def scrape_jobs(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Map each job name of a Prometheus config to its scrape config."""
+    return {job["job_name"]: job for job in config["scrape_configs"]}
+
+
+def bind_mounts(service: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Map the target of each bind mount of a rendered service to the mount."""
+    return {mount["target"]: mount for mount in service.get("volumes", []) if mount["type"] == "bind"}
+
+
+@needs_docker
+def test_profile_holds_monitoring_services(services: dict[str, Any]) -> None:
+    """Every monitoring service renders with the monitoring profile only."""
+    profiles = {name: services[name].get("profiles") for name in MONITORING_SERVICES}
+    assert all(value == [PROFILE] for value in profiles.values()), profiles
+
+
+@needs_docker
+def test_no_monitoring_without_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the profile no monitoring service renders."""
+    clear_env(monkeypatch)
+    rendered = render_project(tmp_path, {}, files=BASE_FILES)["services"]
+    assert not set(MONITORING_SERVICES) & set(rendered)
+
+
+@needs_docker
+def test_monitoring_publishes_no_port(services: dict[str, Any]) -> None:
+    """No monitoring service publishes a host port."""
+    assert {name: services[name].get("ports") for name in MONITORING_SERVICES} == dict.fromkeys(MONITORING_SERVICES)
+
+
+def test_monitoring_images_are_dhi() -> None:
+    """Every monitoring image is a dhi.io image pinned to a version and a digest."""
+    images = {name: base_services()[name].get("image", "") for name in MONITORING_SERVICES}
+    assert all(DIGEST.match(image) for image in images.values()), images
+
+
+def test_monitoring_keeps_seven_days() -> None:
+    """Prometheus and Loki keep seven days of data."""
+    loki = yaml.safe_load(LOKI_CONFIG.read_text())
+    assert "--storage.tsdb.retention.time=7d" in base_services()["prometheus"]["command"]
+    assert loki["limits_config"]["retention_period"] == "168h"
+    assert loki["compactor"]["retention_enabled"] is True
+
+
+def test_monitoring_has_memory_limits() -> None:
+    """Every monitoring service has its own memory limit."""
+    limits = {name: base_services()[name].get("mem_limit") for name in MONITORING_SERVICES}
+    assert limits == {
+        "prometheus": "384m",
+        "loki": "256m",
+        "alloy": "128m",
+        "grafana": "384m",
+        "node-exporter": "64m",
+        "postgres-exporter": "64m",
+    }
+
+
+def test_prometheus_go_heap_below_limit() -> None:
+    """The Go runtime of Prometheus collects garbage before the memory limit."""
+    assert base_services()["prometheus"]["environment"]["GOMEMLIMIT"] == "320MiB"
+
+
+def test_prometheus_scrapes_platform() -> None:
+    """Prometheus scrapes Traefik, Postgres, the host and itself, and reads scrape.d."""
+    config = yaml.safe_load(PROMETHEUS_CONFIG.read_text())
+    targets = {name: job["static_configs"] for name, job in scrape_jobs(config).items()}
+    assert targets["traefik"] == [{"targets": ["traefik:8082"]}]
+    assert targets["postgres"] == [{"targets": ["postgres-exporter:9187"]}]
+    assert targets["node"] == [{"targets": ["node-exporter:9100"]}]
+    assert targets["prometheus"] == [{"targets": ["localhost:9090"]}]
+    assert config["scrape_config_files"] == ["/etc/prometheus/scrape.d/*.yml"]
+
+
+@needs_docker
+def test_prometheus_scrapes_zitadel_over_tls(services: dict[str, Any]) -> None:
+    """The Zitadel job checks the mkcert certificate, docker-tls renders it, Prometheus mounts it read-only."""
+    (job,) = yaml.safe_load(ZITADEL_SCRAPE_TEMPLATE.read_text())["scrape_configs"]
+    assert (job["job_name"], job["static_configs"]) == ("zitadel", [{"targets": ["zitadel:8080"]}])
+    assert (job["metrics_path"], job["scheme"]) == ("/debug/metrics", "https")
+    assert job["tls_config"] == {"ca_file": MKCERT_CA, "server_name": "auth.@SRDP_DOMAIN@"}
+    docker_tls = JUSTFILE.read_text().split("\ndocker-tls:", 1)[1].split("\n\n", 1)[0]
+    assert "config/prometheus/zitadel.yml.in" in docker_tls
+    assert "certs/prometheus-zitadel.yml" in docker_tls
+    prometheus = services["prometheus"]
+    mounts = bind_mounts(prometheus)
+    sources = {target: (Path(mounts[target]["source"]).name, mounts[target].get("read_only")) for target in mounts}
+    assert sources["/etc/prometheus/scrape.d/zitadel.yml"] == ("prometheus-zitadel.yml", True)
+    assert sources[MKCERT_CA] == ("mkcert-root-ca.pem", True)
+    assert prometheus["read_only"] is True
+
+
+def test_traefik_has_metrics_entrypoint() -> None:
+    """Traefik serves metrics on its own entrypoint, and routers default to web and websecure."""
+    static = yaml.safe_load(TRAEFIK_STATIC.read_text())
+    assert "entryPoints" not in static
+    entrypoints = static["entrypoints"]
+    assert entrypoints["metrics"]["address"] == ":8082"
+    assert static["metrics"]["prometheus"]["entryPoint"] == "metrics"
+    assert (entrypoints["web"].get("asDefault"), entrypoints["websecure"].get("asDefault")) == (True, True)
+    assert "asDefault" not in entrypoints["metrics"]
+
+
+def test_alloy_reads_only_srdp_containers() -> None:
+    """Alloy discovers the srdp Compose containers and pushes their logs to Loki."""
+    config = ALLOY_CONFIG.read_text()
+    assert 'discovery.docker "srdp"' in config
+    assert re.search(r'name\s*=\s*"label"\s*\n\s*values\s*=\s*\["com\.docker\.compose\.project=srdp"\]', config)
+    assert "loki.source.docker" in config
+    assert re.search(r'target_label\s*=\s*"container"', config)
+    assert '"http://loki:3100/loki/api/v1/push"' in config
+
+
+@needs_docker
+def test_alloy_socket_is_read_only(services: dict[str, Any]) -> None:
+    """Alloy mounts the container socket read-only, from SRDP_CONTAINER_SOCKET."""
+    raw = "${SRDP_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"
+    assert raw in base_services()["alloy"]["volumes"]
+    mount = bind_mounts(services["alloy"])[SOCKET]
+    assert (mount["source"], mount.get("read_only")) == (SOCKET, True)
+
+
+def test_grafana_has_loki_datasource() -> None:
+    """Grafana gets Loki as an extra datasource next to Prometheus."""
+    (source,) = yaml.safe_load(LOKI_DATASOURCE.read_text())["datasources"]
+    assert (source["uid"], source["url"], source["isDefault"]) == ("loki", "http://loki:3100", False)
+
+
+def test_grafana_router_requires_login() -> None:
+    """The Grafana router sits behind the SRDP login on the main host."""
+    router = routing(ROUTING_FILE)["routers"]["grafana"]
+    assert router["rule"] == f"Host(`{DOMAIN}`) && PathPrefix(`/grafana`)"
+    assert router["middlewares"] == ["zitadel-errors", "zitadel-auth"]
+
+
+def test_grafana_serves_from_sub_path() -> None:
+    """Grafana serves from /grafana/ on the main host."""
+    env = base_services()["grafana"]["environment"]
+    assert env["GF_SERVER_SERVE_FROM_SUB_PATH"] == "true"
+    assert env["GF_SERVER_ROOT_URL"].endswith("/grafana/")
+
+
+def test_grafana_has_viewer_only() -> None:
+    """Visitors are anonymous viewers and the login form is off."""
+    env = base_services()["grafana"]["environment"]
+    assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true"
+    assert env["GF_AUTH_BASIC_ENABLED"] == "false"
+    assert (env["GF_AUTH_ANONYMOUS_ENABLED"], env["GF_AUTH_ANONYMOUS_ORG_ROLE"]) == ("true", "Viewer")
+    assert env["GF_SECURITY_ADMIN_PASSWORD"].startswith("${GRAFANA_ADMIN_PASSWORD:?")
+
+
+def test_grafana_refuses_every_login() -> None:
+    """Grafana turns off its own login, so the admin password opens no session."""
+    assert base_services()["grafana"]["environment"]["GF_AUTH_DISABLE_LOGIN"] == "true"
+
+
+def test_grafana_skips_unused_features() -> None:
+    """Grafana installs no plugins and runs no alerting, update checks or news feed."""
+    env = base_services()["grafana"]["environment"]
+    assert env["GF_PLUGINS_PREINSTALL_DISABLED"] == "true"
+    assert env["GF_UNIFIED_ALERTING_ENABLED"] == "false"
+    assert env["GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES"] == "false"
+    assert env["GF_NEWS_NEWS_FEED_ENABLED"] == "false"
+
+
+def test_grafana_go_heap_below_limit() -> None:
+    """The Go runtime of Grafana collects garbage before the memory limit."""
+    assert base_services()["grafana"]["environment"]["GOMEMLIMIT"] == "300MiB"
+
+
+def test_traefik_mounts_monitoring_routing() -> None:
+    """Base Traefik mounts the Grafana routing file next to srdp.yml."""
+    mount = f"../../config/traefik/dynamic/{ROUTING_FILE}:/etc/traefik/dynamic/{ROUTING_FILE}:ro"
+    assert mount in base_services()["traefik"]["volumes"]
+
+
+@needs_docker
+def test_monitoring_networks(services: dict[str, Any]) -> None:
+    """Each monitoring service joins only the networks it needs."""
+    assert {name: set(services[name]["networks"]) for name in MONITORING_SERVICES} == {
+        "prometheus": {"monitoring", "app"},
+        "loki": {"monitoring"},
+        "alloy": {"monitoring"},
+        "grafana": {"app", "monitoring"},
+        "node-exporter": {"monitoring"},
+        "postgres-exporter": {"monitoring", "db"},
+    }

@@ -242,7 +242,7 @@ services:
           - "auth.${SRDP_DOMAIN:?set it in srdp.toml, use just pad-d-up}"
     volumes:
       - "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro"
-      - "../../config/traefik/dynamic/hhs-monitoring.yml:/etc/traefik/dynamic/hhs-monitoring.yml:ro"
+      - "../../config/traefik/dynamic/monitoring.yml:/etc/traefik/dynamic/monitoring.yml:ro"
 
   # Replication role, read rights and publication for Debezium, see hhs-cdc-source.sql.
   hr-source-cdc-init:

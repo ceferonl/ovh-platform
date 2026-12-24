@@ -30,7 +30,7 @@ services:
       - "../../config/traefik/dynamic/hhs-login.yml:/etc/traefik/dynamic/hhs-login.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-oeapi.yml:/etc/traefik/dynamic/hhs-oeapi.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-gateway.yml:/etc/traefik/dynamic/hhs-gateway.yml:ro,z"
-      - "../../config/traefik/dynamic/hhs-monitoring.yml:/etc/traefik/dynamic/hhs-monitoring.yml:ro,z"
+      - "../../config/traefik/dynamic/monitoring.yml:/etc/traefik/dynamic/monitoring.yml:ro,z"
       - "../../config/traefik/dynamic/hhs-openmetadata.yml:/etc/traefik/dynamic/hhs-openmetadata.yml:ro,z"
 
   # Podman rejects the tmpfs options uid= and gid=. mode=1777 keeps each tmpfs
