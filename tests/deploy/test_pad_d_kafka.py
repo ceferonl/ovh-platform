@@ -232,6 +232,7 @@ case "$*" in
       [ "$name" = "$MISSING_SECRET" ] || echo "secret/$name"
     done;;
   *"get secret kafka-verify"*) printf '%s' "$VERIFY_REPLY";;
+  *"get nodes"*) echo 192.0.2.11;;
   *health.sh*) count health; [ "$n" -ge "${HEALTH_POLLS:-0}" ] || { echo "not running" >&2; exit 1; };;
   *"get pods -l app=kafka-connect"*) count pods; [ "$n" -ge "${POD_POLLS:-0}" ] || echo pod/kafka-connect-1;;
   *"create job"*) printf '%s' "${CREATED-2026-12-24T20:00:00Z}";;

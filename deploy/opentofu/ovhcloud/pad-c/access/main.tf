@@ -140,6 +140,48 @@ locals {
     "publicCloudProject:apiovh:database/kafka/user/access/get",
     "publicCloudProject:apiovh:database/kafka/certificates/get",
   ]
+  # The API paths that ovh/ovh v2.27.0 calls for the resources of ops-lb/envs/dev in srdp-hhs-demo.
+  # The action per path is the iamActions entry of the OVHcloud API schema /v2/publicCloud.json.
+  # Create, Update and Delete send their write through cloudLoadbalancerPost, cloudLoadbalancerPut and
+  # cloudLoadbalancerDelete in ovh/resource_cloud_loadbalancer_retry.go, which only retry on a busy load balancer.
+  ops_lb_apply_actions = [
+    # ovh_cloud_loadbalancer, ovh/resource_cloud_loadbalancer.go:
+    # POST /v2/publicCloud/project/{id}/loadbalancer: Create.
+    # GET /v2/publicCloud/project/{id}/loadbalancer/{loadbalancerId}: Create, Read, Update, waitForLoadbalancerReady, Delete.
+    # PUT /v2/publicCloud/project/{id}/loadbalancer/{loadbalancerId}: Update.
+    # DELETE /v2/publicCloud/project/{id}/loadbalancer/{loadbalancerId}: Delete.
+    "publicCloudProject:apiovh:loadbalancer/create",
+    "publicCloudProject:apiovh:loadbalancer/get",
+    "publicCloudProject:apiovh:loadbalancer/edit",
+    "publicCloudProject:apiovh:loadbalancer/delete",
+    # ovh_cloud_loadbalancer_listener, ovh/resource_cloud_loadbalancer_listener.go:
+    # POST .../loadbalancer/{loadbalancerId}/listener: Create.
+    # GET .../loadbalancer/{loadbalancerId}/listener/{listenerId}: Create, Read, Update, waitForListenerReady, Delete.
+    # PUT .../loadbalancer/{loadbalancerId}/listener/{listenerId}: Update.
+    # DELETE .../loadbalancer/{loadbalancerId}/listener/{listenerId}: Delete.
+    "publicCloudProject:apiovh:loadbalancer/listener/create",
+    "publicCloudProject:apiovh:loadbalancer/listener/get",
+    "publicCloudProject:apiovh:loadbalancer/listener/edit",
+    "publicCloudProject:apiovh:loadbalancer/listener/delete",
+    # ovh_cloud_loadbalancer_pool, ovh/resource_cloud_loadbalancer_pool.go:
+    # POST .../loadbalancer/{loadbalancerId}/pool: Create.
+    # GET .../loadbalancer/{loadbalancerId}/pool/{poolId}: Create, Read, Update, waitForPoolReady, Delete.
+    # PUT .../loadbalancer/{loadbalancerId}/pool/{poolId}: Update.
+    # DELETE .../loadbalancer/{loadbalancerId}/pool/{poolId}: Delete.
+    "publicCloudProject:apiovh:loadbalancer/pool/create",
+    "publicCloudProject:apiovh:loadbalancer/pool/get",
+    "publicCloudProject:apiovh:loadbalancer/pool/edit",
+    "publicCloudProject:apiovh:loadbalancer/pool/delete",
+    # ovh_cloud_loadbalancer_pool_member, ovh/resource_cloud_loadbalancer_pool_member.go:
+    # POST .../pool/{poolId}/member: Create.
+    # GET .../pool/{poolId}/member/{memberId}: Create, Read, Update, waitForMemberReady, Delete.
+    # PUT .../pool/{poolId}/member/{memberId}: Update.
+    # DELETE .../pool/{poolId}/member/{memberId}: Delete.
+    "publicCloudProject:apiovh:loadbalancer/pool/member/create",
+    "publicCloudProject:apiovh:loadbalancer/pool/member/get",
+    "publicCloudProject:apiovh:loadbalancer/pool/member/edit",
+    "publicCloudProject:apiovh:loadbalancer/pool/member/delete",
+  ]
 }
 
 data "ovh_cloud_project" "this" {
@@ -197,6 +239,17 @@ resource "ovh_iam_policy" "apply_integration" {
   identities  = [ovh_me_api_oauth2_client.apply.identity]
   resources   = [local.integration_project_urn]
   allow       = concat(local.integration_apply_actions, local.integration_kafka_actions)
+}
+
+# The ops load balancer of dev lives in srdp-hhs-demo until #278. Only ops_lb_access turns this policy on.
+resource "ovh_iam_policy" "apply_ops_lb" {
+  count = var.ops_lb_access ? 1 : 0
+
+  name        = "${local.name}-apply-ops-lb"
+  description = "Manage the ops load balancer of dev in srdp-hhs-demo until #278"
+  identities  = [ovh_me_api_oauth2_client.apply.identity]
+  resources   = [local.integration_project_urn]
+  allow       = local.ops_lb_apply_actions
 }
 
 resource "ovh_cloud_project_user" "plan_state" {

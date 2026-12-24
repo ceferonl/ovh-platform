@@ -1,0 +1,104 @@
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: spike-gold-events
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: spike.gold.events
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: -1
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: spike-camel
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: spike.camel
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: -1
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: spike-probe
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: spike.probe
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: -1
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: spike-hr-cdc-public-employee
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: spike.hr-cdc.public.employee
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: -1
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: spike-connect-configs
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: spike.connect-configs
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: spike-connect-offsets
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: spike.connect-offsets
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: spike-connect-status
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: spike.connect-status
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: "2"

@@ -1,0 +1,171 @@
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: hr-cdc-public-organisation-unit
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: hr-cdc.public.organisation_unit
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: -1
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: hr-cdc-public-employee
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: hr-cdc.public.employee
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: -1
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: hr-cdc-public-contract
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: hr-cdc.public.contract
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: -1
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: hr-cdc-connect-configs
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: hr-cdc.connect-configs
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: hr-cdc-connect-offsets
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: hr-cdc.connect-offsets
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: hr-cdc-connect-status
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: hr-cdc.connect-status
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: srdp-gold-materialized
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: srdp.gold.materialized
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: 604800000
+    retention.bytes: 67108864
+    segment.ms: 86400000
+    segment.bytes: 16777216
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: srdp-hr-contract-changed
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: srdp.hr.contract.changed
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: 604800000
+    retention.bytes: 67108864
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: srdp-hr-contract-changed-dlt
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: srdp.hr.contract.changed.dlt
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: 604800000
+    retention.bytes: 67108864
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: srdp-uc3-dlt
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: srdp.uc3.dlt
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: 2592000000
+    retention.bytes: 67108864
+    segment.ms: 86400000
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: srdp-uc3-delivered
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  topicName: srdp.uc3.delivered
+  partitions: 1
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: 604800000
+    retention.bytes: 67108864
+    segment.ms: 86400000
+    segment.bytes: 16777216
+    min.insync.replicas: "2"

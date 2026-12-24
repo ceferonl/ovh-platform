@@ -1,0 +1,123 @@
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: spike-connect
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: spike.hr-cdc.public.employee
+          patternType: literal
+        operations:
+          - Read
+          - Write
+          - Describe
+      - resource:
+          type: topic
+          name: spike.connect-
+          patternType: prefix
+        operations:
+          - All
+      - resource:
+          type: group
+          name: spike-connect
+          patternType: literal
+        operations:
+          - Read
+      - resource:
+          type: group
+          name: spike-cdc-
+          patternType: prefix
+        operations:
+          - Read
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: spike-dagster
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: spike.gold.events
+          patternType: literal
+        operations:
+          - Read
+          - Write
+          - Describe
+      - resource:
+          type: group
+          name: spike-dagster-
+          patternType: prefix
+        operations:
+          - Read
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: spike-camel
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: spike.camel
+          patternType: literal
+        operations:
+          - Read
+          - Write
+          - Describe
+      - resource:
+          type: group
+          name: spike-camel-
+          patternType: prefix
+        operations:
+          - Read
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: spike-probe
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: spike.probe
+          patternType: literal
+        operations:
+          - Read
+          - Write
+          - Describe
+      - resource:
+          type: group
+          name: spike-probe-
+          patternType: prefix
+        operations:
+          - Read

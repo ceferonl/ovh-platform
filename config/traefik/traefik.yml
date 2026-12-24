@@ -20,9 +20,12 @@ providers:
   file:
     directory: "/etc/traefik/dynamic"
 
+# Routers without entryPoints use only the entrypoints with asDefault, so no
+# router answers on the metrics entrypoint.
 entrypoints:
   web:
     address: ":80"
+    asDefault: true
     http:
       redirections:
         entrypoint:
@@ -31,8 +34,17 @@ entrypoints:
           permanent: true
   websecure:
     address: ":443"
+    asDefault: true
     http:
       tls: {}
+  # Prometheus of the monitoring profile scrapes traefik:8082 on the app
+  # network. Compose publishes no port for it.
+  metrics:
+    address: ":8082"
+
+metrics:
+  prometheus:
+    entryPoint: "metrics"
 
 api:
   dashboard: true # Enable the Traefik dashboard for debugging

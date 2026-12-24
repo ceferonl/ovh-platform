@@ -8,6 +8,16 @@ output "gateway_ip" {
   value       = ovh_cloud_gateway.integration.current_state.external_ip
 }
 
+output "network_id" {
+  description = "OpenStack ID of the network in srdp-hhs-demo, for the ops load balancer and the Kafka root."
+  value       = ovh_cloud_network_private_vrack.integration.id
+}
+
+output "subnet_id" {
+  description = "ID of the subnet in srdp-hhs-demo, for the ops load balancer and the Kafka root."
+  value       = ovh_cloud_network_private_vrack_subnet.integration.id
+}
+
 output "subnet_cidr" {
   description = "CIDR of the integration subnet in srdp-hhs-demo, the shared CIDR of dev from the pad C state."
   value       = ovh_cloud_network_private_vrack_subnet.integration.cidr
@@ -22,14 +32,4 @@ output "kubeconfig" {
   description = "Admin kubeconfig of the integration cluster."
   value       = module.cluster.kubeconfig
   sensitive   = true
-}
-
-output "network_id" {
-  description = "ID of the integration network in srdp-hhs-demo, for the Kafka root."
-  value       = ovh_cloud_network_private_vrack.integration.id
-}
-
-output "subnet_id" {
-  description = "ID of the integration subnet in srdp-hhs-demo, for the Kafka root."
-  value       = ovh_cloud_network_private_vrack_subnet.integration.id
 }
