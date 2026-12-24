@@ -158,3 +158,31 @@ run "allows_no_ingress" {
     error_message = "The security group must have no ingress rule."
   }
 }
+
+# The provider updates user_data in place, and OVHcloud then keeps the old VM.
+# tests/deploy/test_pad_c.py reads the plan of the last two runs from `tofu test -verbose`.
+run "router_created" {
+  command = apply
+}
+
+run "new_user_data_replaces_router" {
+  command = plan
+
+  variables {
+    auth_key = "mock-key-rotated"
+  }
+
+  assert {
+    condition     = strcontains(local.cloud_init, "mock-key-rotated")
+    error_message = "The new key must be in the cloud-init of the router."
+  }
+}
+
+run "same_user_data_keeps_router" {
+  command = plan
+
+  assert {
+    condition     = strcontains(local.cloud_init, "mock-key")
+    error_message = "The key must be in the cloud-init of the router."
+  }
+}

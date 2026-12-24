@@ -439,6 +439,14 @@ def test_headscale_vm_ignores_image_and_key() -> None:
     assert {"user_data", "image_id", "ssh_key_name"} <= {name.strip() for name in ignored[1].split(",")}
 
 
+def test_atlantis_vm_ignores_user_data() -> None:
+    """A changed cloud-init never reaches an Atlantis VM, only an explicit replace does."""
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "atlantis" \{.*?\n\}', atlantis, re.DOTALL)
+    assert instance
+    assert re.search(r"ignore_changes\s*=\s*\[[^\]]*\buser_data\b", instance[0])
+
+
 def test_mesh_key_stays_out_of_argv() -> None:
     """The key travels over ssh stdout and files, never as an argument or with set -x."""
     shown = run_just("--show", "padc-mesh-key")
@@ -682,3 +690,129 @@ def test_security_groups_default_to_null() -> None:
         assert len(lines) == 1, path
         assert lines[0].rstrip().endswith(": null"), path
         assert "[]" not in lines[0], path
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+def test_probe_jq_accepts_empty_headscale_list() -> None:
+    """Each jq filter on headscale list JSON in the probe accepts null, the output without entries."""
+    shown = run_just("--show", "padc-mesh-probe")
+    filters = re.findall(
+        r"headscale (?:users|nodes) list -o json[^|]*\| jq -r (?:--arg \w+ \"[^\"]+\" )?'([^']+)'", shown
+    )
+    assert len(filters) == 2
+    jq = shutil.which("jq")
+    assert jq is not None
+    for jq_filter in filters:
+        result = subprocess.run(  # noqa: S603
+            [jq, "-r", "--arg", "n", "probe-dev", jq_filter],
+            input="null",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, (jq_filter, result.stderr)
+        assert result.stdout.strip() == ""
+
+
+CURL_8_GRANTED = "* Opened SOCKS connection from 127.0.0.1 port 1 to api.example port 443 (via 127.0.0.1 port 1055)"
+CURL_8_REFUSED = "* cannot complete SOCKS5 connection to 10.0.0.5. (1)"
+CURL_7_GRANTED = "* SOCKS5 request granted."
+CURL_7_REFUSED = "* SOCKS5 connect to 10.0.0.5:22 (remotely resolved) failed: general failure"
+
+
+def run_probe_dial(tmp_path: Path, curl_stderr: str, curl_rc: int) -> dict[str, str]:
+    """Run the dial function of padc-mesh-probe with a fake curl and return its result variables."""
+    shown = run_just("--show", "padc-mesh-probe")
+    match = re.search(r"^\s*dial\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL)
+    assert match, "no dial function in padc-mesh-probe"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_curl = fake_bin / "curl"
+    fake_curl.write_text(f"#!/bin/sh\nprintf '%s\\n' '{curl_stderr}' >&2\nexit {curl_rc}\n")
+    fake_curl.chmod(0o700)
+    script = f'{match.group(0)}\nproxy=localhost:1055\ndial host 443\necho "$dial_granted $dial_socks_reply $dial_rc"\n'
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [bash, "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+    )
+    granted, socks_reply, rc = result.stdout.split()
+    return {"granted": granted, "socks_reply": socks_reply, "rc": rc}
+
+
+@pytest.mark.parametrize(
+    ("stderr", "rc", "granted", "socks_reply"),
+    [
+        (CURL_8_GRANTED, 0, "yes", "no"),
+        (CURL_7_GRANTED, 0, "yes", "no"),
+        (CURL_8_REFUSED, 97, "no", "yes"),
+        (CURL_7_REFUSED, 7, "no", "yes"),
+        ("* Failed to connect to localhost port 1055", 7, "no", "no"),
+    ],
+)
+def test_probe_dial_reads_curl_messages(tmp_path: Path, stderr: str, rc: int, granted: str, socks_reply: str) -> None:
+    """The dial function reads a SOCKS grant and a SOCKS refusal from curl 7 and curl 8."""
+    result = run_probe_dial(tmp_path, stderr, rc)
+    assert result == {"granted": granted, "socks_reply": socks_reply, "rc": str(rc)}
+
+
+MESH_TIMEOUT_HINT = '"Connections through the mesh time out" in docs/11-operator-mesh.md'
+
+
+def run_probe_functions(tmp_path: Path, curl_rc: int, call: str) -> subprocess.CompletedProcess[str]:
+    """Run the dial and check functions of padc-mesh-probe with a fake curl that logs each call."""
+    shown = run_just("--show", "padc-mesh-probe")
+    functions = re.findall(
+        r"^\s*(?:dial|check_version|check_control)\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL
+    )
+    assert len(functions) == 3, "padc-mesh-probe lacks dial, check_version or check_control"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "calls"
+    fake_curl = fake_bin / "curl"
+    fake_curl.write_text(f"#!/bin/sh\necho call >> '{calls}'\nexit {curl_rc}\n")
+    fake_curl.chmod(0o700)
+    body = "\n".join(functions)
+    script = f'{body}\nproxy=localhost:1055\nserver=https://api.example\napi_host=api.example\nstatus=0\n{call}\necho "status=$status"\n'
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [bash, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+    )
+    result.stdout += f"calls={len(calls.read_text().splitlines()) if calls.exists() else 0}\n"
+    return result
+
+
+def test_probe_version_fails_on_first_timeout(tmp_path: Path) -> None:
+    """A timed-out /version call sets status 1 after one try and names the runbook."""
+    result = run_probe_functions(tmp_path, 97, "check_version")
+    assert result.returncode == 0, result.stderr
+    assert "status=1" in result.stdout
+    assert "calls=1" in result.stdout
+    assert MESH_TIMEOUT_HINT in result.stderr
+
+
+def test_probe_version_passes_on_success(tmp_path: Path) -> None:
+    """A /version call that succeeds keeps status 0 after one call."""
+    result = run_probe_functions(tmp_path, 0, "check_version")
+    assert "status=0" in result.stdout
+    assert "calls=1" in result.stdout
+    assert result.stderr == ""
+
+
+def test_probe_control_exits_on_first_timeout(tmp_path: Path) -> None:
+    """A control dial without a SOCKS grant exits 1 after one try and names the runbook."""
+    result = run_probe_functions(tmp_path, 97, "check_control")
+    assert result.returncode == 1
+    assert "calls=1" in result.stdout
+    assert "status=" not in result.stdout
+    assert "control failed" in result.stderr
+    assert MESH_TIMEOUT_HINT in result.stderr

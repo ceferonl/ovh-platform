@@ -593,8 +593,10 @@ Per omgeving:
   De SHA-256 van `ca.crt` in `srdp/postgres-ca` is gelijk aan die van de output `postgres_ca_certificate`.
   `postgres-port` in `srdp/srdp-chart-values` komt als getal terug, dus een gelijk getal geeft geen nieuwe versie.
   Dev had de vijf paden al, dus `padc-secrets` schreef daar geen OpenTofu-pad.
-  Een create of update via de REST-API met een getal of een lijst is daarom nog niet bewezen.
+  Een update via de REST-API met een getal of een lijst is daarom nog niet bewezen.
   Dat bewijs volgt bij de eerste herbouw (#134 of #230).
+  Een create met een lijst werkt wel *(uitkomst #192)*.
+  `just padc-secrets dev` schreef `mesh/routes` met `routes` als lijst, en de hub las de lijst terug (2026-12-23, dev).
 - Of ESO de key `ca.crt` van `srdp/postgres-ca` als één property leest *(uitkomst #183)*.
   Ja, met `property: ca\.crt` (2026-12-23, dev).
   ESO leest een punt in `property` als een stap in het pad, en meldt met `property: ca.crt` dat de property ontbreekt.
@@ -617,6 +619,8 @@ Per omgeving:
   Open punt voor #236: `ops-lb-ip` is `cidrhost(subnet, -2)` en het subnet heeft geen allocation pool (`deploy/opentofu/ovhcloud/pad-c/modules/network/main.tf`, DHCP staat aan).
   Neutron kan dat adres dus aan een andere poort geven voordat de load balancer bestaat.
   #236 controleert dit, en een smallere allocation pool is de oplossing bij een botsing.
+  Sinds de apply van #192 heeft het subnet van dev de pool uit #275, van `10.10.0.2` tot `10.10.11.254` (2026-12-23, dev).
+  `ops_lb_ip` (`10.10.15.254`) ligt daarbuiten, en ook buiten de integratiepool `10.10.12.2` tot `10.10.15.253`.
   Open punt voor #236: `spec.loadBalancerIP` is verouderd sinds Kubernetes 1.24.
   De Octavia-controller zet de VIP alleen als hij de load balancer maakt, dus een latere wijziging van `ops-lb-ip` verplaatst de VIP niet.
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
@@ -628,14 +632,22 @@ Per omgeving:
   Ja, Headscale 0.29.9 leest het bestand opnieuw via fsnotify, zonder herstart.
   `systemctl reload` (SIGHUP) leest alleen de policy opnieuw en niet de config. De provisioner herstart daarom bij een wijziging van de config en draait anders `reload-or-restart`.
   Dit is offline getest en nog niet live bewezen.
-- Wat van #125 open blijft tot de live run in dev. Er is niets toegepast bij OVHcloud, dus de volgende punten zijn niet live bewezen.
-  - TLS-ALPN-01-uitgifte door Headscale, en de volgorde van het A-record en de eerste handshake.
-  - De opzoeking van image "Debian 12" en flavor `d2-2`, het `private_ip` van de router uit `current_state`, en of nftables op Debian 12 laadt vóór de dienst, en weigert wat niet in de regels staat (#192, #237).
-  - Routegoedkeuring via `autoApprovers` na een policy-reload, of met de hand via `headscale nodes approve-routes`.
-  - Of de extra records buiten `base_domain` oplossen op de clients van operators. De DNS-config gebruikt nu `override_local_dns` met publieke resolvers.
-  - De SOCKS5-semantiek van de userspace-`tailscaled` in `just padc-mesh-probe`, en de oplossing van de API-host via SOCKS.
-  - De in-place update van `ovh_okms_secret` met een nieuwe routersleutel.
-  - Acceptatiecriteria 2 tot en met 4 van #125: router met routes geregistreerd, `kubectl` via de mesh met break-glass uit, en andere poorten dan 443 geweigerd.
+- Wat de live run van #125 in dev liet zien *(uitkomst #192)*.
+  De run was een verse installatie van de Headscale-VM en de mesh-router, op een bestaande state van de hub en van dev (2026-12-23, OpenTofu 1.13.13, Headscale 0.29.9, Tailscale 1.106.6 op de router).
+  - Headscale kreeg bij de eerste start een certificaat van Let's Encrypt via TLS-ALPN-01, en `/health` gaf `pass`. Het A-record en de eerste handshake hadden geen extra wachttijd nodig.
+  - De opzoeking van image "Debian 12" en flavor `d2-2` werkt in `GRA11` en in `RBX-A`. De output `mesh_router_private_ip` gaf het adres van de router uit `current_state` (`10.10.0.75`).
+  - De eerste create van de router in `RBX-A` faalde met `No valid host was found. There are not enough hosts available.` De tweede poging slaagde. Een gebrek aan capaciteit bij OVHcloud kan een herbouw van de router dus tijdelijk tegenhouden.
+  - Na de create meldde de provider `Provider produced inconsistent result after apply` en markeerde de router als tainted, terwijl de VM `READY` was. `tofu untaint` loste dat op.
+  - Elk plan van dev toont daarna een in-place update van de router, omdat de provider `auto_assign_public_ip = false` niet in de state bewaart. Die update is niet toegepast, en wat hij bij OVHcloud doet, is open.
+  - nftables op de Headscale-VM laadt bij de start, en `nftables.service` staat op `enabled`. Via IPv4 gaf alleen poort 443 antwoord, en poort 22 alleen vanaf het operator-adres. Poort 3478, 5355, 8080, 9090 en 50443 gaven geen antwoord. Via IPv6 is de weigering niet van buiten getest, want de testhost heeft geen IPv6.
+  - `autoApprovers` keurde beide routes van de router goed na de policy-reload met `routed = true`. Goedkeuring met de hand was niet nodig.
+  - De userspace-`tailscaled` lost de API-host via SOCKS (`socks5h`) op. curl 8.18 meldt een SOCKS-verbinding als `Opened SOCKS connection` en een weigering als `cannot complete SOCKS5 connection to … (1)` met exit 97. `just padc-mesh-probe` kent beide vormen.
+  - Ongeveer een kwart van de nieuwe verbindingen naar de API via de mesh liep na 5 seconden vast (5 van 20, `socks5: client connection failed: context deadline exceeded`). Het verkeer ging via de DERP-relay op de Headscale-VM. Vanuit een pod in het cluster faalde geen van 30 aanroepen. De oorzaak was de hypervisor van de router-VM bij OVHcloud (#323). Dezelfde router op twee andere hypervisors gaf 0 time-outs in 200 aanroepen. De probe doet sindsdien één poging, en het runbook beschrijft hoe een operator de router naar een andere hypervisor verplaatst.
+  - Acceptatiecriteria 2 tot en met 4 van #125 zijn bewezen. De router staat als `tag:router-dev` in Headscale, `kubectl get nodes -o wide` werkt via de mesh met break-glass uit, en poort 22 en 10250 zijn via de mesh geweigerd.
+  - Met de router gebruikt dev 3 van de 3 instances en 5 van de 6 cores in `RBX-A`. De autoscaler kan dus geen node toevoegen, en een upgrade met een extra node past niet.
+- Wat van #125 nog open is na de live run.
+  - Of de extra records buiten `base_domain` oplossen op de clients van operators. De DNS-config gebruikt nu `override_local_dns` met publieke resolvers. De probe zet `--accept-dns` niet, dus de run testte dat niet.
+  - De in-place update van `ovh_okms_secret` met een nieuwe routersleutel. De run maakte de sleutel alleen voor het eerst aan.
 - Of external-dns met de OVH-provider een OAuth2-client accepteert.
   De handleiding beschrijft alleen een applicatiesleutel met consumer key.
   De provider gebruikt go-ovh 1.10.0, dat `OVH_CLIENT_ID` en `OVH_CLIENT_SECRET` uit de omgeving leest.
@@ -644,6 +656,8 @@ Per omgeving:
   external-dns heeft ook `dnsZone:apiovh:soa/get` nodig en stopt anders met 403.
   Die actie staat sinds 2026-12-23 met de hand op de drie DNS-policies, gelijk aan `pad-c/hub/keys.tf`.
   De eerstvolgende hub-apply zet alleen nog de omschrijving van die policies terug.
+  De hub-applies van #192 lieten de policies met `-exclude=ovh_iam_policy.dns` buiten het plan, want het akkoord gaf onder (b) alleen de get-acties.
+  Dat terugzetten staat dus nog open, en vraagt een hub-account met `iam/policy/edit`.
   lego ondersteunt OAuth2 met `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` en `OVH_ENDPOINT` *(uitkomst #123)*.
 - Of SRDP zonder handwerk uit git komt *(uitkomst #131)*.
   Flux installeert de chart uit de OCI-registry met de vier lagen uit `valuesFiles`, en alle ExternalSecrets lezen hun pad met `extract` (2026-12-23, dev).
