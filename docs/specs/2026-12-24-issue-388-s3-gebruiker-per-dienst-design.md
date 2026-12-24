@@ -100,8 +100,11 @@ De spike testte deze exacte waarde niet, dus de sleutelcontrole meet haar.
 
 ### Secrets
 
-- De module `secrets` maakt zes paden `srdp/srdp-ducklake-s3-<dienst>` met `key-id` en `secret`.
-  De paden voor writer en reader blijven bestaan tot het opruimen van dev.
+- Elke root krijgt een eigen gevoelige output met zes paden `srdp/srdp-ducklake-s3-<dienst>`, elk met `key-id` en `secret`.
+  Die output hangt alleen van de nieuwe opslagmodule af, en de paden staan niet in `okms_secrets`.
+  `padc-secrets` leest beide outputs en voegt ze samen (nu alleen `okms_secrets`, `Justfile:1489`).
+  Een apply met `-target` werkt `okms_secrets` namelijk niet bij, omdat die output ook van Postgres, het netwerk en de load balancer afhangt (`deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf:124-149`). *(r2-f1)*
+  De paden voor writer en reader blijven in de module `secrets` tot het opruimen van dev.
 - De sleutel van de eigenaar gaat niet naar Secret Manager.
   Hij staat alleen in de OpenTofu-state en in de outputs van de root.
 - `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml` krijgt zes ExternalSecrets, en verliest die voor writer en reader pas bij het opruimen.
@@ -153,10 +156,12 @@ Die regel blijft gelden voor `padc-apply` en Atlantis.
    Een herhaalde run maakt het werk zo af. *(r1-f3)*
 4. Het past het opgeslagen plan toe.
    OpenTofu verwijdert de oude gebruiker eerst.
-5. Het controleert dat de output een andere sleutel geeft dan het bewaarde bestand.
+5. Het controleert dat de output met de zes paden een andere sleutel geeft dan het bewaarde bestand.
+   Dit is dezelfde output die `padc-secrets` leest.
 6. Het draait `just padc-secrets <env>`, ververst de ExternalSecret en herstart de pods van de dienst.
 
-In een lokale proef met OpenTofu werkte een apply met `-target` ook de samengestelde output bij waaruit `padc-secrets` leest (`Justfile:1489`).
+In een lokale proef met OpenTofu 1.13.13 en `terraform_data` werkte een apply met `-target` de output bij die alleen van de opslagmodule afhangt.
+Een output die ook van een andere module afhangt, hield de oude waarde. *(r2-f1)*
 De controle staat in een eigen module, want Atlantis gebruikt `plan_guard.py` ook en mag deze uitzondering niet krijgen.
 De dienst werkt niet tussen stap 4 en het einde van stap 6.
 
@@ -226,6 +231,7 @@ Tot stap 11 klaar is, blijft #388 open, en elke PR zegt wat niet getest is.
 - De twee recepten krijgen offline tests met een nagemaakte S3-client en nagemaakte plannen.
   Eén plan raakt ook de bucket, en de controle weigert het.
   Eén plan komt na een halve apply, en de controle accepteert het.
+- Een test toont dat de output met de zes paden alleen naar de opslagmodule verwijst, en dat `padc-secrets` beide outputs leest.
 
 ## Documentatie
 
