@@ -747,6 +747,47 @@ spike-polaris-down:
 	{{_spike_cube_docker}}; f={{quote(spike_polaris_secrets)}}; if [ -f "$f" ]; then cd spikes/polaris && docker compose --env-file "$f" --profile local --profile bootstrap --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_polaris_secrets)}}
 
+# ─── Spike Lakekeeper login and privileges (#389, separate Compose project) ──
+
+# Secret file of the spike, for the containers of the spike only.
+spike_lakekeeper_authz_secrets := home_directory() / ".config" / "platform" / "lakekeeper-authz-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-lakekeeper-authz-secret:
+	f={{quote(spike_lakekeeper_authz_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'LAKEKEEPER_AUTHZ_SPIKE_PG_PASSWORD=%s\nLAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PG_PASSWORD=%s\nLAKEKEEPER_AUTHZ_SPIKE_ZITADEL_DB_PASSWORD=%s\nLAKEKEEPER_AUTHZ_SPIKE_ZITADEL_MASTERKEY=%s\nLAKEKEEPER_AUTHZ_SPIKE_ZITADEL_ADMIN_PASSWORD=Aa1!%s\nLAKEKEEPER_AUTHZ_SPIKE_ENCRYPTION_KEY=%s\nLAKEKEEPER_AUTHZ_SPIKE_OPENFGA_KEY=%s\nLAKEKEEPER_AUTHZ_SPIKE_S3_ACCESS_KEY_ID=spike\nLAKEKEEPER_AUTHZ_SPIKE_S3_SECRET_ACCESS_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -base64 32)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Lakekeeper login and privileges spike, with a restart of Lakekeeper and OpenFGA. Logs a RESULT line per outcome.
+spike-lakekeeper-authz-run: _spike-lakekeeper-authz-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	cd spikes/lakekeeper-authz
+	compose=(docker compose --env-file {{quote(spike_lakekeeper_authz_secrets)}})
+	stats() { docker stats --no-stream $(printf 'srdp-lakekeeper-authz-spike-%s-1 ' lakekeeper openfga db zitadel); }
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" up -d --wait zitadel openfga silo
+	# Lakekeeper checks the audience of a token against the id of the Zitadel project.
+	project=$("${compose[@]}" --profile run run --rm -T runner project | tail -n 1)
+	export LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PROJECT_ID="$project"
+	"${compose[@]}" up -d --wait lakekeeper
+	"${compose[@]}" --profile run run --rm -T runner run
+	stats
+	# docker compose restart has no --wait. Lakekeeper stops when OpenFGA is not ready at its start.
+	"${compose[@]}" restart openfga
+	"${compose[@]}" up -d --wait openfga
+	"${compose[@]}" restart lakekeeper
+	"${compose[@]}" up -d --wait lakekeeper
+	"${compose[@]}" --profile run run --rm -T runner restart
+	stats
+	# The audit log tells a refusal (cannot_see_resource, action_forbidden) from a missing table.
+	"${compose[@]}" logs --no-log-prefix lakekeeper | grep '"decision":"denied"' || true
+
+# Stop the Lakekeeper login and privileges spike stack, then remove its volumes and its secret file.
+spike-lakekeeper-authz-down:
+	{{_spike_cube_docker}}; f={{quote(spike_lakekeeper_authz_secrets)}}; if [ -f "$f" ]; then cd spikes/lakekeeper-authz && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_lakekeeper_authz_secrets)}}
+
 # ─── Spike data catalog: OpenMetadata and DataHub (#168, separate Compose project) ─
 
 # Secret file of the spike: each user on the line before its password.
