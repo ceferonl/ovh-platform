@@ -101,8 +101,8 @@ The chart sets `kafka-connect`, `uc3` and `camel-soap` to 0 replicas.
 The HelmRelease `integration` reads the replica counts from the ConfigMap `integration-kafka-replicas` through `valuesFrom` with `optional: true`.
 This ConfigMap is not in git, so git does not show whether Kafka is on.
 
-- `just padd-kafka-up dev --yes` creates Kafka and makes the ConfigMap with 1 replica for each of the three workloads.
-- `just padd-kafka-down dev` deletes the ConfigMap and destroys Kafka.
+- `just padd-kafka-up dev --yes` creates Kafka, makes the ConfigMap with 1 replica for each of the three workloads and restarts them.
+- `just padd-kafka-down dev` deletes the ConfigMap, waits until no pod of `kafka-connect` is left and destroys Kafka.
 
 Never set a replica count of these workloads in `spec.values`, because inline values win over `valuesFrom`.
 The four `kafka-*` ExternalSecrets are not ready while Kafka is off, because their paths in Secret Manager do not exist then.

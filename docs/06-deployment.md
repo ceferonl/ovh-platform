@@ -569,8 +569,7 @@ The copy of the bucket holds the objects but no DuckLake catalog.
 A destroy that stops after the recipe empties the bucket and before the apply finishes leaves a catalog that points to objects that are gone.
 Restore the objects from the copy, as the recovery sections of this page describe.
 
-If the guard stops the plan on a delete of `ovh_okms_secret`, the apply account cannot delete in Secret Manager.
-Run `tofu state rm <address>` for each secret on your own machine.
+If the guard stops the plan on a delete of `ovh_okms_secret`, run `tofu state rm <address>` for each secret on your own machine.
 Then comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` on the pull request again.
 Use `atlantis-prod` for prod.
 
@@ -583,7 +582,9 @@ If the destroy stops halfway, the cluster can be gone while the state still list
 Then every plan fails on `data.kubernetes_nodes.all`.
 Finish the destroy with `-target=module.network`.
 
-The apply account has no delete action on Secret Manager.
+The apply account of stage and prod has no delete action on Secret Manager.
+The apply account of dev has that action, because `padd-kafka-down` deletes the Kafka paths.
+The guard stops a plan of this root that deletes `ovh_okms_secret`, also on dev.
 For that reason each path stays in place after the destroy, and the destroy does not remove any value.
 Run `just padc-secret-paths <env>` to list each known path with its current version, without data.
 Run it before and after the destroy and compare the versions.
@@ -815,9 +816,11 @@ Dagster then reads the HR source without Kafka.
 
 The NetworkPolicy `allow-kafka` reads its port from the key `kafka-port` of `integration/network`.
 Run `just padd-apply dev` right after a merge that changes `config` or `network` of the leaf `integration-dev`.
-Until that run, the ExternalSecret `integration-network` misses a new key and the Kustomization `config` is not ready.
+A change can add a key to `integration/network`, as the change that added `kafka-port` did.
+Until that run, the ExternalSecret `integration-network` then misses the new key and the Kustomization `config` is not ready.
 The Kustomizations `network` and `apps` then wait for `config`.
 The existing NetworkPolicies stay in place.
+A change that adds no key does not stop these Kustomizations.
 
 #### Prepare dev
 
@@ -847,15 +850,28 @@ Install it as [the Flux documentation](https://fluxcd.io/flux/installation/#inst
 Without `--yes` the recipe prints the price and stops.
 The recipe does these steps.
 
-1. It applies the Kafka root.
-2. It compares the port of Kafka with the port in the NetworkPolicy, and stops when they differ.
-3. It syncs the Kafka Secrets in both clusters.
-4. It sets Kafka Connect, UC3 and Camel to 1 replica and waits until the Debezium connector runs.
-5. It runs the seed command `cdc-reset`, because each new Kafka starts at offset 0.
-6. It restarts `hr`, which reads the Kafka Secrets only at its start.
+1. It checks its tools and reads the Kafka ExternalSecrets of both clusters.
+   When this check fails, nothing was changed.
+2. It applies the Kafka root.
+3. It compares the port of Kafka with the port in the NetworkPolicy, and stops when they differ.
+4. It syncs the Kafka Secrets in both clusters.
+5. It sets Kafka Connect, UC3 and Camel to 1 replica.
+6. It restarts these three Deployments, because a running client keeps its old certificate.
+7. It waits until the Debezium connector and the three Deployments run.
+8. It runs the seed command `cdc-reset`, because each new Kafka starts at offset 0.
+9. It restarts `hr`, which reads the Kafka Secrets only at its start.
 
-If the recipe stops, Kafka can be on and cost money.
+If the recipe stops after step 1, Kafka can be on and cost money.
 Repair the error and run the recipe again, or run `just padd-kafka-down dev`.
+
+Before you run the recipe again, make sure that no run of `hr_chain_job` is active.
+After an earlier run of the recipe, `hr` can read the source through CDC.
+The seed command `cdc-reset` clears the stored offsets, and an active run in CDC mode writes its old offsets back.
+
+1. Stop the schedule `hr_chain_schedule` in Dagster.
+2. Wait until `hr_chain_job` has no active run.
+3. Run `just padd-kafka-up dev --yes`.
+4. Start the schedule again.
 
 #### Check the chain
 
@@ -870,6 +886,8 @@ Run these checks while Kafka is on.
 | `just padd-uc3-replay dev` | The Job that delivers failed UC3 events again ends without an error | That there was a failed event to deliver |
 
 `padd-netcheck` skips the Kafka checks when the Secret `kafka-verify` does not exist.
+`padd-soap-send` sends nothing when `camel-soap` is not ready.
+`padd-uc3-check` does not change the source when `kafka-connect` or `uc3` is not ready.
 `padd-uc3-check` waits at most 20 minutes, because the chain runs every ten minutes.
 
 #### Turn off Kafka
@@ -879,10 +897,18 @@ The recipe needs these things before it can drop the slot and destroy Kafka.
 - It needs the `flux` CLI, as [Turn on Kafka](#turn-on-kafka) describes.
 - It needs the kubeconfigs of both clusters.
   Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev` to write them.
-- It needs a successful reconcile of the HelmRelease `integration`.
-  Flux does not reconcile `integration` while the HelmRelease `gravitee` is not ready, because `integration` depends on it.
+- It needs an integration cluster without a pod of `kafka-connect`.
+  The recipe asks Flux to reconcile the HelmRelease `integration`, which sets that Deployment to 0 replicas.
 
 Run `just padd-kafka-down dev`.
+
+The reconcile can take 21 minutes.
+When it fails, the recipe prints a warning and goes on.
+The recipe then waits at most 5 minutes until no pod of `kafka-connect` is left.
+Helm sets the replicas before it runs its hook, so a failed upgrade can still remove the pod.
+Flux does not reconcile `integration` while the HelmRelease `gravitee` is not ready, because `integration` depends on it.
+The pod then stays, and the recipe stops before it drops the slot.
+
 If the recipe stops, Kafka can still be on and cost money.
 Repair the error and run the recipe again.
 If it keeps stopping, [remove Kafka by hand](#remove-kafka-by-hand).
@@ -901,7 +927,8 @@ Use these steps in two cases.
 
 - The integration cluster is gone and the Kafka state still has resources.
   `padd-kafka-down` then stops, because it works in that cluster.
-- The integration cluster exists and `padd-kafka-down` keeps stopping, for example because `gravitee` is not ready.
+- The integration cluster exists and `padd-kafka-down` keeps stopping, for example because a pod of `kafka-connect` stays.
+  A failed reconcile alone does not stop the recipe.
 
 In both cases `padd-down dev` stops too while the Kafka state has resources.
 These steps are not tested on dev.
@@ -926,12 +953,25 @@ These steps are not tested on dev.
      get pods -l app=kafka-connect -o name
    ```
 
-3. Run this SQL as the role `hr_cdc` in the database `hr`, from a pod on the data cluster.
-   The password is the key `password` of `srdp/srdp-hr-cdc` in Secret Manager.
+3. Drop the replication slot as the role `hr_cdc`, from the pod of `hr` on the data cluster.
+   Run the command from the root of the repository.
+   The password goes through a pipe, so it is not in an argument or in the shell history.
 
-   ```sql
-   SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc';
+   ```bash
+   just _padc-tofu dev PLAN output -json okms_secrets \
+     | jq -ej '."srdp/srdp-hr-cdc".password' \
+     | kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+       exec -i deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c '
+   import os, sys, psycopg2
+   with psycopg2.connect(os.environ["HR_SOURCE_DSN"], user="hr_cdc", password=sys.stdin.read()) as conn:
+       cursor = conn.cursor()
+       cursor.execute("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $$hr_cdc$$")
+       print("slots dropped:", len(cursor.fetchall()))
+   '
    ```
+
+   The command prints `slots dropped: 1`, or `slots dropped: 0` when the slot was gone already.
+   Do not go on after an error, because Postgres then keeps its WAL until the disk is full.
 
 4. Run `just _padd-kafka-tofu dev APPLY destroy -input=false -auto-approve`.
    Add `-refresh=false` when it stops with `Unsupported attribute`, because the state of `pad-d/envs/dev` then has no outputs.
@@ -975,7 +1015,27 @@ Restart `hr` by hand when the Kafka Secrets appear in another way, for example a
 `padd-secrets` never replaces the keystores, so a new password does not fit the old keystores.
 
 1. Change the password in `srdp/srdp-soap`.
-2. Delete the secret `integration/srdp-soap-keys` in the integration domain.
+2. Delete the secret `integration/srdp-soap-keys` in the integration domain, with all its versions.
+   Run this command from the root of the repository.
+   It uses the apply account of dev and is not tested on dev.
+
+   ```bash
+   (
+     set -a; . ~/.config/platform/ovhcloud-dev.secrets; set +a
+     PYTHONPATH=src uv run --no-project python -c '
+   import os, urllib.request
+   from srdp.setup.okms_secrets import fetch_token
+   token = fetch_token(os.environ["OVH_APPLY_CLIENT_ID"], os.environ["OVH_APPLY_CLIENT_SECRET"])
+   domain = "https://eu.api.ovh.com/v2/okms/resource/" + os.environ["INTEGRATION_OKMS_ID"]
+   headers = {"Authorization": "Bearer " + token}
+   request = urllib.request.Request(domain + "/secret/integration%2Fsrdp-soap-keys", method="DELETE", headers=headers)
+   print("HTTP", urllib.request.urlopen(request).status)
+   '
+   )
+   ```
+
+   The command prints a status that starts with 2, such as `HTTP 204`.
+   You can also delete the secret in the OVHcloud Control Panel, in the secret list of the integration domain.
 3. Run `just padd-secrets dev`.
 4. Wait until External Secrets has synced `integration-soap`, which takes at most one hour.
 5. If Kafka is on, restart the Deployment `camel-soap`.
@@ -1455,7 +1515,8 @@ The `tag` and `verify` jobs fail when the digest artifact of an image in `PROJEC
 
 A chart push can succeed while the signing fails.
 That chart version then stays unsigned, and a re-run refuses it because the version exists.
-Push a new version tag to fix this.
+The push of the second chart can also fail after the push of the first chart, and a re-run then refuses the first chart.
+In both cases, push a tag with a new version number, because a published version never moves.
 
 ### Choosing the project images
 
