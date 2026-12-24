@@ -23,7 +23,7 @@ from etl.openmetadata import (
 )
 from seed.settings import SourceSettings
 from seed.source import TABLES
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.io.lake import TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ COLUMNS_QUERY = (
     "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns"
     " WHERE {where} ORDER BY table_schema, table_name, ordinal_position"
 )
-DUCKLAKE_WHERE = "table_catalog = 'ducklake'"
+DUCKLAKE_WHERE = "table_catalog = 'ducklake' AND table_schema <> ?"
 SOURCE_WHERE = "table_schema = 'public' AND table_name = ANY(%s)"
 
 COLUMN_TYPES = {
@@ -228,8 +228,8 @@ def ducklake_columns() -> list[SourceColumn]:
     Returns:
         One entry per column, from ``information_schema.columns`` of the DuckLake catalog.
     """
-    with setup_ducklake(DuckLakeSettings()) as conn:
-        rows = conn.execute(COLUMNS_QUERY.format(where=DUCKLAKE_WHERE)).fetchall()
+    with get_lake_catalog(LakeSettings()).connect() as conn:
+        rows = conn.execute(COLUMNS_QUERY.format(where=DUCKLAKE_WHERE), [TECHNICAL_SCHEMA]).fetchall()
     return [SourceColumn(schema_name=r[0], table_name=r[1], column_name=r[2], data_type=r[3]) for r in rows]
 
 

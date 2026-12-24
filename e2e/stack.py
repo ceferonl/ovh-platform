@@ -32,10 +32,10 @@ import json, os, sys
 out = os.fdopen(os.dup(1), "wb")
 os.dup2(2, 1)
 import pyarrow as pa
-from srdp.io.ducklake import setup_ducklake
+from srdp.io.lake import LakeSettings, get_lake_catalog
 try:
     request = json.load(sys.stdin)
-    conn = setup_ducklake()
+    conn = get_lake_catalog(LakeSettings()).connect()
     table = conn.execute(request["sql"], request["params"]).to_arrow_table()
     with pa.ipc.new_stream(out, table.schema) as writer:
         writer.write_table(table)

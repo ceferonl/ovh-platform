@@ -12,7 +12,7 @@ from psycopg2.extensions import connection
 from seed import lakehouse, source
 from seed.generate import generate
 from seed.settings import SourceSettings
-from srdp.io.ducklake import DuckLakeSettings
+from srdp.io.lake import LakeSettings, get_lake_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +43,9 @@ def main(argv: list[str] | None = None) -> int:
     command = parser.parse_args(argv).command
     settings = SourceSettings()
     if command == "reset":
-        ducklake_settings = DuckLakeSettings()
+        catalog = get_lake_catalog(LakeSettings())
         lakehouse.drop_pipeline_state()
-        lakehouse.drop_schemas(ducklake_settings)
+        lakehouse.drop_schemas(catalog)
     with closing(psycopg2.connect(settings.dsn.get_secret_value())) as conn:
         try:
             _run(command, conn)

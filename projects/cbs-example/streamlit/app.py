@@ -8,7 +8,7 @@ import duckdb
 import polars as pl
 import streamlit as st
 
-from srdp.io.ducklake import setup_ducklake
+from srdp.io.lake import LakeSettings, get_lake_catalog
 
 st.set_page_config(page_title="SRDP Population Dashboard", page_icon=":material/bar_chart:", layout="wide")
 
@@ -16,7 +16,7 @@ st.set_page_config(page_title="SRDP Population Dashboard", page_icon=":material/
 @st.cache_resource
 def get_connection() -> duckdb.DuckDBPyConnection:
     """Return the cached DuckLake connection, created once per Streamlit session."""
-    return setup_ducklake()
+    return get_lake_catalog(LakeSettings()).connect()
 
 
 @st.cache_data(ttl="5m")

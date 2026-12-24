@@ -27,7 +27,7 @@ import json, os, pathlib
 out = os.fdopen(os.dup(1), "wb")
 os.dup2(2, 1)
 import duckdb
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake, storage_backend_from_env
+from srdp.io.ducklake import DuckLakeCatalog, DuckLakeSettings, storage_backend_from_env
 
 CATALOG_REFUSALS = ("permission denied",)
 STORAGE_REFUSALS = ("Permission denied", "Read-only file system", "HTTP 403")
@@ -46,7 +46,8 @@ def probe(action, refusals):
 
 
 def write_catalog():
-    conn = setup_ducklake(DuckLakeSettings(read_only=False))
+    settings = DuckLakeSettings(read_only=False)
+    conn = DuckLakeCatalog(settings, storage_backend_from_env(settings)).connect()
     conn.execute("CREATE SCHEMA {CATALOG_PROBE_SCHEMA}")
     conn.execute("DROP SCHEMA {CATALOG_PROBE_SCHEMA}")
 

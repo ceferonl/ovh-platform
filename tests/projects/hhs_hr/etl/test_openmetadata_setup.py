@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
+from types import SimpleNamespace
+
+import duckdb
 import pytest
 
 from etl import openmetadata_setup
@@ -135,3 +138,18 @@ def test_other_error_is_not_retried(monkeypatch):
     with pytest.raises(OpenMetadataError):
         ensure_admin_password("http://om.invalid", NEW)
     assert seen == [NEW]
+
+
+def test_openmetadata_where_skips_lake(monkeypatch):
+    """The DuckLake columns for OpenMetadata hold no table of the technical schema ``_lake``."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS ducklake")
+    for schema in ("gold", "_lake"):
+        conn.execute(f"CREATE SCHEMA ducklake.{schema}")
+        conn.execute(f"CREATE TABLE ducklake.{schema}.t (a INT)")
+    catalog = SimpleNamespace(connect=lambda: conn)
+    monkeypatch.setattr(openmetadata_setup, "get_lake_catalog", lambda _settings: catalog)
+
+    columns = openmetadata_setup.ducklake_columns()
+
+    assert [(column.schema_name, column.table_name) for column in columns] == [("gold", "t")]
