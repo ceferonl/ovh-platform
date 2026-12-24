@@ -146,10 +146,13 @@ The firewall of the VM opens port 4141 on `tailscale0` only.
 2. Run `tailscale set --accept-dns`.
    The name `atlantis-<server>.nodes.mesh.internal` then resolves.
 3. Open `http://atlantis-<server>.nodes.mesh.internal:4141`.
-4. To test the access, add `probe` to `TF_VAR_operators`.
-5. Run `just padc-atlantis-probe <server>`.
-6. Remove `probe` from `TF_VAR_operators`.
-7. Run `just padc-hub-plan`, check the plan, and run `just padc-hub-apply`.
+4. To test the access, add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+5. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+   The plan replaces only `terraform_data.headscale_files`, which holds the policy.
+6. Run `just padc-hub-apply`.
+7. Run `just padc-atlantis-probe <server>`.
+8. Remove `probe` from `TF_VAR_operators`.
+9. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, check the plan, and run `just padc-hub-apply`.
 
 The probe runs six checks.
 
