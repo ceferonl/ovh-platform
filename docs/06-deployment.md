@@ -429,6 +429,24 @@ After step 8, the cluster, the gateway, the public load balancer with its Floati
 Run `just padc-up <env>` to install SRDP again.
 The recipe keeps each value in Secret Manager.
 
+Until #237, destroy the rest by hand with the apply account.
+
+1. Run `just _padc-tofu <env> APPLY plan -destroy -out=<file>`.
+2. Check that the plan holds no `ovh_okms_secret`.
+3. Check that the Postgres of the environment has `deletion_protection = false`. Dev, stage and prod set it.
+4. Apply the plan with `just _padc-tofu <env> APPLY apply <file>`.
+
+The apply account has no delete action on Secret Manager.
+For that reason each path stays in place after the destroy, and the destroy does not remove any value.
+Run `just padc-secret-paths <env>` to list each known path with its current version, without data.
+Run it before and after the destroy and compare the versions.
+
+A lake bucket with objects makes the destroy fail halfway.
+Empty `module.storage.ovh_cloud_storage_object_bucket.ducklake` first.
+
+Run `just padc-up <env>` to rebuild the environment.
+The recipe runs `just padc-secrets <env>` after the apply, so the paths that OpenTofu manages get a new version.
+
 If path D runs in the environment, step 1 stops the recipe before any change.
 Run `just padd-down <env>` first, as [the pad D section](#pad-d-integration-cluster-per-environment) describes.
 The recipe also stops when it cannot read the state of path D.
