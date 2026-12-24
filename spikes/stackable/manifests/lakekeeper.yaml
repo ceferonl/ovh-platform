@@ -1,0 +1,132 @@
+# Spike #176: Lakekeeper with its own Postgres, as in spikes/trino-cube/compose.yml.
+# The Secret spike-lakekeeper holds STACKABLE_SPIKE_LAKEKEEPER_PG_PASSWORD and STACKABLE_SPIKE_LAKEKEEPER_ENCRYPTION_KEY.
+# No authentication and no authorization: the catalog is reachable only inside the spike cluster and by port-forward.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lakekeeper-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: lakekeeper-db}
+  template:
+    metadata:
+      labels: {app: lakekeeper-db}
+    spec:
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: postgres
+          image: localhost/stackable-spike/postgres:18-alpine
+          imagePullPolicy: IfNotPresent
+          args: ["postgres"]
+          env:
+            - {name: POSTGRES_USER, value: lakekeeper}
+            - {name: POSTGRES_DB, value: lakekeeper}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: spike-lakekeeper, key: STACKABLE_SPIKE_LAKEKEEPER_PG_PASSWORD}
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U lakekeeper -d lakekeeper -h 127.0.0.1"]
+            periodSeconds: 2
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql}
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lakekeeper-db
+spec:
+  selector: {app: lakekeeper-db}
+  ports:
+    - port: 5432
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: lakekeeper-migrate
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: migrate
+          image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+          imagePullPolicy: IfNotPresent
+          args: ["migrate"]
+          env:
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: spike-lakekeeper, key: STACKABLE_SPIKE_LAKEKEEPER_PG_PASSWORD}
+            - name: LAKEKEEPER__PG_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef: {name: spike-lakekeeper, key: STACKABLE_SPIKE_LAKEKEEPER_ENCRYPTION_KEY}
+            - {name: LAKEKEEPER__PG_DATABASE_URL_READ, value: "postgresql://lakekeeper:$(PG_PASSWORD)@lakekeeper-db:5432/lakekeeper"}
+            - {name: LAKEKEEPER__PG_DATABASE_URL_WRITE, value: "postgresql://lakekeeper:$(PG_PASSWORD)@lakekeeper-db:5432/lakekeeper"}
+            - {name: RUST_LOG, value: info}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lakekeeper
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: lakekeeper}
+  template:
+    metadata:
+      labels: {app: lakekeeper}
+    spec:
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: lakekeeper
+          image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+          imagePullPolicy: IfNotPresent
+          args: ["serve"]
+          env:
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: spike-lakekeeper, key: STACKABLE_SPIKE_LAKEKEEPER_PG_PASSWORD}
+            - name: LAKEKEEPER__PG_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef: {name: spike-lakekeeper, key: STACKABLE_SPIKE_LAKEKEEPER_ENCRYPTION_KEY}
+            - {name: LAKEKEEPER__PG_DATABASE_URL_READ, value: "postgresql://lakekeeper:$(PG_PASSWORD)@lakekeeper-db:5432/lakekeeper"}
+            - {name: LAKEKEEPER__PG_DATABASE_URL_WRITE, value: "postgresql://lakekeeper:$(PG_PASSWORD)@lakekeeper-db:5432/lakekeeper"}
+            - {name: RUST_LOG, value: info}
+          ports:
+            - containerPort: 8181
+          readinessProbe:
+            exec:
+              command: ["/home/nonroot/lakekeeper", "healthcheck"]
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lakekeeper
+spec:
+  selector: {app: lakekeeper}
+  ports:
+    - port: 8181

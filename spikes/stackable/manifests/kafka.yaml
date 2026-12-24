@@ -1,0 +1,20 @@
+# Spike #176: three KRaft brokers and three KRaft controllers. Server TLS is off, so the brokers listen on 9092.
+apiVersion: kafka.stackable.tech/v1alpha1
+kind: KafkaCluster
+metadata:
+  name: spike-kafka
+spec:
+  image:
+    productVersion: "4.3.1"
+  clusterConfig:
+    metadataManager: KRaft
+    tls:
+      serverSecretClass: null
+  brokers:
+    roleGroups:
+      default:
+        replicas: 3
+  controllers:
+    roleGroups:
+      default:
+        replicas: 3
