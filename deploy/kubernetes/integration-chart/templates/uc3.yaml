@@ -1,0 +1,19 @@
+{{- if .Values.uc3.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: uc3
+  labels:
+    app: uc3
+spec:
+  replicas: {{ .Values.uc3.replicas }}
+  selector:
+    matchLabels:
+      app: uc3
+  template:
+    metadata:
+      labels:
+        app: uc3
+    spec:
+      {{- include "integration.uc3Pod" (dict "root" . "name" "uc3" "routes" (list "common" "deliver" "gold-event") "env" (dict)) | nindent 6 }}
+{{- end }}
