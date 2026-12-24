@@ -55,10 +55,6 @@ def _graph(*specs: dg.AssetsDefinition | dg.AssetSpec):
     return dg.Definitions(assets=list(specs), resources={ODS_IO_MANAGER_KEY: OdsIOManager()}).resolve_asset_graph()
 
 
-def _graph(*specs: dg.AssetsDefinition | dg.AssetSpec):
-    return dg.Definitions(assets=list(specs), resources={ODS_IO_MANAGER_KEY: OdsIOManager()}).resolve_asset_graph()
-
-
 def test_ods_asset_is_no_expected_table():
     """An ODS asset has no DuckLake table, so it is no expected table."""
 
