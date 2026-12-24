@@ -2347,3 +2347,144 @@ def test_ovhcloud_hhs_hr_item_follows_values_hhs() -> None:
 def test_ovhcloud_hhs_keeps_cbs_example_first() -> None:
     """The Justfile registry_args sets deployments[0], so cbs-example must stay first."""
     assert _user_deployments("values-ovhcloud-hhs.yaml")[0]["name"] == "cbs-example"
+
+
+# Azure test run (#345): the path C layers plus values-azure-hhs.yaml, rendered as `just azure-up` does.
+AZURE_FILES = (*PADC_FILES, "values-azure-hhs.yaml")
+AZURE_DOMAIN = "lake.example.test"
+AZURE_PIP_NAME = "pip-example"
+AZURE_PIP_GROUP = "rg-example"
+AZURE_PIP_ANNOTATIONS = {
+    "service.beta.kubernetes.io/azure-pip-name": AZURE_PIP_NAME,
+    "service.beta.kubernetes.io/azure-load-balancer-resource-group": AZURE_PIP_GROUP,
+}
+AZURE_EXTERNALSECRETS = REPO_ROOT / "deploy" / "kubernetes" / "azure" / "externalsecrets.yaml"
+AZURE_WRITER_SECRETS = {"srdp-ducklake-s3-writer", "srdp-ducklake-pg-writer", "srdp-postgres"}
+AZURE_WRITERS = {"srdp-setup", CODE_LOCATION, HHS_HR}
+
+
+def just_recipe_args(recipe: str, *args: str) -> tuple[str, ...]:
+    """Run a Justfile recipe that prints helm args, and return them as argv."""
+    just = shutil.which("just")
+    if just is None:
+        pytest.skip("needs just")
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(  # noqa: S603
+        [just, recipe, *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    )
+    return tuple(shlex.split(result.stdout))
+
+
+def azure_helm_args() -> tuple[str, ...]:
+    """Return the helm args that `just azure-up` passes besides the values files."""
+    annotations = tuple(
+        arg
+        for key, value in AZURE_PIP_ANNOTATIONS.items()
+        for arg in ("--set-string", "traefik.service.annotations." + key.replace(".", "\\.") + f"={value}")
+    )
+    return (
+        *just_recipe_args("_azure-postgres-args", "pg.example.internal", "5432"),
+        *just_recipe_args("_azure-domain-args", AZURE_DOMAIN),
+        *annotations,
+    )
+
+
+@pytest.fixture(scope="module")
+def azure() -> list[Manifest]:
+    """Render the five Azure layers with the postgres, domain and public IP args."""
+    return render(*AZURE_FILES, extra_args=azure_helm_args())
+
+
+def _secret_reads(node: object) -> set[tuple[str, bool]]:
+    """Return (Secret name, optional) for every Secret a manifest reads, also in the run pod context of Dagster."""
+    if isinstance(node, list):
+        return set().union(*(_secret_reads(item) for item in node))
+    if not isinstance(node, dict):
+        return set()
+    reads = {
+        (node[key]["name"], node[key].get("optional", False)) for key in ("secretKeyRef", "secretRef") if key in node
+    }
+    if isinstance(node.get("secret"), dict):
+        volume = node["secret"]
+        reads.add((volume.get("secretName") or volume["name"], volume.get("optional", False)))
+    if node.get("name") == "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT" and "value" in node:
+        reads |= _secret_reads(yaml.safe_load(node["value"]))
+    return reads.union(*(_secret_reads(value) for value in node.values()))
+
+
+def chart_made_secrets(manifests: list[Manifest]) -> set[str]:
+    """Return the Secrets the chart renders or that one of its Jobs creates with kubectl."""
+    rendered = {m["metadata"]["name"] for m in manifests if m["kind"] == "Secret"}
+    jobs = yaml.safe_dump_all([m for m in manifests if m["kind"] == "Job"])
+    return rendered | set(re.findall(r"kubectl .*create secret generic ([a-z0-9-]+)", jobs))
+
+
+def azure_delivered_secrets() -> set[str]:
+    """Return the target Secret names of the Azure ExternalSecrets."""
+    docs = yaml.safe_load_all(AZURE_EXTERNALSECRETS.read_text())
+    return {d["spec"]["target"]["name"] for d in docs if d and d["kind"] == "ExternalSecret"}
+
+
+def test_azure_layers_read_only_delivered_secrets(azure: list[Manifest]) -> None:
+    """Every Secret a pod needs comes from ESO, from azure-up (srdp-oauth2-proxy) or from the chart itself."""
+    required = {name for name, optional in _secret_reads(azure) if not optional}
+    assert required
+    missing = required - azure_delivered_secrets() - {"srdp-oauth2-proxy"} - chart_made_secrets(azure)
+    assert not missing, missing
+
+
+def test_azure_layers_store_ducklake_in_garage(azure: list[Manifest]) -> None:
+    """DuckLake stores its data on S3 at the bundled Garage, under the prefix azure."""
+    storage = find(azure, "ConfigMap", "srdp-ducklake-storage")["data"]
+    assert storage["DUCKLAKE_STORAGE_BACKEND"] == "s3"
+    assert storage["DUCKLAKE_S3_ENDPOINT"] == "garage:3900"
+    assert storage["DUCKLAKE_S3_PREFIX"] == "azure"
+    garage = find(azure, "Deployment", "garage")["spec"]["template"]["spec"]
+    assert claims(garage["volumes"]) == {"garage-data"}
+    assert find(azure, "PersistentVolumeClaim", "garage-data")
+
+
+def test_azure_render_has_no_placeholder_domain(azure: list[Manifest]) -> None:
+    """With the domain args, no placeholder host of the prod example is left."""
+    text = yaml.safe_dump_all(azure)
+    assert "LOAD_BALANCER_IP" not in text
+    assert "nip.io" not in text
+    assert f"auth.{AZURE_DOMAIN}" in text
+
+
+@pytest.mark.parametrize(
+    ("recipe", "args"),
+    [
+        ("_azure-domain-args", ("x'; touch pwned; '",)),
+        ("_azure-postgres-args", ("x'; touch pwned; '", "5432")),
+        ("_azure-postgres-args", ("pg.example.internal", "5432; id")),
+    ],
+)
+def test_azure_args_reject_a_bad_value(recipe: str, args: tuple[str, ...]) -> None:
+    """The recipe prints nothing for a value that is not a plain hostname or port, so eval stays safe."""
+    just = shutil.which("just")
+    if just is None:
+        pytest.skip("needs just")
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(  # noqa: S603
+        [just, recipe, *args], cwd=REPO_ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode != 0
+    assert not result.stdout
+
+
+def test_azure_traefik_service_has_pip_annotations(azure: list[Manifest]) -> None:
+    """The Traefik Service names the public IP and its resource group as flat annotation keys."""
+    annotations = find(azure, "Service", "srdp-traefik")["metadata"]["annotations"]
+    assert AZURE_PIP_ANNOTATIONS.items() <= annotations.items()
+
+
+def test_azure_apps_get_no_writer_secret(azure: list[Manifest]) -> None:
+    """Only the Dagster code locations and srdp-setup read a writer Secret or the Postgres superuser."""
+    readers = {
+        m["metadata"]["name"]
+        for m in azure
+        if m["kind"] in {"Deployment", "Job", "StatefulSet"}
+        and {name for name, _ in _secret_reads(m)} & AZURE_WRITER_SECRETS
+    }
+    assert readers == AZURE_WRITERS

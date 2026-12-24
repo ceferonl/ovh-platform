@@ -2851,3 +2851,47 @@ release version:
 # Run Maven for integration/ in the pinned dhi.io build image, with a persistent repository volume
 integration-mvn *args:
 	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-hhs-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}
+
+# ─── Azure testrun ────────────────────────────────────────────────────────────
+
+# Print the helm args for the domain paths of the Azure testrun, one shell-quoted line for eval or shlex.split.
+# The paths of domain_args plus the Zitadel admin e-mail and login config, without hostAliases (the prod layer empties it).
+[positional-arguments]
+_azure-domain-args domain:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	domain="$1"
+	if ! [[ "$domain" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+		echo "not a plain hostname: $domain" >&2
+		exit 1
+	fi
+	auth="auth.$domain"
+	login="ZITADEL_SERVICE_USER_TOKEN_FILE=\\\"/login-client/pat\\\"\\nZITADEL_API_URL=\\\"http://srdp-zitadel:8080\\\"\\nCUSTOM_REQUEST_HEADERS=\\\"Host:$auth,X-Zitadel-Public-Host:$auth\\\"\\n"
+	printf '%s ' \
+		"--set-string 'global.domain=$domain'" \
+		"--set-string 'zitadel.zitadel.configmapConfig.ExternalDomain=$auth'" \
+		"--set-string 'zitadel.zitadel.configmapConfig.FirstInstance.Org.Human.Email.Address=zitadel-admin@$auth'" \
+		"--set-string 'oauth2-proxy.extraArgs.cookie-domain=.$domain'" \
+		"--set-string 'oauth2-proxy.extraArgs.whitelist-domain=.$domain'" \
+		"--set-string 'oauth2-proxy.extraArgs.oidc-issuer-url=https://$auth'" \
+		"--set-string 'oauth2-proxy.extraArgs.extra-jwt-issuers=https://$auth=\$(OAUTH2_PROXY_CLIENT_ID)'" \
+		"--set-string 'oauth2-proxy.customRequestHeaders[0]=Host:$auth'"
+	printf '%s\n' "--set-json 'zitadel.login.customConfigmapConfig=\"$login\"'"
+
+# Print the helm args for the PostgreSQL host and port of the Azure testrun, one shell-quoted line for eval or shlex.split.
+# The scalar paths that the path C HelmRelease sets through valuesFrom.
+[positional-arguments]
+_azure-postgres-args host port:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	host="$1"
+	port="$2"
+	if ! [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+		echo "not a plain hostname: $host" >&2
+		exit 1
+	fi
+	if ! [[ "$port" =~ ^[0-9]{1,5}$ ]]; then
+		echo "not a port: $port" >&2
+		exit 1
+	fi
+	printf '%s\n' "--set 'global.postgresqlHost=$host' --set 'global.postgresqlPort=$port' --set 'zitadel.zitadel.configmapConfig.Database.Postgres.Host=$host' --set 'zitadel.zitadel.configmapConfig.Database.Postgres.Port=$port' --set 'dagster.postgresql.postgresqlHost=$host' --set 'dagster.postgresql.service.port=$port'"

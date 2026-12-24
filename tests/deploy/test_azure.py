@@ -5,13 +5,17 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from srdp.setup.local_secrets import load_secrets
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AZURE_DIR = REPO_ROOT / "deploy" / "opentofu" / "azure"
+EXTERNALSECRETS = REPO_ROOT / "deploy" / "kubernetes" / "azure" / "externalsecrets.yaml"
+RESOURCE_SECRETS = {"srdp-postgres", "srdp-chart-values", "postgres-ca"}
 TOFU = shutil.which("tofu")
 TOFU_TIMEOUT_SECONDS = 300
 SENSITIVE_OUTPUT_NAME = re.compile(r"^(?!key_vault_).*(kubeconfig|password|secret|token|key)")
@@ -118,7 +122,13 @@ def test_generated_secrets_have_no_keepers() -> None:
 def test_keyvault_secrets_json_skips_resource_secrets() -> None:
     """Secrets.tf writes three Secrets from resources, so keyvault-secrets.json must not list them."""
     declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
-    assert not {"srdp-postgres", "srdp-chart-values", "postgres-ca"} & declared.keys()
+    assert not RESOURCE_SECRETS & declared.keys()
+
+
+def test_keyvault_secrets_skip_oauth2_proxy() -> None:
+    """Azure-up creates srdp-oauth2-proxy in the cluster, so Key Vault does not hold it."""
+    declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
+    assert "srdp-oauth2-proxy" not in declared
 
 
 def test_postgres_ca_holds_public_certificates_only() -> None:
@@ -174,3 +184,32 @@ def test_dns_variables_have_no_default() -> None:
     outputs = (AZURE_DIR / "outputs.tf").read_text()
     assert 'output "ingress_ip"' in outputs
     assert re.search(r'output "domain" \{.*?"\$\{var\.dns_subdomain\}\.\$\{var\.dns_zone\}"', outputs, re.DOTALL)
+
+
+def externalsecrets() -> list[dict[str, Any]]:
+    """Return the ExternalSecrets of the Azure test run."""
+    return [d for d in yaml.safe_load_all(EXTERNALSECRETS.read_text()) if d and d["kind"] == "ExternalSecret"]
+
+
+def test_externalsecrets_match_keyvault_secrets() -> None:
+    """One ExternalSecret exists per Secret in keyvault-secrets.json and per Secret that secrets.tf writes."""
+    declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
+    names = [d["metadata"]["name"] for d in externalsecrets()]
+    assert sorted(names) == sorted(declared.keys() | RESOURCE_SECRETS)
+
+
+def test_externalsecrets_read_azure_key_vault() -> None:
+    """Each ExternalSecret reads the Key Vault secret of its own name into a Secret of that name."""
+    docs = externalsecrets()
+    assert docs
+    for doc in docs:
+        name = doc["metadata"]["name"]
+        spec = doc["spec"]
+        assert doc["apiVersion"] == "external-secrets.io/v1"
+        assert doc["metadata"]["namespace"] == "srdp"
+        assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "azure-key-vault"}
+        assert spec["target"]["name"] == name
+        if name == "postgres-ca":
+            assert spec["data"] == [{"secretKey": "ca.crt", "remoteRef": {"key": name, "property": "ca\\.crt"}}]
+        else:
+            assert spec["dataFrom"] == [{"extract": {"key": name}}]
