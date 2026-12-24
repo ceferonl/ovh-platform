@@ -4,6 +4,7 @@ Issue: #105 (D9, milestone Pad D).
 Basis: `origin/main` op `bb5aa86`.
 Wacht op #246 (het integratiecluster van dev).
 Stage en prod vallen buiten dit issue en staan in #280.
+De namen in dit ontwerp zijn van vóór #418. Het plan `docs/specs/2026-12-24-issue-105-integratielaag-dev-plan.md` geeft onder "Namen na #418" de nieuwe namen, en die gelden.
 
 Elke bewering over bestaande code noemt een bestand met regelnummer.
 "Besluit" is een keuze van de maintainer in de sessie van 2026-12-23.

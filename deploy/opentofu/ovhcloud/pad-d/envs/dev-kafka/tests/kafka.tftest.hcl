@@ -75,7 +75,7 @@ run "kafka_on_private_network" {
   assert {
     condition = alltrue([
       for s in values(ovh_okms_secret.kafka) :
-      (s.okms_id == var.okms_id && startswith(s.path, "srdp/hhs-kafka"))
+      (s.okms_id == var.okms_id && startswith(s.path, "srdp/kafka"))
       || (s.okms_id == var.integration_okms_id && startswith(s.path, "integration/kafka"))
     ])
     error_message = "Each OKMS secret must sit in the domain that matches its path."

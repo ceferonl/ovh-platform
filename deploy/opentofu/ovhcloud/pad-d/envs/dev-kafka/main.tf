@@ -136,7 +136,7 @@ locals {
       }
     },
     {
-      for u in local.data_users : "srdp/hhs-kafka-${u}" => {
+      for u in local.data_users : "srdp/kafka-${u}" => {
         okms_id = var.okms_id
         data    = { cert = data.ovh_cloud_project_database_kafka_user_access.kafka[u].cert, key = data.ovh_cloud_project_database_kafka_user_access.kafka[u].key }
       }
@@ -146,7 +146,7 @@ locals {
         okms_id = var.integration_okms_id
         data    = { bootstrap = local.bootstrap, "ca-crt" = data.ovh_cloud_project_database_certificates.kafka.ca }
       }
-      "srdp/hhs-kafka" = {
+      "srdp/kafka" = {
         okms_id = var.okms_id
         data    = { bootstrap = local.bootstrap, "ca-crt" = data.ovh_cloud_project_database_certificates.kafka.ca }
       }

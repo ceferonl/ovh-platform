@@ -5,9 +5,9 @@
 **Goal:** De keten van pad D draait in dev zoals op Compose, en Flux rolt de integratielaag uit git uit.
 
 **Architecture:** Een eigen OpenTofu-root `pad-d/envs/dev-kafka` maakt de managed Kafka op het privénetwerk en zet de certificaten per gebruiker in OKMS.
-Een nieuwe chart `hhs-integration` draait Kafka Connect, Camel UC3, Camel SOAP, de SFTP-ontvanger en de Gravitee-setup, en Gravitee komt uit de upstream-chart.
+Een nieuwe chart `integration-chart` draait Kafka Connect, Camel UC3, Camel SOAP, de SFTP-ontvanger en de Gravitee-setup, en Gravitee komt uit de upstream-chart.
 Elke client kent naast `SASL_PLAINTEXT` ook `SSL` met mTLS, en Compose houdt zijn huidige standaard.
-Recepten zetten Kafka aan en uit, en de aanwezigheid van de Kafka-Secrets schakelt `hhs-hr` tussen pad A en CDC.
+Recepten zetten Kafka aan en uit, en de aanwezigheid van de Kafka-Secrets schakelt `hr` tussen pad A en CDC.
 
 **Tech Stack:** OpenTofu met `ovh/ovh ~> 2.27`, Flux (HelmChart, HelmRelease), External Secrets 2.15.0, Helm 4, `just`, bash, Python 3.13 met `uv`, pydantic-settings, confluent-kafka, dlt, DuckLake, Camel 4.22 op Java 21, Debezium 3.8.0.Final in `dhi.io/kafka:4.4.0`, Gravitee CE 4.14.17.
 
@@ -18,26 +18,41 @@ Lees ook `docs/research/2026-12-23-managed-kafka-ovhcloud.md` (vraag 2 en "Versc
 
 - Dit plan heeft twee delen. Deel 1 (Task 1 tot en met 17) is deze branch en eindigt met een PR met `Refs #105`. Deel 2 (Task 18 en 19) start op `main` na de merge van deel 1.
 - Flux van het integratiecluster volgt `main` (`pad-d/envs/dev/variables.tf:54-58`). De live uitrol gebeurt dus pas in deel 2, op de merge-commit van deel 1 (spec §8.2, r1-f12).
-- De releaseversie van deel 2 is `0.1.0-rc.7`. Deel 1 pint de charts `srdp-chart` en `hhs-integration` al op die versie.
+- De releaseversie van deel 2 is `0.1.0-rc.8`, met tag `platform-v0.1.0-rc.8`, want `platform-v0.1.0-rc.7` bestaat al (#355). Deel 1 pint alleen de chart `integration-chart` op die versie.
+- De pin van `srdp-chart` blijft `0.1.0-rc.5` in elke leaf tot #356. Dit plan verandert die pin niet. Deel 2 start daarom pas als #356 dev op een `platform-v*`-chart heeft gezet.
 - Kafka: managed Kafka van OVHcloud, versie `4.3`, plan `production`, 3 nodes `b3-8` in `RBX`, op het privénetwerk van `pad-d/envs/dev`, in het project `var.integration_service_name` (D9-2, D9-11).
 - De IP-restrictie van Kafka is de CIDR van het gedeelde subnet. Geen `/32` van de Beelink.
 - `deletion_protection = false` op de Kafka-dienst, want `padd-kafka-down` verwijdert hem.
 - Gravitee CE `4.14.17` uit `graviteeio/apim` met een vaste chartversie, images gepind op digest en buiten `dhi.io` (spec #97:88). MongoDB en Elasticsearch staan uit.
 - De gateway heeft alleen een `ClusterIP`. Geen Ingress, geen LoadBalancer en geen NodePort (D9-9).
 - Compose verandert niet. Elke nieuwe instelling heeft de huidige Compose-waarde als standaard, zoals `SASL_PLAINTEXT` en `kafka:9092`.
-- De chart `hhs-integration` maakt geen Secret. Elke pod leest Secrets met een vaste naam, die ESO maakt.
+- De chart `integration-chart` maakt geen Secret. Elke pod leest Secrets met een vaste naam, die ESO maakt.
 - Elke container van de chart draait met `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false` en `capabilities.drop: [ALL]`.
 - De chart zet `kafkaConnect`, `uc3` en `camelSoap` standaard op 0 replica's. `soapStub` en `uc3SftpReceiver` staan standaard uit, en alleen de leaf `integration-dev` zet ze aan (D9-7).
 - De ExternalSecrets voor Kafka zetten geen `deletionPolicy`, zodat de standaard `Retain` geldt (D9-15).
 - Een remote property in een ExternalSecret bevat geen punt (`test_no_remote_property_holds_a_dot`).
-- Geen secret in git, in een Helm-value, in een log, in de chat, in een issue of in een PR. Lokale secrets staan in `~/.config/srdp-hhs/` met mode 600.
+- Geen secret in git, in een Helm-value, in een log, in de chat, in een issue of in een PR. Lokale secrets staan in `~/.config/platform/` met mode 600.
 - Elk image van de chart staat op een `dhi.io`-basis, gepind op digest. Een build stage mag een ander gepind image gebruiken.
 - Zet de kostenschatting per maand als comment op #105 voordat je een betaalde resource aanmaakt. Ruim Kafka op na elke live stap.
 - Draai `lighthouse imports check` en de test-gate vóór elke commit. Een rode commit herstel je in een nieuwe commit.
-- De testopdracht in dit plan heet `PYTEST`: `uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra hhs pytest -q`.
+- De testopdracht in dit plan heet `PYTEST`: `uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra platform pytest -q`.
 - Na elke wijziging aan een Compose-bestand draai je `uv run pytest tests/deploy/test_compose_beelink.py`. Dit plan wijzigt geen Compose-bestand, en Task 17 draait die test toch.
 - Op de Beelink draai je geen `docker compose up` en geen `docker-*`-recept. Gebruik de `docker` CLI alleen voor `docker build` van een image (Task 8).
 - Commitberichten en artefacten zijn Nederlands. Namen, commentaar en docstrings in code zijn Engels.
+
+## Namen na #418
+
+Dit plan is van vóór de hernoeming van #418, en is daarna bijgewerkt op de nieuwe namen.
+Regelnummers in dit plan zijn van vóór #418. Zoek de plek op naam als een regelnummer niet klopt.
+De naamtabel van #418 staat in de body van die PR. Dit plan voegt deze namen toe:
+
+- De chart heet `integration-chart` en staat in `deploy/kubernetes/integration-chart`.
+- De images heten `kafka-connect`, `uc3`, `camel`, `soap-stub`, `uc3-sftp-receiver` en `gravitee-setup`.
+- De OKMS-paden voor het datacluster zijn `srdp/kafka` en `srdp/kafka-<user>`, en de Secrets in namespace `srdp` zijn `kafka-cdc-reader`, `kafka-publisher` en `kafka-lineage`.
+- Het OKMS-pad van de Zitadel-client van UC3 is `integration/uc3-client`.
+- De ConfigMap met de lineage-namespaces heet `srdp-uc3-lineage`, met chartwaarde `uc3Lineage`.
+
+Nieuwe code krijgt geen naam met `hhs`. Live namen, zoals `srdp-hhs-demo` en `dev.hhs.demo-platform.eu`, blijven tot #356 en #358.
 
 ## Gebruikersstappen
 
@@ -47,11 +62,11 @@ Die pakketten bestaan pas na de eerste release-run, dus Task 18 vraagt dit met `
 
 ## Review Focus
 
-- Kafka staat uit en de Kafka-Secrets bestaan niet, terwijl `values-padc.yaml` wel `HR_CDC_SECURITY_PROTOCOL=SSL` zet. Verwacht: `hhs-hr` start in pad A, zonder fout. Task 6 en Task 10 testen dat.
+- Kafka staat uit en de Kafka-Secrets bestaan niet, terwijl `values-padc.yaml` wel `HR_CDC_SECURITY_PROTOCOL=SSL` zet. Verwacht: `hr` start in pad A, zonder fout. Task 6 en Task 10 testen dat.
 - `SSL` is gekozen en het sleutelbestand ontbreekt. Verwacht: een `ValidationError` bij de start die het veld `ssl_key_location` noemt, geen fout van librdkafka in een run. Task 6 test dat.
 - Een bron-rij verdwijnt tussen twee Kafka-generaties. Verwacht: Gold toont die rij niet meer als huidig. Task 7 test dat, en een rode test stopt de bouw (spec §6.3).
 - `padd-kafka-down` draait twee keer, of na een halve eerdere run. Verwacht: de tweede run slaat de destroy over, verwijdert wat er nog is en eindigt met 0. Task 16 test dat.
-- De reset van de CDC-generatie faalt in `padd-kafka-up`. Verwacht: geen herstart van `hhs-hr` en exitcode 1 (spec §10). Task 16 test dat.
+- De reset van de CDC-generatie faalt in `padd-kafka-up`. Verwacht: geen herstart van `hr` en exitcode 1 (spec §10). Task 16 test dat.
 
 ---
 
@@ -146,8 +161,8 @@ git commit -m "feat(padd): rechten en netwerk-uitvoer voor de Kafka-root van dev
 - Consumes: outputs `network_id`, `subnet_id` en `subnet_cidr` van `pad-d/dev.tfstate` (Task 1), via `terraform_remote_state` zoals `pad-d/envs/dev/main.tf:7-21`.
 - Produces, variabelen: `integration_service_name`, `okms_id`, `integration_okms_id`, `state_bucket`, `state_s3_region`, `state_s3_endpoint` (alle `string`, zonder default), `kafka_version` (default `"4.3"`, alleen `4.2` of `4.3`), `kafka_flavor` (default `"b3-8"`, alleen `b3-8` of `b3-16`).
 - Produces, backend: `s3` met `key = "pad-d/dev-kafka.tfstate"` en `use_lockfile = true`, zoals `pad-d/envs/dev/versions.tf`.
-- Produces, gebruikers en hun OKMS-domein: `cdc-connect`, `uc3`, `camel-soap` en `verify` naar `integration/kafka-<user>` in `var.integration_okms_id`. `cdc-reader`, `publisher` en `lineage` naar `srdp/hhs-kafka-<user>` in `var.okms_id`. Elk pad heeft de velden `cert` en `key`.
-- Produces, gedeelde paden: `integration/kafka` en `srdp/hhs-kafka`, elk met de velden `bootstrap` (`host:port`) en `ca-crt`.
+- Produces, gebruikers en hun OKMS-domein: `cdc-connect`, `uc3`, `camel-soap` en `verify` naar `integration/kafka-<user>` in `var.integration_okms_id`. `cdc-reader`, `publisher` en `lineage` naar `srdp/kafka-<user>` in `var.okms_id`. Elk pad heeft de velden `cert` en `key`.
+- Produces, gedeelde paden: `integration/kafka` en `srdp/kafka`, elk met de velden `bootstrap` (`host:port`) en `ca-crt`.
 - Produces, outputs: `bootstrap` (string), `kafka_port` (number), `kafka_version` (string), `ca` (sensitive), `verify_access` (sensitive, object met `cert` en `key`).
 
 Topics, elk met `partitions = 1`, `replication = 3` en `min_insync_replicas = 2`:
@@ -160,7 +175,7 @@ Topics, elk met `partitions = 1`, `replication = 3` en `min_insync_replicas = 2`
 | `srdp.uc3.dlt` | 720 uur, 67108864 bytes |
 | `srdp.uc3.delivered` | 168 uur, 67108864 bytes |
 
-ACL's, naar `deploy/docker/hhs-kafka-init.sh:52-74`:
+ACL's, naar `deploy/docker/kafka-init.sh:52-74`:
 
 | Gebruiker | Topic | Permission |
 |---|---|---|
@@ -187,7 +202,7 @@ Eén `run`-blok met deze asserties:
 - de enige `ip_restrictions` is `10.10.0.0/20`;
 - de set gebruikers is precies de zeven namen uit Interfaces;
 - de sleutels van de ACL-resource zijn precies de elf regels uit de tabel;
-- elk `ovh_okms_secret` met `okms_id = var.okms_id` heeft een pad dat begint met `srdp/hhs-kafka`, en elk met `var.integration_okms_id` een pad dat begint met `integration/kafka`.
+- elk `ovh_okms_secret` met `okms_id = var.okms_id` heeft een pad dat begint met `srdp/kafka`, en elk met `var.integration_okms_id` een pad dat begint met `integration/kafka`.
 
 `tests/deploy/test_pad_d_kafka.py`, met `pytestmark = pytest.mark.xdist_group("tofu")`:
 
@@ -237,7 +252,7 @@ git commit -m "feat(padd): OpenTofu-root voor de managed Kafka van dev (#105)"
 - Produces: stack `pad-d-kafka` in `_ovhcloud-guarded-apply`, met wrapper `_padd-kafka-tofu`, retry `just padd-kafka-up $env --yes` en een lege beschermde prefix.
 - Produces: `padd-kafka-plan env` (plan-account).
 - Produces: `padd-kafka-probe env`. Het recept leest `bootstrap`, `ca` en `verify_access` met het plan-account, maakt in beide clusters in de namespace `default` een tijdelijk Secret `padd-kafka-probe` en een pod met `padd_netcheck_image`, en draait daar `openssl s_client -connect <bootstrap> -CAfile ... -cert ... -key ... -verify_return_error </dev/null`. Het meldt per cluster `kafka mTLS ok` of de fout, en een `trap` verwijdert pod en Secret, ook na een fout. De namespace `default` heeft geen egress-policy, dus de proef meet alleen het netwerk.
-- Produces: in `padd-kafka-probe` een tweede proef op het integratiecluster, met de Java-client. Een pod met `dhi.io/kafka:4.4.0` op de digest van `deploy/docker/hhs-kafka-connect/Dockerfile:13` (Justfile-variabele `padd_kafka_client_image`) draait `kafka-broker-api-versions.sh --bootstrap-server <bootstrap> --command-config <bestand>`. Het bestand heeft `security.protocol=SSL`, `ssl.keystore.type=PEM`, `ssl.keystore.location` naar sleutel plus certificaat in één PEM-bestand, `ssl.truststore.type=PEM` en `ssl.truststore.location` naar de CA, zoals `worker_config` van Task 8 schrijft. Het recept meldt `kafka java PEM ok` of de fout.
+- Produces: in `padd-kafka-probe` een tweede proef op het integratiecluster, met de Java-client. Een pod met `dhi.io/kafka:4.4.0` op de digest van `deploy/docker/kafka-connect/Dockerfile:13` (Justfile-variabele `padd_kafka_client_image`) draait `kafka-broker-api-versions.sh --bootstrap-server <bootstrap> --command-config <bestand>`. Het bestand heeft `security.protocol=SSL`, `ssl.keystore.type=PEM`, `ssl.keystore.location` naar sleutel plus certificaat in één PEM-bestand, `ssl.truststore.type=PEM` en `ssl.truststore.location` naar de CA, zoals `worker_config` van Task 8 schrijft. Het recept meldt `kafka java PEM ok` of de fout.
 
 - [ ] **Step 1: Schrijf de falende tests**
 
@@ -288,8 +303,8 @@ Deze task heeft geen commit. Hij levert de Kafka-poort en het formaat van de sle
 
 - [ ] **Step 1: Controleer de clusters**
 
-Run: `just padc-use-kubeconfig dev && kubectl --kubeconfig ~/.config/srdp-hhs/kubeconfig-padc-dev.yaml get nodes`
-Run: `just padd-use-kubeconfig dev && kubectl --kubeconfig ~/.config/srdp-hhs/kubeconfig-padd-dev.yaml get nodes`
+Run: `just padc-use-kubeconfig dev && kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml get nodes`
+Run: `just padd-use-kubeconfig dev && kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml get nodes`
 Expected: elke node is `Ready`.
 Staat een cluster niet in de state, bouw hem dan met `just padc-up dev` of `just padd-apply dev`.
 
@@ -406,12 +421,12 @@ git commit -m "feat(padd): Kafka-poort en egress-policies van de integratielaag 
 ### Task 6: Dagster-clients met `security_protocol`
 
 **Files:**
-- Create: `projects/hhs-hr/src/etl/kafka_auth.py`
-- Modify: `projects/hhs-hr/src/etl/events.py:40-51`, `:180-198`
-- Modify: `projects/hhs-hr/src/etl/cdc.py:172-179`, `:221-240`
-- Modify: `projects/hhs-hr/src/etl/uc3.py:36-48`, `projects/hhs-hr/src/etl/uc3_delivery_sensor.py:59-80`
-- Create: `tests/projects/hhs_hr/etl/test_kafka_auth.py`
-- Modify: `tests/projects/hhs_hr/etl/test_events.py`, `test_cdc.py`, `test_uc3_delivery_sensor.py` waar ze de client-config vergelijken
+- Create: `projects/hr/src/etl/kafka_auth.py`
+- Modify: `projects/hr/src/etl/events.py:40-51`, `:180-198`
+- Modify: `projects/hr/src/etl/cdc.py:172-179`, `:221-240`
+- Modify: `projects/hr/src/etl/uc3.py:36-48`, `projects/hr/src/etl/uc3_delivery_sensor.py:59-80`
+- Create: `tests/projects/hr/etl/test_kafka_auth.py`
+- Modify: `tests/projects/hr/etl/test_events.py`, `test_cdc.py`, `test_uc3_delivery_sensor.py` waar ze de client-config vergelijken
 
 **Interfaces:**
 - Produces:
@@ -437,7 +452,7 @@ def kafka_auth_config(settings: KafkaClientSettings) -> dict[str, str]:
 
 - `KafkaClientSettings` heeft een `model_validator(mode="after")`. Bij `SASL_PLAINTEXT` zijn `username` en `password` verplicht. Bij `SSL` zijn de drie paden verplicht. De fout noemt elk ontbrekend veld.
 - `kafka_auth_config` geeft bij `SASL_PLAINTEXT` de sleutels `bootstrap.servers`, `security.protocol`, `sasl.mechanism` (`PLAIN`), `sasl.username` en `sasl.password`. Bij `SSL` geeft hij `bootstrap.servers`, `security.protocol`, `ssl.ca.location`, `ssl.certificate.location` en `ssl.key.location`.
-- `GoldEventSettings`, `CdcSettings` en `Uc3DeliveryEventSettings` erven van `KafkaClientSettings` en houden hun `env_prefix` (`GOLD_EVENTS_`, `HR_CDC_`, `HHS_UC3_EVENTS_`).
+- `GoldEventSettings`, `CdcSettings` en `Uc3DeliveryEventSettings` erven van `KafkaClientSettings` en houden hun `env_prefix` (`GOLD_EVENTS_`, `HR_CDC_`, `UC3_EVENTS_`).
 - `kafka_client_config`, `kafka_consumer` en `kafka_delivery_consumer` bouwen hun dict met `kafka_auth_config` plus hun eigen sleutels, zoals `group.id` en `client.id`.
 
 - [ ] **Step 1: Schrijf de falende tests in `test_kafka_auth.py`**
@@ -460,7 +475,7 @@ def test_ssl_needs_no_password(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("cls", "prefix"), [(GoldEventSettings, "GOLD_EVENTS_"),
                                               (CdcSettings, "HR_CDC_"),
-                                              (Uc3DeliveryEventSettings, "HHS_UC3_EVENTS_")])
+                                              (Uc3DeliveryEventSettings, "UC3_EVENTS_")])
 def test_settings_keep_their_prefix(cls, prefix, tmp_path, monkeypatch) -> None:
     """Each settings class reads SECURITY_PROTOCOL and the SSL paths under its own prefix."""
 
@@ -470,7 +485,7 @@ def test_ssl_without_bootstrap_stays_pad_a(minimal_env, monkeypatch) -> None:
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/projects/hhs_hr/etl/test_kafka_auth.py -v`
+Run: `PYTEST tests/projects/hr/etl/test_kafka_auth.py -v`
 Expected: FAIL met `ModuleNotFoundError: No module named 'etl.kafka_auth'`.
 
 - [ ] **Step 3: Implementeer `kafka_auth.py` en de drie subclasses**
@@ -479,26 +494,26 @@ Gebruik `sasl.mechanism` in alle drie de clients. `events.py` gebruikt nu `sasl.
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
-Run: `PYTEST tests/projects/hhs_hr -v`
+Run: `PYTEST tests/projects/hr -v`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add projects/hhs-hr/src/etl tests/projects/hhs_hr/etl
-git commit -m "feat(hhs-hr): Kafka-clients kennen SSL met mTLS naast SASL (#105)"
+git add projects/hr/src/etl tests/projects/hr/etl
+git commit -m "feat(hr): Kafka-clients kennen SSL met mTLS naast SASL (#105)"
 ```
 
 ### Task 7: Nieuwe CDC-generatie wissen (D9-19)
 
 **Files:**
-- Modify: `projects/hhs-hr/src/seed/lakehouse.py`
-- Modify: `projects/hhs-hr/src/seed/__main__.py:19-55`
-- Modify: `tests/projects/hhs_hr/etl/conftest.py:84-105`
-- Test: `tests/projects/hhs_hr/etl/test_cdc_chain.py`, `tests/projects/hhs_hr/seed/test_lakehouse.py`, `tests/projects/hhs_hr/seed/test_main.py`
+- Modify: `projects/hr/src/seed/lakehouse.py`
+- Modify: `projects/hr/src/seed/__main__.py:19-55`
+- Modify: `tests/projects/hr/etl/conftest.py:84-105`
+- Test: `tests/projects/hr/etl/test_cdc_chain.py`, `tests/projects/hr/seed/test_lakehouse.py`, `tests/projects/hr/seed/test_main.py`
 
 **Interfaces:**
-- Produces: `drop_cdc_generation(settings: DuckLakeSettings) -> None` in `seed/lakehouse.py`. De functie verwijdert de tabellen `bronze.hr_cdc_<table>` voor elke tabel uit `seed.source.TABLES`, de rijen met `pipeline_name = 'hhs_hr_cdc'` uit `bronze._dlt_pipeline_state`, de rijen met `schema_name = 'hhs_hr_cdc'` uit `bronze._dlt_version`, en de lokale state van de pipeline `hhs_hr_cdc`. Een tabel die niet bestaat, slaat ze over.
+- Produces: `drop_cdc_generation(settings: DuckLakeSettings) -> None` in `seed/lakehouse.py`. De functie verwijdert de tabellen `bronze.hr_cdc_<table>` voor elke tabel uit `seed.source.TABLES`, de rijen met `pipeline_name = 'hr_cdc'` uit `bronze._dlt_pipeline_state`, de rijen met `schema_name = 'hr_cdc'` uit `bronze._dlt_version`, en de lokale state van de pipeline `hr_cdc`. Een tabel die niet bestaat, slaat ze over.
 - Produces: seed-commando `cdc-reset`, dat alleen `drop_cdc_generation(DuckLakeSettings())` draait en geen `SourceSettings` maakt.
 - Produces: veld `new_generation: Callable[[], EventLog]` op `PadD` in de conftest. Het geeft een lege `EventLog` die vanaf dan achter `etl.cdc.kafka_consumer` zit, zodat de offsets weer bij 0 beginnen.
 
@@ -534,7 +549,7 @@ def test_mode_switch_keeps_gold(mode_switch, ducklake_settings):
 ```python
 # test_lakehouse.py
 def test_drop_cdc_generation_keeps_ingest(ducklake_settings):
-    """The reset removes the hr_cdc tables and the CDC state rows and keeps the hhs_hr_ingest rows."""
+    """The reset removes the hr_cdc tables and the CDC state rows and keeps the hr_ingest rows."""
 
 # test_main.py
 def test_cdc_reset_needs_no_source(monkeypatch):
@@ -543,7 +558,7 @@ def test_cdc_reset_needs_no_source(monkeypatch):
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/projects/hhs_hr/etl/test_cdc_chain.py tests/projects/hhs_hr/seed -v`
+Run: `PYTEST tests/projects/hr/etl/test_cdc_chain.py tests/projects/hr/seed -v`
 Expected: FAIL met `ImportError` op `drop_cdc_generation`.
 
 - [ ] **Step 3: Implementeer de reset**
@@ -552,27 +567,27 @@ Geef de schemanaam en de tabelnamen aan DuckDB alleen uit de vaste tuple. De pip
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
-Run: `PYTEST tests/projects/hhs_hr -v`
+Run: `PYTEST tests/projects/hr -v`
 Expected: PASS.
 Blijft `test_new_generation_drops_vanished_row` of `test_mode_switch_keeps_gold` rood na een redelijke poging, stop dan. Meld het met de testuitvoer op #105, want dan klopt D9-8 niet (spec §6.3).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add projects/hhs-hr/src/seed tests/projects/hhs_hr
-git commit -m "feat(hhs-hr): seed cdc-reset begint een nieuwe CDC-generatie (#105)"
+git add projects/hr/src/seed tests/projects/hr
+git commit -m "feat(hr): seed cdc-reset begint een nieuwe CDC-generatie (#105)"
 ```
 
 ### Task 8: Kafka Connect en Camel lezen Kafka en de bron uit de omgeving
 
 **Files:**
-- Create: `deploy/docker/hhs-kafka-connect/connect-config.sh`
-- Modify: `deploy/docker/hhs-kafka-connect/start.sh`, `deploy/docker/hhs-kafka-connect/Dockerfile:16`
+- Create: `deploy/docker/kafka-connect/connect-config.sh`
+- Modify: `deploy/docker/kafka-connect/start.sh`, `deploy/docker/kafka-connect/Dockerfile:16`
 - Modify: `integration/camel/src/main/resources/application.properties:15`, `:17-20`
 - Modify: `integration/uc3/src/main/resources/application.properties:20-22`, `:33`, `:35-38`
-- Create: `integration/camel/src/test/java/nl/hhs/integration/soap/ApplicationPropertiesTest.java`
-- Modify: `integration/uc3/src/test/java/nl/hhs/integration/uc3/ApplicationPropertiesTest.java`
-- Test: `tests/deploy/test_compose_pad_d.py`
+- Create: `integration/camel/src/test/java/org/example/integration/soap/ApplicationPropertiesTest.java`
+- Modify: `integration/uc3/src/test/java/org/example/integration/uc3/ApplicationPropertiesTest.java`
+- Test: `tests/deploy/test_compose_integration.py`
 
 **Interfaces:**
 - Produces, `connect-config.sh` met drie bash-functies die naar stdout schrijven:
@@ -592,7 +607,7 @@ Vind je zo'n image niet, stop dan en stel de keuze met `lighthouse ask`.
 - [ ] **Step 1: Schrijf de falende tests**
 
 ```python
-# tests/deploy/test_compose_pad_d.py
+# tests/deploy/test_compose_integration.py
 def test_connect_default_config_is_sasl() -> None:
     """worker_config without new env writes kafka:9092, SASL_PLAINTEXT four times and replication factor 1."""
 
@@ -621,7 +636,7 @@ Beide apps krijgen ook een test die de properties met een Camel `PropertiesCompo
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/deploy/test_compose_pad_d.py -k "connect or connector" -v`
+Run: `PYTEST tests/deploy/test_compose_integration.py -k "connect or connector" -v`
 Expected: FAIL, `connect-config.sh` bestaat niet.
 
 - [ ] **Step 3: Implementeer de scripts en de properties**
@@ -631,17 +646,17 @@ Controleer of `PemTrust.sslContext` meer dan één certificaat uit een bundel le
 
 - [ ] **Step 4: Draai de tests en de Java-builds**
 
-Run: `PYTEST tests/deploy/test_compose_pad_d.py tests/deploy/test_compose_pad_d_uc3.py -v`
+Run: `PYTEST tests/deploy/test_compose_integration.py tests/deploy/test_compose_integration_uc3.py -v`
 Expected: PASS.
-Run: `docker build -f integration/uc3/Dockerfile -t hhs-uc3:test integration && docker build -f integration/camel/Dockerfile -t hhs-camel:test integration`
+Run: `docker build -f integration/uc3/Dockerfile -t uc3:test integration && docker build -f integration/camel/Dockerfile -t camel:test integration`
 Expected: beide builds slagen, want `mvn -B verify` draait de Java-tests.
-Run: `docker build -t hhs-kafka-connect:test deploy/docker/hhs-kafka-connect`
+Run: `docker build -t kafka-connect:test deploy/docker/kafka-connect`
 Expected: de build slaagt.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add deploy/docker/hhs-kafka-connect integration tests/deploy/test_compose_pad_d.py
+git add deploy/docker/kafka-connect integration tests/deploy/test_compose_integration.py
 git commit -m "feat(padd): Connect en Camel lezen Kafka met SSL en de bron uit de omgeving (#105)"
 ```
 
@@ -651,10 +666,10 @@ git commit -m "feat(padd): Connect en Camel lezen Kafka met SSL en de bron uit d
 - Modify: `deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf` (na `module "postgres"`), `deploy/opentofu/ovhcloud/pad-c/envs/dev/outputs.tf:145-154`
 - Modify: `deploy/opentofu/ovhcloud/pad-c/modules/postgres/outputs.tf` (nieuwe output `cluster_id`, want `ovh_cloud_project_database_postgresql_user` heeft `cluster_id` nodig)
 - Modify: `src/srdp/setup/okms_secrets.py:58` (`OPTIONAL_TOFU_PATHS`)
-- Modify: `projects/hhs-hr/src/seed/source.py`, `projects/hhs-hr/src/seed/__main__.py`
+- Modify: `projects/hr/src/seed/source.py`, `projects/hr/src/seed/__main__.py`
 - Modify: `deploy/kubernetes/srdp-chart/templates/hr-source-seed-job.yaml`, `deploy/kubernetes/srdp-chart/values.yaml:756-761`
 - Modify: `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml`
-- Test: `tests/projects/hhs_hr/seed/test_source.py`, `tests/setup/test_okms_secrets.py`, `tests/deploy/test_chart.py`, `tests/deploy/test_pad_c.py`
+- Test: `tests/projects/hr/seed/test_source.py`, `tests/setup/test_okms_secrets.py`, `tests/deploy/test_chart.py`, `tests/deploy/test_pad_c.py`
 
 **Interfaces:**
 - Produces: `ovh_cloud_project_database_postgresql_user.hr_cdc` met `name = "hr_cdc"` en `roles = ["replication"]` op de cluster van `module.postgres`.
@@ -699,7 +714,7 @@ def test_dev_postgres_has_replication_user():
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/projects/hhs_hr/seed tests/setup/test_okms_secrets.py tests/deploy/test_chart.py tests/deploy/test_pad_c.py -k "cdc or hr_cdc or seed_job or replication" -v`
+Run: `PYTEST tests/projects/hr/seed tests/setup/test_okms_secrets.py tests/deploy/test_chart.py tests/deploy/test_pad_c.py -k "cdc or hr_cdc or seed_job or replication" -v`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementeer de rol, het pad, het commando en de Job**
@@ -708,34 +723,34 @@ Gebruik `psycopg2.sql.Identifier` voor de database- en tabelnamen, en geen gebru
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
-Run: `PYTEST tests/projects/hhs_hr/seed tests/setup tests/deploy/test_chart.py tests/deploy/test_pad_c.py tests/deploy/test_gitops.py -v`
+Run: `PYTEST tests/projects/hr/seed tests/setup tests/deploy/test_chart.py tests/deploy/test_pad_c.py tests/deploy/test_gitops.py -v`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add deploy/opentofu/ovhcloud/pad-c/envs/dev deploy/opentofu/ovhcloud/pad-c/modules/postgres src/srdp/setup/okms_secrets.py projects/hhs-hr/src/seed deploy/kubernetes/srdp-chart deploy/gitops/clusters/ovhcloud/dev tests
+git add deploy/opentofu/ovhcloud/pad-c/envs/dev deploy/opentofu/ovhcloud/pad-c/modules/postgres src/srdp/setup/okms_secrets.py projects/hr/src/seed deploy/kubernetes/srdp-chart deploy/gitops/clusters/ovhcloud/dev tests
 git commit -m "feat(padc): replicatierol hr_cdc en publicatie van de HR-bron in dev (#105)"
 ```
 
-### Task 10: Kafka-kant van `hhs-hr` en de database `gravitee` op pad C
+### Task 10: Kafka-kant van `hr` en de database `gravitee` op pad C
 
 **Files:**
-- Modify: `deploy/kubernetes/srdp-chart/values-padc.yaml:22-41`, `:389-500` (item `hhs-hr`)
-- Create: `deploy/kubernetes/srdp-chart/templates/hhs-uc3-lineage-configmap.yaml`
-- Modify: `deploy/kubernetes/srdp-chart/values.yaml` (blok `hhsUc3Lineage`)
+- Modify: `deploy/kubernetes/srdp-chart/values-padc.yaml:22-41`, `:389-500` (item `hr`)
+- Create: `deploy/kubernetes/srdp-chart/templates/uc3-lineage-configmap.yaml`
+- Modify: `deploy/kubernetes/srdp-chart/values.yaml` (blok `uc3Lineage`)
 - Modify: `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml`
 - Test: `tests/deploy/test_chart.py`, `tests/deploy/test_gitops.py`
 
 **Interfaces:**
-- Consumes: de OKMS-paden `srdp/hhs-kafka` en `srdp/hhs-kafka-<user>` uit Task 2.
-- Produces, ExternalSecrets in namespace `srdp`: `hhs-kafka-cdc-reader`, `hhs-kafka-publisher` en `hhs-kafka-lineage`. Elk geeft de sleutels `bootstrap`, `ca.crt`, `client.crt` en `client.key`.
-- Produces, env van `hhs-hr`:
-  - `HR_CDC_BOOTSTRAP_SERVERS`, `GOLD_EVENTS_BOOTSTRAP_SERVERS` en `HHS_UC3_EVENTS_BOOTSTRAP_SERVERS` uit de sleutel `bootstrap` van hun Secret, elk met `optional: true`.
-  - `<PREFIX>SECURITY_PROTOCOL=SSL` en `<PREFIX>SSL_CA_LOCATION`, `<PREFIX>SSL_CERTIFICATE_LOCATION` en `<PREFIX>SSL_KEY_LOCATION` onder `/etc/hhs-kafka/<user>/` voor de drie voorvoegsels.
-  - drie Secret-volumes met `optional: true`, gekoppeld op `/etc/hhs-kafka/cdc-reader`, `/etc/hhs-kafka/publisher` en `/etc/hhs-kafka/lineage`.
-  - `envConfigMaps` krijgt `srdp-hhs-uc3-lineage`.
-- Produces: ConfigMap `srdp-hhs-uc3-lineage` als `hhsUc3Lineage.enabled` waar is (standaard `false`, `values-padc.yaml` zet `true`), met `HHS_UC3_SFTP_LINEAGE_NAMESPACE=sftp://uc3-sftp-receiver:2222` en `HHS_UC3_OEAPI_LINEAGE_NAMESPACE=https://api.<global.domain>`.
+- Consumes: de OKMS-paden `srdp/kafka` en `srdp/kafka-<user>` uit Task 2.
+- Produces, ExternalSecrets in namespace `srdp`: `kafka-cdc-reader`, `kafka-publisher` en `kafka-lineage`. Elk geeft de sleutels `bootstrap`, `ca.crt`, `client.crt` en `client.key`.
+- Produces, env van `hr`:
+  - `HR_CDC_BOOTSTRAP_SERVERS`, `GOLD_EVENTS_BOOTSTRAP_SERVERS` en `UC3_EVENTS_BOOTSTRAP_SERVERS` uit de sleutel `bootstrap` van hun Secret, elk met `optional: true`.
+  - `<PREFIX>SECURITY_PROTOCOL=SSL` en `<PREFIX>SSL_CA_LOCATION`, `<PREFIX>SSL_CERTIFICATE_LOCATION` en `<PREFIX>SSL_KEY_LOCATION` onder `/etc/kafka/<user>/` voor de drie voorvoegsels.
+  - drie Secret-volumes met `optional: true`, gekoppeld op `/etc/kafka/cdc-reader`, `/etc/kafka/publisher` en `/etc/kafka/lineage`.
+  - `envConfigMaps` krijgt `srdp-uc3-lineage`.
+- Produces: ConfigMap `srdp-uc3-lineage` als `uc3Lineage.enabled` waar is (standaard `false`, `values-padc.yaml` zet `true`), met `UC3_SFTP_LINEAGE_NAMESPACE=sftp://uc3-sftp-receiver:2222` en `UC3_OEAPI_LINEAGE_NAMESPACE=https://api.<global.domain>`.
 - Produces: database `gravitee` met rol `gravitee` en `ducklake_catalog: false` in `setup.databases`, en `extraPasswords` met `role: gravitee`, `secret: srdp-gravitee` en `key: db-password`.
 
 - [ ] **Step 1: Schrijf de falende tests**
@@ -743,10 +758,10 @@ git commit -m "feat(padc): replicatierol hr_cdc en publicatie van de HR-bron in 
 ```python
 # test_chart.py, render met PADC_FILES en PADC_SCALARS
 def test_padc_kafka_env_is_optional(padc):
-    """Every env and volume of hhs-hr that reads an hhs-kafka- Secret has optional true."""
+    """Every env and volume of hr that reads a kafka- Secret has optional true."""
 
 def test_padc_ssl_paths_match_mounts(padc):
-    """Each SSL path of hhs-hr lies under the mount of the Secret of its Kafka user."""
+    """Each SSL path of hr lies under the mount of the Secret of its Kafka user."""
 
 def test_padc_setup_creates_gravitee_db(padc):
     """The setup ConfigMap lists gravitee with role gravitee and its password from srdp-gravitee."""
@@ -756,7 +771,7 @@ def test_uc3_lineage_uses_domain():
 
 # test_gitops.py
 def test_kafka_secrets_keep_retain():
-    """No ExternalSecret whose target starts with hhs-kafka- or kafka- sets a deletionPolicy."""
+    """No ExternalSecret whose target starts with kafka- sets a deletionPolicy."""
 ```
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
@@ -766,7 +781,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implementeer de waarden, de ConfigMap en de ExternalSecrets**
 
-Een Helm-overlay vervangt een hele lijst, dus voeg de items toe aan de bestaande lijsten van `hhs-hr` in `values-padc.yaml`.
+Een Helm-overlay vervangt een hele lijst, dus voeg de items toe aan de bestaande lijsten van `hr` in `values-padc.yaml`.
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
@@ -777,7 +792,7 @@ Expected: PASS, ook `test_values_pass_the_chart_schemas` en `test_leaf_render_ha
 
 ```bash
 git add deploy/kubernetes/srdp-chart deploy/gitops/srdp/ovhcloud tests/deploy
-git commit -m "feat(padc): hhs-hr leest de Kafka-certificaten als ze er zijn, en database gravitee (#105)"
+git commit -m "feat(padc): hr leest de Kafka-certificaten als ze er zijn, en database gravitee (#105)"
 ```
 
 ### Task 11: `padd-secrets` en `padc-oidc` vullen het integratiedomein
@@ -785,7 +800,7 @@ git commit -m "feat(padc): hhs-hr leest de Kafka-certificaten als ze er zijn, en
 **Files:**
 - Create: `src/srdp/setup/integration_keys.py`
 - Modify: `src/srdp/setup/okms_integration.py`
-- Modify: `src/srdp/setup/local_secrets.py:930-965` (`ensure_hhs_project` geeft `HhsSetup` terug)
+- Modify: `src/srdp/setup/local_secrets.py:930-965` (`ensure_demo_project` geeft `DemoSetup` terug)
 - Modify: `src/srdp/setup/padc_oidc.py:100-140`
 - Test: `tests/setup/test_integration_keys.py`, `tests/setup/test_okms_integration.py`, `tests/setup/test_padc_oidc.py`
 
@@ -820,7 +835,7 @@ def soap_keystores(sender_password: str, trust_password: str) -> SoapKeystores: 
 - `sftp_public_keys` gebruikt `ssh-keygen -y` op een tijdelijk bestand met mode 600, zoals `deploy/docker/uc3-sftp-receiver/keys.sh`.
 - `soap_keystores` doet met `openssl` wat `deploy/docker/soap-keys-init.sh` met `keytool` doet: twee sleutelparen RSA 3072 met SHA256, 730 dagen geldig, met de naam `CN=soap-stub, O=Demo Hogeschool` en de aliassen `sender` en `untrusted`, en een truststore met alleen het certificaat van `sender`, gemaakt met `openssl pkcs12 -export -nokeys -jdktrust anyExtendedKeyUsage`. Wachtwoorden gaan via `-passout env:<naam>`, nooit als argument. OpenSSL lager dan 3.2 geeft een `RuntimeError` met de gevonden versie.
 - `main` van `okms_integration` schrijft `integration/srdp-uc3-sftp-public` (`known-hosts`, `authorized-keys`) als de inhoud verschilt. Het schrijft `integration/srdp-soap-keys` (`sender-p12`, `untrusted-p12`, `truststore-p12`) alleen als het pad nog niet bestaat.
-- Produces, `padc_oidc.py`: `put_uc3_client(store: SecretStore, setup: HhsSetup) -> bool` schrijft `integration/hhs-uc3` met `client-id`, `client-secret` (uit `CLIENT_ID_UC3` en `CLIENT_SECRET_UC3` van `setup.accounts`) en `project-id`, en geeft `True` als het schreef. `main` roept hem aan als `INTEGRATION_OKMS_ID` en `INTEGRATION_OKMS_REST_ENDPOINT` gezet zijn.
+- Produces, `padc_oidc.py`: `put_uc3_client(store: SecretStore, setup: DemoSetup) -> bool` schrijft `integration/uc3-client` met `client-id`, `client-secret` (uit `CLIENT_ID_UC3` en `CLIENT_SECRET_UC3` van `setup.accounts`) en `project-id`, en geeft `True` als het schreef. `main` roept hem aan als `INTEGRATION_OKMS_ID` en `INTEGRATION_OKMS_REST_ENDPOINT` gezet zijn.
 
 - [ ] **Step 1: Schrijf de falende tests**
 
@@ -873,13 +888,13 @@ git commit -m "feat(padd): padd-secrets en padc-oidc vullen het OKMS-domein van 
 
 **Interfaces:**
 - Produces: veld `upstream: str` in `Settings`, uit `GRAVITEE_UPSTREAM` met standaard `http://api:8000`. Het endpoint van de API-definitie gebruikt `settings.upstream`, en `spec_url` is standaard `f"{upstream}/openapi.json"`.
-- Produces: image `hhs-gravitee-setup` uit `deploy/docker/gravitee-setup.Dockerfile`, context de repo-root, `FROM dhi.io/python:3.13@sha256:43b01c42d91a2e2ae676f974778518661c2fa97cb2b85c3fc737f75545524eb9`, met het script op `/opt/gravitee-setup/gravitee_setup.py` en `ENTRYPOINT ["python3", "/opt/gravitee-setup/gravitee_setup.py"]`.
+- Produces: image `gravitee-setup` uit `deploy/docker/gravitee-setup.Dockerfile`, context de repo-root, `FROM dhi.io/python:3.13@sha256:43b01c42d91a2e2ae676f974778518661c2fa97cb2b85c3fc737f75545524eb9`, met het script op `/opt/gravitee-setup/gravitee_setup.py` en `ENTRYPOINT ["python3", "/opt/gravitee-setup/gravitee_setup.py"]`.
 
-- Produces, OpenAPI-document in het image (spec §4.3, planreview r1-f2): de Dockerfile heeft een build stage zoals de builder van `projects/hhs-hr/api/Dockerfile:2-17`, op dezelfde gepinde images, met `uv sync --locked --no-dev --no-editable --extra ducklake --extra api` en de bestanden van `projects/hhs-hr/src/api/` en `etl/` die die Dockerfile kopieert. Die stage schrijft `app.openapi()` van `api.app` naar `/out/openapi.json`, met de synthetische env van `tests/projects/hhs_hr/api/test_app.py:16-36` (`HHS_OEAPI_ISSUER`, `HHS_OEAPI_PROJECT_ID`, `HHS_OEAPI_JWKS_URL`, `ODS_PG_USER`, `ODS_PG_PASSWORD`). Die waarden zijn geen secret en komen niet in het document. De runtime-stage kopieert het bestand naar `/opt/gravitee-setup/openapi.json`.
+- Produces, OpenAPI-document in het image (spec §4.3, planreview r1-f2): de Dockerfile heeft een build stage zoals de builder van `projects/hr/api/Dockerfile:2-17`, op dezelfde gepinde images, met `uv sync --locked --no-dev --no-editable --extra ducklake --extra api` en de bestanden van `projects/hr/src/api/` en `etl/` die die Dockerfile kopieert. Die stage schrijft `app.openapi()` van `api.app` naar `/out/openapi.json`, met de synthetische env van `tests/projects/hr/api/test_app.py:16-36` (`OEAPI_ISSUER`, `OEAPI_PROJECT_ID`, `OEAPI_JWKS_URL`, `ODS_PG_USER`, `ODS_PG_PASSWORD`). Die waarden zijn geen secret en komen niet in het document. De runtime-stage kopieert het bestand naar `/opt/gravitee-setup/openapi.json`.
 - Produces: `fetch_spec` leest ook een `file://`-URL. `urllib.request.urlopen` kan dat al, en een test bewijst het.
 - Produces: `spec_url` komt uit `OEAPI_SPEC_URL`, met standaard `f"{upstream}/openapi.json"`. De chart van Task 13 zet `OEAPI_SPEC_URL=file:///opt/gravitee-setup/openapi.json`. Compose zet hem niet, dus daar blijft `http://api:8000/openapi.json`.
 
-Compose blijft het script mounten (`docker-compose.pad-d.yml:141-147`).
+Compose blijft het script mounten (`docker-compose.integration.yml`, dienst `gravitee-setup`).
 Een eigen image is de keuze van §4.3, want de chart kan geen bestand buiten zijn map lezen, en in pad C staat `/openapi.json` achter de login.
 
 - [ ] **Step 1: Schrijf de falende tests**
@@ -902,9 +917,9 @@ Expected: de nieuwe tests FAIL, behalve `test_fetch_spec_reads_file_url` als `ur
 
 Run: `PYTEST tests/deploy/test_gravitee_setup.py tests/deploy/test_pinning.py -v`
 Expected: PASS.
-Run: `docker build -f deploy/docker/gravitee-setup.Dockerfile -t hhs-gravitee-setup:test .`
+Run: `docker build -f deploy/docker/gravitee-setup.Dockerfile -t gravitee-setup:test .`
 Expected: de build slaagt.
-Run: `docker run --rm --entrypoint python3 hhs-gravitee-setup:test -c "import json; d = json.load(open('/opt/gravitee-setup/openapi.json')); assert {'/persons', '/organisations'} <= set(d['paths'])"`
+Run: `docker run --rm --entrypoint python3 gravitee-setup:test -c "import json; d = json.load(open('/opt/gravitee-setup/openapi.json')); assert {'/persons', '/organisations'} <= set(d['paths'])"`
 Expected: exitcode 0.
 
 - [ ] **Step 5: Commit**
@@ -914,23 +929,23 @@ git add scripts/gravitee_setup.py deploy/docker/gravitee-setup.Dockerfile tests/
 git commit -m "feat(padd): Gravitee-setup met instelbare upstream en een eigen image (#105)"
 ```
 
-### Task 13: De chart `hhs-integration`
+### Task 13: De chart `integration-chart`
 
 **Files:**
-- Create: `deploy/kubernetes/hhs-integration-chart/Chart.yaml`, `values.yaml`, `templates/_helpers.tpl`
+- Create: `deploy/kubernetes/integration-chart/Chart.yaml`, `values.yaml`, `templates/_helpers.tpl`
 - Create: `templates/kafka-connect.yaml`, `templates/uc3.yaml`, `templates/uc3-replay-cronjob.yaml`, `templates/camel-soap.yaml`, `templates/soap-stub-cronjob.yaml`, `templates/kafka-verify-cronjob.yaml`, `templates/uc3-sftp-receiver.yaml`, `templates/gravitee-setup-job.yaml`
-- Create: `tests/deploy/test_hhs_integration_chart.py`, `templates/uc3-ca-configmap.yaml`, `files/uc3-ca.pem`
+- Create: `tests/deploy/test_integration_chart.py`, `templates/uc3-ca-configmap.yaml`, `files/uc3-ca.pem`
 
 **Interfaces:**
 - Produces, Gravitee-setup: de Job zet `OEAPI_SPEC_URL=file:///opt/gravitee-setup/openapi.json` (Task 12), en `GRAVITEE_UPSTREAM` uit `graviteeSetup.upstream`.
 - Produces, SFTP-ontvanger: `sshd_config`, `entrypoint.sh` en Compose blijven gelijk. `StrictModes` van sshd controleert het bestand en elke bovenliggende map tot `/`, en weigert een map met group- of world-schrijfrecht. De root van een Secret-volume (`1777`), een `emptyDir` (`0777`) en `/tmp` hebben dat recht. Daarom koppelt de chart alleen het bestand: de sleutel `authorized_keys` van `integration-uc3` met `subPath: authorized_keys` op `/run/uc3-server-keys/authorized_keys`, uit een Secret-volume met `defaultMode: 0440`. De bovenliggende mappen `/run/uc3-server-keys`, `/run` en `/` komen dan uit het image en de runtime.
-- Produces, CA van UC3: een ConfigMap `uc3-ca` uit `files/uc3-ca.pem`, gekoppeld op `/etc/uc3-ca/ca.pem`, en `UC3_CA_FILE=/etc/uc3-ca/ca.pem` als `uc3.caFile` leeg is. `PemTrust` vertrouwt precies één certificaat (`integration/uc3/src/main/java/nl/hhs/integration/uc3/PemTrust.java:14-55`), en UC3 haalt zijn token over TLS bij `https://auth.<domain>`. Zoek de root-CA van die keten met `openssl s_client -connect auth.dev.hhs.demo-platform.eu:443 -showcerts </dev/null`, en zet het openbare PEM van die root (zoals ISRG Root X1) in `files/uc3-ca.pem`. Een root-certificaat is geen secret.
+- Produces, CA van UC3: een ConfigMap `uc3-ca` uit `files/uc3-ca.pem`, gekoppeld op `/etc/uc3-ca/ca.pem`, en `UC3_CA_FILE=/etc/uc3-ca/ca.pem` als `uc3.caFile` leeg is. `PemTrust` vertrouwt precies één certificaat (`integration/uc3/src/main/java/org/example/integration/uc3/PemTrust.java:14-55`), en UC3 haalt zijn token over TLS bij `https://auth.<domain>`. Zoek de root-CA van die keten met `openssl s_client -connect auth.dev.hhs.demo-platform.eu:443 -showcerts </dev/null`, en zet het openbare PEM van die root (zoals ISRG Root X1) in `files/uc3-ca.pem`. Een root-certificaat is geen secret.
 - Produces, `values.yaml`:
 
 ```yaml
 global:
   registry: ghcr.io/ceferonl
-  tag: "dev" # hhs-release-tag
+  tag: "dev" # platform-release-tag
   domain: ""
 kafkaConnect: {enabled: true, replicas: 0, replicationFactor: 3}
 uc3: {enabled: true, replicas: 0, oeapiBaseUrl: "", caFile: ""}
@@ -942,7 +957,7 @@ uc3SftpReceiver: {enabled: false, storage: 1Gi}
 graviteeSetup: {enabled: true, managementUrl: "", upstream: ""}
 ```
 
-- Produces, images: `<global.registry>/<naam>:<global.tag>` met de namen `hhs-kafka-connect`, `hhs-uc3`, `hhs-camel`, `hhs-soap-stub`, `hhs-uc3-sftp-receiver` en `hhs-gravitee-setup`.
+- Produces, images: `<global.registry>/<naam>:<global.tag>` met de namen `kafka-connect`, `uc3`, `camel`, `soap-stub`, `uc3-sftp-receiver` en `gravitee-setup`.
 - Produces, workloads:
   - Deployments `kafka-connect`, `uc3` en `camel-soap` met `replicas` uit de values.
   - Deployment `uc3-sftp-receiver` met strategy `Recreate`, een PVC `uc3-sftp-data` op `/srv/sftp`, en een Service `uc3-sftp-receiver` op poort 2222. Zo klopt de host in `known_hosts` en in `uc3.sftp.uri`.
@@ -966,7 +981,7 @@ graviteeSetup: {enabled: true, managementUrl: "", upstream: ""}
 
 - [ ] **Step 1: Schrijf de falende tests**
 
-`tests/deploy/test_hhs_integration_chart.py` rendert met `render(..., chart=INTEGRATION_CHART)` uit `tests/deploy/test_chart.py`, en zet de verplichte waarden met `set_values`.
+`tests/deploy/test_integration_chart.py` rendert met `render(..., chart=INTEGRATION_CHART)` uit `tests/deploy/test_chart.py`, en zet de verplichte waarden met `set_values`.
 
 ```python
 def test_default_scales_kafka_workloads_to_zero(): ...
@@ -974,7 +989,7 @@ def test_default_has_no_stub_or_receiver(): ...
 def test_stub_and_receiver_follow_their_switch(): ...   # --set soapStub.enabled=true,uc3SftpReceiver.enabled=true
 def test_every_container_is_hardened(): ...
 def test_chart_renders_no_secret(): ...
-def test_images_use_registry_and_release_tag(): ...     # registry == srdp.toml [deploy] hhs_registry
+def test_images_use_registry_and_release_tag(): ...     # registry == srdp.toml [deploy] project_registry
 def test_kafka_secrets_are_optional(): ...
 def test_replicas_value_sets_deployments(): ...
 def test_on_demand_jobs_are_suspended(): ...
@@ -988,55 +1003,55 @@ def test_sftp_keys_mounted_as_single_file(): ...        # mountPath gelijk aan A
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/deploy/test_hhs_integration_chart.py -v`
+Run: `PYTEST tests/deploy/test_integration_chart.py -v`
 Expected: FAIL, de chart bestaat niet.
 
 - [ ] **Step 3: Schrijf de chart**
 
-Neem per onderdeel de env, de volumes en de commando's over van Compose (`docker-compose.pad-d.yml:22-48`, `:272-305`, `:333-371`, `:422-468`), met de Secrets hierboven in plaats van `.env`.
+Neem per onderdeel de env, de volumes en de commando's over van Compose (`docker-compose.integration.yml`, diensten `kafka-connect`, `camel`, `soap-stub`, `uc3-sftp-receiver`, `uc3-camel` en `uc3-replay` met hun anker `x-uc3-camel`, en `docker-compose.hr-integration.yml`, dienst `kafka-connect`), met de Secrets hierboven in plaats van `.env`.
 Elk template begint met `{{- if .Values.<onderdeel>.enabled }}`.
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
-Run: `PYTEST tests/deploy/test_hhs_integration_chart.py tests/deploy/test_chart.py -v`
+Run: `PYTEST tests/deploy/test_integration_chart.py tests/deploy/test_chart.py -v`
 Expected: PASS.
-Run: `docker build -t hhs-uc3-sftp-receiver:test deploy/docker/uc3-sftp-receiver && docker run --rm --entrypoint stat hhs-uc3-sftp-receiver:test -c '%a %U %n' / /run`
+Run: `docker build -t uc3-sftp-receiver:test deploy/docker/uc3-sftp-receiver && docker run --rm --entrypoint stat uc3-sftp-receiver:test -c '%a %U %n' / /run`
 Expected: de build slaagt, en `/` en `/run` hebben geen group- of world-schrijfrecht en zijn van `root`. Heeft een van beide dat recht wel, stop dan en stel de keuze met `lighthouse ask`.
 De live SFTP-login bewijst Task 19 Step 6 met `padd-uc3-check dev`.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add deploy/kubernetes/hhs-integration-chart tests/deploy/test_hhs_integration_chart.py
-git commit -m "feat(padd): chart hhs-integration voor de integratielaag (#105)"
+git add deploy/kubernetes/integration-chart tests/deploy/test_integration_chart.py
+git commit -m "feat(padd): chart integration-chart voor de integratielaag (#105)"
 ```
 
 ### Task 14: Uitbrengen van de images en de tweede chart
 
 **Files:**
-- Modify: `.github/workflows/hhs-release.yml:25` (`HHS_IMAGES`), `:73-86` (matrix), `:302-355` (job `chart`), `:380-395` (job `verify`)
-- Modify: `tests/deploy/test_hhs_release.py`, `tests/deploy/test_pinning.py:153-170`
+- Modify: `.github/workflows/platform-release.yml:25` (`PROJECT_IMAGES`), `:73-86` (matrix), `:302-355` (job `chart`), `:380-395` (job `verify`)
+- Modify: `tests/deploy/test_platform_release.py`, `tests/deploy/test_pinning.py:153-170`
 
 **Interfaces:**
 - Produces, matrix van de job `build`:
 
 | `name` | `context` | `dockerfile` |
 |---|---|---|
-| `hhs-kafka-connect` | `deploy/docker/hhs-kafka-connect` | `deploy/docker/hhs-kafka-connect/Dockerfile` |
-| `hhs-uc3` | `integration` | `integration/uc3/Dockerfile` |
-| `hhs-camel` | `integration` | `integration/camel/Dockerfile` |
-| `hhs-soap-stub` | `integration` | `integration/soap-stub/Dockerfile` |
-| `hhs-uc3-sftp-receiver` | `deploy/docker/uc3-sftp-receiver` | `deploy/docker/uc3-sftp-receiver/Dockerfile` |
-| `hhs-gravitee-setup` | `.` | `deploy/docker/gravitee-setup.Dockerfile` |
+| `kafka-connect` | `deploy/docker/kafka-connect` | `deploy/docker/kafka-connect/Dockerfile` |
+| `uc3` | `integration` | `integration/uc3/Dockerfile` |
+| `camel` | `integration` | `integration/camel/Dockerfile` |
+| `soap-stub` | `integration` | `integration/soap-stub/Dockerfile` |
+| `uc3-sftp-receiver` | `deploy/docker/uc3-sftp-receiver` | `deploy/docker/uc3-sftp-receiver/Dockerfile` |
+| `gravitee-setup` | `.` | `deploy/docker/gravitee-setup.Dockerfile` |
 
-- Produces, job `chart`: `pin-chart` op `deploy/kubernetes/hhs-integration-chart/values.yaml`, vóór de login. Daarna pakken, weigeren bij een bestaande versie, pushen en tekenen in een lus over `srdp-chart` en `hhs-integration`.
-- Produces, job `verify`: `charts/hhs-integration` in de lijst met pakketten.
+- Produces, job `chart`: `pin-chart` op `deploy/kubernetes/integration-chart/values.yaml`, vóór de login. Daarna pakken, weigeren bij een bestaande versie, pushen en tekenen in een lus over `srdp-chart` en `integration-chart`.
+- Produces, job `verify`: `charts/integration-chart` in de lijst met pakketten.
 - Produces, `test_pinning.py`: `test_every_chart_image_has_a_digest` leest `deploy/kubernetes/*-chart/values*.yaml`. Een nieuwe test `test_every_gitops_release_image_has_a_digest` leest `spec.values` van elke HelmRelease onder `deploy/gitops/` met `chart_images`, en laat alleen de eigen images zonder digest toe.
 
 - [ ] **Step 1: Pas de tests aan en schrijf de nieuwe**
 
 ```python
-def test_workflow_builds_the_hhs_images() -> None: ...       # de set met de tien namen en Dockerfiles
+def test_workflow_builds_the_project_images() -> None: ...       # de set met de tien namen en Dockerfiles
 def test_release_publishes_integration_chart() -> None: ...  # pin-chart op de chart-values, beide charts in push en verify
 def test_every_gitops_release_image_has_a_digest() -> None: ...
 ```
@@ -1045,30 +1060,29 @@ Pas `test_chart_runs_repo_code_before_login` aan op het nieuwe aantal stappen me
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/deploy/test_hhs_release.py tests/deploy/test_pinning.py -v`
+Run: `PYTEST tests/deploy/test_platform_release.py tests/deploy/test_pinning.py -v`
 Expected: FAIL op de nieuwe en aangepaste tests.
 
 - [ ] **Step 3: Pas de workflow aan**
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
-Run: `PYTEST tests/deploy/test_hhs_release.py tests/deploy/test_pinning.py -v`
+Run: `PYTEST tests/deploy/test_platform_release.py tests/deploy/test_pinning.py -v`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add .github/workflows/hhs-release.yml tests/deploy/test_hhs_release.py tests/deploy/test_pinning.py
+git add .github/workflows/platform-release.yml tests/deploy/test_platform_release.py tests/deploy/test_pinning.py
 git commit -m "ci(release): images en chart van de integratielaag uitbrengen (#105)"
 ```
 
 ### Task 15: Basis en leaf `integration-dev`
 
 **Files:**
-- Create: `deploy/gitops/integration/base/{kustomization.yaml,helmrepository-hhs.yaml,helmchart.yaml,helmrelease-integration.yaml,helmrepository-gravitee.yaml,helmrelease-gravitee.yaml}`
+- Create: `deploy/gitops/integration/base/{kustomization.yaml,helmrepository-platform.yaml,helmchart.yaml,helmrelease-integration.yaml,helmrepository-gravitee.yaml,helmrelease-gravitee.yaml}`
 - Modify: `deploy/gitops/clusters/ovhcloud/integration-dev/apps/{kustomization.yaml,externalsecret-db.yaml}`
 - Create: `deploy/gitops/clusters/ovhcloud/integration-dev/apps/{externalsecret-kafka.yaml,externalsecret-gravitee.yaml,externalsecret-uc3.yaml,externalsecret-soap.yaml,integration-values.yaml}`
-- Modify: `deploy/gitops/srdp/base/helmchart.yaml:12` en `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml` (versie `0.1.0-rc.7`). De leaves `stage` en `prod` houden hun versie, want stage en prod vallen buiten dit issue (spec, kop, en §11).
 - Test: `tests/deploy/test_gitops.py`
 
 De generieke delen staan in `deploy/gitops/integration/base/`, zoals `srdp/base` voor pad C.
@@ -1079,8 +1093,8 @@ Dit wijkt af van de boom in spec §5 en volgt het patroon van `srdp/base`.
 **Interfaces:**
 - Consumes: de chart van Task 13, de OKMS-paden van Task 2 en Task 11.
 - Produces, in `base` (namespace `integration`):
-  - HelmRepository `srdp-hhs` (OCI `oci://ghcr.io/ceferonl/charts`).
-  - HelmChart `hhs-integration` met chart `hhs-integration`, een versie die de leaf zet, en de cosign-controle van `srdp/base/helmchart.yaml:21-25`.
+  - HelmRepository `platform` (OCI `oci://ghcr.io/ceferonl/charts`).
+  - HelmChart `integration-chart` met chart `integration-chart`, een versie die de leaf zet, en een cosign-controle zoals `srdp/base/helmchart.yaml`, met `subject` `^https://github\\.com/ceferonl/polder/\\.github/workflows/platform-release\\.yml@refs/tags/platform-v.*$`. De controle van `srdp/base` blijft op de oude workflow tot #356.
   - HelmRelease `integration` met `chartRef` naar die HelmChart, `dependsOn` op `gravitee`, `install.remediation.retries: 3`, en `valuesFrom` met `{kind: ConfigMap, name: integration-kafka-replicas, valuesKey: values.yaml, optional: true}`.
   - HelmRepository `graviteeio` (`https://helm.gravitee.io`) en HelmRelease `gravitee` met chart `apim` op een vaste versie die Gravitee `4.14.17` levert.
 - Produces, waarden van `gravitee`:
@@ -1088,40 +1102,39 @@ Dit wijkt af van de boom in spec §5 en volgt het patroon van `srdp/base`.
   - `management.type: jdbc` en `ratelimit.type: jdbc` op de database `gravitee`, met de URL `jdbc:postgresql://$(PGHOST):$(PGPORT)/gravitee?sslmode=verify-full&sslrootcert=/etc/pg/ca.crt` en `PGHOST`, `PGPORT` en `GRAVITEE_DB_PASSWORD` uit `integration-db`.
   - Kubernetes vervangt `$(PGHOST)` alleen in de env van een container, niet in een bestand dat de chart `apim` schrijft. Zet de JDBC-URL daarom als env-variabele per component (zoals `gravitee_management_jdbc_url` en `gravitee_ratelimit_jdbc_url`), in de env-lijst na `PGHOST` en `PGPORT`. Controleer de namen met de render van `apim`.
   - MongoDB en Elasticsearch uit, en `analytics.type: none`.
-  - de admin-gebruiker met zijn wachtwoord, het JWT-geheim en het node-wachtwoord uit `integration-gravitee`, zoals op Compose (`docker-compose.pad-d.yml:73-79`, `:111`).
+  - de admin-gebruiker met zijn wachtwoord, het JWT-geheim en het node-wachtwoord uit `integration-gravitee`, zoals op Compose (`docker-compose.integration.yml`, diensten `gravitee-management-api` en `gravitee-gateway`).
   - elke Service van het type `ClusterIP`, en geen Ingress.
-  - de images `graviteeio/apim-management-api`, `graviteeio/apim-gateway` en `graviteeio/apim-portal-ui` met tag `4.14.17` en de digests van `docker-compose.pad-d.yml:69`, `:91` en `:129`.
+  - de images `graviteeio/apim-management-api`, `graviteeio/apim-gateway` en `graviteeio/apim-portal-ui` met tag `4.14.17` en de digests van `docker-compose.integration.yml`, diensten `gravitee-management-api`, `gravitee-gateway` en `gravitee-portal`.
 - Produces, ExternalSecrets in de leaf:
   - `integration-db` krijgt `GRAVITEE_DB_PASSWORD` (`integration/srdp-gravitee` `db-password`) en `HR_CDC_PASSWORD` (`integration/srdp-hr-cdc` `password`).
   - `kafka-cdc-connect`, `kafka-uc3`, `kafka-camel-soap` en `kafka-verify`, uit `integration/kafka` en `integration/kafka-<user>`, zonder `deletionPolicy`.
   - `integration-gravitee` uit `integration/srdp-gravitee`.
-  - `integration-uc3` uit `integration/hhs-uc3`, `integration/srdp-uc3-sftp` en `integration/srdp-uc3-sftp-public`.
+  - `integration-uc3` uit `integration/uc3-client`, `integration/srdp-uc3-sftp` en `integration/srdp-uc3-sftp-public`.
   - `integration-soap` uit `integration/srdp-soap` en `integration/srdp-soap-keys`, met `decodingStrategy: Base64` voor de drie `.p12`-sleutels.
   - Elk nieuw ExternalSecret in de leaf gebruikt een lijst `data`, ook naast `dataFrom`, want `test_no_remote_property_holds_a_dot` leest `spec.data` van elk ExternalSecret in de leaf (`tests/deploy/test_gitops.py:835-844`).
-- Produces, `integration-values.yaml`: een patch op HelmChart `hhs-integration` met `version: "0.1.0-rc.7"`, en een patch op HelmRelease `integration` met `global.domain: dev.hhs.demo-platform.eu`, `uc3.oeapiBaseUrl` (de gateway-Service in de namespace, met poort en pad uit de render van de Gravitee-chart), `uc3.caFile` leeg zodat de ConfigMap `uc3-ca` van Task 13 geldt, `soapStub.enabled: true`, `uc3SftpReceiver.enabled: true`, `uc3Replay.enabled: true`, `graviteeSetup.managementUrl` (de management-Service) en `graviteeSetup.upstream: https://api.dev.hhs.demo-platform.eu`.
+- Produces, `integration-values.yaml`: een patch op HelmChart `integration-chart` met `version: "0.1.0-rc.8"`, en een patch op HelmRelease `integration` met `global.domain: dev.hhs.demo-platform.eu`, `uc3.oeapiBaseUrl` (de gateway-Service in de namespace, met poort en pad uit de render van de Gravitee-chart), `uc3.caFile` leeg zodat de ConfigMap `uc3-ca` van Task 13 geldt, `soapStub.enabled: true`, `uc3SftpReceiver.enabled: true`, `uc3Replay.enabled: true`, `graviteeSetup.managementUrl` (de management-Service) en `graviteeSetup.upstream: https://api.dev.hhs.demo-platform.eu`.
 
 - [ ] **Step 1: Schrijf de falende tests**
 
 ```python
 def test_integration_release_reads_replicas_configmap(): ...
 def test_integration_release_waits_for_gravitee(): ...
-def test_integration_chart_is_verified(): ...            # dezelfde matchOIDCIdentity als srdp/base
-def test_integration_pins_the_srdp_version(): ...        # versie hhs-integration == versie srdp in dev
+def test_integration_chart_is_verified(): ...            # matchOIDCIdentity op platform-release.yml in ceferonl/polder
+def test_integration_leaf_pins_a_release(): ...          # de leaf pint een geldige releaseversie
 def test_gateway_has_no_public_entry(): ...              # geen Ingress, geen LoadBalancer, geen NodePort in de build en de Gravitee-waarden
 def test_gravitee_has_no_mongo_or_elastic(): ...
 def test_gravitee_admin_password_from_secret(): ...      # geen wachtwoord als letterlijke waarde, wel een secretKeyRef naar integration-gravitee
 def test_soap_keystores_decode_base64(): ...
 def test_leaf_values_render_the_chart(): ...             # render de chart met spec.values van de leaf: stub-CronJob en receiver bestaan, elke container is gehard
 def test_gravitee_jdbc_url_in_env(): ...                 # de URL met $(PGHOST) staat in de env na PGHOST en PGPORT, en niet in een ConfigMap van apim
-def test_stage_and_prod_keep_their_pin(): ...            # stage en prod pinnen hun versie van vóór dit plan
 ```
 
 `test_integration_leaf_builds` en `test_padd_kustomization_order` blijven gelden.
-`test_leaf_pins_one_version` (`tests/deploy/test_gitops.py:292-297`) eist één versie voor dev, stage en prod. Pas hem aan: elke leaf pint een geldige releaseversie, en dev pint de versie van de basis. De eis `len(set(versions.values())) == 1` vervalt, en de PR noemt dat.
+`test_leaf_pins_one_version` blijft gelijk, want geen leaf verandert de pin van `srdp-chart`.
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/deploy/test_gitops.py -k "integration or gateway or gravitee or soap or leaf_values or jdbc or keep_their_pin" -v`
+Run: `PYTEST tests/deploy/test_gitops.py -k "integration or gateway or gravitee or soap or leaf_values or jdbc" -v`
 Expected: FAIL.
 
 - [ ] **Step 3: Schrijf de basis en de leaf**
@@ -1147,8 +1160,8 @@ git commit -m "feat(padd): Flux rolt de integratielaag en Gravitee uit in dev (#
 **Files:**
 - Modify: `Justfile` (blok pad D, `padd-down` op `:888-932`, `padd-netcheck` op `:992-1060`)
 - Modify: `src/srdp/setup/padd_netcheck.py:38-124`
-- Modify: `projects/hhs-hr/src/seed/source.py`, `projects/hhs-hr/src/seed/__main__.py`
-- Test: `tests/deploy/test_pad_d_kafka.py`, `tests/deploy/test_pad_d.py:386-413`, `tests/setup/test_padd_netcheck.py`, `tests/projects/hhs_hr/seed/test_source.py`
+- Modify: `projects/hr/src/seed/source.py`, `projects/hr/src/seed/__main__.py`
+- Test: `tests/deploy/test_pad_d_kafka.py`, `tests/deploy/test_pad_d.py:386-413`, `tests/setup/test_padd_netcheck.py`, `tests/projects/hr/seed/test_source.py`
 
 **Interfaces:**
 - Consumes: Task 3 (`_padd-kafka-tofu`, guarded apply), Task 7 (`seed cdc-reset`), Task 13 (CronJobs, Deployments), Task 15 (ConfigMap-naam).
@@ -1157,26 +1170,26 @@ git commit -m "feat(padd): Flux rolt de integratielaag en Gravitee uit in dev (#
   1. Druk de prijs per maand af. Zonder `--yes` eindigt het recept met exitcode 1, zonder tofu-aanroep.
   2. Guarded apply van `pad-d-kafka`.
   3. Vergelijk `kafka_port` van `dev-kafka` met `kafka_port` van `pad-d/envs/dev`, en stop bij een verschil.
-  4. Annoteer `force-sync` op de ExternalSecrets `kafka-*` in `integration` en `hhs-kafka-*` in `srdp`, en wacht tot hun Secrets bestaan (120 s).
+  4. Annoteer `force-sync` op de ExternalSecrets `kafka-*` in `integration` en `kafka-*` in `srdp`, en wacht tot hun Secrets bestaan (120 s).
   5. Zet de ConfigMap `integration-kafka-replicas` met `values.yaml` = `{kafkaConnect: {replicas: 1}, uc3: {replicas: 1}, camelSoap: {replicas: 1}}`, draai `flux reconcile helmrelease integration -n integration`, en wacht tot `health.sh` in `deploy/kafka-connect` slaagt (`PADD_KAFKA_CONNECT_TIMEOUT`, standaard 600 s).
-  6. Draai `python -m seed cdc-reset` in de Deployment van `hhs-hr` op het datacluster. Stop met exitcode 1 als dat faalt, zonder herstart.
-  7. Herstart de Deployment van `hhs-hr` en wacht op `rollout status`.
+  6. Draai `python -m seed cdc-reset` in de Deployment van `hr` op het datacluster. Stop met exitcode 1 als dat faalt, zonder herstart.
+  7. Herstart de Deployment van `hr` en wacht op `rollout status`.
   8. Met `--issue <nr>` zet het recept de prijs en de starttijd als comment op dat issue.
 - Produces: `padd-kafka-down env`. Stappen, in deze volgorde:
   1. Verwijder de ConfigMap `integration-kafka-replicas` met `--ignore-not-found`, draai `flux reconcile helmrelease integration -n integration`, en wacht tot er geen pod van `kafka-connect` meer is.
   2. Verwijder het slot `hr_cdc` in een pod met `padd_netcheck_image` in `integration`, als de rol `hr_cdc`, met `SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'`. Bij een fout stopt het recept met exitcode 1, vóór de destroy, en drukt het die SQL af.
   3. `destroy` van `pad-d-kafka`, alleen als de state resources heeft.
-  4. Verwijder de Secrets `kafka-*` in `integration` en `hhs-kafka-*` in `srdp` met `--ignore-not-found`.
-  5. Herstart de Deployment van `hhs-hr`.
+  4. Verwijder de Secrets `kafka-*` in `integration` en `kafka-*` in `srdp` met `--ignore-not-found`.
+  5. Herstart de Deployment van `hr`.
   6. Druk de resources af die nog in de state van `pad-d/envs/dev` staan. De PR van deel 2 noemt hun prijs per maand.
 - Produces: `padd-down env` roept eerst `just padd-kafka-down "$env"` aan als `dev` is en de state van `dev-kafka` resources heeft.
 - Produces: `padd-soap-send env` start `kubectl create job --from=cronjob/soap-stub soap-send-<epoch>`, wacht tot die klaar is, en start daarna een Job uit `cronjob/kafka-verify`. Dat Job leest als `verify` met `kafka-console-consumer.sh --partition 0 --offset earliest` en `print.timestamp=true` op `srdp.hr.contract.changed`. Het recept slaagt als een bericht een tijdstempel na de start van de verzending heeft, en anders eindigt het met exitcode 1.
 - Produces: `padd-uc3-replay env` start `kubectl create job --from=cronjob/uc3-replay uc3-replay-<epoch>` in `integration` en wacht tot die klaar is. Zo start de replay alleen via een recept (spec §4.1).
 - Produces: seed-commando `cdc-toggle`. Het wisselt de achternaam van `CDC_STEP_EMPLOYEE_ID` tussen twee vaste waarden, zodat elke run een echte wijziging geeft.
-- Produces: `padd-uc3-check env` noteert de bestanden in `/srv/sftp/upload/hr` van `uc3-sftp-receiver`, draait `python -m seed cdc-toggle` in `hhs-hr`, en wacht op een nieuw `.csv` met een `.done` (`PADD_UC3_CHECK_TIMEOUT`, standaard 1200 s, want het schema loopt elke tien minuten). Het drukt de naam en het aantal regels af.
+- Produces: `padd-uc3-check env` noteert de bestanden in `/srv/sftp/upload/hr` van `uc3-sftp-receiver`, draait `python -m seed cdc-toggle` in `hr`, en wacht op een nieuw `.csv` met een `.done` (`PADD_UC3_CHECK_TIMEOUT`, standaard 1200 s, want het schema loopt elke tien minuten). Het drukt de naam en het aantal regels af.
 - Produces, `padd_netcheck.py`: veld `kafka_bootstrap: str | None` in `Targets`. Met een waarde komen er twee checks bij: `kafka mTLS` met het certificaat van `verify` (verwacht een geslaagde handshake) en `kafka zonder certificaat` (verwacht een geweigerde handshake). `padd-netcheck` koppelt `kafka-verify` als optioneel volume op `/etc/kafka` en leest de bootstrap uit dat Secret.
 
-De naam van de Deployment van `hhs-hr` volgt uit de Dagster-chart. Zoek hem met `helm template` op de waarden van pad C, en zet hem in een Justfile-variabele.
+De naam van de Deployment van `hr` volgt uit de Dagster-chart. Zoek hem met `helm template` op de waarden van pad C, en zet hem in een Justfile-variabele.
 
 - [ ] **Step 1: Schrijf de falende tests**
 
@@ -1200,13 +1213,13 @@ def test_padd_down_runs_in_order(...): ...            # aangepast: padd-kafka-do
 def test_kafka_checks_only_with_bootstrap(): ...
 def test_kafka_without_cert_expects_refusal(): ...
 
-# tests/projects/hhs_hr/seed/test_source.py
+# tests/projects/hr/seed/test_source.py
 def test_cdc_toggle_changes_surname_each_run(conn): ...
 ```
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/deploy/test_pad_d_kafka.py tests/deploy/test_pad_d.py tests/setup/test_padd_netcheck.py tests/projects/hhs_hr/seed -v`
+Run: `PYTEST tests/deploy/test_pad_d_kafka.py tests/deploy/test_pad_d.py tests/setup/test_padd_netcheck.py tests/projects/hr/seed -v`
 Expected: FAIL op de nieuwe tests.
 
 - [ ] **Step 3: Implementeer de recepten en de checks**
@@ -1216,13 +1229,13 @@ Een `kubectl`- of `flux`-fout stopt het recept. Lees een lijst eerst in een vari
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
-Run: `PYTEST tests/deploy tests/setup tests/projects/hhs_hr/seed -v`
+Run: `PYTEST tests/deploy tests/setup tests/projects/hr/seed -v`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Justfile src/srdp/setup/padd_netcheck.py projects/hhs-hr/src/seed tests
+git add Justfile src/srdp/setup/padd_netcheck.py projects/hr/src/seed tests
 git commit -m "feat(padd): recepten om Kafka aan en uit te zetten en de keten in dev te controleren (#105)"
 ```
 
@@ -1246,7 +1259,7 @@ Het issue noemt ADR 0023:55, D9-9 en de load balancer die `srdp-hhs-demo` aan de
 Run: `uv run python .lighthouse/scripts/gate_python.py -- PYTEST`
 Run: `uv run pytest tests/deploy/test_compose_beelink.py`
 Run: `lighthouse imports check`
-Run: `helm lint deploy/kubernetes/hhs-integration-chart`
+Run: `helm lint deploy/kubernetes/integration-chart`
 Run: `kubectl kustomize deploy/gitops/clusters/ovhcloud/integration-dev > /dev/null`
 Expected: alles groen.
 
@@ -1267,26 +1280,28 @@ De PR van deel 1 gebruikt `Refs #105`, want de live criteria volgen in deel 2.
 
 Deel 2 start op `main` na de merge van deel 1, in een nieuwe worktree, met `/superpowers:executing-plans` op dit plan vanaf Task 18.
 
-### Task 18: Release `0.1.0-rc.7`
+### Task 18: Release `0.1.0-rc.8`
 
-Flux volgt `main`. Na de tag haalt Flux `srdp` `0.1.0-rc.7` op, en de seed-hook `cdc-publication` faalt zonder de rol `hr_cdc` (Task 9). Daarom komen pad C en pad D vóór de tag.
+Voorwaarde: #356 is gesloten en Flux op dev reconcilieert een `platform-v*`-chart van `srdp-chart`. De chart `0.1.0-rc.5` kent de publicatie `hr_cdc`, de database `gravitee` en de Kafka-instellingen van `hr` niet. Is #356 open, stop dan en meld het op #105.
+
+Flux volgt `main`. Pin na de tag `srdp-chart` in dev op `0.1.0-rc.8`, in een eigen PR. Flux haalt hem dan op, en de seed-hook `cdc-publication` faalt zonder de rol `hr_cdc` (Task 9). Daarom komen pad C en pad D vóór de tag.
 Gravitee komt uit de upstream-chart en installeert al bij de merge, vóór de database `gravitee` bestaat. Die install faalt, en Task 19 Step 3 herstelt hem.
 
 - [ ] **Step 0: Pas pad C en pad D toe, vóór de tag**
 
 Run, op `main` en in deze volgorde: `just padc-access dev`, `just padc-apply dev`, `just padc-secrets dev`, `just padd-apply dev`, `just padd-secrets dev`, `just padc-oidc dev`.
-Expected: elke stap eindigt zonder fout. `padc-apply` maakt `hr_cdc`, `padd-apply` schrijft `kafka-port`, en de OKMS-paden `integration/srdp-gravitee`, `integration/srdp-hr-cdc` en `integration/hhs-uc3` bestaan.
+Expected: elke stap eindigt zonder fout. `padc-apply` maakt `hr_cdc`, `padd-apply` schrijft `kafka-port`, en de OKMS-paden `integration/srdp-gravitee`, `integration/srdp-hr-cdc` en `integration/uc3-client` bestaan.
 
 - [ ] **Step 1: Tag de merge-commit**
 
-Run: `git fetch origin && git tag -l 'hhs-v0.1.0-rc.7'`
+Run: `git fetch origin && git tag -l 'platform-v0.1.0-rc.8'`
 Expected: geen uitvoer. Bestaat de tag al, stop dan en stel de keuze voor een nieuwe versie met `lighthouse ask`.
-Run: `git tag -a hhs-v0.1.0-rc.7 -m "HHs demo 0.1.0-rc.7" origin/main && git push origin hhs-v0.1.0-rc.7`
+Run: `git tag -a platform-v0.1.0-rc.8 -m "Platform 0.1.0-rc.8" origin/main && git push origin platform-v0.1.0-rc.8`
 
 - [ ] **Step 2: Vraag de gebruiker de pakketten openbaar te zetten**
 
-Wacht tot de jobs `build`, `tag` en `chart` van `hhs-release.yml` klaar zijn met `gh run view`.
-Stel daarna één vraag met `lighthouse ask`. De vraag noemt de zeven pakketten `hhs-kafka-connect`, `hhs-uc3`, `hhs-camel`, `hhs-soap-stub`, `hhs-uc3-sftp-receiver`, `hhs-gravitee-setup` en `charts/hhs-integration`, met per pakket de link naar zijn instellingen op `https://github.com/orgs/ceferonl/packages/container/<pakket>/settings`. Codeer een `/` in de pakketnaam als `%2F`, zoals `hhs-release.yml:394`, dus `charts%2Fhhs-integration`. De opties zijn *gedaan* en *anders*. Stop daarna.
+Wacht tot de jobs `build`, `tag` en `chart` van `platform-release.yml` klaar zijn met `gh run view`.
+Stel daarna één vraag met `lighthouse ask`. De vraag noemt de zeven pakketten `kafka-connect`, `uc3`, `camel`, `soap-stub`, `uc3-sftp-receiver`, `gravitee-setup` en `charts/integration-chart`, met per pakket de link naar zijn instellingen op `https://github.com/orgs/ceferonl/packages/container/<pakket>/settings`. Codeer een `/` in de pakketnaam als `%2F`, zoals `platform-release.yml:394`, dus `charts%2Fintegration-chart`. De opties zijn *gedaan* en *anders*. Stop daarna.
 
 - [ ] **Step 3: Draai de job `verify` opnieuw**
 
@@ -1307,23 +1322,23 @@ Expected: geen wijziging.
 
 - [ ] **Step 3: Wacht op Flux**
 
-Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padc-dev.yaml get helmreleases -n srdp`
-Expected: `srdp` is `Ready` op `0.1.0-rc.7`. De setup-hook heeft dan de database `gravitee` gemaakt, en de seed-hook de publicatie `hr_cdc`.
-Is `srdp` niet `Ready`, draai dan `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padc-dev.yaml reconcile helmrelease srdp -n srdp --force` en controleer opnieuw.
-Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padd-dev.yaml reconcile helmrelease gravitee -n integration --force`
-Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padd-dev.yaml reconcile helmrelease integration -n integration --force`
-Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padd-dev.yaml get helmreleases -n integration`
-Expected: `gravitee` en `integration` zijn `Ready`, met chart `hhs-integration` `0.1.0-rc.7` en de revisie van de merge-commit.
-Is een release na de geforceerde reconcile niet `Ready`, lees dan `flux events` en de pods. Een fout in de code herstel je in een PR met een nieuwe versie `0.1.0-rc.8`, via Task 18.
+Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml get helmreleases -n srdp`
+Expected: `srdp` is `Ready` op `0.1.0-rc.8`. De setup-hook heeft dan de database `gravitee` gemaakt, en de seed-hook de publicatie `hr_cdc`.
+Is `srdp` niet `Ready`, draai dan `flux --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml reconcile helmrelease srdp -n srdp --force` en controleer opnieuw.
+Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml reconcile helmrelease gravitee -n integration --force`
+Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml reconcile helmrelease integration -n integration --force`
+Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml get helmreleases -n integration`
+Expected: `gravitee` en `integration` zijn `Ready`, met chart `integration-chart` `0.1.0-rc.8` en de revisie van de merge-commit.
+Is een release na de geforceerde reconcile niet `Ready`, lees dan `flux events` en de pods. Een fout in de code herstel je in een PR met een nieuwe versie `0.1.0-rc.9`, via Task 18.
 
 - [ ] **Step 4: Zet Kafka aan**
 
 Run: `just padd-kafka-up dev --yes --issue 105`
-Expected: de connector is `RUNNING`, de reset slaagt, en `hhs-hr` start opnieuw in de CDC-modus.
+Expected: de connector is `RUNNING`, de reset slaagt, en `hr` start opnieuw in de CDC-modus.
 
 - [ ] **Step 5: Meet het geheugen**
 
-Run: `kubectl --kubeconfig ~/.config/srdp-hhs/kubeconfig-padd-dev.yaml top pods -n integration` en `top nodes`.
+Run: `kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml top pods -n integration` en `top nodes`.
 Expected: de node blijft onder 85 % geheugen. Daarboven verhoog je `desired_nodes` naar 2 in `pad-d/envs/dev/main.tf:87-92`, in een eigen PR.
 
 - [ ] **Step 6: Controleer het netwerk en de keten**
@@ -1343,7 +1358,7 @@ Noteer de Kubernetes-versie (`pad-d/envs/dev/main.tf:77` en `kubectl version`), 
 - [ ] **Step 8: Zet Kafka uit**
 
 Run: `just padd-kafka-down dev`
-Expected: exitcode 0, geen slot `hr_cdc` meer, een lege state van `dev-kafka`, en `hhs-hr` weer in pad A.
+Expected: exitcode 0, geen slot `hr_cdc` meer, een lege state van `dev-kafka`, en `hr` weer in pad A.
 
 - [ ] **Step 9: Schrijf de verificatie en open de PR**
 
