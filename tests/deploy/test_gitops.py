@@ -264,6 +264,7 @@ def built_release(env: str) -> dict:
 def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
     declared = {s["secret"] for s in tomllib.loads(SECRETS_TOML.read_text())["secret"]}
+    assert declared >= DEV_MONITORING_SECRETS
     expected = declared - NO_PADC_SECRETS - DEV_MONITORING_SECRETS | EXTRA_PADC_SECRETS
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 
@@ -299,12 +300,17 @@ def test_leaf_pins_one_version() -> None:
     assert len(set(versions.values())) == 1
 
 
-def render_leaf(env: str, tmp_path: Path) -> list[dict]:
-    """Render the chart with the four layers, the valuesFrom scalars and the values of a leaf."""
+def render_release(release: dict, tmp_path: Path) -> list[dict]:
+    """Render the chart with the four layers, the valuesFrom scalars and the values of a SRDP HelmRelease."""
     values_file = tmp_path / "leaf-values.yaml"
-    values_file.write_text(json.dumps(built_release(env)["spec"]["values"]))
+    values_file.write_text(json.dumps(release["spec"]["values"]))
     scalars = tuple(s for s in PADC_SCALARS if not s.startswith("global.domain="))
     return render(*PADC_FILES, set_values=scalars, extra_args=("-f", str(values_file)))
+
+
+def render_leaf(env: str, tmp_path: Path) -> list[dict]:
+    """Render the chart with the values of a leaf."""
+    return render_release(built_release(env), tmp_path)
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
