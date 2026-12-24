@@ -2108,7 +2108,7 @@ delta-spike-down:
 padc_zone := "demo-platform.eu"
 
 # Pad C hub (#123): plan the DNS zones and keys, and save the plan for review before padc-hub-apply
-padc-hub-plan:
+padc-hub-plan *args:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
@@ -2120,7 +2120,7 @@ padc-hub-plan:
 			printf '%s\t%s\n' "${name%.key}" "$(sed -n 's/^ROUTER_[A-Z]*_AUTH_KEY=//p' "$f")"
 		done | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}'
 	)"
-	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" {{args}}
 
 # Pad C hub (#125): create a reusable pre-auth key for the mesh router of one environment, store it and write it to OKMS
 padc-mesh-key env:

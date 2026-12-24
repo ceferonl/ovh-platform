@@ -687,6 +687,27 @@ def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
     assert "hskey-test-1" not in result.stdout + result.stderr
 
 
+def test_hub_plan_passes_extra_args(sandbox: Sandbox) -> None:
+    """padc-hub-plan hands extra arguments to tofu plan."""
+    hub = sandbox.root / STACK_REL / "pad-c" / "hub"
+    hub.mkdir(parents=True)
+    sandbox.write_secrets("ovhcloud-hub.secrets", "")
+    stub = sandbox.root / "tofu"
+    stub.write_text('#!/bin/sh\nfor a in "$@"; do echo "$a" >> "$LOG"; done\n')
+    result = sandbox.just("padc-hub-plan", "-exclude=ovh_iam_policy.dns")
+    assert result.returncode == 0, result.stderr
+    assert "-exclude=ovh_iam_policy.dns" in sandbox.log
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_postgres_allows_destroy(env: str) -> None:
+    """Each root turns off deletion protection on its Postgres, so a destroy can remove it."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    block = re.search(r'module "postgres" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, f"envs/{env}/main.tf has no module postgres"
+    assert re.search(r"deletion_protection\s*=\s*false", block.group(1))
+
+
 GUARDED = ("_ovhcloud-guarded-apply", "pad-c", "dev", "-target=module.cluster")
 
 

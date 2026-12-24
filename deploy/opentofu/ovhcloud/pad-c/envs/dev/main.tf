@@ -99,6 +99,9 @@ module "postgres" {
   plan          = "discovery"
   flavor        = "b3-4"
   allowed_cidrs = [module.network.subnet_cidr]
+
+  # dev is rebuilt by destroy and apply (#230).
+  deletion_protection = false
 }
 
 removed {
