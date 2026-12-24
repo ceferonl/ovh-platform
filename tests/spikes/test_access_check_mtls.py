@@ -48,3 +48,14 @@ def test_ssl_config_has_no_sasl(mtls: ModuleType) -> None:
     assert config["ssl.keystore.location"] == "/s/subscriber.p12"
     assert config["ssl.keystore.password"] == "x"
     assert not [key for key in config if key.startswith("sasl")]
+
+
+def test_code_names_lists_distinct_names(mtls: ModuleType) -> None:
+    """code_names names each error code once, in order of first sight."""
+    codes = [mtls.KafkaError._SSL, mtls.KafkaError._TRANSPORT, mtls.KafkaError._SSL]
+    assert mtls.code_names(codes) == "_SSL, _TRANSPORT"
+
+
+def test_code_names_of_no_codes(mtls: ModuleType) -> None:
+    """code_names returns none for an empty list."""
+    assert mtls.code_names([]) == "none"

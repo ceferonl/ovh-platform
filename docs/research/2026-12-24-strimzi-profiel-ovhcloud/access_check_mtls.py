@@ -4,14 +4,14 @@
 
 Runs the three checks of ``etl.event_access_check`` with ``security.protocol=SSL``.
 The third check offers a certificate of a foreign CA instead of a wrong password.
-Each check logs ``PASS <name>`` or ``FAIL <name>: <reason>``.
+Each check logs ``PASS <name>`` or ``FAIL <name>: <reason>``, and a line ``codes <name>: <names>`` with the error codes it saw.
 """
 
 import logging
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import confluent_kafka
 from confluent_kafka import KafkaError, KafkaException
@@ -69,21 +69,41 @@ def ssl_config(settings: CheckSettings, user: str) -> dict[str, str]:
     }
 
 
-def _verdict(codes: list[int], expected: set[int], unexpected: str) -> str | None:
-    """Return ``None`` when an expected code was seen, else a line with ``unexpected`` and the codes seen."""
+class Outcome(NamedTuple):
+    """The result of one check: ``reason`` is ``None`` when Kafka refused as expected."""
+
+    reason: str | None
+    codes: list[int]
+
+
+def code_names(codes: list[int]) -> str:
+    """Name the distinct error codes, in order of first sight.
+
+    Args:
+        codes: The librdkafka error codes.
+
+    Returns:
+        The names joined with a comma, or ``none`` for an empty list.
+    """
+    names = dict.fromkeys(KafkaError(code).name() for code in codes)
+    return ", ".join(names) or "none"
+
+
+def _verdict(codes: list[int], expected: set[int], unexpected: str) -> Outcome:
+    """Return an outcome without reason when an expected code was seen, else one that names ``unexpected``."""
     if expected.intersection(codes):
-        return None
-    return f"{unexpected}; error codes seen: {codes}"
+        return Outcome(None, codes)
+    return Outcome(f"{unexpected}; error codes seen: {code_names(codes)}", codes)
 
 
-def check_subscriber_cannot_publish(settings: CheckSettings) -> str | None:
+def check_subscriber_cannot_publish(settings: CheckSettings) -> Outcome:
     """Check that ``subscriber`` cannot produce to the topic.
 
     Args:
         settings: The check settings.
 
     Returns:
-        ``None`` on a topic or cluster authorization failure, else a line about what happened.
+        The outcome, without reason on a topic or cluster authorization failure.
     """
     codes: list[int] = []
     delivered: list[bool] = []
@@ -112,18 +132,18 @@ def check_subscriber_cannot_publish(settings: CheckSettings) -> str | None:
     except KafkaException as err:
         codes.append(err.args[0].code())
     if delivered:
-        return "the message was published"
+        return Outcome("the message was published", codes)
     return _verdict(codes, PUBLISH_DENIED, "no authorization failure")
 
 
-def check_foreign_group_is_denied(settings: CheckSettings) -> str | None:
+def check_foreign_group_is_denied(settings: CheckSettings) -> Outcome:
     """Check that a consumer group other than the listener group is refused.
 
     Args:
         settings: The check settings.
 
     Returns:
-        ``None`` on a group authorization failure, else a line about what happened.
+        The outcome, without reason on a group authorization failure.
     """
     codes: list[int] = []
     consumer = confluent_kafka.Consumer(
@@ -145,21 +165,21 @@ def check_foreign_group_is_denied(settings: CheckSettings) -> str | None:
                 continue
             error = message.error()
             if error is None:
-                return "the group read a message"
+                return Outcome("the group read a message", codes)
             codes.append(error.code())
     finally:
         consumer.close()
     return _verdict(codes, GROUP_DENIED, "no group authorization failure")
 
 
-def check_foreign_certificate_is_denied(settings: CheckSettings) -> str | None:
+def check_foreign_certificate_is_denied(settings: CheckSettings) -> Outcome:
     """Check that a certificate of a foreign CA is refused.
 
     Args:
         settings: The check settings; the check uses the keystore of ``stranger``.
 
     Returns:
-        ``None`` on a TLS or authentication failure, else a line about what happened.
+        The outcome, without reason on a TLS or authentication failure.
     """
     codes: list[int] = []
     admin = AdminClient(
@@ -179,14 +199,15 @@ def main() -> int:
     """Run the three checks, log the result of each, and return 1 when one fails."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     settings = CheckSettings()
-    checks: list[tuple[str, Callable[[CheckSettings], str | None]]] = [
+    checks: list[tuple[str, Callable[[CheckSettings], Outcome]]] = [
         ("subscriber_cannot_publish", check_subscriber_cannot_publish),
         ("foreign_group_is_denied", check_foreign_group_is_denied),
         ("foreign_certificate_is_denied", check_foreign_certificate_is_denied),
     ]
     failed = 0
     for name, check in checks:
-        reason = check(settings)
+        reason, codes = check(settings)
+        logger.info("codes %s: %s", name, code_names(codes))
         if reason is None:
             logger.info("PASS %s", name)
         else:
