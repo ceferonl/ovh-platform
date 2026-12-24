@@ -879,17 +879,19 @@ def render_private_traefik(tmp_path: Path, release: dict | None = None) -> list[
     values_file = tmp_path / "private-traefik-values.yaml"
     values_file.write_text(json.dumps(merge_values(values, release["spec"]["values"])))
     chart = CHART_DIR / "charts/traefik-37.4.0.tgz"
+    release_name = release["spec"].get("releaseName", release["metadata"]["name"])
+    namespace = release["spec"].get("targetNamespace", release["metadata"]["namespace"])
     args = [
         "helm",
         "template",
-        "srdp-traefik-private",
+        release_name,
         str(chart),
         "--namespace",
-        PRIVATE_NAMESPACE,
+        namespace,
         "-f",
         str(values_file),
     ]
-    # Fixed argv, no shell: every argument comes from this test module.
+    # No shell: the arguments come from this test module and the GitOps tree in the repository.
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
     return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
 
@@ -948,6 +950,11 @@ def test_private_traefik_acme_volume(tmp_path: Path) -> None:
     deployment = find(manifests_, "Deployment", "srdp-traefik-private")
     assert deployment["spec"]["strategy"]["rollingUpdate"] == {"maxUnavailable": 1, "maxSurge": 0}
     assert [m for m in manifests_ if m["kind"] == "PersistentVolumeClaim"]
+
+
+def test_private_base_has_no_websecure() -> None:
+    """The shared base sets no ports.websecure, because the dev patch adds and so overwrites that key."""
+    assert "websecure" not in private_release()["spec"]["values"]["ports"]
 
 
 def test_private_traefik_after_srdp() -> None:
