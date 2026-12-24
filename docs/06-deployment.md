@@ -728,9 +728,10 @@ After pad D wrote `integration/api-address`, give the address to the mesh.
 2. Run `just padc-apply <env>`.
 3. If the mesh router is on, apply the hub again, because it reads `mesh/routes`.
 
-In dev, `just padc-apply dev` replaced the router VM and ended with the known `auto_assign_public_ip` error.
-Untaint the router as [the mesh page](11-operator-mesh.md) describes.
-Because the apply ends in an error, OpenTofu does not write new outputs such as `mesh_router_private_ip`.
+In an earlier run on dev, `just padc-apply dev` replaced the router VM and ended with an `auto_assign_public_ip` error.
+The router module now ignores that field.
+If the apply ends with `Provider produced inconsistent result after apply` for the router, untaint the router as [the mesh page](11-operator-mesh.md) describes.
+After such an error, OpenTofu does not write new outputs such as `mesh_router_private_ip`.
 Write them with `just _padc-tofu dev APPLY apply -refresh-only -input=false -auto-approve`.
 Then run `just padc-secrets dev`, which writes `mesh/routes`.
 Then run `just padc-hub-plan` and `just padc-hub-apply`.
@@ -1022,7 +1023,7 @@ Do these steps after each node change, such as an MKS upgrade or a node replacem
 1. Run `just padc-apply dev`.
    Expect the recipe to end without an error.
    It replaces the members of the public load balancer.
-   If it also replaced the mesh router, do the steps under "After a new mesh router".
+   If it also replaced the mesh router, do steps 2 to 5 of "After a new mesh router".
 2. Run `just _padc-tofu dev PLAN output node_addresses`.
    Check that the list holds the addresses of the current nodes.
    If the list is old, do step 3 of "After a new mesh router".

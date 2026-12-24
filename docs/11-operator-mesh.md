@@ -137,6 +137,36 @@ Do these steps for such a host.
 The recipe `just padc-mesh-probe <env>` does the same for a test.
 It uses a private `tailscaled` with `--socket` and never the system daemon.
 
+### Run a command in a temporary mesh session
+
+The script `scripts/padc-mesh-session.sh` runs one command inside a temporary session on the mesh.
+`just padc-mesh-probe` and `just demo-record-platform` use it.
+The host needs `tailscale`, `tailscaled`, `tofu`, `jq`, `curl`, SSH access to the hub and a free port 1055 on `localhost`.
+
+```bash
+SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> <command> [args...]
+```
+
+The session has its own Headscale user `probe`, with a key that expires after 10 minutes.
+It has its own userspace `tailscaled`, so the system daemon stays untouched.
+The ACL gives `probe` access to the operator hosts only while `TF_VAR_operators` holds it.
+
+The command gets these variables.
+
+| Variable | Value |
+|---|---|
+| `MESH_PROXY` | The SOCKS5 proxy into the mesh, as `host:port`. |
+| `MESH_OPS_ADDRESS` | The address of `dagster.ops.<domain>`. It is empty when the mesh has no such record. |
+| `MESH_SOCKET` | The socket for `tailscale --socket`. |
+| `MESH_HUB_ADDRESS` | The public address of the Headscale VM. Do not log it or show it. |
+| `MESH_WORK_DIR` | A private folder that the session removes at the end. |
+
+The command gets no input on stdin, and it runs in its own process group.
+At every exit the script removes the node, the user, the key and the folder.
+It cannot clean up after `SIGKILL` or a power failure.
+The next session of the same environment then removes what is left.
+When a cleanup call fails, the script prints the command to run by hand.
+
 ## Reach the Dagster webserver
 
 An operator reaches `dagster.ops.<domain>` over the mesh, through the private Traefik of the environment.
