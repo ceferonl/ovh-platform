@@ -100,6 +100,7 @@ x-dagster-env: &dagster-env
   DUCKLAKE_DATA_PATH: /data/ducklake
   # The spike has no Marquez: the lineage sensor logs connection errors.
   MARQUEZ_URL: http://marquez.invalid
+  OPENMETADATA_URL: http://openmetadata:8585
   CATALOG_SPIKE_CATALOG: ${CATALOG_SPIKE_CATALOG:-unset}
   CATALOG_SPIKE_OM_BOT_TOKEN: ${CATALOG_SPIKE_OM_BOT_TOKEN:-unset}
   CATALOG_SPIKE_DATAHUB_TOKEN: ${CATALOG_SPIKE_DATAHUB_TOKEN:-unset}
@@ -435,12 +436,13 @@ services:
       - dagster-home:/dagster-home
       - ducklake-data:/data/ducklake
     networks: [spike]
+    # The DataHub plugin lags the server release: v1.9.0.7 is the latest on PyPI, the server is v1.10.0.
     entrypoint:
       - sh
       - -c
       - >-
         uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra openlineage --extra infra
-        && uv pip install -q acryl-datahub-dagster-plugin==1.10.0
+        && uv pip install -q acryl-datahub-dagster-plugin==1.9.0.7
         && exec /cache/venv/bin/python "$$@"
       - dagster
     command: ["-m", "dagster", "dev", "-h", "0.0.0.0", "-p", "3000", "-m", "catalog_defs"]

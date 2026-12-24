@@ -233,3 +233,38 @@ def test_with_contract_builds_schema_from_contract(monkeypatch: pytest.MonkeyPat
     assert list(columns) == list(table.columns)
     assert columns["employee_id"].type == "string"
     assert columns["employee_id"].description == table.columns["employee_id"]
+
+
+def catalog_env(monkeypatch: pytest.MonkeyPatch, catalog: str) -> None:
+    """Set the environment that catalog_defs needs to import."""
+    for name, value in {
+        "HR_SOURCE_DSN": "postgresql://u:p@127.0.0.1:1/none",
+        "MARQUEZ_URL": "http://marquez.invalid",
+        "DUCKLAKE_PG_PASSWORD": "pw",
+        "ODS_PG_USER": "ods_writer",
+        "ODS_PG_PASSWORD": "pw",
+        "CATALOG_SPIKE_CONTRACTS_DIR": str(CONTRACTS),
+        "CATALOG_SPIKE_OM_BOT_TOKEN": "bot",
+        "CATALOG_SPIKE_DATAHUB_TOKEN": "unset",
+        "CATALOG_SPIKE_CATALOG": catalog,
+    }.items():
+        monkeypatch.setenv(name, value)
+    sys.modules.pop("catalog_defs", None)
+    importlib.reload(importlib.import_module("etl.definitions"))
+
+
+def test_catalog_defs_openmetadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With openmetadata the defs hold its sensor, no schedule and the contract text on gold.hr_employee."""
+    catalog_env(monkeypatch, "openmetadata")
+    defs = load("catalog_defs").defs
+    assert "catalog_spike_openmetadata_sensor" in {s.name for s in defs.sensors}
+    assert not defs.schedules
+    spec = next(s for a in defs.assets for s in a.specs if s.key.path == ["gold", "hr_employee"])
+    assert spec.description == contracts()["gold.hr_employee"].description
+
+
+def test_catalog_defs_rejects_unknown_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unknown CATALOG_SPIKE_CATALOG makes the import raise ValueError."""
+    catalog_env(monkeypatch, "bogus")
+    with pytest.raises(ValueError, match="bogus"):
+        load("catalog_defs")
