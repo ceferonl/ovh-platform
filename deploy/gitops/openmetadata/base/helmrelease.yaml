@@ -36,6 +36,14 @@ spec:
     podSecurityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
     securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
     resources: {requests: {cpu: 250m, memory: 1536Mi}, limits: {memory: 2560Mi}}
+    # Preferred, not required: every node can run an SRDP pod, so a required rule would leave the pod Pending.
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector: {matchLabels: {app.kubernetes.io/instance: srdp}}
     extraEnvs:
       # The server reads 20 by default, and the chart has no value for it.
       - {name: DB_CONNECTION_POOL_MIN_IDLE, value: "5"}

@@ -72,9 +72,15 @@ def chart_pins() -> dict[str, str]:
     return {name: release(name)["spec"]["chart"]["spec"]["version"] for name in RELEASE_FILES}
 
 
-def render_release(name: str) -> list[dict]:
-    """Render the pinned chart of a HelmRelease with its values and fake valuesFrom values."""
-    spec = release(name)["spec"]
+def leaf_release(env: str, name: str) -> dict:
+    """Return the HelmRelease of a release name as the apps folder of a leaf builds it."""
+    [found] = [d for d in built_docs(f"{env}/apps") if d["kind"] == "HelmRelease" and d["metadata"]["name"] == name]
+    return found
+
+
+def render_release(env: str, name: str) -> list[dict]:
+    """Render the pinned chart of a HelmRelease with the values of a leaf and fake valuesFrom values."""
+    spec = leaf_release(env, name)["spec"]
     values = copy.deepcopy(spec["values"])
     for ref in spec.get("valuesFrom", []):
         set_path(values, ref["targetPath"], FAKE_CHART_VALUES[ref["valuesKey"]])
@@ -163,27 +169,31 @@ def test_justfile_pulls_the_pinned_charts() -> None:
     assert set(pulls) == wanted
 
 
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
 @pytest.mark.parametrize(("name", "image"), [("openmetadata", SERVER), ("openmetadata-search", SEARCH)])
-def test_every_image_has_the_digest(name: str, image: str) -> None:
-    assert set(images(render_release(name))) == {image}
+def test_every_image_has_the_digest(env: str, name: str, image: str) -> None:
+    assert set(images(render_release(env, name))) == {image}
 
 
-def test_secret_refs_exist() -> None:
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_secret_refs_exist(env: str) -> None:
     """Every Secret that a pod reads comes from the chart or from an ExternalSecret."""
-    docs = render_release("openmetadata")
+    docs = render_release(env, "openmetadata")
     made = {d["metadata"]["name"] for d in docs if d["kind"] == "Secret"}
     assert secret_names(docs) - made == OUTSIDE_SECRETS
 
 
-def test_server_mounts_ca_and_keys() -> None:
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_server_mounts_ca_and_keys(env: str) -> None:
     """The server, the migration and the reindex job mount the CA and the own key pair."""
-    for container in server_containers(render_release("openmetadata")):
+    for container in server_containers(render_release(env, "openmetadata")):
         mounts = {m["mountPath"]: m["name"] for m in container["volumeMounts"]}
         assert mounts == {"/pg-ca": "postgres-ca", "/jwt": "jwt"}
 
 
-def test_server_uses_own_keys() -> None:
-    env = chart_secret_env(render_release("openmetadata"))
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_server_uses_own_keys(env: str) -> None:
+    env = chart_secret_env(render_release(env, "openmetadata"))
     assert env["RSA_PUBLIC_KEY_FILE_PATH"] == "/jwt/public_key.der"
     assert env["RSA_PRIVATE_KEY_FILE_PATH"] == "/jwt/private_key.der"
     assert env["DB_PARAMS"] == "sslmode=verify-full&sslrootcert=/pg-ca/ca.crt"
@@ -191,40 +201,85 @@ def test_server_uses_own_keys() -> None:
     assert env["ELASTICSEARCH_HOST"] == "openmetadata-search"
 
 
-def test_fernet_key_from_secret() -> None:
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_fernet_key_from_secret(env: str) -> None:
     """Every server container reads the Fernet key and the database password from srdp-openmetadata."""
-    for container in server_containers(render_release("openmetadata")):
+    for container in server_containers(render_release(env, "openmetadata")):
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in container["env"] if "valueFrom" in e}
         assert refs["FERNET_KEY"] == {"name": "srdp-openmetadata", "key": "fernet-key"}
         assert refs["DB_USER_PASSWORD"] == {"name": "srdp-openmetadata", "key": "db-password"}
 
 
-def test_reindex_is_manual_and_forced() -> None:
-    [job] = [d for d in render_release("openmetadata") if d["kind"] == "CronJob"]
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_reindex_is_manual_and_forced(env: str) -> None:
+    [job] = [d for d in render_release(env, "openmetadata") if d["kind"] == "CronJob"]
     assert job["spec"]["suspend"] is True
     [container] = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"]
     words = " ".join([*container.get("command", []), *container.get("args", [])]).split()
     assert "--force" in words
 
 
-def test_search_service_name() -> None:
-    services = {d["metadata"]["name"] for d in render_release("openmetadata-search") if d["kind"] == "Service"}
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_search_service_name(env: str) -> None:
+    services = {d["metadata"]["name"] for d in render_release(env, "openmetadata-search") if d["kind"] == "Service"}
     assert "openmetadata-search" in services
     assert not any("opensearch-cluster-master" in name for name in services)
 
 
-def test_search_needs_no_privilege() -> None:
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_search_needs_no_privilege(env: str) -> None:
     """No search container is privileged or root, and the index needs no sysctl and has no security plugin."""
-    docs = render_release("openmetadata-search")
+    docs = render_release(env, "openmetadata-search")
     for pod in pod_specs(docs):
         for container in [*pod.get("initContainers", []), *pod["containers"]]:
             security = {**pod.get("securityContext", {}), **container.get("securityContext", {})}
             assert not security.get("privileged", False), container["name"]
             assert security.get("runAsUser", 0) != 0, container["name"]
+            assert security["allowPrivilegeEscalation"] is False, container["name"]
+            assert security["seccompProfile"] == {"type": "RuntimeDefault"}, container["name"]
+            assert security["capabilities"] == {"drop": ["ALL"]}, container["name"]
+            assert security["runAsNonRoot"] is True, container["name"]
+            assert security["runAsUser"] == 1000, container["name"]
+        assert pod["securityContext"]["fsGroup"] == 1000
     [config] = [d["data"]["opensearch.yml"] for d in docs if "opensearch.yml" in d.get("data", {})]
     settings = yaml.safe_load(config)
     assert settings["node.store.allow_mmap"] is False
     assert settings["plugins.security.disabled"] is True
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_server_is_hardened(env: str) -> None:
+    """Every server pod runs as 65532 without capabilities, escalation or token, and nobody can sign up."""
+    docs = render_release(env, "openmetadata")
+    for pod in pod_specs(docs):
+        assert pod["automountServiceAccountToken"] is False
+        for container in [*pod.get("initContainers", []), *pod["containers"]]:
+            security = {**pod["securityContext"], **container["securityContext"]}
+            assert security["runAsUser"] == 65532, container["name"]
+            assert security["runAsNonRoot"] is True, container["name"]
+            assert security["allowPrivilegeEscalation"] is False, container["name"]
+            assert security["capabilities"] == {"drop": ["ALL"]}, container["name"]
+    assert chart_secret_env(docs)["AUTHENTICATION_ENABLE_SELF_SIGNUP"] == "false"
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+@pytest.mark.parametrize(("name", "kind"), [("openmetadata", "Deployment"), ("openmetadata-search", "StatefulSet")])
+def test_prefers_a_node_without_srdp(env: str, name: str, kind: str) -> None:
+    """The big pod prefers, and does not require, a node without pods of the release srdp."""
+    [workload] = [d for d in render_release(env, name) if d["kind"] == kind]
+    assert workload["spec"]["template"]["spec"]["affinity"] == {
+        "podAntiAffinity": {
+            "preferredDuringSchedulingIgnoredDuringExecution": [
+                {
+                    "weight": 100,
+                    "podAffinityTerm": {
+                        "topologyKey": "kubernetes.io/hostname",
+                        "labelSelector": {"matchLabels": {"app.kubernetes.io/instance": "srdp"}},
+                    },
+                }
+            ]
+        }
+    }
 
 
 def test_releases_wait_in_order() -> None:
@@ -381,7 +436,7 @@ def pod_labels(docs: list[dict]) -> list[dict[str, str]]:
 @pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
 def test_policies_select_rendered_pods(env: str) -> None:
     """Each policy restricts ingress of pods that the charts render, so no policy selects nothing."""
-    rendered = [labels for name in RELEASE_FILES for labels in pod_labels(render_release(name))]
+    rendered = [labels for name in RELEASE_FILES for labels in pod_labels(render_release(env, name))]
     policies = component_docs(env, "NetworkPolicy")
     assert policies
     for name, policy in policies.items():

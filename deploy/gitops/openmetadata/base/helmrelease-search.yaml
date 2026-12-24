@@ -42,3 +42,14 @@ spec:
       - {name: DISABLE_INSTALL_DEMO_CONFIG, value: "true"}
     persistence: {size: 8Gi, enableInitChown: false}
     resources: {requests: {cpu: 250m, memory: 1536Mi}, limits: {memory: 2560Mi}}
+    # Helm merges these maps with the defaults of the chart.
+    podSecurityContext: {seccompProfile: {type: RuntimeDefault}}
+    securityContext: {allowPrivilegeEscalation: false}
+    # Preferred, not required: every node can run an SRDP pod, so a required rule would leave the pod Pending.
+    antiAffinity: custom
+    customAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            labelSelector: {matchLabels: {app.kubernetes.io/instance: srdp}}

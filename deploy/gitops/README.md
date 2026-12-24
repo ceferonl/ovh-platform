@@ -11,6 +11,8 @@ deploy/gitops/
   srdp/
     base/                    # HelmRepository srdp-hhs, HelmChart srdp and HelmRelease srdp
     ovhcloud/                # ExternalSecrets and external-dns for OVHcloud
+  openmetadata/
+    base/                    # Component with OpenMetadata and its search index, only in the leaf dev
   clusters/
     <cloud>/<env>/           # one leaf per cluster
       kustomization.yaml     #   pulls in infra and apps, Flux does not read it

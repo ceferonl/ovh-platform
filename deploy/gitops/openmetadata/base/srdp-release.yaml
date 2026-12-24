@@ -1,5 +1,6 @@
 # The database, the role password and the settings of the hr code location for OpenMetadata.
 # Helm replaces a list, so both lists repeat every row of values-padc.yaml.
+# Both lists must fit the chart version that the leaf pins: a row that the pinned chart does not know stops srdp-setup.
 - op: add
   path: /spec/values/setup
   value:
