@@ -165,12 +165,23 @@ The command gets no input on stdin, and it runs in its own process group.
 At every exit the script removes the node, the user, the key and the folder.
 It cannot clean up after `SIGKILL` or a power failure.
 The private `tailscaled` can then keep running and hold port 1055, so the next session stops at its port check.
+The command of the session can also keep running.
 Do these steps.
 
-1. Stop the leftover `tailscaled` that has `--socks5-server=localhost:1055`.
-2. Remove its temporary folder, which is the parent of its `--statedir` folder.
-3. Start a session of the same environment.
+1. Run `pgrep -af 'padc-mesh-session|padc-atlantis-probe'`.
+   A live session or a live `just padc-atlantis-probe` uses the same port.
+   If the command prints a process, wait until that process ends.
+2. Stop the command of the killed session if it still runs.
+   For `just demo-record-platform`, this is `record_platform.py`.
+   For `just padc-mesh-probe`, this is `_padc-mesh-probe-checks`.
+3. Run `pgrep -af 'socks5-server=localhost:1055'`.
+   It shows the leftover `tailscaled`.
+4. Write down the path after `--statedir=`.
+5. Stop the leftover `tailscaled`.
+6. Remove the parent folder of the `--statedir` path.
+7. Start a session of the same environment.
    It removes the node and the user with its keys from the hub.
+
 When a cleanup call fails, the script prints the command to run by hand.
 
 ## Reach the Dagster webserver

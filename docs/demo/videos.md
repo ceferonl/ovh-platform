@@ -59,12 +59,15 @@ Geen controle toetst de volgende uitspraken uit de ondertitels.
 - Alle gegevens zijn verzonnen.
 - Het invullen is geknipt omdat er een e-mailadres staat.
 - De startpagina opent alle onderdelen.
+- Het inloggen gebeurt met het account van de instelling.
 - De schedule van de keten staat aan.
+- De schedule heeft de getoonde run gestart.
+  Een run die iemand met de hand start, slaagt ook voor de controle.
 - Alleen wie de rol `hr-reader` heeft, krijgt het antwoord van de API.
 - Dagster beheren kan alleen via de mesh.
 
 De scan leest geen afbeeldingen, canvassen, gesloten shadow roots of tekst uit CSS.
-Ze mist ook een waarde die korter dan 500 ms in beeld staat.
+Ze mist ook een waarde die alleen tussen twee volledige scans in beeld staat, en dat kan bijna 2 seconden duren.
 Bekijk daarom na elke opname de hele video voordat iemand anders hem krijgt.
 
 ## Video 2: het platform bij OVHcloud gebruiken
@@ -78,8 +81,8 @@ De video knipt het invullen van het e-mailadres en het wachtwoord weg.
 ### Voorwaarden
 
 - Dev draait, en de job `hhs_hr_chain_job` had in de laatste 30 minuten een geslaagde run.
-- De opname werkt alleen op `dev`.
-  Stage en prod hebben nog geen beheeradres in de mesh, en de ondertitels noemen `dev`.
+- De opname werkt alleen op `dev`, en het recept weigert elke andere omgeving.
+  De ondertitels noemen `dev`, en stage en prod hebben nog geen beheeradres in de mesh.
 - `~/.config/platform/entra-user.secrets` bestaat met mode 600, zoals voor [`entra-check`](../reference/zitadel-entra.md).
 - Het account heeft de rol `hr-reader` en heeft één keer eerder ingelogd.
 - De machine heeft de toegang tot de hub die `just padc-mesh-probe` vraagt.
