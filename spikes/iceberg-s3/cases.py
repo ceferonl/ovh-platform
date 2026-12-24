@@ -6,6 +6,7 @@ Uses the standard library only.
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from itertools import pairwise, takewhile
 from typing import Literal
@@ -16,6 +17,8 @@ Placement = Literal["table-prefix", "table-prefix-hash", "elsewhere"]
 Writer = Literal["pyiceberg", "duckdb", "trino", "flink"]
 TableName = Literal["own", "other"]
 Row = tuple[int, str, str, int]
+ChecksumClient = Literal["duckdb", "pyiceberg-pyarrow", "pyiceberg-fsspec", "trino", "flink"]
+ChecksumStep = Literal["small", "multipart", "read", "delete"]
 
 LAYOUTS: tuple[Layout, ...] = ("default", "hash")
 TABLE_NAMES: tuple[TableName, ...] = ("own", "other")
@@ -26,6 +29,9 @@ WRITERS: dict[Writer, tuple[int, ...]] = {
     "trino": (7, 8),
     "flink": (9, 10),
 }
+CHECKSUM_CLIENTS: tuple[ChecksumClient, ...] = ("duckdb", "pyiceberg-pyarrow", "pyiceberg-fsspec", "trino", "flink")
+# The mode that sets the checksum algorithm in the S3 file system of Trino.
+TRINO_MODE = "crc32"
 DATA_FILE_SUFFIX = ".parquet"
 # The S3 operations that a reader needs on its own table.
 READ_OPERATIONS = ("GET", "HEAD", "LIST")
@@ -108,6 +114,15 @@ class ReadAttempt:
     complete: bool
     error: str | None
     refused: bool
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    """The key, the size in bytes and the ETag of an object in the bucket."""
+
+    key: str
+    size: int
+    etag: str
 
 
 @dataclass(frozen=True)
@@ -432,3 +447,93 @@ def maintenance_result(case: str, evidence: StepEvidence, *, expect_removed: boo
 def is_multipart_etag(etag: str) -> bool:
     """Return whether an ETag ends in a part count, as that of a multipart upload does."""
     return MULTIPART_ETAG.search(etag) is not None
+
+
+def checksum_clients(mode: str) -> tuple[ChecksumClient, ...]:
+    """Return the clients that a checksum mode measures."""
+    return ("trino",) if mode == TRINO_MODE else CHECKSUM_CLIENTS
+
+
+def checksum_case(client: ChecksumClient, step: ChecksumStep, mode: str) -> str:
+    """Return the case name of one step of a client in a checksum mode."""
+    return f"{client} {step} mode={mode}"
+
+
+def data_files(keys: Collection[str]) -> set[str]:
+    """Return the keys that are data files."""
+    return {key for key in keys if key.endswith(DATA_FILE_SUFFIX)}
+
+
+def upload_summary(objects: Collection[StoredObject]) -> str:
+    """Return the size of each object and the number of parts of its upload."""
+    return ", ".join(
+        f"{stored.size} bytes in {stored.etag.strip('"').rpartition('-')[2]} parts"
+        if is_multipart_etag(stored.etag)
+        else f"{stored.size} bytes in a single PUT"
+        for stored in objects
+    )
+
+
+def small_result(case: str, added: Collection[str]) -> Result:
+    """Judge a small write by the keys that it added.
+
+    Returns:
+        ``werkt`` when the write added a data file, else ``faalt``.
+    """
+    count = len(data_files(added))
+    return Result(part="checksums", case=case, outcome="werkt" if count else "faalt", detail=f"data files={count}")
+
+
+def multipart_result(case: str, objects: Collection[StoredObject]) -> Result:
+    """Judge a large write by the data files that it added.
+
+    Returns:
+        ``werkt`` when at least one data file came from a multipart upload, else ``faalt``.
+    """
+    summary = upload_summary(objects)
+    if any(is_multipart_etag(stored.etag) for stored in objects):
+        return Result(part="checksums", case=case, outcome="werkt", detail=summary)
+    detail = f"no multipart upload: {summary or 'no new data file'}"
+    return Result(part="checksums", case=case, outcome="faalt", detail=detail)
+
+
+def read_result(case: str, found: tuple[object, object], expected: tuple[int, int]) -> Result:
+    """Judge a read by the row count and by the number of characters in a full scan of the text column.
+
+    Returns:
+        ``werkt`` when both are as expected, else ``faalt``.
+    """
+    detail = f"count={found[0]} scanned characters={found[1]}"
+    if found == expected:
+        return Result(part="checksums", case=case, outcome="werkt", detail=detail)
+    detail = f"{detail}, expected {expected[0]} and {expected[1]}"
+    return Result(part="checksums", case=case, outcome="faalt", detail=detail)
+
+
+def delete_result(case: str, planted: Collection[str], diff: ListingDiff) -> Result:
+    """Judge a request that must delete the planted objects and no other object.
+
+    Args:
+        case: The name of the case.
+        planted: The keys to delete.
+        diff: The listings before and after the request.
+
+    Returns:
+        ``werkt`` when exactly the planted objects are gone, else ``faalt``. The detail also counts new objects.
+    """
+    left = len(diff.kept.intersection(planted))
+    other = len(diff.removed.difference(planted))
+    detail = f"planted={len(planted)} left={left} other removed={other} added={len(diff.added)}"
+    return Result(part="checksums", case=case, outcome="faalt" if left or other else "werkt", detail=detail)
+
+
+def failed_result(case: str, error: str, stored: Collection[StoredObject]) -> Result:
+    """Report a step that ended in an error.
+
+    Args:
+        case: The name of the case.
+        error: The redacted error text.
+        stored: The data files that the step added to the bucket before the error.
+    """
+    detail = f"{error}; data files stored before the error: {upload_summary(stored)}" if stored else error
+    return Result(part="checksums", case=case, outcome="faalt", detail=detail)

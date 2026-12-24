@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Iceberg on S3 spike (#369): Lakekeeper, DuckDB, PyIceberg, Trino and Flink on OVHcloud Object Storage.
 
-Usage: ``python spike.py <part>``, with part ``tables``, ``layout`` or ``clean``.
+Usage: ``python spike.py <part>``, with part ``tables``, ``layout``, ``checksums`` or ``clean``.
 Every outcome is one ``RESULT`` log line.
 Every log line passes through ``cases.redact`` first.
 """
@@ -12,9 +12,9 @@ import sys
 import time
 from collections.abc import Callable, Collection
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import version
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import boto3
 import duckdb
@@ -28,17 +28,25 @@ from cases import (
     Result,
     WrittenFiles,
     access_result,
+    checksum_case,
+    checksum_clients,
+    data_files,
+    delete_result,
     diff_listing,
     empty_refusal,
+    failed_result,
     is_refusal,
     key_of,
+    multipart_result,
     other_read_result,
     own_read_result,
     policy_active,
     policy_result,
+    read_result,
     reader_policy,
     rows_of,
     run_id_of,
+    small_result,
     sql_values,
     table_properties,
     write_result,
@@ -70,13 +78,15 @@ from s3 import (
     reader_key,
     s3_client,
     spike_target,
+    stored_objects,
 )
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
-    from cases import Layout, Row, TableName, Writer
+    from cases import ChecksumClient, ChecksumStep, Layout, Row, TableName, Writer
     from engines import FlinkSession
     from pyiceberg.catalog import Catalog
+    from pyiceberg.table import Table
     from s3 import S3Target
 
 logger = logging.getLogger(__name__)
@@ -86,6 +96,15 @@ POLICY_TIMEOUT = 480
 FLINK_JOB_TIMEOUT = 120
 FLINK_CANCEL_TIMEOUT = 60
 TABLE_SCHEMA = pa.schema([("id", pa.int64()), ("org", pa.string()), ("name", pa.string()), ("scale", pa.int32())])
+CHECKSUM_SCHEMA = pa.schema([("id", pa.int64()), ("payload", pa.string())])
+SMALL_ROWS = 2
+UUID_LENGTH = 36
+UUID_ROWS = 2_000_000
+TRINO_ROWS = 1_000_000
+FLINK_ROWS = 400_000
+# s3fs uploads in parts of 50 MB, and the file with one UUID per row is 43 MB.
+PYICEBERG_UUIDS = 2
+FLINK_TEXT_LENGTH = 100
 
 
 @dataclass(frozen=True)
@@ -366,6 +385,249 @@ def part_layout(run_id: str) -> int:  # noqa: ARG001 - the tables have the run i
     return 0
 
 
+# ─── Part checksums ───────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ChecksumTable:
+    """The table of one client, its key prefix and the checksum mode of the run."""
+
+    client: "ChecksumClient"
+    mode: str
+    prefix: str
+
+    @property
+    def identifier(self) -> str:
+        """The namespace and the name of the table, valid without quotes in every engine."""
+        return checksum_identifier(self.client)
+
+
+@dataclass(frozen=True)
+class ChecksumActions:
+    """What one client does in each step.
+
+    ``rows`` is the number of rows of the large write, and ``width`` the length of the text in every row.
+    ``count`` gives the number of rows, and ``scan`` the number of characters in the text column.
+    ``delete`` deletes the ``orphans`` planted objects by their keys. It is None for an engine without such a request.
+    """
+
+    rows: int
+    width: int
+    write_small: Callable[[], object]
+    write_large: Callable[[], object]
+    count: Callable[[], object]
+    scan: Callable[[], object]
+    delete: Callable[[set[str]], object] | None = None
+    orphans: int = 0
+
+
+@dataclass(frozen=True)
+class SqlEngine:
+    """An engine that measures with SQL: how it writes, how it queries and its function for the length of a text."""
+
+    catalog: str
+    write: Callable[[str], object]
+    query: Callable[[str], list[tuple[object, ...]]]
+    length: str
+
+
+def checksum_identifier(client: "ChecksumClient") -> str:
+    """Return the namespace and the name of the table of a client."""
+    return f"checksums.{client.replace('-', '_')}"
+
+
+def small_rows(width: int) -> list[tuple[int, str]]:
+    """Return the rows of the small write, with a text of ``width`` characters."""
+    return [(row_id, "x" * width) for row_id in range(SMALL_ROWS)]
+
+
+def plant_objects(client: "BaseClient", bucket: str, table: ChecksumTable, count: int) -> set[str]:
+    """Put objects in the data directory of the table that no metadata refers to and return their keys."""
+    keys = {f"{table.prefix}/data/orphan-{number}.parquet" for number in range(count)}
+    for key in keys:
+        client.put_object(Bucket=bucket, Key=key, Body=b"orphan")
+    return keys
+
+
+def measure_client(target: "S3Target", table: ChecksumTable, actions: ChecksumActions) -> None:
+    """Run the steps of one client and log the result of each. The first error ends the client.
+
+    The control requests go through boto3, which sends the same headers in every mode.
+    """
+    client = s3_client(target, owner_key())
+
+    def listing() -> set[str]:
+        return list_keys(client, target.bucket, f"{table.prefix}/")
+
+    def small(case: str, before: set[str]) -> Result:
+        actions.write_small()
+        return small_result(case, listing() - before)
+
+    def multipart(case: str, before: set[str]) -> Result:
+        actions.write_large()
+        return multipart_result(case, stored_objects(client, target.bucket, data_files(listing() - before)))
+
+    def read(case: str, before: set[str]) -> Result:  # noqa: ARG001 - every step takes the listing
+        rows = SMALL_ROWS + actions.rows
+        return read_result(case, (actions.count(), actions.scan()), (rows, rows * actions.width))
+
+    def delete(case: str, before: set[str]) -> Result:
+        if actions.delete is None:
+            return Result("checksums", case, "werkt met omweg", "no object delete in this engine")
+        planted = plant_objects(client, target.bucket, table, actions.orphans)
+        actions.delete(planted)
+        return delete_result(case, planted, diff_listing(before | planted, listing()))
+
+    steps: dict[ChecksumStep, Callable[[str, set[str]], Result]] = {
+        "small": small,
+        "multipart": multipart,
+        "read": read,
+        "delete": delete,
+    }
+    waiting = list(steps)
+    for step, run in steps.items():
+        waiting.remove(step)
+        case = checksum_case(table.client, step, table.mode)
+        before = listing()
+        try:
+            result = run(case, before)
+        except Exception as err:  # noqa: BLE001 - the error is the measurement
+            stored = stored_objects(client, target.bucket, data_files(listing() - before))
+            emit(failed_result(case, describe(err), stored))
+            if waiting:
+                logger.info("NOT RUN %s mode=%s: %s", table.client, table.mode, ", ".join(waiting))
+            return
+        emit(result)
+
+
+def sql_actions(engine: SqlEngine, table: ChecksumTable, large: str, size: tuple[int, int]) -> ChecksumActions:
+    """Return the actions of an engine that writes and reads with SQL, without a delete.
+
+    Args:
+        engine: The engine.
+        table: The table of the engine.
+        large: The SELECT that gives the rows of the large write.
+        size: The number of rows of the large write and the length of the text in every row.
+    """
+    rows, width = size
+    name = f"{engine.catalog}.{table.identifier}"
+    values = ", ".join(f"({row_id}, '{payload}')" for row_id, payload in small_rows(width))
+
+    def single(statement: str) -> object:
+        ((value,),) = engine.query(statement)
+        return value
+
+    return ChecksumActions(
+        rows=rows,
+        width=width,
+        write_small=lambda: engine.write(f"INSERT INTO {name} VALUES {values}"),  # noqa: S608 - only constants of the spike
+        write_large=lambda: engine.write(f"INSERT INTO {name} {large}"),
+        count=lambda: single(f"SELECT count(*) FROM {name}"),  # noqa: S608 - only constants of the spike
+        scan=lambda: single(f"SELECT sum({engine.length}(payload)) FROM {name}"),  # noqa: S608 - only constants of the spike
+    )
+
+
+def measure_duckdb(target: "S3Target", table: ChecksumTable) -> None:
+    """Measure DuckDB."""
+    with closing(duckdb_connection(target, owner_key())) as con:
+        engine = SqlEngine("lake", con.execute, lambda statement: con.execute(statement).fetchall(), "length")
+        large = f"SELECT range, uuid()::VARCHAR FROM range({UUID_ROWS})"  # noqa: S608 - only constants of the spike
+        measure_client(target, table, sql_actions(engine, table, large, (UUID_ROWS, UUID_LENGTH)))
+
+
+def measure_trino(target: "S3Target", table: ChecksumTable) -> None:
+    """Measure Trino, which deletes the planted objects as orphan files in one batch."""
+    engine = SqlEngine("iceberg", trino_query, trino_query, "length")
+    large = f"SELECT sequential_number, CAST(uuid() AS varchar) FROM TABLE(sequence(1, {TRINO_ROWS}))"  # noqa: S608 - only constants of the spike
+    actions = sql_actions(engine, table, large, (TRINO_ROWS, UUID_LENGTH))
+    remove = f"ALTER TABLE iceberg.{table.identifier} EXECUTE remove_orphan_files(retention_threshold => '0s')"
+    measure_client(target, table, replace(actions, delete=lambda _: trino_query(remove), orphans=2))
+
+
+def measure_flink(target: "S3Target", table: ChecksumTable) -> None:
+    """Measure Flink, which writes with a bounded datagen job and reads in batch mode."""
+    session = flink_session(target)
+    session.execute("SET 'execution.checkpointing.interval' = '60s'")
+    session.execute(f"""
+        CREATE TEMPORARY TABLE generated (id BIGINT, payload STRING) WITH (
+            'connector' = 'datagen',
+            'number-of-rows' = '{FLINK_ROWS}',
+            'fields.payload.length' = '{FLINK_TEXT_LENGTH}'
+        )""")
+    engine = SqlEngine("lake", lambda statement: run_flink_insert(session, statement), session.query, "CHAR_LENGTH")
+    size = (FLINK_ROWS, FLINK_TEXT_LENGTH)
+    measure_client(target, table, sql_actions(engine, table, "SELECT id, payload FROM generated", size))
+
+
+def measure_pyiceberg(target: "S3Target", table: ChecksumTable, file_io: Literal["pyarrow", "fsspec"]) -> None:
+    """Measure PyIceberg with one of its file systems, which deletes the planted object by its location."""
+    width = PYICEBERG_UUIDS * UUID_LENGTH
+    payload = " || ".join(["uuid()::VARCHAR"] * PYICEBERG_UUIDS)
+
+    def load() -> "Table":
+        return pyiceberg_catalog(target, owner_key(), file_io).load_table(table.identifier)
+
+    def write_small() -> None:
+        ids, payloads = zip(*small_rows(width), strict=True)
+        load().append(pa.table([list(ids), list(payloads)], schema=CHECKSUM_SCHEMA))
+
+    def write_large() -> None:
+        with closing(duckdb.connect()) as con:
+            rows = con.sql(f"SELECT range AS id, {payload} AS payload FROM range({UUID_ROWS})")  # noqa: S608 - only constants of the spike
+            load().append(rows.to_arrow_table().cast(CHECKSUM_SCHEMA))
+
+    def scan() -> object:
+        rows = load().scan(selected_fields=("payload",)).to_arrow()
+        with closing(duckdb.connect()) as con:
+            ((characters,),) = con.from_arrow(rows).aggregate("sum(length(payload))").fetchall()
+        return characters
+
+    def delete(planted: set[str]) -> None:
+        for key in planted:
+            load().io.delete(f"s3://{target.bucket}/{key}")
+
+    actions = ChecksumActions(
+        rows=UUID_ROWS,
+        width=width,
+        write_small=write_small,
+        write_large=write_large,
+        count=lambda: load().scan().count(),
+        scan=scan,
+        delete=delete,
+        orphans=1,
+    )
+    measure_client(target, table, actions)
+
+
+CHECKSUM_MEASURES: dict["ChecksumClient", Callable[["S3Target", ChecksumTable], None]] = {
+    "duckdb": measure_duckdb,
+    "pyiceberg-pyarrow": lambda target, table: measure_pyiceberg(target, table, "pyarrow"),
+    "pyiceberg-fsspec": lambda target, table: measure_pyiceberg(target, table, "fsspec"),
+    "trino": measure_trino,
+    "flink": measure_flink,
+}
+
+
+def part_checksums(run_id: str) -> int:
+    """Write, read and delete with each client of the checksum mode, each on its own table.
+
+    Returns:
+        0, because a measured failure is a result.
+    """
+    target = spike_target()
+    mode = env("ICEBERG_S3_SPIKE_MODE")
+    create_warehouse(target, owner_key(), run_id)
+    catalog = pyiceberg_catalog(target, owner_key(), "pyarrow")
+    catalog.create_namespace("checksums")
+    for client in checksum_clients(mode):
+        created = catalog.create_table(
+            checksum_identifier(client), schema=CHECKSUM_SCHEMA, properties={"format-version": "2"}
+        )
+        table = ChecksumTable(client, mode, key_of(created.location(), target.bucket))
+        CHECKSUM_MEASURES[client](target, table)
+    return 0
+
+
 # ─── Part clean ───────────────────────────────────────────────────────────────
 
 
@@ -406,6 +668,7 @@ def part_clean(run_id: str) -> int:  # noqa: ARG001 - every part takes the run i
 PARTS: dict[str, Callable[[str], int]] = {
     "tables": part_tables,
     "layout": part_layout,
+    "checksums": part_checksums,
     "clean": part_clean,
 }
 
@@ -424,12 +687,14 @@ def duckdb_extensions() -> str:
 def log_versions(run_id: str) -> None:
     """Log the version of every client and engine, the checksum mode and the run id."""
     logger.info(
-        "VERSIONS duckdb %s (%s), pyiceberg %s, pyarrow %s, s3fs %s, boto3 %s, trino %s, flink %s, mode %s, run %s",
+        "VERSIONS duckdb %s (%s), pyiceberg %s, pyarrow %s, s3fs %s, aiobotocore %s, botocore %s, boto3 %s, trino %s, flink %s, mode %s, run %s",
         duckdb.__version__,
         duckdb_extensions(),
         version("pyiceberg"),
         version("pyarrow"),
         version("s3fs"),
+        version("aiobotocore"),
+        version("botocore"),
         boto3.__version__,
         trino_query("SELECT version()")[0][0],
         cluster_overview().version,

@@ -396,3 +396,82 @@ def test_root_cause_of_java_trace(text: str) -> None:
 def test_root_cause_without_trace() -> None:
     """A text without a cause stays as it is."""
     assert cases.root_cause("HTTP 400 bad warehouse") == "HTTP 400 bad warehouse"
+
+
+def test_checksum_clients_per_mode() -> None:
+    """The mode crc32 is a setting of Trino, so only Trino runs in it."""
+    clients = ("duckdb", "pyiceberg-pyarrow", "pyiceberg-fsspec", "trino", "flink")
+    assert [cases.checksum_clients(mode) for mode in ("default", "request", "both")] == [clients] * 3
+    assert cases.checksum_clients("crc32") == ("trino",)
+
+
+def test_checksum_case_name() -> None:
+    """The case has the client, the step and the mode."""
+    assert cases.checksum_case("trino", "small", "crc32") == "trino small mode=crc32"
+
+
+@pytest.mark.parametrize(
+    ("added", "outcome", "detail"),
+    [
+        ({f"{OWN}/data/a.parquet", f"{OWN}/metadata/m.avro"}, "werkt", "data files=1"),
+        ({f"{OWN}/metadata/m.avro"}, "faalt", "data files=0"),
+        (set(), "faalt", "data files=0"),
+    ],
+)
+def test_small_needs_data_file(added: set[str], outcome: str, detail: str) -> None:
+    """A write without a new data file is no proof."""
+    result = cases.small_result("trino small mode=both", added)
+    assert (result.part, result.outcome, result.detail) == ("checksums", outcome, detail)
+
+
+def test_multipart_shows_part_count() -> None:
+    """One multipart object is enough, and the detail has the size and the parts of each object."""
+    objects = [cases.StoredObject("a.parquet", 9_000_000, '"abc-2"'), cases.StoredObject("b.parquet", 10, '"abc"')]
+    result = cases.multipart_result("trino multipart mode=both", objects)
+    assert result.outcome == "werkt"
+    assert result.detail == "9000000 bytes in 2 parts, 10 bytes in a single PUT"
+
+
+@pytest.mark.parametrize("objects", [[], [cases.StoredObject("b.parquet", 10, '"abc"')]])
+def test_multipart_needs_multipart_etag(objects: list[object]) -> None:
+    """Without a multipart object the step did not measure a multipart upload."""
+    result = cases.multipart_result("duckdb multipart mode=both", objects)
+    assert result.outcome == "faalt"
+    assert result.detail.startswith("no multipart upload")
+
+
+def test_read_needs_expected_totals() -> None:
+    """The count and the scanned characters must both be right."""
+    case = "flink read mode=both"
+    assert cases.read_result(case, (12, 432), (12, 432)).outcome == "werkt"
+    for found in ((11, 432), (12, 431), (12, None)):
+        assert cases.read_result(case, found, (12, 432)).outcome == "faalt"
+
+
+def test_delete_needs_every_object_gone() -> None:
+    """The planted objects must be gone, and no other object may be."""
+    case = "trino delete mode=both"
+    planted = {"a", "b"}
+    assert cases.delete_result(case, planted, cases.diff_listing({"a", "b", "c"}, {"c"})).outcome == "werkt"
+    left = cases.delete_result(case, planted, cases.diff_listing({"a", "b", "c"}, {"b", "c"}))
+    assert (left.outcome, left.detail) == ("faalt", "planted=2 left=1 other removed=0 added=0")
+    other = cases.delete_result(case, planted, cases.diff_listing({"a", "b", "c"}, set()))
+    assert (other.outcome, other.detail) == ("faalt", "planted=2 left=0 other removed=1 added=0")
+
+
+def test_delete_shows_added_object() -> None:
+    """An object that the delete leaves behind, such as a directory marker, is in the detail."""
+    result = cases.delete_result("c", {"d/a"}, cases.diff_listing({"d/a"}, {"d/"}))
+    assert (result.outcome, result.detail) == ("werkt", "planted=1 left=0 other removed=0 added=1")
+
+
+def test_failed_step_shows_uploads() -> None:
+    """The detail tells which data files the service took before the error."""
+    case = "pyiceberg-pyarrow multipart mode=default"
+    stored = [cases.StoredObject("a.parquet", 9_000_000, '"abc-2"')]
+    result = cases.failed_result(case, "OSError: x", stored)
+    assert (result.outcome, result.detail) == (
+        "faalt",
+        "OSError: x; data files stored before the error: 9000000 bytes in 2 parts",
+    )
+    assert cases.failed_result(case, "OSError: x", []).detail == "OSError: x"

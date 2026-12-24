@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
-from cases import AccessCount, clip, redact, result_line
+from cases import AccessCount, StoredObject, clip, redact, result_line
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
@@ -141,6 +141,12 @@ def list_keys(client: "BaseClient", bucket: str, prefix: str) -> set[str]:
     for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
         keys.update(item["Key"] for item in page.get("Contents", []))
     return keys
+
+
+def stored_objects(client: "BaseClient", bucket: str, keys: set[str]) -> list[StoredObject]:
+    """Return the size and the ETag that ``HeadObject`` gives for each key, in order of the keys."""
+    heads = {key: client.head_object(Bucket=bucket, Key=key) for key in sorted(keys)}
+    return [StoredObject(key, head["ContentLength"], head["ETag"]) for key, head in heads.items()]
 
 
 def list_open_uploads(client: "BaseClient", bucket: str) -> list[OpenUpload]:
