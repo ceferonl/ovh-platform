@@ -123,6 +123,25 @@ chart-deps:
 		done; \
 		exit 1
 
+# Fetch the upstream charts of OpenMetadata, for tests/deploy. The versions are those of the HelmReleases.
+openmetadata-charts:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	retry() {
+		for attempt in $(seq 1 {{chart_deps_attempts}}); do
+			"$@" && return 0
+			if [ "$attempt" -lt {{chart_deps_attempts}} ]; then
+				echo "helm pull failed, attempt $attempt of {{chart_deps_attempts}}" >&2
+				sleep $((attempt * {{chart_deps_retry_delay}}))
+			fi
+		done
+		return 1
+	}
+	# helm pull does not make the destination directory.
+	mkdir -p deploy/gitops/openmetadata/charts
+	retry helm pull openmetadata --repo https://helm.open-metadata.org --version 2.1.2 --destination deploy/gitops/openmetadata/charts
+	retry helm pull opensearch --repo https://opensearch-project.github.io/helm-charts --version 3.4.0 --destination deploy/gitops/openmetadata/charts
+
 # Generate the credentials of the kind stack as Secrets, once. Existing values stay.
 local-secrets: kind-up
 	kubectl create namespace {{namespace}} --dry-run=client -o yaml | kubectl apply -f -
