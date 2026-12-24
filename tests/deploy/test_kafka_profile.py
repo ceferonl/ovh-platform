@@ -220,6 +220,29 @@ def test_base_storage_has_no_class() -> None:
     assert all("class" not in volume for volume in pool["spec"]["storage"]["volumes"])
 
 
+def test_base_spreads_brokers_over_nodes() -> None:
+    """The node pool keeps its own broker pods, by the labels of Strimzi, on different nodes."""
+    pool = render("KafkaNodePool")[0]
+    affinity = pool["spec"]["template"]["pod"]["affinity"]["podAntiAffinity"]
+    assert affinity["requiredDuringSchedulingIgnoredDuringExecution"] == [
+        {
+            "topologyKey": "kubernetes.io/hostname",
+            "labelSelector": {
+                "matchLabels": {"strimzi.io/cluster": "srdp-kafka", "strimzi.io/pool-name": "brokers"},
+            },
+        }
+    ]
+    assert pool["metadata"]["name"] == "brokers"
+    assert pool["metadata"]["labels"]["strimzi.io/cluster"] == "srdp-kafka"
+
+
+def test_base_sets_broker_resources() -> None:
+    """The node pool requests 500m CPU and 2Gi memory, limits memory, and sets a 1g heap."""
+    spec = render("KafkaNodePool")[0]["spec"]
+    assert spec["resources"] == {"requests": {"cpu": "500m", "memory": "2Gi"}, "limits": {"memory": "2Gi"}}
+    assert spec["jvmOptions"] == {"-Xms": "1g", "-Xmx": "1g"}
+
+
 def render_overlay(tmp_path: Path, *, with_probes: bool = False) -> list[dict]:
     """Return the documents of the ovhcloud overlay, with spike-probes when asked."""
     lines = [
@@ -276,18 +299,14 @@ def test_overlay_pins_kafka_version(tmp_path: Path) -> None:
     assert (kafka["version"], kafka["metadataVersion"]) == ("4.3.2", "4.3-IV0")
 
 
-def test_overlay_spreads_brokers_over_nodes(tmp_path: Path) -> None:
-    """The node pool has a required pod anti-affinity on kubernetes.io/hostname."""
-    pod = overlay_doc(tmp_path, "KafkaNodePool")["spec"]["template"]["pod"]
-    terms = pod["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
-    assert [t["topologyKey"] for t in terms] == ["kubernetes.io/hostname"]
-
-
-def test_overlay_sets_broker_resources(tmp_path: Path) -> None:
-    """The node pool requests 500m CPU and 2Gi memory, limits memory, and sets a 1g heap."""
-    spec = overlay_doc(tmp_path, "KafkaNodePool")["spec"]
-    assert spec["resources"] == {"requests": {"cpu": "500m", "memory": "2Gi"}, "limits": {"memory": "2Gi"}}
-    assert spec["jvmOptions"] == {"-Xms": "1g", "-Xmx": "1g"}
+def test_overlay_node_pool_sets_only_storage(tmp_path: Path) -> None:
+    """The ovhcloud overlay changes nothing on the node pool of the base except its storage."""
+    base = render("KafkaNodePool")[0]
+    overlay = overlay_doc(tmp_path, "KafkaNodePool")
+    assert overlay["metadata"] == base["metadata"]
+    assert {k: v for k, v in overlay["spec"].items() if k != "storage"} == {
+        k: v for k, v in base["spec"].items() if k != "storage"
+    }
 
 
 def test_overlay_commits_no_ip(tmp_path: Path) -> None:

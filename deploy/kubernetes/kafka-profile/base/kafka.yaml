@@ -16,6 +16,25 @@ spec:
         type: persistent-claim
         size: 20Gi
         deleteClaim: false
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      memory: 2Gi
+  jvmOptions:
+    -Xms: 1g
+    -Xmx: 1g
+  template:
+    pod:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  strimzi.io/cluster: srdp-kafka
+                  strimzi.io/pool-name: brokers
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: Kafka
