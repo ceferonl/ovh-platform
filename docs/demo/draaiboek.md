@@ -594,6 +594,12 @@ Wat de demo niet dekt, per usecase:
   De panels van UC3 tellen een replay niet mee.
 - **Alle usecases:** De demo heeft geen hoge beschikbaarheid, back-up en herstel, en geen scheiding tussen dev, stage en prod.
   De demo draait als één stack op één machine (zie `docs/reference/keuzes-nu-en-later.md`).
+- **Toegang tot de opslag:** De demo heeft één schrijf- en één leessleutel voor de opslag.
+  OVHcloud geeft geen tijdelijke sleutels, dus elke route gebruikt eigen sleutels per laag of per rol.
+  Een ingetrokken sleutel werkte in spike #164 nog ongeveer 25 minuten.
+  Pas het verwijderen van de S3-gebruiker weigerde de sleutel binnen ongeveer 3 minuten (zie `docs/research/2026-12-23-toegang-opslag-ovhcloud.md`).
+  Alleen diensten krijgen een sleutel, en eindgebruikers lezen via de API of een engine.
+  De inrichting met een S3-gebruiker per laag staat in #388.
 
 Controleer bij het schrijven en vlak voor de demo de status van elk genoemd issue.
 

@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #368: DuckLake with its catalog in Postgres and its data on OVHcloud Object Storage.
+# A runner for spike.py, without a local S3 store.
+# A separate Compose project: it shares no network, volume or name with the SRDP stack.
+# Start it through `just spike-ducklake-run <part>`, which passes
+# ~/.config/srdp-hhs/ducklake-s3-spike.secrets.
+name: srdp-ducklake-s3-spike
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  db:
+    image: docker.io/library/postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+    environment:
+      POSTGRES_USER: spike
+      POSTGRES_PASSWORD: ${DUCKLAKE_S3_SPIKE_PG_PASSWORD:?run just spike-ducklake-run}
+      POSTGRES_DB: ducklake
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d ducklake"]
+      interval: 2s
+      retries: 15
+
+  runner:
+    <<: *hardened
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    working_dir: /spike
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+    environment:
+      # OVHcloud breaks off GetObject when the client asks for response checksums.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      DUCKLAKE_S3_SPIKE_S3_BUCKET: ${DUCKLAKE_S3_SPIKE_S3_BUCKET:-}
+      DUCKLAKE_S3_SPIKE_S3_ENDPOINT: ${DUCKLAKE_S3_SPIKE_S3_ENDPOINT:-}
+      DUCKLAKE_S3_SPIKE_S3_REGION: ${DUCKLAKE_S3_SPIKE_S3_REGION:-}
+      DUCKLAKE_S3_SPIKE_ACCESS_KEY_ID: ${DUCKLAKE_S3_SPIKE_ACCESS_KEY_ID:-}
+      DUCKLAKE_S3_SPIKE_SECRET_ACCESS_KEY: ${DUCKLAKE_S3_SPIKE_SECRET_ACCESS_KEY:-}
+      DUCKLAKE_S3_SPIKE_PG_PASSWORD: ${DUCKLAKE_S3_SPIKE_PG_PASSWORD:-}
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=duckdb==2.0.0
+      - --with=boto3==1.43.117
+      - --with=psycopg2-binary==2.9.13
+      - --with=pyarrow==24.0.0
+      - python
+      - spike.py
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  uv-cache:

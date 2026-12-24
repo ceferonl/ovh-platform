@@ -1,11 +1,22 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
 # Atlantis team_authz command for ${command}. Prints pass for an allowed user.
+# A plan user gets pass only when the Atlantis command, the first argument, is plan.
 # A pattern is quoted, or [bot] would be a glob that matches one character.
 case "$USER_NAME" in
 %{ for user in users ~}
   ${jsonencode(user)})
     echo pass
+    exit 0
+    ;;
+%{ endfor ~}
+%{ for user in plan_users ~}
+  ${jsonencode(user)})
+    if [ "$1" = plan ]; then
+      echo pass
+    else
+      echo "user $USER_NAME may only run atlantis plan"
+    fi
     exit 0
     ;;
 %{ endfor ~}

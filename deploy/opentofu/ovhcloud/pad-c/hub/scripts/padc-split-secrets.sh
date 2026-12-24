@@ -47,7 +47,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       printf '%s\n' "$line" >> "$plan"
       printf '%s\n' "$line" >> "$apply"
       ;;
-    OKMS_ID | OKMS_REST_ENDPOINT) ;;
+    OKMS_ID | OKMS_REST_ENDPOINT | INTEGRATION_OKMS_ID | INTEGRATION_OKMS_REST_ENDPOINT) ;;
     # A key with a lowercase letter can be part of a value, such as base64.
     *[!A-Z0-9_]*) fail "line $n: unknown key" ;;
     *) fail "line $n: unknown key $key" ;;

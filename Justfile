@@ -1094,6 +1094,90 @@ spike-access-run part: _spike-access-secret
 spike-access-down:
 	{{_spike_cube_docker}}; cd spikes/storage-access && STORAGE_ACCESS_SPIKE_PG_PASSWORD=unused STORAGE_ACCESS_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=unused docker compose --profile run down -v --remove-orphans
 
+# ─── Spike DuckLake on S3 (#368, separate Compose project) ───────────────────
+
+# Secret file of the spike: the keys of the bucket recipe and the Postgres password of the Compose project.
+spike_ducklake_secrets := home_directory() / ".config" / "srdp-hhs" / "ducklake-s3-spike.secrets"
+
+# Spike #368: create the bucket and one S3 user in srdp-hhs-dev and write their keys to the spike secret file.
+spike-ducklake-bucket:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	secrets="$cfg/ducklake-s3-spike.secrets"
+	cd deploy/opentofu/ovhcloud/ducklake-s3-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-ducklake-s3-spike.tfstate"
+	tofu apply -auto-approve -input=false | sed -E 's/[0-9a-f]{32}/<key>/g'
+	put DUCKLAKE_S3_SPIKE_S3_BUCKET "$(tofu output -raw bucket)"
+	put DUCKLAKE_S3_SPIKE_S3_ENDPOINT "$(tofu output -raw s3_endpoint)"
+	put DUCKLAKE_S3_SPIKE_S3_REGION "$(tofu output -raw s3_region)"
+	put DUCKLAKE_S3_SPIKE_ACCESS_KEY_ID "$(tofu output -raw access_key_id)"
+	put DUCKLAKE_S3_SPIKE_SECRET_ACCESS_KEY "$(tofu output -raw secret_access_key)"
+	echo "keys written to $secrets"
+
+# Add the Postgres password to the spike secret file when its line is missing.
+_spike-ducklake-secret:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f={{quote(spike_ducklake_secrets)}}
+	mkdir -p "$(dirname "$f")"
+	touch "$f"
+	chmod 600 "$f"
+	# A last line without a newline would merge with the appended line.
+	if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
+	grep -q '^DUCKLAKE_S3_SPIKE_PG_PASSWORD=' "$f" || printf 'DUCKLAKE_S3_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> "$f"
+
+# Spike #368: run one part of spike.py: maintenance, concurrency, multipart, multipart-check, restore, clients or clean. Logs a RESULT line per case.
+spike-ducklake-run part: _spike-ducklake-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	part={{quote(part)}}
+	case "$part" in
+	  maintenance|concurrency|multipart|multipart-check|restore|clients|clean) ;;
+	  *) echo "part must be maintenance, concurrency, multipart, multipart-check, restore, clients or clean" >&2; exit 2 ;;
+	esac
+	compose=(docker compose --env-file {{quote(spike_ducklake_secrets)}})
+	cd spikes/ducklake-s3
+	# multipart-check only reads S3 and keeps the volumes of the earlier run.
+	if [ "$part" != multipart-check ]; then
+	  "${compose[@]}" --profile run down -v --remove-orphans
+	fi
+	"${compose[@]}" up -d --wait
+	"${compose[@]}" --profile run run --rm -T runner "$part"
+
+# Spike #368: create the bucket, then run maintenance, concurrency, multipart, restore and clients from empty volumes.
+spike-ducklake:
+	just spike-ducklake-bucket
+	just spike-ducklake-run maintenance
+	just spike-ducklake-run concurrency
+	just spike-ducklake-run multipart
+	just spike-ducklake-run restore
+	just spike-ducklake-run clients
+
+# Spike #368: empty the bucket, destroy everything of the root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The Postgres password stays.
+spike-ducklake-destroy:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	secrets="$cfg/ducklake-s3-spike.secrets"
+	# A failed first apply leaves no bucket line behind, and destroy must still clean up.
+	if [ -n "$(get DUCKLAKE_S3_SPIKE_S3_BUCKET)" ]; then
+	  just spike-ducklake-run clean
+	else
+	  echo "no bucket in $secrets, clean skipped" >&2
+	fi
+	cd deploy/opentofu/ovhcloud/ducklake-s3-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-ducklake-s3-spike.tfstate"
+	tofu destroy -auto-approve -input=false | sed -E 's/[0-9a-f]{32}/<key>/g'
+	left=$(tofu state list)
+	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
+	[ ! -f "$secrets" ] || sed -i -e '/^DUCKLAKE_S3_SPIKE_S3_/d' -e '/^DUCKLAKE_S3_SPIKE_\(ACCESS_KEY_ID\|SECRET_ACCESS_KEY\)=/d' "$secrets"
+	echo "destroyed, state is empty"
+
+# Stop the DuckLake S3 spike stack and remove its volumes. The secret file and the bucket stay.
+spike-ducklake-down:
+	{{_spike_cube_docker}}; cd spikes/ducklake-s3 && DUCKLAKE_S3_SPIKE_PG_PASSWORD=unused docker compose --profile run down -v --remove-orphans
+
 # ─── Production / infra ───────────────────────────────────────────────────────
 
 # Shell prelude of the pad C recipes: validate env, drop ambient credentials, find the secrets file, define put and put_output.
@@ -1108,6 +1192,21 @@ mkdir -p "$cfg" && chmod 700 "$cfg"
 put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 # Write a tofu output (the current directory) under a key, without printing it.
 put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
+'''
+
+# Shell function of the pad C recipes that read the marker of a destroy on main (#337).
+# destroy_on_main <message> [fetch_message] fetches origin/main and prints the message and exits when the DESTROY file of the env is on it. A failed fetch prints fetch_message and exits.
+_padc_destroy_on_main := '''
+destroy_on_main() {
+  if ! git fetch --quiet origin main; then
+    echo "${2:-cannot fetch origin/main, so the DESTROY file of $env is not checked}" >&2
+    exit 1
+  fi
+  if git cat-file -e "origin/main:deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY" 2>/dev/null; then
+    echo "$1" >&2
+    exit 1
+  fi
+}
 '''
 
 # Shell functions of the recipes that check a plan against the state (#261, #286, #311).
@@ -2405,6 +2504,25 @@ padc-mesh-key env:
 	just padc-hub-plan
 	echo "review the plan, then run: just padc-hub-apply"
 
+# Pad C hub (#338): create a reusable pre-auth key for one Atlantis server, store it and plan the hub
+padc-atlantis-mesh-key server:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	server={{quote(server)}}
+	case "$server" in nonprod|prod) ;; *) echo "server must be nonprod or prod" >&2; exit 2;; esac
+	cfg="$HOME/.config/srdp-hhs"
+	mkdir -p "$cfg" && chmod 700 "$cfg"
+	f="$cfg/ovhcloud-padc-atlantis-$server.key"
+	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
+	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
+	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:atlantis-$server" -o json | jq -er .key)"
+	printf 'ATLANTIS_%s_MESH_AUTH_KEY=%s\n' "$(echo "$server" | tr a-z A-Z)" "$key" > "$f.new" && mv "$f.new" "$f"
+	echo "key written to $f"
+	just padc-hub-plan
+	echo "review the plan, then run: just padc-hub-apply"
+
 # Pad C hub (#125): prove the mesh from a private userspace tailscaled, so the tailnet of this host stays untouched
 padc-mesh-probe env:
 	#!/usr/bin/env bash
@@ -2535,6 +2653,149 @@ padc-mesh-probe env:
 	port_blocked "$mesh_ip" 22
 	exit "$status"
 
+# Pad C hub (#338): prove that the Atlantis UI answers only through the mesh and that the public path passes only POST /events
+padc-atlantis-probe server:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	server={{quote(server)}}
+	case "$server" in
+		nonprod) zone_env=dev ;;
+		prod) zone_env=prod ;;
+		*) echo "server must be nonprod or prod" >&2; exit 2 ;;
+	esac
+	host="atlantis.$zone_env.hhs.{{padc_zone}}"
+	cfg="$HOME/.config/srdp-hhs"
+	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	tmp="$(mktemp -d)"
+	sock="$tmp/ts.sock"
+	proxy=localhost:1055
+	tsd_pid=""
+	user_id=""
+	hub_ip=""
+	public_ip=""
+	status=0
+	# ssh names the address in its warnings and errors, so its stderr stays in the temp dir.
+	hub_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$hub_ip" "$@" 2>>"$tmp/ssh.log"; }
+	vm_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$public_ip" "$@" 2>>"$tmp/ssh.log"; }
+	cleanup() {
+		set +e
+		if [ -n "$tsd_pid" ]; then kill "$tsd_pid" 2>/dev/null; fi
+		if [ -n "$hub_ip" ]; then
+			node_id="$(hub_ssh sudo headscale nodes list -o json | jq -r --arg n "probe-atlantis-$server" '[.[]? | select(.name == $n)][0].id // empty')"
+			if [ -n "$node_id" ]; then hub_ssh sudo headscale nodes delete --identifier "$node_id" --force >/dev/null; fi
+			if [ -n "$user_id" ]; then hub_ssh sudo headscale users destroy --identifier "$user_id" --force >/dev/null; fi
+		fi
+		rm -rf "$tmp"
+	}
+	trap cleanup EXIT
+	# Read only the outputs that are no secret, so the other hub outputs stay out of this shell.
+	tofu_hub() { (cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output "$@"); }
+	public_ip="$(tofu_hub -json atlantis_public_ips | jq -er --arg s "$server" '.[$s] // empty')" || { echo "atlantis-$server has no public IP in the hub outputs: is atlantis_enabled on?" >&2; exit 1; }
+	# Port 443 is open only to GitHub, so the public path is checked on the VM itself.
+	# --resolve keeps the Traefik router and the certificate that GitHub sees. Prints the HTTP status, or 000 without an answer.
+	public_status() {
+		local method="$1" path="$2" code
+		code="$(vm_ssh "curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 10 -X $method --resolve $host:443:127.0.0.1 https://$host$path" || true)"
+		[ -n "$code" ] || echo "no answer over ssh from atlantis-$server" >&2
+		case "$code" in [0-9][0-9][0-9]) printf '%s' "$code" ;; *) printf '000' ;; esac
+	}
+	public_check() {
+		local nr="$1" method="$2" path="$3" want="$4" code
+		code="$(public_status "$method" "$path")"
+		if [ "$code" = "$want" ]; then
+			echo "== $nr. $host $method $path: HTTP $code (expected)"
+		else
+			echo "== $nr. $host $method $path: HTTP $code (unexpected, want $want)"
+			status=1
+		fi
+	}
+	public_check 1 GET / 404
+	public_check 2 GET /events 404
+	code="$(public_status POST /events)"
+	if [ "$code" -ge 400 ] && [ "$code" -le 499 ] && [ "$code" != 404 ]; then
+		echo "== 3. $host POST /events without a signature: HTTP $code from Atlantis (expected)"
+	else
+		echo "== 3. $host POST /events without a signature: HTTP $code (unexpected, want 4xx except 404)"
+		status=1
+	fi
+	# Outside the mesh: dial the public IP from this host and print only the label. --noproxy '*' keeps a proxy from the environment out of the way.
+	outside_blocked() {
+		local label="$1" port="$2" out rc
+		set +e
+		out="$(curl -sv --noproxy '*' --connect-timeout 10 --max-time 15 -o /dev/null "telnet://$public_ip:$port" </dev/null 2>&1)"
+		rc=$?
+		set -e
+		if grep -qE 'Connected to|Established connection' <<<"$out"; then
+			echo "== 4. $label from outside the mesh: connected, curl exit $rc (unexpected)"
+			status=1
+		elif [ "$rc" = 28 ] || [ "$rc" = 7 ]; then
+			echo "== 4. $label from outside the mesh: no connection, curl exit $rc (expected)"
+		else
+			echo "== 4. $label from outside the mesh: error, curl exit $rc (unexpected)" >&2
+			status=1
+		fi
+	}
+	outside_blocked "$host:4141" 4141
+	outside_blocked "$host:443" 443
+	login_server="$(tofu_hub -raw mesh_login_server)"
+	hub_ip="$(tofu_hub -raw mesh_public_ip)"
+	# A user from an earlier failed run is reused, the trap removes it again.
+	user_id="$(hub_ssh sudo headscale users list -o json | jq -r '[.[]? | select(.name == "probe")][0].id // empty')"
+	if [ -z "$user_id" ]; then
+		user_id="$(hub_ssh sudo headscale users create probe -o json | jq -er .id)"
+	fi
+	# The key goes from stdout of ssh straight into a file, never into a variable or an argument.
+	hub_ssh sudo headscale preauthkeys create --user "$user_id" --expiration 10m -o json | jq -er .key > "$tmp/auth.key"
+	tailscaled --tun=userspace-networking --statedir="$tmp/state" --socket="$sock" --socks5-server="$proxy" --port=0 >"$tmp/tailscaled.log" 2>&1 &
+	tsd_pid=$!
+	for _ in $(seq 1 30); do [ -S "$sock" ] && break; sleep 1; done
+	if ! tailscale --socket="$sock" up --login-server="$login_server" --auth-key=file:"$tmp/auth.key" --hostname="probe-atlantis-$server" --timeout=60s >"$tmp/up.log" 2>&1; then
+		echo "== 5. probe-atlantis-$server did not join the mesh (unexpected)" >&2
+		exit 1
+	fi
+	mesh_ip="$(hub_ssh sudo headscale nodes list -o json | jq -r --arg tag "tag:atlantis-$server" '[.[]? | select(.online == true) | select((.tags // []) | index($tag))][0].ip_addresses // [] | map(select(contains("."))) | first // empty')"
+	if [ -z "$mesh_ip" ]; then
+		echo "== 5. atlantis-$server: no online node with tag:atlantis-$server (unexpected)"
+		exit 1
+	fi
+	ui_code=000
+	for _ in $(seq 1 10); do
+		ui_code="$(curl -s --max-time 20 --socks5-hostname "$proxy" -o "$tmp/ui.html" -w '%{http_code}' "http://$mesh_ip:4141/" || true)"
+		[ "$ui_code" = 200 ] && break
+		sleep 3
+	done
+	if [ "$ui_code" = 200 ] && grep -qi atlantis "$tmp/ui.html"; then
+		echo "== 5. atlantis-$server:4141 through the mesh: HTTP $ui_code with the Atlantis page (expected)"
+	else
+		echo "== 5. atlantis-$server:4141 through the mesh: HTTP $ui_code (unexpected, want 200 with the Atlantis page)"
+		echo "The ACL admits group:operators only, so check that probe is in TF_VAR_operators." >&2
+		status=1
+	fi
+	# Dial through the SOCKS proxy and print only the label.
+	# Blocked means a SOCKS refusal (curl 7 with a SOCKS5 failure reply, or 97) or a timeout (28). Any other failure is an error.
+	atlantis_port_blocked() {
+		local label="$1" target="$2" port="$3" out rc granted=no socks_reply=no
+		set +e
+		out="$(curl -sv --max-time 10 --socks5-hostname "$proxy" -o /dev/null "telnet://$target:$port" </dev/null 2>&1)"
+		rc=$?
+		set -e
+		# curl 7 and curl 8 word the SOCKS grant and the SOCKS refusal differently.
+		if grep -qE 'SOCKS5 request granted|Opened SOCKS connection' <<<"$out"; then granted=yes; fi
+		if grep -qE 'SOCKS5 connect to .* failed|cannot complete SOCKS5 connection to' <<<"$out"; then socks_reply=yes; fi
+		if [ "$granted" = yes ]; then
+			echo "== 6. $label through the mesh: reachable, curl exit $rc (unexpected)"
+			status=1
+		elif [ "$rc" = 97 ] || [ "$rc" = 28 ] || { [ "$rc" = 7 ] && [ "$socks_reply" = yes ]; }; then
+			echo "== 6. $label through the mesh: blocked, curl exit $rc (expected)"
+		else
+			echo "== 6. $label through the mesh: error, curl exit $rc, no SOCKS answer (unexpected)" >&2
+			status=1
+		fi
+	}
+	atlantis_port_blocked "atlantis-$server:22" "$mesh_ip" 22
+	exit "$status"
+
 # Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
 padc-hub-apply:
 	#!/usr/bin/env bash
@@ -2613,6 +2874,8 @@ padc-up env:
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
+	{{_padc_destroy_on_main}}
+	destroy_on_main "origin/main has deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY: merge the PR that removes it, then run just padc-up $env again"
 	just padc-apply "$env"
 	just padc-use-kubeconfig "$env"
 	just padc-secrets "$env"
@@ -2633,7 +2896,7 @@ padc-up env:
 	  just padc-openmetadata-setup "$env"
 	fi
 
-# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then destroy it. Secret Manager keeps its values. Stops while pad-d/envs/<env> has resources.
+# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then open the destroy PR for Atlantis. Secret Manager keeps its values. Stops while pad-d/envs/<env> has resources.
 padc-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -2658,14 +2921,37 @@ padc-down env:
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env drain "$env" "$env.hhs.{{padc_zone}}" "$cfg/ovhcloud-padc-dns.secrets"
 	just _padc-destroy "$env"
 
-# Owner recipe of padc-down: destroy pad-c/envs/<env>.
-# TODO(#337): run tofu destroy through Atlantis.
+# Owner recipe of padc-down: open the destroy PR of pad-c/envs/<env> for Atlantis (#337).
+# Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/srdp-hhs. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
+# Atlantis plans and applies after a comment in the PR. The recipe prints those commands.
 _padc-destroy env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
+	umask 077
 	{{_padc_prelude}}
-	echo "tofu destroy of $env comes with #337. The cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money. Run just padc-up $env to bring SRDP back." >&2
-	exit 1
+	{{_padc_destroy_on_main}}
+	fail() { echo "_padc-destroy: step $1 ($2) of $env failed; run just padc-down $env again after the fix$3" >&2; exit 1; }
+	destroy_pr() { PYTHONPATH=src uv run --no-project --with 'pyjwt[crypto]==2.15.0' python -m srdp.setup.padc_destroy_pr "$@"; }
+	lake() { PYTHONPATH=src uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_lake "$@"; }
+	destroy_on_main "an earlier destroy of $env is not finished: origin/main has deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY" "_padc-destroy: step 1 (check) of $env failed; run just padc-down $env again after the fix"
+	origin=$(git remote get-url origin) || fail 1 check ""
+	destroy_pr check "$env" "$origin" "$cfg" || fail 1 check ""
+	copy="$HOME/.local/share/srdp-hhs/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
+	bucket=$(just _padc-tofu "$env" PLAN output -raw ducklake_bucket) || fail 2 copy ""
+	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host) || fail 2 copy ""
+	region=$(just _padc-tofu "$env" PLAN output -raw s3_region) || fail 2 copy ""
+	key_id=$(just _padc-tofu "$env" PLAN output -raw ducklake_writer_access_key_id) || fail 2 copy ""
+	secret_key=$(just _padc-tofu "$env" PLAN output -raw ducklake_writer_secret_access_key) || fail 2 copy ""
+	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
+	lake copy "$copy" || fail 2 copy ""
+	lake empty || fail 3 empty "; the copy of the bucket is in $copy"
+	unset bucket s3_host region key_id secret_key PADC_LAKE_BUCKET PADC_LAKE_ENDPOINT PADC_LAKE_REGION PADC_LAKE_ACCESS_KEY_ID PADC_LAKE_SECRET_ACCESS_KEY
+	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "; the copy of the bucket is in $copy"
+	case "$env" in prod) atlantis=atlantis-prod;; *) atlantis=atlantis;; esac
+	echo "Destroy PR of $env: $url"
+	echo "Wait for green checks and the plan of Atlantis. Without a plan, comment: $atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	echo "Read the plan in the PR."
+	echo "Then comment: $atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
 
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
@@ -2853,3 +3139,194 @@ release version:
 # Run Maven for integration/ in the pinned dhi.io build image, with a persistent repository volume
 integration-mvn *args:
 	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-hhs-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}
+
+# ─── Azure testrun ────────────────────────────────────────────────────────────
+
+# Print the helm args for the domain paths of the Azure testrun, one shell-quoted line for eval or shlex.split.
+# The paths of domain_args plus the Zitadel admin e-mail and login config, without hostAliases (the prod layer empties it).
+[positional-arguments]
+_azure-domain-args domain:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	domain="$1"
+	if ! [[ "$domain" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+		echo "not a plain hostname: $domain" >&2
+		exit 1
+	fi
+	auth="auth.$domain"
+	login="ZITADEL_SERVICE_USER_TOKEN_FILE=\\\"/login-client/pat\\\"\\nZITADEL_API_URL=\\\"http://srdp-zitadel:8080\\\"\\nCUSTOM_REQUEST_HEADERS=\\\"Host:$auth,X-Zitadel-Public-Host:$auth\\\"\\n"
+	printf '%s ' \
+		"--set-string 'global.domain=$domain'" \
+		"--set-string 'zitadel.zitadel.configmapConfig.ExternalDomain=$auth'" \
+		"--set-string 'zitadel.zitadel.configmapConfig.FirstInstance.Org.Human.Email.Address=zitadel-admin@$auth'" \
+		"--set-string 'oauth2-proxy.extraArgs.cookie-domain=.$domain'" \
+		"--set-string 'oauth2-proxy.extraArgs.whitelist-domain=.$domain'" \
+		"--set-string 'oauth2-proxy.extraArgs.oidc-issuer-url=https://$auth'" \
+		"--set-string 'oauth2-proxy.extraArgs.extra-jwt-issuers=https://$auth=\$(OAUTH2_PROXY_CLIENT_ID)'" \
+		"--set-string 'oauth2-proxy.customRequestHeaders[0]=Host:$auth'"
+	printf '%s\n' "--set-json 'zitadel.login.customConfigmapConfig=\"$login\"'"
+
+# Print the helm args for the PostgreSQL host and port of the Azure testrun, one shell-quoted line for eval or shlex.split.
+# The scalar paths that the path C HelmRelease sets through valuesFrom.
+[positional-arguments]
+_azure-postgres-args host port:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	host="$1"
+	port="$2"
+	if ! [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+		echo "not a plain hostname: $host" >&2
+		exit 1
+	fi
+	if ! [[ "$port" =~ ^[0-9]{1,5}$ ]]; then
+		echo "not a port: $port" >&2
+		exit 1
+	fi
+	printf '%s\n' "--set 'global.postgresqlHost=$host' --set 'global.postgresqlPort=$port' --set 'zitadel.zitadel.configmapConfig.Database.Postgres.Host=$host' --set 'zitadel.zitadel.configmapConfig.Database.Postgres.Port=$port' --set 'dagster.postgresql.postgresqlHost=$host' --set 'dagster.postgresql.service.port=$port'"
+
+# Values files of the Azure testrun in load order, relative to the chart.
+azure_layers := "values.yaml values-prod.example.yaml values-hhs.yaml values-padc.yaml values-azure-hhs.yaml"
+# Chart version of External Secrets Operator, the same pin as deploy/gitops/platform/base/helmrelease.yaml.
+azure_eso_version := "2.15.0"
+# Runs a recipe of this Justfile from an Azure recipe.
+_azure_just := quote(just_executable()) + " --justfile " + quote(justfile())
+
+# Shell prelude of the Azure recipes: umask 077, the paths in ~/.config/srdp-hhs, and exit 2 when a setting is missing.
+_azure_prelude := '''
+set -euo pipefail
+umask 077
+cfg="$HOME/.config/srdp-hhs"
+settings="$cfg/azure.secrets"
+dns_settings="$cfg/azure-dns.secrets"
+kubeconfig_file="$cfg/kubeconfig-azure.yaml"
+# require <file> <name>... exits 2 when the file is missing or leaves a name empty. Only the file counts, not the environment.
+require() {
+	local file="$1" missing
+	shift
+	if [ ! -f "$file" ]; then echo "$file not found" >&2; exit 2; fi
+	missing="$(env -i "$BASH" -c 'set -a; . "$1"; shift; for name; do [ -n "${!name:-}" ] || printf "%s " "$name"; done' _ "$file" "$@")"
+	if [ -n "$missing" ]; then echo "missing in $file: $missing" >&2; exit 2; fi
+}
+require "$settings" ARM_SUBSCRIPTION_ID TF_VAR_resource_group_name TF_VAR_budget_amount TF_VAR_budget_contact_email TF_VAR_api_authorized_cidrs TF_VAR_dns_zone TF_VAR_dns_subdomain TF_VAR_kube_version
+require "$dns_settings" OVH_ENDPOINT OVH_CLIENT_ID OVH_CLIENT_SECRET
+'''
+
+# Run tofu in deploy/opentofu/azure with the settings and OVH credentials from ~/.config/srdp-hhs, and the state in azure-lakehouse.tfstate.
+# The init output goes to stderr, so that stdout carries only the output of the tofu command.
+[positional-arguments]
+_azure-tofu *args:
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	set -a
+	. "$settings"
+	. "$dns_settings"
+	set +a
+	tofu -chdir=deploy/opentofu/azure init -input=false -backend-config="path=$cfg/azure-lakehouse.tfstate" >&2
+	tofu -chdir=deploy/opentofu/azure "$@"
+
+# Build the Azure testrun: the budget first, then the OpenTofu stack, External Secrets and the chart with the HHs layers
+azure-up: chart-deps
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	. "$settings"
+	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	tofu_azure apply -auto-approve -input=false -target=azurerm_consumption_budget_resource_group.test
+	tofu_azure apply -auto-approve -input=false
+	tofu_azure output -raw kubeconfig > "$kubeconfig_file"
+	chmod 600 "$kubeconfig_file"
+	export KUBECONFIG="$kubeconfig_file"
+	eso_client_id="$(tofu_azure output -raw eso_client_id)"
+	helm upgrade --install external-secrets external-secrets --repo https://charts.external-secrets.io --version {{azure_eso_version}} \
+		--namespace external-secrets --create-namespace --wait \
+		--set-string "serviceAccount.annotations.azure\.workload\.identity/client-id=$eso_client_id" \
+		--set-string 'podLabels.azure\.workload\.identity/use=true'
+	vault_url="$(tofu_azure output -raw key_vault_url)"
+	kubectl apply -f - <<EOF
+	apiVersion: external-secrets.io/v1
+	kind: ClusterSecretStore
+	metadata:
+	  name: azure-key-vault
+	spec:
+	  provider:
+	    azurekv:
+	      authType: WorkloadIdentity
+	      vaultUrl: "$vault_url"
+	EOF
+	kubectl create namespace {{namespace}} --dry-run=client -o yaml | kubectl apply -f -
+	# srdp-oauth2-proxy stays outside Key Vault. Create it once, oidc-kind fills in the client below.
+	if ! kubectl --namespace {{namespace}} get secret srdp-oauth2-proxy >/dev/null 2>&1; then
+		cookie_dir="$(mktemp -d)"
+		trap 'rm -rf "$cookie_dir"' EXIT
+		head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 32 > "$cookie_dir/cookie-secret"
+		kubectl --namespace {{namespace}} create secret generic srdp-oauth2-proxy --from-file=cookie-secret="$cookie_dir/cookie-secret" \
+			--from-literal=client-id=CHANGE_ME_azure --from-literal=client-secret=CHANGE_ME_azure
+	fi
+	kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml
+	kubectl wait --for=condition=Ready externalsecret --all --namespace {{namespace}} --timeout=300s
+	domain="$(tofu_azure output -raw domain)"
+	pg_host="$(tofu_azure output -raw postgres_host)"
+	pg_port="$(tofu_azure output -raw postgres_port)"
+	pip_name="$(tofu_azure output -raw ingress_ip_name)"
+	domain_args="$({{_azure_just}} _azure-domain-args "$domain")"
+	pg_args="$({{_azure_just}} _azure-postgres-args "$pg_host" "$pg_port")"
+	eval "chart_args=($pg_args $domain_args)"
+	layer_args=()
+	for layer in {{azure_layers}}; do layer_args+=(-f "deploy/kubernetes/srdp-chart/$layer"); done
+	annotation='traefik.service.annotations.service\.beta\.kubernetes\.io'
+	helm upgrade --install srdp deploy/kubernetes/srdp-chart --namespace {{namespace}} --timeout 15m "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
+		--set-string "$annotation/azure-pip-name=$pip_name" \
+		--set-string "$annotation/azure-load-balancer-resource-group=$TF_VAR_resource_group_name"
+	# oidc-kind trusts the system store, so wait until Traefik serves the Let's Encrypt certificate and Zitadel answers.
+	attempts=60
+	for attempt in $(seq 1 "$attempts"); do
+		if curl -sf --max-time 10 -o /dev/null "https://auth.$domain/.well-known/openid-configuration"; then break; fi
+		if [ "$attempt" -eq "$attempts" ]; then echo "https://auth.$domain does not answer with a trusted certificate" >&2; exit 1; fi
+		sleep 15
+	done
+	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain"
+	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-hhs "$cfg/azure"
+
+# Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.
+# A soft-deleted Key Vault is the expected end state: it is not in the resource group and stays until its purge date.
+azure-down:
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	. "$settings"
+	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	node_group="$(tofu_azure output -raw node_resource_group 2>/dev/null)" || node_group=""
+	vault_name="$(tofu_azure output -raw key_vault_name 2>/dev/null)" || vault_name=""
+	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
+	tofu_azure destroy -auto-approve -input=false
+	leftovers="$(az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" --query '[].id' -o tsv)"
+	state="$(tofu_azure state list)"
+	failed=0
+	if [ -n "$leftovers" ]; then
+		printf 'resources left in %s:\n' "$TF_VAR_resource_group_name" >&2
+		az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" -o table >&2 || printf '%s\n' "$leftovers" >&2
+		failed=1
+	fi
+	if [ -n "$state" ]; then printf 'resources left in the state:\n%s\n' "$state" >&2; failed=1; fi
+	if [ -n "$node_group" ]; then
+		# AKS removes the node group after the cluster, so give it time.
+		exists=""
+		for attempt in $(seq 1 10); do
+			exists="$(az group exists --name "$node_group" --subscription "$ARM_SUBSCRIPTION_ID")"
+			if [ "$exists" = false ]; then break; fi
+			if [ "$attempt" -lt 10 ]; then sleep 30; fi
+		done
+		if [ "$exists" != false ]; then echo "node resource group $node_group still exists" >&2; failed=1; fi
+	fi
+	if [ -n "$vault_name" ]; then echo "Key Vault $vault_name stays soft-deleted until its purge date, purge it to reuse the name" >&2; fi
+	exit "$failed"
+
+# Run the lakehouse test set against the Azure testrun, see docs/demo/testset-cloudrun.md. It wipes the demo data.
+azure-testset:
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	if [ ! -f "$kubeconfig_file" ]; then echo "kubeconfig not found, run 'just azure-up' first" >&2; exit 1; fi
+	export KUBECONFIG="$kubeconfig_file"
+	domain="$({{_azure_just}} _azure-tofu output -raw domain)"
+	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-hhs-oeapi -o jsonpath='{.data.project-id}')"
+	export SRDP_PROJECT_ID="$project_id"
+	export HHS_DEMO_CLIENTS_FILE="$cfg/azure/zitadel-service-accounts-kind.secrets"
+	{{_azure_just}} hhs-testset "$domain" lakehouse kubernetes

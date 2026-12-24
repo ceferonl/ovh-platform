@@ -32,16 +32,28 @@ locals {
       "group:operators" = [for user in var.operators : "${user}@"]
     }
     # No owners: only the hub operator tags a router, with a tagged pre-auth key.
-    tagOwners = { for env in keys(var.environments) : "tag:router-${env}" => [] }
+    tagOwners = merge(
+      { for env in keys(var.environments) : "tag:router-${env}" => [] },
+      { for server in keys(local.atlantis_enabled_servers) : "tag:atlantis-${server}" => [] },
+    )
     autoApprovers = {
       routes = { for pair in local.route_pairs : pair.route => "tag:router-${pair.env}"... }
     }
-    acls = length(local.all_routes) > 0 ? [{
-      action = "accept"
-      proto  = "tcp"
-      src    = ["group:operators"]
-      dst    = [for route in local.all_routes : "${route}:443"]
-    }] : []
+    # The Atlantis nodes appear only as a dst. They get no src rights, so they reach no other node.
+    acls = concat(
+      length(local.all_routes) > 0 ? [{
+        action = "accept"
+        proto  = "tcp"
+        src    = ["group:operators"]
+        dst    = [for route in local.all_routes : "${route}:443"]
+      }] : [],
+      length(local.atlantis_enabled_servers) > 0 ? [{
+        action = "accept"
+        proto  = "tcp"
+        src    = ["group:operators"]
+        dst    = [for server in sort(keys(local.atlantis_enabled_servers)) : "tag:atlantis-${server}:4141"]
+      }] : [],
+    )
   })
 
   extra_records = jsonencode(flatten([

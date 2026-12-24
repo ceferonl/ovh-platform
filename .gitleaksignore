@@ -17,3 +17,5 @@ b0303f8212af30e19cf65e2206e7900b9c4cb225:docs/research/2026-12-23-managed-kafka-
 bb5aa86d11ccfa7858aada8c07bc0ee045d37003:docs/research/2026-12-23-managed-kafka-ovhcloud.md:generic-api-key:378
 # Test fixture with a fake bucket name in the iceberg spike secrets, no secret (tests/deploy/test_storage_access_spike.py).
 19ac768c73652fe4f489764a3f1f287e7158c21a:tests/deploy/test_storage_access_spike.py:generic-api-key:326
+# Bucket names of the earlier spikes in a test, no secret (tests/spikes/test_ducklake_s3.py).
+b1f4f1984843796b31ca5f13f5d14c76bfb46662:tests/spikes/test_ducklake_s3.py:generic-api-key:95

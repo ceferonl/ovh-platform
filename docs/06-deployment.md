@@ -384,12 +384,50 @@ Each file `atlantis-<server>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`
 `TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
 Each entry of `TF_VAR_github_hook_cidrs` must be a prefix of `/20` or longer.
 Get the ranges with `gh api meta --jq '[.hooks[] | select(contains("."))]'`.
-A new Atlantis pin, a new hook range or a new `operator_ssh_cidr` replaces the VM, and the hub plan shows this.
+A new Atlantis pin, a new tailscale pin, a new hook range or a new `operator_ssh_cidr` replaces the VM, and the hub plan shows this.
 For a new operator IP or hook range, follow the steps in `docs/11-operator-mesh.md`.
 Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, as described above.
 After a change of `ovhcloud-dev.secrets`, a hub run copies the new file to the VM (replace of `terraform_data.atlantis_env["nonprod/dev"]`).
 
+The Atlantis UI on port 4141 is reachable only over the mesh.
+The VM joins the mesh as `atlantis-<server>`, and the firewall opens port 4141 on `tailscale0` only.
+Users in `TF_VAR_operators` open `http://atlantis-<server>.nodes.mesh.internal:4141`.
+See [Reach the Atlantis UI](11-operator-mesh.md#reach-the-atlantis-ui).
+The public name `atlantis.<zone>` still passes only `POST /events`, and every other path answers 404.
+The links to the UI in the comments of Atlantis on a pull request point to the public name, so they give 404.
+Open the UI through the mesh name instead.
+
+A plan with Atlantis on needs the file `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key` for each server in `TF_VAR_atlantis_servers`.
+Run `just padc-atlantis-mesh-key <server>` to make it.
+The recipe needs a running Headscale VM, because it reads `mesh_public_ip` and connects over SSH.
+On a running hub, make the key before the hub apply that turns the mesh join on.
+On a fresh hub, apply with `TF_VAR_atlantis_enabled=false`, make the key, and then turn Atlantis on.
+This order for a fresh hub was not tested live.
+The key is reusable and valid for 2160 hours.
+A new VM logs in again with the same key while the key is valid.
+
+After a replace of the Atlantis VM, remove the old node from Headscale.
+
+1. Run `headscale nodes list` on the Headscale VM.
+2. Find the old node `atlantis-<server>`, which is offline.
+3. Run `headscale nodes delete --identifier <node-id>`.
+4. Run `headscale nodes list` again.
+5. Find the new, online node and read its name.
+6. If the name is not `atlantis-<server>`, run `headscale nodes rename --identifier <node-id> atlantis-<server>`.
+
+The new VM logs in while the old node still exists, so Headscale can give the new node another name.
+Only after step 6 does `atlantis-<server>.nodes.mesh.internal` point to the new node.
+
+A create of the new VM can fail with `No valid host was found`.
+The old VM is already gone then, so Atlantis is down.
+Run `just padc-hub-plan` and `just padc-hub-apply` again some minutes later.
+After the replace, put the new public address in `TF_VAR_atlantis_cidr` and apply the API allow-list, as described in [Operator mesh](11-operator-mesh.md).
+
 On 2026-12-24 Atlantis `nonprod` ran live for `envs/dev` only, as a fresh install.
+The run of #338 was an upgrade of the running hub, with a replace of the Atlantis VM.
+It used OpenTofu 1.13.13, Headscale 0.29.9 and tailscale 1.106.6, and the probe passed all six checks.
+The UI was reached through the mesh IP of the node.
+The name `atlantis-<server>.nodes.mesh.internal` was not tested live.
 The versions were Atlantis 0.50.0, OpenTofu 1.13.13 and Traefik 3.8.3 on Debian 12, with a Let's Encrypt certificate through DNS-01.
 On dev, the plan also held the replace of the mesh router (#326) and drift of the load balancer (#246).
 Only the API allow-list was applied there, with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
@@ -428,6 +466,40 @@ The manifest also asks for Check run, Create, Delete, Issues, Pull request revie
 The events handler of Atlantis v0.50.0 ignores these events, so this demo does not subscribe to them.
 Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own server.
 
+### When the plan runs
+
+- Autoplan is off in `atlantis-nonprod.yaml` and `atlantis-prod.yaml`, because the `mergeable` requirement fails while `CI` is still running.
+- `when_modified` and `plan_requirements: [mergeable]` stay in both files.
+- After a green `CI` run on a pull request from this repository, the workflow `Atlantis plan` waits until the pull request is mergeable.
+- It waits at most 15 minutes.
+- It stops without a comment when a newer push arrives.
+- It gives a warning and posts no comment when the pull request is still not mergeable after 15 minutes.
+- It then posts `atlantis plan` for dev and stage, `atlantis-prod plan` for prod, or both, as `github-actions[bot]`.
+- A change under `pad-c/modules/` plans both servers.
+- A change of `envs/<env>/DESTROY` plans the server of that environment.
+- A change in the hub or in the docs posts no comment.
+- The authz script on the hub lets `github-actions[bot]` run only `plan`.
+- The variable `atlantis_plan_users` lists the users that may run only `plan`.
+- Its default is `["github-actions[bot]"]`.
+- A manual `atlantis plan` comment still works.
+- The workaround with a comment of `srdp-hhs-agent` after a green `CI` run is no longer needed.
+- The workflow skips a draft pull request without a wait.
+
+Every push to a pull request of an environment shows `atlantis/plan`, `atlantis/policy_check` and `atlantis/apply` as success with "0/0 projects".
+This green status is false, because `silence-vcs-status-no-projects` is not set and autoplan is off.
+A real plan shows the status `atlantis/plan: deploy/opentofu/ovhcloud/pad-c/envs/<env>/default` and the plan comment.
+Check the per-project status or the plan comment, and ignore the "0/0 projects" status.
+
+The workflow does not check the author of the pull request.
+`github-actions[bot]` may run `plan`, so anyone who can run a workflow with `pull-requests: write` in this repository can start a plan of a pull request.
+A plan runs the code of the pull request with the plan key.
+Today only the maintainer and the Apps have write access.
+
+The workflow is live only after its merge to `main`, because `workflow_run` uses the workflow file of the default branch.
+The authz change is live after a hub apply.
+
+### Remove an environment
+
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
 
@@ -438,10 +510,21 @@ The recipe does these steps.
 5. It waits until the load balancers and the DNS records are gone.
 6. It deletes the HelmReleases of external-dns.
 7. It deletes the volumes.
-8. It stops with an error, because `tofu destroy` through Atlantis comes with #337.
+   The drain also stops each remaining HelmRelease and deletes the `HelmChart` and `HelmRepository` objects of Flux.
+8. It checks that `origin/main` and origin hold no open destroy of the environment.
+   It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`.
+   It empties the bucket.
+   It opens a pull request from `srdp-hhs-agent` that adds `envs/<env>/DESTROY`.
 
+Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
-Run `just padc-up <env>` to install SRDP again.
+They stay until Atlantis applies the destroy, as [Destroy through Atlantis](#destroy-through-atlantis) describes.
+To keep the environment and install SRDP again, first stop the destroy.
+Close the destroy pull request and delete the branch `padc-destroy-<env>` on origin.
+An apply on that pull request would destroy the rebuilt environment, and the next `just padc-down <env>` stops at its check while the branch exists.
+The bucket is empty, but the Postgres that still runs holds a DuckLake catalog that points to the deleted files.
+Restore the lake objects from the copy, or accept that Dagster builds the synthetic lake again.
+Then run `just padc-up <env>` to install SRDP again.
 The recipe keeps each value in Secret Manager.
 
 Run `just padc-up <env>` to rebuild the environment.
@@ -454,28 +537,47 @@ Run `just padc-access <env>` first if the access state of the environment predat
 The PLAN account reads `pad-d/<env>.tfstate` only after that run.
 A state that does not exist yet counts as empty.
 
-After `just padc-down <env>` stops at step 8, destroy the rest by hand with the apply account.
-The pad D guard of `padc-down` runs first, so pad D is already gone.
-Use an absolute path under `~/.config/srdp-hhs/` for `<file>`, because the plan holds secret values.
+### Destroy through Atlantis
 
-1. Empty the lake bucket.
-   Copy the bucket first if you must keep its data.
-   Empty it after `padc-down`, because Dagster writes until the drain.
-   Use an S3 client with the writer key.
-   Read the key from the Secret `srdp-ducklake-s3-writer`.
-   After the cluster is gone, read the sensitive outputs `ducklake_writer_access_key_id` and `ducklake_writer_secret_access_key`.
-   Never print the key.
-2. Clear `finalizers.fluxcd.io` on the Flux `HelmChart` and `HelmRepository` objects that `padc-down` leaves behind.
-   Without this step, the uninstall of flux2 in the destroy times out.
-   The Helm destroys need the cluster API, so use the break-glass CIDR or the mesh.
-3. Run `just _padc-tofu <env> APPLY plan -destroy -out=<file>`.
-4. Check that the plan holds no delete of `ovh_okms_secret`.
-   Run `just _padc-tofu <env> APPLY show -json <file> | jq -r '.resource_changes[] | select(.change.actions | index("delete")) | .address' | grep -c ovh_okms_secret`.
-   The command must print `0`.
-5. For a new environment root, check that the Postgres has `deletion_protection = false`.
-   Dev, stage and prod set it already.
-6. Apply the plan with `just _padc-tofu <env> APPLY apply <file>`.
-7. Delete `<file>` at once.
+The pull request of step 8 holds one new file, `deploy/opentofu/ovhcloud/pad-c/envs/<env>/DESTROY`.
+The file must be a regular file.
+A symlink is refused.
+Atlantis then runs `plan -destroy` and a destroy apply for this root.
+The recipe prints the commands for the next steps.
+Use `atlantis-prod` instead of `atlantis` for prod.
+
+1. Wait until the checks of the pull request are green.
+   The workflow `Atlantis plan` then posts the plan comment, as [When the plan runs](#when-the-plan-runs) describes.
+2. If no plan appears, comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+3. Read the plan in the pull request.
+   The destroy guard accepts only delete, forget, no-op and read of a data source.
+   It stops the plan on a delete of `ovh_okms_secret`.
+   When the guard stops a destroy plan, the pull request shows only a generic message, because `padc-run` drops the error output of `padc-tofu`.
+   To see the addresses, run `just _padc-tofu <env> PLAN plan -destroy -input=false` on your own machine.
+4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+   For prod, only an approver from `atlantis_destroy_approvers` can apply.
+   The hub variable defaults to `["CorneeldH"]`.
+   Each name must match `^[A-Za-z0-9-]+$`, so a `[bot]` name or a glob is refused.
+5. Merge the pull request after the apply.
+   Delete the branch `padc-destroy-<env>`, because the repository does not delete a head branch at the merge.
+   The next `just padc-down <env>` stops at its check while this branch exists on origin.
+6. Open a second pull request that removes `DESTROY` and merge it without an apply.
+7. Run `just padc-up <env>` to build the environment again.
+   The recipe stops while `origin/main` holds `DESTROY`.
+
+The copy of the bucket holds the objects but no DuckLake catalog.
+A destroy that stops after the recipe empties the bucket and before the apply finishes leaves a catalog that points to objects that are gone.
+Restore the objects from the copy, as the recovery sections of this page describe.
+
+If the guard stops the plan on a delete of `ovh_okms_secret`, the apply account cannot delete in Secret Manager.
+Run `tofu state rm <address>` for each secret on your own machine.
+Then comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` on the pull request again.
+Use `atlantis-prod` for prod.
+
+The hub change for `atlantis_destroy_approvers` is live on the VM only after `just padc-hub-apply`.
+
+If `just padc-down <env>` stops after the drain, run `just padc-down <env>` again.
+`just padc-up <env>` resumes each suspended HelmRelease.
 
 If the destroy stops halfway, the cluster can be gone while the state still lists it.
 Then every plan fails on `data.kubernetes_nodes.all`.
@@ -504,9 +606,10 @@ The smaller pool of dev must be live before the cluster uses an address.
 Run `just padc-apply dev` before `just padd-apply dev`.
 A smaller pool does not move a dev port that already has an address in the top quarter.
 Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
-No environment has run these steps live yet.
-The live run in dev follows in issue #246.
-The results below are the expected results.
+Issue #246 ran these steps live on 2026-12-24.
+The target was the dev integration cluster in the project `srdp-hhs-demo`.
+The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
+The results of the Kustomizations, the NetworkPolicy and the netcheck below are measured results.
 
 Pad D uses the secrets file of pad C, `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
 Run `just padc-access <env>` first.
@@ -533,6 +636,23 @@ Run the recipes in this order.
 11. Run `just padd-netcheck <env>`.
 
 Use `just padd-plan <env>` before step 3 to see the plan.
+
+The order of the dev run puts `okmsid` on a branch.
+Flux reads the branch until the merge.
+In dev, Flux reconciled at the branch `issue-246-…@sha1:bf55af7`.
+Steps 4 to 6 follow after the merge and have no result yet.
+
+1. Run `just padc-access <env>` and `just padc-apply <env>`.
+2. Commit `okmsid` on a branch and push it.
+3. Run `TF_VAR_git_branch=<branch> just padd-plan <env>` and `TF_VAR_git_branch=<branch> just padd-apply <env>`.
+4. Merge the branch to `main`.
+5. Run `just padd-apply <env>` again without `TF_VAR_git_branch`.
+   The default is `main`.
+6. Delete the branch only after step 5, because Flux reads it until then.
+
+In dev, the four Kustomizations `infra`, `config`, `network` and `apps` were Ready.
+This shows that `postBuild.substituteFrom` reads the Secret that External Secrets made.
+
 The recipes `padd-plan` and `padd-apply` use the same keys as the recipes of pad C.
 Each stack sees only its own External Secrets token.
 
@@ -541,8 +661,9 @@ For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
 Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
-The ClusterSecretStore in that leaf has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
-Set the `okmsid` field in `config/clustersecretstore.yaml` of the leaf `integration-<env>` before the Kustomization `config` can become ready.
+The ClusterSecretStore in the leaves for stage and prod has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
+The leaf `integration-dev` has its ID already.
+Set the `okmsid` field in `config/clustersecretstore.yaml` of the leaf for stage or prod before the Kustomization `config` can become ready.
 
 The recipe `padd-secrets` copies the passwords of the roles `ods_reader` and `uc3` to the integration domain.
 It keeps a value that is the same, and it never prints a value.
@@ -550,17 +671,91 @@ Run it after `just padc-secrets <env>` and after `srdp-setup` has created the ro
 The recipe writes `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` outside OpenTofu.
 
 The recipe `padd-netcheck` starts a pod in the namespace `integration` and prints the expected and the measured result for each destination.
-The expected result is that the pod reaches the OEAPI router, the database `ods` and the database `uc3`.
-It also expects that the pod cannot reach the database `ducklake`, the Dagster UI, a node of the data cluster or the API of the data cluster.
+The pod must reach the OEAPI router, the database `ods` and the database `uc3`.
+It must not reach the database `ducklake`, the Dagster UI, a node of the data cluster or the API of the data cluster.
+In dev, all measured results matched the expected results and the recipe exited with 0.
+The NodePort check was skipped, because the ops load balancer had no private Traefik Service (#132).
+Cilium in MKS enforces the Kubernetes NetworkPolicy, so no `CiliumNetworkPolicy` is needed.
+A comparison pod in the namespace `default` reached the kubelet port 10250 of the node.
+The same pod in the namespace `integration` did not reach it.
 The recipe exits with a non-zero code on any difference.
 It needs the kubeconfig of both clusters, so run `just padc-use-kubeconfig <env>` first.
 The pod uses a community image, which the ADR records as an exception.
+
+#### Repair a tainted OKMS domain
+
+`just padc-access <env>` can end with the error 403 on `account:apiovh:me/order/details/extension/get`.
+The order of the OKMS domain needs this action in the temporary admin policy.
+Without it, the provider fails after the order.
+The state then has a tainted domain.
+Provider `ovh/ovh` 2.27.0 can set the display name `<name>-integration` on the existing domain of the environment.
+Do not identify the new domain by its display name.
+Identify it by its ID.
+It is the domain that is not in the state as `ovh_okms.this`.
+The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/pad-c/access`, not in `pad-c/envs/<env>`.
+
+1. Unset the other `OVH_*` and `AWS_*` variables in the shell.
+2. Run `set -a; . ~/.config/srdp-hhs/ovhcloud-admin.secrets; . ~/.config/srdp-hhs/ovhcloud-<env>.secrets; set +a`.
+3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
+4. Go to `deploy/opentofu/ovhcloud/pad-c/access`.
+5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
+6. Run `tofu state rm ovh_okms.integration`.
+7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
+8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access`.
+    It can show a change of `display_name`.
+    Stop when it shows a destroy or a replace of `ovh_okms.integration`.
+9. Run `just padc-access <env>` from the repo root.
+    It sets both display names back.
+10. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access` again.
+    It must show `No changes.`
+
+#### Repair a nodepool that is not in the state
+
+`padd-apply` can stop while it creates the nodepool.
+The nodepool can then exist at OVHcloud without an entry in the state.
+Import it, and then plan again.
+Only dev is tested.
+
+```bash
+just _padd-tofu <env> APPLY import 'module.cluster.ovh_cloud_project_kube_nodepool.this' '<project>/<kube-id>/<nodepool-id>'
+```
+
+In dev, `<project>` is the project `srdp-hhs-demo` (`TF_VAR_integration_service_name`), not the project of dev.
 
 After pad D wrote `integration/api-address`, give the address to the mesh.
 
 1. Set `TF_VAR_integration_api=true` in the secrets file.
 2. Run `just padc-apply <env>`.
 3. If the mesh router is on, apply the hub again, because it reads `mesh/routes`.
+
+In dev, `just padc-apply dev` replaced the router VM and ended with the known `auto_assign_public_ip` error.
+Untaint the router as [the mesh page](11-operator-mesh.md) describes.
+Because the apply ends in an error, OpenTofu does not write new outputs such as `mesh_router_private_ip`.
+Write them with `just _padc-tofu dev APPLY apply -refresh-only -input=false -auto-approve`.
+Then run `just padc-secrets dev`, which writes `mesh/routes`.
+Then run `just padc-hub-plan` and `just padc-hub-apply`.
+Apply the hub plan only when it changes `terraform_data.headscale_files` and nothing else.
+The hub plan can also show no change of `terraform_data.headscale_files`.
+In the region `eu-west-rbx` the API of each Managed Kubernetes cluster resolves to one shared address.
+The route of the integration cluster is then the same /32 as the route of the pad C cluster.
+`local.all_routes` in `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf` removes the duplicate, so the ACL does not change.
+Run `headscale nodes list-routes` on the hub to check that the router serves the route.
+
+In dev the hub step is applied, and the route works through the mesh (tested on 2026-12-24, #393).
+`just padc-mesh-probe dev` stops at step 0 while the break-glass of dev is open.
+Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the mesh page](11-operator-mesh.md#use-a-separate-tailscaled) describes.
+
+1. Add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+   Without an operator, the ACL lets no client reach the route.
+2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+   The plan replaces only `terraform_data.headscale_files`.
+3. Run `just padc-hub-apply`.
+4. Join the mesh as `probe@` with a separate `tailscaled` and `--accept-routes`.
+5. Run `curl -sk --socks5-hostname localhost:<port> https://<integration-api-host>/version`.
+   It must answer HTTP 200.
+6. Delete the node and the Headscale user `probe`.
+7. Remove `probe` from `TF_VAR_operators`.
+8. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, check the plan, and run `just padc-hub-apply`.
 
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
@@ -570,6 +765,16 @@ The recipe suspends the Flux Kustomizations and deletes the HelmReleases.
 It waits until no LoadBalancer Service is left, and then it runs `tofu destroy`.
 It skips these steps only when the state has no cluster.
 It stops without a destroy when a `kubectl` command fails.
+It also stops when the `flux` CLI is missing and the state has `module.cluster.*` resources.
+Then use `kubectl` with the kubeconfig of the integration cluster.
+
+1. Suspend the Kustomizations `infra`, `config`, `network` and `apps`.
+   Use `kubectl patch kustomization <name> -n flux-system --type merge -p '{"spec":{"suspend":true}}'`.
+2. Delete each HelmRelease outside the namespaces `flux-system` and `external-secrets`.
+3. Wait until no Service of type LoadBalancer is left.
+   Wait at most 600 s.
+4. Run `just _padd-tofu <env> APPLY destroy -input=false -auto-approve`.
+
 After the destroy, `integration/api-address` is gone.
 Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
 The recipes read that file, so an inline variable does not override it.

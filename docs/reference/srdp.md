@@ -23,6 +23,7 @@ Op 19 december 2026 is `5512ad0` vergeleken met alle branches van upstream en va
 | Images | Volgt `uv.lock` via `uv sync`. Geen Dockerfile pint DuckDB. | `deploy/docker/srdp-setup.Dockerfile`, `projects/cbs-example/Dockerfile` |
 | Spike | 2.0.1 | spec:127 |
 | dlt-probe | dlt 1.33.0 met DuckDB 2.0.0 | spec:27 |
+| Spike #368 | 2.0.0, en 2.0.1 als nieuwste in de clientmatrix | `CLIENT_MATRIX` in `spikes/ducklake-s3/cases.py` (`duckdb` zonder pin) en het logboek van de run |
 
 De spike draaide dus op een andere patchversie dan de kopie.
 Een gedrag dat alleen in de spike is gezien, staat bij de valkuil waar het hoort.
