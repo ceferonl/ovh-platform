@@ -1,6 +1,6 @@
 # Ontwerp: generieke flow uit projects/hr naar src/srdp (#359)
 
-Status: concept, 2026-12-24. De maintainer koos de aanpak in sectie 5, en keurde deze tekst nog niet goed.
+Status: goedgekeurd door de maintainer op 2026-12-24.
 Issue: #359, milestone "Generiek platform: namen en structuur zonder hhs".
 Bouwt voort op sectie 4.3 van [het ontwerp van de generieke namen](2026-12-24-generieke-namen-design.md).
 Regelnummers gelden voor commit `f072255b`.
