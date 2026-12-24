@@ -107,15 +107,21 @@ Na de afbraak is er niets meer om op te nemen.
 5. Bewaar de video buiten git.
 6. Breek daarna pas de omgeving af.
 
-Op vijf punten wijkt een testrun af van de skill.
+Op deze punten wijkt een testrun af van de skill.
 
-- Neem de echte omgeving op en gebruik geen mockdata, want de data is al synthetisch.
-- Toon geen secret, IP-adres, e-mailadres, subscription-ID of bedrag.
-- Lever de ondertitels als los `.srt`-bestand en als spoor dat de kijker uit kan zetten, zonder ze in het beeld te branden.
-- Laat elke stap zo lang staan als het uitspreken van zijn zin duurt, zodat een stem later past.
-- Publiceer de video alleen als de maintainer daarom vraagt, als prerelease met een tag in de vorm `demo-opname-<datum>-<tijd>`.
+- **Data:** neem de echte omgeving op en gebruik geen mockdata, want de data is al synthetisch.
+- **Privacy:** toon geen secret, IP-adres, e-mailadres, account-ID of bedrag, ook niet in de ondertitels.
+- **Ondertitels:** lever een los `.srt`-bestand in het Nederlands met dezelfde naam als de video, en brand ze niet in het beeld.
+- **Leesbaarheid:** een ondertitel heeft hooguit 2 regels van 42 tekens en hooguit 17 tekens per seconde, en staat 1 tot 7 seconden in beeld.
+- **Spreeksnelheid:** reken met 2,5 woorden per seconde en laat elke stap een halve seconde langer staan dan zijn zin duurt.
+- **Stem:** een stem hoeft niet, want de ondertitels zijn het script voor een stem die later komt.
+- **AI-icoon:** het [EU-icoon "AI"](https://digital-strategy.ec.europa.eu/en/policies/eu-icons-labelling-ai-generated-content) met de tekst "Gemaakt met AI" staat de hele video rechtsboven in het beeld.
+- **Publiceren:** publiceer de video alleen als de maintainer daarom vraagt, als prerelease met een tag in de vorm `demo-opname-<datum>-<tijd>`.
 
-Noem in de pull request van de run de bestandsnaam en de duur van de video.
+Een lange zin met lange woorden duurt langer dan het aantal woorden zegt.
+Reken daarom ook met 13 tekens per seconde en neem het hoogste van de twee.
+
+Noem in de pull request van de run de bestandsnaam en de duur van de video, de duur per ondertitel, en een beeld van het begin, het midden en het einde.
 
 ## Een rode controle zonder uitvoer
 
