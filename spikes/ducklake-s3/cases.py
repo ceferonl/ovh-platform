@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Pure functions of the DuckLake on S3 spike (#368): redaction, listing diffs, outcomes and the client matrix.
 
-Uses the standard library only, so the tests can load this file without boto3 or DuckDB.
+Uses the standard library only.
 """
 
 import json
+import os
 import re
 from dataclasses import asdict, dataclass
 from typing import Literal
@@ -15,9 +16,7 @@ ClientName = Literal["dlt-s3fs", "boto3", "duckdb-httpfs", "polars"]
 Label = Literal["lock", "newest"]
 
 KEY_PLACEHOLDER = "<key>"
-# An OVHcloud access key id is 32 characters of lowercase hex.
 OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
-# Name prefix of the spike bucket, as local.bucket in the OpenTofu module of this spike.
 SPIKE_BUCKET_PREFIX = "srdp-hhs-ducklake-s3-spike-"
 PYTHON_VERSION = "3.13"
 RETRIED_PREFIX = "retried: "
@@ -97,6 +96,19 @@ def clip(text: str, key_ids: set[str], limit: int) -> str:
         The redacted text on one line, at most ``limit`` characters long.
     """
     return " ".join(redact(text, key_ids).split())[:limit]
+
+
+def without_path_entry(path: str, directory: str) -> str:
+    """Remove one directory from a ``PATH`` value.
+
+    Args:
+        path: The ``PATH`` value, entries joined by ``os.pathsep``.
+        directory: The directory to remove.
+
+    Returns:
+        The ``PATH`` value without the entries equal to ``directory``.
+    """
+    return os.pathsep.join(entry for entry in path.split(os.pathsep) if entry != directory)
 
 
 def virtual_host_endpoint(endpoint: str, bucket: str) -> str:

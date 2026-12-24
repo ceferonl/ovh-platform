@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from itertools import batched
+from pathlib import Path
 from queue import Empty
 from typing import TYPE_CHECKING
 
@@ -44,6 +45,7 @@ from cases import (
     restore_result,
     result_line,
     uv_args,
+    without_path_entry,
 )
 from psycopg2 import sql
 
@@ -86,7 +88,7 @@ LIFECYCLE_PREFIX = "multipart/"
 LIFECYCLE_DAYS = 1
 # A rule of one day starts at midnight UTC after one day, and the store runs rules in a daily window.
 LIFECYCLE_GRACE = timedelta(hours=72)
-# A part is about 5 MB at this size, where the default of 800GB over 10000 parts gives about 80 MB.
+# A part is about 5 MB at this size, where the DuckDB 2.0.0 default of 80GB over 10000 parts gives about 8 MB.
 UPLOADER_MAX_FILESIZE = "50GB"
 UPLOADER_OPTIONS = ("s3_uploader_max_filesize", "s3_uploader_max_parts_per_file")
 MIN_PARTS = 2
@@ -1067,14 +1069,17 @@ def tail(text: str) -> str:
 def client_env(row: ClientRow, run_id: str) -> dict[str, str]:
     """Return the environment of one ``clients.py`` run.
 
-    The row does not lean on the runner: ``VIRTUAL_ENV``, every ``UV_*`` variable except the cache and the
-    Postgres password are left out, and the checksum variables follow the row.
+    ``VIRTUAL_ENV``, every ``UV_*`` variable and the Postgres password are left out, the ``bin`` directory
+    of the runner's own environment (``sys.prefix``) is removed from ``PATH``, ``UV_CACHE_DIR`` is set
+    to the client cache, and the checksum variables follow the row.
     """
     child = {
         name: value
         for name, value in os.environ.items()
         if name != "VIRTUAL_ENV" and not name.startswith("UV_") and not name.endswith("_PG_PASSWORD")
     }
+    if "PATH" in child:
+        child["PATH"] = without_path_entry(child["PATH"], str(Path(sys.prefix) / "bin"))
     child["UV_CACHE_DIR"] = CLIENT_CACHE_DIR
     child["DUCKLAKE_S3_SPIKE_CLIENT_LABEL"] = row.label
     child["DUCKLAKE_S3_SPIKE_RUN_ID"] = run_id

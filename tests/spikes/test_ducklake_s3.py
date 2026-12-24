@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #368: the pure functions of spikes/ducklake-s3/cases.py.
 
-The test loads only cases.py, because the other spike files need boto3, which is not in uv.lock.
+The test loads only cases.py.
 """
 
 import importlib.util
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -18,6 +19,8 @@ COMBINATIONS = {
 }
 BOTH_CHECKSUM_CLIENTS = ("dlt-s3fs", "boto3")
 MATRIX_ROWS = 12
+LOCK_ROWS_WITH_LOCK_PIN = 4
+LONG_HEX = "0123456789abcdef0123456789abcdef0123456789abcdef"
 
 
 def load_cases() -> ModuleType:
@@ -98,7 +101,7 @@ def test_concurrency_retried_conflict_is_detour() -> None:
     """All rows after retried conflicts is a detour, and the detail counts them."""
     result = cases.concurrency_result("c", 200, 200, ["retried: a", "retried: b"])
     assert result.outcome == "werkt met omweg"
-    assert "2" in result.detail
+    assert "2 conflicts solved by retry" in result.detail
     assert cases.concurrency_result("c", 200, 200, ["retried: a", "plain error"]).outcome == "faalt"
 
 
@@ -173,10 +176,11 @@ def test_matrix_covers_clients() -> None:
 def test_matrix_lock_pins_match_uv_lock() -> None:
     """The lock rows pin the version that uv.lock has."""
     expected = {"duckdb-httpfs": "duckdb", "polars": "polars", "dlt-s3fs": "dlt"}
-    for row in cases.CLIENT_MATRIX:
-        if row.label == "lock" and row.client in expected:
-            name = expected[row.client]
-            assert any(pin.startswith(name) and pin.endswith(f"=={locked_version(name)}") for pin in row.pins)
+    lock_rows = [row for row in cases.CLIENT_MATRIX if row.label == "lock" and row.client in expected]
+    assert len(lock_rows) == LOCK_ROWS_WITH_LOCK_PIN
+    for row in lock_rows:
+        name = expected[row.client]
+        assert any(pin.startswith(name) and pin.endswith(f"=={locked_version(name)}") for pin in row.pins)
 
 
 def test_uv_args_runs_clients_py() -> None:
@@ -192,6 +196,25 @@ def test_clip_hides_key_in_output() -> None:
     out = cases.clip(f"error {OVH_KEY_ID}\nnext", set(), 200)
     assert OVH_KEY_ID not in out
     assert "\n" not in out
+
+
+def test_redact_masks_explicit_long_value() -> None:
+    """A 48-hex value in key_ids is masked whole, which the 32-hex pattern alone cannot do."""
+    out = cases.redact(f"value={LONG_HEX} end", {LONG_HEX})
+    assert out == "value=<key> end"
+    assert LONG_HEX[32:] not in out
+
+
+def test_clip_cuts_at_limit() -> None:
+    """The result is at most limit characters long."""
+    assert cases.clip("a b " * 50, set(), 10) == "a b a b a "[:10]
+    assert len(cases.clip("x" * 500, set(), 200)) == 200
+
+
+def test_without_path_entry_removes_directory() -> None:
+    """Only the entries equal to the directory leave PATH."""
+    path = os.pathsep.join(["/venv/bin", "/usr/bin", "/venv/bin/sub"])
+    assert cases.without_path_entry(path, "/venv/bin") == os.pathsep.join(["/usr/bin", "/venv/bin/sub"])
 
 
 def test_restore_clean_works() -> None:
