@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MPL-2.0
+# Rehearsal of the recovery test (#383): an old and a new PostgreSQL, S3 storage and the hr image.
+# A separate Compose project: it never touches the shared SRDP stack.
+# tests/spikes/test_restore_rehearsal.py starts it and passes a new set of passwords.
+name: srdp-restore-rehearsal
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+# The image of zitadel-db.image in deploy/kubernetes/srdp-chart/values.yaml.
+x-postgres: &postgres
+  image: docker.io/bitnami/postgresql@sha256:ea7edc281ba9f65e6af5cabbd1ade6e1a32ff473aa79395c2ffd8d6aff8b2036
+  environment:
+    POSTGRESQL_PASSWORD: ${REHEARSAL_SUPERUSER_PASSWORD:?}
+    POSTGRESQL_REPLICATION_MODE: master
+    POSTGRESQL_REPLICATION_USER: repl_user
+    POSTGRESQL_REPLICATION_PASSWORD: ${REHEARSAL_REPLICATION_PASSWORD:?}
+  # The server listens on 127.0.0.1 alone while the image initializes it.
+  healthcheck:
+    test: ["CMD-SHELL", 'pg_isready -q -U postgres -h "$$HOSTNAME"']
+    interval: 2s
+    retries: 60
+
+x-lake-env: &lake-env
+  DUCKLAKE_STORAGE_BACKEND: s3
+  DUCKLAKE_S3_BUCKET: ${REHEARSAL_BUCKET:-lake-old}
+  DUCKLAKE_S3_PREFIX: ducklake
+  DUCKLAKE_S3_ENDPOINT: s3:9000
+  DUCKLAKE_S3_URL_STYLE: path
+  DUCKLAKE_S3_REGION: local-01
+  DUCKLAKE_S3_USE_SSL: "false"
+
+# The root filesystem and the user are those of the hr pod in the chart.
+x-hr: &hr
+  <<: *hardened
+  image: ghcr.io/ceferonl/hr:0.1.0-rc.7@sha256:8c0f3b05b409ae322ee8333e45dee0b20d316410fdbd7097f8a9de3b296444e1
+  profiles: [run]
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777
+    - /home/nonroot:mode=1777
+    - /opt/dagster/dagster_home:mode=1777
+    - /var/lib/dlt:mode=1777
+
+services:
+  db-old: *postgres
+
+  db-new: *postgres
+
+  s3:
+    image: docker.io/pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:885275e0f42acfdf80304c577d2e46c2c3978a276619d60b9eedd7486f104b30
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${REHEARSAL_S3_KEY_ID:?}
+      MINIO_ROOT_PASSWORD: ${REHEARSAL_S3_SECRET:?}
+      MC_HOST_lake: http://${REHEARSAL_S3_KEY_ID:?}:${REHEARSAL_S3_SECRET:?}@127.0.0.1:9000
+    healthcheck:
+      test: ["CMD", "mc", "ready", "lake"]
+      interval: 2s
+      retries: 30
+
+  # Creates the databases, the roles and the DuckLake catalog, like the srdp-setup Job.
+  setup:
+    <<: *hr
+    command: ["python", "-m", "srdp.setup"]
+    environment:
+      <<: *lake-env
+      SETUP_PG_HOST: ${REHEARSAL_DB_HOST:-db-old}
+      SETUP_DATABASES: >-
+        [{"name": "ducklake", "role": "ducklake_writer", "reader_role": "ducklake_reader"},
+        {"name": "ods", "role": "ods_writer", "reader_role": "ods_reader", "ducklake_catalog": false},
+        {"name": "hr", "role": "hr", "ducklake_catalog": false}]
+      POSTGRES_PASSWORD: ${REHEARSAL_SUPERUSER_PASSWORD:?}
+      SETUP_PASSWORDS__DUCKLAKE_WRITER: ${REHEARSAL_DUCKLAKE_WRITER_PASSWORD:?}
+      SETUP_PASSWORDS__DUCKLAKE_READER: ${REHEARSAL_DUCKLAKE_READER_PASSWORD:?}
+      SETUP_PASSWORDS__ODS_WRITER: ${REHEARSAL_ODS_WRITER_PASSWORD:?}
+      SETUP_PASSWORDS__ODS_READER: ${REHEARSAL_ODS_READER_PASSWORD:?}
+      SETUP_PASSWORDS__HR: ${REHEARSAL_HR_PASSWORD:?}
+
+  hr:
+    <<: *hr
+    environment:
+      <<: *lake-env
+      DUCKLAKE_S3_KEY_ID: ${REHEARSAL_S3_KEY_ID:?}
+      DUCKLAKE_S3_SECRET: ${REHEARSAL_S3_SECRET:?}
+      DUCKLAKE_PG_HOST: ${REHEARSAL_DB_HOST:-db-old}
+      DUCKLAKE_PG_DB: ducklake
+      DUCKLAKE_PG_USER: ducklake_writer
+      DUCKLAKE_PG_PASSWORD: ${REHEARSAL_DUCKLAKE_WRITER_PASSWORD:?}
+      ODS_PG_HOST: ${REHEARSAL_DB_HOST:-db-old}
+      ODS_PG_DB: ods
+      ODS_PG_USER: ods_writer
+      ODS_PG_PASSWORD: ${REHEARSAL_ODS_WRITER_PASSWORD:?}
+      HR_SOURCE_DSN: postgresql://hr:${REHEARSAL_HR_PASSWORD:?}@${REHEARSAL_DB_HOST:-db-old}:5432/hr
+      DLT_DATA_DIR: /var/lib/dlt
+      # The code location needs the variable to load. No service answers there.
+      MARQUEZ_URL: http://marquez:5000
