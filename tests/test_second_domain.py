@@ -3,7 +3,7 @@
 
 import dagster as dg
 import pytest
-from tests.delivery.fakes import ROUTE, FakeConsumer, delivery
+from tests.delivery.fakes import ROUTE, VALUE, FakeConsumer, delivery
 
 from srdp.cdc import CdcSource, make_cdc_assets
 from srdp.delivery.delivery_sensor import make_delivery_sensor
@@ -99,14 +99,26 @@ def test_second_domain_has_no_hr_keys(edu_definitions):
         ("silver/edu_cdc_course", "freshness_check"),
         ("quarantine/edu_course", "no_rejected_rows"),
     }
-    assert len(repository.sensor_defs) == 8
+    assert {sensor.name for sensor in repository.sensor_defs} == {
+        "edu_delivery_sensor",
+        "edu_lineage_sensor",
+        "hr_run_success_sensor",
+        "hr_run_failure_sensor",
+        "hr_freshness_sensor",
+        "hr_openlineage_sensor",
+        "hr_openmetadata_sensor",
+        "hr_gold_event_sensor",
+    }
 
 
 def test_second_domain_reports_delivery(dagster_instance):
-    """One delivery event of edu gives one materialization on its key and the next offset as cursor."""
-    sensor = make_delivery_sensor(ROUTE, lambda: FakeConsumer([delivery(offset=41)]))
+    """The sensor reads from the cursor, reports on the key of the route and stores the message offset plus 1."""
+    value = VALUE.replace(b'["edu", "roster_delivery"]', b'["edu", "payload_delivery"]')
+    consumer = FakeConsumer([delivery(offset=41, value=value)])
+    sensor = make_delivery_sensor(ROUTE, lambda: consumer)
 
-    result = sensor(dg.build_sensor_context(cursor="41", instance=dagster_instance))
+    result = sensor(dg.build_sensor_context(cursor="30", instance=dagster_instance))
 
+    assert [(part.topic, part.partition, part.offset) for part in consumer.assigned] == [(ROUTE.topic, 0, 30)]
     assert [event.asset_key for event in result.asset_events] == [dg.AssetKey(["edu", "roster_delivery"])]
     assert result.cursor == "42"
