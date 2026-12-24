@@ -40,7 +40,8 @@ DuckDB en PyIceberg hebben dezelfde versies als in de spikes #94 en #163, en Lak
 De spike is een los Compose-project `srdp-lakekeeper-authz-spike` in `spikes/lakekeeper-authz/`.
 Het project publiceert geen poorten en raakt de demo-stack en de Zitadel van de demo niet.
 De opslag werkt zonder STS en zonder remote signing, zoals de variant own-keys van #163.
-Elke engine krijgt dus een eigen S3-sleutel, en Lakekeeper deelt geen sleutels uit.
+Lakekeeper deelt dus geen S3-sleutels uit.
+DuckDB en PyIceberg krijgen de S3-sleutel rechtstreeks in hun eigen instellingen, en de lezer en de schrijver gebruiken dezelfde sleutel.
 
 | Account in Zitadel | Rol in Zitadel | Rechten in Lakekeeper |
 |---|---|---|
@@ -55,7 +56,8 @@ Op `salaries` krijgt de lezer geen enkel recht.
 Elke weigering is op drie manieren getoetst.
 
 1. De engine voert de actie uit als lezer, en de foutmelding moet de weigering tonen.
-2. Dezelfde actie gaat als directe aanroep met het token van de lezer naar de REST-API.
+2. Een directe aanroep van de REST-API met het token van de lezer toetst hetzelfde recht.
+   Voor INSERT en DELETE is dat dezelfde lege commit, en voor CREATE TABLE is het een staged create die geen tabel achterlaat.
 3. De schrijver doet een aanroep op dezelfde tabel of namespace en moet HTTP 200 krijgen, zodat een ontbrekende tabel niet als weigering telt.
 
 Een run heeft twee rondes.
@@ -108,8 +110,10 @@ Met `select` op één tabel werkt die aanroep wel, zonder een apart recht op het
 ### Rol
 
 De lezer had de rol `lezer` in Zitadel, en Lakekeeper had een rol `lezer` met `select` op `persons`.
+De beheerder maakte de rol in Lakekeeper met `provider-id: oidc` en `source-id: lezer`, en Lakekeeper accepteerde die koppeling.
 `LAKEKEEPER__OPENID_ROLES_CLAIM` wees naar de rolclaim van Zitadel, en die claim stond in het token.
 De lezer kreeg toch HTTP 404 op `persons`, en DuckDB kon het warehouse niet openen.
+Een ontbrekende koppeling van de rol aan de provider verklaart dat dus niet.
 Nadat de beheerder de lezer via `POST /management/v1/role/{id}/members` lid had gemaakt, kreeg de lezer HTTP 200.
 
 Er zijn twee mogelijke oorzaken, en de meting scheidt ze niet.
@@ -165,8 +169,10 @@ De beslissende meldingen, ingekort en met `<warehouse-id>` in plaats van het id:
    DuckDB zet daar `returned a non-200 status code (Forbidden_403)` voor.
    Het auditlog zegt `"decision":"denied","failure_reason":"action_forbidden"`.
 3. De directe aanroep en DuckDB geven HTTP 403: ``Namespace action `can_create_table` forbidden on namespace with name 'spike' in warehouse `<warehouse-id>` ``.
+   Het auditlog zegt ook hier `"failure_reason":"action_forbidden"`.
 4. De directe aanroep geeft HTTP 403: ``Table action `can_drop` forbidden on table 'spike.persons' in warehouse `<warehouse-id>` ``.
    DuckDB geeft ook `Forbidden_403` en noemt `can_drop`, en de log kapt de rest van die melding af.
+   Het auditlog zegt ook hier `"failure_reason":"action_forbidden"`.
 
 ### Waarom 404 hier een weigering is
 
@@ -223,6 +229,8 @@ De sommen zijn met een script uit de logs berekend.
 
 Alleen de metingen na de herstart vielen onder vergelijkbare omstandigheden, want ook Polaris is na een herstart en een korte controle gemeten.
 Polaris vraagt in die stand ongeveer zeven keer zoveel geheugen als Lakekeeper en OpenFGA samen.
+De container van Polaris had in #163 geen geheugenlimiet op een host met 124,9 GiB, en een JVM stemt de grootte van zijn heap af op het geheugen dat hij ziet.
+Met een geheugenlimiet kan de verhouding dus anders zijn.
 De controle na de herstart was bij Lakekeeper zwaarder, met lezen, zeven geweigerde acties en een INSERT.
 Bij Polaris las die controle alleen de catalogi, de tabellen en de grants.
 Geen van beide spikes heeft gemeten onder belasting.
@@ -231,7 +239,8 @@ Drie verschillen beperken de vergelijking verder.
 
 - Polaris bewaart de grants in zijn eigen database, en het geheugen van die database staat niet in de notitie van #163.
 - Lakekeeper en OpenFGA delen in deze spike één PostgreSQL-server, dus het deel van OpenFGA in `db` is niet apart te geven.
-- De OIDC-provider verschilt, en het platform heeft Zitadel al. De cijfers van Zitadel en Keycloak tellen daarom niet mee in de keuze.
+- De OIDC-provider verschilt, en het platform heeft Zitadel al.
+  De cijfers van Zitadel en Keycloak tellen daarom niet mee in de keuze.
 
 ### Beheer
 
@@ -259,6 +268,9 @@ De ingebouwde opruimtaak daarvoor hoort bij Lakekeeper Plus ([bron](https://gith
 - OVHcloud Object Storage met login en rechten; de opslag was lokaal.
 - Direct lezen van de bestanden van `salaries` met de S3-sleutel van de lezer.
 - Een aparte S3-sleutel per rol, met een policy op de bucket.
+- Als lezer zichzelf een recht of een lidmaatschap geven via de management-API.
+- Als lezer een namespace aanmaken, of schrijven naar `salaries` en die tabel verwijderen.
+- Rechten op views.
 - Login van een mens via de browser.
 - Een upgrade van Lakekeeper of OpenFGA, en een back-up met herstel.
 - Cedar met Lakekeeper Plus.
@@ -288,14 +300,24 @@ Het argument van #163 over de Duitse leverancier van Lakekeeper blijft staan.
 
 Doe bij de invoering ook het volgende.
 
-- Geef lezers een eigen S3-sleutel die alleen leest, en beperk per rol welke prefix de sleutel opent. De rechten in Lakekeeper schermen de data in de bucket zelf niet af.
+- Geef lezers een eigen S3-sleutel die alleen leest, en beperk per rol welke prefix de sleutel opent.
+  De rechten in Lakekeeper schermen de data in de bucket zelf niet af.
+  Deze spike heeft zo'n sleutel per rol niet met Lakekeeper getest.
+  [Spike #164](2026-12-23-toegang-opslag-ovhcloud.md) testte op OVHcloud wel een S3-gebruiker per laag met een policy op zijn prefix, met boto3, DuckDB en DuckLake.
+  Die gebruikers mochten binnen hun prefix ook schrijven.
+  Een policy op een prefix kan grover zijn dan een recht op één tabel.
+  In deze spike staan beide tabellen in dezelfde namespace, dus de scheiding vraagt mogelijk een eigen locatie per groep lezers.
+  De sleutel per rol vervangt het recht per tabel in Lakekeeper daarom niet.
 - Zet rechten op rollen, zodat de synchronisatie alleen lidmaatschappen hoeft bij te houden.
 - Neem de databases van Lakekeeper en OpenFGA samen op in de back-up.
 
 Deze uitkomsten zouden het advies veranderen.
 
-- Polaris blijkt rechten te geven op alleen de rol uit een token van Zitadel, en de synchronisatie voor Lakekeeper blijkt te duur om te bouwen of te bewaken. Dan is Polaris de betere keuze.
-- Het platform neemt Lakekeeper Plus af. Dan is Cedar de eerste optie om te testen. OpenFGA kan dan vervallen, en de synchronisatie ook als Zitadel de rollen als lijst in het token zet.
+- Polaris blijkt rechten te geven op alleen de rol uit een token van Zitadel, en de synchronisatie voor Lakekeeper blijkt te duur om te bouwen of te bewaken.
+  Dan is Polaris de betere keuze.
+- Het platform neemt Lakekeeper Plus af.
+  Dan is Cedar de eerste optie om te testen.
+  OpenFGA kan dan vervallen, en de synchronisatie ook als Zitadel de rollen als lijst in het token zet.
 - Een upgrade of een herstel van een back-up laat rechten verloren gaan.
 - Eén van de drie voorwaarden hierboven faalt in een latere versie.
 
@@ -330,6 +352,7 @@ Het token van de Zitadel-beheerder `iam-admin` staat in het volume `zitadel-pat`
 1. Draai `just spike-lakekeeper-authz-run`.
 2. Lees de regels `RESULT` en de twee blokken `STATS`.
 3. Lees de regels van het auditlog aan het einde van de uitvoer, en zoek op `failure_reason`.
+   Daar staat ook de regel met `audience is not accepted`, de oorzaak van de HTTP 401 bij een verkeerde audience.
 4. Draai `just spike-lakekeeper-authz-down` om de containers, de volumes en het secretsbestand te verwijderen.
 
 Elke run begint met `down -v --remove-orphans`.
