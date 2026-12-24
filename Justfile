@@ -4241,6 +4241,8 @@ _azure-postgres-args host port:
 azure_layers := "values.yaml values-prod.example.yaml values-platform.yaml values-hr.yaml values-padc.yaml values-azure.yaml"
 # Chart version of External Secrets Operator, the same pin as deploy/gitops/platform/base/helmrelease.yaml.
 azure_eso_version := "2.15.0"
+# Platform release that publishes the project images of the Azure testrun, see platform-release.yml.
+azure_platform_version := "0.1.0-rc.7"
 # Runs a recipe of this Justfile from an Azure recipe.
 _azure_just := quote(just_executable()) + " --justfile " + quote(justfile())
 
@@ -4323,10 +4325,18 @@ azure-up: chart-deps
 	domain_args="$({{_azure_just}} _azure-domain-args "$domain")"
 	pg_args="$({{_azure_just}} _azure-postgres-args "$pg_host" "$pg_port")"
 	eval "chart_args=($pg_args $domain_args)"
+	# Package a copy of the chart like platform-release.yml does, because only the release version has published project images.
+	chart_dir="$(mktemp -d)"
+	trap 'rm -rf "${cookie_dir:-}" "$chart_dir"' EXIT
+	cp -R deploy/kubernetes/srdp-chart "$chart_dir/srdp-chart"
+	for values in values-hr.yaml values-padc.yaml; do
+		uv run --no-project python scripts/platform_release.py pin-chart "$chart_dir/srdp-chart/$values" "{{azure_platform_version}}"
+	done
+	helm package "$chart_dir/srdp-chart" --version "{{azure_platform_version}}" --destination "$chart_dir"
 	layer_args=()
-	for layer in {{azure_layers}}; do layer_args+=(-f "deploy/kubernetes/srdp-chart/$layer"); done
+	for layer in {{azure_layers}}; do layer_args+=(-f "$chart_dir/srdp-chart/$layer"); done
 	annotation='traefik.service.annotations.service\.beta\.kubernetes\.io'
-	helm upgrade --install srdp deploy/kubernetes/srdp-chart --namespace {{namespace}} --timeout 15m "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
+	helm upgrade --install srdp "$chart_dir/srdp-chart-{{azure_platform_version}}.tgz" --namespace {{namespace}} --timeout 15m "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
 		--set-string "$annotation/azure-pip-name=$pip_name" \
 		--set-string "$annotation/azure-load-balancer-resource-group=$TF_VAR_resource_group_name"
 	# oidc-kind trusts the system store, so wait until Traefik serves the Let's Encrypt certificate and Zitadel answers.

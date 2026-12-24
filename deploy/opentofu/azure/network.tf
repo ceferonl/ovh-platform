@@ -19,6 +19,8 @@ resource "azurerm_subnet" "postgres" {
   resource_group_name  = data.azurerm_resource_group.test.name
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = ["10.40.16.0/28"]
+  # Azure adds this endpoint to the subnet of a Flexible Server.
+  service_endpoints = ["Microsoft.Storage"]
 
   delegation {
     name = "postgres-flexible-server"
