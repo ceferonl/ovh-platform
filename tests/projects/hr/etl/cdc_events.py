@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Test helper that builds Debezium messages of the HR source and a fake Kafka consumer over them."""
+"""Test helper that builds Debezium messages of the HR source."""
 
 import base64
 import json

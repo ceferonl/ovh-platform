@@ -8,7 +8,10 @@ from typing import NamedTuple
 import dagster as dg
 import polars as pl
 import pytest
+from tests.fakes import FakeConsumer
 from tests.projects.hr.etl.cdc_events import EventLog
+
+from srdp.cdc import CdcSettings
 
 TIED_LOAD_ID = "9000.1"
 
@@ -90,7 +93,12 @@ def pad_d(ducklake_settings, monkeypatch):
     monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
     monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
     log = EventLog()
-    monkeypatch.setattr("srdp.cdc.kafka_consumer", lambda _settings, _group_id: log.consumer())
+
+    def open_consumer(_settings: CdcSettings, group_id: str) -> FakeConsumer:
+        assert group_id == "hr-cdc-bronze"
+        return log.consumer()
+
+    monkeypatch.setattr("srdp.cdc.kafka_consumer", open_consumer)
     defs = importlib.reload(importlib.import_module("etl.definitions")).defs
 
     def run() -> dg.ExecuteInProcessResult:

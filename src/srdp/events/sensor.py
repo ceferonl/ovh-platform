@@ -183,7 +183,8 @@ def publish_events(
     unflushed = producer.flush(FLUSH_TIMEOUT_SECONDS)
     if errors or unflushed > 0:
         first = errors[0] if errors else "none"
-        msg = f"run {events[0][0].run_id}: {len(errors)} failed and {unflushed} unflushed gold events, first Kafka error: {first}"
+        run_id = events[0][0].run_id
+        msg = f"run {run_id}: {len(errors)} failed and {unflushed} unflushed gold events, first Kafka error: {first}"
         raise GoldEventPublishError(msg)
 
 
