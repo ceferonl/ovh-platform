@@ -18,7 +18,7 @@ variable "atlantis_servers" {
 }
 
 variable "github_hook_cidrs" {
-  description = "IPv4 ranges from which GitHub sends webhooks. Required when atlantis_enabled is true."
+  description = "IPv4 ranges from which GitHub sends webhooks, none wider than /20. Required when atlantis_enabled is true."
   type        = list(string)
   default     = []
 
@@ -28,8 +28,8 @@ variable "github_hook_cidrs" {
   }
 
   validation {
-    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c)) ? cidrnetmask(c) != "0.0.0.0" : true])
-    error_message = "github_hook_cidrs takes no open range such as 0.0.0.0/0."
+    condition     = alltrue([for c in var.github_hook_cidrs : can(cidrnetmask(c)) ? tonumber(split("/", c)[1]) >= 20 : true])
+    error_message = "github_hook_cidrs takes no range wider than /20, such as 0.0.0.0/0 or 10.0.0.0/8."
   }
 }
 

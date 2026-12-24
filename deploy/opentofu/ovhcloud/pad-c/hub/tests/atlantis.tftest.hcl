@@ -1198,3 +1198,37 @@ run "atlantis_rejects_unknown_server" {
   variables { atlantis_servers = ["stage"] }
   expect_failures = [var.atlantis_servers]
 }
+
+run "atlantis_rejects_wide_cidr" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["10.0.0.0/8"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
+}
+
+run "atlantis_rejects_slash_19" {
+  command = plan
+
+  variables {
+    github_hook_cidrs = ["140.82.0.0/19"]
+  }
+
+  expect_failures = [var.github_hook_cidrs]
+}
+
+run "atlantis_accepts_slash_20" {
+  command = plan
+
+  variables {
+    atlantis_enabled  = true
+    github_hook_cidrs = ["140.82.112.0/20", "192.30.252.0/22"]
+  }
+
+  assert {
+    condition     = length(ovh_cloud_instance.atlantis) == 2
+    error_message = "A /20 range from gh api meta must pass."
+  }
+}
