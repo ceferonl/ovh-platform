@@ -17,6 +17,7 @@ Een andere omgeving wijzigt alleen deze tabel.
 | `<events>` | `just hhs-events`, zonder `beelink-run` | in te vullen na #105 |
 | `<exclusief>` | `just beelink-claim 480` | in te vullen |
 | `<toegang>` | de SSH-tunnel en de CA uit [het Beelink-runbook](beelink-runbook.md) | in te vullen |
+| `<qlik>` | de waarde van `QLIK_SHEET_URL` in `~/.config/platform/qlik-tenant.conf` op de machine van de presentator | dezelfde waarde, want de Qlik-tenant staat los van de stack |
 
 De schermen zijn de volgende adressen.
 
@@ -28,6 +29,10 @@ De schermen zijn de volgende adressen.
 - Grafana: `https://<domein>/grafana/`
 - Gateway: `https://gateway.<domein>`
 - Portal: `https://portal.<domein>`
+- Qlik: `<qlik>`
+
+Het bestand `~/.config/platform/qlik-tenant.conf` bevat ook `QLIK_TENANT_URL`, het adres van de tenant.
+De adressen staan niet in dit draaiboek, want de repo is publiek.
 
 **De kolom OVHcloud is nu niet uitvoerbaar.**
 Op OVHcloud draait nu geen cluster.
@@ -46,16 +51,17 @@ De tijden zijn het geplande begin van de stap.
 
 | Stap | Begin | Duur | Titel | Usecase |
 |---|---|---|---|---|
-| **TL** | **0:00** | **5:00** | **Toelichting** | |
+| **TL** | **0:00** | **4:00** | **Toelichting** | |
 | TL-1 | 0:00 | 2:00 | De keten in één plaat | alle |
-| TL-2 | 2:00 | 3:00 | Bouwblokken, open source en wat de demo niet dekt | alle |
-| **DP** | **5:00** | **10:00** | **Dataplatform** | |
-| DP-1 | 5:00 | 1:00 | Beginstand: fte 0,6 | 1 |
-| DP-2 | 6:00 | 1:00 | De bronwijziging | 1 |
-| DP-3 | 7:00 | 2:30 | De ketenrun | 1 |
-| DP-4 | 9:30 | 2:30 | De wijziging door de lagen | 1 |
-| DP-5 | 12:00 | 1:30 | Quarantaine | 1 |
-| DP-6 | 13:30 | 1:30 | Rapportcijfers | 1 |
+| TL-2 | 2:00 | 2:00 | Bouwblokken, open source en wat de demo niet dekt | alle |
+| **DP** | **4:00** | **11:00** | **Dataplatform** | |
+| DP-1 | 4:00 | 1:00 | Beginstand: fte 0,6 | 1 |
+| DP-2 | 5:00 | 1:00 | De bronwijziging | 1 |
+| DP-3 | 6:00 | 2:30 | De ketenrun | 1 |
+| DP-4 | 8:30 | 2:30 | De wijziging door de lagen | 1 |
+| DP-5 | 11:00 | 1:30 | Quarantaine | 1 |
+| DP-6 | 12:30 | 1:30 | Rapportcijfers | 1 |
+| DP-7 | 14:00 | 1:00 | Hetzelfde cijfer in Qlik | 1 |
 | **GW** | **15:00** | **7:00** | **API via de gateway** | |
 | GW-1 | 15:00 | 1:30 | De developer portal | 2 |
 | GW-2 | 16:30 | 1:30 | Geen toegang zonder abonnement | 2 |
@@ -70,7 +76,8 @@ De tijden zijn het geplande begin van de stap.
 | ML-1 | 28:00 | 1:00 | Lineage van bron tot levering | alle |
 | ML-2 | 29:00 | 1:00 | Runs, checks en monitoring | alle |
 
-De bloktijden komen uit het issue.
+De bloktijden komen uit het issue, met één verschil.
+TL gaf één minuut aan DP voor de Qlik-stap DP-7 (#414).
 De verdeling binnen een blok is een eigen keuze.
 
 Voor de stap-id's gelden drie regels.
@@ -82,8 +89,9 @@ Voor de stap-id's gelden drie regels.
 De korte opname uit #144 dekt DP-1 tot en met DP-5, ML-1 en GW-3.
 
 Vragen komen na 30:00.
-Loopt een blok uit, dan kort de presentator in deze volgorde in: eerst GW-4, dan DP-6, dan ML-2.
-Geen latere stap heeft de uitkomst van deze drie nodig.
+Loopt een blok uit, dan kort de presentator in deze volgorde in: eerst DP-7, dan GW-4, dan DP-6, dan ML-2.
+Vervalt DP-6, dan vervalt DP-7 ook, want DP-7 vergelijkt met het rapport van DP-6.
+Geen andere latere stap heeft de uitkomst van deze vier nodig.
 
 ## De bronwijziging per stap
 
@@ -103,6 +111,7 @@ De foute rijen voor DP-5 staan er al vóór het begin (zie VB-6).
 | DP-4 | Brons en zilver tonen twee versies, en goud sluit de oude versie af. |
 | DP-5 | Contract `100042-1` staat niet in quarantaine, en drie andere contracten wel. |
 | DP-6 | `TEC-ICT`, `TEC` en `DH` hebben elk 0,4 fte meer.<br>Het rapport toont dat als "Verschil FTE". |
+| DP-7 | De wijziging is hier niet zichtbaar.<br>Qlik toont `TEC-ICT` met 9,8 FTE, de stand van de laatste laadactie.<br>`BEC` verandert niet door de wijziging, dus daar zijn Qlik en het rapport gelijk. |
 | GW-1 | De specificatie toont `GET /persons`, de aanroep waarmee GW-3 de wijziging opvraagt. |
 | GW-2 | Dezelfde aanroep zonder abonnement geeft de wijziging niet vrij. |
 | GW-3 | `changed_since` geeft precies medewerker `100042`, met fte 1,0. |
@@ -207,10 +216,12 @@ Volg daarna deze stappen.
 
 1. Open een tweede terminal met `<events>`.
 2. Open alle tabs van [Invulpunten](#invulpunten) en log overal in.
-3. Doe GW-2, GW-3 en GW-4 één keer.
-4. Tel de medewerkers van GW-3 met het blok hieronder.
+3. Vergelijk de rij `BEC` in Qlik met de rij "Business & Economie" in het HR-rapport.
+   Beide tonen 36 medewerkers en 30,7 FTE.
+4. Doe GW-2, GW-3 en GW-4 één keer.
+5. Tel de medewerkers van GW-3 met het blok hieronder.
    Het resultaat is `0`.
-5. Laat de tokenpagina van de API buiten beeld, want die pagina toont een token.
+6. Laat de tokenpagina van de API buiten beeld, want die pagina toont een token.
 
 ```bash
 call -H "Authorization: Bearer $TOKEN" "$GW/v2/oeapi/persons?affiliations=employee&changed_since=$T0" | jq '.items | length'
@@ -255,7 +266,7 @@ De functie `stap` schrijft de tijd naar het logbestand van de terminal.
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 2:00 tot 5:00 |
+| Tijd | 2:00 tot 4:00 |
 | Scherm of commando | De presentatie, slide 10 en 11 ([Opname en presentatie](opname.md)) |
 | Wat de kijker ziet | De bouwblokken per usecase en de grenzen van de demo |
 | Wat de presentator zegt | De bouwblokken staan in de volgorde waarin de wijziging erlangs komt. Ik zeg ook wat de demo niet toont, zodat niemand dat verwacht. |
@@ -298,7 +309,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 5:00 tot 6:00 |
+| Tijd | 4:00 tot 5:00 |
 | Scherm of commando | DuckDB UI, query Q1 |
 | Wat de kijker ziet | Eén rij met fte 0,6 en `is_current` waar |
 | Wat de presentator zegt | Dit is de beginstand in goud. Contract `100042-1` heeft nu 0,6 fte. |
@@ -308,7 +319,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 6:00 tot 7:00 |
+| Tijd | 5:00 tot 6:00 |
 | Scherm of commando | Terminal, `<run> hhs-seed mutate-fte` |
 | Wat de kijker ziet | De regel `Set fte 1.0 on contract 100042-1.` |
 | Wat de presentator zegt | Dit is de enige wijziging in de bron. Daarna raken wij de bron niet meer aan. |
@@ -318,7 +329,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 7:00 tot 9:30 |
+| Tijd | 6:00 tot 8:30 |
 | Scherm of commando | Dagster, de job `hhs_hr_chain_job` onder Jobs, knop "Materialize all", ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd<br>De knop start de run direct, en "View" in de melding opent hem |
 | Wat de kijker ziet | De assets lopen van brons naar platinum en de run eindigt in `SUCCESS` |
 | Wat de presentator zegt | Wij starten de keten met de hand. Het run-id van deze run volgt de wijziging tot het einde van de demo. |
@@ -328,7 +339,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 9:30 tot 12:00 |
+| Tijd | 8:30 tot 11:00 |
 | Scherm of commando | DuckDB UI, query Q2, Q3 en Q4 |
 | Wat de kijker ziet | Twee versies in brons en zilver, en in goud een afgesloten en een actuele versie |
 | Wat de presentator zegt | Brons en zilver bewaren elke stand. Goud sluit de oude versie af, dus de historie blijft. |
@@ -338,7 +349,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 12:00 tot 13:30 |
+| Tijd | 11:00 tot 12:30 |
 | Scherm of commando | Dagster, asset `quarantine/hr_employment`, en DuckDB UI met query Q5 |
 | Wat de kijker ziet | De check `no_rejected_rows` toont "Failed" met een oranje waarschuwing, en drie contracten staan er elk met hun regel |
 | Wat de presentator zegt | Foute rijen stoppen de keten niet. Zij gaan naar quarantaine, en contract `100042-1` staat daar niet bij. |
@@ -348,11 +359,21 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 13:30 tot 15:00 |
+| Tijd | 12:30 tot 14:00 |
 | Scherm of commando | `https://streamlit.<domein>`, na herladen<br>Klik twee keer op de kolom "Verschil FTE", zodat de drie gewijzigde rijen bovenaan staan |
 | Wat de kijker ziet | "Totaal FTE" met +0.40, en de rijen "Demo Hogeschool" (`DH`), "Techniek" (`TEC`) en "ICT & Media" (`TEC-ICT`) met "Verschil FTE" 0,4 |
 | Wat de presentator zegt | Het rapport laat zien wat de wijziging doet voor de afdeling en de lijn erboven. Het verschil is 0,4 fte. |
 | Terugval | DuckDB UI met query Q6, en daarna de preview van `platinum/fte_per_ou` zoals bij DP-1 |
+
+#### DP-7 Hetzelfde cijfer in Qlik
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 14:00 tot 15:00 |
+| Scherm of commando | `<qlik>`, het werkblad "Medewerkers en FTE uit Cube" in de app `cubetest`, naast het HR-rapport van DP-6 |
+| Wat de kijker ziet | De rij `BEC` in Qlik en de rij "Business & Economie" in het rapport, beide met 36 medewerkers en 30,7 FTE<br>Bovenaan in Qlik staan 186 medewerkers en 143,2 FTE, het totaal van de laatste laadactie |
+| Wat de presentator zegt | Qlik rekent dit cijfer niet zelf uit. Cube levert de definitie, en Qlik geeft hetzelfde cijfer als het platform. Qlik toont de laatste laadactie, dus de wijziging van zojuist staat er nog niet in. |
+| Terugval | Het stapbeeld, en anders de tabel onder "Laadscript" in [de Qlik-notitie](../research/2026-12-24-qlik-cube-voorbereiding.md#laadscript) |
 
 De drie contracten falen op `fte_missing`, `end_before_start` en `cost_centre_unknown`.
 De check heeft severity `WARN` en stopt de keten niet.
@@ -365,6 +386,26 @@ Vóór DP-3 staat er bij "Vorige stand" dus "geen", en erna de stand met fte 0,6
 Query Q7 toont alleen de laatste twee events.
 De CDC-topics bewaren ook de events van eerdere repetities.
 Na een reset bouwt brons opnieuw op uit de volledige stroom.
+
+De demo toont in DP-7 de cijfers die al in de app staan, en laadt niet live.
+De route naar Cube is dicht, en `just spike-qlik-close` wist de sleutels van de gateway.
+Live laden vraagt een open route en een nieuwe registratie van de gateway (zie [de Qlik-notitie](../research/2026-12-24-qlik-cube-voorbereiding.md#gateway-registreren)).
+
+De app staat in de space `spike317` van de Qlik Cloud-proeftenant van de maintainer, in regio `fr`.
+De licentie van de proeftenant loopt tot 2027-01-23.
+Valt de demo na die datum, dan vervalt DP-7.
+
+De geladen cijfers horen bij de beginstand met fte 0,6.
+Platinum telt de contracten die op de dag van de run lopen.
+Tot en met 2027-01-04 zijn alle 21 onderdelen van de beginstand gelijk aan Qlik.
+Vanaf 2027-01-05 zijn twee contracten bij `ONW` afgelopen, en dan heeft platinum een lager totaal dan Qlik (184 medewerkers en 141,6 FTE).
+`BEC` blijft tot het einde van de proefperiode gelijk.
+Vergelijk daarom altijd de rij `BEC`, en niet het totaal.
+
+Tel de medewerkers in Qlik nooit op.
+De drie onderdelen onder `BEC` tellen samen 39 medewerkers op, terwijl `BEC` er 36 heeft.
+Sommige medewerkers hebben een contract bij twee onderdelen.
+Klik tijdens de demo niet op een cel, want een klik filtert de tabel.
 
 ### API via de gateway (GW)
 
@@ -544,12 +585,21 @@ In de grafiek van `UC3 dead letters` staat de dead letter dus van DP-3 tot SB-4,
 | RS-1 | tussen twee doorlopen | Voer VB-5 tot en met VB-9 opnieuw uit |
 | RS-2 | na afloop | Zet `hhs_hr_chain_schedule` aan, start `uc3-sftp-receiver` met `<run> hhs-uc3 start uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
 | RS-3 | na de laatste demo via de tunnel | Trek het vertrouwen in de CA in, zoals [het Beelink-runbook](beelink-runbook.md#de-stack-openen-vanaf-de-mac) beschrijft |
+| RS-4 | na de laatste demo, uiterlijk op 2027-01-23 | Ruim de Qlik-tenant op met de stappen hieronder, en noem de verwijderde onderdelen in een comment op #414 |
 
 Een reset is altijd nodig.
 `mutate-fte` werkt alleen bij fte 0,6.
 `inject-bad` werkt alleen als de foute contracten ontbreken.
 De CDC-topics hoeven niet leeg.
 RS-2 geldt ook als een doorloop halverwege stopt.
+
+Verwijder voor RS-4 deze onderdelen in de Qlik-tenant, in deze volgorde.
+
+1. Verwijder de apps `cubetest` en `cubedirect`.
+2. Verwijder de verbinding `cube_gateway`.
+3. Verwijder de gateway `beelink`.
+4. Verwijder de space `spike317`.
+5. Verwijder `~/.config/platform/qlik-tenant.conf` op de machine van de presentator.
 
 ## Bouwblokken per usecase
 
@@ -567,6 +617,8 @@ De licenties zijn op 23-12-2026 opgevraagd bij de GitHub-API voor de repository 
 | Apache Kafka | 1, 3 | open source, Apache 2.0 |
 | Marquez en OpenLineage | 1, 3 | open source, Apache 2.0 |
 | Streamlit (het HR-rapport) | 1 | open source, Apache 2.0 |
+| Cube Core | 1 | open source, Apache 2.0, met onderdelen onder MIT (de GitHub-API herkent de licentie niet); draait niet in de stack van de demo |
+| Qlik Cloud Analytics | 1 | propriëtaire clouddienst, in een proeftenant |
 | FastAPI (de OEAPI-router) | 2 | open source, MIT |
 | Gravitee APIM, Community Edition | 2 | open source, Apache 2.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
 | Prometheus | 2 | open source, Apache 2.0 |
@@ -586,6 +638,8 @@ Wat de demo niet dekt, per usecase:
   Het Beelink-runbook toont die stap onder "Een wijziging en een verwijdering tot in de API".
   OpenMetadata is een opt-in catalogus en staat standaard uit.
   Zij komt in de demo niet in beeld (zie `docs/reference/srdp.md`).
+  Qlik toont geladen cijfers en leest Cube niet live.
+  Direct Query werkt niet via de gateway van Qlik (zie `docs/research/2026-12-24-qlik-cube-voorbereiding.md`).
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
   De portal is alleen-lezen en de setup maakt het abonnement (zie [de API-gateway](api-gateway.md)).
   Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.
@@ -627,7 +681,7 @@ De resultaten staan niet in dit draaiboek, want het draaiboek beschrijft alleen 
 | Uitkomst | Voorwaarde |
 |---|---|
 | geslaagd | Elke stap uit de rij "Inhoud" van de tabel "Twee momenten" toonde wat de stap noemt, zonder terugval, binnen 32 minuten |
-| geslaagd met terugval | De demo liep door binnen 32 minuten<br>Minstens één stap gebruikte de terugval, of de presentator sloeg GW-4, DP-6 of ML-2 over volgens de indeling |
+| geslaagd met terugval | De demo liep door binnen 32 minuten<br>Minstens één stap gebruikte de terugval, of de presentator sloeg DP-7, GW-4, DP-6 of ML-2 over volgens de indeling |
 | niet geslaagd | De demo stopte, duurde langer dan 32 minuten, sloeg een andere stap over, of toonde de bronwijziging niet live in DP-4, GW-3 of SB-4 |
 
 Een stapbeeld van een eerdere doorloop telt in DP-4, GW-3 en SB-4 niet als live getoond.
