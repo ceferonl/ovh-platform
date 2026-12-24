@@ -223,8 +223,8 @@ Every container and init container of the chart has requests and limits for CPU 
 The defaults are in `deploy/kubernetes/srdp-chart/values.yaml`, under keys such as `api.resources`, `zitadel-db.primary.resources` and `waitContainers.resources`.
 
 - Change one value in your values file, for example `api.resources.limits.memory`.
-- `waitContainers.resources` does not reach the wait containers of the subcharts and of the values lists.
-  Change those in their own keys.
+- `waitContainers.resources` does not reach the wait containers of the subcharts, or those in lists in the values files.
+  Change those in their own keys, such as `zitadel.tools.wait4x.resources` and `dagster.dagsterWebserver.extraPrependedInitContainers`.
 - Repeat the resources when your values file repeats a list, such as `dagster.dagster-user-deployments.deployments`.
   Helm replaces the whole list.
 - Keep the limits of a code location equal to those of `BASE_RUN_K8S_CONFIG` in `src/srdp/resources/k8s.py`.
