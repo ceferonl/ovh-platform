@@ -136,6 +136,15 @@ run "checks_member_health_over_tcp" {
   }
 }
 
+run "sets_retries_down_of_the_api" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for p in ovh_cloud_loadbalancer_pool.this : p.health_monitor.max_retries_down == 3])
+    error_message = "Each health monitor must state the max_retries_down that the API sets, or each plan replaces every member."
+  }
+}
+
 run "rejects_address_outside_ipv4" {
   command = plan
 

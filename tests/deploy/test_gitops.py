@@ -580,6 +580,28 @@ def test_leaf_traefik_fixed_node_ports(env: str, tmp_path: Path) -> None:
     assert {port["name"]: port["nodePort"] for port in service["spec"]["ports"]} == TRAEFIK_NODE_PORTS
 
 
+def test_dev_leaf_public_traefik_class() -> None:
+    """The dev leaf itself limits the public Traefik to its class, because the pinned chart does not."""
+    traefik = built_release("dev")["spec"]["values"]["traefik"]
+    assert traefik["providers"]["kubernetesIngress"]["ingressClass"] == "srdp-traefik"
+    assert traefik["ingressClass"]["isDefaultClass"] is False
+
+
+def test_dev_leaf_api_reads_only_dagster() -> None:
+    """The dev leaf points the API at the read-only Dagster webserver and keeps the Traefik post-renderer."""
+    patches = [p for r in built_release("dev")["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
+    by_target = {p["target"]["name"]: yaml.safe_load(p["patch"]) for p in patches}
+    assert set(by_target) == {"srdp-traefik", "api"}
+    (container,) = by_target["api"]["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == "api"
+    assert container["env"] == [
+        {
+            "name": "DAGSTER_GRAPHQL_URL",
+            "value": "http://srdp-dagster-webserver-read-only.srdp.svc.cluster.local:80/graphql",
+        }
+    ]
+
+
 DNS_CLASS = "srdp-traefik"
 DNS_RELEASES = ("ingress", "traefik")
 

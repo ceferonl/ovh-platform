@@ -914,6 +914,7 @@ To add the layer to a leaf, do these steps.
 
 1. Release the chart with the class filters and the pad C API switch.
 2. Set the new chart pin in the leaf.
+   Dev keeps chart `0.1.0-rc.5` until #356 and does steps 1 and 2 in another way, as step 10 of [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
 3. Add `ops` to `apps/kustomization.yaml` of the leaf.
    Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
@@ -963,7 +964,8 @@ To turn it on, do these steps.
 3. Run `just padc-access dev`.
 
 **Build it the first time.**
-The live run has not tested these steps.
+Steps 1 to 9 ran live on dev on 2026-12-24.
+In that run, `apply -refresh-only` replaced step 2, because only the outputs had to change.
 Pad C and pad D of dev must exist, and the mesh router must be on.
 Do these steps in this order.
 
@@ -974,15 +976,20 @@ Do these steps in this order.
 4. Run `just ops-lb-apply dev`.
    Until step 10, expect no healthy member.
 5. Run `just padc-secrets dev`, which writes `ops-lb-source-cidr`, `ops-lb-ip` and `mesh/routes`.
-6. Run `just padc-hub-plan` and review the plan.
+6. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns` and review the plan.
+   Expect a replace of `terraform_data.headscale_files`, which holds the new DNS record.
+   Expect also a replace of `terraform_data.atlantis_env["nonprod/dev"]`, because step 1 changed `ovhcloud-dev.secrets`.
 7. If the plan changes the hub, run `just padc-hub-apply`.
 8. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
 9. Run `just padd-netcheck dev`.
 10. Do the steps under "To add the layer to a leaf" for the dev leaf.
-    The chart release must have the class filters of [#297](https://github.com/ceferonl/polder/issues/297).
-    Merge the chart pin first.
-    Check that the public Traefik and the API run the new version.
+    The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
+    Chart `0.1.0-rc.5` does not have it, so the patch `srdp-operator-split.yaml` of the dev leaf sets it.
+    The patch also points the API at the read-only Dagster webserver.
+    Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
+    Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
     Merge `ops` last, in a separate change.
+    Remove the patch when #356 pins a `platform-v*` chart.
 11. Run `just padd-netcheck dev` again, which now checks the NodePort.
 
 Step 4 can fail because another port in demo already has `10.10.15.253`.
