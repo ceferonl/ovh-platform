@@ -101,12 +101,25 @@ local-tls: kind-up
 	kubectl create namespace {{namespace}} --dry-run=client -o yaml | kubectl apply -f -
 	kubectl create secret tls custom-ingress-cert --namespace {{namespace}} --key deploy/kubernetes/certs/selfsigned.key --cert deploy/kubernetes/certs/selfsigned.crt --dry-run=client -o yaml | kubectl apply -f -
 
+# Attempts of `helm dependency build` in chart-deps, and the seconds before the
+# next attempt, times the attempt number. Docker Hub can refuse an anonymous pull
+# of the Bitnami subchart for a while with a 403 or 429.
+chart_deps_attempts := "3"
+chart_deps_retry_delay := "20"
+
 # Fetch the subcharts pinned in Chart.lock into srdp-chart/charts/
 chart-deps:
 	cd deploy/kubernetes/srdp-chart && \
 		awk '$2 == "name:" {name = $3} $1 == "repository:" {print name, $2}' Chart.yaml | \
 		while read -r name url; do helm repo add --force-update "srdp-$name" "$url" >/dev/null; done && \
-		helm dependency build
+		for attempt in $(seq 1 {{chart_deps_attempts}}); do \
+			helm dependency build && exit 0; \
+			if [ "$attempt" -lt {{chart_deps_attempts}} ]; then \
+				echo "helm dependency build failed, attempt $attempt of {{chart_deps_attempts}}" >&2; \
+				sleep $((attempt * {{chart_deps_retry_delay}})); \
+			fi; \
+		done; \
+		exit 1
 
 # Generate the credentials of the kind stack as Secrets, once. Existing values stay.
 local-secrets: kind-up
@@ -533,6 +546,62 @@ spike-cube-down:
 	rm -rf .data/cube-spike
 	rm -f {{quote(spike_cube_secrets)}}
 
+# ─── Spike Trino op Iceberg met Cube (#226, separate Compose project) ────────
+
+# Secret file of the spike: each user on the line before its password.
+spike_trino_secrets := home_directory() / ".config" / "srdp-hhs" / "trino-spike.secrets"
+# The OVHcloud bucket and S3 user of the Iceberg spike (#94), with its tfstate as fallback. The spike writes only under trino-spike/.
+spike_trino_ovh_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+spike_trino_ovh_tfstate := home_directory() / ".config" / "srdp-hhs" / "ovhcloud-iceberg-spike.tfstate"
+_spike_trino_compose := 'docker compose -f spikes/trino-cube/compose.yml'
+_spike_trino_env := _spike_cube_docker + '; set -a; . ' + quote(spike_trino_secrets) + '; set +a'
+# Export the five TRINO_SPIKE_S3_* keys of the OVHcloud target from the secret file of #94, else from its tfstate outputs. It only reads, and it prints no value.
+_spike_trino_ovh_env := 'for pair in BUCKET:bucket ENDPOINT:s3_endpoint REGION:s3_region ACCESS_KEY_ID:access_key_id SECRET_ACCESS_KEY:secret_access_key; do key=${pair%%:*}; value=$(sed -n "s/^ICEBERG_SPIKE_S3_${key}=//p" ' + quote(spike_trino_ovh_secrets) + ' 2>/dev/null | tail -n 1); if [ -z "$value" ] && [ -f ' + quote(spike_trino_ovh_tfstate) + ' ]; then value=$(jq -r ".outputs.${pair#*:}.value // empty" ' + quote(spike_trino_ovh_tfstate) + '); fi; export "TRINO_SPIKE_S3_${key}=$value"; done'
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-trino-secret:
+	f={{quote(spike_trino_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'TRINO_SPIKE_PG_USER=spike_pg\nTRINO_SPIKE_PG_PASSWORD=%s\nTRINO_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=%s\nTRINO_SPIKE_LOCAL_S3_ACCESS_KEY_ID=spike_s3\nTRINO_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY=%s\nTRINO_SPIKE_SQL_USER=spike_bi\nTRINO_SPIKE_SQL_PASSWORD=%s\nTRINO_SPIKE_API_SECRET=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the Trino spike tests on target local (silo in the stack) or ovh (the bucket of #94); the test starts and removes the stack.
+# Keep --tb=short: a long traceback prints the arguments of a failing call, and those hold passwords.
+[positional-arguments]
+spike-trino-test target *args: _spike-trino-secret
+	{{_spike_cube_docker}}; export TRINO_SPIKE_TARGET="$1"; shift; SRDP_SPIKE_TRINO=1 uv run --extra ducklake --extra hhs pytest tests/spikes/test_trino_cube.py -p no:cacheprovider --tb=short -o log_cli=true --log-cli-level=INFO "$@"
+
+# Remove every object under trino-spike/<target>/ in the OVHcloud bucket of #94. The bucket stays.
+spike-trino-clean target: _spike-trino-secret
+	{{_spike_trino_env}}; {{_spike_trino_ovh_env}}; TRINO_SPIKE_WAREHOUSE=${TRINO_SPIKE_WAREHOUSE:-unused} {{_spike_trino_compose}} --profile clean run --rm cleaner {{quote(target)}}
+
+# Stop the Trino spike stack with every profile, then remove its volumes and its secret file. The secret file of #94 stays.
+spike-trino-down:
+	{{_spike_cube_docker}}; f={{quote(spike_trino_secrets)}}; if [ -f "$f" ]; then set -a; . "$f"; set +a; fi; TRINO_SPIKE_PG_USER=${TRINO_SPIKE_PG_USER:-unused} TRINO_SPIKE_PG_PASSWORD=${TRINO_SPIKE_PG_PASSWORD:-unused} TRINO_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=${TRINO_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:-unused} TRINO_SPIKE_LOCAL_S3_ACCESS_KEY_ID=${TRINO_SPIKE_LOCAL_S3_ACCESS_KEY_ID:-unused} TRINO_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY=${TRINO_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:-unused} TRINO_SPIKE_SQL_USER=${TRINO_SPIKE_SQL_USER:-unused} TRINO_SPIKE_SQL_PASSWORD=${TRINO_SPIKE_SQL_PASSWORD:-unused} TRINO_SPIKE_API_SECRET=${TRINO_SPIKE_API_SECRET:-unused} TRINO_SPIKE_WAREHOUSE=${TRINO_SPIKE_WAREHOUSE:-unused} TRINO_SPIKE_S3_BUCKET=${TRINO_SPIKE_S3_BUCKET:-unused} TRINO_SPIKE_S3_ENDPOINT=${TRINO_SPIKE_S3_ENDPOINT:-unused} TRINO_SPIKE_S3_REGION=${TRINO_SPIKE_S3_REGION:-unused} TRINO_SPIKE_S3_ACCESS_KEY_ID=${TRINO_SPIKE_S3_ACCESS_KEY_ID:-unused} TRINO_SPIKE_S3_SECRET_ACCESS_KEY=${TRINO_SPIKE_S3_SECRET_ACCESS_KEY:-unused} {{_spike_trino_compose}} --profile local --profile clean down -v --remove-orphans
+	rm -f {{quote(spike_trino_secrets)}}
+
+# ─── Spike Qlik on Cube (#306, separate Compose project) ─────────────────────
+
+# Secret file of the Qlik route: the SQL user on the line before its password.
+spike_qlik_secrets := home_directory() / ".config" / "srdp-hhs" / "qlik-cube.secrets"
+# Compose file of the Qlik Data Gateway, downloaded from the Qlik tenant by hand.
+qlik_gateway_compose := home_directory() / ".config" / "srdp-hhs" / "qlik-gateway" / "docker-compose.qlik-data-gateway-direct-access.yml"
+_spike_qlik_env := _spike_cube_docker + '; set -a; . ' + quote(spike_cube_secrets) + '; . ' + quote(spike_qlik_secrets) + '; set +a; export QLIK_GATEWAY_COMPOSE=' + quote(qlik_gateway_compose)
+_spike_qlik_run := 'PYTHONPATH=projects/hhs-hr/src uv run --extra ducklake --extra hhs python spikes/qlik-gateway/run.py'
+
+# Create the Qlik secret file with mode 600 when it is missing.
+_spike-qlik-secret:
+	f={{quote(spike_qlik_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CUBE_QLIK_SQL_USER=qlik\nCUBE_QLIK_SQL_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Check the Qlik route to the Cube spike without opening it.
+spike-qlik-check: _spike-cube-secret _spike-qlik-secret
+	{{_spike_qlik_env}}; {{_spike_qlik_run}} check
+
+# Open the Qlik route: start the Cube spike stack and the Qlik Data Gateway.
+spike-qlik-open: _spike-cube-secret _spike-qlik-secret
+	{{_spike_qlik_env}}; {{_spike_qlik_run}} open
+
+# Close the Qlik route and remove the gateway containers; both secret files stay.
+spike-qlik-close: _spike-cube-secret _spike-qlik-secret
+	{{_spike_qlik_env}}; {{_spike_qlik_run}} close
+
 # ─── Spike Entra groups to roles (#167, separate Compose project) ─────────────
 
 _spike_entra := 'uv run --extra ducklake --extra api --extra hhs --with playwright'
@@ -648,6 +717,69 @@ spike-polaris-down:
 	{{_spike_cube_docker}}; f={{quote(spike_polaris_secrets)}}; if [ -f "$f" ]; then cd spikes/polaris && docker compose --env-file "$f" --profile local --profile bootstrap --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_polaris_secrets)}}
 
+# ─── Spike data catalog: OpenMetadata and DataHub (#168, separate Compose project) ─
+
+# Secret file of the spike: each user on the line before its password.
+spike_catalog_secrets := home_directory() / ".config" / "srdp-hhs" / "catalog-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-catalog-secret:
+	f={{quote(spike_catalog_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CATALOG_SPIKE_PG_PASSWORD=%s\nCATALOG_SPIKE_ZITADEL_MASTERKEY=%s\nCATALOG_SPIKE_ZITADEL_ADMIN_PASSWORD=Aa1!%s\nCATALOG_SPIKE_STEWARD_USER=steward\nCATALOG_SPIKE_STEWARD_PASSWORD=Aa1!%s\nCATALOG_SPIKE_READER_USER=reader\nCATALOG_SPIKE_READER_PASSWORD=Aa1!%s\nCATALOG_SPIKE_ADMIN_USER=catalog-admin\nCATALOG_SPIKE_ADMIN_PASSWORD=Aa1!%s\nCATALOG_SPIKE_OM_FERNET_KEY=%s\nCATALOG_SPIKE_DATAHUB_ROOT_USER=datahub\nCATALOG_SPIKE_DATAHUB_ROOT_PASSWORD=%s\nCATALOG_SPIKE_DATAHUB_SECRET=%s\nCATALOG_SPIKE_DATAHUB_SYSTEM_SECRET=%s\nCATALOG_SPIKE_DATAHUB_TOKEN_SALT=%s\nCATALOG_SPIKE_DATAHUB_SIGNING_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -base64 32 | tr '+/' '-_')" "$(openssl rand -hex 16)" "$(openssl rand -hex 32)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the catalog spike on one catalog (openmetadata or datahub) from empty volumes. Logs a RESULT line per outcome and the memory of the containers.
+spike-catalog-run catalog: _spike-catalog-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	case "{{catalog}}" in
+	  openmetadata|datahub) ;;
+	  *) echo "catalog must be openmetadata or datahub" >&2; exit 2 ;;
+	esac
+	cd spikes/datacatalogus
+	f={{quote(spike_catalog_secrets)}}
+	set -a; . "$f"; set +a
+	compose=(docker compose --env-file "$f")
+	runner=("${compose[@]}" --profile run run --rm -T runner)
+	dagster=("${compose[@]}" --profile dagster)
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile dagster --profile openmetadata --profile datahub --profile run down -v --remove-orphans
+	rm -rf ../../.data/catalog-spike/run
+	mkdir -p ../../.data/catalog-spike/run ../../.data/catalog-spike/out
+	export CATALOG_SPIKE_CATALOG={{catalog}}
+	# DataHub reads its root login from user.props, which only the owner may read.
+	(umask 077 && printf '%s:%s\n' "$CATALOG_SPIKE_DATAHUB_ROOT_USER" "$CATALOG_SPIKE_DATAHUB_ROOT_PASSWORD" > ../../.data/catalog-spike/run/user.props)
+	"${compose[@]}" up -d --wait spike-db zitadel
+	# The OIDC client id and secret go to the containers through the environment, never to a file or the log.
+	# A command substitution keeps pipefail, so a crash of the runner stops the recipe.
+	out=$("${runner[@]}" zitadel {{catalog}} | tail -n 1)
+	read -r CATALOG_SPIKE_OIDC_CLIENT_ID CATALOG_SPIKE_OIDC_CLIENT_SECRET <<<"$out"
+	if [ -z "${CATALOG_SPIKE_OIDC_CLIENT_ID:-}" ] || [ -z "${CATALOG_SPIKE_OIDC_CLIENT_SECRET:-}" ]; then echo "runner zitadel returned no client id and secret" >&2; exit 1; fi
+	export CATALOG_SPIKE_OIDC_CLIENT_ID CATALOG_SPIKE_OIDC_CLIENT_SECRET
+	"${compose[@]}" --profile {{catalog}} up -d --wait
+	token=$("${runner[@]}" bootstrap {{catalog}} | tail -n 1)
+	if [ -z "$token" ]; then echo "runner bootstrap returned no token" >&2; exit 1; fi
+	case "{{catalog}}" in
+	  openmetadata) export CATALOG_SPIKE_OM_BOT_TOKEN="$token" ;;
+	  datahub) export CATALOG_SPIKE_DATAHUB_TOKEN="$token" ;;
+	esac
+	"${dagster[@]}" run --rm dagster -m seed init </dev/null
+	"${dagster[@]}" up -d --wait dagster
+	"${runner[@]}" run {{catalog}} chain
+	if [ "{{catalog}}" = openmetadata ]; then "${dagster[@]}" run --rm dagster -m om_ingest </dev/null; fi
+	"${runner[@]}" run {{catalog}} edit
+	# A new FTE value in the source, then the chain runs again and the catalog ingests the change.
+	"${dagster[@]}" run --rm dagster -m seed mutate-fte </dev/null
+	"${runner[@]}" run {{catalog}} chain
+	if [ "{{catalog}}" = openmetadata ]; then "${dagster[@]}" run --rm dagster -m om_ingest </dev/null; fi
+	"${runner[@]}" run {{catalog}} compare
+	docker stats --no-stream $("${compose[@]}" --profile {{catalog}} ps -a -q)
+
+# Stop the catalog spike stack, then remove its volumes, its runtime files and its secret file. The logs and exports in .data/catalog-spike/out stay.
+spike-catalog-down:
+	{{_spike_cube_docker}}; f={{quote(spike_catalog_secrets)}}; if [ -f "$f" ]; then cd spikes/datacatalogus && docker compose --env-file "$f" --profile dagster --profile openmetadata --profile datahub --profile run down -v --remove-orphans; fi
+	rm -rf .data/catalog-spike/run
+	rm -f {{quote(spike_catalog_secrets)}}
+
 # ─── Spike Apache Flink to Iceberg (#247, separate Compose project) ──────────
 
 # Secret file of the spike, for the containers of the spike only.
@@ -687,6 +819,64 @@ spike-flink-run: _spike-flink-secret
 spike-flink-down:
 	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_flink_secrets)}}
+
+# ─── Spike schema registry (#166, separate Compose project) ───
+
+# Secret file of the spike, for the containers of the spike only.
+spike_registry_secrets := home_directory() / ".config" / "srdp-hhs" / "registry-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-registry-secret:
+	f={{quote(spike_registry_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'REGISTRY_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the schema registry spike from empty volumes: rules, Bronze comparison and sizes. Logs a RESULT line per outcome and the memory of the registry and Connect. Mode `closed` sets COMPATIBILITY=BACKWARD and additionalProperties=false.
+spike-registry-run mode='full': _spike-registry-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	case {{quote(mode)}} in full) compat=FULL;; closed) compat=BACKWARD;; *) echo "unknown mode '{{mode}}', use full or closed" >&2; exit 1;; esac
+	export REGISTRY_SPIKE_MODE={{quote(mode)}} REGISTRY_SPIKE_COMPATIBILITY=$compat
+	echo "RESULT mode $REGISTRY_SPIKE_MODE"
+	echo "RESULT global-compatibility $compat"
+	{{_spike_cube_docker}}
+	export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false
+	cd spikes/schema-registry
+	compose=(docker compose --env-file {{quote(spike_registry_secrets)}})
+	runner=("${compose[@]}" --profile run run --rm -T runner)
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" --profile run build
+	"${compose[@]}" up -d --wait
+	psql() { "${compose[@]}" exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 "$@"; }
+	offset() { "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic "$1" | cut -d: -f3; }
+	wait_offset() { local i; for i in $(seq 30); do [ "$(offset "$1" || echo 0)" -ge "$2" ] && return 0; sleep 2; done; echo "RESULT wait-timeout $1 $2"; return 0; }
+	registry_get() { "${compose[@]}" exec -T connect bash -c 'exec 3<>/dev/tcp/registry/8080; printf "GET %s HTTP/1.0\r\nHost: registry\r\n\r\n" "$1" >&3; cat <&3' _ "$1" | tail -n 1; }
+	task_status() { local status; echo "RESULT step $2"; status=$("${compose[@]}" exec -T connect bash -c "source /usr/local/lib/hhs-kafka-connect/rest.sh; connect_rest GET /connectors/$1/status" | sed -n '/^{/,$p'); printf '%s' "$status" | "${runner[@]}" task-status || echo "RESULT task-status-error $1"; }
+	subject_versions() { echo "RESULT subject-versions-$2 $1 $(registry_get /apis/ccompat/v7/subjects/$1.public.contract-value/versions)"; }
+	"${runner[@]}" rules
+	psql -c "UPDATE employee SET status = 'uit dienst' WHERE employee_id = 'E001'" -c "DELETE FROM contract WHERE contract_id = 'C003'"
+	for topic in registry inline; do wait_offset "$topic.public.contract" 4; wait_offset "$topic.public.employee" 4; done
+	"${runner[@]}" bronze
+	"${runner[@]}" sizes
+	before=$(offset registry.public.contract)
+	psql -c "ALTER TABLE contract ADD COLUMN opmerking text" -c "INSERT INTO contract (contract_id, employee_id, org_unit_id, kostenplaats, contracttype, fte, startdatum, mutatiedatum, opmerking) VALUES ('C004', 'E001', 'OU-3', 'KP-300', 'temporary', 0.5000, '2026-02-01', '2026-02-01 09:00:00+00', 'testopmerking')"
+	wait_offset registry.public.contract $((before + 1))
+	task_status hr-cdc-registry after-compatible
+	subject_versions registry after-compatible
+	"${compose[@]}" exec -T connect bash /spike/connect.sh break
+	wait_offset registrybreak.public.contract "$(psql -At -c "SELECT count(*) FROM contract" | tr -d '\r')"
+	task_status hr-cdc-registry-break before-breaking
+	subject_versions registrybreak before-breaking
+	psql -c "ALTER TABLE contract DROP COLUMN kostenplaats" -c "INSERT INTO contract (contract_id, employee_id, org_unit_id, contracttype, fte, startdatum, mutatiedatum, opmerking) VALUES ('C005', 'E002', 'OU-3', 'permanent', 1.0000, '2026-03-01', '2026-03-01 09:00:00+00', 'zonder kostenplaats')"
+	sleep 30
+	task_status hr-cdc-registry-break after-breaking
+	echo "RESULT offset-after-breaking $(offset registrybreak.public.contract)"
+	subject_versions registrybreak after-breaking
+	echo "RESULT registry-image-bytes $(docker image inspect --format '{{{{.Size}}' "$(docker inspect --format '{{{{.Image}}' srdp-registry-spike-registry-1)")"
+	docker stats --no-stream --format "MEMORY {{{{.Name}} {{{{.MemUsage}}" srdp-registry-spike-registry-1 srdp-registry-spike-connect-1
+
+# Stop the schema registry spike stack, then remove its volumes and its secret file.
+spike-registry-down:
+	{{_spike_cube_docker}}; f={{quote(spike_registry_secrets)}}; if [ -f "$f" ]; then cd spikes/schema-registry && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_registry_secrets)}}
 
 # ─── Spike storage access (#164, separate Compose project) ───────────────────
 
@@ -2218,13 +2408,13 @@ padc-mesh-probe env:
 	echo "== 1. kubectl get nodes -o wide through the mesh"
 	kubectl get nodes -o wide || status=1
 	echo "== 2. API /version through the mesh"
-	# A new connection through the mesh times out now and then (#323), so the call tries again.
-	version_ok=no
-	for _ in $(seq 1 5); do
-		if curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version"; then version_ok=yes; break; fi
-		sleep 2
-	done
-	if [ "$version_ok" != yes ]; then status=1; fi
+	check_version() {
+		if ! curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version"; then
+			echo "API /version through the mesh failed. See \"Connections through the mesh time out\" in docs/11-operator-mesh.md." >&2
+			status=1
+		fi
+	}
+	check_version
 	echo
 	# Dial host:port through the SOCKS proxy. Sets dial_granted (yes or no) and dial_rc (curl exit code).
 	dial() {
@@ -2240,16 +2430,14 @@ padc-mesh-probe env:
 		if grep -qE 'SOCKS5 connect to .* failed|cannot complete SOCKS5 connection to' <<<"$out"; then dial_socks_reply=yes; fi
 	}
 	# Control: port 443 on the API host is allowed by the ACL, so the negative checks below mean something.
-	# A new connection through the mesh times out now and then (#323), so the control tries again.
-	for _ in $(seq 1 5); do
+	check_control() {
 		dial "$api_host" 443
-		if [ "$dial_granted" = yes ]; then break; fi
-		sleep 2
-	done
-	if [ "$dial_granted" != yes ]; then
-		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe (the ACL holds probe@) is in TF_VAR_operators, so the ACL admits the probe user." >&2
-		exit 1
-	fi
+		if [ "$dial_granted" != yes ]; then
+			echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe (the ACL holds probe@) is in TF_VAR_operators, so the ACL admits the probe user. If the dial timed out, see \"Connections through the mesh time out\" in docs/11-operator-mesh.md." >&2
+			exit 1
+		fi
+	}
+	check_control
 	echo "control: $api_host:443 granted (expected)"
 	# Blocked means the SOCKS server refused (curl 7 with a SOCKS5 failure reply, or 97) or the dial timed out (28).
 	# Any other failure, such as a dead proxy, counts as an error.

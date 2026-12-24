@@ -45,12 +45,18 @@ def run_tofu(stack: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def run_module_tests(module: str) -> subprocess.CompletedProcess[str]:
+def run_module_tests(module: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Initialise a module without backend and run its tofu tests."""
     stack = MODULES_DIR / module
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
-    return run_tofu(stack, "test")
+    return run_tofu(stack, "test", *args)
+
+
+def split_test_runs(stdout: str) -> dict[str, str]:
+    """Split the output of `tofu test -verbose` into the text of each run, by run name."""
+    parts = re.split(r'^\s*run "([^"]+)"\.\.\. ', stdout, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
 
 
 def test_cluster_rejects_wide_api_cidrs() -> None:
@@ -189,7 +195,17 @@ def test_mesh_router_checks_inputs() -> None:
     """A default route, no routes and a public interface fail."""
     result = run_module_tests("mesh-router")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b9 passed\b", result.stdout)
+    assert re.search(r"\b12 passed\b", result.stdout)
+
+
+def test_mesh_router_new_user_data_replaces() -> None:
+    """A new user_data plans a replace of the router VM, the same user_data does not."""
+    result = run_module_tests("mesh-router", "-verbose", "-no-color")
+    assert result.returncode == 0, result.stdout + result.stderr
+    runs = split_test_runs(result.stdout)
+    replaced = "ovh_cloud_instance.this will be replaced"
+    assert replaced in runs["new_user_data_replaces_router"]
+    assert replaced not in runs["same_user_data_keeps_router"]
 
 
 @pytest.mark.parametrize("env", ENVS)

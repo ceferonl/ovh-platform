@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MPL-2.0
+# Qlik test on Cube Core (#306): the gateway publishes no port and shares network spike with Cube.
+# The service names come from the Qlik page examples. They are not checked against the real file (see #317).
+services:
+  direct-access-agent:
+    ports: !reset []
+    security_opt: ["no-new-privileges:true"]
+    networks: !override [spike]
+    environment:
+      ALLOW_SOURCES: cube
+  dcaas:
+    ports: !reset []
+    security_opt: ["no-new-privileges:true"]
+    networks: !override [spike]
