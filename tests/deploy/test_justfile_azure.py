@@ -33,6 +33,7 @@ SETTINGS = {
     "TF_VAR_api_authorized_cidrs": "cidr-example",
     "TF_VAR_dns_zone": "example.test",
     "TF_VAR_dns_subdomain": "lake",
+    "TF_VAR_kube_version": "1.99",
 }
 DNS_SETTINGS = {"OVH_ENDPOINT": "ovh-eu", "OVH_CLIENT_ID": "client-example", "OVH_CLIENT_SECRET": "secret-example"}
 DOMAIN = "lake.example.test"
@@ -45,6 +46,7 @@ OUTPUTS = {
     "eso_client_id": "eso-client-example",
     "ingress_ip_name": "pip-example",
     "node_resource_group": "rg-example-nodes",
+    "key_vault_name": "kv-example",
 }
 AZURE_LAYERS = [
     "values.yaml",
@@ -56,6 +58,7 @@ AZURE_LAYERS = [
 CHART = "deploy/kubernetes/srdp-chart"
 BUDGET_TARGET = "-target=azurerm_consumption_budget_resource_group.test"
 EXTERNALSECRETS_APPLY = "kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml"
+NODE_GROUP_MAX_CHECKS = 10
 AZURE_RECIPES = ("_azure-tofu", "azure-up", "azure-down", "azure-testset")
 AMBIENT_PREFIXES = ("ARM_", "TF_VAR_", "OVH_", "AZURE_")
 AMBIENT_NAMES = ("KUBECONFIG", "SSL_CERT_FILE", "SRDP_PROJECT_ID", "HHS_DEMO_CLIENTS_FILE")
@@ -346,6 +349,7 @@ def test_azure_up_installs_chart_with_azure_layers(stubs: Stubs) -> None:
     strings = values_after(argv, "--set-string")
     assert f"global.srdpRegistry={REGISTRY}" in strings
     assert f"dagster.dagster-user-deployments.deployments[0].image.repository={REGISTRY}/cbs-example" in strings
+    assert values_after(argv, "--timeout") == ["15m"]
 
 
 def test_azure_up_sets_domain_paths(stubs: Stubs) -> None:
@@ -469,10 +473,47 @@ def test_azure_down_fails_on_leftovers(stubs: Stubs, file_env: str, content: str
 
 
 def test_azure_down_fails_on_node_group(stubs: Stubs) -> None:
-    """A node resource group that still exists makes azure-down fail."""
+    """A node resource group that still exists makes azure-down fail, after a bounded retry."""
     result = run_recipe({**stubs.env, "STUB_AZ_GROUP_EXISTS": "true"}, "azure-down")
     assert result.returncode != 0
     assert OUTPUTS["node_resource_group"] in result.stderr
+    lines = read_log(stubs.log)
+    checks = [line for line in lines if line.startswith("az group exists")]
+    assert 1 < len(checks) <= NODE_GROUP_MAX_CHECKS
+    assert "sleep 30" in lines
+
+
+def test_azure_down_waits_for_node_group(stubs: Stubs) -> None:
+    """A node resource group that disappears during the retry lets azure-down pass."""
+    state = stubs.home / "exists-count"
+    state.write_text("2")
+    az = Path(stubs.env["PATH"].split(os.pathsep)[0]) / "az"
+    write_stub(
+        az,
+        'echo "az $*" >> "$STUB_LOG"\n'
+        'case "$1 $2" in\n'
+        '  "resource list") ;;\n'
+        f'  "group exists") n=$(cat "{state}"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "{state}"; echo true; else echo false; fi ;;\n'
+        "esac\n"
+        "exit 0\n",
+    )
+    lines = run_ok(stubs, "azure-down")
+    assert len([line for line in lines if line.startswith("az group exists")]) == 3
+
+
+def test_azure_down_prints_key_vault_name(stubs: Stubs) -> None:
+    """azure-down prints the Key Vault name from the state, so the operator can purge it later."""
+    result = run_recipe(stubs.env, "azure-down")
+    assert result.returncode == 0, result.stderr
+    assert OUTPUTS["key_vault_name"] in result.stdout + result.stderr
+
+
+def test_azure_down_leftover_test_uses_ids(stubs: Stubs) -> None:
+    """The leftover check asks for resource IDs, so table headers cannot count as a resource."""
+    lines = run_ok(stubs, "azure-down")
+    listing = next(line for line in lines if line.startswith("az resource list"))
+    assert "--query [].id" in listing
+    assert "-o tsv" in listing
 
 
 def test_azure_testset_passes_cluster_env(stubs: Stubs) -> None:

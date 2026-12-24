@@ -2919,7 +2919,7 @@ require() {
 	missing="$(env -i "$BASH" -c 'set -a; . "$1"; shift; for name; do [ -n "${!name:-}" ] || printf "%s " "$name"; done' _ "$file" "$@")"
 	if [ -n "$missing" ]; then echo "missing in $file: $missing" >&2; exit 2; fi
 }
-require "$settings" ARM_SUBSCRIPTION_ID TF_VAR_resource_group_name TF_VAR_budget_amount TF_VAR_budget_contact_email TF_VAR_api_authorized_cidrs TF_VAR_dns_zone TF_VAR_dns_subdomain
+require "$settings" ARM_SUBSCRIPTION_ID TF_VAR_resource_group_name TF_VAR_budget_amount TF_VAR_budget_contact_email TF_VAR_api_authorized_cidrs TF_VAR_dns_zone TF_VAR_dns_subdomain TF_VAR_kube_version
 require "$dns_settings" OVH_ENDPOINT OVH_CLIENT_ID OVH_CLIENT_SECRET
 '''
 
@@ -2985,7 +2985,7 @@ azure-up: chart-deps
 	layer_args=()
 	for layer in {{azure_layers}}; do layer_args+=(-f "deploy/kubernetes/srdp-chart/$layer"); done
 	annotation='traefik.service.annotations.service\.beta\.kubernetes\.io'
-	helm upgrade --install srdp deploy/kubernetes/srdp-chart --namespace {{namespace}} "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
+	helm upgrade --install srdp deploy/kubernetes/srdp-chart --namespace {{namespace}} --timeout 15m "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
 		--set-string "$annotation/azure-pip-name=$pip_name" \
 		--set-string "$annotation/azure-load-balancer-resource-group=$TF_VAR_resource_group_name"
 	# oidc-kind trusts the system store, so wait until Traefik serves the Let's Encrypt certificate and Zitadel answers.
@@ -3006,17 +3006,29 @@ azure-down:
 	. "$settings"
 	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
 	node_group="$(tofu_azure output -raw node_resource_group 2>/dev/null)" || node_group=""
+	vault_name="$(tofu_azure output -raw key_vault_name 2>/dev/null)" || vault_name=""
 	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
 	tofu_azure destroy -auto-approve -input=false
-	leftovers="$(az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" -o table)"
+	leftovers="$(az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" --query '[].id' -o tsv)"
 	state="$(tofu_azure state list)"
 	failed=0
-	if [ -n "$leftovers" ]; then printf 'resources left in %s:\n%s\n' "$TF_VAR_resource_group_name" "$leftovers" >&2; failed=1; fi
+	if [ -n "$leftovers" ]; then
+		printf 'resources left in %s:\n' "$TF_VAR_resource_group_name" >&2
+		az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" -o table >&2 || printf '%s\n' "$leftovers" >&2
+		failed=1
+	fi
 	if [ -n "$state" ]; then printf 'resources left in the state:\n%s\n' "$state" >&2; failed=1; fi
 	if [ -n "$node_group" ]; then
-		exists="$(az group exists --name "$node_group" --subscription "$ARM_SUBSCRIPTION_ID")"
+		# AKS removes the node group after the cluster, so give it time.
+		exists=""
+		for attempt in $(seq 1 10); do
+			exists="$(az group exists --name "$node_group" --subscription "$ARM_SUBSCRIPTION_ID")"
+			if [ "$exists" = false ]; then break; fi
+			if [ "$attempt" -lt 10 ]; then sleep 30; fi
+		done
 		if [ "$exists" != false ]; then echo "node resource group $node_group still exists" >&2; failed=1; fi
 	fi
+	if [ -n "$vault_name" ]; then echo "Key Vault $vault_name stays soft-deleted until its purge date, purge it to reuse the name" >&2; fi
 	exit "$failed"
 
 # Run the lakehouse test set against the Azure testrun, see docs/demo/testset-cloudrun.md. It wipes the demo data.

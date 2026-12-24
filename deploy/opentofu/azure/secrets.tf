@@ -18,7 +18,7 @@ locals {
 
   generated = merge(
     { for id, secret in random_password.alnum : id => secret.result },
-    { for id, secret in random_id.hex : id => secret.hex },
+    { for id, secret in random_bytes.hex : id => secret.hex },
     { for id, secret in random_id.garage : id => "GK${secret.hex}" },
     { for id, secret in random_password.zitadel : id => secret.result },
   )
@@ -35,10 +35,10 @@ resource "random_password" "alnum" {
   special = false
 }
 
-resource "random_id" "hex" {
+resource "random_bytes" "hex" {
   for_each = local.hex_sizes
 
-  byte_length = each.value
+  length = each.value
 }
 
 resource "random_id" "garage" {

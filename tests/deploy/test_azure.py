@@ -119,6 +119,51 @@ def test_generated_secrets_have_no_keepers() -> None:
     assert not with_keepers, with_keepers
 
 
+def test_random_id_feeds_only_garage_key_id() -> None:
+    """Only the Garage key ID uses random_id, because its hex output is not sensitive."""
+    text = (AZURE_DIR / "secrets.tf").read_text()
+    assert len(re.findall(r'^resource "random_id" ', text, re.MULTILINE)) == 1
+    assert re.search(r'^resource "random_id" "garage" \{', text, re.MULTILINE)
+    assert "random_id.hex" not in text
+    assert re.search(r'^resource "random_bytes" "hex" \{', text, re.MULTILINE)
+
+
+def test_ingress_ip_goes_after_aks_on_destroy() -> None:
+    """The public IP depends on the cluster, so destroy removes AKS and its load balancer first."""
+    ingress = (AZURE_DIR / "ingress.tf").read_text()
+    ip = re.search(r'^resource "azurerm_public_ip" "\w+" \{(.*?)^\}', ingress, re.DOTALL | re.MULTILINE)
+    assert ip
+    depends = re.search(r"depends_on\s*=\s*\[(.*?)\]", ip[1], re.DOTALL)
+    assert depends
+    assert "azurerm_kubernetes_cluster.main" in depends[1]
+    assert "azurerm_consumption_budget_resource_group.test" in depends[1]
+    assert "var.location" in ip[1]
+    assert re.search(r"ignore_changes\s*=\s*\[tags\]", ip[1])
+
+
+def test_fresh_identities_declare_principal_type() -> None:
+    """Role assignments for new identities set principal_type, the own account does not."""
+    text = "".join(path.read_text() for path in AZURE_DIR.glob("*.tf"))
+    for name in ("aks_ingress_ip", "eso_reader"):
+        body = re.search(rf'^resource "azurerm_role_assignment" "{name}" \{{(.*?)^\}}', text, re.DOTALL | re.MULTILINE)
+        assert body, name
+        assert re.search(r'^\s*principal_type\s*=\s*"ServicePrincipal"$', body[1], re.MULTILINE), name
+    officer = re.search(
+        r'^resource "azurerm_role_assignment" "vault_officer" \{(.*?)^\}', text, re.DOTALL | re.MULTILINE
+    )
+    assert officer
+    assert "principal_type" not in officer[1]
+
+
+@pytest.mark.parametrize("name", ["budget_amount", "budget_contact_email"])
+def test_budget_variables_are_sensitive(name: str) -> None:
+    """The budget amount and the contact address stay out of plan output."""
+    text = (AZURE_DIR / "variables.tf").read_text()
+    body = re.search(rf'^variable "{name}" \{{(.*?)^\}}', text, re.DOTALL | re.MULTILINE)
+    assert body
+    assert re.search(r"^\s*sensitive\s*=\s*true$", body[1], re.MULTILINE)
+
+
 def test_keyvault_secrets_json_skips_resource_secrets() -> None:
     """Secrets.tf writes three Secrets from resources, so keyvault-secrets.json must not list them."""
     declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())

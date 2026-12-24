@@ -48,6 +48,7 @@ resource "azurerm_role_assignment" "eso_reader" {
   scope                = azurerm_key_vault.main.id
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.eso.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_federated_identity_credential" "eso" {

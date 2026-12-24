@@ -12,11 +12,13 @@ variable "location" {
 variable "budget_amount" {
   description = "Monthly budget of the resource group, in the billing currency."
   type        = number
+  sensitive   = true
 }
 
 variable "budget_contact_email" {
   description = "Address that receives the budget alerts."
   type        = string
+  sensitive   = true
 }
 
 variable "kube_version" {
