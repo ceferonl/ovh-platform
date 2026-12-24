@@ -277,7 +277,9 @@ De proxy logt die 503 niet en de container blijft `Up`.
 ### Meting van de socket-proxy
 
 De meting is van 2026-12-24, op de Beelink met Podman 5.8.4.
-De stack ging van commit `293a6e8` naar commit `7abfee0`, als upgrade van een draaiende stack.
+De stack ging van commit `7abfee0` naar commit `15db1d1`.
+Een eerdere uitrol op dezelfde dag ging van `293a6e8`, zonder socket-proxy, naar `7abfee0`.
+Beide uitrollen waren een upgrade van een draaiende stack.
 `srdp-alloy` draaide als gebruiker 473, met `config.alloy` als enige mount.
 `srdp-socket-proxy` draaide als `65532:0`, read-only, zonder gepubliceerde poort en alleen op `srdp-monitoring`.
 Beide containers hadden 0 herstarts en geen OOM.
@@ -286,24 +288,33 @@ Het geheugen komt uit `docker stats --no-stream`, bijna twee minuten na de start
 | Container | Gebruik | Limiet |
 |---|---|---|
 | `srdp-socket-proxy` | 21,6 MiB | 64 MiB |
-| `srdp-alloy` | 83,3 MiB | 128 MiB |
+| `srdp-alloy` | 66,0 MiB | 128 MiB |
 
 Een curl-container op `srdp-monitoring` stuurde de volgende verzoeken.
 
 | Antwoord | Verzoeken |
 |---|---|
-| 200 | `GET /_ping`, `GET /networks`, `GET /containers/json`, `GET /v1.44/containers/json` |
-| 403 | `POST /containers/create`, `DELETE /containers/<naam>`, `GET /secrets`, `GET /volumes`, `GET /version`, `HEAD /_ping`, `GET /libpod/containers/json`, `GET //volumes`, `GET /containers/json/../../volumes`, `GET /containers/%2e%2e/json` |
+| 200 | `GET /_ping`, `GET /networks`, `GET /containers/json`, `GET /v1.44/containers/json`, `GET /_ping` met `Upgrade: tcp` |
+| 403 | `POST /containers/create`, `DELETE /containers/<naam>`, `GET /secrets`, `GET /volumes`, `GET /version`, `HEAD /_ping`, `GET /libpod/containers/json`, `GET //volumes`, `GET /containers/json/../../volumes`, `GET /containers/%2e%2e/json`, `GET /containers/srdp-alloy/json` (naam in plaats van ID) |
 
-Loki is 109 seconden na de start van Alloy bevraagd, met 34 draaiende containers met het projectlabel `srdp`.
+Bij de Loki-meting draaiden 34 containers met het projectlabel `srdp`.
 Het label-endpoint over 7 dagen gaf 45 namen, en geen van de 34 ontbrak.
-`count_over_time` over 109 seconden gaf regels van 29 van de 34 containers.
-De andere 5 schreven hun laatste regel in de seconde vóór de start van Alloy.
-Een query vanaf het begin van de uitrol vond de regels van alle 5.
+`count_over_time` over 105 seconden, sinds de start van Alloy, gaf regels van 28 van de 34 containers.
+De andere 6 schreven hun laatste regel binnen een seconde vóór of na de start van Alloy, en daarna niets.
+Het gaat om deze containers:
 
-De proxy logde 12 regels: 9 weigeringen en 3 keer `<BADREQ>`.
-Een `<BADREQ>` is hier een verbinding die de client zonder verzoek sloot, met status 400.
-Alloy gaf een minuut na de start één waarschuwing, `could not transfer logs ... use of closed network connection`.
+- `srdp-gravitee-db`
+- `srdp-gravitee-portal`
+- `srdp-hub`
+- `srdp-postgres`
+- `srdp-prometheus`
+- `srdp-uc3-sftp-receiver`
+
+`count_over_time` over 139 seconden, sinds het begin van de uitrol, gaf regels van alle 34.
+
+De proxy logde 11 regels: 10 weigeringen en 1 keer `<BADREQ>` met status 400.
+De geweigerde `HEAD /_ping` staat volgens de configuratie niet in dat log.
+Alloy gaf een minuut na de start één waarschuwing, `could not transfer logs`.
 
 ## Pad D: monitoring van de API-gateway
 
