@@ -617,3 +617,85 @@ def test_removal_outside_table() -> None:
     assert cases.overreach_error({own, *others}, OWN) == (
         f"removed 2 objects outside the table, such as {OWN}0/data/b.parquet"
     )
+
+
+def table_view(listed: set[str], referenced: set[str]) -> object:
+    """Return a view of a table with data files, named by one letter."""
+    return cases.TableView(
+        *(frozenset(f"{OWN}/data/{name}.parquet" for name in names) for names in (listed, referenced))
+    )
+
+
+def test_uncommitted_only_data_files() -> None:
+    """A data file without a reference is uncommitted, and a manifest without one does not count."""
+    data = f"{OWN}/data/b.parquet"
+    listed = frozenset({f"{OWN}/data/a.parquet", data, f"{OWN}/metadata/flink-1.avro"})
+    view = cases.TableView(listed, frozenset({f"{OWN}/data/a.parquet"}))
+    assert cases.uncommitted_files(view) == {data}
+
+
+@pytest.mark.parametrize(
+    ("action", "end", "expected"),
+    [
+        # Nothing goes, and the job commits both files later.
+        ((set("abc"), set("a")), (set("abcd"), set("abcd")), (2, 0, 0)),
+        # Both files go, and the job still commits them.
+        ((set("a"), set("a")), (set("ad"), set("abcd")), (2, 2, 2)),
+        # Both files go, and the job fails before it commits them.
+        ((set("a"), set("a")), (set("a"), set("a")), (2, 2, 0)),
+        # The job commits b before the action, so only c is uncommitted at the action.
+        ((set("ab"), set("ab")), (set("ab"), set("abc")), (1, 1, 1)),
+        # The job commits b and c during the action, after the action removed them.
+        ((set("a"), set("abc")), (set("a"), set("abc")), (2, 2, 2)),
+        # The action removes x, which arrived after the listing before the action.
+        ((set("abc"), set("a")), (set("abc"), set("abcx")), (3, 1, 1)),
+        # The action removes a committed file, which is damage but not an uncommitted file.
+        ((set("bc"), set("a")), (set("bc"), set("abc")), (2, 0, 1)),
+    ],
+)
+def test_race_files(
+    action: tuple[set[str], set[str]], end: tuple[set[str], set[str]], expected: tuple[int, int, int]
+) -> None:
+    """The state after the action decides which files were uncommitted, and the end state which references are broken."""
+    files = cases.race_files(table_view(set("abc"), set("a")), table_view(*action), table_view(*end))
+    assert (len(files.uncommitted), len(files.removed), len(files.dangling)) == expected
+
+
+def test_race_missing_manifest_dangles() -> None:
+    """A manifest that is gone is damage, and it is no uncommitted data file."""
+    manifest = f"{OWN}/metadata/m0.avro"
+    view = table_view(set("abc"), set("a"))
+    end = cases.TableView(view.listed, view.referenced | {manifest})
+    files = cases.race_files(view, view, end)
+    assert files.dangling == {manifest}
+    assert files.removed == frozenset()
+
+
+def race_files(uncommitted: int = 4, removed: int = 0, dangling: int = 0) -> object:
+    """Return race files with the given counts."""
+    return cases.RaceFiles(*(frozenset(map(str, range(count))) for count in (uncommitted, removed, dangling)))
+
+
+def test_race_works_without_damage() -> None:
+    """A race without a broken reference and with a good scan works."""
+    result = cases.race_result("c", race_files(), cases.RaceEnd("CANCELED", None))
+    assert (result.part, result.outcome) == ("race", "werkt")
+    assert result.detail == "uncommitted=4 removed_uncommitted=0 dangling=0 scan=ok job=CANCELED"
+
+
+@pytest.mark.parametrize(
+    ("files", "end", "expected"),
+    [
+        (race_files(removed=4, dangling=4), cases.RaceEnd("CANCELED", None), "dangling=4 scan=ok job=CANCELED"),
+        (race_files(), cases.RaceEnd("CANCELED", "HTTP 404"), "scan=fout job=CANCELED; scan: HTTP 404"),
+        (race_files(removed=4), cases.RaceEnd("FAILED", None, ("job: gone",)), "scan=ok job=FAILED; job: gone"),
+        (race_files(), cases.RaceEnd("FINISHED", None), "job=FINISHED"),
+        (race_files(), cases.RaceEnd("CANCELED", None, ("action: refused",)), "job=CANCELED; action: refused"),
+        (race_files(uncommitted=0), cases.RaceEnd("CANCELED", None), "job=CANCELED; no uncommitted files seen"),
+    ],
+)
+def test_race_fails(files: object, end: object, expected: str) -> None:
+    """A broken reference, a failed scan, a job that ends itself, an error or no uncommitted file fails the race."""
+    result = cases.race_result("c", files, end)
+    assert result.outcome == "faalt"
+    assert result.detail.endswith(expected)

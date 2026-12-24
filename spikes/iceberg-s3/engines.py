@@ -5,7 +5,7 @@ import json
 import time
 import urllib.error
 import urllib.request
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -128,17 +128,22 @@ def pyiceberg_catalog(target: "S3Target", key: "S3Key", file_io: Literal["pyarro
     )
 
 
-def referenced_keys(table: "Table", bucket: str) -> set[str]:
+def referenced_keys(table: "Table", bucket: str, *, skip_missing: bool = False) -> set[str]:
     """Return the keys of all files that the loaded metadata of the table reaches.
 
     Args:
         table: The table. Load it again after a commit of another engine.
         bucket: The bucket of the table.
+        skip_missing: Return the key of a manifest or manifest list that is gone without the files that it lists.
 
     Returns:
         The data and delete files, manifests and manifest lists of every snapshot, the statistics files, the
         current metadata file and the files of the metadata log.
+
+    Raises:
+        FileNotFoundError: A manifest or manifest list is gone, and ``skip_missing`` is not set.
     """
+    skipped = (FileNotFoundError,) if skip_missing else ()
     metadata = table.metadata
     locations = {table.metadata_location}
     locations.update(entry.metadata_file for entry in metadata.metadata_log)
@@ -147,10 +152,12 @@ def referenced_keys(table: "Table", bucket: str) -> set[str]:
     manifests = {}
     for snapshot in metadata.snapshots:
         locations.add(snapshot.manifest_list)
-        manifests.update({manifest.manifest_path: manifest for manifest in snapshot.manifests(table.io)})
+        with suppress(*skipped):
+            manifests.update({manifest.manifest_path: manifest for manifest in snapshot.manifests(table.io)})
     locations.update(manifests)
     for manifest in manifests.values():
-        locations.update(entry.data_file.file_path for entry in manifest.fetch_manifest_entry(table.io))
+        with suppress(*skipped):
+            locations.update(entry.data_file.file_path for entry in manifest.fetch_manifest_entry(table.io))
     return {key_of(location, bucket) for location in locations}
 
 

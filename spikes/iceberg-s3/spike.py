@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Iceberg on S3 spike (#369): Lakekeeper, DuckDB, PyIceberg, Trino and Flink on OVHcloud Object Storage.
 
-Usage: ``python spike.py <part>``, with part ``tables``, ``layout``, ``checksums``, ``maintenance`` or ``clean``.
+Usage: ``python spike.py <part>``, with part ``tables``, ``layout``, ``checksums``, ``maintenance``, ``race`` or ``clean``.
 Every outcome is one ``RESULT`` log line.
 Every log line passes through ``cases.redact`` first.
 """
@@ -22,13 +22,17 @@ import duckdb
 import pyarrow as pa
 from botocore.exceptions import BotoCoreError, ClientError
 from cases import (
+    JOB_CANCELED,
     LAYOUTS,
+    NO_UNCOMMITTED,
     TABLE_NAMES,
     WRITE_STEPS,
     PolicyRound,
+    RaceEnd,
     ReadAttempt,
     Result,
     StepKeys,
+    TableView,
     WrittenFiles,
     access_result,
     checksum_case,
@@ -53,6 +57,8 @@ from cases import (
     own_read_result,
     policy_active,
     policy_result,
+    race_files,
+    race_result,
     read_result,
     reader_policy,
     rewrite_error,
@@ -62,9 +68,11 @@ from cases import (
     sql_values,
     step_evidence,
     table_properties,
+    uncommitted_files,
     write_result,
 )
 from engines import (
+    JOB_END,
     cancel_job,
     cluster_overview,
     create_warehouse,
@@ -72,6 +80,7 @@ from engines import (
     duckdb_connection,
     flink_session,
     job_failure,
+    job_state,
     pyiceberg_catalog,
     referenced_keys,
     trino_query,
@@ -128,6 +137,17 @@ WATCH_INTERVAL = 5
 PURGE_TIMEOUT = 180
 # A drop without purge has no end to wait for, so the spike watches the table directory for this long.
 DROP_WATCH = 60
+RACE_RETENTIONS = ("0s", "1h")
+# Flink closes a data file at this size, so there are finished files before the checkpoint commits them.
+RACE_PROPERTIES = {"write.target-file-size-bytes": "1048576", "write.parquet.row-group-size-bytes": "262144"}
+RACE_ROWS_PER_SECOND = 5000
+RACE_TEXT_LENGTH = 200
+RACE_CHECKPOINT_INTERVAL = "30s"
+MIN_UNCOMMITTED = 3
+UNCOMMITTED_TIMEOUT = 180
+NEW_SNAPSHOTS = 2
+COMMIT_TIMEOUT = 180
+RACE_INTERVAL = 1
 
 
 @dataclass(frozen=True)
@@ -217,6 +237,21 @@ def part_tables(run_id: str) -> int:
 # ─── Part layout ──────────────────────────────────────────────────────────────
 
 
+def stop_job(job_id: str) -> str:
+    """Cancel a Flink job that has not ended and wait until it ends. An error is only logged.
+
+    Returns:
+        The final state, or ``UNKNOWN`` after an error.
+    """
+    try:
+        if job_state(job_id) not in JOB_END:
+            cancel_job(job_id)
+        return wait_job(job_id, FLINK_CANCEL_TIMEOUT)
+    except Exception as err:  # noqa: BLE001 - the error that made the caller stop the job must survive
+        logger.error("Cancel of the Flink job failed: %s", describe(err))  # noqa: TRY400 - a traceback is not redacted
+        return "UNKNOWN"
+
+
 def run_flink_insert(session: "FlinkSession", statement: str) -> None:
     """Run an INSERT in Flink and wait until its job has committed.
 
@@ -229,11 +264,7 @@ def run_flink_insert(session: "FlinkSession", statement: str) -> None:
         state = wait_job(job_id, FLINK_JOB_TIMEOUT)
     except TimeoutError:
         # A job that runs on can commit during a later step.
-        try:
-            cancel_job(job_id)
-            wait_job(job_id, FLINK_CANCEL_TIMEOUT)
-        except (RuntimeError, OSError) as err:
-            logger.error("Cancel of the Flink job failed: %s", describe(err))  # noqa: TRY400 - a traceback is not redacted
+        stop_job(job_id)
         raise
     if state != "FINISHED":
         msg = f"Flink job {state}: {job_failure(job_id)}"
@@ -994,6 +1025,211 @@ def part_maintenance(run_id: str) -> int:
     return 1 if broken else 0
 
 
+# ─── Part race ────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class RaceRun:
+    """A table that one Flink job writes, and the clients that watch the table."""
+
+    case: str
+    bucket: str
+    catalog: "Catalog"
+    client: "BaseClient"
+    identifier: str
+    prefix: str
+    job_id: str
+
+
+def race_listing(run: RaceRun) -> frozenset[str]:
+    """Return the keys under the table."""
+    return frozenset(list_keys(run.client, run.bucket, f"{run.prefix}/"))
+
+
+def race_state(run: RaceRun) -> TableState:
+    """Load the table and return its state. A manifest that is gone does not raise, but its key is in the state."""
+    loaded = run.catalog.load_table(run.identifier)
+    snapshots = frozenset(snapshot.snapshot_id for snapshot in loaded.metadata.snapshots)
+    return TableState(frozenset(referenced_keys(loaded, run.bucket, skip_missing=True)), snapshots)
+
+
+def wait_uncommitted(run: RaceRun) -> TableView | None:
+    """Wait until the table has a snapshot and enough data files that are not committed.
+
+    Returns:
+        The table at that moment, or None when the job ends or the time limit passes first.
+    """
+    deadline = time.monotonic() + UNCOMMITTED_TIMEOUT
+    while time.monotonic() < deadline and job_state(run.job_id) not in JOB_END:
+        # The listing comes first, because a file that is committed between the two is then not taken for uncommitted.
+        listed = race_listing(run)
+        state = race_state(run)
+        view = TableView(listed, state.keys)
+        if state.snapshots and len(uncommitted_files(view)) >= MIN_UNCOMMITTED:
+            return view
+        time.sleep(RACE_INTERVAL)
+    return None
+
+
+def watch_commits(run: RaceRun, known: frozenset[int]) -> str | None:
+    """Wait for new snapshots of the job, or for its end, and log after each commit how many references are broken.
+
+    Args:
+        run: The table and its job.
+        known: The ids of the snapshots that are not new.
+
+    Returns:
+        Why the wait ended too early, or None. The end of the job is no reason here.
+    """
+    deadline = time.monotonic() + COMMIT_TIMEOUT
+    seen = 0
+    while seen < NEW_SNAPSHOTS:
+        job = job_state(run.job_id)
+        state = race_state(run)
+        new = len(state.snapshots - known)
+        if new > seen:
+            seen = new
+            logger.info(
+                "COMMIT %s new_snapshots=%d dangling=%d job=%s", run.case, new, len(state.keys - race_listing(run)), job
+            )
+        elif job in JOB_END:
+            return None
+        elif time.monotonic() > deadline:
+            return f"{seen} of {NEW_SNAPSHOTS} new snapshots after {COMMIT_TIMEOUT} s"
+        time.sleep(RACE_INTERVAL)
+    return None
+
+
+def clean_during_writes(run: RaceRun, retention: str, before: TableView) -> tuple[TableView, list[str]]:
+    """Remove the orphan files with Trino while the job writes, and wait for the next commits of the job.
+
+    Args:
+        run: The table and its job.
+        retention: The minimum age of a file that Trino removes.
+        before: The table before the cleanup.
+
+    Returns:
+        The table right after the cleanup, and the redacted errors of the cleanup and of the wait.
+    """
+    errors: list[str] = []
+    try:
+        trino_query(
+            f"ALTER TABLE iceberg.{run.identifier} EXECUTE remove_orphan_files(retention_threshold => '{retention}')"
+        )
+    except Exception as err:  # noqa: BLE001 - a failed cleanup is a measurement and can have removed files
+        errors.append(f"cleanup: {describe(err)}")
+    listed = race_listing(run)
+    state = race_state(run)
+    after = TableView(listed, state.keys)
+    log_objects(f"{run.case} at the cleanup", run, before.listed, after)
+    try:
+        early = watch_commits(run, state.snapshots)
+    except Exception as err:  # noqa: BLE001 - the end state still tells what is broken
+        early = describe(err)
+    if early is not None:
+        errors.append(f"wait: {early}")
+    return after, errors
+
+
+def log_objects(case: str, run: RaceRun, before: frozenset[str], after: TableView) -> None:
+    """Log the number of objects per kind that came and went, and the broken references."""
+    nothing: frozenset[str] = frozenset()
+    keys = StepKeys(before, after.listed, due=nothing, own=after.referenced, neighbour=nothing, delete_files=nothing)
+    logger.info("%s", objects_line(case, keys, run.prefix))
+
+
+def scan_error(run: RaceRun) -> str | None:
+    """Scan the whole table with Trino and return why it does not give the rows that the metadata counts, or None."""
+    try:
+        snapshot = run.catalog.load_table(run.identifier).current_snapshot()
+        rows = int(snapshot.summary["total-records"])
+        (found,) = trino_query(f"SELECT count(*), sum(length(payload)) FROM iceberg.{run.identifier}")  # noqa: S608 - only constants of the spike
+    except Exception as err:  # noqa: BLE001 - a table that is no longer readable is a measurement
+        return describe(err)
+    return control_error("scan", (found[0], found[1]), (rows, rows * RACE_TEXT_LENGTH))
+
+
+def job_errors(job_id: str, state: str) -> list[str]:
+    """Return the redacted reason why a job ended before the spike cancelled it, or nothing for a cancelled job."""
+    if state == JOB_CANCELED:
+        return []
+    try:
+        reason = short(job_failure(job_id))
+    except Exception as err:  # noqa: BLE001 - the state of the job is already known
+        reason = describe(err)
+    return [f"job {state}: {reason}"]
+
+
+def start_endless_job(target: "S3Target", identifier: str) -> str:
+    """Start a Flink job that writes generated rows to a table until it is cancelled.
+
+    Returns:
+        The job id.
+    """
+    session = flink_session(target)
+    session.execute(f"SET 'execution.checkpointing.interval' = '{RACE_CHECKPOINT_INTERVAL}'")
+    session.execute(f"""
+        CREATE TEMPORARY TABLE generated (id BIGINT, payload STRING) WITH (
+            'connector' = 'datagen',
+            'rows-per-second' = '{RACE_ROWS_PER_SECOND}',
+            'fields.payload.length' = '{RACE_TEXT_LENGTH}'
+        )""")
+    return session.execute(f"INSERT INTO lake.{identifier} SELECT id, payload FROM generated")  # noqa: S608 - only constants of the spike
+
+
+def race_retention(target: "S3Target", catalog: "Catalog", retention: str) -> None:
+    """Remove the orphan files of a new table with one retention while Flink writes to it, and log the result."""
+    identifier = f"race.retention_{retention}"
+    created = catalog.create_table(
+        identifier,
+        schema=CHECKSUM_SCHEMA,
+        properties={"format-version": "2", **table_properties("default"), **RACE_PROPERTIES},
+    )
+    run = RaceRun(
+        case=f"remove_orphan_files retention={retention}",
+        bucket=target.bucket,
+        catalog=catalog,
+        client=s3_client(target, owner_key()),
+        identifier=identifier,
+        prefix=key_of(created.location(), target.bucket),
+        job_id=start_endless_job(target, identifier),
+    )
+    try:
+        before = wait_uncommitted(run)
+        after, errors = (None, []) if before is None else clean_during_writes(run, retention, before)
+    finally:
+        job = stop_job(run.job_id)
+    errors.extend(job_errors(run.job_id, job))
+    if before is None or after is None:
+        emit(Result("race", run.case, "faalt", "; ".join([NO_UNCOMMITTED, *errors])))
+        return
+    end = TableView(referenced=race_state(run).keys, listed=race_listing(run))
+    log_objects(f"{run.case} at the end", run, after.listed, end)
+    emit(race_result(run.case, race_files(before, after, end), RaceEnd(job, scan_error(run), tuple(errors))))
+
+
+def part_race(run_id: str) -> int:
+    """Remove orphan files with each retention while a Flink job has files that it did not commit yet.
+
+    An error outside the cleanup, such as a job that does not start, ends only that retention.
+
+    Returns:
+        1 when such an error ended a retention, else 0. A measured failure is a result and gives 0.
+    """
+    target = spike_target()
+    create_warehouse(target, owner_key(), run_id)
+    catalog = pyiceberg_catalog(target, owner_key(), "pyarrow")
+    catalog.create_namespace("race")
+    broken = 0
+    for retention in RACE_RETENTIONS:
+        try:
+            race_retention(target, catalog, retention)
+        except Exception as err:  # noqa: BLE001 - the other retention must still run
+            broken += 1
+            logger.info("NOT RUN retention=%s: %s", retention, describe(err))
+    return 1 if broken else 0
+
+
 # ─── Part clean ───────────────────────────────────────────────────────────────
 
 
@@ -1036,6 +1272,7 @@ PARTS: dict[str, Callable[[str], int]] = {
     "layout": part_layout,
     "checksums": part_checksums,
     "maintenance": part_maintenance,
+    "race": part_race,
     "clean": part_clean,
 }
 

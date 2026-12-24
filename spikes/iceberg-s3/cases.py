@@ -43,6 +43,9 @@ READ_OPERATIONS = ("GET", "HEAD", "LIST")
 ACTIVE_SECONDS = 180
 SPIKE_BUCKET_PREFIX = "srdp-iceberg-s3-spike-"
 KEY_PLACEHOLDER = "<key>"
+NO_UNCOMMITTED = "no uncommitted files seen"
+# The final state of a Flink job that ran until the spike cancelled it.
+JOB_CANCELED = "CANCELED"
 # An OVHcloud access key id is 32 characters of lowercase hex.
 OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 # The hash directories that Iceberg and PyIceberg add for object storage.
@@ -157,6 +160,36 @@ class StepKeys:
     own: frozenset[str]
     neighbour: frozenset[str]
     delete_files: frozenset[str]
+
+
+@dataclass(frozen=True)
+class TableView:
+    """The keys under a table in the listing, and the keys to which the table refers, at about the same moment."""
+
+    listed: frozenset[str]
+    referenced: frozenset[str]
+
+
+@dataclass(frozen=True)
+class RaceFiles:
+    """What an orphan cleanup did to the files of a job that was writing.
+
+    ``uncommitted`` has the data files that were not committed at the cleanup, and ``removed`` those that are gone.
+    ``dangling`` has every key to which the table refers in the end and that is gone, also a manifest.
+    """
+
+    uncommitted: frozenset[str]
+    removed: frozenset[str]
+    dangling: frozenset[str]
+
+
+@dataclass(frozen=True)
+class RaceEnd:
+    """The final state of the job, the redacted error of the scan or None, and the redacted text of other errors."""
+
+    job: str
+    scan_error: str | None
+    errors: tuple[str, ...] = ()
 
 
 def redact(text: str, values: set[str]) -> str:
@@ -691,3 +724,55 @@ def failed_result(case: str, error: str, stored: Collection[StoredObject] | None
     summary = "unknown" if stored is None else upload_summary(stored)
     detail = f"{error}; data files stored before the error: {summary}" if summary else error
     return Result(part="checksums", case=case, outcome="faalt", detail=detail)
+
+
+def uncommitted_files(view: TableView) -> frozenset[str]:
+    """Return the data files in the listing to which the table does not refer."""
+    return frozenset(data_files(view.listed - view.referenced))
+
+
+def race_files(before: TableView, action: TableView, end: TableView) -> RaceFiles:
+    """Decide which files were uncommitted at an orphan cleanup, which of them are gone and which references are broken.
+
+    A job can commit or add a file between the first view and the cleanup. So a file that is still there and that is
+    committed right after the cleanup does not count as uncommitted. A file that only the end shows as gone does count.
+
+    Args:
+        before: The table before the cleanup.
+        action: The table right after the cleanup.
+        end: The table after the job has ended.
+    """
+    seen = uncommitted_files(before)
+    dangling = end.referenced - end.listed
+    unseen = data_files(dangling - before.listed - before.referenced)
+    return RaceFiles(
+        uncommitted=(seen - (action.listed & action.referenced)) | unseen,
+        removed=(seen - action.listed) | unseen,
+        dangling=dangling,
+    )
+
+
+def race_result(case: str, files: RaceFiles, end: RaceEnd) -> Result:
+    """Judge an orphan cleanup during the writes of a job.
+
+    Args:
+        case: The name of the case.
+        files: What the cleanup did to the files.
+        end: How the job and the scan ended.
+
+    Returns:
+        ``werkt`` when there was an uncommitted file, no reference is broken, the scan succeeds, the job ran until the
+        spike cancelled it and there is no other error, else ``faalt``.
+    """
+    scan = "ok" if end.scan_error is None else "fout"
+    detail = (
+        f"uncommitted={len(files.uncommitted)} removed_uncommitted={len(files.removed)} "
+        f"dangling={len(files.dangling)} scan={scan} job={end.job}"
+    )
+    errors = list(end.errors)
+    if end.scan_error is not None:
+        errors.append(f"scan: {end.scan_error}")
+    if not files.uncommitted:
+        errors.append(NO_UNCOMMITTED)
+    works = not files.dangling and not errors and end.job == JOB_CANCELED
+    return Result(part="race", case=case, outcome="werkt" if works else "faalt", detail="; ".join([detail, *errors]))
