@@ -31,10 +31,11 @@ Doe deze stappen eenmalig in de console van Scaleway.
 1. Maak een Project voor de testrun, bijvoorbeeld `srdp-hhs-clouds`.
 2. Zet een billing alert van 25 euro op de Organization.
 3. Maak een IAM-applicatie met de naam `srdp-hhs-tofu`.
-4. Geef de applicatie een IAM-policy op alleen dit Project.
-5. Voeg de permission sets uit de volgende tabel toe.
-6. Maak een API-sleutel voor de applicatie.
-7. Kies het testproject als preferred Project van de sleutel.
+4. Maak een IAM-policy voor de applicatie.
+5. Voeg de permission sets uit de volgende tabel toe als regels met het testproject als scope.
+6. Voeg `IAMManager` toe als aparte regel met de Organization als scope.
+7. Maak een API-sleutel voor de applicatie.
+8. Kies het testproject als preferred Project van de sleutel.
 
 | Dienst | Permission set |
 |---|---|
@@ -48,9 +49,10 @@ Doe deze stappen eenmalig in de console van Scaleway.
 | Block Storage lezen | `BlockStorageReadOnly` |
 
 Controleer de namen op de pagina met permission sets van Scaleway.
-De eerste `tofu plan` toont een ontbrekende set.
+De eerste `just scaleway-up` faalt op een ontbrekende set.
 `IAMManager` werkt op het niveau van de Organization.
-Maak de rol daarom kortlevend.
+Met die set kan de sleutel zichzelf elk recht geven.
+Verwijder de regel `IAMManager` na de run.
 
 Zonder `BlockStorageReadOnly` eindigt de controle op restanten van `just scaleway-down` altijd met code 1.
 Zonder het preferred Project leest de telling van buckets het verkeerde Project.
@@ -94,7 +96,7 @@ Het recept doet deze stappen.
 2. Het maakt de stack met OpenTofu.
 3. Het wacht op vijf ExternalSecrets in de namespace `srdp`.
 4. Het maakt de gegenereerde secrets met `local_secrets.py`.
-5. Het dwingt de HelmRelease `srdp` tot een nieuwe run en wacht tot hij `Ready` is.
+5. Het start de HelmRelease `srdp` opnieuw en wacht tot hij `Ready` is.
 6. Het wacht op een geldig certificaat voor `auth.<domein>`.
 7. Het maakt de OIDC-instellingen en de serviceaccounts.
 8. Het toont het domein, de versies en de revisie van `flux2-sync`.
@@ -161,16 +163,19 @@ Het recept doet deze stappen.
 
 De uitvoer eindigt met een regel per soort object.
 Code 0 betekent dat het Project leeg is.
+Na een schone destroy verwijdert het recept ook `scaleway-backend.hcl`, `kubeconfig-scaleway.yaml` en de state van de bootstrap.
 Code 1 betekent een restant of een mislukte destroy.
 Draai het recept dan opnieuw.
-Zoek een restant dat blijft in de console van Scaleway en verwijder het daar.
+Zoek een restant dat blijft in de console van Scaleway.
+Verwijder het daar.
 
 ## Na de run
 
-1. Trek de API-sleutel van `srdp-hhs-tofu` in.
-2. Verwijder de applicatie `srdp-hhs-tofu`, als je haar niet meer nodig hebt.
-3. Verwijder de regels met secrets uit `~/.config/srdp-hhs/scaleway.secrets`, of verwijder het bestand.
-4. Noteer het domein, de versie van Kubernetes, de versie van PostgreSQL en de revisie van `flux2-sync` in het issue.
+1. Verwijder de regel `IAMManager` uit de policy.
+2. Trek de API-sleutel van `srdp-hhs-tofu` in.
+3. Verwijder de applicatie `srdp-hhs-tofu`, als je haar niet meer nodig hebt.
+4. Verwijder de regels met secrets uit `~/.config/srdp-hhs/scaleway.secrets`, of verwijder het bestand.
+5. Noteer het domein, de versie van Kubernetes, de versie van PostgreSQL en de revisie van `flux2-sync` in het issue.
 
 ## Verschillen met OVHcloud
 
@@ -182,5 +187,4 @@ Zoek een restant dat blijft in de console van Scaleway en verwijder het daar.
 | Traefik | Operator-Traefik | Geen operator-Traefik |
 | Secrets | Alle secrets via ExternalSecrets, OKMS-token | Vijf ExternalSecrets, Secret Manager met een IAM-applicatie |
 | Certificaat | HTTP-01 | TLS-ALPN-01 |
-
-De `ClusterSecretStore` werkt alleen voor de namespace `srdp`.
+| ClusterSecretStore | Voor alle namespaces | Alleen voor de namespace `srdp` |
