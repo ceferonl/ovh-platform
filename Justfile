@@ -1082,8 +1082,8 @@ padd-netcheck env:
 padd-kafka-plan env:
 	just _padd-kafka-tofu {{quote(env)}} PLAN plan -input=false
 
-# Image of the Java client pod of padd-kafka-probe: the dhi.io Kafka image of hhs-kafka-connect, pinned by digest.
-padd_kafka_client_image := "dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57"
+# Image of the Java client pod of padd-kafka-probe: the public Apache Kafka 4.4.0 image, pinned by digest. It is not the Connect base image, because dhi.io needs a login that the clusters do not have.
+padd_kafka_client_image := "docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f"
 
 # Pad D: probe the mTLS listener of the managed Kafka of dev from a pod in each cluster, and with the Java client (PEM keystore) from the integration cluster. Pods run in the default namespace, which has no egress policy, so the probe measures the network only. Needs both kubeconfigs. Prints no certificate or key.
 padd-kafka-probe env:
@@ -1099,10 +1099,10 @@ padd-kafka-probe env:
 	name=padd-kafka-probe
 	k() { local cfg_file="$1"; shift; kubectl --kubeconfig "$cfg_file" -n default "$@"; }
 	cleanup() {
-	  local f
-	  for f in "$padc" "$padd"; do
-	    k "$f" delete pod "$name" "$name-java" --ignore-not-found >/dev/null 2>&1 || true
-	    k "$f" delete secret "$name" --ignore-not-found >/dev/null 2>&1 || true
+	  local target
+	  for target in "data:$padc" "integration:$padd"; do
+	    k "${target#*:}" delete pod "$name" "$name-java" --ignore-not-found >/dev/null || echo "WARNING: pods $name may remain in the ${target%%:*} cluster" >&2
+	    k "${target#*:}" delete secret "$name" --ignore-not-found >/dev/null || echo "WARNING: Secret $name may remain in the ${target%%:*} cluster" >&2
 	  done
 	  rm -rf "$dir"
 	}

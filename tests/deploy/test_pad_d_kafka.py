@@ -63,6 +63,9 @@ for a in "$@"; do
   case "$a" in --from-file=*) [ -s "${a##*=}" ] || exit 9;; esac
 done
 case "$*" in
+  *kubeconfig-padd*" delete secret"*) [ -n "$DELETE_FAIL" ] && { echo "connection refused" >&2; exit 1; };;
+esac
+case "$*" in
   *openssl*) [ -n "$OPENSSL_FAIL" ] && { echo "verify error:num=20:unable to get local issuer certificate" >&2; exit 1; };;
 esac
 exit 0
@@ -156,7 +159,10 @@ def test_kafka_probe_runs_java_pem_client(kafka_sandbox: Sandbox) -> None:
     assert "kafka mTLS ok" in result.stdout
     assert "kafka java PEM ok" in result.stdout
     manifest = (kafka_sandbox.root / "log.manifest").read_text()
-    assert "image: dhi.io/kafka:4.4.0@sha256:" in manifest
+    assert (
+        "image: docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f"
+        in manifest
+    )
     java = [line for line in kubectl_lines(kafka_sandbox) if "kafka-broker-api-versions.sh" in line]
     (line,) = java
     assert "exec padd-kafka-probe-java" in line
@@ -165,3 +171,11 @@ def test_kafka_probe_runs_java_pem_client(kafka_sandbox: Sandbox) -> None:
     assert "--bootstrap-server" in line
     # The Java client runs only in the integration cluster.
     assert "kubeconfig-padd-dev.yaml" in next(row for row in kafka_sandbox.log if "kafka-broker-api-versions.sh" in row)
+
+
+def test_kafka_probe_warns_when_secret_remains(kafka_sandbox: Sandbox) -> None:
+    """A failing delete of the Secret prints a warning that names the cluster."""
+    result = kafka_sandbox.just("padd-kafka-probe", "dev", extra_env={"DELETE_FAIL": "1"})
+    assert result.returncode != 0
+    assert "WARNING: Secret padd-kafka-probe may remain in the integration cluster" in result.stderr
+    assert "in the data cluster" not in result.stderr
