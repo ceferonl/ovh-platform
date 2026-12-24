@@ -7,6 +7,7 @@ The test loads only cases.py.
 import importlib.util
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -699,3 +700,57 @@ def test_race_fails(files: object, end: object, expected: str) -> None:
     result = cases.race_result("c", files, end)
     assert result.outcome == "faalt"
     assert result.detail.endswith(expected)
+
+
+def scripted(calls: list[str], name: str, outcomes: list[str | Exception]) -> Callable[[], str]:
+    """Return a request that logs its name in the calls and gives the next outcome each time."""
+    waiting = iter(outcomes)
+
+    def request() -> str:
+        calls.append(name)
+        outcome = next(waiting)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return request
+
+
+@pytest.mark.parametrize(
+    ("cancels", "waits", "expected_calls", "expected_state"),
+    [
+        (["ok"], ["CANCELED"], ["cancel", "wait"], "CANCELED"),
+        # The first status request fails.
+        (["ok"], [OSError("s1"), "CANCELED"], ["cancel", "wait", "pause", "wait"], "CANCELED"),
+        # The first cancel fails, also with an error that is no OSError.
+        ([ValueError("c1"), "ok"], ["CANCELED"], ["cancel", "pause", "cancel", "wait"], "CANCELED"),
+        # The JobManager refuses each cancel, because the job has already ended.
+        (
+            [RuntimeError("c1"), RuntimeError("c2"), RuntimeError("c3")],
+            ["FAILED"],
+            ["cancel", "pause", "cancel", "pause", "cancel", "wait"],
+            "FAILED",
+        ),
+        # No status request succeeds.
+        (
+            ["ok"],
+            [OSError("s1"), OSError("s2"), OSError("s3")],
+            ["cancel", "wait", "pause", "wait", "pause", "wait"],
+            "UNKNOWN",
+        ),
+    ],
+)
+def test_cancel_then_wait(
+    cancels: list[str | Exception], waits: list[str | Exception], expected_calls: list[str], expected_state: str
+) -> None:
+    """The cancel always goes first, each request is tried again, and every error is reported and not raised."""
+    calls: list[str] = []
+    errors: list[Exception] = []
+    state = cases.cancel_and_wait(
+        scripted(calls, "cancel", cancels),
+        scripted(calls, "wait", waits),
+        pause=lambda: calls.append("pause"),
+        report=errors.append,
+    )
+    assert (state, calls) == (expected_state, expected_calls)
+    assert errors == [outcome for outcome in (*cancels, *waits) if isinstance(outcome, Exception)]

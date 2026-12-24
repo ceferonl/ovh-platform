@@ -7,7 +7,7 @@ Uses the standard library only.
 import json
 import re
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
 from itertools import pairwise, takewhile
 from typing import Literal
@@ -46,6 +46,8 @@ KEY_PLACEHOLDER = "<key>"
 NO_UNCOMMITTED = "no uncommitted files seen"
 # The final state of a Flink job that ran until the spike cancelled it.
 JOB_CANCELED = "CANCELED"
+JOB_UNKNOWN = "UNKNOWN"
+REQUEST_ATTEMPTS = 3
 # An OVHcloud access key id is 32 characters of lowercase hex.
 OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 # The hash directories that Iceberg and PyIceberg add for object storage.
@@ -776,3 +778,43 @@ def race_result(case: str, files: RaceFiles, end: RaceEnd) -> Result:
         errors.append(NO_UNCOMMITTED)
     works = not files.dangling and not errors and end.job == JOB_CANCELED
     return Result(part="race", case=case, outcome="werkt" if works else "faalt", detail="; ".join([detail, *errors]))
+
+
+def retried[T](
+    request: Callable[[], T], *, pause: Callable[[], object], report: Callable[[Exception], object]
+) -> T | None:
+    """Try a request ``REQUEST_ATTEMPTS`` times with a pause between the tries, and report each error.
+
+    Returns:
+        The answer, or None when every try fails.
+    """
+    for attempt in range(REQUEST_ATTEMPTS):
+        if attempt:
+            pause()
+        try:
+            return request()
+        except Exception as err:  # noqa: BLE001 - the caller handles an error of its own that must survive
+            report(err)
+    return None
+
+
+def cancel_and_wait(
+    cancel: Callable[[], object],
+    wait: Callable[[], str],
+    *,
+    pause: Callable[[], object],
+    report: Callable[[Exception], object],
+) -> str:
+    """Cancel a job and wait until it ends. The cancel always goes first, and no error is raised.
+
+    Args:
+        cancel: Asks for the cancel. It fails when the job has already ended.
+        wait: Waits for the end of the job and returns its state.
+        pause: Waits between two tries of the same request.
+        report: Receives each error.
+
+    Returns:
+        The final state, or ``JOB_UNKNOWN`` when no wait succeeds.
+    """
+    retried(cancel, pause=pause, report=report)
+    return retried(wait, pause=pause, report=report) or JOB_UNKNOWN

@@ -35,6 +35,7 @@ from cases import (
     TableView,
     WrittenFiles,
     access_result,
+    cancel_and_wait,
     checksum_case,
     checksum_clients,
     control_error,
@@ -119,6 +120,7 @@ NO_BUCKET = "NoSuchBucket"
 POLICY_TIMEOUT = 480
 FLINK_JOB_TIMEOUT = 120
 FLINK_CANCEL_TIMEOUT = 60
+CANCEL_PAUSE = 2
 TABLE_SCHEMA = pa.schema([("id", pa.int64()), ("org", pa.string()), ("name", pa.string()), ("scale", pa.int32())])
 CHECKSUM_SCHEMA = pa.schema([("id", pa.int64()), ("payload", pa.string())])
 SMALL_ROWS = 2
@@ -238,18 +240,17 @@ def part_tables(run_id: str) -> int:
 
 
 def stop_job(job_id: str) -> str:
-    """Cancel a Flink job that has not ended and wait until it ends. An error is only logged.
+    """Cancel a Flink job and wait until it ends. Each error, also that of a job that has already ended, is only logged.
 
     Returns:
-        The final state, or ``UNKNOWN`` after an error.
+        The final state, or ``UNKNOWN`` when the JobManager does not tell it.
     """
-    try:
-        if job_state(job_id) not in JOB_END:
-            cancel_job(job_id)
-        return wait_job(job_id, FLINK_CANCEL_TIMEOUT)
-    except Exception as err:  # noqa: BLE001 - the error that made the caller stop the job must survive
-        logger.error("Cancel of the Flink job failed: %s", describe(err))  # noqa: TRY400 - a traceback is not redacted
-        return "UNKNOWN"
+    return cancel_and_wait(
+        lambda: cancel_job(job_id),
+        lambda: wait_job(job_id, FLINK_CANCEL_TIMEOUT),
+        pause=lambda: time.sleep(CANCEL_PAUSE),
+        report=lambda err: logger.error("Stop of the Flink job, failed request: %s", describe(err)),
+    )
 
 
 def run_flink_insert(session: "FlinkSession", statement: str) -> None:
