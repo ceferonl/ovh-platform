@@ -22,6 +22,8 @@ OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 OBJECT_HASH = re.compile(r"(?:[01]{4}/){3}[01]{8}(?:/|$)")
 REFUSAL = re.compile(r"\b403\b|AccessDenied|ACCESS_DENIED|Forbidden")
 MULTIPART_ETAG = re.compile(r'-\d+"?$')
+# The message of a cause in a Java stack trace. A JSON body escapes the newline and the tab.
+JAVA_CAUSE = re.compile(r"Caused by: (.*?)(?:\n|\\n)(?:\t|\\t)(?:at |\.\.\. )", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,19 @@ def clip(text: str, values: set[str], limit: int) -> str:
         The redacted text on one line, at most ``limit`` characters long.
     """
     return " ".join(redact(text, values).split())[:limit]
+
+
+def root_cause(text: str) -> str:
+    """Return the message of the deepest ``Caused by`` in a Java stack trace, or the text when it has none.
+
+    Args:
+        text: A stack trace, plain or inside a JSON body.
+
+    Returns:
+        The message without the stack frames. It is not redacted.
+    """
+    causes = JAVA_CAUSE.findall(text)
+    return causes[-1] if causes else text
 
 
 def result_line(result: Result) -> str:

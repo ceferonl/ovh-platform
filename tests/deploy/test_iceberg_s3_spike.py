@@ -68,6 +68,11 @@ def test_trino_uses_own_keys() -> None:
     assert "s3.checksum-algorithm=${ENV:ICEBERG_S3_SPIKE_TRINO_CHECKSUM}" in catalog
 
 
+def test_trino_reads_no_cached_files() -> None:
+    """Trino keeps no S3 object in memory, so a read proves that the object exists."""
+    assert "iceberg.metadata-cache.enabled=false" in read("trino/catalog/iceberg.properties").splitlines()
+
+
 def test_no_reference_to_first_spike() -> None:
     """No file of the stack reads a variable of the spike of #94."""
     trino_files = [path for path in (SPIKE_DIR / "trino").rglob("*") if path.is_file()]

@@ -229,3 +229,26 @@ def test_result_line_is_json() -> None:
         "outcome": "werkt met omweg",
         "detail": "één",
     }
+
+
+JAVA_TRACE = (
+    "org.apache.flink.table.gateway.service.utils.SqlExecutionException: Failed to execute\n"
+    "\tat org.apache.flink.A.run(A.java:1)\n"
+    "Caused by: java.io.IOException: close failed\n"
+    "\tat org.apache.flink.B.run(B.java:2)\n"
+    "Caused by: software.amazon.awssdk.services.s3.model.S3Exception: denied (Status Code: 403)\n"
+    "\tat software.amazon.C.run(C.java:3)\n"
+    "\t... 12 more\n"
+)
+JAVA_CAUSE = "software.amazon.awssdk.services.s3.model.S3Exception: denied (Status Code: 403)"
+
+
+@pytest.mark.parametrize("text", [JAVA_TRACE, json.dumps({"errors": [JAVA_TRACE]})])
+def test_root_cause_of_java_trace(text: str) -> None:
+    """The deepest cause is found in a plain trace and in one inside a JSON body."""
+    assert cases.root_cause(text) == JAVA_CAUSE
+
+
+def test_root_cause_without_trace() -> None:
+    """A text without a cause stays as it is."""
+    assert cases.root_cause("HTTP 400 bad warehouse") == "HTTP 400 bad warehouse"
