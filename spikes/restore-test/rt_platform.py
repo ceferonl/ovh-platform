@@ -3,11 +3,11 @@
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
-from rt_cluster import NAMESPACE, Context, StepError, kubeconfig, kubectl, poll
+from rt_cluster import NAMESPACE, Context, StepError, kubeconfig, kubectl, kubectl_once, poll
 from rt_dump import unexpected_errors
 from rt_ovh import Watch
 from rt_shell import Call
@@ -100,10 +100,10 @@ def run_just(ctx: Context, recipe: str, *args: str) -> str:
     return ctx.shell.run(Call(argv=argv))
 
 
-def _probe(ctx: Context, script: str, *args: str) -> str:
+def _probe(ctx: Context, script: str, *args: str, run: Callable[..., str] = kubectl) -> str:
     """Run a probe script in the pod of the hr code location and return its stdout."""
     body = (ctx.repo_root / PROBE_DIR / script).read_bytes()
-    return kubectl(ctx, *HR_EXEC, "--", "python", "-", *args, stdin=body)
+    return run(ctx, *HR_EXEC, "--", "python", "-", *args, stdin=body)
 
 
 def read_running(ctx: Context) -> tuple[Instigator, ...]:
@@ -136,7 +136,7 @@ def stop_all(ctx: Context) -> None:
         raise StepError(msg)
 
 
-def _wait_idle(ctx: Context) -> None:
+def wait_idle(ctx: Context) -> None:
     """Wait until Dagster has no active run.
 
     Raises:
@@ -146,7 +146,7 @@ def _wait_idle(ctx: Context) -> None:
 
     def idle() -> bool:
         nonlocal count
-        count = int(_probe(ctx, DAGSTER_PROBE, "active"))
+        count = int(_probe(ctx, DAGSTER_PROBE, "active", run=kubectl_once))
         return count == 0
 
     if not poll(ctx, idle, IDLE_WATCH):
@@ -161,7 +161,7 @@ def quiet(ctx: Context) -> None:
         StepError: A run is still active after the timeout.
     """
     ctx.effects.sleep(SETTLE_SECONDS)
-    _wait_idle(ctx)
+    wait_idle(ctx)
 
 
 def run_chain(ctx: Context) -> None:
@@ -171,7 +171,7 @@ def run_chain(ctx: Context) -> None:
         ShellError: The chain fails.
         StepError: A run is still active after the timeout.
     """
-    _wait_idle(ctx)
+    wait_idle(ctx)
     run_just(ctx, "prod-hr-chain")
 
 

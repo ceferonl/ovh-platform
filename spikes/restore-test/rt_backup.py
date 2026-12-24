@@ -43,8 +43,10 @@ from rt_platform import (
     start,
     stop_all,
     take_stand,
+    wait_idle,
 )
 from rt_secrets import SECRETS_FILE, SavedSecret, dump_saved, names_to_save, require_complete, values_of
+from rt_shell import ShellError
 from rt_state import Command, Phase, is_first_loss, require, write_private
 from rt_values import LAKE_PREFIX
 
@@ -60,11 +62,16 @@ DUMP_FOLDER = "dump/"
 LAKE_FOLDER = "lake/"
 SOURCE_FOLDER = f"{LAKE_PREFIX}/"
 DATA_PATH_QUERY = "SELECT value FROM public.ducklake_metadata WHERE key = 'data_path';"
+# True when the seed `mutate-fte` has changed the HR source.
+CHANGED_QUERY = "SELECT fte = 1.0 FROM public.contract WHERE contract_id = '100042-1';"
 REPORTED = 5
 
 # The CronJob of the subchart postgresql, and its PersistentVolumeClaim with the same name.
 CRONJOB = "db-postgresql-primary-pgdumpall"
 CRONJOB_IMAGE = "jsonpath={.spec.jobTemplate.spec.template.spec.containers[0].image}"
+CRONJOB_SUSPEND = "jsonpath={.spec.suspend}"
+# The controller can still create a Job for a moment that it read before the change.
+CRONJOB_SETTLE_SECONDS = 10
 DUMP_JOB = "restore-test-dump"
 READER_POD = "restore-test-dump-reader"
 READER_DIR = "/backup"
@@ -81,11 +88,9 @@ class _Stores(NamedTuple):
     backup: Store
 
 
-def _begin(ctx: Context, command: Command, phase: Phase, forget: tuple[str, ...]) -> None:
-    """Check and save the phase, and drop the stamps that this attempt sets again."""
-    state = ctx.store.load()
-    require(command, state)
-    stamps = {name: moment for name, moment in state.stamps.items() if name not in forget}
+def _begin(ctx: Context, phase: Phase, forget: tuple[str, ...]) -> None:
+    """Save the phase, and drop the stamps that this attempt sets again."""
+    stamps = {name: moment for name, moment in ctx.store.load().stamps.items() if name not in forget}
     save(ctx, phase=phase, stamps=stamps)
 
 
@@ -144,8 +149,15 @@ class _Answer(BaseModel):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
 
+class _Owner(_Answer):
+    kind: str
+    name: str
+
+
 class _JobMetadata(_Answer):
+    name: str
     creationTimestamp: AwareDatetime  # noqa: N815
+    ownerReferences: tuple[_Owner, ...] = ()  # noqa: N815
 
 
 class _Condition(_Answer):
@@ -166,28 +178,90 @@ class _Job(_Answer):
         return any(item.type == condition and item.status == "True" for item in self.status.conditions)
 
 
+class _JobList(_Answer):
+    items: tuple[_Job, ...]
+
+
+def _suspend_cronjob(ctx: Context, *, suspend: bool) -> None:
+    """Set the suspend value of the CronJob."""
+    patch = json.dumps({"spec": {"suspend": suspend}})
+    kubectl(ctx, "patch", "cronjob", CRONJOB, "-n", NAMESPACE, "--type=merge", "-p", patch)
+
+
+@contextmanager
+def _cronjob_off(ctx: Context) -> Generator[None]:
+    """Suspend the CronJob, and give it its old value back at the end, also after a failure.
+
+    The state keeps the old value, so an attempt after a killed one restores the right value.
+    """
+    before = ctx.store.load().cron_suspended
+    if before is None:
+        shown = kubectl(ctx, "get", "cronjob", CRONJOB, "-n", NAMESPACE, "-o", CRONJOB_SUSPEND)
+        before = shown.strip() == "true"
+        save(ctx, cron_suspended=before)
+    try:
+        _suspend_cronjob(ctx, suspend=True)
+        yield
+    finally:
+        _suspend_cronjob(ctx, suspend=before)
+        save(ctx, cron_suspended=None)
+
+
+def _wait_for_nightly(ctx: Context) -> None:
+    """Wait until no Job of the CronJob runs.
+
+    Raises:
+        StepError: A Job still runs after the timeout.
+    """
+    active: list[str] = []
+
+    def ended() -> bool:
+        nonlocal active
+        jobs = _JobList.model_validate_json(kubectl_once(ctx, "get", "jobs", "-n", NAMESPACE, "-o", "json")).items
+        owned = [job for job in jobs if _Owner(kind="CronJob", name=CRONJOB) in job.metadata.ownerReferences]
+        active = [job.metadata.name for job in owned if not job.has("Complete") and not job.has("Failed")]
+        return not active
+
+    ctx.effects.sleep(CRONJOB_SETTLE_SECONDS)
+    if not poll(ctx, ended, JOB_WATCH):
+        msg = f"Jobs of CronJob {CRONJOB} still run after {JOB_WATCH.timeout:g} s: {', '.join(active) or 'unknown'}"
+        raise StepError(msg)
+
+
+def _create_dump_job(ctx: Context) -> None:
+    """Create the Job from the CronJob; a Job that exists is the own one, because the old one is deleted."""
+    try:
+        kubectl(ctx, "create", "job", DUMP_JOB, f"--from=cronjob/{CRONJOB}", "-n", NAMESPACE)
+    except ShellError as err:
+        if "already exists" not in str(err):
+            raise
+        logger.warning("Job %s exists after a lost answer.", DUMP_JOB)
+
+
 def _delete_reader(ctx: Context) -> None:
     """Delete the pod that reads the dump and wait until it is gone."""
     kubectl(ctx, "delete", "pod", READER_POD, "-n", NAMESPACE, "--ignore-not-found", "--wait", "--timeout=300s")
 
 
 def _run_dump_job(ctx: Context) -> datetime:
-    """Run the CronJob of the chart once and return the time of the cluster when it began.
+    """Run the Job of the CronJob once and return the time of the cluster when it began.
 
     Raises:
-        StepError: The Job fails or does not end in time.
+        StepError: The Job fails or does not end in time, or a Job of the CronJob keeps running.
     """
     # The Job and the reader need the same volume, which only one node can hold.
     _delete_reader(ctx)
     clean = ("--ignore-not-found", "--cascade=foreground", "--wait", "--timeout=300s")
     kubectl(ctx, "delete", "job", DUMP_JOB, "-n", NAMESPACE, *clean)
+    # Two Jobs in the same minute write to the same file.
+    _wait_for_nightly(ctx)
     stamp(ctx, "backup_dump")
-    kubectl(ctx, "create", "job", DUMP_JOB, f"--from=cronjob/{CRONJOB}", "-n", NAMESPACE)
+    _create_dump_job(ctx)
     created: datetime | None = None
 
     def succeeded() -> bool:
         nonlocal created
-        job = _Job.model_validate_json(kubectl(ctx, "get", "job", DUMP_JOB, "-n", NAMESPACE, "-o", "json"))
+        job = _Job.model_validate_json(kubectl_once(ctx, "get", "job", DUMP_JOB, "-n", NAMESPACE, "-o", "json"))
         if job.has("Failed"):
             msg = f"Job {DUMP_JOB} failed"
             raise StepError(msg)
@@ -296,11 +370,12 @@ def _back_up_databases(ctx: Context, backup: Store) -> None:
         DumpError: There is no complete dump of this Job, or a copy differs.
         StepError: The Job fails.
     """
-    started = _run_dump_job(ctx)
     try:
-        with _dump_reader(ctx):
-            name = pick_dump(_list_dumps(ctx), started)
-            body = _fetch_dump(ctx, name)
+        with _cronjob_off(ctx):
+            started = _run_dump_job(ctx)
+            with _dump_reader(ctx):
+                name = pick_dump(_list_dumps(ctx), started)
+                body = _fetch_dump(ctx, name)
         _upload(backup, f"{DUMP_FOLDER}{name}", body)
         _upload(backup, f"{DUMP_FOLDER}{name}.sha256", _checksum_line(name, body))
     finally:
@@ -322,6 +397,7 @@ def _back_up_lake(ctx: Context, stores: _Stores) -> None:
         raise StepError(msg)
     ctx.effects.empty(lake_settings(read_tofu(ctx, BACKUP), BACKUP), LAKE_FOLDER)
     copied = copy_objects(stores.lake, stores.backup, Route(source_prefix=SOURCE_FOLDER, target_prefix=LAKE_FOLDER))
+    save(ctx, lake_objects=len(copied), lake_bytes=sum(copied.values()))
     logger.info("The backup bucket holds %d objects of the lake, %d bytes.", len(copied), sum(copied.values()))
 
 
@@ -361,6 +437,8 @@ def _copy_platform(ctx: Context, stores: _Stores) -> None:
         StepError: A run started in the meantime, so the copy can differ from T1.
     """
     before = read_runs(ctx)
+    # A run that started before the read ends here, and a later one is not in the list.
+    wait_idle(ctx)
     write_private(ctx.state_dir / T1_FILE, take_stand(ctx).model_dump_json(indent=2))
     _back_up_databases(ctx, stores.backup)
     _back_up_lake(ctx, stores)
@@ -381,7 +459,8 @@ def backup(ctx: Context) -> None:
         PhaseError: The phase does not allow a backup.
         RuntimeError: A step failed.
     """
-    _begin(ctx, Command.BACKUP, Phase.BACKUP_STARTED, ("backup_dump", "backup_ended"))
+    require(Command.BACKUP, ctx.store.load())
+    _begin(ctx, Phase.BACKUP_STARTED, ("backup_dump", "backup_ended"))
     stamp(ctx, "backup_started")
     _require_files(ctx, *LOGIN_FILES)
     platform = _read_platform(ctx)
@@ -409,17 +488,33 @@ def _require_backup(ctx: Context) -> None:
 
     Raises:
         DumpError: The dump has another checksum than at the time of the backup.
-        StepError: A file or the copy of the lake is missing.
+        StepError: A file is missing, or the copy of the lake has another size than at the time of the backup.
     """
+    state = ctx.store.load()
     _require_files(ctx, T1_FILE, INSTIGATORS_FILE, SECRETS_FILE, *LOGIN_FILES)
     store = _open_backup(ctx)
-    name = ctx.store.load().dump_name
+    name = state.dump_name
     if store.read(f"{DUMP_FOLDER}{name}.sha256") != _checksum_line(name, store.read(f"{DUMP_FOLDER}{name}")):
         msg = f"dump {name} in the backup bucket has another checksum than at the time of the backup"
         raise DumpError(msg)
-    if not store.sizes(LAKE_FOLDER):
-        msg = f"the backup bucket holds no object under {LAKE_FOLDER}"
+    sizes = store.sizes(LAKE_FOLDER)
+    found, expected = (len(sizes), sum(sizes.values())), (state.lake_objects, state.lake_bytes)
+    if not sizes or found != expected:
+        msg = f"{LAKE_FOLDER} in the backup bucket holds (objects, bytes) {found} instead of {expected}"
         raise StepError(msg)
+
+
+def _is_changed(ctx: Context) -> bool:
+    """Tell whether the HR source already has the change of the seed.
+
+    Raises:
+        StepError: The source does not hold the demo contract.
+    """
+    rows = query(ctx, "hr", CHANGED_QUERY)
+    if rows not in (["t"], ["f"]):
+        msg = f"the HR source gives {rows} for the demo contract"
+        raise StepError(msg)
+    return rows == ["t"]
 
 
 def _change_data(ctx: Context) -> None:
@@ -428,8 +523,9 @@ def _change_data(ctx: Context) -> None:
     stop_all(ctx)
     quiet(ctx)
     if not ctx.store.load().mutated:
-        # Without a second attempt, because the seed refuses a source that it already changed.
-        kubectl_once(ctx, *HR_EXEC, "--", "python", "-m", "seed", "mutate-fte")
+        # An earlier attempt can have lost the answer of the seed, which refuses a second run.
+        if not _is_changed(ctx):
+            kubectl_once(ctx, *HR_EXEC, "--", "python", "-m", "seed", "mutate-fte")
         save(ctx, mutated=True)
     run_chain(ctx)
     write_private(ctx.state_dir / T2_FILE, take_stand(ctx).model_dump_json(indent=2))
@@ -443,11 +539,13 @@ def lose(ctx: Context) -> None:
         PhaseError: The phase does not allow a loss.
         RuntimeError: The backup is not usable, a step failed, or the region stays in use.
     """
-    again = ctx.store.load().phase == Phase.LOSE_STARTED
-    _begin(ctx, Command.LOSE, Phase.LOSE_STARTED, () if again else ("cleanup_started", "cleanup_ended"))
+    state = ctx.store.load()
+    require(Command.LOSE, state)
+    _require_backup(ctx)
+    again = state.phase == Phase.LOSE_STARTED
+    _begin(ctx, Phase.LOSE_STARTED, () if again else ("cleanup_started", "cleanup_ended"))
     # The next restore needs its own comparison with T1.
     save(ctx, compared=False)
-    _require_backup(ctx)
     if is_first_loss(ctx.store.load()):
         _change_data(ctx)
     stamp(ctx, "cleanup_started")

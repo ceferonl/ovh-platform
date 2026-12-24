@@ -42,7 +42,8 @@ HTTP_TIMEOUT = 60
 CHANGE_TIMEOUT = 7200
 READ_TIMEOUT = 900
 KUBECTL_TIMEOUT = 1200
-NO_CONNECTION = "Unable to connect to the server"
+# kubectl gives these messages before a request arrives, and also when the answer on a request is lost.
+LOST_CONNECTION = ("Unable to connect to the server", "connection refused", "was refused - did you specify")
 DIAL_RETRIES = 4
 DIAL_PAUSE = 10
 TOFU_CHANGE = ("-auto-approve", "-input=false", "-no-color")
@@ -127,10 +128,32 @@ def stamp(ctx: Context, name: str) -> None:
     save(ctx, stamps={name: ctx.effects.now()} | stamps)
 
 
+def _is_lost(err: ShellError) -> bool:
+    """Tell whether kubectl failed because it lost the connection to the API server."""
+    return any(text in str(err) for text in LOST_CONNECTION)
+
+
 def poll(ctx: Context, done: Callable[[], bool], watch: Watch) -> bool:
-    """Call a check until it returns True, and return False when it does not in time."""
+    """Call a check until it returns True, and return False when it does not in time.
+
+    A check that loses the connection to the API server counts as not done.
+    It must use `kubectl_once`, because `kubectl` adds waits of its own.
+
+    Raises:
+        ShellError: A command of the check fails in another way.
+    """
+
+    def checked() -> bool:
+        try:
+            return done()
+        except ShellError as err:
+            if not _is_lost(err):
+                raise
+            logger.warning("The API server of the test cluster cannot be reached, checking again.")
+            return False
+
     waited = 0.0
-    while not done():
+    while not checked():
         if waited >= watch.timeout:
             return False
         ctx.effects.sleep(watch.interval)
@@ -409,16 +432,17 @@ def kubectl_once(ctx: Context, *args: str, stdin: bytes | None = None, stdout_pa
 def kubectl(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: Path | None = None) -> str:
     """Run kubectl on the test cluster and return its stdout, or write it to a private file.
 
-    A command that cannot connect runs again, so it must be safe to repeat.
+    A command that loses the connection runs again.
+    The server can have done the work of the lost attempt, so the command must be safe to repeat.
 
     Raises:
-        ShellError: kubectl fails, or cannot connect in any attempt.
+        ShellError: kubectl fails, or loses the connection in every attempt.
     """
     for _ in range(DIAL_RETRIES):
         try:
             return kubectl_once(ctx, *args, stdin=stdin, stdout_path=stdout_path)
         except ShellError as err:
-            if NO_CONNECTION not in str(err):
+            if not _is_lost(err):
                 raise
             logger.warning("The API server of the test cluster cannot be reached, trying again.")
         ctx.effects.sleep(DIAL_PAUSE)
@@ -432,9 +456,9 @@ def save_volumes(ctx: Context) -> None:
     save(ctx, volume_ids=tuple(dict.fromkeys([*ctx.store.load().volume_ids, *handles])))
 
 
-def _read_service(ctx: Context) -> _Service | None:
-    """Return the Traefik Service, or None when it does not exist."""
-    text = kubectl(ctx, "get", "svc", TRAEFIK_SERVICE, "-n", NAMESPACE, "--ignore-not-found", "-o", "json")
+def _read_service(ctx: Context, run: Callable[..., str] = kubectl) -> _Service | None:
+    """Return the Traefik Service, or None when it does not exist; a check in a poll passes `kubectl_once`."""
+    text = run(ctx, "get", "svc", TRAEFIK_SERVICE, "-n", NAMESPACE, "--ignore-not-found", "-o", "json")
     return _Service.model_validate_json(text) if text.strip() else None
 
 
@@ -443,9 +467,9 @@ def has_service(ctx: Context) -> bool:
     return _read_service(ctx) is not None
 
 
-def record_lb_ip(ctx: Context) -> str:
+def record_lb_ip(ctx: Context, run: Callable[..., str] = kubectl) -> str:
     """Save and mask the public address of the Traefik Service and return it, or an empty text."""
-    service = _read_service(ctx)
+    service = _read_service(ctx, run)
     ingress = (service.status.loadBalancer.ingress or ()) if service else ()
     ip = next((item.ip for item in ingress if item.ip), "")
     if ip:
@@ -652,7 +676,7 @@ def clear_region(ctx: Context, watch: Watch, kinds: Literal["all", "loadbalancer
 def _service_is_gone(ctx: Context) -> bool:
     """Tell whether the Traefik Service and its load balancer are both gone; a failed read counts as no."""
     try:
-        if _read_service(ctx):
+        if _read_service(ctx, kubectl_once):
             return False
         return not rt_ovh.removable(read_region(ctx), ctx.store.load()).loadbalancers
     except (ShellError, OvhError) as err:
@@ -723,7 +747,7 @@ def guard_network(ctx: Context) -> str:
 
     def addressed() -> bool:
         nonlocal ip
-        ip = record_lb_ip(ctx)
+        ip = record_lb_ip(ctx, kubectl_once)
         return bool(ip)
 
     if not poll(ctx, addressed, LB_IP_WATCH):

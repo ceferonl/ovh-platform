@@ -63,6 +63,8 @@ class RunState(BaseModel):
     While `creating` is True, a cluster of the run can exist that the tofu state does not hold.
     `created_id` is the ID of that cluster, when the provider named it.
     `refused_ids` are new clusters that can be of somebody else.
+    `cron_suspended` is the suspend value of the dump CronJob from before a backup changed it, until it is back.
+    `lake_objects` and `lake_bytes` are the size of the copy of the lake.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -78,7 +80,10 @@ class RunState(BaseModel):
     volume_ids: tuple[str, ...] = ()
     lb_ips: tuple[str, ...] = ()
     lake_bucket: str = ""
+    lake_objects: int = 0
+    lake_bytes: int = 0
     dump_name: str = ""
+    cron_suspended: bool | None = None
     mutated: bool = False
     compared: bool = False
 

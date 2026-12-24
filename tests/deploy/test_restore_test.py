@@ -51,6 +51,7 @@ rt_platform = importlib.import_module("rt_platform")
 rt_backup = importlib.import_module("rt_backup")
 probe_dagster = importlib.import_module("probe_dagster")
 rt_phases = importlib.import_module("rt_phases")
+seed_source = importlib.import_module("seed.source")
 # run.py has no rt_ prefix, so it gets a name of its own in sys.modules.
 RUN_SPEC = importlib.util.spec_from_file_location("rt_run_cli", REPO_ROOT / "spikes" / "restore-test" / "run.py")
 run_cli = importlib.util.module_from_spec(RUN_SPEC)
@@ -1942,6 +1943,10 @@ class World:
         self.on_stand: Callable[[], object] = lambda: None
         self.job_started: datetime | None = None
         self.job_result = "Complete"
+        self.cron_suspended = False
+        self.nightly = 0
+        self.lost_answers: list[str] = []
+        self.on_active: Callable[[], object] = lambda: None
         self.pod = False
         self.lost_bytes = 0
 
@@ -1978,6 +1983,7 @@ class World:
     def probe(self, command: str, items: str = "[]") -> str:
         """Answer probe_dagster.py."""
         if command == "active":
+            self.on_active()
             return f"{self.active.pop(0) if self.active else 0}\n"
         status = {"stop": "STOPPED", "start": "RUNNING"}.get(command)
         names = {item["name"] for item in json.loads(items)} - ({self.stuck} if command == "stop" else set())
@@ -1996,12 +2002,18 @@ class World:
             "dagster": self.runs,
             "marquez": ["hr/chain", "hr/gold"],
             "ducklake": [self.data_path],
+            "hr": ["t" if self.tables["hr.public.contract"]["checksum"] == "b" else "f"],
         }
         return "".join(f"{row}\n" for row in rows[database])
 
     def run_dump_job(self) -> None:
-        """Start the Job, which needs the volume that the reader can hold."""
+        """Start the Job, which needs the volume that the reader can hold, and no nightly Job beside it."""
+        if self.job_started:
+            msg = 'error: failed to create job: jobs.batch "restore-test-dump" already exists'
+            raise rt_shell.ShellError(msg)
         assert not self.pod
+        assert self.cron_suspended
+        assert not self.nightly
         self.job_started = self.now()
         if self.dump_body is not None:
             self.dumps[self.NEW_DUMP] = (self.now().timestamp() + 0.5, self.dump_body)
@@ -2154,6 +2166,11 @@ class FakeShell(rt_shell.Shell):
         self._world.calls.append(call)
         name = call.argv[0]
         answer = {"tofu": self._tofu, "kubectl": self._kubectl}.get(name, self._other)(call)
+        text = " ".join(call.argv)
+        for lost in [part for part in self._world.lost_answers if part in text]:
+            self._world.lost_answers.remove(lost)
+            msg = "Unable to connect to the server: EOF"
+            raise rt_shell.ShellError(msg)
         error = self._world.sql_errors.get(call.argv[-1], "") if "psql" in call.argv else ""
         return answer, error
 
@@ -2226,7 +2243,9 @@ class FakeShell(rt_shell.Shell):
         if "get pv" in text:
             items = [{"spec": {"csi": {"volumeHandle": item}}} for item in world.pvs]
             return json.dumps({"items": [*items, {"spec": {}}]})
-        if "exec" in call.argv or any(part in text for part in (" job ", "cronjob", "pod", "apply -n srdp -f -")):
+        if "exec" in call.argv or any(
+            part in text for part in (" job ", " jobs ", "cronjob", "pod", "apply -n srdp -f -")
+        ):
             return self._exec(call) if "exec" in call.argv else self._dump_objects(text)
         if "get secret" in text:
             return self._secret(call.argv[call.argv.index("secret") + 1])
@@ -2250,14 +2269,42 @@ class FakeShell(rt_shell.Shell):
             world.job_started = None
         elif "delete pod" in text or "apply" in text:
             world.pod = "apply" in text
+        elif "patch cronjob" in text:
+            world.cron_suspended = json.loads(text.rsplit(" -p ", 1)[1])["spec"]["suspend"]
         elif "get cronjob" in text:
-            return world.DUMP_IMAGE
+            return str(world.cron_suspended).lower() if "suspend" in text else world.DUMP_IMAGE
+        elif "get jobs" in text:
+            return self._jobs()
         elif "get job" in text:
             ended = world.job_result and world.now() > world.job_started
             conditions = [{"type": world.job_result, "status": "True"}] if ended else []
             created = world.job_started.strftime("%Y-%m-%dT%H:%M:%SZ")
-            return json.dumps({"metadata": {"creationTimestamp": created}, "status": {"conditions": conditions}})
+            metadata = {"name": "restore-test-dump", "creationTimestamp": created}
+            return json.dumps({"metadata": metadata, "status": {"conditions": conditions}})
         return ""
+
+    def _jobs(self) -> str:
+        """Return a finished nightly Job, a running one while `nightly` is not 0, and a running Job of another owner."""
+        world = self._world
+        done = {"conditions": [{"type": "Complete", "status": "True"}]}
+        jobs = [("db-postgresql-primary-pgdumpall", "nightly-1", done), ("other", "other-1", {"active": 1})]
+        if world.nightly:
+            world.nightly -= 1
+            # A new Job has no status yet.
+            jobs.append(("db-postgresql-primary-pgdumpall", "nightly-2", {}))
+        created = "2026-12-24T02:00:00Z"
+        items = [
+            {
+                "metadata": {
+                    "name": name,
+                    "creationTimestamp": created,
+                    "ownerReferences": [{"kind": "CronJob", "name": owner}],
+                },
+                "status": status,
+            }
+            for owner, name, status in jobs
+        ]
+        return json.dumps({"items": [*items, {"metadata": {"name": "free", "creationTimestamp": created}}]})
 
     def _exec(self, call: "rt_shell.Call") -> str:
         """Answer a program in a pod."""
@@ -2271,6 +2318,9 @@ class FakeShell(rt_shell.Shell):
             assert call.stdin == (REPO_ROOT / "spikes/restore-test/probe_dagster.py").read_bytes()
             return world.probe(*command[2:])
         if command == ("python", "-m", "seed", "mutate-fte"):
+            if world.tables["hr.public.contract"]["checksum"] == "b":
+                msg = "contract 100042-1 must have fte 0.6, found (Decimal('1.0000'),)"
+                raise rt_shell.ShellError(msg)
             world.tables["hr.public.contract"] = {"rows": 3, "checksum": "b"}
             return ""
         if "psql" in command:
@@ -2760,9 +2810,61 @@ def drop_dials(ctx: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch, drops
 
 
 def test_kubectl_dials_again(built: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
-    """A dial that fails is tried again, because the server has seen nothing of the call."""
+    """A lost connection is tried again."""
     drop_dials(built, monkeypatch, 2)
     assert rt_cluster.kubectl(built, "get", "pv") == "pong"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Unable to connect to the server: EOF",
+        "The connection to the server *** was refused - did you specify the right host or port?",
+        "error dialing backend: dial tcp ***:10250: connect: connection refused",
+    ],
+)
+def test_lost_connection_is_recognised(
+    built: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    """Every message of kubectl about a lost connection gives a second try."""
+    answers: list[str | Exception] = [rt_shell.ShellError(message), "pong"]
+
+    def run(_call: "rt_shell.Call") -> str:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(built.shell, "run", run)
+    assert rt_cluster.kubectl(built, "get", "pv") == "pong"
+
+
+def test_poll_waits_through_lost_connection(
+    built: "rt_cluster.Context", world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server that stays away does not make a poll longer than its own timeout."""
+    drop_dials(built, monkeypatch, 10_000)
+    with pytest.raises(rt_cluster.StepError, match="active runs"):
+        rt_platform.wait_idle(built)
+    assert world.slept == rt_platform.IDLE_WATCH.timeout
+
+
+def test_poll_raises_other_errors(built: "rt_cluster.Context", world: World) -> None:
+    """An error that is no lost connection ends a poll at once."""
+
+    def broken() -> bool:
+        msg = "forbidden"
+        raise rt_shell.ShellError(msg)
+
+    with pytest.raises(rt_shell.ShellError, match="forbidden"):
+        rt_cluster.poll(built, broken, rt_platform.IDLE_WATCH)
+    assert world.slept == 0
+
+
+def test_lb_wait_survives_lost_connection(built: "rt_cluster.Context", world: World) -> None:
+    """One lost answer while waiting for the address does not stop `up`."""
+    world.lost_answers = ["get svc srdp-traefik"]
+    assert rt_cluster.guard_network(built) == LB_IP
 
 
 def test_kubectl_stops_dialling(built: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3521,6 +3623,56 @@ def test_dump_reader_has_few_rights(ready: "rt_cluster.Context", world: World) -
     assert spec["activeDeadlineSeconds"] > 0
 
 
+def test_backup_waits_for_nightly_job(ready: "rt_cluster.Context", world: World) -> None:
+    """The own Job starts only when no Job of the CronJob runs, because both can write to one file."""
+    world.nightly = 2
+    rt_backup.backup(ready)
+    assert world.count("get jobs") == 3
+    assert in_order(world, "patch cronjob", "get jobs", "create job restore-test-dump")
+    assert not world.cron_suspended
+    assert ready.store.load().cron_suspended is None
+
+
+def test_endless_nightly_job_stops_backup(ready: "rt_cluster.Context", world: World) -> None:
+    """A Job of the CronJob that does not end stops the backup before the own Job."""
+    world.nightly = 10_000
+    with pytest.raises(rt_cluster.StepError, match="nightly-2"):
+        rt_backup.backup(ready)
+    assert world.count("create job") == 0
+    assert not world.cron_suspended
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("result", ["Complete", "Failed"])
+def test_cronjob_gets_old_value_back(ready: "rt_cluster.Context", world: World, result: str, *, before: bool) -> None:
+    """After success and after a failure, the CronJob is suspended only when it was before."""
+    world.cron_suspended = before
+    world.job_result = result
+    if result == "Failed":
+        with pytest.raises(rt_cluster.StepError):
+            rt_backup.backup(ready)
+    else:
+        rt_backup.backup(ready)
+    assert world.count("patch cronjob") == 2
+    assert world.cron_suspended == before
+
+
+def test_retry_after_kill_resumes_cronjob(ready: "rt_cluster.Context", world: World) -> None:
+    """A CronJob that a killed attempt left suspended runs again after the next one."""
+    world.cron_suspended = True
+    set_state(ready, phase="backup_started", cron_suspended=False)
+    rt_backup.backup(ready)
+    assert not world.cron_suspended
+
+
+def test_job_survives_lost_answer(ready: "rt_cluster.Context", world: World) -> None:
+    """When the answer on the creation of the Job is lost, the Job that exists is the own one."""
+    world.lost_answers = ["create job restore-test-dump"]
+    rt_backup.backup(ready)
+    assert world.count("create job") == 2
+    assert ready.store.load().phase == "backed_up"
+
+
 def test_stuck_dump_job_times_out(ready: "rt_cluster.Context", world: World) -> None:
     world.job_result = ""
     with pytest.raises(rt_cluster.StepError, match="restore-test-dump"):
@@ -3534,6 +3686,18 @@ def test_run_during_backup_fails(ready: "rt_cluster.Context", world: World, mome
     with pytest.raises(rt_cluster.StepError, match="run-late"):
         rt_backup.backup(ready)
     assert ready.store.load().phase == "backup_started"
+
+
+def test_run_after_quiet_fails(ready: "rt_cluster.Context", world: World) -> None:
+    """A run that starts after the wait and ends before the last check is noticed."""
+
+    def start_late() -> None:
+        if world.count("python - active") == 2:
+            world.runs.append("run-late")
+
+    world.on_active = start_late
+    with pytest.raises(rt_cluster.StepError, match="run-late"):
+        rt_backup.backup(ready)
 
 
 def test_object_outside_prefix_fails(ready: "rt_cluster.Context", world: World) -> None:
@@ -3663,6 +3827,32 @@ def chain_events(ctx: "rt_cluster.Context") -> list[str]:
     return [shlex.join(("just", "--justfile", justfile, f"kubeconfig={rt_cluster.kubeconfig(ctx)}", "prod-hr-chain"))]
 
 
+def test_lost_seed_answer_is_recovered(backed_up: "rt_cluster.Context", world: World) -> None:
+    """When the change arrived but its answer did not, the next attempt skips the seed and goes on."""
+    world.lost_answers = ["seed mutate-fte"]
+    with pytest.raises(rt_shell.ShellError):
+        rt_backup.lose(backed_up)
+    assert not backed_up.store.load().mutated
+    rt_backup.lose(backed_up)
+    assert world.count("seed mutate-fte") == 1
+    state = backed_up.store.load()
+    assert (state.phase, state.mutated) == ("lost", True)
+
+
+def test_change_query_follows_the_seed() -> None:
+    """The query looks for the contract and the value that the seed writes."""
+    assert f"contract_id = '{seed_source.MUTATION_CONTRACT_ID}'" in rt_backup.CHANGED_QUERY
+    assert f"fte = {seed_source.MUTATION_FTE_AFTER}" in rt_backup.CHANGED_QUERY
+
+
+def test_odd_source_stops_lose(backed_up: "rt_cluster.Context", world: World) -> None:
+    """A source without the demo contract stops the loss."""
+    world.sql_errors["hr"] = ""
+    with pytest.raises(rt_cluster.StepError, match="contract"):
+        rt_backup.lose(backed_up)
+    assert world.count("seed mutate-fte") == world.count("destroy") == 0
+
+
 def test_seed_is_not_repeated(backed_up: "rt_cluster.Context", world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """A lost connection during the change is an error at once, because the change can have run."""
     run = backed_up.shell.run
@@ -3671,7 +3861,7 @@ def test_seed_is_not_repeated(backed_up: "rt_cluster.Context", world: World, mon
     def lost(call: "rt_shell.Call") -> str:
         if "mutate-fte" in call.argv:
             tries.append("seed")
-            raise rt_shell.ShellError(rt_cluster.NO_CONNECTION)
+            raise rt_shell.ShellError(rt_cluster.LOST_CONNECTION[0])
         return run(call)
 
     monkeypatch.setattr(backed_up.shell, "run", lost)
@@ -3717,20 +3907,22 @@ def test_lose_forgets_old_cluster(backed_up: "rt_cluster.Context", world: World)
     assert not rt_cluster.kubeconfig(backed_up).exists()
 
 
-@pytest.mark.parametrize("damage", ["dump", "lake", "secrets.json", "stand-t1.json", "viewer.secrets"])
+@pytest.mark.parametrize("damage", ["dump", "lake", "size", "secrets.json", "stand-t1.json", "viewer.secrets"])
 def test_lose_needs_the_backup(backed_up: "rt_cluster.Context", world: World, damage: str) -> None:
     """Without a usable backup, the loss changes and destroys nothing."""
     objects = world.stores["rt-backup"].objects
     if damage == "dump":
         objects[SAVED_DUMP] += b"x"
     elif damage == "lake":
-        for key in [key for key in objects if key.startswith("lake/")]:
-            del objects[key]
+        del objects["lake/gold/b.parquet"]
+    elif damage == "size":
+        objects["lake/gold/b.parquet"] += b"x"
     else:
         (backed_up.state_dir / damage).unlink()
     with pytest.raises((rt_cluster.StepError, rt_dump.DumpError)):
         rt_backup.lose(backed_up)
-    assert world.count("mutate-fte") == world.count("destroy") == world.count("delete") == 0
+    assert world.count("kubectl") == world.count("destroy") == 0
+    assert backed_up.store.load().phase == "backed_up"
 
 
 @pytest.mark.parametrize("phase", ["up", "backup_started"])
@@ -3753,11 +3945,15 @@ def test_down_after_backup_and_loss(backed_up: "rt_cluster.Context", world: Worl
     assert not backed_up.state_dir.exists()
 
 
-def test_outputs_hold_no_secret(backed_up: "rt_cluster.Context", world: World, tmp_path: Path) -> None:
-    """No argument of a program and no answer that the log shows holds a value of a Secret."""
-    rt_backup.lose(backed_up)
+def test_outputs_hold_no_secret(ready: "rt_cluster.Context", world: World) -> None:
+    """In a backup and a loss, no argument of a program holds a saved value, and no answer of kubectl is logged."""
+    rt_backup.backup(ready)
+    rt_backup.lose(ready)
     text = "\n".join(shlex.join(call.argv) for call in world.calls)
-    assert "masterkey-value" not in text
+    values = rt_secrets.values_of(rt_secrets.load_saved((ready.state_dir / "secrets.json").read_text()))
+    assert len(values) > len(world.secrets)
+    assert not [value for value in values if value in text]
+    assert [call for call in world.calls if "get secret" in " ".join(call.argv)]
     assert not [call for call in world.calls if call.show_output and call.argv[0] == "kubectl"]
 
 
