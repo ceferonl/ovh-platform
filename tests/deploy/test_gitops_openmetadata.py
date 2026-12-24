@@ -177,10 +177,13 @@ def test_every_image_has_the_digest(env: str, name: str, image: str) -> None:
 
 @pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
 def test_secret_refs_exist(env: str) -> None:
-    """Every Secret that a pod reads comes from the chart or from an ExternalSecret."""
-    docs = render_release(env, "openmetadata")
-    made = {d["metadata"]["name"] for d in docs if d["kind"] == "Secret"}
-    assert secret_names(docs) - made == OUTSIDE_SECRETS
+    """Every Secret that a pod of either chart reads comes from the chart or from an ExternalSecret."""
+    outside = {}
+    for name in RELEASE_FILES:
+        docs = render_release(env, name)
+        made = {d["metadata"]["name"] for d in docs if d["kind"] == "Secret"}
+        outside[name] = secret_names(docs) - made
+    assert outside == {"openmetadata": OUTSIDE_SECRETS, "openmetadata-search": set()}
 
 
 @pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
