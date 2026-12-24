@@ -43,7 +43,7 @@ def test_tofu_roots_pass(root: Path, runs: int) -> None:
         ("up", "backed_up"),
     ],
 )
-def test_phase_refuses(command, phase):
+def test_phase_refuses(command: str, phase: str) -> None:
     """A command outside its phases raises and names the current phase."""
     with pytest.raises(rt_state.PhaseError, match=phase):
         rt_state.require(rt_state.Command(command), rt_state.RunState(phase=phase))
@@ -62,7 +62,7 @@ def test_phase_refuses(command, phase):
         ("check", {"restored", "check_started"}),
     ],
 )
-def test_phase_table(command, allowed):
+def test_phase_table(command: str, allowed: set[str]) -> None:
     """Each command is accepted in exactly the phases of its table row."""
     accepted = set()
     for phase in rt_state.Phase:
@@ -74,47 +74,46 @@ def test_phase_table(command, allowed):
     assert accepted == allowed
 
 
-def test_phase_error_lists_allowed_phases():
+def test_phase_error_lists_allowed_phases() -> None:
     """The message names the command, the current phase and the allowed phases."""
     with pytest.raises(rt_state.PhaseError) as error:
         rt_state.require(rt_state.Command.BACKUP, rt_state.RunState(phase="lost"))
     message = str(error.value)
-    assert "backup" in message
-    assert "lost" in message
+    assert message.startswith("'backup' cannot run in phase 'lost'")
     assert "up, backup_started" in message
 
 
 @pytest.mark.parametrize("phase", ["restore_started", "restored", "explored", "checked"])
-def test_lose_runs_after_restore(phase):
+def test_lose_runs_after_restore(phase: str) -> None:
     rt_state.require(rt_state.Command.LOSE, rt_state.RunState(phase=phase))
 
 
 @pytest.mark.parametrize("phase", list(rt_state.Phase))
-def test_down_runs_from_every_phase(phase):
+def test_down_runs_from_every_phase(phase: str) -> None:
     rt_state.require(rt_state.Command.DOWN, rt_state.RunState(phase=phase))
 
 
-def test_first_loss_until_lost_stamp():
+def test_first_loss_until_lost_stamp() -> None:
     """The loss is the first one while the state has no lost_at stamp."""
     assert rt_state.is_first_loss(rt_state.RunState())
     lost = rt_state.RunState(stamps={"lost_at": datetime(2026, 12, 24, 19, 30, tzinfo=UTC)})
     assert not rt_state.is_first_loss(lost)
 
 
-def test_run_id_is_month_day_time():
+def test_run_id_is_month_day_time() -> None:
     assert rt_state.new_run_id(datetime(2026, 1, 2, 3, 4, tzinfo=UTC)) == "01020304"
 
 
-def test_domain_holds_run_id():
+def test_domain_holds_run_id() -> None:
     assert rt_state.domain("12241930") == "rt-12241930.stage.hhs.demo-platform.eu"
 
 
-def test_run_state_is_frozen():
+def test_run_state_is_frozen() -> None:
     with pytest.raises(ValueError, match="frozen"):
         rt_state.RunState().phase = rt_state.Phase.UP
 
 
-def test_state_file_is_private(tmp_path):
+def test_state_file_is_private(tmp_path: Path) -> None:
     """The saved state loads again and only the owner can read the file."""
     store = rt_state.StateStore(tmp_path / "state.json")
     assert store.load().phase == "new"
@@ -125,7 +124,7 @@ def test_state_file_is_private(tmp_path):
     assert (tmp_path / "state.json").stat().st_mode & 0o777 == 0o600
 
 
-def test_state_temp_file_is_private(tmp_path, monkeypatch):
+def test_state_temp_file_is_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The temp file has mode 600 next to the target, also with an open umask."""
     seen: list[tuple[Path, int]] = []
     replace = Path.replace
@@ -143,7 +142,7 @@ def test_state_temp_file_is_private(tmp_path, monkeypatch):
     assert seen == [(tmp_path, 0o600)]
 
 
-def test_failed_save_keeps_old_state(tmp_path, monkeypatch):
+def test_failed_save_keeps_old_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed rename keeps the old state and leaves no temp file."""
     store = rt_state.StateStore(tmp_path / "state.json")
     store.save(rt_state.RunState(run_id="old"))
@@ -158,7 +157,28 @@ def test_failed_save_keeps_old_state(tmp_path, monkeypatch):
     assert [path.name for path in tmp_path.iterdir()] == ["state.json"]
 
 
-def test_new_state_directory_is_private(tmp_path):
+def test_new_state_directory_is_private(tmp_path: Path) -> None:
     """A parent directory that save creates has mode 700."""
     rt_state.StateStore(tmp_path / "platform" / "state.json").save(rt_state.RunState())
     assert (tmp_path / "platform").stat().st_mode & 0o777 == 0o700
+
+
+def test_open_state_directory_is_closed(tmp_path: Path) -> None:
+    """A parent directory that already exists with mode 755 gets mode 700."""
+    directory = tmp_path / "platform"
+    directory.mkdir()
+    directory.chmod(0o755)
+    rt_state.StateStore(directory / "state.json").save(rt_state.RunState())
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
+def test_unknown_state_key_is_refused() -> None:
+    """A state file with a key that RunState does not have fails to load."""
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        rt_state.RunState.model_validate_json('{"phase": "up", "cluster_id": "c1"}')
+
+
+def test_naive_stamp_is_refused() -> None:
+    """A stamp without a time zone fails validation."""
+    with pytest.raises(ValueError, match="timezone"):
+        rt_state.RunState(stamps={"lost_at": datetime(2026, 12, 24, 19, 30)})  # noqa: DTZ001

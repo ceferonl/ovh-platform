@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 
 class Phase(StrEnum):
@@ -60,12 +60,12 @@ ALLOWED_PHASES: dict[Command, tuple[Phase, ...]] = {
 class RunState(BaseModel):
     """State of one recovery test run."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     phase: Phase = Phase.NEW
     run_id: str = ""
     version: str = ""
-    stamps: dict[str, datetime] = {}
+    stamps: dict[str, AwareDatetime] = {}
     cluster_ids: tuple[str, ...] = ()
     volume_ids: tuple[str, ...] = ()
     lb_ips: tuple[str, ...] = ()
@@ -130,12 +130,13 @@ class StateStore:
         return RunState.model_validate_json(content)
 
     def save(self, state: RunState) -> None:
-        """Replace the state file in one step, with mode 600.
+        """Replace the state file in one step, with mode 600 in a directory with mode 700.
 
         Args:
             state: The state to save.
         """
         self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._path.parent.chmod(0o700)
         # mkstemp creates the file with mode 600.
         handle, name = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.")
         temp = Path(name)
