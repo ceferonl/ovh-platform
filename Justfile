@@ -1158,6 +1158,17 @@ guarded_apply() {
 }
 '''
 
+# Shell lines of _padd-tofu and _ops-lb-tofu that read the backend file of the env and export the region and endpoint of the state bucket.
+# A caller sets env and cfg.
+_state_bucket_env := '''
+backend="$cfg/ovhcloud-$env-backend.hcl"
+[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
+region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
+export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"
+export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
+'''
+
 # Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs. A project such as srdp-hhs-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
 prod-bootstrap project="":
 	#!/usr/bin/env bash
@@ -1243,7 +1254,7 @@ padc-access env:
 	fi
 	echo "keys written to $secrets"
 
-# Owner recipe of _padc-tofu and _padd-tofu. Run tofu in <stack>/envs/<env> (pad-c or pad-d) with the keys of an account (PLAN or APPLY).
+# Owner recipe of _padc-tofu, _padd-tofu and _ops-lb-tofu. Run tofu in <stack>/envs/<env> (pad-c, pad-d or ops-lb) with the keys of an account (PLAN or APPLY).
 _ovhcloud-tofu stack env account *args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -1251,10 +1262,14 @@ _ovhcloud-tofu stack env account *args:
 	account={{quote(account)}}
 	umask 077
 	{{_padc_prelude}}
-	case "$stack" in pad-c|pad-d) ;; *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;; esac
+	case "$stack" in pad-c|pad-d|ops-lb) ;; *) echo "unknown stack '$stack', use pad-c, pad-d or ops-lb" >&2; exit 1;; esac
 	set -a; . "$secrets"; set +a
-	# Each stack keeps only its own ESO token.
-	case "$stack" in pad-c) unset TF_VAR_integration_eso_okms_token;; pad-d) unset TF_VAR_eso_okms_token;; esac
+	# Each stack keeps only its own ESO token. The ops load balancer needs none.
+	case "$stack" in
+	  pad-c) unset TF_VAR_integration_eso_okms_token;;
+	  pad-d) unset TF_VAR_eso_okms_token;;
+	  ops-lb) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;;
+	esac
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
 	export OVH_ENDPOINT=ovh-eu
@@ -1269,7 +1284,7 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padc-apply and padd-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+# Owner recipe of padc-apply, padd-apply and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
 _ovhcloud-guarded-apply stack env *plan_args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -1279,7 +1294,8 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	case "$stack" in
 	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage.";;
 	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix="";;
-	  *) echo "unknown stack '$stack', use pad-c or pad-d" >&2; exit 1;;
+	  ops-lb) wrapper=_ops-lb-tofu; retry="just ops-lb-apply $env"; prefix="";;
+	  *) echo "unknown stack '$stack', use pad-c, pad-d or ops-lb" >&2; exit 1;;
 	esac
 	root="$PWD"
 	tf=(just "$wrapper" "$env" APPLY)
@@ -1317,17 +1333,12 @@ _padd-tofu env account *args:
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
-	backend="$cfg/ovhcloud-$env-backend.hcl"
-	[ -f "$backend" ] || { echo "$backend not found, run padc-bootstrap" >&2; exit 1; }
-	# Without set -a: this recipe exports only the four TF_VAR_* below. _ovhcloud-tofu loads the secrets file again.
+	{{_state_bucket_env}}
+	# Without set -a: this recipe exports only TF_VAR_okms_id, TF_VAR_integration_okms_id and the two TF_VAR_state_s3_* above. _ovhcloud-tofu loads the secrets file again.
 	. "$secrets"
 	export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
 	export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
 	[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
-	region=$(sed -n 's/^region[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
-	endpoint=$(sed -n 's/^[[:space:]]*s3[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$backend")
-	export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bootstrap}"
-	export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
 	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad D: plan the integration cluster of one environment with the plan account.
@@ -1350,7 +1361,28 @@ padd-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
-# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
+# Owner recipe of ops-lb-apply and ops-lb-down. Run tofu in ops-lb/envs/<env> with the project of srdp-hhs-demo and the region and endpoint of the state bucket.
+_ops-lb-tofu env account *args:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	[ -d "deploy/opentofu/ovhcloud/ops-lb/envs/$env" ] || { echo "no ops-lb root for $env" >&2; exit 1; }
+	# Without set -a: _ovhcloud-tofu loads the secrets file again.
+	. "$secrets"
+	: "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
+	{{_state_bucket_env}}
+	just _ovhcloud-tofu ops-lb {{quote(env)}} {{quote(account)}} {{args}}
+
+# Pad C dev (#236): apply the ops load balancer in srdp-hhs-demo with the apply account. Run it after every change of the dev nodes, after just padc-apply dev.
+ops-lb-apply env:
+	just _ovhcloud-guarded-apply ops-lb {{quote(env)}}
+
+# Pad C dev (#236): remove the ops load balancer in srdp-hhs-demo with the apply account.
+ops-lb-down env:
+	just _ops-lb-tofu {{quote(env)}} APPLY destroy -input=false -auto-approve
+
+# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Stops before any change while ops-lb/envs/<env> has resources. Suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
 padd-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1360,6 +1392,18 @@ padd-down env:
 	lb_interval="${PADD_DOWN_LB_INTERVAL:-10}"
 	api_tries=3
 	padd="$cfg/kubeconfig-padd-$env.yaml"
+	# The ops load balancer of dev sits on the network of demo, which this run tears down (#236), so it goes first.
+	if [ -d "deploy/opentofu/ovhcloud/ops-lb/envs/$env" ]; then
+		dir=$(mktemp -d)
+		trap 'rm -rf "$dir"' EXIT
+		{{_tofu_guarded_apply}}
+		# The S3 key of the plan account reaches only the state of pad C and pad D, so the check reads with the apply account.
+		read_state "$dir/ops-lb-state" "cannot read the state of ops-lb/envs/$env, padd-down stopped before any change" just _ops-lb-tofu "$env" APPLY state list
+		if [ -n "$(cat "$dir/ops-lb-state")" ]; then
+			echo "ops-lb/envs/$env still has resources: run just ops-lb-down $env first, then run just padd-down $env again" >&2
+			exit 1
+		fi
+	fi
 	# The state tells whether the cluster exists. A failure here stops the recipe, so it never reads as "no cluster".
 	state="$(just _padd-tofu "$env" PLAN state list)"
 	if grep -q '^module\.cluster\.' <<<"$state"; then

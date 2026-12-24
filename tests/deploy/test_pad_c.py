@@ -275,7 +275,7 @@ def test_access_validates() -> None:
 
 
 def test_access_grants_least_privilege() -> None:
-    """Plan reads plus two refresh POSTs, apply attaches only, env, bucket and demo gate."""
+    """Plan reads plus two refresh POSTs, apply attaches only, env, bucket, demo and ops LB gates."""
     stack = PAD_C_DIR / "access"
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
@@ -830,6 +830,7 @@ def test_guarded_apply_rejects_stack(sandbox: Sandbox) -> None:
     result = sandbox.just("_ovhcloud-guarded-apply", "pad-x", "dev")
     assert result.returncode != 0
     assert "unknown stack 'pad-x'" in result.stderr
+    assert "use pad-c, pad-d or ops-lb" in result.stderr
     assert not sandbox.log
 
 
