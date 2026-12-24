@@ -136,6 +136,29 @@ The public Traefik answers 404 on this host.
 The route is not live yet, because no leaf lists the folder `apps/ops/`.
 See [Pad C: private Traefik for operator routes](06-deployment.md#pad-c-private-traefik-for-operator-routes) for the rollout.
 
+## Reach the Atlantis UI
+
+The Atlantis VM of each server joins the mesh as `atlantis-<server>`, with the tag `tag:atlantis-<server>`.
+The ACL lets `group:operators` reach this tag on port 4141 only.
+The firewall of the VM opens port 4141 on `tailscale0` only.
+
+1. Join the mesh, as in the section "Join the mesh".
+2. Run `tailscale set --accept-dns`.
+   The name `atlantis-<server>.nodes.mesh.internal` then resolves.
+3. Open `http://atlantis-<server>.nodes.mesh.internal:4141`.
+4. To test the access, add `probe` to `TF_VAR_operators`.
+5. Run `just padc-atlantis-probe <server>`.
+6. Remove `probe` from `TF_VAR_operators`.
+7. Run `just padc-hub-plan`, check the plan, and run `just padc-hub-apply`.
+
+The probe runs six checks.
+
+- `GET /` and `GET /events` on the public name answer 404.
+- `POST /events` without a signature answers HTTP 400 from Atlantis.
+- Ports 4141 and 443 of the VM give no connection from outside the mesh.
+- `atlantis-<server>:4141` through the mesh answers HTTP 200 with the Atlantis page.
+- `atlantis-<server>:22` through the mesh is blocked.
+
 ## Remove an operator
 
 1. List the nodes of the operator.
@@ -181,6 +204,26 @@ The module `mesh-router` therefore replaces the VM through `replace_triggered_by
 The new VM runs cloud-init again and joins with the new key as a new node.
 The old node stays in Headscale until step 8.
 A new API address also replaces the router VM, because the address is part of the routes in its `user_data`.
+
+## Make a new Atlantis mesh key
+
+The Atlantis VM of each server joins with a reusable pre-auth key that has the tag `tag:atlantis-<server>`.
+The key is valid for 2160 hours.
+A new VM logs in again with the same key while it is valid.
+
+1. Run `just padc-atlantis-mesh-key <server>`.
+2. The recipe makes the key over SSH.
+   It writes the key to `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key`, in the line `ATLANTIS_<SERVER>_MESH_AUTH_KEY`.
+3. The recipe then runs `just padc-hub-plan` and stops.
+4. Check the plan.
+5. Run `just padc-hub-apply`.
+   The Atlantis VM is replaced when the key has changed.
+6. Delete the old node of the VM.
+   Run `headscale nodes list`, find the old, offline node `atlantis-<server>`, and run `headscale nodes delete --identifier <node-id>`.
+7. Run `headscale nodes list` again.
+   If the new node has another name, run `headscale nodes rename --identifier <node-id> atlantis-<server>`.
+
+You can make the key before the first hub apply, because Headscale accepts the tag before the policy knows it.
 
 ## Recover a router that did not join
 
