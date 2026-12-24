@@ -22,7 +22,7 @@ spec:
         - name: postgres
           image: localhost/stackable-spike/postgres:18-alpine
           imagePullPolicy: IfNotPresent
-          args: ["-c", "wal_level=logical"]
+          args: ["postgres", "-c", "wal_level=logical"]
           env:
             - {name: POSTGRES_USER, value: hr}
             - {name: POSTGRES_DB, value: hr}
@@ -37,7 +37,7 @@ spec:
             periodSeconds: 2
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql}
-            - {name: sql, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+            - {name: sql, mountPath: /sql, readOnly: true}
       volumes:
         - name: data
           emptyDir: {}

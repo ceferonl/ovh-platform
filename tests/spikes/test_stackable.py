@@ -171,3 +171,11 @@ def test_postgres_pin_stays_in_script() -> None:
 def test_kafka_listens_plaintext() -> None:
     """The KafkaCluster turns server TLS off, so Connect reaches the bootstrap on 9092."""
     assert kafka_cluster()["spec"]["clusterConfig"]["tls"]["serverSecretClass"] is None
+
+
+def test_source_loads_sql_through_psql() -> None:
+    """The source runs postgres explicitly and cmd_chain loads source.sql with psql, not initdb."""
+    container = chain_pod_specs()[0]["containers"][0]
+    assert container["args"][0] == "postgres"
+    assert "initdb" not in SOURCE.read_text()
+    assert "psql -U hr -d hr -v ON_ERROR_STOP=1 -f /sql/source.sql" in script_function("cmd_chain")

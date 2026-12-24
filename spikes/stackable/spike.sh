@@ -58,6 +58,7 @@ cmd_chain() {
 	k apply -f spikes/stackable/manifests/source.yaml
 	k wait --for=condition=Available --timeout=10m kafkacluster/spike-kafka
 	k rollout status deployment/hr-source --timeout=5m
+	k exec deploy/hr-source -- psql -U hr -d hr -v ON_ERROR_STOP=1 -f /sql/source.sql
 	k apply -f spikes/stackable/manifests/connect.yaml
 	k rollout status deployment/connect --timeout=10m
 	local tries=0
