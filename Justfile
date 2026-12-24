@@ -52,12 +52,14 @@ kind-load-project-images: kind-up
 	docker build -t {{project_registry}}/srdp-hr-dashboard:dev -f projects/hr/report/Dockerfile .
 	kind load docker-image {{project_registry}}/hr:dev {{project_registry}}/srdp-oeapi-api:dev {{project_registry}}/srdp-hr-dashboard:dev --name srdp
 
-# Trust mkcert's local CA (no-op once done) and generate TLS certs for the local Docker Compose stack
+# Trust mkcert's local CA (no-op once done), generate TLS certs for the local Docker Compose stack
+# and render the Zitadel scrape job of the monitoring profile, which checks that certificate
 docker-tls:
 	mkcert -install
 	mkdir -p deploy/docker/certs
 	mkcert -cert-file deploy/docker/certs/selfsigned.crt -key-file deploy/docker/certs/selfsigned.key {{domain_hosts}}
 	cp "$(mkcert -CAROOT)/rootCA.pem" deploy/docker/certs/mkcert-root-ca.pem
+	sed 's/@SRDP_DOMAIN@/{{domain}}/' config/prometheus/zitadel.yml.in > deploy/docker/certs/prometheus-zitadel.yml
 
 # Create (or reuse) the local kind cluster
 kind-up:
