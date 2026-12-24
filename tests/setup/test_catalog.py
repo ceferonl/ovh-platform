@@ -10,6 +10,7 @@ from srdp.setup.bootstrap import DatabaseTarget, SetupSettings
 
 if TYPE_CHECKING:
     from srdp.io.ducklake import DuckLakeSettings
+    from srdp.io.storage import StorageBackend
 
 TARGET = DatabaseTarget(name="ducklake", role="ducklake_writer", reader_role="ducklake_reader")
 
@@ -100,7 +101,15 @@ def test_a_target_without_a_reader_is_refused() -> None:
 def test_catalog_is_created_as_the_owner_role(monkeypatch: pytest.MonkeyPatch) -> None:
     """The first attach runs as the owner role, because the reader cannot create tables."""
     seen: list[DuckLakeSettings] = []
-    monkeypatch.setattr(catalog, "initialize_catalog", seen.append)
+
+    class _Catalog:
+        def __init__(self, settings: "DuckLakeSettings", _storage: "StorageBackend") -> None:
+            self._settings = settings
+
+        def initialize(self) -> None:
+            seen.append(self._settings)
+
+    monkeypatch.setattr(catalog, "DuckLakeCatalog", _Catalog)
 
     catalog.create_catalog(_settings(TARGET), TARGET)
 
@@ -128,7 +137,7 @@ def test_targets_without_a_reader_are_skipped(monkeypatch: pytest.MonkeyPatch) -
 
 def test_empty_owner_password_skips_the_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     """With manage_databases off an unset password arrives empty, and setup skips the attach."""
-    monkeypatch.setattr(catalog, "initialize_catalog", lambda _s: pytest.fail("attached"))
+    monkeypatch.setattr(catalog, "DuckLakeCatalog", lambda *_a: pytest.fail("attached"))
     settings = _settings(TARGET, manage=False)
     settings.passwords["ducklake_writer"] = SecretStr("")
 

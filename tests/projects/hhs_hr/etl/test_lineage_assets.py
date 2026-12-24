@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 import dagster as dg
 import pytest
+from tests.lake_connection import connect_lake
 
-from srdp.io.ducklake import setup_ducklake
 from srdp.io.lake import table_ref
 
 LINEAGE_KEY = "dagster/column_lineage"
@@ -49,7 +49,7 @@ def test_lineage_sources_exist_upstream(chain_run, ducklake_settings):
 
     with_lineage = {key: md for key, md in metadata.items() if LINEAGE_KEY in md}
     assert with_lineage
-    with setup_ducklake(ducklake_settings) as conn:
+    with connect_lake(ducklake_settings) as conn:
         for key, md in with_lineage.items():
             (upstream,) = parents[key]
             described = conn.execute(f"DESCRIBE {table_ref(list(upstream.path))}").fetchall()

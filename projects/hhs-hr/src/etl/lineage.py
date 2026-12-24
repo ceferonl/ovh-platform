@@ -12,6 +12,7 @@ import dagster as dg
 import polars as pl
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from srdp.io.lake import LakeSettings, lineage_namespace
 from srdp.lineage import column_lineage_metadata
 from srdp.lineage.openlineage_bridge import emit_openlineage_events
 
@@ -64,6 +65,7 @@ def make_lineage_sensor(settings: LineageSettings) -> dg.SensorDefinition:
             instance=context.instance,
             repository_def=context.repository_def,
             marquez_url=settings.url,
+            namespace=lineage_namespace(LakeSettings().format),
         )
 
     return hhs_hr_openlineage_sensor

@@ -1,3 +1,5 @@
+from unittest.mock import MagicMock
+
 import pytest
 
 from srdp.io.ducklake import DuckLakeCatalog, DuckLakeSettings, catalog_data_path, storage_backend_from_env
@@ -101,33 +103,10 @@ def test_credentials_hide_the_catalog_password(monkeypatch, tmp_path):
 
 def test_filesystem_target_is_not_built_yet():
     """A catalog with a filesystem target fails with NotImplementedError that names #382."""
-
-    class _FilesystemCatalog(LakeCatalog):
-        format = "iceberg"
-        lineage_namespace = "iceberg"
-
-        def attach(self, conn, *, writer):
-            raise NotImplementedError
-
-        def table_versions(self, conn, schema, table, limit):
-            raise NotImplementedError
-
-        def ensure_schema(self, conn, schema):
-            raise NotImplementedError
-
-        def replace_table(self, conn, ref, source):
-            raise NotImplementedError
-
-        def drop_schemas(self, conn, schemas):
-            raise NotImplementedError
-
-        def initialize(self):
-            raise NotImplementedError
-
-        def dlt_credentials(self):
-            return DltLakeTarget(
-                kind="filesystem", catalog_url="http://catalog", storage=DltLakeStorage(bucket_url="s3://b")
-            )
+    catalog = MagicMock(spec=LakeCatalog)
+    catalog.dlt_credentials.return_value = DltLakeTarget(
+        kind="filesystem", catalog_url="http://catalog", storage=DltLakeStorage(bucket_url="s3://b")
+    )
 
     with pytest.raises(NotImplementedError, match="#382"):
-        dlt_destination(_FilesystemCatalog())
+        dlt_destination(catalog)

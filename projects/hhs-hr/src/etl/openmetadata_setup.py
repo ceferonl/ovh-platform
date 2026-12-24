@@ -23,7 +23,7 @@ from etl.openmetadata import (
 )
 from seed.settings import SourceSettings
 from seed.source import TABLES
-from srdp.io.lake import TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog
+from srdp.io.lake import TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog, lineage_namespace
 
 logger = logging.getLogger(__name__)
 
@@ -38,15 +38,6 @@ SERVICE_TYPE = "CustomDatabase"
 DLT_TABLE_PREFIX = "_dlt_"
 UNKNOWN_TYPE = "UNKNOWN"
 UNAUTHORIZED = 401
-OPEN_LINEAGE_SETTINGS: JsonValue = {
-    "config_type": "openLineageSettings",
-    "config_value": {
-        "enabled": True,
-        "autoCreateEntities": True,
-        "namespaceToServiceMapping": {"ducklake": DUCKLAKE_SERVICE},
-        "defaultPipelineService": "openlineage",
-    },
-}
 COLUMNS_QUERY = (
     "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns"
     " WHERE {where} ORDER BY table_schema, table_name, ordinal_position"
@@ -183,6 +174,26 @@ def source_edges() -> list[tuple[str, str]]:
     ]
 
 
+def open_lineage_settings(namespace: str) -> JsonValue:
+    """Build the OpenLineage setting of OpenMetadata.
+
+    Args:
+        namespace: The lineage namespace of the lake tables.
+
+    Returns:
+        The setting that maps `namespace` to the lake database service.
+    """
+    return {
+        "config_type": "openLineageSettings",
+        "config_value": {
+            "enabled": True,
+            "autoCreateEntities": True,
+            "namespaceToServiceMapping": {namespace: DUCKLAKE_SERVICE},
+            "defaultPipelineService": "openlineage",
+        },
+    }
+
+
 def ensure_admin_password(base_url: str, password: str) -> str:
     """Log in as admin and replace the default password when ``password`` is not set yet.
 
@@ -264,11 +275,11 @@ def _add_lineage(client: OpenMetadataClient, edges: Iterable[tuple[str, str]]) -
         client.call("PUT", "/api/v1/lineage", body)
 
 
-def _run() -> list[str]:
+def _run(namespace: str) -> list[str]:
     base_url, password = credentials(OpenMetadataSettings())
     client = OpenMetadataClient(base_url, ensure_admin_password(base_url, password))
     _register_services(client)
-    client.call("PUT", "/api/v1/system/settings", OPEN_LINEAGE_SETTINGS)
+    client.call("PUT", "/api/v1/system/settings", open_lineage_settings(namespace))
     ducklake = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_columns())
     _register_tables(client, DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake)
     source = table_requests(SOURCE_SERVICE, SOURCE_DATABASE, _source_columns())
@@ -284,7 +295,7 @@ def _run() -> list[str]:
 def main() -> None:
     """Register the tables and lineage, write ``MISSING: table <fqn>`` per absent table and exit 1 on a failure."""
     try:
-        missing = _run()
+        missing = _run(lineage_namespace(LakeSettings().format))
     except (OSError, OpenMetadataError) as err:
         logger.exception("OpenMetadata setup failed")
         raise SystemExit(1) from err

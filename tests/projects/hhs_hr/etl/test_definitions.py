@@ -4,9 +4,9 @@ from contextlib import closing
 import dagster as dg
 import psycopg2
 import pytest
+from tests.lake_connection import connect_lake
 
 from etl.uc3 import API_ASSET_KEY, DELIVERY_ASSET_KEY
-from srdp.io.ducklake import setup_ducklake
 
 BRONZE_KEYS = {
     dg.AssetKey(["bronze", "hr_organisation_unit"]),
@@ -60,7 +60,7 @@ def test_materialize_loads_bronze_rows(source_dsn, ducklake_settings, monkeypatc
     with closing(psycopg2.connect(source_dsn)) as conn, conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM contract")
         expected = cur.fetchone()[0]
-    with setup_ducklake(ducklake_settings) as conn:
+    with connect_lake(ducklake_settings) as conn:
         loaded = conn.execute("SELECT count(*) FROM ducklake.bronze.hr_contract").fetchone()[0]
     events = result.get_asset_materialization_events()
     assert {e.asset_key for e in events} == (

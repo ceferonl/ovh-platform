@@ -48,7 +48,7 @@ def _graph(*, external: bool = False) -> AssetGraph:
     return dg.Definitions(assets=assets, resources={ODS_IO_MANAGER_KEY: OdsIOManager()}).resolve_asset_graph()
 
 
-EXPECTED = expected_names(_graph().asset_nodes)
+EXPECTED = expected_names(_graph().asset_nodes, "ducklake")
 
 
 def test_all_present_gives_no_lines():
@@ -88,7 +88,7 @@ def test_ods_asset_has_job_and_dataset():
 
 def test_external_assets_are_not_expected():
     """An external AssetSpec gives no job and no dataset."""
-    jobs, datasets = expected_names(_graph(external=True).asset_nodes)
+    jobs, datasets = expected_names(_graph(external=True).asset_nodes, "ducklake")
     assert (jobs, datasets) == EXPECTED
     assert "hhs_api/oeapi_persons" not in jobs
     assert not any("oeapi_persons" in name for _, name in datasets)

@@ -4,11 +4,12 @@ from pathlib import Path
 
 import psycopg2
 import pytest
+from tests.lake_connection import connect_lake
 
 from etl.ingest import bronze_column_schema, ingest, make_pipeline, make_resource, select_newer
 from seed import source
 from seed.generate import MUTATION_CONTRACT_ID
-from srdp.io.ducklake import ducklake_catalog_from_env, setup_ducklake
+from srdp.io.ducklake import ducklake_catalog_from_env
 from srdp.io.lake_dlt import dlt_destination
 
 
@@ -32,7 +33,7 @@ def test_dlt_uses_the_baked_extensions(ducklake_settings, monkeypatch, tmp_path)
 
 
 def _bronze_count(settings, table):
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(f"SELECT count(*) FROM ducklake.bronze.{table}").fetchone()[0]
 
 
@@ -43,7 +44,7 @@ def _source_count(dsn, table):
 
 
 def _bronze_fte(settings):
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         rows = conn.execute(
             "SELECT fte FROM ducklake.bronze.hr_contract WHERE contract_id = ? ORDER BY mutatiedatum",
             [MUTATION_CONTRACT_ID],

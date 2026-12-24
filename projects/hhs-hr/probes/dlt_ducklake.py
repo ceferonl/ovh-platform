@@ -52,16 +52,18 @@ def main() -> int:
     catalog.initialize()
     suffix = uuid.uuid4().hex[:8]
     table = f"hr_employee_probe_{suffix}"
+    target = dlt_destination(catalog)
     pipeline = dlt.pipeline(
         pipeline_name=f"probe_hhs_hr_{suffix}",
-        destination=dlt_destination(catalog).destination,
+        destination=target.destination,
         dataset_name="bronze",
     )
     resource = make_resource(table)
-    pipeline.run(resource(ROWS))
+    # dlt annotates table_format without None, although None is its default.
+    pipeline.run(resource(ROWS), table_format=target.table_format)  # ty: ignore[invalid-argument-type]
     first = bronze_count(table)
     changed = [*ROWS, {"employee_id": 2, "name": "B", "mutatiedatum": T0 + timedelta(hours=1)}]
-    pipeline.run(resource(changed))
+    pipeline.run(resource(changed), table_format=target.table_format)  # ty: ignore[invalid-argument-type]
     second = bronze_count(table)
     sys.stdout.write(f"table={table} after load 1: {first} rows, after load 2: {second} rows\n")
     if (first, second - first) != (len(ROWS), 1):

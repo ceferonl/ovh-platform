@@ -4,15 +4,15 @@ from typing import cast
 import duckdb
 import pytest
 from pydantic import ValidationError
+from tests.lake_connection import connect_lake
 
 from srdp.io.ducklake import (
+    CatalogPath,
     DuckLakeCatalog,
     DuckLakeSettings,
     _attach_with_retry,
     _configure_extension_directory,
     catalog_data_path,
-    create_connection,
-    initialize_catalog,
     storage_backend_from_env,
 )
 from srdp.io.extensions import load_extension
@@ -31,6 +31,10 @@ S3 = {
 
 def _settings(**overrides) -> DuckLakeSettings:
     return DuckLakeSettings(_env_file=None, pg_password="pw", **overrides)  # noqa: S106  # throwaway test value
+
+
+def _initialize(settings: DuckLakeSettings) -> None:
+    DuckLakeCatalog(settings, CatalogPath(catalog_data_path(settings))).initialize()
 
 
 # Backend selection
@@ -217,7 +221,7 @@ def test_initialize_catalog_attaches_once(monkeypatch: pytest.MonkeyPatch) -> No
     conn = _RecordingConnection(autoinstall=False)
     monkeypatch.setattr(duckdb, "connect", lambda: conn)
 
-    initialize_catalog(_settings(pg_user="ducklake_writer", pg_db="ducklake", data_path="/data/ducklake"))
+    _initialize(_settings(pg_user="ducklake_writer", pg_db="ducklake", data_path="/data/ducklake"))
 
     attach = [s for s in conn.statements if s.startswith("ATTACH")]
     assert len(attach) == 1
@@ -231,7 +235,7 @@ def test_pool_limit_is_set_before_attach(monkeypatch: pytest.MonkeyPatch) -> Non
     conn = _RecordingConnection(autoinstall=False)
     monkeypatch.setattr(duckdb, "connect", lambda: conn)
 
-    create_connection(_settings())
+    connect_lake(_settings())
 
     attach = next(i for i, s in enumerate(conn.statements) if s.startswith("ATTACH"))
     assert conn.statements.index("SET pg_pool_max_connections = 64") < attach
@@ -249,7 +253,7 @@ def test_an_s3_catalog_loads_httpfs(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         monkeypatch.setenv(f"DUCKLAKE_S3_{name.upper()}", value)
 
-    initialize_catalog(_settings(storage_backend="s3"))
+    _initialize(_settings(storage_backend="s3"))
 
     assert conn.statements.index("LOAD httpfs") < next(
         i for i, s in enumerate(conn.statements) if s.startswith("ATTACH")
@@ -296,7 +300,7 @@ def _schema_error(conflict: str) -> duckdb.Error:
 def test_schema_race_loser_continues(tmp_path: Path) -> None:
     """A step that loses the race to create a schema goes on, because the schema exists."""
     conn = _SchemaConnection(_schema_error("has created a schema with this name already"))
-    DuckLakeCatalog(_settings(), LocalStorageBackend("unused")).ensure_schema(
+    DuckLakeCatalog(_settings(), LocalStorageBackend(str(tmp_path))).ensure_schema(
         cast("duckdb.DuckDBPyConnection", conn), "silver"
     )
 
@@ -305,6 +309,6 @@ def test_other_schema_conflict_is_raised(tmp_path: Path) -> None:
     """Any other transaction conflict on the schema still fails the step."""
     conn = _SchemaConnection(_schema_error("has dropped it"))
     with pytest.raises(duckdb.TransactionException, match="has dropped it"):
-        DuckLakeCatalog(_settings(), LocalStorageBackend("unused")).ensure_schema(
+        DuckLakeCatalog(_settings(), LocalStorageBackend(str(tmp_path))).ensure_schema(
             cast("duckdb.DuckDBPyConnection", conn), "silver"
         )

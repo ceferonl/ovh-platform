@@ -22,6 +22,7 @@ from etl.openmetadata import (
     check_batch_summary,
     ducklake_datasets_only,
     login,
+    make_openmetadata_sensor,
     push_run_events,
 )
 from srdp.lineage.openlineage_bridge import build_run_events
@@ -91,7 +92,7 @@ def test_unresolved_jobs_alone_pass():
 
 def test_batch_body_wraps_events(materialized_run):
     """The batch body is {"events": [...]} with one event per materialization, eventTime ending in Z."""
-    body = batch_body(build_run_events(*materialized_run))
+    body = batch_body(build_run_events(*materialized_run, namespace="ducklake"))
     assert isinstance(body, dict)
     assert set(body) == {"events"}
     assert isinstance(body["events"], list)
@@ -203,8 +204,31 @@ def test_openmetadata_drops_ods_dataset():
         outputs=[OutputDataset(namespace="postgres://postgres:5432", name="ods.public.hr_employee")],
     )
 
-    (kept,) = ducklake_datasets_only([event])
+    (kept,) = ducklake_datasets_only([event], "ducklake")
 
     assert [o.namespace for o in kept.outputs] == []
     assert {i.namespace for i in kept.inputs} == {"ducklake"}
     assert len(event.outputs) == 1
+
+
+@pytest.mark.filterwarnings("ignore:Parameter `repository_def`")
+def test_openmetadata_keeps_iceberg_datasets(monkeypatch, materialized_run):
+    """With LAKE_FORMAT=iceberg the sensor pushes the inputs and outputs in namespace iceberg."""
+    pushed: list[RunEvent] = []
+    monkeypatch.setenv("LAKE_FORMAT", "iceberg")
+    monkeypatch.setattr("etl.openmetadata.push_run_events", lambda _settings, events, _log: pushed.extend(events))
+    run, instance, repository_def = materialized_run
+    record = instance.get_records_for_run(run.run_id, of_type=dg.DagsterEventType.RUN_SUCCESS).records[0]
+    context = dg.build_run_status_sensor_context(
+        sensor_name=OPENMETADATA_SENSOR_NAME,
+        dagster_instance=instance,
+        dagster_run=run,
+        dagster_event=record.event_log_entry.dagster_event,
+        repository_def=repository_def,
+    )
+    settings = OpenMetadataSettings(enabled=True, url=URL, admin_password="x")  # noqa: S106  # throwaway test value
+
+    make_openmetadata_sensor(settings)(context)
+
+    (event,) = pushed
+    assert [o.namespace for o in event.outputs or []] == ["iceberg"]

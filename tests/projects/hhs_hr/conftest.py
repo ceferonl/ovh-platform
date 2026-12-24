@@ -11,7 +11,8 @@ from etl.gold import build_contracts, build_employees, build_organisations
 from etl.silver import clean_employments, clean_organisations, clean_persons
 from seed import source
 from seed.generate import REFERENCE_DATE, SourceTables, generate
-from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
+from srdp.io.ducklake import DuckLakeSettings
+from srdp.io.lake import LakeSettings, get_lake_catalog
 
 
 def _as_bronze(frame: pl.DataFrame) -> pl.DataFrame:
@@ -97,7 +98,7 @@ def ducklake_settings(monkeypatch, postgres, tmp_path):
     monkeypatch.setenv("ODS_PG_USER", "postgres")
     monkeypatch.setenv("ODS_PG_PASSWORD", "pw")
     settings = DuckLakeSettings()
-    initialize_catalog(settings)
+    get_lake_catalog(LakeSettings()).initialize()
     return settings
 
 

@@ -46,7 +46,7 @@ def record_of(spec: dg.AssetSpec, metadata: dict[str, int]) -> EventLogRecord:
 def test_column_lineage_names_table_refs():
     """A column-lineage input field names the upstream DuckLake table, like the input dataset."""
     metadata = column_lineage_metadata({"surname": pl.col("achternaam")}, ["bronze", "hr_employee"])
-    facets = _dataset_facets(metadata)
+    facets = _dataset_facets(metadata, namespace="ducklake")
     field = facets["columnLineage"].fields["surname"].inputFields[0]
     assert field.namespace == "ducklake"
     assert field.name == "ducklake.bronze.hr_employee"
@@ -55,7 +55,7 @@ def test_column_lineage_names_table_refs():
 
 def test_event_time_ends_with_z(materialized_run):
     """EventTime is UTC with the suffix Z, which OpenMetadata accepts."""
-    (event,) = build_run_events(*materialized_run)
+    (event,) = build_run_events(*materialized_run, namespace="ducklake")
     assert event.eventTime.endswith("Z")
     assert "+00:00" not in event.eventTime
     assert datetime.fromisoformat(event.eventTime).tzinfo is not None
@@ -66,14 +66,16 @@ def test_emit_sends_the_built_events(materialized_run, monkeypatch):
     """emit_openlineage_events sends the events of build_run_events."""
     sent = []
     monkeypatch.setattr(openlineage_bridge.OpenLineageClient, "emit", lambda _self, event: sent.append(event))
-    openlineage_bridge.emit_openlineage_events(*materialized_run, marquez_url="http://marquez.invalid:5000")
-    assert sent == build_run_events(*materialized_run)
+    openlineage_bridge.emit_openlineage_events(
+        *materialized_run, marquez_url="http://marquez.invalid:5000", namespace="ducklake"
+    )
+    assert sent == build_run_events(*materialized_run, namespace="ducklake")
 
 
 def test_identity_defaults_to_ducklake_table():
     """A node without openlineage metadata maps to ducklake and its table ref."""
     node = _node(dg.AssetSpec(["gold", "hr_employee"]))
-    assert dataset_identity(node) == ("ducklake", "ducklake.gold.hr_employee")
+    assert dataset_identity(node, namespace="ducklake") == ("ducklake", "ducklake.gold.hr_employee")
 
 
 def test_identity_reads_openlineage_metadata():
@@ -82,47 +84,47 @@ def test_identity_reads_openlineage_metadata():
         ["hhs_api", "oeapi_persons"],
         metadata={"openlineage/namespace": "https://api.srdp.localhost", "openlineage/name": "/persons"},
     )
-    assert dataset_identity(_node(spec)) == ("https://api.srdp.localhost", "/persons")
+    assert dataset_identity(_node(spec), namespace="ducklake") == ("https://api.srdp.localhost", "/persons")
 
 
 def test_identity_needs_both_keys():
     """A node with only one of the two keys falls back to the DuckLake default."""
     spec = dg.AssetSpec(["gold", "hr_employee"], metadata={"openlineage/namespace": "x"})
-    assert dataset_identity(_node(spec)) == ("ducklake", "ducklake.gold.hr_employee")
+    assert dataset_identity(_node(spec), namespace="ducklake") == ("ducklake", "ducklake.gold.hr_employee")
 
 
 def test_namespace_gives_output_without_row_count():
     """An asset with openlineage metadata gets an output dataset without dagster/row_count."""
     graph = _graph([ODS_SPEC])
-    (event,) = materialization_events(record_of(ODS_SPEC, {}), graph, "run-1")
+    (event,) = materialization_events(record_of(ODS_SPEC, {}), graph, "run-1", namespace="ducklake")
     assert [(o.namespace, o.name) for o in event.outputs or []] == [(ODS_NAMESPACE, ODS_NAME)]
 
 
 def test_no_output_without_signal():
     """An asset without row_count, schema or namespace gets no output dataset."""
     spec = dg.AssetSpec(["gold", "hr_employee"])
-    (event,) = materialization_events(record_of(spec, {}), _graph([spec]), "run-1")
+    (event,) = materialization_events(record_of(spec, {}), _graph([spec]), "run-1", namespace="ducklake")
     assert event.outputs is None
 
 
 def test_no_output_with_only_namespace_key():
     """An asset with only the namespace key and no other signal gets no output dataset."""
     spec = dg.AssetSpec(["gold", "hr_employee"], metadata={"openlineage/namespace": "x"})
-    (event,) = materialization_events(record_of(spec, {}), _graph([spec]), "run-1")
+    (event,) = materialization_events(record_of(spec, {}), _graph([spec]), "run-1", namespace="ducklake")
     assert event.outputs is None
 
 
 def test_inputs_use_parent_identity():
     """The child of the ODS asset gets the ODS identity as input."""
     graph = _graph([ODS_SPEC, API_SPEC])
-    (event,) = materialization_events(record_of(API_SPEC, {}), graph, "run-1")
+    (event,) = materialization_events(record_of(API_SPEC, {}), graph, "run-1", namespace="ducklake")
     assert [(i.namespace, i.name) for i in event.inputs or []] == [(ODS_NAMESPACE, ODS_NAME)]
 
 
 def test_run_id_uses_run_key():
     """The run id is uuid5 of the run key and the asset key."""
     spec = dg.AssetSpec(GOLD_KEY)
-    (event,) = materialization_events(record_of(spec, {}), _graph([spec]), "run-1")
+    (event,) = materialization_events(record_of(spec, {}), _graph([spec]), "run-1", namespace="ducklake")
     assert event.run.runId == lineage_run_id("run-1", GOLD_KEY)
     assert lineage_run_id("run-1", GOLD_KEY) == str(uuid.uuid5(uuid.NAMESPACE_URL, "run-1:gold/hr_employee"))
 
@@ -131,7 +133,7 @@ def test_ducklake_asset_event_unchanged():
     """A DuckLake asset with row_count keeps namespace ducklake and its table ref."""
     spec = dg.AssetSpec(GOLD_KEY)
     record = record_of(spec, {"dagster/row_count": 3})
-    (event,) = materialization_events(record, _graph([spec]), "run-1")
+    (event,) = materialization_events(record, _graph([spec]), "run-1", namespace="ducklake")
     assert event.outputs is not None
     (output,) = event.outputs
     assert (output.namespace, output.name) == ("ducklake", "ducklake.gold.hr_employee")
@@ -139,3 +141,11 @@ def test_ducklake_asset_event_unchanged():
     statistics = output.outputFacets["outputStatistics"]
     assert isinstance(statistics, output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet)
     assert statistics.rowCount == 3
+
+
+def test_bridge_uses_given_namespace(materialized_run):
+    """The namespace argument names the datasets of dataset_identity and build_run_events."""
+    node = _node(dg.AssetSpec(GOLD_KEY))
+    assert dataset_identity(node, namespace="iceberg") == ("iceberg", "ducklake.gold.hr_employee")
+    (event,) = build_run_events(*materialized_run, namespace="iceberg")
+    assert [o.namespace for o in event.outputs or []] == ["iceberg"]

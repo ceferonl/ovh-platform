@@ -12,10 +12,10 @@ from etl.orchestration_check import GraphQLResponse, OrchestrationCheckError
 from etl.uc3 import Uc3LineageSettings
 from etl.uc3_check import (
     DELIVERIES_QUERY,
-    GOLD_NODE,
     LineageGraph,
     count_deliveries,
     delivery_node_id,
+    gold_node,
     main,
     upstream_path,
 )
@@ -28,6 +28,7 @@ DELIVERY_JOB = "job:srdp:hhs_uc3/hr_csv_delivery"
 API_JOB = "job:srdp:hhs_api/oeapi_persons"
 ODS_JOB = "job:srdp:gold_ods"
 SETTINGS = Uc3LineageSettings(sftp_lineage_namespace=NAMESPACE, oeapi_lineage_namespace="https://api.example.test")
+GOLD_NODE = gold_node("ducklake")
 EDGES = [
     (DELIVERY_JOB, SFTP),
     (API, DELIVERY_JOB),

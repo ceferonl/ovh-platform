@@ -153,3 +153,36 @@ def test_openmetadata_where_skips_lake(monkeypatch):
     columns = openmetadata_setup.ducklake_columns()
 
     assert [(column.schema_name, column.table_name) for column in columns] == [("gold", "t")]
+
+
+def test_openmetadata_maps_lake_namespace(monkeypatch):
+    """With LAKE_FORMAT=iceberg the lineage setting maps namespace iceberg to srdp_ducklake."""
+    sent: dict[str, object] = {}
+
+    class _Client:
+        def __init__(self, *_args: object) -> None:
+            pass
+
+        def call(self, _method: str, path: str, body: object = None) -> dict[str, str]:
+            sent[path] = body
+            return {"id": "1"}
+
+    monkeypatch.setenv("LAKE_FORMAT", "iceberg")
+    monkeypatch.setattr(openmetadata_setup, "credentials", lambda _settings: ("http://om.invalid", NEW))
+    monkeypatch.setattr(openmetadata_setup, "ensure_admin_password", lambda _url, _password: "token")
+    monkeypatch.setattr(openmetadata_setup, "OpenMetadataClient", _Client)
+    monkeypatch.setattr(openmetadata_setup, "ducklake_columns", list)
+    monkeypatch.setattr(openmetadata_setup, "_source_columns", list)
+    monkeypatch.setattr(openmetadata_setup, "source_edges", list)
+
+    openmetadata_setup.main()
+
+    assert sent["/api/v1/system/settings"] == {
+        "config_type": "openLineageSettings",
+        "config_value": {
+            "enabled": True,
+            "autoCreateEntities": True,
+            "namespaceToServiceMapping": {"iceberg": "srdp_ducklake"},
+            "defaultPipelineService": "openlineage",
+        },
+    }

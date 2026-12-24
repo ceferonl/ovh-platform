@@ -21,7 +21,7 @@ REFUSED_PREFIX = "REFUSED "
 
 # Like READ_SCRIPT, the script moves file descriptor 1 to stderr before any import.
 # The catalog probe uses CREATE SCHEMA: it writes metadata only, so the reader role of Postgres must refuse it.
-# The storage probe uses the extension directory of the image, as `create_connection` does, so it downloads nothing.
+# The storage probe uses the extension directory of the image, as `DuckLakeCatalog` does, so it downloads nothing.
 WRITE_PROBE_SCRIPT = f"""
 import json, os, pathlib
 out = os.fdopen(os.dup(1), "wb")

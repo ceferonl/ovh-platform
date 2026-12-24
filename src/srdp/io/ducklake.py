@@ -1,4 +1,4 @@
-"""DuckLake catalog settings, connection management, and Dagster IO manager."""
+"""DuckLake catalog settings, connection management and the ``DuckLakeCatalog`` lake variant."""
 
 import logging
 import time
@@ -8,12 +8,10 @@ from typing import Literal
 from urllib.parse import quote
 
 import duckdb
-from dagster import InitResourceContext, io_manager
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
-from srdp.io.io_manager import LakeIOManager
 from srdp.io.lake import (
     LAKE_ALIAS,
     DltLakeStorage,
@@ -144,10 +142,11 @@ def _apply_tuning_options(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSet
         logger.info("DuckLake option %s = %s", option, value)
 
 
-class _CatalogPath(StorageBackend):
-    """The data path of a catalog, without opening the storage. It serves ``initialize_catalog`` only."""
+class CatalogPath(StorageBackend):
+    """The data path of a catalog as a storage backend that needs no storage key."""
 
     def __init__(self, base_path: str) -> None:
+        """Store the data path."""
         self._base_path = base_path
 
     def get_base_path(self) -> str:
@@ -361,6 +360,7 @@ class DuckLakeCatalog(LakeCatalog):
 
         A read-only role cannot create these tables, so setup runs this once as the writer role.
         The catalog keeps the data path it is created with, so the settings must name the writer's storage.
+        The data path comes from the settings. The storage backend of this object is not used.
 
         Raises:
             duckdb.Error: If the attach fails, for example when the role cannot create tables.
@@ -370,7 +370,7 @@ class DuckLakeCatalog(LakeCatalog):
         try:
             _configure_extension_directory(conn, settings)
             load_extension(conn, "ducklake")
-            backend = _CatalogPath(catalog_data_path(settings))
+            backend = CatalogPath(catalog_data_path(settings))
             backend.configure_duckdb(conn)
             _attach_with_retry(conn, _attach_sql(settings, backend), secret=settings.pg_password)
         finally:
@@ -385,7 +385,7 @@ def _dlt_storage(storage: StorageBackend) -> DltLakeStorage:
     s3 = storage.settings
     scheme = "https" if s3.use_ssl else "http"
     return DltLakeStorage(
-        bucket_url=f"s3://{s3.bucket}/{s3.prefix}".rstrip("/"),
+        bucket_url=storage.get_base_path().rstrip("/"),
         s3=DltS3Access(
             key_id=s3.key_id,
             secret=s3.secret,
@@ -403,83 +403,3 @@ def ducklake_catalog_from_env() -> DuckLakeCatalog:
     """
     settings = DuckLakeSettings()
     return DuckLakeCatalog(settings, storage_backend_from_env(settings))
-
-
-# ---------------------------------------------------------------------------
-# Wrappers for callers that have not moved to the interface yet
-# ---------------------------------------------------------------------------
-
-
-def create_connection(
-    settings: DuckLakeSettings,
-    backend: StorageBackend | None = None,
-) -> duckdb.DuckDBPyConnection:
-    """Create a DuckDB connection with the DuckLake catalog attached, without tuning options.
-
-    Args:
-        settings: DuckLake settings with PostgreSQL connection details.
-        backend: Storage backend to use. Resolved from ``settings`` if not provided.
-
-    Returns:
-        A ready-to-use DuckDB connection with the ``ducklake`` catalog attached.
-
-    Raises:
-        duckdb.Error: If the catalog cannot be attached after all retries.
-    """
-    if backend is None:
-        backend = storage_backend_from_env(settings)
-    return DuckLakeCatalog(settings, backend).connect(writer=False)
-
-
-def setup_ducklake(settings: DuckLakeSettings | None = None) -> duckdb.DuckDBPyConnection:
-    """Open a read-capable DuckDB connection with the DuckLake catalog attached.
-
-    Args:
-        settings: Loaded from environment variables if not provided.
-
-    Returns:
-        A ready-to-use DuckDB connection with the ``ducklake`` catalog attached.
-    """
-    if settings is None:
-        settings = DuckLakeSettings()
-    return create_connection(settings, storage_backend_from_env(settings))
-
-
-def attach_catalog(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
-    """Attach the DuckLake catalog to ``conn`` and apply the tuning options, for a writer.
-
-    Args:
-        conn: An open DuckDB connection.
-        settings: DuckLake settings with the catalog and storage details.
-
-    Raises:
-        duckdb.Error: If the catalog cannot be attached after all retries.
-    """
-    DuckLakeCatalog(settings, storage_backend_from_env(settings)).attach(conn, writer=True)
-
-
-def initialize_catalog(settings: DuckLakeSettings) -> None:
-    """Create the catalog's metadata tables in PostgreSQL, if they do not exist yet.
-
-    Args:
-        settings: DuckLake settings whose ``pg_*`` fields name the writer role.
-
-    Raises:
-        duckdb.Error: If the attach fails, for example when the role cannot create tables.
-    """
-    DuckLakeCatalog(settings, _CatalogPath(catalog_data_path(settings))).initialize()
-
-
-class DuckLakeIOManager(LakeIOManager):
-    """``LakeIOManager`` on a DuckLake catalog that is read from the environment."""
-
-    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
-        """Wrap an already-connected DuckDB connection with the ``ducklake`` catalog attached."""
-        super().__init__(ducklake_catalog_from_env(), conn)
-
-
-@io_manager
-def ducklake_io_manager(_init_context: InitResourceContext) -> LakeIOManager:
-    """Dagster IO manager factory for DuckLake, configured from ``DUCKLAKE_*`` environment variables."""
-    catalog = ducklake_catalog_from_env()
-    return LakeIOManager(catalog, catalog.connect(writer=True))
