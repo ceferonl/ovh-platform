@@ -282,7 +282,7 @@ Vergelijking op de vragen van deze spike:
 | Standaardrechten van een nieuwe gebruiker | mag beschrijvingen wijzigen tot de standaardrol weg is | wijziging van de beschrijving geweigerd, HTTP 403 |
 | Contracten | import tot ODCS v3.1.0, onze v3.2.0 faalt | geen import voor ODCS |
 | Asset checks | komen niet aan | komen niet aan |
-| Koppeling met Dagster | eigen ingestion en sensor van `hhs-hr`, met het token van de bot; dat token mag de OpenLineage-instellingen niet zetten, en `ensure_admin_password` vraagt de basic-login | plugin 1.9.0.7, een versie achter op de server, met een eigen converter en een root-token van één dag |
+| Koppeling met Dagster | eigen ingestion en sensor van `hhs-hr`, met het token van de bot; dat token mag de OpenLineage-instellingen niet zetten, en `ensure_admin_password` gebruikt de basic-login | plugin 1.9.0.7, een versie achter op de server, met een eigen converter en een root-token van één dag |
 | Beschrijving blijft na een nieuwe ingestion | werkt, terwijl de ingestion een eigen beschrijving stuurde | werkt, maar de ingestion schreef geen overlappend veld |
 | Export | REST (JSON) en glossary als CSV | GraphQL (JSON) |
 | Geheugen van de catalogus | ongeveer 3,6 GiB, twee diensten | ongeveer 5,3 GiB, vijf diensten |
@@ -332,7 +332,7 @@ De Dagster-plugin van DataHub loopt een versie achter op de server en slaat de a
 Voor OpenMetadata bestaan de ingestion en de sensor van `hhs-hr` al.
 De spike hergebruikte de registratie van de tabellen en de sensor met het token van de bot.
 Twee stappen van de setup hebben onder SSO nog een oplossing nodig.
-Het token van de bot mag de OpenLineage-instellingen niet zetten, en `ensure_admin_password` werkt alleen via de basic-login.
+Het token van de bot mag de OpenLineage-instellingen niet zetten, en `ensure_admin_password` werkt tot nu toe alleen via de basic-login.
 Licentie en leverancier geven geen verschil, want beide zijn Apache-2.0 van een Amerikaans bedrijf.
 
 DataHub is op twee punten beter.
