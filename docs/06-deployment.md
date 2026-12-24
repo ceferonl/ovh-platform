@@ -921,7 +921,7 @@ The live proof is open in #236.
 
 ### Dev: temporary route through the demo project
 
-Dev has a quota of one load balancer, and the public Traefik uses it ([#264](https://github.com/ceferonl/srdp-hhs-demo/issues/264)).
+Dev has a quota of one load balancer, and the public Traefik uses it ([#264](https://github.com/ceferonl/polder/issues/264)).
 Dev therefore has no private load balancer of its own yet.
 Until #278, the operator route of dev runs through a load balancer in `srdp-hhs-demo`.
 The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state key `ops-lb/dev.tfstate`.
@@ -978,7 +978,7 @@ Do these steps in this order.
 8. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
 9. Run `just padd-netcheck dev`.
 10. Do the steps under "To add the layer to a leaf" for the dev leaf.
-    The chart release must have the class filters of [#297](https://github.com/ceferonl/srdp-hhs-demo/issues/297).
+    The chart release must have the class filters of [#297](https://github.com/ceferonl/polder/issues/297).
     Merge the chart pin first.
     Check that the public Traefik and the API run the new version.
     Merge `ops` last, in a separate change.
