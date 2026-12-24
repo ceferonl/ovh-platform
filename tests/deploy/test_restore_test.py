@@ -401,3 +401,16 @@ def test_data_path_needs_one_old_row(rows: list[str]) -> None:
     """Zero rows, another path or two rows are refused."""
     with pytest.raises(rt_dump.DumpError):
         rt_dump.require_data_path(rows, "s3://old/prod/")
+
+
+def test_empty_layer_fails(t1: "rt_stand.Stand") -> None:
+    """A layer whose only table has 0 rows raises and names the prefix."""
+    with pytest.raises(rt_stand.StandError, match=re.escape("lake.gold.")):
+        rt_stand.require_layers(with_table(t1, CONTRACT, rows=0))
+
+
+@pytest.mark.parametrize(("rows", "checksum"), [(-1, "a"), (3, "")])
+def test_table_stand_refuses_bad_value(rows: int, checksum: str) -> None:
+    """A negative row count or an empty checksum fails validation."""
+    with pytest.raises(ValueError, match="validation error"):
+        rt_stand.TableStand(rows=rows, checksum=checksum)

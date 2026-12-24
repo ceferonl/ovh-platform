@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Compare the table and service states of the recovery test."""
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 REQUIRED_PREFIXES = ("lake.bronze.", "lake.silver.", "lake.gold.", "lake.platinum.", "ods.", "hr.")
 REQUIRED_SERVICES = ("zitadel_users", "dagster_runs", "marquez_jobs")
@@ -12,8 +12,8 @@ class TableStand(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    rows: int
-    checksum: str
+    rows: int = Field(ge=0)
+    checksum: str = Field(min_length=1)
 
 
 class Stand(BaseModel):
@@ -41,15 +41,16 @@ class StandError(RuntimeError):
 
 
 def require_layers(stand: Stand) -> None:
-    """Check that a stand has a table for each layer and an ID for each service.
+    """Check that a stand has a filled table for each layer and an ID for each service.
 
     Args:
         stand: The stand to check.
 
     Raises:
-        StandError: A required prefix has no table or a required service has no ID.
+        StandError: A required prefix has no table with rows, or a required service has no ID.
     """
-    missing = [prefix for prefix in REQUIRED_PREFIXES if not any(name.startswith(prefix) for name in stand.tables)]
+    filled = [name for name, table in stand.tables.items() if table.rows > 0]
+    missing = [prefix for prefix in REQUIRED_PREFIXES if not any(name.startswith(prefix) for name in filled)]
     missing += [service for service in REQUIRED_SERVICES if not stand.services.get(service)]
     if missing:
         msg = f"stand has nothing for: {', '.join(missing)}"
