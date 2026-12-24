@@ -5,11 +5,24 @@ import copy
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_gitops import FAKE_CHART_VALUES, GITOPS, set_path
+from tests.deploy.test_gitops import (
+    DOMAIN_ROOT,
+    FAKE_CHART_VALUES,
+    GITOPS,
+    PADC_ENVS,
+    PADC_VALUES,
+    PRIVATE_CLASS,
+    SECRETS_TOML,
+    built_release,
+    kustomize_build,
+    ovhcloud,
+    set_path,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE = GITOPS / "openmetadata/base"
@@ -23,6 +36,15 @@ SEARCH = (
 )
 OUTSIDE_SECRETS = {"srdp-openmetadata", "srdp-openmetadata-jwt", "postgres-ca"}
 SERVER_CONTAINERS = {"run-db-migrations", "openmetadata", "cron-reindex"}
+
+
+def has_component(env: str) -> bool:
+    """Return whether the apps folder of a leaf names the Component."""
+    leaf = yaml.safe_load((ovhcloud(f"{env}/apps") / "kustomization.yaml").read_text())
+    return any(component.endswith("openmetadata/base") for component in leaf.get("components", []))
+
+
+OPENMETADATA_LEAVES = tuple(env for env in PADC_ENVS if has_component(env))
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
 
@@ -217,3 +239,185 @@ def test_releases_wait_in_order() -> None:
         assert found["spec"]["releaseName"] == found["metadata"]["name"] == name
         assert found["spec"]["timeout"] == "15m"
         assert found["spec"]["install"]["remediation"]["retries"] == 3
+
+
+def built_docs(leaf: str) -> list[dict]:
+    """Return every document of a leaf build."""
+    return [d for d in yaml.safe_load_all(kustomize_build(ovhcloud(leaf))) if d]
+
+
+def releases(leaf: str) -> set[str]:
+    """Return the names of the HelmReleases that a leaf builds."""
+    return {d["metadata"]["name"] for d in built_docs(leaf) if d["kind"] == "HelmRelease"}
+
+
+def component_docs(env: str, kind: str) -> dict[str, dict]:
+    """Return the OpenMetadata objects of a kind that a leaf builds, keyed by name."""
+    found = {d["metadata"]["name"]: d for d in built_docs(f"{env}/apps") if d["kind"] == kind}
+    return {name: doc for name, doc in found.items() if "openmetadata" in name}
+
+
+def env_patch(env: str) -> dict:
+    """Return the post-renderer patch of a leaf for the user code Deployments."""
+    patches = [p for r in built_release(env)["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
+    [patch] = [p for p in patches if "user-deployments" in p["target"]["name"]]
+    return patch
+
+
+def test_only_dev_has_openmetadata() -> None:
+    """Dev builds both releases. Stage, prod and the pad B leaf build none."""
+    assert OPENMETADATA_LEAVES == ("dev",)
+    assert releases("dev/apps") >= {"openmetadata", "openmetadata-search"}
+    for leaf in ("stage/apps", "prod/apps", "demo"):
+        assert not releases(leaf) & {"openmetadata", "openmetadata-search"}
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_setup_adds_only_openmetadata(env: str) -> None:
+    """Helm replaces a list, so the leaf repeats every row of values-padc.yaml."""
+    layer = yaml.safe_load(PADC_VALUES.read_text())["setup"]
+    setup = built_release(env)["spec"]["values"]["setup"]
+    row = {"name": "openmetadata", "role": "openmetadata", "ducklake_catalog": False}
+    assert setup["databases"] == [*layer["databases"], row]
+    assert setup["extraPasswords"] == [
+        *layer["extraPasswords"],
+        {"role": "openmetadata", "secret": "srdp-openmetadata", "key": "db-password"},
+    ]
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+@pytest.mark.parametrize("location", ["hhs-hr", "hr"])
+def test_env_patch_hits_code_location(env: str, location: str) -> None:
+    """The post-renderer matches the Deployment of rc.5 and of the renamed chart, and no other."""
+    patch = env_patch(env)
+    assert re.fullmatch(patch["target"]["name"], f"srdp-dagster-user-deployments-{location}")
+    assert not re.fullmatch(patch["target"]["name"], "srdp-dagster-user-deployments-cbs-example")
+    added = {op["value"]["name"]: op["value"] for op in yaml.safe_load(patch["patch"])}
+    assert {k: v["value"] for k, v in added.items() if "value" in v} == {
+        "OPENMETADATA_ENABLED": "true",
+        "OPENMETADATA_URL": "http://openmetadata:8585",
+        "OPENMETADATA_SENSOR_AUTOSTART": "false",
+    }
+    assert added["OPENMETADATA_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "srdp-openmetadata",
+        "key": "admin-password",
+    }
+    assert {op["path"] for op in yaml.safe_load(patch["patch"])} == {"/spec/template/spec/containers/0/env/-"}
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_externalsecrets_cover_padc_scope(env: str) -> None:
+    """One ExternalSecret reads srdp/<name> for each Secret with scope padc, and only the key pair is decoded."""
+    entries = tomllib.loads(SECRETS_TOML.read_text())["secret"]
+    docs = component_docs(env, "ExternalSecret")
+    assert set(docs) == {s["secret"] for s in entries if s.get("scope") == "padc"}
+    for name, doc in docs.items():
+        extract = {"key": f"srdp/{name}"}
+        if name == "srdp-openmetadata-jwt":
+            extract["decodingStrategy"] = "Base64"
+        assert doc["apiVersion"] == "external-secrets.io/v1"
+        assert doc["metadata"]["namespace"] == "srdp"
+        assert doc["spec"] == {
+            "refreshInterval": "1h",
+            "secretStoreRef": {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"},
+            "target": {"name": name},
+            "dataFrom": [{"extract": extract}],
+        }
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_routes_are_private(env: str) -> None:
+    """Three Ingresses of the private class serve the ops host of the environment, with its wildcard certificate."""
+    host = f"openmetadata.ops.{env}.{DOMAIN_ROOT}"
+    ingresses = component_docs(env, "Ingress")
+    assert set(ingresses) == {
+        "openmetadata-ops-auth-ingress",
+        "openmetadata-ops-api-ingress",
+        "openmetadata-ops-ingress",
+    }
+    for ingress in ingresses.values():
+        assert ingress["spec"]["ingressClassName"] == PRIVATE_CLASS
+        assert ingress["spec"]["tls"] == [{"hosts": [host]}]
+        assert [rule["host"] for rule in ingress["spec"]["rules"]] == [host]
+        annotations = ingress["metadata"]["annotations"]
+        assert annotations["traefik.ingress.kubernetes.io/router.entrypoints"] == "websecure"
+        assert annotations["traefik.ingress.kubernetes.io/router.tls.certresolver"] == "le-dns"
+        wildcard = annotations["traefik.ingress.kubernetes.io/router.tls.domains.0.main"]
+        assert wildcard == f"*.ops.{env}.{DOMAIN_ROOT}"
+    assert "example.invalid" not in kustomize_build(ovhcloud(f"{env}/apps"))
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_route_middlewares(env: str) -> None:
+    """The callback has no login, the API gets no error page and the UI gets both middlewares."""
+    routes = {}
+    for ingress in component_docs(env, "Ingress").values():
+        [rule] = ingress["spec"]["rules"]
+        [path] = rule["http"]["paths"]
+        service = path["backend"]["service"]
+        routes[path["path"]] = (
+            f"{service['name']}:{service['port']['number']}",
+            ingress["metadata"]["annotations"].get("traefik.ingress.kubernetes.io/router.middlewares"),
+            ingress["metadata"].get("labels", {}).get("srdp-oauth2-callback"),
+        )
+    assert routes == {
+        "/oauth2": ("srdp-oauth2-proxy:80", None, "true"),
+        "/api": ("openmetadata:8585", "srdp-oauth-auth@kubernetescrd", None),
+        "/": ("openmetadata:8585", "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd", None),
+    }
+
+
+def pod_labels(docs: list[dict]) -> list[dict[str, str]]:
+    """Return the labels of every pod template in the render."""
+    templates = []
+    for doc in docs:
+        if doc["kind"] == "CronJob":
+            templates.append(doc["spec"]["jobTemplate"]["spec"]["template"])
+        elif "template" in doc.get("spec", {}):
+            templates.append(doc["spec"]["template"])
+    return [template["metadata"]["labels"] for template in templates]
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_policies_select_rendered_pods(env: str) -> None:
+    """Each policy restricts ingress of pods that the charts render, so no policy selects nothing."""
+    rendered = [labels for name in RELEASE_FILES for labels in pod_labels(render_release(name))]
+    policies = component_docs(env, "NetworkPolicy")
+    assert policies
+    for name, policy in policies.items():
+        selector = policy["spec"]["podSelector"]
+        assert set(selector) == {"matchLabels"}, name
+        assert selector["matchLabels"], name
+        assert any(selector["matchLabels"].items() <= labels.items() for labels in rendered), name
+        assert policy["spec"]["policyTypes"] == ["Ingress"], name
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_policy_sources(env: str) -> None:
+    """Only OpenMetadata pods reach the index, and only Traefik and the hr code location reach the server."""
+    policies = component_docs(env, "NetworkPolicy").values()
+    by_app = {p["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"]: p["spec"] for p in policies}
+    assert len(by_app) == len(policies)
+    assert by_app["opensearch"]["ingress"] == [
+        {
+            "from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "openmetadata"}}}],
+            "ports": [{"protocol": "TCP", "port": 9200}],
+        }
+    ]
+    assert by_app["openmetadata"]["ingress"] == [
+        {
+            "from": [
+                {
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "traefik-private"}},
+                    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}},
+                },
+                {
+                    "podSelector": {
+                        "matchLabels": {"component": "user-deployments"},
+                        "matchExpressions": [{"key": "deployment", "operator": "In", "values": ["hr", "hhs-hr"]}],
+                    }
+                },
+            ],
+            "ports": [{"protocol": "TCP", "port": 8585}],
+        }
+    ]

@@ -1,0 +1,15 @@
+# OpenMetadata next to SRDP on Pad C. A leaf turns it on with `components`.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - helmrepository.yaml
+  - externalsecrets.yaml
+  - helmrelease-search.yaml
+  - helmrelease.yaml
+  - networkpolicies.yaml
+  - ingress.yaml
+patches:
+  - path: srdp-release.yaml
+    target:
+      kind: HelmRelease
+      name: srdp

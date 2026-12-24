@@ -592,7 +592,7 @@ def test_dev_leaf_api_reads_only_dagster() -> None:
     """The dev leaf points the API at the read-only Dagster webserver and keeps the Traefik post-renderer."""
     patches = [p for r in built_release("dev")["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
     by_target = {p["target"]["name"]: yaml.safe_load(p["patch"]) for p in patches}
-    assert set(by_target) == {"srdp-traefik", "api"}
+    assert set(by_target) == {"srdp-traefik", "api", "srdp-dagster-user-deployments-(hhs-)?hr"}
     (container,) = by_target["api"]["spec"]["template"]["spec"]["containers"]
     assert container["name"] == "api"
     assert container["env"] == [
