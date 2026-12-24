@@ -117,6 +117,7 @@ def sync_platform_secrets(store: SecretStore, specs: tuple[LocalSecret, ...]) ->
 
     Raises:
         ValueError: When a path holds only one half of an RSA key pair. Nothing is written then.
+        RuntimeError: When openssl is missing or fails. Nothing is written then.
     """
     wanted = _platform_paths(specs)
     existing = {path: store.read(path) for path in wanted}

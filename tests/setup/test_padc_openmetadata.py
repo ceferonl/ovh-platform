@@ -24,8 +24,15 @@ OK = ModuleResult(0, "", "")
 class FakeDagster(Dagster):
     """A workspace that shows its sensors from the given reload on."""
 
-    def __init__(self, events: list[str], sensors: Sequence[SensorRef] = (RUNNING,), shown_after: int = 1) -> None:
-        """Store the event list, the sensors and the number of reloads before they show."""
+    def __init__(
+        self,
+        events: list[str],
+        sensors: Sequence[SensorRef] = (RUNNING,),
+        shown_after: int = 1,
+        errors: Sequence[str] = (),
+    ) -> None:
+        """Store the event list, the sensors, the reloads before they show and the load errors."""
+        self.errors = tuple(errors)
         self.events = events
         self.sensors = tuple(sensors)
         self.shown_after = shown_after
@@ -39,6 +46,10 @@ class FakeDagster(Dagster):
     def openmetadata_sensors(self) -> tuple[SensorRef, ...]:
         """Return the sensors once enough reloads ran."""
         return self.sensors if self.reloads >= self.shown_after else ()
+
+    def load_errors(self) -> tuple[str, ...]:
+        """Return the load errors."""
+        return self.errors
 
     def start(self, sensor: SensorRef) -> None:
         """Record a start."""
@@ -167,6 +178,50 @@ def test_no_sensor_times_out() -> None:
     """A workspace without the sensor ends in a timeout."""
     with pytest.raises(TimeoutError, match="openmetadata_sensor"):
         find_sensor(FakeDagster([], []), waiter(2))
+
+
+def test_timeout_names_the_load_error() -> None:
+    """Without a sensor the timeout holds the load error of a code location."""
+    dagster = FakeDagster([], [], errors=["code location hr: ImportError: no module x"])
+    with pytest.raises(TimeoutError, match="code location hr: ImportError: no module x"):
+        find_sensor(dagster, waiter(2))
+
+
+def test_other_load_error_does_not_stop() -> None:
+    """A broken code location does not matter when the sensor is there."""
+    assert find_sensor(FakeDagster([], errors=["code location broken: boom"]), waiter()) == RUNNING
+
+
+def test_load_errors_keep_the_first_line() -> None:
+    """Each failed location gives its name and the first line of its message."""
+    entries = [
+        {"name": "broken", "locationOrLoadError": {"__typename": "PythonError", "message": "Boom: x\n  trace\n"}},
+        {"name": "loading", "locationOrLoadError": None},
+        {"name": "hr", "locationOrLoadError": {"__typename": "RepositoryLocation", "repositories": []}},
+    ]
+    answer = {"data": {"workspaceOrError": {"__typename": "Workspace", "locationEntries": entries}}}
+    calls: list[tuple[str, ...]] = []
+    assert graphql_kubectl(answer, calls).load_errors() == ("code location broken: Boom: x",)
+    query = json.loads(calls[0][-1])["query"]
+    assert "locationOrLoadError { __typename ... on PythonError { message }" in query
+
+
+def test_hanging_module_ends_the_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A kubectl exec that exceeds the timeout gives a failed result, above the HTTP timeouts of the module."""
+    timeouts: list[float] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        timeout = kwargs["timeout"]
+        assert isinstance(timeout, int)
+        timeouts.append(timeout)
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(padc_openmetadata.shutil, "which", lambda _: "kubectl")
+    monkeypatch.setattr(padc_openmetadata.subprocess, "run", run)
+    result = padc_openmetadata.run_in_pod("hr", "etl.openmetadata_setup")
+    assert result.code != 0
+    assert "etl.openmetadata_setup did not end within 600 seconds" in result.stderr
+    assert timeouts == [600]
 
 
 def graphql_kubectl(answer: object, calls: list[tuple[str, ...]]) -> Dagster:

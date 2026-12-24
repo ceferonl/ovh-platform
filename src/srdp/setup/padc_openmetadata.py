@@ -28,6 +28,10 @@ SETUP_MODULE = "etl.openmetadata_setup"
 CHECK_MODULE = "etl.openmetadata_check"
 SETUP_ATTEMPTS = 30
 SETUP_INTERVAL_SECONDS = 60
+# One run of a module sends many requests of at most 30 seconds each, so the limit is far above one request.
+MODULE_TIMEOUT_SECONDS = 600
+# The exit code of the timeout command.
+TIMEOUT_EXIT_CODE = 124
 LOG_LINES = 10
 ERROR_TEXT_LENGTH = 200
 USAGE = "usage: padc_openmetadata setup | check"
@@ -47,8 +51,8 @@ ERRORS = "... on PythonError { message } ... on UnauthorizedError { message }"
 RELOAD_MUTATION = f"mutation {{ reloadWorkspace {{ __typename {ERRORS} }} }}"
 SENSORS_QUERY = (
     "query { workspaceOrError { __typename ... on PythonError { message } ... on Workspace { locationEntries {"
-    " name locationOrLoadError { __typename ... on RepositoryLocation { repositories {"
-    " name sensors { name sensorState { id status } } } } } } } } }"
+    " name locationOrLoadError { __typename ... on PythonError { message } ... on RepositoryLocation {"
+    " repositories { name sensors { name sensorState { id status } } } } } } } } }"
 )
 START_MUTATION = (
     "mutation($sensorSelector: SensorSelector!) { startSensor(sensorSelector: $sensorSelector) {"
@@ -72,8 +76,11 @@ class _Repository(TypedDict):
     sensors: list[_Sensor]
 
 
-class _Location(TypedDict):
-    repositories: NotRequired[list[_Repository]]
+# The functional syntax keeps the key "__typename", which the class syntax would mangle.
+_Location = TypedDict(
+    "_Location",
+    {"__typename": str, "message": NotRequired[str], "repositories": NotRequired[list[_Repository]]},
+)
 
 
 class _Entry(TypedDict):
@@ -81,7 +88,6 @@ class _Entry(TypedDict):
     locationOrLoadError: _Location | None
 
 
-# The functional syntax keeps the key "__typename", which the class syntax would mangle.
 _Result = TypedDict(
     "_Result",
     {"__typename": str, "message": NotRequired[str], "locationEntries": NotRequired[list[_Entry]]},
@@ -143,7 +149,6 @@ class Dagster:
         Raises:
             RuntimeError: If kubectl fails or the webserver answers with an error.
         """
-        workspace = self._call(SENSORS_QUERY, {}, "workspaceOrError", "Workspace")
         return tuple(
             SensorRef(
                 location=entry["name"],
@@ -152,11 +157,27 @@ class Dagster:
                 state_id=sensor["sensorState"]["id"],
                 status=sensor["sensorState"]["status"],
             )
-            for entry in workspace.get("locationEntries", [])
+            for entry in self._location_entries()
             for repository in (entry["locationOrLoadError"] or {}).get("repositories", [])
             for sensor in repository["sensors"]
             if sensor["name"].endswith(SENSOR_SUFFIX)
         )
+
+    def load_errors(self) -> tuple[str, ...]:
+        """Return the name and the first line of the error of every code location that did not load.
+
+        Raises:
+            RuntimeError: If kubectl fails or the webserver answers with an error.
+        """
+        return tuple(
+            f"code location {entry['name']}: {location.get('message', '').partition(chr(10))[0]}"
+            for entry in self._location_entries()
+            if (location := entry["locationOrLoadError"]) and location["__typename"] == "PythonError"
+        )
+
+    def _location_entries(self) -> list[_Entry]:
+        workspace = self._call(SENSORS_QUERY, {}, "workspaceOrError", "Workspace")
+        return workspace.get("locationEntries", [])
 
     def start(self, sensor: SensorRef) -> None:
         """Start a sensor.
@@ -223,7 +244,7 @@ def find_sensor(dagster: Dagster, waiter: Waiter) -> SensorRef:
         The sensor.
 
     Raises:
-        TimeoutError: If no sensor shows.
+        TimeoutError: If no sensor shows. The message holds the load error of each code location that failed.
         ValueError: If more than one sensor matches.
     """
     found: list[SensorRef] = []
@@ -235,7 +256,7 @@ def find_sensor(dagster: Dagster, waiter: Waiter) -> SensorRef:
             msg = f"more than one OpenMetadata sensor: {', '.join(s.name for s in sensors)}"
             raise ValueError(msg)
         found.extend(sensors)
-        return [] if sensors else [f"no sensor *{SENSOR_SUFFIX}"]
+        return [] if sensors else [f"no sensor *{SENSOR_SUFFIX}", *dagster.load_errors()]
 
     waiter.until_empty("the OpenMetadata sensor", pending)
     return found[0]
@@ -312,6 +333,8 @@ def check(dagster: Dagster, run_module: RunModule, waiter: Waiter) -> ModuleResu
 def run_in_pod(location: str, module: str) -> ModuleResult:
     """Run a Python module in the Deployment of a code location.
 
+    A run that exceeds ``MODULE_TIMEOUT_SECONDS`` gives a result with ``TIMEOUT_EXIT_CODE``.
+
     Raises:
         FileNotFoundError: If kubectl is not on PATH.
     """
@@ -321,7 +344,13 @@ def run_in_pod(location: str, module: str) -> ModuleResult:
         raise FileNotFoundError(msg)
     deployment = f"deployment/srdp-dagster-user-deployments-{location}"
     command = [kubectl, "exec", "--namespace", NAMESPACE, deployment, "--", "python", "-m", module]
-    done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
+    try:
+        done = subprocess.run(  # noqa: S603
+            command, capture_output=True, text=True, timeout=MODULE_TIMEOUT_SECONDS, check=False
+        )
+    except subprocess.TimeoutExpired:
+        message = f"{module} did not end within {MODULE_TIMEOUT_SECONDS} seconds\n"
+        return ModuleResult(TIMEOUT_EXIT_CODE, "", message)
     return ModuleResult(done.returncode, done.stdout, done.stderr)
 
 
