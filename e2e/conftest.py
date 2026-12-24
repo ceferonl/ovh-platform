@@ -6,10 +6,10 @@ from collections.abc import Iterator
 import httpx
 import pytest
 from pydantic import SecretStr
-from targets import TargetSettings, target_runner
 
 from oeapi import DemoSettings, OeapiClient, demo_http_client, fetch_token, load_accounts, load_validator
 from stack import Chain, Clock, RunLimits, Runner, docker_graphql, stopped_schedule
+from targets import TargetSettings, target_runner
 
 ENTRA_NOTE = "NOT TESTED: Entra login. It is a manual test, see https://github.com/ceferonl/srdp-hhs-demo/issues/28"
 
@@ -27,9 +27,15 @@ class SystemClock:
 
 
 @pytest.fixture(scope="session")
-def runner() -> Runner:
+def target_settings() -> TargetSettings:
+    """Target of the test set, read from SRDP_TESTSET_TARGET and SRDP_TESTSET_NAMESPACE."""
+    return TargetSettings()
+
+
+@pytest.fixture(scope="session")
+def runner(target_settings: TargetSettings) -> Runner:
     """Runner for the target of SRDP_TESTSET_TARGET, compose by default."""
-    return target_runner(TargetSettings())
+    return target_runner(target_settings)
 
 
 @pytest.fixture(scope="session")

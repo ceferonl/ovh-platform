@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+
 from cloudrun import (
     CATALOG_PROBE_SCHEMA,
     MAX_REDIRECTS,
@@ -15,7 +16,6 @@ from cloudrun import (
     redirect_hosts,
     write_probe,
 )
-
 from stack import API_CONTAINER, Runner, StackError
 
 
@@ -65,15 +65,17 @@ def test_write_probe_reports_other_error() -> None:
 
 
 def test_write_probe_runs_in_api_container() -> None:
-    """The probe runs with docker exec -i in the API container."""
-    calls: list[Sequence[str]] = []
+    """The probe runs with docker exec -i in the API container and an empty stdin."""
+    calls: list[tuple[Sequence[str], bytes | None]] = []
 
     def fake(argv: Sequence[str], stdin: bytes | None) -> bytes:
-        calls.append(argv)
+        calls.append((argv, stdin))
         return b'{"catalog": "WRITTEN", "storage": "WRITTEN"}'
 
     write_probe(fake)
-    assert list(calls[0]) == ["exec", "-i", API_CONTAINER, "python", "-c", WRITE_PROBE_SCRIPT]
+    argv, stdin = calls[0]
+    assert list(argv) == ["exec", "-i", API_CONTAINER, "python", "-c", WRITE_PROBE_SCRIPT]
+    assert stdin == b""
 
 
 def test_write_probe_crash_raises_stack_error() -> None:
@@ -126,3 +128,15 @@ def test_write_probe_script_cleans_up_local_file() -> None:
     assert "pathlib.Path(target).unlink()" in WRITE_PROBE_SCRIPT
     assert 'startswith("s3://")' in WRITE_PROBE_SCRIPT
     assert 'conn.execute("SELECT 1")' not in WRITE_PROBE_SCRIPT
+
+
+def test_write_probe_script_uses_baked_extensions() -> None:
+    """The storage probe loads the image extensions and installs none."""
+    assert "settings.extension_directory" in WRITE_PROBE_SCRIPT
+    assert '"autoinstall_known_extensions": False' in WRITE_PROBE_SCRIPT
+
+
+def test_write_probe_script_refuses_http_403() -> None:
+    """Only an HTTP 403 of S3 counts as a storage refusal, not any 403 in a message."""
+    assert '"HTTP 403"' in WRITE_PROBE_SCRIPT
+    assert '"403"' not in WRITE_PROBE_SCRIPT

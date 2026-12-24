@@ -12,17 +12,25 @@ MIN_REASON_WORDS = 3
 YES = "ja"
 
 
-def _profile_rows(profile: str) -> list[list[str]]:
-    """Return the data rows of the table under the `## ... <profile>` heading."""
+def _profile_section(profile: str) -> str:
+    """Return the text under the `## ... <profile>` heading."""
     text = PAGE.read_text(encoding="utf-8")
     sections = re.split(r"^## ", text, flags=re.MULTILINE)
-    section = next((s for s in sections if s.splitlines()[0].lower().endswith(profile)), "")
-    rows = [
+    return next((s for s in sections if s.splitlines()[0].lower().endswith(profile)), "")
+
+
+def _profile_table(profile: str) -> list[list[str]]:
+    """Return every table line under the profile heading, header and separator included, as cells."""
+    return [
         [cell.strip() for cell in line.strip().strip("|").split("|")]
-        for line in section.splitlines()
+        for line in _profile_section(profile).splitlines()
         if line.startswith("|")
     ]
-    return [row for row in rows[2:] if len(row) == len(HEADER)]
+
+
+def _profile_rows(profile: str) -> list[list[str]]:
+    """Return the data rows of the table under the profile heading."""
+    return _profile_table(profile)[2:]
 
 
 def _all_rows() -> list[list[str]]:
@@ -57,8 +65,13 @@ def test_cloud_column_gives_reason() -> None:
 
 
 def test_both_profiles_have_a_table() -> None:
-    """The page has a table under lakehouse and under integratie."""
+    """The page has a table with the header under lakehouse and under integratie."""
     for profile in PROFILES:
         assert _profile_rows(profile), profile
-    text = PAGE.read_text(encoding="utf-8")
-    assert all(f"| {' | '.join(HEADER)} |" in text for _ in PROFILES)
+        assert f"| {' | '.join(HEADER)} |" in _profile_section(profile), profile
+
+
+def test_every_row_has_four_cells() -> None:
+    """Every line of both tables has exactly the cells of the header."""
+    wrong = [row for profile in PROFILES for row in _profile_table(profile) if len(row) != len(HEADER)]
+    assert wrong == []

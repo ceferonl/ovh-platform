@@ -8,14 +8,14 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-from cloudrun import MIN_CERT_DAYS, days_left, peer_certificate, redirect_hosts, write_probe
 from pydantic import BaseModel, SecretStr
-from targets import TargetSettings
-from test_demo import CDC_BRONZE_ASSET, HTTP_UNAUTHORIZED
 
+from cloudrun import MIN_CERT_DAYS, days_left, peer_certificate, redirect_hosts, write_probe
 from etl.gold_ods import ODS_ASSET_KEY, ODS_CHECK_NAME
 from oeapi import HTTP_OK, ROLE_ACCOUNT, DemoSettings, OeapiClient, load_validator
 from stack import DAGSTER_CONTAINER, Chain, Clock, CommandError, Runner
+from targets import TargetSettings
+from test_demo import CDC_BRONZE_ASSET, HTTP_UNAUTHORIZED
 
 LAKEHOUSE_TLS_HOSTS = ("api", "auth", "dagster", "marquez")
 INTEGRATION_TLS_HOSTS = ("gateway", "portal")
@@ -29,6 +29,8 @@ PROMETHEUS_QUERY_URL = "http://prometheus:9090/api/v1/query"
 GATEWAY_UP_QUERY = 'query=up{job="gravitee-gateway"}'
 PROMETHEUS_SUCCESS = "success"
 TARGET_UP = "1"
+KUBERNETES = "kubernetes"
+INTEGRATION_LAYER_ISSUE = "https://github.com/ceferonl/srdp-hhs-demo/issues/105"
 
 
 class _PrometheusSample(BaseModel):
@@ -42,6 +44,12 @@ class _PrometheusData(BaseModel):
 class _PrometheusAnswer(BaseModel):
     status: str
     data: _PrometheusData
+
+
+def _skip_on_kubernetes(target_settings: TargetSettings, reason: str) -> None:
+    """Skip the test on target kubernetes with the given reason."""
+    if target_settings.target == KUBERNETES:
+        pytest.skip(reason)
 
 
 def _assert_certificate(host: str) -> None:
@@ -103,14 +111,18 @@ def test_ods_matches_gold(chain: Chain) -> None:
 
 
 @pytest.mark.integration
-def test_kafka_access_rules(runner: Runner) -> None:
+def test_kafka_access_rules(runner: Runner, target_settings: TargetSettings) -> None:
     """The Kafka access check in the event listener container passes."""
+    _skip_on_kubernetes(
+        target_settings, f"the gold event listener has no Kubernetes workload yet, see {INTEGRATION_LAYER_ISSUE}"
+    )
     runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "etl.event_access_check"], None)
 
 
 @pytest.mark.integration
-def test_uc3_delivery_lineage(runner: Runner, clock: Clock) -> None:
+def test_uc3_delivery_lineage(runner: Runner, clock: Clock, target_settings: TargetSettings) -> None:
     """The UC3 lineage path from the SFTP dataset to gold appears within UC3_WAIT_SECONDS."""
+    _skip_on_kubernetes(target_settings, f"Camel has no Kubernetes manifests yet, see {INTEGRATION_LAYER_ISSUE}")
     deadline = clock.monotonic() + UC3_WAIT_SECONDS
     while True:
         try:
@@ -133,10 +145,9 @@ def test_gateway_serves_oeapi_v2(http: httpx.Client, settings: DemoSettings, tok
 
 
 @pytest.mark.integration
-def test_gateway_metrics_in_prometheus(runner: Runner) -> None:
+def test_gateway_metrics_in_prometheus(runner: Runner, target_settings: TargetSettings) -> None:
     """Prometheus inside the stack reports the gateway target as up."""
-    if TargetSettings().target == "kubernetes":
-        pytest.skip("the Prometheus of path D is a Compose service only")
+    _skip_on_kubernetes(target_settings, "the Prometheus of path D is a Compose service only")
     argv = [
         "run",
         "--rm",

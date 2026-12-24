@@ -1,4 +1,4 @@
-"""Pure helpers of the cloud-run checks: TLS, login redirect and write probe."""
+"""Helpers of the cloud-run checks: TLS, login redirect and write probe."""
 
 import socket
 import ssl
@@ -21,6 +21,7 @@ REFUSED_PREFIX = "REFUSED "
 
 # Like READ_SCRIPT, the script moves file descriptor 1 to stderr before any import.
 # The catalog probe uses CREATE SCHEMA: it writes metadata only, so the reader role of Postgres must refuse it.
+# The storage probe uses the extension directory of the image, as `create_connection` does, so it downloads nothing.
 WRITE_PROBE_SCRIPT = f"""
 import json, os, pathlib
 out = os.fdopen(os.dup(1), "wb")
@@ -29,7 +30,7 @@ import duckdb
 from srdp.io.ducklake import DuckLakeSettings, get_storage_backend, setup_ducklake
 
 CATALOG_REFUSALS = ("permission denied",)
-STORAGE_REFUSALS = ("Permission denied", "Read-only file system", "403")
+STORAGE_REFUSALS = ("Permission denied", "Read-only file system", "HTTP 403")
 
 
 def probe(action, refusals):
@@ -51,10 +52,14 @@ def write_catalog():
 
 
 def write_storage():
-    backend = get_storage_backend(DuckLakeSettings(read_only=False))
-    conn = duckdb.connect()
+    settings = DuckLakeSettings(read_only=False)
+    backend = get_storage_backend(settings)
+    config = {{}}
+    if settings.extension_directory is not None:
+        config = {{"extension_directory": settings.extension_directory, "autoinstall_known_extensions": False}}
+    conn = duckdb.connect(config=config)
     backend.configure_duckdb(conn)
-    target = backend.get_base_path() + "/{STORAGE_PROBE_FILE}"
+    target = backend.get_base_path().rstrip("/") + "/{STORAGE_PROBE_FILE}"
     conn.execute("COPY (SELECT 1 AS probe) TO '" + target + "'")
     # DuckDB cannot delete an object on S3, so the probe file stays there.
     if not target.startswith("s3://"):
@@ -168,7 +173,7 @@ def write_probe(runner: Runner) -> WriteProbe:
         StackError: The script crashed before it wrote its result.
     """
     argv = ["exec", "-i", API_CONTAINER, "python", "-c", WRITE_PROBE_SCRIPT]
-    out = runner(argv, None)
+    out = runner(argv, b"")
     if out.startswith(ERROR_PREFIX):
         msg = f"write probe failed: {out[len(ERROR_PREFIX) :].decode().strip()}"
         raise StackError(msg)

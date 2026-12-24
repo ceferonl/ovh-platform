@@ -1,9 +1,9 @@
 """Offline tests for the runner per target in `e2e/targets.py`."""
 
 import pytest
-from targets import KUBERNETES_WORKLOADS, TargetSettings, kubectl_argv
 
 from stack import API_CONTAINER, DAGSTER_CONTAINER, CommandError, StackError
+from targets import KUBERNETES_WORKLOADS, TargetSettings, kubectl_argv
 
 
 def test_kubectl_argv_maps_exec() -> None:
