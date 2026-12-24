@@ -3,7 +3,7 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  ducklake_bucket = "srdp-hhs-lakehouse-${random_id.suffix.hex}"
+  ducklake_bucket = "platform-lakehouse-${random_id.suffix.hex}"
   ducklake_paths  = [local.ducklake_bucket, "${local.ducklake_bucket}/*"]
   s3_host         = "s3.${var.region}.scw.cloud"
 }
@@ -26,17 +26,17 @@ resource "scaleway_object_bucket" "ducklake" {
 }
 
 resource "scaleway_iam_application" "ducklake_writer" {
-  name        = "srdp-hhs-lakehouse-ducklake-writer"
-  description = "srdp-hhs DuckLake writer (Dagster)"
+  name        = "platform-lakehouse-ducklake-writer"
+  description = "Platform DuckLake writer (Dagster)"
 }
 
 resource "scaleway_iam_application" "ducklake_reader" {
-  name        = "srdp-hhs-lakehouse-ducklake-reader"
-  description = "srdp-hhs DuckLake reader (apps)"
+  name        = "platform-lakehouse-ducklake-reader"
+  description = "Platform DuckLake reader (apps)"
 }
 
 resource "scaleway_iam_policy" "ducklake_writer" {
-  name           = "srdp-hhs-lakehouse-ducklake-writer"
+  name           = "platform-lakehouse-ducklake-writer"
   application_id = scaleway_iam_application.ducklake_writer.id
 
   rule {
@@ -46,7 +46,7 @@ resource "scaleway_iam_policy" "ducklake_writer" {
 }
 
 resource "scaleway_iam_policy" "ducklake_reader" {
-  name           = "srdp-hhs-lakehouse-ducklake-reader"
+  name           = "platform-lakehouse-ducklake-reader"
   application_id = scaleway_iam_application.ducklake_reader.id
 
   rule {
@@ -59,12 +59,22 @@ resource "scaleway_iam_api_key" "ducklake_writer" {
   application_id     = scaleway_iam_application.ducklake_writer.id
   default_project_id = var.project_id
   description        = "key-id and secret in the Secret srdp-ducklake-s3-writer"
+
+  # Scaleway gives a key without a date an expiry of its own. Without this, every apply replaces the key.
+  lifecycle {
+    ignore_changes = [expires_at]
+  }
 }
 
 resource "scaleway_iam_api_key" "ducklake_reader" {
   application_id     = scaleway_iam_application.ducklake_reader.id
   default_project_id = var.project_id
   description        = "key-id and secret in the Secret srdp-ducklake-s3-reader"
+
+  # Scaleway gives a key without a date an expiry of its own. Without this, every apply replaces the key.
+  lifecycle {
+    ignore_changes = [expires_at]
+  }
 }
 
 # An action succeeds only when the IAM policy and this bucket policy both allow it.

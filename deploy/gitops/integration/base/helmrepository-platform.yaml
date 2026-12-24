@@ -1,0 +1,10 @@
+# OCI registry that holds the integration chart, published by the platform-release workflow.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: platform
+  namespace: integration
+spec:
+  type: oci
+  url: oci://ghcr.io/ceferonl/charts
+  interval: 30m

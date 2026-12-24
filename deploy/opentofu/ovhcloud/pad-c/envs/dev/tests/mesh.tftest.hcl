@@ -137,8 +137,8 @@ run "ops_lb_ip_below_last_host" {
 run "okms_secrets_with_router" {
   command = plan
   assert {
-    condition     = length(output.okms_secrets) == 6 && output.okms_secrets["mesh/routes"].ops_lb_ip == "10.10.15.253" && output.okms_secrets["mesh/routes"].routes == tolist(["10.10.0.0/20", "198.51.100.9/32"])
-    error_message = "With mesh_router the output must hold six paths, with the routes and the ops IP on mesh/routes."
+    condition     = length(output.okms_secrets) == 7 && output.okms_secrets["mesh/routes"].ops_lb_ip == "10.10.15.253" && output.okms_secrets["mesh/routes"].routes == tolist(["10.10.0.0/20", "198.51.100.9/32"])
+    error_message = "With mesh_router the output must hold seven paths, with the routes and the ops IP on mesh/routes."
   }
 }
 
@@ -148,7 +148,7 @@ run "okms_secrets_without_router" {
     mesh_router = false
   }
   assert {
-    condition     = length(output.okms_secrets) == 5 && !contains(keys(output.okms_secrets), "mesh/routes")
-    error_message = "Without mesh_router the output must hold five paths and no mesh/routes."
+    condition     = length(output.okms_secrets) == 6 && !contains(keys(output.okms_secrets), "mesh/routes")
+    error_message = "Without mesh_router the output must hold six paths and no mesh/routes."
   }
 }

@@ -255,6 +255,16 @@ def test_dev_pool_leaves_integration_quarter() -> None:
     assert "end   = cidrhost(cidrsubnet(local.subnet_cidr, 2, 2), -2)" in text
 
 
+def test_dev_postgres_has_replication_user() -> None:
+    """pad-c/envs/dev makes hr_cdc with the role replication."""
+    text = (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text()
+    block = re.search(r'resource "ovh_cloud_project_database_postgresql_user" "hr_cdc" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, "envs/dev/main.tf has no user hr_cdc"
+    assert re.search(r"cluster_id\s*=\s*module\.postgres\.cluster_id\b", block.group(1))
+    assert re.search(r'\bname\s*=\s*"hr_cdc"', block.group(1))
+    assert re.search(r'\broles\s*=\s*\["replication"\]', block.group(1))
+
+
 def test_dev_root_tests_pass() -> None:
     """The atlantis, mesh and network runs of the dev root pass offline."""
     stack = PAD_C_DIR / "envs" / "dev"
@@ -281,7 +291,7 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b18 passed\b", result.stdout)
+    assert re.search(r"\b19 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
@@ -830,7 +840,7 @@ def test_guarded_apply_rejects_stack(sandbox: Sandbox) -> None:
     result = sandbox.just("_ovhcloud-guarded-apply", "pad-x", "dev")
     assert result.returncode != 0
     assert "unknown stack 'pad-x'" in result.stderr
-    assert "use pad-c, pad-d or ops-lb" in result.stderr
+    assert "use pad-c, pad-d, pad-d-kafka or ops-lb" in result.stderr
     assert not sandbox.log
 
 

@@ -20,10 +20,10 @@ terraform {
     }
   }
 
-  # Bucket, region and endpoints come from ~/.config/srdp-hhs/scaleway-backend.hcl, written by just scaleway-up.
+  # Bucket, region and endpoints come from ~/.config/platform/scaleway-backend.hcl, written by just scaleway-up.
   # The keys come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, which just scaleway-up maps from SCW_ACCESS_KEY and SCW_SECRET_KEY.
   backend "s3" {
-    key                         = "srdp-hhs/scaleway-lakehouse.tfstate"
+    key                         = "platform/scaleway-lakehouse.tfstate"
     skip_credentials_validation = true
     skip_region_validation      = true
     skip_requesting_account_id  = true
@@ -34,7 +34,7 @@ terraform {
 }
 
 # Reads SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_ORGANIZATION_ID and SCW_DEFAULT_PROJECT_ID
-# from ~/.config/srdp-hhs/scaleway.secrets.
+# from ~/.config/platform/scaleway.secrets.
 provider "scaleway" {
   region = var.region
   zone   = var.zone
