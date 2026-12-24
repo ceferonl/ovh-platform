@@ -296,6 +296,7 @@ class OkmsClient:
         except urllib.error.HTTPError as err:
             if err.code == HTTPStatus.NOT_FOUND:
                 return None
+            err.add_note(f"OKMS secret {path}")
             raise
         metadata = body.get("metadata") if isinstance(body, dict) else None
         version = metadata.get("currentVersion") if isinstance(metadata, dict) else None

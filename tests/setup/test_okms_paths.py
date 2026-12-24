@@ -4,15 +4,7 @@ import json
 import urllib.error
 
 import pytest
-from tests.setup.test_okms_secrets import (
-    ENDPOINT,
-    OKMS_ID,
-    TOKEN,
-    FakeUrlopen,
-    client,
-    fake_urlopen,  # noqa: F401  # pytest fixture
-    secret_url,
-)
+from tests.setup.conftest import ENDPOINT, OKMS_ID, TOKEN, FakeUrlopen, client, secret_url
 
 from srdp.setup import okms_paths
 from srdp.setup.local_secrets import load_secrets
@@ -33,7 +25,7 @@ class FakeVersions:
         return self._versions.get(path)
 
 
-def test_current_version_reads_metadata(fake_urlopen: FakeUrlopen) -> None:  # noqa: F811
+def test_current_version_reads_metadata(fake_urlopen: FakeUrlopen) -> None:
     """GET without includeData returns metadata.currentVersion."""
     fake_urlopen.routes[secret_url(PATH)] = (200, json.dumps({"metadata": {"currentVersion": 3}}).encode())
     assert client(fake_urlopen).current_version(PATH) == 3
@@ -41,28 +33,29 @@ def test_current_version_reads_metadata(fake_urlopen: FakeUrlopen) -> None:  # n
     assert "includeData" not in request.full_url
 
 
-def test_current_version_none_on_404(fake_urlopen: FakeUrlopen) -> None:  # noqa: F811
+def test_current_version_none_on_404(fake_urlopen: FakeUrlopen) -> None:
     """A 404 means the path does not exist."""
     fake_urlopen.routes[secret_url(PATH)] = (404, b"{}")
     assert client(fake_urlopen).current_version(PATH) is None
 
 
-def test_current_version_raises_on_403(fake_urlopen: FakeUrlopen) -> None:  # noqa: F811
+def test_current_version_raises_on_403(fake_urlopen: FakeUrlopen) -> None:
     """A 403 is no absent path."""
     fake_urlopen.routes[secret_url(PATH)] = (403, b"{}")
-    with pytest.raises(urllib.error.HTTPError):
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
         client(fake_urlopen).current_version(PATH)
+    assert any(PATH in note for note in excinfo.value.__notes__)
 
 
 @pytest.mark.parametrize("body", [{"metadata": {}}, {"metadata": {"currentVersion": "3"}}, {}, []])
-def test_current_version_rejects_bad_shape(fake_urlopen: FakeUrlopen, body: object) -> None:  # noqa: F811
+def test_current_version_rejects_bad_shape(fake_urlopen: FakeUrlopen, body: object) -> None:
     """A missing or non-int version raises ValueError with the path."""
     fake_urlopen.routes[secret_url(PATH)] = (200, json.dumps(body).encode())
     with pytest.raises(ValueError, match=PATH):
         client(fake_urlopen).current_version(PATH)
 
 
-def test_current_version_ignores_data(fake_urlopen: FakeUrlopen) -> None:  # noqa: F811
+def test_current_version_ignores_data(fake_urlopen: FakeUrlopen) -> None:
     """Data in the response never reaches the result."""
     body = {"metadata": {"currentVersion": 2}, "version": {"data": {"masterkey": "leak-marker"}}}
     fake_urlopen.routes[secret_url(PATH)] = (200, json.dumps(body).encode())
@@ -94,7 +87,7 @@ def test_inventory_marks_absent_paths() -> None:
 
 
 def test_main_prints_only_paths_and_versions(
-    fake_urlopen: FakeUrlopen,  # noqa: F811
+    fake_urlopen: FakeUrlopen,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
