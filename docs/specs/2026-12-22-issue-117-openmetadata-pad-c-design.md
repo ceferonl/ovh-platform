@@ -346,7 +346,7 @@ De ontwerper koos het volgende.
 
 ## 15. Afwijkingen bij de bouw
 
-| Spec | Plan | Reden |
+| Spec | Bouw | Reden |
 |---|---|---|
 | §4: gewone base, met `openmetadata-values.yaml` per leaf | een Component, met alleen de host per leaf | De host van Postgres komt uit `srdp-chart-values`. Een Component mag ook de HelmRelease `srdp` patchen. |
 | §5: de leaf noemt `setup.databases` | de Component zet `setup.databases` en `setup.extraPasswords` | `setup.extraPasswords` bestaat al (`setup-job.yaml:102`), ook in rc.5. |

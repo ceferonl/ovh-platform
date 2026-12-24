@@ -1099,8 +1099,14 @@ Run steps 1 to 3 from a checkout that holds the change of the leaf.
 8. Run `just padc-check-openmetadata <env>`.
    It checks that OpenMetadata holds every `hr` table and the lineage of the platinum table.
 
-The last two recipes need the kubeconfig of `just padc-use-kubeconfig <env>`.
+Steps 5, 6 and 8 need the kubeconfig of `just padc-use-kubeconfig <env>`.
 They also need the mesh or the break-glass address.
+
+If you merged before step 1, the HelmRelease `srdp` fails, because a Secret is missing.
+To recover, run `just padc-up <env>`.
+It runs `just padc-secrets <env>`, forces a new read of each ExternalSecret and reconciles each HelmRelease with a reset.
+With a mesh router, it stops when the hub plan has changes.
+Then run `just padc-hub-apply` and `just padc-up <env>` again.
 
 The recipe `just padc-openmetadata-setup <env>` does these steps.
 
@@ -1117,6 +1123,10 @@ After three failed logins, OpenMetadata blocks the admin account for ten minutes
 The recipe keeps trying, and the block ends by itself.
 Dev pins chart `0.1.0-rc.5`, whose image starts the sensor in the running state.
 That image ignores `OPENMETADATA_SENSOR_AUTOSTART`, so the sensor can cause this block before the setup.
+
+Issue #356 pins a `platform-v*` chart, which renames the code location and therefore the sensor.
+The new sensor starts stopped.
+Run `just padc-openmetadata-setup dev` again after that change.
 
 ### Log in
 
