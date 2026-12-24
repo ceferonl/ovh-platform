@@ -14,8 +14,9 @@
     extraPasswords:
       - {role: uc3, secret: srdp-uc3, key: db-password}
       - {role: openmetadata, secret: srdp-openmetadata, key: db-password}
-# Until #356 pins a platform-v* chart: chart 0.1.0-rc.5 names the code location hr, the renamed chart hhs-hr.
-# The sensor starts stopped, because `just padc-openmetadata-setup` must first replace the default password.
+# Until #356 pins a platform-v* chart: chart 0.1.0-rc.5 names the code location hhs-hr, the renamed chart hr.
+# A release with OPENMETADATA_SENSOR_AUTOSTART starts the sensor stopped. The image of rc.5 ignores it.
+# `just padc-openmetadata-setup` stops the sensor before it replaces the default password.
 - op: add
   path: /spec/postRenderers/0/kustomize/patches/-
   value:
