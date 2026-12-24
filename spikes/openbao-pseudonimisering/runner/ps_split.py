@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Build the key tables and split the traceable gold into ``gold``, ``identity`` and ``sensitive``."""
+"""Split the traceable gold into ``gold``, ``identity`` and ``sensitive``, and join the ODS rows back."""
 
+from datetime import date
 from enum import StrEnum
 from typing import NamedTuple
 
 import polars as pl
-from ps_chain import Tables
+from ps_chain import ODS_TABLES, Tables
 from ps_treatment import HmacBatch, normalise, pseudonym
 
-from etl.gold import VALIDITY_COLUMNS
+from etl.gold import VALIDITY_COLUMNS, current_rows
+from etl.gold_ods import ODS_DROPPED_COLUMNS
+from etl.platinum import build_fte_per_ou
 
 
 class Part(StrEnum):
@@ -41,6 +44,13 @@ _ABSENCE = _Key("hr_absence_key", "hr_absence", pl.col("absence_id"), "absence_i
 _KEYS = (_PERSON, _CONTRACT, _ABSENCE)
 _OWN_KEYS = {"hr_employee": _PERSON, "hr_contract": _CONTRACT, "hr_absence": _ABSENCE}
 _MANAGER_KEY = "manager_person_key"
+# Each current row of the first table needs a current row in the second, and the other way round.
+_COUNTERPARTS = (
+    ("hr_employee", "hr_employee_identity"),
+    ("hr_contract", "hr_contract_identity"),
+    ("hr_contract", "hr_contract_salary"),
+    ("hr_absence", "hr_absence_identity"),
+)
 
 
 def _assign(part: Part, *columns: str) -> dict[str, Part]:
@@ -175,6 +185,96 @@ def split_gold(gold: Tables, keys: Tables) -> SplitGold:
             "hr_absence": _rows(absences, "hr_absence", Part.KEY, Part.PERSON, Part.SENSITIVE),
         },
     )
+
+
+def join_ods(parts: SplitGold) -> Tables:
+    """Put the real ids back into the current rows of the three parts.
+
+    Args:
+        parts: The tables of ``split_gold``.
+
+    Returns:
+        The rows of ``ps_chain.ods_rows`` of the unsplit gold, by table name, in any row order.
+
+    Raises:
+        SplitError: If a current row has no counterpart, if a contract or absence has no current person,
+            or if a manager has no identity.
+    """
+    current = {name: current_rows(rows).drop(ODS_DROPPED_COLUMNS) for tables in parts for name, rows in tables.items()}
+    for name, other in _COUNTERPARTS:
+        _check_counterparts(current, name, other)
+        _check_counterparts(current, other, name)
+    employees = current["hr_employee"].join(current["hr_employee_identity"], on=_PERSON.key, validate="1:1")
+    persons = employees.select(_PERSON.key, _PERSON.identifier, "bsn")
+    contracts = (
+        current["hr_contract"]
+        .join(current["hr_contract_identity"], on=_CONTRACT.key, validate="1:1")
+        .join(current["hr_contract_salary"], on=_CONTRACT.key, validate="1:1")
+    )
+    absences = current["hr_absence"].join(current["hr_absence_identity"], on=_ABSENCE.key, validate="1:1")
+    managers = parts.identity["hr_employee_identity"].select(
+        pl.col(_PERSON.key).alias(_MANAGER_KEY), pl.col(_PERSON.identifier).alias("manager_employee_id")
+    )
+    rows = {
+        "hr_organisation": _with_manager("hr_organisation", current["hr_organisation"], managers.unique()),
+        "hr_contract": _with_person("hr_contract", contracts, persons.drop("bsn")),
+        "hr_employee": _with_manager("hr_employee", employees, managers.unique()),
+        "hr_absence": _with_person("hr_absence", absences, persons),
+    }
+    return {name: rows[name].select(table.columns) for name, table in ODS_TABLES.items()}
+
+
+def _check_counterparts(current: Tables, name: str, other: str) -> None:
+    """Check that each row of ``name`` has a row in ``other`` with the same key.
+
+    Raises:
+        SplitError: If a row has none.
+    """
+    lonely = current[name].join(current[other], on=current[name].columns[0], how="anti").height
+    if lonely:
+        msg = f"{name}: {lonely} current row(s) without a row in {other}"
+        raise SplitError(msg)
+
+
+def _with_person(name: str, rows: pl.DataFrame, persons: pl.DataFrame) -> pl.DataFrame:
+    """Add the columns of the current person of each row.
+
+    Raises:
+        SplitError: If a row has no current person.
+    """
+    missing = rows.join(persons, on=_PERSON.key, how="anti").height
+    if missing:
+        msg = f"{name}: {missing} current row(s) without a current person"
+        raise SplitError(msg)
+    return rows.join(persons, on=_PERSON.key, how="left", validate="m:1")
+
+
+def _with_manager(name: str, rows: pl.DataFrame, managers: pl.DataFrame) -> pl.DataFrame:
+    """Add the employee id of the manager. A row without a manager keeps an empty id.
+
+    Raises:
+        SplitError: If a manager has no identity.
+    """
+    filled = rows.filter(pl.col(_MANAGER_KEY).is_not_null())
+    missing = filled.join(managers, on=_MANAGER_KEY, how="anti").height
+    if missing:
+        msg = f"{name}: {missing} current row(s) with a manager without an identity"
+        raise SplitError(msg)
+    return rows.join(managers, on=_MANAGER_KEY, how="left", validate="m:1")
+
+
+def build_platinum(gold: Tables, reference_date: date) -> pl.DataFrame:
+    """Build ``platinum.fte_per_ou`` from the gold part, which counts persons by their key.
+
+    Args:
+        gold: The ``gold`` tables of ``split_gold``.
+        reference_date: Date the active rule refers to.
+
+    Returns:
+        The rows of ``etl.platinum.build_fte_per_ou``.
+    """
+    contracts = gold["hr_contract"].rename({_PERSON.key: _PERSON.identifier})
+    return build_fte_per_ou(contracts, gold["hr_organisation"], reference_date)
 
 
 def _check_columns(gold: Tables) -> None:

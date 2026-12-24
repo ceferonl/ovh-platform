@@ -14,7 +14,9 @@ from types import ModuleType
 import httpx
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
+from etl.platinum import build_fte_per_ou
 from seed.generate import REFERENCE_DATE
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -244,3 +246,83 @@ def test_rows_are_sorted_on_their_key() -> None:
     for tables in split_batch():
         for rows in tables.values():
             assert rows[rows.columns[0]].is_sorted()
+
+
+def assert_same_ods(found: Tables, expected: Tables) -> None:
+    assert found.keys() == expected.keys()
+    for name, rows in expected.items():
+        key = chain.ODS_TABLES[name].key
+        assert_frame_equal(found[name].sort(key), rows.sort(key))
+
+
+def test_ods_is_equal_to_the_unsplit_ods() -> None:
+    assert_same_ods(split.join_ods(split_batch()), chain.ods_rows(batch()[1]))
+
+
+def test_ods_does_not_depend_on_the_row_order() -> None:
+    parts = split.SplitGold(*({name: rows.reverse() for name, rows in tables.items()} for tables in split_batch()))
+    assert_same_ods(split.join_ods(parts), chain.ods_rows(batch()[1]))
+
+
+@pytest.mark.parametrize(
+    ("part", "table"),
+    [("gold", "hr_employee"), ("gold", "hr_contract"), ("identity", "hr_employee_identity"),
+     ("identity", "hr_contract_identity"), ("identity", "hr_absence_identity"),
+     ("sensitive", "hr_contract_salary"), ("sensitive", "hr_absence")],
+)  # fmt: skip
+def test_missing_counterpart_stops(part: str, table: str) -> None:
+    """A run that stopped between two catalogs must not delete rows from the ODS."""
+    parts = split_batch()
+    tables = getattr(parts, part)
+    first = tables[table].filter("is_current").head(1)
+    fewer = tables | {table: tables[table].join(first, on=tables[table].columns[0], how="anti")}
+    with pytest.raises(split.SplitError, match="1"):
+        split.join_ods(parts._replace(**{part: fewer}))
+
+
+@pytest.mark.parametrize(
+    ("part", "table", "column"),
+    [("gold", "hr_contract", "person_key"), ("sensitive", "hr_absence", "person_key"),
+     ("gold", "hr_employee", "manager_person_key"), ("gold", "hr_organisation", "manager_person_key")],
+)  # fmt: skip
+def test_unknown_person_stops(part: str, table: str, column: str) -> None:
+    """A row that points to a person without a row stops, and the message holds no key."""
+    parts = split_batch()
+    tables = getattr(parts, part)
+    rows = tables[table].with_row_index("row")
+    target = rows.filter(pl.col("is_current") & pl.col(column).is_not_null())["row"][0]
+    unknown = pl.when(pl.col("row") == target).then(pl.lit("persnr_unknown")).otherwise(pl.col(column))
+    broken = tables | {table: rows.with_columns(unknown.alias(column)).drop("row")}
+    with pytest.raises(split.SplitError, match=rf"^{table}\b.*\b1\b") as error:
+        split.join_ods(parts._replace(**{part: broken}))
+    assert "persnr_" not in str(error.value)
+
+
+def test_manager_without_a_current_row_is_found() -> None:
+    """The number of a manager comes from any version of the identity."""
+    parts = split_batch()
+    identities = parts.identity["hr_employee_identity"]
+    former = identities.head(1).with_columns(
+        person_key=pl.lit("persnr_former"), employee_id=pl.lit("999999"), is_current=pl.lit(value=False)
+    )
+    organisations = parts.gold["hr_organisation"].with_columns(manager_person_key=pl.lit("persnr_former"))
+    changed = parts._replace(
+        gold=parts.gold | {"hr_organisation": organisations},
+        identity=parts.identity | {"hr_employee_identity": pl.concat([identities, former])},
+    )
+    assert split.join_ods(changed)["hr_organisation"]["manager_employee_id"].unique().to_list() == ["999999"]
+
+
+def test_two_versions_on_one_day_give_one_row() -> None:
+    built, changes = source.build_source(), source.build_changes()
+    later = changes.employees.with_columns(pl.col("mutatiedatum") + pl.duration(hours=1))
+    silver = chain.build_silver(bronze(built, changes, changes._replace(employees=later)))
+    gold = chain.build_gold(silver, REFERENCE_DATE)
+    parts = split.split_gold(gold, split.build_keys(silver, fake_hmac))
+    assert_same_ods(split.join_ods(parts), chain.ods_rows(gold))
+
+
+def test_platinum_is_equal() -> None:
+    gold = batch()[1]
+    expected = build_fte_per_ou(gold["hr_contract"], gold["hr_organisation"], REFERENCE_DATE)
+    assert_frame_equal(split.build_platinum(split_batch().gold, REFERENCE_DATE), expected)
