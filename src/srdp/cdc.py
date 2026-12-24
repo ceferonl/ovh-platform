@@ -13,12 +13,12 @@ import dlt
 import polars as pl
 from confluent_kafka import Consumer, KafkaException, Message, TopicPartition
 from confluent_kafka.admin import ClusterMetadata
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY
 from srdp.io.lake import LakeCatalog
 from srdp.io.lake_dlt import dlt_destination
+from srdp.kafka_auth import KafkaClientSettings, kafka_auth_config
 from srdp.layers import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
 
 BROKER_TIMEOUT_SECONDS = 10.0
@@ -186,18 +186,12 @@ class CdcSource(BaseModel):
         return dg.AssetKey([BRONZE_SCHEMA, f"{self.table_prefix}_{table}"])
 
 
-class CdcSettings(BaseSettings):
+class CdcSettings(KafkaClientSettings):
     """Where the Kafka broker is and how the CDC reader signs in.
 
     The class has no variable prefix of its own. The caller gives it as ``_env_prefix``,
     because without a prefix the settings read bare variables such as ``USERNAME``.
     """
-
-    model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
-
-    bootstrap_servers: str
-    username: str
-    password: Secret[str]
 
 
 class RawChange(NamedTuple):
@@ -234,10 +228,10 @@ class ChangeConsumer(Protocol):
 
 
 def kafka_consumer(settings: CdcSettings, group_id: str) -> Consumer:
-    """Build a consumer that signs in with SASL/PLAIN and never commits offsets.
+    """Build a consumer that signs in as the settings say and never commits offsets.
 
     Args:
-        settings: Broker address and credentials of the CDC reader.
+        settings: Broker address and sign-in of the CDC reader.
         group_id: Consumer group that the consumer joins.
 
     Returns:
@@ -245,11 +239,7 @@ def kafka_consumer(settings: CdcSettings, group_id: str) -> Consumer:
     """
     return Consumer(
         {
-            "bootstrap.servers": settings.bootstrap_servers,
-            "security.protocol": "SASL_PLAINTEXT",
-            "sasl.mechanism": "PLAIN",
-            "sasl.username": settings.username,
-            "sasl.password": settings.password.get_secret_value(),
+            **kafka_auth_config(settings),
             "group.id": group_id,
             "enable.auto.commit": False,
             "enable.auto.offset.store": False,

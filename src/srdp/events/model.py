@@ -14,12 +14,13 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    Secret,
     ValidationError,
     field_serializer,
     field_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
+
+from srdp.kafka_auth import KafkaClientSettings, kafka_auth_config
 
 TOPIC = "srdp.gold.materialized"
 EVENT_TYPE = "srdp.asset.materialized"
@@ -36,18 +37,10 @@ class InvalidEventError(ValueError):
     """A Kafka message is not a gold materialization event."""
 
 
-class GoldEventSettings(BaseSettings):
+class GoldEventSettings(KafkaClientSettings):
     """Where Kafka is and who signs in, read from ``GOLD_EVENTS_*`` variables."""
 
-    model_config = SettingsConfigDict(
-        env_prefix="GOLD_EVENTS_",
-        extra="ignore",
-        hide_input_in_errors=True,  # errors end up in logs and must not echo a password
-    )
-
-    bootstrap_servers: str
-    username: str
-    password: Secret[str]
+    model_config = SettingsConfigDict(env_prefix="GOLD_EVENTS_")
 
 
 def format_utc_micros(value: datetime) -> str:
@@ -179,20 +172,13 @@ def format_event_line(received: ReceivedEvent) -> str:
 
 
 def kafka_client_config(settings: GoldEventSettings, client_id: str) -> dict[str, str]:
-    """Build the confluent-kafka client config for SASL PLAIN sign-in.
+    """Build the confluent-kafka client config of one gold event client.
 
     Args:
         settings: The Kafka settings.
         client_id: The ``client.id`` of the client.
 
     Returns:
-        The config dict, with the password in plain text.
+        The config dict, with a SASL password in plain text.
     """
-    return {
-        "bootstrap.servers": settings.bootstrap_servers,
-        "security.protocol": "SASL_PLAINTEXT",
-        "sasl.mechanisms": "PLAIN",
-        "sasl.username": settings.username,
-        "sasl.password": settings.password.get_secret_value(),
-        "client.id": client_id,
-    }
+    return {**kafka_auth_config(settings), "client.id": client_id}

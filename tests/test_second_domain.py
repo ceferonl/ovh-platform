@@ -6,7 +6,7 @@ import pytest
 from tests.delivery.fakes import ROUTE, VALUE, FakeConsumer, delivery
 
 from srdp.cdc import CdcSource, make_cdc_assets
-from srdp.delivery.delivery_sensor import make_delivery_sensor
+from srdp.delivery.delivery_sensor import DeliveryCursor, make_delivery_sensor
 from srdp.delivery.lineage_sensor import make_delivery_lineage_sensor
 from srdp.delivery.model import DeliveryLineageSettings, make_delivery_assets
 from srdp.events.model import GoldEventSettings
@@ -121,4 +121,4 @@ def test_second_domain_reports_delivery(dagster_instance):
 
     assert [(part.topic, part.partition, part.offset) for part in consumer.assigned] == [(ROUTE.topic, 0, 30)]
     assert [event.asset_key for event in result.asset_events] == [dg.AssetKey(["edu", "roster_delivery"])]
-    assert result.cursor == "42"
+    assert DeliveryCursor.model_validate_json(result.cursor).next_offset == 42

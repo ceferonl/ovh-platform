@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import confluent_kafka as ck
 import dagster as dg
 from confluent_kafka import TopicPartition
+from confluent_kafka.admin import ClusterMetadata
 
 from srdp.delivery.model import DeliveryRoute
 from srdp.events.model import EVENT_TYPE
@@ -64,12 +65,24 @@ class FakeMessage:
 
 @dataclass
 class FakeConsumer:
-    """A consumer that gives its messages in order and then ``None``."""
+    """A consumer of one cluster that gives its messages in order and then ``None``."""
 
     messages: list[FakeMessage] = field(default_factory=list)
+    cluster_id: str | None = "cluster-1"
+    metadata_error: ck.KafkaException | None = None
+    metadata_timeouts: list[float] = field(default_factory=list)
     assigned: list[TopicPartition] = field(default_factory=list)
     timeouts: list[float] = field(default_factory=list)
     closed: int = 0
+
+    def list_topics(self, *, timeout: float) -> ClusterMetadata:
+        """Return metadata with the cluster ID, or raise the error."""
+        self.metadata_timeouts.append(timeout)
+        if self.metadata_error is not None:
+            raise self.metadata_error
+        metadata = ClusterMetadata()
+        metadata.cluster_id = self.cluster_id
+        return metadata
 
     def assign(self, partitions: list[TopicPartition], /) -> None:
         """Record the partitions."""

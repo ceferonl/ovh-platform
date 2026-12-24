@@ -24,6 +24,8 @@ SECRETS_MOUNT = "${HOME}/.config/platform/kafka-spike:/secrets:ro,z"
 KAFKA_LINE_KEYS = ("brokers", "security-protocol", "sasl-mechanism", "sasl-jaas-config")
 # Split so that the detect-private-key hook does not read a PEM header in this file.
 PEM_KEY_LABEL = "PRIVATE" + " KEY"
+# A Camel env placeholder with a default, such as {{env:NAME:default}}; the default can hold a colon.
+ENV_DEFAULT = re.compile(r"\{\{env:[^:}]+:([^}]*)\}\}")
 
 
 def run_tofu(stack: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -369,8 +371,9 @@ def kafka_lines(path: Path) -> dict[str, str]:
 
 
 def test_camel_kafka_lines_match_demo() -> None:
-    """The spike Camel properties hold the demo Kafka lines unchanged."""
-    demo = kafka_lines(REPO_ROOT / "integration/camel/src/main/resources/application.properties")
+    """The spike Kafka lines equal the demo lines with every env placeholder at its default."""
+    demo_lines = kafka_lines(REPO_ROOT / "integration/camel/src/main/resources/application.properties")
+    demo = {key: ENV_DEFAULT.sub(r"\1", line) for key, line in demo_lines.items()}
     spike = kafka_lines(SPIKE_DOCS / "camel/src/main/resources/application.properties")
     assert set(demo) == set(KAFKA_LINE_KEYS)
     assert spike == demo

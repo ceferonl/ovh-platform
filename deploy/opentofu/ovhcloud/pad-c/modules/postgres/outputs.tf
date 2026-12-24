@@ -1,3 +1,8 @@
+output "cluster_id" {
+  description = "ID of the database service, for a user outside this module."
+  value       = ovh_cloud_project_database.this.id
+}
+
 output "host" {
   description = "Private host name of the PostgreSQL endpoint."
   value       = one([for e in ovh_cloud_project_database.this.endpoints : e.domain if e.component == "postgresql"])

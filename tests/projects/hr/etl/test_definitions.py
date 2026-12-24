@@ -4,6 +4,7 @@ from contextlib import closing
 import dagster as dg
 import psycopg2
 import pytest
+from tests.delivery.fakes import FakeConsumer
 from tests.lake_connection import connect_lake
 
 from etl.uc3 import UC3_ROUTE
@@ -171,20 +172,11 @@ def test_uc3_sensor_consumer_group(uc3_env, monkeypatch, dagster_instance):
     """The delivery sensor of the definitions joins the Kafka group uc3-delivery-sensor."""
     groups: list[str] = []
 
-    class Consumer:
-        def __init__(self, config: dict[str, str]) -> None:
-            groups.append(config["group.id"])
+    def open_consumer(config: dict[str, str]) -> FakeConsumer:
+        groups.append(config["group.id"])
+        return FakeConsumer()
 
-        def assign(self, _partitions: object) -> None:
-            pass
-
-        def poll(self, _timeout: float) -> None:
-            return None
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr("confluent_kafka.Consumer", Consumer)
+    monkeypatch.setattr("confluent_kafka.Consumer", open_consumer)
     sensor = _load_defs().resolve_sensor_def("uc3_delivery_sensor")
 
     sensor(dg.build_sensor_context(instance=dagster_instance))

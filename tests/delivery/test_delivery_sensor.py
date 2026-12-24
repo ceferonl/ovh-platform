@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
+import json
 import logging
 
 import confluent_kafka as ck
@@ -40,15 +41,75 @@ def test_first_tick_starts_at_beginning(dagster_instance):
     assert consumer.assigned == [TopicPartition("demo.edu.delivered", 0, OFFSET_BEGINNING)]
 
 
-def test_cursor_is_next_offset(dagster_instance):
-    """The sensor assigns the cursor offset and stores the offset after the last message."""
-    consumer = FakeConsumer([delivery(offset=7), delivery(offset=8)])
-    sensor = make_delivery_sensor(ROUTE, lambda: consumer)
+def tick(instance: dg.DagsterInstance, consumer: FakeConsumer, cursor: str | None) -> dg.SensorResult:
+    """Evaluate the sensor once with this consumer and cursor."""
+    return make_delivery_sensor(ROUTE, lambda: consumer)(dg.build_sensor_context(cursor=cursor, instance=instance))
 
-    result = sensor(dg.build_sensor_context(cursor="7", instance=dagster_instance))
+
+def test_same_cluster_continues(dagster_instance):
+    """On the cluster of the cursor, the sensor starts at its offset and stores the offset after the last message."""
+    consumer = FakeConsumer([delivery(offset=7), delivery(offset=8)])
+
+    result = tick(dagster_instance, consumer, '{"cluster_id": "cluster-1", "next_offset": 7}')
 
     assert consumer.assigned == [TopicPartition(ROUTE.topic, 0, 7)]
-    assert (len(result.asset_events), result.cursor) == (2, "9")
+    assert len(result.asset_events) == 2
+    assert json.loads(result.cursor) == {"cluster_id": "cluster-1", "next_offset": 9}
+
+
+def test_new_cluster_starts_at_beginning(dagster_instance):
+    """The first delivery of a second Kafka is reported, although the cursor of the first Kafka is past its offset."""
+    first = tick(dagster_instance, FakeConsumer([delivery(offset=0)], cluster_id="cluster-1"), None)
+    assert json.loads(first.cursor) == {"cluster_id": "cluster-1", "next_offset": 1}
+    second_kafka = FakeConsumer([delivery(offset=0)], cluster_id="cluster-2")
+
+    second = tick(dagster_instance, second_kafka, first.cursor)
+
+    assert second_kafka.assigned == [TopicPartition(ROUTE.topic, 0, OFFSET_BEGINNING)]
+    assert len(second.asset_events) == 1
+    assert json.loads(second.cursor) == {"cluster_id": "cluster-2", "next_offset": 1}
+
+
+@pytest.mark.parametrize(("cursor", "offset"), [("12", 12), ("-2", OFFSET_BEGINNING)])
+def test_integer_cursor_keeps_offset(dagster_instance, cursor, offset):
+    """A cursor that is only an offset belongs to the current cluster, also without a new message."""
+    consumer = FakeConsumer()
+
+    result = tick(dagster_instance, consumer, cursor)
+
+    assert consumer.assigned == [TopicPartition(ROUTE.topic, 0, offset)]
+    assert json.loads(result.cursor) == {"cluster_id": "cluster-1", "next_offset": offset}
+
+
+@pytest.mark.parametrize("cursor", ["12", '{"cluster_id": "cluster-1", "next_offset": 12}', None])
+def test_silent_broker_keeps_cursor(dagster_instance, caplog, cursor):
+    """Without cluster metadata the tick reads nothing, keeps the cursor as it is and closes the consumer."""
+    error = ck.KafkaException(ck.KafkaError(ck.KafkaError._TRANSPORT))
+    consumer = FakeConsumer([delivery(offset=0)], metadata_error=error)
+
+    with caplog.at_level(logging.WARNING, logger="srdp.delivery.delivery_sensor"):
+        result = tick(dagster_instance, consumer, cursor)
+
+    assert (result.asset_events, result.cursor) == ([], cursor)
+    assert (consumer.assigned, consumer.closed) == ([], 1)
+    assert "_TRANSPORT" in caplog.text
+
+
+def test_metadata_waits_idle_timeout(dagster_instance):
+    """The wait for the metadata is as long as one poll, so a tick without a broker takes no longer than one poll."""
+    consumer = FakeConsumer()
+    tick(dagster_instance, consumer, None)
+    assert consumer.metadata_timeouts == [IDLE_SECONDS]
+
+
+def test_unknown_cluster_id_keeps_offset(dagster_instance):
+    """A broker that gives no cluster ID does not move the offset and does not erase the known ID."""
+    consumer = FakeConsumer([delivery(offset=7)], cluster_id=None)
+
+    result = tick(dagster_instance, consumer, '{"cluster_id": "cluster-1", "next_offset": 7}')
+
+    assert consumer.assigned == [TopicPartition(ROUTE.topic, 0, 7)]
+    assert json.loads(result.cursor) == {"cluster_id": "cluster-1", "next_offset": 8}
 
 
 def test_delivery_becomes_materialization():
@@ -77,12 +138,11 @@ def test_bad_value_not_in_message():
 
 
 def test_empty_topic_keeps_cursor(dagster_instance):
-    """No message (Kafka down or empty topic) keeps the cursor and gives no events."""
-    sensor = make_delivery_sensor(ROUTE, FakeConsumer)
+    """No message within one cluster keeps the offset and gives no events."""
+    result = tick(dagster_instance, FakeConsumer(), '{"cluster_id": "cluster-1", "next_offset": 12}')
 
-    result = sensor(dg.build_sensor_context(cursor="12", instance=dagster_instance))
-
-    assert (result.asset_events, result.cursor) == ([], "12")
+    assert result.asset_events == []
+    assert json.loads(result.cursor) == {"cluster_id": "cluster-1", "next_offset": 12}
 
 
 def test_polls_with_idle_timeout():
@@ -110,18 +170,18 @@ def test_stops_after_max_tick_seconds():
     assert len(consumer.messages) == 3
 
 
-def test_consumer_closed_on_error():
+def test_consumer_closed_on_error(dagster_instance):
     """The consumer closes also when a value fails."""
     consumer = FakeConsumer([delivery(offset=5, value=b"{}")])
     with pytest.raises(DeliveryEventError):
-        read_deliveries(consumer, 5, ROUTE)
+        tick(dagster_instance, consumer, "5")
     assert consumer.closed == 1
 
 
-def test_consumer_closed_after_read():
+def test_consumer_closed_after_read(dagster_instance):
     """The consumer closes after a normal read."""
     consumer = FakeConsumer([delivery(offset=1)])
-    read_deliveries(consumer, 1, ROUTE)
+    tick(dagster_instance, consumer, "1")
     assert consumer.closed == 1
 
 

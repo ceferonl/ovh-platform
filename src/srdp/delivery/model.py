@@ -8,10 +8,11 @@ This module does not import a Kafka client.
 from datetime import datetime
 
 import dagster as dg
-from pydantic import BaseModel, ConfigDict, Field, Secret, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.events.model import format_utc_micros
+from srdp.kafka_auth import KafkaClientSettings
 from srdp.lineage.openlineage_bridge import OPENLINEAGE_NAME_KEY, OPENLINEAGE_NAMESPACE_KEY
 
 SENSOR_INTERVAL_SECONDS = 30
@@ -48,21 +49,12 @@ class DeliveryLineageSettings(BaseSettings):
     oeapi_lineage_namespace: str
 
 
-class DeliveryEventSettings(BaseSettings):
+class DeliveryEventSettings(KafkaClientSettings):
     """Where Kafka is and who signs in.
 
     The class has no variable prefix of its own. The caller gives it as ``_env_prefix``,
     because without a prefix the settings read bare variables such as ``USERNAME``.
     """
-
-    model_config = SettingsConfigDict(
-        extra="ignore",
-        hide_input_in_errors=True,  # errors end up in logs and must not echo a password
-    )
-
-    bootstrap_servers: str
-    username: str
-    password: Secret[str]
 
 
 class DeliveryEvent(BaseModel):

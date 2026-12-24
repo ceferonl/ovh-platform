@@ -154,7 +154,7 @@ def test_client_config_signs_in_with_plain(monkeypatch):
     assert config == {
         "bootstrap.servers": "kafka.invalid:9092",
         "security.protocol": "SASL_PLAINTEXT",
-        "sasl.mechanisms": "PLAIN",
+        "sasl.mechanism": "PLAIN",
         "sasl.username": "publisher",
         "sasl.password": "synthetic-pw",
         "client.id": "x",
