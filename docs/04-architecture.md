@@ -334,6 +334,7 @@ Shared across all services. The `srdp-setup` service (`src/srdp/setup/`) creates
   Zitadel and Zitadel Login use a `serversTransport` with `insecureSkipVerify` for the self-signed backend.
 - Compose mounts each routing file on its own, so an overlay can add a routing file of its own to `/etc/traefik/dynamic/`.
 - TLS: mkcert certificates locally (via `tls.stores.default` in `dynamic/local-tls.yml`, mounted by `docker-compose.override.yml`), Let's Encrypt in production (via the ACME cert resolver on the `websecure` entrypoint in `docker-compose.prod.yml`).
+- `docker-compose.prod.yml` replaces the static configuration with one that has no `metrics` entrypoint, so the `monitoring` profile does not work with it yet.
 
 ### Zitadel
 

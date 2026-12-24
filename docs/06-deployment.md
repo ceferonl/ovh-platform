@@ -187,6 +187,7 @@ fi
   | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
+  | `srdp-grafana` | `admin-password` (only with `monitoring.enabled`, the admin user of a new Grafana volume) |
 
 - The DuckLake catalog has two Postgres roles.
   Dagster writes the catalog as `ducklake_writer`, which owns the `ducklake` database.

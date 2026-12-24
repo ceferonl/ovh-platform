@@ -22,6 +22,8 @@ domain = "srdp.localhost"
 [setup]
 # false when someone else creates the databases and roles. Setup then only checks them.
 manage_databases = true
+# The role of the monitoring profile's postgres-exporter. It gets pg_monitor and no database.
+monitoring_role = "monitoring"
 
 [[setup.databases]]
 name = "zitadel"

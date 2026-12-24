@@ -331,18 +331,19 @@ model {
       }
 
       prometheus = container 'Prometheus' {
-        #planned #adr-0003
+        #adr-0003
         description 'Stores metrics and raises alerts. It is optional. Self-hosted by default, or a managed endpoint.'
         link https://github.com/srdp-hub/srdp/blob/main/docs/adr/0003-data-catalog-lineage-and-observability.md 'ADR-0003: Data catalog, lineage and observability'
         link https://prometheus.io/docs/introduction/overview/ 'Prometheus documentation'
       }
 
       metrics-ui = container 'Metrics UI (Grafana)' {
-        #planned #adr-0003
+        #adr-0003
         description 'Shows dashboards of the metrics in Prometheus.'
         link https://github.com/srdp-hub/srdp/blob/main/docs/adr/0003-data-catalog-lineage-and-observability.md 'ADR-0003: Data catalog, lineage and observability'
         link https://grafana.com/docs/ 'Grafana documentation'
         -> prometheus 'queries metrics from'
+        -> loki 'queries logs from'
       }
 
       alertmanager = container 'Alertmanager' {
@@ -353,6 +354,21 @@ model {
       }
 
       prometheus -> alertmanager 'sends alerts to'
+
+      loki = container 'Loki' {
+        #adr-0003
+        description 'Stores application logs for 7 days. It is optional, as part of the monitoring profile.'
+        link https://github.com/srdp-hub/srdp/blob/main/docs/adr/0003-data-catalog-lineage-and-observability.md 'ADR-0003: Data catalog, lineage and observability'
+        link https://grafana.com/docs/loki/latest/ 'Loki documentation'
+      }
+
+      log-collector = container 'Log collector (Grafana Alloy)' {
+        #adr-0003
+        description 'Reads the container logs and pushes them to Loki.'
+        link https://github.com/srdp-hub/srdp/blob/main/docs/adr/0003-data-catalog-lineage-and-observability.md 'ADR-0003: Data catalog, lineage and observability'
+        link https://grafana.com/docs/alloy/latest/ 'Grafana Alloy documentation'
+        -> loki 'pushes logs to'
+      }
 
       telemetry = container 'Telemetry' {
         #planned #open #adr-0003

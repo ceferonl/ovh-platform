@@ -234,7 +234,8 @@ def test_srdp_base_builds() -> None:
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-NO_PADC_SECRETS = {"srdp-garage"}
+# srdp-postgres-monitoring: Compose only, the chart has no postgres-exporter.
+NO_PADC_SECRETS = {"srdp-garage", "srdp-postgres-monitoring"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 

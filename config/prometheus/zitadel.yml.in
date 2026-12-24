@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MPL-2.0
+# Template of the Zitadel scrape job. just docker-tls replaces @SRDP_DOMAIN@
+# and writes deploy/docker/certs/prometheus-zitadel.yml, which Prometheus reads
+# from /etc/prometheus/scrape.d/. Compose Zitadel serves TLS on 8080 with the
+# mkcert certificate, which names auth.<domain> and not zitadel.
+scrape_configs:
+  - job_name: zitadel
+    metrics_path: /debug/metrics
+    scheme: https
+    tls_config:
+      ca_file: /etc/certs/mkcert-root-ca.pem
+      server_name: "auth.@SRDP_DOMAIN@"
+    static_configs:
+      - targets: ["zitadel:8080"]
