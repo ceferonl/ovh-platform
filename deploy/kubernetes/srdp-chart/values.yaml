@@ -1063,6 +1063,9 @@ marquez:
     limits:
       cpu: "1"
       memory: 1Gi
+  # Java options of the Marquez server, with a fixed heap and an exit when the heap is full.
+  # Keep the heap at most half of resources.limits.memory.
+  javaOpts: "-Xmx512m -XX:+ExitOnOutOfMemoryError"
   # Database password from srdp-marquez (key db-password), shared with the
   # srdp-setup Job.
   image:

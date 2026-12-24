@@ -36,6 +36,8 @@ spec:
             - containerPort: 5000
             - containerPort: 5001
           env:
+            - name: JAVA_OPTS
+              value: {{ .Values.marquez.javaOpts | quote }}
             - name: MARQUEZ_CONFIG
               value: /etc/marquez/marquez.yml
             - name: POSTGRES_HOST

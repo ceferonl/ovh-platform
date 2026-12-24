@@ -229,6 +229,8 @@ The defaults are in `deploy/kubernetes/srdp-chart/values.yaml`, under keys such 
   Helm replaces the whole list.
 - Keep the limits of a code location equal to those of `BASE_RUN_K8S_CONFIG` in `src/srdp/resources/k8s.py`.
   A run without a `dagster-k8s/config` tag takes the resources of its code location.
+- Change `marquez.javaOpts` together with `marquez.resources.limits.memory`.
+  Keep the Java heap (`-Xmx`) at half of the limit or less.
 
 A namespace with a `ResourceQuota` on CPU and memory needs no `LimitRange` for the pods of the chart.
 The local platform and HR layers with S3 ran on kind under this quota:

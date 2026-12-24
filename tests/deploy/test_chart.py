@@ -2955,6 +2955,41 @@ def test_run_pod_init_containers_have_resources(case: str) -> None:
         assert [c["name"] for c in inits if missing_resources(c)] == [], name
 
 
+def marquez_container(manifests: list[Manifest]) -> Manifest:
+    """Return the marquez container of the marquez Deployment."""
+    [container] = find(manifests, "Deployment", "marquez")["spec"]["template"]["spec"]["containers"]
+    return container
+
+
+def env_value(container: Manifest, name: str) -> str | None:
+    """Return the literal value of an env variable of a container."""
+    return {entry["name"]: entry.get("value") for entry in container.get("env", [])}.get(name)
+
+
+def heap_mib(java_opts: str) -> int:
+    """Return the -Xmx of a JAVA_OPTS string in MiB, given in m or g."""
+    [(amount, unit)] = re.findall(r"-Xmx(\d+)([mg])\b", java_opts)
+    return int(amount) * (1024 if unit == "g" else 1)
+
+
+def test_marquez_gets_its_java_opts() -> None:
+    """JAVA_OPTS of marquez is marquez.javaOpts, also when an environment overrides it."""
+    default = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["marquez"]["javaOpts"]
+    rendered = marquez_container(render("values.yaml"))
+    overridden = marquez_container(render("values.yaml", set_values=("marquez.javaOpts=-Xmx256m",)))
+    assert env_value(rendered, "JAVA_OPTS") == default
+    assert env_value(overridden, "JAVA_OPTS") == "-Xmx256m"
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_marquez_heap_is_half_of_limit(case: str) -> None:
+    """The Java heap of Marquez is at most half of its memory limit."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    container = marquez_container(render(*values_files, set_values=set_values))
+    heap = heap_mib(env_value(container, "JAVA_OPTS") or "")
+    assert heap * 2 <= memory_mib(container["resources"]["limits"]["memory"])
+
+
 def cpu_millis(quantity: str) -> int:
     """Return a CPU quantity in millicores, given as millicores (250m) or whole cores (1)."""
     if quantity.endswith("m"):

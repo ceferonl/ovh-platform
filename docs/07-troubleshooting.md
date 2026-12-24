@@ -35,6 +35,9 @@ icon: lucide/life-buoy
 - DuckDB takes 80 % of the memory limit of its container, so a heavy query in the DuckDB UI or marimo can need a higher limit.
 - A Dagster run pod takes its limit from the `dagster-k8s/config` tag of its job.
   Without that tag, it takes the limit of its code location.
+- Marquez has a fixed Java heap in `marquez.javaOpts`.
+  Raise it together with `marquez.resources.limits.memory`, and keep it at half of the limit or less.
+  A full heap stops the process (`ExitOnOutOfMemoryError`), so the pod then restarts without `OOMKilled`.
 
 ### A pod is missing and the events show `exceeded quota`
 
