@@ -73,6 +73,14 @@ def test_no_monitoring_without_profile(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 @needs_docker
+def test_traefik_routes_grafana_without_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the profile Traefik still renders and mounts the Grafana routing file."""
+    clear_env(monkeypatch)
+    rendered = render_project(tmp_path, {}, files=BASE_FILES)["services"]
+    assert f"/etc/traefik/dynamic/{ROUTING_FILE}" in bind_mounts(rendered["traefik"])
+
+
+@needs_docker
 def test_monitoring_publishes_no_port(services: dict[str, Any]) -> None:
     """No monitoring service publishes a host port."""
     assert {name: services[name].get("ports") for name in MONITORING_SERVICES} == dict.fromkeys(MONITORING_SERVICES)
@@ -167,6 +175,17 @@ def test_alloy_socket_is_read_only(services: dict[str, Any]) -> None:
     assert raw in base_services()["alloy"]["volumes"]
     mount = bind_mounts(services["alloy"])[SOCKET]
     assert (mount["source"], mount.get("read_only")) == (SOCKET, True)
+
+
+@needs_docker
+def test_alloy_is_hardened(services: dict[str, Any]) -> None:
+    """Alloy drops all capabilities, is read-only, publishes no port and joins only monitoring."""
+    alloy = services["alloy"]
+    assert alloy["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in alloy["security_opt"]
+    assert alloy["read_only"] is True
+    assert "ports" not in alloy
+    assert set(alloy["networks"]) == {"monitoring"}
 
 
 def test_grafana_has_loki_datasource() -> None:

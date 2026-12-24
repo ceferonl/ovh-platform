@@ -577,8 +577,11 @@ services:
       - monitoring
 
   # Reads the container logs through the read-only container socket. Read-only
-  # covers the file only: the API behind the socket stays complete. The image
-  # runs as user 473, which owns the tmpfs.
+  # covers the file only: the socket gives full access to the container API.
+  # The image runs as user 473, which owns the tmpfs. With rootful Docker or
+  # Docker Desktop that user cannot read the socket, so an override of user or
+  # group_add is needed there. Under rootless Podman the Beelink override sets
+  # user "0:0", see docker-compose.beelink.yml.
   alloy:
     profiles: [monitoring]
     <<: *hardened
