@@ -4,7 +4,7 @@ import importlib
 import os
 import re
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -16,6 +16,8 @@ RESTORE_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "restore-test"
 # The rt_* modules import each other by plain name, so the tests use the same names.
 sys.path.insert(0, str(REPO_ROOT / "spikes" / "restore-test"))
 rt_state = importlib.import_module("rt_state")
+rt_stand = importlib.import_module("rt_stand")
+rt_dump = importlib.import_module("rt_dump")
 
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
@@ -182,3 +184,220 @@ def test_naive_stamp_is_refused() -> None:
     """A stamp without a time zone fails validation."""
     with pytest.raises(ValueError, match="timezone"):
         rt_state.RunState(stamps={"lost_at": datetime(2026, 12, 24, 19, 30)})  # noqa: DTZ001
+
+
+CONTRACT = "lake.gold.contract"
+TABLES = (
+    "lake.bronze.contract",
+    "lake.silver.contract",
+    CONTRACT,
+    "lake.platinum.contract",
+    "ods.public.contract",
+    "hr.public.contract",
+)
+SERVICES = ("zitadel_users", "dagster_runs", "marquez_jobs")
+
+
+@pytest.fixture
+def t1() -> "rt_stand.Stand":
+    """A stand with one table per layer and one ID per service."""
+    return rt_stand.Stand(
+        taken_at=datetime(2026, 12, 24, 12, 0, tzinfo=UTC),
+        tables={name: rt_stand.TableStand(rows=3, checksum="a") for name in TABLES},
+        services={name: frozenset({"1"}) for name in SERVICES},
+    )
+
+
+def with_table(stand: "rt_stand.Stand", name: str, rows: int = 3, checksum: str = "a") -> "rt_stand.Stand":
+    """Return the stand with one table set to a row count and checksum."""
+    table = rt_stand.TableStand(rows=rows, checksum=checksum)
+    return stand.model_copy(update={"tables": {**stand.tables, name: table}})
+
+
+def without_table(stand: "rt_stand.Stand", name: str) -> "rt_stand.Stand":
+    """Return the stand without one table."""
+    return stand.model_copy(update={"tables": {key: value for key, value in stand.tables.items() if key != name}})
+
+
+def with_ids(stand: "rt_stand.Stand", service: str, ids: set[str]) -> "rt_stand.Stand":
+    """Return the stand with the IDs of one service replaced."""
+    return stand.model_copy(update={"services": {**stand.services, service: frozenset(ids)}})
+
+
+def test_equal_stands_match(t1: "rt_stand.Stand") -> None:
+    """Two equal stands have no differences and no loss."""
+    assert rt_stand.differences(t1, t1.model_copy()) == []
+    assert rt_stand.loss(t1, t1.model_copy()) == []
+
+
+def test_missing_row_fails(t1: "rt_stand.Stand") -> None:
+    """A table with one row less gives one difference that names the table."""
+    result = rt_stand.differences(t1, with_table(t1, CONTRACT, rows=2))
+    assert len(result) == 1
+    assert CONTRACT in result[0]
+
+
+def test_changed_value_fails(t1: "rt_stand.Stand") -> None:
+    """Another checksum with the same row count gives one difference."""
+    result = rt_stand.differences(t1, with_table(t1, CONTRACT, checksum="b"))
+    assert len(result) == 1
+    assert CONTRACT in result[0]
+
+
+def test_missing_table_fails(t1: "rt_stand.Stand") -> None:
+    """A table of T1 that is gone gives one difference."""
+    result = rt_stand.differences(t1, without_table(t1, CONTRACT))
+    assert result == [f"{CONTRACT}: missing"]
+
+
+def test_extra_table_fails(t1: "rt_stand.Stand") -> None:
+    """A table that T1 does not have gives one difference."""
+    result = rt_stand.differences(t1, with_table(t1, "lake.gold.other"))
+    assert result == ["lake.gold.other: extra"]
+
+
+def test_new_run_is_no_difference(t1: "rt_stand.Stand") -> None:
+    """An ID that T1 does not have is not a difference."""
+    assert rt_stand.differences(t1, with_ids(t1, "dagster_runs", {"1", "2"})) == []
+
+
+def test_lost_run_fails(t1: "rt_stand.Stand") -> None:
+    """An ID of T1 that is gone gives one difference."""
+    result = rt_stand.differences(t1, with_ids(t1, "dagster_runs", {"2"}))
+    assert result == ["dagster_runs: lost IDs 1"]
+
+
+def test_lost_service_fails(t1: "rt_stand.Stand") -> None:
+    """A service that is gone as a whole gives one difference."""
+    now = t1.model_copy(update={"services": {k: v for k, v in t1.services.items() if k != "marquez_jobs"}})
+    assert rt_stand.differences(t1, now) == ["marquez_jobs: lost IDs 1"]
+
+
+def test_complete_layers_pass(t1: "rt_stand.Stand") -> None:
+    """A stand with all layers and services is accepted."""
+    rt_stand.require_layers(t1)
+
+
+@pytest.mark.parametrize("name", TABLES)
+def test_layer_without_table_fails(t1: "rt_stand.Stand", name: str) -> None:
+    """A required prefix without a table raises and names the prefix."""
+    prefix = name.removesuffix("contract").removesuffix("public.")
+    with pytest.raises(rt_stand.StandError, match=re.escape(prefix)):
+        rt_stand.require_layers(without_table(t1, name))
+
+
+@pytest.mark.parametrize("service", SERVICES)
+def test_service_without_id_fails(t1: "rt_stand.Stand", service: str) -> None:
+    """A service with no ID, or no entry at all, raises and names the service."""
+    others = {key: value for key, value in t1.services.items() if key != service}
+    for stand in (with_ids(t1, service, set()), t1.model_copy(update={"services": others})):
+        with pytest.raises(rt_stand.StandError, match=service):
+            rt_stand.require_layers(stand)
+
+
+def test_loss_counts_rows(t1: "rt_stand.Stand") -> None:
+    """The loss of a table is the row count of T2 minus that of T1."""
+    result = rt_stand.loss(t1, with_table(t1, CONTRACT, 5, "b"))
+    assert result == [rt_stand.TableLoss(table=CONTRACT, rows=2, changed=True)]
+
+
+def test_loss_of_same_rows_is_a_change(t1: "rt_stand.Stand") -> None:
+    """A changed checksum with the same row count shows as a change of 0 rows."""
+    result = rt_stand.loss(t1, with_table(t1, CONTRACT, 3, "b"))
+    assert result == [rt_stand.TableLoss(table=CONTRACT, rows=0, changed=True)]
+
+
+def test_loss_counts_table_in_one_stand(t1: "rt_stand.Stand") -> None:
+    """A table in only one stand counts as 0 rows in the other stand."""
+    t2 = with_table(without_table(t1, CONTRACT), "lake.gold.other", 4)
+    assert rt_stand.loss(t1, t2) == [
+        rt_stand.TableLoss(table=CONTRACT, rows=-3, changed=True),
+        rt_stand.TableLoss(table="lake.gold.other", rows=4, changed=True),
+    ]
+
+
+def test_loss_shows_empty_table_in_one_stand(t1: "rt_stand.Stand") -> None:
+    """An empty table in only one stand is still a loss entry."""
+    result = rt_stand.loss(t1, with_table(t1, "lake.gold.other", 0))
+    assert result == [rt_stand.TableLoss(table="lake.gold.other", rows=0, changed=True)]
+
+
+def test_stand_needs_time_zone(t1: "rt_stand.Stand") -> None:
+    """A stand with a naive time fails validation."""
+    values = t1.model_dump() | {"taken_at": datetime(2026, 12, 24, 12, 0)}  # noqa: DTZ001
+    with pytest.raises(ValueError, match="timezone"):
+        rt_stand.Stand.model_validate(values)
+
+
+def test_unknown_psql_error_stops() -> None:
+    """Only the two allowed errors are left out."""
+    text = (
+        "psql:<stdin>:14: ERROR:  current user cannot be dropped\n"
+        'psql:<stdin>:20: ERROR:  role "postgres" already exists\n'
+        'psql:<stdin>:99: ERROR:  relation "x" does not exist\n'
+    )
+    assert rt_dump.unexpected_errors(text) == ['psql:<stdin>:99: ERROR:  relation "x" does not exist']
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "psql:<stdin>:7: FATAL:  terminating connection",
+        "psql:<stdin>:7: PANIC:  could not write",
+        "psql: error: connection to server failed",
+        "psql:<stdin>:7: error: connection to server was lost",
+    ],
+)
+def test_lost_connection_is_unexpected(line: str) -> None:
+    """A fatal error or a client error of psql is unexpected."""
+    assert rt_dump.unexpected_errors(f"NOTICE:  skipping\n{line}\n") == [line]
+
+
+@pytest.mark.parametrize(
+    ("tail", "complete"),
+    [
+        ("COPY public.x", False),
+        ("COPY public.x\n--\n-- PostgreSQL database cluster dump complete\n--\n\n", True),
+        ("-- PostgreSQL database dump complete\n", False),
+        ("1\t-- PostgreSQL database cluster dump complete", False),
+    ],
+)
+def test_truncated_dump_is_incomplete(tail: str, *, complete: bool) -> None:
+    """A dump is complete only with the closing line of the cluster dump."""
+    assert rt_dump.is_complete(tail) is complete
+
+
+def test_nightly_dump_is_not_picked() -> None:
+    """Only a dump written after the start of the job is picked."""
+    start = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    files = {
+        "pg_dumpall-2026-12-24-02-00.pgdump": start - timedelta(hours=10),
+        "pg_dumpall-2026-12-24-12-01.pgdump": start + timedelta(minutes=1),
+    }
+    assert rt_dump.pick_dump(files, start) == "pg_dumpall-2026-12-24-12-01.pgdump"
+    with pytest.raises(rt_dump.DumpError):
+        rt_dump.pick_dump({"pg_dumpall-2026-12-24-02-00.pgdump": start - timedelta(hours=10)}, start)
+
+
+def test_newest_dump_of_job_is_picked() -> None:
+    """With two dumps after the start of the job, the newest one is picked."""
+    start = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    files = {"b.pgdump": start + timedelta(minutes=1), "a.pgdump": start + timedelta(minutes=2)}
+    assert rt_dump.pick_dump(files, start) == "a.pgdump"
+
+
+def test_lake_path_has_one_trailing_slash() -> None:
+    """The data path is the bucket and the prefix as an S3 URL."""
+    assert rt_dump.lake_path("new", "prod") == "s3://new/prod/"
+
+
+def test_old_data_path_passes() -> None:
+    """Exactly one row with the old path is accepted."""
+    rt_dump.require_data_path(["s3://old/prod/"], "s3://old/prod/")
+
+
+@pytest.mark.parametrize("rows", [[], ["s3://other/prod/"], ["s3://old/prod/", "s3://old/prod/"]])
+def test_data_path_needs_one_old_row(rows: list[str]) -> None:
+    """Zero rows, another path or two rows are refused."""
+    with pytest.raises(rt_dump.DumpError):
+        rt_dump.require_data_path(rows, "s3://old/prod/")
