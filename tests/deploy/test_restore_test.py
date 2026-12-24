@@ -2,6 +2,7 @@
 
 import base64
 import importlib
+import io
 import json
 import os
 import re
@@ -10,13 +11,14 @@ import subprocess
 import sys
 import tomllib
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import duckdb
+import httpx
 import psycopg2
 import psycopg2.extensions
 import pytest
@@ -39,6 +41,8 @@ rt_shell = importlib.import_module("rt_shell")
 rt_secrets = importlib.import_module("rt_secrets")
 rt_values = importlib.import_module("rt_values")
 probe_stand = importlib.import_module("probe_stand")
+rt_ovh = importlib.import_module("rt_ovh")
+rt_lake = importlib.import_module("rt_lake")
 
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
@@ -963,3 +967,676 @@ def test_rehearsal_uses_postgres_of_chart() -> None:
     compose = yaml.safe_load((REPO_ROOT / "spikes/restore-test/compose.yml").read_text(encoding="utf-8"))
     used = {compose["services"][name]["image"] for name in ("db-old", "db-new")}
     assert used == {f"docker.io/{image['repository']}@{image['digest']}"}
+
+
+class FakeApi:
+    """Answer each method and path with a fixed value and record every call."""
+
+    def __init__(self, answers: dict[str, object]) -> None:
+        """Keep the answers, keyed by "METHOD path"; an exception is raised."""
+        self._answers = answers
+        self.calls: list[str] = []
+        self.bodies: list[object] = []
+
+    def call(self, method: str, path: str, body: object = None) -> object:
+        """Return the answer of a known call and fail on an unknown one."""
+        key = f"{method} {path}"
+        self.calls.append(key)
+        self.bodies.append(body)
+        if key not in self._answers:
+            msg = f"unexpected call {key}"
+            raise AssertionError(msg)
+        answer = self._answers[key]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def deletes(self) -> list[str]:
+        """Return the paths of the DELETE calls in order."""
+        return [call.removeprefix("DELETE ") for call in self.calls if call.startswith("DELETE ")]
+
+
+PROJECT = "proj-0123"
+CLOUD = f"/v1/cloud/project/{PROJECT}"
+REGION = f"{CLOUD}/region/GRA11"
+BUCKETS = f"/v2/publicCloud/project/{PROJECT}/storage/object/bucket"
+ZONE = "/v1/domain/zone/stage.hhs.demo-platform.eu"
+LB = f"{REGION}/loadbalancing/loadbalancer"
+
+
+def quota_row(region: str = "GRA11", **used: int | None) -> dict[str, object]:
+    """Return one quota answer with the used counts."""
+    return {
+        "region": region,
+        "instance": {"usedInstances": used.get("usedInstances", 0), "usedCores": used.get("usedCores", 0)},
+        "loadbalancer": None,
+        "network": {"usedGateways": used.get("usedGateways", 0), "usedFloatingIPs": None},
+        "volume": {"volumeCount": used.get("volumeCount", 0)},
+    }
+
+
+def region_answers(**over: object) -> dict[str, object]:
+    """Return the answers of an empty region, with overrides by short name."""
+    answers = {
+        "instance": [],
+        "volume": [],
+        "loadbalancers": [],
+        "floatingips": [],
+        "gateways": [],
+        "networks": [],
+        "quota": [quota_row()],
+    } | over
+    paths = {
+        "instance": f"{CLOUD}/instance",
+        "volume": f"{CLOUD}/volume",
+        "loadbalancers": LB,
+        "floatingips": f"{REGION}/floatingip",
+        "gateways": f"{REGION}/gateway",
+        "networks": f"{REGION}/network",
+        "quota": f"{CLOUD}/quota",
+    }
+    return {f"GET {paths[name]}": value for name, value in answers.items()}
+
+
+def private(network_id: str, name: str) -> dict[str, str]:
+    """Return one private network of a region answer."""
+    return {"id": network_id, "name": name, "visibility": "private"}
+
+
+def resources(*names: str) -> list[dict[str, str]]:
+    """Return resources whose ID is `id-<name>`."""
+    return [{"id": f"id-{name}", "name": name} for name in names]
+
+
+def balancer(balancer_id: str, vip: str, floating: str | None = None) -> dict[str, object]:
+    """Return one load balancer of a region answer."""
+    floating_ip = {"id": "f", "ip": floating} if floating else None
+    return {"id": balancer_id, "name": balancer_id, "region": "GRA11", "vipAddress": vip, "floatingIp": floating_ip}
+
+
+def volume(volume_id: str, region: str = "GRA11") -> dict[str, str]:
+    """Return one volume of the project."""
+    return {"id": volume_id, "name": volume_id, "region": region}
+
+
+OWN = rt_state.RunState(cluster_ids=("mine",), volume_ids=("vol-mine",), lb_ips=("203.0.113.1", "203.0.113.2"))
+GATEWAYS = ("k8s-cluster-mine", "k8s-cluster-other", "srdp-hhs-dev-integration", "k8s-cluster-mine-2")
+
+
+def leftover_region() -> dict[str, object]:
+    """Return a region that holds own and foreign resources."""
+    return region_answers(
+        volume=[volume("vol-mine"), volume("vol-other"), volume("vol-far", "DE1")],
+        loadbalancers=[
+            balancer("lb-vip", "203.0.113.1"),
+            balancer("lb-float", "10.0.0.5", "203.0.113.2"),
+            balancer("lb-other", "203.0.113.10", "203.0.113.11"),
+        ],
+        floatingips=[{"id": "fip-other", "ip": "203.0.113.20"}],
+        gateways=resources(*GATEWAYS),
+        networks=[private(f"id-{name}", name) for name in GATEWAYS],
+    )
+
+
+def removal_answers() -> dict[str, object]:
+    """Return the answers that removing the own leftovers needs."""
+    gateway = f"{REGION}/gateway/id-k8s-cluster-mine"
+    network = f"{REGION}/network/id-k8s-cluster-mine"
+    return {
+        f"DELETE {LB}/lb-vip": None,
+        f"DELETE {LB}/lb-float": None,
+        f"DELETE {CLOUD}/volume/vol-mine": None,
+        f"GET {gateway}/interface": [],
+        f"DELETE {gateway}": None,
+        f"GET {network}/subnet": [],
+        f"DELETE {network}": None,
+    }
+
+
+def removable_region() -> object:
+    """Return the own leftovers of the region with mixed resources."""
+    return rt_ovh.removable(rt_ovh.read_region(FakeApi(leftover_region()), PROJECT, "GRA11"), OWN)
+
+
+def test_foreign_cluster_refused() -> None:
+    """A cluster ID that the state does not hold is refused."""
+    state = rt_state.RunState(cluster_ids=("mine",))
+    rt_ovh.require_test_cluster("mine", state)
+    with pytest.raises(rt_ovh.OvhError, match="other"):
+        rt_ovh.require_test_cluster("other", state)
+
+
+def test_only_known_leftovers_go() -> None:
+    """Only resources of the run are deleted, in the order load balancer, volume, gateway, network."""
+    api = FakeApi(removal_answers())
+    rt_ovh.remove(api, PROJECT, removable_region())
+    assert api.deletes() == [
+        f"{LB}/lb-vip",
+        f"{LB}/lb-float",
+        f"{CLOUD}/volume/vol-mine",
+        f"{REGION}/gateway/id-k8s-cluster-mine",
+        f"{REGION}/network/id-k8s-cluster-mine",
+    ]
+
+
+def test_ip_match_is_not_a_substring() -> None:
+    """An address that only starts with a known address is not own."""
+    answers = region_answers(
+        loadbalancers=[balancer("lb", "203.0.113.12")], floatingips=[{"id": "f", "ip": "203.0.113.21"}]
+    )
+    region = rt_ovh.read_region(FakeApi(answers), PROJECT, "GRA11")
+    left = rt_ovh.removable(region, OWN)
+    assert (left.loadbalancers, left.floating_ips) == ((), ())
+
+
+def test_own_floating_ip_goes() -> None:
+    """A floating IP with a known address is deleted after the load balancer."""
+    answers = region_answers(
+        loadbalancers=[balancer("lb", "203.0.113.1")], floatingips=[{"id": "fip", "ip": "203.0.113.2"}]
+    )
+    region = rt_ovh.removable(rt_ovh.read_region(FakeApi(answers), PROJECT, "GRA11"), OWN)
+    api = FakeApi({f"DELETE {LB}/lb": None, f"DELETE {REGION}/floatingip/fip": None})
+    rt_ovh.remove(api, PROJECT, region)
+    assert api.deletes() == [f"{LB}/lb", f"{REGION}/floatingip/fip"]
+
+
+def test_interfaces_and_subnets_go_first() -> None:
+    """Interfaces go before their gateway and subnets before their network."""
+    answers = removal_answers()
+    gateway = f"{REGION}/gateway/id-k8s-cluster-mine"
+    network = f"{REGION}/network/id-k8s-cluster-mine"
+    answers[f"GET {gateway}/interface"] = [{"id": "if-1"}]
+    answers[f"GET {network}/subnet"] = [{"id": "sub-1"}]
+    answers[f"DELETE {gateway}/interface/if-1"] = None
+    answers[f"DELETE {network}/subnet/sub-1"] = None
+    api = FakeApi(answers)
+    rt_ovh.remove(api, PROJECT, removable_region())
+    assert api.deletes()[3:] == [f"{gateway}/interface/if-1", gateway, f"{network}/subnet/sub-1", network]
+
+
+def test_missing_resource_counts_as_gone() -> None:
+    """A 404 on DELETE is no error."""
+    answers = removal_answers()
+    answers[f"DELETE {LB}/lb-vip"] = rt_ovh.OvhError("DELETE x: status 404", 404)
+    rt_ovh.remove(FakeApi(answers), PROJECT, removable_region())
+
+
+def test_failed_delete_tries_the_rest() -> None:
+    """Every resource is tried; the error names each failed call without the project ID."""
+    answers = removal_answers()
+    answers[f"DELETE {LB}/lb-vip"] = rt_ovh.OvhError("refused", 409)
+    answers[f"DELETE {CLOUD}/volume/vol-mine"] = rt_ovh.OvhError("refused", 500)
+    api = FakeApi(answers)
+    with pytest.raises(rt_ovh.OvhError) as caught:
+        rt_ovh.remove(api, PROJECT, removable_region())
+    assert api.deletes()[-1] == f"{REGION}/network/id-k8s-cluster-mine"
+    message = str(caught.value)
+    assert "DELETE /v1/cloud/project/{project}/region/GRA11/loadbalancing/loadbalancer/lb-vip" in message
+    assert "DELETE /v1/cloud/project/{project}/volume/vol-mine" in message
+    assert PROJECT not in message
+
+
+def test_quota_in_use_blocks() -> None:
+    """A used quota blocks a region with empty lists; zero and null do not."""
+    busy = region_answers(quota=[quota_row(usedGateways=1)])
+    assert rt_ovh.in_use(rt_ovh.read_region(FakeApi(busy), PROJECT, "GRA11")) == ["quota usedGateways=1"]
+    idle = region_answers(quota=[quota_row(usedCores=None)])
+    assert rt_ovh.in_use(rt_ovh.read_region(FakeApi(idle), PROJECT, "GRA11")) == []
+
+
+def test_public_network_is_no_leftover() -> None:
+    """Only private networks count as part of the region."""
+    public = {"id": "ext", "name": "Ext-Net", "visibility": "public"}
+    region = rt_ovh.read_region(FakeApi(region_answers(networks=[public])), PROJECT, "GRA11")
+    assert region.networks == ()
+    assert rt_ovh.in_use(region) == []
+    answers = region_answers(networks=[public, private("n1", "rest")])
+    assert rt_ovh.in_use(rt_ovh.read_region(FakeApi(answers), PROJECT, "GRA11")) == ["network rest"]
+
+
+def test_missing_quota_row_raises() -> None:
+    """A quota answer without the region is an error."""
+    api = FakeApi(region_answers(quota=[quota_row("DE1")]))
+    with pytest.raises(rt_ovh.OvhError, match="GRA11"):
+        rt_ovh.read_region(api, PROJECT, "GRA11")
+
+
+def test_failed_read_is_not_empty() -> None:
+    """A 500 on the gateways makes the whole read fail."""
+    api = FakeApi(region_answers(gateways=rt_ovh.OvhError("status 500", 500)))
+    with pytest.raises(rt_ovh.OvhError):
+        rt_ovh.read_region(api, PROJECT, "GRA11")
+
+
+@pytest.mark.parametrize("answer", [None, {}, [{"name": "no id"}]])
+def test_odd_answer_is_not_empty(answer: object) -> None:
+    """An answer with another shape is an error, not an empty list."""
+    api = FakeApi(region_answers(gateways=answer))
+    with pytest.raises(rt_ovh.OvhError, match="unexpected answer"):
+        rt_ovh.read_region(api, PROJECT, "GRA11")
+
+
+def test_wait_free_times_out() -> None:
+    """A region that stays busy ends in an error that names the rest."""
+    api = FakeApi(region_answers(gateways=resources("stuck")))
+    slept: list[float] = []
+    with pytest.raises(rt_ovh.OvhError, match="gateway stuck"):
+        rt_ovh.wait_free(
+            lambda: rt_ovh.read_region(api, PROJECT, "GRA11"), rt_ovh.Watch(timeout=60, interval=15), slept.append
+        )
+    assert sum(slept) == 60
+
+
+def test_wait_free_returns_when_free() -> None:
+    """A region that becomes free ends the wait."""
+    regions = iter(
+        [
+            rt_ovh.read_region(FakeApi(region_answers(gateways=resources("g"))), PROJECT, "GRA11"),
+            rt_ovh.read_region(FakeApi(region_answers()), PROJECT, "GRA11"),
+        ]
+    )
+    slept: list[float] = []
+    rt_ovh.wait_free(lambda: next(regions), rt_ovh.Watch(), slept.append)
+    assert slept == [15]
+
+
+def network(vlan: int | None, name: str = "k8s-cluster-mine") -> object:
+    """Return a network of a snapshot."""
+    return rt_ovh.Network(id=f"id-{name}-{vlan}", name=name, vlan=vlan)
+
+
+def snapshot(**over: object) -> object:
+    """Return a snapshot, empty unless overridden."""
+    return rt_ovh.Snapshot(**{"clusters": {}, "networks": (), "user_ids": (), "buckets": ()} | over)
+
+
+def test_dev_vlan_conflicts() -> None:
+    """The network of the cluster conflicts on a forbidden VLAN only."""
+    forbidden = frozenset({10})
+    assert rt_ovh.vlan_conflict([network(10)], "mine", forbidden) == network(10)
+    assert rt_ovh.vlan_conflict([network(1234)], "mine", forbidden) is None
+
+
+@pytest.mark.parametrize("networks", [[], [(10, "k8s-cluster-mine-2")], [(None, "k8s-cluster-mine")]])
+def test_unchecked_vlan_raises(networks: list[tuple[int | None, str]]) -> None:
+    """Without a network of the cluster with a VLAN, nothing is checked."""
+    with pytest.raises(rt_ovh.OvhError):
+        rt_ovh.vlan_conflict([network(vlan, name) for vlan, name in networks], "mine", frozenset({10}))
+
+
+def test_dev_project_vlan_is_forbidden() -> None:
+    """VLANs of the dev project, of the earlier state and VLAN 10 are forbidden."""
+    before = snapshot(networks=(network(20, "demo"),))
+    assert rt_ovh.dev_vlans(before, [network(30, "dev"), network(None, "public")]) == frozenset({10, 20, 30})
+
+
+def record(field_type: str, sub_domain: str | None, record_id: int = 1) -> object:
+    """Return a DNS record."""
+    return rt_ovh.Record(id=record_id, fieldType=field_type, subDomain=sub_domain, target="203.0.113.1")
+
+
+def test_stage_record_is_foreign() -> None:
+    """Only apex NS and SOA and the own A records are not foreign."""
+    records = [
+        record("A", "stage"),
+        record("NS", ""),
+        record("SOA", None),
+        record("A", "rt-12241000"),
+        record("A", "*.rt-12241000"),
+        record("TXT", "rt-12241000"),
+        record("A", "rt-12230900"),
+        record("NS", "sub"),
+    ]
+    assert rt_ovh.foreign_records(records, "12241000") == [
+        "A stage",
+        "TXT rt-12241000",
+        "A rt-12230900",
+        "NS sub",
+    ]
+
+
+def zone_answers(*records: tuple[int, str, str]) -> dict[str, object]:
+    """Return the answers of a zone with records as (ID, type, subdomain)."""
+    answers: dict[str, object] = {f"GET {ZONE}/record": [record_id for record_id, _, _ in records]}
+    for record_id, field_type, sub_domain in records:
+        answers[f"GET {ZONE}/record/{record_id}"] = {
+            "id": record_id,
+            "fieldType": field_type,
+            "subDomain": sub_domain,
+            "target": "203.0.113.9",
+            "ttl": 0,
+        }
+    answers[f"POST {ZONE}/refresh"] = None
+    return answers
+
+
+def test_dns_removes_own_records_only() -> None:
+    """Two own records are deleted and the zone is refreshed."""
+    answers = zone_answers(
+        (1, "A", "rt-12241000"), (2, "A", "*.rt-12241000"), (3, "A", "stage"), (4, "TXT", "rt-12241000")
+    )
+    answers |= {f"DELETE {ZONE}/record/1": None, f"DELETE {ZONE}/record/2": None}
+    api = FakeApi(answers)
+    rt_ovh.remove_records(api, "12241000")
+    assert [call for call in api.calls if not call.startswith("GET ")] == [
+        f"DELETE {ZONE}/record/1",
+        f"DELETE {ZONE}/record/2",
+        f"POST {ZONE}/refresh",
+    ]
+
+
+def test_dns_creates_and_updates_own_records() -> None:
+    """An existing own record is updated, a missing one created, then the zone is refreshed."""
+    answers = zone_answers((1, "A", "rt-12241000"), (3, "A", "stage"))
+    answers |= {f"PUT {ZONE}/record/1": None, f"POST {ZONE}/record": {}}
+    api = FakeApi(answers)
+    rt_ovh.set_records(api, "12241000", "203.0.113.1")
+    writes = [(call, body) for call, body in zip(api.calls, api.bodies, strict=True) if not call.startswith("GET ")]
+    assert writes == [
+        (f"PUT {ZONE}/record/1", {"subDomain": "rt-12241000", "target": "203.0.113.1", "ttl": 60}),
+        (
+            f"POST {ZONE}/record",
+            {"fieldType": "A", "subDomain": "*.rt-12241000", "target": "203.0.113.1", "ttl": 60},
+        ),
+        (f"POST {ZONE}/refresh", None),
+    ]
+
+
+@pytest.mark.parametrize(("run_id", "ip"), [("", "203.0.113.1"), ("12241000", "example.org"), ("12241000", "::1")])
+def test_dns_refuses_bad_input(run_id: str, ip: str) -> None:
+    """An empty run ID or a target that is no IPv4 address changes nothing."""
+    api = FakeApi({})
+    with pytest.raises(rt_ovh.OvhError):
+        rt_ovh.set_records(api, run_id, ip)
+    assert api.calls == []
+
+
+def snapshot_answers() -> dict[str, object]:
+    """Return the answers of a project with one cluster, network, user and bucket."""
+    return {
+        f"GET {CLOUD}/kube": ["c1", "gone"],
+        f"GET {CLOUD}/kube/c1": {"id": "c1", "name": "dev", "region": "GRA11", "status": "READY"},
+        f"GET {CLOUD}/kube/gone": rt_ovh.OvhError("status 404", 404),
+        f"GET {CLOUD}/network/private": [{"id": "pn-1", "name": "net", "vlanId": 10}],
+        f"GET {CLOUD}/user": [{"id": 7, "username": "u"}],
+        f"GET {BUCKETS}": [{"id": "b", "targetSpec": {"name": "lake"}}],
+    }
+
+
+def test_snapshot_reads_the_project() -> None:
+    """The snapshot holds clusters with status, networks, users and buckets."""
+    result = rt_ovh.read_snapshot(FakeApi(snapshot_answers()), PROJECT)
+    assert result == snapshot(
+        clusters={"c1": "dev GRA11 READY"},
+        networks=(rt_ovh.Network(id="pn-1", name="net", vlan=10),),
+        user_ids=("7",),
+        buckets=("lake",),
+    )
+
+
+def test_failed_cluster_read_raises() -> None:
+    """A cluster that cannot be read is an error."""
+    answers = snapshot_answers() | {f"GET {CLOUD}/kube/c1": rt_ovh.OvhError("status 500", 500)}
+    with pytest.raises(rt_ovh.OvhError):
+        rt_ovh.read_snapshot(FakeApi(answers), PROJECT)
+
+
+def test_changed_dev_cluster_is_reported() -> None:
+    """A status change, a new and a lost cluster are reported."""
+    before = snapshot(clusters={"a": "dev GRA11 READY", "b": "old GRA11 READY"})
+    after = snapshot(clusters={"a": "dev GRA11 UPDATING", "c": "new GRA11 READY"})
+    assert rt_ovh.snapshot_changes(before, after) == [
+        "cluster changed: a (dev GRA11 READY -> dev GRA11 UPDATING)",
+        "cluster removed: b (old GRA11 READY)",
+        "cluster added: c (new GRA11 READY)",
+    ]
+
+
+def test_new_network_is_reported() -> None:
+    """Networks, users and buckets are reported in both directions."""
+    before = snapshot(networks=(network(10, "old"),), user_ids=("1",), buckets=("a",))
+    after = snapshot(networks=(network(20, "new"),), user_ids=("2",), buckets=("b",))
+    assert rt_ovh.snapshot_changes(before, after) == [
+        "network removed: id-old-10 (old vlan 10)",
+        "network added: id-new-20 (new vlan 20)",
+        "user removed: 1",
+        "user added: 2",
+        "bucket removed: a",
+        "bucket added: b",
+    ]
+    assert rt_ovh.snapshot_changes(before, before) == []
+
+
+def mock_client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.Client:
+    """Return a client that answers from a handler."""
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_login_and_call_send_the_token() -> None:
+    """Login posts the client credentials and each call sends the token."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.host == "www.ovh.com":
+            return httpx.Response(200, json={"access_token": "tok"})
+        return httpx.Response(200, json=["x"])
+
+    api = rt_ovh.login(mock_client(handler), SecretStr("id"), SecretStr("secret"))
+    assert api.call("GET", "/v1/me") == ["x"]
+    assert str(seen[0].url) == "https://www.ovh.com/auth/oauth2/token"
+    assert seen[0].content == b"grant_type=client_credentials&scope=all&client_id=id&client_secret=secret"
+    assert str(seen[1].url) == "https://eu.api.ovh.com/v1/me"
+    assert seen[1].headers["Authorization"] == "Bearer tok"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [httpx.Response(401, text="secret"), httpx.Response(200, json={}), httpx.Response(200, text="secret")],
+)
+def test_failed_login_raises(response: httpx.Response) -> None:
+    """A refused or odd token answer raises without the body."""
+    with pytest.raises(rt_ovh.OvhError) as caught:
+        rt_ovh.login(mock_client(lambda _: response), SecretStr("id"), SecretStr("secret"))
+    assert "secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize("response", [httpx.Response(500, text="hidden"), httpx.Response(200, text="hidden")])
+def test_api_error_holds_no_body_or_project(response: httpx.Response) -> None:
+    """The error has method, path and status, without the body and the project ID."""
+    api = rt_ovh.OvhApi(mock_client(lambda _: response), SecretStr("tok"))
+    with pytest.raises(rt_ovh.OvhError) as caught:
+        api.call("GET", f"{CLOUD}/kube")
+    message = str(caught.value)
+    assert f"GET /v1/cloud/project/{{project}}/kube: status {response.status_code}" in message
+    assert PROJECT not in message
+    assert "hidden" not in message
+    assert caught.value.status == response.status_code
+
+
+def test_transport_error_hides_the_url() -> None:
+    """A connection failure raises OvhError without context that holds the URL."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        msg = f"cannot reach {request.url}"
+        raise httpx.ConnectError(msg)
+
+    api = rt_ovh.OvhApi(mock_client(handler), SecretStr("tok"))
+    with pytest.raises(rt_ovh.OvhError) as caught:
+        api.call("GET", f"{BUCKETS}")
+    assert PROJECT not in str(caught.value)
+    assert caught.value.__suppress_context__
+
+
+def test_api_refuses_other_paths() -> None:
+    """A path outside /v1 and /v2 is refused."""
+    api = rt_ovh.OvhApi(mock_client(lambda _: httpx.Response(200)), SecretStr("tok"))
+    with pytest.raises(rt_ovh.OvhError):
+        api.call("GET", "https://example.org/x")
+
+
+def test_api_follows_every_page() -> None:
+    """A paginated list is read to its last page."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "X-Pagination-Cursor" not in request.headers:
+            return httpx.Response(200, json=[1], headers={"X-Pagination-Cursor-Next": "two"})
+        assert request.headers["X-Pagination-Cursor"] == "two"
+        return httpx.Response(200, json=[2])
+
+    api = rt_ovh.OvhApi(mock_client(handler), SecretStr("tok"))
+    assert api.call("GET", BUCKETS) == [1, 2]
+
+
+def test_repeated_page_cursor_raises() -> None:
+    """A cursor that repeats ends in an error."""
+    response = httpx.Response(200, json=[1], headers={"X-Pagination-Cursor-Next": "same"})
+    api = rt_ovh.OvhApi(mock_client(lambda _: response), SecretStr("tok"))
+    with pytest.raises(rt_ovh.OvhError, match="cursor"):
+        api.call("GET", BUCKETS)
+
+
+class MemoryStore:
+    """Objects in a dict; `cut` shortens each written body by that many bytes."""
+
+    def __init__(self, objects: dict[str, bytes], cut: int = 0) -> None:
+        """Keep the objects and the number of bytes to cut."""
+        self.objects = dict(objects)
+        self._cut = cut
+
+    def sizes(self, prefix: str) -> dict[str, int]:
+        """Return the size of each object under a prefix."""
+        return {key: len(body) for key, body in self.objects.items() if key.startswith(prefix)}
+
+    def read(self, key: str) -> bytes:
+        """Return one object."""
+        return self.objects[key]
+
+    def write(self, key: str, body: bytes) -> None:
+        """Store one object."""
+        self.objects[key] = body[: len(body) - self._cut]
+
+
+ROUTE = rt_lake.Route(source_prefix="lake/", target_prefix="copy/")
+
+
+def test_copy_moves_the_prefix() -> None:
+    """Objects under the source prefix arrive under the target prefix."""
+    source = MemoryStore({"lake/a": b"12", "lake/b/c": b"345", "other": b"x"})
+    target = MemoryStore({"keep": b"z"})
+    assert rt_lake.copy_objects(source, target, ROUTE) == {"copy/a": 2, "copy/b/c": 3}
+    assert target.objects == {"keep": b"z", "copy/a": b"12", "copy/b/c": b"345"}
+
+
+def test_copy_size_difference_fails() -> None:
+    """A cut object ends in an error with its key."""
+    with pytest.raises(rt_lake.CopyError, match="copy/a"):
+        rt_lake.copy_objects(MemoryStore({"lake/a": b"12"}), MemoryStore({}, cut=1), ROUTE)
+
+
+def test_extra_target_object_fails() -> None:
+    """A target object without source ends in an error."""
+    with pytest.raises(rt_lake.CopyError, match="copy/old"):
+        rt_lake.copy_objects(MemoryStore({"lake/a": b"1"}), MemoryStore({"copy/old": b"1"}), ROUTE)
+
+
+def test_source_object_added_during_copy_fails() -> None:
+    """A source object that the target lacks ends in an error."""
+    source = MemoryStore({"lake/a": b"1"})
+    target = MemoryStore({})
+
+    def write(key: str, body: bytes) -> None:
+        source.objects["lake/late"] = b"1"
+        target.objects[key] = body
+
+    target.write = write
+    with pytest.raises(rt_lake.CopyError, match="copy/late"):
+        rt_lake.copy_objects(source, target, ROUTE)
+
+
+class KeyRefusedError(Exception):
+    """A stand-in for botocore's ClientError."""
+
+    def __init__(self, code: str) -> None:
+        """Keep the error code in the botocore shape."""
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+@pytest.mark.parametrize("code", ["SignatureDoesNotMatch", "NoSuchBucket", "InvalidAccessKeyId", "AccessDenied"])
+def test_new_key_gets_time(code: str) -> None:
+    """A refused new key is retried until it works."""
+    failures = [KeyRefusedError(code), KeyRefusedError(code)]
+    slept: list[float] = []
+
+    def probe() -> None:
+        if failures:
+            raise failures.pop()
+
+    rt_lake.wait_for_key(probe, slept.append)
+    assert len(slept) == 2
+
+
+def test_refused_key_times_out() -> None:
+    """A refusal that stays ends after 300 seconds."""
+    slept: list[float] = []
+
+    def probe() -> None:
+        code = "AccessDenied"
+        raise KeyRefusedError(code)
+
+    with pytest.raises(rt_lake.CopyError, match="AccessDenied"):
+        rt_lake.wait_for_key(probe, slept.append)
+    assert sum(slept) == 300
+
+
+@pytest.mark.parametrize("error", [KeyRefusedError("InternalError"), ValueError("boom")])
+def test_other_key_error_raises_at_once(error: Exception) -> None:
+    """Another error is not retried."""
+    slept: list[float] = []
+
+    def probe() -> None:
+        raise error
+
+    with pytest.raises(type(error)):
+        rt_lake.wait_for_key(probe, slept.append)
+    assert slept == []
+
+
+class FakeS3:
+    """The S3 calls of the lake store, over a dict, with one object per page."""
+
+    def __init__(self, objects: dict[str, bytes]) -> None:
+        """Keep the objects."""
+        self.objects = objects
+
+    def get_paginator(self, operation_name: str) -> "FakeS3":
+        """Return itself as the paginator of the listing."""
+        assert operation_name == "list_objects_v2"
+        return self
+
+    def paginate(self, **listing: str) -> list[dict[str, object]]:
+        """Return the pages, and an empty page without `Contents`."""
+        pages = [
+            {"Contents": [{"Key": key, "Size": len(body)}]}
+            for key, body in self.objects.items()
+            if key.startswith(listing.get("Prefix", ""))
+        ]
+        return [*pages, {}]
+
+    def get_object(self, **request: str) -> dict[str, object]:
+        """Return one object as a stream."""
+        return {"Body": io.BytesIO(self.objects[request["Key"]])}
+
+    def put_object(self, **request: object) -> None:
+        """Store one object."""
+        self.objects[request["Key"]] = request["Body"]
+
+
+def test_s3_store_reads_every_page() -> None:
+    """The store lists all pages under a prefix, reads and writes."""
+    client = FakeS3({"lake/a": b"1", "lake/b": b"22", "x": b""})
+    store = rt_lake.S3Store(client, "bucket")
+    assert store.sizes("lake/") == {"lake/a": 1, "lake/b": 2}
+    store.write("lake/c", b"333")
+    assert store.read("lake/c") == b"333"
