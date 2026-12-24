@@ -1,14 +1,19 @@
 # SPDX-License-Identifier: MPL-2.0
-# Qlik test on Cube Core (#306): the gateway publishes no port and shares network spike with Cube.
-# The service names come from the Qlik page examples. They are not checked against the real file (see #317).
+# Qlik test on Cube Core (#306, #317): the gateway publishes no port and shares network spike with Cube.
+# The service names and image tags come from the Qlik file with x-version 1.8.3. The digests pin these tags.
+# Both services share one SELinux level, because they share volumes and a new container must read the old files.
 services:
-  direct-access-agent:
+  direct-access-agent-1:
+    image: ghcr.io/qlik-download/direct-access-agent:1.8.3@sha256:20d713ae379d0c26f3d071092993e07e54114a3139e7c06057b5cabb1a460e1a
     ports: !reset []
-    security_opt: ["no-new-privileges:true"]
+    security_opt: ["no-new-privileges:true", "label=level:s0:c306,c317"]
     networks: !override [spike]
+    # Podman copies the root-owned /tmp/.dotnet of the image into the tmpfs, and the agent (uid 13600) then crashes.
+    tmpfs: !override ["/tmp:notmpcopyup"]
     environment:
       ALLOW_SOURCES: cube
-  dcaas:
+  dcaas-dg-1:
+    image: ghcr.io/qlik-download/dcaas-dg:6.72.3@sha256:c8d40b7ac8912996af2e76529b736dda3907bb4da6306e9089984f4484c1563e
     ports: !reset []
-    security_opt: ["no-new-privileges:true"]
+    security_opt: ["no-new-privileges:true", "label=level:s0:c306,c317"]
     networks: !override [spike]

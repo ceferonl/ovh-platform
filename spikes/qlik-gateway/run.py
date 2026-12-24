@@ -60,7 +60,7 @@ cube_rows = figures.cube_rows
 build_tables = figures.build_tables
 
 PROJECT = "srdp-qlik-gateway"
-AGENT_SERVICE = "direct-access-agent"
+AGENT_SERVICE = "direct-access-agent-1"
 QLIK_COMPOSE_ENV = "QLIK_GATEWAY_COMPOSE"
 QLIK_COMPOSE_NAME = "docker-compose.qlik-data-gateway-direct-access.yml"
 ODS_DATABASE = "ods"
