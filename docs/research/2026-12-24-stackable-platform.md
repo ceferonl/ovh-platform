@@ -8,7 +8,7 @@ Op papier neemt Stackable Kafka en Trino over.
 Dagster, DuckDB met DuckLake, Kafka Connect met Debezium, Lakekeeper, Zitadel, de opslag, PostgreSQL en Apicurio blijven ernaast draaien.
 Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).
 
-Deze notitie hoort bij #176 en milestone pad E.
+Deze notitie hoort bij #176 en milestone 7 (Verkenning: keuzes naar een platform in productie).
 De code staat in `spikes/stackable/`, de tests in `tests/spikes/test_stackable.py`, en de recepten heten `spike-stackable-run` en `spike-stackable-down` in de `Justfile`.
 De eerste proef van `just spike-stackable-run up` faalde op 24 december 2026.
 Op het issue is daarna optie c gekozen.

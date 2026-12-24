@@ -6,7 +6,7 @@ Met een gesloten contentmodel en de regel `BACKWARD` laat de registry een kolom 
 Met het open contentmodel van de standaardinstelling en de regel `FULL` zet de registry de taak van de connector op `FAILED` bij elke kolom erbij of eraf.
 Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).
 
-Deze notitie hoort bij #166 en milestone pad E.
+Deze notitie hoort bij #166 en milestone 7 (Verkenning: keuzes naar een platform in productie).
 De code staat in `spikes/schema-registry/`, en de recepten heten `spike-registry-run` en `spike-registry-down` in de `Justfile`.
 Alle runs draaiden op 24 december 2026 op de Beelink, elk vanaf lege volumes en met synthetische data.
 De spike kent twee modi, `full` en `closed`, en de modus `full` draaide drie keer en de modus `closed` twee keer.

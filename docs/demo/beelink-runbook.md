@@ -312,6 +312,35 @@ De demo staat in `docs/demo/kafka-events.md`.
 
    Controleer dat de uitvoer `0` is.
 
+## Testset voor een cloudrun
+
+De testset van `docs/demo/testset-cloudrun.md` draait ook op de Beelink.
+De Beelink gebruikt een mkcert-certificaat, dus geef het CA-bestand mee.
+De set wist de demodata.
+
+1. Zet de commit van je worktree op de stack.
+   Het recept neemt ook de lease.
+
+   ```bash
+   just beelink-up
+   ```
+
+2. Draai het profiel `lakehouse`.
+
+   ```bash
+   just beelink-run hhs-testset "$(just --evaluate domain)" lakehouse compose "$(mkcert -CAROOT)/rootCA.pem"
+   ```
+
+3. Draai het profiel `integratie`.
+
+   ```bash
+   just beelink-run hhs-testset "$(just --evaluate domain)" integratie compose "$(mkcert -CAROOT)/rootCA.pem"
+   ```
+
+   Controleer dat beide runs met code 0 eindigen.
+
+4. Geef de lease vrij met `just beelink-release`.
+
 ## De stack delen
 
 Meerdere sessies delen één stack.
