@@ -78,6 +78,7 @@ class RunState(BaseModel):
     volume_ids: tuple[str, ...] = ()
     lb_ips: tuple[str, ...] = ()
     lake_bucket: str = ""
+    dump_name: str = ""
     mutated: bool = False
     compared: bool = False
 

@@ -51,6 +51,7 @@ from rt_cluster import (
     stamp,
 )
 from rt_ovh import OvhError, Watch
+from rt_platform import run_chain, run_just
 from rt_secrets import SavedSecret, manifests
 from rt_shell import Call, ShellError, load_settings
 from rt_state import Command, Phase, domain, new_run_id, require, write_private
@@ -68,11 +69,7 @@ CRD_TIMEOUT = "120s"
 # Helm waits up to HELM_TIMEOUT for each of the five hook Jobs of the chart, one after the other.
 HELM_CALL_TIMEOUT = 6 * 15 * 60
 ROLLOUT_TIMEOUT = "900s"
-PSQL_TIMEOUT = 3600
 PASSWORD_LENGTH = 24
-DATABASE_POD = "db-postgresql-primary-0"
-# The password stays in the pod, and psql gets the database as an argument.
-PSQL = 'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" exec psql -X -q -A -t -h 127.0.0.1 -U postgres -d "$1"'
 LOGIN_EXTRAS = ("--group", "recording", "--extra", "api", "--extra", "ducklake", "--extra", "platform")
 LOGIN_SCRIPT = "spikes/restore-test/rt_login.py"
 OK = 200
@@ -443,16 +440,9 @@ def _wait_https(ctx: Context, url: str) -> None:
         raise StepError(msg)
 
 
-def _just(ctx: Context, recipe: str, *args: str) -> str:
-    """Run a recipe of the Justfile on the test cluster and return its stdout."""
-    justfile = str(ctx.repo_root / "Justfile")
-    argv = ("just", "--justfile", justfile, f"kubeconfig={kubeconfig(ctx)}", recipe, *args)
-    return ctx.shell.run(Call(argv=argv))
-
-
 def set_accounts(ctx: Context) -> None:
     """Create the roles, the service accounts and the project ID of the platform."""
-    _just(ctx, "prod-demo-accounts", str(ctx.state_dir))
+    run_just(ctx, "prod-demo-accounts", str(ctx.state_dir))
 
 
 def wait_rollouts(ctx: Context) -> None:
@@ -507,7 +497,7 @@ def check_login(ctx: Context) -> None:
 
 def check_oeapi(ctx: Context) -> None:
     """Check the status codes of the OEAPI without a token, without the role and with it."""
-    logger.info("OEAPI: %s", _just(ctx, "prod-oeapi-check", str(ctx.state_dir)).strip())
+    logger.info("OEAPI: %s", run_just(ctx, "prod-oeapi-check", str(ctx.state_dir)).strip())
 
 
 def _fill_and_check(ctx: Context) -> None:
@@ -516,7 +506,7 @@ def _fill_and_check(ctx: Context) -> None:
     for url in (f"https://api.{name}/persons", f"https://dagster.{name}/"):
         _wait_https(ctx, url)
     ensure_viewer(ctx)
-    _just(ctx, "prod-hr-chain")
+    run_chain(ctx)
     check_oeapi(ctx)
     check_login(ctx)
 
@@ -557,28 +547,6 @@ def up(ctx: Context, version: str, stop_after: Literal["", "network"]) -> None:
     stamp(ctx, "up_ended")
     save(ctx, phase=Phase.UP)
     logger.info("The platform is up.")
-
-
-def psql(ctx: Context, database: str, script: bytes) -> tuple[str, str]:
-    """Run a script as the superuser in the PostgreSQL pod.
-
-    psql goes on after an SQL error, so the caller has to judge stderr.
-
-    Args:
-        ctx: The context.
-        database: The database to connect to.
-        script: The SQL, which goes through stdin.
-
-    Returns:
-        The rows as unaligned text without headers, and stderr.
-
-    Raises:
-        ShellError: psql cannot connect or cannot run the script.
-    """
-    pod = ("exec", "-i", "-n", NAMESPACE, DATABASE_POD, "-c", "postgresql", "--")
-    argv = ("kubectl", *pod, "bash", "-c", PSQL, "psql", database)
-    env = {"KUBECONFIG": str(kubeconfig(ctx))}
-    return ctx.shell.run_split(Call(argv=argv, stdin=script, env=env, timeout=PSQL_TIMEOUT))
 
 
 # Down

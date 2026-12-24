@@ -2,12 +2,14 @@
 """Save and restore the Kubernetes Secrets of the recovery test."""
 
 import base64
+import json
 import tomllib
 from collections.abc import Sequence
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter
 
+SECRETS_FILE = "secrets.json"
 ZITADEL_SECRETS = ("iam-admin", "iam-admin-pat", "login-client")
 S3_SECRETS = ("srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader")
 REQUIRED_KEYS = (
@@ -100,3 +102,34 @@ def manifests(saved: Sequence[SavedSecret], omit: frozenset[str]) -> str:
         for item in saved
         if item.name not in omit
     )
+
+
+def dump_saved(saved: Sequence[SavedSecret]) -> str:
+    """Return the saved Secrets as JSON, with their values."""
+    return json.dumps(
+        [
+            {
+                "name": item.name,
+                "type": item.type,
+                "data": {key: value.get_secret_value() for key, value in item.data.items()},
+            }
+            for item in saved
+        ],
+        indent=2,
+    )
+
+
+def load_saved(text: str) -> list[SavedSecret]:
+    """Return the Secrets in the JSON of `dump_saved`.
+
+    Raises:
+        pydantic.ValidationError: The text has another shape. The error holds no value.
+    """
+    return TypeAdapter(list[SavedSecret]).validate_json(text)
+
+
+def values_of(saved: Sequence[SavedSecret]) -> set[str]:
+    """Return every value of the saved Secrets, as base64 and as text."""
+    encoded = {value.get_secret_value() for item in saved for value in item.data.values()}
+    texts = {base64.b64decode(value).decode(errors="replace") for value in encoded}
+    return encoded | texts | {text.strip() for text in texts}

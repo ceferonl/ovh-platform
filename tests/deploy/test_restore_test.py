@@ -1,6 +1,7 @@
 """Check the recovery test (#383) offline, without credentials."""
 
 import base64
+import hashlib
 import importlib
 import importlib.util
 import io
@@ -46,6 +47,9 @@ probe_stand = importlib.import_module("probe_stand")
 rt_ovh = importlib.import_module("rt_ovh")
 rt_lake = importlib.import_module("rt_lake")
 rt_cluster = importlib.import_module("rt_cluster")
+rt_platform = importlib.import_module("rt_platform")
+rt_backup = importlib.import_module("rt_backup")
+probe_dagster = importlib.import_module("probe_dagster")
 rt_phases = importlib.import_module("rt_phases")
 # run.py has no rt_ prefix, so it gets a name of its own in sys.modules.
 RUN_SPEC = importlib.util.spec_from_file_location("rt_run_cli", REPO_ROOT / "spikes" / "restore-test" / "run.py")
@@ -1852,6 +1856,8 @@ BUCKET_OUTPUTS = {
     "secret_access_key": "backup-secret-1",
 }
 ACCESS_OUTPUTS = {"client_id": "rt-id-1", "client_secret": "rt-secret-1"}
+NOT_TEXT = b"\xff\xfe\x00\r\n\x80 "
+DUMP_BODY = b"--\n" + NOT_TEXT + b"\n-- PostgreSQL database cluster dump complete\n--\n\n"
 
 
 def tofu_resource(address: str, **values: str) -> dict[str, object]:
@@ -1867,8 +1873,27 @@ def cluster_resource(cluster_id: str = "c1") -> dict[str, object]:
     return tofu_resource("ovh_cloud_project_kube.srdp", id=cluster_id, kubeconfig=f"kubeconfig of {cluster_id}")
 
 
+class LoggedStore(MemoryStore):
+    """The objects of one bucket of the world, which records each write."""
+
+    def __init__(self, name: str, events: list[str]) -> None:
+        """Start empty."""
+        super().__init__({})
+        self._name = name
+        self._events = events
+
+    def write(self, key: str, body: bytes) -> None:
+        """Store one object."""
+        self._events.append(f"put {self._name} {key}")
+        super().write(key, body)
+
+
 class World:
     """A fake project, cluster, DNS zone and set of tofu states that keep one list of events."""
+
+    NEW_DUMP = "pg_dumpall-2026-12-24-10-00.pgdump"
+    OLD_DUMP = "pg_dumpall-2026-12-24-02-00.pgdump"
+    DUMP_IMAGE = "registry.example.test/postgresql@sha256:1"
 
     def __init__(self) -> None:
         """Start with the dev cluster and its network, and nothing of the test."""
@@ -1894,6 +1919,93 @@ class World:
         self.slept = 0.0
         self.named = ""
         self.releases: list[dict[str, object]] = []
+        self.stores = {name: LoggedStore(name, self.events) for name in ("rt-lake", "rt-backup")}
+        self.data_path = "s3://rt-lake/restore-test/"
+        self.secrets: dict[str, dict[str, str]] = {}
+        self.instigators = [
+            {"kind": kind, "location": "hr", "name": name, "id": f"id-{name}", "status": status}
+            for kind, name, status in (
+                ("schedule", "hr_chain_schedule", "RUNNING"),
+                ("sensor", "hr_run_success_sensor", "RUNNING"),
+                ("sensor", "optional_sensor", "STOPPED"),
+            )
+        ]
+        self.stuck = ""
+        self.active: list[int] = []
+        self.runs = ["run-1"]
+        self.tables = {name: {"rows": 3, "checksum": "a"} for name in TABLES}
+        self.sql_errors: dict[str, str] = {}
+        old = datetime(2026, 12, 24, 2, 0, tzinfo=UTC)
+        self.dumps = {self.OLD_DUMP: (old.timestamp(), DUMP_BODY)}
+        self.dump_body: bytes | None = DUMP_BODY
+        self.on_dump: Callable[[], object] = lambda: None
+        self.on_stand: Callable[[], object] = lambda: None
+        self.job_started: datetime | None = None
+        self.job_result = "Complete"
+        self.pod = False
+        self.lost_bytes = 0
+
+    def now(self) -> datetime:
+        """Return a clock that moves with each sleep."""
+        return datetime(2026, 12, 24, 10, 0, tzinfo=UTC) + timedelta(seconds=self.slept)
+
+    def fill(self) -> None:
+        """Put objects in the data bucket and the Secrets of an installed platform in the cluster."""
+        for key, body in (("bronze/a.parquet", b"a1"), ("gold/b.parquet", b"b22")):
+            self.stores["rt-lake"].objects[f"restore-test/{key}"] = body
+        keys = {
+            "srdp-zitadel": ("masterkey",),
+            "srdp-postgres": ("password", "replication-password"),
+            "srdp-oauth2-proxy": ("client-id",),
+            "srdp-ducklake-s3-writer": ("secret",),
+            "iam-admin": ("key",),
+            "iam-admin-pat": ("pat",),
+            "login-client": ("pat",),
+        }
+        self.secrets = {
+            name: {key: base64.b64encode(f"{key}-value".encode()).decode() for key in names}
+            for name, names in keys.items()
+        }
+
+    def running(self) -> list[str]:
+        """Return the names of the schedules and sensors that are on."""
+        return [item["name"] for item in self.instigators if item["status"] == "RUNNING"]
+
+    def open_store(self, settings: object) -> LoggedStore:
+        """Return the objects of a bucket."""
+        return self.stores[settings.bucket]
+
+    def probe(self, command: str, items: str = "[]") -> str:
+        """Answer probe_dagster.py."""
+        if command == "active":
+            return f"{self.active.pop(0) if self.active else 0}\n"
+        status = {"stop": "STOPPED", "start": "RUNNING"}.get(command)
+        names = {item["name"] for item in json.loads(items)} - ({self.stuck} if command == "stop" else set())
+        if status:
+            self.instigators = [
+                item | {"status": status} if item["name"] in names else item for item in self.instigators
+            ]
+        return json.dumps(self.instigators) if command == "list" else ""
+
+    def query(self, database: str) -> str:
+        """Answer psql."""
+        if database in self.sql_errors:
+            return ""
+        rows = {
+            "zitadel": ["user-1", "user-2"],
+            "dagster": self.runs,
+            "marquez": ["hr/chain", "hr/gold"],
+            "ducklake": [self.data_path],
+        }
+        return "".join(f"{row}\n" for row in rows[database])
+
+    def run_dump_job(self) -> None:
+        """Start the Job, which needs the volume that the reader can hold."""
+        assert not self.pod
+        self.job_started = self.now()
+        if self.dump_body is not None:
+            self.dumps[self.NEW_DUMP] = (self.now().timestamp() + 0.5, self.dump_body)
+        self.on_dump()
 
     def fails(self, event: str) -> bool:
         """Record an event and tell whether it has to fail this time."""
@@ -1942,6 +2054,7 @@ class World:
 
     def sleep(self, seconds: float) -> None:
         """Count the seconds; a deleted cluster and a load balancer without its Service leave meanwhile."""
+        self.events.append(f"sleep {seconds:g}")
         self.slept += seconds
         self.clusters = {key: value for key, value in self.clusters.items() if value["status"] != "DELETING"}
         if not self.service and self.lb_leaves:
@@ -1956,11 +2069,16 @@ class World:
             raise rt_ovh.OvhError(msg, 400)
         return self
 
-    def empty(self, settings: object) -> int:
-        """Empty a bucket."""
-        self.events.append(f"empty {settings.bucket}")
-        self.emptied.append(settings.bucket)
-        return 0
+    def empty(self, settings: object, prefix: str) -> int:
+        """Empty a bucket, or only a prefix of it."""
+        self.events.append(f"empty {settings.bucket} {prefix}".strip())
+        if not prefix:
+            self.emptied.append(settings.bucket)
+        store = self.stores[settings.bucket]
+        gone = list(store.sizes(prefix))
+        for key in gone:
+            del store.objects[key]
+        return len(gone)
 
     def status(self, url: str) -> int:
         """Answer an anonymous GET."""
@@ -2036,7 +2154,8 @@ class FakeShell(rt_shell.Shell):
         self._world.calls.append(call)
         name = call.argv[0]
         answer = {"tofu": self._tofu, "kubectl": self._kubectl}.get(name, self._other)(call)
-        return answer, ""
+        error = self._world.sql_errors.get(call.argv[-1], "") if "psql" in call.argv else ""
+        return answer, error
 
     def _event(self, event: str) -> None:
         if self._world.fails(event):
@@ -2107,10 +2226,67 @@ class FakeShell(rt_shell.Shell):
         if "get pv" in text:
             items = [{"spec": {"csi": {"volumeHandle": item}}} for item in world.pvs]
             return json.dumps({"items": [*items, {"spec": {}}]})
+        if "exec" in call.argv or any(part in text for part in (" job ", "cronjob", "pod", "apply -n srdp -f -")):
+            return self._exec(call) if "exec" in call.argv else self._dump_objects(text)
         if "get secret" in text:
-            return json.dumps({"data": {"pat": base64.b64encode(b"admin-pat-1").decode()}})
+            return self._secret(call.argv[call.argv.index("secret") + 1])
         if "get deployment" in text:
             return "deployment.apps/api\ndeployment.apps/hub\n"
+        return ""
+
+    def _secret(self, name: str) -> str:
+        """Return a Secret; before `fill`, every Secret holds the admin token."""
+        secrets = self._world.secrets
+        data = secrets.get(name) if secrets else {"pat": base64.b64encode(b"admin-pat-1").decode()}
+        return json.dumps({"metadata": {"name": name}, "type": "Opaque", "data": data}) if data else ""
+
+    def _dump_objects(self, text: str) -> str:
+        """Answer a command on the CronJob, the Job or the reader of the dump."""
+        world = self._world
+        if "create job" in text:
+            assert "--from=cronjob/db-postgresql-primary-pgdumpall" in text
+            world.run_dump_job()
+        elif "delete job" in text:
+            world.job_started = None
+        elif "delete pod" in text or "apply" in text:
+            world.pod = "apply" in text
+        elif "get cronjob" in text:
+            return world.DUMP_IMAGE
+        elif "get job" in text:
+            ended = world.job_result and world.now() > world.job_started
+            conditions = [{"type": world.job_result, "status": "True"}] if ended else []
+            created = world.job_started.strftime("%Y-%m-%dT%H:%M:%SZ")
+            return json.dumps({"metadata": {"creationTimestamp": created}, "status": {"conditions": conditions}})
+        return ""
+
+    def _exec(self, call: "rt_shell.Call") -> str:
+        """Answer a program in a pod."""
+        world, command = self._world, call.argv[call.argv.index("--") + 1 :]
+        if command[:2] == ("python", "-") and len(command) == 2:
+            assert call.stdin == (REPO_ROOT / "spikes/restore-test/probe_stand.py").read_bytes()
+            world.events.append("probe_stand")
+            world.on_stand()
+            return json.dumps({"tables": world.tables}) + "\n"
+        if command[:2] == ("python", "-"):
+            assert call.stdin == (REPO_ROOT / "spikes/restore-test/probe_dagster.py").read_bytes()
+            return world.probe(*command[2:])
+        if command == ("python", "-m", "seed", "mutate-fte"):
+            world.tables["hr.public.contract"] = {"rows": 3, "checksum": "b"}
+            return ""
+        if "psql" in command:
+            return world.query(command[-1])
+        return self._read_dump(command, call.stdout_path)
+
+    def _read_dump(self, command: tuple[str, ...], target: Path | None) -> str:
+        """Answer a program in the reader of the dump."""
+        world = self._world
+        assert world.pod
+        if command[0] == "find":
+            return "".join(f"{written:.10f} {name}\n" for name, (written, _) in world.dumps.items())
+        body = world.dumps[Path(command[-1]).name][1]
+        if command[0] == "sha256sum":
+            return f"{hashlib.sha256(body).hexdigest()}  {command[-1]}\n"
+        target.write_bytes(body[: len(body) - world.lost_bytes])
         return ""
 
     def _other(self, call: "rt_shell.Call") -> str:
@@ -2129,6 +2305,10 @@ class FakeShell(rt_shell.Shell):
         if text.startswith("helm uninstall"):
             self._world.service = False
             self._world.releases.clear()
+        if call.argv[-1] == "prod-hr-chain":
+            self._world.runs.append(f"run-{len(self._world.runs) + 1}")
+            if self._world.tables["hr.public.contract"]["checksum"] == "b":
+                self._world.tables["lake.gold.contract"] = {"rows": 4, "checksum": "b"}
         if text.startswith("dig"):
             return "ns1.example.test.\n" if " NS" in text else f"{LB_IP}\n"
         return ""
@@ -2157,8 +2337,9 @@ def ctx(tmp_path: Path, world: World) -> "rt_cluster.Context":
             connect=world.connect,
             status=world.status,
             empty=world.empty,
+            open_store=world.open_store,
             sleep=world.sleep,
-            now=lambda: datetime(2026, 12, 24, 10, 0, tzinfo=UTC),
+            now=world.now,
             which=lambda name: f"/bin/{name}",
         ),
     )
@@ -2749,7 +2930,7 @@ def test_service_goes_before_destroy(built: "rt_cluster.Context", world: World) 
     left: list[int] = []
     empty = built.effects.empty
     effects = built.effects.model_copy(
-        update={"empty": lambda lake: left.append(len(world.region["loadbalancer"])) or empty(lake)}
+        update={"empty": lambda *lake: left.append(len(world.region["loadbalancer"])) or empty(*lake)}
     )
     rt_cluster.destroy_cluster(built.model_copy(update={"effects": effects}))
     assert world.index("delete svc srdp-traefik -n srdp --ignore-not-found") < world.index("tofu platform destroy")
@@ -2828,7 +3009,7 @@ def test_refused_delete_times_out(built: "rt_cluster.Context", world: World) -> 
 def test_full_bucket_keeps_its_keys(built: "rt_cluster.Context", world: World) -> None:
     """When the data bucket cannot be emptied, only the cluster is destroyed and the error says so."""
 
-    def refuse(_settings: object) -> int:
+    def refuse(_settings: object, _prefix: str) -> int:
         msg = "1 object is left"
         raise RuntimeError(msg)
 
@@ -2909,12 +3090,675 @@ def test_down_keeps_foreign_records(built: "rt_cluster.Context", world: World) -
 
 def test_psql_reads_password_in_pod(built: "rt_cluster.Context", world: World) -> None:
     """The script goes through stdin and the password stays in the pod."""
-    rt_phases.psql(built, "zitadel", b"SELECT 1;")
+    rt_platform.psql(built, "zitadel", b"SELECT 1;")
     call = world.calls[-1]
     assert call.stdin == b"SELECT 1;"
     assert "POSTGRES_PASSWORD_FILE" in " ".join(call.argv)
     assert call.argv[-1] == "zitadel"
     assert not call.show_output
+
+
+# Backup and loss
+
+
+def test_stdout_file_keeps_every_byte(tmp_path: Path) -> None:
+    """Stdout that is not text reaches a private file unchanged, and stays out of the log."""
+    target = tmp_path / "out"
+    target.write_bytes(b"old and longer than the new content")
+    target.chmod(0o644)
+    script = f"import sys; sys.stdout.buffer.write({NOT_TEXT!r}); sys.stderr.write('note')"
+    call = rt_shell.Call(argv=(sys.executable, "-c", script), stdout_path=target)
+    assert rt_shell.Shell(tmp_path / "x.log").run_split(call) == ("", "note")
+    assert target.read_bytes() == NOT_TEXT
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert f"stdout {len(NOT_TEXT)} bytes" in (tmp_path / "x.log").read_text()
+
+
+def test_empty_lake_keeps_other_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a prefix, only the objects under it go."""
+    client, _, settings = lake_client(monkeypatch)
+    client.buckets["lake"] = ["lake/a", "lake/b", "dump/c", "lakes"]
+    assert rt_lake.empty_lake(settings, "lake/") == 2
+    assert client.buckets["lake"] == ["dump/c", "lakes"]
+
+
+def test_saved_secrets_survive_the_file() -> None:
+    """The text of secrets.json gives the same manifests, so it holds values and no stars."""
+    text = rt_secrets.dump_saved(saved_secrets())
+    assert ENCODED in text
+    again = rt_secrets.load_saved(text)
+    assert rt_secrets.manifests(again, frozenset()) == rt_secrets.manifests(saved_secrets(), frozenset())
+
+
+# probe_dagster.py
+
+
+class FakeDagster:
+    """The GraphQL answers of a webserver, with a schedule and a sensor in location hr."""
+
+    def __init__(self) -> None:
+        """Start with a running schedule and a stopped sensor."""
+        self.status = {"chain": "RUNNING", "watch": "STOPPED"}
+        self.entry: dict[str, object] = {
+            "name": "hr",
+            "loadStatus": "LOADED",
+            "locationOrLoadError": {"__typename": "RepositoryLocation"},
+        }
+        self.answers: dict[str, dict[str, object]] = {}
+        self.errors: list[dict[str, str]] = []
+        self.sent: list[tuple[str, object]] = []
+
+    def post(self, url: str, query: str, variables: object = None) -> dict[str, object]:
+        """Answer one document."""
+        assert url == "http://srdp-dagster-webserver.srdp.svc.cluster.local:80/graphql"
+        field = next(name for name in self._data() if f"{name}(" in query or f"{name} {{" in query)
+        self.sent.append((field, variables))
+        names = [name for name in self._data() if name in query]
+        if self.errors:
+            return {"data": None, "errors": self.errors}
+        return {"data": {name: self.answers.get(name) or self._data(variables)[name]() for name in names}}
+
+    def _set(self, name: str, status: str) -> dict[str, str]:
+        self.status[name] = status
+        return self._state(name)
+
+    def _state(self, name: str) -> dict[str, str]:
+        return {"id": f"id-{name}", "status": self.status[name]}
+
+    def _data(self, variables: object = None) -> dict[str, Callable[[], dict[str, object]]]:
+        """Return a function per root field."""
+        done, sensor = "ScheduleStateResult", "StopSensorMutationResult"
+        repository = {
+            "location": {"name": "hr"},
+            "schedules": [{"name": "chain", "scheduleState": self._state("chain")}],
+            "sensors": [{"name": "watch", "sensorState": self._state("watch")}],
+        }
+        return {
+            "workspaceOrError": lambda: {"__typename": "Workspace", "locationEntries": [self.entry]},
+            "repositoriesOrError": lambda: {"__typename": "RepositoryConnection", "nodes": [repository]},
+            "runsOrError": lambda: {"__typename": "Runs", "count": 2},
+            "stopRunningSchedule": lambda: {
+                "__typename": done,
+                "scheduleState": self._set(variables["id"].removeprefix("id-"), "STOPPED"),
+            },
+            "stopSensor": lambda: {
+                "__typename": sensor,
+                "instigationState": self._set(variables["id"].removeprefix("id-"), "STOPPED"),
+            },
+            "startSchedule": lambda: {
+                "__typename": done,
+                "scheduleState": self._set(variables["selector"]["scheduleName"], "RUNNING"),
+            },
+            "startSensor": lambda: {
+                "__typename": "Sensor",
+                "sensorState": self._set(variables["selector"]["sensorName"], "RUNNING"),
+            },
+        }
+
+
+@pytest.fixture
+def dagster(monkeypatch: pytest.MonkeyPatch) -> FakeDagster:
+    """Return a fake webserver that probe_dagster.py talks to."""
+    fake = FakeDagster()
+    monkeypatch.setattr(probe_dagster, "post_graphql", fake.post)
+    return fake
+
+
+CHAIN_ITEM = {"kind": "schedule", "location": "hr", "name": "chain", "id": "id-chain", "status": "RUNNING"}
+WATCH_ITEM = {"kind": "sensor", "location": "hr", "name": "watch", "id": "id-watch", "status": "STOPPED"}
+
+
+def test_probe_lists_schedules_and_sensors(dagster: FakeDagster, capsys: pytest.CaptureFixture[str]) -> None:
+    """`list` gives every schedule and sensor with its status."""
+    probe_dagster.main(["list"])
+    assert json.loads(capsys.readouterr().out) == [CHAIN_ITEM, WATCH_ITEM]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"locationOrLoadError": {"__typename": "PythonError"}},
+        {"locationOrLoadError": None},
+        {"loadStatus": "LOADING"},
+    ],
+    ids=["error", "nothing", "loading"],
+)
+def test_unloaded_location_fails_list(
+    dagster: FakeDagster, entry: dict[str, object], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A location that did not load hides its schedules, so `list` fails and writes nothing."""
+    dagster.entry |= entry
+    with pytest.raises(probe_dagster.ProbeError, match="hr"):
+        probe_dagster.main(["list"])
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(("command", "status"), [("stop", "STOPPED"), ("start", "RUNNING")])
+def test_probe_switches_the_list(dagster: FakeDagster, command: str, status: str) -> None:
+    """`stop` passes the ID, and `start` passes the selector, for a schedule and for a sensor."""
+    dagster.status = dict.fromkeys(dagster.status, "RUNNING" if command == "stop" else "STOPPED")
+    probe_dagster.main([command, json.dumps([CHAIN_ITEM, WATCH_ITEM])])
+    assert dagster.status == {"chain": status, "watch": status}
+    place = {"repositoryLocationName": "hr", "repositoryName": "__repository__"}
+    assert (
+        dagster.sent
+        == {
+            "stop": [("stopRunningSchedule", {"id": "id-chain"}), ("stopSensor", {"id": "id-watch"})],
+            "start": [
+                ("startSchedule", {"selector": {**place, "scheduleName": "chain"}}),
+                ("startSensor", {"selector": {**place, "sensorName": "watch"}}),
+            ],
+        }[command]
+    )
+
+
+def test_probe_counts_active_runs(dagster: FakeDagster, capsys: pytest.CaptureFixture[str]) -> None:
+    probe_dagster.main(["active"])
+    assert capsys.readouterr().out == "2\n"
+    statuses = ["QUEUED", "NOT_STARTED", "STARTING", "STARTED", "CANCELING"]
+    assert dagster.sent == [("runsOrError", {"statuses": statuses})]
+
+
+@pytest.mark.parametrize(
+    ("command", "field", "typename"),
+    [
+        ("list", "repositoriesOrError", "PythonError"),
+        ("list", "workspaceOrError", "PythonError"),
+        ("active", "runsOrError", "InvalidPipelineRunsFilterError"),
+        ("stop", "stopRunningSchedule", "UnauthorizedError"),
+        ("stop", "stopSensor", "PythonError"),
+        ("start", "startSchedule", "ScheduleNotFoundError"),
+        ("start", "startSensor", "SensorNotFoundError"),
+    ],
+)
+def test_error_type_fails_the_probe(dagster: FakeDagster, command: str, field: str, typename: str) -> None:
+    """An error type in the answer ends the probe with that type and its message."""
+    dagster.answers[field] = {"__typename": typename, "message": "no luck"}
+    items = [json.dumps([CHAIN_ITEM, WATCH_ITEM])] if command in {"stop", "start"} else []
+    with pytest.raises(probe_dagster.ProbeError, match=f"{field}.*{typename}.*no luck"):
+        probe_dagster.main([command, *items])
+
+
+def test_graphql_error_fails_the_probe(dagster: FakeDagster) -> None:
+    dagster.errors = [{"message": "bad document"}]
+    with pytest.raises(probe_dagster.ProbeError, match="bad document"):
+        probe_dagster.main(["active"])
+
+
+def test_unchanged_status_fails_the_probe(dagster: FakeDagster) -> None:
+    """A stop that leaves the schedule running is an error."""
+    dagster.answers["stopRunningSchedule"] = {
+        "__typename": "ScheduleStateResult",
+        "scheduleState": {"id": "id-chain", "status": "RUNNING"},
+    }
+    with pytest.raises(probe_dagster.ProbeError, match="chain"):
+        probe_dagster.main(["stop", json.dumps([CHAIN_ITEM])])
+
+
+def test_failed_start_tries_the_rest(dagster: FakeDagster) -> None:
+    """A schedule that does not start is an error, and the sensor after it still starts."""
+    dagster.answers["startSchedule"] = {"__typename": "PythonError", "message": "no luck"}
+    with pytest.raises(probe_dagster.ProbeError, match="startSchedule"):
+        probe_dagster.main(["start", json.dumps([CHAIN_ITEM, WATCH_ITEM])])
+    assert dagster.status["watch"] == "RUNNING"
+
+
+# The two phases
+
+
+@pytest.fixture
+def ready(ctx: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
+    """Return a context after a full `up`, with the files that a restore needs."""
+    rt_phases.up(ctx, "0.1.0-rc.7", "")
+    world.fill()
+    for name in ("zitadel-service-accounts-kind.secrets", "viewer.secrets"):
+        rt_state.write_private(ctx.state_dir / name, "KEY=value\n")
+    world.events.clear()
+    world.calls.clear()
+    return ctx.model_copy(update={"settings": rt_shell.load_settings(ctx.settings.config_dir)})
+
+
+@pytest.fixture
+def backed_up(ready: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
+    """Return a context after a backup."""
+    rt_backup.backup(ready)
+    world.events.clear()
+    world.calls.clear()
+    return ready
+
+
+def set_state(ctx: "rt_cluster.Context", **changes: object) -> None:
+    """Change fields of the saved state."""
+    ctx.store.save(rt_state.RunState.model_validate(ctx.store.load().model_dump() | changes))
+
+
+def in_order(world: World, *texts: str) -> bool:
+    """Tell whether the first events with these texts are in this order."""
+    positions = [world.index(text) for text in texts]
+    return positions == sorted(positions) and len(set(positions)) == len(positions)
+
+
+SAVED_DUMP = f"dump/{World.NEW_DUMP}"
+
+
+def test_backup_order(ready: "rt_cluster.Context", world: World) -> None:
+    """A backup runs its steps in the order of the plan."""
+    rt_backup.backup(ready)
+    order = [
+        "python - stop",
+        "sleep 30",
+        "python - active",
+        "probe_stand",
+        "create job restore-test-dump",
+        f"put rt-backup {SAVED_DUMP}",
+        "put rt-backup lake/",
+        "get secret srdp-zitadel",
+        "python - start",
+    ]
+    assert in_order(world, *order)
+    state = ready.store.load()
+    assert (state.phase, state.lake_bucket, state.dump_name) == ("backed_up", "rt-lake", World.NEW_DUMP)
+    stamps = state.stamps
+    assert stamps["backup_started"] <= stamps["backup_dump"] < stamps["backup_ended"]
+
+
+def test_backup_holds_dump_and_lake(ready: "rt_cluster.Context", world: World) -> None:
+    """The bucket gets the exact bytes of the dump, its checksum and every object of the lake."""
+    rt_backup.backup(ready)
+    body = world.dumps[World.NEW_DUMP][1]
+    assert NOT_TEXT in body
+    assert world.stores["rt-backup"].objects == {
+        SAVED_DUMP: body,
+        f"{SAVED_DUMP}.sha256": f"{hashlib.sha256(body).hexdigest()}  {World.NEW_DUMP}\n".encode(),
+        "lake/bronze/a.parquet": b"a1",
+        "lake/gold/b.parquet": b"b22",
+    }
+    assert not (ready.state_dir / rt_backup.DUMP_FILE).exists()
+
+
+def test_backup_streams_dump_to_private_file(ready: "rt_cluster.Context", world: World) -> None:
+    """The dump goes to a file in the state directory and not through the text of the shell."""
+    rt_backup.backup(ready)
+    (call,) = [call for call in world.calls if call.stdout_path]
+    assert call.stdout_path == ready.state_dir / rt_backup.DUMP_FILE
+    assert call.argv[-2:] == ("cat", f"/backup/{World.NEW_DUMP}")
+
+
+def test_backup_writes_private_files(ready: "rt_cluster.Context", world: World) -> None:
+    """T1, the running schedules and the Secrets are in the state directory with mode 600."""
+    rt_backup.backup(ready)
+    names = ("stand-t1.json", "instigators.json", "secrets.json")
+    assert {(ready.state_dir / name).stat().st_mode & 0o777 for name in names} == {0o600}
+    stand = rt_stand.Stand.model_validate_json((ready.state_dir / "stand-t1.json").read_text())
+    assert stand.services["dagster_runs"] == set(world.runs)
+    assert stand.services["marquez_jobs"] == {"hr/chain", "hr/gold"}
+    running = json.loads((ready.state_dir / "instigators.json").read_text())
+    assert [item["name"] for item in running] == ["hr_chain_schedule", "hr_run_success_sensor"]
+
+
+def test_backup_saves_values_of_secrets(ready: "rt_cluster.Context", world: World) -> None:
+    """secrets.json gives back every Secret of the cluster that the test needs, and masks the values."""
+    rt_backup.backup(ready)
+    saved = rt_secrets.load_saved((ready.state_dir / "secrets.json").read_text())
+    documents = list(yaml.safe_load_all(rt_secrets.manifests(saved, frozenset())))
+    assert {item["metadata"]["name"]: item["data"] for item in documents} == {
+        name: data for name, data in world.secrets.items() if name not in rt_secrets.S3_SECRETS
+    }
+    assert ready.shell.clean("x masterkey-value y") == "x *** y"
+
+
+def test_later_command_masks_saved_secrets(backed_up: "rt_cluster.Context", tmp_path: Path) -> None:
+    """A new process masks the values in secrets.json."""
+    later = backed_up.model_copy(update={"shell": rt_shell.Shell(tmp_path / "later.log")})
+    rt_cluster.hide_known(later)
+    assert later.shell.clean("masterkey-value") == "***"
+
+
+def test_backup_retry_keeps_schedules(ready: "rt_cluster.Context", world: World) -> None:
+    """A second attempt starts what ran before the first one, also when everything is stopped now."""
+    path = ready.state_dir / "instigators.json"
+    rt_state.write_private(path, json.dumps([item for item in world.instigators if item["kind"] == "schedule"]))
+    before = path.read_text()
+    world.instigators = [item | {"status": "STOPPED"} for item in world.instigators]
+    set_state(ready, phase="backup_started")
+    rt_backup.backup(ready)
+    assert world.running() == ["hr_chain_schedule"]
+    assert path.read_text() == before
+
+
+def test_failed_backup_starts_schedules(ready: "rt_cluster.Context", world: World) -> None:
+    """A failure in between starts the schedules again, and a second attempt finishes."""
+    before = world.running()
+    world.job_result = "Failed"
+    with pytest.raises(rt_cluster.StepError, match="restore-test-dump failed"):
+        rt_backup.backup(ready)
+    assert world.running() == before
+    assert ready.store.load().phase == "backup_started"
+    world.job_result = "Complete"
+    world.stores["rt-backup"].objects["lake/stale.parquet"] = b"old"
+    rt_backup.backup(ready)
+    assert "lake/stale.parquet" not in world.stores["rt-backup"].objects
+    assert ready.store.load().phase == "backed_up"
+    assert world.running() == before
+
+
+def test_failed_stop_starts_schedules(ready: "rt_cluster.Context", world: World) -> None:
+    """A schedule that stays on stops the backup before T1."""
+    before = world.running()
+    world.stuck = "hr_run_success_sensor"
+    with pytest.raises(rt_cluster.StepError, match="hr_run_success_sensor"):
+        rt_backup.backup(ready)
+    assert world.running() == before
+    assert world.count("probe_stand") == 0
+
+
+def test_secrets_never_reach_bucket(backed_up: "rt_cluster.Context", world: World) -> None:
+    """No object holds a value of secrets.json, and no key names the file."""
+    saved = rt_secrets.load_saved((backed_up.state_dir / "secrets.json").read_text())
+    encoded = [value.get_secret_value().encode() for item in saved for value in item.data.values()]
+    values = [*encoded, *map(base64.b64decode, encoded)]
+    objects = world.stores["rt-backup"].objects
+    assert values
+    assert objects
+    assert not [key for key, body in objects.items() if key.startswith("secrets") or any(v in body for v in values)]
+
+
+def test_dump_checksum_mismatch_fails(ready: "rt_cluster.Context", world: World) -> None:
+    """A dump that changes on its way stops the backup before any upload, and leaves no file."""
+    world.lost_bytes = 1
+    with pytest.raises(rt_dump.DumpError, match="checksum"):
+        rt_backup.backup(ready)
+    assert world.stores["rt-backup"].objects == {}
+    assert not (ready.state_dir / rt_backup.DUMP_FILE).exists()
+    assert not world.pod
+
+
+def test_cut_dump_fails(ready: "rt_cluster.Context", world: World) -> None:
+    """A dump without its closing line stops the backup before any upload."""
+    world.dump_body = b"-- half a dump\n"
+    with pytest.raises(rt_dump.DumpError, match="closing line"):
+        rt_backup.backup(ready)
+    assert world.stores["rt-backup"].objects == {}
+
+
+def test_old_dump_is_not_uploaded(ready: "rt_cluster.Context", world: World) -> None:
+    """A Job that writes nothing stops the backup, also when the nightly dump is there."""
+    world.dump_body = None
+    with pytest.raises(rt_dump.DumpError, match="no dump"):
+        rt_backup.backup(ready)
+    assert world.stores["rt-backup"].objects == {}
+
+
+def test_damaged_upload_fails(ready: "rt_cluster.Context", world: World) -> None:
+    """An object that reads back differently stops the backup before the copy of the lake."""
+    store = world.stores["rt-backup"]
+    store.write = lambda key, body: store.objects.update({key: body[:-1] + b"?"})
+    with pytest.raises(rt_dump.DumpError, match="reads back"):
+        rt_backup.backup(ready)
+    assert not [key for key in store.objects if key.startswith("lake/")]
+    assert ready.store.load().phase == "backup_started"
+
+
+def test_dump_job_starts_clean(ready: "rt_cluster.Context", world: World) -> None:
+    """The reader and the Job of an earlier attempt go first, because the reader holds the volume."""
+    rt_backup.backup(ready)
+    assert in_order(world, "delete pod", "delete job restore-test-dump", "create job restore-test-dump")
+    assert in_order(world, "get job restore-test-dump", "apply -n srdp -f -", "wait --for=condition=Ready")
+    assert not world.pod
+
+
+def test_dump_reader_has_few_rights(ready: "rt_cluster.Context", world: World) -> None:
+    """The reader runs the image of the CronJob as its user and mounts the volume read-only."""
+    rt_backup.backup(ready)
+    (call,) = [call for call in world.calls if "apply -n srdp -f -" in " ".join(call.argv)]
+    spec = json.loads(call.stdin)["spec"]
+    (container,) = spec["containers"]
+    assert container["image"] == World.DUMP_IMAGE
+    assert (spec["securityContext"]["runAsUser"], spec["securityContext"]["fsGroup"]) == (1001, 1001)
+    assert container["volumeMounts"] == [{"name": "dumps", "mountPath": "/backup", "readOnly": True}]
+    claim = spec["volumes"][0]["persistentVolumeClaim"]["claimName"]
+    assert claim == "db-postgresql-primary-pgdumpall"
+    assert spec["activeDeadlineSeconds"] > 0
+
+
+def test_stuck_dump_job_times_out(ready: "rt_cluster.Context", world: World) -> None:
+    world.job_result = ""
+    with pytest.raises(rt_cluster.StepError, match="restore-test-dump"):
+        rt_backup.backup(ready)
+
+
+@pytest.mark.parametrize("moment", ["on_stand", "on_dump"])
+def test_run_during_backup_fails(ready: "rt_cluster.Context", world: World, moment: str) -> None:
+    """A run that starts during T1 or later can make the dump differ from T1, so the backup does not count."""
+    setattr(world, moment, lambda: world.runs.append("run-late"))
+    with pytest.raises(rt_cluster.StepError, match="run-late"):
+        rt_backup.backup(ready)
+    assert ready.store.load().phase == "backup_started"
+
+
+def test_object_outside_prefix_fails(ready: "rt_cluster.Context", world: World) -> None:
+    """An object that the copy would miss stops the backup."""
+    world.stores["rt-lake"].objects["elsewhere/c.parquet"] = b"c"
+    with pytest.raises(rt_cluster.StepError, match=re.escape("elsewhere/c.parquet")):
+        rt_backup.backup(ready)
+
+
+def test_other_data_path_stops_backup(ready: "rt_cluster.Context", world: World) -> None:
+    """A catalog on another path stops the backup before it stops a schedule."""
+    world.data_path = "s3://other/restore-test/"
+    with pytest.raises(rt_dump.DumpError, match="data_path"):
+        rt_backup.backup(ready)
+    assert world.count("python - stop") == 0
+
+
+def test_failed_query_stops_backup(ready: "rt_cluster.Context", world: World) -> None:
+    """An SQL error of psql, which exits with 0, ends the stand."""
+    world.sql_errors["marquez"] = 'ERROR:  relation "jobs" does not exist'
+    with pytest.raises(rt_cluster.StepError, match="marquez"):
+        rt_backup.backup(ready)
+
+
+def test_empty_layer_stops_backup(ready: "rt_cluster.Context", world: World) -> None:
+    """A stand without rows in Gold is no T1."""
+    world.tables["lake.gold.contract"]["rows"] = 0
+    with pytest.raises(rt_stand.StandError, match=re.escape("lake.gold.")):
+        rt_backup.backup(ready)
+    assert not (ready.state_dir / "stand-t1.json").exists()
+
+
+@pytest.mark.parametrize("name", ["zitadel-service-accounts-kind.secrets", "viewer.secrets"])
+def test_missing_login_file_stops_backup(ready: "rt_cluster.Context", world: World, name: str) -> None:
+    """Without a file that the restore needs, nothing starts."""
+    (ready.state_dir / name).unlink()
+    with pytest.raises(rt_cluster.StepError, match=re.escape(name)):
+        rt_backup.backup(ready)
+    assert world.count("python - stop") == 0
+
+
+def test_missing_zitadel_secret_fails_backup(ready: "rt_cluster.Context", world: World) -> None:
+    """A Secret that the restore needs stops the backup, and one that no install makes does not."""
+    assert "srdp-openmetadata" not in world.secrets
+    del world.secrets["login-client"]
+    with pytest.raises(rt_secrets.SecretsError, match="login-client"):
+        rt_backup.backup(ready)
+    assert not (ready.state_dir / "secrets.json").exists()
+
+
+def test_chain_waits_for_active_run(ready: "rt_cluster.Context", world: World) -> None:
+    """The chain starts only after the count of active runs is 0."""
+    world.active = [1, 0]
+    rt_platform.run_chain(ready)
+    active = [number for number, event in enumerate(world.events) if "python - active" in event]
+    assert len(active) == 2
+    assert active[-1] < world.index("prod-hr-chain")
+
+
+def test_endless_run_stops_the_wait(ready: "rt_cluster.Context", world: World) -> None:
+    """A run that never ends stops the wait with an error, and no chain starts."""
+    world.active = [1] * 10_000
+    with pytest.raises(rt_cluster.StepError, match="1 active"):
+        rt_platform.run_chain(ready)
+    assert world.count("prod-hr-chain") == 0
+
+
+def test_up_waits_before_the_chain(ctx: "rt_cluster.Context", world: World) -> None:
+    rt_phases.up(ctx, "0.1.0-rc.7", "")
+    assert in_order(world, "python - active", "prod-hr-chain")
+
+
+def test_lose_stops_schedules(backed_up: "rt_cluster.Context", world: World) -> None:
+    """The first loss stops the schedules before the change, and keeps the list of the backup."""
+    path = backed_up.state_dir / "instigators.json"
+    before = path.read_text()
+    world.instigators.append(world.instigators[0] | {"name": "later", "id": "later"})
+    rt_backup.lose(backed_up)
+    order = ("python - stop", "sleep 30", "seed mutate-fte", "prod-hr-chain", "probe_stand", "tofu platform destroy")
+    assert in_order(world, *order)
+    assert world.running() == []
+    assert path.read_text() == before
+
+
+def test_lose_ends_in_lost(backed_up: "rt_cluster.Context", world: World) -> None:
+    """The cluster and the data bucket are gone, and T2 holds the change of after the backup."""
+    rt_backup.lose(backed_up)
+    state = backed_up.store.load()
+    assert (state.phase, state.mutated) == ("lost", True)
+    assert "platform" not in world.tofu
+    assert "rt-lake" in world.emptied
+    assert "rt-backup" not in world.emptied
+    stamps = state.stamps
+    assert stamps["backup_ended"] < stamps["lost_at"] <= stamps["cleanup_started"] <= stamps["cleanup_ended"]
+    t1, t2 = (
+        rt_stand.Stand.model_validate_json((backed_up.state_dir / f"stand-t{number}.json").read_text())
+        for number in (1, 2)
+    )
+    assert [item.table for item in rt_stand.loss(t1, t2)] == ["hr.public.contract", "lake.gold.contract"]
+
+
+def test_lose_mutates_once(backed_up: "rt_cluster.Context", world: World) -> None:
+    """A second attempt after the change runs the chain and not the seed."""
+    set_state(backed_up, phase="lose_started", mutated=True)
+    rt_backup.lose(backed_up)
+    assert world.count("seed mutate-fte") == 0
+    assert world.count("prod-hr-chain") == 1
+
+
+def test_failed_chain_keeps_the_change(backed_up: "rt_cluster.Context", world: World) -> None:
+    """A failed chain destroys nothing, and the next attempt does not repeat the change."""
+    chain = next(event for event in chain_events(backed_up))
+    world.failures[chain] = 1
+    with pytest.raises(rt_shell.ShellError):
+        rt_backup.lose(backed_up)
+    state = backed_up.store.load()
+    assert (state.phase, state.mutated, "lost_at" in state.stamps) == ("lose_started", True, False)
+    assert world.count("tofu platform destroy") == 0
+    rt_backup.lose(backed_up)
+    assert world.count("seed mutate-fte") == 1
+    assert backed_up.store.load().phase == "lost"
+
+
+def chain_events(ctx: "rt_cluster.Context") -> list[str]:
+    """Return the event of the recipe that runs the chain."""
+    justfile = str(REPO_ROOT / "Justfile")
+    return [shlex.join(("just", "--justfile", justfile, f"kubeconfig={rt_cluster.kubeconfig(ctx)}", "prod-hr-chain"))]
+
+
+def test_seed_is_not_repeated(backed_up: "rt_cluster.Context", world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lost connection during the change is an error at once, because the change can have run."""
+    run = backed_up.shell.run
+    tries: list[str] = []
+
+    def lost(call: "rt_shell.Call") -> str:
+        if "mutate-fte" in call.argv:
+            tries.append("seed")
+            raise rt_shell.ShellError(rt_cluster.NO_CONNECTION)
+        return run(call)
+
+    monkeypatch.setattr(backed_up.shell, "run", lost)
+    with pytest.raises(rt_shell.ShellError):
+        rt_backup.lose(backed_up)
+    assert tries == ["seed"]
+    assert not backed_up.store.load().mutated
+
+
+def test_second_lose_keeps_t2(backed_up: "rt_cluster.Context", world: World) -> None:
+    """A loss after a restore changes no data and no T2, and the next check compares again."""
+    rt_backup.lose(backed_up)
+    first = backed_up.store.load().stamps
+    t2 = (backed_up.state_dir / "stand-t2.json").read_text()
+    rt_cluster.build_cluster(backed_up)
+    set_state(backed_up, phase="explored", compared=True)
+    world.events.clear()
+    world.slept += 3600
+    rt_backup.lose(backed_up)
+    assert [world.count(text) for text in ("mutate-fte", "prod-hr-chain", "probe_stand")] == [0, 0, 0]
+    state = backed_up.store.load()
+    assert (state.phase, state.compared) == ("lost", False)
+    assert state.stamps["lost_at"] == first["lost_at"]
+    assert state.stamps["cleanup_started"] > first["cleanup_ended"]
+    assert (backed_up.state_dir / "stand-t2.json").read_text() == t2
+
+
+def test_lose_waits_for_quota(backed_up: "rt_cluster.Context", world: World) -> None:
+    """While GRA11 stays in use, the phase is not `lost`."""
+    world.region["instance"].append({"id": "other", "name": "other", "region": "GRA11"})
+    world.drop_cluster = lambda: world.clusters.pop("c1", None)
+    with pytest.raises(rt_cluster.StepError, match="instance other"):
+        rt_backup.lose(backed_up)
+    state = backed_up.store.load()
+    assert state.phase == "lose_started"
+    assert "cleanup_ended" not in state.stamps
+
+
+def test_lose_forgets_old_cluster(backed_up: "rt_cluster.Context", world: World) -> None:
+    """The kubeconfig is gone, so the restore cannot read the old cluster."""
+    assert rt_cluster.kubeconfig(backed_up).exists()
+    rt_backup.lose(backed_up)
+    assert not rt_cluster.kubeconfig(backed_up).exists()
+
+
+@pytest.mark.parametrize("damage", ["dump", "lake", "secrets.json", "stand-t1.json", "viewer.secrets"])
+def test_lose_needs_the_backup(backed_up: "rt_cluster.Context", world: World, damage: str) -> None:
+    """Without a usable backup, the loss changes and destroys nothing."""
+    objects = world.stores["rt-backup"].objects
+    if damage == "dump":
+        objects[SAVED_DUMP] += b"x"
+    elif damage == "lake":
+        for key in [key for key in objects if key.startswith("lake/")]:
+            del objects[key]
+    else:
+        (backed_up.state_dir / damage).unlink()
+    with pytest.raises((rt_cluster.StepError, rt_dump.DumpError)):
+        rt_backup.lose(backed_up)
+    assert world.count("mutate-fte") == world.count("destroy") == world.count("delete") == 0
+
+
+@pytest.mark.parametrize("phase", ["up", "backup_started"])
+def test_lose_refuses_without_backup(ready: "rt_cluster.Context", world: World, phase: str) -> None:
+    set_state(ready, phase=phase)
+    with pytest.raises(rt_state.PhaseError):
+        rt_backup.lose(ready)
+    assert world.events == []
+
+
+@pytest.mark.parametrize("phase", ["backup_started", "backed_up", "lose_started", "lost"])
+def test_down_after_backup_and_loss(backed_up: "rt_cluster.Context", world: World, phase: str) -> None:
+    """`down` removes the buckets, the client and the state directory with secrets.json."""
+    if phase == "lost":
+        rt_backup.lose(backed_up)
+    set_state(backed_up, phase=phase)
+    rt_phases.down(backed_up)
+    assert world.tofu == {}
+    assert "rt-backup" in world.emptied
+    assert not backed_up.state_dir.exists()
+
+
+def test_outputs_hold_no_secret(backed_up: "rt_cluster.Context", world: World, tmp_path: Path) -> None:
+    """No argument of a program and no answer that the log shows holds a value of a Secret."""
+    rt_backup.lose(backed_up)
+    text = "\n".join(shlex.join(call.argv) for call in world.calls)
+    assert "masterkey-value" not in text
+    assert not [call for call in world.calls if call.show_output and call.argv[0] == "kubectl"]
 
 
 def just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -2926,8 +3770,8 @@ def just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
 
 
 def test_recipes_call_run_py() -> None:
-    """Both recipes exist, and a version with shell syntax stays one argument."""
-    for recipe in ("restore-test-up", "restore-test-down"):
+    """Every recipe exists, and a version with shell syntax stays one argument."""
+    for recipe in ("restore-test-up", "restore-test-backup", "restore-test-lose", "restore-test-down"):
         shown = just("--show", recipe)
         assert shown.returncode == 0, shown.stderr
         assert "spikes/restore-test/run.py" in shown.stdout
@@ -3040,3 +3884,16 @@ def test_cli_runs_one_command_at_a_time(tmp_path: Path) -> None:
     """A second command is refused while the first one holds the lock."""
     with run_cli.exclusive(tmp_path), pytest.raises(rt_cluster.StepError, match="active"), run_cli.exclusive(tmp_path):
         pass
+
+
+@pytest.mark.parametrize("command", ["backup", "lose"])
+def test_cli_runs_the_new_phases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    """`run.py` passes the context of the run to the phase."""
+    config = tmp_path / ".config/platform"
+    config.mkdir(parents=True)
+    write_settings(config)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    seen: list[Path] = []
+    monkeypatch.setattr(run_cli.rt_backup, command, lambda ctx: seen.append(ctx.state_dir))
+    assert run_cli.main([command]) == 0
+    assert seen == [config / "restore-test"]

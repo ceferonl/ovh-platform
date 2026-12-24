@@ -15,6 +15,7 @@ import rt_lake
 import rt_ovh
 from pydantic import BaseModel, ConfigDict, JsonValue, SecretStr, TypeAdapter, ValidationError
 from rt_ovh import OvhError, Region, Watch
+from rt_secrets import SECRETS_FILE, load_saved, values_of
 from rt_shell import Call, Settings, Shell, ShellError
 from rt_state import RunState, StateStore, write_private
 
@@ -84,7 +85,8 @@ class Effects(BaseModel):
 
     connect: Callable[[SecretStr, SecretStr], rt_ovh.Api] = _connect
     status: Callable[[str], int] = _http_status
-    empty: Callable[[LakeSettings], int] = rt_lake.empty_lake
+    empty: Callable[[LakeSettings, str], int] = rt_lake.empty_lake
+    open_store: Callable[[LakeSettings], rt_lake.Store] = rt_lake.open_store
     sleep: Callable[[float], None] = time.sleep
     now: Callable[[], datetime] = _now
     which: Callable[[str], str | None] = shutil.which
@@ -104,9 +106,12 @@ class Context(BaseModel):
 
 
 def hide_known(ctx: Context) -> None:
-    """Mask every setting and every known load balancer address in the log."""
+    """Mask every setting, every known load balancer address and every saved Secret in the log."""
     values = [value.get_secret_value() for _, value in ctx.settings if isinstance(value, SecretStr)]
     ctx.shell.hide(*values, *ctx.store.load().lb_ips)
+    path = ctx.state_dir / SECRETS_FILE
+    if path.exists():
+        ctx.shell.hide(*values_of(load_saved(path.read_text(encoding="utf-8"))))
 
 
 def save(ctx: Context, **changes: object) -> RunState:
@@ -321,7 +326,7 @@ def _empty_bucket(ctx: Context, root: Root, state: TofuState) -> str:
     lake = lake_settings(state, root)
 
     def probe() -> None:
-        ctx.effects.empty(lake)
+        ctx.effects.empty(lake, "")
 
     try:
         rt_lake.wait_for_key(probe, ctx.effects.sleep)
@@ -394,14 +399,15 @@ def kubeconfig(ctx: Context) -> Path:
     return ctx.state_dir / KUBECONFIG_FILE
 
 
-def _kubectl_once(ctx: Context, *args: str, stdin: bytes | None = None) -> str:
-    """Run kubectl one time on the test cluster and return its stdout."""
+def kubectl_once(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: Path | None = None) -> str:
+    """Run kubectl one time on the test cluster and return its stdout, or write it to a private file."""
     env = {"KUBECONFIG": str(kubeconfig(ctx))}
-    return ctx.shell.run(Call(argv=("kubectl", *args), stdin=stdin, env=env, timeout=KUBECTL_TIMEOUT))
+    call = Call(argv=("kubectl", *args), stdin=stdin, env=env, timeout=KUBECTL_TIMEOUT, stdout_path=stdout_path)
+    return ctx.shell.run(call)
 
 
-def kubectl(ctx: Context, *args: str, stdin: bytes | None = None) -> str:
-    """Run kubectl on the test cluster and return its stdout.
+def kubectl(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: Path | None = None) -> str:
+    """Run kubectl on the test cluster and return its stdout, or write it to a private file.
 
     A command that cannot connect runs again, so it must be safe to repeat.
 
@@ -410,13 +416,13 @@ def kubectl(ctx: Context, *args: str, stdin: bytes | None = None) -> str:
     """
     for _ in range(DIAL_RETRIES):
         try:
-            return _kubectl_once(ctx, *args, stdin=stdin)
+            return kubectl_once(ctx, *args, stdin=stdin, stdout_path=stdout_path)
         except ShellError as err:
             if NO_CONNECTION not in str(err):
                 raise
             logger.warning("The API server of the test cluster cannot be reached, trying again.")
         ctx.effects.sleep(DIAL_PAUSE)
-    return _kubectl_once(ctx, *args, stdin=stdin)
+    return kubectl_once(ctx, *args, stdin=stdin, stdout_path=stdout_path)
 
 
 def save_volumes(ctx: Context) -> None:
@@ -739,7 +745,7 @@ def _api_answers(ctx: Context) -> bool:
 
     def ready() -> bool:
         try:
-            _kubectl_once(ctx, "get", "--raw=/readyz", "--request-timeout=20s")
+            kubectl_once(ctx, "get", "--raw=/readyz", "--request-timeout=20s")
         except ShellError:
             return False
         return True

@@ -7,8 +7,10 @@ import os
 import re
 import shlex
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -55,6 +57,7 @@ class Call(BaseModel):
     timeout: float = Field(default=1800, gt=0)
     show_output: bool = False
     hold_lock: bool = False
+    stdout_path: Path | None = None
 
 
 class ShellError(RuntimeError):
@@ -195,6 +198,8 @@ class Shell:
     def run_split(self, call: Call) -> tuple[str, str]:
         """Run a command and return its stdout and stderr, both unmasked.
 
+        With `call.stdout_path`, the bytes of stdout go to that file and the returned stdout is empty.
+
         The command gets the environment without `OVH_*`, `AWS_*`, `TF_VAR_*` and `KUBECONFIG`, plus `call.env`.
         The log holds the output only with `call.show_output`, and the last lines of stderr of a failed command.
 
@@ -210,15 +215,17 @@ class Shell:
         command = shlex.join(self.clean(arg) for arg in call.argv)
         kept = self._lock if call.hold_lock else ()
         try:
-            done = subprocess.run(  # noqa: S603
-                call.argv,
-                input=call.stdin,
-                env=env,
-                capture_output=True,
-                timeout=call.timeout,
-                check=False,
-                pass_fds=kept,
-            )
+            with _stdout_target(call.stdout_path) as target:
+                done = subprocess.run(  # noqa: S603
+                    call.argv,
+                    input=call.stdin,
+                    env=env,
+                    stdout=target,
+                    stderr=subprocess.PIPE,
+                    timeout=call.timeout,
+                    check=False,
+                    pass_fds=kept,
+                )
         except subprocess.TimeoutExpired as expired:
             status = f"timed out after {call.timeout:g} s"
             code, stdout, stderr = None, expired.stdout or b"", expired.stderr or b""
@@ -227,11 +234,12 @@ class Shell:
             code, stdout, stderr = None, b"", b""
         else:
             code, status = done.returncode, f"exited with {done.returncode}"
-            stdout, stderr = done.stdout, done.stderr
+            stdout, stderr = done.stdout or b"", done.stderr
         head = f"$ {command}\n{status}"
         out, err_text = _decode(stdout), _decode(stderr)
         if code == 0:
-            sizes = f"stdout {len(stdout)} bytes, stderr {len(stderr)} bytes"
+            written = call.stdout_path.stat().st_size if call.stdout_path else len(stdout)
+            sizes = f"stdout {written} bytes, stderr {len(stderr)} bytes"
             full = f"--- stdout\n{out}\n--- stderr\n{err_text}"
             self._log(f"{head}\n{full if call.show_output else sizes}\n")
             return out, err_text
@@ -257,6 +265,18 @@ class Shell:
         with os.fdopen(handle, "a", encoding="utf-8") as file:
             os.fchmod(file.fileno(), 0o600)
             file.write(self.clean(entry))
+
+
+@contextmanager
+def _stdout_target(path: Path | None) -> Generator[BinaryIO | int]:
+    """Yield a new file with mode 600, or a pipe without a path."""
+    if path is None:
+        yield subprocess.PIPE
+        return
+    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(handle, "wb") as file:
+        os.fchmod(file.fileno(), 0o600)
+        yield file
 
 
 def _decode(output: bytes) -> str:

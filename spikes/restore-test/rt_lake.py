@@ -108,13 +108,27 @@ def open_store(settings: padc_lake.LakeSettings) -> S3Store:
     return S3Store(cast("S3Client", padc_lake.make_client(settings)), settings.bucket)
 
 
-def empty_lake(settings: padc_lake.LakeSettings) -> int:
-    """Delete every object of the bucket and return how many it held.
+class _Folder(padc_lake.S3Bucket):
+    """The objects of a bucket under one prefix."""
+
+    def __init__(self, client: padc_lake.S3Client, name: str, prefix: str) -> None:
+        """Store the client, the bucket name and the prefix."""
+        super().__init__(client, name)
+        self._prefix = prefix
+
+    def keys(self) -> list[str]:
+        """Return every key under the prefix, over all pages."""
+        # `S3Bucket` is not a dict.
+        return [key for key in super().keys() if key.startswith(self._prefix)]  # noqa: SIM118
+
+
+def empty_lake(settings: padc_lake.LakeSettings, prefix: str = "") -> int:
+    """Delete every object of the bucket under a prefix and return how many there were.
 
     Raises:
         RuntimeError: An object is still there afterwards.
     """
-    return padc_lake.empty(padc_lake.S3Bucket(padc_lake.make_client(settings), settings.bucket))
+    return padc_lake.empty(_Folder(padc_lake.make_client(settings), settings.bucket, prefix))
 
 
 class CopyError(RuntimeError):

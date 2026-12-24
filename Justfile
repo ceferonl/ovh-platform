@@ -3009,6 +3009,14 @@ kafka-profile-spike-access-check:
 restore-test-up version stop_after="":
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py up {{quote(version)}} {{quote(stop_after)}}
 
+# Recovery test (#383): stop the schedules and sensors of Dagster, make a backup in the backup bucket and in ~/.config/platform/restore-test, and start them again. After a failure, a second call makes the whole backup again.
+restore-test-backup:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py backup
+
+# Recovery test (#383): change data after the backup, then DESTROY the test cluster and its data bucket. It refuses without a usable backup. After a restore it only destroys, and keeps the data and the time of the first loss.
+restore-test-lose:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py lose
+
 # Recovery test (#383): remove everything of the run, from every phase, and check with the API that nothing is left. The client and the state directory stay when a step failed, so that a second call can finish.
 restore-test-down:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py down

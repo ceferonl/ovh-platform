@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import rt_backup
 import rt_phases
 from rt_cluster import Context, StepError, hide_known
 from rt_shell import Shell, load_settings
@@ -63,6 +64,8 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     up = commands.add_parser("up", help="build the platform on a new cluster")
     up.add_argument("version", help="version of the published chart, such as 0.1.0-rc.7")
     up.add_argument("stop_after", nargs="?", default="", choices=("", "network"))
+    commands.add_parser("backup", help="make a backup outside the cluster")
+    commands.add_parser("lose", help="change data after the backup and destroy the cluster and the data bucket")
     commands.add_parser("down", help="remove everything of the run")
     return parser.parse_args(argv)
 
@@ -94,10 +97,15 @@ def main(argv: Sequence[str]) -> int:
         with exclusive(log_dir) as lock:
             shell.hold(lock)
             ctx = _open_context(shell, config_dir)
-            if args.command == "up":
-                rt_phases.up(ctx, args.version, args.stop_after)
-            else:
-                rt_phases.down(ctx)
+            match args.command:
+                case "up":
+                    rt_phases.up(ctx, args.version, args.stop_after)
+                case "backup":
+                    rt_backup.backup(ctx)
+                case "lose":
+                    rt_backup.lose(ctx)
+                case _:
+                    rt_phases.down(ctx)
     except Exception:
         logger.exception("restore-test-%s failed.", args.command)
         return 1
