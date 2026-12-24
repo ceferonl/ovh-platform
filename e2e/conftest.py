@@ -6,9 +6,10 @@ from collections.abc import Iterator
 import httpx
 import pytest
 from pydantic import SecretStr
+from targets import TargetSettings, target_runner
 
 from oeapi import DemoSettings, OeapiClient, demo_http_client, fetch_token, load_accounts, load_validator
-from stack import Chain, Clock, RunLimits, Runner, docker_graphql, docker_runner, stopped_schedule
+from stack import Chain, Clock, RunLimits, Runner, docker_graphql, stopped_schedule
 
 ENTRA_NOTE = "NOT TESTED: Entra login. It is a manual test, see https://github.com/ceferonl/srdp-hhs-demo/issues/28"
 
@@ -27,8 +28,8 @@ class SystemClock:
 
 @pytest.fixture(scope="session")
 def runner() -> Runner:
-    """Runner that calls the `docker` CLI."""
-    return docker_runner()
+    """Runner for the target of SRDP_TESTSET_TARGET, compose by default."""
+    return target_runner(TargetSettings())
 
 
 @pytest.fixture(scope="session")
