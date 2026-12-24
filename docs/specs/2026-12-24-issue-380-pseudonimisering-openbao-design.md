@@ -147,6 +147,9 @@ Daarmee toetst de spike of een koppeling op het pseudoniem van de BSN werkt.
 ### 5.3 Namen, salaris en verzuim
 
 Deze waarden zijn afgeleid van een HMAC, dus een volgende laadbeurt geeft hetzelfde resultaat.
+Elke afleiding heeft een eigen domein: `naam`, `salaris` en `verschuiving`.
+De uitvoer van die HMAC's wordt nergens opgeslagen of gelogd.
+Een verschuiving die uit het opgeslagen BSN-pseudoniem volgt, is namelijk door elke lezer van de tabel terug te rekenen.
 
 - **Namen** komen uit een vaste lijst die geen naam uit de bron bevat. De keuze hangt af van het personeelsnummer en de opgeschoonde bronnaam, zodat een naamswijziging in de bron zichtbaar blijft als een andere fictieve naam.
 - **Salaris** wordt een bedrag in hele euro's tussen het minimum en maximum van de schaal. De keuze hangt af van het contractnummer en het bronbedrag, zodat een salariswijziging zichtbaar blijft. De schaal blijft leesbaar en geeft dus een grove indicatie van het salaris.
@@ -158,13 +161,16 @@ dlt voert de cursor standaard uit ná een bewerking met `add_map`, en `insert_at
 De spike zet de bewerking daarom achter de cursor. Of dat werkt, is niet geverifieerd.
 Lukt het niet, dan houdt de spike de cursor buiten de geladen rij bij en noemt het verslag dat als kosten.
 De toestand van dlt bevat in beide gevallen de nieuwste echte `mutatiedatum`, en mogelijk ook hashes van bronrijen. De spike legt vast wat er precies in staat.
+Die ene datum per tabel is een aanvaarde rest en telt niet als leesbare bronwaarde in §10.
 
 ### 5.4 Synthetische bron
 
 - De bron start met `seed.generate.generate` en `seed.source.load`, waarna de spike de kolommen en de tabel uit §5.1 toevoegt.
 - Elke BSN zakt voor de elfproef, zodat geen enkel nummer van een echt persoon kan zijn.
 - Elk bronsalaris eindigt op 37 cent. Een fictief salaris heeft geen centen, zodat de zoektest beide uit elkaar houdt.
+- Elke voornaam, achternaam en verzuimreden wordt vervangen door een verzonnen, uniek woord dat nergens anders in de bron, de namenlijst of de code voorkomt. Echte namen zoals `Bas` en `Post` geven valse treffers in de zoektest. Een deel van de namen houdt spaties of hoofdletters, zoals in de demo.
 - Een deel van de verzuimrijen heeft een BSN met spaties of zonder voorloopnul.
+- De bron bevat afgekeurde rijen, want `generate` levert er geen: de drie contracten van `seed.source.inject_bad` met een ingevuld salaris en een schaal, een medewerker met een onbekende status, en een verzuimrij met een einddatum vóór de startdatum.
 - De schalen zijn verzonnen en verwijzen niet naar een cao.
 
 ## 6. Opzet
@@ -201,10 +207,18 @@ De runner laadt twee keer, elk in een eigen catalogus en een eigen ODS-database:
 1. `bron` laadt zonder bewerking en staat voor productie.
 2. `pseudo` laadt met de behandeling uit §5 en staat voor O, T of A.
 
+Elke laadbeurt krijgt ook een eigen pipelinenaam en een eigen werkmap voor dlt, omdat de cursor daarin staat en `make_pipeline` één vaste naam gebruikt (code, `projects/hr/src/etl/ingest.py:147`).
+Vóór elke gemeten volledige laadbeurt zijn de catalogus, de ODS en de werkmap leeg.
+
 Beide laadbeurten gebruiken `ducklake_destination`, `clean_persons`, `clean_organisations`, `clean_employments`, `build_organisations`, `build_contracts`, `build_employees` en `project` uit `projects/hr`.
 Die functies laten nieuwe kolommen weg, omdat ze vaste kolommen kiezen.
 De spike voegt BSN, schaal, salaris en verzuim daarom zelf toe aan Silver, Gold en de ODS.
 Zonder die stap zou een test op Gold altijd slagen, ook zonder pseudonimisering.
+
+De Silver-stap van de spike schoont een BSN in beide laadbeurten op dezelfde manier op als §5.2: spaties weg en voorloopnullen erbij.
+Zo koppelt ook `bron` de vervuilde BSN's, en is de vergelijking in §7 eerlijk.
+Op een pseudoniem heeft die stap geen effect.
+Silver keurt een verzuimrij af bij een onbekende BSN of bij een einddatum vóór de startdatum.
 
 De data-API is een kleine FastAPI-app in de spike.
 Die leest de ODS met `OdsReader` en geeft personen en verzuim terug, met de extra velden.
@@ -220,7 +234,7 @@ De app heeft geen login, omdat ze alleen binnen het Compose-netwerk bereikbaar i
 | Criterium uit #380 | Bewijs |
 |---|---|
 | Niet leesbaar in Bronze, Silver, Gold, de ODS en de API | Zoektest na laadbeurt `pseudo` |
-| Zelfde BSN, zelfde pseudoniem | Verzuim koppelt via het BSN-pseudoniem aan evenveel personen als in `bron`, ook voor BSN's met spaties of zonder voorloopnul, en ook na een tweede laadbeurt |
+| Zelfde BSN, zelfde pseudoniem | Verzuim koppelt via het BSN-pseudoniem aan evenveel personen als in `bron` en als de generator heeft aangemaakt, ook voor BSN's met spaties of zonder voorloopnul, en ook na een tweede laadbeurt |
 | Behandeling van salaris en verzuim | §5.3, met het verschil in gemiddeld salaris per schaal en de gelijke verzuimduur per persoon |
 | HMAC in OpenBao, sleutel niet uit te lezen | Het pipelinetoken krijgt een HMAC, en krijgt een weigering op `export`, `backup`, het lezen en het wijzigen van de sleutel. De auditlog toont de HMAC-aanroepen |
 | Doorlooptijd | Mediaan van drie volledige laadbeurten, voor `bron` en `pseudo`, per laag |
@@ -228,12 +242,35 @@ De app heeft geen login, omdat ze alleen binnen het Compose-netwerk bereikbaar i
 | Verslag met advies | `docs/research/2026-12-24-pseudonimisering-openbao.md` |
 
 **Zoektest.**
-De test zoekt elke BSN, elk personeelsnummer, elke naam, elk bronsalaris en elke verzuimreden uit de bron.
-Voor verzuim zoekt hij per persoon naar de combinatie van echte start- en einddatum.
-Hij doorzoekt elke kolom van elke tabel in Bronze, Silver, de quarantaine, Gold en de ODS, en de antwoorden van de API.
-Hij doorzoekt ook de plekken waar waarden ongemerkt achterblijven: de catalogus van DuckLake met zijn kolomstatistieken, de werkmap en de opgeslagen toestand van dlt, en de logs van de runner en OpenBao.
-Dezelfde zoektest moet na laadbeurt `bron` in elke laag wél waarden vinden.
-Vindt hij daar niets, dan is de test zelf stuk en telt de uitslag niet.
+De test zoekt elke BSN, elk personeelsnummer, elke voornaam en achternaam, elk bronsalaris en elke verzuimreden uit de bron.
+Een treffer is per soort waarde vastgelegd:
+
+| Waarde | Treffer |
+|---|---|
+| Voornaam, achternaam, reden | Het woord komt ergens in de tekst voor, ongeacht hoofdletters |
+| BSN, met en zonder voorloopnul, en personeelsnummer | Het getal staat los, zonder cijfer, punt of komma ernaast. `100042-1` is dus een treffer |
+| Salaris | Het bedrag met 37 cent, met een punt of een komma |
+| Verzuimdatums | Per verzuimrij is de start- of einddatum gelijk aan die van de bronrij. De test koppelt de rijen met het pseudoniem uit OpenBao |
+
+Vóór het zoeken haalt de test volledige pseudoniemen uit de tekst, omdat daar toevallig een personeelsnummer in kan staan.
+Het tussenvoegsel zoekt hij niet, omdat `de` en `van` overal voorkomen. Een offline test toetst dat het vervangen wordt.
+
+De test doorzoekt deze plekken:
+
+| Plek | Bijzonderheid |
+|---|---|
+| Bronze, Silver, Gold en de ODS | Elke kolom van elke tabel |
+| De quarantaine per tabel | De afgekeurde rijen uit §5.4 |
+| De antwoorden van de API | Alle pagina's |
+| De catalogus van DuckLake | Ook de kolomstatistieken |
+| De werkmap van dlt | Achtergebleven bestanden zijn Parquet en worden eerst gelezen als tabel |
+| De toestand van dlt | Staat gecomprimeerd in Bronze en wordt eerst uitgepakt |
+| De logs van de runner en OpenBao | Ook de auditlog |
+
+Dezelfde zoektest moet na laadbeurt `bron` op elke plek wél waarden vinden.
+Twee plekken horen ook dan leeg te zijn: de toestand van dlt, op de cursordatum na, en de logs.
+Daar plant de test zelf een bronwaarde in een kopie en controleert hij dat de zoektest die vindt.
+Vindt de test op een plek niets terwijl dat wel moet, dan is de test zelf stuk en telt de uitslag niet.
 
 **Vergelijking met de bron.**
 `pseudo` geeft per laag evenveel rijen als `bron`, evenveel afgekeurde rijen per regel, en dezelfde fte en aantallen personen per hoofdafdeling.
@@ -244,16 +281,19 @@ De spike legt vast wat er gebeurt in deze gevallen:
 
 1. `kluis` herstart terwijl `klantkluis` bereikbaar is, en ontsluit zichzelf.
 2. `kluis` herstart terwijl `klantkluis` uit staat, en de laadbeurt stopt volgens §6.3.
-3. De klant trekt het token in terwijl `kluis` draait. De spike meet of HMAC's blijven werken, want de sleutel zit dan mogelijk nog in het geheugen.
+3. De klant trekt het token in terwijl `kluis` draait. De spike meet of HMAC's blijven werken, want de sleutel zit dan mogelijk nog in het geheugen. Daarna herstart `kluis`, en de spike meet of die verzegeld blijft.
 4. Het beheertoken van `kluis` probeert de sleutel alsnog exporteerbaar te maken. De spike legt vast of dat lukt.
 
-Geval 3 en 4 bepalen of het verslag "de klant houdt de controle" mag schrijven.
+Intrekken telt als aantoonbaar als `kluis` na de herstart in geval 3 verzegeld blijft. *(eigen keuze na spec-review, r1-f8)*
+Werken HMAC's tot die herstart door, dan noemt het verslag dat als beperking, met de eis dat de klant ook een herstart kan afdwingen.
+Geval 4 bepaalt of het verslag mag schrijven dat de sleutel de kluis nooit verlaat.
 
 **Metingen.**
 
 - Het aantal HMAC's per seconde, bij batches van 100, 1.000 en 5.000 waarden, over 100.000 waarden.
 - De geschatte tijd om alle geldige BSN's en alle personeelsnummers van zes cijfers te proberen, berekend uit die snelheid.
 - Het deel van de medewerkers dat uniek is op afdeling, fte en startdatum.
+- Het deel van de medewerkers dat leiding geeft aan een afdeling. De naam van de afdeling blijft leesbaar, dus wie weet wie de leiding heeft, kent ook het pseudoniem van die persoon.
 
 De HR-bron heeft 200 medewerkers (code, `projects/hr/src/seed/generate.py:17`).
 De laadtijd zegt daarom weinig over een echte instelling, en het verslag rekent met de snelheid per HMAC.
@@ -306,14 +346,14 @@ Het advies volgt deze regel *(eigen keuze)*:
 
 - **Bouwen** als alle testen uit §7 slagen en de klant de toegang aantoonbaar kan intrekken.
 - **Aanpassen** als de zoektest slaagt, maar BYOK, de koppelingen of de laadtijd een omweg vragen. Het verslag noemt die omweg.
-- **Niet doen** als bronwaarden leesbaar blijven, of als koppelingen breken zonder oplossing.
+- **Niet doen** als de zoektest uit §7 bronwaarden vindt, of als koppelingen breken zonder oplossing.
 
 ## 11. Risico's
 
 | Risico | Aanpak |
 |---|---|
 | De spike groeit uit tot een inrichting | Geen Dagster, login of TLS, en stoppen bij het advies |
-| De zoektest mist een plek | De verplichte vondst in laadbeurt `bron`, per laag |
+| De zoektest mist een plek | De verplichte vondst in laadbeurt `bron`, of van een geplante waarde, per plek |
 | Waarden gaan zonder TLS van de runner naar OpenBao | Alleen binnen het eigen Compose-netwerk en met synthetische gegevens. Het verslag noemt TLS als eis voor een echte inrichting |
 | De tweede OpenBao draait op dezelfde machine als de eerste | Het verslag zegt dat de spike de werking toetst, en niet de scheiding tussen klant en leverancier |
 
