@@ -12,7 +12,6 @@ from typing import NotRequired, TypedDict
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.location import CODE_LOCATION_NAME
 from srdp.orchestration.chain import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
 from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
@@ -32,21 +31,16 @@ RUNS_QUERY = (
 )
 
 
-def _ticks_query(sensor_name: str, statuses: str) -> str:
+def _ticks_query(code_location: str, sensor_name: str, statuses: str) -> str:
     return (
         "query { sensorOrError(sensorSelector: {"
-        f'repositoryLocationName: "{CODE_LOCATION_NAME}", '
+        f'repositoryLocationName: "{code_location}", '
         f'repositoryName: "{REPOSITORY_NAME}", '
         f'sensorName: "{sensor_name}"'
         "}) { ... on Sensor { sensorState { "
         f"ticks(limit: {SENSOR_TICK_LIMIT}, statuses: [{statuses}]) {{ tickId }}"
         " } } ... on PythonError { message } } }"
     )
-
-
-SENSOR_TICKS_QUERY = _ticks_query(RUN_SUCCESS_SENSOR_NAME, "SUCCESS")
-FRESHNESS_TICKS_QUERY = _ticks_query(FRESHNESS_SENSOR_NAME, "SUCCESS, SKIPPED")
-FAILURE_TICKS_QUERY = _ticks_query(RUN_FAILURE_SENSOR_NAME, "SUCCESS, SKIPPED")
 
 
 class GraphQLError(TypedDict):
@@ -144,9 +138,9 @@ def parse_evidence(
 
     Args:
         runs_response: Response to `RUNS_QUERY`.
-        ticks_response: Response to `SENSOR_TICKS_QUERY`.
-        freshness_response: Response to `FRESHNESS_TICKS_QUERY`.
-        failure_response: Response to `FAILURE_TICKS_QUERY`.
+        ticks_response: Response to the tick query of the run-success sensor.
+        freshness_response: Response to the tick query of the freshness sensor.
+        failure_response: Response to the tick query of the run-failure sensor.
 
     Returns:
         The run id and the tick ids that the responses hold.
@@ -210,15 +204,24 @@ def post_graphql(url: str, query: str, variables: Mapping[str, object] | None = 
             raise OrchestrationCheckError(msg) from parse_err
 
 
-def main() -> None:
-    """Query the webserver, write the evidence and exit 1 when evidence is missing."""
-    settings = CheckSettings()
+def check_orchestration(settings: CheckSettings, code_location: str) -> None:
+    """Query the webserver, write the evidence and exit 1 when evidence is missing.
+
+    Args:
+        settings: The GraphQL endpoint.
+        code_location: The code location whose sensors must have ticked.
+
+    Raises:
+        SystemExit: Code 1 when a request fails or evidence is missing.
+    """
     try:
         evidence = parse_evidence(
             post_graphql(settings.graphql_url, RUNS_QUERY),
-            post_graphql(settings.graphql_url, SENSOR_TICKS_QUERY),
-            post_graphql(settings.graphql_url, FRESHNESS_TICKS_QUERY),
-            post_graphql(settings.graphql_url, FAILURE_TICKS_QUERY),
+            post_graphql(settings.graphql_url, _ticks_query(code_location, RUN_SUCCESS_SENSOR_NAME, "SUCCESS")),
+            post_graphql(settings.graphql_url, _ticks_query(code_location, FRESHNESS_SENSOR_NAME, "SUCCESS, SKIPPED")),
+            post_graphql(
+                settings.graphql_url, _ticks_query(code_location, RUN_FAILURE_SENSOR_NAME, "SUCCESS, SKIPPED")
+            ),
         )
     except (OSError, OrchestrationCheckError) as err:
         logger.exception("Orchestration check failed")
@@ -231,8 +234,3 @@ def main() -> None:
         sys.stdout.write(f"MISSING: {line}\n")
     if evidence.missing:
         raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    main()

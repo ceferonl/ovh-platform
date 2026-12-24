@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Control the UC3 chain through Dagster GraphQL: switch the chain schedule and launch the chain job."""
+"""Control the chain through Dagster GraphQL: switch the chain schedule and launch the chain job."""
 
 import logging
 import sys
@@ -8,7 +8,6 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict
 
-from etl.location import CODE_LOCATION_NAME
 from srdp.orchestration.chain import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from srdp.orchestration.check import (
     REPOSITORY_NAME,
@@ -23,8 +22,8 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 5
 TIMEOUT_SECONDS = 900
 EXIT_USAGE = 2
+CONTROL_COMMANDS = frozenset({("schedule", "on"), ("schedule", "off"), ("chain",)})
 END_STATUSES = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
-SCHEDULE_ARGS = 2
 
 LAUNCH_RUN = """
 mutation Launch($params: ExecutionParams!) {
@@ -64,20 +63,6 @@ mutation ResetSchedule($selector: ScheduleSelector!) {
   resetSchedule(scheduleSelector: $selector) { __typename }
 }
 """
-
-SCHEDULE_SELECTOR = {
-    "repositoryLocationName": CODE_LOCATION_NAME,
-    "repositoryName": REPOSITORY_NAME,
-    "scheduleName": CHAIN_SCHEDULE_NAME,
-}
-CHAIN_PARAMS = {
-    "selector": {
-        "repositoryLocationName": CODE_LOCATION_NAME,
-        "repositoryName": REPOSITORY_NAME,
-        "jobName": CHAIN_JOB_NAME,
-    },
-    "runConfigData": {},
-}
 
 
 class _Id(BaseModel):
@@ -121,12 +106,21 @@ def _result(response: GraphQLResponse, field: str, expected: str) -> _Result:
     return result
 
 
-def _switch_schedule(url: str, *, on: bool) -> None:
+def _schedule_selector(code_location: str) -> dict[str, str]:
+    return {
+        "repositoryLocationName": code_location,
+        "repositoryName": REPOSITORY_NAME,
+        "scheduleName": CHAIN_SCHEDULE_NAME,
+    }
+
+
+def _switch_schedule(url: str, code_location: str, *, on: bool) -> None:
+    selector = _schedule_selector(code_location)
     if on:
-        reset = post_graphql(url, RESET_SCHEDULE, {"selector": SCHEDULE_SELECTOR})
+        reset = post_graphql(url, RESET_SCHEDULE, {"selector": selector})
         _result(reset, "resetSchedule", "ScheduleStateResult")
         return
-    found = _result(post_graphql(url, SCHEDULE_ID, {"selector": SCHEDULE_SELECTOR}), "scheduleOrError", "Schedule")
+    found = _result(post_graphql(url, SCHEDULE_ID, {"selector": selector}), "scheduleOrError", "Schedule")
     if found.scheduleState is None:
         msg = "scheduleOrError returned no scheduleState"
         raise OrchestrationCheckError(msg)
@@ -134,8 +128,16 @@ def _switch_schedule(url: str, *, on: bool) -> None:
     _result(stopped, "stopRunningSchedule", "ScheduleStateResult")
 
 
-def _launch_chain(url: str) -> str:
-    launched = _result(post_graphql(url, LAUNCH_RUN, {"params": CHAIN_PARAMS}), "launchRun", "LaunchRunSuccess")
+def _launch_chain(url: str, code_location: str) -> str:
+    params = {
+        "selector": {
+            "repositoryLocationName": code_location,
+            "repositoryName": REPOSITORY_NAME,
+            "jobName": CHAIN_JOB_NAME,
+        },
+        "runConfigData": {},
+    }
+    launched = _result(post_graphql(url, LAUNCH_RUN, {"params": params}), "launchRun", "LaunchRunSuccess")
     if launched.run is None:
         msg = "launchRun returned no run"
         raise OrchestrationCheckError(msg)
@@ -159,8 +161,8 @@ def _wait_for_end(url: str, run_id: str) -> str:
     raise OrchestrationCheckError(msg)
 
 
-def _run_chain(url: str) -> None:
-    run_id = _launch_chain(url)
+def _run_chain(url: str, code_location: str) -> None:
+    run_id = _launch_chain(url, code_location)
     status = _wait_for_end(url, run_id)
     sys.stdout.write(f"run_id={run_id}\n")
     if status != "SUCCESS":
@@ -168,30 +170,27 @@ def _run_chain(url: str) -> None:
         raise SystemExit(1)
 
 
-def main(argv: Sequence[str]) -> None:
+def run_command(argv: Sequence[str], settings: CheckSettings, code_location: str) -> None:
     """Switch the chain schedule on or off, or run the chain job once.
 
     Args:
         argv: ``schedule on``, ``schedule off`` or ``chain``.
+        settings: The GraphQL endpoint.
+        code_location: The code location that holds the schedule and the job.
 
     Raises:
         SystemExit: Code 1 when a request fails or the run does not succeed, code 2 on a wrong argument.
     """
     command = tuple(argv)
-    if command not in {("schedule", "on"), ("schedule", "off"), ("chain",)}:
-        sys.stderr.write("usage: uc3_stack schedule on|off | chain\n")
+    if command not in CONTROL_COMMANDS:
+        sys.stderr.write("usage: schedule on|off | chain\n")
         raise SystemExit(EXIT_USAGE)
-    url = CheckSettings().graphql_url
+    url = settings.graphql_url
     try:
         if command == ("chain",):
-            _run_chain(url)
+            _run_chain(url, code_location)
         else:
-            _switch_schedule(url, on=command[1] == "on")
+            _switch_schedule(url, code_location, on=command[1] == "on")
     except (OSError, OrchestrationCheckError) as err:
         logger.exception("UC3 stack command %s failed", " ".join(command))
         raise SystemExit(1) from err
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    main(sys.argv[1:])

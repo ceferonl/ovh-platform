@@ -7,10 +7,14 @@ from collections.abc import Mapping
 import pytest
 
 from srdp.orchestration.chain import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
-from srdp.orchestration.check import GraphQLResponse
-from srdp.orchestration.control import main
+from srdp.orchestration.check import CheckSettings, GraphQLResponse
+from srdp.orchestration.control import run_command
 
 Call = tuple[str, Mapping[str, object] | None]
+
+
+def main(argv: list[str]) -> None:
+    run_command(argv, CheckSettings(), "synthetic")
 
 
 def _fake(monkeypatch: pytest.MonkeyPatch, responses: list[GraphQLResponse]) -> tuple[list[Call], list[float]]:
@@ -57,7 +61,7 @@ def test_schedule_off_stops_by_state_id(monkeypatch: pytest.MonkeyPatch) -> None
     assert calls[1][1] == {"id": "state-7"}
     assert calls[0][1] == {
         "selector": {
-            "repositoryLocationName": "hr",
+            "repositoryLocationName": "synthetic",
             "repositoryName": "__repository__",
             "scheduleName": CHAIN_SCHEDULE_NAME,
         }
@@ -71,7 +75,7 @@ def test_schedule_on_resets_to_code_state(monkeypatch: pytest.MonkeyPatch) -> No
     assert "resetSchedule" in calls[0][0]
     assert calls[0][1] == {
         "selector": {
-            "repositoryLocationName": "hr",
+            "repositoryLocationName": "synthetic",
             "repositoryName": "__repository__",
             "scheduleName": CHAIN_SCHEDULE_NAME,
         }

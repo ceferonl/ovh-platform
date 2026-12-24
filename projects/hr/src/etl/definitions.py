@@ -9,7 +9,7 @@ from openlineage.client import OpenLineageClient
 
 from etl.cdc import HR_CDC, cdc_settings
 from etl.cdc_silver import CDC_SILVER_ASSETS, LINKED_ENTITY, UNLINKED_TABLE
-from etl.gold import make_gold_assets
+from etl.gold import GOLD_ASSET_KEYS, make_gold_assets
 from etl.gold_ods import make_gold_ods_asset
 from etl.ingest import make_hr_assets
 from etl.location import EVENT_SOURCE
@@ -31,12 +31,12 @@ from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
 from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
 from srdp.ods.tables import OdsSettings
 from srdp.orchestration.chain import (
-    hr_chain_job,
-    hr_chain_schedule,
     hr_run_failure_sensor,
     hr_run_success_sensor,
+    make_chain_job,
+    make_chain_schedule,
 )
-from srdp.orchestration.freshness import FRESHNESS_CHECKS, hr_freshness_sensor
+from srdp.orchestration.freshness import make_freshness_checks, make_freshness_sensor
 
 
 def _pad_a_assets(catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
@@ -71,6 +71,8 @@ def _build_definitions() -> dg.Definitions:
         route = _pad_d_assets(cdc_settings(), catalog)
     else:
         route = _pad_a_assets(catalog)
+    freshness_checks = make_freshness_checks([*GOLD_ASSET_KEYS, *PLATINUM_ASSETS])
+    chain_job = make_chain_job(freshness_checks)
     uc3 = bool(os.environ.get("UC3_EVENTS_BOOTSTRAP_SERVERS"))
     uc3_assets = make_uc3_assets(Uc3LineageSettings()) if uc3 else []
     uc3_sensors = (
@@ -83,13 +85,13 @@ def _build_definitions() -> dg.Definitions:
     )
     return dg.Definitions(
         assets=[*route, *PLATINUM_ASSETS, make_gold_ods_asset(ods), *uc3_assets],
-        asset_checks=[*FRESHNESS_CHECKS],
-        jobs=[hr_chain_job],
-        schedules=[hr_chain_schedule],
+        asset_checks=[*freshness_checks],
+        jobs=[chain_job],
+        schedules=[make_chain_schedule(chain_job)],
         sensors=[
             hr_run_success_sensor,
             hr_run_failure_sensor,
-            hr_freshness_sensor,
+            make_freshness_sensor(freshness_checks),
             make_lineage_sensor(lineage, lineage_namespace(lake.format)),
             *([make_gold_event_sensor(gold_events, EVENT_SOURCE)] if gold_events is not None else []),
             *uc3_sensors,

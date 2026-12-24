@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check that every hr asset is a job in Marquez and every DuckLake asset a dataset."""
+"""Check that every asset is a job in Marquez and every materializable asset a dataset."""
 
-import importlib
 import logging
 import sys
 import urllib.error
@@ -13,7 +12,6 @@ import dagster as dg
 from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNode
 from pydantic import BaseModel, ValidationError
 
-from srdp.io.lake import LakeSettings, lineage_namespace
 from srdp.lineage.openlineage_bridge import dataset_identity
 from srdp.lineage.sensor import LineageSettings
 from srdp.ods.assets import ODS_IO_MANAGER_KEY
@@ -146,11 +144,18 @@ def _get_names(base_url: str, namespace: str, key: str) -> MarquezNames:
     return parse_names(raw, key, url)
 
 
-def main() -> None:
-    """Query Marquez, write the counts and exit 1 when a job or dataset is missing."""
-    settings = LineageSettings()
-    defs = importlib.import_module("etl.definitions").defs
-    expected = expected_names(defs.resolve_asset_graph().asset_nodes, lineage_namespace(LakeSettings().format))
+def check_lineage(settings: LineageSettings, defs: dg.Definitions, namespace: str) -> None:
+    """Query Marquez, write the counts and exit 1 when a job or dataset is missing.
+
+    Args:
+        settings: The Marquez endpoint.
+        defs: The definitions of the code location.
+        namespace: The lineage namespace of the lake tables.
+
+    Raises:
+        SystemExit: Code 1 when a request fails or a job or dataset is missing.
+    """
+    expected = expected_names(defs.resolve_asset_graph().asset_nodes, namespace)
     try:
         jobs = _get_names(settings.url, JOB_NAMESPACE, "jobs")
         datasets = {
@@ -167,8 +172,3 @@ def main() -> None:
         sys.stdout.write(f"MISSING: {line}\n")
     if lines:
         raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    main()

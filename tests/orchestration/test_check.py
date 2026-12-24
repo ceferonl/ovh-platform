@@ -14,13 +14,11 @@ import pytest
 
 from srdp.orchestration.chain import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
 from srdp.orchestration.check import (
-    FAILURE_TICKS_QUERY,
-    FRESHNESS_TICKS_QUERY,
     RUNS_QUERY,
-    SENSOR_TICKS_QUERY,
+    CheckSettings,
     GraphQLResponse,
     OrchestrationCheckError,
-    main,
+    check_orchestration,
     parse_evidence,
     post_graphql,
 )
@@ -103,20 +101,42 @@ def test_error_names_the_sensor() -> None:
         parse_evidence(_runs([]), _ticks([]), {"data": {}}, _ticks([]))
 
 
-def test_queries_filter_on_success() -> None:
+def _sent_tick_queries(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The sensor queries that the check sends, in the order success, freshness and failure."""
+    sent: list[str] = []
+
+    def post(_url: str, query: str) -> GraphQLResponse:
+        sent.append(query)
+        return _runs(["run-1"]) if query == RUNS_QUERY else _ticks(["1"])
+
+    monkeypatch.setattr("srdp.orchestration.check.post_graphql", post)
+    check_orchestration(CheckSettings(graphql_url=GRAPHQL_URL), "synthetic")
+    return sent[1:]
+
+
+def test_queries_name_the_code_location(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each sensor query names the given code location."""
+    queries = _sent_tick_queries(monkeypatch)
+    assert len(queries) == 3
+    assert all('repositoryLocationName: "synthetic"' in query for query in queries)
+
+
+def test_queries_filter_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both queries filter on SUCCESS and name schedule and sensor."""
     assert "statuses: [SUCCESS]" in RUNS_QUERY
-    assert "statuses: [SUCCESS]" in SENSOR_TICKS_QUERY
+    success, _, _ = _sent_tick_queries(monkeypatch)
+    assert "statuses: [SUCCESS]" in success
     assert CHAIN_SCHEDULE_NAME in RUNS_QUERY
-    assert RUN_SUCCESS_SENSOR_NAME in SENSOR_TICKS_QUERY
+    assert RUN_SUCCESS_SENSOR_NAME in success
 
 
-def test_queries_accept_skipped_for_new_sensors() -> None:
+def test_queries_accept_skipped_for_new_sensors(monkeypatch: pytest.MonkeyPatch) -> None:
     """Freshness and failure queries accept SUCCESS and SKIPPED and name their sensor."""
-    assert "statuses: [SUCCESS, SKIPPED]" in FRESHNESS_TICKS_QUERY
-    assert "statuses: [SUCCESS, SKIPPED]" in FAILURE_TICKS_QUERY
-    assert FRESHNESS_SENSOR_NAME in FRESHNESS_TICKS_QUERY
-    assert RUN_FAILURE_SENSOR_NAME in FAILURE_TICKS_QUERY
+    _, freshness, failure = _sent_tick_queries(monkeypatch)
+    assert "statuses: [SUCCESS, SKIPPED]" in freshness
+    assert "statuses: [SUCCESS, SKIPPED]" in failure
+    assert FRESHNESS_SENSOR_NAME in freshness
+    assert RUN_FAILURE_SENSOR_NAME in failure
 
 
 def _raise_http_error(status: int, body: bytes) -> Callable[..., NoReturn]:
@@ -142,13 +162,12 @@ def test_post_http_error_without_json_raises(monkeypatch: pytest.MonkeyPatch) ->
         post_graphql(GRAPHQL_URL, "query { x }")
 
 
-def test_main_logs_webserver_error_on_400(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    """On HTTP 400 main logs the webserver message once and exits 1."""
+def test_check_logs_webserver_error_on_400(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """On HTTP 400 the check logs the webserver message once and exits 1."""
     body = b'{"errors": [{"message": "Cannot query field nope"}]}'
     monkeypatch.setattr("urllib.request.urlopen", _raise_http_error(400, body))
-    monkeypatch.setenv("CHECK_GRAPHQL_URL", GRAPHQL_URL)
     with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exit_info:
-        main()
+        check_orchestration(CheckSettings(graphql_url=GRAPHQL_URL), "synthetic")
     assert exit_info.value.code == 1
     assert "Cannot query field nope" in caplog.text
     assert len(caplog.records) == 1

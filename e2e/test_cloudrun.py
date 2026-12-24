@@ -89,7 +89,7 @@ def test_app_cannot_write(runner: Runner) -> None:
 
 def test_lineage_in_marquez(runner: Runner) -> None:
     """The lineage check in the Dagster container finds the jobs and datasets in Marquez."""
-    runner(["exec", DAGSTER_CONTAINER, "python", "-m", "etl.lineage_check"], None)
+    runner(["exec", DAGSTER_CONTAINER, "python", "-m", "etl.cli", "check-lineage"], None)
 
 
 @pytest.mark.integration

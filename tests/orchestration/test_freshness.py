@@ -4,15 +4,15 @@ from datetime import UTC, datetime, timedelta
 import dagster as dg
 from dagster._core.test_utils import freeze_time
 
-from srdp.orchestration.freshness import FRESHNESS_CHECKS, FRESHNESS_SENSOR_NAME, hr_freshness_sensor
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME, make_freshness_checks, make_freshness_sensor
 
 T0 = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
 FRESHNESS_KEYS = {
-    dg.AssetKey(["gold", "hr_organisation"]),
-    dg.AssetKey(["gold", "hr_contract"]),
-    dg.AssetKey(["gold", "hr_employee"]),
-    dg.AssetKey(["platinum", "fte_per_ou"]),
+    dg.AssetKey(["curated", "orders"]),
+    dg.AssetKey(["curated", "customers"]),
+    dg.AssetKey(["report", "orders_per_day"]),
 }
+FRESHNESS_CHECKS = make_freshness_checks(sorted(FRESHNESS_KEYS))
 
 
 def _evaluate(instance: dg.DagsterInstance) -> dict[dg.AssetKey, dg.AssetCheckEvaluation]:
@@ -30,8 +30,8 @@ def _materialize_all(instance: dg.DagsterInstance) -> None:
             instance.report_runless_asset_event(dg.AssetMaterialization(key))
 
 
-def test_checks_cover_gold_and_platinum():
-    """Every gold and platinum asset has exactly one freshness check with severity ERROR."""
+def test_checks_cover_each_asset():
+    """Every given asset has exactly one freshness check with severity ERROR."""
     specs = [spec for checks in FRESHNESS_CHECKS for spec in checks.check_specs]
     assert {spec.asset_key for spec in specs} == FRESHNESS_KEYS
     assert len(specs) == len(FRESHNESS_KEYS)
@@ -69,5 +69,6 @@ def test_never_updated_table_fails():
 
 def test_freshness_sensor_runs_by_default():
     """The daemon ticks the freshness sensor without a UI step."""
-    assert hr_freshness_sensor.name == FRESHNESS_SENSOR_NAME
-    assert hr_freshness_sensor.default_status == dg.DefaultSensorStatus.RUNNING
+    sensor = make_freshness_sensor(FRESHNESS_CHECKS)
+    assert sensor.name == FRESHNESS_SENSOR_NAME
+    assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
