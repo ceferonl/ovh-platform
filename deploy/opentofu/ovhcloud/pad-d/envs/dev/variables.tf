@@ -51,8 +51,8 @@ variable "kafka_port" {
   default     = 20186
 
   validation {
-    condition     = var.kafka_port >= 1 && var.kafka_port <= 65535
-    error_message = "kafka_port must be between 1 and 65535."
+    condition     = var.kafka_port >= 1 && var.kafka_port <= 65535 && floor(var.kafka_port) == var.kafka_port
+    error_message = "kafka_port must be a whole number between 1 and 65535."
   }
 }
 

@@ -147,3 +147,13 @@ run "kafka_port_above_range" {
 
   expect_failures = [var.kafka_port]
 }
+
+run "kafka_port_fraction" {
+  command = plan
+
+  variables {
+    kafka_port = 20186.5
+  }
+
+  expect_failures = [var.kafka_port]
+}

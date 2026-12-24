@@ -804,11 +804,12 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_allowlist_opens_no_private_range(leaf: str) -> None:
     """Only ${DATA_SUBNET_CIDR} is private, on Postgres and in dev on Kafka; 0.0.0.0/0 excepts private ranges."""
-    ports = [POSTGRES_PORT, KAFKA_PORT] if leaf == "integration-dev" else [POSTGRES_PORT]
-    allowed = [[{"protocol": "TCP", "port": port}] for port in ports]
+    ports = {"allow-postgres": POSTGRES_PORT}
+    if leaf == "integration-dev":
+        ports["allow-kafka"] = KAFKA_PORT
     rules = [(p, r) for p in egress_policies(leaf) for r in p["spec"].get("egress", [])]
     assert rules
-    for _, rule in rules:
+    for policy, rule in rules:
         assert rule.get("to")
         for target in rule["to"]:
             block = target.get("ipBlock")
@@ -818,7 +819,7 @@ def test_allowlist_opens_no_private_range(leaf: str) -> None:
                 assert sorted(block["except"]) == sorted(PRIVATE_RANGES)
             else:
                 assert block["cidr"] == DATA_CIDR
-                assert rule["ports"] in allowed
+                assert rule["ports"] == [{"protocol": "TCP", "port": ports.get(policy["metadata"]["name"])}]
 
 
 SUBSTITUTION = re.compile(r"\$\{(\w+)(?::=([^}]*))?\}")
@@ -857,6 +858,17 @@ def ports_without_port_variables(leaf: str, name: str) -> list[int]:
 def test_kafka_port_missing_opens_no_port() -> None:
     """Without KAFKA_PORT, allow-kafka renders port 0 in integration-dev."""
     assert ports_without_port_variables("integration-dev", "allow-kafka") == [0]
+
+
+def test_kafka_policy_opens_one_port() -> None:
+    """allow-kafka opens only TCP ${KAFKA_PORT:=0} on ${DATA_SUBNET_CIDR}."""
+    policy = next(p for p in egress_policies("integration-dev") if p["metadata"]["name"] == "allow-kafka")
+    assert policy["metadata"]["namespace"] == "integration"
+    assert policy["spec"] == {
+        "podSelector": {},
+        "policyTypes": ["Egress"],
+        "egress": [{"to": [{"ipBlock": {"cidr": DATA_CIDR}}], "ports": [{"protocol": "TCP", "port": KAFKA_PORT}]}],
+    }
 
 
 def test_same_namespace_policy_stays_inside() -> None:
