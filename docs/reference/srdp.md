@@ -77,7 +77,7 @@ Geen dienst publiceert een hostpoort.
 De UI staat op `https://openmetadata.<domein>`, achter de SRDP-login.
 Traefik leest de routes uit `config/traefik/dynamic/hhs-openmetadata.yml`.
 Je logt twee keer in, eerst bij Zitadel en daarna bij OpenMetadata met het admin-account.
-Het e-mailadres en het wachtwoord van dat account staan in `~/.config/srdp-hhs/openmetadata.secrets`.
+Het e-mailadres en het wachtwoord van dat account staan in `~/.config/ovh-platform/openmetadata.secrets`.
 De sensor `hhs_hr_openmetadata_sensor` stuurt de lineage naar OpenMetadata als `OPENMETADATA_ENABLED` op `true` staat.
 Het image ondertekent zijn tokens met een publiek bekende sleutel, wat de demo alleen accepteert omdat de route achter de SRDP-login zit en de data synthetisch is.
 

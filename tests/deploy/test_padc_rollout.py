@@ -84,7 +84,7 @@ def rollout(tmp_path: Path) -> Rollout:
         pytest.skip("needs just")
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg = tmp_path / ".config" / "ovh-platform"
     cfg.mkdir(parents=True)
     (cfg / "ovhcloud-stage.secrets").write_text("TF_VAR_mesh_router=false\n")
     (tmp_path / "bin").mkdir()
@@ -97,7 +97,7 @@ def rollout(tmp_path: Path) -> Rollout:
 
 def with_mesh(rollout: Rollout) -> None:
     """Turn the mesh router of stage on."""
-    (rollout.root / ".config" / "srdp-hhs" / "ovhcloud-stage.secrets").write_text("TF_VAR_mesh_router=true\n")
+    (rollout.root / ".config" / "ovh-platform" / "ovhcloud-stage.secrets").write_text("TF_VAR_mesh_router=true\n")
 
 
 def test_up_order(rollout: Rollout) -> None:
@@ -161,7 +161,7 @@ def test_down_uses_the_env_cluster_and_zone(rollout: Rollout) -> None:
     """The drain gets the kubeconfig, the zone and the DNS file of its own environment."""
     rollout.run("padc-down")
     (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "srdp.setup.padc_env" in line]
-    cfg = rollout.root / ".config" / "srdp-hhs"
+    cfg = rollout.root / ".config" / "ovh-platform"
     assert f"kubeconfig={cfg}/kubeconfig-padc-stage.yaml" in line
     assert f"srdp.setup.padc_env drain stage stage.hhs.demo-platform.eu {cfg}/ovhcloud-padc-dns.secrets" in line
 
@@ -259,7 +259,7 @@ def test_absent_marker_prints_no_git_error(rollout: Rollout, recipe: str) -> Non
 
 def test_destroy_prod_names_atlantis_prod(rollout: Rollout) -> None:
     """On prod, the next steps are atlantis-prod plan -d and atlantis-prod apply -d."""
-    (rollout.root / ".config" / "srdp-hhs" / "ovhcloud-prod.secrets").write_text("TF_VAR_mesh_router=false\n")
+    (rollout.root / ".config" / "ovh-platform" / "ovhcloud-prod.secrets").write_text("TF_VAR_mesh_router=false\n")
     result = rollout.run("_padc-destroy", "prod")
     assert result.returncode == 0, result.stderr
     assert "atlantis-prod plan -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in result.stdout
@@ -305,7 +305,7 @@ def test_oidc_restarts_proxy_after_new_client(rollout: Rollout) -> None:
     """The module gets namespace, domain and env, and the proxy restarts once the Secret holds the new client."""
     names = ("OKMS_ID", "OKMS_REST_ENDPOINT", "OVH_APPLY_CLIENT_ID", "OVH_APPLY_CLIENT_SECRET")
     secrets = "".join(f"{name}=example\n" for name in names)
-    (rollout.root / ".config" / "srdp-hhs" / "ovhcloud-stage.secrets").write_text(secrets)
+    (rollout.root / ".config" / "ovh-platform" / "ovhcloud-stage.secrets").write_text(secrets)
     for name, body in OIDC_STUBS.items():
         stub = rollout.root / "bin" / name
         stub.write_text(f"#!/bin/sh\n{body}")

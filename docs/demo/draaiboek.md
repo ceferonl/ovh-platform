@@ -183,8 +183,8 @@ stap() { printf '%s\t%s\n' "$(date +%T)" "$1" | tee -a "$STAPLOG"; }
 call() { curl -4 -s --cacert "$CA" "$@"; }
 GW="https://gateway.$DOMEIN"
 
-set -a; . ~/.config/srdp-hhs/zitadel-service-accounts.secrets; set +a
-SRDP_PROJECT_ID="$(grep -m1 '^SRDP_PROJECT_ID=' "${SRDP_STACK_OWNER:-$HOME/repositories/srdp-hhs-demo-stack}/deploy/docker/.env" | cut -d= -f2-)"
+set -a; . ~/.config/ovh-platform/zitadel-service-accounts.secrets; set +a
+SRDP_PROJECT_ID="$(grep -m1 '^SRDP_PROJECT_ID=' "${SRDP_STACK_OWNER:-$HOME/repositories/ovh-platform-stack}/deploy/docker/.env" | cut -d= -f2-)"
 
 token() {
   curl -4 -s --cacert "$CA" "https://auth.$DOMEIN/oauth/v2/token" \

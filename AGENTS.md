@@ -21,7 +21,7 @@ The demo runs on Docker Compose with synthetic data only.
 ## Demo secrets
 
 - Create demo secrets yourself, such as passwords, client secrets and tokens.
-- Store each secret outside the repository, in a file in `~/.config/srdp-hhs/` with mode 600.
+- Store each secret outside the repository, in a file in `~/.config/ovh-platform/` with mode 600.
 - Store the client ID or user name on the line next to its secret.
 - Give each key a name that tells its account, such as `CLIENT_SECRET_WITH_ROLE`.
 - Do not name a file `.env` or `credentials*`, because agent rules block reads of those names.

@@ -132,7 +132,7 @@ local-oidc:
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} '{{domain}}'
 
 # Give the API the mkcert CA, then set the HHs project, roles and service accounts in the kind Zitadel and the project ID ConfigMap
-local-hhs secrets_dir="~/.config/srdp-hhs":
+local-hhs secrets_dir="~/.config/ovh-platform":
 	kubectl config use-context kind-srdp
 	kubectl create configmap srdp-hhs-oeapi-ca --namespace {{namespace}} --from-file=ca.pem="$(mkcert -CAROOT)/rootCA.pem" --dry-run=client -o yaml | kubectl apply -f -
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py hhs-kind {{namespace}} '{{domain}}' '{{secrets_dir}}'
@@ -445,7 +445,7 @@ hhs-presentation video date="":
 
 # Set the openmetadata profile and its secrets in deploy/docker/.env: on, sensor=on or off. Restart the stack after it.
 hhs-openmetadata-env mode="on":
-	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/srdp-hhs' {{quote(mode)}}
+	uv run --no-project python src/srdp/setup/local_secrets.py openmetadata-env deploy/docker/.env '~/.config/ovh-platform' {{quote(mode)}}
 
 # Replace the OpenMetadata admin password and register the hhs-hr tables and source lines.
 hhs-openmetadata-setup:
@@ -469,14 +469,14 @@ hhs-openmetadata-remove:
 
 # Set the Zitadel roles, service accounts and Entra IdP of the HHs demo, then recreate oauth2-proxy for SRDP_PROJECT_ID.
 # The secrets folder holds entra.secrets and entra-user.secrets, and gets zitadel-service-accounts.secrets.
-hhs-zitadel secrets_dir="~/.config/srdp-hhs":
+hhs-zitadel secrets_dir="~/.config/ovh-platform":
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py hhs-compose deploy/docker/.env '{{domain}}' {{quote(secrets_dir)}}
 	cd deploy/docker && if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{hhs_compose}}"; fi && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{hhs_login_public_host}}' $compose up -d --no-deps oauth2-proxy
 
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Clone that owns the shared Beelink stack, from SRDP_STACK_OWNER.
-stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "srdp-hhs-demo-stack")
+stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "ovh-platform-stack")
 beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
 
 # Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
@@ -532,7 +532,7 @@ _beelink-down:
 # ─── Spike Camel with Kafka (#95, separate Compose project) ──────────────────
 
 # Secret file of the spike: the Postgres user on one line, its password on the next.
-spike_camel_secrets := home_directory() / ".config" / "srdp-hhs" / "camel-spike.secrets"
+spike_camel_secrets := home_directory() / ".config" / "ovh-platform" / "camel-spike.secrets"
 # Use the user's rootless Podman socket when DOCKER_HOST is empty, and build with the classic builder: the shared buildkit container stalled on dhi.io pulls.
 _spike_camel_env := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi; export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false; set -a; . ' + quote(spike_camel_secrets) + '; set +a'
 
@@ -555,7 +555,7 @@ spike-camel-down: _spike-camel-secret
 # ─── Spike Cube Core (#155, separate Compose project) ────────────────────────
 
 # Secret file of the spike: each user on the line before its password.
-spike_cube_secrets := home_directory() / ".config" / "srdp-hhs" / "cube-spike.secrets"
+spike_cube_secrets := home_directory() / ".config" / "ovh-platform" / "cube-spike.secrets"
 # Use the rootless Podman socket of the user when DOCKER_HOST is empty. The env variant also loads the spike secrets.
 _spike_cube_docker := 'if [ -z "${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"; fi'
 _spike_cube_env := _spike_cube_docker + '; set -a; . ' + quote(spike_cube_secrets) + '; set +a'
@@ -579,10 +579,10 @@ spike-cube-down:
 # ─── Spike Trino op Iceberg met Cube (#226, separate Compose project) ────────
 
 # Secret file of the spike: each user on the line before its password.
-spike_trino_secrets := home_directory() / ".config" / "srdp-hhs" / "trino-spike.secrets"
+spike_trino_secrets := home_directory() / ".config" / "ovh-platform" / "trino-spike.secrets"
 # The OVHcloud bucket and S3 user of the Iceberg spike (#94), with its tfstate as fallback. The spike writes only under trino-spike/.
-spike_trino_ovh_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
-spike_trino_ovh_tfstate := home_directory() / ".config" / "srdp-hhs" / "ovhcloud-iceberg-spike.tfstate"
+spike_trino_ovh_secrets := home_directory() / ".config" / "ovh-platform" / "iceberg-spike.secrets"
+spike_trino_ovh_tfstate := home_directory() / ".config" / "ovh-platform" / "ovhcloud-iceberg-spike.tfstate"
 _spike_trino_compose := 'docker compose -f spikes/trino-cube/compose.yml'
 _spike_trino_env := _spike_cube_docker + '; set -a; . ' + quote(spike_trino_secrets) + '; set +a'
 # Export the five TRINO_SPIKE_S3_* keys of the OVHcloud target from the secret file of #94, else from its tfstate outputs. It only reads, and it prints no value.
@@ -610,9 +610,9 @@ spike-trino-down:
 # ─── Spike Qlik on Cube (#306, separate Compose project) ─────────────────────
 
 # Secret file of the Qlik route: the SQL user on the line before its password.
-spike_qlik_secrets := home_directory() / ".config" / "srdp-hhs" / "qlik-cube.secrets"
+spike_qlik_secrets := home_directory() / ".config" / "ovh-platform" / "qlik-cube.secrets"
 # Compose file of the Qlik Data Gateway, downloaded from the Qlik tenant by hand.
-qlik_gateway_compose := home_directory() / ".config" / "srdp-hhs" / "qlik-gateway" / "docker-compose.qlik-data-gateway-direct-access.yml"
+qlik_gateway_compose := home_directory() / ".config" / "ovh-platform" / "qlik-gateway" / "docker-compose.qlik-data-gateway-direct-access.yml"
 _spike_qlik_env := _spike_cube_docker + '; set -a; . ' + quote(spike_cube_secrets) + '; . ' + quote(spike_qlik_secrets) + '; set +a; export QLIK_GATEWAY_COMPOSE=' + quote(qlik_gateway_compose)
 _spike_qlik_run := 'PYTHONPATH=projects/hhs-hr/src uv run --extra ducklake --extra hhs python spikes/qlik-gateway/run.py'
 
@@ -657,14 +657,14 @@ spike-entra-test *args:
 spike-entra-down:
 	{{_spike_entra}} python spikes/entra-groepen/run.py down
 	rm -rf .data/entra-spike
-	rm -f {{quote(home_directory() / ".config" / "srdp-hhs" / "entra-spike.secrets")}}
+	rm -f {{quote(home_directory() / ".config" / "ovh-platform" / "entra-spike.secrets")}}
 
 # ─── Spike Unity Catalog OSS (#249, separate Compose project) ────────────────
 
 # Secret file of the spike: each user on the line before its password.
-spike_unity_secrets := home_directory() / ".config" / "srdp-hhs" / "unity-spike.secrets"
+spike_unity_secrets := home_directory() / ".config" / "ovh-platform" / "unity-spike.secrets"
 # The OVHcloud bucket and S3 user of the Iceberg spike (#94); the spike writes only under unity-spike/.
-spike_unity_ovh_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+spike_unity_ovh_secrets := home_directory() / ".config" / "ovh-platform" / "iceberg-spike.secrets"
 
 # Create the spike secret file with mode 600 when it is missing.
 _spike-unity-secret:
@@ -703,9 +703,9 @@ spike-unity-down:
 # ─── Spike Apache Polaris (#163, separate Compose project) ───────────────────
 
 # Secret file of the spike: each user on the line before its password.
-spike_polaris_secrets := home_directory() / ".config" / "srdp-hhs" / "polaris-spike.secrets"
+spike_polaris_secrets := home_directory() / ".config" / "ovh-platform" / "polaris-spike.secrets"
 # The OVHcloud bucket and S3 user of the Iceberg spike (#94); the spike writes only under polaris-spike/.
-spike_polaris_ovh_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+spike_polaris_ovh_secrets := home_directory() / ".config" / "ovh-platform" / "iceberg-spike.secrets"
 
 # Create the spike secret file with mode 600 when it is missing.
 _spike-polaris-secret:
@@ -750,7 +750,7 @@ spike-polaris-down:
 # ─── Spike data catalog: OpenMetadata and DataHub (#168, separate Compose project) ─
 
 # Secret file of the spike: each user on the line before its password.
-spike_catalog_secrets := home_directory() / ".config" / "srdp-hhs" / "catalog-spike.secrets"
+spike_catalog_secrets := home_directory() / ".config" / "ovh-platform" / "catalog-spike.secrets"
 
 # Create the spike secret file with mode 600 when it is missing.
 _spike-catalog-secret:
@@ -813,7 +813,7 @@ spike-catalog-down:
 # ─── Spike Apache Flink to Iceberg (#247, separate Compose project) ──────────
 
 # Secret file of the spike, for the containers of the spike only.
-spike_flink_secrets := home_directory() / ".config" / "srdp-hhs" / "flink-spike.secrets"
+spike_flink_secrets := home_directory() / ".config" / "ovh-platform" / "flink-spike.secrets"
 
 # Create the spike secret file with mode 600 when it is missing.
 _spike-flink-secret:
@@ -853,7 +853,7 @@ spike-flink-down:
 # ─── Spike schema registry (#166, separate Compose project) ───
 
 # Secret file of the spike, for the containers of the spike only.
-spike_registry_secrets := home_directory() / ".config" / "srdp-hhs" / "registry-spike.secrets"
+spike_registry_secrets := home_directory() / ".config" / "ovh-platform" / "registry-spike.secrets"
 
 # Create the spike secret file with mode 600 when it is missing.
 _spike-registry-secret:
@@ -911,10 +911,10 @@ spike-registry-down:
 # ─── Spike Stackable (#176, separate kind cluster) ───────────────────────────
 
 # Secret file of the spike, for the pods of the spike only.
-spike_stackable_secrets := home_directory() / ".config" / "srdp-hhs" / "stackable-spike.secrets"
+spike_stackable_secrets := home_directory() / ".config" / "ovh-platform" / "stackable-spike.secrets"
 
 # Kubeconfig of the spike cluster. Mode 600, removed by spike-stackable-down.
-spike_stackable_kubeconfig := home_directory() / ".config" / "srdp-hhs" / "stackable-spike.kubeconfig"
+spike_stackable_kubeconfig := home_directory() / ".config" / "ovh-platform" / "stackable-spike.kubeconfig"
 
 # Stackable Data Platform release (latest on https://docs.stackable.tech/home/stable/release-notes/, fetched 2026-12-24). It supports Kubernetes 1.33 to 1.37.
 spike_stackable_release := "26.11.0"
@@ -953,14 +953,14 @@ spike-stackable-down:
 # ─── Spike storage access (#164, separate Compose project) ───────────────────
 
 # Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
-spike_access_secrets := home_directory() / ".config" / "srdp-hhs" / "storage-access-spike.secrets"
+spike_access_secrets := home_directory() / ".config" / "ovh-platform" / "storage-access-spike.secrets"
 
 # Shell prelude of the access recipes: apply account of srdp-hhs-dev, refuse the demo project, define put, get and put_layer_keys.
 _spike_access_prelude := '''
 set -euo pipefail
 umask 077
 unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
-cfg="$HOME/.config/srdp-hhs"
+cfg="$HOME/.config/ovh-platform"
 secrets="$cfg/storage-access-spike.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
 dev="$cfg/ovhcloud-dev.secrets"
@@ -1043,7 +1043,7 @@ spike-access-destroy:
 	echo "destroyed, state is empty"
 
 # The bucket and S3 user of the Iceberg spike (#94), read-only here; STS and remote signing write only under storage-access-spike/.
-spike_access_iceberg_secrets := home_directory() / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+spike_access_iceberg_secrets := home_directory() / ".config" / "ovh-platform" / "iceberg-spike.secrets"
 
 # Add the Postgres password and the Lakekeeper key to the spike secret file, each one only when its line is missing.
 _spike-access-secret:
@@ -1074,7 +1074,7 @@ spike-access-run part: _spike-access-secret
 	case "$part" in
 	  sts|signing)
 	    # Two ids without a secret from the state of #94, read with jq only.
-	    state="$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate"
+	    state="$HOME/.config/ovh-platform/ovhcloud-iceberg-spike.tfstate"
 	    user_attribute() { jq -er --arg a "$1" '[.resources[] | select(.type == "ovh_cloud_project_user")][0].instances[0].attributes[$a] | strings' "$state"; }
 	    STORAGE_ACCESS_SPIKE_ICEBERG_PROJECT_ID=$(user_attribute service_name)
 	    STORAGE_ACCESS_SPIKE_ICEBERG_USER_ID=$(user_attribute id)
@@ -1095,7 +1095,7 @@ spike-access-down:
 # ─── Spike DuckLake on S3 (#368, separate Compose project) ───────────────────
 
 # Secret file of the spike: the keys of the bucket recipe and the Postgres password of the Compose project.
-spike_ducklake_secrets := home_directory() / ".config" / "srdp-hhs" / "ducklake-s3-spike.secrets"
+spike_ducklake_secrets := home_directory() / ".config" / "ovh-platform" / "ducklake-s3-spike.secrets"
 
 # Spike #368: create the bucket and one S3 user in srdp-hhs-dev and write their keys to the spike secret file.
 spike-ducklake-bucket:
@@ -1183,7 +1183,7 @@ _padc_prelude := '''
 set -euo pipefail
 case "$env" in dev|stage|prod) ;; *) echo "unknown env '$env', use dev, stage or prod" >&2; exit 1;; esac
 unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
-cfg="$HOME/.config/srdp-hhs"
+cfg="$HOME/.config/ovh-platform"
 secrets="$cfg/ovhcloud-$env.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
 # Replace one KEY=value line and keep every other line of the secrets file.
@@ -1242,13 +1242,13 @@ guarded_apply() {
 }
 '''
 
-# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/srdp-hhs. A project such as srdp-hhs-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
+# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/ovh-platform. A project such as srdp-hhs-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
 prod-bootstrap project="":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
 	project={{quote(project)}}
-	cfg="$HOME/.config/srdp-hhs"
+	cfg="$HOME/.config/ovh-platform"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
 	root="$PWD"
 	tf=(tofu)
@@ -1383,7 +1383,7 @@ padc-apply env:
 	just _ovhcloud-guarded-apply pad-c "$env" -target=module.cluster
 	just _ovhcloud-guarded-apply pad-c "$env"
 
-# Pad C: write the kubeconfig of one environment to ~/.config/srdp-hhs/kubeconfig-padc-<env>.yaml
+# Pad C: write the kubeconfig of one environment to ~/.config/ovh-platform/kubeconfig-padc-<env>.yaml
 padc-use-kubeconfig env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1422,7 +1422,7 @@ padd-plan env:
 padd-apply env:
 	just _ovhcloud-guarded-apply pad-d {{quote(env)}}
 
-# Pad D: write the kubeconfig of the integration cluster of one environment to ~/.config/srdp-hhs/kubeconfig-padd-<env>.yaml
+# Pad D: write the kubeconfig of the integration cluster of one environment to ~/.config/ovh-platform/kubeconfig-padd-<env>.yaml
 padd-use-kubeconfig env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1620,29 +1620,29 @@ padd-netcheck env:
 	k wait --for=condition=Ready "pod/$pod" --timeout=180s
 	uv run python -m srdp.setup.padd_netcheck "$padd" "$pod" "$targets"
 
-# Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/srdp-hhs/iceberg-spike.secrets
+# Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/ovh-platform/iceberg-spike.secrets
 iceberg-spike-bucket:
-	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
-	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" && tofu apply -auto-approve
-	cd deploy/opentofu/ovhcloud/iceberg-spike && f="$HOME/.config/srdp-hhs/iceberg-spike.secrets" && touch "$f" && chmod 600 "$f" && sed -i '/^ICEBERG_SPIKE_S3_/d' "$f" && { echo "ICEBERG_SPIKE_S3_BUCKET=$(tofu output -raw bucket)"; echo "ICEBERG_SPIKE_S3_ENDPOINT=$(tofu output -raw s3_endpoint)"; echo "ICEBERG_SPIKE_S3_REGION=$(tofu output -raw s3_region)"; echo "ICEBERG_SPIKE_S3_ACCESS_KEY_ID=$(tofu output -raw access_key_id)"; echo "ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY=$(tofu output -raw secret_access_key)"; } >> "$f" && echo "keys written to $f"
+	mkdir -p "$HOME/.config/ovh-platform" && chmod 700 "$HOME/.config/ovh-platform"
+	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/ovh-platform/ovhcloud-iceberg-spike.tfstate" && tofu apply -auto-approve
+	cd deploy/opentofu/ovhcloud/iceberg-spike && f="$HOME/.config/ovh-platform/iceberg-spike.secrets" && touch "$f" && chmod 600 "$f" && sed -i '/^ICEBERG_SPIKE_S3_/d' "$f" && { echo "ICEBERG_SPIKE_S3_BUCKET=$(tofu output -raw bucket)"; echo "ICEBERG_SPIKE_S3_ENDPOINT=$(tofu output -raw s3_endpoint)"; echo "ICEBERG_SPIKE_S3_REGION=$(tofu output -raw s3_region)"; echo "ICEBERG_SPIKE_S3_ACCESS_KEY_ID=$(tofu output -raw access_key_id)"; echo "ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY=$(tofu output -raw secret_access_key)"; } >> "$f" && echo "keys written to $f"
 
 # Iceberg spike (#94): remove its bucket and S3 user
 iceberg-spike-destroy:
-	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" && tofu destroy -auto-approve
+	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/ovh-platform/ovhcloud-iceberg-spike.tfstate" && tofu destroy -auto-approve
 
 # Iceberg spike (#94): run spike.py against the local S3 store or the OVHcloud bucket (target local or ovh)
 iceberg-spike-run target:
-	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner {{target}}
+	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/ovh-platform/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/ovh-platform/iceberg-spike.secrets" --profile run run --rm runner {{target}}
 
 # Iceberg spike (#94): stop the spike containers and remove their volumes
 iceberg-spike-down:
-	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
+	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/ovh-platform/iceberg-spike.secrets" --profile local --profile run down -v
 
-# Netwerkproef (#274): shared prelude. Reads ~/.config/srdp-hhs/ovhcloud-netproef.secrets and refuses the dev project.
+# Netwerkproef (#274): shared prelude. Reads ~/.config/ovh-platform/ovhcloud-netproef.secrets and refuses the dev project.
 _netproef_prelude := '''
 set -euo pipefail
 unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
-cfg="$HOME/.config/srdp-hhs"
+cfg="$HOME/.config/ovh-platform"
 secrets="$cfg/ovhcloud-netproef.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
 [ -f "$secrets" ] || { echo "$secrets not found" >&2; exit 1; }
@@ -1736,20 +1736,20 @@ _netproef-snapshot:
 	api GET "/cloud/project/$dev_project/region/RBX-A/loadbalancing/loadbalancer" | jq -r '.[] | "lb \(.name) \(.vipAddress) \(.operatingStatus)"' | sort
 	api GET "/cloud/project/$dev_project/region/RBX-A/gateway" | jq -r '.[] | "gateway \(.name) \(.status) \([.externalInformation.ips[].ip] | join(","))"' | sort
 
-# Netwerkproef (#274): write the state of dev to ~/.config/srdp-hhs/netproef-baseline.txt
+# Netwerkproef (#274): write the state of dev to ~/.config/ovh-platform/netproef-baseline.txt
 netproef-baseline:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
-	f="$HOME/.config/srdp-hhs/netproef-baseline.txt"
+	f="$HOME/.config/ovh-platform/netproef-baseline.txt"
 	just _netproef-snapshot > "$f.new" && mv "$f.new" "$f"
 	cat "$f"
 
-# Kafka spike (#165): shared prelude. Reads ~/.config/srdp-hhs/ovhcloud-kafka-spike.secrets and refuses the dev project.
+# Kafka spike (#165): shared prelude. Reads ~/.config/ovh-platform/ovhcloud-kafka-spike.secrets and refuses the dev project.
 _kafka_spike_prelude := '''
 set -euo pipefail
 unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
-cfg="$HOME/.config/srdp-hhs"
+cfg="$HOME/.config/ovh-platform"
 secrets="$cfg/ovhcloud-kafka-spike.secrets"
 dir="$cfg/kafka-spike"
 logs="$cfg/kafka-spike-logs"
@@ -1865,8 +1865,8 @@ _kafka-spike-tfvars *changes:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
-	f="$HOME/.config/srdp-hhs/kafka-spike.tfvars"
-	mkdir -p "$HOME/.config/srdp-hhs"
+	f="$HOME/.config/ovh-platform/kafka-spike.tfvars"
+	mkdir -p "$HOME/.config/ovh-platform"
 	work=$(mktemp "$f.XXXXXX")
 	trap 'rm -f "$work"' EXIT
 	if [ -f "$f" ]; then cat "$f" > "$work"; else printf 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n' > "$work"; fi
@@ -1905,7 +1905,7 @@ _kafka-spike-keystore user:
 	umask 077
 	user=$1
 	case "$user" in ''|*/*|.*) echo "bad user '$user'" >&2; exit 1;; esac
-	dir="$HOME/.config/srdp-hhs/kafka-spike"
+	dir="$HOME/.config/ovh-platform/kafka-spike"
 	mkdir -p "$dir" && chmod 700 "$dir"
 	[ -s "$dir/keystore.password" ] || openssl rand -hex 24 > "$dir/keystore.password"
 	openssl pkcs8 -topk8 -nocrypt -in "$dir/$user.key" -out "$dir/$user.key.new"
@@ -2347,7 +2347,7 @@ kafka-spike-bg recipe *args:
 	umask 077
 	recipe=$1; shift
 	case "$recipe" in kafka-spike-apply|kafka-spike-destroy|kafka-spike-build) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
-	logs="$HOME/.config/srdp-hhs/kafka-spike-logs"
+	logs="$HOME/.config/ovh-platform/kafka-spike-logs"
 	mkdir -p "$logs" && chmod 700 "$logs"
 	if [ -f "$logs/$recipe.start" ] && [ ! -f "$logs/$recipe.rc" ]; then echo "$recipe is still running" >&2; exit 1; fi
 	rm -f "$logs/$recipe".{start,end,rc,log}
@@ -2369,7 +2369,7 @@ kafka-spike-bg-wait recipe timeout="540":
 	recipe=$1; timeout=$2
 	[[ "$recipe" =~ ^kafka-spike-[a-z-]+$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
 	[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "bad timeout '$timeout'" >&2; exit 1; }
-	logs="$HOME/.config/srdp-hhs/kafka-spike-logs"
+	logs="$HOME/.config/ovh-platform/kafka-spike-logs"
 	[ -f "$logs/$recipe.start" ] || { echo "not started" >&2; exit 1; }
 	waited=0
 	while [ ! -f "$logs/$recipe.rc" ] && [ "$waited" -lt "$timeout" ]; do sleep 1; waited=$((waited + 1)); done
@@ -2382,7 +2382,7 @@ kafka-spike-bg-wait recipe timeout="540":
 netproef-watch:
 	#!/usr/bin/env bash
 	set -euo pipefail
-	base="$HOME/.config/srdp-hhs/netproef-baseline.txt"
+	base="$HOME/.config/ovh-platform/netproef-baseline.txt"
 	now=$(just _netproef-snapshot)
 	pods() { awk '$1 == "srdp_not_running" {print $2}'; }
 	b=$(pods < "$base"); n=$(pods <<< "$now")
@@ -2455,15 +2455,15 @@ netproef-empty:
 
 # Delta Lake spike (#248): run spike.py against the local S3 store or the prefix delta-spike/ in the bucket of #94 (target local or ovh)
 delta-spike-run target:
-	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner {{target}}
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/ovh-platform/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/ovh-platform/iceberg-spike.secrets" --profile run run --rm runner {{target}}
 
 # Delta Lake spike (#248): remove the prefix delta-spike/ from the bucket of #94; the bucket itself stays
 delta-spike-clean:
-	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile run run --rm runner clean-ovh
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/ovh-platform/iceberg-spike.secrets" --profile run run --rm runner clean-ovh
 
 # Delta Lake spike (#248): stop the spike containers and remove their volumes
 delta-spike-down:
-	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/srdp-hhs/iceberg-spike.secrets" --profile local --profile run down -v
+	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/ovh-platform/iceberg-spike.secrets" --profile local --profile run down -v
 
 # Pad C DNS zone (#123): a test domain for now, platform.cefero.nl later. The environments are <env>.hhs.<padc_zone>.
 padc_zone := "demo-platform.eu"
@@ -2472,16 +2472,16 @@ padc_zone := "demo-platform.eu"
 padc-hub-plan *args:
 	#!/usr/bin/env bash
 	set -euo pipefail
-	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	mkdir -p "$HOME/.config/ovh-platform" && chmod 700 "$HOME/.config/ovh-platform"
 	# Every plan reads all router key files, so a plain plan never deletes a key. printf is a builtin, so no key reaches an argument list.
 	export TF_VAR_router_auth_keys="$(
-		for f in "$HOME"/.config/srdp-hhs/ovhcloud-padc-router-*.key; do
+		for f in "$HOME"/.config/ovh-platform/ovhcloud-padc-router-*.key; do
 			[ -e "$f" ] || continue
 			name="${f##*/ovhcloud-padc-router-}"
 			printf '%s\t%s\n' "${name%.key}" "$(sed -n 's/^ROUTER_[A-Z]*_AUTH_KEY=//p' "$f")"
 		done | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}'
 	)"
-	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" {{args}}
+	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/ovh-platform/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfplan" {{args}}
 
 # Pad C hub (#125): create a reusable pre-auth key for the mesh router of one environment, store it and write it to OKMS
 padc-mesh-key env:
@@ -2490,7 +2490,7 @@ padc-mesh-key env:
 	umask 077
 	env={{quote(env)}}
 	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
-	cfg="$HOME/.config/srdp-hhs"
+	cfg="$HOME/.config/ovh-platform"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
 	f="$cfg/ovhcloud-padc-router-$env.key"
 	hub=deploy/opentofu/ovhcloud/pad-c/hub
@@ -2509,7 +2509,7 @@ padc-atlantis-mesh-key server:
 	umask 077
 	server={{quote(server)}}
 	case "$server" in nonprod|prod) ;; *) echo "server must be nonprod or prod" >&2; exit 2;; esac
-	cfg="$HOME/.config/srdp-hhs"
+	cfg="$HOME/.config/ovh-platform"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
 	f="$cfg/ovhcloud-padc-atlantis-$server.key"
 	hub=deploy/opentofu/ovhcloud/pad-c/hub
@@ -2528,7 +2528,7 @@ padc-mesh-probe env:
 	umask 077
 	env={{quote(env)}}
 	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
-	cfg="$HOME/.config/srdp-hhs"
+	cfg="$HOME/.config/ovh-platform"
 	hub=deploy/opentofu/ovhcloud/pad-c/hub
 	tmp="$(mktemp -d)"
 	sock="$tmp/ts.sock"
@@ -2663,7 +2663,7 @@ padc-atlantis-probe server:
 		*) echo "server must be nonprod or prod" >&2; exit 2 ;;
 	esac
 	host="atlantis.$zone_env.hhs.{{padc_zone}}"
-	cfg="$HOME/.config/srdp-hhs"
+	cfg="$HOME/.config/ovh-platform"
 	hub=deploy/opentofu/ovhcloud/pad-c/hub
 	tmp="$(mktemp -d)"
 	sock="$tmp/ts.sock"
@@ -2794,12 +2794,12 @@ padc-atlantis-probe server:
 	atlantis_port_blocked "atlantis-$server:22" "$mesh_ip" 22
 	exit "$status"
 
-# Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/srdp-hhs/ovhcloud-padc-dns.secrets
+# Pad C hub (#123): apply the saved plan and write the DNS keys to ~/.config/ovh-platform/ovhcloud-padc-dns.secrets
 padc-hub-apply:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	root="$PWD"
-	mkdir -p "$HOME/.config/srdp-hhs" && chmod 700 "$HOME/.config/srdp-hhs"
+	mkdir -p "$HOME/.config/ovh-platform" && chmod 700 "$HOME/.config/ovh-platform"
 	# The saved plan holds secret values.
 	umask 077
 	dir=$(mktemp -d)
@@ -2807,15 +2807,15 @@ padc-hub-apply:
 	{{_tofu_guarded_apply}}
 	(
 	  cd deploy/opentofu/ovhcloud/pad-c/hub
-	  source "$HOME/.config/srdp-hhs/ovhcloud-hub.secrets"
-	  tofu init -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfstate"
+	  source "$HOME/.config/ovh-platform/ovhcloud-hub.secrets"
+	  tofu init -input=false -backend-config="path=$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfstate"
 	  read_state "$dir/state" "cannot read the hub state, nothing was applied" tofu state list
-	  tofu show -json "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan" > "$dir/plan.json"
+	  tofu show -json "$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfplan" > "$dir/plan.json"
 	  PYTHONPATH="$root/src" uv run --no-project python -m srdp.setup.plan_guard "$dir/state" "$dir/plan.json" "just padc-hub-plan, then just padc-hub-apply" ""
-	  tofu apply -input=false "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
-	  rm -f "$HOME/.config/srdp-hhs/ovhcloud-padc-hub.tfplan"
+	  tofu apply -input=false "$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfplan"
+	  rm -f "$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfplan"
 	)
-	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f" || exit 1
+	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/ovh-platform/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f" || exit 1
 	tofu output parent_name_servers
 
 # Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
@@ -2823,7 +2823,7 @@ padc-dns-key-check:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
-	f="$HOME/.config/srdp-hhs/ovhcloud-padc-dns.secrets"
+	f="$HOME/.config/ovh-platform/ovhcloud-padc-dns.secrets"
 	tmp=$(mktemp)
 	record_id=""
 	token=""
@@ -3004,7 +3004,7 @@ prod-full-hhs version:
 	helm upgrade srdp "$tmp/srdp-chart" --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml -f "$tmp/srdp-chart/values-hhs.yaml" -f "$tmp/srdp-chart/values-ovhcloud-hhs.yaml" {{registry_args}}
 
 # Set the HHs project, roles and service accounts in Zitadel and the project ID ConfigMap on the OVHcloud cluster
-prod-hhs secrets_dir="~/.config/srdp-hhs/ovhcloud":
+prod-hhs secrets_dir="~/.config/ovh-platform/ovhcloud":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
@@ -3024,7 +3024,7 @@ prod-hhs-chain:
 	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hhs-hr -c dagster-user-deployments -- python -c "import os; os.environ['HHS_CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.uc3_stack import main; main(['chain'])"
 
 # Check the OEAPI of the HHs API without token, without role and with role, and print the status codes only
-prod-hhs-oeapi-check secrets_dir="~/.config/srdp-hhs/ovhcloud":
+prod-hhs-oeapi-check secrets_dir="~/.config/ovh-platform/ovhcloud":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
@@ -3189,11 +3189,11 @@ azure_eso_version := "2.15.0"
 # Runs a recipe of this Justfile from an Azure recipe.
 _azure_just := quote(just_executable()) + " --justfile " + quote(justfile())
 
-# Shell prelude of the Azure recipes: umask 077, the paths in ~/.config/srdp-hhs, and exit 2 when a setting is missing.
+# Shell prelude of the Azure recipes: umask 077, the paths in ~/.config/ovh-platform, and exit 2 when a setting is missing.
 _azure_prelude := '''
 set -euo pipefail
 umask 077
-cfg="$HOME/.config/srdp-hhs"
+cfg="$HOME/.config/ovh-platform"
 settings="$cfg/azure.secrets"
 dns_settings="$cfg/azure-dns.secrets"
 kubeconfig_file="$cfg/kubeconfig-azure.yaml"
@@ -3209,7 +3209,7 @@ require "$settings" ARM_SUBSCRIPTION_ID TF_VAR_resource_group_name TF_VAR_budget
 require "$dns_settings" OVH_ENDPOINT OVH_CLIENT_ID OVH_CLIENT_SECRET
 '''
 
-# Run tofu in deploy/opentofu/azure with the settings and OVH credentials from ~/.config/srdp-hhs, and the state in azure-lakehouse.tfstate.
+# Run tofu in deploy/opentofu/azure with the settings and OVH credentials from ~/.config/ovh-platform, and the state in azure-lakehouse.tfstate.
 # The init output goes to stderr, so that stdout carries only the output of the tofu command.
 [positional-arguments]
 _azure-tofu *args:

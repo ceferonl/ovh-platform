@@ -158,7 +158,7 @@ def test_main_creates_hhs_project_with_private_accounts(
     assert len(hhs_calls) == 1
     _api, namespace, accounts, entra_user = hhs_calls[0]
     assert namespace == "srdp"
-    assert accounts == tmp_path / ".config" / "srdp-hhs" / "hhs-padc-dev-accounts"
+    assert accounts == tmp_path / ".config" / "ovh-platform" / "hhs-padc-dev-accounts"
     assert entra_user == "hr-demo@tenant.test"
 
 
@@ -187,7 +187,7 @@ def test_main_ignores_local_entra_file(
     edges: None, monkeypatch: pytest.MonkeyPatch, hhs_calls: list[tuple[object, ...]], tmp_path: Path
 ) -> None:
     """A local entra-user.secrets does not change the user that comes from Secret Manager."""
-    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg = tmp_path / ".config" / "ovh-platform"
     cfg.mkdir(parents=True)
     (cfg / "entra-user.secrets").write_text("ENTRA_USER_HR_DEMO=local@tenant.test\n")
     store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})

@@ -2,7 +2,7 @@
 # Spike #168: OpenMetadata and DataHub next to each other on the hhs-hr chain, with SSO through a local Zitadel.
 # A separate Compose project: it never touches the shared SRDP stack or the Beelink stack.
 # Start it through `just spike-catalog-run <openmetadata|datahub>`, which passes
-# ~/.config/srdp-hhs/catalog-spike.secrets as env file. One run starts one catalog profile.
+# ~/.config/ovh-platform/catalog-spike.secrets as env file. One run starts one catalog profile.
 # The spike builds no runtime image, so the dhi.io rule does not apply.
 name: srdp-catalog-spike
 

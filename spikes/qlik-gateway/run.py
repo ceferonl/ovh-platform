@@ -112,7 +112,7 @@ def default_qlik_compose() -> Path:
     configured = os.environ.get(QLIK_COMPOSE_ENV)
     if configured:
         return Path(configured)
-    return Path.home() / ".config" / "srdp-hhs" / "qlik-gateway" / QLIK_COMPOSE_NAME
+    return Path.home() / ".config" / "ovh-platform" / "qlik-gateway" / QLIK_COMPOSE_NAME
 
 
 def cube_files(paths: GatewayPaths) -> list[Path]:

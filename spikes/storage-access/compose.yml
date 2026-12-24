@@ -3,7 +3,7 @@
 # Lakekeeper with its catalog in Postgres and a runner for spike.py, without a local S3 store.
 # A separate Compose project: it shares no network, volume or name with the SRDP stack.
 # Start it through `just spike-access-run <part>`, which passes
-# ~/.config/srdp-hhs/storage-access-spike.secrets and, for sts, signing and clean, iceberg-spike.secrets.
+# ~/.config/ovh-platform/storage-access-spike.secrets and, for sts, signing and clean, iceberg-spike.secrets.
 name: srdp-storage-access-spike
 
 x-hardened: &hardened

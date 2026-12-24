@@ -16,7 +16,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = REPO_ROOT / "spikes" / "camel-kafka" / "compose.yml"
-SECRETS_FILE = Path.home() / ".config" / "srdp-hhs" / "camel-spike.secrets"
+SECRETS_FILE = Path.home() / ".config" / "ovh-platform" / "camel-spike.secrets"
 DOCKER = shutil.which("docker")
 TOPIC = "srdp.gold.materialized"
 DLT = "srdp.gold.materialized.dlt"

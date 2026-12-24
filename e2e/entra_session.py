@@ -50,7 +50,7 @@ class EntraCheckSettings(BaseSettings):
 
     domain: str
     ca_file: FilePath | None = Field(default=None, validation_alias="SSL_CERT_FILE")
-    entra_user_file: Path = Field(default_factory=lambda: Path.home() / ".config/srdp-hhs/entra-user.secrets")
+    entra_user_file: Path = Field(default_factory=lambda: Path.home() / ".config/ovh-platform/entra-user.secrets")
     project_id: str = Field(default="", validate_default=True)
 
     @field_validator("project_id", mode="before")
