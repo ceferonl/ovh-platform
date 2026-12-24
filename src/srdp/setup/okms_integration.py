@@ -4,6 +4,7 @@ The integration cluster reads the paths under ``integration/`` through its own E
 ``COPIES`` names the secrets that are copied. The public SFTP keys follow the copied private keys.
 The SOAP keystores are made once, and an existing path is never replaced.
 Every source path is read and every key is made before the first write, so a failure there writes nothing.
+An optional copy is skipped when its source path does not exist.
 
 Run through ``just padd-secrets <env>``.
 """
@@ -11,6 +12,7 @@ Run through ``just padd-secrets <env>``.
 import logging
 import os
 import sys
+from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict
 
@@ -35,12 +37,13 @@ class Copy(BaseModel):
     source: str
     keys: tuple[str, ...]
     target: str
+    optional: bool = False
 
 
 COPIES: tuple[Copy, ...] = (
     Copy(source="srdp/srdp-ods-pg-reader", keys=("password",), target="integration/srdp-ods-pg-reader"),
     Copy(source="srdp/srdp-uc3", keys=("db-password",), target="integration/srdp-uc3"),
-    Copy(source="srdp/srdp-hr-cdc", keys=("password",), target="integration/srdp-hr-cdc"),
+    Copy(source="srdp/srdp-hr-cdc", keys=("password",), target="integration/srdp-hr-cdc", optional=True),
     Copy(
         source="srdp/srdp-gravitee",
         keys=("db-password", "admin-password", "jwt-secret", "node-password"),
@@ -51,17 +54,16 @@ COPIES: tuple[Copy, ...] = (
 )
 
 
-def _read_keys(source: SecretStore, path: str, keys: tuple[str, ...]) -> dict[str, str]:
-    """Return the values of the keys on a source path.
+def _select_keys(path: str, data: Mapping[str, object] | None, keys: tuple[str, ...]) -> dict[str, str]:
+    """Return the values of the keys from the data of a source path.
 
     Raises:
         ValueError: If the path or a key is missing.
         TypeError: If the value of a key is not a string.
     """
-    data = source.read(path) or {}
     values: dict[str, str] = {}
     for key in keys:
-        if key not in data:
+        if data is None or key not in data:
             msg = f"source secret {path} has no key {key}"
             raise ValueError(msg)
         value = data[key]
@@ -75,6 +77,8 @@ def _read_keys(source: SecretStore, path: str, keys: tuple[str, ...]) -> dict[st
 def copy_secrets(source: SecretStore, target: SecretStore, copies: tuple[Copy, ...]) -> list[str]:
     """Copy the keys to their target path and skip a target that already holds the values.
 
+    An optional copy without a source path gives a warning and is skipped.
+
     Args:
         source: The data-platform secret store.
         target: The integration secret store.
@@ -84,10 +88,16 @@ def copy_secrets(source: SecretStore, target: SecretStore, copies: tuple[Copy, .
         The target paths that were written.
 
     Raises:
-        ValueError: If a source path or one of its keys is missing. Nothing is written then.
+        ValueError: If a required source path or a key is missing. Nothing is written then.
         TypeError: If the value of a source key is not a string. Nothing is written then.
     """
-    planned = [(item, _read_keys(source, item.source, item.keys), target.read(item.target)) for item in copies]
+    planned: list[tuple[Copy, dict[str, str], dict[str, object] | None]] = []
+    for item in copies:
+        data = source.read(item.source)
+        if data is None and item.optional:
+            logger.warning("source secret %s does not exist, %s is not written", item.source, item.target)
+            continue
+        planned.append((item, _select_keys(item.source, data, item.keys), target.read(item.target)))
     written: list[str] = []
     for item, wanted, current in planned:
         if current == wanted:
@@ -103,11 +113,11 @@ def copy_secrets(source: SecretStore, target: SecretStore, copies: tuple[Copy, .
 
 def _derived_secrets(source: SecretStore, target: SecretStore) -> dict[str, dict[str, str]]:
     """Return the data per target path that is made from the source, without keystores that already exist."""
-    sftp = _read_keys(source, SFTP_PATH, SFTP_KEYS)
+    sftp = _select_keys(SFTP_PATH, source.read(SFTP_PATH), SFTP_KEYS)
     public = sftp_public_keys(sftp["host-private-key"], sftp["client-private-key"])
     derived = {SFTP_PUBLIC_PATH: {"known-hosts": public.known_hosts, "authorized-keys": public.authorized_keys}}
     if target.read(SOAP_KEYS_PATH) is None:
-        soap = _read_keys(source, SOAP_PATH, SOAP_PASSWORDS)
+        soap = _select_keys(SOAP_PATH, source.read(SOAP_PATH), SOAP_PASSWORDS)
         stores = soap_keystores(soap["sender-keystore-password"], soap["truststore-password"])
         derived[SOAP_KEYS_PATH] = {
             "sender-p12": stores.sender_p12,
@@ -125,7 +135,7 @@ def fill_integration_domain(source: SecretStore, target: SecretStore) -> None:
         target: The integration secret store.
 
     Raises:
-        ValueError: If a source path or one of its keys is missing. Nothing is written then.
+        ValueError: If a required source path or a key is missing. Nothing is written then.
         TypeError: If the value of a source key is not a string. Nothing is written then.
         RuntimeError: If ``ssh-keygen`` or ``openssl`` fails. Nothing is written then.
     """

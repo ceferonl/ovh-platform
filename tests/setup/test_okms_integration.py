@@ -1,8 +1,10 @@
 """Tests for copying the role passwords to the integration OKMS domain."""
 
 import logging
+import urllib.error
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from email.message import Message
 
 import pytest
 
@@ -233,3 +235,58 @@ def test_main_fills_integration_store(soap_calls: list[tuple[str, str]], monkeyp
     okms_integration.main([])
     assert source.writes == []
     assert {SFTP_PUBLIC_PATH, SOAP_KEYS_PATH} < set(target.data)
+
+
+HR_CDC = "srdp/srdp-hr-cdc"
+
+
+def _source_without(path: str) -> FakeStore:
+    return FakeStore({key: value for key, value in FULL_SOURCE.items() if key != path})
+
+
+def test_absent_optional_source_is_skipped(soap_calls: list[tuple[str, str]], caplog: pytest.LogCaptureFixture) -> None:
+    """Without the hr_cdc path the other targets are written, with one warning that names both paths."""
+    target = FakeStore()
+    with caplog.at_level(logging.INFO):
+        fill_integration_domain(_source_without(HR_CDC), target)
+    expected = {item.target for item in COPIES} | {SFTP_PUBLIC_PATH, SOAP_KEYS_PATH}
+    assert set(target.data) == expected - {"integration/srdp-hr-cdc"}
+    (warning,) = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert HR_CDC in warning
+    assert "integration/srdp-hr-cdc" in warning
+
+
+@pytest.mark.parametrize("path", [path for path in FULL_SOURCE if path != HR_CDC])
+def test_absent_required_source_writes_nothing(soap_calls: list[tuple[str, str]], path: str) -> None:
+    """Every path except hr_cdc is required."""
+    target = FakeStore()
+    with pytest.raises(ValueError, match=path):
+        fill_integration_domain(_source_without(path), target)
+    assert target.writes == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.HTTPError("https://okms.example", 403, "Forbidden", Message(), None),
+        urllib.error.HTTPError("https://okms.example", 503, "Unavailable", Message(), None),
+        urllib.error.URLError("no route"),
+    ],
+    ids=["403", "503", "network"],
+)
+def test_optional_read_error_writes_nothing(
+    soap_calls: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch, error: urllib.error.URLError
+) -> None:
+    """A failed read of the optional path is no missing path."""
+    source, target = FakeStore(dict(FULL_SOURCE)), FakeStore()
+
+    def read(path: str) -> dict[str, object] | None:
+        if path == HR_CDC:
+            raise error
+        return source.data.get(path)
+
+    monkeypatch.setattr(source, "read", read)
+    with pytest.raises(urllib.error.URLError) as err:
+        fill_integration_domain(source, target)
+    assert err.value is error
+    assert target.writes == []
