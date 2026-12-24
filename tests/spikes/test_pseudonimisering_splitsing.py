@@ -7,7 +7,9 @@ import hmac
 import importlib
 import json
 import sys
-from datetime import date
+from collections import Counter
+from collections.abc import Callable
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import ModuleType
 
@@ -39,6 +41,7 @@ source = load("ps_source")
 scan = load("ps_scan")
 chain = load("ps_chain")
 split = load("ps_split")
+cdc_route = load("ps_split_cdc")
 
 Tables = dict[str, pl.DataFrame]
 DATED = ["valid_from", "valid_to", "is_current"]
@@ -77,13 +80,29 @@ def bronze(*sources: source.SpikeSource) -> Tables:
 @functools.cache
 def batch() -> tuple[Tables, Tables]:
     """Return silver and the traceable gold of the batch route, after the changes."""
-    silver = chain.build_silver(bronze(source.build_source(), source.build_changes()))
+    silver = chain.build_silver(bronze(*cdc_route.split_sources()))
     return silver, chain.build_gold(silver, REFERENCE_DATE)
 
 
-def split_batch() -> split.SplitGold:
-    silver, gold = batch()
+@functools.cache
+def cdc() -> tuple[Tables, Tables]:
+    """Return silver and the traceable gold of the CDC route, after the changes and the deletion."""
+    messages = cdc_route.change_messages(*cdc_route.split_sources())
+    silver = cdc_route.build_cdc_silver(cdc_route.bronze_changes(messages))
+    return silver, chain.build_gold(silver, REFERENCE_DATE)
+
+
+Route = Callable[[], tuple[Tables, Tables]]
+both_routes = pytest.mark.parametrize("route", [batch, cdc], ids=["batch", "cdc"])
+
+
+def split_route(route: Route) -> split.SplitGold:
+    silver, gold = route()
     return split.split_gold(gold, split.build_keys(silver, fake_hmac))
+
+
+def split_batch() -> split.SplitGold:
+    return split_route(batch)
 
 
 def with_value(gold: Tables, table: str, row: pl.Expr, **values: pl.Expr) -> Tables:
@@ -233,9 +252,10 @@ def test_dates_are_the_date_in_utc() -> None:
     assert rows.gold["hr_contract"]["valid_to"].unique().to_list() == [date(2026, 2, 28)]
 
 
-def test_gold_holds_no_source_value() -> None:
-    secrets = source.secret_values(source.build_source(), source.build_changes())
-    parts = split_batch()
+@both_routes
+def test_gold_holds_no_source_value(route: Route) -> None:
+    secrets = source.secret_values(*cdc_route.split_sources())
+    parts = split_route(route)
     texts = [scan.frame_text(rows) for rows in parts.gold.values()]
     assert [scan.find_values(text, secrets) for text in texts] == [{}, {}, {}]
     for name in ("hr_employee", "hr_contract"):
@@ -255,8 +275,9 @@ def assert_same_ods(found: Tables, expected: Tables) -> None:
         assert_frame_equal(found[name].sort(key), rows.sort(key))
 
 
-def test_ods_is_equal_to_the_unsplit_ods() -> None:
-    assert_same_ods(split.join_ods(split_batch()), chain.ods_rows(batch()[1]))
+@both_routes
+def test_ods_is_equal_to_the_unsplit_ods(route: Route) -> None:
+    assert_same_ods(split.join_ods(split_route(route)), chain.ods_rows(route()[1]))
 
 
 def test_ods_does_not_depend_on_the_row_order() -> None:
@@ -322,7 +343,104 @@ def test_two_versions_on_one_day_give_one_row() -> None:
     assert_same_ods(split.join_ods(parts), chain.ods_rows(gold))
 
 
-def test_platinum_is_equal() -> None:
-    gold = batch()[1]
+@both_routes
+def test_platinum_is_equal(route: Route) -> None:
+    gold = route()[1]
     expected = build_fte_per_ou(gold["hr_contract"], gold["hr_organisation"], REFERENCE_DATE)
-    assert_frame_equal(split.build_platinum(split_batch().gold, REFERENCE_DATE), expected)
+    assert_frame_equal(split.build_platinum(split_route(route).gold, REFERENCE_DATE), expected)
+
+
+def test_absence_dates_occur_nowhere_else() -> None:
+    sources = cdc_route.split_sources()
+    absences = {d for s in sources for c in ("startdatum", "einddatum") for d in s.absences[c].drop_nulls()}
+    others = {
+        value.date() if isinstance(value, datetime) else value
+        for s in sources
+        for rows in (s.organisation_units, s.employees, s.contracts, s.absences.select("mutatiedatum"))
+        for row in rows.iter_rows()
+        for value in row
+        if isinstance(value, date)
+    }
+    assert absences
+    assert not absences & others
+
+
+def test_cdc_and_batch_share_their_keys() -> None:
+    keys = [split.build_keys(route()[0], fake_hmac) for route in (batch, cdc)]
+    assert {name: rows.rows() for name, rows in keys[0].items()} == {n: rows.rows() for n, rows in keys[1].items()}
+
+
+def test_deletion_closes_every_row_of_the_person() -> None:
+    gold = cdc()[1]
+    for table in ("hr_employee", "hr_contract", "hr_absence"):
+        rows = gold[table].filter(employee_id="100004")
+        assert rows.height > 0
+        assert rows.filter("is_current").is_empty()
+        assert rows["valid_to"].max() == cdc_route.DELETED_AT
+
+
+def test_deleted_manager_keeps_the_unit() -> None:
+    ods = split.join_ods(split.split_gold(cdc()[1], split.build_keys(cdc()[0], fake_hmac)))
+    assert ods["hr_organisation"].filter(manager_employee_id="100004").height == 1
+    assert ods["hr_employee"].filter(employee_id="100004").is_empty()
+
+
+def test_cdc_rejects_the_same_rows() -> None:
+    names = {"hr_person_rejected": "employee_id", "hr_employment_rejected": "contract_id",
+             "hr_absence_rejected": "verzuim_id"}  # fmt: skip
+    own = ~pl.col("rejection_rule").is_in(["person_deleted", "organisation_deleted"])
+    found = [{n: sorted(route()[0][n].filter(own)[key]) for n, key in names.items()} for route in (batch, cdc)]
+    assert found[0] == found[1]
+    assert all(found[0].values())
+
+
+def test_messages_hold_the_agreed_changes() -> None:
+    """Each table has its snapshot, then its changes, and the delete holds only the key."""
+    sources = cdc_route.split_sources()
+    messages = cdc_route.change_messages(*sources)
+    payloads = {table: [json.loads(value)["payload"] for value in values] for table, values in messages.items()}
+    rows = dict(zip(source.TABLES, (table.height for table in sources[0]), strict=True))
+    assert {table: Counter(payload["op"] for payload in found) for table, found in payloads.items()} == {
+        "organisation_unit": {"r": rows["organisation_unit"]},
+        "employee": {"r": rows["employee"], "u": 1, "d": 1},
+        "contract": {"r": rows["contract"], "u": 1},
+        "verzuim": {"r": rows["verzuim"], "c": 1},
+    }
+    deletion = payloads["employee"][-1]
+    assert {column: value for column, value in deletion["before"].items() if value is not None} == {
+        "employee_id": "100004"
+    }
+    assert deletion["after"] is None
+
+
+def test_cdc_gives_the_ods_of_batch() -> None:
+    """Apart from the deleted employee and the change times, both routes give the same values."""
+    kept = pl.col("employee_id") != "100004"
+    found, expected = (
+        {
+            name: rows.drop("modified_at").filter(pl.lit(value=True) if name == "hr_organisation" else kept)
+            for name, rows in chain.ods_rows(route()[1]).items()
+        }
+        for route in (cdc, batch)
+    )
+    assert_same_ods(found, expected)
+
+
+def test_absence_ends_at_the_first_deletion() -> None:
+    """A version from the deletion of the person on is dropped, and the earliest deletion counts."""
+    early, middle, late = (datetime(2026, 12, day, tzinfo=UTC) for day in (3, 4, 5))
+    persons = pl.DataFrame({
+        "primaryCode": [{"code": "1"}, {"code": "2"}], "bsn": ["000000001", "000000002"],
+        "deleted_at": [late, None], "modified_at": [early, early], "_dlt_load_id": ["l", "l"], "_dlt_id": ["a", "b"],
+    })  # fmt: skip
+    absences = pl.DataFrame(
+        {
+            "absence_id": ["own", "person", "after", "other"],
+            "bsn": ["000000001", "000000001", "000000001", "000000002"],
+            "modified_at": [early, early, late, late],
+            "deleted_at": [middle, None, None, None],
+        }
+    )
+    closed = cdc_route.close_absences(absences, persons)
+    assert closed.columns == absences.columns
+    assert dict(closed.select("absence_id", "deleted_at").rows()) == {"own": middle, "person": late, "other": None}
