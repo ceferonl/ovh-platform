@@ -27,6 +27,7 @@ SOAP_SECRETS = {"SOAP_SENDER_KEYSTORE_PASSWORD", "SOAP_TRUSTSTORE_PASSWORD", "KA
 SOAP_TOPICS = ("srdp.hr.contract.changed", "srdp.hr.contract.changed.dlt")
 JUST = shutil.which("just")
 SOAP_RECIPES = (("soap-send", "valid"), ("hr-contract-events", "dump"))
+CLIENT_PREFIXES = ("", "producer.", "consumer.", "admin.")
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
@@ -361,8 +362,148 @@ def test_connect_waits_for_acl_before_worker() -> None:
     script = (KAFKA_CONNECT / "start.sh").read_text().replace("\\\n", "")
     wait = re.search(r"wait_until \d+ .*kafka-topics\.sh .*--command-config \"\$props\" .*", script)
     assert wait is not None
-    assert "--describe --topic hr-cdc.connect-offsets" in wait.group()
+    assert '--bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS"' in wait.group()
+    assert '--describe --topic "$topic"' in wait.group()
+    assert "topic=$(wait_topic)" in script[: wait.start()]
     assert wait.end() < script.index("connect-distributed.sh")
+
+
+def run_connect_config(
+    function: str, env: dict[str, str], keystore: Path = Path("/nonexistent/keystore.pem")
+) -> subprocess.CompletedProcess[str]:
+    """Run one function of connect-config.sh with only the given environment, and write the keystore to a test path."""
+    script = 'source "$1"; kafka_keystore=$3; "$2"'
+    return subprocess.run(
+        ["/usr/bin/env", "bash", "-c", script, "bash", KAFKA_CONNECT / "connect-config.sh", function, keystore],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": os.environ["PATH"], **env},
+        timeout=30,
+    )
+
+
+def kafka_ssl_env(tmp_path: Path) -> dict[str, str]:
+    """Return the SSL environment of Kafka Connect, with synthetic PEM files that end without a newline."""
+    env = {"KAFKA_BOOTSTRAP_SERVERS": "kafka.example:20001", "KAFKA_SECURITY_PROTOCOL": "SSL"}
+    for name in ("CA", "CERTIFICATE", "KEY"):
+        path = tmp_path / f"{name.lower()}.pem"
+        path.write_text(f"synthetic {name}")
+        env[f"KAFKA_SSL_{name}_LOCATION"] = str(path)
+    return env
+
+
+def test_connect_default_config_is_sasl() -> None:
+    """worker_config without new env writes kafka:9092, SASL_PLAINTEXT four times and replication factor 1."""
+    result = run_connect_config("worker_config", {"KAFKA_CDC_CONNECT_PASSWORD": "synthetic"})
+    lines = result.stdout.splitlines()
+    assert result.returncode == 0, result.stderr
+    assert lines[0] == "bootstrap.servers=kafka:9092"
+    jaas = (
+        'org.apache.kafka.common.security.plain.PlainLoginModule required username="cdc-connect" password="synthetic";'
+    )
+    for prefix in CLIENT_PREFIXES:
+        assert f"{prefix}security.protocol=SASL_PLAINTEXT" in lines
+        assert f"{prefix}sasl.mechanism=PLAIN" in lines
+        assert f"{prefix}sasl.jaas.config={jaas}" in lines
+    for name in ("config", "offset", "status"):
+        assert f"{name}.storage.replication.factor=1" in lines
+    assert "ssl." not in result.stdout
+
+
+def test_connect_ssl_config_repeats_per_prefix(tmp_path: Path) -> None:
+    """With SSL each of the five SSL lines appears for "", producer., consumer. and admin., and no sasl line."""
+    keystore = tmp_path / "keystore.pem"
+    env = kafka_ssl_env(tmp_path) | {"KAFKA_CONNECT_REPLICATION_FACTOR": "3"}
+    result = run_connect_config("worker_config", env, keystore)
+    lines = result.stdout.splitlines()
+    assert result.returncode == 0, result.stderr
+    assert lines[0] == "bootstrap.servers=kafka.example:20001"
+    for prefix in CLIENT_PREFIXES:
+        assert f"{prefix}security.protocol=SSL" in lines
+        assert f"{prefix}ssl.keystore.type=PEM" in lines
+        assert f"{prefix}ssl.keystore.location={keystore}" in lines
+        assert f"{prefix}ssl.truststore.type=PEM" in lines
+        assert f"{prefix}ssl.truststore.location={env['KAFKA_SSL_CA_LOCATION']}" in lines
+    assert "sasl" not in result.stdout.lower()
+    assert "status.storage.replication.factor=3" in lines
+    assert keystore.read_text().split("\n") == ["synthetic KEY", "synthetic CERTIFICATE"]
+    assert keystore.stat().st_mode & 0o777 == 0o600
+
+
+def test_connect_ssl_without_key_fails(tmp_path: Path) -> None:
+    """SSL without KAFKA_SSL_KEY_LOCATION exits non-zero and names the variable."""
+    env = kafka_ssl_env(tmp_path)
+    del env["KAFKA_SSL_KEY_LOCATION"]
+    result = run_connect_config("worker_config", env, tmp_path / "keystore.pem")
+    assert result.returncode != 0
+    assert "KAFKA_SSL_KEY_LOCATION" in result.stderr
+
+
+def test_connect_ssl_needs_no_sasl_password(tmp_path: Path) -> None:
+    """SSL without KAFKA_CDC_CONNECT_PASSWORD writes the config and exits 0."""
+    env = kafka_ssl_env(tmp_path)
+    assert "KAFKA_CDC_CONNECT_PASSWORD" not in env
+    result = run_connect_config("worker_config", env, tmp_path / "keystore.pem")
+    assert (result.returncode, result.stderr) == (0, "")
+    assert "group.id=hr-cdc-connect" in result.stdout.splitlines()
+
+
+def test_connect_rejects_other_protocols() -> None:
+    """A protocol without a config branch exits non-zero and names the value."""
+    result = run_connect_config("worker_config", {"KAFKA_SECURITY_PROTOCOL": "SASL_SSL"})
+    assert result.returncode != 0
+    assert "SASL_SSL" in result.stderr
+
+
+def test_connect_keystore_path_is_in_tmp() -> None:
+    """The keystore goes to /tmp, the only writable path of the container."""
+    assert "\nkafka_keystore=/tmp/kafka-keystore.pem\n" in (KAFKA_CONNECT / "connect-config.sh").read_text()
+
+
+def test_connector_default_is_compose_source() -> None:
+    """connector_config without env points at hr-source:5432/hr and sets no sslmode."""
+    result = run_connect_config("connector_config", {})
+    assert result.returncode == 0, result.stderr
+    connector = json.loads(result.stdout)
+    source = [connector[f"database.{key}"] for key in ("hostname", "port", "dbname")]
+    assert source == ["hr-source", "5432", "hr"]
+    assert connector["database.password"] == "${env:HR_SOURCE_CDC_PASSWORD}"
+    assert connector["slot.name"] == "hr_cdc"
+    assert not {"database.sslmode", "database.sslrootcert"} & connector.keys()
+
+
+def test_connector_reads_source_from_env() -> None:
+    """HR_SOURCE_* sets hostname, port, dbname, sslmode verify-full and sslrootcert."""
+    env = {
+        "HR_SOURCE_HOST": "hr.example",
+        "HR_SOURCE_PORT": "20184",
+        "HR_SOURCE_DB": "hr_dev",
+        "HR_SOURCE_SSLMODE": "verify-full",
+        "HR_SOURCE_SSLROOTCERT": "/etc/pg/ca.crt",
+    }
+    result = run_connect_config("connector_config", env)
+    assert result.returncode == 0, result.stderr
+    connector = json.loads(result.stdout)
+    keys = ("hostname", "port", "dbname", "sslmode", "sslrootcert")
+    assert [connector[f"database.{key}"] for key in keys] == list(env.values())
+
+
+def test_connect_empty_wait_topic_skips() -> None:
+    """KAFKA_CONNECT_WAIT_TOPIC="" gives an empty name, and unset gives hr-cdc.connect-offsets."""
+    empty = run_connect_config("wait_topic", {"KAFKA_CONNECT_WAIT_TOPIC": ""})
+    assert (empty.returncode, empty.stdout.strip()) == (0, "")
+    assert run_connect_config("wait_topic", {}).stdout.strip() == "hr-cdc.connect-offsets"
+    assert 'if [ -n "$topic" ]' in (KAFKA_CONNECT / "start.sh").read_text()
+
+
+def test_connect_image_holds_every_script() -> None:
+    """The Dockerfile copies each script that start.sh sources."""
+    sourced = re.findall(r"^source \S+/(\S+)$", (KAFKA_CONNECT / "start.sh").read_text(), re.MULTILINE)
+    copied = re.search(r"^COPY (.*\.sh) /usr/local/lib", (KAFKA_CONNECT / "Dockerfile").read_text(), re.MULTILINE)
+    assert "connect-config.sh" in sourced
+    assert copied is not None
+    assert set(sourced) <= set(copied[1].split())
 
 
 def test_kafka_init_sets_connect_topic_acl_last() -> None:
