@@ -39,3 +39,15 @@ variable "integration_service_name" {
     error_message = "integration_service_name may only be set for env dev, and not to an empty string."
   }
 }
+
+variable "ops_lb_access" {
+  description = "Let the apply account manage the ops load balancer of dev in srdp-hhs-demo until #278. Needs integration_service_name. Set it as TF_VAR_ops_lb_access=true in ~/.config/platform/ovhcloud-dev.secrets."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.ops_lb_access || var.integration_service_name != null
+    error_message = "ops_lb_access needs integration_service_name, the project srdp-hhs-demo that holds the ops load balancer."
+  }
+}

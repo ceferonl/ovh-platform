@@ -226,6 +226,7 @@ Polaris vraagt ook een aparte bootstrap-tool en een schema dat de beheerder voor
 Lakekeeper komt van een Duitse leverancier en Polaris van een Amerikaanse stichting, en dat weegt mee in de keuze voor een Europees platform.
 Het open punt is dat de login via OIDC en de rechten van Lakekeeper nog niet getest zijn.
 Faalt Lakekeeper daarop, dan is Polaris de terugvaloptie waarvan de rechten en de login nu bewezen zijn.
+[Spike #389](2026-12-24-lakekeeper-oidc-rechten.md) heeft de login en de rechten van Lakekeeper daarna getest, en het advies blijft Lakekeeper met Polaris als terugvaloptie.
 Als #164 een manier vindt om op OVHcloud tijdelijke sleutels te krijgen, is deze spike opnieuw te draaien met `just spike-polaris-run ovh`, zonder andere wijzigingen.
 
 ## Bestanden en secrets

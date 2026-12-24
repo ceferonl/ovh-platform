@@ -48,6 +48,8 @@ resource "ovh_cloud_loadbalancer_pool" "this" {
     delay       = 5
     timeout     = 3
     max_retries = 3
+    # The API sets this value when it is absent, and the plan then replaces every member.
+    max_retries_down = 3
   }
 }
 

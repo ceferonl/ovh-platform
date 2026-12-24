@@ -187,12 +187,68 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 4. Rol de oude commit uit met `just beelink-up`.
 5. Geef de lease vrij met `just beelink-release`.
 
+## Monitoring van het platform
+
+`docker-compose.beelink.yml` zet het profiel `monitoring` aan met `profiles: !reset []`.
+Het profiel bevat `srdp-prometheus`, `srdp-loki`, `srdp-alloy`, `srdp-grafana`, `srdp-node-exporter` en `srdp-postgres-exporter`.
+Geen van deze containers publiceert een poort.
+De geheugenlimieten zijn 384m voor Prometheus, 256m voor Loki, 128m voor Alloy, 384m voor Grafana en 64m voor node-exporter en postgres-exporter.
+Prometheus bewaart de metrics 7 dagen, met een bovengrens van 2GB.
+Loki bewaart de logs 168 uur.
+Grafana draait op `https://<domein>/grafana/` achter de SRDP-login.
+Grafana is alleen een kijker en weigert zijn eigen logins.
+
+Grafana heeft drie dashboards.
+
+| Dashboard | Inhoud |
+|---|---|
+| `Pad D: API gateway` (`api-gateway`) | aanroepen, responstijd en fouten van de gateway en de panels van UC3 |
+| `srdp-platform` | het platform en de host |
+| `srdp-logs` | de logs per container |
+
+Prometheus heeft deze jobs.
+
+| Job | Bron |
+|---|---|
+| `traefik` | het entrypoint `metrics` van Traefik op poort 8082 |
+| `postgres` | postgres-exporter, met de Postgres-rol `monitoring` in `pg_monitor` |
+| `zitadel` | Zitadel over TLS met de mkcert-CA, uit een bestand dat `just docker-tls` schrijft |
+| `node` | node-exporter |
+| `prometheus` | Prometheus zelf |
+| `gravitee-gateway` en `uc3-camel` | `config/prometheus/scrape.d/integration.yml` |
+
+De rol `monitoring` gebruikt de secret `srdp-postgres-monitoring` met de sleutel `password`.
+De `.env`-naam is `POSTGRES_MONITORING_PASSWORD`.
+`just beelink-up` draait `just docker-secrets`, en dat vult een ontbrekende waarde in een bestaande `deploy/docker/.env` aan.
+Een losse `docker compose`-opdracht met een `.env` zonder `POSTGRES_MONITORING_PASSWORD` of `GRAFANA_ADMIN_PASSWORD` stopt al bij de interpolatie, ook zonder het profiel `monitoring`.
+Rol de stack dan eerst uit met `just beelink-up`.
+`GRAFANA_ADMIN_PASSWORD` staat in het blok "Monitoring profile" van `.env.example`.
+
+Alloy leest de logs met `loki.source.docker`, gefilterd op `com.docker.compose.project=srdp`.
+Het leest ook gestopte containers, zoals de init-containers.
+Alloy vervangt `code`, `state` en de waarde van `password=` door `<redacted>` voordat een regel naar Loki gaat.
+`docker logs` toont de regel nog volledig.
+Daarvoor koppelt de Beelink-override de rootless Podman-socket aan Alloy en draait Alloy met `user: "0:0"`.
+Node-exporter en Alloy hebben `label=disable`, en de host-paden hebben geen `z`.
+De socket geeft Alloy volledige toegang tot de container-API, en `:ro` beperkt die API niet.
+Issue #392 plant een socket-proxy voor Alloy.
+
+In de basis-Compose draait Alloy als gebruiker 473 van het image.
+Bij rootful Docker of Docker Desktop kan die gebruiker de socket niet lezen.
+Zet dan `user` of `group_add` voor `alloy` in een eigen override, anders toont een laptop geen logs.
+
+1. Controleer dat de zes containers draaien.
+
+   ```bash
+   podman ps --filter name=srdp-prometheus --filter name=srdp-loki --filter name=srdp-alloy --filter name=srdp-grafana --filter name=srdp-node-exporter --filter name=srdp-postgres-exporter --format '{{.Names}} {{.Status}}'
+   ```
+
+2. Open `https://<domein>/grafana/` in de browser en controleer dat `srdp-platform` en `srdp-logs` data tonen.
+
 ## Pad D: monitoring van de API-gateway
 
-`docker-compose.integration.yml` bevat ook `srdp-prometheus` en `srdp-grafana`.
-Prometheus heeft een geheugenlimiet van 256m en Grafana een van 384m.
-Prometheus bewaart de metrics van de gateway 24 uur, met een bovengrens van 256 MB aan schijf.
-Grafana draait op `https://<domein>/grafana/` achter de SRDP-login.
+`docker-compose.integration.yml` breidt alleen `prometheus` uit.
+De overlay voegt de netwerken `gravitee` en `uc3-metrics`, het secret van de gateway en het scrape-bestand `scrape.d/integration.yml` toe.
 Het dashboard `Pad D: API gateway` staat in `docs/demo/api-gateway.md`.
 `GRAFANA_ADMIN_PASSWORD` geldt alleen als Compose het volume `srdp-grafana-data` voor het eerst maakt.
 Grafana negeert daarna een nieuwe waarde.
@@ -210,6 +266,7 @@ De eigen login van Grafana staat uit, dus het wachtwoord opent geen sessie.
 
 ### Gemeten geheugen
 
+Deze metingen komen uit de tijd dat de overlay van pad D nog een eigen Prometheus en Grafana had, met de limieten van toen.
 De meting is van 2026-12-23, op de Beelink.
 De stack ging van commit `e83a798` naar commit `c1eeaf4`, als upgrade van een draaiende stack.
 De versies zijn Gravitee 4.14.17, Prometheus 3.17.0 en Grafana 13.4.0.

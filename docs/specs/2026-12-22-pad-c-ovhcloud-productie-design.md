@@ -433,6 +433,15 @@ De operator-hostnamen staan onder `ops.<domain>` en resolven alleen op de mesh.
 Let's Encrypt bereikt een privé load balancer niet over HTTP-01, dus de tweede Traefik gebruikt DNS-01.
 Dat vraagt een echte DNS-zone, en nip.io van pad B volstaat dan niet.
 
+**Tijdelijke route voor dev via demo (#236).**
+Dev heeft een quotum van 1 load balancer per regio, en de publieke Traefik gebruikt die (#264), dus de operator-route van dev loopt voorlopig over een load balancer in `srdp-hhs-demo`.
+Die load balancer heeft het vaste adres `10.10.15.253` en geen Floating IP.
+De pool is een TCP-pool op de NodePort `30444` van de nodes van dev, waar de private Traefik op luistert.
+Drie lagen bepalen wie erdoor komt.
+De listener laat alleen het `/32` van de mesh-router toe, een NetworkPolicy op de private Traefik laat alleen het adresbereik van demo toe, en `oauth2-proxy` eist een login.
+De ontwerpnotitie `docs/specs/2026-12-23-issue-236-operator-traefik-via-demo-design.md` beschrijft de lagen en het restrisico.
+Issue #278 vervangt deze route en verwijdert de root `ops-lb/envs/dev`, de recepten, de patch in de leaf van dev en de key `ops-lb-source-cidr`.
+
 De bovenste zone is `platform.cefero.nl` bij OVHcloud (C12).
 Pad C draait voorlopig op het testdomein `demo-platform.eu`, dat de maintainer op 2026-12-22 bij OVHcloud bestelde *(uitkomst #123)*.
 Lees tot de overstap in elke naam `demo-platform.eu` in plaats van `platform.cefero.nl`, zoals `dev.hhs.demo-platform.eu`.
@@ -621,6 +630,7 @@ Per omgeving:
   #236 controleert dit, en een smallere allocation pool is de oplossing bij een botsing.
   Sinds de apply van #192 heeft het subnet van dev de pool uit #275, van `10.10.0.2` tot `10.10.11.254` (2026-12-23, dev).
   `ops_lb_ip` (`10.10.15.254`) ligt daarbuiten, en ook buiten de integratiepool `10.10.12.2` tot `10.10.15.253`.
+  Sinds #236 wijkt dev hiervan af: `ops_lb_ip` is daar `10.10.15.253`, binnen de integratiepool (zie §7).
   Open punt voor #236: `spec.loadBalancerIP` is verouderd sinds Kubernetes 1.24.
   De Octavia-controller zet de VIP alleen als hij de load balancer maakt, dus een latere wijziging van `ops-lb-ip` verplaatst de VIP niet.
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.

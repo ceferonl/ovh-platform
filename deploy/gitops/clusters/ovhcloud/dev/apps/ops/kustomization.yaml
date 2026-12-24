@@ -1,4 +1,4 @@
-# apps/kustomization.yaml includes this folder in #236.
+# apps/kustomization.yaml includes this folder. It needs the class filter of srdp-operator-split.yaml.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -7,3 +7,7 @@ patches:
   - path: ops-hosts.yaml
     target:
       kind: Ingress
+  - path: traefik-private-nodeport.yaml
+    target:
+      kind: HelmRelease
+      name: srdp-traefik-private

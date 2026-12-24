@@ -49,6 +49,7 @@ class SpikeSettings(BaseSettings):
     bootstrap: str
     run_id: str = Field(pattern=r"^[0-9]{14}$")
     secrets_dir: Path = Path("/secrets")
+    ssl_endpoint_algorithm: str = "https"
 
 
 class ProbeMessage(BaseModel):
@@ -129,6 +130,7 @@ def ssl_config(settings: SpikeSettings, user: str) -> dict[str, str]:
         "ssl.ca.location": str(settings.secrets_dir / "ca.pem"),
         "ssl.certificate.location": str(settings.secrets_dir / f"{user}.cert"),
         "ssl.key.location": str(settings.secrets_dir / f"{user}.key"),
+        "ssl.endpoint.identification.algorithm": settings.ssl_endpoint_algorithm,
     }
 
 

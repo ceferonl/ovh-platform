@@ -2,9 +2,7 @@
 """Check the OpenTofu pieces of pad D, the integration cluster."""
 
 import re
-import shutil
 import stat
-from pathlib import Path
 
 import pytest
 from tests.deploy.test_pad_c import (
@@ -17,7 +15,6 @@ from tests.deploy.test_pad_c import (
     PLAN_S3,
     REPO_ROOT,
     STACK_REL,
-    STUB_TOFU,
     Sandbox,
     install_stub_uv,
     run_tofu,
@@ -177,7 +174,7 @@ def test_padd_dev_root_tests_pass() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b1 passed, 0 failed\b", result.stdout), result.stdout
+    assert re.search(r"\b2 passed, 0 failed\b", result.stdout), result.stdout
 
 
 @pytest.mark.parametrize("env", ENVS)
@@ -221,24 +218,6 @@ DEMO_PROJECT = "TF_VAR_integration_service_name=demo-project\n"
 PADD_SECRETS = "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_okms_id=okms-data\n" + DEMO_PROJECT
 ESO_TOKENS = "TF_VAR_eso_okms_token=eso-data\nTF_VAR_integration_eso_okms_token=eso-integration\n"
 PADD_BACKEND = 'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
-
-
-@pytest.fixture
-def padd_sandbox(tmp_path: Path) -> Sandbox:
-    """Build a sandbox with the pad C and pad D dev roots and a stub tofu that logs the pad D inputs."""
-    if shutil.which("just") is None:
-        pytest.skip("needs just")
-    for name in ("Justfile", "srdp.toml"):
-        shutil.copy(REPO_ROOT / name, tmp_path / name)
-    for sub in ("pad-c/envs/dev", "pad-d/envs/dev"):
-        (tmp_path / STACK_REL / sub).mkdir(parents=True)
-    cfg = tmp_path / ".config" / "platform"
-    cfg.mkdir(parents=True)
-    (cfg / "ovhcloud-dev-backend.hcl").write_text(PADD_BACKEND)
-    stub = tmp_path / "tofu"
-    stub.write_text(f"#!/bin/sh\n{STUB_PADD}{STUB_TOFU}")
-    stub.chmod(0o755)
-    return Sandbox(tmp_path)
 
 
 def padd_calls(sandbox: Sandbox) -> list[dict[str, str]]:
@@ -355,17 +334,6 @@ esac
 exit 0
 """
 STUB_FLUX = 'echo "flux $*" >> "$LOG"\n'
-
-
-@pytest.fixture
-def down_sandbox(padd_sandbox: Sandbox) -> Sandbox:
-    """Add stub kubectl and flux binaries to the pad D sandbox."""
-    for name, body in (("kubectl", STUB_KUBECTL), ("flux", STUB_FLUX)):
-        stub = padd_sandbox.root / name
-        stub.write_text(f"#!/bin/sh\n{body}")
-        stub.chmod(0o755)
-    padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS)
-    return padd_sandbox
 
 
 def down_steps(sandbox: Sandbox) -> list[str]:
