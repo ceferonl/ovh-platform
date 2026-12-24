@@ -21,7 +21,8 @@ data "ovh_okms_secret" "integration_api" {
 }
 
 locals {
-  ops_lb_ip = cidrhost(module.network.subnet_cidr, -2)
+  # The provider requires the load balancer VIP in demo to lie inside the pool.
+  ops_lb_ip = cidrhost(module.network.subnet_cidr, -3)
 
   mesh_routes = var.mesh_router ? concat(
     [module.network.subnet_cidr],
