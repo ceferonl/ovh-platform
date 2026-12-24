@@ -416,6 +416,23 @@ Atlantis v0.50.0 writes commit statuses only, and it creates no check runs.
 The `mergeable` requirement reads the mergeable state of the pull request through the Pull requests permission.
 Only the server flag `gh-allow-mergeable-bypass-apply` reads branch protection, rulesets and workflow runs, and this demo does not set it.
 Atlantis reads the teams of the commenting user for `team_authz` on every command, so the App needs Members (organization).
+
+When the plan runs:
+
+- Autoplan is off in `atlantis-nonprod.yaml` and `atlantis-prod.yaml`, because the `mergeable` requirement fails while `CI` is still running.
+- After a green `CI` run on a pull request from this repository, the workflow `Atlantis plan` waits until the pull request is mergeable.
+- It waits at most 15 minutes.
+- After that wait it gives a warning and posts no comment.
+- It then posts `atlantis plan` for dev and stage, `atlantis-prod plan` for prod, or both, as `github-actions[bot]`.
+- A change under `pad-c/modules/` plans both servers.
+- A change in the hub or in the docs only posts nothing.
+- The authz script on the hub lets `github-actions[bot]` run only `plan`.
+- The variable `atlantis_plan_users` lists these users.
+- A manual `atlantis plan` comment still works.
+- The workaround with a comment of `srdp-hhs-agent` after a green `CI` run is no longer needed.
+
+The workflow runs from `main` only.
+The authz change needs a hub apply.
 Each App sends its own webhook, so it does not manage repository webhooks.
 
 Subscribe each App to these webhook events.
