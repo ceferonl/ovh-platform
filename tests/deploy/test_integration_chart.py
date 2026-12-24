@@ -135,9 +135,9 @@ def test_stub_and_receiver_follow_their_switch() -> None:
     assert "uc3-replay" not in workloads(manifests)
 
 
-def test_every_container_is_hardened(full: list[Manifest]) -> None:
-    """Every pod runs as non-root with a read-only root and a writable /tmp."""
-    specs = workloads(full)
+def assert_hardened(manifests: list[Manifest]) -> None:
+    """Fail unless every pod runs as non-root with a read-only root and a writable /tmp."""
+    specs = workloads(manifests)
     assert set(specs) == set(ENV_READERS)
     for name, spec in specs.items():
         assert spec["securityContext"] == {
@@ -153,8 +153,12 @@ def test_every_container_is_hardened(full: list[Manifest]) -> None:
                 "allowPrivilegeEscalation": False,
                 "capabilities": {"drop": ["ALL"]},
             }, name
-        _, volume = mount(full, name, "/tmp")  # noqa: S108
+        _, volume = mount(manifests, name, "/tmp")  # noqa: S108
         assert volume["emptyDir"] == {}, name
+
+
+def test_every_container_is_hardened(full: list[Manifest]) -> None:
+    assert_hardened(full)
 
 
 def test_chart_renders_no_secret(full: list[Manifest]) -> None:

@@ -1,0 +1,232 @@
+# Gravitee APIM with the management API, the gateway and the portal, and without the console.
+# The settings follow deploy/docker/docker-compose.integration.yml.
+# The chart writes its values to ConfigMaps, so each secret is an env variable from a Secret, which wins over the file.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gravitee
+  namespace: integration
+spec:
+  releaseName: gravitee
+  interval: 30m
+  # The first start makes the database schema, and the startup probe of the management API allows 5 minutes.
+  timeout: 15m
+  chart:
+    spec:
+      chart: apim
+      version: "4.14.17"
+      sourceRef:
+        kind: HelmRepository
+        name: graviteeio
+  install:
+    remediation:
+      retries: 3
+  # The chart copies image.tag to a label, and a label cannot hold a digest. So the digests are set here.
+  postRenderers:
+    - kustomize:
+        images:
+          - name: graviteeio/apim-management-api
+            newTag: "4.14.17"
+            digest: sha256:339f2cac2a7684dc5a93669aca8682aee764140f4e32b0e3985483a6df6f602d
+          - name: graviteeio/apim-gateway
+            newTag: "4.14.17"
+            digest: sha256:45454728e38f9cd0c8845580153321f769448030a9eb3409b5bf429a6aedb2b5
+          - name: graviteeio/apim-portal-ui
+            newTag: "4.14.17"
+            digest: sha256:6b4e0ed42f07f6d9e68c18c5257b4b234303204f3c2ba4725c8f1f05d914c72b
+  values:
+    apim:
+      # The Role of the managed account can read every Secret in the namespace. Gravitee does not use the Kubernetes API.
+      managedServiceAccount: false
+    management:
+      type: jdbc
+    ratelimit:
+      type: jdbc
+    jdbc:
+      # The env variables gravitee_*_jdbc_url replace this URL. Its prefix selects the PostgreSQL driver of the image.
+      url: jdbc:postgresql://set-by-the-environment/gravitee
+      username: gravitee
+    mongodb:
+      enabled: false
+    elasticsearch:
+      enabled: false
+    es:
+      enabled: false
+    smtp:
+      enabled: false
+    notifiers:
+      smtp:
+        enabled: false
+    jwtSecret: set-by-the-environment
+    # The list of config/gravitee/management-api.yml, with admin as the only user.
+    # The chart appends its own providers, so they are off and the memory provider keeps index 0.
+    graviteeRepoAuth:
+      enabled: false
+    inMemoryAuth:
+      enabled: false
+    security:
+      providers:
+        - type: memory
+          password-encoding-algo: none
+          users:
+            - user:
+              username: admin
+              password: set-by-the-environment
+              roles: ORGANIZATION:ADMIN,ENVIRONMENT:ADMIN
+        - type: gravitee
+    api:
+      enabled: true
+      analytics:
+        type: none
+      autoscaling:
+        enabled: false
+      service:
+        type: ClusterIP
+      ingress:
+        management:
+          enabled: false
+        portal:
+          enabled: false
+      deployment:
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+      env:
+        - name: PGHOST
+          valueFrom:
+            secretKeyRef:
+              name: integration-db
+              key: PGHOST
+        - name: PGPORT
+          valueFrom:
+            secretKeyRef:
+              name: integration-db
+              key: PGPORT
+        # Kubernetes expands $(PGHOST) and $(PGPORT) because they are defined above.
+        - name: gravitee_management_jdbc_url
+          value: jdbc:postgresql://$(PGHOST):$(PGPORT)/gravitee?sslmode=verify-full&sslrootcert=/etc/pg/ca.crt
+        - name: gravitee_management_jdbc_password
+          valueFrom:
+            secretKeyRef:
+              name: integration-db
+              key: GRAVITEE_DB_PASSWORD
+        - name: gravitee_security_providers_0_users_0_password
+          valueFrom:
+            secretKeyRef:
+              name: integration-gravitee
+              key: admin-password
+        - name: gravitee_jwt_secret
+          valueFrom:
+            secretKeyRef:
+              name: integration-gravitee
+              key: jwt-secret
+        - name: gravitee_services_core_http_authentication_users_admin
+          valueFrom:
+            secretKeyRef:
+              name: integration-gravitee
+              key: node-password
+      extraVolumes: |
+        - name: postgres-ca
+          secret:
+            secretName: integration-db
+            items:
+              - key: ca.crt
+                path: ca.crt
+      extraVolumeMounts: |
+        - name: postgres-ca
+          mountPath: /etc/pg
+          readOnly: true
+    gateway:
+      enabled: true
+      reporters:
+        elasticsearch:
+          enabled: false
+      autoscaling:
+        enabled: false
+      service:
+        type: ClusterIP
+      ingress:
+        enabled: false
+      deployment:
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+        # The HTTP probes of the chart send the node password from the values, and a probe cannot read a Secret.
+        startupProbe:
+          enabled: false
+        customStartupProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 10
+          failureThreshold: 30
+        readinessProbe:
+          enabled: false
+        customReadinessProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 10
+        livenessProbe:
+          enabled: false
+        customLivenessProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 15
+      env:
+        - name: PGHOST
+          valueFrom:
+            secretKeyRef:
+              name: integration-db
+              key: PGHOST
+        - name: PGPORT
+          valueFrom:
+            secretKeyRef:
+              name: integration-db
+              key: PGPORT
+        # Kubernetes expands $(PGHOST) and $(PGPORT) because they are defined above.
+        - name: gravitee_management_jdbc_url
+          value: jdbc:postgresql://$(PGHOST):$(PGPORT)/gravitee?sslmode=verify-full&sslrootcert=/etc/pg/ca.crt
+        - name: gravitee_management_jdbc_password
+          valueFrom:
+            secretKeyRef:
+              name: integration-db
+              key: GRAVITEE_DB_PASSWORD
+        - name: gravitee_ratelimit_jdbc_url
+          value: jdbc:postgresql://$(PGHOST):$(PGPORT)/gravitee?sslmode=verify-full&sslrootcert=/etc/pg/ca.crt
+        - name: gravitee_ratelimit_jdbc_password
+          valueFrom:
+            secretKeyRef:
+              name: integration-db
+              key: GRAVITEE_DB_PASSWORD
+        - name: gravitee_services_core_http_authentication_users_admin
+          valueFrom:
+            secretKeyRef:
+              name: integration-gravitee
+              key: node-password
+      extraVolumes: |
+        - name: postgres-ca
+          secret:
+            secretName: integration-db
+            items:
+              - key: ca.crt
+                path: ca.crt
+      extraVolumeMounts: |
+        - name: postgres-ca
+          mountPath: /etc/pg
+          readOnly: true
+    portal:
+      enabled: true
+      autoscaling:
+        enabled: false
+      service:
+        type: ClusterIP
+      ingress:
+        enabled: false
+      deployment:
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+    ui:
+      enabled: false
