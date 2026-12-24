@@ -2,6 +2,7 @@
 
 OpenMetadata 2.1.2 en DataHub v1.10.0 laten een data steward via SSO met Zitadel een tabel van `hhs-hr` vinden, beschrijven, een eigenaar geven en aan een glossary-term koppelen, zonder Dagster te openen.
 In beide catalogi bleven die beschrijving, eigenaar en term van `gold.hr_employee` staan na een nieuwe ingestion.
+Bij DataHub schreef die ingestion geen veld dat overlapt met de bewerking van de steward.
 Geen van beide catalogi neemt de rollen uit Zitadel over, dus de spike zette de rollen met de hand.
 In OpenMetadata mag elke nieuwe gebruiker standaard beschrijvingen wijzigen, ook de lezer, tot de beheerder de standaardrol van het team `Organization` weghaalt.
 In DataHub weigert de catalogus standaard een gewijzigde beschrijving van een nieuwe gebruiker.
@@ -73,6 +74,10 @@ De statussen in de tabellen komen letterlijk uit de regels `RESULT`.
 | Teruglezen (`read back`) | werkt, beschrijving, eigenaar `steward` en term `HR.Medewerker` | werkt, beschrijving, eigenaar `steward` en term `HR.Medewerker` |
 
 In OpenMetadata zette de spike de rol DataSteward met de hand op de steward.
+De `werkt` voor `wait for table` in OpenMetadata rust op de eigen ingestion van de spike.
+Die ingestion logt met het token van de ingestion-bot in, omdat de admin-login van `hhs-hr` onder SSO niet werkt.
+Ze slaat ook de PUT van de OpenLineage-instellingen over, omdat OpenMetadata die weigert.
+Dat zijn dezelfde soort omwegen als de eigen converter van DataHub.
 In DataHub zette de spike de rol Editor met de hand op de steward.
 De detailtekst van beide runs zegt dat ook (`steward role ... set by hand`).
 De rol DataSteward van OpenMetadata mag geen glossary of term aanmaken, dus de beheerder maakte de term aan en daarna koppelde de steward hem.
@@ -102,8 +107,10 @@ DataHub start op `/authenticate?redirect_uri=/`, wisselt de code zelf in en zet 
 
 De rollen uit Zitadel komen in geen van beide catalogi aan.
 Zitadel stuurt de projectrollen als map in de claim `urn:zitadel:iam:org:project:roles`.
-OpenMetadata leest alleen de vaste claim `roles` als lijst, dus `AUTHORIZER_USE_ROLES_FROM_PROVIDER` helpt niet.
-DataHub OSS koppelt geen OIDC-claim aan een rol.
+Volgens de documentatie leest OpenMetadata alleen de vaste claim `roles` als lijst, dus zou `AUTHORIZER_USE_ROLES_FROM_PROVIDER` niet helpen.
+De spike heeft die instelling niet gezet en dit niet getest.
+Volgens de documentatie koppelt DataHub OSS geen OIDC-claim aan een rol.
+Ook dat heeft de spike niet getest.
 DataHub kan wel groepen maken uit een lijst-claim.
 In de laatste run stond `AUTH_OIDC_GROUPS_CLAIM` op de rollen-claim van Zitadel.
 De regels `role steward` en `role reader` melden voor beide gebruikers `groups from the Zitadel roles claim: none`.
@@ -318,7 +325,7 @@ Een platform in productie heeft voor DataHub dan een service-account nodig, met 
 - Of OpenMetadata een PUT van de bot elke niet-lege beschrijving laat bewaren, ook een beschrijving van de bot zelf, is niet apart getest.
 - De UI van beide catalogi is niet getest.
   Alles liep via de API met de sessie uit de SSO-login.
-- De omwegen zijn de handmatige rollen, de term die de beheerder in OpenMetadata aanmaakt, het weghalen van de standaardrol DataConsumer in OpenMetadata en de eigen converter in de plugin van DataHub.
+- De omwegen zijn de handmatige rollen, de ingestion van OpenMetadata met het token van de bot zonder de PUT van de OpenLineage-instellingen, de term die de beheerder in OpenMetadata aanmaakt, het weghalen van de standaardrol DataConsumer in OpenMetadata en de eigen converter in de plugin van DataHub.
 - Elke catalogus is één keer gemeten in de laatste run, op één machine zonder geheugenlimiet.
 
 ## Advies
@@ -342,7 +349,7 @@ In OpenMetadata moet de beheerder de standaardrol DataConsumer weghalen bij het 
 Dat is één instelling, en die hoort in de setup van OpenMetadata zodra SSO aan gaat.
 
 Het advies wijkt niet af van OpenMetadata.
-Een comment met een ander advies op #117 is dus niet nodig.
+Op #117 komt wel een comment, met de werkpunten voor #117 terwijl het advies OpenMetadata blijft.
 Er komt geen nieuwe ADR, en `docs/adr/0003-data-catalog-lineage-and-observability.md` blijft ongewijzigd.
 
 ### Wat dit betekent voor #31
@@ -386,7 +393,7 @@ Het recept maakt het bestand aan als het ontbreekt, en `just spike-catalog-down`
 
 | Sleutel | Account |
 |---|---|
-| `CATALOG_SPIKE_PG_PASSWORD` | gebruiker `postgres` van de database van de spike |
+| `CATALOG_SPIKE_PG_PASSWORD` | gebruiker `postgres` van de database van de spike en root-wachtwoord van de MySQL van DataHub |
 | `CATALOG_SPIKE_ZITADEL_MASTERKEY`, `CATALOG_SPIKE_ZITADEL_ADMIN_PASSWORD` | master key en eerste beheerder van de spike-Zitadel |
 | `CATALOG_SPIKE_STEWARD_USER`, `CATALOG_SPIKE_STEWARD_PASSWORD` | gebruiker `steward` in Zitadel |
 | `CATALOG_SPIKE_READER_USER`, `CATALOG_SPIKE_READER_PASSWORD` | gebruiker `reader` in Zitadel |
@@ -395,8 +402,10 @@ Het recept maakt het bestand aan als het ontbreekt, en `just spike-catalog-down`
 | `CATALOG_SPIKE_DATAHUB_ROOT_USER`, `CATALOG_SPIKE_DATAHUB_ROOT_PASSWORD` | root-gebruiker van DataHub, via `user.props` |
 | `CATALOG_SPIKE_DATAHUB_SECRET`, `CATALOG_SPIKE_DATAHUB_SYSTEM_SECRET`, `CATALOG_SPIKE_DATAHUB_TOKEN_SALT`, `CATALOG_SPIKE_DATAHUB_SIGNING_KEY` | sleutels van de frontend en de tokenservice van DataHub |
 
-De OIDC-client, het token van de bot en het token van DataHub ontstaan per run.
-Het recept geeft ze via de omgeving aan de containers, en ze komen niet in een bestand of in de log.
+De OIDC-client van de catalogus, het token van de bot en het token van DataHub ontstaan per run.
+Het recept geeft ze via de omgeving aan de containers.
+De runner krijgt het clientgeheim van de OIDC-client niet.
+De waarden komen niet in een bestand of in de log.
 
 ## Reproduceren
 
