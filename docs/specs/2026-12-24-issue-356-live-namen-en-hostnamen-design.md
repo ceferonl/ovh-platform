@@ -191,11 +191,18 @@ Voor elke verwijdering noemt de PR of een comment de bucket, de inhoud en het be
 
 De nieuwe chart hernoemt namen met staat, zie 3.3.
 
-1. De schedules en sensoren staan stil voordat de gitops-PR wordt gemerged.
-2. De bouwer zet de dlt-staat over op de nieuwe pipelinenamen, of vult de HR-schema's opnieuw. Voor de Beelink koos de maintainer op 24 december 2026 al voor opnieuw vullen (`docs/specs/2026-12-24-generieke-namen-design.md`, sectie 4.4). *(eigen keuze na spec-review, r1-f2)*
-3. `just padc-oidc dev` maakt ConfigMap `srdp-oeapi`.
-4. De pods van de API, Dagster en de HR-codelocatie draaien, en de API antwoordt.
-5. De schedules starten. Na twee runs van de ingest is er geen dubbele rij bij gekomen.
+Ze hernoemt ook de codelocatie en `hhs_hr_chain_schedule`, dat `hr_chain_schedule` wordt.
+Dat schedule heeft `default_status` RUNNING en loopt elke tien minuten (`projects/hr/src/etl/orchestration.py:28-34`).
+Dagster kent geen opgeslagen status voor de nieuwe naam, dus het start vanzelf zodra de nieuwe codelocatie laadt.
+De staat moet daarom goed staan **voordat** de gitops-PR wordt gemerged.
+
+1. De bouwer zet de oude schedules en sensoren stil en wacht tot geen run meer loopt.
+2. De bouwer legt het aantal rijen per tabel vast. Dit is de nulmeting voor stap 7.
+3. De bouwer zet de dlt-staat over op de nieuwe pipelinenamen, of leegt de HR-schema's zodat de nieuwe ingest ze opnieuw vult. Voor de Beelink koos de maintainer op 24 december 2026 al voor opnieuw vullen (`docs/specs/2026-12-24-generieke-namen-design.md`, sectie 4.4). *(eigen keuze na spec-review, r1-f2)*
+4. Als de bouwer niet kan aantonen dat stap 3 klopt, wordt de gitops-PR niet gemerged.
+5. De gitops-PR wordt gemerged. De nieuwe schedules en sensoren starten vanzelf.
+6. `just padc-oidc dev` maakt ConfigMap `srdp-oeapi`. Daarna draaien de pods van de API, Dagster en de HR-codelocatie, en de API antwoordt.
+7. Na twee runs van de ingest vergelijkt de bouwer het aantal rijen met stap 2. Het verschil is gelijk aan het aantal nieuwe rijen in de bron sinds stap 2, en geen rij in bronze staat er dubbel in.
 
 ### 5.9 Volgorde
 
@@ -281,7 +288,7 @@ Na de controle verwijdert de maintainer de oude redirect-URI's in Entra en de ze
 - Het plan van elke root toont voor de apply geen delete of replace van een cluster, Postgres, de Headscale-VM of een bucket met data. De PR toont de samenvatting per root.
 - De API van OVHcloud toont geen resource met `hhs` meer, op de resources van 5.6 na die nog op hun voorwaarde wachten.
 - Het aantal rijen per tabel is gelijk voor en na de bucketwissel, en een load via dlt slaagt op de nieuwe bucket.
-- Na de upgrade van de chart komt er na twee runs van de ingest geen dubbele rij bij.
+- Na de upgrade van de chart klopt het aantal rijen met de nulmeting van vóór de merge (5.8 stap 2 en 7), zonder dubbele rijen in bronze.
 - Flux op dev staat op Ready met een `platform-v*`-chart, en de cosign-verificatie slaagt.
 - De pods van de API en de HR-codelocatie draaien, en de API antwoordt met een geldig token.
 - Atlantis plant een proef-PR op `ceferonl/polder`.
