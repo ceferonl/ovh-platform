@@ -43,6 +43,7 @@ Doe deze stappen eenmalig in de console van Scaleway.
 |---|---|
 | Kapsule | `KubernetesFullAccess` |
 | VPC en Public Gateway | `VPCFullAccess`, `VPCGatewayFullAccess` |
+| Private Network, dat niet in `VPCFullAccess` zit | `PrivateNetworksFullAccess` |
 | Load Balancer | `LoadBalancersFullAccess` |
 | Managed Databases | `RelationalDatabasesFullAccess` |
 | Object Storage | `ObjectStorageFullAccess` |
