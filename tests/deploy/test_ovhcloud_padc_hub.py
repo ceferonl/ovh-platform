@@ -153,12 +153,12 @@ def test_hub_secrets_example_has_placeholders() -> None:
 
 
 def test_hub_plan_state_is_private() -> None:
-    """padc-hub-plan keeps state and plan in ~/.config/ovh-platform with umask 077."""
+    """padc-hub-plan keeps state and plan in ~/.config/platform with umask 077."""
     shown = run_just("--show", "padc-hub-plan")
     assert "umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub" in shown
-    assert "$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfstate" in shown
-    assert "$HOME/.config/ovh-platform/ovhcloud-hub.secrets" in shown
-    assert '-out="$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfplan"' in shown
+    assert "$HOME/.config/platform/ovhcloud-padc-hub.tfstate" in shown
+    assert "$HOME/.config/platform/ovhcloud-hub.secrets" in shown
+    assert '-out="$HOME/.config/platform/ovhcloud-padc-hub.tfplan"' in shown
 
 
 def test_hub_plan_gets_the_domain() -> None:
@@ -169,7 +169,7 @@ def test_hub_plan_gets_the_domain() -> None:
 def test_hub_apply_uses_saved_plan() -> None:
     """padc-hub-apply applies only the reviewed plan file, without a prompt."""
     shown = run_just("--show", "padc-hub-apply")
-    assert 'tofu apply -input=false "$HOME/.config/ovh-platform/ovhcloud-padc-hub.tfplan"' in shown
+    assert 'tofu apply -input=false "$HOME/.config/platform/ovhcloud-padc-hub.tfplan"' in shown
     assert "-auto-approve" not in shown
 
 
@@ -189,9 +189,9 @@ def test_hub_apply_checks_plan() -> None:
 def test_hub_apply_stops_when_guard_fails(tmp_path: Path) -> None:
     """A plan guard exit above 0 stops padc-hub-apply before any tofu apply call."""
     home = tmp_path / "home"
-    (home / ".config" / "ovh-platform").mkdir(parents=True)
-    (home / ".config" / "ovh-platform" / "ovhcloud-hub.secrets").write_text("")
-    (home / ".config" / "ovh-platform" / "ovhcloud-padc-hub.tfplan").write_text("plan")
+    (home / ".config" / "platform").mkdir(parents=True)
+    (home / ".config" / "platform" / "ovhcloud-hub.secrets").write_text("")
+    (home / ".config" / "platform" / "ovhcloud-padc-hub.tfplan").write_text("plan")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls"
@@ -218,13 +218,13 @@ def test_hub_apply_stops_when_guard_fails(tmp_path: Path) -> None:
     assert any(line.startswith("state list") for line in logged)
     assert any(line.startswith("show") for line in logged)
     assert "apply" not in calls.read_text().split()
-    assert (home / ".config" / "ovh-platform" / "ovhcloud-padc-hub.tfplan").exists()
+    assert (home / ".config" / "platform" / "ovhcloud-padc-hub.tfplan").exists()
 
 
 def test_dns_keys_go_to_secrets_file() -> None:
     """padc-hub-apply sends the DNS keys through jq to a new file under umask 077."""
     shown = run_just("--show", "padc-hub-apply")
-    assert "$HOME/.config/ovh-platform/ovhcloud-padc-dns.secrets" in shown
+    assert "$HOME/.config/platform/ovhcloud-padc-dns.secrets" in shown
     assert re.search(r'umask 077 && set -o pipefail && [^\n]*tofu output -json \| jq [^\n]* > "\$f\.new"', shown)
     assert "sed -i" not in shown
 

@@ -176,7 +176,7 @@ class DemoSettings(BaseSettings):
     domain: str
     project_id: str = Field(default="", validate_default=True)
     clients_file: Path = Field(
-        default_factory=lambda: Path.home() / ".config/ovh-platform" / HHS_ACCOUNTS_FILE,
+        default_factory=lambda: Path.home() / ".config/platform" / HHS_ACCOUNTS_FILE,
         validation_alias="HHS_DEMO_CLIENTS_FILE",
     )
 

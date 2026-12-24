@@ -18,7 +18,7 @@ from secret_guard import SecretGuard, SecretLeakError, load_known_secrets
 logger = logging.getLogger(__name__)
 
 SOURCE_DIR = Path(__file__).resolve().parents[1] / "demo" / "presentatie"
-SECRETS_DIR = Path(".config") / "ovh-platform"
+SECRETS_DIR = Path(".config") / "platform"
 PACKAGE_DIR = "presentatie"
 ZIP_NAME = "presentatie.zip"
 INDEX_NAME = "index.html"
