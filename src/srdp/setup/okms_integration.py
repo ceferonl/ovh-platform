@@ -1,7 +1,7 @@
-"""Copy the role passwords from the data-platform OKMS domain to the integration OKMS domain.
+"""Copy the role passwords, the dhi.io pull login and the metrics write password from the data-platform OKMS domain to the integration OKMS domain.
 
-The integration cluster reads ``integration/srdp-ods-pg-reader`` and ``integration/srdp-uc3`` through
-its own ESO token. Every source path is read before the first write, so a failed read writes nothing.
+The integration cluster reads the target paths through its own ESO token. Every source path and target
+path is read before the first write, so a failed read writes nothing.
 
 Run through ``just padd-secrets <env>``.
 """
@@ -30,11 +30,14 @@ class Copy(BaseModel):
 COPIES: tuple[Copy, ...] = (
     Copy(source="srdp/srdp-ods-pg-reader", key="password", target="integration/srdp-ods-pg-reader"),
     Copy(source="srdp/srdp-uc3", key="db-password", target="integration/srdp-uc3"),
+    Copy(source="srdp/srdp-dhi-pull", key="username", target="integration/dhi-pull"),
+    Copy(source="srdp/srdp-dhi-pull", key="token", target="integration/dhi-pull"),
+    Copy(source="srdp/srdp-monitoring-write", key="password", target="integration/monitoring-write"),
 )
 
 
 def copy_secrets(source: SecretStore, target: SecretStore, copies: tuple[Copy, ...]) -> list[str]:
-    """Copy each key to its target path and skip a target that already holds the value.
+    """Write each target path once with all its keys, and skip a target that already holds them.
 
     Args:
         source: The data-platform secret store.
@@ -48,7 +51,7 @@ def copy_secrets(source: SecretStore, target: SecretStore, copies: tuple[Copy, .
         ValueError: If a source path or its key is missing. Nothing is written then.
         TypeError: If the value of a source key is not a string. Nothing is written then.
     """
-    values: list[tuple[Copy, str, dict[str, object] | None]] = []
+    wanted: dict[str, dict[str, object]] = {}
     for item in copies:
         data = source.read(item.source)
         if data is None or item.key not in data:
@@ -58,23 +61,24 @@ def copy_secrets(source: SecretStore, target: SecretStore, copies: tuple[Copy, .
         if not isinstance(value, str):
             msg = f"source secret {item.source} has no string value for key {item.key}"
             raise TypeError(msg)
-        values.append((item, value, target.read(item.target)))
+        wanted.setdefault(item.target, {})[item.key] = value
+    existing = {path: target.read(path) for path in wanted}
     written: list[str] = []
-    for item, value, current in values:
-        wanted = {item.key: value}
-        if current == wanted:
+    for path, keys in wanted.items():
+        current = existing[path]
+        if current == keys:
             continue
         if current is None:
-            target.create(item.target, wanted)
+            target.create(path, keys)
         else:
-            target.update(item.target, wanted)
-        logger.info("wrote %s with key %s", item.target, item.key)
-        written.append(item.target)
+            target.update(path, keys)
+        logger.info("wrote %s with keys %s", path, ", ".join(keys))
+        written.append(path)
     return written
 
 
 def main(argv: list[str]) -> None:
-    """Copy the role passwords with the credentials and OKMS domains from the environment."""
+    """Copy the keys of ``COPIES`` with the credentials and OKMS domains from the environment."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if argv:
         msg = f"unexpected arguments: {' '.join(argv)}"

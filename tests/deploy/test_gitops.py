@@ -234,8 +234,9 @@ def test_srdp_base_builds() -> None:
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-# srdp-postgres-monitoring: Compose only, the chart has no postgres-exporter.
-NO_PADC_SECRETS = {"srdp-garage", "srdp-postgres-monitoring"}
+NO_PADC_SECRETS = {"srdp-garage"}
+# The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
+DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 
@@ -263,7 +264,7 @@ def built_release(env: str) -> dict:
 def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
     declared = {s["secret"] for s in tomllib.loads(SECRETS_TOML.read_text())["secret"]}
-    expected = declared - NO_PADC_SECRETS | EXTRA_PADC_SECRETS
+    expected = declared - NO_PADC_SECRETS - DEV_MONITORING_SECRETS | EXTRA_PADC_SECRETS
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 
 

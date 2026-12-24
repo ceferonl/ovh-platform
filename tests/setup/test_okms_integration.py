@@ -6,13 +6,28 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from srdp.setup.okms_integration import COPIES, copy_secrets
+from srdp.setup.okms_integration import COPIES, Copy, copy_secrets
 
 READER = "srdp/srdp-ods-pg-reader"
 UC3 = "srdp/srdp-uc3"
 TARGET_READER = "integration/srdp-ods-pg-reader"
 TARGET_UC3 = "integration/srdp-uc3"
-SOURCE: dict[str, dict[str, object]] = {READER: {"password": "a"}, UC3: {"db-password": "b"}}
+DHI = "srdp/srdp-dhi-pull"
+WRITE = "srdp/srdp-monitoring-write"
+TARGET_DHI = "integration/dhi-pull"
+TARGET_WRITE = "integration/monitoring-write"
+SOURCE: dict[str, dict[str, object]] = {
+    READER: {"password": "a"},
+    UC3: {"db-password": "b"},
+    DHI: {"username": "robot", "token": "t"},
+    WRITE: {"password": "w"},
+}
+TARGET: dict[str, dict[str, object]] = {
+    TARGET_READER: {"password": "a"},
+    TARGET_UC3: {"db-password": "b"},
+    TARGET_DHI: {"username": "robot", "token": "t"},
+    TARGET_WRITE: {"password": "w"},
+}
 
 
 @dataclass
@@ -41,20 +56,20 @@ def test_copy_creates_missing_target() -> None:
     """Empty target gets both paths."""
     target = FakeStore()
     written = copy_secrets(FakeStore(dict(SOURCE)), target, COPIES)
-    assert target.data == {TARGET_READER: {"password": "a"}, TARGET_UC3: {"db-password": "b"}}
-    assert written == [TARGET_READER, TARGET_UC3]
+    assert target.data == TARGET
+    assert written == [TARGET_READER, TARGET_UC3, TARGET_DHI, TARGET_WRITE]
 
 
 def test_same_value_is_not_written() -> None:
     """Equal target gives no write."""
-    target = FakeStore({TARGET_READER: {"password": "a"}, TARGET_UC3: {"db-password": "b"}})
+    target = FakeStore(dict(TARGET))
     assert copy_secrets(FakeStore(dict(SOURCE)), target, COPIES) == []
     assert target.writes == []
 
 
 def test_changed_source_updates_target() -> None:
     """Different target value gets an update."""
-    target = FakeStore({TARGET_READER: {"password": "old"}, TARGET_UC3: {"db-password": "b"}})
+    target = FakeStore({**TARGET, TARGET_READER: {"password": "old"}})
     copy_secrets(FakeStore(dict(SOURCE)), target, COPIES)
     assert target.writes == [("update", TARGET_READER, {"password": "a"})]
 
@@ -87,10 +102,33 @@ def test_non_string_value_writes_nothing() -> None:
 
 def test_copy_logs_no_value(caplog: pytest.LogCaptureFixture) -> None:
     """Log holds paths and keys, not values."""
-    source = FakeStore({READER: {"password": "reader-pw-7f3k"}, UC3: {"db-password": "uc3-pw-9q2m"}})
+    secrets = ("reader-pw-7f3k", "uc3-pw-9q2m", "dhi-user-4k8d", "dhi-token-2x6v", "write-pw-5n1c")
+    reader, uc3, user, token, write = secrets
+    source = FakeStore(
+        {
+            READER: {"password": reader},
+            UC3: {"db-password": uc3},
+            DHI: {"username": user, "token": token},
+            WRITE: {"password": write},
+        }
+    )
     with caplog.at_level(logging.INFO):
         copy_secrets(source, FakeStore(), COPIES)
     assert TARGET_READER in caplog.text
     assert TARGET_UC3 in caplog.text
-    assert "reader-pw-7f3k" not in caplog.text
-    assert "uc3-pw-9q2m" not in caplog.text
+    assert not [value for value in secrets if value in caplog.text]
+
+
+def test_shared_target_gets_one_write() -> None:
+    """Two copies with one target give one write with both keys."""
+    copies = (Copy(source=DHI, key="username", target=TARGET_DHI), Copy(source=DHI, key="token", target=TARGET_DHI))
+    target = FakeStore()
+    assert copy_secrets(FakeStore(dict(SOURCE)), target, copies) == [TARGET_DHI]
+    assert target.writes == [("create", TARGET_DHI, {"username": "robot", "token": "t"})]
+
+
+def test_shared_target_replaces_path() -> None:
+    """One changed key rewrites the target with every copied key and drops the others."""
+    target = FakeStore({**TARGET, TARGET_DHI: {"username": "robot", "token": "old", "extra": "x"}})
+    copy_secrets(FakeStore(dict(SOURCE)), target, COPIES)
+    assert target.writes == [("update", TARGET_DHI, {"username": "robot", "token": "t"})]

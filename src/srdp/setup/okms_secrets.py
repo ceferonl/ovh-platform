@@ -1,8 +1,8 @@
-"""Fill the OVHcloud Secret Manager of one pad C environment with the platform secrets, its DNS key, the Entra values and the OpenTofu values.
+"""Fill the OVHcloud Secret Manager of one pad C environment with the platform secrets, its DNS key, the Entra values, the dhi.io pull token and the OpenTofu values.
 
 Each Kubernetes Secret from ``deploy/secrets.toml`` is one OKMS secret on ``srdp/<secret>``, with its
-keys as data fields. A value that exists is never replaced. The DNS key and the Entra values come from local
-files and are overwritten when the stored data differs.
+keys as data fields. A value that exists is never replaced. The DNS key, the Entra values and the dhi.io pull
+token come from local files and are overwritten when the stored data differs.
 The OpenTofu paths come as the JSON of the ``okms_secrets`` output on stdin, and each one is written with its
 full data when the stored data differs. Every path is read before the first write, so a failed read writes nothing.
 
@@ -37,6 +37,8 @@ ENTRA_FIELDS = {
     "hr-demo-user": "ENTRA_USER_HR_DEMO",
 }
 ENTRA_USER_KEY = "ENTRA_USER_HR_DEMO"
+DHI_PATH = "srdp/srdp-dhi-pull"
+DHI_FIELDS = {"username": "DHI_USERNAME", "token": "DHI_TOKEN"}
 TOKEN_URL = "https://www.ovh.com/auth/oauth2/token"  # noqa: S105
 REQUEST_TIMEOUT_SECONDS = 30
 REQUIRED_TOFU_PATHS = frozenset(
@@ -176,6 +178,33 @@ def read_entra_files(entra_file: Path, user_file: Path) -> dict[str, str]:
     for field, key in ENTRA_FIELDS.items():
         path = user_file if key == ENTRA_USER_KEY else entra_file
         value = env_value(texts[path], key)
+        if not value or not value.strip():
+            msg = f"{key} missing in {path}"
+            raise ValueError(msg)
+        values[field] = value.strip()
+    return values
+
+
+def read_dhi_file(path: Path) -> dict[str, str]:
+    """Read the dhi.io login for ``srdp-dhi-pull`` from a local file.
+
+    Args:
+        path: The file with ``DHI_USERNAME`` and ``DHI_TOKEN`` lines.
+
+    Returns:
+        The login as ``username`` and ``token``.
+
+    Raises:
+        ValueError: If the file does not exist, or a key is missing or empty. The message names the file
+            and the key only.
+    """
+    if not path.is_file():
+        msg = f"{path} missing"
+        raise ValueError(msg)
+    text = path.read_text()
+    values: dict[str, str] = {}
+    for field, key in DHI_FIELDS.items():
+        value = env_value(text, key)
         if not value or not value.strip():
             msg = f"{key} missing in {path}"
             raise ValueError(msg)
@@ -366,15 +395,20 @@ def run(
 
 
 def main(argv: list[str]) -> None:
-    """Fill Secret Manager for ``argv = [env, dns_file, entra_file, user_file]``, the ``okms_secrets`` JSON on stdin and the environment."""
+    """Fill Secret Manager from ``argv``, the ``okms_secrets`` JSON on stdin and the environment.
+
+    Args:
+        argv: ``[env, dns_file, entra_file, user_file, dhi_file]``.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    env, dns_file, entra_file, user_file = argv
+    env, dns_file, entra_file, user_file, dhi_file = argv
     tofu = read_tofu_secrets(sys.stdin.read())
     dns_key = read_dns_key(Path(dns_file), env)
     entra = read_entra_files(Path(entra_file), Path(user_file))
+    dhi = read_dhi_file(Path(dhi_file))
     token = fetch_token(os.environ["OVH_CLIENT_ID"], os.environ["OVH_CLIENT_SECRET"])
     store = OkmsClient(os.environ["OKMS_REST_ENDPOINT"], os.environ["OKMS_ID"], token)
-    run(store, load_secrets(), {DNS_PATH: dns_key, ENTRA_PATH: entra}, tofu)
+    run(store, load_secrets(), {DNS_PATH: dns_key, ENTRA_PATH: entra, DHI_PATH: dhi}, tofu)
 
 
 if __name__ == "__main__":
