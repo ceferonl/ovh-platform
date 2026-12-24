@@ -2568,7 +2568,7 @@ _kafka-profile-spike-kustomization *hosts:
 		[[ "$h" =~ ^[0-9]+=[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "bad broker host '$h', use <broker ID>=<IPv4>" >&2; exit 1; }
 	done
 	# Kustomize refuses an absolute path to a kustomization directory.
-	profile=$(realpath --relative-to="$pdir" deploy/kubernetes/kafka-profile)
+	profile=$(uv run --no-project python -c 'import os, sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' deploy/kubernetes/kafka-profile "$pdir")
 	work=$(mktemp "$pdir/kustomization.yaml.XXXXXX")
 	trap 'rm -f "$work" "$hdr"' EXIT
 	{

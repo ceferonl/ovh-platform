@@ -17,6 +17,8 @@ SECRET_FILE_MODE = 0o600
 WORD = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|[^\s|;&'"])+"""
 SED_IN_PLACE = re.compile(rf"(?<![\w.-])sed(?:\s+{WORD})*?\s+(?:-[A-Za-z]*i|--in-place)(?=\s|$)")
 STAT_FORMAT = re.compile(rf"(?<![\w.-])stat(?:\s+{WORD})*?\s+(?:-[A-Za-z]*c|--format|--printf)(?=[\s=%'\"]|$)")
+REALPATH_OPTION = re.compile(r"(?<![\w.-])realpath\s+-(?!q\s)")
+GNU_ONLY_FORMS = (SED_IN_PLACE, STAT_FORMAT, REALPATH_OPTION)
 
 # Both write the copy that sed makes for the suffix, and then stop before sed removes or replaces anything.
 FAILING_SED = '#!/bin/sh\nfor f in "$@"; do :; done\ncp "$f" "$f.bak"\nexit 4\n'
@@ -25,9 +27,9 @@ ICEBERG_ROOT = "deploy/opentofu/ovhcloud/iceberg-spike"
 
 
 def gnu_only_lines(text: str) -> list[str]:
-    """Return the lines with a sed or stat form that only the GNU tools accept."""
+    """Return the lines with a sed, stat or realpath form that only the GNU tools accept."""
     joined = text.replace("\\\n", " ")
-    return [line.strip() for line in joined.splitlines() if SED_IN_PLACE.search(line) or STAT_FORMAT.search(line)]
+    return [line.strip() for line in joined.splitlines() if any(form.search(line) for form in GNU_ONLY_FORMS)]
 
 
 def tracked_scripts() -> list[Path]:
@@ -60,10 +62,12 @@ def tracked_scripts() -> list[Path]:
         "stat -Lc '%a' f",
         "stat -c%u f",
         "/usr/bin/stat --format=%u f",
+        'p=$(realpath --relative-to="$dir" deploy)',
+        "realpath -m f",
     ],
 )
 def test_gnu_only_form_is_found(line: str) -> None:
-    """A sed -i without a suffix and a stat -c are found, also behind other options."""
+    """A sed -i without a suffix, a stat -c and a realpath option are found, also behind other options."""
     assert gnu_only_lines(line)
 
 
@@ -76,6 +80,8 @@ def test_gnu_only_form_is_found(line: str) -> None:
         "sed 's/ -i /x/' f",
         "tofu state -c x",
         '[ -O "$dir" ]',
+        'realpath "$dir"',
+        "python -c 'os.path.realpath(p)' -x",
     ],
 )
 def test_portable_form_passes(line: str) -> None:
@@ -84,7 +90,7 @@ def test_portable_form_passes(line: str) -> None:
 
 
 def test_scripts_use_portable_forms() -> None:
-    """The Justfile and the scripts of the repo hold no GNU-only sed or stat form."""
+    """The Justfile and the scripts of the repo hold no GNU-only sed, stat or realpath form."""
     scripts = tracked_scripts()
     names = {path.relative_to(REPO_ROOT).as_posix() for path in scripts}
     assert {"Justfile", "scripts/release.sh", "deploy/opentofu/ovhcloud/pad-c/hub/scripts/padc-upload-dir.sh"} <= names
