@@ -129,6 +129,30 @@ def test_archive_refuses_unsafe_key(tmp_path: Path, key: str) -> None:
     assert not (tmp_path / "escape").exists()
 
 
+@pytest.mark.parametrize("key", ["a/../b", "./a/b", "a/./b", "a//b", "a/.."])
+def test_archive_refuses_dot_part(tmp_path: Path, key: str) -> None:
+    """A key with an empty, . or .. part stops the copy before the first download."""
+    bucket = FakeBucket({"fine.txt": b"x", key: b"y"})
+
+    with pytest.raises(ValueError, match="key"):
+        archive(bucket, tmp_path / "lake")
+
+    assert bucket.downloads == []
+    assert not (tmp_path / "lake").exists()
+
+
+@pytest.mark.parametrize("keys", [{"a", "a/"}, {"a", "a/b"}, {"x/a", "x/a/b/c"}])
+def test_archive_refuses_path_collision(tmp_path: Path, keys: set[str]) -> None:
+    """Keys that share a path or need a file as directory stop the copy before the first download."""
+    bucket = FakeBucket(dict.fromkeys(keys, b"x") | {"fine.txt": b"x"})
+
+    with pytest.raises(ValueError, match="key"):
+        archive(bucket, tmp_path / "lake")
+
+    assert bucket.downloads == []
+    assert not (tmp_path / "lake").exists()
+
+
 def test_archive_folder_key_makes_dir(tmp_path: Path) -> None:
     """A key that ends in / gives a directory and no file."""
     bucket = FakeBucket({"empty-dir/": b""})

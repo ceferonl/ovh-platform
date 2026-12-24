@@ -198,9 +198,9 @@ def archive_target(root: Path, key: str) -> Path:
         The path of the key under ``root``.
 
     Raises:
-        ValueError: The key is empty, absolute or leaves ``root``.
+        ValueError: The key is empty, absolute, has an empty, ``.`` or ``..`` path part, or leaves ``root``.
     """
-    if not key or key.startswith("/"):
+    if any(part in {"", ".", ".."} for part in key.removesuffix("/").split("/")):
         msg = f"unsafe object key {key!r}"
         raise ValueError(msg)
     target = root / key
@@ -208,6 +208,29 @@ def archive_target(root: Path, key: str) -> Path:
         msg = f"object key {key!r} leaves the target directory"
         raise ValueError(msg)
     return target
+
+
+def check_collisions(targets: dict[str, Path]) -> None:
+    """Refuse keys that share a path, or that need a file to also be a directory.
+
+    Args:
+        targets: The path of each key.
+
+    Raises:
+        ValueError: Two keys give one path, or a file key is the parent of another key.
+    """
+    owner: dict[Path, str] = {}
+    for key, target in targets.items():
+        if target in owner:
+            msg = f"object keys {owner[target]!r} and {key!r} give one path"
+            raise ValueError(msg)
+        owner[target] = key
+    for key, target in targets.items():
+        for parent in target.parents:
+            parent_key = owner.get(parent)
+            if parent_key is not None and not parent_key.endswith("/"):
+                msg = f"object key {parent_key!r} is a file, but {key!r} needs it as a directory"
+                raise ValueError(msg)
 
 
 def archive(bucket: Bucket, root: Path) -> int:
@@ -222,13 +245,14 @@ def archive(bucket: Bucket, root: Path) -> int:
 
     Raises:
         FileExistsError: ``root`` exists.
-        ValueError: A key is unsafe. Nothing is downloaded then.
+        ValueError: A key is unsafe or two keys collide. Nothing is downloaded then.
     """
     if root.exists():
         msg = f"target directory {root} exists"
         raise FileExistsError(msg)
     keys = bucket.keys()
     targets = {key: archive_target(root, key) for key in keys}
+    check_collisions(targets)
     root.mkdir(parents=True)
     count = 0
     for key, target in targets.items():
