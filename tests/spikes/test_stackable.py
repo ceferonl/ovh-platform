@@ -39,6 +39,9 @@ DEMO_CONNECT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-connect" / "Dockerfi
 DEBEZIUM_VERSION = re.compile(r"^ARG DEBEZIUM_VERSION=.*$", re.MULTILINE)
 DEBEZIUM_CHECKSUM = re.compile(r"--checksum=sha256:([0-9a-f]{64}) https://repo1\.maven\.org/\S*debezium")
 CONTROL_PLANE = "node-role.kubernetes.io/control-plane"
+NOTE = REPO_ROOT / "docs" / "research" / "2026-12-24-stackable-platform.md"
+CHOICES = REPO_ROOT / "docs" / "reference" / "keuzes-nu-en-later.md"
+QUESTIONS = range(1, 8)
 
 
 def recipe_body(name: str) -> str:
@@ -303,3 +306,46 @@ def test_down_loads_s3_env_and_always_removes() -> None:
     assert "_spike_trino_ovh_env" in body
     assert re.search(r"clean\.py[^\n]*\|\| rc=\$\?", body)
     assert body.index("rm -f") < body.index('exit "$rc"')
+
+
+def test_note_names_versions() -> None:
+    """The note names the Stackable release and the Kubernetes version of the run."""
+    text = NOTE.read_text()
+    assert "Stackable" in text
+    assert "Kubernetes" in text
+    assert re.search(r"\b\d{2}\.\d{1,2}\.\d+\b", text)
+
+
+def test_note_answers_every_question() -> None:
+    """The note has a level-two heading per question 1 to 7."""
+    headings = [line for line in NOTE.read_text().splitlines() if line.startswith("## Vraag ")]
+    numbers = [re.match(r"## Vraag (\d)", heading) for heading in headings]
+    assert [int(number.group(1)) for number in numbers if number] == list(QUESTIONS)
+
+
+def test_note_has_component_table() -> None:
+    """The note has a table with the column Bij Stackable and the three outcomes."""
+    text = NOTE.read_text()
+    assert "| Onderdeel | Bij Stackable |" in text
+    assert all(word in text for word in ("neemt over", "blijft ernaast", "vervalt"))
+
+
+def test_note_records_host_failure() -> None:
+    """The note quotes the cgroup line and the kind error, and names user@.service."""
+    text = NOTE.read_text()
+    assert "RESULT cgroup-controllers" in text
+    assert 'requires setting systemd property "Delegate=yes"' in text
+    assert "user@.service" in text
+
+
+def test_note_ends_with_the_advice() -> None:
+    """The last level-two heading of the note is the summary with the advice."""
+    headings = [line for line in NOTE.read_text().splitlines() if line.startswith("## ")]
+    assert headings[-1] == "## Samenvatting en advies"
+
+
+def test_choice_rows_link_the_note() -> None:
+    """The Stackable and Broker rows of keuzes-nu-en-later link the note."""
+    lines = CHOICES.read_text().splitlines()
+    for prefix in ("| Dataplatform als geheel |", "| Broker | Apache Kafka via Stackable"):
+        assert "2026-12-24-stackable-platform.md" in next(line for line in lines if line.startswith(prefix))
