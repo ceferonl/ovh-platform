@@ -7,7 +7,7 @@ ENV UV_PYTHON_DOWNLOADS=never \
 
 WORKDIR /app
 
-# Platform library, for the DuckLake connection helper (srdp.io.ducklake).
+# Platform library, for the lake connection (srdp.io.lake).
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
 RUN uv sync --locked --no-dev --no-editable --extra ducklake --extra api

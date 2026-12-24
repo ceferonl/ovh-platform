@@ -45,9 +45,11 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   De uitleg staat in `oeapi-mapping.md`.
 - **IO-manager.**
   De IO-manager leidt de tabel af uit de asset key (`src/srdp/io/ducklake.py:489-510`).
+  In de demo staat die regel nu in `table_ref` (`src/srdp/io/lake.py`), en de IO-manager is `LakeIOManager` (`src/srdp/io/io_manager.py`).
   Een key met één segment gaat naar het schema `main`.
   Een key met meer segmenten gebruikt het eerste segment als schema en voegt de rest samen met `_`.
   De manager schrijft alleen `CREATE OR REPLACE TABLE` (`src/srdp/io/ducklake.py:565`, spec:21).
+  In de demo doet `DuckLakeCatalog.replace_table` dat (`src/srdp/io/ducklake.py`).
   Append-only brons kan hij niet schrijven.
 - **Database zonder catalogus.**
   `DatabaseTarget` in `src/srdp/setup/` heeft het veld `ducklake_catalog`, standaard `true`.
@@ -55,6 +57,11 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   De demo gebruikt dat voor de database `ods` in `srdp.toml` (#96).
 - **dlt-destination.**
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
+  De functie `dlt_destination` (`src/srdp/io/lake_dlt.py`) bouwt die destination uit een `LakeCatalog`.
+- **Tabelformaat.**
+  Projecten en apps vragen de catalogus aan `get_lake_catalog` (`src/srdp/io/lake.py`).
+  De demo voegde deze interface toe (#382).
+  De [architectuurpagina](../04-architecture.md#lake-catalog-and-table-format) beschrijft de varianten en wat nog niet werkt.
 - **Lineage.**
   De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
   De code location `hr` heeft de sensor `hr_openlineage_sensor` (`projects/hr/src/etl/lineage.py`).
@@ -142,7 +149,7 @@ Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/proj
 Sinds #427 lost de demo dit zelf op in `src/srdp/io/ducklake.py`.
 De connectiestring bevat geen wachtwoord meer.
 Een tijdelijk DuckDB-secret `ducklake_catalog` levert het wachtwoord, en de `ATTACH` verwijst ernaar met `META_SECRET`.
-De load van dlt naar brons opent een eigen verbinding en gebruikt sinds #434 hetzelfde secret, via `catalog_attach_statements`.
+De load van dlt naar brons opent een eigen verbinding en gebruikt sinds #434 hetzelfde secret, via `attach_statements` in `DltLakeTarget`.
 Issue #34 houdt de status en de mogelijke feedback bij.
 
 ### LazyFrame-crash

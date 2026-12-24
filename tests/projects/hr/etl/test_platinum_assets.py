@@ -5,9 +5,10 @@ from decimal import Decimal
 
 import dagster as dg
 import psycopg2
+from tests.lake_connection import connect_lake
 
 from seed import source
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings
 
 ROOT_UNIT = "DH"
 MUTATED_UNIT = "TEC-ICT"
@@ -21,7 +22,7 @@ def _materialize(defs: dg.Definitions) -> dg.ExecuteInProcessResult:
 
 
 def _query(settings: DuckLakeSettings, sql: str) -> list[tuple]:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(sql).fetchall()
 
 

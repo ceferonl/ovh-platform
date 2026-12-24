@@ -5,6 +5,7 @@ from decimal import Decimal
 import dagster as dg
 import polars as pl
 from polars.testing import assert_frame_equal
+from tests.lake_connection import connect_lake
 from tests.projects.hr.etl.cdc_events import SNAPSHOT_TS_MS, at
 
 from etl.cdc import CDC_KEYS
@@ -12,7 +13,7 @@ from etl.gold_ods import ODS_TABLES
 from etl.ods import OdsSettings, connect, read_table
 from seed.generate import generate
 from seed.source import TABLES
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings
 
 CHANGE_MS = SNAPSHOT_TS_MS + 1000
 LATER_CHANGE_MS = SNAPSHOT_TS_MS + 2000
@@ -26,12 +27,12 @@ SEED_EMPLOYEES = 200
 
 
 def _rows(settings: DuckLakeSettings, query: str, parameters: Sequence[object] = ()) -> list[tuple]:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(query, parameters).fetchall()
 
 
 def _frame(settings: DuckLakeSettings, table: str) -> pl.DataFrame:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.sql(f"SELECT * FROM ducklake.{table}").pl()
 
 
