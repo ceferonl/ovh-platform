@@ -19,7 +19,9 @@ Polars kreeg een endpoint zonder de bucket, terwijl het met virtual-hosted style
 De restore telde rijen met `count(*)`, en dat antwoord komt uit de statistieken van de catalogus, zodat een ontbrekend bestand niet opviel.
 De regel van twee schrijvers noemde het aantal fouten zonder de tekst van de fout.
 Commit `bb700420` herstelde die drie punten, en run 2 mat daarna de delen `concurrency`, `restore` en `clients` opnieuw.
-Deze notitie geeft voor die drie delen de uitkomst van run 2, en voor `maintenance` en `multipart` die van run 1.
+In run 2 en run 3 hergebruikten de rijen van `clients` nog de pakketten van de runner.
+Run 4 draaide `clients` opnieuw op commit `17d518bb`, die dat met `uv run --isolated` verhelpt.
+Deze notitie geeft de uitkomst van run 2 voor `concurrency` en `restore`, die van run 4 voor `clients`, en die van run 1 voor `maintenance` en `multipart`.
 
 ## Versies en omgeving
 
@@ -65,7 +67,7 @@ Elke LIST gebruikt de paginator van boto3, zodat een listing boven 1000 objecten
   Zodra een upload twee delen heeft, stopt de spike de schrijver met `SIGKILL`.
 - `multipart-check` kijkt na de wachttijd of OVHcloud de open uploads onder `multipart/` heeft afgebroken.
 - `restore` maakt twee back-ups van de catalogus en van de data-prefix, op de momenten T1 en T2, en zet ze in vier combinaties terug.
-- `clients` draait `spikes/ducklake-s3/clients.py` per rij van de matrix in een eigen omgeving van uv, met write, read, list en delete op een klein bestand.
+- `clients` draait `spikes/ducklake-s3/clients.py` per rij van de matrix met `uv run --isolated`, zodat elke rij een eigen omgeving krijgt, met write, read, list en delete op een klein bestand.
 - `clean` breekt elke open upload af en wist daarna elk object, alleen op een bucket waarvan de naam met `srdp-hhs-ducklake-s3-spike-` begint.
 
 De S3-gebruiker heeft de rol `objectstore_operator` en een policy op alleen de eigen bucket.
@@ -73,7 +75,7 @@ De policy staat in `deploy/opentofu/ovhcloud/ducklake-s3-spike/main.tf` en geeft
 
 ## Uitkomst per kernvraag
 
-| Kernvraag | Uitkomst | Beslissende meting |
+| Kernvraag | Antwoord | Beslissende meting |
 |---|---|---|
 | Onderhoud ruimt op | werkt | `ducklake_cleanup_old_files` wiste 1155 objecten, en na `CHECKPOINT` was het `orphans=0 dangling=0` |
 | Time travel naar een verlopen snapshot | werkt | `No snapshot found at version 2` |
@@ -82,11 +84,14 @@ De policy staat in `deploy/opentofu/ovhcloud/ducklake-s3-spike/main.tf` en geeft
 | Twee schrijvers, updates op dezelfde rijen | faalt | `sum_n=3500 expected=4000`, 5 commits geweigerd na de tweede poging |
 | Twee schrijvers, stand van de catalogus | werkt | `snapshots=237; orphans=0 dangling=0` |
 | Afgebroken multipart upload, zichtbaar | werkt | `uploads=2 parts=[3, 0]` |
-| Afgebroken multipart upload, opgeruimd door DuckLake | faalt | `before=2 after=2` na `ducklake_delete_orphaned_files` |
+| Afgebroken multipart upload, opgeruimd door DuckLake | nee, DuckLake ruimt hem niet op | `before=2 after=2` na `ducklake_delete_orphaned_files` |
 | Lifecycle-regel voor onvoltooide uploads | open | de regel staat op de bucket, en `multipart-check` volgt in #399 |
 | Herstel van catalogus en bucket van hetzelfde moment | werkt | `rows_ok=True dangling=0 orphans=0` |
 | Herstel met momenten die verschillen | faalt, behalve zonder opruiming ertussen | HTTP 404 `NoSuchKey` bij lezen |
 | Versiematrix van de S3-clients | werkt | alle 44 stappen van de matrix `werkt` |
+
+De kolom Antwoord geeft het antwoord op de kernvraag.
+Een regel `RESULT` met `werkt` zegt alleen dat de meting liep, dus de regel `uploads na cleanup` met `werkt` hoort bij het antwoord dat DuckLake de open uploads niet opruimt.
 
 ## Onderhoud
 
@@ -152,14 +157,13 @@ RESULT {"part": "concurrency", "case": "catalogus", "outcome": "werkt", "detail"
 |---|---|---|
 | Rijen of som | 200 van 200 rijen | `sum_n` 3500 van 4000 |
 | Fouten | 0 | 7, waarvan 2 geslaagd bij de tweede poging en 5 ook dan geweigerd |
-| Snapshots na beide stappen | 237 | 237 |
 | Wezen en dangling na `CHECKPOINT` | 0 en 0 | 0 en 0 |
 
 Twee processen die alleen rijen toevoegen, schrijven dus naast elkaar zonder fout.
-Bij updates op dezelfde rijen ziet DuckLake het conflict en weigert het de tweede commit, ook na zijn eigen tien pogingen.
+Bij updates op dezelfde rijen ziet DuckLake het conflict en weigert het de tweede commit, ook na zijn eigen pogingen, wat een afleiding is uit `ducklake_max_retry_count = 10` en niet apart gemeten.
 De som van 3500 is precies 35 geslaagde updates van 100 rijen, dus van de 40 updates gingen er 5 verloren, en dat zijn de 5 geweigerde commits.
 Een update raakte dus nooit stil kwijt, want elke verloren update gaf een fout aan zijn schrijver.
-De 237 snapshots passen bij de beginsnapshot, `CREATE TABLE`, 200 inserts en 35 geslaagde updates, en dat is een afleiding uit de aantallen.
+De catalogus had na beide stappen samen 237 snapshots, en die passen bij de beginsnapshot, `CREATE TABLE`, 200 inserts en 35 geslaagde updates, en dat is een afleiding uit de aantallen.
 
 Na `CHECKPOINT` met leeftijd 0 seconden stond er geen wees en geen dangling pad op S3.
 De spike meet niet of een geweigerde commit eerst een bestand schreef, omdat de controle pas na `CHECKPOINT` loopt.
@@ -192,8 +196,8 @@ De opruimfuncties van DuckLake zien open uploads dus niet, en de delen blijven o
 
 De lifecycle-meting is nog open.
 De uploads begonnen op 24 december om 12:23, en `multipart-check` mag pas 72 uur na de start van een upload een oordeel geven.
-De spike kiest die ruime wachttijd, omdat een regel van één dag bij S3 pas om middernacht UTC na die dag ingaat en regels in een dagelijks venster draaien.
-Voor OVHcloud is dat venster niet gemeten.
+De spike kiest die ruime wachttijd, omdat een regel van één dag bij AWS S3 het tijdstip afrondt naar de volgende middernacht UTC, volgens de [documentatie van AWS over lifecycle-regels](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html), en omdat regels in een dagelijks venster draaien.
+Voor OVHcloud is dat gedrag en dat venster niet gemeten.
 Het vroegste moment is dus 27 december 2026 12:23 UTC.
 Het commando is `just spike-ducklake-run multipart-check`, en [#399](https://github.com/ceferonl/srdp-hhs-demo/issues/399) houdt die check en het opruimen van de bucket bij.
 De check geeft `werkt` als er geen open upload meer onder `multipart/` staat, en `faalt` voor elke upload die na 72 uur nog bestaat.
@@ -244,7 +248,10 @@ Dat alternatief volgt uit de werking van de opruiming en is niet gemeten.
 
 ## S3-clients
 
-Het deel `clients` van run 2 (run `20261224-123334`) draaide elke rij van de matrix in een eigen omgeving van uv.
+Het deel `clients` van run 4 (run `20261224-131540`, commit `17d518bb`) draaide elke rij van de matrix met `uv run --isolated`.
+In run 2 gaf de regel `VERSIONS` van de rijen met Polars en `httpfs` nog `botocore` en `pyarrow`, die geen van beide pakketten nodig heeft, en in run 3 op commit `ebf51312` losten de rijen `newest` op naar de versies van de runner.
+In die runs hergebruikten de rijen dus de pakketten van de runner, en `uv run --isolated` in commit `17d518bb` verhelpt dat.
+De uitkomst per stap bleef `werkt` in run 2 en in run 4.
 Een rij met label `lock` gebruikt de versie uit `uv.lock`, en een rij met label `newest` de nieuwste versie op 24 december 2026.
 `uv.lock` heeft geen `boto3` en geen `s3fs`.
 De rij `lock` van boto3 is daarom vastgezet op 1.43.117, zoals in #164, en `s3fs` is in beide rijen van dlt de nieuwste versie.
@@ -268,24 +275,24 @@ De kolom checksum-env zegt of `AWS_REQUEST_CHECKSUM_CALCULATION` en `AWS_RESPONS
 De regels van boto3 met de nieuwste versie en zonder de checksum-variabelen zijn deze:
 
 ```text
-RESULT {"part": "clients", "case": "boto3 newest write", "outcome": "werkt", "detail": "checksum_env=unset; put clients/boto3/20261224-123334/rows.csv"}
+RESULT {"part": "clients", "case": "boto3 newest write", "outcome": "werkt", "detail": "checksum_env=unset; put clients/boto3/20261224-131540/rows.csv"}
 RESULT {"part": "clients", "case": "boto3 newest read", "outcome": "werkt", "detail": "checksum_env=unset; rows=10"}
 RESULT {"part": "clients", "case": "boto3 newest list", "outcome": "werkt", "detail": "checksum_env=unset; keys=1"}
-RESULT {"part": "clients", "case": "boto3 newest delete", "outcome": "werkt", "detail": "checksum_env=unset; deleted clients/boto3/20261224-123334/rows.csv"}
+RESULT {"part": "clients", "case": "boto3 newest delete", "outcome": "werkt", "detail": "checksum_env=unset; deleted clients/boto3/20261224-131540/rows.csv"}
 ```
 
-De regels van Polars, die in run 1 faalden, zijn in run 2 deze:
+De regels van Polars, die in run 1 faalden, zijn in run 4 deze:
 
 ```text
-RESULT {"part": "clients", "case": "polars lock write", "outcome": "werkt", "detail": "checksum_env=unset; wrote s3://srdp-hhs-ducklake-s3-spike-437a42bc/clients/polars/20261224-123334/rows.parquet"}
+RESULT {"part": "clients", "case": "polars lock write", "outcome": "werkt", "detail": "checksum_env=unset; wrote s3://srdp-hhs-ducklake-s3-spike-437a42bc/clients/polars/20261224-131540/rows.parquet"}
 RESULT {"part": "clients", "case": "polars lock read", "outcome": "werkt", "detail": "checksum_env=unset; rows=10"}
 RESULT {"part": "clients", "case": "polars lock list", "outcome": "werkt", "detail": "checksum_env=unset; files=1"}
-RESULT {"part": "clients", "case": "polars newest write", "outcome": "werkt", "detail": "checksum_env=unset; wrote s3://srdp-hhs-ducklake-s3-spike-437a42bc/clients/polars/20261224-123334/rows.parquet"}
+RESULT {"part": "clients", "case": "polars newest write", "outcome": "werkt", "detail": "checksum_env=unset; wrote s3://srdp-hhs-ducklake-s3-spike-437a42bc/clients/polars/20261224-131540/rows.parquet"}
 RESULT {"part": "clients", "case": "polars newest read", "outcome": "werkt", "detail": "checksum_env=unset; rows=10"}
 RESULT {"part": "clients", "case": "polars newest list", "outcome": "werkt", "detail": "checksum_env=unset; files=1"}
 ```
 
-Alle 44 stappen van run 2 gaven `werkt`.
+Alle 44 stappen van run 4 gaven `werkt`.
 boto3 met botocore 1.43.127 en met 1.45.8 werkte ook zonder de checksum-variabelen, dus met de standaard van de AWS SDK sinds versie 1.36.
 OVHcloud in GRA nam op 24 december 2026 die checksums dus aan voor PUT, GET, LIST en DELETE van een klein object.
 s3fs bracht in de rijen `lock` en `newest` van dlt botocore 1.43.117 mee.
@@ -294,7 +301,8 @@ De matrix heeft vier grenzen.
 
 - De client boto3 heeft geen Parquet-schrijver en schrijft daarom een CSV met dezelfde tien rijen.
 - DuckDB `httpfs` en Polars hebben geen stap delete, en `clean` wist hun bestanden.
-- dlt zet de checksum-instellingen zelf op `when_required` als er een endpoint is, dus de rij `unset` van dlt toont de standaard van de AWS SDK niet.
+- dlt zet de checksum-instellingen zelf op `when_required` als er een endpoint is, dus de rij `unset` van dlt toont de standaard van de AWS SDK niet voor de stap write.
+  De stappen read, list en delete van die rij gebruiken een gewone `s3fs.S3FileSystem` en draaien wel met de standaard van de SDK.
 - Elke client schreef een klein bestand in één PUT, zodat de matrix geen multipart upload met de standaard-checksums meet.
 
 DuckDB en Polars draaien alleen zonder de checksum-variabelen, omdat ze een eigen S3-client hebben.
@@ -315,6 +323,7 @@ De volgorde van de runs van 24 december was deze:
 1. `just spike-ducklake-bucket` maakte de bucket, de S3-gebruiker, de sleutel en de policy, en schreef de sleutel naar het secrets-bestand.
 2. `just spike-ducklake-run maintenance`, `concurrency`, `multipart`, `restore` en `clients` draaiden op commit `6d685713`, tussen 12:16 en 12:25.
 3. Na commit `bb700420` draaiden `just spike-ducklake-run concurrency`, `restore` en `clients` opnieuw, tussen 12:33 en 12:36.
+   Run 4 draaide `clients` nog een keer op commit `17d518bb`, tussen 13:15 en 13:17.
 4. Vanaf 27 december 2026 12:23 UTC draait `just spike-ducklake-run multipart-check`.
 5. Daarna leegt `just spike-ducklake-destroy` de bucket, verwijdert het alles van de OpenTofu-root en controleert het dat de state leeg is.
 
