@@ -2798,6 +2798,7 @@ cfg="$HOME/.config/srdp-hhs"
 secrets="$cfg/scaleway.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
 [ -f "$secrets" ] || { echo "$secrets not found, copy deploy/opentofu/scaleway/scaleway.secrets.example there" >&2; exit 1; }
+[ -n "$(find "$secrets" -maxdepth 0 -perm 600)" ] || echo "warning: $secrets is not mode 600, run chmod 600 $secrets" >&2
 set -a
 # shellcheck source=/dev/null
 . "$secrets"
@@ -2821,8 +2822,17 @@ write_backend() {
 
 # Environment of tofu for the Scaleway recipes: S3 backend keys, stack variables and the operator /32 for the Kubernetes API ACL.
 _scaleway_env := '''
-operator_ip="$(curl -4 -sSf --max-time 10 https://api.ipify.org)" || { echo "cannot read the public IP of the operator from api.ipify.org" >&2; exit 1; }
-[[ "$operator_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "api.ipify.org gave no IPv4 address" >&2; exit 1; }
+# A recipe that sets operator_ip_optional=yes goes on without the IP. tofu destroy does not use the ACL value.
+if operator_ip="$(curl -4 -sSf --max-time 10 https://api.ipify.org)" && [[ "$operator_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+  :
+elif [ "${operator_ip_optional:-no}" = yes ]; then
+  # 192.0.2.1 is a documentation address (RFC 5737), never a real operator.
+  operator_ip=192.0.2.1
+  echo "warning: no public IP of the operator from api.ipify.org, TF_VAR_operator_cidr is the placeholder $operator_ip/32" >&2
+else
+  echo "cannot read the public IPv4 address of the operator from api.ipify.org" >&2
+  exit 1
+fi
 export AWS_ACCESS_KEY_ID="$SCW_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SCW_SECRET_KEY"
 export TF_VAR_project_id="$SCW_DEFAULT_PROJECT_ID" TF_VAR_tofu_access_key="$SCW_ACCESS_KEY" TF_VAR_operator_cidr="$operator_ip/32"
 TF_VAR_git_branch="$(git branch --show-current)"
@@ -2840,8 +2850,10 @@ scaleway-up:
 	# Flux reads the branch on origin, so the local commit must be pushed.
 	branch="$(git branch --show-current)"
 	[ -n "$branch" ] || { echo "HEAD is detached, check out the branch that Flux must read" >&2; exit 1; }
-	upstream="$(git rev-parse '@{upstream}' 2>/dev/null)" || { echo "branch $branch has no upstream, run git push -u origin HEAD" >&2; exit 1; }
-	[ "$(git rev-parse HEAD)" = "$upstream" ] || { echo "HEAD differs from the upstream of $branch, push first, because Flux reads the branch on origin" >&2; exit 1; }
+	# ls-remote asks origin itself. It runs outside a pipe, so pipefail cannot hide its exit code.
+	remote_ref="$(git ls-remote --exit-code origin "refs/heads/$branch")" || { echo "branch $branch is not on origin, run git push -u origin HEAD" >&2; exit 1; }
+	remote_sha="${remote_ref%%[[:space:]]*}"
+	[ "$(git rev-parse HEAD)" = "$remote_sha" ] || { echo "HEAD differs from $branch on origin, push first, because Flux reads the branch on origin" >&2; exit 1; }
 	{{_scaleway_env}}
 	echo "== bootstrap: the state bucket"
 	(cd "$stack/bootstrap" && tofu init -input=false -reconfigure -backend-config="path=$boot_state" && tofu apply -input=false -auto-approve)
@@ -2914,6 +2926,7 @@ scaleway-up:
 scaleway-down:
 	#!/usr/bin/env bash
 	{{_scaleway_prelude}}
+	operator_ip_optional=yes
 	{{_scaleway_env}}
 	# A failed step sets status=1 and the recipe goes on, so the leftover check always runs. The recipe exits with status at the end.
 	status=0

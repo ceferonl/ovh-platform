@@ -263,6 +263,8 @@ SCW_DEFAULT_ORGANIZATION_ID=synthetic-organization
 SCW_DEFAULT_PROJECT_ID=synthetic-project
 """
 LEFTOVER_PATHS = ("k8s/v1/regions/", "lb/v1/zones/", "rdb/v1/regions/", "vpc-gw/v2/zones/")
+ESO_READY_WAIT = "--for=condition=Ready externalsecret"
+STACK_DESTROY = "scaleway destroy -input=false -auto-approve"
 
 
 def recipe_script(name: str) -> str:
@@ -285,8 +287,8 @@ def test_scaleway_up_sets_flux_branch() -> None:
 def test_scaleway_up_waits_for_eso_first() -> None:
     """The ExternalSecrets are Ready before local_secrets.py makes the missing Secrets."""
     script = recipe_script("scaleway-up")
-    assert "externalsecret" in script
-    assert script.index("externalsecret") < script.index("local_secrets.py kind")
+    assert ESO_READY_WAIT in script
+    assert script.index(ESO_READY_WAIT) < script.index("local_secrets.py kind")
 
 
 def test_scaleway_down_checks_leftovers() -> None:
@@ -300,32 +302,96 @@ def test_scaleway_down_checks_leftovers() -> None:
         assert path in check, path
 
 
-@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
-def test_scaleway_up_stops_without_billing_alert(tmp_path: Path) -> None:
-    """A secrets file without SRDP_BILLING_ALERT=set stops the recipe before tofu, also with the variable in the env."""
+def scaleway_sandbox(tmp_path: Path) -> dict[str, str]:
+    """Copy the Justfile into tmp_path with a synthetic secrets file and a uv stub, and return the env of a run."""
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
     secrets = tmp_path / ".config" / "srdp-hhs" / "scaleway.secrets"
     secrets.parent.mkdir(parents=True)
     secrets.write_text(SYNTHETIC_SCALEWAY_SECRETS)
-    marker = tmp_path / "tofu-ran"
-    write_stub(tmp_path / "tofu", f'touch "{marker}"')
+    secrets.chmod(0o600)
     write_stub(tmp_path / "uv", "exit 0")
-    write_stub(tmp_path / "curl", "exit 1")
-    env = {
-        **os.environ,
-        "HOME": str(tmp_path),
-        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-        "SRDP_BILLING_ALERT": "set",
-    }
-    result = subprocess.run(
-        ["just", "scaleway-up"],  # noqa: S607
+    return {**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+
+
+def run_recipe(tmp_path: Path, recipe: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run one recipe of the copied Justfile in tmp_path, without stdin."""
+    return subprocess.run(  # noqa: S603
+        ["just", recipe],  # noqa: S607
         cwd=tmp_path,
         env=env,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def down_sandbox(tmp_path: Path, api_count: int) -> dict[str, str]:
+    """Prepare scaleway-down with stubs: the cluster is gone, and every Scaleway API list counts api_count."""
+    env = scaleway_sandbox(tmp_path)
+    write_stub(tmp_path / "git", "echo testbranch")
+    write_stub(tmp_path / "kubectl", "exit 1")
+    write_stub(tmp_path / "tofu", f'echo "$(basename "$PWD") $*" >> "{tmp_path}/tofu.log"; exit 1')
+    write_stub(
+        tmp_path / "curl",
+        f"""case " $* " in *" --config - "*) cat > /dev/null;; esac
+for arg; do url="$arg"; done
+case "$url" in
+  https://api.ipify.org) printf 192.0.2.10;;
+  https://api.scaleway.com/*) printf '{{"total_count": {api_count}}}';;
+  https://s3.*) printf '<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>';;
+  *) exit 7;;
+esac""",
+    )
+    return env
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+def test_scaleway_up_stops_without_billing_alert(tmp_path: Path) -> None:
+    """A secrets file without SRDP_BILLING_ALERT=set stops the recipe before tofu, also with the variable in the env."""
+    env = scaleway_sandbox(tmp_path)
+    marker = tmp_path / "tofu-ran"
+    write_stub(tmp_path / "tofu", f'touch "{marker}"')
+    write_stub(tmp_path / "curl", "exit 1")
+    result = run_recipe(tmp_path, "scaleway-up", {**env, "SRDP_BILLING_ALERT": "set"})
     assert result.returncode != 0
     assert "billing alert missing" in result.stderr
     assert not marker.exists()
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+@pytest.mark.parametrize(("api_count", "exit_code"), [(0, 0), (1, 1)], ids=["clean", "leftover"])
+def test_scaleway_down_fails_on_leftover(tmp_path: Path, api_count: int, exit_code: int) -> None:
+    """Without state, scaleway-down exits 1 when the API counts a resource and 0 when it counts none."""
+    result = run_recipe(tmp_path, "scaleway-down", down_sandbox(tmp_path, api_count))
+    assert result.returncode == exit_code, result.stderr
+    assert f"k8s clusters: {api_count}" in result.stdout
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_scaleway_down_fails_on_failed_destroy(tmp_path: Path) -> None:
+    """A failed stack destroy exits 1, keeps the bootstrap and its state, and still runs the leftover check."""
+    env = down_sandbox(tmp_path, 0)
+    (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
+    boot_state = tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate"
+    boot_state.write_text("synthetic state")
+    log = tmp_path / "tofu.log"
+    write_stub(
+        tmp_path / "tofu",
+        f"""echo "$(basename "$PWD") $*" >> "{log}"
+case "$*" in
+  "output -raw state_bucket") printf synthetic-bucket;;
+  "output -raw region") printf nl-ams;;
+  "output -raw s3_endpoint") printf https://s3.nl-ams.scw.cloud;;
+  "output -raw kubeconfig") exit 1;;
+  destroy*) [ "$(basename "$PWD")" = bootstrap ] || exit 1;;
+esac""",
+    )
+    result = run_recipe(tmp_path, "scaleway-down", env)
+    calls = log.read_text().splitlines()
+    assert result.returncode == 1, result.stderr
+    assert STACK_DESTROY in calls
+    assert not [call for call in calls if call.startswith("bootstrap destroy")]
+    assert boot_state.exists()
+    assert "k8s clusters: 0" in result.stdout
