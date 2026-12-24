@@ -140,5 +140,12 @@ def test_repo_configs_autoplan_off(name: str) -> None:
     for project in load_projects(name):
         assert project["autoplan"] == {
             "enabled": False,
-            "when_modified": ["*.tf", "../../modules/**/*.tf"],
+            "when_modified": ["*.tf", "../../modules/**/*.tf", "DESTROY"],
         }
+
+
+@pytest.mark.parametrize("name", REPO_FILES)
+def test_autoplan_watches_destroy_marker(name: str) -> None:
+    """Every project plans on a change of *.tf and of DESTROY."""
+    for project in load_projects(name):
+        assert {"*.tf", "DESTROY"} <= set(project["autoplan"]["when_modified"])

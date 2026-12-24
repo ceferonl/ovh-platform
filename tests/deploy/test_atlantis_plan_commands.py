@@ -62,3 +62,14 @@ def test_dev_and_prod_plans_both_once() -> None:
 def test_empty_input_plans_nothing() -> None:
     """Empty stdin gives no output and exit 0."""
     assert plan_commands() == []
+
+
+def test_destroy_marker_plans_its_server() -> None:
+    """A DESTROY marker gives the plan of the server of its env."""
+    assert plan_commands(f"{PAD_C}/envs/stage/DESTROY") == ["atlantis plan"]
+    assert plan_commands(f"{PAD_C}/envs/prod/DESTROY") == ["atlantis-prod plan"]
+
+
+def test_nested_destroy_plans_nothing() -> None:
+    """A DESTROY file outside an env root gives no plan."""
+    assert plan_commands(f"{PAD_C}/envs/dev/sub/DESTROY", f"{PAD_C}/DESTROY") == []

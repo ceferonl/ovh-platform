@@ -74,6 +74,17 @@ variable "atlantis_plan_users" {
   }
 }
 
+variable "atlantis_destroy_approvers" {
+  description = "GitHub user names whose atlantis-prod apply may run a destroy of prod (#337). A bot may not be one."
+  type        = list(string)
+  default     = ["CorneeldH"]
+
+  validation {
+    condition     = length(var.atlantis_destroy_approvers) > 0 && alltrue([for u in var.atlantis_destroy_approvers : can(regex("^[A-Za-z0-9-]+$", u))])
+    error_message = "atlantis_destroy_approvers needs at least one GitHub user name, without a [bot] suffix or glob characters."
+  }
+}
+
 variable "atlantis_secrets_dir" {
   description = "Directory with the Atlantis secret files of the operator. The provisioners read it at apply."
   type        = string
@@ -146,6 +157,8 @@ locals {
     sudo_bin       = local.atlantis_vm_paths.sudo
     padc_tofu      = local.atlantis_vm_paths.padc_tofu
     plan_max_bytes = local.atlantis_plan_max_bytes
+
+    destroy_approvers = var.atlantis_destroy_approvers
   })
 
   atlantis_padc_split = file("${path.module}/scripts/padc-split-secrets.sh")

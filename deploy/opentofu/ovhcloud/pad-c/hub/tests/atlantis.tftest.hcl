@@ -477,6 +477,42 @@ run "atlantis_rejects_unsafe_user" {
   expect_failures = [var.atlantis_command_users]
 }
 
+run "atlantis_rejects_bot_approver" {
+  command = plan
+
+  variables {
+    atlantis_destroy_approvers = ["srdp-hhs-agent[bot]"]
+  }
+
+  expect_failures = [var.atlantis_destroy_approvers]
+}
+
+run "atlantis_rejects_glob_approver" {
+  command = plan
+
+  variables {
+    atlantis_destroy_approvers = ["*"]
+  }
+
+  expect_failures = [var.atlantis_destroy_approvers]
+}
+
+run "atlantis_padc_run_destroy_approvers" {
+  command = plan
+  assert {
+    condition     = strcontains(local.atlantis_padc_run, "CorneeldH) ;;")
+    error_message = "padc-run must list the destroy approvers in a case pattern."
+  }
+  assert {
+    condition     = strcontains(local.atlantis_padc_run, "$DIR/DESTROY")
+    error_message = "padc-run must check the DESTROY marker in DIR."
+  }
+  assert {
+    condition     = !strcontains(local.atlantis_padc_run, "srdp-hhs-agent")
+    error_message = "The agent App must not be a destroy approver."
+  }
+}
+
 run "atlantis_needs_app_per_server" {
   command = plan
 

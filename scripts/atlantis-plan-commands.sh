@@ -7,12 +7,14 @@ set -eu
 
 PAD_C='deploy/opentofu/ovhcloud/pad-c'
 MODULES="^${PAD_C}/modules/.+\\.tf\$"
+# An env root plans on a change of a .tf file or of its DESTROY marker (#337).
+ROOT_FILE='/([^/]+\.tf|DESTROY)$'
 
 files=$(cat)
 
-if printf '%s\n' "$files" | grep -Eq "^${PAD_C}/envs/(dev|stage)/[^/]+\\.tf\$|${MODULES}"; then
+if printf '%s\n' "$files" | grep -Eq "^${PAD_C}/envs/(dev|stage)${ROOT_FILE}|${MODULES}"; then
   echo "atlantis plan"
 fi
-if printf '%s\n' "$files" | grep -Eq "^${PAD_C}/envs/prod/[^/]+\\.tf\$|${MODULES}"; then
+if printf '%s\n' "$files" | grep -Eq "^${PAD_C}/envs/prod${ROOT_FILE}|${MODULES}"; then
   echo "atlantis-prod plan"
 fi
