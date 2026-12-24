@@ -18,6 +18,7 @@ import httpx
 import pytest
 from faker.providers.person.nl_NL import Provider as DutchPerson
 
+from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA, generate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,7 @@ def load(name: str) -> ModuleType:
 
 treatment = load("ps_treatment")
 bao = load("ps_bao")
+source = load("ps_source")
 
 MUTATED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 EMPLOYEE = {
@@ -457,3 +459,143 @@ def test_no_error_shows_a_value(handler: Callable[[httpx.Request], httpx.Respons
     shown = "".join(traceback.format_exception(error.value)) + repr(error.value) + repr(error.value.__cause__)
     for secret in (TOKEN, *INPUTS, *(base64.b64encode(v.encode()).decode() for v in INPUTS)):
         assert secret not in shown
+
+
+BAD_AT = datetime(2026, 12, 1, tzinfo=UTC)
+CHANGED_AT = datetime(2026, 12, 2, tzinfo=UTC)
+
+
+def test_every_bsn_fails_the_eleven_test() -> None:
+    weights = (9, 8, 7, 6, 5, 4, 3, 2, -1)
+    bsns = source.build_source().employees["bsn"].to_list()
+    assert len(set(bsns)) == len(bsns)
+    assert all(len(b) == 9 and sum(w * int(d) for w, d in zip(weights, b, strict=True)) % 11 for b in bsns)
+
+
+def test_source_salaries_end_on_37_cents() -> None:
+    rows = source.build_source().contracts.iter_rows(named=True)
+    assert all(r["salaris"] % 1 == Decimal("0.37") and r["schaal"] in treatment.SCALES for r in rows)
+
+
+def test_words_occur_nowhere_else() -> None:
+    values = source.secret_values(source.build_source(), source.build_changes())
+    words = {w.casefold() for w in values.names | values.reasons}
+    listed = " ".join((*treatment.FIRST_NAMES, *treatment.SURNAMES)).casefold()
+    code = " ".join(p.read_text() for p in RUNNER.glob("*.py")).casefold()
+    assert all(w == w.strip() for w in words)
+    assert not [w for w in words if w in listed or w in code]
+    assert not [w for w in words for other in words if w != other and w in other]
+
+
+def test_every_word_is_used_once() -> None:
+    """Each employee and each absence has its own words, without digits."""
+    built = source.build_source()
+    words = [
+        word.strip().casefold()
+        for column in (built.employees["voornaam"], built.employees["achternaam"], built.absences["reden"])
+        for word in column
+    ]
+    assert len(set(words)) == len(words)
+    assert all(word.isalpha() for word in words)
+    assert len({len(word) for word in words}) == 1
+
+
+def test_names_keep_spaces_and_capitals() -> None:
+    built = source.build_source().employees.head(200)
+    for column in ("voornaam", "achternaam"):
+        for original, made_up in zip(generate().employees[column], built[column], strict=True):
+            assert made_up.replace(made_up.strip(), "#") == original.replace(original.strip(), "#")
+            assert made_up.strip().isupper() == original.strip().isupper()
+
+
+def test_every_absence_belongs_to_an_employee() -> None:
+    built = source.build_source()
+    cleaned = {b.strip().zfill(9) for b in built.absences["bsn"]}
+    assert cleaned <= set(built.employees["bsn"])
+
+
+def test_absences_cover_enough_people() -> None:
+    absences = source.build_source().absences
+    assert absences.height >= 100
+    assert absences["bsn"].str.strip_chars().str.zfill(9).n_unique() >= 60
+    assert 0 < absences["einddatum"].null_count() < absences.height
+    assert absences.columns == ["verzuim_id", "bsn", "startdatum", "einddatum", "mutatiedatum", "reden"]
+
+
+def test_absence_ids_are_unique_letters() -> None:
+    ids = [*source.build_source().absences["verzuim_id"], *source.build_changes().absences["verzuim_id"]]
+    assert len(set(ids)) == len(ids)
+    assert all(re.fullmatch(r"VZ-[A-Z]{4}", value) for value in ids)
+
+
+def test_source_is_stable() -> None:
+    for build in (source.build_source, source.build_changes):
+        assert all(first.equals(second) for first, second in zip(build(), build(), strict=True))
+
+
+def test_dirty_bsns_are_present() -> None:
+    built = source.build_source()
+    known = set(built.employees["bsn"])
+    bsns = built.absences["bsn"].to_list()
+    assert sum(b != b.strip() for b in bsns) >= 5
+    assert sum(len(b.strip()) == 8 and f"0{b.strip()}" in known for b in bsns) >= 5
+
+
+def test_bad_rows_are_present() -> None:
+    built = source.build_source()
+    contracts = built.contracts.filter(mutatiedatum=BAD_AT)
+    assert contracts["contract_id"].to_list() == [bad.injected.contract_id for bad in BAD_CONTRACTS]
+    assert contracts["salaris"].null_count() == contracts["schaal"].null_count() == 0
+    ((employee_id, status),) = built.employees.filter(mutatiedatum=BAD_AT).select("employee_id", "status").rows()
+    assert (employee_id, status) == ("100201", "X")
+    assert employee_id not in built.contracts["employee_id"]
+    ((start, end),) = built.absences.filter(mutatiedatum=BAD_AT).select("startdatum", "einddatum").rows()
+    assert end < start
+
+
+def test_split_separates_the_added_rows() -> None:
+    """The base part is the generated source, apart from the made-up names."""
+    built = source.build_source()
+    base, added = source.split_source(built)
+    generated = generate()
+    assert base.organisation_units.equals(generated.organisation_units)
+    assert base.contracts.equals(generated.contracts)
+    assert base.employees.drop("voornaam", "achternaam").equals(generated.employees.drop("voornaam", "achternaam"))
+    assert (added.employees.height, added.contracts.height) == (1, len(BAD_CONTRACTS))
+    assert added.absences.equals(built.absences)
+
+
+def test_changes_are_newer() -> None:
+    built, changes = source.build_source(), source.build_changes()
+    assert changes.organisation_units.is_empty()
+    (employee,) = changes.employees.to_dicts()
+    (contract,) = changes.contracts.to_dicts()
+    (absence,) = changes.absences.to_dicts()
+    (old_employee,) = built.employees.filter(employee_id="100050").to_dicts()
+    (old_contract,) = built.contracts.filter(contract_id="100050-1").to_dicts()
+    assert {row["mutatiedatum"] for row in (employee, contract, absence)} == {CHANGED_AT}
+    assert {k for k in employee if employee[k] != old_employee[k]} == {"achternaam", "mutatiedatum"}
+    assert {k for k in contract if contract[k] != old_contract[k]} == {"salaris", "mutatiedatum"}
+    assert contract["salaris"] % 1 == Decimal("0.37")
+    assert absence["verzuim_id"] not in built.absences["verzuim_id"]
+
+
+def test_secret_values_cover_both_bsn_forms() -> None:
+    built = source.build_source()
+    values = source.secret_values(built)
+    with_zero = [bsn for bsn in built.employees["bsn"] if bsn.startswith("0")]
+    assert with_zero
+    assert {*with_zero, *(bsn[1:] for bsn in with_zero)} <= values.bsns
+    assert all(bsn == bsn.strip() for bsn in values.bsns)
+
+
+def test_secret_values_cover_both_builds() -> None:
+    built, changes = source.build_source(), source.build_changes()
+    values = source.secret_values(built, changes)
+    assert set(built.employees["employee_id"]) <= values.employee_ids
+    assert len(values.salaries) > len(source.secret_values(built).salaries)
+    assert len(values.absences) == built.absences.height + 1
+    assert changes.employees["achternaam"].item().strip() in values.names
+    first = built.absences.row(0, named=True)
+    assert values.absences[first["verzuim_id"]] == (first["startdatum"], first["einddatum"])
+    assert all(re.fullmatch(r"\d+\.37", salary) for salary in values.salaries)
