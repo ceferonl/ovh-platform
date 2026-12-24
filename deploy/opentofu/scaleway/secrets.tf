@@ -17,6 +17,11 @@ resource "scaleway_iam_api_key" "eso" {
   application_id     = scaleway_iam_application.eso.id
   default_project_id = var.project_id
   description        = "access-key and secret-key in the Secret external-secrets/scaleway-eso-key"
+
+  # Scaleway gives a key without a date an expiry of its own. Without this, every apply replaces the key.
+  lifecycle {
+    ignore_changes = [expires_at]
+  }
 }
 
 # One Secret Manager secret per Kubernetes Secret, with the same name and keys.

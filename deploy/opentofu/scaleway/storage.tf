@@ -59,12 +59,22 @@ resource "scaleway_iam_api_key" "ducklake_writer" {
   application_id     = scaleway_iam_application.ducklake_writer.id
   default_project_id = var.project_id
   description        = "key-id and secret in the Secret srdp-ducklake-s3-writer"
+
+  # Scaleway gives a key without a date an expiry of its own. Without this, every apply replaces the key.
+  lifecycle {
+    ignore_changes = [expires_at]
+  }
 }
 
 resource "scaleway_iam_api_key" "ducklake_reader" {
   application_id     = scaleway_iam_application.ducklake_reader.id
   default_project_id = var.project_id
   description        = "key-id and secret in the Secret srdp-ducklake-s3-reader"
+
+  # Scaleway gives a key without a date an expiry of its own. Without this, every apply replaces the key.
+  lifecycle {
+    ignore_changes = [expires_at]
+  }
 }
 
 # An action succeeds only when the IAM policy and this bucket policy both allow it.

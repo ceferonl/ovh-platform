@@ -668,3 +668,11 @@ def test_setup_admin_can_assume_new_roles(leaf_build: list[dict]) -> None:
             "value": {"name": "PGOPTIONS", "value": "-c createrole_self_grant=set,inherit"},
         }
     ]
+
+
+def test_api_keys_survive_a_second_apply() -> None:
+    """Scaleway fills in expires_at itself, so every API key ignores it. Otherwise each apply replaces the keys."""
+    stack = "\n".join(path.read_text() for path in sorted(SCALEWAY_DIR.glob("*.tf")))
+    keys = re.findall(r'^resource "scaleway_iam_api_key" "(\w+)" \{\n(.*?)^\}', stack, re.MULTILINE | re.DOTALL)
+    assert len(keys) == 3
+    assert [name for name, body in keys if "ignore_changes = [expires_at]" not in body] == []
