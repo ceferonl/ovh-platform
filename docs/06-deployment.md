@@ -378,7 +378,7 @@ To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
-Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-platform-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
 Each file `atlantis-<server>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
 `TF_VAR_github_apps` is a map with the keys `nonprod` and `prod`, and each key holds `app_id` and `installation_id`.
 `TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
@@ -432,7 +432,7 @@ The versions were Atlantis 0.50.0, OpenTofu 1.13.13 and Traefik 3.8.3 on Debian 
 On dev, the plan also held the replace of the mesh router (#326) and drift of the load balancer (#246).
 Only the API allow-list was applied there, with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
 
-Give the Apps `srdp-hhs-atlantis-nonprod` and `srdp-hhs-atlantis-prod` the same repository permissions.
+Give the Apps `platform-atlantis-nonprod` and `platform-atlantis-prod` the same repository permissions.
 
 | Permission | Level | Manifest of Atlantis v0.50.0 |
 |---|---|---|
@@ -482,7 +482,7 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 - The variable `atlantis_plan_users` lists the users that may run only `plan`.
 - Its default is `["github-actions[bot]"]`.
 - A manual `atlantis plan` comment still works.
-- The workaround with a comment of `srdp-hhs-agent` after a green `CI` run is no longer needed.
+- The workaround with a comment of `platform-deploy-agent` after a green `CI` run is no longer needed.
 - The workflow skips a draft pull request without a wait.
 
 Every push to a pull request of an environment shows `atlantis/plan`, `atlantis/policy_check` and `atlantis/apply` as success with "0/0 projects".
@@ -514,7 +514,7 @@ The recipe does these steps.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
    It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`.
    It empties the bucket.
-   It opens a pull request from `srdp-hhs-agent` that adds `envs/<env>/DESTROY`.
+   It opens a pull request from `platform-deploy-agent` that adds `envs/<env>/DESTROY`.
 
 Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
