@@ -591,6 +591,17 @@ def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
     assert "fake-ca" not in args + result.stdout + result.stderr
 
 
+def test_secret_paths_env_is_apply_only(sandbox: Sandbox) -> None:
+    """padc-secret-paths runs okms_paths with the apply account and no plan key or ESO token."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
+    result = sandbox.just("padc-secret-paths", "dev", extra_env=AMBIENT)
+    assert result.returncode == 0, result.stderr
+    (line,) = [line for line in sandbox.log if "srdp.setup.okms_paths" in line]
+    assert f"client={APPLY_ID} okms=okms-test other=||| ieso=" in line
+    assert ESO_VALUE not in line + result.stdout + result.stderr
+
+
 def test_padc_secrets_hides_integration_token(sandbox: Sandbox) -> None:
     """The okms_secrets module does not see the ESO token of the integration cluster."""
     install_stub_uv(sandbox)
@@ -690,6 +701,27 @@ def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
     assert all(line == 'keys={"dev":"hskey-test-1"}' for line in env_log)
     assert not [line for line in sandbox.log if "hskey-test-1" in line]
     assert "hskey-test-1" not in result.stdout + result.stderr
+
+
+def test_hub_plan_passes_extra_args(sandbox: Sandbox) -> None:
+    """padc-hub-plan hands extra arguments to tofu plan."""
+    hub = sandbox.root / STACK_REL / "pad-c" / "hub"
+    hub.mkdir(parents=True)
+    sandbox.write_secrets("ovhcloud-hub.secrets", "")
+    stub = sandbox.root / "tofu"
+    stub.write_text('#!/bin/sh\nfor a in "$@"; do echo "$a" >> "$LOG"; done\n')
+    result = sandbox.just("padc-hub-plan", "-exclude=ovh_iam_policy.dns")
+    assert result.returncode == 0, result.stderr
+    assert "-exclude=ovh_iam_policy.dns" in sandbox.log
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_postgres_allows_destroy(env: str) -> None:
+    """Each root turns off deletion protection on its Postgres, so a destroy can remove it."""
+    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    block = re.search(r'module "postgres" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, f"envs/{env}/main.tf has no module postgres"
+    assert re.search(r"deletion_protection\s*=\s*false", block.group(1))
 
 
 GUARDED = ("_ovhcloud-guarded-apply", "pad-c", "dev", "-target=module.cluster")

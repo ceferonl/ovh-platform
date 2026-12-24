@@ -29,3 +29,14 @@ def test_no_padc_recipe_runs_helm() -> None:
 def test_padc_oidc_recipe_exists() -> None:
     """The padc-oidc recipe calls the padc_oidc module."""
     assert "srdp.setup.padc_oidc" in _recipes()["padc-oidc"]
+
+
+def test_secret_paths_uses_apply_account_only() -> None:
+    """padc-secret-paths runs okms_paths with the apply keys and drops plan keys and ESO tokens."""
+    body = _recipes()["padc-secret-paths"]
+    assert "srdp.setup.okms_paths" in body
+    assert 'OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?' in body
+    assert "{{_padc_prelude}}" in body
+    for name in ("OVH_PLAN_CLIENT_SECRET", "TF_VAR_eso_okms_token", "TF_VAR_integration_eso_okms_token"):
+        assert name in body.split("unset", 1)[1]
+    assert "_padc-tofu" not in body

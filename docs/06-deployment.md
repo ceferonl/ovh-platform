@@ -371,6 +371,8 @@ The recipe does these steps.
 
 The recipe stops when the hub plan has changes.
 Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
+With a mesh router, `padc-up` stops at the hub plan.
+To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and then `just padc-hub-apply`.
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
@@ -429,12 +431,47 @@ After step 8, the cluster, the gateway, the public load balancer with its Floati
 Run `just padc-up <env>` to install SRDP again.
 The recipe keeps each value in Secret Manager.
 
+Run `just padc-up <env>` to rebuild the environment.
+The recipe runs `just padc-secrets <env>` after the apply, so each OpenTofu path whose data changed gets a new version.
+
 If path D runs in the environment, step 1 stops the recipe before any change.
 Run `just padd-down <env>` first, as [the pad D section](#pad-d-integration-cluster-per-environment) describes.
 The recipe also stops when it cannot read the state of path D.
 Run `just padc-access <env>` first if the access state of the environment predates the pad D policy.
 The PLAN account reads `pad-d/<env>.tfstate` only after that run.
 A state that does not exist yet counts as empty.
+
+After `just padc-down <env>` stops at step 8, destroy the rest by hand with the apply account.
+The pad D guard of `padc-down` runs first, so pad D is already gone.
+Use an absolute path under `~/.config/srdp-hhs/` for `<file>`, because the plan holds secret values.
+
+1. Empty the lake bucket.
+   Copy the bucket first if you must keep its data.
+   Empty it after `padc-down`, because Dagster writes until the drain.
+   Use an S3 client with the writer key.
+   Read the key from the Secret `srdp-ducklake-s3-writer`.
+   After the cluster is gone, read the sensitive outputs `ducklake_writer_access_key_id` and `ducklake_writer_secret_access_key`.
+   Never print the key.
+2. Clear `finalizers.fluxcd.io` on the Flux `HelmChart` and `HelmRepository` objects that `padc-down` leaves behind.
+   Without this step, the uninstall of flux2 in the destroy times out.
+   The Helm destroys need the cluster API, so use the break-glass CIDR or the mesh.
+3. Run `just _padc-tofu <env> APPLY plan -destroy -out=<file>`.
+4. Check that the plan holds no delete of `ovh_okms_secret`.
+   Run `just _padc-tofu <env> APPLY show -json <file> | jq -r '.resource_changes[] | select(.change.actions | index("delete")) | .address' | grep -c ovh_okms_secret`.
+   The command must print `0`.
+5. For a new environment root, check that the Postgres has `deletion_protection = false`.
+   Dev, stage and prod set it already.
+6. Apply the plan with `just _padc-tofu <env> APPLY apply <file>`.
+7. Delete `<file>` at once.
+
+If the destroy stops halfway, the cluster can be gone while the state still lists it.
+Then every plan fails on `data.kubernetes_nodes.all`.
+Finish the destroy with `-target=module.network`.
+
+The apply account has no delete action on Secret Manager.
+For that reason each path stays in place after the destroy, and the destroy does not remove any value.
+Run `just padc-secret-paths <env>` to list each known path with its current version, without data.
+Run it before and after the destroy and compare the versions.
 
 ## Pad D: integration cluster per environment
 

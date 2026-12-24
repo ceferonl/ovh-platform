@@ -13,6 +13,7 @@ from email.message import Message
 from pathlib import Path
 
 import pytest
+from tests.setup.conftest import ENDPOINT, OKMS_ID, TOKEN, FakeUrlopen, client, secret_url
 
 from srdp.setup import okms_secrets
 from srdp.setup.local_secrets import load_secrets
@@ -24,7 +25,6 @@ from srdp.setup.okms_secrets import (
     SKIPPED_KEYS,
     SKIPPED_SECRETS,
     TOKEN_URL,
-    OkmsClient,
     fetch_token,
     platform_secrets,
     put_data,
@@ -35,9 +35,6 @@ from srdp.setup.okms_secrets import (
     sync_platform_secrets,
 )
 
-ENDPOINT = "https://eu-west-par.okms.example"
-OKMS_ID = "okms-test-id"
-TOKEN = "test-token"  # noqa: S105
 SKIPPED_PATHS = {f"srdp/{secret}" for secret in SKIPPED_SECRETS}
 DNS_KEY = {"client-id": "dns-id-x", "client-secret": "dns-secret-x"}
 ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-demo-user": "hr-demo@tenant.test"}
@@ -81,40 +78,6 @@ class FakeStore:
     def writes(self) -> list[tuple[str, str, Mapping[str, object] | None]]:
         """Return the create and update calls."""
         return [call for call in self.calls if call[0] in WRITES]
-
-
-class FakeResponse(io.BytesIO):
-    """A response body that works as a context manager, as urlopen returns it."""
-
-
-@dataclass
-class FakeUrlopen:
-    """Record each request and answer with the status and body set for its URL."""
-
-    routes: dict[str, tuple[int, bytes]]
-    requests: list[urllib.request.Request] = field(default_factory=list)
-
-    def __call__(self, request: urllib.request.Request, **_: object) -> FakeResponse:
-        """Answer a request from the routes."""
-        self.requests.append(request)
-        status, body = self.routes[request.full_url]
-        if status >= 400:
-            raise urllib.error.HTTPError(request.full_url, status, "error", Message(), io.BytesIO(body))
-        return FakeResponse(body)
-
-
-@pytest.fixture
-def fake_urlopen() -> FakeUrlopen:
-    """An urlopen without network and without routes. A call to an unset route raises KeyError."""
-    return FakeUrlopen({})
-
-
-def secret_url(path: str, suffix: str = "") -> str:
-    return f"{ENDPOINT}/api/{OKMS_ID}/v2/secret/{path.replace('/', '%2F')}{suffix}"
-
-
-def client(urlopen: FakeUrlopen) -> OkmsClient:
-    return OkmsClient(ENDPOINT, OKMS_ID, TOKEN, urlopen)
 
 
 def test_skips_tofu_garage_and_oidc() -> None:
