@@ -648,6 +648,64 @@ spike-polaris-down:
 	{{_spike_cube_docker}}; f={{quote(spike_polaris_secrets)}}; if [ -f "$f" ]; then cd spikes/polaris && docker compose --env-file "$f" --profile local --profile bootstrap --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_polaris_secrets)}}
 
+# ─── Spike data catalog: OpenMetadata and DataHub (#168, separate Compose project) ─
+
+# Secret file of the spike: each user on the line before its password.
+spike_catalog_secrets := home_directory() / ".config" / "srdp-hhs" / "catalog-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-catalog-secret:
+	f={{quote(spike_catalog_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CATALOG_SPIKE_PG_PASSWORD=%s\nCATALOG_SPIKE_ZITADEL_MASTERKEY=%s\nCATALOG_SPIKE_ZITADEL_ADMIN_PASSWORD=Aa1!%s\nCATALOG_SPIKE_STEWARD_USER=steward\nCATALOG_SPIKE_STEWARD_PASSWORD=Aa1!%s\nCATALOG_SPIKE_READER_USER=reader\nCATALOG_SPIKE_READER_PASSWORD=Aa1!%s\nCATALOG_SPIKE_ADMIN_USER=catalog-admin\nCATALOG_SPIKE_ADMIN_PASSWORD=Aa1!%s\nCATALOG_SPIKE_OM_FERNET_KEY=%s\nCATALOG_SPIKE_DATAHUB_ROOT_USER=datahub\nCATALOG_SPIKE_DATAHUB_ROOT_PASSWORD=%s\nCATALOG_SPIKE_DATAHUB_SECRET=%s\nCATALOG_SPIKE_DATAHUB_SYSTEM_SECRET=%s\nCATALOG_SPIKE_DATAHUB_TOKEN_SALT=%s\nCATALOG_SPIKE_DATAHUB_SIGNING_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" "$(openssl rand -base64 32 | tr '+/' '-_')" "$(openssl rand -hex 16)" "$(openssl rand -hex 32)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the catalog spike on one catalog (openmetadata or datahub) from empty volumes. Logs a RESULT line per outcome and the memory of the containers.
+spike-catalog-run catalog: _spike-catalog-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	case "{{catalog}}" in
+	  openmetadata|datahub) ;;
+	  *) echo "catalog must be openmetadata or datahub" >&2; exit 2 ;;
+	esac
+	cd spikes/datacatalogus
+	f={{quote(spike_catalog_secrets)}}
+	set -a; . "$f"; set +a
+	compose=(docker compose --env-file "$f")
+	runner=("${compose[@]}" --profile run run --rm -T runner)
+	# Start from a fresh install: remove the containers and volumes of an earlier run first.
+	"${compose[@]}" --profile openmetadata --profile datahub --profile run down -v --remove-orphans
+	rm -rf ../../.data/catalog-spike/run
+	mkdir -p ../../.data/catalog-spike/run ../../.data/catalog-spike/out
+	export CATALOG_SPIKE_CATALOG={{catalog}}
+	# DataHub reads its root login from user.props, which only the owner may read.
+	(umask 077 && printf '%s:%s\n' "$CATALOG_SPIKE_DATAHUB_ROOT_USER" "$CATALOG_SPIKE_DATAHUB_ROOT_PASSWORD" > ../../.data/catalog-spike/run/user.props)
+	"${compose[@]}" up -d --wait spike-db zitadel
+	# The OIDC client id and secret go to the containers through the environment, never to a file or the log.
+	read -r CATALOG_SPIKE_OIDC_CLIENT_ID CATALOG_SPIKE_OIDC_CLIENT_SECRET < <("${runner[@]}" zitadel {{catalog}} | tail -n 1)
+	export CATALOG_SPIKE_OIDC_CLIENT_ID CATALOG_SPIKE_OIDC_CLIENT_SECRET
+	"${compose[@]}" --profile {{catalog}} up -d --wait
+	token=$("${runner[@]}" bootstrap {{catalog}} | tail -n 1)
+	case "{{catalog}}" in
+	  openmetadata) export CATALOG_SPIKE_OM_BOT_TOKEN="$token" ;;
+	  datahub) export CATALOG_SPIKE_DATAHUB_TOKEN="$token" ;;
+	esac
+	"${compose[@]}" run --rm dagster -m seed init </dev/null
+	"${compose[@]}" up -d --wait dagster
+	"${runner[@]}" run {{catalog}} chain
+	if [ "{{catalog}}" = openmetadata ]; then "${compose[@]}" run --rm dagster -m om_ingest </dev/null; fi
+	"${runner[@]}" run {{catalog}} edit
+	# A new FTE value in the source, then the chain runs again and the catalog ingests the change.
+	"${compose[@]}" run --rm dagster -m seed mutate-fte </dev/null
+	"${runner[@]}" run {{catalog}} chain
+	if [ "{{catalog}}" = openmetadata ]; then "${compose[@]}" run --rm dagster -m om_ingest </dev/null; fi
+	"${runner[@]}" run {{catalog}} compare
+	docker stats --no-stream $("${compose[@]}" --profile {{catalog}} ps -a -q)
+
+# Stop the catalog spike stack, then remove its volumes, its runtime files and its secret file. The logs and exports in .data/catalog-spike/out stay.
+spike-catalog-down:
+	{{_spike_cube_docker}}; f={{quote(spike_catalog_secrets)}}; if [ -f "$f" ]; then cd spikes/datacatalogus && docker compose --env-file "$f" --profile openmetadata --profile datahub --profile run down -v --remove-orphans; fi
+	rm -rf .data/catalog-spike/run
+	rm -f {{quote(spike_catalog_secrets)}}
+
 # ─── Spike Apache Flink to Iceberg (#247, separate Compose project) ──────────
 
 # Secret file of the spike, for the containers of the spike only.
