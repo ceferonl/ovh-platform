@@ -13,7 +13,6 @@ from etl.gold import GOLD_ASSET_KEYS, make_gold_assets
 from etl.gold_ods import make_gold_ods_asset
 from etl.ingest import make_hr_assets
 from etl.location import EVENT_SOURCE
-from etl.openmetadata import OpenMetadataSettings, make_openmetadata_sensor
 from etl.platinum import PLATINUM_ASSETS
 from etl.quarantine import make_quarantine_assets, rejected_table
 from etl.silver import SILVER_ASSETS
@@ -30,6 +29,8 @@ from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog, lineage_na
 from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
 from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
 from srdp.ods.tables import OdsSettings
+from srdp.openmetadata.client import OpenMetadataSettings
+from srdp.openmetadata.sensor import make_openmetadata_sensor
 from srdp.orchestration.chain import (
     hr_run_failure_sensor,
     hr_run_success_sensor,

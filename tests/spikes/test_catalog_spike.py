@@ -200,7 +200,7 @@ class RecordingClient:
 def test_om_ingest_marks_each_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Two om_ingest runs with the same tables give two different run ids in sourceHash and in om-ingest.json."""
     monkeypatch.syspath_prepend(str(SPIKE))
-    setup = importlib.import_module("etl.openmetadata_setup")
+    setup = importlib.import_module("srdp.openmetadata.setup")
     om_ingest = load("om_ingest")
     column = setup.SourceColumn
     ducklake = [
@@ -222,7 +222,7 @@ def test_om_ingest_marks_each_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 def test_om_ingest_sends_a_description(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each table PUT carries a description with the run id, so a second run competes with a steward edit."""
     monkeypatch.syspath_prepend(str(SPIKE))
-    setup = importlib.import_module("etl.openmetadata_setup")
+    setup = importlib.import_module("srdp.openmetadata.setup")
     om_ingest = load("om_ingest")
     column = setup.SourceColumn
     ducklake = [

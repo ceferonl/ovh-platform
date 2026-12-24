@@ -17,8 +17,9 @@ import psycopg2
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.openmetadata import OpenMetadataClient, OpenMetadataError
-from etl.openmetadata_setup import (
+from srdp.io.lake import lineage_namespace
+from srdp.openmetadata.client import OpenMetadataClient, OpenMetadataError
+from srdp.openmetadata.setup import (
     DUCKLAKE_DATABASE,
     DUCKLAKE_SERVICE,
     SOURCE_DATABASE,
@@ -34,7 +35,6 @@ from etl.openmetadata_setup import (
     source_edges,
     table_requests,
 )
-from srdp.io.lake import lineage_namespace
 
 logger = logging.getLogger(__name__)
 

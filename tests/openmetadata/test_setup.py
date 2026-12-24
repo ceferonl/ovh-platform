@@ -4,9 +4,9 @@ from types import SimpleNamespace
 import duckdb
 import pytest
 
-from etl import openmetadata_setup
-from etl.openmetadata import OpenMetadataError
-from etl.openmetadata_setup import (
+from srdp.openmetadata import setup as openmetadata_setup
+from srdp.openmetadata.client import OpenMetadataError
+from srdp.openmetadata.setup import (
     SourceColumn,
     column_type,
     ensure_admin_password,

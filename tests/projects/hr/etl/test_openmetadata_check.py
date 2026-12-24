@@ -7,9 +7,11 @@ import dagster as dg
 import pytest
 from pydantic import JsonValue
 
-from etl import openmetadata_check
-from etl.openmetadata import OpenMetadataClient, OpenMetadataError
-from etl.openmetadata_check import (
+from srdp.io.lake import table_ref
+from srdp.lineage.check import ods_asset_keys
+from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
+from srdp.openmetadata import check as openmetadata_check
+from srdp.openmetadata.check import (
     PLATINUM_FQN,
     CatalogState,
     expected_tables,
@@ -18,10 +20,8 @@ from etl.openmetadata_check import (
     missing_lines,
     split_absent,
 )
-from etl.openmetadata_setup import SourceColumn
-from srdp.io.lake import table_ref
-from srdp.lineage.check import ods_asset_keys
-from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
+from srdp.openmetadata.client import OpenMetadataClient, OpenMetadataError
+from srdp.openmetadata.setup import SourceColumn
 
 SOURCE_TABLES = {
     "hr_source.hr.public.organisation_unit",

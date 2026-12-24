@@ -15,7 +15,10 @@ import dagster as dg
 from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNode
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from etl.openmetadata import (
+from seed.source import TABLES
+from srdp.io.lake import table_ref
+from srdp.lineage.check import ods_asset_keys
+from srdp.openmetadata.client import (
     ADMIN_EMAIL,
     OpenMetadataClient,
     OpenMetadataError,
@@ -23,7 +26,7 @@ from etl.openmetadata import (
     credentials,
     login,
 )
-from etl.openmetadata_setup import (
+from srdp.openmetadata.setup import (
     DUCKLAKE_DATABASE,
     DUCKLAKE_SERVICE,
     SOURCE_DATABASE,
@@ -32,9 +35,6 @@ from etl.openmetadata_setup import (
     ducklake_columns,
     table_requests,
 )
-from seed.source import TABLES
-from srdp.io.lake import table_ref
-from srdp.lineage.check import ods_asset_keys
 
 logger = logging.getLogger(__name__)
 

@@ -12,7 +12,10 @@ from collections.abc import Iterable, Sequence
 import psycopg2
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from etl.openmetadata import (
+from seed.settings import SourceSettings
+from seed.source import TABLES
+from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog, lineage_namespace
+from srdp.openmetadata.client import (
     ADMIN_EMAIL,
     OpenMetadataClient,
     OpenMetadataError,
@@ -21,9 +24,6 @@ from etl.openmetadata import (
     credentials,
     login,
 )
-from seed.settings import SourceSettings
-from seed.source import TABLES
-from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog, lineage_namespace
 
 logger = logging.getLogger(__name__)
 
