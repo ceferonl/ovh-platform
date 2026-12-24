@@ -451,8 +451,8 @@ Elke sessie mag dat altijd doen.
 De recepten `platform-up` en `platform-down` weigeren zolang de map van de eigenaar bestaat.
 Gebruik op de Beelink altijd de `beelink-*`-recepten.
 
-Een maintainer kan een vastgelopen lease wissen.
-Controleer eerst dat de houder niet meer draait.
+Een maintainer of een agent kan een vastgelopen lease wissen.
+Controleer eerst dat de sessie van de houder niet meer draait.
 Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
 
 ### Het demoscript

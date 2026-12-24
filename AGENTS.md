@@ -17,6 +17,7 @@ The demo runs on Docker Compose with synthetic data only.
 - Do not run `docker compose up`, `docker restart` or the `docker-*` recipes on the Beelink stack.
 - When a `beelink-*` recipe exits with 75, finish other work first.
 - Then retry with `just beelink-up 9`.
+- Clear a stuck Beelink lease yourself, when the session of its holder no longer runs. Follow `docs/demo/beelink-runbook.md`.
 
 ## Test runs on a cloud
 

@@ -50,7 +50,7 @@ variable "github_apps" {
 variable "atlantis_command_users" {
   description = "GitHub user names that may give Atlantis commands."
   type        = list(string)
-  default     = ["srdp-hhs-agent[bot]", "CorneeldH"]
+  default     = ["platform-deploy-agent[bot]", "CorneeldH"]
 
   validation {
     condition     = alltrue([for u in var.atlantis_command_users : can(regex("^[A-Za-z0-9-]+(\\[bot\\])?$", u))])
@@ -97,7 +97,7 @@ locals {
     prod    = { envs = ["prod"], command = "atlantis-prod", zone_env = "prod" }
   }
   atlantis_app_key_files = {
-    for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-atlantis-${k}.pem")
+    for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/github-app-platform-atlantis-${k}.pem")
   }
   atlantis_mesh_key_files = {
     for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/ovhcloud-padc-atlantis-${k}.key")
