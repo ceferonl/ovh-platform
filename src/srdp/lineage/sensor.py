@@ -8,7 +8,6 @@ The sensor ``hr_openlineage_sensor`` (see ``make_lineage_sensor``) sends each su
 import dagster as dg
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.io.lake import LakeSettings, lineage_namespace
 from srdp.lineage.openlineage_bridge import emit_openlineage_events
 
 LINEAGE_SENSOR_NAME = "hr_openlineage_sensor"
@@ -22,11 +21,12 @@ class LineageSettings(BaseSettings):
     url: str
 
 
-def make_lineage_sensor(settings: LineageSettings) -> dg.SensorDefinition:
+def make_lineage_sensor(settings: LineageSettings, namespace: str) -> dg.SensorDefinition:
     """Build the sensor that emits OpenLineage events for every successful run.
 
     Args:
         settings: The Marquez settings.
+        namespace: The lineage namespace of the lake tables.
 
     Returns:
         A run-status sensor on SUCCESS that is running by default.
@@ -44,7 +44,7 @@ def make_lineage_sensor(settings: LineageSettings) -> dg.SensorDefinition:
             # The daemon always sets repository_def. It is None only in a context that a test builds.
             repository_def=context.repository_def,  # ty: ignore[invalid-argument-type]
             marquez_url=settings.url,
-            namespace=lineage_namespace(LakeSettings().format),
+            namespace=namespace,
         )
 
     return hr_openlineage_sensor

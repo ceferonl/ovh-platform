@@ -32,7 +32,7 @@ from etl.uc3_lineage_sensor import make_uc3_lineage_sensor
 from seed.settings import SourceSettings
 from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.io_manager import lake_io_manager
-from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog
+from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog, lineage_namespace
 from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
 
 
@@ -58,7 +58,8 @@ def _pad_d_assets(cdc: CdcSettings, catalog: LakeCatalog) -> list[dg.AssetsDefin
 
 def _build_definitions() -> dg.Definitions:
     """Make the settings once and build the definitions of pad A or pad D from them."""
-    catalog = get_lake_catalog(LakeSettings())
+    lake = LakeSettings()
+    catalog = get_lake_catalog(lake)
     lineage = LineageSettings()
     openmetadata = OpenMetadataSettings()
     gold_events = GoldEventSettings() if os.environ.get("GOLD_EVENTS_BOOTSTRAP_SERVERS") else None
@@ -86,7 +87,7 @@ def _build_definitions() -> dg.Definitions:
             hr_run_success_sensor,
             hr_run_failure_sensor,
             hr_freshness_sensor,
-            make_lineage_sensor(lineage),
+            make_lineage_sensor(lineage, lineage_namespace(lake.format)),
             *([make_gold_event_sensor(gold_events)] if gold_events is not None else []),
             *uc3_sensors,
             *([make_openmetadata_sensor(openmetadata)] if openmetadata.enabled else []),

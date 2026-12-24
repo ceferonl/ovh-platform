@@ -8,6 +8,7 @@ import pytest
 from srdp.lineage.sensor import LINEAGE_SENSOR_NAME, LineageSettings, make_lineage_sensor
 
 URL = "http://marquez.invalid:5000"
+NAMESPACE = "edu-lake"
 
 
 @dataclass
@@ -38,15 +39,15 @@ def success_context() -> Iterator[SuccessContext]:
         yield SuccessContext(result.run_id, context)
 
 
-def test_sensor_emits_to_marquez_url(monkeypatch, success_context):
-    """On a successful run the sensor passes the run and MARQUEZ_URL to the bridge."""
+def test_sensor_emits_url_and_namespace(monkeypatch, success_context):
+    """On a successful run the sensor passes the run, MARQUEZ_URL and its namespace to the bridge."""
     calls = []
     monkeypatch.setattr(
         "srdp.lineage.sensor.emit_openlineage_events",
-        lambda **kwargs: calls.append((kwargs["dagster_run"].run_id, kwargs["marquez_url"])),
+        lambda **kwargs: calls.append((kwargs["dagster_run"].run_id, kwargs["marquez_url"], kwargs["namespace"])),
     )
-    make_lineage_sensor(LineageSettings(url=URL))(success_context.context)
-    assert calls == [(success_context.run_id, URL)]
+    make_lineage_sensor(LineageSettings(url=URL), NAMESPACE)(success_context.context)
+    assert calls == [(success_context.run_id, URL, NAMESPACE)]
 
 
 def test_bridge_error_fails_the_tick(monkeypatch, success_context):
@@ -58,4 +59,4 @@ def test_bridge_error_fails_the_tick(monkeypatch, success_context):
 
     monkeypatch.setattr("srdp.lineage.sensor.emit_openlineage_events", fail)
     with pytest.raises(ConnectionError, match="marquez down"):
-        make_lineage_sensor(LineageSettings(url=URL))(success_context.context)
+        make_lineage_sensor(LineageSettings(url=URL), NAMESPACE)(success_context.context)
