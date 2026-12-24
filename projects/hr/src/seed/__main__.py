@@ -27,6 +27,7 @@ COMMANDS = (
     "cdc-update",
     "cdc-delete",
     "cdc-reset",
+    "cdc-publication",
 )
 
 
@@ -62,24 +63,22 @@ def main(argv: list[str] | None = None) -> int:
 def _run(command: str, conn: connection) -> None:
     """Run the source part of ``command`` on ``conn``."""
     match command:
-        case "reset":
-            source.drop_tables(conn)
         case "init":
             source.load(conn, generate())
         case "init-if-empty":
             source.load_if_empty(conn, generate())
-        case "mutate-fte":
-            source.mutate_fte(conn)
-        case "inject-bad":
-            source.inject_bad(conn)
-        case "fix-bad":
-            source.fix_bad(conn)
-        case "cdc-demo":
-            source.cdc_demo(conn)
-        case "cdc-update":
-            source.cdc_update(conn)
-        case "cdc-delete":
-            source.cdc_delete(conn)
+        case _:
+            actions = {
+                "reset": source.drop_tables,
+                "mutate-fte": source.mutate_fte,
+                "inject-bad": source.inject_bad,
+                "fix-bad": source.fix_bad,
+                "cdc-demo": source.cdc_demo,
+                "cdc-update": source.cdc_update,
+                "cdc-delete": source.cdc_delete,
+                "cdc-publication": source.ensure_cdc_publication,
+            }
+            actions[command](conn)
 
 
 if __name__ == "__main__":

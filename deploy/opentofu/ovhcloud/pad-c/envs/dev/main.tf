@@ -105,6 +105,14 @@ module "postgres" {
   deletion_protection = false
 }
 
+# Debezium of the integration cluster reads the HR source with this role (#105).
+resource "ovh_cloud_project_database_postgresql_user" "hr_cdc" {
+  service_name = var.service_name
+  cluster_id   = module.postgres.cluster_id
+  name         = "hr_cdc"
+  roles        = ["replication"]
+}
+
 removed {
   from = module.secrets.ovh_okms_secret.this
 

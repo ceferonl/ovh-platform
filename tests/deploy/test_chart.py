@@ -1668,6 +1668,26 @@ def test_seed_job_reads_dsn_from_secret() -> None:
     assert job["spec"]["activeDeadlineSeconds"] == setup["spec"]["activeDeadlineSeconds"]
 
 
+def test_seed_job_adds_publication_when_enabled() -> None:
+    """hrSource.cdcPublication=true gives init-if-empty as init container and cdc-publication as container."""
+    manifests = render(*PLATFORM, set_values=("hrSource.cdcPublication=true",))
+    spec = find(manifests, "Job", "hr-source-seed")["spec"]["template"]["spec"]
+    (init,) = spec["initContainers"]
+    (main,) = spec["containers"]
+    assert init["command"] == ["python", "-m", "seed", "init-if-empty"]
+    assert main["command"] == ["python", "-m", "seed", "cdc-publication"]
+    assert init["name"] != main["name"]
+    shared = ("image", "env", "volumeMounts", "securityContext")
+    assert {key: init[key] for key in shared} == {key: main[key] for key in shared}
+
+
+def test_seed_job_default_is_unchanged() -> None:
+    """Without the value the seed Job runs only init-if-empty."""
+    spec = find(render(*PLATFORM), "Job", "hr-source-seed")["spec"]["template"]["spec"]
+    assert "initContainers" not in spec
+    assert [c["command"] for c in spec["containers"]] == [["python", "-m", "seed", "init-if-empty"]]
+
+
 def test_hr_source_needs_setup_job() -> None:
     """hrSource.enabled with setup.enabled=false fails, because nothing creates the hr database."""
     error = render_error(*PLATFORM, set_values=("setup.enabled=false",))

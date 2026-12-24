@@ -759,6 +759,8 @@ hrSource:
     repository: hr
     project: true
     pullPolicy: IfNotPresent
+  # Publishes the source tables for CDC. The role hr_cdc must exist in Postgres.
+  cdcPublication: false
 
 # SRDP API (core routes + cbs-example's income-ingest router)
 api:
