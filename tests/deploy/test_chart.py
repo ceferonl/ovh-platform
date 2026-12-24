@@ -1238,7 +1238,9 @@ def test_every_dockerfile_base_is_pinned_by_digest() -> None:
 PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring"}
 # Compose images that the chart does not run. Host metrics in Kubernetes are the
 # operator's, and Postgres metrics come from the Bitnami subchart (zitadel-db.metrics).
-COMPOSE_ONLY_IMAGES = {"dhi.io/node-exporter", "dhi.io/postgres-exporter"}
+# In Kubernetes, Alloy reads the logs with loki.source.kubernetes, without a socket,
+# so the chart needs no HAProxy as socket proxy.
+COMPOSE_ONLY_IMAGES = {"dhi.io/haproxy", "dhi.io/node-exporter", "dhi.io/postgres-exporter"}
 
 
 @pytest.mark.parametrize("case", ["local", "local-s3", "local-monitoring", "prod"])
