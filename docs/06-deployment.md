@@ -734,8 +734,27 @@ Write them with `just _padc-tofu dev APPLY apply -refresh-only -input=false -aut
 Then run `just padc-secrets dev`, which writes `mesh/routes`.
 Then run `just padc-hub-plan` and `just padc-hub-apply`.
 Apply the hub plan only when it changes `terraform_data.headscale_files` and nothing else.
-In dev the hub step has no result yet, because the live hub differed from the hub code on 2026-12-24 (#393).
+The hub plan can also show no change of `terraform_data.headscale_files`.
+In the region `eu-west-rbx` the API of each Managed Kubernetes cluster resolves to one shared address.
+The route of the integration cluster is then the same /32 as the route of the pad C cluster.
+`local.all_routes` in `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf` removes the duplicate, so the ACL does not change.
+Run `headscale nodes list-routes` on the hub to check that the router serves the route.
+
+In dev the hub step is applied, and the route works through the mesh (tested on 2026-12-24, #393).
 `just padc-mesh-probe dev` stops at step 0 while the break-glass of dev is open.
+Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the mesh page](11-operator-mesh.md#use-a-separate-tailscaled) describes.
+
+1. Add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+   Without an operator, the ACL lets no client reach the route.
+2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+   The plan replaces only `terraform_data.headscale_files`.
+3. Run `just padc-hub-apply`.
+4. Join the mesh as `probe@` with a separate `tailscaled` and `--accept-routes`.
+5. Run `curl -sk --socks5-hostname localhost:<port> https://<integration-api-host>/version`.
+   It must answer HTTP 200.
+6. Delete the node and the Headscale user `probe`.
+7. Remove `probe` from `TF_VAR_operators`.
+8. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, check the plan, and run `just padc-hub-apply`.
 
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
