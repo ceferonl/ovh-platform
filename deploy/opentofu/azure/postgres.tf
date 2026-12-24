@@ -1,5 +1,5 @@
 resource "azurerm_private_dns_zone" "postgres" {
-  name                = "srdp-hhs.private.postgres.database.azure.com"
+  name                = "platform.private.postgres.database.azure.com"
   resource_group_name = data.azurerm_resource_group.test.name
 
   depends_on = [azurerm_consumption_budget_resource_group.test]
@@ -25,7 +25,7 @@ resource "azurerm_postgresql_flexible_server" "main" {
   version                       = "18"
   sku_name                      = "B_Standard_B2s"
   storage_mb                    = 32768
-  administrator_login           = "srdpadmin"
+  administrator_login           = "platformadmin"
   administrator_password        = random_password.postgres_admin.result
   public_network_access_enabled = false
   delegated_subnet_id           = azurerm_subnet.postgres.id

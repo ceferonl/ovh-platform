@@ -94,6 +94,23 @@ def test_azurerm_stays_inside_resource_group() -> None:
     assert "purge_soft_delete_on_destroy = false" in versions
 
 
+def test_cloud_names_are_generic() -> None:
+    """No Azure resource name holds srdp or hhs. Vault secrets keep the names of their cluster Secrets."""
+    blocks = [
+        block
+        for path in sorted(AZURE_DIR.glob("*.tf"))
+        for block in re.findall(r'^resource "(\w+)" "\w+" \{(.*?)^\}', path.read_text(), re.DOTALL | re.MULTILINE)
+    ]
+    names = [
+        name
+        for kind, body in blocks
+        if kind != "azurerm_key_vault_secret"
+        for name in re.findall(r'^  (?:name|administrator_login)\s+= "(.*)"$', body, re.MULTILINE)
+    ]
+    assert names
+    assert [name for name in names if re.search("srdp|hhs", name)] == []
+
+
 def test_keyvault_secrets_match_secrets_toml() -> None:
     """Every Secret and key in keyvault-secrets.json is in deploy/secrets.toml with the same format."""
     declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
