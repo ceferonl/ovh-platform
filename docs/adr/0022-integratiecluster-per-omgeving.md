@@ -104,19 +104,24 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
 
 - Offline tests in `tests/deploy/test_pad_d.py` and `tests/deploy/test_gitops.py` check the roots, the Kustomization order, the allowlist and the token boundary.
 - `tests/setup/test_okms_integration.py` and `tests/setup/test_padd_netcheck.py` check the copy of the secrets and the netcheck.
-- No live apply has run yet.
-  The live check in dev (#246) and in stage and prod (#134) is still open.
+- The live check in dev (#246) ran on 2026-12-24: a fresh install on Kubernetes 1.35.11 in region RBX-A, with one node.
+  The Kustomizations `infra`, `config`, `network` and `apps` were Ready, and `padd-netcheck` exited with 0.
+  The NodePort check was skipped (#132).
+  The live check in stage and prod (#134) is still open.
 
 The [subnet trial](../research/2026-12-23-subnetproef.md) (#274) shows that OVHcloud allows a second subnet with its own gateway on the same VLAN, from a second project in the vRack.
 A VM in that subnet did not reach the Traefik of dev, also not with an extra gateway port in the subnet of dev.
 The trial did not test the path to the Postgres, because the live Postgres did not allow the second subnet.
 
-The following points from the spec stay open until the live check.
+The live check in dev (#246) answered two points from the spec.
+
+- Cilium in MKS enforces a plain NetworkPolicy. A pod in `default` reached the kubelet port 10250, and the same pod in `integration` did not.
+- Flux `postBuild.substituteFrom` reads a Secret that External Secrets made in an earlier Kustomization. The Kustomization `network` was Ready.
+
+The following points from the spec stay open.
 
 - Whether two gateways in the same private network also work inside one project, and which route connects their subnets. The trial used two projects.
-- Whether Cilium in MKS enforces a plain NetworkPolicy.
-- Whether Flux `postBuild.substituteFrom` reads a Secret that External Secrets made in an earlier Kustomization.
-- Whether a pod behind the gateway NAT reaches the public load balancer of the same project.
+- Whether a pod behind the gateway NAT reaches the public load balancer of the same project. The run did not measure this.
 
 ## More Information
 

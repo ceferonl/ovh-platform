@@ -503,9 +503,10 @@ The smaller pool of dev must be live before the cluster uses an address.
 Run `just padc-apply dev` before `just padd-apply dev`.
 A smaller pool does not move a dev port that already has an address in the top quarter.
 Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
-No environment has run these steps live yet.
-The live run in dev follows in issue #246.
-The results below are the expected results.
+Issue #246 ran these steps live on 2026-12-24.
+The target was the dev integration cluster in the project `srdp-hhs-demo`.
+The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
+The results of the Kustomizations, the NetworkPolicy and the netcheck below are measured results.
 
 Pad D uses the secrets file of pad C, `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
 Run `just padc-access <env>` first.
@@ -523,7 +524,7 @@ Run the recipes in this order.
 2. Run `just padc-apply <env>`.
 3. Run `just padd-apply <env>`.
 4. Set `okmsid` in `deploy/gitops/clusters/ovhcloud/integration-<env>/config/clustersecretstore.yaml` to `INTEGRATION_OKMS_ID`.
-5. Merge that change to `main`, because Flux reads `main`.
+5. Merge that change to `main`, because Flux reads `main`. Then run `just padd-apply <env>` again.
 6. Run `just padd-use-kubeconfig <env>`.
 7. Run `just padc-secrets <env>`.
 8. Wait until `srdp-setup` has created the roles.
@@ -532,6 +533,44 @@ Run the recipes in this order.
 11. Run `just padd-netcheck <env>`.
 
 Use `just padd-plan <env>` before step 3 to see the plan.
+
+The tested order for a first run puts `okmsid` on a branch.
+Flux reads the branch until the merge.
+
+1. Run `just padc-access <env>` and `just padc-apply <env>`.
+2. Commit `okmsid` on a branch and push it.
+3. Run `TF_VAR_git_branch=<branch> just padd-plan <env>` and `TF_VAR_git_branch=<branch> just padd-apply <env>`.
+4. Merge the branch to `main`.
+5. Run `just padd-apply <env>` again without `TF_VAR_git_branch`. The default is `main`.
+6. Delete the branch only after step 5, because Flux reads it until then.
+
+In dev, the four Kustomizations `infra`, `config`, `network` and `apps` were Ready.
+This shows that `postBuild.substituteFrom` reads the Secret that External Secrets made.
+
+#### Repair a tainted OKMS domain
+
+`just padc-access <env>` can end with the error 403 on `account:apiovh:me/order/details/extension/get`.
+The order of the OKMS domain needs this action in the temporary admin policy.
+Without it, the provider fails after the order.
+The state then has a tainted domain.
+Provider `ovh/ovh` 2.27.0 can set the display name `<name>-integration` on the existing domain of the environment.
+Do not identify the new domain by its display name.
+Identify it by its ID. It is the domain that is not in the state as `ovh_okms.this`.
+
+1. Run `just _padc-tofu <env> APPLY state rm 'ovh_okms.integration'`.
+2. Run `just _padc-tofu <env> APPLY import 'ovh_okms.integration' '<new-domain-id>'`.
+3. Run `just padc-access <env>` again. It sets both display names back.
+4. Run the plan. It must show `No changes.`
+
+#### Repair a nodepool that is not in the state
+
+`padd-apply` can stop while it creates the nodepool.
+The nodepool can then exist at OVHcloud without an entry in the state.
+Import it, and then plan again.
+
+```bash
+just _padd-tofu dev APPLY import 'module.cluster.ovh_cloud_project_kube_nodepool.this' '<project>/<kube-id>/<nodepool-id>'
+```
 The recipes `padd-plan` and `padd-apply` use the same keys as the recipes of pad C.
 Each stack sees only its own External Secrets token.
 
@@ -549,8 +588,13 @@ Run it after `just padc-secrets <env>` and after `srdp-setup` has created the ro
 The recipe writes `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` outside OpenTofu.
 
 The recipe `padd-netcheck` starts a pod in the namespace `integration` and prints the expected and the measured result for each destination.
-The expected result is that the pod reaches the OEAPI router, the database `ods` and the database `uc3`.
-It also expects that the pod cannot reach the database `ducklake`, the Dagster UI, a node of the data cluster or the API of the data cluster.
+The pod must reach the OEAPI router, the database `ods` and the database `uc3`.
+It must not reach the database `ducklake`, the Dagster UI, a node of the data cluster or the API of the data cluster.
+In dev, all measured results matched the expected results and the recipe exited with 0.
+The NodePort check was skipped, because the ops load balancer had no private Traefik Service (#132).
+Cilium in MKS enforces the Kubernetes NetworkPolicy, so no `CiliumNetworkPolicy` is needed.
+A comparison pod in the namespace `default` reached the kubelet port 10250 of the node.
+The same pod in the namespace `integration` did not reach it.
 The recipe exits with a non-zero code on any difference.
 It needs the kubeconfig of both clusters, so run `just padc-use-kubeconfig <env>` first.
 The pod uses a community image, which the ADR records as an exception.
@@ -561,6 +605,15 @@ After pad D wrote `integration/api-address`, give the address to the mesh.
 2. Run `just padc-apply <env>`.
 3. If the mesh router is on, apply the hub again, because it reads `mesh/routes`.
 
+In dev, `just padc-apply dev` replaced the router VM and ended with the known `auto_assign_public_ip` error.
+Untaint the router as [the mesh page](11-operator-mesh.md) describes.
+Because the apply ends in an error, OpenTofu does not write new outputs such as `mesh_router_private_ip`.
+Write them with `just _padc-tofu dev APPLY apply -refresh-only -input=false -auto-approve`.
+Then run `just padc-secrets dev`, which writes `mesh/routes`.
+The hub step is the next step and it has no result yet.
+Run `just padc-hub-plan` and `just padc-hub-apply`.
+`just padc-mesh-probe dev` stops at step 0 while the break-glass of dev is open.
+
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
 The recipe `padd-down` leaves `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` in the integration domain, because `padd-secrets` writes them outside OpenTofu.
@@ -569,6 +622,14 @@ The recipe suspends the Flux Kustomizations and deletes the HelmReleases.
 It waits until no LoadBalancer Service is left, and then it runs `tofu destroy`.
 It skips these steps only when the state has no cluster.
 It stops without a destroy when a `kubectl` command fails.
+It also stops when the `flux` CLI is missing and the state has `module.cluster.*` resources.
+Then use `kubectl` with the kubeconfig of the integration cluster.
+
+1. Suspend the Kustomizations `infra`, `config`, `network` and `apps`. Use `kubectl patch kustomization <name> --type merge -p '{"spec":{"suspend":true}}'`.
+2. Delete each HelmRelease outside the namespaces `flux-system` and `external-secrets`.
+3. Wait until no Service of type LoadBalancer is left. Wait at most 600 s.
+4. Run `just _padd-tofu dev APPLY destroy -input=false -auto-approve`.
+
 After the destroy, `integration/api-address` is gone.
 Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
 The recipes read that file, so an inline variable does not override it.
