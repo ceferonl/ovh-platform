@@ -10,6 +10,8 @@ import yaml
 from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, DOCKER, MONITORING_TEST_ENV, render_project
 from tests.deploy.test_compose_hhs_login import DOMAIN, REPO_ROOT, routing
 
+from srdp.setup.local_secrets import TRAEFIK_ROUTES, compose_gated_hosts
+
 PROFILE = "monitoring"
 MONITORING_SERVICES = ("prometheus", "loki", "alloy", "grafana", "node-exporter", "postgres-exporter")
 BASE_FILES = (COMPOSE_FILE, DEV_OVERRIDE_FILE)
@@ -22,6 +24,8 @@ LOKI_DATASOURCE = CONFIG_DIR / "grafana" / "provisioning" / "datasources" / "lok
 TRAEFIK_STATIC = CONFIG_DIR / "traefik" / "traefik.yml"
 JUSTFILE = REPO_ROOT / "Justfile"
 ROUTING_FILE = "monitoring.yml"
+DASHBOARD_PROVIDER = CONFIG_DIR / "grafana" / "provisioning" / "dashboards" / "dashboards.yml"
+DASHBOARD_MOUNT = "../../config/grafana/dashboards:/var/lib/grafana/dashboards:ro"
 DIGEST = re.compile(r"^dhi\.io/[a-z0-9-]+:[0-9.]+@sha256:[0-9a-f]{64}$")
 SOCKET = "/var/run/docker.sock"
 MKCERT_CA = "/etc/certs/mkcert-root-ca.pem"
@@ -234,6 +238,29 @@ def test_grafana_skips_unused_features() -> None:
 def test_grafana_go_heap_below_limit() -> None:
     """The Go runtime of Grafana collects garbage before the memory limit."""
     assert base_services()["grafana"]["environment"]["GOMEMLIMIT"] == "300MiB"
+
+
+def test_grafana_host_has_oidc_callback() -> None:
+    """The host of the Grafana router is a host whose callback ensure_compose_oidc registers."""
+    assert DOMAIN in compose_gated_hosts(TRAEFIK_ROUTES.read_text(), DOMAIN)
+
+
+def test_grafana_provisions_the_dashboard() -> None:
+    """The provider reads the dashboard folder that the base Grafana mounts."""
+    provider = yaml.safe_load(DASHBOARD_PROVIDER.read_text())["providers"][0]
+    assert provider["options"]["path"] == "/var/lib/grafana/dashboards"
+    assert DASHBOARD_MOUNT in base_services()["grafana"]["volumes"]
+
+
+def test_monitoring_restarts_after_a_stop() -> None:
+    """Every monitoring service restarts unless an operator stops it."""
+    restarts = {name: base_services()[name].get("restart") for name in MONITORING_SERVICES}
+    assert restarts == dict.fromkeys(MONITORING_SERVICES, "unless-stopped")
+
+
+def test_prometheus_and_grafana_are_read_only() -> None:
+    """Base Prometheus and Grafana run with a read-only root."""
+    assert [base_services()[name].get("read_only") for name in ("prometheus", "grafana")] == [True, True]
 
 
 def test_traefik_mounts_monitoring_routing() -> None:

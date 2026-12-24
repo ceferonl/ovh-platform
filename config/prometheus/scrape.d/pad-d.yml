@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+# Scrape jobs of pad D, mounted by deploy/docker/docker-compose.pad-d.yml into
+# the Prometheus of the monitoring profile.
+scrape_configs:
+  - job_name: gravitee-gateway
+    metrics_path: /_node/metrics/prometheus
+    basic_auth:
+      username: admin
+      password_file: /etc/prometheus/gravitee-node-password
+    static_configs:
+      - targets: ["gravitee-gateway:18082"]
+  - job_name: uc3-camel
+    metrics_path: /observe/metrics
+    static_configs:
+      - targets: ["uc3-camel:9876"]
