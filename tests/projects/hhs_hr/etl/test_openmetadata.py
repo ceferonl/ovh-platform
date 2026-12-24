@@ -212,12 +212,12 @@ def test_openmetadata_drops_ods_dataset():
 
 
 @pytest.mark.filterwarnings("ignore:Parameter `repository_def`")
-def test_openmetadata_keeps_iceberg_datasets(monkeypatch, materialized_run):
+def test_openmetadata_keeps_iceberg_datasets(monkeypatch, materialized_chain_run):
     """With LAKE_FORMAT=iceberg the sensor pushes the inputs and outputs in namespace iceberg."""
     pushed: list[RunEvent] = []
     monkeypatch.setenv("LAKE_FORMAT", "iceberg")
     monkeypatch.setattr("etl.openmetadata.push_run_events", lambda _settings, events, _log: pushed.extend(events))
-    run, instance, repository_def = materialized_run
+    run, instance, repository_def = materialized_chain_run
     record = instance.get_records_for_run(run.run_id, of_type=dg.DagsterEventType.RUN_SUCCESS).records[0]
     context = dg.build_run_status_sensor_context(
         sensor_name=OPENMETADATA_SENSOR_NAME,
@@ -230,5 +230,6 @@ def test_openmetadata_keeps_iceberg_datasets(monkeypatch, materialized_run):
 
     make_openmetadata_sensor(settings)(context)
 
-    (event,) = pushed
-    assert [o.namespace for o in event.outputs or []] == ["iceberg"]
+    (event,) = [e for e in pushed if e.job.name == "child_asset"]
+    assert [(i.namespace, i.name) for i in event.inputs or []] == [("iceberg", "ducklake.main.parent_asset")]
+    assert [(o.namespace, o.name) for o in event.outputs or []] == [("iceberg", "ducklake.main.child_asset")]

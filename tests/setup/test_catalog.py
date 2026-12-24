@@ -1,7 +1,9 @@
 """Tests for the catalog step of setup: grants for the reader role and the first attach."""
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
+import duckdb
 import pytest
 from pydantic import SecretStr
 
@@ -114,6 +116,46 @@ def test_catalog_is_created_as_the_owner_role(monkeypatch: pytest.MonkeyPatch) -
     catalog.create_catalog(_settings(TARGET), TARGET)
 
     assert [(s.pg_user, s.pg_password, s.pg_db) for s in seen] == [("ducklake_writer", "writer-pw", "ducklake")]
+
+
+class _AttachConnection:
+    """Record the statements of the first attach."""
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    def execute(self, query: str) -> Self:
+        self.statements.append(query)
+        return self
+
+    def fetchall(self) -> list[tuple[bool]]:
+        return [(False,)]
+
+    def close(self) -> None:
+        pass
+
+
+def test_s3_catalog_needs_no_storage_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With S3 storage and no key variables, setup attaches the catalog on the bucket path."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DUCKLAKE_STORAGE_BACKEND", "s3")
+    for name, value in (
+        ("BUCKET", "lake"),
+        ("PREFIX", "dev"),
+        ("ENDPOINT", "s3.nl-ams.scw.cloud"),
+        ("URL_STYLE", "path"),
+        ("REGION", "nl-ams"),
+    ):
+        monkeypatch.setenv(f"DUCKLAKE_S3_{name}", value)
+    monkeypatch.delenv("DUCKLAKE_S3_KEY_ID", raising=False)
+    monkeypatch.delenv("DUCKLAKE_S3_SECRET", raising=False)
+    conn = _AttachConnection()
+    monkeypatch.setattr(duckdb, "connect", lambda: conn)
+
+    catalog.create_catalog(_settings(TARGET), TARGET)
+
+    (attach,) = [s for s in conn.statements if s.startswith("ATTACH")]
+    assert "DATA_PATH 's3://lake/dev/'" in attach
 
 
 def test_unmanaged_databases_only_get_the_catalog(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 from dagster import DagsterInstance, EventLogRecord
 from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetGraph, BaseAssetNode
-from openlineage.client.facet_v2 import output_statistics_output_dataset
+from openlineage.client.facet_v2 import column_lineage_dataset, output_statistics_output_dataset
 
 from srdp.lineage import column_lineage_metadata, openlineage_bridge
 from srdp.lineage.openlineage_bridge import (
@@ -143,9 +143,15 @@ def test_ducklake_asset_event_unchanged():
     assert statistics.rowCount == 3
 
 
-def test_bridge_uses_given_namespace(materialized_run):
-    """The namespace argument names the datasets of dataset_identity and build_run_events."""
+def test_bridge_uses_given_namespace(materialized_chain_run):
+    """The namespace argument names every dataset: identity, inputs, outputs and column-lineage inputs."""
     node = _node(dg.AssetSpec(GOLD_KEY))
     assert dataset_identity(node, namespace="iceberg") == ("iceberg", "ducklake.gold.hr_employee")
-    (event,) = build_run_events(*materialized_run, namespace="iceberg")
-    assert [o.namespace for o in event.outputs or []] == ["iceberg"]
+    events = build_run_events(*materialized_chain_run, namespace="iceberg")
+    (event,) = [e for e in events if e.job.name == "child_asset"]
+    (output,) = event.outputs or []
+    assert output.namespace == "iceberg"
+    assert [i.namespace for i in event.inputs or []] == ["iceberg"]
+    lineage = (output.facets or {})["columnLineage"]
+    assert isinstance(lineage, column_lineage_dataset.ColumnLineageDatasetFacet)
+    assert [f.namespace for f in lineage.fields["name"].inputFields] == ["iceberg"]
