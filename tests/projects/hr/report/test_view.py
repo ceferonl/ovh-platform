@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import polars as pl
-from report.data import PlatinumVersion, ReportTotals
+from report.data import ReportTotals
 from report.view import (
     COLUMN_LABELS,
     department_chart_rows,
@@ -13,6 +13,8 @@ from report.view import (
     previous_version_label,
     table_rows,
 )
+
+from srdp.io.lake import TableVersion
 
 DECIMAL = pl.Decimal(10, 2)
 
@@ -33,7 +35,7 @@ def make_rows() -> pl.DataFrame:
     )
 
 
-def make_totals(previous_fte: Decimal | None, version: PlatinumVersion | None) -> ReportTotals:
+def make_totals(previous_fte: Decimal | None, version: TableVersion | None) -> ReportTotals:
     """Build totals with the given previous values."""
     return ReportTotals(
         reference_date=date(2026, 12, 1),
@@ -75,7 +77,7 @@ def test_fte_delta_is_none_without_previous() -> None:
 
 def test_previous_label_formats_the_snapshot_time() -> None:
     """The label holds the time of the previous version in UTC."""
-    version = PlatinumVersion(snapshot_id=3, snapshot_time=datetime(2026, 11, 5, 9, 30, tzinfo=UTC))
+    version = TableVersion(snapshot_id=3, snapshot_time=datetime(2026, 11, 5, 9, 30, tzinfo=UTC))
     assert previous_version_label(make_totals(Decimal("2.00"), version)) == "05-11-2026 09:30 UTC"
 
 
@@ -87,5 +89,5 @@ def test_previous_label_is_geen_without_version() -> None:
 def test_previous_label_converts_to_utc() -> None:
     """A snapshot time with another offset is shown in UTC."""
     plus_one = timezone(timedelta(hours=1))
-    version = PlatinumVersion(snapshot_id=3, snapshot_time=datetime(2026, 11, 5, 10, 30, tzinfo=plus_one))
+    version = TableVersion(snapshot_id=3, snapshot_time=datetime(2026, 11, 5, 10, 30, tzinfo=plus_one))
     assert previous_version_label(make_totals(Decimal("2.00"), version)) == "05-11-2026 09:30 UTC"

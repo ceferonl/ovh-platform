@@ -97,13 +97,42 @@ def stored_entra(store: SecretStore) -> EntraLogin:
     return EntraLogin(idp=idp, user=values["hr-demo-user"])
 
 
+def accounts_file(folder: Path, env: str) -> Path:
+    """Return the accounts file of one environment, and rename a ``<prefix>-`` variant of it to that name.
+
+    Args:
+        folder: The folder of the file. It can be missing.
+        env: The environment name.
+
+    Returns:
+        The path ``folder / padc-<env>-accounts``. The file does not have to exist.
+
+    Raises:
+        RuntimeError: If the file is missing and more than one ``<prefix>-`` variant exists.
+            The message names the variants.
+    """
+    path = folder / f"padc-{env}-accounts"
+    old = sorted(folder.glob(f"*-{path.name}"))
+    if path.exists():
+        if old:
+            logger.warning("%s exists, ignored: %s", path.name, ", ".join(p.name for p in old))
+        return path
+    if len(old) > 1:
+        msg = f"more than one old accounts file in {folder}: {', '.join(p.name for p in old)}"
+        raise RuntimeError(msg)
+    if old:
+        old[0].rename(path)
+        logger.info("Renamed %s to %s.", old[0].name, path.name)
+    return path
+
+
 def main(argv: list[str]) -> None:
     """Provision the Zitadel client for ``argv = [namespace, domain, env]`` and write its client ID to stdout.
 
     The Entra values come from ``srdp/srdp-entra`` in Secret Manager, where ``just padc-secrets`` puts them.
     It sets the Zitadel IdP ``Microsoft`` from them. It also makes the demo project, gives the Entra user the role
     ``hr-reader``, writes the project ID to ConfigMap ``srdp-oeapi`` and keeps the service accounts
-    in ``~/.config/platform/hhs-padc-<env>-accounts`` with mode 600.
+    in ``~/.config/platform/padc-<env>-accounts`` with mode 600.
 
     The credentials for Secret Manager come from ``OVH_CLIENT_ID``, ``OVH_CLIENT_SECRET``, ``OKMS_ID``
     and ``OKMS_REST_ENDPOINT``. The Zitadel admin token comes from the Secret ``iam-admin-pat``.
@@ -128,7 +157,7 @@ def main(argv: list[str]) -> None:
         logger.info("wrote %s with keys client-id, client-secret", OIDC_PATH)
     pat = (secret_value(namespace, PAT_SECRET, "pat") or "").strip()
     ensure_entra_idp(zitadel_admin_api(domain, pat), entra.idp)
-    accounts_path = Path.home() / ".config" / "platform" / f"hhs-padc-{env}-accounts"
+    accounts_path = accounts_file(Path.home() / ".config" / "platform", env)
     ensure_demo_project(api, namespace, accounts_path, entra.user)
     sys.stdout.write(f"{client_id}\n")
 

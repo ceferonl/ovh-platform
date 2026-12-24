@@ -34,11 +34,11 @@ from etl.openmetadata_setup import (
     table_requests,
 )
 from seed.source import TABLES
-from srdp.io.ducklake import asset_key_path_to_table_ref
+from srdp.io.lake import table_ref
 
 logger = logging.getLogger(__name__)
 
-PLATINUM_FQN = "srdp_ducklake.ducklake.platinum.fte_per_ou"
+PLATINUM_FQN = f"{DUCKLAKE_SERVICE}.{DUCKLAKE_DATABASE}.platinum.fte_per_ou"
 VERSION_PATH = "/api/v1/system/version"
 TABLE_PATH = "/api/v1/tables/name/"
 LINEAGE_PATH = "/api/v1/lineage/getLineage"
@@ -76,7 +76,7 @@ def expected_tables(nodes: Iterable[BaseAssetNode], ods_keys: Collection[dg.Asse
         The DuckLake table of each materializable asset and the three source tables.
     """
     tables = {
-        f"{DUCKLAKE_SERVICE}.{asset_key_path_to_table_ref(list(node.key.path))}"
+        f"{DUCKLAKE_SERVICE}.{table_ref(list(node.key.path))}"
         for node in nodes
         if node.is_materializable and node.key not in ods_keys
     }

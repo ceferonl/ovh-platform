@@ -195,6 +195,8 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
 
 ### Fixed
 
+- A writer connects to DuckLake again when `DUCKLAKE_TARGET_FILE_SIZE` is set (#433).
+  The value is a whole number of bytes. The settings refuse any other value and name it in the error.
 - `/ingest/income` works on Kubernetes, because the API and the chart use the same code location name (#103).
 - On Kubernetes the apps get the signed-in user, email and access token, as on Compose.
   Before, oauth2-proxy set no identity headers there, and the API's `/token` page stayed empty.

@@ -1,16 +1,15 @@
 import uuid
 
 import dlt
-import duckdb
 import pytest
 
 from seed import lakehouse
-from srdp.io.ducklake import DuckLakeSettings, attach_catalog
+from srdp.io.lake import LakeSettings, get_lake_catalog
 
 
 @pytest.fixture
-def ducklake_settings(monkeypatch, postgres, tmp_path):
-    """DuckLake settings for a fresh catalog on the throwaway Postgres, with local data files."""
+def catalog(monkeypatch, postgres, tmp_path):
+    """A lake catalog for a fresh DuckLake catalog on the throwaway Postgres, with local data files."""
     database = f"ducklake_{uuid.uuid4().hex[:8]}"
     postgres.createdb(database)
     monkeypatch.setenv("DUCKLAKE_PG_HOST", "127.0.0.1")
@@ -18,34 +17,32 @@ def ducklake_settings(monkeypatch, postgres, tmp_path):
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
     monkeypatch.setenv("DUCKLAKE_PG_DB", database)
     monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
-    return DuckLakeSettings()
+    return get_lake_catalog(LakeSettings())
 
 
-def _schemas(settings):
-    with duckdb.connect() as conn:
-        attach_catalog(conn, settings)
+def _schemas(catalog):
+    with catalog.connect() as conn:
         rows = conn.execute("SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'ducklake'").fetchall()
     return {row[0] for row in rows}
 
 
-def test_drop_schemas_removes_the_five(ducklake_settings):
+def test_drop_schemas_removes_the_five(catalog):
     """Dropping removes the five lakehouse schemas with their tables and keeps main."""
-    with duckdb.connect() as conn:
-        attach_catalog(conn, ducklake_settings)
+    with catalog.connect(writer=True) as conn:
         for schema in lakehouse.LAKEHOUSE_SCHEMAS:
             conn.execute(f"CREATE SCHEMA ducklake.{schema}")
             conn.execute(f"CREATE TABLE ducklake.{schema}.t AS SELECT 1 AS a")
 
-    lakehouse.drop_schemas(ducklake_settings)
+    lakehouse.drop_schemas(catalog)
 
-    assert _schemas(ducklake_settings) == {"main"}
+    assert _schemas(catalog) == {"main"}
 
 
-def test_drop_schemas_twice_succeeds(ducklake_settings):
+def test_drop_schemas_twice_succeeds(catalog):
     """A second drop finds no schemas and still succeeds."""
-    lakehouse.drop_schemas(ducklake_settings)
-    lakehouse.drop_schemas(ducklake_settings)
-    assert _schemas(ducklake_settings) == {"main"}
+    lakehouse.drop_schemas(catalog)
+    lakehouse.drop_schemas(catalog)
+    assert _schemas(catalog) == {"main"}
 
 
 def test_drop_pipeline_state_clears_local_state(monkeypatch, tmp_path):

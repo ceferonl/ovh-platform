@@ -45,7 +45,7 @@ This file gives the rules that a linter cannot check.
 - Use one level of inheritance. Use composition to combine classes.
 - Do not write a pipeline class. Pipeline steps are Dagster assets.
 
-Example: `StorageBackend` in `src/srdp/io/storage.py` and its variants in `src/srdp/io/ducklake.py`.
+Example: `StorageBackend` and its variants in `src/srdp/io/storage.py`.
 
 ### Settings, secrets and models
 
@@ -58,7 +58,7 @@ Example: `StorageBackend` in `src/srdp/io/storage.py` and its variants in `src/s
 - Do not send a plain dict or an untyped dataclass across a boundary.
 - Use `Field` constraints and validators, so that bad data fails at the boundary.
 
-Example: `S3StorageSettings` in `src/srdp/io/ducklake.py`.
+Example: `S3StorageSettings` in `src/srdp/io/storage.py`.
 
 ### Errors and logging
 
