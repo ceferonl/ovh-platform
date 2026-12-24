@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
-from probe import CatalogTable, OidcApp, dump
+from probe import TERM_FQN, CatalogTable, OidcApp, dump
 from pydantic import JsonValue, SecretStr
 from zitadel import Credentials, browser_login
 
@@ -131,12 +131,19 @@ class DataHubProbe:
         return str(data["createAccessToken"]["accessToken"])
 
     def assign_roles(self, admin: httpx.Client, users: Mapping[str, str]) -> bool:  # noqa: ARG002
-        """Give each user a role as root with ``batchAssignRole``. Return True, because the claim gives no role."""
+        """Give each user without its role that role as root. Return True if any role was set by hand."""
         root = self.bootstrap_login()
+        read = """query($u: String!) { corpUser(urn: $u) { relationships(input: {types: ["IsMemberOfRole"],
+          direction: OUTGOING, start: 0, count: 10}) { relationships { entity { urn } } } } }"""
         query = "mutation($input: BatchAssignRoleInput!) { batchAssignRole(input: $input) }"
+        manual = False
         for name, label in users.items():
+            found = graphql_data(root, read, {"u": f"{URN_USER}{name}"})["corpUser"]["relationships"]["relationships"]
+            if ROLE_BY_LABEL[label] in {r["entity"]["urn"] for r in found}:
+                continue
             graphql_data(root, query, {"input": {"roleUrn": ROLE_BY_LABEL[label], "actors": [f"{URN_USER}{name}"]}})
-        return True
+            manual = True
+        return manual
 
     def ingestion_marker(self, admin: httpx.Client, table: str) -> str:
         """Return ``lastIngested`` of the dataset."""
@@ -238,6 +245,10 @@ class DataHubProbe:
         found = graphql_data(session, query, {"u": urn})["dataset"]["assertions"]["assertions"]
         return [str((a.get("info") or {}).get("description") or a["urn"]) for a in found]
 
+    def import_contract(self, session: httpx.Client, table: str, source: Path) -> int | None:  # noqa: ARG002
+        """Return None, because DataHub has no ODCS import in its GraphQL API."""
+        return None
+
     def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
         """Return the assertion URNs of the data contract of the dataset, or an empty list without a contract."""
         urn = dataset_urn(session, table)
@@ -262,7 +273,7 @@ class DataHubProbe:
         term = graphql_data(
             session,
             "query($u: String!) { glossaryTerm(urn: $u) { urn properties { name description } } }",
-            {"u": f"{URN_TERM}HR.Medewerker"},
+            {"u": f"{URN_TERM}{TERM_FQN}"},
         )
         target.write_text(dump({"table": dataset["dataset"], "glossary": term["glossaryTerm"]}))
         return target

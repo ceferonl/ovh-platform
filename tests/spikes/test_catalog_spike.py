@@ -411,6 +411,7 @@ class FakeProbe:
         self.out = tmp_path
         self.markers = markers or ["m1"]
         self.denied_status = 403
+        self.marker_error = ""
         self.failing_users: set[str] = set()
         self.table = load("probe").CatalogTable(description="d", owners=["steward"], glossary_terms=["HR.Medewerker"])
 
@@ -439,6 +440,8 @@ class FakeProbe:
 
     def ingestion_marker(self, admin: httpx.Client, table: str) -> str:
         self.calls.append("ingestion_marker")
+        if self.marker_error:
+            raise FileNotFoundError(self.marker_error)
         return self.markers.pop(0) if len(self.markers) > 1 else self.markers[0]
 
     def ingestion_info(self, admin: httpx.Client, table: str) -> str:
@@ -466,6 +469,10 @@ class FakeProbe:
     def asset_checks(self, session: httpx.Client, table: str) -> list[str]:
         self.calls.append("asset_checks")
         return ["employment_status_matches_source", "organisation_tree_is_valid"]
+
+    def import_contract(self, session: httpx.Client, table: str, source: Path) -> int | None:
+        self.calls.append("import_contract")
+        return None
 
     def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
         self.calls.append("contract_fields")
@@ -533,6 +540,8 @@ def test_edit_phase_order(phase_env: Path) -> None:
         "assign_roles [('reader', 'reader'), ('steward', 'steward')]"
     )
     assert calls.index("assign_roles [('reader', 'reader'), ('steward', 'steward')]") < calls.index("edit steward")
+    for earlier in ("wait_for_table", "import_contract", "contract_fields", "asset_checks"):
+        assert calls.index(earlier) < calls.index("edit steward")
     assert calls.index("edit steward") < calls.index("edit reader") < calls.index("read_table")
     state = json.loads((phase_env / "state-fake.json").read_text())
     assert state["marker"] == "m1"
@@ -618,3 +627,52 @@ def test_spike_imports_in_isolation(tmp_path: Path) -> None:
     )
     assert done.returncode == 0, done.stderr
     assert "zitadel" in done.stdout
+
+
+def test_compare_without_marker_file_still_exports(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A marker read that raises gives a faalt RESULT, and export and versions still run."""
+    run_phase("edit", FakeProbe(phase_env))
+    caplog.clear()
+    probe = FakeProbe(phase_env)
+    probe.marker_error = "om-ingest.json"
+    run_phase("compare", probe)
+    by_op = {r["operation"]: r for r in results(caplog)}
+    assert by_op["ingestion marker"]["status"] == "faalt"
+    assert "export" in probe.calls
+    assert by_op["versions"]["status"] == "info"
+
+
+def test_compare_without_state_is_a_result(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A missing state file gives a faalt RESULT and no traceback."""
+    run_phase("compare", FakeProbe(phase_env))
+    assert [(r["operation"], r["status"]) for r in results(caplog)] == [("read state", "faalt")]
+
+
+def test_unchanged_marker_still_exports(phase_env: Path) -> None:
+    """No new ingestion skips only the comparison."""
+    run_phase("edit", FakeProbe(phase_env))
+    probe = FakeProbe(phase_env, markers=["m1"])
+    run_phase("compare", probe)
+    assert "export" in probe.calls
+    assert "read_table" not in probe.calls
+
+
+def test_chain_exception_is_a_result(phase_env: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A chain runner that raises gives a faalt RESULT before exit 1."""
+
+    class Broken:
+        def run_chain(self) -> str:
+            msg = "dagster down"
+            raise ConnectionError(msg)
+
+    with pytest.raises(SystemExit) as stop:
+        load("probe").run_phase("chain", FakeProbe(phase_env), load("results").Recorder("fake"), Broken())
+    assert stop.value.code == 1
+    assert results(caplog)[0]["status"] == "faalt"
+
+
+def test_runner_mounts_pat_and_contracts() -> None:
+    """The runner reads the PAT files under /zitadel-pat and the contracts under /contracts."""
+    volumes = compose()["services"]["runner"]["volumes"]
+    assert "zitadel-pat:/zitadel-pat:ro" in volumes
+    assert "../../projects/hhs-hr/contracts:/contracts:ro" in volumes

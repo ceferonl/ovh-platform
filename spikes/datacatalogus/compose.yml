@@ -458,13 +458,16 @@ services:
 
   runner:
     <<: *hardened
+    # The contracts are mounted read-only without a new SELinux label.
+    security_opt: ["no-new-privileges:true", "label=disable"]
     image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
     profiles: [run]
     working_dir: /spike
     networks: [spike]
     volumes:
       - .:/spike:ro,z
-      - zitadel-pat:/pat:ro
+      - zitadel-pat:/zitadel-pat:ro
+      - ../../projects/hhs-hr/contracts:/contracts:ro
       - ../../.data/catalog-spike/out:/out
       - uv-cache:/root/.cache/uv
     environment:

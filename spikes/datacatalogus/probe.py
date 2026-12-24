@@ -26,6 +26,7 @@ TERM_FQN = f"{GLOSSARY}.{TERM}"
 # Names of the Dagster checks of the chain job (``etl.gold``), which the runner image cannot import.
 CHAIN_CHECKS = ("employment_status_matches_source", "organisation_tree_is_valid")
 DEFAULT_OUT_DIR = "/out"
+CONTRACT_FILE = Path("/contracts/hr_employee.yaml")
 MARKER_TIMEOUT_S = 300.0
 MARKER_POLL_S = 5.0
 HTTP_OK = range(200, 300)
@@ -116,6 +117,10 @@ class CatalogProbe(Protocol):
         """Return the names of the checks on the table."""
         ...
 
+    def import_contract(self, session: httpx.Client, table: str, source: Path) -> int | None:
+        """Import the ODCS contract file. Return the HTTP status, or None if the catalog has no import endpoint."""
+        ...
+
     def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
         """Return the names of the contract fields on the table."""
         ...
@@ -189,8 +194,10 @@ def write_state(catalog: str, state: RunState) -> None:
 
 def run_chain_phase(record: Recorder, chain: ChainRunner) -> None:
     """Run the chain job. Exit 1 if the run does not end in SUCCESS."""
-    status = chain.run_chain()
-    record(Q_INGEST, "chain run", "werkt" if status == CHAIN_OK else "faalt", f"status {status}")
+    status = "not started"
+    with Step(record, Q_INGEST, "chain run"):
+        status = chain.run_chain()
+        record(Q_INGEST, "chain run", "werkt" if status == CHAIN_OK else "faalt", f"status {status}")
     if status != CHAIN_OK:
         raise SystemExit(EXIT_FAILED)
 
@@ -229,6 +236,12 @@ def record_roles(
 
 def record_contract(probe: CatalogProbe, record: Recorder, session: httpx.Client) -> None:
     """Record the contract fields and the asset checks that the catalog holds."""
+    with Step(record, Q_CONTRACT, "contract import"):
+        code = probe.import_contract(session, TABLE, CONTRACT_FILE)
+        if code is None:
+            record(Q_CONTRACT, "contract import", "info", "no ODCS import endpoint in this catalog")
+        else:
+            record(Q_CONTRACT, "contract import", http_status(code), f"HTTP {code}")
     with Step(record, Q_CONTRACT, "contract fields"):
         fields = probe.contract_fields(session, TABLE)
         record(Q_CONTRACT, "contract fields", "werkt" if fields else "faalt", ", ".join(fields) or "none")
@@ -300,22 +313,31 @@ def wait_for_new_marker(probe: CatalogProbe, admin: httpx.Client, old: str) -> s
 
 def run_compare_phase(catalog: str, probe: CatalogProbe, record: Recorder) -> None:
     """Wait for a new ingestion, compare the table with the saved one, export it and note the versions."""
-    state = read_state(catalog)
+    with Step(record, Q_INGEST, "read state") as step:
+        state = read_state(catalog)
+    if step.failed:
+        return
     with Step(record, Q_INGEST, "login catalog-admin") as step:
         admin = probe.login(read_credentials("ADMIN"))
     if step.failed:
         return
-    try:
-        marker = wait_for_new_marker(probe, admin, state.marker)
-    except TimeoutError as error:
-        record(Q_INGEST, "ingestion marker", "faalt", str(error))
-        return
-    info_after = probe.ingestion_info(admin, TABLE)
-    record(Q_INGEST, "ingestion marker", "werkt", f"{state.marker} -> {marker}")
-    record(Q_INGEST, "ingestion info", "info", f"before: {state.info}; after: {info_after}")
-    with Step(record, Q_INGEST, "lost fields"):
-        lost = lost_fields(state.before, probe.read_table(admin, TABLE))
-        record(Q_INGEST, "lost fields", "faalt" if lost else "werkt", ", ".join(lost) or "none")
+    changed = False
+    with Step(record, Q_INGEST, "ingestion marker"):
+        try:
+            marker = wait_for_new_marker(probe, admin, state.marker)
+        except TimeoutError as error:
+            record(Q_INGEST, "ingestion marker", "faalt", str(error))
+        else:
+            changed = True
+            record(Q_INGEST, "ingestion marker", "werkt", f"{state.marker} -> {marker}")
+    if changed:
+        with Step(record, Q_INGEST, "ingestion info"):
+            record(
+                Q_INGEST, "ingestion info", "info", f"before: {state.info}; after: {probe.ingestion_info(admin, TABLE)}"
+            )
+        with Step(record, Q_INGEST, "lost fields"):
+            lost = lost_fields(state.before, probe.read_table(admin, TABLE))
+            record(Q_INGEST, "lost fields", "faalt" if lost else "werkt", ", ".join(lost) or "none")
     with Step(record, Q_INGEST, "export"):
         target = probe.export(admin, TABLE, out_dir() / f"export-{catalog}.json")
         record(Q_INGEST, "export", "werkt", f"{probe.export_api} -> {target.name}")

@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import httpx
-from probe import CatalogTable, OidcApp, dump, out_dir
+from probe import GLOSSARY, CatalogTable, OidcApp, dump, out_dir
 from pydantic import SecretStr
 from zitadel import ROLES_CLAIM, ZITADEL_URL, Credentials, browser_login, read_credentials
 
@@ -221,6 +221,17 @@ class OpenMetadataProbe:
         response.raise_for_status()
         return [str(case["name"]) for case in response.json().get("data", [])]
 
+    def import_contract(self, session: httpx.Client, table: str, source: Path) -> int:
+        """Import the ODCS YAML file as the data contract of the table. Return the HTTP status."""
+        found = self._table(session, table, "")
+        found.raise_for_status()
+        return session.put(
+            "/api/v1/dataContracts/odcs/yaml",
+            params={"entityId": found.json()["id"], "entityType": "table"},
+            content=source.read_bytes(),
+            headers={"Content-Type": "application/yaml"},
+        ).status_code
+
     def contract_fields(self, session: httpx.Client, table: str) -> list[str]:
         """Return the schema fields of the data contract of the table, or an empty list without a contract."""
         found = self._table(session, table, "")
@@ -237,7 +248,7 @@ class OpenMetadataProbe:
         """Write the table and the glossary export to the target file."""
         entity = self._table(session, table, "owners,tags,description,columns")
         entity.raise_for_status()
-        glossary = session.get("/api/v1/glossaries/name/HR/export")
+        glossary = session.get(f"/api/v1/glossaries/name/{GLOSSARY}/export")
         glossary.raise_for_status()
         target.write_text(dump({"table": entity.json(), "glossary": glossary.text}))
         return target
