@@ -831,8 +831,9 @@ Do these steps one time, before you turn on Kafka for the first time.
 4. Run `just padc-secrets dev`.
 5. Run `just padd-apply dev`, which writes `kafka-port`.
 6. Run `just padd-secrets dev`.
-7. Run `just padc-oidc dev`.
-8. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
+7. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
+8. Run `just padc-oidc dev`.
+   It uses the kubeconfig of the data cluster from step 7, and it needs the mesh or the break-glass address.
 
 #### Turn on Kafka
 
@@ -873,7 +874,19 @@ Run these checks while Kafka is on.
 
 #### Turn off Kafka
 
+The recipe needs these things before it can drop the slot and destroy Kafka.
+
+- It needs the `flux` CLI, as [Turn on Kafka](#turn-on-kafka) describes.
+- It needs the kubeconfigs of both clusters.
+  Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev` to write them.
+- It needs a successful reconcile of the HelmRelease `integration`.
+  Flux does not reconcile `integration` while the HelmRelease `gravitee` is not ready, because `integration` depends on it.
+
 Run `just padd-kafka-down dev`.
+If the recipe stops, Kafka can still be on and cost money.
+Repair the error and run the recipe again.
+If it keeps stopping, [remove Kafka by hand](#remove-kafka-by-hand).
+
 A second run is safe.
 The recipe stops the Kafka workloads, drops the replication slot `hr_cdc` and destroys Kafka.
 Then it deletes the Kafka Secrets in both clusters and restarts `hr`.
@@ -882,25 +895,55 @@ At the end it prints the resources of `pad-d/envs/dev` that still exist.
 The slot goes first, because Postgres keeps its WAL for a slot without a reader until the disk is full.
 If the recipe cannot drop the slot, it stops before the destroy and prints the SQL.
 
-#### Remove Kafka without the integration cluster
+#### Remove Kafka by hand
 
-`padd-kafka-down` drops the slot from a pod in the integration cluster.
-It stops when that cluster is gone and the Kafka state still has resources.
-`padd-down dev` then stops too.
-Remove Kafka by hand in that case.
+Use these steps in two cases.
+
+- The integration cluster is gone and the Kafka state still has resources.
+  `padd-kafka-down` then stops, because it works in that cluster.
+- The integration cluster exists and `padd-kafka-down` keeps stopping, for example because `gravitee` is not ready.
+
+In both cases `padd-down dev` stops too while the Kafka state has resources.
 These steps are not tested on dev.
 
-1. Run this SQL as the role `hr_cdc` in the database `hr`, from a pod on the data cluster.
+1. If the integration cluster exists, stop the Kafka workloads.
+   Delete the ConfigMap first, so that a later reconcile keeps them at 0 replicas.
+   The scale command is necessary, because Flux does not read the change while `integration` cannot reconcile.
+   If the scale command reports `NotFound` for all three, Flux never installed them, so continue.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     delete configmap integration-kafka-replicas --ignore-not-found
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     scale deployment/kafka-connect deployment/uc3 deployment/camel-soap --replicas=0
+   ```
+
+2. If the integration cluster exists, repeat this command until it prints no pod.
+   A running `kafka-connect` pod keeps the slot in use, and the SQL of the next step then fails.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     get pods -l app=kafka-connect -o name
+   ```
+
+3. Run this SQL as the role `hr_cdc` in the database `hr`, from a pod on the data cluster.
    The password is the key `password` of `srdp/srdp-hr-cdc` in Secret Manager.
 
    ```sql
    SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc';
    ```
 
-2. Run `just _padd-kafka-tofu dev APPLY destroy -input=false -auto-approve`.
+4. Run `just _padd-kafka-tofu dev APPLY destroy -input=false -auto-approve`.
    Add `-refresh=false` when it stops with `Unsupported attribute`, because the state of `pad-d/envs/dev` then has no outputs.
-3. Run `just _padd-kafka-tofu dev APPLY state list` and check that the output is empty.
-4. Delete the Kafka Secrets of the data cluster and restart `hr`.
+5. Run `just _padd-kafka-tofu dev APPLY state list` and check that the output is empty.
+6. If the integration cluster exists, delete its Kafka Secrets.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     delete secrets kafka-cdc-connect kafka-uc3 kafka-camel-soap kafka-verify --ignore-not-found
+   ```
+
+7. Delete the Kafka Secrets of the data cluster and restart `hr`.
 
    ```bash
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
