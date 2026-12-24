@@ -219,8 +219,9 @@ Prometheus heeft deze jobs.
 
 De rol `monitoring` gebruikt de secret `srdp-postgres-monitoring` met de sleutel `password`.
 De `.env`-naam is `POSTGRES_MONITORING_PASSWORD`.
-Een bestaande `deploy/docker/.env` zonder deze waarde laat `srdp-setup` falen.
-Draai dan `just docker-secrets` en rol de stack opnieuw uit met `just beelink-up`.
+`just beelink-up` draait `just docker-secrets`, en dat vult een ontbrekende waarde in een bestaande `deploy/docker/.env` aan.
+Een losse `docker compose`-opdracht met een `.env` zonder `POSTGRES_MONITORING_PASSWORD` of `GRAFANA_ADMIN_PASSWORD` stopt al bij de interpolatie, ook zonder het profiel `monitoring`.
+Rol de stack dan eerst uit met `just beelink-up`.
 `GRAFANA_ADMIN_PASSWORD` staat in het blok "Monitoring profile" van `.env.example`.
 
 Alloy leest de logs met `loki.source.docker`, gefilterd op `com.docker.compose.project=srdp`.

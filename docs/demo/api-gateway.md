@@ -61,7 +61,8 @@ Wie niet is ingelogd, komt eerst bij Zitadel.
 Grafana toont elke bezoeker als anonieme kijker, dus een bezoeker kan niets wijzigen.
 De eigen login van Grafana staat uit.
 Op de Beelink staat het profiel aan.
-Elders start je het profiel met `--profile monitoring`.
+Elders zet je `monitoring` in `COMPOSE_PROFILES`, bijvoorbeeld met `COMPOSE_PROFILES=monitoring just pad-d-up`.
+Die variabele vervangt de waarde uit `deploy/docker/.env`, dus noem er ook elk ander profiel in dat je gebruikt, zoals `COMPOSE_PROFILES=s3,monitoring`.
 
 Het dashboard heeft zes panels.
 

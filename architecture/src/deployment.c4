@@ -182,7 +182,7 @@ deployment {
         }
 
         query-and-metrics = group 'Query and metrics' {
-          description 'The query engine is planned. Monitoring is optional and runs in the monitoring profile.'
+          description 'The query engine is planned. Monitoring is optional and runs with monitoring.enabled.'
           query-engine = instanceOf srdp.core.lakehouse.query-engine 'Query engine'
           telemetry = instanceOf srdp.observability.telemetry 'Telemetry'
           prometheus = instanceOf srdp.observability.prometheus 'Prometheus'
