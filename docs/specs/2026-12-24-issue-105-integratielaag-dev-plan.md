@@ -60,8 +60,8 @@ Die pakketten bestaan pas na de eerste release-run, dus Task 18 vraagt dit met `
 ### Task 1: Rechten en uitvoer voor de Kafka-root
 
 **Files:**
-- Modify: `deploy/opentofu/ovhcloud/pad-c/access/main.tf:1-83`, `:153-185`, `:272-292`
-- Modify: `deploy/opentofu/ovhcloud/pad-c/access/tests/access.tftest.hcl:118-121`
+- Modify: `deploy/opentofu/ovhcloud/pad-c/access/main.tf:1-83`, `:121-140`, `:157-190`, `:276-294`
+- Modify: `deploy/opentofu/ovhcloud/pad-c/access/tests/access.tftest.hcl:118-121`, `:171-197`, `:210-237`, `:250-258`
 - Modify: `deploy/opentofu/ovhcloud/pad-d/envs/dev/outputs.tf`
 - Test: `tests/deploy/test_pad_d.py`
 
@@ -117,6 +117,11 @@ Neem de actie per API-pad uit `iamActions` in `https://eu.api.ovh.com/1.0/cloud.
 Een leesactie die niet onder `globalReadOnly` valt, zoals het ophalen van een gebruikerscertificaat, gaat ook in de `allow` van `ovh_iam_policy.plan_integration`, want `padd-kafka-plan` leest die data sources met het plan-account.
 Zet `local.padd_kafka_state_key` in `ReadState` en `HoldLock` van `plan_state`, naast `padd_state_key`.
 Voeg `"okms:apiovh:secret/delete"` toe aan `apply_secrets`, en pas de assertie in `access.tftest.hcl:118-121` aan zodat precies die ene delete-actie mag.
+Drie andere asserties in `access.tftest.hcl` pinnen een exacte set die deze task verandert. Werk ze bij met de nieuwe verwachte waarde:
+- `:171-197` (`plan_state`): `ReadState` krijgt ook `arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev-kafka.tfstate`, en `HoldLock` ook `.../pad-d/dev-kafka.tfstate.tflock`.
+- `:210-237` (`apply_integration.allow`): de bestaande lijst plus elke actie uit `integration_kafka_actions`.
+- `:250-258` (`plan_integration.allow`): `kube/kubeconfig/create` plus elke leesactie die je aan `plan_integration` toevoegt.
+Elke 403 in Task 4 Step 4 die een actie toevoegt, voegt die actie ook toe aan de assertie van haar policy.
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
@@ -232,6 +237,7 @@ git commit -m "feat(padd): OpenTofu-root voor de managed Kafka van dev (#105)"
 - Produces: stack `pad-d-kafka` in `_ovhcloud-guarded-apply`, met wrapper `_padd-kafka-tofu`, retry `just padd-kafka-up $env --yes` en een lege beschermde prefix.
 - Produces: `padd-kafka-plan env` (plan-account).
 - Produces: `padd-kafka-probe env`. Het recept leest `bootstrap`, `ca` en `verify_access` met het plan-account, maakt in beide clusters in de namespace `default` een tijdelijk Secret `padd-kafka-probe` en een pod met `padd_netcheck_image`, en draait daar `openssl s_client -connect <bootstrap> -CAfile ... -cert ... -key ... -verify_return_error </dev/null`. Het meldt per cluster `kafka mTLS ok` of de fout, en een `trap` verwijdert pod en Secret, ook na een fout. De namespace `default` heeft geen egress-policy, dus de proef meet alleen het netwerk.
+- Produces: in `padd-kafka-probe` een tweede proef op het integratiecluster, met de Java-client. Een pod met `dhi.io/kafka:4.4.0` op de digest van `deploy/docker/hhs-kafka-connect/Dockerfile:13` (Justfile-variabele `padd_kafka_client_image`) draait `kafka-broker-api-versions.sh --bootstrap-server <bootstrap> --command-config <bestand>`. Het bestand heeft `security.protocol=SSL`, `ssl.keystore.type=PEM`, `ssl.keystore.location` naar sleutel plus certificaat in één PEM-bestand, `ssl.truststore.type=PEM` en `ssl.truststore.location` naar de CA, zoals `worker_config` van Task 8 schrijft. Het recept meldt `kafka java PEM ok` of de fout.
 
 - [ ] **Step 1: Schrijf de falende tests**
 
@@ -250,12 +256,15 @@ def test_kafka_stack_sees_no_eso_token(kafka_sandbox: Sandbox) -> None:
 
 def test_kafka_probe_removes_its_secret(kafka_sandbox: Sandbox) -> None:
     """The probe deletes pod and Secret in both clusters, also when openssl fails."""
+
+def test_kafka_probe_runs_java_pem_client(kafka_sandbox: Sandbox) -> None:
+    """The probe runs kafka-broker-api-versions.sh in padd_kafka_client_image with ssl.keystore.type=PEM."""
 ```
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
 Run: `PYTEST tests/deploy/test_pad_d_kafka.py -v`
-Expected: 4 FAIL met `Justfile does not contain recipe`.
+Expected: 5 FAIL met `Justfile does not contain recipe`.
 
 - [ ] **Step 3: Implementeer de recepten**
 
@@ -303,7 +312,15 @@ Expected: de apply eindigt zonder fout. Een 403 noemt een actie die in `integrat
 - [ ] **Step 5: Test vanaf beide clusters**
 
 Run: `just padd-kafka-probe dev`
-Expected: `kafka mTLS ok` voor het datacluster en voor het integratiecluster.
+Expected: `kafka mTLS ok` voor het datacluster en voor het integratiecluster, en `kafka java PEM ok` voor het integratiecluster.
+Faalt alleen de Java-proef, dan werkt PEM niet voor de Java-clients. Task 8 en Task 13 maken dan de PKCS#12-keystore in een init-container (spec §3.3). Noteer dat in Step 8.
+
+- [ ] **Step 5b: Controleer logische replicatie op de Postgres van dev**
+
+De Postgres van dev heeft plan `discovery` (`pad-c/envs/dev/main.tf:99`), en de spike bewees replicatie op `essential`.
+Run, in een tijdelijke pod met `padd_netcheck_image` in de namespace `default` van het datacluster, als de admin uit de output van `pad-c/envs/dev`, met een tijdelijk Secret dat een `trap` weer verwijdert: `psql "<conn> sslmode=verify-full" -c "SHOW wal_level" -c "SHOW max_replication_slots"`.
+Expected: `logical`, en een getal groter dan 0.
+Geeft het iets anders, ruim dan Kafka op met Step 7, en stel daarna één vraag met `lighthouse ask`: plan `essential` voor de Postgres van dev, of stoppen. Stop daarna.
 
 - [ ] **Step 6: Lees poort en sleutelformaat**
 
@@ -320,7 +337,7 @@ Expected: een lege lijst.
 
 - [ ] **Step 8: Meld de uitkomst op #105**
 
-Zet de poort, de kopregel van de sleutel, de uitkomst per cluster en de duur als comment op #105.
+Zet de poort, de kopregel van de sleutel, de uitkomst per cluster en van de Java-proef, `wal_level` en de duur als comment op #105.
 Faalt Step 5 voor een cluster, ruim dan eerst op met Step 7, en stel daarna één vraag met `lighthouse ask`.
 Die vraag biedt als opties het publieke endpoint met een `/32` per gateway, een route via de gateway van dev, of stoppen. Stop daarna.
 
@@ -551,18 +568,21 @@ git commit -m "feat(hhs-hr): seed cdc-reset begint een nieuwe CDC-generatie (#10
 **Files:**
 - Create: `deploy/docker/hhs-kafka-connect/connect-config.sh`
 - Modify: `deploy/docker/hhs-kafka-connect/start.sh`, `deploy/docker/hhs-kafka-connect/Dockerfile:16`
-- Modify: `integration/camel/src/main/resources/application.properties:17-20`
-- Modify: `integration/uc3/src/main/resources/application.properties:20-22`, `:35-38`
+- Modify: `integration/camel/src/main/resources/application.properties:15`, `:17-20`
+- Modify: `integration/uc3/src/main/resources/application.properties:20-22`, `:33`, `:35-38`
 - Create: `integration/camel/src/test/java/nl/hhs/integration/soap/ApplicationPropertiesTest.java`
 - Modify: `integration/uc3/src/test/java/nl/hhs/integration/uc3/ApplicationPropertiesTest.java`
 - Test: `tests/deploy/test_compose_pad_d.py`
 
 **Interfaces:**
-- Produces, `connect-config.sh` met twee bash-functies die naar stdout schrijven:
+- Produces, `connect-config.sh` met drie bash-functies die naar stdout schrijven:
   - `worker_config` leest `KAFKA_BOOTSTRAP_SERVERS` (standaard `kafka:9092`), `KAFKA_SECURITY_PROTOCOL` (standaard `SASL_PLAINTEXT`, anders alleen `SSL`) en `KAFKA_CONNECT_REPLICATION_FACTOR` (standaard `1`). Bij `SASL_PLAINTEXT` schrijft het de regels van nu. Bij `SSL` eist het `KAFKA_SSL_CA_LOCATION`, `KAFKA_SSL_CERTIFICATE_LOCATION` en `KAFKA_SSL_KEY_LOCATION`, schrijft het sleutel en certificaat samen naar `/tmp/kafka-keystore.pem` met mode 600, en schrijft het vier keer (zonder voorvoegsel en met `producer.`, `consumer.` en `admin.`) de regels `security.protocol=SSL`, `ssl.keystore.type=PEM`, `ssl.keystore.location=/tmp/kafka-keystore.pem`, `ssl.truststore.type=PEM` en `ssl.truststore.location=$KAFKA_SSL_CA_LOCATION`.
   - `connector_config` schrijft de JSON van de connector. Het leest `HR_SOURCE_HOST` (standaard `hr-source`), `HR_SOURCE_PORT` (standaard `5432`) en `HR_SOURCE_DB` (standaard `hr`). Alleen met `HR_SOURCE_SSLMODE` zet het `database.sslmode` en `database.sslrootcert` uit `HR_SOURCE_SSLROOTCERT`.
-- Produces, `start.sh`: het wacht op de ACL's met `KAFKA_CONNECT_WAIT_TOPIC` (standaard `hr-cdc.connect-offsets`) op `$KAFKA_BOOTSTRAP_SERVERS`. Een lege waarde slaat die wachtstap over, want op de managed Kafka maakt de worker die topic zelf.
+  - `worker_config` leest `KAFKA_CDC_CONNECT_PASSWORD` alleen bij `SASL_PLAINTEXT`. De regel met `${KAFKA_CDC_CONNECT_PASSWORD:?}` op `start.sh:8` verhuist naar die tak, zodat `SSL` zonder dat wachtwoord start.
+  - `wait_topic` schrijft de naam van de topic waarop `start.sh` wacht: `${KAFKA_CONNECT_WAIT_TOPIC-hr-cdc.connect-offsets}`, met `-` en niet `:-`, zodat een gezette lege waarde leeg blijft.
+- Produces, `start.sh`: het wacht op de ACL's met de topic uit `wait_topic` op `$KAFKA_BOOTSTRAP_SERVERS`. Een lege naam slaat die wachtstap over, want op de managed Kafka maakt de worker die topic zelf.
 - Produces, Camel: de Kafka-regels worden placeholders met de waarde van nu als standaard, zoals `{{env:KAFKA_BOOTSTRAP_SERVERS:kafka:9092}}` en `{{env:KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}}`. Voor `SSL` lezen beide apps een PEM-truststore uit `KAFKA_SSL_TRUSTSTORE_LOCATION` en sleutel en certificaat als PEM-tekst uit `KAFKA_SSL_KEYSTORE_KEY` en `KAFKA_SSL_KEYSTORE_CERTIFICATE_CHAIN`, via `camel.component.kafka.additional-properties[ssl.keystore.key]` en `[ssl.keystore.certificate.chain]`, met `ssl.keystore.type=PEM`. Een lege standaard laat Compose ongemoeid.
+- Produces, Camel: de wachtwoord-placeholders van SASL krijgen een lege standaard, `{{env:KAFKA_UC3_PASSWORD:}}` en `{{env:KAFKA_CAMEL_SOAP_PASSWORD:}}`, want `sasl-jaas-config` lost ze ook bij `SSL` op en de chart zet ze niet. Compose zet beide variabelen, dus daar verandert niets.
 - Produces, UC3: `uc3.sftp.uri` krijgt host en poort uit `{{env:UC3_SFTP_HOST:uc3-sftp-receiver}}` en `{{env:UC3_SFTP_PORT:2222}}`, en `uc3.ca-file` wordt `{{env:UC3_CA_FILE:/etc/certs/mkcert-root-ca.pem}}`.
 
 Gaf Task 4 een PKCS#1-sleutel, dan accepteert Kafka hem niet als PEM.
@@ -587,10 +607,17 @@ def test_connector_default_is_compose_source() -> None:
 
 def test_connector_reads_source_from_env() -> None:
     """HR_SOURCE_* sets hostname, port, dbname, sslmode verify-full and sslrootcert."""
+
+def test_connect_ssl_needs_no_sasl_password(tmp_path: Path) -> None:
+    """SSL without KAFKA_CDC_CONNECT_PASSWORD writes the config and exits 0."""
+
+def test_connect_empty_wait_topic_skips() -> None:
+    """KAFKA_CONNECT_WAIT_TOPIC="" gives an empty name, and unset gives hr-cdc.connect-offsets."""
 ```
 
 Elke test draait `bash -c 'source <path>/connect-config.sh; worker_config'` met een vaste omgeving.
 In `ApplicationPropertiesTest` van beide apps komt een test die de ruwe placeholders met hun standaard controleert, zoals `{{env:KAFKA_BOOTSTRAP_SERVERS:kafka:9092}}`, en voor UC3 ook de SFTP-host, de poort en het CA-bestand.
+Beide apps krijgen ook een test die de properties met een Camel `PropertiesComponent` oplost met alleen de env van `SSL`, zonder `KAFKA_UC3_PASSWORD` of `KAFKA_CAMEL_SOAP_PASSWORD`. Verwacht: elke `camel.component.kafka.*`-sleutel lost op zonder fout.
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
@@ -622,6 +649,7 @@ git commit -m "feat(padd): Connect en Camel lezen Kafka met SSL en de bron uit d
 
 **Files:**
 - Modify: `deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf` (na `module "postgres"`), `deploy/opentofu/ovhcloud/pad-c/envs/dev/outputs.tf:145-154`
+- Modify: `deploy/opentofu/ovhcloud/pad-c/modules/postgres/outputs.tf` (nieuwe output `cluster_id`, want `ovh_cloud_project_database_postgresql_user` heeft `cluster_id` nodig)
 - Modify: `src/srdp/setup/okms_secrets.py:58` (`OPTIONAL_TOFU_PATHS`)
 - Modify: `projects/hhs-hr/src/seed/source.py`, `projects/hhs-hr/src/seed/__main__.py`
 - Modify: `deploy/kubernetes/srdp-chart/templates/hr-source-seed-job.yaml`, `deploy/kubernetes/srdp-chart/values.yaml:756-761`
@@ -686,7 +714,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add deploy/opentofu/ovhcloud/pad-c/envs/dev src/srdp/setup/okms_secrets.py projects/hhs-hr/src/seed deploy/kubernetes/srdp-chart deploy/gitops/clusters/ovhcloud/dev tests
+git add deploy/opentofu/ovhcloud/pad-c/envs/dev deploy/opentofu/ovhcloud/pad-c/modules/postgres src/srdp/setup/okms_secrets.py projects/hhs-hr/src/seed deploy/kubernetes/srdp-chart deploy/gitops/clusters/ovhcloud/dev tests
 git commit -m "feat(padc): replicatierol hr_cdc en publicatie van de HR-bron in dev (#105)"
 ```
 
@@ -883,9 +911,12 @@ git commit -m "feat(padd): Gravitee-setup met instelbare upstream en een eigen i
 **Files:**
 - Create: `deploy/kubernetes/hhs-integration-chart/Chart.yaml`, `values.yaml`, `templates/_helpers.tpl`
 - Create: `templates/kafka-connect.yaml`, `templates/uc3.yaml`, `templates/uc3-replay-cronjob.yaml`, `templates/camel-soap.yaml`, `templates/soap-stub-cronjob.yaml`, `templates/kafka-verify-cronjob.yaml`, `templates/uc3-sftp-receiver.yaml`, `templates/gravitee-setup-job.yaml`
-- Create: `tests/deploy/test_hhs_integration_chart.py`
+- Create: `tests/deploy/test_hhs_integration_chart.py`, `templates/uc3-ca-configmap.yaml`, `files/uc3-ca.pem`
+- Modify: `deploy/docker/uc3-sftp-receiver/entrypoint.sh`, `deploy/docker/uc3-sftp-receiver/sshd_config:5`
 
 **Interfaces:**
+- Produces, SFTP-ontvanger: `entrypoint.sh` kopieert `/run/uc3-server-keys/authorized_keys` naar `/tmp/ssh/authorized_keys` met mode 600, onder de `umask 077` die al geldt, en `sshd_config` zet `AuthorizedKeysFile /tmp/ssh/authorized_keys`. Een Secret-volume met `fsGroup` heeft een map die `StrictModes` van sshd weigert, en de kopie in `/tmp` heeft dat probleem niet. Op Compose verandert alleen de plek van de kopie.
+- Produces, CA van UC3: een ConfigMap `uc3-ca` uit `files/uc3-ca.pem`, gekoppeld op `/etc/uc3-ca/ca.pem`, en `UC3_CA_FILE=/etc/uc3-ca/ca.pem` als `uc3.caFile` leeg is. `PemTrust` vertrouwt precies één certificaat (`integration/uc3/src/main/java/nl/hhs/integration/uc3/PemTrust.java:14-55`), en UC3 haalt zijn token over TLS bij `https://auth.<domain>`. Zoek de root-CA van die keten met `openssl s_client -connect auth.dev.hhs.demo-platform.eu:443 -showcerts </dev/null`, en zet het openbare PEM van die root (zoals ISRG Root X1) in `files/uc3-ca.pem`. Een root-certificaat is geen secret.
 - Produces, `values.yaml`:
 
 ```yaml
@@ -942,6 +973,10 @@ def test_on_demand_jobs_are_suspended(): ...
 def test_required_values_fail_when_empty(): ...
 def test_sftp_service_matches_known_hosts(): ...        # Service uc3-sftp-receiver:2222, gelijk aan de standaard in uc3.sftp.uri
 def test_chart_lints(): ...                             # helm lint slaagt
+def test_uc3_ca_file_is_mounted(): ...                  # UC3_CA_FILE ligt onder de mount van ConfigMap uc3-ca, en het PEM heeft precies één certificaat
+
+# tests/deploy/test_compose_pad_d_uc3.py
+def test_sftp_authorized_keys_copied_to_tmp(): ...      # sshd_config leest /tmp/ssh/authorized_keys, en entrypoint.sh kopieert met mode 600
 ```
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
@@ -956,13 +991,15 @@ Elk template begint met `{{- if .Values.<onderdeel>.enabled }}`.
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
-Run: `PYTEST tests/deploy/test_hhs_integration_chart.py tests/deploy/test_chart.py -v`
+Run: `PYTEST tests/deploy/test_hhs_integration_chart.py tests/deploy/test_chart.py tests/deploy/test_compose_pad_d_uc3.py -v`
 Expected: PASS.
+Run: `docker build -t hhs-uc3-sftp-receiver:test deploy/docker/uc3-sftp-receiver`
+Expected: de build slaagt.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add deploy/kubernetes/hhs-integration-chart tests/deploy/test_hhs_integration_chart.py
+git add deploy/kubernetes/hhs-integration-chart deploy/docker/uc3-sftp-receiver tests/deploy/test_hhs_integration_chart.py tests/deploy/test_compose_pad_d_uc3.py
 git commit -m "feat(padd): chart hhs-integration voor de integratielaag (#105)"
 ```
 
@@ -1023,7 +1060,7 @@ git commit -m "ci(release): images en chart van de integratielaag uitbrengen (#1
 - Create: `deploy/gitops/integration/base/{kustomization.yaml,helmrepository-hhs.yaml,helmchart.yaml,helmrelease-integration.yaml,helmrepository-gravitee.yaml,helmrelease-gravitee.yaml}`
 - Modify: `deploy/gitops/clusters/ovhcloud/integration-dev/apps/{kustomization.yaml,externalsecret-db.yaml}`
 - Create: `deploy/gitops/clusters/ovhcloud/integration-dev/apps/{externalsecret-kafka.yaml,externalsecret-gravitee.yaml,externalsecret-uc3.yaml,externalsecret-soap.yaml,integration-values.yaml}`
-- Modify: `deploy/gitops/srdp/base/helmchart.yaml:12` en `deploy/gitops/clusters/ovhcloud/{dev,stage,prod}/apps/srdp-values.yaml` (versie `0.1.0-rc.7`)
+- Modify: `deploy/gitops/srdp/base/helmchart.yaml:12` en `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml` (versie `0.1.0-rc.7`). De leaves `stage` en `prod` houden hun versie, want stage en prod vallen buiten dit issue (spec, kop, en §11).
 - Test: `tests/deploy/test_gitops.py`
 
 De generieke delen staan in `deploy/gitops/integration/base/`, zoals `srdp/base` voor pad C.
@@ -1041,6 +1078,7 @@ Dit wijkt af van de boom in spec §5 en volgt het patroon van `srdp/base`.
 - Produces, waarden van `gravitee`:
   - management-API, gateway en portal aan, en de console uit.
   - `management.type: jdbc` en `ratelimit.type: jdbc` op de database `gravitee`, met de URL `jdbc:postgresql://$(PGHOST):$(PGPORT)/gravitee?sslmode=verify-full&sslrootcert=/etc/pg/ca.crt` en `PGHOST`, `PGPORT` en `GRAVITEE_DB_PASSWORD` uit `integration-db`.
+  - Kubernetes vervangt `$(PGHOST)` alleen in de env van een container, niet in een bestand dat de chart `apim` schrijft. Zet de JDBC-URL daarom als env-variabele per component (zoals `gravitee_management_jdbc_url` en `gravitee_ratelimit_jdbc_url`), in de env-lijst na `PGHOST` en `PGPORT`. Controleer de namen met de render van `apim`.
   - MongoDB en Elasticsearch uit, en `analytics.type: none`.
   - de admin-gebruiker met zijn wachtwoord, het JWT-geheim en het node-wachtwoord uit `integration-gravitee`, zoals op Compose (`docker-compose.pad-d.yml:73-79`, `:111`).
   - elke Service van het type `ClusterIP`, en geen Ingress.
@@ -1051,7 +1089,8 @@ Dit wijkt af van de boom in spec §5 en volgt het patroon van `srdp/base`.
   - `integration-gravitee` uit `integration/srdp-gravitee`.
   - `integration-uc3` uit `integration/hhs-uc3`, `integration/srdp-uc3-sftp` en `integration/srdp-uc3-sftp-public`.
   - `integration-soap` uit `integration/srdp-soap` en `integration/srdp-soap-keys`, met `decodingStrategy: Base64` voor de drie `.p12`-sleutels.
-- Produces, `integration-values.yaml`: een patch op HelmChart `hhs-integration` met `version: "0.1.0-rc.7"`, en een patch op HelmRelease `integration` met `global.domain: dev.hhs.demo-platform.eu`, `uc3.oeapiBaseUrl` (de gateway-Service in de namespace, met poort en pad uit de render van de Gravitee-chart), `uc3.caFile`, `soapStub.enabled: true`, `uc3SftpReceiver.enabled: true`, `uc3Replay.enabled: true`, `graviteeSetup.managementUrl` (de management-Service) en `graviteeSetup.upstream: https://api.dev.hhs.demo-platform.eu`.
+  - Elk nieuw ExternalSecret in de leaf gebruikt een lijst `data`, ook naast `dataFrom`, want `test_no_remote_property_holds_a_dot` leest `spec.data` van elk ExternalSecret in de leaf (`tests/deploy/test_gitops.py:835-844`).
+- Produces, `integration-values.yaml`: een patch op HelmChart `hhs-integration` met `version: "0.1.0-rc.7"`, en een patch op HelmRelease `integration` met `global.domain: dev.hhs.demo-platform.eu`, `uc3.oeapiBaseUrl` (de gateway-Service in de namespace, met poort en pad uit de render van de Gravitee-chart), `uc3.caFile` leeg zodat de ConfigMap `uc3-ca` van Task 13 geldt, `soapStub.enabled: true`, `uc3SftpReceiver.enabled: true`, `uc3Replay.enabled: true`, `graviteeSetup.managementUrl` (de management-Service) en `graviteeSetup.upstream: https://api.dev.hhs.demo-platform.eu`.
 
 - [ ] **Step 1: Schrijf de falende tests**
 
@@ -1065,13 +1104,16 @@ def test_gravitee_has_no_mongo_or_elastic(): ...
 def test_gravitee_admin_password_from_secret(): ...      # geen wachtwoord als letterlijke waarde, wel een secretKeyRef naar integration-gravitee
 def test_soap_keystores_decode_base64(): ...
 def test_leaf_values_render_the_chart(): ...             # render de chart met spec.values van de leaf: stub-CronJob en receiver bestaan, elke container is gehard
+def test_gravitee_jdbc_url_in_env(): ...                 # de URL met $(PGHOST) staat in de env na PGHOST en PGPORT, en niet in een ConfigMap van apim
+def test_stage_and_prod_keep_their_pin(): ...            # stage en prod pinnen hun versie van vóór dit plan
 ```
 
-`test_integration_leaf_builds`, `test_padd_kustomization_order` en `test_leaf_pins_one_version` blijven gelden.
+`test_integration_leaf_builds` en `test_padd_kustomization_order` blijven gelden.
+`test_leaf_pins_one_version` (`tests/deploy/test_gitops.py:292-297`) eist één versie voor dev, stage en prod. Pas hem aan: elke leaf pint een geldige releaseversie, en dev pint de versie van de basis. De eis `len(set(versions.values())) == 1` vervalt, en de PR noemt dat.
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
 
-Run: `PYTEST tests/deploy/test_gitops.py -k "integration or gateway or gravitee or soap or leaf_values" -v`
+Run: `PYTEST tests/deploy/test_gitops.py -k "integration or gateway or gravitee or soap or leaf_values or jdbc or keep_their_pin" -v`
 Expected: FAIL.
 
 - [ ] **Step 3: Schrijf de basis en de leaf**
@@ -1121,6 +1163,7 @@ git commit -m "feat(padd): Flux rolt de integratielaag en Gravitee uit in dev (#
   6. Druk de resources af die nog in de state van `pad-d/envs/dev` staan. De PR van deel 2 noemt hun prijs per maand.
 - Produces: `padd-down env` roept eerst `just padd-kafka-down "$env"` aan als `dev` is en de state van `dev-kafka` resources heeft.
 - Produces: `padd-soap-send env` start `kubectl create job --from=cronjob/soap-stub soap-send-<epoch>`, wacht tot die klaar is, en start daarna een Job uit `cronjob/kafka-verify`. Dat Job leest als `verify` met `kafka-console-consumer.sh --partition 0 --offset earliest` en `print.timestamp=true` op `srdp.hr.contract.changed`. Het recept slaagt als een bericht een tijdstempel na de start van de verzending heeft, en anders eindigt het met exitcode 1.
+- Produces: `padd-uc3-replay env` start `kubectl create job --from=cronjob/uc3-replay uc3-replay-<epoch>` in `integration` en wacht tot die klaar is. Zo start de replay alleen via een recept (spec §4.1).
 - Produces: seed-commando `cdc-toggle`. Het wisselt de achternaam van `CDC_STEP_EMPLOYEE_ID` tussen twee vaste waarden, zodat elke run een echte wijziging geeft.
 - Produces: `padd-uc3-check env` noteert de bestanden in `/srv/sftp/upload/hr` van `uc3-sftp-receiver`, draait `python -m seed cdc-toggle` in `hhs-hr`, en wacht op een nieuw `.csv` met een `.done` (`PADD_UC3_CHECK_TIMEOUT`, standaard 1200 s, want het schema loopt elke tien minuten). Het drukt de naam en het aantal regels af.
 - Produces, `padd_netcheck.py`: veld `kafka_bootstrap: str | None` in `Targets`. Met een waarde komen er twee checks bij: `kafka mTLS` met het certificaat van `verify` (verwacht een geslaagde handshake) en `kafka zonder certificaat` (verwacht een geweigerde handshake). `padd-netcheck` koppelt `kafka-verify` als optioneel volume op `/etc/kafka` en leest de bootstrap uit dat Secret.
@@ -1140,6 +1183,7 @@ def test_kafka_down_twice_is_quiet(...): ...          # lege state: geen destroy
 def test_kafka_down_stops_when_slot_drop_fails(...): ...  # exit 1, geen destroy, de SQL in stderr
 def test_soap_send_uses_both_cronjobs(...): ...
 def test_uc3_check_reports_new_file(...): ...         # stub toont een nieuw bestand bij de tweede poll
+def test_uc3_replay_starts_job_from_cronjob(...): ... # kubectl create job --from=cronjob/uc3-replay, en wacht op complete
 
 # tests/deploy/test_pad_d.py
 def test_padd_down_runs_in_order(...): ...            # aangepast: padd-kafka-down vóór flux suspend als dev-kafka resources heeft
@@ -1217,6 +1261,14 @@ Deel 2 start op `main` na de merge van deel 1, in een nieuwe worktree, met `/sup
 
 ### Task 18: Release `0.1.0-rc.7`
 
+Flux volgt `main`. Na de tag haalt Flux `srdp` `0.1.0-rc.7` op, en de seed-hook `cdc-publication` faalt zonder de rol `hr_cdc` (Task 9). Daarom komen pad C en pad D vóór de tag.
+Gravitee komt uit de upstream-chart en installeert al bij de merge, vóór de database `gravitee` bestaat. Die install faalt, en Task 19 Step 3 herstelt hem.
+
+- [ ] **Step 0: Pas pad C en pad D toe, vóór de tag**
+
+Run, op `main` en in deze volgorde: `just padc-access dev`, `just padc-apply dev`, `just padc-secrets dev`, `just padd-apply dev`, `just padd-secrets dev`, `just padc-oidc dev`.
+Expected: elke stap eindigt zonder fout. `padc-apply` maakt `hr_cdc`, `padd-apply` schrijft `kafka-port`, en de OKMS-paden `integration/srdp-gravitee`, `integration/srdp-hr-cdc` en `integration/hhs-uc3` bestaan.
+
 - [ ] **Step 1: Tag de merge-commit**
 
 Run: `git fetch origin && git tag -l 'hhs-v0.1.0-rc.7'`
@@ -1226,7 +1278,7 @@ Run: `git tag -a hhs-v0.1.0-rc.7 -m "HHs demo 0.1.0-rc.7" origin/main && git pus
 - [ ] **Step 2: Vraag de gebruiker de pakketten openbaar te zetten**
 
 Wacht tot de jobs `build`, `tag` en `chart` van `hhs-release.yml` klaar zijn met `gh run view`.
-Stel daarna één vraag met `lighthouse ask`. De vraag noemt de zeven pakketten `hhs-kafka-connect`, `hhs-uc3`, `hhs-camel`, `hhs-soap-stub`, `hhs-uc3-sftp-receiver`, `hhs-gravitee-setup` en `charts/hhs-integration`, met per pakket de link naar zijn instellingen op `https://github.com/orgs/ceferonl/packages/container/<pakket>/settings`. De opties zijn *gedaan* en *anders*. Stop daarna.
+Stel daarna één vraag met `lighthouse ask`. De vraag noemt de zeven pakketten `hhs-kafka-connect`, `hhs-uc3`, `hhs-camel`, `hhs-soap-stub`, `hhs-uc3-sftp-receiver`, `hhs-gravitee-setup` en `charts/hhs-integration`, met per pakket de link naar zijn instellingen op `https://github.com/orgs/ceferonl/packages/container/<pakket>/settings`. Codeer een `/` in de pakketnaam als `%2F`, zoals `hhs-release.yml:394`, dus `charts%2Fhhs-integration`. De opties zijn *gedaan* en *anders*. Stop daarna.
 
 - [ ] **Step 3: Draai de job `verify` opnieuw**
 
@@ -1239,17 +1291,22 @@ Expected: de job slaagt, en elk image en beide charts zijn zonder login te pulle
 
 Run: `gh issue comment 105 --body-file <bestand>` met Kafka (€ 609,26 per maand) en de verwachte duur.
 
-- [ ] **Step 2: Pas pad C en pad D toe**
+- [ ] **Step 2: Controleer pad C en pad D**
 
-Run, in deze volgorde: `just padc-access dev`, `just padc-apply dev`, `just padc-secrets dev`, `just padd-apply dev`, `just padd-secrets dev`, `just padc-oidc dev`.
-Expected: elke stap eindigt zonder fout. `padc-apply` maakt `hr_cdc`, en `padd-apply` schrijft `kafka-port`.
+Pad C en pad D zijn al toegepast in Task 18 Step 0.
+Run: `just padc-plan dev` en `just padd-plan dev`
+Expected: geen wijziging.
 
 - [ ] **Step 3: Wacht op Flux**
 
+Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padc-dev.yaml get helmreleases -n srdp`
+Expected: `srdp` is `Ready` op `0.1.0-rc.7`. De setup-hook heeft dan de database `gravitee` gemaakt, en de seed-hook de publicatie `hr_cdc`.
+Is `srdp` niet `Ready`, draai dan `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padc-dev.yaml reconcile helmrelease srdp -n srdp --force` en controleer opnieuw.
+Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padd-dev.yaml reconcile helmrelease gravitee -n integration --force`
+Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padd-dev.yaml reconcile helmrelease integration -n integration --force`
 Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padd-dev.yaml get helmreleases -n integration`
 Expected: `gravitee` en `integration` zijn `Ready`, met chart `hhs-integration` `0.1.0-rc.7` en de revisie van de merge-commit.
-Run: `flux --kubeconfig ~/.config/srdp-hhs/kubeconfig-padc-dev.yaml get helmreleases -n srdp`
-Expected: `srdp` is `Ready` op `0.1.0-rc.7`.
+Is een release na de geforceerde reconcile niet `Ready`, lees dan `flux events` en de pods. Een fout in de code herstel je in een PR met een nieuwe versie `0.1.0-rc.8`, via Task 18.
 
 - [ ] **Step 4: Zet Kafka aan**
 
