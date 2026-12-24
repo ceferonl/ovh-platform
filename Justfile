@@ -577,6 +577,31 @@ spike-trino-down:
 	{{_spike_cube_docker}}; f={{quote(spike_trino_secrets)}}; if [ -f "$f" ]; then set -a; . "$f"; set +a; fi; TRINO_SPIKE_PG_USER=${TRINO_SPIKE_PG_USER:-unused} TRINO_SPIKE_PG_PASSWORD=${TRINO_SPIKE_PG_PASSWORD:-unused} TRINO_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=${TRINO_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:-unused} TRINO_SPIKE_LOCAL_S3_ACCESS_KEY_ID=${TRINO_SPIKE_LOCAL_S3_ACCESS_KEY_ID:-unused} TRINO_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY=${TRINO_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:-unused} TRINO_SPIKE_SQL_USER=${TRINO_SPIKE_SQL_USER:-unused} TRINO_SPIKE_SQL_PASSWORD=${TRINO_SPIKE_SQL_PASSWORD:-unused} TRINO_SPIKE_API_SECRET=${TRINO_SPIKE_API_SECRET:-unused} TRINO_SPIKE_WAREHOUSE=${TRINO_SPIKE_WAREHOUSE:-unused} TRINO_SPIKE_S3_BUCKET=${TRINO_SPIKE_S3_BUCKET:-unused} TRINO_SPIKE_S3_ENDPOINT=${TRINO_SPIKE_S3_ENDPOINT:-unused} TRINO_SPIKE_S3_REGION=${TRINO_SPIKE_S3_REGION:-unused} TRINO_SPIKE_S3_ACCESS_KEY_ID=${TRINO_SPIKE_S3_ACCESS_KEY_ID:-unused} TRINO_SPIKE_S3_SECRET_ACCESS_KEY=${TRINO_SPIKE_S3_SECRET_ACCESS_KEY:-unused} {{_spike_trino_compose}} --profile local --profile clean down -v --remove-orphans
 	rm -f {{quote(spike_trino_secrets)}}
 
+# ─── Spike Qlik on Cube (#306, separate Compose project) ─────────────────────
+
+# Secret file of the Qlik route: the SQL user on the line before its password.
+spike_qlik_secrets := home_directory() / ".config" / "srdp-hhs" / "qlik-cube.secrets"
+# Compose file of the Qlik Data Gateway, downloaded from the Qlik tenant by hand.
+qlik_gateway_compose := home_directory() / ".config" / "srdp-hhs" / "qlik-gateway" / "docker-compose.qlik-data-gateway-direct-access.yml"
+_spike_qlik_env := _spike_cube_docker + '; set -a; . ' + quote(spike_cube_secrets) + '; . ' + quote(spike_qlik_secrets) + '; set +a; export QLIK_GATEWAY_COMPOSE=' + quote(qlik_gateway_compose)
+_spike_qlik_run := 'PYTHONPATH=projects/hhs-hr/src uv run --extra ducklake --extra hhs python spikes/qlik-gateway/run.py'
+
+# Create the Qlik secret file with mode 600 when it is missing.
+_spike-qlik-secret:
+	f={{quote(spike_qlik_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'CUBE_QLIK_SQL_USER=qlik\nCUBE_QLIK_SQL_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Check the Qlik route to the Cube spike without opening it.
+spike-qlik-check: _spike-cube-secret _spike-qlik-secret
+	{{_spike_qlik_env}}; {{_spike_qlik_run}} check
+
+# Open the Qlik route: start the Cube spike stack and the Qlik Data Gateway.
+spike-qlik-open: _spike-cube-secret _spike-qlik-secret
+	{{_spike_qlik_env}}; {{_spike_qlik_run}} open
+
+# Close the Qlik route and remove the gateway containers; both secret files stay.
+spike-qlik-close: _spike-cube-secret _spike-qlik-secret
+	{{_spike_qlik_env}}; {{_spike_qlik_run}} close
+
 # ─── Spike Entra groups to roles (#167, separate Compose project) ─────────────
 
 _spike_entra := 'uv run --extra ducklake --extra api --extra hhs --with playwright'

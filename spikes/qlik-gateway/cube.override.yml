@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Qlik test on Cube Core (#306): Cube is reachable only inside the Compose network.
+services:
+  cube:
+    ports: !reset []
