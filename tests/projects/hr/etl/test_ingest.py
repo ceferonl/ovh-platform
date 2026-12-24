@@ -1,18 +1,39 @@
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 import psycopg2
 import pytest
+from tests.lake_connection import connect_lake
 
 from etl.ingest import bronze_column_schema, ingest, make_pipeline, make_resource, select_newer
 from seed import source
 from seed.generate import MUTATION_CONTRACT_ID
-from srdp.io.dlt_ducklake import ducklake_destination
-from srdp.io.ducklake import setup_ducklake
+from srdp.io.ducklake import ducklake_catalog_from_env
+from srdp.io.lake_dlt import dlt_destination
+
+
+def _destination():
+    """The dlt destination of the catalog that the DUCKLAKE_* environment names."""
+    return dlt_destination(ducklake_catalog_from_env()).destination
+
+
+def test_dlt_uses_the_baked_extensions(ducklake_settings, monkeypatch, tmp_path):
+    """With an extension directory set, dlt loads from it and downloads nothing."""
+    baked = tmp_path / "extensions"
+    baked.symlink_to(Path.home() / ".duckdb" / "extensions")
+    monkeypatch.setenv("DUCKLAKE_EXTENSION_DIRECTORY", str(baked))
+
+    with make_pipeline(_destination()).sql_client() as client:
+        rows = client.execute_sql(
+            "SELECT current_setting('extension_directory'), current_setting('autoinstall_known_extensions')"
+        )
+
+    assert rows == [(str(baked), False)]
 
 
 def _bronze_count(settings, table):
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(f"SELECT count(*) FROM ducklake.bronze.{table}").fetchone()[0]
 
 
@@ -23,7 +44,7 @@ def _source_count(dsn, table):
 
 
 def _bronze_fte(settings):
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         rows = conn.execute(
             "SELECT fte FROM ducklake.bronze.hr_contract WHERE contract_id = ? ORDER BY mutatiedatum",
             [MUTATION_CONTRACT_ID],
@@ -37,7 +58,7 @@ def _contract_columns(pipeline):
 
 def test_second_run_appends_nothing(source_dsn, ducklake_settings):
     """Two runs without a source change keep bronze.hr_contract unchanged."""
-    pipeline = make_pipeline(ducklake_destination(ducklake_settings, None))
+    pipeline = make_pipeline(_destination())
 
     ingest(pipeline, source_dsn)
     first = _bronze_count(ducklake_settings, "hr_contract")
@@ -49,7 +70,7 @@ def test_second_run_appends_nothing(source_dsn, ducklake_settings):
 
 def test_mutate_fte_adds_one_row(source_dsn, ducklake_settings):
     """A mutate-fte between two runs adds exactly one row with fte 1.0."""
-    pipeline = make_pipeline(ducklake_destination(ducklake_settings, None))
+    pipeline = make_pipeline(_destination())
 
     ingest(pipeline, source_dsn)
     before = _bronze_count(ducklake_settings, "hr_contract")
@@ -63,7 +84,7 @@ def test_mutate_fte_adds_one_row(source_dsn, ducklake_settings):
 
 def test_rerun_keeps_contract_schema(source_dsn, ducklake_settings):
     """A second run leaves the hr_contract column types unchanged."""
-    pipeline = make_pipeline(ducklake_destination(ducklake_settings, None))
+    pipeline = make_pipeline(_destination())
 
     ingest(pipeline, source_dsn)
     first = _contract_columns(pipeline)
@@ -110,7 +131,7 @@ def test_make_resource_unknown_table_fails():
 
 def test_bronze_schema_lists_loaded_columns(source_dsn, ducklake_settings):
     """The schema metadata of bronze.hr_contract names the columns dlt loaded."""
-    pipeline = make_pipeline(ducklake_destination(ducklake_settings, None))
+    pipeline = make_pipeline(_destination())
     ingest(pipeline, source_dsn)
 
     schema = bronze_column_schema(pipeline, "contract")

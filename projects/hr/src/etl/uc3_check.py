@@ -18,11 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from etl.lineage_check import ERROR_BODY_PREVIEW_CHARS, REQUEST_TIMEOUT_SECONDS, LineageCheckError
 from etl.orchestration_check import CheckSettings, GraphQLResponse, OrchestrationCheckError, post_graphql
 from etl.uc3 import DELIVERY_ASSET_KEY, SFTP_DATASET_NAME, Uc3LineageSettings
+from srdp.io.lake import LakeSettings, lineage_namespace, table_ref
 from srdp.lineage.sensor import LineageSettings
 
 logger = logging.getLogger(__name__)
 
-GOLD_NODE = "dataset:ducklake:ducklake.gold.hr_employee"
 LINEAGE_DEPTH = 20
 CE_ID_LABEL = "uc3/ce_id"
 EXIT_USAGE = 2
@@ -92,6 +92,18 @@ def delivery_node_id(settings: Uc3LineageSettings) -> str:
         The node id as ``dataset:<namespace>:<name>``.
     """
     return f"dataset:{settings.sftp_lineage_namespace}:{SFTP_DATASET_NAME}"
+
+
+def gold_node(namespace: str) -> str:
+    """Build the Marquez node id of the gold employee dataset.
+
+    Args:
+        namespace: The lineage namespace of the lake tables.
+
+    Returns:
+        The node id as ``dataset:<namespace>:<name>``.
+    """
+    return f"dataset:{namespace}:{table_ref(['gold', 'hr_employee'])}"
 
 
 def upstream_path(graph: LineageGraph, start: str, target: str) -> list[str] | None:
@@ -177,16 +189,16 @@ def _get_graph(base_url: str, node_id: str) -> LineageGraph:
         raise LineageCheckError(msg) from err
 
 
-def _check_path() -> None:
+def _check_path(target: str) -> None:
     start = delivery_node_id(Uc3LineageSettings())
     try:
         graph = _get_graph(LineageSettings().url, start)
     except (OSError, LineageCheckError) as err:
         logger.exception("UC3 lineage check failed")
         raise SystemExit(1) from err
-    path = upstream_path(graph, start, GOLD_NODE)
+    path = upstream_path(graph, start, target)
     if path is None:
-        sys.stdout.write(f"MISSING: no lineage path from {start} to {GOLD_NODE}\n")
+        sys.stdout.write(f"MISSING: no lineage path from {start} to {target}\n")
         raise SystemExit(1)
     for node in path:
         sys.stdout.write(f"{node}\n")
@@ -212,7 +224,7 @@ def main(argv: Sequence[str]) -> None:
         SystemExit: Code 1 when the path is missing or a request fails, code 2 on a wrong argument.
     """
     if not argv:
-        _check_path()
+        _check_path(gold_node(lineage_namespace(LakeSettings().format)))
     elif len(argv) == DELIVERIES_ARGS and argv[0] == "deliveries":
         _count(argv[1])
     else:

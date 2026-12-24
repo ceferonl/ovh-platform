@@ -14,6 +14,7 @@ from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNod
 from pydantic import BaseModel, ValidationError
 
 from etl.gold_ods import ODS_IO_MANAGER_KEY
+from srdp.io.lake import LakeSettings, lineage_namespace
 from srdp.lineage.openlineage_bridge import dataset_identity
 from srdp.lineage.sensor import LineageSettings
 
@@ -65,11 +66,12 @@ def ods_asset_keys(assets: Iterable[dg.AssetsDefinition]) -> set[dg.AssetKey]:
     }
 
 
-def expected_names(nodes: Iterable[BaseAssetNode]) -> tuple[set[str], set[tuple[str, str]]]:
+def expected_names(nodes: Iterable[BaseAssetNode], namespace: str) -> tuple[set[str], set[tuple[str, str]]]:
     """Derive the job names and datasets that the materializable assets must have in Marquez.
 
     Args:
         nodes: The asset nodes of the code location. A node that is not materializable is skipped.
+        namespace: The lineage namespace of the lake tables.
 
     Returns:
         The job names and the datasets as (namespace, name).
@@ -77,7 +79,7 @@ def expected_names(nodes: Iterable[BaseAssetNode]) -> tuple[set[str], set[tuple[
     materializable = [node for node in nodes if node.is_materializable]
     return (
         {node.key.to_user_string() for node in materializable},
-        {dataset_identity(node) for node in materializable},
+        {dataset_identity(node, namespace=namespace) for node in materializable},
     )
 
 
@@ -148,7 +150,7 @@ def main() -> None:
     """Query Marquez, write the counts and exit 1 when a job or dataset is missing."""
     settings = LineageSettings()
     defs = importlib.import_module("etl.definitions").defs
-    expected = expected_names(defs.resolve_asset_graph().asset_nodes)
+    expected = expected_names(defs.resolve_asset_graph().asset_nodes, lineage_namespace(LakeSettings().format))
     try:
         jobs = _get_names(settings.url, JOB_NAMESPACE, "jobs")
         datasets = {

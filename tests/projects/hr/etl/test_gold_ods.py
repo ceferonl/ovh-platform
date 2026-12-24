@@ -179,7 +179,7 @@ def test_gold_ods_check_fails_when_row_deleted(ods_settings: OdsSettings, gold_t
 def test_gold_ods_names_its_ods_table(minimal_env) -> None:
     """gold_ods carries the Postgres namespace and the employee table of /persons."""
     node = importlib.reload(importlib.import_module("etl.definitions")).defs.resolve_asset_graph().get(ODS_ASSET_KEY)
-    assert dataset_identity(node) == ("postgres://postgres:5432", "ods.public.hr_employee")
+    assert dataset_identity(node, namespace="ducklake") == ("postgres://postgres:5432", "ods.public.hr_employee")
 
 
 def test_ods_name_ends_with_persons_table() -> None:

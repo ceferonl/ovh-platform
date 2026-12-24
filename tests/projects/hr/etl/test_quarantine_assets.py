@@ -4,10 +4,11 @@ from contextlib import closing
 import dagster as dg
 import polars as pl
 import psycopg2
+from tests.lake_connection import connect_lake
 
 from etl.quarantine import make_quarantine_assets, quarantine_key, rejected_table
 from seed import source
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings
 from srdp.quarantine import CHECK_NAME
 
 EMPLOYMENT = dg.AssetKey(["quarantine", "hr_employment"])
@@ -19,7 +20,7 @@ def _materialize(defs: dg.Definitions) -> dg.ExecuteInProcessResult:
 
 
 def _query(settings: DuckLakeSettings, sql: str) -> list[tuple]:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(sql).fetchall()
 
 

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Ingestion of the HR source into the DuckLake bronze schema with dlt."""
+"""Ingestion of the HR source into the lake bronze schema with dlt."""
 
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime
+from typing import Literal
 
 import dagster as dg
 import dlt
@@ -16,8 +17,9 @@ from psycopg2.extras import RealDictCursor
 from seed.lakehouse import HR_PIPELINE_NAME
 from seed.settings import SourceSettings
 from seed.source import TABLES
-from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, ducklake_destination
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
+from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY
+from srdp.io.lake import LakeCatalog
+from srdp.io.lake_dlt import dlt_destination
 
 CURSOR_COLUMN = "mutatiedatum"
 
@@ -93,17 +95,20 @@ def make_pipeline(destination: Destination) -> dlt.Pipeline:
     return dlt.pipeline(pipeline_name=HR_PIPELINE_NAME, destination=destination, dataset_name=BRONZE_DATASET)
 
 
-def ingest(pipeline: dlt.Pipeline, source_dsn: str) -> LoadInfo:
+def ingest(pipeline: dlt.Pipeline, source_dsn: str, table_format: Literal["iceberg"] | None = None) -> LoadInfo:
     """Run one load over the resources of all source tables.
 
     Args:
         pipeline: Pipeline from ``make_pipeline``.
         source_dsn: Connection string of the source Postgres.
+        table_format: Table format of the destination, from ``DltWriteTarget``.
 
     Returns:
         The dlt load info of the run.
     """
-    return pipeline.run([make_resource(source_dsn, table) for table in TABLES])
+    resources = [make_resource(source_dsn, table) for table in TABLES]
+    # dlt annotates table_format without None, although None is its default.
+    return pipeline.run(resources, table_format=table_format)  # ty: ignore[invalid-argument-type]
 
 
 def bronze_column_schema(pipeline: dlt.Pipeline, table: str) -> dg.TableSchema:
@@ -122,15 +127,12 @@ def bronze_column_schema(pipeline: dlt.Pipeline, table: str) -> dg.TableSchema:
     )
 
 
-def make_hr_assets(
-    source: SourceSettings, ducklake: DuckLakeSettings, s3: S3StorageSettings | None
-) -> dg.AssetsDefinition:
+def make_hr_assets(source: SourceSettings, catalog: LakeCatalog) -> dg.AssetsDefinition:
     """Build the multi-asset that loads all HR source tables into bronze in one dlt run.
 
     Args:
         source: Settings of the HR source Postgres.
-        ducklake: DuckLake catalog and storage settings.
-        s3: S3 settings and writer key, required when the storage backend is ``s3``.
+        catalog: Lake catalog that dlt writes into.
 
     Returns:
         A multi-asset with one asset ``["bronze", "hr_<table>"]`` for each source table.
@@ -140,8 +142,9 @@ def make_hr_assets(
     @dg.multi_asset(name="hr_bronze", specs=specs)
     def hr_bronze() -> Iterator[dg.MaterializeResult]:
         """Run one dlt load of all source tables and report each asset as materialized."""
-        pipeline = make_pipeline(ducklake_destination(ducklake, s3))
-        load_info = ingest(pipeline, source.dsn.get_secret_value())
+        target = dlt_destination(catalog)
+        pipeline = make_pipeline(target.destination)
+        load_info = ingest(pipeline, source.dsn.get_secret_value(), target.table_format)
         load_info.raise_on_failed_jobs()
         for table, spec in zip(TABLES, specs, strict=True):
             yield dg.MaterializeResult(

@@ -31,26 +31,25 @@ from etl.uc3_delivery_sensor import kafka_delivery_consumer, make_uc3_delivery_s
 from etl.uc3_lineage_sensor import make_uc3_lineage_sensor
 from seed.settings import SourceSettings
 from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, ducklake_io_manager
+from srdp.io.io_manager import lake_io_manager
+from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog
 from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
 
 
-def _pad_a_assets(ducklake: DuckLakeSettings, s3: S3StorageSettings | None) -> list[dg.AssetsDefinition]:
+def _pad_a_assets(catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
     """Build the assets of pad A from the bronze ingestion of the source database up to gold."""
     return [
-        make_hr_assets(SourceSettings(), ducklake, s3),
+        make_hr_assets(SourceSettings(), catalog),
         *SILVER_ASSETS,
         *make_quarantine_assets([rejected_table("employment")]),
         *make_gold_assets("employment"),
     ]
 
 
-def _pad_d_assets(
-    cdc: CdcSettings, ducklake: DuckLakeSettings, s3: S3StorageSettings | None
-) -> list[dg.AssetsDefinition]:
+def _pad_d_assets(cdc: CdcSettings, catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
     """Build the assets of pad D from the CDC topics up to gold."""
     return [
-        *make_cdc_assets(partial(kafka_consumer, cdc), ducklake, s3),
+        *make_cdc_assets(partial(kafka_consumer, cdc), catalog),
         *CDC_SILVER_ASSETS,
         *make_quarantine_assets([rejected_table("employment"), UNLINKED_TABLE]),
         *make_gold_assets(LINKED_ENTITY),
@@ -59,16 +58,15 @@ def _pad_d_assets(
 
 def _build_definitions() -> dg.Definitions:
     """Make the settings once and build the definitions of pad A or pad D from them."""
-    ducklake = DuckLakeSettings()
+    catalog = get_lake_catalog(LakeSettings())
     lineage = LineageSettings()
     openmetadata = OpenMetadataSettings()
     gold_events = GoldEventSettings() if os.environ.get("GOLD_EVENTS_BOOTSTRAP_SERVERS") else None
     ods = OdsSettings()
-    s3 = S3StorageSettings() if ducklake.storage_backend == "s3" else None
     if os.environ.get("HR_CDC_BOOTSTRAP_SERVERS"):
-        route = _pad_d_assets(CdcSettings(), ducklake, s3)
+        route = _pad_d_assets(CdcSettings(), catalog)
     else:
-        route = _pad_a_assets(ducklake, s3)
+        route = _pad_a_assets(catalog)
     uc3 = bool(os.environ.get("UC3_EVENTS_BOOTSTRAP_SERVERS"))
     uc3_assets = make_uc3_assets(Uc3LineageSettings()) if uc3 else []
     uc3_sensors = (
@@ -94,7 +92,7 @@ def _build_definitions() -> dg.Definitions:
             *([make_openmetadata_sensor(openmetadata)] if openmetadata.enabled else []),
         ],
         resources={
-            "io_manager": ducklake_io_manager,
+            "io_manager": lake_io_manager,
             BRONZE_IO_MANAGER_KEY: DltBronzeIOManager(),
             ODS_IO_MANAGER_KEY: OdsIOManager(),
         },

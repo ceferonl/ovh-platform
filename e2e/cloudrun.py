@@ -21,13 +21,13 @@ REFUSED_PREFIX = "REFUSED "
 
 # Like READ_SCRIPT, the script moves file descriptor 1 to stderr before any import.
 # The catalog probe uses CREATE SCHEMA: it writes metadata only, so the reader role of Postgres must refuse it.
-# The storage probe uses the extension directory of the image, as `create_connection` does, so it downloads nothing.
+# The storage probe uses the extension directory of the image, as `DuckLakeCatalog` does, so it downloads nothing.
 WRITE_PROBE_SCRIPT = f"""
 import json, os, pathlib
 out = os.fdopen(os.dup(1), "wb")
 os.dup2(2, 1)
 import duckdb
-from srdp.io.ducklake import DuckLakeSettings, get_storage_backend, setup_ducklake
+from srdp.io.ducklake import DuckLakeCatalog, DuckLakeSettings, storage_backend_from_env
 
 CATALOG_REFUSALS = ("permission denied",)
 STORAGE_REFUSALS = ("Permission denied", "Read-only file system", "HTTP 403")
@@ -46,14 +46,15 @@ def probe(action, refusals):
 
 
 def write_catalog():
-    conn = setup_ducklake(DuckLakeSettings(read_only=False))
+    settings = DuckLakeSettings(read_only=False)
+    conn = DuckLakeCatalog(settings, storage_backend_from_env(settings)).connect()
     conn.execute("CREATE SCHEMA {CATALOG_PROBE_SCHEMA}")
     conn.execute("DROP SCHEMA {CATALOG_PROBE_SCHEMA}")
 
 
 def write_storage():
     settings = DuckLakeSettings(read_only=False)
-    backend = get_storage_backend(settings)
+    backend = storage_backend_from_env(settings)
     config = {{}}
     if settings.extension_directory is not None:
         config = {{"extension_directory": settings.extension_directory, "autoinstall_known_extensions": False}}

@@ -25,7 +25,7 @@ acl() {
 # internal topics of Kafka Connect. All topics exist before any ACL, so Connect
 # never starts against a missing topic.
 for table in organisation_unit employee contract; do
-  topic --topic "hr-cdc.public.$table" --config retention.ms=-1
+  topic --topic "hr-cdc.public.$table" --config cleanup.policy=delete --config retention.ms=-1
 done
 for name in configs offsets status; do
   topic --topic "hr-cdc.connect-$name" --config cleanup.policy=compact
@@ -37,8 +37,10 @@ topic --topic srdp.gold.materialized --config cleanup.policy=delete \
   --config segment.ms=86400000 --config segment.bytes=16777216
 
 # SOAP integration (#103): the events topic and its dead-letter topic.
-topic --topic srdp.hr.contract.changed --config retention.ms=604800000 --config retention.bytes=67108864
-topic --topic srdp.hr.contract.changed.dlt --config retention.ms=604800000 --config retention.bytes=67108864
+topic --topic srdp.hr.contract.changed --config cleanup.policy=delete \
+  --config retention.ms=604800000 --config retention.bytes=67108864
+topic --topic srdp.hr.contract.changed.dlt --config cleanup.policy=delete \
+  --config retention.ms=604800000 --config retention.bytes=67108864
 
 # UC3 (#98): the dead-letter topic and the delivery events.
 topic --topic srdp.uc3.dlt --config cleanup.policy=delete \
