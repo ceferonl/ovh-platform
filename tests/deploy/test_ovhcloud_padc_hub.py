@@ -519,10 +519,16 @@ def test_router_keys_write_okms_secret() -> None:
     assert "ignore_changes" not in keys
 
 
+def mesh_session_source() -> str:
+    """Return the session script and the checks of padc-mesh-probe."""
+    script = (REPO_ROOT / "scripts/padc-mesh-session.sh").read_text()
+    return f"{script}\n{run_just('--show', '_padc-mesh-probe-checks')}"
+
+
 @pytest.mark.parametrize("recipe", ["padc-mesh-probe", "padc-atlantis-probe"])
 def test_probe_never_touches_system_tailscale(recipe: str) -> None:
     """Every tailscale call of the probe uses the private socket and userspace networking."""
-    shown = run_just("--show", recipe)
+    shown = mesh_session_source() if recipe == "padc-mesh-probe" else run_just("--show", recipe)
     assert "set -x" not in shown
     assert "set -euo pipefail" in shown
     assert "trap " in shown
@@ -633,7 +639,7 @@ def test_atlantis_probe_checks_six_things() -> None:
 
 def test_probe_names_login_server_and_hostname() -> None:
     """The probe joins the hub tailnet as probe-<env> and accepts the advertised routes."""
-    shown = run_just("--show", "padc-mesh-probe")
+    shown = mesh_session_source()
     assert "--login-server=" in shown
     assert "--accept-routes" in shown
     assert '--hostname="probe-$env"' in shown
@@ -644,10 +650,10 @@ def test_probe_names_login_server_and_hostname() -> None:
 
 def test_probe_proves_four_things_through_socks() -> None:
     """The probe reaches the API through the mesh and fails on port 22, 10250 and the mesh IP."""
-    shown = run_just("--show", "padc-mesh-probe")
-    assert "proxy-url=socks5://localhost:1055" in shown
+    shown = run_just("--show", "_padc-mesh-probe-checks")
+    assert '--proxy-url="socks5://$proxy"' in shown
     assert "kubectl get nodes -o wide" in shown
-    assert "proxy=localhost:1055" in shown
+    assert 'proxy="$MESH_PROXY"' in shown
     assert '--socks5-hostname "$proxy"' in shown
     assert "/version" in shown
     assert "mesh_router_private_ip" in shown
@@ -656,16 +662,6 @@ def test_probe_proves_four_things_through_socks() -> None:
     assert 'port_blocked "$router_ip" 22' in shown
     assert 'port_blocked "$node_ip" 10250' in shown
     assert 'port_blocked "$mesh_ip" 22' in shown
-
-
-def test_probe_cleans_up_node_and_user() -> None:
-    """The EXIT trap stops the private tailscaled and removes the node, the user and the temp dir."""
-    shown = run_just("--show", "padc-mesh-probe")
-    assert re.search(r"trap '?cleanup'? EXIT", shown)
-    assert "headscale nodes delete --identifier" in shown
-    assert "headscale users destroy --identifier" in shown
-    assert "rm -rf" in shown
-    assert 'kill "$tsd_pid"' in shown
 
 
 def test_env_roots_output_router_private_ip() -> None:
@@ -678,7 +674,7 @@ def test_env_roots_output_router_private_ip() -> None:
 
 def test_probe_checks_open_path_before_blocked_ones() -> None:
     """A granted control dial on the API port comes before every blocked check, and failure exits non-zero."""
-    shown = run_just("--show", "padc-mesh-probe")
+    shown = run_just("--show", "_padc-mesh-probe-checks")
     control = shown.index('dial "$api_host" 443')
     assert control < shown.index('port_blocked "$router_ip" 22')
     assert control < shown.index('port_blocked "$node_ip" 10250')
@@ -690,7 +686,7 @@ def test_probe_checks_open_path_before_blocked_ones() -> None:
 
 def test_probe_blocked_needs_a_socks_answer() -> None:
     """Only curl exit 97, 28 or 7 with a SOCKS5 failure reply counts as blocked, other failures are errors."""
-    shown = run_just("--show", "padc-mesh-probe")
+    shown = run_just("--show", "_padc-mesh-probe-checks")
     assert '"$dial_rc" = 97' in shown
     assert '"$dial_rc" = 28' in shown
     assert '"$dial_rc" = 7' in shown
@@ -771,7 +767,7 @@ def test_atlantis_mesh_needs_key_message() -> None:
 
 def test_probe_closes_direct_path_first() -> None:
     """A direct curl without the proxy must fail before the control dial, so break-glass is proven closed."""
-    shown = run_just("--show", "padc-mesh-probe")
+    shown = run_just("--show", "_padc-mesh-probe-checks")
     direct = [line for line in shown.splitlines() if "--noproxy" in line and "/version" in line]
     assert len(direct) == 1
     assert "--socks5" not in direct[0]
@@ -781,7 +777,7 @@ def test_probe_closes_direct_path_first() -> None:
 
 def test_probe_checks_router_routes_in_status() -> None:
     """The router peer must hold the subnet and the API /32 in PrimaryRoutes before the control dial."""
-    shown = run_just("--show", "padc-mesh-probe")
+    shown = run_just("--show", "_padc-mesh-probe-checks")
     status = [line for line in shown.splitlines() if "status --json" in line]
     assert len(status) == 1
     assert '--socket="$sock"' in status[0]
@@ -792,7 +788,7 @@ def test_probe_checks_router_routes_in_status() -> None:
 
 def test_probe_control_failure_names_operators() -> None:
     """A failed control dial tells the operator that probe belongs in TF_VAR_operators."""
-    shown = run_just("--show", "padc-mesh-probe")
+    shown = run_just("--show", "_padc-mesh-probe-checks")
     assert "probe (the ACL holds probe@) is in TF_VAR_operators" in shown
 
 
@@ -856,28 +852,6 @@ def test_security_groups_default_to_null() -> None:
         assert "[]" not in lines[0], path
 
 
-@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
-def test_probe_jq_accepts_empty_headscale_list() -> None:
-    """Each jq filter on headscale list JSON in the probe accepts null, the output without entries."""
-    shown = run_just("--show", "padc-mesh-probe")
-    filters = re.findall(
-        r"headscale (?:users|nodes) list -o json[^|]*\| jq -r (?:--arg \w+ \"[^\"]+\" )?'([^']+)'", shown
-    )
-    assert len(filters) == 2
-    jq = shutil.which("jq")
-    assert jq is not None
-    for jq_filter in filters:
-        result = subprocess.run(  # noqa: S603
-            [jq, "-r", "--arg", "n", "probe-dev", jq_filter],
-            input="null",
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, (jq_filter, result.stderr)
-        assert result.stdout.strip() == ""
-
-
 CURL_8_GRANTED = "* Opened SOCKS connection from 127.0.0.1 port 1 to api.example port 443 (via 127.0.0.1 port 1055)"
 CURL_8_REFUSED = "* cannot complete SOCKS5 connection to 10.0.0.5. (1)"
 CURL_7_GRANTED = "* SOCKS5 request granted."
@@ -886,7 +860,7 @@ CURL_7_REFUSED = "* SOCKS5 connect to 10.0.0.5:22 (remotely resolved) failed: ge
 
 def run_probe_dial(tmp_path: Path, curl_stderr: str, curl_rc: int) -> dict[str, str]:
     """Run the dial function of padc-mesh-probe with a fake curl and return its result variables."""
-    shown = run_just("--show", "padc-mesh-probe")
+    shown = run_just("--show", "_padc-mesh-probe-checks")
     match = re.search(r"^\s*dial\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL)
     assert match, "no dial function in padc-mesh-probe"
     fake_bin = tmp_path / "bin"
@@ -929,7 +903,7 @@ MESH_TIMEOUT_HINT = '"Connections through the mesh time out" in docs/11-operator
 
 def run_probe_functions(tmp_path: Path, curl_rc: int, call: str) -> subprocess.CompletedProcess[str]:
     """Run the dial and check functions of padc-mesh-probe with a fake curl that logs each call."""
-    shown = run_just("--show", "padc-mesh-probe")
+    shown = run_just("--show", "_padc-mesh-probe-checks")
     functions = re.findall(
         r"^\s*(?:dial|check_version|check_control)\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL
     )

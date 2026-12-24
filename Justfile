@@ -3152,52 +3152,26 @@ padc-atlantis-mesh-key server:
 padc-mesh-probe env:
 	#!/usr/bin/env bash
 	set -euo pipefail
-	umask 077
 	env={{quote(env)}}
 	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
-	cfg="$HOME/.config/platform"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
-	tmp="$(mktemp -d)"
-	sock="$tmp/ts.sock"
-	proxy=localhost:1055
-	tsd_pid=""
-	user_id=""
-	ip=""
-	cleanup() {
-		set +e
-		if [ -n "$tsd_pid" ]; then kill "$tsd_pid" 2>/dev/null; fi
-		if [ -n "$ip" ]; then
-			node_id="$(hub_ssh sudo headscale nodes list -o json 2>/dev/null | jq -r --arg n "probe-$env" '[.[]? | select(.name == $n)][0].id // empty')"
-			if [ -n "$node_id" ]; then hub_ssh sudo headscale nodes delete --identifier "$node_id" --force; fi
-			if [ -n "$user_id" ]; then hub_ssh sudo headscale users destroy --identifier "$user_id" --force; fi
-		fi
-		rm -rf "$tmp"
-	}
-	trap cleanup EXIT
-	# Read only the two outputs that are no secret, so the other hub outputs stay out of this shell.
-	tofu_hub() { (cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw "$1"); }
-	ip="$(tofu_hub mesh_public_ip)"
-	login_server="$(tofu_hub mesh_login_server)"
-	hub_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" "$@"; }
-	# A user from an earlier failed run is reused, the trap removes it again.
-	user_id="$(hub_ssh sudo headscale users list -o json | jq -r '[.[]? | select(.name == "probe")][0].id // empty')"
-	if [ -z "$user_id" ]; then
-		user_id="$(hub_ssh sudo headscale users create probe -o json | jq -er .id)"
-	fi
-	# The key leaves the VM on stdout of ssh and goes into a file by a builtin, never into an argument.
-	key="$(hub_ssh sudo headscale preauthkeys create --user "$user_id" --expiration 10m -o json | jq -er .key)"
-	printf '%s' "$key" > "$tmp/auth.key"
-	unset key
-	tailscaled --tun=userspace-networking --statedir="$tmp/state" --socket="$sock" --socks5-server="$proxy" --port=0 >"$tmp/tailscaled.log" 2>&1 &
-	tsd_pid=$!
-	for _ in $(seq 1 30); do [ -S "$sock" ] && break; sleep 1; done
-	tailscale --socket="$sock" up --login-server="$login_server" --auth-key=file:"$tmp/auth.key" --accept-routes --hostname="probe-$env" --timeout=60s
+	export SRDP_DOMAIN="$env.hhs.{{padc_zone}}"
+	exec scripts/padc-mesh-session.sh "$env" just _padc-mesh-probe-checks "$env"
+
+# The checks of padc-mesh-probe. They run inside scripts/padc-mesh-session.sh, which sets the MESH_ variables and cleans up.
+_padc-mesh-probe-checks env:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	env={{quote(env)}}
+	sock="$MESH_SOCKET"
+	proxy="$MESH_PROXY"
+	hub_ssh() { ssh -i "$HOME/.config/platform/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$MESH_HUB_ADDRESS" "$@"; }
 	router_ip="$(just _padc-tofu "$env" PLAN output -raw mesh_router_private_ip)"
-	just _padc-tofu "$env" PLAN output -raw kubeconfig > "$tmp/kubeconfig"
-	export KUBECONFIG="$tmp/kubeconfig"
+	just _padc-tofu "$env" PLAN output -raw kubeconfig > "$MESH_WORK_DIR/kubeconfig"
+	export KUBECONFIG="$MESH_WORK_DIR/kubeconfig"
 	cluster="$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')"
 	server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
-	kubectl config set-cluster "$cluster" --proxy-url=socks5://localhost:1055 >/dev/null
+	kubectl config set-cluster "$cluster" --proxy-url="socks5://$proxy" >/dev/null
 	mesh_ip="$(hub_ssh sudo headscale nodes list -o json | jq -er --arg tag "tag:router-$env" '[.[] | select((.tags // []) | index($tag))][0].ip_addresses | map(select(contains("."))) | first')"
 	status=0
 	# A userspace tailscaled sends every destination outside the tailnet through the host dialer, so this check proves the API is closed without the mesh.
