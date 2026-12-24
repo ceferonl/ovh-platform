@@ -10,7 +10,6 @@ from openlineage.client.event_v2 import RunEvent
 from openlineage.client.serde import Serde
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from srdp.io.lake import LakeSettings, lineage_namespace
 from srdp.lineage.openlineage_bridge import build_run_events
 from srdp.openmetadata.client import (
     ADMIN_EMAIL,
@@ -120,11 +119,12 @@ def push_run_events(settings: OpenMetadataSettings, events: Sequence[RunEvent], 
     check_batch_summary(summary)
 
 
-def make_openmetadata_sensor(settings: OpenMetadataSettings) -> dg.SensorDefinition:
+def make_openmetadata_sensor(settings: OpenMetadataSettings, namespace: str) -> dg.SensorDefinition:
     """Build the sensor that posts OpenLineage events to OpenMetadata for every successful run.
 
     Args:
         settings: The OpenMetadata settings.
+        namespace: The lineage namespace of the lake tables.
 
     Returns:
         A run-status sensor on SUCCESS that is running by default.
@@ -136,7 +136,6 @@ def make_openmetadata_sensor(settings: OpenMetadataSettings) -> dg.SensorDefinit
         default_status=dg.DefaultSensorStatus.RUNNING,
     )
     def hr_openmetadata_sensor(context: dg.RunStatusSensorContext) -> None:
-        namespace = lineage_namespace(LakeSettings().format)
         events = build_run_events(
             context.dagster_run,
             context.instance,

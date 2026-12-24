@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: MPL-2.0
 """Tests for the command line of the hr code location."""
 
+import importlib
 import sys
 from collections.abc import Mapping
 from types import SimpleNamespace
 
+import dagster as dg
 import pytest
 
+import etl.cli
+from etl.catalog import HR_CATALOG
 from etl.cli import main
+from srdp.openmetadata.check import CatalogState
 from srdp.orchestration.check import GraphQLResponse
 from srdp.orchestration.control import SCHEDULE_ID
 
@@ -29,7 +34,10 @@ def test_unknown_command_exits_two(
         main(argv)
     assert exit_info.value.code == 2
     assert calls == []
-    assert capsys.readouterr().err == "usage: etl.cli check-orchestration | check-lineage | schedule on|off | chain\n"
+    assert capsys.readouterr().err == (
+        "usage: etl.cli check-orchestration | check-lineage | openmetadata-setup | check-openmetadata"
+        " | schedule on|off | chain\n"
+    )
 
 
 def test_schedule_needs_no_definitions(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,9 +48,11 @@ def test_schedule_needs_no_definitions(monkeypatch: pytest.MonkeyPatch) -> None:
         queries.append(query)
         return STOPPED[len(queries) - 1]
 
+    monkeypatch.setattr(etl, "cli", etl.cli)
+    monkeypatch.delitem(sys.modules, "etl.cli")
     monkeypatch.setitem(sys.modules, "etl.definitions", None)
     monkeypatch.setattr("srdp.orchestration.control.post_graphql", post)
-    main(["schedule", "off"])
+    importlib.import_module("etl.cli").main(["schedule", "off"])
     assert queries[0] == SCHEDULE_ID
     assert len(queries) == 2
 
@@ -73,6 +83,37 @@ def test_check_lineage_passes_namespace(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("LAKE_FORMAT", "iceberg")
     main(["check-lineage"])
     assert passed == [(defs, "iceberg")]
+
+
+def test_setup_passes_hr_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Openmetadata-setup passes the hr source and its DSN, and needs no definitions."""
+    passed: list[tuple[object, ...]] = []
+    monkeypatch.setitem(sys.modules, "etl.definitions", None)
+    monkeypatch.setattr("etl.cli.setup_openmetadata", lambda *args: passed.append(args))
+    monkeypatch.setenv("HR_SOURCE_DSN", "postgresql://u:p@127.0.0.1:1/none")
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
+    main(["openmetadata-setup"])
+    ((_settings, catalog, source, dsn),) = passed
+    assert catalog.lineage_namespace == "ducklake"
+    assert source == HR_CATALOG
+    assert dsn.get_secret_value() == "postgresql://u:p@127.0.0.1:1/none"
+
+
+def test_check_needs_no_source_dsn(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Check-openmetadata succeeds while HR_SOURCE_DSN is not set."""
+    monkeypatch.delenv("HR_SOURCE_DSN", raising=False)
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
+    monkeypatch.setenv("OPENMETADATA_URL", "http://om.invalid:8585")
+    monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "pw")
+    monkeypatch.setitem(sys.modules, "etl.definitions", SimpleNamespace(defs=dg.Definitions()))
+    monkeypatch.setattr("srdp.openmetadata.check.login", lambda *_: "t")
+    monkeypatch.setattr("srdp.openmetadata.check.ducklake_columns", lambda _catalog: [])
+    monkeypatch.setattr(
+        "srdp.openmetadata.check.fetch_state",
+        lambda _client, expected, _table: CatalogState(version="2.1.2", tables=expected, platinum_upstream_edges=1),
+    )
+    main(["check-openmetadata"])
+    assert "tables found: 3 of 3" in capsys.readouterr().out
 
 
 def test_control_reads_url_from_env(monkeypatch: pytest.MonkeyPatch) -> None:

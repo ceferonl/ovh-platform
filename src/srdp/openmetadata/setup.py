@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Fill OpenMetadata with the DuckLake and hr-source tables and the source-to-bronze lineage.
+"""Fill OpenMetadata with the DuckLake and source tables and the source-to-bronze lineage.
 
-Run with ``python -m etl.openmetadata_setup``. Every write is a PUT, so a second run exits 0.
+Every write is a PUT, so a second run succeeds.
 """
 
 import logging
@@ -10,11 +10,9 @@ import urllib.parse
 from collections.abc import Iterable, Sequence
 
 import psycopg2
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
 
-from seed.settings import SourceSettings
-from seed.source import TABLES
-from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog, lineage_namespace
+from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeCatalog
 from srdp.openmetadata.client import (
     ADMIN_EMAIL,
     OpenMetadataClient,
@@ -29,9 +27,6 @@ logger = logging.getLogger(__name__)
 
 DUCKLAKE_SERVICE = "srdp_ducklake"
 DUCKLAKE_DATABASE = LAKE_ALIAS
-SOURCE_SERVICE = "hr_source"
-SOURCE_DATABASE = "hr"
-SOURCE_SCHEMA = "public"
 # Public default of upstream OpenMetadata.
 DEFAULT_ADMIN_PASSWORD = "admin"  # noqa: S105
 SERVICE_TYPE = "CustomDatabase"
@@ -43,7 +38,7 @@ COLUMNS_QUERY = (
     " WHERE {where} ORDER BY table_schema, table_name, ordinal_position"
 )
 DUCKLAKE_WHERE = "table_catalog = ? AND table_schema <> ?"
-SOURCE_WHERE = "table_schema = 'public' AND table_name = ANY(%s)"
+SOURCE_WHERE = "table_schema = %s AND table_name = ANY(%s)"
 
 COLUMN_TYPES = {
     "VARCHAR": "STRING",
@@ -72,6 +67,17 @@ COLUMN_TYPES = {
         )
     },
 }
+
+
+class SourceCatalog(BaseModel):
+    """The source database in OpenMetadata, and the bronze table of each of its tables."""
+
+    model_config = ConfigDict(frozen=True)
+
+    service: str
+    database: str
+    schema_name: str
+    bronze_tables: dict[str, str]
 
 
 class SourceColumn(BaseModel):
@@ -163,14 +169,18 @@ def missing_tables(requests: Sequence[TableRequest], wanted: Iterable[str]) -> l
     return [fqn for fqn in wanted if fqn not in present]
 
 
-def source_edges() -> list[tuple[str, str]]:
-    """Return the lineage edges from each source table to its bronze table."""
+def source_edges(source: SourceCatalog) -> list[tuple[str, str]]:
+    """Return the lineage edges from each source table to its bronze table.
+
+    Args:
+        source: The source database.
+    """
     return [
         (
-            f"{SOURCE_SERVICE}.{SOURCE_DATABASE}.{SOURCE_SCHEMA}.{table}",
-            f"{DUCKLAKE_SERVICE}.{DUCKLAKE_DATABASE}.bronze.hr_{table}",
+            f"{source.service}.{source.database}.{source.schema_name}.{table}",
+            f"{DUCKLAKE_SERVICE}.{DUCKLAKE_DATABASE}.bronze.{bronze_table}",
         )
-        for table in TABLES
+        for table, bronze_table in source.bronze_tables.items()
     ]
 
 
@@ -218,8 +228,8 @@ def ensure_admin_password(base_url: str, password: str) -> str:
     return login(base_url, ADMIN_EMAIL, password)
 
 
-def _register_services(client: OpenMetadataClient) -> None:
-    for service in (DUCKLAKE_SERVICE, SOURCE_SERVICE):
+def _register_services(client: OpenMetadataClient, source_service: str) -> None:
+    for service in (DUCKLAKE_SERVICE, source_service):
         client.call("PUT", "/api/v1/services/databaseServices", {"name": service, "serviceType": SERVICE_TYPE})
 
 
@@ -233,22 +243,25 @@ def _register_tables(client: OpenMetadataClient, service: str, database: str, re
         client.call("PUT", "/api/v1/tables", request.model_dump(by_alias=True))
 
 
-def ducklake_columns() -> list[SourceColumn]:
+def ducklake_columns(catalog: LakeCatalog) -> list[SourceColumn]:
     """Read the column of every table that exists in DuckLake.
+
+    Args:
+        catalog: The lake catalog.
 
     Returns:
         One entry per column, from ``information_schema.columns`` of the DuckLake catalog.
     """
-    with get_lake_catalog(LakeSettings()).connect() as conn:
+    with catalog.connect() as conn:
         rows = conn.execute(COLUMNS_QUERY.format(where=DUCKLAKE_WHERE), [LAKE_ALIAS, TECHNICAL_SCHEMA]).fetchall()
     return [SourceColumn(schema_name=r[0], table_name=r[1], column_name=r[2], data_type=r[3]) for r in rows]
 
 
-def _source_columns() -> list[SourceColumn]:
-    conn = psycopg2.connect(SourceSettings().dsn.get_secret_value())
+def _source_columns(source: SourceCatalog, dsn: Secret[str]) -> list[SourceColumn]:
+    conn = psycopg2.connect(dsn.get_secret_value())
     try:
         with conn.cursor() as cur:
-            cur.execute(COLUMNS_QUERY.format(where=SOURCE_WHERE), (list(TABLES),))
+            cur.execute(COLUMNS_QUERY.format(where=SOURCE_WHERE), (source.schema_name, list(source.bronze_tables)))
             rows = cur.fetchall()
     finally:
         conn.close()
@@ -275,27 +288,39 @@ def _add_lineage(client: OpenMetadataClient, edges: Iterable[tuple[str, str]]) -
         client.call("PUT", "/api/v1/lineage", body)
 
 
-def _run(namespace: str) -> list[str]:
-    base_url, password = credentials(OpenMetadataSettings())
+def _run(settings: OpenMetadataSettings, catalog: LakeCatalog, source: SourceCatalog, dsn: Secret[str]) -> list[str]:
+    base_url, password = credentials(settings)
     client = OpenMetadataClient(base_url, ensure_admin_password(base_url, password))
-    _register_services(client)
-    client.call("PUT", "/api/v1/system/settings", open_lineage_settings(namespace))
-    ducklake = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_columns())
+    _register_services(client, source.service)
+    client.call("PUT", "/api/v1/system/settings", open_lineage_settings(catalog.lineage_namespace))
+    ducklake = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_columns(catalog))
     _register_tables(client, DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake)
-    source = table_requests(SOURCE_SERVICE, SOURCE_DATABASE, _source_columns())
-    _register_tables(client, SOURCE_SERVICE, SOURCE_DATABASE, source)
-    edges = source_edges()
-    missing = missing_tables(source, [s for s, _ in edges]) + missing_tables(ducklake, [t for _, t in edges])
+    source_requests = table_requests(source.service, source.database, _source_columns(source, dsn))
+    _register_tables(client, source.service, source.database, source_requests)
+    edges = source_edges(source)
+    missing = missing_tables(source_requests, [s for s, _ in edges]) + missing_tables(ducklake, [t for _, t in edges])
     if missing:
         return missing
     _add_lineage(client, edges)
     return []
 
 
-def main() -> None:
-    """Register the tables and lineage, write ``MISSING: table <fqn>`` per absent table and exit 1 on a failure."""
+def setup_openmetadata(
+    settings: OpenMetadataSettings, catalog: LakeCatalog, source: SourceCatalog, dsn: Secret[str]
+) -> None:
+    """Register the tables and lineage in OpenMetadata, and write ``MISSING: table <fqn>`` per absent table.
+
+    Args:
+        settings: The OpenMetadata settings.
+        catalog: The lake catalog.
+        source: The source database.
+        dsn: The connection string of the source database.
+
+    Raises:
+        SystemExit: Code 1 when a call fails or a lineage table is absent.
+    """
     try:
-        missing = _run(lineage_namespace(LakeSettings().format))
+        missing = _run(settings, catalog, source, dsn)
     except (OSError, OpenMetadataError) as err:
         logger.exception("OpenMetadata setup failed")
         raise SystemExit(1) from err
@@ -303,8 +328,3 @@ def main() -> None:
         sys.stdout.write(f"MISSING: table {fqn}\n")
     if missing:
         raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    main()

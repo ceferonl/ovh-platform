@@ -16,6 +16,8 @@ import pytest
 import yaml
 from pydantic import SecretStr
 
+from seed.source import TABLES
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = REPO_ROOT / "spikes" / "datacatalogus" / "compose.yml"
 JUSTFILE = REPO_ROOT / "Justfile"
@@ -204,9 +206,9 @@ def test_om_ingest_marks_each_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     om_ingest = load("om_ingest")
     column = setup.SourceColumn
     ducklake = [
-        column(schema_name="bronze", table_name=f"hr_{t}", column_name="id", data_type="VARCHAR") for t in setup.TABLES
+        column(schema_name="bronze", table_name=f"hr_{t}", column_name="id", data_type="VARCHAR") for t in TABLES
     ]
-    source = [column(schema_name="public", table_name=t, column_name="id", data_type="text") for t in setup.TABLES]
+    source = [column(schema_name="public", table_name=t, column_name="id", data_type="text") for t in TABLES]
     seen = []
     for run_id in ("run-1", "run-2"):
         client = RecordingClient()
@@ -226,9 +228,9 @@ def test_om_ingest_sends_a_description(tmp_path: Path, monkeypatch: pytest.Monke
     om_ingest = load("om_ingest")
     column = setup.SourceColumn
     ducklake = [
-        column(schema_name="bronze", table_name=f"hr_{t}", column_name="id", data_type="VARCHAR") for t in setup.TABLES
+        column(schema_name="bronze", table_name=f"hr_{t}", column_name="id", data_type="VARCHAR") for t in TABLES
     ]
-    source = [column(schema_name="public", table_name=t, column_name="id", data_type="text") for t in setup.TABLES]
+    source = [column(schema_name="public", table_name=t, column_name="id", data_type="text") for t in TABLES]
     client = RecordingClient()
     om_ingest.ingest(client, ducklake, source, tmp_path, "run-7")
     puts = [body for method, path, body in client.calls if path == "/api/v1/tables" and method == "PUT"]

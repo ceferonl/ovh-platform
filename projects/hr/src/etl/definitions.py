@@ -96,7 +96,7 @@ def _build_definitions() -> dg.Definitions:
             make_lineage_sensor(lineage, lineage_namespace(lake.format)),
             *([make_gold_event_sensor(gold_events, EVENT_SOURCE)] if gold_events is not None else []),
             *uc3_sensors,
-            *([make_openmetadata_sensor(openmetadata)] if openmetadata.enabled else []),
+            *([make_openmetadata_sensor(openmetadata, lineage_namespace(lake.format))] if openmetadata.enabled else []),
         ],
         resources={
             "io_manager": lake_io_manager,

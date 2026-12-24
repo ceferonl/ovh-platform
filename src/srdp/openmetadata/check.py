@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check that OpenMetadata holds every hr table and the upstream lineage of the platinum table.
+"""Check that OpenMetadata holds every expected table and the upstream lineage of the expected lineage table.
 
-Run with ``python -m etl.openmetadata_check``. Exit code 1 means a table or the lineage is missing.
+Exit code 1 means a table or the lineage is missing.
 An asset table that does not exist in DuckLake is not expected: the check writes an info line for it and does not fail.
 """
 
-import importlib
 import logging
 import sys
 import urllib.parse
@@ -15,8 +14,7 @@ import dagster as dg
 from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNode
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from seed.source import TABLES
-from srdp.io.lake import table_ref
+from srdp.io.lake import LakeCatalog, table_ref
 from srdp.lineage.check import ods_asset_keys
 from srdp.openmetadata.client import (
     ADMIN_EMAIL,
@@ -29,20 +27,26 @@ from srdp.openmetadata.client import (
 from srdp.openmetadata.setup import (
     DUCKLAKE_DATABASE,
     DUCKLAKE_SERVICE,
-    SOURCE_DATABASE,
-    SOURCE_SCHEMA,
-    SOURCE_SERVICE,
+    SourceCatalog,
     ducklake_columns,
     table_requests,
 )
 
 logger = logging.getLogger(__name__)
 
-PLATINUM_FQN = f"{DUCKLAKE_SERVICE}.{DUCKLAKE_DATABASE}.platinum.fte_per_ou"
 VERSION_PATH = "/api/v1/system/version"
 TABLE_PATH = "/api/v1/tables/name/"
 LINEAGE_PATH = "/api/v1/lineage/getLineage"
 NOT_FOUND = 404
+
+
+class CatalogExpectation(BaseModel):
+    """The source database and the DuckLake table that must have upstream lineage."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: SourceCatalog
+    lineage_table: str
 
 
 class CatalogState(BaseModel):
@@ -65,22 +69,26 @@ class _LineageBody(BaseModel):
     upstream_edges: dict[str, object] = Field(alias="upstreamEdges")
 
 
-def expected_tables(nodes: Iterable[BaseAssetNode], ods_keys: Collection[dg.AssetKey] = ()) -> set[str]:
+def expected_tables(
+    nodes: Iterable[BaseAssetNode], source: SourceCatalog, ods_keys: Collection[dg.AssetKey] = ()
+) -> set[str]:
     """Derive the table FQNs that OpenMetadata must hold.
 
     Args:
         nodes: The asset nodes of the code location. A node that is not materializable is skipped.
+        source: The source database.
         ods_keys: The keys of the assets that write to the ODS, which have no DuckLake table.
 
     Returns:
-        The DuckLake table of each materializable asset and the three source tables.
+        The DuckLake table of each materializable asset and the source tables.
     """
     tables = {
         f"{DUCKLAKE_SERVICE}.{table_ref(list(node.key.path))}"
         for node in nodes
         if node.is_materializable and node.key not in ods_keys
     }
-    return tables | {f"{SOURCE_SERVICE}.{SOURCE_DATABASE}.{SOURCE_SCHEMA}.{table}" for table in TABLES}
+    prefix = f"{source.service}.{source.database}.{source.schema_name}"
+    return tables | {f"{prefix}.{table}" for table in source.bronze_tables}
 
 
 def split_absent(expected: set[str], ducklake_tables: set[str]) -> tuple[set[str], set[str]]:
@@ -97,28 +105,30 @@ def split_absent(expected: set[str], ducklake_tables: set[str]) -> tuple[set[str
     return expected - absent, absent
 
 
-def missing_lines(expected: set[str], state: CatalogState) -> list[str]:
+def missing_lines(expected: set[str], state: CatalogState, lineage_table: str) -> list[str]:
     """Describe each expected table and the lineage that OpenMetadata lacks.
 
     Args:
         expected: The expected table FQNs.
         state: What OpenMetadata holds.
+        lineage_table: The FQN of the table that must have upstream lineage.
 
     Returns:
-        One sorted line per missing table, and one when the platinum table has no upstream edge.
+        One sorted line per missing table, and one when the lineage table has no upstream edge.
     """
     lines = [f"table {fqn}" for fqn in expected - state.tables]
     if state.platinum_upstream_edges == 0:
-        lines.append(f"lineage upstream of {PLATINUM_FQN}")
+        lines.append(f"lineage upstream of {lineage_table}")
     return sorted(lines)
 
 
-def fetch_state(client: OpenMetadataClient, expected: set[str]) -> CatalogState:
-    """Read the version, the expected tables and the upstream lineage of the platinum table.
+def fetch_state(client: OpenMetadataClient, expected: set[str], lineage_table: str) -> CatalogState:
+    """Read the version, the expected tables and the upstream lineage of the lineage table.
 
     Args:
         client: The OpenMetadata client.
         expected: The table FQNs to look up.
+        lineage_table: The FQN of the table whose upstream edges are counted.
 
     Returns:
         What OpenMetadata holds.
@@ -137,7 +147,9 @@ def fetch_state(client: OpenMetadataClient, expected: set[str]) -> CatalogState:
                     raise
             else:
                 found.add(fqn)
-        query = urllib.parse.urlencode({"fqn": PLATINUM_FQN, "type": "table", "upstreamDepth": 1, "downstreamDepth": 0})
+        query = urllib.parse.urlencode(
+            {"fqn": lineage_table, "type": "table", "upstreamDepth": 1, "downstreamDepth": 0}
+        )
         lineage = _LineageBody.model_validate(client.call("GET", f"{LINEAGE_PATH}?{query}"))
     except ValidationError as err:
         message = f"Unexpected OpenMetadata response: {err}"
@@ -145,26 +157,35 @@ def fetch_state(client: OpenMetadataClient, expected: set[str]) -> CatalogState:
     return CatalogState(version=version, tables=found, platinum_upstream_edges=len(lineage.upstream_edges))
 
 
-def main() -> None:
+def check_openmetadata(
+    settings: OpenMetadataSettings, catalog: LakeCatalog, defs: dg.Definitions, expectation: CatalogExpectation
+) -> None:
     """Query OpenMetadata and write the counts.
 
     Writes ``not in DuckLake: <fqn>`` for an asset table that does not exist in DuckLake.
-    Exits 1 when an existing table or the lineage is missing.
+
+    Args:
+        settings: The OpenMetadata settings.
+        catalog: The lake catalog.
+        defs: The definitions of the code location.
+        expectation: The source database and the lineage table.
+
+    Raises:
+        SystemExit: Code 1 when a call fails, or an existing table or the lineage is missing.
     """
-    settings = OpenMetadataSettings()
-    defs = importlib.import_module("etl.definitions").defs
     assets = [asset for asset in defs.assets or [] if isinstance(asset, dg.AssetsDefinition)]
-    expected = expected_tables(defs.resolve_asset_graph().asset_nodes, ods_asset_keys(assets))
+    expected = expected_tables(defs.resolve_asset_graph().asset_nodes, expectation.source, ods_asset_keys(assets))
     try:
         base_url, password = credentials(settings)
         client = OpenMetadataClient(base_url, login(base_url, ADMIN_EMAIL, password))
-        ducklake = {r.fqn for r in table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_columns())}
+        columns = ducklake_columns(catalog)
+        ducklake = {r.fqn for r in table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, columns)}
         checked, absent = split_absent(expected, ducklake)
-        state = fetch_state(client, checked)
+        state = fetch_state(client, checked, expectation.lineage_table)
     except (OSError, OpenMetadataError) as err:
         logger.exception("OpenMetadata check failed")
         raise SystemExit(1) from err
-    lines = missing_lines(checked, state)
+    lines = missing_lines(checked, state, expectation.lineage_table)
     sys.stdout.write(f"version: {state.version}\n")
     sys.stdout.write(f"tables found: {len(checked & state.tables)} of {len(checked)}\n")
     sys.stdout.write(f"platinum upstream edges: {state.platinum_upstream_edges}\n")
@@ -174,8 +195,3 @@ def main() -> None:
         sys.stdout.write(f"MISSING: {line}\n")
     if lines:
         raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    main()

@@ -1,21 +1,44 @@
 # SPDX-License-Identifier: MPL-2.0
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import duckdb
 import pytest
+from pydantic import Secret
 
 from srdp.openmetadata import setup as openmetadata_setup
-from srdp.openmetadata.client import OpenMetadataError
+from srdp.openmetadata.client import OpenMetadataError, OpenMetadataSettings
 from srdp.openmetadata.setup import (
+    SourceCatalog,
     SourceColumn,
+    _source_columns,
     column_type,
+    ducklake_columns,
     ensure_admin_password,
     missing_tables,
+    setup_openmetadata,
     source_edges,
     table_requests,
 )
 
 NEW = "New-pass1!"
+
+
+def _edu_source(schema: str = "public") -> SourceCatalog:
+    return SourceCatalog(
+        service="edu_source", database="edu", schema_name=schema, bronze_tables={"course": "edu_course"}
+    )
+
+
+def _fake_source(monkeypatch, schema: str, rows: list[tuple[str, str, str, str]]) -> list[tuple[str, object]]:
+    """Fake the source database, and return the executed queries with their parameters."""
+    executed: list[tuple[str, object]] = []
+    cursor = SimpleNamespace(
+        execute=lambda query, parameters: executed.append((query, parameters)), fetchall=lambda: rows
+    )
+    connection = SimpleNamespace(cursor=lambda: nullcontext(cursor), close=lambda: None)
+    monkeypatch.setattr(openmetadata_setup.psycopg2, "connect", lambda _dsn: connection)
+    return executed
 
 
 def _column(schema: str, table: str, column: str, data_type: str = "VARCHAR") -> SourceColumn:
@@ -68,18 +91,26 @@ def test_dlt_tables_are_skipped():
 
 def test_missing_source_table_is_named():
     """A wanted table without a request is returned by its FQN."""
-    requests = table_requests("hr_source", "hr", [_column("public", "employee", "id")])
-    wanted = ["hr_source.hr.public.employee", "hr_source.hr.public.contract"]
-    assert missing_tables(requests, wanted) == ["hr_source.hr.public.contract"]
+    requests = table_requests("edu_source", "edu", [_column("public", "course", "id")])
+    wanted = ["edu_source.edu.public.course", "edu_source.edu.public.programme"]
+    assert missing_tables(requests, wanted) == ["edu_source.edu.public.programme"]
 
 
-def test_source_edges_point_to_bronze():
-    """Each HR source table links to its bronze table."""
-    assert source_edges() == [
-        ("hr_source.hr.public.organisation_unit", "srdp_ducklake.ducklake.bronze.hr_organisation_unit"),
-        ("hr_source.hr.public.employee", "srdp_ducklake.ducklake.bronze.hr_employee"),
-        ("hr_source.hr.public.contract", "srdp_ducklake.ducklake.bronze.hr_contract"),
-    ]
+def test_edges_follow_source():
+    """Each source table links to the bronze table that the source catalog names."""
+    assert source_edges(_edu_source()) == [("edu_source.edu.public.course", "srdp_ducklake.ducklake.bronze.edu_course")]
+
+
+def test_source_schema_is_a_parameter(monkeypatch):
+    """The schema and the table names of the source go to Postgres as query parameters."""
+    executed = _fake_source(monkeypatch, "study", [])
+
+    _source_columns(_edu_source("study"), Secret("postgresql://u:p@127.0.0.1:1/edu"))
+
+    (query, parameters) = executed[0]
+    assert "study" not in query
+    assert "table_schema = %s AND table_name = ANY(%s)" in query
+    assert parameters == ("study", ["course"])
 
 
 @pytest.fixture
@@ -148,35 +179,48 @@ def test_openmetadata_where_skips_lake(monkeypatch):
         conn.execute(f"CREATE SCHEMA ducklake.{schema}")
         conn.execute(f"CREATE TABLE ducklake.{schema}.t (a INT)")
     catalog = SimpleNamespace(connect=lambda: conn)
-    monkeypatch.setattr(openmetadata_setup, "get_lake_catalog", lambda _settings: catalog)
 
-    columns = openmetadata_setup.ducklake_columns()
+    columns = ducklake_columns(catalog)
 
     assert [(column.schema_name, column.table_name) for column in columns] == [("gold", "t")]
 
 
-def test_openmetadata_maps_lake_namespace(monkeypatch):
-    """With LAKE_FORMAT=iceberg the lineage setting maps namespace iceberg to srdp_ducklake."""
-    sent: dict[str, object] = {}
+class _Client:
+    """Records every call and answers each with an id that names the path."""
 
-    class _Client:
-        def __init__(self, *_args: object) -> None:
-            pass
+    calls: list[tuple[str, str, object]]
 
-        def call(self, _method: str, path: str, body: object = None) -> dict[str, str]:
-            sent[path] = body
-            return {"id": "1"}
+    def __init__(self, *_args: object) -> None:
+        pass
 
-    monkeypatch.setenv("LAKE_FORMAT", "iceberg")
-    monkeypatch.setattr(openmetadata_setup, "credentials", lambda _settings: ("http://om.invalid", NEW))
+    def call(self, method: str, path: str, body: object = None) -> dict[str, str]:
+        self.calls.append((method, path, body))
+        return {"id": path.rsplit("/", 1)[-1]}
+
+
+@pytest.fixture
+def om_calls(monkeypatch) -> list[tuple[str, str, object]]:
+    """Fake the OpenMetadata login and client, and return the recorded calls."""
+    _Client.calls = []
     monkeypatch.setattr(openmetadata_setup, "ensure_admin_password", lambda _url, _password: "token")
     monkeypatch.setattr(openmetadata_setup, "OpenMetadataClient", _Client)
-    monkeypatch.setattr(openmetadata_setup, "ducklake_columns", list)
-    monkeypatch.setattr(openmetadata_setup, "_source_columns", list)
-    monkeypatch.setattr(openmetadata_setup, "source_edges", list)
+    return _Client.calls
 
-    openmetadata_setup.main()
 
+def _settings() -> OpenMetadataSettings:
+    return OpenMetadataSettings(url="http://om.invalid", admin_password=NEW)
+
+
+def test_openmetadata_maps_lake_namespace(monkeypatch, om_calls):
+    """With an iceberg catalog the lineage setting maps namespace iceberg to srdp_ducklake."""
+    monkeypatch.setattr(openmetadata_setup, "ducklake_columns", lambda _catalog: [])
+    monkeypatch.setattr(openmetadata_setup, "_source_columns", lambda _source, _dsn: [])
+    monkeypatch.setattr(openmetadata_setup, "source_edges", lambda _source: [])
+    catalog = SimpleNamespace(lineage_namespace="iceberg")
+
+    setup_openmetadata(_settings(), catalog, _edu_source(), Secret("unused"))
+
+    sent = {path: body for _, path, body in om_calls}
     assert sent["/api/v1/system/settings"] == {
         "config_type": "openLineageSettings",
         "config_value": {
@@ -186,3 +230,22 @@ def test_openmetadata_maps_lake_namespace(monkeypatch):
             "defaultPipelineService": "openlineage",
         },
     }
+
+
+def test_setup_registers_the_given_source(monkeypatch, om_calls):
+    """The service, database, tables and lineage of the source come from the source catalog."""
+    _fake_source(monkeypatch, "public", [("public", "course", "id", "text")])
+    lake = [_column("bronze", "edu_course", "id")]
+    monkeypatch.setattr(openmetadata_setup, "ducklake_columns", lambda _catalog: lake)
+    catalog = SimpleNamespace(lineage_namespace="ducklake")
+
+    setup_openmetadata(_settings(), catalog, _edu_source(), Secret("postgresql://u:p@127.0.0.1:1/edu"))
+
+    puts = [(path, body) for method, path, body in om_calls if method == "PUT"]
+    assert ("/api/v1/services/databaseServices", {"name": "edu_source", "serviceType": "CustomDatabase"}) in puts
+    assert ("/api/v1/databases", {"name": "edu", "service": "edu_source"}) in puts
+    assert [body["databaseSchema"] for path, body in puts if path == "/api/v1/tables"] == [
+        "srdp_ducklake.ducklake.bronze",
+        "edu_source.edu.public",
+    ]
+    assert [path for path, _ in puts].count("/api/v1/lineage") == 1

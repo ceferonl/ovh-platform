@@ -96,9 +96,8 @@ def test_openmetadata_drops_ods_dataset():
 
 @pytest.mark.filterwarnings("ignore:Parameter `repository_def`")
 def test_openmetadata_keeps_iceberg_datasets(monkeypatch, materialized_chain_run):
-    """With LAKE_FORMAT=iceberg the sensor pushes the inputs and outputs in namespace iceberg."""
+    """With namespace iceberg the sensor pushes the inputs and outputs in namespace iceberg."""
     pushed: list[RunEvent] = []
-    monkeypatch.setenv("LAKE_FORMAT", "iceberg")
     monkeypatch.setattr(
         "srdp.openmetadata.sensor.push_run_events", lambda _settings, events, _log: pushed.extend(events)
     )
@@ -113,7 +112,7 @@ def test_openmetadata_keeps_iceberg_datasets(monkeypatch, materialized_chain_run
     )
     settings = OpenMetadataSettings(enabled=True, url=URL, admin_password="x")  # noqa: S106  # throwaway test value
 
-    make_openmetadata_sensor(settings)(context)
+    make_openmetadata_sensor(settings, "iceberg")(context)
 
     (event,) = [e for e in pushed if e.job.name == "child_asset"]
     assert [(i.namespace, i.name) for i in event.inputs or []] == [("iceberg", "ducklake.main.parent_asset")]
