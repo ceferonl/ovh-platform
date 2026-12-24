@@ -9,7 +9,7 @@ from contracts import load_contracts, with_contract
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.definitions import defs as hhs_hr_defs
+import etl.definitions as hhs_hr
 from etl.openmetadata import (
     BATCH_PATH,
     BatchSummary,
@@ -100,14 +100,14 @@ def build_defs(settings: CatalogSettings) -> dg.Definitions:
         message = f"CATALOG_SPIKE_CATALOG must be openmetadata or datahub, got {settings.catalog!r}"
         raise ValueError(message)
     assets = dg.map_asset_specs(
-        partial(with_contract, contracts=load_contracts(settings.contracts_dir)), list(hhs_hr_defs.assets or [])
+        partial(with_contract, contracts=load_contracts(settings.contracts_dir)), list(hhs_hr.defs.assets or [])
     )
     return dg.Definitions(
         assets=assets,
-        asset_checks=hhs_hr_defs.asset_checks,
-        jobs=hhs_hr_defs.jobs,
-        sensors=[*(hhs_hr_defs.sensors or []), catalog_sensor],
-        resources=hhs_hr_defs.resources,
+        asset_checks=hhs_hr.defs.asset_checks,
+        jobs=hhs_hr.defs.jobs,
+        sensors=[*(hhs_hr.defs.sensors or []), catalog_sensor],
+        resources=hhs_hr.defs.resources,
     )
 
 

@@ -437,12 +437,13 @@ services:
       - ducklake-data:/data/ducklake
     networks: [spike]
     # The DataHub plugin lags the server release: v1.9.0.7 is the latest on PyPI, the server is v1.10.0.
+    # Only the datahub run installs it, so the openmetadata run keeps the versions of uv.lock.
     entrypoint:
       - sh
       - -c
       - >-
         uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra openlineage --extra infra
-        && uv pip install -q acryl-datahub-dagster-plugin==1.9.0.7
+        && if [ "$$CATALOG_SPIKE_CATALOG" = datahub ]; then uv pip install -q --python /cache/venv/bin/python acryl-datahub-dagster-plugin==1.9.0.7; fi
         && exec /cache/venv/bin/python "$$@"
       - dagster
     command: ["-m", "dagster", "dev", "-h", "0.0.0.0", "-p", "3000", "-m", "catalog_defs"]

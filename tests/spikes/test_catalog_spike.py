@@ -267,6 +267,13 @@ def test_catalog_defs_openmetadata(monkeypatch: pytest.MonkeyPatch) -> None:
     assert spec.description == contracts()["gold.hr_employee"].description
 
 
+def test_catalog_defs_has_one_definitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dagster loads the module only with one Definitions object at module scope."""
+    catalog_env(monkeypatch, "openmetadata")
+    module = load("catalog_defs")
+    assert [name for name, value in vars(module).items() if isinstance(value, dg.Definitions)] == ["defs"]
+
+
 def test_catalog_defs_rejects_unknown_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     """An unknown CATALOG_SPIKE_CATALOG makes the import raise ValueError."""
     catalog_env(monkeypatch, "bogus")
