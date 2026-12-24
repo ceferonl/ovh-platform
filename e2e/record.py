@@ -77,7 +77,7 @@ from secret_guard import (
     probe_value,
 )
 
-from oeapi import ENV_FILE_PATH, DemoSettings, demo_http_client, fetch_token, load_accounts
+from oeapi import ENV_FILE_PATH, ROLE_ACCOUNT, DemoSettings, demo_http_client, fetch_token, load_accounts
 from srdp.orchestration.chain import CHAIN_JOB_NAME
 from srdp.quarantine import CHECK_NAME
 from stack import (
@@ -130,7 +130,7 @@ LOGIN_NAME_FIELD = "input[name=loginName]"
 PASSWORD_FIELD = "input[name=password]"  # noqa: S105  # a CSS selector, not a password
 RUN_SUCCESS_TEXT = "Success"
 SCREEN_HOSTS = ("dagster", "duckdb", "marquez")
-TOKEN_NAME = "token:hhs-demo-client"  # noqa: S105  # name of a guard entry, not a secret
+TOKEN_NAME = f"token:{ROLE_ACCOUNT}"
 NOISY_LOGGERS = ("httpx", "httpcore")
 
 # Reads what the screen shows: the visible text and the values of input fields.
@@ -158,7 +158,7 @@ class RecordSettings(BaseSettings):
     Attributes:
         record_environment: Name of the environment on the title page.
         output_root: Folder that holds one folder per recording.
-        viewer_file: File with the login of `hhs-demo-viewer`.
+        viewer_file: File with the login of `demo-viewer`.
         ca_file: CA certificate of the stack, from `SSL_CERT_FILE`.
     """
 

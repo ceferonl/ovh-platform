@@ -762,6 +762,10 @@ setup:
   pgUser: postgres
   # Database that srdp-setup connects to for role and database changes. Managed Postgres names it differently, such as defaultdb.
   pgDatabase: postgres
+  # libpq options of the setup connections (PGOPTIONS), for an admin role that is no superuser.
+  pgOptions: ""
+  # SQL that runs in template1 before setup, for a managed Postgres whose template differs from the default.
+  templateSql: ""
   # When disabled, the databases must exist already, consumers wait for them.
   # Zitadel needs the Job, see templates/validate.yaml.
   enabled: true

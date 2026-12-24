@@ -44,13 +44,17 @@ def dlt_destination(catalog: LakeCatalog) -> DltWriteTarget:
 
 
 def _ducklake_destination(target: DltLakeTarget) -> Destination:
-    """Build the dlt ``ducklake`` destination for ``target``."""
+    """Build the dlt ``ducklake`` destination for ``target``.
+
+    Each connection runs the attach statements before dlt runs its own ``ATTACH IF NOT EXISTS``.
+    """
     credentials = DuckLakeCredentials(
         ducklake_name=DUCKLAKE_NAME,
         catalog=target.catalog_url.get_secret_value(),
         metadata_schema=METADATA_SCHEMA,
         storage=_storage_configuration(target.storage),
     )
+    credentials.statements = [statement.get_secret_value() for statement in target.attach_statements]
     if target.extension_directory is not None:
         credentials.global_config = {
             "extension_directory": target.extension_directory,

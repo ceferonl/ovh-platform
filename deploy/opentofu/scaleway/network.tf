@@ -1,9 +1,9 @@
 resource "scaleway_vpc" "srdp" {
-  name = "srdp-hhs-lakehouse"
+  name = "platform-lakehouse"
 }
 
 resource "scaleway_vpc_private_network" "srdp" {
-  name   = "srdp-hhs-lakehouse"
+  name   = "platform-lakehouse"
   vpc_id = scaleway_vpc.srdp.id
 }
 
@@ -12,7 +12,7 @@ resource "scaleway_vpc_public_gateway_ip" "srdp" {
 }
 
 resource "scaleway_vpc_public_gateway" "srdp" {
-  name  = "srdp-hhs-lakehouse"
+  name  = "platform-lakehouse"
   type  = "VPC-GW-S"
   zone  = var.zone
   ip_id = scaleway_vpc_public_gateway_ip.srdp.id

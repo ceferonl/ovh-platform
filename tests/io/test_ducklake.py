@@ -304,3 +304,35 @@ def test_other_schema_conflict_is_raised(tmp_path: Path) -> None:
         DuckLakeCatalog(_settings(), LocalStorageBackend(str(tmp_path))).ensure_schema(
             cast("duckdb.DuckDBPyConnection", conn), "silver"
         )
+
+
+# Tuning options
+
+
+@pytest.mark.parametrize(
+    ("value", "stored"),
+    [("1", "1"), ("64000000", "64000000"), ("9007199254740992", "9007199254740992")],
+)
+@pytest.mark.usefixtures("ducklake_env")
+def test_a_writer_sets_the_target_file_size(monkeypatch, value, stored):
+    """The number of bytes in the environment ends up unchanged in the options of a real catalog."""
+    monkeypatch.setenv("DUCKLAKE_TARGET_FILE_SIZE", value)
+    settings = _settings()
+
+    with duckdb.connect() as conn:
+        DuckLakeCatalog(settings, storage_backend_from_env(settings)).attach(conn, writer=True)
+        rows = conn.execute("SELECT value FROM ducklake.options() WHERE option_name = 'target_file_size'").fetchall()
+
+    assert rows == [(stored,)]
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "1.5", "64MB", "lots", "9007199254740993"])
+def test_an_invalid_target_file_size_is_named(monkeypatch, value):
+    """The settings refuse the value before any connection, and the error repeats it."""
+    monkeypatch.setenv("DUCKLAKE_TARGET_FILE_SIZE", value)
+
+    with pytest.raises(ValidationError) as exc:
+        _settings()
+
+    assert [error["loc"] for error in exc.value.errors()] == [("target_file_size",)]
+    assert f"got '{value}'" in str(exc.value)

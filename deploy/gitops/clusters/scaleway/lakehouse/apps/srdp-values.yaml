@@ -4,7 +4,19 @@ metadata:
   name: srdp
   namespace: srdp
 spec:
-  version: "0.1.0-rc.5"
+  version: "0.1.0-rc.7"
+  # Until #356 moves srdp/base to a platform-v* chart: its layers and its signer differ from the pin in srdp/base.
+  valuesFiles:
+    - values.yaml
+    - values-prod.example.yaml
+    - values-platform.yaml
+    - values-hr.yaml
+    - values-padc.yaml
+  verify:
+    provider: cosign
+    matchOIDCIdentity:
+      - issuer: "^https://token\\.actions\\.githubusercontent\\.com$"
+        subject: "^https://github\\.com/ceferonl/polder/\\.github/workflows/platform-release\\.yml@refs/tags/platform-v.*$"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -12,6 +24,20 @@ metadata:
   name: srdp
   namespace: srdp
 spec:
+  # The admin of Scaleway Managed PostgreSQL is no superuser. Since PostgreSQL 16 it may not SET ROLE to a role it
+  # creates, so CREATE DATABASE ... OWNER fails without this setting.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Job
+              name: srdp-setup
+            patch: |
+              - op: add
+                path: /spec/template/spec/containers/0/env/-
+                value:
+                  name: PGOPTIONS
+                  value: "-c createrole_self_grant=set,inherit"
   values:
     global:
       domain: ${SRDP_DOMAIN}

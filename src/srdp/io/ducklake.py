@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import quote
 
 import duckdb
-from pydantic import Field
+from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
@@ -34,6 +34,7 @@ logger = logging.getLogger("srdp.io.ducklake")
 _CATALOG_SECRET = "ducklake_catalog"  # noqa: S105  # the name of a DuckDB secret
 _SCHEMA_RACE_ERROR = "another transaction has created a schema with this name already"
 PG_POOL_MAX_CONNECTIONS = 64
+MAX_TARGET_FILE_SIZE = 2**53  # DuckDB rounds a larger number of bytes
 
 
 # ---------------------------------------------------------------------------
@@ -77,9 +78,19 @@ class DuckLakeSettings(BaseSettings):
 
     extension_directory: str | None = None
 
-    target_file_size: int | None = None
+    target_file_size: int | None = Field(default=None, ge=1, le=MAX_TARGET_FILE_SIZE, description="Size in bytes.")
     parquet_compression: str | None = None
     per_thread_output: bool | None = None
+
+    @field_validator("target_file_size", mode="wrap")
+    @classmethod
+    def _name_invalid_size(cls, value: object, handler: ValidatorFunctionWrapHandler) -> int | None:
+        """Repeat an invalid size in the error, because ``hide_input_in_errors`` leaves it out."""
+        try:
+            return handler(value)
+        except ValidationError as err:
+            msg = f"takes a whole number of bytes from 1 to {MAX_TARGET_FILE_SIZE}, got {value!r}"
+            raise ValueError(msg) from err
 
     @property
     def pg_connection_string(self) -> str:
@@ -125,21 +136,16 @@ def _libpq_value(value: str) -> str:
 
 def _apply_tuning_options(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
     """Write the ``DUCKLAKE_*`` tuning options into the catalog. Only the writer role may do this."""
-    tuning: list[tuple[str, int | str | bool]] = []
+    tuning: list[tuple[str, str | bool]] = []
     if settings.target_file_size is not None:
-        tuning.append(("target_file_size", settings.target_file_size))
+        tuning.append(("target_file_size", f"{settings.target_file_size}B"))  # DuckDB refuses a size without a unit
     if settings.parquet_compression is not None:
         tuning.append(("parquet_compression", settings.parquet_compression))
     if settings.per_thread_output is not None:
         tuning.append(("per_thread_output", settings.per_thread_output))
 
     for option, value in tuning:
-        if isinstance(value, str):
-            sql_value = f"'{value}'"
-        elif isinstance(value, bool):
-            sql_value = str(value).lower()
-        else:
-            sql_value = str(value)
+        sql_value = f"'{value}'" if isinstance(value, str) else str(value).lower()
         conn.execute(f"CALL ducklake_set_option('{LAKE_ALIAS}', '{option}', {sql_value})")
         logger.info("DuckLake option %s = %s", option, value)
 
@@ -195,7 +201,12 @@ def _prepare_connection(
 def _create_catalog_secret(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
     """Hold the Postgres password in a temporary DuckDB secret, which DuckDB redacts and never writes to disk."""
     load_extension(conn, "postgres")
-    conn.execute(
+    conn.execute(_catalog_secret_sql(settings))
+
+
+def _catalog_secret_sql(settings: DuckLakeSettings) -> str:
+    """Build the statement that creates the temporary secret with the Postgres password."""
+    return (
         f"CREATE OR REPLACE TEMPORARY SECRET {_CATALOG_SECRET} "
         f"(TYPE postgres, PASSWORD {sql_string(settings.pg_password)})"
     )
@@ -351,17 +362,18 @@ class DuckLakeCatalog(LakeCatalog):
             conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
 
     def dlt_credentials(self) -> DltLakeTarget:
-        """Return the Postgres catalog URL, the data location and the extension directory for dlt.
+        """Return the Postgres catalog URL, the attach statements, the data location and the extension directory.
 
-        The catalog URL carries the percent-encoded user and password.
+        The catalog URL carries the percent-encoded user and no password, because DuckDB repeats it in its errors.
+        The first attach statement holds the password. DuckDB repeats only the second one.
         """
         settings = self._settings
         user = quote(settings.pg_user, safe="")
-        password = quote(settings.pg_password, safe="")
-        catalog_url = f"postgresql://{user}:{password}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
+        catalog_url = f"postgresql://{user}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
         return DltLakeTarget(
             kind="ducklake",
             catalog_url=catalog_url,
+            attach_statements=[_catalog_secret_sql(settings), _attach_sql(settings, self._storage)],
             storage=_dlt_storage(self._storage),
             extension_directory=settings.extension_directory,
         )

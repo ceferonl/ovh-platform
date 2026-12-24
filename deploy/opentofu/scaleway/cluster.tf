@@ -3,7 +3,7 @@ data "scaleway_k8s_version" "latest" {
 }
 
 resource "scaleway_k8s_cluster" "srdp" {
-  name                        = "srdp-hhs-lakehouse"
+  name                        = "platform-lakehouse"
   version                     = coalesce(var.kube_version, data.scaleway_k8s_version.latest.name)
   cni                         = "cilium"
   private_network_id          = scaleway_vpc_private_network.srdp.id
@@ -18,9 +18,9 @@ resource "scaleway_k8s_pool" "default" {
   name                = "default"
   node_type           = var.node_type
   zone                = var.zone
-  size                = 2
-  min_size            = 1
-  max_size            = 3
+  size                = 3
+  min_size            = 3
+  max_size            = 5
   autoscaling         = true
   public_ip_disabled  = true
   wait_for_pool_ready = true

@@ -13,12 +13,12 @@ terraform {
   }
 
   # The path comes from just scaleway-up and lies outside the checkout,
-  # in ~/.config/srdp-hhs/scaleway-bootstrap.tfstate.
+  # in ~/.config/platform/scaleway-bootstrap.tfstate.
   backend "local" {}
 }
 
 # Reads SCW_ACCESS_KEY, SCW_SECRET_KEY, SCW_DEFAULT_ORGANIZATION_ID and SCW_DEFAULT_PROJECT_ID
-# from ~/.config/srdp-hhs/scaleway.secrets.
+# from ~/.config/platform/scaleway.secrets.
 provider "scaleway" {
   region = local.region
 }
