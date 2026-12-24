@@ -1,0 +1,48 @@
+# Roadmap: later werk en het moment waarop het nodig is
+
+Deze roadmap bewaart werk dat nu niet nodig is, en zegt wanneer het aan de beurt komt.
+[Keuzes: nu in de demo en later op een platform](keuzes-nu-en-later.md) beschrijft per onderwerp wat later beter past, waarom, en wat wij hebben getest.
+
+De roadmap is ingedeeld op het moment dat het werk nodig maakt, en noemt geen datums.
+Het kan zijn dat een later moment eerder komt.
+
+## Zo werkt de roadmap
+
+- Een regel verwijst naar een gesloten issue met de uitwerking, of naar een notitie als er nog geen uitwerking is.
+- Komt het moment, dan gaat het issue weer open en verdwijnt de regel.
+- Een regel zonder issue krijgt pas dan een issue.
+- Werk met een vaste datum of een lopende vraag bij een ander blijft een open issue, want een roadmap waarschuwt niet op tijd.
+
+De regels voor de labels staan in [Labels](../developer/labels.md#later-work).
+
+## 1. OVHcloud verhoogt het quotum
+
+Dit werk staat al in open issues, in de milestone "Vervolg: gescheiden omgevingen na uitbreiding bij OVHcloud".
+Het antwoord van OVHcloud staat in #264.
+
+| Onderwerp | Wat het oplevert | Uitwerking |
+|---|---|---|
+| Stage en prod in een eigen project | Een test raakt productie niet | De genoemde milestone |
+
+## 2. Een eerste klant tekent of betaalt
+
+| Onderwerp | Wat het oplevert | Uitwerking |
+|---|---|---|
+| OVHcloud Startup Program aanvragen | Tegoed en hulp van een engineer in het eerste jaar. Deelnemen kan maar één keer, dus te vroeg aanvragen kost het tegoed | #318 en [de programma's van OVHcloud](ovhcloud-programmas.md) |
+
+## 3. Een instelling neemt het platform in productie
+
+| Onderwerp | Wat het oplevert | Uitwerking |
+|---|---|---|
+| Beheerde Harbor als registry voor het cluster | Een nieuwe pod start ook als een publieke registry uitvalt of een image verdwijnt | #439 |
+| Eén schakelaar voor hoge beschikbaarheid | De API, de hub en de login blijven werken als één node uitvalt. Dat vraagt een cluster met meer nodes, en bij voorkeur meer zones | #411 |
+
+## 4. Een tweede instelling of een extern team komt op hetzelfde platform
+
+De uitwerking van deze drie onderwerpen staat in [de vergelijking met een gedeeld developer platform](../research/2026-12-24-vergelijking-developer-platform.md).
+
+| Onderwerp | Wat het oplevert | Uitwerking |
+|---|---|---|
+| Een sjabloon per tenant, met namespace, quotum, rechten en netwerkregels | Een team kan de andere teams op het cluster niet verdringen of bereiken | Nog geen issue |
+| Beleid met een tool zoals Kyverno | Een fout in de manifesten van een ander valt op voordat hij schade doet | Nog geen issue |
+| Inloggen via een onderwijsfederatie | Gebruikers van meer instellingen en gasten loggen in met hun eigen account | Nog geen issue |

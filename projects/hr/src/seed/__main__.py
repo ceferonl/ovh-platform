@@ -12,7 +12,7 @@ from psycopg2.extensions import connection
 from seed import lakehouse, source
 from seed.generate import generate
 from seed.settings import SourceSettings
-from srdp.io.ducklake import DuckLakeSettings
+from srdp.io.lake import LakeSettings, get_lake_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ COMMANDS = (
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run one seed command against the HR source, or ``cdc-reset`` against DuckLake only.
+    """Run one seed command against the HR source, or ``cdc-reset`` against the lake only.
 
     Args:
         argv: The arguments without the program name. Read from ``sys.argv`` if not given.
@@ -45,13 +45,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=COMMANDS)
     command = parser.parse_args(argv).command
     if command == "cdc-reset":
-        lakehouse.drop_cdc_generation(DuckLakeSettings())
+        lakehouse.drop_cdc_generation(get_lake_catalog(LakeSettings()))
         return 0
     settings = SourceSettings()
     if command == "reset":
-        ducklake_settings = DuckLakeSettings()
+        catalog = get_lake_catalog(LakeSettings())
         lakehouse.drop_pipeline_state()
-        lakehouse.drop_schemas(ducklake_settings)
+        lakehouse.drop_schemas(catalog)
     with closing(psycopg2.connect(settings.dsn.get_secret_value())) as conn:
         try:
             _run(command, conn)

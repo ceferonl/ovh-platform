@@ -53,7 +53,7 @@ The decisive reason is single-node operational simplicity. SRDP's design point i
 
 ### Write path: Dagster IO manager
 
-The IO manager (`srdp.io.ducklake`) is the default write path into DuckLake. Asset code contains no storage logic; the IO manager handles persistence and catalog registration automatically. The asset-key-to-catalog mapping is specified in [ADR-0004](./0004-data-organization-and-ingestion.md), and the catalog dimension (project) in [ADR-0006](./0006-deployment-and-project-isolation-model.md).
+The IO manager (`srdp.io.io_manager`) is the default write path into DuckLake. Asset code contains no storage logic; the IO manager handles persistence and catalog registration automatically. The asset-key-to-catalog mapping is specified in [ADR-0004](./0004-data-organization-and-ingestion.md), and the catalog dimension (project) in [ADR-0006](./0006-deployment-and-project-isolation-model.md).
 
 Other writers, such as dbt or dlt, are only permitted explicitly, each with its own decision (for dlt, [ADR-0012](./0012-dlt-alongside-dagster.md)).
 A permitted writer runs inside Dagster, writes through DuckLake's catalog with the platform's catalog settings, and keeps the catalog and lineage complete.
@@ -114,7 +114,11 @@ Both log the callback after oauth2-proxy has exchanged the `code`, and a `code` 
 Traefik 3.6 cannot drop the query string from its access log, and dropping the whole path would make that log useless.
 In Compose only the operator of the host reads the raw output, and that operator can already read the secrets.
 In Kubernetes the right to read pod logs needs the same care as the right to read Secrets.
-Issue #427 plans to keep the DuckLake password out of the connection string, so it no longer reaches the raw output either.
+Since issue #427 the connection string of the DuckLake `ATTACH` holds no password, so an error of that connection no longer shows it in the raw output either.
+A temporary DuckDB secret supplies the password, and DuckDB redacts it when a user lists the secrets.
+A libpq `passfile` would also keep the password out of the string, but every user of a SQL console could read that file with `read_text`.
+The dlt load into bronze builds its own connection from a URL that still holds the password of the writer role, and the `password=` rule of Alloy does not match that URL.
+Issue #434 tracks that connection.
 
 The sovereignty score of Grafana is 10 / 60 / 65 (see `docs/reference/keuzes-nu-en-later.md`).
 Loki and Alloy come from the same company, Grafana Labs, so they carry the same score.

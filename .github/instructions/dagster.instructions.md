@@ -22,8 +22,13 @@ PostgreSQL is the stateful backend. It stores run history, event logs, schedules
 ### Assets
 
 - Use typed return annotations: `Output[pl.DataFrame]`, `Output[str]`.
-- Register `ducklake_io_manager` under the `"io_manager"` key, so it's every asset's default instead of an opt-in. An asset that can't produce a `pl.DataFrame`/`pl.LazyFrame` needs an explicit, differently-named `io_manager_key` to opt out visibly.
+- Register `lake_io_manager` (`srdp.io.io_manager`) under the `"io_manager"` key, so it's every asset's default instead of an opt-in. An asset that can't produce a `pl.DataFrame`/`pl.LazyFrame` needs an explicit, differently-named `io_manager_key` to opt out visibly.
 - `defs = Definitions(...)` is the only top-level export in `definitions.py`.
+
+### Lake access
+
+- Get the lake catalog with `get_lake_catalog(LakeSettings())` from `srdp.io.lake`.
+- Do not import `srdp.io.ducklake` in a project or a service.
 
 ### K8s resource profiles
 

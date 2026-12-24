@@ -5,6 +5,7 @@ from decimal import Decimal
 import dagster as dg
 import polars as pl
 from polars.testing import assert_frame_equal
+from tests.lake_connection import connect_lake
 from tests.projects.hr.etl.cdc_events import SNAPSHOT_TS_MS, at
 
 from etl.cdc import CDC_KEYS
@@ -13,7 +14,8 @@ from etl.ods import OdsSettings, connect, read_table
 from seed.generate import generate
 from seed.lakehouse import drop_cdc_generation
 from seed.source import TABLES
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.io.ducklake import DuckLakeSettings
+from srdp.io.lake import LakeSettings, get_lake_catalog
 
 CHANGE_MS = SNAPSHOT_TS_MS + 1000
 LATER_CHANGE_MS = SNAPSHOT_TS_MS + 2000
@@ -27,12 +29,12 @@ SEED_EMPLOYEES = 200
 
 
 def _rows(settings: DuckLakeSettings, query: str, parameters: Sequence[object] = ()) -> list[tuple]:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(query, parameters).fetchall()
 
 
 def _frame(settings: DuckLakeSettings, table: str) -> pl.DataFrame:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.sql(f"SELECT * FROM ducklake.{table}").pl()
 
 
@@ -250,7 +252,7 @@ def test_new_generation_keeps_current_gold(pad_d, ducklake_settings):
     pad_d.log.snapshot(generate(), SNAPSHOT_TS_MS)
     pad_d.run()
     before = _current_gold(ducklake_settings)
-    drop_cdc_generation(ducklake_settings)
+    drop_cdc_generation(get_lake_catalog(LakeSettings()))
     pad_d.new_generation().snapshot(generate(), CHANGE_MS)
     pad_d.run()
 
@@ -264,7 +266,7 @@ def test_new_generation_drops_vanished_row(pad_d, ducklake_settings):
     seed = generate()
     pad_d.log.snapshot(seed, SNAPSHOT_TS_MS)
     pad_d.run()
-    drop_cdc_generation(ducklake_settings)
+    drop_cdc_generation(get_lake_catalog(LakeSettings()))
     without_employee = pl.col("employee_id") != "100050"
     pad_d.new_generation().snapshot(
         seed._replace(
@@ -285,7 +287,7 @@ def test_mode_switch_keeps_gold(mode_switch, ducklake_settings):
     mode_switch.run_pad_a()
     pad_a = _current_gold(ducklake_settings)
     assert pad_a["hr_employee"].height == SEED_EMPLOYEES
-    drop_cdc_generation(ducklake_settings)
+    drop_cdc_generation(get_lake_catalog(LakeSettings()))
     mode_switch.run_pad_d()
     pad_d = _current_gold(ducklake_settings)
     mode_switch.run_pad_a()

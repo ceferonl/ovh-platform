@@ -7,7 +7,6 @@ import polars as pl
 import pytest
 from report.data import (
     REPORT_COLUMNS,
-    PlatinumVersion,
     build_report,
     previous_differing,
     report_totals,
@@ -16,6 +15,7 @@ from report.data import (
 )
 
 from etl.platinum_columns import FTE_PER_OU_COLUMNS
+from srdp.io.lake import TableVersion
 
 REFERENCE_DATE = date(2027, 1, 4)
 OTHER_DATE = date(2027, 1, 5)
@@ -42,8 +42,8 @@ def _frame(reference_date: date, ict_fte: str, *, with_ict: bool = True) -> pl.D
     return pl.DataFrame(rows, schema=SCHEMA, orient="row")
 
 
-def _version(snapshot_id: int) -> PlatinumVersion:
-    return PlatinumVersion(snapshot_id=snapshot_id, snapshot_time=datetime(2027, 1, snapshot_id, tzinfo=UTC))
+def _version(snapshot_id: int) -> TableVersion:
+    return TableVersion(snapshot_id=snapshot_id, snapshot_time=datetime(2027, 1, snapshot_id, tzinfo=UTC))
 
 
 @pytest.fixture

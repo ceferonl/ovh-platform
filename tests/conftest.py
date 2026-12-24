@@ -9,8 +9,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 import dagster as dg
+import polars as pl
 import pytest
 from dagster import DagsterInstance, DagsterRun, RepositoryDefinition
+
+from srdp.lineage import column_lineage_metadata
 
 DOCKER = shutil.which("docker")
 
@@ -99,6 +102,27 @@ def materialized_run() -> Iterator[tuple[DagsterRun, DagsterInstance, Repository
     repository_def = dg.Definitions(assets=[synthetic_asset]).get_repository_def()
     with dg.instance_for_test() as instance:
         result = dg.materialize([synthetic_asset], instance=instance)
+        run = instance.get_run_by_id(result.run_id)
+        assert run is not None
+        yield run, instance, repository_def
+
+
+@pytest.fixture
+def materialized_chain_run() -> Iterator[tuple[DagsterRun, DagsterInstance, RepositoryDefinition]]:
+    """Materialize a parent and a child asset with column lineage, and yield the run of both."""
+
+    @dg.asset
+    def parent_asset() -> dg.MaterializeResult:
+        return dg.MaterializeResult(metadata={"dagster/row_count": 1})
+
+    @dg.asset(deps=[parent_asset])
+    def child_asset() -> dg.MaterializeResult:
+        lineage = column_lineage_metadata({"name": pl.col("naam")}, ["parent_asset"])
+        return dg.MaterializeResult(metadata={"dagster/row_count": 1, **lineage})
+
+    repository_def = dg.Definitions(assets=[parent_asset, child_asset]).get_repository_def()
+    with dg.instance_for_test() as instance:
+        result = dg.materialize([parent_asset, child_asset], instance=instance)
         run = instance.get_run_by_id(result.run_id)
         assert run is not None
         yield run, instance, repository_def
