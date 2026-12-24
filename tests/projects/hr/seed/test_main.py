@@ -2,6 +2,7 @@ import uuid
 
 import pytest
 
+from seed import lakehouse
 from seed.__main__ import COMMANDS, main
 
 
@@ -58,3 +59,14 @@ def test_unknown_command_is_refused(seed_env):
     """The parser refuses a command outside COMMANDS."""
     with pytest.raises(SystemExit):
         main(["drop-all"])
+
+
+def test_cdc_reset_needs_no_source(monkeypatch):
+    """Seed cdc-reset runs without HR_SOURCE_DSN and calls drop_cdc_generation once."""
+    monkeypatch.delenv("HR_SOURCE_DSN", raising=False)
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
+    calls = []
+    monkeypatch.setattr(lakehouse, "drop_cdc_generation", calls.append)
+
+    assert main(["cdc-reset"]) == 0
+    assert len(calls) == 1

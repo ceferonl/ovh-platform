@@ -26,11 +26,12 @@ COMMANDS = (
     "cdc-demo",
     "cdc-update",
     "cdc-delete",
+    "cdc-reset",
 )
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run one seed command against the HR source.
+    """Run one seed command against the HR source, or ``cdc-reset`` against DuckLake only.
 
     Args:
         argv: The arguments without the program name. Read from ``sys.argv`` if not given.
@@ -41,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="seed", description="Fill the HR source Postgres of the platform.")
     parser.add_argument("command", choices=COMMANDS)
     command = parser.parse_args(argv).command
+    if command == "cdc-reset":
+        lakehouse.drop_cdc_generation(DuckLakeSettings())
+        return 0
     settings = SourceSettings()
     if command == "reset":
         ducklake_settings = DuckLakeSettings()
