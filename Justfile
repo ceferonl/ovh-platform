@@ -792,6 +792,67 @@ spike-lakekeeper-authz-down:
 	{{_spike_cube_docker}}; f={{quote(spike_lakekeeper_authz_secrets)}}; if [ -f "$f" ]; then cd spikes/lakekeeper-authz && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_lakekeeper_authz_secrets)}}
 
+# ─── Probe Iceberg on Lakekeeper with Garage (#382, separate Compose project) ─
+
+# Secret file of the probe, with the clients of Zitadel after the first iceberg-probe-up.
+iceberg_probe_secrets := home_directory() / ".config" / "platform" / "iceberg-probe.secrets"
+# The own CA of the probe, its server certificate and the admin token of the probe Zitadel.
+iceberg_probe_dir := home_directory() / ".config" / "platform" / "iceberg-probe"
+_iceberg_probe_compose := 'docker compose --env-file ' + quote(iceberg_probe_secrets) + ' -p srdp-iceberg-probe -f deploy/docker/docker-compose.iceberg-probe.yml'
+_iceberg_probe_python := "uv run --extra ducklake --extra dlt --with 'dlt[pyiceberg,s3]==1.33.0' --with 'pyiceberg==0.12.0' python projects/hr/probes"
+
+# Create the secret file with mode 600, the CA and the server certificate of the probe when they are missing.
+_iceberg-probe-secret:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f={{quote(iceberg_probe_secrets)}}
+	d={{quote(iceberg_probe_dir)}}
+	mkdir -p "$d/certs" "$d/pat"
+	if [ ! -f "$f" ]; then
+	  {
+	    printf 'ICEBERG_PROBE_DIR=%s\n' "$d"
+	    for name in PG_PASSWORD LAKEKEEPER_DB_PASSWORD OPENFGA_DB_PASSWORD ZITADEL_DB_PASSWORD OPENFGA_KEY GARAGE_ADMIN_TOKEN; do printf 'ICEBERG_PROBE_%s=%s\n' "$name" "$(openssl rand -hex 24)"; done
+	    printf 'ICEBERG_PROBE_ZITADEL_MASTERKEY=%s\n' "$(openssl rand -hex 16)"
+	    printf 'ICEBERG_PROBE_ZITADEL_ADMIN_PASSWORD=Aa1!%s\n' "$(openssl rand -hex 16)"
+	    for name in LAKEKEEPER_ENCRYPTION_KEY GARAGE_RPC_SECRET; do printf 'ICEBERG_PROBE_%s=%s\n' "$name" "$(openssl rand -hex 32)"; done
+	    for role in WRITER READER; do printf 'ICEBERG_PROBE_S3_%s_KEY_ID=GK%s\nICEBERG_PROBE_S3_%s_SECRET=%s\n' "$role" "$(openssl rand -hex 12)" "$role" "$(openssl rand -hex 32)"; done
+	  } > "$f"
+	fi
+	if [ ! -f "$d/certs/tls.crt" ]; then
+	  cd "$d/certs"
+	  openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=iceberg-probe CA' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout ca.key -out ca.crt 2>/dev/null
+	  openssl req -newkey rsa:2048 -nodes -subj '/CN=auth.iceberg-probe.localhost' -keyout tls.key -out tls.csr 2>/dev/null
+	  openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile <(printf 'subjectAltName=DNS:auth.iceberg-probe.localhost\nauthorityKeyIdentifier=keyid\nbasicConstraints=CA:FALSE\n') -out tls.crt 2>/dev/null
+	  chmod 644 ca.crt
+	  rm tls.csr
+	fi
+
+# Start the Iceberg probe stack and set up its bucket, accounts, warehouse and grants. A second run changes only what is missing.
+iceberg-probe-up: _iceberg-probe-secret
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} up -d --wait tls-proxy openfga garage
+	{{_iceberg_probe_python}}/iceberg_lakekeeper_setup.py identities
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} up -d --wait lakekeeper
+	{{_iceberg_probe_python}}/iceberg_lakekeeper_setup.py warehouse
+
+# Run the questions of the Iceberg probe, all of them or the given ones, such as 4 7. Logs a RESULT line per outcome.
+iceberg-probe-run *questions:
+	{{_iceberg_probe_python}}/iceberg_lakekeeper.py {{questions}}
+
+# Run the login of the Iceberg probe from a container in the network of the stack.
+iceberg-probe-run-container:
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} --profile run run --rm -T runner
+
+# Stop the Iceberg probe stack. The data and the secret file stay.
+iceberg-probe-stop:
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} stop
+
+# Remove the Iceberg probe stack with its volumes, its secret file and its CA.
+iceberg-probe-down:
+	{{_spike_cube_docker}}; if [ -f {{quote(iceberg_probe_secrets)}} ]; then {{_iceberg_probe_compose}} --profile run down -v --remove-orphans; fi
+	rm -rf {{quote(iceberg_probe_dir)}}
+	rm -f {{quote(iceberg_probe_secrets)}}
+
 # ─── Spike data catalog: OpenMetadata and DataHub (#168, separate Compose project) ─
 
 # Secret file of the spike: each user on the line before its password.
