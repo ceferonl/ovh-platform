@@ -298,7 +298,8 @@ Write these keys in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` before the first
 - `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
 - `TF_VAR_break_glass_cidr=<cidr>` is the address that may reach the Kubernetes API.
 - `TF_VAR_atlantis_cidr=<cidr>` is optional.
-  It comes from the output `atlantis_public_ips` of the hub, as soon as #237 turns Atlantis on.
+  It comes from the output `atlantis_public_ips` (`tofu output -json atlantis_public_ips` in `hub/`).
+  Set it again after each replacement of the Atlantis VM.
 - `TF_VAR_okms_id=<okms>` is the ID of the OKMS of the environment. `just padc-access <env>` writes it.
 - `TF_VAR_mesh_router=true` adds the mesh router to the environment.
   Leave it off until `just padc-mesh-key <env>` made the router key.
@@ -379,7 +380,16 @@ The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by defaul
 Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-{nonprod,prod}.pem` and `atlantis-{nonprod,prod}.secrets` in `~/.config/srdp-hhs/`.
 Each file `atlantis-{nonprod,prod}.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
 `TF_VAR_github_apps` is a map with the keys `nonprod` and `prod`, and each key holds `app_id` and `installation_id`.
-Issue #237 describes the live run.
+`TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
+Each entry of `TF_VAR_github_hook_cidrs` must be a range of `/20` or smaller.
+Get the ranges with `gh api meta --jq '[.hooks[] | select(contains("."))]'`.
+A new Atlantis pin or a new hook range replaces the VM, and the hub plan shows this.
+After a change of `ovhcloud-dev.secrets`, a hub run copies the new file to the VM (replace of `terraform_data.atlantis_env["nonprod/dev"]`).
+
+On 2026-12-24 Atlantis `nonprod` ran live for `envs/dev` only, as a fresh install.
+The versions were Atlantis 0.50.0, OpenTofu 1.13.13 and Traefik 3.8.3 on Debian 12, with a Let's Encrypt certificate through DNS-01.
+On dev, the plan also held the replace of the mesh router (#326) and drift of the load balancer (#246).
+Only the API allow-list was applied there, with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
 
 Give the Apps `srdp-hhs-atlantis-nonprod` and `srdp-hhs-atlantis-prod` the same repository permissions.
 
@@ -425,7 +435,7 @@ The recipe does these steps.
 5. It waits until the load balancers and the DNS records are gone.
 6. It deletes the HelmReleases of external-dns.
 7. It deletes the volumes.
-8. It stops with an error, because `tofu destroy` through Atlantis comes with #237.
+8. It stops with an error, because `tofu destroy` through Atlantis comes with #337.
 
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
 Run `just padc-up <env>` to install SRDP again.
