@@ -478,7 +478,7 @@ SCALEWAY_ALLOWED_FILES = {
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
     "docs/demo/testrun-scaleway.md",
-    "src/srdp/io/ducklake.py",
+    "src/srdp/io/storage.py",
     "tests/deploy/test_ovhcloud.py",
     "tests/deploy/test_scaleway.py",
     "tests/setup/test_bootstrap.py",

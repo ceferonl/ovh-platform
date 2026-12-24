@@ -673,7 +673,7 @@ def test_padc_run_rejects_odd_marker(padc_vm: PadcVm, kind: str, account: str) -
     assert not padc_vm.log.exists()
 
 
-@pytest.mark.parametrize("user", [None, "", "srdp-hhs-agent[bot]", "corneeldh-other"])
+@pytest.mark.parametrize("user", [None, "", "platform-deploy-agent[bot]", "corneeldh-other"])
 def test_padc_run_prod_destroy_needs_approver(padc_vm: PadcVm, user: str | None) -> None:
     """A prod destroy by anyone outside the list stops before sudo."""
     prepare_prod_destroy(padc_vm)
@@ -697,7 +697,7 @@ def test_padc_run_dev_destroy_needs_no_approver(padc_vm: PadcVm) -> None:
     plan_file(padc_vm).write_bytes(PLAN_BYTES)
     padc_vm.state.write_text(f"{BUCKET}\n")
     padc_vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
-    result = run_padc_run(padc_vm, "dev", "apply", user_name="srdp-hhs-agent[bot]")
+    result = run_padc_run(padc_vm, "dev", "apply", user_name="platform-deploy-agent[bot]")
     assert result.returncode == 0, result.stderr
     assert log_values(padc_vm, "user")[-1] == "padc-dev-apply"
 
@@ -706,7 +706,7 @@ def test_padc_run_prod_apply_without_marker(padc_vm: PadcVm) -> None:
     """A prod apply without DESTROY needs no approver."""
     add_prod(padc_vm)
     (project_dir(padc_vm, "prod") / "default.tfplan").write_bytes(PLAN_BYTES)
-    result = run_padc_run(padc_vm, "prod", "apply", user_name="srdp-hhs-agent[bot]")
+    result = run_padc_run(padc_vm, "prod", "apply", user_name="platform-deploy-agent[bot]")
     assert result.returncode == 0, result.stderr
     assert log_values(padc_vm, "user")[-1] == "padc-prod-apply"
 
