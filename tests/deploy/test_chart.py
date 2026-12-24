@@ -1696,6 +1696,13 @@ def test_hhs_hr_env_contract(files: tuple[str, ...]) -> None:
     assert args[args.index("-m") + 1] == "etl.definitions"
 
 
+@pytest.mark.parametrize("files", [HHS, LOCAL_HHS, OVHCLOUD_HHS, PADC_FILES])
+def test_hhs_hr_reaches_dagster_graphql(files: tuple[str, ...]) -> None:
+    """hhs-hr gets the GraphQL URL of the Dagster webserver in its namespace."""
+    env = pod_env(render(*files), "Deployment", HHS_HR)
+    assert env["HHS_CHECK_GRAPHQL_URL"]["value"] == "http://srdp-dagster-webserver:80/graphql"
+
+
 def test_hhs_secrets_are_in_secrets_toml() -> None:
     """Every Secret the kind HHs stack reads is one just local-secrets creates."""
     refs = {ref for ref in _secret_refs(render(*LOCAL_HHS)) if ref[0].startswith("srdp-")}

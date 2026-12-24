@@ -260,6 +260,8 @@ dagster:
             value: /var/lib/dlt
           - name: MARQUEZ_URL
             value: http://marquez:5000
+          - name: HHS_CHECK_GRAPHQL_URL
+            value: http://srdp-dagster-webserver:80/graphql
           - name: ODS_PG_HOST
             value: db-postgresql
           - name: ODS_PG_DB
