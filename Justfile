@@ -782,7 +782,8 @@ spike-lakekeeper-authz-run: _spike-lakekeeper-authz-secret
 	"${compose[@]}" --profile run run --rm -T runner restart
 	stats
 	# The audit log tells a refusal (cannot_see_resource, action_forbidden) from a missing table.
-	"${compose[@]}" logs --no-log-prefix lakekeeper | { grep '"decision":"denied"' || true; }
+	# A token with a wrong audience has no audit line, only an error line with the cause.
+	"${compose[@]}" logs --no-log-prefix lakekeeper | { grep -E '"decision":"denied"|audience is not accepted' || true; }
 
 # Stop the Lakekeeper login and privileges spike stack, then remove its volumes and its secret file.
 spike-lakekeeper-authz-down:

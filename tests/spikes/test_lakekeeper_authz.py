@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Static checks of the Lakekeeper authorization spike (#389): the Compose file and the just recipes."""
+"""Offline tests of the Lakekeeper authorization spike (#389): its modules, the Compose file and the just recipes."""
 
 import base64
 import importlib

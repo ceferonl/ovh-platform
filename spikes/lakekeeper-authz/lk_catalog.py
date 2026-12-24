@@ -4,14 +4,11 @@
 Every lookup goes by name, so a new process finds the objects of an earlier one.
 """
 
-import logging
 from dataclasses import dataclass, field
 from urllib.parse import quote, urlencode
 
 import lk_http
 from pyarrow import fs
-
-logger = logging.getLogger(__name__)
 
 LAKEKEEPER_URL = "http://lakekeeper:8181"
 S3_ENDPOINT = "http://silo:9000"
@@ -96,14 +93,11 @@ class Catalog:
         """Make the caller the first administrator and operator of an empty Lakekeeper."""
         self._call("POST", "/management/v1/bootstrap", {"accept-terms-of-use": True, "is-operator": True})
 
-    def create_warehouse(self, s3: S3Keys) -> str:
+    def create_warehouse(self, s3: S3Keys) -> None:
         """Create the bucket and a warehouse without STS and without remote signing.
 
         Args:
             s3: The S3 key for the bucket and the warehouse.
-
-        Returns:
-            The id of the warehouse.
         """
         _file_system(s3).create_dir(BUCKET)
         self._call(
@@ -132,7 +126,6 @@ class Catalog:
                 "delete-profile": {"type": "hard"},
             },
         )
-        return self.warehouse_id()
 
     def warehouse_id(self) -> str:
         """Return the id of the warehouse."""
