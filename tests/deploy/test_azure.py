@@ -77,11 +77,12 @@ def test_azure_state_stays_out_of_git(local_file: str) -> None:
 
 
 def test_azure_root_pins_region_and_tier() -> None:
-    """The region defaults to westeurope, and AKS uses the Free tier with Cilium."""
+    """The region and sizes default to what the live run used, and AKS uses the Free tier with Cilium."""
     variables = (AZURE_DIR / "variables.tf").read_text()
-    location = re.search(r'variable "location" \{(.*?)^\}', variables, re.DOTALL | re.MULTILINE)
-    assert location
-    assert re.search(r'default\s*=\s*"westeurope"', location[1])
+    defaults = dict(re.findall(r'variable "(\w+)" \{[^}]*?default\s*=\s*"([^"]+)"', variables))
+    assert defaults["location"] == "swedencentral"
+    assert defaults["node_vm_size"] == "Standard_D4s_v6"
+    assert defaults["postgres_sku_name"] == "GP_Standard_D2ads_v5"
     aks = (AZURE_DIR / "aks.tf").read_text()
     assert re.search(r'^\s*sku_tier\s*=\s*"Free"$', aks, re.MULTILINE)
     assert re.search(r'^\s*network_data_plane\s*=\s*"cilium"$', aks, re.MULTILINE)

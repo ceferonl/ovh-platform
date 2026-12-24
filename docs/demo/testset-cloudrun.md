@@ -70,13 +70,15 @@ De set draait eerst de stappen 0 tot en met 5 van het demoscript (`e2e/test_demo
 | OEAPI met 401, 403 en de v6-schema's | `test_step_5_access` | `just testset <domein> lakehouse` | ja |
 
 Op target `kubernetes` bereikt de set de containers via `kubectl` in plaats van `docker`.
-Die weg is alleen offline getest.
+Die weg is live getest op Azure ([notitie](../research/2026-12-24-testrun-azure-lakehouse.md)).
 De chart zet `CHECK_GRAPHQL_URL` voor `hr` op de Dagster-webserver in de eigen namespace, zodat de set de GraphQL-API van Dagster bereikt.
 Dat geldt voor een Helm-installatie zonder de NetworkPolicy van pad C (`deploy/gitops/srdp/ovhcloud/traefik-private/networkpolicy.yaml`).
 Die NetworkPolicy laat alleen de privé-Traefik bij de webserver.
 Onder die NetworkPolicy bereikt de set de GraphQL-API niet, dus target `kubernetes` wordt daar niet groen.
 Op Azure draait `just azure-testset` het profiel `lakehouse`.
-De eerste live run is #345.
+De eerste live run was op 24 december 2026 (#401), en daar was de hele set groen.
+De standaardwaarden van regio en groottes staan in `deploy/opentofu/azure/variables.tf`.
+Weigert Azure een regio of een grootte, zet dan `TF_VAR_location`, `TF_VAR_node_vm_size` of `TF_VAR_postgres_sku_name` in het bestand met instellingen.
 
 ## Profiel integratie
 
@@ -105,11 +107,13 @@ Na de afbraak is er niets meer om op te nemen.
 5. Bewaar de video buiten git.
 6. Breek daarna pas de omgeving af.
 
-Op drie punten wijkt een testrun af van de skill.
+Op vijf punten wijkt een testrun af van de skill.
 
 - Neem de echte omgeving op en gebruik geen mockdata, want de data is al synthetisch.
 - Toon geen secret, IP-adres, e-mailadres, subscription-ID of bedrag.
-- Publiceer de video alleen als de maintainer daarom vraagt, en volg dan `docs/demo/opname.md`.
+- Lever de ondertitels als los `.srt`-bestand en als spoor dat de kijker uit kan zetten, zonder ze in het beeld te branden.
+- Laat elke stap zo lang staan als het uitspreken van zijn zin duurt, zodat een stem later past.
+- Publiceer de video alleen als de maintainer daarom vraagt, als prerelease met een tag in de vorm `demo-opname-<datum>-<tijd>`.
 
 Noem in de pull request van de run de bestandsnaam en de duur van de video.
 

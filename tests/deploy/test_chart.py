@@ -2664,7 +2664,8 @@ def test_azure_owners_can_create_in_public(azure: list[Manifest]) -> None:
     assert (env["PGHOST"], env["PGPORT"], env["PGUSER"]) == ("pg.example.internal", "5432", "platformadmin")
     assert env["PGSSLMODE"] == "verify-full"
     assert "postgres-ca" in {mount["name"] for mount in grant["volumeMounts"]}
-    assert "@sha256:" in grant["image"]
+    assert grant["image"] == next(image for image in compose_images() if split_image(image)[0] == "postgres")
+    assert "seq 1 60" in grant["command"][-1]
 
 
 def test_setup_leaves_template1_by_default() -> None:

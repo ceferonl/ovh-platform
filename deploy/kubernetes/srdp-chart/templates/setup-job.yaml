@@ -27,7 +27,16 @@ spec:
         - name: template-sql
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
           image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
-          command: ["sh", "-c", 'psql -v ON_ERROR_STOP=1 -d template1 -c "$TEMPLATE_SQL"']
+          command:
+            - sh
+            - -c
+            - |
+              for i in $(seq 1 60); do
+                psql -v ON_ERROR_STOP=1 -d template1 -c "$TEMPLATE_SQL" && exit 0
+                echo "waiting for template1 ($i/60)..."
+                sleep 2
+              done
+              exit 1
           env:
             - name: TEMPLATE_SQL
               value: {{ .Values.setup.templateSql | quote }}
