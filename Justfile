@@ -382,7 +382,37 @@ hhs-check-kafka-access:
 
 # Run the demo script twice against the pad A or pad D stack: steps 0 to 5 on both, step 6 (CDC) on pad D only. It wipes the demo data, see docs/demo/beelink-runbook.md.
 hhs-demo:
-	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e -x -vv --tb=short || exit 1; done
+	for run in 1 2; do echo "Demo run $run of 2"; SRDP_DOMAIN='{{domain}}' uv run --extra api --extra ducklake --extra hhs --extra openlineage env SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" pytest e2e/test_demo.py -x -vv --tb=short || exit 1; done
+
+# Run the cloud-run test set against a domain, see docs/demo/testset-cloudrun.md. It wipes the demo data.
+# profile is lakehouse or integratie, target compose or kubernetes. An empty ca keeps the system trust store.
+# Only Python gets the CA, so that uv keeps the system trust store for PyPI.
+hhs-testset domain profile target="compose" ca="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	domain={{quote(domain)}}
+	profile={{quote(profile)}}
+	target={{quote(target)}}
+	ca={{quote(ca)}}
+	case "$profile" in
+	  lakehouse) marker=(-m "not integration") ;;
+	  integratie) marker=() ;;
+	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
+	esac
+	case "$target" in
+	  compose|kubernetes) ;;
+	  *) echo "unknown target '$target', use compose or kubernetes" >&2; exit 2 ;;
+	esac
+	if [ -n "$ca" ] && [ ! -f "$ca" ]; then echo "ca file '$ca' not found" >&2; exit 2; fi
+	unset SSL_CERT_FILE
+	SRDP_DOMAIN="$domain" SRDP_TESTSET_TARGET="$target" TESTSET_CA_FILE="$ca" uv run --extra api --extra ducklake --extra hhs --extra openlineage sh -c 'if [ -n "$TESTSET_CA_FILE" ]; then export SSL_CERT_FILE="$TESTSET_CA_FILE"; fi; exec pytest e2e/test_demo.py e2e/test_cloudrun.py -x -vv --tb=short "$@"' sh "${marker[@]}"
+	if [ "$profile" = integratie ]; then
+	  if [ "$target" = compose ]; then
+	    {{just_executable()}} --justfile {{quote(justfile())}} --set domain "$domain" hhs-soap-send valid
+	  else
+	    echo "NOT RUN: SOAP case valid, the soap-stub is a Compose run only" >&2
+	  fi
+	fi
 
 # Create the Zitadel user hhs-demo-viewer for hhs-record, without admin rights. Run it through beelink-run.
 # Only Python gets the stack CA, so that uv keeps the system trust store for PyPI.
