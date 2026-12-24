@@ -1,0 +1,124 @@
+{{- /*
+Prometheus of the monitoring component, the counterpart of the prometheus
+service in docker-compose.yml. It scrapes Traefik, Zitadel and the Postgres
+exporter of the zitadel-db subchart. It has no route.
+*/ -}}
+{{- if .Values.monitoring.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-prometheus-config
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+      # The ClusterIP Service of traefik.metrics.prometheus.service.
+      - job_name: traefik
+        static_configs:
+          - targets: ["srdp-traefik-metrics:9100"]
+      # Plain HTTP, because the chart turns Zitadel's own TLS off.
+      - job_name: zitadel
+        metrics_path: /debug/metrics
+        static_configs:
+          - targets: ["srdp-zitadel:8080"]
+      {{- if index .Values "zitadel-db" "enabled" }}
+      # The exporter Service of the zitadel-db subchart, <primary>-metrics.
+      # It needs zitadel-db.metrics.enabled: true.
+      - job_name: postgres
+        static_configs:
+          - targets: ["{{ .Values.global.postgresqlHost }}-metrics:9187"]
+      {{- end }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: monitoring-prometheus-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.monitoring.prometheus.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring-prometheus
+  labels:
+    app: monitoring-prometheus
+spec:
+  replicas: 1
+  # One ReadWriteOnce volume: the old pod must stop before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: monitoring-prometheus
+  template:
+    metadata:
+      labels:
+        app: monitoring-prometheus
+    spec:
+      automountServiceAccountToken: false
+      {{- include "srdp.imagePullSecrets" . | nindent 6 }}
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: prometheus
+          image: "{{ .Values.monitoring.prometheus.image.repository }}:{{ .Values.monitoring.prometheus.image.tag }}@{{ .Values.monitoring.prometheus.image.digest }}"
+          imagePullPolicy: {{ .Values.monitoring.prometheus.image.pullPolicy }}
+          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          # The image entrypoint is prometheus, so args holds only the flags.
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/var/prometheus
+            - --storage.tsdb.retention.time={{ .Values.monitoring.retention }}
+            - --storage.tsdb.retention.size=2GB
+          env:
+            - name: GOMEMLIMIT
+              value: 320MiB
+          resources:
+            limits:
+              memory: 384Mi
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /var/prometheus
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: monitoring-prometheus-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: monitoring-prometheus-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: monitoring-prometheus
+spec:
+  type: ClusterIP
+  selector:
+    app: monitoring-prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http
+{{- end }}

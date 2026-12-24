@@ -1,0 +1,129 @@
+{{- /*
+Alloy of the monitoring component, the counterpart of the alloy service in
+docker-compose.yml. It tails the logs of the pods in the release namespace
+through the Kubernetes API and pushes them to Loki, with the labels pod,
+container and service. A namespaced Role gives it that access, no ClusterRole.
+*/ -}}
+{{- if .Values.monitoring.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-alloy-config
+data:
+  config.alloy: |
+    discovery.kubernetes "pods" {
+      role = "pod"
+
+      namespaces {
+        names = ["{{ .Release.Namespace }}"]
+      }
+    }
+
+    discovery.relabel "pods" {
+      targets = discovery.kubernetes.pods.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "pod"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        target_label  = "container"
+      }
+
+      // The label app of the chart's own pods, else app.kubernetes.io/name of a subchart.
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app", "__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+        separator     = ";"
+        regex         = "([^;]+);.*|;(.+)"
+        replacement   = "$1$2"
+        target_label  = "service"
+      }
+    }
+
+    loki.source.kubernetes "pods" {
+      targets    = discovery.relabel.pods.output
+      forward_to = [loki.write.loki.receiver]
+    }
+
+    loki.write "loki" {
+      endpoint {
+        url = "http://monitoring-loki:3100/loki/api/v1/push"
+      }
+    }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: monitoring-alloy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: monitoring-alloy
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: monitoring-alloy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: monitoring-alloy
+subjects:
+  - kind: ServiceAccount
+    name: monitoring-alloy
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring-alloy
+  labels:
+    app: monitoring-alloy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: monitoring-alloy
+  template:
+    metadata:
+      labels:
+        app: monitoring-alloy
+    spec:
+      serviceAccountName: monitoring-alloy
+      # The token for the Kubernetes API, limited by the Role above.
+      automountServiceAccountToken: true
+      {{- include "srdp.imagePullSecrets" . | nindent 6 }}
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: alloy
+          image: "{{ .Values.monitoring.alloy.image.repository }}:{{ .Values.monitoring.alloy.image.tag }}@{{ .Values.monitoring.alloy.image.digest }}"
+          imagePullPolicy: {{ .Values.monitoring.alloy.image.pullPolicy }}
+          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          args: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy"]
+          resources:
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alloy
+              readOnly: true
+            - name: storage
+              mountPath: /var/lib/alloy
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: monitoring-alloy-config
+        - name: storage
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+{{- end }}
