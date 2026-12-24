@@ -15,21 +15,24 @@ logger = logging.getLogger(__name__)
 
 ERROR_LENGTH = 600
 PROBE_TEXT_LENGTH = 200
-ENGINE_TEXT_LENGTH = 300
 REFUSAL_STATUSES = (403, 404)
 HTTP_OK = 200
 HTTP_MULTIPLE = 300
 
-# Values that must never reach a log line: bearer tokens, JWTs, client secrets and the parts of an S3 signature.
+# Values that must never reach a log line: bearer and basic credentials, JWTs, S3 signatures and the values of secret keys.
 SECRET_PATTERNS = (
-    (re.compile(r"(Bearer\s+)[^\s\"',;]+", re.IGNORECASE), r"\1***"),
+    (re.compile(r"((?:Bearer|Basic)\s+)[^\s\"',;\\]+", re.IGNORECASE), r"\1***"),
+    (re.compile(r"(X-Amz-Signature[\"']?\s*[=:]\s*[\"']?)[^&\s\"',;]+", re.IGNORECASE), r"\1***"),
+    (re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*"), "***"),
+    # A secret key, then "=" or a quoted value, also with backslash-escaped quotes.
     (
-        re.compile(r"(X-Amz-(?:Credential|Signature|Security-Token)[\"']?\s*[=:]\s*[\"']?)[^&\s\"',;]+", re.IGNORECASE),
+        re.compile(
+            r"((?:secret(?:-access-key)?|token|credential)(?:\\*[\"'])?(?:\s*=\s*|(?:\s*:\s*|\s+)\\*[\"']))"
+            r"(?:\\*[\"'][^\"'\\]+\\*[\"']|(?<=[\"'])[^\"'\\]+|[^&\s\"',;\\]+)",
+            re.IGNORECASE,
+        ),
         r"\1***",
     ),
-    (re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*"), "***"),
-    (re.compile(r"(client_secret=)[\"']?[^&\s\"',;]+[\"']?", re.IGNORECASE), r"\1***"),
-    (re.compile(r"([\"']client_?secret[\"']\s*:\s*[\"'])[^\"']+", re.IGNORECASE), r"\1***"),
 )
 
 Outcome = Literal["works", "works-with-workaround", "fails", "not-reached"]
@@ -70,10 +73,8 @@ def judge_refusal(refusal: Refusal) -> tuple[Outcome, str]:
     """
     status, probe_text = refusal.probe
     refused = refusal.engine_refused and status in REFUSAL_STATUSES and HTTP_OK <= refusal.control < HTTP_MULTIPLE
-    detail = (
-        f"probe {status}: {short(probe_text)[:PROBE_TEXT_LENGTH]}; control {refusal.control}; "
-        f"engine: {short(refusal.engine_text)[:ENGINE_TEXT_LENGTH]}"
-    )
+    facts = f"probe {status}: {short(probe_text)[:PROBE_TEXT_LENGTH]}; control {refusal.control}; engine: "
+    detail = facts + short(refusal.engine_text)[: ERROR_LENGTH - len(facts)]
     return ("works" if refused else "fails"), detail
 
 
@@ -88,10 +89,14 @@ def jwt_claims(token: str) -> dict[str, object]:
 
     Raises:
         IndexError: The token has no payload part.
-        ValueError: The payload is not Base64 encoded JSON.
+        ValueError: The payload is not a Base64 encoded JSON object.
     """
     payload = token.split(".")[1]
-    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    if not isinstance(claims, dict):
+        msg = f"JWT payload is a {type(claims).__name__}, not an object"
+        raise ValueError(msg)  # noqa: TRY004 - bad token data, not a caller type error
+    return claims
 
 
 def missing_grants(assignments: list[dict[str, str]], expected: set[tuple[str, str]]) -> set[tuple[str, str]]:

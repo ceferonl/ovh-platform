@@ -98,6 +98,7 @@ def test_run_restarts_openfga_before_lakekeeper() -> None:
 
 @pytest.mark.parametrize("status", [403, 404])
 def test_refusal_by_lakekeeper_works(status: int) -> None:
+    """An engine error counts when the probe is 403 or 404 and the writer gets through."""
     refusal = results.Refusal(
         engine_refused=True, engine_text="Forbidden by engine", probe=(status, "TableActionForbidden"), control=200
     )
@@ -107,6 +108,7 @@ def test_refusal_by_lakekeeper_works(status: int) -> None:
 
 
 def test_refusal_needs_a_working_control() -> None:
+    """A 404 for the writer too means a missing table, not a refusal."""
     assert (
         results.judge_refusal(results.Refusal(engine_refused=True, engine_text="x", probe=(404, "x"), control=404))[0]
         == "fails"
@@ -114,6 +116,7 @@ def test_refusal_needs_a_working_control() -> None:
 
 
 def test_engine_error_alone_is_no_refusal() -> None:
+    """An engine error without a 403 or 404 of Lakekeeper fails."""
     assert (
         results.judge_refusal(
             results.Refusal(engine_refused=True, engine_text="S3 timeout", probe=(200, ""), control=200)
@@ -123,6 +126,7 @@ def test_engine_error_alone_is_no_refusal() -> None:
 
 
 def test_engine_that_gets_through_fails() -> None:
+    """An engine that does the action fails, whatever the probe says."""
     assert (
         results.judge_refusal(
             results.Refusal(engine_refused=False, engine_text="4 rows", probe=(403, "x"), control=200)
@@ -152,10 +156,46 @@ def test_short_masks_tokens_and_secrets() -> None:
         '{"clientSecret":"hunter2"}',
         '{"client_secret": "hunter2"}',
         "X-Amz-Signature=hunter2",
+        "X-Amz-Credential=hunter2&x=1",
+        "X-Amz-Security-Token=hunter2",
+        r"""{"message": "{\"client_secret\": \"hunter2\"}"}""",
+        r"""{"message": "{\"clientSecret\":\"hunter2\"}"}""",
+        "Authorization: Basic hunter2==",
+        "{'Authorization': 'Basic hunter2'}",
+        "CREATE SECRET s (CLIENT_ID 'id', CLIENT_SECRET 'hunter2')",
+        "SECRET 'hunter2'",
+        "TOKEN 'hunter2'",
+        'credential="id:hunter2"',
+        "{'credential': 'id:hunter2'}",
+        '{"access_token": "hunter2"}',
+        '{"aws-secret-access-key": "hunter2"}',
+        '{"secret-access-key":"hunter2"}',
+        "s3.secret-access-key=hunter2",
     ],
 )
 def test_short_masks_other_secret_forms(text: str) -> None:
+    """Each secret shape of an error text is masked."""
     assert "hunter2" not in results.short(text)
+
+
+def test_short_keeps_prose() -> None:
+    """Words like token without a quote or "=" after them are not a secret."""
+    text = "token expired: NoSuchTableException, the secret is wrong and credential checks failed"
+    assert results.short(text) == text
+
+
+def test_engine_text_gets_the_rest() -> None:
+    """The engine text fills what the probe and control parts leave of 600 characters."""
+    refusal = results.Refusal(engine_refused=True, engine_text="e" * 900, probe=(403, "x"), control=200)
+    detail = results.judge_refusal(refusal)[1]
+    assert len(detail) == 600
+    assert detail.count("e" * 500) == 1
+
+
+def test_jwt_claims_rejects_a_non_object() -> None:
+    payload = base64.urlsafe_b64encode(b"[1]").decode()
+    with pytest.raises(ValueError, match="not an object"):
+        results.jwt_claims(f"h.{payload}.s")
 
 
 def test_short_cuts_after_600_characters() -> None:
@@ -174,6 +214,7 @@ def test_record_logs_one_masked_line(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_jwt_claims_pads_the_payload() -> None:
+    """A payload without Base64 padding is read."""
     payload = base64.urlsafe_b64encode(b'{"sub":"42"}').decode().rstrip("=")
     assert results.jwt_claims(f"h.{payload}.s") == {"sub": "42"}
 
