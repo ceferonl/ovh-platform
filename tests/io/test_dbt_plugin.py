@@ -1,6 +1,5 @@
 import shutil
 import threading
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import duckdb
@@ -9,18 +8,6 @@ from dbt.adapters.duckdb.plugins import BasePlugin
 
 DOCKER = shutil.which("docker")
 pytestmark = pytest.mark.skipif(DOCKER is None, reason="needs Docker for a throwaway Postgres")
-
-
-@pytest.fixture
-def ducklake_env(monkeypatch, postgres, tmp_path):
-    """Point the settings at a fresh catalog database, because a catalog keeps the data path it was created with."""
-    database = f"ducklake_{uuid.uuid4().hex[:8]}"
-    postgres.createdb(database)
-    monkeypatch.setenv("DUCKLAKE_PG_HOST", "127.0.0.1")
-    monkeypatch.setenv("DUCKLAKE_PG_PORT", str(postgres.port))
-    monkeypatch.setenv("DUCKLAKE_PG_DB", database)
-    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
-    monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
 
 
 def test_dbt_connection_gets_the_s3_secret_and_the_attached_lake(monkeypatch, ducklake_env):
@@ -57,6 +44,17 @@ def test_dbt_connection_on_local_storage_attaches_the_lake_without_a_secret(duck
     assert conn.execute("SELECT count(*) FROM duckdb_secrets()").fetchone() == (0,)
     [(data_path,)] = conn.execute("SELECT value FROM ducklake.options() WHERE option_name = 'data_path'").fetchall()
     assert data_path.rstrip("/") == str(tmp_path / "lake")
+
+
+def test_dbt_connection_attaches_as_writer(monkeypatch, ducklake_env):
+    """The plugin writes the tuning options to the lake, because dbt models write tables."""
+    monkeypatch.setenv("DUCKLAKE_PARQUET_COMPRESSION", "zstd")
+    conn = duckdb.connect()
+
+    BasePlugin.create("srdp.io.dbt_plugin").configure_connection(conn)
+
+    query = "SELECT value FROM ducklake.options() WHERE option_name = 'parquet_compression'"
+    assert conn.execute(query).fetchall() == [("zstd",)]
 
 
 def test_dbt_connections_racing_to_set_up_a_new_catalog_all_attach(ducklake_env, tmp_path):
