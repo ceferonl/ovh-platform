@@ -119,8 +119,7 @@ def check_whoami(reader: lk_checks.Actor, project: str) -> None:
     reply = lk_checks.send(reader, lk_checks.Call("GET", "/management/v1/whoami"))
     seen = json.loads(reply.text).get("id") if reply.ok else f"HTTP {reply.status} {reply.text}"
     claims = lk_results.jwt_claims(reader.token)
-    role_claim = f"urn:zitadel:iam:org:project:{project}:roles"
-    shown = {name: claims.get(name) for name in ("iss", "aud", "sub", role_claim)}
+    shown = {name: claims.get(name) for name in ("iss", "aud", "sub", lk_zitadel.role_claim(project))}
     detail = f"id {seen}; claims {json.dumps(shown)}; GET config: HTTP {config.status}"
     expected = lk_catalog.user_id(reader.login.account.subject)
     lk_results.record("run", "whoami", "works" if seen == expected else "fails", detail)
@@ -140,7 +139,7 @@ def create_reader_role(catalog: lk_catalog.Catalog) -> tuple[str, str]:
 
 def check_token_role(reader: lk_checks.Actor, project: str, created: str, persons: lk_checks.Call) -> None:
     """Record whether the role in the token alone lets the reader read persons."""
-    claim = f"urn:zitadel:iam:org:project:{project}:roles"
+    claim = lk_zitadel.role_claim(project)
     shape = lk_results.claim_shape(lk_results.jwt_claims(reader.token).get(claim))
     reply = lk_checks.send(reader, persons)
     try:
@@ -178,16 +177,16 @@ def run(project: str, s3: lk_catalog.S3Keys) -> None:
         catalog.grant_namespace(catalog.create_namespace(NAMESPACE), writer_id, ["create", "modify"])
         tables = f"{catalog.prefix()}/namespaces/{NAMESPACE}/tables"
         lk_results.record("run", "setup", "works", "warehouse, namespace, and create and modify for schrijver")
-    for name, connect, first in (
-        ("login-duckdb", lk_engines.duckdb_connect, lk_engines.DUCKDB_LOGIN),
-        ("login-pyiceberg", lk_engines.pyiceberg_catalog, lk_engines.PYICEBERG_LOGIN),
+    for name, connect in (
+        ("login-duckdb", lk_engines.duckdb_connect),
+        ("login-pyiceberg", lk_engines.pyiceberg_catalog),
     ):
         try:
             _, form = connect(writer.login)
         except lk_engines.LoginError as err:
             lk_results.record("run", name, "fails", str(err))
         else:
-            lk_results.record("run", name, "works" if form == first else "works-with-workaround", form)
+            lk_results.record("run", name, lk_engines.login_outcome(form), form)
     with lk_checks.step("write"):
         write_tables(writer.login)
     with lk_checks.step("whoami"):

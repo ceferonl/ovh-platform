@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import duckdb
 import lk_catalog
+import lk_results
 import lk_zitadel
 
 if TYPE_CHECKING:
@@ -61,6 +62,11 @@ def first_form[C](forms: tuple[tuple[str, Callable[[], C]], ...]) -> tuple[C, st
         else:
             return found, ", after ".join((name, *errors))
     raise LoginError("; ".join(errors))
+
+
+def login_outcome(form: str) -> lk_results.Outcome:
+    """Return ``works`` when the text of a login names the first form, and otherwise that a workaround was needed."""
+    return "works" if form in {DUCKDB_LOGIN, PYICEBERG_LOGIN} else "works-with-workaround"
 
 
 def _duckdb_attach(login: Login, secret: str, values: list[str]) -> duckdb.DuckDBPyConnection:

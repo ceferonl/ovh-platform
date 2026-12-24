@@ -45,6 +45,11 @@ def scope(project: str) -> str:
     return f"openid urn:zitadel:iam:org:project:id:{project}:aud urn:zitadel:iam:org:projects:roles"
 
 
+def role_claim(project: str) -> str:
+    """Return the name of the claim that holds the roles of the project in a client credentials token."""
+    return f"urn:zitadel:iam:org:project:{project}:roles"
+
+
 def token(account: Account, scope: str) -> lk_http.Reply:
     """Ask a token with the client credentials grant.
 

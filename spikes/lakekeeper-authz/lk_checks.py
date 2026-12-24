@@ -98,12 +98,14 @@ class Attempt:
     Attributes:
         step: The name of the step.
         engine: Runs the action in an engine, and returns whether it failed and its text.
+        marker: The part of the engine text that shows a refusal by Lakekeeper.
         probe: The same action as a direct call, sent as the reader.
         control: The call that the writer must be able to do.
     """
 
     step: str
     engine: Callable[[], tuple[bool, str]]
+    marker: str
     probe: Call
     control: Call
 
@@ -122,7 +124,7 @@ def check_state(
     except Exception as err:  # noqa: BLE001 - an engine error is the finding of this step
         lk_results.record(phase, name, "fails", f"{type(err).__name__}: {err}")
         return
-    outcome: lk_results.Outcome = "works" if state == END_STATE else "fails"
+    outcome: lk_results.Outcome = lk_engines.login_outcome(form) if state == END_STATE else "fails"
     lk_results.record(phase, name, outcome, f"count, sum = {state}, expected {END_STATE}; login: {form}")
 
 
@@ -153,7 +155,10 @@ def check_refusal(phase: str, attempt: Attempt, scene: Scene) -> int:
     left = lk_catalog.count_objects(s3) - before
     probe = send(scene.reader, attempt.probe)
     control = send(scene.writer, attempt.control)
-    refusal = lk_results.Refusal(failed, text, probe=(probe.status, probe.text), control=control.status)
+    refused = failed and attempt.marker in text
+    if failed and not refused:
+        text = f"failed without {attempt.marker!r}, so this is no refusal by Lakekeeper: {text}"
+    refusal = lk_results.Refusal(refused, text, probe=(probe.status, probe.text), control=control.status)
     lk_results.record(phase, attempt.step, *lk_results.judge_refusal(refusal))
     return left
 
@@ -161,6 +166,7 @@ def check_refusal(phase: str, attempt: Attempt, scene: Scene) -> int:
 def _attempts(scene: Scene) -> tuple[Attempt, ...]:
     """Return the actions that Lakekeeper must refuse to the reader."""
     login = scene.reader.login
+    forbidden = "Forbidden_403"
     persons, salaries = f"{scene.tables}/persons", f"{scene.tables}/salaries"
     # An empty commit: Lakekeeper checks the privilege, and the writer changes no rows with it.
     commit = Call("POST", persons, {"requirements": [], "updates": []})
@@ -174,31 +180,53 @@ def _attempts(scene: Scene) -> tuple[Attempt, ...]:
         return lambda: lk_engines.try_duckdb(login, statement)
 
     return (
-        Attempt("deny-other-table-duckdb", sql(f"SELECT count(*) FROM lk.{lk_engines.SALARIES}"), read, read),  # noqa: S608 - fixed name
+        Attempt(
+            "deny-other-table-duckdb",
+            sql(f"SELECT count(*) FROM lk.{lk_engines.SALARIES}"),  # noqa: S608 - fixed name
+            "Table with name salaries does not exist",
+            read,
+            read,
+        ),
         Attempt(
             "deny-other-table-pyiceberg",
             lambda: lk_engines.try_pyiceberg(login, lk_engines.read_table, lk_engines.SALARIES),
+            "NoSuchTableError",
             read,
             read,
         ),
         Attempt(
             "deny-insert-duckdb",
             sql(f"INSERT INTO lk.{lk_engines.PERSONS} VALUES (9, 'ORG-ICT', 'Ivo', 5)"),  # noqa: S608 - fixed name
+            forbidden,
             commit,
             commit,
         ),
         Attempt(
             "deny-insert-pyiceberg",
             lambda: lk_engines.try_pyiceberg(login, lk_engines.append_person, lk_engines.PERSONS),
+            "TableActionForbidden",
             commit,
             commit,
         ),
-        Attempt("deny-delete-duckdb", sql(f"DELETE FROM lk.{lk_engines.PERSONS}"), commit, commit),  # noqa: S608 - fixed name
-        Attempt("deny-create-duckdb", sql("CREATE TABLE lk.spike.lezer_tabel (person_id BIGINT)"), create, create),
+        Attempt(
+            "deny-delete-duckdb",
+            sql(f"DELETE FROM lk.{lk_engines.PERSONS}"),  # noqa: S608 - fixed name
+            forbidden,
+            commit,
+            commit,
+        ),
+        Attempt(
+            "deny-create-duckdb",
+            sql("CREATE TABLE lk.spike.lezer_tabel (person_id BIGINT)"),
+            forbidden,
+            create,
+            create,
+        ),
         # The control only reads, because a DROP by the writer would remove the table.
         Attempt(
             "deny-drop-duckdb",
             sql(f"DROP TABLE lk.{lk_engines.PERSONS}"),
+            forbidden,
             Call("DELETE", persons),
             Call("GET", persons),
         ),

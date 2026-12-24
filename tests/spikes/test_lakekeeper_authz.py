@@ -385,7 +385,7 @@ def test_failed_engine_login_is_no_refusal(monkeypatch: pytest.MonkeyPatch, capl
     monkeypatch.setattr(http, "call", lambda *args: http.Reply(200 if args[2] == "schrijver" else 403, ""))
     call = checks.Call("GET", "/t/salaries")
     with caplog.at_level(logging.INFO):
-        checks.check_refusal("run", checks.Attempt("deny", no_login, call, call), scene())
+        checks.check_refusal("run", checks.Attempt("deny", no_login, "Forbidden_403", call, call), scene())
     assert outcomes(caplog) == {"deny": "fails"}
 
 
@@ -401,6 +401,12 @@ def test_blind_reader_proves_no_refusal(monkeypatch: pytest.MonkeyPatch, caplog:
     assert {o for step, o in found.items() if step.startswith("deny") or step == "state-after-deny"} == {"not-reached"}
 
 
+def set_spike_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set the variables that the runner container gets from Compose."""
+    for name in ("ZITADEL_PROJECT_ID", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(f"LAKEKEEPER_AUTHZ_SPIKE_{name}", "x")
+
+
 def test_failed_setup_ends_the_phase(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """A failed setup step is logged, the later steps are not reached, and the exit code is 1."""
     spike = load_spike()
@@ -410,8 +416,7 @@ def test_failed_setup_ends_the_phase(monkeypatch: pytest.MonkeyPatch, caplog: py
             msg = "HTTP 409 client_secret=hunter2"
             raise RuntimeError(msg)
 
-    for name in ("PROJECT_ID", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"):
-        monkeypatch.setenv(f"LAKEKEEPER_AUTHZ_SPIKE_{name.replace('PROJECT', 'ZITADEL_PROJECT')}", "x")
+    set_spike_environment(monkeypatch)
     monkeypatch.setitem(spike.PHASES, "run", (spike.RUN_STEPS, fail))
     with caplog.at_level(logging.INFO):
         assert spike.main(["run"]) == 1
@@ -420,3 +425,82 @@ def test_failed_setup_ends_the_phase(monkeypatch: pytest.MonkeyPatch, caplog: py
     assert tuple(found) == spike.RUN_STEPS[3:]
     assert set(found.values()) == {"not-reached"}
     assert "hunter2" not in caplog.text
+
+
+def test_failed_check_keeps_exit_zero(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A check that fails is a finding, so the recipe goes on with the restart."""
+    spike = load_spike()
+
+    def no_read(_login: object) -> tuple[tuple[int, int], str]:
+        msg = "read refused"
+        raise RuntimeError(msg)
+
+    def check(_project: str, _s3: object) -> None:
+        checks.check_state("run", "read-duckdb", no_read, scene().reader.login)
+
+    set_spike_environment(monkeypatch)
+    monkeypatch.setitem(spike.PHASES, "run", (spike.RUN_STEPS, check))
+    with caplog.at_level(logging.INFO):
+        assert spike.main(["run"]) == 0
+    assert outcomes(caplog) == {"read-duckdb": "fails"}
+
+
+FORBIDDEN = "Request returned a non-200 status code (Forbidden_403)."
+
+
+@pytest.mark.parametrize(
+    ("text", "outcome"),
+    [
+        (FORBIDDEN, "works"),
+        ("x" * 700 + FORBIDDEN, "works"),
+        ("IOException: Could not connect to http://silo:9000 (S3)", "fails"),
+    ],
+)
+def test_refusal_needs_the_engine_marker(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, text: str, outcome: str
+) -> None:
+    """An S3 error next to a 403 probe is no refusal, and the marker is sought in the full text."""
+    monkeypatch.setattr(catalog, "count_objects", lambda _s3: 0)
+    monkeypatch.setattr(http, "call", lambda *args: http.Reply(200 if args[2] == "schrijver" else 403, ""))
+    call = checks.Call("POST", "/t/persons")
+    with caplog.at_level(logging.INFO):
+        checks.check_refusal("run", checks.Attempt("deny", lambda: (True, text), "Forbidden_403", call, call), scene())
+    assert outcomes(caplog) == {"deny": outcome}
+    assert ("without 'Forbidden_403'" in caplog.text) is (outcome == "fails")
+
+
+@pytest.mark.parametrize(
+    ("form", "outcome"),
+    [(engines.DUCKDB_LOGIN, "works"), ("secret with an own TOKEN, after x failed", "works-with-workaround")],
+)
+def test_read_names_a_login_workaround(caplog: pytest.LogCaptureFixture, form: str, outcome: str) -> None:
+    with caplog.at_level(logging.INFO):
+        checks.check_state("run", "read-duckdb", lambda _login: (checks.END_STATE, form), scene().reader.login)
+    assert outcomes(caplog) == {"read-duckdb": outcome}
+
+
+def test_role_claim_holds_the_project() -> None:
+    assert zitadel.role_claim("123") == "urn:zitadel:iam:org:project:123:roles"
+
+
+def test_attempts_pair_probe_and_control() -> None:
+    """Each refusal has the direct call and the control of the plan, and the marker of its engine."""
+    read, commit = ("GET", "/t/salaries", None), ("POST", "/t/persons", {"requirements": [], "updates": []})
+    found = {
+        a.step: (a.marker, *((c.method, c.path, c.body) for c in (a.probe, a.control)))
+        for a in checks._attempts(scene())
+    }
+    create = found.pop("deny-create-duckdb")
+    assert found == {
+        "deny-other-table-duckdb": ("Table with name salaries does not exist", read, read),
+        "deny-other-table-pyiceberg": ("NoSuchTableError", read, read),
+        "deny-insert-duckdb": ("Forbidden_403", commit, commit),
+        "deny-insert-pyiceberg": ("TableActionForbidden", commit, commit),
+        "deny-delete-duckdb": ("Forbidden_403", commit, commit),
+        "deny-drop-duckdb": ("Forbidden_403", ("DELETE", "/t/persons", None), ("GET", "/t/persons", None)),
+    }
+    marker, probe, control = create
+    assert marker == "Forbidden_403"
+    assert probe == control
+    assert probe[:2] == ("POST", "/t")
+    assert probe[2]["stage-create"] is True
