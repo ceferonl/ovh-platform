@@ -259,7 +259,7 @@ locals {
       ],
       local.atlantis_padc_setup_commands[k],
       local.atlantis_install_commands,
-      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis"],
+      ["sudo systemctl daemon-reload", "sudo systemctl enable --now traefik atlantis", "sudo systemctl restart traefik atlantis", "sleep 5 && sudo systemctl is-active traefik atlantis"],
     )
   }
 

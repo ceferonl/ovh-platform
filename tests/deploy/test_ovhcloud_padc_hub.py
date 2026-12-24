@@ -324,7 +324,7 @@ def test_hub_atlantis_tests_pass() -> None:
     """Atlantis is off by default and builds two isolated servers when on."""
     result = run_hub_tofu("test", "-filter=tests/atlantis.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b44 passed\b", result.stdout)
+    assert re.search(r"\b46 passed\b", result.stdout)
 
 
 def test_hub_never_reads_agent_pem() -> None:

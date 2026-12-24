@@ -1247,3 +1247,39 @@ run "atlantis_vm_follows_cloud_init" {
     error_message = "The replace trigger of each VM must hold the hash of its cloud-init."
   }
 }
+
+run "atlantis_proxy_hardened" {
+  command = plan
+  assert {
+    condition = alltrue([
+      for k in keys(local.atlantis_servers) : alltrue([
+        yamldecode(local.atlantis_traefik_static[k]).global.checkNewVersion == false,
+        yamldecode(local.atlantis_traefik_static[k]).global.sendAnonymousUsage == false,
+        one(values(yamldecode(local.atlantis_traefik_routes[k]).http.routers)).tls.certResolver == "le",
+        contains(keys(yamldecode(local.atlantis_traefik_static[k]).certificatesResolvers), "le"),
+      ])
+    ])
+    error_message = "Traefik must not phone home, and the webhook router must use the resolver le."
+  }
+  assert {
+    condition = alltrue([
+      for f in yamldecode(local.atlantis_cloud_init).write_files :
+      strcontains(f.content, "ProtectSystem=full\n") && strcontains(f.content, "PrivateTmp=true\n")
+      if f.path == "/etc/systemd/system/traefik.service"
+    ])
+    error_message = "The Traefik unit must set ProtectSystem=full and PrivateTmp=true."
+  }
+  assert {
+    condition     = length([for f in yamldecode(local.atlantis_cloud_init).write_files : f if f.path == "/etc/systemd/system/traefik.service"]) == 1
+    error_message = "The cloud-init must write exactly one Traefik unit."
+  }
+}
+
+run "atlantis_files_checks_services" {
+  command = plan
+  variables { atlantis_enabled = true }
+  assert {
+    condition     = alltrue([for k in ["nonprod", "prod"] : local.atlantis_files_commands[k][length(local.atlantis_files_commands[k]) - 1] == "sleep 5 && sudo systemctl is-active traefik atlantis"])
+    error_message = "The provisioner must fail when traefik or atlantis does not run after the restart."
+  }
+}
