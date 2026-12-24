@@ -130,13 +130,7 @@ export KUBECONFIG=~/.config/srdp-hhs/kubeconfig-scaleway.yaml
 kubectl -n srdp get configmap srdp-hhs-oeapi -o yaml
 ```
 
-De chart zet `HHS_CHECK_GRAPHQL_URL` nog niet (`TODO(#345)`).
-Zet de variabele daarom met de hand op de deployment van `hhs-hr`.
-
-```bash
-kubectl -n srdp set env deploy/srdp-dagster-user-deployments-hhs-hr -c dagster-user-deployments HHS_CHECK_GRAPHQL_URL=http://srdp-dagster-webserver.srdp.svc.cluster.local:80/graphql
-kubectl -n srdp rollout status deploy/srdp-dagster-user-deployments-hhs-hr --timeout=300s
-```
+De chart zet `HHS_CHECK_GRAPHQL_URL` voor `hhs-hr` via `values-hhs.yaml`.
 
 Draai daarna de testset.
 
