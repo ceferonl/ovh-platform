@@ -57,10 +57,12 @@ class DltLakeTarget(BaseModel):
     """What a dlt destination needs to write into the lake.
 
     ``kind`` names the dlt destination: ``ducklake`` or ``filesystem``.
+    ``attach_statements`` is the SQL that attaches the catalog on each connection that dlt opens.
     """
 
     kind: Literal["ducklake", "filesystem"]
     catalog_url: Secret[str]
+    attach_statements: list[Secret[str]] = []
     storage: DltLakeStorage
     extension_directory: str | None = None
 

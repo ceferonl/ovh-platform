@@ -201,7 +201,12 @@ def _prepare_connection(
 def _create_catalog_secret(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
     """Hold the Postgres password in a temporary DuckDB secret, which DuckDB redacts and never writes to disk."""
     load_extension(conn, "postgres")
-    conn.execute(
+    conn.execute(_catalog_secret_sql(settings))
+
+
+def _catalog_secret_sql(settings: DuckLakeSettings) -> str:
+    """Build the statement that creates the temporary secret with the Postgres password."""
+    return (
         f"CREATE OR REPLACE TEMPORARY SECRET {_CATALOG_SECRET} "
         f"(TYPE postgres, PASSWORD {sql_string(settings.pg_password)})"
     )
@@ -357,17 +362,18 @@ class DuckLakeCatalog(LakeCatalog):
             conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
 
     def dlt_credentials(self) -> DltLakeTarget:
-        """Return the Postgres catalog URL, the data location and the extension directory for dlt.
+        """Return the Postgres catalog URL, the attach statements, the data location and the extension directory.
 
-        The catalog URL carries the percent-encoded user and password.
+        The catalog URL carries the percent-encoded user and no password, because DuckDB repeats it in its errors.
+        The first attach statement holds the password. DuckDB repeats only the second one.
         """
         settings = self._settings
         user = quote(settings.pg_user, safe="")
-        password = quote(settings.pg_password, safe="")
-        catalog_url = f"postgresql://{user}:{password}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
+        catalog_url = f"postgresql://{user}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
         return DltLakeTarget(
             kind="ducklake",
             catalog_url=catalog_url,
+            attach_statements=[_catalog_secret_sql(settings), _attach_sql(settings, self._storage)],
             storage=_dlt_storage(self._storage),
             extension_directory=settings.extension_directory,
         )
