@@ -105,10 +105,12 @@ def _tcp(ip: IPv4Address, port: int) -> str:
 def _tls(address: str, client: str = "") -> str:
     """Return an openssl line that opens a verified TLS connection and holds it open for a refusal.
 
+    The certificate of the broker must be of the CA and of the host in the address.
     In TLS 1.3 the broker refuses a client certificate only after the handshake of the client is done.
     """
-    connect = f"openssl s_client -brief -connect {shlex.quote(address)} -CAfile {KAFKA_DIR}/ca.crt -verify_return_error"
-    return f"sleep {TLS_WAIT_SECONDS} | {connect}{client}"
+    host = shlex.quote(address.rpartition(":")[0])
+    verify = f"-CAfile {KAFKA_DIR}/ca.crt -verify_hostname {host} -verify_return_error"
+    return f"sleep {TLS_WAIT_SECONDS} | openssl s_client -brief -connect {shlex.quote(address)} {verify}{client}"
 
 
 def _kafka_checks(bootstrap: str) -> tuple[Check, Check]:

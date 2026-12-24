@@ -149,11 +149,12 @@ def test_describe_kafka_hides_output(name: str) -> None:
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
 @pytest.mark.parametrize("version", ["-tls1_2", "-tls1_3"])
-def test_kafka_checks_against_a_tls_server(tmp_path: Path, version: str) -> None:
-    """Against a server that needs a client certificate, both checks give the expected result."""
-    for name, subject in (("server", "localhost"), ("client", "verify")):
+@pytest.mark.parametrize(("server_name", "expected"), [("localhost", True), ("other.example.org", False)])
+def test_kafka_checks_against_a_tls_server(tmp_path: Path, version: str, server_name: str, *, expected: bool) -> None:
+    """Both checks pass on a server that needs a client certificate, and fail when its certificate has another name."""
+    for name, subject in (("server", server_name), ("client", "verify")):
         run_openssl(
-            "req -x509 -newkey rsa:2048 -nodes -days 1 -addext subjectAltName=DNS:localhost",
+            f"req -x509 -newkey rsa:2048 -nodes -days 1 -addext subjectAltName=DNS:{subject}",
             f"-subj /CN={subject} -keyout {tmp_path}/{name}.key -out {tmp_path}/{name}.crt",
         )
     (tmp_path / "server.crt").rename(tmp_path / "ca.crt")
@@ -173,7 +174,9 @@ def test_kafka_checks_against_a_tls_server(tmp_path: Path, version: str) -> None
                 line = check.command.replace("/etc/kafka", str(tmp_path))
                 done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, check=False)  # noqa: S603, S607
                 result = ProbeResult(returncode=done.returncode, stdout=done.stdout, stderr=done.stderr)
-                assert judge(check, result), (check.name, result)
+                assert judge(check, result) is expected, (check.name, result)
+                if not expected:
+                    assert result.returncode != 0, (check.name, result)
         finally:
             server.kill()
 
