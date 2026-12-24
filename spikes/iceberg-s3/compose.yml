@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #369: Iceberg on the S3 of OVHcloud, with Lakekeeper, Trino, Flink and a runner for spike.py.
+# A separate Compose project: it publishes no port and shares no network, volume or name with the SRDP stack.
+# Start it through `just spike-iceberg-s3-run <part>`, which passes ~/.config/platform/iceberg-s3-spike.secrets.
+# The S3 values may be empty, so `config`, `build` and `down` work without a bucket.
+name: srdp-iceberg-s3-spike
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_ENCRYPTION_KEY: ${ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:?run just spike-iceberg-s3-run}
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://spike:${ICEBERG_S3_SPIKE_PG_PASSWORD:?run just spike-iceberg-s3-run}@db:5432/lakekeeper
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://spike:${ICEBERG_S3_SPIKE_PG_PASSWORD:?run just spike-iceberg-s3-run}@db:5432/lakekeeper
+  RUST_LOG: info
+
+# A variable without a value reaches the container only when the host sets it.
+# The Java SDK rejects an empty string.
+x-checksum-env: &checksum-env
+  AWS_REQUEST_CHECKSUM_CALCULATION:
+  AWS_RESPONSE_CHECKSUM_VALIDATION:
+
+x-flink: &flink
+  <<: *hardened
+  build: ./flink
+  environment:
+    <<: *checksum-env
+    JOB_MANAGER_RPC_ADDRESS: jobmanager
+    # S3FileIO reads its key from the AWS variables, so no SQL statement holds a key.
+    AWS_ACCESS_KEY_ID: ${ICEBERG_S3_SPIKE_OWNER_ACCESS_KEY_ID:-}
+    AWS_SECRET_ACCESS_KEY: ${ICEBERG_S3_SPIKE_OWNER_SECRET_ACCESS_KEY:-}
+    AWS_REGION: ${ICEBERG_S3_SPIKE_REGION:-}
+    FLINK_PROPERTIES: |
+      jobmanager.bind-host: 0.0.0.0
+      jobmanager.memory.process.size: 1024m
+      taskmanager.bind-host: 0.0.0.0
+      taskmanager.host: taskmanager
+      taskmanager.memory.process.size: 2048m
+      taskmanager.numberOfTaskSlots: 4
+      parallelism.default: 1
+      rest.address: jobmanager
+      rest.bind-address: 0.0.0.0
+      state.backend.type: hashmap
+      execution.checkpointing.dir: file:///checkpoints
+  volumes:
+    - checkpoints:/checkpoints
+
+services:
+  db:
+    security_opt: ["no-new-privileges:true"]
+    image: dhi.io/postgres:18-alpine@sha256:8bffc47fc01fbad9a7346bb6ec483363bbf1731bf21e2981e4f18630a10bac75
+    environment:
+      POSTGRES_USER: spike
+      POSTGRES_DB: lakekeeper
+      POSTGRES_PASSWORD: ${ICEBERG_S3_SPIKE_PG_PASSWORD:?run just spike-iceberg-s3-run}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "sh", "-c", "pg_isready -U \"$$POSTGRES_USER\" -d lakekeeper -h 127.0.0.1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # No authentication and no authorization: only the network of this project reaches the catalog.
+  lakekeeper:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  trino:
+    <<: *hardened
+    image: dhi.io/trino:484-compat@sha256:31919c97029e3910368d3dd1f3818de545659ecfb3ffad69c6e946a6d77c4a6e
+    # The Podman default of 2048 pids made concurrent queries fail with "unable to create native thread" (#226).
+    pids_limit: 8192
+    environment:
+      <<: *checksum-env
+      ICEBERG_S3_SPIKE_ENDPOINT: ${ICEBERG_S3_SPIKE_ENDPOINT:-}
+      ICEBERG_S3_SPIKE_REGION: ${ICEBERG_S3_SPIKE_REGION:-}
+      ICEBERG_S3_SPIKE_OWNER_ACCESS_KEY_ID: ${ICEBERG_S3_SPIKE_OWNER_ACCESS_KEY_ID:-}
+      ICEBERG_S3_SPIKE_OWNER_SECRET_ACCESS_KEY: ${ICEBERG_S3_SPIKE_OWNER_SECRET_ACCESS_KEY:-}
+      ICEBERG_S3_SPIKE_TRINO_CHECKSUM: ${ICEBERG_S3_SPIKE_TRINO_CHECKSUM:-DEFAULT}
+    volumes:
+      - ./trino/config.properties:/etc/trino/config.properties:ro,z
+      - ./trino/node.properties:/etc/trino/node.properties:ro,z
+      - ./trino/jvm.config:/etc/trino/jvm.config:ro,z
+      - ./trino/catalog:/etc/trino/catalog:ro,z
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    depends_on:
+      lakekeeper:
+        condition: service_healthy
+
+  jobmanager:
+    <<: *flink
+    command: ["jobmanager"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8081"]
+      interval: 2s
+      retries: 60
+
+  taskmanager:
+    <<: *flink
+    command: ["taskmanager"]
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+
+  sql-gateway:
+    <<: *flink
+    entrypoint:
+      - /docker-entrypoint.sh
+      - /opt/flink/bin/sql-gateway.sh
+      - start-foreground
+      - -Dsql-gateway.endpoint.rest.address=0.0.0.0
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8083"]
+      interval: 2s
+      retries: 60
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+
+  runner:
+    <<: *hardened
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    working_dir: /spike
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+    environment:
+      <<: *checksum-env
+      ICEBERG_S3_SPIKE_BUCKET: ${ICEBERG_S3_SPIKE_BUCKET:-}
+      ICEBERG_S3_SPIKE_ENDPOINT: ${ICEBERG_S3_SPIKE_ENDPOINT:-}
+      ICEBERG_S3_SPIKE_REGION: ${ICEBERG_S3_SPIKE_REGION:-}
+      ICEBERG_S3_SPIKE_OWNER_ACCESS_KEY_ID: ${ICEBERG_S3_SPIKE_OWNER_ACCESS_KEY_ID:-}
+      ICEBERG_S3_SPIKE_OWNER_SECRET_ACCESS_KEY: ${ICEBERG_S3_SPIKE_OWNER_SECRET_ACCESS_KEY:-}
+      ICEBERG_S3_SPIKE_READER_DEFAULT_ACCESS_KEY_ID: ${ICEBERG_S3_SPIKE_READER_DEFAULT_ACCESS_KEY_ID:-}
+      ICEBERG_S3_SPIKE_READER_DEFAULT_SECRET_ACCESS_KEY: ${ICEBERG_S3_SPIKE_READER_DEFAULT_SECRET_ACCESS_KEY:-}
+      ICEBERG_S3_SPIKE_READER_HASH_ACCESS_KEY_ID: ${ICEBERG_S3_SPIKE_READER_HASH_ACCESS_KEY_ID:-}
+      ICEBERG_S3_SPIKE_READER_HASH_SECRET_ACCESS_KEY: ${ICEBERG_S3_SPIKE_READER_HASH_SECRET_ACCESS_KEY:-}
+      ICEBERG_S3_SPIKE_MODE: ${ICEBERG_S3_SPIKE_MODE:-}
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=duckdb==2.0.1
+      - --with=pyiceberg[s3fs,pyarrow]==0.12.0
+      - --with=pyarrow==27.0.0
+      # aiobotocore of s3fs pins botocore, so boto3 stays on 1.43.
+      - --with=boto3==1.43.117
+      - --with=trino==0.341.0
+      - python
+      - spike.py
+    depends_on:
+      lakekeeper:
+        condition: service_healthy
+      trino:
+        condition: service_healthy
+      jobmanager:
+        condition: service_healthy
+      sql-gateway:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  checkpoints:
+  uv-cache:
