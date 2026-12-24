@@ -10,7 +10,6 @@ import psycopg2
 import pytest
 from pydantic import SecretStr
 
-from etl.gold import GOLD_SCHEMA, current_rows
 from etl.gold_ods import (
     ODS_ASSET_KEY,
     ODS_CHECK_NAME,
@@ -23,6 +22,7 @@ from etl.gold_ods import (
     ods_lineage_metadata,
 )
 from etl.ods import OdsSettings, read_table
+from srdp.layers import GOLD_SCHEMA, current_rows
 from srdp.lineage.openlineage_bridge import dataset_identity
 
 if TYPE_CHECKING:

@@ -18,9 +18,9 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 from api.auth import OeapiAuthSettings
-from etl.gold import current_rows
 from etl.gold_ods import ODS_TABLES
 from etl.ods import OdsSettings, connect, project
+from srdp.layers import current_rows
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, bootstrap_databases
 from srdp.setup.catalog import setup_catalogs
 

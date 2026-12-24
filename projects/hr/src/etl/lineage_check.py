@@ -14,8 +14,8 @@ from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNod
 from pydantic import BaseModel, ValidationError
 
 from etl.gold_ods import ODS_IO_MANAGER_KEY
-from etl.lineage import LineageSettings
 from srdp.lineage.openlineage_bridge import dataset_identity
+from srdp.lineage.sensor import LineageSettings
 
 logger = logging.getLogger(__name__)
 

@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
-"""OpenLineage sensor of the hr location, with its settings and column lineage helper.
+"""OpenLineage run sensor of a code location, with its settings.
 
 The sensor ``hr_openlineage_sensor`` (see ``make_lineage_sensor``) sends each successful run to Marquez.
 ``LineageSettings`` reads the ``MARQUEZ_*`` variables.
-``passthrough_lineage`` builds the column lineage of an output that copies one upstream table.
 """
 
-from collections.abc import Mapping, Sequence
-
 import dagster as dg
-import polars as pl
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.lineage import column_lineage_metadata
 from srdp.lineage.openlineage_bridge import emit_openlineage_events
 
 LINEAGE_SENSOR_NAME = "hr_openlineage_sensor"
@@ -24,23 +19,6 @@ class LineageSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MARQUEZ_", extra="ignore")
 
     url: str
-
-
-def passthrough_lineage(
-    columns: Sequence[str], upstream: dg.AssetKey, derived: Mapping[str, pl.Expr]
-) -> dict[str, dg.MetadataValue]:
-    """Build column lineage for an output that copies its columns from one upstream table.
-
-    Args:
-        columns: The columns of the output table.
-        upstream: The one upstream asset.
-        derived: Expressions for the columns that do not copy the upstream column of the same name.
-
-    Returns:
-        The ``dagster/column_lineage`` metadata of the output.
-    """
-    exprs = {column: derived.get(column, pl.col(column)) for column in columns}
-    return column_lineage_metadata(exprs, upstream)
 
 
 def make_lineage_sensor(settings: LineageSettings) -> dg.SensorDefinition:
@@ -62,7 +40,8 @@ def make_lineage_sensor(settings: LineageSettings) -> dg.SensorDefinition:
         emit_openlineage_events(
             dagster_run=context.dagster_run,
             instance=context.instance,
-            repository_def=context.repository_def,
+            # The daemon always sets repository_def. It is None only in a context that a test builds.
+            repository_def=context.repository_def,  # ty: ignore[invalid-argument-type]
             marquez_url=settings.url,
         )
 

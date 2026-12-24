@@ -7,7 +7,7 @@ import dagster as dg
 import pytest
 
 from etl.cdc import make_cdc_assets
-from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.ducklake import DuckLakeSettings, ducklake_io_manager, setup_ducklake
 
 FIXTURES = Path(__file__).parent / "fixtures" / "debezium"

@@ -24,8 +24,8 @@ from etl.events import (
     kafka_client_config,
     subject,
 )
-from etl.gold import GOLD_SCHEMA
 from srdp.io.ducklake import asset_key_path_to_table_ref
+from srdp.layers import GOLD_SCHEMA
 
 GOLD_EVENT_SENSOR_NAME = "hr_gold_event_sensor"
 PRODUCER_CLIENT_ID = "hr-gold-event-sensor"

@@ -16,11 +16,11 @@ from confluent_kafka.admin import ClusterMetadata
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.ingest import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, ducklake_destination
-from etl.silver import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
 from seed.lakehouse import CDC_PIPELINE_NAME
 from seed.source import TABLES
+from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, ducklake_destination
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings
+from srdp.layers import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, latest_versions
 
 CDC_GROUP = "hr_cdc"
 TOPIC_PREFIX = "hr-cdc.public"

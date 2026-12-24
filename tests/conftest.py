@@ -12,6 +12,8 @@ import dagster as dg
 import pytest
 from dagster import DagsterInstance, DagsterRun, RepositoryDefinition
 
+from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
+
 DOCKER = shutil.which("docker")
 
 
@@ -79,6 +81,21 @@ def postgres() -> Iterator[Postgres]:
     """
     with _run_postgres() as server:
         yield server
+
+
+@pytest.fixture
+def ducklake_settings(monkeypatch, postgres, tmp_path):
+    """DuckLake settings for an initialised fresh catalog, with local data files."""
+    database = f"ducklake_{uuid.uuid4().hex[:8]}"
+    postgres.createdb(database)
+    monkeypatch.setenv("DUCKLAKE_PG_HOST", "127.0.0.1")
+    monkeypatch.setenv("DUCKLAKE_PG_PORT", str(postgres.port))
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
+    monkeypatch.setenv("DUCKLAKE_PG_DB", database)
+    monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
+    settings = DuckLakeSettings()
+    initialize_catalog(settings)
+    return settings
 
 
 @pytest.fixture(scope="module")

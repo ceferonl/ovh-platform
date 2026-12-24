@@ -11,7 +11,6 @@ import pytest
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
 from pydantic import ValidationError
 
-from etl.lineage import LINEAGE_SENSOR_NAME
 from etl.openmetadata import (
     OPENMETADATA_SENSOR_NAME,
     BatchSummary,
@@ -25,6 +24,7 @@ from etl.openmetadata import (
     push_run_events,
 )
 from srdp.lineage.openlineage_bridge import build_run_events
+from srdp.lineage.sensor import LINEAGE_SENSOR_NAME
 
 URL = "http://openmetadata.invalid:8585"
 

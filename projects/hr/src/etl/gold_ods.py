@@ -6,14 +6,9 @@ from collections.abc import Iterator, Mapping
 import dagster as dg
 import polars as pl
 
-from etl.gold import (
-    CONTRACT_COLUMNS,
-    EMPLOYEE_COLUMNS,
-    GOLD_SCHEMA,
-    ORGANISATION_COLUMNS,
-    current_rows,
-)
+from etl.gold import CONTRACT_COLUMNS, EMPLOYEE_COLUMNS, ORGANISATION_COLUMNS
 from etl.ods import OdsSettings, OdsTable, checksum, connect, project, read_table
+from srdp.layers import GOLD_SCHEMA, current_rows
 from srdp.lineage.openlineage_bridge import OPENLINEAGE_NAME_KEY, OPENLINEAGE_NAMESPACE_KEY
 
 ODS_DROPPED_COLUMNS = ("valid_from", "valid_to", "is_current")

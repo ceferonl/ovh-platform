@@ -14,8 +14,7 @@ from etl.events import GoldEventSettings
 from etl.freshness import FRESHNESS_CHECKS, hr_freshness_sensor
 from etl.gold import make_gold_assets
 from etl.gold_ods import ODS_IO_MANAGER_KEY, OdsIOManager, make_gold_ods_asset
-from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets
-from etl.lineage import LineageSettings, make_lineage_sensor
+from etl.ingest import make_hr_assets
 from etl.ods import OdsSettings
 from etl.openmetadata import OpenMetadataSettings, make_openmetadata_sensor
 from etl.orchestration import (
@@ -31,7 +30,9 @@ from etl.uc3 import Uc3DeliveryEventSettings, Uc3LineageSettings, make_uc3_asset
 from etl.uc3_delivery_sensor import kafka_delivery_consumer, make_uc3_delivery_sensor
 from etl.uc3_lineage_sensor import make_uc3_lineage_sensor
 from seed.settings import SourceSettings
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, ducklake_io_manager
+from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
 
 
 def _pad_a_assets(ducklake: DuckLakeSettings, s3: S3StorageSettings | None) -> list[dg.AssetsDefinition]:

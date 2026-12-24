@@ -7,13 +7,9 @@ import polars.selectors as cs
 
 from etl.cdc import CDC_KEYS, CHANGE_ORDER, DELETE_OP, OP_COLUMN, TS_COLUMN, cdc_bronze_key
 from etl.silver import (
-    DELETED_AT_COLUMN,
-    DUCKLAKE_IO_MANAGER_KEY,
     EMPLOYMENT_REFERENCE_RULES,
     LOAD_COLUMNS,
     RULE_COLUMN,
-    SILVER_SCHEMA,
-    SUPERSEDED_COLUMN,
     VALID_VERSION_ORDER,
     SilverOutputs,
     SilverSplit,
@@ -22,14 +18,14 @@ from etl.silver import (
     clean_organisations,
     clean_persons,
     employment_versions,
-    first_failed_rule,
-    latest_versions,
     silver_in,
     silver_outs,
     split_latest,
     with_reference_columns,
 )
 from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA
+from srdp.layers import DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, first_failed_rule, latest_versions
+from srdp.quarantine import SUPERSEDED_COLUMN
 
 SOURCE_MUTATIEDATUM_COLUMN = "source_mutatiedatum"
 MUTATIEDATUM_COLUMN = "mutatiedatum"

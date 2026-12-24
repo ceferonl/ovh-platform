@@ -15,10 +15,10 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from etl.lineage import LineageSettings
 from etl.lineage_check import ERROR_BODY_PREVIEW_CHARS, REQUEST_TIMEOUT_SECONDS, LineageCheckError
 from etl.orchestration_check import CheckSettings, GraphQLResponse, OrchestrationCheckError, post_graphql
 from etl.uc3 import DELIVERY_ASSET_KEY, SFTP_DATASET_NAME, Uc3LineageSettings
+from srdp.lineage.sensor import LineageSettings
 
 logger = logging.getLogger(__name__)
 

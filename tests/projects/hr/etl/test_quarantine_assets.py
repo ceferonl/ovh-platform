@@ -5,9 +5,10 @@ import dagster as dg
 import polars as pl
 import psycopg2
 
-from etl.quarantine import CHECK_NAME, make_quarantine_assets, quarantine_key, rejected_table
+from etl.quarantine import make_quarantine_assets, quarantine_key, rejected_table
 from seed import source
 from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
+from srdp.quarantine import CHECK_NAME
 
 EMPLOYMENT = dg.AssetKey(["quarantine", "hr_employment"])
 BAD_CONTRACTS = {"100017-9": "fte_missing", "100063-9": "end_before_start", "100121-9": "cost_centre_unknown"}
