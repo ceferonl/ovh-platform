@@ -237,3 +237,11 @@ De migratie gaat in stappen, met elk een eigen PR en een groene standaard-deploy
 - De waarde van de vaste alias, en hoe de bestaande lineage-identiteiten met namespace `ducklake` meegaan.
 - Welke Lakekeeper-versie en welke vorm van autorisatie, zolang de lezer niet kan schrijven.
 - De vorm van de pariteitstest, zolang hij Gold en Platinum per tabel vergelijkt.
+
+## Open na review
+
+Ronde 3 haalde de rondegrens met deze punten open. Ze zijn aanvaard als `accepted_open`;
+de volgende fase of de PR-review weegt ze opnieuw.
+
+- **r3-f1** (MAJOR, Schrijven en time travel (spec lines 126-128)): The diff puts one shared register table `_lake_versions` in each schema, and every IO-manager write in that schema appends a row to it. Assets of one schema materialize in parallel under the multiprocess executor, so several writers commit to the same Iceberg table at once. Iceberg uses optimistic concurrency on the REST catalog, and the spec says nothing about retrying a conflicting commit. The diff itself rules that a failed register write makes the asset fail.
+- **r3-f2** (MAJOR, Schrijven en time travel (spec line 126)): The diff adds a technical table `_lake_versions` to every lakehouse schema on Iceberg only. Existing code lists every table of the catalog from information_schema without a filter, so the register becomes visible as a data table on Iceberg and is absent on DuckLake. The spec does not say that these listings must hide it.
