@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from srdp.setup.local_secrets import (
+    ensure_demo_project,
     ensure_entra_idp,
-    ensure_hhs_project,
     gated_hosts,
     provision_oidc,
     secret_value,
@@ -101,8 +101,8 @@ def main(argv: list[str]) -> None:
     """Provision the Zitadel client for ``argv = [namespace, domain, env]`` and write its client ID to stdout.
 
     The Entra values come from ``srdp/srdp-entra`` in Secret Manager, where ``just padc-secrets`` puts them.
-    It sets the Zitadel IdP ``Microsoft`` from them. It also makes the HHs project, gives the Entra user the role
-    ``hr-reader``, writes the project ID to ConfigMap ``srdp-hhs-oeapi`` and keeps the service accounts
+    It sets the Zitadel IdP ``Microsoft`` from them. It also makes the demo project, gives the Entra user the role
+    ``hr-reader``, writes the project ID to ConfigMap ``srdp-oeapi`` and keeps the service accounts
     in ``~/.config/platform/hhs-padc-<env>-accounts`` with mode 600.
 
     The credentials for Secret Manager come from ``OVH_CLIENT_ID``, ``OVH_CLIENT_SECRET``, ``OKMS_ID``
@@ -129,7 +129,7 @@ def main(argv: list[str]) -> None:
     pat = (secret_value(namespace, PAT_SECRET, "pat") or "").strip()
     ensure_entra_idp(zitadel_admin_api(domain, pat), entra.idp)
     accounts_path = Path.home() / ".config" / "platform" / f"hhs-padc-{env}-accounts"
-    ensure_hhs_project(api, namespace, accounts_path, entra.user)
+    ensure_demo_project(api, namespace, accounts_path, entra.user)
     sys.stdout.write(f"{client_id}\n")
 
 

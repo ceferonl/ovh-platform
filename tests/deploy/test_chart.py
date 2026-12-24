@@ -24,7 +24,7 @@ CHART_DIR = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart"
 DEFAULT_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["registry"]
 
 EXTERNAL_POSTGRES_FILES = ("values-prod.example.yaml", "values-external-postgres.example.yaml")
-PADC_FILES = ("values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-padc.yaml")
+PADC_FILES = ("values.yaml", "values-prod.example.yaml", "values-platform.yaml", "values-hr.yaml", "values-padc.yaml")
 PADC_SCALARS = (
     "global.postgresqlHost=pg.example.internal",
     "global.postgresqlPort=25432",
@@ -975,8 +975,16 @@ RENDERS = {
 }
 SCHEMA_LAYERS = {
     **{case: files for case, (files, _) in RENDERS.items()},
-    "hhs": ("values.yaml", "values-hhs.yaml"),
-    "local-hhs": ("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-hhs.yaml"),
+    "platform": ("values.yaml", "values-platform.yaml"),
+    "platform-hr": ("values.yaml", "values-platform.yaml", "values-hr.yaml"),
+    "local-platform-hr": (
+        "values.yaml",
+        "values-local.yaml",
+        "values-platform.yaml",
+        "values-hr.yaml",
+        "values-local-platform.yaml",
+        "values-local-hr.yaml",
+    ),
 }
 SCHEMA_LOAD_ERROR = "failing loading"
 SCHEMA_ATTEMPTS = 5
@@ -1019,7 +1027,7 @@ def test_every_chart_image_is_pinned(case: str) -> None:
     values_files, set_values = RENDERS[case]
     images = set(manifest_images(render(*values_files, set_values=set_values)))
     # Our own images are tagged with the release (or dev locally), which the next tests check.
-    own = {i for i in images if i.startswith((f"{DEFAULT_REGISTRY}/", f"{PLATFORM_REGISTRY}/", f"{HHS_REGISTRY}/"))}
+    own = {i for i in images if i.startswith((f"{DEFAULT_REGISTRY}/", f"{PLATFORM_REGISTRY}/", f"{PROJECT_REGISTRY}/"))}
     unpinned = {i for i in images if not is_pinned(i)} - own - UNPINNABLE
     assert not unpinned, unpinned
 
@@ -1062,8 +1070,8 @@ def chart_app_version() -> str:
     [
         "values.yaml",
         "values-prod.example.yaml",
-        "values-hhs.yaml",
-        "values-ovhcloud-hhs.yaml",
+        "values-hr.yaml",
+        "values-ovhcloud-hr.yaml",
         "values-external-postgres.example.yaml",
         "values-padc.yaml",
     ],
@@ -1466,31 +1474,31 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
     assert chart_hosts == set(compose_gated_hosts(routes, "srdp.localhost"))
 
 
-HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
-HHS_IMAGES = {"srdp-hhs-api", "hhs-hr", "srdp-hhs-streamlit", "srdp-hhs-setup"}
+PROJECT_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["project_registry"]
+OWN_REGISTRY_IMAGES = {"srdp-oeapi-api", "hr", "srdp-hr-dashboard", "srdp-platform-setup"}
 
 
 def chart_version() -> str:
-    """Return the chart's version, which a release replaces with the HHs version."""
+    """Return the chart's version, which a release replaces with the platform version."""
     return yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["version"]
 
 
-def test_hhs_images_come_from_hhs_registry() -> None:
-    """With values-hhs.yaml the HHs images come from ghcr.io/ceferonl, all others from ghcr.io/srdp-hub."""
-    images = manifest_images(render("values.yaml", "values-hhs.yaml"))
-    hhs = [i for i in images if image_name(i) in HHS_IMAGES]
-    assert {image_name(i) for i in hhs} == HHS_IMAGES
-    assert all(i.startswith(f"{HHS_REGISTRY}/") for i in hhs), hhs
+def test_project_images_come_from_project_registry() -> None:
+    """With the platform and HR layers the project images come from ghcr.io/ceferonl, all others from ghcr.io/srdp-hub."""
+    images = manifest_images(render("values.yaml", "values-platform.yaml", "values-hr.yaml"))
+    own = [i for i in images if image_name(i) in OWN_REGISTRY_IMAGES]
+    assert {image_name(i) for i in own} == OWN_REGISTRY_IMAGES
+    assert all(i.startswith(f"{PROJECT_REGISTRY}/") for i in own), own
     # The chart's own images follow the chart version, the subchart image is pinned by a release.
-    assert set(hhs) == {
-        f"{HHS_REGISTRY}/srdp-hhs-api:{chart_version()}",
-        f"{HHS_REGISTRY}/srdp-hhs-streamlit:{chart_version()}",
-        f"{HHS_REGISTRY}/srdp-hhs-setup:{chart_version()}",
-        f"{HHS_REGISTRY}/hhs-hr:{chart_version()}",
-        f"{HHS_REGISTRY}/hhs-hr:dev",
+    assert set(own) == {
+        f"{PROJECT_REGISTRY}/srdp-oeapi-api:{chart_version()}",
+        f"{PROJECT_REGISTRY}/srdp-hr-dashboard:{chart_version()}",
+        f"{PROJECT_REGISTRY}/srdp-platform-setup:{chart_version()}",
+        f"{PROJECT_REGISTRY}/hr:{chart_version()}",
+        f"{PROJECT_REGISTRY}/hr:dev",
     }
-    others = [i for i in images if image_name(i) not in HHS_IMAGES]
-    assert not [i for i in others if i.startswith(f"{HHS_REGISTRY}/")]
+    others = [i for i in images if image_name(i) not in OWN_REGISTRY_IMAGES]
+    assert not [i for i in others if i.startswith(f"{PROJECT_REGISTRY}/")]
     srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
     assert srdp >= {"dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo"}
 
@@ -1504,38 +1512,43 @@ def setup_image(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
 @pytest.mark.parametrize(
     "values_files", [("values.yaml",), ("values-prod.example.yaml",), EXTERNAL_POSTGRES_FILES], ids=str
 )
-def test_setup_job_runs_the_hhs_image(values_files: tuple[str, ...]) -> None:
+def test_setup_job_runs_the_project_image(values_files: tuple[str, ...]) -> None:
     """The chart sets keys that only the setup image of this demo reads, so every layer uses it."""
-    assert setup_image(*values_files) == f"{HHS_REGISTRY}/srdp-hhs-setup:{chart_version()}"
+    assert setup_image(*values_files) == f"{PROJECT_REGISTRY}/srdp-platform-setup:{chart_version()}"
 
 
 def test_setup_image_tag_can_be_set() -> None:
     """A deploy from a checkout picks the setup image of a published release."""
     image = setup_image("values-prod.example.yaml", set_values=("setup.image.tag=0.1.0-rc.5",))
-    assert image == f"{HHS_REGISTRY}/srdp-hhs-setup:0.1.0-rc.5"
+    assert image == f"{PROJECT_REGISTRY}/srdp-platform-setup:0.1.0-rc.5"
 
 
 def test_kind_builds_and_loads_the_setup_image() -> None:
     """Kind never pulls, so the image of the setup Job is built and loaded."""
     recipe = (REPO_ROOT / "Justfile").read_text().split("\nkind-load-images:", 1)[1].split("\n\n", 1)[0]
-    assert "docker build -t {{hhs_registry}}/srdp-hhs-setup:dev -f deploy/docker/srdp-setup.Dockerfile ." in recipe
-    assert "{{hhs_registry}}/srdp-hhs-setup:dev" in recipe.split("kind load docker-image", 1)[1]
+    assert (
+        "docker build -t {{project_registry}}/srdp-platform-setup:dev -f deploy/docker/srdp-setup.Dockerfile ."
+        in recipe
+    )
+    assert "{{project_registry}}/srdp-platform-setup:dev" in recipe.split("kind load docker-image", 1)[1]
 
 
-def test_hhs_registry_matches_srdp_toml() -> None:
-    """The chart default global.hhsRegistry equals srdp.toml [deploy] hhs_registry."""
+def test_project_registry_matches_srdp_toml() -> None:
+    """The chart default global.projectRegistry equals srdp.toml [deploy] project_registry."""
     values = yaml.safe_load((CHART_DIR / "values.yaml").read_text())
-    assert values["global"]["hhsRegistry"] == HHS_REGISTRY == "ghcr.io/ceferonl"
+    assert values["global"]["projectRegistry"] == PROJECT_REGISTRY == "ghcr.io/ceferonl"
 
 
-def test_hhs_image_follows_global_image_tag() -> None:
+def test_project_image_follows_global_image_tag() -> None:
     """A local deploy with imageTag dev pulls dev, not the chart version."""
-    images = manifest_images(render("values.yaml", "values-hhs.yaml", set_values=("global.imageTag=dev",)))
-    assert {i for i in images if image_name(i) in HHS_IMAGES} == {
-        f"{HHS_REGISTRY}/srdp-hhs-api:dev",
-        f"{HHS_REGISTRY}/srdp-hhs-streamlit:dev",
-        f"{HHS_REGISTRY}/srdp-hhs-setup:dev",
-        f"{HHS_REGISTRY}/hhs-hr:dev",
+    images = manifest_images(
+        render("values.yaml", "values-platform.yaml", "values-hr.yaml", set_values=("global.imageTag=dev",))
+    )
+    assert {i for i in images if image_name(i) in OWN_REGISTRY_IMAGES} == {
+        f"{PROJECT_REGISTRY}/srdp-oeapi-api:dev",
+        f"{PROJECT_REGISTRY}/srdp-hr-dashboard:dev",
+        f"{PROJECT_REGISTRY}/srdp-platform-setup:dev",
+        f"{PROJECT_REGISTRY}/hr:dev",
     }
 
 
@@ -1543,21 +1556,23 @@ def test_hhs_image_follows_global_image_tag() -> None:
 @pytest.mark.parametrize(
     ("values_files", "pull_policy"),
     [
-        (("values.yaml", "values-hhs.yaml"), "IfNotPresent"),
-        (("values.yaml", "values-local.yaml", "values-hhs.yaml"), "Never"),
+        (("values.yaml", "values-platform.yaml", "values-hr.yaml"), "IfNotPresent"),
+        (("values.yaml", "values-local.yaml", "values-platform.yaml", "values-hr.yaml"), "Never"),
     ],
 )
-def test_hhs_overlay_keeps_pull_policy(deployment: str, values_files: tuple[str, ...], pull_policy: str) -> None:
-    """values-hhs.yaml leaves the pull policy to the base and local layers."""
+def test_platform_overlay_keeps_pull_policy(deployment: str, values_files: tuple[str, ...], pull_policy: str) -> None:
+    """The platform and HR layers leave the pull policy to the base and local layers."""
     manifest = find(render(*values_files), "Deployment", deployment)
     assert [c["imagePullPolicy"] for c in manifest["spec"]["template"]["spec"]["containers"]] == [pull_policy]
 
 
-def test_hhs_streamlit_is_the_hr_report() -> None:
-    """values-hhs.yaml runs srdp-hhs-streamlit with the reader key and behind the login."""
-    manifests = render("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-s3.yaml")
+def test_streamlit_is_the_hr_report() -> None:
+    """values-hr.yaml runs srdp-hr-dashboard with the reader key and behind the login."""
+    manifests = render(
+        "values.yaml", "values-local.yaml", "values-platform.yaml", "values-hr.yaml", "values-local-s3.yaml"
+    )
     spec = find(manifests, "Deployment", "streamlit")["spec"]["template"]["spec"]
-    assert image_name(spec["containers"][0]["image"]) == "srdp-hhs-streamlit"
+    assert image_name(spec["containers"][0]["image"]) == "srdp-hr-dashboard"
     refs = [ref for c in containers(spec) for ref in s3_key_refs(c.get("env", []))]
     assert {ref["name"] for ref in refs} == {READER_KEY}
     assert WRITER_KEY not in yaml.safe_dump(spec)
@@ -1568,23 +1583,23 @@ def test_hhs_streamlit_is_the_hr_report() -> None:
     assert "srdp-oauth-auth@kubernetescrd" in [name.strip() for name in middlewares.split(",")]
 
 
-def test_image_cannot_be_platform_and_hhs() -> None:
-    """An image with both platform and hhs set fails the render."""
-    assert "both platform and hhs" in render_error(
-        "values.yaml", "values-hhs.yaml", set_values=("api.image.platform=true",)
+def test_image_cannot_be_platform_and_project() -> None:
+    """An image with both platform and project set fails the render."""
+    assert "both platform and project" in render_error(
+        "values.yaml", "values-platform.yaml", "values-hr.yaml", set_values=("api.image.platform=true",)
     )
 
 
-def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
+def test_packaged_chart_pins_platform_version(tmp_path: Path) -> None:
     """The release pins the subchart tag, helm package --version sets the chart tags, appVersion keeps SRDP's."""
-    spec = importlib.util.spec_from_file_location("hhs_release", REPO_ROOT / "scripts" / "hhs_release.py")
+    spec = importlib.util.spec_from_file_location("platform_release", REPO_ROOT / "scripts" / "platform_release.py")
     assert spec is not None
     assert spec.loader is not None
-    hhs_release = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(hhs_release)
+    platform_release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(platform_release)
     chart = tmp_path / "chart"
     shutil.copytree(CHART_DIR, chart)
-    hhs_release.pin_chart_tags(chart / "values-hhs.yaml", "0.1.0-rc.1")
+    platform_release.pin_chart_tags(chart / "values-hr.yaml", "0.1.0-rc.1")
     packaged = tmp_path / "packaged"
     # Fixed argv, no shell: every argument comes from this test module.
     subprocess.run(  # noqa: S603
@@ -1594,22 +1609,24 @@ def test_packaged_chart_pins_hhs_version(tmp_path: Path) -> None:
     )
     with tarfile.open(packaged / "srdp-chart-0.1.0-rc.1.tgz") as archive:
         archive.extractall(packaged, filter="data")
-    images = manifest_images(render("values.yaml", "values-hhs.yaml", chart=packaged / "srdp-chart"))
-    hhs = [i for i in images if image_name(i) in HHS_IMAGES]
-    assert set(hhs) == {
-        f"{HHS_REGISTRY}/srdp-hhs-api:0.1.0-rc.1",
-        f"{HHS_REGISTRY}/srdp-hhs-streamlit:0.1.0-rc.1",
-        f"{HHS_REGISTRY}/srdp-hhs-setup:0.1.0-rc.1",
-        f"{HHS_REGISTRY}/hhs-hr:0.1.0-rc.1",
+    images = manifest_images(
+        render("values.yaml", "values-platform.yaml", "values-hr.yaml", chart=packaged / "srdp-chart")
+    )
+    own = [i for i in images if image_name(i) in OWN_REGISTRY_IMAGES]
+    assert set(own) == {
+        f"{PROJECT_REGISTRY}/srdp-oeapi-api:0.1.0-rc.1",
+        f"{PROJECT_REGISTRY}/srdp-hr-dashboard:0.1.0-rc.1",
+        f"{PROJECT_REGISTRY}/srdp-platform-setup:0.1.0-rc.1",
+        f"{PROJECT_REGISTRY}/hr:0.1.0-rc.1",
     }
     assert f"{PLATFORM_REGISTRY}/hub:{chart_app_version()}" in images
 
 
-HHS = ("values.yaml", "values-hhs.yaml")
+PLATFORM = ("values.yaml", "values-platform.yaml", "values-hr.yaml")
 
 
 def test_hr_source_is_off_by_default(local: list[Manifest]) -> None:
-    """Without the HHs layer there is no hr database, password or seed Job."""
+    """Without the platform layer there is no hr database, password or seed Job."""
     toml = tomllib.loads(find(local, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
     assert "hr" not in {d["name"] for d in toml["setup"]["databases"]}
     assert not [m for m in local if m["metadata"]["name"] == "hr-source-seed"]
@@ -1617,9 +1634,9 @@ def test_hr_source_is_off_by_default(local: list[Manifest]) -> None:
     assert "SETUP_PASSWORDS__HR" not in {e["name"] for e in env}
 
 
-def test_hr_source_renders_with_hhs_layer() -> None:
-    """values-hhs.yaml adds the hr target, its password and the seed Job."""
-    manifests = render(*HHS)
+def test_hr_source_renders_with_platform_layer() -> None:
+    """values-hr.yaml adds the hr target, its password and the seed Job."""
+    manifests = render(*PLATFORM)
     toml = tomllib.loads(find(manifests, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
     hr = next(DatabaseTarget(**d) for d in toml["setup"]["databases"] if d["name"] == "hr")
     assert (hr.role, hr.reader_role, hr.ducklake_catalog) == ("hr", None, False)
@@ -1628,9 +1645,18 @@ def test_hr_source_renders_with_hhs_layer() -> None:
     assert env["SETUP_PASSWORDS__HR"]["valueFrom"]["secretKeyRef"] == {"name": "srdp-hr-source", "key": "password"}
 
 
+def test_platform_layer_alone_has_no_hr() -> None:
+    """values-platform.yaml turns on the OEAPI without a database, code location, job or dashboard of HR."""
+    manifests = render("values.yaml", "values-platform.yaml")
+    images = {image_name(i) for i in manifest_images(manifests)}
+    assert images & OWN_REGISTRY_IMAGES == {"srdp-oeapi-api", "srdp-platform-setup"}
+    assert "OEAPI_ISSUER" in pod_env(manifests, "Deployment", "api")
+    assert not {m["metadata"]["name"] for m in manifests} & {"hr-source-seed", "srdp-dagster-user-deployments-hr"}
+
+
 def test_seed_job_reads_dsn_from_secret() -> None:
     """The seed Job builds HR_SOURCE_DSN from the Secret, after the password var."""
-    job = find(render(*HHS), "Job", "hr-source-seed")
+    job = find(render(*PLATFORM), "Job", "hr-source-seed")
     container = job["spec"]["template"]["spec"]["containers"][0]
     names = [e["name"] for e in container["env"]]
     assert names.index("HR_SOURCE_PASSWORD") < names.index("HR_SOURCE_DSN")
@@ -1638,13 +1664,13 @@ def test_seed_job_reads_dsn_from_secret() -> None:
     assert dsn == "postgresql://hr:$(HR_SOURCE_PASSWORD)@db-postgresql:5432/hr"
     assert container["command"] == ["python", "-m", "seed", "init-if-empty"]
     assert job["metadata"]["annotations"]["helm.sh/hook-weight"] == "-9"
-    setup = find(render(*HHS), "Job", "srdp-setup")
+    setup = find(render(*PLATFORM), "Job", "srdp-setup")
     assert job["spec"]["activeDeadlineSeconds"] == setup["spec"]["activeDeadlineSeconds"]
 
 
 def test_hr_source_needs_setup_job() -> None:
     """hrSource.enabled with setup.enabled=false fails, because nothing creates the hr database."""
-    error = render_error(*HHS, set_values=("setup.enabled=false",))
+    error = render_error(*PLATFORM, set_values=("setup.enabled=false",))
     assert "hrSource.enabled needs setup.enabled" in error
 
 
@@ -1652,40 +1678,47 @@ def test_hr_target_is_not_doubled() -> None:
     """A leaf that lists hr in setup.databases keeps one hr target (C17)."""
     base = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["setup"]["databases"]
     hr = {"name": "hr", "role": "hr", "ducklake_catalog": False}
-    manifests = render(*HHS, set_json=(f"setup.databases={json.dumps([*base, hr])}",))
+    manifests = render(*PLATFORM, set_json=(f"setup.databases={json.dumps([*base, hr])}",))
     toml = tomllib.loads(find(manifests, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])
     assert [d["name"] for d in toml["setup"]["databases"]].count("hr") == 1
 
 
-LOCAL_HHS = ("values.yaml", "values-local.yaml", "values-hhs.yaml", "values-local-hhs.yaml")
-OVHCLOUD_HHS = ("values-prod.example.yaml", "values-hhs.yaml", "values-ovhcloud-hhs.yaml")
-HHS_HR = "srdp-dagster-user-deployments-hhs-hr"
+LOCAL_PLATFORM = (
+    "values.yaml",
+    "values-local.yaml",
+    "values-platform.yaml",
+    "values-hr.yaml",
+    "values-local-platform.yaml",
+    "values-local-hr.yaml",
+)
+OVHCLOUD_PLATFORM = ("values-prod.example.yaml", "values-platform.yaml", "values-hr.yaml", "values-ovhcloud-hr.yaml")
+HR_LOCATION = "srdp-dagster-user-deployments-hr"
 
 
-def test_hhs_hr_is_off_by_default(local: list[Manifest]) -> None:
-    """Without the HHs layer only cbs-example is a code location."""
-    assert not [m for m in local if m["metadata"]["name"] == HHS_HR]
+def test_demo_hr_is_off_by_default(local: list[Manifest]) -> None:
+    """Without the platform layer only cbs-example is a code location."""
+    assert not [m for m in local if m["metadata"]["name"] == HR_LOCATION]
 
 
 @pytest.mark.parametrize(
-    ("base", "hhs"),
-    [(("values.yaml",), HHS), (("values.yaml", "values-local.yaml"), LOCAL_HHS)],
+    ("base", "platform"),
+    [(("values.yaml",), PLATFORM), (("values.yaml", "values-local.yaml"), LOCAL_PLATFORM)],
 )
-def test_hhs_layer_keeps_cbs_example(base: tuple[str, ...], hhs: tuple[str, ...]) -> None:
-    """The HHs layer repeats the deployments list but leaves cbs-example as it was."""
+def test_platform_layer_keeps_cbs_example(base: tuple[str, ...], platform: tuple[str, ...]) -> None:
+    """The platform layer repeats the deployments list but leaves cbs-example as it was."""
     name = "srdp-dagster-user-deployments-cbs-example"
-    assert find(render(*hhs), "Deployment", name)["spec"] == find(render(*base), "Deployment", name)["spec"]
+    assert find(render(*platform), "Deployment", name)["spec"] == find(render(*base), "Deployment", name)["spec"]
 
 
-@pytest.mark.parametrize("files", [HHS, LOCAL_HHS, OVHCLOUD_HHS])
-def test_hhs_hr_env_contract(files: tuple[str, ...]) -> None:
-    """hhs-hr gets the DSN after its password, the ODS writer and a dlt dir."""
-    deployment = find(render(*files), "Deployment", HHS_HR)
+@pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM])
+def test_demo_hr_env_contract(files: tuple[str, ...]) -> None:
+    """Hr gets the DSN after its password, the ODS writer and a dlt dir."""
+    deployment = find(render(*files), "Deployment", HR_LOCATION)
     container = deployment["spec"]["template"]["spec"]["containers"][0]
     env = {e["name"]: e for e in container["env"]}
     names = [e["name"] for e in container["env"]]
     assert names.index("HR_SOURCE_PASSWORD") < names.index("HR_SOURCE_DSN")
-    host = "db-postgresql-primary" if files == OVHCLOUD_HHS else "db-postgresql"
+    host = "db-postgresql-primary" if files == OVHCLOUD_PLATFORM else "db-postgresql"
     assert env["HR_SOURCE_DSN"]["value"] == f"postgresql://hr:$(HR_SOURCE_PASSWORD)@{host}:5432/hr"
     assert env["ODS_PG_USER"]["value"] == "ods_writer"
     assert env["ODS_PG_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "srdp-ods-pg-writer"
@@ -1696,33 +1729,33 @@ def test_hhs_hr_env_contract(files: tuple[str, ...]) -> None:
     assert args[args.index("-m") + 1] == "etl.definitions"
 
 
-@pytest.mark.parametrize("files", [HHS, LOCAL_HHS, OVHCLOUD_HHS, PADC_FILES])
-def test_hhs_hr_reaches_dagster_graphql(files: tuple[str, ...]) -> None:
-    """hhs-hr gets the GraphQL URL of the Dagster webserver in its namespace."""
-    env = pod_env(render(*files), "Deployment", HHS_HR)
-    assert env["HHS_CHECK_GRAPHQL_URL"]["value"] == "http://srdp-dagster-webserver:80/graphql"
+@pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM, PADC_FILES])
+def test_demo_hr_reaches_dagster_graphql(files: tuple[str, ...]) -> None:
+    """Hr gets the GraphQL URL of the Dagster webserver in its namespace."""
+    env = pod_env(render(*files), "Deployment", HR_LOCATION)
+    assert env["CHECK_GRAPHQL_URL"]["value"] == "http://srdp-dagster-webserver:80/graphql"
 
 
-def test_hhs_secrets_are_in_secrets_toml() -> None:
-    """Every Secret the kind HHs stack reads is one just local-secrets creates."""
-    refs = {ref for ref in _secret_refs(render(*LOCAL_HHS)) if ref[0].startswith("srdp-")}
+def test_platform_secrets_are_in_secrets_toml() -> None:
+    """Every Secret the kind platform stack reads is one just local-secrets creates."""
+    refs = {ref for ref in _secret_refs(render(*LOCAL_PLATFORM)) if ref[0].startswith("srdp-")}
     assert refs <= GENERATED, refs - GENERATED
 
 
-@pytest.mark.parametrize("files", [HHS, LOCAL_HHS, OVHCLOUD_HHS])
-def test_hhs_hr_security_matches_cbs_example(files: tuple[str, ...]) -> None:
-    """The hhs-hr pod and container run with the security context of cbs-example."""
+@pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM])
+def test_demo_hr_security_matches_cbs_example(files: tuple[str, ...]) -> None:
+    """The hr pod and container run with the security context of cbs-example."""
     manifests = render(*files)
     cbs = find(manifests, "Deployment", "srdp-dagster-user-deployments-cbs-example")["spec"]["template"]["spec"]
-    hhs = find(manifests, "Deployment", HHS_HR)["spec"]["template"]["spec"]
-    assert hhs["securityContext"] == cbs["securityContext"]
-    assert hhs["containers"][0]["securityContext"] == cbs["containers"][0]["securityContext"]
-    assert hhs["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True
+    hr = find(manifests, "Deployment", HR_LOCATION)["spec"]["template"]["spec"]
+    assert hr["securityContext"] == cbs["securityContext"]
+    assert hr["containers"][0]["securityContext"] == cbs["containers"][0]["securityContext"]
+    assert hr["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True
 
 
-def test_ovhcloud_hhs_mounts_no_ducklake_volume() -> None:
+def test_ovhcloud_platform_mounts_no_ducklake_volume() -> None:
     """On pad B no pod and no run pod config names the ducklake-data volume."""
-    manifests = render(*OVHCLOUD_HHS)
+    manifests = render(*OVHCLOUD_PLATFORM)
     assert not [
         m for m in manifests if m["kind"] == "PersistentVolumeClaim" and m["metadata"]["name"] == "ducklake-data"
     ]
@@ -1731,16 +1764,16 @@ def test_ovhcloud_hhs_mounts_no_ducklake_volume() -> None:
         mounts = {m["name"] for c in containers(spec) for m in c.get("volumeMounts", [])}
         assert "ducklake-data" not in mounts, name
     assert "ducklake-data" not in json.dumps(run_pod_k8s_config(manifests))
-    hhs_hr = find(manifests, "Deployment", HHS_HR)["spec"]["template"]["spec"]["containers"][0]
-    context = next(e["value"] for e in hhs_hr["env"] if e["name"] == "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT")
+    hr = find(manifests, "Deployment", HR_LOCATION)["spec"]["template"]["spec"]["containers"][0]
+    context = next(e["value"] for e in hr["env"] if e["name"] == "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT")
     assert "ducklake-data" not in context
 
 
-def test_ovhcloud_hhs_uses_primary_host() -> None:
-    """Every Postgres host in the HHs pods on pad B is db-postgresql-primary."""
-    manifests = render(*OVHCLOUD_HHS)
+def test_ovhcloud_platform_uses_primary_host() -> None:
+    """Every Postgres host in the platform pods on pad B is db-postgresql-primary."""
+    manifests = render(*OVHCLOUD_PLATFORM)
     host_names = {"DUCKLAKE_PG_HOST", "ODS_PG_HOST", "PGHOST"}
-    for name in (HHS_HR, "api"):
+    for name in (HR_LOCATION, "api"):
         spec = find(manifests, "Deployment", name)["spec"]["template"]["spec"]
         hosts = {e["value"] for c in containers(spec) for e in c.get("env", []) if e["name"] in host_names}
         assert hosts == {"db-postgresql-primary"}, name
@@ -1750,48 +1783,48 @@ def test_ovhcloud_hhs_uses_primary_host() -> None:
     assert "db-postgresql:" not in json.dumps(manifests)
 
 
-def test_ovhcloud_hhs_keeps_prod_cbs_example() -> None:
+def test_ovhcloud_platform_keeps_prod_cbs_example() -> None:
     """The overlay leaves the cbs-example pod spec of the prod example as it was."""
     name = "srdp-dagster-user-deployments-cbs-example"
-    overlay = find(render(*OVHCLOUD_HHS), "Deployment", name)["spec"]
+    overlay = find(render(*OVHCLOUD_PLATFORM), "Deployment", name)["spec"]
     assert overlay == find(render("values-prod.example.yaml"), "Deployment", name)["spec"]
 
 
-def test_ovhcloud_hhs_overlay_has_release_tag() -> None:
-    """The hhs-hr tag line carries the hhs-release-tag marker."""
-    text = (CHART_DIR / "values-ovhcloud-hhs.yaml").read_text()
-    assert text.count("# hhs-release-tag") == 1
+def test_ovhcloud_platform_overlay_has_release_tag() -> None:
+    """The hr tag line carries the platform-release-tag marker."""
+    text = (CHART_DIR / "values-ovhcloud-hr.yaml").read_text()
+    assert text.count("# platform-release-tag") == 1
 
 
 def test_oeapi_env_is_off_by_default(local: list[Manifest]) -> None:
-    """Without the HHs layer the API has no OEAPI or ODS settings."""
+    """Without the platform layer the API has no OEAPI or ODS settings."""
     container = find(local, "Deployment", "api")["spec"]["template"]["spec"]["containers"][0]
     names = {e["name"] for e in container["env"]}
-    assert not {n for n in names if n.startswith(("HHS_OEAPI_", "ODS_PG_"))}
+    assert not {n for n in names if n.startswith(("OEAPI_", "ODS_PG_"))}
 
 
-def test_oeapi_env_with_hhs_layer() -> None:
-    """The HHs API validates tokens of auth.<domain> and reads the ODS as reader."""
-    spec = find(render(*HHS), "Deployment", "api")["spec"]["template"]["spec"]
+def test_oeapi_env_with_platform_layer() -> None:
+    """The OEAPI API validates tokens of auth.<domain> and reads the ODS as reader."""
+    spec = find(render(*PLATFORM), "Deployment", "api")["spec"]["template"]["spec"]
     env = {e["name"]: e for e in spec["containers"][0]["env"]}
-    assert env["HHS_OEAPI_ISSUER"]["value"] == "https://auth.srdp.localhost"
-    assert env["HHS_OEAPI_JWKS_URL"]["value"] == "https://auth.srdp.localhost/oauth/v2/keys"
-    project_id = env["HHS_OEAPI_PROJECT_ID"]["valueFrom"]["configMapKeyRef"]
-    assert project_id == {"name": "srdp-hhs-oeapi", "key": "project-id"}
+    assert env["OEAPI_ISSUER"]["value"] == "https://auth.srdp.localhost"
+    assert env["OEAPI_JWKS_URL"]["value"] == "https://auth.srdp.localhost/oauth/v2/keys"
+    project_id = env["OEAPI_PROJECT_ID"]["valueFrom"]["configMapKeyRef"]
+    assert project_id == {"name": "srdp-oeapi", "key": "project-id"}
     assert env["ODS_PG_USER"]["value"] == "ods_reader"
     assert env["ODS_PG_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "srdp-ods-pg-reader"
-    assert "HHS_OEAPI_CA_BUNDLE" not in env
+    assert "OEAPI_CA_BUNDLE" not in env
     assert "hostAliases" not in spec
 
 
 def test_oeapi_kind_trusts_local_issuer() -> None:
     """On kind the API gets the mkcert CA and reaches auth.<domain> through Traefik."""
-    spec = find(render(*LOCAL_HHS), "Deployment", "api")["spec"]["template"]["spec"]
+    spec = find(render(*LOCAL_PLATFORM), "Deployment", "api")["spec"]["template"]["spec"]
     env = {e["name"]: e for e in spec["containers"][0]["env"]}
-    assert env["HHS_OEAPI_CA_BUNDLE"]["value"] == "/etc/hhs-oeapi-ca/ca.pem"
-    assert {"name": "hhs-oeapi-ca", "configMap": {"name": "srdp-hhs-oeapi-ca"}} in spec["volumes"]
+    assert env["OEAPI_CA_BUNDLE"]["value"] == "/etc/oeapi-ca/ca.pem"
+    assert {"name": "oeapi-ca", "configMap": {"name": "srdp-oeapi-ca"}} in spec["volumes"]
     mounts = spec["containers"][0]["volumeMounts"]
-    assert {"name": "hhs-oeapi-ca", "mountPath": "/etc/hhs-oeapi-ca", "readOnly": True} in mounts
+    assert {"name": "oeapi-ca", "mountPath": "/etc/oeapi-ca", "readOnly": True} in mounts
     assert spec["hostAliases"][0]["hostnames"] == ["auth.srdp.localhost"]
 
 
@@ -1810,9 +1843,9 @@ def routes_without_login(manifests: list[Manifest]) -> set[tuple[str, str, str]]
     }
 
 
-@pytest.mark.parametrize("files", [HHS, LOCAL_HHS])
+@pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM])
 def test_only_oeapi_paths_skip_login(files: tuple[str, ...]) -> None:
-    """With the HHs layer, only /persons and /organisations reach the API without the login."""
+    """With the platform layer, only /persons and /organisations reach the API without the login."""
     assert routes_without_login(render(*files)) == {
         ("api.srdp.localhost", "/persons", "api"),
         ("api.srdp.localhost", "/organisations", "api"),
@@ -1821,7 +1854,7 @@ def test_only_oeapi_paths_skip_login(files: tuple[str, ...]) -> None:
 
 @pytest.mark.parametrize(
     ("files", "set_values"),
-    [(("values.yaml",), ()), (HHS, ("api.oeapi.enabled=false",)), (HHS, ("api.enabled=false",))],
+    [(("values.yaml",), ()), (PLATFORM, ("api.oeapi.enabled=false",)), (PLATFORM, ("api.enabled=false",))],
 )
 def test_no_path_skips_login_without_oeapi(files: tuple[str, ...], set_values: tuple[str, ...]) -> None:
     """Without the OEAPI, every app path keeps the login."""
@@ -1829,8 +1862,8 @@ def test_no_path_skips_login_without_oeapi(files: tuple[str, ...], set_values: t
 
 
 def test_other_api_paths_keep_login() -> None:
-    """The API route for all other paths keeps the login middlewares with the HHs layer."""
-    ingress = find(render(*HHS), "Ingress", "api-ingress")
+    """The API route for all other paths keeps the login middlewares with the platform layer."""
+    ingress = find(render(*PLATFORM), "Ingress", "api-ingress")
     assert ingress["spec"]["ingressClassName"] == "srdp-traefik"
     assert [p["path"] for p in ingress["spec"]["rules"][0]["http"]["paths"]] == ["/"]
     middlewares = ingress["metadata"]["annotations"][MIDDLEWARES]
@@ -1839,10 +1872,10 @@ def test_other_api_paths_keep_login() -> None:
 
 def test_oeapi_route_serves_tls() -> None:
     """The OEAPI route uses srdp-traefik with the local certificate, or the ACME resolver when one is set."""
-    local_ingress = find(render(*HHS), "Ingress", "api-oeapi-ingress")
+    local_ingress = find(render(*PLATFORM), "Ingress", "api-oeapi-ingress")
     assert local_ingress["spec"]["ingressClassName"] == "srdp-traefik"
     assert local_ingress["spec"]["tls"] == [{"hosts": ["api.srdp.localhost"], "secretName": "custom-ingress-cert"}]
-    acme = find(render(*HHS, set_values=("traefik.certResolver=le",)), "Ingress", "api-oeapi-ingress")
+    acme = find(render(*PLATFORM, set_values=("traefik.certResolver=le",)), "Ingress", "api-oeapi-ingress")
     assert acme["metadata"]["annotations"][CERT_RESOLVER] == "le"
     assert acme["spec"]["tls"] == [{"hosts": ["api.srdp.localhost"]}]
 
@@ -2186,10 +2219,12 @@ def test_image_tag_drops_build_metadata(tmp_path: Path) -> None:
     package = next(tmp_path.glob("srdp-*.tgz"))
     with tarfile.open(package) as archive:
         archive.extractall(tmp_path / "unpacked", filter="data")
-    manifests = render("values.yaml", "values-hhs.yaml", chart=tmp_path / "unpacked" / "srdp-chart")
+    manifests = render(
+        "values.yaml", "values-platform.yaml", "values-hr.yaml", chart=tmp_path / "unpacked" / "srdp-chart"
+    )
     images = manifest_images(manifests)
     assert not [i for i in images if "+" in i], images
-    assert next(i for i in images if image_name(i) == "srdp-hhs-api").endswith(":0.1.0-rc.4")
+    assert next(i for i in images if image_name(i) == "srdp-oeapi-api").endswith(":0.1.0-rc.4")
 
 
 def seed_job_container(manifests: list[Manifest]) -> Manifest:
@@ -2201,7 +2236,8 @@ def test_seed_job_uses_port_and_tls() -> None:
     """The seed Job connects to the configured port with the Postgres TLS settings and CA."""
     manifests = render(
         "values.yaml",
-        "values-hhs.yaml",
+        "values-platform.yaml",
+        "values-hr.yaml",
         set_values=("global.postgresqlPort=25432", "global.postgresqlSslMode=verify-full"),
     )
     container = seed_job_container(manifests)
@@ -2215,14 +2251,18 @@ def test_seed_job_uses_port_and_tls() -> None:
 
 def test_seed_job_defaults_to_port_5432() -> None:
     """Without global.postgresqlPort the seed Job keeps port 5432 and sets no TLS env."""
-    env = {e["name"]: e for e in seed_job_container(render("values.yaml", "values-hhs.yaml"))["env"]}
+    env = {
+        e["name"]: e for e in seed_job_container(render("values.yaml", "values-platform.yaml", "values-hr.yaml"))["env"]
+    }
     assert ":5432/hr" in env["HR_SOURCE_DSN"]["value"]
     assert "PGSSLMODE" not in env
 
 
 def test_api_ods_port() -> None:
     """The API reads the ODS from the configured Postgres port."""
-    manifests = render("values.yaml", "values-hhs.yaml", set_values=("global.postgresqlPort=25432",))
+    manifests = render(
+        "values.yaml", "values-platform.yaml", "values-hr.yaml", set_values=("global.postgresqlPort=25432",)
+    )
     container = find(manifests, "Deployment", "api")["spec"]["template"]["spec"]["containers"][0]
     assert {e["name"]: e.get("value") for e in container["env"]}["ODS_PG_PORT"] == "25432"
 
@@ -2331,10 +2371,10 @@ def _replace_host(node: object) -> object:
     return node
 
 
-def test_ovhcloud_hhs_hr_item_follows_values_hhs() -> None:
-    """The hhs-hr copy equals values-hhs.yaml with the replicated host and no ducklake-data volume."""
-    source = next(d for d in _user_deployments("values-hhs.yaml") if d["name"] == "hhs-hr")
-    copy = next(d for d in _user_deployments("values-ovhcloud-hhs.yaml") if d["name"] == "hhs-hr")
+def test_ovhcloud_platform_hr_item_follows_values_hr() -> None:
+    """The hr copy equals values-hr.yaml with the replicated host and no ducklake-data volume."""
+    source = next(d for d in _user_deployments("values-hr.yaml") if d["name"] == "hr")
+    copy = next(d for d in _user_deployments("values-ovhcloud-hr.yaml") if d["name"] == "hr")
     expected = deepcopy(_replace_host(source))
     expected["volumes"] = [v for v in expected["volumes"] if v["name"] != "ducklake-data"]
     expected["volumeMounts"] = [m for m in expected["volumeMounts"] if m["name"] != "ducklake-data"]
@@ -2344,13 +2384,13 @@ def test_ovhcloud_hhs_hr_item_follows_values_hhs() -> None:
     assert actual == expected
 
 
-def test_ovhcloud_hhs_keeps_cbs_example_first() -> None:
+def test_ovhcloud_platform_keeps_cbs_example_first() -> None:
     """The Justfile registry_args sets deployments[0], so cbs-example must stay first."""
-    assert _user_deployments("values-ovhcloud-hhs.yaml")[0]["name"] == "cbs-example"
+    assert _user_deployments("values-ovhcloud-hr.yaml")[0]["name"] == "cbs-example"
 
 
-# Azure test run (#345): the path C layers plus values-azure-hhs.yaml, rendered as `just azure-up` does.
-AZURE_FILES = (*PADC_FILES, "values-azure-hhs.yaml")
+# Azure test run (#345): the path C layers plus values-azure.yaml, rendered as `just azure-up` does.
+AZURE_FILES = (*PADC_FILES, "values-azure.yaml")
 AZURE_DOMAIN = "lake.example.test"
 AZURE_PIP_NAME = "pip-example"
 AZURE_PIP_GROUP = "rg-example"
@@ -2360,7 +2400,7 @@ AZURE_PIP_ANNOTATIONS = {
 }
 AZURE_EXTERNALSECRETS = REPO_ROOT / "deploy" / "kubernetes" / "azure" / "externalsecrets.yaml"
 AZURE_WRITER_SECRETS = {"srdp-ducklake-s3-writer", "srdp-ducklake-pg-writer", "srdp-postgres"}
-AZURE_WRITERS = {"srdp-setup", CODE_LOCATION, HHS_HR}
+AZURE_WRITERS = {"srdp-setup", CODE_LOCATION, HR_LOCATION}
 
 
 def just_recipe_args(recipe: str, *args: str) -> tuple[str, ...]:

@@ -194,11 +194,11 @@ def test_file_with_wrong_mode_is_rewritten(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(JUST is None, reason="just is not installed")
 def test_recipe_env_imports_viewer() -> None:
-    """With the PYTHONPATH of the hhs-record-viewer recipe and e2e first on sys.path, record_viewer imports."""
+    """With the PYTHONPATH of the demo-record-viewer recipe and e2e first on sys.path, record_viewer imports."""
     assert JUST is not None
     # Fixed argv, no shell: the recipe name comes from this test module.
     dry_run = subprocess.run(  # noqa: S603
-        [JUST, "--justfile", str(REPO_ROOT / "Justfile"), "--dry-run", "hhs-record-viewer"],
+        [JUST, "--justfile", str(REPO_ROOT / "Justfile"), "--dry-run", "demo-record-viewer"],
         capture_output=True,
         text=True,
         check=True,

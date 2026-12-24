@@ -1,0 +1,7 @@
+# Platform layer of the chart, like docker-compose.platform.yml for Compose. It sets the OEAPI image and turns on the OEAPI settings of the API. Load values-hr.yaml after it for the HR domain.
+api:
+  image:
+    repository: srdp-oeapi-api
+    project: true
+  oeapi:
+    enabled: true

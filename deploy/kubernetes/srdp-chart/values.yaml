@@ -20,9 +20,9 @@ global:
   # Registry of the platform images SRDP publishes (dagster-webserver, duckdb-ui,
   # hub). Images marked `platform: true` come from here.
   platformRegistry: "ghcr.io/srdp-hub"
-  # Registry of the images this demo adds. Images marked `hhs: true` come from
+  # Registry of the images this demo adds. Images marked `project: true` come from
   # here, with the chart version as tag.
-  hhsRegistry: "ghcr.io/ceferonl"
+  projectRegistry: "ghcr.io/ceferonl"
   # Tag of every image this repo builds. Empty means the chart's appVersion,
   # which is the SRDP release. Local development sets "dev".
   imageTag: ""
@@ -723,8 +723,8 @@ setup:
   enabled: true
   image:
     # The setup code of this demo, which reads ducklake_catalog and pgDatabase below.
-    repository: srdp-hhs-setup
-    hhs: true
+    repository: srdp-platform-setup
+    project: true
     pullPolicy: IfNotPresent
   # false when someone else creates the databases and roles. The Job then only checks them.
   manageDatabases: true
@@ -745,19 +745,19 @@ setup:
     - name: ducklake
       role: ducklake_writer
       reader_role: ducklake_reader
-    # The Gold-ODS of the HHs demo (#96): Dagster writes it, the OEAPI router reads it.
+    # The Gold-ODS of the platform (#96): Dagster writes it, the OEAPI router reads it.
     - name: ods
       role: ods_writer
       reader_role: ods_reader
       ducklake_catalog: false
 
-# HR source of the HHs demo (#130): the hr database with its own role, filled by a seed Job.
+# HR source of the platform (#130): the hr database with its own role, filled by a seed Job.
 # The password comes from the Secret srdp-hr-source, key password.
 hrSource:
   enabled: false
   image:
-    repository: hhs-hr
-    hhs: true
+    repository: hr
+    project: true
     pullPolicy: IfNotPresent
 
 # SRDP API (core routes + cbs-example's income-ingest router)
@@ -768,9 +768,9 @@ api:
     pullPolicy: IfNotPresent
   # Point DAGSTER_GRAPHQL_URL at the read-only Dagster webserver. Use it only for an API that sends no mutations.
   dagsterReadOnlyWebserver: false
-  # OEAPI settings of the HHs API (#130). values-hhs.yaml turns them on.
+  # OEAPI settings of the API (#130). values-platform.yaml turns them on.
   oeapi:
-    # Adds the HHS_OEAPI_* and ODS_PG_* env. The project ID comes from ConfigMap srdp-hhs-oeapi.
+    # Adds the OEAPI_* and ODS_PG_* env. The project ID comes from ConfigMap srdp-oeapi.
     # Also routes /persons and /organisations past the login, because the API checks the token and role there.
     enabled: false
     # A ConfigMap with key ca.pem that the API trusts for auth.<domain>. Empty uses the system CAs.

@@ -1,4 +1,4 @@
-# HR-model voor de HHs-demo
+# HR-model voor het platform
 
 Dit bestand is een uittreksel van het HR-gold-model in de ceda-plus-notities.
 Het bevat alleen wat de bouw van brons, zilver en goud stuurt (spec:82).
@@ -75,7 +75,7 @@ Zilver is `silver.hr_person`, goud is `gold.hr_employee`.
 
 Zilver zet `affiliations` altijd op `["employee"]` (HR-gold-model §3, `oeapi-mapping.md`).
 `hr_employee.modified_at` is het maximum over de eigen versie en de versies van de contracten, in UTC (spec:87).
-De goudkolommen komen uit HR-gold-model §4.1 en zijn met P7 vastgelegd in het ODCS-contract `projects/hhs-hr/contracts/hr_employee.yaml`.
+De goudkolommen komen uit HR-gold-model §4.1 en zijn met P7 vastgelegd in het ODCS-contract `projects/hr/contracts/hr_employee.yaml`.
 `hr_employee.modified_at` heeft op elke rij van een medewerker dezelfde waarde.
 De statuswaarden zijn `A` (actief contract op de peildatum), `T` (het huidige contract begint na de peildatum) en `U` (alle andere gevallen).
 De check `employment_status_matches_source` op `gold.hr_employee` heeft de severity `WARN`.
@@ -185,7 +185,7 @@ Twee versies met dezelfde sleutel en dezelfde `modified_at` worden één rij.
 `path` en de terugval op de kostenplaats komen uit de huidige versie van de eenheid, op elke rij.
 De leidinggevende van een medewerker is die van de primaire eenheid.
 Is de medewerker daar zelf leidinggevende, dan is het de leidinggevende van de bovenliggende eenheid, een niveau omhoog.
-De ODCS-contracten (versie 3.2.0) staan in `projects/hhs-hr/contracts/`, één per goudtabel.
+De ODCS-contracten (versie 3.2.0) staan in `projects/hr/contracts/`, één per goudtabel.
 
 Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-gold-model §4.4).
 
@@ -216,7 +216,7 @@ Een sleutel zonder volgende versie en zonder DELETE blijft actueel.
 
 De Silver-tabellen van pad D hebben geen kolomlineage, omdat `modified_at` uit het tijdstip van het event komt.
 `quarantine.hr_employment` heeft in pad D ook geen kolomlineage, omdat de tabel twee bovenliggende tabellen heeft, namelijk `silver.hr_employment_rejected` en `silver.hr_employment_unlinked`.
-`passthrough_lineage` in `projects/hhs-hr/src/etl/lineage.py` kent maar één bovenliggende tabel.
+`passthrough_lineage` in `projects/hr/src/etl/lineage.py` kent maar één bovenliggende tabel.
 
 Pad D toetst de verwijzingen tussen contract, medewerker en eenheid in `silver.hr_employment_linked` en `silver.hr_employment_unlinked`.
 Elke run beoordeelt alle versies opnieuw tegen de actuele stand.
@@ -358,7 +358,7 @@ De check blokkeert niets.
 De asset `quarantine.hr_<entiteit>` en de check schrijven allebei het aantal rijen als metadata `rejected`.
 
 Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.2.0` (HR-gold-model §5, spec:87).
-De contracten staan in `projects/hhs-hr/contracts/`.
+De contracten staan in `projects/hr/contracts/`.
 Het contract gebruikt per tabel deze velden (HR-gold-model §5).
 
 - `businessName` met de Nederlandse HORA-term, bijvoorbeeld "Dienstbetrekking".
@@ -462,7 +462,7 @@ De Go-library kent `hr2d__Contract_bep_tijd__c`, maar de waarden zijn onbekend.
 Bron voor dit onderdeel is HR-gold-model §6.
 De data is fictief en bevat geen echte personen (spec:46).
 De instelling heet "Demo Hogeschool" met afkorting `DH`.
-Er komen geen echte namen van onderdelen van de HHs in.
+Er komen geen echte namen van onderdelen van een instelling in.
 
 | Onderdeel | Vorm en omvang |
 |:---|:---|
@@ -510,9 +510,9 @@ Dat getal is geen standaard voor de seed.
 `seed init` heeft geen parameter voor het aantal, omdat de vaste getallen hierboven alleen bij 200 medewerkers gelden (seed-spec S5).
 Een grotere set krijgt een eigen issue als hij nodig is.
 
-De seed-generator staat in `projects/hhs-hr/src/seed/`.
-Start de stack op de Mac met `just hhs-up` en draai daarna `just hhs-seed <command>`.
-Start de stack op de Beelink met `just beelink-up` en draai daarna `just beelink-run hhs-seed <command>`.
+De seed-generator staat in `projects/hr/src/seed/`.
+Start de stack op de Mac met `just platform-up` en draai daarna `just hr-seed <command>`.
+Start de stack op de Beelink met `just beelink-up` en draai daarna `just beelink-run hr-seed <command>`.
 De commando's zijn `reset`, `init`, `mutate-fte`, `inject-bad` en `fix-bad`.
 De seed-spec beschrijft wat elk commando doet en wanneer het faalt (`docs/specs/2026-12-21-issue-18-seed-generator-design.md` §5).
 De drie quarantainerijen staan in `seed/bad_rows.py`.

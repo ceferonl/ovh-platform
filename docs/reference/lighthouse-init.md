@@ -35,7 +35,7 @@ De andere SRDP-workflows staan uit in de GitHub-instellingen (taak 3).
 ## Wat ontbreekt voor deze keten
 
 - Geen job die de compose start: F4 en de rooktests draaien alleen lokaal.
-- Geen contracttests voor `projects/hhs-hr/`.
+- Geen contracttests voor `projects/hr/`.
 - Op 2026-12-20 naar level `standard` (`lighthouse init --upgrade --level standard`): `commit-test-gate`, `ruff-format-check`, `ty-gate` en de skills `write-issue` en `fix-pr` staan nu aan. `review-spec` en `review-plan` staan nog uit. Het pack is van `v0.29.0-dev.6`; de binary is `v0.29.0-dev.152`.
 - `language` stond op `"en"`; op `"nl"` gezet, omdat spec, plan, issues en commits Nederlands zijn.
 
@@ -48,7 +48,7 @@ Genomen in O7 (#16) op 2026-12-20.
   Die test draait in de bestaande CI-job `test`.
 - Een compose-job in CI komt er niet.
   Zo'n job vraagt een dhi.io-token als repo-secret en veel runner-tijd, en de demo wordt niet onderhouden.
-- De rooktest van de hele stack blijft lokaal, met `just hhs-up` (O4, #13) en de twee doorlopen van het demoscript (P14, #29).
+- De rooktest van de hele stack blijft lokaal, met `just platform-up` (O4, #13) en de twee doorlopen van het demoscript (P14, #29).
 
 ## Issues (taak 5)
 

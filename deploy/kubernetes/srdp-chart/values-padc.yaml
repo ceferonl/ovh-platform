@@ -1,7 +1,7 @@
 # Path C layer of the chart: SRDP as a HelmRelease on OVHcloud (#131).
-# It sits on top of four layers, in this order:
-#   values.yaml, values-prod.example.yaml, values-hhs.yaml, values-padc.yaml
-# It takes over values-external-postgres.example.yaml for a managed Postgres, and adds the hhs-hr code location, the uc3 database and Let's Encrypt on Traefik.
+# The five layers load in this order:
+#   values.yaml, values-prod.example.yaml, values-platform.yaml, values-hr.yaml, values-padc.yaml
+# It takes over values-external-postgres.example.yaml for a managed Postgres, and adds the hr code location, the uc3 database and Let's Encrypt on Traefik.
 # Every host and port in a list below comes from the Secret srdp-chart-values (keys postgres-host and postgres-port).
 # The HelmRelease sets the scalar paths through valuesFrom, so this layer leaves them out:
 # global.postgresqlHost, global.postgresqlPort, zitadel.zitadel.configmapConfig.Database.Postgres.Host and .Port,
@@ -10,7 +10,7 @@
 # Create Secret postgres-ca with key ca.crt, the CA that signs the server certificate.
 #
 # A Helm overlay replaces a whole list. Each list below is a copy of the list in values.yaml,
-# values-prod.example.yaml or values-hhs.yaml, with the host, the port and the TLS settings added.
+# values-prod.example.yaml or values-hr.yaml, with the host, the port and the TLS settings added.
 
 global:
   postgresqlSslMode: verify-full
@@ -97,7 +97,7 @@ zitadel:
             readOnly: true
 
 api:
-  # The NetworkPolicy of the private Traefik layer closes the read-write webserver, and the HHs API only queries Dagster.
+  # The NetworkPolicy of the private Traefik layer closes the read-write webserver, and the OEAPI API only queries Dagster.
   dagsterReadOnlyWebserver: true
 
 # Dagster reads the host and TLS settings of its instance from postgresql, and mounts the CA itself.
@@ -386,11 +386,11 @@ dagster:
                 key: secret
                 optional: true
 
-      - name: hhs-hr
+      - name: hr
         image:
-          repository: ghcr.io/ceferonl/hhs-hr
-          # hhs-release.yml sets this tag to the release version, see scripts/hhs_release.py pin-chart.
-          tag: "dev" # hhs-release-tag
+          repository: ghcr.io/ceferonl/hr
+          # platform-release.yml sets this tag to the release version, see scripts/platform_release.py pin-chart.
+          tag: "dev" # platform-release-tag
           pullPolicy: IfNotPresent
         dagsterApiGrpcArgs:
           - "-m"
@@ -488,7 +488,7 @@ dagster:
             value: /var/lib/dlt
           - name: MARQUEZ_URL
             value: http://marquez:5000
-          - name: HHS_CHECK_GRAPHQL_URL
+          - name: CHECK_GRAPHQL_URL
             value: http://srdp-dagster-webserver:80/graphql
           - name: ODS_PG_HOST
             valueFrom:

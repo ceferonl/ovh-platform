@@ -31,9 +31,9 @@ ROW_COUNT = 10
 EXTRA_PACKAGES = ("botocore", "s3fs", "pyarrow")
 MAIN_PACKAGE = {"dlt-s3fs": "dlt", "boto3": "boto3", "duckdb-httpfs": "duckdb", "polars": "polars"}
 ROWS = [
-    {"person_id": number, "org": "HHS-ICT", "name": f"Person{number}", "scale": number} for number in range(ROW_COUNT)
+    {"person_id": number, "org": "ORG-ICT", "name": f"Person{number}", "scale": number} for number in range(ROW_COUNT)
 ]
-CSV_BODY = "person_id,org,name,scale\n" + "".join(f"{r['person_id']},HHS-ICT,{r['name']},{r['scale']}\n" for r in ROWS)
+CSV_BODY = "person_id,org,name,scale\n" + "".join(f"{r['person_id']},ORG-ICT,{r['name']},{r['scale']}\n" for r in ROWS)
 Steps = dict[str, Callable[[], str]]
 
 
@@ -214,7 +214,7 @@ class DuckdbClient:
     def write(self) -> str:
         """Copy ten rows to a Parquet object."""
         query = (
-            "SELECT range AS person_id, 'HHS-ICT' AS org, 'Person' || range AS name, range AS scale "  # noqa: S608 - constants only
+            "SELECT range AS person_id, 'ORG-ICT' AS org, 'Person' || range AS name, range AS scale "  # noqa: S608 - constants only
             f"FROM range({ROW_COUNT})"
         )
         # The URL is built from constants and the run id; COPY takes no parameter for its target.

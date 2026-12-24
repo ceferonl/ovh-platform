@@ -193,46 +193,48 @@ def test_prod_recipe_runs_in_ovhcloud_stack(recipe: str) -> None:
     assert "deploy/opentofu/ovhcloud" in run_just("--show", recipe)
 
 
-def test_prod_full_hhs_loads_three_layers() -> None:
-    """The HHs deploy loads the three value files in order, at the given version."""
-    recipe = run_just("--show", "prod-full-hhs")
-    assert recipe.index("values-prod.yaml") < recipe.index("values-hhs.yaml") < recipe.index("values-ovhcloud-hhs.yaml")
+def test_prod_full_platform_loads_the_layers_in_order() -> None:
+    """The platform deploy loads the four value files in order, at the given version."""
+    recipe = run_just("--show", "prod-full-platform")
+    layers = ("values-prod.yaml", "values-platform.yaml", "values-hr.yaml", "values-ovhcloud-hr.yaml")
+    positions = [recipe.index(f"/{layer}") for layer in layers]
+    assert positions == sorted(positions)
     assert re.search(r"--version \{\{\s*version\s*\}\}", recipe)
 
 
-def test_prod_full_hhs_installs_pulled_chart() -> None:
-    """The HHs deploy installs the chart it pulled, so chart and values match."""
-    recipe = run_just("--show", "prod-full-hhs")
+def test_prod_full_platform_installs_pulled_chart() -> None:
+    """The platform deploy installs the chart it pulled, so chart and values match."""
+    recipe = run_just("--show", "prod-full-platform")
     assert 'helm upgrade srdp "$tmp/srdp-chart"' in recipe
     assert recipe.count("oci://") == 1
 
 
-def test_prod_hhs_keeps_kind_secrets_apart() -> None:
-    """The HHs secrets default to the ovhcloud folder and need no kind or mkcert."""
-    recipe = run_just("--show", "prod-hhs")
+def test_prod_demo_accounts_keeps_kind_secrets_apart() -> None:
+    """The demo secrets default to the ovhcloud folder and need no kind or mkcert."""
+    recipe = run_just("--show", "prod-demo-accounts")
     assert "~/.config/platform/ovhcloud" in recipe
     assert "mkcert" not in recipe
     assert "kind-srdp" not in recipe
 
 
-def test_prod_hhs_chain_launches_chain_job() -> None:
-    """The chain recipe starts the chain job in the HHs code location."""
-    recipe = run_just("--show", "prod-hhs-chain")
+def test_prod_hr_chain_launches_chain_job() -> None:
+    """The chain recipe starts the chain job in the HR code location."""
+    recipe = run_just("--show", "prod-hr-chain")
     assert "from etl.uc3_stack import main" in recipe
-    assert "srdp-dagster-user-deployments-hhs-hr" in recipe
+    assert "srdp-dagster-user-deployments-hr" in recipe
 
 
-def test_prod_hhs_chain_needs_no_shell_tools() -> None:
-    """The hardened hhs-hr image has no env or sh, so the recipe must not exec them."""
-    recipe = run_just("--show", "prod-hhs-chain")
+def test_prod_hr_chain_needs_no_shell_tools() -> None:
+    """The hardened hr image has no env or sh, so the recipe must not exec them."""
+    recipe = run_just("--show", "prod-hr-chain")
     assert "-- env " not in recipe
     assert "-- sh " not in recipe
-    for needle in ("main(['chain'])", "HHS_CHECK_GRAPHQL_URL", "srdp-dagster-webserver."):
+    for needle in ("main(['chain'])", "CHECK_GRAPHQL_URL", "srdp-dagster-webserver."):
         assert needle in recipe
 
 
 @pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
-def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
+def test_prod_hr_chain_shows_info_logs(tmp_path: Path) -> None:
     """The chain recipe configures logging, so the INFO lines of the run reach the terminal."""
     package = tmp_path / "etl"
     package.mkdir()
@@ -248,7 +250,7 @@ def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
     write_stub(tmp_path / "kubectl", 'while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"')
     write_stub(tmp_path / "python", f'exec "{sys.executable}" "$@"')
     result = subprocess.run(  # noqa: S603
-        ["just", f"kubeconfig={kubeconfig}", "prod-hhs-chain"],  # noqa: S607
+        ["just", f"kubeconfig={kubeconfig}", "prod-hr-chain"],  # noqa: S607
         cwd=REPO_ROOT,
         env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": str(tmp_path)},
         capture_output=True,
@@ -262,7 +264,7 @@ def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
 
 def test_oeapi_check_prints_only_codes() -> None:
     """The OEAPI check prints status codes and keeps tokens off the command line."""
-    recipe = run_just("--show", "prod-hhs-oeapi-check")
+    recipe = run_just("--show", "prod-oeapi-check")
     for needle in ("%{http_code}", "401", "403", "200"):
         assert needle in recipe
     for banned in ("set -x", "curl -v", "--verbose", "--trace", '-u "$', '-H "Authorization'):
@@ -339,7 +341,7 @@ def run_oeapi_check(tmp_path: Path, curl_body: str) -> subprocess.CompletedProce
         "done\n" + curl_body,
     )
     return subprocess.run(  # noqa: S603
-        ["just", f"kubeconfig={kubeconfig}", "prod-hhs-oeapi-check", str(secrets)],  # noqa: S607
+        ["just", f"kubeconfig={kubeconfig}", "prod-oeapi-check", str(secrets)],  # noqa: S607
         cwd=REPO_ROOT,
         env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
         capture_output=True,
@@ -351,7 +353,7 @@ def run_oeapi_check(tmp_path: Path, curl_body: str) -> subprocess.CompletedProce
 
 def test_oeapi_check_curls_have_max_time() -> None:
     """Every curl in the OEAPI check has a timeout, so a silent host cannot hang it."""
-    recipe = run_just("--show", "prod-hhs-oeapi-check")
+    recipe = run_just("--show", "prod-oeapi-check")
     curls = [line for line in recipe.splitlines() if re.search(r"\bcurl\b", line)]
     assert curls
     assert all("--max-time" in line for line in curls), curls

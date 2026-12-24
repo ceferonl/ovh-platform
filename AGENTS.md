@@ -1,6 +1,6 @@
-# AGENTS.md: rules for AI coding assistants in the SRDP HHs demo
+# AGENTS.md: rules for AI coding assistants in the SRDP Platform
 
-This repository is a demo copy of SRDP for HHs.
+This repository is a demo copy of SRDP for institutions in higher education.
 SRDP is a data stack with Dagster, DuckLake and FastAPI.
 The demo runs on Docker Compose with synthetic data only.
 `DEMO-CHANGES.md` lists every change from SRDP.
@@ -32,7 +32,7 @@ The demo runs on Docker Compose with synthetic data only.
 ## Platform rules
 
 - Keep the platform secure by default. Only an explicit setting in `srdp.toml` makes a rule weaker.
-- Change Docker Compose and Kubernetes together in SRDP files. A demo overlay, such as `docker-compose.hhs.yml`, is Compose only.
+- Change Docker Compose and Kubernetes together in SRDP files. A demo overlay, such as `docker-compose.platform.yml` or `docker-compose.hr.yml`, is Compose only.
 - The Beelink runs the Compose stack under rootless Podman, with `docker-compose.beelink.yml` loaded last.
 - In a controller-run, use the `docker` CLI for the stack. It reaches Podman through `DOCKER_HOST`.
 - Do not use the `podman` CLI in a controller-run, because the unit sandbox blocks the Podman user namespace.

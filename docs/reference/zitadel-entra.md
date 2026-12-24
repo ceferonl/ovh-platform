@@ -1,6 +1,6 @@
 # Zitadel: rollen in het access token en Entra als IdP
 
-De HHs-API leest de rollen van een aanroeper uit het access token van Zitadel.
+De OEAPI-API leest de rollen van een aanroeper uit het access token van Zitadel.
 SRDP zet de rolinstellingen niet zelf, want `_ensure_app` in `src/srdp/setup/local_secrets.py` maakt de app zonder role assertion.
 Deze pagina geeft de scopes en de claim die de API valideert, en de console-stappen als uitleg.
 Daarna volgt Entra ID als upstream-IdP van Zitadel.
@@ -9,7 +9,7 @@ Getest op 2026-12-21 met Docker Compose, Zitadel `v4.11.1` en SRDP `0.4.0-rc.2`,
 
 ## Automatisch instellen
 
-Het recept `just hhs-zitadel` zet alle instellingen van deze pagina in één keer.
+Het recept `just demo-accounts` zet alle instellingen van deze pagina in één keer.
 Op de Beelink heet het recept `just beelink-zitadel`.
 Draai eerst `just docker-oidc` of `just beelink-oidc`, zodat project `srdp` en app `oauth2-proxy` bestaan.
 
@@ -29,11 +29,11 @@ Het zet de IdP `Microsoft` en geeft de Entra-gebruiker `hr-demo` de rol `hr-read
 De rol komt bij de eerstvolgende run van `just padc-oidc <env>` na die eerste Microsoft-login, dus de operator draait het recept dan opnieuw.
 
 Getest op 2026-12-23 op dev van pad C, met Kubernetes `v1.35.11`, als upgrade van een bestaande omgeving (#292).
-`hr-demo` logde in via de knop Microsoft, en `just hhs-entra-check dev` vond de rol `hr-reader` in het token.
+`hr-demo` logde in via de knop Microsoft, en `just entra-check dev` vond de rol `hr-reader` in het token.
 
 De secrets van de service accounts komen in `~/.config/platform/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
-Een andere map geef je mee als argument, bijvoorbeeld `just hhs-zitadel /pad/naar/map`.
+Een andere map geef je mee als argument, bijvoorbeeld `just demo-accounts /pad/naar/map`.
 
 Het recept verandert alleen wat ontbreekt.
 Een tweede run schrijft niets.
@@ -105,7 +105,7 @@ De API valideert deze waarden:
 | `aud` | bevat het project-id |
 | `urn:zitadel:iam:org:project:<project-id>:roles` | object met `hr-reader` als key |
 
-oauth2-proxy vraagt dezelfde scopes met `OAUTH2_PROXY_SCOPE` in `deploy/docker/docker-compose.hhs.yml`.
+oauth2-proxy vraagt dezelfde scopes met `OAUTH2_PROXY_SCOPE` in `deploy/docker/docker-compose.platform.yml`.
 Een gebruiker krijgt de nieuwe scopes pas na opnieuw inloggen.
 
 ## Controleren
@@ -144,7 +144,7 @@ Zitadel maakt bij de eerste login een eigen gebruiker aan.
 Je kent de rol `hr-reader` daarna met de hand toe in Zitadel.
 
 Getest op 2026-12-21 met Docker Compose, Zitadel `v4.11.1`, Login V2 en een Entra-test-tenant.
-Opnieuw getest op 2026-12-22 op de Beelink met rootless Podman, de stack `docker-compose.{yml,override,hhs,beelink}.yml`, Zitadel `v4.11.1` en Login V2.
+Opnieuw getest op 2026-12-22 op de Beelink met rootless Podman, de stack `docker-compose.{yml,override,platform,hr,beelink}.yml`, Zitadel `v4.11.1` en Login V2.
 De login heeft de https-fix van #56 nodig.
 
 ### Gegevens van de app-registratie
@@ -239,14 +239,14 @@ Met dit token geeft `GET https://api.srdp.localhost/catalog/tables` status 200 (
 oauth2-proxy logt opnieuw in met de nieuwste Zitadel-sessie.
 Toont de pagina een andere gebruiker, log dan eerst in met Entra volgens de stappen hierboven.
 
-Het recept `hhs-entra-check` doet deze stappen automatisch en controleert ook `GET /catalog/tables`.
-Het recept `hhs-entra-check` heeft een argument `env` met de waarden `beelink`, `dev`, `stage` en `prod`.
+Het recept `entra-check` doet deze stappen automatisch en controleert ook `GET /catalog/tables`.
+Het recept `entra-check` heeft een argument `env` met de waarden `beelink`, `dev`, `stage` en `prod`.
 De standaard is `beelink`.
-Draai het op de Beelink met `just beelink-run hhs-entra-check`.
-Draai het voor een omgeving van pad C met `just hhs-entra-check dev` (of `stage` of `prod`).
+Draai het op de Beelink met `just beelink-run entra-check`.
+Draai het voor een omgeving van pad C met `just entra-check dev` (of `stage` of `prod`).
 Het domein is dan `<env>.hhs.demo-platform.eu` en het recept zet geen eigen CA.
 Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
-Dat ID staat in de ConfigMap `srdp-hhs-oeapi` in namespace `srdp`, onder de key `project-id`.
+Dat ID staat in de ConfigMap `srdp-oeapi` in namespace `srdp`, onder de key `project-id`.
 Anders leest de check het ID uit `deploy/docker/.env`.
 Een andere waarde van `env` stopt het recept met exitcode 1.
 Het recept leest de gebruiker en het wachtwoord uit `~/.config/platform/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.

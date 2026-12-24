@@ -92,7 +92,7 @@ services:
   # Debezium on the Kafka Connect image of the demo, with the settings that Flink needs.
   connect:
     <<: *hardened
-    build: ../../deploy/docker/hhs-kafka-connect
+    build: ../../deploy/docker/kafka-connect
     image: srdp-flink-spike/connect:dev
     entrypoint: ["bash", "/spike/connect.sh"]
     tmpfs: [/tmp]
@@ -102,7 +102,7 @@ services:
     volumes:
       - ./connect.sh:/spike/connect.sh:ro,z
     healthcheck:
-      test: ["CMD", "bash", "/usr/local/lib/hhs-kafka-connect/health.sh"]
+      test: ["CMD", "bash", "/usr/local/lib/kafka-connect/health.sh"]
       interval: 3s
       timeout: 5s
       retries: 60
@@ -211,7 +211,7 @@ services:
       UV_LINK_MODE: copy
       HOME: /cache
       PYTHONDONTWRITEBYTECODE: "1"
-      PYTHONPATH: /repo/src:/repo/projects/hhs-hr/src:/repo/spikes/flink-iceberg/runner
+      PYTHONPATH: /repo/src:/repo/projects/hr/src:/repo/spikes/flink-iceberg/runner
       HR_SOURCE_PASSWORD: ${FLINK_SPIKE_PG_PASSWORD:?}
       S3_ACCESS_KEY_ID: ${FLINK_SPIKE_S3_ACCESS_KEY_ID:?}
       S3_SECRET_ACCESS_KEY: ${FLINK_SPIKE_S3_SECRET_ACCESS_KEY:?}
@@ -227,7 +227,7 @@ services:
       - sh
       - -c
       - >-
-        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra openlineage
+        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra platform --extra openlineage
         && exec /cache/venv/bin/python spikes/flink-iceberg/runner/spike.py "$$@"
       - spike
 

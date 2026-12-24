@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Spike #168: OpenMetadata and DataHub next to each other on the hhs-hr chain, with SSO through a local Zitadel.
+# Spike #168: OpenMetadata and DataHub next to each other on the hr chain, with SSO through a local Zitadel.
 # A separate Compose project: it never touches the shared SRDP stack or the Beelink stack.
 # Start it through `just spike-catalog-run <openmetadata|datahub>`, which passes
 # ~/.config/platform/catalog-spike.secrets as env file. One run starts one catalog profile.
@@ -82,14 +82,14 @@ x-datahub-env: &datahub-env
   ZDU_STAGE_10: "true"
   ZDU_STAGE_20: "true"
 
-# Settings of the Dagster code of hhs-hr and of the one-off steps that run in the same environment.
+# Settings of the Dagster code of hr and of the one-off steps that run in the same environment.
 x-dagster-env: &dagster-env
   UV_PROJECT_ENVIRONMENT: /cache/venv
   UV_CACHE_DIR: /cache/uv
   UV_LINK_MODE: copy
   HOME: /cache
   PYTHONDONTWRITEBYTECODE: "1"
-  PYTHONPATH: /repo/src:/repo/projects/hhs-hr/src:/spike
+  PYTHONPATH: /repo/src:/repo/projects/hr/src:/spike
   DAGSTER_HOME: /dagster-home
   HR_SOURCE_DSN: postgresql://postgres:${CATALOG_SPIKE_PG_PASSWORD:?run just spike-catalog-run}@spike-db:5432/hr
   ODS_PG_HOST: spike-db
@@ -429,7 +429,7 @@ services:
       datahub-gms:
         condition: service_healthy
 
-  # The Dagster code of hhs-hr with the DataHub plugin. `docker compose run --rm dagster -m <module>` runs a one-off step.
+  # The Dagster code of hr with the DataHub plugin. `docker compose run --rm dagster -m <module>` runs a one-off step.
   dagster:
     # Own profile: the recipe starts it after seed init, when the tokens exist.
     profiles: [dagster]
@@ -456,7 +456,7 @@ services:
       - sh
       - -c
       - >-
-        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra openlineage --extra infra
+        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra platform --extra openlineage --extra infra
         && if [ "$$CATALOG_SPIKE_CATALOG" = datahub ]; then uv pip install -q --python /cache/venv/bin/python acryl-datahub-dagster-plugin==1.9.0.7; fi
         && exec /cache/venv/bin/python "$$@"
       - dagster
@@ -482,7 +482,7 @@ services:
     volumes:
       - .:/spike:ro,z
       - zitadel-pat:/zitadel-pat:ro
-      - ../../projects/hhs-hr/contracts:/contracts:ro
+      - ../../projects/hr/contracts:/contracts:ro
       - ../../.data/catalog-spike/out:/out
       - uv-cache:/root/.cache/uv
     environment:

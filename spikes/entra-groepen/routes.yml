@@ -19,7 +19,7 @@ http:
       rule: Host(`idp.spike167.localhost`)
       service: idp
   middlewares:
-    # Login V2 builds an http URL for a host with "localhost", see config/traefik/dynamic/hhs-login.yml (#56).
+    # Login V2 builds an http URL for a host with "localhost", see config/traefik/dynamic/login.yml (#56).
     public-host:
       headers:
         customRequestHeaders:

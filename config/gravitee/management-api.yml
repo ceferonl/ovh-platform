@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Replaces the gravitee.yml of the management API image for pad D. The image
 # file defines four in-memory users with known passwords; this file keeps only
-# admin. docker-compose.pad-d.yml sets its password, the JWT secret, the JDBC
+# admin. docker-compose.integration.yml sets its password, the JWT secret, the JDBC
 # repository and the portal URL as gravitee_* environment variables.
 security:
   providers:

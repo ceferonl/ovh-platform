@@ -130,6 +130,6 @@ def test_real_deck_has_one_date_slot(video: Path) -> None:
 
 
 def test_recipe_path_imports_module() -> None:
-    """A subprocess with PYTHONPATH=projects/hhs-hr/src:e2e imports presentation_package."""
-    env = {**os.environ, "PYTHONPATH": f"{ROOT / 'projects/hhs-hr/src'}:{ROOT / 'e2e'}"}
+    """A subprocess with PYTHONPATH=projects/hr/src:e2e imports presentation_package."""
+    env = {**os.environ, "PYTHONPATH": f"{ROOT / 'projects/hr/src'}:{ROOT / 'e2e'}"}
     subprocess.run([sys.executable, "-c", "import presentation_package"], env=env, check=True)
