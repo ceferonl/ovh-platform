@@ -57,13 +57,19 @@ Elke ronde begint daarom met een `tofu plan` die dit bevestigt.
 
 ### 3.3 Feiten die het ontwerp bepalen
 
-- De code koppelt DuckLake met `OVERRIDE_DATA_PATH TRUE` (`src/srdp/io/ducklake.py:484`), en dat is de enige plek die de catalogus koppelt. DuckLake slaat paden volgens zijn documentatie standaard relatief op. Een kopie van de bucket met een nieuwe bucketnaam is dus genoeg.
+- Twee plekken koppelen de DuckLake-catalogus. `src/srdp/io/ducklake.py:484` doet dat met `OVERRIDE_DATA_PATH TRUE`. De HR-ingest koppelt via dlt, met een eigen pad en zonder die override (`projects/hr/src/etl/ingest.py:65-76`; dlt zet `override_data_path` standaard op `False`).
+- DuckLake slaat paden volgens zijn documentatie standaard relatief op, en bewaart het basispad in de catalogus. Na een kopie van de bucket moet dat bewaarde basispad mee, anders faalt de ingest via dlt.
+- De chart van `platform-v*` hernoemt ook namen met staat. De dlt-pipelines `hhs_hr_ingest` en `hhs_hr_cdc` heten er `hr_ingest` en `hr_cdc` (`projects/hr/src/seed/lakehouse.py:13-14`). dlt bewaart zijn cursor per pipelinenaam en de ingest voegt rijen toe (`projects/hr/src/etl/ingest.py:125-128`), dus zonder maatregel laadt de eerste run alles dubbel.
+- De nieuwe chart leest het project-ID uit ConfigMap `srdp-oeapi` (`deploy/kubernetes/srdp-chart/templates/api.yaml:47-51`). `just padc-oidc` maakt die ConfigMap. De HelmRelease wacht niet op pods (`disableWait: true`, `deploy/gitops/srdp/base/helmrelease.yaml:18,22`), dus Ready bewijst niet dat de API draait.
 - De bestanden van de bootstrap-state heten naar het project (`Justfile:1271`). Een nieuwe projectnaam geeft een lege state, en dan ontstaat de nieuwe state-bucket naast de oude.
-- De guard beschermt opslag alleen onder het adres `module.storage.` (`Justfile:1364`). `prod-bootstrap` geeft een lege prefix mee (`Justfile:1274`), dus daar houdt niets een delete van de state-bucket tegen.
+- De guard beschermt opslag alleen onder het adres `module.storage.`, op twee plekken: in `Justfile:1364` en in het script op de Atlantis-VM (`deploy/opentofu/ovhcloud/pad-c/hub/templates/padc-tofu.sh.tftpl:124`). Het script op de VM wijzigt alleen met een hub-apply. `prod-bootstrap` geeft een lege prefix mee (`Justfile:1274`), dus daar houdt niets een delete van de state-bucket tegen.
 - De Headscale-VM heeft `prevent_destroy` en negeert `user_data`, `image_id` en `ssh_key_name` (`deploy/opentofu/ovhcloud/pad-c/hub/mesh.tf:176-177`).
 - De naam van de mesh-router staat in zijn cloud-init (`deploy/opentofu/ovhcloud/pad-c/modules/mesh-router/main.tf:18`). Een nieuwe naam of een nieuwe login-server vervangt daarom de router-VM.
 - Atlantis accepteert alleen `github.com/ceferonl/srdp-hhs-demo` (`deploy/opentofu/ovhcloud/pad-c/hub/atlantis.tf:108`). Sinds de rename van de repo plant hij geen PR's.
 - Flux pint chart `0.1.0-rc.5` met `values-hhs.yaml` en een cosign-regex op de oude repo (`deploy/gitops/srdp/base/helmchart.yaml:12-26`).
+- De naam van een omgeving en het voorvoegsel van de lakehouse-bucket komen uit dezelfde `local.name` (`deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf:4,84-90`).
+- De Atlantis-VM krijgt `ovhcloud-dev.secrets` alleen via een hub-apply (`docs/06-deployment.md:389`).
+- Een Atlantis-VM die al op de mesh zit, meldt zich bij een apply niet opnieuw aan (`deploy/opentofu/ovhcloud/pad-c/hub/atlantis.tf:311`).
 - De omgevingszones zijn in de console besteld, en de hub leest ze alleen (`deploy/opentofu/ovhcloud/pad-c/hub/dns.tf:19-28`).
 - Zitadel past een nieuw `ExternalDomain` toe als de setup-fase opnieuw draait, volgens de documentatie van Zitadel. De bestaande gebruikers blijven.
 
@@ -82,6 +88,8 @@ Elke ronde begint daarom met een `tofu plan` die dit bevestigt.
 - #357 is klaar. De tofu-code noemt `srdp-hhs-agent` en de sleutelbestanden van de Atlantis-Apps (`deploy/opentofu/ovhcloud/pad-c/hub/atlantis.tf:53,100`), dus zonder #357 blijven er treffers.
 - #105 en #236 zijn gemerged of gepauzeerd. Beide werken live op dev, en hun branches raken dezelfde mappen.
 - De controller start geen nieuw werk op dev, demo of de hub zolang de ronde loopt.
+- De maintainer heeft twee tijdelijke accounts goedgekeurd: de hub-sleutel uit `deploy/opentofu/ovhcloud/pad-c/hub/secrets.sh.example` en het beheeraccount voor `just padc-access`. Beide blijven geldig tot het einde van de ronde.
+- De break-glass-toegang tot de Kubernetes-API van dev is open en werkt. De ronde vervangt de mesh-router, en dat is anders het enige pad naar de API.
 
 ### 5.2 Naamregels
 
@@ -89,7 +97,14 @@ Elke ronde begint daarom met een `tofu plan` die dit bevestigt.
 - De projecten heten `platform-dev`, `platform-demo` en `platform-hub`.
 - Namespace, Helm-release, services en secrets in het cluster houden `srdp`, omdat ze uit de SRDP-chart komen. Alleen de HelmRepository `srdp-hhs` wordt `platform`.
 - `~/.local/share/srdp-hhs` wordt `~/.local/share/platform`, met de bestaande kopieën erin.
-- State-bestanden en defaults die `srdp-hhs` noemen, volgen dezelfde regel. Daarna gaat de symlink `~/.config/srdp-hhs` weg.
+- Defaults die `~/.config/srdp-hhs` noemen, wijzen naar `~/.config/platform`. Daarna gaat de symlink weg.
+- Lokale state-bestanden krijgen elk hun eigen behandeling:
+
+| State-bestand in `~/.config/platform/` | Behandeling |
+|---|---|
+| `ovhcloud-access-srdp-hhs-dev.tfstate` | hernoemen naar `ovhcloud-access-platform-dev.tfstate`, tegelijk met het recept. Met een leeg bestand maakt `padc-access` een tweede set accounts en OKMS-domeinen. |
+| `ovhcloud-bootstrap-srdp-hhs-dev.tfstate` | **blijft zo heten** tot de oude state-bucket weg is. Het nieuwe `ovhcloud-bootstrap-platform-dev.tfstate` begint leeg. Hernoemen zou een vervanging van de live state-bucket plannen. |
+| `ovhcloud-padc-hub.tfstate` | blijft, want de naam bevat geen `hhs` |
 
 ### 5.3 Per resource
 
@@ -99,7 +114,7 @@ Elke ronde begint daarom met een `tofu plan` die dit bevestigt.
 | Managed Postgres | beschrijving `srdp-hhs-dev` | ter plekke | blijft |
 | VM Headscale | `srdp-hhs-headscale` | ter plekke | SQLite met alle nodes blijft |
 | VM Atlantis | `srdp-hhs-atlantis-nonprod` | ter plekke | geen |
-| VM mesh-router | `srdp-hhs-dev-mesh` | vervangen, door de nieuwe cloud-init | geen |
+| VM mesh-router | `srdp-hhs-dev-mesh` | vervangen, door de nieuwe cloud-init. Volg `docs/11-operator-mesh.md` voor de untaint en het verwijderen van de oude node | geen |
 | OAuth2-clients, IAM-policies, OKMS-domeinen | `srdp-hhs-*` | ter plekke | sleutels en secrets blijven |
 | SSH-sleutel van de hub | `srdp-hhs-hub-operator` | vervangen, met dezelfde publieke sleutel | geen |
 | ESO-gebruikers, -groepen en -tokens | `srdp-hhs-dev-eso`, `srdp-hhs-dev-eso-integration` | vervangen, daarna het nieuwe token uitrollen | geen |
@@ -111,17 +126,20 @@ Elke ronde begint daarom met een `tofu plan` die dit bevestigt.
 
 ### 5.4 Lakehouse-bucket
 
-1. Een PR zet een tweede storage-module naast `module.storage`, met de nieuwe naam. De guard beschermt voortaan beide adressen.
+1. Een PR zet een tweede storage-module naast `module.storage`, met de nieuwe naam. De guard in de `Justfile` en die op de Atlantis-VM beschermen voortaan beide adressen, en een hub-apply zet het script op de VM. Een test dekt beide adressen.
 2. De apply maakt de nieuwe bucket en zijn gebruikers. Het platform schrijft nog naar de oude bucket.
-3. Alles wat schrijft, staat stil.
+3. Alles wat schrijft, staat stil. De bouwer legt het aantal rijen per tabel vast.
 4. De bouwer kopieert alle objecten en vergelijkt aantal, grootte en checksum.
 5. De bouwer controleert in de catalogus dat elk bestandspad relatief is. Bij een absoluut pad stopt de ronde.
-6. Een tweede PR laat de outputs naar de nieuwe module wijzen en haalt de oude uit de state met `removed` en `destroy = false`. Dat patroon staat al in `deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf:108-122`.
-7. De nieuwe bucketnaam en sleutels gaan via Secret Manager naar het cluster, en het platform start weer.
-8. Het aantal rijen per tabel is voor en na gelijk.
+6. Een tweede PR laat de outputs naar de nieuwe module wijzen. De oude module blijft in de code en in de state staan.
+7. De bouwer zet het bewaarde basispad in de catalogus op de nieuwe bucket en bewaart de oude waarde. Zo werkt ook de koppeling van dlt, zonder codewijziging. *(eigen keuze na spec-review, r1-f1)*
+8. De nieuwe bucketnaam en sleutels gaan via Secret Manager naar het cluster.
+9. Het aantal rijen per tabel is gelijk aan stap 3, terwijl de schrijvers nog stilstaan.
+10. De schrijvers starten. Eén load via dlt en één run van de asset-keten slagen op de nieuwe bucket.
+11. Pas daarna haalt een derde PR de oude module uit de state met `removed` en `destroy = false`. Dat patroon staat al in `deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf:108-122`.
 
-De oude bucket en zijn gebruikers blijven staan tot stap 8 slaagt.
-Terug kan tot dat moment door de outputs weer naar de oude module te laten wijzen.
+Tot stap 10 is de terugweg eenvoudig: outputs en basispad terugzetten, want de oude bucket is niet gewijzigd.
+Vanaf stap 10 staan er nieuwe bestanden in de nieuwe bucket. Terug vraagt dan eerst een kopie van die bestanden naar de oude bucket, met de schrijvers weer stil.
 
 ### 5.5 State-bucket en mappen
 
@@ -140,6 +158,7 @@ De state verhuist, en daarom gaan de mappen en de state-keys in dezelfde stap me
 - Tijdens de verhuizing draait er geen andere tofu-run, ook niet in Atlantis.
 - Direct daarna toont een plan voor `lakehouse` en `integration` geen wijziging door de verhuizing zelf.
 - De remote state van `integration`, de S3-policy in `access` en de projectpaden van Atlantis noemen de oude keys en mappen. Ze gaan in dezelfde PR mee.
+- Na de verhuizing draaien `just padc-access dev` en een hub-apply, zodat het plan-account rechten heeft op de nieuwe bucket en keys, en Atlantis het nieuwe backend-bestand krijgt.
 - De recepten `padc-*` en `padd-*` houden hun naam. `integration-up` bestaat al voor Compose (`Justfile:217`), en een nieuwe naam voor de recepten vraagt een eigen keuze.
 
 ### 5.6 Opruimen
@@ -148,11 +167,14 @@ Deze resources verdwijnen in plaats van een nieuwe naam te krijgen.
 
 | Resource | Voorwaarde |
 |---|---|
-| Oude lakehouse-bucket en zijn gebruikers | 5.4 stap 8 is geslaagd |
+| Oude lakehouse-bucket en zijn gebruikers | 5.4 stap 11 is klaar |
 | Oude state-bucket `srdp-hhs-tfstate-5c67147c` | een plan en een apply op de nieuwe bucket zijn geslaagd, en de hub heeft het nieuwe backend-bestand |
 | `srdp-hhs-tfstate-e8bd3948` in demo | de inhoud is bekeken, en geen state erin beschrijft een resource die nog bestaat |
 | `srdp-hhs-iceberg-spike-4a0b4a9c` | het issue van de spike is dicht; verwijderen met het eigen destroy-recept |
 | `srdp-hhs-ducklake-s3-spike-437a42bc` | het issue van de spike is dicht; verwijderen met het eigen destroy-recept |
+
+De destroy-recepten van de spikes weigeren een bucket met een onbekend voorvoegsel (`spikes/ducklake-s3/cases.py:19`).
+Verwijder daarom eerst de spike-bucket en hernoem daarna pas de code van die spike.
 
 Voor elke verwijdering noemt de PR of een comment de bucket, de inhoud en het bewijs dat de voorwaarde klopt.
 
@@ -165,15 +187,29 @@ Voor elke verwijdering noemt de PR of een comment de bucket, de inhoud en het be
 - De volgorde van `valuesFiles` is `values.yaml`, `values-prod.example.yaml`, `values-platform.yaml`, `values-hr.yaml` en `values-padc.yaml`.
 - De cosign-regex accepteert alleen `ceferonl/polder/.github/workflows/platform-release.yml@refs/tags/platform-v*`.
 
-### 5.8 Volgorde
+### 5.8 De upgrade van de chart
 
-1. State-bucket en mappen (5.5), zodat elke volgende stap op de nieuwe state werkt.
-2. Namen in de hub en de allowlist, zodat Atlantis weer plant.
-3. Namen in `access`, met de nieuwe ESO-tokens en de nieuwe S3-sleutel.
-4. Namen in `lakehouse` en `integration`.
+De nieuwe chart hernoemt namen met staat, zie 3.3.
+
+1. De schedules en sensoren staan stil voordat de gitops-PR wordt gemerged.
+2. De bouwer zet de dlt-staat over op de nieuwe pipelinenamen, of vult de HR-schema's opnieuw. Voor de Beelink koos de maintainer op 24 december 2026 al voor opnieuw vullen (`docs/specs/2026-12-24-generieke-namen-design.md`, sectie 4.4). *(eigen keuze na spec-review, r1-f2)*
+3. `just padc-oidc dev` maakt ConfigMap `srdp-oeapi`.
+4. De pods van de API, Dagster en de HR-codelocatie draaien, en de API antwoordt.
+5. De schedules starten. Na twee runs van de ingest is er geen dubbele rij bij gekomen.
+
+### 5.9 Volgorde
+
+1. State-bucket, mappen en de S3-policy in `access` (5.5).
+2. Namen in de hub, de allowlist en de guard op de VM, met één hub-apply. Daarna plant Atlantis weer.
+3. Namen in `access`, met de nieuwe ESO-tokens en de nieuwe S3-sleutel. Direct daarna volgen `lakehouse` en `integration`, zodat het cluster de nieuwe tokens krijgt.
+4. Namen in `lakehouse` en `integration`. `module.storage` houdt hierbij zijn oude voorvoegsel als vaste waarde, zodat de bucket niet meegaat.
 5. Lakehouse-bucket (5.4).
-6. Flux op de nieuwe release (5.7).
+6. De upgrade van de chart (5.7 en 5.8).
 7. Controle en opruimen (5.6).
+8. De break-glass-toegang dicht.
+
+Na elke stap die `ovhcloud-dev.secrets` wijzigt, volgt een hub-apply.
+Zonder die apply werkt Atlantis met een sleutel die niet meer bestaat.
 
 ## 6. Ronde 2: hostnamen
 
@@ -193,7 +229,7 @@ Dat geldt ook voor `nl.hhs.kafka-spike.check` (`tests/spikes/test_managed_kafka.
 
 1. Zet bij Antagonist in `cefero.nl` twee NS-records met naam `platform`, naar `dns17.ovh.net` en `ns17.ovh.net`. Volgens #171 kan dat vanaf 26 december 2026.
 2. Bestel in de console van OVHcloud de zones `dev.platform.cefero.nl`, `stage.platform.cefero.nl` en `prod.platform.cefero.nl`. Stop en overleg als de bestelling geld kost.
-3. Keur een tijdelijke hub-sleutel goed, met rechten op de nieuwe zones en op `demo-platform.eu`.
+3. Keur een tijdelijke hub-sleutel goed. Hij heeft rechten nodig op `platform.cefero.nl` en de drie nieuwe zones, op `demo-platform.eu` en de drie oude omgevingszones, en op het wijzigen van IAM-policies. Zonder rechten op `dev.hhs.demo-platform.eu` leest de provider het oude Atlantis-record als verdwenen, en dan weigert de guard het plan.
 4. Voeg in Entra als beheerder deze twee redirect-URI's toe: `https://auth.dev.platform.cefero.nl/idps/callback` en `https://auth.dev.platform.cefero.nl/ui/login/login/externalidp/callback`.
 
 De ronde start als ronde 1 klaar is en `dig NS platform.cefero.nl` beide nameservers geeft.
@@ -203,20 +239,33 @@ De ronde start als ronde 1 klaar is en `dig NS platform.cefero.nl` beide nameser
 Dev is tijdens deze stappen onbereikbaar voor gebruikers.
 
 1. Open de break-glass-toegang tot de Kubernetes-API, want de mesh valt tijdens de verhuizing weg.
-2. Zet de hub om: delegaties, rechten van de DNS-sleutels, Headscale en Atlantis. De apply verwijdert de zes oude delegaties uit `demo-platform.eu`.
-3. Zet de login-server van de mesh in de secrets van dev en pas `lakehouse` toe. De router-VM wordt vervangen en meldt zich op de nieuwe naam aan.
-4. Merge de gitops-PR met het nieuwe domein voor dev, stage en prod.
-5. Laat de setup-fase van Zitadel opnieuw draaien, en draai daarna `just padc-oidc dev`.
-6. Zet de webhook-URL van de GitHub App van Atlantis nonprod om.
-7. Meld de laptops van operators opnieuw aan op de mesh.
-8. Sluit de break-glass-toegang.
+2. Zet de hub om: delegaties, rechten van de DNS-sleutels, Headscale en Atlantis. De apply verwijdert de zes oude delegaties uit `demo-platform.eu`. Dit plan draait **zonder** `-exclude=ovh_iam_policy.dns`, anders dan `docs/06-deployment.md:388` voorschrijft, omdat juist die policy moet wijzigen.
+3. Meld de Atlantis-VM met een nieuwe sleutel opnieuw aan op de nieuwe login-server. Een apply doet dat niet vanzelf.
+4. Zet de login-server van de mesh in de secrets van dev en pas `lakehouse` toe. De router-VM wordt vervangen en meldt zich op de nieuwe naam aan.
+5. Draai de hub-apply nog een keer, zodat Atlantis de nieuwe secrets van dev heeft.
+6. Merge de gitops-PR met het nieuwe domein voor dev, stage en prod.
+7. Laat de setup-fase van Zitadel opnieuw draaien, en draai daarna `just padc-oidc dev`.
+8. Zet de webhook-URL van de GitHub App van Atlantis nonprod om.
+9. Controleer de login, de API en een Atlantis-plan volgens 7.2.
+10. Sluit de break-glass-toegang en draai `just padc-mesh-probe dev`.
+11. Meld de laptops van operators opnieuw aan op de mesh.
 
 De Atlantis-server voor prod bestaat nog niet, dus zijn webhook volgt in #279.
 
 ### 6.4 Terugweg
 
-De oude zones en de oude redirect-URI's blijven staan tot de controle van sectie 7 slaagt.
-Lukt de login niet, dan zetten de vorige hub-configuratie en een revert van de gitops-PR dev terug op het oude domein.
+De oude zones en de oude redirect-URI's blijven staan tot elke controle van 7.2 slaagt.
+De terugweg begint met het openen van de break-glass-toegang.
+Daarna draait de bouwer elke uitgevoerde stap van 6.3 terug naar de oude waarde, in deze volgorde:
+
+1. de hub-configuratie;
+2. de aanmelding van de Atlantis-VM op de oude login-server;
+3. de login-server in de secrets van dev, met een apply van `lakehouse` en daarna de hub;
+4. een revert van de gitops-PR;
+5. de setup-fase van Zitadel en `just padc-oidc dev`;
+6. de webhook-URL;
+7. de laptops die al om waren.
+
 Oude links krijgen na de omschakeling geen redirect.
 
 ### 6.5 Opruimen
@@ -228,11 +277,13 @@ Na de controle verwijdert de maintainer de oude redirect-URI's in Entra en de ze
 
 ### 7.1 Ronde 1 (#356)
 
-- `git grep -i hhs -- deploy/opentofu deploy/gitops` geeft alleen treffers van hostnamen met `.hhs.`. Die gaan in ronde 2 weg.
+- `git grep -i hhs -- deploy/opentofu deploy/gitops` geeft alleen treffers van het hostnaamlabel `hhs`. Dat zijn namen met `.hhs.` en de subdomeinen `<env>.hhs` en `mesh.hhs` in `hub/dns.tf`, `hub/mesh.tf` en hun tests. Die gaan in ronde 2 weg.
 - Het plan van elke root toont voor de apply geen delete of replace van een cluster, Postgres, de Headscale-VM of een bucket met data. De PR toont de samenvatting per root.
 - De API van OVHcloud toont geen resource met `hhs` meer, op de resources van 5.6 na die nog op hun voorwaarde wachten.
-- Het aantal rijen per tabel is gelijk voor en na de bucketwissel.
+- Het aantal rijen per tabel is gelijk voor en na de bucketwissel, en een load via dlt slaagt op de nieuwe bucket.
+- Na de upgrade van de chart komt er na twee runs van de ingest geen dubbele rij bij.
 - Flux op dev staat op Ready met een `platform-v*`-chart, en de cosign-verificatie slaagt.
+- De pods van de API en de HR-codelocatie draaien, en de API antwoordt met een geldig token.
 - Atlantis plant een proef-PR op `ceferonl/polder`.
 
 ### 7.2 Ronde 2 (#358 en #171)
@@ -242,7 +293,7 @@ Na de controle verwijdert de maintainer de oude redirect-URI's in Entra en de ze
 - `just padc-dns-key-check` geeft exitcode 0 voor de nieuwe zones.
 - `just entra-check dev` slaagt op `auth.dev.platform.cefero.nl`.
 - `just padc-mesh-probe dev` slaagt met de break-glass gesloten.
-- Atlantis plant een proef-PR via de webhook op de nieuwe hostnaam.
+- Atlantis plant een proef-PR via de webhook op de nieuwe hostnaam, en `just padc-atlantis-probe nonprod` slaagt over de mesh.
 - `docs/reference/keuzes-nu-en-later.md` noemt de uitkomst van de delegatie vanuit Antagonist.
 
 Elke PR noemt het doel, de versie, en dat het een upgrade van een bestaande omgeving is.
@@ -266,7 +317,7 @@ Elke PR noemt het doel, de versie, en dat het een upgrade van een bestaande omge
 
 ## 10. Gevolgen voor de issues
 
-- #356 krijgt een aangepast tweede criterium: hostnamen met `.hhs.` tellen pas in #358 mee.
+- #356 krijgt een aangepast tweede criterium: het hostnaamlabel `hhs` telt pas in #358 mee.
 - #356 noemt `ceferonl/ovh-platform` in zijn vierde criterium. Dat wordt `ceferonl/polder`.
 - #356 wacht op #357, #105 en #236.
 - #358 wacht op #356. De stappen van #171 gaan op in ronde 2, en de hostnamen in #171 verliezen `hhs`.
@@ -280,4 +331,4 @@ Dit zijn keuzes van de schrijver of open details. Een bouwer mag ervan afwijken 
 - De naam van de tweede storage-module, en of hij na het opruimen met `moved` weer `module.storage` wordt.
 - Het gereedschap voor de kopie van de buckets en de manier waarop de schrijvers stilstaan.
 - Hoe de setup-fase van Zitadel opnieuw start: door de Helm-upgrade zelf of met een losse Job.
-- De verdeling over PR's, zolang de volgorde van 5.8 en 6.3 klopt.
+- De verdeling over PR's, zolang de volgorde van 5.9 en 6.3 klopt.
