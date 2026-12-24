@@ -132,3 +132,13 @@ def test_authz_command_user_may_apply() -> None:
     """A command user still gets pass for apply."""
     result = run_authz(render_authz(), "CorneeldH", "apply")
     assert result.stdout.strip().splitlines()[-1] == "pass"
+
+
+@pytest.mark.parametrize("name", REPO_FILES)
+def test_repo_configs_autoplan_off(name: str) -> None:
+    """Every project keeps when_modified and turns autoplan off."""
+    for project in load_projects(name):
+        assert project["autoplan"] == {
+            "enabled": False,
+            "when_modified": ["*.tf", "../../modules/**/*.tf"],
+        }

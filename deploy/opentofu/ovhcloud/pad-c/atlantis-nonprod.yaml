@@ -7,8 +7,10 @@ projects:
   - dir: deploy/opentofu/ovhcloud/pad-c/envs/dev
     workflow: dev
     autoplan:
+      enabled: false
       when_modified: ["*.tf", "../../modules/**/*.tf"]
   - dir: deploy/opentofu/ovhcloud/pad-c/envs/stage
     workflow: stage
     autoplan:
+      enabled: false
       when_modified: ["*.tf", "../../modules/**/*.tf"]
