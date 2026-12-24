@@ -62,14 +62,14 @@ Elke ronde begint daarom met een `tofu plan` die dit bevestigt.
 - De chart van `platform-v*` hernoemt ook namen met staat. De dlt-pipelines `hhs_hr_ingest` en `hhs_hr_cdc` heten er `hr_ingest` en `hr_cdc` (`projects/hr/src/seed/lakehouse.py:13-14`). dlt bewaart zijn cursor per pipelinenaam en de ingest voegt rijen toe (`projects/hr/src/etl/ingest.py:125-128`), dus zonder maatregel laadt de eerste run alles dubbel.
 - De nieuwe chart leest het project-ID uit ConfigMap `srdp-oeapi` (`deploy/kubernetes/srdp-chart/templates/api.yaml:47-51`). `just padc-oidc` maakt die ConfigMap. De HelmRelease wacht niet op pods (`disableWait: true`, `deploy/gitops/srdp/base/helmrelease.yaml:18,22`), dus Ready bewijst niet dat de API draait.
 - De bestanden van de bootstrap-state heten naar het project (`Justfile:1271`). Een nieuwe projectnaam geeft een lege state, en dan ontstaat de nieuwe state-bucket naast de oude.
-- De guard beschermt opslag alleen onder het adres `module.storage.`, op twee plekken: in `Justfile:1364` en in het script op de Atlantis-VM (`deploy/opentofu/ovhcloud/pad-c/hub/templates/padc-tofu.sh.tftpl:124`). Het script op de VM wijzigt alleen met een hub-apply. `prod-bootstrap` geeft een lege prefix mee (`Justfile:1274`), dus daar houdt niets een delete van de state-bucket tegen.
+- De guard beschermt opslag alleen onder het adres `module.storage.`, op twee plekken: in `Justfile:1364` en in het script op de Atlantis-VM (`deploy/opentofu/ovhcloud/pad-c/hub/templates/padc-tofu.sh.tftpl:123`). Het script op de VM wijzigt alleen met een hub-apply. `prod-bootstrap` geeft een lege prefix mee (`Justfile:1274`), dus daar houdt niets een delete van de state-bucket tegen.
 - De Headscale-VM heeft `prevent_destroy` en negeert `user_data`, `image_id` en `ssh_key_name` (`deploy/opentofu/ovhcloud/pad-c/hub/mesh.tf:176-177`).
 - De naam van de mesh-router staat in zijn cloud-init (`deploy/opentofu/ovhcloud/pad-c/modules/mesh-router/main.tf:18`). Een nieuwe naam of een nieuwe login-server vervangt daarom de router-VM.
 - Atlantis accepteert alleen `github.com/ceferonl/srdp-hhs-demo` (`deploy/opentofu/ovhcloud/pad-c/hub/atlantis.tf:108`). Sinds de rename van de repo plant hij geen PR's.
 - Flux pint chart `0.1.0-rc.5` met `values-hhs.yaml` en een cosign-regex op de oude repo (`deploy/gitops/srdp/base/helmchart.yaml:12-26`).
 - De naam van een omgeving en het voorvoegsel van de lakehouse-bucket komen uit dezelfde `local.name` (`deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf:4,84-90`).
 - De Atlantis-VM krijgt `ovhcloud-dev.secrets` alleen via een hub-apply (`docs/06-deployment.md:389`).
-- Een Atlantis-VM die al op de mesh zit, meldt zich bij een apply niet opnieuw aan (`deploy/opentofu/ovhcloud/pad-c/hub/atlantis.tf:311`).
+- Een Atlantis-VM die al op de mesh zit, meldt zich bij een apply niet opnieuw aan (`deploy/opentofu/ovhcloud/pad-c/hub/atlantis.tf:310`).
 - De omgevingszones zijn in de console besteld, en de hub leest ze alleen (`deploy/opentofu/ovhcloud/pad-c/hub/dns.tf:19-28`).
 - Zitadel past een nieuw `ExternalDomain` toe als de setup-fase opnieuw draait, volgens de documentatie van Zitadel. De bestaande gebruikers blijven.
 
