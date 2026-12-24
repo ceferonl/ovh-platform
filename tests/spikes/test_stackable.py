@@ -35,7 +35,7 @@ S3_VARIABLES = (
     "TRINO_SPIKE_S3_SECRET_ACCESS_KEY",
 )
 CONNECT_DOCKERFILE = SPIKE / "connect" / "Dockerfile"
-DEMO_CONNECT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-connect" / "Dockerfile"
+DEMO_CONNECT = REPO_ROOT / "deploy" / "docker" / "kafka-connect" / "Dockerfile"
 DEBEZIUM_VERSION = re.compile(r"^ARG DEBEZIUM_VERSION=.*$", re.MULTILINE)
 DEBEZIUM_CHECKSUM = re.compile(r"--checksum=sha256:([0-9a-f]{64}) https://repo1\.maven\.org/\S*debezium")
 CONTROL_PLANE = "node-role.kubernetes.io/control-plane"

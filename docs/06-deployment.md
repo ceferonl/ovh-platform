@@ -43,12 +43,12 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 4. Create an IAM policy that gives the service account all actions on the Public Cloud project, and on nothing else.
 5. Create the secrets file outside the repository, with mode 600:
    ```bash
-   mkdir -p ~/.config/srdp-hhs
-   cp deploy/opentofu/ovhcloud/secrets.sh.example ~/.config/srdp-hhs/ovhcloud.secrets
-   chmod 600 ~/.config/srdp-hhs/ovhcloud.secrets
-   ln -sf ~/.config/srdp-hhs/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
+   mkdir -p ~/.config/platform
+   cp deploy/opentofu/ovhcloud/secrets.sh.example ~/.config/platform/ovhcloud.secrets
+   chmod 600 ~/.config/platform/ovhcloud.secrets
+   ln -sf ~/.config/platform/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
    ```
-6. In `~/.config/srdp-hhs/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`.
+6. In `~/.config/platform/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
    Leave the two `AWS_*` values for section 2.
 
@@ -61,20 +61,20 @@ A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`,
 just prod-bootstrap
 ```
 
-The recipe keeps the bootstrap state outside the repository, in `~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate`.
+The recipe keeps the bootstrap state outside the repository, in `~/.config/platform/ovhcloud-bootstrap.tfstate`.
 That state holds the S3 keys of the state user, so keep the file on your machine.
 
 Write the S3 keys of the state user into the secrets file.
-The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/srdp-hhs/ovhcloud.secrets`.
+The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/platform/ovhcloud.secrets`.
 They do not show the keys.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
-tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap.tfstate"
+tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap.tfstate"
 tofu output -json | uv run --no-project python -c '
 import json, pathlib, re, sys
 outputs = json.load(sys.stdin)
-path = pathlib.Path.home() / ".config/srdp-hhs/ovhcloud.secrets"
+path = pathlib.Path.home() / ".config/platform/ovhcloud.secrets"
 text = path.read_text()
 for name, key in (("AWS_ACCESS_KEY_ID", "state_access_key_id"), ("AWS_SECRET_ACCESS_KEY", "state_secret_access_key")):
     line = "export %s=\"%s\"" % (name, outputs[key]["value"])
@@ -95,15 +95,15 @@ Create the backend file outside the repository, with mode 600.
 Then link it into the stack.
 
 ```bash
-cp deploy/opentofu/ovhcloud/backend.hcl.example ~/.config/srdp-hhs/ovhcloud-backend.hcl
-chmod 600 ~/.config/srdp-hhs/ovhcloud-backend.hcl
-ln -sf ~/.config/srdp-hhs/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
+cp deploy/opentofu/ovhcloud/backend.hcl.example ~/.config/platform/ovhcloud-backend.hcl
+chmod 600 ~/.config/platform/ovhcloud-backend.hcl
+ln -sf ~/.config/platform/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
 ```
 
 Read the bootstrap outputs `state_bucket`, `s3_region` and `s3_endpoint` with `tofu output`.
 Run it in `deploy/opentofu/ovhcloud/bootstrap`, after the same `tofu init` as in section 2.
 `tofu output` hides the two sensitive key outputs.
-Fill in the three values in `~/.config/srdp-hhs/ovhcloud-backend.hcl`.
+Fill in the three values in `~/.config/platform/ovhcloud-backend.hcl`.
 The symlink `deploy/opentofu/ovhcloud/backend.hcl` is gitignored.
 
 ## 4) Provision the cluster
@@ -187,6 +187,7 @@ fi
   | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
+  | `srdp-grafana` | `admin-password` (only with `monitoring.enabled`, the admin user of a new Grafana volume) |
 
 - The DuckLake catalog has two Postgres roles.
   Dagster writes the catalog as `ducklake_writer`, which owns the `ducklake` database.
@@ -292,7 +293,7 @@ Before the first apply of a project, check if it already has a vRack.
 Send `GET /cloud/project/{id}/vrack` to the OVHcloud API.
 If the project has a vRack, import the attachment with `tofu import module.network.ovh_vrack_cloudproject.this '<vrack>/<project>'`.
 
-Write these keys in `~/.config/srdp-hhs/ovhcloud-<env>.secrets` before the first recipe, one line each.
+Write these keys in `~/.config/platform/ovhcloud-<env>.secrets` before the first recipe, one line each.
 
 - `TF_VAR_service_name=<project>` is the service name of the Public Cloud project.
 - `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
@@ -317,7 +318,7 @@ Run the recipes in this order.
 4. Run `just padc-plan <env>`.
 5. Run `just padc-apply <env>`.
 6. Run `just padc-secrets <env>`.
-   Before it, create `~/.config/srdp-hhs/entra.secrets` and `~/.config/srdp-hhs/entra-user.secrets`, as [the Entra reference](reference/zitadel-entra.md) describes.
+   Before it, create `~/.config/platform/entra.secrets` and `~/.config/platform/entra-user.secrets`, as [the Entra reference](reference/zitadel-entra.md) describes.
    The recipe stops when a file or a key is missing.
    Run it again after every apply that changes one of the values of the output `okms_secrets`.
 7. Run `just padc-use-kubeconfig <env>`.
@@ -339,9 +340,9 @@ The failed apply leaves the bucket in state as tainted.
 Recover with these steps.
 
 1. Go to `deploy/opentofu/ovhcloud/bootstrap`.
-2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/srdp-hhs/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
+2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/platform/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
 3. Set `OVH_ENDPOINT=ovh-eu`.
-4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
+4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
 5. Run `tofu state rm ovh_cloud_storage_object_bucket.state`.
 6. Run `tofu import ovh_cloud_storage_object_bucket.state '<project>/<REGION>_<bucket>'`.
 7. Use the full id, for example `<project>/GRA_srdp-hhs-tfstate-<suffix>`.
@@ -377,7 +378,7 @@ To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
-Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/srdp-hhs/`, for each server in `TF_VAR_atlantis_servers`.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
 Each file `atlantis-<server>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
 `TF_VAR_github_apps` is a map with the keys `nonprod` and `prod`, and each key holds `app_id` and `installation_id`.
 `TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
@@ -396,7 +397,7 @@ The public name `atlantis.<zone>` still passes only `POST /events`, and every ot
 The links to the UI in the comments of Atlantis on a pull request point to the public name, so they give 404.
 Open the UI through the mesh name instead.
 
-A plan with Atlantis on needs the file `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key` for each server in `TF_VAR_atlantis_servers`.
+A plan with Atlantis on needs the file `~/.config/platform/ovhcloud-padc-atlantis-<server>.key` for each server in `TF_VAR_atlantis_servers`.
 Run `just padc-atlantis-mesh-key <server>` to make it.
 The recipe needs a running Headscale VM, because it reads `mesh_public_ip` and connects over SSH.
 On a running hub, make the key before the hub apply that turns the mesh join on.
@@ -610,7 +611,7 @@ The target was the dev integration cluster in the project `srdp-hhs-demo`.
 The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
 The results of the Kustomizations, the NetworkPolicy and the netcheck below are measured results.
 
-Pad D uses the secrets file of pad C, `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+Pad D uses the secrets file of pad C, `~/.config/platform/ovhcloud-<env>.secrets`.
 Run `just padc-access <env>` first.
 It adds an own Secret Manager domain for the integration layer and these keys to the file.
 
@@ -694,10 +695,10 @@ It is the domain that is not in the state as `ovh_okms.this`.
 The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/pad-c/access`, not in `pad-c/envs/<env>`.
 
 1. Unset the other `OVH_*` and `AWS_*` variables in the shell.
-2. Run `set -a; . ~/.config/srdp-hhs/ovhcloud-admin.secrets; . ~/.config/srdp-hhs/ovhcloud-<env>.secrets; set +a`.
+2. Run `set -a; . ~/.config/platform/ovhcloud-admin.secrets; . ~/.config/platform/ovhcloud-<env>.secrets; set +a`.
 3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
 4. Go to `deploy/opentofu/ovhcloud/pad-c/access`.
-5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
+5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
 6. Run `tofu state rm ovh_okms.integration`.
 7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
 8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access`.
@@ -744,7 +745,7 @@ In dev the hub step is applied, and the route works through the mesh (tested on 
 `just padc-mesh-probe dev` stops at step 0 while the break-glass of dev is open.
 Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the mesh page](11-operator-mesh.md#use-a-separate-tailscaled) describes.
 
-1. Add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+1. Add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
    Without an operator, the ACL lets no client reach the route.
 2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
    The plan replaces only `terraform_data.headscale_files`.
@@ -800,8 +801,8 @@ Run these steps in this order.
 The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certificate.
 It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
 It keeps other keys in that secret.
-It also creates the HHs project in Zitadel and writes its ID to the ConfigMap `srdp-hhs-oeapi`, so the API pod can start.
-The service accounts go to `~/.config/srdp-hhs/hhs-padc-<env>-accounts` with mode 600.
+It also creates the demo project in Zitadel and writes its ID to the ConfigMap `srdp-oeapi`, so the API pod can start.
+The service accounts go to `~/.config/platform/hhs-padc-<env>-accounts` with mode 600.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.
@@ -861,6 +862,7 @@ Run `just padc-apply <env>` after each change of the nodes.
 - Run it after the autoscaler adds or removes a node.
 - Run it after an MKS upgrade, when all nodes are `Ready`.
 - Run it after a node replacement.
+- For dev, run `just ops-lb-apply dev` after it, as [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
 
 **Caution:** an MKS upgrade replaces every node.
 After the last old node is gone, all members are `ERROR` and the public sites are down.
@@ -885,7 +887,7 @@ Do these steps. They are not tested live.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
-   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/srdp-hhs/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
+   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
    - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
    - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
@@ -912,11 +914,135 @@ To add the layer to a leaf, do these steps.
 
 1. Release the chart with the class filters and the pad C API switch.
 2. Set the new chart pin in the leaf.
+   Dev keeps chart `0.1.0-rc.5` until #356 and does steps 1 and 2 in another way, as step 10 of [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
 3. Add `ops` to `apps/kustomization.yaml` of the leaf.
    Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
 
 The live proof is open in #236.
+
+### Dev: temporary route through the demo project
+
+Dev has a quota of one load balancer, and the public Traefik uses it ([#264](https://github.com/ceferonl/polder/issues/264)).
+Dev therefore has no private load balancer of its own yet.
+Until #278, the operator route of dev runs through a load balancer in `srdp-hhs-demo`.
+The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state key `ops-lb/dev.tfstate`.
+
+The route is this.
+
+1. The laptop joins the mesh, and the mesh router replaces the source address with its own.
+2. The mesh router connects to port 443 of the load balancer at `10.10.15.253`.
+3. The load balancer sends the connection to NodePort `30444` of a node of dev.
+4. The private Traefik on that node serves the request, and `oauth2-proxy` asks for a login.
+
+The load balancer has size `SMALL`, no Floating IP and one TCP listener on port 443.
+The listener allows only the `/32` of the mesh router (`allowed_cidrs`).
+The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
+The Service uses `externalTrafficPolicy: Local`.
+Therefore expect only the node with the Traefik pod to be healthy.
+Expect the other members to show `ERROR`.
+The live run has not checked this on this load balancer.
+An apply without `mesh_router_private_ip` stops at a precondition.
+A destroy works without it.
+
+The dev patch `deploy/gitops/clusters/ovhcloud/dev/apps/ops/traefik-private-nodeport.yaml` changes the private Traefik for this route.
+It sets the Service to NodePort `30444` with `externalTrafficPolicy: Local` and removes the web port.
+It adds a NetworkPolicy through `extraObjects`.
+The policy takes its CIDR from the key `ops-lb-source-cidr` of `srdp/srdp-chart-values`, which holds `integration_range`.
+The dev leaf does not list `ops` yet.
+
+**Rights.**
+These steps are step 1 of "Build it the first time".
+The policy `srdp-hhs-dev-apply-ops-lb` in `pad-c/access` gives the apply account of dev 16 actions in `srdp-hhs-demo`.
+They are create, get, edit and delete for the load balancer, the listener, the pool and the member.
+The list is the local `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/pad-c/access/main.tf`.
+The policy is off by default.
+To turn it on, do these steps.
+
+1. Set `TF_VAR_ops_lb_access=true` in `~/.config/platform/ovhcloud-dev.secrets`.
+2. Make sure that `TF_VAR_integration_service_name` is set, because the switch needs it.
+3. Run `just padc-access dev`.
+
+**Build it the first time.**
+Steps 1 to 9 ran live on dev on 2026-12-24.
+In that run, `apply -refresh-only` replaced step 2, because only the outputs had to change.
+Pad C and pad D of dev must exist, and the mesh router must be on.
+Do these steps in this order.
+
+1. Turn on the policy with the steps under "Rights".
+2. Run `just padc-apply dev`.
+   If it ends with the `auto_assign_public_ip` error, do steps 2 and 3 of "After a new mesh router".
+3. Run `just padd-apply dev`, which writes the network outputs of demo.
+4. Run `just ops-lb-apply dev`.
+   Until step 10, expect no healthy member.
+5. Run `just padc-secrets dev`, which writes `ops-lb-source-cidr`, `ops-lb-ip` and `mesh/routes`.
+6. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns` and review the plan.
+   Expect a replace of `terraform_data.headscale_files`, which holds the new DNS record.
+   Expect also a replace of `terraform_data.atlantis_env["nonprod/dev"]`, because step 1 changed `ovhcloud-dev.secrets`.
+7. If the plan changes the hub, run `just padc-hub-apply`.
+8. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
+9. Run `just padd-netcheck dev`.
+10. Do the steps under "To add the layer to a leaf" for the dev leaf.
+    The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
+    Chart `0.1.0-rc.5` does not have it, so the patch `srdp-operator-split.yaml` of the dev leaf sets it.
+    The patch also points the API at the read-only Dagster webserver.
+    Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
+    Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
+    Merge `ops` last, in a separate change.
+    Remove the patch when #356 pins a `platform-v*` chart.
+11. Run `just padd-netcheck dev` again, which now checks the NodePort.
+
+Step 4 can fail because another port in demo already has `10.10.15.253`.
+
+1. Choose a free address in the integration pool.
+2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/pad-c/envs/dev/mesh.tf` through a pull request.
+   Change the tests that expect `10.10.15.253` in the same pull request.
+3. Do "Build it the first time" again from step 2.
+
+`just padd-down dev` needs `just ops-lb-down dev` first.
+After the next `just padd-apply dev`, run `just ops-lb-apply dev` again.
+
+**Recipes.**
+
+- `just ops-lb-apply dev` shows the plan and then applies it with the APPLY account.
+  There is no plan recipe, because the plan account has no extra rights.
+- `just ops-lb-down dev` destroys the load balancer.
+- `just padd-down dev` stops with `run just ops-lb-down dev first` while `ops-lb/dev.tfstate` has resources.
+- `just padd-netcheck dev` finds the Service `srdp-traefik-private` by name and probes the node of the Traefik pod.
+  It skips the NodePort check while the namespace `traefik-private` does not exist.
+  It fails when that namespace exists and the Service has no NodePort for port 443.
+
+**After a node change of dev.**
+The members of the load balancer follow the nodes only at an apply.
+Do these steps after each node change, such as an MKS upgrade or a node replacement.
+
+1. Run `just padc-apply dev`.
+2. Run `just ops-lb-apply dev`.
+
+After step 1 the public route works again.
+After step 2 the operator route works again.
+
+**After a new mesh router.**
+A new mesh router has a new private address.
+The listener allows the old address until `ops-lb-apply` reads the new one.
+
+1. Run `just padc-apply dev`.
+2. If it ends with the `auto_assign_public_ip` error, untaint the router.
+   [The mesh page](11-operator-mesh.md#recover-a-router-that-did-not-join) describes how.
+3. After that error, run `just _padc-tofu dev APPLY apply -refresh-only -input=false -auto-approve`.
+4. Run `just ops-lb-apply dev`.
+5. Check that the plan shows the new `/32` in `allowed_cidrs`.
+
+Do not skip step 3.
+After the error, the pad C state keeps the old `mesh_router_private_ip`.
+`ops-lb-apply` then reads the old address and exits green, while the listener blocks the new router.
+The output `node_addresses` is stale in the same way.
+
+**Roll back.**
+
+1. Remove `ops` from the dev leaf.
+2. Run `just ops-lb-down dev`.
+3. Set `TF_VAR_ops_lb_access` to `false` and run `just padc-access dev`.
 
 ## Pad C: managed PostgreSQL
 
@@ -974,18 +1100,18 @@ just prod-use-kubeconfig
 just prod-traefik-only
 just prod-get-values                    # note the LOAD_BALANCER_IP
 # → Update values-prod.yaml with LB IP in domain fields
-# → For the HHs layer: set setup.image.tag in values-prod.yaml to the HHs release tag
+# → For the platform layer: set setup.image.tag in values-prod.yaml to the platform release tag
 just prod-auth-only
 # → Create the Zitadel app and store its client in the srdp-oauth2-proxy Secret (step D)
 just prod-full
 
-# 5. HHs layer on path B (instead of just prod-full)
-just prod-full-hhs <version>
-just prod-hhs
+# 5. platform layer on path B (instead of just prod-full)
+just prod-full-platform <version>
+just prod-demo-accounts
 KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml \
   uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp <LB_IP>.nip.io
-just prod-hhs-chain
-just prod-hhs-oeapi-check
+just prod-hr-chain
+just prod-oeapi-check
 ```
 
 ## Verifying published images
@@ -1011,48 +1137,48 @@ cosign verify ghcr.io/srdp-hub/srdp-setup:<version> \
 gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hub/srdp
 ```
 
-## Releasing the HHs demo
+## Releasing the platform
 
-The HHs demo has its own releases, apart from the SRDP releases.
-A release publishes the two HHs images and the Helm chart to `ghcr.io/ceferonl`.
-The registry comes from `[deploy] hhs_registry` in `srdp.toml`.
+The platform has its own releases, apart from the SRDP releases.
+A release publishes the project images and the Helm chart to `ghcr.io/ceferonl`.
+The registry comes from `[deploy] project_registry` in `srdp.toml`.
 
 ### Tags and versions
 
-Push a tag with the form `hhs-vX.Y.Z` for a stable release.
-Push a tag with the form `hhs-vX.Y.Z-rc.N` for a release candidate.
-The workflow refuses any other tag that starts with `hhs-v`.
+Push a tag with the form `platform-vX.Y.Z` for a stable release.
+Push a tag with the form `platform-vX.Y.Z-rc.N` for a release candidate.
+The workflow refuses any other tag that starts with `platform-v`.
 A stable tag must point at a commit on `main`.
-The workflow runs this check from the tagged commit, so protect stable `hhs-v*` tags with a GitHub tag ruleset.
+The workflow runs this check from the tagged commit, so protect stable `platform-v*` tags with a GitHub tag ruleset.
 A release candidate tag can point at a commit on a branch.
 A version tag never moves.
 A fix gets a new version, for example `-rc.2` after `-rc.1`.
 
-The version after `hhs-v` is the chart version and the HHs version.
+The version after `platform-v` is the chart version and the platform version.
 The chart `appVersion` stays the SRDP version.
 The `srdp.image` helper renders the images of the chart's own templates, such as `api`, `hub` and `srdp-setup`.
-For these images, an image with `hhs: true` takes the chart version as its tag.
+For these images, an image with `project: true` takes the chart version as its tag.
 The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
 An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
 
-The `srdp-setup` Job always runs the HHs setup image, because the SRDP image does not know every key of `setup.databases`.
-The chart in a checkout has the SRDP version, and no HHs image exists with that version.
-Set `setup.image.tag` in `values-prod.yaml` to a published HHs version before you run `just prod-auth-only` or `just prod-full`.
+The `srdp-setup` Job always runs the platform setup image, because the SRDP image does not know every key of `setup.databases`.
+The chart in a checkout has the SRDP version, and no project image exists with that version.
+Set `setup.image.tag` in `values-prod.yaml` to a published platform version before you run `just prod-auth-only` or `just prod-full`.
 
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
 ### What the workflow publishes
 
-The workflow `.github/workflows/hhs-release.yml` runs on a pushed `hhs-v*` tag.
+The workflow `.github/workflows/platform-release.yml` runs on a pushed `platform-v*` tag.
 It publishes these artifacts:
 
 | Artifact | Location |
 |:---|:---|
-| HHs code location image | `ghcr.io/ceferonl/hhs-hr:<version>` |
-| HHs API image | `ghcr.io/ceferonl/srdp-hhs-api:<version>` |
-| HHs dashboard image | `ghcr.io/ceferonl/srdp-hhs-streamlit:<version>` |
-| HHs setup image | `ghcr.io/ceferonl/srdp-hhs-setup:<version>` |
+| HR code location image | `ghcr.io/ceferonl/hr:<version>` |
+| OEAPI image | `ghcr.io/ceferonl/srdp-oeapi-api:<version>` |
+| HR dashboard image | `ghcr.io/ceferonl/srdp-hr-dashboard:<version>` |
+| Platform setup image | `ghcr.io/ceferonl/srdp-platform-setup:<version>` |
 | Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
 
 The workflow runs these jobs in order:
@@ -1070,91 +1196,93 @@ The workflow treats any registry error other than `manifest unknown` or `name un
 It never reads such an error as a free tag.
 A re-run of the `tag` job skips an image that has its version tag on the right digest.
 It refuses an image whose version tag points at another digest.
-The `tag` and `verify` jobs fail when the digest artifact of an image in `HHS_IMAGES` is missing.
+The `tag` and `verify` jobs fail when the digest artifact of an image in `PROJECT_IMAGES` is missing.
 
 A chart push can succeed while the signing fails.
 That chart version then stays unsigned, and a re-run refuses it because the version exists.
 Push a new version tag to fix this.
 
-### Choosing the HHs images
+### Choosing the project images
 
-The file `deploy/kubernetes/srdp-chart/values-hhs.yaml` is the HHs layer of the chart.
-It sets the HHs API image, the HR dashboard image, `hr-source`, the `hhs-hr` code location and the OEAPI API.
-The file sets `api.image.repository` to `srdp-hhs-api` and `api.image.hhs` to `true`.
-The file sets `streamlit.image.repository` to `srdp-hhs-streamlit` and `streamlit.image.hhs` to `true`.
-The `srdp.image` helper then takes the image from `global.hhsRegistry`.
-The file sets `hrSource.enabled` and `api.oeapi.enabled` to `true`.
+Two files in `deploy/kubernetes/srdp-chart/` turn the platform on.
+The file `values-platform.yaml` is the platform layer.
+It sets `api.image.repository` to `srdp-oeapi-api`, `api.image.project` to `true` and `api.oeapi.enabled` to `true`.
 With `api.oeapi.enabled`, `/persons` and `/organisations` skip the login, as [Who Can Sign In](security.md#who-can-sign-in) describes.
-It adds `hhs-hr` as a Dagster user deployment next to `cbs-example`.
-The Dagster user deployments of the layer use the Postgres host `db-postgresql` of the single-node database.
-Do not load `values-hhs.yaml` with `values-prod.example.yaml` without the path B overlay.
+The file `values-hr.yaml` is the layer of the HR domain.
+Load it after `values-platform.yaml`.
+It sets `streamlit.image.repository` to `srdp-hr-dashboard`, `streamlit.image.project` to `true` and `hrSource.enabled` to `true`.
+It adds `hr` as a Dagster user deployment next to `cbs-example`.
+The `srdp.image` helper takes an image with `project: true` from `global.projectRegistry`.
+The Dagster user deployments of the HR layer use the Postgres host `db-postgresql` of the single-node database.
+Do not load `values-hr.yaml` with `values-prod.example.yaml` without the path B overlay.
 The example file uses a replicated database with the host `db-postgresql-primary`.
 It also has its own list of user deployments.
-On the OVHcloud cluster of path B, load `values-ovhcloud-hhs.yaml` after `values-hhs.yaml`.
+On the OVHcloud cluster of path B, load `values-ovhcloud-hr.yaml` after `values-hr.yaml`.
 The overlay sets the host `db-postgresql-primary` for the code locations and keeps DuckLake in the bucket, without the `ducklake-data` volume.
 The overlay repeats the `cbs-example` item of `values-prod.example.yaml`, because Helm replaces lists.
 A custom `cbs-example` item in `values-prod.yaml` therefore has no effect.
 Keep `cbs-example` as the first item.
-Pad C adds an HHs layer for its own environments.
-The file is part of the chart package.
-Pull the chart of the release to get the file that matches it, then add the file with `-f`:
+Pad C adds its own layer, `values-padc.yaml`, for its environments.
+The files are part of the chart package.
+Pull the chart of the release to get the files that match it, then add them with `-f`:
 
 ```bash
 helm pull oci://ghcr.io/ceferonl/charts/srdp-chart --version <version> --untar
 helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
-  --version <version> --namespace srdp -f srdp-chart/values-hhs.yaml
+  --version <version> --namespace srdp \
+  -f srdp-chart/values-platform.yaml -f srdp-chart/values-hr.yaml
 ```
 
 Before you install, create two objects in the namespace `srdp`.
 The Secret `srdp-hr-source` has the key `password`.
 It holds the password of the owner of the `hr` database.
 Use only letters and digits in this password, because the chart puts it into the DSN.
-The ConfigMap `srdp-hhs-oeapi` has the key `project-id`.
-It holds the ID of the HHs project in Zitadel.
-The API reads `HHS_OEAPI_PROJECT_ID` from this key.
+The ConfigMap `srdp-oeapi` has the key `project-id`.
+It holds the ID of the demo project in Zitadel.
+The API reads `OEAPI_PROJECT_ID` from this key.
 Without the ConfigMap, the API pod does not start.
 
-The release pins the tag of `hhs-hr` in the chart with `scripts/hhs_release.py pin-chart`.
-The tag then follows the HHs version.
+The release pins the tag of `hr` in the chart with `scripts/platform_release.py pin-chart`.
+The tag then follows the platform version.
 
-### Run the HHs layer on path B
+### Run the platform layer on path B
 
-Four recipes run the HHs layer on the OVHcloud cluster of path B.
+Four recipes run the platform layer on the OVHcloud cluster of path B.
 The Job `srdp-setup` runs at `just prod-auth-only`, before the four recipes.
-The Job uses the image `srdp-hhs-setup`.
+The Job uses the image `srdp-platform-setup`.
 Follow these steps in order.
 
-1. Set `setup.image.tag` in `values-prod.yaml` to the HHs release tag, for example `0.1.0-rc.6`.
+1. Set `setup.image.tag` in `values-prod.yaml` to the platform release tag, for example `0.1.0-rc.6`.
    Do this before `just prod-auth-only`.
-   The tag defaults to the SRDP version, which has no HHs setup image.
+   The tag defaults to the SRDP version, which has no platform setup image.
 2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
-3. Run `just prod-full-hhs <version>`.
-   The recipe installs the released chart with `values-prod.yaml`, `values-hhs.yaml` and `values-ovhcloud-hhs.yaml`.
-4. Run `just prod-hhs`.
-   The recipe creates the HHs project, the roles and the service accounts in Zitadel, and the ConfigMap `srdp-hhs-oeapi`.
+3. Run `just prod-full-platform <version>`.
+   The recipe installs the released chart with `values-prod.yaml`, `values-platform.yaml`, `values-hr.yaml` and `values-ovhcloud-hr.yaml`.
+4. Run `just prod-demo-accounts`.
+   The recipe creates the demo project, the roles and the service accounts in Zitadel, and the ConfigMap `srdp-oeapi`.
 5. Run the command `oidc-kind` of `src/srdp/setup/local_secrets.py` again, as step D of section 7 shows.
    This adds the redirect URIs of the apps `api`, `dagster`, `duckdb`, `marimo`, `marquez` and `streamlit`, which login needs.
-6. Run `just prod-hhs-chain`.
-   The recipe starts the job `hhs_hr_chain_job` and waits for its result.
+6. Run `just prod-hr-chain`.
+   The recipe starts the job `hr_chain_job` and waits for its result.
    The recipe logs the launched run and each status change at INFO.
-7. Run `just prod-hhs-oeapi-check`.
+7. Run `just prod-oeapi-check`.
    The recipe prints the status code of the OEAPI for three calls.
    A call without a token returns `401`, a call without the role returns `403`, and a call with the role returns `200`.
    If the recipe cannot get a token, it stops and names the account (`NO_ROLE` or `WITH_ROLE`).
    Each call stops after 20 seconds without an answer.
 
-Until `just prod-hhs` runs, the `api` pod stays in `CreateContainerConfigError`, because the ConfigMap `srdp-hhs-oeapi` does not exist yet.
+Until `just prod-demo-accounts` runs, the `api` pod stays in `CreateContainerConfigError`, because the ConfigMap `srdp-oeapi` does not exist yet.
 This state is expected.
 The API restarts when the recipe creates the ConfigMap.
-The recipe `prod-hhs` writes the service accounts to `~/.config/srdp-hhs/ovhcloud/zitadel-service-accounts-kind.secrets`.
+The recipe `prod-demo-accounts` writes the service accounts to `~/.config/platform/ovhcloud/zitadel-service-accounts-kind.secrets`.
 
-To run the HHs layer in kind, run `just local-deploy-hhs`.
-The recipe loads the HHs images, deploys the chart with `values-hhs.yaml` and `values-local-hhs.yaml`, and runs `just local-hhs`.
-The recipe `local-hhs` creates the HHs project, the roles and the service accounts in Zitadel.
-It also creates the ConfigMap `srdp-hhs-oeapi`.
-It writes the service accounts to `~/.config/srdp-hhs/zitadel-service-accounts-kind.secrets`.
+To run the platform layer in kind, run `just local-deploy-platform`.
+The recipe loads the project images, deploys the chart with the platform and HR layers and their kind variants, and runs `just local-demo-accounts`.
+The recipe `local-demo-accounts` creates the demo project, the roles and the service accounts in Zitadel.
+It also creates the ConfigMap `srdp-oeapi`.
+It writes the service accounts to `~/.config/platform/zitadel-service-accounts-kind.secrets`.
 
-An image cannot set both `platform: true` and `hhs: true`.
+An image cannot set both `platform: true` and `project: true`.
 The chart fails the render when it does.
 
 ### Make a release
@@ -1164,15 +1292,15 @@ The chart fails the render when it does.
 2. Create the tag and push it:
 
    ```bash
-   git tag -a hhs-v<version> -m "HHs demo <version>"
-   git push origin hhs-v<version>
+   git tag -a platform-v<version> -m "Platform <version>"
+   git push origin platform-v<version>
    ```
 
 3. Follow the run with `gh run watch <run-id> --exit-status`.
 4. After the first release, set each new package to public.
    GitHub has no API for this step.
    Open `https://github.com/orgs/ceferonl/packages/container/<package>/settings` and choose **Change visibility**.
-   Do this for `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `charts/srdp-chart`.
+   Do this for `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard` and `charts/srdp-chart`.
 5. Run `gh run rerun <run-id> --failed`.
    The first `verify` job fails on the anonymous pull, because a new package is private.
    The rerun needs the digest artifacts of that run, which stay for 30 days.
@@ -1180,17 +1308,25 @@ The chart fails the render when it does.
 ### Verify a release
 
 Check the signature of an image or of the chart.
-The identity is the `hhs-release.yml` workflow at the release tag:
+The identity is the release workflow at the release tag.
+A release `hhs-v*` was signed in the repository `ceferonl/srdp-hhs-demo`, before it became `ceferonl/polder`.
+A release `platform-v*` is signed by `platform-release.yml` in `ceferonl/polder`.
 
 ```bash
 cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
   --certificate-identity https://github.com/ceferonl/srdp-hhs-demo/.github/workflows/hhs-release.yml@refs/tags/hhs-v<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
+cosign verify ghcr.io/ceferonl/<image>:<version> \
+  --certificate-identity https://github.com/ceferonl/polder/.github/workflows/platform-release.yml@refs/tags/platform-v<version> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
 helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
 ```
 
-Use the same `cosign verify` call for `srdp-hhs-api`, `srdp-hhs-streamlit` and `charts/srdp-chart`.
+A release `platform-v*` has the images `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard` and `srdp-platform-setup`.
+A release `hhs-v*` has the images `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `srdp-hhs-setup`.
+Use the same `cosign verify` call for `charts/srdp-chart`.
 The `helm show chart` output has `name: srdp-chart` and `version: <version>`.
 The log of the `verify` job is the evidence of a release.
 

@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: MPL-2.0
+# Platform overlay: a larger Postgres connection limit, the login and the routes, the
+# OEAPI API image, the Kafka broker with its gold event listener, and OpenMetadata.
+# docker-compose.hr.yml adds the HR domain. The two load together, because the workspace
+# lists the code location hr and the listener runs the image of that code location.
+# Start them with `just platform-up`; it also loads docker-compose.override.yml.
+# The openmetadata profile adds OpenMetadata as an opt-in catalog, see
+# docs/reference/srdp.md. just openmetadata-env sets the profile and the
+# OPENMETADATA_* secrets in deploy/docker/.env.
+
+# Database and index settings that the OpenMetadata server and its migration share.
+# The secrets default to empty, because Compose also interpolates inactive services.
+x-openmetadata-env: &openmetadata-env
+  DB_DRIVER_CLASS: org.postgresql.Driver
+  DB_SCHEME: postgresql
+  DB_PARAMS: "allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC"
+  DB_HOST: openmetadata-db
+  DB_PORT: "5432"
+  DB_USER: openmetadata
+  DB_USER_PASSWORD: "${OPENMETADATA_DB_PASSWORD:-}"
+  OM_DATABASE: openmetadata
+  SEARCH_TYPE: elasticsearch
+  ELASTICSEARCH_HOST: openmetadata-search
+  ELASTICSEARCH_PORT: "9200"
+  ELASTICSEARCH_SCHEME: http
+  PIPELINE_SERVICE_CLIENT_ENABLED: "false"
+  AUTHENTICATION_ENABLE_SELF_SIGNUP: "false"
+  FERNET_KEY: "${OPENMETADATA_FERNET_KEY:-}"
+  OPENMETADATA_HEAP_OPTS: "-Xmx1G -Xms1G"
+
+services:
+  postgres:
+    command: ["postgres", "-c", "max_connections=200"]
+
+  # Two code servers start at the same time here, and the health check of each
+  # waits for CPU. The default window of one minute is then too short.
+  dagster-code:
+    healthcheck:
+      timeout: 10s
+      start_period: 120s
+
+  # One KRaft node with SASL/PLAIN and ACLs, see
+  # docs/specs/2026-12-22-issue-30-kafka-eventing-design.md §6 and §8. The cdc
+  # principals, camel-soap, uc3 and lineage belong to pad D (docker-compose.integration.yml). No service
+  # depends on kafka, so a Kafka failure does not stop the rest of the demo.
+  kafka:
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    container_name: srdp-kafka
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_NODE_ID: "1"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+      KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="admin" password="${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+        user_admin="${KAFKA_ADMIN_PASSWORD}"
+        user_cdc-connect="${KAFKA_CDC_CONNECT_PASSWORD:?set it in deploy/docker/.env}"
+        user_cdc-reader="${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
+        user_publisher="${KAFKA_PUBLISHER_PASSWORD:?set it in deploy/docker/.env}"
+        user_subscriber="${KAFKA_SUBSCRIBER_PASSWORD:?set it in deploy/docker/.env}"
+        user_camel-soap="${KAFKA_CAMEL_SOAP_PASSWORD:?set it in deploy/docker/.env}"
+        user_uc3="${KAFKA_UC3_PASSWORD:?set it in deploy/docker/.env}"
+        user_lineage="${KAFKA_LINEAGE_PASSWORD:?set it in deploy/docker/.env}";
+      KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="admin" password="${KAFKA_ADMIN_PASSWORD}" user_admin="${KAFKA_ADMIN_PASSWORD}";
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:admin
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
+      KAFKA_LOG_DIRS: /opt/kafka/logs
+      KAFKA_HEAP_OPTS: -Xmx256m -Xms256m
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+      KAFKA_GC_LOG_OPTS: -Xlog:disable -Xlog:all=warning:stderr
+    volumes:
+      - kafka-data:/opt/kafka/logs
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+  # Creates the topics, then the ACLs, as admin. It retries until the broker answers.
+  kafka-init:
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    container_name: srdp-kafka-init
+    entrypoint: ["bash", "/usr/local/bin/kafka-init.sh"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      KAFKA_ADMIN_PASSWORD: "${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+    volumes:
+      - ./kafka-init.sh:/usr/local/bin/kafka-init.sh:ro
+    restart: on-failure
+
+  # Logs every gold event as the subscriber principal. It uses the hr image
+  # without extends, because it needs no database, no DuckLake and no volume.
+  # No service depends on it, and the listener keeps polling while the broker is not ready, and it restarts after an uncaught error.
+  gold-event-listener:
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/hr:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: projects/hr/Dockerfile
+    container_name: srdp-gold-event-listener
+    command: ["python", "-m", "etl.event_listener"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      GOLD_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
+      GOLD_EVENTS_USERNAME: subscriber
+      GOLD_EVENTS_PASSWORD: "${KAFKA_SUBSCRIBER_PASSWORD:?set it in deploy/docker/.env}"
+    restart: unless-stopped
+
+  dagster-webserver:
+    command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "/app/config/dagster/workspace.platform.yaml"]
+
+  dagster-daemon:
+    command: ["dagster-daemon", "run", "-w", "/app/config/dagster/workspace.platform.yaml"]
+
+  # Login V2 builds the redirect after an external IdP login with https only
+  # through this routing file, see config/traefik/dynamic/login.yml.
+  traefik:
+    environment:
+      SRDP_LOGIN_PUBLIC_HOST: "${SRDP_LOGIN_PUBLIC_HOST:?set by just platform-up}"
+    volumes:
+      - "../../config/traefik/dynamic/login.yml:/etc/traefik/dynamic/login.yml:ro"
+      - "../../config/traefik/dynamic/oeapi.yml:/etc/traefik/dynamic/oeapi.yml:ro"
+      - "../../config/traefik/dynamic/openmetadata.yml:/etc/traefik/dynamic/openmetadata.yml:ro"
+    depends_on:
+      zitadel-trusted-domain:
+        condition: service_completed_successfully
+
+  # Adds SRDP_LOGIN_PUBLIC_HOST as a trusted domain of the Zitadel instance,
+  # with the admin token of docker-compose.override.yml. Zitadel refuses Login V2
+  # requests with that public host otherwise. The delete makes a rerun succeed.
+  # Zitadel runs as the developer, who owns the token file.
+  zitadel-trusted-domain:
+    image: dhi.io/curl:8@sha256:bd48c4b207c24bb65060e76f860c4f54386a25eedcdc3afa4c4213fdf9ec12dc
+    container_name: srdp-zitadel-trusted-domain
+    user: "${SRDP_UID:-1000}:${SRDP_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      - app
+    volumes:
+      - ../zitadel-admin/admin.pat:/zitadel-admin/admin.pat:ro
+    command:
+      - --silent
+      - --show-error
+      # Zitadel serves the self-signed certificate of deploy/docker/certs.
+      - --insecure
+      - --connect-to
+      - auth.${SRDP_DOMAIN:?set it in srdp.toml, use just platform-up}:443:zitadel:8080
+      - --variable
+      - token@/zitadel-admin/admin.pat
+      - --expand-oauth2-bearer
+      - "{{token:trim}}"
+      - --request
+      - DELETE
+      - --output
+      - /dev/null
+      - https://auth.${SRDP_DOMAIN}/admin/v1/trusted_domains/${SRDP_LOGIN_PUBLIC_HOST:?set by just platform-up}
+      - --next
+      - --silent
+      - --show-error
+      - --insecure
+      - --connect-to
+      - auth.${SRDP_DOMAIN}:443:zitadel:8080
+      - --expand-oauth2-bearer
+      - "{{token:trim}}"
+      - --fail-with-body
+      - --json
+      - '{"domain":"${SRDP_LOGIN_PUBLIC_HOST}"}'
+      - https://auth.${SRDP_DOMAIN}/admin/v1/trusted_domains
+    depends_on:
+      zitadel:
+        condition: service_healthy
+
+  # The project audience and the roles scope put the hr-reader role in the
+  # access token, see docs/reference/zitadel-entra.md.
+  oauth2-proxy:
+    environment:
+      OAUTH2_PROXY_SCOPE: "openid email profile urn:zitadel:iam:org:project:id:${SRDP_PROJECT_ID:?set it in deploy/docker/.env}:aud urn:zitadel:iam:org:projects:roles"
+
+  api:
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/srdp-oeapi-api:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: projects/hr/api/Dockerfile
+    # The API validates the JWT itself and fetches the keys over TLS, which it
+    # verifies against the mkcert root CA that just docker-tls copies.
+    environment:
+      OEAPI_ISSUER: "https://auth.${SRDP_DOMAIN}"
+      OEAPI_PROJECT_ID: "${SRDP_PROJECT_ID:?set it in deploy/docker/.env}"
+      OEAPI_JWKS_URL: "https://auth.${SRDP_DOMAIN}/oauth/v2/keys"
+      OEAPI_CA_BUNDLE: /etc/certs/mkcert-root-ca.pem
+      ODS_PG_HOST: postgres
+      ODS_PG_DB: ods
+      ODS_PG_USER: ods_reader
+      ODS_PG_PASSWORD: "${ODS_PG_READER_PASSWORD:?set it in deploy/docker/.env}"
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
+
+  # ---------------------------------------------
+  # OpenMetadata: opt-in catalog, only with the openmetadata profile
+  # (COMPOSE_PROFILES=openmetadata). No service publishes a host port, and no
+  # other service depends on these. Traefik reaches the server through
+  # config/traefik/dynamic/openmetadata.yml, behind the SRDP login.
+  # ---------------------------------------------
+  # The database and the index stay on their own network, because the index
+  # runs without its own security.
+  openmetadata-db:
+    profiles: [openmetadata]
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    container_name: srdp-openmetadata-db
+    environment:
+      POSTGRES_DB: openmetadata
+      POSTGRES_USER: openmetadata
+      POSTGRES_PASSWORD: "${OPENMETADATA_DB_PASSWORD:-}"
+    networks:
+      - openmetadata
+    volumes:
+      - openmetadata-db-data:/var/lib/postgresql:rw
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "openmetadata", "-d", "openmetadata"]
+      interval: 5s
+      retries: 10
+
+  openmetadata-search:
+    profiles: [openmetadata]
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.3.0@sha256:4f6bdcb742e892539c6ac49b0dd3e4e182e90218546e8c6a22db378c344acb60
+    container_name: srdp-openmetadata-search
+    security_opt: [no-new-privileges:true]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms1024m -Xmx1024m"
+    networks:
+      - openmetadata
+    volumes:
+      - openmetadata-search-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: "curl -s http://localhost:9200/_cluster/health?pretty | grep status | grep -qE 'green|yellow' || exit 1"
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # One-off service: it creates or updates the schema, then exits with code 0.
+  openmetadata-migrate:
+    profiles: [openmetadata]
+    image: docker.io/openmetadata/server:2.1.2@sha256:0a9eebfc52f076373d3e4b2fb7cc9986b638f0ee3d75a2ef532ee3eee2ced515
+    container_name: srdp-openmetadata-migrate
+    user: "65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: /bin/bash
+    command: ["./bootstrap/openmetadata-ops.sh", "migrate"]
+    environment: *openmetadata-env
+    networks:
+      - openmetadata
+    depends_on:
+      openmetadata-db:
+        condition: service_healthy
+      openmetadata-search:
+        condition: service_healthy
+
+  # The server writes to /opt/openmetadata/logs, so it has no read_only.
+  openmetadata:
+    profiles: [openmetadata]
+    image: docker.io/openmetadata/server:2.1.2@sha256:0a9eebfc52f076373d3e4b2fb7cc9986b638f0ee3d75a2ef532ee3eee2ced515
+    container_name: srdp-openmetadata
+    user: "65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment: *openmetadata-env
+    networks:
+      - openmetadata
+      - app
+      - db
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8586/healthcheck"]
+    depends_on:
+      openmetadata-search:
+        condition: service_healthy
+      openmetadata-migrate:
+        condition: service_completed_successfully
+
+networks:
+  openmetadata:
+    name: srdp-openmetadata
+
+volumes:
+  kafka-data:
+    name: srdp-kafka-data
+  openmetadata-db-data:
+    name: srdp-openmetadata-db-data
+  openmetadata-search-data:
+    name: srdp-openmetadata-search-data

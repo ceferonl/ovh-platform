@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #389: Lakekeeper with login through Zitadel (OIDC) and privileges per table in OpenFGA.
+# A separate Compose project: it never touches the shared SRDP stack or the Beelink stack.
+# Start it through `just spike-lakekeeper-authz-run`, which passes ~/.config/platform/lakekeeper-authz-spike.secrets.
+# Storage runs without STS and without remote signing, as variant own-keys of #163.
+name: srdp-lakekeeper-authz-spike
+
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_ENCRYPTION_KEY: ${LAKEKEEPER_AUTHZ_SPIKE_ENCRYPTION_KEY:?run just spike-lakekeeper-authz-run}
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://spike:${LAKEKEEPER_AUTHZ_SPIKE_PG_PASSWORD:?run just spike-lakekeeper-authz-run}@db:5432/lakekeeper
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://spike:${LAKEKEEPER_AUTHZ_SPIKE_PG_PASSWORD:?run just spike-lakekeeper-authz-run}@db:5432/lakekeeper
+  LAKEKEEPER__AUTHZ_BACKEND: openfga
+  LAKEKEEPER__OPENFGA__ENDPOINT: http://openfga:8081
+  LAKEKEEPER__OPENFGA__API_KEY: ${LAKEKEEPER_AUTHZ_SPIKE_OPENFGA_KEY:?run just spike-lakekeeper-authz-run}
+  LAKEKEEPER__OPENID_PROVIDER_URI: http://zitadel:8080
+  LAKEKEEPER__OPENID_AUDIENCE: ${LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PROJECT_ID:-unset}
+  LAKEKEEPER__OPENID_ROLES_CLAIM: urn:zitadel:iam:org:project:${LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PROJECT_ID:-unset}:roles
+  RUST_LOG: info
+
+services:
+  # Catalog of Lakekeeper and grants of OpenFGA. Zitadel has its own Postgres, so the memory of both is measurable.
+  db:
+    <<: *hardened
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      POSTGRES_USER: spike
+      POSTGRES_DB: lakekeeper
+      POSTGRES_PASSWORD: ${LAKEKEEPER_AUTHZ_SPIKE_PG_PASSWORD:?run just spike-lakekeeper-authz-run}
+    volumes:
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro,z
+    networks: [spike]
+    # Over TCP, so the check passes only after init.sql ran.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h 127.0.0.1"]
+      interval: 2s
+      retries: 30
+
+  zitadel-db:
+    <<: *hardened
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      POSTGRES_PASSWORD: ${LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PG_PASSWORD:?run just spike-lakekeeper-authz-run}
+    networks: [spike]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 30
+
+  zitadel:
+    <<: *hardened
+    image: ghcr.io/zitadel/zitadel:v4.11.1@sha256:a9f1ed98e0ab7f98cadecab90a47226b735ffad3ed0f318abd7817839518fb1a
+    # Root inside the rootless Podman namespace, so Zitadel can write the PAT to the named volume.
+    user: "0:0"
+    command: start-from-init --masterkeyFromEnv
+    environment:
+      ZITADEL_MASTERKEY: ${LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_MASTERKEY:?run just spike-lakekeeper-authz-run}
+      ZITADEL_EXTERNALDOMAIN: zitadel
+      ZITADEL_EXTERNALPORT: 8080
+      ZITADEL_EXTERNALSECURE: false
+      ZITADEL_TLS_ENABLED: false
+      ZITADEL_DATABASE_POSTGRES_HOST: zitadel-db
+      ZITADEL_DATABASE_POSTGRES_PORT: 5432
+      ZITADEL_DATABASE_POSTGRES_DATABASE: zitadel
+      ZITADEL_DATABASE_POSTGRES_USER_USERNAME: zitadel
+      ZITADEL_DATABASE_POSTGRES_USER_PASSWORD: ${LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_DB_PASSWORD:?run just spike-lakekeeper-authz-run}
+      ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE: disable
+      ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME: postgres
+      ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD: ${LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PG_PASSWORD:?run just spike-lakekeeper-authz-run}
+      ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE: disable
+      ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER: false
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: ${LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_ADMIN_PASSWORD:?run just spike-lakekeeper-authz-run}
+      ZITADEL_FIRSTINSTANCE_PATPATH: /pat/admin.pat
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: iam-admin
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: IAM admin
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2029-01-01T00:00:00Z"
+    volumes:
+      - zitadel-pat:/pat
+    networks: [spike]
+    healthcheck:
+      test: ["CMD", "/app/zitadel", "ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      zitadel-db:
+        condition: service_healthy
+
+  openfga-migrate:
+    <<: *hardened
+    image: docker.io/openfga/openfga:v1.14.0@sha256:f0d5591d7ddda326ac4b84dbc9d9192cb13e97f79957749006ef0774b0d818f6
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://spike:${LAKEKEEPER_AUTHZ_SPIKE_PG_PASSWORD:?run just spike-lakekeeper-authz-run}@db:5432/openfga?sslmode=disable
+    networks: [spike]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Without cache settings, so a changed privilege counts at once.
+  openfga:
+    <<: *hardened
+    image: docker.io/openfga/openfga:v1.14.0@sha256:f0d5591d7ddda326ac4b84dbc9d9192cb13e97f79957749006ef0774b0d818f6
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://spike:${LAKEKEEPER_AUTHZ_SPIKE_PG_PASSWORD:?run just spike-lakekeeper-authz-run}@db:5432/openfga?sslmode=disable
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${LAKEKEEPER_AUTHZ_SPIKE_OPENFGA_KEY:?run just spike-lakekeeper-authz-run}
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+    networks: [spike]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=localhost:8081"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+
+  silo:
+    <<: *hardened
+    image: docker.io/pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:885275e0f42acfdf80304c577d2e46c2c3978a276619d60b9eedd7486f104b30
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${LAKEKEEPER_AUTHZ_SPIKE_S3_ACCESS_KEY_ID:?run just spike-lakekeeper-authz-run}
+      MINIO_ROOT_PASSWORD: ${LAKEKEEPER_AUTHZ_SPIKE_S3_SECRET_ACCESS_KEY:?run just spike-lakekeeper-authz-run}
+    networks: [spike]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      retries: 15
+
+  migrate:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["migrate"]
+    networks: [spike]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+      openfga:
+        condition: service_healthy
+
+  # Reads the discovery document and the OpenFGA model once at its start, and stops when that fails.
+  lakekeeper:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["serve"]
+    networks: [spike]
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      retries: 30
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      zitadel:
+        condition: service_healthy
+      openfga:
+        condition: service_healthy
+
+  runner:
+    <<: *hardened
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    working_dir: /spike
+    networks: [spike]
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+      - zitadel-pat:/zitadel-pat:ro
+    environment:
+      # As the other catalog spikes: PyArrow asks for response checksums that not every S3 store returns.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      LAKEKEEPER_AUTHZ_SPIKE_S3_ACCESS_KEY_ID: ${LAKEKEEPER_AUTHZ_SPIKE_S3_ACCESS_KEY_ID:?run just spike-lakekeeper-authz-run}
+      LAKEKEEPER_AUTHZ_SPIKE_S3_SECRET_ACCESS_KEY: ${LAKEKEEPER_AUTHZ_SPIKE_S3_SECRET_ACCESS_KEY:?run just spike-lakekeeper-authz-run}
+      LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PROJECT_ID: ${LAKEKEEPER_AUTHZ_SPIKE_ZITADEL_PROJECT_ID:-unset}
+    # No python -I: the runner imports its lk_ modules from the script directory.
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=duckdb==2.0.1
+      - --with=pyiceberg[pyarrow]==0.12.0
+      - python
+      - spike.py
+
+networks:
+  spike:
+
+volumes:
+  uv-cache:
+  zitadel-pat:

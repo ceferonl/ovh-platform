@@ -86,9 +86,7 @@ Instellingen nemen die diensten af via SURFcumulus, zonder eigen aanbesteding ([
 Onder dezelfde overeenkomst staan ook OVHcloud en T-Systems ([Computable 2025](https://computable.nl/2025/03/25/onderzoeks-en-onderwijsveld-kan-voor-450-miljoen-aan-clouddiensten-inkopen)).
 De onderwijspagina noemt SURFconext en SURFcumulus ([onderwijs](https://vancis.nl/onderwijs/)).
 
-Het SURF Developer Platform (#343) is het eigen platform van SURF, met Kubernetes en beheerde diensten (milestone, "Problem / Opportunity").
 Vancis is een commerciële leverancier onder een raamovereenkomst van SURF, en geen deel van SURF.
-De twee overlappen dus niet als product, alleen in de doelgroep.
 
 ## Locatie van de datacenters
 

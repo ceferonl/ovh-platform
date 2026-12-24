@@ -234,7 +234,8 @@ def test_srdp_base_builds() -> None:
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-NO_PADC_SECRETS = {"srdp-garage"}
+# srdp-postgres-monitoring: Compose only, the chart has no postgres-exporter.
+NO_PADC_SECRETS = {"srdp-garage", "srdp-postgres-monitoring"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 
@@ -434,7 +435,8 @@ def test_leaf_render_has_unique_keys(env: str, tmp_path: Path) -> None:
 TRAEFIK_NODE_PORTS = {"web": 30080, "websecure": 30443}
 FLOATING_IP = "192.0.2.10"
 SUBNET_CIDR = "10.99.0.0/20"
-OPS_LB_IP = "10.99.15.254"
+INTEGRATION_RANGE = "10.99.12.0/22"
+OPS_LB_IP = "10.99.15.253"
 FAKE_CHART_VALUES = {
     "postgres-host": "pg.example.internal",
     "postgres-port": "25432",
@@ -444,6 +446,7 @@ FAKE_CHART_VALUES = {
     "public-ip": FLOATING_IP,
     "subnet-cidr": SUBNET_CIDR,
     "ops-lb-ip": OPS_LB_IP,
+    "ops-lb-source-cidr": INTEGRATION_RANGE,
 }
 
 
@@ -575,6 +578,28 @@ def test_leaf_traefik_fixed_node_ports(env: str, tmp_path: Path) -> None:
     service = find(render_leaf(env, tmp_path), "Service", "srdp-traefik")
     assert service["spec"]["type"] == "NodePort"
     assert {port["name"]: port["nodePort"] for port in service["spec"]["ports"]} == TRAEFIK_NODE_PORTS
+
+
+def test_dev_leaf_public_traefik_class() -> None:
+    """The dev leaf itself limits the public Traefik to its class, because the pinned chart does not."""
+    traefik = built_release("dev")["spec"]["values"]["traefik"]
+    assert traefik["providers"]["kubernetesIngress"]["ingressClass"] == "srdp-traefik"
+    assert traefik["ingressClass"]["isDefaultClass"] is False
+
+
+def test_dev_leaf_api_reads_only_dagster() -> None:
+    """The dev leaf points the API at the read-only Dagster webserver and keeps the Traefik post-renderer."""
+    patches = [p for r in built_release("dev")["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
+    by_target = {p["target"]["name"]: yaml.safe_load(p["patch"]) for p in patches}
+    assert set(by_target) == {"srdp-traefik", "api"}
+    (container,) = by_target["api"]["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == "api"
+    assert container["env"] == [
+        {
+            "name": "DAGSTER_GRAPHQL_URL",
+            "value": "http://srdp-dagster-webserver-read-only.srdp.svc.cluster.local:80/graphql",
+        }
+    ]
 
 
 DNS_CLASS = "srdp-traefik"
@@ -864,9 +889,12 @@ def private_release() -> dict:
     )
 
 
-def render_private_traefik(tmp_path: Path) -> list[dict]:
-    """Render the Traefik subchart with the values that helm-controller gives srdp-traefik-private."""
-    release = private_release()
+def render_private_traefik(tmp_path: Path, release: dict | None = None) -> list[dict]:
+    """Render the Traefik chart with the values that helm-controller gives a srdp-traefik-private release.
+
+    Without a release, it renders the release of the shared traefik-private build.
+    """
+    release = release or private_release()
     values: dict = {}
     for ref in release["spec"]["valuesFrom"]:
         assert ref["name"] == PRIVATE_VALUES_NAME
@@ -874,17 +902,19 @@ def render_private_traefik(tmp_path: Path) -> list[dict]:
     values_file = tmp_path / "private-traefik-values.yaml"
     values_file.write_text(json.dumps(merge_values(values, release["spec"]["values"])))
     chart = CHART_DIR / "charts/traefik-37.4.0.tgz"
+    release_name = release["spec"].get("releaseName", release["metadata"]["name"])
+    namespace = release["spec"].get("targetNamespace", release["metadata"]["namespace"])
     args = [
         "helm",
         "template",
-        "srdp-traefik-private",
+        release_name,
         str(chart),
         "--namespace",
-        PRIVATE_NAMESPACE,
+        namespace,
         "-f",
         str(values_file),
     ]
-    # Fixed argv, no shell: every argument comes from this test module.
+    # No shell: the arguments come from this test module and the GitOps tree in the repository.
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
     return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
 
@@ -943,6 +973,11 @@ def test_private_traefik_acme_volume(tmp_path: Path) -> None:
     deployment = find(manifests_, "Deployment", "srdp-traefik-private")
     assert deployment["spec"]["strategy"]["rollingUpdate"] == {"maxUnavailable": 1, "maxSurge": 0}
     assert [m for m in manifests_ if m["kind"] == "PersistentVolumeClaim"]
+
+
+def test_private_base_has_no_websecure() -> None:
+    """The shared base sets no ports.websecure, because the dev patch adds and so overwrites that key."""
+    assert "websecure" not in private_release()["spec"]["values"]["ports"]
 
 
 def test_private_traefik_after_srdp() -> None:
@@ -1088,6 +1123,65 @@ def test_private_traefik_ovh_env(tmp_path: Path) -> None:
     """The render sets the three OVH variables on the Traefik container."""
     names = {e["name"] for e in private_traefik_container(tmp_path)["env"]}
     assert {"OVH_ENDPOINT", "OVH_CLIENT_ID", "OVH_CLIENT_SECRET"} <= names
+
+
+DEV_OPS = GITOPS / "clusters/ovhcloud/dev/apps/ops"
+OPS_NODE_PORT = 30444
+
+
+def dev_private_release() -> dict:
+    """Return the HelmRelease srdp-traefik-private of the dev ops build."""
+    return next(
+        d
+        for d in built_documents(DEV_OPS)
+        if d["kind"] == "HelmRelease" and d["metadata"]["name"] == "srdp-traefik-private"
+    )
+
+
+def test_dev_private_traefik_nodeport(tmp_path: Path) -> None:
+    """In dev the private Traefik Service is a NodePort with only websecure on 30444."""
+    service = find(render_private_traefik(tmp_path, dev_private_release()), "Service", "srdp-traefik-private")
+    assert service["spec"]["type"] == "NodePort"
+    assert INTERNAL_LB_ANNOTATION not in (service["metadata"].get("annotations") or {})
+    assert service["spec"]["externalTrafficPolicy"] == "Local"
+    ports = {p["name"]: p for p in service["spec"]["ports"]}
+    assert set(ports) == {"websecure"}
+    assert ports["websecure"]["nodePort"] == OPS_NODE_PORT
+
+
+def test_dev_private_traefik_network_policy(tmp_path: Path) -> None:
+    """In dev one NetworkPolicy lets only the demo range reach the Traefik pods on websecure."""
+    manifests_ = render_private_traefik(tmp_path, dev_private_release())
+    (policy,) = [m for m in manifests_ if m["kind"] == "NetworkPolicy"]
+    assert policy["metadata"]["namespace"] == PRIVATE_NAMESPACE
+    deployment = find(manifests_, "Deployment", "srdp-traefik-private")
+    labels = deployment["spec"]["template"]["metadata"]["labels"]
+    selector = policy["spec"]["podSelector"]
+    assert selector["matchLabels"]
+    assert selects(selector, labels)
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    (rule,) = policy["spec"]["ingress"]
+    assert rule["from"] == [{"ipBlock": {"cidr": INTEGRATION_RANGE}}]
+    assert rule["ports"] == [{"protocol": "TCP", "port": "websecure"}]
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    assert "websecure" in {p["name"] for p in container["ports"]}
+
+
+def test_dev_private_traefik_values_from() -> None:
+    """In dev valuesFrom only reads ops-lb-source-cidr, a key of the OpenTofu chart values."""
+    value_refs = dev_private_release()["spec"]["valuesFrom"]
+    assert {(r["kind"], r["name"], r["valuesKey"]) for r in value_refs} == {
+        ("Secret", PRIVATE_VALUES_NAME, "ops-lb-source-cidr"),
+    }
+    assert [r["targetPath"] for r in value_refs] == ["global.opsLbSourceCidr"]
+    assert "ops-lb-source-cidr" in opentofu_chart_values()
+
+
+def test_dev_ops_patch_targets_release() -> None:
+    """The NodePort patch of the dev ops folder targets only the HelmRelease srdp-traefik-private."""
+    kustomization = yaml.safe_load((DEV_OPS / "kustomization.yaml").read_text())
+    (patch,) = [p for p in kustomization["patches"] if p["path"] == "traefik-private-nodeport.yaml"]
+    assert patch["target"] == {"kind": "HelmRelease", "name": "srdp-traefik-private"}
 
 
 # #236 removes this test when it adds the ops layer to the leaf.

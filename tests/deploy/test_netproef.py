@@ -16,7 +16,7 @@ pytestmark = pytest.mark.xdist_group("tofu")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NETPROEF_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "netproef"
 ACCESS_DIR = NETPROEF_DIR / "access"
-STATE_DIR = "$HOME/.config/srdp-hhs"
+STATE_DIR = "$HOME/.config/platform"
 
 PLAN_KEYS = {
     "OVH_PLAN_CLIENT_ID": "x",
@@ -87,7 +87,7 @@ def run_just(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
 
 def write_secrets(home: Path, name: str, **values: str) -> None:
     """Write a KEY=value file in the config directory of a temporary home."""
-    cfg = home / ".config" / "srdp-hhs"
+    cfg = home / ".config" / "platform"
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / name).write_text("".join(f"{key}={value}\n" for key, value in values.items()))
 
@@ -133,7 +133,7 @@ def test_policies_bind_only_netproef_client() -> None:
 
 
 def test_netproef_state_is_private() -> None:
-    """Both roots keep their state under ~/.config/srdp-hhs, with umask 077."""
+    """Both roots keep their state under ~/.config/platform, with umask 077."""
     for recipe, state in (
         ("netproef-access", "ovhcloud-netproef-access.tfstate"),
         ("_netproef-tofu", "ovhcloud-netproef.tfstate"),

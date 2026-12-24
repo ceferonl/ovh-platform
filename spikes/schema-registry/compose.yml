@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Spike #166: Apicurio Registry with Debezium and JSON Schema.
 # A separate Compose project without published ports: it never touches the shared SRDP stack.
-# Start it through `just spike-registry-run`, which passes ~/.config/srdp-hhs/registry-spike.secrets.
+# Start it through `just spike-registry-run`, which passes ~/.config/platform/registry-spike.secrets.
 name: srdp-registry-spike
 
 x-hardened: &hardened
@@ -92,7 +92,7 @@ services:
       KAFKA_HEAP_OPTS: -Xmx512m -Xms256m
       REGISTRY_SPIKE_MODE: ${REGISTRY_SPIKE_MODE:-full}
     volumes:
-      - ../../deploy/docker/hhs-kafka-connect/rest.sh:/usr/local/lib/hhs-kafka-connect/rest.sh:ro,z
+      - ../../deploy/docker/kafka-connect/rest.sh:/usr/local/lib/kafka-connect/rest.sh:ro,z
       - ./connect/connect.sh:/spike/connect.sh:ro,z
       - ./connect/health.sh:/spike/health.sh:ro,z
     healthcheck:
@@ -121,7 +121,7 @@ services:
       UV_LINK_MODE: copy
       HOME: /cache
       PYTHONDONTWRITEBYTECODE: "1"
-      PYTHONPATH: /repo/src:/repo/projects/hhs-hr/src:/repo/spikes/schema-registry/runner
+      PYTHONPATH: /repo/src:/repo/projects/hr/src:/repo/spikes/schema-registry/runner
       HR_SOURCE_PASSWORD: ${REGISTRY_SPIKE_PG_PASSWORD:?}
       REGISTRY_SPIKE_COMPATIBILITY: ${REGISTRY_SPIKE_COMPATIBILITY:-FULL}
     volumes:
@@ -136,7 +136,7 @@ services:
       - sh
       - -c
       - >-
-        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra hhs --extra api --extra openlineage
+        uv sync -q --frozen --no-install-project --no-default-groups --extra ducklake --extra platform --extra api --extra openlineage
         && exec /cache/venv/bin/python spikes/schema-registry/runner/spike.py "$$@"
       - spike
 

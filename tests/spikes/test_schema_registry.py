@@ -23,7 +23,7 @@ JUSTFILE = REPO_ROOT / "Justfile"
 CHOICES = REPO_ROOT / "docs" / "reference" / "keuzes-nu-en-later.md"
 RUNNER = SPIKE / "runner"
 FIXTURES = SPIKE / "fixtures"
-DEMO_CONNECT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-connect" / "Dockerfile"
+DEMO_CONNECT = REPO_ROOT / "deploy" / "docker" / "kafka-connect" / "Dockerfile"
 DEBEZIUM_VERSION = re.compile(r"^ARG DEBEZIUM_VERSION=.*$", re.MULTILINE)
 DEBEZIUM_CHECKSUM = re.compile(r"--checksum=sha256:([0-9a-f]{64}) https://repo1\.maven\.org/\S*debezium")
 

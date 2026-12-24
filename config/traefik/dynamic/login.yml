@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MPL-2.0
+# Routing for the platform: docker-compose.platform.yml mounts this file next to
+# srdp.yml.
+#
+# Zitadel Login V2 (zitadel-login v4.11.1) builds the success and failure URL
+# of an IdP intent as "http://" when the public host contains "localhost", and
+# "https://" otherwise. X-Forwarded-Proto does not count. The public host comes
+# first from X-Zitadel-Public-Host, so this router sets that header to the auth
+# host in upper case (SRDP_LOGIN_PUBLIC_HOST, set by the stack recipes in the
+# Justfile). Host names are case-insensitive, so the browser still opens
+# auth.<domain>, now over https. Zitadel accepts that public host only as a
+# trusted domain, which the zitadel-trusted-domain service adds. See issue #56.
+#
+# Passkey and U2F registration use the public host as the WebAuthn domain, so
+# those paths keep the router of srdp.yml.
+
+http:
+  routers:
+    zitadel-login-https:
+      entryPoints:
+        - "websecure"
+      service: "zitadel-login"
+      rule: '(Host(`auth.{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/ui/v2/login`) && !PathPrefix(`/ui/v2/login/passkey`) && !PathPrefix(`/ui/v2/login/u2f`))'
+      # Above the rule-length priority of the zitadel-login router in srdp.yml.
+      priority: 1000
+      middlewares:
+        - "zitadel-login-public-host"
+
+  middlewares:
+    zitadel-login-public-host:
+      headers:
+        customRequestHeaders:
+          X-Zitadel-Public-Host: '{{ env "SRDP_LOGIN_PUBLIC_HOST" }}'

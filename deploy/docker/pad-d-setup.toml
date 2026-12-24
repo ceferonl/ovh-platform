@@ -1,9 +1,0 @@
-# Read by uc3-setup in docker-compose.pad-d.yml. It creates only the database of UC3 (#98),
-# so it leaves the databases of srdp.toml alone.
-[setup]
-manage_databases = true
-
-[[setup.databases]]
-name = "uc3"
-role = "uc3"
-ducklake_catalog = false

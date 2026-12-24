@@ -4,7 +4,7 @@
 # It differs from the demo in two settings: numeric as string, and no SASL.
 # Flink's debezium-json format also needs REPLICA IDENTITY FULL, see sql/source.sql.
 set -euo pipefail
-source /usr/local/lib/hhs-kafka-connect/rest.sh
+source /usr/local/lib/kafka-connect/rest.sh
 
 topics=/opt/kafka/bin/kafka-topics.sh
 for table in employee contract; do

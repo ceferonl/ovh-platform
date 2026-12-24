@@ -29,7 +29,7 @@ OUTPUT_DIR_MODE = 0o700
 OUTPUT_DIR_FORMAT = "%Y%m%d-%H%M%S"
 VIEWER_LOGIN_KEY = "VIEWER_LOGIN_NAME"
 VIEWER_PASSWORD_KEY = "VIEWER_PASSWORD"  # noqa: S105
-VIEWER_SECRETS_HINT = "~/.config/srdp-hhs/demo-viewer.secrets"
+VIEWER_SECRETS_HINT = "~/.config/platform/demo-viewer.secrets"
 SIGNAL_EXIT_BASE = 128
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 CONTACT_SHEET_FILTER = "fps=1/2,scale=320:-1,tile=10x9"

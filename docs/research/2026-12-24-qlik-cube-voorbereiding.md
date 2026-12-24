@@ -1,22 +1,21 @@
-# Voorbereiding van de Qlik-test op Cube Core (#306)
+# Qlik-test op Cube Core (#306, #317)
 
 Gemeten op 2026-12-24 op de Beelink met rootless Podman via `DOCKER_HOST`, verse installatie.
-De commando's waren tweemaal `just spike-qlik-check`, daarna `just spike-qlik-open` zonder het compose-bestand van Qlik, en `just spike-qlik-close`.
-De Qlik Data Gateway is niet gestart.
-Het compose-bestand van Qlik was op de Beelink niet beschikbaar, en de maintainer koos ervoor de eerste start van de gateway te verplaatsen naar #317.
-Deze notitie legt vast wat wel is gemeten en wat nog moet gebeuren.
+Issue #306 bouwde en mat de Cube-kant van de route.
+Issue #317 startte de Qlik Data Gateway en las Cube uit Qlik Cloud.
 Het Cube-model en de opzet van de ODS komen uit de eerdere spike ([notitie over #155](2026-12-23-cube-core-semantische-laag.md)).
 De code staat in `spikes/cube-core/figures.py`, `spikes/qlik-gateway/run.py`, `spikes/qlik-gateway/cube.override.yml` en `spikes/qlik-gateway/gateway.override.yml`.
 De tests staan in `tests/spikes/test_qlik_gateway.py` en de recepten in de `Justfile`.
 
 ## Samenvatting
 
-De Cube-kant van de route is klaar en gemeten.
-Via de SQL API van Cube geeft elke meting voor alle 21 organisatieonderdelen en het totaal dezelfde waarde als platinum.
-Een tweede run gaf een identieke tabel.
-De gateway-kant is niet getest.
-Het recept `just spike-qlik-open` weigert zonder het bestand van Qlik, voordat het een container start.
-De overige stappen staan onder "Voor #317".
+| Vraag van #317 | Uitkomst |
+|---|---|
+| Leest Qlik Sense een meting via de SQL API van Cube met een laadscript? | Ja. Alle 21 onderdelen en het totaal zijn gelijk aan platinum. |
+| Leest Qlik Sense een meting via de SQL API van Cube met Direct Query? | Nee, niet via de Direct Access-gateway. Qlik Cloud stopt met een fout voordat de query bij de gateway aankomt. |
+| Is het aantal unieke medewerkers gelijk aan platinum? | Na het laden wel, met 186 in totaal en 36 voor BEC. Met Direct Query is er geen getal. |
+
+Het advies staat onder "Advies voor de demo".
 
 ## Versies
 
@@ -26,8 +25,14 @@ De overige stappen staan onder "Voor #317".
 | Cube Core | 1.8.46 | gemeten, `/cube/package.json` in de container |
 | Cube-image | `cubejs/cube:v1.8.46@sha256:aced721af8f64e0fd29184511a9fb1343d1a32bf8ecdd392cc048f205475cd3e` | gemeten |
 | Postgres-image | `dhi.io/postgres:18-alpine@sha256:8bffc47fc01fbad9a7346bb6ec483363bbf1731bf21e2981e4f18630a10bac75` | gemeten |
-| Images van de Qlik Data Gateway | niet getest | het compose-bestand ontbrak |
-| Versie van de Qlik Data Gateway | niet getest | het compose-bestand ontbrak |
+| Qlik-omgeving | Qlik Cloud Analytics, proeftenant van 30 dagen in regio `fr` | gemeten in de tenant |
+| Qlik Sense-engine | 12.3056.0 | gemeten, `EngineVersion()` in het laadscript |
+| Qlik Data Gateway - Direct Access | 1.8.3 | gemeten, beheerpagina van de tenant en log van de agent |
+| Agent-image | `ghcr.io/qlik-download/direct-access-agent:1.8.3@sha256:20d713ae379d0c26f3d071092993e07e54114a3139e7c06057b5cabb1a460e1a` | gemeten |
+| Connector-image | `ghcr.io/qlik-download/dcaas-dg:6.72.3@sha256:c8d40b7ac8912996af2e76529b736dda3907bb4da6306e9089984f4484c1563e` | gemeten |
+
+Qlik Cloud heeft geen eigen versienummer voor Qlik Sense, omdat Qlik de dienst doorlopend bijwerkt.
+De versie van de engine is daarom het nummer dat deze meting vastlegt.
 
 ## Gekozen route
 
@@ -37,17 +42,35 @@ De reden is dat de gateway alleen uitgaand verkeer gebruikt, namelijk HTTPS en W
 Er is geen inkomende poort nodig, dus de SQL API van Cube blijft binnen het Compose-netwerk.
 De overrides in `spikes/qlik-gateway/` laten Cube en de gateway geen enkele poort publiceren.
 
-Het compose-bestand van de gateway komt alleen uit de Qlik-tenant.
-Het bestand staat niet in de repo en heeft geen digest, dus de images zijn niet vastgepind.
-Dat past niet bij de regel dat elke image op digest staat, en `tests/deploy/test_pinning.py` kan dit bestand niet controleren.
+De downloadknop van het compose-bestand staat in het beheer van de Qlik-tenant.
+Het bestand staat niet in de repo, en `tests/deploy/test_pinning.py` kan het niet controleren.
+Het bestand noemt de images alleen met een tag, dus `gateway.override.yml` zet beide images op digest.
 Het recept leest het bestand uit `~/.config/srdp-hhs/qlik-gateway/docker-compose.qlik-data-gateway-direct-access.yml`.
+Het gebruikte bestand heeft `x-version` 1.8.3 en sha256 `ae8007b0ad95cb12a2f2b4ad5d7f4ad56b2f2488c143b83a4468ed5c9da9fc44`.
 
 De terugval is een tijdelijke poort op de SQL API van Cube.
 Die poort krijgt een allowlist op de uitgaande adressen van Qlik Cloud en TLS.
 Deze terugval is niet gebouwd.
 
-De servicenamen `direct-access-agent` en `dcaas` in `spikes/qlik-gateway/gateway.override.yml` komen uit de voorbeelden op de Qlik-pagina.
-Ze zijn niet gecontroleerd tegen het echte bestand.
+Het echte bestand noemt de services `direct-access-agent-1` en `dcaas-dg-1`.
+De voorbeelden op de Qlik-pagina gebruiken andere namen.
+Het bestand publiceert de poorten 9027 en 5052 op alle interfaces en 5050 op loopback, en de override verwijdert deze poorten.
+
+## Gateway onder rootless Podman met SELinux
+
+De gateway startte niet met alleen het bestand van Qlik en de netwerk-override.
+Twee aanpassingen in `gateway.override.yml` waren nodig.
+
+- De agent stopte steeds met `open("/tmp/.dotnet")` en `EACCES`.
+  Podman kopieert `/tmp/.dotnet` uit het image naar de tmpfs, en die map is van root.
+  De agent draait als uid 13600 en mag er niet in schrijven.
+  De optie `notmpcopyup` op de tmpfs voorkomt de kopie.
+- Een nieuwe agent-container kon `configuration.properties` in het volume niet lezen.
+  SELinux geeft elke container een eigen niveau, en het bestand hield het niveau van de oude container.
+  Beide services krijgen daarom hetzelfde vaste niveau `s0:c306,c317`.
+
+Met deze aanpassingen draaiden beide containers zonder herstart.
+Op de Mac is de gateway niet gestart.
 
 ## Recepten
 
@@ -65,7 +88,8 @@ Beide secret-bestanden blijven bestaan.
 
 De test `test_gateway_merged_config` voegt het bestand van Qlik samen met de overrides.
 Ze eist dat elke servicenaam in de override in het samengevoegde bestand staat, dat de services alleen het netwerk `spike` gebruiken en dat alleen Postgres een poort publiceert.
-Zonder het bestand van Qlik slaat de test over, dus een groene run zonder dit bestand bewijst dit nog niet.
+Zonder het bestand van Qlik slaat de test over, dus een groene run zonder dit bestand bewijst dit niet.
+Op de Beelink, met het bestand van Qlik, gaf `tests/spikes/test_qlik_gateway.py` 17 geslaagde en 0 overgeslagen tests.
 
 ## Leesaccount
 
@@ -178,24 +202,170 @@ De kolom Platinum komt uit `platinum.fte_per_ou`, opgebouwd uit dezelfde seed.
 | total_fte | total | 143.2000 | 143.2000 | ja |
 
 Alle 44 rijen zijn gelijk.
+Deze kolom Platinum rekent met de vaste peildatum van de seed, 2027-01-04.
+In de demo rekent platinum met de datum van de run.
+Tot en met 2027-01-04 geeft dat dezelfde cijfers.
+Vanaf 2027-01-05 geeft platinum 184 medewerkers en 141,6 FTE in totaal, omdat twee contracten bij `ONW` zijn afgelopen.
+Vanaf 2027-01-22 zijn dat 183 medewerkers en 141,1 FTE, door een afgelopen contract bij `ZOR-VED`.
+`BEC` blijft in de hele proefperiode op 36 medewerkers en 30,7 FTE.
 Geen enkele meting is op te tellen over alle onderdelen, omdat elk onderdeel zijn onderliggende onderdelen meetelt.
 Een Qlik-app die over alle onderdelen optelt, krijgt een te hoog getal en moet het totaal uit Cube halen.
 Binnen één bovenliggend onderdeel verschillen de metingen.
 De drie onderdelen onder BEC tellen samen 9,4 + 10,9 + 10,4 = 30,7 FTE, en dat is precies de FTE van BEC.
 Hun `active_employees` tellen samen 39 op, terwijl BEC er 36 heeft, omdat sommige medewerkers een contract bij twee onderdelen hebben.
 
-## Voor #317
+## Gateway registreren
 
-De eerste start van de gateway is verplaatst naar #317.
-Dat issue heeft een comment met de stap om het bestand te downloaden.
-De stappen in de sessie van #317 zijn deze.
+Deze stappen koppelden de gateway aan de tenant, nadat `just spike-qlik-open` klaar was.
 
-1. Zet het bestand van Qlik op `~/.config/srdp-hhs/qlik-gateway/docker-compose.qlik-data-gateway-direct-access.yml`.
-2. Controleer de servicenamen met `docker compose -f <bestand van Qlik> config --services`, en pas `spikes/qlik-gateway/gateway.override.yml` aan als ze afwijken van `direct-access-agent` en `dcaas`.
-3. Draai `test_gateway_merged_config` in `tests/spikes/test_qlik_gateway.py`. De test moet slagen en mag niet overslaan.
-4. Draai `just spike-qlik-open`.
-5. Registreer de gateway in de tenant met de stappen van de Qlik-pagina, en maak de Postgres-verbinding met de waarden onder "Leesaccount".
-6. Test de verbinding en de cijfers in Qlik, en vergelijk ze met de tabel hierboven.
-7. Draai `just spike-qlik-close` en noteer de regel `qlik route: closed, 0 containers in project srdp-qlik-gateway`.
+1. Zet het adres van de tenant met `docker exec direct-access-agent-1 dotnet ConnectorAgent.dll qcs set_config --tenant_url <tenant>.<regio>.qlikcloud.com`.
+2. Maak de sleutels met `docker exec direct-access-agent-1 dotnet ConnectorAgent.dll qcs generate_keys`.
+3. Toon de registratie met `docker exec direct-access-agent-1 dotnet ConnectorAgent.dll qcs get_registration`.
+4. Maak in het beheer van de tenant een gateway van het type Direct Access, en plak de registratie.
+5. Start de agent opnieuw met `docker restart direct-access-agent-1`.
+6. Maak in een gedeelde space een verbinding "PostgreSQL (via Direct Access gateway)" met de waarden onder "Leesaccount".
+
+De tenant toonde de gateway daarna als "Connected", en de test van de verbinding gaf "Connection succeeded".
+`just spike-qlik-close` wist de sleutels van de gateway, dus een nieuwe start vraagt een nieuwe registratie.
+
+## Laadscript
+
+Dit laadscript liep zonder fouten in 7 seconden.
+
+```text
+LIB CONNECT TO 'spike317:cube_gateway';
+units:
+SQL SELECT org_unit_id, MEASURE(active_employees) AS active_employees, MEASURE(total_fte) AS total_fte FROM workforce GROUP BY 1 ORDER BY 1;
+totals:
+SQL SELECT MEASURE(active_employees) AS all_employees, MEASURE(total_fte) AS all_fte FROM workforce;
+```
+
+Het script schreef daarna elke geladen rij met `TRACE` naar het log van de laadactie.
+Dit is de letterlijke uitvoer, zonder de statusregels van Qlik aan het begin en het eind.
+
+```text
+units << QueryResult
+Lines fetched: 21
+totals << QueryResult
+Lines fetched: 1
+BDV,36,28.2
+BDV-FIN,12,8.9
+BDV-HRM,12,11
+BDV-INF,12,8.3
+BEC,36,30.7
+BEC-ACC,13,9.4
+BEC-BKO,13,10.9
+BEC-COM,13,10.4
+DH,186,143.2
+ONW,35,26.8
+ONW-LER,13,10
+ONW-PAB,12,9.3
+ONW-PED,12,7.5
+TEC,40,27.5
+TEC-BOU,13,8.3
+TEC-ICT,14,9.8
+TEC-WTB,13,9.4
+ZOR,39,30
+ZOR-FYS,13,10.2
+ZOR-VED,13,9.7
+ZOR-VPK,14,10.1
+total,186,143.2
+sum of BEC children,39,30.7
+engine 12.3056.0
+```
+
+De 22 regels met onderdelen en totaal zijn gelijk aan de tabel onder "Metingen via psql", en dus aan platinum.
+De regel `sum of BEC children` is een som die Qlik zelf over de drie onderdelen van BEC maakte.
+Die som geeft 39 medewerkers, terwijl Cube en platinum er 36 geven.
+Een geladen meting is dus alleen juist op het niveau waarop Cube haar heeft berekend.
+
+### Tabellen kiezen in de wizard
+
+De wizard "Add data" toont de Cube-views `active_contracts`, `org_unit_ancestors` en `workforce` als tabellen.
+Een voorbeeld van `workforce` toont losse rijen met 1 in de kolom `active_employees` en de FTE van het hele onderdeel op elke rij.
+Dat past bij een query zonder `MEASURE()` en zonder `GROUP BY`, maar de query van de wizard zelf is niet vastgelegd.
+
+Dezelfde kolommen zonder `MEASURE()` gaven via `psql` 576 rijen.
+
+| Som over de losse rijen | Uitkomst | Platinum |
+|---|---|---|
+| Medewerkers van BEC | 39 | 36 |
+| Medewerkers van DH | 192 | 186 |
+| FTE van BEC | 1197,3 | 30,7 |
+| FTE van DH | 27494,4 | 143,2 |
+
+Wie de tabel in de wizard kiest en daarna optelt, krijgt dus foute cijfers zonder een foutmelding.
+Het laden van een app met het script van de wizard zelf is niet getest.
+
+## Direct Query
+
+De documentatie van Qlik sluit Direct Query op een verbinding via de Direct Access-gateway uit, op de pagina [Direct Query](https://help.qlik.com/en-US/cloud-services/Subsystems/Hub/Content/Sense_Hub/DirectQuery/direct-access-with-direct-query.htm).
+De test bevestigt dat.
+
+Dit script draaide in een lege app en hoort die om te zetten naar Direct Query.
+
+```text
+LIB CONNECT TO 'spike317:cube_gateway';
+SECTION DIRECTQUERY;
+workforce: SELECT org_unit_id, MEASURE(active_employees) AS active_employees FROM workforce GROUP BY 1;
+```
+
+Qlik stopte met deze fout.
+
+```text
+Error during Qsl Direct Query Custom SQL processing using connection 'spike317:cube_gateway' (Unable to process 1 Direct Query script statement:
+1: 3: workforce: POST /getPreview could not execute SQL 'SELECT org_unit_id, MEASURE(active_employees) AS active_employees FROM workforce GROUP BY 1' - info: 'Value cannot be null. (Parameter 'value')')
+```
+
+Een script zonder `MEASURE()` op `db.public.workforce` gaf dezelfde fout.
+Het log van de connector in de gateway toont op het moment van beide pogingen geen enkel verzoek.
+De fout ontstaat dus in Qlik Cloud, en Cube heeft de query niet gezien.
+Of Cube de query's van Direct Query aankan, is daarmee niet gemeten.
+
+Een Postgres-verbinding zonder gateway ondersteunt Direct Query wel volgens Qlik.
+Die route vraagt een poort op de SQL API van Cube die vanaf internet bereikbaar is, en is niet gebouwd of getest.
+
+## Advies voor de demo
+
+Het advies is om Qlik op Cube in de demo te tonen, met een laadscript via de Direct Access-gateway.
+De opstelling laat zien dat Qlik een definitie uit het platform overneemt en exact het cijfer van platinum toont.
+Er is geen inkomende poort nodig.
+
+Voor deze opstelling gelden vier voorwaarden.
+
+- Schrijf het laadscript met `MEASURE()` en een `GROUP BY` per niveau dat de app toont, en laad het totaal als aparte query.
+- Tel een geladen aantal medewerkers in Qlik nooit op, en gebruik de wizard niet voor een view met metingen.
+- Vertel erbij dat Qlik de cijfers van de laatste laadactie toont, en dat een nieuwe selectie geen nieuwe query naar Cube stuurt.
+- Toon de app uiterlijk in de proefperiode van 30 dagen, of zet haar daarvoor over naar een tenant die blijft bestaan.
+
+Toon Direct Query niet, want het werkt niet via de gateway.
+Een poort naar internet openen voor alleen dat onderdeel is het risico niet waard.
+
+Dit advies verandert de keuze uit [de notitie over #226](2026-12-23-trino-iceberg-cube.md) niet.
+De definities kunnen in Qlik blijven zolang Qlik de enige afnemer is.
+Een laadscript haalt een meting per niveau op en verliest daardoor het vrije selecteren van Qlik bij unieke aantallen.
+Qlik op Cube is dus vooral een bewijs dat een tweede afnemer dezelfde definitie kan gebruiken.
+
+## Afsluiting
+
+De route is gesloten met `just spike-qlik-close`.
+Het recept eindigde met exit 0 en deze regel.
+
+```text
+qlik route: closed, 0 containers in project srdp-qlik-gateway
+```
+
+Daarna waren er op de Beelink geen containers, volumes of netwerken van het project, en luisterde niets op de poorten 9027, 5052, 5050 en 15432.
+
+De proefomgeving in Qlik Cloud blijft staan, omdat de maintainer Qlik op Cube in de demo wil tonen.
+In de tenant staan de space `spike317` met de apps `cubetest` en `cubedirect`, de verbinding `cube_gateway` en de gateway `beelink`.
+De app `cubetest` toont de geladen synthetische cijfers ook met de route dicht, zoals een controle na het sluiten liet zien.
+De app heeft sinds #414 het werkblad "Medewerkers en FTE uit Cube", met twee totalen en een tabel met de 21 onderdelen.
+De tabel gebruikt de geladen velden als dimensies, dus Qlik telt ze niet op.
+De verbinding bevat het wachtwoord van het leesaccount, maar bereikt Cube niet zolang de route dicht is.
+Opnieuw laden vraagt een open route en een nieuwe registratie van de gateway.
+De proefperiode is op 2026-12-24 gestart en duurt 30 dagen.
+De licentie van de tenant noemt 2027-01-23 als einddatum.
+[Het draaiboek](../demo/draaiboek.md) toont het werkblad in DP-7 en beschrijft het opruimen na de demo in RS-4.
 
 De stappen voor de container staan op de Qlik-pagina [Setting up Qlik Data Gateway - Direct Access in a container](https://help.qlik.com/en-US/cloud-services/Subsystems/Hub/Content/Sense_Hub/Gateways/direct-access-gateway-setup-container.htm).

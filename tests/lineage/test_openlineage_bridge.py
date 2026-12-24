@@ -24,7 +24,7 @@ ODS_SPEC = dg.AssetSpec(
     ["ods", "hr_employee"],
     metadata={"openlineage/namespace": ODS_NAMESPACE, "openlineage/name": ODS_NAME},
 )
-API_SPEC = dg.AssetSpec(["hhs_api", "oeapi_persons"], deps=[ODS_SPEC.key])
+API_SPEC = dg.AssetSpec(["oeapi", "oeapi_persons"], deps=[ODS_SPEC.key])
 GOLD_KEY = dg.AssetKey(["gold", "hr_employee"])
 
 
@@ -81,7 +81,7 @@ def test_identity_defaults_to_ducklake_table():
 def test_identity_reads_openlineage_metadata():
     """A node with both keys returns them unchanged."""
     spec = dg.AssetSpec(
-        ["hhs_api", "oeapi_persons"],
+        ["oeapi", "oeapi_persons"],
         metadata={"openlineage/namespace": "https://api.srdp.localhost", "openlineage/name": "/persons"},
     )
     assert dataset_identity(_node(spec), namespace="ducklake") == ("https://api.srdp.localhost", "/persons")

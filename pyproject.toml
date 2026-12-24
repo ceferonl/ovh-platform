@@ -52,7 +52,7 @@ dbt = [
     "dagster-dbt>=0.29.20",
     "dbt-duckdb>=1.11.0",
 ]
-hhs = [
+platform = [
     "confluent-kafka>=2.16.2",
     "dlt[ducklake]",
     "faker>=40.83.0",
@@ -83,7 +83,7 @@ dev = [
 # The extras that the project tests import, so a bare `uv run pytest` works. The group
 # is part of dev, because `uv sync --no-dev` in the images skips only the dev group.
 projects = [
-    "srdp[api,dbt,ducklake,hhs,openlineage]",
+    "srdp[api,dbt,ducklake,platform,openlineage]",
 ]
 lint = [
     "ruff>=0.15.0",
@@ -101,7 +101,7 @@ test = [
 security = [
     "uv-secure>=0.15.4",
 ]
-# Only for `hhs-record`, the screen recording of the chain. Not part of dev.
+# Only for `demo-record`, the screen recording of the chain. Not part of dev.
 recording = [
     "playwright>=1.59",
 ]
@@ -233,8 +233,8 @@ incompatible-method-override = "warn"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["projects/hhs-hr/src", "e2e"]
+pythonpath = ["projects/hr/src", "e2e"]
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
 filterwarnings = ["error"]
-markers = ["integration: check of the integration layer, run by just hhs-testset <domain> integratie"]
+markers = ["integration: check of the integration layer, run by just testset <domain> integratie"]

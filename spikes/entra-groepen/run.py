@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = ROOT / "spikes" / "entra-groepen"
 DATA = ROOT / ".data" / "entra-spike"
 CA = DATA / "certs" / "rootCA.pem"
-SECRETS = Path.home() / ".config" / "srdp-hhs" / "entra-spike.secrets"
+SECRETS = Path.home() / ".config" / "platform" / "entra-spike.secrets"
 APP_SECRETS = SECRETS.with_name("entra-spike-app.secrets")
 ZITADEL = "https://auth.spike167.localhost:8443"
 ROLE = "hr-reader"
@@ -29,7 +29,7 @@ STUB_GROUP = "11111111-1111-1111-1111-111111111111"
 REDIRECT = "http://localhost:8170/callback"
 STATE = DATA / "state.json"
 logger = logging.getLogger("entra-spike")
-PYTHON_PATH = [str(ROOT), str(ROOT / "projects" / "hhs-hr" / "src")]
+PYTHON_PATH = [str(ROOT), str(ROOT / "projects" / "hr" / "src")]
 sys.path[:0] = PYTHON_PATH
 
 
@@ -156,7 +156,7 @@ def entra(group_id: str) -> None:
 def seed_ods() -> dict[str, str]:
     """Fill the ODS of the spike with the synthetic HR seed and return the reader settings."""
     from pydantic import SecretStr  # noqa: PLC0415
-    from tests.projects.hhs_hr.conftest import _as_bronze  # noqa: PLC0415
+    from tests.projects.hr.conftest import _as_bronze  # noqa: PLC0415
 
     from etl.gold import build_contracts, build_employees, build_organisations, current_rows  # noqa: PLC0415
     from etl.gold_ods import ODS_TABLES  # noqa: PLC0415
@@ -203,8 +203,8 @@ def service_env() -> dict[str, str]:
         **os.environ, **read_secrets(), "PYTHONPATH": os.pathsep.join(PYTHON_PATH),
         "ENTRA_SPIKE_HOOK_ZITADEL_URL": ZITADEL, "ENTRA_SPIKE_HOOK_CA_BUNDLE": str(CA),
         "ENTRA_SPIKE_HOOK_PROJECT_ID": ids["project"], "ENTRA_SPIKE_HOOK_GROUP_ROLES": json.dumps(ids["groups"]),
-        "HHS_OEAPI_ISSUER": ZITADEL, "HHS_OEAPI_PROJECT_ID": ids["project"],
-        "HHS_OEAPI_JWKS_URL": f"{ZITADEL}/oauth/v2/keys", "HHS_OEAPI_CA_BUNDLE": str(CA),
+        "OEAPI_ISSUER": ZITADEL, "OEAPI_PROJECT_ID": ids["project"],
+        "OEAPI_JWKS_URL": f"{ZITADEL}/oauth/v2/keys", "OEAPI_CA_BUNDLE": str(CA),
     }  # fmt: skip
 
 

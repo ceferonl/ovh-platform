@@ -1,0 +1,29 @@
+# Until #356 pins a platform-v* chart: chart 0.1.0-rc.5 has no class filter and no switch for the read-only webserver.
+# The public Traefik must read only its own class before the leaf lists ops, or it serves the read-write Dagster.
+- op: add
+  path: /spec/values/traefik/ingressClass
+  value:
+    isDefaultClass: false
+- op: add
+  path: /spec/values/traefik/providers/kubernetesIngress/ingressClass
+  value: srdp-traefik
+# The NetworkPolicy dagster-webserver-read-write closes the read-write webserver for the API.
+- op: add
+  path: /spec/postRenderers/0/kustomize/patches/-
+  value:
+    target:
+      kind: Deployment
+      name: api
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: api
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - name: DAGSTER_GRAPHQL_URL
+                    value: http://srdp-dagster-webserver-read-only.srdp.svc.cluster.local:80/graphql
