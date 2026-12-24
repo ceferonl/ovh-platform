@@ -215,7 +215,7 @@ def _kind_credential_vars(node: object) -> dict[str, set[tuple[str, str]]]:
     return found
 
 
-# Compose services that the chart does not run, with the reason at COMPOSE_ONLY_IMAGES.
+# Compose services that the bundled renders do not run, with the reason at COMPOSE_ONLY_IMAGES.
 COMPOSE_ONLY_SERVICES = {"node-exporter", "postgres-exporter"}
 
 
@@ -1009,6 +1009,11 @@ def test_monitoring_runs_hardened(local_monitoring: list[Manifest], name: str) -
     """Only Alloy gets a service account token, because it reads the pod logs."""
     spec = find(local_monitoring, "Deployment", name)["spec"]["template"]["spec"]
     assert spec["automountServiceAccountToken"] is (name == "monitoring-alloy")
+    assert_hardened(spec)
+
+
+def assert_hardened(spec: Manifest) -> None:
+    """Assert the pod and container security context of an SRDP workload."""
     assert spec["securityContext"]["runAsNonRoot"] is True
     assert spec["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
     for container in containers(spec):
@@ -1017,6 +1022,65 @@ def test_monitoring_runs_hardened(local_monitoring: list[Manifest], name: str) -
             "readOnlyRootFilesystem": True,
             "capabilities": {"drop": ["ALL"]},
         }
+
+
+PADC_MONITORING = (*PADC_SCALARS, "monitoring.enabled=true")
+PADC_EXPORTER = (*PADC_MONITORING, "monitoring.postgresExporter.enabled=true")
+
+
+@pytest.fixture(scope="module")
+def padc_exporter() -> list[Manifest]:
+    """Render pad C with the monitoring component and the postgres-exporter on."""
+    return render(*PADC_FILES, set_values=PADC_EXPORTER)
+
+
+def setup_table(manifests: list[Manifest]) -> Manifest:
+    """Return the [setup] table that srdp-setup loads."""
+    return tomllib.loads(find(manifests, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])["setup"]
+
+
+def test_postgres_exporter_reads_external_db(padc_exporter: list[Manifest]) -> None:
+    """The exporter logs in as monitoring on the managed Postgres and verifies its certificate."""
+    env = pod_env(padc_exporter, "Deployment", "monitoring-postgres-exporter")
+    assert env["DATA_SOURCE_URI"]["value"] == (
+        "pg.example.internal:25432/defaultdb?sslmode=verify-full&sslrootcert=/etc/srdp/postgres-ca/ca.crt"
+    )
+    assert env["DATA_SOURCE_USER"]["value"] == "monitoring"
+    assert env["DATA_SOURCE_PASS"]["valueFrom"]["secretKeyRef"] == {
+        "name": "srdp-postgres-monitoring",
+        "key": "password",
+    }
+    assert scrape_targets(padc_exporter)["monitoring-postgres-exporter:9187"]["job_name"] == "postgres"
+    assert 9187 in service_ports(padc_exporter, "monitoring-postgres-exporter")
+    assert setup_table(padc_exporter)["monitoring_role"] == "monitoring"
+
+
+def test_postgres_exporter_runs_hardened(padc_exporter: list[Manifest]) -> None:
+    """The exporter runs as Compose pins it, hardened, without a token, with the CA mounted."""
+    spec = find(padc_exporter, "Deployment", "monitoring-postgres-exporter")["spec"]["template"]["spec"]
+    assert spec["automountServiceAccountToken"] is False
+    assert_hardened(spec)
+    [container] = spec["containers"]
+    compose = yaml.safe_load((REPO_ROOT / "deploy" / "docker" / "docker-compose.yml").read_text())["services"]
+    assert container["image"] == compose["postgres-exporter"]["image"]
+    assert container["resources"] == {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}}
+    assert [m["mountPath"] for m in container["volumeMounts"]] == ["/etc/srdp/postgres-ca"]
+    assert [v["name"] for v in spec["volumes"]] == ["postgres-ca"]
+
+
+def test_postgres_exporter_off_by_default() -> None:
+    """Without the exporter the chart adds no role, no job and no workload."""
+    manifests = render(*PADC_FILES, set_values=PADC_MONITORING)
+    assert "monitoring-postgres-exporter" not in {m["metadata"]["name"] for m in manifests}
+    assert "postgres" not in {job["job_name"] for job in scrape_targets(manifests).values()}
+    assert "monitoring_role" not in setup_table(manifests)
+
+
+def test_postgres_exporter_needs_external_db() -> None:
+    """validate.yaml refuses the exporter next to the bundled Postgres, which has its own exporter."""
+    values_files, set_values = RENDERS["local-monitoring"]
+    error = render_error(*values_files, set_values=(*set_values, "monitoring.postgresExporter.enabled=true"))
+    assert "monitoring.postgresExporter" in error
 
 
 def test_monitoring_grafana_behind_login(local_monitoring: list[Manifest]) -> None:
@@ -1291,8 +1355,9 @@ def test_every_dockerfile_base_is_pinned_by_digest() -> None:
 
 # The render that runs the images of each Compose profile.
 PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring"}
-# Compose images that the chart does not run. Host metrics in Kubernetes are the
-# operator's, and Postgres metrics come from the Bitnami subchart (zitadel-db.metrics).
+# Compose images that no render of this test runs. Host metrics in Kubernetes are the
+# operator's. The bundled Postgres has the exporter of the Bitnami subchart (zitadel-db.metrics),
+# and the chart runs postgres-exporter only next to an external Postgres.
 COMPOSE_ONLY_IMAGES = {"dhi.io/node-exporter", "dhi.io/postgres-exporter"}
 
 

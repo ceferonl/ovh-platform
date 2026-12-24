@@ -124,8 +124,8 @@ spec:
                 secretKeyRef:
                   name: srdp-ods-pg-reader
                   key: password
-            # Read only when setup-configmap.yaml sets `monitoring_role`. The chart has no
-            # postgres-exporter, so the Secret is optional.
+            # Read only when setup-configmap.yaml sets `monitoring_role`, for
+            # monitoring.postgresExporter, so the Secret is optional.
             - name: SETUP_PASSWORDS__MONITORING
               valueFrom:
                 secretKeyRef:

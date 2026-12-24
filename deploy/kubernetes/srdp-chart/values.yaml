@@ -767,6 +767,21 @@ monitoring:
         memory: 200Mi
       limits:
         memory: 384Mi
+  # Postgres metrics of an external Postgres, as the monitoring role from the Secret
+  # srdp-postgres-monitoring. The bundled Postgres uses zitadel-db.metrics instead.
+  postgresExporter:
+    enabled: false
+    image:
+      repository: dhi.io/postgres-exporter
+      tag: "0.21.1"
+      digest: sha256:7a1992143600fe0d8ccebf3281b04ad1956c3b29dc6ed7d8c290f7a3c0a418bd
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 64Mi
 
 # Quarto app
 # Disabled by default: heavy build (Pandoc/TinyTeX/Deno toolchain) for no
