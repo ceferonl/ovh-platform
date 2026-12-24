@@ -1364,3 +1364,63 @@ run "atlantis_files_checks_services" {
     error_message = "The provisioner must fail when traefik or atlantis does not run after the restart."
   }
 }
+
+run "atlantis_ui_acl" {
+  command = plan
+  variables { atlantis_enabled = true }
+
+  assert {
+    condition = alltrue([
+      jsonencode(jsondecode(local.policy).tagOwners["tag:atlantis-nonprod"]) == "[]",
+      jsonencode(jsondecode(local.policy).tagOwners["tag:atlantis-prod"]) == "[]",
+    ])
+    error_message = "tagOwners must define an ownerless tag for each Atlantis server."
+  }
+
+  assert {
+    condition = alltrue([
+      length([for acl in jsondecode(local.policy).acls : acl if contains(acl.dst, "tag:atlantis-nonprod:4141")]) == 1,
+      length([for acl in jsondecode(local.policy).acls : acl if length(regexall("tag:atlantis-", jsonencode(acl.dst))) > 0]) == 1,
+    ])
+    error_message = "Exactly one ACL rule may name the Atlantis tags."
+  }
+
+  assert {
+    condition = alltrue([
+      for acl in jsondecode(local.policy).acls : (
+        length(regexall("tag:atlantis-", jsonencode(acl.dst))) == 0 || (
+          jsonencode(acl.src) == jsonencode(["group:operators"]) &&
+          acl.proto == "tcp" &&
+          jsonencode(acl.dst) == jsonencode(["tag:atlantis-nonprod:4141", "tag:atlantis-prod:4141"])
+        )
+      )
+    ])
+    error_message = "The Atlantis rule must run from group:operators over tcp to port 4141 of both tags."
+  }
+
+  assert {
+    condition     = alltrue([for acl in jsondecode(local.policy).acls : length(regexall("tag:atlantis-", jsonencode(acl.src))) == 0])
+    error_message = "An Atlantis node must get no src rights."
+  }
+}
+
+run "atlantis_ui_acl_without_routes" {
+  command = plan
+
+  variables {
+    atlantis_enabled = true
+    router_auth_keys = {}
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = false }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      length(jsondecode(local.policy).acls) == 1,
+      jsonencode(jsondecode(local.policy).acls[0].dst) == jsonencode(["tag:atlantis-nonprod:4141", "tag:atlantis-prod:4141"]),
+    ])
+    error_message = "Without a routed environment the policy must still hold the Atlantis rule."
+  }
+}
