@@ -48,7 +48,7 @@ def shown(recipe: str) -> str:
 
 def write_secrets(home: Path, name: str, **values: str) -> None:
     """Write a KEY=value file in the config directory of a temporary home."""
-    cfg = home / ".config" / "srdp-hhs"
+    cfg = home / ".config" / "ovh-platform"
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / name).write_text("".join(f"{key}={value}\n" for key, value in values.items()))
 

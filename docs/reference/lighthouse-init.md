@@ -6,7 +6,7 @@
 
 | Pad | Soort | Wat |
 |:---|:---|:---|
-| `lighthouse.toml` | nieuw | `level = "standard"` (eerst `light`), `language = "nl"` (init zette `en`), forge `ceferonl/srdp-hhs-demo`, labels, `[test_gate] command = "uv run pytest -q"` |
+| `lighthouse.toml` | nieuw | `level = "standard"` (eerst `light`), `language = "nl"` (init zette `en`), forge `ceferonl/ovh-platform`, labels, `[test_gate] command = "uv run pytest -q"` |
 | `.lighthouse/` | nieuw | `components.toml`, `created.toml`, `headings.toml`, `manifest.toml`, `scripts/` |
 | `.claude/hooks/lighthouse/` | nieuw | de hooks achter `run.sh` |
 | `.claude/skills/lighthouse-*` | nieuw | close-issue, forge, migrate-memory, place-instruction, route-issue, start-issue, upgrade, write-handoff, write-pr |

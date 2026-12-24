@@ -43,7 +43,7 @@ Naast het domein leest de set vier instellingen.
 - `SRDP_PROJECT_ID` is het Zitadel-project-ID.
   Zonder deze variabele leest de set `deploy/docker/.env`.
 - `HHS_DEMO_CLIENTS_FILE` is het bestand met de client-ID en het secret van beide serviceaccounts.
-  Zonder deze variabele leest de set het bestand `~/.config/srdp-hhs/zitadel-service-accounts.secrets`.
+  Zonder deze variabele leest de set het bestand `~/.config/ovh-platform/zitadel-service-accounts.secrets`.
 - `SRDP_TESTSET_NAMESPACE` is de namespace van de SRDP-release op target `kubernetes`.
   De standaardwaarde is `srdp`.
 - `KUBECONFIG` wijst `kubectl` op target `kubernetes` naar het cluster.

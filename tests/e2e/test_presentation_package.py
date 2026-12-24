@@ -100,11 +100,11 @@ def test_main_empty_date_is_no_date(source_dir: Path, video: Path, tmp_path: Pat
 
 
 def test_main_reads_home_secret_files(source_dir: Path, video: Path, tmp_path: Path, monkeypatch) -> None:
-    """Main scans for the values in ~/.config/srdp-hhs/*.secrets."""
+    """Main scans for the values in ~/.config/ovh-platform/*.secrets."""
     home = tmp_path / "home"
-    (home / ".config" / "srdp-hhs").mkdir(parents=True)
+    (home / ".config" / "ovh-platform").mkdir(parents=True)
     secret = _fake_secret()
-    (home / ".config" / "srdp-hhs" / "x.secrets").write_text(f"VIEWER_PASSWORD={secret}\n", encoding="utf-8")
+    (home / ".config" / "ovh-platform" / "x.secrets").write_text(f"VIEWER_PASSWORD={secret}\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     (source_dir / "leak.txt").write_text(secret, encoding="utf-8")
     monkeypatch.setattr("presentation_package.SOURCE_DIR", source_dir)

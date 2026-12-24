@@ -155,7 +155,7 @@ def stubs(tmp_path: Path) -> Stubs:
     stub_dir.mkdir()
     write_stubs(stub_dir)
     home = tmp_path / "home"
-    config = home / ".config" / "srdp-hhs"
+    config = home / ".config" / "ovh-platform"
     config.mkdir(parents=True)
     write_settings(config / "azure.secrets", SETTINGS)
     write_settings(config / "azure-dns.secrets", DNS_SETTINGS)
@@ -186,7 +186,7 @@ def stubs(tmp_path: Path) -> Stubs:
 
 def config_dir(stubs: Stubs) -> Path:
     """Return the folder of the Azure settings, state and kubeconfig."""
-    return stubs.home / ".config" / "srdp-hhs"
+    return stubs.home / ".config" / "ovh-platform"
 
 
 def kubeconfig_path(stubs: Stubs) -> Path:
@@ -246,7 +246,7 @@ def test_azure_up_applies_budget_first(stubs: Stubs) -> None:
 
 
 def test_azure_tofu_keeps_state_in_config(stubs: Stubs) -> None:
-    """Tofu init uses the state file in ~/.config/srdp-hhs and never asks for input."""
+    """Tofu init uses the state file in ~/.config/ovh-platform and never asks for input."""
     inits = [line for line in run_ok(stubs, "azure-up") if line.startswith("tofu ") and " init " in line]
     assert inits
     state = config_dir(stubs) / "azure-lakehouse.tfstate"

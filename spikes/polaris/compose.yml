@@ -2,7 +2,7 @@
 # Spike #163: Apache Polaris as Iceberg REST catalog with DuckDB and PyIceberg, Keycloak OIDC, S3 without STS.
 # A separate Compose project: it never touches the shared SRDP stack or the Beelink stack.
 # Start it through `just spike-polaris-run <local|ovh>`, which passes
-# ~/.config/srdp-hhs/polaris-spike.secrets and ~/.config/srdp-hhs/iceberg-spike.secrets as env files.
+# ~/.config/ovh-platform/polaris-spike.secrets and ~/.config/ovh-platform/iceberg-spike.secrets as env files.
 name: srdp-polaris-spike
 
 x-hardened: &hardened

@@ -50,7 +50,7 @@ def run_just(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
 
 def write_secrets(home: Path, dev_project: str, spike_lines: str) -> dict[str, str]:
     """Write dummy dev and spike secrets under a fake HOME and return the environment."""
-    cfg = home / ".config" / "srdp-hhs"
+    cfg = home / ".config" / "ovh-platform"
     cfg.mkdir(parents=True)
     (cfg / "ovhcloud-dev.secrets").write_text(f"TF_VAR_service_name={dev_project}\n")
     (cfg / "ovhcloud-kafka-spike.secrets").write_text(spike_lines)
@@ -83,14 +83,14 @@ def test_access_needs_client_cidr(tmp_path: Path) -> None:
 
 
 def test_spike_state_is_private() -> None:
-    """kafka-spike-access uses umask 077 and its state under ~/.config/srdp-hhs."""
+    """kafka-spike-access uses umask 077 and its state under ~/.config/ovh-platform."""
     shown = run_just("--show", "kafka-spike-access").stdout
     assert "umask 077" in shown
     assert f"path={STATE_DIR}/ovhcloud-kafka-spike-access.tfstate" in shown
 
 
 def test_spike_tofu_state_is_private() -> None:
-    """_kafka-spike-tofu uses umask 077 and its state under ~/.config/srdp-hhs."""
+    """_kafka-spike-tofu uses umask 077 and its state under ~/.config/ovh-platform."""
     shown = run_just("--show", "_kafka-spike-tofu").stdout
     assert "umask 077" in shown
     assert f"path={STATE_DIR}/ovhcloud-kafka-spike.tfstate" in shown
@@ -119,7 +119,7 @@ def home_env(home: Path) -> dict[str, str]:
 
 def tfvars_path(home: Path) -> Path:
     """Return the tfvars path under a fake home."""
-    return home / ".config" / "srdp-hhs" / "kafka-spike.tfvars"
+    return home / ".config" / "ovh-platform" / "kafka-spike.tfvars"
 
 
 def test_tfvars_defaults_when_absent(tmp_path: Path) -> None:
@@ -175,7 +175,7 @@ def test_keystore_from_pem(tmp_path: Path) -> None:
     openssl = shutil.which("openssl")
     if openssl is None:
         pytest.skip("needs openssl")
-    keydir = tmp_path / ".config" / "srdp-hhs" / "kafka-spike"
+    keydir = tmp_path / ".config" / "ovh-platform" / "kafka-spike"
     keydir.mkdir(parents=True)
     pkcs8 = keydir / "k8.pem"
     # Fixed argv, no shell: every argument comes from this test module.
@@ -204,7 +204,7 @@ def test_keystore_from_pem(tmp_path: Path) -> None:
 
 def write_bg_state(home: Path, **files: str) -> None:
     """Write bg state files, such as start=1000, under the fake home logs directory."""
-    logs = home / ".config" / "srdp-hhs" / "kafka-spike-logs"
+    logs = home / ".config" / "ovh-platform" / "kafka-spike-logs"
     logs.mkdir(parents=True)
     for suffix, text in files.items():
         (logs / f"kafka-spike-apply.{suffix}").write_text(text)
@@ -424,7 +424,7 @@ def test_managed_body_goes_through_stdin() -> None:
 
 def test_redact_masks_password_fields(tmp_path: Path) -> None:
     """Redact replaces the value of a password field with <redacted>."""
-    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg = tmp_path / ".config" / "ovh-platform"
     cfg.mkdir(parents=True)
     (cfg / "ovhcloud-dev.secrets").write_text("TF_VAR_service_name=dev-project\n")
     (cfg / "ovhcloud-kafka-spike.secrets").write_text(
@@ -618,7 +618,7 @@ def test_access_destroy_keeps_keys_on_tofu_error(tmp_path: Path) -> None:
     env = stub_tofu(tmp_path, "exit 1")
     result = run_just("kafka-spike-access-destroy", env=env)
     assert result.returncode != 0
-    secrets = tmp_path / ".config" / "srdp-hhs" / "ovhcloud-kafka-spike.secrets"
+    secrets = tmp_path / ".config" / "ovh-platform" / "ovhcloud-kafka-spike.secrets"
     assert "KAFKA_SPIKE_CLIENT_ID=cid" in secrets.read_text()
 
 
@@ -627,7 +627,7 @@ def test_admin_secrets_keep_demo_project(recipe: str, tmp_path: Path) -> None:
     """A TF_VAR_service_name in the admin secrets does not replace the checked demo project for tofu."""
     seen = tmp_path / "seen"
     env = stub_tofu(tmp_path, f'printf "%s" "$TF_VAR_service_name" > {seen}; exit 1')
-    admin = tmp_path / ".config" / "srdp-hhs" / "ovhcloud-admin.secrets"
+    admin = tmp_path / ".config" / "ovh-platform" / "ovhcloud-admin.secrets"
     admin.write_text("OVH_CLIENT_ID=x\nOVH_CLIENT_SECRET=y\nTF_VAR_service_name=other-project\n")
     run_just(recipe, env=env)
     assert seen.read_text() == "demo-project"
@@ -654,7 +654,7 @@ def test_access_destroy_removes_empty_dir(tmp_path: Path) -> None:
     tofu = tmp_path / "bin" / "tofu"
     tofu.write_text("#!/bin/sh\nexit 0\n")
     tofu.chmod(0o755)
-    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg = tmp_path / ".config" / "ovh-platform"
     result = run_just("kafka-spike-access-destroy", env=env)
     assert result.returncode == 0, result.stderr
     assert "KAFKA_SPIKE_CLIENT_" not in (cfg / "ovhcloud-kafka-spike.secrets").read_text()

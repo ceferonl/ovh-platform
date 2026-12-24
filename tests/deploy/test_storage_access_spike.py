@@ -105,7 +105,7 @@ def prelude() -> str:
 
 def write_secrets(home: Path, name: str, **values: str) -> None:
     """Write a KEY=value file in the config directory of a temporary home."""
-    cfg = home / ".config" / "srdp-hhs"
+    cfg = home / ".config" / "ovh-platform"
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / name).write_text("".join(f"{key}={value}\n" for key, value in values.items()))
 
@@ -239,7 +239,7 @@ def test_destroy_keeps_lakekeeper_secrets(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     left = dict(
         line.split("=", 1)
-        for line in (tmp_path / ".config" / "srdp-hhs" / "storage-access-spike.secrets").read_text().splitlines()
+        for line in (tmp_path / ".config" / "ovh-platform" / "storage-access-spike.secrets").read_text().splitlines()
     )
     assert left == kept
 
@@ -333,7 +333,7 @@ def run_env(tmp_path: Path, own: dict[str, str] | None = None) -> tuple[dict[str
             }
         ]
     }
-    (tmp_path / ".config" / "srdp-hhs" / "ovhcloud-iceberg-spike.tfstate").write_text(json.dumps(state))
+    (tmp_path / ".config" / "ovh-platform" / "ovhcloud-iceberg-spike.tfstate").write_text(json.dumps(state))
     stub_bin = tmp_path / "stub-bin"
     stub_bin.mkdir()
     log = tmp_path / "docker.log"
@@ -374,7 +374,7 @@ def test_run_recipe_reads_iceberg_keys_only() -> None:
     """The iceberg-spike.secrets file is only an --env-file, in the case branch of sts, signing and clean."""
     evaluated = run_just("--evaluate", "spike_access_iceberg_secrets")
     assert evaluated.returncode == 0, evaluated.stderr
-    assert evaluated.stdout.endswith("/.config/srdp-hhs/iceberg-spike.secrets")
+    assert evaluated.stdout.endswith("/.config/ovh-platform/iceberg-spike.secrets")
     lines = [line for line in shown("spike-access-run").splitlines() if "spike_access_iceberg_secrets" in line]
     assert lines
     for line in lines:
@@ -388,10 +388,10 @@ def test_run_recipe_reads_iceberg_keys_only() -> None:
 @pytest.mark.parametrize("part", ICEBERG_PARTS)
 def test_run_recipe_passes_iceberg_file(tmp_path: Path, part: str) -> None:
     """For sts, signing and clean the compose calls carry the iceberg secrets file and leave it unchanged."""
-    iceberg = tmp_path / ".config" / "srdp-hhs" / "iceberg-spike.secrets"
+    iceberg = tmp_path / ".config" / "ovh-platform" / "iceberg-spike.secrets"
     calls = docker_calls(tmp_path, part)
     assert all(f"--env-file {iceberg}" in call for call in calls if "compose" in call)
-    own = tmp_path / ".config" / "srdp-hhs" / "storage-access-spike.secrets"
+    own = tmp_path / ".config" / "ovh-platform" / "storage-access-spike.secrets"
     assert all(f"--env-file {own}" in call for call in calls if "compose" in call)
     assert iceberg.read_text() == "ICEBERG_SPIKE_S3_BUCKET=b\n"
 
@@ -437,7 +437,7 @@ def test_secret_recipe_adds_missing_keys() -> None:
 def test_secret_recipe_keeps_existing_lines(tmp_path: Path) -> None:
     """An existing file with one key keeps its lines, gains the other key and has mode 600."""
     write_secrets(tmp_path, "storage-access-spike.secrets", **{OWN_SECRET_KEYS[0]: "keep", "OTHER": "o"})
-    secrets = tmp_path / ".config" / "srdp-hhs" / "storage-access-spike.secrets"
+    secrets = tmp_path / ".config" / "ovh-platform" / "storage-access-spike.secrets"
     secrets.chmod(0o644)
     result = run_just("_spike-access-secret", env={**os.environ, "HOME": str(tmp_path)})
     assert result.returncode == 0, result.stderr
