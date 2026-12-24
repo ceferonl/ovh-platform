@@ -262,7 +262,8 @@ def built_release(env: str) -> dict:
 
 def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
-    declared = {s["secret"] for s in tomllib.loads(SECRETS_TOML.read_text())["secret"]}
+    entries = tomllib.loads(SECRETS_TOML.read_text())["secret"]
+    declared = {s["secret"] for s in entries if not s.get("scope")}
     expected = declared - NO_PADC_SECRETS | EXTRA_PADC_SECRETS
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 
