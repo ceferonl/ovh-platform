@@ -2787,6 +2787,245 @@ prod-uninstall:
 		volumes="$(kubectl get pv -o name)" && \
 		{ [ -z "$volumes" ] || kubectl wait --for=delete pv --all --timeout=300s; }
 
+# ─── Scaleway lakehouse testrun (#349) ────────────────────────────────────────
+
+# Shell prelude of the Scaleway recipes: drop ambient credentials, read scaleway.secrets, set the paths, define write_backend.
+_scaleway_prelude := '''
+set -euo pipefail
+umask 077
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE SCW_PROFILE SCW_CONFIG_PATH SCW_API_URL SCW_ACCESS_KEY SCW_SECRET_KEY SCW_DEFAULT_ORGANIZATION_ID SCW_DEFAULT_PROJECT_ID SCW_DEFAULT_REGION SCW_DEFAULT_ZONE SRDP_BILLING_ALERT
+cfg="$HOME/.config/srdp-hhs"
+secrets="$cfg/scaleway.secrets"
+mkdir -p "$cfg" && chmod 700 "$cfg"
+[ -f "$secrets" ] || { echo "$secrets not found, copy deploy/opentofu/scaleway/scaleway.secrets.example there" >&2; exit 1; }
+set -a
+# shellcheck source=/dev/null
+. "$secrets"
+set +a
+: "${SCW_ACCESS_KEY:?SCW_ACCESS_KEY missing in $secrets}" "${SCW_SECRET_KEY:?SCW_SECRET_KEY missing in $secrets}" "${SCW_DEFAULT_ORGANIZATION_ID:?SCW_DEFAULT_ORGANIZATION_ID missing in $secrets}" "${SCW_DEFAULT_PROJECT_ID:?SCW_DEFAULT_PROJECT_ID missing in $secrets}"
+region=nl-ams
+stack=deploy/opentofu/scaleway
+boot_state="$cfg/scaleway-bootstrap.tfstate"
+backend="$cfg/scaleway-backend.hcl"
+kubeconfig_file="$cfg/kubeconfig-scaleway.yaml"
+# Write the S3 backend config of the stack from the bootstrap outputs. Each step returns 1 on failure, also inside an if.
+write_backend() {
+  local bucket s3_region endpoint
+  bucket="$(cd "$stack/bootstrap" && tofu output -raw state_bucket)" || return 1
+  s3_region="$(cd "$stack/bootstrap" && tofu output -raw region)" || return 1
+  endpoint="$(cd "$stack/bootstrap" && tofu output -raw s3_endpoint)" || return 1
+  printf 'bucket = "%s"\nregion = "%s"\nendpoints = {\n  s3 = "%s"\n}\n' "$bucket" "$s3_region" "$endpoint" > "$backend" || return 1
+  chmod 600 "$backend"
+}
+'''
+
+# Environment of tofu for the Scaleway recipes: S3 backend keys, stack variables and the operator /32 for the Kubernetes API ACL.
+_scaleway_env := '''
+operator_ip="$(curl -4 -sSf --max-time 10 https://api.ipify.org)" || { echo "cannot read the public IP of the operator from api.ipify.org" >&2; exit 1; }
+[[ "$operator_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "api.ipify.org gave no IPv4 address" >&2; exit 1; }
+export AWS_ACCESS_KEY_ID="$SCW_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SCW_SECRET_KEY"
+export TF_VAR_project_id="$SCW_DEFAULT_PROJECT_ID" TF_VAR_tofu_access_key="$SCW_ACCESS_KEY" TF_VAR_operator_cidr="$operator_ip/32"
+TF_VAR_git_branch="$(git branch --show-current)"
+export TF_VAR_git_branch
+'''
+
+# Scaleway testrun (#349): build the lakehouse in nl-ams as a fresh install, from the pushed branch. Needs SRDP_BILLING_ALERT=set in ~/.config/srdp-hhs/scaleway.secrets.
+scaleway-up:
+	#!/usr/bin/env bash
+	{{_scaleway_prelude}}
+	if [ "${SRDP_BILLING_ALERT:-}" != set ]; then
+		echo "billing alert missing: set SRDP_BILLING_ALERT=set in $secrets after the 25 euro alert exists" >&2
+		exit 1
+	fi
+	# Flux reads the branch on origin, so the local commit must be pushed.
+	branch="$(git branch --show-current)"
+	[ -n "$branch" ] || { echo "HEAD is detached, check out the branch that Flux must read" >&2; exit 1; }
+	upstream="$(git rev-parse '@{upstream}' 2>/dev/null)" || { echo "branch $branch has no upstream, run git push -u origin HEAD" >&2; exit 1; }
+	[ "$(git rev-parse HEAD)" = "$upstream" ] || { echo "HEAD differs from the upstream of $branch, push first, because Flux reads the branch on origin" >&2; exit 1; }
+	{{_scaleway_env}}
+	echo "== bootstrap: the state bucket"
+	(cd "$stack/bootstrap" && tofu init -input=false -reconfigure -backend-config="path=$boot_state" && tofu apply -input=false -auto-approve)
+	chmod 600 "$boot_state"
+	write_backend
+	echo "== stack"
+	(cd "$stack" && tofu init -input=false -reconfigure -backend-config="$backend" && tofu apply -input=false -auto-approve)
+	out() { (cd "$stack" && tofu output -raw "$1"); }
+	domain="$(out domain)"
+	kubernetes_version="$(out kubernetes_version)"
+	postgres_version="$(out postgres_version)"
+	out kubeconfig > "$kubeconfig_file"
+	chmod 600 "$kubeconfig_file"
+	export KUBECONFIG="$kubeconfig_file"
+	echo "== ExternalSecrets in srdp"
+	# Flux applies apps after infra has installed External Secrets, so the five ExternalSecrets come some minutes after the apply.
+	es_expected=5
+	es_wait=900
+	deadline=$((SECONDS + es_wait))
+	until [ "$(kubectl -n srdp get externalsecret -o name 2>/dev/null | grep -c . || true)" -ge "$es_expected" ]; do
+		[ "$SECONDS" -lt "$deadline" ] || { echo "fewer than $es_expected ExternalSecrets in srdp after $es_wait s, see kubectl -n flux-system get kustomizations" >&2; exit 1; }
+		sleep 10
+	done
+	kubectl wait --for=condition=Ready externalsecret --all -n srdp --timeout=900s
+	uv run --no-project python src/srdp/setup/local_secrets.py kind srdp
+	echo "== HelmRelease srdp"
+	# The install failed without the generated Secrets. forceAt with the same value as requestedAt makes helm-controller run it again.
+	requested="$(date +%s)"
+	kubectl -n srdp annotate --overwrite helmrelease.helm.toolkit.fluxcd.io/srdp "reconcile.fluxcd.io/requestedAt=$requested" "reconcile.fluxcd.io/forceAt=$requested"
+	# A Ready from before the request does not count, so also wait until helm-controller has handled this request.
+	hr_wait=1200
+	deadline=$((SECONDS + hr_wait))
+	until [ "$(kubectl -n srdp get helmrelease.helm.toolkit.fluxcd.io srdp -o jsonpath='{.status.lastHandledForceAt} {.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)" = "$requested True" ]; do
+		if [ "$SECONDS" -ge "$deadline" ]; then
+			echo "HelmRelease srdp is not Ready after $hr_wait s:" >&2
+			kubectl -n srdp get helmrelease.helm.toolkit.fluxcd.io srdp -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}' >&2 || true
+			echo >&2
+			exit 1
+		fi
+		sleep 10
+	done
+	echo "== certificate of auth.$domain"
+	# Zitadel fails on a TLS error at once, so wait until auth.<domain> has a valid certificate.
+	cert_wait=900
+	deadline=$((SECONDS + cert_wait))
+	until curl -sf -o /dev/null --max-time 20 "https://auth.$domain/.well-known/openid-configuration"; do
+		if [ "$SECONDS" -ge "$deadline" ]; then
+			# sslip.io is not on the Public Suffix List, so all its users share one Let's Encrypt rate limit.
+			# The logs go to a variable first: grep -q in a pipe can end kubectl with SIGPIPE, which pipefail reports as a failure.
+			traefik_logs="$(kubectl -n srdp logs deployment/srdp-traefik --tail=-1 2>/dev/null || true)"
+			if grep -q rateLimited <<<"$traefik_logs"; then
+				echo "acme rate limited for sslip.io" >&2
+			else
+				echo "no valid certificate on auth.$domain" >&2
+			fi
+			exit 1
+		fi
+		sleep 10
+	done
+	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp "$domain"
+	mkdir -p "$cfg/scaleway" && chmod 700 "$cfg/scaleway"
+	uv run --no-project python src/srdp/setup/local_secrets.py hhs-kind srdp "$domain" "$cfg/scaleway"
+	revision="$(kubectl -n flux-system get gitrepository flux2-sync -o jsonpath='{.status.artifact.revision}')"
+	echo "domain: $domain"
+	echo "kubernetes_version: $kubernetes_version"
+	echo "postgres_version: $postgres_version"
+	echo "flux2-sync revision: $revision"
+
+# Scaleway testrun (#349): remove SRDP from the cluster, destroy the stack and the bootstrap, then count what is left in the Project. Exits 1 on a leftover or a failed destroy.
+scaleway-down:
+	#!/usr/bin/env bash
+	{{_scaleway_prelude}}
+	{{_scaleway_env}}
+	# A failed step sets status=1 and the recipe goes on, so the leftover check always runs. The recipe exits with status at the end.
+	status=0
+	warn() { echo "warning: $*, go on" >&2; }
+	echo "== state"
+	boot_ready=no
+	stack_ready=no
+	stack_gone=no
+	if [ ! -f "$boot_state" ]; then
+		echo "no bootstrap state in $boot_state, so tofu destroys nothing"
+	elif (cd "$stack/bootstrap" && tofu init -input=false -reconfigure -backend-config="path=$boot_state"); then
+		boot_ready=yes
+	else
+		echo "error: tofu init of the bootstrap failed" >&2
+		status=1
+	fi
+	if [ "$boot_ready" = yes ]; then
+		# scaleway-up stops when the bootstrap apply fails, so a bootstrap without outputs means the stack never ran.
+		if ! write_backend; then
+			echo "the bootstrap has no outputs, so the stack never ran"
+			stack_gone=yes
+		elif (cd "$stack" && tofu init -input=false -reconfigure -backend-config="$backend"); then
+			stack_ready=yes
+		else
+			echo "error: tofu init of the stack failed, so the stack and the bootstrap stay" >&2
+			status=1
+		fi
+	fi
+	echo "== SRDP on the cluster"
+	# A Kubernetes step that fails, for example because the cluster is gone, prints a warning.
+	# delete_additional_resources = true and the leftover check catch what stays.
+	if [ "$stack_ready" = yes ] && (cd "$stack" && tofu output -raw kubeconfig) > "$kubeconfig_file" 2>/dev/null; then
+		chmod 600 "$kubeconfig_file"
+		export KUBECONFIG="$kubeconfig_file"
+		# Wait until every object of a kind is deleted. kubectl wait --all fails when nothing is there, so check that first.
+		wait_deleted() {
+			local names
+			names="$(kubectl get "$@" -o name 2>/dev/null)" || { warn "kubectl get $* failed"; return 0; }
+			[ -z "$names" ] || kubectl wait --for=delete "$@" --all --timeout=300s || warn "$1 still there after 300 s"
+		}
+		# Flux must not bring back what the next steps delete.
+		kubectl -n flux-system patch kustomization.kustomize.toolkit.fluxcd.io apps --type merge -p '{"spec":{"suspend":true}}' || warn "suspend of Kustomization apps failed"
+		# The cloud controller deletes the load balancer while the cluster still runs.
+		kubectl -n srdp delete service srdp-traefik --ignore-not-found --timeout=300s || warn "delete of Service srdp-traefik failed"
+		# helm-controller uninstalls the release when its HelmRelease goes.
+		kubectl -n srdp delete helmrelease.helm.toolkit.fluxcd.io srdp --ignore-not-found --timeout=300s || warn "delete of HelmRelease srdp failed"
+		wait_deleted pod -n srdp
+		# A PVC that a running pod mounts stays Terminating, so the PVCs go after the pods.
+		kubectl -n srdp delete jobs --all --ignore-not-found || warn "delete of the jobs in srdp failed"
+		kubectl -n srdp delete pvc --all --ignore-not-found --timeout=300s || warn "delete of the PVCs in srdp failed"
+		wait_deleted pv
+	else
+		rm -f "$kubeconfig_file"
+		echo "the state holds no cluster, skip the Kubernetes steps"
+	fi
+	echo "== tofu destroy"
+	# The state of the stack lives in the bootstrap bucket, so the bootstrap goes only after the stack.
+	if [ "$stack_ready" = yes ]; then
+		if (cd "$stack" && tofu destroy -input=false -auto-approve); then
+			stack_gone=yes
+		else
+			echo "error: tofu destroy of the stack failed, so the bootstrap stays; run just scaleway-down again" >&2
+			status=1
+		fi
+	fi
+	if [ "$stack_gone" = yes ]; then
+		if (cd "$stack/bootstrap" && tofu init -input=false -reconfigure -backend-config="path=$boot_state" && tofu destroy -input=false -auto-approve); then
+			rm -f "$backend" "$kubeconfig_file" "$boot_state" "$boot_state.backup"
+		else
+			echo "error: tofu destroy of the bootstrap failed, run just scaleway-down again" >&2
+			status=1
+		fi
+	fi
+	echo "== leftovers in the Project"
+	# The keys go to curl on stdin (--config -), so they are not in the process list. No answer counts as a leftover.
+	api_count() {
+		local body count
+		if body="$(printf 'header = "X-Auth-Token: %s"\n' "$SCW_SECRET_KEY" | curl -sSf --max-time 30 --config - "https://api.scaleway.com/$2")" && count="$(jq -er .total_count <<<"$body")"; then
+			echo "$1: $count"
+			[ "$count" -eq 0 ] || status=1
+		else
+			echo "$1: no answer" >&2
+			status=1
+		fi
+	}
+	# The REST API with X-Auth-Token lists no buckets. S3 ListBuckets lists the buckets of the preferred Project of the key.
+	bucket_count() {
+		local body count
+		if body="$(printf 'user = "%s:%s"\n' "$SCW_ACCESS_KEY" "$SCW_SECRET_KEY" | curl -sSf --max-time 30 --config - --aws-sigv4 "aws:amz:$region:s3" "https://s3.$region.scw.cloud/")" && grep -q '<ListAllMyBucketsResult' <<<"$body"; then
+			count="$(awk -F'<Bucket>' '{n += NF - 1} END {print n + 0}' <<<"$body")"
+			echo "s3 buckets: $count"
+			[ "$count" -eq 0 ] || status=1
+		else
+			echo "s3 buckets: no answer" >&2
+			status=1
+		fi
+	}
+	project="project_id=$SCW_DEFAULT_PROJECT_ID"
+	api_count "k8s clusters" "k8s/v1/regions/$region/clusters?$project"
+	api_count "rdb instances" "rdb/v1/regions/$region/instances?$project"
+	api_count "vpc private-networks" "vpc/v2/regions/$region/private-networks?$project"
+	api_count "vpc vpcs" "vpc/v2/regions/$region/vpcs?$project&is_default=false"
+	for zone in "$region-1" "$region-2" "$region-3"; do
+		api_count "lb lbs $zone" "lb/v1/zones/$zone/lbs?$project"
+		api_count "lb ips $zone" "lb/v1/zones/$zone/ips?$project"
+		api_count "block volumes $zone" "block/v1/zones/$zone/volumes?$project"
+		api_count "vpc-gw gateways $zone" "vpc-gw/v2/zones/$zone/gateways?$project"
+		api_count "vpc-gw ips $zone" "vpc-gw/v2/zones/$zone/ips?$project"
+	done
+	bucket_count
+	exit "$status"
+
 # ─── Development ──────────────────────────────────────────────────────────────
 
 # Install all dependencies and set up pre-commit

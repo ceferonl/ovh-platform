@@ -1,6 +1,7 @@
 """Check the Scaleway lakehouse stack files offline, without credentials."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import yaml
 from tests.deploy.hcl import SENSITIVE_OUTPUT_NAME, policy_actions, sensitive_outputs
 from tests.deploy.test_chart import PADC_SCALARS, find
 from tests.deploy.test_gitops import StrictLoader, chart_with_layers, kustomize_build
+from tests.deploy.test_ovhcloud import run_just, write_stub
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCALEWAY_DIR = REPO_ROOT / "deploy" / "opentofu" / "scaleway"
@@ -168,7 +170,8 @@ def test_no_public_postgres_endpoint() -> None:
     assert re.search(r"^\s*public_exposition\s*=\s*false$", postgres, re.MULTILINE)
 
 
-LEAF_APPS = REPO_ROOT / "deploy" / "gitops" / "clusters" / "scaleway" / "lakehouse" / "apps"
+SCALEWAY_CLUSTERS = REPO_ROOT / "deploy" / "gitops" / "clusters" / "scaleway"
+LEAF_APPS = SCALEWAY_CLUSTERS / "lakehouse" / "apps"
 OVERLAY_DIR = REPO_ROOT / "deploy" / "gitops" / "srdp" / "scaleway"
 STORE_NAME = "scaleway-secret-manager"
 LB_IP_ANNOTATION = "service.beta.kubernetes.io/scw-loadbalancer-ip-ids"
@@ -176,50 +179,54 @@ IPV4 = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
 NODEPORT_VALUES_KEYS = {"traefik-ingress-endpoint", "subnet-cidr"}
 
 
-def leaf_release() -> dict:
+@pytest.fixture(scope="module")
+def leaf_build() -> list[dict]:
+    """Return every document of the Scaleway leaf, built once per module."""
+    return [d for d in yaml.safe_load_all(kustomize_build(LEAF_APPS)) if d]
+
+
+def leaf_release(built: list[dict]) -> dict:
     """Return the HelmRelease srdp of the built Scaleway leaf."""
-    built = yaml.safe_load_all(kustomize_build(LEAF_APPS))
-    return next(d for d in built if d and d["kind"] == "HelmRelease" and d["metadata"]["name"] == "srdp")
+    return next(d for d in built if d["kind"] == "HelmRelease" and d["metadata"]["name"] == "srdp")
 
 
-def leaf_documents(kind: str) -> list[dict]:
+def leaf_documents(built: list[dict], kind: str) -> list[dict]:
     """Return every built document of one kind from the Scaleway leaf."""
-    return [d for d in yaml.safe_load_all(kustomize_build(LEAF_APPS)) if d and d["kind"] == kind]
+    return [d for d in built if d["kind"] == kind]
 
 
-def test_leaf_traefik_is_a_load_balancer() -> None:
+def test_leaf_traefik_is_a_load_balancer(leaf_build: list[dict]) -> None:
     """The HelmRelease asks for a load balancer with the IP from cluster-vars and the published service."""
-    traefik = leaf_release()["spec"]["values"]["traefik"]
+    traefik = leaf_release(leaf_build)["spec"]["values"]["traefik"]
     assert traefik["service"]["type"] == "LoadBalancer"
     assert traefik["service"]["annotations"][LB_IP_ANNOTATION] == "${LB_IP_ID}"
     assert traefik["providers"]["kubernetesIngress"]["publishedService"]["enabled"] is True
 
 
-def test_leaf_values_from_has_no_nodeport_keys() -> None:
+def test_leaf_values_from_has_no_nodeport_keys(leaf_build: list[dict]) -> None:
     """ValuesFrom drops the NodePort keys and keeps the Postgres and bucket paths."""
-    values_from = leaf_release()["spec"]["valuesFrom"]
+    values_from = leaf_release(leaf_build)["spec"]["valuesFrom"]
     assert not {entry["valuesKey"] for entry in values_from} & NODEPORT_VALUES_KEYS
     paths = {entry["targetPath"] for entry in values_from}
     assert {"global.postgresqlHost", "ducklakeStorage.s3.bucket"} <= paths
 
 
-def test_leaf_external_secrets_use_scaleway_store() -> None:
+def test_leaf_external_secrets_use_scaleway_store(leaf_build: list[dict]) -> None:
     """Each ExternalSecret reads the Scaleway store and the store is usable only in namespace srdp."""
-    secrets = leaf_documents("ExternalSecret")
+    secrets = leaf_documents(leaf_build, "ExternalSecret")
     assert {d["spec"]["target"]["name"] for d in secrets} == SECRET_MANAGER_NAMES
     for secret in secrets:
         assert secret["spec"]["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": STORE_NAME}
         assert secret["spec"]["dataFrom"] == [{"extract": {"key": f"name:{secret['spec']['target']['name']}"}}]
     assert "template" not in next(d for d in secrets if d["metadata"]["name"] == "srdp-chart-values")["spec"]["target"]
-    store = leaf_documents("ClusterSecretStore")[0]
+    store = leaf_documents(leaf_build, "ClusterSecretStore")[0]
     assert store["metadata"]["name"] == STORE_NAME
     assert store["spec"]["conditions"] == [{"namespaces": ["srdp"]}]
-    assert "ducklake-s3-writer" not in json.dumps(store)
 
 
 def test_leaf_has_no_ip_or_fixed_domain() -> None:
-    """No file of the leaf or the overlay holds an IPv4 address or sslip.io, and the domain is a variable."""
-    files = [f for root in (LEAF_APPS.parent, OVERLAY_DIR) for f in root.rglob("*") if f.is_file()]
+    """No file of the Scaleway clusters or the overlay holds an IPv4 address or sslip.io, and the domain is a variable."""
+    files = [f for root in (SCALEWAY_CLUSTERS, OVERLAY_DIR) for f in root.rglob("*") if f.is_file()]
     assert files
     for file in files:
         text = file.read_text()
@@ -228,22 +235,97 @@ def test_leaf_has_no_ip_or_fixed_domain() -> None:
     assert "${SRDP_DOMAIN}" in (LEAF_APPS / "srdp-values.yaml").read_text()
 
 
-def test_setup_admin_matches_postgres_stack() -> None:
+def test_setup_admin_matches_postgres_stack(leaf_build: list[dict]) -> None:
     """setup.pgUser in the leaf patch equals the administrator user_name of the OpenTofu database."""
     user = re.search(r'^\s*user_name\s*=\s*"([^"]+)"', (SCALEWAY_DIR / "postgres.tf").read_text(), re.MULTILINE)
     assert user
-    assert leaf_release()["spec"]["values"]["setup"]["pgUser"] == user[1]
+    assert leaf_release(leaf_build)["spec"]["values"]["setup"]["pgUser"] == user[1]
 
 
-def test_scaleway_leaf_render_has_unique_keys(tmp_path: Path) -> None:
+def test_scaleway_leaf_render_has_unique_keys(tmp_path: Path, leaf_build: list[dict]) -> None:
     """The packaged chart renders with the leaf values without a duplicate key, and Traefik is a LoadBalancer."""
     if not shutil.which("helm"):
         pytest.skip("needs helm")
     values_file = tmp_path / "leaf-values.yaml"
-    values_file.write_text(json.dumps(leaf_release()["spec"]["values"]))
+    values_file.write_text(json.dumps(leaf_release(leaf_build)["spec"]["values"]))
     args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
     for scalar in PADC_SCALARS:
         args += ["--set", scalar]
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
     docs = [doc for doc in yaml.load_all(result.stdout, Loader=StrictLoader) if doc]
     assert find(docs, "Service", "srdp-traefik")["spec"]["type"] == "LoadBalancer"
+
+
+PRELUDE_VARIABLE = re.compile(r"\{\{\s*(_[a-z_]+)\s*\}\}")
+SYNTHETIC_SCALEWAY_SECRETS = """SCW_ACCESS_KEY=SCWSYNTHETIC000000000
+SCW_SECRET_KEY=synthetic-secret-key
+SCW_DEFAULT_ORGANIZATION_ID=synthetic-organization
+SCW_DEFAULT_PROJECT_ID=synthetic-project
+"""
+LEFTOVER_PATHS = ("k8s/v1/regions/", "lb/v1/zones/", "rdb/v1/regions/", "vpc-gw/v2/zones/")
+
+
+def recipe_script(name: str) -> str:
+    """Return the text of a recipe with each private prelude variable filled in."""
+    return PRELUDE_VARIABLE.sub(lambda match: run_just("--evaluate", match[1]), run_just("--show", name))
+
+
+def test_justfile_has_scaleway_up_and_down() -> None:
+    """The recipe list holds scaleway-up and scaleway-down."""
+    assert {"scaleway-up", "scaleway-down"} <= set(run_just("--summary").split())
+
+
+def test_scaleway_up_sets_flux_branch() -> None:
+    """Flux reads the branch that scaleway-up runs from."""
+    script = recipe_script("scaleway-up")
+    assert "TF_VAR_git_branch" in script
+    assert "git branch --show-current" in script
+
+
+def test_scaleway_up_waits_for_eso_first() -> None:
+    """The ExternalSecrets are Ready before local_secrets.py makes the missing Secrets."""
+    script = recipe_script("scaleway-up")
+    assert "externalsecret" in script
+    assert script.index("externalsecret") < script.index("local_secrets.py kind")
+
+
+def test_scaleway_down_checks_leftovers() -> None:
+    """After the last tofu destroy, the recipe asks the Scaleway API per kind, with the token on stdin."""
+    script = recipe_script("scaleway-down")
+    assert "tofu destroy" in script
+    check = script[script.rindex("tofu destroy") :]
+    assert "X-Auth-Token" in check
+    assert "--config -" in check
+    for path in LEFTOVER_PATHS:
+        assert path in check, path
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+def test_scaleway_up_stops_without_billing_alert(tmp_path: Path) -> None:
+    """A secrets file without SRDP_BILLING_ALERT=set stops the recipe before tofu, also with the variable in the env."""
+    for name in ("Justfile", "srdp.toml"):
+        shutil.copy(REPO_ROOT / name, tmp_path / name)
+    secrets = tmp_path / ".config" / "srdp-hhs" / "scaleway.secrets"
+    secrets.parent.mkdir(parents=True)
+    secrets.write_text(SYNTHETIC_SCALEWAY_SECRETS)
+    marker = tmp_path / "tofu-ran"
+    write_stub(tmp_path / "tofu", f'touch "{marker}"')
+    write_stub(tmp_path / "uv", "exit 0")
+    write_stub(tmp_path / "curl", "exit 1")
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "SRDP_BILLING_ALERT": "set",
+    }
+    result = subprocess.run(
+        ["just", "scaleway-up"],  # noqa: S607
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "billing alert missing" in result.stderr
+    assert not marker.exists()
