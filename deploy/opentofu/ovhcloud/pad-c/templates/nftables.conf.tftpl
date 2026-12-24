@@ -15,5 +15,8 @@ table inet srdp_firewall {
 %{ for r in rules ~}
     ip saddr { ${join(", ", r.sources)} } ${r.protocol} dport ${r.port} accept comment "${r.comment}"
 %{ endfor ~}
+%{ for r in interface_rules ~}
+    iifname "${r.interface}" ${r.protocol} dport ${r.port} accept comment "${r.comment}"
+%{ endfor ~}
   }
 }

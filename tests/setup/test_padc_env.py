@@ -12,7 +12,9 @@ import pytest
 
 from srdp.setup.padc_env import (
     EXTERNAL_SECRET,
+    HELM_CHART,
     HELM_RELEASE,
+    HELM_REPOSITORY,
     KUSTOMIZATION,
     Cluster,
     DnsZone,
@@ -22,7 +24,13 @@ from srdp.setup.padc_env import (
 )
 
 ZONE = "stage.hhs.example.test"
-KIND_NAMES = {KUSTOMIZATION: "kustomization", HELM_RELEASE: "release", EXTERNAL_SECRET: "secret"}
+KIND_NAMES = {
+    KUSTOMIZATION: "kustomization",
+    HELM_RELEASE: "release",
+    EXTERNAL_SECRET: "secret",
+    HELM_CHART: "chart",
+    HELM_REPOSITORY: "repository",
+}
 
 
 def resource(namespace: str, name: str, **status: str) -> dict:
@@ -52,7 +60,8 @@ class FakeKubectl:
             return ""
         if "--all" in args:
             self.events.append(f"delete all {kind}")
-            self.objects[kind] = []
+            if kind not in self.stuck:
+                self.objects[kind] = []
             if "persistentvolumes" not in self.stuck:
                 self.objects["persistentvolumes"] = []
             return ""
@@ -108,6 +117,8 @@ def full_cluster() -> dict[str, list[dict]]:
             {"metadata": {"namespace": "srdp", "name": "web"}, "spec": {"type": "ClusterIP"}, "status": {}},
         ],
         "persistentvolumes": [{"metadata": {"name": "pvc-1"}, "spec": {}, "status": {}}],
+        HELM_CHART: [resource("flux-system", "srdp-srdp")],
+        HELM_REPOSITORY: [resource("flux-system", "srdp")],
     }
 
 
@@ -154,6 +165,18 @@ def test_sync_order() -> None:
         "rollout deployment/srdp-zitadel",
     ]
     assert [events.index(e) for e in order] == sorted(events.index(e) for e in order)
+
+
+def test_sync_after_drain_resumes_releases() -> None:
+    """A drain suspends each HelmRelease, and the next sync resumes it before it waits."""
+    kubectl = FakeKubectl(full_cluster())
+    run_drain(kubectl)
+    kubectl.objects[HELM_RELEASE] = [resource("external-secrets", "external-secrets")]
+    kubectl.objects[HELM_RELEASE][0]["spec"]["suspend"] = True
+    kubectl.events.clear()
+    run_sync(kubectl)
+    events = kubectl.events
+    assert events.index("resume release external-secrets") < events.index("refresh release external-secrets")
 
 
 def test_sync_refreshes_every_release() -> None:
@@ -220,7 +243,17 @@ def test_drain_order() -> None:
         "resume release external-dns-traefik",
         "delete release external-dns-traefik",
         "delete all persistentvolumeclaims",
+        "suspend release external-secrets",
+        f"delete all {HELM_CHART}",
+        f"delete all {HELM_REPOSITORY}",
     ]
+
+
+def test_drain_waits_for_flux_sources() -> None:
+    """A HelmChart that stays fails the drain and is named."""
+    kubectl = FakeKubectl(full_cluster(), stuck=frozenset({HELM_CHART}))
+    with pytest.raises(TimeoutError, match="flux-system/srdp-srdp"):
+        run_drain(kubectl)
 
 
 def test_drain_keeps_external_dns_with_records() -> None:

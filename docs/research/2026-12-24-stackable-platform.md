@@ -7,6 +7,7 @@ Vraag 4 tot en met 7 zijn op papier beantwoord, met de documentatie van Stackabl
 Op papier neemt Stackable Kafka en Trino over.
 Dagster, DuckDB met DuckLake, Kafka Connect met Debezium, Lakekeeper, Zitadel, de opslag, PostgreSQL en Apicurio blijven ernaast draaien.
 Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).
+Stackable wordt niet de basis voor de richting "volledig Europees", en een live run staat niet gepland.
 
 Deze notitie hoort bij #176 en milestone 7 (Verkenning: keuzes naar een platform in productie).
 De code staat in `spikes/stackable/`, de tests in `tests/spikes/test_stackable.py`, en de recepten heten `spike-stackable-run` en `spike-stackable-down` in de `Justfile`.
@@ -390,22 +391,35 @@ De log `.data/stackable-spike/up.log` blijft staan als bewijs, buiten git.
 
 ### Advies
 
-Maak Stackable nu nog niet de basis voor de richting "volledig Europees".
-Het praktische bewijs voor de failover, de keten en Trino ontbreekt, en dat bewijs was de kern van de gekozen opzet.
+Maak Stackable niet de basis voor de richting "volledig Europees".
+De maintainer besloot dat op 24 december 2026 na deze spike, zonder live run, en sloot daarom #390.
+Een live run zou alleen beslissen tussen Stackable en Strimzi voor een eigen Kafka-cluster, en de redenen hieronder laten Stackable al eerder afvallen.
 
-Nu staat al vast dat Stackable een deel van de stack levert.
-Het levert de operators voor Kafka en Trino, en daarnaast de secret-, listener- en commons-operator.
+Stackable levert van onze stack alleen de operators voor Kafka en Trino, met daarnaast de secret-, listener- en commons-operator.
 Dagster, DuckDB met DuckLake, Kafka Connect met Debezium, Lakekeeper, PostgreSQL, de opslag, Zitadel en Apicurio blijven eigen beheer.
-Een Europese partij met ondersteuning staat dan achter Kafka en Trino, en de andere onderdelen houden hun eigen terugval uit [de keuzelijst](../reference/keuzes-nu-en-later.md).
-Bij Stackable vraagt het platform ook een uitzondering of eigen builds voor de images, en een login via Keycloak voor Airflow en Superset.
+
+Het bredere aanbod van Stackable, met Trino, Superset, OpenSearch en Airflow, voegt weinig toe.
+Die onderdelen gaan wij deels zelf inbouwen en testen, en dan bouwen wij de kennis ervan zelf op.
+
+De ondersteuning maakt het verdienmodel ingewikkelder.
+Alles wat wij anders willen dan Stackable biedt, blijft onze ondersteuning, zoals Zitadel in plaats van Keycloak, geharde images op `dhi.io`, DuckLake en Dagster.
+Een instelling krijgt dan twee loketten, en bij een storing moet eerst iemand uitzoeken of de fout in een operator of in onze integratie zit.
+De CRD's en de configuratie van Stackable komen daarbij in onze chart, terwijl het contract maar een deel van de stack dekt.
+
+Wat overblijft is het dagelijkse beheer van Kafka en Trino door een operator.
+Voor Kafka doen de managed Kafka van OVHcloud of Strimzi dat ook.
 
 Houd voor #105 het advies van #165 aan, de managed Kafka van OVHcloud met Debezium in een eigen Kafka Connect.
-Die opzet is gemeten, en de failover van Stackable niet.
+Die opzet is gemeten.
 De keuze tussen de managed Kafka en een eigen cluster hangt aan de grens voor de maandprijs die de maintainer nog kiest.
-Kiest de maintainer voor een eigen cluster, kies dan tussen Stackable en Strimzi na een live run van deze spike.
+Kiest de maintainer voor een eigen cluster, vergelijk dan Strimzi met de managed Kafka.
 De mTLS-clients van #165 passen bij beide.
 
-Deze punten wachten op een live run.
+### Herhaling
+
+Een live run staat niet gepland.
+De bestanden in `spikes/stackable/` en de recepten blijven staan, zodat een herhaling mogelijk blijft.
+Deze punten zijn niet live gemeten.
 
 - De failover met de regels `messages-during-outage`, `messages-after-restart` en `isr-after-restart`.
 - De keten met `chain-messages`.
@@ -413,7 +427,6 @@ Deze punten wachten op een live run.
 - Het geheugen met de `MEMORY`-regels.
 - Alle punten onder "nog niet live bewezen" bij vraag 1, 2 en 3.
 
-Zet voor die run `Delegate=yes` voor `user@.service`, zoals [Hostinstelling voor een herhaling](#hostinstelling-voor-een-herhaling) beschrijft, op een moment dat de demo-stack en de lopende runs mogen stoppen.
+Zet voor een herhaling `Delegate=yes` voor `user@.service`, zoals [Hostinstelling voor een herhaling](#hostinstelling-voor-een-herhaling) beschrijft, op een moment dat de demo-stack en de lopende runs mogen stoppen.
 Zet `productVersion` van Trino op 483 of 477.
 Draai dan `just spike-stackable-run` en `just spike-stackable-down`, en werk deze notitie en de rijen in de keuzelijst bij met de `RESULT`-regels.
-Dit advies krijgt een comment op #105 in pad D.
