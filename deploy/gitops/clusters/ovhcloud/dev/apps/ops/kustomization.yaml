@@ -1,4 +1,4 @@
-# The last PR of #236 includes this folder in apps/kustomization.yaml.
+# apps/kustomization.yaml includes this folder. It needs the class filter of srdp-operator-split.yaml.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

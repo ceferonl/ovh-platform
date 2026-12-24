@@ -7,15 +7,16 @@ import streamlit as st
 
 from report.data import CURRENT_SQL, ReportTotals, load_report, to_csv, to_parquet
 from report.view import department_chart_rows, fte_delta_label, previous_version_label, table_rows
-from srdp.io.ducklake import setup_ducklake
+from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog
 
 st.set_page_config(page_title="HR-rapport", page_icon=":material/groups:", layout="wide")
 
 
 @st.cache_resource
-def get_connection() -> duckdb.DuckDBPyConnection:
-    """Return the cached DuckLake connection, shared by all sessions of the process."""
-    return setup_ducklake()
+def get_lake() -> tuple[LakeCatalog, duckdb.DuckDBPyConnection]:
+    """Return the cached lake catalog and its connection, shared by all sessions of the process."""
+    catalog = get_lake_catalog(LakeSettings())
+    return catalog, catalog.connect()
 
 
 @st.cache_data(ttl="30s")
@@ -25,7 +26,7 @@ def load_cached_report() -> tuple[pl.DataFrame, ReportTotals]:
     Returns:
         The report rows and the report totals.
     """
-    report = load_report(get_connection())
+    report = load_report(*get_lake())
     return report.rows, report.totals
 
 

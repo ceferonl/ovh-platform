@@ -10,4 +10,5 @@
   - `docs/reference/keuzes-nu-en-later.md`: per onderwerp wat de demo nu doet en wat beter past bij een platform in productie
   - `docs/reference/ovhcloud-programmas.md`: Startup Program en Partner Program van OVHcloud, met tegoed, niveaus, supportprijzen en open vragen
   - `docs/reference/ontsluitingslaag.md`: platen en tekst van de stromen tussen bron en platform, met beslistabel
+  - `docs/reference/roadmap.md`: later werk per moment waarop het nodig wordt, met het gesloten issue
   - `docs/reference/srdp.md`: vastgepinde commit, uitbreidpunten, valkuilen, DuckDB-versie per omgeving

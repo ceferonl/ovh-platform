@@ -30,9 +30,9 @@ Flux leest de branch van de issue op GitHub.
 
 Doe deze stappen eenmalig in de console van Scaleway.
 
-1. Maak een Project voor de testrun, bijvoorbeeld `srdp-hhs-clouds`.
-2. Zet een billing alert van 25 euro op de Organization.
-3. Maak een IAM-applicatie met de naam `srdp-hhs-tofu`.
+1. Maak een Project voor de testrun, bijvoorbeeld `polder`.
+2. Zet een billing alert van 200 euro op de Organization.
+3. Maak een IAM-applicatie met de naam `platform-tofu`.
 4. Maak een IAM-policy voor de applicatie.
 5. Voeg de permission sets uit de volgende tabel toe als regels met het testproject als scope.
 6. Voeg `IAMManager` toe als aparte regel met de Organization als scope.
@@ -72,11 +72,11 @@ Vul in het bestand deze vijf sleutels.
 
 | Sleutel | Inhoud |
 |---|---|
-| `SCW_ACCESS_KEY` | Access key van `srdp-hhs-tofu`. |
-| `SCW_SECRET_KEY` | Secret key van `srdp-hhs-tofu`. |
+| `SCW_ACCESS_KEY` | Access key van `platform-tofu`. |
+| `SCW_SECRET_KEY` | Secret key van `platform-tofu`. |
 | `SCW_DEFAULT_ORGANIZATION_ID` | ID van de Organization. |
 | `SCW_DEFAULT_PROJECT_ID` | ID van het testproject. |
-| `SRDP_BILLING_ALERT` | `set`, nadat de billing alert van 25 euro bestaat. |
+| `SRDP_BILLING_ALERT` | `set`, nadat de billing alert van 200 euro bestaat. |
 
 Zet `SRDP_BILLING_ALERT=set` pas na de billing alert.
 `just scaleway-up` weigert te starten zonder die regel.
@@ -145,6 +145,8 @@ Draai haar alleen tegen deze testomgeving.
 
 ## Omgeving afbreken
 
+Maak eerst de demo-video, zoals de sectie "Demo-video van de run" in `docs/demo/testset-cloudrun.md` beschrijft.
+
 `just scaleway-down` zet de ACL van de Kubernetes-API eerst op het huidige publieke IP.
 Het recept werkt dus ook vanaf een ander IP dan `just scaleway-up`.
 Zonder antwoord van `api.ipify.org` blijft de ACL zoals hij is.
@@ -176,8 +178,8 @@ Verwijder het daar.
 ## Na de run
 
 1. Verwijder de regel `IAMManager` uit de policy.
-2. Trek de API-sleutel van `srdp-hhs-tofu` in.
-3. Verwijder de applicatie `srdp-hhs-tofu`, als je haar niet meer nodig hebt.
+2. Trek de API-sleutel van `platform-tofu` in.
+3. Verwijder de applicatie `platform-tofu`, als je haar niet meer nodig hebt.
 4. Verwijder de regels met secrets uit `~/.config/platform/scaleway.secrets`, of verwijder het bestand.
 5. Noteer het domein, de versie van Kubernetes, de versie van PostgreSQL en de revisie van `flux2-sync` in het issue.
 

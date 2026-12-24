@@ -9,6 +9,7 @@ spec:
   partitions: 1
   replicas: 3
   config:
+    cleanup.policy: delete
     retention.ms: -1
     min.insync.replicas: "2"
 ---
@@ -23,6 +24,7 @@ spec:
   partitions: 1
   replicas: 3
   config:
+    cleanup.policy: delete
     retention.ms: -1
     min.insync.replicas: "2"
 ---
@@ -37,6 +39,7 @@ spec:
   partitions: 1
   replicas: 3
   config:
+    cleanup.policy: delete
     retention.ms: -1
     min.insync.replicas: "2"
 ---
@@ -111,6 +114,7 @@ spec:
   partitions: 1
   replicas: 3
   config:
+    cleanup.policy: delete
     retention.ms: 604800000
     retention.bytes: 67108864
     min.insync.replicas: "2"
@@ -126,6 +130,7 @@ spec:
   partitions: 1
   replicas: 3
   config:
+    cleanup.policy: delete
     retention.ms: 604800000
     retention.bytes: 67108864
     min.insync.replicas: "2"

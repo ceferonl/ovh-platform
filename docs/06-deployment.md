@@ -378,7 +378,7 @@ To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
-Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-platform-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
 Each file `atlantis-<server>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
 `TF_VAR_github_apps` is a map with the keys `nonprod` and `prod`, and each key holds `app_id` and `installation_id`.
 `TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
@@ -432,7 +432,7 @@ The versions were Atlantis 0.50.0, OpenTofu 1.13.13 and Traefik 3.8.3 on Debian 
 On dev, the plan also held the replace of the mesh router (#326) and drift of the load balancer (#246).
 Only the API allow-list was applied there, with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
 
-Give the Apps `srdp-hhs-atlantis-nonprod` and `srdp-hhs-atlantis-prod` the same repository permissions.
+Give the Apps `platform-atlantis-nonprod` and `platform-atlantis-prod` the same repository permissions.
 
 | Permission | Level | Manifest of Atlantis v0.50.0 |
 |---|---|---|
@@ -482,7 +482,7 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 - The variable `atlantis_plan_users` lists the users that may run only `plan`.
 - Its default is `["github-actions[bot]"]`.
 - A manual `atlantis plan` comment still works.
-- The workaround with a comment of `srdp-hhs-agent` after a green `CI` run is no longer needed.
+- The workaround with a comment of `platform-deploy-agent` after a green `CI` run is no longer needed.
 - The workflow skips a draft pull request without a wait.
 
 Every push to a pull request of an environment shows `atlantis/plan`, `atlantis/policy_check` and `atlantis/apply` as success with "0/0 projects".
@@ -514,7 +514,7 @@ The recipe does these steps.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
    It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`.
    It empties the bucket.
-   It opens a pull request from `srdp-hhs-agent` that adds `envs/<env>/DESTROY`.
+   It opens a pull request from `platform-deploy-agent` that adds `envs/<env>/DESTROY`.
 
 Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
@@ -802,7 +802,9 @@ The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certif
 It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
 It keeps other keys in that secret.
 It also creates the demo project in Zitadel and writes its ID to the ConfigMap `srdp-oeapi`, so the API pod can start.
-The service accounts go to `~/.config/platform/hhs-padc-<env>-accounts` with mode 600.
+The service accounts go to `~/.config/platform/padc-<env>-accounts` with mode 600.
+The recipe renames an accounts file that still has a prefix.
+It removes only the old accounts that this file names.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.
@@ -904,7 +906,8 @@ Traefik gets a wildcard certificate through DNS-01 with the resolver `le-dns`.
 The OVHcloud key for DNS-01 comes from `srdp/srdp-external-dns`, through the ExternalSecret `srdp-traefik-private-dns`.
 
 The layer is in the folder `apps/ops/` of each leaf under `deploy/gitops/clusters/ovhcloud/`.
-No leaf lists that folder in `apps/kustomization.yaml` yet, so a merge changes no environment.
+The leaf of dev lists that folder in `apps/kustomization.yaml`, so Flux applies the layer on dev.
+The leaves of stage and prod do not list it yet.
 The layer serves `dagster.ops.<domain>` and gives a read-write Dagster webserver to operators only.
 A NetworkPolicy keeps the read-write webserver away from all other pods.
 The pad C layer `values-padc.yaml` sets `api.dagsterReadOnlyWebserver`, so the API uses the read-only webserver.
@@ -914,11 +917,13 @@ To add the layer to a leaf, do these steps.
 
 1. Release the chart with the class filters and the pad C API switch.
 2. Set the new chart pin in the leaf.
+   Dev keeps chart `0.1.0-rc.5` until #356 and does steps 1 and 2 in another way, as step 10 of [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
 3. Add `ops` to `apps/kustomization.yaml` of the leaf.
    Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
 
-The live proof is open in #236.
+The live proof on dev is in [#236](https://github.com/ceferonl/polder/issues/236#issuecomment-8043956341).
+It ran on 2026-12-24 on Kubernetes 1.35.11, as an upgrade of an existing installation.
 
 ### Dev: temporary route through the demo project
 
@@ -938,9 +943,8 @@ The load balancer has size `SMALL`, no Floating IP and one TCP listener on port 
 The listener allows only the `/32` of the mesh router (`allowed_cidrs`).
 The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
 The Service uses `externalTrafficPolicy: Local`.
-Therefore expect only the node with the Traefik pod to be healthy.
-Expect the other members to show `ERROR`.
-The live run has not checked this on this load balancer.
+Therefore only the node with the Traefik pod is `ONLINE`.
+The other members show `ERROR`, and that is normal.
 An apply without `mesh_router_private_ip` stops at a precondition.
 A destroy works without it.
 
@@ -948,7 +952,7 @@ The dev patch `deploy/gitops/clusters/ovhcloud/dev/apps/ops/traefik-private-node
 It sets the Service to NodePort `30444` with `externalTrafficPolicy: Local` and removes the web port.
 It adds a NetworkPolicy through `extraObjects`.
 The policy takes its CIDR from the key `ops-lb-source-cidr` of `srdp/srdp-chart-values`, which holds `integration_range`.
-The dev leaf does not list `ops` yet.
+The dev leaf lists `ops`.
 
 **Rights.**
 These steps are step 1 of "Build it the first time".
@@ -963,7 +967,8 @@ To turn it on, do these steps.
 3. Run `just padc-access dev`.
 
 **Build it the first time.**
-The live run has not tested these steps.
+All steps ran live on dev on 2026-12-24.
+In that run, `apply -refresh-only` replaced step 2, because only the outputs had to change.
 Pad C and pad D of dev must exist, and the mesh router must be on.
 Do these steps in this order.
 
@@ -974,15 +979,20 @@ Do these steps in this order.
 4. Run `just ops-lb-apply dev`.
    Until step 10, expect no healthy member.
 5. Run `just padc-secrets dev`, which writes `ops-lb-source-cidr`, `ops-lb-ip` and `mesh/routes`.
-6. Run `just padc-hub-plan` and review the plan.
+6. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns` and review the plan.
+   Expect a replace of `terraform_data.headscale_files`, which holds the new DNS record.
+   Expect also a replace of `terraform_data.atlantis_env["nonprod/dev"]`, because step 1 changed `ovhcloud-dev.secrets`.
 7. If the plan changes the hub, run `just padc-hub-apply`.
 8. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
 9. Run `just padd-netcheck dev`.
 10. Do the steps under "To add the layer to a leaf" for the dev leaf.
-    The chart release must have the class filters of [#297](https://github.com/ceferonl/polder/issues/297).
-    Merge the chart pin first.
-    Check that the public Traefik and the API run the new version.
+    The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
+    Chart `0.1.0-rc.5` does not have it, so the patch `srdp-operator-split.yaml` of the dev leaf sets it.
+    The patch also points the API at the read-only Dagster webserver.
+    Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
+    Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
     Merge `ops` last, in a separate change.
+    Remove the patch when #356 pins a `platform-v*` chart.
 11. Run `just padd-netcheck dev` again, which now checks the NodePort.
 
 Step 4 can fail because another port in demo already has `10.10.15.253`.
@@ -1010,10 +1020,29 @@ The members of the load balancer follow the nodes only at an apply.
 Do these steps after each node change, such as an MKS upgrade or a node replacement.
 
 1. Run `just padc-apply dev`.
-2. Run `just ops-lb-apply dev`.
+   While the mesh router is on, expect the recipe to end with the `auto_assign_public_ip` error.
+   The members of the public load balancer are then already replaced.
+2. After that error, run `just _padc-tofu dev PLAN output node_addresses`.
+   Check that the list holds the addresses of the current nodes.
+   If the list is old, do step 3 of "After a new mesh router".
+3. Run `just ops-lb-apply dev`.
 
 After step 1 the public route works again.
-After step 2 the operator route works again.
+After step 3 the operator route works again.
+
+The live run on 2026-12-24 replaced one node and moved the Traefik pod to the new node.
+The operator route failed until step 3.
+The router was not tainted after the error, and it kept its address.
+
+**Replace one node of dev.**
+The delete of a node through the OVHcloud API also lowers `desiredNodes` of the node pool by one.
+`just padc-apply dev` does not set that value back, because OpenTofu ignores it.
+
+1. Delete the node with `DELETE /cloud/project/{serviceName}/kube/{kubeId}/node/{nodeId}`.
+2. Set `desiredNodes` back to 2 with `PUT /cloud/project/{serviceName}/kube/{kubeId}/nodepool/{nodePoolId}`.
+3. Wait until the new node is `Ready`.
+   This took about 3 minutes in the live run.
+4. Do the steps under "After a node change of dev".
 
 **After a new mesh router.**
 A new mesh router has a new private address.
@@ -1029,7 +1058,7 @@ The listener allows the old address until `ops-lb-apply` reads the new one.
 Do not skip step 3.
 After the error, the pad C state keeps the old `mesh_router_private_ip`.
 `ops-lb-apply` then reads the old address and exits green, while the listener blocks the new router.
-The output `node_addresses` is stale in the same way.
+The output `node_addresses` can be stale in the same way.
 
 **Roll back.**
 

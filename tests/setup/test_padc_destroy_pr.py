@@ -106,7 +106,7 @@ def test_parse_repo_hides_userinfo_token() -> None:
 def test_read_app_ids(tmp_path: Path) -> None:
     """The two keys of the .ids file give the App and installation id."""
     path = tmp_path / "app.ids"
-    path.write_text("GITHUB_APP_ID_SRDP_HHS_AGENT=123\nGITHUB_APP_INSTALLATION_ID_SRDP_HHS_AGENT=456\n")
+    path.write_text("GITHUB_APP_ID_PLATFORM_DEPLOY_AGENT=123\nGITHUB_APP_INSTALLATION_ID_PLATFORM_DEPLOY_AGENT=456\n")
     ids = read_app_ids(path)
     assert (ids.app_id, ids.installation_id) == ("123", "456")
 

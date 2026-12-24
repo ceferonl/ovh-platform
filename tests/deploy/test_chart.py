@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
-from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expression
+from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expressions
 
 from srdp.setup.bootstrap import DATABASE_WAIT_SECONDS, DatabaseTarget
 from srdp.setup.garage import GARAGE_WAIT_SECONDS
@@ -933,14 +933,14 @@ def test_monitoring_alloy_reads_its_namespace(local_monitoring: list[Manifest]) 
     assert "http://monitoring-loki:3100/loki/api/v1/push" in config
 
 
-def test_monitoring_alloy_redacts_oidc(local_monitoring: list[Manifest]) -> None:
-    """The pod logs pass the same redact stage as in Compose before Loki."""
+def test_monitoring_alloy_redacts_as_compose(local_monitoring: list[Manifest]) -> None:
+    """The pod logs pass the same redact stages as in Compose before Loki."""
     config = find(local_monitoring, "ConfigMap", "monitoring-alloy-config")["data"]["config.alloy"]
     assert re.search(
         r'loki\.source\.kubernetes "pods" \{[^}]*forward_to\s*=\s*\[loki\.process\.redact\.receiver\]', config
     )
     assert config.count("loki.write.loki.receiver") == 1
-    assert redact_expression(config) == redact_expression(ALLOY_CONFIG.read_text())
+    assert redact_expressions(config) == redact_expressions(ALLOY_CONFIG.read_text())
 
 
 def test_monitoring_alloy_no_usage_stats(local_monitoring: list[Manifest]) -> None:
@@ -2633,6 +2633,44 @@ def azure_helm_args() -> tuple[str, ...]:
 def azure() -> list[Manifest]:
     """Render the five Azure layers with the postgres, domain and public IP args."""
     return render(*AZURE_FILES, extra_args=azure_helm_args())
+
+
+def _setup_env(manifests: list[Manifest]) -> dict[str, str | None]:
+    """Return the literal env values of the srdp-setup Job."""
+    job = next(m for m in manifests if m["kind"] == "Job" and m["metadata"]["name"] == "srdp-setup")
+    return {item["name"]: item.get("value") for item in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+
+def test_azure_setup_grants_itself_new_roles(azure: list[Manifest]) -> None:
+    """The admin of a Flexible Server is no superuser, so it needs SET on the roles it creates."""
+    assert _setup_env(azure)["PGOPTIONS"] == "-c createrole_self_grant=set,inherit"
+
+
+def test_setup_has_no_pgoptions_by_default() -> None:
+    """Without setup.pgOptions the Job sets no PGOPTIONS."""
+    assert "PGOPTIONS" not in _setup_env(render())
+
+
+def _setup_pod(manifests: list[Manifest]) -> dict[str, Any]:
+    """Return the pod spec of the srdp-setup Job."""
+    return find(manifests, "Job", "srdp-setup")["spec"]["template"]["spec"]
+
+
+def test_azure_owners_can_create_in_public(azure: list[Manifest]) -> None:
+    """On Azure azure_pg_admin owns schema public, so template1 gives the database owner its rights before setup."""
+    [grant] = _setup_pod(azure)["initContainers"]
+    env = {item["name"]: item.get("value") for item in grant["env"]}
+    assert env["TEMPLATE_SQL"] == "GRANT USAGE, CREATE ON SCHEMA public TO pg_database_owner"
+    assert (env["PGHOST"], env["PGPORT"], env["PGUSER"]) == ("pg.example.internal", "5432", "platformadmin")
+    assert env["PGSSLMODE"] == "verify-full"
+    assert "postgres-ca" in {mount["name"] for mount in grant["volumeMounts"]}
+    assert grant["image"] == next(image for image in compose_images() if split_image(image)[0] == "postgres")
+    assert "seq 1 60" in grant["command"][-1]
+
+
+def test_setup_leaves_template1_by_default() -> None:
+    """Without setup.templateSql the Job has no init container."""
+    assert "initContainers" not in _setup_pod(render())
 
 
 def _secret_reads(node: object) -> set[tuple[str, bool]]:

@@ -580,6 +580,28 @@ def test_leaf_traefik_fixed_node_ports(env: str, tmp_path: Path) -> None:
     assert {port["name"]: port["nodePort"] for port in service["spec"]["ports"]} == TRAEFIK_NODE_PORTS
 
 
+def test_dev_leaf_public_traefik_class() -> None:
+    """The dev leaf itself limits the public Traefik to its class, because the pinned chart does not."""
+    traefik = built_release("dev")["spec"]["values"]["traefik"]
+    assert traefik["providers"]["kubernetesIngress"]["ingressClass"] == "srdp-traefik"
+    assert traefik["ingressClass"]["isDefaultClass"] is False
+
+
+def test_dev_leaf_api_reads_only_dagster() -> None:
+    """The dev leaf points the API at the read-only Dagster webserver and keeps the Traefik post-renderer."""
+    patches = [p for r in built_release("dev")["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
+    by_target = {p["target"]["name"]: yaml.safe_load(p["patch"]) for p in patches}
+    assert set(by_target) == {"srdp-traefik", "api"}
+    (container,) = by_target["api"]["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == "api"
+    assert container["env"] == [
+        {
+            "name": "DAGSTER_GRAPHQL_URL",
+            "value": "http://srdp-dagster-webserver-read-only.srdp.svc.cluster.local:80/graphql",
+        }
+    ]
+
+
 DNS_CLASS = "srdp-traefik"
 DNS_RELEASES = ("ingress", "traefik")
 
@@ -1162,13 +1184,24 @@ def test_dev_ops_patch_targets_release() -> None:
     assert patch["target"] == {"kind": "HelmRelease", "name": "srdp-traefik-private"}
 
 
-# #236 removes this test when it adds the ops layer to the leaf.
-@pytest.mark.parametrize("env", PADC_ENVS)
+@pytest.mark.parametrize("env", [e for e in PADC_ENVS if e != "dev"])
 def test_leaf_apps_without_ops(env: str) -> None:
-    """Until #236 the apps build of a leaf holds no part of the ops layer."""
+    """The apps build of stage and prod holds no part of the ops layer."""
     for doc in built_documents(GITOPS / f"clusters/ovhcloud/{env}/apps"):
         name = doc["metadata"]["name"]
         assert doc["metadata"].get("namespace") != PRIVATE_NAMESPACE
         assert not (doc["kind"] == "HelmRelease" and name == "srdp-traefik-private")
         assert doc["kind"] != "NetworkPolicy"
         assert doc["kind"] != "Ingress"
+
+
+def test_dev_leaf_apps_with_ops() -> None:
+    """The apps build of dev holds the private Traefik on its NodePort, the ops route and the Dagster policy."""
+    docs = built_documents(GITOPS / "clusters/ovhcloud/dev/apps")
+    release = find(docs, "HelmRelease", "srdp-traefik-private")
+    assert "ops-lb-source-cidr" in {r["valuesKey"] for r in release["spec"]["valuesFrom"]}
+    assert release["spec"]["values"]["service"]["type"] == "NodePort"
+    ingress = find(docs, "Ingress", "dagster-ops-ingress")
+    assert ingress["spec"]["ingressClassName"] == "srdp-traefik-private"
+    assert {rule["host"] for rule in ingress["spec"]["rules"]} == {f"dagster.ops.dev.{DOMAIN_ROOT}"}
+    assert find(docs, "NetworkPolicy", "dagster-webserver-read-write")["metadata"]["namespace"] == "srdp"
