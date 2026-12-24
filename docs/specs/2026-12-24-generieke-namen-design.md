@@ -1,6 +1,6 @@
 # Ontwerp: generieke namen in plaats van hhs
 
-Issue: volgt bij het plan.
+Issue: #355. Plan: `docs/specs/2026-12-24-generieke-namen-plan.md`.
 Status: goedgekeurd door de maintainer op 2026-12-24.
 Deze spec bevat geen implementatie en geen plan.
 
@@ -330,12 +330,12 @@ Een branch die daarna nog openstaat, wordt bijgewerkt met `git merge origin/main
 
 | Issue | Inhoud | Wanneer |
 |---|---|---|
-| Live namen op OVHcloud | Tofu-resourcenamen, state-bucket, `pad-c/` en de state-key, de Flux-URL en `deploy/gitops/` | Op een rustig moment, met een state-migratie en een nieuwe uitrol |
-| GitHub Apps en Entra-app | `srdp-hhs-agent`, `srdp-hhs-atlantis-*`, `srdp-hhs-demo-zitadel`, de namen van hun sleutelbestanden en de verwijzingen in docs en scripts | Na stap A |
-| Hostnamen | `<env>.hhs.<zone>` en andere URL's met `hhs` | Samen met of na het infra-issue |
-| HR-project opsplitsen | Generieke modules uit `projects/hr` naar `src/srdp/`, en de OEAPI-API uit het HR-project | Na stap B |
-| Lakehouse en integratie scheiden | Kafka uit `docker-compose.platform.yml` naar `docker-compose.integration.yml`, de lakehouse start zonder Kafka | Na het HR-issue |
-| Zitadel-accounts | `hhs-demo-client`, `hhs-demo-norole` en hun secrets-bestand | Veel later |
+| Live namen op OVHcloud (#356) | Tofu-resourcenamen, state-bucket, `pad-c/` en de state-key, de Flux-URL en `deploy/gitops/` | Op een rustig moment, met een state-migratie en een nieuwe uitrol |
+| GitHub Apps en Entra-app (#357) | `srdp-hhs-agent`, `srdp-hhs-atlantis-*`, `srdp-hhs-demo-zitadel`, de namen van hun sleutelbestanden en de verwijzingen in docs en scripts | Na stap A |
+| Hostnamen (#358) | `<env>.hhs.<zone>` en andere URL's met `hhs` | Samen met of na het infra-issue |
+| HR-project opsplitsen (#359) | Generieke modules uit `projects/hr` naar `src/srdp/`, en de OEAPI-API uit het HR-project | Na stap B |
+| Lakehouse en integratie scheiden (#360) | Kafka uit `docker-compose.platform.yml` naar `docker-compose.integration.yml`, de lakehouse start zonder Kafka | Na het HR-issue |
+| Zitadel-accounts (#361) | `hhs-demo-client`, `hhs-demo-norole` en hun secrets-bestand | Veel later |
 
 ## 10. Risico's
 
