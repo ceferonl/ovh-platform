@@ -227,6 +227,43 @@ def test_cdc_update_without_init_fails(conn):
         source.cdc_update(conn)
 
 
+def test_cdc_toggle_changes_surname_each_run(loaded):
+    """Each run gives employee 100050 another surname and changes nothing else."""
+    select = "SELECT achternaam FROM employee WHERE employee_id = '100050'"
+    others = "SELECT * FROM employee WHERE employee_id <> '100050' ORDER BY 1"
+    before = _query(loaded, others)
+    mutated = _query(loaded, "SELECT mutatiedatum FROM employee WHERE employee_id = '100050'")
+    surnames = [_query(loaded, select)[0][0]]
+    for _ in range(3):
+        source.cdc_toggle(loaded)
+        surnames.append(_query(loaded, select)[0][0])
+    assert surnames[1:] == ["Hofstra", "Postma", "Hofstra"]
+    assert surnames[0] != surnames[1]
+    assert _query(loaded, others) == before
+    assert _query(loaded, "SELECT mutatiedatum FROM employee WHERE employee_id = '100050'") == mutated
+
+
+def test_cdc_toggle_keeps_cdc_update_usable(loaded):
+    """The demo step cdc-update still works after a toggle, and the toggle works after it."""
+    source.cdc_toggle(loaded)
+    source.cdc_update(loaded)
+    source.cdc_toggle(loaded)
+    assert _query(loaded, "SELECT achternaam FROM employee WHERE employee_id = '100050'") == [("Hofstra",)]
+
+
+def test_cdc_toggle_without_employee_fails(loaded):
+    """Without the employee there is no change, so the toggle fails."""
+    source.cdc_delete(loaded)
+    with pytest.raises(source.SourceStateError, match="100050"):
+        source.cdc_toggle(loaded)
+
+
+def test_cdc_toggle_without_init_fails(conn):
+    """cdc-toggle without init fails and tells to run init first."""
+    with pytest.raises(source.SourceStateError, match="run init first"):
+        source.cdc_toggle(conn)
+
+
 def test_cdc_delete_keeps_the_contract(loaded):
     """cdc-delete removes the employee and leaves contract 100050-1."""
     before = {table: _query(loaded, f"SELECT * FROM {table} ORDER BY 1") for table in ("organisation_unit", "contract")}

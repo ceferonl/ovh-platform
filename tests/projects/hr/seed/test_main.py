@@ -30,6 +30,7 @@ def test_demo_sequence_succeeds(seed_env):
         "inject-bad",
         "fix-bad",
         "cdc-demo",
+        "cdc-toggle",
         "cdc-update",
         "cdc-delete",
         "reset",

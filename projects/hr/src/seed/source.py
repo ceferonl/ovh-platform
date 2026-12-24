@@ -23,6 +23,8 @@ CDC_DEMO_MUTATED_AT = datetime(2000, 1, 1, tzinfo=UTC)
 CDC_STEP_EMPLOYEE_ID = "100050"
 CDC_STEP_CONTRACT_ID = "100050-1"
 CDC_STEP_SURNAME = "Verbeek"
+# Two surnames other than CDC_STEP_SURNAME, so cdc-update still works after a toggle.
+CDC_TOGGLE_SURNAMES = ("Hofstra", "Postma")
 # The replication role and its publication have the same name.
 CDC_ROLE = "hr_cdc"
 CDC_PUBLICATION = "hr_cdc"
@@ -215,6 +217,27 @@ def cdc_update(conn: connection) -> None:
             "UPDATE employee SET achternaam = %s WHERE employee_id = %s", (CDC_STEP_SURNAME, CDC_STEP_EMPLOYEE_ID)
         )
     logger.info("Set surname %s on employee %s.", CDC_STEP_SURNAME, CDC_STEP_EMPLOYEE_ID)
+
+
+def cdc_toggle(conn: connection) -> None:
+    """Give employee ``CDC_STEP_EMPLOYEE_ID`` the other surname of ``CDC_TOGGLE_SURNAMES`` and keep its ``mutatiedatum``.
+
+    Raises:
+        SourceStateError: If the employee is missing.
+    """
+    first, second = CDC_TOGGLE_SURNAMES
+    with conn, conn.cursor() as cur:
+        _require_table(cur, "employee")
+        cur.execute(
+            "UPDATE employee SET achternaam = CASE WHEN achternaam = %s THEN %s ELSE %s END"
+            " WHERE employee_id = %s RETURNING achternaam",
+            (first, second, first, CDC_STEP_EMPLOYEE_ID),
+        )
+        row = cur.fetchone()
+        if row is None:
+            msg = f"employee {CDC_STEP_EMPLOYEE_ID} does not exist"
+            raise SourceStateError(msg)
+    logger.info("Set surname %s on employee %s.", row[0], CDC_STEP_EMPLOYEE_ID)
 
 
 def cdc_delete(conn: connection) -> None:

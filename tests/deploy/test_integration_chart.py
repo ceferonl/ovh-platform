@@ -427,9 +427,17 @@ def test_kafka_verify_reads_the_soap_topic(full: list[Manifest]) -> None:
         "--partition 0",
         "--offset earliest",
         "print.timestamp=true",
+        "print.value=false",
         "--timeout-ms",
     ):
         assert part in script
+
+
+def test_camel_soap_is_ready_when_its_port_answers(full: list[Manifest]) -> None:
+    """The recipe padd-soap-send waits for a ready pod, because soap-stub sends only once."""
+    camel = container(full, "camel-soap")
+    assert camel["readinessProbe"]["tcpSocket"] == {"port": 8080}
+    assert [port["containerPort"] for port in camel["ports"]] == [8080]
 
 
 @pytest.mark.parametrize("workload", ENV_READERS)

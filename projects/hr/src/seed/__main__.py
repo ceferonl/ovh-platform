@@ -25,6 +25,7 @@ COMMANDS = (
     "fix-bad",
     "cdc-demo",
     "cdc-update",
+    "cdc-toggle",
     "cdc-delete",
     "cdc-reset",
     "cdc-publication",
@@ -75,6 +76,7 @@ def _run(command: str, conn: connection) -> None:
                 "fix-bad": source.fix_bad,
                 "cdc-demo": source.cdc_demo,
                 "cdc-update": source.cdc_update,
+                "cdc-toggle": source.cdc_toggle,
                 "cdc-delete": source.cdc_delete,
                 "cdc-publication": source.ensure_cdc_publication,
             }

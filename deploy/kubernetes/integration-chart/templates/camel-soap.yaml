@@ -22,6 +22,11 @@ spec:
           {{- include "integration.containerSecurityContext" . | nindent 10 }}
           ports:
             - containerPort: 8080
+          # soap-stub sends once and does not retry, so the Service must not route to a pod that still starts.
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 5
           env:
             {{- include "integration.kafkaCamelEnv" "kafka-camel-soap" | nindent 12 }}
             {{- include "integration.secretEnv" (list "SOAP_TRUSTSTORE_PASSWORD" "integration-soap" "truststore-password") | nindent 12 }}

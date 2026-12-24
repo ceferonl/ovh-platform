@@ -1,7 +1,8 @@
 """Check from a pod in the integration cluster what that cluster can and cannot reach.
 
 Each check runs as one ``sh -c`` line in the pod through ``kubectl exec``. The log holds per check its
-name, the expected result, the measured result and OK or FOUT. It never holds the output of a psql line.
+name, the expected result, the measured result and OK or FOUT. It never holds the output of a psql or
+openssl line.
 
 Run through ``just padd-netcheck <env>``.
 """
@@ -19,7 +20,9 @@ from pydantic import BaseModel, ConfigDict
 
 logger = logging.getLogger(__name__)
 
-Expect = Literal["http_status", "select_one", "ducklake_denied", "timeout", "no_api_answer"]
+Expect = Literal[
+    "http_status", "select_one", "ducklake_denied", "timeout", "no_api_answer", "tls_accepted", "tls_refused"
+]
 
 NAMESPACE = "integration"
 MARKER = "padd-netcheck-exit="
@@ -32,6 +35,11 @@ HTTPS_PORT = 443
 NO_HTTP_ANSWER = "000"
 DUCKLAKE_DENIAL = 'permission denied for database "ducklake"'
 HTTP_CODE = re.compile(r"\d{3}")
+KAFKA_DIR = "/etc/kafka"
+TLS_WAIT_SECONDS = 3
+TLS_ESTABLISHED = "CONNECTION ESTABLISHED"
+# handshake_failure, bad_certificate and certificate_required: the answers to a missing client certificate.
+TLS_NO_CERTIFICATE_ALERT = re.compile(r"SSL alert number (40|42|116)\b")
 SHELL_COMMAND_ERRORS = frozenset({126, 127})
 PG_OPTIONS = f"sslmode=verify-full sslrootcert=/etc/pg/ca.crt connect_timeout={HTTP_TIMEOUT_SECONDS}"
 
@@ -41,6 +49,8 @@ EXPECTED: dict[Expect, str] = {
     "ducklake_denied": DUCKLAKE_DENIAL,
     "timeout": "time-out",
     "no_api_answer": "geen HTTP-antwoord",
+    "tls_accepted": "een geslaagde handshake",
+    "tls_refused": "een geweigerde handshake",
 }
 
 
@@ -54,6 +64,7 @@ class Targets(BaseModel):
     ops_lb_ip: IPv4Address
     data_api_url: str
     traefik_nodeport: int | None
+    kafka_bootstrap: str | None
 
 
 class Check(BaseModel):
@@ -91,14 +102,32 @@ def _tcp(ip: IPv4Address, port: int) -> str:
     return f"nc -z -w {TCP_TIMEOUT_SECONDS} {ip} {port}"
 
 
+def _tls(address: str, client: str = "") -> str:
+    """Return an openssl line that opens a verified TLS connection and holds it open for a refusal.
+
+    In TLS 1.3 the broker refuses a client certificate only after the handshake of the client is done.
+    """
+    connect = f"openssl s_client -brief -connect {shlex.quote(address)} -CAfile {KAFKA_DIR}/ca.crt -verify_return_error"
+    return f"sleep {TLS_WAIT_SECONDS} | {connect}{client}"
+
+
+def _kafka_checks(bootstrap: str) -> tuple[Check, Check]:
+    """Return the checks of the Kafka listener, with and without the certificate of the user ``verify``."""
+    client = f" -cert {KAFKA_DIR}/client.crt -key {KAFKA_DIR}/client.key"
+    return (
+        Check(name="kafka mTLS", command=_tls(bootstrap, client), expect="tls_accepted"),
+        Check(name="kafka zonder certificaat", command=_tls(bootstrap), expect="tls_refused"),
+    )
+
+
 def build_checks(targets: Targets) -> tuple[Check, ...]:
-    """Build the checks of spec section 6.
+    """Build the checks of spec section 6, and those of Kafka while it is on.
 
     Args:
         targets: The addresses to probe.
 
     Returns:
-        Nine checks, or eight without ``traefik_nodeport``.
+        Eight checks, one more with ``traefik_nodeport`` and two more with ``kafka_bootstrap``.
     """
     status = f"-o /dev/null -w '%{{http_code}}' --max-time {HTTP_TIMEOUT_SECONDS}"
     checks = [
@@ -120,7 +149,16 @@ def build_checks(targets: Targets) -> tuple[Check, ...]:
     version_url = shlex.quote(f"{targets.data_api_url}/version")
     api = f"curl -sk --max-time {HTTP_TIMEOUT_SECONDS} -o /dev/null -w '%{{http_code}}' {version_url}"
     checks.append(Check(name="API datacluster", command=api, expect="no_api_answer"))
+    if targets.kafka_bootstrap is not None:
+        checks.extend(_kafka_checks(targets.kafka_bootstrap))
     return tuple(checks)
+
+
+def _tls_outcome(result: ProbeResult) -> Literal["tls_accepted", "tls_refused"] | None:
+    """Return whether the broker accepted or refused the client, or None when openssl shows neither."""
+    if result.returncode == 0:
+        return "tls_accepted" if TLS_ESTABLISHED in result.stderr else None
+    return "tls_refused" if TLS_NO_CERTIFICATE_ALERT.search(result.stderr) else None
 
 
 def judge(check: Check, result: ProbeResult) -> bool:
@@ -137,17 +175,19 @@ def judge(check: Check, result: ProbeResult) -> bool:
             return result.returncode != 0 and result.returncode not in SHELL_COMMAND_ERRORS
         case "no_api_answer":
             return code == NO_HTTP_ANSWER
+        case "tls_accepted" | "tls_refused":
+            return _tls_outcome(result) == check.expect
 
 
 def describe(check: Check, result: ProbeResult) -> str:
-    """Describe the measured result without the output of a psql line.
+    """Describe the measured result without the output of a psql or openssl line.
 
     Args:
         check: The check that ran.
         result: Its result.
 
     Returns:
-        An HTTP code, ``1``, the denial, or the exit code.
+        An HTTP code, ``1``, the denial, the TLS result, or the exit code.
     """
     code = result.stdout.strip()
     match check.expect:
@@ -162,6 +202,9 @@ def describe(check: Check, result: ProbeResult) -> str:
             if result.returncode in SHELL_COMMAND_ERRORS:
                 return f"exit {result.returncode}, commando niet gevonden of niet uitvoerbaar"
             return f"exit {result.returncode}, geen verbinding" if result.returncode else "verbonden"
+        case "tls_accepted" | "tls_refused":
+            outcome = _tls_outcome(result)
+            return f"exit {result.returncode}, {EXPECTED[outcome] if outcome else 'geen TLS-antwoord'}"
 
 
 def parse_exec(kubectl_returncode: int, stdout: str, stderr: str) -> ProbeResult:

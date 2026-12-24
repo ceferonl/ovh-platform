@@ -1424,7 +1424,7 @@ _padd-tofu env account *args:
 	{{_padd_tfvars}}
 	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padd-kafka-plan, padd-kafka-up and padd-kafka-probe. Run tofu in pad-d/envs/dev-kafka with the same TF_VAR_* as _padd-tofu. Only dev has a Kafka root.
+# Owner recipe of padd-kafka-plan, padd-kafka-up, padd-kafka-down, padd-down and padd-kafka-probe. Run tofu in pad-d/envs/dev-kafka with the same TF_VAR_* as _padd-tofu. Only dev has a Kafka root.
 _padd-kafka-tofu env account *args:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1454,7 +1454,7 @@ padd-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
-# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
+# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Turn off Kafka if its state has resources, suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
 padd-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1464,6 +1464,14 @@ padd-down env:
 	lb_interval="${PADD_DOWN_LB_INTERVAL:-10}"
 	api_tries=3
 	padd="$cfg/kubeconfig-padd-$env.yaml"
+	# Kafka is on the network of the integration cluster, and its slot drop needs a pod in that cluster, so Kafka goes first. Only dev has a Kafka root.
+	if [ "$env" = dev ]; then
+		{{_tofu_guarded_apply}}
+		dir=$(mktemp -d)
+		trap 'rm -rf "$dir"' EXIT
+		read_state "$dir/kafka-state" "cannot read the state of pad-d/envs/dev-kafka, padd-down stopped before any change" just _padd-kafka-tofu "$env" PLAN state list
+		[ ! -s "$dir/kafka-state" ] || just padd-kafka-down "$env"
+	fi
 	# The state tells whether the cluster exists. A failure here stops the recipe, so it never reads as "no cluster".
 	state="$(just _padd-tofu "$env" PLAN state list)"
 	if grep -q '^module\.cluster\.' <<<"$state"; then
@@ -1570,7 +1578,7 @@ padd-secrets env:
 # Image of the padd-netcheck pod: psql 18, curl 8 and OpenBSD nc, pinned by the digest of its multi-arch index.
 padd_netcheck_image := "docker.io/wbitt/network-multitool:sha-a180b64-extra@sha256:4f0eb76de357295b7753d809c1f9ef1d8922cb76de288edbb3873aad7bea383d"
 
-# Pad D: check from a pod in the integration cluster what it can and cannot reach (spec #104, section 6). Needs both kubeconfigs.
+# Pad D: check from a pod in the integration cluster what it can and cannot reach (spec #104, section 6), and the mTLS of Kafka while it is on. Needs both kubeconfigs.
 padd-netcheck env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1589,9 +1597,18 @@ padd-netcheck env:
 	# TODO(#132): make a missing NodePort a FOUT once the private Traefik exists
 	[ -n "$nodeport" ] || echo "no private Traefik Service on the ops load balancer, the NodePort check is skipped"
 	targets="$(jq -cn --arg api "https://api.$env.hhs.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
-		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end)}')"
+		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end), kafka_bootstrap: null}')"
 	pod=padd-netcheck
 	k() { kubectl --kubeconfig "$padd" -n integration "$@"; }
+	# The Secret kafka-verify exists only while Kafka is on.
+	verify="$(k get secret kafka-verify --ignore-not-found -o jsonpath='{.metadata.name}={.data.bootstrap}')"
+	if [ -z "$verify" ]; then
+	  echo "Secret kafka-verify does not exist, so Kafka is off and the Kafka checks are skipped"
+	else
+	  bootstrap="$(printf '%s' "${verify#*=}" | base64 -d)"
+	  [ -n "$bootstrap" ] || { echo "Secret kafka-verify has no bootstrap" >&2; exit 1; }
+	  targets="$(jq -c --arg bootstrap "$bootstrap" '.kafka_bootstrap = $bootstrap' <<<"$targets")"
+	fi
 	trap 'k delete pod "$pod" --ignore-not-found >/dev/null' EXIT
 	k delete pod "$pod" --ignore-not-found >/dev/null
 	k apply -f - <<EOF
@@ -1629,6 +1646,9 @@ padd-netcheck env:
 	        - name: pg-ca
 	          mountPath: /etc/pg
 	          readOnly: true
+	        - name: kafka
+	          mountPath: /etc/kafka
+	          readOnly: true
 	  volumes:
 	    - name: pg-ca
 	      secret:
@@ -1636,9 +1656,326 @@ padd-netcheck env:
 	        items:
 	          - key: ca.crt
 	            path: ca.crt
+	    - name: kafka
+	      secret:
+	        secretName: kafka-verify
+	        optional: true
 	EOF
 	k wait --for=condition=Ready "pod/$pod" --timeout=180s
 	uv run python -m srdp.setup.padd_netcheck "$padd" "$pod" "$targets"
+
+# Kafka of dev costs this many euros per month without VAT while it is on. Source: research note #165, question 4.
+padd_kafka_price := "609,26"
+
+# Deployment of the hr code location in the data cluster.
+padc_hr_deployment := "srdp-dagster-user-deployments-hr"
+
+# The ExternalSecrets and Secrets of Kafka in namespace integration of the integration cluster, and in namespace srdp of the data cluster.
+padd_kafka_secrets := "kafka-cdc-connect kafka-uc3 kafka-camel-soap kafka-verify"
+padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage"
+
+# Shell lines of the recipes that turn Kafka on or off or check the chain. Needs _padc_prelude first. Refuses every env but dev and finds both kubeconfigs.
+# ki and kd run kubectl in namespace integration of the integration cluster and in namespace srdp of the data cluster.
+# hr_exec <seed command> runs a seed command in the hr Deployment. restart_hr restarts that Deployment and waits for it.
+# start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
+# wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit PADD_JOB_TIMEOUT (seconds) stops the recipe.
+_padd_chain := '''
+[ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
+padc="$cfg/kubeconfig-padc-$env.yaml"
+padd="$cfg/kubeconfig-padd-$env.yaml"
+[ -f "$padc" ] || { echo "$padc not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+[ -f "$padd" ] || { echo "$padd not found, run just padd-use-kubeconfig $env" >&2; exit 1; }
+interval="${PADD_KAFKA_INTERVAL:-5}"
+ki() { kubectl --kubeconfig "$padd" -n integration "$@"; }
+kd() { kubectl --kubeconfig "$padc" -n srdp "$@"; }
+hr_exec() { kd exec "deploy/$hr" -c dagster-user-deployments -- python -m seed "$1"; }
+restart_hr() {
+  kd rollout restart "deployment/$hr"
+  kd rollout status "deployment/$hr" --timeout=600s
+}
+start_job() { ki create job "--from=cronjob/$1" "$2" -o jsonpath='{.metadata.creationTimestamp}'; }
+wait_job() {
+  local limit="${PADD_JOB_TIMEOUT:-600}" conditions
+  local deadline=$((SECONDS + limit))
+  while :; do
+    # Capture first: a failing kubectl must stop the recipe, not end the wait.
+    conditions="$(ki get job "$1" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{"\n"}{end}')"
+    if grep -qx Complete <<<"$conditions"; then return 0; fi
+    if grep -qx Failed <<<"$conditions"; then
+      echo "job $1 failed, read its log with kubectl -n integration logs job/$1" >&2
+      exit 1
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then echo "job $1 is not complete after $limit seconds" >&2; exit 1; fi
+    sleep "$interval"
+  done
+}
+'''
+
+# Pad D: turn on the managed Kafka of dev, which costs padd_kafka_price per month. Needs --yes; --issue <number> puts the price and the start time on that issue.
+# Apply, check the port, sync the Secrets, start the Kafka workloads, reset the CDC generation and restart hr. Env PADD_KAFKA_SECRETS_TIMEOUT, PADD_KAFKA_CONNECT_TIMEOUT and PADD_KAFKA_INTERVAL (seconds) override the waits.
+padd-kafka-up env *flags:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	hr={{quote(padc_hr_deployment)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	usage() { echo "usage: just padd-kafka-up dev --yes [--issue <number>]" >&2; exit 1; }
+	yes=no
+	issue=""
+	read -ra flags <<<{{quote(flags)}}
+	set -- ${flags[@]+"${flags[@]}"}
+	while [ "$#" -gt 0 ]; do
+	  case "$1" in
+	    --yes) yes=yes; shift;;
+	    --issue) [[ "${2:-}" =~ ^[0-9]+$ ]] || usage; issue="$2"; shift 2;;
+	    *) usage;;
+	  esac
+	done
+	echo "the managed Kafka of dev costs EUR {{padd_kafka_price}} per month without VAT (note #165, question 4)"
+	[ "$yes" = yes ] || { echo "nothing was changed: add --yes to accept the price" >&2; exit 1; }
+	# Every check that can fail before the paid apply comes first.
+	for tool in kubectl flux ${issue:+gh}; do
+	  command -v "$tool" >/dev/null || { echo "$tool not found, nothing was changed" >&2; exit 1; }
+	done
+	policy_port="$(just _padd-tofu "$env" PLAN output -raw kafka_port)" && [[ "$policy_port" =~ ^[0-9]+$ ]] \
+	  || { echo "cannot read the output kafka_port of pad-d/envs/$env, which the network policy uses. Nothing was changed: run just padd-apply $env with that output first" >&2; exit 1; }
+	trap '[ "$?" = 0 ] || echo "padd-kafka-up stopped. Kafka may be on and cost EUR {{padd_kafka_price}} per month: fix the error and run the recipe again, or run just padd-kafka-down dev" >&2' EXIT
+	started="$(date -u '+%Y-%m-%d %H:%M UTC')"
+	just _ovhcloud-guarded-apply pad-d-kafka "$env"
+	port="$(just _padd-kafka-tofu "$env" PLAN output -raw kafka_port)"
+	if [ "$port" != "$policy_port" ]; then
+	  echo "Kafka listens on port '$port', but kafka_port of pad-d/envs/$env is $policy_port, so the network policy blocks Kafka" >&2
+	  exit 1
+	fi
+	# Each successful sync gives an ExternalSecret a new refreshTime, so a Secret of an earlier Kafka does not count.
+	refresh_times() { local k="$1"; shift; "$k" get externalsecrets.external-secrets.io "$@" -o jsonpath='{range .items[*]}{.metadata.name}={.status.refreshTime}{"\n"}{end}'; }
+	wait_secrets() {
+	  local k="$1" before="$2" limit="${PADD_KAFKA_SECRETS_TIMEOUT:-120}" now present name line missing
+	  local deadline=$((SECONDS + limit))
+	  shift 2
+	  while :; do
+	    now="$(refresh_times "$k" "$@")"
+	    present="$("$k" get secrets -o name)"
+	    missing=""
+	    for name in "$@"; do
+	      line="$(grep "^$name=." <<<"$now" || true)"
+	      if [ -z "$line" ] || grep -qxF "$line" <<<"$before" || ! grep -qx "secret/$name" <<<"$present"; then missing="$name"; break; fi
+	    done
+	    [ -n "$missing" ] || return 0
+	    if [ "$SECONDS" -ge "$deadline" ]; then echo "Secret $missing is not synced after $limit seconds, read the status of its ExternalSecret" >&2; exit 1; fi
+	    sleep "$interval"
+	  done
+	}
+	integration_before="$(refresh_times ki {{padd_kafka_secrets}})"
+	data_before="$(refresh_times kd {{padc_kafka_secrets}})"
+	ki annotate externalsecrets.external-secrets.io {{padd_kafka_secrets}} "force-sync=$(date +%s)" --overwrite
+	kd annotate externalsecrets.external-secrets.io {{padc_kafka_secrets}} "force-sync=$(date +%s)" --overwrite
+	wait_secrets ki "$integration_before" {{padd_kafka_secrets}}
+	wait_secrets kd "$data_before" {{padc_kafka_secrets}}
+	ki apply -f - <<EOF
+	apiVersion: v1
+	kind: ConfigMap
+	metadata:
+	  name: integration-kafka-replicas
+	  namespace: integration
+	data:
+	  values.yaml: |
+	    {kafkaConnect: {replicas: 1}, uc3: {replicas: 1}, camelSoap: {replicas: 1}}
+	EOF
+	# The HelmRelease has a time limit of 15 minutes, which is longer than the default wait of flux.
+	flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --timeout=16m
+	# Ready of the HelmRelease says nothing about pods (disableWait), so ask the connector itself.
+	connect_limit="${PADD_KAFKA_CONNECT_TIMEOUT:-600}"
+	deadline=$((SECONDS + connect_limit))
+	until health="$(ki exec deploy/kafka-connect -- bash /usr/local/lib/kafka-connect/health.sh 2>&1)"; do
+	  if [ "$SECONDS" -ge "$deadline" ]; then echo "connector hr-source-cdc does not run after $connect_limit seconds: ${health##*$'\n'}" >&2; exit 1; fi
+	  sleep "$interval"
+	done
+	hr_exec cdc-reset || { echo "the reset of the CDC generation failed, so hr is not restarted" >&2; exit 1; }
+	restart_hr
+	if [ -n "$issue" ]; then
+	  gh issue comment "$issue" --body "$(printf 'De managed Kafka van dev staat aan sinds %s. De prijs is € %s per maand zonder btw (notitie #165, vraag 4). Zet hem uit met `just padd-kafka-down dev`.' "$started" {{quote(padd_kafka_price)}})"
+	fi
+	echo "Kafka of $env is on since $started and costs EUR {{padd_kafka_price}} per month. Turn it off with just padd-kafka-down $env"
+
+# Pad D: turn off the managed Kafka of dev. Stop the Kafka workloads, drop the replication slot, destroy Kafka, delete its Secrets and restart hr. A second run is safe.
+# Without the slot drop the managed Postgres keeps its WAL until the disk is full, so a failed drop stops the recipe before the destroy. Env PADD_KAFKA_DOWN_TIMEOUT and PADD_KAFKA_INTERVAL (seconds) override the wait for the pods.
+padd-kafka-down env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	hr={{quote(padc_hr_deployment)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	{{_tofu_guarded_apply}}
+	dir=$(mktemp -d)
+	pod=""
+	kafka_on=no
+	cleanup() {
+	  local rc=$?
+	  [ -z "$pod" ] || ki delete pod "$pod" --ignore-not-found >/dev/null || echo "WARNING: pod $pod may remain in the integration cluster" >&2
+	  rm -rf "$dir"
+	  [ "$rc" = 0 ] || [ "$kafka_on" = no ] || echo "padd-kafka-down stopped. Kafka may still be on and cost EUR {{padd_kafka_price}} per month: fix the error and run just padd-kafka-down $env again" >&2
+	}
+	trap cleanup EXIT
+	read_state "$dir/state" "cannot read the state of pad-d/envs/$env-kafka, nothing was changed" just _padd-kafka-tofu "$env" PLAN state list
+	[ ! -s "$dir/state" ] || kafka_on=yes
+	ki delete configmap integration-kafka-replicas --ignore-not-found
+	flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --timeout=16m
+	limit="${PADD_KAFKA_DOWN_TIMEOUT:-300}"
+	deadline=$((SECONDS + limit))
+	while :; do
+	  # Capture first: a failing kubectl must stop the recipe, not end the wait.
+	  pods="$(ki get pods -l app=kafka-connect -o name)"
+	  [ -n "$pods" ] || break
+	  if [ "$SECONDS" -ge "$deadline" ]; then echo "a pod of kafka-connect is still present after $limit seconds, so the replication slot is in use" >&2; exit 1; fi
+	  sleep "$interval"
+	done
+	slot_pod() {
+	cat <<MANIFEST
+	apiVersion: v1
+	kind: Pod
+	metadata:
+	  name: $pod
+	  namespace: integration
+	  labels:
+	    app.kubernetes.io/name: $pod
+	spec:
+	  restartPolicy: Never
+	  terminationGracePeriodSeconds: 1
+	  activeDeadlineSeconds: 600
+	  automountServiceAccountToken: false
+	  securityContext:
+	    runAsNonRoot: true
+	    runAsUser: 65534
+	    runAsGroup: 65534
+	    seccompProfile:
+	      type: RuntimeDefault
+	  containers:
+	    - name: slot
+	      image: {{padd_netcheck_image}}
+	      command: ["sleep", "600"]
+	      env:
+	        - {name: PGHOST, valueFrom: {secretKeyRef: {name: integration-db, key: PGHOST}}}
+	        - {name: PGPORT, valueFrom: {secretKeyRef: {name: integration-db, key: PGPORT}}}
+	        - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: integration-db, key: HR_CDC_PASSWORD}}}
+	        - {name: PGUSER, value: hr_cdc}
+	        - {name: PGDATABASE, value: hr}
+	        - {name: PGSSLMODE, value: verify-full}
+	        - {name: PGSSLROOTCERT, value: /etc/pg/ca.crt}
+	      securityContext:
+	        allowPrivilegeEscalation: false
+	        readOnlyRootFilesystem: true
+	        capabilities:
+	          drop: ["ALL"]
+	      volumeMounts:
+	        - name: pg-ca
+	          mountPath: /etc/pg
+	          readOnly: true
+	  volumes:
+	    - name: pg-ca
+	      secret:
+	        secretName: integration-db
+	        items:
+	          - key: ca.crt
+	            path: ca.crt
+	MANIFEST
+	}
+	slot_sql="SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
+	pod=padd-kafka-slot
+	if ! { ki delete pod "$pod" --ignore-not-found >/dev/null \
+	  && slot_pod | ki apply -f - >/dev/null \
+	  && ki wait --for=condition=Ready "pod/$pod" --timeout=180s \
+	  && ki exec "$pod" -- psql -X -v ON_ERROR_STOP=1 -tAc "$slot_sql"; }; then
+	  echo "the replication slot hr_cdc is not dropped, so Kafka is not destroyed. Run this SQL as role hr_cdc in database hr, or run the recipe again:" >&2
+	  echo "$slot_sql" >&2
+	  exit 1
+	fi
+	if [ "$kafka_on" = yes ]; then
+	  just _padd-kafka-tofu "$env" APPLY destroy -input=false -auto-approve
+	  kafka_on=no
+	else
+	  echo "pad-d/envs/$env-kafka has no resources, skip the destroy"
+	fi
+	# ESO keeps the Secrets (deletionPolicy Retain), and hr reads Kafka as long as they exist.
+	ki delete secrets {{padd_kafka_secrets}} --ignore-not-found
+	kd delete secrets {{padc_kafka_secrets}} --ignore-not-found
+	restart_hr
+	remaining="$(just _padd-tofu "$env" PLAN state list)"
+	echo "Kafka of $env is off. These resources of pad-d/envs/$env still exist:"
+	echo "${remaining:-none}"
+
+# Pad D: send one signed SOAP message in dev, and check as the Kafka user verify that a new event is on srdp.hr.contract.changed. Env PADD_SOAP_READY_TIMEOUT and PADD_JOB_TIMEOUT (seconds) override the waits.
+padd-soap-send env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	# A Deployment with 0 replicas is Available, so wait for a ready pod. Its readiness probe checks the port.
+	ki wait --for=jsonpath='{.status.readyReplicas}'=1 deployment/camel-soap --timeout="${PADD_SOAP_READY_TIMEOUT:-300}s" \
+	  || { echo "camel-soap is not ready, nothing was sent. Is Kafka on? Run just padd-kafka-up $env" >&2; exit 1; }
+	epoch="$(date +%s)"
+	created="$(start_job soap-stub "soap-send-$epoch")"
+	# The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
+	# Both clocks are in the managed cluster. The allowance covers their skew. It is shorter than the 15 seconds that kafka-verify takes, so an earlier run never counts.
+	skew_ms=5000
+	start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
+	  || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
+	wait_job "soap-send-$epoch"
+	start_job kafka-verify "soap-verify-$epoch" >/dev/null
+	wait_job "soap-verify-$epoch"
+	# kafka-verify exits 0 without a message, so only a timestamp counts.
+	log="$(ki logs "job/soap-verify-$epoch")"
+	latest="$(sed -nE 's/^(CreateTime|LogAppendTime):([0-9]+).*/\2/p' <<<"$log" | sort -n | tail -n 1)"
+	if [ -z "$latest" ] || [ "$latest" -lt "$start_ms" ]; then
+	  echo "no new message on srdp.hr.contract.changed: the last timestamp is ${latest:-absent}, the send started at $start_ms (ms, $skew_ms ms allowed for clock skew)" >&2
+	  exit 1
+	fi
+	echo "new message on srdp.hr.contract.changed with timestamp $latest ms, the send started at $start_ms ms"
+
+# Pad D: deliver the failed UC3 events of dev again, with one Job from the CronJob uc3-replay. Env PADD_JOB_TIMEOUT (seconds) overrides the wait.
+padd-uc3-replay env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	job="uc3-replay-$(date +%s)"
+	start_job uc3-replay "$job" >/dev/null
+	wait_job "$job"
+	echo "job $job is complete"
+
+# Pad D: change one surname in the HR source of dev, and wait until UC3 delivers a new .csv with its .done file. Prints the name and the number of lines. Env PADD_UC3_CHECK_TIMEOUT and PADD_UC3_CHECK_INTERVAL (seconds) override the wait.
+padd-uc3-check env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	hr={{quote(padc_hr_deployment)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	upload=/srv/sftp/upload/hr
+	list() { ki exec deploy/uc3-sftp-receiver -- ls -1 "$upload"; }
+	before="$(list)"
+	hr_exec cdc-toggle
+	# The schedule of the chain runs every ten minutes.
+	limit="${PADD_UC3_CHECK_TIMEOUT:-1200}"
+	deadline=$((SECONDS + limit))
+	new=""
+	while :; do
+	  # Capture first: a failing kubectl must stop the recipe, not end the wait.
+	  now="$(list)"
+	  while read -r file; do
+	    case "$file" in *.csv) ;; *) continue;; esac
+	    if ! grep -qxF "$file" <<<"$before" && grep -qxF "$file.done" <<<"$now"; then new="$file"; fi
+	  done <<<"$now"
+	  [ -z "$new" ] || break
+	  if [ "$SECONDS" -ge "$deadline" ]; then echo "no new .csv with a .done after $limit seconds" >&2; exit 1; fi
+	  sleep "${PADD_UC3_CHECK_INTERVAL:-15}"
+	done
+	count="$(ki exec deploy/uc3-sftp-receiver -- wc -l "$upload/$new")"
+	echo "UC3 delivered $new with ${count%% *} lines"
 
 # Pad D: plan the managed Kafka of dev with the plan account.
 padd-kafka-plan env:

@@ -259,7 +259,15 @@ def test_padc_api_does_not_allow_integration() -> None:
         assert "integration.current_state" not in text, main
 
 
-STUB_PADD = """[ "$1" = state ] && [ -n "$STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
+# KAFKA_STATE is the state list of pad-d/envs/dev-kafka, which is empty by default.
+STUB_PADD = """case "$1 $(pwd)" in "state "*/pad-d/envs/dev-kafka)
+  echo "kafka-state" >> "$LOG"
+  [ -n "$KAFKA_STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
+  [ -n "$KAFKA_STATE_FAIL" ] && { echo "Error: access denied" >&2; exit 1; }
+  [ -z "$KAFKA_STATE" ] || echo "$KAFKA_STATE"
+  exit 0;;
+esac
+[ "$1" = state ] && [ -n "$STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
 [ "$1" = state ] && { [ -n "$STATE_EMPTY" ] || echo module.cluster.ovh_cloud_kube.this; }
 [ "$1" = state ] && [ -n "$STATE_FAIL" ] && exit 1
 echo "inputs=$1 dir=$(pwd) okms=$TF_VAR_okms_id iokms=$TF_VAR_integration_okms_id" \\
@@ -279,7 +287,7 @@ def padd_sandbox(tmp_path: Path) -> Sandbox:
         pytest.skip("needs just")
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    for sub in ("pad-c/envs/dev", "pad-d/envs/dev"):
+    for sub in ("pad-c/envs/dev", "pad-d/envs/dev", "pad-d/envs/dev-kafka"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
     cfg = tmp_path / ".config" / "platform"
     cfg.mkdir(parents=True)
@@ -392,6 +400,7 @@ def test_stack_sees_only_own_eso_token(padd_sandbox: Sandbox, recipe: str, stack
 
 STUB_KUBECTL = """echo "kubectl $*" >> "$LOG"
 case "$*" in
+  *"exec padd-kafka-slot"*) [ -n "$SLOT_FAIL" ] && exit 1;;
   *"get helmreleases"*) printf 'flux-system helm-controller\\nexternal-secrets eso\\nintegration demo\\n';;
   *"get namespace"*) [ -n "$NS_FAIL" ] && exit 1;;
   *"get svc"*)
@@ -414,6 +423,8 @@ def down_sandbox(padd_sandbox: Sandbox) -> Sandbox:
         stub.write_text(f"#!/bin/sh\n{body}")
         stub.chmod(0o755)
     padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS)
+    for name in ("kubeconfig-padc-dev.yaml", "kubeconfig-padd-dev.yaml"):
+        (padd_sandbox.cfg / name).write_text("fake kubeconfig\n")
     return padd_sandbox
 
 
@@ -433,10 +444,19 @@ def down_steps(sandbox: Sandbox) -> list[str]:
 
 
 def test_padd_down_runs_in_order(down_sandbox: Sandbox) -> None:
-    """Flux suspend, HelmRelease delete, Service poll and destroy run in that order."""
-    result = down_sandbox.just("padd-down", "dev", extra_env={"LB_POLLS": "2", "PADD_DOWN_LB_INTERVAL": "0"})
+    """Kafka goes first, then Flux suspend, HelmRelease delete, Service poll and destroy run in that order."""
+    result = down_sandbox.just(
+        "padd-down",
+        "dev",
+        extra_env={"LB_POLLS": "2", "PADD_DOWN_LB_INTERVAL": "0", "KAFKA_STATE": "ovh_cloud_project_database.kafka"},
+    )
     assert result.returncode == 0, result.stderr
-    steps = down_steps(down_sandbox)
+    destroys = [call["dir"].rsplit("/", 1)[1] for call in padd_calls(down_sandbox) if call["inputs"] == "destroy"]
+    assert destroys == ["dev-kafka", "dev"]
+    kafka_destroy = next(i for i, line in enumerate(down_sandbox.log) if line.startswith("call=destroy"))
+    suspend = next(i for i, line in enumerate(down_sandbox.log) if " suspend kustomization " in line)
+    assert kafka_destroy < suspend
+    steps = down_steps(down_sandbox)[-7:]
     kinds = [
         "suspend"
         if s == "flux suspend"
@@ -459,6 +479,45 @@ def test_padd_down_runs_in_order(down_sandbox: Sandbox) -> None:
         "set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply dev"
         in result.stdout
     )
+
+
+@pytest.mark.parametrize("state", [{}, {"KAFKA_STATE_MISSING": "1"}])
+def test_padd_down_skips_kafka_without_state(down_sandbox: Sandbox, state: dict[str, str]) -> None:
+    """Without resources in the state of dev-kafka, padd-down does not touch Kafka."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"LB_POLLS": "0", **state})
+    assert result.returncode == 0, result.stderr
+    assert "kafka-state" in down_sandbox.log
+    assert not [line for line in down_sandbox.log if "integration-kafka-replicas" in line]
+    assert [call["dir"].rsplit("/", 1)[1] for call in padd_calls(down_sandbox) if call["inputs"] == "destroy"] == [
+        "dev"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ({"KAFKA_STATE_FAIL": "1"}, "cannot read the state of pad-d/envs/dev-kafka, padd-down stopped"),
+        ({"KAFKA_STATE": "ovh_cloud_project_database.kafka", "SLOT_FAIL": "1"}, "pg_drop_replication_slot"),
+    ],
+)
+def test_padd_down_stops_when_kafka_stays(down_sandbox: Sandbox, failure: dict[str, str], message: str) -> None:
+    """An unreadable Kafka state or a failed padd-kafka-down stops padd-down before Flux and any destroy."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"LB_POLLS": "0", **failure})
+    assert result.returncode != 0
+    assert message in result.stderr
+    log = "\n".join(down_sandbox.log)
+    assert " suspend kustomization " not in log
+    assert "call=destroy" not in log
+
+
+def test_padd_down_stage_has_no_kafka(down_sandbox: Sandbox) -> None:
+    """Only dev has a Kafka root, so padd-down of stage does not read its state."""
+    (down_sandbox.root / STACK_REL / "pad-d/envs/stage").mkdir(parents=True)
+    (down_sandbox.cfg / "ovhcloud-stage-backend.hcl").write_text(PADD_BACKEND)
+    down_sandbox.write_secrets("ovhcloud-stage.secrets", KEYED_SECRETS + PADD_SECRETS)
+    result = down_sandbox.just("padd-down", "stage", extra_env={"LB_POLLS": "0"})
+    assert result.returncode == 0, result.stderr
+    assert "kafka-state" not in down_sandbox.log
 
 
 def test_padd_down_times_out_on_loadbalancer(down_sandbox: Sandbox) -> None:

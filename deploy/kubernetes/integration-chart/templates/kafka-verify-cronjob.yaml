@@ -23,6 +23,7 @@ spec:
               image: {{ include "integration.image" (list . "kafka-connect") }}
               {{- include "integration.containerSecurityContext" . | nindent 14 }}
               # worker_config also writes the PEM keystore that the TLS lines name.
+              # The log holds only timestamps, because a value holds the data of a person.
               command:
                 - bash
                 - -c
@@ -33,7 +34,8 @@ spec:
                   exec /opt/kafka/bin/kafka-console-consumer.sh \
                     --bootstrap-server "$KAFKA_BOOTSTRAP_SERVERS" --command-config /tmp/client.properties \
                     --topic srdp.hr.contract.changed --partition 0 --offset earliest \
-                    --formatter-property print.timestamp=true --timeout-ms 15000
+                    --formatter-property print.timestamp=true --formatter-property print.value=false \
+                    --timeout-ms 15000
               env:
                 - name: KAFKA_LOG4J_OPTS
                   value: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
