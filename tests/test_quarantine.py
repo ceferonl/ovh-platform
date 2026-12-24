@@ -2,7 +2,7 @@
 import dagster as dg
 import polars as pl
 
-from srdp.quarantine import CHECK_NAME, quarantine_rows, rejected_check
+from srdp.quarantine import CHECK_NAME, make_quarantine_asset, quarantine_rows, rejected_check
 
 
 def _rejected() -> pl.DataFrame:
@@ -55,3 +55,12 @@ def test_check_passes_without_rejected_rows() -> None:
     result = rejected_check(_rejected().clear())
     assert result.passed is True
     assert result.metadata["rejected"].value == 0
+
+
+def test_quarantine_asset_uses_table_name() -> None:
+    """The table name gives the asset key, and the source table is the only upstream."""
+    asset = make_quarantine_asset("edu_course", ["edu_course_rejected"])
+    key = dg.AssetKey(["quarantine", "edu_course"])
+    assert asset.keys == {key}
+    assert asset.asset_deps[key] == {dg.AssetKey(["silver", "edu_course_rejected"])}
+    assert asset.check_keys == {dg.AssetCheckKey(key, CHECK_NAME)}

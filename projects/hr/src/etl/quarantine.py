@@ -1,20 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Quarantine tables of the rejected latest versions, with a non-blocking WARN check."""
+"""Quarantine tables of the three HR entities."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 
 import dagster as dg
-import polars as pl
 
-from srdp.layers import QUARANTINE_SCHEMA, SILVER_SCHEMA
-from srdp.lineage.columns import passthrough_lineage
-from srdp.quarantine import (
-    CHECK_NAME,
-    REJECTED_COUNT_KEY,
-    RUN_ID_COLUMN,
-    quarantine_rows,
-    rejected_check,
-)
+from srdp.layers import QUARANTINE_SCHEMA
+from srdp.quarantine import make_quarantine_asset
 
 ENTITIES = ["person", "organisation", "employment"]
 
@@ -43,47 +35,6 @@ def rejected_table(entity: str) -> str:
     return f"hr_{entity}_rejected"
 
 
-def make_quarantine_asset(entity: str, sources: Sequence[str]) -> dg.AssetsDefinition:
-    """Build the quarantine asset of one HR entity.
-
-    Args:
-        entity: Entity name, such as `person`.
-        sources: Names of the Silver tables to read. One source gives the input name `rejected`
-            and column lineage. More sources give each input the name of its table.
-
-    Returns:
-        Asset `quarantine.hr_<entity>` with the `no_rejected_rows` check, fed by the Silver tables.
-    """
-    key = quarantine_key(entity)
-    upstreams = {name: dg.AssetKey([SILVER_SCHEMA, name]) for name in sources}
-    single = len(upstreams) == 1
-    ins = {("rejected" if single else name): dg.AssetIn(key=upstream) for name, upstream in upstreams.items()}
-
-    @dg.asset(
-        key=key,
-        ins=ins,
-        check_specs=[
-            dg.AssetCheckSpec(CHECK_NAME, asset=key, description=f"Warns when `{key.to_user_string()}` has rows.")
-        ],
-    )
-    def quarantine(
-        context: dg.AssetExecutionContext, **rejected: pl.LazyFrame
-    ) -> Iterator[dg.Output[pl.DataFrame] | dg.AssetCheckResult]:
-        combined = pl.concat([rejected[name] for name in ins], how="diagonal_relaxed")
-        frame = quarantine_rows(combined.collect(), context.run.run_id)
-        lineage = (
-            passthrough_lineage(
-                frame.columns, next(iter(upstreams.values())), {RUN_ID_COLUMN: pl.lit(context.run.run_id)}
-            )
-            if single
-            else {}
-        )
-        yield dg.Output(frame, metadata={REJECTED_COUNT_KEY: frame.height, **lineage})
-        yield rejected_check(frame)
-
-    return quarantine
-
-
 def make_quarantine_assets(employment_sources: Sequence[str]) -> list[dg.AssetsDefinition]:
     """Build the quarantine assets of the three HR entities.
 
@@ -94,7 +45,9 @@ def make_quarantine_assets(employment_sources: Sequence[str]) -> list[dg.AssetsD
         One asset per entity in the order of `ENTITIES`.
     """
     return [
-        make_quarantine_asset(entity, employment_sources if entity == "employment" else [rejected_table(entity)])
+        make_quarantine_asset(
+            f"hr_{entity}", employment_sources if entity == "employment" else [rejected_table(entity)]
+        )
         for entity in ENTITIES
     ]
 
