@@ -4,12 +4,14 @@
 import base64
 import hmac
 import importlib
+import importlib.util
 import json
+import logging
 import re
 import sys
 import traceback
 import zlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +23,7 @@ import duckdb
 import httpx
 import polars as pl
 import pytest
+import yaml
 from dlt.pipeline.exceptions import PipelineStepFailed
 from faker.providers.person.nl_NL import Provider as DutchPerson
 from fastapi import FastAPI
@@ -29,7 +32,9 @@ from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA, REFERENCE_DATE, generate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNNER = REPO_ROOT / "spikes" / "openbao-pseudonimisering" / "runner"
+SPIKE = REPO_ROOT / "spikes" / "openbao-pseudonimisering"
+RUNNER = SPIKE / "runner"
+JUSTFILE = REPO_ROOT / "Justfile"
 
 
 def load(name: str) -> ModuleType:
@@ -48,6 +53,23 @@ scan = load("ps_scan")
 spike_ingest = load("ps_ingest")
 chain = load("ps_chain")
 spike_api = load("ps_api")
+results_log = load("ps_results")
+vault = load("ps_vault")
+settings = load("ps_settings")
+loading = load("ps_load")
+
+
+def load_spike() -> ModuleType:
+    """Import the entry point under its own name, because other spikes also have a ``spike.py``."""
+    spec = importlib.util.spec_from_file_location("openbao_spike", RUNNER / "spike.py")
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+spike = load_spike()
 
 MUTATED = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 EMPLOYEE = {
@@ -1225,3 +1247,383 @@ def test_page_after_the_last_is_empty() -> None:
 def test_api_refuses_other_pages(params: dict[str, int]) -> None:
     app = spike_api.create_app(FakeOds({}))
     assert [get(app, path, params).status_code for path in ("/persons", "/absences")] == [422, 422]
+
+
+def compose() -> dict[str, dict]:
+    """Load the Compose file of the spike."""
+    return yaml.safe_load((SPIKE / "compose.yml").read_text())
+
+
+def vault_config(name: str) -> str:
+    """Return the text of the OpenBao configuration of one vault."""
+    return (SPIKE / name / "config.hcl").read_text()
+
+
+def recipe(name: str) -> str:
+    """Return the text of a just recipe, from its header to the first empty line."""
+    match = re.search(rf"^{re.escape(name)}[ :].*?(?=\n\s*\n|\Z)", JUSTFILE.read_text(), re.MULTILINE | re.DOTALL)
+    assert match, f"recipe {name} not found"
+    return match[0]
+
+
+def test_compose_project_is_separate() -> None:
+    """The spike runs as its own Compose project, apart from the demo stack."""
+    assert compose()["name"] == "srdp-openbao-spike"
+
+
+def test_compose_publishes_no_ports() -> None:
+    assert [name for name, service in compose()["services"].items() if "ports" in service] == []
+
+
+def test_services_set_no_new_privileges() -> None:
+    services = compose()["services"]
+    assert [n for n, s in services.items() if "no-new-privileges:true" not in s.get("security_opt", [])] == []
+
+
+@pytest.mark.parametrize("name", ["kluis", "klantkluis"])
+def test_vaults_drop_all_capabilities(name: str) -> None:
+    assert compose()["services"][name]["cap_drop"] == ["ALL"]
+
+
+def test_vault_is_unsealed_by_the_customer_vault() -> None:
+    assert re.search(r'seal "transit" \{\s+address\s+= "http://klantkluis:8200"', vault_config("kluis"))
+    assert not re.search(r"^seal", vault_config("klantkluis"), re.MULTILINE)
+
+
+def test_config_holds_no_token() -> None:
+    """The configurations name no credential, and Compose takes each one from the secret file."""
+    assert not re.search("token|password|secret", vault_config("kluis") + vault_config("klantkluis"), re.IGNORECASE)
+    values = {
+        str(value)
+        for service in compose()["services"].values()
+        for name, value in service.get("environment", {}).items()
+        if re.search("TOKEN|PASSWORD|KEY|ACCESSOR", name)
+    }
+    assert values
+    assert [value for value in values if not re.fullmatch(r"\$\{OPENBAO_SPIKE_\w+:[-?]\}", value)] == []
+
+
+def test_runner_gets_every_setting() -> None:
+    """Each field of the settings has a variable in the runner."""
+    environment = compose()["services"]["runner"]["environment"]
+    wanted = {f"OPENBAO_SPIKE_{name.upper()}" for name in settings.SpikeSettings.model_fields}
+    assert {name for name in environment if name.startswith("OPENBAO_SPIKE_")} == wanted
+
+
+def test_run_starts_from_empty_volumes() -> None:
+    body = recipe("spike-openbao-run")
+    assert body.index("down -v --remove-orphans") < body.index("up -d")
+
+
+def test_runner_has_the_user_of_openbao() -> None:
+    """Podman gives an empty volume to the user of each container that mounts it, and ``kluis`` writes ``audit``."""
+    services = compose()["services"]
+    assert "user" not in services["kluis"]
+    assert services["runner"]["user"] == "1000:1000"
+
+
+def test_secret_file_is_private() -> None:
+    body = recipe("_spike-openbao-secret")
+    assert body.index("umask 077") < body.index("OPENBAO_SPIKE_PG_PASSWORD")
+
+
+def test_down_removes_the_secret_file() -> None:
+    body = recipe("spike-openbao-down")
+    assert "rm -f {{quote(spike_openbao_secrets)}}" in body
+    assert "rm -rf .data/openbao-spike" in body
+    assert body.index("down -v --remove-orphans") < body.index("rm -f")
+
+
+def result_lines(caplog: pytest.LogCaptureFixture) -> dict[str, dict]:
+    """Return the logged RESULT lines by name."""
+    lines = [json.loads(m.removeprefix("RESULT ")) for m in caplog.messages if m.startswith("RESULT ")]
+    return {line["name"]: line for line in lines}
+
+
+@pytest.mark.parametrize(("outcome", "passed"), [("ok", True), ("measured", True), ("fails", False)])
+def test_record_returns_false_on_failure(caplog: pytest.LogCaptureFixture, outcome: str, *, passed: bool) -> None:
+    with caplog.at_level(logging.INFO):
+        assert results_log.record("load", "pairs", outcome, {"rows": 3}) is passed
+    assert result_lines(caplog) == {
+        "pairs": {"phase": "load", "name": "pairs", "outcome": outcome, "detail": {"rows": 3}}
+    }
+
+
+def health_client(monkeypatch: pytest.MonkeyPatch, *answers: int | None) -> httpx.Client:
+    """Answer each health request with the next status, or refuse the connection for ``None``."""
+    monkeypatch.setattr(vault.time, "sleep", lambda _seconds: None)
+    waiting = iter(answers)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/sys/health"
+        status = next(waiting)
+        if status is None:
+            message = "refused"
+            raise httpx.ConnectError(message, request=request)
+        return httpx.Response(status, json={})
+
+    return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://kluis:8200/v1/")
+
+
+def test_wait_until_listening_accepts_a_sealed_vault(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert vault.wait_until_listening(health_client(monkeypatch, None, 503))
+
+
+def test_wait_until_open_needs_an_active_vault(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sealed and standby are not enough."""
+    http = health_client(monkeypatch, None, 503, 429, 200)
+    assert vault.wait_until_open(http)
+    with pytest.raises(StopIteration):
+        http.get("sys/health")
+
+
+def test_waiting_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert not vault.wait_until_listening(health_client(monkeypatch, None), seconds=0)
+    assert not vault.wait_until_open(health_client(monkeypatch, 503), seconds=0)
+
+
+def test_reply_repr_hides_the_body() -> None:
+    assert "hunter2" not in repr(vault.Reply(200, b'{"root_token": "hunter2"}'))
+
+
+class FakeVault:
+    """An OpenBao that starts uninitialised, records its requests and opens after ``opens_at``."""
+
+    def __init__(self, opens_at: str, replies: Mapping[str, dict[str, object]]) -> None:
+        """Answer the paths of ``replies`` with their body, and every other write with status 204."""
+        self.opens_at = opens_at
+        self.replies = replies
+        self.calls: dict[str, dict] = {}
+
+    def client(self) -> httpx.Client:
+        """Return a client that talks to this vault."""
+        return httpx.Client(transport=httpx.MockTransport(self), base_url="http://vault:8200/v1/")
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        """Answer one request."""
+        path = request.url.path.removeprefix("/v1/")
+        if path == "sys/health":
+            return httpx.Response(200 if self.opens_at in self.calls else 501, json={})
+        self.calls[path] = json.loads(request.content)
+        return httpx.Response(200, json=self.replies[path]) if path in self.replies else httpx.Response(204)
+
+
+CREATED_TOKEN = {"auth": {"client_token": "s.created", "accessor": "created-accessor"}}
+
+
+def test_customer_vault_gives_a_seal_token() -> None:
+    fake = FakeVault(
+        "sys/unseal",
+        {
+            "sys/init": {"keys_base64": ["unseal"], "root_token": "s.root"},
+            "sys/unseal": {"sealed": False},
+            "auth/token/create-orphan": CREATED_TOKEN,
+        },
+    )
+    assert vault.init_klant(fake.client()) == {
+        "KLANT_TOKEN": "s.root",
+        "KLANT_UNSEAL_KEY": "unseal",
+        "SEAL_TOKEN": "s.created",
+        "SEAL_ACCESSOR": "created-accessor",
+    }
+    assert fake.calls["sys/init"] == {"secret_shares": 1, "secret_threshold": 1}
+    assert fake.calls["sys/unseal"] == {"key": "unseal"}
+    assert fake.calls["auth/token/create-orphan"]["period"] == "24h"
+    assert "transit/keys/ontsluit" in fake.calls
+
+
+def test_vault_gives_a_pipeline_token() -> None:
+    """The pipeline token has one policy, and not the default one."""
+    fake = FakeVault(
+        "sys/init",
+        {
+            "sys/init": {"recovery_keys_base64": ["recovery"], "root_token": "s.root"},
+            "auth/token/create-orphan": CREATED_TOKEN,
+        },
+    )
+    assert vault.init_kluis(fake.client()) == {
+        "KLUIS_TOKEN": "s.root",
+        "KLUIS_RECOVERY_KEY": "recovery",
+        "PIPELINE_TOKEN": "s.created",
+    }
+    assert fake.calls["sys/init"] == {"recovery_shares": 1, "recovery_threshold": 1}
+    assert fake.calls["transit/keys/hr-pseudoniem"] == {"type": "hmac", "key_size": 32}
+    token = fake.calls["auth/token/create-orphan"]
+    assert token["no_default_policy"] is True
+    (policy,) = token["policies"]
+    assert fake.calls[f"sys/policies/acl/{policy}"] == {"policy": vault.PIPELINE_POLICY}
+
+
+def test_init_stops_when_the_vault_stays_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raft gets no leader, so the phase stops before it writes a key."""
+    monkeypatch.setattr(vault, "wait_until_open", lambda _http: False)
+    fake = FakeVault("never", {"sys/init": {"recovery_keys_base64": ["recovery"], "root_token": "s.root"}})
+    with pytest.raises(vault.VaultError, match="not open"):
+        vault.init_kluis(fake.client())
+    assert list(fake.calls) == ["sys/init"]
+
+
+def test_refusal_names_no_secret() -> None:
+    """The error has the path and the status, and not the reply."""
+    reply = httpx.Response(400, json={"errors": ["hunter2"]})
+    http = httpx.Client(transport=httpx.MockTransport(replying(reply)), base_url="http://kluis:8200/v1/")
+    with pytest.raises(vault.VaultError, match=r"sys/init: HTTP 400") as error:
+        vault.init_kluis(http)
+    assert "hunter2" not in "".join(traceback.format_exception(error.value))
+
+
+def test_odd_reply_names_no_secret() -> None:
+    """A reply without the expected fields does not show the fields that it has."""
+    reply = httpx.Response(200, json={"root_token": "hunter2"})
+    http = httpx.Client(transport=httpx.MockTransport(replying(reply)), base_url="http://kluis:8200/v1/")
+    with pytest.raises(ValueError, match="recovery_keys_base64") as error:
+        vault.init_kluis(http)
+    assert "hunter2" not in "".join(traceback.format_exception(error.value))
+
+
+def test_init_prints_only_assignments(capsys: pytest.CaptureFixture[str]) -> None:
+    """Stdout goes to the secret file, so any other line breaks that file."""
+    spike.print_secrets({"KLUIS_TOKEN": "hunter2"})
+    assert capsys.readouterr().out == "OPENBAO_SPIKE_KLUIS_TOKEN=hunter2\n"
+
+
+def test_policies_give_only_the_needed_paths() -> None:
+    assert re.findall(r'path "([^"]+)"', vault.PIPELINE_POLICY) == ["transit/hmac/hr-pseudoniem"]
+    assert re.findall(r'path "([^"]+)"', vault.SEAL_POLICY) == ["transit/encrypt/ontsluit", "transit/decrypt/ontsluit"]
+    assert set(re.findall(r"capabilities = (\[.*?\])", vault.PIPELINE_POLICY + vault.SEAL_POLICY)) == {'["update"]'}
+
+
+def spike_settings(**tokens: str) -> object:
+    return settings.SpikeSettings(pg_password="hunter2", **tokens)  # noqa: S106 - fake password
+
+
+def test_settings_repr_hides_the_secrets() -> None:
+    assert "hunter2" not in repr(spike_settings(kluis_token="hunter2"))  # noqa: S106 - fake token
+
+
+def test_missing_token_names_the_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose passes an unset token as an empty string."""
+    monkeypatch.setenv("OPENBAO_SPIKE_PIPELINE_TOKEN", "")
+    with pytest.raises(ValueError, match="OPENBAO_SPIKE_PIPELINE_TOKEN is not set"):
+        spike_settings().required("pipeline_token")
+
+
+@pytest.mark.parametrize("run", ["bron", "pseudo", "storing"])
+def test_runs_share_no_storage(run: str) -> None:
+    paths = settings.run_paths(run)
+    assert paths == (f"catalog_{run}", f"ods_{run}", Path(f"/lake/{run}"), Path(f"/work/{run}"))
+
+
+def test_unknown_run_stops() -> None:
+    """The name goes into a path that is emptied, so only the fixed names are allowed."""
+    with pytest.raises(ValueError, match="unknown run"):
+        settings.run_paths("../lake")
+
+
+PAIRS = frozenset({("verzuim_1", "bsn_1"), ("verzuim_2", "bsn_2")})
+
+
+class FakeLoader:
+    """A loader without a lake, which returns planned timings, pairs and row counts."""
+
+    def __init__(self, pairs: Sequence[frozenset] = (), counts: Sequence[dict[str, int]] = ()) -> None:
+        """Plan the pairs after each load, and the counts before and after each load."""
+        self.steps: list[str] = []
+        self.pairs = iter(pairs)
+        self.counts = iter(counts)
+
+    def reset_run(self, run: str) -> None:
+        """Record the reset."""
+        self.steps.append(f"reset {run}")
+
+    def load_run(self, run: str, _read: object, _treat: object) -> dict[str, float]:
+        """Record the load. It takes 1, 4 and 2 seconds for the first three loads."""
+        seconds = (1.0, 4.0, 2.0)[self.steps.count(f"load {run}")]
+        self.steps.append(f"load {run}")
+        return dict.fromkeys(loading.LAYERS, seconds)
+
+    def absence_pairs(self, _run: str) -> frozenset[tuple[str, str]]:
+        """Return the next planned pairs."""
+        return next(self.pairs)
+
+    def bronze_rows(self, _run: str) -> dict[str, int]:
+        """Return the next planned counts."""
+        return next(self.counts)
+
+
+def test_full_load_starts_empty_each_time(caplog: pytest.LogCaptureFixture) -> None:
+    """Three loads from empty storage give the median per layer."""
+    loader = FakeLoader()
+    with caplog.at_level(logging.INFO):
+        assert loading.measure_loads(loader, "bron", None, None)
+    assert loader.steps == ["reset bron", "load bron"] * 3
+    lines = result_lines(caplog)
+    assert set(lines) == {"bron-bronze", "bron-silver", "bron-gold", "bron-ods"}
+    assert {line["outcome"] for line in lines.values()} == {"measured"}
+    assert {line["detail"]["median_seconds"] for line in lines.values()} == {2.0}
+
+
+@pytest.mark.parametrize(
+    ("last", "outcome"),
+    [
+        (PAIRS, "ok"),
+        (frozenset({("verzuim_1", "bsn_2"), ("verzuim_2", "bsn_1")}), "fails"),
+        (frozenset(), "fails"),
+    ],
+    ids=["equal", "swapped", "empty"],
+)
+def test_pseudonyms_must_stay_equal(caplog: pytest.LogCaptureFixture, last: frozenset, outcome: str) -> None:
+    with caplog.at_level(logging.INFO):
+        passed = loading.measure_loads(FakeLoader(pairs=[PAIRS, PAIRS, last]), "pseudo", None, None)
+    line = result_lines(caplog)["pseudo-same-pseudonyms"]
+    assert (line["outcome"], passed) == (outcome, outcome == "ok")
+    assert "bsn_1" not in caplog.text
+
+
+def test_three_empty_loads_prove_nothing() -> None:
+    assert not loading.measure_loads(FakeLoader(pairs=[frozenset()] * 3), "pseudo", None, None)
+
+
+BEFORE = {"hr_organisation_unit": 5, "hr_employee": 10, "hr_contract": 20, "hr_verzuim": 30}
+CHANGED = {"hr_organisation_unit": 5, "hr_employee": 11, "hr_contract": 21, "hr_verzuim": 31}
+
+
+@pytest.mark.parametrize(
+    ("after", "last", "outcomes"),
+    [
+        (CHANGED, CHANGED, ("ok", "ok")),
+        (BEFORE, BEFORE, ("fails", "ok")),
+        ({**CHANGED, "hr_organisation_unit": 6}, {**CHANGED, "hr_organisation_unit": 6}, ("fails", "ok")),
+        (CHANGED, {**CHANGED, "hr_verzuim": 32}, ("ok", "fails")),
+    ],
+    ids=["expected", "nothing-new", "unit-twice", "loaded-twice"],
+)
+def test_second_load_adds_only_the_changes(
+    caplog: pytest.LogCaptureFixture, after: dict[str, int], last: dict[str, int], outcomes: tuple[str, str]
+) -> None:
+    loader = FakeLoader(counts=[BEFORE, after, last])
+    with caplog.at_level(logging.INFO):
+        passed = loading.load_changes(loader, "pseudo", None, None)
+    lines = result_lines(caplog)
+    assert (lines["pseudo-changed-rows"]["outcome"], lines["pseudo-no-new-rows"]["outcome"]) == outcomes
+    assert passed is (outcomes == ("ok", "ok"))
+    assert loader.steps == ["load pseudo", "load pseudo"]
+
+
+def set_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENBAO_SPIKE_PG_PASSWORD", "hunter2")
+
+
+@pytest.mark.parametrize(("passed", "code"), [(True, 0), (False, 1)])
+def test_failed_result_gives_exit_code_one(monkeypatch: pytest.MonkeyPatch, code: int, *, passed: bool) -> None:
+    set_password(monkeypatch)
+    monkeypatch.setitem(spike.PHASES, "source", spike.Phase(lambda _settings, _target: passed))
+    assert spike.main(["source"]) == code
+
+
+@pytest.mark.parametrize("arguments", [["load"], ["load", "productie"], ["source", "bron"], ["wipe"]])
+def test_wrong_arguments_stop(monkeypatch: pytest.MonkeyPatch, arguments: list[str]) -> None:
+    set_password(monkeypatch)
+    with pytest.raises(SystemExit) as error:
+        spike.main(arguments)
+    assert error.value.code == 2

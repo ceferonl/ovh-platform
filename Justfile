@@ -895,6 +895,48 @@ spike-flink-down:
 	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_flink_secrets)}}
 
+# ─── Spike pseudonymisation with OpenBao (#380, separate Compose project) ────
+
+# Secret file of the spike, for the containers of the spike only.
+spike_openbao_secrets := home_directory() / ".config" / "platform" / "openbao-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing. The run adds the tokens and keys of both vaults.
+_spike-openbao-secret:
+	f={{quote(spike_openbao_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'OPENBAO_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the OpenBao spike from empty volumes: set up both vaults, then load with and without pseudonyms. Logs a RESULT line per outcome.
+spike-openbao-run: _spike-openbao-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	secrets={{quote(spike_openbao_secrets)}}
+	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
+	cd spikes/openbao-pseudonimisering
+	compose=(docker compose --env-file "$secrets")
+	# stdout stays free for the secrets of the init phases; stderr goes to the screen and to a log that the scan reads.
+	run() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
+	mkdir -p "$logs"
+	"${compose[@]}" --profile run down -v --remove-orphans
+	rm -f "$logs"/*.log
+	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
+	"${compose[@]}" up -d --wait hr-source lake-db
+	"${compose[@]}" up -d klantkluis
+	run setup init-klant >> "$secrets"
+	"${compose[@]}" up -d kluis
+	run setup init-kluis >> "$secrets"
+	run setup source
+	run bron load bron
+	run pseudo load pseudo
+	run setup change
+	run bron load-again bron
+	run pseudo load-again pseudo
+
+# Stop the OpenBao spike stack, then remove its volumes, its logs and its secret file.
+spike-openbao-down:
+	{{_spike_cube_docker}}; f={{quote(spike_openbao_secrets)}}; if [ -f "$f" ]; then cd spikes/openbao-pseudonimisering && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -rf .data/openbao-spike
+	rm -f {{quote(spike_openbao_secrets)}}
+
 # ─── Spike schema registry (#166, separate Compose project) ───
 
 # Secret file of the spike, for the containers of the spike only.
