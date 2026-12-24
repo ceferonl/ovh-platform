@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: MPL-2.0
+// Alloy of the monitoring profile, see deploy/docker/docker-compose.yml. It
+// reads the logs of the srdp Compose containers through the container socket
+// and pushes them to Loki, with the labels container and service. It redacts
+// the OIDC parameters code and state in logged request URIs before the push.
+
+discovery.docker "srdp" {
+	host = "unix:///var/run/docker.sock"
+
+	filter {
+		name   = "label"
+		values = ["com.docker.compose.project=srdp"]
+	}
+}
+
+discovery.relabel "srdp" {
+	targets = []
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+}
+
+loki.source.docker "srdp" {
+	host          = "unix:///var/run/docker.sock"
+	targets       = discovery.docker.srdp.targets
+	relabel_rules = discovery.relabel.srdp.rules
+	forward_to    = [loki.process.redact.receiver]
+}
+
+// Traefik and oauth2-proxy log /oauth2/callback?code=...&state=... in full.
+loki.process "redact" {
+	stage.replace {
+		expression = `[?&](?:code|state)=([^&\s"]+)`
+		replace    = "<redacted>"
+	}
+
+	forward_to = [loki.write.loki.receiver]
+}
+
+loki.write "loki" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

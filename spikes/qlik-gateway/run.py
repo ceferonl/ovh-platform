@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Qlik test on Cube Core (#306): start Cube, compare its figures with platinum, open and close the Qlik route.
 
-Run it with ``PYTHONPATH=projects/hhs-hr/src`` and the extras ``ducklake`` and ``hhs``.
+Run it with ``PYTHONPATH=projects/hr/src`` and the extras ``ducklake`` and ``platform``.
 The Cube secrets come from the ``CUBE_SPIKE_*`` variables and the Qlik account from ``CUBE_QLIK_*``.
 """
 
@@ -60,7 +60,7 @@ cube_rows = figures.cube_rows
 build_tables = figures.build_tables
 
 PROJECT = "srdp-qlik-gateway"
-AGENT_SERVICE = "direct-access-agent"
+AGENT_SERVICE = "direct-access-agent-1"
 QLIK_COMPOSE_ENV = "QLIK_GATEWAY_COMPOSE"
 QLIK_COMPOSE_NAME = "docker-compose.qlik-data-gateway-direct-access.yml"
 ODS_DATABASE = "ods"
@@ -112,7 +112,7 @@ def default_qlik_compose() -> Path:
     configured = os.environ.get(QLIK_COMPOSE_ENV)
     if configured:
         return Path(configured)
-    return Path.home() / ".config" / "srdp-hhs" / "qlik-gateway" / QLIK_COMPOSE_NAME
+    return Path.home() / ".config" / "platform" / "qlik-gateway" / QLIK_COMPOSE_NAME
 
 
 def cube_files(paths: GatewayPaths) -> list[Path]:

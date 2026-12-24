@@ -278,6 +278,81 @@ run "no_demo_policy_without_project" {
   }
 }
 
+run "ops_lb_policy_lists_actions" {
+  variables {
+    integration_service_name = "demo-project"
+    ops_lb_access            = true
+  }
+
+  assert {
+    condition = (
+      ovh_iam_policy.apply_ops_lb[0].name == "srdp-hhs-dev-apply-ops-lb"
+      && ovh_iam_policy.apply_ops_lb[0].resources == toset(["urn:v1:eu:resource:publicCloudProject:demo-project"])
+      && ovh_iam_policy.apply_ops_lb[0].identities == toset([ovh_me_api_oauth2_client.apply.identity])
+      && ovh_iam_policy.apply_ops_lb[0].allow == toset([
+        "publicCloudProject:apiovh:loadbalancer/create",
+        "publicCloudProject:apiovh:loadbalancer/get",
+        "publicCloudProject:apiovh:loadbalancer/edit",
+        "publicCloudProject:apiovh:loadbalancer/delete",
+        "publicCloudProject:apiovh:loadbalancer/listener/create",
+        "publicCloudProject:apiovh:loadbalancer/listener/get",
+        "publicCloudProject:apiovh:loadbalancer/listener/edit",
+        "publicCloudProject:apiovh:loadbalancer/listener/delete",
+        "publicCloudProject:apiovh:loadbalancer/pool/create",
+        "publicCloudProject:apiovh:loadbalancer/pool/get",
+        "publicCloudProject:apiovh:loadbalancer/pool/edit",
+        "publicCloudProject:apiovh:loadbalancer/pool/delete",
+        "publicCloudProject:apiovh:loadbalancer/pool/member/create",
+        "publicCloudProject:apiovh:loadbalancer/pool/member/get",
+        "publicCloudProject:apiovh:loadbalancer/pool/member/edit",
+        "publicCloudProject:apiovh:loadbalancer/pool/member/delete",
+      ])
+      && ovh_iam_policy.apply_ops_lb[0].permissions_groups == null
+    )
+    error_message = "The ops LB policy may only manage load balancers, listeners, pools and members in srdp-hhs-demo, for the apply account."
+  }
+}
+
+run "ops_lb_policy_has_no_wildcard" {
+  variables {
+    integration_service_name = "demo-project"
+    ops_lb_access            = true
+  }
+
+  assert {
+    condition = (
+      !anytrue([for action in ovh_iam_policy.apply_ops_lb[0].allow : strcontains(action, "*")])
+      && !anytrue([for action in ovh_iam_policy.apply_ops_lb[0].allow : startswith(action, "vrack:")])
+    )
+    error_message = "The ops LB policy must hold no wildcard and no vRack action."
+  }
+}
+
+run "no_ops_lb_policy_by_default" {
+  variables {
+    integration_service_name = "demo-project"
+  }
+
+  assert {
+    condition = (
+      length(ovh_iam_policy.apply_ops_lb) == 0
+      && length(ovh_iam_policy.plan_integration) == 1
+      && length(ovh_iam_policy.apply_integration) == 1
+    )
+    error_message = "Without ops_lb_access the root makes no ops LB policy and keeps the integration policies."
+  }
+}
+
+run "ops_lb_access_needs_demo_project" {
+  command = plan
+
+  variables {
+    ops_lb_access = true
+  }
+
+  expect_failures = [var.ops_lb_access]
+}
+
 run "demo_project_only_for_dev" {
   command = plan
 

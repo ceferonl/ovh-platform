@@ -5,7 +5,7 @@ language = "nl"
 
 [forge]
 kind = "github"
-repo = "ceferonl/srdp-hhs-demo"
+repo = "ceferonl/polder"
 status = "labels"
 
 [paths]
@@ -27,13 +27,19 @@ dependabot = false
 [test_gate]
 # The pack selector runs only the test files of the commit; CI runs the whole suite (CorneeldH/lighthouse#1094).
 # The extras match the CI test job, so the gate also works in a fresh worktree.
-command = "uv run python .lighthouse/scripts/gate_python.py -- uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra hhs pytest -q"
+command = "uv run python .lighthouse/scripts/gate_python.py -- uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra platform pytest -q"
 unchecked_exit_codes = [3, 4, 5]
 
 [controller]
 profile = "infra"
 spec_review = true
 plan_review = true
+
+# Codex reviewt niet: het ChatGPT-weekbudget gaat naar de Strix-pentest (#365).
+# Bij drempel 0 kiest `lighthouse codex-usage budget` altijd de fallback, dus Opus reviewt alleen.
+[codex_usage]
+review_pct_session = 0
+review_pct_week = 0
 
 # The tick serves this repo only with the controller branch of the usage guard on.
 [usage_guard]

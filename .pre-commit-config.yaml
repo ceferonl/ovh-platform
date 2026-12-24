@@ -16,7 +16,7 @@ repos:
         # The Compose merge tags !override and !reset are valid YAML local tags, but a safe
         # loader has no constructor for them, so this hook can't load those files.
         # test_pinning and tests/spikes/test_qlik_gateway.py read them with a Compose-aware loader.
-        exclude: ^(deploy/kubernetes/srdp-chart/templates/|deploy/opentofu/ovhcloud/pad-c/modules/flux/chart/templates/|docs/reference/oeapi-v6/source/|deploy/docker/docker-compose\.(beelink|pad-d)\.yml$|spikes/qlik-gateway/(cube|gateway)\.override\.yml$)
+        exclude: ^(deploy/kubernetes/srdp-chart/templates/|deploy/opentofu/ovhcloud/pad-c/modules/flux/chart/templates/|docs/reference/oeapi-v6/source/|deploy/docker/docker-compose\.(beelink|integration)\.yml$|spikes/qlik-gateway/(cube|gateway)\.override\.yml$)
       - id: check-toml
       - id: check-added-large-files
         # Pinned upstream copy, unmodified; it ships bundled specs over 500 KB.
@@ -24,16 +24,24 @@ repos:
       - id: check-merge-conflict
       - id: detect-private-key
 
-  # Terraform (OVHcloud reference deployment), both stacks under deploy/opentofu/ovhcloud.
+  # Terraform: the OVHcloud and Scaleway stacks and the Azure root under deploy/opentofu/.
   - repo: https://github.com/antonbabenko/pre-commit-terraform
     rev: d61ded22bf9aa0f757303ebcbb0d6d71c4b54015  # frozen: v1.106.0
     hooks:
       - id: terraform_fmt
-        files: ^deploy/opentofu/ovhcloud/
+        files: ^deploy/opentofu/(ovhcloud|azure)/
       - id: terraform_tflint
         files: ^deploy/opentofu/ovhcloud/
         args:
           - --args=--config=__GIT_WORKING_DIR__/deploy/opentofu/ovhcloud/.tflint.hcl
+      - id: terraform_fmt
+        alias: terraform_fmt_scaleway
+        files: ^deploy/opentofu/scaleway/
+      - id: terraform_tflint
+        alias: terraform_tflint_scaleway
+        files: ^deploy/opentofu/scaleway/
+        args:
+          - --args=--config=__GIT_WORKING_DIR__/deploy/opentofu/scaleway/.tflint.hcl
 
   - repo: https://github.com/adrienverge/yamllint
     rev: cba56bcde1fdd01c1deb3f945e69764c291a6530  # frozen: v1.38.0

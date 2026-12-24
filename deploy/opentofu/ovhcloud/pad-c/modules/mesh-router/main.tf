@@ -4,7 +4,8 @@ locals {
   tailscale_sha256  = "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
 
   nftables = templatefile("${path.module}/../../templates/nftables.conf.tftpl", {
-    rules = []
+    rules           = []
+    interface_rules = []
   })
 
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {

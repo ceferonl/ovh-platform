@@ -158,7 +158,7 @@ Leg de wijziging van de tests vast in `DEMO-CHANGES.md`.
 ### Account
 
 Een testrun heeft een Scaleway Organization nodig, en die bestaat nog niet voor de demo.
-Het advies is één nieuw Project in de Organization van de maintainer, bijvoorbeeld `srdp-hhs-pad-g`, voor #349 en #350 samen.
+Het advies is één nieuw Project in de Organization van de maintainer, bijvoorbeeld `srdp-hhs-clouds`, voor #349 en #350 samen.
 Een Project is de grens voor netwerk, IAM en facturering (ADR-0019 deel 1), dus het afbreken van het Project ruimt alles op wat de stack vergat.
 De maintainer zet een [billing alert](https://www.scaleway.com/en/docs/billing/how-to/use-billing-alerts/) op de Organization voordat de eerste `tofu apply` draait.
 Scaleway zegt zelf dat een alert een schatting is en het verbruik niet blokkeert, dus de testrun breekt de omgeving dezelfde dag af.

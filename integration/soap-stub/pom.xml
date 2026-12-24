@@ -5,7 +5,7 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
   <parent>
-    <groupId>nl.hhs.integration</groupId>
+    <groupId>org.example.integration</groupId>
     <artifactId>integration-parent</artifactId>
     <version>1.0</version>
   </parent>
@@ -23,7 +23,7 @@
     </dependency>
 
     <dependency>
-      <groupId>nl.hhs.integration</groupId>
+      <groupId>org.example.integration</groupId>
       <artifactId>soap-contract</artifactId>
       <version>${project.version}</version>
       <scope>test</scope>

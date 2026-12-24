@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Data contracts of hhs-hr as table and column descriptions on Dagster asset specs."""
+"""Data contracts of hr as table and column descriptions on Dagster asset specs."""
 
 from collections.abc import Mapping
 from pathlib import Path

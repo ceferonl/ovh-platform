@@ -1,7 +1,7 @@
 # OVHcloud: Startup Program en Partner Program
 
 Deze notitie legt vast wat OVHcloud biedt aan een startup en aan een partner die een platform op OVHcloud bouwt en beheert.
-De vraag erachter is hoe wij SRDP later bij HHs en bij andere instellingen op OVHcloud kunnen leveren.
+De vraag erachter is hoe wij SRDP later bij instellingen op OVHcloud kunnen leveren.
 Het onderzoek is gedaan op 23 december 2026, op de openbare pagina's van OVHcloud.
 Een aantal pagina's was te lang om helemaal te lezen, en is deels via een samenvatting gelezen.
 Controleer daarom een bedrag op de live pagina voordat je het in een aanvraag of offerte gebruikt.

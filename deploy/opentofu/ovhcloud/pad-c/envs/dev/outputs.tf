@@ -39,11 +39,16 @@ output "integration_gateway_ip" {
 }
 
 output "integration_pool" {
-  description = "Address pool of the integration cluster of dev, below the ops load balancer IP."
+  description = "Address pool of the integration cluster of dev. Its last address is the ops load balancer IP, which the load balancer in demo needs inside the pool."
   value = {
     start = cidrhost(local.integration_range, 2)
     end   = cidrhost(local.subnet_cidr, -3)
   }
+}
+
+output "node_addresses" {
+  description = "Private IPv4 addresses of the dev nodes, the members of both load balancers."
+  value       = local.node_addresses
 }
 
 output "api_allowed_cidrs" {

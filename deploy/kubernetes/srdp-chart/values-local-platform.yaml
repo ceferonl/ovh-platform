@@ -1,0 +1,5 @@
+# kind layer of the platform, loaded after values-local.yaml, values-platform.yaml and values-hr.yaml by just local-deploy-platform.
+api:
+  oeapi:
+    caConfigMap: srdp-oeapi-ca
+    authHostAliases: true

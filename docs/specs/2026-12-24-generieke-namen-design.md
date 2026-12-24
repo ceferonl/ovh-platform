@@ -4,6 +4,12 @@ Issue: #355. Plan: `docs/specs/2026-12-24-generieke-namen-plan.md`.
 Status: goedgekeurd door de maintainer op 2026-12-24.
 Deze spec bevat geen implementatie en geen plan.
 
+> **Wijziging op 2026-12-24, na stap A.** De maintainer koos een andere naam voor de repo, omdat het platform niet alleen op OVHcloud draait.
+> De repo heet `ceferonl/polder`, de hoofdcheckout `~/repositories/polder` en de stack-clone `~/repositories/polder-stack`.
+> De map met demo-secrets heet `~/.config/platform/`, zodat een volgende reponaam die map niet raakt.
+> Polder is een naam en `platform` blijft het woord voor de stack in de code.
+> Waar hieronder `ovh-platform` staat, gelden deze namen.
+
 ## 1. Doel en waarom
 
 De repo `ceferonl/srdp-hhs-demo` is publiek.
@@ -47,7 +53,7 @@ Elk punt hieronder krijgt een eigen issue, zie sectie 9.
 - De historische specs in `docs/specs/` (981 keer `hhs` in 22 bestanden). Het zijn gedateerde verslagen van besluiten. Een spec die naar een hernoemd bestand verwijst, houdt de oude naam, omdat die naam toen klopte.
 - Onderzoeksverslagen in `docs/research/`, om dezelfde reden.
 - `docs/adr/`. Een ADR is ook een besluit op een moment.
-- De GitHub-milestones met "Pad A" tot "Pad F". Die zijn planning en geen code.
+- De GitHub-milestones, zoals "Pad A" tot en met "Pad D". Die zijn planning en geen code.
 
 ### 2.4 Wat dit werk mislukt maakt
 
@@ -267,6 +273,16 @@ De cijfers zijn gemeten op `e0b269a`.
 | De regel over de rename in `DEMO-CHANGES.md` en de oude cosign-identity in `docs/06-deployment.md` | enkele | Blijvend |
 | Buiten de repo: de GitHub Apps `srdp-hhs-agent` en `srdp-hhs-atlantis-*` en de Entra-app `srdp-hhs-demo-zitadel` | | Issue GitHub Apps en Entra-app |
 | Oude tags `hhs-v*` en oude images | | Blijvend |
+
+Bij stap B (#418) bleken er nog vier soorten te zijn, die deze tabel eerst niet noemde.
+De cijfers zijn regels op `bc352330`, buiten `deploy/opentofu/` en `deploy/gitops/`.
+
+| Plek | Regels | Tot wanneer |
+|---|---|---|
+| Namen in de cloud die code, tests en docs noemen, zoals `srdp-hhs-demo`, `srdp-hhs-dev`, statebestanden, spikes en de Scaleway-testrun | 80 | Infra-issue (#356) |
+| Zitadel-account `hhs-uc3-camel` | in de 57 van de Zitadel-accounts | Zitadel-issue (#361) |
+| Mappen `~/.config/srdp-hhs` (symlink) en `~/.local/share/srdp-hhs` (bestaande data) | 8 | De symlink tot het infra-issue (#356), de datamap blijvend |
+| Links naar `2026-12-19-pad-a-srdp-hhs-hr-design.md`, en oude paden in `.gitleaksignore` | 10 | Blijvend, ze wijzen naar historische bestanden en commits |
 
 `hr` blijft staan op wat echt HR is.
 Dat zijn de HR-tabellen (`hr_employee`, `hr_contract`, `hr_organisation`, `silver.hr_*`, `gold.hr_*`), de bron `hr-source` met database `hr`, de topics `srdp.hr.contract.changed` en `hr-cdc.*`, de rol `hr-reader`, de gebruiker `hr-demo`, de contracten `hr_*.yaml`, `docs/reference/hr-model.md`, `projects/hr`, `dagster-code-hr`, `docker-compose.hr.yml`, `values-hr.yaml`, de recepten `hr-*`, het image `hr` en `srdp-hr-dashboard`.

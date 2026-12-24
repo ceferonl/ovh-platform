@@ -23,6 +23,8 @@ WRITER_SECRET = "w" * 64
 READER_KEY_ID = "GK" + "b" * 24
 READER_SECRET = "r" * 64
 READERS = ["marimo", "streamlit", "api", "duckdb-ui"]
+# Compose interpolates services behind a profile too, so every render needs these; synthetic values.
+MONITORING_TEST_ENV = {"POSTGRES_MONITORING_PASSWORD": "synthetic", "GRAFANA_ADMIN_PASSWORD": "synthetic"}
 
 
 def render_project(
@@ -30,7 +32,9 @@ def render_project(
 ) -> dict[str, Any]:
     """Return the whole resolved Compose project of these files for an .env with these variables."""
     env_file = tmp_path / ".env"
-    env_file.write_text("".join(f"{key}={value}\n" for key, value in {"SRDP_DOMAIN": DOMAIN, **env}.items()))
+    env_file.write_text(
+        "".join(f"{key}={value}\n" for key, value in {"SRDP_DOMAIN": DOMAIN, **MONITORING_TEST_ENV, **env}.items())
+    )
     args = [DOCKER, "compose", *(arg for file in files for arg in ("-f", str(file))), "--env-file", str(env_file)]
     for profile in profiles:
         args += ["--profile", profile]

@@ -74,10 +74,10 @@ def test_postgres_module_tests_pass() -> None:
 
 
 def test_secrets_module_tests_pass() -> None:
-    """The secrets module outputs five paths with their keys."""
+    """The secrets module outputs five paths with their keys and the optional ops-lb-source-cidr key."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b5 passed\b", result.stdout)
+    assert re.search(r"\b7 passed\b", result.stdout)
 
 
 def test_secrets_output_is_sensitive() -> None:
@@ -126,8 +126,9 @@ def test_env_calls_public_lb_module(env: str) -> None:
     assert re.search(r'source\s*=\s*"\.\./\.\./modules/public-lb"', block.group(1))
     assert re.search(r"network_id\s*=\s*module\.network\.network_id", block.group(1))
     assert re.search(r"subnet_id\s*=\s*module\.network\.subnet_id", block.group(1))
-    assert "data.kubernetes_nodes.all.nodes" in block.group(1)
-    assert '"InternalIP"' in block.group(1)
+    assert re.search(r"node_addresses\s*=\s*(local\.node_addresses|sort\(flatten)", block.group(1))
+    assert "data.kubernetes_nodes.all.nodes" in text
+    assert '"InternalIP"' in text
     assert re.search(r'^data "kubernetes_nodes" "all" \{\}$', text, re.MULTILINE), (
         "the node list must not wait on the cluster"
     )
@@ -261,7 +262,7 @@ def test_dev_root_tests_pass() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b9 passed\b", result.stdout)
+    assert re.search(r"\b10 passed\b", result.stdout)
 
 
 def test_access_validates() -> None:
@@ -274,13 +275,13 @@ def test_access_validates() -> None:
 
 
 def test_access_grants_least_privilege() -> None:
-    """Plan reads plus two refresh POSTs, apply attaches only, env, bucket and demo gate."""
+    """Plan reads plus two refresh POSTs, apply attaches only, env, bucket, demo and ops LB gates."""
     stack = PAD_C_DIR / "access"
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b14 passed\b", result.stdout)
+    assert re.search(r"\b18 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
@@ -342,7 +343,7 @@ class Sandbox:
     @property
     def cfg(self) -> Path:
         """Return the config directory under the tmp HOME."""
-        return self.root / ".config" / "srdp-hhs"
+        return self.root / ".config" / "platform"
 
     @property
     def log(self) -> list[str]:
@@ -399,7 +400,7 @@ def sandbox(tmp_path: Path) -> Sandbox:
     for sub in ("bootstrap", "pad-c/access", "pad-c/envs/dev"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
     (tmp_path / STACK_REL / "secrets.sh").touch()
-    (tmp_path / ".config" / "srdp-hhs").mkdir(parents=True)
+    (tmp_path / ".config" / "platform").mkdir(parents=True)
     stub = tmp_path / "tofu"
     stub.write_text(f"#!/bin/sh\n{STUB_TOFU}")
     stub.chmod(0o755)
@@ -829,6 +830,7 @@ def test_guarded_apply_rejects_stack(sandbox: Sandbox) -> None:
     result = sandbox.just("_ovhcloud-guarded-apply", "pad-x", "dev")
     assert result.returncode != 0
     assert "unknown stack 'pad-x'" in result.stderr
+    assert "use pad-c, pad-d or ops-lb" in result.stderr
     assert not sandbox.log
 
 

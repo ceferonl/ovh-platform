@@ -28,7 +28,40 @@ RETRY_SECONDS = 15
 LOCK_WAIT_SECONDS = 30
 LOCK_POLL_SECONDS = 0.5
 UP_ARGS = ("--force-recreate", "--remove-orphans")
-FORBIDDEN_RECIPES = ("hhs-up", "hhs-down", "hhs-zitadel")
+# Recipes that beelink-run may call. A recipe that starts, stops or provisions the stack has its own beelink recipe.
+ALLOWED_RECIPES = frozenset(
+    {
+        "check-kafka-access",
+        "check-lineage",
+        "check-openmetadata",
+        "check-orchestration",
+        "check-uc3",
+        "demo-presentation",
+        "demo-record",
+        "demo-record-viewer",
+        "entra-check",
+        "events",
+        "hr-cdc-drop-slot",
+        "hr-contract-events",
+        "hr-seed",
+        "kafka",
+        "openmetadata-env",
+        "openmetadata-remove",
+        "openmetadata-setup",
+        "openmetadata-start",
+        "openmetadata-stop",
+        "platform-demo",
+        "soap-send",
+        "testset",
+        "uc3",
+        "uc3-chain",
+        "uc3-dlt",
+        "uc3-files",
+        "uc3-replay",
+        "uc3-reset",
+        "uc3-schedule",
+    }
+)
 
 LEASE_KEYS = ("worktree", "branch", "deployed_commit", "since", "expires")
 TIME_FORMAT = "%Y-%m-%d %H:%M"
@@ -771,11 +804,11 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="show the lease and foreign containers")
     up_parser = commands.add_parser("up", help="deploy the worktree commit")
     up_parser.add_argument("--wait", type=_wait_minutes, default=0, metavar="MINUTES")
-    run_parser = commands.add_parser("run", help="run an hhs recipe on the stack")
+    run_parser = commands.add_parser("run", help="run a stack recipe on the stack")
     run_parser.add_argument("recipe")
     run_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
     commands.add_parser("oidc", help="run the OIDC setup recipe").set_defaults(recipe_args=[])
-    zitadel_parser = commands.add_parser("zitadel", help="run the Zitadel setup recipe of the HHs demo")
+    zitadel_parser = commands.add_parser("zitadel", help="run the Zitadel setup recipe of the platform")
     zitadel_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
     commands.add_parser("down", help="stop the stack")
     return parser
@@ -783,7 +816,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _recipe_allowed(recipe: str) -> bool:
     """Tell whether `run` may call a recipe."""
-    return recipe.startswith("hhs-") and recipe not in FORBIDDEN_RECIPES
+    return recipe in ALLOWED_RECIPES
 
 
 def _dispatch(args: argparse.Namespace, store: LeaseStore) -> int:

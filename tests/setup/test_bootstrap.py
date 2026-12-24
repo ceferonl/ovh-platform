@@ -1,6 +1,7 @@
 """Tests for the setup service's database bootstrap config and reconciliation."""
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import psycopg2
 import pytest
@@ -12,9 +13,13 @@ from srdp.setup.bootstrap import (
     DatabaseTarget,
     SetupSettings,
     _connect_with_retry,
+    bootstrap_databases,
     check_targets,
     ensure_target,
 )
+
+if TYPE_CHECKING:
+    from tests.conftest import Postgres
 
 CONFIG_TOML = """
 # Tables other than [setup] belong to other consumers and are ignored.
@@ -100,7 +105,16 @@ def test_repo_srdp_toml_loads_next_to_its_deploy_table(monkeypatch: pytest.Monke
     class TomlSettings(SetupSettings):
         model_config = SettingsConfigDict(toml_file=repo_toml, toml_table_header=("setup",))
 
-    for role in ("ZITADEL", "DAGSTER", "MARQUEZ", "DUCKLAKE_WRITER", "DUCKLAKE_READER", "ODS_WRITER", "ODS_READER"):
+    for role in (
+        "ZITADEL",
+        "DAGSTER",
+        "MARQUEZ",
+        "DUCKLAKE_WRITER",
+        "DUCKLAKE_READER",
+        "ODS_WRITER",
+        "ODS_READER",
+        "MONITORING",
+    ):
         monkeypatch.setenv(f"SETUP_PASSWORDS__{role}", "pw")
 
     settings = TomlSettings()  # ty: ignore[missing-argument]
@@ -520,7 +534,16 @@ def test_disabled_garage_step_ignores_garage_values(
 
 def test_repo_srdp_toml_keeps_the_garage_step_off(monkeypatch: pytest.MonkeyPatch) -> None:
     repo_toml = Path(__file__).resolve().parents[2] / "srdp.toml"
-    for role in ("ZITADEL", "DAGSTER", "MARQUEZ", "DUCKLAKE_WRITER", "DUCKLAKE_READER", "ODS_WRITER", "ODS_READER"):
+    for role in (
+        "ZITADEL",
+        "DAGSTER",
+        "MARQUEZ",
+        "DUCKLAKE_WRITER",
+        "DUCKLAKE_READER",
+        "ODS_WRITER",
+        "ODS_READER",
+        "MONITORING",
+    ):
         monkeypatch.setenv(f"SETUP_PASSWORDS__{role}", "pw")
 
     garage = settings_class_for(repo_toml)().garage  # ty: ignore[missing-argument]
@@ -528,3 +551,77 @@ def test_repo_srdp_toml_keeps_the_garage_step_off(monkeypatch: pytest.MonkeyPatc
     assert garage.enabled is False
     assert garage.admin_url == "http://garage:3903"
     assert garage.bucket == "ducklake"
+
+
+def test_monitoring_role_needs_a_password() -> None:
+    """A managed monitoring role without a password fails and names the variable."""
+    with pytest.raises(ValidationError, match="SETUP_PASSWORDS__MONITORING"):
+        SetupSettings(  # ty: ignore[missing-argument]
+            databases=[DatabaseTarget(name="ducklake")], monitoring_role="monitoring", passwords={}
+        )
+
+
+def test_monitoring_role_is_not_a_db_role() -> None:
+    """The monitoring role cannot also own or read a database."""
+    with pytest.raises(ValidationError, match="monitoring_role"):
+        SetupSettings(  # ty: ignore[missing-argument]
+            databases=[DatabaseTarget(name="marquez", role="marquez")],
+            monitoring_role="marquez",
+            passwords={"marquez": SecretStr("pw")},
+        )
+
+
+def test_monitoring_role_is_not_the_superuser() -> None:
+    """The superuser cannot be the monitoring role."""
+    with pytest.raises(ValidationError, match="superuser"):
+        SetupSettings(  # ty: ignore[missing-argument]
+            databases=[DatabaseTarget(name="ducklake")], monitoring_role="postgres", passwords={}
+        )
+
+
+def test_no_monitoring_role_by_default() -> None:
+    """Without the key there is no monitoring role and bootstrap creates none."""
+    settings = SetupSettings(databases=[DatabaseTarget(name="ducklake")])  # ty: ignore[missing-argument]
+
+    assert settings.monitoring_role is None
+
+
+def test_unmanaged_monitoring_role_must_exist() -> None:
+    """With manage_databases off, a missing monitoring role fails the check."""
+    cur = FakeCursor(existing_roles=set(), existing_databases={"ducklake"})
+    settings = SetupSettings(  # ty: ignore[missing-argument]
+        databases=[DatabaseTarget(name="ducklake")], monitoring_role="monitoring", manage_databases=False
+    )
+
+    with pytest.raises(RuntimeError, match="monitoring"):
+        check_targets(cur, settings)
+
+
+def test_monitoring_role_gets_pg_monitor(postgres_cluster: "Postgres", monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bootstrap against a real Postgres makes the role a non-superuser member of pg_monitor."""
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+    settings = SetupSettings(  # ty: ignore[missing-argument]
+        pg_host="127.0.0.1",
+        pg_port=postgres_cluster.port,
+        databases=[],
+        monitoring_role="monitoring",
+        passwords={"monitoring": SecretStr("monitoring-pw")},
+    )
+
+    bootstrap_databases(settings)
+    bootstrap_databases(settings)
+
+    with (
+        psycopg2.connect(
+            host="127.0.0.1",
+            port=postgres_cluster.port,
+            user="postgres",
+            password="pw",  # noqa: S106
+        ) as conn,
+        conn.cursor() as cur,
+    ):
+        cur.execute(
+            "SELECT pg_has_role('monitoring', 'pg_monitor', 'MEMBER'), rolsuper, rolcanlogin"
+            " FROM pg_roles WHERE rolname = 'monitoring'"
+        )
+        assert cur.fetchone() == (True, False, True)

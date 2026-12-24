@@ -569,25 +569,25 @@ def ensure_compose_oidc(env_path: Path, domain: str) -> None:
     logger.info("Saved the OIDC client in %s.", env_path)
 
 
-HHS_ROLE = "hr-reader"
-# The service accounts of the HHs demo, with the key suffix in the secrets file and whether they get HHS_ROLE.
-HHS_ACCOUNTS = (
+HR_READER_ROLE = "hr-reader"
+# The service accounts of the platform, with the key suffix in the secrets file and whether they get HR_READER_ROLE.
+DEMO_ACCOUNTS = (
     ("hhs-demo-client", "WITH_ROLE", True),
     ("hhs-demo-norole", "NO_ROLE", False),
     ("hhs-uc3-camel", "UC3", True),
 )
-HHS_ACCOUNTS_FILE = "zitadel-service-accounts.secrets"
-HHS_KIND_ACCOUNTS_FILE = "zitadel-service-accounts-kind.secrets"
-HHS_OEAPI_CONFIGMAP = "srdp-hhs-oeapi"
-HHS_IDP = "Microsoft"
+DEMO_ACCOUNTS_FILE = "zitadel-service-accounts.secrets"
+KIND_DEMO_ACCOUNTS_FILE = "zitadel-service-accounts-kind.secrets"
+OEAPI_CONFIGMAP = "srdp-oeapi"
+LOGIN_IDP = "Microsoft"
 _EQUALS = "TEXT_QUERY_METHOD_EQUALS"
 # The project fields that the project PUT of the management API accepts.
 _PROJECT_FIELDS = ("name", "projectRoleCheck", "hasProjectCheck", "privateLabelingSetting")
 
 
 @dataclass(frozen=True)
-class HhsSetup:
-    """The outcome of the HHs demo setup in Zitadel.
+class DemoSetup:
+    """The outcome of the platform setup in Zitadel.
 
     Attributes:
         project_id: The ID of the SRDP project, the audience of the access tokens.
@@ -608,11 +608,11 @@ def _ensure_role_assertion(api: ZitadelApi, project_id: str) -> None:
 
 
 def _ensure_role(api: ZitadelApi, project_id: str) -> None:
-    """Add HHS_ROLE to the project when it is missing."""
+    """Add HR_READER_ROLE to the project when it is missing."""
     roles = api("POST", f"projects/{project_id}/roles/_search", {}).get("result") or []
-    if HHS_ROLE not in {role["key"] for role in roles}:
-        api("POST", f"projects/{project_id}/roles", {"roleKey": HHS_ROLE, "displayName": HHS_ROLE})
-        logger.info("Added the role %s to Zitadel project %s.", HHS_ROLE, OIDC_PROJECT)
+    if HR_READER_ROLE not in {role["key"] for role in roles}:
+        api("POST", f"projects/{project_id}/roles", {"roleKey": HR_READER_ROLE, "displayName": HR_READER_ROLE})
+        logger.info("Added the role %s to Zitadel project %s.", HR_READER_ROLE, OIDC_PROJECT)
 
 
 def _ensure_roles_in_token(api: ZitadelApi, project_id: str) -> None:
@@ -637,17 +637,17 @@ def _find_user(api: ZitadelApi, query: dict) -> str | None:
 
 
 def _ensure_grant(api: ZitadelApi, user_id: str, project_id: str) -> None:
-    """Give a user HHS_ROLE on the project, in its existing grant when it has one."""
+    """Give a user HR_READER_ROLE on the project, in its existing grant when it has one."""
     queries = [{"userIdQuery": {"userId": user_id}}, {"projectIdQuery": {"projectId": project_id}}]
     grants = api("POST", "users/grants/_search", {"queries": queries}).get("result") or []
     if not grants:
-        api("POST", f"users/{user_id}/grants", {"projectId": project_id, "roleKeys": [HHS_ROLE]})
-    elif HHS_ROLE not in grants[0].get("roleKeys", []):
-        roles = [*grants[0].get("roleKeys", []), HHS_ROLE]
+        api("POST", f"users/{user_id}/grants", {"projectId": project_id, "roleKeys": [HR_READER_ROLE]})
+    elif HR_READER_ROLE not in grants[0].get("roleKeys", []):
+        roles = [*grants[0].get("roleKeys", []), HR_READER_ROLE]
         api("PUT", f"users/{user_id}/grants/{grants[0]['id']}", {"roleKeys": roles})
     else:
         return
-    logger.info("Gave user %s the role %s.", user_id, HHS_ROLE)
+    logger.info("Gave user %s the role %s.", user_id, HR_READER_ROLE)
 
 
 def _ensure_account(api: ZitadelApi, name: str, stored_secret: str | None) -> tuple[str, dict | None]:
@@ -667,8 +667,8 @@ def _ensure_account(api: ZitadelApi, name: str, stored_secret: str | None) -> tu
     return user_id, api("PUT", f"users/{user_id}/secret", {})
 
 
-def provision_hhs(api: ZitadelApi, stored_accounts: str, entra_user: str | None) -> HhsSetup:
-    """Set the roles, the service accounts and their grants of the HHs demo in Zitadel.
+def provision_demo_accounts(api: ZitadelApi, stored_accounts: str, entra_user: str | None) -> DemoSetup:
+    """Set the roles, the service accounts and their grants of the platform in Zitadel.
 
     Every step changes only what is missing, so a second run writes nothing.
 
@@ -691,7 +691,7 @@ def provision_hhs(api: ZitadelApi, stored_accounts: str, entra_user: str | None)
     _ensure_role(api, project_id)
     _ensure_roles_in_token(api, project_id)
     accounts = stored_accounts
-    for name, suffix, with_role in HHS_ACCOUNTS:
+    for name, suffix, with_role in DEMO_ACCOUNTS:
         user_id, client = _ensure_account(api, name, env_value(stored_accounts, f"CLIENT_SECRET_{suffix}"))
         if client is not None:
             new = {f"CLIENT_ID_{suffix}": client["clientId"], f"CLIENT_SECRET_{suffix}": client["clientSecret"]}
@@ -704,7 +704,7 @@ def provision_hhs(api: ZitadelApi, stored_accounts: str, entra_user: str | None)
             logger.info("%s has not signed in yet. Sign in with Microsoft once and run this again.", entra_user)
         else:
             _ensure_grant(api, user_id, project_id)
-    return HhsSetup(project_id=project_id, accounts=accounts)
+    return DemoSetup(project_id=project_id, accounts=accounts)
 
 
 def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
@@ -717,13 +717,13 @@ def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
         admin: A caller for the Zitadel admin API with an admin token.
         entra: The text of ``entra.secrets``, with the tenant, the client ID and the client secret.
     """
-    query = {"queries": [{"idpNameQuery": {"name": HHS_IDP, "method": _EQUALS}}]}
+    query = {"queries": [{"idpNameQuery": {"name": LOGIN_IDP, "method": _EQUALS}}]}
     found = admin("POST", "idps/templates/_search", query).get("result") or []
     if found:
         idp_id = found[0]["id"]
     else:
         body = {
-            "name": HHS_IDP,
+            "name": LOGIN_IDP,
             "clientId": env_value(entra, "ENTRA_CLIENT_ID_ZITADEL"),
             "clientSecret": env_value(entra, "ENTRA_CLIENT_SECRET_ZITADEL"),
             "tenant": {"tenantId": env_value(entra, "ENTRA_TENANT_ID")},
@@ -736,11 +736,11 @@ def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
             },
         }
         idp_id = admin("POST", "idps/azure", body)["id"]
-        logger.info("Added the IdP %s to Zitadel.", HHS_IDP)
+        logger.info("Added the IdP %s to Zitadel.", LOGIN_IDP)
     shown = admin("POST", "policies/login/idps/_search", {}).get("result") or []
     if idp_id not in {idp["idpId"] for idp in shown}:
         admin("POST", "policies/login/idps", {"idpId": idp_id})
-        logger.info("The IdP %s is on the login screen.", HHS_IDP)
+        logger.info("The IdP %s is on the login screen.", LOGIN_IDP)
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -752,7 +752,7 @@ def _write_private(path: Path, text: str) -> None:
     Path(tmp).replace(path)
 
 
-_UC3_ENV = {"HHS_UC3_CLIENT_ID": "CLIENT_ID_UC3", "HHS_UC3_CLIENT_SECRET": "CLIENT_SECRET_UC3"}
+_UC3_ENV = {"UC3_CLIENT_ID": "CLIENT_ID_UC3", "UC3_CLIENT_SECRET": "CLIENT_SECRET_UC3"}
 
 
 def uc3_env(accounts: str) -> dict[str, str]:
@@ -762,7 +762,7 @@ def uc3_env(accounts: str) -> dict[str, str]:
         accounts: The text of the service accounts file.
 
     Returns:
-        ``HHS_UC3_CLIENT_ID`` and ``HHS_UC3_CLIENT_SECRET`` with their values.
+        ``UC3_CLIENT_ID`` and ``UC3_CLIENT_SECRET`` with their values.
 
     Raises:
         RuntimeError: A key of the UC3 account is missing. The message names the key and no value.
@@ -775,8 +775,8 @@ def uc3_env(accounts: str) -> dict[str, str]:
     return {name: value for name, value in values.items() if value}
 
 
-def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
-    """Set the Zitadel settings of the HHs demo and save the project ID and the service accounts.
+def ensure_compose_demo_accounts(env_path: Path, domain: str, secrets_dir: Path) -> None:
+    """Set the Zitadel settings of the platform and save the project ID and the service accounts.
 
     Args:
         env_path: The Compose ``.env`` file, which gets ``SRDP_PROJECT_ID``.
@@ -786,10 +786,10 @@ def ensure_compose_hhs(env_path: Path, domain: str, secrets_dir: Path) -> None:
     pat = env_path.parent.parent / "zitadel-admin" / "admin.pat"
     missing = f"{pat} not found. Zitadel writes it only on its first start, so start a new stack."
     api = zitadel_admin(lambda: _read_private(pat), missing, domain)
-    accounts_path = secrets_dir / HHS_ACCOUNTS_FILE
+    accounts_path = secrets_dir / DEMO_ACCOUNTS_FILE
     stored = _read_private(accounts_path) or ""
     entra_user = env_value(_read_private(secrets_dir / "entra-user.secrets") or "", "ENTRA_USER_HR_DEMO")
-    setup = provision_hhs(api, stored, entra_user)
+    setup = provision_demo_accounts(api, stored, entra_user)
     if setup.accounts != stored:
         _write_private(accounts_path, setup.accounts)
         logger.info("Saved the service accounts in %s.", accounts_path)
@@ -927,10 +927,10 @@ def _configmap_value(namespace: str, name: str, key: str) -> str | None:
     return (json.loads(result.stdout).get("data") or {}).get(key)
 
 
-def ensure_hhs_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> None:
-    """Set the Zitadel settings of the HHs demo, save the service accounts and the project ID.
+def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> None:
+    """Set the Zitadel settings of the platform, save the service accounts and the project ID.
 
-    The project ID goes in ConfigMap ``srdp-hhs-oeapi``, without a secret. The API restarts when that ID changes.
+    The project ID goes in ConfigMap ``srdp-oeapi``, without a secret. The API restarts when that ID changes.
 
     Args:
         api: A caller for the Zitadel management API with an admin token.
@@ -943,30 +943,30 @@ def ensure_hhs_project(api: ZitadelApi, namespace: str, accounts_path: Path, ent
     """
     accounts_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stored = _read_private(accounts_path) or ""
-    setup = provision_hhs(api, stored, entra_user)
+    setup = provision_demo_accounts(api, stored, entra_user)
     if setup.accounts != stored:
         _write_private(accounts_path, setup.accounts)
         logger.info("Saved the service accounts in %s.", accounts_path)
-    current = _configmap_value(namespace, HHS_OEAPI_CONFIGMAP, "project-id")
+    current = _configmap_value(namespace, OEAPI_CONFIGMAP, "project-id")
     if current == setup.project_id:
         return
     _apply(
         {
             "apiVersion": "v1",
             "kind": "ConfigMap",
-            "metadata": {"name": HHS_OEAPI_CONFIGMAP, "namespace": namespace},
+            "metadata": {"name": OEAPI_CONFIGMAP, "namespace": namespace},
             "data": {"project-id": setup.project_id},
         }
     )
-    logger.info("Saved the project ID in ConfigMap %s.", HHS_OEAPI_CONFIGMAP)
+    logger.info("Saved the project ID in ConfigMap %s.", OEAPI_CONFIGMAP)
     result = _kubectl("rollout", "restart", "deployment", "api", "--namespace", namespace)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
     logger.info("The API restarts with the new project ID.")
 
 
-def ensure_kind_hhs(namespace: str, domain: str, secrets_dir: Path) -> None:
-    """Set the Zitadel settings of the HHs demo in kind, save the service accounts and the project ID.
+def ensure_kind_demo_accounts(namespace: str, domain: str, secrets_dir: Path) -> None:
+    """Set the Zitadel settings of the platform in kind, save the service accounts and the project ID.
 
     Args:
         namespace: The namespace of the release.
@@ -978,7 +978,7 @@ def ensure_kind_hhs(namespace: str, domain: str, secrets_dir: Path) -> None:
         "Secret iam-admin-pat not found, is Zitadel deployed?",
         domain,
     )
-    ensure_hhs_project(api, namespace, secrets_dir / HHS_KIND_ACCOUNTS_FILE, None)
+    ensure_demo_project(api, namespace, secrets_dir / KIND_DEMO_ACCOUNTS_FILE, None)
 
 
 def store_oidc_client(namespace: str, client_id: str, client_secret: str) -> None:
@@ -1040,17 +1040,17 @@ def main(argv: list[str]) -> None:
             ensure_compose_oidc(Path(env_path), domain)
         case ["oidc-kind", namespace, domain]:
             ensure_kind_oidc(namespace, domain)
-        case ["hhs-compose", env_path, domain, secrets_dir]:
-            ensure_compose_hhs(Path(env_path), domain, Path(secrets_dir).expanduser())
-        case ["hhs-kind", namespace, domain, secrets_dir]:
-            ensure_kind_hhs(namespace, domain, Path(secrets_dir).expanduser())
+        case ["demo-accounts-compose", env_path, domain, secrets_dir]:
+            ensure_compose_demo_accounts(Path(env_path), domain, Path(secrets_dir).expanduser())
+        case ["demo-accounts-kind", namespace, domain, secrets_dir]:
+            ensure_kind_demo_accounts(namespace, domain, Path(secrets_dir).expanduser())
         case ["openmetadata-env", env_path, secrets_dir, mode]:
             ensure_openmetadata_env(Path(env_path), Path(secrets_dir).expanduser(), mode)
         case _:
             sys.exit(
                 "usage: local_secrets.py compose <env> <example> | kind <namespace>"
                 " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain>"
-                " | hhs-compose <env> <domain> <secrets-dir> | hhs-kind <namespace> <domain> <secrets-dir>"
+                " | demo-accounts-compose <env> <domain> <secrets-dir> | demo-accounts-kind <namespace> <domain> <secrets-dir>"
                 " | openmetadata-env <env> <secrets-dir> <mode>"
             )
 

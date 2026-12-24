@@ -1,4 +1,4 @@
-"""Import boundary of the browser-free part of `hhs-entra-check`."""
+"""Import boundary of the browser-free part of `entra-check`."""
 
 import ast
 from pathlib import Path

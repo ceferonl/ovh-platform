@@ -1,0 +1,94 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  version: "0.1.0-rc.5"
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  values:
+    global:
+      domain: ${SRDP_DOMAIN}
+    setup:
+      pgUser: srdp_admin
+      pgDatabase: rdb
+    traefik:
+      service:
+        type: LoadBalancer
+        annotations:
+          service.beta.kubernetes.io/scw-loadbalancer-ip-ids: ${LB_IP_ID}
+          service.beta.kubernetes.io/scw-loadbalancer-zone: ${LB_ZONE}
+      providers:
+        kubernetesIngress:
+          publishedService:
+            enabled: true
+      additionalArguments: []
+    ducklakeStorage:
+      s3:
+        prefix: lakehouse
+    # The Zitadel and oauth2-proxy subcharts cannot template global.domain.
+    zitadel:
+      zitadel:
+        configmapConfig:
+          ExternalDomain: auth.${SRDP_DOMAIN}
+          FirstInstance:
+            Org:
+              Human:
+                Email:
+                  Address: zitadel-admin@auth.${SRDP_DOMAIN}
+      login:
+        customConfigmapConfig: |
+          ZITADEL_SERVICE_USER_TOKEN_FILE="/login-client/pat"
+          ZITADEL_API_URL="http://srdp-zitadel:8080"
+          CUSTOM_REQUEST_HEADERS="Host:auth.${SRDP_DOMAIN},X-Zitadel-Public-Host:auth.${SRDP_DOMAIN}"
+    oauth2-proxy:
+      extraArgs:
+        cookie-domain: ".${SRDP_DOMAIN}"
+        whitelist-domain: ".${SRDP_DOMAIN}"
+        oidc-issuer-url: "https://auth.${SRDP_DOMAIN}"
+        extra-jwt-issuers: "https://auth.${SRDP_DOMAIN}=$(OAUTH2_PROXY_CLIENT_ID)"
+      customRequestHeaders:
+        - "Host:auth.${SRDP_DOMAIN}"
+  valuesFrom:
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-host
+      targetPath: global.postgresqlHost
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-port
+      targetPath: global.postgresqlPort
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-host
+      targetPath: zitadel.zitadel.configmapConfig.Database.Postgres.Host
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-port
+      targetPath: zitadel.zitadel.configmapConfig.Database.Postgres.Port
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-host
+      targetPath: dagster.postgresql.postgresqlHost
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: postgres-port
+      targetPath: dagster.postgresql.service.port
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: s3-host
+      targetPath: ducklakeStorage.s3.endpoint
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: s3-region
+      targetPath: ducklakeStorage.s3.region
+    - kind: Secret
+      name: srdp-chart-values
+      valuesKey: ducklake-bucket
+      targetPath: ducklakeStorage.s3.bucket

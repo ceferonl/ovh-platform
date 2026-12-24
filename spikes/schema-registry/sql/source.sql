@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MPL-2.0
--- The two HR source tables of spike #166. The DDL follows projects/hhs-hr/src/seed/source.py.
+-- The two HR source tables of spike #166. The DDL follows projects/hr/src/seed/source.py.
 -- contract.kostenplaats is NOT NULL, so a schema change can remove a required column.
 CREATE TABLE employee (
     employee_id text PRIMARY KEY,

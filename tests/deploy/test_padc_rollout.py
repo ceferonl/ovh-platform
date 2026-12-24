@@ -15,8 +15,17 @@ PENDING_RECIPES = {"padc-openmetadata-setup"}
 STUBS = {
     "just": 'echo "just $*" >> "$LOG"\n[ "$1" = "$FAIL_RECIPE" ] && exit 1\n'
     '[ "$1" = padc-hub-plan ] && echo "$HUB_PLAN"\n'
+    '[ "$1" = _padc-tofu ] && [ "$4" = output ] && echo "value-of-$6"\n'
     "exit 0\n",
-    "uv": 'echo "uv $* kubeconfig=$KUBECONFIG" >> "$LOG"\n',
+    "uv": 'echo "uv $* kubeconfig=$KUBECONFIG lake_secret=${PADC_LAKE_SECRET_ACCESS_KEY:+set}" >> "$LOG"\n'
+    'case "$*" in *"padc_destroy_pr open"*) echo https://github.com/example/demo/pull/7;; esac\n'
+    '[ -n "$FAIL_MODULE" ] && case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
+    "exit 0\n",
+    "git": 'echo "git $*" >> "$LOG"\n'
+    'case "$1" in\nremote) echo https://github.com/example/demo.git;;\n'
+    'fetch) [ -n "$FAIL_FETCH" ] && { echo "fatal: unable to access origin" >&2; exit 128; };;\n'
+    'cat-file) [ -n "$DESTROY_ON_MAIN" ] && exit 0\n'
+    "echo \"fatal: path 'DESTROY' does not exist in 'origin/main'\" >&2; exit 128;;\nesac\nexit 0\n",
     "kubectl": 'printf "%s" "$OPENMETADATA"\n',
 }
 
@@ -52,8 +61,19 @@ class Rollout:
         path = self.root / "log"
         lines = path.read_text().splitlines() if path.exists() else []
         # just itself runs uv to read srdp.toml, before any recipe.
-        lines = [line for line in lines if not line.startswith("uv ") or "srdp.setup.padc_env" in line]
+        modules = ("srdp.setup.padc_env", "srdp.setup.padc_lake", "srdp.setup.padc_destroy_pr")
+        lines = [line for line in lines if not line.startswith(("git ", "uv ")) or any(m in line for m in modules)]
+        lines = [
+            re.sub(r"^uv .*srdp\.setup\.(padc_lake|padc_destroy_pr) (\w+) .*$", r"module \1 \2", line) for line in lines
+        ]
         return [re.sub(r"^uv .*srdp\.setup\.padc_env (\w+) .*$", r"module \1", line) for line in lines]
+
+    @property
+    def git_calls(self) -> list[str]:
+        """Return the git calls, in order."""
+        path = self.root / "log"
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [line for line in lines if line.startswith("git ")]
 
 
 @pytest.fixture
@@ -64,7 +84,7 @@ def rollout(tmp_path: Path) -> Rollout:
         pytest.skip("needs just")
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg = tmp_path / ".config" / "platform"
     cfg.mkdir(parents=True)
     (cfg / "ovhcloud-stage.secrets").write_text("TF_VAR_mesh_router=false\n")
     (tmp_path / "bin").mkdir()
@@ -77,7 +97,7 @@ def rollout(tmp_path: Path) -> Rollout:
 
 def with_mesh(rollout: Rollout) -> None:
     """Turn the mesh router of stage on."""
-    (rollout.root / ".config" / "srdp-hhs" / "ovhcloud-stage.secrets").write_text("TF_VAR_mesh_router=true\n")
+    (rollout.root / ".config" / "platform" / "ovhcloud-stage.secrets").write_text("TF_VAR_mesh_router=true\n")
 
 
 def test_up_order(rollout: Rollout) -> None:
@@ -141,18 +161,117 @@ def test_down_uses_the_env_cluster_and_zone(rollout: Rollout) -> None:
     """The drain gets the kubeconfig, the zone and the DNS file of its own environment."""
     rollout.run("padc-down")
     (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "srdp.setup.padc_env" in line]
-    cfg = rollout.root / ".config" / "srdp-hhs"
+    cfg = rollout.root / ".config" / "platform"
     assert f"kubeconfig={cfg}/kubeconfig-padc-stage.yaml" in line
     assert f"srdp.setup.padc_env drain stage stage.hhs.demo-platform.eu {cfg}/ovhcloud-padc-dns.secrets" in line
 
 
-def test_destroy_fails_until_atlantis(rollout: Rollout) -> None:
-    """The open step fails and says that the environment, with its public load balancer, still costs money."""
+DESTROY_STEPS = [
+    "module padc_destroy_pr check",
+    "just _padc-tofu stage PLAN output -raw ducklake_bucket",
+    "just _padc-tofu stage PLAN output -raw s3_host",
+    "just _padc-tofu stage PLAN output -raw s3_region",
+    "just _padc-tofu stage PLAN output -raw ducklake_writer_access_key_id",
+    "just _padc-tofu stage PLAN output -raw ducklake_writer_secret_access_key",
+    "module padc_lake copy",
+    "module padc_lake empty",
+    "module padc_destroy_pr open",
+]
+MARKER = "deploy/opentofu/ovhcloud/pad-c/envs/stage/DESTROY"
+
+
+def test_destroy_runs_through_atlantis(rollout: Rollout) -> None:
+    """The destroy copies, empties and opens the PR, then prints the apply command, without #337 stop."""
     result = rollout.run("_padc-destroy")
+    assert result.returncode == 0, result.stderr
+    assert rollout.calls == DESTROY_STEPS
+    assert rollout.git_calls[:2] == ["git fetch --quiet origin main", f"git cat-file -e origin/main:{MARKER}"]
+    assert "https://github.com/example/demo/pull/7" in result.stdout
+    assert "atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/stage" in result.stdout
+    assert "atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/stage" in result.stdout
+
+
+def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
+    """The copy goes to ~/.local/share/srdp-hhs/lake-stage-<UTC>/."""
+    rollout.run("_padc-destroy")
+    (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "padc_lake copy" in line]
+    assert re.search(rf"{re.escape(str(rollout.root))}/\.local/share/srdp-hhs/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
+
+
+def test_destroy_hides_lake_key(rollout: Rollout) -> None:
+    """The writer secret never shows in argv or output, and reaches the module as env."""
+    result = rollout.run("_padc-destroy")
+    log = (rollout.root / "log").read_text()
+    secret = "value-of-ducklake_writer_secret_access_key"  # noqa: S105  # synthetic test value
+    assert secret not in result.stdout + result.stderr
+    assert not [line for line in log.splitlines() if line.startswith("uv ") and secret in line]
+    assert "lake_secret=set" in log
+
+
+def test_destroy_stops_on_marker_on_main(rollout: Rollout) -> None:
+    """A DESTROY on origin/main stops before any step."""
+    result = rollout.run("_padc-destroy", DESTROY_ON_MAIN="1")
     assert result.returncode != 0
-    assert "#337" in result.stderr
-    assert "cost" in result.stderr
-    assert "public load balancer" in result.stderr
+    assert "not finished" in result.stderr
+    assert rollout.calls == []
+
+
+@pytest.mark.parametrize(
+    ("module", "done", "step", "hint"),
+    [
+        ("padc_destroy_pr check", 1, "step 1 (check)", False),
+        ("padc_lake copy", 7, "step 2 (copy)", False),
+        ("padc_lake empty", 8, "step 3 (empty)", True),
+        ("padc_destroy_pr open", 9, "step 4 (open)", True),
+    ],
+)
+def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int, step: str, hint: bool) -> None:  # noqa: FBT001  # parametrized flag
+    """A failed step stops the recipe, names the step, and runs nothing after it."""
+    result = rollout.run("_padc-destroy", FAIL_MODULE=module)
+    assert result.returncode != 0
+    assert f"_padc-destroy: {step}" in result.stderr
+    assert ("the copy of the bucket is in" in result.stderr) is hint
+    assert rollout.calls == DESTROY_STEPS[:done]
+
+
+def test_destroy_stops_on_failed_fetch(rollout: Rollout) -> None:
+    """A failed git fetch gives the step 1 message and runs no step."""
+    result = rollout.run("_padc-destroy", FAIL_FETCH="1")
+    assert result.returncode != 0
+    assert "_padc-destroy: step 1 (check) of stage failed" in result.stderr
+    assert rollout.calls == []
+
+
+def test_up_stops_on_failed_fetch(rollout: Rollout) -> None:
+    """A failed git fetch stops padc-up with its own message."""
+    result = rollout.run("padc-up", FAIL_FETCH="1")
+    assert result.returncode != 0
+    assert "cannot fetch origin/main" in result.stderr
+    assert rollout.calls == []
+
+
+@pytest.mark.parametrize("recipe", ["padc-up", "_padc-destroy"])
+def test_absent_marker_prints_no_git_error(rollout: Rollout, recipe: str) -> None:
+    """The check for the marker hides the git fatal line when the marker is absent."""
+    result = rollout.run(recipe)
+    assert "fatal:" not in result.stderr
+
+
+def test_destroy_prod_names_atlantis_prod(rollout: Rollout) -> None:
+    """On prod, the next steps are atlantis-prod plan -d and atlantis-prod apply -d."""
+    (rollout.root / ".config" / "platform" / "ovhcloud-prod.secrets").write_text("TF_VAR_mesh_router=false\n")
+    result = rollout.run("_padc-destroy", "prod")
+    assert result.returncode == 0, result.stderr
+    assert "atlantis-prod plan -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in result.stdout
+    assert "atlantis-prod apply -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in result.stdout
+
+
+def test_up_stops_on_marker_on_main(rollout: Rollout) -> None:
+    """padc-up stops while origin/main has DESTROY of the env."""
+    result = rollout.run("padc-up", DESTROY_ON_MAIN="1")
+    assert result.returncode != 0
+    assert "DESTROY" in result.stderr
+    assert rollout.calls == []
 
 
 GUARDED = "just _ovhcloud-guarded-apply pad-c stage"
@@ -186,7 +305,7 @@ def test_oidc_restarts_proxy_after_new_client(rollout: Rollout) -> None:
     """The module gets namespace, domain and env, and the proxy restarts once the Secret holds the new client."""
     names = ("OKMS_ID", "OKMS_REST_ENDPOINT", "OVH_APPLY_CLIENT_ID", "OVH_APPLY_CLIENT_SECRET")
     secrets = "".join(f"{name}=example\n" for name in names)
-    (rollout.root / ".config" / "srdp-hhs" / "ovhcloud-stage.secrets").write_text(secrets)
+    (rollout.root / ".config" / "platform" / "ovhcloud-stage.secrets").write_text(secrets)
     for name, body in OIDC_STUBS.items():
         stub = rollout.root / "bin" / name
         stub.write_text(f"#!/bin/sh\n{body}")

@@ -1,4 +1,4 @@
-# Atlantis plans this root on every pull request that changes it (#237).
+# The workflow `Atlantis plan` plans this root after green CI on a pull request that changes it (#379, #398).
 # Address plan of #274: dev hands out the lower three quarters, the integration cluster of dev in srdp-hhs-demo the top quarter.
 locals {
   name              = "srdp-hhs-dev"
@@ -65,20 +65,24 @@ module "cluster" {
 # The autoscaler changes the nodes. A new apply updates the members.
 data "kubernetes_nodes" "all" {}
 
-# The cluster has no public networking, so the cloud controller makes only private load balancers.
-module "public_lb" {
-  source = "../../modules/public-lb"
-
-  service_name = var.service_name
-  region       = local.region
-  name         = "${local.name}-public"
-  network_id   = module.network.network_id
-  subnet_id    = module.network.subnet_id
+locals {
   node_addresses = sort(flatten([
     for node in data.kubernetes_nodes.all.nodes : [
       for address in node.status[0].addresses : address.address if address.type == "InternalIP"
     ]
   ]))
+}
+
+# The cluster has no public networking, so the cloud controller makes only private load balancers.
+module "public_lb" {
+  source = "../../modules/public-lb"
+
+  service_name   = var.service_name
+  region         = local.region
+  name           = "${local.name}-public"
+  network_id     = module.network.network_id
+  subnet_id      = module.network.subnet_id
+  node_addresses = local.node_addresses
 }
 
 module "storage" {
@@ -137,14 +141,15 @@ module "secrets" {
     reader_secret_access_key = module.storage.ducklake_reader_secret_access_key
   }
   chart_values = {
-    postgres_host   = module.postgres.host
-    postgres_port   = module.postgres.port
-    s3_host         = module.storage.s3_host
-    s3_region       = module.storage.s3_region
-    ducklake_bucket = module.storage.ducklake_bucket
-    public_ip       = module.public_lb.floating_ip
-    subnet_cidr     = module.network.subnet_cidr
-    ops_lb_ip       = local.ops_lb_ip
+    postgres_host      = module.postgres.host
+    postgres_port      = module.postgres.port
+    s3_host            = module.storage.s3_host
+    s3_region          = module.storage.s3_region
+    ducklake_bucket    = module.storage.ducklake_bucket
+    public_ip          = module.public_lb.floating_ip
+    subnet_cidr        = module.network.subnet_cidr
+    ops_lb_ip          = local.ops_lb_ip
+    ops_lb_source_cidr = local.integration_range
   }
 }
 

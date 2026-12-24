@@ -7,45 +7,45 @@ from typing import Any
 import pytest
 import yaml
 from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, DOCKER, render_project
-from tests.deploy.test_compose_beelink import BEELINK_FILE, HHS_REQUIRED_ENV, beelink_files
-from tests.deploy.test_compose_hhs_login import DOMAIN, HHS_COMPOSE, hhs_services, routing
+from tests.deploy.test_compose_beelink import BEELINK_FILE, PLATFORM_REQUIRED_ENV, beelink_files, unlabelled_mounts
+from tests.deploy.test_compose_login import DOMAIN, HR_COMPOSE, PLATFORM_COMPOSE, platform_services, routing
 from tests.deploy.test_pinning import ComposeLoader
 
 PROFILE = "openmetadata"
 OM = ("openmetadata-db", "openmetadata-search", "openmetadata-migrate", "openmetadata")
-HHS_FILES = (COMPOSE_FILE, DEV_OVERRIDE_FILE, HHS_COMPOSE)
+PLATFORM_FILES = (COMPOSE_FILE, DEV_OVERRIDE_FILE, PLATFORM_COMPOSE, HR_COMPOSE)
 OM_ENV = ("OPENMETADATA_ENABLED", "OPENMETADATA_ADMIN_PASSWORD", "OPENMETADATA_DB_PASSWORD", "OPENMETADATA_FERNET_KEY")
-ROUTING_FILE = "hhs-openmetadata.yml"
+ROUTING_FILE = "openmetadata.yml"
 ROUTING_MOUNT = f"../../config/traefik/dynamic/{ROUTING_FILE}:/etc/traefik/dynamic/{ROUTING_FILE}:ro"
 
 needs_docker = pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 
 
 def clear_env(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
-    """Remove the HHs and OpenMetadata variables from the test process, so only the .env file sets them."""
-    for name in (*HHS_REQUIRED_ENV, *OM_ENV, *names):
+    """Remove the platform and OpenMetadata variables from the test process, so only the .env file sets them."""
+    for name in (*PLATFORM_REQUIRED_ENV, *OM_ENV, *names):
         monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
 def om_services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The HHs stack rendered with the openmetadata profile."""
+    """The platform stack rendered with the openmetadata profile."""
     clear_env(monkeypatch)
-    return render_project(tmp_path, HHS_REQUIRED_ENV, PROFILE, files=HHS_FILES)["services"]
+    return render_project(tmp_path, PLATFORM_REQUIRED_ENV, PROFILE, files=PLATFORM_FILES)["services"]
 
 
 @pytest.fixture
 def beelink_om_services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The Beelink stack rendered with the openmetadata profile."""
     clear_env(monkeypatch)
-    return render_project(tmp_path, HHS_REQUIRED_ENV, PROFILE, files=tuple(beelink_files()))["services"]
+    return render_project(tmp_path, PLATFORM_REQUIRED_ENV, PROFILE, files=tuple(beelink_files()))["services"]
 
 
 @needs_docker
 def test_no_om_services_without_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Without the profile and without OPENMETADATA_* no OpenMetadata service renders."""
     clear_env(monkeypatch)
-    services = render_project(tmp_path, HHS_REQUIRED_ENV, files=HHS_FILES)["services"]
+    services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=PLATFORM_FILES)["services"]
     assert not any(name.startswith("openmetadata") for name in services)
 
 
@@ -104,21 +104,16 @@ def test_no_service_depends_on_om(om_services: dict[str, Any]) -> None:
 
 
 @needs_docker
-def test_dagster_code_hhs_gets_om_variables(om_services: dict[str, Any]) -> None:
+def test_dagster_code_hr_gets_om_variables(om_services: dict[str, Any]) -> None:
     """Without OPENMETADATA_ENABLED the sensor stays off, and the URL points at the server."""
-    env = om_services["dagster-code-hhs"]["environment"]
+    env = om_services["dagster-code-hr"]["environment"]
     assert (env["OPENMETADATA_ENABLED"], env["OPENMETADATA_URL"]) == ("false", "http://openmetadata:8585")
 
 
 @needs_docker
 def test_beelink_om_mounts_have_z(beelink_om_services: dict[str, Any]) -> None:
     """Every bind mount of the Beelink stack with the profile carries the SELinux label z."""
-    unlabelled = sorted(
-        f"{name}: {mount['target']}"
-        for name, service in beelink_om_services.items()
-        for mount in service.get("volumes", [])
-        if mount["type"] == "bind" and mount.get("bind", {}).get("selinux") != "z"
-    )
+    unlabelled = unlabelled_mounts(beelink_om_services)
     assert not unlabelled, unlabelled
 
 
@@ -139,7 +134,7 @@ def test_beelink_om_skips_srdp_uid(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     """No service of the Beelink stack with the profile runs as SRDP_UID or SRDP_GID."""
     uid_env = {"SRDP_UID": "4242", "SRDP_GID": "4243"}
     clear_env(monkeypatch, *uid_env)
-    services = render_project(tmp_path, {**HHS_REQUIRED_ENV, **uid_env}, PROFILE, files=tuple(beelink_files()))[
+    services = render_project(tmp_path, {**PLATFORM_REQUIRED_ENV, **uid_env}, PROFILE, files=tuple(beelink_files()))[
         "services"
     ]
     on_srdp_uid = {
@@ -151,8 +146,8 @@ def test_beelink_om_skips_srdp_uid(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 def test_traefik_mounts_om_routing() -> None:
-    """The HHs overlay mounts the routing file, and the Beelink file mounts it with the label z."""
-    assert ROUTING_MOUNT in hhs_services()["traefik"]["volumes"]
+    """The platform overlay mounts the routing file, and the Beelink file mounts it with the label z."""
+    assert ROUTING_MOUNT in platform_services()["traefik"]["volumes"]
     # ComposeLoader subclasses SafeLoader and only adds the two Compose merge tags.
     beelink_traefik = yaml.load(BEELINK_FILE.read_text(), Loader=ComposeLoader)["services"]["traefik"]  # noqa: S506
     assert f"{ROUTING_MOUNT},z" in beelink_traefik["volumes"]

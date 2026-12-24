@@ -41,8 +41,8 @@ The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcl
   The `padc_zone` variable in the `Justfile` holds the real value.
 - The hub address is `https://mesh.hhs.<zone>`.
 - You need SSH access to the hub VM.
-  The key is `~/.config/srdp-hhs/padc-hub-ssh`.
-- Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/srdp-hhs/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
+  The key is `~/.config/platform/padc-hub-ssh`.
+- Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/platform/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
 - Never put a pre-auth key in a shell argument that stays in history.
   Write it to a file with mode 600.
 
@@ -136,6 +136,32 @@ The public Traefik answers 404 on this host.
 The route is not live yet, because no leaf lists the folder `apps/ops/`.
 See [Pad C: private Traefik for operator routes](06-deployment.md#pad-c-private-traefik-for-operator-routes) for the rollout.
 
+## Reach the Atlantis UI
+
+The Atlantis VM of each server joins the mesh as `atlantis-<server>`, with the tag `tag:atlantis-<server>`.
+The ACL lets `group:operators` reach this tag on port 4141 only.
+The firewall of the VM opens port 4141 on `tailscale0` only.
+
+1. Join the mesh, as in the section "Join the mesh".
+2. Run `tailscale set --accept-dns`.
+   The name `atlantis-<server>.nodes.mesh.internal` then resolves.
+3. Open `http://atlantis-<server>.nodes.mesh.internal:4141`.
+4. To test the access, add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
+5. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+   The plan replaces only `terraform_data.headscale_files`, which holds the policy.
+6. Run `just padc-hub-apply`.
+7. Run `just padc-atlantis-probe <server>`.
+8. Remove `probe` from `TF_VAR_operators`.
+9. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, check the plan, and run `just padc-hub-apply`.
+
+The probe runs six checks.
+
+- `GET /` and `GET /events` on the public name answer 404.
+- `POST /events` without a signature answers HTTP 400 from Atlantis.
+- Ports 4141 and 443 of the VM give no connection from outside the mesh.
+- `atlantis-<server>:4141` through the mesh answers HTTP 200 with the Atlantis page.
+- `atlantis-<server>:22` through the mesh is blocked.
+
 ## Remove an operator
 
 1. List the nodes of the operator.
@@ -145,7 +171,7 @@ See [Pad C: private Traefik for operator routes](06-deployment.md#pad-c-private-
 3. Delete the user.
    Run `headscale users destroy --identifier <id>`.
    Add `--force` to skip the prompt.
-4. Remove the name from `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+4. Remove the name from `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
 5. Run `just padc-hub-plan`.
 6. Check the plan.
 7. Run `just padc-hub-apply`.
@@ -159,11 +185,11 @@ The router joins without `--advertise-tags`, because Headscale 0.29.9 rejects th
 The tag comes from the key.
 The policy has empty owner lists in `tagOwners`, so no user can tag a node as a router.
 
-1. Add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`, if it is not there.
+1. Add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`, if it is not there.
    The ACL then holds `probe@`, the user of `just padc-mesh-probe`.
 2. Run `just padc-mesh-key <env>`.
 3. The recipe makes the key over SSH.
-   It writes the key to `~/.config/srdp-hhs/ovhcloud-padc-router-<env>.key`, in the line `ROUTER_<ENV>_AUTH_KEY`.
+   It writes the key to `~/.config/platform/ovhcloud-padc-router-<env>.key`, in the line `ROUTER_<ENV>_AUTH_KEY`.
 4. The recipe then runs `just padc-hub-plan` and stops.
    It prints "review the plan, then run: just padc-hub-apply".
 5. Check the plan.
@@ -181,6 +207,32 @@ The module `mesh-router` therefore replaces the VM through `replace_triggered_by
 The new VM runs cloud-init again and joins with the new key as a new node.
 The old node stays in Headscale until step 8.
 A new API address also replaces the router VM, because the address is part of the routes in its `user_data`.
+
+## Make a new Atlantis mesh key
+
+The Atlantis VM of each server joins with a reusable pre-auth key that has the tag `tag:atlantis-<server>`.
+The key is valid for 2160 hours.
+A new VM logs in again with the same key while it is valid.
+
+A new key does not replace the Atlantis VM.
+The key is not in the `user_data` of the VM and not in the triggers of `terraform_data.atlantis_mesh`.
+A hub plan after a new key shows no change for Atlantis.
+A VM that is logged in stays logged in.
+The new key is used at the next replace of the VM.
+
+1. Run `just padc-atlantis-mesh-key <server>`.
+2. Check the plan that the recipe shows.
+3. Run `just padc-hub-apply` only for other changes in the plan.
+
+The recipe makes the key over SSH.
+It writes the key to `~/.config/platform/ovhcloud-padc-atlantis-<server>.key`, in the line `ATLANTIS_<SERVER>_MESH_AUTH_KEY`.
+It then runs `just padc-hub-plan` and stops.
+To replace the VM, follow the steps in [docs/06-deployment.md](06-deployment.md).
+
+The recipe needs a running Headscale VM, because it reads `mesh_public_ip` and connects over SSH.
+On a running hub, make the key before the hub apply that turns the mesh join on.
+On a fresh hub, apply with `TF_VAR_atlantis_enabled=false`, make the key, and then turn Atlantis on.
+This order for a fresh hub was not tested live.
 
 ## Recover a router that did not join
 
@@ -254,7 +306,7 @@ A hub plan with `routed = true` and no key file fails on purpose.
 4. Set `routed = true` for the environment and apply the hub again.
 
 Run `just padc-access <env>` first.
-It writes `TF_VAR_okms_id` to `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+It writes `TF_VAR_okms_id` to `~/.config/platform/ovhcloud-<env>.secrets`.
 
 ## Order after path D
 
@@ -271,7 +323,7 @@ After path D, apply the roots in this order.
 Break-glass gives one address direct access to the Kubernetes API, without the mesh.
 Use it only when the mesh does not work.
 
-1. Set `TF_VAR_break_glass_cidr=<cidr>` in `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+1. Set `TF_VAR_break_glass_cidr=<cidr>` in `~/.config/platform/ovhcloud-<env>.secrets`.
 2. Run `just padc-plan <env>` and check the plan.
 3. Run `just padc-apply <env>`.
 4. After use, remove the key in stage and prod, and apply again.
