@@ -146,7 +146,9 @@ def setup_zitadel(catalog: str) -> tuple[str, str]:
 
 
 def follow_redirects(client: httpx.Client, url: str) -> httpx.Response:
-    """Follow redirects until a response is not a redirect or the next URL is the login page.
+    """Follow redirects until a response is not a redirect, or the next URL is the login page or has a fragment.
+
+    A browser keeps a fragment to itself, so a redirect with a fragment ends the server side of the sign-in.
 
     Raises:
         RuntimeError: If there are too many redirects.
@@ -157,7 +159,7 @@ def follow_redirects(client: httpx.Client, url: str) -> httpx.Response:
         if not response.is_redirect or location is None:
             return response
         url = urljoin(str(response.url), location)
-        if urlsplit(url).hostname == LOGIN_HOST:
+        if urlsplit(url).hostname == LOGIN_HOST or urlsplit(url).fragment:
             return response
     msg = f"more than {MAX_REDIRECTS} redirects"
     raise RuntimeError(msg)

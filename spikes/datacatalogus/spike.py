@@ -97,6 +97,8 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run a command. Only ``zitadel`` and ``bootstrap`` print a secret, on their last stdout line."""
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(message)s")
+    # httpx logs each URL at INFO, and a callback URL holds the authorization code.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     args = parse(sys.argv[1:] if argv is None else argv)
     if args.command == "zitadel":
         client_id, client_secret = setup_zitadel(args.catalog)

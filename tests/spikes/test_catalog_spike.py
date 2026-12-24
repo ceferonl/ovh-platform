@@ -366,6 +366,37 @@ def test_browser_login_sequence() -> None:
     ]
 
 
+def test_om_login_takes_token_from_fragment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The login starts at OpenMetadata, stops at the redirect with a fragment and uses its ID token."""
+    om = load("openmetadata_probe")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.url.host} {request.url.path}")
+        if request.url.path == "/api/v1/auth/login":
+            assert request.url.params["redirectUri"] == "http://openmetadata:8585/auth/callback"
+            return httpx.Response(302, headers={"location": "http://zitadel:8080/oauth/v2/authorize?state=om"})
+        if request.url.path == "/oauth/v2/authorize":
+            return httpx.Response(302, headers={"location": "http://login.invalid/login?authRequest=V2_9"})
+        if request.url.path == "/v2/sessions":
+            return httpx.Response(201, json={"sessionId": "S1", "sessionToken": "T1"})
+        if request.url.path == "/v2/oidc/auth_requests/V2_9":
+            return httpx.Response(200, json={"callbackUrl": "http://openmetadata:8585/callback?code=c&state=om"})
+        if request.url.path == "/callback":
+            return httpx.Response(302, headers={"location": "/auth/callback#id_token=tok.en.x&email=s%40x&name=s"})
+        return httpx.Response(404)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        om.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs)
+    )
+    probe = om.OpenMetadataProbe(load("probe").OidcApp(client_id="c", client_secret=SecretStr("s")), SecretStr("pat"))
+    session = probe.login(load("zitadel").Credentials(username="steward", password=SecretStr("pw")))
+    assert session.headers["authorization"] == "Bearer tok.en.x"
+    assert seen[0] == "openmetadata /api/v1/auth/login"
+    assert seen[-1] == "openmetadata /callback"
+
+
 def test_browser_login_error_hides_secrets() -> None:
     """A failed session call raises without the password or the token in the message."""
     zitadel = load("zitadel")

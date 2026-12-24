@@ -10,12 +10,13 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 import httpx
 from probe import GLOSSARY, CatalogTable, OidcApp, dump, out_dir
 from pydantic import SecretStr
-from zitadel import ROLES_CLAIM, ZITADEL_URL, Credentials, browser_login, read_credentials
+from zitadel import Credentials, browser_login, read_credentials
 
 OM_URL = "http://openmetadata:8585"
 TABLE_PREFIX = "srdp_ducklake.ducklake."
 INGEST_FILE = "om-ingest.json"
-SCOPE = f"openid profile email {ROLES_CLAIM}"
+# OpenMetadata sends the browser here after its callback, with the ID token in the fragment.
+LANDING_PATH = "/auth/callback"
 TIMEOUT = 30.0
 WAIT_TRIES = 60
 WAIT_SECONDS = 5.0
@@ -51,35 +52,23 @@ class OpenMetadataProbe:
         self.login_token = login_token
 
     def login(self, user: Credentials) -> httpx.Client:
-        """Sign in through the code flow and return a client with the ID token as Bearer token.
+        """Sign in through the server-side code flow of OpenMetadata and return a client with its ID token.
+
+        The login starts at ``/api/v1/auth/login``, so OpenMetadata issues the state and redeems the code.
+        Its callback redirects to ``/auth/callback`` with the ID token in the fragment.
 
         Raises:
-            RuntimeError: If the callback holds no code or Zitadel refuses the code.
+            RuntimeError: If the last redirect holds no ID token.
         """
         client = httpx.Client(base_url=OM_URL, timeout=TIMEOUT)
-        query = urlencode(
-            {
-                "client_id": self.app.client_id,
-                "redirect_uri": f"{OM_URL}/callback",
-                "response_type": "code",
-                "scope": SCOPE,
-                "state": "spike",
-            }
-        )
-        last = browser_login(client, f"{ZITADEL_URL}/oauth/v2/authorize?{query}", user, self.login_token)
-        codes = parse_qs(urlsplit(str(last.url)).query).get("code")
-        if not codes:
-            msg = f"no code in the callback, status {last.status_code}"
+        start = f"{OM_URL}/api/v1/auth/login?{urlencode({'redirectUri': f'{OM_URL}{LANDING_PATH}'})}"
+        last = browser_login(client, start, user, self.login_token)
+        fragment = urlsplit(last.headers.get("location", "")).fragment
+        tokens = parse_qs(fragment).get("id_token")
+        if not tokens:
+            msg = f"no ID token after the callback, status {last.status_code}"
             raise RuntimeError(msg)
-        tokens = client.post(
-            f"{ZITADEL_URL}/oauth/v2/token",
-            data={"grant_type": "authorization_code", "code": codes[0], "redirect_uri": f"{OM_URL}/callback"},
-            auth=(self.app.client_id, self.app.client_secret.get_secret_value()),
-        )
-        if tokens.is_error:
-            msg = f"Zitadel token endpoint: HTTP {tokens.status_code}"
-            raise RuntimeError(msg)
-        client.headers["Authorization"] = f"Bearer {tokens.json()['id_token']}"
+        client.headers["Authorization"] = f"Bearer {tokens[0]}"
         return client
 
     def whoami(self, session: httpx.Client) -> str:

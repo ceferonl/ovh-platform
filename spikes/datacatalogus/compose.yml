@@ -41,6 +41,9 @@ x-openmetadata-env: &openmetadata-env
   OIDC_CLIENT_ID: ${CATALOG_SPIKE_OIDC_CLIENT_ID:-unset}
   OIDC_CLIENT_SECRET: ${CATALOG_SPIKE_OIDC_CLIENT_SECRET:-unset}
   OIDC_DISCOVERY_URI: http://zitadel:8080/.well-known/openid-configuration
+  # The Zitadel app authenticates the client with HTTP Basic.
+  OIDC_CLIENT_AUTH_METHOD: client_secret_basic
+  OIDC_SCOPE: "openid email profile urn:zitadel:iam:org:project:roles"
   OIDC_CALLBACK: http://openmetadata:8585/callback
   OIDC_SERVER_URL: http://openmetadata:8585
 
