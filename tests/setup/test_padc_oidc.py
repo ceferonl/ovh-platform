@@ -9,10 +9,13 @@ from pathlib import Path
 import pytest
 
 from srdp.setup import padc_oidc
+from srdp.setup.local_secrets import DemoSetup
 from srdp.setup.okms_secrets import ENTRA_PATH
-from srdp.setup.padc_oidc import OIDC_PATH, put_oidc_client, stored_client
+from srdp.setup.padc_oidc import OIDC_PATH, UC3_CLIENT_PATH, put_oidc_client, put_uc3_client, stored_client
 
 ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-demo-user": "hr-demo@tenant.test"}
+SETUP = DemoSetup(project_id="p1", accounts="CLIENT_ID_UC3=uc3-id\nCLIENT_SECRET_UC3=uc3-s3cr3t\n")
+UC3_CLIENT = {"client-id": "uc3-id", "client-secret": "uc3-s3cr3t", "project-id": "p1"}
 
 
 @dataclass
@@ -106,7 +109,14 @@ def edges(
     monkeypatch.setattr(padc_oidc, "secret_value", lambda *_a: "pat")
     monkeypatch.setattr(padc_oidc, "zitadel_admin", lambda *_a: object())
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(padc_oidc, "ensure_demo_project", lambda *a: demo_calls.append(a))
+    monkeypatch.delenv("INTEGRATION_OKMS_ID", raising=False)
+    monkeypatch.delenv("INTEGRATION_OKMS_REST_ENDPOINT", raising=False)
+
+    def fake_demo_project(*args: object) -> DemoSetup:
+        demo_calls.append(args)
+        return SETUP
+
+    monkeypatch.setattr(padc_oidc, "ensure_demo_project", fake_demo_project)
     monkeypatch.setattr(padc_oidc, "ensure_entra_idp", lambda *a: idp_calls.append(a))
     monkeypatch.setattr(padc_oidc, "zitadel_admin_api", lambda domain, token: ("admin", domain, token))
 
@@ -214,6 +224,59 @@ def test_stored_entra_rejects_empty_field() -> None:
 def test_entra_login_hides_secret() -> None:
     """The repr of the Entra settings does not show the client secret."""
     assert "s3cr3t" not in repr(padc_oidc.stored_entra(FakeStore({ENTRA_PATH: dict(ENTRA)})))
+
+
+def test_put_uc3_client_writes_once() -> None:
+    """The first call writes the client with the project ID, and the second call writes nothing."""
+    store = FakeStore()
+    assert UC3_CLIENT_PATH == "integration/uc3-client"
+    assert put_uc3_client(store, SETUP) is True
+    assert store.data == {UC3_CLIENT_PATH: UC3_CLIENT}
+    assert put_uc3_client(store, SETUP) is False
+    assert len(store.writes) == 1
+
+
+def test_put_uc3_client_needs_both_values() -> None:
+    """Accounts without the client ID stop with the key name and without the secret."""
+    store = FakeStore()
+    with pytest.raises(RuntimeError, match="CLIENT_ID_UC3") as err:
+        put_uc3_client(store, DemoSetup(project_id="p1", accounts="CLIENT_SECRET_UC3=uc3-s3cr3t\n"))
+    assert "uc3-s3cr3t" not in str(err.value)
+    assert store.writes == []
+
+
+def _run_main_with_domains(monkeypatch: pytest.MonkeyPatch) -> dict[str, FakeStore]:
+    """Run main with one store per OKMS domain and return the stores by domain ID."""
+    platform = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
+    stores = {"okms": platform, "okms-i": FakeStore()}
+    monkeypatch.setattr(padc_oidc, "provision_oidc", lambda *_a: None)
+    monkeypatch.setattr(padc_oidc, "OkmsClient", lambda _endpoint, okms_id, _token: stores[okms_id])
+    padc_oidc.main(["srdp", "dev.example", "dev"])
+    return stores
+
+
+def test_uc3_client_goes_to_integration_domain(
+    edges: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The client goes only to the integration domain, and stdout holds only the ID of oauth2-proxy."""
+    monkeypatch.setenv("INTEGRATION_OKMS_ID", "okms-i")
+    monkeypatch.setenv("INTEGRATION_OKMS_REST_ENDPOINT", "https://okms-i.example")
+    stores = _run_main_with_domains(monkeypatch)
+    assert stores["okms-i"].data == {UC3_CLIENT_PATH: UC3_CLIENT}
+    assert stores["okms"].writes == []
+    captured = capsys.readouterr()
+    assert captured.out == "keep\n"
+    assert "uc3-s3cr3t" not in captured.err
+
+
+@pytest.mark.parametrize("name", [None, "INTEGRATION_OKMS_ID", "INTEGRATION_OKMS_REST_ENDPOINT"])
+def test_uc3_client_skipped_without_domain(edges: None, monkeypatch: pytest.MonkeyPatch, name: str | None) -> None:
+    """Without both settings of the integration domain, main writes no UC3 client."""
+    if name:
+        monkeypatch.setenv(name, "okms-i")
+    stores = _run_main_with_domains(monkeypatch)
+    assert stores["okms-i"].writes == []
+    assert stores["okms"].writes == []
 
 
 def test_setup_modules_need_no_project() -> None:

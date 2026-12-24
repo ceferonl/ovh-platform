@@ -844,6 +844,20 @@ def test_demo_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.Monk
     assert kind.zitadel.writes == []
 
 
+@pytest.mark.parametrize("stored_project", [None, "p1"])
+def test_demo_project_returns_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored_project: str | None
+) -> None:
+    """The caller gets the project ID and the saved accounts, also when the ConfigMap is up to date."""
+    kind = _KindDemoAccounts(monkeypatch, stored_project)
+    accounts = tmp_path / "accounts"
+
+    setup = local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, None)
+
+    assert setup == local_secrets.DemoSetup(project_id="p1", accounts=accounts.read_text())
+    assert "CLIENT_SECRET_UC3=" in setup.accounts
+
+
 OM_ROUTES = (
     'http:\n  routers:\n    oauth2-proxy-openmetadata:\n      service: "oauth2-proxy"\n'
     "      rule: 'Host(`openmetadata.{{ env \"SRDP_DOMAIN\" }}`) && PathPrefix(`/oauth2/`)'\n"
