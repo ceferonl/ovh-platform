@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 variable "integration_service_name" {
-  description = "ID of the Public Cloud project srdp-hhs-demo, which holds the integration cluster and the managed Kafka of dev. Set it as TF_VAR_integration_service_name in ~/.config/srdp-hhs/ovhcloud-dev.secrets."
+  description = "ID of the Public Cloud project srdp-hhs-demo, which holds the integration cluster and the managed Kafka of dev. Set it as TF_VAR_integration_service_name in ~/.config/platform/ovhcloud-dev.secrets."
   type        = string
 }
 
@@ -20,12 +20,12 @@ variable "state_bucket" {
 }
 
 variable "state_s3_region" {
-  description = "S3 region of the state bucket. The padd-* recipes read it from ~/.config/srdp-hhs/ovhcloud-<env>-backend.hcl."
+  description = "S3 region of the state bucket. The padd-* recipes read it from ~/.config/platform/ovhcloud-<env>-backend.hcl."
   type        = string
 }
 
 variable "state_s3_endpoint" {
-  description = "S3 endpoint of the state bucket. The padd-* recipes read it from ~/.config/srdp-hhs/ovhcloud-<env>-backend.hcl."
+  description = "S3 endpoint of the state bucket. The padd-* recipes read it from ~/.config/platform/ovhcloud-<env>-backend.hcl."
   type        = string
 }
 

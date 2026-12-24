@@ -200,7 +200,7 @@
       <div class="columns four">
         <div class="card fragment">
           <h3>Usecase 1: dataplatform</h3>
-          <ul class="blocks">
+          <ul class="blocks split">
             <li><span class="block-name">Dagster</span> <span class="licence">Apache 2.0</span></li>
             <li><span class="block-name">dlt</span> <span class="licence">Apache 2.0</span></li>
             <li><span class="block-name">DuckDB en DuckLake</span> <span class="licence">MIT</span></li>
@@ -209,6 +209,8 @@
             <li><span class="block-name">Apache Kafka</span> <span class="licence">Apache 2.0, ook usecase 3</span></li>
             <li><span class="block-name">Marquez en OpenLineage</span> <span class="licence">Apache 2.0, ook usecase 3</span></li>
             <li><span class="block-name">Streamlit (het HR-rapport)</span> <span class="licence">Apache 2.0</span></li>
+            <li><span class="block-name">Cube Core</span> <span class="licence">Apache 2.0</span></li>
+            <li><span class="block-name">Qlik Cloud Analytics</span> <span class="licence">propriëtair, proeftenant</span></li>
           </ul>
         </div>
         <div class="card fragment">
@@ -254,6 +256,7 @@
             <li>Geen echte HR-bron. De bron is een Postgres-database met fictieve data.</li>
             <li>De demo toont geen verwijdering. Het Beelink-runbook toont die stap.</li>
             <li>OpenMetadata staat standaard uit en komt niet in beeld.</li>
+            <li>Qlik toont geladen cijfers en leest Cube niet live.</li>
           </ul>
         </div>
         <div class="card fragment">
@@ -277,6 +280,7 @@
             <li>Geen hoge beschikbaarheid en geen back-up en herstel.</li>
             <li>Geen scheiding tussen dev, stage en prod.</li>
             <li>De demo draait als één stack op één machine.</li>
+            <li>Geen tijdelijke sleutels voor de opslag. Een ingetrokken sleutel werkte nog ongeveer 25 minuten.</li>
           </ul>
         </div>
       </div>
@@ -295,6 +299,7 @@
         <li data-step="DP-4"><span class="step-id">DP-4</span> <span class="step-title">De wijziging door de lagen</span> <span class="in-recording">in de opname</span></li>
         <li data-step="DP-5"><span class="step-id">DP-5</span> <span class="step-title">Quarantaine</span> <span class="in-recording">in de opname</span></li>
         <li data-step="DP-6"><span class="step-id">DP-6</span> <span class="step-title">Rapportcijfers</span></li>
+        <li data-step="DP-7"><span class="step-id">DP-7</span> <span class="step-title">Hetzelfde cijfer in Qlik</span></li>
       </ol>
       <a class="to-recording" href="#/opname">opname</a>
     </section>

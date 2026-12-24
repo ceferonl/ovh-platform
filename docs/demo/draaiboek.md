@@ -13,10 +13,11 @@ Een andere omgeving wijzigt alleen deze tabel.
 | `<datum>` | in te vullen | in te vullen |
 | `<domein>` | de uitvoer van `just --evaluate domain` | in te vullen |
 | `<start>` | `just beelink-up` | de uitrol uit [ADR 0020](../adr/0020-ovhcloud-reference-deployment.md), zonder GW en SB |
-| `<run>` | `just beelink-run`, gevolgd door een `hhs-*`-recept | in te vullen, want alleen de ketenrun en de OEAPI-check hebben een recept, `just prod-hhs-chain` en `just prod-hhs-oeapi-check` |
-| `<events>` | `just hhs-events`, zonder `beelink-run` | in te vullen na #105 |
+| `<run>` | `just beelink-run`, gevolgd door een recept uit `ALLOWED_RECIPES` in `scripts/beelink_stack.py` | in te vullen, want alleen de ketenrun en de OEAPI-check hebben een recept, `just prod-hr-chain` en `just prod-oeapi-check` |
+| `<events>` | `just events`, zonder `beelink-run` | in te vullen na #105 |
 | `<exclusief>` | `just beelink-claim 480` | in te vullen |
 | `<toegang>` | de SSH-tunnel en de CA uit [het Beelink-runbook](beelink-runbook.md) | in te vullen |
+| `<qlik>` | de waarde van `QLIK_SHEET_URL` in `~/.config/platform/qlik-tenant.conf` op de machine van de presentator | dezelfde waarde, want de Qlik-tenant staat los van de stack |
 
 De schermen zijn de volgende adressen.
 
@@ -28,12 +29,16 @@ De schermen zijn de volgende adressen.
 - Grafana: `https://<domein>/grafana/`
 - Gateway: `https://gateway.<domein>`
 - Portal: `https://portal.<domein>`
+- Qlik: `<qlik>`
+
+Het bestand `~/.config/platform/qlik-tenant.conf` bevat ook `QLIK_TENANT_URL`, het adres van de tenant.
+De adressen staan niet in dit draaiboek, want de repo is publiek.
 
 **De kolom OVHcloud is nu niet uitvoerbaar.**
 Op OVHcloud draait nu geen cluster.
 Op 2026-12-23 draaide de HR-keten op een cluster van pad B, dat daarna is afgebroken (#149, ADR 0020 onder "HR chain of path A on the cluster of path B").
 Op dat cluster gaf de OEAPI-check `401` zonder token, `403` zonder rol en `200` met de rol (ADR 0020).
-De HHs-laag van de chart bevat de API, `hr-source`, `hhs-hr` en het HR-rapport.
+De platformlaag van de chart bevat de OEAPI, en de HR-laag bevat `hr-source`, `hr` en het HR-rapport.
 Een zoekopdracht naar Kafka en Gravitee in `deploy/kubernetes/` geeft geen resultaat.
 De blokken GW en SB hebben daar dus nog geen uitrol, en die wacht op de integratielaag uit #105.
 Daarna zijn een nieuwe uitrol en een doorloop op die omgeving nodig.
@@ -46,16 +51,17 @@ De tijden zijn het geplande begin van de stap.
 
 | Stap | Begin | Duur | Titel | Usecase |
 |---|---|---|---|---|
-| **TL** | **0:00** | **5:00** | **Toelichting** | |
+| **TL** | **0:00** | **4:00** | **Toelichting** | |
 | TL-1 | 0:00 | 2:00 | De keten in één plaat | alle |
-| TL-2 | 2:00 | 3:00 | Bouwblokken, open source en wat de demo niet dekt | alle |
-| **DP** | **5:00** | **10:00** | **Dataplatform** | |
-| DP-1 | 5:00 | 1:00 | Beginstand: fte 0,6 | 1 |
-| DP-2 | 6:00 | 1:00 | De bronwijziging | 1 |
-| DP-3 | 7:00 | 2:30 | De ketenrun | 1 |
-| DP-4 | 9:30 | 2:30 | De wijziging door de lagen | 1 |
-| DP-5 | 12:00 | 1:30 | Quarantaine | 1 |
-| DP-6 | 13:30 | 1:30 | Rapportcijfers | 1 |
+| TL-2 | 2:00 | 2:00 | Bouwblokken, open source en wat de demo niet dekt | alle |
+| **DP** | **4:00** | **11:00** | **Dataplatform** | |
+| DP-1 | 4:00 | 1:00 | Beginstand: fte 0,6 | 1 |
+| DP-2 | 5:00 | 1:00 | De bronwijziging | 1 |
+| DP-3 | 6:00 | 2:30 | De ketenrun | 1 |
+| DP-4 | 8:30 | 2:30 | De wijziging door de lagen | 1 |
+| DP-5 | 11:00 | 1:30 | Quarantaine | 1 |
+| DP-6 | 12:30 | 1:30 | Rapportcijfers | 1 |
+| DP-7 | 14:00 | 1:00 | Hetzelfde cijfer in Qlik | 1 |
 | **GW** | **15:00** | **7:00** | **API via de gateway** | |
 | GW-1 | 15:00 | 1:30 | De developer portal | 2 |
 | GW-2 | 16:30 | 1:30 | Geen toegang zonder abonnement | 2 |
@@ -70,7 +76,8 @@ De tijden zijn het geplande begin van de stap.
 | ML-1 | 28:00 | 1:00 | Lineage van bron tot levering | alle |
 | ML-2 | 29:00 | 1:00 | Runs, checks en monitoring | alle |
 
-De bloktijden komen uit het issue.
+De bloktijden komen uit het issue, met één verschil.
+TL gaf één minuut aan DP voor de Qlik-stap DP-7 (#414).
 De verdeling binnen een blok is een eigen keuze.
 
 Voor de stap-id's gelden drie regels.
@@ -82,12 +89,13 @@ Voor de stap-id's gelden drie regels.
 De korte opname uit #144 dekt DP-1 tot en met DP-5, ML-1 en GW-3.
 
 Vragen komen na 30:00.
-Loopt een blok uit, dan kort de presentator in deze volgorde in: eerst GW-4, dan DP-6, dan ML-2.
-Geen latere stap heeft de uitkomst van deze drie nodig.
+Loopt een blok uit, dan kort de presentator in deze volgorde in: eerst DP-7, dan GW-4, dan DP-6, dan ML-2.
+Vervalt DP-6, dan vervalt DP-7 ook, want DP-7 vergelijkt met het rapport van DP-6.
+Geen andere latere stap heeft de uitkomst van deze vier nodig.
 
 ## De bronwijziging per stap
 
-De bronwijziging is `hhs-seed mutate-fte`.
+De bronwijziging is `hr-seed mutate-fte`.
 Het commando zet de fte van contract `100042-1` van 0,6 op 1,0 en zet `mutatiedatum` op `now()`.
 Het contract hoort bij medewerker `100042` van afdeling `TEC-ICT`.
 Tijdens de demo verandert er verder niets in de bron.
@@ -103,6 +111,7 @@ De foute rijen voor DP-5 staan er al vóór het begin (zie VB-6).
 | DP-4 | Brons en zilver tonen twee versies, en goud sluit de oude versie af. |
 | DP-5 | Contract `100042-1` staat niet in quarantaine, en drie andere contracten wel. |
 | DP-6 | `TEC-ICT`, `TEC` en `DH` hebben elk 0,4 fte meer.<br>Het rapport toont dat als "Verschil FTE". |
+| DP-7 | De wijziging is hier niet zichtbaar.<br>Qlik toont `TEC-ICT` met 9,8 FTE, de stand van de laatste laadactie.<br>`BEC` verandert niet door de wijziging, dus daar zijn Qlik en het rapport gelijk. |
 | GW-1 | De specificatie toont `GET /persons`, de aanroep waarmee GW-3 de wijziging opvraagt. |
 | GW-2 | Dezelfde aanroep zonder abonnement geeft de wijziging niet vrij. |
 | GW-3 | `changed_since` geeft precies medewerker `100042`, met fte 1,0. |
@@ -110,7 +119,7 @@ De foute rijen voor DP-5 staan er al vóór het begin (zie VB-6).
 | SB-1 | Het CDC-event van contract `100042-1` heeft `_cdc_op` `u` en fte 1,0. |
 | SB-2 | Drie logregels dragen het run-id van DP-3.<br>`max_modified_at` van `gold/hr_employee` is het tijdstip van DP-2. |
 | SB-3 | Het bericht op de dead-letter-topic draagt in `ce_id` het run-id van DP-3. |
-| SB-4 | De CSV `hhs-hr-medewerkers-<run_id>.csv` met het run-id van DP-3 bevat medewerker `100042` met fte `1.0`. |
+| SB-4 | De CSV `hr-medewerkers-<run_id>.csv` met het run-id van DP-3 bevat medewerker `100042` met fte `1.0`. |
 | ML-1 | De lineage toont de weg die de wijziging nam, met de laatste run, tot de SFTP-dataset `/upload/hr`. |
 | ML-2 | De runlijst toont de run van DP-3.<br>Het dashboard toont de aanroepen waarmee GW-3 en GW-4 de wijziging opvroegen.<br>De panels van UC3 tonen de mislukte levering van DP-3. |
 
@@ -133,17 +142,17 @@ Een ketenrun duurde daar 60 tot 70 seconden.
 |---|---|---|---|
 | VB-1 | uiterlijk 2 dagen ervoor | De controles van #89 op de omgeving van de demo | #89 noemt datum en uitkomst |
 | VB-2 | T−75 min | `<start>`, `<exclusief>` en `just beelink-status` | De stack draait op de gekozen commit, `docker inspect --format '{{.State.ExitCode}}' srdp-gravitee-setup` geeft `0`, en geen andere sessie kan de stack overnemen |
-| VB-3 | T−70 min | `<run> hhs-demo` | Twee keer `7 passed` |
-| VB-4 | T−50 min | Zet `hhs_hr_chain_schedule` uit in Dagster, en wacht tot geen run meer actief is | De schedule staat uit |
-| VB-5 | T−45 min | `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay`, `<run> hhs-uc3-reset`, `<run> hhs-seed reset`, `<run> hhs-seed init`, 60 seconden wachten en een ketenrun | De run eindigt in `SUCCESS` |
-| VB-6 | T−15 min | `<run> hhs-seed inject-bad`, en daarna 60 seconden wachten en een ketenrun | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
-| VB-7 | T−12 min | `<run> hhs-check-lineage`, `<run> hhs-check-kafka-access` en `<run> hhs-check-uc3` | Alle drie eindigen met exitcode 0 |
+| VB-3 | T−70 min | `<run> platform-demo` | Twee keer `7 passed` |
+| VB-4 | T−50 min | Zet `hr_chain_schedule` uit in Dagster, en wacht tot geen run meer actief is | De schedule staat uit |
+| VB-5 | T−45 min | `<run> uc3 start uc3-sftp-receiver`, `<run> uc3-replay`, `<run> uc3-reset`, `<run> hr-seed reset`, `<run> hr-seed init`, 60 seconden wachten en een ketenrun | De run eindigt in `SUCCESS` |
+| VB-6 | T−15 min | `<run> hr-seed inject-bad`, en daarna 60 seconden wachten en een ketenrun | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
+| VB-7 | T−12 min | `<run> check-lineage`, `<run> check-kafka-access` en `<run> check-uc3` | Alle drie eindigen met exitcode 0 |
 | VB-8 | T−10 min | Volg [De terminal klaarmaken (VB-8)](#de-terminal-klaarmaken-vb-8). | De telling van de aanroep van GW-3 geeft `0`, en Grafana toont na 15 seconden verkeer op beide versies |
-| VB-9 | T−8 min | Controleer de levering van de run van VB-5, en stop de ontvanger met `<run> hhs-uc3 stop uc3-sftp-receiver` | `<run> hhs-uc3-files` toont een CSV met het run-id van VB-5 in de naam, met een `.done`-bestand ernaast |
+| VB-9 | T−8 min | Controleer de levering van de run van VB-5, en stop de ontvanger met `<run> uc3 stop uc3-sftp-receiver` | `<run> uc3-files` toont een CSV met het run-id van VB-5 in de naam, met een `.done`-bestand ernaast |
 
 De volgorde heeft vier redenen.
 
-- `hhs-demo` wist de demodata en zet de schedule aan het eind terug naar de stand in de code.
+- `platform-demo` wist de demodata en zet de schedule aan het eind terug naar de stand in de code.
   VB-3 komt dus vóór VB-4 en VB-5.
 - De schedule draait elke tien minuten.
   Een tick tussen DP-2 en DP-3 zou de wijziging buiten beeld verwerken.
@@ -152,10 +161,10 @@ De volgorde heeft vier redenen.
   De run van DP-3 ververst de tabellen tot na het einde.
 - `$T0` ligt na VB-6, zodat `changed_since` alleen de wijziging van DP-2 geeft.
 
-De lijst van `hhs-uc3-files` staat op naam en bewaart de bestanden van eerdere runs.
+De lijst van `uc3-files` staat op naam en bewaart de bestanden van eerdere runs.
 Zoek daarom op het run-id, want de nieuwste CSV staat niet onderaan.
 
-VB-5 wist de leverstand met `<run> hhs-uc3-reset`, omdat de levering een eigen stand bijhoudt.
+VB-5 wist de leverstand met `<run> uc3-reset`, omdat de levering een eigen stand bijhoudt.
 De reset leegt de dead-letter-topic niet.
 Daarom komen de ontvanger en een replay vóór de reset.
 Zo verschijnt een bericht van een afgebroken doorloop niet in SB-4 als tweede CSV.
@@ -183,8 +192,8 @@ stap() { printf '%s\t%s\n' "$(date +%T)" "$1" | tee -a "$STAPLOG"; }
 call() { curl -4 -s --cacert "$CA" "$@"; }
 GW="https://gateway.$DOMEIN"
 
-set -a; . ~/.config/srdp-hhs/zitadel-service-accounts.secrets; set +a
-SRDP_PROJECT_ID="$(grep -m1 '^SRDP_PROJECT_ID=' "${SRDP_STACK_OWNER:-$HOME/repositories/srdp-hhs-demo-stack}/deploy/docker/.env" | cut -d= -f2-)"
+set -a; . ~/.config/platform/zitadel-service-accounts.secrets; set +a
+SRDP_PROJECT_ID="$(grep -m1 '^SRDP_PROJECT_ID=' "${SRDP_STACK_OWNER:-$HOME/repositories/polder-stack}/deploy/docker/.env" | cut -d= -f2-)"
 
 token() {
   curl -4 -s --cacert "$CA" "https://auth.$DOMEIN/oauth/v2/token" \
@@ -207,10 +216,12 @@ Volg daarna deze stappen.
 
 1. Open een tweede terminal met `<events>`.
 2. Open alle tabs van [Invulpunten](#invulpunten) en log overal in.
-3. Doe GW-2, GW-3 en GW-4 één keer.
-4. Tel de medewerkers van GW-3 met het blok hieronder.
+3. Vergelijk de rij `BEC` in Qlik met de rij "Business & Economie" in het HR-rapport.
+   Beide tonen 36 medewerkers en 30,7 FTE.
+4. Doe GW-2, GW-3 en GW-4 één keer.
+5. Tel de medewerkers van GW-3 met het blok hieronder.
    Het resultaat is `0`.
-5. Laat de tokenpagina van de API buiten beeld, want die pagina toont een token.
+6. Laat de tokenpagina van de API buiten beeld, want die pagina toont een token.
 
 ```bash
 call -H "Authorization: Bearer $TOKEN" "$GW/v2/oeapi/persons?affiliations=employee&changed_since=$T0" | jq '.items | length'
@@ -255,7 +266,7 @@ De functie `stap` schrijft de tijd naar het logbestand van de terminal.
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 2:00 tot 5:00 |
+| Tijd | 2:00 tot 4:00 |
 | Scherm of commando | De presentatie, slide 10 en 11 ([Opname en presentatie](opname.md)) |
 | Wat de kijker ziet | De bouwblokken per usecase en de grenzen van de demo |
 | Wat de presentator zegt | De bouwblokken staan in de volgorde waarin de wijziging erlangs komt. Ik zeg ook wat de demo niet toont, zodat niemand dat verwacht. |
@@ -298,7 +309,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 5:00 tot 6:00 |
+| Tijd | 4:00 tot 5:00 |
 | Scherm of commando | DuckDB UI, query Q1 |
 | Wat de kijker ziet | Eén rij met fte 0,6 en `is_current` waar |
 | Wat de presentator zegt | Dit is de beginstand in goud. Contract `100042-1` heeft nu 0,6 fte. |
@@ -308,8 +319,8 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 6:00 tot 7:00 |
-| Scherm of commando | Terminal, `<run> hhs-seed mutate-fte` |
+| Tijd | 5:00 tot 6:00 |
+| Scherm of commando | Terminal, `<run> hr-seed mutate-fte` |
 | Wat de kijker ziet | De regel `Set fte 1.0 on contract 100042-1.` |
 | Wat de presentator zegt | Dit is de enige wijziging in de bron. Daarna raken wij de bron niet meer aan. |
 | Terugval | Meldt het commando dat de fte niet 0,6 is, dan is de wijziging al gedaan. Ga door bij DP-3. |
@@ -318,8 +329,8 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 7:00 tot 9:30 |
-| Scherm of commando | Dagster, de job `hhs_hr_chain_job` onder Jobs, knop "Materialize all", ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd<br>De knop start de run direct, en "View" in de melding opent hem |
+| Tijd | 6:00 tot 8:30 |
+| Scherm of commando | Dagster, de job `hr_chain_job` onder Jobs, knop "Materialize all", ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd<br>De knop start de run direct, en "View" in de melding opent hem |
 | Wat de kijker ziet | De assets lopen van brons naar platinum en de run eindigt in `SUCCESS` |
 | Wat de presentator zegt | Wij starten de keten met de hand. Het run-id van deze run volgt de wijziging tot het einde van de demo. |
 | Terugval | Toont Q2 na de run geen `u`, wacht dan 30 seconden.<br>Start de job daarna opnieuw.<br>Faalt de run, start de job dan één keer opnieuw en vertel intussen DP-5. |
@@ -328,7 +339,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 9:30 tot 12:00 |
+| Tijd | 8:30 tot 11:00 |
 | Scherm of commando | DuckDB UI, query Q2, Q3 en Q4 |
 | Wat de kijker ziet | Twee versies in brons en zilver, en in goud een afgesloten en een actuele versie |
 | Wat de presentator zegt | Brons en zilver bewaren elke stand. Goud sluit de oude versie af, dus de historie blijft. |
@@ -338,7 +349,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 12:00 tot 13:30 |
+| Tijd | 11:00 tot 12:30 |
 | Scherm of commando | Dagster, asset `quarantine/hr_employment`, en DuckDB UI met query Q5 |
 | Wat de kijker ziet | De check `no_rejected_rows` toont "Failed" met een oranje waarschuwing, en drie contracten staan er elk met hun regel |
 | Wat de presentator zegt | Foute rijen stoppen de keten niet. Zij gaan naar quarantaine, en contract `100042-1` staat daar niet bij. |
@@ -348,11 +359,21 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 
 | Veld | Inhoud |
 |---|---|
-| Tijd | 13:30 tot 15:00 |
+| Tijd | 12:30 tot 14:00 |
 | Scherm of commando | `https://streamlit.<domein>`, na herladen<br>Klik twee keer op de kolom "Verschil FTE", zodat de drie gewijzigde rijen bovenaan staan |
 | Wat de kijker ziet | "Totaal FTE" met +0.40, en de rijen "Demo Hogeschool" (`DH`), "Techniek" (`TEC`) en "ICT & Media" (`TEC-ICT`) met "Verschil FTE" 0,4 |
 | Wat de presentator zegt | Het rapport laat zien wat de wijziging doet voor de afdeling en de lijn erboven. Het verschil is 0,4 fte. |
 | Terugval | DuckDB UI met query Q6, en daarna de preview van `platinum/fte_per_ou` zoals bij DP-1 |
+
+#### DP-7 Hetzelfde cijfer in Qlik
+
+| Veld | Inhoud |
+|---|---|
+| Tijd | 14:00 tot 15:00 |
+| Scherm of commando | `<qlik>`, het werkblad "Medewerkers en FTE uit Cube" in de app `cubetest`, naast het HR-rapport van DP-6 |
+| Wat de kijker ziet | De rij `BEC` in Qlik en de rij "Business & Economie" in het rapport, beide met 36 medewerkers en 30,7 FTE<br>Bovenaan in Qlik staan 186 medewerkers en 143,2 FTE, het totaal van de laatste laadactie |
+| Wat de presentator zegt | Qlik rekent dit cijfer niet zelf uit. Cube levert de definitie, en Qlik geeft hetzelfde cijfer als het platform. Qlik toont de laatste laadactie, dus de wijziging van zojuist staat er nog niet in. |
+| Terugval | Het stapbeeld, en anders de tabel onder "Laadscript" in [de Qlik-notitie](../research/2026-12-24-qlik-cube-voorbereiding.md#laadscript) |
 
 De drie contracten falen op `fte_missing`, `end_before_start` en `cost_centre_unknown`.
 De check heeft severity `WARN` en stopt de keten niet.
@@ -365,6 +386,26 @@ Vóór DP-3 staat er bij "Vorige stand" dus "geen", en erna de stand met fte 0,6
 Query Q7 toont alleen de laatste twee events.
 De CDC-topics bewaren ook de events van eerdere repetities.
 Na een reset bouwt brons opnieuw op uit de volledige stroom.
+
+De demo toont in DP-7 de cijfers die al in de app staan, en laadt niet live.
+De route naar Cube is dicht, en `just spike-qlik-close` wist de sleutels van de gateway.
+Live laden vraagt een open route en een nieuwe registratie van de gateway (zie [de Qlik-notitie](../research/2026-12-24-qlik-cube-voorbereiding.md#gateway-registreren)).
+
+De app staat in de space `spike317` van de Qlik Cloud-proeftenant van de maintainer, in regio `fr`.
+De licentie van de proeftenant loopt tot 2027-01-23.
+Valt de demo na die datum, dan vervalt DP-7.
+
+De geladen cijfers horen bij de beginstand met fte 0,6.
+Platinum telt de contracten die op de dag van de run lopen.
+Tot en met 2027-01-04 zijn alle 21 onderdelen van de beginstand gelijk aan Qlik.
+Vanaf 2027-01-05 zijn twee contracten bij `ONW` afgelopen, en dan heeft platinum een lager totaal dan Qlik (184 medewerkers en 141,6 FTE).
+`BEC` blijft tot het einde van de proefperiode gelijk.
+Vergelijk daarom altijd de rij `BEC`, en niet het totaal.
+
+Tel de medewerkers in Qlik nooit op.
+De drie onderdelen onder `BEC` tellen samen 39 medewerkers op, terwijl `BEC` er 36 heeft.
+Sommige medewerkers hebben een contract bij twee onderdelen.
+Klik tijdens de demo niet op een cel, want een klik filtert de tabel.
 
 ### API via de gateway (GW)
 
@@ -443,9 +484,9 @@ done
 
 ### Servicebus (SB)
 
-Een nieuwe listener toont ook de regels van eerdere runs, want `hhs-events` volgt de volledige log.
+Een nieuwe listener toont ook de regels van eerdere runs, want `events` volgt de volledige log.
 De presentator wijst daarom op het run-id.
-`hhs-events` stopt niet vanzelf en draait daarom in de tweede terminal, die vanaf VB-8 openstaat.
+`events` stopt niet vanzelf en draait daarom in de tweede terminal, die vanaf VB-8 openstaat.
 
 #### SB-1 CDC: de wijziging uit het databaselog
 
@@ -465,14 +506,14 @@ De presentator wijst daarom op het run-id.
 | Scherm of commando | Terminal, `<events>` |
 | Wat de kijker ziet | Drie regels met het run-id van DP-3, één per goudtabel |
 | Wat de presentator zegt | Na de run publiceert de keten een event per goudtabel. Een ontvanger hoeft dus niet te vragen of er iets nieuws is. |
-| Terugval | De geslaagde tick van `hhs_hr_gold_event_sensor` in Dagster |
+| Terugval | De geslaagde tick van `hr_gold_event_sensor` in Dagster |
 
 #### SB-3 Een mislukte levering op de dead-letter-topic
 
 | Veld | Inhoud |
 |---|---|
 | Tijd | 25:00 tot 26:00 |
-| Scherm of commando | Terminal, `<run> hhs-uc3-dlt` |
+| Scherm of commando | Terminal, `<run> uc3-dlt` |
 | Wat de kijker ziet | Het nieuwste bericht heeft het run-id van DP-3 in `ce_id`, omdat de ontvanger sinds de voorbereiding stilstaat |
 | Wat de presentator zegt | De levering is mislukt, en het bericht staat nu veilig op de dead-letter-topic. Niets gaat verloren. |
 | Terugval | Het stapbeeld |
@@ -482,8 +523,8 @@ De presentator wijst daarom op het run-id.
 | Veld | Inhoud |
 |---|---|
 | Tijd | 26:00 tot 28:00 |
-| Scherm of commando | Terminal, `<run> hhs-uc3 start uc3-sftp-receiver`, `<run> hhs-uc3-replay`, `<run> hhs-uc3-files` en `<run> hhs-uc3-files hhs-hr-medewerkers-<run_id>.csv` met het run-id van DP-3 |
-| Wat de kijker ziet | `hhs-uc3-replay` toont na het stoppen van `uc3-camel` de regel `INFO uc3-deliver - wrote hhs-hr-medewerkers-<run_id>.csv with <n> rows` en de regel `INFO uc3-report - reported hhs-hr-medewerkers-<run_id>.csv ce_id=<run_id>:gold/hr_employee`, met het run-id van DP-3.<br>Daarna volgen het starten van `uc3-camel` en de slotregel `hhs-uc3-replay: the replay ended with exit code 0.`<br>`hhs-uc3-files` toont precies één nieuwe CSV met het run-id van DP-3 in de naam en een `.done`-bestand ernaast, met medewerker `100042` en fte `1.0` |
+| Scherm of commando | Terminal, `<run> uc3 start uc3-sftp-receiver`, `<run> uc3-replay`, `<run> uc3-files` en `<run> uc3-files hr-medewerkers-<run_id>.csv` met het run-id van DP-3 |
+| Wat de kijker ziet | `uc3-replay` toont na het stoppen van `uc3-camel` de regel `INFO uc3-deliver - wrote hr-medewerkers-<run_id>.csv with <n> rows` en de regel `INFO uc3-report - reported hr-medewerkers-<run_id>.csv ce_id=<run_id>:gold/hr_employee`, met het run-id van DP-3.<br>Daarna volgen het starten van `uc3-camel` en de slotregel `uc3-replay: the replay ended with exit code 0.`<br>`uc3-files` toont precies één nieuwe CSV met het run-id van DP-3 in de naam en een `.done`-bestand ernaast, met medewerker `100042` en fte `1.0` |
 | Wat de presentator zegt | Wij herstellen de ontvanger en spelen het bericht opnieuw af. Daarna ligt de CSV met de wijziging klaar. |
 | Terugval | Het stapbeeld |
 
@@ -494,14 +535,14 @@ Een replay slaat een ouder event over zodra een nieuwere levering is geslaagd, z
 De levering faalt ongeveer een minuut na het goudevent, en tussen DP-3 en SB-3 zit een kwartier.
 Een agent heeft geen spreektekst, en komt daardoor veel eerder bij SB-3.
 Bij een doorloop door een agent begint SB-3 pas als de dead-letter-topic een bericht met het run-id van DP-3 in `ce_id` heeft.
-De agent herhaalt `<run> hhs-uc3-dlt` tot dat bericht er staat.
+De agent herhaalt `<run> uc3-dlt` tot dat bericht er staat.
 Bij een doorloop door een agent zitten er tussen SB-3 en SB-4 minstens twee minuten.
 Prometheus leest de tellers van `uc3-camel` dan nog vóór de herstart in SB-4, zodat ML-2 de dead letter in Grafana toont.
-`hhs-uc3-replay` stopt `uc3-camel`, draait de replay en start `uc3-camel` weer.
+`uc3-replay` stopt `uc3-camel`, draait de replay en start `uc3-camel` weer.
 Een replay zonder nieuw bericht stopt na 15 seconden.
 Tijdens de build van het image en de replay zelf toont de terminal niets.
 Een replay zonder nieuw bericht toont alleen de slotregel.
-Eindigt de replay met een andere exitcode dan 0, dan toont `hhs-uc3-replay` de volledige log met de oorzaak.
+Eindigt de replay met een andere exitcode dan 0, dan toont `uc3-replay` de volledige log met de oorzaak.
 
 ### Monitoring en lineage (ML)
 
@@ -513,7 +554,7 @@ Eindigt de replay met een andere exitcode dan 0, dan toont `hhs-uc3-replay` de v
 | Scherm of commando | Marquez, dataset `ducklake.gold.hr_contract` in de namespace `ducklake`, en daarna `ducklake.gold.hr_employee` met "Depth" op 3, zodat het pad tot de SFTP-dataset `/upload/hr` in beeld komt |
 | Wat de kijker ziet | De keten van brons naar platinum, en van `gold.hr_employee` door tot de CSV op SFTP |
 | Wat de presentator zegt | De wijziging liep langs deze weg. Marquez toont geen rijen en niet het run-id van Dagster, dus dat tonen wij zo in Dagster. |
-| Terugval | De uitvoer van `<run> hhs-check-lineage` en `<run> hhs-check-uc3` uit de voorbereiding |
+| Terugval | De uitvoer van `<run> check-lineage` en `<run> check-uc3` uit de voorbereiding |
 
 #### ML-2 Runs, checks en monitoring
 
@@ -534,7 +575,7 @@ Na een herstart van de gateway mist het dashboard de eerste aanroep per pad en s
 VB-8 geeft daarom vooraf verkeer met dezelfde statuscodes.
 Dat verkeer staat bij ML-2 ook nog in beeld, dus de presentator wijst de laatste piek aan.
 Een replay telt niet mee in de panels van UC3.
-`hhs-uc3-replay` herstart `uc3-camel` in SB-4, en een herstart zet de tellers op nul.
+`uc3-replay` herstart `uc3-camel` in SB-4, en een herstart zet de tellers op nul.
 In de grafiek van `UC3 dead letters` staat de dead letter dus van DP-3 tot SB-4, en daarna `0`.
 
 ## Reset
@@ -542,14 +583,23 @@ In de grafiek van `UC3 dead letters` staat de dead letter dus van DP-3 tot SB-4,
 | Stap | Wanneer | Actie |
 |---|---|---|
 | RS-1 | tussen twee doorlopen | Voer VB-5 tot en met VB-9 opnieuw uit |
-| RS-2 | na afloop | Zet `hhs_hr_chain_schedule` aan, start `uc3-sftp-receiver` met `<run> hhs-uc3 start uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
+| RS-2 | na afloop | Zet `hr_chain_schedule` aan, start `uc3-sftp-receiver` met `<run> uc3 start uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
 | RS-3 | na de laatste demo via de tunnel | Trek het vertrouwen in de CA in, zoals [het Beelink-runbook](beelink-runbook.md#de-stack-openen-vanaf-de-mac) beschrijft |
+| RS-4 | na de laatste demo, uiterlijk op 2027-01-23 | Ruim de Qlik-tenant op met de stappen hieronder, en noem de verwijderde onderdelen in een comment op #414 |
 
 Een reset is altijd nodig.
 `mutate-fte` werkt alleen bij fte 0,6.
 `inject-bad` werkt alleen als de foute contracten ontbreken.
 De CDC-topics hoeven niet leeg.
 RS-2 geldt ook als een doorloop halverwege stopt.
+
+Verwijder voor RS-4 deze onderdelen in de Qlik-tenant, in deze volgorde.
+
+1. Verwijder de apps `cubetest` en `cubedirect`.
+2. Verwijder de verbinding `cube_gateway`.
+3. Verwijder de gateway `beelink`.
+4. Verwijder de space `spike317`.
+5. Verwijder `~/.config/platform/qlik-tenant.conf` op de machine van de presentator.
 
 ## Bouwblokken per usecase
 
@@ -567,6 +617,8 @@ De licenties zijn op 23-12-2026 opgevraagd bij de GitHub-API voor de repository 
 | Apache Kafka | 1, 3 | open source, Apache 2.0 |
 | Marquez en OpenLineage | 1, 3 | open source, Apache 2.0 |
 | Streamlit (het HR-rapport) | 1 | open source, Apache 2.0 |
+| Cube Core | 1 | open source, Apache 2.0, met onderdelen onder MIT (de GitHub-API herkent de licentie niet); draait niet in de stack van de demo |
+| Qlik Cloud Analytics | 1 | propriëtaire clouddienst, in een proeftenant |
 | FastAPI (de OEAPI-router) | 2 | open source, MIT |
 | Gravitee APIM, Community Edition | 2 | open source, Apache 2.0; de leverancier heeft ook een betaalde editie die de demo niet gebruikt |
 | Prometheus | 2 | open source, Apache 2.0 |
@@ -586,14 +638,22 @@ Wat de demo niet dekt, per usecase:
   Het Beelink-runbook toont die stap onder "Een wijziging en een verwijdering tot in de API".
   OpenMetadata is een opt-in catalogus en staat standaard uit.
   Zij komt in de demo niet in beeld (zie `docs/reference/srdp.md`).
+  Qlik toont geladen cijfers en leest Cube niet live.
+  Direct Query werkt niet via de gateway van Qlik (zie `docs/research/2026-12-24-qlik-cube-voorbereiding.md`).
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
   De portal is alleen-lezen en de setup maakt het abonnement (zie [de API-gateway](api-gateway.md)).
   Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.
-- **Usecase 3:** Een schema registry (#166) ontbreekt.
+- **Usecase 3:** Een schema registry ontbreekt (spike #166 adviseert hem alleen voor productie).
   De SOAP-koppeling draait, en de demo toont haar niet.
   De panels van UC3 tellen een replay niet mee.
 - **Alle usecases:** De demo heeft geen hoge beschikbaarheid, back-up en herstel, en geen scheiding tussen dev, stage en prod.
   De demo draait als één stack op één machine (zie `docs/reference/keuzes-nu-en-later.md`).
+- **Toegang tot de opslag:** De demo heeft één schrijf- en één leessleutel voor de opslag.
+  OVHcloud geeft geen tijdelijke sleutels, dus elke route gebruikt eigen sleutels per laag of per rol.
+  Een ingetrokken sleutel werkte in spike #164 nog ongeveer 25 minuten.
+  Pas het verwijderen van de S3-gebruiker weigerde de sleutel binnen ongeveer 3 minuten (zie `docs/research/2026-12-23-toegang-opslag-ovhcloud.md`).
+  Alleen diensten krijgen een sleutel, en eindgebruikers lezen via de API of een engine.
+  De inrichting met een S3-gebruiker per laag staat in #388.
 
 Controleer bij het schrijven en vlak voor de demo de status van elk genoemd issue.
 
@@ -621,7 +681,7 @@ De resultaten staan niet in dit draaiboek, want het draaiboek beschrijft alleen 
 | Uitkomst | Voorwaarde |
 |---|---|
 | geslaagd | Elke stap uit de rij "Inhoud" van de tabel "Twee momenten" toonde wat de stap noemt, zonder terugval, binnen 32 minuten |
-| geslaagd met terugval | De demo liep door binnen 32 minuten<br>Minstens één stap gebruikte de terugval, of de presentator sloeg GW-4, DP-6 of ML-2 over volgens de indeling |
+| geslaagd met terugval | De demo liep door binnen 32 minuten<br>Minstens één stap gebruikte de terugval, of de presentator sloeg DP-7, GW-4, DP-6 of ML-2 over volgens de indeling |
 | niet geslaagd | De demo stopte, duurde langer dan 32 minuten, sloeg een andere stap over, of toonde de bronwijziging niet live in DP-4, GW-3 of SB-4 |
 
 Een stapbeeld van een eerdere doorloop telt in DP-4, GW-3 en SB-4 niet als live getoond.
@@ -663,7 +723,7 @@ Leg per stap vast of de kijker zag wat de stap noemt, en of de terugval nodig wa
 - De wachttijd op Debezium na DP-2.
 - De duur van een ketenrun en van de sensoren.
 - De duur van `beelink-up` bij VB-2 als de images opnieuw gebouwd worden.
-- De duur van SB-4, want `hhs-uc3-replay` bouwt zijn image en wacht aan het eind 15 seconden.
+- De duur van SB-4, want `uc3-replay` bouwt zijn image en wacht aan het eind 15 seconden.
 - De tijd van DP-3 tot het bericht op de dead-letter-topic.
 - Het HR-rapport en het Grafana-dashboard in een browser, achter de SRDP-login.
 - Of Marquez de keten van brons tot platinum in één beeld toont.

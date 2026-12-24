@@ -16,7 +16,7 @@ Deze pagina noemt dat de ontsluitingslaag.
 | Integratieplatform | De ontsluitingslaag, de servicebus, de gateway en de Camel-routes die aan afnemers leveren. |
 | Servicebus | Kafka met zijn topics. |
 | Lakehouse | De lagen Bronze tot en met Platinum in DuckLake, met Dagster als orkestratie. |
-| Pad A en pad D | Pad A leest de bron met dlt. Pad D leest haar met Debezium en Kafka. De variabele `HR_CDC_BOOTSTRAP_SERVERS` kiest het pad in `_build_definitions` van `projects/hhs-hr/src/etl/definitions.py`. |
+| Pad A en pad D | Pad A leest de bron met dlt. Pad D leest haar met Debezium en Kafka. De variabele `HR_CDC_BOOTSTRAP_SERVERS` kiest het pad in `_build_definitions` van `projects/hr/src/etl/definitions.py`. |
 
 De status van een onderdeel heeft drie waarden.
 "Gebouwd" betekent dat de code op `main` staat, en de tekst noemt het als een test ontbreekt.
@@ -30,12 +30,12 @@ Vraagt de eerste bron om Debezium of Camel, dan komt met die bron ook het eerste
 
 | Onderdeel | Hoort bij | Levert en beheert | In de demo |
 |:---|:---|:---|:---|
-| Debezium en Kafka Connect | ontsluitingslaag | team integratieplatform | service `kafka-connect` in `deploy/docker/docker-compose.pad-d.yml` |
-| Ontvangende Camel-routes | ontsluitingslaag | team integratieplatform | service `camel` in `deploy/docker/docker-compose.pad-d.yml` |
-| Uitlezen met dlt | ontsluitingslaag, met uitvoering in Dagster | team dataplatform, volgens de regels van de laag | `make_hr_assets` in `projects/hhs-hr/src/etl/ingest.py` |
-| Kafka, gateway en leverende Camel-routes | integratieplatform | team integratieplatform | broker `kafka` in `deploy/docker/docker-compose.hhs.yml`, gateway `gravitee-gateway` en levering `uc3-camel` in `deploy/docker/docker-compose.pad-d.yml` |
-| Laden van Kafka naar Bronze | lakehouse | team dataplatform | asset `hr_cdc_bronze` in `projects/hhs-hr/src/etl/cdc.py` |
-| Replicatierol, publicatie en leesrechten in de bron | bron | eigenaar van de bron, op verzoek van het team integratieplatform | `deploy/docker/hhs-cdc-source.sql` |
+| Debezium en Kafka Connect | ontsluitingslaag | team integratieplatform | service `kafka-connect` in `deploy/docker/docker-compose.integration.yml` |
+| Ontvangende Camel-routes | ontsluitingslaag | team integratieplatform | service `camel` in `deploy/docker/docker-compose.integration.yml` |
+| Uitlezen met dlt | ontsluitingslaag, met uitvoering in Dagster | team dataplatform, volgens de regels van de laag | `make_hr_assets` in `projects/hr/src/etl/ingest.py` |
+| Kafka, gateway en leverende Camel-routes | integratieplatform | team integratieplatform | broker `kafka` in `deploy/docker/docker-compose.platform.yml`, gateway `gravitee-gateway` en levering `uc3-camel` in `deploy/docker/docker-compose.integration.yml` |
+| Laden van Kafka naar Bronze | lakehouse | team dataplatform | asset `hr_cdc_bronze` in `projects/hr/src/etl/cdc.py` |
+| Replicatierol, publicatie en leesrechten in de bron | bron | eigenaar van de bron, op verzoek van het team integratieplatform | `deploy/docker/hr-cdc-source.sql` |
 
 Het topic is de grens tussen de twee teams.
 Het team integratieplatform staat in voor de berichten op het topic, en het team dataplatform voor alles wat er vanaf Bronze mee gebeurt.
@@ -143,17 +143,17 @@ flowchart LR
 ```
 
 In pad D leest Debezium in Kafka Connect het wijzigingslog van de HR-database via het replicatieslot `hr_cdc`.
-De connector `hr-source-cdc` in `deploy/docker/hhs-kafka-connect/start.sh` leest drie tabellen, en elke tabel krijgt een eigen topic `hr-cdc.public.<tabel>`.
-Het asset `hr_cdc_bronze` in `projects/hhs-hr/src/etl/cdc.py` laadt de topics met dlt naar Bronze, en bewaart de volgende offset per partitie in de resource-state van dlt.
-De test `tests/projects/hhs_hr/etl/test_cdc_assets.py::test_run_loads_insert_update_delete` laat zien dat een INSERT, een UPDATE en een DELETE in Bronze komen.
-Silver maakt van de wijzigingen versies per rij in `projects/hhs-hr/src/etl/cdc_silver.py`, en zet een rij die een regel schendt in de quarantaine.
-Gold sluit een verwijderde medewerker en zijn contract af, en de ODS verliest zijn rij (`tests/projects/hhs_hr/etl/test_cdc_chain.py::test_delete_closes_employee_everywhere`).
-In pad A leest `make_resource` in `projects/hhs-hr/src/etl/ingest.py` alleen rijen met een nieuwere `mutatiedatum`, en dlt bewaart de hoogste geladen waarde.
-De test `tests/projects/hhs_hr/etl/test_ingest.py::test_second_run_appends_nothing` laat zien dat een tweede run zonder wijziging niets toevoegt.
+De connector `hr-source-cdc` in `deploy/docker/kafka-connect/start.sh` leest drie tabellen, en elke tabel krijgt een eigen topic `hr-cdc.public.<tabel>`.
+Het asset `hr_cdc_bronze` in `projects/hr/src/etl/cdc.py` laadt de topics met dlt naar Bronze, en bewaart de volgende offset per partitie in de resource-state van dlt.
+De test `tests/projects/hr/etl/test_cdc_assets.py::test_run_loads_insert_update_delete` laat zien dat een INSERT, een UPDATE en een DELETE in Bronze komen.
+Silver maakt van de wijzigingen versies per rij in `projects/hr/src/etl/cdc_silver.py`, en zet een rij die een regel schendt in de quarantaine.
+Gold sluit een verwijderde medewerker en zijn contract af, en de ODS verliest zijn rij (`tests/projects/hr/etl/test_cdc_chain.py::test_delete_closes_employee_everywhere`).
+In pad A leest `make_resource` in `projects/hr/src/etl/ingest.py` alleen rijen met een nieuwere `mutatiedatum`, en dlt bewaart de hoogste geladen waarde.
+De test `tests/projects/hr/etl/test_ingest.py::test_second_run_appends_nothing` laat zien dat een tweede run zonder wijziging niets toevoegt.
 Pad A ziet geen DELETE, en ook geen UPDATE die `mutatiedatum` gelijk laat.
-Pad A en pad D draaien nooit tegelijk, omdat `HR_CDC_BOOTSTRAP_SERVERS` in `_build_definitions` van `projects/hhs-hr/src/etl/definitions.py` er één kiest.
-In pad D bestaan de Bronze-assets van pad A daarom niet (`tests/projects/hhs_hr/etl/test_definitions.py::test_pad_d_holds_its_own_route`).
-De keten draait elke tien minuten met `hhs_hr_chain_schedule` in `projects/hhs-hr/src/etl/orchestration.py`.
+Pad A en pad D draaien nooit tegelijk, omdat `HR_CDC_BOOTSTRAP_SERVERS` in `_build_definitions` van `projects/hr/src/etl/definitions.py` er één kiest.
+In pad D bestaan de Bronze-assets van pad A daarom niet (`tests/projects/hr/etl/test_definitions.py::test_pad_d_holds_its_own_route`).
+De keten draait elke tien minuten met `hr_chain_schedule` in `projects/hr/src/etl/orchestration.py`.
 De demobron is Postgres, en `docs/reference/hr-model.md` beschrijft HR2Day als SaaS met een REST-API en een event-API, zonder toegang tot het databaselog.
 De Debezium-stroom van de demo is daarom geen bewijs voor een koppeling met HR2Day.
 
@@ -193,14 +193,14 @@ flowchart LR
 ```
 
 De SOAP-afzender stuurt een contractmutatie naar de route `soap-contractmutatie` in `integration/camel/src/main/resources/routes/soap-contractmutatie.camel.yaml`.
-Eerst controleert CXF de grootte, het tijdstempel en de handtekening, met de instellingen in `integration/camel/src/main/java/nl/hhs/integration/soap/SoapEndpointConfiguration.java`.
+Eerst controleert CXF de grootte, het tijdstempel en de handtekening, met de instellingen in `integration/camel/src/main/java/org/example/integration/soap/SoapEndpointConfiguration.java`.
 Daarna controleert de route het bericht tegen de XSD en vertaalt zij het met XSLT naar een CloudEvent.
 Camel schrijft het CloudEvent op `srdp.hr.contract.changed`, en bevestigt pas daarna de ontvangst aan de afzender.
 Een afgekeurd bericht gaat met een reden zoals `xsd_invalid` of `signature_invalid` naar `srdp.hr.contract.changed.dlt`.
-De test `integration/camel/src/test/java/nl/hhs/integration/soap/SoapRouteTest.java::validPublishesOneCloudEvent` dekt de geslaagde stroom.
+De test `integration/camel/src/test/java/org/example/integration/soap/SoapRouteTest.java::validPublishesOneCloudEvent` dekt de geslaagde stroom.
 Valt Kafka uit, dan krijgt de afzender een fout en komt er niets op de dead-letter-topic (`kafkaFailureHasNoDeadLetter` in hetzelfde bestand).
 Camel bewaart geen stand, dus de afzender stuurt het bericht na een fout opnieuw, en een dubbel bericht houdt dezelfde `ce_id`.
-Geen dienst leest `srdp.hr.contract.changed` als afnemer, en alleen `camel-soap` en de beheerder mogen erop schrijven volgens de ACL's in `deploy/docker/hhs-kafka-init.sh`.
+Geen dienst leest `srdp.hr.contract.changed` als afnemer, en alleen `camel-soap` en de beheerder mogen erop schrijven volgens de ACL's in `deploy/docker/kafka-init.sh`.
 Een ontvangende route voor een webhook bestaat niet.
 Het ontwerp voor de weg naar Bronze is een landing-topic per bron, waar Camel het ontvangen bericht op schrijft.
 Dagster laadt dat topic naar Bronze en blijft zo de enige schrijver.
@@ -216,7 +216,7 @@ flowchart LR
   subgraph lh_lakehouse["Lakehouse"]
     lh_gold["Gold"]
     lh_gold_ods["asset gold_ods"]
-    lh_sensor["sensor hhs_hr_gold_event_sensor"]
+    lh_sensor["sensor hr_gold_event_sensor"]
   end
   ods_ods[("ODS")]
   api_oeapi["OEAPI-router"]
@@ -239,20 +239,20 @@ flowchart LR
   out_camel --> dst_sftp
 ```
 
-Het asset `gold_ods` uit `make_gold_ods_asset` in `projects/hhs-hr/src/etl/gold_ods.py` zet de actuele rijen van Gold in één transactie in de ODS.
-Zijn check `ods_matches_gold` vergelijkt de ODS daarna met Gold (`tests/projects/hhs_hr/etl/test_gold_ods.py::test_gold_ods_projects_and_checks`).
-De OEAPI-router uit `build_router` in `projects/hhs-hr/src/api/oeapi.py` leest de ODS en geeft de routes `/persons` en `/organisations`.
-De test `tests/projects/hhs_hr/api/test_ods.py::test_router_reads_with_reader_role` laat zien dat de router de ODS met de leesrol leest.
+Het asset `gold_ods` uit `make_gold_ods_asset` in `projects/hr/src/etl/gold_ods.py` zet de actuele rijen van Gold in één transactie in de ODS.
+Zijn check `ods_matches_gold` vergelijkt de ODS daarna met Gold (`tests/projects/hr/etl/test_gold_ods.py::test_gold_ods_projects_and_checks`).
+De OEAPI-router uit `build_router` in `projects/hr/src/api/oeapi.py` leest de ODS en geeft de routes `/persons` en `/organisations`.
+De test `tests/projects/hr/api/test_ods.py::test_router_reads_with_reader_role` laat zien dat de router de ODS met de leesrol leest.
 Gravitee geeft de API een JWT-plan en een limiet per minuut (`api_definition` en `jwt_plan` in `scripts/gravitee_setup.py`).
 De gateway kent alleen de API-app als achterliggende dienst, en een filter in het plan laat alleen de OEAPI-paden door.
 De test `tests/deploy/test_gravitee_setup.py::test_plan_passes_only_oeapi_paths` dekt dat filter.
-Na een geslaagde run publiceert de sensor uit `make_gold_event_sensor` in `projects/hhs-hr/src/etl/event_sensor.py` één goudevent per Gold-tabel op `srdp.gold.materialized`.
-De test `tests/projects/hhs_hr/etl/test_event_sensor.py::test_sensor_publishes_one_event_per_gold` dekt de sensor.
-De listener `handle_message` in `projects/hhs-hr/src/etl/event_listener.py` logt elk event en legt daarna de offset vast in de groep `gold-event-listener`.
+Na een geslaagde run publiceert de sensor uit `make_gold_event_sensor` in `projects/hr/src/etl/event_sensor.py` één goudevent per Gold-tabel op `srdp.gold.materialized`.
+De test `tests/projects/hr/etl/test_event_sensor.py::test_sensor_publishes_one_event_per_gold` dekt de sensor.
+De listener `handle_message` in `projects/hr/src/etl/event_listener.py` logt elk event en legt daarna de offset vast in de groep `gold-event-listener`.
 De route `uc3-gold-event` in `integration/uc3/src/main/resources/routes/gold-event.camel.yaml` leest het goudevent van de Gold-tabel `hr_employee` in de groep `uc3-hr-csv-delivery`.
 De route `uc3-deliver` in `integration/uc3/src/main/resources/routes/deliver.camel.yaml` haalt de gewijzigde personen via Gravitee op en zet ze als CSV op de SFTP-ontvanger.
 Camel heeft daarvoor een eigen abonnement op de API (`CONSUMER_CLIENT_IDS` in `scripts/gravitee_setup.py`).
-De test `integration/uc3/src/test/java/nl/hhs/integration/uc3/Uc3RouteTest.java::deliversNewEvent` dekt de levering, en de dienst `uc3-camel` in `deploy/docker/docker-compose.pad-d.yml` draait haar.
+De test `integration/uc3/src/test/java/org/example/integration/uc3/Uc3RouteTest.java::deliversNewEvent` dekt de levering, en de dienst `uc3-camel` in `deploy/docker/docker-compose.integration.yml` draait haar.
 `docs/demo/uc3.md` laat de levering, de dead-letter-topic en de replay op de stack zien.
 
 Status: gebouwd
@@ -272,11 +272,11 @@ flowchart LR
   rpt_report --> dst_reader
 ```
 
-Het asset `platinum_fte_per_ou` in `projects/hhs-hr/src/etl/platinum.py` berekent uit Gold per organisatie-eenheid het aantal medewerkers en de fte, opgeteld langs de hiërarchie.
-Het HR-rapport in `projects/hhs-hr/src/report/app.py` leest die tabel met `load_report` uit `projects/hhs-hr/src/report/data.py`.
+Het asset `platinum_fte_per_ou` in `projects/hr/src/etl/platinum.py` berekent uit Gold per organisatie-eenheid het aantal medewerkers en de fte, opgeteld langs de hiërarchie.
+Het HR-rapport in `projects/hr/src/report/app.py` leest die tabel met `load_report` uit `projects/hr/src/report/data.py`.
 Het rapport leest DuckLake met de leesrol `ducklake_reader`.
 De vorige stand komt uit DuckLake time travel, met `previous_differing` in hetzelfde bestand, en het rapport toont het verschil met die stand.
-De test `tests/projects/hhs_hr/report/test_data_ducklake.py::test_report_equals_platinum` laat zien dat de kolommen van het rapport gelijk zijn aan `platinum.fte_per_ou`.
+De test `tests/projects/hr/report/test_data_ducklake.py::test_report_equals_platinum` laat zien dat de kolommen van het rapport gelijk zijn aan `platinum.fte_per_ou`.
 Een volgend rapport kan dezelfde tabel lezen, zodat alle rapporten één berekening delen.
 
 Status: gebouwd
@@ -287,8 +287,8 @@ Status: gebouwd
 
 | Type bron | Onderdeel | Status | Bewijs of grens |
 |:---|:---|:---|:---|
-| Database met toegang tot het wijzigingslog | Debezium in Kafka Connect | gebouwd | De connector `hr-source-cdc` in `deploy/docker/hhs-kafka-connect/start.sh` leest drie tabellen van de HR-bron. |
-| Database zonder die toegang | dlt met een cursor op een wijzigingskolom | gebouwd | `make_resource` in `projects/hhs-hr/src/etl/ingest.py` leest alleen rijen met een nieuwere `mutatiedatum`. Een DELETE blijft onzichtbaar, en een UPDATE zonder nieuwe `mutatiedatum` ook. |
+| Database met toegang tot het wijzigingslog | Debezium in Kafka Connect | gebouwd | De connector `hr-source-cdc` in `deploy/docker/kafka-connect/start.sh` leest drie tabellen van de HR-bron. |
+| Database zonder die toegang | dlt met een cursor op een wijzigingskolom | gebouwd | `make_resource` in `projects/hr/src/etl/ingest.py` leest alleen rijen met een nieuwere `mutatiedatum`. Een DELETE blijft onzichtbaar, en een UPDATE zonder nieuwe `mutatiedatum` ook. |
 | SOAP/XML dat de bron zelf stuurt | een ontvangende Camel-route | deels gebouwd | De route `soap-contractmutatie` in `integration/camel/src/main/resources/routes/soap-contractmutatie.camel.yaml` controleert en vertaalt het bericht, en Bronze krijgt het nog niet. |
 | SaaS met een API om op te halen | dlt in een Dagster-asset als alleen het lakehouse de data nodig heeft, en anders een Camel-route die naar Kafka publiceert | niet gebouwd | ADR-0012 noemt dlt-connectors voor API's en SaaS (`docs/adr/0012-dlt-alongside-dagster.md`), en de repo test er geen. |
 | SaaS met een webhook of event-API | een ontvangende Camel-route, met dezelfde opbouw als SOAP | niet gebouwd | Alleen de SOAP-route bestaat. |
@@ -308,15 +308,15 @@ Status: deels gebouwd
 
 | Schakel | Waar de stand staat | Na een storing | Status en bewijs |
 |:---|:---|:---|:---|
-| Bron naar Debezium | het replicatieslot `hr_cdc` in de bron, en het topic `hr-cdc.connect-offsets` | Debezium leest verder vanaf de laatste stand. Houdt het slot meer dan 1 GB WAL vast, dan vervalt het. De connector faalt dan, en de healthcheck van `srdp-kafka-connect` wordt `unhealthy`. Een beheerder herstelt dat met de hand. Hij verwijdert het slot en start de stack opnieuw, en daarna maakt Debezium een nieuw slot en een nieuwe snapshot. Een rij die tijdens de storing verdween, krijgt geen DELETE-event en blijft in Silver, Gold en de API actueel. | De schakel is gebouwd, met handmatig herstel en zonder test daarop. Het slot en `snapshot.mode` staan in `deploy/docker/hhs-kafka-connect/start.sh`, de grens van 1 GB bij de service `hr-source` in `deploy/docker/docker-compose.hhs.yml` en de healthcheck in `deploy/docker/hhs-kafka-connect/health.sh`. Het herstel staat in `docs/demo/beelink-runbook.md` onder "Een vervallen slot". |
-| Kafka naar Bronze | de volgende offset per partitie in de resource-state van dlt | De volgende run leest vanaf die offset. De consumer legt zelf geen offset vast in Kafka. | De schakel is gebouwd, met `kafka_consumer` en `_change_resource` in `projects/hhs-hr/src/etl/cdc.py` en de test `tests/projects/hhs_hr/etl/test_cdc_assets.py::test_second_run_appends_nothing`. |
-| Bron naar Bronze met dlt | de hoogste geladen `mutatiedatum` in de state van dlt | De volgende run vraagt alleen nieuwere rijen op. | De schakel is gebouwd, met `select_newer` en `make_resource` in `projects/hhs-hr/src/etl/ingest.py` en de test `tests/projects/hhs_hr/etl/test_ingest.py::test_second_run_appends_nothing`. |
-| SOAP naar Kafka | Camel bewaart geen stand. | De afzender krijgt een fout en moet het bericht opnieuw sturen. Camel bevestigt pas na de schrijfactie op Kafka. Een dubbel bericht houdt dezelfde `ce_id`. Ontdubbelen door de afnemer is niet gebouwd, want er is geen afnemer. | De schakel is gebouwd tot en met Kafka, met de route `soap-contractmutatie` in `integration/camel/src/main/resources/routes/soap-contractmutatie.camel.yaml` en de test `integration/camel/src/test/java/nl/hhs/integration/soap/SoapRouteTest.java::kafkaFailureHasNoDeadLetter`. De tests `test_t8_resend_gives_two_events_one_id` en `test_t9_kafka_down_gives_server_fault` in `tests/integration/test_soap_contractmutatie.py` dekken het dubbele bericht en de uitval van Kafka, en draaien alleen tegen een stack. |
-| Goudevent naar de listener | de offset van de consumer group `gold-event-listener` in Kafka | De listener haalt gemiste events in, zolang het topic ze bewaart. Het topic bewaart ze zeven dagen of tot 64 MiB. | De schakel is gebouwd, met `kafka_consumer` en `handle_message` in `projects/hhs-hr/src/etl/event_listener.py` en het topic `srdp.gold.materialized` in `deploy/docker/hhs-kafka-init.sh`. De test `tests/projects/hhs_hr/etl/test_event_listener.py::test_consumer_config_uses_listener_group` laat zien dat de listener de groep gebruikt en zelf de offset vastlegt. |
-| Goudevent naar CSV | het watermerk in `uc3_watermark` en een leverrij per goudevent in `uc3_delivery`, in de database `uc3`, en de offset van de groep `uc3-hr-csv-delivery` in Kafka | Camel probeert de levering vijf keer, en zet het goudevent daarna op de dead-letter-topic `srdp.uc3.dlt`. Een fout in de configuratie gaat zonder nieuwe poging naar die topic. De route `uc3-replay` levert het goudevent later opnieuw, en slaat het over als het watermerk al verder staat. | De schakel is gebouwd, met de route `uc3-gold-event` in `integration/uc3/src/main/resources/routes/gold-event.camel.yaml`, de route `uc3-replay` in `integration/uc3/src/main/resources/routes/replay.camel.yaml` en `JdbcDeliveryStore` in `integration/uc3/src/main/java/nl/hhs/integration/uc3/JdbcDeliveryStore.java`. De tests `integration/uc3/src/test/java/nl/hhs/integration/uc3/Uc3RouteTest.java::sftpFailureGoesToDltAfterRetries` en `integration/uc3/src/test/java/nl/hhs/integration/uc3/ReplayRouteTest.java::replayDeliversWithReplayFlag` dekken de pogingen en de replay. De test `test_outage_replays_once` in `tests/integration/test_uc3_replay.py` dekt de uitval van de ontvanger en de replay, en draait alleen tegen een stack. |
+| Bron naar Debezium | het replicatieslot `hr_cdc` in de bron, en het topic `hr-cdc.connect-offsets` | Debezium leest verder vanaf de laatste stand. Houdt het slot meer dan 1 GB WAL vast, dan vervalt het. De connector faalt dan, en de healthcheck van `srdp-kafka-connect` wordt `unhealthy`. Een beheerder herstelt dat met de hand. Hij verwijdert het slot en start de stack opnieuw, en daarna maakt Debezium een nieuw slot en een nieuwe snapshot. Een rij die tijdens de storing verdween, krijgt geen DELETE-event en blijft in Silver, Gold en de API actueel. | De schakel is gebouwd, met handmatig herstel en zonder test daarop. Het slot en `snapshot.mode` staan in `deploy/docker/kafka-connect/start.sh`, de grens van 1 GB bij de service `hr-source` in `deploy/docker/docker-compose.platform.yml` en de healthcheck in `deploy/docker/kafka-connect/health.sh`. Het herstel staat in `docs/demo/beelink-runbook.md` onder "Een vervallen slot". |
+| Kafka naar Bronze | de volgende offset per partitie in de resource-state van dlt | De volgende run leest vanaf die offset. De consumer legt zelf geen offset vast in Kafka. | De schakel is gebouwd, met `kafka_consumer` en `_change_resource` in `projects/hr/src/etl/cdc.py` en de test `tests/projects/hr/etl/test_cdc_assets.py::test_second_run_appends_nothing`. |
+| Bron naar Bronze met dlt | de hoogste geladen `mutatiedatum` in de state van dlt | De volgende run vraagt alleen nieuwere rijen op. | De schakel is gebouwd, met `select_newer` en `make_resource` in `projects/hr/src/etl/ingest.py` en de test `tests/projects/hr/etl/test_ingest.py::test_second_run_appends_nothing`. |
+| SOAP naar Kafka | Camel bewaart geen stand. | De afzender krijgt een fout en moet het bericht opnieuw sturen. Camel bevestigt pas na de schrijfactie op Kafka. Een dubbel bericht houdt dezelfde `ce_id`. Ontdubbelen door de afnemer is niet gebouwd, want er is geen afnemer. | De schakel is gebouwd tot en met Kafka, met de route `soap-contractmutatie` in `integration/camel/src/main/resources/routes/soap-contractmutatie.camel.yaml` en de test `integration/camel/src/test/java/org/example/integration/soap/SoapRouteTest.java::kafkaFailureHasNoDeadLetter`. De tests `test_t8_resend_gives_two_events_one_id` en `test_t9_kafka_down_gives_server_fault` in `tests/integration/test_soap_contractmutatie.py` dekken het dubbele bericht en de uitval van Kafka, en draaien alleen tegen een stack. |
+| Goudevent naar de listener | de offset van de consumer group `gold-event-listener` in Kafka | De listener haalt gemiste events in, zolang het topic ze bewaart. Het topic bewaart ze zeven dagen of tot 64 MiB. | De schakel is gebouwd, met `kafka_consumer` en `handle_message` in `projects/hr/src/etl/event_listener.py` en het topic `srdp.gold.materialized` in `deploy/docker/kafka-init.sh`. De test `tests/projects/hr/etl/test_event_listener.py::test_consumer_config_uses_listener_group` laat zien dat de listener de groep gebruikt en zelf de offset vastlegt. |
+| Goudevent naar CSV | het watermerk in `uc3_watermark` en een leverrij per goudevent in `uc3_delivery`, in de database `uc3`, en de offset van de groep `uc3-hr-csv-delivery` in Kafka | Camel probeert de levering vijf keer, en zet het goudevent daarna op de dead-letter-topic `srdp.uc3.dlt`. Een fout in de configuratie gaat zonder nieuwe poging naar die topic. De route `uc3-replay` levert het goudevent later opnieuw, en slaat het over als het watermerk al verder staat. | De schakel is gebouwd, met de route `uc3-gold-event` in `integration/uc3/src/main/resources/routes/gold-event.camel.yaml`, de route `uc3-replay` in `integration/uc3/src/main/resources/routes/replay.camel.yaml` en `JdbcDeliveryStore` in `integration/uc3/src/main/java/org/example/integration/uc3/JdbcDeliveryStore.java`. De tests `integration/uc3/src/test/java/org/example/integration/uc3/Uc3RouteTest.java::sftpFailureGoesToDltAfterRetries` en `integration/uc3/src/test/java/org/example/integration/uc3/ReplayRouteTest.java::replayDeliversWithReplayFlag` dekken de pogingen en de replay. De test `test_outage_replays_once` in `tests/integration/test_uc3_replay.py` dekt de uitval van de ontvanger en de replay, en draait alleen tegen een stack. |
 
-De CDC-topics bewaren hun berichten zonder tijdslimiet, met `retention.ms=-1` in `deploy/docker/hhs-kafka-init.sh`.
-Die bewaartijd is een voorwaarde voor het herstel, want de lezer begint bij het oudste bericht als zijn offset niet meer bestaat (`KafkaChangeReader.read` in `projects/hhs-hr/src/etl/cdc.py`).
+De CDC-topics bewaren hun berichten zonder tijdslimiet, met `retention.ms=-1` in `deploy/docker/kafka-init.sh`.
+Die bewaartijd is een voorwaarde voor het herstel, want de lezer begint bij het oudste bericht als zijn offset niet meer bestaat (`KafkaChangeReader.read` in `projects/hr/src/etl/cdc.py`).
 Met een kortere bewaartijd kan een lange storing dus stil berichten kosten.
 Elke schakel op `main` houdt haar stand bij, ook de levering naar CSV.
 Het herstel na een vervallen slot is handwerk zonder test.
@@ -333,10 +333,10 @@ Alle afnemers krijgen hetzelfde bericht, elk in hun eigen tempo.
 
 | Onderdeel | Status | Bewijs |
 |:---|:---|:---|
-| Eén lezer op de bron in pad D | gebouwd | In pad D bestaan de assets `bronze.hr_<tabel>` van dlt niet. `_build_definitions` in `projects/hhs-hr/src/etl/definitions.py` kiest het pad, en `tests/projects/hhs_hr/etl/test_definitions.py::test_pad_d_holds_its_own_route` laat de assets van pad D zien. |
-| Bronze leest het topic en Dagster blijft de enige schrijver | gebouwd | Het asset `hr_cdc_bronze` uit `_make_bronze` in `projects/hhs-hr/src/etl/cdc.py` laadt het topic naar Bronze en draait in Dagster. De test `tests/projects/hhs_hr/etl/test_cdc_assets.py::test_run_loads_insert_update_delete` laat zien dat het asset een INSERT, een UPDATE en een DELETE in Bronze zet. |
-| Een tweede afnemer op een CDC-topic | niet gebouwd | Alleen `cdc-reader` in de groep `hr-cdc-bronze` heeft leesrecht, naast Kafka Connect en de beheerder, volgens de ACL's in `deploy/docker/hhs-kafka-init.sh`. |
-| Een signaal op de servicebus na verwerking in Gold | gebouwd | Het event heeft zes velden over de tabel en de run, en bevat geen rijen (`GoldMaterializedEvent` in `projects/hhs-hr/src/etl/events.py`). |
+| Eén lezer op de bron in pad D | gebouwd | In pad D bestaan de assets `bronze.hr_<tabel>` van dlt niet. `_build_definitions` in `projects/hr/src/etl/definitions.py` kiest het pad, en `tests/projects/hr/etl/test_definitions.py::test_pad_d_holds_its_own_route` laat de assets van pad D zien. |
+| Bronze leest het topic en Dagster blijft de enige schrijver | gebouwd | Het asset `hr_cdc_bronze` uit `_make_bronze` in `projects/hr/src/etl/cdc.py` laadt het topic naar Bronze en draait in Dagster. De test `tests/projects/hr/etl/test_cdc_assets.py::test_run_loads_insert_update_delete` laat zien dat het asset een INSERT, een UPDATE en een DELETE in Bronze zet. |
+| Een tweede afnemer op een CDC-topic | niet gebouwd | Alleen `cdc-reader` in de groep `hr-cdc-bronze` heeft leesrecht, naast Kafka Connect en de beheerder, volgens de ACL's in `deploy/docker/kafka-init.sh`. |
+| Een signaal op de servicebus na verwerking in Gold | gebouwd | Het event heeft zes velden over de tabel en de run, en bevat geen rijen (`GoldMaterializedEvent` in `projects/hr/src/etl/events.py`). |
 | Een bericht van Camel naar Bronze | niet gebouwd | Geen asset leest `srdp.hr.contract.changed`. |
 
 De wijziging van een databasebron gaat in de demo dus één keer naar Kafka, en van daar alleen naar Bronze.
@@ -346,7 +346,7 @@ Het ontwerp voor inkomende berichten van Camel is een landing-topic per bron.
 Camel schrijft daar het ontvangen bericht, en Dagster laadt het naar Bronze.
 Zo blijft Dagster de enige schrijver.
 De milestone verbiedt schrijfrechten op Bronze voor wat zij de integratielaag noemt, en noemt het landing-topic als nog niet vastgelegd.
-Het topic `srdp.hr.contract.changed` is daar niet geschikt voor, omdat het de vertaalde vorm bevat en berichten hooguit zeven dagen bewaart (`deploy/docker/hhs-kafka-init.sh`).
+Het topic `srdp.hr.contract.changed` is daar niet geschikt voor, omdat het de vertaalde vorm bevat en berichten hooguit zeven dagen bewaart (`deploy/docker/kafka-init.sh`).
 
 Een CDC-topic bevat de tabelvorm van de bron.
 Een afnemer van de servicebus hoort een canoniek bericht te krijgen, zodat een wijziging in de brontabel hem niet raakt.
@@ -360,8 +360,8 @@ dlt heeft in deze repo twee taken.
 
 | Taak | Hoort bij | Code |
 |:---|:---|:---|
-| De bron uitlezen en de cursor bijhouden (pad A) | de ontsluitingslaag | `make_resource` in `projects/hhs-hr/src/etl/ingest.py` |
-| Berichten van Kafka naar Bronze laden (pad D) | het lakehouse | `_change_resource` en het asset `hr_cdc_bronze` in `projects/hhs-hr/src/etl/cdc.py` |
+| De bron uitlezen en de cursor bijhouden (pad A) | de ontsluitingslaag | `make_resource` in `projects/hr/src/etl/ingest.py` |
+| Berichten van Kafka naar Bronze laden (pad D) | het lakehouse | `_change_resource` en het asset `hr_cdc_bronze` in `projects/hr/src/etl/cdc.py` |
 
 De rol bepaalt de plek in de plaat, en de plek waar de code draait bepaalt het beheer.
 Beide taken draaien in Dagster, want ADR-0012 staat dlt alleen toe als bibliotheek in een Dagster-asset (`docs/adr/0012-dlt-alongside-dagster.md`).
@@ -377,7 +377,7 @@ Status: gebouwd
 
 Via het lakehouse is de standaard.
 De afnemer krijgt dan gecontroleerde data met historie, en de koppeling verschijnt in de lineage van Dagster en Marquez.
-De keten draait elke tien minuten met `hhs_hr_chain_schedule` in `projects/hhs-hr/src/etl/orchestration.py`, dus een wijziging kan ruim tien minuten onderweg zijn.
+De keten draait elke tien minuten met `hr_chain_schedule` in `projects/hr/src/etl/orchestration.py`, dus een wijziging kan ruim tien minuten onderweg zijn.
 Direct past alleen als aan de drie voorwaarden boven de [beslistabel](#beslistabel) is voldaan.
 
 Een directe koppeling loopt ook via de ontsluitingslaag en de servicebus.
@@ -426,7 +426,9 @@ Deze lijst noemt wat niet of deels gebouwd is, wat geen test heeft en wat nog op
 - Het herstel na een vervallen replicatieslot is handwerk, en geen test dekt het.
 - De plek van Debezium en het integratieplatform in productie is open in #105.
 - Managed Kafka en Kafka Connect van OVHcloud zijn een spike in #165.
-- Een schema registry voor de berichten op Kafka is een spike in #166.
+- Een schema registry voor de berichten op Kafka is getest in een spike (#166).
+  De uitkomst staat in [de keuzes nu en later](keuzes-nu-en-later.md).
+  De demo heeft er geen.
 
 ### Open vragen
 

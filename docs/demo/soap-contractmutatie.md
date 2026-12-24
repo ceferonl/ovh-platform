@@ -10,44 +10,44 @@ De redenen op de dead-letter-topic staan in paragraaf 7.4 van die spec.
 
 ## Voorwaarden
 
-- De stack van pad D draait met `docker-compose.pad-d.yml`.
+- De stack van pad D draait met `docker-compose.integration.yml`.
 - De dienst `soap-keys-init` heeft de sleutels en de truststore gemaakt.
 - De dienst `camel` draait en publiceert geen poort.
 - De dienst `kafka` draait.
 
 ## De demo lokaal draaien
 
-Start de stack van pad D lokaal met `just pad-d-up -d`.
+Start de stack van pad D lokaal met `just integration-up -d`.
 
 1. Volg in een eerste terminal beide topics.
 
    ```bash
-   just hhs-soap-events
+   just hr-contract-events
    ```
 
 2. Stuur in een tweede terminal een geldige mutatie.
 
    ```bash
-   just hhs-soap-send valid
+   just soap-send valid
    ```
 
    Er verschijnt één event met `ce_type: srdp.hr.contract.changed` en `fte` 1,0.
 3. Stuur een bericht met een gewijzigde inhoud na het tekenen.
 
    ```bash
-   just hhs-soap-send tampered
+   just soap-send tampered
    ```
 
    Er verschijnt één record op de dead-letter-topic met `dlt_reason: signature_invalid`.
 4. Stuur een bericht dat niet aan de XSD voldoet.
 
    ```bash
-   just hhs-soap-send xsd-invalid
+   just soap-send xsd-invalid
    ```
 
    Er verschijnt één record met `dlt_reason: xsd_invalid`.
 
-Om alles sinds de start te lezen, draai `just hhs-soap-events dump`.
+Om alles sinds de start te lezen, draai `just hr-contract-events dump`.
 
 ## De demo op de Beelink draaien
 
@@ -60,10 +60,10 @@ just beelink-up
 Draai daarna elk recept met `just beelink-run`.
 
 ```bash
-just beelink-run hhs-soap-send valid
-just beelink-run hhs-soap-send tampered
-just beelink-run hhs-soap-send xsd-invalid
-just beelink-run hhs-soap-events dump
+just beelink-run soap-send valid
+just beelink-run soap-send tampered
+just beelink-run soap-send xsd-invalid
+just beelink-run hr-contract-events dump
 ```
 
 Gebruik op de Beelink altijd `dump`.
@@ -72,7 +72,7 @@ Elk volgend `beelink-run`-recept wacht dan tot je het stopt.
 
 ## Gevallen
 
-`hhs-soap-send` kent deze gevallen.
+`soap-send` kent deze gevallen.
 Elk ander geval geeft exitcode 2, en het recept stuurt dan geen SOAP-verzoek.
 
 | Geval | Uitkomst |
@@ -97,19 +97,19 @@ Dit toont dat `camel` de afzender een fout geeft als de broker uitvalt.
 1. Stop de broker.
 
    ```bash
-   just hhs-kafka stop kafka
+   just kafka stop kafka
    ```
 
-2. Draai `just hhs-soap-send valid`.
+2. Draai `just soap-send valid`.
    Het recept eindigt met exitcode 3 na ongeveer 10 seconden.
    Er komt geen event en geen record.
 3. Start de broker.
 
    ```bash
-   just hhs-kafka start kafka
+   just kafka start kafka
    ```
 
-4. Draai `just hhs-soap-send valid` opnieuw.
+4. Draai `just soap-send valid` opnieuw.
    Er verschijnt nu een event.
 
 ## Problemen oplossen

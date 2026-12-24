@@ -70,7 +70,7 @@ case "$*" in
 esac
 exit 0
 """
-BOUND_PROBE_FILES = (".config/srdp-hhs/kubeconfig-padc-dev.yaml", ".config/srdp-hhs/kubeconfig-padd-dev.yaml")
+BOUND_PROBE_FILES = (".config/platform/kubeconfig-padc-dev.yaml", ".config/platform/kubeconfig-padd-dev.yaml")
 
 
 @pytest.fixture
@@ -82,7 +82,7 @@ def kafka_sandbox(tmp_path: Path) -> Sandbox:
         shutil.copy(REPO_ROOT / name, tmp_path / name)
     for sub in ("pad-c/envs/dev", "pad-d/envs/dev", "pad-d/envs/dev-kafka"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
-    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg = tmp_path / ".config" / "platform"
     cfg.mkdir(parents=True)
     (cfg / "ovhcloud-dev-backend.hcl").write_text(PADD_BACKEND)
     for name in ("kubeconfig-padc-dev.yaml", "kubeconfig-padd-dev.yaml"):

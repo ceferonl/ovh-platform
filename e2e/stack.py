@@ -1,4 +1,4 @@
-"""Drive Dagster and read DuckLake through `docker exec`."""
+"""Drive Dagster and read DuckLake through `docker exec` or `kubectl exec`."""
 
 import json
 import subprocess
@@ -14,7 +14,7 @@ from etl.freshness import FRESHNESS_SENSOR_NAME
 from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
 
-DAGSTER_CONTAINER = "srdp-dagster-code-hhs"
+DAGSTER_CONTAINER = "srdp-dagster-code-hr"
 API_CONTAINER = "srdp-api"
 REPOSITORY_TAG = ".dagster/repository"
 SENSOR_TAG = "dagster/sensor_name"
@@ -46,9 +46,9 @@ finally:
 """
 
 GRAPHQL_SCRIPT = """
-import sys, urllib.request
+import os, sys, urllib.request
 request = urllib.request.Request(
-    "http://dagster-webserver:3000/graphql",
+    os.environ.get("CHECK_GRAPHQL_URL", "http://dagster-webserver:3000/graphql"),
     data=sys.stdin.buffer.read(),
     headers={"Content-Type": "application/json"},
 )
@@ -166,11 +166,11 @@ class StackError(AssertionError):
 
 
 class CommandError(StackError):
-    """A `docker` call ended with a non-zero exit code."""
+    """A call to a program such as `docker` ended with a non-zero exit code."""
 
-    def __init__(self, argv: Sequence[str], exit_code: int) -> None:
+    def __init__(self, argv: Sequence[str], exit_code: int, program: str = "docker") -> None:
         """Store the exit code and name the call without its input or output."""
-        super().__init__(f"docker {' '.join(argv)} exited with {exit_code}")
+        super().__init__(f"{program} {' '.join(argv)} exited with {exit_code}")
         self.exit_code = exit_code
 
 
@@ -263,6 +263,36 @@ class _CheckRow(BaseModel):
     evaluation: _Evaluation | None = None
 
 
+def command_runner(program: str, timeout_seconds: float = 120) -> Runner:
+    """Build a runner that calls a CLI program.
+
+    Args:
+        program: Program to run, such as `docker` or `kubectl`.
+        timeout_seconds: Time limit of one call.
+
+    Returns:
+        A function that takes the argv after the program and stdin, and returns stdout.
+    """
+
+    def run(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        try:
+            done = subprocess.run(  # noqa: S603
+                [program, *argv],
+                input=stdin,
+                capture_output=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as err:
+            msg = f"{program} {' '.join(argv)} timed out after {timeout_seconds} s"
+            raise StackError(msg) from err
+        if done.returncode != 0:
+            raise CommandError(argv, done.returncode, program)
+        return done.stdout
+
+    return run
+
+
 def docker_runner(timeout_seconds: float = 120) -> Runner:
     """Build a runner that calls the `docker` CLI.
 
@@ -272,29 +302,12 @@ def docker_runner(timeout_seconds: float = 120) -> Runner:
     Returns:
         A function that takes the argv after `docker` and stdin, and returns stdout.
     """
-
-    def run(argv: Sequence[str], stdin: bytes | None) -> bytes:
-        try:
-            done = subprocess.run(  # noqa: S603
-                ["docker", *argv],  # noqa: S607
-                input=stdin,
-                capture_output=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as err:
-            msg = f"docker {' '.join(argv)} timed out after {timeout_seconds} s"
-            raise StackError(msg) from err
-        if done.returncode != 0:
-            raise CommandError(argv, done.returncode)
-        return done.stdout
-
-    return run
+    return command_runner("docker", timeout_seconds)
 
 
 def _seed_failure(command: str, err: StackError) -> StackError:
     code = err.exit_code if isinstance(err, CommandError) else "timeout"
-    msg = f"seed {command} failed with exit code {code}. Run `just hhs-seed {command}` to see the error."
+    msg = f"seed {command} failed with exit code {code}. Run `just hr-seed {command}` to see the error."
     return StackError(msg)
 
 
@@ -442,7 +455,7 @@ def _check_typename(result: _Typed, expected: str, action: str) -> None:
 
 
 class Chain:
-    """Start and watch the HHs chain job and the schedules of its code location."""
+    """Start and watch the HR chain job and the schedules of its code location."""
 
     def __init__(self, graphql: GraphQL, limits: RunLimits, clock: Clock) -> None:
         """Store the GraphQL caller, the timeouts and the clock."""

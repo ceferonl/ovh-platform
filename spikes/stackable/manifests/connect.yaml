@@ -1,0 +1,39 @@
+# Spike #176: Kafka Connect with Debezium. The ConfigMap connect-scripts holds rest.sh and connect.sh.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connect
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: connect}
+  template:
+    metadata:
+      labels: {app: connect}
+    spec:
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: connect
+          image: localhost/stackable-spike/connect:dev
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "/usr/local/lib/kafka-connect/connect.sh"]
+          env:
+            - {name: KAFKA_BOOTSTRAP, value: "spike-kafka-broker-default-bootstrap:9092"}
+            - name: HR_SOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: spike-source, key: STACKABLE_SPIKE_PG_PASSWORD}
+          readinessProbe:
+            exec:
+              command: ["bash", "-c", "source /usr/local/lib/kafka-connect/rest.sh && connect_rest GET /connectors/hr-cdc-stackable/status | grep -q RUNNING"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          volumeMounts:
+            - {name: scripts, mountPath: /usr/local/lib/kafka-connect, readOnly: true}
+      volumes:
+        - name: scripts
+          configMap: {name: connect-scripts}

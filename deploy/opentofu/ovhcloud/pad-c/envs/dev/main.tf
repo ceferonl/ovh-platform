@@ -1,3 +1,4 @@
+# The workflow `Atlantis plan` plans this root after green CI on a pull request that changes it (#379, #398).
 # Address plan of #274: dev hands out the lower three quarters, the integration cluster of dev in srdp-hhs-demo the top quarter.
 locals {
   name              = "srdp-hhs-dev"
@@ -99,6 +100,9 @@ module "postgres" {
   plan          = "discovery"
   flavor        = "b3-4"
   allowed_cidrs = [module.network.subnet_cidr]
+
+  # dev is rebuilt by destroy and apply (#230).
+  deletion_protection = false
 }
 
 removed {

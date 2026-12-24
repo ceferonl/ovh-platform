@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #226: Cube on Trino, with the HR tables as Iceberg in Lakekeeper.
+# A separate Compose project: it never touches the shared SRDP stack.
+# Start it through `just spike-trino-test <target>`; the test starts and removes the stack.
+#
+# Versions, pinned on 23 December 2026:
+# - Trino 484, the newest release, as dhi.io/trino:484-compat. The compat variant holds the
+#   Iceberg plugin; the runtime variant dhi.io/trino:484 ships no connector plugins.
+# - Trino 479, five releases older, as docker.io/trinodb/trino:479 (TRINO_IMAGE_BEFORE in the
+#   test), because dhi.io lists only the 484 tags.
+# - Lakekeeper v0.15.3, silo RELEASE.2026-09-03T13-18-01Z, Cube v1.8.46, Postgres 18 (dhi.io)
+#   and uv 0.9 on Python 3.13, the same digests as the spikes of #94 and #155.
+name: srdp-trino-spike
+
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_ENCRYPTION_KEY: ${TRINO_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:?run just spike-trino-test}
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://${TRINO_SPIKE_PG_USER:?run just spike-trino-test}:${TRINO_SPIKE_PG_PASSWORD:?run just spike-trino-test}@postgres:5432/lakekeeper
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://${TRINO_SPIKE_PG_USER:?run just spike-trino-test}:${TRINO_SPIKE_PG_PASSWORD:?run just spike-trino-test}@postgres:5432/lakekeeper
+  RUST_LOG: info
+
+x-trino: &trino
+  <<: *hardened
+  # The Podman default of 2048 pids made 6 of 10 concurrent queries fail with "unable to create native thread".
+  pids_limit: 8192
+  image: ${TRINO_SPIKE_IMAGE:-dhi.io/trino:484-compat@sha256:31919c97029e3910368d3dd1f3818de545659ecfb3ffad69c6e946a6d77c4a6e}
+  networks: [spike]
+  environment:
+    TRINO_SPIKE_WAREHOUSE: ${TRINO_SPIKE_WAREHOUSE:?run just spike-trino-test}
+    TRINO_SPIKE_S3_ENDPOINT: ${TRINO_SPIKE_S3_ENDPOINT:?run just spike-trino-test}
+    TRINO_SPIKE_S3_REGION: ${TRINO_SPIKE_S3_REGION:?run just spike-trino-test}
+    TRINO_SPIKE_S3_ACCESS_KEY_ID: ${TRINO_SPIKE_S3_ACCESS_KEY_ID:?run just spike-trino-test}
+    TRINO_SPIKE_S3_SECRET_ACCESS_KEY: ${TRINO_SPIKE_S3_SECRET_ACCESS_KEY:?run just spike-trino-test}
+  healthcheck:
+    test: ["CMD", "/usr/lib/trino/bin/health-check"]
+    interval: 2s
+    timeout: 5s
+    retries: 90
+  depends_on:
+    lakekeeper:
+      condition: service_healthy
+
+services:
+  postgres:
+    <<: *hardened
+    image: dhi.io/postgres:18-alpine@sha256:8bffc47fc01fbad9a7346bb6ec483363bbf1731bf21e2981e4f18630a10bac75
+    networks: [spike]
+    environment:
+      POSTGRES_USER: ${TRINO_SPIKE_PG_USER:?run just spike-trino-test}
+      POSTGRES_DB: lakekeeper
+      POSTGRES_PASSWORD: ${TRINO_SPIKE_PG_PASSWORD:?run just spike-trino-test}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "sh", "-c", "pg_isready -U \"$$POSTGRES_USER\" -d lakekeeper -h 127.0.0.1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    networks: [spike]
+    environment: *lakekeeper-env
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  lakekeeper:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    networks: [spike]
+    ports:
+      - "127.0.0.1::8181"
+    # No authentication and no authorization: the catalog is reachable only in the spike network and on loopback.
+    environment: *lakekeeper-env
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  silo:
+    <<: *hardened
+    image: docker.io/pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:885275e0f42acfdf80304c577d2e46c2c3978a276619d60b9eedd7486f104b30
+    profiles: ["local"]
+    networks: [spike]
+    # Also on the host: DuckDB writes the tables from the test through endpoint_on_host.
+    ports:
+      - "127.0.0.1::9000"
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${TRINO_SPIKE_LOCAL_S3_ACCESS_KEY_ID:?run just spike-trino-test}
+      MINIO_ROOT_PASSWORD: ${TRINO_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:?run just spike-trino-test}
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  trino:
+    <<: *trino
+    ports:
+      - "127.0.0.1::8080"
+    volumes:
+      - ./trino/coordinator/config.properties:/etc/trino/config.properties:ro,z
+      - ./trino/node.properties:/etc/trino/node.properties:ro,z
+      - ./trino/jvm.config:/etc/trino/jvm.config:ro,z
+      - ./trino/catalog:/etc/trino/catalog:ro,z
+
+  trino-worker:
+    <<: *trino
+    volumes:
+      - ./trino/worker/config.properties:/etc/trino/config.properties:ro,z
+      - ./trino/node.properties:/etc/trino/node.properties:ro,z
+      - ./trino/jvm.config:/etc/trino/jvm.config:ro,z
+      - ./trino/catalog:/etc/trino/catalog:ro,z
+
+  cube:
+    <<: *hardened
+    image: cubejs/cube:v1.8.46@sha256:aced721af8f64e0fd29184511a9fb1343d1a32bf8ecdd392cc048f205475cd3e
+    cap_drop: [ALL]
+    networks: [spike]
+    ports:
+      - "127.0.0.1::15432"
+    environment:
+      CUBEJS_DEV_MODE: "false"
+      CUBEJS_CACHE_AND_QUEUE_DRIVER: memory
+      CUBEJS_TELEMETRY: "false"
+      CUBEJS_PG_SQL_PORT: "15432"
+      CUBEJS_API_SECRET: ${TRINO_SPIKE_API_SECRET:?run just spike-trino-test}
+      CUBEJS_SQL_USER: ${TRINO_SPIKE_SQL_USER:?run just spike-trino-test}
+      CUBEJS_SQL_PASSWORD: ${TRINO_SPIKE_SQL_PASSWORD:?run just spike-trino-test}
+      CUBEJS_DB_TYPE: trino
+      CUBEJS_DB_HOST: trino
+      CUBEJS_DB_PORT: "8080"
+      CUBEJS_DB_PRESTO_CATALOG: iceberg
+      CUBEJS_DB_NAME: gold
+      CUBEJS_DB_USER: cube
+      # The data model validates these three when it compiles, so each one has a valid default.
+      CUBE_SPIKE_REFERENCE_DATE: ${CUBE_SPIKE_REFERENCE_DATE:-2027-01-04}
+      TRINO_SPIKE_HISTORY_DATE: ${TRINO_SPIKE_HISTORY_DATE:-2026-06-01}
+      TRINO_SPIKE_SNAPSHOT_AT: ${TRINO_SPIKE_SNAPSHOT_AT:-1970-01-01 00:00:00}
+    volumes:
+      - ./cube:/cube/conf:ro,z
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      trino:
+        condition: service_healthy
+
+  cleaner:
+    <<: *hardened
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["clean"]
+    working_dir: /spike
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+    environment:
+      TRINO_SPIKE_S3_BUCKET: ${TRINO_SPIKE_S3_BUCKET:?run just spike-trino-clean}
+      TRINO_SPIKE_S3_ENDPOINT: ${TRINO_SPIKE_S3_ENDPOINT:?run just spike-trino-clean}
+      TRINO_SPIKE_S3_REGION: ${TRINO_SPIKE_S3_REGION:?run just spike-trino-clean}
+      TRINO_SPIKE_S3_ACCESS_KEY_ID: ${TRINO_SPIKE_S3_ACCESS_KEY_ID:?run just spike-trino-clean}
+      TRINO_SPIKE_S3_SECRET_ACCESS_KEY: ${TRINO_SPIKE_S3_SECRET_ACCESS_KEY:?run just spike-trino-clean}
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=boto3==1.44.21
+      - python
+      - clean.py
+
+networks:
+  spike:
+
+volumes:
+  postgres-data:
+  uv-cache:

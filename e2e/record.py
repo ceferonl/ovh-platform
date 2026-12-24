@@ -166,7 +166,7 @@ class RecordSettings(BaseSettings):
 
     record_environment: str = "Compose"
     output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/srdp-hhs/opname")
-    viewer_file: Path = Field(default_factory=lambda: Path.home() / ".config/srdp-hhs/demo-viewer.secrets")
+    viewer_file: Path = Field(default_factory=lambda: Path.home() / ".config/platform/demo-viewer.secrets")
     ca_file: Path = Field(validation_alias="SSL_CERT_FILE")
 
 

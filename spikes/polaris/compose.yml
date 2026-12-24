@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #163: Apache Polaris as Iceberg REST catalog with DuckDB and PyIceberg, Keycloak OIDC, S3 without STS.
+# A separate Compose project: it never touches the shared SRDP stack or the Beelink stack.
+# Start it through `just spike-polaris-run <local|ovh>`, which passes
+# ~/.config/platform/polaris-spike.secrets and ~/.config/platform/iceberg-spike.secrets as env files.
+name: srdp-polaris-spike
+
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+
+# Static S3 keys for the Polaris JVM: the OVHcloud keys when set, else the keys of the local store.
+x-polaris-s3: &polaris-s3
+  AWS_ACCESS_KEY_ID: ${ICEBERG_SPIKE_S3_ACCESS_KEY_ID:-${POLARIS_SPIKE_LOCAL_S3_ACCESS_KEY_ID:-}}
+  AWS_SECRET_ACCESS_KEY: ${ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY:-${POLARIS_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:-}}
+  AWS_REGION: ${ICEBERG_SPIKE_S3_REGION:-us-east-1}
+
+x-polaris-jdbc: &polaris-jdbc
+  POLARIS_PERSISTENCE_TYPE: relational-jdbc
+  POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+  QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-db:5432/postgres
+  QUARKUS_DATASOURCE_USERNAME: postgres
+  QUARKUS_DATASOURCE_PASSWORD: ${POLARIS_SPIKE_PG_PASSWORD:?run just spike-polaris-run}
+  POLARIS_REALM_CONTEXT_REALMS: POLARIS
+
+services:
+  polaris-db:
+    <<: *hardened
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      POSTGRES_PASSWORD: ${POLARIS_SPIKE_PG_PASSWORD:?run just spike-polaris-run}
+    volumes:
+      - ./postgres/create-polaris-schema.sql:/docker-entrypoint-initdb.d/create-polaris-schema.sql:ro,z
+    networks: [spike]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 30
+
+  # One-off: creates the Polaris realm and its root credential in Postgres.
+  polaris-bootstrap:
+    <<: *hardened
+    image: docker.io/apache/polaris-admin-tool:1.9.1@sha256:813fddcd6e335e31e754d50fd47c3a3fb3e7fbbd20f015556a45990152c57e56
+    profiles: ["bootstrap"]
+    command:
+      - bootstrap
+      - --realm=POLARIS
+      - --credential=POLARIS,${POLARIS_SPIKE_ROOT_CLIENT_ID:?run just spike-polaris-run},${POLARIS_SPIKE_ROOT_CLIENT_SECRET:?run just spike-polaris-run}
+    environment:
+      <<: *polaris-jdbc
+    networks: [spike]
+    depends_on:
+      polaris-db:
+        condition: service_healthy
+
+  polaris:
+    <<: *hardened
+    image: docker.io/apache/polaris:1.9.1@sha256:4bafc38f81b46f7823107c15c05b8fa48c54319e98b3c30e3f30089a1cc2fda9
+    environment:
+      <<: [*polaris-jdbc, *polaris-s3]
+      QUARKUS_OTEL_SDK_DISABLED: "true"
+      # "mixed" keeps the token endpoint for the root client and accepts the tokens of Keycloak.
+      polaris.authentication.type: mixed
+      quarkus.oidc.tenant-enabled: "true"
+      quarkus.oidc.auth-server-url: http://keycloak:8080/realms/polaris-spike
+      quarkus.oidc.client-id: polaris
+      quarkus.oidc.token.audience: polaris
+      quarkus.oidc.roles.role-claim-path: realm_access/roles
+      polaris.oidc.principal-mapper.name-claim-path: preferred_username
+      polaris.oidc.principal-roles-mapper.filter: ^reader$
+      polaris.oidc.principal-roles-mapper.mappings[0].regex: (.+)
+      polaris.oidc.principal-roles-mapper.mappings[0].replacement: PRINCIPAL_ROLE:$$1
+      polaris.features."SUPPORTED_CATALOG_STORAGE_TYPES": '["S3"]'
+    networks: [spike]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8182/q/health/ready"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+    depends_on:
+      polaris-db:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
+  keycloak:
+    <<: *hardened
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:0b4b4b816b16e81ffaac5d1db0860e8ec41a490e8d28b1a0a8493d8dd34e8ab4
+    command: [start-dev, --import-realm]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${POLARIS_SPIKE_KEYCLOAK_ADMIN:?run just spike-polaris-run}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${POLARIS_SPIKE_KEYCLOAK_ADMIN_PASSWORD:?run just spike-polaris-run}
+      KC_HOSTNAME: http://keycloak:8080
+      KC_HEALTH_ENABLED: "true"
+      # Keycloak replaces ${...} placeholders in the realm import file by environment variables.
+      POLARIS_SPIKE_READER_CLIENT_SECRET: ${POLARIS_SPIKE_READER_CLIENT_SECRET:?run just spike-polaris-run}
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro,z
+    networks: [spike]
+    healthcheck:
+      # The image has no curl: speak HTTP to the management port with bash.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/localhost/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
+  silo:
+    <<: *hardened
+    image: docker.io/pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:885275e0f42acfdf80304c577d2e46c2c3978a276619d60b9eedd7486f104b30
+    profiles: ["local"]
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${POLARIS_SPIKE_LOCAL_S3_ACCESS_KEY_ID:?run just spike-polaris-run}
+      MINIO_ROOT_PASSWORD: ${POLARIS_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:?run just spike-polaris-run}
+    networks: [spike]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      retries: 15
+
+  runner:
+    <<: *hardened
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    working_dir: /spike
+    networks: [spike]
+    volumes:
+      - .:/spike:ro,z
+      - uv-cache:/root/.cache/uv
+    environment:
+      # PyArrow 27 asks for response checksums, and OVHcloud then breaks off GetObject.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      POLARIS_SPIKE_ROOT_CLIENT_ID: ${POLARIS_SPIKE_ROOT_CLIENT_ID:?run just spike-polaris-run}
+      POLARIS_SPIKE_ROOT_CLIENT_SECRET: ${POLARIS_SPIKE_ROOT_CLIENT_SECRET:?run just spike-polaris-run}
+      POLARIS_SPIKE_KEYCLOAK_ADMIN: ${POLARIS_SPIKE_KEYCLOAK_ADMIN:?run just spike-polaris-run}
+      POLARIS_SPIKE_KEYCLOAK_ADMIN_PASSWORD: ${POLARIS_SPIKE_KEYCLOAK_ADMIN_PASSWORD:?run just spike-polaris-run}
+      POLARIS_SPIKE_READER_CLIENT_SECRET: ${POLARIS_SPIKE_READER_CLIENT_SECRET:?run just spike-polaris-run}
+      POLARIS_SPIKE_LOCAL_S3_ACCESS_KEY_ID: ${POLARIS_SPIKE_LOCAL_S3_ACCESS_KEY_ID:?run just spike-polaris-run}
+      POLARIS_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY: ${POLARIS_SPIKE_LOCAL_S3_SECRET_ACCESS_KEY:?run just spike-polaris-run}
+      ICEBERG_SPIKE_S3_ACCESS_KEY_ID: ${ICEBERG_SPIKE_S3_ACCESS_KEY_ID:-}
+      ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY: ${ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY:-}
+      ICEBERG_SPIKE_S3_BUCKET: ${ICEBERG_SPIKE_S3_BUCKET:-}
+      ICEBERG_SPIKE_S3_ENDPOINT: ${ICEBERG_SPIKE_S3_ENDPOINT:-}
+      ICEBERG_SPIKE_S3_REGION: ${ICEBERG_SPIKE_S3_REGION:-}
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.13
+      - --with=duckdb==2.0.1
+      - --with=pyiceberg[pyarrow]==0.12.0
+      - python
+      - -I
+      - spike.py
+
+networks:
+  spike:
+
+volumes:
+  uv-cache:

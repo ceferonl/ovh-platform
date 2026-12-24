@@ -3,6 +3,7 @@
 The plan guard reads the address list of the state and the JSON of the plan.
 It reports a create of an address that is already in the state, and a delete under a protected prefix.
 Run through just _ovhcloud-guarded-apply, just padc-hub-apply, just padc-access, just prod-bootstrap and padc-tofu.
+With the argument --destroy the guard accepts only a plan that destroys, and stops a plan that creates, changes or deletes a Secret Manager secret.
 The module uses only the standard library and runs under Python 3.11.
 """
 
@@ -10,6 +11,7 @@ import json
 import logging
 import sys
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -18,7 +20,10 @@ logger = logging.getLogger(__name__)
 TAINTED_REASON = "replace_because_tainted"
 ARGUMENT_COUNT = 4
 PREVIEW_LENGTH = 80
-USAGE = "usage: plan_guard <state_file> <plan_file> <retry> <protected_prefix>"
+DESTROY_MODE = "--destroy"
+SECRET_TYPE = "ovh_okms_secret"  # noqa: S105  # resource type, no credential
+USAGE = "usage: plan_guard <state_file> <plan_file> <retry> <protected_prefix|--destroy>"
+DESTROY_ACTIONS = (["delete"], ["forget"], ["no-op"])
 
 
 class ChangeBody(TypedDict):
@@ -33,6 +38,8 @@ class ResourceChange(TypedDict):
     address: str
     change: ChangeBody
     action_reason: NotRequired[str]
+    type: NotRequired[str]
+    mode: NotRequired[str]
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,50 @@ class Finding:
         """Return the address with its actions, and the word tainted when it applies."""
         suffix = ", tainted" if self.tainted else ""
         return f"{self.address} ({'/'.join(self.actions)}{suffix})"
+
+
+class DestroyRule(StrEnum):
+    """A rule that a destroy plan breaks."""
+
+    NOT_A_DESTROY = "creates, changes or replaces an object"
+    DELETES_SECRET = "deletes a Secret Manager secret"  # noqa: S105  # message text, no credential
+
+
+@dataclass(frozen=True)
+class Violation:
+    """A change that a destroy plan may not hold."""
+
+    address: str
+    actions: tuple[str, ...]
+    rule: DestroyRule
+
+    def describe(self) -> str:
+        """Return the address with its actions and the broken rule."""
+        return f"{self.address} ({'/'.join(self.actions)}): {self.rule}"
+
+
+def find_destroy_violations(changes: list[ResourceChange]) -> list[Violation]:
+    """Return the changes that a destroy plan may not hold.
+
+    Args:
+        changes: The resource changes of the plan.
+
+    Returns:
+        The violations, in plan order, with at most one for each change.
+    """
+    violations: list[Violation] = []
+    for resource in changes:
+        address, actions = resource["address"], resource["change"]["actions"]
+        is_data_read = actions == ["read"] and resource.get("mode") == "data"
+        if actions not in DESTROY_ACTIONS and not is_data_read:
+            violations.append(Violation(address, tuple(actions), DestroyRule.NOT_A_DESTROY))
+        elif (
+            actions == ["delete"]
+            and resource.get("type") == SECRET_TYPE
+            and resource.get("mode", "managed") == "managed"
+        ):
+            violations.append(Violation(address, tuple(actions), DestroyRule.DELETES_SECRET))
+    return violations
 
 
 def find_false_recreates(
@@ -113,11 +164,27 @@ def format_stop(findings: list[Finding], retry: str) -> str:
     return "\n".join([head, *(f.describe() for f in findings), advice])
 
 
+def format_destroy_stop(violations: list[Violation]) -> str:
+    """Return the message that explains why the recipe does not apply the destroy plan."""
+    head = "the destroy plan breaks a destroy rule, so padc-tofu does not apply it:"
+    advice: list[str] = []
+    rules = {v.rule for v in violations}
+    if DestroyRule.DELETES_SECRET in rules:
+        advice.append(
+            "The apply account may not delete in Secret Manager."
+            " Remove each secret from the state with tofu state rm <address> on your own machine,"
+            " then run atlantis plan on the destroy PR again."
+        )
+    if DestroyRule.NOT_A_DESTROY in rules:
+        advice.append("A destroy PR changes nothing but the file DESTROY.")
+    return "\n".join([head, *(v.describe() for v in violations), *advice])
+
+
 def main(argv: list[str]) -> int:
     """Check a saved plan against the state.
 
     Args:
-        argv: The state file, the plan file, the retry command and the protected prefix.
+        argv: The state file, the plan file, the retry command and the protected prefix or --destroy.
 
     Returns:
         0 when the plan may run, 1 when it has findings, 2 on a bad call or an unreadable file.
@@ -133,6 +200,12 @@ def main(argv: list[str]) -> int:
     except (ValueError, OSError) as err:
         logger.error("cannot read the plan or the state: %s", err)  # noqa: TRY400  # message only, no trace
         return 2
+    if protected_prefix == DESTROY_MODE:
+        violations = find_destroy_violations(changes)
+        if violations:
+            logger.error("%s", format_destroy_stop(violations))
+            return 1
+        return 0
     findings = find_false_recreates(existing, changes, protected_prefix)
     if findings:
         logger.error("%s", format_stop(findings, retry))

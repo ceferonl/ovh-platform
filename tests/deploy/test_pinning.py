@@ -13,12 +13,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIPPED_DIRS = {".venv", "node_modules", ".git", ".claude", "site", "charts"}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
 # The images SRDP builds are tagged with the release version or dev, never by digest.
-OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/|^srdp-(camel|flink)-spike/")
+OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/|^srdp-(camel|flink|registry)-spike/")
 
 
 # Structured chart images that SRDP builds, which follow the release version.
-HHS_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["hhs_registry"]
-OWN_CHART_IMAGE = re.compile(rf"^ghcr\.io/srdp-hub/|/cbs-example:|^{re.escape(HHS_REGISTRY)}/")
+PROJECT_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["project_registry"]
+OWN_CHART_IMAGE = re.compile(rf"^ghcr\.io/srdp-hub/|/cbs-example:|^{re.escape(PROJECT_REGISTRY)}/")
 # The scalar values that YAML reads as null.
 YAML_NULL_FORMS = {"", "~", "null", "Null", "NULL"}
 
@@ -220,10 +220,10 @@ def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in GIT_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)  # noqa: S607
-    (tmp_path / ".gitignore").write_text("values-prod.yaml\nvalues-hhs.yaml\n")
-    for name in ("values.yaml", "values-prod.yaml", "values-hhs.yaml"):
+    (tmp_path / ".gitignore").write_text("values-prod.yaml\nvalues-platform.yaml\n")
+    for name in ("values.yaml", "values-prod.yaml", "values-platform.yaml"):
         (tmp_path / name).write_text("a: 1\n")
-    subprocess.run(["git", "add", "-f", "values-hhs.yaml"], cwd=tmp_path, check=True)  # noqa: S607
+    subprocess.run(["git", "add", "-f", "values-platform.yaml"], cwd=tmp_path, check=True)  # noqa: S607
     return tmp_path
 
 
@@ -236,7 +236,7 @@ def test_repo_files_skips_gitignored_file(git_repo: Path) -> None:
 
 def test_repo_files_keeps_tracked_ignored_file(git_repo: Path) -> None:
     """A tracked file that matches .gitignore stays in the check."""
-    assert "values-hhs.yaml" in {path.name for path in repo_files("values*.yaml", root=git_repo)}
+    assert "values-platform.yaml" in {path.name for path in repo_files("values*.yaml", root=git_repo)}
 
 
 def test_ignored_by_git_fails_outside_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

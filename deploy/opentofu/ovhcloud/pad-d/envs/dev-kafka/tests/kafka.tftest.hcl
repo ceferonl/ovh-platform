@@ -69,7 +69,7 @@ run "kafka_on_private_network" {
       "uc3|srdp.uc3.delivered", "lineage|srdp.uc3.delivered", "camel-soap|srdp.hr.contract.changed",
       "camel-soap|srdp.hr.contract.changed.dlt", "verify|srdp.hr.contract.changed",
     ])
-    error_message = "The ACLs must be the eleven rules of hhs-kafka-init.sh."
+    error_message = "The ACLs must be the eleven rules of kafka-init.sh."
   }
 
   assert {

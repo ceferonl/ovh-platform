@@ -70,6 +70,7 @@ locals {
       { comment = "STUN of the embedded DERP server", protocol = "udp", port = 3478, sources = ["0.0.0.0/0"] },
       { comment = "SSH of the operator", protocol = "tcp", port = 22, sources = [var.operator_ssh_cidr] },
     ]
+    interface_rules = []
   })
 
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
@@ -153,7 +154,8 @@ resource "ovh_cloud_ssh_key" "operator" {
 }
 
 # The VM holds the SQLite database with every node, so no change may rebuild it.
-# A new user_data or image_id reinstalls the instance. OVHcloud publishes each
+# The provider updates user_data and image_id in place and documents a reinstall
+# for both. OVHcloud publishes each
 # Debian 12 build under a new image ID, and the SSH key only matters at create.
 resource "ovh_cloud_instance" "headscale" {
   service_name = var.hub_service_name

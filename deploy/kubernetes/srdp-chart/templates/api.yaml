@@ -40,18 +40,18 @@ spec:
             - name: DAGSTER_REPOSITORY_LOCATION
               value: {{ (index (index .Values.dagster "dagster-user-deployments" "deployments") 0).name | quote }}
             {{- if .Values.api.oeapi.enabled }}
-            - name: HHS_OEAPI_ISSUER
+            - name: OEAPI_ISSUER
               value: {{ printf "https://auth.%s" .Values.global.domain | quote }}
-            - name: HHS_OEAPI_JWKS_URL
+            - name: OEAPI_JWKS_URL
               value: {{ printf "https://auth.%s/oauth/v2/keys" .Values.global.domain | quote }}
-            - name: HHS_OEAPI_PROJECT_ID
+            - name: OEAPI_PROJECT_ID
               valueFrom:
                 configMapKeyRef:
-                  name: srdp-hhs-oeapi
+                  name: srdp-oeapi
                   key: project-id
             {{- if .Values.api.oeapi.caConfigMap }}
-            - name: HHS_OEAPI_CA_BUNDLE
-              value: /etc/hhs-oeapi-ca/ca.pem
+            - name: OEAPI_CA_BUNDLE
+              value: /etc/oeapi-ca/ca.pem
             {{- end }}
             - name: ODS_PG_HOST
               value: {{ .Values.global.postgresqlHost | quote }}
@@ -71,13 +71,13 @@ spec:
             {{- end }}
           {{- include "srdp.ducklakeVolumeMounts" . | nindent 10 }}
           {{- if and .Values.api.oeapi.enabled .Values.api.oeapi.caConfigMap }}
-            - name: hhs-oeapi-ca
-              mountPath: /etc/hhs-oeapi-ca
+            - name: oeapi-ca
+              mountPath: /etc/oeapi-ca
               readOnly: true
           {{- end }}
       {{- include "srdp.ducklakeVolumes" . | nindent 6 }}
       {{- if and .Values.api.oeapi.enabled .Values.api.oeapi.caConfigMap }}
-        - name: hhs-oeapi-ca
+        - name: oeapi-ca
           configMap:
             name: {{ .Values.api.oeapi.caConfigMap | quote }}
       {{- end }}

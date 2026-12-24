@@ -6,10 +6,10 @@
 # Registry prefix of every image this repo builds. The chart's defaults
 # (global.srdpRegistry, the cbs-example repository) must match it, a test checks.
 registry = "ghcr.io/srdp-hub"
-# Registry of the images this demo adds (hhs: true). The chart default
-# global.hhsRegistry must match it, a test checks. Only hhs-release.yml reads it,
+# Registry of the images this demo adds (project: true). The chart default
+# global.projectRegistry must match it, a test checks. Only platform-release.yml reads it,
 # the Justfile does not.
-hhs_registry = "ghcr.io/ceferonl"
+project_registry = "ghcr.io/ceferonl"
 # Base domain of every hostname: auth.<domain>, dagster.<domain>, and so on.
 # The Justfile passes it to Docker Compose (SRDP_DOMAIN), to the mkcert
 # certificates and to the local kind deploy. The prod recipes keep taking the
@@ -41,7 +41,7 @@ name = "ducklake"
 role = "ducklake_writer"
 reader_role = "ducklake_reader"
 
-# The Gold-ODS of the HHs demo (#96): Dagster writes it, the OEAPI router reads it.
+# The Gold-ODS of the platform (#96): Dagster writes it, the OEAPI router reads it.
 [[setup.databases]]
 name = "ods"
 role = "ods_writer"

@@ -1,4 +1,4 @@
-"""Browser-free part of `hhs-entra-check`.
+"""Browser-free part of `entra-check`.
 
 Holds the settings, the secrets file of the Entra account, the parser of the `/token` page, the role check,
 the step runner and the report.
@@ -50,7 +50,7 @@ class EntraCheckSettings(BaseSettings):
 
     domain: str
     ca_file: FilePath | None = Field(default=None, validation_alias="SSL_CERT_FILE")
-    entra_user_file: Path = Field(default_factory=lambda: Path.home() / ".config/srdp-hhs/entra-user.secrets")
+    entra_user_file: Path = Field(default_factory=lambda: Path.home() / ".config/platform/entra-user.secrets")
     project_id: str = Field(default="", validate_default=True)
 
     @field_validator("project_id", mode="before")
@@ -329,5 +329,5 @@ def report_lines(results: Sequence[StepResult], domain: str, code: int) -> list[
         The lines of the report.
     """
     lines = [f"{r.name}: {r.status} - {r.reason}" for r in results]
-    lines.append(f"hhs-entra-check {domain}: exit {code}")
+    lines.append(f"entra-check {domain}: exit {code}")
     return lines

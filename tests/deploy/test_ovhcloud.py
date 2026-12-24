@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.deploy.hcl import SENSITIVE_OUTPUT_NAME, policy_actions, sensitive_outputs
 
 STUB_RUN_TIMEOUT_SECONDS = 60
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -24,9 +25,9 @@ def test_flux_leaf_holds_only_platform_base() -> None:
     assert kustomization["resources"] == ["../../../platform/base"]
 
 
-def test_no_scaleway_gitops_leaf_is_left() -> None:
-    """Only the OVHcloud leaves remain under clusters/."""
-    assert sorted(path.name for path in GITOPS_CLUSTERS.iterdir() if path.is_dir()) == ["ovhcloud"]
+def test_clusters_hold_ovhcloud_and_scaleway() -> None:
+    """The GitOps clusters are the OVHcloud and the Scaleway leaves."""
+    assert sorted(path.name for path in GITOPS_CLUSTERS.iterdir() if path.is_dir()) == ["ovhcloud", "scaleway"]
 
 
 PLACEHOLDER = re.compile(r"CHANGE_ME_[A-Z0-9_]+")
@@ -81,13 +82,6 @@ def test_local_stack_files_are_ignored(local_file: str) -> None:
 
 
 READER_ACTIONS = {"s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"}
-SENSITIVE_OUTPUT_NAME = re.compile(r"key|secret|kubeconfig|token|password")
-
-
-def policy_actions(policy: str) -> set[str]:
-    """Return the actions of every statement in an HCL S3 policy."""
-    values = re.findall(r'\bAction\s*=\s*(\[[^\]]*\]|"[^"]*")', policy)
-    return {action for value in values for action in re.findall(r'"([^"]+)"', value)}
 
 
 def test_policy_actions_reads_all_statements() -> None:
@@ -117,18 +111,29 @@ def test_ducklake_reader_policy_is_read_only() -> None:
         OVHCLOUD_DIR,
         OVHCLOUD_DIR / "bootstrap",
         OVHCLOUD_DIR / "iceberg-spike",
+        OVHCLOUD_DIR / "storage-access-spike",
         OVHCLOUD_DIR / "pad-c" / "hub",
         *(OVHCLOUD_DIR / "pad-c" / "envs" / env for env in ("dev", "stage", "prod")),
         OVHCLOUD_DIR / "pad-c" / "access",
     ],
-    ids=["main", "bootstrap", "iceberg-spike", "padc-hub", "pad-c-dev", "pad-c-stage", "pad-c-prod", "pad-c-access"],
+    ids=[
+        "main",
+        "bootstrap",
+        "iceberg-spike",
+        "storage-access-spike",
+        "padc-hub",
+        "pad-c-dev",
+        "pad-c-stage",
+        "pad-c-prod",
+        "pad-c-access",
+    ],
 )
 def test_secret_outputs_are_sensitive(stack: Path) -> None:
     """Every output with key, secret or kubeconfig in its name has sensitive = true."""
-    outputs = re.findall(r'^output "(\w+)" \{(.*?)^\}', (stack / "outputs.tf").read_text(), re.DOTALL | re.MULTILINE)
-    secret_outputs = [(name, body) for name, body in outputs if SENSITIVE_OUTPUT_NAME.search(name)]
+    outputs = sensitive_outputs((stack / "outputs.tf").read_text())
+    secret_outputs = {name: sensitive for name, sensitive in outputs.items() if SENSITIVE_OUTPUT_NAME.search(name)}
     assert secret_outputs
-    exposed = [name for name, body in secret_outputs if not re.search(r"^\s*sensitive\s*=\s*true$", body, re.MULTILINE)]
+    exposed = [name for name, sensitive in secret_outputs.items() if not sensitive]
     assert not exposed, exposed
 
 
@@ -148,17 +153,17 @@ def test_iceberg_spike_policy_is_bucket_only() -> None:
 
 @pytest.mark.parametrize("recipe", ["iceberg-spike-bucket", "iceberg-spike-destroy"])
 def test_iceberg_spike_state_is_private(recipe: str) -> None:
-    """The spike recipes keep the state in ~/.config/srdp-hhs and write it with umask 077."""
+    """The spike recipes keep the state in ~/.config/platform and write it with umask 077."""
     shown = run_just("--show", recipe)
     assert "deploy/opentofu/ovhcloud/iceberg-spike" in shown
-    assert "$HOME/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate" in shown
+    assert "$HOME/.config/platform/ovhcloud-iceberg-spike.tfstate" in shown
     assert "umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike" in shown
 
 
 def test_iceberg_spike_keys_go_to_secrets_file() -> None:
     """The spike recipe writes the S3 keys to iceberg-spike.secrets with mode 600, not to stdout."""
     recipe = run_just("--show", "iceberg-spike-bucket")
-    assert "$HOME/.config/srdp-hhs/iceberg-spike.secrets" in recipe
+    assert "$HOME/.config/platform/iceberg-spike.secrets" in recipe
     assert "chmod 600" in recipe
 
 
@@ -188,46 +193,48 @@ def test_prod_recipe_runs_in_ovhcloud_stack(recipe: str) -> None:
     assert "deploy/opentofu/ovhcloud" in run_just("--show", recipe)
 
 
-def test_prod_full_hhs_loads_three_layers() -> None:
-    """The HHs deploy loads the three value files in order, at the given version."""
-    recipe = run_just("--show", "prod-full-hhs")
-    assert recipe.index("values-prod.yaml") < recipe.index("values-hhs.yaml") < recipe.index("values-ovhcloud-hhs.yaml")
+def test_prod_full_platform_loads_the_layers_in_order() -> None:
+    """The platform deploy loads the four value files in order, at the given version."""
+    recipe = run_just("--show", "prod-full-platform")
+    layers = ("values-prod.yaml", "values-platform.yaml", "values-hr.yaml", "values-ovhcloud-hr.yaml")
+    positions = [recipe.index(f"/{layer}") for layer in layers]
+    assert positions == sorted(positions)
     assert re.search(r"--version \{\{\s*version\s*\}\}", recipe)
 
 
-def test_prod_full_hhs_installs_pulled_chart() -> None:
-    """The HHs deploy installs the chart it pulled, so chart and values match."""
-    recipe = run_just("--show", "prod-full-hhs")
+def test_prod_full_platform_installs_pulled_chart() -> None:
+    """The platform deploy installs the chart it pulled, so chart and values match."""
+    recipe = run_just("--show", "prod-full-platform")
     assert 'helm upgrade srdp "$tmp/srdp-chart"' in recipe
     assert recipe.count("oci://") == 1
 
 
-def test_prod_hhs_keeps_kind_secrets_apart() -> None:
-    """The HHs secrets default to the ovhcloud folder and need no kind or mkcert."""
-    recipe = run_just("--show", "prod-hhs")
-    assert "~/.config/srdp-hhs/ovhcloud" in recipe
+def test_prod_demo_accounts_keeps_kind_secrets_apart() -> None:
+    """The demo secrets default to the ovhcloud folder and need no kind or mkcert."""
+    recipe = run_just("--show", "prod-demo-accounts")
+    assert "~/.config/platform/ovhcloud" in recipe
     assert "mkcert" not in recipe
     assert "kind-srdp" not in recipe
 
 
-def test_prod_hhs_chain_launches_chain_job() -> None:
-    """The chain recipe starts the chain job in the HHs code location."""
-    recipe = run_just("--show", "prod-hhs-chain")
+def test_prod_hr_chain_launches_chain_job() -> None:
+    """The chain recipe starts the chain job in the HR code location."""
+    recipe = run_just("--show", "prod-hr-chain")
     assert "from etl.uc3_stack import main" in recipe
-    assert "srdp-dagster-user-deployments-hhs-hr" in recipe
+    assert "srdp-dagster-user-deployments-hr" in recipe
 
 
-def test_prod_hhs_chain_needs_no_shell_tools() -> None:
-    """The hardened hhs-hr image has no env or sh, so the recipe must not exec them."""
-    recipe = run_just("--show", "prod-hhs-chain")
+def test_prod_hr_chain_needs_no_shell_tools() -> None:
+    """The hardened hr image has no env or sh, so the recipe must not exec them."""
+    recipe = run_just("--show", "prod-hr-chain")
     assert "-- env " not in recipe
     assert "-- sh " not in recipe
-    for needle in ("main(['chain'])", "HHS_CHECK_GRAPHQL_URL", "srdp-dagster-webserver."):
+    for needle in ("main(['chain'])", "CHECK_GRAPHQL_URL", "srdp-dagster-webserver."):
         assert needle in recipe
 
 
 @pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
-def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
+def test_prod_hr_chain_shows_info_logs(tmp_path: Path) -> None:
     """The chain recipe configures logging, so the INFO lines of the run reach the terminal."""
     package = tmp_path / "etl"
     package.mkdir()
@@ -243,7 +250,7 @@ def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
     write_stub(tmp_path / "kubectl", 'while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"')
     write_stub(tmp_path / "python", f'exec "{sys.executable}" "$@"')
     result = subprocess.run(  # noqa: S603
-        ["just", f"kubeconfig={kubeconfig}", "prod-hhs-chain"],  # noqa: S607
+        ["just", f"kubeconfig={kubeconfig}", "prod-hr-chain"],  # noqa: S607
         cwd=REPO_ROOT,
         env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": str(tmp_path)},
         capture_output=True,
@@ -257,7 +264,7 @@ def test_prod_hhs_chain_shows_info_logs(tmp_path: Path) -> None:
 
 def test_oeapi_check_prints_only_codes() -> None:
     """The OEAPI check prints status codes and keeps tokens off the command line."""
-    recipe = run_just("--show", "prod-hhs-oeapi-check")
+    recipe = run_just("--show", "prod-oeapi-check")
     for needle in ("%{http_code}", "401", "403", "200"):
         assert needle in recipe
     for banned in ("set -x", "curl -v", "--verbose", "--trace", '-u "$', '-H "Authorization'):
@@ -334,7 +341,7 @@ def run_oeapi_check(tmp_path: Path, curl_body: str) -> subprocess.CompletedProce
         "done\n" + curl_body,
     )
     return subprocess.run(  # noqa: S603
-        ["just", f"kubeconfig={kubeconfig}", "prod-hhs-oeapi-check", str(secrets)],  # noqa: S607
+        ["just", f"kubeconfig={kubeconfig}", "prod-oeapi-check", str(secrets)],  # noqa: S607
         cwd=REPO_ROOT,
         env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
         capture_output=True,
@@ -346,7 +353,7 @@ def run_oeapi_check(tmp_path: Path, curl_body: str) -> subprocess.CompletedProce
 
 def test_oeapi_check_curls_have_max_time() -> None:
     """Every curl in the OEAPI check has a timeout, so a silent host cannot hang it."""
-    recipe = run_just("--show", "prod-hhs-oeapi-check")
+    recipe = run_just("--show", "prod-oeapi-check")
     curls = [line for line in recipe.splitlines() if re.search(r"\bcurl\b", line)]
     assert curls
     assert all("--max-time" in line for line in curls), curls
@@ -444,7 +451,7 @@ def test_bootstrap_state_is_private(tmp_path: Path) -> None:
 
 
 def test_justfile_has_no_scaleway_recipe() -> None:
-    """The recipe that delegated to deploy/scaleway is gone."""
+    """No bare scaleway recipe; the testrun recipes carry a suffix."""
     assert "scaleway" not in run_just("--summary").split()
 
 
@@ -470,15 +477,26 @@ def test_values_prod_example_uses_ovhcloud_s3() -> None:
 
 # Files and directories that may still name Scaleway (spec §4.5 and §6, plan P4).
 SCALEWAY_ALLOWED_FILES = {
+    ".gitignore",
+    ".pre-commit-config.yaml",
     "CHANGELOG.md",
     "DEMO-CHANGES.md",
+    "Justfile",
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
+    "docs/demo/testrun-scaleway.md",
     "src/srdp/io/ducklake.py",
     "tests/deploy/test_ovhcloud.py",
+    "tests/deploy/test_scaleway.py",
     "tests/setup/test_bootstrap.py",
 }
-SCALEWAY_ALLOWED_DIRS = ("docs/research/", "docs/specs/")
+SCALEWAY_ALLOWED_DIRS = (
+    "deploy/gitops/clusters/scaleway/",
+    "deploy/gitops/srdp/scaleway/",
+    "deploy/opentofu/scaleway/",
+    "docs/research/",
+    "docs/specs/",
+)
 # A link to ADR-0019 and its title keep the history readable.
 ADR_0019_REFERENCES = re.compile(r"0019-scaleway-reference-deployment|Scaleway reference deployment")
 

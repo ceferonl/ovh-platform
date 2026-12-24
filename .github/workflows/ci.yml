@@ -63,7 +63,7 @@ jobs:
   pytest:
     name: test (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    # tests/projects/hhs_hr/etl takes about half of the serial test time, so it runs as a part of
+    # tests/projects/hr/etl takes about half of the serial test time, so it runs as a part of
     # its own. Its slowest module, test_cdc_chain.py, runs as a third part. `fail-fast: false`
     # lets the other parts finish, so every duration stays visible.
     strategy:
@@ -71,11 +71,11 @@ jobs:
       matrix:
         include:
           - part: cdc
-            args: tests/projects/hhs_hr/etl/test_cdc_chain.py
-          - part: hhs-etl
-            args: tests/projects/hhs_hr/etl --ignore=tests/projects/hhs_hr/etl/test_cdc_chain.py
+            args: tests/projects/hr/etl/test_cdc_chain.py
+          - part: hr-etl
+            args: tests/projects/hr/etl --ignore=tests/projects/hr/etl/test_cdc_chain.py
           - part: rest
-            args: tests --ignore=tests/projects/hhs_hr/etl
+            args: tests --ignore=tests/projects/hr/etl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -97,8 +97,16 @@ jobs:
         with:
           tofu_version: "1.13.13"
           tofu_wrapper: false
-      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra hhs
+      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra platform
+      # Chart.lock pins every subchart, so a hit on its hash skips the fetch from the chart
+      # registries. chart-deps retries a failed fetch, such as a 403 or 429 of Docker Hub.
+      - id: chart-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deploy/kubernetes/srdp-chart/charts
+          key: chart-deps-${{ hashFiles('deploy/kubernetes/srdp-chart/Chart.lock') }}
       - run: just chart-deps
+        if: steps.chart-cache.outputs.cache-hit != 'true'
       # tests/deploy/test_padc_scripts.py runs padc-tofu, which runs `kill -KILL -1`, in its own
       # user and PID namespaces. Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

@@ -268,22 +268,22 @@ securityContext:
 
 {{/*
 Image reference for an image this repo builds. The registry is
-global.hhsRegistry for `hhs: true`, global.platformRegistry for `platform: true`
+global.projectRegistry for `project: true`, global.platformRegistry for `platform: true`
 and global.srdpRegistry otherwise, so one value moves a group of images.
 The tag is image.tag, then global.imageTag, then the chart version for
-`hhs: true`, then the chart appVersion.
+`project: true`, then the chart appVersion.
 Usage: {{ include "srdp.image" (list . .Values.api.image) }}
 */}}
 {{- define "srdp.image" -}}
 {{- $root := index . 0 -}}
 {{- $image := index . 1 -}}
-{{- $hhs := default false $image.hhs -}}
-{{- if and $hhs (default false $image.platform) -}}
-{{- fail (printf "image %s is both platform and hhs" $image.repository) -}}
+{{- $project := default false $image.project -}}
+{{- if and $project (default false $image.platform) -}}
+{{- fail (printf "image %s is both platform and project" $image.repository) -}}
 {{- end -}}
-{{- $registry := ternary $root.Values.global.hhsRegistry (ternary $root.Values.global.platformRegistry $root.Values.global.srdpRegistry (default false $image.platform)) $hhs -}}
+{{- $registry := ternary $root.Values.global.projectRegistry (ternary $root.Values.global.platformRegistry $root.Values.global.srdpRegistry (default false $image.platform)) $project -}}
 {{- $chartVersion := regexReplaceAll "\\+.*$" $root.Chart.Version "" -}}
-{{- $tag := $image.tag | default $root.Values.global.imageTag | default (ternary $chartVersion $root.Chart.AppVersion $hhs) -}}
+{{- $tag := $image.tag | default $root.Values.global.imageTag | default (ternary $chartVersion $root.Chart.AppVersion $project) -}}
 {{- printf "%s/%s:%s" (trimSuffix "/" $registry) $image.repository $tag | quote -}}
 {{- end -}}
 

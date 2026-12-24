@@ -444,8 +444,8 @@ def test_set_env_keeps_the_rest() -> None:
 SEARCHES = {"projects/_search": {"result": [{"id": "p1"}]}, "projects/p1/apps/_search": {"result": [{"id": "a1"}]}}
 
 
-class FakeHhsZitadel:
-    """Answers the management and admin API calls of the HHs demo setup from in-memory state."""
+class FakeDemoZitadel:
+    """Answers the management and admin API calls of the platform setup from in-memory state."""
 
     def __init__(self) -> None:  # noqa: D107
         self.project: dict = {"id": "p1", "name": "srdp", "projectRoleCheck": True}
@@ -539,11 +539,11 @@ class FakeHhsZitadel:
 ENTRA = "ENTRA_TENANT_ID=t1\nENTRA_CLIENT_ID_ZITADEL=e1\nENTRA_CLIENT_SECRET_ZITADEL=es1\n"
 
 
-def test_hhs_setup_gives_roles_to_the_token() -> None:
+def test_demo_setup_gives_roles_to_the_token() -> None:
     """A fresh project gets role assertion, the role and roles in the access token of oauth2-proxy."""
-    zitadel = FakeHhsZitadel()
+    zitadel = FakeDemoZitadel()
 
-    setup = local_secrets.provision_hhs(zitadel.management, "", None)
+    setup = local_secrets.provision_demo_accounts(zitadel.management, "", None)
 
     assert setup.project_id == "p1"
     assert zitadel.project["projectRoleAssertion"] is True
@@ -553,11 +553,11 @@ def test_hhs_setup_gives_roles_to_the_token() -> None:
     assert zitadel.app["redirectUris"] == ["https://api.example.test/oauth2/callback"]
 
 
-def test_hhs_accounts_get_jwts_and_one_role() -> None:
+def test_demo_accounts_get_jwts_and_one_role() -> None:
     """Both service accounts get JWTs and a stored secret, and only the client gets hr-reader."""
-    zitadel = FakeHhsZitadel()
+    zitadel = FakeDemoZitadel()
 
-    setup = local_secrets.provision_hhs(zitadel.management, "", None)
+    setup = local_secrets.provision_demo_accounts(zitadel.management, "", None)
 
     assert {u["userName"]: u["accessTokenType"] for u in zitadel.users.values()} == {
         "hhs-demo-client": "ACCESS_TOKEN_TYPE_JWT",
@@ -572,66 +572,66 @@ def test_hhs_accounts_get_jwts_and_one_role() -> None:
     )
 
 
-def test_hhs_rerun_writes_nothing() -> None:
+def test_demo_rerun_writes_nothing() -> None:
     """A second run with the stored secrets finds every setting and makes no second role, account or grant."""
-    zitadel = FakeHhsZitadel()
-    first = local_secrets.provision_hhs(zitadel.management, "", None)
+    zitadel = FakeDemoZitadel()
+    first = local_secrets.provision_demo_accounts(zitadel.management, "", None)
     zitadel.writes.clear()
 
-    second = local_secrets.provision_hhs(zitadel.management, first.accounts, None)
+    second = local_secrets.provision_demo_accounts(zitadel.management, first.accounts, None)
 
     assert zitadel.writes == []
     assert second.accounts == first.accounts
 
 
-def test_hhs_missing_secret_is_regenerated() -> None:
+def test_demo_missing_secret_is_regenerated() -> None:
     """An existing account whose secret is not stored gets a new one, and the other keeps its secret."""
-    zitadel = FakeHhsZitadel()
-    first = local_secrets.provision_hhs(zitadel.management, "", None)
+    zitadel = FakeDemoZitadel()
+    first = local_secrets.provision_demo_accounts(zitadel.management, "", None)
     stored = local_secrets.set_env(first.accounts, {"CLIENT_SECRET_NO_ROLE": ""})
 
-    second = local_secrets.provision_hhs(zitadel.management, stored, None)
+    second = local_secrets.provision_demo_accounts(zitadel.management, stored, None)
 
     assert local_secrets.env_value(second.accounts, "CLIENT_SECRET_WITH_ROLE") == "secret1"
     assert local_secrets.env_value(second.accounts, "CLIENT_SECRET_NO_ROLE") == "secret4"
 
 
-def test_hhs_new_account_replaces_stored_secret() -> None:
+def test_demo_new_account_replaces_stored_secret() -> None:
     """A Zitadel without the accounts, such as after a new database, replaces the stored secrets."""
-    zitadel = FakeHhsZitadel()
+    zitadel = FakeDemoZitadel()
     stored = "CLIENT_ID_WITH_ROLE=hhs-demo-client\nCLIENT_SECRET_WITH_ROLE=old\n"
 
-    setup = local_secrets.provision_hhs(zitadel.management, stored, None)
+    setup = local_secrets.provision_demo_accounts(zitadel.management, stored, None)
 
     assert local_secrets.env_value(setup.accounts, "CLIENT_SECRET_WITH_ROLE") == "secret1"
 
 
-def test_hhs_entra_user_gets_role_once_known() -> None:
+def test_demo_entra_user_gets_role_once_known() -> None:
     """The Entra user gets hr-reader once Zitadel knows it, and a user that never signed in is skipped."""
-    zitadel = FakeHhsZitadel()
-    local_secrets.provision_hhs(zitadel.management, "", "hr-demo@tenant.test")
+    zitadel = FakeDemoZitadel()
+    local_secrets.provision_demo_accounts(zitadel.management, "", "hr-demo@tenant.test")
     assert set(zitadel.grants) == {"u1", "u3"}
 
     zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
-    local_secrets.provision_hhs(zitadel.management, "", "hr-demo@tenant.test")
+    local_secrets.provision_demo_accounts(zitadel.management, "", "hr-demo@tenant.test")
 
     assert zitadel.grants["e1"] == ["hr-reader"]
 
 
-def test_hhs_grant_without_role_gets_it() -> None:
+def test_demo_grant_without_role_gets_it() -> None:
     """An account with a grant on the project but without hr-reader gets the role added."""
-    zitadel = FakeHhsZitadel()
+    zitadel = FakeDemoZitadel()
     zitadel.users["u1"] = {"userName": "hhs-demo-client", "accessTokenType": "ACCESS_TOKEN_TYPE_JWT"}
     zitadel.grants["u1"] = ["other"]
 
-    local_secrets.provision_hhs(zitadel.management, "", None)
+    local_secrets.provision_demo_accounts(zitadel.management, "", None)
 
     assert zitadel.grants["u1"] == ["other", "hr-reader"]
 
 
 def test_entra_idp_is_made_without_auto_creation() -> None:
     """The Microsoft IdP gets the tenant and verified email, no automatic creation, and a place on the login."""
-    zitadel = FakeHhsZitadel()
+    zitadel = FakeDemoZitadel()
 
     local_secrets.ensure_entra_idp(zitadel.admin, ENTRA)
 
@@ -644,7 +644,7 @@ def test_entra_idp_is_made_without_auto_creation() -> None:
 
 def test_entra_idp_rerun_writes_nothing() -> None:
     """A second run finds the IdP on the login screen and changes nothing."""
-    zitadel = FakeHhsZitadel()
+    zitadel = FakeDemoZitadel()
     local_secrets.ensure_entra_idp(zitadel.admin, ENTRA)
     zitadel.writes.clear()
 
@@ -653,9 +653,9 @@ def test_entra_idp_rerun_writes_nothing() -> None:
     assert zitadel.writes == []
 
 
-def test_compose_hhs_saves_project_and_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_compose_demo_accounts_saves_project_and_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The project ID replaces the placeholder in .env, and the secrets file is private."""
-    zitadel = FakeHhsZitadel()
+    zitadel = FakeDemoZitadel()
     env = tmp_path / "docker" / ".env"
     env.parent.mkdir()
     env.write_text("A=1\nSRDP_PROJECT_ID=placeholder\n")
@@ -663,7 +663,7 @@ def test_compose_hhs_saves_project_and_secrets(tmp_path: Path, monkeypatch: pyte
     secrets_dir.mkdir()
     monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: zitadel.management)
 
-    local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
+    local_secrets.ensure_compose_demo_accounts(env, "example.test", secrets_dir)
 
     assert local_secrets.env_value(env.read_text(), "SRDP_PROJECT_ID") == "p1"
     accounts = secrets_dir / "zitadel-service-accounts.secrets"
@@ -672,8 +672,8 @@ def test_compose_hhs_saves_project_and_secrets(tmp_path: Path, monkeypatch: pyte
 
 
 def test_compose_env_gets_uc3_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """ensure_compose_hhs writes HHS_UC3_CLIENT_ID and HHS_UC3_CLIENT_SECRET into .env, and only once."""
-    zitadel = FakeHhsZitadel()
+    """ensure_compose_demo_accounts writes UC3_CLIENT_ID and UC3_CLIENT_SECRET into .env, and only once."""
+    zitadel = FakeDemoZitadel()
     env = tmp_path / "docker" / ".env"
     env.parent.mkdir()
     env.write_text("A=1\n")
@@ -681,12 +681,12 @@ def test_compose_env_gets_uc3_client(tmp_path: Path, monkeypatch: pytest.MonkeyP
     secrets_dir.mkdir()
     monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: zitadel.management)
 
-    local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
+    local_secrets.ensure_compose_demo_accounts(env, "example.test", secrets_dir)
     first = env.read_text()
-    local_secrets.ensure_compose_hhs(env, "example.test", secrets_dir)
+    local_secrets.ensure_compose_demo_accounts(env, "example.test", secrets_dir)
 
-    assert local_secrets.env_value(first, "HHS_UC3_CLIENT_ID") == "hhs-uc3-camel"
-    assert local_secrets.env_value(first, "HHS_UC3_CLIENT_SECRET") == "secret3"
+    assert local_secrets.env_value(first, "UC3_CLIENT_ID") == "hhs-uc3-camel"
+    assert local_secrets.env_value(first, "UC3_CLIENT_SECRET") == "secret3"
     assert env.read_text() == first
 
 
@@ -701,12 +701,12 @@ def test_uc3_env_needs_both_values() -> None:
 
 
 def test_uc3_env_maps_accounts() -> None:
-    """uc3_env maps the stored UC3 account to HHS_UC3_CLIENT_ID and HHS_UC3_CLIENT_SECRET."""
+    """uc3_env maps the stored UC3 account to UC3_CLIENT_ID and UC3_CLIENT_SECRET."""
     accounts = "CLIENT_ID_UC3=hhs-uc3-camel\nCLIENT_SECRET_UC3=secret3\n"
 
     assert local_secrets.uc3_env(accounts) == {
-        "HHS_UC3_CLIENT_ID": "hhs-uc3-camel",
-        "HHS_UC3_CLIENT_SECRET": "secret3",
+        "UC3_CLIENT_ID": "hhs-uc3-camel",
+        "UC3_CLIENT_SECRET": "secret3",
     }
 
 
@@ -742,8 +742,8 @@ def test_ssh_format_needs_keygen(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_uc3_account_has_role() -> None:
-    """HHS_ACCOUNTS holds hhs-uc3-camel with suffix UC3 and the role."""
-    assert ("hhs-uc3-camel", "UC3", True) in local_secrets.HHS_ACCOUNTS
+    """DEMO_ACCOUNTS holds hhs-uc3-camel with suffix UC3 and the role."""
+    assert ("hhs-uc3-camel", "UC3", True) in local_secrets.DEMO_ACCOUNTS
 
 
 def test_hr_source_password_is_generated() -> None:
@@ -753,13 +753,13 @@ def test_hr_source_password_is_generated() -> None:
     assert spec.format == "alnum:24"
 
 
-class _KindHhs:
-    """Fake kubectl side of ensure_kind_hhs: the live project ID, the applied manifests and the kubectl calls."""
+class _KindDemoAccounts:
+    """Fake kubectl side of ensure_kind_demo_accounts: the live project ID, the applied manifests and the kubectl calls."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, current: str | None) -> None:
         self.applied: list[dict] = []
         self.calls: list[tuple[str, ...]] = []
-        self.zitadel = FakeHhsZitadel()
+        self.zitadel = FakeDemoZitadel()
         monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: self.zitadel.management)
         monkeypatch.setattr(local_secrets, "_configmap_value", lambda _ns, _name, _key: current)
         monkeypatch.setattr(local_secrets, "_apply", self.applied.append)
@@ -770,77 +770,77 @@ class _KindHhs:
         return subprocess.CompletedProcess(args, 0, "", "")
 
 
-def test_kind_hhs_saves_project_and_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kind_demo_accounts_saves_project_and_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The kind accounts file is private and the ConfigMap carries the project ID."""
-    kind = _KindHhs(monkeypatch, None)
+    kind = _KindDemoAccounts(monkeypatch, None)
 
-    local_secrets.ensure_kind_hhs("srdp", "example.test", tmp_path)
+    local_secrets.ensure_kind_demo_accounts("srdp", "example.test", tmp_path)
 
-    accounts = tmp_path / local_secrets.HHS_KIND_ACCOUNTS_FILE
+    accounts = tmp_path / local_secrets.KIND_DEMO_ACCOUNTS_FILE
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
     assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_WITH_ROLE") == "hhs-demo-client"
     assert len(kind.applied) == 1
     assert kind.applied[0]["kind"] == "ConfigMap"
-    assert kind.applied[0]["metadata"]["name"] == "srdp-hhs-oeapi"
+    assert kind.applied[0]["metadata"]["name"] == "srdp-oeapi"
     assert kind.applied[0]["data"] == {"project-id": "p1"}
 
 
-def test_kind_hhs_creates_missing_secrets_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kind_demo_accounts_creates_missing_secrets_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A secrets folder that does not exist yet is created with mode 0700."""
-    _KindHhs(monkeypatch, None)
-    secrets_dir = tmp_path / "config" / "srdp-hhs"
+    _KindDemoAccounts(monkeypatch, None)
+    secrets_dir = tmp_path / "config" / "platform"
 
-    local_secrets.ensure_kind_hhs("srdp", "example.test", secrets_dir)
+    local_secrets.ensure_kind_demo_accounts("srdp", "example.test", secrets_dir)
 
     assert stat.S_IMODE(secrets_dir.stat().st_mode) == 0o700
-    assert (secrets_dir / local_secrets.HHS_KIND_ACCOUNTS_FILE).exists()
+    assert (secrets_dir / local_secrets.KIND_DEMO_ACCOUNTS_FILE).exists()
 
 
-def test_kind_hhs_keeps_compose_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kind_demo_accounts_keeps_compose_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The Compose accounts file stays byte-equal."""
-    compose = tmp_path / local_secrets.HHS_ACCOUNTS_FILE
+    compose = tmp_path / local_secrets.DEMO_ACCOUNTS_FILE
     compose.write_bytes(b"CLIENT_ID_WITH_ROLE=compose\n")
-    _KindHhs(monkeypatch, None)
+    _KindDemoAccounts(monkeypatch, None)
 
-    local_secrets.ensure_kind_hhs("srdp", "example.test", tmp_path)
+    local_secrets.ensure_kind_demo_accounts("srdp", "example.test", tmp_path)
 
     assert compose.read_bytes() == b"CLIENT_ID_WITH_ROLE=compose\n"
 
 
-def test_kind_hhs_restarts_api_on_new_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kind_demo_accounts_restarts_api_on_new_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A changed project ID restarts the API, the same ID does not."""
-    changed = _KindHhs(monkeypatch, "old")
-    local_secrets.ensure_kind_hhs("srdp", "example.test", tmp_path)
+    changed = _KindDemoAccounts(monkeypatch, "old")
+    local_secrets.ensure_kind_demo_accounts("srdp", "example.test", tmp_path)
     assert any(c[:3] == ("rollout", "restart", "deployment") and "api" in c for c in changed.calls)
 
-    same = _KindHhs(monkeypatch, "p1")
-    local_secrets.ensure_kind_hhs("srdp", "example.test", tmp_path)
+    same = _KindDemoAccounts(monkeypatch, "p1")
+    local_secrets.ensure_kind_demo_accounts("srdp", "example.test", tmp_path)
     assert not any(c[:1] == ("rollout",) for c in same.calls)
 
 
-def test_hhs_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_demo_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The shared step writes accounts to the given file and only the project ID to the ConfigMap."""
-    kind = _KindHhs(monkeypatch, None)
+    kind = _KindDemoAccounts(monkeypatch, None)
     accounts = tmp_path / "hhs-padc-dev-accounts"
 
-    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, None)
+    local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, None)
 
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
     assert kind.applied[0]["data"] == {"project-id": "p1"}
-    assert "secret" not in str(kind.applied[0]).lower().replace("srdp-hhs-oeapi", "")
+    assert "secret" not in str(kind.applied[0]).lower().replace("srdp-oeapi", "")
 
 
-def test_hhs_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_demo_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A known Entra user gets hr-reader through the shared step, and a rerun writes nothing."""
-    kind = _KindHhs(monkeypatch, None)
+    kind = _KindDemoAccounts(monkeypatch, None)
     kind.zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
     accounts = tmp_path / "hhs-padc-dev-accounts"
 
-    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
     assert kind.zitadel.grants["e1"] == ["hr-reader"]
 
     kind.zitadel.writes.clear()
-    local_secrets.ensure_hhs_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
     assert kind.zitadel.writes == []
 
 
@@ -863,7 +863,7 @@ def test_oidc_gets_the_extra_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     env_path.write_text("A=1\n")
     dynamic = tmp_path / "dynamic"
     dynamic.mkdir()
-    (dynamic / "hhs-openmetadata.yml").write_text(OM_ROUTES)
+    (dynamic / "openmetadata.yml").write_text(OM_ROUTES)
     seen: list[list[str]] = []
 
     def provision(_api: object, hosts: list[str], _stored: str | None) -> None:
@@ -996,9 +996,9 @@ def test_om_cli_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(work)
 
-    local_secrets.main(["openmetadata-env", str(env_path), "~/.config/srdp-hhs", "on"])
+    local_secrets.main(["openmetadata-env", str(env_path), "~/.config/platform", "on"])
 
-    assert (tmp_path / ".config/srdp-hhs/openmetadata.secrets").exists()
+    assert (tmp_path / ".config/platform/openmetadata.secrets").exists()
     assert not (work / "~").exists()
 
 

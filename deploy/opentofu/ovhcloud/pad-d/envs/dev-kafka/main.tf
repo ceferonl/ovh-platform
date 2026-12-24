@@ -22,7 +22,7 @@ locals {
     "srdp.uc3.delivered"              = { hours = 168, bytes = local.segment }
   }
 
-  # ACLs of deploy/docker/hhs-kafka-init.sh. The topic is a pattern for the Connect and CDC topics.
+  # ACLs of deploy/docker/kafka-init.sh. The topic is a pattern for the Connect and CDC topics.
   acl_rules = [
     { user = "cdc-connect", topic = "hr-cdc.connect-*", permission = "admin" },
     { user = "cdc-connect", topic = "hr-cdc.public.*", permission = "readwrite" },

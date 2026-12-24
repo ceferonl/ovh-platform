@@ -71,4 +71,7 @@ logs/
 
 # Claude Code local overrides (personal, machine-specific — .claude/settings.json is shared)
 .claude/settings.local.json
+
+# Claude Code worktrees
+.claude/worktrees/
 /.lighthouse/work/
