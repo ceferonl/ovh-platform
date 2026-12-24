@@ -13,11 +13,11 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from etl.freshness import FRESHNESS_SENSOR_NAME
+from etl.location import CODE_LOCATION_NAME
 from etl.orchestration import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
 
 logger = logging.getLogger(__name__)
 
-CODE_LOCATION_NAME = "hr"
 REPOSITORY_NAME = "__repository__"
 SCHEDULE_TAG_KEY = "dagster/schedule_name"
 SENSOR_TICK_LIMIT = 10

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Gold event sensor of the hr location: one CloudEvent on Kafka per gold materialization.
+"""Gold event sensor: one CloudEvent on Kafka per gold materialization.
 
 The sensor ``hr_gold_event_sensor`` (see ``make_gold_event_sensor``) runs after each successful run.
 It reads the gold materializations of the run and publishes them with a ``confluent_kafka`` producer.
@@ -148,7 +148,7 @@ def gold_events(instance: dg.DagsterInstance, run: dg.DagsterRun) -> list[tuple[
 def publish_events(
     producer: EventProducer,
     events: Sequence[tuple[GoldMaterializedEvent, datetime]],
-    run_id: str,
+    source: str,
     log: logging.Logger,
 ) -> None:
     """Send the events to ``TOPIC`` and wait until Kafka has them.
@@ -156,7 +156,7 @@ def publish_events(
     Args:
         producer: The Kafka producer.
         events: The events with their materialization time.
-        run_id: The run the events belong to.
+        source: The ``ce_source`` of the messages.
         log: The logger that gets one line per delivered event.
 
     Raises:
@@ -172,7 +172,7 @@ def publish_events(
         log.info("Published %s to partition %s at offset %s", key, message.partition(), message.offset())
 
     for event, materialized_at in events:
-        headers: Headers = list(event_headers(event, materialized_at))
+        headers: Headers = list(event_headers(event, materialized_at, source))
         producer.produce(
             TOPIC,
             key=subject(event).encode("utf-8"),
@@ -183,15 +183,16 @@ def publish_events(
     unflushed = producer.flush(FLUSH_TIMEOUT_SECONDS)
     if errors or unflushed > 0:
         first = errors[0] if errors else "none"
-        msg = f"run {run_id}: {len(errors)} failed and {unflushed} unflushed gold events, first Kafka error: {first}"
+        msg = f"run {events[0][0].run_id}: {len(errors)} failed and {unflushed} unflushed gold events, first Kafka error: {first}"
         raise GoldEventPublishError(msg)
 
 
-def make_gold_event_sensor(settings: GoldEventSettings) -> dg.SensorDefinition:
+def make_gold_event_sensor(settings: GoldEventSettings, source: str) -> dg.SensorDefinition:
     """Build the sensor that publishes the gold events of every successful run.
 
     Args:
         settings: The Kafka settings.
+        source: The ``ce_source`` of the messages.
 
     Returns:
         A run-status sensor on SUCCESS that is running by default.
@@ -207,6 +208,6 @@ def make_gold_event_sensor(settings: GoldEventSettings) -> dg.SensorDefinition:
         events = gold_events(context.instance, run)
         if not events:
             return
-        publish_events(kafka_producer(settings), events, run.run_id, context.log)
+        publish_events(kafka_producer(settings), events, source, context.log)
 
     return hr_gold_event_sensor

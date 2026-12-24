@@ -20,6 +20,7 @@ from srdp.events.sensor import (
 
 WATERMARK = "2026-12-22T08:09:41.123456Z"
 ROW_COUNT = 3
+SOURCE = "/srdp/education"
 pytestmark = pytest.mark.usefixtures("gold_events_env")
 WATERMARKED: dict[str, MetadataValue] = {
     "dagster/row_count": MetadataValue.int(ROW_COUNT),
@@ -61,18 +62,19 @@ def factory(monkeypatch) -> ProducerFactory:
 
 def test_sensor_publishes_one_event_per_gold(settings, factory, mixed_run):
     """A run with two gold assets gives one message per gold asset, keyed by asset key."""
-    make_gold_event_sensor(settings)(mixed_run)
+    make_gold_event_sensor(settings, SOURCE)(mixed_run)
 
     calls = factory.producer.calls
     assert sorted(call.key for call in calls) == [b"gold/hr_a", b"gold/hr_b"]
     assert {call.topic for call in calls} == {TOPIC}
     by_key = {call.key: call for call in calls}
     assert by_key[b"gold/hr_a"].headers["ce_id"] == f"{mixed_run.dagster_run.run_id}:gold/hr_a"
+    assert {call.headers["ce_source"] for call in calls} == {SOURCE}
 
 
 def test_event_value_has_six_fields(settings, factory, mixed_run):
     """The value holds the six event fields and none of the other metadata."""
-    make_gold_event_sensor(settings)(mixed_run)
+    make_gold_event_sensor(settings, SOURCE)(mixed_run)
 
     value = json.loads(factory.producer.calls[0].value)
     assert set(value) == {"asset_key", "table", "run_id", "job_name", "row_count", "max_modified_at"}
@@ -89,7 +91,7 @@ def test_publish_logs_to_given_logger(mixed_run, caplog):
     log = logging.getLogger("test.publish")
 
     with caplog.at_level(logging.INFO, logger="test.publish"):
-        publish_events(FakeProducer(), events, run.run_id, log)
+        publish_events(FakeProducer(), events, SOURCE, log)
 
     assert "Published gold/hr_a to partition 0 at offset 0" in caplog.messages[0]
     assert len(caplog.messages) == 2
@@ -99,7 +101,7 @@ def test_run_without_gold_skips_producer(settings, factory, instance):
     """A run without a gold materialization makes no producer."""
     context = success_context(instance, [synthetic_asset(["silver", "hr_c"], WATERMARKED)])
 
-    make_gold_event_sensor(settings)(context)
+    make_gold_event_sensor(settings, SOURCE)(context)
 
     assert factory.made == 0
 
@@ -111,7 +113,7 @@ def test_missing_watermark_names_asset(settings, factory, instance):
     )
 
     with pytest.raises(ValueError, match="gold/hr_a"):
-        make_gold_event_sensor(settings)(context)
+        make_gold_event_sensor(settings, SOURCE)(context)
     assert factory.producer.calls == []
 
 
@@ -120,7 +122,7 @@ def test_delivery_error_fails_the_tick(settings, factory, mixed_run):
     factory.producer.error = ck.KafkaError(ck.KafkaError._MSG_TIMED_OUT)
 
     with pytest.raises(GoldEventPublishError, match=mixed_run.dagster_run.run_id) as raised:
-        make_gold_event_sensor(settings)(mixed_run)
+        make_gold_event_sensor(settings, SOURCE)(mixed_run)
     assert "_MSG_TIMED_OUT" in str(raised.value)
 
 
@@ -129,12 +131,12 @@ def test_unflushed_message_fails_the_tick(settings, factory, mixed_run):
     factory.producer.unflushed = 1
 
     with pytest.raises(GoldEventPublishError, match=mixed_run.dagster_run.run_id):
-        make_gold_event_sensor(settings)(mixed_run)
+        make_gold_event_sensor(settings, SOURCE)(mixed_run)
 
 
 def test_twice_gives_same_ce_id(settings, factory, mixed_run):
     """Publishing the same run twice gives two messages with the same ce_id."""
-    sensor = make_gold_event_sensor(settings)
+    sensor = make_gold_event_sensor(settings, SOURCE)
     sensor(mixed_run)
     sensor(mixed_run)
 

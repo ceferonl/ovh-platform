@@ -20,6 +20,7 @@ from srdp.events.model import (
 
 MATERIALIZED_AT = datetime(2026, 12, 22, 8, 10, 3, tzinfo=UTC)
 WATERMARK = datetime(2026, 12, 22, 8, 9, 41, 123456, tzinfo=UTC)
+SOURCE = "/srdp/hr"
 RUN_ID = "3417c8a5-1430-48af-badb-9518dc7ccccb"
 LINE = f"2026-12-22T08:10:03Z gold/hr_employee rows=200 max_modified_at=2026-12-22T08:09:41.123456Z run={RUN_ID}"
 pytestmark = pytest.mark.usefixtures("gold_events_env")
@@ -77,7 +78,7 @@ def _message(offset: int = 0, *, event: GoldMaterializedEvent | None = None, val
         offset=offset,
         key=b"gold/hr_employee",
         value=value if value is not None else encode_value(event),
-        headers=event_headers(event, MATERIALIZED_AT),
+        headers=event_headers(event, MATERIALIZED_AT, SOURCE),
     )
 
 

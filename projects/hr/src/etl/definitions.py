@@ -13,6 +13,7 @@ from etl.freshness import FRESHNESS_CHECKS, hr_freshness_sensor
 from etl.gold import make_gold_assets
 from etl.gold_ods import ODS_IO_MANAGER_KEY, OdsIOManager, make_gold_ods_asset
 from etl.ingest import make_hr_assets
+from etl.location import EVENT_SOURCE
 from etl.ods import OdsSettings
 from etl.openmetadata import OpenMetadataSettings, make_openmetadata_sensor
 from etl.orchestration import (
@@ -88,7 +89,7 @@ def _build_definitions() -> dg.Definitions:
             hr_run_failure_sensor,
             hr_freshness_sensor,
             make_lineage_sensor(lineage, lineage_namespace(lake.format)),
-            *([make_gold_event_sensor(gold_events)] if gold_events is not None else []),
+            *([make_gold_event_sensor(gold_events, EVENT_SOURCE)] if gold_events is not None else []),
             *uc3_sensors,
             *([make_openmetadata_sensor(openmetadata)] if openmetadata.enabled else []),
         ],

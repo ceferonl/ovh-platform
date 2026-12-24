@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from tests.events.fakes import FakeProducer, ProducerFactory, success_context
 from tests.lake_connection import connect_lake
 
+from etl.location import EVENT_SOURCE
 from srdp.events.model import GoldEventSettings
 from srdp.events.sensor import GOLD_EVENT_SENSOR_NAME, make_gold_event_sensor
 
@@ -65,9 +66,10 @@ def test_chain_event_matches_gold_watermark(settings, factory, instance, chain_d
     """A chain run gives three gold events; hr_employee carries the table's max modified_at."""
     context = success_context(instance, list(chain_defs.assets), chain_defs.resources)
 
-    make_gold_event_sensor(settings)(context)
+    make_gold_event_sensor(settings, EVENT_SOURCE)(context)
 
     values = {call.key: json.loads(call.value) for call in factory.producer.calls}
+    assert {call.headers["ce_source"] for call in factory.producer.calls} == {"/srdp/hr"}
     assert sorted(values) == [b"gold/hr_contract", b"gold/hr_employee", b"gold/hr_organisation"]
     with connect_lake(ducklake_settings) as conn:
         latest = conn.execute("SELECT max(modified_at) FROM ducklake.gold.hr_employee").fetchall()[0][0]

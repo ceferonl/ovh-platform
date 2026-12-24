@@ -23,7 +23,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 TOPIC = "srdp.gold.materialized"
 EVENT_TYPE = "srdp.asset.materialized"
-EVENT_SOURCE = "/srdp/hr"
 SPEC_VERSION = "1.0"
 CONTENT_TYPE = "application/json"
 MAX_MODIFIED_AT_KEY = "max_modified_at"
@@ -100,16 +99,17 @@ class ReceivedEvent(BaseModel):
 
 
 def subject(event: GoldMaterializedEvent) -> str:
-    """Return the asset key of an event as a path, such as ``gold/hr_employee``."""
+    """Return the asset key of an event as a path, such as ``gold/<table>``."""
     return "/".join(event.asset_key)
 
 
-def event_headers(event: GoldMaterializedEvent, materialized_at: datetime) -> list[tuple[str, bytes]]:
+def event_headers(event: GoldMaterializedEvent, materialized_at: datetime, source: str) -> list[tuple[str, bytes]]:
     """Build the seven CloudEvents headers of a message.
 
     Args:
         event: The event to send.
         materialized_at: When the asset was materialized.
+        source: The ``ce_source`` of the message.
 
     Returns:
         The headers in spec order, UTF-8 encoded.
@@ -118,7 +118,7 @@ def event_headers(event: GoldMaterializedEvent, materialized_at: datetime) -> li
     headers = {
         "ce_specversion": SPEC_VERSION,
         "ce_id": f"{event.run_id}:{path}",
-        "ce_source": EVENT_SOURCE,
+        "ce_source": source,
         "ce_type": EVENT_TYPE,
         "ce_time": materialized_at.astimezone(UTC).strftime(_SECONDS_FORMAT),
         "ce_subject": path,

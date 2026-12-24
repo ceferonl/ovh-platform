@@ -18,6 +18,7 @@ from srdp.events.model import (
     parse_message,
 )
 
+SOURCE = "/srdp/hr"
 RUN_ID = "3417c8a5-1430-48af-badb-9518dc7ccccb"
 MATERIALIZED_AT = datetime(2026, 12, 22, 8, 10, 3, tzinfo=UTC)
 FIELDS = {
@@ -38,7 +39,7 @@ def event() -> GoldMaterializedEvent:
 
 def test_headers_are_exactly_seven(event):
     """The headers are the seven CloudEvents attributes in spec order."""
-    headers = event_headers(event, MATERIALIZED_AT)
+    headers = event_headers(event, MATERIALIZED_AT, SOURCE)
     assert [name for name, _ in headers] == [
         "ce_specversion",
         "ce_id",
@@ -57,6 +58,11 @@ def test_headers_are_exactly_seven(event):
         "ce_subject": b"gold/hr_employee",
         "content-type": b"application/json",
     }
+
+
+def test_headers_carry_given_source(event):
+    """ce_source is the source that the caller gives."""
+    assert dict(event_headers(event, MATERIALIZED_AT, "/srdp/education"))["ce_source"] == b"/srdp/education"
 
 
 def test_value_has_exactly_six_fields(event):
@@ -91,7 +97,7 @@ def test_event_rejects_naive_datetime():
 
 def test_parse_message_roundtrip(event):
     """Headers and value parse back into the same event."""
-    received = parse_message(event_headers(event, MATERIALIZED_AT), encode_value(event))
+    received = parse_message(event_headers(event, MATERIALIZED_AT, SOURCE), encode_value(event))
     assert received.event_id == f"{RUN_ID}:gold/hr_employee"
     assert received.subject == "gold/hr_employee"
     assert received.time == MATERIALIZED_AT
@@ -100,7 +106,7 @@ def test_parse_message_roundtrip(event):
 
 def test_parse_message_rejects_wrong_type(event):
     """A foreign ce_type is an invalid event."""
-    headers = [(n, b"other" if n == "ce_type" else v) for n, v in event_headers(event, MATERIALIZED_AT)]
+    headers = [(n, b"other" if n == "ce_type" else v) for n, v in event_headers(event, MATERIALIZED_AT, SOURCE)]
     with pytest.raises(InvalidEventError):
         parse_message(headers, encode_value(event))
 
@@ -108,12 +114,12 @@ def test_parse_message_rejects_wrong_type(event):
 def test_parse_message_rejects_bad_json(event):
     """Broken JSON is an invalid event."""
     with pytest.raises(InvalidEventError):
-        parse_message(event_headers(event, MATERIALIZED_AT), b"{")
+        parse_message(event_headers(event, MATERIALIZED_AT, SOURCE), b"{")
 
 
 def test_parse_message_rejects_missing_header(event):
     """A missing ce_id is an invalid event."""
-    headers = [(n, v) for n, v in event_headers(event, MATERIALIZED_AT) if n != "ce_id"]
+    headers = [(n, v) for n, v in event_headers(event, MATERIALIZED_AT, SOURCE) if n != "ce_id"]
     with pytest.raises(InvalidEventError):
         parse_message(headers, encode_value(event))
 
@@ -126,7 +132,7 @@ def test_parse_message_rejects_no_headers(event):
 
 def test_format_event_line(event):
     """The log line matches spec section 9."""
-    received = parse_message(event_headers(event, MATERIALIZED_AT), encode_value(event))
+    received = parse_message(event_headers(event, MATERIALIZED_AT, SOURCE), encode_value(event))
     assert format_event_line(received) == (
         f"2026-12-22T08:10:03Z gold/hr_employee rows=200 max_modified_at=2026-12-22T08:09:41.123456Z run={RUN_ID}"
     )
@@ -135,7 +141,7 @@ def test_format_event_line(event):
 def test_format_event_line_null_watermark():
     """An empty table prints max_modified_at=null."""
     empty = GoldMaterializedEvent(**{**FIELDS, "max_modified_at": None})
-    received = parse_message(event_headers(empty, MATERIALIZED_AT), encode_value(empty))
+    received = parse_message(event_headers(empty, MATERIALIZED_AT, SOURCE), encode_value(empty))
     assert "max_modified_at=null " in format_event_line(received)
 
 

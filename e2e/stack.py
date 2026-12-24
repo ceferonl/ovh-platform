@@ -11,8 +11,9 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
 from etl.freshness import FRESHNESS_SENSOR_NAME
+from etl.location import CODE_LOCATION_NAME
 from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
-from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
+from etl.orchestration_check import REPOSITORY_NAME
 
 DAGSTER_CONTAINER = "srdp-dagster-code-hr"
 API_CONTAINER = "srdp-api"
