@@ -59,3 +59,41 @@ def test_code_names_lists_distinct_names(mtls: ModuleType) -> None:
 def test_code_names_of_no_codes(mtls: ModuleType) -> None:
     """code_names returns none for an empty list."""
     assert mtls.code_names([]) == "none"
+
+
+def test_verdict_passes_on_expected_code(mtls: ModuleType) -> None:
+    """_verdict gives no reason when one of the codes is expected."""
+    codes = [mtls.KafkaError._ALL_BROKERS_DOWN, mtls.KafkaError.GROUP_AUTHORIZATION_FAILED]
+    assert mtls._verdict(codes, mtls.GROUP_DENIED, "no group authorization failure") == (None, codes)
+
+
+@pytest.mark.parametrize(("codes", "names"), [(["_TIMED_OUT"], "_TIMED_OUT"), ([], "none")], ids=["other", "no-code"])
+def test_verdict_fails_without_expected_code(mtls: ModuleType, codes: list[str], names: str) -> None:
+    """_verdict gives a reason with the codes it saw when no code is expected."""
+    values = [getattr(mtls.KafkaError, code) for code in codes]
+    reason, seen = mtls._verdict(values, mtls.GROUP_DENIED, "no group authorization failure")
+    assert reason == f"no group authorization failure; error codes seen: {names}"
+    assert seen == values
+
+
+CHECKS = ("check_subscriber_cannot_publish", "check_foreign_group_is_denied", "check_foreign_certificate_is_denied")
+
+
+@pytest.mark.parametrize("failing", [None, *CHECKS])
+def test_main_fails_with_one_failing_check(
+    mtls: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failing: str | None
+) -> None:
+    """Main runs every check, and returns 1 when one fails and 0 when all pass."""
+    monkeypatch.setenv("KAFKA_SPIKE_BOOTSTRAP", "kafka.example:9094")
+    monkeypatch.setenv("KAFKA_SPIKE_KEYSTORE_PASSWORD", "x")
+    for name in CHECKS:
+        outcome = mtls.Outcome("not refused" if name == failing else None, [])
+        monkeypatch.setattr(mtls, name, lambda _settings, outcome=outcome: outcome)
+    with caplog.at_level("INFO"):
+        assert mtls.main() == (0 if failing is None else 1)
+    results = [line for line in caplog.messages if line.startswith(("PASS", "FAIL"))]
+    expected = [
+        f"FAIL {name.removeprefix('check_')}: not refused" if name == failing else f"PASS {name.removeprefix('check_')}"
+        for name in CHECKS
+    ]
+    assert results == expected

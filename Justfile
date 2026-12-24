@@ -2370,7 +2370,8 @@ kafka-spike-bg recipe *args:
 	rm -f "$logs/$recipe".{start,end,rc,log}
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
-	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" -p WorkingDirectory="$PWD" \
+	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman.
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} -p WorkingDirectory="$PWD" \
 		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
@@ -2580,17 +2581,26 @@ kafka-profile-spike-up:
 		printf "KAFKA_SPIKE_SSL_ENDPOINT_ALGORITHM='none'\n" >> "$dir/spike.env"
 	}
 	up() {
-		local egress region state bootstrap_host bootstrap_port tls_rc=0 id ip hosts=()
+		local egress region tfstate state bootstrap_host bootstrap_port tls_rc=0 id ip hosts=()
 		egress=$(curl -fsS https://api.ipify.org) || { echo "egress IP lookup failed" >&2; return 1; }
 		[ "$egress/32" = "$TF_VAR_client_cidr" ] || { echo "TF_VAR_client_cidr is not the current egress IP" >&2; return 1; }
 		spike_login
-		# The quota of a region in use counts the spike nodes, so a run with resources in the state keeps the region of the first.
+		# A run with resources in the state keeps their region, because apply in another region replaces the cluster.
+		# The quota of that region counts the spike nodes, so the quota check is skipped.
 		region=$(cat "$pdir/region" 2>/dev/null || true)
+		tfstate="$cfg/ovhcloud-kafka-profile-spike.tfstate"
 		state=""
-		if [[ "$region" =~ ^[A-Z0-9-]+$ ]] && [[ " $candidates " == *" $region "* ]]; then
-			state=$(just _kafka-profile-spike-tofu state list 2>/dev/null || true)
+		# Without a state file, as on a first run, tofu state list also exits 1.
+		if [ -e "$tfstate" ]; then
+			state=$(just _kafka-profile-spike-tofu state list) || { echo "cannot read the state $tfstate, nothing applied" >&2; return 1; }
 		fi
 		if [ -n "$state" ]; then
+			if [[ ! "$region" =~ ^[A-Z0-9-]+$ ]] || [[ " $candidates " != *" $region "* ]]; then
+				# tofu output exits 0 with a warning text when the state has no outputs, so check the value.
+				region=$(just _kafka-profile-spike-tofu output -raw region) || region=""
+				[[ "$region" =~ ^[A-Z0-9-]+$ ]] || { echo "the state has resources but no region, and $pdir/region is lost or invalid: run kafka-profile-spike-down first" >&2; return 1; }
+				printf '%s\n' "$region" > "$pdir/region"
+			fi
 			echo "region $region from an earlier run with resources in the state, quota check skipped"
 		else
 			region=$(pick_region)
@@ -2636,7 +2646,7 @@ kafka-profile-spike-up:
 	}
 	up 2>&1 | mask | tee "$log"
 
-# Kafka profile spike (#394): stop the local Compose project, remove the profile, Strimzi and the namespace, wait until the PVs are gone, destroy the cluster and check with the API that nothing is left. Files stay when something is left.
+# Kafka profile spike (#394): stop the local Compose project, remove the uv cache volume of the access check, remove the profile, Strimzi and the namespace, wait until the PVs are gone, destroy the cluster and check with the API that nothing is left. Files stay when something is left or a step failed.
 kafka-profile-spike-down:
 	#!/usr/bin/env bash
 	umask 077
@@ -2645,6 +2655,13 @@ kafka-profile-spike-down:
 	{{_kafka_profile_spike_lib}}
 	log="$logs/profile-down-$(date -u +%Y%m%dT%H%M%SZ).log"
 	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	uv_cache=kafka-profile-spike-uv-cache
+	# remove_uv_cache: remove the volume of kafka-profile-spike-access-check. An absent volume is fine.
+	remove_uv_cache() {
+		local names
+		names=$(docker volume ls -q) || return 1
+		! grep -Fxq "$uv_cache" <<< "$names" || docker volume rm "$uv_cache"
+	}
 	# unfinalize KINDS: remove the finalizers of every resource of KINDS that is left in the namespace.
 	unfinalize() {
 		local r
@@ -2710,14 +2727,16 @@ kafka-profile-spike-down:
 		left=$(printf '%s' "$left" | sed '/^$/d')
 	}
 	down() {
-		local destroy_rc=0 region base left="" waited=0
+		local compose_rc=0 volume_rc=0 destroy_rc=0 region base left="" waited=0 failed=""
 		if [ -f "$compose" ]; then
 			if [ -f "$dir/spike.env" ]; then
-				docker compose -f "$compose" --env-file "$dir/spike.env" --profile run down -v || echo "compose down failed" >&2
+				docker compose -f "$compose" --env-file "$dir/spike.env" --profile run down -v || compose_rc=$?
 			else
-				KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused docker compose -f "$compose" --profile run down -v || echo "compose down failed" >&2
+				KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused docker compose -f "$compose" --profile run down -v || compose_rc=$?
 			fi
+			[ "$compose_rc" = 0 ] || echo "docker compose down failed (rc $compose_rc), the cloud teardown runs anyway" >&2
 		fi
+		remove_uv_cache || volume_rc=$?
 		if [ -s "$KUBECONFIG" ] && kubectl get --raw=/readyz --request-timeout=20s > /dev/null 2>&1; then
 			k8s_down || echo "Kubernetes cleanup incomplete, tofu destroy runs anyway"
 		else
@@ -2735,9 +2754,12 @@ kafka-profile-spike-down:
 			echo "spike resources still listed after $waited s, read again in 10 s"
 			sleep 10; waited=$((waited + 10))
 		done
-		if [ -n "$left" ] || [ "$destroy_rc" != 0 ]; then
-			printf '%s\n' "$left"
-			echo "spike resources left or tofu destroy failed (rc $destroy_rc), files kept" >&2
+		[ -z "$left" ] || { printf '%s\n' "$left"; failed+="spike resources left, "; }
+		[ "$destroy_rc" = 0 ] || failed+="tofu destroy failed (rc $destroy_rc), "
+		[ "$compose_rc" = 0 ] || failed+="docker compose down failed (rc $compose_rc), "
+		[ "$volume_rc" = 0 ] || failed+="docker volume $uv_cache not removed, "
+		if [ -n "$failed" ]; then
+			echo "${failed}files kept" >&2
 			return 1
 		fi
 		rm -rf "${pdir:?}" "${dir:?}"
@@ -2746,7 +2768,7 @@ kafka-profile-spike-down:
 	}
 	down 2>&1 | mask | tee "$log"
 
-# Kafka profile spike (#394): patch the Kafka version and its metadataVersion, and wait until the rolling update is done (4.3.2 or 4.4.0).
+# Kafka profile spike (#394): patch the Kafka version and its metadataVersion, and wait until the rolling update is done (4.3.2 or 4.4.0). The overlay keeps its pin on 4.3.2, so a later kafka-profile-spike-up renders 4.3.2 again and asks Strimzi for a downgrade.
 kafka-profile-spike-upgrade version:
 	#!/usr/bin/env bash
 	umask 077
@@ -2821,7 +2843,7 @@ kafka-profile-spike-fault kind:
 			start=$(date +%s)
 			echo "$(stamp) hard reboot of node $node with broker pod $pod"
 			api POST "$base/instance/$instance/reboot" '{"type":"hard"}' > /dev/null
-			wait_pod "$pod" unready 300 || echo "$(stamp) pod $pod stayed Ready"
+			wait_pod "$pod" unready 300 2> /dev/null || { echo "$(stamp) pod $pod stayed Ready for 300 s" >&2; return 1; }
 			echo "$(stamp) pod $pod not Ready"
 		fi
 		wait_pod "$pod" ready 900
