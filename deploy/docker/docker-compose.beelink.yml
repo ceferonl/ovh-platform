@@ -169,7 +169,6 @@ services:
     profiles: !reset []
     user: "0:0"
     security_opt:
-      - no-new-privileges:true
       - label=disable
     tmpfs: !override
       - /tmp
@@ -186,7 +185,6 @@ services:
   node-exporter:
     profiles: !reset []
     security_opt:
-      - no-new-privileges:true
       - label=disable
     tmpfs: !override
       - /tmp
