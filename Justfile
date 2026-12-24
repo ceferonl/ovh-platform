@@ -895,6 +895,74 @@ spike-flink-down:
 	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_flink_secrets)}}
 
+# ─── Spike pseudonymisation with OpenBao (#380, separate Compose project) ────
+
+# Secret file of the spike, for the containers of the spike only.
+spike_openbao_secrets := home_directory() / ".config" / "platform" / "openbao-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing. The run adds the tokens and keys of both vaults.
+_spike-openbao-secret:
+	f={{quote(spike_openbao_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'OPENBAO_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the OpenBao spike from empty volumes: load with and without pseudonyms, check every place, measure, and close and revoke the customer vault. Logs a RESULT line per outcome, and exits with 1 if a check fails.
+spike-openbao-run: _spike-openbao-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	secrets={{quote(spike_openbao_secrets)}}
+	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
+	cd spikes/openbao-pseudonimisering
+	compose=(docker compose --env-file "$secrets")
+	# An init phase prints secrets on stdout, so only its stderr goes to the screen and to a log that the scan reads.
+	run_init() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
+	# Every other phase logs both streams, because a library can print a source value on stdout.
+	run() { local log=$1; shift; "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 | tee -a "$logs/$log.log" >&2; }
+	mkdir -p "$logs"
+	"${compose[@]}" --profile run down -v --remove-orphans
+	rm -f "$logs"/*.log
+	chmod 600 "$secrets"
+	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
+	"${compose[@]}" up -d --wait hr-source lake-db
+	"${compose[@]}" up -d klantkluis
+	run_init setup init-klant >> "$secrets"
+	"${compose[@]}" up -d kluis
+	run_init setup init-kluis >> "$secrets"
+	run setup source
+	run bron load bron
+	run pseudo load pseudo
+	run setup change
+	run bron load-again bron
+	run pseudo load-again pseudo
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	rc=0
+	run check check || rc=1
+	run check measure || rc=1
+	# Case 1: the customer vault is up. Case 2: it is down.
+	"${compose[@]}" restart kluis
+	run byok byok klant-aan || rc=1
+	"${compose[@]}" stop klantkluis
+	"${compose[@]}" restart kluis
+	run byok byok klant-uit || rc=1
+	"${compose[@]}" start klantkluis
+	run byok unseal-klant || rc=1
+	"${compose[@]}" up -d kluis
+	run byok byok hersteld || rc=1
+	# Case 4 goes before case 3, because after case 3 the vault never opens again.
+	run byok byok exporteerbaar || rc=1
+	run byok byok ingetrokken || rc=1
+	"${compose[@]}" restart kluis || true
+	run byok byok na-intrekken || rc=1
+	"${compose[@]}" ps -a --format 'STATE {{{{.Service}} {{{{.Status}}' kluis
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	run check scan-logs || rc=1
+	exit "$rc"
+
+# Stop the OpenBao spike stack, then remove its volumes, its logs and its secret file.
+spike-openbao-down:
+	{{_spike_cube_docker}}; f={{quote(spike_openbao_secrets)}}; if [ -f "$f" ]; then cd spikes/openbao-pseudonimisering && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -rf .data/openbao-spike
+	rm -f {{quote(spike_openbao_secrets)}}
+
 # ─── Spike schema registry (#166, separate Compose project) ───
 
 # Secret file of the spike, for the containers of the spike only.
@@ -1220,6 +1288,153 @@ spike-ducklake-destroy:
 # Stop the DuckLake S3 spike stack and remove its volumes. The secret file and the bucket stay.
 spike-ducklake-down:
 	{{_spike_cube_docker}}; cd spikes/ducklake-s3 && DUCKLAKE_S3_SPIKE_PG_PASSWORD=unused docker compose --profile run down -v --remove-orphans
+
+# ─── Spike Iceberg on S3 (#369, separate Compose project) ────────────────────
+
+# Secret file of the spike: the keys of the bucket recipe and the two secrets of the Compose project.
+spike_iceberg_secrets := home_directory() / ".config" / "platform" / "iceberg-s3-spike.secrets"
+
+# Spike #369: create the bucket, one owner and two readers in srdp-hhs-dev and write their keys to the spike secret file.
+spike-iceberg-s3-bucket:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	secrets="$cfg/iceberg-s3-spike.secrets"
+	cd deploy/opentofu/ovhcloud/iceberg-s3-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-iceberg-s3-spike.tfstate"
+	tofu apply -auto-approve -input=false 2>&1 | sed -E 's/[0-9a-f]{32}/<key>/g'
+	put ICEBERG_S3_SPIKE_BUCKET "$(tofu output -raw bucket)"
+	put ICEBERG_S3_SPIKE_ENDPOINT "$(tofu output -raw s3_endpoint)"
+	put ICEBERG_S3_SPIKE_REGION "$(tofu output -raw s3_region)"
+	put ICEBERG_S3_SPIKE_OWNER_ACCESS_KEY_ID "$(tofu output -raw owner_access_key_id)"
+	put ICEBERG_S3_SPIKE_OWNER_SECRET_ACCESS_KEY "$(tofu output -raw owner_secret_access_key)"
+	tofu output -json reader_keys | jq -r 'to_entries[] | [(.key | ascii_upcase), .value.access_key_id, .value.secret_access_key] | @tsv' | while IFS=$'\t' read -r reader id sec; do put "ICEBERG_S3_SPIKE_READER_${reader}_ACCESS_KEY_ID" "$id"; put "ICEBERG_S3_SPIKE_READER_${reader}_SECRET_ACCESS_KEY" "$sec"; done
+	echo "keys written to $secrets"
+
+# Add the Postgres password and the Lakekeeper encryption key to the spike secret file when a line is missing.
+_spike-iceberg-s3-secret:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f={{quote(spike_iceberg_secrets)}}
+	mkdir -p "$(dirname "$f")"
+	touch "$f"
+	chmod 600 "$f"
+	# A last line without a newline would merge with the appended line.
+	if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi
+	grep -q '^ICEBERG_S3_SPIKE_PG_PASSWORD=' "$f" || printf 'ICEBERG_S3_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> "$f"
+	grep -q '^ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=' "$f" || printf 'ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" >> "$f"
+
+# Spike #369: run one part of spike.py (checksums, maintenance, race or clean) from empty volumes. The mode (default, request, both or crc32) sets the checksum variables of checksums. maintenance and race take only both, and clean ignores it.
+spike-iceberg-s3-run part mode='both': _spike-iceberg-s3-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	part={{quote(part)}}
+	mode={{quote(mode)}}
+	case "$part" in
+	  checksums) ;;
+	  maintenance|race) [ "$mode" = both ] || { echo "the mode of $part must be both" >&2; exit 2; } ;;
+	  clean) mode=both ;;
+	  *) echo "part must be checksums, maintenance, race or clean" >&2; exit 2 ;;
+	esac
+	# The Java SDK rejects an empty variable, so a mode removes what it does not set.
+	unset AWS_REQUEST_CHECKSUM_CALCULATION AWS_RESPONSE_CHECKSUM_VALIDATION ICEBERG_S3_SPIKE_TRINO_CHECKSUM
+	case "$mode" in
+	  default) ;;
+	  request) export AWS_REQUEST_CHECKSUM_CALCULATION=when_required ;;
+	  both) export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required ;;
+	  crc32) export ICEBERG_S3_SPIKE_TRINO_CHECKSUM=CRC32 ;;
+	  *) echo "mode must be default, request, both or crc32" >&2; exit 2 ;;
+	esac
+	export ICEBERG_S3_SPIKE_MODE="$mode"
+	{{_spike_cube_docker}}
+	compose=(docker compose --env-file {{quote(spike_iceberg_secrets)}})
+	cd spikes/iceberg-s3
+	# clean only talks to S3, so it starts no engine and keeps the volumes.
+	if [ "$part" = clean ]; then
+	  "${compose[@]}" --profile run run --rm --no-deps -T runner "$part"
+	  exit 0
+	fi
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" build
+	"${compose[@]}" up -d --wait
+	# Log the checksum variables that each engine really has, and no other variable.
+	for service in trino jobmanager taskmanager sql-gateway; do
+	  id=$("${compose[@]}" ps -q "$service")
+	  found=$(docker inspect --format '{{{{json .Config.Env}}' "$id" | jq -c '[.[] | select(test("^AWS_.*CHECKSUM"))]')
+	  echo "CHECKSUM_ENV $service $found"
+	done
+	"${compose[@]}" --profile run run --rm -T runner "$part"
+
+# Spike #369: make the tables of both layouts, limit each reader to its own table and read with both keys. Run spike-iceberg-s3-bucket first.
+spike-iceberg-s3-layout: _spike-iceberg-s3-secret
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	# PyArrow reads from OVHcloud only with the response variable. Mode "both" sets the two variables.
+	unset ICEBERG_S3_SPIKE_TRINO_CHECKSUM
+	export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
+	export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+	export ICEBERG_S3_SPIKE_MODE=both
+	{{_spike_cube_docker}}
+	compose=(docker compose --env-file {{quote(spike_iceberg_secrets)}})
+	root="$PWD/deploy/opentofu/ovhcloud/iceberg-s3-spike"
+	log=$(mktemp)
+	trap 'rm -f "$log"' EXIT
+	cd spikes/iceberg-s3
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" build
+	"${compose[@]}" up -d --wait
+	"${compose[@]}" --profile run run --rm -T runner tables | tee "$log"
+	policy=$(sed -n 's/^POLICY //p' "$log")
+	if [ -z "$policy" ] || ! jq -es 'length == 1 and (.[0] | keys == ["default", "hash"])' <<<"$policy" >/dev/null; then
+	  echo "the part tables gave no POLICY line for exactly default and hash" >&2
+	  exit 1
+	fi
+	(
+	  cd "$root"
+	  tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-iceberg-s3-spike.tfstate"
+	  tofu apply -auto-approve -input=false -var "reader_access=$policy" 2>&1 | sed -E 's/[0-9a-f]{32}/<key>/g'
+	)
+	# The same stack reads the tables, because the catalog lives in its volume.
+	"${compose[@]}" --profile run run --rm -T runner layout
+
+# Spike #369: create the bucket, measure layout, checksums per mode, maintenance and the race, then stop the stack. The bucket stays.
+spike-iceberg-s3:
+	just spike-iceberg-s3-bucket
+	just spike-iceberg-s3-layout
+	just spike-iceberg-s3-run checksums default
+	just spike-iceberg-s3-run checksums request
+	just spike-iceberg-s3-run checksums both
+	just spike-iceberg-s3-run checksums crc32
+	just spike-iceberg-s3-run maintenance
+	just spike-iceberg-s3-run race
+	just spike-iceberg-s3-down
+
+# Spike #369: stop the stack, empty the bucket, destroy everything of the root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The two secrets of the Compose project stay.
+spike-iceberg-s3-destroy:
+	#!/usr/bin/env bash
+	{{_spike_access_prelude}}
+	secrets="$cfg/iceberg-s3-spike.secrets"
+	# A job that still writes would fill the bucket again.
+	just spike-iceberg-s3-down
+	# A failed first apply leaves no bucket line behind, and destroy must still clean up.
+	if [ -n "$(get ICEBERG_S3_SPIKE_BUCKET)" ]; then
+	  just spike-iceberg-s3-run clean
+	else
+	  echo "no bucket in $secrets, clean skipped" >&2
+	fi
+	cd deploy/opentofu/ovhcloud/iceberg-s3-spike
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-iceberg-s3-spike.tfstate"
+	tofu destroy -auto-approve -input=false 2>&1 | sed -E 's/[0-9a-f]{32}/<key>/g'
+	left=$(tofu state list)
+	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
+	[ ! -f "$secrets" ] || sed -i -n '/^ICEBERG_S3_SPIKE_\(PG_PASSWORD\|LAKEKEEPER_ENCRYPTION_KEY\)=/p' "$secrets"
+	echo "destroyed, state is empty"
+	# clean makes the network and the uv-cache volume again.
+	just spike-iceberg-s3-down
+
+# Stop the Iceberg S3 spike stack and remove its volumes. The secret file and the bucket stay.
+spike-iceberg-s3-down:
+	{{_spike_cube_docker}}; cd spikes/iceberg-s3 && ICEBERG_S3_SPIKE_PG_PASSWORD=unused ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=unused docker compose --profile run down -v --remove-orphans
 
 # ─── Production / infra ───────────────────────────────────────────────────────
 
