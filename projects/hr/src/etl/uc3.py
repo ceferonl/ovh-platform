@@ -11,8 +11,8 @@ import dagster as dg
 from pydantic import BaseModel, ConfigDict, Field, Secret, field_serializer, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.events import format_utc_micros
 from etl.gold_ods import ODS_ASSET_KEY
+from srdp.events.model import format_utc_micros
 from srdp.lineage.openlineage_bridge import OPENLINEAGE_NAME_KEY, OPENLINEAGE_NAMESPACE_KEY
 
 DELIVERED_TOPIC = "srdp.uc3.delivered"

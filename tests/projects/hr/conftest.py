@@ -98,11 +98,8 @@ def marquez_url(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def gold_events_env(monkeypatch):
-    """Point the gold event sensor at an unreachable broker, so every load of the code location works."""
-    monkeypatch.setenv("GOLD_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
-    monkeypatch.setenv("GOLD_EVENTS_USERNAME", "publisher")
-    monkeypatch.setenv("GOLD_EVENTS_PASSWORD", "synthetic")
+def code_location_gold_events(gold_events_env):
+    """Give every HR test the gold event settings, so every load of the code location works."""
 
 
 @pytest.fixture(autouse=True)

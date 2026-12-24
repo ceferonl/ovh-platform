@@ -14,8 +14,8 @@ from confluent_kafka import KafkaError, KafkaException
 from confluent_kafka.admin import AdminClient
 from pydantic import Secret
 
-from etl.event_listener import configure_logging
-from etl.events import TOPIC, GoldEventSettings, kafka_client_config
+from srdp.events.listener import configure_logging
+from srdp.events.model import TOPIC, GoldEventSettings, kafka_client_config
 
 TIMEOUT_SECONDS = 15
 CHECK_GROUP = "gold-event-access-check"
@@ -123,8 +123,9 @@ def check_bad_password_is_denied(settings: GoldEventSettings) -> str | None:
     """
     codes: list[int] = []
     wrong = settings.model_copy(update={"password": Secret(WRONG_PASSWORD)})
+    # The stub leaves callables such as `error_cb` out of the config type.
     admin = AdminClient(
-        {
+        {  # ty: ignore[invalid-argument-type]
             **kafka_client_config(wrong, CHECK_CLIENT_ID),
             "log_level": "0",
             "error_cb": lambda error: codes.append(error.code()),

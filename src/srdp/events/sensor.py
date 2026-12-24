@@ -14,7 +14,7 @@ import confluent_kafka
 import dagster as dg
 from confluent_kafka import KafkaError, Message
 
-from etl.events import (
+from srdp.events.model import (
     MAX_MODIFIED_AT_KEY,
     TOPIC,
     GoldEventSettings,

@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
 import json
-import os
 import subprocess
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from etl.events import (
+from srdp.events.model import (
     GoldEventSettings,
     GoldMaterializedEvent,
     InvalidEventError,
@@ -20,7 +18,6 @@ from etl.events import (
     parse_message,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
 RUN_ID = "3417c8a5-1430-48af-badb-9518dc7ccccb"
 MATERIALIZED_AT = datetime(2026, 12, 22, 8, 10, 3, tzinfo=UTC)
 FIELDS = {
@@ -171,10 +168,9 @@ def test_settings_need_all_three(monkeypatch):
 
 
 def test_events_does_not_import_dagster():
-    """Importing etl.events leaves dagster out of sys.modules."""
+    """Importing srdp.events.model leaves dagster out of sys.modules."""
     result = subprocess.run(
-        [sys.executable, "-c", "import etl.events, sys; assert 'dagster' not in sys.modules"],
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "projects/hr/src")},
+        [sys.executable, "-c", "import srdp.events.model, sys; assert 'dagster' not in sys.modules"],
         check=False,
     )
     assert result.returncode == 0

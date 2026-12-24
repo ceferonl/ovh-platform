@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Gold event listener: reads the gold events from Kafka and logs one line per event.
 
-Run it with ``python -m etl.event_listener``.
+Run it with ``python -m srdp.events.listener``.
 This module does not import Dagster.
 """
 
@@ -15,7 +15,7 @@ from typing import Protocol
 import confluent_kafka
 from confluent_kafka import Message
 
-from etl.events import (
+from srdp.events.model import (
     LISTENER_GROUP,
     TOPIC,
     GoldEventSettings,
@@ -65,7 +65,8 @@ def kafka_consumer(settings: GoldEventSettings) -> EventConsumer:
         "auto.offset.reset": "earliest",
         "enable.auto.commit": "false",
     }
-    return confluent_kafka.Consumer(config, logger=logging.getLogger(__name__))
+    # The stub makes `message` keyword-only, while the client also takes it by position, as `commit` passes it.
+    return confluent_kafka.Consumer(config, logger=logging.getLogger(__name__))  # ty: ignore[invalid-return-type]
 
 
 def handle_message(consumer: EventConsumer, message: Message) -> None:
@@ -84,7 +85,8 @@ def handle_message(consumer: EventConsumer, message: Message) -> None:
         logger.warning("Kafka error from poll: %s", error)
         return
     try:
-        line = format_event_line(parse_message(message.headers(), message.value()))
+        # The stub also allows dict and text headers, while a consumed message has a list with byte values.
+        line = format_event_line(parse_message(message.headers(), message.value()))  # ty: ignore[invalid-argument-type]
     except InvalidEventError as err:
         logger.error(  # noqa: TRY400
             "Invalid message at partition %s offset %s: %s", message.partition(), message.offset(), err

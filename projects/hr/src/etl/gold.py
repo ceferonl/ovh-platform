@@ -7,9 +7,9 @@ from datetime import UTC, date, datetime
 import dagster as dg
 import polars as pl
 
-from etl.events import MAX_MODIFIED_AT_KEY, format_utc_micros
 from etl.rules import COST_CENTRE_CODE_TYPE, is_active
 from etl.silver import LOAD_COLUMNS, ORGANISATION_TYPES, VALID_VERSION_ORDER, add_validity
+from srdp.events.watermark import watermark_metadata
 from srdp.layers import DELETED_AT_COLUMN, GOLD_SCHEMA, SILVER_SCHEMA, current_rows, latest_versions
 from srdp.lineage.columns import passthrough_lineage
 
@@ -398,22 +398,6 @@ def tree_check(organisations: pl.DataFrame) -> dg.AssetCheckResult:
         severity=dg.AssetCheckSeverity.ERROR,
         metadata={ROOT_COUNT_KEY: root_count, CYCLE_UNITS_KEY: CYCLE_SEPARATOR.join(cycles)},
     )
-
-
-def watermark_metadata(frame: pl.DataFrame) -> dict[str, dg.MetadataValue]:
-    """Build the watermark metadata of a gold frame.
-
-    Args:
-        frame: A gold table with a `modified_at` column.
-
-    Returns:
-        The highest `modified_at` as UTC text under `max_modified_at`, or a null value
-        when the frame has no `modified_at` value.
-    """
-    latest = frame.get_column("modified_at").max()
-    if latest is None:
-        return {MAX_MODIFIED_AT_KEY: dg.MetadataValue.null()}
-    return {MAX_MODIFIED_AT_KEY: dg.MetadataValue.text(format_utc_micros(latest))}
 
 
 def _silver_in(entity: str) -> dg.AssetIn:

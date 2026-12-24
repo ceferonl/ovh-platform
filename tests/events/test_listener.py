@@ -1,23 +1,28 @@
 # SPDX-License-Identifier: MPL-2.0
 import logging
-import os
 import subprocess
 import sys
 import threading
 from datetime import UTC, datetime
-from pathlib import Path
 
 import confluent_kafka as ck
 import pytest
 
-from etl.event_listener import POLL_TIMEOUT_SECONDS, handle_message, kafka_consumer, run
-from etl.events import LISTENER_GROUP, TOPIC, GoldEventSettings, GoldMaterializedEvent, encode_value, event_headers
+from srdp.events.listener import POLL_TIMEOUT_SECONDS, handle_message, kafka_consumer, run
+from srdp.events.model import (
+    LISTENER_GROUP,
+    TOPIC,
+    GoldEventSettings,
+    GoldMaterializedEvent,
+    encode_value,
+    event_headers,
+)
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
 MATERIALIZED_AT = datetime(2026, 12, 22, 8, 10, 3, tzinfo=UTC)
 WATERMARK = datetime(2026, 12, 22, 8, 9, 41, 123456, tzinfo=UTC)
 RUN_ID = "3417c8a5-1430-48af-badb-9518dc7ccccb"
 LINE = f"2026-12-22T08:10:03Z gold/hr_employee rows=200 max_modified_at=2026-12-22T08:09:41.123456Z run={RUN_ID}"
+pytestmark = pytest.mark.usefixtures("gold_events_env")
 
 
 class FakeConsumer:
@@ -143,10 +148,9 @@ def test_poll_timeout_is_one_second():
 
 
 def test_listener_does_not_import_dagster():
-    """Importing etl.event_listener leaves dagster out of sys.modules."""
+    """Importing srdp.events.listener leaves dagster out of sys.modules."""
     result = subprocess.run(
-        [sys.executable, "-c", "import etl.event_listener, sys; assert 'dagster' not in sys.modules"],
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "projects/hr/src")},
+        [sys.executable, "-c", "import srdp.events.listener, sys; assert 'dagster' not in sys.modules"],
         check=False,
     )
     assert result.returncode == 0

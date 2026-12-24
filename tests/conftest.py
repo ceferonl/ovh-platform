@@ -87,6 +87,14 @@ def postgres() -> Iterator[Postgres]:
 
 
 @pytest.fixture
+def gold_events_env(monkeypatch):
+    """Point the gold event settings at an unreachable broker."""
+    monkeypatch.setenv("GOLD_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("GOLD_EVENTS_USERNAME", "publisher")
+    monkeypatch.setenv("GOLD_EVENTS_PASSWORD", "synthetic")
+
+
+@pytest.fixture
 def ducklake_settings(monkeypatch, postgres, tmp_path):
     """DuckLake settings for an initialised fresh catalog, with local data files."""
     database = f"ducklake_{uuid.uuid4().hex[:8]}"

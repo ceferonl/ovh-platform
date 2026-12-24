@@ -15,7 +15,6 @@ import dagster as dg
 from confluent_kafka import OFFSET_BEGINNING, Message, TopicPartition
 from pydantic import ValidationError
 
-from etl.events import EVENT_TYPE
 from etl.uc3 import (
     DELIVERED_TOPIC,
     DELIVERY_ASSET_KEY,
@@ -25,6 +24,7 @@ from etl.uc3 import (
     Uc3DeliveryEventSettings,
     delivery_metadata,
 )
+from srdp.events.model import EVENT_TYPE
 
 DELIVERY_SENSOR_NAME = "uc3_delivery_sensor"
 DELIVERY_SENSOR_GROUP = "uc3-delivery-sensor"

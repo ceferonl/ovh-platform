@@ -116,7 +116,7 @@ def test_kafka_access_rules(runner: Runner, target_settings: TargetSettings) -> 
     _skip_on_kubernetes(
         target_settings, f"the gold event listener has no Kubernetes workload yet, see {INTEGRATION_LAYER_ISSUE}"
     )
-    runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "etl.event_access_check"], None)
+    runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "srdp.events.access_check"], None)
 
 
 @pytest.mark.integration

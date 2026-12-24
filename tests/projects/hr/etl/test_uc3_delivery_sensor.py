@@ -8,7 +8,6 @@ import dagster as dg
 import pytest
 from confluent_kafka import OFFSET_BEGINNING, TopicPartition
 
-from etl.events import EVENT_TYPE
 from etl.uc3 import (
     DELIVERED_TOPIC,
     DELIVERY_ASSET_KEY,
@@ -27,6 +26,7 @@ from etl.uc3_delivery_sensor import (
     make_uc3_delivery_sensor,
     read_deliveries,
 )
+from srdp.events.model import EVENT_TYPE
 
 VALUE = b"""{
   "asset_key": ["uc3", "hr_csv_delivery"],

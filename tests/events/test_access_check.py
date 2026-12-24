@@ -1,18 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
 import logging
-import os
 import subprocess
 import sys
-from pathlib import Path
 
 import confluent_kafka as ck
 import pytest
 
-from etl import event_access_check
-from etl.event_access_check import check_bad_password_is_denied, check_subscriber_cannot_publish
-from etl.events import GoldEventSettings
+from srdp.events import access_check
+from srdp.events.access_check import check_bad_password_is_denied, check_subscriber_cannot_publish
+from srdp.events.model import GoldEventSettings
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+pytestmark = pytest.mark.usefixtures("gold_events_env")
 
 
 class AcceptingProducer:
@@ -109,19 +107,19 @@ def test_bad_password_client_is_quiet(monkeypatch):
             del timeout
             return 0
 
-    monkeypatch.setattr(event_access_check, "AdminClient", FakeAdmin)
+    monkeypatch.setattr(access_check, "AdminClient", FakeAdmin)
     assert check_bad_password_is_denied(GoldEventSettings()) is None
     assert seen["config"]["log_level"] == "0"  # ty: ignore[invalid-argument-type]
-    assert seen["kwargs"] == {"logger": event_access_check.logger}
+    assert seen["kwargs"] == {"logger": access_check.logger}
 
 
 def test_access_check_fails_on_unexpected_success(monkeypatch, caplog):
     """Two passing checks and one failing check give two PASS lines, one FAIL line and exit 1."""
-    monkeypatch.setattr(event_access_check, "check_subscriber_cannot_publish", lambda _settings: None)
-    monkeypatch.setattr(event_access_check, "check_foreign_group_is_denied", lambda _settings: "group read a message")
-    monkeypatch.setattr(event_access_check, "check_bad_password_is_denied", lambda _settings: None)
+    monkeypatch.setattr(access_check, "check_subscriber_cannot_publish", lambda _settings: None)
+    monkeypatch.setattr(access_check, "check_foreign_group_is_denied", lambda _settings: "group read a message")
+    monkeypatch.setattr(access_check, "check_bad_password_is_denied", lambda _settings: None)
     with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as caught:
-        event_access_check.main()
+        access_check.main()
     assert caught.value.code == 1
     assert [record.getMessage() for record in caplog.records] == [
         "PASS subscriber_cannot_publish",
@@ -131,10 +129,9 @@ def test_access_check_fails_on_unexpected_success(monkeypatch, caplog):
 
 
 def test_access_check_does_not_import_dagster():
-    """Importing etl.event_access_check leaves dagster out of sys.modules."""
+    """Importing srdp.events.access_check leaves dagster out of sys.modules."""
     result = subprocess.run(
-        [sys.executable, "-c", "import etl.event_access_check, sys; assert 'dagster' not in sys.modules"],
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "projects/hr/src")},
+        [sys.executable, "-c", "import srdp.events.access_check, sys; assert 'dagster' not in sys.modules"],
         check=False,
     )
     assert result.returncode == 0
