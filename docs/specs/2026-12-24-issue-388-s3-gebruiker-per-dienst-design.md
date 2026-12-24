@@ -38,7 +38,8 @@ Niet in dit issue:
 - Een splitsing van de code location `hr`.
 - Rechten in de catalogus.
   De Postgres-rollen `ducklake_writer` en `ducklake_reader` blijven gedeeld, dus elke dienst ziet nog steeds de namen, de kolommen en de statistieken van alle tabellen.
-  Kleine tabellen kunnen als ingelijnde rijen in de catalogus staan, want SRDP zet bij `ATTACH` geen limiet daarvoor (`src/srdp/io/ducklake.py:479-484`).
+  Kleine tabellen staan als ingelijnde rijen in de catalogus, want SRDP zet bij `ATTACH` geen limiet daarvoor (`src/srdp/io/ducklake.py:479-484`).
+  In een lokale proef met DuckDB 2.0.0 gaf een tabel van 10 rijen geen bestand, en een tabel van 11 rijen wel.
   Die rijen vallen buiten het S3-beleid.
 - Een nette foutmelding van de API voor een laag die zij niet mag lezen.
 
@@ -50,12 +51,15 @@ Niet in dit issue:
 | Dagster `cbs-example` | `srdp-ducklake-s3-cbs-example` | lezen en schrijven | `main` | asset keys van één segment komen in `main` |
 | API | `srdp-ducklake-s3-api` | lezen | `main`, `gold`, `platinum` | het draaiboek gebruikt de preview van `platinum` als terugval (`docs/demo/draaiboek.md:316`) |
 | DuckDB UI | `srdp-ducklake-s3-duckdb-ui` | lezen | alle zes | de queries van het draaiboek lezen `bronze` tot en met `platinum` (`docs/demo/draaiboek.md:285-305`) |
-| Streamlit | `srdp-ducklake-s3-streamlit` | lezen | `main` | `projects/cbs-example/streamlit/app.py:26-33` |
+| Streamlit | `srdp-ducklake-s3-streamlit` | lezen | `platinum` | op pad C draait hier het HR-dashboard (`deploy/kubernetes/srdp-chart/values-hr.yaml:2-5`), en dat leest `platinum.fte_per_ou` (`projects/hr/src/report/data.py:15`) *(r1-f1)* |
 | Marimo | `srdp-ducklake-s3-marimo` | lezen | `main` | `projects/cbs-example/notebooks/app.py` |
 | Eigenaar van de bucket | geen | eigenaar | alles | alleen voor `padc-down` en de sleutelcontrole |
 
 De indeling van de API en de DuckDB UI is een voorstel.
-De API verliest `bronze`, `silver` en `quarantine`, en een preview van die lagen geeft op pad C een fout.
+De API kan de databestanden van `bronze`, `silver` en `quarantine` niet lezen, en een preview van een tabel met bestanden in die lagen geeft op pad C een fout.
+Een kleine tabel blijft leesbaar, want haar rijen staan in de catalogus.
+Dat geldt in de demo voor `quarantine.hr_employment`, met drie rijen.
+Een gelekte S3-sleutel van de API opent die rijen niet, en de API zelf of haar catalogus-login wel. *(r1-f6)*
 Zij heeft de afgekeurde HR-rijen niet nodig, want de Dagster-check `no_rejected_rows` geeft al het signaal en het aantal (`projects/hr/src/etl/quarantine.py:33-47`).
 Alleen de terugval van stap DP-5 in het draaiboek gebruikt nu de preview van `quarantine`, en die terugval verandert.
 De DuckDB UI houdt alle lagen, omdat het een hulpmiddel voor beheerders is en het draaiboek haar zo gebruikt.
@@ -65,6 +69,11 @@ Haar gelekte sleutel opent dus nog steeds alles, alleen om te lezen.
 
 ### Opslagmodule
 
+- De nieuwe indeling komt in een eigen module naast `modules/storage`.
+  De bestaande module blijft ongewijzigd tot dev is overgezet, want een nieuwe eigenaar in die module vervangt de live bucket.
+  Stage en prod gaan direct naar de nieuwe module, nadat de uitvoerder in de state heeft gezien dat ze geen opslag hebben.
+- De bewaking tegen verwijderen dekt beide moduleadressen, in `Justfile:1364` en in `deploy/opentofu/ovhcloud/pad-c/hub/templates/padc-tofu.sh.tftpl:123`.
+  Het script op de Atlantis-VM verandert alleen met een hub-apply, en een test dekt beide adressen.
 - Een vaste map `services` in de module noemt per dienst de lagen en of hij mag schrijven.
   Dev, stage en prod krijgen zo dezelfde indeling.
 - `for_each` over die map maakt per dienst een gebruiker, een credential en een policy, zoals `deploy/opentofu/ovhcloud/storage-access-spike/main.tf:57-111` dat per laag doet.
@@ -81,7 +90,8 @@ Haar gelekte sleutel opent dus nog steeds alles, alleen om te lezen.
 - Een aparte gebruiker is eigenaar van de bucket.
   Volgens de IAM-gids van OVHcloud geldt een impliciete weigering niet voor de eigenaar, en daarom mag een dienst geen eigenaar zijn.
 - De module geeft één gevoelige output met de sleutels per dienst, en twee gevoelige outputs met de sleutel van de eigenaar.
-  De outputs voor writer en reader vervallen, ook in de drie roots.
+  De outputs voor writer en reader vervallen, op dev pas bij het opruimen.
+  `_padc-destroy` leest dan de sleutel van de eigenaar in plaats van die van de writer (`Justfile:2941-2942`).
 
 De exacte waarde `<lake_prefix>/` is nodig voor de wachtcontainer, die de hele map van de omgeving opvraagt (`deploy/kubernetes/srdp-chart/values-padc.yaml:244-300`).
 Daardoor kan elke sleutel de bestandsnamen van alle lagen zien, en de inhoud alleen van zijn eigen lagen.
@@ -90,10 +100,13 @@ De spike testte deze exacte waarde niet, dus de sleutelcontrole meet haar.
 
 ### Secrets
 
-- De module `secrets` maakt zes paden `srdp/srdp-ducklake-s3-<dienst>` met `key-id` en `secret`, in plaats van de paden voor writer en reader.
+- De module `secrets` maakt zes paden `srdp/srdp-ducklake-s3-<dienst>` met `key-id` en `secret`.
+  De paden voor writer en reader blijven bestaan tot het opruimen van dev.
 - De sleutel van de eigenaar gaat niet naar Secret Manager.
   Hij staat alleen in de OpenTofu-state en in de outputs van de root.
-- `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml` krijgt zes ExternalSecrets, en verliest die voor writer en reader.
+- `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml` krijgt zes ExternalSecrets, en verliest die voor writer en reader pas bij het opruimen.
+  Flux past dit bestand direct na een merge toe, en de chart op dev verandert pas met de pin.
+  Haalt een PR ze eerder weg, dan start de oude chart zonder sleutel. *(r1-f2)*
 - Het kopcommentaar van `deploy/secrets.toml` noemt de zes Secrets met hun sleutels, zoals het nu `postgres-ca` en `srdp-entra` noemt.
   Ze krijgen geen `[[secret]]`-regel, want zo'n regel laat Compose, kind, Scaleway en Azure een sleutel maken die niemand daar gebruikt.
 - `srdp-ducklake-s3-writer` en `srdp-ducklake-s3-reader` blijven in `deploy/secrets.toml` voor de andere omgevingen.
@@ -125,20 +138,27 @@ De spike testte deze exacte waarde niet, dus de sleutelcontrole meet haar.
 ### Een gelekte sleutel vervangen
 
 `padc-apply` kan een gebruiker niet vervangen.
-`plan_guard` stopt elk plan dat iets onder `module.storage.` verwijdert (`src/srdp/setup/plan_guard.py`, `find_false_recreates`).
-Die bewaking blijft zoals zij is.
+`plan_guard` stopt elk plan dat iets in de opslag verwijdert (`src/srdp/setup/plan_guard.py`, `find_false_recreates`).
+Die regel blijft gelden voor `padc-apply` en Atlantis.
 
 `just padc-s3-key-replace <env> <dienst>` doet daarom deze stappen.
 
-1. Het maakt een plan met `-replace` op de gebruiker van die ene dienst.
-2. Een eigen controle accepteert het plan alleen als het precies de gebruiker, de credential en de policy van die dienst vervangt.
-   Elke andere wijziging stopt het recept.
-3. Het past het opgeslagen plan toe.
+1. Het bewaart de huidige sleutel van de dienst in een bestand met mode 600 in `~/.config/platform/`.
+   Een herhaalde run overschrijft dat bestand niet. *(r1-f7)*
+2. Het maakt een plan met `-replace` op de gebruiker van die ene dienst, en met `-target` op de gebruiker, de credential en de policy van die dienst.
+   Zo houdt ander openstaand werk, zoals een gewijzigde node, het vervangen niet tegen. *(r1-f4)*
+3. Een eigen controle accepteert alleen wijzigingen op die drie adressen.
+   Elke wijziging op een ander adres stopt het recept.
+   Op de drie adressen mag het plan vervangen of aanmaken, ook na een halve apply met een tainted gebruiker.
+   Een herhaalde run maakt het werk zo af. *(r1-f3)*
+4. Het past het opgeslagen plan toe.
    OpenTofu verwijdert de oude gebruiker eerst.
-4. Het draait `just padc-secrets <env>`, ververst de ExternalSecret en herstart de pods van de dienst.
+5. Het controleert dat de output een andere sleutel geeft dan het bewaarde bestand.
+6. Het draait `just padc-secrets <env>`, ververst de ExternalSecret en herstart de pods van de dienst.
 
-De controle staat in een eigen module, want een wijziging aan `plan_guard.py` vraagt ook een apply van de hub (`deploy/opentofu/ovhcloud/pad-c/hub/atlantis.tf:153`).
-De dienst werkt niet tussen stap 3 en het einde van stap 4.
+In een lokale proef met OpenTofu werkte een apply met `-target` ook de samengestelde output bij waaruit `padc-secrets` leest (`Justfile:1489`).
+De controle staat in een eigen module, want Atlantis gebruikt `plan_guard.py` ook en mag deze uitzondering niet krijgen.
+De dienst werkt niet tussen stap 4 en het einde van stap 6.
 
 ### Runbook
 
@@ -146,29 +166,54 @@ De dienst werkt niet tussen stap 3 en het einde van stap 4.
 Het bevat:
 
 - hoe de operator bepaalt van welke dienst de sleutel is, en welke lagen dus open lagen,
-- het vervangen met `just padc-s3-key-replace`, en daarna het meten van de weigering met de oude sleutel,
+- het vervangen met `just padc-s3-key-replace`, en wat de operator doet als het halverwege stopt,
+- het meten van de weigering met de bewaarde oude sleutel, en daarna het verwijderen van dat bestand,
+- de rijen van kleine tabellen, die in de catalogus staan en die een S3-sleutel dus niet opent of afschermt,
 - de waarschuwing dat alleen een credential intrekken geen noodrem is, met de gemeten tijden en het aantal metingen,
 - de grens van dit middel, namelijk dat de weigering in de spike pas na 34 s tot 177 s kwam,
 - de sleutel van de eigenaar.
   Zijn gebruiker vervangen vervangt ook de bucket, want `owner_user_id` wijzigen maakt de bucket opnieuw volgens de documentatie van de provider.
-  Bij een lek van deze sleutel bouwt de operator de omgeving opnieuw op met `padc-down` en `padc-up`.
+  Bij een lek van deze sleutel bouwt de operator de omgeving opnieuw op met `padc-down` en `padc-up`, volgens "Destroy through Atlantis" in `docs/06-deployment.md`. *(r1-f5)*
 
 ### Uitrol op dev
 
-De nieuwe eigenaar vervangt de bucket, en `plan_guard` stopt zo'n plan.
-Dev krijgt daarom een verse installatie, en de data op dev is synthetisch.
+De nieuwe eigenaar vraagt een nieuwe bucket.
+#356 wilde de lakehouse-bucket van dev al vervangen vanwege de naam.
+De maintainer koos op 2026-12-24 voor één bucketwissel, en die gebeurt in #388.
+Dev blijft staan, en de data gaat mee. *(r1-f2, r1-f5)*
 
-1. Draai `just padc-down dev` vóór de merge.
-   Het recept leest nu de outputs van de writer uit de state (`Justfile:2941-2942`), en de nieuwe versie leest die van de eigenaar.
-2. Merge, en breng een release van de chart uit, want dev draait een vaste chartversie (`deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml:7`).
-3. Draai `just padc-up dev`.
-4. Draai de sleutelcontrole en de keten van `hr`.
-5. Vervang als oefening de sleutel van één app, en meet de weigering van de oude sleutel.
-6. Laat de eigenaar van het account de oude paden voor writer en reader uit Secret Manager verwijderen.
-   Het apply-account heeft daar geen recht op.
+De wissel begint pas als #356 klaar is met de namen en de upgrade van de chart.
+Dan kent `deploy/gitops/srdp/base/helmchart.yaml` de nieuwe `valuesFiles` en de nieuwe cosign-regex.
+De stappen komen uit sectie 5.4 van het ontwerp van #356, aangevuld met de sleutels per dienst.
 
-Stap 1 raakt andere sessies die dev gebruiken, dus de uitvoerder controleert dat eerst.
-Lukt de live run niet in dezelfde PR, dan blijft #388 open en zegt de PR wat niet getest is.
+1. PR 1 zet de nieuwe module op dev naast `module.storage`, met zes nieuwe paden en ExternalSecrets, de bewaking op beide adressen en de chart met `keySecrets`.
+   De naam van de bucket volgt uit `local.name`, dus zonder `hhs`.
+   Na de merge volgen een hub-apply, `just padc-apply dev` en `just padc-secrets dev`.
+   Het platform schrijft nog naar de oude bucket.
+2. Een release van de chart bevat `keySecrets`.
+   De pin op dev verandert nog niet, want de nieuwe sleutels openen de oude bucket niet.
+3. Alles wat schrijft, staat stil: de schedules, de sensoren en de lopende runs.
+   De uitvoerder legt het aantal rijen per tabel vast.
+4. De uitvoerder kopieert alle objecten met de sleutel van de nieuwe eigenaar en een leessleutel van de oude bucket, en vergelijkt aantal, grootte en checksum.
+5. De uitvoerder controleert in de catalogus dat elk bestandspad relatief is.
+   Bij een absoluut pad stopt de wissel.
+6. PR 2 wijst de chartwaarden naar de nieuwe bucket en zet de pin op de nieuwe chart, in één merge.
+   Vlak daarna volgen `just padc-apply dev` en `just padc-secrets dev`, en de uitvoerder zet het bewaarde basispad in de catalogus op de nieuwe bucket.
+   Dat basispad is nodig voor dlt, dat zonder `OVERRIDE_DATA_PATH` koppelt (`projects/hr/src/etl/ingest.py:65-76`).
+7. Het aantal rijen per tabel is gelijk aan stap 3, en de sleutelcontrole slaagt.
+8. De schrijvers starten.
+   Eén load via dlt en één run van de keten van `hr` slagen.
+9. De uitvoerder vervangt als oefening de sleutel van één app, en meet de weigering van de oude sleutel.
+10. PR 3 ruimt op.
+    De oude module en de paden voor writer en reader gaan uit de state met `removed` en `destroy = false`, zoals in `deploy/opentofu/ovhcloud/pad-c/envs/dev/main.tf:108-122`.
+    De ExternalSecrets en de outputs voor writer en reader verdwijnen.
+11. De oude bucket en zijn twee gebruikers verdwijnen, en de eigenaar van het account verwijdert de oude paden uit Secret Manager.
+    Zolang ze bestaan, opent een gelekte oude sleutel nog een kopie van alle data.
+
+Tot stap 8 is de terugweg het terugdraaien van PR 2 en van het basispad, want de oude bucket is niet gewijzigd.
+Vanaf stap 8 vraagt de terugweg eerst een kopie van de nieuwe bestanden naar de oude bucket, met de schrijvers weer stil.
+Stap 3 tot en met 8 leggen dev stil voor andere sessies, dus de uitvoerder controleert eerst dat niemand dev gebruikt.
+Tot stap 11 klaar is, blijft #388 open, en elke PR zegt wat niet getest is.
 
 ## Tests
 
@@ -177,8 +222,10 @@ Lukt de live run niet in dezelfde PR, dan blijft #388 open en zegt de PR wat nie
 - De bestaande tests in `tests/deploy/test_pad_c.py`, `tests/deploy/test_gitops.py` en `tests/setup/test_okms_secrets.py` volgen de nieuwe namen.
 - Een charttest toont dat een render zonder `keySecrets` gelijk blijft, en dat pad C elke dienst zijn eigen Secret geeft.
 - Een test vergelijkt de namen in de module, de ExternalSecrets, de chart en het commentaar in `deploy/secrets.toml`.
+- Een charttest legt voor pad C de image van elke app naast de lagen in de map `services`, zodat een andere app achter dezelfde dienst opvalt.
 - De twee recepten krijgen offline tests met een nagemaakte S3-client en nagemaakte plannen.
   Eén plan raakt ook de bucket, en de controle weigert het.
+  Eén plan komt na een halve apply, en de controle accepteert het.
 
 ## Documentatie
 
@@ -191,7 +238,8 @@ Lukt de live run niet in dezelfde PR, dan blijft #388 open en zegt de PR wat nie
 
 ## Teksten op GitHub
 
-Na goedkeuring van deze spec veranderen deze teksten.
+Na goedkeuring van deze spec zijn deze teksten veranderd.
+Daarnaast krijgt #388 #356 als blokkade, en verhuist de bucketwissel in de spec van #356 naar #388.
 
 - **Titel van #388:** "S3-gebruiker per dienst en runbook voor een gelekte sleutel in pad C".
 - **Criterium 1:** de opslagmodule maakt per dienst een S3-gebruiker met een policy op zijn lagen.
