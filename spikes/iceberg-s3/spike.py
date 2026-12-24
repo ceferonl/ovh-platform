@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Iceberg on S3 spike (#369): Lakekeeper, DuckDB, PyIceberg, Trino and Flink on OVHcloud Object Storage.
 
-Usage: ``python spike.py <part>``, with part ``tables``, ``layout``, ``checksums`` or ``clean``.
+Usage: ``python spike.py <part>``, with part ``tables``, ``layout``, ``checksums``, ``maintenance`` or ``clean``.
 Every outcome is one ``RESULT`` log line.
 Every log line passes through ``cases.redact`` first.
 """
@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Collection
 from contextlib import closing
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Literal
 
@@ -27,10 +28,12 @@ from cases import (
     PolicyRound,
     ReadAttempt,
     Result,
+    StepKeys,
     WrittenFiles,
     access_result,
     checksum_case,
     checksum_clients,
+    control_error,
     data_files,
     delete_result,
     diff_listing,
@@ -38,7 +41,11 @@ from cases import (
     failed_result,
     is_refusal,
     key_of,
+    maintenance_result,
     multipart_result,
+    objects_line,
+    orphan_keys,
+    orphans_line,
     other_read_result,
     own_read_result,
     policy_active,
@@ -49,6 +56,7 @@ from cases import (
     run_id_of,
     small_result,
     sql_values,
+    step_evidence,
     table_properties,
     write_result,
 )
@@ -56,6 +64,7 @@ from engines import (
     cancel_job,
     cluster_overview,
     create_warehouse,
+    delete_file_keys,
     duckdb_connection,
     flink_session,
     job_failure,
@@ -106,6 +115,14 @@ FLINK_ROWS = 400_000
 # s3fs uploads in parts of 50 MB, and the file with one UUID per row is 43 MB.
 PYICEBERG_UUIDS = 2
 FLINK_TEXT_LENGTH = 100
+MAINTAINED_INSERTS = 10
+NEIGHBOUR_INSERTS = 2
+# LastModified has a resolution of 1 s, and the clocks of the runner, Trino and S3 can differ.
+RETENTION_PAUSE = 5
+WATCH_INTERVAL = 5
+PURGE_TIMEOUT = 180
+# A drop without purge has no end to wait for, so the spike watches the table directory for this long.
+DROP_WATCH = 60
 
 
 @dataclass(frozen=True)
@@ -651,6 +668,285 @@ def part_checksums(run_id: str) -> int:
     return 1 if broken else 0
 
 
+# ─── Part maintenance ─────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class MaintenanceTable:
+    """A table of the part maintenance, its key prefix, and the row count and scanned characters of its rows.
+
+    ``delete_files`` has the keys of its delete files. No maintenance action adds one.
+    """
+
+    layout: "Layout"
+    name: Literal["by_trino", "by_pyiceberg", "neighbour"]
+    prefix: str
+    expected: tuple[int, int]
+    delete_files: frozenset[str]
+
+    @property
+    def identifier(self) -> str:
+        """The namespace and the name of the table."""
+        return f"maintenance_{self.layout}.{self.name}"
+
+
+@dataclass(frozen=True)
+class MaintenanceRun:
+    """The clients of the part maintenance, the prefix that it lists and the table that no step may touch."""
+
+    bucket: str
+    catalog: "Catalog"
+    client: "BaseClient"
+    listed_prefix: str
+    neighbour: MaintenanceTable
+
+
+@dataclass(frozen=True)
+class MaintenanceStep:
+    """One maintenance action on a table.
+
+    ``due`` has the keys that the action must remove. With ``lost_is_due`` these are the keys to which the table
+    no longer refers after the action.
+    """
+
+    case: str
+    table: MaintenanceTable
+    run: Callable[[], object]
+    expect_removed: bool
+    due: frozenset[str] = frozenset()
+    lost_is_due: bool = False
+    drops_table: bool = False
+
+
+def create_maintained(
+    catalog: "Catalog", bucket: str, layout: "Layout", name: Literal["by_trino", "by_pyiceberg", "neighbour"]
+) -> MaintenanceTable:
+    """Create a table and fill it with Trino, one row per INSERT. Tables under maintenance also get an UPDATE and a DELETE."""
+    identifier = f"maintenance_{layout}.{name}"
+    created = catalog.create_table(
+        identifier, schema=TABLE_SCHEMA, properties={"format-version": "2", **table_properties(layout)}
+    )
+    names = {
+        row_id: f"row-{row_id}"
+        for row_id in range(1, 1 + (NEIGHBOUR_INSERTS if name == "neighbour" else MAINTAINED_INSERTS))
+    }
+    for row_id, text in names.items():
+        trino_query(f"INSERT INTO iceberg.{identifier} VALUES {sql_values([(row_id, name, text, row_id)])}")  # noqa: S608 - only constants of the spike
+    if name != "neighbour":
+        names[1] = "updated"
+        trino_query(f"UPDATE iceberg.{identifier} SET name = '{names[1]}' WHERE id = 1")  # noqa: S608 - only constants of the spike
+        del names[2]
+        trino_query(f"DELETE FROM iceberg.{identifier} WHERE id = 2")  # noqa: S608 - only constants of the spike
+    expected = (len(names), sum(len(text) for text in names.values()))
+    delete_files = frozenset(delete_file_keys(catalog.load_table(identifier), bucket))
+    return MaintenanceTable(layout, name, key_of(created.location(), bucket), expected, delete_files)
+
+
+def check_rows(table: MaintenanceTable) -> str | None:
+    """Return why Trino does not read the expected rows, or None.
+
+    Trino answers ``count(*)`` from the metadata, so only the scan of a column reads the data files.
+    """
+    ((count,),) = trino_query(f"SELECT count(*) FROM iceberg.{table.identifier}")  # noqa: S608 - only constants of the spike
+    ((scanned,),) = trino_query(f"SELECT sum(length(name)) FROM iceberg.{table.identifier}")  # noqa: S608 - only constants of the spike
+    return control_error(table.name, (count, scanned), table.expected)
+
+
+def measure_step(run: MaintenanceRun, step: MaintenanceStep) -> frozenset[str]:
+    """Run one maintenance action between two listings and log its result and the kinds of the objects.
+
+    Returns:
+        The keys to which the table no longer refers after the action, or no keys for a dropped table.
+    """
+
+    def listing() -> frozenset[str]:
+        return frozenset(list_keys(run.client, run.bucket, run.listed_prefix))
+
+    referenced = frozenset(referenced_keys(run.catalog.load_table(step.table.identifier), run.bucket))
+    before = listing()
+    errors: list[str] = []
+    try:
+        step.run()
+    except Exception as err:  # noqa: BLE001 - a failed action is a measurement
+        errors.append(describe(err))
+    after = listing()
+    own: frozenset[str] = frozenset()
+    neighbour: frozenset[str] = frozenset()
+    lost: frozenset[str] = frozenset()
+    try:
+        neighbour = frozenset(referenced_keys(run.catalog.load_table(run.neighbour.identifier), run.bucket))
+        if not step.drops_table:
+            own = frozenset(referenced_keys(run.catalog.load_table(step.table.identifier), run.bucket))
+            lost = referenced - own
+        checked = (run.neighbour,) if step.drops_table else (step.table, run.neighbour)
+        errors.extend(error for error in map(check_rows, checked) if error is not None)
+    except Exception as err:  # noqa: BLE001 - a table that is no longer readable is a measurement
+        errors.append(describe(err))
+    keys = StepKeys(before, after, lost if step.lost_is_due else step.due, own, neighbour, step.table.delete_files)
+    evidence = step_evidence(keys, "; ".join(errors) or None)
+    emit(maintenance_result(step.case, evidence, expect_removed=step.expect_removed))
+    logger.info("%s", objects_line(step.case, keys, step.table.prefix))
+    return lost
+
+
+def watch_directory(run: MaintenanceRun, case: str, table: MaintenanceTable, limit: float) -> None:
+    """List the directory of a table until it is empty or the limit in seconds has passed, and log the time."""
+    start = time.monotonic()
+    while True:
+        left = len(list_keys(run.client, run.bucket, f"{table.prefix}/"))
+        waited = time.monotonic() - start
+        if left == 0 or waited >= limit:
+            break
+        time.sleep(WATCH_INTERVAL)
+    logger.info("WATCH %s waited=%.1f s left=%d", case, waited, left)
+
+
+def execute_in_trino(table: MaintenanceTable, command: str) -> None:
+    """Run a table procedure of Trino."""
+    trino_query(f"ALTER TABLE iceberg.{table.identifier} EXECUTE {command}")
+
+
+def execute_without_retention(table: MaintenanceTable, command: str) -> None:
+    """Wait until every object is older than the clock differences, then run a table procedure with 0 s of retention."""
+    time.sleep(RETENTION_PAUSE)
+    execute_in_trino(table, f"{command}(retention_threshold => '0s')")
+
+
+def expire_with_pyiceberg(run: MaintenanceRun, table: MaintenanceTable) -> None:
+    """Wait as for Trino, then expire every snapshot except the current one with PyIceberg."""
+    time.sleep(RETENTION_PAUSE)
+    loaded = run.catalog.load_table(table.identifier)
+    loaded.maintenance.expire_snapshots().older_than(datetime.now(UTC)).commit()
+
+
+def plant_orphans(run: MaintenanceRun, table: MaintenanceTable) -> frozenset[str]:
+    """Put two objects in the table directory that no metadata refers to and return their keys."""
+    keys = orphan_keys(table.prefix)
+    for key in keys:
+        run.client.put_object(Bucket=run.bucket, Key=key, Body=b"orphan")
+    return frozenset(keys)
+
+
+def drop_step(run: MaintenanceRun, table: MaintenanceTable, *, purge: bool) -> MaintenanceStep:
+    """Return the step that drops a table through the catalog and watches its directory.
+
+    With a purge, every object that is in the table directory now must go.
+    """
+    case = f"{table.layout} lakekeeper {'purge_table' if purge else 'drop_table'}"
+
+    def drop() -> None:
+        if purge:
+            run.catalog.purge_table(table.identifier)
+        else:
+            run.catalog.drop_table(table.identifier)
+        watch_directory(run, case, table, PURGE_TIMEOUT if purge else DROP_WATCH)
+
+    due = frozenset(list_keys(run.client, run.bucket, f"{table.prefix}/")) if purge else frozenset()
+    return MaintenanceStep(case, table, drop, expect_removed=purge, due=due, drops_table=True)
+
+
+def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", run_id: str) -> None:
+    """Make the three tables of a layout and run every maintenance action on them.
+
+    Raises:
+        RuntimeError: Trino does not read the expected rows before the first action.
+    """
+    catalog.create_namespace(f"maintenance_{layout}")
+    by_trino = create_maintained(catalog, target.bucket, layout, "by_trino")
+    by_pyiceberg = create_maintained(catalog, target.bucket, layout, "by_pyiceberg")
+    neighbour = create_maintained(catalog, target.bucket, layout, "neighbour")
+    for table in (by_trino, by_pyiceberg, neighbour):
+        error = check_rows(table)
+        if error is not None:
+            raise RuntimeError(error)
+    run = MaintenanceRun(target.bucket, catalog, s3_client(target, owner_key()), f"w/{run_id}/", neighbour)
+
+    measure_step(
+        run,
+        MaintenanceStep(
+            f"{layout} trino rewrite_data_files",
+            by_trino,
+            lambda: execute_in_trino(by_trino, "optimize"),
+            expect_removed=False,
+        ),
+    )
+    measure_step(
+        run,
+        MaintenanceStep(
+            f"{layout} trino rewrite_manifests",
+            by_trino,
+            lambda: execute_in_trino(by_trino, "optimize_manifests"),
+            expect_removed=False,
+        ),
+    )
+    measure_step(
+        run,
+        MaintenanceStep(
+            f"{layout} trino expire_snapshots",
+            by_trino,
+            lambda: execute_without_retention(by_trino, "expire_snapshots"),
+            expect_removed=True,
+            lost_is_due=True,
+        ),
+    )
+    orphans = plant_orphans(run, by_trino)
+    case = f"{layout} trino remove_orphan_files"
+    measure_step(
+        run,
+        MaintenanceStep(
+            case,
+            by_trino,
+            lambda: execute_without_retention(by_trino, "remove_orphan_files"),
+            expect_removed=True,
+            due=orphans,
+        ),
+    )
+    left = list_keys(run.client, run.bucket, f"{by_trino.prefix}/")
+    logger.info("%s", orphans_line(case, orphans, left, by_trino.prefix))
+    lost = measure_step(
+        run,
+        MaintenanceStep(
+            f"{layout} pyiceberg expire_snapshots",
+            by_pyiceberg,
+            lambda: expire_with_pyiceberg(run, by_pyiceberg),
+            expect_removed=False,
+        ),
+    )
+    measure_step(
+        run,
+        MaintenanceStep(
+            f"{layout} trino remove_orphan_files after pyiceberg",
+            by_pyiceberg,
+            lambda: execute_without_retention(by_pyiceberg, "remove_orphan_files"),
+            expect_removed=True,
+            due=lost,
+        ),
+    )
+    measure_step(run, drop_step(run, by_trino, purge=True))
+    measure_step(run, drop_step(run, by_pyiceberg, purge=False))
+
+
+def part_maintenance(run_id: str) -> int:
+    """Run every maintenance action on the tables of each layout, with a listing before and after.
+
+    An error outside the actions, such as a failed INSERT, ends only that layout.
+
+    Returns:
+        1 when such an error ended a layout, else 0. A measured failure is a result and gives 0.
+    """
+    target = spike_target()
+    create_warehouse(target, owner_key(), run_id)
+    catalog = pyiceberg_catalog(target, owner_key(), "pyarrow")
+    broken = 0
+    for layout in LAYOUTS:
+        try:
+            maintain_layout(target, catalog, layout, run_id)
+        except Exception as err:  # noqa: BLE001 - the other layout must still run
+            broken += 1
+            logger.info("NOT RUN %s, rest of the layout: %s", layout, describe(err))
+    return 1 if broken else 0
+
+
 # ─── Part clean ───────────────────────────────────────────────────────────────
 
 
@@ -692,6 +988,7 @@ PARTS: dict[str, Callable[[str], int]] = {
     "tables": part_tables,
     "layout": part_layout,
     "checksums": part_checksums,
+    "maintenance": part_maintenance,
     "clean": part_clean,
 }
 

@@ -14,6 +14,7 @@ import trino
 from cases import key_of, root_cause
 from pydantic import BaseModel, Field
 from pyiceberg.catalog import load_catalog
+from pyiceberg.manifest import ManifestContent
 from trino.exceptions import TrinoQueryError
 
 if TYPE_CHECKING:
@@ -151,6 +152,26 @@ def referenced_keys(table: "Table", bucket: str) -> set[str]:
     for manifest in manifests.values():
         locations.update(entry.data_file.file_path for entry in manifest.fetch_manifest_entry(table.io))
     return {key_of(location, bucket) for location in locations}
+
+
+def delete_file_keys(table: "Table", bucket: str) -> set[str]:
+    """Return the keys of the delete files in every snapshot of the loaded metadata.
+
+    Args:
+        table: The table. Load it again after a commit of another engine.
+        bucket: The bucket of the table.
+    """
+    manifests = {
+        manifest.manifest_path: manifest
+        for snapshot in table.metadata.snapshots
+        for manifest in snapshot.manifests(table.io)
+        if manifest.content == ManifestContent.DELETES
+    }
+    return {
+        key_of(entry.data_file.file_path, bucket)
+        for manifest in manifests.values()
+        for entry in manifest.fetch_manifest_entry(table.io)
+    }
 
 
 # ─── DuckDB ───────────────────────────────────────────────────────────────────

@@ -481,3 +481,109 @@ def test_failed_step_keeps_error() -> None:
     """The error stays in the detail when the lookup of the stored files failed too."""
     detail = cases.failed_result("c", "OSError: x", None).detail
     assert detail == "OSError: x; data files stored before the error: unknown"
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("data/a.parquet", "data"),
+        (f"data/{HASH}/a.parquet", "data"),
+        ("data/deletes.parquet", "delete"),
+        ("metadata/7-m0.avro", "manifest"),
+        ("metadata/snap-7-1-x.avro", "manifest-list"),
+        ("metadata/00001-x.gz.metadata.json", "metadata-json"),
+        ("metadata/00001-x.metadata.json", "metadata-json"),
+        ("metadata/q-x.stats", "statistics"),
+        ("data/", "other"),
+    ],
+)
+def test_object_kind(name: str, expected: str) -> None:
+    """The name gives the kind, except for a delete file, which is known from the manifests."""
+    assert cases.object_kind(f"{OWN}/{name}", {f"{OWN}/data/deletes.parquet"}) == expected
+
+
+def step_keys(**changes: frozenset[str]) -> object:
+    """Build the keys around a step on a table with one referenced file that changes nothing."""
+    keys = {
+        "before": frozenset({f"{OWN}/data/a.parquet"}),
+        "after": frozenset({f"{OWN}/data/a.parquet"}),
+        "due": frozenset(),
+        "own": frozenset({f"{OWN}/data/a.parquet"}),
+        "neighbour": frozenset(),
+        "delete_files": frozenset(),
+    }
+    return cases.StepKeys(**{**keys, **changes})
+
+
+def test_step_without_change() -> None:
+    """A step that changes nothing has only kept keys."""
+    result = cases.step_evidence(step_keys(), None)
+    assert result == cases.StepEvidence(
+        cases.diff_listing({f"{OWN}/data/a.parquet"}, {f"{OWN}/data/a.parquet"}), 0, 0, 0, None
+    )
+
+
+def test_step_leftover_only_due() -> None:
+    """Only a due key that is still in the bucket is a leftover."""
+    kept = frozenset({"a", "b", "c"})
+    result = cases.step_evidence(step_keys(before=kept | {"d"}, after=kept, due=frozenset({"a", "b", "d"})), None)
+    assert result.leftover == 2
+
+
+def test_step_dangling_per_table() -> None:
+    """A reference without an object counts for the table that has it."""
+    keys = step_keys(after=frozenset({"a"}), own=frozenset({"a", "b"}), neighbour=frozenset({"a", "c", "d"}))
+    result = cases.step_evidence(keys, "x")
+    assert (result.dangling, result.neighbour_dangling, result.error) == (1, 2, "x")
+
+
+def test_objects_line_counts_kinds() -> None:
+    """The line counts per kind what went, came, stayed too long, has no reference or is missing."""
+    deletes = f"{OWN}/data/deletes.parquet"
+    keys = step_keys(
+        before=frozenset({f"{OWN}/data/a.parquet", f"{OWN}/data/b.parquet", deletes}),
+        after=frozenset({f"{OWN}/data/a.parquet", deletes, f"{OWN}/data/", f"{OWN}x/data/z.parquet"}),
+        due=frozenset({f"{OWN}/data/b.parquet", deletes}),
+        own=frozenset({f"{OWN}/data/a.parquet", f"{OWN}/metadata/7-m0.avro"}),
+        neighbour=frozenset({f"{OWN}x/data/z.parquet", f"{OWN}x/metadata/snap-1.avro"}),
+        delete_files=frozenset({deletes}),
+    )
+    word, case, text = cases.objects_line("c", keys, OWN).split(" ", 2)
+    assert (word, case) == ("OBJECTS", "c")
+    assert json.loads(text) == {
+        "removed": {"data": 1},
+        "added": {"data": 1, "other": 1},
+        "leftover": {"delete": 1},
+        "unreferenced": {"delete": 1, "other": 1},
+        "dangling": {"manifest": 1},
+        "neighbour_dangling": {"manifest-list": 1},
+        "other": ["data/"],
+    }
+
+
+def test_orphan_keys_in_both_layouts() -> None:
+    """One orphan is directly in the data directory and one is in hash directories."""
+    keys = cases.orphan_keys(OWN)
+    assert {cases.placement(key, OWN) for key in keys} == {"table-prefix", "table-prefix-hash"}
+    assert len(keys) == 2
+
+
+def test_orphans_line_tells_each() -> None:
+    """The line tells for each orphan whether it is gone."""
+    first, second = sorted(cases.orphan_keys(OWN))
+    line = cases.orphans_line("c", {first, second}, {first}, OWN)
+    assert line == ('ORPHANS c {"data/0000/0000/0000/00000000/orphan.parquet": "left", "data/orphan.parquet": "gone"}')
+
+
+@pytest.mark.parametrize(
+    ("found", "expected"),
+    [
+        ((9, 48), None),
+        ((10, 48), "count=10 scanned characters=48, expected 9 and 48"),
+        ((9, None), "expected 9 and 48"),
+    ],
+)
+def test_control_error(found: tuple[object, object], expected: str | None) -> None:
+    """A control is an error when the count or the scan differs."""
+    error = cases.control_error("by_trino", found, (9, 48))
+    assert error is None if expected is None else expected in error

@@ -6,6 +6,7 @@ Uses the standard library only.
 
 import json
 import re
+from collections import Counter
 from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from itertools import pairwise, takewhile
@@ -19,6 +20,7 @@ TableName = Literal["own", "other"]
 Row = tuple[int, str, str, int]
 ChecksumClient = Literal["duckdb", "pyiceberg-pyarrow", "pyiceberg-fsspec", "trino", "flink"]
 ChecksumStep = Literal["small", "multipart", "read", "delete"]
+ObjectKind = Literal["data", "delete", "manifest", "manifest-list", "metadata-json", "statistics", "other"]
 
 LAYOUTS: tuple[Layout, ...] = ("default", "hash")
 TABLE_NAMES: tuple[TableName, ...] = ("own", "other")
@@ -138,6 +140,23 @@ class StepEvidence:
     dangling: int
     neighbour_dangling: int
     error: str | None
+
+
+@dataclass(frozen=True)
+class StepKeys:
+    """The keys around one maintenance step.
+
+    ``before`` and ``after`` are the listings, and ``due`` has the keys that the step had to remove.
+    ``own`` and ``neighbour`` have the keys that each table refers to after the step, none for a dropped table.
+    ``delete_files`` has the keys of the delete files of the own table, also those without a reference.
+    """
+
+    before: frozenset[str]
+    after: frozenset[str]
+    due: frozenset[str]
+    own: frozenset[str]
+    neighbour: frozenset[str]
+    delete_files: frozenset[str]
 
 
 def redact(text: str, values: set[str]) -> str:
@@ -443,6 +462,100 @@ def maintenance_result(case: str, evidence: StepEvidence, *, expect_removed: boo
     if not expect_removed and diff.removed:
         return Result(part="maintenance", case=case, outcome="faalt", detail=f"{detail} (unexpected removal)")
     return Result(part="maintenance", case=case, outcome="werkt" if complete else "faalt", detail=detail)
+
+
+def object_kind(key: str, delete_files: Collection[str]) -> ObjectKind:
+    """Return the kind of an object of a table.
+
+    Args:
+        key: The object key.
+        delete_files: The keys that the manifests list as delete files, because their names look like data files.
+
+    Returns:
+        The kind, or ``other`` for a name that no Iceberg writer of the spike gives, such as a directory marker.
+    """
+    name = key.rpartition("/")[2]
+    if key in delete_files:
+        return "delete"
+    if name.endswith(DATA_FILE_SUFFIX):
+        return "data"
+    if name.endswith(".metadata.json"):
+        return "metadata-json"
+    if name.endswith(".stats"):
+        return "statistics"
+    if name.endswith(".avro"):
+        return "manifest-list" if name.startswith("snap-") else "manifest"
+    return "other"
+
+
+def step_evidence(keys: StepKeys, error: str | None) -> StepEvidence:
+    """Compute what a maintenance step did from the keys around it.
+
+    Args:
+        keys: The keys around the step.
+        error: The redacted text of the first error of the step, or None.
+    """
+    return StepEvidence(
+        diff=diff_listing(set(keys.before), set(keys.after)),
+        leftover=len(keys.due & keys.after),
+        dangling=len(keys.own - keys.after),
+        neighbour_dangling=len(keys.neighbour - keys.after),
+        error=error,
+    )
+
+
+def objects_line(case: str, keys: StepKeys, table_prefix: str) -> str:
+    """Return the log line with the number of objects per kind of one maintenance step.
+
+    Args:
+        case: The name of the case.
+        keys: The keys around the step.
+        table_prefix: The key prefix of the own table, without a slash at the end.
+
+    Returns:
+        ``OBJECTS``, the case and a JSON object. It counts the removed, added and leftover objects, the objects under
+        the own table that it does not refer to after the step, and the missing objects of both tables. A kind without
+        objects is absent. ``other`` has the names of the counted objects of that kind.
+    """
+    directory = f"{table_prefix}/"
+    groups = {
+        "removed": keys.before - keys.after,
+        "added": keys.after - keys.before,
+        "leftover": keys.due & keys.after,
+        "unreferenced": {key for key in keys.after - keys.own if key.startswith(directory)},
+        "dangling": keys.own - keys.after,
+        "neighbour_dangling": keys.neighbour - keys.after,
+    }
+    counts = {
+        name: dict(sorted(Counter(object_kind(key, keys.delete_files) for key in group).items()))
+        for name, group in groups.items()
+    }
+    others = {key for group in groups.values() for key in group if object_kind(key, keys.delete_files) == "other"}
+    return f"OBJECTS {case} {json.dumps({**counts, 'other': sorted(key.removeprefix(directory) for key in others)})}"
+
+
+def orphan_keys(table_prefix: str) -> set[str]:
+    """Return the keys of the orphans to plant, one in the data directory and one in hash directories."""
+    return {f"{table_prefix}/data/orphan.parquet", f"{table_prefix}/data/0000/0000/0000/00000000/orphan.parquet"}
+
+
+def orphans_line(case: str, planted: Collection[str], after: Collection[str], table_prefix: str) -> str:
+    """Return the log line that tells for each planted orphan whether it is ``gone`` or ``left``."""
+    states = {key.removeprefix(f"{table_prefix}/"): "left" if key in after else "gone" for key in sorted(planted)}
+    return f"ORPHANS {case} {json.dumps(states)}"
+
+
+def control_error(table: str, found: tuple[object, object], expected: tuple[int, int]) -> str | None:
+    """Return why a table does not have the expected rows, or None when it has them.
+
+    Args:
+        table: The name of the table.
+        found: The row count and the number of characters in a full scan of a text column.
+        expected: The same two numbers for the expected rows.
+    """
+    if found == expected:
+        return None
+    return f"{table}: count={found[0]} scanned characters={found[1]}, expected {expected[0]} and {expected[1]}"
 
 
 def is_multipart_etag(etag: str) -> bool:
