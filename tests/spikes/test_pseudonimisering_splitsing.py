@@ -6,6 +6,9 @@ import functools
 import hmac
 import importlib
 import json
+import re
+import shutil
+import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable
@@ -16,10 +19,13 @@ from types import ModuleType
 import httpx
 import polars as pl
 import pytest
+import yaml
 from polars.testing import assert_frame_equal
+from pydantic import ValidationError
 
 from etl.platinum import build_fte_per_ou
 from seed.generate import REFERENCE_DATE
+from srdp.io.ducklake import CatalogPath
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE = REPO_ROOT / "spikes" / "openbao-pseudonimisering"
@@ -42,6 +48,7 @@ scan = load("ps_scan")
 chain = load("ps_chain")
 split = load("ps_split")
 cdc_route = load("ps_split_cdc")
+storage = load("ps_split_storage")
 
 Tables = dict[str, pl.DataFrame]
 DATED = ["valid_from", "valid_to", "is_current"]
@@ -444,3 +451,94 @@ def test_absence_ends_at_the_first_deletion() -> None:
     closed = cdc_route.close_absences(absences, persons)
     assert closed.columns == absences.columns
     assert dict(closed.select("absence_id", "deleted_at").rows()) == {"own": middle, "person": late, "other": None}
+
+
+def compose() -> dict[str, dict]:
+    """Load the Compose file of the spike."""
+    return yaml.safe_load((SPIKE / "compose.yml").read_text())
+
+
+def test_every_catalog_has_its_own_storage() -> None:
+    found = [storage.storage(route, catalog) for route in storage.ROUTES for catalog in storage.CATALOGS]
+    for column in zip(*found, strict=True):
+        assert len(set(column)) == 8
+    assert {s.db for s in found if s.data_path.is_relative_to("/gold")} == {"batch_gold", "cdc_gold"}
+
+
+def test_unknown_catalog_stops() -> None:
+    with pytest.raises(ValueError, match="platinum"):
+        storage.storage("batch", "platinum")
+
+
+@pytest.mark.parametrize(
+    ("catalog", "writer", "user", "password"),
+    [
+        ("werk", True, "cdc_werk_writer", "pw-writer"),
+        ("gold", True, "cdc_gold_writer", "pw-writer"),
+        ("sensitive", False, "cdc_sensitive_reader", "pw-reader"),
+        ("gold", False, "cdc_gold_reader", "pw-analyst"),
+    ],
+)
+def test_catalog_uses_its_own_role(
+    monkeypatch: pytest.MonkeyPatch, catalog: str, user: str, password: str, *, writer: bool
+) -> None:
+    """The role and password follow the catalog, and only a writer attaches without READ_ONLY."""
+    monkeypatch.setattr(storage, "storage_backend_from_env", lambda settings: CatalogPath(settings.data_path))
+    for kind in ("writer", "reader", "analyst"):
+        monkeypatch.setenv(f"SPLIT_SPIKE_{kind.upper()}_PASSWORD", f"pw-{kind}")
+    target = storage.SplitSettings().catalog("cdc", catalog, writer=writer).dlt_credentials()
+    secret, attach = (statement.get_secret_value() for statement in target.attach_statements)
+    assert f"PASSWORD '{password}'" in secret
+    assert target.catalog_url.get_secret_value() == f"postgresql://{user}@lake-db:5432/cdc_{catalog}"
+    assert ("READ_ONLY" in attach) is not writer
+    assert target.extension_directory == "/cache/extensions"
+
+
+def test_empty_password_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose passes an empty value for a password that is missing from the secret file."""
+    monkeypatch.setenv("SPLIT_SPIKE_ANALYST_PASSWORD", "")
+    with pytest.raises(ValidationError, match="analyst_password"):
+        storage.AnalystSettings()
+
+
+def test_analyst_gets_only_gold() -> None:
+    analyst = compose()["services"]["analist"]
+    secrets = [name for name in analyst["environment"] if re.search("PASSWORD|TOKEN|KEY", name)]
+    assert secrets == ["SPLIT_SPIKE_ANALYST_PASSWORD"]
+    assert all(volume.split(":")[2].startswith("ro") for volume in analyst["volumes"])
+    data = {volume.split(":")[1] for volume in analyst["volumes"]} & {"/gold", "/lake", "/work", "/audit", "/logs"}
+    assert data == {"/gold"}
+
+
+def test_analyst_network_holds_only_the_catalog() -> None:
+    services = compose()["services"]
+    on_network = {name for name, service in services.items() if "analist" in service.get("networks", [])}
+    assert on_network == {"analist", "lake-db"}
+    assert services["analist"]["networks"] == ["analist"]
+    assert compose()["networks"]["analist"] == {"internal": True}
+
+
+def test_analyst_runs_like_the_runner() -> None:
+    services = compose()["services"]
+    for setting in ("image", "working_dir"):
+        assert services["analist"][setting] == services["runner"][setting]
+
+
+def test_catalog_db_is_on_both_networks() -> None:
+    """Without ``default`` the runner cannot reach the catalog."""
+    assert compose()["services"]["lake-db"]["networks"] == ["default", "analist"]
+
+
+@pytest.mark.parametrize(("chosen", "started"), [({}, "spike.py"), ({"SPIKE_SCRIPT": "split.py"}, "split.py")])
+def test_runner_starts_the_chosen_script(tmp_path: Path, chosen: dict[str, str], started: str) -> None:
+    """Run the entrypoint with a fake ``uv``, and with ``echo`` as Python."""
+    (tmp_path / "uv").write_text("#!/bin/sh\n")
+    (tmp_path / "uv").chmod(0o755)
+    _, flag, script, name = compose()["services"]["runner"]["entrypoint"]
+    script = script.replace("$$", "$").replace("/cache/venv/bin/python", "echo")
+    shell = shutil.which("sh")
+    assert shell is not None
+    command = [shell, flag, script, name, "load", "batch"]
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin"} | chosen
+    done = subprocess.run(command, env=env, capture_output=True, text=True, check=True)  # noqa: S603 - fixed command
+    assert done.stdout.split() == [f"spikes/openbao-pseudonimisering/runner/{started}", "load", "batch"]
