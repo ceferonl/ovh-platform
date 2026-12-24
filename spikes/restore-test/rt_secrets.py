@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Save and restore the Kubernetes Secrets of the recovery test."""
 
+import base64
 import tomllib
 from collections.abc import Sequence
 
@@ -14,6 +15,7 @@ REQUIRED_KEYS = (
     ("srdp-postgres", "replication-password"),
     ("srdp-oauth2-proxy", "client-id"),
 )
+PLACEHOLDER_PREFIX = b"CHANGE_ME_"
 
 
 class SavedSecret(BaseModel):
@@ -59,7 +61,7 @@ def require_complete(saved: Sequence[SavedSecret]) -> None:
         saved: The saved Secrets.
 
     Raises:
-        SecretsError: A required Secret or key is absent or empty.
+        SecretsError: A required Secret or key is absent or empty, or the client-id is still a placeholder.
     """
     by_name = {item.name: item for item in saved}
     missing = [
@@ -67,6 +69,10 @@ def require_complete(saved: Sequence[SavedSecret]) -> None:
         for name, key in REQUIRED_KEYS
         if name not in by_name or key not in by_name[name].data or not by_name[name].data[key].get_secret_value()
     ]
+    client = by_name.get("srdp-oauth2-proxy")
+    client_id = client.data.get("client-id") if client else None
+    if client_id and base64.b64decode(client_id.get_secret_value()).startswith(PLACEHOLDER_PREFIX):
+        missing.append("srdp-oauth2-proxy/client-id")
     missing += [name for name in ZITADEL_SECRETS if name not in by_name or not by_name[name].data]
     if missing:
         msg = f"saved Secrets lack: {', '.join(missing)}"

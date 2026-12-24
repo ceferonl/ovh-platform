@@ -2,6 +2,7 @@
 """Run subprocesses with masked output and read the settings of the recovery test."""
 
 import base64
+import json
 import os
 import re
 import shlex
@@ -12,8 +13,9 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 MASK = "***"
-AMBIENT_PREFIXES = ("OVH_", "AWS_")
-ERROR_TAIL = 4000
+AMBIENT_PREFIXES = ("OVH_", "AWS_", "TF_VAR_")
+AMBIENT_NAMES = frozenset({"KUBECONFIG"})
+ERROR_LINES = 40
 ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 
@@ -46,6 +48,7 @@ class Call(BaseModel):
     stdin: bytes | None = Field(default=None, repr=False)
     env: dict[str, str] = Field(default={}, repr=False)
     timeout: float = Field(default=1800, gt=0)
+    show_output: bool = False
 
 
 class ShellError(RuntimeError):
@@ -55,19 +58,10 @@ class ShellError(RuntimeError):
 class _SettingsFile:
     """Values of one file with shell assignments."""
 
-    def __init__(self, path: Path) -> None:
-        """Read the assignments of the file.
-
-        Raises:
-            ShellError: The file cannot be read.
-        """
-        try:
-            content = path.read_text(encoding="utf-8")
-        except OSError as err:
-            msg = f"cannot read {path.name}: {err.strerror}"
-            raise ShellError(msg) from err
-        self._name = path.name
-        self._raw = {match[1]: match[2].strip() for line in content.splitlines() if (match := ASSIGNMENT.match(line))}
+    def __init__(self, name: str, raw: dict[str, str]) -> None:
+        """Keep the file name and the unparsed value of each key."""
+        self._name = name
+        self._raw = raw
 
     def require(self, key: str) -> SecretStr:
         """Return the value of a key without shell quotes.
@@ -87,6 +81,21 @@ class _SettingsFile:
         return SecretStr(words[0])
 
 
+def _read_settings_file(path: Path) -> _SettingsFile:
+    """Return the assignments of a file.
+
+    Raises:
+        ShellError: The file cannot be read.
+    """
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError as err:
+        msg = f"cannot read {path.name}: {err.strerror}"
+        raise ShellError(msg) from err
+    raw = {match[1]: match[2].strip() for line in content.splitlines() if (match := ASSIGNMENT.match(line))}
+    return _SettingsFile(path.name, raw)
+
+
 def load_settings(config_dir: Path) -> Settings:
     """Read the settings from the files in the configuration directory.
 
@@ -99,12 +108,12 @@ def load_settings(config_dir: Path) -> Settings:
     Raises:
         ShellError: A file or a key is missing, or the demo project is the dev project.
     """
-    demo = _SettingsFile(config_dir / "ovhcloud.secrets")
-    dev = _SettingsFile(config_dir / "ovhcloud-dev.secrets")
-    admin = _SettingsFile(config_dir / "ovhcloud-admin.secrets")
-    dns = _SettingsFile(config_dir / "ovhcloud-padc-dns.secrets")
+    demo = _read_settings_file(config_dir / "ovhcloud.secrets")
+    dev = _read_settings_file(config_dir / "ovhcloud-dev.secrets")
+    admin = _read_settings_file(config_dir / "ovhcloud-admin.secrets")
+    dns = _read_settings_file(config_dir / "ovhcloud-padc-dns.secrets")
     client_path = config_dir / "ovhcloud-restore-test.secrets"
-    client = _SettingsFile(client_path) if client_path.exists() else None
+    client = _read_settings_file(client_path) if client_path.exists() else None
     settings = Settings(
         config_dir=config_dir,
         demo_project=demo.require("TF_VAR_service_name"),
@@ -127,7 +136,7 @@ def load_settings(config_dir: Path) -> Settings:
 
 
 def mask(text: str, values: Iterable[str]) -> str:
-    """Return the text with each value and its base64 form replaced by stars.
+    """Return the text with each value and its base64 and JSON forms replaced by stars.
 
     Args:
         text: The text to clean.
@@ -136,10 +145,16 @@ def mask(text: str, values: Iterable[str]) -> str:
     Returns:
         The masked text.
     """
-    forms = {form for value in values if value for form in (value, base64.b64encode(value.encode()).decode())}
+    forms = {form for value in values if value for form in _forms(value)}
     for form in sorted(forms, key=len, reverse=True):
         text = text.replace(form, MASK)
     return text
+
+
+def _forms(value: str) -> tuple[str, ...]:
+    """Return the value, its base64 form and its JSON-escaped forms."""
+    escaped = (json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1])
+    return (value, base64.b64encode(value.encode()).decode(), *escaped)
 
 
 class Shell:
@@ -165,12 +180,17 @@ class Shell:
     def run_split(self, call: Call) -> tuple[str, str]:
         """Run a command and return its stdout and stderr, both unmasked.
 
-        The command gets the environment without `OVH_*` and `AWS_*` variables, plus `call.env`.
+        The command gets the environment without `OVH_*`, `AWS_*`, `TF_VAR_*` and `KUBECONFIG`, plus `call.env`.
+        The log holds the output only with `call.show_output`, and the last lines of stderr of a failed command.
 
         Raises:
             ShellError: The command cannot start, times out or exits with another code than 0.
         """
-        env = {key: value for key, value in os.environ.items() if not key.startswith(AMBIENT_PREFIXES)} | call.env
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(AMBIENT_PREFIXES) and key not in AMBIENT_NAMES
+        } | call.env
         # Masked per argument, because quoting changes a value that holds a quote.
         command = shlex.join(mask(arg, self._hidden) for arg in call.argv)
         try:
@@ -179,21 +199,34 @@ class Shell:
             )
         except subprocess.TimeoutExpired as expired:
             status = f"timed out after {call.timeout:g} s"
-            code, stdout, stderr = None, _decode(expired.stdout), _decode(expired.stderr)
+            code, stdout, stderr = None, expired.stdout or b"", expired.stderr or b""
         except OSError as err:
             status = f"cannot start: {err.strerror}"
-            code, stdout, stderr = None, "", ""
+            code, stdout, stderr = None, b"", b""
         else:
             code, status = done.returncode, f"exited with {done.returncode}"
-            stdout, stderr = _decode(done.stdout), _decode(done.stderr)
-        self._log(f"$ {command}\n{status}\n--- stdout\n{stdout}\n--- stderr\n{stderr}\n")
-        if code != 0:
-            # Raised outside the except block, so the unmasked TimeoutExpired is not kept as context.
-            head = f"command {status}: {command}"
-            tail = mask(f"{stdout}\n{stderr}", self._hidden)[-ERROR_TAIL:]
-            msg = f"{head}\n{tail}"
-            raise ShellError(msg)
-        return stdout, stderr
+            stdout, stderr = done.stdout, done.stderr
+        head = f"$ {command}\n{status}"
+        out, err_text = _decode(stdout), _decode(stderr)
+        if code == 0:
+            sizes = f"stdout {len(stdout)} bytes, stderr {len(stderr)} bytes"
+            full = f"--- stdout\n{out}\n--- stderr\n{err_text}"
+            self._log(f"{head}\n{full if call.show_output else sizes}\n")
+            return out, err_text
+        report = f"{head}\n{self._failure(out, err_text, show_output=call.show_output)}"
+        self._log(f"{report}\n")
+        # Raised outside the except block, so the unmasked TimeoutExpired is not kept as context.
+        raise ShellError(report)
+
+    def _failure(self, stdout: str, stderr: str, *, show_output: bool) -> str:
+        """Return the masked last lines of the output of a failed command."""
+        withheld = f"stdout withheld ({len(stdout.encode())} bytes)"
+        shown = self._tail(stdout) if show_output else withheld
+        return f"--- stdout\n{shown}\n--- stderr\n{self._tail(stderr)}"
+
+    def _tail(self, text: str) -> str:
+        """Return the last lines of a text, masked before the cut."""
+        return "\n".join(mask(text, self._hidden).splitlines()[-ERROR_LINES:])
 
     def _log(self, entry: str) -> None:
         """Append a masked entry to the log file, which has mode 600."""
@@ -204,6 +237,6 @@ class Shell:
             file.write(mask(entry, self._hidden))
 
 
-def _decode(output: bytes | None) -> str:
+def _decode(output: bytes) -> str:
     """Return command output as text."""
-    return (output or b"").decode(errors="replace")
+    return output.decode(errors="replace")

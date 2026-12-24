@@ -2,6 +2,7 @@
 
 import base64
 import importlib
+import json
 import os
 import re
 import shlex
@@ -446,7 +447,7 @@ def test_shell_masks_secret(tmp_path: Path, value: str) -> None:
     for text in (str(error.value), log.read_text(encoding="utf-8")):
         assert "***" in text
         assert value not in text
-    assert "3" in str(error.value)
+    assert "exited with 3" in str(error.value)
 
 
 def test_shell_log_is_private(tmp_path: Path) -> None:
@@ -487,6 +488,79 @@ def test_shell_masks_quoted_argv(tmp_path: Path) -> None:
     assert "ss-word" not in str(error.value) + (tmp_path / "run.log").read_text(encoding="utf-8")
 
 
+UNHIDDEN = "never-hidden-value"
+PRINT_OUT = "import os, sys; print(os.environ['V']); print('note', file=sys.stderr); sys.exit(int(os.environ['RC']))"
+
+
+def out_call(value: str, rc: int = 0, *, show: bool = False) -> "rt_shell.Call":
+    """Return a call that writes a value to stdout only and exits with rc."""
+    env = {"V": value, "RC": str(rc)}
+    return rt_shell.Call(argv=(sys.executable, "-c", PRINT_OUT), env=env, show_output=show)
+
+
+def test_log_holds_sizes_only(tmp_path: Path) -> None:
+    """A successful command logs the exit code and byte counts, not its output."""
+    log = tmp_path / "run.log"
+    assert rt_shell.Shell(log).run(out_call(UNHIDDEN)) == f"{UNHIDDEN}\n"
+    text = log.read_text(encoding="utf-8")
+    assert UNHIDDEN not in text
+    assert "note\n" not in text
+    assert "exited with 0" in text
+    assert f"stdout {len(UNHIDDEN) + 1} bytes, stderr 5 bytes" in text
+
+
+def test_failure_withholds_stdout(tmp_path: Path) -> None:
+    """A failed command shows stderr and says that stdout is withheld."""
+    log = tmp_path / "run.log"
+    with pytest.raises(rt_shell.ShellError, match="stdout withheld") as error:
+        rt_shell.Shell(log).run(out_call(UNHIDDEN, rc=2))
+    for text in (str(error.value), log.read_text(encoding="utf-8")):
+        assert UNHIDDEN not in text
+        assert "note" in text
+        assert "exited with 2" in text
+
+
+@pytest.mark.parametrize("rc", [0, 2])
+def test_show_output_logs_masked_output(tmp_path: Path, rc: int) -> None:
+    """With show_output the masked stdout is in the log, and in the error on failure."""
+    log = tmp_path / "run.log"
+    shell = rt_shell.Shell(log)
+    shell.hide(HIDDEN)
+    call = out_call(f"plain {HIDDEN}", rc, show=True)
+    texts = []
+    if rc:
+        with pytest.raises(rt_shell.ShellError) as error:
+            shell.run(call)
+        texts.append(str(error.value))
+    else:
+        shell.run(call)
+    texts.append(log.read_text(encoding="utf-8"))
+    for text in texts:
+        assert "plain ***" in text
+        assert HIDDEN not in text
+
+
+def test_error_keeps_last_stderr_lines(tmp_path: Path) -> None:
+    """The error and the log of a failure hold the last 40 lines of stderr."""
+    code = "import sys; print(*(f'line-{n:02}' for n in range(50)), sep=chr(10), file=sys.stderr); sys.exit(1)"
+    log = tmp_path / "run.log"
+    with pytest.raises(rt_shell.ShellError) as error:
+        rt_shell.Shell(log).run(rt_shell.Call(argv=(sys.executable, "-c", code)))
+    for text in (str(error.value), log.read_text(encoding="utf-8").split("--- stderr")[1]):
+        assert "line-09\n" not in text
+        assert "line-10\n" in text
+        assert "line-49" in text
+
+
+def test_timeout_withholds_stdout(tmp_path: Path) -> None:
+    """A timeout shows no stdout of the command."""
+    code = "import os, time; print(os.environ['V'], flush=True); time.sleep(30)"
+    call = rt_shell.Call(argv=(sys.executable, "-c", code), env={"V": UNHIDDEN}, timeout=1)
+    with pytest.raises(rt_shell.ShellError, match="stdout withheld") as error:
+        rt_shell.Shell(tmp_path / "run.log").run(call)
+    assert UNHIDDEN not in str(error.value) + (tmp_path / "run.log").read_text(encoding="utf-8")
+
+
 def test_timeout_is_masked(tmp_path: Path) -> None:
     """A timeout raises ShellError that holds no hidden value and no cause."""
     shell = rt_shell.Shell(tmp_path / "run.log")
@@ -516,13 +590,16 @@ def test_shell_passes_stdin(tmp_path: Path) -> None:
 
 
 def test_ambient_keys_are_dropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """OVH_ and AWS_ variables of the parent are dropped, those of the call stay."""
+    """Credential and cluster variables of the parent are dropped, those of the call stay."""
     monkeypatch.setenv("OVH_CLIENT_ID", "ambient")
     monkeypatch.setenv("AWS_PROFILE", "ambient")
+    monkeypatch.setenv("TF_VAR_service_name", "ambient")
+    monkeypatch.setenv("KUBECONFIG", "ambient")
     monkeypatch.setenv("KEPT", "kept")
-    code = "import os; print([os.environ.get(k) for k in ('OVH_CLIENT_ID', 'AWS_PROFILE', 'KEPT', 'AWS_REGION')])"
+    names = "('OVH_CLIENT_ID', 'AWS_PROFILE', 'TF_VAR_service_name', 'KUBECONFIG', 'KEPT', 'AWS_REGION')"
+    code = f"import os; print([os.environ.get(k) for k in {names}])"
     call = rt_shell.Call(argv=(sys.executable, "-c", code), env={"AWS_REGION": "gra"})
-    assert rt_shell.Shell(tmp_path / "run.log").run(call) == "[None, None, 'kept', 'gra']\n"
+    assert rt_shell.Shell(tmp_path / "run.log").run(call) == "[None, None, None, None, 'kept', 'gra']\n"
 
 
 def test_call_repr_hides_env_and_stdin() -> None:
@@ -536,6 +613,12 @@ def test_mask_ignores_empty_values() -> None:
 
 def test_mask_takes_longest_first() -> None:
     assert rt_shell.mask("abcdef ab", ["ab", "abcdef"]) == "*** ***"
+
+
+def test_mask_hides_json_form() -> None:
+    value = 'pa"ss\\wörd'
+    text = json.dumps({"a": value}) + json.dumps({"a": value}, ensure_ascii=False)
+    assert rt_shell.mask(text, [value]) == '{"a": "***"}{"a": "***"}'
 
 
 SETTINGS_FILES = {
@@ -712,6 +795,19 @@ def test_incomplete_secret_set_stops(name: str, key: str | None) -> None:
         ]
     expected = f"{name}/{key}" if key else name
     with pytest.raises(rt_secrets.SecretsError, match=re.escape(expected)):
+        rt_secrets.require_complete(saved)
+
+
+def test_placeholder_client_id_stops() -> None:
+    """A client-id that still holds the generated placeholder is refused."""
+    placeholder = base64.b64encode(b"CHANGE_ME_OAUTH2_PROXY_CLIENT_ID").decode()
+    saved = [
+        item.model_copy(update={"data": {"client-id": SecretStr(placeholder)}})
+        if item.name == "srdp-oauth2-proxy"
+        else item
+        for item in saved_secrets()
+    ]
+    with pytest.raises(rt_secrets.SecretsError, match="srdp-oauth2-proxy/client-id"):
         rt_secrets.require_complete(saved)
 
 
