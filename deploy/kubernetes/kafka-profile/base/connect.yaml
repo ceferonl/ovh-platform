@@ -1,0 +1,97 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: srdp-kafka-connect-worker
+data:
+  connect-worker.properties: |
+    bootstrap.servers=srdp-kafka-kafka-bootstrap:9093
+    security.protocol=SSL
+    ssl.keystore.type=PKCS12
+    ssl.keystore.location=/user/user.p12
+    ssl.keystore.password=${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}
+    ssl.key.password=${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}
+    ssl.truststore.type=PEM
+    ssl.truststore.location=/cluster-ca/ca.crt
+    producer.security.protocol=SSL
+    producer.ssl.keystore.type=PKCS12
+    producer.ssl.keystore.location=/user/user.p12
+    producer.ssl.keystore.password=${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}
+    producer.ssl.key.password=${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}
+    producer.ssl.truststore.type=PEM
+    producer.ssl.truststore.location=/cluster-ca/ca.crt
+    consumer.security.protocol=SSL
+    consumer.ssl.keystore.type=PKCS12
+    consumer.ssl.keystore.location=/user/user.p12
+    consumer.ssl.keystore.password=${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}
+    consumer.ssl.key.password=${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}
+    consumer.ssl.truststore.type=PEM
+    consumer.ssl.truststore.location=/cluster-ca/ca.crt
+    admin.security.protocol=SSL
+    admin.ssl.keystore.type=PKCS12
+    admin.ssl.keystore.location=/user/user.p12
+    admin.ssl.keystore.password=${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}
+    admin.ssl.key.password=${env:KAFKA_CONNECT_KEYSTORE_PASSWORD}
+    admin.ssl.truststore.type=PEM
+    admin.ssl.truststore.location=/cluster-ca/ca.crt
+    group.id=hr-cdc-connect
+    config.storage.topic=hr-cdc.connect-configs
+    config.storage.replication.factor=3
+    offset.storage.topic=hr-cdc.connect-offsets
+    offset.storage.replication.factor=3
+    status.storage.topic=hr-cdc.connect-status
+    status.storage.replication.factor=3
+    key.converter=org.apache.kafka.connect.json.JsonConverter
+    value.converter=org.apache.kafka.connect.json.JsonConverter
+    key.converter.schemas.enable=true
+    value.converter.schemas.enable=true
+    plugin.path=/opt/kafka/plugins
+    listeners=http://127.0.0.1:8083
+    config.providers=env
+    config.providers.env.class=org.apache.kafka.common.config.provider.EnvVarConfigProvider
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: srdp-kafka-connect
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: srdp-kafka-connect
+  template:
+    metadata:
+      labels:
+        app: srdp-kafka-connect
+    spec:
+      containers:
+        - name: connect
+          image: hhs-kafka-connect
+          command: ["/opt/kafka/bin/connect-distributed.sh", "/config/connect-worker.properties"]
+          env:
+            - name: KAFKA_CONNECT_KEYSTORE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cdc-connect
+                  key: user.password
+          ports:
+            - containerPort: 8083
+          volumeMounts:
+            - name: worker-config
+              mountPath: /config
+              readOnly: true
+            - name: user
+              mountPath: /user
+              readOnly: true
+            - name: cluster-ca
+              mountPath: /cluster-ca
+              readOnly: true
+      volumes:
+        - name: worker-config
+          configMap:
+            name: srdp-kafka-connect-worker
+        - name: user
+          secret:
+            secretName: cdc-connect
+        - name: cluster-ca
+          secret:
+            secretName: srdp-kafka-cluster-ca-cert

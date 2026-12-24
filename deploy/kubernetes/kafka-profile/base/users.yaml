@@ -1,0 +1,196 @@
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: cdc-connect
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: group
+          name: hr-cdc-connect
+          patternType: literal
+        operations:
+          - All
+      - resource:
+          type: topic
+          name: hr-cdc.
+          patternType: prefix
+        operations:
+          - All
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: cdc-reader
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: hr-cdc.public.
+          patternType: prefix
+        operations:
+          - Read
+          - Describe
+      - resource:
+          type: group
+          name: hr-cdc-bronze
+          patternType: literal
+        operations:
+          - Read
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: publisher
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: srdp.gold.materialized
+          patternType: literal
+        operations:
+          - Write
+          - Describe
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: subscriber
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: srdp.gold.materialized
+          patternType: literal
+        operations:
+          - Read
+          - Describe
+      - resource:
+          type: group
+          name: gold-event-listener
+          patternType: literal
+        operations:
+          - Read
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: camel-soap
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: srdp.hr.contract.changed
+          patternType: literal
+        operations:
+          - Write
+          - Describe
+      - resource:
+          type: topic
+          name: srdp.hr.contract.changed.dlt
+          patternType: literal
+        operations:
+          - Write
+          - Describe
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: uc3
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: srdp.gold.materialized
+          patternType: literal
+        operations:
+          - Read
+          - Describe
+      - resource:
+          type: group
+          name: uc3-hr-csv-delivery
+          patternType: literal
+        operations:
+          - Read
+      - resource:
+          type: topic
+          name: srdp.uc3.dlt
+          patternType: literal
+        operations:
+          - Read
+          - Write
+          - Describe
+      - resource:
+          type: topic
+          name: srdp.uc3.delivered
+          patternType: literal
+        operations:
+          - Write
+          - Describe
+      - resource:
+          type: group
+          name: uc3-replay
+          patternType: literal
+        operations:
+          - Read
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: lineage
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: srdp.uc3.delivered
+          patternType: literal
+        operations:
+          - Read
+          - Describe
+      - resource:
+          type: group
+          name: hhs-uc3-delivery-sensor
+          patternType: literal
+        operations:
+          - Read
