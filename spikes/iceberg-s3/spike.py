@@ -44,6 +44,7 @@ from cases import (
     write_result,
 )
 from engines import (
+    cancel_job,
     cluster_overview,
     create_warehouse,
     duckdb_connection,
@@ -83,6 +84,7 @@ logger = logging.getLogger(__name__)
 NO_BUCKET = "NoSuchBucket"
 POLICY_TIMEOUT = 480
 FLINK_JOB_TIMEOUT = 120
+FLINK_CANCEL_TIMEOUT = 60
 TABLE_SCHEMA = pa.schema([("id", pa.int64()), ("org", pa.string()), ("name", pa.string()), ("scale", pa.int32())])
 
 
@@ -178,9 +180,16 @@ def run_flink_insert(session: "FlinkSession", statement: str) -> None:
 
     Raises:
         RuntimeError: The job does not finish. The message has its deepest cause and is not redacted.
+        TimeoutError: The job does not end in time. It is cancelled first.
     """
     job_id = session.execute(statement)
-    state = wait_job(job_id, FLINK_JOB_TIMEOUT)
+    try:
+        state = wait_job(job_id, FLINK_JOB_TIMEOUT)
+    except TimeoutError:
+        # A job that runs on can commit during a later step.
+        cancel_job(job_id)
+        wait_job(job_id, FLINK_CANCEL_TIMEOUT)
+        raise
     if state != "FINISHED":
         msg = f"Flink job {state}: {job_failure(job_id)}"
         raise RuntimeError(msg)
