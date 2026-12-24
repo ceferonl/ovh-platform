@@ -27,8 +27,7 @@ import json, os, pathlib
 out = os.fdopen(os.dup(1), "wb")
 os.dup2(2, 1)
 import duckdb
-from srdp.io.ducklake import DuckLakeSettings, setup_ducklake
-from srdp.io.storage import S3StorageSettings, get_storage_backend
+from srdp.io.ducklake import DuckLakeSettings, setup_ducklake, storage_backend_from_env
 
 CATALOG_REFUSALS = ("permission denied",)
 STORAGE_REFUSALS = ("Permission denied", "Read-only file system", "HTTP 403")
@@ -54,8 +53,7 @@ def write_catalog():
 
 def write_storage():
     settings = DuckLakeSettings(read_only=False)
-    s3 = S3StorageSettings() if settings.storage_backend == "s3" else None
-    backend = get_storage_backend(settings.storage_backend, settings.data_path, s3)
+    backend = storage_backend_from_env(settings)
     config = {{}}
     if settings.extension_directory is not None:
         config = {{"extension_directory": settings.extension_directory, "autoinstall_known_extensions": False}}

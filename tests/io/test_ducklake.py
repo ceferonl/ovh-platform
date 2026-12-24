@@ -6,14 +6,14 @@ import pytest
 from pydantic import ValidationError
 
 from srdp.io.ducklake import (
-    DuckLakeIOManager,
+    DuckLakeCatalog,
     DuckLakeSettings,
     _attach_with_retry,
     _configure_extension_directory,
-    _storage_backend,
     catalog_data_path,
     create_connection,
     initialize_catalog,
+    storage_backend_from_env,
 )
 from srdp.io.extensions import load_extension
 from srdp.io.storage import LocalStorageBackend, S3StorageBackend
@@ -37,7 +37,7 @@ def _settings(**overrides) -> DuckLakeSettings:
 
 
 def test_local_settings_select_the_local_backend(tmp_path):
-    backend = _storage_backend(_settings(data_path=str(tmp_path / "lake")))
+    backend = storage_backend_from_env(_settings(data_path=str(tmp_path / "lake")))
 
     assert isinstance(backend, LocalStorageBackend)
     assert backend.get_base_path() == str(tmp_path / "lake")
@@ -47,7 +47,7 @@ def test_s3_settings_come_from_the_ducklake_s3_environment(monkeypatch):
     for key, value in S3.items():
         monkeypatch.setenv(f"DUCKLAKE_S3_{key.upper()}", value)
 
-    backend = _storage_backend(_settings(storage_backend="s3"))
+    backend = storage_backend_from_env(_settings(storage_backend="s3"))
 
     assert isinstance(backend, S3StorageBackend)
     assert backend.get_base_path() == "s3://lake/dev/"
@@ -55,13 +55,13 @@ def test_s3_settings_come_from_the_ducklake_s3_environment(monkeypatch):
 
 def test_s3_backend_refuses_to_start_without_its_settings():
     with pytest.raises(ValidationError):
-        _storage_backend(_settings(storage_backend="s3"))
+        storage_backend_from_env(_settings(storage_backend="s3"))
 
 
 def test_an_empty_storage_backend_in_the_environment_means_local(monkeypatch, tmp_path):
     monkeypatch.setenv("DUCKLAKE_STORAGE_BACKEND", "")
 
-    backend = _storage_backend(_settings(data_path=str(tmp_path / "lake")))
+    backend = storage_backend_from_env(_settings(data_path=str(tmp_path / "lake")))
 
     assert isinstance(backend, LocalStorageBackend)
 
@@ -293,14 +293,18 @@ def _schema_error(conflict: str) -> duckdb.Error:
     return duckdb.TransactionException(msg)
 
 
-def test_schema_race_loser_continues() -> None:
+def test_schema_race_loser_continues(tmp_path: Path) -> None:
     """A step that loses the race to create a schema goes on, because the schema exists."""
     conn = _SchemaConnection(_schema_error("has created a schema with this name already"))
-    DuckLakeIOManager(cast("duckdb.DuckDBPyConnection", conn))._ensure_schema("silver")
+    DuckLakeCatalog(_settings(), LocalStorageBackend("unused")).ensure_schema(
+        cast("duckdb.DuckDBPyConnection", conn), "silver"
+    )
 
 
-def test_other_schema_conflict_is_raised() -> None:
+def test_other_schema_conflict_is_raised(tmp_path: Path) -> None:
     """Any other transaction conflict on the schema still fails the step."""
     conn = _SchemaConnection(_schema_error("has dropped it"))
     with pytest.raises(duckdb.TransactionException, match="has dropped it"):
-        DuckLakeIOManager(cast("duckdb.DuckDBPyConnection", conn))._ensure_schema("silver")
+        DuckLakeCatalog(_settings(), LocalStorageBackend("unused")).ensure_schema(
+            cast("duckdb.DuckDBPyConnection", conn), "silver"
+        )

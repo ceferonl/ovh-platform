@@ -163,5 +163,7 @@ def get_lake_catalog(settings: LakeSettings) -> LakeCatalog:
     if settings.format == "iceberg":
         msg = "LAKE_FORMAT=iceberg needs IcebergCatalog, see #382"
         raise NotImplementedError(msg)
-    msg = "LAKE_FORMAT=ducklake needs DuckLakeCatalog, see #382"
-    raise NotImplementedError(msg)
+    # A local import, because srdp.io.ducklake imports this module.
+    from srdp.io.ducklake import ducklake_catalog_from_env  # noqa: PLC0415
+
+    return ducklake_catalog_from_env()

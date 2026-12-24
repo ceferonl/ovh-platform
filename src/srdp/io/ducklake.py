@@ -2,26 +2,18 @@
 
 import logging
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
 import duckdb
-import polars as pl
-from dagster import (
-    InitResourceContext,
-    InputContext,
-    IOManager,
-    MetadataValue,
-    OutputContext,
-    TableColumn,
-    TableSchema,
-    io_manager,
-)
+from dagster import InitResourceContext, io_manager
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
-from srdp.io.lake import LAKE_ALIAS, table_ref
+from srdp.io.io_manager import LakeIOManager
+from srdp.io.lake import LAKE_ALIAS, LakeCatalog, LakeFormat, TableVersion
 from srdp.io.storage import (
     S3StorageBackend,
     S3StorageSettings,
@@ -98,7 +90,7 @@ class DuckLakeSettings(BaseSettings):
         return " ".join(f"{key}={_libpq_value(value)}" for key, value in fields.items())
 
 
-def _storage_backend(settings: DuckLakeSettings) -> StorageBackend:
+def storage_backend_from_env(settings: DuckLakeSettings) -> StorageBackend:
     """Build the storage backend that ``settings.storage_backend`` selects.
 
     For ``s3`` this reads ``S3StorageSettings`` from the ``DUCKLAKE_S3_*``
@@ -143,74 +135,6 @@ def _apply_tuning_options(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSet
         logger.info("DuckLake option %s = %s", option, value)
 
 
-def create_connection(
-    settings: DuckLakeSettings,
-    backend: StorageBackend | None = None,
-) -> duckdb.DuckDBPyConnection:
-    """Create a DuckDB connection with the DuckLake catalog attached.
-
-    Installs and loads the DuckLake extension, applies storage-specific DuckDB
-    configuration, and attaches the catalog with retry logic to handle
-    concurrent init races.
-
-    Args:
-        settings: DuckLake settings with PostgreSQL connection details.
-        backend: Storage backend to use. Resolved from ``settings`` if not provided.
-
-    Returns:
-        A ready-to-use DuckDB connection with the ``ducklake`` catalog attached.
-
-    Raises:
-        duckdb.Error: If the catalog cannot be attached after all retries.
-    """
-    if backend is None:
-        backend = _storage_backend(settings)
-
-    conn = duckdb.connect()
-    _attach(conn, settings, backend)
-    return conn
-
-
-def setup_ducklake(
-    settings: DuckLakeSettings | None = None,
-) -> duckdb.DuckDBPyConnection:
-    """Open a DuckDB connection with the DuckLake catalog attached.
-
-    The connection writes nothing to the catalog, so the read-only role can use it.
-    ``srdp-setup`` creates the database and the catalog tables beforehand.
-
-    Args:
-        settings: Loaded from environment variables if not provided.
-
-    Returns:
-        A ready-to-use DuckDB connection with the ``ducklake`` catalog attached.
-    """
-    if settings is None:
-        settings = DuckLakeSettings()
-    return create_connection(settings, _storage_backend(settings))
-
-
-def attach_catalog(
-    conn: duckdb.DuckDBPyConnection,
-    settings: DuckLakeSettings,
-) -> None:
-    """Configure storage, attach the DuckLake catalog and apply the tuning options, for a writer.
-
-    For callers that own the connection, such as the dbt-duckdb plugin in
-    ``srdp.io.dbt_plugin``. Code that can open its own connection uses
-    ``setup_ducklake`` instead.
-
-    Args:
-        conn: An open DuckDB connection.
-        settings: DuckLake settings with the catalog and storage details.
-
-    Raises:
-        duckdb.Error: If the catalog cannot be attached after all retries.
-    """
-    _attach(conn, settings, _storage_backend(settings))
-    _apply_tuning_options(conn, settings)
-
-
 class _CatalogPath(StorageBackend):
     """The data path of a catalog, without opening the storage. It serves ``initialize_catalog`` only."""
 
@@ -237,30 +161,6 @@ def catalog_data_path(settings: DuckLakeSettings) -> str:
         unused = "unused"
         return S3StorageBackend(S3StorageSettings(key_id=unused, secret=unused)).get_base_path()
     return str(Path(settings.data_path).resolve())
-
-
-def initialize_catalog(settings: DuckLakeSettings) -> None:
-    """Create the catalog's metadata tables in PostgreSQL, if they do not exist yet.
-
-    A read-only role cannot create these tables, so setup runs this once as the writer role.
-    The catalog keeps the data path it is created with, so ``settings`` must name the writer's storage.
-
-    Args:
-        settings: DuckLake settings whose ``pg_*`` fields name the writer role.
-
-    Raises:
-        duckdb.Error: If the attach fails, for example when the role cannot create tables.
-    """
-    conn = duckdb.connect()
-    try:
-        _configure_extension_directory(conn, settings)
-        load_extension(conn, "ducklake")
-        backend = _CatalogPath(catalog_data_path(settings))
-        backend.configure_duckdb(conn)
-        _attach_with_retry(conn, _attach_sql(settings, backend), secret=settings.pg_password)
-    finally:
-        conn.close()
-    logger.info("DuckLake catalog '%s' is initialized.", settings.pg_db)
 
 
 def _attach(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings, backend: StorageBackend) -> None:
@@ -326,124 +226,218 @@ def _attach_sql(settings: DuckLakeSettings, backend: StorageBackend) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Dagster IO manager
+# Catalog
 # ---------------------------------------------------------------------------
 
+_VERSIONS_SQL = """
+SELECT snapshot_id, snapshot_time FROM ducklake_snapshots('ducklake')
+WHERE list_contains(changes['tables_created'], ?)
+  AND snapshot_id >= (
+    SELECT coalesce(max(snapshot_id), 0) FROM ducklake_snapshots('ducklake')
+    WHERE list_contains(changes['schemas_created'], ?)
+  )
+ORDER BY snapshot_id DESC LIMIT ?
+"""
 
-class DuckLakeIOManager(IOManager):
-    """Dagster IO manager that persists asset outputs as DuckLake tables.
 
-    Asset key path segments are resolved to a fully-qualified table reference:
+class DuckLakeCatalog(LakeCatalog):
+    """The DuckLake table format: a Postgres catalog with data files on ``storage``.
 
-    - ``["orders"]``              → ``ducklake.main.orders``
-    - ``["raw", "orders"]``       → ``ducklake.raw.orders``
-    - ``["raw", "eu", "orders"]`` → ``ducklake.raw.eu_orders``
-
-    Outputs are written as ``CREATE OR REPLACE TABLE``.
-    Inputs are returned as ``pl.LazyFrame`` — operations are pushed down
-    to DuckDB at ``.collect()`` time, enabling DuckLake file pruning.
+    Args:
+        settings: DuckLake settings with the Postgres connection details.
+        storage: Storage backend that holds the data files.
     """
 
-    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
-        """Wrap an already-connected DuckDB connection with the `ducklake` catalog attached."""
-        self._conn = conn
+    def __init__(self, settings: DuckLakeSettings, storage: StorageBackend) -> None:
+        """Store the settings and the storage backend."""
+        self._settings = settings
+        self._storage = storage
 
-    def _table_ref(self, asset_key_path: list[str]) -> str:
-        return table_ref(asset_key_path)
+    @property
+    def format(self) -> LakeFormat:
+        """The table format: ``ducklake``."""
+        return "ducklake"
 
-    def _ensure_schema(self, schema: str) -> None:
-        """Create the DuckLake schema if it does not already exist.
+    @property
+    def lineage_namespace(self) -> str:
+        """The lineage namespace: ``ducklake``."""
+        return "ducklake"
 
-        A step that loses the race to create the schema goes on, because the schema exists then.
+    def attach(self, conn: duckdb.DuckDBPyConnection, *, writer: bool = True) -> None:
+        """Configure storage and attach the catalog. A writer also applies the tuning options.
 
         Args:
-            schema: Schema name to create inside the ``ducklake`` catalog.
+            conn: An open DuckDB connection.
+            writer: Whether to apply the tuning options, which only the writer role may write.
+
+        Raises:
+            duckdb.Error: If the catalog cannot be attached after all retries.
+        """
+        _attach(conn, self._settings, self._storage)
+        if writer:
+            _apply_tuning_options(conn, self._settings)
+
+    def table_versions(
+        self, conn: duckdb.DuckDBPyConnection, schema: str, table: str, limit: int
+    ) -> list[TableVersion]:
+        """Return up to ``limit`` snapshots that created ``table``, newest first, since the last creation of ``schema``.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema of the table.
+            table: Table name.
+            limit: Maximum number of versions.
+
+        Returns:
+            The versions, newest first.
+        """
+        frame = conn.sql(_VERSIONS_SQL, params=[f"{schema}.{table}", schema, limit]).pl()
+        return [TableVersion(**row) for row in frame.iter_rows(named=True)]
+
+    def ensure_schema(self, conn: duckdb.DuckDBPyConnection, schema: str) -> None:
+        """Create ``schema`` if it does not exist. A step that loses the race to create it goes on.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema name.
 
         Raises:
             duckdb.TransactionException: The commit failed on another conflict.
         """
         try:
-            self._conn.execute(f"CREATE SCHEMA IF NOT EXISTS {LAKE_ALIAS}.{schema}")
+            conn.execute(f"CREATE SCHEMA IF NOT EXISTS {LAKE_ALIAS}.{schema}")
         except duckdb.TransactionException as err:
             if _SCHEMA_RACE_ERROR not in str(err):
                 raise
             logger.info("Another step created schema %s first.", schema)
 
-    def handle_output(self, context: OutputContext, obj: pl.DataFrame | pl.LazyFrame) -> None:
-        """Write a Polars DataFrame or LazyFrame to a DuckLake table.
-
-        Accepts both eager and lazy frames. When a ``pl.LazyFrame`` is provided,
-        DuckDB evaluates the query plan internally, so data never fully
-        materialises in Python memory.
-
-        Attaches schema and row-count metadata to the output automatically, for
-        every asset that goes through this IO manager, regardless of what the
-        asset function itself returns — this is the "automatic" half of the
-        platform's lineage/observability story; column lineage is the opt-in half
-        (see ``srdp.lineage``), since it needs the producing expressions, which
-        this method never sees, only the resulting frame.
+    def replace_table(self, conn: duckdb.DuckDBPyConnection, ref: str, source: str) -> None:
+        """Create or replace the table ``ref`` with the rows of ``source``.
 
         Args:
-            context: Dagster output context containing the asset key.
-            obj: The Polars DataFrame or LazyFrame to persist.
+            conn: A connection with the catalog attached.
+            ref: Fully-qualified table reference.
+            source: Name of a registered view that holds the rows.
         """
-        path = list(context.asset_key.path)
-        ref = self._table_ref(path)
-        schema = ref.split(".")[1]
-        self._ensure_schema(schema)
-        self._conn.register("_data", obj)
-        self._conn.execute(f"CREATE OR REPLACE TABLE {ref} AS SELECT * FROM _data")  # noqa: S608
-        self._conn.unregister("_data")
+        conn.execute(f"CREATE OR REPLACE TABLE {ref} AS SELECT * FROM {source}")  # noqa: S608
 
-        described = self._conn.sql(f"DESCRIBE {ref}").fetchall()
-        row_count = self._conn.sql(f"SELECT COUNT(*) FROM {ref}").fetchall()[0][0]  # noqa: S608
-
-        column_names = [col_name for col_name, *_ in described]
-        quoted = [name.replace('"', '""') for name in column_names]
-        null_count_exprs = ", ".join(f'COUNT(*) FILTER (WHERE "{q}" IS NULL)' for q in quoted)
-        null_counts_row = self._conn.sql(f"SELECT {null_count_exprs} FROM {ref}").fetchall()[0]  # noqa: S608
-        null_counts = dict(zip(column_names, null_counts_row, strict=True))
-
-        context.add_output_metadata(
-            {
-                "dagster/row_count": row_count,
-                "dagster/column_schema": TableSchema(
-                    columns=[TableColumn(name=col_name, type=col_type) for col_name, col_type, *_ in described],
-                ),
-                "null_counts": MetadataValue.json(null_counts),
-            },
-        )
-        logger.info("Wrote %d rows to %s.", row_count, ref)
-
-    def load_input(self, context: InputContext) -> pl.LazyFrame:
-        """Load a DuckLake table as a Polars LazyFrame.
-
-        Uses DuckDB's ``pl(lazy=True)`` to return a lazy frame with projection
-        and filter pushdown support. Operations chained on the result are pushed
-        down to DuckDB at ``.collect()`` time, enabling DuckLake file pruning.
+    def drop_schemas(self, conn: duckdb.DuckDBPyConnection, schemas: Sequence[str]) -> None:
+        """Drop ``schemas`` with their tables, if they exist.
 
         Args:
-            context: Dagster input context containing the upstream asset key.
-
-        Returns:
-            A lazy view of the table. Call ``.collect()`` to materialise.
+            conn: A connection with the catalog attached.
+            schemas: Schema names. They come from code, never from input.
         """
-        ref = self._table_ref(list(context.asset_key.path))
-        result = self._conn.sql(f"SELECT * FROM {ref}").pl(lazy=True)  # noqa: S608
-        logger.info("Loaded lazy frame from %s.", ref)
-        return result
+        for schema in schemas:
+            conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
+
+    def initialize(self) -> None:
+        """Create the catalog's metadata tables in PostgreSQL, if they do not exist yet.
+
+        A read-only role cannot create these tables, so setup runs this once as the writer role.
+        The catalog keeps the data path it is created with, so the settings must name the writer's storage.
+
+        Raises:
+            duckdb.Error: If the attach fails, for example when the role cannot create tables.
+        """
+        settings = self._settings
+        conn = duckdb.connect()
+        try:
+            _configure_extension_directory(conn, settings)
+            load_extension(conn, "ducklake")
+            backend = _CatalogPath(catalog_data_path(settings))
+            backend.configure_duckdb(conn)
+            _attach_with_retry(conn, _attach_sql(settings, backend), secret=settings.pg_password)
+        finally:
+            conn.close()
+        logger.info("DuckLake catalog '%s' is initialized.", settings.pg_db)
+
+
+def ducklake_catalog_from_env() -> DuckLakeCatalog:
+    """Build a ``DuckLakeCatalog`` from the ``DUCKLAKE_*`` environment.
+
+    Raises:
+        pydantic.ValidationError: If a setting is missing, or S3 is selected and its settings are incomplete.
+    """
+    settings = DuckLakeSettings()
+    return DuckLakeCatalog(settings, storage_backend_from_env(settings))
+
+
+# ---------------------------------------------------------------------------
+# Wrappers for callers that have not moved to the interface yet
+# ---------------------------------------------------------------------------
+
+
+def create_connection(
+    settings: DuckLakeSettings,
+    backend: StorageBackend | None = None,
+) -> duckdb.DuckDBPyConnection:
+    """Create a DuckDB connection with the DuckLake catalog attached, without tuning options.
+
+    Args:
+        settings: DuckLake settings with PostgreSQL connection details.
+        backend: Storage backend to use. Resolved from ``settings`` if not provided.
+
+    Returns:
+        A ready-to-use DuckDB connection with the ``ducklake`` catalog attached.
+
+    Raises:
+        duckdb.Error: If the catalog cannot be attached after all retries.
+    """
+    if backend is None:
+        backend = storage_backend_from_env(settings)
+    return DuckLakeCatalog(settings, backend).connect(writer=False)
+
+
+def setup_ducklake(settings: DuckLakeSettings | None = None) -> duckdb.DuckDBPyConnection:
+    """Open a read-capable DuckDB connection with the DuckLake catalog attached.
+
+    Args:
+        settings: Loaded from environment variables if not provided.
+
+    Returns:
+        A ready-to-use DuckDB connection with the ``ducklake`` catalog attached.
+    """
+    if settings is None:
+        settings = DuckLakeSettings()
+    return create_connection(settings, storage_backend_from_env(settings))
+
+
+def attach_catalog(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
+    """Attach the DuckLake catalog to ``conn`` and apply the tuning options, for a writer.
+
+    Args:
+        conn: An open DuckDB connection.
+        settings: DuckLake settings with the catalog and storage details.
+
+    Raises:
+        duckdb.Error: If the catalog cannot be attached after all retries.
+    """
+    DuckLakeCatalog(settings, storage_backend_from_env(settings)).attach(conn, writer=True)
+
+
+def initialize_catalog(settings: DuckLakeSettings) -> None:
+    """Create the catalog's metadata tables in PostgreSQL, if they do not exist yet.
+
+    Args:
+        settings: DuckLake settings whose ``pg_*`` fields name the writer role.
+
+    Raises:
+        duckdb.Error: If the attach fails, for example when the role cannot create tables.
+    """
+    DuckLakeCatalog(settings, _CatalogPath(catalog_data_path(settings))).initialize()
+
+
+class DuckLakeIOManager(LakeIOManager):
+    """``LakeIOManager`` on a DuckLake catalog that is read from the environment."""
+
+    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
+        """Wrap an already-connected DuckDB connection with the ``ducklake`` catalog attached."""
+        super().__init__(ducklake_catalog_from_env(), conn)
 
 
 @io_manager
-def ducklake_io_manager(_init_context: InitResourceContext) -> DuckLakeIOManager:
-    """Dagster IO manager factory — sets up DuckLake and returns the IO manager.
-
-    Reads configuration from ``DUCKLAKE_*`` environment variables.
-
-    Register under the ``"io_manager"`` key, not a custom one, so it's every
-    asset's default rather than an opt-in.
-    """
-    settings = DuckLakeSettings()
-    conn = setup_ducklake(settings)
-    _apply_tuning_options(conn, settings)
-    return DuckLakeIOManager(conn)
+def ducklake_io_manager(_init_context: InitResourceContext) -> LakeIOManager:
+    """Dagster IO manager factory for DuckLake, configured from ``DUCKLAKE_*`` environment variables."""
+    catalog = ducklake_catalog_from_env()
+    return LakeIOManager(catalog, catalog.connect(writer=True))
