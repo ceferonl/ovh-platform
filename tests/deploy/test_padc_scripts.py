@@ -285,7 +285,12 @@ def padc_vm(tmp_path: Path, pid_namespace: None) -> PadcVm:
     run.write_text(
         render_template(
             TEMPLATES / "padc-run.sh.tftpl",
-            {"sudo_bin": str(tmp_path / "sudo"), "padc_tofu": str(padc_tofu), "plan_max_bytes": PLAN_MAX_BYTES},
+            {
+                "sudo_bin": str(tmp_path / "sudo"),
+                "padc_tofu": str(padc_tofu),
+                "plan_max_bytes": PLAN_MAX_BYTES,
+                "destroy_approvers": ["CorneeldH"],
+            },
         )
     )
     return PadcVm(
@@ -307,9 +312,33 @@ def project_dir(vm: PadcVm, env: str) -> Path:
     return vm.checkout / ENVS_DIR / env
 
 
-def mark_destroy(vm: PadcVm) -> None:
-    """Write the DESTROY marker in the dev project directory of the checkout."""
-    (project_dir(vm, "dev") / "DESTROY").write_text("destroy dev\n")
+def mark_destroy(vm: PadcVm, env: str = "dev") -> None:
+    """Write the DESTROY marker in the project directory of one environment."""
+    (project_dir(vm, env) / "DESTROY").write_text(f"destroy {env}\n")
+
+
+def add_prod(vm: PadcVm) -> None:
+    """Add the prod project, its secrets and its homes, as for dev."""
+    prod = project_dir(vm, "prod")
+    prod.mkdir(parents=True)
+    (prod / "main.tf").write_text("x\n")
+    (vm.etc / "prod").mkdir()
+    for account in ("plan", "apply"):
+        text = (vm.etc / f"dev/{account}.secrets").read_text()
+        (vm.etc / f"prod/{account}.secrets").write_text(text)
+        (vm.home / f"prod-{account}").mkdir()
+    (vm.etc / "prod/backend.hcl").write_text('bucket = "state"\n')
+
+
+def prepare_prod_destroy(vm: PadcVm) -> Path:
+    """Prepare a prod apply of a destroy plan that deletes the bucket."""
+    add_prod(vm)
+    mark_destroy(vm, "prod")
+    plan = project_dir(vm, "prod") / "default.tfplan"
+    plan.write_bytes(PLAN_BYTES)
+    vm.state.write_text(f"{BUCKET}\n")
+    vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
+    return plan
 
 
 def plan_file(vm: PadcVm) -> Path:
@@ -318,14 +347,16 @@ def plan_file(vm: PadcVm) -> Path:
 
 
 def run_padc_run(
-    vm: PadcVm, env: str, account: str, repo_rel_dir: str | None = None
+    vm: PadcVm, env: str, account: str, repo_rel_dir: str | None = None, *, user_name: str | None = None
 ) -> subprocess.CompletedProcess[bytes]:
     """Run padc-run with sh as Atlantis does, in one environment and account."""
     directory = project_dir(vm, env)
+    extra = {} if user_name is None else {"USER_NAME": user_name}
     # Fixed argv, no shell string: all values are test paths and constants.
     return subprocess.run(  # noqa: S603
         ["/bin/sh", str(vm.run), env, account],
         env={
+            **extra,
             "DIR": str(directory),
             "REPO_REL_DIR": f"{ENVS_DIR}/{env}" if repo_rel_dir is None else repo_rel_dir,
             "PLANFILE": str(directory / "default.tfplan"),
@@ -624,6 +655,82 @@ def test_padc_tofu_rejects_odd_marker(padc_vm: PadcVm, tmp_path: Path, kind: str
     assert result.returncode == 4
     assert b"not a regular file" in result.stderr
     assert log_values(padc_vm, "args") == []
+
+
+@pytest.mark.parametrize("kind", ["symlink", "directory"])
+@pytest.mark.parametrize("account", ["plan", "apply"])
+def test_padc_run_rejects_odd_marker(padc_vm: PadcVm, kind: str, account: str) -> None:
+    """A DESTROY that is no regular file stops padc-run with rc 2, before sudo."""
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    marker = project_dir(padc_vm, "dev") / "DESTROY"
+    if kind == "symlink":
+        marker.symlink_to("main.tf")
+    else:
+        marker.mkdir()
+    result = run_padc_run(padc_vm, "dev", account)
+    assert result.returncode == 2
+    assert b"DESTROY" in result.stderr
+    assert not padc_vm.log.exists()
+
+
+@pytest.mark.parametrize("user", [None, "", "srdp-hhs-agent[bot]", "corneeldh-other"])
+def test_padc_run_prod_destroy_needs_approver(padc_vm: PadcVm, user: str | None) -> None:
+    """A prod destroy by anyone outside the list stops before sudo."""
+    prepare_prod_destroy(padc_vm)
+    result = run_padc_run(padc_vm, "prod", "apply", user_name=user)
+    assert result.returncode == 1
+    assert b"CorneeldH" in result.stderr
+    assert not padc_vm.log.exists()
+
+
+def test_padc_run_prod_destroy_by_approver(padc_vm: PadcVm) -> None:
+    """The apply of CorneeldH on a prod destroy reaches padc-prod-apply."""
+    prepare_prod_destroy(padc_vm)
+    result = run_padc_run(padc_vm, "prod", "apply", user_name="CorneeldH")
+    assert result.returncode == 0, result.stderr
+    assert log_values(padc_vm, "user")[-1] == "padc-prod-apply"
+
+
+def test_padc_run_dev_destroy_needs_no_approver(padc_vm: PadcVm) -> None:
+    """A dev destroy by the agent App reaches padc-dev-apply."""
+    mark_destroy(padc_vm)
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text(f"{BUCKET}\n")
+    padc_vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
+    result = run_padc_run(padc_vm, "dev", "apply", user_name="srdp-hhs-agent[bot]")
+    assert result.returncode == 0, result.stderr
+    assert log_values(padc_vm, "user")[-1] == "padc-dev-apply"
+
+
+def test_padc_run_prod_apply_without_marker(padc_vm: PadcVm) -> None:
+    """A prod apply without DESTROY needs no approver."""
+    add_prod(padc_vm)
+    (project_dir(padc_vm, "prod") / "default.tfplan").write_bytes(PLAN_BYTES)
+    result = run_padc_run(padc_vm, "prod", "apply", user_name="srdp-hhs-agent[bot]")
+    assert result.returncode == 0, result.stderr
+    assert log_values(padc_vm, "user")[-1] == "padc-prod-apply"
+
+
+def test_padc_run_destroy_stop_message(padc_vm: PadcVm) -> None:
+    """Rc 5 of a destroy names #337 and tofu state rm, and not #261."""
+    mark_destroy(padc_vm)
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text("ovh_okms_secret.db\n")
+    padc_vm.plan_json.write_text(json.dumps(delete_plan("ovh_okms_secret.db", "ovh_okms_secret")))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert b"#337" in result.stderr
+    assert b"tofu state rm" in result.stderr
+    assert b"#261" not in result.stderr
+
+
+def test_padc_run_summary_of_empty_destroy(padc_vm: PadcVm) -> None:
+    """The summary keeps the line of a destroy without objects."""
+    line = "No changes. No objects need to be destroyed."
+    replace_sudo(padc_vm, f"#!/bin/sh\ncat > /dev/null\nprintf PLAN\necho '{line}' >&2\n")
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 0, result.stderr
+    assert (project_dir(padc_vm, "dev") / "padc-summary.txt").read_text() == f"{line}\n"
 
 
 def test_padc_plan_round_trip(padc_vm: PadcVm) -> None:

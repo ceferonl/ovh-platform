@@ -106,3 +106,10 @@ def test_authz_denies_other_user(user: str) -> None:
     result = run_authz(render_authz(), user)
     assert result.returncode == 0
     assert result.stdout.strip().splitlines()[-1] != "pass"
+
+
+@pytest.mark.parametrize("name", REPO_FILES)
+def test_autoplan_watches_destroy_marker(name: str) -> None:
+    """Every project plans on a change of *.tf and of DESTROY."""
+    for project in load_projects(name):
+        assert {"*.tf", "DESTROY"} <= set(project["autoplan"]["when_modified"])
