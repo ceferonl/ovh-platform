@@ -117,8 +117,9 @@ In Kubernetes the right to read pod logs needs the same care as the right to rea
 Since issue #427 the connection string of the DuckLake `ATTACH` holds no password, so an error of that connection no longer shows it in the raw output either.
 A temporary DuckDB secret supplies the password, and DuckDB redacts it when a user lists the secrets.
 A libpq `passfile` would also keep the password out of the string, but every user of a SQL console could read that file with `read_text`.
-The dlt load into bronze builds its own connection from a URL that still holds the password of the writer role, and the `password=` rule of Alloy does not match that URL.
-Issue #434 tracks that connection.
+The dlt load into bronze opens its own connection, and since issue #434 that connection uses the same secret.
+dlt has no setting for `META_SECRET`, so its `statements` setting attaches the catalog first, and the catalog URL that dlt gets holds no password.
+dlt then runs its own `ATTACH IF NOT EXISTS`, which finds the attached catalog and does nothing.
 
 The sovereignty score of Grafana is 10 / 60 / 65 (see `docs/reference/keuzes-nu-en-later.md`).
 Loki and Alloy come from the same company, Grafana Labs, so they carry the same score.

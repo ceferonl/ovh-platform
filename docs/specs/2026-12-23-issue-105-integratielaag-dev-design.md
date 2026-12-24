@@ -197,7 +197,7 @@ De bouwer controleert of `tests/deploy/test_pinning.py:153` dan een digest eist 
 
 ### 4.4 UC3 in dev
 
-- UC3 vraagt een token aan Zitadel op `https://auth.<domain>` (spec #104:104), met de client `hhs-uc3-camel`.
+- UC3 vraagt een token aan Zitadel op `https://auth.<domain>` (spec #104:104), met de client `uc3-camel`.
 - `just padc-oidc dev` maakt die client in Zitadel, en zet zijn gegevens in het domein van de integratielaag in OKMS.
 - UC3 roept de OEAPI-router aan via de gateway in het cluster, en de gateway roept `https://api.<domain>` aan.
 - De bron van de CA in `uc3.ca-file` wordt een variabele, want dev gebruikt geen mkcert (`integration/uc3/src/main/resources/application.properties:22`).

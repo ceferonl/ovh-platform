@@ -584,7 +584,7 @@ Finish the destroy with `-target=module.network`.
 
 The apply account of stage and prod has no delete action on Secret Manager.
 The apply account of dev has that action, because `padd-kafka-down` deletes the Kafka paths.
-The guard stops a plan of this root that deletes `ovh_okms_secret`, also on dev.
+The guard stops a destroy plan of this root that deletes `ovh_okms_secret`, also on dev.
 For that reason each path stays in place after the destroy, and the destroy does not remove any value.
 Run `just padc-secret-paths <env>` to list each known path with its current version, without data.
 Run it before and after the destroy and compare the versions.
@@ -1089,7 +1089,9 @@ The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certif
 It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
 It keeps other keys in that secret.
 It also creates the demo project in Zitadel and writes its ID to the ConfigMap `srdp-oeapi`, so the API pod can start.
-The service accounts go to `~/.config/platform/hhs-padc-<env>-accounts` with mode 600.
+The service accounts go to `~/.config/platform/padc-<env>-accounts` with mode 600.
+The recipe renames an accounts file that still has a prefix.
+It removes only the old accounts that this file names.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.

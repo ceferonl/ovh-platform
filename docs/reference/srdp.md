@@ -149,7 +149,7 @@ Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/proj
 Sinds #427 lost de demo dit zelf op in `src/srdp/io/ducklake.py`.
 De connectiestring bevat geen wachtwoord meer.
 Een tijdelijk DuckDB-secret `ducklake_catalog` levert het wachtwoord, en de `ATTACH` verwijst ernaar met `META_SECRET`.
-De load van dlt naar brons gebruikt een eigen verbinding met het wachtwoord in een URL (#434).
+De load van dlt naar brons opent een eigen verbinding en gebruikt sinds #434 hetzelfde secret, via `attach_statements` in `DltLakeTarget`.
 Issue #34 houdt de status en de mogelijke feedback bij.
 
 ### LazyFrame-crash
