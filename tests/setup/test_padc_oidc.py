@@ -158,7 +158,7 @@ def test_main_creates_demo_project_with_private_accounts(
     assert len(demo_calls) == 1
     _api, namespace, accounts, entra_user = demo_calls[0]
     assert namespace == "srdp"
-    assert accounts == tmp_path / ".config" / "platform" / "hhs-padc-dev-accounts"
+    assert accounts == tmp_path / ".config" / "platform" / "padc-dev-accounts"
     assert entra_user == "hr-demo@tenant.test"
 
 
@@ -227,3 +227,38 @@ def test_setup_modules_need_no_project() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_old_accounts_file_gets_the_new_name(tmp_path: Path) -> None:
+    """The one file with a prefix moves to the new name with its content and mode."""
+    old = tmp_path / "old-padc-dev-accounts"
+    old.write_text("CLIENT_ID_UC3=old-uc3-camel\n")
+    old.chmod(0o600)
+    path = padc_oidc.accounts_file(tmp_path, "dev")
+    assert path == tmp_path / "padc-dev-accounts"
+    assert path.read_text() == "CLIENT_ID_UC3=old-uc3-camel\n"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not old.exists()
+
+
+def test_new_accounts_file_is_kept(tmp_path: Path) -> None:
+    """An existing new file is never overwritten by an old one."""
+    (tmp_path / "padc-dev-accounts").write_text("new")
+    (tmp_path / "old-padc-dev-accounts").write_text("old")
+    assert padc_oidc.accounts_file(tmp_path, "dev").read_text() == "new"
+
+
+def test_two_old_accounts_files_are_refused(tmp_path: Path) -> None:
+    """Two candidates raise an error that names both files."""
+    for prefix in ("a", "b"):
+        (tmp_path / f"{prefix}-padc-dev-accounts").write_text("x")
+    with pytest.raises(RuntimeError, match=r"a-padc-dev-accounts.*b-padc-dev-accounts"):
+        padc_oidc.accounts_file(tmp_path, "dev")
+
+
+def test_accounts_file_ignores_other_envs(tmp_path: Path) -> None:
+    """A file of stage stays when dev is provisioned."""
+    other = tmp_path / "old-padc-stage-accounts"
+    other.write_text("x")
+    assert not padc_oidc.accounts_file(tmp_path, "dev").exists()
+    assert other.exists()
