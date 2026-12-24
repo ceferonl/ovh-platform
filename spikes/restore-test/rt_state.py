@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Phase order and private state file of the recovery test."""
+
+import os
+import tempfile
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict
+
+
+class Phase(StrEnum):
+    """Point the recovery test has reached."""
+
+    NEW = "new"
+    UP_STARTED = "up_started"
+    UP = "up"
+    BACKUP_STARTED = "backup_started"
+    BACKED_UP = "backed_up"
+    LOSE_STARTED = "lose_started"
+    LOST = "lost"
+    RESTORE_STARTED = "restore_started"
+    RESTORED = "restored"
+    EXPLORED = "explored"
+    CHECK_STARTED = "check_started"
+    CHECKED = "checked"
+    DOWN_STARTED = "down_started"
+
+
+class Command(StrEnum):
+    """Step of the recovery test that the operator runs."""
+
+    UP = "up"
+    BACKUP = "backup"
+    LOSE = "lose"
+    RESTORE = "restore"
+    CHECK = "check"
+    DOWN = "down"
+
+
+ALLOWED_PHASES: dict[Command, tuple[Phase, ...]] = {
+    Command.UP: (Phase.NEW, Phase.UP_STARTED),
+    Command.BACKUP: (Phase.UP, Phase.BACKUP_STARTED),
+    Command.LOSE: (
+        Phase.BACKED_UP,
+        Phase.LOSE_STARTED,
+        Phase.RESTORE_STARTED,
+        Phase.RESTORED,
+        Phase.EXPLORED,
+        Phase.CHECK_STARTED,
+        Phase.CHECKED,
+    ),
+    Command.RESTORE: (Phase.LOST,),
+    Command.CHECK: (Phase.RESTORED, Phase.CHECK_STARTED),
+    Command.DOWN: tuple(Phase),
+}
+
+
+class RunState(BaseModel):
+    """State of one recovery test run."""
+
+    model_config = ConfigDict(frozen=True)
+
+    phase: Phase = Phase.NEW
+    run_id: str = ""
+    version: str = ""
+    stamps: dict[str, datetime] = {}
+    cluster_ids: tuple[str, ...] = ()
+    volume_ids: tuple[str, ...] = ()
+    lb_ips: tuple[str, ...] = ()
+    lake_bucket: str = ""
+    mutated: bool = False
+    compared: bool = False
+
+
+class PhaseError(RuntimeError):
+    """A command does not fit the current phase."""
+
+
+def require(command: Command, state: RunState) -> None:
+    """Check that a command may run in the current phase.
+
+    Args:
+        command: The step to run.
+        state: The current run state.
+
+    Raises:
+        PhaseError: The phase of the state does not allow the command.
+    """
+    allowed = ALLOWED_PHASES[command]
+    if state.phase not in allowed:
+        names = ", ".join(allowed)
+        msg = f"'{command}' cannot run in phase '{state.phase}'; allowed phases: {names}"
+        raise PhaseError(msg)
+
+
+def is_first_loss(state: RunState) -> bool:
+    """Return True while the state has no `lost_at` stamp."""
+    return "lost_at" not in state.stamps
+
+
+def new_run_id(now: datetime) -> str:
+    """Return the run ID for a moment, as month, day, hour and minute."""
+    return now.strftime("%m%d%H%M")
+
+
+def domain(run_id: str) -> str:
+    """Return the domain name of a run."""
+    return f"rt-{run_id}.stage.hhs.demo-platform.eu"
+
+
+class StateStore:
+    """Read and write the run state in a file that only its owner can read."""
+
+    def __init__(self, path: Path) -> None:
+        """Keep the path of the state file."""
+        self._path = path
+
+    def load(self) -> RunState:
+        """Return the saved state, or a new state when the file does not exist.
+
+        Raises:
+            pydantic.ValidationError: The file does not hold a valid state.
+        """
+        try:
+            content = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return RunState()
+        return RunState.model_validate_json(content)
+
+    def save(self, state: RunState) -> None:
+        """Replace the state file in one step, with mode 600.
+
+        Args:
+            state: The state to save.
+        """
+        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # mkstemp creates the file with mode 600.
+        handle, name = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.")
+        temp = Path(name)
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as file:
+                file.write(state.model_dump_json(indent=2))
+            temp.replace(self._path)
+        finally:
+            temp.unlink(missing_ok=True)
