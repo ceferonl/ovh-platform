@@ -31,7 +31,7 @@ De rol komt bij de eerstvolgende run van `just padc-oidc <env>` na die eerste Mi
 Getest op 2026-12-23 op dev van pad C, met Kubernetes `v1.35.11`, als upgrade van een bestaande omgeving (#292).
 `hr-demo` logde in via de knop Microsoft, en `just hhs-entra-check dev` vond de rol `hr-reader` in het token.
 
-De secrets van de service accounts komen in `~/.config/ovh-platform/zitadel-service-accounts.secrets`, met mode 600.
+De secrets van de service accounts komen in `~/.config/platform/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
 Een andere map geef je mee als argument, bijvoorbeeld `just hhs-zitadel /pad/naar/map`.
 
@@ -149,7 +149,7 @@ De login heeft de https-fix van #56 nodig.
 
 ### Gegevens van de app-registratie
 
-Bewaar de waarden in `~/.config/ovh-platform/entra.secrets`, met mode 600.
+Bewaar de waarden in `~/.config/platform/entra.secrets`, met mode 600.
 
 | Key | Waarde |
 |:---|:---|
@@ -249,7 +249,7 @@ Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
 Dat ID staat in de ConfigMap `srdp-hhs-oeapi` in namespace `srdp`, onder de key `project-id`.
 Anders leest de check het ID uit `deploy/docker/.env`.
 Een andere waarde van `env` stopt het recept met exitcode 1.
-Het recept leest de gebruiker en het wachtwoord uit `~/.config/ovh-platform/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.
+Het recept leest de gebruiker en het wachtwoord uit `~/.config/platform/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.
 Het geeft één regel per stap en eindigt met het domein en de exitcode.
 Exitcode 0 betekent dat alle stappen slagen en 1 dat een stap faalt.
 Exitcode 2 betekent dat een instelling ontbreekt of niet klopt.
@@ -262,13 +262,13 @@ Het recept vult *Complete your data* niet in, dus log de eerste keer zelf in vol
 De OEAPI-route `/persons` controleert de JWT en de rol.
 `/catalog/tables` heeft geen rolcontrole.
 
-Bewaar de waarden van de service accounts in `~/.config/ovh-platform/zitadel-service-accounts.secrets`, met mode 600.
+Bewaar de waarden van de service accounts in `~/.config/platform/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
 Gebruik de functies `token` en `claims` uit [Controleren](#controleren).
 Zet het token van de Entra-gebruiker als `USER_TOKEN`, zoals hierboven staat.
 
 ```bash
-set -a; . ~/.config/ovh-platform/zitadel-service-accounts.secrets; set +a
+set -a; . ~/.config/platform/zitadel-service-accounts.secrets; set +a
 API=https://api.srdp.localhost
 call() {
   curl -4 -s -o /dev/null -w '%{http_code}\n' --cacert "$(mkcert -CAROOT)/rootCA.pem" "$@"

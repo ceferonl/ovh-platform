@@ -2,7 +2,7 @@
 # Spike #249: Unity Catalog OSS as catalog with DuckDB, deltalake and PyIceberg on S3 without STS.
 # A separate Compose project: it never touches the shared SRDP stack or the Beelink stack.
 # Start it through `just spike-unity-run <local|ovh>`, which passes
-# ~/.config/ovh-platform/unity-spike.secrets and ~/.config/ovh-platform/iceberg-spike.secrets as env files.
+# ~/.config/platform/unity-spike.secrets and ~/.config/platform/iceberg-spike.secrets as env files.
 name: srdp-unity-spike
 
 x-hardened: &hardened

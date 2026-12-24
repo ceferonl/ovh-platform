@@ -30,7 +30,7 @@ GATEWAY_UP_QUERY = 'query=up{job="gravitee-gateway"}'
 PROMETHEUS_SUCCESS = "success"
 TARGET_UP = "1"
 KUBERNETES = "kubernetes"
-INTEGRATION_LAYER_ISSUE = "https://github.com/ceferonl/ovh-platform/issues/105"
+INTEGRATION_LAYER_ISSUE = "https://github.com/ceferonl/polder/issues/105"
 
 
 class _PrometheusSample(BaseModel):

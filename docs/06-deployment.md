@@ -43,12 +43,12 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 4. Create an IAM policy that gives the service account all actions on the Public Cloud project, and on nothing else.
 5. Create the secrets file outside the repository, with mode 600:
    ```bash
-   mkdir -p ~/.config/ovh-platform
-   cp deploy/opentofu/ovhcloud/secrets.sh.example ~/.config/ovh-platform/ovhcloud.secrets
-   chmod 600 ~/.config/ovh-platform/ovhcloud.secrets
-   ln -sf ~/.config/ovh-platform/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
+   mkdir -p ~/.config/platform
+   cp deploy/opentofu/ovhcloud/secrets.sh.example ~/.config/platform/ovhcloud.secrets
+   chmod 600 ~/.config/platform/ovhcloud.secrets
+   ln -sf ~/.config/platform/ovhcloud.secrets deploy/opentofu/ovhcloud/secrets.sh
    ```
-6. In `~/.config/ovh-platform/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`.
+6. In `~/.config/platform/ovhcloud.secrets`, set `OVH_ENDPOINT` to `ovh-eu`.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
    Leave the two `AWS_*` values for section 2.
 
@@ -61,20 +61,20 @@ A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`,
 just prod-bootstrap
 ```
 
-The recipe keeps the bootstrap state outside the repository, in `~/.config/ovh-platform/ovhcloud-bootstrap.tfstate`.
+The recipe keeps the bootstrap state outside the repository, in `~/.config/platform/ovhcloud-bootstrap.tfstate`.
 That state holds the S3 keys of the state user, so keep the file on your machine.
 
 Write the S3 keys of the state user into the secrets file.
-The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/ovh-platform/ovhcloud.secrets`.
+The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/platform/ovhcloud.secrets`.
 They do not show the keys.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
-tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/ovh-platform/ovhcloud-bootstrap.tfstate"
+tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap.tfstate"
 tofu output -json | uv run --no-project python -c '
 import json, pathlib, re, sys
 outputs = json.load(sys.stdin)
-path = pathlib.Path.home() / ".config/ovh-platform/ovhcloud.secrets"
+path = pathlib.Path.home() / ".config/platform/ovhcloud.secrets"
 text = path.read_text()
 for name, key in (("AWS_ACCESS_KEY_ID", "state_access_key_id"), ("AWS_SECRET_ACCESS_KEY", "state_secret_access_key")):
     line = "export %s=\"%s\"" % (name, outputs[key]["value"])
@@ -95,15 +95,15 @@ Create the backend file outside the repository, with mode 600.
 Then link it into the stack.
 
 ```bash
-cp deploy/opentofu/ovhcloud/backend.hcl.example ~/.config/ovh-platform/ovhcloud-backend.hcl
-chmod 600 ~/.config/ovh-platform/ovhcloud-backend.hcl
-ln -sf ~/.config/ovh-platform/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
+cp deploy/opentofu/ovhcloud/backend.hcl.example ~/.config/platform/ovhcloud-backend.hcl
+chmod 600 ~/.config/platform/ovhcloud-backend.hcl
+ln -sf ~/.config/platform/ovhcloud-backend.hcl deploy/opentofu/ovhcloud/backend.hcl
 ```
 
 Read the bootstrap outputs `state_bucket`, `s3_region` and `s3_endpoint` with `tofu output`.
 Run it in `deploy/opentofu/ovhcloud/bootstrap`, after the same `tofu init` as in section 2.
 `tofu output` hides the two sensitive key outputs.
-Fill in the three values in `~/.config/ovh-platform/ovhcloud-backend.hcl`.
+Fill in the three values in `~/.config/platform/ovhcloud-backend.hcl`.
 The symlink `deploy/opentofu/ovhcloud/backend.hcl` is gitignored.
 
 ## 4) Provision the cluster
@@ -292,7 +292,7 @@ Before the first apply of a project, check if it already has a vRack.
 Send `GET /cloud/project/{id}/vrack` to the OVHcloud API.
 If the project has a vRack, import the attachment with `tofu import module.network.ovh_vrack_cloudproject.this '<vrack>/<project>'`.
 
-Write these keys in `~/.config/ovh-platform/ovhcloud-<env>.secrets` before the first recipe, one line each.
+Write these keys in `~/.config/platform/ovhcloud-<env>.secrets` before the first recipe, one line each.
 
 - `TF_VAR_service_name=<project>` is the service name of the Public Cloud project.
 - `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
@@ -317,7 +317,7 @@ Run the recipes in this order.
 4. Run `just padc-plan <env>`.
 5. Run `just padc-apply <env>`.
 6. Run `just padc-secrets <env>`.
-   Before it, create `~/.config/ovh-platform/entra.secrets` and `~/.config/ovh-platform/entra-user.secrets`, as [the Entra reference](reference/zitadel-entra.md) describes.
+   Before it, create `~/.config/platform/entra.secrets` and `~/.config/platform/entra-user.secrets`, as [the Entra reference](reference/zitadel-entra.md) describes.
    The recipe stops when a file or a key is missing.
    Run it again after every apply that changes one of the values of the output `okms_secrets`.
 7. Run `just padc-use-kubeconfig <env>`.
@@ -339,9 +339,9 @@ The failed apply leaves the bucket in state as tainted.
 Recover with these steps.
 
 1. Go to `deploy/opentofu/ovhcloud/bootstrap`.
-2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/ovh-platform/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
+2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/platform/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
 3. Set `OVH_ENDPOINT=ovh-eu`.
-4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/ovh-platform/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
+4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
 5. Run `tofu state rm ovh_cloud_storage_object_bucket.state`.
 6. Run `tofu import ovh_cloud_storage_object_bucket.state '<project>/<REGION>_<bucket>'`.
 7. Use the full id, for example `<project>/GRA_srdp-hhs-tfstate-<suffix>`.
@@ -377,7 +377,7 @@ To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
-Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/ovh-platform/`, for each server in `TF_VAR_atlantis_servers`.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
 Each file `atlantis-<server>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
 `TF_VAR_github_apps` is a map with the keys `nonprod` and `prod`, and each key holds `app_id` and `installation_id`.
 `TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
@@ -396,7 +396,7 @@ The public name `atlantis.<zone>` still passes only `POST /events`, and every ot
 The links to the UI in the comments of Atlantis on a pull request point to the public name, so they give 404.
 Open the UI through the mesh name instead.
 
-A plan with Atlantis on needs the file `~/.config/ovh-platform/ovhcloud-padc-atlantis-<server>.key` for each server in `TF_VAR_atlantis_servers`.
+A plan with Atlantis on needs the file `~/.config/platform/ovhcloud-padc-atlantis-<server>.key` for each server in `TF_VAR_atlantis_servers`.
 Run `just padc-atlantis-mesh-key <server>` to make it.
 The recipe needs a running Headscale VM, because it reads `mesh_public_ip` and connects over SSH.
 On a running hub, make the key before the hub apply that turns the mesh join on.
@@ -610,7 +610,7 @@ The target was the dev integration cluster in the project `srdp-hhs-demo`.
 The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
 The results of the Kustomizations, the NetworkPolicy and the netcheck below are measured results.
 
-Pad D uses the secrets file of pad C, `~/.config/ovh-platform/ovhcloud-<env>.secrets`.
+Pad D uses the secrets file of pad C, `~/.config/platform/ovhcloud-<env>.secrets`.
 Run `just padc-access <env>` first.
 It adds an own Secret Manager domain for the integration layer and these keys to the file.
 
@@ -694,10 +694,10 @@ It is the domain that is not in the state as `ovh_okms.this`.
 The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/pad-c/access`, not in `pad-c/envs/<env>`.
 
 1. Unset the other `OVH_*` and `AWS_*` variables in the shell.
-2. Run `set -a; . ~/.config/ovh-platform/ovhcloud-admin.secrets; . ~/.config/ovh-platform/ovhcloud-<env>.secrets; set +a`.
+2. Run `set -a; . ~/.config/platform/ovhcloud-admin.secrets; . ~/.config/platform/ovhcloud-<env>.secrets; set +a`.
 3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
 4. Go to `deploy/opentofu/ovhcloud/pad-c/access`.
-5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/ovh-platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
+5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
 6. Run `tofu state rm ovh_okms.integration`.
 7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
 8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access`.
@@ -744,7 +744,7 @@ In dev the hub step is applied, and the route works through the mesh (tested on 
 `just padc-mesh-probe dev` stops at step 0 while the break-glass of dev is open.
 Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the mesh page](11-operator-mesh.md#use-a-separate-tailscaled) describes.
 
-1. Add `probe` to `TF_VAR_operators` in `~/.config/ovh-platform/ovhcloud-hub.secrets`.
+1. Add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
    Without an operator, the ACL lets no client reach the route.
 2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
    The plan replaces only `terraform_data.headscale_files`.
@@ -801,7 +801,7 @@ The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certif
 It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
 It keeps other keys in that secret.
 It also creates the HHs project in Zitadel and writes its ID to the ConfigMap `srdp-hhs-oeapi`, so the API pod can start.
-The service accounts go to `~/.config/ovh-platform/hhs-padc-<env>-accounts` with mode 600.
+The service accounts go to `~/.config/platform/hhs-padc-<env>-accounts` with mode 600.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.
@@ -885,7 +885,7 @@ Do these steps. They are not tested live.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
-   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/ovh-platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
+   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
    - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
    - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
@@ -1146,13 +1146,13 @@ Follow these steps in order.
 Until `just prod-hhs` runs, the `api` pod stays in `CreateContainerConfigError`, because the ConfigMap `srdp-hhs-oeapi` does not exist yet.
 This state is expected.
 The API restarts when the recipe creates the ConfigMap.
-The recipe `prod-hhs` writes the service accounts to `~/.config/ovh-platform/ovhcloud/zitadel-service-accounts-kind.secrets`.
+The recipe `prod-hhs` writes the service accounts to `~/.config/platform/ovhcloud/zitadel-service-accounts-kind.secrets`.
 
 To run the HHs layer in kind, run `just local-deploy-hhs`.
 The recipe loads the HHs images, deploys the chart with `values-hhs.yaml` and `values-local-hhs.yaml`, and runs `just local-hhs`.
 The recipe `local-hhs` creates the HHs project, the roles and the service accounts in Zitadel.
 It also creates the ConfigMap `srdp-hhs-oeapi`.
-It writes the service accounts to `~/.config/ovh-platform/zitadel-service-accounts-kind.secrets`.
+It writes the service accounts to `~/.config/platform/zitadel-service-accounts-kind.secrets`.
 
 An image cannot set both `platform: true` and `hhs: true`.
 The chart fails the render when it does.
@@ -1181,8 +1181,8 @@ The chart fails the render when it does.
 
 Check the signature of an image or of the chart.
 The identity is the release workflow at the release tag.
-A release `hhs-v*` was signed in the repository `ceferonl/srdp-hhs-demo`, before it became `ceferonl/ovh-platform`.
-A release `platform-v*` is signed by `platform-release.yml` in `ceferonl/ovh-platform`.
+A release `hhs-v*` was signed in the repository `ceferonl/srdp-hhs-demo`, before it became `ceferonl/polder`.
+A release `platform-v*` is signed by `platform-release.yml` in `ceferonl/polder`.
 
 ```bash
 cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
@@ -1190,7 +1190,7 @@ cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 cosign verify ghcr.io/ceferonl/<image>:<version> \
-  --certificate-identity https://github.com/ceferonl/ovh-platform/.github/workflows/platform-release.yml@refs/tags/platform-v<version> \
+  --certificate-identity https://github.com/ceferonl/polder/.github/workflows/platform-release.yml@refs/tags/platform-v<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>

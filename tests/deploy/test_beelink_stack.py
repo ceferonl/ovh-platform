@@ -160,8 +160,8 @@ def test_busy_message_names_holder(stack, tmp_path):
 
 def test_foreign_containers_outside_owner(stack, tmp_path):
     """Only containers outside the owner directory are reported."""
-    owner = tmp_path / "ovh-platform-stack"
-    rows = f"srdp-postgres\t{owner}/deploy/docker\nsrdp-dagster-code-hhs\t{tmp_path}/ovh-platform/deploy/docker\n\n"
+    owner = tmp_path / "polder-stack"
+    rows = f"srdp-postgres\t{owner}/deploy/docker\nsrdp-dagster-code-hhs\t{tmp_path}/polder/deploy/docker\n\n"
     assert stack.foreign_containers(rows, owner) == ["srdp-dagster-code-hhs"]
 
 
@@ -680,7 +680,7 @@ def just_env(**extra):
 def test_stack_owner_defaults_to_home(tmp_path):
     """Without SRDP_STACK_OWNER the owner is a clone under HOME."""
     result = run_just(just_env(HOME=str(tmp_path)), "--evaluate", "stack_owner")
-    assert result.stdout.strip() == f"{tmp_path}/repositories/ovh-platform-stack"
+    assert result.stdout.strip() == f"{tmp_path}/repositories/polder-stack"
 
 
 @needs_just

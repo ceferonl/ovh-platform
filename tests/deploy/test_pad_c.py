@@ -342,7 +342,7 @@ class Sandbox:
     @property
     def cfg(self) -> Path:
         """Return the config directory under the tmp HOME."""
-        return self.root / ".config" / "ovh-platform"
+        return self.root / ".config" / "platform"
 
     @property
     def log(self) -> list[str]:
@@ -399,7 +399,7 @@ def sandbox(tmp_path: Path) -> Sandbox:
     for sub in ("bootstrap", "pad-c/access", "pad-c/envs/dev"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
     (tmp_path / STACK_REL / "secrets.sh").touch()
-    (tmp_path / ".config" / "ovh-platform").mkdir(parents=True)
+    (tmp_path / ".config" / "platform").mkdir(parents=True)
     stub = tmp_path / "tofu"
     stub.write_text(f"#!/bin/sh\n{STUB_TOFU}")
     stub.chmod(0o755)

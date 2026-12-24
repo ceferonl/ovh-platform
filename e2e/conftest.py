@@ -11,7 +11,7 @@ from oeapi import DemoSettings, OeapiClient, demo_http_client, fetch_token, load
 from stack import Chain, Clock, RunLimits, Runner, docker_graphql, stopped_schedule
 from targets import TargetSettings, target_runner
 
-ENTRA_NOTE = "NOT TESTED: Entra login. It is a manual test, see https://github.com/ceferonl/ovh-platform/issues/28"
+ENTRA_NOTE = "NOT TESTED: Entra login. It is a manual test, see https://github.com/ceferonl/polder/issues/28"
 
 
 class SystemClock:

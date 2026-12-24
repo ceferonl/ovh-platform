@@ -153,17 +153,17 @@ def test_iceberg_spike_policy_is_bucket_only() -> None:
 
 @pytest.mark.parametrize("recipe", ["iceberg-spike-bucket", "iceberg-spike-destroy"])
 def test_iceberg_spike_state_is_private(recipe: str) -> None:
-    """The spike recipes keep the state in ~/.config/ovh-platform and write it with umask 077."""
+    """The spike recipes keep the state in ~/.config/platform and write it with umask 077."""
     shown = run_just("--show", recipe)
     assert "deploy/opentofu/ovhcloud/iceberg-spike" in shown
-    assert "$HOME/.config/ovh-platform/ovhcloud-iceberg-spike.tfstate" in shown
+    assert "$HOME/.config/platform/ovhcloud-iceberg-spike.tfstate" in shown
     assert "umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike" in shown
 
 
 def test_iceberg_spike_keys_go_to_secrets_file() -> None:
     """The spike recipe writes the S3 keys to iceberg-spike.secrets with mode 600, not to stdout."""
     recipe = run_just("--show", "iceberg-spike-bucket")
-    assert "$HOME/.config/ovh-platform/iceberg-spike.secrets" in recipe
+    assert "$HOME/.config/platform/iceberg-spike.secrets" in recipe
     assert "chmod 600" in recipe
 
 
@@ -210,7 +210,7 @@ def test_prod_full_hhs_installs_pulled_chart() -> None:
 def test_prod_hhs_keeps_kind_secrets_apart() -> None:
     """The HHs secrets default to the ovhcloud folder and need no kind or mkcert."""
     recipe = run_just("--show", "prod-hhs")
-    assert "~/.config/ovh-platform/ovhcloud" in recipe
+    assert "~/.config/platform/ovhcloud" in recipe
     assert "mkcert" not in recipe
     assert "kind-srdp" not in recipe
 

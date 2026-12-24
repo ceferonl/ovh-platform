@@ -5,7 +5,7 @@ language = "nl"
 
 [forge]
 kind = "github"
-repo = "ceferonl/ovh-platform"
+repo = "ceferonl/polder"
 status = "labels"
 
 [paths]
