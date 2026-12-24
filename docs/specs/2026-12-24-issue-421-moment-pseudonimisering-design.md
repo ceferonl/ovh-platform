@@ -344,3 +344,20 @@ Realistische simulatiedata voor A krijgt daarom een eigen issue.
 - De indeling van de nieuwe code in bestanden.
 - De manier waarop de runner de Debezium-berichten maakt, binnen §6.3.
 - De namen van rollen, databases en volumes.
+
+## 14. Aanvullingen bij het plan
+
+Deze keuzes volgen uit de code van #380 zoals die op `main` staat, en uit een proef met DuckLake op DuckDB 2.0.0.
+Waar ze afwijken van een eerdere paragraaf, gaat deze paragraaf voor.
+
+- **De data-API is geen dienst.** De API van #380 draait in het proces van de runner (code, `spikes/openbao-pseudonimisering/runner/ps_places.py`). Een poging van de analist om die te bereiken bewijst dus niets. De analist probeert daarom `kluis`, `klantkluis` en `hr-source`, met `lake-db` als controle. De notitie noemt de API niet als getest op dit punt.
+- **De analist probeert elke database.** Hij leest de lijst uit `pg_database` en opent ze allemaal. Alleen de twee databases van `gold` mogen opengaan, zodat een vergeten database ook opvalt.
+- **Sleutelrotatie gebruikt het beheertoken.** Het token van de pipeline mag niet roteren, en #380 toetst die weigering. De HMAC-client krijgt een instelbare sleutelversie, met versie 1 als standaard.
+- **Het domein `contract` komt bij de zoektest.** De zoektest van #380 kent alleen `bsn`, `persnr` en `verzuim` als pseudoniem, en zou cijfers in een `contract_key` anders als personeelsnummer kunnen zien.
+- **De BSN van een verzuimrij komt terug via de persoon.** De koppeltabel van verzuim bevat geen BSN. Wijkt de BSN van een actuele verzuimrij af van de actuele BSN van de persoon, dan stopt de splitsing, omdat de ODS anders stil verandert.
+- **Een datum van geldigheid is de datum in UTC.** De lagen bewaren hun tijdstippen ook in UTC.
+- **Verzuim krijgt datums die 5200 weken later liggen.** Die datums komen nergens anders voor. De `mutatiedatum` blijft staan. In een echte bron ligt die vaak op de dag van de ziekmelding, en dan verraadt de exacte geldigheid in `identity` de begindatum. De notitie noemt dat als rest.
+- **De restmeting vergelijkt contracten.** De ODS heeft geen `valid_from`, en `modified_at` van een medewerker verandert ook door een contract. De tweede stap voegt daarom de datums van geldigheid van de actuele contracten toe, en de derde stap de exacte tijdstippen daarvan.
+- **De laadtijd zonder splitsing is een optelsom.** De herleidbare Gold komt in geen tabel, dus de spike meet het schrijven daarvan niet. De notitie neemt daarvoor de tijd van de laag Gold uit #380.
+- **Rollen delen een wachtwoord per soort.** Alle schrijfrollen delen er een, alle leesrollen buiten `gold` delen er een, en de leesrollen van `gold` hebben dat van de analist. Een recht hangt aan de rol, dus dat verandert de test niet.
+- **De CDC-route verwijdert medewerker `100004`.** Die heeft contracten en verzuim en is leidinggevende, zodat alle regels voor een verwijdering geraakt worden.
