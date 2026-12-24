@@ -41,6 +41,9 @@ HTTP_TIMEOUT = 60
 CHANGE_TIMEOUT = 7200
 READ_TIMEOUT = 900
 KUBECTL_TIMEOUT = 1200
+NO_CONNECTION = "Unable to connect to the server"
+DIAL_RETRIES = 4
+DIAL_PAUSE = 10
 TOFU_CHANGE = ("-auto-approve", "-input=false", "-no-color")
 
 READY_WATCH = Watch(timeout=60, interval=20)
@@ -391,10 +394,29 @@ def kubeconfig(ctx: Context) -> Path:
     return ctx.state_dir / KUBECONFIG_FILE
 
 
-def kubectl(ctx: Context, *args: str, stdin: bytes | None = None) -> str:
-    """Run kubectl on the test cluster and return its stdout."""
+def _kubectl_once(ctx: Context, *args: str, stdin: bytes | None = None) -> str:
+    """Run kubectl one time on the test cluster and return its stdout."""
     env = {"KUBECONFIG": str(kubeconfig(ctx))}
     return ctx.shell.run(Call(argv=("kubectl", *args), stdin=stdin, env=env, timeout=KUBECTL_TIMEOUT))
+
+
+def kubectl(ctx: Context, *args: str, stdin: bytes | None = None) -> str:
+    """Run kubectl on the test cluster and return its stdout.
+
+    A command that cannot connect runs again, so it must be safe to repeat.
+
+    Raises:
+        ShellError: kubectl fails, or cannot connect in any attempt.
+    """
+    for _ in range(DIAL_RETRIES):
+        try:
+            return _kubectl_once(ctx, *args, stdin=stdin)
+        except ShellError as err:
+            if NO_CONNECTION not in str(err):
+                raise
+            logger.warning("The API server of the test cluster cannot be reached, trying again.")
+        ctx.effects.sleep(DIAL_PAUSE)
+    return _kubectl_once(ctx, *args, stdin=stdin)
 
 
 def save_volumes(ctx: Context) -> None:
@@ -717,7 +739,7 @@ def _api_answers(ctx: Context) -> bool:
 
     def ready() -> bool:
         try:
-            kubectl(ctx, "get", "--raw=/readyz", "--request-timeout=20s")
+            _kubectl_once(ctx, "get", "--raw=/readyz", "--request-timeout=20s")
         except ShellError:
             return False
         return True

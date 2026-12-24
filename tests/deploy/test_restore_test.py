@@ -2565,6 +2565,40 @@ def test_crds_are_ready_before_helm(built: "rt_cluster.Context", world: World) -
     assert all("charts/traefik/crds" in event for event in world.events[:2])
 
 
+def drop_dials(ctx: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch, drops: int) -> None:
+    """Let the first calls fail to connect, and answer the ones after that."""
+    errors = iter([rt_shell.ShellError("Unable to connect to the server: dial tcp ***:443")] * drops)
+
+    def run(call: "rt_shell.Call") -> str:
+        error = next(errors, None)
+        if error:
+            raise error
+        return "pong"
+
+    monkeypatch.setattr(ctx.shell, "run", run)
+
+
+def test_kubectl_dials_again(built: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dial that fails is tried again, because the server has seen nothing of the call."""
+    drop_dials(built, monkeypatch, 2)
+    assert rt_cluster.kubectl(built, "get", "pv") == "pong"
+
+
+def test_kubectl_stops_dialling(built: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server that stays away gives the error of the last dial."""
+    drop_dials(built, monkeypatch, 99)
+    with pytest.raises(rt_shell.ShellError, match="dial tcp"):
+        rt_cluster.kubectl(built, "get", "pv")
+
+
+def test_kubectl_raises_other_errors_at_once(built: "rt_cluster.Context", world: World) -> None:
+    """An answer of the server is final."""
+    world.failures["kubectl get pv"] = 1
+    with pytest.raises(rt_shell.ShellError):
+        rt_cluster.kubectl(built, "get", "pv")
+    assert world.count("kubectl get pv") == 1
+
+
 def test_helm_outlives_its_hooks(built: "rt_cluster.Context", world: World) -> None:
     """The call lasts longer than all five hook Jobs of the chart at their full timeout."""
     rt_phases.install(built, "full")
