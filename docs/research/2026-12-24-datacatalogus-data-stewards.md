@@ -4,7 +4,7 @@ OpenMetadata 2.1.2 en DataHub v1.10.0 laten een data steward via SSO met Zitadel
 In beide catalogi bleven die beschrijving, eigenaar en term van `gold.hr_employee` staan na een nieuwe ingestion.
 Geen van beide catalogi neemt de rollen uit Zitadel over, dus de spike zette de rollen met de hand.
 In OpenMetadata mag elke nieuwe gebruiker standaard beschrijvingen wijzigen, ook de lezer, tot de beheerder de standaardrol van het team `Organization` weghaalt.
-In DataHub mag een nieuwe gebruiker standaard niets wijzigen.
+In DataHub weigert de catalogus standaard een gewijzigde beschrijving van een nieuwe gebruiker.
 De datacontracten en de asset checks van `hhs-hr` komen in geen van beide catalogi aan.
 OpenMetadata 2.1.2 weigert onze ODCS-contracten van versie v3.2.0, en DataHub heeft geen import voor ODCS.
 DataHub gebruikte ongeveer 5,3 GiB in vijf diensten, OpenMetadata ongeveer 3,6 GiB in twee diensten.
@@ -72,7 +72,8 @@ De statussen in de tabellen komen letterlijk uit de regels `RESULT`.
 | Beschrijving, eigenaar en term zetten (`edit table steward`) | werkt, HTTP 200 | werkt, HTTP 200 |
 | Teruglezen (`read back`) | werkt, beschrijving, eigenaar `steward` en term `HR.Medewerker` | werkt, beschrijving, eigenaar `steward` en term `HR.Medewerker` |
 
-In beide catalogi kreeg de steward zijn rol met de hand, DataSteward in OpenMetadata en Editor in DataHub.
+In OpenMetadata zette de spike de rol DataSteward met de hand op de steward.
+In DataHub zette de spike de rol Editor met de hand op de steward.
 De detailtekst van beide runs zegt dat ook (`steward role ... set by hand`).
 De rol DataSteward van OpenMetadata mag geen glossary of term aanmaken, dus de beheerder maakte de term aan en daarna koppelde de steward hem.
 De rol Editor van DataHub mag de glossary-node en de term zelf aanmaken.
@@ -103,7 +104,9 @@ De rollen uit Zitadel komen in geen van beide catalogi aan.
 Zitadel stuurt de projectrollen als map in de claim `urn:zitadel:iam:org:project:roles`.
 OpenMetadata leest alleen de vaste claim `roles` als lijst, dus `AUTHORIZER_USE_ROLES_FROM_PROVIDER` helpt niet.
 DataHub OSS koppelt geen OIDC-claim aan een rol.
-DataHub kan wel groepen maken uit een lijst-claim, maar met `AUTH_OIDC_GROUPS_CLAIM` op de rollen-claim van Zitadel logde de frontend `No OIDC claim with name urn:zitadel:iam:org:project:roles found`, en er ontstonden geen groepen.
+DataHub kan wel groepen maken uit een lijst-claim.
+In de laatste run stond `AUTH_OIDC_GROUPS_CLAIM` op de rollen-claim van Zitadel, en geen enkele gebruiker kreeg daaruit een groep.
+In een eerdere run met dezelfde instelling logde de frontend `No OIDC claim with name urn:zitadel:iam:org:project:roles found`, en gaf `listGroups` 0 groepen.
 Waarom de claim ontbrak terwijl het project `idTokenRoleAssertion` aan had, is niet uitgezocht.
 Een Zitadel Action die een lijst-claim `roles` of `groups` toevoegt, zou in beide catalogi kunnen werken, maar de spike heeft dat niet getest.
 De spike zette de rollen daarom met de hand als beheerder, in OpenMetadata via de API van de gebruiker en in DataHub met `batchAssignRole`.
@@ -132,14 +135,14 @@ DataHub kent datacontracten, maar zijn GraphQL-API heeft geen import voor ODCS, 
 
 De asset checks van Dagster komen in geen van beide catalogi aan.
 De ingestion van OpenMetadata heeft geen pad voor asset checks, en OpenMetadata had geen test cases op de tabel.
-De plugin van DataHub heeft geen code voor asset checks of assertions, want `grep` op `asset_check` en `assertion` in het pakket vindt niets.
+Bij de ontwikkeling vond `grep` op `asset_check` en `assertion` niets in het pakket van de plugin, dus de plugin heeft geen code voor asset checks of assertions.
 
 De plugin 1.9.0.7 maakt met zijn standaardinstelling geen dataset voor de assets van `hhs-hr`.
 De standaardconverter (`datahub_dagster_plugin/client/dagster_generator.py:399`) verwacht een asset key van minstens drie delen, `[env, platform, name]`.
 De keys van `hhs-hr` hebben twee delen, zoals `gold/hr_employee`.
 De spike geeft de plugin daarom een eigen converter, die een key afbeeldt op `urn:li:dataset:(urn:li:dataPlatform:dagster,gold.hr_employee,PROD)`.
-De plugin stuurt de metadata van een materialisatie als custom properties, zoals `dagster/row_count` en `dagster/column_schema` als tekst.
-Hij stuurt geen schema-aspect, geen kolombeschrijvingen en geen beschrijving uit de asset of het contract.
+Bij de ontwikkeling bleek dat de plugin de metadata van een materialisatie als custom properties stuurt, zoals `dagster/row_count` en `dagster/column_schema` als tekst.
+Hij stuurde daar geen schema-aspect, geen kolombeschrijvingen en geen beschrijving uit de asset of het contract.
 De beschrijving die de spike uit het contract op de asset spec zet, komt dus niet in DataHub.
 
 ## Vraag 4. Beschrijvingen na een nieuwe ingestion, en export
@@ -154,7 +157,8 @@ De beschrijving die de spike uit het contract op de asset spec zet, komt dus nie
 
 De marker van de ingestion verschilt per catalogus.
 In OpenMetadata zet `om_ingest` bij elke run een nieuwe run-id in `sourceHash` van de tabel, en die run-id staat ook in `om-ingest.json`.
-In DataHub blijft `lastIngested` leeg (`None`), omdat de plugin elk aspect zonder run-id schrijft (`no-run-id-provided`).
+In DataHub bleef `lastIngested` voor en na leeg (`None`).
+Bij de ontwikkeling bleek dat de plugin elk aspect zonder run-id schrijft (`no-run-id-provided`), en DataHub rekent `lastIngested` alleen uit aspecten met een run-id.
 De marker is daar de naam van de nieuwste data process instance die de dataset maakte, en die naam begint met de run-id van Dagster.
 Het aantal producerende runs ging van 1 naar 2.
 
@@ -224,10 +228,12 @@ De export van de term geeft `urn:li:glossaryTerm:HR.Medewerker` met de naam `Med
 
 Dit resultaat bewijst bij DataHub minder dan bij OpenMetadata.
 DataHub bewaart de wijziging van de steward in `editableProperties`, `ownership` en `glossaryTerms`.
-De plugin schrijft alleen `datasetProperties`, `status`, `subTypes` en lineage, en stuurde geen beschrijving (`properties.description` was voor en na `null`).
+Bij de ontwikkeling bleek dat de plugin alleen `datasetProperties`, `status`, `subTypes` en lineage schrijft.
+In de laatste run stuurde hij geen beschrijving, want `properties.description` was voor en na `null`.
 De tweede ingestion had dus geen veld gemeen met de wijziging van de steward.
 Of een ingestion die wel een beschrijving stuurt de wijziging van de steward laat staan, is voor DataHub niet getest.
-De UI van DataHub toont `editableProperties` boven `properties`.
+Volgens de documentatie van DataHub toont de UI `editableProperties` boven `properties`.
+De spike heeft dat in de UI niet getest.
 
 Bij een overstap exporteert OpenMetadata een tabel als JSON via de REST-API en een glossary als CSV.
 DataHub levert dezelfde gegevens via GraphQL.
@@ -272,10 +278,10 @@ Vergelijking op de vragen van deze spike:
 | Steward beschrijft, geeft een eigenaar en koppelt een term | werkt; de beheerder maakt de term aan | werkt; de steward maakt de term zelf aan |
 | SSO via Zitadel | werkt voor alle drie de gebruikers | werkt voor alle drie de gebruikers |
 | Rollen uit Zitadel | met de hand, OpenMetadata leest alleen een lijst-claim `roles` | met de hand, DataHub OSS koppelt geen claim aan een rol |
-| Standaardrechten van een nieuwe gebruiker | mag beschrijvingen wijzigen tot de standaardrol weg is | mag niets wijzigen |
+| Standaardrechten van een nieuwe gebruiker | mag beschrijvingen wijzigen tot de standaardrol weg is | wijziging van de beschrijving geweigerd, HTTP 403 |
 | Contracten | import tot ODCS v3.1.0, onze v3.2.0 faalt | geen import voor ODCS |
 | Asset checks | komen niet aan | komen niet aan |
-| Koppeling met Dagster | eigen ingestion en sensor van `hhs-hr`, met het token van de bot | plugin 1.9.0.7, een versie achter op de server, met een eigen converter en een root-token van één dag |
+| Koppeling met Dagster | eigen ingestion en sensor van `hhs-hr`, met het token van de bot; de OpenLineage-instellingen weigert dat token | plugin 1.9.0.7, een versie achter op de server, met een eigen converter en een root-token van één dag |
 | Beschrijving blijft na een nieuwe ingestion | werkt, terwijl de ingestion een eigen beschrijving stuurde | werkt, maar de ingestion schreef geen overlappend veld |
 | Export | REST (JSON) en glossary als CSV | GraphQL (JSON) |
 | Geheugen van de catalogus | ongeveer 3,6 GiB, twee diensten | ongeveer 5,3 GiB, vijf diensten |
@@ -292,9 +298,10 @@ De spike gebruikte daarom het JWT van de `ingestion-bot`, dat de bootstrap leest
 De sensor en `om_ingest` van de spike gebruiken verder de functies van `etl.openmetadata` en `etl.openmetadata_setup`.
 
 Het token van de bot mag de OpenLineage-instellingen van OpenMetadata niet wijzigen.
-`PUT /api/v1/system/settings` gaf HTTP 403, en `om_ingest` logde `OpenMetadata refused the OpenLineage settings for the bot token, so the tables go on without them`.
-In een eerdere run faalde de OpenLineage-sensor bij de eerste run van de keten met `namespaceNotMapped`, omdat de tabellen er nog niet stonden.
-Bij de tweede run van de keten gaf `POST /api/v1/openlineage/lineage/batch` HTTP 200.
+In de laatste run logde `om_ingest` daarom `OpenMetadata refused the OpenLineage settings for the bot token, so the tables go on without them`, en ging de registratie van de tabellen door.
+In een eerdere run gaf `PUT /api/v1/system/settings` met het token van de bot HTTP 403.
+In die eerdere run faalde de OpenLineage-sensor bij de eerste run van de keten met `namespaceNotMapped`, omdat de tabellen er nog niet stonden.
+In dezelfde eerdere run gaf `POST /api/v1/openlineage/lineage/batch` bij de tweede run van de keten HTTP 200.
 Lineage stond niet in de vragen van deze spike en is in de laatste runs niet apart gemeten.
 
 De plugin van DataHub gebruikt een access token van de root-gebruiker.
@@ -321,16 +328,20 @@ DataHub wint niets op die gaten en kost meer.
 Het gebruikte ongeveer 5,3 GiB in vijf diensten, met MySQL en Kafka naast de PostgreSQL die het platform al heeft.
 OpenMetadata gebruikte ongeveer 3,6 GiB in twee diensten op de bestaande PostgreSQL.
 De Dagster-plugin van DataHub loopt een versie achter op de server en slaat de asset keys van `hhs-hr` over zonder eigen converter.
-Voor OpenMetadata bestaan de ingestion en de sensor van `hhs-hr` al, en de spike hergebruikte ze met alleen een ander token.
+Voor OpenMetadata bestaan de ingestion en de sensor van `hhs-hr` al.
+De spike hergebruikte de registratie van de tabellen en de sensor met het token van de bot.
+Alleen de stap voor de OpenLineage-instellingen werkt niet met dat token, en die stap heeft onder SSO nog een oplossing nodig.
 Licentie en leverancier geven geen verschil, want beide zijn Apache-2.0 van een Amerikaans bedrijf.
 
-DataHub is op één punt beter.
-Een nieuwe gebruiker mag daar standaard niets wijzigen, en de steward mag zelf termen aanmaken.
+DataHub is op twee punten beter.
+DataHub weigert standaard een gewijzigde beschrijving van een nieuwe gebruiker.
+Daarnaast mag de steward in DataHub zelf termen aanmaken.
 In OpenMetadata moet de beheerder de standaardrol DataConsumer weghalen bij het team `Organization` voordat stewards en lezers via SSO binnenkomen.
 Dat is één instelling, en die hoort in de setup van OpenMetadata zodra SSO aan gaat.
 
 Het advies wijkt niet af van OpenMetadata.
-Een comment met een ander advies op #117 is dus niet nodig, er komt geen nieuwe ADR, en `docs/adr/0003-data-catalog-lineage-and-observability.md` blijft ongewijzigd.
+Een comment met een ander advies op #117 is dus niet nodig.
+Er komt geen nieuwe ADR, en `docs/adr/0003-data-catalog-lineage-and-observability.md` blijft ongewijzigd.
 
 ### Wat dit betekent voor #31
 
@@ -346,13 +357,18 @@ De spec van #117 kiest bij O4 de basic-login met een gedeeld admin-account, voor
 Data stewards hebben een eigen account nodig, dus voor hen moet O4 later naar OIDC met Zitadel.
 Die stap vraagt het volgende werk, dat buiten de huidige scope van #117 valt.
 
-1. De setup en de sensor van `hhs-hr` loggen in met het token van de `ingestion-bot` in plaats van het admin-wachtwoord van `openmetadata.py:287`.
-2. De setup haalt de standaardrol DataConsumer weg bij het team `Organization`, zodat een lezer niets kan wijzigen.
-3. De rollen komen uit een Zitadel Action die een lijst-claim `roles` toevoegt, of een beheerder zet ze met de hand.
+1. De sensor en de registratie van de tabellen loggen in met het token van de `ingestion-bot` in plaats van het admin-wachtwoord van `openmetadata.py:287`.
+   De spike liet zien dat dit werkt.
+2. De stap `PUT /api/v1/system/settings` voor OpenLineage (`openmetadata_setup.py:271`) heeft onder SSO een beheerder nodig, of een bot-rol met rechten op de instellingen.
+   Het token van de bot kreeg daar in een eerdere run HTTP 403, en een bot-rol met die rechten is niet getest.
+3. `ensure_admin_password` (`openmetadata_setup.py:186-207`) werkt via de basic-login, dus die stap heeft onder SSO een andere route nodig.
+   Die route is niet getest.
+4. De setup haalt de standaardrol DataConsumer weg bij het team `Organization`, zodat een lezer geen beschrijving meer kan wijzigen.
+5. De rollen komen uit een Zitadel Action die een lijst-claim `roles` toevoegt, of een beheerder zet ze met de hand.
    De Action is nog niet getest.
-4. Een beheerder maakt de termen van de glossary aan, of een eigen policy geeft stewards dat recht.
-5. De contracten komen pas in de catalogus als OpenMetadata ODCS v3.2.0 importeert, of als `hhs-hr` een versie voor v3.1.0 maakt zonder `enum` in de properties.
-6. De asset checks van Dagster hebben een eigen pad naar de test cases van OpenMetadata nodig.
+6. Een beheerder maakt de termen van de glossary aan, of een eigen policy geeft stewards dat recht.
+7. De contracten komen pas in de catalogus als OpenMetadata ODCS v3.2.0 importeert, of als `hhs-hr` een versie voor v3.1.0 maakt zonder `enum` in de properties.
+8. De asset checks van Dagster hebben een eigen pad naar de test cases van OpenMetadata nodig.
 
 ## Bestanden en secrets
 
