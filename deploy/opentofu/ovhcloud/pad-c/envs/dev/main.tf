@@ -1,3 +1,4 @@
+# Atlantis plans this root on every pull request that changes it (#237).
 # Address plan of #274: dev hands out the lower three quarters, the integration cluster of dev in srdp-hhs-demo the top quarter.
 locals {
   name              = "srdp-hhs-dev"
