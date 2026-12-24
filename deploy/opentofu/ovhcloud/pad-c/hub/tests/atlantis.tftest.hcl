@@ -659,6 +659,11 @@ run "atlantis_env_files_per_server" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
@@ -968,6 +973,11 @@ run "atlantis_env_cleans_upload_dir" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
@@ -1082,6 +1092,11 @@ run "atlantis_upload_dirs_private" {
 
   variables {
     atlantis_enabled = true
+    environments = {
+      dev   = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true }
+      stage = { service_name = "mock-stage-project", okms_id = "okms-stage", routed = false }
+      prod  = { service_name = "mock-prod-project", okms_id = "okms-prod", routed = false }
+    }
   }
 
   assert {
@@ -1145,4 +1160,41 @@ run "atlantis_secrets_only_for_atlantis" {
     ])
     error_message = "The padc setup and the env install must not touch the files of atlantis."
   }
+}
+
+run "atlantis_only_listed_servers" {
+  command = plan
+  variables {
+    atlantis_enabled = true
+    atlantis_servers = ["nonprod"]
+    github_apps      = { nonprod = { app_id = 1, installation_id = 2 } }
+  }
+  assert {
+    condition = alltrue([
+      toset(keys(ovh_cloud_instance.atlantis)) == toset(["nonprod"]),
+      toset(keys(ovh_me_api_oauth2_client.atlantis_dns)) == toset(["nonprod"]),
+      toset(keys(ovh_domain_zone_record.atlantis)) == toset(["nonprod"]),
+    ])
+    error_message = "Only the servers in atlantis_servers may be built."
+  }
+}
+
+run "atlantis_env_pairs_known_envs" {
+  command = plan
+  variables {
+    atlantis_enabled = true
+    atlantis_servers = ["nonprod"]
+    github_apps      = { nonprod = { app_id = 1, installation_id = 2 } }
+    environments     = { dev = { service_name = "mock-dev-project", okms_id = "okms-dev", routed = true } }
+  }
+  assert {
+    condition     = toset(keys(terraform_data.atlantis_env)) == toset(["nonprod/dev"])
+    error_message = "Atlantis may upload the secrets of an environment only when the hub knows that environment."
+  }
+}
+
+run "atlantis_rejects_unknown_server" {
+  command = plan
+  variables { atlantis_servers = ["stage"] }
+  expect_failures = [var.atlantis_servers]
 }

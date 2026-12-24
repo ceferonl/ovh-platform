@@ -1,9 +1,20 @@
 # SPDX-License-Identifier: MPL-2.0
 
 variable "atlantis_enabled" {
-  description = "Build the two Atlantis servers, nonprod and prod. Off by default."
+  description = "Build the Atlantis servers in atlantis_servers. Off by default."
   type        = bool
   default     = false
+}
+
+variable "atlantis_servers" {
+  description = "Atlantis servers to build when atlantis_enabled is true."
+  type        = set(string)
+  default     = ["nonprod", "prod"]
+
+  validation {
+    condition     = alltrue([for s in var.atlantis_servers : contains(["nonprod", "prod"], s)])
+    error_message = "atlantis_servers may only contain nonprod and prod."
+  }
 }
 
 variable "github_hook_cidrs" {
@@ -61,7 +72,7 @@ locals {
   atlantis_app_key_files = {
     for k in keys(local.atlantis_servers) : k => pathexpand("${var.atlantis_secrets_dir}/github-app-srdp-hhs-atlantis-${k}.pem")
   }
-  atlantis_enabled_servers = var.atlantis_enabled ? local.atlantis_servers : {}
+  atlantis_enabled_servers = var.atlantis_enabled ? { for k, s in local.atlantis_servers : k => s if contains(var.atlantis_servers, k) } : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
 
   atlantis_repo = "github.com/ceferonl/srdp-hhs-demo"
@@ -317,7 +328,7 @@ locals {
 
   atlantis_env_pairs = {
     for p in flatten([
-      for k, s in local.atlantis_enabled_servers : [for e in s.envs : { server = k, env = e }]
+      for k, s in local.atlantis_enabled_servers : [for e in s.envs : { server = k, env = e } if contains(keys(var.environments), e)]
     ]) : "${p.server}/${p.env}" => p
   }
 
