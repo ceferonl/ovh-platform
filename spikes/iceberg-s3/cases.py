@@ -7,19 +7,37 @@ Uses the standard library only.
 import json
 import re
 from dataclasses import asdict, dataclass
+from itertools import pairwise
 from typing import Literal
 
 Outcome = Literal["werkt", "werkt met omweg", "faalt"]
 Layout = Literal["default", "hash"]
 Placement = Literal["table-prefix", "table-prefix-hash", "elsewhere"]
+Writer = Literal["pyiceberg", "duckdb", "trino", "flink"]
+TableName = Literal["own", "other"]
+Row = tuple[int, str, str, int]
 
 LAYOUTS: tuple[Layout, ...] = ("default", "hash")
+TABLE_NAMES: tuple[TableName, ...] = ("own", "other")
+# The ids of the synthetic rows that each writer adds to a table.
+WRITERS: dict[Writer, tuple[int, ...]] = {
+    "pyiceberg": (1, 2, 3, 4),
+    "duckdb": (5, 6),
+    "trino": (7, 8),
+    "flink": (9, 10),
+}
+DATA_FILE_SUFFIX = ".parquet"
+# The S3 operations that a reader needs on its own table.
+READ_OPERATIONS = ("GET", "HEAD", "LIST")
+# After a policy change OVHcloud allows and refuses in turn. A trial gave 9 allowed rounds before the next refusal.
+ACTIVE_ROUNDS = 30
 SPIKE_BUCKET_PREFIX = "srdp-iceberg-s3-spike-"
 KEY_PLACEHOLDER = "<key>"
 # An OVHcloud access key id is 32 characters of lowercase hex.
 OVH_KEY_ID = re.compile(r"[0-9a-f]{32}")
 # The hash directories that Iceberg and PyIceberg add for object storage.
 OBJECT_HASH = re.compile(r"(?:^|/)(?:[01]{4}/){3}[01]{8}(?:/|$)")
+RUN_PREFIX = re.compile(r"w/([^/]+)/")
 # A status such as "HTTP 403" or "Status Code: 403". A bare 403 can be part of a key name.
 STATUS_403 = r"(?i:\bHTTP(?:/[\d.]+)?(?: error| status)?|\bstatus[ _]?code|\bstatus)[\"']?\s*[:=]?\s*403\b"
 REFUSAL = re.compile(rf"{STATUS_403}|AccessDenied|ACCESS_DENIED|Forbidden")
@@ -55,6 +73,40 @@ class AccessCount:
     allowed: int
     denied: int
     errors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class WrittenFiles:
+    """The keys that a write to a table added to the bucket, inside and outside the table prefix."""
+
+    table: TableName
+    table_prefix: str
+    keys: frozenset[str]
+
+
+@dataclass(frozen=True)
+class PolicyRound:
+    """One try of every read operation on the own table of a reader.
+
+    ``waited`` is in seconds since the first round, and ``errors`` has the redacted error text per operation.
+    """
+
+    waited: float
+    errors: dict[str, str]
+
+
+@dataclass(frozen=True)
+class ReadAttempt:
+    """What one read with a reader key gave.
+
+    ``complete`` tells that the read gave exactly what the owner wrote.
+    ``error`` is the redacted error text, and ``refused`` tells that the full text is a refusal.
+    """
+
+    found: int
+    complete: bool
+    error: str | None
+    refused: bool
 
 
 @dataclass(frozen=True)
@@ -191,6 +243,55 @@ def placement(key: str, table_prefix: str) -> Placement:
     return "table-prefix-hash" if OBJECT_HASH.search(key.removeprefix(directory)) else "table-prefix"
 
 
+def run_id_of(table_prefix: str) -> str:
+    """Return the run id in the key prefix ``w/<run_id>/...`` of a table.
+
+    Raises:
+        ValueError: The prefix is not in a warehouse of the spike.
+    """
+    match = RUN_PREFIX.match(table_prefix)
+    if match is None:
+        msg = f"table prefix {table_prefix!r} does not start with w/<run_id>/"
+        raise ValueError(msg)
+    return match[1]
+
+
+def rows_of(writer: Writer, table: TableName) -> list[Row]:
+    """Return the synthetic rows ``(id, org, name, scale)`` that a writer adds to a table."""
+    return [(row_id, f"org-{table}", f"{writer}-{row_id}", 6 + row_id) for row_id in WRITERS[writer]]
+
+
+def sql_values(rows: list[Row]) -> str:
+    """Return the tuples of a VALUES clause for synthetic rows, which hold no quote."""
+    return ", ".join(f"({row_id}, '{org}', '{name}', {scale})" for row_id, org, name, scale in rows)
+
+
+def write_result(layout: Layout, writer: Writer, written: WrittenFiles) -> Result:
+    """Judge where the files of one write are.
+
+    Args:
+        layout: The layout of the table.
+        writer: The engine that wrote.
+        written: The new keys of the write.
+
+    Returns:
+        ``werkt`` when the write added a data file and no file outside the table, else ``faalt``. The detail has
+        the placement and the path of each data file and of each file outside the table.
+    """
+    places = {key: placement(key, written.table_prefix) for key in sorted(written.keys)}
+    shown = [
+        f"{place} {key.removeprefix(f'{written.table_prefix}/')}"
+        for key, place in places.items()
+        if key.endswith(DATA_FILE_SUFFIX) or place == "elsewhere"
+    ]
+    has_data = any(key.endswith(DATA_FILE_SUFFIX) for key in places)
+    if not has_data:
+        shown.append("no new data file")
+    outcome: Outcome = "werkt" if has_data and "elsewhere" not in places.values() else "faalt"
+    detail = f"{written.table}: {', '.join(shown)}"
+    return Result(part="layout", case=f"{layout} {writer} write", outcome=outcome, detail=detail)
+
+
 def reader_policy(table_prefix: str) -> dict[str, list[str]]:
     """Return the object patterns and list prefixes of a reader of one table.
 
@@ -228,6 +329,75 @@ def access_result(layout: Layout, engine: str, own: AccessCount, other: AccessCo
     only_own = own.allowed > 0 and own.denied == 0 and other.allowed == 0 and other.denied > 0
     outcome: Outcome = "werkt" if only_own and not errors else "faalt"
     return Result(part="layout", case=f"{layout} {engine} reader", outcome=outcome, detail=detail)
+
+
+def policy_active(rounds: list[PolicyRound]) -> bool:
+    """Return whether the last ``ACTIVE_ROUNDS`` rounds allowed every operation."""
+    return len(rounds) >= ACTIVE_ROUNDS and not any(tried.errors for tried in rounds[-ACTIVE_ROUNDS:])
+
+
+def policy_result(layout: Layout, rounds: list[PolicyRound]) -> Result:
+    """Report when the policy of a reader became active.
+
+    Args:
+        layout: The layout of the reader.
+        rounds: The tries in order of time, at least one.
+
+    Returns:
+        ``werkt`` with the time from which each operation stays allowed, or ``faalt`` with the last errors.
+    """
+    case = f"{layout} policy active"
+    if not policy_active(rounds):
+        waited = f"not active after {rounds[-1].waited:.1f} s of waiting"
+        last = next((tried for tried in reversed(rounds) if tried.errors), None)
+        errors = "" if last is None else "; ".join(f"{name} {text}" for name, text in last.errors.items())
+        detail = waited if last is None else f"{waited}, last denied at {last.waited:.1f} s: {errors}"
+        return Result(part="layout", case=case, outcome="faalt", detail=detail)
+    since = dict.fromkeys(READ_OPERATIONS, rounds[0].waited)
+    for tried, following in pairwise(rounds):
+        since.update(dict.fromkeys(tried.errors, following.waited))
+    shown = ", ".join(f"{name} {waited:.1f} s" for name, waited in since.items())
+    detail = f"allowed without interruption since: {shown} of waiting"
+    return Result(part="layout", case=case, outcome="werkt", detail=detail)
+
+
+def own_read_result(case: str, attempt: ReadAttempt) -> Result:
+    """Judge a read that the policy of the reader allows.
+
+    Returns:
+        ``werkt`` when the read found something and is complete, else ``faalt``.
+    """
+    if attempt.error is not None:
+        return Result(part="layout", case=case, outcome="faalt", detail=attempt.error)
+    detail = f"found={attempt.found}"
+    if not attempt.complete:
+        detail = f"{detail}, differs from what the owner wrote"
+    outcome: Outcome = "werkt" if attempt.found > 0 and attempt.complete else "faalt"
+    return Result(part="layout", case=case, outcome=outcome, detail=detail)
+
+
+def other_read_result(case: str, attempt: ReadAttempt, *, own_readable: bool) -> Result:
+    """Judge a read outside the policy of the reader.
+
+    Args:
+        case: The name of the case.
+        attempt: What the read gave.
+        own_readable: Whether the same client read the own table with the same key first.
+
+    Returns:
+        ``werkt`` when the service refused the read and the own table is readable, else ``faalt``.
+    """
+    outcome: Outcome = "faalt"
+    if attempt.error is None:
+        detail = f"not refused, found={attempt.found}"
+    elif not attempt.refused:
+        detail = f"error without a refusal: {attempt.error}"
+    elif not own_readable:
+        detail = f"own not readable, so no proof: {attempt.error}"
+    else:
+        outcome = "werkt"
+        detail = f"refused: {attempt.error}"
+    return Result(part="layout", case=case, outcome=outcome, detail=detail)
 
 
 def maintenance_result(case: str, evidence: StepEvidence, *, expect_removed: bool) -> Result:

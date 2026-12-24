@@ -119,6 +119,120 @@ def test_access_fails(
         assert error in result.detail
 
 
+def test_rows_differ_per_writer_and_table() -> None:
+    """Each writer adds its own rows to each table, four for PyIceberg and two for the others."""
+    counts = {writer: len(cases.rows_of(writer, "own")) for writer in cases.WRITERS}
+    assert counts == {"pyiceberg": 4, "duckdb": 2, "trino": 2, "flink": 2}
+    rows = [row for writer in cases.WRITERS for table in ("own", "other") for row in cases.rows_of(writer, table)]
+    assert len(set(rows)) == 20
+    assert len({row[0] for writer in cases.WRITERS for row in cases.rows_of(writer, "own")}) == 10
+
+
+def test_sql_values() -> None:
+    """Rows become the tuples of a VALUES clause."""
+    assert cases.sql_values([(1, "a", "b", 7), (2, "c", "d", 8)]) == "(1, 'a', 'b', 7), (2, 'c', 'd', 8)"
+
+
+def test_run_id_of() -> None:
+    """The run id is the first directory of the warehouse."""
+    assert cases.run_id_of("w/20261224-174933/ns-1/tbl-1") == "20261224-174933"
+    with pytest.raises(ValueError, match="shared/r1"):
+        cases.run_id_of("shared/r1/tbl-1")
+
+
+def written(*keys: str) -> object:
+    """Build the new keys of a write to the table ``own``."""
+    return cases.WrittenFiles("own", OWN, frozenset(keys))
+
+
+def test_write_shows_each_data_file() -> None:
+    """A write in the table works, and the detail has the placement and the path of each data file."""
+    result = cases.write_result(
+        "hash", "trino", written(f"{OWN}/data/{HASH}/a.parquet", f"{OWN}/data/b.parquet", f"{OWN}/metadata/m.avro")
+    )
+    assert (result.part, result.case, result.outcome) == ("layout", "hash trino write", "werkt")
+    assert result.detail == f"own: table-prefix-hash data/{HASH}/a.parquet, table-prefix data/b.parquet"
+
+
+@pytest.mark.parametrize("stray", [f"shared/{HASH}/a.parquet", "w/r1/ns-1/tbl-2/metadata/m.avro"])
+def test_write_elsewhere_fails(stray: str) -> None:
+    """Any new file outside the table fails, and the detail has its full key."""
+    result = cases.write_result("hash", "trino", written(f"{OWN}/data/a.parquet", stray))
+    assert result.outcome == "faalt"
+    assert f"elsewhere {stray}" in result.detail
+
+
+def test_write_without_data_file_fails() -> None:
+    """A write that adds only metadata fails."""
+    result = cases.write_result("default", "flink", written(f"{OWN}/metadata/m.avro"))
+    assert result.outcome == "faalt"
+    assert result.detail == "own: no new data file"
+
+
+def policy_rounds(*errors: dict[str, str]) -> list[object]:
+    """Build one round per second, each with the errors of its operations."""
+    return [cases.PolicyRound(float(index), round_errors) for index, round_errors in enumerate(errors)]
+
+
+ALLOWED: list[dict[str, str]] = [{}] * cases.ACTIVE_ROUNDS
+
+
+def test_policy_active_after_allowed_rounds() -> None:
+    """A policy is active when enough rounds in a row allow every operation, counted from the last denial."""
+    assert cases.policy_active(policy_rounds(*ALLOWED)) is True
+    assert cases.policy_active(policy_rounds(*ALLOWED[1:])) is False
+    assert cases.policy_active(policy_rounds(*ALLOWED[1:], {"LIST": "HTTP 403"})) is False
+    assert cases.policy_active(policy_rounds({}, {"LIST": "HTTP 403"}, *ALLOWED[1:])) is False
+
+
+def test_policy_result_active() -> None:
+    """The detail has the time from which each operation stays allowed."""
+    rounds = policy_rounds({"LIST": "HTTP 403", "HEAD": "HTTP 403"}, {}, {"LIST": "HTTP 403"}, *ALLOWED)
+    result = cases.policy_result("hash", rounds)
+    assert (result.part, result.case, result.outcome) == ("layout", "hash policy active", "werkt")
+    assert result.detail == "allowed without interruption since: GET 0.0 s, HEAD 1.0 s, LIST 3.0 s of waiting"
+
+
+def test_policy_result_inactive() -> None:
+    """A policy that is not active fails with the errors of the last denied round."""
+    result = cases.policy_result("hash", policy_rounds({}, {"LIST": "HTTP 403 AccessDenied"}, {}))
+    assert result.outcome == "faalt"
+    assert result.detail == "not active after 2.0 s of waiting, last denied at 1.0 s: LIST HTTP 403 AccessDenied"
+
+
+@pytest.mark.parametrize(
+    ("attempt", "outcome", "detail"),
+    [
+        ((10, True, None, False), "werkt", "found=10"),
+        ((8, False, None, False), "faalt", "found=8, differs from what the owner wrote"),
+        ((0, True, None, False), "faalt", "found=0"),
+        ((0, False, "HTTP 403", True), "faalt", "HTTP 403"),
+    ],
+    ids=["all", "incomplete", "empty", "refused"],
+)
+def test_own_read(attempt: tuple[int, bool, str | None, bool], outcome: str, detail: str) -> None:
+    """A read of the own table works only when it gives everything."""
+    result = cases.own_read_result("c", cases.ReadAttempt(*attempt))
+    assert (result.part, result.case, result.outcome, result.detail) == ("layout", "c", outcome, detail)
+
+
+@pytest.mark.parametrize(
+    ("attempt", "own_readable", "outcome", "detail"),
+    [
+        ((0, False, "HTTP 403", True), True, "werkt", "refused: HTTP 403"),
+        ((0, False, "HTTP 403", True), False, "faalt", "own not readable, so no proof: HTTP 403"),
+        ((0, False, "HTTP 404", False), True, "faalt", "error without a refusal: HTTP 404"),
+        ((0, False, None, False), True, "faalt", "not refused, found=0"),
+        ((10, True, None, False), True, "faalt", "not refused, found=10"),
+    ],
+    ids=["refused", "own-unreadable", "other-error", "empty", "reads"],
+)
+def test_other_read(attempt: tuple[int, bool, str | None, bool], own_readable: bool, outcome: str, detail: str) -> None:  # noqa: FBT001
+    """A read outside the own table works only as a refusal after the own table is readable."""
+    result = cases.other_read_result("c", cases.ReadAttempt(*attempt), own_readable=own_readable)
+    assert (result.part, result.case, result.outcome, result.detail) == ("layout", "c", outcome, detail)
+
+
 def evidence(
     removed: int,
     *,
