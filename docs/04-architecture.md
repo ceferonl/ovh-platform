@@ -337,6 +337,7 @@ It attaches the catalog to a DuckDB connection under the alias `ducklake`, creat
 |:---|:---|
 | `srdp.io.lake` | `LakeSettings`, `LakeCatalog`, `get_lake_catalog`, `table_ref` and `lineage_namespace` |
 | `srdp.io.ducklake` | `DuckLakeCatalog`, the DuckLake variant, with its `DUCKLAKE_*` settings |
+| `srdp.io.iceberg` | `IcebergCatalog`, the Iceberg variant on Lakekeeper, with its `ICEBERG_*` settings |
 | `srdp.io.io_manager` | `LakeIOManager`, registered as `lake_io_manager`, the Dagster IO manager on any `LakeCatalog` |
 | `srdp.io.lake_dlt` | `dlt_destination`, which builds the dlt destination from a `LakeCatalog` |
 | `srdp.io.storage` | `StorageBackend` with its local and S3 variants, which decide where the data files live |
@@ -355,7 +356,8 @@ The `srdp-setup` service builds a `DuckLakeCatalog` directly, and the report rea
 
 #### Not built yet
 
-- `LAKE_FORMAT=iceberg` raises `NotImplementedError` when a process builds its catalog. The Iceberg variant and Lakekeeper are planned (issue #382 of this demo).
+- `LAKE_FORMAT=iceberg` builds an `IcebergCatalog`, which attaches a warehouse and creates schemas. Writing tables, listing versions, dropping schemas and the dlt destination raise `NotImplementedError` (issue #382 of this demo).
+- Neither Docker Compose nor the Helm chart runs Lakekeeper.
 - Neither Docker Compose nor the Helm chart passes `LAKE_FORMAT` to a container.
 - The technical schema `_lake`, for the version register of Iceberg tables, does not exist yet. The API and the OpenMetadata setup already leave it out of their lists.
 

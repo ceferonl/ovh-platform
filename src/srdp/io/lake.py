@@ -194,12 +194,13 @@ def get_lake_catalog(settings: LakeSettings) -> LakeCatalog:
         settings: Lake settings with the table format.
 
     Raises:
-        NotImplementedError: Until the catalog of the selected format exists.
+        pydantic.ValidationError: If a setting of the selected format is missing or invalid.
     """
+    # Local imports, because the modules of the formats import this module.
     if settings.format == "iceberg":
-        msg = "LAKE_FORMAT=iceberg needs IcebergCatalog, see #382"
-        raise NotImplementedError(msg)
-    # A local import, because srdp.io.ducklake imports this module.
+        from srdp.io.iceberg import iceberg_catalog_from_env  # noqa: PLC0415
+
+        return iceberg_catalog_from_env()
     from srdp.io.ducklake import ducklake_catalog_from_env  # noqa: PLC0415
 
     return ducklake_catalog_from_env()

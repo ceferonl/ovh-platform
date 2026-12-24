@@ -11,7 +11,7 @@ import duckdb
 from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.io.extensions import load_extension
+from srdp.io.extensions import configure_extension_directory, load_extension
 from srdp.io.lake import (
     LAKE_ALIAS,
     DltLakeStorage,
@@ -191,7 +191,7 @@ def _prepare_connection(
     conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings, backend: StorageBackend
 ) -> duckdb.DuckDBPyConnection:
     """Load the DuckLake extension and let ``backend`` configure its storage access."""
-    _configure_extension_directory(conn, settings)
+    configure_extension_directory(conn, settings.extension_directory)
     load_extension(conn, "ducklake")
     conn.execute(f"SET pg_pool_max_connections = {PG_POOL_MAX_CONNECTIONS}")
     backend.configure_duckdb(conn)
@@ -210,14 +210,6 @@ def _catalog_secret_sql(settings: DuckLakeSettings) -> str:
         f"CREATE OR REPLACE TEMPORARY SECRET {_CATALOG_SECRET} "
         f"(TYPE postgres, PASSWORD {sql_string(settings.pg_password)})"
     )
-
-
-def _configure_extension_directory(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
-    """Point ``conn`` at the extensions baked into the image and stop it from downloading others."""
-    if settings.extension_directory is None:
-        return
-    conn.execute(f"SET extension_directory = {sql_string(settings.extension_directory)}")
-    conn.execute("SET autoinstall_known_extensions = false")
 
 
 def _attach_with_retry(conn: duckdb.DuckDBPyConnection, attach_query: str) -> None:
@@ -391,7 +383,7 @@ class DuckLakeCatalog(LakeCatalog):
         settings = self._settings
         conn = duckdb.connect()
         try:
-            _configure_extension_directory(conn, settings)
+            configure_extension_directory(conn, settings.extension_directory)
             load_extension(conn, "ducklake")
             backend = CatalogPath(catalog_data_path(settings))
             backend.configure_duckdb(conn)

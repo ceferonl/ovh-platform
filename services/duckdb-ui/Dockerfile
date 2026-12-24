@@ -26,6 +26,7 @@ COPY --from=builder /opt/duckdb/extensions /opt/duckdb/extensions
 
 ENV PATH="/app/.venv/bin:${PATH}" \
     DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
+    ICEBERG_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
     PYTHONUNBUFFERED=1
 
 COPY services/duckdb-ui/serve.py serve.py

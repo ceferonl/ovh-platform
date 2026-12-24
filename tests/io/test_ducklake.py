@@ -11,7 +11,6 @@ from srdp.io.ducklake import (
     DuckLakeCatalog,
     DuckLakeSettings,
     _attach_with_retry,
-    _configure_extension_directory,
     catalog_data_path,
     storage_backend_from_env,
 )
@@ -170,25 +169,6 @@ def test_extension_only_loads_offline() -> None:
 
     assert conn.statements[-1] == "LOAD ducklake"
     assert "INSTALL ducklake" not in conn.statements
-
-
-def test_the_extension_directory_turns_downloads_off() -> None:
-    """DUCKLAKE_EXTENSION_DIRECTORY points DuckDB at the baked extensions and stops autoinstall."""
-    conn = duckdb.connect()
-
-    _configure_extension_directory(conn, _settings(extension_directory="/opt/duckdb/extensions"))
-
-    assert conn.execute("SELECT current_setting('extension_directory')").fetchall()[0][0] == "/opt/duckdb/extensions"
-    assert conn.execute("SELECT current_setting('autoinstall_known_extensions')").fetchall()[0][0] is False
-
-
-def test_no_extension_dir_keeps_downloads() -> None:
-    """Local development keeps the default behaviour."""
-    conn = duckdb.connect()
-
-    _configure_extension_directory(conn, _settings())
-
-    assert conn.execute("SELECT current_setting('autoinstall_known_extensions')").fetchall()[0][0] is True
 
 
 # Catalog initialization

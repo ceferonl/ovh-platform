@@ -19,11 +19,11 @@ DOCKER = shutil.which("docker")
 
 
 @pytest.fixture(autouse=True)
-def _clean_ducklake_env(monkeypatch, tmp_path):
-    """Keep the developer's own DUCKLAKE_* variables and any .env file out of the settings under test."""
+def _clean_lake_env(monkeypatch, tmp_path):
+    """Keep the developer's own DUCKLAKE_* and ICEBERG_* variables and any .env file out of the settings under test."""
     monkeypatch.chdir(tmp_path)
     for name in list(os.environ):
-        if name.startswith("DUCKLAKE_"):
+        if name.startswith(("DUCKLAKE_", "ICEBERG_")):
             monkeypatch.delenv(name)
 
 
