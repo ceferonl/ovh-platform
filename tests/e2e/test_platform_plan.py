@@ -1,0 +1,118 @@
+"""Offline tests for the scenes and value checks in `e2e/platform_plan.py`."""
+
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from platform_plan import (
+    PLATFORM_SCENES,
+    PlatformCheckError,
+    chart_version,
+    check_latest_run,
+    employee_lines,
+    platform_title_page,
+)
+from recording_plan import SEGMENT_TAIL_SECONDS, RecordingMeta
+from subtitles import MAX_CUE_SECONDS, MAX_LINE_CHARS, MAX_LINES, cue_seconds, hold_seconds, wrap_cue
+
+NOW = datetime(2027, 1, 14, 12, 0, tzinfo=UTC)
+RUN_ID = "11111111-2222-3333-4444-555555555555"
+
+
+def _runs(*ended):
+    results = [{"runId": RUN_ID, "endTime": moment.timestamp()} for moment in ended]
+    return {"data": {"runsOrError": {"results": results}}}
+
+
+def _person(number):
+    return {
+        "primaryCode": {"code": f"10000{number}"},
+        "displayName": f"Persoon {number}",
+        "ext": {"x-ceda-hr": {"fte": 0.8}},
+    }
+
+
+def test_scenes_follow_the_story():
+    keys = [scene.key for scene in PLATFORM_SCENES]
+
+    assert keys == ["title", "login", "cut", "hub", "run", "api", "blocked", "mesh", "closing"]
+
+
+@pytest.mark.parametrize("scene", PLATFORM_SCENES, ids=lambda scene: scene.key)
+def test_texts_fit_the_reading_limits(scene):
+    assert scene.texts
+    for text in scene.texts:
+        assert len(wrap_cue(text).splitlines()) <= MAX_LINES
+        assert all(len(line) <= MAX_LINE_CHARS for line in wrap_cue(text).splitlines())
+        assert cue_seconds(text) <= MAX_CUE_SECONDS
+
+
+def test_scenes_fit_in_150_seconds():
+    """At most one segment per text, and each segment has a tail."""
+    total = sum(hold_seconds(scene.texts) + SEGMENT_TAIL_SECONDS * len(scene.texts) for scene in PLATFORM_SCENES)
+
+    assert total <= 150
+
+
+@pytest.mark.parametrize("key", ["run", "api"])
+def test_chain_scenes_name_dev(key):
+    texts = next(scene.texts for scene in PLATFORM_SCENES if scene.key == key)
+
+    assert "HR-keten op dev" in " ".join(texts)
+
+
+def test_title_page_states_the_origin():
+    meta = RecordingMeta(environment="OVHcloud <dev>", commit="abc1234", recorded_on=date(2027, 1, 14))
+
+    page = platform_title_page(meta)
+
+    assert "OVHcloud &lt;dev&gt;" in page
+    assert "abc1234" in page
+    assert "14 januari 2027" in page
+    assert "Synthetische data" in page
+
+
+def test_latest_run_is_accepted():
+    assert check_latest_run(_runs(NOW - timedelta(minutes=9)), NOW) == RUN_ID
+
+
+@pytest.mark.parametrize(
+    ("answer", "match"),
+    [
+        (_runs(), "no successful run"),
+        (_runs(NOW - timedelta(minutes=31)), "31 minutes"),
+        ({"errors": [{"message": "kapot"}]}, "unexpected answer"),
+    ],
+    ids=["none", "old", "error"],
+)
+def test_missing_run_is_refused(answer, match):
+    with pytest.raises(PlatformCheckError, match=match):
+        check_latest_run(answer, NOW)
+
+
+def test_employees_show_one_per_line():
+    assert employee_lines([_person(1), _person(2)]) == (
+        '{"medewerker": "100001", "naam": "Persoon 1", "fte": 0.8}\n'
+        '{"medewerker": "100002", "naam": "Persoon 2", "fte": 0.8}'
+    )
+
+
+def test_at_most_five_employees_show():
+    assert len(employee_lines([_person(number) for number in range(1, 8)]).splitlines()) == 5
+
+
+def test_answer_without_employees_fails():
+    with pytest.raises(PlatformCheckError, match="no employee"):
+        employee_lines([])
+
+
+def test_chart_version_comes_from_the_pin():
+    manifest = (
+        "kind: HelmChart\nspec:\n  version: 1.2.3-rc.4\n---\nkind: HelmRelease\nspec:\n  values:\n    version: 9.9.9\n"
+    )
+
+    assert chart_version(manifest) == "1.2.3-rc.4"
+
+
+def test_manifest_without_pin_is_refused():
+    with pytest.raises(PlatformCheckError, match="HelmChart"):
+        chart_version("kind: HelmRelease\nspec:\n  values: {}\n")

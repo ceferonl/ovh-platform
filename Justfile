@@ -441,6 +441,19 @@ entra-check env="beelink":
 	unset SSL_CERT_FILE
 	SRDP_DOMAIN="$domain" ENTRA_CHECK_CA_FILE="$ca" PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && if [ -n "$ENTRA_CHECK_CA_FILE" ]; then export SSL_CERT_FILE="$ENTRA_CHECK_CA_FILE"; fi && exec python e2e/entra_check.py'
 
+# Film the platform on a pad C env (dev, stage or prod) as video 2: Entra login, HR chain, API and operator access over the mesh.
+# The mesh session starts after the installs, because its key lives 10 minutes. The host needs the hub access of padc-mesh-probe.
+demo-record-platform env="dev":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	env={{quote(env)}}
+	case "$env" in dev|stage|prod) ;; *) echo "unknown env '$env', use dev, stage or prod" >&2; exit 2;; esac
+	unset SSL_CERT_FILE
+	export SRDP_DOMAIN="$env.hhs.{{padc_zone}}" SRDP_RECORD_ENV="$env" PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec scripts/padc-mesh-session.sh "$env" uv run --no-sync "${extras[@]}" python e2e/record_platform.py
+
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
 demo-presentation video date="":
 	PYTHONPATH=projects/hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
