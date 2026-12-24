@@ -2206,13 +2206,13 @@ padc-mesh-probe env:
 	echo "== 1. kubectl get nodes -o wide through the mesh"
 	kubectl get nodes -o wide || status=1
 	echo "== 2. API /version through the mesh"
-	# A new connection through the mesh times out now and then (#323), so the call tries again.
-	version_ok=no
-	for _ in $(seq 1 5); do
-		if curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version"; then version_ok=yes; break; fi
-		sleep 2
-	done
-	if [ "$version_ok" != yes ]; then status=1; fi
+	check_version() {
+		if ! curl -sk --max-time 20 --socks5-hostname "$proxy" "$server/version"; then
+			echo "API /version through the mesh failed. See \"Connections through the mesh time out\" in docs/11-operator-mesh.md." >&2
+			status=1
+		fi
+	}
+	check_version
 	echo
 	# Dial host:port through the SOCKS proxy. Sets dial_granted (yes or no) and dial_rc (curl exit code).
 	dial() {
@@ -2228,16 +2228,14 @@ padc-mesh-probe env:
 		if grep -qE 'SOCKS5 connect to .* failed|cannot complete SOCKS5 connection to' <<<"$out"; then dial_socks_reply=yes; fi
 	}
 	# Control: port 443 on the API host is allowed by the ACL, so the negative checks below mean something.
-	# A new connection through the mesh times out now and then (#323), so the control tries again.
-	for _ in $(seq 1 5); do
+	check_control() {
 		dial "$api_host" 443
-		if [ "$dial_granted" = yes ]; then break; fi
-		sleep 2
-	done
-	if [ "$dial_granted" != yes ]; then
-		echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe (the ACL holds probe@) is in TF_VAR_operators, so the ACL admits the probe user." >&2
-		exit 1
-	fi
+		if [ "$dial_granted" != yes ]; then
+			echo "control failed: no SOCKS grant for $api_host:443 (curl exit $dial_rc), so the blocked checks prove nothing. Check that probe (the ACL holds probe@) is in TF_VAR_operators, so the ACL admits the probe user. If the dial timed out, see \"Connections through the mesh time out\" in docs/11-operator-mesh.md." >&2
+			exit 1
+		fi
+	}
+	check_control
 	echo "control: $api_host:443 granted (expected)"
 	# Blocked means the SOCKS server refused (curl 7 with a SOCKS5 failure reply, or 97) or the dial timed out (28).
 	# Any other failure, such as a dead proxy, counts as an error.
