@@ -688,6 +688,64 @@ spike-flink-down:
 	{{_spike_cube_docker}}; f={{quote(spike_flink_secrets)}}; if [ -f "$f" ]; then cd spikes/flink-iceberg && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_flink_secrets)}}
 
+# ─── Spike schema registry (#166, separate Compose project) ───
+
+# Secret file of the spike, for the containers of the spike only.
+spike_registry_secrets := home_directory() / ".config" / "srdp-hhs" / "registry-spike.secrets"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-registry-secret:
+	f={{quote(spike_registry_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'REGISTRY_SPIKE_PG_PASSWORD=%s\n' "$(openssl rand -hex 24)" > "$f"); fi
+
+# Run the schema registry spike from empty volumes: rules, Bronze comparison and sizes. Logs a RESULT line per outcome and the memory of the registry and Connect. Mode `closed` sets COMPATIBILITY=BACKWARD and additionalProperties=false.
+spike-registry-run mode='full': _spike-registry-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	case {{quote(mode)}} in full) compat=FULL;; closed) compat=BACKWARD;; *) echo "unknown mode '{{mode}}', use full or closed" >&2; exit 1;; esac
+	export REGISTRY_SPIKE_MODE={{quote(mode)}} REGISTRY_SPIKE_COMPATIBILITY=$compat
+	echo "RESULT mode $REGISTRY_SPIKE_MODE"
+	echo "RESULT global-compatibility $compat"
+	{{_spike_cube_docker}}
+	export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false
+	cd spikes/schema-registry
+	compose=(docker compose --env-file {{quote(spike_registry_secrets)}})
+	runner=("${compose[@]}" --profile run run --rm -T runner)
+	"${compose[@]}" --profile run down -v --remove-orphans
+	"${compose[@]}" --profile run build
+	"${compose[@]}" up -d --wait
+	psql() { "${compose[@]}" exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 "$@"; }
+	offset() { "${compose[@]}" exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic "$1" | cut -d: -f3; }
+	wait_offset() { local i; for i in $(seq 30); do [ "$(offset "$1" || echo 0)" -ge "$2" ] && return 0; sleep 2; done; echo "RESULT wait-timeout $1 $2"; return 0; }
+	registry_get() { "${compose[@]}" exec -T connect bash -c 'exec 3<>/dev/tcp/registry/8080; printf "GET %s HTTP/1.0\r\nHost: registry\r\n\r\n" "$1" >&3; cat <&3' _ "$1" | tail -n 1; }
+	task_status() { local status; echo "RESULT step $2"; status=$("${compose[@]}" exec -T connect bash -c "source /usr/local/lib/hhs-kafka-connect/rest.sh; connect_rest GET /connectors/$1/status" | sed -n '/^{/,$p'); printf '%s' "$status" | "${runner[@]}" task-status || echo "RESULT task-status-error $1"; }
+	subject_versions() { echo "RESULT subject-versions-$2 $1 $(registry_get /apis/ccompat/v7/subjects/$1.public.contract-value/versions)"; }
+	"${runner[@]}" rules
+	psql -c "UPDATE employee SET status = 'uit dienst' WHERE employee_id = 'E001'" -c "DELETE FROM contract WHERE contract_id = 'C003'"
+	for topic in registry inline; do wait_offset "$topic.public.contract" 4; wait_offset "$topic.public.employee" 4; done
+	"${runner[@]}" bronze
+	"${runner[@]}" sizes
+	before=$(offset registry.public.contract)
+	psql -c "ALTER TABLE contract ADD COLUMN opmerking text" -c "INSERT INTO contract (contract_id, employee_id, org_unit_id, kostenplaats, contracttype, fte, startdatum, mutatiedatum, opmerking) VALUES ('C004', 'E001', 'OU-3', 'KP-300', 'temporary', 0.5000, '2026-02-01', '2026-02-01 09:00:00+00', 'testopmerking')"
+	wait_offset registry.public.contract $((before + 1))
+	task_status hr-cdc-registry after-compatible
+	subject_versions registry after-compatible
+	"${compose[@]}" exec -T connect bash /spike/connect.sh break
+	wait_offset registrybreak.public.contract "$(psql -At -c "SELECT count(*) FROM contract" | tr -d '\r')"
+	task_status hr-cdc-registry-break before-breaking
+	subject_versions registrybreak before-breaking
+	psql -c "ALTER TABLE contract DROP COLUMN kostenplaats" -c "INSERT INTO contract (contract_id, employee_id, org_unit_id, contracttype, fte, startdatum, mutatiedatum, opmerking) VALUES ('C005', 'E002', 'OU-3', 'permanent', 1.0000, '2026-03-01', '2026-03-01 09:00:00+00', 'zonder kostenplaats')"
+	sleep 30
+	task_status hr-cdc-registry-break after-breaking
+	echo "RESULT offset-after-breaking $(offset registrybreak.public.contract)"
+	subject_versions registrybreak after-breaking
+	echo "RESULT registry-image-bytes $(docker image inspect --format '{{{{.Size}}' "$(docker inspect --format '{{{{.Image}}' srdp-registry-spike-registry-1)")"
+	docker stats --no-stream --format "MEMORY {{{{.Name}} {{{{.MemUsage}}" srdp-registry-spike-registry-1 srdp-registry-spike-connect-1
+
+# Stop the schema registry spike stack, then remove its volumes and its secret file.
+spike-registry-down:
+	{{_spike_cube_docker}}; f={{quote(spike_registry_secrets)}}; if [ -f "$f" ]; then cd spikes/schema-registry && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
+	rm -f {{quote(spike_registry_secrets)}}
+
 # ─── Spike storage access (#164, separate Compose project) ───────────────────
 
 # Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
