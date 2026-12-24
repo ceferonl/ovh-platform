@@ -344,10 +344,11 @@ It attaches the catalog to a DuckDB connection under the alias `ducklake`, creat
 The table format and the storage backend are separate choices.
 `LAKE_FORMAT` selects the table format, with the values `ducklake` and `iceberg`.
 `ducklake` is the default, also when the variable is empty.
-Any other value stops the process with a validation error.
+Any other value raises a validation error when a process reads the setting.
 
-Lineage uses one namespace per table format, `ducklake` or `iceberg`, so that the datasets of the two formats do not merge in Marquez or OpenMetadata.
+Lineage uses one namespace per table format, `ducklake` or `iceberg`, so that the datasets of the two formats do not merge in Marquez.
 The function `lineage_namespace` returns it.
+In OpenMetadata, the setup maps the namespace of the deploy to the service `srdp_ducklake` for both formats, so a table keeps its entity.
 
 Some code still depends on DuckLake.
 The `srdp-setup` service builds a `DuckLakeCatalog` directly, and the report reads an earlier version of a table with `AT (VERSION => ...)` in its own SQL.
