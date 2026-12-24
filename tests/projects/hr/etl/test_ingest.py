@@ -1,14 +1,22 @@
+import traceback
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg2
 import pytest
+from dlt.pipeline.exceptions import PipelineStepFailed
 
 from etl.ingest import bronze_column_schema, ducklake_destination, ingest, make_pipeline, make_resource, select_newer
 from seed import source
 from seed.generate import MUTATION_CONTRACT_ID
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path, setup_ducklake
+from srdp.io.ducklake import (
+    DuckLakeSettings,
+    S3StorageSettings,
+    catalog_data_path,
+    initialize_catalog,
+    setup_ducklake,
+)
 
 
 def _s3_env(monkeypatch):
@@ -33,7 +41,7 @@ def test_destination_uses_srdp_catalog(monkeypatch, tmp_path):
     credentials = ducklake_destination(settings, None).config_params["credentials"]
 
     assert credentials.metadata_schema == "public"
-    assert credentials.catalog.to_native_representation() == "postgresql://postgres:pw@db:5432/cat"
+    assert credentials.catalog.to_native_representation() == "postgresql://postgres@db:5432/cat"
     assert credentials.storage.bucket_url == catalog_data_path(settings)
     assert credentials.storage.credentials is None or not credentials.storage.credentials.is_resolved()
 
@@ -51,14 +59,15 @@ def test_destination_s3_uses_bucket_and_key(monkeypatch):
     assert credentials.storage.credentials.endpoint_url == "https://garage:3900"
 
 
-def test_destination_encodes_catalog_password(monkeypatch):
-    """A password with @, : and / parses back to the original from the catalog URL."""
-    tricky = "p@ss:w/rd"
-    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", tricky)
+def test_destination_encodes_catalog_user(monkeypatch):
+    """A user with @, : and / parses back to the original from the catalog URL."""
+    tricky = "us@er:w/x"
+    monkeypatch.setenv("DUCKLAKE_PG_USER", tricky)
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
 
     credentials = ducklake_destination(DuckLakeSettings(), None).config_params["credentials"]
 
-    assert credentials.catalog.password == tricky
+    assert credentials.catalog.username == tricky
     assert credentials.catalog.host == "localhost"
 
 
@@ -83,6 +92,32 @@ def test_dlt_uses_the_baked_extensions(ducklake_settings, tmp_path):
         )
 
     assert rows == [(str(baked), False)]
+
+
+def test_dlt_attaches_an_s3_lake(postgres, ducklake_settings, monkeypatch):
+    """On the s3 backend dlt attaches the catalog with the bucket path and creates the S3 secret."""
+    _s3_env(monkeypatch)
+    postgres.createdb("ducklake_s3")
+    settings = ducklake_settings.model_copy(update={"storage_backend": "s3", "pg_db": "ducklake_s3"})
+    initialize_catalog(settings)
+
+    with make_pipeline(ducklake_destination(settings, S3StorageSettings())).sql_client() as client:
+        paths = client.execute_sql("SELECT value FROM ducklake.options() WHERE option_name = 'data_path'")
+        secrets = client.execute_sql("SELECT type FROM duckdb_secrets() ORDER BY type")
+
+    assert paths == [("s3://lake/demo/",)]
+    assert secrets == [("postgres",), ("s3",)]
+
+
+@pytest.mark.parametrize("change", [{}, {"pg_port": 1}], ids=["refused", "unreachable"])
+def test_failed_load_hides_the_password(source_dsn, ducklake_settings, change):
+    """A load that cannot connect to the catalog fails without the password in the whole traceback."""
+    settings = ducklake_settings.model_copy(update={"pg_password": "Kw4x'\\pw", **change})
+
+    with pytest.raises(PipelineStepFailed, match="Unable to connect to Postgres") as raised:
+        ingest(make_pipeline(ducklake_destination(settings, None)), source_dsn)
+
+    assert "Kw4x" not in "".join(traceback.format_exception(raised.value))
 
 
 def _bronze_count(settings, table):

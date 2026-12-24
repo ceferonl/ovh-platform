@@ -20,7 +20,7 @@ from psycopg2.extras import RealDictCursor
 from seed.lakehouse import HR_PIPELINE_NAME
 from seed.settings import SourceSettings
 from seed.source import TABLES
-from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_data_path
+from srdp.io.ducklake import DuckLakeSettings, S3StorageSettings, catalog_attach_statements, catalog_data_path
 
 METADATA_SCHEMA = "public"
 DUCKLAKE_NAME = "ducklake"
@@ -31,6 +31,9 @@ BRONZE_IO_MANAGER_KEY = "dlt_bronze"
 
 def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | None) -> Destination:
     """Build the dlt destination for SRDP's own DuckLake catalog.
+
+    Each connection attaches the catalog with ``catalog_attach_statements`` before dlt runs its own
+    ``ATTACH IF NOT EXISTS``, so the catalog URL that dlt puts in that statement has no password.
 
     Args:
         settings: DuckLake catalog and storage settings.
@@ -44,8 +47,7 @@ def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | Non
         ValueError: If the storage backend is ``s3`` and ``s3`` is None.
     """
     user = quote(settings.pg_user, safe="")
-    password = quote(settings.pg_password, safe="")
-    catalog = f"postgresql://{user}:{password}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
+    catalog = f"postgresql://{user}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
     if settings.storage_backend == "s3":
         if s3 is None:
             msg = "storage_backend is 's3' but no S3 settings were given"
@@ -68,6 +70,7 @@ def ducklake_destination(settings: DuckLakeSettings, s3: S3StorageSettings | Non
         metadata_schema=METADATA_SCHEMA,
         storage=storage,
     )
+    credentials.statements = catalog_attach_statements(settings)
     if settings.extension_directory is not None:
         credentials.global_config = {
             "extension_directory": settings.extension_directory,

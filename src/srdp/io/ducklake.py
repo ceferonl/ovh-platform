@@ -358,7 +358,7 @@ def attach_catalog(
 
 
 class _CatalogPath(StorageBackend):
-    """The data path of a catalog, without opening the storage. It serves ``initialize_catalog`` only."""
+    """The data path of a catalog, without opening the storage."""
 
     def __init__(self, base_path: str) -> None:
         self._base_path = base_path
@@ -383,6 +383,20 @@ def catalog_data_path(settings: DuckLakeSettings) -> str:
         unused = "unused"
         return S3StorageBackend(S3StorageSettings(key_id=unused, secret=unused)).get_base_path()
     return str(Path(settings.data_path).resolve())
+
+
+def catalog_attach_statements(settings: DuckLakeSettings) -> list[str]:
+    """Build the SQL that attaches the catalog as ``ducklake`` on a connection that another library opens.
+
+    The first statement holds the password. DuckDB repeats only the second one in its errors.
+
+    Args:
+        settings: DuckLake catalog and storage settings.
+
+    Returns:
+        The statements in the order to run them. The caller configures the S3 key itself.
+    """
+    return [_catalog_secret_sql(settings), _attach_sql(settings, _CatalogPath(catalog_data_path(settings)))]
 
 
 def initialize_catalog(settings: DuckLakeSettings) -> None:
@@ -432,7 +446,12 @@ def _prepare_connection(
 def _create_catalog_secret(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
     """Hold the Postgres password in a temporary DuckDB secret, which DuckDB redacts and never writes to disk."""
     load_extension(conn, "postgres")
-    conn.execute(
+    conn.execute(_catalog_secret_sql(settings))
+
+
+def _catalog_secret_sql(settings: DuckLakeSettings) -> str:
+    """Build the statement that creates the temporary secret with the Postgres password."""
+    return (
         f"CREATE OR REPLACE TEMPORARY SECRET {_CATALOG_SECRET} "
         f"(TYPE postgres, PASSWORD {_sql_string(settings.pg_password)})"
     )
