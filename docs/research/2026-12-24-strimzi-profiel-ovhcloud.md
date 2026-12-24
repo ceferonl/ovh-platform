@@ -405,8 +405,8 @@ Deze twee redenen geven de doorslag:
 
 - Drie brokers op `b3-8` passen niet naast het integratiecluster van dev.
   Kafka op dev moet in de regio van dat cluster staan, `RBX-A`, omdat #105 Kafka op het privénetwerk van het integratiecluster zet.
-  De spike draaide zelf in `GRA11` en op het publieke netwerk, en had dus geen last van die grens.
   Een project heeft per regio plaats voor 3 VM's en 6 cores (#264), en het integratiecluster gebruikt tot 4 van die cores ([ADR 0023](../adr/0023-dev-integration-cluster-in-demo-project.md)).
+  De spike draaide zelf in `GRA11` en op het publieke netwerk, en had dus geen last van die grens.
 - Het team neemt met Strimzi het beheer van de operator, de brokers en de schijven over.
 
 Voor Strimzi pleiten deze punten:
