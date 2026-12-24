@@ -284,6 +284,26 @@ class OkmsClient:
             raise ValueError(msg)  # noqa: TRY004
         return {str(k): v for k, v in data.items()}
 
+    def current_version(self, path: str) -> int | None:
+        """Return the current version number without reading data, or None for a 404.
+
+        Raises:
+            urllib.error.HTTPError: For any other error status.
+            ValueError: If the response has no integer ``metadata.currentVersion``.
+        """
+        try:
+            body = json.loads(self._call("GET", self._url(path)))
+        except urllib.error.HTTPError as err:
+            if err.code == HTTPStatus.NOT_FOUND:
+                return None
+            raise
+        metadata = body.get("metadata") if isinstance(body, dict) else None
+        version = metadata.get("currentVersion") if isinstance(metadata, dict) else None
+        if not isinstance(version, int) or isinstance(version, bool):
+            msg = f"OKMS secret {path} has no integer currentVersion"
+            raise ValueError(msg)  # noqa: TRY004
+        return version
+
     def create(self, path: str, data: Mapping[str, object]) -> None:
         """Create a secret with its first version."""
         self._call("POST", self._base, {"path": path, "version": {"data": data}})
