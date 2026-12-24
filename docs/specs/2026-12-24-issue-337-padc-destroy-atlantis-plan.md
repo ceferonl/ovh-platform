@@ -21,6 +21,7 @@
 - App-bestanden: `$cfg/github-app-srdp-hhs-agent.pem` en `$cfg/github-app-srdp-hhs-agent.ids` met de sleutels `GITHUB_APP_ID_SRDP_HHS_AGENT` en `GITHUB_APP_INSTALLATION_ID_SRDP_HHS_AGENT`.
 - Hub-variabele `atlantis_destroy_approvers`, standaard `["CorneeldH"]`, minstens één naam, elke naam `^[A-Za-z0-9-]+$` (dus geen `[bot]` en geen glob-tekens).
 - Apply-commando in de uitvoer: `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`, op prod `atlantis-prod apply -d ...`. Nooit `-p`.
+- Plan-commando in de uitvoer: `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`, op prod `atlantis-prod plan -d ...`. De autoplan bij het openen van de PR faalt, want `plan_requirements: [mergeable]` (`hub/templates/atlantis-repos.yaml.tftpl:5`) weigert een PR met lopende checks; Atlantis plant niet opnieuw als de checks groen worden (probe-PR #340 van #237). Het plan komt dus pas na een `plan`-commentaar bij groene checks.
 - Nooit een sleutel van de bucket of een token in argv, stdout, stderr of een log. De sleutels gaan als omgevingsvariabelen naar `padc_lake`.
 - Setup-modules draaien met `PYTHONPATH=src uv run --no-project`. `plan_guard.py` blijft alleen standaardbibliotheek en Python 3.11 (`tests/setup/test_plan_guard.py::test_guard_source_is_stdlib_py311`).
 - Code, namen, docstrings en meldingen van scripts zijn Engels. Tekst in de PR van de App, `docs/` en `DEMO-CHANGES.md` is Nederlands, behalve `docs/06-deployment.md`, dat Engels is.
@@ -206,7 +207,7 @@ def test_padc_run_rejects_odd_marker(padc_vm: PadcVm, kind: str, account: str) -
     """A DESTROY that is no regular file stops padc-run with rc 2, before sudo."""
     ...
     assert result.returncode == 2
-    assert log_values(padc_vm, "user") == []
+    assert not padc_vm.log.exists()
 
 @pytest.mark.parametrize("user", [None, "", "srdp-hhs-agent[bot]", "corneeldh-other"])
 def test_padc_run_prod_destroy_needs_approver(padc_vm: PadcVm, user: str | None) -> None:
@@ -214,7 +215,7 @@ def test_padc_run_prod_destroy_needs_approver(padc_vm: PadcVm, user: str | None)
     ...
     assert result.returncode == 1
     assert b"CorneeldH" in result.stderr
-    assert log_values(padc_vm, "user") == []
+    assert not padc_vm.log.exists()
 
 def test_padc_run_prod_destroy_by_approver(padc_vm: PadcVm) -> None:
     """The apply of CorneeldH on a prod destroy reaches padc-prod-apply."""
@@ -237,6 +238,8 @@ def test_padc_run_summary_of_empty_destroy(padc_vm: PadcVm) -> None:
     assert summary == "No changes. No objects need to be destroyed.\n"
 ```
 
+Een stop vóór `sudo` schrijft geen log, en `log_values` leest het log zonder toets op bestaan (`tests/deploy/test_padc_scripts.py:336-339`); toets daarom `not padc_vm.log.exists()`, zoals de bestaande tests op `:351`, `:611` en `:645`.
+
 Voor de prod-tests met een plan-JSON die alleen verwijdert, schrijf een plan-bestand in `envs/prod/default.tfplan` en zet `padc_vm.plan_json` op een plan met één `["delete"]`.
 
 In `tests/deploy/test_atlantis_repo_config.py`:
@@ -258,7 +261,7 @@ Zet in `tests/deploy/test_ovhcloud_padc_hub.py:327` de telling van `47 passed` o
 
 Een lege lijst weigert dezelfde validatie (`length(...) > 0`); de run met `["*"]` dekt het pad van de regex, zodat een vierde run niet nodig is.
 
-- [ ] **Stap 2:** Run `uv run pytest tests/deploy/test_padc_scripts.py tests/deploy/test_atlantis_repo_config.py tests/deploy/test_ovhcloud_padc_hub.py -q`. Verwacht: FAIL. Eerst faalt de render op `destroy_approvers`, daarna de nieuwe tests.
+- [ ] **Stap 2:** Run `uv run pytest tests/deploy/test_padc_scripts.py tests/deploy/test_atlantis_repo_config.py tests/deploy/test_ovhcloud_padc_hub.py -q`. Verwacht: FAIL op de asserts van de nieuwe tests. `templatefile` accepteert een extra variabele, dus de render van de oude template met `destroy_approvers` faalt niet.
 
 - [ ] **Stap 3: Pas `atlantis.tf` aan.** Voeg toe:
 
@@ -341,7 +344,7 @@ git commit -m "feat(padc-env): drain verwijdert HelmChart en HelmRepository (#33
 - Produces: CLI `python -m srdp.setup.padc_lake copy <target_dir>` en `python -m srdp.setup.padc_lake empty`. Beide lezen `PADC_LAKE_BUCKET`, `PADC_LAKE_ENDPOINT`, `PADC_LAKE_REGION`, `PADC_LAKE_ACCESS_KEY_ID` en `PADC_LAKE_SECRET_ACCESS_KEY`. Exit 0 bij succes; elke fout eindigt met een melding zonder sleutel en een exit-code die niet 0 is.
 - Produces (intern): `class Bucket(Protocol)` met `keys() -> list[str]`, `download(key: str, target: Path) -> None` en `delete(keys: list[str]) -> list[str]` (de sleutels die niet weg zijn); `archive(bucket: Bucket, root: Path) -> int`; `empty(bucket: Bucket) -> int`; `archive_target(root: Path, key: str) -> Path`; `class S3Bucket` met `__init__(self, client: S3Client, name: str)`; `read_settings(environ: Mapping[str, str]) -> LakeSettings`.
 
-De module importeert boto3 niet bovenaan, want de testomgeving heeft geen boto3. `main` maakt de client met `importlib.import_module("boto3").client("s3", endpoint_url=..., region_name=..., aws_access_key_id=..., aws_secret_access_key=...)`. `S3Client` is een `Protocol` met de drie methoden die `S3Bucket` gebruikt: `get_paginator`, `download_file` en `delete_objects`.
+De module importeert boto3 niet bovenaan, want de testomgeving heeft geen boto3. `make_client(settings: LakeSettings, import_module: Callable[[str], ModuleType] = importlib.import_module) -> S3Client` maakt de client met `import_module("boto3").client("s3", endpoint_url=..., region_name=..., aws_access_key_id=..., aws_secret_access_key=..., config=import_module("botocore.config").Config(request_checksum_calculation="when_required", response_checksum_validation="when_required"))`, en `main` roept `make_client` aan. Zonder die `Config` stuurt boto3 sinds 1.36 bij `GetObject` de header `x-amz-checksum-mode`, en OVHcloud weigert die (`docs/research/2026-12-23-unity-catalog-duckdb-ovhcloud.md:118-119`, `spikes/storage-access/spike.py:170-177`). `S3Client` is een `Protocol` met de drie methoden die `S3Bucket` gebruikt: `get_paginator`, `download_file` en `delete_objects`.
 
 - [ ] **Stap 1: Schrijf de falende tests** in `tests/setup/test_padc_lake.py`, met een `FakeBucket` (dict van sleutel naar bytes) en een `FakeS3Client` die pagina's van hoogstens 1000 sleutels geeft en elke `delete_objects`-batch logt.
 
@@ -370,6 +373,10 @@ def test_empty_of_empty_bucket() -> None:
 
 def test_s3_bucket_pages_and_batches() -> None:
     """2500 keys come from three pages and go in batches of at most 1000."""
+
+def test_make_client_sets_checksum_when_required() -> None:
+    """The client gets the endpoint, the keys and a Config with both checksum options on when_required."""
+    # fake import_module die per modulenaam een namespace geeft en de kwargs van client() en Config() bewaart
 
 def test_read_settings_names_missing() -> None:
     """A missing variable raises KeyError with its name and no value."""
@@ -487,7 +494,7 @@ git commit -m "feat(setup): destroy-PR als de agent-App (#337)"
   - Stub `just`: geeft bij `_padc-tofu <env> PLAN output -raw <name>` de waarde `value-of-<name>` terug.
   - Stub `uv`: logt ook `lake_secret=${PADC_LAKE_SECRET_ACCESS_KEY:+set}`; geeft bij `padc_destroy_pr open` de regel `https://github.com/example/demo/pull/7`; geeft exit 1 als `$FAIL_MODULE` niet leeg is en in `$*` staat.
   - `Rollout.calls` laat `git`-regels weg en zet `srdp.setup.<module> <cmd>` van `padc_lake` en `padc_destroy_pr` om in `module <module> <cmd>`; `padc_env` blijft `module <cmd>`. Een nieuwe property `git_calls` geeft de `git`-regels.
-  - Vervang `test_destroy_fails_until_atlantis` door de tests hieronder; `test_destroy_runs_through_atlantis` is de opvolger die het criterium van het issue noemt.
+  - Vervang `test_destroy_fails_until_atlantis` door de tests hieronder; `test_destroy_runs_through_atlantis` is de opvolger die het criterium van het issue noemt. De Evidence-tabel van de PR noemt bij criterium 5 deze hernoeming.
 
 ```python
 DESTROY_STEPS = [
@@ -509,6 +516,7 @@ def test_destroy_runs_through_atlantis(rollout: Rollout) -> None:
     assert rollout.calls == DESTROY_STEPS
     assert rollout.git_calls[:2] == ["git fetch --quiet origin main", "git cat-file -e origin/main:deploy/opentofu/ovhcloud/pad-c/envs/stage/DESTROY"]
     assert "https://github.com/example/demo/pull/7" in result.stdout
+    assert "atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/stage" in result.stdout
     assert "atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/stage" in result.stdout
 
 def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
@@ -539,7 +547,7 @@ def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int) 
     assert rollout.calls == DESTROY_STEPS[:done]
 
 def test_destroy_prod_names_atlantis_prod(rollout: Rollout) -> None:
-    """On prod, the next step is atlantis-prod apply -d."""
+    """On prod, the next steps are atlantis-prod plan -d and atlantis-prod apply -d."""
     # schrijf ovhcloud-prod.secrets zoals de fixture voor stage, run met env="prod"
 
 def test_up_stops_on_marker_on_main(rollout: Rollout) -> None:
@@ -562,7 +570,7 @@ Bij `test_destroy_stops_at_failed_step` met `padc_lake copy` toetst de test ook 
     2. Lees de vijf outputs met `just _padc-tofu "$env" PLAN output -raw <name>` in lokale variabelen, elk met een eigen toewijzing (geen `export x=$(...)`, want dat verbergt een fout). Exporteer daarna `PADC_LAKE_BUCKET`, `PADC_LAKE_ENDPOINT="https://$s3_host"`, `PADC_LAKE_REGION`, `PADC_LAKE_ACCESS_KEY_ID` en `PADC_LAKE_SECRET_ACCESS_KEY`. Daarna `padc_lake copy "$HOME/.local/share/srdp-hhs/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"`.
     3. `padc_lake empty`; daarna `unset` van de vijf variabelen.
     4. `url=$(padc_destroy_pr open "$env" "$origin" "$cfg")`.
-    5. Druk af: `Destroy PR of $env: $url`, `Wait for the plan of Atlantis in the PR and read it.`, en `Then comment: <command> apply -d deploy/opentofu/ovhcloud/pad-c/envs/$env`, met `<command>` = `atlantis-prod` voor prod en `atlantis` voor dev en stage.
+    5. Druk af: `Destroy PR of $env: $url`, `Wait for green checks, then comment: <command> plan -d deploy/opentofu/ovhcloud/pad-c/envs/$env`, `Read the plan in the PR.`, en `Then comment: <command> apply -d deploy/opentofu/ovhcloud/pad-c/envs/$env`, met `<command>` = `atlantis-prod` voor prod en `atlantis` voor dev en stage. De autoplan bij het openen faalt (Global Constraints), dus de uitvoer noemt het plan-commando.
   - De modules draaien als `PYTHONPATH=src uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_lake ...` en `PYTHONPATH=src uv run --no-project --with 'pyjwt[crypto]==2.15.0' python -m srdp.setup.padc_destroy_pr ...`.
   - Elke fout in stap 1 tot 4 geeft `_padc-destroy: step <n> (<naam>) of $env failed; run just padc-down $env again after the fix` op stderr en exit 1. Bij stap 3 noemt de melding ook de kopie als bron voor herstel.
   - Werk het commentaar boven `padc-down` bij: het eindigt met de destroy-PR in plaats van een stop.
@@ -585,11 +593,12 @@ git commit -m "feat(justfile): padc-down opent de destroy via Atlantis (#337)"
 - [ ] **Stap 1: Herschrijf de destroy in `docs/06-deployment.md`** (Engels, ASD-STE100 voor procedures, één zin per regel).
   - Stap 7 van de lijst blijft; stap 7 noemt nu ook dat de drain elke overgebleven HelmRelease stilzet en de `HelmChart`- en `HelmRepository`-objecten verwijdert.
   - Stap 8 wordt: het recept controleert dat `origin/main` en origin geen open destroy hebben, kopieert de lake-bucket naar `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`, maakt hem leeg en opent een PR van `srdp-hhs-agent` met `envs/<env>/DESTROY`.
-  - Een nieuwe subparagraaf "Destroy through Atlantis" beschrijft: lees het plan in de PR; geef `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` (prod: `atlantis-prod`, alleen een goedkeurder uit `atlantis_destroy_approvers`); merge de PR na de apply; open een tweede PR die `DESTROY` weghaalt en merge die zonder apply; daarna `just padc-up <env>`, dat stopt zolang `origin/main` `DESTROY` heeft.
+  - Een nieuwe subparagraaf "Destroy through Atlantis" beschrijft: de autoplan bij het openen faalt op `mergeable`; geef na groene checks `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` en lees het plan in de PR; geef `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` (prod: `atlantis-prod`, alleen een goedkeurder uit `atlantis_destroy_approvers`); merge de PR na de apply en verwijder de branch `padc-destroy-<env>` (de repo verwijdert een head-branch niet bij de merge, en een volgende `padc-down` stopt anders bij `check`); open een tweede PR die `DESTROY` weghaalt en merge die zonder apply; daarna `just padc-up <env>`, dat stopt zolang `origin/main` `DESTROY` heeft.
   - Noem dat de kopie geen DuckLake-catalogus bevat, en dat een destroy die na stap 3 stopt een catalogus achterlaat die naar weggehaalde bestanden wijst.
   - Noem de stop van de guard bij een delete van `ovh_okms_secret` en het herstel met `tofu state rm` op de eigen machine.
   - De handmatige procedure (stap 1 tot 7) vervalt. De herstelregel met `-target=module.network` en de alinea over `just padc-secret-paths <env>` blijven.
   - Noem dat de hub-wijziging pas na `just padc-hub-apply` op de VM staat.
+  - Noem dat een `padc-down` die na de drain stopt, de HelmRelease `external-secrets` stilgezet laat, en dat de operator dan `just padc-down <env>` opnieuw draait. `padc_env sync` zet een HelmRelease niet terug aan, dus `padc-up` wacht daar tot de timeout (`src/srdp/setup/padc_env.py:259-278`).
 
 - [ ] **Stap 2:** Pas `DEMO-CHANGES.md:299` aan: de procedure verwijst naar de destroy via Atlantis (#337) en noemt alleen nog het herstel met `-target=module.network`. Voeg een rij toe voor `Justfile`, `src/srdp/setup/padc_lake.py`, `src/srdp/setup/padc_destroy_pr.py`, `src/srdp/setup/plan_guard.py`, `src/srdp/setup/padc_env.py` en de hub-templates: `padc-down` opent een destroy-PR met `DESTROY`, Atlantis plant `plan -destroy`, en een destroy van prod vraagt een goedkeurder (#337). Kolom "SRDP": `nee`.
 
@@ -612,7 +621,7 @@ Ze hoort bij de check na de merge (`/lighthouse-close-issue 337`) of bij een eig
 - [ ] **Stap 1:** Vraag de operator met `lighthouse ask` om de hub toe te passen (ADR 0021, C18), met `--command "just padc-hub-plan"` en `--command "just padc-hub-apply"`, opties *gedaan* en *anders*. Wacht op *gedaan*.
 - [ ] **Stap 2:** Controleer met `lighthouse runs` dat geen andere run dev gebruikt, vooral #246 en #338. Draai `just padc-secret-paths dev` en bewaar de uitvoer buiten de repo.
 - [ ] **Stap 3:** Draai `just padc-down dev`. Verwacht: een kopie onder `~/.local/share/srdp-hhs/lake-dev-<UTC>/`, en een PR-URL.
-- [ ] **Stap 4:** Lees de autoplan in de PR. Verwacht: `Plan: 0 to add, 0 to change, N to destroy.` Geef als de agent-App `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/dev`. Verwacht: `apply of dev finished`, en in de OVHcloud-console geen cluster, gateway, load balancer en Postgres van dev meer.
-- [ ] **Stap 5:** Merge de destroy-PR. Open een PR die `envs/dev/DESTROY` weghaalt, en merge die na groene checks.
-- [ ] **Stap 6:** Draai `just padc-up dev`, daarna `just padc-secret-paths dev`. Verwacht: de herbouw slaagt, en de versies zijn gelijk aan die van stap 2.
+- [ ] **Stap 4:** De autoplan bij het openen faalt met `Pull request must be mergeable`. Geef als de agent-App na groene checks `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/dev` en lees het plan. Verwacht: `Plan: 0 to add, 0 to change, N to destroy.` Geef als de agent-App `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/dev`. Verwacht: `apply of dev finished`, en in de OVHcloud-console geen cluster, gateway, load balancer en Postgres van dev meer. Draai daarna `just padc-secret-paths dev` en vergelijk met stap 2. Verwacht: dezelfde versies.
+- [ ] **Stap 5:** Merge de destroy-PR met `gh pr merge <nr> --squash --delete-branch`, zodat `padc-destroy-dev` van origin verdwijnt. Open een PR die `envs/dev/DESTROY` weghaalt, en merge die na groene checks.
+- [ ] **Stap 6:** Draai `just padc-up dev`. Dev heeft een mesh router, dus het recept stopt waarschijnlijk met `the hub has changes`. Vraag dan de operator met `lighthouse ask` om de hub toe te passen, met `--command "just padc-hub-plan"` en `--command "just padc-hub-apply"`, opties *gedaan* en *anders*. Draai na *gedaan* `just padc-up dev` opnieuw. Verwacht: de herbouw slaagt. Nieuwe versies in Secret Manager na `padc-up` zijn verwacht, want `padc-secrets` schrijft elk gewijzigd pad (`docs/06-deployment.md:447`).
 - [ ] **Stap 7:** Zet de URL van de destroy-PR en de uitkomst van stap 4 en 6 in een comment op #337.
