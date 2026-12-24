@@ -47,7 +47,7 @@ Elk punt hieronder krijgt een eigen issue, zie sectie 9.
 - De historische specs in `docs/specs/` (981 keer `hhs` in 22 bestanden). Het zijn gedateerde verslagen van besluiten. Een spec die naar een hernoemd bestand verwijst, houdt de oude naam, omdat die naam toen klopte.
 - Onderzoeksverslagen in `docs/research/`, om dezelfde reden.
 - `docs/adr/`. Een ADR is ook een besluit op een moment.
-- De GitHub-milestones met "Pad A" tot "Pad F". Die zijn planning en geen code.
+- De GitHub-milestones, zoals "Pad A" tot en met "Pad D". Die zijn planning en geen code.
 
 ### 2.4 Wat dit werk mislukt maakt
 

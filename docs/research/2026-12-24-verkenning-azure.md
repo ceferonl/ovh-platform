@@ -6,7 +6,7 @@ Een bewering zonder link komt uit deze repo en noemt het bestand.
 Een eigen schatting of afleiding staat er als zodanig bij.
 Tarieven en klantnamen staan niet in deze notitie.
 
-De notitie hoort bij milestone pad G en bepaalt wat de testruns #345 (lakehouse) en #346 (integratielaag) bouwen.
+De notitie hoort bij milestone 10 (Verkenning: SRDP-HHs op andere clouds) en bepaalt wat de testruns #345 (lakehouse) en #346 (integratielaag) bouwen.
 Beide testruns vinken af met de testset van #341.
 Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).
 
@@ -152,7 +152,7 @@ Zitadel scoort bovendien 100 / 100 / 90, en Entra ID 10 / 40 / 15 (`docs/referen
 
 ### Account en budget
 
-- Een Azure-subscription voor alleen de testruns van pad G, met één resourcegroep per testrun.
+- Een Azure-subscription voor alleen de testruns van milestone 10, met één resourcegroep per testrun.
 - Een budget met een alert op de subscription of de resourcegroep, ingesteld voordat OpenTofu iets aanmaakt. Een alert stopt geen resources ([budgetten](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets)), dus de operator breekt de omgeving direct na de run af.
 - Een Entra-tenant waarin de operator een app-registratie mag maken voor de federatie met Zitadel. De testtenant van #167 kan dat zijn.
 - Uit welk account en budget de runs draaien, legt de maintainer vast (milestone, "Nog niet vastgelegd").
