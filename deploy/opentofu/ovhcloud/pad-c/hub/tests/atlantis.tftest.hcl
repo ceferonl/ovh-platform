@@ -239,10 +239,11 @@ run "atlantis_firewall_ports" {
         [join(", ", var.github_hook_cidrs), "tcp", "443"],
         [var.operator_ssh_cidr, "tcp", "22"],
       ]),
-      length(regexall("dport 4141", local.atlantis_nftables)) == 0,
+      length(regexall("ip saddr [^\\n]*dport 4141", local.atlantis_nftables)) == 0,
+      jsonencode(regexall("iifname \"([^\"]+)\" (tcp|udp) dport (\\d+) accept", local.atlantis_nftables)) == jsonencode([["tailscale0", "tcp", "4141"]]),
       !strcontains(local.atlantis_nftables, "0.0.0.0/0"),
     ])
-    error_message = "The ruleset must drop by default and open 443/tcp to the GitHub hook CIDRs and 22/tcp to the operator only."
+    error_message = "The ruleset must drop by default and open 443/tcp to the GitHub hook CIDRs and 22/tcp to the operator only, and 4141/tcp on tailscale0 only."
   }
 }
 
@@ -282,7 +283,9 @@ run "atlantis_firewall_before_service" {
       length([for f in yamldecode(local.atlantis_cloud_init).write_files : f if f.path == "/etc/systemd/system/nftables.service.d/override.conf"]) == 1,
       alltrue([for f in yamldecode(local.atlantis_cloud_init).write_files : f.permissions == "0644" && strcontains(f.content, "ExecStop=/usr/sbin/nft delete table inet srdp_firewall") && strcontains(f.content, "ExecStop=\n") if f.path == "/etc/systemd/system/nftables.service.d/override.conf"]),
       length(yamldecode(local.atlantis_cloud_init).runcmd) == 1,
-      yamldecode(local.atlantis_cloud_init).runcmd[0] == ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && exec /usr/local/sbin/atlantis-install.sh"],
+      yamldecode(local.atlantis_cloud_init).runcmd[0] == ["sh", "-c", "nft -f /etc/nftables.conf && systemctl enable nftables.service && /usr/local/sbin/atlantis-install.sh && exec /usr/local/sbin/tailscale-install.sh"],
+      length([for f in yamldecode(local.atlantis_cloud_init).write_files : f if f.path == "/usr/local/sbin/tailscale-install.sh"]) == 1,
+      alltrue([for f in yamldecode(local.atlantis_cloud_init).write_files : f.permissions == "0700" && strcontains(f.content, "sha256sum -c") && strcontains(f.content, "systemctl enable --now tailscaled") && !strcontains(f.content, "tailscale up") if f.path == "/usr/local/sbin/tailscale-install.sh"]),
     ])
     error_message = "The cloud-init must write the ruleset deferred, install nftables and load the ruleset before the Atlantis install."
   }

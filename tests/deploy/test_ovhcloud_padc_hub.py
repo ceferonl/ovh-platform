@@ -352,10 +352,10 @@ def test_headscale_is_pinned() -> None:
 
 
 def test_atlantis_is_pinned() -> None:
-    """Atlantis, tofu and Traefik each have a version and sha256 in locals, and cloud-init checks all three."""
+    """Atlantis, tofu, Traefik and tailscale each have a version and sha256 in locals, and cloud-init checks all four."""
     atlantis = (HUB_DIR / "atlantis.tf").read_text()
     template = (HUB_DIR / "templates" / "atlantis-cloud-init.yaml.tftpl").read_text()
-    for name in ("atlantis", "tofu", "traefik"):
+    for name in ("atlantis", "tofu", "traefik", "tailscale"):
         assert re.search(rf'{name}_version\s*=\s*"v?\d+\.\d+\.\d+"', atlantis)
         assert re.search(rf'{name}_sha256\s*=\s*"[0-9a-f]{{64}}"', atlantis)
         assert re.search(rf"\$\{{{name}_sha256\}}\s+.*sha256sum -c", template)
@@ -826,3 +826,13 @@ def test_probe_control_exits_on_first_timeout(tmp_path: Path) -> None:
     assert "status=" not in result.stdout
     assert "control failed" in result.stderr
     assert MESH_TIMEOUT_HINT in result.stderr
+
+
+def test_atlantis_tailscale_pin_matches_router() -> None:
+    """The tailscale version and sha256 of the Atlantis VM equal those of the mesh router."""
+    router = (HUB_DIR.parent / "modules" / "mesh-router" / "main.tf").read_text()
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    for key in ("tailscale_version", "tailscale_sha256"):
+        pattern = rf'{key}\s*=\s*"([^"]+)"'
+        assert re.search(pattern, atlantis), key
+        assert re.search(pattern, atlantis)[1] == re.search(pattern, router)[1], key

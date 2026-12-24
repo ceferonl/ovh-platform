@@ -86,6 +86,10 @@ locals {
   traefik_version  = "3.8.3"
   traefik_sha256   = "363fd1d499dd6a17b9acab8650a254f9d3581f115c0d46c8f6ad21fc98743cd1"
 
+  # Same pin as modules/mesh-router/main.tf.
+  tailscale_version = "1.106.6"
+  tailscale_sha256  = "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
+
   atlantis_tofu_version = "v${local.tofu_version}"
 
   atlantis_vm_paths = {
@@ -301,18 +305,22 @@ locals {
         { comment = "SSH of the operator", protocol = "tcp", port = 22, sources = [var.operator_ssh_cidr] },
       ],
     )
-    interface_rules = []
+    interface_rules = [
+      { comment = "Atlantis UI over the mesh", interface = "tailscale0", protocol = "tcp", port = 4141 },
+    ]
   })
 
   atlantis_cloud_init = templatefile("${path.module}/templates/atlantis-cloud-init.yaml.tftpl", {
-    nftables_ruleset = local.atlantis_nftables
-    atlantis_version = local.atlantis_version
-    atlantis_sha256  = local.atlantis_sha256
-    tofu_version     = local.tofu_version
-    tofu_sha256      = local.tofu_sha256
-    traefik_version  = local.traefik_version
-    traefik_sha256   = local.traefik_sha256
-    paths            = local.atlantis_vm_paths
+    nftables_ruleset  = local.atlantis_nftables
+    atlantis_version  = local.atlantis_version
+    atlantis_sha256   = local.atlantis_sha256
+    tofu_version      = local.tofu_version
+    tofu_sha256       = local.tofu_sha256
+    traefik_version   = local.traefik_version
+    traefik_sha256    = local.traefik_sha256
+    tailscale_version = local.tailscale_version
+    tailscale_sha256  = local.tailscale_sha256
+    paths             = local.atlantis_vm_paths
   })
 
   atlantis_env_install_commands = {
