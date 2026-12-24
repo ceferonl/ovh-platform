@@ -4398,7 +4398,8 @@ azure-up: chart-deps
 	# Package a copy of the chart like platform-release.yml does, because only the release version has published project images.
 	chart_dir="$(mktemp -d)"
 	trap 'rm -rf "${cookie_dir:-}" "$chart_dir"' EXIT
-	cp -R deploy/kubernetes/srdp-chart "$chart_dir/srdp-chart"
+	# -L copies the files behind the symlink files/dashboards, which points outside the chart.
+	cp -RL deploy/kubernetes/srdp-chart "$chart_dir/srdp-chart"
 	for values in values-hr.yaml values-padc.yaml; do
 		uv run --no-project python scripts/platform_release.py pin-chart "$chart_dir/srdp-chart/$values" "{{azure_platform_version}}"
 	done
