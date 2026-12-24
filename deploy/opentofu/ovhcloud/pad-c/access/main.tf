@@ -393,7 +393,7 @@ resource "ovh_iam_policy" "apply_secrets" {
   description = "Write the secrets of the OKMS domain of ${local.name}"
   identities  = [ovh_me_api_oauth2_client.apply.identity]
   resources   = [ovh_okms.this.iam.urn, ovh_okms.integration.iam.urn]
-  allow = [
+  allow = concat([
     "okms:apikms:secret/get",
     "okms:apikms:secret/create",
     "okms:apikms:secret/version/getData",
@@ -405,9 +405,10 @@ resource "ovh_iam_policy" "apply_secrets" {
     "okms:apiovh:secret/version/getData",
     "okms:apiovh:secret/version/create",
     "okms:apiovh:secret/updateMetadata",
-    # padd-kafka-down destroys the Kafka secrets (ovh_okms_secret, DELETE through the OVHcloud API).
-    "okms:apiovh:secret/delete",
-  ]
+    ],
+    # padd-kafka-down destroys the Kafka secrets (ovh_okms_secret, DELETE through the OVHcloud API). Only dev has a Kafka root.
+    var.env == "dev" ? ["okms:apiovh:secret/delete"] : [],
+  )
 }
 
 # The environment root reads mesh/router-auth-key and integration/api-address with the plan account.

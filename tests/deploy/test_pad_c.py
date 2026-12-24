@@ -291,7 +291,7 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b18 passed\b", result.stdout)
+    assert re.search(r"\b19 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"

@@ -116,10 +116,25 @@ run "apply_writes_only_secrets" {
   assert {
     condition = (
       [for action in ovh_iam_policy.apply_secrets.allow : action if strcontains(action, "delete")] == ["okms:apiovh:secret/delete"]
+      && length(ovh_iam_policy.apply_secrets.allow) == 12
       && !anytrue([for action in ovh_iam_policy.apply_secrets.allow : strcontains(action, "*")])
       && ovh_iam_policy.apply_secrets.resources == toset(["urn:v1:eu:resource:okms:okms-0000"])
     )
     error_message = "The apply secrets policy must hold no wildcard action, only the secret delete action of the OVHcloud API, and cover only the OKMS domain."
+  }
+}
+
+run "only_dev_deletes_secrets" {
+  variables {
+    env = "stage"
+  }
+
+  assert {
+    condition = (
+      !anytrue([for action in ovh_iam_policy.apply_secrets.allow : strcontains(action, "delete")])
+      && length(ovh_iam_policy.apply_secrets.allow) == 11
+    )
+    error_message = "Only dev has a Kafka root, so in another environment the apply account must not delete a secret, and keeps its other actions."
   }
 }
 
