@@ -11,6 +11,8 @@ deploy/gitops/
   srdp/
     base/                    # HelmRepository srdp-hhs, HelmChart srdp and HelmRelease srdp
     ovhcloud/                # ExternalSecrets and external-dns for OVHcloud
+  monitoring/
+    base/                    # Prometheus agent and node-exporter of the operator, for each cluster
   clusters/
     <cloud>/<env>/           # one leaf per cluster
       kustomization.yaml     #   pulls in infra and apps, Flux does not read it
@@ -29,6 +31,18 @@ The leaf `<env>` is the data cluster of pad C.
 The leaf `integration-<env>` is the integration cluster of pad D.
 The leaf of pad D has four folders, `infra`, `config`, `network` and `apps`, and the Kustomizations depend on each other in the order `infra`, `config`, `network`, `apps`.
 Only `network` has `postBuild.substituteFrom`, so a `${...}` in a HelmRelease under `apps` stays as it is.
+
+Two folders hold the monitoring of dev, and both use `monitoring/base`.
+
+- `clusters/ovhcloud/dev/apps/monitoring` is a Kustomize component.
+  It turns on the monitoring of the SRDP chart and adds the secrets, the write route, the NetworkPolicies and the agent of dev.
+- `clusters/ovhcloud/integration-dev/monitoring` is a fifth folder in the leaf of the integration cluster.
+  It holds the agent that writes the metrics of that cluster to dev.
+  It needs a Flux Kustomization of its own with `postBuild.substituteFrom`, for the variable `OPS_LB_IP`.
+
+No Flux Kustomization applies these folders yet, so no cluster runs them.
+The rollout waits for #356 and #105.
+The section "Pad C: monitoring on dev" in `docs/06-deployment.md` gives the steps.
 
 The Flux path of a cluster is `deploy/gitops/clusters/<cloud>/<env>`.
 The `flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf` sets this path.
