@@ -90,7 +90,7 @@ services:
   trino:
     <<: *hardened
     image: dhi.io/trino:484-compat@sha256:31919c97029e3910368d3dd1f3818de545659ecfb3ffad69c6e946a6d77c4a6e
-    # The Podman default of 2048 pids made concurrent queries fail with "unable to create native thread" (#226).
+    # Trino needs more threads for concurrent queries than the Podman default of 2048 pids (#226).
     pids_limit: 8192
     environment:
       <<: *checksum-env

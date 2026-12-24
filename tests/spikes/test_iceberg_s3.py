@@ -190,19 +190,39 @@ def test_policy_active_after_stretch() -> None:
     assert cases.policy_active([]) is False
 
 
+def test_proven_policy_needs_one_round() -> None:
+    """After an earlier full stretch one allowed round is enough, until a round is refused."""
+    assert cases.policy_active(policy_rounds({}), proven=True) is True
+    assert cases.policy_active([], proven=True) is False
+    assert cases.policy_active(policy_rounds(REFUSED, {}), proven=True) is False
+    assert cases.policy_active(policy_rounds(REFUSED, *STRETCH), proven=True) is True
+
+
 def test_policy_result_active() -> None:
     """The detail has the time from which each operation stays allowed, and the number of rounds."""
     rounds = policy_rounds({"LIST": "HTTP 403", "HEAD": "HTTP 403"}, {}, REFUSED, *STRETCH)
-    result = cases.policy_result("hash", rounds)
+    result = cases.policy_result("hash", cases.READER_OPERATIONS, rounds)
     assert (result.part, result.case, result.outcome) == ("layout", "hash policy active", "werkt")
     assert result.detail == (
         f"allowed without interruption since: GET 0.0 s, HEAD 1.0 s, LIST 3.0 s of waiting ({len(rounds)} rounds)"
     )
 
 
+def test_policy_result_of_owner() -> None:
+    """The result of the owner has its write operations too, and one round is enough for a proven policy."""
+    result = cases.policy_result("owner", cases.OWNER_OPERATIONS, policy_rounds({}), proven=True)
+    assert (result.case, result.outcome) == ("owner policy active", "werkt")
+    assert result.detail == (
+        "allowed without interruption since: PUT 0.0 s, GET 0.0 s, HEAD 0.0 s, LIST 0.0 s, DELETE 0.0 s "
+        "of waiting (1 rounds)"
+    )
+
+
 def test_policy_result_inactive() -> None:
     """A policy that is not active fails with the errors of the last denied round."""
-    result = cases.policy_result("hash", policy_rounds({}, {"LIST": "HTTP 403 AccessDenied"}, {}))
+    result = cases.policy_result(
+        "hash", cases.READER_OPERATIONS, policy_rounds({}, {"LIST": "HTTP 403 AccessDenied"}, {})
+    )
     assert result.outcome == "faalt"
     assert result.detail == "not active after 2.0 s of waiting, last denied at 1.0 s: LIST HTTP 403 AccessDenied"
 
@@ -603,6 +623,14 @@ def test_rewrite_needs_new_snapshot() -> None:
         assert cases.rewrite_error("by_trino", {1, 2}, after) == "by_trino: the rewrite added no snapshot"
 
 
+def test_lost_keys_need_both_reads() -> None:
+    """The lost keys are unknown, and not empty, when a read before or after the step failed."""
+    assert cases.lost_keys({"a", "b"}, {"b", "c"}) == {"a"}
+    assert cases.lost_keys({"a"}, {"a"}) == frozenset()
+    assert cases.lost_keys(None, {"a"}) is None
+    assert cases.lost_keys({"a"}, None) is None
+
+
 def test_drop_needs_table_gone() -> None:
     """A dropped table that the catalog still has is an error."""
     assert cases.drop_error("by_trino", exists=False) is None
@@ -754,3 +782,20 @@ def test_cancel_then_wait(
     )
     assert (state, calls) == (expected_state, expected_calls)
     assert errors == [outcome for outcome in (*cancels, *waits) if isinstance(outcome, Exception)]
+
+
+@pytest.mark.parametrize("error", [TimeoutError("t"), RuntimeError("HTTP 500"), ValueError("no json")])
+def test_failed_wait_stops_the_job(error: Exception) -> None:
+    """Every error of the wait stops the job once and is raised again."""
+    calls: list[str] = []
+    with pytest.raises(type(error)) as raised:
+        cases.wait_or_stop(scripted(calls, "wait", [error]), scripted(calls, "stop", ["CANCELED"]))
+    assert raised.value is error
+    assert calls == ["wait", "stop"]
+
+
+def test_ended_job_is_not_stopped() -> None:
+    """A wait that gives a state stops nothing."""
+    calls: list[str] = []
+    assert cases.wait_or_stop(scripted(calls, "wait", ["FAILED"]), scripted(calls, "stop", [])) == "FAILED"
+    assert calls == ["wait"]

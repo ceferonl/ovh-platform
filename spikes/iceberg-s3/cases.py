@@ -36,10 +36,11 @@ WRITE_STEPS: tuple[ChecksumStep, ...] = ("small", "multipart")
 # The mode that sets the checksum algorithm in the S3 file system of Trino.
 TRINO_MODE = "crc32"
 DATA_FILE_SUFFIX = ".parquet"
-# The S3 operations that a reader needs on its own table.
-READ_OPERATIONS = ("GET", "HEAD", "LIST")
-# OVHcloud refuses the first requests of a key after a policy change, also when they come 6 minutes after it, and
-# then allows and refuses in turn. A trial gave a refusal after more than 40 s of allowed requests.
+# The S3 operations that a reader needs on its own table, and those that the owner needs on the bucket.
+READER_OPERATIONS = ("GET", "HEAD", "LIST")
+OWNER_OPERATIONS = ("PUT", "GET", "HEAD", "LIST", "DELETE")
+# A policy counts as active after this many seconds without a refusal.
+# After a policy change, OVHcloud allows and refuses the requests of a key in turn.
 ACTIVE_SECONDS = 180
 SPIKE_BUCKET_PREFIX = "srdp-iceberg-s3-spike-"
 KEY_PLACEHOLDER = "<key>"
@@ -101,7 +102,7 @@ class WrittenFiles:
 
 @dataclass(frozen=True)
 class PolicyRound:
-    """One try of every read operation on the own table of a reader.
+    """One try of every operation that the policy of a key must allow.
 
     ``waited`` is in seconds since the first round, and ``errors`` has the redacted error text per operation.
     """
@@ -402,33 +403,42 @@ def access_result(layout: Layout, engine: str, own: AccessCount, other: AccessCo
     return Result(part="layout", case=f"{layout} {engine} reader", outcome=outcome, detail=detail)
 
 
-def policy_active(rounds: list[PolicyRound]) -> bool:
-    """Return whether every operation is allowed without interruption for the last ``ACTIVE_SECONDS`` seconds."""
+def policy_active(rounds: list[PolicyRound], *, proven: bool = False) -> bool:
+    """Return whether every operation is allowed without interruption for the last ``ACTIVE_SECONDS`` seconds.
+
+    Args:
+        rounds: The tries in order of time.
+        proven: Whether the same policy was active before. One round is then enough, as long as no round has an error.
+    """
+    if proven and rounds and not any(tried.errors for tried in rounds):
+        return True
     allowed = list(takewhile(lambda tried: not tried.errors, reversed(rounds)))
     return bool(allowed) and allowed[0].waited - allowed[-1].waited >= ACTIVE_SECONDS
 
 
-def policy_result(layout: Layout, rounds: list[PolicyRound]) -> Result:
-    """Report when the policy of a reader became active.
+def policy_result(name: str, operations: Collection[str], rounds: list[PolicyRound], *, proven: bool = False) -> Result:
+    """Report when the policy of a key became active.
 
     Args:
-        layout: The layout of the reader.
+        name: The layout of the reader, or ``owner``.
+        operations: The operations of each round.
         rounds: The tries in order of time, at least one.
+        proven: Whether the same policy was active before.
 
     Returns:
         ``werkt`` with the time from which each operation stays allowed, or ``faalt`` with the last errors.
     """
-    case = f"{layout} policy active"
-    if not policy_active(rounds):
+    case = f"{name} policy active"
+    if not policy_active(rounds, proven=proven):
         waited = f"not active after {rounds[-1].waited:.1f} s of waiting"
         last = next((tried for tried in reversed(rounds) if tried.errors), None)
-        errors = "" if last is None else "; ".join(f"{name} {text}" for name, text in last.errors.items())
+        errors = "" if last is None else "; ".join(f"{operation} {text}" for operation, text in last.errors.items())
         detail = waited if last is None else f"{waited}, last denied at {last.waited:.1f} s: {errors}"
         return Result(part="layout", case=case, outcome="faalt", detail=detail)
-    since = dict.fromkeys(READ_OPERATIONS, rounds[0].waited)
+    since = dict.fromkeys(operations, rounds[0].waited)
     for tried, following in pairwise(rounds):
         since.update(dict.fromkeys(tried.errors, following.waited))
-    shown = ", ".join(f"{name} {waited:.1f} s" for name, waited in since.items())
+    shown = ", ".join(f"{operation} {waited:.1f} s" for operation, waited in since.items())
     detail = f"allowed without interruption since: {shown} of waiting ({len(rounds)} rounds)"
     return Result(part="layout", case=case, outcome="werkt", detail=detail)
 
@@ -614,6 +624,16 @@ def rewrite_error(table: str, before: Collection[int], after: Collection[int]) -
         after: The ids of the snapshots after the rewrite.
     """
     return None if set(after) - set(before) else f"{table}: the rewrite added no snapshot"
+
+
+def lost_keys(before: Collection[str] | None, after: Collection[str] | None) -> frozenset[str] | None:
+    """Return the keys to which a table no longer refers after a step, or None when they are unknown.
+
+    Args:
+        before: The keys to which the table referred before the step, or None when the read failed.
+        after: The keys to which the table refers after the step, or None when the read failed.
+    """
+    return None if before is None or after is None else frozenset(before) - frozenset(after)
 
 
 def drop_error(table: str, *, exists: bool) -> str | None:
@@ -818,3 +838,12 @@ def cancel_and_wait(
     """
     retried(cancel, pause=pause, report=report)
     return retried(wait, pause=pause, report=report) or JOB_UNKNOWN
+
+
+def wait_or_stop(wait: Callable[[], str], stop: Callable[[], object]) -> str:
+    """Wait for the end of a job and return its state. On every error, stop the job and raise the error again."""
+    try:
+        return wait()
+    except Exception:
+        stop()
+        raise

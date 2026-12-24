@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 ERROR_LENGTH = 400
-# Shorter values are not real secrets, and replacing them would garble every log line.
+# The redaction ignores shorter values.
 MIN_SECRET_LENGTH = 8
 SECRET_SUFFIXES = ("_ACCESS_KEY_ID", "_SECRET_ACCESS_KEY")
 DELETE_BATCH = 1000

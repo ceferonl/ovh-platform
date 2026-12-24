@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Literal
 
@@ -25,6 +26,8 @@ from cases import (
     JOB_CANCELED,
     LAYOUTS,
     NO_UNCOMMITTED,
+    OWNER_OPERATIONS,
+    READER_OPERATIONS,
     TABLE_NAMES,
     WRITE_STEPS,
     PolicyRound,
@@ -48,6 +51,7 @@ from cases import (
     failed_result,
     is_refusal,
     key_of,
+    lost_keys,
     maintenance_result,
     multipart_result,
     objects_line,
@@ -70,6 +74,7 @@ from cases import (
     step_evidence,
     table_properties,
     uncommitted_files,
+    wait_or_stop,
     write_result,
 )
 from engines import (
@@ -118,6 +123,9 @@ logger = logging.getLogger(__name__)
 
 NO_BUCKET = "NoSuchBucket"
 POLICY_TIMEOUT = 480
+PROBE_PREFIX = "probe/owner-policy"
+# This object exists after the policy of the owner was active for a full stretch on this bucket.
+OWNER_MARKER = f"{PROBE_PREFIX}/active"
 FLINK_JOB_TIMEOUT = 120
 FLINK_CANCEL_TIMEOUT = 60
 CANCEL_PAUSE = 2
@@ -128,19 +136,20 @@ UUID_LENGTH = 36
 UUID_ROWS = 2_000_000
 TRINO_ROWS = 1_000_000
 FLINK_ROWS = 400_000
-# s3fs uploads in parts of 50 MB, and the file with one UUID per row is 43 MB.
+# With two UUIDs per row, the file is larger than one upload part of s3fs, which is 50 MB.
 PYICEBERG_UUIDS = 2
 FLINK_TEXT_LENGTH = 100
 MAINTAINED_INSERTS = 10
 NEIGHBOUR_INSERTS = 2
+# The seconds between the last write and a cleanup with 0 s of retention.
 # LastModified has a resolution of 1 s, and the clocks of the runner, Trino and S3 can differ.
 RETENTION_PAUSE = 5
 WATCH_INTERVAL = 5
 PURGE_TIMEOUT = 180
-# A drop without purge has no end to wait for, so the spike watches the table directory for this long.
+# The seconds during which the spike watches the table directory after a drop without purge.
 DROP_WATCH = 60
 RACE_RETENTIONS = ("0s", "1h")
-# Flink closes a data file at this size, so there are finished files before the checkpoint commits them.
+# Flink closes a data file at this size, also between two checkpoints.
 RACE_PROPERTIES = {"write.target-file-size-bytes": "1048576", "write.parquet.row-group-size-bytes": "262144"}
 RACE_ROWS_PER_SECOND = 5000
 RACE_TEXT_LENGTH = 200
@@ -187,6 +196,103 @@ def written_by(client: "BaseClient", table: LayoutTable, bucket: str, write: Cal
     return WrittenFiles(table.name, table.prefix, diff_listing(before, list_keys(client, bucket, "")).added)
 
 
+# ─── Policy ───────────────────────────────────────────────────────────────────
+
+
+def failed_operations(operations: dict[str, Callable[[], object]]) -> dict[str, str]:
+    """Run every operation and return the redacted error text of each one that fails."""
+    errors: dict[str, str] = {}
+    for name, operation in operations.items():
+        try:
+            operation()
+        except (BotoCoreError, ClientError) as err:
+            errors[name] = describe(err)
+    return errors
+
+
+def try_reader(target: "S3Target", layout: "Layout", key: str) -> dict[str, str]:
+    """Try ``READER_OPERATIONS`` on an object with the reader key of a layout, over a new connection.
+
+    Returns:
+        The redacted error text of each operation that fails.
+    """
+    with closing(s3_client(target, reader_key(layout))) as reader:
+        return failed_operations(
+            {
+                "GET": lambda: reader.get_object(Bucket=target.bucket, Key=key),
+                "HEAD": lambda: reader.head_object(Bucket=target.bucket, Key=key),
+                "LIST": lambda: list_keys(reader, target.bucket, key),
+            }
+        )
+
+
+def try_owner(target: "S3Target") -> dict[str, str]:
+    """Try ``OWNER_OPERATIONS`` with the key of the owner, over a new connection.
+
+    PUT writes two objects. GET, HEAD and LIST use the first one, and DELETE removes the second one.
+
+    Returns:
+        The redacted error text of each operation that fails.
+    """
+    kept, scratch = f"{PROBE_PREFIX}/kept", f"{PROBE_PREFIX}/scratch"
+    with closing(s3_client(target, owner_key())) as owner:
+
+        def put() -> None:
+            for key in (kept, scratch):
+                owner.put_object(Bucket=target.bucket, Key=key, Body=b"probe")
+
+        return failed_operations(
+            {
+                "PUT": put,
+                "GET": lambda: owner.get_object(Bucket=target.bucket, Key=kept),
+                "HEAD": lambda: owner.head_object(Bucket=target.bucket, Key=kept),
+                "LIST": lambda: list_keys(owner, target.bucket, kept),
+                "DELETE": lambda: owner.delete_object(Bucket=target.bucket, Key=scratch),
+            }
+        )
+
+
+def wait_policy(try_round: Callable[[], dict[str, str]], *, proven: bool = False) -> list[PolicyRound]:
+    """Try the operations of a key, without a pause between the rounds, until its policy is active.
+
+    Args:
+        try_round: Tries every operation and returns the redacted error text of each one that fails.
+        proven: Whether the same policy was active before.
+
+    Returns:
+        All rounds. The policy is not active when the rounds end at the time limit.
+    """
+    start = time.monotonic()
+    rounds: list[PolicyRound] = []
+    while not policy_active(rounds, proven=proven):
+        waited = time.monotonic() - start
+        if waited > POLICY_TIMEOUT:
+            break
+        rounds.append(PolicyRound(waited, try_round()))
+    return rounds
+
+
+def owner_ready(target: "S3Target") -> bool:
+    """Wait until the policy of the owner is active and log the result.
+
+    The first full stretch on a bucket leaves ``OWNER_MARKER``. With that object, one allowed round is enough.
+
+    Returns:
+        Whether the policy is active.
+    """
+    with closing(s3_client(target, owner_key())) as owner:
+        try:
+            proven = OWNER_MARKER in list_keys(owner, target.bucket, OWNER_MARKER)
+        except (BotoCoreError, ClientError):
+            proven = False
+        rounds = wait_policy(lambda: try_owner(target), proven=proven)
+        emit(policy_result("owner", OWNER_OPERATIONS, rounds, proven=proven))
+        active = policy_active(rounds, proven=proven)
+        if active and not proven:
+            owner.put_object(Bucket=target.bucket, Key=OWNER_MARKER, Body=b"active")
+    return active
+
+
 # ─── Part tables ──────────────────────────────────────────────────────────────
 
 
@@ -198,7 +304,7 @@ def try_data_path(catalog: "Catalog", target: "S3Target", run_id: str) -> None:
     try:
         catalog.create_table("probe.data_path", schema=TABLE_SCHEMA, properties=properties)
     except (RESTError, TableAlreadyExistsError) as err:
-        # Lakekeeper refuses the property with HTTP 409, which PyIceberg takes for an existing table.
+        # PyIceberg reports the refusal of Lakekeeper as TableAlreadyExistsError.
         emit(Result("layout", case, "faalt", describe(err)))
         return
     catalog.drop_table("probe.data_path")
@@ -209,9 +315,12 @@ def part_tables(run_id: str) -> int:
     """Create the tables ``own`` and ``other`` of each layout, write them with PyIceberg and log the reader policies.
 
     Returns:
-        0, because an error breaks off the part.
+        1 when the policy of the owner does not become active, else 0. Another error breaks off the part.
     """
     target = spike_target()
+    if not owner_ready(target):
+        logger.info("NOT RUN tables: the policy of the owner is not active")
+        return 1
     create_warehouse(target, owner_key(), run_id)
     catalog = pyiceberg_catalog(target, owner_key(), "pyarrow")
     client = s3_client(target, owner_key())
@@ -258,15 +367,10 @@ def run_flink_insert(session: "FlinkSession", statement: str) -> None:
 
     Raises:
         RuntimeError: The job does not finish. The message has its deepest cause and is not redacted.
-        TimeoutError: The job does not end in time. It is cancelled first, and a failed cancel is only logged.
+        TimeoutError: The job does not end in time. As after every error of the wait, the job is cancelled first.
     """
     job_id = session.execute(statement)
-    try:
-        state = wait_job(job_id, FLINK_JOB_TIMEOUT)
-    except TimeoutError:
-        # A job that runs on can commit during a later step.
-        stop_job(job_id)
-        raise
+    state = wait_or_stop(lambda: wait_job(job_id, FLINK_JOB_TIMEOUT), lambda: stop_job(job_id))
     if state != "FINISHED":
         msg = f"Flink job {state}: {job_failure(job_id)}"
         raise RuntimeError(msg)
@@ -287,45 +391,6 @@ def write_with(writer: SqlWriter, table: LayoutTable, client: "BaseClient", buck
         return []
     emit(write_result(table.layout, writer.name, written))
     return rows
-
-
-def try_operations(target: "S3Target", layout: "Layout", key: str) -> dict[str, str]:
-    """Try GET, HEAD and LIST on an object with the reader key of a layout, over a new connection.
-
-    Returns:
-        The redacted error text of each operation that fails.
-    """
-    errors: dict[str, str] = {}
-    with closing(s3_client(target, reader_key(layout))) as reader:
-        operations: dict[str, Callable[[], object]] = {
-            "GET": lambda: reader.get_object(Bucket=target.bucket, Key=key),
-            "HEAD": lambda: reader.head_object(Bucket=target.bucket, Key=key),
-            "LIST": lambda: list_keys(reader, target.bucket, key),
-        }
-        for name, operation in operations.items():
-            try:
-                operation()
-            except (BotoCoreError, ClientError) as err:
-                errors[name] = describe(err)
-    return errors
-
-
-def wait_policy(target: "S3Target", layout: "Layout", key: str) -> list[PolicyRound]:
-    """Try the read operations on an object of the own table until the policy of the reader is active.
-
-    There is no pause between the rounds, because the number of connections counts, and not only the time.
-
-    Returns:
-        All rounds. The policy is not active when the rounds end at the time limit.
-    """
-    start = time.monotonic()
-    rounds: list[PolicyRound] = []
-    while not policy_active(rounds):
-        waited = time.monotonic() - start
-        if waited > POLICY_TIMEOUT:
-            break
-        rounds.append(PolicyRound(waited, try_operations(target, layout, key)))
-    return rounds
 
 
 def attempt_read(read: Callable[[], Collection[object]], expected: Collection[object]) -> ReadAttempt:
@@ -387,9 +452,11 @@ def judge_reader(own: LayoutTable, other: LayoutTable, own_rows: list["Row"], ta
     client = s3_client(target, owner_key())
     reader = s3_client(target, reader_key(own.layout))
     tables = {table: catalog.load_table(table.identifier) for table in (own, other)}
-    rounds = wait_policy(target, own.layout, key_of(tables[own].metadata_location, target.bucket))
-    emit(policy_result(own.layout, rounds))
+    metadata_key = key_of(tables[own].metadata_location, target.bucket)
+    rounds = wait_policy(lambda: try_reader(target, own.layout, metadata_key))
+    emit(policy_result(own.layout, READER_OPERATIONS, rounds))
     if not policy_active(rounds):
+        logger.info("NOT RUN %s, every read with the reader key: its policy is not active", own.layout)
         return
     counts = {
         table: count_access(
@@ -466,7 +533,7 @@ class ChecksumActions:
 
     ``rows`` is the number of rows of the large write, and ``width`` the length of the text in every row.
     ``count`` gives the number of rows, and ``scan`` the number of characters in the text column.
-    ``delete`` deletes the ``orphans`` planted objects by their keys. It is None for an engine without such a request.
+    ``delete`` deletes the ``orphans`` planted objects by their keys. It is None when the spike sends no delete.
     """
 
     rows: int
@@ -540,19 +607,20 @@ def measure_client(target: "S3Target", table: ChecksumTable, actions: ChecksumAc
         rows = SMALL_ROWS + actions.rows
         return read_result(case, (actions.count(), actions.scan()), (rows, rows * actions.width))
 
-    def delete(case: str, before: set[str]) -> Result:
-        if actions.delete is None:
-            return Result("checksums", case, "werkt met omweg", "no object delete in this engine")
+    def delete(case: str, before: set[str], request: Callable[[set[str]], object]) -> Result:
         planted = plant_objects(client, target.bucket, table, actions.orphans)
-        actions.delete(planted)
+        request(planted)
         return delete_result(case, planted, diff_listing(before | planted, listing()))
 
     steps: dict[ChecksumStep, Callable[[str, set[str]], Result]] = {
         "small": small,
         "multipart": multipart,
         "read": read,
-        "delete": delete,
     }
+    if actions.delete is not None:
+        steps["delete"] = partial(delete, request=actions.delete)
+    else:
+        logger.info("NOT RUN %s mode=%s: delete, this spike sends no delete from this engine", table.client, table.mode)
     waiting = list(steps)
     for step, run in steps.items():
         waiting.remove(step)
@@ -606,12 +674,17 @@ def measure_duckdb(target: "S3Target", table: ChecksumTable) -> None:
 
 
 def measure_trino(target: "S3Target", table: ChecksumTable) -> None:
-    """Measure Trino, which deletes the planted objects as orphan files in one batch."""
+    """Measure Trino, which deletes the planted objects as orphan files in one batch, after ``RETENTION_PAUSE``."""
     engine = SqlEngine("iceberg", trino_query, trino_query, "length")
     large = f"SELECT sequential_number, CAST(uuid() AS varchar) FROM TABLE(sequence(1, {TRINO_ROWS}))"  # noqa: S608 - only constants of the spike
     actions = sql_actions(engine, table, large, (TRINO_ROWS, UUID_LENGTH))
     remove = f"ALTER TABLE iceberg.{table.identifier} EXECUTE remove_orphan_files(retention_threshold => '0s')"
-    measure_client(target, table, replace(actions, delete=lambda _: trino_query(remove), orphans=2))
+
+    def delete(planted: set[str]) -> None:  # noqa: ARG001 - the procedure finds the objects itself
+        time.sleep(RETENTION_PAUSE)
+        trino_query(remove)
+
+    measure_client(target, table, replace(actions, delete=delete, orphans=2))
 
 
 def measure_flink(target: "S3Target", table: ChecksumTable) -> None:
@@ -750,8 +823,8 @@ class TableState:
 class MaintenanceStep:
     """One maintenance action on a table.
 
-    ``kind`` tells which proof the action needs besides the keys. ``due`` has the keys that the action must remove. With ``lost_is_due`` these are the keys to which the table
-    no longer refers after the action.
+    ``kind`` tells which proof the action needs besides the keys. ``due`` has the keys that the action must remove.
+    With ``lost_is_due`` these are the keys to which the table no longer refers after the action.
     """
 
     case: str
@@ -790,7 +863,7 @@ def create_maintained(
 def check_rows(table: MaintenanceTable) -> str | None:
     """Return why Trino does not read the expected rows, or None.
 
-    Trino answers ``count(*)`` from the metadata, so only the scan of a column reads the data files.
+    The scan of a column reads the data files. ``count(*)`` in Trino reads only the metadata.
     """
     ((count,),) = trino_query(f"SELECT count(*) FROM iceberg.{table.identifier}")  # noqa: S608 - only constants of the spike
     ((scanned,),) = trino_query(f"SELECT sum(length(name)) FROM iceberg.{table.identifier}")  # noqa: S608 - only constants of the spike
@@ -816,21 +889,23 @@ def action_error(run: MaintenanceRun, step: MaintenanceStep, old: TableState, ne
     return None
 
 
-def measure_step(run: MaintenanceRun, step: MaintenanceStep) -> frozenset[str]:
+def measure_step(run: MaintenanceRun, step: MaintenanceStep) -> frozenset[str] | None:
     """Run one maintenance action between two listings and log its result and the kinds of the objects.
 
     An error of the action or of a check does not break off the layout.
 
     Returns:
-        The keys to which the table no longer refers after the action, or no keys for a dropped table.
+        The keys to which the table no longer refers after the action. None when a read of the references failed, and
+        for a dropped table.
     """
 
     def listing() -> frozenset[str]:
         return frozenset(list_keys(run.client, run.bucket, run.listed_prefix))
 
     errors: list[str] = []
-    old = new = neighbour = TableState()
-    lost: frozenset[str] = frozenset()
+    old: TableState | None = None
+    new: TableState | None = None
+    neighbour = TableState()
     dropped = step.kind == "drop"
     if not dropped:
         try:
@@ -847,15 +922,16 @@ def measure_step(run: MaintenanceRun, step: MaintenanceStep) -> frozenset[str]:
     try:
         if not dropped:
             new = read_state(run, step.table)
-            lost = old.keys - new.keys
-        found.append(action_error(run, step, old, new))
+        found.append(action_error(run, step, old or TableState(), new or TableState()))
         neighbour = read_state(run, run.neighbour)
         found.extend(check_rows(table) for table in ((run.neighbour,) if dropped else (step.table, run.neighbour)))
     except Exception as err:  # noqa: BLE001 - a table that is no longer readable is a measurement
         errors.append(describe(err))
     errors.extend(short(error) for error in found if error is not None)
-    due = lost if step.lost_is_due else step.due
-    keys = StepKeys(before, after, due, new.keys, neighbour.keys, step.table.delete_files)
+    lost = lost_keys(None if old is None else old.keys, None if new is None else new.keys)
+    due = (lost or frozenset()) if step.lost_is_due else step.due
+    own = frozenset() if new is None else new.keys
+    keys = StepKeys(before, after, due, own, neighbour.keys, step.table.delete_files)
     evidence = step_evidence(keys, "; ".join(errors) or None)
     emit(maintenance_result(step.case, evidence, expect_removed=step.expect_removed))
     logger.info("%s", objects_line(step.case, keys, step.table.prefix))
@@ -990,17 +1066,21 @@ def maintain_layout(target: "S3Target", catalog: "Catalog", layout: "Layout", ru
             expect_removed=False,
         ),
     )
-    measure_step(
-        run,
-        MaintenanceStep(
-            f"{layout} trino remove_orphan_files after pyiceberg",
-            "orphans",
-            by_pyiceberg,
-            lambda: execute_without_retention(by_pyiceberg, "remove_orphan_files"),
-            expect_removed=True,
-            due=lost,
-        ),
-    )
+    case = f"{layout} trino remove_orphan_files after pyiceberg"
+    if lost is None:
+        logger.info("NOT RUN %s: the files that the expire left behind are unknown", case)
+    else:
+        measure_step(
+            run,
+            MaintenanceStep(
+                case,
+                "orphans",
+                by_pyiceberg,
+                lambda: execute_without_retention(by_pyiceberg, "remove_orphan_files"),
+                expect_removed=True,
+                due=lost,
+            ),
+        )
     measure_step(run, drop_step(run, by_trino, purge=True))
     measure_step(run, drop_step(run, by_pyiceberg, purge=False))
 
@@ -1122,7 +1202,8 @@ def clean_during_writes(run: RaceRun, retention: str, before: TableView) -> tupl
     listed = race_listing(run)
     state = race_state(run)
     after = TableView(listed, state.keys)
-    log_objects(f"{run.case} at the cleanup", run, before.listed, after)
+    # The listing for the log comes after the state, so a file that the job commits in between is not shown as missing.
+    log_objects(f"{run.case} at the cleanup", run, before.listed, TableView(race_listing(run), state.keys))
     try:
         early = watch_commits(run, state.snapshots)
     except Exception as err:  # noqa: BLE001 - the end state still tells what is broken
