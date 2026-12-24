@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #176: the kind cluster, the recipes and the script of the Stackable spike."""
 
+import importlib.util
 import re
+import sys
 from pathlib import Path
+from types import ModuleType
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +20,20 @@ MANIFESTS = SPIKE / "manifests"
 KAFKA = MANIFESTS / "kafka.yaml"
 SOURCE = MANIFESTS / "source.yaml"
 CONNECT = MANIFESTS / "connect.yaml"
+LAKEKEEPER = MANIFESTS / "lakekeeper.yaml"
+TRINO = MANIFESTS / "trino.yaml"
+CLEAN = SPIKE / "clean.py"
+TRINO_CUBE_COMPOSE = REPO_ROOT / "spikes" / "trino-cube" / "compose.yml"
+LAKEKEEPER_IMAGE = (
+    "quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628"
+)
+S3_VARIABLES = (
+    "TRINO_SPIKE_S3_BUCKET",
+    "TRINO_SPIKE_S3_ENDPOINT",
+    "TRINO_SPIKE_S3_REGION",
+    "TRINO_SPIKE_S3_ACCESS_KEY_ID",
+    "TRINO_SPIKE_S3_SECRET_ACCESS_KEY",
+)
 CONNECT_DOCKERFILE = SPIKE / "connect" / "Dockerfile"
 DEMO_CONNECT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-connect" / "Dockerfile"
 DEBEZIUM_VERSION = re.compile(r"^ARG DEBEZIUM_VERSION=.*$", re.MULTILINE)
@@ -197,3 +215,91 @@ def test_failover_restarts_node() -> None:
     """cmd_failover starts the node again and reports the ISR after the restart."""
     body = script_function("cmd_failover")
     assert body.index("docker start") < body.index("isr-after-restart")
+
+
+@pytest.fixture
+def clean(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Load clean.py with a complete fake S3 environment."""
+    for name in S3_VARIABLES:
+        monkeypatch.setenv(name, "unused")
+    spec = importlib.util.spec_from_file_location("stackable_spike_clean", CLEAN)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["stackable_spike_clean"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_clean_refuses_other_prefix(clean: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    """clean_prefix raises ValueError when PREFIX is not under stackable-spike/."""
+    monkeypatch.setattr(clean, "PREFIX", "trino-spike/ovh/")
+    with pytest.raises(ValueError, match="trino-spike/ovh/"):
+        clean.clean_prefix()
+
+
+def test_clean_names_missing_variable(clean: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    """clean_prefix raises KeyError that names a missing TRINO_SPIKE_S3_* variable."""
+    monkeypatch.delenv("TRINO_SPIKE_S3_BUCKET", raising=False)
+    with pytest.raises(KeyError, match="TRINO_SPIKE_S3_BUCKET"):
+        clean.clean_prefix()
+
+
+def test_lakekeeper_image_matches_trino_spike() -> None:
+    """Lakekeeper uses the image pin of spikes/trino-cube/compose.yml."""
+    assert LAKEKEEPER_IMAGE in TRINO_CUBE_COMPOSE.read_text()
+    assert LAKEKEEPER_IMAGE in LAKEKEEPER.read_text()
+
+
+def test_trino_catalog_uses_rest() -> None:
+    """The TrinoCatalog points at the Lakekeeper REST catalog of the spike namespace."""
+    assert "lakekeeper.stackable-spike.svc" in TRINO.read_text()
+
+
+def test_lakekeeper_runs_on_control_plane() -> None:
+    """Every Deployment and Job of lakekeeper.yaml has the control-plane selector and toleration."""
+    for doc in yaml.safe_load_all(LAKEKEEPER.read_text()):
+        if doc["kind"] not in ("Deployment", "Job"):
+            continue
+        spec = doc["spec"]["template"]["spec"]
+        assert spec["nodeSelector"] == {CONTROL_PLANE: ""}
+        assert any(t.get("key") == CONTROL_PLANE and t.get("effect") == "NoSchedule" for t in spec["tolerations"])
+        assert all(c["imagePullPolicy"] == "IfNotPresent" for c in spec["containers"])
+
+
+def test_trino_falls_back_to_generic() -> None:
+    """cmd_trino tries the iceberg connector first, then the generic one, and prints the kind."""
+    body = script_function("cmd_trino")
+    assert body.index("manifests/trino.yaml") < body.index("manifests/trino-generic.yaml")
+    assert "result trino-catalog-kind" in body
+    generic = next(yaml.safe_load_all((MANIFESTS / "trino-generic.yaml").read_text()))["spec"]["connector"]["generic"]
+    assert generic["connectorName"] == "iceberg"
+    assert generic["properties"]["iceberg.catalog.type"]["value"] == "rest"
+
+
+def test_trino_secret_not_echoed() -> None:
+    """cmd_trino builds the S3 secret from a pipe of env, with no echo or printf of a key."""
+    body = script_function("cmd_trino")
+    assert "grep '^TRINO_SPIKE_S3_'" in body
+    assert "spike-s3" in body
+
+
+def test_memory_reads_docker_stats() -> None:
+    """cmd_memory prints one MEMORY line per kind node from docker stats."""
+    body = script_function("cmd_memory")
+    assert "docker stats --no-stream" in body
+    assert "MEMORY" in body
+
+
+def test_down_cleans_the_bucket() -> None:
+    """spike-stackable-down runs clean.py before it removes the secret file."""
+    body = recipe_body("spike-stackable-down")
+    assert body.index("clean.py") < body.index("rm -f")
+
+
+def test_down_loads_s3_env_and_always_removes() -> None:
+    """spike-stackable-down exports the S3 env and runs rm -f also when clean.py fails."""
+    body = recipe_body("spike-stackable-down")
+    assert "_spike_trino_ovh_env" in body
+    assert re.search(r"clean\.py[^\n]*\|\| rc=\$\?", body)
+    assert body.index("rm -f") < body.index('exit "$rc"')

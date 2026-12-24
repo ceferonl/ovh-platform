@@ -820,10 +820,17 @@ spike-stackable-run *steps='up chain failover trino memory': _spike-stackable-se
 	mkdir -p .data/stackable-spike
 	bash spikes/stackable/spike.sh {{steps}}
 
-# Delete the spike cluster, its images and archives, then its secret file and kubeconfig.
+# Delete the spike cluster, its images and archives, empty stackable-spike/ in the bucket, then remove the secret file and kubeconfig.
 spike-stackable-down:
-	{{_spike_cube_docker}}; STACKABLE_SPIKE_KUBECONFIG={{quote(spike_stackable_kubeconfig)}} bash spikes/stackable/spike.sh down
+	#!/usr/bin/env bash
+	set -uo pipefail
+	{{_spike_cube_docker}}
+	{{_spike_trino_ovh_env}}
+	STACKABLE_SPIKE_KUBECONFIG={{quote(spike_stackable_kubeconfig)}} bash spikes/stackable/spike.sh down
+	rc=0
+	uv run --no-project --python=3.13 --with=boto3==1.44.21 python spikes/stackable/clean.py || rc=$?
 	rm -f {{quote(spike_stackable_secrets)}} {{quote(spike_stackable_kubeconfig)}}
+	exit "$rc"
 
 # ─── Spike storage access (#164, separate Compose project) ───────────────────
 

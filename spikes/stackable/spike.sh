@@ -13,6 +13,12 @@ KAFKA_BOOTSTRAP=spike-kafka-broker-default-bootstrap:9092
 SOURCE_EMPLOYEE_ROWS=3
 FAILOVER_ROWS=3
 FAILOVER_TOPIC=stackable.public.employee
+LAKEKEEPER_PROJECT_ID=00000000-0000-0000-0000-000000000000
+WAREHOUSE=stackable-spike
+LAKEKEEPER_LOCAL_PORT=18181
+TRINO_COORDINATOR=spike-trino-coordinator-default-0
+TRINO_CLI="java -jar /stackable/trino-cli/trino-cli-executable.jar --server http://localhost:8080"
+TRINO_WAIT_TRIES=90
 KAFKA_BROKERS="spike-kafka-broker-default-0 spike-kafka-broker-default-1 spike-kafka-broker-default-2"
 OUTAGE_WAIT_TRIES=60
 ISR_WAIT_TRIES=60
@@ -171,6 +177,118 @@ cmd_failover() {
 	rm -f "$err"
 }
 
+# load_postgres_image: load the local Postgres tag into the nodes unless the chain step did it.
+load_postgres_image() {
+	if ! docker exec "$CLUSTER-control-plane" crictl images 2>/dev/null | grep -q "$POSTGRES_LOCAL_IMAGE"; then
+		mkdir -p .data/stackable-spike
+		docker pull "$POSTGRES_IMAGE"
+		docker tag "$POSTGRES_IMAGE" "$POSTGRES_LOCAL_IMAGE"
+		load_image "$POSTGRES_LOCAL_IMAGE" postgres
+	fi
+}
+
+# lakekeeper_post <path>: post the JSON body of stdin to the Lakekeeper management API through the port-forward.
+lakekeeper_post() {
+	curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' --data @- "http://127.0.0.1:$LAKEKEEPER_LOCAL_PORT$1"
+}
+
+# create_warehouse: bootstrap Lakekeeper and create the warehouse under the key prefix stackable-spike.
+# The image of Lakekeeper has no shell tools, so the calls run on the host through kubectl port-forward.
+create_warehouse() {
+	k port-forward svc/lakekeeper "$LAKEKEEPER_LOCAL_PORT:8181" >/dev/null 2>&1 &
+	local forward=$! tries=0
+	until curl -sS -o /dev/null "http://127.0.0.1:$LAKEKEEPER_LOCAL_PORT/health" 2>/dev/null; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 30 ] || break
+		sleep 1
+	done
+	echo '{"accept-terms-of-use": true}' | lakekeeper_post /management/v1/bootstrap
+	jq -n --arg name "$WAREHOUSE" --arg project "$LAKEKEEPER_PROJECT_ID" '{
+		"warehouse-name": $name,
+		"project-id": $project,
+		"storage-profile": {
+			"type": "s3", "bucket": env.TRINO_SPIKE_S3_BUCKET, "key-prefix": $name,
+			"endpoint": env.TRINO_SPIKE_S3_ENDPOINT, "region": env.TRINO_SPIKE_S3_REGION,
+			"path-style-access": false, "flavor": "s3-compat", "sts-enabled": false,
+			"remote-signing-enabled": true, "allow-object-tagging": true
+		},
+		"storage-credential": {
+			"type": "s3", "credential-type": "access-key",
+			"aws-access-key-id": env.TRINO_SPIKE_S3_ACCESS_KEY_ID,
+			"aws-secret-access-key": env.TRINO_SPIKE_S3_SECRET_ACCESS_KEY
+		},
+		"delete-profile": {"type": "hard"}
+	}' | lakekeeper_post /management/v1/warehouse
+	kill "$forward" 2>/dev/null || true
+}
+
+# apply_catalog <manifest>: apply a TrinoCatalog manifest, with the S3 host of the endpoint filled in.
+apply_catalog() {
+	local host=${TRINO_SPIKE_S3_ENDPOINT#*://}
+	sed "s|\${TRINO_SPIKE_S3_HOST}|$host|" "$1" | k apply -f -
+}
+
+# trino_query <sql>: run the SQL in the coordinator and print the CLI output.
+trino_query() {
+	k exec "$TRINO_COORDINATOR" -c trino -- sh -c "$TRINO_CLI --execute \"\$1\"" sh "$1"
+}
+
+# run_trino_checks: create the schema and the table, count the rows and print the rows or the error as a result line.
+# It returns 1 after a failure, so the caller can try the next catalog kind.
+run_trino_checks() {
+	local err out
+	err=$(mktemp)
+	if trino_query "CREATE SCHEMA IF NOT EXISTS iceberg.spike" >/dev/null 2>"$err" &&
+		trino_query "CREATE TABLE iceberg.spike.employee AS SELECT * FROM (VALUES ('E0001', 'Een'), ('E0002', 'Twee'), ('E0003', 'Drie')) AS t (employee_id, last_name)" >/dev/null 2>>"$err" &&
+		out=$(trino_query "SELECT count(*) FROM iceberg.spike.employee" 2>>"$err"); then
+		result trino-rows "$(tr -d '"' <<<"$out")"
+		rm -f "$err"
+		return 0
+	fi
+	result trino-error "$(tail -n 1 "$err")"
+	rm -f "$err"
+	return 1
+}
+
+# cmd_trino: Lakekeeper, then Trino with an iceberg catalog; when that fails, the generic catalog.
+cmd_trino() {
+	local kind=iceberg
+	load_postgres_image
+	env | grep '^TRINO_SPIKE_S3_' | k create secret generic spike-s3 --from-env-file=/dev/stdin
+	env | sed -n 's/^TRINO_SPIKE_S3_ACCESS_KEY_ID=/accessKey=/p; s/^TRINO_SPIKE_S3_SECRET_ACCESS_KEY=/secretKey=/p' | k create secret generic spike-s3-class --from-env-file=/dev/stdin
+	k label secret spike-s3-class secrets.stackable.tech/class=spike-s3
+	env | grep '^STACKABLE_SPIKE_LAKEKEEPER_' | k create secret generic spike-lakekeeper --from-env-file=/dev/stdin
+	k apply -f spikes/stackable/manifests/lakekeeper.yaml
+	k rollout status deployment/lakekeeper-db --timeout=5m
+	k wait --for=condition=Complete --timeout=5m job/lakekeeper-migrate
+	k rollout status deployment/lakekeeper --timeout=5m
+	create_warehouse
+	if ! { apply_catalog spikes/stackable/manifests/trino.yaml && wait_trino && run_trino_checks; }; then
+		kind=generic
+		k delete trinocatalog iceberg --ignore-not-found
+		apply_catalog spikes/stackable/manifests/trino-generic.yaml
+		wait_trino || true
+		run_trino_checks || true
+	fi
+	result trino-catalog-kind "$kind"
+}
+
+# wait_trino: wait until the coordinator pod exists and the Trino CLI answers.
+wait_trino() {
+	local tries=0
+	until k get pod "$TRINO_COORDINATOR" >/dev/null 2>&1 && k exec "$TRINO_COORDINATOR" -c trino -- sh -c "$TRINO_CLI --execute 'SELECT 1'" >/dev/null 2>&1; do
+		tries=$((tries + 1))
+		[ "$tries" -lt "$TRINO_WAIT_TRIES" ] || return 1
+		sleep 5
+	done
+}
+
+# cmd_memory: print the memory of every kind node and the pods with their nodes.
+cmd_memory() {
+	docker stats --no-stream --format "MEMORY {{.Name}} {{.MemUsage}}" "$CLUSTER-control-plane" "$CLUSTER-worker" "$CLUSTER-worker2" "$CLUSTER-worker3"
+	k get pods -o wide
+}
+
 cmd_down() {
 	kind delete cluster --name "$CLUSTER" --kubeconfig "$STACKABLE_SPIKE_KUBECONFIG" || true
 	docker image rm "$CONNECT_IMAGE" "$POSTGRES_LOCAL_IMAGE" || true
@@ -184,6 +302,8 @@ main() {
 		up) cmd_up ;;
 			chain) cmd_chain ;;
 		failover) cmd_failover ;;
+		trino) cmd_trino ;;
+		memory) cmd_memory ;;
 		down) cmd_down ;;
 		*) echo "unknown step '$step'" >&2; return 1 ;;
 		esac
