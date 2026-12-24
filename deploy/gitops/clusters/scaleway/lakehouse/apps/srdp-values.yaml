@@ -23,6 +23,7 @@ spec:
         type: LoadBalancer
         annotations:
           service.beta.kubernetes.io/scw-loadbalancer-ip-ids: ${LB_IP_ID}
+          service.beta.kubernetes.io/scw-loadbalancer-zone: ${LB_ZONE}
       providers:
         kubernetesIngress:
           publishedService:

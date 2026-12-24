@@ -175,6 +175,8 @@ LEAF_APPS = SCALEWAY_CLUSTERS / "lakehouse" / "apps"
 OVERLAY_DIR = REPO_ROOT / "deploy" / "gitops" / "srdp" / "scaleway"
 STORE_NAME = "scaleway-secret-manager"
 LB_IP_ANNOTATION = "service.beta.kubernetes.io/scw-loadbalancer-ip-ids"
+LB_ZONE_ANNOTATION = "service.beta.kubernetes.io/scw-loadbalancer-zone"
+SUBSTITUTE_VARIABLE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
 IPV4 = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
 NODEPORT_VALUES_KEYS = {"traefik-ingress-endpoint", "subnet-cidr"}
 
@@ -196,11 +198,30 @@ def leaf_documents(built: list[dict], kind: str) -> list[dict]:
 
 
 def test_leaf_traefik_is_a_load_balancer(leaf_build: list[dict]) -> None:
-    """The HelmRelease asks for a load balancer with the IP from cluster-vars and the published service."""
+    """The HelmRelease asks for a load balancer with the IP and zone from cluster-vars and the published service."""
     traefik = leaf_release(leaf_build)["spec"]["values"]["traefik"]
     assert traefik["service"]["type"] == "LoadBalancer"
     assert traefik["service"]["annotations"][LB_IP_ANNOTATION] == "${LB_IP_ID}"
+    assert traefik["service"]["annotations"][LB_ZONE_ANNOTATION] == "${LB_ZONE}"
     assert traefik["providers"]["kubernetesIngress"]["publishedService"]["enabled"] is True
+
+
+def cluster_vars() -> dict[str, str]:
+    """Map each key of the cluster-vars ConfigMap in flux.tf to its HCL expression."""
+    configmaps = resource_block((SCALEWAY_DIR / "flux.tf").read_text(), "kubernetes_config_map_v1")
+    assert len(configmaps) == 1
+    data = re.search(r"^  data = \{$(.*?)^  \}$", configmaps[0], re.DOTALL | re.MULTILINE)
+    assert data
+    return dict(re.findall(r"^    (\w+)\s*=\s*(.+)$", data[1], re.MULTILINE))
+
+
+def test_leaf_variables_are_in_cluster_vars() -> None:
+    """Every ${NAME} in the apps leaf is a key of cluster-vars, and LB_ZONE is the zone of the LB IP."""
+    names = {name for file in LEAF_APPS.rglob("*.yaml") for name in SUBSTITUTE_VARIABLE.findall(file.read_text())}
+    assert "LB_ZONE" in names
+    keys = cluster_vars()
+    assert names <= set(keys), names - set(keys)
+    assert keys["LB_ZONE"] == "scaleway_lb_ip.traefik.zone"
 
 
 def test_leaf_values_from_has_no_nodeport_keys(leaf_build: list[dict]) -> None:
@@ -345,8 +366,11 @@ def run_recipe(tmp_path: Path, recipe: str, env: dict[str, str]) -> subprocess.C
     )
 
 
-def down_sandbox(tmp_path: Path, api_count: int, *, ipify: bool = True) -> dict[str, str]:
-    """Prepare scaleway-down with stubs: the cluster is gone, and every Scaleway API list counts api_count."""
+def down_sandbox(tmp_path: Path, api_count: int, *, ipify: bool = True, api_code: int = 200) -> dict[str, str]:
+    """Prepare scaleway-down with stubs: the cluster is gone, and every Scaleway API list answers api_code with api_count.
+
+    The curl stub logs each Scaleway API URL to curl.log.
+    """
     ipify_answer = "printf 192.0.2.10" if ipify else "exit 6"
     env = scaleway_sandbox(tmp_path)
     write_stub(tmp_path / "git", "echo testbranch")
@@ -358,12 +382,160 @@ def down_sandbox(tmp_path: Path, api_count: int, *, ipify: bool = True) -> dict[
 for arg; do url="$arg"; done
 case "$url" in
   https://api.ipify.org) {ipify_answer};;
-  https://api.scaleway.com/*) printf '{{"total_count": {api_count}}}';;
-  https://s3.*) printf '<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>';;
+  https://api.scaleway.com/*) echo "$url" >> "{tmp_path}/curl.log"; printf '{{"total_count": {api_count}}}\\n{api_code}';;
+  https://s3.*) printf '<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>\\n200';;
   *) exit 7;;
 esac""",
     )
     return env
+
+
+def stack_zone() -> str:
+    """Return the default of var.zone in the Scaleway stack."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    zone = re.search(r'^variable "zone" \{.*?^\s*default\s*=\s*"([^"]+)"', variables, re.DOTALL | re.MULTILINE)
+    assert zone
+    return zone[1]
+
+
+STACK_STUB_OUTPUTS = """  "output -raw state_bucket") printf synthetic-bucket;;
+  "output -raw region") printf nl-ams;;
+  "output -raw s3_endpoint") printf https://s3.nl-ams.scw.cloud;;"""
+ACL_APPLY = "scaleway apply -input=false -auto-approve -target=scaleway_k8s_acl.srdp"
+ACL_ADDRESS = "scaleway_k8s_acl.srdp"
+REQUEST_TIMEOUT = "--request-timeout=30s"
+ZONAL_QUERIES = 5
+
+
+def down_with_cluster(tmp_path: Path) -> list[str]:
+    """Run scaleway-down with a state that holds the cluster, and return the tofu and kubectl calls in order."""
+    env = down_sandbox(tmp_path, 0)
+    (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
+    (tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
+    log = tmp_path / "calls.log"
+    write_stub(
+        tmp_path / "tofu",
+        f"""echo "$(basename "$PWD") $*" >> "{log}"
+case "$*" in
+{STACK_STUB_OUTPUTS}
+  "output -raw kubeconfig") printf synthetic-kubeconfig;;
+  "state list") echo scaleway_k8s_cluster.srdp; echo {ACL_ADDRESS};;
+esac""",
+    )
+    write_stub(
+        tmp_path / "kubectl",
+        f"""echo "kubectl $*" >> "{log}"
+case " $* " in *" get pod "*) echo pod/synthetic;; esac""",
+    )
+    result = run_recipe(tmp_path, "scaleway-down", env)
+    assert result.returncode == 0, result.stderr
+    return log.read_text().splitlines()
+
+
+def first_index(calls: list[str], part: str) -> int:
+    """Return the index of the first call that holds part."""
+    return next(index for index, call in enumerate(calls) if part in call)
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_updates_acl_before_kubectl(tmp_path: Path) -> None:
+    """With the ACL in the state, a targeted apply of the ACL runs before every Kubernetes step."""
+    calls = down_with_cluster(tmp_path)
+    assert ACL_APPLY in calls
+    assert calls.index(ACL_APPLY) < first_index(calls, "kubectl ")
+    assert calls.index(ACL_APPLY) < first_index(calls, " destroy ")
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_kubectl_has_request_timeout(tmp_path: Path) -> None:
+    """Each kubectl call of scaleway-down stops after 30 s per request."""
+    kubectl_calls = [call for call in down_with_cluster(tmp_path) if call.startswith("kubectl ")]
+    assert kubectl_calls
+    assert all(REQUEST_TIMEOUT in call.split() for call in kubectl_calls), kubectl_calls
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_deletes_jobs_before_pod_wait(tmp_path: Path) -> None:
+    """The jobs go before the wait on the pods, and the PVCs go after it."""
+    calls = down_with_cluster(tmp_path)
+    jobs = first_index(calls, " delete jobs --all")
+    pod_wait = first_index(calls, " wait --for=delete pod ")
+    assert jobs < pod_wait < first_index(calls, " delete pvc --all")
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_reports_http_code(tmp_path: Path) -> None:
+    """A Scaleway API answer other than 200 prints its HTTP code and counts as a leftover."""
+    result = run_recipe(tmp_path, "scaleway-down", down_sandbox(tmp_path, 0, api_code=403))
+    assert result.returncode == 1
+    assert "k8s clusters: HTTP 403" in result.stderr
+    assert "k8s clusters: no answer" in result.stderr
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_queries_only_the_stack_zone(tmp_path: Path) -> None:
+    """The zonal leftover queries ask only the zone of the stack."""
+    result = run_recipe(tmp_path, "scaleway-down", down_sandbox(tmp_path, 0))
+    assert result.returncode == 0, result.stderr
+    urls = (tmp_path / "curl.log").read_text().splitlines()
+    zones = set(re.findall(r"/zones/([a-z0-9-]+)/", "\n".join(urls)))
+    assert zones == {stack_zone()}
+    assert len([url for url in urls if "/zones/" in url]) == ZONAL_QUERIES
+
+
+def up_sandbox(tmp_path: Path, state_list: str) -> tuple[dict[str, str], Path]:
+    """Prepare scaleway-up up to the apply of the stack, which fails, and return the env and the call log.
+
+    state_list is the shell body of the tofu state list stub.
+    """
+    env = scaleway_sandbox(tmp_path)
+    secrets = tmp_path / ".config" / "srdp-hhs" / "scaleway.secrets"
+    secrets.write_text(SYNTHETIC_SCALEWAY_SECRETS + "SRDP_BILLING_ALERT=set\n")
+    (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
+    (tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
+    write_stub(
+        tmp_path / "git",
+        """case "$1" in
+  branch) echo testbranch;;
+  ls-remote) printf 'abc123\\trefs/heads/testbranch\\n';;
+  rev-parse) echo abc123;;
+esac""",
+    )
+    write_stub(tmp_path / "curl", "printf 192.0.2.10")
+    log = tmp_path / "calls.log"
+    write_stub(
+        tmp_path / "tofu",
+        f"""echo "$(basename "$PWD") $* cidr=${{TF_VAR_operator_cidr-unset}}" >> "{log}"
+case "$*" in
+{STACK_STUB_OUTPUTS}
+  "state list") {state_list};;
+  "apply -input=false -auto-approve") [ "$(basename "$PWD")" = bootstrap ] || exit 1;;
+esac""",
+    )
+    return env, log
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+@pytest.mark.parametrize(
+    ("state_list", "acl_apply"),
+    [
+        (f"echo scaleway_k8s_cluster.srdp; echo {ACL_ADDRESS}", True),
+        ("echo scaleway_vpc.srdp", False),
+        ("exit 1", False),
+    ],
+    ids=["rerun", "no-acl", "no-state"],
+)
+def test_up_updates_acl_on_rerun(tmp_path: Path, state_list: str, *, acl_apply: bool) -> None:
+    """On a rerun, scaleway-up applies the ACL with the operator IP before the full apply; without an ACL it does not."""
+    env, log = up_sandbox(tmp_path, state_list)
+    result = run_recipe(tmp_path, "scaleway-up", env)
+    calls = [call.removesuffix(" cidr=192.0.2.10/32") for call in log.read_text().splitlines()]
+    full_apply = "scaleway apply -input=false -auto-approve"
+    assert result.returncode != 0
+    assert full_apply in calls, calls
+    assert (ACL_APPLY in calls) is acl_apply
+    if acl_apply:
+        assert calls.index(ACL_APPLY) < calls.index(full_apply)
 
 
 @pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
@@ -418,7 +590,7 @@ esac""",
 
 @pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
 def test_scaleway_down_runs_without_operator_ip(tmp_path: Path) -> None:
-    """Without the operator IP, scaleway-down warns, unsets TF_VAR_operator_cidr for tofu and still destroys."""
+    """Without the operator IP, scaleway-down warns, leaves the ACL alone, unsets TF_VAR_operator_cidr and destroys."""
     env = down_sandbox(tmp_path, 0, ipify=False)
     (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
     (tmp_path / ".config" / "srdp-hhs" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
@@ -427,16 +599,17 @@ def test_scaleway_down_runs_without_operator_ip(tmp_path: Path) -> None:
         tmp_path / "tofu",
         f"""echo "$(basename "$PWD") $* cidr=${{TF_VAR_operator_cidr-unset}}" >> "{log}"
 case "$*" in
-  "output -raw state_bucket") printf synthetic-bucket;;
-  "output -raw region") printf nl-ams;;
-  "output -raw s3_endpoint") printf https://s3.nl-ams.scw.cloud;;
+{STACK_STUB_OUTPUTS}
   "output -raw kubeconfig") exit 1;;
+  "state list") echo {ACL_ADDRESS};;
 esac""",
     )
     result = run_recipe(tmp_path, "scaleway-down", {**env, "TF_VAR_operator_cidr": "192.0.2.20/32"})
-    destroys = [call for call in log.read_text().splitlines() if " destroy " in call]
+    calls = log.read_text().splitlines()
+    destroys = [call for call in calls if " destroy " in call]
     assert result.returncode == 0, result.stderr
     assert "TF_VAR_operator_cidr stays unset" in result.stderr
+    assert not [call for call in calls if " apply " in call]
     assert [call.split()[0] for call in destroys] == ["scaleway", "bootstrap"]
     assert all(call.endswith("cidr=unset") for call in destroys), destroys
     assert "k8s clusters: 0" in result.stdout

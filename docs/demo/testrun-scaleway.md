@@ -22,6 +22,8 @@ Breek de omgeving daarom dezelfde dag af.
 
 Het domein is `<ip>.sslip.io`, met het IP van de load balancer.
 Traefik haalt zijn certificaat op met TLS-ALPN-01.
+Het issue noemt HTTP-01.
+OVHcloud gebruikt ook TLS-ALPN-01.
 Flux leest de branch van de issue op GitHub.
 
 ## Voorbereiding
@@ -41,14 +43,15 @@ Doe deze stappen eenmalig in de console van Scaleway.
 |---|---|
 | Kapsule | `KubernetesFullAccess` |
 | VPC en Public Gateway | `VPCFullAccess`, `VPCGatewayFullAccess` |
-| Load Balancer | `LoadBalancerFullAccess` |
+| Load Balancer | `LoadBalancersFullAccess` |
 | Managed Databases | `RelationalDatabasesFullAccess` |
 | Object Storage | `ObjectStorageFullAccess` |
 | Secret Manager | `SecretManagerFullAccess` |
 | IAM voor de drie applicaties van de stack | `IAMManager` |
 | Block Storage lezen | `BlockStorageReadOnly` |
+| IPAM lezen voor de database en de Public Gateway in het Private Network | `IPAMReadOnly` |
 
-Controleer de namen op de pagina met permission sets van Scaleway.
+De maintainer controleert de namen van de sets met de lijst in de console van Scaleway.
 De eerste `just scaleway-up` faalt op een ontbrekende set.
 `IAMManager` werkt op het niveau van de Organization.
 Met die set kan de sleutel zichzelf elk recht geven.
@@ -111,6 +114,9 @@ Het recept schrijft deze bestanden in `~/.config/srdp-hhs/`.
 | `scaleway/zitadel-service-accounts-kind.secrets` | Client-ID en secret van de serviceaccounts. |
 
 De ACL van de Kubernetes-API laat het IP van de operator en het IP van de Public Gateway toe.
+Bij een tweede run staat de ACL al in de state.
+Het recept zet de ACL dan eerst op het huidige publieke IP, met `tofu apply -target=scaleway_k8s_acl.srdp`.
+Die stap roept de Kubernetes-API niet aan.
 De variabele `operator_cidr` is optioneel.
 Draai `tofu apply` nooit met de hand zonder `TF_VAR_operator_cidr`.
 De regel van de operator verdwijnt dan uit de ACL.
@@ -145,9 +151,10 @@ Draai haar alleen tegen deze testomgeving.
 
 ## Omgeving afbreken
 
-Draai `just scaleway-down` vanaf hetzelfde publieke IP als `just scaleway-up`.
-De ACL van de Kubernetes-API laat alleen het IP van de up-run en de Public Gateway toe.
-Vanaf een ander IP faalt `tofu destroy`.
+`just scaleway-down` zet de ACL van de Kubernetes-API eerst op het huidige publieke IP.
+Het recept werkt dus ook vanaf een ander IP dan `just scaleway-up`.
+Zonder antwoord van `api.ipify.org` blijft de ACL zoals hij is.
+Draai het recept dan vanaf hetzelfde publieke IP als `just scaleway-up`.
 
 ```bash
 just scaleway-down
@@ -155,16 +162,19 @@ just scaleway-down
 
 Het recept doet deze stappen.
 
-1. Het pauzeert de Kustomization `apps`, zodat Flux niets terugbrengt.
-2. Het verwijdert de Service `srdp-traefik`, zodat de load balancer verdwijnt.
-3. Het verwijdert de HelmRelease, de jobs en de PVC's.
-4. Het draait `tofu destroy` voor de stack en daarna voor de bootstrap.
-5. Het telt wat er nog in het Project staat.
+1. Het zet de ACL op het huidige publieke IP.
+2. Het pauzeert de Kustomization `apps`, zodat Flux niets terugbrengt.
+3. Het verwijdert de Service `srdp-traefik`, zodat de load balancer verdwijnt.
+4. Het verwijdert de HelmRelease, de jobs en de PVC's.
+5. Het draait `tofu destroy` voor de stack en daarna voor de bootstrap.
+6. Het telt wat er nog in de regio en de zone van de stack staat.
 
 De uitvoer eindigt met een regel per soort object.
 Code 0 betekent dat het Project leeg is.
 Na een schone destroy verwijdert het recept ook `scaleway-backend.hcl`, `kubeconfig-scaleway.yaml` en de state van de bootstrap.
 Code 1 betekent een restant of een mislukte destroy.
+Een vraag aan de API zonder antwoord telt ook als restant.
+Een antwoord met een andere code dan HTTP 200 toont die code.
 Draai het recept dan opnieuw.
 Zoek een restant dat blijft in de console van Scaleway.
 Verwijder het daar.
@@ -186,5 +196,4 @@ Verwijder het daar.
 | DNS | external-dns | Geen external-dns |
 | Traefik | Operator-Traefik | Geen operator-Traefik |
 | Secrets | Alle secrets via ExternalSecrets, OKMS-token | Vijf ExternalSecrets, Secret Manager met een IAM-applicatie |
-| Certificaat | HTTP-01 | TLS-ALPN-01 |
 | ClusterSecretStore | Voor alle namespaces | Alleen voor de namespace `srdp` |

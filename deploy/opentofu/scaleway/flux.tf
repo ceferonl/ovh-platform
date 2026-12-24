@@ -121,11 +121,13 @@ resource "kubernetes_config_map_v1" "cluster_vars" {
   }
 
   # The id of scaleway_lb_ip is <zone>/<uuid>, and the cloud controller annotation takes the bare uuid.
+  # The cloud controller makes the load balancer in LB_ZONE, the zone of that IP.
   data = {
     SRDP_DOMAIN    = local.domain
     SCW_PROJECT_ID = var.project_id
     SCW_REGION     = var.region
     LB_IP_ID       = basename(scaleway_lb_ip.traefik.id)
+    LB_ZONE        = scaleway_lb_ip.traefik.zone
   }
 
   depends_on = [helm_release.flux]

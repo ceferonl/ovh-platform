@@ -2805,6 +2805,7 @@ set -a
 set +a
 : "${SCW_ACCESS_KEY:?SCW_ACCESS_KEY missing in $secrets}" "${SCW_SECRET_KEY:?SCW_SECRET_KEY missing in $secrets}" "${SCW_DEFAULT_ORGANIZATION_ID:?SCW_DEFAULT_ORGANIZATION_ID missing in $secrets}" "${SCW_DEFAULT_PROJECT_ID:?SCW_DEFAULT_PROJECT_ID missing in $secrets}"
 region=nl-ams
+zone="$region-1"
 stack=deploy/opentofu/scaleway
 boot_state="$cfg/scaleway-bootstrap.tfstate"
 backend="$cfg/scaleway-backend.hcl"
@@ -2817,6 +2818,17 @@ write_backend() {
   endpoint="$(cd "$stack/bootstrap" && tofu output -raw s3_endpoint)" || return 1
   printf 'bucket = "%s"\nregion = "%s"\nendpoints = {\n  s3 = "%s"\n}\n' "$bucket" "$s3_region" "$endpoint" > "$backend" || return 1
   chmod 600 "$backend"
+}
+# Set the ACL of the Kubernetes API to the current operator IP, so a changed IP cannot block tofu or kubectl.
+# It runs only with a known IP and an ACL in the state. The targeted plan refreshes only the ACL, the cluster and the gateway IP.
+# Before the first apply the backend holds no state, and tofu state list exits 1. A real state error stops the apply or destroy after it.
+update_acl() {
+  local addresses
+  [ -n "${TF_VAR_operator_cidr:-}" ] || return 0
+  addresses="$(cd "$stack" && tofu state list 2>/dev/null)" || { echo "tofu state list found no state of the stack, so the ACL update is skipped"; return 0; }
+  grep -qx 'scaleway_k8s_acl.srdp' <<<"$addresses" || return 0
+  echo "== ACL of the Kubernetes API"
+  (cd "$stack" && tofu apply -input=false -auto-approve -target=scaleway_k8s_acl.srdp)
 }
 '''
 
@@ -2835,6 +2847,7 @@ else
 fi
 export AWS_ACCESS_KEY_ID="$SCW_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SCW_SECRET_KEY"
 export TF_VAR_project_id="$SCW_DEFAULT_PROJECT_ID" TF_VAR_tofu_access_key="$SCW_ACCESS_KEY"
+export TF_VAR_region="$region" TF_VAR_zone="$zone"
 TF_VAR_git_branch="$(git branch --show-current)"
 export TF_VAR_git_branch
 '''
@@ -2860,7 +2873,9 @@ scaleway-up:
 	chmod 600 "$boot_state"
 	write_backend
 	echo "== stack"
-	(cd "$stack" && tofu init -input=false -reconfigure -backend-config="$backend" && tofu apply -input=false -auto-approve)
+	(cd "$stack" && tofu init -input=false -reconfigure -backend-config="$backend")
+	update_acl
+	(cd "$stack" && tofu apply -input=false -auto-approve)
 	out() { (cd "$stack" && tofu output -raw "$1"); }
 	domain="$(out domain)"
 	kubernetes_version="$(out kubernetes_version)"
@@ -2955,6 +2970,9 @@ scaleway-down:
 			status=1
 		fi
 	fi
+	if [ "$stack_ready" = yes ]; then
+		update_acl || warn "update of the ACL failed"
+	fi
 	echo "== SRDP on the cluster"
 	# A Kubernetes step that fails, for example because the cluster is gone, prints a warning.
 	# delete_additional_resources = true and the leftover check catch what stays.
@@ -2964,19 +2982,21 @@ scaleway-down:
 		# Wait until every object of a kind is deleted. kubectl wait --all fails when nothing is there, so check that first.
 		wait_deleted() {
 			local names
-			names="$(kubectl get "$@" -o name 2>/dev/null)" || { warn "kubectl get $* failed"; return 0; }
-			[ -z "$names" ] || kubectl wait --for=delete "$@" --all --timeout=300s || warn "$1 still there after 300 s"
+			names="$(kubectl get "$@" -o name --request-timeout=30s 2>/dev/null)" || { warn "kubectl get $* failed"; return 0; }
+			[ -z "$names" ] || kubectl wait --for=delete "$@" --all --timeout=300s --request-timeout=30s || warn "$1 still there after 300 s"
 		}
+		# --request-timeout ends each API request after 30 s, so an unreachable API cannot block the recipe.
 		# Flux must not bring back what the next steps delete.
-		kubectl -n flux-system patch kustomization.kustomize.toolkit.fluxcd.io apps --type merge -p '{"spec":{"suspend":true}}' || warn "suspend of Kustomization apps failed"
+		kubectl -n flux-system patch kustomization.kustomize.toolkit.fluxcd.io apps --type merge -p '{"spec":{"suspend":true}}' --request-timeout=30s || warn "suspend of Kustomization apps failed"
 		# The cloud controller deletes the load balancer while the cluster still runs.
-		kubectl -n srdp delete service srdp-traefik --ignore-not-found --timeout=300s || warn "delete of Service srdp-traefik failed"
+		kubectl -n srdp delete service srdp-traefik --ignore-not-found --timeout=300s --request-timeout=30s || warn "delete of Service srdp-traefik failed"
 		# helm-controller uninstalls the release when its HelmRelease goes.
-		kubectl -n srdp delete helmrelease.helm.toolkit.fluxcd.io srdp --ignore-not-found --timeout=300s || warn "delete of HelmRelease srdp failed"
+		kubectl -n srdp delete helmrelease.helm.toolkit.fluxcd.io srdp --ignore-not-found --timeout=300s --request-timeout=30s || warn "delete of HelmRelease srdp failed"
+		# A Job keeps its pods, so the jobs go before the wait on the pods. Their pods go with them.
+		kubectl -n srdp delete jobs --all --ignore-not-found --request-timeout=30s || warn "delete of the jobs in srdp failed"
 		wait_deleted pod -n srdp
 		# A PVC that a running pod mounts stays Terminating, so the PVCs go after the pods.
-		kubectl -n srdp delete jobs --all --ignore-not-found || warn "delete of the jobs in srdp failed"
-		kubectl -n srdp delete pvc --all --ignore-not-found --timeout=300s || warn "delete of the PVCs in srdp failed"
+		kubectl -n srdp delete pvc --all --ignore-not-found --timeout=300s --request-timeout=30s || warn "delete of the PVCs in srdp failed"
 		wait_deleted pv
 	else
 		rm -f "$kubeconfig_file"
@@ -3002,9 +3022,19 @@ scaleway-down:
 	fi
 	echo "== leftovers in the Project"
 	# The keys go to curl on stdin (--config -), so they are not in the process list. No answer counts as a leftover.
+	# Print the body of an answer with HTTP 200. Print the HTTP code of another answer to stderr, and return 1.
+	# The label goes first, and the other arguments go to curl. The body can hold an error text, so it is not printed.
+	http_body() {
+		local label="$1" response code
+		shift
+		response="$(curl -sS --max-time 30 -w '\n%{http_code}' "$@")" || return 1
+		code="${response##*$'\n'}"
+		[ "$code" = 200 ] || { echo "$label: HTTP $code" >&2; return 1; }
+		printf '%s\n' "${response%$'\n'*}"
+	}
 	api_count() {
 		local body count
-		if body="$(printf 'header = "X-Auth-Token: %s"\n' "$SCW_SECRET_KEY" | curl -sSf --max-time 30 --config - "https://api.scaleway.com/$2")" && count="$(jq -er .total_count <<<"$body")"; then
+		if body="$(printf 'header = "X-Auth-Token: %s"\n' "$SCW_SECRET_KEY" | http_body "$1" --config - "https://api.scaleway.com/$2")" && count="$(jq -er .total_count <<<"$body")"; then
 			echo "$1: $count"
 			[ "$count" -eq 0 ] || status=1
 		else
@@ -3015,7 +3045,7 @@ scaleway-down:
 	# The REST API with X-Auth-Token lists no buckets. S3 ListBuckets lists the buckets of the preferred Project of the key.
 	bucket_count() {
 		local body count
-		if body="$(printf 'user = "%s:%s"\n' "$SCW_ACCESS_KEY" "$SCW_SECRET_KEY" | curl -sSf --max-time 30 --config - --aws-sigv4 "aws:amz:$region:s3" "https://s3.$region.scw.cloud/")" && grep -q '<ListAllMyBucketsResult' <<<"$body"; then
+		if body="$(printf 'user = "%s:%s"\n' "$SCW_ACCESS_KEY" "$SCW_SECRET_KEY" | http_body "s3 buckets" --config - --aws-sigv4 "aws:amz:$region:s3" "https://s3.$region.scw.cloud/")" && grep -q '<ListAllMyBucketsResult' <<<"$body"; then
 			count="$(awk -F'<Bucket>' '{n += NF - 1} END {print n + 0}' <<<"$body")"
 			echo "s3 buckets: $count"
 			[ "$count" -eq 0 ] || status=1
@@ -3029,13 +3059,12 @@ scaleway-down:
 	api_count "rdb instances" "rdb/v1/regions/$region/instances?$project"
 	api_count "vpc private-networks" "vpc/v2/regions/$region/private-networks?$project"
 	api_count "vpc vpcs" "vpc/v2/regions/$region/vpcs?$project&is_default=false"
-	for zone in "$region-1" "$region-2" "$region-3"; do
-		api_count "lb lbs $zone" "lb/v1/zones/$zone/lbs?$project"
-		api_count "lb ips $zone" "lb/v1/zones/$zone/ips?$project"
-		api_count "block volumes $zone" "block/v1/zones/$zone/volumes?$project"
-		api_count "vpc-gw gateways $zone" "vpc-gw/v2/zones/$zone/gateways?$project"
-		api_count "vpc-gw ips $zone" "vpc-gw/v2/zones/$zone/ips?$project"
-	done
+	# The stack puts every zonal resource in TF_VAR_zone: the nodes and their volumes, the gateway and the load balancer.
+	api_count "lb lbs $zone" "lb/v1/zones/$zone/lbs?$project"
+	api_count "lb ips $zone" "lb/v1/zones/$zone/ips?$project"
+	api_count "block volumes $zone" "block/v1/zones/$zone/volumes?$project"
+	api_count "vpc-gw gateways $zone" "vpc-gw/v2/zones/$zone/gateways?$project"
+	api_count "vpc-gw ips $zone" "vpc-gw/v2/zones/$zone/ips?$project"
 	bucket_count
 	exit "$status"
 
