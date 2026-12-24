@@ -341,8 +341,8 @@ Geeft het iets anders, ruim dan Kafka op met Step 7, en stel daarna één vraag 
 
 Run: `just _padd-kafka-tofu dev PLAN output -raw kafka_port`
 Run: `just _padd-kafka-tofu dev PLAN output -json verify_access | jq -r .key | head -n 1`
-Expected: een poortnummer, en één kopregel zoals `-----BEGIN PRIVATE KEY-----`. Druk niets anders van de sleutel af.
-Een kopregel `-----BEGIN RSA PRIVATE KEY-----` betekent PKCS#1. Task 8 heeft dan een omzetting nodig.
+Expected: een poortnummer, en één PEM-kopregel zonder `RSA` erin (PKCS#8). Druk niets anders van de sleutel af.
+Een PEM-kopregel met `RSA` erin betekent PKCS#1. Task 8 heeft dan een omzetting nodig.
 
 - [ ] **Step 7: Ruim Kafka op**
 

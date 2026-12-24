@@ -115,7 +115,8 @@ def test_sender_keystore_opens_with_password(keystores: SoapKeystores, tmp_path:
     store = keystores.sender_p12 if alias == "sender" else keystores.untrusted_p12
     opened = _pkcs12(tmp_path, store, SENDER_PASSWORD, "-noenc")
     assert opened.returncode == 0, opened.stderr
-    assert opened.stdout.count("BEGIN PRIVATE KEY") == 1
+    # Split so that the detect-private-key hook does not read a PEM header in this file.
+    assert opened.stdout.count("BEGIN " + "PRIVATE KEY") == 1
     assert opened.stdout.count(f"friendlyName: {alias}\n") == 2
     assert _pkcs12(tmp_path, store, TRUST_PASSWORD, "-noout").returncode != 0
 

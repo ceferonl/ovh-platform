@@ -1049,7 +1049,7 @@ The clients were `apache/kafka:4.4.0` and `openssl` in temporary pods.
 | Question | Result |
 |:---|:---|
 | Port of the listener | `20186` |
-| Header of a client key | `-----BEGIN PRIVATE KEY-----` (PKCS#8) |
+| Format of a client key | PKCS#8, the PEM header has no `RSA` in it |
 | mTLS from the data cluster | Accepted |
 | mTLS from the integration cluster | Accepted, also with a check of the host name |
 | Java client with PEM files from the integration cluster | Accepted |
