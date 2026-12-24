@@ -2,7 +2,7 @@
 
 Deze pagina beschrijft hoe de demo-stack op de Beelink start, draait en stopt.
 De stack draait onder rootless Podman van de gebruiker die de eigenaar-clone bezit.
-De eigenaar-clone is `~/repositories/srdp-hhs-demo-stack`.
+De eigenaar-clone is `~/repositories/polder-stack`.
 De variabele `SRDP_STACK_OWNER` overschrijft dat pad.
 De Docker CLI met de Compose-plugin praat via `DOCKER_HOST` met de Podman-socket van die gebruiker.
 Traefik bindt alleen op `SRDP_BIND_ADDRESS`, standaard `127.0.0.1`, op poort 80 en 443.
@@ -55,7 +55,7 @@ Het eenmalig overzetten van de stack die nu draait, staat in issue #84.
 1. Clone de repo vanuit een bestaande checkout naar de map van de eigenaar.
 
    ```bash
-   git clone "$(git remote get-url origin)" "${SRDP_STACK_OWNER:-$HOME/repositories/srdp-hhs-demo-stack}"
+   git clone "$(git remote get-url origin)" "${SRDP_STACK_OWNER:-$HOME/repositories/polder-stack}"
    ```
 
 2. Verplaats `deploy/docker/.env`, `deploy/docker/certs/`, `deploy/docker/login-client.pat` en `deploy/zitadel-admin/` uit de oude checkout naar dezelfde paden in de eigenaar-clone.
@@ -80,7 +80,7 @@ De stack draait uit de eigenaar-clone en niet uit je worktree.
    Voor de volledige lijst draai je in `deploy/docker` van de eigenaar-clone dit commando.
 
    ```bash
-   COMPOSE_FILE="$(just --evaluate beelink_compose_files)" SRDP_DOMAIN="$(just --evaluate domain)" SRDP_LOGIN_PUBLIC_HOST="$(just --evaluate hhs_login_public_host)" docker compose ps -a
+   COMPOSE_FILE="$(just --evaluate beelink_compose_files)" SRDP_DOMAIN="$(just --evaluate domain)" SRDP_LOGIN_PUBLIC_HOST="$(just --evaluate login_public_host)" docker compose ps -a
    ```
 
    Elke dienst moet `running` tonen.
@@ -117,10 +117,10 @@ Deze stappen wissen de Zitadel-database met alle gebruikers, apps en sleutels.
 
 ## Pad D: CDC met Debezium
 
-De Beelink-stack laadt `docker-compose.pad-d.yml` na de HHs-override.
-Die overlay bevat naast Gravitee ook `srdp-hr-source-cdc-init` en `srdp-kafka-connect`.
+De Beelink-stack laadt `docker-compose.integration.yml` en `docker-compose.hr-integration.yml` na de platform-overlay en de HR-overlay.
+De eerste bevat naast Gravitee ook `srdp-kafka-connect`, en de tweede bevat `srdp-hr-source-cdc-init`.
 Debezium in `srdp-kafka-connect` leest de wijzigingen van `srdp-hr-source` en publiceert ze op `srdp-kafka`.
-De job `hhs_hr_chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
+De job `hr_chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
 Dezelfde job bouwt daarna Silver, de koppelingen, de quarantaine, Gold, de ODS en Platinum uit die tabellen.
 Er is geen aparte CDC-job meer.
 Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
@@ -134,8 +134,8 @@ Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
    ```
 
    De eenmalige diensten `srdp-kafka-init` en `srdp-hr-source-cdc-init` tonen `exited` met code 0.
-2. Voeg medewerker `999001` toe, wijzig hem en verwijder hem met `just beelink-run hhs-seed cdc-demo`.
-3. Start de job `hhs_hr_chain_job` in Dagster, of wacht op de volgende tick van `hhs_hr_chain_schedule`.
+2. Voeg medewerker `999001` toe, wijzig hem en verwijder hem met `just beelink-run hr-seed cdc-demo`.
+3. Start de job `hr_chain_job` in Dagster, of wacht op de volgende tick van `hr_chain_schedule`.
 4. Toon de drie events in `bronze.hr_cdc_employee` met `_cdc_op` `c`, `u` en `d`.
    Toon de medewerker in `silver.hr_cdc_employee` met `is_deleted = true`.
 
@@ -143,23 +143,23 @@ Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
 
 Medewerker `100050` heeft één actief contract en komt in geen ander seed-commando voor.
 
-1. Wijzig de achternaam met `just beelink-run hhs-seed cdc-update`.
+1. Wijzig de achternaam met `just beelink-run hr-seed cdc-update`.
    Het commando zet de achternaam op `Verbeek` en laat `mutatiedatum` staan.
 2. Wacht 60 seconden, zodat Debezium de wijziging in de CDC-topics zet.
-   Start dan de job `hhs_hr_chain_job`, of wacht op de volgende tick van `hhs_hr_chain_schedule`.
+   Start dan de job `hr_chain_job`, of wacht op de volgende tick van `hr_chain_schedule`.
 3. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `u` voor medewerker `100050` heeft.
    Controleer dat Gold en `GET /persons/{id}` de achternaam `Verbeek` tonen.
    Ontbreekt de `u`-rij, wacht dan 30 seconden en start de job opnieuw.
-4. Verwijder de medewerker met `just beelink-run hhs-seed cdc-delete`.
+4. Verwijder de medewerker met `just beelink-run hr-seed cdc-delete`.
    Het commando laat contract `100050-1` in de bron staan.
-5. Wacht weer 60 seconden en start de job `hhs_hr_chain_job`.
+5. Wacht weer 60 seconden en start de job `hr_chain_job`.
 6. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `d` voor medewerker `100050` heeft.
    Controleer dat Gold geen actuele rij voor de medewerker heeft.
    Controleer dat `GET /persons/{id}` een 404 geeft met `application/problem+json`.
    Controleer dat `quarantine.hr_employment` contract `100050-1` bevat met de regel `person_deleted`.
 
 Een seed-commando geeft een `SourceStateError` als medewerker `100050` niet in de verwachte staat is.
-Draai dan eerst `just beelink-run hhs-seed reset` en daarna `just beelink-run hhs-seed init`.
+Draai dan eerst `just beelink-run hr-seed reset` en daarna `just beelink-run hr-seed init`.
 
 ### Een vervallen slot
 
@@ -167,7 +167,7 @@ Draai dan eerst `just beelink-run hhs-seed reset` en daarna `just beelink-run hh
 De connector faalt dan, en de healthcheck van `srdp-kafka-connect` wordt `unhealthy`.
 
 1. Neem de lease met `just beelink-claim`.
-2. Verwijder het slot met `just beelink-run hhs-cdc-drop-slot`.
+2. Verwijder het slot met `just beelink-run hr-cdc-drop-slot`.
 3. Start de stack opnieuw met `just beelink-up`.
    De connector heeft `snapshot.mode=when_needed`, dus Debezium maakt een nieuw slot en een nieuwe snapshot.
    Een rij die tijdens de storing verdween, krijgt geen `d`-event en blijft in Silver en in Gold actueel.
@@ -181,15 +181,15 @@ Postgres start niet met een logisch slot en een `wal_level` lager dan `logical`.
 Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrolt.
 
 1. Neem de lease met `just beelink-claim`.
-2. Rol een commit uit zonder `kafka-connect` en `hr-source-cdc-init` in `docker-compose.pad-d.yml`, met `wal_level=logical` nog in `docker-compose.hhs.yml`.
+2. Rol een commit uit zonder `kafka-connect` in `docker-compose.integration.yml` en zonder `docker-compose.hr-integration.yml`, met `wal_level=logical` nog in `docker-compose.hr.yml`.
    `just beelink-up` verwijdert `srdp-kafka-connect`, zodat het slot niet meer actief is.
-3. Verwijder het slot met `just beelink-run hhs-cdc-drop-slot`.
+3. Verwijder het slot met `just beelink-run hr-cdc-drop-slot`.
 4. Rol de oude commit uit met `just beelink-up`.
 5. Geef de lease vrij met `just beelink-release`.
 
 ## Pad D: monitoring van de API-gateway
 
-`docker-compose.pad-d.yml` bevat ook `srdp-prometheus` en `srdp-grafana`.
+`docker-compose.integration.yml` bevat ook `srdp-prometheus` en `srdp-grafana`.
 Prometheus heeft een geheugenlimiet van 256m en Grafana een van 384m.
 Prometheus bewaart de metrics van de gateway 24 uur, met een bovengrens van 256 MB aan schijf.
 Grafana draait op `https://<domein>/grafana/` achter de SRDP-login.
@@ -285,8 +285,8 @@ Het target `uc3-camel` was `up` zonder fout.
 
 ## Pad A: Kafka-events
 
-De HHs-override bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
-De sensor `hhs_hr_gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
+De platform-overlay bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
+De sensor `hr_gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
 De demo staat in `docs/demo/kafka-events.md`.
 
 1. Controleer dat `srdp-kafka` gezond is.
@@ -328,13 +328,13 @@ De set wist de demodata.
 2. Draai het profiel `lakehouse`.
 
    ```bash
-   just beelink-run hhs-testset "$(just --evaluate domain)" lakehouse compose "$(mkcert -CAROOT)/rootCA.pem"
+   just beelink-run testset "$(just --evaluate domain)" lakehouse compose "$(mkcert -CAROOT)/rootCA.pem"
    ```
 
 3. Draai het profiel `integratie`.
 
    ```bash
-   just beelink-run hhs-testset "$(just --evaluate domain)" integratie compose "$(mkcert -CAROOT)/rootCA.pem"
+   just beelink-run testset "$(just --evaluate domain)" integratie compose "$(mkcert -CAROOT)/rootCA.pem"
    ```
 
    Controleer dat beide runs met code 0 eindigen.
@@ -353,8 +353,8 @@ Gebruik deze commando's.
 | Commando | Wat het doet |
 |---|---|
 | `just beelink-up` | Neemt of verlengt de lease en zet de commit van je worktree op de stack. |
-| `just beelink-run <hhs-recept> [args]` | Draait een `hhs-*`-recept bij de eigenaar. Het weigert `hhs-up`, `hhs-down`, `hhs-zitadel` en recepten zonder `hhs-` vooraan. |
-| `just beelink-zitadel [secrets-map]` | Zet de Zitadel-instellingen van de HHs-demo bij de eigenaar, zoals `hhs-zitadel` dat doet. |
+| `just beelink-run <recept> [args]` | Draait een recept bij de eigenaar. Alleen de recepten in `ALLOWED_RECIPES` van `scripts/beelink_stack.py` mogen draaien. `platform-up`, `platform-down` en `demo-accounts` staan daar niet in. |
+| `just beelink-zitadel [secrets-map]` | Zet de Zitadel-instellingen van het platform bij de eigenaar, zoals `demo-accounts` dat doet. |
 | `just beelink-claim [minuten]` | Houdt de lease langer vast. De standaard is 60 minuten en het maximum is 480. |
 | `just beelink-release` | Geeft de lease terug. |
 
@@ -362,8 +362,8 @@ Een normale live test ziet er zo uit.
 
 ```bash
 just beelink-up
-just beelink-run hhs-seed reset
-just beelink-run hhs-check-orchestration
+just beelink-run hr-seed reset
+just beelink-run check-orchestration
 just beelink-release
 ```
 
@@ -385,13 +385,13 @@ Na een geslaagde start draait `beelink-up` daarom het private recept `_beelink-f
 Dat recept zet een run met status `STARTED` op `FAILURE` als de container van zijn code-server na de start van de run is gestart.
 Een run die na de nieuwe container startte, blijft lopen.
 Een run zonder starttijd of zonder bekende container blijft ook staan.
-De volgende `just beelink-run hhs-demo` wacht in stap 0 daardoor niet op een run zonder proces.
+De volgende `just beelink-run platform-demo` wacht in stap 0 daardoor niet op een run zonder proces.
 Het recept draait `scripts/orphaned_runs.py` in de container `dagster-daemon` (#215).
 
 `just beelink-status` leest de lease zonder er een te nemen.
 Elke sessie mag dat altijd doen.
 
-De recepten `hhs-up` en `hhs-down` weigeren zolang de map van de eigenaar bestaat.
+De recepten `platform-up` en `platform-down` weigeren zolang de map van de eigenaar bestaat.
 Gebruik op de Beelink altijd de `beelink-*`-recepten.
 
 Een maintainer kan een vastgelopen lease wissen.
@@ -408,17 +408,17 @@ Draai het op de Beelink zo.
 
 ```bash
 just beelink-up
-just beelink-run hhs-demo
+just beelink-run platform-demo
 ```
 
 Elke run begint met `seed reset` en wist dus de demodata.
-Het script pauzeert alleen `hhs_hr_chain_schedule` tijdens de run.
-Draai `just hhs-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
-Het script heeft het secretbestand `~/.config/srdp-hhs/zitadel-service-accounts.secrets` nodig (#64).
+Het script pauzeert alleen `hr_chain_schedule` tijdens de run.
+Draai `just platform-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
+Het script heeft het secretbestand `~/.config/platform/zitadel-service-accounts.secrets` nodig (#64).
 `just beelink-zitadel` maakt dit bestand aan.
 Het bestand moet bestaan in de thuismap van de Beelink-gebruiker die `beelink-run` draait.
 De Entra-login is een handmatige test (#28).
-Draai op de Mac `just hhs-demo`.
+Draai op de Mac `just platform-demo`.
 
 ## OpenMetadata aanzetten
 
@@ -427,34 +427,34 @@ OpenMetadata is een opt-in catalogus met het Compose-profiel `openmetadata`.
 Wijzig de `.env` van de eigenaar-clone niet met de hand.
 Doe deze stappen in een eigen worktree, met de lease.
 
-1. Zet het profiel en de secrets in de `.env` van de eigenaar met `just beelink-run hhs-openmetadata-env`.
+1. Zet het profiel en de secrets in de `.env` van de eigenaar met `just beelink-run openmetadata-env`.
 2. Start de stack opnieuw met `just beelink-up`.
    Wacht tot de keten minstens één keer gedraaid heeft.
 3. Registreer de callback van `openmetadata.<domein>` met `just beelink-oidc`.
    Doe dit één keer, na de eerste start met het profiel.
-4. Vervang het admin-wachtwoord en vul de catalogus met `just beelink-run hhs-openmetadata-setup`.
-5. Zet de sensor aan met `just beelink-run hhs-openmetadata-env sensor=on`.
+4. Vervang het admin-wachtwoord en vul de catalogus met `just beelink-run openmetadata-setup`.
+5. Zet de sensor aan met `just beelink-run openmetadata-env sensor=on`.
 6. Start de stack opnieuw met `just beelink-up`.
-7. Controleer de catalogus en de lineage met `just beelink-run hhs-check-openmetadata`.
+7. Controleer de catalogus en de lineage met `just beelink-run check-openmetadata`.
 
 Met het profiel toont `docker compose ps -a` vier diensten extra.
 De eenmalige dienst `openmetadata-migrate` toont `exited` met code 0.
 De diensten `openmetadata-db`, `openmetadata-search` en `openmetadata` tonen `running`.
 
 Open `https://openmetadata.<domein>/` en log in bij Zitadel.
-Log daarna in bij OpenMetadata met het admin-account uit `~/.config/srdp-hhs/openmetadata.secrets`.
+Log daarna in bij OpenMetadata met het admin-account uit `~/.config/platform/openmetadata.secrets`.
 Onder Explore staan de tabellen van `srdp_ducklake` en `hr_source`.
 
-![Explore in OpenMetadata met de hhs-hr-tabellen in srdp_ducklake](../images/beelink-openmetadata-explore.png)
+![Explore in OpenMetadata met de hr-tabellen in srdp_ducklake](../images/beelink-openmetadata-explore.png)
 
-`just beelink-run hhs-openmetadata-stop` en `just beelink-run hhs-openmetadata-start` stoppen en starten alleen de dienst `openmetadata`.
+`just beelink-run openmetadata-stop` en `just beelink-run openmetadata-start` stoppen en starten alleen de dienst `openmetadata`.
 
 Zet OpenMetadata uit in deze volgorde.
 
-1. Haal het profiel en de sensor uit de `.env` met `just beelink-run hhs-openmetadata-env off`.
-2. Stop en verwijder de vier OpenMetadata-containers met `just beelink-run hhs-openmetadata-remove`.
+1. Haal het profiel en de sensor uit de `.env` met `just beelink-run openmetadata-env off`.
+2. Stop en verwijder de vier OpenMetadata-containers met `just beelink-run openmetadata-remove`.
    De volumes met de catalogus blijven staan.
-3. Start de stack opnieuw met `just beelink-up 9`, zodat `dagster-code-hhs` de sensor niet meer laadt.
+3. Start de stack opnieuw met `just beelink-up 9`, zodat `dagster-code-hr` de sensor niet meer laadt.
 
 ## De stack openen vanaf de Mac
 

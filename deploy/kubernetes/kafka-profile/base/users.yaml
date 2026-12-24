@@ -190,7 +190,7 @@ spec:
           - Describe
       - resource:
           type: group
-          name: hhs-uc3-delivery-sensor
+          name: uc3-delivery-sensor
           patternType: literal
         operations:
           - Read

@@ -232,7 +232,7 @@ def padd_sandbox(tmp_path: Path) -> Sandbox:
         shutil.copy(REPO_ROOT / name, tmp_path / name)
     for sub in ("pad-c/envs/dev", "pad-d/envs/dev"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
-    cfg = tmp_path / ".config" / "srdp-hhs"
+    cfg = tmp_path / ".config" / "platform"
     cfg.mkdir(parents=True)
     (cfg / "ovhcloud-dev-backend.hcl").write_text(PADD_BACKEND)
     stub = tmp_path / "tofu"

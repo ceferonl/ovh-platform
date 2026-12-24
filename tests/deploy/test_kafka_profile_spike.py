@@ -45,7 +45,7 @@ def test_profile_spike_backend_is_local() -> None:
     assert re.search(r'backend\s+"local"\s*\{\s*\}', text)
 
 
-CFG = Path(".config") / "srdp-hhs"
+CFG = Path(".config") / "platform"
 PROFILE_DIR = CFG / "kafka-profile-spike"
 TFSTATE = CFG / "ovhcloud-kafka-profile-spike.tfstate"
 CLIENT_CIDR = "192.0.2.1/32"

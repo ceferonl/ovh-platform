@@ -169,7 +169,7 @@ def test_settings_failure_report() -> None:
         "login: SKIP - settings failed",
         "role: SKIP - settings failed",
         "catalog: SKIP - settings failed",
-        "hhs-entra-check srdp.example.test: exit 2",
+        "entra-check srdp.example.test: exit 2",
     ]
 
 
@@ -347,7 +347,7 @@ def test_report_lines_format() -> None:
         "login: ok - signed in as hr-demo@example.test",
         "role: FAIL - hr-reader missing from roles",
         "catalog: SKIP - role failed",
-        "hhs-entra-check srdp.example.test: exit 1",
+        "entra-check srdp.example.test: exit 1",
     ]
 
 

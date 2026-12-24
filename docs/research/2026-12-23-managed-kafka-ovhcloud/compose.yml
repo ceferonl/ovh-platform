@@ -19,7 +19,7 @@ services:
     networks: [spike]
 
   connect:
-    build: ../../../deploy/docker/hhs-kafka-connect
+    build: ../../../deploy/docker/kafka-connect
     image: kafka-spike/connect:dev
     user: "0:0"
     entrypoint: ["/opt/kafka/bin/connect-distributed.sh", "/secrets/connect-worker.properties"]
@@ -27,7 +27,7 @@ services:
       KAFKA_SPIKE_LOCAL_PG_PASSWORD: ${KAFKA_SPIKE_LOCAL_PG_PASSWORD:?}
       KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
     volumes:
-      - ${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z
+      - ${HOME}/.config/platform/kafka-spike:/secrets:ro,z
     healthcheck:
       test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8083"]
       interval: 5s
@@ -45,7 +45,7 @@ services:
     volumes:
       - .:/spike:ro,z
       - uv-cache:/root/.cache/uv
-      - ${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z
+      - ${HOME}/.config/platform/kafka-spike:/secrets:ro,z
     environment:
       KAFKA_SPIKE_BOOTSTRAP: ${KAFKA_SPIKE_BOOTSTRAP:?}
       KAFKA_SPIKE_RUN_ID: ${KAFKA_SPIKE_RUN_ID:-}
@@ -69,7 +69,7 @@ services:
     profiles: ["run"]
     user: "0:0"
     volumes:
-      - ${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z
+      - ${HOME}/.config/platform/kafka-spike:/secrets:ro,z
     environment:
       KAFKA_SPIKE_RUN_ID: ${KAFKA_SPIKE_RUN_ID:-}
       KAFKA_SPIKE_BOOTSTRAP: ${KAFKA_SPIKE_BOOTSTRAP:?}

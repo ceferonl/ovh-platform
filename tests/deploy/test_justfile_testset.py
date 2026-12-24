@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check the arguments of the hhs-testset recipe with stub tools, offline."""
+"""Check the arguments of the testset recipe with stub tools, offline."""
 
 import os
 import shutil
@@ -54,10 +54,10 @@ def stubs(tmp_path: Path) -> tuple[dict[str, str], Path]:
 
 
 def run_recipe(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    """Run the hhs-testset recipe with the given arguments."""
+    """Run the testset recipe with the given arguments."""
     assert JUST is not None
     return subprocess.run(  # noqa: S603
-        [JUST, "--justfile", str(JUSTFILE), "--working-directory", str(REPO_ROOT), "hhs-testset", *args],
+        [JUST, "--justfile", str(JUSTFILE), "--working-directory", str(REPO_ROOT), "testset", *args],
         capture_output=True,
         text=True,
         env=env,

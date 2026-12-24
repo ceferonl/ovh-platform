@@ -65,7 +65,7 @@ spec:
     spec:
       containers:
         - name: connect
-          image: hhs-kafka-connect
+          image: srdp-kafka-connect
           command: ["/opt/kafka/bin/connect-distributed.sh", "/config/connect-worker.properties"]
           env:
             - name: KAFKA_CONNECT_KEYSTORE_PASSWORD

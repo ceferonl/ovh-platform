@@ -4,6 +4,12 @@ Issue: #355. Plan: `docs/specs/2026-12-24-generieke-namen-plan.md`.
 Status: goedgekeurd door de maintainer op 2026-12-24.
 Deze spec bevat geen implementatie en geen plan.
 
+> **Wijziging op 2026-12-24, na stap A.** De maintainer koos een andere naam voor de repo, omdat het platform niet alleen op OVHcloud draait.
+> De repo heet `ceferonl/polder`, de hoofdcheckout `~/repositories/polder` en de stack-clone `~/repositories/polder-stack`.
+> De map met demo-secrets heet `~/.config/platform/`, zodat een volgende reponaam die map niet raakt.
+> Polder is een naam en `platform` blijft het woord voor de stack in de code.
+> Waar hieronder `ovh-platform` staat, gelden deze namen.
+
 ## 1. Doel en waarom
 
 De repo `ceferonl/srdp-hhs-demo` is publiek.

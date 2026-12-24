@@ -52,8 +52,8 @@ HTTP_FORBIDDEN = 403
 HTTP_NOT_FOUND = 404
 RUN_ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$")
 
-SEED_SQL = "(1, 'HHS-ICT', 'Ada', 10), (2, 'HHS-ICT', 'Bas', 11), (3, 'HHS-FIN', 'Cor', 9), (4, 'HHS-HRM', 'Dee', 12)"
-MERGE_SQL = "(3, 'HHS-FIN', 'Cor', 10), (5, 'HHS-HRM', 'Eef', 8)"
+SEED_SQL = "(1, 'ORG-ICT', 'Ada', 10), (2, 'ORG-ICT', 'Bas', 11), (3, 'ORG-FIN', 'Cor', 9), (4, 'ORG-HRM', 'Dee', 12)"
+MERGE_SQL = "(3, 'ORG-FIN', 'Cor', 10), (5, 'ORG-HRM', 'Eef', 8)"
 # Seed, then the merge (person 3 to scale 10, person 5 added), then the delete of person 2.
 END_STATE = (4, 40)
 TABLE_STEPS = ("create", "insert", "merge", "delete", "read-duckdb", "read-pyiceberg")
@@ -648,7 +648,7 @@ def run_auth(target: Target, run_id: str, record: Recorder) -> None:
     before = count_objects(target, prefix)
     try:
         con = duckdb_connection(session, target, "none")
-        con.execute(f"INSERT INTO polaris.{NAMESPACE}.{TABLE} VALUES (9, 'HHS-ICT', 'Ivo', 5)")  # noqa: S608 - fixed names
+        con.execute(f"INSERT INTO polaris.{NAMESPACE}.{TABLE} VALUES (9, 'ORG-ICT', 'Ivo', 5)")  # noqa: S608 - fixed names
         refused, error = False, "INSERT committed"
     except duckdb.Error as err:
         refused, error = True, str(err)

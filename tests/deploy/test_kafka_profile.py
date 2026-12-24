@@ -10,7 +10,7 @@ from tests.deploy.test_gitops import REPO_ROOT, kustomize_build
 BASE = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "base"
 OVERLAY = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "overlays" / "ovhcloud"
 PROBES = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "components" / "spike-probes"
-INIT_SCRIPT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-init.sh"
+INIT_SCRIPT = REPO_ROOT / "deploy" / "docker" / "kafka-init.sh"
 RFC1123 = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
 
@@ -116,7 +116,7 @@ def worker_properties() -> dict[str, str]:
 
 
 def test_base_topics_match_init_script() -> None:
-    """The KafkaTopic names of the base equal the topics of hhs-kafka-init.sh."""
+    """The KafkaTopic names of the base equal the topics of kafka-init.sh."""
     assert base_topic_names() == init_script_topics()
 
 
@@ -131,7 +131,7 @@ def test_base_topic_configs_match_init_script() -> None:
 
 
 def test_base_acls_match_init_script() -> None:
-    """Every KafkaUser ACL of the base equals an acl line of hhs-kafka-init.sh, and back."""
+    """Every KafkaUser ACL of the base equals an acl line of kafka-init.sh, and back."""
     assert base_acls() == init_script_acls()
 
 
@@ -162,9 +162,9 @@ def test_base_topic_names_are_rfc1123() -> None:
 
 
 def test_base_has_connect_deployment() -> None:
-    """The base has the Connect Deployment with the hhs-kafka-connect image and the cdc-connect user."""
+    """The base has the Connect Deployment with the srdp-kafka-connect image and the cdc-connect user."""
     assert connect_deployment()["metadata"]["name"] == "srdp-kafka-connect"
-    assert connect_container()["image"] == "hhs-kafka-connect"
+    assert connect_container()["image"] == "srdp-kafka-connect"
     secrets = {
         v["secret"]["secretName"] for v in connect_deployment()["spec"]["template"]["spec"]["volumes"] if "secret" in v
     }

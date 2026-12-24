@@ -18,7 +18,7 @@ from tests.deploy.test_pinning import ComposeLoader
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CUBE_SPIKE = REPO_ROOT / "spikes" / "cube-core"
 GATEWAY_SPIKE = REPO_ROOT / "spikes" / "qlik-gateway"
-AGENT = "direct-access-agent"
+AGENT = "direct-access-agent-1"
 
 
 def _load(name: str, directory: Path) -> ModuleType:
@@ -145,13 +145,28 @@ def test_compose_env_uses_qlik_user() -> None:
 def test_gateway_publishes_no_port() -> None:
     """The gateway override resets ports and puts every gateway service on network spike."""
     services = _override("gateway.override.yml")
-    assert set(services) == {AGENT, "dcaas"}
+    assert set(services) == {AGENT, "dcaas-dg-1"}
     for service in services.values():
         assert service["ports"] == []
         assert service["networks"] == ["spike"]
+        assert "@sha256:" in str(service["image"])
     environment = services[AGENT]["environment"]
     assert isinstance(environment, dict)
     assert environment["ALLOW_SOURCES"] == "cube"
+
+
+def test_gateway_shares_selinux_level() -> None:
+    """Both gateway services use the same fixed SELinux level, so they can read their shared volumes."""
+    levels = [
+        [option for option in service["security_opt"] if option.startswith("label=level:")]
+        for service in _override("gateway.override.yml").values()
+    ]
+    assert levels == [["label=level:s0:c306,c317"]] * 2
+
+
+def test_agent_tmp_starts_empty() -> None:
+    """The agent gets an empty /tmp, without the root-owned files of its image."""
+    assert _override("gateway.override.yml")[AGENT]["tmpfs"] == ["/tmp:notmpcopyup"]  # noqa: S108
 
 
 def test_gateway_merged_config() -> None:

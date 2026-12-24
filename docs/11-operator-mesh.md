@@ -41,8 +41,8 @@ The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcl
   The `padc_zone` variable in the `Justfile` holds the real value.
 - The hub address is `https://mesh.hhs.<zone>`.
 - You need SSH access to the hub VM.
-  The key is `~/.config/srdp-hhs/padc-hub-ssh`.
-- Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/srdp-hhs/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
+  The key is `~/.config/platform/padc-hub-ssh`.
+- Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/platform/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
 - Never put a pre-auth key in a shell argument that stays in history.
   Write it to a file with mode 600.
 
@@ -146,7 +146,7 @@ The firewall of the VM opens port 4141 on `tailscale0` only.
 2. Run `tailscale set --accept-dns`.
    The name `atlantis-<server>.nodes.mesh.internal` then resolves.
 3. Open `http://atlantis-<server>.nodes.mesh.internal:4141`.
-4. To test the access, add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+4. To test the access, add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
 5. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
    The plan replaces only `terraform_data.headscale_files`, which holds the policy.
 6. Run `just padc-hub-apply`.
@@ -171,7 +171,7 @@ The probe runs six checks.
 3. Delete the user.
    Run `headscale users destroy --identifier <id>`.
    Add `--force` to skip the prompt.
-4. Remove the name from `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`.
+4. Remove the name from `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
 5. Run `just padc-hub-plan`.
 6. Check the plan.
 7. Run `just padc-hub-apply`.
@@ -185,11 +185,11 @@ The router joins without `--advertise-tags`, because Headscale 0.29.9 rejects th
 The tag comes from the key.
 The policy has empty owner lists in `tagOwners`, so no user can tag a node as a router.
 
-1. Add `probe` to `TF_VAR_operators` in `~/.config/srdp-hhs/ovhcloud-hub.secrets`, if it is not there.
+1. Add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`, if it is not there.
    The ACL then holds `probe@`, the user of `just padc-mesh-probe`.
 2. Run `just padc-mesh-key <env>`.
 3. The recipe makes the key over SSH.
-   It writes the key to `~/.config/srdp-hhs/ovhcloud-padc-router-<env>.key`, in the line `ROUTER_<ENV>_AUTH_KEY`.
+   It writes the key to `~/.config/platform/ovhcloud-padc-router-<env>.key`, in the line `ROUTER_<ENV>_AUTH_KEY`.
 4. The recipe then runs `just padc-hub-plan` and stops.
    It prints "review the plan, then run: just padc-hub-apply".
 5. Check the plan.
@@ -225,7 +225,7 @@ The new key is used at the next replace of the VM.
 3. Run `just padc-hub-apply` only for other changes in the plan.
 
 The recipe makes the key over SSH.
-It writes the key to `~/.config/srdp-hhs/ovhcloud-padc-atlantis-<server>.key`, in the line `ATLANTIS_<SERVER>_MESH_AUTH_KEY`.
+It writes the key to `~/.config/platform/ovhcloud-padc-atlantis-<server>.key`, in the line `ATLANTIS_<SERVER>_MESH_AUTH_KEY`.
 It then runs `just padc-hub-plan` and stops.
 To replace the VM, follow the steps in [docs/06-deployment.md](06-deployment.md).
 
@@ -306,7 +306,7 @@ A hub plan with `routed = true` and no key file fails on purpose.
 4. Set `routed = true` for the environment and apply the hub again.
 
 Run `just padc-access <env>` first.
-It writes `TF_VAR_okms_id` to `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+It writes `TF_VAR_okms_id` to `~/.config/platform/ovhcloud-<env>.secrets`.
 
 ## Order after path D
 
@@ -323,7 +323,7 @@ After path D, apply the roots in this order.
 Break-glass gives one address direct access to the Kubernetes API, without the mesh.
 Use it only when the mesh does not work.
 
-1. Set `TF_VAR_break_glass_cidr=<cidr>` in `~/.config/srdp-hhs/ovhcloud-<env>.secrets`.
+1. Set `TF_VAR_break_glass_cidr=<cidr>` in `~/.config/platform/ovhcloud-<env>.secrets`.
 2. Run `just padc-plan <env>` and check the plan.
 3. Run `just padc-apply <env>`.
 4. After use, remove the key in stage and prod, and apply again.

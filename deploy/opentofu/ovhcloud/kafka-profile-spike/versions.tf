@@ -10,7 +10,7 @@ terraform {
   }
 
   # The path comes from the just recipe and lies outside the checkout,
-  # in ~/.config/srdp-hhs/ovhcloud-kafka-profile-spike.tfstate.
+  # in ~/.config/platform/ovhcloud-kafka-profile-spike.tfstate.
   backend "local" {}
 }
 

@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = REPO_ROOT / "spikes" / "datacatalogus" / "compose.yml"
 JUSTFILE = REPO_ROOT / "Justfile"
 SPIKE = REPO_ROOT / "spikes" / "datacatalogus"
-CONTRACTS = REPO_ROOT / "projects" / "hhs-hr" / "contracts"
+CONTRACTS = REPO_ROOT / "projects" / "hr" / "contracts"
 
 
 def load(name: str) -> ModuleType:
@@ -150,7 +150,7 @@ def schema_of(spec: dg.AssetSpec) -> dict[str, dg.TableColumn]:
 
 
 def contracts() -> dict:
-    """Load the contracts of hhs-hr."""
+    """Load the contracts of hr."""
     return load("contracts").load_contracts(CONTRACTS)
 
 
@@ -799,7 +799,7 @@ def test_runner_mounts_pat_and_contracts() -> None:
     """The runner reads the PAT files under /zitadel-pat and the contracts under /contracts."""
     volumes = compose()["services"]["runner"]["volumes"]
     assert "zitadel-pat:/zitadel-pat:ro" in volumes
-    assert "../../projects/hhs-hr/contracts:/contracts:ro" in volumes
+    assert "../../projects/hr/contracts:/contracts:ro" in volumes
 
 
 def datahub_search(urns: list[str]) -> httpx.Client:

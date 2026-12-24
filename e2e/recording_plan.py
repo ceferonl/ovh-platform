@@ -17,7 +17,7 @@ from stack import CheckExecution
 RECORDING_LIMIT_SECONDS = 180
 # Playwright ends each recorded file about one second after `screencast.stop`.
 SEGMENT_TAIL_SECONDS = 1
-MUTATION_COMMAND = "hhs-seed mutate-fte"
+MUTATION_COMMAND = "hr-seed mutate-fte"
 GATEWAY_COMMAND = (
     'call -H "Authorization: Bearer $TOKEN" '
     '"$GW/v2/oeapi/persons?affiliations=employee&changed_since=$T0" | jq "$JQ_MEDEWERKER"'
@@ -347,7 +347,7 @@ def check_seed_output(text: str) -> str:
     """Check the output of the mutation command.
 
     Args:
-        text: Output of `hhs-seed mutate-fte`.
+        text: Output of `hr-seed mutate-fte`.
 
     Returns:
         Short description of what was seen.

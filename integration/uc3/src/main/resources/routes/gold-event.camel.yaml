@@ -5,7 +5,7 @@
     onException:
       - onException:
           exception:
-            - nl.hhs.integration.uc3.Uc3ConfigurationException
+            - org.example.integration.uc3.Uc3ConfigurationException
           handled:
             constant: "true"
           useOriginalMessage: true
