@@ -21,6 +21,16 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 )
 QUERY_PATTERN = re.compile(r"[?&#](" + "|".join(QUERY_PARAMETERS) + r")=", re.IGNORECASE)
+PRIVATE_WORD_REACH = 40
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+PRIVATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("email", re.compile(r"[\w.%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")),
+    ("ipv4", re.compile(rf"(?<![\d.]){OCTET}(?:\.{OCTET}){{3}}(?![\d.])")),
+    ("amount", re.compile(r"(?:€|\bEUR)\s*\d|\d\s*(?:€|EUR\b)")),
+    ("account id", re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])")),
+    ("account id", re.compile(rf"(?i:tenant|okms|project)[\s\S]{{0,{PRIVATE_WORD_REACH}}}?(?i:{UUID})")),
+)
 MAX_DECODE_ROUNDS = 5
 INLINE_COMMENT = re.compile(r"\s+#.*$")
 QUOTED_VALUE = re.compile(r"(['\"])(.*?)\1")
@@ -287,6 +297,19 @@ def check_media_metadata(report: MediaReport, guard: SecretGuard) -> list[Findin
                 findings.append(Finding(f"tag {tag}", place))
             findings.extend(guard.scan(value, f"{place} tag {tag}"))
     return _dedupe(findings)
+
+
+def private_findings(text: str, place: str) -> list[Finding]:
+    """Scan text for personal and account data.
+
+    Args:
+        text: The text to scan.
+        place: Where the text came from, used in a finding.
+
+    Returns:
+        One finding per kind that matches: `email`, `ipv4`, `amount` or `account id`.
+    """
+    return _dedupe([Finding(name, place) for name, pattern in PRIVATE_PATTERNS if pattern.search(text)])
 
 
 def probe_value() -> str:
