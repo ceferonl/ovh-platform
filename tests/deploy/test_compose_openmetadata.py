@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import yaml
 from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, DOCKER, render_project
-from tests.deploy.test_compose_beelink import BEELINK_FILE, HHS_REQUIRED_ENV, beelink_files
+from tests.deploy.test_compose_beelink import BEELINK_FILE, HHS_REQUIRED_ENV, beelink_files, unlabelled_mounts
 from tests.deploy.test_compose_hhs_login import DOMAIN, HHS_COMPOSE, hhs_services, routing
 from tests.deploy.test_pinning import ComposeLoader
 
@@ -113,12 +113,7 @@ def test_dagster_code_hhs_gets_om_variables(om_services: dict[str, Any]) -> None
 @needs_docker
 def test_beelink_om_mounts_have_z(beelink_om_services: dict[str, Any]) -> None:
     """Every bind mount of the Beelink stack with the profile carries the SELinux label z."""
-    unlabelled = sorted(
-        f"{name}: {mount['target']}"
-        for name, service in beelink_om_services.items()
-        for mount in service.get("volumes", [])
-        if mount["type"] == "bind" and mount.get("bind", {}).get("selinux") != "z"
-    )
+    unlabelled = unlabelled_mounts(beelink_om_services)
     assert not unlabelled, unlabelled
 
 

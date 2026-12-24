@@ -4,6 +4,7 @@
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -169,17 +170,11 @@ def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.Mo
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 def test_beelink_bind_mounts_have_selinux_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every bind mount of the Beelink stack carries the shared SELinux label z, except for a service with label=disable."""
+    """Every bind mount of the Beelink stack carries the shared SELinux label z, except a host path of a service with label=disable."""
     for name in HHS_REQUIRED_ENV:
         monkeypatch.delenv(name, raising=False)
     services = render_project(tmp_path, HHS_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
-    unlabelled = sorted(
-        f"{name}: {mount['target']}"
-        for name, service in services.items()
-        if "label=disable" not in service.get("security_opt", [])
-        for mount in service.get("volumes", [])
-        if mount["type"] == "bind" and mount.get("bind", {}).get("selinux") != "z"
-    )
+    unlabelled = unlabelled_mounts(services)
     assert not unlabelled, unlabelled
 
 
@@ -286,6 +281,18 @@ def test_host_paths_are_not_relabelled(tmp_path: Path, monkeypatch: pytest.Monke
     relabelled = [m for mounts in host_mounts.values() for m in mounts if m.get("bind", {}).get("selinux") == "z"]
     assert not relabelled, relabelled
     assert all("label=disable" in services[name].get("security_opt", []) for name in host_mounts), host_mounts
+
+
+def unlabelled_mounts(services: dict[str, Any]) -> list[str]:
+    """Return the bind mounts without label z, except host paths of a service with label=disable."""
+    return sorted(
+        f"{name}: {mount['target']}"
+        for name, service in services.items()
+        for mount in service.get("volumes", [])
+        if mount["type"] == "bind"
+        and mount.get("bind", {}).get("selinux") != "z"
+        and not (is_host_path(mount["source"]) and "label=disable" in service.get("security_opt", []))
+    )
 
 
 def is_host_path(source: str) -> bool:
