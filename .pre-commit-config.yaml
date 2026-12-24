@@ -24,12 +24,12 @@ repos:
       - id: check-merge-conflict
       - id: detect-private-key
 
-  # Terraform (OVHcloud reference deployment), both stacks under deploy/opentofu/ovhcloud.
+  # Terraform: the OVHcloud stacks under deploy/opentofu/ovhcloud and the Azure root under deploy/opentofu/azure.
   - repo: https://github.com/antonbabenko/pre-commit-terraform
     rev: d61ded22bf9aa0f757303ebcbb0d6d71c4b54015  # frozen: v1.106.0
     hooks:
       - id: terraform_fmt
-        files: ^deploy/opentofu/ovhcloud/
+        files: ^deploy/opentofu/(ovhcloud|azure)/
       - id: terraform_tflint
         files: ^deploy/opentofu/ovhcloud/
         args:

@@ -71,9 +71,11 @@ De set draait eerst de stappen 0 tot en met 5 van het demoscript (`e2e/test_demo
 
 Op target `kubernetes` bereikt de set de containers via `kubectl` in plaats van `docker`.
 Die weg is alleen offline getest.
-Target `kubernetes` kan nog niet groen zijn, omdat de chart `HHS_CHECK_GRAPHQL_URL` niet zet (#345).
-Zonder die variabele bereikt de set de GraphQL-API van Dagster niet.
-De run faalt dan al bij de start.
+De chart zet `HHS_CHECK_GRAPHQL_URL` voor `hhs-hr` op de Dagster-webserver in de eigen namespace, zodat de set de GraphQL-API van Dagster bereikt.
+Dat geldt voor een Helm-installatie zonder de NetworkPolicy van pad C (`deploy/gitops/srdp/ovhcloud/traefik-private/networkpolicy.yaml`).
+Die NetworkPolicy laat alleen de privé-Traefik bij de webserver.
+Onder die NetworkPolicy bereikt de set de GraphQL-API niet, dus target `kubernetes` wordt daar niet groen.
+Op Azure draait `just azure-testset` het profiel `lakehouse`.
 De eerste live run is #345.
 
 ## Profiel integratie
