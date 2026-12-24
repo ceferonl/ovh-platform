@@ -12,8 +12,8 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.chain import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 from stack import (
     ACTIVE_RUNS,
     ASSET_NODE,

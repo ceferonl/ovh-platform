@@ -6,8 +6,7 @@ import pytest
 from dagster._core.remote_origin import InProcessCodeLocationOrigin, RemoteJobOrigin, RemoteRepositoryOrigin
 from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 
-from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import (
+from srdp.orchestration.chain import (
     CHAIN_JOB_NAME,
     CHAIN_SCHEDULE_NAME,
     RUN_FAILURE_SENSOR_NAME,
@@ -15,6 +14,7 @@ from etl.orchestration import (
     hr_run_failure_sensor,
     hr_run_success_sensor,
 )
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
 ACTIVE_STATUSES = [
     dg.DagsterRunStatus.QUEUED,

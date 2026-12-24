@@ -6,9 +6,9 @@ from collections.abc import Mapping
 
 import pytest
 
-from etl.orchestration import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
-from etl.orchestration_check import GraphQLResponse
-from etl.uc3_stack import main
+from srdp.orchestration.chain import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.check import GraphQLResponse
+from srdp.orchestration.control import main
 
 Call = tuple[str, Mapping[str, object] | None]
 
@@ -21,8 +21,8 @@ def _fake(monkeypatch: pytest.MonkeyPatch, responses: list[GraphQLResponse]) -> 
         calls.append((query, variables))
         return responses[len(calls) - 1]
 
-    monkeypatch.setattr("etl.uc3_stack.post_graphql", post)
-    monkeypatch.setattr("etl.uc3_stack.time.sleep", sleeps.append)
+    monkeypatch.setattr("srdp.orchestration.control.post_graphql", post)
+    monkeypatch.setattr("srdp.orchestration.control.time.sleep", sleeps.append)
     return calls, sleeps
 
 
@@ -98,7 +98,7 @@ def test_chain_prints_run_id_on_success(monkeypatch: pytest.MonkeyPatch, capsys:
 def test_chain_logs_progress_at_info(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """Chain logs the launched run, each new status and the end status at INFO."""
     _fake(monkeypatch, [LAUNCHED, _run("STARTED"), _run("SUCCESS")])
-    with caplog.at_level(logging.INFO, logger="etl.uc3_stack"):
+    with caplog.at_level(logging.INFO, logger="srdp.orchestration.control"):
         main(["chain"])
     info = [record.getMessage() for record in caplog.records if record.levelno == logging.INFO]
     assert info == ["Launched run run-1", "Run run-1 status STARTED", "Run run-1 status SUCCESS"]
@@ -126,8 +126,8 @@ def _fake_never_ending(monkeypatch: pytest.MonkeyPatch) -> None:
     def post(_url: str, query: str, _variables: Mapping[str, object] | None = None) -> GraphQLResponse:
         return LAUNCHED if "launchRun" in query else _run("STARTED")
 
-    monkeypatch.setattr("etl.uc3_stack.post_graphql", post)
-    monkeypatch.setattr("etl.uc3_stack.time.sleep", sleeps.append)
+    monkeypatch.setattr("srdp.orchestration.control.post_graphql", post)
+    monkeypatch.setattr("srdp.orchestration.control.time.sleep", sleeps.append)
 
 
 def test_chain_output_holds_no_secret(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

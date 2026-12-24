@@ -12,9 +12,9 @@ from typing import NotRequired, TypedDict
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.freshness import FRESHNESS_SENSOR_NAME
 from etl.location import CODE_LOCATION_NAME
-from etl.orchestration import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
+from srdp.orchestration.chain import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
 logger = logging.getLogger(__name__)
 

@@ -8,7 +8,6 @@ import pytest
 from pydantic import JsonValue
 
 from etl import openmetadata_check
-from etl.lineage_check import ods_asset_keys
 from etl.openmetadata import OpenMetadataClient, OpenMetadataError
 from etl.openmetadata_check import (
     PLATINUM_FQN,
@@ -21,6 +20,7 @@ from etl.openmetadata_check import (
 )
 from etl.openmetadata_setup import SourceColumn
 from srdp.io.lake import table_ref
+from srdp.lineage.check import ods_asset_keys
 from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
 
 SOURCE_TABLES = {

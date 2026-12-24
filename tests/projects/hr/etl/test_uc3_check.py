@@ -8,7 +8,6 @@ import urllib.parse
 
 import pytest
 
-from etl.orchestration_check import GraphQLResponse, OrchestrationCheckError
 from etl.uc3 import Uc3LineageSettings
 from etl.uc3_check import (
     DELIVERIES_QUERY,
@@ -19,6 +18,7 @@ from etl.uc3_check import (
     main,
     upstream_path,
 )
+from srdp.orchestration.check import GraphQLResponse, OrchestrationCheckError
 
 NAMESPACE = "sftp://uc3-sftp-receiver:2222"
 SFTP = f"dataset:{NAMESPACE}:/upload/hr"

@@ -12,9 +12,8 @@ from typing import NoReturn
 
 import pytest
 
-from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
-from etl.orchestration_check import (
+from srdp.orchestration.chain import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
+from srdp.orchestration.check import (
     FAILURE_TICKS_QUERY,
     FRESHNESS_TICKS_QUERY,
     RUNS_QUERY,
@@ -25,6 +24,7 @@ from etl.orchestration_check import (
     parse_evidence,
     post_graphql,
 )
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
 GRAPHQL_URL = "http://webserver.invalid/graphql"
 

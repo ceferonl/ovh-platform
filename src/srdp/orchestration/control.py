@@ -9,8 +9,8 @@ from collections.abc import Sequence
 from pydantic import BaseModel, ConfigDict
 
 from etl.location import CODE_LOCATION_NAME
-from etl.orchestration import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
-from etl.orchestration_check import (
+from srdp.orchestration.chain import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.check import (
     REPOSITORY_NAME,
     CheckSettings,
     GraphQLResponse,

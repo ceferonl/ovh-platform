@@ -15,7 +15,6 @@ import dagster as dg
 from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNode
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from etl.lineage_check import ods_asset_keys
 from etl.openmetadata import (
     ADMIN_EMAIL,
     OpenMetadataClient,
@@ -35,6 +34,7 @@ from etl.openmetadata_setup import (
 )
 from seed.source import TABLES
 from srdp.io.lake import table_ref
+from srdp.lineage.check import ods_asset_keys
 
 logger = logging.getLogger(__name__)
 

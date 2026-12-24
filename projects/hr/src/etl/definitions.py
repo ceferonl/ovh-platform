@@ -9,18 +9,11 @@ from openlineage.client import OpenLineageClient
 
 from etl.cdc import HR_CDC, cdc_settings
 from etl.cdc_silver import CDC_SILVER_ASSETS, LINKED_ENTITY, UNLINKED_TABLE
-from etl.freshness import FRESHNESS_CHECKS, hr_freshness_sensor
 from etl.gold import make_gold_assets
 from etl.gold_ods import make_gold_ods_asset
 from etl.ingest import make_hr_assets
 from etl.location import EVENT_SOURCE
 from etl.openmetadata import OpenMetadataSettings, make_openmetadata_sensor
-from etl.orchestration import (
-    hr_chain_job,
-    hr_chain_schedule,
-    hr_run_failure_sensor,
-    hr_run_success_sensor,
-)
 from etl.platinum import PLATINUM_ASSETS
 from etl.quarantine import make_quarantine_assets, rejected_table
 from etl.silver import SILVER_ASSETS
@@ -37,6 +30,13 @@ from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog, lineage_na
 from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
 from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
 from srdp.ods.tables import OdsSettings
+from srdp.orchestration.chain import (
+    hr_chain_job,
+    hr_chain_schedule,
+    hr_run_failure_sensor,
+    hr_run_success_sensor,
+)
+from srdp.orchestration.freshness import FRESHNESS_CHECKS, hr_freshness_sensor
 
 
 def _pad_a_assets(catalog: LakeCatalog) -> list[dg.AssetsDefinition]:

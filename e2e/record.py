@@ -77,8 +77,8 @@ from secret_guard import (
     probe_value,
 )
 
-from etl.orchestration import CHAIN_JOB_NAME
 from oeapi import ENV_FILE_PATH, DemoSettings, demo_http_client, fetch_token, load_accounts
+from srdp.orchestration.chain import CHAIN_JOB_NAME
 from srdp.quarantine import CHECK_NAME
 from stack import (
     Chain,

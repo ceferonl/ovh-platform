@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import dagster as dg
 from dagster._core.test_utils import freeze_time
 
-from etl.freshness import FRESHNESS_CHECKS, FRESHNESS_SENSOR_NAME, hr_freshness_sensor
+from srdp.orchestration.freshness import FRESHNESS_CHECKS, FRESHNESS_SENSOR_NAME, hr_freshness_sensor
 
 T0 = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
 FRESHNESS_KEYS = {

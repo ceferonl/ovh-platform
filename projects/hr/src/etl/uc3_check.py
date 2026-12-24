@@ -15,11 +15,11 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from etl.lineage_check import ERROR_BODY_PREVIEW_CHARS, REQUEST_TIMEOUT_SECONDS, LineageCheckError
-from etl.orchestration_check import CheckSettings, GraphQLResponse, OrchestrationCheckError, post_graphql
 from etl.uc3 import DELIVERY_ASSET_KEY, SFTP_DATASET_NAME, Uc3LineageSettings
 from srdp.io.lake import LakeSettings, lineage_namespace, table_ref
+from srdp.lineage.check import ERROR_BODY_PREVIEW_CHARS, REQUEST_TIMEOUT_SECONDS, LineageCheckError
 from srdp.lineage.sensor import LineageSettings
+from srdp.orchestration.check import CheckSettings, GraphQLResponse, OrchestrationCheckError, post_graphql
 
 logger = logging.getLogger(__name__)
 

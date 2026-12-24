@@ -7,7 +7,7 @@ from dagster._core.definitions.assets.graph.asset_graph import AssetGraph
 from pydantic import SecretStr
 
 from etl.gold_ods import ods_lineage_metadata
-from etl.lineage_check import (
+from srdp.lineage.check import (
     LineageCheckError,
     MarquezNames,
     expected_names,

@@ -3,7 +3,7 @@
 
 import dagster as dg
 
-from etl.freshness import FRESHNESS_CHECKS
+from srdp.orchestration.freshness import FRESHNESS_CHECKS
 
 CHAIN_JOB_NAME = "hr_chain_job"
 CHAIN_SCHEDULE_NAME = "hr_chain_schedule"
