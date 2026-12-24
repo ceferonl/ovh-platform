@@ -78,12 +78,14 @@ spec:
             - --storage.tsdb.path=/var/prometheus
             - --storage.tsdb.retention.time={{ .Values.monitoring.retention }}
             - --storage.tsdb.retention.size=2GB
+            {{- if .Values.monitoring.prometheus.remoteWriteReceiver }}
+            - --web.enable-remote-write-receiver
+            {{- end }}
           env:
             - name: GOMEMLIMIT
               value: 320MiB
           resources:
-            limits:
-              memory: 384Mi
+            {{- toYaml .Values.monitoring.prometheus.resources | nindent 12 }}
           ports:
             - name: http
               containerPort: 9090

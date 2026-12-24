@@ -714,6 +714,7 @@ monitoring:
   # Prometheus takes it as is, Loki in hours (7d is 168h).
   retention: 7d
   # The same images as docker-compose.yml, tests/deploy checks it.
+  # The memory limits are those of docker-compose.yml, without a CPU limit.
   prometheus:
     image:
       repository: dhi.io/prometheus
@@ -721,6 +722,14 @@ monitoring:
       digest: sha256:5b4beb4b7d371c60b08712cc6ec2a548620212421ff49e89fc1ba9cbef1af6be
       pullPolicy: IfNotPresent
     size: 4Gi
+    # Accept metrics that another Prometheus or a collector pushes to /api/v1/write.
+    remoteWriteReceiver: false
+    resources:
+      requests:
+        cpu: 50m
+        memory: 200Mi
+      limits:
+        memory: 384Mi
   loki:
     image:
       repository: dhi.io/loki
@@ -728,18 +737,36 @@ monitoring:
       digest: sha256:15f43fa22e6f1dff199ef6c779dc93946fe389afcceec977b9999bf132d08604
       pullPolicy: IfNotPresent
     size: 4Gi
+    resources:
+      requests:
+        cpu: 25m
+        memory: 128Mi
+      limits:
+        memory: 256Mi
   alloy:
     image:
       repository: dhi.io/alloy
       tag: "1.23.0"
       digest: sha256:5f9219631a08ae3e343a3a022276023ff3aa4f1b8a3f55011a00cf79c4f0e1f4
       pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 25m
+        memory: 96Mi
+      limits:
+        memory: 128Mi
   grafana:
     image:
       repository: dhi.io/grafana
       tag: "13.4.0"
       digest: sha256:ff2ab6c569f08e33901de8ecb0976b27889db7705d8f86279f0d940a649ed83c
       pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 25m
+        memory: 200Mi
+      limits:
+        memory: 384Mi
 
 # Quarto app
 # Disabled by default: heavy build (Pandoc/TinyTeX/Deno toolchain) for no

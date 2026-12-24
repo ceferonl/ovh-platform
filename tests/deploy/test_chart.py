@@ -886,6 +886,12 @@ def test_quarto_runs_hardened() -> None:
 
 
 MONITORING_WORKLOADS = ("monitoring-prometheus", "monitoring-loki", "monitoring-alloy", "monitoring-grafana")
+MONITORING_RESOURCES = {
+    "monitoring-prometheus": ("50m", "200Mi", "384Mi"),
+    "monitoring-loki": ("25m", "128Mi", "256Mi"),
+    "monitoring-alloy": ("25m", "96Mi", "128Mi"),
+    "monitoring-grafana": ("25m", "200Mi", "384Mi"),
+}
 GRAFANA_DATASOURCES = REPO_ROOT / "config" / "grafana" / "provisioning" / "datasources"
 GRAFANA_DASHBOARDS = REPO_ROOT / "config" / "grafana" / "dashboards"
 # Every app of ingress-auth.yaml except Grafana, to render the login with Grafana alone.
@@ -916,6 +922,24 @@ def test_monitoring_renders_four_parts(local_monitoring: list[Manifest]) -> None
     assert find(local_monitoring, "Role", "monitoring-alloy")
     cluster_roles = [m for m in local_monitoring if m["kind"] in {"ClusterRole", "ClusterRoleBinding"}]
     assert [m for m in cluster_roles if m["metadata"]["name"].startswith("monitoring-")] == []
+
+
+@pytest.mark.parametrize("name", MONITORING_WORKLOADS)
+def test_monitoring_sets_requests(local_monitoring: list[Manifest], name: str) -> None:
+    """Each part requests CPU and memory, and keeps the Compose memory limit without a CPU limit."""
+    cpu, memory, limit = MONITORING_RESOURCES[name]
+    [container] = find(local_monitoring, "Deployment", name)["spec"]["template"]["spec"]["containers"]
+    assert container["resources"] == {"requests": {"cpu": cpu, "memory": memory}, "limits": {"memory": limit}}
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_monitoring_remote_write_is_opt_in(*, enabled: bool) -> None:
+    """Prometheus accepts pushed metrics only with monitoring.prometheus.remoteWriteReceiver."""
+    values_files, set_values = RENDERS["local-monitoring"]
+    extra = ("monitoring.prometheus.remoteWriteReceiver=true",) if enabled else ()
+    manifests = render(*values_files, set_values=(*set_values, *extra))
+    [container] = find(manifests, "Deployment", "monitoring-prometheus")["spec"]["template"]["spec"]["containers"]
+    assert ("--web.enable-remote-write-receiver" in container["args"]) is enabled
 
 
 def test_monitoring_ships_compose_dashboards(local_monitoring: list[Manifest]) -> None:
