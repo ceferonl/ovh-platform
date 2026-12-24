@@ -17,7 +17,7 @@ DEFAULT_SCHEMA = "main"
 
 
 class LakeSettings(BaseSettings):
-    """Table format of the lake, set with ``LAKE_FORMAT``. An unknown value fails at start."""
+    """Table format of the lake, set with ``LAKE_FORMAT``. An unknown value fails when the settings are read."""
 
     model_config = SettingsConfigDict(
         env_prefix="LAKE_",
@@ -117,7 +117,8 @@ class LakeCatalog(ABC):
 
         Args:
             conn: An open DuckDB connection.
-            writer: Whether the connection may write to the lake.
+            writer: Whether to also run the writer setup of the format, such as applying its tuning options.
+                It does not restrict access. The credentials decide what the connection may do.
         """
 
     @abstractmethod
@@ -173,7 +174,8 @@ class LakeCatalog(ABC):
         """Open a DuckDB connection with the catalog attached.
 
         Args:
-            writer: Whether the connection may write to the lake.
+            writer: Whether to also run the writer setup of the format, such as applying its tuning options.
+                It does not restrict access. The credentials decide what the connection may do.
 
         Returns:
             A connection with the catalog attached.

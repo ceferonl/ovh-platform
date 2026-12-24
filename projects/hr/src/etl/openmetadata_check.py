@@ -38,7 +38,7 @@ from srdp.io.lake import table_ref
 
 logger = logging.getLogger(__name__)
 
-PLATINUM_FQN = "srdp_ducklake.ducklake.platinum.fte_per_ou"
+PLATINUM_FQN = f"{DUCKLAKE_SERVICE}.{DUCKLAKE_DATABASE}.platinum.fte_per_ou"
 VERSION_PATH = "/api/v1/system/version"
 TABLE_PATH = "/api/v1/tables/name/"
 LINEAGE_PATH = "/api/v1/lineage/getLineage"

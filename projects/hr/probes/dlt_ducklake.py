@@ -14,7 +14,7 @@ from typing import Any
 
 import dlt
 
-from srdp.io.lake import LakeSettings, get_lake_catalog
+from srdp.io.lake import LakeSettings, get_lake_catalog, table_ref
 from srdp.io.lake_dlt import dlt_destination
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
@@ -43,7 +43,7 @@ def bronze_count(table: str) -> int:
     """Count the rows of bronze.<table> through SRDP's own connection."""
     with get_lake_catalog(LakeSettings()).connect() as conn:
         # DuckDB 2.0 relations have no fetchone(); execute() returns a cursor that does.
-        return conn.execute(f"SELECT count(*) FROM ducklake.bronze.{table}").fetchone()[0]  # noqa: S608
+        return conn.execute(f"SELECT count(*) FROM {table_ref(['bronze', table])}").fetchone()[0]  # noqa: S608
 
 
 def main() -> int:

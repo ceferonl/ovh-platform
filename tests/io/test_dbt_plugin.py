@@ -46,6 +46,17 @@ def test_dbt_connection_on_local_storage_attaches_the_lake_without_a_secret(duck
     assert data_path.rstrip("/") == str(tmp_path / "lake")
 
 
+def test_dbt_connection_attaches_as_writer(monkeypatch, ducklake_env):
+    """The plugin writes the tuning options to the lake, because dbt models write tables."""
+    monkeypatch.setenv("DUCKLAKE_PARQUET_COMPRESSION", "zstd")
+    conn = duckdb.connect()
+
+    BasePlugin.create("srdp.io.dbt_plugin").configure_connection(conn)
+
+    query = "SELECT value FROM ducklake.options() WHERE option_name = 'parquet_compression'"
+    assert conn.execute(query).fetchall() == [("zstd",)]
+
+
 def test_dbt_connections_racing_to_set_up_a_new_catalog_all_attach(ducklake_env, tmp_path):
     """A dbt run next to Dagster, or a second dbt run, can make the first ATTACH of a new catalog at the same moment."""
     racers = 4

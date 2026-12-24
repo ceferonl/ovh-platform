@@ -8,7 +8,7 @@ import duckdb
 import polars as pl
 import streamlit as st
 
-from srdp.io.lake import LakeSettings, get_lake_catalog
+from srdp.io.lake import LAKE_ALIAS, LakeSettings, get_lake_catalog
 
 st.set_page_config(page_title="SRDP Population Dashboard", page_icon=":material/bar_chart:", layout="wide")
 
@@ -23,14 +23,14 @@ def get_connection() -> duckdb.DuckDBPyConnection:
 def load_population_by_province() -> pl.DataFrame:
     """Load `population_by_province`, cached for 5 minutes."""
     conn = get_connection()
-    return conn.sql("SELECT * FROM ducklake.main.population_by_province ORDER BY total_population DESC").pl()
+    return conn.sql(f"SELECT * FROM {LAKE_ALIAS}.main.population_by_province ORDER BY total_population DESC").pl()  # noqa: S608
 
 
 @st.cache_data(ttl="5m")
 def load_population_by_age_group() -> pl.DataFrame:
     """Load `population_by_age_group`, cached for 5 minutes."""
     conn = get_connection()
-    return conn.sql("SELECT * FROM ducklake.main.population_by_age_group ORDER BY total_population DESC").pl()
+    return conn.sql(f"SELECT * FROM {LAKE_ALIAS}.main.population_by_age_group ORDER BY total_population DESC").pl()  # noqa: S608
 
 
 def _forwarded_identity() -> str | None:

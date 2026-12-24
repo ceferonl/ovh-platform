@@ -138,7 +138,7 @@ def _apply_tuning_options(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSet
             sql_value = str(value).lower()
         else:
             sql_value = str(value)
-        conn.execute(f"CALL ducklake_set_option('ducklake', '{option}', {sql_value})")
+        conn.execute(f"CALL ducklake_set_option('{LAKE_ALIAS}', '{option}', {sql_value})")
         logger.info("DuckLake option %s = %s", option, value)
 
 
@@ -237,15 +237,15 @@ def _attach_sql(settings: DuckLakeSettings, backend: StorageBackend) -> str:
 # Catalog
 # ---------------------------------------------------------------------------
 
-_VERSIONS_SQL = """
-SELECT snapshot_id, snapshot_time FROM ducklake_snapshots('ducklake')
+_VERSIONS_SQL = f"""
+SELECT snapshot_id, snapshot_time FROM ducklake_snapshots('{LAKE_ALIAS}')
 WHERE list_contains(changes['tables_created'], ?)
   AND snapshot_id >= (
-    SELECT coalesce(max(snapshot_id), 0) FROM ducklake_snapshots('ducklake')
+    SELECT coalesce(max(snapshot_id), 0) FROM ducklake_snapshots('{LAKE_ALIAS}')
     WHERE list_contains(changes['schemas_created'], ?)
   )
 ORDER BY snapshot_id DESC LIMIT ?
-"""
+"""  # noqa: S608
 
 
 class DuckLakeCatalog(LakeCatalog):
@@ -271,12 +271,13 @@ class DuckLakeCatalog(LakeCatalog):
         """The lineage namespace: ``ducklake``."""
         return "ducklake"
 
-    def attach(self, conn: duckdb.DuckDBPyConnection, *, writer: bool = True) -> None:
+    def attach(self, conn: duckdb.DuckDBPyConnection, *, writer: bool) -> None:
         """Configure storage and attach the catalog. A writer also applies the tuning options.
 
         Args:
             conn: An open DuckDB connection.
             writer: Whether to apply the tuning options, which only the writer role may write.
+                It does not restrict access. The Postgres role, the S3 key and ``DUCKLAKE_READ_ONLY`` decide that.
 
         Raises:
             duckdb.Error: If the catalog cannot be attached after all retries.

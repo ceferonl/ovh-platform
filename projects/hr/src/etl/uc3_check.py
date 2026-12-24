@@ -19,7 +19,7 @@ from etl.lineage import LineageSettings
 from etl.lineage_check import ERROR_BODY_PREVIEW_CHARS, REQUEST_TIMEOUT_SECONDS, LineageCheckError
 from etl.orchestration_check import CheckSettings, GraphQLResponse, OrchestrationCheckError, post_graphql
 from etl.uc3 import DELIVERY_ASSET_KEY, SFTP_DATASET_NAME, Uc3LineageSettings
-from srdp.io.lake import LakeSettings, lineage_namespace
+from srdp.io.lake import LakeSettings, lineage_namespace, table_ref
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ def gold_node(namespace: str) -> str:
     Returns:
         The node id as ``dataset:<namespace>:<name>``.
     """
-    return f"dataset:{namespace}:ducklake.gold.hr_employee"
+    return f"dataset:{namespace}:{table_ref(['gold', 'hr_employee'])}"
 
 
 def upstream_path(graph: LineageGraph, start: str, target: str) -> list[str] | None:

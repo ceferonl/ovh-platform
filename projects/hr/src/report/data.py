@@ -11,9 +11,9 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict
 
 from etl.platinum_columns import FTE_PER_OU_COLUMNS, PLATINUM_SCHEMA
-from srdp.io.lake import LakeCatalog, TableVersion
+from srdp.io.lake import LakeCatalog, TableVersion, table_ref
 
-FTE_PER_OU_TABLE = f"ducklake.{PLATINUM_SCHEMA}.fte_per_ou"
+FTE_PER_OU_TABLE = table_ref([PLATINUM_SCHEMA, "fte_per_ou"])
 CURRENT_SQL = f"SELECT {', '.join(FTE_PER_OU_COLUMNS)} FROM {FTE_PER_OU_TABLE} ORDER BY org_unit_id"  # noqa: S608
 MAX_LOOKBACK_VERSIONS = 144
 PREVIOUS_COLUMNS = ("previous_active_employees", "previous_total_fte", "total_fte_change")

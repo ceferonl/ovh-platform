@@ -4,10 +4,10 @@ from unittest.mock import MagicMock
 import duckdb
 import polars as pl
 import pytest
-from dagster import build_input_context, build_output_context
+from dagster import build_init_resource_context, build_input_context, build_output_context
 
 from srdp.io.ducklake import DuckLakeCatalog, ducklake_catalog_from_env
-from srdp.io.io_manager import LakeIOManager
+from srdp.io.io_manager import LakeIOManager, lake_io_manager
 from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog
 
 
@@ -37,6 +37,32 @@ def write(lake: Lake, schema: str, table: str, rows: int) -> None:
 def test_factory_returns_ducklake_catalog(ducklake_env):
     """The factory picks DuckLakeCatalog for ducklake."""
     assert isinstance(get_lake_catalog(LakeSettings(_env_file=None)), DuckLakeCatalog)
+
+
+def tuned_compression(conn: duckdb.DuckDBPyConnection) -> list[tuple[str]]:
+    """Read the ``parquet_compression`` option that the catalog holds."""
+    return conn.execute("SELECT value FROM ducklake.options() WHERE option_name = 'parquet_compression'").fetchall()
+
+
+def test_only_writer_applies_tuning(monkeypatch, ducklake_env):
+    """connect() leaves the tuning options alone, connect(writer=True) writes them to the lake."""
+    monkeypatch.setenv("DUCKLAKE_PARQUET_COMPRESSION", "zstd")
+    catalog = ducklake_catalog_from_env()
+
+    with catalog.connect() as conn:
+        assert tuned_compression(conn) == []
+    with catalog.connect(writer=True) as conn:
+        assert tuned_compression(conn) == [("zstd",)]
+
+
+def test_io_manager_connects_as_writer(monkeypatch, ducklake_env):
+    """lake_io_manager writes the tuning options to the lake."""
+    monkeypatch.setenv("DUCKLAKE_PARQUET_COMPRESSION", "zstd")
+
+    lake_io_manager(build_init_resource_context())
+
+    with ducklake_catalog_from_env().connect() as conn:
+        assert tuned_compression(conn) == [("zstd",)]
 
 
 def test_output_metadata_has_rows_and_nulls(lake):

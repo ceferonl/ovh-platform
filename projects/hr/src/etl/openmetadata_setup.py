@@ -23,12 +23,12 @@ from etl.openmetadata import (
 )
 from seed.settings import SourceSettings
 from seed.source import TABLES
-from srdp.io.lake import TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog, lineage_namespace
+from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog, lineage_namespace
 
 logger = logging.getLogger(__name__)
 
 DUCKLAKE_SERVICE = "srdp_ducklake"
-DUCKLAKE_DATABASE = "ducklake"
+DUCKLAKE_DATABASE = LAKE_ALIAS
 SOURCE_SERVICE = "hr_source"
 SOURCE_DATABASE = "hr"
 SOURCE_SCHEMA = "public"
@@ -42,7 +42,7 @@ COLUMNS_QUERY = (
     "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns"
     " WHERE {where} ORDER BY table_schema, table_name, ordinal_position"
 )
-DUCKLAKE_WHERE = "table_catalog = 'ducklake' AND table_schema <> ?"
+DUCKLAKE_WHERE = "table_catalog = ? AND table_schema <> ?"
 SOURCE_WHERE = "table_schema = 'public' AND table_name = ANY(%s)"
 
 COLUMN_TYPES = {
@@ -240,7 +240,7 @@ def ducklake_columns() -> list[SourceColumn]:
         One entry per column, from ``information_schema.columns`` of the DuckLake catalog.
     """
     with get_lake_catalog(LakeSettings()).connect() as conn:
-        rows = conn.execute(COLUMNS_QUERY.format(where=DUCKLAKE_WHERE), [TECHNICAL_SCHEMA]).fetchall()
+        rows = conn.execute(COLUMNS_QUERY.format(where=DUCKLAKE_WHERE), [LAKE_ALIAS, TECHNICAL_SCHEMA]).fetchall()
     return [SourceColumn(schema_name=r[0], table_name=r[1], column_name=r[2], data_type=r[3]) for r in rows]
 
 
