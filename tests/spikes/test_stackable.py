@@ -82,8 +82,8 @@ def test_recipes_use_own_cluster() -> None:
         body = recipe_body(name)
         assert "spike.sh" in body
         assert "kind-up" not in body
-    assert "--name srdp " not in body
-    assert "deploy/" not in body
+        assert "--name srdp " not in body
+        assert "deploy/" not in body
     assert f"CLUSTER={CLUSTER}" in SCRIPT.read_text()
 
 
