@@ -67,7 +67,7 @@ runpy.run_module("seed", run_name="__main__")
 
 CDC_OFFSETS_SCRIPT = """
 from confluent_kafka import TopicPartition
-from etl.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
+from srdp.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
 consumer = kafka_consumer(CdcSettings())
 try:
     total = 0

@@ -19,10 +19,10 @@ from confluent_kafka import Consumer, KafkaException, TopicPartition
 from pydantic import JsonValue
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.cdc import CDC_KEYS, LSN_COLUMN, OFFSET_COLUMN, PARTITION_COLUMN, TS_COLUMN, parse_change
+from srdp.cdc import CDC_KEYS, LSN_COLUMN, OFFSET_COLUMN, PARTITION_COLUMN, TS_COLUMN, parse_change
 
 if TYPE_CHECKING:
-    from etl.cdc import StructSchema
+    from srdp.cdc import StructSchema
 
 logger = logging.getLogger("spike")
 

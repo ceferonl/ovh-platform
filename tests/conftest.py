@@ -20,6 +20,7 @@ from srdp.lineage import column_lineage_metadata
 
 if TYPE_CHECKING:
     from tests.events.fakes import ProducerFactory
+    from tests.fakes import FakeConsumer
 
     from srdp.events.model import GoldEventSettings
 
@@ -124,6 +125,14 @@ def producer_factory(monkeypatch) -> "ProducerFactory":
     fake = ProducerFactory(FakeProducer())
     monkeypatch.setattr("srdp.events.sensor.kafka_producer", fake)
     return fake
+
+
+@pytest.fixture
+def fake_consumer() -> "type[FakeConsumer]":
+    """Factory of a fake Kafka consumer over fixed messages per topic."""
+    from tests.fakes import FakeConsumer
+
+    return FakeConsumer
 
 
 @pytest.fixture

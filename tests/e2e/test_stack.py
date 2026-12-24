@@ -642,7 +642,7 @@ def topic_name(table):
 
 def test_cdc_script_sums_high_watermarks(tmp_path: Path) -> None:
     """The script prints the sum of the high watermarks of every partition and closes."""
-    package = tmp_path / "etl"
+    package = tmp_path / "srdp"
     package.mkdir()
     (package / "__init__.py").write_text("")
     (package / "cdc.py").write_text(FAKE_CDC)

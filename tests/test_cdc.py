@@ -7,9 +7,9 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from etl.cdc import KafkaChangeReader, current_state, parse_change
+from srdp.cdc import KafkaChangeReader, current_state, parse_change
 
-FIXTURES = Path(__file__).parent / "fixtures" / "debezium"
+FIXTURES = Path(__file__).parent / "projects" / "hr" / "etl" / "fixtures" / "debezium"
 
 
 def _messages(table: str) -> list[tuple[bytes, bytes]]:

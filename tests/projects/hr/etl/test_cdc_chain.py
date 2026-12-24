@@ -8,10 +8,10 @@ from polars.testing import assert_frame_equal
 from tests.lake_connection import connect_lake
 from tests.projects.hr.etl.cdc_events import SNAPSHOT_TS_MS, at
 
-from etl.cdc import CDC_KEYS
 from etl.gold_ods import ODS_TABLES
 from seed.generate import generate
 from seed.source import TABLES
+from srdp.cdc import CDC_KEYS
 from srdp.io.ducklake import DuckLakeSettings
 from srdp.ods.tables import OdsSettings, connect, read_table
 

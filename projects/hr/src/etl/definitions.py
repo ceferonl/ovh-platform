@@ -7,7 +7,6 @@ from functools import partial
 import dagster as dg
 from openlineage.client import OpenLineageClient
 
-from etl.cdc import CdcSettings, kafka_consumer, make_cdc_assets
 from etl.cdc_silver import CDC_SILVER_ASSETS, LINKED_ENTITY, UNLINKED_TABLE
 from etl.freshness import FRESHNESS_CHECKS, hr_freshness_sensor
 from etl.gold import make_gold_assets
@@ -28,6 +27,7 @@ from etl.uc3 import Uc3DeliveryEventSettings, Uc3LineageSettings, make_uc3_asset
 from etl.uc3_delivery_sensor import kafka_delivery_consumer, make_uc3_delivery_sensor
 from etl.uc3_lineage_sensor import make_uc3_lineage_sensor
 from seed.settings import SourceSettings
+from srdp.cdc import CdcSettings, kafka_consumer, make_cdc_assets
 from srdp.events.model import GoldEventSettings
 from srdp.events.sensor import make_gold_event_sensor
 from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager

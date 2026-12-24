@@ -7,7 +7,7 @@ import dagster as dg
 import pytest
 from tests.lake_connection import connect_lake
 
-from etl.cdc import make_cdc_assets
+from srdp.cdc import make_cdc_assets
 from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.ducklake import DuckLakeSettings, ducklake_catalog_from_env
 from srdp.io.io_manager import lake_io_manager

@@ -9,10 +9,10 @@ import polars.selectors as cs
 import pytest
 from tests.projects.hr.etl.cdc_events import LOAD_ID, SNAPSHOT_TS_MS, EventLog, at
 
-from etl.cdc import CDC_KEYS, parse_change
 from etl.cdc_silver import cdc_employments, cdc_organisations, cdc_persons, change_versions, link_employments
 from etl.silver import SilverSplit
 from seed.generate import generate
+from srdp.cdc import CDC_KEYS, parse_change
 from srdp.quarantine import quarantine_rows
 
 FIXTURES = Path(__file__).parent / "fixtures" / "debezium"

@@ -8,7 +8,7 @@ from typing import NamedTuple
 import dagster as dg
 import polars as pl
 import pytest
-from tests.projects.hr.etl.cdc_events import EventLog, FakeConsumer
+from tests.projects.hr.etl.cdc_events import EventLog
 
 TIED_LOAD_ID = "9000.1"
 
@@ -67,12 +67,6 @@ def tied_version(
 
 
 @pytest.fixture
-def fake_consumer():
-    """Factory of a fake Kafka consumer over fixed messages per topic."""
-    return FakeConsumer
-
-
-@pytest.fixture
 def uc3_env(minimal_env, monkeypatch):
     """Environment of the pad D overlay, which adds the UC3 assets and sensors; no broker is reached."""
     monkeypatch.setenv("UC3_SFTP_LINEAGE_NAMESPACE", "sftp://uc3-sftp-receiver:2222")
@@ -96,7 +90,7 @@ def pad_d(ducklake_settings, monkeypatch):
     monkeypatch.setenv("HR_CDC_USERNAME", "cdc-reader")
     monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
     log = EventLog()
-    monkeypatch.setattr("etl.cdc.kafka_consumer", lambda _settings: log.consumer())
+    monkeypatch.setattr("srdp.cdc.kafka_consumer", lambda _settings: log.consumer())
     defs = importlib.reload(importlib.import_module("etl.definitions")).defs
 
     def run() -> dg.ExecuteInProcessResult:
