@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import traceback
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
@@ -169,7 +170,9 @@ def open_answers() -> dict[tuple[str, str], object]:
     return {
         ("GET", f"/repos/{REPO}/git/ref/heads/main"): {"object": {"sha": "mainsha"}},
         ("POST", f"/repos/{REPO}/git/refs"): {},
-        ("PUT", f"/repos/{REPO}/contents/deploy/opentofu/ovhcloud/pad-c/envs/dev/DESTROY"): {},
+        ("PUT", f"/repos/{REPO}/contents/deploy/opentofu/ovhcloud/pad-c/envs/dev/DESTROY"): {
+            "content": {"sha": "filesha"}
+        },
         ("POST", f"/repos/{REPO}/pulls"): {"html_url": "https://github.com/example/demo/pull/10"},
     }
 
@@ -214,9 +217,26 @@ def test_open_pr_body_names_apply_command() -> None:
 
 
 def test_token_not_in_error() -> None:
-    """A failed request raises HTTPError whose text holds no token."""
-    github, _ = make_github({("GET", f"/repos/{REPO}/git/ref/heads/main"): 403})
+    """The token is only in the authorization header, also on a failed request."""
+    github, api = make_github({("GET", f"/repos/{REPO}/git/ref/heads/main"): 403})
     with pytest.raises(urllib.error.HTTPError) as caught:
         open_destroy_pr(github, "dev", NOW)
-    assert SECRET_TOKEN not in str(caught.value)
-    assert SECRET_TOKEN not in repr(caught.value)
+    assert api.calls
+    for _, path, body, headers in api.calls:
+        assert SECRET_TOKEN not in path
+        assert SECRET_TOKEN not in json.dumps(body)
+        assert headers["authorization"] == f"Bearer {SECRET_TOKEN}"
+        assert all(SECRET_TOKEN not in value for key, value in headers.items() if key != "authorization")
+    trace = "".join(traceback.format_exception(caught.value))
+    assert SECRET_TOKEN not in trace
+
+
+@pytest.mark.parametrize(
+    ("answer", "field"),
+    [({}, "object.sha"), ({"object": {}}, "object.sha"), ({"object": {"sha": 5}}, "object.sha")],
+)
+def test_wrong_response_names_field(answer: object, field: str) -> None:
+    """A response of the wrong shape raises ValueError that names the field."""
+    github, _ = make_github({("GET", f"/repos/{REPO}/git/ref/heads/main"): answer})
+    with pytest.raises(ValueError, match=field.replace(".", r"\.")):
+        open_destroy_pr(github, "dev", NOW)

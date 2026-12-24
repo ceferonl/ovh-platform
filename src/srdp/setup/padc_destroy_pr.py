@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from http.client import HTTPResponse
 from pathlib import Path
 from typing import NamedTuple, TypedDict
@@ -63,8 +64,62 @@ class _Pull(TypedDict):
     html_url: str
 
 
+class _Content(TypedDict):
+    sha: str
+
+
 class _Token(TypedDict):
     token: str
+
+
+def _field(data: object, *keys: str) -> object:
+    """Return the value at the key path of a parsed response.
+
+    Raises:
+        ValueError: A key is missing. The message names it.
+    """
+    value = data
+    for key in keys:
+        if not isinstance(value, dict) or key not in value:
+            msg = f"GitHub response has no field {'.'.join(keys)!r}"
+            raise ValueError(msg)
+        value = value[key]
+    return value
+
+
+def _str_field(data: object, *keys: str) -> str:
+    value = _field(data, *keys)
+    if not isinstance(value, str) or not value:
+        msg = f"GitHub response field {'.'.join(keys)!r} is not a non-empty string"
+        raise ValueError(msg)
+    return value
+
+
+def parse_ref(data: object) -> _Ref:
+    """Parse a git ref response."""
+    return _Ref(object=_Object(sha=_str_field(data, "object", "sha")))
+
+
+def parse_pull(data: object) -> _Pull:
+    """Parse a pull request response."""
+    return _Pull(html_url=_str_field(data, "html_url"))
+
+
+def parse_pulls(data: object) -> list[_Pull]:
+    """Parse a list of pull requests.
+
+    Raises:
+        ValueError: The response is not a list, or an item has no ``html_url``.
+    """
+    if not isinstance(data, list):
+        msg = "GitHub response for the pull list is not a list"
+        raise ValueError(msg)  # noqa: TRY004  # a wrong response shape is a bad value
+    return [parse_pull(item) for item in data]
+
+
+def parse_content(data: object) -> _Content:
+    """Parse a contents write response."""
+    return _Content(sha=_str_field(data, "content", "sha"))
 
 
 def parse_repo(url: str) -> str:
@@ -127,8 +182,7 @@ def installation_token(app_token: str, installation_id: str, urlopen: Opener = u
         urllib.error.HTTPError: GitHub refuses the JWT.
     """
     path = f"/app/installations/{installation_id}/access_tokens"
-    answer: _Token = json.loads(_request(urlopen, "POST", path, app_token))
-    return answer["token"]
+    return _Token(token=_str_field(json.loads(_request(urlopen, "POST", path, app_token)), "token"))["token"]
 
 
 class GitHub:
@@ -158,7 +212,7 @@ class GitHub:
         try:
             self.get(path)
         except urllib.error.HTTPError as err:
-            if err.code == 404:  # noqa: PLR2004
+            if err.code == HTTPStatus.NOT_FOUND:
                 return False
             raise
         return True
@@ -182,7 +236,7 @@ def ensure_no_destroy_branch(github: GitHub, env: str) -> None:
     branch = branch_name(env)
     if not github.exists(f"/git/ref/heads/{branch}"):
         return
-    pulls: list[_Pull] = github.get(f"/pulls?head={github.owner}:{branch}&state=open")  # ty: ignore[invalid-assignment]
+    pulls = parse_pulls(github.get(f"/pulls?head={github.owner}:{branch}&state=open"))
     if pulls:
         msg = f"destroy of {env} is already open: {pulls[0]['html_url']}"
     else:
@@ -215,22 +269,26 @@ def open_destroy_pr(github: GitHub, env: str, now: datetime) -> str:
         The ``html_url`` of the new PR.
     """
     branch = branch_name(env)
-    main: _Ref = github.get("/git/ref/heads/main")  # ty: ignore[invalid-assignment]
+    main = parse_ref(github.get("/git/ref/heads/main"))
     github.send("POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": main["object"]["sha"]})
     content = f"Destroy van {env} via Atlantis, geopend door just padc-down {env} op {now:%Y-%m-%dT%H:%MZ} (#337).\n"
-    github.send(
-        "PUT",
-        f"/contents/{ENV_DIR}/{env}/DESTROY",
-        {
-            "message": f"Destroy van {env} via Atlantis (#337)",
-            "content": base64.b64encode(content.encode()).decode(),
-            "branch": branch,
-        },
+    parse_content(
+        github.send(
+            "PUT",
+            f"/contents/{ENV_DIR}/{env}/DESTROY",
+            {
+                "message": f"Destroy van {env} via Atlantis (#337)",
+                "content": base64.b64encode(content.encode()).decode(),
+                "branch": branch,
+            },
+        )
     )
-    pull: _Pull = github.send(  # ty: ignore[invalid-assignment]
-        "POST",
-        "/pulls",
-        {"title": f"Destroy van pad-C-omgeving {env}", "head": branch, "base": "main", "body": _pr_body(env)},
+    pull = parse_pull(
+        github.send(
+            "POST",
+            "/pulls",
+            {"title": f"Destroy van pad-C-omgeving {env}", "head": branch, "base": "main", "body": _pr_body(env)},
+        )
     )
     return pull["html_url"]
 
