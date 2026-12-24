@@ -220,7 +220,7 @@ De sleutels van de operator voor een lokale break-glass-apply staan in `~/.confi
 ### 5.1 Headscale
 
 - Eén VM in het hub-project met een publiek IP, de hostnaam `mesh.hhs.platform.cefero.nl`, een Let's Encrypt-certificaat via TLS-ALPN-01 *(uitkomst #125, eigen keuze)*, de ingebouwde DERP-relay met STUN op UDP 3478, en SQLite.
-- De ACL weigert standaard alles. Operators bereiken per omgeving de subnet-range en het API-adres op poort 443.
+- De ACL weigert standaard alles. Operators bereiken per omgeving de subnet-range en het API-adres op poort 443. Operators bereiken ook `tag:atlantis-<server>` op poort 4141 (#338).
 - `tagOwners` en `autoApprovers.routes` koppelen `tag:router-<env>` aan die routes.
 - MagicDNS staat aan. `extra_records_path` wijst naar een bestand met één record per operator-hostnaam, zoals `dagster.ops.dev.hhs.platform.cefero.nl`, naar het vaste privé-IP van de load balancer van die omgeving (§7). `extra_records` neemt volledige namen en geen wildcards *(eigen keuze na spec-review, r1-f11)*.
 - Zitadel speelt geen rol in het aanmelden, zodat beheer werkt als het cluster stuk is (ADR 0015).
@@ -260,7 +260,7 @@ De belangrijkste regels:
   De Apps staan niet op de allowlist, dus een App van Atlantis kan geen commando geven aan een van beide servers.
   De rechten en webhook-events van de Apps staan in `docs/06-deployment.md`.
   #237 maakt de Apps aan en installeert ze (#254).
-- Een reverse proxy laat alleen het webhook-pad door. De firewall op de VM laat poort 4141 niet toe, en Traefik stuurt alleen `POST /events` door. Toegang tot de UI over de mesh komt met #338, als de VM in de mesh zit (besluit 5 van #133, 2026-12-23).
+- Een reverse proxy laat alleen het webhook-pad door. De firewall op de VM laat poort 4141 alleen toe op `tailscale0`, en Traefik stuurt alleen `POST /events` door. Toegang tot de UI loopt over de mesh (#338): de VM zit als `atlantis-<server>` in de mesh, en operators openen `http://atlantis-<server>.nodes.mesh.internal:4141` (besluit 5 van #133, 2026-12-23). De link naar de UI in de PR-comments van Atlantis wijst naar de publieke naam en geeft daar 404.
 - De hostnamen liggen in de zone van de omgeving, `atlantis.dev.hhs.<parent_zone>` voor `nonprod` en `atlantis.prod.hhs.<parent_zone>` voor `prod`. De DNS-01-sleutel van een server mag dan alleen records in die ene zone wijzigen, want een sleutel op de bovenste zone kan de NS-delegaties wijzigen. Elke server houdt al de apply-sleutels van die omgeving, dus de DNS-sleutel geeft geen extra macht (besluit 2 van #133, 2026-12-23).
 - De server-side config van Atlantis kent geen `projects`. Elke server zet daarom `repo_config_file` op zijn eigen bestand in de repo (`deploy/opentofu/ovhcloud/pad-c/atlantis-nonprod.yaml` of `atlantis-prod.yaml`). `allowed_workflows` staat alleen op de workflows van de eigen omgevingen en `allow_custom_workflows` is `false`. `allowed_workflows` en de mapcontrole in `padc-run` houden een PR tegen die de workflow van een omgeving wisselt (besluit 4 van #133, 2026-12-23).
   De code van een PR draait tijdens `plan` als `padc-<env>-plan` en tijdens `apply` als `padc-<env>-apply`.
@@ -306,7 +306,7 @@ De mesh-router routeert verkeer van `tailscale0` naar het subnet, en een drop in
 De poorten per VM:
 
 - Headscale (`hub/mesh.tf`): TCP 443 en UDP 3478 vanaf `0.0.0.0/0`, en TCP 22 vanaf `operator_ssh_cidr`.
-- Atlantis (`hub/atlantis.tf`): TCP 443 vanaf elke range in `github_hook_cidrs`, en TCP 22 vanaf `operator_ssh_cidr`. Poort 4141 blijft dicht.
+- Atlantis (`hub/atlantis.tf`): TCP 443 vanaf elke range in `github_hook_cidrs`, en TCP 22 vanaf `operator_ssh_cidr`. Poort 4141 staat alleen open op de interface `tailscale0`, en de ACL laat alleen `group:operators` toe.
 - Mesh-router (`modules/mesh-router/main.tf`): geen inkomende regel.
 
 Alle bronnen zijn IPv4, want de validaties weigeren IPv6.
