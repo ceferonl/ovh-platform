@@ -186,3 +186,16 @@ run "same_user_data_keeps_router" {
     error_message = "The key must be in the cloud-init of the router."
   }
 }
+
+run "new_network_updates_router" {
+  command = plan
+
+  variables {
+    network_id = "mock-network-2"
+  }
+
+  assert {
+    condition     = ovh_cloud_instance.this.networks[0].network_id == "mock-network-2"
+    error_message = "A new network must show in the plan of the router."
+  }
+}

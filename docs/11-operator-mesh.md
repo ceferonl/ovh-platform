@@ -275,11 +275,11 @@ OpenTofu then marks the router as tainted.
 1. Check that the router is online with `headscale nodes list`.
 2. Run `just _padc-tofu <env> APPLY untaint 'module.mesh_router[0].ovh_cloud_instance.this'`.
 
-After that, each plan shows an in-place update of the router for `auto_assign_public_ip`.
-The provider does not store that value in the state.
-An apply of that update ends with the same error.
-In dev on 2026-12-24 the router was not tainted after it, and it kept its hypervisor and its address (#236).
-The next plan shows the update again.
+The provider does not store `auto_assign_public_ip` in the state.
+The router module ignores changes to that value, so the next plan does not show an update for it (#447).
+The plan of dev showed `No changes` on 2026-12-24.
+A change of the network or the subnet still shows in the plan.
+The module sets the value to `false` when it creates a router.
 
 ## Connections through the mesh time out
 
