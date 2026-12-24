@@ -41,7 +41,27 @@ De maintainer beslist of een video publiek wordt.
   Ze controleert de ondertitels, `rapport.txt` en `record.log` ook op de persoonsgegevens en accountgegevens.
 - De opname stopt als een ondertitel buiten de grenzen valt of niet in zijn segment past.
 - De opname stopt als de video langer dan 180 seconden is.
-- Elke scène controleert wat de ondertitels zeggen, en stopt als dat niet klopt.
+- De scènes van video 2 op het platform controleren een deel van wat de ondertitels zeggen, en de opname stopt als zo'n controle faalt.
+
+| Scène van video 2 | Controle |
+|---|---|
+| Login | De knop van Microsoft en daarna het invulveld van Microsoft verschijnen. |
+| Startpagina | Na het inloggen verschijnt minstens één kaart. |
+| Run | De tag `Every 10 minutes` verschijnt, en de job had in de laatste 30 minuten een geslaagde run. |
+| API | Het antwoord heeft een geslaagde status en minstens één medewerker. |
+| Zonder mesh | De browser meldt `ERR_NAME_NOT_RESOLVED`. |
+| Met mesh | De pagina toont een actieve knop `Reload`. |
+
+De titelpagina, de knip en de slotpagina zijn eigen pagina's van de opname, zonder controle.
+Geen controle toetst de volgende uitspraken uit de ondertitels.
+
+- Het platform draait in de cloud van OVHcloud.
+- Alle gegevens zijn verzonnen.
+- Het invullen is geknipt omdat er een e-mailadres staat.
+- De startpagina opent alle onderdelen.
+- De schedule van de keten staat aan.
+- Alleen wie de rol `hr-reader` heeft, krijgt het antwoord van de API.
+- Dagster beheren kan alleen via de mesh.
 
 De scan leest geen afbeeldingen, canvassen, gesloten shadow roots of tekst uit CSS.
 Ze mist ook een waarde die korter dan 500 ms in beeld staat.
@@ -63,7 +83,7 @@ De video knipt het invullen van het e-mailadres en het wachtwoord weg.
 - `~/.config/platform/entra-user.secrets` bestaat met mode 600, zoals voor [`entra-check`](../reference/zitadel-entra.md).
 - Het account heeft de rol `hr-reader` en heeft één keer eerder ingelogd.
 - De machine heeft de toegang tot de hub die `just padc-mesh-probe` vraagt.
-- `ffmpeg`, `ffprobe`, `certutil`, `git`, `tailscale`, `tailscaled`, `tofu` en `jq` staan geïnstalleerd.
+- `uv`, `just`, `ffmpeg`, `ffprobe`, `certutil`, `git`, `tailscale`, `tailscaled`, `tofu`, `jq`, `curl` en `ssh` staan geïnstalleerd.
 - Poort 1055 op `localhost` is vrij.
 - De variabelen `DEBUG` en `PWDEBUG` zijn leeg.
 - Een apply van de hub vraagt toegang tot de API van OVHcloud.
@@ -79,7 +99,9 @@ De gebruiker `probe` heeft alleen tijdens de opname toegang tot het beheeradres.
 2. Voeg `probe` toe aan `TF_VAR_operators` in hetzelfde bestand.
 3. Draai `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
 4. Controleer dat het plan alleen `terraform_data.headscale_files` vervangt.
-   Vervangt het ook `terraform_data.atlantis_files` of `terraform_data.atlantis_env` door een andere wijziging, sluit die dan uit met `-exclude`.
+   Soms vervangt het door een andere wijziging ook `terraform_data.atlantis_files` of `terraform_data.atlantis_env`.
+   Sluit die resources dan uit met `-exclude` en draai het plan opnieuw.
+   Wijzigt het plan iets anders, stop dan en pas het niet toe.
 5. Draai `just padc-hub-apply`.
 6. Neem de video op.
 
@@ -105,7 +127,7 @@ De chartversie komt uit de GitOps-map van de omgeving in die werkkopie.
 ### Bekende beperking
 
 De opname stopt als er meer dan 2 seconden tussen twee volledige scans zit.
-Dat gebeurt als de machine die opneemt te weinig vrij geheugen heeft.
+Dat kan gebeuren als de machine die opneemt te weinig vrij geheugen heeft.
 Neem dan opnieuw op wanneer de machine rustig is.
 
 ### Opnames

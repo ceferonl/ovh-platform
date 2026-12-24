@@ -156,7 +156,7 @@ The command gets these variables.
 | Variable | Value |
 |---|---|
 | `MESH_PROXY` | The SOCKS5 proxy into the mesh, as `host:port`. |
-| `MESH_OPS_ADDRESS` | The address of `dagster.ops.<domain>`. It is empty when the mesh has no such record. |
+| `MESH_OPS_ADDRESS` | The address of `dagster.ops.<domain>`. It is empty when the mesh has no such record. It is also empty when the lookup fails, and the script then prints a warning. |
 | `MESH_SOCKET` | The socket for `tailscale --socket`. |
 | `MESH_HUB_ADDRESS` | The public address of the Headscale VM. Do not log it or show it. |
 | `MESH_WORK_DIR` | A private folder that the session removes at the end. |
@@ -164,7 +164,13 @@ The command gets these variables.
 The command gets no input on stdin, and it runs in its own process group.
 At every exit the script removes the node, the user, the key and the folder.
 It cannot clean up after `SIGKILL` or a power failure.
-The next session of the same environment then removes what is left.
+The private `tailscaled` can then keep running and hold port 1055, so the next session stops at its port check.
+Do these steps.
+
+1. Stop the leftover `tailscaled` that has `--socks5-server=localhost:1055`.
+2. Remove its temporary folder, which is the parent of its `--statedir` folder.
+3. Start a session of the same environment.
+   It removes the node and the user with its keys from the hub.
 When a cleanup call fails, the script prints the command to run by hand.
 
 ## Reach the Dagster webserver
