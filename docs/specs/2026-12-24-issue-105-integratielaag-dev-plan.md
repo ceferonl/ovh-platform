@@ -920,11 +920,10 @@ git commit -m "feat(padd): Gravitee-setup met instelbare upstream en een eigen i
 - Create: `deploy/kubernetes/hhs-integration-chart/Chart.yaml`, `values.yaml`, `templates/_helpers.tpl`
 - Create: `templates/kafka-connect.yaml`, `templates/uc3.yaml`, `templates/uc3-replay-cronjob.yaml`, `templates/camel-soap.yaml`, `templates/soap-stub-cronjob.yaml`, `templates/kafka-verify-cronjob.yaml`, `templates/uc3-sftp-receiver.yaml`, `templates/gravitee-setup-job.yaml`
 - Create: `tests/deploy/test_hhs_integration_chart.py`, `templates/uc3-ca-configmap.yaml`, `files/uc3-ca.pem`
-- Modify: `deploy/docker/uc3-sftp-receiver/entrypoint.sh`, `deploy/docker/uc3-sftp-receiver/sshd_config:5`
 
 **Interfaces:**
 - Produces, Gravitee-setup: de Job zet `OEAPI_SPEC_URL=file:///opt/gravitee-setup/openapi.json` (Task 12), en `GRAVITEE_UPSTREAM` uit `graviteeSetup.upstream`.
-- Produces, SFTP-ontvanger: `entrypoint.sh` kopieert `/run/uc3-server-keys/authorized_keys` naar `/tmp/ssh/authorized_keys` met mode 600, onder de `umask 077` die al geldt, en `sshd_config` zet `AuthorizedKeysFile /tmp/ssh/authorized_keys`. Een Secret-volume met `fsGroup` heeft een map die `StrictModes` van sshd weigert, en de kopie in `/tmp` heeft dat probleem niet. Op Compose verandert alleen de plek van de kopie.
+- Produces, SFTP-ontvanger: `sshd_config`, `entrypoint.sh` en Compose blijven gelijk. `StrictModes` van sshd controleert het bestand en elke bovenliggende map tot `/`, en weigert een map met group- of world-schrijfrecht. De root van een Secret-volume (`1777`), een `emptyDir` (`0777`) en `/tmp` hebben dat recht. Daarom koppelt de chart alleen het bestand: de sleutel `authorized_keys` van `integration-uc3` met `subPath: authorized_keys` op `/run/uc3-server-keys/authorized_keys`, uit een Secret-volume met `defaultMode: 0440`. De bovenliggende mappen `/run/uc3-server-keys`, `/run` en `/` komen dan uit het image en de runtime.
 - Produces, CA van UC3: een ConfigMap `uc3-ca` uit `files/uc3-ca.pem`, gekoppeld op `/etc/uc3-ca/ca.pem`, en `UC3_CA_FILE=/etc/uc3-ca/ca.pem` als `uc3.caFile` leeg is. `PemTrust` vertrouwt precies één certificaat (`integration/uc3/src/main/java/nl/hhs/integration/uc3/PemTrust.java:14-55`), en UC3 haalt zijn token over TLS bij `https://auth.<domain>`. Zoek de root-CA van die keten met `openssl s_client -connect auth.dev.hhs.demo-platform.eu:443 -showcerts </dev/null`, en zet het openbare PEM van die root (zoals ISRG Root X1) in `files/uc3-ca.pem`. Een root-certificaat is geen secret.
 - Produces, `values.yaml`:
 
@@ -984,9 +983,7 @@ def test_sftp_service_matches_known_hosts(): ...        # Service uc3-sftp-recei
 def test_chart_lints(): ...                             # helm lint slaagt
 def test_gravitee_setup_reads_bundled_spec(): ...       # OEAPI_SPEC_URL is file:///opt/gravitee-setup/openapi.json, niet https://api.<domain>
 def test_uc3_ca_file_is_mounted(): ...                  # UC3_CA_FILE ligt onder de mount van ConfigMap uc3-ca, en het PEM heeft precies één certificaat
-
-# tests/deploy/test_compose_pad_d_uc3.py
-def test_sftp_authorized_keys_copied_to_tmp(): ...      # sshd_config leest /tmp/ssh/authorized_keys, en entrypoint.sh kopieert met mode 600
+def test_sftp_keys_mounted_as_single_file(): ...        # mountPath gelijk aan AuthorizedKeysFile in sshd_config, met subPath authorized_keys en defaultMode 0440
 ```
 
 - [ ] **Step 2: Draai de tests en zie ze falen**
@@ -1001,15 +998,16 @@ Elk template begint met `{{- if .Values.<onderdeel>.enabled }}`.
 
 - [ ] **Step 4: Draai de tests en zie ze slagen**
 
-Run: `PYTEST tests/deploy/test_hhs_integration_chart.py tests/deploy/test_chart.py tests/deploy/test_compose_pad_d_uc3.py -v`
+Run: `PYTEST tests/deploy/test_hhs_integration_chart.py tests/deploy/test_chart.py -v`
 Expected: PASS.
-Run: `docker build -t hhs-uc3-sftp-receiver:test deploy/docker/uc3-sftp-receiver`
-Expected: de build slaagt.
+Run: `docker build -t hhs-uc3-sftp-receiver:test deploy/docker/uc3-sftp-receiver && docker run --rm --entrypoint stat hhs-uc3-sftp-receiver:test -c '%a %U %n' / /run`
+Expected: de build slaagt, en `/` en `/run` hebben geen group- of world-schrijfrecht en zijn van `root`. Heeft een van beide dat recht wel, stop dan en stel de keuze met `lighthouse ask`.
+De live SFTP-login bewijst Task 19 Step 6 met `padd-uc3-check dev`.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add deploy/kubernetes/hhs-integration-chart deploy/docker/uc3-sftp-receiver tests/deploy/test_hhs_integration_chart.py tests/deploy/test_compose_pad_d_uc3.py
+git add deploy/kubernetes/hhs-integration-chart tests/deploy/test_hhs_integration_chart.py
 git commit -m "feat(padd): chart hhs-integration voor de integratielaag (#105)"
 ```
 
