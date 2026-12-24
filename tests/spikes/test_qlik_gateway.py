@@ -155,6 +155,20 @@ def test_gateway_publishes_no_port() -> None:
     assert environment["ALLOW_SOURCES"] == "cube"
 
 
+def test_gateway_shares_selinux_level() -> None:
+    """Both gateway services use the same fixed SELinux level, so they can read their shared volumes."""
+    levels = [
+        [option for option in service["security_opt"] if option.startswith("label=level:")]
+        for service in _override("gateway.override.yml").values()
+    ]
+    assert levels == [["label=level:s0:c306,c317"]] * 2
+
+
+def test_agent_tmp_starts_empty() -> None:
+    """The agent gets an empty /tmp, without the root-owned files of its image."""
+    assert _override("gateway.override.yml")[AGENT]["tmpfs"] == ["/tmp:notmpcopyup"]  # noqa: S108
+
+
 def test_gateway_merged_config() -> None:
     """Merged with the Qlik file, every override service exists and no port is published."""
     paths = run.GatewayPaths(repo_root=REPO_ROOT, qlik_compose=run.default_qlik_compose())
