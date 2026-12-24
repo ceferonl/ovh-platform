@@ -8,7 +8,6 @@ from collections.abc import Sequence
 
 from etl.catalog import HR_CATALOG, HR_EXPECTATION
 from etl.location import CODE_LOCATION_NAME
-from etl.uc3 import UC3_ROUTE, gold_node, uc3_lineage_settings
 from seed.settings import SourceSettings
 from srdp.delivery.check import check_delivery_path, delivery_node_id, print_delivery_count
 from srdp.io.lake import LakeSettings, get_lake_catalog, lineage_namespace
@@ -32,8 +31,9 @@ USAGE = (
 
 def _check_uc3_path() -> None:
     """Follow the lineage from the SFTP dataset of UC3 back to the gold employee dataset."""
-    target = gold_node(lineage_namespace(LakeSettings().format))
-    start = delivery_node_id(uc3_lineage_settings(), UC3_ROUTE)
+    uc3 = importlib.import_module("etl.uc3")
+    target = uc3.gold_node(lineage_namespace(LakeSettings().format))
+    start = delivery_node_id(uc3.uc3_lineage_settings(), uc3.UC3_ROUTE)
     try:
         check_delivery_path(LineageSettings(), start, target)
     except (OSError, LineageCheckError) as err:
@@ -43,8 +43,9 @@ def _check_uc3_path() -> None:
 
 def _count_uc3_deliveries(ce_id: str) -> None:
     """Count the UC3 deliveries of one ``ce_id``."""
+    route = importlib.import_module("etl.uc3").UC3_ROUTE
     try:
-        print_delivery_count(CheckSettings(), UC3_ROUTE, ce_id)
+        print_delivery_count(CheckSettings(), route, ce_id)
     except (OSError, OrchestrationCheckError) as err:
         logger.exception("UC3 delivery count failed")
         raise SystemExit(1) from err

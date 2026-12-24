@@ -70,7 +70,7 @@ def test_two_events_per_delivery(dagster_instance):
 
 
 def test_run_id_follows_gold_ce_id(dagster_instance):
-    """Both run ids derive from uc3/ce_id and their asset key."""
+    """Both run ids derive from edu/ce_id and their asset key."""
     _deliver(dagster_instance, CE_ID)
     (record,) = _records(dagster_instance)
 

@@ -2,6 +2,7 @@
 """Tests for the command line of the hr code location."""
 
 import importlib
+import pkgutil
 import sys
 from collections.abc import Mapping
 from types import SimpleNamespace
@@ -40,6 +41,14 @@ def test_unknown_command_exits_two(
     )
 
 
+def _forget_etl(monkeypatch: pytest.MonkeyPatch, blocked: set[str]) -> None:
+    """Empty the module cache of etl for one test, and make the import of each blocked module fail."""
+    for name in ["etl", *(f"etl.{module.name}" for module in pkgutil.iter_modules(etl.__path__))]:
+        monkeypatch.setitem(sys.modules, name, None)
+        if name.removeprefix("etl.") not in blocked:
+            monkeypatch.delitem(sys.modules, name)
+
+
 def test_schedule_needs_no_definitions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Schedule off works while the definitions do not load."""
     queries: list[str] = []
@@ -48,9 +57,7 @@ def test_schedule_needs_no_definitions(monkeypatch: pytest.MonkeyPatch) -> None:
         queries.append(query)
         return STOPPED[len(queries) - 1]
 
-    monkeypatch.setattr(etl, "cli", etl.cli)
-    monkeypatch.delitem(sys.modules, "etl.cli")
-    monkeypatch.setitem(sys.modules, "etl.definitions", None)
+    _forget_etl(monkeypatch, blocked={"definitions", "uc3", "gold", "silver", "gold_ods"})
     monkeypatch.setattr("srdp.orchestration.control.post_graphql", post)
     importlib.import_module("etl.cli").main(["schedule", "off"])
     assert queries[0] == SCHEDULE_ID
