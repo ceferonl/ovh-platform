@@ -1,11 +1,15 @@
 """Check the Strimzi Kafka profile base offline against the Compose init script."""
 
+import os
 import re
+from pathlib import Path
 
 import yaml
 from tests.deploy.test_gitops import REPO_ROOT, kustomize_build
 
 BASE = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "base"
+OVERLAY = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "overlays" / "ovhcloud"
+PROBES = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "components" / "spike-probes"
 INIT_SCRIPT = REPO_ROOT / "deploy" / "docker" / "hhs-kafka-init.sh"
 RFC1123 = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
@@ -214,3 +218,156 @@ def test_base_storage_has_no_class() -> None:
     """No node pool storage volume sets a class."""
     pool = render("KafkaNodePool")[0]
     assert all("class" not in volume for volume in pool["spec"]["storage"]["volumes"])
+
+
+def render_overlay(tmp_path: Path, *, with_probes: bool = False) -> list[dict]:
+    """Return the documents of the ovhcloud overlay, with spike-probes when asked."""
+    lines = [
+        "apiVersion: kustomize.config.k8s.io/v1beta1",
+        "kind: Kustomization",
+        f"resources: [{os.path.relpath(OVERLAY, tmp_path)}]",
+    ]
+    if with_probes:
+        lines.append(f"components: [{os.path.relpath(PROBES, tmp_path)}]")
+    (tmp_path / "kustomization.yaml").write_text("\n".join(lines) + "\n")
+    return [d for d in yaml.safe_load_all(kustomize_build(tmp_path)) if isinstance(d, dict)]
+
+
+def overlay_doc(tmp_path: Path, kind: str) -> dict:
+    """Return the first overlay document of one kind."""
+    return next(d for d in render_overlay(tmp_path) if d["kind"] == kind)
+
+
+def probe_docs(tmp_path: Path, kind: str) -> list[dict]:
+    """Return the spike-probes documents of one kind."""
+    return [
+        d for d in render_overlay(tmp_path, with_probes=True) if d["kind"] == kind and "spike" in d["metadata"]["name"]
+    ]
+
+
+def test_overlay_storage_is_cinder(tmp_path: Path) -> None:
+    """The ovhcloud overlay sets a csi-cinder StorageClass on the node pool."""
+    volumes = overlay_doc(tmp_path, "KafkaNodePool")["spec"]["storage"]["volumes"]
+    assert len(volumes) == 1
+    assert volumes[0]["class"] == "csi-cinder-high-speed"
+    assert volumes[0]["size"] == "10Gi"
+    assert volumes[0]["type"] == "persistent-claim"
+
+
+def test_overlay_external_listener_is_restricted(tmp_path: Path) -> None:
+    """The external listener is nodeport with Local traffic policy, mTLS and one ipBlock peer."""
+    listeners = {x["name"]: x for x in overlay_doc(tmp_path, "Kafka")["spec"]["kafka"]["listeners"]}
+    external = listeners["external"]
+    assert (external["port"], external["type"], external["tls"]) == (9094, "nodeport", True)
+    assert external["authentication"]["type"] == "tls"
+    assert external["configuration"]["externalTrafficPolicy"] == "Local"
+    assert external["networkPolicyPeers"] == [{"ipBlock": {"cidr": "CHANGE_ME_CLIENT_CIDR"}}]
+
+
+def test_overlay_keeps_internal_tls_listener(tmp_path: Path) -> None:
+    """The overlay still has the internal tls listener of the base."""
+    listeners = {x["name"]: x for x in overlay_doc(tmp_path, "Kafka")["spec"]["kafka"]["listeners"]}
+    assert (listeners["tls"]["port"], listeners["tls"]["type"]) == (9093, "internal")
+
+
+def test_overlay_pins_kafka_version(tmp_path: Path) -> None:
+    """The overlay pins Kafka 4.3.2 with metadata version 4.3-IV0."""
+    kafka = overlay_doc(tmp_path, "Kafka")["spec"]["kafka"]
+    assert (kafka["version"], kafka["metadataVersion"]) == ("4.3.2", "4.3-IV0")
+
+
+def test_overlay_spreads_brokers_over_nodes(tmp_path: Path) -> None:
+    """The node pool has a required pod anti-affinity on kubernetes.io/hostname."""
+    pod = overlay_doc(tmp_path, "KafkaNodePool")["spec"]["template"]["pod"]
+    terms = pod["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert [t["topologyKey"] for t in terms] == ["kubernetes.io/hostname"]
+
+
+def test_overlay_sets_broker_resources(tmp_path: Path) -> None:
+    """The node pool requests 500m CPU and 2Gi memory, limits memory, and sets a 1g heap."""
+    spec = overlay_doc(tmp_path, "KafkaNodePool")["spec"]
+    assert spec["resources"] == {"requests": {"cpu": "500m", "memory": "2Gi"}, "limits": {"memory": "2Gi"}}
+    assert spec["jvmOptions"] == {"-Xms": "1g", "-Xmx": "1g"}
+
+
+def test_overlay_commits_no_ip(tmp_path: Path) -> None:
+    """The overlay holds only the CHANGE_ME_CLIENT_CIDR placeholder, no IPv4 address."""
+    text = "\n".join(p.read_text() for p in OVERLAY.iterdir())
+    assert "CHANGE_ME_CLIENT_CIDR" in text
+    assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)
+
+
+OPERATIONS = {"readwrite": frozenset({"Read", "Write", "Describe"}), "admin": frozenset({"All"})}
+# locals.acl_rules of deploy/opentofu/ovhcloud/kafka-spike/main.tf, without the hr-cdc-managed topic
+# that only the managed Kafka had. admin on spike.connect-* becomes All on prefix spike.connect-.
+EXPECTED_TOPIC_ACLS = {
+    ("spike-connect", "topic", "spike.hr-cdc.public.employee", "literal", OPERATIONS["readwrite"]),
+    ("spike-connect", "topic", "spike.connect-", "prefix", OPERATIONS["admin"]),
+    ("spike-dagster", "topic", "spike.gold.events", "literal", OPERATIONS["readwrite"]),
+    ("spike-camel", "topic", "spike.camel", "literal", OPERATIONS["readwrite"]),
+    ("spike-probe", "topic", "spike.probe", "literal", OPERATIONS["readwrite"]),
+}
+# Consumer groups: spike.py:496-498 (probe, dagster, cdc), connect-worker.properties.tmpl:30 (spike-connect)
+# and the groupId spike-camel-{{env:KAFKA_SPIKE_RUN_ID}} of the Camel route.
+EXPECTED_GROUP_ACLS = {
+    ("spike-connect", "group", "spike-connect", "literal", frozenset({"Read"})),
+    ("spike-connect", "group", "spike-cdc-", "prefix", frozenset({"Read"})),
+    ("spike-dagster", "group", "spike-dagster-", "prefix", frozenset({"Read"})),
+    ("spike-probe", "group", "spike-probe-", "prefix", frozenset({"Read"})),
+    ("spike-camel", "group", "spike-camel-", "prefix", frozenset({"Read"})),
+}
+
+
+def probe_acls(tmp_path: Path, resource_type: str) -> set[tuple[str, str, str, str, frozenset[str]]]:
+    """Return the ACLs of the spike users on one resource type."""
+    return {
+        (
+            u["metadata"]["name"],
+            a["resource"]["type"],
+            a["resource"]["name"],
+            a["resource"]["patternType"],
+            frozenset(a["operations"]),
+        )
+        for u in probe_docs(tmp_path, "KafkaUser")
+        for a in u["spec"]["authorization"]["acls"]
+        if a["resource"]["type"] == resource_type
+    }
+
+
+def test_spike_probes_topic_acls_match_kafka_spike(tmp_path: Path) -> None:
+    """The topic ACLs of spike-probes equal acl_rules of kafka-spike/main.tf."""
+    assert probe_acls(tmp_path, "topic") == EXPECTED_TOPIC_ACLS
+
+
+def test_spike_probes_have_group_acls(tmp_path: Path) -> None:
+    """Each spike user has Read on the consumer groups that its client uses."""
+    assert probe_acls(tmp_path, "group") == EXPECTED_GROUP_ACLS
+
+
+def test_spike_probes_topics_and_users(tmp_path: Path) -> None:
+    """The component adds the seven spike topics and four mTLS users with the cluster label."""
+    topics = {t["spec"]["topicName"] for t in probe_docs(tmp_path, "KafkaTopic")}
+    assert topics == {
+        "spike.gold.events",
+        "spike.camel",
+        "spike.probe",
+        "spike.hr-cdc.public.employee",
+        "spike.connect-configs",
+        "spike.connect-offsets",
+        "spike.connect-status",
+    }
+    users = probe_docs(tmp_path, "KafkaUser")
+    assert {u["metadata"]["name"] for u in users} == {"spike-connect", "spike-dagster", "spike-camel", "spike-probe"}
+    for doc in [*users, *probe_docs(tmp_path, "KafkaTopic")]:
+        assert doc["metadata"]["labels"]["strimzi.io/cluster"] == "srdp-kafka"
+        assert doc["metadata"]["namespace"] == "kafka-profile"
+    assert {u["spec"]["authentication"]["type"] for u in users} == {"tls"}
+
+
+def test_spike_connect_topics_are_compact(tmp_path: Path) -> None:
+    """The three spike.connect-* topics have cleanup.policy compact, 3 replicas and 1 partition."""
+    topics = [t for t in probe_docs(tmp_path, "KafkaTopic") if t["spec"]["topicName"].startswith("spike.connect-")]
+    assert len(topics) == 3
+    for topic in topics:
+        assert topic["spec"]["config"]["cleanup.policy"] == "compact"
+        assert (topic["spec"]["replicas"], topic["spec"]["partitions"]) == (3, 1)
