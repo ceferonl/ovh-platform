@@ -114,7 +114,11 @@ Both log the callback after oauth2-proxy has exchanged the `code`, and a `code` 
 Traefik 3.6 cannot drop the query string from its access log, and dropping the whole path would make that log useless.
 In Compose only the operator of the host reads the raw output, and that operator can already read the secrets.
 In Kubernetes the right to read pod logs needs the same care as the right to read Secrets.
-Issue #427 plans to keep the DuckLake password out of the connection string, so it no longer reaches the raw output either.
+Since issue #427 the connection string that `srdp.io.ducklake` builds holds no password, so an error of that connection no longer shows it in the raw output either.
+A temporary DuckDB secret supplies the password, and DuckDB redacts it when a user lists the secrets.
+A libpq `passfile` would also keep the password out of the string, but every user of a SQL console could read that file with `read_text`.
+The dlt load into bronze builds its own connection from a URL that still holds the password of the writer role, and the `password=` rule of Alloy does not match that URL.
+Issue #434 tracks that connection.
 
 The sovereignty score of Grafana is 10 / 60 / 65 (see `docs/reference/keuzes-nu-en-later.md`).
 Loki and Alloy come from the same company, Grafana Labs, so they carry the same score.

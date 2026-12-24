@@ -362,22 +362,14 @@ def test_an_s3_catalog_loads_httpfs(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_password_is_quoted_for_libpq() -> None:
-    """A space, quote or backslash in the password stays inside its libpq value."""
-    settings = DuckLakeSettings(_env_file=None, pg_password="a b'c\\d")  # noqa: S106  # throwaway test value
-
-    assert "password='a b\\'c\\\\d'" in settings.pg_connection_string
+def test_connection_string_has_no_password() -> None:
+    """The connection string names the catalog and the role, and leaves out the password."""
+    assert _settings().pg_connection_string == "host='localhost' port='5432' dbname='ducklake' user='postgres'"
 
 
-def test_attach_error_masks_the_password(sleeps: list[float]) -> None:
-    """DuckDB repeats the connection string in a failed attach, so the password is masked."""
-    conn = _ScriptedConnection(duckdb.IOException("Unable to connect at \"user='u' password='Top\\'Secret'\""))
-
-    with pytest.raises(duckdb.IOException) as raised:
-        _attach_with_retry(conn, "ATTACH 'ducklake:...' AS ducklake", secret="Top'Secret")  # noqa: S106  # throwaway test value
-
-    assert "Top" not in str(raised.value)
-    assert raised.value.__cause__ is None
+def test_connection_string_quotes_for_libpq() -> None:
+    """A space, quote or backslash stays inside its libpq value."""
+    assert _settings(pg_user="a b'c\\d").pg_connection_string.endswith("user='a b\\'c\\\\d'")
 
 
 class _SchemaConnection:
