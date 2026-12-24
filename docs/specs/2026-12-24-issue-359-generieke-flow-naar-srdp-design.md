@@ -56,7 +56,7 @@ De generieke code zit op deze plekken vast aan HR.
 | `lineage_check.py`, `openmetadata_check.py` | `main()` laadt `etl.definitions` op naam |
 | `openmetadata_setup.py:24-34` | de service `hr_source`, de database `hr` en de tabellen van `seed.source` |
 | `openmetadata_check.py` | `PLATINUM_FQN`, de tabel `platinum.fte_per_ou` |
-| `uc3.py:18-23` | de asset keys, `/persons` en `/upload/hr` |
+| `uc3.py:18-23` | het topic, het onderwerp van het event, de asset keys, `/persons` en `/upload/hr` |
 | `uc3_check.py:25` | het beginpunt `gold.hr_employee` |
 | `projects/hr/src/api/oeapi.py:38-64` | SQL op `hr_employee`, `hr_contract` en `hr_organisation`, in hetzelfde bestand als de routes |
 
@@ -90,13 +90,13 @@ Vijf feiten bepalen het ontwerp.
 | `openmetadata_check.py` | `srdp/openmetadata/check.py` | de definitions, dezelfde bronbeschrijving en de tabel waarvan de lineage gecontroleerd wordt |
 | `ods.py` | `srdp/ods/tables.py` | niets |
 | `gold_ods.py` | `OdsIOManager`, `ODS_IO_MANAGER_KEY` en `ods_check` naar `srdp/ods/assets.py` | het asset `gold_ods`, de drie tabellen en hun kolommen |
-| `uc3.py` | `srdp/delivery/model.py` | de asset keys, dataset-namen, sensornamen en het metadata-voorvoegsel `uc3` |
-| `uc3_delivery_sensor.py` | `srdp/delivery/delivery_sensor.py` | niets |
-| `uc3_lineage_sensor.py` | `srdp/delivery/lineage_sensor.py` | niets |
+| `uc3.py` | `srdp/delivery/model.py` | de asset keys, dataset-namen, sensornamen, het topic, het onderwerp van het event, de consumer group en het metadata-voorvoegsel `uc3` |
+| `uc3_delivery_sensor.py` | `srdp/delivery/delivery_sensor.py` | niets, de waarden komen uit de rij van `uc3.py` |
+| `uc3_lineage_sensor.py` | `srdp/delivery/lineage_sensor.py` | niets, de waarden komen uit de rij van `uc3.py` |
 | `uc3_check.py` | `srdp/delivery/check.py` | de gold-node en de SFTP-dataset |
 | `quarantine.py` | `quarantine_rows`, `rejected_check` en `make_quarantine_asset` naar `srdp/quarantine.py` | de drie HR-entiteiten en hun tabelnamen |
-| `ingest.py` | `ducklake_destination` en `DltBronzeIOManager` naar `srdp/io/dlt_ducklake.py` | de extractie uit de HR-bron |
-| `silver.py` | de laagnamen, `DELETED_AT_COLUMN`, `first_failed_rule` en `latest_versions` naar `srdp/layers.py` | alle HR-regels en HR-assets |
+| `ingest.py` | `ducklake_destination`, `DltBronzeIOManager`, `BRONZE_DATASET` en `BRONZE_IO_MANAGER_KEY` naar `srdp/io/dlt_ducklake.py` | de extractie uit de HR-bron |
+| `silver.py` | de laagnamen, `DELETED_AT_COLUMN`, `DUCKLAKE_IO_MANAGER_KEY`, `first_failed_rule` en `latest_versions` naar `srdp/layers.py`, `SUPERSEDED_COLUMN` en `REJECTED_COUNT_KEY` naar `srdp/quarantine.py` | alle HR-regels en HR-assets |
 | `gold.py` | `GOLD_SCHEMA` en `current_rows` naar `srdp/layers.py`, `watermark_metadata` naar `srdp/events/watermark.py` | alle HR-assets |
 | `rules.py` | `stable_uuid` naar `srdp/oeapi/identifiers.py` | de rest, in `projects/hr/src/hr_model/rules.py` (sectie 4.3) |
 | `definitions.py`, `cdc_silver.py`, `platinum.py`, `platinum_columns.py` | blijven | alles |
@@ -141,6 +141,7 @@ projects/oeapi/src/api/app.py
 - De datum waarop een contract actief is, gaat als argument mee. De test kan die dan nog steeds vastzetten.
 - Het profiel `x-ceda-hr` is van HR. Het generieke model `Person` kent alleen een veld `ext`, en HR vult het type in.
 - De API-antwoorden blijven op elk veld gelijk, ook `ext`. Hoe het type van `ext` door Pydantic en FastAPI gaat, kiest de bouwer.
+- FastAPI schrijft een antwoord volgens het gedeclareerde type. Met een basistype voor `ext` en een HR-subklasse als waarde wordt `ext` in het antwoord leeg, zonder fout. UC3 leest `ext["x-ceda-hr"].fte` en levert dan een CSV zonder fte.
 
 `projects/hr/src/hr_model/` bevat wat zowel de HR-keten als de API nodig heeft: `rules.py`, de HR-modellen, de mapping en de bron.
 De map importeert niets uit `etl` en geen Dagster.
@@ -232,6 +233,7 @@ PR 1 en 2 krijgen `Refs #359`.
 Bij elke PR gaan de verwijzingen mee: Compose, de Justfile, de Dockerfiles, `platform-release.yml`, `ci.yml`, `pyproject.toml`, `e2e/`, `docs/security.md`, `docs/reference/`, `docs/demo/`, `docs/06-deployment.md` en `DEMO-CHANGES.md`.
 De spikes in `spikes/` en hun tests in `tests/spikes/` importeren ook verhuisde modules, zoals `etl.cdc`, `etl.ods` en `etl.openmetadata`.
 Elke PR past die imports aan, zodat de spikes blijven draaien.
+Twee plekken vallen buiten elke test: `projects/hr/probes/dlt_ducklake.py` importeert `ducklake_destination` (PR 1), en `spikes/entra-groepen/run.py:32` heeft na PR 2 ook `projects/oeapi/src` op zijn `PYTHON_PATH` nodig.
 De regels van `.gitleaksignore` over `uc3_lineage_sensor.py` blijven staan, omdat ze naar oude commits wijzen.
 Een verhuisde importregel kan een nieuwe melding geven. De bouwer beoordeelt die en voegt alleen een regel toe als het vals alarm is.
 
@@ -241,10 +243,19 @@ Een nieuwe naam is voor Dagster een nieuwe sensor of schedule.
 `chain_schedule` kijkt bovendien alleen naar actieve runs van `chain_job`, en ziet een lopende run van `hr_chain_job` niet.
 Twee ketenruns tegelijk schrijven via dezelfde dlt-pipeline.
 
-1. Zet `hr_chain_schedule` uit met `just beelink-run uc3-schedule off`, en wacht tot geen run meer actief is.
-2. Rol uit met `just beelink-up`.
-3. Controleer dat `chain_schedule` aan staat, want de standaardstatus is `RUNNING`.
-4. Controleer met `check-orchestration` dat de nieuwe schedule en sensoren ticks hebben.
+`beelink-run` weigert zonder een geslaagde `beelink-up` vanuit dezelfde worktree (`scripts/beelink_stack.py`, `_require_deployed`).
+De hele uitrol gebeurt daarom vanuit één worktree.
+
+1. Zet de worktree op de commit vlak voor PR 3, en rol die uit met `just beelink-up`.
+2. Zet `hr_chain_schedule` uit met `just beelink-run uc3-schedule off`.
+3. Wacht tot geen run meer actief is.
+4. Wacht tot `hr_gold_event_sensor` en `hr_openlineage_sensor` een tick hebben na het einde van de laatste run. Een nieuwe run-status-sensor begint bij het laatste event en slaat alles daarvoor over.
+5. Zet de worktree op de commit met PR 3, en rol uit met `just beelink-up`.
+6. Controleer dat `chain_schedule` aan staat, want de standaardstatus is `RUNNING`.
+7. Controleer met `just beelink-run check-orchestration` dat de nieuwe schedule en sensoren ticks hebben.
+
+Na een rollback naar de oude namen staat `hr_chain_schedule` nog uit, omdat stap 2 die stand in Dagster bewaart.
+Zet hem dan weer aan met `just beelink-run uc3-schedule on`.
 
 De run-geschiedenis onder de oude jobnaam blijft in Dagster staan.
 De assets houden hun geschiedenis, omdat de asset keys niet veranderen.
@@ -252,6 +263,14 @@ De assets houden hun geschiedenis, omdat de asset keys niet veranderen.
 ### 7.2 Clusters op OVHcloud
 
 De clusters draaien gepinde images en merken niets van een merge.
+De eerste release met PR 3 brengt de nieuwe namen wel naar het cluster.
+Een run heeft daar een eigen pod (`K8sRunLauncher`), los van de codelocatie.
+Een lopende `hr_chain_job` kan dan doorlopen na de upgrade, terwijl `chain_schedule` een tweede keten start.
+Beide pods laden dan dezelfde bronrijen in bronze.
+Voor die release gelden daarom dezelfde stappen als in sectie 7.1: schedule uit, wachten tot geen run actief is en de sensoren bij zijn, upgraden en controleren.
+Het uitzetten gebeurt in de Dagster-UI, omdat `beelink-run` alleen op de Beelink werkt.
+`docs/06-deployment.md` krijgt deze stappen in PR 3.
+
 Het recept `prod-hr-chain` voert in de pod `from etl.uc3_stack import main` uit (`Justfile:3024`).
 `just testset <domain> <profile> kubernetes` roept vanuit de repo ook `etl.lineage_check` en `etl.cdc` in de pod aan, en start de ketenjob op naam.
 Beide recepten werken na PR 1 pas weer met een image uit een nieuwe `platform-v*`-release, en na PR 3 opnieuw.
@@ -269,13 +288,15 @@ De PR-bodies van PR 1 en PR 3 noemen dat.
 ### 8.2 De API
 
 - De tests van de router, de mapping en de tokencontrole slagen met dezelfde verwachte antwoorden.
+- De JSON-antwoorden van de vier routes op de seed zijn voor en na PR 2 gelijk, byte voor byte.
+- Een nieuwe routertest controleert `ext["x-ceda-hr"]` in het HTTP-antwoord. Nu controleert alleen `test_mapping.py` dat veld, en die test ziet het antwoord niet.
 - De lijst van paden, parameters en statuscodes in het OpenAPI-document van de app is voor en na gelijk.
 - De controle tegen de vastgepinde OEAPI-specificatie in `e2e/oeapi.py` slaagt.
 
 ### 8.3 De grens
 
 - Een test controleert dat geen module in `src/srdp/` iets importeert uit `etl`, `seed`, `hr_model`, `report` of `api`.
-- Een test bouwt met de factories de CDC-assets, de freshness checks, de quarantaine en de sensoren van een verzonnen domein zonder HR-tabellen. Dat bewijst dat de waarden echt argumenten zijn.
+- Een test bouwt met de factories de CDC-assets, de freshness checks, de quarantaine en de sensoren van een verzonnen domein zonder HR-tabellen. De leveringssensor verwerkt daarin één event van dat domein. Dat bewijst dat de waarden echt argumenten zijn.
 - Een test controleert dat de schedule een actieve `chain_job` van een andere codelocatie negeert, en die van de eigen codelocatie niet.
 - Een test controleert dat geen job, schedule of sensor in de definitions met `hr_` begint.
 
