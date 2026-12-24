@@ -296,6 +296,7 @@ def test_step_5_access(oeapi: OeapiClient, tokens: dict[str, SecretStr]) -> None
     assert not deviations
 
 
+@pytest.mark.integration
 def test_step_6_cdc(demo_stack: DemoStack, oeapi: OeapiClient, tokens: dict[str, SecretStr]) -> None:
     """On path D `cdc-update` renames a person in the API, and `cdc-delete` removes the person."""
     if not demo_stack.cdc:

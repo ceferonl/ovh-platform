@@ -234,3 +234,4 @@ pythonpath = ["projects/hhs-hr/src", "e2e"]
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
 filterwarnings = ["error"]
+markers = ["integration: check of the integration layer, run by just hhs-testset <domain> integratie"]
