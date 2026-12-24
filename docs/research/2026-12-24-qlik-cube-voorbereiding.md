@@ -330,7 +330,7 @@ Voor deze opstelling gelden vier voorwaarden.
 - Schrijf het laadscript met `MEASURE()` en een `GROUP BY` per niveau dat de app toont, en laad het totaal als aparte query.
 - Tel een geladen aantal medewerkers in Qlik nooit op, en gebruik de wizard niet voor een view met metingen.
 - Vertel erbij dat Qlik de cijfers van de laatste laadactie toont, en dat een nieuwe selectie geen nieuwe query naar Cube stuurt.
-- Gebruik een tenant van HHs, want de proeftenant van deze test stopt na 30 dagen.
+- Toon de app uiterlijk in de proefperiode van 30 dagen, of zet haar daarvoor over naar een tenant die blijft bestaan.
 
 Toon Direct Query niet, want het werkt niet via de gateway.
 Een poort naar internet openen voor alleen dat onderdeel is het risico niet waard.
@@ -351,10 +351,13 @@ qlik route: closed, 0 containers in project srdp-qlik-gateway
 
 Daarna waren er op de Beelink geen containers, volumes of netwerken van het project, en luisterde niets op de poorten 9027, 5052, 5050 en 15432.
 
-De proefomgeving in Qlik Cloud is nog niet opgeruimd, omdat de maintainer haar voorlopig laat staan.
+De proefomgeving in Qlik Cloud blijft staan, omdat de maintainer Qlik op Cube in de demo wil tonen.
 In de tenant staan de space `spike317` met de apps `cubetest` en `cubedirect`, de verbinding `cube_gateway` en de gateway `beelink`.
-De verbinding bevat het wachtwoord van het leesaccount, maar bereikt niets meer nu de gateway weg is.
-De app `cubetest` bevat de geladen synthetische cijfers.
+De app `cubetest` toont de geladen synthetische cijfers ook met de route dicht, zoals een controle na het sluiten liet zien.
+De app heeft nog geen werkblad met grafieken.
+De verbinding bevat het wachtwoord van het leesaccount, maar bereikt Cube niet zolang de route dicht is.
+Opnieuw laden vraagt een open route en een nieuwe registratie van de gateway.
 De proefperiode is op 2026-12-24 gestart en duurt 30 dagen.
+Issue #414 regelt het werkblad, de stap in het draaiboek en het opruimen na de demo.
 
 De stappen voor de container staan op de Qlik-pagina [Setting up Qlik Data Gateway - Direct Access in a container](https://help.qlik.com/en-US/cloud-services/Subsystems/Hub/Content/Sense_Hub/Gateways/direct-access-gateway-setup-container.htm).
