@@ -22,6 +22,12 @@ De regels van de runs verschillen alleen in de laadtijden, de snelheid van de HM
 De logs tonen nog een verschil, namelijk in de manier waarop de kluis na een storing terugkwam.
 Uitkomsten die niet uit deze regels komen, heten hieronder een losse controle, een telling of een eerdere run.
 
+Een derde run volgde na de merge met `main`, omdat #382 de toegang tot DuckLake had veranderd.
+Die run draaide op commit `9b84bf81` en gaf weer 100 keer `ok`, 18 keer `measured` en geen enkele keer `fails`.
+De tabellen hieronder tonen de eerste twee runs.
+De derde run was trager, met een mediaan van 3,4 seconden voor `bron` en 3,1 seconden voor `pseudo`, en 25.465 HMAC's per seconde bij 100 waarden per aanroep.
+Tijdens de derde run draaide op dezelfde machine ook een typecontrole van de hele repo.
+
 ## Begrippen
 
 | Begrip | Betekenis in deze notitie |
