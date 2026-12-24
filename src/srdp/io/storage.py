@@ -2,11 +2,12 @@
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
 import duckdb
-from pydantic import Field, Secret, StringConstraints, field_validator
+from pydantic import BaseModel, Field, Secret, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
@@ -100,6 +101,36 @@ class IcebergS3Settings(S3StorageSettings):
     """
 
     model_config = SettingsConfigDict(env_prefix="ICEBERG_S3_")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _name_missing(cls, data: dict[str, object]) -> dict[str, object]:
+        """Name the variables of missing fields, because the default error names only the fields."""
+        require_variables("LAKE_FORMAT=iceberg", "ICEBERG_S3_", required_fields(cls), data)
+        return data
+
+
+def required_fields(model: type[BaseModel]) -> list[str]:
+    """Return the names of the fields of ``model`` that have no default."""
+    return [name for name, field in model.model_fields.items() if field.is_required()]
+
+
+def require_variables(setting: str, env_prefix: str, fields: Sequence[str], values: Mapping[str, object]) -> None:
+    """Refuse ``values`` that lack one of ``fields``, and name the environment variables to set.
+
+    Args:
+        setting: The setting that needs the fields, for the message.
+        env_prefix: Prefix of the environment variables.
+        fields: Names of the fields that must have a value.
+        values: Values by field name.
+
+    Raises:
+        ValueError: If a field has no value.
+    """
+    missing = [f"{env_prefix}{field.upper()}" for field in fields if values.get(field) is None]
+    if missing:
+        msg = f"{setting} needs {', '.join(missing)}"
+        raise ValueError(msg)
 
 
 # ---------------------------------------------------------------------------

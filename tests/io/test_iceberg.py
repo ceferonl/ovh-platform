@@ -36,8 +36,8 @@ def _catalog(**overrides) -> IcebergCatalog:
     return IcebergCatalog(_settings(**overrides), IcebergS3Settings(_env_file=None, **S3))
 
 
-def _sql(settings: IcebergSettings) -> list[str]:
-    return [statement.get_secret_value() for statement in attach_statements(settings)]
+def _sql(settings: IcebergSettings, s3_endpoint: str = "garage:3900") -> list[str]:
+    return [statement.get_secret_value() for statement in attach_statements(settings, s3_endpoint)]
 
 
 # Settings
@@ -120,6 +120,22 @@ def test_localhost_names_use_httplib(overrides, expected):
     assert (HTTPLIB in _sql(_settings(**overrides))) is expected
 
 
+@pytest.mark.parametrize(
+    ("s3_endpoint", "expected"),
+    [("s3.srdp.localhost:3900", True), ("s3.srdp.localhost", True), ("localhost.example.org:3900", False)],
+)
+def test_localhost_s3_uses_httplib(s3_endpoint, expected):
+    """An S3 endpoint on .localhost, a bare host with or without a port, needs the same HTTP client."""
+    assert (HTTPLIB in _sql(_settings(), s3_endpoint)) is expected
+
+
+def test_attach_checks_the_s3_endpoint():
+    """The endpoint in the S3 settings decides, not only the hosts of the catalog and the login."""
+    s3 = IcebergS3Settings(_env_file=None, **{**S3, "endpoint": "s3.srdp.localhost:3900"})
+
+    assert HTTPLIB in _attach(IcebergCatalog(_settings(), s3))
+
+
 def test_quotes_stay_inside_the_sql_value():
     """A quote in a credential or a name cannot end its SQL string."""
     sql = _sql(_settings(client_secret="x', SCOPE '", warehouse="a'b"))  # noqa: S106  # injection probe
@@ -130,7 +146,7 @@ def test_quotes_stay_inside_the_sql_value():
 
 def test_repr_hides_the_client_secret():
     """Neither the settings nor the statements show the client secret when they are printed."""
-    assert "client-pw" not in f"{_settings()!r} {attach_statements(_settings())!r}"
+    assert "client-pw" not in f"{_settings()!r} {attach_statements(_settings(), 'garage:3900')!r}"
 
 
 # Attach
@@ -246,6 +262,16 @@ def test_factory_returns_iceberg_catalog(monkeypatch):
 
     assert isinstance(catalog, IcebergCatalog)
     assert "SCOPE 's3://lake/warehouse/'" in " ".join(_attach(catalog))
+
+
+def test_factory_names_missing_s3_variables(monkeypatch):
+    """A deploy with only the catalog set reads which S3 variables it still needs."""
+    monkeypatch.setenv("ICEBERG_CATALOG_URL", "http://lakekeeper:8181/catalog")
+    monkeypatch.setenv("ICEBERG_WAREHOUSE", "lake")
+    monkeypatch.setenv("ICEBERG_AUTHORIZATION", "false")
+
+    with pytest.raises(ValidationError, match="ICEBERG_S3_BUCKET"):
+        get_lake_catalog(LakeSettings(format="iceberg", _env_file=None))
 
 
 def test_initialize_makes_no_connection(monkeypatch):

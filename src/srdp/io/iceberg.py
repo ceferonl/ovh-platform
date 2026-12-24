@@ -11,13 +11,19 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import configure_extension_directory, load_extension
 from srdp.io.lake import LAKE_ALIAS, DltLakeTarget, LakeCatalog, LakeFormat, TableVersion
-from srdp.io.storage import IcebergS3Settings, RequiredStr, S3StorageBackend, sql_string
+from srdp.io.storage import (
+    IcebergS3Settings,
+    RequiredStr,
+    S3StorageBackend,
+    require_variables,
+    required_fields,
+    sql_string,
+)
 
 logger = logging.getLogger(__name__)
 
 _CATALOG_SECRET = "lakekeeper"  # noqa: S105  # the name of a DuckDB secret
 _ALREADY_EXISTS = "AlreadyExistsException"
-_LOCATION_FIELDS = ("catalog_url", "warehouse")
 _LOGIN_FIELDS = ("client_id", "client_secret", "oauth2_token_url", "oauth2_scope")
 
 
@@ -59,25 +65,15 @@ class IcebergSettings(BaseSettings):
     @classmethod
     def _need_location(cls, data: dict[str, object]) -> dict[str, object]:
         """Name the variables of a missing location, because the default error names only the fields."""
-        missing = [field for field in _LOCATION_FIELDS if data.get(field) is None]
-        if missing:
-            msg = f"LAKE_FORMAT=iceberg needs {_variables(missing)}"
-            raise ValueError(msg)
+        require_variables("LAKE_FORMAT=iceberg", "ICEBERG_", required_fields(cls), data)
         return data
 
     @model_validator(mode="after")
     def _need_login(self) -> Self:
         """Refuse ``authorization`` without all login fields."""
-        missing = [field for field in _LOGIN_FIELDS if getattr(self, field) is None]
-        if self.authorization and missing:
-            msg = f"ICEBERG_AUTHORIZATION=true needs {_variables(missing)}"
-            raise ValueError(msg)
+        if self.authorization:
+            require_variables("ICEBERG_AUTHORIZATION=true", "ICEBERG_", _LOGIN_FIELDS, dict(self))
         return self
-
-
-def _variables(fields: list[str]) -> str:
-    """Return the names of the environment variables that set ``fields``."""
-    return ", ".join(f"ICEBERG_{field.upper()}" for field in fields)
 
 
 # ---------------------------------------------------------------------------
@@ -85,13 +81,14 @@ def _variables(fields: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def attach_statements(settings: IcebergSettings) -> list[Secret[str]]:
+def attach_statements(settings: IcebergSettings, s3_endpoint: str) -> list[Secret[str]]:
     """Build the SQL that attaches the warehouse as ``LAKE_ALIAS``, to run in order with ``httpfs`` and ``iceberg`` loaded.
 
     The statement that creates the login holds the client secret, so each statement is a ``Secret``.
 
     Args:
         settings: Location of the catalog and the login.
+        s3_endpoint: The bare host[:port] of the bucket, which decides on the HTTP client together with the other hosts.
 
     Returns:
         The connection settings, the login when ``authorization`` is on, and the ``ATTACH``.
@@ -100,7 +97,7 @@ def attach_statements(settings: IcebergSettings) -> list[Secret[str]]:
     statements = ["SET enable_server_cert_verification = true"]
     if settings.ca_cert_file is not None:
         statements.append(f"SET ca_cert_file = {sql_string(settings.ca_cert_file)}")
-    if _has_localhost_name(settings):
+    if _has_localhost_name(settings, s3_endpoint):
         # The default HTTP client sends each name on .localhost to loopback, also in a container.
         statements.append("SET httpfs_client_implementation = 'httplib'")
     if settings.authorization:
@@ -109,9 +106,9 @@ def attach_statements(settings: IcebergSettings) -> list[Secret[str]]:
     return [Secret(statement) for statement in statements]
 
 
-def _has_localhost_name(settings: IcebergSettings) -> bool:
-    """Tell whether the catalog or the token endpoint has a name on ``.localhost``."""
-    urls = (settings.catalog_url, settings.oauth2_token_url or "")
+def _has_localhost_name(settings: IcebergSettings, s3_endpoint: str) -> bool:
+    """Tell whether the catalog, the token endpoint or the bucket has a name on ``.localhost``."""
+    urls = (settings.catalog_url, settings.oauth2_token_url or "", f"//{s3_endpoint}")
     return any((urlsplit(url).hostname or "").endswith(".localhost") for url in urls)
 
 
@@ -179,7 +176,7 @@ class IcebergCatalog(LakeCatalog):
         for name in ("httpfs", "avro", "iceberg"):
             load_extension(conn, name)
         S3StorageBackend(self._s3).configure_duckdb(conn)
-        for statement in attach_statements(self._settings):
+        for statement in attach_statements(self._settings, self._s3.endpoint):
             conn.execute(statement.get_secret_value())
         logger.info("Attached Iceberg warehouse %s (%s).", self._settings.warehouse, self._settings.catalog_url)
 
