@@ -1,5 +1,6 @@
 """Offline tests for the scenes and value checks in `e2e/platform_plan.py`."""
 
+import traceback
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -9,6 +10,7 @@ from platform_plan import (
     chart_version,
     check_latest_run,
     employee_lines,
+    platform_closing_page,
     platform_title_page,
 )
 from recording_plan import SEGMENT_TAIL_SECONDS, RecordingMeta
@@ -87,6 +89,28 @@ def test_latest_run_is_accepted():
 def test_missing_run_is_refused(answer, match):
     with pytest.raises(PlatformCheckError, match=match):
         check_latest_run(answer, NOW)
+
+
+def test_dagster_answer_stays_out_of_error():
+    """The printed error does not quote the answer of Dagster."""
+    answer = {"data": {"runsOrError": {"message": "geheim"}}}
+
+    with pytest.raises(PlatformCheckError) as caught:
+        check_latest_run(answer, NOW)
+
+    assert "geheim" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize("word", ["beheer", "beheren"])
+def test_mesh_claims_are_about_dagster(word):
+    """Only the operator address of Dagster is behind the mesh."""
+    texts = [text for scene in PLATFORM_SCENES for text in scene.texts if word in text.split()]
+
+    assert all("Dagster" in text for text in [*texts, platform_closing_page()])
+
+
+def test_title_explains_dev():
+    assert any("ontwikkelomgeving, kort dev" in text for text in PLATFORM_SCENES[0].texts)
 
 
 def test_employees_show_one_per_line():

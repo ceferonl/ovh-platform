@@ -10,7 +10,10 @@ from mesh_relay import mesh_relay
 
 TARGET = IPv4Address("192.0.2.7")
 CONNECT_OK = b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
-CONNECT_REFUSED = b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00"
+CONNECT_OK_IPV6 = b"\x05\x00\x00\x04" + bytes(18)
+CONNECT_OK_NAME = b"\x05\x00\x00\x03\x04mesh\x00\x00"
+# A proxy can leave out the address when it refuses.
+CONNECT_REFUSED = b"\x05\x05\x00\x01"
 
 
 class StubProxy:
@@ -32,7 +35,7 @@ class StubProxy:
             connection.sendall(b"\x05\x00")
             self.request = stream.read(10)
             connection.sendall(self._reply)
-            if self._reply == CONNECT_OK:
+            if self._reply != CONNECT_REFUSED:
                 connection.sendall(stream.read(4).upper())
 
     def close(self) -> None:
@@ -55,7 +58,9 @@ def _exchange(port: int) -> bytes:
         return client.makefile("rb").read()
 
 
-@pytest.mark.parametrize("proxy", [CONNECT_OK], indirect=True)
+@pytest.mark.parametrize(
+    "proxy", [CONNECT_OK, CONNECT_OK_IPV6, CONNECT_OK_NAME], ids=["ipv4", "ipv6", "name"], indirect=True
+)
 def test_relay_asks_for_the_mesh_address(proxy: StubProxy) -> None:
     """The proxy gets the IP address and port 443, and the data goes both ways."""
     with mesh_relay(proxy.address, TARGET) as port:

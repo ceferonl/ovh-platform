@@ -1,5 +1,6 @@
 """Offline tests for the settings, the segments and the cleanup in `e2e/record_platform.py`."""
 
+from datetime import date
 from pathlib import Path
 from unittest.mock import create_autospec
 
@@ -9,7 +10,19 @@ from film_screen import FilmScreen
 from platform_plan import PLATFORM_SCENES, PlatformScene
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
-from record_platform import SceneFailedError, Stage, main, masked_playwright, removed_on_error, shoot
+from record_platform import (
+    PlatformSettings,
+    SceneFailedError,
+    Stage,
+    finish_recording,
+    main,
+    masked_playwright,
+    record,
+    removed_on_error,
+    shoot,
+)
+from recording_plan import RecordingMeta
+from secret_guard import SecretGuard, SecretLeakError
 
 SCENE = PlatformScene(key="run", texts=("Eerst dit.", "Dan dat."))
 GOOD_ENV = {
@@ -117,3 +130,75 @@ def test_main_films_every_scene(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         "192.0.2.7",
     )
     assert scenes == PLATFORM_SCENES
+
+
+def test_failed_filming_leaves_no_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An error while filming removes the output folder that `record` made."""
+    made: list[Path] = []
+
+    def fail(_settings: object, _scenes: object, _meta: object, output_dir: Path) -> Path:
+        (output_dir / "scenes").mkdir()
+        made.append(output_dir)
+        raise SceneFailedError
+
+    monkeypatch.setattr("record_platform.check_tools", lambda: None)
+    monkeypatch.setattr("record_platform.run_tool", lambda *_: b"abc1234\n")
+    monkeypatch.setattr("record_platform.film_scenes", fail)
+    for key, good in {**GOOD_ENV, "SRDP_OUTPUT_ROOT": str(tmp_path)}.items():
+        monkeypatch.setenv(key, good)
+
+    with pytest.raises(SceneFailedError):
+        record(PlatformSettings(), PLATFORM_SCENES)
+
+    assert [folder.parent for folder in made] == [tmp_path]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_kept_folder_is_named(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """A folder that cannot be removed gives a warning with its path."""
+    monkeypatch.setattr("record_platform.shutil.rmtree", lambda *_, **__: None)
+
+    with pytest.raises(KeyboardInterrupt), removed_on_error(tmp_path):
+        raise KeyboardInterrupt
+
+    assert [(r.levelname, str(tmp_path) in r.getMessage()) for r in caplog.records] == [("WARNING", True)]
+
+
+def test_main_hides_playwright_text(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The log names the type of a Playwright error and not its text."""
+
+    def fail(*_: object) -> Path:
+        raise PlaywrightError("cookie: geheim")  # noqa: EM101
+
+    monkeypatch.setattr("record_platform.exit_on_stop_signals", lambda: None)
+    monkeypatch.setattr("record_platform.record", fail)
+    for key, good in GOOD_ENV.items():
+        monkeypatch.setenv(key, good)
+
+    assert main() == 1
+
+    assert "The recording failed with Error" in caplog.text
+    assert "geheim" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("line", "refused"), [("Scene hub is filmed.", False), ("Ingelogd als iemand@example.org", True)]
+)
+def test_log_is_checked_at_the_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str, *, refused: bool
+) -> None:
+    """A log with an email address stops the recording after the video is finished."""
+    (tmp_path / "scenes").mkdir()
+    (tmp_path / "record.log").write_text(line, encoding="utf-8")
+    video = tmp_path / "video.webm"
+    monkeypatch.setattr("record_platform.finish_film", lambda *_: video)
+    meta = RecordingMeta(environment="OVHcloud dev", commit="abc1234", recorded_on=date(2027, 1, 14))
+
+    if refused:
+        with pytest.raises(SecretLeakError, match=r"email in record\.log"):
+            finish_recording(tmp_path, [], meta, SecretGuard({}))
+    else:
+        assert finish_recording(tmp_path, [], meta, SecretGuard({})) == video
+        assert not (tmp_path / "scenes").exists()

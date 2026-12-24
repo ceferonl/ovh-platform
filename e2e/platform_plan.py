@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 import yaml
-from pydantic import AwareDatetime, BaseModel, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 from recording_plan import RecordingMeta, employee_summary, format_date_nl, local_page
 
 # The chart that runs on the pad C environments names the job this way.
@@ -43,6 +43,7 @@ PLATFORM_SCENES: tuple[PlatformScene, ...] = (
         key="title",
         texts=(
             "Dit dataplatform draait in de cloud van OVHcloud.",
+            "Dit is de ontwikkelomgeving, kort dev.",
             "Alle gegevens in deze video zijn verzonnen.",
         ),
     ),
@@ -64,8 +65,8 @@ PLATFORM_SCENES: tuple[PlatformScene, ...] = (
     PlatformScene(
         key="run",
         texts=(
-            "Dagster start de HR-keten op dev elke tien minuten.",
-            "In het kader staat de laatste geslaagde run.",
+            "Het programma Dagster start de HR-keten op dev elke tien minuten.",
+            "In het kader staat de laatste keer dat dit lukte.",
         ),
     ),
     PlatformScene(
@@ -78,7 +79,7 @@ PLATFORM_SCENES: tuple[PlatformScene, ...] = (
     PlatformScene(
         key="blocked",
         texts=(
-            "Voor het beheer heeft Dagster een apart adres.",
+            "Dagster beheren gaat via een apart adres.",
             "Zonder de mesh, een besloten netwerk, bestaat dat adres niet.",
         ),
     ),
@@ -86,12 +87,12 @@ PLATFORM_SCENES: tuple[PlatformScene, ...] = (
         key="mesh",
         texts=(
             "Met de mesh opent de beheerder hetzelfde adres wel.",
-            "Hier heeft de beheerder schrijfrechten, zoals de knop Reload laat zien.",
+            "Hier mag de beheerder ook iets wijzigen, zoals de knop Reload laat zien.",
         ),
     ),
     PlatformScene(
         key="closing",
-        texts=("Inloggen gaat met het eigen account, en beheer kan alleen via de mesh.",),
+        texts=("Inloggen gaat met het eigen account, en Dagster beheren kan alleen via de mesh.",),
     ),
 )
 
@@ -110,6 +111,8 @@ class _RunsData(BaseModel):
 
 
 class _RunsAnswer(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     data: _RunsData
 
 
@@ -147,7 +150,7 @@ def cut_page() -> str:
 
 def platform_closing_page() -> str:
     """Build the closing page of the platform video."""
-    return local_page("<h1>Eén login voor gebruikers, een besloten netwerk voor beheer</h1>")
+    return local_page("<h1>Eén login voor gebruikers, Dagster beheren via een besloten netwerk</h1>")
 
 
 def check_latest_run(answer: Mapping[str, object], now: datetime) -> str:

@@ -3,7 +3,7 @@
 import logging
 import socket
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager, suppress
 from ipaddress import IPv4Address
 from socketserver import BaseRequestHandler, ThreadingTCPServer
@@ -18,8 +18,12 @@ SOCKS_GREETING = b"\x05\x01\x00"
 SOCKS_GREETING_OK = b"\x05\x00"
 # RFC 1928: version 5, CONNECT, reserved, IPv4 address.
 SOCKS_CONNECT_IPV4 = b"\x05\x01\x00\x01"
-SOCKS_REPLY_BYTES = 10
+# RFC 1928: version, reply code, reserved, address type. The address and a port of two bytes follow.
+SOCKS_REPLY_HEAD_BYTES = 4
 SOCKS_REPLY_OK = 0
+SOCKS_PORT_BYTES = 2
+SOCKS_NAME_TYPE = 3
+SOCKS_ADDRESS_BYTES: Mapping[int, int] = {1: 4, 4: 16}
 
 
 def _read_exact(source: socket.socket, size: int) -> bytes:
@@ -39,10 +43,18 @@ def _request_target(upstream: socket.socket, target: IPv4Address) -> None:
         msg = "the SOCKS5 proxy wants a login"
         raise ConnectionError(msg)
     upstream.sendall(SOCKS_CONNECT_IPV4 + target.packed + HTTPS_PORT.to_bytes(2))
-    reply = _read_exact(upstream, SOCKS_REPLY_BYTES)[1]
+    _, reply, _, address_type = _read_exact(upstream, SOCKS_REPLY_HEAD_BYTES)
     if reply != SOCKS_REPLY_OK:
         msg = f"SOCKS5 reply {reply} refuses the connection"
         raise ConnectionError(msg)
+    if address_type == SOCKS_NAME_TYPE:
+        size = _read_exact(upstream, 1)[0]
+    elif address_type in SOCKS_ADDRESS_BYTES:
+        size = SOCKS_ADDRESS_BYTES[address_type]
+    else:
+        msg = f"the SOCKS5 reply has unknown address type {address_type}"
+        raise ConnectionError(msg)
+    _read_exact(upstream, size + SOCKS_PORT_BYTES)
 
 
 def _connect(proxy: tuple[str, int], target: IPv4Address) -> socket.socket:

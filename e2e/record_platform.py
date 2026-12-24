@@ -15,13 +15,14 @@ from urllib.parse import urlsplit
 
 import httpx
 from entra_check import MICROSOFT_BUTTON_NAME, MS_USER_FIELD, login_with_entra
-from entra_session import browser_env, load_entra_user, settings_reason
+from entra_session import load_entra_user, settings_reason
 from film import FilmMeta, FilmSegment, finish_film, label_page
 from film_screen import FilmScreen
 from mesh_relay import HTTPS_PORT, mesh_relay
 from platform_plan import (
     API_COMMAND,
     LATEST_RUN_QUERY,
+    MAX_RUN_AGE,
     PERSONS_QUERY,
     PLATFORM_JOB,
     PLATFORM_LOCATION,
@@ -278,16 +279,15 @@ class PlatformFilm:
             camera.highlight(SCHEDULE_TAG)
 
         def ring_run() -> None:
-            row = RUN_ROW.format(run_id=run_id)
+            row = RUN_ROW.format(run_id=self._latest_run(page))
             show(page, url, row)
             camera.highlight(row)
             page.locator(row).evaluate(RING_INSIDE_SCRIPT, timeout=SCREEN_TIMEOUT_MS)
 
         with masked_playwright(member, scene.key):
-            run_id = self._latest_run(page)
-            return shoot(
-                member, scene, [ring_schedule, ring_run], f"run: {PLATFORM_JOB} {run_id[:8]} ended with success"
-            )
+            minutes = round(MAX_RUN_AGE.total_seconds() / 60)
+            check = f"run: {PLATFORM_JOB} ended with success in the last {minutes} minutes"
+            return shoot(member, scene, [ring_schedule, ring_run], check)
 
     def _latest_run(self, page: Page) -> str:
         url = f"{self._screens.host('dagster')}/graphql"
@@ -377,6 +377,8 @@ def removed_on_error(folder: Path) -> Generator[None]:
         yield
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            logger.warning("The folder of the failed recording is still there. Remove it by hand: %s", folder)
         raise
 
 
@@ -388,6 +390,25 @@ def check_log(output_dir: Path, guard: SecretGuard) -> None:
     """
     text = (output_dir / LOG_NAME).read_text(encoding="utf-8")
     raise_findings([*guard.scan(text, LOG_NAME), *private_findings(text, LOG_NAME)])
+
+
+def finish_recording(
+    output_dir: Path, segments: Sequence[FilmSegment], meta: RecordingMeta, guard: SecretGuard
+) -> Path:
+    """Make the video from the segments, check the log and remove the scenes folder.
+
+    Returns:
+        The video.
+
+    Raises:
+        SecretLeakError: An output or the log holds a secret or private data.
+    """
+    scenes_dir = output_dir / SCENES_DIR_NAME
+    film_meta = FilmMeta(**meta.model_dump(), name=VIDEO_STEM, limit_seconds=RECORDING_LIMIT_SECONDS)
+    video = finish_film(output_dir, segments, film_meta, scenes_dir / LABEL_NAME, guard)
+    check_log(output_dir, guard)
+    shutil.rmtree(scenes_dir)
+    return video
 
 
 def film_scenes(
@@ -405,13 +426,12 @@ def film_scenes(
     scenes_dir.mkdir(mode=SCENES_DIR_MODE)
     with ExitStack() as stack:
         home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="srdp-record-")))
-        env = {**(browser_env(home, os.environ) or {}), "LANGUAGE": "nl"}
+        env = {**os.environ, "HOME": str(home), "LANGUAGE": "nl"}
         http = stack.enter_context(demo_http_client())
         playwright = stack.enter_context(sync_playwright())
         browser = launch(playwright.chromium, env)
         stack.callback(browser.close)
-        label = scenes_dir / LABEL_NAME
-        save_label(browser, label)
+        save_label(browser, scenes_dir / LABEL_NAME)
         login_context = browser.new_context()
         check_probe(login_context, guard)
         token = login_with_entra(login_context, settings.domain, user).token
@@ -436,11 +456,7 @@ def film_scenes(
             segments.extend(film.film(scene))
             logger.info("Scene %s is filmed.", scene.key)
         guard = guard.with_values(cookie_values(access.member.page.context))
-    film_meta = FilmMeta(**meta.model_dump(), name=VIDEO_STEM, limit_seconds=RECORDING_LIMIT_SECONDS)
-    video = finish_film(output_dir, segments, film_meta, label, guard)
-    check_log(output_dir, guard)
-    shutil.rmtree(scenes_dir)
-    return video
+    return finish_recording(output_dir, segments, meta, guard)
 
 
 def record(settings: PlatformSettings, scenes: Sequence[PlatformScene]) -> Path:
