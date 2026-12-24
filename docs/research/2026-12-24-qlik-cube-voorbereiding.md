@@ -202,6 +202,12 @@ De kolom Platinum komt uit `platinum.fte_per_ou`, opgebouwd uit dezelfde seed.
 | total_fte | total | 143.2000 | 143.2000 | ja |
 
 Alle 44 rijen zijn gelijk.
+Deze kolom Platinum rekent met de vaste peildatum van de seed, 2027-01-04.
+In de demo rekent platinum met de datum van de run.
+Tot en met 2027-01-04 geeft dat dezelfde cijfers.
+Vanaf 2027-01-05 geeft platinum 184 medewerkers en 141,6 FTE in totaal, omdat twee contracten bij `ONW` zijn afgelopen.
+Vanaf 2027-01-22 zijn dat 183 medewerkers en 141,1 FTE, door een afgelopen contract bij `ZOR-VED`.
+`BEC` blijft in de hele proefperiode op 36 medewerkers en 30,7 FTE.
 Geen enkele meting is op te tellen over alle onderdelen, omdat elk onderdeel zijn onderliggende onderdelen meetelt.
 Een Qlik-app die over alle onderdelen optelt, krijgt een te hoog getal en moet het totaal uit Cube halen.
 Binnen één bovenliggend onderdeel verschillen de metingen.
@@ -354,10 +360,12 @@ Daarna waren er op de Beelink geen containers, volumes of netwerken van het proj
 De proefomgeving in Qlik Cloud blijft staan, omdat de maintainer Qlik op Cube in de demo wil tonen.
 In de tenant staan de space `spike317` met de apps `cubetest` en `cubedirect`, de verbinding `cube_gateway` en de gateway `beelink`.
 De app `cubetest` toont de geladen synthetische cijfers ook met de route dicht, zoals een controle na het sluiten liet zien.
-De app heeft nog geen werkblad met grafieken.
+De app heeft sinds #414 het werkblad "Medewerkers en FTE uit Cube", met twee totalen en een tabel met de 21 onderdelen.
+De tabel gebruikt de geladen velden als dimensies, dus Qlik telt ze niet op.
 De verbinding bevat het wachtwoord van het leesaccount, maar bereikt Cube niet zolang de route dicht is.
 Opnieuw laden vraagt een open route en een nieuwe registratie van de gateway.
 De proefperiode is op 2026-12-24 gestart en duurt 30 dagen.
-Issue #414 regelt het werkblad, de stap in het draaiboek en het opruimen na de demo.
+De licentie van de tenant noemt 2027-01-23 als einddatum.
+[Het draaiboek](../demo/draaiboek.md) toont het werkblad in DP-7 en beschrijft het opruimen na de demo in RS-4.
 
 De stappen voor de container staan op de Qlik-pagina [Setting up Qlik Data Gateway - Direct Access in a container](https://help.qlik.com/en-US/cloud-services/Subsystems/Hub/Content/Sense_Hub/Gateways/direct-access-gateway-setup-container.htm).

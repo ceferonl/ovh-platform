@@ -23,6 +23,7 @@ STEP_IDS: tuple[str, ...] = (
     "DP-4",
     "DP-5",
     "DP-6",
+    "DP-7",
     "GW-1",
     "GW-2",
     "GW-3",
@@ -54,6 +55,8 @@ BUILDING_BLOCKS: tuple[str, ...] = (
     "Apache Kafka",
     "Marquez en OpenLineage",
     "Streamlit (het HR-rapport)",
+    "Cube Core",
+    "Qlik Cloud Analytics",
     "FastAPI (de OEAPI-router)",
     "Gravitee APIM, Community Edition",
     "Prometheus",
@@ -83,6 +86,7 @@ PLACEHOLDERS: tuple[str, ...] = (
     "<events>",
     "<exclusief>",
     "<toegang>",
+    "<qlik>",
 )
 FIELDS: tuple[str, ...] = (
     "Tijd",
@@ -288,10 +292,10 @@ def test_source_change_row_per_step() -> None:
 
 
 def test_prep_and_reset_steps() -> None:
-    """Preparation lists VB-1 to VB-9 and reset lists RS-1 to RS-3."""
+    """Preparation lists VB-1 to VB-9 and reset lists RS-1 to RS-4."""
     prep = [r[0] for r in _table_rows(_section("Voorbereiding"))]
     assert prep[:9] == [f"VB-{n}" for n in range(1, 10)]
-    assert [r[0] for r in _table_rows(_section("Reset"))] == ["RS-1", "RS-2", "RS-3"]
+    assert [r[0] for r in _table_rows(_section("Reset"))] == ["RS-1", "RS-2", "RS-3", "RS-4"]
 
 
 def test_no_secrets_or_hosts() -> None:
@@ -314,7 +318,7 @@ def test_bash_blocks_parse() -> None:
         pytest.skip("needs bash")
     blocks = _bash_blocks()
     assert blocks
-    bare = re.compile(r"(?<![\"'])<(datum|domein|start|run|events|exclusief|toegang)>")
+    bare = re.compile(r"(?<![\"'])<(datum|domein|start|run|events|exclusief|toegang|qlik)>")
     for block in blocks:
         subprocess.run([BASH, "-n"], input=block, text=True, check=True)  # noqa: S603
         assert not bare.search(block), block
@@ -550,6 +554,36 @@ def test_job_and_schedule_names_exist(integration_env: None) -> None:
     named = set(NAME_PATTERN.findall(_text()))
     assert {"hr_chain_job", "hr_chain_schedule"} <= named
     assert named <= known, sorted(named - known)
+
+
+def test_qlik_step_expected_figures() -> None:
+    """DP-7 compares BEC and tells that Qlik shows the last load."""
+    fields = _step("DP-7")
+    assert "`cubetest`" in fields["Scherm of commando"]
+    assert "36 medewerkers en 30,7 FTE" in fields["Wat de kijker ziet"]
+    assert "laatste laadactie" in fields["Wat de presentator zegt"]
+
+
+def test_qlik_tenant_and_end_date() -> None:
+    """The draaiboek names the tenant, its end date and the choice not to load live."""
+    section = _subsection("De stappen", "Dataplatform (DP)")
+    assert "proeftenant" in section
+    assert "2027-01-23" in section
+    assert "laadt niet live" in section
+
+
+def test_qlik_address_stays_outside_repo() -> None:
+    """The draaiboek points to the address file and holds no Qlik host name."""
+    assert "QLIK_TENANT_URL" in _section("Invulpunten")
+    assert not re.search(r"\w+\.\w+\.qlikcloud\.com", _text())
+
+
+def test_qlik_cleanup_in_reset() -> None:
+    """RS-4 removes every part in the Qlik tenant and reports on #414."""
+    row = next(r for r in _table_rows(_section("Reset")) if r[0] == "RS-4")
+    assert "#414" in row[2]
+    for part in ("`cubetest`", "`cubedirect`", "`cube_gateway`", "`beelink`", "`spike317`"):
+        assert part in _section("Reset"), part
 
 
 def test_no_pending_closed_issue() -> None:

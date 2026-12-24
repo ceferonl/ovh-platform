@@ -179,7 +179,7 @@ def test_steps_match_draaiboek() -> None:
     """data-step ids and their .step-title texts follow the draaiboek layout, in order."""
     layout = [(row[0], row[3]) for row in _draaiboek_rows("Indeling") if "-" in row[0]]
     deck = list(_deck_steps().items())
-    assert len(layout) == 18
+    assert len(layout) == 19
     assert deck == layout
 
 
@@ -256,7 +256,7 @@ def test_building_blocks_on_slide() -> None:
     """Every building block of the draaiboek table is on the slide #bouwblokken."""
     names = [row[0].replace("`", "") for row in _draaiboek_rows("Bouwblokken per usecase")]
     slide_text = _slide("bouwblokken").text()
-    assert len(names) == 19
+    assert len(names) == 21
     assert [name for name in names if name not in slide_text] == []
 
 
