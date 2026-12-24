@@ -14,6 +14,11 @@ resource "azurerm_kubernetes_cluster" "main" {
     vm_size        = var.node_vm_size
     node_count     = var.node_count
     vnet_subnet_id = azurerm_subnet.aks.id
+
+    # The default of Azure. Without this block every plan wants to remove it.
+    upgrade_settings {
+      max_surge = "10%"
+    }
   }
 
   identity {

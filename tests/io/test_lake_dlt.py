@@ -48,7 +48,7 @@ def test_destination_uses_srdp_catalog(monkeypatch, tmp_path):
     credentials = _credentials()
 
     assert credentials.metadata_schema == "public"
-    assert credentials.catalog.to_native_representation() == "postgresql://postgres:pw@db:5432/cat"
+    assert credentials.catalog.to_native_representation() == "postgresql://postgres@db:5432/cat"
     assert credentials.storage.bucket_url == catalog_data_path(DuckLakeSettings(_env_file=None))
     assert credentials.storage.credentials is None or not credentials.storage.credentials.is_resolved()
 
@@ -68,14 +68,15 @@ def test_destination_s3_uses_bucket_and_key(monkeypatch):
     assert credentials.storage.credentials.region_name == "garage"
 
 
-def test_destination_encodes_catalog_password(monkeypatch, tmp_path):
-    """A password with @, : and / parses back to the original from the catalog URL."""
-    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "p@ss:w/rd")
+def test_destination_encodes_catalog_user(monkeypatch, tmp_path):
+    """A user with @, : and / parses back to the original from the catalog URL."""
+    monkeypatch.setenv("DUCKLAKE_PG_USER", "us@er:w/x")
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
     monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
 
     credentials = _credentials()
 
-    assert credentials.catalog.password == "p@ss:w/rd"  # noqa: S105
+    assert credentials.catalog.username == "us@er:w/x"
     assert credentials.catalog.host == "localhost"
 
 
@@ -91,12 +92,13 @@ def test_destination_sets_extension_directory(monkeypatch, tmp_path):
 
 
 def test_credentials_hide_the_catalog_password(monkeypatch, tmp_path):
-    """The catalog URL of the dlt target does not show in its repr."""
+    """The catalog URL has no password, and the repr of the dlt target does not show it either."""
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw-visible")
     monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
 
     target = _catalog().dlt_credentials()
 
+    assert "pw-visible" not in target.catalog_url.get_secret_value()
     assert "pw-visible" not in repr(target)
     assert target.kind == "ducklake"
 
