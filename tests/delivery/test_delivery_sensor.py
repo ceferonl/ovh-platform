@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 import logging
-from dataclasses import dataclass, field
 
 import confluent_kafka as ck
 import dagster as dg
 import pytest
 from confluent_kafka import OFFSET_BEGINNING, TopicPartition
-from tests.delivery.fakes import ROUTE
+from tests.delivery.fakes import ROUTE, FakeConsumer, delivery
 
 from srdp.delivery.delivery_sensor import (
     IDLE_SECONDS,
@@ -18,79 +17,6 @@ from srdp.delivery.delivery_sensor import (
     read_deliveries,
 )
 from srdp.delivery.model import DeliveryEventSettings
-from srdp.events.model import EVENT_TYPE
-
-VALUE = b"""{
-  "asset_key": ["edu", "roster_delivery"],
-  "source_ce_id": "3417c8a5-1430-48af-badb-9518dc7ccccb:gold/roster",
-  "run_id": "3417c8a5-1430-48af-badb-9518dc7ccccb",
-  "file_name": "roster-3417c8a5-1430-48af-badb-9518dc7ccccb.csv",
-  "changed_since": null,
-  "max_modified_at": "2026-12-22T08:09:41.123456Z",
-  "replay": false,
-  "row_count": 1
-}"""
-
-
-@dataclass
-class FakeMessage:
-    """A Kafka message with the accessors of ``confluent_kafka.Message`` that the sensor reads."""
-
-    message_offset: int
-    message_headers: list[tuple[str, bytes]]
-    message_value: bytes | None
-    message_error: ck.KafkaError | None = None
-
-    def offset(self) -> int:
-        """Return the offset."""
-        return self.message_offset
-
-    def headers(self) -> list[tuple[str, bytes]]:
-        """Return the headers."""
-        return self.message_headers
-
-    def value(self) -> bytes | None:
-        """Return the value."""
-        return self.message_value
-
-    def error(self) -> ck.KafkaError | None:
-        """Return the error."""
-        return self.message_error
-
-
-@dataclass
-class FakeConsumer:
-    """A consumer that gives its messages in order and then ``None``."""
-
-    messages: list[FakeMessage] = field(default_factory=list)
-    assigned: list[TopicPartition] = field(default_factory=list)
-    timeouts: list[float] = field(default_factory=list)
-    closed: int = 0
-
-    def assign(self, partitions: list[TopicPartition], /) -> None:
-        """Record the partitions."""
-        self.assigned = partitions
-
-    def poll(self, timeout: float, /) -> FakeMessage | None:
-        """Return the next message or ``None``."""
-        self.timeouts.append(timeout)
-        return self.messages.pop(0) if self.messages else None
-
-    def close(self) -> None:
-        """Count the close."""
-        self.closed += 1
-
-
-def delivery(
-    offset: int,
-    subject: str = ROUTE.subject,
-    event_type: str = EVENT_TYPE,
-    value: bytes = VALUE,
-    error: ck.KafkaError | None = None,
-) -> FakeMessage:
-    """Make a delivery message with the CloudEvents headers."""
-    headers = [("ce_type", event_type.encode()), ("ce_subject", subject.encode())]
-    return FakeMessage(offset, headers, value, error)
 
 
 def fake_clock(*times: float):
