@@ -23,7 +23,9 @@ STUBS = {
     "exit 0\n",
     "git": 'echo "git $*" >> "$LOG"\n'
     'case "$1" in\nremote) echo https://github.com/example/demo.git;;\n'
-    'cat-file) [ -n "$DESTROY_ON_MAIN" ] && exit 0 || exit 1;;\nesac\nexit 0\n',
+    'fetch) [ -n "$FAIL_FETCH" ] && { echo "fatal: unable to access origin" >&2; exit 128; };;\n'
+    'cat-file) [ -n "$DESTROY_ON_MAIN" ] && exit 0\n'
+    "echo \"fatal: path 'DESTROY' does not exist in 'origin/main'\" >&2; exit 128;;\nesac\nexit 0\n",
     "kubectl": 'printf "%s" "$OPENMETADATA"\n',
 }
 
@@ -193,7 +195,7 @@ def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
     """The copy goes to ~/.local/share/srdp-hhs/lake-stage-<UTC>/."""
     rollout.run("_padc-destroy")
     (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "padc_lake copy" in line]
-    assert re.search(rf"{rollout.root}/\.local/share/srdp-hhs/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
+    assert re.search(rf"{re.escape(str(rollout.root))}/\.local/share/srdp-hhs/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
 
 
 def test_destroy_hides_lake_key(rollout: Rollout) -> None:
@@ -215,15 +217,44 @@ def test_destroy_stops_on_marker_on_main(rollout: Rollout) -> None:
 
 
 @pytest.mark.parametrize(
-    ("module", "done"),
-    [("padc_destroy_pr check", 1), ("padc_lake copy", 7), ("padc_lake empty", 8), ("padc_destroy_pr open", 9)],
+    ("module", "done", "step", "hint"),
+    [
+        ("padc_destroy_pr check", 1, "step 1 (check)", False),
+        ("padc_lake copy", 7, "step 2 (copy)", False),
+        ("padc_lake empty", 8, "step 3 (empty)", True),
+        ("padc_destroy_pr open", 9, "step 4 (open)", True),
+    ],
 )
-def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int) -> None:
+def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int, step: str, hint: bool) -> None:
     """A failed step stops the recipe, names the step, and runs nothing after it."""
     result = rollout.run("_padc-destroy", FAIL_MODULE=module)
     assert result.returncode != 0
-    assert "_padc-destroy: step" in result.stderr
+    assert f"_padc-destroy: {step}" in result.stderr
+    assert ("the copy of the bucket is in" in result.stderr) is hint
     assert rollout.calls == DESTROY_STEPS[:done]
+
+
+def test_destroy_stops_on_failed_fetch(rollout: Rollout) -> None:
+    """A failed git fetch gives the step 1 message and runs no step."""
+    result = rollout.run("_padc-destroy", FAIL_FETCH="1")
+    assert result.returncode != 0
+    assert "_padc-destroy: step 1 (check) of stage failed" in result.stderr
+    assert rollout.calls == []
+
+
+def test_up_stops_on_failed_fetch(rollout: Rollout) -> None:
+    """A failed git fetch stops padc-up with its own message."""
+    result = rollout.run("padc-up", FAIL_FETCH="1")
+    assert result.returncode != 0
+    assert "cannot fetch origin/main" in result.stderr
+    assert rollout.calls == []
+
+
+@pytest.mark.parametrize("recipe", ["padc-up", "_padc-destroy"])
+def test_absent_marker_prints_no_git_error(rollout: Rollout, recipe: str) -> None:
+    """The check for the marker hides the git fatal line when the marker is absent."""
+    result = rollout.run(recipe)
+    assert "fatal:" not in result.stderr
 
 
 def test_destroy_prod_names_atlantis_prod(rollout: Rollout) -> None:

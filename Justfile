@@ -1079,11 +1079,14 @@ put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
 '''
 
 # Shell function of the pad C recipes that read the marker of a destroy on main (#337).
-# destroy_on_main <message> fetches origin/main and prints the message and exits when the DESTROY file of the env is on it.
+# destroy_on_main <message> [fetch_message] fetches origin/main and prints the message and exits when the DESTROY file of the env is on it. A failed fetch prints fetch_message and exits.
 _padc_destroy_on_main := '''
 destroy_on_main() {
-  git fetch --quiet origin main
-  if git cat-file -e "origin/main:deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY"; then
+  if ! git fetch --quiet origin main; then
+    echo "${2:-cannot fetch origin/main, so the DESTROY file of $env is not checked}" >&2
+    exit 1
+  fi
+  if git cat-file -e "origin/main:deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY" 2>/dev/null; then
     echo "$1" >&2
     exit 1
   fi
@@ -2652,7 +2655,7 @@ _padc-destroy env:
 	fail() { echo "_padc-destroy: step $1 ($2) of $env failed; run just padc-down $env again after the fix$3" >&2; exit 1; }
 	destroy_pr() { PYTHONPATH=src uv run --no-project --with 'pyjwt[crypto]==2.15.0' python -m srdp.setup.padc_destroy_pr "$@"; }
 	lake() { PYTHONPATH=src uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_lake "$@"; }
-	destroy_on_main "an earlier destroy of $env is not finished: origin/main has deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY"
+	destroy_on_main "an earlier destroy of $env is not finished: origin/main has deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY" "_padc-destroy: step 1 (check) of $env failed; run just padc-down $env again after the fix"
 	origin=$(git remote get-url origin) || fail 1 check ""
 	destroy_pr check "$env" "$origin" "$cfg" || fail 1 check ""
 	copy="$HOME/.local/share/srdp-hhs/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
