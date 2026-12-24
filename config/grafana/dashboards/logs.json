@@ -35,7 +35,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (container) (count_over_time({container=~\"$container\"}[$__rate_interval]))",
+          "expr": "sum by (container) (count_over_time({container=~\"$container\"}[$__auto]))",
           "legendFormat": "{{container}}"
         }
       ],
