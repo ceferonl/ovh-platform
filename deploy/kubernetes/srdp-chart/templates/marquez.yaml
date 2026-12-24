@@ -30,6 +30,8 @@ spec:
           image: "{{ .Values.marquez.image.repository }}:{{ .Values.marquez.image.tag }}{{ with .Values.marquez.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.marquez.image.pullPolicy }}
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.marquez.resources | nindent 12 }}
           ports:
             - containerPort: 5000
             - containerPort: 5001
@@ -107,6 +109,8 @@ spec:
           image: "{{ .Values.marquez.web.image.repository }}:{{ .Values.marquez.web.image.tag }}{{ with .Values.marquez.web.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.marquez.web.image.pullPolicy }}
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.marquez.web.resources | nindent 12 }}
           ports:
             - containerPort: 3000
           env:

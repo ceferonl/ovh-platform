@@ -39,6 +39,7 @@ PADC_SCALARS = (
     "global.domain=dev.hhs.example.test",
 )
 CHART_VALUES_NAME = "srdp-chart-values"
+WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"})
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
 
@@ -83,11 +84,21 @@ def find(manifests: list[Manifest], kind: str, name: str) -> Manifest:
     return matches[0]
 
 
+def workload_pod_specs(manifests: list[Manifest], kinds: frozenset[str] = WORKLOAD_KINDS) -> list[tuple[str, Manifest]]:
+    """Return (name, pod spec) for every workload of these kinds."""
+    return [
+        (
+            m["metadata"]["name"],
+            (m["spec"]["jobTemplate"]["spec"] if m["kind"] == "CronJob" else m["spec"])["template"]["spec"],
+        )
+        for m in manifests
+        if m["kind"] in kinds
+    ]
+
+
 def pod_specs(manifests: list[Manifest]) -> list[tuple[str, Manifest]]:
     """Return (name, pod spec) for every Deployment and Job."""
-    return [
-        (m["metadata"]["name"], m["spec"]["template"]["spec"]) for m in manifests if m["kind"] in {"Deployment", "Job"}
-    ]
+    return workload_pod_specs(manifests, frozenset({"Deployment", "Job"}))
 
 
 def containers(spec: Manifest) -> list[Manifest]:
@@ -762,6 +773,7 @@ def test_every_copy_of_the_bucket_wait_runs_the_same_script(local: list[Manifest
         assert copy["command"] == helper["command"], values_file
         assert copy["image"] == helper["image"], values_file
         assert copy["securityContext"] == helper["securityContext"], values_file
+        assert copy["resources"] == helper["resources"], values_file
 
 
 def render_error(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
@@ -1072,11 +1084,6 @@ def test_vhost_url_style_from_the_chart_reaches_the_bucket_wait(tmp_path: Path) 
 # A digest, or a full major.minor.patch tag. Never `latest`.
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 EXACT_TAG = re.compile(r"v?\d+\.\d+\.\d+")
-# Images that cannot be pinned from this repo, with the reason.
-UNPINNABLE = {
-    # Hardcoded in the zitadel subchart's login and setup templates.
-    "wait4x/wait4x:3.6",
-}
 PLATFORM_REGISTRY = "ghcr.io/srdp-hub"
 DOCKER_HUB_PREFIXES = ("registry-1.docker.io/", "docker.io/", "library/")
 
@@ -1218,7 +1225,7 @@ def test_every_chart_image_is_pinned(case: str) -> None:
     images = set(manifest_images(render(*values_files, set_values=set_values)))
     # Our own images are tagged with the release (or dev locally), which the next tests check.
     own = {i for i in images if i.startswith((f"{DEFAULT_REGISTRY}/", f"{PLATFORM_REGISTRY}/", f"{PROJECT_REGISTRY}/"))}
-    unpinned = {i for i in images if not is_pinned(i)} - own - UNPINNABLE
+    unpinned = {i for i in images if not is_pinned(i)} - own
     assert not unpinned, unpinned
 
 
@@ -2782,3 +2789,79 @@ def test_azure_apps_get_no_writer_secret(azure: list[Manifest]) -> None:
         and {name for name, _ in _secret_reads(m)} & AZURE_WRITER_SECRETS
     }
     assert readers == AZURE_WRITERS
+
+
+RESOURCE_KEYS = [(kind, unit) for kind in ("requests", "limits") for unit in ("cpu", "memory")]
+RESOURCE_RENDERS = {
+    **RENDERS,
+    "quarto": (("values.yaml",), ("quarto.enabled=true",)),
+    "platform-hr": (SCHEMA_LAYERS["platform-hr"], ()),
+    "local-platform-hr": (SCHEMA_LAYERS["local-platform-hr"], ()),
+    "ovhcloud-hr": (
+        (
+            "values.yaml",
+            "values-prod.example.yaml",
+            "values-platform.yaml",
+            "values-hr.yaml",
+            "values-ovhcloud-hr.yaml",
+        ),
+        (),
+    ),
+    "padc": (PADC_FILES, PADC_SCALARS),
+    "azure": (AZURE_FILES, PADC_SCALARS),
+}
+
+
+def missing_resources(container: Manifest) -> list[str]:
+    """Return the requests and limits that a container does not set, such as limits.cpu."""
+    resources = container.get("resources") or {}
+    return [f"{kind}.{unit}" for kind, unit in RESOURCE_KEYS if not (resources.get(kind) or {}).get(unit)]
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_every_container_has_resources(case: str) -> None:
+    """Every container and init container sets CPU and memory requests and limits."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    specs = workload_pod_specs(render(*values_files, set_values=set_values))
+    missing = {
+        f"{name}/{c['name']}": gaps for name, spec in specs for c in containers(spec) if (gaps := missing_resources(c))
+    }
+    assert missing == {}
+
+
+def is_wait(container: Manifest) -> bool:
+    """Tell whether an init container only waits for another service."""
+    name = container["name"]
+    return name.startswith(("wait-for-", "init-user-deployment-")) or name == "check-db-ready"
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_every_wait_has_the_same_resources(case: str) -> None:
+    """Every wait container, also of a subchart or a values layer, has waitContainers.resources."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    specs = workload_pod_specs(render(*values_files, set_values=set_values))
+    expected = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["waitContainers"]["resources"]
+    waits = {
+        f"{name}/{c['name']}": c.get("resources")
+        for name, spec in specs
+        for c in spec.get("initContainers", [])
+        if is_wait(c)
+    }
+    assert waits
+    assert {name: resources for name, resources in waits.items() if resources != expected} == {}
+
+
+def test_missing_resources_names_the_gap() -> None:
+    """A container without a CPU limit is reported, so the check above is not empty."""
+    resources = {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}}
+    assert missing_resources({"resources": resources}) == ["limits.cpu"]
+    assert missing_resources({}) == ["requests.cpu", "requests.memory", "limits.cpu", "limits.memory"]
+
+
+def test_one_limit_can_be_overridden() -> None:
+    """An environment changes one limit and keeps the other defaults."""
+    [api] = find(render("values.yaml", set_values=("api.resources.limits.memory=2Gi",)), "Deployment", "api")["spec"][
+        "template"
+    ]["spec"]["containers"]
+    assert api["resources"]["limits"]["memory"] == "2Gi"
+    assert missing_resources(api) == []

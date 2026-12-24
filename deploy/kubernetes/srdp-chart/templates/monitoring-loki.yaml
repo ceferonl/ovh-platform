@@ -92,8 +92,7 @@ spec:
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
           args: ["-config.file=/etc/loki/loki.yml"]
           resources:
-            limits:
-              memory: 256Mi
+            {{- toYaml .Values.monitoring.loki.resources | nindent 12 }}
           ports:
             - name: http
               containerPort: 3100

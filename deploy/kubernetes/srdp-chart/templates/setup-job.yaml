@@ -24,6 +24,8 @@ spec:
       containers:
         - name: srdp-setup
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.setup.resources | nindent 12 }}
           image: {{ include "srdp.image" (list . .Values.setup.image) }}
           imagePullPolicy: {{ .Values.setup.image.pullPolicy }}
           envFrom:

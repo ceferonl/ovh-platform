@@ -20,6 +20,8 @@ spec:
       containers:
         - name: hr-source-seed
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.hrSource.resources | nindent 12 }}
           image: {{ include "srdp.image" (list . .Values.hrSource.image) }}
           imagePullPolicy: {{ .Values.hrSource.image.pullPolicy }}
           command: ["python", "-m", "seed", "init-if-empty"]
