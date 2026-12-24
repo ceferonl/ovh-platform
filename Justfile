@@ -3770,7 +3770,7 @@ scaleway-up:
 	#!/usr/bin/env bash
 	{{_scaleway_prelude}}
 	if [ "${SRDP_BILLING_ALERT:-}" != set ]; then
-		echo "billing alert missing: set SRDP_BILLING_ALERT=set in $secrets after the 25 euro alert exists" >&2
+		echo "billing alert missing: set SRDP_BILLING_ALERT=set in $secrets after the 200 euro alert exists" >&2
 		exit 1
 	fi
 	# Flux reads the branch on origin, so the local commit must be pushed.
