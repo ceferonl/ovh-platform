@@ -1,7 +1,7 @@
 # Ontwerp: generieke namen in plaats van hhs
 
 Issue: volgt bij het plan.
-Status: concept, nog niet goedgekeurd door de maintainer.
+Status: goedgekeurd door de maintainer op 2026-12-24.
 Deze spec bevat geen implementatie en geen plan.
 
 ## 1. Doel en waarom
@@ -34,7 +34,8 @@ De repo en de lokale map heten na dit werk `ovh-platform`.
 Elk punt hieronder krijgt een eigen issue, zie sectie 9.
 
 - Alles onder `deploy/gitops/`. Flux op de clusters leest `main`, en `deploy/gitops/srdp/base/helmchart.yaml` noemt `values-hhs.yaml`, de HelmRepository `srdp-hhs` en een cosign-regex op `ceferonl/srdp-hhs-demo/.github/workflows/hhs-release.yml@refs/tags/hhs-v.*`. De leaves pinnen chart `0.1.0-rc.5`, en die gepubliceerde chart bevat `values-hhs.yaml` nog. Zolang gitops niet verandert, blijft Flux dus werken. De eerste `platform-v*`-release vraagt dat de pins, `valuesFiles` en de regex tegelijk meegaan. Dat doet het infra-issue.
-- Namen van live cloud-resources: de tofu-resourcenamen (`srdp-hhs-dev`, `srdp-hhs-headscale`, `srdp-hhs-dns-*`, IAM-users), de state-bucket `srdp-hhs-tfstate-*`, de map `deploy/opentofu/ovhcloud/pad-c/` met state-key `pad-c/<env>.tfstate`, de Flux-URL in de tofu-variabelen, en de namen van de GitHub Apps en de Entra-app-registratie.
+- Namen van live cloud-resources: de tofu-resourcenamen (`srdp-hhs-dev`, `srdp-hhs-headscale`, `srdp-hhs-dns-*`, IAM-users), de state-bucket `srdp-hhs-tfstate-*`, de map `deploy/opentofu/ovhcloud/pad-c/` met state-key `pad-c/<env>.tfstate` en de Flux-URL in de tofu-variabelen.
+- De namen van de GitHub Apps (`srdp-hhs-agent`, `srdp-hhs-atlantis-*`) en van de Entra-app-registratie `srdp-hhs-demo-zitadel`, met de bestandsnamen van hun sleutels in `~/.config/ovh-platform/`. De naam van een GitHub App staat publiek op elke commit en elk commentaar van die app.
 - De hostnamen. `<env>.hhs.<zone>` en elke andere URL met `hhs` blijven voorlopig staan.
 - De Zitadel-accounts `hhs-demo-client`, `hhs-demo-norole` en `hhs-demo-viewer` (`e2e/record_viewer.py`), de secrets-bestanden `hhs-padc-<env>-accounts` (`src/srdp/setup/padc_oidc.py`) en het bestand met de secrets van de demo-accounts. Die zijn van buiten niet zichtbaar en kunnen veel later.
 - De opsplitsing van `projects/hhs-hr` in generieke platformcode in `src/srdp/` en echte HR-logica (sectie 4.3).
@@ -264,7 +265,8 @@ De cijfers zijn gemeten op `e0b269a`.
 | Hostnamen `*.hhs.demo-platform.eu`, `mesh.hhs.*` | enkele tientallen | Hostnamen-issue |
 | Zitadel-accounts `hhs-demo-*`, bestanden `hhs-padc-<env>-accounts` | 72 | Zitadel-issue |
 | De regel over de rename in `DEMO-CHANGES.md` en de oude cosign-identity in `docs/06-deployment.md` | enkele | Blijvend |
-| Buiten de repo: de GitHub Apps `srdp-hhs-agent` en `srdp-hhs-atlantis-*`, de Entra-app `srdp-hhs-demo-zitadel`, oude tags `hhs-v*` en oude images | | Infra-issue, tags en images blijvend |
+| Buiten de repo: de GitHub Apps `srdp-hhs-agent` en `srdp-hhs-atlantis-*` en de Entra-app `srdp-hhs-demo-zitadel` | | Issue GitHub Apps en Entra-app |
+| Oude tags `hhs-v*` en oude images | | Blijvend |
 
 `hr` blijft staan op wat echt HR is.
 Dat zijn de HR-tabellen (`hr_employee`, `hr_contract`, `hr_organisation`, `silver.hr_*`, `gold.hr_*`), de bron `hr-source` met database `hr`, de topics `srdp.hr.contract.changed` en `hr-cdc.*`, de rol `hr-reader`, de gebruiker `hr-demo`, de contracten `hr_*.yaml`, `docs/reference/hr-model.md`, `projects/hr`, `dagster-code-hr`, `docker-compose.hr.yml`, `values-hr.yaml`, de recepten `hr-*`, het image `hr` en `srdp-hr-dashboard`.
@@ -329,6 +331,7 @@ Een branch die daarna nog openstaat, wordt bijgewerkt met `git merge origin/main
 | Issue | Inhoud | Wanneer |
 |---|---|---|
 | Live namen op OVHcloud | Tofu-resourcenamen, state-bucket, `pad-c/` en de state-key, de Flux-URL, de GitHub Apps en Entra | Op een rustig moment, met een state-migratie en een nieuwe uitrol |
+| GitHub Apps en Entra-app | `srdp-hhs-agent`, `srdp-hhs-atlantis-*`, `srdp-hhs-demo-zitadel`, de namen van hun sleutelbestanden en de verwijzingen in docs en scripts | Na stap A |
 | Hostnamen | `<env>.hhs.<zone>` en andere URL's met `hhs` | Samen met of na het infra-issue |
 | HR-project opsplitsen | Generieke modules uit `projects/hr` naar `src/srdp/`, en de OEAPI-API uit het HR-project | Na stap B |
 | Lakehouse en integratie scheiden | Kafka uit `docker-compose.platform.yml` naar `docker-compose.integration.yml`, de lakehouse start zonder Kafka | Na het HR-issue |
