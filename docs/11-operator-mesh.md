@@ -160,12 +160,16 @@ The policy has empty owner lists in `tagOwners`, so no user can tag a node as a 
    This writes the key to the OKMS of the environment.
 7. Apply `pad-c/envs/<env>` again.
    The environment reads the new key from its OKMS and passes it to the router.
+   Check that the plan shows `ovh_cloud_instance.this will be replaced due to changes in replace_triggered_by`.
 8. Delete the old node of the router.
    Run `headscale nodes list`, find the old `router-<env>` node, and run `headscale nodes delete --identifier <node-id>`.
 
-A new key changes the `user_data` of the router, so OpenTofu replaces the router VM.
+A new key changes the `user_data` of the router.
+The provider `ovh/ovh` 2.27.0 updates `user_data` in place, and OVHcloud then keeps the old VM with its old configuration (#326).
+The module `mesh-router` therefore replaces the VM through `replace_triggered_by` on `terraform_data.cloud_init`, which holds a hash of the cloud-init.
+The new VM runs cloud-init again and joins with the new key as a new node.
 The old node stays in Headscale until step 8.
-The VM can also be replaced when the API address changes, because the address is part of the routes in its `user_data`.
+A new API address also replaces the router VM, because the address is part of the routes in its `user_data`.
 
 ## Recover a router that did not join
 

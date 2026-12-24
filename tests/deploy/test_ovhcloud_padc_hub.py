@@ -439,6 +439,14 @@ def test_headscale_vm_ignores_image_and_key() -> None:
     assert {"user_data", "image_id", "ssh_key_name"} <= {name.strip() for name in ignored[1].split(",")}
 
 
+def test_atlantis_vm_ignores_user_data() -> None:
+    """A changed cloud-init never reaches an Atlantis VM, only an explicit replace does."""
+    atlantis = (HUB_DIR / "atlantis.tf").read_text()
+    instance = re.search(r'resource "ovh_cloud_instance" "atlantis" \{.*?\n\}', atlantis, re.DOTALL)
+    assert instance
+    assert re.search(r"ignore_changes\s*=\s*\[[^\]]*\buser_data\b", instance[0])
+
+
 def test_mesh_key_stays_out_of_argv() -> None:
     """The key travels over ssh stdout and files, never as an argument or with set -x."""
     shown = run_just("--show", "padc-mesh-key")
