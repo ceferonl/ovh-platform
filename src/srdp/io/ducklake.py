@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import quote
 
 import duckdb
-from pydantic import Field
+from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
@@ -31,8 +31,10 @@ from srdp.io.storage import (
 
 logger = logging.getLogger("srdp.io.ducklake")
 
+_CATALOG_SECRET = "ducklake_catalog"  # noqa: S105  # the name of a DuckDB secret
 _SCHEMA_RACE_ERROR = "another transaction has created a schema with this name already"
 PG_POOL_MAX_CONNECTIONS = 64
+MAX_TARGET_FILE_SIZE = 2**53  # DuckDB rounds a larger number of bytes
 
 
 # ---------------------------------------------------------------------------
@@ -76,13 +78,25 @@ class DuckLakeSettings(BaseSettings):
 
     extension_directory: str | None = None
 
-    target_file_size: int | None = None
+    target_file_size: int | None = Field(default=None, ge=1, le=MAX_TARGET_FILE_SIZE, description="Size in bytes.")
     parquet_compression: str | None = None
     per_thread_output: bool | None = None
 
+    @field_validator("target_file_size", mode="wrap")
+    @classmethod
+    def _name_invalid_size(cls, value: object, handler: ValidatorFunctionWrapHandler) -> int | None:
+        """Repeat an invalid size in the error, because ``hide_input_in_errors`` leaves it out."""
+        try:
+            return handler(value)
+        except ValidationError as err:
+            msg = f"takes a whole number of bytes from 1 to {MAX_TARGET_FILE_SIZE}, got {value!r}"
+            raise ValueError(msg) from err
+
     @property
     def pg_connection_string(self) -> str:
-        """Build the libpq connection string for DuckLake metadata.
+        """Build the libpq connection string for DuckLake metadata, without the password.
+
+        DuckDB repeats this string in its errors. ``_create_catalog_secret`` supplies the password.
 
         Returns:
             A space-separated libpq keyword/value connection string, each value quoted.
@@ -92,7 +106,6 @@ class DuckLakeSettings(BaseSettings):
             "port": str(self.pg_port),
             "dbname": self.pg_db,
             "user": self.pg_user,
-            "password": self.pg_password,
         }
         return " ".join(f"{key}={_libpq_value(value)}" for key, value in fields.items())
 
@@ -123,21 +136,16 @@ def _libpq_value(value: str) -> str:
 
 def _apply_tuning_options(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
     """Write the ``DUCKLAKE_*`` tuning options into the catalog. Only the writer role may do this."""
-    tuning: list[tuple[str, int | str | bool]] = []
+    tuning: list[tuple[str, str | bool]] = []
     if settings.target_file_size is not None:
-        tuning.append(("target_file_size", settings.target_file_size))
+        tuning.append(("target_file_size", f"{settings.target_file_size}B"))  # DuckDB refuses a size without a unit
     if settings.parquet_compression is not None:
         tuning.append(("parquet_compression", settings.parquet_compression))
     if settings.per_thread_output is not None:
         tuning.append(("per_thread_output", settings.per_thread_output))
 
     for option, value in tuning:
-        if isinstance(value, str):
-            sql_value = f"'{value}'"
-        elif isinstance(value, bool):
-            sql_value = str(value).lower()
-        else:
-            sql_value = str(value)
+        sql_value = f"'{value}'" if isinstance(value, str) else str(value).lower()
         conn.execute(f"CALL ducklake_set_option('{LAKE_ALIAS}', '{option}', {sql_value})")
         logger.info("DuckLake option %s = %s", option, value)
 
@@ -174,7 +182,8 @@ def catalog_data_path(settings: DuckLakeSettings) -> str:
 def _attach(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings, backend: StorageBackend) -> None:
     """Configure ``backend`` on ``conn`` and attach the catalog with the init-race retry."""
     _prepare_connection(conn, settings, backend)
-    _attach_with_retry(conn, _attach_sql(settings, backend), secret=settings.pg_password)
+    _create_catalog_secret(conn, settings)
+    _attach_with_retry(conn, _attach_sql(settings, backend))
     logger.info("Attached DuckLake catalog (db=%s, data_path=%s).", settings.pg_db, backend.get_base_path())
 
 
@@ -189,6 +198,15 @@ def _prepare_connection(
     return conn
 
 
+def _create_catalog_secret(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
+    """Hold the Postgres password in a temporary DuckDB secret, which DuckDB redacts and never writes to disk."""
+    load_extension(conn, "postgres")
+    conn.execute(
+        f"CREATE OR REPLACE TEMPORARY SECRET {_CATALOG_SECRET} "
+        f"(TYPE postgres, PASSWORD {sql_string(settings.pg_password)})"
+    )
+
+
 def _configure_extension_directory(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
     """Point ``conn`` at the extensions baked into the image and stop it from downloading others."""
     if settings.extension_directory is None:
@@ -197,14 +215,12 @@ def _configure_extension_directory(conn: duckdb.DuckDBPyConnection, settings: Du
     conn.execute("SET autoinstall_known_extensions = false")
 
 
-def _attach_with_retry(conn: duckdb.DuckDBPyConnection, attach_query: str, secret: str | None = None) -> None:
+def _attach_with_retry(conn: duckdb.DuckDBPyConnection, attach_query: str) -> None:
     """Run ``attach_query`` on ``conn``, retrying when another process is initializing the same catalog.
 
     The first ``ATTACH`` of a new catalog creates its metadata tables, so two
     processes doing that at once make one of them fail with "already exists".
     The catalog is usable by then, so the loser retries on the same connection.
-
-    DuckDB repeats the connection string in its error, so ``secret`` is masked there.
 
     Raises:
         duckdb.Error: If the attach fails for another reason, or still races on the last attempt.
@@ -215,10 +231,7 @@ def _attach_with_retry(conn: duckdb.DuckDBPyConnection, attach_query: str, secre
             conn.execute(attach_query)
         except duckdb.Error as exc:
             if "already exists" not in str(exc) or attempt == max_attempts:
-                if not secret:
-                    raise
-                message = str(exc).replace(_libpq_value(secret), "'***'").replace(secret, "***")
-                raise type(exc)(message) from None
+                raise
             logger.warning("DuckLake catalog init race (attempt %d), retrying...", attempt)
             time.sleep(1)
         else:
@@ -230,7 +243,10 @@ def _attach_sql(settings: DuckLakeSettings, backend: StorageBackend) -> str:
     catalog = sql_string(f"ducklake:postgres:{settings.pg_connection_string}")
     data_path = sql_string(backend.get_base_path())
     read_only = ", READ_ONLY" if settings.read_only else ""
-    return f"ATTACH {catalog} AS {LAKE_ALIAS} (DATA_PATH {data_path}, OVERRIDE_DATA_PATH TRUE{read_only})"
+    return (
+        f"ATTACH {catalog} AS {LAKE_ALIAS} "
+        f"(DATA_PATH {data_path}, OVERRIDE_DATA_PATH TRUE, META_SECRET '{_CATALOG_SECRET}'{read_only})"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -373,7 +389,8 @@ class DuckLakeCatalog(LakeCatalog):
             load_extension(conn, "ducklake")
             backend = CatalogPath(catalog_data_path(settings))
             backend.configure_duckdb(conn)
-            _attach_with_retry(conn, _attach_sql(settings, backend), secret=settings.pg_password)
+            _create_catalog_secret(conn, settings)
+            _attach_with_retry(conn, _attach_sql(settings, backend))
         finally:
             conn.close()
         logger.info("DuckLake catalog '%s' is initialized.", settings.pg_db)

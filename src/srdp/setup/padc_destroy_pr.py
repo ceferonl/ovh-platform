@@ -1,4 +1,4 @@
-"""Open the destroy PR of a pad C environment as the GitHub App ``srdp-hhs-agent``.
+"""Open the destroy PR of a pad C environment as the GitHub App ``platform-deploy-agent``.
 
 ``check <env> <origin_url> <cfg_dir>`` exits 1 when the branch ``padc-destroy-<env>`` exists on origin.
 ``open <env> <origin_url> <cfg_dir>`` makes that branch, adds the DESTROY marker file and opens the PR.
@@ -30,12 +30,12 @@ logger = logging.getLogger(__name__)
 
 API_URL = "https://api.github.com"
 ENVIRONMENTS = ("dev", "stage", "prod")
-APP_NAME = "srdp-hhs-agent"
+APP_NAME = "platform-deploy-agent"
 JWT_BACKDATE_SECONDS = 60
 JWT_LIFETIME_SECONDS = 540
 ENV_DIR = "deploy/opentofu/ovhcloud/pad-c/envs"
-ID_KEY = "GITHUB_APP_ID_SRDP_HHS_AGENT"
-INSTALLATION_ID_KEY = "GITHUB_APP_INSTALLATION_ID_SRDP_HHS_AGENT"
+ID_KEY = "GITHUB_APP_ID_PLATFORM_DEPLOY_AGENT"
+INSTALLATION_ID_KEY = "GITHUB_APP_INSTALLATION_ID_PLATFORM_DEPLOY_AGENT"
 ORIGIN_PATTERN = re.compile(r"^(?:https://github\.com/|git@github\.com:)(?P<repo>[^/]+/[^/]+?)(?:\.git)?/?$")
 
 type Opener = Callable[..., HTTPResponse]

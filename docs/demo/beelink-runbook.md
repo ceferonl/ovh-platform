@@ -225,6 +225,9 @@ Rol de stack dan eerst uit met `just beelink-up`.
 `GRAFANA_ADMIN_PASSWORD` staat in het blok "Monitoring profile" van `.env.example`.
 
 Alloy leest de logs met `loki.source.docker`, gefilterd op `com.docker.compose.project=srdp`.
+Het leest ook gestopte containers, zoals de init-containers.
+Alloy vervangt `code`, `state` en de waarde van `password=` door `<redacted>` voordat een regel naar Loki gaat.
+`docker logs` toont de regel nog volledig.
 Daarvoor koppelt de Beelink-override de rootless Podman-socket aan Alloy en draait Alloy met `user: "0:0"`.
 Node-exporter en Alloy hebben `label=disable`, en de host-paden hebben geen `z`.
 De socket geeft Alloy volledige toegang tot de container-API, en `:ro` beperkt die API niet.
@@ -448,8 +451,8 @@ Elke sessie mag dat altijd doen.
 De recepten `platform-up` en `platform-down` weigeren zolang de map van de eigenaar bestaat.
 Gebruik op de Beelink altijd de `beelink-*`-recepten.
 
-Een maintainer kan een vastgelopen lease wissen.
-Controleer eerst dat de houder niet meer draait.
+Een maintainer of een agent kan een vastgelopen lease wissen.
+Controleer eerst dat de sessie van de houder niet meer draait.
 Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
 
 ### Het demoscript

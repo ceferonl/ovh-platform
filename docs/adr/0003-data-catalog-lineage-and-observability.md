@@ -106,6 +106,19 @@ Grafana Alloy reads the container logs and pushes them to Loki, and Grafana show
 Grafana sits behind the SRDP login, and every logged-in user is a Grafana Viewer.
 A Viewer can query Prometheus and Loki directly, so the logs must hold no secret.
 Traefik and oauth2-proxy log the full OIDC callback URI, so Alloy redacts the values of `code` and `state` before it pushes a line to Loki.
+DuckDB repeats the libpq connection string in a Postgres error, so Alloy also redacts the value of a `password=` field.
+
+The redaction covers Loki only, and the raw container output keeps the full line.
+The platform accepts that for the access logs of Traefik and oauth2-proxy.
+Both log the callback after oauth2-proxy has exchanged the `code`, and a `code` and `state` work only once.
+Traefik 3.6 cannot drop the query string from its access log, and dropping the whole path would make that log useless.
+In Compose only the operator of the host reads the raw output, and that operator can already read the secrets.
+In Kubernetes the right to read pod logs needs the same care as the right to read Secrets.
+Since issue #427 the connection string of the DuckLake `ATTACH` holds no password, so an error of that connection no longer shows it in the raw output either.
+A temporary DuckDB secret supplies the password, and DuckDB redacts it when a user lists the secrets.
+A libpq `passfile` would also keep the password out of the string, but every user of a SQL console could read that file with `read_text`.
+The dlt load into bronze builds its own connection from a URL that still holds the password of the writer role, and the `password=` rule of Alloy does not match that URL.
+Issue #434 tracks that connection.
 
 The sovereignty score of Grafana is 10 / 60 / 65 (see `docs/reference/keuzes-nu-en-later.md`).
 Loki and Alloy come from the same company, Grafana Labs, so they carry the same score.

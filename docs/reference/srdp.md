@@ -145,6 +145,11 @@ Op 22 december 2026 is SRDP-PR 208 nog open en niet gemerged, en P11 is diezelfd
 Commit `8f928a0` staat alleen op de upstream-branch `fix/ducklake-catalog-secret` en is niet toegepast in deze kopie.
 Een proef-cherry-pick op P11 botst alleen tekstueel met de constante van de pool-fix, en een 3-way-apply lost dat op.
 Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/projects/hr` groen.
+
+Sinds #427 lost de demo dit zelf op in `src/srdp/io/ducklake.py`.
+De connectiestring bevat geen wachtwoord meer.
+Een tijdelijk DuckDB-secret `ducklake_catalog` levert het wachtwoord, en de `ATTACH` verwijst ernaar met `META_SECRET`.
+De load van dlt naar brons gebruikt een eigen verbinding met het wachtwoord in een URL (#434).
 Issue #34 houdt de status en de mogelijke feedback bij.
 
 ### LazyFrame-crash

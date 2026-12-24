@@ -260,22 +260,14 @@ def test_an_s3_catalog_loads_httpfs(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_password_is_quoted_for_libpq() -> None:
-    """A space, quote or backslash in the password stays inside its libpq value."""
-    settings = DuckLakeSettings(_env_file=None, pg_password="a b'c\\d")  # noqa: S106  # throwaway test value
-
-    assert "password='a b\\'c\\\\d'" in settings.pg_connection_string
+def test_connection_string_has_no_password() -> None:
+    """The connection string names the catalog and the role, and leaves out the password."""
+    assert _settings().pg_connection_string == "host='localhost' port='5432' dbname='ducklake' user='postgres'"
 
 
-def test_attach_error_masks_the_password(sleeps: list[float]) -> None:
-    """DuckDB repeats the connection string in a failed attach, so the password is masked."""
-    conn = _ScriptedConnection(duckdb.IOException("Unable to connect at \"user='u' password='Top\\'Secret'\""))
-
-    with pytest.raises(duckdb.IOException) as raised:
-        _attach_with_retry(conn, "ATTACH 'ducklake:...' AS ducklake", secret="Top'Secret")  # noqa: S106  # throwaway test value
-
-    assert "Top" not in str(raised.value)
-    assert raised.value.__cause__ is None
+def test_connection_string_quotes_for_libpq() -> None:
+    """A space, quote or backslash stays inside its libpq value."""
+    assert _settings(pg_user="a b'c\\d").pg_connection_string.endswith("user='a b\\'c\\\\d'")
 
 
 class _SchemaConnection:
@@ -312,3 +304,35 @@ def test_other_schema_conflict_is_raised(tmp_path: Path) -> None:
         DuckLakeCatalog(_settings(), LocalStorageBackend(str(tmp_path))).ensure_schema(
             cast("duckdb.DuckDBPyConnection", conn), "silver"
         )
+
+
+# Tuning options
+
+
+@pytest.mark.parametrize(
+    ("value", "stored"),
+    [("1", "1"), ("64000000", "64000000"), ("9007199254740992", "9007199254740992")],
+)
+@pytest.mark.usefixtures("ducklake_env")
+def test_a_writer_sets_the_target_file_size(monkeypatch, value, stored):
+    """The number of bytes in the environment ends up unchanged in the options of a real catalog."""
+    monkeypatch.setenv("DUCKLAKE_TARGET_FILE_SIZE", value)
+    settings = _settings()
+
+    with duckdb.connect() as conn:
+        DuckLakeCatalog(settings, storage_backend_from_env(settings)).attach(conn, writer=True)
+        rows = conn.execute("SELECT value FROM ducklake.options() WHERE option_name = 'target_file_size'").fetchall()
+
+    assert rows == [(stored,)]
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "1.5", "64MB", "lots", "9007199254740993"])
+def test_an_invalid_target_file_size_is_named(monkeypatch, value):
+    """The settings refuse the value before any connection, and the error repeats it."""
+    monkeypatch.setenv("DUCKLAKE_TARGET_FILE_SIZE", value)
+
+    with pytest.raises(ValidationError) as exc:
+        _settings()
+
+    assert [error["loc"] for error in exc.value.errors()] == [("target_file_size",)]
+    assert f"got '{value}'" in str(exc.value)
