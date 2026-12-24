@@ -48,14 +48,16 @@ Niet in dit issue:
 |---|---|---|---|---|
 | Dagster `hr` | `srdp-ducklake-s3-hr` | lezen en schrijven | `bronze`, `silver`, `gold`, `platinum`, `quarantine` | de vijf schema's van `projects/hr/src/seed/lakehouse.py:15` |
 | Dagster `cbs-example` | `srdp-ducklake-s3-cbs-example` | lezen en schrijven | `main` | asset keys van één segment komen in `main` |
-| API | `srdp-ducklake-s3-api` | lezen | `main`, `gold`, `platinum`, `quarantine` | het draaiboek toont `platinum` en `quarantine` via de API (`docs/demo/draaiboek.md:316` en `:356`) |
+| API | `srdp-ducklake-s3-api` | lezen | `main`, `gold`, `platinum` | het draaiboek gebruikt de preview van `platinum` als terugval (`docs/demo/draaiboek.md:316`) |
 | DuckDB UI | `srdp-ducklake-s3-duckdb-ui` | lezen | alle zes | de queries van het draaiboek lezen `bronze` tot en met `platinum` (`docs/demo/draaiboek.md:285-305`) |
 | Streamlit | `srdp-ducklake-s3-streamlit` | lezen | `main` | `projects/cbs-example/streamlit/app.py:26-33` |
 | Marimo | `srdp-ducklake-s3-marimo` | lezen | `main` | `projects/cbs-example/notebooks/app.py` |
 | Eigenaar van de bucket | geen | eigenaar | alles | alleen voor `padc-down` en de sleutelcontrole |
 
 De indeling van de API en de DuckDB UI is een voorstel.
-De API verliest `bronze` en `silver`, en een preview van die lagen geeft op pad C een fout.
+De API verliest `bronze`, `silver` en `quarantine`, en een preview van die lagen geeft op pad C een fout.
+Zij heeft de afgekeurde HR-rijen niet nodig, want de Dagster-check `no_rejected_rows` geeft al het signaal en het aantal (`projects/hr/src/etl/quarantine.py:33-47`).
+Alleen de terugval van stap DP-5 in het draaiboek gebruikt nu de preview van `quarantine`, en die terugval verandert.
 De DuckDB UI houdt alle lagen, omdat het een hulpmiddel voor beheerders is en het draaiboek haar zo gebruikt.
 Haar gelekte sleutel opent dus nog steeds alles, alleen om te lezen.
 
@@ -182,6 +184,7 @@ Lukt de live run niet in dezelfde PR, dan blijft #388 open en zegt de PR wat nie
 
 - `docs/reference/keuzes-nu-en-later.md`, rij "Toegang tot de opslag", noemt pad C met een sleutel per dienst.
 - `docs/demo/draaiboek.md:651` noemt de nieuwe stand.
+- De terugval van DP-5 (`docs/demo/draaiboek.md:356`) wordt de check in Dagster als de DuckDB UI ontbreekt, en anders het stapbeeld.
 - `docs/06-deployment.md` en `docs/specs/2026-12-22-pad-c-ovhcloud-productie-design.md` noemen de sleutels per dienst.
 - `.github/instructions/deploy.instructions.md` noemt de Secrets van pad C.
 - `DEMO-CHANGES.md` en `CHANGELOG.md` krijgen een regel.
