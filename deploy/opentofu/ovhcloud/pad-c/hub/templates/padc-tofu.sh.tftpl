@@ -4,10 +4,12 @@
 # padc-<env>-<account>. padc-run calls it through sudo as
 # padc-tofu <env> <plan|apply>, with a tar of pad-c on stdin. At plan it writes
 # only the plan file to stdout and all other output to stderr.
+# DESTROY in the project directory makes the plan a destroy and puts the plan guard in destroy mode (#337).
 # Exit codes:
 #   2  bad arguments.
 #   3  the secrets file is missing, or lacks a key of the account.
-#   4  backend.hcl is missing, or the input has no project directory or plan file.
+#   4  backend.hcl is missing, or the input has no project directory or plan file,
+#      or DESTROY is no regular file.
 #   5  the plan guard stops the plan.
 #   6  the plan guard cannot run.
 #   Nothing is applied after exit 5 or 6.
@@ -54,6 +56,15 @@ if [ ! -d "$project" ]; then
   echo "padc-tofu: the input has no project directory for $env" >&2
   exit 4
 fi
+marker="$project/DESTROY"
+if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+  destroy=yes
+elif [ -e "$marker" ] || [ -L "$marker" ]; then
+  echo "padc-tofu: DESTROY of $env is not a regular file" >&2
+  exit 4
+else
+  destroy=no
+fi
 if [ "$account" = apply ] && { [ ! -f "$work/padc.plan" ] || [ -L "$work/padc.plan" ]; }; then
   echo "padc-tofu: the input has no plan file" >&2
   exit 4
@@ -91,7 +102,9 @@ cd "$project"
 ${tofu_bin} init -input=false -backend-config="$backend" >&2
 case "$account" in
   plan)
-    ${tofu_bin} plan -input=false -no-color -lock-timeout=60s -out "$work/padc.plan" >&2
+    destroy_flag=
+    if [ "$destroy" = yes ]; then destroy_flag=-destroy; fi
+    ${tofu_bin} plan $destroy_flag -input=false -no-color -lock-timeout=60s -out "$work/padc.plan" >&2
     ${tofu_bin} show -no-color "$work/padc.plan" >&2
     cat "$work/padc.plan"
     ;;
@@ -107,8 +120,10 @@ case "$account" in
     fi
     ${tofu_bin} show -json -no-color "$work/padc.plan" > "$work/padc.json"
     # The guard comes from the VM: -I ignores the environment and the directory of the PR.
+    guard_mode="module.storage."
+    if [ "$destroy" = yes ]; then guard_mode=--destroy; fi
     rc=0
-    ${python_bin} -I ${plan_guard} "$work/padc.state" "$work/padc.json" "atlantis plan, then atlantis apply" "module.storage." >&2 || rc=$?
+    ${python_bin} -I ${plan_guard} "$work/padc.state" "$work/padc.json" "atlantis plan, then atlantis apply" "$guard_mode" >&2 || rc=$?
     if [ "$rc" -eq 1 ]; then
       exit 5
     elif [ "$rc" -ne 0 ]; then

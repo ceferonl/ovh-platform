@@ -58,6 +58,33 @@ variable "atlantis_command_users" {
   }
 }
 
+variable "atlantis_plan_users" {
+  description = "GitHub user names that may give Atlantis only the plan command."
+  type        = list(string)
+  default     = ["github-actions[bot]"]
+
+  validation {
+    condition     = alltrue([for u in var.atlantis_plan_users : can(regex("^[A-Za-z0-9-]+(\\[bot\\])?$", u))])
+    error_message = "Each Atlantis plan user must be a GitHub user name, with an optional [bot] suffix."
+  }
+
+  validation {
+    condition     = length(setintersection(var.atlantis_plan_users, var.atlantis_command_users)) == 0
+    error_message = "A user must not be both a plan user and a command user."
+  }
+}
+
+variable "atlantis_destroy_approvers" {
+  description = "GitHub user names whose atlantis-prod apply may run a destroy of prod (#337). A bot may not be one."
+  type        = list(string)
+  default     = ["CorneeldH"]
+
+  validation {
+    condition     = length(var.atlantis_destroy_approvers) > 0 && alltrue([for u in var.atlantis_destroy_approvers : can(regex("^[A-Za-z0-9-]+$", u))])
+    error_message = "atlantis_destroy_approvers needs at least one GitHub user name, without a [bot] suffix or glob characters."
+  }
+}
+
 variable "atlantis_secrets_dir" {
   description = "Directory with the Atlantis secret files of the operator. The provisioners read it at apply."
   type        = string
@@ -137,6 +164,8 @@ locals {
     sudo_bin       = local.atlantis_vm_paths.sudo
     padc_tofu      = local.atlantis_vm_paths.padc_tofu
     plan_max_bytes = local.atlantis_plan_max_bytes
+
+    destroy_approvers = var.atlantis_destroy_approvers
   })
 
   atlantis_padc_split = file("${path.module}/scripts/padc-split-secrets.sh")
@@ -309,8 +338,9 @@ locals {
 
   atlantis_authz = {
     for k, s in local.atlantis_servers : k => templatefile("${path.module}/templates/atlantis-authz.sh.tftpl", {
-      command = s.command
-      users   = var.atlantis_command_users
+      command    = s.command
+      users      = var.atlantis_command_users
+      plan_users = var.atlantis_plan_users
     })
   }
 
