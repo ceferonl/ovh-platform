@@ -22,7 +22,8 @@ STUBS = {
     "*'config view'*) echo https://api.example.test:6443;;\n"
     '*"get namespaces"*) [ -n "$FAIL_NAMESPACES" ] && exit 1; printf "%s" "$NAMESPACES";;\n'
     f'*"get service {SERVICE_NAME}"*) [ -n "$SERVICE_JSON" ] || exit 1; printf "%s" "$SERVICE_JSON";;\n'
-    '*"get pods -n traefik-private"*) printf "%s" "$TRAEFIK_NODE";;\n'
+    '*"get pods -n traefik-private -l app.kubernetes.io/name=traefik --field-selector=status.phase=Running"*)'
+    ' printf "%s" "$TRAEFIK_NODE";;\n'
     f'*"get node node-b"*) echo {SECOND_NODE_IP};;\n'
     f'*"get nodes"*) echo {FIRST_NODE_IP};;\n'
     "esac\nexit 0\n",

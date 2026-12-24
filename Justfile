@@ -1532,7 +1532,7 @@ padd-netcheck env:
 			|| { echo "service srdp-traefik-private not found in namespace traefik-private" >&2; exit 1; }
 		nodeport="$(jq -r '[.spec.ports[] | select(.port == 443) | .nodePort] | first // empty' <<<"$service")"
 		[ -n "$nodeport" ] || { echo "service srdp-traefik-private has no NodePort for port 443" >&2; exit 1; }
-		node_name="$(k_padc get pods -n traefik-private -l app.kubernetes.io/name=traefik -o jsonpath='{.items[0].spec.nodeName}')" \
+		node_name="$(k_padc get pods -n traefik-private -l app.kubernetes.io/name=traefik --field-selector=status.phase=Running -o jsonpath='{.items[0].spec.nodeName}')" \
 			|| { echo "cannot read the Traefik pod in namespace traefik-private" >&2; exit 1; }
 		[ -n "$node_name" ] || { echo "no Traefik pod found in namespace traefik-private" >&2; exit 1; }
 		data_node_ip="$(k_padc get node "$node_name" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')" \
