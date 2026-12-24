@@ -45,7 +45,6 @@ finally:
     out.flush()
 """
 
-# TODO(#345): set HHS_CHECK_GRAPHQL_URL for the hhs-hr user deployment in the chart
 GRAPHQL_SCRIPT = """
 import os, sys, urllib.request
 request = urllib.request.Request(

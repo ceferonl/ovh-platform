@@ -35,6 +35,12 @@ profile = "infra"
 spec_review = true
 plan_review = true
 
+# Codex reviewt niet: het ChatGPT-weekbudget gaat naar de Strix-pentest (#365).
+# Bij drempel 0 kiest `lighthouse codex-usage budget` altijd de fallback, dus Opus reviewt alleen.
+[codex_usage]
+review_pct_session = 0
+review_pct_week = 0
+
 # The tick serves this repo only with the controller branch of the usage guard on.
 [usage_guard]
 controller = true
