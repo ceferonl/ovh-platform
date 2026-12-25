@@ -58,6 +58,7 @@ De reden staat als keuze D9-1 in [de spec](../specs/2026-12-23-issue-105-integra
 | 08:44 | `just padd-uc3-replay dev` | Job klaar na 31 s, zonder mislukte levering om te herstellen |
 | 08:37 tot 08:54 | Opname van [video 7](../demo/videos.md#video-7-de-integratielaag-op-dev), met een tweede controle van UC3 en SOAP | Klaar, 61,7 s. UC3 leverde om 08:53 een bestand met alleen de gewijzigde medewerker, en er kwam weer een bericht op Kafka |
 | 08:55 | `just padd-kafka-down dev` | Klaar in 2 min 21 s met exitcode 0. De 36 resources zijn weg, de state is leeg en het slot `hr_cdc` bestaat niet meer |
+| 09:00 | Eerste run van `chain_job` zonder Kafka | Geslaagd in 2 min 11 s, met de stap `hr_bronze` van pad A |
 
 Flux had de HelmRelease `gravitee` die nacht al vier keer geprobeerd en daarna opgegeven.
 De Secrets voor Gravitee kwamen pas om 06:42 op het cluster, en daarna startten de pods direct.
