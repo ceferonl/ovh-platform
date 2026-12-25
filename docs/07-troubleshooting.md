@@ -39,6 +39,11 @@ icon: lucide/life-buoy
   Raise it together with `marquez.resources.limits.memory`.
   Keep it at half of the limit or less.
   A full heap stops the process (`ExitOnOutOfMemoryError`), so the pod then restarts without `OOMKilled`.
+- The integration layer runs in the namespace `integration`.
+  Find its container with `kubectl -n integration describe pod <name>`.
+- The Java heap of the integration layer is in `<component>.javaOpts`, for example `uc3.javaOpts`.
+  Raise it together with `<component>.resources.limits.memory`.
+  Follow [Resource requests and limits of the integration layer](06-deployment.md#resource-requests-and-limits-of-the-integration-layer).
 
 ### A pod is missing and the events show `exceeded quota`
 
