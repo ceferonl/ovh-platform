@@ -5,6 +5,7 @@ import copy
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -81,7 +82,7 @@ def leaf_release(env: str, name: str) -> dict:
 
 
 def render_release(env: str, name: str) -> list[dict]:
-    """Render the pinned chart of a HelmRelease with the values of a leaf and fake valuesFrom values."""
+    """Render a HelmRelease of a leaf: pinned chart, fake valuesFrom values and its postRenderers."""
     spec = leaf_release(env, name)["spec"]
     values = copy.deepcopy(spec["values"])
     for ref in spec.get("valuesFrom", []):
@@ -96,7 +97,18 @@ def render_release(env: str, name: str) -> list[dict]:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    patches = [p for r in spec.get("postRenderers", []) for p in r["kustomize"]["patches"]]
+    rendered = post_render(result.stdout, patches) if patches else result.stdout
+    return [doc for doc in yaml.safe_load_all(rendered) if doc]
+
+
+def post_render(manifests: str, patches: list[dict]) -> str:
+    """Apply the Kustomize patches of postRenderers to rendered manifests, as helm-controller does."""
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "rendered.yaml").write_text(manifests)
+        kustomization = {"resources": ["rendered.yaml"], "patches": patches}
+        (Path(folder) / "kustomization.yaml").write_text(yaml.safe_dump(kustomization))
+        return kustomize_build(Path(folder))
 
 
 def pod_specs(docs: list[dict]) -> list[dict]:
@@ -304,6 +316,14 @@ def test_server_avoids_the_search_node(env: str) -> None:
             "labelSelector": {"matchLabels": {"app.kubernetes.io/instance": "openmetadata-search"}},
         }
     ]
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_reindex_job_shares_the_search_node(env: str) -> None:
+    """The reindex job has no required rule and keeps the preferred rule against SRDP pods."""
+    [job] = [d for d in render_release(env, "openmetadata") if d["kind"] == "CronJob"]
+    anti_affinity = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["affinity"]["podAntiAffinity"]
+    assert set(anti_affinity) == {"preferredDuringSchedulingIgnoredDuringExecution"}
 
 
 def test_releases_wait_in_order() -> None:

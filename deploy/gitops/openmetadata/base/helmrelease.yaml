@@ -18,6 +18,16 @@ spec:
   install:
     remediation:
       retries: 3
+  # The chart gives the CronJob cron-reindex the affinity of the server. The job has no room on another node.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: CronJob
+              name: cron-reindex
+            patch: |
+              - op: remove
+                path: /spec/jobTemplate/spec/template/spec/affinity/podAntiAffinity/requiredDuringSchedulingIgnoredDuringExecution
   chart:
     spec:
       chart: openmetadata
@@ -36,7 +46,8 @@ spec:
     podSecurityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
     securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
     resources: {requests: {cpu: 250m, memory: 1536Mi}, limits: {memory: 2560Mi}}
-    # The server never shares a node with the search index, so it stays Pending while there is only one node.
+    # The server never shares a node with the search index, so one of the two stays Pending while there is only one node.
+    # The postRenderers drop this rule from the reindex job.
     # The rule against SRDP pods is preferred, because every node can run an SRDP pod.
     affinity:
       podAntiAffinity:
