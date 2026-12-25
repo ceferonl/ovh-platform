@@ -9,6 +9,7 @@ import string
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import httpx
 import pytest
@@ -21,6 +22,7 @@ from record_viewer import (
     ViewerApiError,
     ensure_viewer,
     generate_password,
+    main,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -252,6 +254,30 @@ def test_failed_delete_keeps_old_file(tmp_path: Path) -> None:
     with pytest.raises(ViewerApiError, match=r"Zitadel DELETE /v2/users/old1: HTTP 403$"):
         run(fake, secrets_file)
     assert secrets_file.read_text() == "VIEWER_LOGIN_NAME=old-demo-viewer\nVIEWER_PASSWORD=kept-value\n"
+
+
+@pytest.mark.parametrize(
+    ("setting", "folder"), [(None, ".config/platform"), ("~/.config/platform/ovhcloud", ".config/platform/ovhcloud")]
+)
+def test_secrets_folder_is_a_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, setting: str | None, folder: str
+) -> None:
+    """The login file goes to the folder of `SRDP_SECRETS_DIR`, or else to the folder of the Beelink."""
+    token_file = tmp_path / "admin.pat"
+    token_file.write_text("synthetic")
+    ensure = create_autospec(ensure_viewer)
+    monkeypatch.setattr("record_viewer.ensure_viewer", ensure)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SRDP_DOMAIN", "example.test")
+    monkeypatch.setenv("SRDP_ADMIN_PAT_PATH", str(token_file))
+    monkeypatch.delenv("SRDP_SECRETS_DIR", raising=False)
+    if setting:
+        monkeypatch.setenv("SRDP_SECRETS_DIR", setting)
+
+    main()
+
+    assert ensure.call_args.args[1] == AUTH_URL
+    assert ensure.call_args.args[3] == tmp_path / folder / VIEWER_FILE
 
 
 @pytest.mark.skipif(JUST is None, reason="just is not installed")

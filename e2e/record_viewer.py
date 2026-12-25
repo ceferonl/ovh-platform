@@ -40,12 +40,14 @@ class ViewerSettings(BaseSettings):
     Attributes:
         domain: The base domain from `srdp.toml`, so Zitadel is `auth.<domain>`.
         admin_pat_path: The file with the Zitadel admin token.
+        secrets_dir: The folder that gets the login file `demo-viewer.secrets`.
     """
 
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
     domain: str
     admin_pat_path: Path = ADMIN_PAT_PATH
+    secrets_dir: Path = SECRETS_DIR
 
 
 @dataclass(frozen=True)
@@ -265,7 +267,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     settings = ViewerSettings()
     pat = SecretStr(settings.admin_pat_path.read_text(encoding="utf-8").strip())
-    secrets_file = SECRETS_DIR.expanduser() / VIEWER_FILE
+    secrets_file = settings.secrets_dir.expanduser() / VIEWER_FILE
     with httpx.Client() as client:
         ensure_viewer(client, f"https://auth.{settings.domain}", pat, secrets_file)
     return 0

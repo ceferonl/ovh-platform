@@ -4396,6 +4396,19 @@ _padc-destroy env:
 prod-apply:
 	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
 
+# List the resources in the OpenTofu state of the OVHcloud cluster. A state that does not exist yet gives no lines. Run tofu init first.
+prod-state-list:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cd deploy/opentofu/ovhcloud
+	source ./secrets.sh
+	errors="$(mktemp)"
+	trap 'rm -f "$errors"' EXIT
+	if ! tofu state list 2> "$errors" && ! grep -qF 'No state file was found' "$errors"; then
+		cat "$errors" >&2
+		exit 1
+	fi
+
 # Tear down the OVHcloud cluster
 prod-destroy:
 	just prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
@@ -4455,6 +4468,24 @@ prod-demo-accounts secrets_dir="~/.config/platform/ovhcloud":
 	mkdir -p -m 700 "$dir"
 	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -r .global.domain)"
 	uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-kind {{namespace}} "$domain" "$dir"
+
+# Create the Zitadel user demo-viewer for demo-record-install on the OVHcloud cluster, without admin rights
+prod-demo-viewer secrets_dir="~/.config/platform/ovhcloud":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
+	export KUBECONFIG="{{kubeconfig}}"
+	dir={{quote(secrets_dir)}}
+	dir="${dir/#\~/$HOME}"
+	mkdir -p -m 700 "$dir"
+	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -er .global.domain)"
+	token_file="$(mktemp)"
+	trap 'rm -f "$token_file"' EXIT
+	kubectl -n {{namespace}} get secret iam-admin-pat -o jsonpath='{.data.pat}' | base64 -d > "$token_file" || true
+	[ -s "$token_file" ] || { echo "Secret iam-admin-pat not found, is Zitadel deployed?" >&2; exit 1; }
+	unset SSL_CERT_FILE
+	SRDP_DOMAIN="$domain" SRDP_ADMIN_PAT_PATH="$token_file" SRDP_SECRETS_DIR="$dir" PYTHONPATH=projects/hr/src:e2e uv run python e2e/record_viewer.py
 
 # Start the HR chain job in the HR code location and wait for its result
 prod-hr-chain:
