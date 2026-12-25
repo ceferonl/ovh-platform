@@ -1,0 +1,9 @@
+# The Secrets for the integration layer in one cluster, copied by External Secrets from Strimzi and the platform.
+# The namespaces srdp and kafka-profile must exist. values.yaml is for the integration chart, not for this build.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - secretstores.yaml
+  - externalsecrets-kafka.yaml
+  - externalsecrets-platform.yaml

@@ -31,7 +31,8 @@ GATEWAY_UP_QUERY = 'query=up{job="gravitee-gateway"}'
 PROMETHEUS_SUCCESS = "success"
 TARGET_UP = "1"
 KUBERNETES = "kubernetes"
-INTEGRATION_LAYER_ISSUE = "https://github.com/ceferonl/polder/issues/105"
+KAFKA_ACCESS_ISSUE = "https://github.com/ceferonl/polder/issues/516"
+PUBLIC_GATEWAY_ISSUE = "https://github.com/ceferonl/polder/issues/444"
 
 
 class _PrometheusSample(BaseModel):
@@ -94,8 +95,10 @@ def test_lineage_in_marquez(runner: Runner) -> None:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("host", INTEGRATION_TLS_HOSTS)
-def test_tls_certificate_valid_integration(host: str, settings: DemoSettings) -> None:
+def test_tls_certificate_valid_integration(host: str, settings: DemoSettings, target_settings: TargetSettings) -> None:
     """The certificate of an integration host is valid for at least MIN_CERT_DAYS days."""
+    if target_settings.gateway_url:
+        pytest.skip(f"the gateway has no public host on this target, see {PUBLIC_GATEWAY_ISSUE}")
     _assert_certificate(f"{host}.{settings.domain}")
 
 
@@ -115,15 +118,15 @@ def test_ods_matches_gold(chain: Chain) -> None:
 def test_kafka_access_rules(runner: Runner, target_settings: TargetSettings) -> None:
     """The Kafka access check in the event listener container passes."""
     _skip_on_kubernetes(
-        target_settings, f"the gold event listener has no Kubernetes workload yet, see {INTEGRATION_LAYER_ISSUE}"
+        target_settings,
+        f"the check logs in with a wrong password, and this Kafka accepts only mTLS, see {KAFKA_ACCESS_ISSUE}",
     )
     runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "srdp.events.access_check"], None)
 
 
 @pytest.mark.integration
-def test_uc3_delivery_lineage(runner: Runner, clock: Clock, target_settings: TargetSettings) -> None:
+def test_uc3_delivery_lineage(runner: Runner, clock: Clock) -> None:
     """The UC3 lineage path from the SFTP dataset to gold appears within UC3_WAIT_SECONDS."""
-    _skip_on_kubernetes(target_settings, f"Camel has no Kubernetes manifests yet, see {INTEGRATION_LAYER_ISSUE}")
     deadline = clock.monotonic() + UC3_WAIT_SECONDS
     while True:
         try:
@@ -137,9 +140,11 @@ def test_uc3_delivery_lineage(runner: Runner, clock: Clock, target_settings: Tar
 
 
 @pytest.mark.integration
-def test_gateway_serves_oeapi_v2(http: httpx.Client, settings: DemoSettings, tokens: dict[str, SecretStr]) -> None:
+def test_gateway_serves_oeapi_v2(
+    http: httpx.Client, settings: DemoSettings, tokens: dict[str, SecretStr], target_settings: TargetSettings
+) -> None:
     """The gateway serves OEAPI v2 persons with a token and refuses a call without one."""
-    url = f"https://gateway.{settings.domain}/v2/oeapi"
+    url = f"{target_settings.gateway_base(settings.domain)}/v2/oeapi"
     response = OeapiClient(http, load_validator(url), url).get("/persons", tokens[ROLE_ACCOUNT])
     assert response.status_code == HTTP_OK
     assert http.get(f"{url}/persons").status_code == HTTP_UNAUTHORIZED

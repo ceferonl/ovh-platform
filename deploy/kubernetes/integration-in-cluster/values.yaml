@@ -1,0 +1,17 @@
+# Values of the integration chart for a cluster that also runs Kafka. The recipe adds global.domain and graviteeSetup.upstream.
+kafkaConnect:
+  replicas: 1
+# The Services of the release gravitee.
+uc3:
+  replicas: 1
+  oeapiBaseUrl: http://gravitee-apim-gateway:82/v2/oeapi
+camelSoap:
+  replicas: 1
+graviteeSetup:
+  managementUrl: http://gravitee-apim-api:83
+soapStub:
+  enabled: true
+uc3SftpReceiver:
+  enabled: true
+uc3Replay:
+  enabled: true
