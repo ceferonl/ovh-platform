@@ -3,6 +3,7 @@
 import io
 import json
 import logging
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -21,6 +22,8 @@ from srdp.setup.okms_secrets import (
     DHI_PATH,
     DNS_PATH,
     ENTRA_PATH,
+    LAKE_SERVICES,
+    LAKEKEEPER_SECRETS,
     OPTIONAL_TOFU_PATHS,
     REQUIRED_TOFU_PATHS,
     SKIPPED_KEYS,
@@ -43,12 +46,14 @@ ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-de
 FILES = {DNS_PATH: DNS_KEY, ENTRA_PATH: ENTRA}
 WRITES = {"create", "update"}
 JWT_PATH = "srdp/srdp-openmetadata-jwt"
+SHARED_S3_PATHS = {"srdp/srdp-ducklake-s3-writer", "srdp/srdp-ducklake-s3-reader"}
 TOFU: dict[str, dict[str, object]] = {
     "srdp/srdp-postgres": {"password": "tofu-pw", "username": "avnadmin", "host": "pg.example.test"},
     "srdp/postgres-ca": {"ca.crt": "tofu-ca"},
     "srdp/srdp-ducklake-s3-writer": {"key-id": "w-id", "secret": "w-secret"},
     "srdp/srdp-ducklake-s3-reader": {"key-id": "r-id", "secret": "r-secret"},
     "srdp/srdp-chart-values": {"postgres-host": "pg.example.test", "postgres-port": 20184},
+    **{f"srdp/srdp-ducklake-s3-{name}": {"key-id": f"{name}-id", "secret": f"{name}-secret"} for name in LAKE_SERVICES},
     "mesh/routes": {"routes": ["10.10.0.0/20"], "ops_lb_ip": "10.10.15.254"},
 }
 
@@ -91,6 +96,15 @@ def test_skips_tofu_garage_and_oidc() -> None:
     assert ("srdp-oauth2-proxy", "cookie-secret") in kept
 
 
+def test_skips_lakekeeper() -> None:
+    """Pad C runs DuckLake, so Secret Manager gets no Secret of Lakekeeper, OpenFGA or the Iceberg bucket."""
+    declared = {s.secret for s in load_secrets()}
+    kept = {s.secret for s in platform_secrets(load_secrets())}
+    assert declared >= LAKEKEEPER_SECRETS
+    assert not kept & LAKEKEEPER_SECRETS
+    assert not [name for name in kept if re.search("lakekeeper|openfga|iceberg", name)]
+
+
 def test_keeps_existing_value() -> None:
     """An existing key keeps its value and only the missing keys are added."""
     store = FakeStore({"srdp/srdp-zitadel": {"masterkey": "kept"}})
@@ -116,6 +130,11 @@ def test_skipped_paths_are_never_touched() -> None:
     sync_platform_secrets(store, load_secrets())
     assert not {path for _, path, _ in store.calls} & SKIPPED_PATHS
     assert {"client-id", "client-secret"}.isdisjoint(store.data["srdp/srdp-oauth2-proxy"])
+
+
+def test_backup_key_is_no_platform_secret() -> None:
+    """The key of the backup bucket comes from OpenTofu, so Secret Manager gets no value for it."""
+    assert "srdp-backup-s3-writer" not in {s.secret for s in platform_secrets(load_secrets())}
 
 
 @pytest.mark.parametrize("fail_on", ["srdp/srdp-oauth2-proxy", DNS_PATH, ENTRA_PATH, "srdp/postgres-ca"])
@@ -294,10 +313,17 @@ def test_hr_cdc_path_is_optional() -> None:
     assert "srdp/srdp-hr-cdc" not in read_tofu_secrets(json.dumps(TOFU))
 
 
+def test_shared_s3_paths_are_optional() -> None:
+    """The JSON of stage and prod has no shared writer or reader key, and that is valid."""
+    data = {path: value for path, value in TOFU.items() if path not in SHARED_S3_PATHS}
+    assert read_tofu_secrets(json.dumps(data)) == data
+
+
 @pytest.mark.parametrize(
     ("text", "match"),
     [
         (json.dumps({p: d for p, d in TOFU.items() if p != "srdp/postgres-ca"}), "srdp/postgres-ca"),
+        (json.dumps({p: d for p, d in TOFU.items() if p != "srdp/srdp-ducklake-s3-hr"}), "srdp/srdp-ducklake-s3-hr"),
         (json.dumps({**TOFU, "srdp/srdp-zitadel": {"masterkey": "leak"}}), "srdp/srdp-zitadel"),
         (json.dumps({**TOFU, "srdp/postgres-ca": {}}), "srdp/postgres-ca"),
         (json.dumps({**TOFU, "srdp/postgres-ca": {"ca.crt": None}}), "srdp/postgres-ca"),

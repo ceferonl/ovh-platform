@@ -3,6 +3,7 @@
 import base64
 import itertools
 import json
+import logging
 import re
 import shutil
 import stat
@@ -778,6 +779,116 @@ def test_entra_idp_rerun_writes_nothing() -> None:
     assert zitadel.writes == []
 
 
+class _KindOidc:
+    """Fake cluster side of ensure_kind_oidc, with the OIDC client already stored."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.zitadel = FakeDemoZitadel()
+        self.admin_calls: list[tuple[str, str]] = []
+        self.rolled: list[tuple[str, ...]] = []
+        stored = {"client-id": "c1", "client-secret": "s1", "pat": "pat1\n"}
+        monkeypatch.setattr(local_secrets, "_read_secret", lambda _ns, _name: {"data": {}})
+        monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_a: self.zitadel.management)
+        monkeypatch.setattr(local_secrets, "gated_hosts", lambda _ns: HOSTS)
+        monkeypatch.setattr(local_secrets, "secret_value", lambda _ns, _name, key: stored.get(key))
+        monkeypatch.setattr(local_secrets, "provision_oidc", lambda *_a: None)
+        monkeypatch.setattr(local_secrets, "roll_oauth2_proxy", lambda *a: self.rolled.append(a))
+        monkeypatch.setattr(local_secrets, "zitadel_admin_api", self._admin_api)
+
+    def _admin_api(self, domain: str, token: str) -> local_secrets.ZitadelApi:
+        self.admin_calls.append((domain, token))
+        return self.zitadel.admin
+
+
+def test_kind_oidc_sets_entra_idp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With entra.secrets in the folder, oidc-kind adds Microsoft once, also when the client already exists."""
+    kind = _KindOidc(monkeypatch)
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+
+    assert kind.rolled == [("srdp", "c1", "s1")]
+    assert kind.admin_calls == [("example.test", "pat1")]
+    assert kind.zitadel.idp_body["name"] == "Microsoft"
+    assert kind.zitadel.idp_body["clientSecret"] == "es1"
+    assert kind.zitadel.login_idps == ["idp1"]
+
+    kind.zitadel.writes.clear()
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+    assert kind.zitadel.writes == []
+
+
+def test_kind_oidc_reports_missing_entra_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without entra.secrets, oidc-kind succeeds and says that Zitadel gets no Entra IdP."""
+    kind = _KindOidc(monkeypatch)
+    caplog.set_level(logging.INFO)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+
+    assert f"No entra.secrets in {tmp_path}, so Zitadel gets no Entra IdP." in caplog.messages
+    assert kind.admin_calls == []
+    assert kind.rolled == [("srdp", "c1", "s1")]
+
+
+def test_kind_oidc_without_folder_skips_entra(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a secrets folder, oidc-kind never calls the admin API."""
+    kind = _KindOidc(monkeypatch)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test"])
+
+    assert kind.admin_calls == []
+    assert kind.rolled == [("srdp", "c1", "s1")]
+
+
+def test_kind_oidc_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A folder that starts with ~ is read from the home folder."""
+    kind = _KindOidc(monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", "~"])
+
+    assert kind.zitadel.login_idps == ["idp1"]
+
+
+@pytest.mark.parametrize("key", ["ENTRA_TENANT_ID", "ENTRA_CLIENT_ID_ZITADEL", "ENTRA_CLIENT_SECRET_ZITADEL"])
+@pytest.mark.parametrize("replacement", ["", "{key}=\n"])
+def test_entra_idp_names_a_missing_key(key: str, replacement: str) -> None:
+    """A missing or empty key stops before any call to Zitadel, and the error holds no value."""
+    changed = replacement.format(key=key)
+    lines = [changed if line.startswith(f"{key}=") else line for line in ENTRA.splitlines(keepends=True)]
+    calls: list[tuple[str, str]] = []
+
+    def admin(method: str, path: str, _body: dict | None = None) -> dict:
+        calls.append((method, path))
+        return {}
+
+    with pytest.raises(RuntimeError, match=key) as error:
+        local_secrets.ensure_entra_idp(admin, "".join(lines))
+
+    assert "es1" not in str(error.value)
+    assert calls == []
+
+
+def test_compose_sets_entra_idp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Compose step still adds Microsoft, with the token from admin.pat."""
+    kind = _KindOidc(monkeypatch)
+    env = tmp_path / "deploy" / "docker" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("A=1\n")
+    pat = tmp_path / "deploy" / "zitadel-admin" / "admin.pat"
+    pat.parent.mkdir()
+    pat.write_text("pat2\n")
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.ensure_compose_demo_accounts(env, "example.test", tmp_path)
+
+    assert kind.admin_calls == [("example.test", "pat2")]
+    assert kind.zitadel.login_idps == ["idp1"]
+
+
 def test_compose_demo_accounts_saves_project_and_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The project ID replaces the placeholder in .env, and the secrets file is private."""
     zitadel = FakeDemoZitadel()
@@ -1224,6 +1335,164 @@ def test_gated_hosts_raises_on_selector_error(monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(RuntimeError, match="boom"):
         local_secrets.gated_hosts("srdp")
+
+
+LAKEKEEPER_KEYS = {
+    "LAKEKEEPER_PROJECT_ID",
+    "LAKEKEEPER_ADMIN_CLIENT_ID",
+    "LAKEKEEPER_ADMIN_CLIENT_SECRET",
+    "LAKEKEEPER_WRITER_CLIENT_ID",
+    "LAKEKEEPER_WRITER_CLIENT_SECRET",
+    "LAKEKEEPER_WRITER_USER_ID",
+    "LAKEKEEPER_READER_CLIENT_ID",
+    "LAKEKEEPER_READER_CLIENT_SECRET",
+    "LAKEKEEPER_READER_USER_ID",
+}
+
+
+class FakeLakekeeperZitadel(FakeDemoZitadel):
+    """A Zitadel with only the project srdp, that can make other projects."""
+
+    def __init__(self) -> None:  # noqa: D107
+        super().__init__()
+        self.projects = {"srdp": "p1"}
+
+    def management(self, method: str, path: str, body: dict | None) -> dict:
+        """Answer the calls on projects here, and the others as the platform setup gets them."""
+        if (method, path) == ("POST", "projects/_search"):
+            name = (body or {})["queries"][0]["nameQuery"]["name"]
+            return {"result": [{"id": self.projects[name]}] if name in self.projects else []}
+        if (method, path) == ("POST", "projects"):
+            self.writes.append((method, path))
+            self.projects[(body or {})["name"]] = f"p{len(self.projects) + 1}"
+            return {"id": self.projects[(body or {})["name"]]}
+        return super().management(method, path, body)
+
+
+@pytest.fixture
+def lakekeeper_zitadel(monkeypatch: pytest.MonkeyPatch) -> FakeLakekeeperZitadel:
+    """A Zitadel without the accounts of Lakekeeper."""
+    zitadel = FakeLakekeeperZitadel()
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: zitadel.management)
+    return zitadel
+
+
+@pytest.fixture
+def compose_env(tmp_path: Path) -> Path:
+    """A complete .env of a new install."""
+    env = tmp_path / "docker" / ".env"
+    env.parent.mkdir()
+    write_env(env, EXAMPLE, SECRETS)
+    return env
+
+
+def test_lakekeeper_accounts_replace_placeholders(
+    compose_env: Path, lakekeeper_zitadel: FakeLakekeeperZitadel, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The three clients, two user IDs and the project ID land in .env, and no other line changes."""
+    caplog.set_level("INFO")
+    before = _env(compose_env.read_text())
+    assert before["LAKEKEEPER_ADMIN_CLIENT_ID"] == "CHANGE_ME_LAKEKEEPER_ADMIN_CLIENT_ID"
+
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+
+    after = _env(compose_env.read_text())
+    assert {name for name in after if after[name] != before.get(name)} == LAKEKEEPER_KEYS
+    assert after["LAKEKEEPER_PROJECT_ID"] == lakekeeper_zitadel.projects["lakekeeper"] != "p1"
+    users = {user["userName"]: uid for uid, user in lakekeeper_zitadel.users.items()}
+    assert set(users) == {"lakekeeper-admin", "lakekeeper-writer", "lakekeeper-reader"}
+    assert {user["accessTokenType"] for user in lakekeeper_zitadel.users.values()} == {"ACCESS_TOKEN_TYPE_JWT"}
+    for name in ("writer", "reader"):
+        assert after[f"LAKEKEEPER_{name.upper()}_CLIENT_ID"] == f"lakekeeper-{name}"
+        assert after[f"LAKEKEEPER_{name.upper()}_USER_ID"] == users[f"lakekeeper-{name}"]
+    assert stat.S_IMODE(compose_env.stat().st_mode) == 0o600
+    for name in LAKEKEEPER_KEYS:
+        if name.endswith("_SECRET"):
+            assert after[name] not in caplog.text
+
+
+def test_lakekeeper_accounts_rerun_changes_nothing(
+    compose_env: Path, lakekeeper_zitadel: FakeLakekeeperZitadel
+) -> None:
+    """A second run keeps the secrets, because a new one invalidates the old one."""
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+    before = compose_env.read_text()
+    lakekeeper_zitadel.writes.clear()
+
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+
+    assert compose_env.read_text() == before
+    assert lakekeeper_zitadel.writes == []
+
+
+def test_lakekeeper_lost_secret_is_replaced(compose_env: Path, lakekeeper_zitadel: FakeLakekeeperZitadel) -> None:
+    """Only the account whose secret is gone gets a new one."""
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+    before = _env(compose_env.read_text())
+    compose_env.write_text(
+        local_secrets.set_env(compose_env.read_text(), {"LAKEKEEPER_WRITER_CLIENT_SECRET": "CHANGE_ME_X"})
+    )
+    lakekeeper_zitadel.writes.clear()
+
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+
+    after = _env(compose_env.read_text())
+    assert {name for name in after if after[name] != before[name]} == {"LAKEKEEPER_WRITER_CLIENT_SECRET"}
+    assert len(lakekeeper_zitadel.writes) == 1
+
+
+def test_lakekeeper_new_zitadel_replaces_accounts(
+    compose_env: Path, monkeypatch: pytest.MonkeyPatch, lakekeeper_zitadel: FakeLakekeeperZitadel
+) -> None:
+    """After a new Zitadel, .env gets the new clients and IDs."""
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+    fresh = FakeLakekeeperZitadel()
+    fresh.secrets = 10
+    fresh.projects["other"] = "p2"
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: fresh.management)
+
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+
+    after = _env(compose_env.read_text())
+    assert after["LAKEKEEPER_PROJECT_ID"] == "p3"
+    assert after["LAKEKEEPER_READER_CLIENT_SECRET"] == "secret13"  # noqa: S105  # synthetic
+    assert len(lakekeeper_zitadel.users) == 3
+
+
+def test_lakekeeper_works_on_older_env(tmp_path: Path, lakekeeper_zitadel: FakeLakekeeperZitadel) -> None:
+    """An .env from before Lakekeeper gets the lines at the end."""
+    env = tmp_path / ".env"
+    env.write_text("POSTGRES_PASSWORD=mine\n")
+
+    local_secrets.ensure_compose_lakekeeper(env, "example.test")
+
+    assert set(_env(env.read_text())) == {"POSTGRES_PASSWORD", *LAKEKEEPER_KEYS}
+    assert len(lakekeeper_zitadel.users) == 3
+
+
+def test_older_env_gets_iceberg_credentials() -> None:
+    """docker-secrets adds the passwords and keys of Lakekeeper in the formats that the services need."""
+    env = _env(fill_env("POSTGRES_PASSWORD=mine\n", SECRETS)[0])
+
+    assert env["POSTGRES_PASSWORD"] == "mine"  # noqa: S105  # throwaway test value
+    for name in ("LAKEKEEPER_DB_PASSWORD", "OPENFGA_DB_PASSWORD"):
+        assert re.fullmatch(r"[A-Za-z0-9]{24}", env[name])
+    for name in ("LAKEKEEPER_ENCRYPTION_KEY", "OPENFGA_PRESHARED_KEY"):
+        assert re.fullmatch(r"[0-9a-f]{64}", env[name])
+    for name in ("ICEBERG_S3_WRITER", "ICEBERG_S3_READER", "LAKEKEEPER_S3"):
+        assert re.fullmatch(r"GK[0-9a-f]{24}", env[f"{name}_KEY_ID"])
+        assert re.fullmatch(r"[0-9a-f]{64}", env[f"{name}_SECRET"])
+    assert env["LAKEKEEPER_READER_USER_ID"] == "CHANGE_ME_LAKEKEEPER_READER_USER_ID"
+
+
+def test_lakekeeper_cli_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recipe docker-lakekeeper calls this step with the .env and the domain."""
+    calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(local_secrets, "ensure_compose_lakekeeper", lambda env, domain: calls.append((env, domain)))
+
+    local_secrets.main(["lakekeeper-compose", "deploy/docker/.env", "example.test"])
+
+    assert calls == [(Path("deploy/docker/.env"), "example.test")]
 
 
 def test_padc_rows_stay_out_of_local_stacks() -> None:

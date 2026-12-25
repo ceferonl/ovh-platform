@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 locals {
-  prefix = "srdp-hhs-kafka-profile-spike"
+  prefix = "platform-kafka-profile-spike"
 }
 
 # Public nodes and no private network, because the project gateway is already in use.

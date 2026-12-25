@@ -19,6 +19,7 @@ nav = [
   { "OSS Tool References" = "09-references.md" },
   { "Kubernetes Primer" = "10-kubernetes-primer.md" },
   { "Operator Mesh" = "11-operator-mesh.md" },
+  { "Leaked S3 Key" = "12-leaked-s3-key.md" },
   { "Architectural Decision Records" = [
     "adr/index.md",
     { "Platform architecture and distribution" = "adr/0001-platform-architecture-and-distribution.md" },

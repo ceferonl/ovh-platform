@@ -19,7 +19,7 @@ from tests.deploy.test_pad_c import ACCESS_KEYS, BOOTSTRAP_KEYS, PLAN_S3_KEYS
 pytestmark = pytest.mark.xdist_group("tofu")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATES = REPO_ROOT / "deploy/opentofu/ovhcloud/pad-c/hub/templates"
+TEMPLATES = REPO_ROOT / "deploy/opentofu/ovhcloud/lakehouse/hub/templates"
 SPLIT = TEMPLATES.parent / "scripts/padc-split-secrets.sh"
 UPLOAD_DIR = TEMPLATES.parent / "scripts/padc-upload-dir.sh"
 PLAN_ONLY = {"OVH_PLAN_CLIENT_ID", "OVH_PLAN_CLIENT_SECRET", *PLAN_S3_KEYS}
@@ -33,13 +33,15 @@ DROPPED = {"OKMS_ID", "OKMS_REST_ENDPOINT"}
 KNOWN_KEYS = (*ACCESS_KEYS, *PLAN_S3_KEYS, *BOOTSTRAP_KEYS)
 BOTH_OVH = "OVH_PLAN_CLIENT_ID=a\nOVH_APPLY_CLIENT_ID=b\n"
 PRIVATE_MODE = 0o600
-PAD_C_DIR = "deploy/opentofu/ovhcloud/pad-c"
+PAD_C_DIR = "deploy/opentofu/ovhcloud/lakehouse"
 ENVS_DIR = f"{PAD_C_DIR}/envs"
 PLAN_BYTES = b"PLAN\x00\xffbytes"
 SUMMARY = "Plan: 1 to add, 0 to change, 0 to destroy."
 PLAN_MAX_BYTES = 1024
 BUCKET = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
+BUCKETS = (BUCKET, "module.storage_per_service.ovh_cloud_storage_object_bucket.lake")
 CREATE_BUCKET = {"resource_changes": [{"address": BUCKET, "change": {"actions": ["create"]}}]}
+CLUSTER = "module.cluster.ovh_cloud_project_kube.this"
 
 # The fake tofu logs one key=value line per item, so a test can read each call.
 # Its init starts a daemon, and it fails while the file @FAIL@ exists. Its state list
@@ -503,16 +505,18 @@ def test_padc_run_apply_failure_shows_rc(padc_vm: PadcVm) -> None:
     assert b"padc-run: apply of dev failed (rc 3)" in result.stderr
 
 
-def prepare_false_recreate(vm: PadcVm) -> None:
+def prepare_false_recreate(vm: PadcVm, bucket: str = BUCKET) -> None:
     """Give apply a plan file, a state with the bucket, and a plan that creates the bucket again."""
     plan_file(vm).write_bytes(PLAN_BYTES)
-    vm.state.write_text(f"{BUCKET}\n")
-    vm.plan_json.write_text(json.dumps(CREATE_BUCKET))
+    vm.state.write_text(f"{bucket}\n")
+    change = {"address": bucket, "change": {"actions": ["create"]}}
+    vm.plan_json.write_text(json.dumps({"resource_changes": [change]}))
 
 
-def test_padc_tofu_guard_stops_apply(padc_vm: PadcVm) -> None:
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_padc_tofu_guard_stops_apply(padc_vm: PadcVm, bucket: str) -> None:
     """A plan that creates an object of the state stops before apply, with #261."""
-    prepare_false_recreate(padc_vm)
+    prepare_false_recreate(padc_vm, bucket)
     result = run_padc_run(padc_vm, "dev", "apply")
     assert result.returncode == 1
     assert b"#261" in result.stderr
@@ -618,14 +622,49 @@ def test_padc_tofu_destroy_stops_secret_delete(padc_vm: PadcVm) -> None:
     assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
 
 
-def test_padc_tofu_storage_guard_without_marker(padc_vm: PadcVm) -> None:
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_padc_tofu_storage_guard_without_marker(padc_vm: PadcVm, bucket: str) -> None:
     """Without DESTROY, a delete of the bucket still stops with rc 5."""
     plan_file(padc_vm).write_bytes(PLAN_BYTES)
-    padc_vm.state.write_text(f"{BUCKET}\n")
-    padc_vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
+    padc_vm.state.write_text(f"{bucket}\n")
+    padc_vm.plan_json.write_text(json.dumps(delete_plan(bucket, "ovh_cloud_storage_object_bucket")))
     result = run_padc_run(padc_vm, "dev", "apply")
     assert b"(rc 5)" in result.stderr
     assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def replace_plan(*resources: tuple[str, str]) -> dict[str, list[dict[str, object]]]:
+    """Return a plan JSON that replaces each managed resource, given as address and type."""
+    changes: list[dict[str, object]] = [
+        {"address": address, "type": kind, "mode": "managed", "change": {"actions": ["delete", "create"]}}
+        for address, kind in resources
+    ]
+    return {"resource_changes": changes}
+
+
+def test_padc_tofu_stops_cluster_replace(padc_vm: PadcVm) -> None:
+    """A plan that replaces the cluster stops with rc 5 before apply, and names the rename section."""
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text(f"{CLUSTER}\n")
+    padc_vm.plan_json.write_text(json.dumps(replace_plan((CLUSTER, "ovh_cloud_project_kube"))))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert b"(rc 5)" in result.stderr
+    assert b'"Pad C: rename a cloud resource"' in result.stderr
+    assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_applies_router_replace(padc_vm: PadcVm) -> None:
+    """A plan that replaces only the mesh router and its cloud_init applies."""
+    cloud_init = "module.mesh_router[0].terraform_data.cloud_init"
+    router = "module.mesh_router[0].ovh_cloud_instance.this"
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text(f"{cloud_init}\n{router}\n{CLUSTER}\n")
+    plan = replace_plan((cloud_init, "terraform_data"), (router, "ovh_cloud_instance"))
+    padc_vm.plan_json.write_text(json.dumps(plan))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 0, result.stderr
+    assert any(a.startswith("apply") for a in log_values(padc_vm, "args"))
 
 
 @pytest.mark.parametrize("kind", ["symlink", "directory"])

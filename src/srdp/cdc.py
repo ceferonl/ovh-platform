@@ -15,7 +15,7 @@ from confluent_kafka import Consumer, KafkaException, Message, TopicPartition
 from confluent_kafka.admin import ClusterMetadata
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY
 from srdp.io.lake import LakeCatalog
 from srdp.io.lake_dlt import dlt_destination
 from srdp.kafka_auth import KafkaClientSettings, kafka_auth_config
@@ -351,7 +351,7 @@ def _make_bronze(source: CdcSource, connect: Callable[[], ChangeConsumer], catal
         pipeline = dlt.pipeline(
             pipeline_name=source.pipeline_name,
             destination=target.destination,
-            dataset_name=BRONZE_DATASET,
+            dataset_name=BRONZE_SCHEMA,
         )
         consumer = connect()
         try:

@@ -5,7 +5,7 @@ import logging
 import confluent_kafka as ck
 import dagster as dg
 import pytest
-from confluent_kafka import OFFSET_BEGINNING, TopicPartition
+from confluent_kafka import OFFSET_BEGINNING
 from tests.delivery.fakes import ROUTE, FakeConsumer, delivery
 
 from srdp.delivery.delivery_sensor import (
@@ -38,7 +38,9 @@ def test_first_tick_starts_at_beginning(dagster_instance):
 
     sensor(dg.build_sensor_context(instance=dagster_instance))
 
-    assert consumer.assigned == [TopicPartition("demo.edu.delivered", 0, OFFSET_BEGINNING)]
+    assert [(part.topic, part.partition, part.offset) for part in consumer.assigned] == [
+        ("demo.edu.delivered", 0, OFFSET_BEGINNING)
+    ]
 
 
 def tick(instance: dg.DagsterInstance, consumer: FakeConsumer, cursor: str | None) -> dg.SensorResult:
@@ -52,7 +54,7 @@ def test_same_cluster_continues(dagster_instance):
 
     result = tick(dagster_instance, consumer, '{"cluster_id": "cluster-1", "next_offset": 7}')
 
-    assert consumer.assigned == [TopicPartition(ROUTE.topic, 0, 7)]
+    assert [(part.topic, part.partition, part.offset) for part in consumer.assigned] == [(ROUTE.topic, 0, 7)]
     assert len(result.asset_events) == 2
     assert json.loads(result.cursor) == {"cluster_id": "cluster-1", "next_offset": 9}
 
@@ -65,7 +67,9 @@ def test_new_cluster_starts_at_beginning(dagster_instance):
 
     second = tick(dagster_instance, second_kafka, first.cursor)
 
-    assert second_kafka.assigned == [TopicPartition(ROUTE.topic, 0, OFFSET_BEGINNING)]
+    assert [(part.topic, part.partition, part.offset) for part in second_kafka.assigned] == [
+        (ROUTE.topic, 0, OFFSET_BEGINNING)
+    ]
     assert len(second.asset_events) == 1
     assert json.loads(second.cursor) == {"cluster_id": "cluster-2", "next_offset": 1}
 
@@ -77,7 +81,7 @@ def test_integer_cursor_keeps_offset(dagster_instance, cursor, offset):
 
     result = tick(dagster_instance, consumer, cursor)
 
-    assert consumer.assigned == [TopicPartition(ROUTE.topic, 0, offset)]
+    assert [(part.topic, part.partition, part.offset) for part in consumer.assigned] == [(ROUTE.topic, 0, offset)]
     assert json.loads(result.cursor) == {"cluster_id": "cluster-1", "next_offset": offset}
 
 
@@ -108,7 +112,7 @@ def test_unknown_cluster_id_keeps_offset(dagster_instance):
 
     result = tick(dagster_instance, consumer, '{"cluster_id": "cluster-1", "next_offset": 7}')
 
-    assert consumer.assigned == [TopicPartition(ROUTE.topic, 0, 7)]
+    assert [(part.topic, part.partition, part.offset) for part in consumer.assigned] == [(ROUTE.topic, 0, 7)]
     assert json.loads(result.cursor) == {"cluster_id": "cluster-1", "next_offset": 8}
 
 

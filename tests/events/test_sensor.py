@@ -133,5 +133,5 @@ def test_producer_config_is_bounded(gold_event_settings, monkeypatch):
     ((config, kwargs),) = made
     assert config["enable.idempotence"] == "true"
     assert config["message.timeout.ms"] == "8000"
-    assert config["client.id"] == "hr-gold-event-sensor"
+    assert config["client.id"] == "gold-event-sensor"
     assert "logger" in kwargs

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # HR overlay: the HR source database, the code location hr and the HR dashboard.
-# Load it after docker-compose.platform.yml, which has the broker that hr publishes to.
+# Load it after docker-compose.platform.yml.
 # docker-compose.hr-integration.yml adds the HR part of the integration layer.
 services:
   hr-source:
@@ -45,9 +45,6 @@ services:
       # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
       OPENSSL_armcap: "0"
       DLT_DATA_DIR: /var/lib/dlt
-      GOLD_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
-      GOLD_EVENTS_USERNAME: publisher
-      GOLD_EVENTS_PASSWORD: "${KAFKA_PUBLISHER_PASSWORD:?set it in deploy/docker/.env}"
       ODS_PG_HOST: postgres
       ODS_PG_DB: ods
       ODS_PG_USER: ods_writer

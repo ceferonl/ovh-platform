@@ -58,22 +58,23 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
 - **dlt-destination.**
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
   De functie `dlt_destination` (`src/srdp/io/lake_dlt.py`) bouwt die destination uit een `LakeCatalog`.
+  Op Iceberg geeft dezelfde functie een eigen destination, die op `filesystem` van dlt voortbouwt (#382).
 - **Tabelformaat.**
   Projecten en apps vragen de catalogus aan `get_lake_catalog` (`src/srdp/io/lake.py`).
   De demo voegde deze interface toe (#382).
   De [architectuurpagina](../04-architecture.md#lake-catalog-and-table-format) beschrijft de varianten en wat nog niet werkt.
 - **Lineage.**
   De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
-  De code location `hr` heeft de sensor `hr_openlineage_sensor` (`src/srdp/lineage/sensor.py`).
+  De code location `hr` heeft de sensor `openlineage_sensor` (`src/srdp/lineage/sensor.py`).
   De sensor reageert op elke geslaagde run van de code location `hr`.
   De sensor leest de Marquez-URL uit `MARQUEZ_URL`.
   De assets `silver.hr_person`, `silver.hr_person_rejected`, `quarantine.hr_person`, `quarantine.hr_organisation`, `quarantine.hr_employment` en `gold.hr_organisation` hebben kolomlineage.
   Marquez bewaart kolomlineage alleen als de invoerdataset kolommen heeft, dus bronze meldt zijn kolomschema.
   `just check-lineage` meldt elke asset die niet als job en dataset in Marquez staat.
 - **Orchestration.**
-  De code location `hr` heeft de job `hr_chain_job`, de schedule `hr_chain_schedule` en de sensor `hr_run_success_sensor` (`src/srdp/orchestration/chain.py`).
+  De code location `hr` heeft de job `chain_job`, de schedule `chain_schedule` en de sensor `run_success_sensor` (`src/srdp/orchestration/chain.py`).
   De schedule draait elke tien minuten en staat standaard aan.
-  De schedule slaat een tick over zolang een ketenrun loopt.
+  De schedule slaat een tick over zolang een ketenrun van de code location `hr` loopt.
   `just check-orchestration` bewijst de run en de tick via de daemon.
 
 ## OpenMetadata (opt-in)
@@ -85,7 +86,7 @@ De UI staat op `https://openmetadata.<domein>`, achter de SRDP-login.
 Traefik leest de routes uit `config/traefik/dynamic/openmetadata.yml`.
 Je logt twee keer in, eerst bij Zitadel en daarna bij OpenMetadata met het admin-account.
 Het e-mailadres en het wachtwoord van dat account staan in `~/.config/platform/openmetadata.secrets`.
-De sensor `hr_openmetadata_sensor` stuurt de lineage naar OpenMetadata als `OPENMETADATA_ENABLED` op `true` staat.
+De sensor `openmetadata_sensor` stuurt de lineage naar OpenMetadata als `OPENMETADATA_ENABLED` op `true` staat.
 Het image ondertekent zijn tokens met een publiek bekende sleutel, wat de demo alleen accepteert omdat de route achter de SRDP-login zit en de data synthetisch is.
 
 ### Aanzetten
@@ -149,7 +150,7 @@ Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/proj
 Sinds #427 lost de demo dit zelf op in `src/srdp/io/ducklake.py`.
 De connectiestring bevat geen wachtwoord meer.
 Een tijdelijk DuckDB-secret `ducklake_catalog` levert het wachtwoord, en de `ATTACH` verwijst ernaar met `META_SECRET`.
-De load van dlt naar brons opent een eigen verbinding en gebruikt sinds #434 hetzelfde secret, via `attach_statements` in `DltLakeTarget`.
+De load van dlt naar brons opent een eigen verbinding en gebruikt sinds #434 hetzelfde secret, via `attach_statements` in `DltDuckLakeTarget`.
 Issue #34 houdt de status en de mogelijke feedback bij.
 
 ### Databestanden weg na een verloren antwoord op `COMMIT`

@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 
 MIN_KNOWN_LENGTH = 8
 ALLOWED_HOST_PREFIXES = ("dagster", "duckdb", "marquez")
+# Grafana has no host of its own. It serves under this path of the base domain.
+GRAFANA_SEGMENT = "grafana"
 ALLOWED_MEDIA_TAGS = frozenset({"encoder", "duration"})
 SECRET_KEY_PATTERN = re.compile(r"PASSWORD|SECRET|TOKEN|MASTERKEY|_KEY$|PAT$")
 QUERY_PARAMETERS = ("code", "state", "token", "access_token", "id_token")
@@ -23,16 +25,17 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 QUERY_PATTERN = re.compile(r"[?&#](" + "|".join(QUERY_PARAMETERS) + r")=", re.IGNORECASE)
 PRIVATE_WORD_REACH = 40
+ACCOUNT_WORDS = r"(?i:tenant|okms|project)"
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
 PRIVATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("email", re.compile(r"[\w.%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")),
     ("ipv4", re.compile(rf"(?<!\d)(?<!\d\.){OCTET}(?:\.{OCTET}){{3}}(?!\.?\d)")),
-    ("amount", re.compile(r"(?:€|\bEUR)\s*-?\s*\d|\d\s*(?:€|EUR\b|(?i:euros?)\b)")),
-    ("amount", re.compile(r"\$\s*-?\s*\d+[.,]\d")),
-    ("account id", re.compile(r"(?i)\b[a-z]{2}\d+-ovh\b")),
+    ("amount", re.compile(r"(?:€|\bEUR)\s*[-\u2212]?\s*\d|\d\s*(?:€|EUR\b|(?i:euros?)\b)")),
+    ("amount", re.compile(r"\$\s*[-\u2212]?\s*\d+[.,]\d")),
+    ("account id", re.compile(r"(?i)(?<![^\W_])[a-z]{2}\d+-ovh(?![^\W_])")),
     ("account id", re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])")),
-    ("account id", re.compile(rf"(?i:tenant|okms|project)[\s\S]{{0,{PRIVATE_WORD_REACH}}}?(?i:{UUID})")),
+    ("account id", re.compile(rf"{ACCOUNT_WORDS}[\s\S]{{0,{PRIVATE_WORD_REACH}}}?(?i:{UUID})")),
 )
 IPV6_CANDIDATE = re.compile(r"(?<![0-9A-Za-z_])[0-9A-Fa-f:]{2,}(?![0-9A-Za-z_])")
 IPV6_GROUPS = 8
@@ -278,11 +281,12 @@ def check_navigation(url: str, domain: str) -> None:
     segments = [unquote(segment) for segment in parts.path.split("/") if segment]
     where = f"{parts.hostname or '?'}/{segments[0] if segments else ''}"
     allowed_hosts = {f"{prefix}.{domain}" for prefix in ALLOWED_HOST_PREFIXES}
+    on_grafana = parts.hostname == domain and segments[:1] == [GRAFANA_SEGMENT]
     query_keys = {key.lower() for key, _ in _url_pairs(parts)}
     reason = None
     if parts.username is not None or parts.password is not None:
         reason = "userinfo in URL"
-    elif parts.scheme != "https" or parts.hostname not in allowed_hosts:
+    elif parts.scheme != "https" or not (parts.hostname in allowed_hosts or on_grafana):
         reason = "host not allowed"
     elif segments and segments[0].lower() == "oauth2":
         reason = "oauth2 path"
@@ -346,6 +350,21 @@ def private_findings(text: str, place: str) -> list[Finding]:
     if any(_is_ipv6(candidate) for candidate in IPV6_CANDIDATE.findall(text)):
         findings.append(Finding("ipv6", place))
     return _dedupe(findings)
+
+
+def labelled_uuid(value: str, page_text: str) -> str | None:
+    """Join the UUID of a field with the account word of its page, for `private_findings`.
+
+    Args:
+        value: The value of one field.
+        page_text: The visible text of the frame of the field.
+
+    Returns:
+        The account word followed by the UUID, or None when one of the two is missing.
+    """
+    word = re.search(ACCOUNT_WORDS, page_text)
+    uuid = re.search(UUID, value, re.IGNORECASE)
+    return f"{word[0]} {uuid[0]}" if word and uuid else None
 
 
 def probe_value() -> str:

@@ -29,7 +29,7 @@ STUB_GROUP = "11111111-1111-1111-1111-111111111111"
 REDIRECT = "http://localhost:8170/callback"
 STATE = DATA / "state.json"
 logger = logging.getLogger("entra-spike")
-PYTHON_PATH = [str(ROOT), str(ROOT / "projects" / "hr" / "src")]
+PYTHON_PATH = [str(ROOT), str(ROOT / "projects" / "hr" / "src"), str(ROOT / "projects" / "oeapi" / "src")]
 sys.path[:0] = PYTHON_PATH
 
 

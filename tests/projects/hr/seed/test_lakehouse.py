@@ -3,11 +3,11 @@ import uuid
 import dlt
 import pytest
 
-from etl.ingest import BRONZE_DATASET
 from seed import lakehouse
 from seed.source import TABLES
 from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.io.lake_dlt import dlt_destination
+from srdp.layers import BRONZE_SCHEMA
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ def _load(catalog, pipeline_name, table_names):
     pipeline = dlt.pipeline(
         pipeline_name=pipeline_name,
         destination=dlt_destination(catalog).destination,
-        dataset_name=BRONZE_DATASET,
+        dataset_name=BRONZE_SCHEMA,
     )
     pipeline.run([dlt.resource([{"a": 1}], name=name) for name in table_names]).raise_on_failed_jobs()
 

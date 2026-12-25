@@ -67,10 +67,13 @@ To keep them in an S3 bucket on the bundled Garage server instead, set these in 
 The Garage step's other settings live in the `[setup.garage]` table of `srdp.toml`.
 Only set `SETUP_GARAGE_ENABLED=true` together with the `s3` profile, because the step waits for Garage and fails if it never starts.
 
+Set `LAKE_MAINTENANCE_RETENTION_DAYS` to change how long [DuckLake maintenance](06-deployment.md#ducklake-maintenance) keeps snapshots, 7 days by default.
+
 The optional `monitoring` profile runs Prometheus, Loki, Grafana Alloy and Grafana.
 To start it, add `monitoring` to `COMPOSE_PROFILES` in `.env`, for example `COMPOSE_PROFILES=s3,monitoring`.
 Grafana then serves `https://<domain>/grafana/` behind the SRDP login.
 Alloy reads the container logs through the `socket-proxy` service, which alone mounts the container socket.
+Only `socket-proxy` and Alloy are on the internal network `srdp-socket`.
 Rootful Docker with a `docker` group needs `user: "65532:<gid of that group>"` for `socket-proxy` in an override, and rootful Docker is not tested.
 `docker-compose.prod.yml` does not support the `monitoring` profile yet.
 Its Traefik static configuration has no `metrics` entrypoint, and Prometheus mounts files in `deploy/docker/certs/` that only `just docker-tls` writes.

@@ -1,3 +1,4 @@
+import fcntl
 import os
 import shutil
 import socket
@@ -7,6 +8,7 @@ import uuid
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import dagster as dg
@@ -19,20 +21,60 @@ from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.lineage import column_lineage_metadata
 
 if TYPE_CHECKING:
+    from iceberg_probe_client import ProbeSettings
     from tests.events.fakes import ProducerFactory
     from tests.fakes import FakeConsumer
+    from tests.lakekeeper import IcebergLake
 
     from srdp.events.model import GoldEventSettings
 
 DOCKER = shutil.which("docker")
+MAX_AUTO_WORKERS = 8
+WAIT_LINE = "Another pytest run with workers is active in this worktree. Waiting for it to finish."
+
+
+@pytest.hookimpl(wrapper=True, optionalhook=True)
+def pytest_xdist_auto_num_workers() -> Generator[None, int, int]:
+    """Cap the workers of ``pytest -n auto``, unless PYTEST_XDIST_AUTO_NUM_WORKERS sets a number."""
+    workers = yield
+    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "").isdecimal():
+        return workers
+    return min(workers, MAX_AUTO_WORKERS)
+
+
+def _try_lock(descriptor: int) -> bool:
+    """Take the exclusive lock if it is free, and report whether that worked."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Let a run with pytest-xdist workers wait for the active one in the same worktree."""
+    config = session.config
+    # Only the controller of a run with workers has this plugin.
+    if not config.pluginmanager.hasplugin("dsession"):
+        return
+    # The kernel releases the lock when the process ends, also after a kill.
+    lock = os.open(Path(__file__).parent, os.O_RDONLY)
+    config.add_cleanup(lambda: os.close(lock))
+    if _try_lock(lock):
+        return
+    config.get_terminal_writer().write(f"{WAIT_LINE}\n", flush=True)
+    # Poll, because a blocking flock ignores Ctrl-C after the import of polars.
+    while not _try_lock(lock):
+        time.sleep(0.5)
 
 
 @pytest.fixture(autouse=True)
-def _clean_ducklake_env(monkeypatch, tmp_path):
-    """Keep the developer's own DUCKLAKE_* variables and any .env file out of the settings under test."""
+def _clean_lake_env(monkeypatch, tmp_path):
+    """Keep the developer's own DUCKLAKE_* and ICEBERG_* variables and any .env file out of the settings under test."""
     monkeypatch.chdir(tmp_path)
     for name in list(os.environ):
-        if name.startswith("DUCKLAKE_"):
+        if name.startswith(("DUCKLAKE_", "ICEBERG_")):
             monkeypatch.delenv(name)
 
 
@@ -155,6 +197,52 @@ def postgres_cluster() -> Iterator[Postgres]:
     """Start a throwaway Postgres for one module that creates a fixed database or cluster-wide roles."""
     with _run_postgres() as server:
         yield server
+
+
+def _probe_settings(url_variable: str) -> "ProbeSettings":
+    """Return the settings of the Iceberg probe stack for the server in a variable, or skip the test without it.
+
+    The other settings come only from the secret file that ``just iceberg-probe-up`` writes.
+    """
+    url = os.environ.get(url_variable)
+    if not url:
+        pytest.skip(f"needs {url_variable}, see just iceberg-probe-test")
+    from iceberg_probe_client import SECRET_FILE, ProbeSettings
+    from pydantic import ValidationError
+    from tests.lakekeeper import missing_settings
+
+    try:
+        settings = ProbeSettings(lakekeeper_url=url)
+        missing = missing_settings(settings)
+    except ValidationError as err:
+        missing = ["ICEBERG_PROBE_" + "__".join(str(part) for part in error["loc"]).upper() for error in err.errors()]
+    if missing:
+        pytest.fail(f"{SECRET_FILE} has no {', '.join(missing)}. Run: just iceberg-probe-up")
+    return settings
+
+
+@pytest.fixture
+def lakekeeper() -> "ProbeSettings":
+    """Return the settings of the Iceberg probe stack, with the Lakekeeper that checks privileges."""
+    return _probe_settings("LAKEKEEPER_TEST_URL")
+
+
+@pytest.fixture
+def iceberg_lake(lakekeeper: "ProbeSettings") -> Iterator["IcebergLake"]:
+    """Create an empty Iceberg warehouse for one test, and remove it afterwards."""
+    from tests.lakekeeper import temporary_warehouse
+
+    with temporary_warehouse(lakekeeper) as lake:
+        yield lake
+
+
+@pytest.fixture
+def iceberg_lake_allowall() -> Iterator["IcebergLake"]:
+    """Create an empty warehouse on the Lakekeeper that checks no privileges, and remove it afterwards."""
+    from tests.lakekeeper import temporary_warehouse
+
+    with temporary_warehouse(_probe_settings("LAKEKEEPER_ALLOWALL_TEST_URL"), with_grants=False) as lake:
+        yield lake
 
 
 @pytest.fixture

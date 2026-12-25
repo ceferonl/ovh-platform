@@ -44,6 +44,7 @@ MONTHS_NL = (
     "december",
 )
 
+CHAIN_HEADING = "Eén wijziging door de HR-keten"
 BACKGROUND = "#EDE6DA"
 RAISED = "#FAF7F1"
 TEXT = "#1F1B16"
@@ -183,6 +184,9 @@ FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1'
 AND modified_at >= {_SINCE_CREATE_TS} ORDER BY modified_at;""",
         "Q4": _Q1,
         "Q5": "SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;",
+        "Q7": """\
+SELECT _cdc_op, contract_id, fte, _kafka_offset
+FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _kafka_offset DESC LIMIT 2;""",
     }
 )
 
@@ -276,18 +280,19 @@ pre {{
 """
 
 
-def title_page(meta: RecordingMeta) -> str:
+def title_page(meta: RecordingMeta, heading: str = CHAIN_HEADING) -> str:
     """Build the title page.
 
     Args:
         meta: Environment, commit and date of the recording.
+        heading: Title of the video.
 
     Returns:
         A complete HTML document.
     """
     esc = html.escape
     return local_page(
-        "<h1>Eén wijziging door de HR-keten</h1>\n"
+        f"<h1>{esc(heading)}</h1>\n"
         "<p>Synthetische data</p>\n"
         f"<p>{esc(format_date_nl(meta.recorded_on))}</p>\n"
         f"<p>Omgeving: {esc(meta.environment)}</p>\n"

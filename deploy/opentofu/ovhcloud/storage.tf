@@ -3,19 +3,19 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  ducklake_bucket = "srdp-hhs-lakehouse-${random_id.suffix.hex}"
+  ducklake_bucket = "platform-lakehouse-${random_id.suffix.hex}"
   ducklake_arns   = ["arn:aws:s3:::${local.ducklake_bucket}", "arn:aws:s3:::${local.ducklake_bucket}/*"]
 }
 
 resource "ovh_cloud_project_user" "ducklake_writer" {
   service_name = var.service_name
-  description  = "srdp-hhs DuckLake writer (Dagster)"
+  description  = "platform DuckLake writer (Dagster)"
   role_names   = ["objectstore_operator"]
 }
 
 resource "ovh_cloud_project_user" "ducklake_reader" {
   service_name = var.service_name
-  description  = "srdp-hhs DuckLake reader (apps)"
+  description  = "platform DuckLake reader (apps)"
   role_names   = ["objectstore_operator"]
 }
 

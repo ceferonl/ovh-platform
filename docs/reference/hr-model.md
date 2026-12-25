@@ -169,6 +169,8 @@ De vorige stand komt uit DuckLake time travel.
 Het rapport zoekt de nieuwste eerdere snapshot van de tabel waarin `active_employees` of `total_fte` afwijkt, ten hoogste 144 versies terug.
 Het kijkt alleen naar snapshots sinds het laatste aanmaken van het schema `platinum`, dus na `seed reset` begint het rapport schoon.
 Platinum bewaart zelf geen historie, dus er komt geen extra tabel of asset voor de vorige stand.
+Het [onderhoud van DuckLake](../06-deployment.md#ducklake-maintenance) bewaart de laatste 145 versies van `platinum.fte_per_ou`.
+De vorige stand overleeft daardoor een opruiming.
 
 ## Historie en actief
 
@@ -194,7 +196,7 @@ Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-
 3. `fte` > 0.
 
 De einddatum telt mee (`>=`), omdat HR2Day "tot en met" bedoelt (HR-gold-model §4.4).
-De regel staat in de functie `is_active` in `etl/rules.py`, met de peildatum als parameter (spec:89).
+De regel staat in de functie `is_active` in `hr_model/rules.py`, met de peildatum als parameter (spec:89).
 Goud (status) en platinum roepen allebei die functie aan (spec:89).
 De regel staat op één plaats, zodat goud en platinum niet uiteenlopen (spec:89).
 

@@ -2,30 +2,39 @@
 
 import logging
 import time
-from collections.abc import Sequence
-from pathlib import Path
+from collections.abc import Collection, Generator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from urllib.parse import quote
 
 import duckdb
+import psycopg2
+from psycopg2 import errors
 from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.io.extensions import load_extension
+from srdp.io.extensions import configure_extension_directory, load_extension
 from srdp.io.lake import (
+    DEFAULT_SCHEMA,
     LAKE_ALIAS,
+    DltDuckLakeTarget,
     DltLakeStorage,
-    DltLakeTarget,
-    DltS3Access,
+    ForeignFileError,
+    KnownFileError,
     LakeCatalog,
     LakeFormat,
+    LakeLockedError,
     TableVersion,
+    dlt_s3_access,
 )
 from srdp.io.storage import (
     S3StorageBackend,
     S3StorageSettings,
     StorageBackend,
     get_storage_backend,
+    sql_identifier,
     sql_string,
 )
 
@@ -34,7 +43,9 @@ logger = logging.getLogger("srdp.io.ducklake")
 _CATALOG_SECRET = "ducklake_catalog"  # noqa: S105  # the name of a DuckDB secret
 _SCHEMA_RACE_ERROR = "another transaction has created a schema with this name already"
 PG_POOL_MAX_CONNECTIONS = 64
+_DLT_STATE_COLUMNS = {"_dlt_pipeline_state": "pipeline_name", "_dlt_version": "schema_name"}
 MAX_TARGET_FILE_SIZE = 2**53  # DuckDB rounds a larger number of bytes
+FILE_LOCK_KEY = 450_422  # the Postgres advisory lock that file deletions and backups share
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +202,7 @@ def _prepare_connection(
     conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings, backend: StorageBackend
 ) -> duckdb.DuckDBPyConnection:
     """Load the DuckLake extension and let ``backend`` configure its storage access."""
-    _configure_extension_directory(conn, settings)
+    configure_extension_directory(conn, settings.extension_directory)
     load_extension(conn, "ducklake")
     conn.execute(f"SET pg_pool_max_connections = {PG_POOL_MAX_CONNECTIONS}")
     backend.configure_duckdb(conn)
@@ -210,14 +221,6 @@ def _catalog_secret_sql(settings: DuckLakeSettings) -> str:
         f"CREATE OR REPLACE TEMPORARY SECRET {_CATALOG_SECRET} "
         f"(TYPE postgres, PASSWORD {sql_string(settings.pg_password)})"
     )
-
-
-def _configure_extension_directory(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
-    """Point ``conn`` at the extensions baked into the image and stop it from downloading others."""
-    if settings.extension_directory is None:
-        return
-    conn.execute(f"SET extension_directory = {sql_string(settings.extension_directory)}")
-    conn.execute("SET autoinstall_known_extensions = false")
 
 
 def _attach_with_retry(conn: duckdb.DuckDBPyConnection, attach_query: str) -> None:
@@ -268,6 +271,82 @@ WHERE list_contains(changes['tables_created'], ?)
 ORDER BY snapshot_id DESC LIMIT ?
 """  # noqa: S608
 
+_EXPIRABLE_SQL = f"""
+SELECT snapshot_id FROM ducklake_snapshots('{LAKE_ALIAS}')
+WHERE snapshot_time < ?
+  AND snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('{LAKE_ALIAS}'))
+  AND NOT list_contains(?::BIGINT[], snapshot_id)
+"""  # noqa: S608
+
+
+_CATALOG_FILES_SQL = f"""
+SELECT path FROM __ducklake_metadata_{LAKE_ALIAS}.ducklake_data_file
+UNION ALL
+SELECT path FROM __ducklake_metadata_{LAKE_ALIAS}.ducklake_delete_file
+"""  # noqa: S608
+
+# The creation time of a catalog is in the uuid of its first schema `main`, when that is a UUIDv7.
+_CATALOG_CREATED_SQL = f"""
+SELECT schema_uuid, CASE WHEN uuid_extract_version(schema_uuid) = 7 THEN uuid_extract_timestamp(schema_uuid) END
+FROM __ducklake_metadata_{LAKE_ALIAS}.ducklake_schema
+WHERE schema_name = '{DEFAULT_SCHEMA}'
+ORDER BY begin_snapshot LIMIT 1
+"""  # noqa: S608
+
+_ORPHANS_SQL = f"CALL ducklake_delete_orphaned_files('{LAKE_ALIAS}', older_than => ?, dry_run => true)"
+
+
+def _delete_old_files(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> int:
+    """Delete the files scheduled for deletion before ``older_than`` and return their number."""
+    sql = f"CALL ducklake_cleanup_old_files('{LAKE_ALIAS}', older_than => ?)"
+    return len(conn.execute(sql, [older_than]).fetchall())
+
+
+def _delete_orphaned_files(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> int:
+    """Delete the orphaned files from before ``older_than``, after a check of their names and their age.
+
+    Raises:
+        KnownFileError: If a candidate has the name of a file in the catalog.
+        ForeignFileError: If a candidate is older than the catalog, or the catalog has no creation time.
+    """
+    known = _orphans(conn, older_than) & _file_names(conn.execute(_CATALOG_FILES_SQL))
+    if known:
+        msg = f"{len(known)} orphan candidates have a name that the catalog knows, such as {min(known)}"
+        raise KnownFileError(msg)
+    created = _catalog_created(conn)
+    foreign = _orphans(conn, min(older_than, created))
+    if foreign:
+        msg = (
+            f"{len(foreign)} orphan candidates, such as {min(foreign)}, "
+            f"are older than the catalog, created at {created.astimezone(UTC).isoformat()}"
+        )
+        raise ForeignFileError(msg)
+    sql = f"CALL ducklake_delete_orphaned_files('{LAKE_ALIAS}', older_than => ?)"
+    return len(conn.execute(sql, [older_than]).fetchall())
+
+
+def _orphans(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> set[str]:
+    """Return the names of the files from before ``older_than`` that the catalog does not know."""
+    return _file_names(conn.execute(_ORPHANS_SQL, [older_than]))
+
+
+def _file_names(result: duckdb.DuckDBPyConnection) -> set[str]:
+    """Return the file names of the paths in the first column of ``result``."""
+    return {PurePosixPath(row[0]).name for row in result.fetchall()}
+
+
+def _catalog_created(conn: duckdb.DuckDBPyConnection) -> datetime:
+    """Return the creation time of the catalog.
+
+    Raises:
+        ForeignFileError: If the uuid of the schema ``main`` is missing or not version 7.
+    """
+    schema_uuid, created = conn.execute(_CATALOG_CREATED_SQL).fetchone() or (None, None)
+    if created is None:
+        msg = f"the catalog has no creation time: the uuid of schema {DEFAULT_SCHEMA} is {schema_uuid}, not version 7"
+        raise ForeignFileError(msg)
+    return created
+
 
 class DuckLakeCatalog(LakeCatalog):
     """The DuckLake table format: a Postgres catalog with data files on ``storage``.
@@ -291,6 +370,11 @@ class DuckLakeCatalog(LakeCatalog):
     def lineage_namespace(self) -> str:
         """The lineage namespace: ``ducklake``."""
         return "ducklake"
+
+    @property
+    def has_maintenance(self) -> bool:
+        """The maintenance methods work on DuckLake."""
+        return True
 
     def attach(self, conn: duckdb.DuckDBPyConnection, *, writer: bool) -> None:
         """Configure storage and attach the catalog. A writer also applies the tuning options.
@@ -361,7 +445,137 @@ class DuckLakeCatalog(LakeCatalog):
         for schema in schemas:
             conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
 
-    def dlt_credentials(self) -> DltLakeTarget:
+    def drop_dlt_tables(
+        self, conn: duckdb.DuckDBPyConnection, schema: str, tables: Sequence[str], pipeline_name: str
+    ) -> None:
+        """Drop ``tables``, and delete the rows of the pipeline from the state and version tables of dlt.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema that the pipeline writes to.
+            tables: Names of the tables that the pipeline wrote. A table that does not exist is skipped.
+            pipeline_name: Name of the pipeline, which is also the name of its dlt schema.
+
+        Raises:
+            duckdb.Error: If a table cannot be dropped or cleared.
+        """
+        schema_ref = f"{LAKE_ALIAS}.{sql_identifier(schema)}"
+        for table in tables:
+            conn.execute(f"DROP TABLE IF EXISTS {schema_ref}.{sql_identifier(table)}")
+        query = "SELECT table_name FROM duckdb_tables() WHERE database_name = ? AND schema_name = ?"
+        existing = {name for (name,) in conn.execute(query, [LAKE_ALIAS, schema]).fetchall()}
+        for table, column in _DLT_STATE_COLUMNS.items():
+            if table in existing:
+                conn.execute(f"DELETE FROM {schema_ref}.{table} WHERE {column} = ?", [pipeline_name])  # noqa: S608
+
+    def merge_small_files(self, conn: duckdb.DuckDBPyConnection) -> int:
+        """Merge adjacent data files of each table into larger ones.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+
+        Returns:
+            The number of files that were merged.
+        """
+        rows = conn.execute(f"CALL ducklake_merge_adjacent_files('{LAKE_ALIAS}')").fetchall()
+        return sum(files_processed for _schema, _table, files_processed, _files_created in rows)
+
+    def expire_snapshots(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, keep: Collection[int]) -> int:
+        """Expire the snapshots from before ``older_than``. The newest snapshot and ``keep`` stay.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            keep: Snapshot ids that stay.
+
+        Returns:
+            The number of expired snapshots.
+        """
+        versions = [row[0] for row in conn.execute(_EXPIRABLE_SQL, [older_than, list(keep)]).fetchall()]
+        if not versions:
+            return 0
+        sql = f"CALL ducklake_expire_snapshots('{LAKE_ALIAS}', versions => ?)"
+        return len(conn.execute(sql, [versions]).fetchall())
+
+    @contextmanager
+    def file_lock(self, timeout: timedelta) -> Generator[None]:
+        """Hold a Postgres advisory lock in the catalog database, on a session of its own.
+
+        Args:
+            timeout: How long to wait for the lock, at least one millisecond.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``timeout``.
+            psycopg2.OperationalError: If the catalog database cannot be reached,
+                or the session of the lock is lost when the block ends without error.
+        """
+        settings = self._settings
+        connection = psycopg2.connect(
+            host=settings.pg_host,
+            port=settings.pg_port,
+            user=settings.pg_user,
+            password=settings.pg_password,
+            dbname=settings.pg_db,
+            keepalives=1,
+            keepalives_idle=30,
+        )
+        try:
+            connection.autocommit = True
+            with connection.cursor() as cursor:
+                # Postgres reads a lock_timeout of 0 as no limit.
+                cursor.execute("SET lock_timeout = %s", [max(1, timeout // timedelta(milliseconds=1))])
+                try:
+                    cursor.execute("SELECT pg_advisory_lock(%s)", [FILE_LOCK_KEY])
+                # psycopg2.errors creates its classes at runtime.
+                except errors.LockNotAvailable as err:  # ty: ignore[missing-attribute]
+                    msg = f"the file lock of catalog {settings.pg_db} is still held after {timeout}"
+                    raise LakeLockedError(msg) from err
+            yield
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+        finally:
+            connection.close()
+
+    def delete_old_files(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta) -> int:
+        """Delete the files that expiry or a merge scheduled for deletion before ``older_than``.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            lock_timeout: How long to wait for the file lock.
+
+        Returns:
+            The number of deleted files.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``lock_timeout``.
+        """
+        with self.file_lock(lock_timeout):
+            return _delete_old_files(conn, older_than)
+
+    def delete_orphaned_files(
+        self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta
+    ) -> int:
+        """Delete the Parquet files under the data path that the catalog does not know.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit for the modification time of a file.
+            lock_timeout: How long to wait for the file lock.
+
+        Returns:
+            The number of deleted files.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``lock_timeout``.
+            KnownFileError: If a candidate has the name of a file in the catalog. No file is deleted.
+            ForeignFileError: If a candidate is older than the catalog, or the catalog has no creation time.
+                No file is deleted.
+        """
+        with self.file_lock(lock_timeout):
+            return _delete_orphaned_files(conn, older_than)
+
+    def dlt_credentials(self) -> DltDuckLakeTarget:
         """Return the Postgres catalog URL, the attach statements, the data location and the extension directory.
 
         The catalog URL carries the percent-encoded user and no password, because DuckDB repeats it in its errors.
@@ -370,8 +584,7 @@ class DuckLakeCatalog(LakeCatalog):
         settings = self._settings
         user = quote(settings.pg_user, safe="")
         catalog_url = f"postgresql://{user}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
-        return DltLakeTarget(
-            kind="ducklake",
+        return DltDuckLakeTarget(
             catalog_url=catalog_url,
             attach_statements=[_catalog_secret_sql(settings), _attach_sql(settings, self._storage)],
             storage=_dlt_storage(self._storage),
@@ -391,7 +604,7 @@ class DuckLakeCatalog(LakeCatalog):
         settings = self._settings
         conn = duckdb.connect()
         try:
-            _configure_extension_directory(conn, settings)
+            configure_extension_directory(conn, settings.extension_directory)
             load_extension(conn, "ducklake")
             backend = CatalogPath(catalog_data_path(settings))
             backend.configure_duckdb(conn)
@@ -406,17 +619,7 @@ def _dlt_storage(storage: StorageBackend) -> DltLakeStorage:
     """Describe ``storage`` for dlt: the bucket URL and key for S3, the path otherwise."""
     if not isinstance(storage, S3StorageBackend):
         return DltLakeStorage(bucket_url=storage.get_base_path())
-    s3 = storage.settings
-    scheme = "https" if s3.use_ssl else "http"
-    return DltLakeStorage(
-        bucket_url=storage.get_base_path().rstrip("/"),
-        s3=DltS3Access(
-            key_id=s3.key_id,
-            secret=s3.secret,
-            endpoint_url=f"{scheme}://{s3.endpoint}",
-            region=s3.region,
-        ),
-    )
+    return DltLakeStorage(bucket_url=storage.get_base_path().rstrip("/"), s3=dlt_s3_access(storage.settings))
 
 
 def ducklake_catalog_from_env() -> DuckLakeCatalog:

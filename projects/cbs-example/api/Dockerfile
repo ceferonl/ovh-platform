@@ -23,7 +23,8 @@ COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /opt/duckdb/extensions /opt/duckdb/extensions
 
 ENV PATH="/app/.venv/bin:${PATH}" \
-    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions
+    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
+    ICEBERG_EXTENSION_DIRECTORY=/opt/duckdb/extensions
 
 # The project's own API add-on: mounts its router onto the platform's core app.
 COPY projects/cbs-example/api/app.py app.py

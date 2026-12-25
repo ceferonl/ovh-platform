@@ -25,7 +25,7 @@ FIELDS = {
     "asset_key": ["gold", "hr_employee"],
     "table": "ducklake.gold.hr_employee",
     "run_id": RUN_ID,
-    "job_name": "hr_chain_job",
+    "job_name": "chain_job",
     "row_count": 200,
     "max_modified_at": datetime(2026, 12, 22, 8, 9, 41, 123456, tzinfo=UTC),
 }
@@ -71,7 +71,7 @@ def test_value_has_exactly_six_fields(event):
         "asset_key": ["gold", "hr_employee"],
         "table": "ducklake.gold.hr_employee",
         "run_id": RUN_ID,
-        "job_name": "hr_chain_job",
+        "job_name": "chain_job",
         "row_count": 200,
         "max_modified_at": "2026-12-22T08:09:41.123456Z",
     }

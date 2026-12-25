@@ -19,9 +19,12 @@ Het commando `just --evaluate domain` toont het domein.
 ## Starten
 
 1. Start op de Beelink de stack met `just beelink-up`.
-   De Beelink laadt de overlay `deploy/docker/docker-compose.integration.yml` altijd.
+   De Beelink laadt de overlay `deploy/docker/docker-compose.integration.yml` standaard.
+   Met `SRDP_STACK_PROFILE=lakehouse` laadt de Beelink die overlay niet.
 2. Start op een laptop de stack met `just integration-up -d`.
-   `just platform-up` blijft pad A, zonder gateway.
+   `just platform-up` blijft pad A, zonder gateway en zonder Kafka.
+   Stap je over van `integration-up`, draai dan eerst `just integration-down`, want `platform-up` laat de broker, de listener, Debezium en de gateway draaien.
+   Heeft een oudere versie de stack met `just platform-up` gestart, draai dan eerst `just platform-down` om de oude broker en listener te verwijderen.
 3. Wacht tot de dienst `gravitee-setup` stopt met exitcode 0.
    De dienst publiceert elke API-versie met een JWT-plan en een specificatie.
    Daarna maakt de dienst het abonnement van `demo-client` op elke versie.
@@ -107,7 +110,8 @@ Prometheus bewaart geen gegevens ouder dan 7 dagen.
 De beheer-API van Gravitee heeft geen route via Traefik.
 De beheer-API draait in de dienst `gravitee-management-api` op poort 8083.
 Gebruik voor beheer de gebruiker `admin` met `GRAVITEE_ADMIN_PASSWORD`, vanuit het Docker-netwerk.
-Elke `just integration-up` of `just beelink-up` draait `gravitee-setup` opnieuw.
+Elke `just integration-up` draait `gravitee-setup` opnieuw.
+`just beelink-up` doet dat alleen met de integratielaag.
 De dienst werkt dan het plan en de specificatie van elke versie bij.
 
 ## Versies

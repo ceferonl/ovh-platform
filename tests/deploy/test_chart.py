@@ -1,19 +1,31 @@
 """Render the Helm chart with `helm template` and check its contract with the Compose stack."""
 
+import hashlib
 import importlib.util
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
 import tarfile
+import time
 import tomllib
 from copy import deepcopy
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from tests.deploy.chart_schemas import (
+    SCHEMA_COPIES,
+    SCHEMA_COPIES_DIR,
+    external_schemas,
+    offline_chart,
+    offline_env,
+    unpack_chart,
+)
 from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expressions
 
 from srdp.resources.k8s import BASE_RUN_K8S_CONFIG
@@ -40,6 +52,14 @@ PADC_SCALARS = (
     "global.domain=dev.hhs.example.test",
 )
 CHART_VALUES_NAME = "srdp-chart-values"
+ICEBERG_FILES = ("values.yaml", "values-platform.yaml", "values-hr.yaml", "values-iceberg.yaml")
+ICEBERG_VALUES = (
+    "lakekeeper.projectId=405432919381773573",
+    "lakekeeper.s3.bucket=lake-example",
+    "lakekeeper.s3.prefix=dev",
+    "lakekeeper.s3.endpoint=s3.example.test",
+    "lakekeeper.s3.region=gra",
+)
 WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "ReplicaSet"})
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
@@ -63,7 +83,7 @@ def render(
 ) -> list[Manifest]:
     """Render a chart with the given values files (relative to the chart), --set and --set-json overrides and raw helm args.
 
-    The Dagster schema loads definitions from the internet, so only test_values_pass_the_chart_schemas checks schemas.
+    The Dagster schema refers to definitions on the internet, so only schema_error checks schemas, on a chart that uses the copy in the repo.
     """
     args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp", "--skip-schema-validation"]
     for values_file in values_files:
@@ -118,6 +138,13 @@ def local_monitoring() -> list[Manifest]:
     """Render the chart the way `just local-deploy` does, with the monitoring component on."""
     values_files, set_values = RENDERS["local-monitoring"]
     return render(*values_files, set_values=set_values)
+
+
+@pytest.fixture(scope="module")
+def iceberg_garage() -> list[Manifest]:
+    """Render the chart on Iceberg with the bundled Garage, so that setup gets every key."""
+    garage = ("garage.enabled=true", "ducklakeStorage.s3.bucket=ducklake")
+    return render(*ICEBERG_FILES, set_values=(*ICEBERG_VALUES, *garage))
 
 
 def test_streamlit_runs_behind_the_login(local: list[Manifest]) -> None:
@@ -204,10 +231,14 @@ def _secret_refs(node: object) -> set[tuple[str, str]]:
 
 
 def test_kind_generates_every_secret_it_reads(
-    local: list[Manifest], local_s3: list[Manifest], local_monitoring: list[Manifest]
+    local: list[Manifest],
+    local_s3: list[Manifest],
+    local_monitoring: list[Manifest],
+    iceberg_garage: list[Manifest],
 ) -> None:
-    """Every srdp-* Secret key a kind pod reads is one that `just local-secrets` generates."""
-    refs = {ref for ref in _secret_refs(local + local_s3 + local_monitoring) if ref[0].startswith("srdp-")}
+    """Every srdp-* Secret key a pod reads is one that `just local-secrets` generates, also on Iceberg."""
+    manifests = local + local_s3 + local_monitoring + iceberg_garage
+    refs = {ref for ref in _secret_refs(manifests) if ref[0].startswith("srdp-")}
     assert refs <= GENERATED, refs - GENERATED
 
 
@@ -232,9 +263,12 @@ COMPOSE_ONLY_SERVICES = {"node-exporter", "postgres-exporter", "socket-proxy"}
 
 
 def test_compose_and_kind_feed_vars_alike(
-    local: list[Manifest], local_s3: list[Manifest], local_monitoring: list[Manifest]
+    local: list[Manifest],
+    local_s3: list[Manifest],
+    local_monitoring: list[Manifest],
+    iceberg_garage: list[Manifest],
 ) -> None:
-    """Each Compose container variable with a credential reads the same Secret key on kind."""
+    """Each Compose container variable with a credential reads the same Secret key in the chart."""
     by_env = {s.env: (s.secret, s.key) for s in load_secrets()}
     compose = yaml.safe_load((REPO_ROOT / "deploy" / "docker" / "docker-compose.yml").read_text())["services"]
     compose_vars: dict[str, set[tuple[str, str]]] = {}
@@ -242,10 +276,11 @@ def test_compose_and_kind_feed_vars_alike(
         env = service.get("environment") or {}
         pairs = env.items() if isinstance(env, dict) else (item.split("=", 1) for item in env)
         for var, value in pairs:
-            for name in re.findall(r"\$\{(\w+)", str(value)):
+            # ${NAME:+text} gives the text, never the credential.
+            for name in re.findall(r"\$\{(\w+)\b(?!:\+)", str(value)):
                 if name in by_env:
                     compose_vars.setdefault(var, set()).add(by_env[name])
-    kind_vars = _kind_credential_vars(local + local_s3 + local_monitoring)
+    kind_vars = _kind_credential_vars(local + local_s3 + local_monitoring + iceberg_garage)
 
     assert compose_vars, "no Compose variable reads a credential"
     assert {var: kind_vars.get(var) for var in compose_vars} == compose_vars
@@ -1283,6 +1318,7 @@ RENDERS = {
     "prod": (("values-prod.example.yaml",), ()),
     "prod-with-metrics": (("values-prod.example.yaml",), ("zitadel-db.metrics.enabled=true",)),
     "external-postgres": (EXTERNAL_POSTGRES_FILES, ()),
+    "iceberg": (ICEBERG_FILES, ICEBERG_VALUES),
 }
 SCHEMA_LAYERS = {
     **{case: files for case, (files, _) in RENDERS.items()},
@@ -1297,40 +1333,67 @@ SCHEMA_LAYERS = {
         "values-local-hr.yaml",
     ),
 }
-SCHEMA_LOAD_ERROR = "failing loading"
-SCHEMA_ATTEMPTS = 5
 
 
-def schema_error(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
-    """Render the chart with schema validation and return Helm's error, empty when the values pass.
+@pytest.fixture(scope="module")
+def schema_chart(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Return a copy of the chart that reads the external schemas from the repo."""
+    return offline_chart(CHART_DIR, tmp_path_factory.mktemp("schemas") / "srdp-chart")
 
-    A schema that does not load is tried again, up to SCHEMA_ATTEMPTS times.
-    """
-    args = ["helm", "template", "srdp", str(CHART_DIR), "--namespace", "srdp"]
+
+def schema_error(chart: Path, *values_files: str, set_values: tuple[str, ...] = ()) -> str:
+    """Render the chart with schema validation and without network, and return Helm's error, empty when the values pass."""
+    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp"]
     for values_file in values_files:
-        args += ["-f", str(CHART_DIR / values_file)]
+        args += ["-f", str(chart / values_file)]
     for set_value in set_values:
         args += ["--set", set_value]
-    error = ""
-    for _ in range(SCHEMA_ATTEMPTS):
-        # Fixed argv, no shell: every argument comes from this test module.
-        result = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
-        error = result.stderr if result.returncode else ""
-        if SCHEMA_LOAD_ERROR not in error:
-            break
-    return error
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(args, capture_output=True, text=True, check=False, env=offline_env())  # noqa: S603
+    return result.stderr if result.returncode else ""
 
 
 @pytest.mark.parametrize("case", SCHEMA_LAYERS)
-def test_values_pass_the_chart_schemas(case: str) -> None:
+def test_values_pass_the_chart_schemas(schema_chart: Path, case: str) -> None:
     """Every values layer passes the JSON schemas of the subcharts."""
-    assert schema_error(*SCHEMA_LAYERS[case]) == ""
+    _, set_values = RENDERS.get(case, ((), ()))
+    assert schema_error(schema_chart, *SCHEMA_LAYERS[case], set_values=set_values) == ""
 
 
-def test_schema_check_finds_a_wrong_type() -> None:
-    """A value of the wrong type fails the Dagster schema, so the check above is not empty."""
-    error = schema_error("values.yaml", set_values=("dagster.dagsterWebserver.replicaCount=many",))
-    assert "replicaCount" in error
+@pytest.mark.parametrize(
+    ("set_value", "error"),
+    [
+        ("dagster.dagsterWebserver.replicaCount=many", "'/dagsterWebserver/replicaCount': got string, want integer"),
+        ("dagster.dagsterWebserver.resources=many", "'/dagsterWebserver/resources': got string, want object"),
+    ],
+    ids=["dagster-schema", "kubernetes-copy"],
+)
+def test_schema_check_finds_a_wrong_type(schema_chart: Path, set_value: str, error: str) -> None:
+    """A value of the wrong type fails, both in the Dagster schema and in the copy of the Kubernetes schema."""
+    assert error in schema_error(schema_chart, "values.yaml", set_values=(set_value,))
+
+
+def test_external_schemas_have_a_copy(tmp_path: Path) -> None:
+    """The repo holds a copy of exactly the external schemas that the subcharts refer to."""
+    for archive in (CHART_DIR / "charts").glob("*.tgz"):
+        unpack_chart(archive, tmp_path)
+    assert external_schemas(tmp_path) == set(SCHEMA_COPIES)
+
+
+def test_external_schemas_finds_a_nested_ref(tmp_path: Path) -> None:
+    """A reference to another host is found in a subchart and in a list, and a local reference is not."""
+    subchart = tmp_path / "chart" / "charts" / "sub"
+    subchart.mkdir(parents=True)
+    schema = {"properties": {"a": {"anyOf": [{"$ref": "https://example.org/a.json#/b"}]}, "c": {"$ref": "#/d"}}}
+    (subchart / "values.schema.json").write_text(json.dumps(schema))
+    assert external_schemas(tmp_path) == {"https://example.org/a.json"}
+
+
+def test_schema_copies_match_their_checksum() -> None:
+    """The README next to each schema copy names the sha256 of that copy, so the copy stays unmodified."""
+    for copy in SCHEMA_COPIES.values():
+        source = SCHEMA_COPIES_DIR / copy.relative_to(SCHEMA_COPIES_DIR).parts[0]
+        assert hashlib.sha256(copy.read_bytes()).hexdigest() in (source / "README.md").read_text(), copy
 
 
 @pytest.mark.parametrize("case", RENDERS)
@@ -1356,7 +1419,7 @@ def test_every_dockerfile_base_is_pinned_by_digest() -> None:
 
 
 # The render that runs the images of each Compose profile.
-PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring"}
+PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring", "iceberg": "iceberg"}
 # Compose images that no render of this test runs. Host metrics in Kubernetes are the
 # operator's. The bundled Postgres has the exporter of the Bitnami subchart (zitadel-db.metrics),
 # and the chart runs postgres-exporter only next to an external Postgres.
@@ -1365,7 +1428,7 @@ PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring"}
 COMPOSE_ONLY_IMAGES = {"dhi.io/haproxy", "dhi.io/node-exporter", "dhi.io/postgres-exporter"}
 
 
-@pytest.mark.parametrize("case", ["local", "local-s3", "local-monitoring", "prod"])
+@pytest.mark.parametrize("case", ["local", "local-s3", "local-monitoring", "iceberg", "prod"])
 def test_compose_and_chart_run_the_same_versions(case: str) -> None:
     """Every image Compose pulls runs in the chart too, at the same tag, and the same digest where both pin one."""
     values_files, set_values = RENDERS[case]
@@ -1398,6 +1461,7 @@ def chart_app_version() -> str:
         "values-ovhcloud-hr.yaml",
         "values-external-postgres.example.yaml",
         "values-padc.yaml",
+        "values-iceberg.yaml",
     ],
 )
 def test_release_tags_follow_the_chart_app_version(values_file: str) -> None:
@@ -1670,7 +1734,19 @@ def test_local_ingresses_use_the_local_certificate(local_monitoring: list[Manife
         assert [tls["secretName"] for tls in ingress["spec"]["tls"]] == ["custom-ingress-cert"], name
 
 
-GATED = ["hub", "dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "setup", "monitoring"]
+GATED = [
+    "hub",
+    "dagster",
+    "marimo",
+    "quarto",
+    "streamlit",
+    "api",
+    "duckdbUi",
+    "marquez",
+    "setup",
+    "monitoring",
+    "lakekeeper",
+]
 
 
 @pytest.mark.parametrize("gate", ["zitadel", "oauth2-proxy"])
@@ -2071,6 +2147,37 @@ def test_demo_hr_env_contract(files: tuple[str, ...]) -> None:
     assert "/var/lib/dlt" in {m["mountPath"] for m in container["volumeMounts"]}
     args = container["args"]
     assert args[args.index("-m") + 1] == "etl.definitions"
+
+
+@pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM])
+@pytest.mark.parametrize(
+    ("set_values", "days"), [((), "7"), (("ducklakeMaintenance.retentionDays=30",), "30")], ids=["default", "set"]
+)
+def test_hr_code_gets_retention(files: tuple[str, ...], set_values: tuple[str, ...], days: str) -> None:
+    """The HR code location reads the retention from the DuckLake ConfigMap, 7 days unless the values set it."""
+    manifests = render(*files, set_values=set_values)
+    container = find(manifests, "Deployment", HR_LOCATION)["spec"]["template"]["spec"]["containers"][0]
+    assert {"configMapRef": {"name": "srdp-ducklake-storage"}} in container["envFrom"]
+    storage = find(manifests, "ConfigMap", "srdp-ducklake-storage")["data"]
+    assert storage["LAKE_MAINTENANCE_RETENTION_DAYS"] == days
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "week", "null"])
+def test_bad_retention_fails_the_render(tmp_path: Path, value: str) -> None:
+    """A retention below 1 or not a whole number fails, with --set and in a values file."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text(f"ducklakeMaintenance: {{retentionDays: {value}}}\n")
+    message = "ducklakeMaintenance.retentionDays must be a whole number of at least 1"
+    assert message in render_error("values.yaml", str(leaf))
+    assert message in render_error("values.yaml", set_values=(f"ducklakeMaintenance.retentionDays={value}",))
+
+
+def test_retention_from_a_values_file(tmp_path: Path) -> None:
+    """A whole number in a values file, which Helm reads as a float, renders without a fraction."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text("ducklakeMaintenance: {retentionDays: 30}\n")
+    storage = find(render("values.yaml", str(leaf)), "ConfigMap", "srdp-ducklake-storage")["data"]
+    assert storage["LAKE_MAINTENANCE_RETENTION_DAYS"] == "30"
 
 
 @pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM, PADC_FILES])
@@ -2613,7 +2720,7 @@ def test_api_ods_port() -> None:
 
 @pytest.fixture(scope="module")
 def padc() -> list[Manifest]:
-    """Render the four layers of path C with the scalar paths that valuesFrom sets."""
+    """Render the five layers of path C with the scalar paths that valuesFrom sets."""
     return render(*PADC_FILES, set_values=PADC_SCALARS)
 
 
@@ -2806,7 +2913,9 @@ AZURE_PIP_ANNOTATIONS = {
     "service.beta.kubernetes.io/azure-load-balancer-resource-group": AZURE_PIP_GROUP,
 }
 AZURE_EXTERNALSECRETS = REPO_ROOT / "deploy" / "kubernetes" / "azure" / "externalsecrets.yaml"
-AZURE_WRITER_SECRETS = {"srdp-ducklake-s3-writer", "srdp-ducklake-pg-writer", "srdp-postgres"}
+# The S3 Secrets of the code locations on path C. A cloud with one writer key delivers them as aliases of that key.
+S3_WRITER_ALIASES = {"srdp-ducklake-s3-cbs-example", "srdp-ducklake-s3-hr"}
+AZURE_WRITER_SECRETS = {"srdp-ducklake-s3-writer", "srdp-ducklake-pg-writer", "srdp-postgres", *S3_WRITER_ALIASES}
 AZURE_WRITERS = {"srdp-setup", CODE_LOCATION, HR_LOCATION}
 
 
@@ -3029,9 +3138,34 @@ def test_azure_apps_get_no_writer_secret(azure: list[Manifest]) -> None:
     assert readers == AZURE_WRITERS
 
 
+def s3_secret_names(manifests: list[Manifest]) -> set[str]:
+    """Return every S3 Secret a workload names, also an optional one and one in the Dagster run pod context."""
+    workloads = [m for m in manifests if m["kind"] in WORKLOAD_KINDS]
+    return set(re.findall(r"srdp-ducklake-s3-[a-z-]+", json.dumps(workloads)))
+
+
+def test_azure_delivers_every_s3_secret(azure: list[Manifest]) -> None:
+    """ESO delivers every S3 Secret a workload names, because a missing optional Secret leaves an empty key."""
+    names = s3_secret_names(azure)
+    assert names >= S3_WRITER_ALIASES
+    assert names <= azure_delivered_secrets(), names - azure_delivered_secrets()
+
+
 RESOURCE_KEYS = [(kind, unit) for kind in ("requests", "limits") for unit in ("cpu", "memory")]
+# Turns the off-site backup on, with the lake on S3.
+OFFSITE = (
+    "offsiteBackup.enabled=true",
+    "ducklakeStorage.backend=s3",
+    "ducklakeStorage.s3.bucket=lake-example",
+    "ducklakeStorage.s3.endpoint=s3.example.internal",
+    "ducklakeStorage.s3.region=gra",
+    "offsiteBackup.s3.bucket=backup-example",
+    "offsiteBackup.s3.endpoint=s3.backup.example.internal",
+    "offsiteBackup.s3.region=rbx",
+)
 RESOURCE_RENDERS = {
     **RENDERS,
+    "offsite-backup": (("values.yaml",), OFFSITE),
     "quarto": (("values.yaml",), ("quarto.enabled=true",)),
     "platform-hr": (SCHEMA_LAYERS["platform-hr"], ()),
     "platform-hr-cdc": (SCHEMA_LAYERS["platform-hr"], ("hrSource.cdcPublication=true",)),
@@ -3227,3 +3361,338 @@ def test_padc_requests_fit_dev(padc: list[Manifest]) -> None:
     ]
     assert sum(cpu_millis(r["cpu"]) for r in main) <= DEV_CPU_MILLIS
     assert sum(memory_mib(r["memory"]) for r in main) <= DEV_MEMORY_MIB
+
+
+PADC_KEY_SECRETS = {
+    "api": "srdp-ducklake-s3-api",
+    "duckdb-ui": "srdp-ducklake-s3-duckdb-ui",
+    "marimo": "srdp-ducklake-s3-marimo",
+    "streamlit": "srdp-ducklake-s3-streamlit",
+    CODE_LOCATION: "srdp-ducklake-s3-cbs-example",
+    HR_LOCATION: "srdp-ducklake-s3-hr",
+}
+
+
+@pytest.mark.parametrize(("name", "secret"), PADC_KEY_SECRETS.items())
+def test_padc_service_reads_only_its_s3_key(padc: list[Manifest], name: str, secret: str) -> None:
+    """The wait container, the app and the run pods of a service name only its own S3 Secret."""
+    spec = find(padc, "Deployment", name)["spec"]["template"]["spec"]
+    assert set(re.findall(r"srdp-ducklake-s3-[a-z-]+", json.dumps(spec))) == {secret}
+
+
+PADC_APP_IMAGES = {
+    "api": "srdp-oeapi-api",
+    "duckdb-ui": "duckdb-ui",
+    "marimo": "marimo",
+    "streamlit": "srdp-hr-dashboard",
+}
+
+
+@pytest.mark.parametrize(("app", "image"), PADC_APP_IMAGES.items())
+def test_padc_app_images_match_layers(padc: list[Manifest], app: str, image: str) -> None:
+    """The layer rights in storage-per-service fit these apps, so another app behind a service needs other layers there."""
+    spec = find(padc, "Deployment", app)["spec"]["template"]["spec"]
+    assert image_name(spec["containers"][0]["image"]) == image
+
+
+def test_s3_key_secret_of_one_app(local_s3: list[Manifest]) -> None:
+    """keySecrets.api moves the env and the wait container of api, and no other workload."""
+    changed = render(
+        "values.yaml",
+        "values-local.yaml",
+        "values-local-s3.yaml",
+        set_values=("ducklakeStorage.s3.keySecrets.api=x",),
+    )
+    spec = find(changed, "Deployment", "api")["spec"]["template"]["spec"]
+    assert {ref["name"] for ref in s3_key_refs(bucket_wait(spec)["env"])} == {"x"}
+    assert {ref["name"] for ref in s3_key_refs(spec["containers"][0]["env"])} == {"x"}
+    before = dict(pod_specs(local_s3))
+    assert [name for name, other in pod_specs(changed) if other != before[name]] == ["api"]
+
+
+@pytest.mark.parametrize("app", ["api", "duckdbUi", "marimo", "streamlit"])
+def test_empty_s3_key_secret_fails_the_render(app: str) -> None:
+    """An empty keySecrets entry stops the render instead of naming an empty Secret."""
+    error = render_error("values.yaml", "values-local.yaml", set_values=(f"ducklakeStorage.s3.keySecrets.{app}=",))
+    assert f"ducklakeStorage.s3.keySecrets.{app}" in error
+
+
+def test_iceberg_ignores_empty_s3_key_secrets() -> None:
+    """On Iceberg no app reads a DuckLake key, so empty keySecrets entries change nothing."""
+    empty = tuple(f"ducklakeStorage.s3.keySecrets.{app}=" for app in ("api", "duckdbUi", "marimo", "streamlit"))
+    manifests = render(*ICEBERG_FILES, set_values=(*ICEBERG_VALUES, *empty))
+    assert manifests == render(*ICEBERG_FILES, set_values=ICEBERG_VALUES)
+    assert s3_secret_names(manifests) == set()
+
+
+OFFSITE_JOB = "srdp-offsite-backup"
+
+
+def offsite_cronjobs(manifests: list[Manifest]) -> list[str]:
+    """Return the names of the off-site backup CronJobs in a render."""
+    return [m["metadata"]["name"] for m in manifests if m["kind"] == "CronJob" and m["metadata"]["name"] == OFFSITE_JOB]
+
+
+def offsite_pod(*set_values: str) -> Manifest:
+    """Return the pod spec of the off-site backup CronJob, rendered with OFFSITE and these values."""
+    cronjob = find(render("values.yaml", set_values=(*OFFSITE, *set_values)), "CronJob", OFFSITE_JOB)
+    return cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+
+
+def test_offsite_backup_is_off_by_default() -> None:
+    """The default render holds no off-site backup CronJob."""
+    values_files, set_values = RENDERS["default"]
+    assert offsite_cronjobs(render(*values_files, set_values=set_values)) == []
+
+
+def test_offsite_backup_never_overlaps() -> None:
+    """One run at a time, without retries, with a deadline that ends a run whose containers hang."""
+    spec = find(render("values.yaml", set_values=OFFSITE), "CronJob", OFFSITE_JOB)["spec"]
+    assert spec["concurrencyPolicy"] == "Forbid"
+    assert spec["failedJobsHistoryLimit"] == 3
+    assert spec["startingDeadlineSeconds"] == 3600
+    job = spec["jobTemplate"]["spec"]
+    assert job["backoffLimit"] == 0
+    assert job["activeDeadlineSeconds"] == 7200
+    assert job["template"]["spec"]["restartPolicy"] == "Never"
+
+
+def test_offsite_backup_uses_reader_and_own_key() -> None:
+    """`backup` reads with the reader roles and writes with its own key, only `dump` is the superuser."""
+    refs = {c["name"]: {name for name, _ in _secret_refs(c)} for c in containers(offsite_pod())}
+    assert refs == {
+        "backup": {"srdp-ducklake-pg-reader", "srdp-ducklake-s3-reader", "srdp-backup-s3-writer"},
+        "dump": {"srdp-postgres"},
+    }
+
+
+def test_offsite_containers_share_the_work_folder() -> None:
+    """Both containers run as the pod's user on one work folder, and both get the Postgres CA with TLS on."""
+    spec = offsite_pod("global.postgresqlSslMode=verify-full")
+    assert spec["automountServiceAccountToken"] is False
+    assert {"name": "work", "emptyDir": {"sizeLimit": "10Gi"}} in spec["volumes"]
+    for container in containers(spec):
+        assert "runAsUser" not in container["securityContext"], container["name"]
+        assert container["securityContext"]["readOnlyRootFilesystem"] is True
+        mounts = {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+        assert mounts == {"work": "/work", "postgres-ca": "/etc/srdp/postgres-ca"}, container["name"]
+        assert "PGSSLMODE" in {e["name"] for e in container["env"]}, container["name"]
+    env = {c["name"]: {e["name"]: e.get("value") for e in c["env"]} for c in containers(spec)}
+    assert env["backup"]["TMPDIR"] == env["dump"]["WORK_DIR"] == "/work"
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ("ducklakeStorage.backend=local", "ducklakeStorage.backend: s3"),
+        ("zitadel-db.enabled=false", "zitadel-db.enabled: true"),
+        ("offsiteBackup.s3.bucket=", "offsiteBackup.s3.bucket"),
+        ("offsiteBackup.s3.bucket=lake-example", "offsiteBackup.s3.bucket must differ from ducklakeStorage.s3.bucket"),
+        ("lakekeeper.s3.bucket=backup-example", "offsiteBackup.s3.bucket must differ from lakekeeper.s3.bucket"),
+        ("offsiteBackup.s3.endpoint=", "offsiteBackup.s3.endpoint"),
+        ("offsiteBackup.s3.region=", "offsiteBackup.s3.region"),
+    ],
+)
+def test_offsite_backup_refuses(override: str, message: str) -> None:
+    """A setup the backup cannot serve fails the render with a message that names the value."""
+    assert message in render_error("values.yaml", set_values=(*OFFSITE, override))
+
+
+@pytest.mark.parametrize("variable", ["prod_traefik_only_args", "prod_auth_only_args"])
+def test_staged_rollout_turns_offsite_off(variable: str) -> None:
+    """A staged rollout renders with a values file that turns the backup on."""
+    manifests = render("values-prod.example.yaml", set_values=(*OFFSITE, *just_evaluate(variable)))
+    assert offsite_cronjobs(manifests) == []
+
+
+def run_with_fake_dumpall(
+    command: list[str], work: Path, env: dict[str, str], dumpall_exit: int = 0, timeout: float = 30
+) -> subprocess.CompletedProcess[str]:
+    """Run a rendered command with a fake pg_dumpall in `work/bin`, which records its arguments and password in `work`."""
+    bin_dir = work / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake = bin_dir / "pg_dumpall"
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'echo "$@" > "{work}/args"\n'
+        f'echo "$PGPASSWORD" > "{work}/password"\n'
+        'for arg; do case $arg in --file=*) echo dump > "${arg#--file=}" ;; esac; done\n'
+        f"exit {dumpall_exit}\n"
+    )
+    fake.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", **env}
+    # The script comes from the chart of this repo.
+    return subprocess.run(command, env=env, capture_output=True, text=True, check=False, timeout=timeout)  # noqa: S603
+
+
+def run_dump_script(work: Path, dumpall_exit: int = 0, timeout: float = 30) -> subprocess.CompletedProcess[str]:
+    """Run the rendered script of `dump` with `sh` on `work`."""
+    [dump] = [c for c in offsite_pod()["containers"] if c["name"] == "dump"]
+    return run_with_fake_dumpall(dump["command"], work, {"WORK_DIR": str(work)}, dumpall_exit, timeout)
+
+
+def test_dump_script_waits_for_the_lock(tmp_path: Path) -> None:
+    """Without `locked` or `stop` the script keeps waiting and dumps nothing."""
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_dump_script(tmp_path, timeout=2)
+    assert not (tmp_path / "args").exists()
+
+
+def test_dump_script_stops_without_a_lock(tmp_path: Path) -> None:
+    """A backup that ends before it holds the lock gives exit 1 and no dump."""
+    (tmp_path / "stop").touch()
+    assert run_dump_script(tmp_path).returncode == 1
+    assert not (tmp_path / "args").exists()
+    assert not (tmp_path / "dump.pgdump").exists()
+
+
+def test_dump_script_hands_over_the_dump(tmp_path: Path) -> None:
+    """A good dump is written aside and renamed to `dump.pgdump`."""
+    (tmp_path / "locked").touch()
+    result = run_dump_script(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "dump.pgdump").read_text() == "dump\n"
+    assert not (tmp_path / "dump.part").exists()
+    assert not (tmp_path / "dump.failed").exists()
+    assert (tmp_path / "args").read_text().split() == [
+        "--clean",
+        "--if-exists",
+        "--load-via-partition-root",
+        "--quote-all-identifiers",
+        "--no-password",
+        f"--file={tmp_path}/dump.part",
+    ]
+
+
+def test_dump_script_reports_a_failed_dump(tmp_path: Path) -> None:
+    """A failed pg_dumpall gives `dump.failed`, exit 1 and no `dump.pgdump`."""
+    (tmp_path / "locked").touch()
+    assert run_dump_script(tmp_path, dumpall_exit=1).returncode == 1
+    assert (tmp_path / "dump.failed").exists()
+    assert not (tmp_path / "dump.pgdump").exists()
+
+
+LOCAL_BACKUP_JOB = "db-postgresql-primary-pgdumpall"
+LOCAL_RETENTION = "zitadel-db.backup.cronjob.retentionDays"
+
+
+def local_backup_cronjob() -> Manifest:
+    """Return the CronJob of the subchart that dumps to the PVC."""
+    manifests = render("values.yaml", set_values=("zitadel-db.architecture=replication",))
+    return find(manifests, "CronJob", LOCAL_BACKUP_JOB)
+
+
+def run_local_dump(work: Path, hostname: str = "pod-a", dumpall_exit: int = 0) -> subprocess.CompletedProcess[str]:
+    """Run the rendered local dump script on `work/dumps`, with the clock at 2026-12-25 02:00:07."""
+    [(_, spec)] = workload_pod_specs([local_backup_cronjob()])
+    (work / "bin").mkdir(exist_ok=True)
+    (work / "dumps").mkdir(exist_ok=True)
+    clock = work / "bin" / "date"
+    clock.write_text(f"#!/bin/sh\nexec {shutil.which('date')} -d '2026-12-25 02:00:07' \"$@\"\n")
+    clock.chmod(0o755)
+    (work / "postgres-password").write_text("example\n")
+    env = {
+        "PGDUMP_DIR": str(work / "dumps"),
+        "PGPASSWORD_FILE": str(work / "postgres-password"),
+        "HOSTNAME": hostname,
+    }
+    return run_with_fake_dumpall(spec["containers"][0]["command"], work, env, dumpall_exit)
+
+
+def aged_file(folder: Path, name: str, days: int) -> Path:
+    """Make a file in `folder` that was last written this many days ago."""
+    folder.mkdir(exist_ok=True)
+    path = folder / name
+    path.write_text("old\n")
+    written = time.time() - timedelta(days=days).total_seconds()
+    os.utime(path, (written, written))
+    return path
+
+
+def test_local_dumps_have_unique_names(tmp_path: Path) -> None:
+    """Two pods that dump in the same second give two files, both ending in `.pgdump`."""
+    for hostname in ("pod-a", "pod-b"):
+        result = run_local_dump(tmp_path, hostname)
+        assert result.returncode == 0, result.stderr
+    assert sorted(path.name for path in (tmp_path / "dumps").iterdir()) == [
+        "pg_dumpall-2026-12-25-02-00-07-pod-a.pgdump",
+        "pg_dumpall-2026-12-25-02-00-07-pod-b.pgdump",
+    ]
+    assert (tmp_path / "args").read_text().split()[:-1] == [
+        "--clean",
+        "--if-exists",
+        "--load-via-partition-root",
+        "--quote-all-identifiers",
+        "--no-password",
+    ]
+
+
+def test_old_local_dumps_are_deleted(tmp_path: Path) -> None:
+    """A dump or part file of 15 days goes, one of 13 days and another file of 30 days stay."""
+    dumps = tmp_path / "dumps"
+    old = [aged_file(dumps, f"pg_dumpall-old.{suffix}", 15) for suffix in ("pgdump", "part")]
+    kept = [aged_file(dumps, "pg_dumpall-recent.pgdump", 13), aged_file(dumps, "notes.txt", 30)]
+    result = run_local_dump(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert [path.name for path in old if path.exists()] == []
+    assert [path.name for path in kept if not path.exists()] == []
+
+
+def test_failed_dump_keeps_old_dumps(tmp_path: Path) -> None:
+    """A failed pg_dumpall gives an error, deletes no old dump and leaves no new file."""
+    old = aged_file(tmp_path / "dumps", "pg_dumpall-old.pgdump", 15)
+    assert run_local_dump(tmp_path, dumpall_exit=1).returncode != 0
+    assert list((tmp_path / "dumps").iterdir()) == [old]
+
+
+def test_local_dump_has_a_time_limit(tmp_path: Path) -> None:
+    """A dump that `timeout` stops gives an error, deletes no old dump and leaves no new file."""
+    old = aged_file(tmp_path / "dumps", "pg_dumpall-old.pgdump", 15)
+    fake = tmp_path / "bin" / "timeout"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\necho "$@" > "{tmp_path}/limited"\nexit 124\n')
+    fake.chmod(0o755)
+    assert run_local_dump(tmp_path).returncode == 124
+    assert (tmp_path / "limited").read_text().split()[:3] == ["3600", "pg_dumpall", "--clean"]
+    assert list((tmp_path / "dumps").iterdir()) == [old]
+
+
+def test_local_dump_gets_the_password(tmp_path: Path) -> None:
+    """The password comes from the file of the Secret, and pg_dumpall gets it under the time limit."""
+    result = run_local_dump(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "password").read_text() == "example\n"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "0.5", "14d", "null", "99999999999999999999"])
+def test_bad_local_retention_fails(tmp_path: Path, value: str) -> None:
+    """A retention below 1 or not a whole number fails and names the value, with --set and in a values file."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text(f"zitadel-db: {{backup: {{cronjob: {{retentionDays: {value}}}}}}}\n")
+    message = "zitadel-db.backup.cronjob.retentionDays must be a whole number of at least 1, not "
+    # Helm removes a null, and shows a large number of a values file with an exponent.
+    shown = {"null": "<nil>"}.get(value, value)
+    assert f"{message}{shown}" in render_error("values.yaml", set_values=(f"{LOCAL_RETENTION}={value}",))
+    assert message in render_error("values.yaml", str(leaf))
+
+
+@pytest.mark.parametrize("switch", ["zitadel-db.enabled=false", "zitadel-db.backup.enabled=false"])
+def test_unused_local_retention_is_not_checked(switch: str) -> None:
+    """Without the local dump, its retention does not stop the render."""
+    assert render("values.yaml", set_values=(switch, f"{LOCAL_RETENTION}=0"))
+
+
+@pytest.mark.parametrize(
+    ("setting", "age"), [(None, "+13"), ("30", "+29"), ("14", "+13"), ('"14"', "+13"), ("1", "+0")]
+)
+def test_local_retention_reaches_find(tmp_path: Path, setting: str | None, age: str) -> None:
+    """`find` gets one day less than the retention, which is 14 days unless a values file sets it."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text(f"zitadel-db: {{backup: {{cronjob: {{retentionDays: {setting}}}}}}}\n" if setting else "{}\n")
+    [(_, spec)] = workload_pod_specs([find(render("values.yaml", str(leaf)), "CronJob", "db-postgresql-pgdumpall")])
+    assert re.findall(r"-mtime (\S+) -delete", spec["containers"][0]["command"][-1]) == [age]
+
+
+def test_local_backup_never_overlaps() -> None:
+    """The CronJob that dumps to the PVC runs one Job at a time."""
+    assert local_backup_cronjob()["spec"]["concurrencyPolicy"] == "Forbid"

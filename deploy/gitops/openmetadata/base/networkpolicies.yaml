@@ -45,8 +45,7 @@ spec:
             matchLabels:
               component: user-deployments
             matchExpressions:
-              # hhs-hr until #356 pins a platform-v* chart.
-              - {key: deployment, operator: In, values: [hr, hhs-hr]}
+              - {key: deployment, operator: In, values: [hr]}
       ports:
         - protocol: TCP
           port: 8585

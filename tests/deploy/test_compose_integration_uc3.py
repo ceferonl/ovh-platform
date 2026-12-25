@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from tests.deploy.test_compose import COMPOSE_FILE, render_project
-from tests.deploy.test_compose_beelink import BEELINK_FILE, DOCKER_DIR, PLATFORM_REQUIRED_ENV, beelink_files
+from tests.deploy.test_compose_beelink import BEELINK_INTEGRATION_FILE, DOCKER_DIR, PLATFORM_REQUIRED_ENV, beelink_files
 from tests.deploy.test_compose_integration import JUST, refused_before_compose, run_just
 
 PLATFORM_COMPOSE = DOCKER_DIR / "docker-compose.platform.yml"
@@ -264,8 +264,8 @@ def test_uc3_replay_bind_mounts_have_z(tmp_path: Path) -> None:
 
 
 def test_beelink_file_lists_uc3_services() -> None:
-    """The Beelink override names the three UC3 services that bind-mount files."""
-    text = BEELINK_FILE.read_text()
+    """The Beelink integration override names the three UC3 services that bind-mount files."""
+    text = BEELINK_INTEGRATION_FILE.read_text()
     for name in ("uc3-setup", "uc3-camel", "uc3-replay"):
         assert f"\n  {name}:\n" in text
 

@@ -15,6 +15,10 @@ MAX_SCAN_GAP_SECONDS = 2
 RING_SCRIPT = "(element) => { element.style.outline = '4px solid #F27A21'; element.style.outlineOffset = '2px'; }"
 
 
+class ScanGapError(SecretLeakError):
+    """Too much time passed between two complete scans, so a secret could have shown unseen."""
+
+
 class FilmScreen:
     """Films segments of one page into the scenes folder.
 
@@ -50,8 +54,8 @@ class FilmScreen:
 
         Raises:
             SubtitleError: A subtitle does not fit its lines or lasts too long.
-            SecretLeakError: A subtitle, the check or a scan holds a secret or private data,
-                or the page was not scanned in time.
+            SecretLeakError: A subtitle, the check or a scan holds a secret or private data.
+            ScanGapError: The page was not scanned in time.
         """
         for text in texts:
             raise_findings(self._find(text, f"{name} subtitle"))
@@ -89,7 +93,8 @@ class FilmScreen:
 
         Raises:
             RuntimeError: No segment is being filmed.
-            SecretLeakError: A scan found something, or the page was not scanned in time.
+            SecretLeakError: A scan found something.
+            ScanGapError: The page was not scanned in time.
         """
         if not self._segment:
             msg = "pause: no segment is being filmed"
@@ -120,14 +125,15 @@ class FilmScreen:
         """Scan every frame, and return False when a frame could not be read.
 
         Raises:
-            SecretLeakError: There is a finding, or the last complete scan is too long ago.
+            SecretLeakError: There is a finding.
+            ScanGapError: The last complete scan is too long ago.
         """
         read = [scan_frame(frame, self._find, self._segment) for frame in self._page.frames]
         complete = all(read)
         now = time.monotonic()
         if now - self._scanned_at > MAX_SCAN_GAP_SECONDS:
             msg = f"segment {self._segment} was not scanned for more than {MAX_SCAN_GAP_SECONDS} s"
-            raise SecretLeakError(msg)
+            raise ScanGapError(msg)
         if complete:
             self._scanned_at = now
         return complete

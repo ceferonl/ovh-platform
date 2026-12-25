@@ -36,6 +36,8 @@ APPROACH_STEPS: tuple[str, ...] = ("1", "2", "3", "4", "5")
 COVERAGE_SECTION = "Wat de demo al dekt per stap"
 BACKUP_STEP = "4"
 BACKUP_PHRASE = "beschreven, niet getest"
+BACKUP_NOTE = "2026-12-25-hersteltest-platform.md"
+BACKUP_FOLLOW_UP = "#422"
 MAX_WORDS_TWO_PAGES = 1000
 RELATIVE_LINK = re.compile(r"\]\((?!https?:|/)")
 TABLE_HEADER_LINES = 2
@@ -101,10 +103,13 @@ def test_coverage_names_gaps() -> None:
         assert row[2], row
 
 
-def test_backup_row_not_tested() -> None:
-    """Row 4 says the back-up is described and not tested."""
+def test_backup_row_links_run() -> None:
+    """Row 4 links to the note of the recovery test, which exists, and names the issue of the next step."""
     backup = next(row for row in _coverage_rows() if row[0] == BACKUP_STEP)
-    assert BACKUP_PHRASE in backup[1]
+    assert f"](../research/{BACKUP_NOTE})" in backup[1]
+    assert (REPO_ROOT / "docs" / "research" / BACKUP_NOTE).is_file()
+    assert BACKUP_PHRASE not in backup[1]
+    assert BACKUP_FOLLOW_UP in backup[2]
 
 
 @pytest.mark.parametrize("page", [SERVICE, TEMPLATE])

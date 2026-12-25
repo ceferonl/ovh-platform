@@ -6,7 +6,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "atlantis-plan-commands.sh"
-PAD_C = "deploy/opentofu/ovhcloud/pad-c"
+PAD_C = "deploy/opentofu/ovhcloud/lakehouse"
 
 
 def plan_commands(*names: str) -> list[str]:

@@ -1,4 +1,4 @@
-"""Tests for the recipes padc-up and padc-down, with a stub for just, uv and kubectl."""
+"""Tests for the recipes padc-up, padc-down and padc-s3-key-check, with a stub for just, uv and kubectl."""
 
 import os
 import re
@@ -12,12 +12,15 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STUBS = {
     "just": 'echo "just $*" >> "$LOG"\n[ "$1" = "$FAIL_RECIPE" ] && exit 1\n'
+    '[ -n "$FAIL_OUTPUT" ] && [ "$6" = "$FAIL_OUTPUT" ] && exit 1\n'
     '[ "$1" = padc-hub-plan ] && echo "$HUB_PLAN"\n'
     '[ "$1" = _padc-tofu ] && [ "$4" = output ] && echo "value-of-$6"\n'
     "exit 0\n",
     "uv": 'echo "uv $* kubeconfig=$KUBECONFIG lake_secret=${PADC_LAKE_SECRET_ACCESS_KEY:+set}" >> "$LOG"\n'
+    'case "$*" in *srdp.setup.padc_s3_keys*) env | grep ^PADC_LAKE_ > "$LOG.lake";; esac\n'
     'case "$*" in *"padc_destroy_pr open"*) echo https://github.com/example/demo/pull/7;; esac\n'
-    '[ -n "$FAIL_MODULE" ] && case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
+    '[ -n "$FAIL_MODULE" ] && [ "${FAIL_BUCKET:-$PADC_LAKE_BUCKET}" = "$PADC_LAKE_BUCKET" ] && '
+    'case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
     "exit 0\n",
     "git": 'echo "git $*" >> "$LOG"\n'
     'case "$1" in\nremote) echo https://github.com/example/demo.git;;\n'
@@ -35,11 +38,11 @@ class Rollout:
     root: Path
     just: str
 
-    def run(self, recipe: str, env: str = "stage", **extra: str) -> subprocess.CompletedProcess[str]:
+    def run(self, recipe: str, env: str = "stage", *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         """Run a recipe with the real just and the stubs on PATH."""
         # Fixed argv, no shell: every argument comes from this test module.
         return subprocess.run(  # noqa: S603
-            [self.just, recipe, env],
+            [self.just, recipe, env, *args],
             cwd=self.root,
             env={
                 **os.environ,
@@ -59,10 +62,16 @@ class Rollout:
         path = self.root / "log"
         lines = path.read_text().splitlines() if path.exists() else []
         # just itself runs uv to read srdp.toml, before any recipe.
-        modules = ("srdp.setup.padc_env", "srdp.setup.padc_lake", "srdp.setup.padc_destroy_pr")
+        modules = (
+            "srdp.setup.padc_env",
+            "srdp.setup.padc_lake",
+            "srdp.setup.padc_destroy_pr",
+            "srdp.setup.padc_s3_keys",
+        )
         lines = [line for line in lines if not line.startswith(("git ", "uv ")) or any(m in line for m in modules)]
         lines = [
-            re.sub(r"^uv .*srdp\.setup\.(padc_lake|padc_destroy_pr) (\w+) .*$", r"module \1 \2", line) for line in lines
+            re.sub(r"^uv .*srdp\.setup\.(padc_lake|padc_destroy_pr|padc_s3_keys) ([\w-]+) .*$", r"module \1 \2", line)
+            for line in lines
         ]
         return [re.sub(r"^uv .*srdp\.setup\.padc_env (\w+) .*$", r"module \1", line) for line in lines]
 
@@ -148,7 +157,7 @@ def test_down_order(rollout: Rollout) -> None:
     result = rollout.run("padc-down")
     assert result.returncode == 0, result.stderr
     assert rollout.calls == [
-        "just _ovhcloud-tofu pad-d stage PLAN state list",
+        "just _ovhcloud-tofu integration stage PLAN state list",
         "just padc-use-kubeconfig stage",
         "module drain",
         "just _padc-destroy stage",
@@ -164,18 +173,25 @@ def test_down_uses_the_env_cluster_and_zone(rollout: Rollout) -> None:
     assert f"srdp.setup.padc_env drain stage stage.hhs.demo-platform.eu {cfg}/ovhcloud-padc-dns.secrets" in line
 
 
+def tofu_output(env: str, name: str) -> str:
+    """Return the call that reads one raw output of an env with the plan account."""
+    return f"just _padc-tofu {env} PLAN output -raw {name}"
+
+
+def bucket_steps(env: str, bucket: str, key: str) -> list[str]:
+    """Return the calls that copy and empty one bucket."""
+    names = (bucket, f"{key}_access_key_id", f"{key}_secret_access_key")
+    return [*(tofu_output(env, name) for name in names), "module padc_lake copy", "module padc_lake empty"]
+
+
 DESTROY_STEPS = [
     "module padc_destroy_pr check",
-    "just _padc-tofu stage PLAN output -raw ducklake_bucket",
-    "just _padc-tofu stage PLAN output -raw s3_host",
-    "just _padc-tofu stage PLAN output -raw s3_region",
-    "just _padc-tofu stage PLAN output -raw ducklake_writer_access_key_id",
-    "just _padc-tofu stage PLAN output -raw ducklake_writer_secret_access_key",
-    "module padc_lake copy",
-    "module padc_lake empty",
+    tofu_output("stage", "s3_host"),
+    tofu_output("stage", "s3_region"),
+    *bucket_steps("stage", "lake_bucket", "lake_owner"),
     "module padc_destroy_pr open",
 ]
-MARKER = "deploy/opentofu/ovhcloud/pad-c/envs/stage/DESTROY"
+MARKER = "deploy/opentofu/ovhcloud/lakehouse/envs/stage/DESTROY"
 
 
 def test_destroy_runs_through_atlantis(rollout: Rollout) -> None:
@@ -185,25 +201,118 @@ def test_destroy_runs_through_atlantis(rollout: Rollout) -> None:
     assert rollout.calls == DESTROY_STEPS
     assert rollout.git_calls[:2] == ["git fetch --quiet origin main", f"git cat-file -e origin/main:{MARKER}"]
     assert "https://github.com/example/demo/pull/7" in result.stdout
-    assert "atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/stage" in result.stdout
-    assert "atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/stage" in result.stdout
+    assert "atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/stage" in result.stdout
+    assert "atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/stage" in result.stdout
 
 
 def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
-    """The copy goes to ~/.local/share/srdp-hhs/lake-stage-<UTC>/."""
+    """The copy goes to ~/.local/share/platform/lake-stage-<UTC>/."""
     rollout.run("_padc-destroy")
     (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "padc_lake copy" in line]
-    assert re.search(rf"{re.escape(str(rollout.root))}/\.local/share/srdp-hhs/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
+    assert re.search(rf"{re.escape(str(rollout.root))}/\.local/share/platform/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
+
+
+def test_destroy_dev_copies_both_buckets(rollout: Rollout) -> None:
+    """On dev the old bucket follows the lake bucket, and the PR opens after both are empty."""
+    (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
+    result = rollout.run("_padc-destroy", "dev")
+    assert result.returncode == 0, result.stderr
+    assert rollout.calls == [
+        "module padc_destroy_pr check",
+        tofu_output("dev", "s3_host"),
+        tofu_output("dev", "s3_region"),
+        *bucket_steps("dev", "lake_bucket", "lake_owner"),
+        *bucket_steps("dev", "ducklake_bucket", "ducklake_writer"),
+        "module padc_destroy_pr open",
+    ]
+    log = (rollout.root / "log").read_text().splitlines()
+    copies = [line.split("padc_lake copy ")[-1] for line in log if "padc_lake copy " in line]
+    first, second = (copy.split()[0] for copy in copies)
+    assert first.endswith("/value-of-lake_bucket")
+    assert second.endswith("/value-of-ducklake_bucket")
+    assert Path(first).parent == Path(second).parent
+
+
+@pytest.mark.parametrize("module", ["padc_lake copy", "padc_lake empty"])
+def test_destroy_dev_names_copy_on_2nd(rollout: Rollout, module: str) -> None:
+    """A failure on the old bucket of dev still says where the copies are."""
+    (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
+    result = rollout.run("_padc-destroy", "dev", FAIL_MODULE=module, FAIL_BUCKET="value-of-ducklake_bucket")
+    assert result.returncode != 0
+    (hint,) = re.findall(r"complete copy of: (.*), in ", result.stderr)
+    copied = ["value-of-lake_bucket"]
+    if module == "padc_lake empty":
+        copied.append("value-of-ducklake_bucket")
+    assert hint.split() == copied
+    assert "module padc_destroy_pr open" not in rollout.calls
 
 
 def test_destroy_hides_lake_key(rollout: Rollout) -> None:
-    """The writer secret never shows in argv or output, and reaches the module as env."""
+    """The owner secret never shows in argv or output, and reaches the module as env."""
     result = rollout.run("_padc-destroy")
     log = (rollout.root / "log").read_text()
-    secret = "value-of-ducklake_writer_secret_access_key"  # noqa: S105  # synthetic test value
+    secret = "value-of-lake_owner_secret_access_key"  # noqa: S105  # synthetic test value
     assert secret not in result.stdout + result.stderr
     assert not [line for line in log.splitlines() if line.startswith("uv ") and secret in line]
     assert "lake_secret=set" in log
+
+
+KEY_CHECK_OUTPUTS = [
+    tofu_output("stage", "s3_host"),
+    tofu_output("stage", "s3_region"),
+    tofu_output("stage", "lake_bucket"),
+    tofu_output("stage", "lake_prefix"),
+    "just _padc-tofu stage PLAN output -json lake_services",
+    "just _padc-tofu stage PLAN output -json lake_service_secrets",
+    tofu_output("stage", "lake_owner_access_key_id"),
+    tofu_output("stage", "lake_owner_secret_access_key"),
+]
+
+
+def test_key_check_gives_outputs_as_env(rollout: Rollout) -> None:
+    """The module gets the eight outputs in its environment."""
+    result = rollout.run("padc-s3-key-check")
+    assert result.returncode == 0, result.stderr
+    assert rollout.calls == [*KEY_CHECK_OUTPUTS, "module padc_s3_keys check"]
+    assert set((rollout.root / "log.lake").read_text().splitlines()) == {
+        "PADC_LAKE_ENDPOINT=https://value-of-s3_host",
+        "PADC_LAKE_REGION=value-of-s3_region",
+        "PADC_LAKE_BUCKET=value-of-lake_bucket",
+        "PADC_LAKE_PREFIX=value-of-lake_prefix",
+        "PADC_LAKE_SERVICES=value-of-lake_services",
+        "PADC_LAKE_SERVICE_SECRETS=value-of-lake_service_secrets",
+        "PADC_LAKE_ACCESS_KEY_ID=value-of-lake_owner_access_key_id",
+        "PADC_LAKE_SECRET_ACCESS_KEY=value-of-lake_owner_secret_access_key",
+    }
+
+
+def test_key_check_hides_keys(rollout: Rollout) -> None:
+    """No value of a sensitive output shows in argv or in the output of the recipe."""
+    key_file = rollout.root / "old key.json"
+    key_file.write_text("old-key-content")
+    results = [rollout.run("padc-s3-key-check"), rollout.run("padc-s3-key-check", "stage", str(key_file))]
+    assert [result.returncode for result in results] == [0, 0]
+    seen = (rollout.root / "log").read_text() + "".join(result.stdout + result.stderr for result in results)
+    assert "srdp.setup.padc_s3_keys check" in seen
+    assert f"srdp.setup.padc_s3_keys old-key {key_file} " in seen
+    for name in ("lake_service_secrets", "lake_owner_access_key_id", "lake_owner_secret_access_key"):
+        assert f"value-of-{name}" not in seen
+    assert "old-key-content" not in seen
+
+
+def test_key_check_needs_the_old_key_file(rollout: Rollout) -> None:
+    """A path without a file stops before the first output, and names the path."""
+    result = rollout.run("padc-s3-key-check", "stage", "/no/such/key.json")
+    assert result.returncode != 0
+    assert "/no/such/key.json" in result.stderr
+    assert rollout.calls == []
+
+
+def test_key_check_stops_without_output(rollout: Rollout) -> None:
+    """A failed read of an output runs no check."""
+    result = rollout.run("padc-s3-key-check", FAIL_OUTPUT="lake_service_secrets")
+    assert result.returncode != 0
+    assert rollout.calls == KEY_CHECK_OUTPUTS[:6]
 
 
 def test_destroy_stops_on_marker_on_main(rollout: Rollout) -> None:
@@ -228,7 +337,7 @@ def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int, 
     result = rollout.run("_padc-destroy", FAIL_MODULE=module)
     assert result.returncode != 0
     assert f"_padc-destroy: {step}" in result.stderr
-    assert ("the copy of the bucket is in" in result.stderr) is hint
+    assert ("complete copy of:" in result.stderr) is hint
     assert rollout.calls == DESTROY_STEPS[:done]
 
 
@@ -260,8 +369,8 @@ def test_destroy_prod_names_atlantis_prod(rollout: Rollout) -> None:
     (rollout.root / ".config" / "platform" / "ovhcloud-prod.secrets").write_text("TF_VAR_mesh_router=false\n")
     result = rollout.run("_padc-destroy", "prod")
     assert result.returncode == 0, result.stderr
-    assert "atlantis-prod plan -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in result.stdout
-    assert "atlantis-prod apply -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in result.stdout
+    assert "atlantis-prod plan -d deploy/opentofu/ovhcloud/lakehouse/envs/prod" in result.stdout
+    assert "atlantis-prod apply -d deploy/opentofu/ovhcloud/lakehouse/envs/prod" in result.stdout
 
 
 def test_up_stops_on_marker_on_main(rollout: Rollout) -> None:
@@ -272,7 +381,7 @@ def test_up_stops_on_marker_on_main(rollout: Rollout) -> None:
     assert rollout.calls == []
 
 
-GUARDED = "just _ovhcloud-guarded-apply pad-c stage"
+GUARDED = "just _ovhcloud-guarded-apply lakehouse stage"
 
 
 def test_apply_builds_cluster_first(rollout: Rollout) -> None:
@@ -322,7 +431,7 @@ def test_oidc_restarts_proxy_after_new_client(rollout: Rollout) -> None:
     ]
 
 
-@pytest.mark.parametrize("recipe", ["padc-up", "padc-down", "_padc-destroy"])
+@pytest.mark.parametrize("recipe", ["padc-up", "padc-down", "_padc-destroy", "padc-s3-key-check"])
 def test_unknown_env_runs_nothing(rollout: Rollout, recipe: str) -> None:
     """An env outside dev, stage and prod stops before the first step."""
     result = rollout.run(recipe, "test")

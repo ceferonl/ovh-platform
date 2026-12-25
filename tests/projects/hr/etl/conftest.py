@@ -27,6 +27,21 @@ def minimal_env(monkeypatch):
 
 
 @pytest.fixture
+def iceberg_env(minimal_env, monkeypatch):
+    """Environment of a deploy on Iceberg; no catalog is reached."""
+    monkeypatch.setenv("LAKE_FORMAT", "iceberg")
+    monkeypatch.setenv("ICEBERG_CATALOG_URL", "http://127.0.0.1:1/catalog")
+    monkeypatch.setenv("ICEBERG_WAREHOUSE", "lake")
+    monkeypatch.setenv("ICEBERG_AUTHORIZATION", "false")
+    monkeypatch.setenv("ICEBERG_S3_BUCKET", "iceberg")
+    monkeypatch.setenv("ICEBERG_S3_ENDPOINT", "127.0.0.1:1")
+    monkeypatch.setenv("ICEBERG_S3_URL_STYLE", "path")
+    monkeypatch.setenv("ICEBERG_S3_REGION", "garage")
+    monkeypatch.setenv("ICEBERG_S3_KEY_ID", "key")
+    monkeypatch.setenv("ICEBERG_S3_SECRET", "synthetic")
+
+
+@pytest.fixture
 def cdc_env(minimal_env, monkeypatch):
     """Environment of the pad D overlay, which adds the CDC assets; no broker is reached."""
     monkeypatch.setenv("HR_CDC_BOOTSTRAP_SERVERS", "127.0.0.1:1")

@@ -12,7 +12,7 @@ De Mac bereikt de stack via een SSH-tunnel.
 
 Doe deze stappen één keer.
 De Beelink draait Fedora met SELinux in de modus enforcing.
-De Beelink-override geeft elke bind-mount het label `z`, dus SELinux vraagt geen eigen stap.
+De Beelink-overrides geven elke bind-mount het label `z`, dus SELinux vraagt geen eigen stap.
 
 1. Laat gebruikers vanaf poort 80 binden, met een bestand in `/etc/sysctl.d/`.
 
@@ -70,6 +70,8 @@ Doe deze stappen als de gebruiker, in een eigen worktree met gecommitte code.
 De stack draait uit de eigenaar-clone en niet uit je worktree.
 
 1. Start de stack met `just beelink-up`.
+   De stack start dan met de integratielaag.
+   Start met `SRDP_STACK_PROFILE=lakehouse just beelink-up` de lakehouse zonder Kafka, Gravitee, SOAP en UC3.
    Het recept zet de commit van je worktree op de eigenaar-clone en start de stack daar.
    Het recept weigert als je worktree niet-gecommitte wijzigingen aan gevolgde bestanden heeft.
    Niet-gevolgde bestanden blokkeren de start niet.
@@ -84,11 +86,26 @@ De stack draait uit de eigenaar-clone en niet uit je worktree.
    ```
 
    Elke dienst moet `running` tonen.
-   De eenmalige diensten `srdp-setup`, `zitadel-init` en `zitadel-trusted-domain` tonen `exited` met code 0.
+   De eenmalige diensten `srdp-setup`, `lakekeeper-init`, `zitadel-init` en `zitadel-trusted-domain` tonen `exited` met code 0.
    Onder Podman toont `docker compose ps` geen healthstatus.
    Toon die per container met `podman inspect srdp-zitadel --format '{{.State.Health.Status}}'`.
 3. Stel de OIDC-app van oauth2-proxy in met `just beelink-oidc`.
 4. Stop de stack met `just beelink-down`.
+
+De stack onthoudt `SRDP_STACK_PROFILE` niet, want de variabele geldt per commando.
+Zet bij een lakehouse-stack de variabele ook voor `beelink-run`, `beelink-oidc`, `beelink-zitadel` en `beelink-lakekeeper`.
+`just beelink-down` werkt voor beide standen zonder de variabele.
+Een wissel van stand verwijdert geen volumes.
+Zet de stack na een lakehouse-test terug met `just beelink-up`.
+
+Een wissel van stand verandert de route van `hr` tussen CDC en dlt.
+`chain_schedule` bouwt daarna Silver, Gold en de ODS opnieuw uit de andere route.
+De dlt-route ziet geen DELETE en geen UPDATE die `mutatiedatum` gelijk laat.
+Een verwijderde medewerker uit een eerdere lakehouse-periode kan daardoor weer in de API verschijnen.
+Ook de Gold-historie en `modified_at` veranderen.
+Draai na een wissel `just beelink-run hr-seed reset` en daarna `just beelink-run hr-seed init`, met de variabele van de nieuwe stand.
+Deze commando's wissen de demodata.
+De testset zet de data zelf terug, dus daar vervalt deze stap.
 
 Zet `SRDP_BIND_ADDRESS` in de `.env` van de eigenaar-clone alleen als Traefik op een ander adres dan loopback moet binden.
 Een ander adres dan loopback zet de stack open voor het netwerk van dat adres.
@@ -117,10 +134,15 @@ Deze stappen wissen de Zitadel-database met alle gebruikers, apps en sleutels.
 
 ## Pad D: CDC met Debezium
 
-De Beelink-stack laadt `docker-compose.integration.yml` en `docker-compose.hr-integration.yml` na de platform-overlay en de HR-overlay.
-De eerste bevat naast Gravitee ook `srdp-kafka-connect`, en de tweede bevat `srdp-hr-source-cdc-init`.
+De Beelink-stack laadt standaard `docker-compose.integration.yml` en `docker-compose.hr-integration.yml` na de platform-overlay en de HR-overlay.
+De eerste bevat naast Gravitee ook `srdp-kafka`, `srdp-kafka-init`, `srdp-gold-event-listener` en `srdp-kafka-connect`.
+De tweede bevat `srdp-hr-source-cdc-init`.
+Het bestand `docker-compose.beelink-integration.yml` geeft de bind-mounts van deze laag het label `z`.
+Met `SRDP_STACK_PROFILE=lakehouse` laadt de stack deze drie bestanden niet.
+Een bestaand slot `hr_cdc` houdt dan WAL vast, met een grens van 1 GB.
+Volg bij een vervallen slot de sectie [Een vervallen slot](#een-vervallen-slot).
 Debezium in `srdp-kafka-connect` leest de wijzigingen van `srdp-hr-source` en publiceert ze op `srdp-kafka`.
-De job `hr_chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
+De job `chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
 Dezelfde job bouwt daarna Silver, de koppelingen, de quarantaine, Gold, de ODS en Platinum uit die tabellen.
 Er is geen aparte CDC-job meer.
 Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
@@ -135,7 +157,7 @@ Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
 
    De eenmalige diensten `srdp-kafka-init` en `srdp-hr-source-cdc-init` tonen `exited` met code 0.
 2. Voeg medewerker `999001` toe, wijzig hem en verwijder hem met `just beelink-run hr-seed cdc-demo`.
-3. Start de job `hr_chain_job` in Dagster, of wacht op de volgende tick van `hr_chain_schedule`.
+3. Start de job `chain_job` in Dagster, of wacht op de volgende tick van `chain_schedule`.
 4. Toon de drie events in `bronze.hr_cdc_employee` met `_cdc_op` `c`, `u` en `d`.
    Toon de medewerker in `silver.hr_cdc_employee` met `is_deleted = true`.
 
@@ -146,13 +168,13 @@ Medewerker `100050` heeft één actief contract en komt in geen ander seed-comma
 1. Wijzig de achternaam met `just beelink-run hr-seed cdc-update`.
    Het commando zet de achternaam op `Verbeek` en laat `mutatiedatum` staan.
 2. Wacht 60 seconden, zodat Debezium de wijziging in de CDC-topics zet.
-   Start dan de job `hr_chain_job`, of wacht op de volgende tick van `hr_chain_schedule`.
+   Start dan de job `chain_job`, of wacht op de volgende tick van `chain_schedule`.
 3. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `u` voor medewerker `100050` heeft.
    Controleer dat Gold en `GET /persons/{id}` de achternaam `Verbeek` tonen.
    Ontbreekt de `u`-rij, wacht dan 30 seconden en start de job opnieuw.
 4. Verwijder de medewerker met `just beelink-run hr-seed cdc-delete`.
    Het commando laat contract `100050-1` in de bron staan.
-5. Wacht weer 60 seconden en start de job `hr_chain_job`.
+5. Wacht weer 60 seconden en start de job `chain_job`.
 6. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `d` voor medewerker `100050` heeft.
    Controleer dat Gold geen actuele rij voor de medewerker heeft.
    Controleer dat `GET /persons/{id}` een 404 geeft met `application/problem+json`.
@@ -181,11 +203,29 @@ Postgres start niet met een logisch slot en een `wal_level` lager dan `logical`.
 Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrolt.
 
 1. Neem de lease met `just beelink-claim`.
-2. Rol een commit uit zonder `kafka-connect` in `docker-compose.integration.yml` en zonder `docker-compose.hr-integration.yml`, met `wal_level=logical` nog in `docker-compose.hr.yml`.
-   `just beelink-up` verwijdert `srdp-kafka-connect`, zodat het slot niet meer actief is.
-3. Verwijder het slot met `just beelink-run hr-cdc-drop-slot`.
-4. Rol de oude commit uit met `just beelink-up`.
-5. Geef de lease vrij met `just beelink-release`.
+2. Rol de huidige commit uit zonder de integratielaag met `SRDP_STACK_PROFILE=lakehouse just beelink-up`.
+   Het recept verwijdert `srdp-kafka-connect`, zodat het slot niet meer actief is.
+   `wal_level=logical` blijft staan, want het staat in `docker-compose.hr.yml`.
+3. Verwijder het slot met `SRDP_STACK_PROFILE=lakehouse just beelink-run hr-cdc-drop-slot`.
+4. Zet je worktree op de oude commit.
+5. Rol de oude commit uit met `just beelink-up`.
+6. Geef de lease vrij met `just beelink-release`.
+
+### Terug naar de oude namen
+
+Deze stappen gelden voor elk pad.
+Een uitrol van een commit van vóór de namen zonder `hr_` brengt `hr_chain_schedule` terug.
+Die schedule staat nog uit als je hem vóór de uitrol van de nieuwe namen uitzette.
+Dagster bewaart die stand ongeveer 12 uur na die uitrol.
+Daarna verwijdert Dagster de stand, en staat de schedule weer standaard aan.
+De sensoren `hr_gold_event_sensor`, `hr_openlineage_sensor` en `hr_openmetadata_sensor` gaan verder waar ze stopten, en verwerken de runs onder de nieuwe namen opnieuw.
+De goudevents van die runs verschijnen daardoor nog een keer op `srdp.gold.materialized`.
+UC3 levert niet dubbel, want zijn route slaat een verwerkte `ce_id` over.
+
+1. Zet je worktree op de oude commit.
+2. Rol de commit uit met `just beelink-up`.
+3. Zet de schedule weer aan met `just beelink-run uc3-schedule on`.
+4. Geef de lease vrij met `just beelink-release`.
 
 ## Monitoring van het platform
 
@@ -248,13 +288,10 @@ Elk ander verzoek krijgt 403, zie `config/haproxy/socket-proxy.cfg`.
 De proxy logt alleen weigeringen en ongeldige verzoeken.
 Een geweigerd verzoek op `/_ping` zonder versie logt de proxy nooit, ook niet bij `HEAD`.
 
-De proxy geeft de andere containers op `srdp-monitoring` nieuwe leestoegang.
-Vóór deze wijziging bereikte alleen Alloy de container-API.
-Nu kunnen ook Prometheus, Loki, Grafana, node-exporter en postgres-exporter die API lezen, zonder login.
-Ze lezen daarmee de logs en de `inspect`-gegevens van alle containers van de engine.
-Die gegevens bevatten ook omgevingsvariabelen met secrets.
-Dat is de prijs van TCP op een gedeeld netwerk.
-Issue #459 plant een apart netwerk voor alleen de proxy en Alloy.
+De proxy vraagt geen login, en de `inspect`-gegevens van een container tonen zijn omgevingsvariabelen met secrets.
+Sinds #459 zit de proxy daarom alleen op het interne netwerk `srdp-socket`, en Alloy is de enige andere container daarop.
+Alloy zit ook op `srdp-monitoring` om Loki te bereiken.
+De andere containers op `srdp-monitoring` bereiken de proxy niet.
 Starten, stoppen, verwijderen en volumes koppelen kan niet meer via de proxy.
 
 In de basis-Compose draait `socket-proxy` ook als `65532:0`.
@@ -315,6 +352,58 @@ Het gaat om deze containers:
 De proxy logde 11 regels: 10 weigeringen en 1 keer `<BADREQ>` met status 400.
 De geweigerde `HEAD /_ping` staat volgens de configuratie niet in dat log.
 Alloy gaf een minuut na de start één waarschuwing, `could not transfer logs`.
+
+### Meting van het eigen netwerk
+
+De meting is van 2026-12-25, op de Beelink met Podman 5.8.4.
+De stack ging van commit `6c9bdef` naar commit `9e6e3504`.
+De uitrol eindigde om 02:08:38 UTC met exitcode 0.
+De oude stack had geen `srdp-socket-proxy`, niet in Compose en niet als container.
+De overgang van een bestaande proxy is daarom niet gemeten.
+De meting van 2026-12-24 hierboven beschrijft het oude netwerk, waarop een curl-container op `srdp-monitoring` nog antwoord kreeg.
+
+`srdp-socket` is een intern netwerk met alleen `srdp-alloy` en `srdp-socket-proxy` als leden.
+`srdp-socket-proxy` zit alleen op `srdp-socket`.
+`srdp-alloy` zit op `srdp-monitoring` en `srdp-socket`.
+Beide containers hadden 0 herstarts en geen OOM.
+
+Voor de isolatiemeting deelde een curl-container de netwerk-namespace van de genoemde container.
+Elk verzoek was `GET /_ping` op poort 2375 van de proxy, op naam en op IP-adres.
+
+| Container | Op naam | Op IP-adres |
+|---|---|---|
+| `srdp-prometheus` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-loki` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-grafana` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-node-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-postgres-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-alloy` (controle) | HTTP 200, exitcode 0 | HTTP 200, exitcode 0 |
+
+Exitcode 6 betekent dat de naam niet oplost, en exitcode 28 betekent een time-out.
+
+De nulmeting is van 2026-12-25, rond 01:05 UTC, op de stack met commit `15db1d1`.
+Dezelfde verzoeken gaven toen op naam HTTP 200 en exitcode 0 voor alle vijf containers en voor `srdp-alloy`.
+
+De Loki-meting begon om 02:09:42 UTC, met 34 draaiende containers met het projectlabel `srdp`.
+De kolom "Met logregels" is per container geteld met `docker logs --since <start>`.
+De kolom "In Loki" is per container geteld met `count_over_time`.
+
+| Venster | Met logregels | In Loki | Met logregels, niet in Loki |
+|---|---|---|---|
+| Sinds de start van elke container | 34 | 34 | 0 |
+| Sinds de start van `srdp-alloy`, of sinds de start van de container als die later was | 29 | 29 | 0 |
+
+In het tweede venster hadden deze 5 containers geen logregels:
+
+- `srdp-gravitee-db`
+- `srdp-gravitee-portal`
+- `srdp-hub`
+- `srdp-postgres`
+- `srdp-uc3-sftp-receiver`
+
+Een eerdere meting begon om 02:09:00 UTC, 22 seconden na de uitrol.
+Toen stonden in Loki 15 van de 34 containers uit het eerste venster en 10 van de 29 uit het tweede.
+Wacht daarom na een uitrol minstens 60 seconden met deze meting.
 
 ## Pad D: monitoring van de API-gateway
 
@@ -411,10 +500,10 @@ De getallen komen uit `docker stats --no-stream`, na een geslaagde en een misluk
 
 Het target `uc3-camel` was `up` zonder fout.
 
-## Pad A: Kafka-events
+## Pad D: Kafka-events
 
-De platform-overlay bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
-De sensor `hr_gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
+De integratie-overlay `docker-compose.integration.yml` bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
+De sensor `gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
 De demo staat in `docs/demo/kafka-events.md`.
 
 1. Controleer dat `srdp-kafka` gezond is.
@@ -445,6 +534,10 @@ De demo staat in `docs/demo/kafka-events.md`.
 De testset van `docs/demo/testset-cloudrun.md` draait ook op de Beelink.
 De Beelink gebruikt een mkcert-certificaat, dus geef het CA-bestand mee.
 De set wist de demodata.
+Het profiel `lakehouse` draait op beide standen van de stack.
+Het profiel `integratie` vraagt een stack met de integratielaag.
+De genummerde stappen hieronder zijn voor de stack met de integratielaag.
+Volg voor het bewijs zonder Kafka de sectie [Testset zonder de integratielaag](#testset-zonder-de-integratielaag).
 
 1. Zet de commit van je worktree op de stack.
    Het recept neemt ook de lease.
@@ -469,6 +562,32 @@ De set wist de demodata.
 
 4. Geef de lease vrij met `just beelink-release`.
 
+### Testset zonder de integratielaag
+
+1. Zet de commit van je worktree op de stack zonder de integratielaag.
+   Het recept neemt ook de lease.
+
+   ```bash
+   SRDP_STACK_PROFILE=lakehouse just beelink-up
+   ```
+
+2. Draai het profiel `lakehouse`.
+
+   ```bash
+   SRDP_STACK_PROFILE=lakehouse just beelink-run testset "$(just --evaluate domain)" lakehouse compose "$(mkcert -CAROOT)/rootCA.pem"
+   ```
+
+   Controleer dat de run met code 0 eindigt.
+
+3. Sla het profiel `integratie` over.
+4. Zet de stack terug met de integratielaag.
+
+   ```bash
+   just beelink-up
+   ```
+
+5. Geef de lease vrij met `just beelink-release`.
+
 ## De stack delen
 
 Meerdere sessies delen één stack.
@@ -481,8 +600,10 @@ Gebruik deze commando's.
 | Commando | Wat het doet |
 |---|---|
 | `just beelink-up` | Neemt of verlengt de lease en zet de commit van je worktree op de stack. |
+| `just beelink-up <minuten> --env KEY=VALUE --compose-file <naam>` | Start de stack met andere instellingen, zie [Extra opties van `beelink-up`](#extra-opties-van-beelink-up). Geef eerst het aantal minuten. |
 | `just beelink-run <recept> [args]` | Draait een recept bij de eigenaar. Alleen de recepten in `ALLOWED_RECIPES` van `scripts/beelink_stack.py` mogen draaien. `platform-up`, `platform-down` en `demo-accounts` staan daar niet in. |
 | `just beelink-zitadel [secrets-map]` | Zet de Zitadel-instellingen van het platform bij de eigenaar, zoals `demo-accounts` dat doet. |
+| `just beelink-lakekeeper` | Maakt de accounts van Lakekeeper bij de eigenaar, zie [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien). |
 | `just beelink-claim [minuten]` | Houdt de lease langer vast. De standaard is 60 minuten en het maximum is 480. |
 | `just beelink-release` | Geeft de lease terug. |
 
@@ -500,10 +621,41 @@ Het commando stopt ook met exitcode 75 als een commando van een andere worktree 
 Rond dan eerst ander werk af en probeer het opnieuw met `just beelink-up 9`.
 Het getal is het aantal minuten dat het recept wacht, met een nieuwe poging elke 15 seconden.
 Exitcode 1 betekent bij `beelink-claim`, `beelink-release` en `beelink-status` dat het recept de actie weigert.
-`beelink-up`, `beelink-run`, `beelink-oidc`, `beelink-zitadel` en `beelink-down` weigeren ook met exitcode 1.
+`beelink-up`, `beelink-run`, `beelink-oidc`, `beelink-zitadel`, `beelink-lakekeeper` en `beelink-down` weigeren ook met exitcode 1.
 Als ze niet weigeren, geven ze de exitcode van het recept bij de eigenaar door.
 Een andere exitcode dan 0 kan dus ook betekenen dat dat recept faalde.
 Exitcode 2 betekent een fout in het gebruik.
+
+### Extra opties van `beelink-up`
+
+`--env` en `--compose-file` veranderen de stack tot de volgende `just beelink-up`.
+De `.env` van de eigenaar blijft daarbij gelijk.
+Je mag `--env` vaker geven.
+
+| Optie | Toegestane waarden |
+|---|---|
+| `--env LAKE_FORMAT=` | `ducklake` of `iceberg` |
+| `--env COMPOSE_PROFILES=` | namen van profielen met een komma ertussen, zoals `iceberg,s3` |
+| `--env LAKEKEEPER_AUTHZ_BACKEND=` | `openfga` of `allowall` |
+| `--env SETUP_GARAGE_ENABLED=` | `true` of `false` |
+| `--compose-file` | `docker-compose.lake-compare.yml`, als de commit van je worktree dat bestand bevat |
+
+`COMPOSE_PROFILES` vervangt de waarde uit de `.env` van de eigenaar.
+Noem daarom ook elk profiel dat al aanstaat.
+Elke andere sleutel, waarde of naam geeft exitcode 2.
+
+De lease bewaart de opties, en `just beelink-status` toont ze op de regel `extras`.
+`beelink-run`, `beelink-oidc`, `beelink-zitadel`, `beelink-lakekeeper` en `beelink-down` gebruiken ze ook.
+Een `just beelink-up` zonder opties wist ze, ook als een andere sessie dat doet.
+Dezelfde variabelen in je eigen shell hebben geen effect, en `SRDP_EXTRA_COMPOSE_FILE` ook niet.
+Bevat de lease een onbekende optie, dan negeert het script de opties met een waarschuwing.
+`beelink-status`, `beelink-claim` en `beelink-release` werken dan nog, en `beelink-run` weigert tot de volgende geslaagde `just beelink-up`.
+
+Compose laat de containers van een uitgezet profiel staan, ook met `--remove-orphans`.
+`beelink-up` en `beelink-down` verwijderen daarom zelf de containers van `iceberg` en `s3` als hun profiel uitstaat.
+De volumes blijven staan.
+Een branch zonder deze opties start de standaard-stack ook, maar ruimt deze containers niet op.
+Zet de stack daarom zelf terug voordat je de lease vrijgeeft.
 
 ### Runs zonder proces na een uitrol
 
@@ -540,7 +692,7 @@ just beelink-run platform-demo
 ```
 
 Elke run begint met `seed reset` en wist dus de demodata.
-Het script pauzeert alleen `hr_chain_schedule` tijdens de run.
+Het script pauzeert alleen `chain_schedule` tijdens de run.
 Draai `just platform-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
 Het script heeft het secretbestand `~/.config/platform/zitadel-service-accounts.secrets` nodig (#64).
 `just beelink-zitadel` maakt dit bestand aan.
@@ -583,6 +735,139 @@ Zet OpenMetadata uit in deze volgorde.
 2. Stop en verwijder de vier OpenMetadata-containers met `just beelink-run openmetadata-remove`.
    De volumes met de catalogus blijven staan.
 3. Start de stack opnieuw met `just beelink-up 9`, zodat `dagster-code-hr` de sensor niet meer laadt.
+
+## De stack op Iceberg draaien
+
+De stack draait standaard op DuckLake.
+`docs/04-architecture.md` beschrijft de opzet met Lakekeeper en OpenFGA.
+`docs/reference/iceberg-probe.md` toont de uitkomsten van de live run van 25 december 2026.
+Beide formaten bewaren hun eigen data.
+Doe deze stappen in een eigen worktree, in deze volgorde.
+Geeft een stap exitcode 75, rond dan eerst ander werk af en probeer de stap opnieuw.
+
+1. Start de stack op DuckLake met `just beelink-up 9`.
+   Zitadel moet draaien voordat het de accounts van Lakekeeper kan maken.
+2. Houd de lease lang genoeg vast met `just beelink-claim 240`.
+   Na een verlopen lease kan een andere sessie de stack overnemen terwijl die op Iceberg draait.
+3. Maak de accounts met `just beelink-lakekeeper`.
+   Het recept zet ze in de `.env` van de eigenaar.
+   Zonder draaiende Lakekeeper eindigt het met `Lakekeeper does not run, so nothing restarts.`
+4. Toon de profielen die al aanstaan.
+
+   ```bash
+   sed -n 's/^COMPOSE_PROFILES=//p' "${SRDP_STACK_OWNER:-$HOME/repositories/polder-stack}/deploy/docker/.env"
+   ```
+
+5. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+6. Start de stack op Iceberg.
+   Zet de profielen uit stap 4 vóór `iceberg,s3`, met een komma ertussen.
+
+   ```bash
+   just beelink-up 9 --env LAKE_FORMAT=iceberg --env COMPOSE_PROFILES=iceberg,s3 --env SETUP_GARAGE_ENABLED=true
+   ```
+
+7. Controleer dat `docker logs srdp-lakekeeper-init` eindigt met `Warehouse 'lake' is ready.`
+   Faalt de start, zoek de melding dan op in `docs/07-troubleshooting.md`.
+8. Vul een lege bron met `just beelink-run hr-seed init-if-empty`.
+   Een gevulde bron blijft gelijk.
+   Bevat het lakehouse op Iceberg al data van een eerdere keer, draai dan `just beelink-run hr-seed reset` en daarna `just beelink-run hr-seed init`.
+9. Wacht 60 seconden als stap 8 de bron vulde, zodat Debezium de rijen in de CDC-topics zet.
+10. Draai de keten met `just beelink-run uc3-chain`.
+    Ga pas verder na exitcode 0.
+11. Controleer de rechten van de lezer met `just beelink-run check-lake-access refused`.
+12. Blijf je op Iceberg werken, zet de schedule dan aan met `just beelink-run uc3-schedule on`.
+
+Beide formaten delen de lokale staat van dlt in het volume `srdp-dlt-state`.
+Alleen een wissel naar een leeg lakehouse is gemeten, en die laadt alles opnieuw.
+In een lakehouse dat al data bevat, kan dlt wijzigingen overslaan.
+Dlt houdt namelijk zijn lokale staat als die een hogere versie heeft dan de staat in het lakehouse.
+Dit volgt uit de code van dlt en is niet gemeten.
+Draai daarom na elke wissel naar een gevuld lakehouse `hr-seed reset` en `hr-seed init`.
+
+De controle maakt als schrijver de tabel `access_check.orders`, probeert die als lezer te wijzigen en ruimt hem weer op.
+De schrijver is het account van `srdp-dagster-code`, en de lezer is het account van `srdp-marimo`.
+Exitcode 0 betekent deze uitkomst.
+
+| Actie van de lezer | Met `refused` | Met `allowed` |
+|---|---|---|
+| `SELECT` | toegestaan | toegestaan |
+| `INSERT` | geweigerd door de S3-sleutel | geweigerd door de S3-sleutel |
+| `CREATE TABLE`, `CREATE SCHEMA` en `DROP TABLE` | geweigerd door Lakekeeper | toegestaan |
+
+De S3-sleutel van de lezer kan alleen lezen, dus `INSERT` zegt niets over Lakekeeper.
+De andere drie acties wijzigen alleen de catalogus en tonen dus de rechten in Lakekeeper.
+
+### De keten met de hand draaien
+
+Gebruik deze commando's op een draaiende stack, op DuckLake en op Iceberg.
+
+1. Pauzeer `chain_schedule` met `just beelink-run uc3-schedule off`.
+   Exitcode 0 betekent dat de schedule uitstaat.
+   Dagster bewaart deze stand, ook na een nieuwe `just beelink-up`.
+2. Wacht tot dit commando `(0 rows)` toont.
+
+   ```bash
+   docker exec srdp-postgres sh -c "psql -U \"\${POSTGRES_USER:-postgres}\" -d dagster -c \"SELECT run_id, pipeline_name, status FROM runs WHERE status NOT IN ('SUCCESS', 'FAILURE', 'CANCELED')\""
+   ```
+
+3. Start `chain_job` met `just beelink-run uc3-chain`.
+   Het recept wacht maximaal 15 minuten en toont elke nieuwe status van de run.
+   Aan het eind toont het `run_id=<run_id>`.
+   Exitcode 0 betekent `SUCCESS`, en exitcode 1 betekent dat de run faalde of te lang duurde.
+4. Zet de schedule weer aan met `just beelink-run uc3-schedule on`.
+
+In de webinterface van Dagster staan de schakelaar van de schedule onder Automation en de runs onder Runs.
+
+### Zonder rechtencontrole
+
+Doe dit alleen voor een test, en alleen na de stappen 1 tot en met 11 van [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien).
+Lakekeeper laat tijdens deze stappen elke client alles wijzigen.
+Een schema of een tabel die nu ontstaat, is onzichtbaar zodra de controle weer aanstaat.
+Draai daarom geen `hr-seed reset` en geen `uc3-chain` tijdens deze stappen.
+Push niet tussen de commits van stap 3 en stap 6, zodat `authorization = false` nooit op GitHub komt.
+
+1. Houd de lease vast met `just beelink-claim 240`.
+   Na een verlopen lease krijgt een andere sessie een stack zonder rechtencontrole.
+2. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+3. Zet `authorization = false` in `[setup.lakekeeper]` van `srdp.toml` en commit dat.
+4. Start de stack met het commando van stap 6 van [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien), en voeg `--env LAKEKEEPER_AUTHZ_BACKEND=allowall` toe.
+5. Controleer de lezer met `just beelink-run check-lake-access allowed`.
+6. Zet `authorization = true` terug en commit dat, ook als stap 4 of stap 5 faalt.
+7. Ga terug naar DuckLake zoals in [Terug naar DuckLake](#terug-naar-ducklake), of draai stap 6 van [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien) opnieuw.
+   Zet na een start op Iceberg de schedule aan met `just beelink-run uc3-schedule on`.
+
+### Terug naar DuckLake
+
+1. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+   Sla deze stap over als de laatste `just beelink-up` faalde, want `just beelink-run` weigert dan.
+   Doe de stap in dat geval direct na stap 4.
+2. Start de stack zonder opties met `just beelink-up 9`.
+3. Controleer dat dit commando geen uitvoer geeft.
+
+   ```bash
+   docker ps -a --format '{{.Names}}' | grep -xE 'srdp-(garage|openfga|openfga-migrate|lakekeeper|lakekeeper-migrate)'
+   ```
+
+   Staat het profiel `s3` in de `.env` van de eigenaar, dan hoort `srdp-garage` er wel te staan.
+4. Herhaal stap 2 en stap 3 als de start faalt of als er nog een container van Lakekeeper of OpenFGA staat.
+   Geef de lease niet vrij zolang zo'n container er staat.
+5. Wis de bron en het lakehouse met `just beelink-run hr-seed reset`.
+6. Vul de bron met `just beelink-run hr-seed init`.
+   Geen dienst in Compose doet dit, dus zonder deze stap krijgt de volgende sessie een lege bron.
+7. Wacht 60 seconden, zodat Debezium de rijen in de CDC-topics zet.
+8. Draai de keten met `just beelink-run uc3-chain`.
+   Ga pas verder na exitcode 0.
+9. Zet de schedule aan met `just beelink-run uc3-schedule on`.
+10. Geef de lease vrij met `just beelink-release`.
+
+Deze onderdelen blijven achter en veranderen niets aan de stack op DuckLake:
+
+- De databases `lakekeeper` en `openfga` staan nog in `srdp-postgres`.
+- Het project `lakekeeper` staat nog in Zitadel, met de accounts `lakekeeper-admin`, `lakekeeper-writer` en `lakekeeper-reader`.
+- De sleutels `LAKEKEEPER_*`, `OPENFGA_*`, `ICEBERG_S3_*` en `GARAGE_*` staan nog in de `.env` van de eigenaar.
+- Het volume `srdp-garage-data` bevat nog de bucket met de Iceberg-tabellen.
+
+De volgende start op Iceberg gebruikt ze opnieuw en begint dus met een gevuld lakehouse.
 
 ## De stack openen vanaf de Mac
 

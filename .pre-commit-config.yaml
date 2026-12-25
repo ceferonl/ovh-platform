@@ -4,10 +4,10 @@ repos:
     hooks:
       - id: trailing-whitespace
         # Pinned upstream copy, unmodified; the lighthouse review skills are package copies.
-        exclude: ^(docs/reference/oeapi-v6/source/|demo/presentatie/(vendor|fonts|brand)/|\.(claude|agents)/skills/lighthouse-review-(plan|spec)/SKILL\.md$)
+        exclude: ^(docs/reference/oeapi-v6/source/|tests/deploy/schemas/kubernetes-json-schema/source/|demo/presentatie/(vendor|fonts|brand)/|\.(claude|agents)/skills/lighthouse-review-(plan|spec)/SKILL\.md$)
       - id: end-of-file-fixer
         # Pinned upstream copy, unmodified.
-        exclude: ^(docs/reference/oeapi-v6/source/|demo/presentatie/(vendor|fonts|brand)/)
+        exclude: ^(docs/reference/oeapi-v6/source/|tests/deploy/schemas/kubernetes-json-schema/source/|demo/presentatie/(vendor|fonts|brand)/)
       - id: check-yaml
         # Kubernetes manifests (deploy/gitops) are multi-document files.
         args: [--allow-multiple-documents]
@@ -15,12 +15,12 @@ repos:
         # on its own, so a generic parser can't validate them pre-render.
         # The Compose merge tags !override and !reset are valid YAML local tags, but a safe
         # loader has no constructor for them, so this hook can't load those files.
-        # test_pinning and tests/spikes/test_qlik_gateway.py read them with a Compose-aware loader.
-        exclude: ^(deploy/kubernetes/(srdp|integration)-chart/templates/|deploy/opentofu/ovhcloud/pad-c/modules/flux/chart/templates/|docs/reference/oeapi-v6/source/|deploy/docker/docker-compose\.(beelink|integration)\.yml$|spikes/qlik-gateway/(cube|gateway)\.override\.yml$)
+        # test_pinning, test_compose_traefik and tests/spikes/test_qlik_gateway.py read them with a Compose-aware loader.
+        exclude: ^(deploy/kubernetes/(srdp|integration)-chart/templates/|deploy/opentofu/ovhcloud/lakehouse/modules/flux/chart/templates/|docs/reference/oeapi-v6/source/|deploy/docker/docker-compose\.(beelink|integration|prod)\.yml$|spikes/qlik-gateway/(cube|gateway)\.override\.yml$)
       - id: check-toml
       - id: check-added-large-files
-        # Pinned upstream copy, unmodified; it ships bundled specs over 500 KB.
-        exclude: ^docs/reference/oeapi-v6/source/
+        # Pinned upstream copies, unmodified; they hold files over 500 KB.
+        exclude: ^(docs/reference/oeapi-v6/source/|tests/deploy/schemas/kubernetes-json-schema/source/)
       - id: check-merge-conflict
       - id: detect-private-key
 

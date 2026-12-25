@@ -52,8 +52,10 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
    Leave the two `AWS_*` values for section 2.
 
-In the project `srdp-hhs-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
+In the project `platform-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
 A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create` there.
+The state bucket of that project no longer exists since #356.
+The [recovery test](#runbook-recovery-test) needs a state bucket and `~/.config/platform/ovhcloud-backend.hcl`, so it needs a new bucket first ([#422](https://github.com/ceferonl/polder/issues/422)).
 
 ## 2) Create the state bucket
 
@@ -64,9 +66,17 @@ just prod-bootstrap
 The recipe keeps the bootstrap state outside the repository, in `~/.config/platform/ovhcloud-bootstrap.tfstate`.
 That state holds the S3 keys of the state user, so keep the file on your machine.
 
+The recipe names a new state bucket `platform-tfstate-<suffix>`.
+The recipe cannot rename an existing bucket `srdp-hhs-tfstate-<suffix>`.
+For such a bucket, a new run plans a new bucket in place of the old one.
+The recipe then stops before it changes anything.
+Do not run the recipe again for such a bucket.
+
 Write the S3 keys of the state user into the secrets file.
 The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/platform/ovhcloud.secrets`.
 They do not show the keys.
+The commands stop when `~/.config/platform/ovhcloud.secrets` has no `AWS_*` lines.
+Add the two `export AWS_*` lines from `secrets.sh.example` first.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
@@ -187,6 +197,7 @@ fi
   | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
+  | `srdp-backup-s3-writer` | `key-id`, `secret` (only with `offsiteBackup.enabled`, the key that writes to the backup bucket) |
   | `srdp-grafana` | `admin-password` (only with `monitoring.enabled`, the admin user of a new Grafana volume) |
   | `srdp-postgres-monitoring` | `password` (only with `monitoring.postgresExporter.enabled`, the `monitoring` role of postgres-exporter) |
   | `srdp-monitoring-write` | `username` (`integration`), `password` (only on dev of pad C, type `kubernetes.io/basic-auth`, the login for the metrics from the integration cluster) |
@@ -202,6 +213,8 @@ fi
   No app gets the writer Secret or the Postgres superuser Secret.
 - `values-prod.example.yaml` keeps DuckLake on S3 with no `ducklake-data` volume, so a deploy from it needs both S3 Secrets.
 - With `ducklakeStorage.backend: s3`, Dagster and its run pods get the writer key and the four apps get the read-only key.
+  The value `ducklakeStorage.s3.keySecrets` names the Secret of each app, and its default is the reader Secret.
+  Path C gives each service its own key instead, as [Pad C: one S3 key per service](#pad-c-one-s3-key-per-service) describes.
   Give the reader key read access to the DuckLake bucket only, because a SQL console like duckdb-ui runs with the full authority of its key.
 
 - Zitadel never gets the Postgres superuser password.
@@ -222,7 +235,10 @@ fi
 - **Master key format**: ZITADEL expects a 32-character master key string. Generate one, for example, with `tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32`.
 - **Password complexity**: Zitadel's first human/admin password must include uppercase, lowercase, digits, and at least one symbol. For example, use `SrdpTest123!` rather than `srdpTest123`.
 
-The production values template enables PostgreSQL replication (`architecture: replication`) with a read replica. Daily backups via a CronJob are already configured in the base `values.yaml`.
+The production values template enables PostgreSQL replication (`architecture: replication`) with a read replica.
+The base `values.yaml` turns on a nightly dump of PostgreSQL to a volume in the cluster.
+A nightly backup outside the cluster is off by default.
+[Backup and recovery](#backup-and-recovery) describes both.
 
 ### Resource requests and limits
 
@@ -363,17 +379,28 @@ Run the recipes in this order.
    Create also `~/.config/platform/dhi.secrets` with mode 600 and the keys `DHI_USERNAME` and `DHI_TOKEN`.
    They are the login for the images on `dhi.io`, and every environment needs them.
    The recipe stops when a file or a key is missing.
-   Run it again after every apply that changes one of the values of the output `okms_secrets`.
+   Run it again after every apply that changes a value of the outputs `okms_secrets` or `lake_service_secrets`.
+   After the merge of the keys per service, dev first needs one `just padc-apply dev`, which creates the output `lake_service_secrets`.
 7. Run `just padc-use-kubeconfig <env>`.
 
 The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
 The recipe writes the plan and apply keys to the same secrets file.
+The `padc-bootstrap` recipe stops when only the old state file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate` exists, because an empty state gives a second state bucket.
+Rename that file to `ovhcloud-bootstrap-platform-<env>.tfstate`.
+A bucket with the old name stays in that state, so [section 2](#2-create-the-state-bucket) also applies to it.
 
 Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
 The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
 The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
-The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu, the DNS key, the Entra values of `srdp-entra` and the `dhi.io` login of `srdp-dhi-pull` in Secret Manager.
+The recipe `just padc-secrets <env>` puts these values in Secret Manager.
+
+- The generated platform secrets.
+- The outputs `okms_secrets` and `lake_service_secrets` of OpenTofu.
+- The DNS key.
+- The Entra values of `srdp-entra`.
+- The `dhi.io` login of `srdp-dhi-pull`.
+
 It keeps a generated value that already exists.
 It replaces the DNS key, the Entra values and the `dhi.io` login when the local files hold other data.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
@@ -381,21 +408,28 @@ The section [Build and remove an environment](#pad-c-build-and-remove-an-environ
 
 The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
 The failed apply leaves the bucket in state as tainted.
+A new run then plans a replacement, and the recipe stops, because it never deletes the state bucket.
 Recover with these steps.
 
 1. Go to `deploy/opentofu/ovhcloud/bootstrap`.
 2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/platform/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
 3. Set `OVH_ENDPOINT=ovh-eu`.
-4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
+4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap-platform-<env>.tfstate"`.
 5. Run `tofu state rm ovh_cloud_storage_object_bucket.state`.
 6. Run `tofu import ovh_cloud_storage_object_bucket.state '<project>/<REGION>_<bucket>'`.
-7. Use the full id, for example `<project>/GRA_srdp-hhs-tfstate-<suffix>`.
+7. Use the full id, for example `<project>/GRA_platform-tfstate-<suffix>`.
 8. Run `just padc-bootstrap <env>` again.
 
 A bucket name without `<project>/<REGION>_` gives the error "expected REGION_NAME".
 The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file with secrets in the current directory.
 Delete that file after the import.
 Git ignores it.
+
+For path B, these steps differ.
+
+- Replace steps 2 and 3 with `source ../secrets.sh`.
+- In step 4, use the state file `ovhcloud-bootstrap.tfstate`.
+- In step 8, run `just prod-bootstrap`.
 
 ## Pad C: build and remove an environment
 
@@ -407,7 +441,7 @@ First run steps 1 to 4 of [the account section](#pad-c-accounts-per-environment)
 Then run `just padc-up <env>`.
 The recipe does these steps.
 
-1. It applies `pad-c/envs/<env>` in two passes and writes the kubeconfig.
+1. It applies `lakehouse/envs/<env>` in two passes and writes the kubeconfig.
 2. It runs `just padc-secrets <env>`.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
@@ -419,7 +453,23 @@ The recipe stops when the hub plan has changes.
 Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
 With a mesh router, `padc-up` stops at the hub plan.
 To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and then `just padc-hub-apply`.
+Do not leave it out when a change renames the DNS policy, such as the change to `platform-dns-<env>` (#356).
+Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `iam/policy/edit`.
 You can run the recipe again after each failure.
+
+Two changes must come before the first `just padc-up stage` or `just padc-up prod`.
+
+1. Pin the leaf of the environment to a chart version that knows `ducklakeStorage.s3.keySecrets`.
+   Version `0.1.0-rc.9` does not know it.
+2. Remove the ExternalSecrets `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` from `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml`.
+   Dev shares this file and needs both until its bucket switch (#388).
+
+The recipe waits until every ExternalSecret is ready.
+Stage and prod do not have the two paths of the shared keys, so without the second change the recipe fails at this wait.
+
+Do not run `just padc-up <env>` or `just padc-apply <env>` after a change of a resource name.
+The plan guard stops a plan that replaces a protected object, but these recipes can still apply false replacements of other types.
+Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
 Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-platform-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
@@ -430,7 +480,7 @@ Each entry of `TF_VAR_github_hook_cidrs` must be a prefix of `/20` or longer.
 Get the ranges with `gh api meta --jq '[.hooks[] | select(contains("."))]'`.
 A new Atlantis pin, a new tailscale pin, a new hook range or a new `operator_ssh_cidr` replaces the VM, and the hub plan shows this.
 For a new operator IP or hook range, follow the steps in `docs/11-operator-mesh.md`.
-Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, as described above.
+Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, except when a change renames the DNS policy, as described above.
 After a change of `ovhcloud-dev.secrets`, a hub run copies the new file to the VM (replace of `terraform_data.atlantis_env["nonprod/dev"]`).
 
 The Atlantis UI on port 4141 is reachable only over the mesh.
@@ -519,7 +569,7 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 - It stops without a comment when a newer push arrives.
 - It gives a warning and posts no comment when the pull request is still not mergeable after 15 minutes.
 - It then posts `atlantis plan` for dev and stage, `atlantis-prod plan` for prod, or both, as `github-actions[bot]`.
-- A change under `pad-c/modules/` plans both servers.
+- A change under `lakehouse/modules/` plans both servers.
 - A change of `envs/<env>/DESTROY` plans the server of that environment.
 - A change in the hub or in the docs posts no comment.
 - The authz script on the hub lets `github-actions[bot]` run only `plan`.
@@ -531,7 +581,7 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 
 Every push to a pull request of an environment shows `atlantis/plan`, `atlantis/policy_check` and `atlantis/apply` as success with "0/0 projects".
 This green status is false, because `silence-vcs-status-no-projects` is not set and autoplan is off.
-A real plan shows the status `atlantis/plan: deploy/opentofu/ovhcloud/pad-c/envs/<env>/default` and the plan comment.
+A real plan shows the status `atlantis/plan: deploy/opentofu/ovhcloud/lakehouse/envs/<env>/default` and the plan comment.
 Check the per-project status or the plan comment, and ignore the "0/0 projects" status.
 
 The workflow does not check the author of the pull request.
@@ -547,7 +597,7 @@ The authz change is live after a hub apply.
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
 
-1. It reads the state of `pad-d/envs/<env>` and stops while that state has resources.
+1. It reads the state of `integration/envs/<env>` and stops while that state has resources.
 2. It checks the DNS key of the environment.
 3. It suspends the Flux Kustomizations `infra` and `apps`.
 4. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
@@ -556,9 +606,16 @@ The recipe does these steps.
 7. It deletes the volumes.
    The drain also stops each remaining HelmRelease and deletes the `HelmChart` and `HelmRepository` objects of Flux.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
-   It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`.
+   It copies the lake bucket to `~/.local/share/platform/lake-<env>-<UTC>/<bucket>/`, with the key of the bucket owner.
    It empties the bucket.
+   On dev, it does the same for the old bucket `ducklake_bucket`, with the writer key.
    It opens a pull request from `platform-deploy-agent` that adds `envs/<env>/DESTROY`.
+
+After the merge of the keys per service, run `just padc-apply dev` before the first `just padc-down dev`.
+Without that apply, step 8 fails after the drain, because the output `lake_bucket` does not exist.
+
+Each run of `just padc-down <env>` makes a new copy folder.
+Keep the folders of earlier runs, because an earlier run can already have emptied a bucket.
 
 Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
@@ -578,12 +635,12 @@ If path D runs in the environment, step 1 stops the recipe before any change.
 Run `just padd-down <env>` first, as [the pad D section](#pad-d-integration-cluster-per-environment) describes.
 The recipe also stops when it cannot read the state of path D.
 Run `just padc-access <env>` first if the access state of the environment predates the pad D policy.
-The PLAN account reads `pad-d/<env>.tfstate` only after that run.
+The PLAN account reads `integration/<env>.tfstate` only after that run.
 A state that does not exist yet counts as empty.
 
 ### Destroy through Atlantis
 
-The pull request of step 8 holds one new file, `deploy/opentofu/ovhcloud/pad-c/envs/<env>/DESTROY`.
+The pull request of step 8 holds one new file, `deploy/opentofu/ovhcloud/lakehouse/envs/<env>/DESTROY`.
 The file must be a regular file.
 A symlink is refused.
 Atlantis then runs `plan -destroy` and a destroy apply for this root.
@@ -592,13 +649,13 @@ Use `atlantis-prod` instead of `atlantis` for prod.
 
 1. Wait until the checks of the pull request are green.
    The workflow `Atlantis plan` then posts the plan comment, as [When the plan runs](#when-the-plan-runs) describes.
-2. If no plan appears, comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+2. If no plan appears, comment `atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>`.
 3. Read the plan in the pull request.
    The destroy guard accepts only delete, forget, no-op and read of a data source.
    It stops the plan on a delete of `ovh_okms_secret`.
    When the guard stops a destroy plan, the pull request shows only a generic message, because `padc-run` drops the error output of `padc-tofu`.
    To see the addresses, run `just _padc-tofu <env> PLAN plan -destroy -input=false` on your own machine.
-4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>`.
    For prod, only an approver from `atlantis_destroy_approvers` can apply.
    The hub variable defaults to `["CorneeldH"]`.
    Each name must match `^[A-Za-z0-9-]+$`, so a `[bot]` name or a glob is refused.
@@ -611,10 +668,12 @@ Use `atlantis-prod` instead of `atlantis` for prod.
 
 The copy of the bucket holds the objects but no DuckLake catalog.
 A destroy that stops after the recipe empties the bucket and before the apply finishes leaves a catalog that points to objects that are gone.
-Restore the objects from the copy, as the recovery sections of this page describe.
+Copy the objects back into the bucket, as step 5 of [Restore in an empty environment](#restore-in-an-empty-environment) does.
+That step was tested on the cluster of the recovery test.
+Nobody has tested it for path C.
 
 If the guard stops the plan on a delete of `ovh_okms_secret`, run `tofu state rm <address>` for each secret on your own machine.
-Then comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` on the pull request again.
+Then comment `atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>` on the pull request again.
 Use `atlantis-prod` for prod.
 
 The hub change for `atlantis_destroy_approvers` is live on the VM only after `just padc-hub-apply`.
@@ -638,8 +697,8 @@ Run it before and after the destroy and compare the versions.
 Pad D gives each environment a second Kubernetes cluster for the integration layer.
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
-For dev, the cluster goes into the project `srdp-hhs-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
-The root `pad-d/envs/dev` builds the network, the subnet, the gateway and the cluster in `srdp-hhs-demo`.
+For dev, the cluster goes into the project `platform-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
+The root `integration/envs/dev` builds the network, the subnet, the gateway and the cluster in `platform-demo`.
 Its state stays in the bucket of dev.
 The key `TF_VAR_integration_service_name` in `ovhcloud-dev.secrets` holds the project ID of demo.
 Set this key before you run `just padc-access dev`.
@@ -652,7 +711,7 @@ Run `just padc-apply dev` before `just padd-apply dev`.
 A smaller pool does not move a dev port that already has an address in the top quarter.
 Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
 Issue #246 ran these steps live on 2026-12-24.
-The target was the dev integration cluster in the project `srdp-hhs-demo`.
+The target was the dev integration cluster in the project `platform-demo`.
 The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
 The results of the Kustomizations, the NetworkPolicy and the netcheck below are measured results.
 
@@ -763,21 +822,23 @@ Provider `ovh/ovh` 2.27.0 can set the display name `<name>-integration` on the e
 Do not identify the new domain by its display name.
 Identify it by its ID.
 It is the domain that is not in the state as `ovh_okms.this`.
-The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/pad-c/access`, not in `pad-c/envs/<env>`.
+The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/lakehouse/access`, not in `lakehouse/envs/<env>`.
 
 1. Unset the other `OVH_*` and `AWS_*` variables in the shell.
 2. Run `set -a; . ~/.config/platform/ovhcloud-admin.secrets; . ~/.config/platform/ovhcloud-<env>.secrets; set +a`.
 3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
-4. Go to `deploy/opentofu/ovhcloud/pad-c/access`.
-5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
+4. Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
+5. If only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+   The recipe `padc-access` refuses to run without this rename.
+   Then run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
 6. Run `tofu state rm ovh_okms.integration`.
 7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
-8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access`.
+8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/lakehouse/access`.
     It can show a change of `display_name`.
     Stop when it shows a destroy or a replace of `ovh_okms.integration`.
 9. Run `just padc-access <env>` from the repo root.
     It sets both display names back.
-10. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access` again.
+10. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/lakehouse/access` again.
     It must show `No changes.`
 
 #### Repair a nodepool that is not in the state
@@ -791,7 +852,7 @@ Only dev is tested.
 just _padd-tofu <env> APPLY import 'module.cluster.ovh_cloud_project_kube_nodepool.this' '<project>/<kube-id>/<nodepool-id>'
 ```
 
-In dev, `<project>` is the project `srdp-hhs-demo` (`TF_VAR_integration_service_name`), not the project of dev.
+In dev, `<project>` is the project `platform-demo` (`TF_VAR_integration_service_name`), not the project of dev.
 
 After pad D wrote `integration/api-address`, give the address to the mesh.
 
@@ -810,7 +871,7 @@ Apply the hub plan only when it changes `terraform_data.headscale_files` and not
 The hub plan can also show no change of `terraform_data.headscale_files`.
 In the region `eu-west-rbx` the API of each Managed Kubernetes cluster resolves to one shared address.
 The route of the integration cluster is then the same /32 as the route of the pad C cluster.
-`local.all_routes` in `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf` removes the duplicate, so the ACL does not change.
+`local.all_routes` in `deploy/opentofu/ovhcloud/lakehouse/hub/headscale.tf` removes the duplicate, so the ACL does not change.
 Run `headscale nodes list-routes` on the hub to check that the router serves the route.
 
 In dev the hub step is applied, and the route works through the mesh (tested on 2026-12-24, #393).
@@ -820,6 +881,7 @@ Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the 
 1. Add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
    Without an operator, the ACL lets no client reach the route.
 2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
    The plan replaces only `terraform_data.headscale_files`.
 3. Run `just padc-hub-apply`.
 4. Join the mesh as `probe@` with a separate `tailscaled` and `--accept-routes`.
@@ -828,6 +890,7 @@ Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the 
 6. Delete the node and the Headscale user `probe`.
 7. Remove `probe` from `TF_VAR_operators`.
 8. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, check the plan, and run `just padc-hub-apply`.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
 
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
@@ -853,11 +916,48 @@ Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
 The recipes read that file, so an inline variable does not override it.
 Then run `just padc-apply <env>`.
 
+### Resource requests and limits of the integration layer
+
+Every container of the chart `integration-chart` has requests and limits for CPU and memory.
+The defaults are in `deploy/kubernetes/integration-chart/values.yaml`.
+Each component has its own key: `kafkaConnect`, `uc3`, `camelSoap`, `soapStub`, `kafkaVerify`, `uc3SftpReceiver` and `graviteeSetup`.
+
+- Change one value in your values file, for example `kafkaConnect.resources.limits.memory`.
+  With Flux, change it in git, because Flux reverts a live edit.
+  Set it in `spec.values` of the HelmRelease `integration`.
+  For dev, edit `deploy/gitops/clusters/ovhcloud/integration-dev/apps/integration-values.yaml`.
+- Change the `uc3` key to change `uc3-replay`, because both use its resources and heap.
+- Change `<component>.javaOpts` together with `<component>.resources.limits.memory`.
+  Keep the Java heap (`-Xmx`) at half of the limit or less.
+
+A namespace with a `ResourceQuota` on CPU and memory needs no `LimitRange` for the pods of this chart.
+For example, use this quota:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: integration
+  namespace: integration
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 4Gi
+    limits.cpu: "10"
+    limits.memory: 8Gi
+```
+
+The chart ran under this quota on kind 0.33.0 with Kubernetes 1.37.0, without Gravitee.
+The run was a fresh install, followed by a `helm upgrade` that raised the memory request of Camel.
+The quota includes room for Gravitee.
+We computed that room from the requests and limits of chart `apim` 4.14.17.
+No test ran the Gravitee pods under this quota.
+
 ### Kafka on dev
 
 Only dev has a managed Kafka.
-The root `deploy/opentofu/ovhcloud/pad-d/envs/dev-kafka` makes it in `srdp-hhs-demo`, on the private network of dev.
-Its state key is `pad-d/dev-kafka.tfstate`.
+The root `deploy/opentofu/ovhcloud/integration/envs/dev-kafka` makes it in `platform-demo`, on the private network of dev.
+Its state key is `integration/dev-kafka.tfstate`.
 Kafka has the plan `production` with three `b3-8` nodes in `RBX`.
 It costs € 609.26 per month without VAT while it exists, so turn it off after use.
 A client signs in with its own certificate (mTLS).
@@ -881,9 +981,9 @@ A change that adds no key does not stop these Kustomizations.
 Do these steps one time, before you turn on Kafka for the first time.
 
 1. Check that the leaves of dev use a published release with both charts.
-   `srdp-chart` `0.1.0-rc.5` does not have the Kafka settings of `hr`.
-2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `srdp-hhs-demo`.
-   This step ran on dev on 2026-12-24 (#105), so skip it there unless `pad-c/access` changed.
+   `srdp-chart` has the Kafka settings of `hr` from `0.1.0-rc.9`.
+2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `platform-demo`.
+   This step ran on dev on 2026-12-24 (#105), so skip it there unless `lakehouse/access` changed.
 3. Run `just padc-apply dev`, which makes the role `hr_cdc`.
 4. Run `just padc-secrets dev`.
 5. Run `just padd-apply dev`, which writes `kafka-port`.
@@ -915,15 +1015,19 @@ The recipe does these steps.
 8. It runs the seed command `cdc-reset`, because each new Kafka starts at offset 0.
 9. It restarts `hr`, which reads the Kafka Secrets only at its start.
 
+The Dagster UI keeps its old list of sensors after the restart of `hr`.
+Select **Reload** for the code location `hr` to see `gold_event_sensor`, `uc3_delivery_sensor` and `uc3_lineage_sensor`.
+The sensors run without that reload.
+
 If the recipe stops after step 1, Kafka can be on and cost money.
 Repair the error and run the recipe again, or run `just padd-kafka-down dev`.
 
-Before you run the recipe again, make sure that no run of `hr_chain_job` is active.
+Before you run the recipe again, make sure that no run of `chain_job` is active.
 After an earlier run of the recipe, `hr` can read the source through CDC.
 The seed command `cdc-reset` clears the stored offsets, and an active run in CDC mode writes its old offsets back.
 
-1. Stop the schedule `hr_chain_schedule` in Dagster.
-2. Wait until `hr_chain_job` has no active run.
+1. Stop the schedule `chain_schedule` in Dagster.
+2. Wait until `chain_job` has no active run.
 3. Run `just padd-kafka-up dev --yes`.
 4. Start the schedule again.
 
@@ -970,7 +1074,7 @@ If it keeps stopping, [remove Kafka by hand](#remove-kafka-by-hand).
 A second run is safe.
 The recipe stops the Kafka workloads, drops the replication slot `hr_cdc` and destroys Kafka.
 Then it deletes the Kafka Secrets in both clusters and restarts `hr`.
-At the end it prints the resources of `pad-d/envs/dev` that still exist.
+At the end it prints the resources of `integration/envs/dev` that still exist.
 
 The slot goes first, because Postgres keeps its WAL for a slot without a reader until the disk is full.
 If the recipe cannot drop the slot, it stops before the destroy and prints the SQL.
@@ -1028,7 +1132,7 @@ These steps are not tested on dev.
    Do not go on after an error, because Postgres then keeps its WAL until the disk is full.
 
 4. Run `just _padd-kafka-tofu dev APPLY destroy -input=false -auto-approve`.
-   Add `-refresh=false` when it stops with `Unsupported attribute`, because the state of `pad-d/envs/dev` then has no outputs.
+   Add `-refresh=false` when it stops with `Unsupported attribute`, because the state of `integration/envs/dev` then has no outputs.
 5. Run `just _padd-kafka-tofu dev APPLY state list` and check that the output is empty.
 6. If the integration cluster exists, delete its Kafka Secrets.
 
@@ -1119,7 +1223,19 @@ It had `wal_level = logical`, `max_replication_slots = 20` and `max_wal_senders 
 It used 31 of its 100 connections before Gravitee was installed.
 
 The trial did not measure Kafka Connect with Debezium, UC3 or Camel against this Kafka.
-The recipes `padd-kafka-up`, `padd-kafka-down`, `padd-soap-send`, `padd-uc3-check` and `padd-uc3-replay` have not run on dev yet.
+
+The whole chain ran on dev on 2026-12-25, as a fresh install of the integration layer with `integration-chart` `0.1.0-rc.9`.
+[The verification note](research/2026-12-25-issue-105-verificatie-dev.md) has the versions and all results.
+
+| Question | Result |
+|:---|:---|
+| Duration of `padd-kafka-up` | 9 min 22 s, of which 6 min 39 s for the Kafka service |
+| Duration of `padd-uc3-check` | 8 min 22 s, because the chain starts every ten minutes |
+| Duration of `padd-kafka-down` | 2 min 21 s, and the state was empty after it |
+| Memory of the integration node while Kafka is on | 4006 Mi, which is 67 % |
+| Connections on Postgres before and after `padd-kafka-up` | 62 and 67 of 100 |
+
+The recipe `padd-uc3-replay` ended without an error, but there was no failed event to deliver.
 
 ## Pad C: SRDP through Flux
 
@@ -1153,7 +1269,7 @@ It makes a new client only when the stored client is not usable.
 ## Pad C: public load balancer
 
 An MKS cluster with `disable_public_networking` makes only private load balancers.
-So OpenTofu makes the public load balancer of each environment in the module `pad-c/modules/public-lb`.
+So OpenTofu makes the public load balancer of each environment in the module `lakehouse/modules/public-lb`.
 The load balancer has its own Floating IP, TCP listeners on 80 and 443, and one pool per port.
 Each node is a member of each pool, on the NodePorts 30080 and 30443 of the public Traefik.
 The pools send a PROXY v2 header, and Traefik trusts that header only from the subnet of the environment.
@@ -1177,22 +1293,60 @@ The first pass applies only the network and the cluster.
 The second pass reads the nodes of the cluster and saves a plan of the rest.
 Both passes apply a saved plan that the recipe checks first.
 The recipe stops when the plan creates an object that is already in the state.
-It also stops when the plan deletes anything in `module.storage`, as part of a replace too.
+It also stops when the plan deletes anything in `module.storage` or `module.storage_per_service`, as part of a replace too.
+Each recipe with the plan guard also stops when the plan deletes or replaces a protected object.
+The protected types are cluster, database, network, subnet, load balancer and bucket.
+`PROTECTED_TYPES` in `src/srdp/setup/plan_guard.py` is the list.
+Atlantis has the same guard, and the VM knows the second module only after a `just padc-hub-apply`.
+Only `just padc-s3-key-replace <env> <service>` can replace the S3 user of one service, as the [runbook for a leaked key](12-leaked-s3-key.md) describes.
 In a new environment the state holds no objects, so the first create goes on.
 The recipes `just padd-apply <env>` and `just padc-hub-apply` also apply a saved plan.
-They stop only when the plan creates an object that is already in the state.
-They have no protected prefix, so a plan that deletes an object does not stop them.
+They have no protected prefix.
+So a deletion of another type, such as an S3 key, does not stop them.
 For `just padc-hub-apply`, run `just padc-hub-plan` first.
+
+**Write an address that holds a key.**
+The address of an S3 user of a service ends with a key, such as `service["hr"]`.
+The nested `just` recipes remove normal double quotes, and OpenTofu then cannot read the address.
+Put three backslashes before each double quote, and put single quotes around the address.
+
+```bash
+just _padc-tofu <env> APPLY untaint 'module.storage_per_service.ovh_cloud_project_user.service[\\\"hr\\\"]'
+```
+
+Use the same form with `state rm`.
+For a direct `tofu` command, keep the normal double quotes and use only the single quotes around the address.
+
+**Caution:** each destroy recipe removes a whole stack and its data.
+No recipe removes a single protected object.
+To remove a whole stack on purpose, use its destroy recipe:
+
+- `just padc-down <env>` deletes the volumes, empties the lake bucket and opens a destroy pull request.
+  The cluster, network, load balancer and Postgres stay until Atlantis applies it, see [Destroy through Atlantis](#destroy-through-atlantis).
+- `just padd-down <env>` removes the integration cluster of pad D and its network. On dev, it also removes Kafka.
+- `just padd-kafka-down dev` removes the managed Kafka of dev, with its topics and users.
+- `just ops-lb-down <env>` removes the ops load balancer.
+
+Remove the stacks in this order: `ops-lb-down` (dev only), `padd-down`, then `padc-down`.
 
 **Recover tainted DuckLake storage.**
 The first create of the bucket can fail while a new S3 user propagates.
-The bucket is then in the state as tainted, and each next `just padc-apply <env>` stops with `tainted` in the message.
+The bucket or a user is then in the state as tainted, and each next `just padc-apply <env>` stops with `tainted` in the message.
 Do these steps. They are not tested live.
 
-1. Look in the OVHcloud console whether the bucket exists.
-2. If the bucket exists, run `just _padc-tofu <env> APPLY untaint <address>` with the address from the message.
-3. If the bucket does not exist, run `just _padc-tofu <env> APPLY state rm <address>`.
+1. Look in the OVHcloud console whether the object exists.
+2. If the object exists, run `just _padc-tofu <env> APPLY untaint <address>` with the address from the message.
+3. If the object does not exist, run `just _padc-tofu <env> APPLY state rm <address>`.
 4. Run `just padc-apply <env>` again.
+
+The same steps apply to another tainted protected object, such as a cluster.
+In steps 2 and 3, use the command for your stack from step 3 of "Recover a falsely deleted object".
+In step 2, replace `state rm <address>` with `untaint <address>`.
+In step 4, run the apply recipe of that stack, such as `just padd-kafka-up dev --yes` for Kafka.
+
+**Caution:** the deletion of a database or a bucket loses its data for good.
+If the tainted object exists but is broken, delete it in the OVHcloud console.
+Then do steps 3 and 4.
 
 In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
 Run `just padc-up <env>` or `just padc-apply <env>` for the first build.
@@ -1211,14 +1365,22 @@ Run `just padc-apply <env>` after each change of the nodes.
 After the last old node is gone, all members are `ERROR` and the public sites are down.
 They come back after the next `just padc-apply <env>`.
 
-A full plan can show any object as deleted and created again, such as the bucket `ovh_cloud_storage_object_bucket.ducklake` or the S3 key `ducklake_writer`.
+A full plan can show any object as deleted and created again, such as the lake bucket or the S3 user of a service.
 The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
 An apply of such a plan tries to create the object again.
 So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>`, `just padc-hub-apply`, `just padc-access <env>`, `just padc-bootstrap <env>` and `just prod-bootstrap` stop with an error that names the object.
-An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports `padc-run: the plan of <env> creates an object that is already in the state, or deletes protected storage (#261).`
-Run the recipe again, because the next plan usually has no such change.
+An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports this message:
+
+```text
+padc-run: the plan of <env> creates an object that is already in the state, or deletes or replaces a protected object (#261, #483). To see the addresses, run just _padc-tofu <env> PLAN plan -input=false on your own machine, from the branch of the pull request. See "Recover a falsely deleted object", "Recover tainted DuckLake storage" and "Pad C: rename a cloud resource" in docs/06-deployment.md.
+```
+
+For a false 404, run the recipe again, because the next plan usually has no such change.
 For Atlantis, comment `atlantis plan` and then `atlantis apply`.
 Never run `tofu apply` without the recipe.
+The exception is a change of a resource name.
+Then do not run these recipes, and follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource).
+Its separate steps run outside the plan guard, so they check each saved plan themselves.
 
 **Recover a falsely deleted object.**
 Use these steps when the recipe stops again with the same address.
@@ -1227,11 +1389,20 @@ Do these steps. They are not tested live.
 1. Look in the OVHcloud console whether the object exists.
 2. If the object exists, wait a few minutes and run the recipe again.
 3. If the object does not exist, remove the address from the state with the command for your stack.
+   An address with a key needs the quotes that "Write an address that holds a key" shows.
+   If the address is the S3 user of a leaked key, first follow the [runbook for a leaked key](12-leaked-s3-key.md#the-recipe-stops).
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
-   - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
-   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
-   - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
+   - Kafka: `just _padd-kafka-tofu dev APPLY state rm <address>`
+   - Ops load balancer: `just _ops-lb-tofu <env> APPLY state rm <address>`
+   - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/lakehouse/hub`
+   - Access: if only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+     Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
+     Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
+     Then run `tofu state rm <address>`.
+   - Bootstrap: go to `deploy/opentofu/ovhcloud/bootstrap`.
+     Run the same `tofu init` with the file `ovhcloud-bootstrap-platform-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B.
+     Then run `tofu state rm <address>`.
    - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
    For the hub, run `just padc-hub-plan` before each new `just padc-hub-apply`, because the saved hub plan is stale after `state rm`.
@@ -1257,9 +1428,9 @@ The core chart keeps the read-write webserver as the default.
 
 To add the layer to a leaf, do these steps.
 
-1. Release the chart with the class filters and the pad C API switch.
-2. Set the new chart pin in the leaf.
-   Dev keeps chart `0.1.0-rc.5` until #356 and does steps 1 and 2 in another way, as step 10 of [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
+1. Release a chart with the class filters and the pad C API switch.
+   Chart `0.1.0-rc.7` has both, so skip this step for that pin or a newer one.
+2. Set the chart pin in the leaf.
 3. Add `ops` to `apps/kustomization.yaml` of the leaf.
    Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
@@ -1271,7 +1442,7 @@ It ran on 2026-12-24 on Kubernetes 1.35.11, as an upgrade of an existing install
 
 Dev has a quota of one load balancer, and the public Traefik uses it ([#264](https://github.com/ceferonl/polder/issues/264)).
 Dev therefore has no private load balancer of its own yet.
-Until #278, the operator route of dev runs through a load balancer in `srdp-hhs-demo`.
+Until #278, the operator route of dev runs through a load balancer in `platform-demo`.
 The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state key `ops-lb/dev.tfstate`.
 
 The route is this.
@@ -1304,9 +1475,9 @@ The dev leaf lists `ops`.
 
 **Rights.**
 These steps are step 1 of "Build it the first time".
-The policy `srdp-hhs-dev-apply-ops-lb` in `pad-c/access` gives the apply account of dev 16 actions in `srdp-hhs-demo`.
+The policy `platform-dev-apply-ops-lb` in `lakehouse/access` gives the apply account of dev 16 actions in `platform-demo`.
 They are create, get, edit and delete for the load balancer, the listener, the pool and the member.
-The list is the local `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/pad-c/access/main.tf`.
+The list is the local `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/lakehouse/access/main.tf`.
 The policy is off by default.
 To turn it on, do these steps.
 
@@ -1328,6 +1499,7 @@ Do these steps in this order.
    Until step 10, expect no healthy member.
 5. Run `just padc-secrets dev`, which writes `ops-lb-source-cidr`, `ops-lb-ip` and `mesh/routes`.
 6. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns` and review the plan.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
    Expect a replace of `terraform_data.headscale_files`, which holds the new DNS record.
    Expect also a replace of `terraform_data.atlantis_env["nonprod/dev"]`, because step 1 changed `ovhcloud-dev.secrets`.
 7. If the plan changes the hub, run `just padc-hub-apply`.
@@ -1335,18 +1507,17 @@ Do these steps in this order.
 9. Run `just padd-netcheck dev`.
 10. Do the steps under "To add the layer to a leaf" for the dev leaf.
     The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
-    Chart `0.1.0-rc.5` does not have it, so the patch `srdp-operator-split.yaml` of the dev leaf sets it.
-    The patch also points the API at the read-only Dagster webserver.
+    Chart `0.1.0-rc.7` and newer versions have the filter.
+    The chart also points the API at the read-only Dagster webserver.
     Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
     Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
     Merge `ops` last, in a separate change.
-    Remove the patch when #356 pins a `platform-v*` chart.
 11. Run `just padd-netcheck dev` again, which now checks the NodePort.
 
 Step 4 can fail because another port in demo already has `10.10.15.253`.
 
 1. Choose a free address in the integration pool.
-2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/pad-c/envs/dev/mesh.tf` through a pull request.
+2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/lakehouse/envs/dev/mesh.tf` through a pull request.
    Change the tests that expect `10.10.15.253` in the same pull request.
 3. Do "Build it the first time" again from step 2.
 
@@ -1396,6 +1567,9 @@ The delete of a node through the OVHcloud API also lowers `desiredNodes` of the 
 
 **After a new mesh router.**
 A new mesh router has a new private address.
+A [rename](#pad-c-rename-a-cloud-resource) also replaces the router.
+In a rename, follow the steps of that section.
+Do not use the steps below then, because steps 1 and 4 apply a full plan.
 The listener allows the old address until `ops-lb-apply` reads the new one.
 
 1. Run `just padc-apply dev`.
@@ -1416,13 +1590,245 @@ The output `node_addresses` can be stale in the same way.
 2. Run `just ops-lb-down dev`.
 3. Set `TF_VAR_ops_lb_access` to `false` and run `just padc-access dev`.
 
+## Pad C: rename a cloud resource
+
+The provider renames a resource in place, but its plan shows the `id` as `known after apply`.
+Each dependent resource then looks like a replacement in a full plan.
+This includes the cluster, the node pool, the subnet and the load balancer.
+
+**Warning:** never apply such a full plan, because it deletes the cluster.
+The plan guard stops a recipe or an Atlantis apply when its plan replaces a protected object, such as the cluster ([#483](https://github.com/ceferonl/polder/issues/483)).
+The separate steps of this section use `-target` and run outside the plan guard.
+Read each saved plan yourself before you apply it.
+
+The plan guard does not stop the replacement of other types, such as the gateway or the node pool.
+Therefore these commands can still apply a false replacement of those types.
+Do not use them until the full plan of each root shows `No changes`.
+This is also true when another section or page tells you to run one of them.
+
+- `just padc-up <env>`
+- `just padc-apply <env>`, because its first pass also takes the network and the cluster
+- `just padd-apply <env>`
+- `just ops-lb-apply dev`
+- `atlantis apply` and `atlantis-prod apply` in a comment on a pull request
+
+The workflow `Atlantis plan` posts `atlantis plan` by itself on a pull request that changes a name.
+That plan changes nothing, so you can leave it there.
+
+These facts come from the live run of 2026-12-25.
+The commands with a check are newer, and only offline tests cover them.
+
+### Order
+
+Rename one resource in each step, in this order.
+
+| Root | Recipe | Order of the `-target` addresses |
+|:---|:---|:---|
+| `lakehouse/envs/<env>` | `just _padc-tofu <env> APPLY` | 1. `module.network.ovh_cloud_network_private_vrack.this`<br>2. `module.network.ovh_cloud_network_private_vrack_subnet.this`<br>3. `module.network.ovh_cloud_gateway.this`<br>4. `module.public_lb.ovh_cloud_floating_ip.this`<br>5. `module.public_lb.ovh_cloud_loadbalancer.this`<br>6. `module.cluster.ovh_cloud_project_kube.this`<br>7. `module.cluster.ovh_cloud_project_kube_nodepool.this`, then `module.public_lb.ovh_cloud_loadbalancer_pool.this`<br>8. `module.public_lb.ovh_cloud_loadbalancer_listener.this`<br>9. `module.postgres.ovh_cloud_project_database.this` |
+| `integration/envs/<env>` | `just _padd-tofu <env> APPLY` | 1. `ovh_cloud_network_private_vrack.integration` (dev only)<br>2. `ovh_cloud_network_private_vrack_subnet.integration`<br>3. `ovh_cloud_gateway.integration`<br>4. `module.cluster.ovh_cloud_project_kube.this` |
+| `ops-lb/envs/dev` | `just _ops-lb-tofu dev APPLY` | 1. `ovh_cloud_loadbalancer.this`<br>2. `ovh_cloud_loadbalancer_pool.this`<br>3. `ovh_cloud_loadbalancer_listener.this` and `ovh_cloud_loadbalancer_pool_member.this` |
+
+The root `ops-lb` exists only for dev.
+Do it after the mesh router step of `lakehouse`, because its listener names the `/32` of the router.
+
+Give each address without an index, so that the step covers all instances.
+`just` drops the quotes of an address such as `-target='x["80"]'`.
+
+### Before the first step
+
+1. Before you change a name, make a full plan of each root.
+   Use `just padc-plan <env>`, `just padd-plan <env>` and, for dev, `just _ops-lb-tofu dev APPLY plan -input=false`.
+   Continue only when each plan shows `No changes`.
+   After a node change, for example, a plan creates pool members, and the check of "Each step" refuses that.
+2. Run the recipes from the repo root, on your own machine.
+3. Save the IDs of the network, subnet, gateway, cluster and load balancer of each root with the command below.
+   Use the recipe and the account of the root.
+
+| Root | Recipe and account |
+|:---|:---|
+| `lakehouse/envs/<env>` | `just _padc-tofu <env> PLAN` |
+| `integration/envs/<env>` | `just _padd-tofu <env> PLAN` |
+| `ops-lb/envs/dev` | `just _ops-lb-tofu dev APPLY` |
+
+The S3 key of the plan account cannot read `ops-lb/dev.tfstate`.
+Therefore `ops-lb` needs `APPLY` here, although the command only reads.
+
+```bash
+just _padc-tofu <env> PLAN show -json | jq -r '.values.root_module | recurse(.child_modules[]?) | .resources[]?
+  | select(.type | test("^ovh_cloud_(network_private_vrack(_subnet)?|gateway|loadbalancer|project_kube)$"))
+  | "\(.address) \(.values.id)"'
+```
+
+### Each step
+
+The first block makes a plan of one address and checks it.
+The second block checks the same plan file again and applies it.
+Run the blocks one at a time, because you read the plan between them.
+
+#### Plan one address
+
+Set `tf` to the recipe of the root in the table of [Order](#order).
+Give one `-target` for each address, when a step names two addresses together.
+
+```bash
+umask 077
+tf=(just _padc-tofu <env> APPLY)
+dir=$(mktemp -d)
+"${tf[@]}" plan -input=false -target=<address> -out="$dir/plan.tfplan" &&
+  "${tf[@]}" show -json "$dir/plan.tfplan" | jq -er '
+    (.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.address) \(.change.actions | join(","))"),
+    (if [.resource_changes[].change.actions] - [["no-op"], ["read"], ["update"]] == []
+     then "check: ok"
+     else error("STOP, the plan creates, deletes or replaces a resource") end)' ||
+  { rm -rf "$dir"; false; }
+```
+
+The directory is private, because a saved plan holds secrets.
+The check fails on each action other than `update`, `no-op` and `read`.
+The block then removes the plan and ends with an error.
+
+1. Stop if the block does not end with `check: ok`.
+2. Read the lines above `check: ok`.
+   Stop if a line names an address that you did not give.
+3. Read the plan itself.
+   Stop if it changes something other than the name.
+   Only the listener of `ops-lb` also gets another value, as [Mesh router](#mesh-router) describes.
+
+If you stop after `check: ok`, run `rm -rf "$dir"`.
+
+#### Apply the checked plan
+
+Run this block in the same shell.
+
+```bash
+"${tf[@]}" show -json "$dir/plan.tfplan" | jq -er '
+    (.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.address) \(.change.actions | join(","))"),
+    (if [.resource_changes[].change.actions] - [["no-op"], ["read"], ["update"]] == []
+     then "check: ok"
+     else error("STOP, the plan creates, deletes or replaces a resource") end)' &&
+  "${tf[@]}" apply -input=false "$dir/plan.tfplan"
+rm -rf "$dir"
+```
+
+Then run the first block again with the same address.
+Expect no lines above `check: ok`.
+Run `rm -rf "$dir"` after it.
+
+#### When the check stops
+
+1. Do not apply the plan in another way.
+2. If a line holds only `create`, the API probably answered 404 for an object that exists (#261).
+   Wait a few minutes and run the first block again.
+3. If a line holds `delete`, check the address that you gave.
+   Check also that you did each earlier address in the table.
+4. If the check stops again, stop the rename and find the cause.
+
+### Check after each step
+
+1. Run the command of "Before the first step" again.
+2. Compare the IDs with the saved IDs.
+3. Run `just padc-use-kubeconfig <env>`, or `just padd-use-kubeconfig <env>` for `integration`.
+4. Run `kubectl get nodes` with that kubeconfig.
+5. Stop if an ID is missing or differs, or if a node is not `Ready`.
+
+### The rest of each root
+
+A plan with `-target` does not show the resources that depend on the address.
+Only a full plan shows that no false replacement is left.
+
+1. After the last address, run the first block of "Each step" for the whole root.
+   Change only the option `-target=<address>`.
+    - In `lakehouse`, put `-exclude=module.mesh_router` in its place.
+    - In `integration` and `ops-lb`, leave the option out.
+2. If the block ends with `check: ok`, read the plan.
+   Here it can hold more than one address.
+3. Run the second block of "Each step".
+4. Run the first block again in the same way.
+   Expect no lines above `check: ok`.
+   Run `rm -rf "$dir"` after it.
+
+### Mesh router
+
+The rename changes the `cloud_init` of the mesh router, so OpenTofu replaces the router.
+Do this as the last, separate step of `lakehouse`.
+Skip this section when the environment has no mesh router.
+
+This step has its own check.
+The check accepts only a replace of `module.mesh_router[0].ovh_cloud_instance.this` and `module.mesh_router[0].terraform_data.cloud_init`.
+
+```bash
+umask 077
+tf=(just _padc-tofu <env> APPLY)
+dir=$(mktemp -d)
+"${tf[@]}" plan -input=false -target=module.mesh_router -out="$dir/plan.tfplan" &&
+  "${tf[@]}" show -json "$dir/plan.tfplan" | jq -er '
+    (.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.address) \(.change.actions | join(","))"),
+    (if [.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | [.address, .change.actions]]
+        - [["module.mesh_router[0].ovh_cloud_instance.this", ["delete", "create"]],
+           ["module.mesh_router[0].terraform_data.cloud_init", ["delete", "create"]]] == []
+     then "check: ok"
+     else error("STOP, the plan changes more than the mesh router") end)' ||
+  { rm -rf "$dir"; false; }
+```
+
+Stop if the block does not end with `check: ok`, and follow "When the check stops".
+Otherwise, read the plan and run this block in the same shell.
+
+```bash
+"${tf[@]}" show -json "$dir/plan.tfplan" | jq -er '
+    (.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.address) \(.change.actions | join(","))"),
+    (if [.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | [.address, .change.actions]]
+        - [["module.mesh_router[0].ovh_cloud_instance.this", ["delete", "create"]],
+           ["module.mesh_router[0].terraform_data.cloud_init", ["delete", "create"]]] == []
+     then "check: ok"
+     else error("STOP, the plan changes more than the mesh router") end)' &&
+  "${tf[@]}" apply -input=false "$dir/plan.tfplan"
+rm -rf "$dir"
+```
+
+Then do these steps.
+Do not follow "After a new mesh router" here, because it runs `just padc-apply dev` and `just ops-lb-apply dev`.
+
+1. If the apply ended with `No valid host was found`, OVHcloud has no capacity for the router.
+   Run the first block of this section again later.
+2. Run `headscale nodes list` on the Headscale VM, and check that the new router is online.
+3. If the apply ended with `Provider produced inconsistent result after apply` for the router, OpenTofu marked the router as tainted.
+   Run `just _padc-tofu <env> APPLY untaint 'module.mesh_router[0].ovh_cloud_instance.this'`.
+4. After that error, also run `just _padc-tofu <env> APPLY apply -refresh-only -input=false -auto-approve`.
+   This command changes only the state, and it writes the new router address to the outputs.
+5. Run `just _padc-tofu <env> PLAN output mesh_router_private_ip`.
+   Compare it with the address of the new router in the OVHcloud console.
+   If the two addresses differ, do step 4.
+6. Delete the old node of the router with `headscale nodes delete --identifier <node-id>`.
+7. Do the steps of "Check after each step".
+8. Make a full plan with `just padc-plan <env>`.
+   Expect `No changes`.
+   If the plan shows a change, follow "The rest of each root" without `-exclude`.
+9. For dev, do the three `ops-lb` steps in the table of [Order](#order), each as in "Each step".
+   In the plan of the listener, check that `allowed_cidrs` holds the `/32` of the new router, next to `integration_range`.
+   Then do "The rest of each root" for `ops-lb`.
+
+On dev, the operator route does not work between the replacement of the router and the apply of the listener.
+
+### Display name of an OKMS domain
+
+A new `display_name` of `ovh_okms` needs more actions on the domain than other changes.
+Give the temporary admin policy of `just padc-access <env>` these actions on the domain.
+
+- `okms:apiovh:resource/update`
+- `okms:apiovh:services/get`
+- `okms:apiovh:services/edit`
+
+The last two actions are necessary only for a rename.
+Without them, the provider gives a 404 `Service not found`.
+
 ## Pad C: monitoring on dev
 
 The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/polder/issues/378)).
 No cluster runs it yet.
 No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
 The rollout waits for [#356](https://github.com/ceferonl/polder/issues/356) and [#105](https://github.com/ceferonl/polder/issues/105).
-Dev has chart `0.1.0-rc.5`, which has no monitoring, and #356 changes that pin.
+Dev pins chart `0.1.0-rc.9`, which has the monitoring, and no leaf turns it on.
 Part 1 of #105 is merged, with the code of the integration layer.
 The live rollout of that layer on `integration-dev` is still open.
 Only offline tests cover this section.
@@ -1574,7 +1980,7 @@ Start only after #356 and #105 are closed and all Flux Kustomizations of both cl
 7. Merge one pull request with these changes.
    - Add `monitoring` under `components` in `dev/apps/kustomization.yaml`.
    - Add the key `OPS_LB_IP` to `integration-dev/config/externalsecret-network.yaml`.
-   - Add the Flux Kustomization `monitoring` to `pad-d/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
+   - Add the Flux Kustomization `monitoring` to `integration/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
    - Add `monitoring` to the suspend step of `padd-down`.
 8. Wait until Flux applied the component on dev.
    Do not run `helm install`.
@@ -1683,12 +2089,15 @@ You can run the recipe again.
 
 After three failed logins, OpenMetadata blocks the admin account for ten minutes.
 The recipe keeps trying, and the block ends by itself.
-Dev pins chart `0.1.0-rc.5`, whose image starts the sensor in the running state.
-That image ignores `OPENMETADATA_SENSOR_AUTOSTART`, so the sensor can cause this block before the setup.
+Dev pins chart `0.1.0-rc.9`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
+The image of chart `0.1.0-rc.7` ignores that setting, so its sensor can cause this block before the setup.
 
-Issue #356 pins a `platform-v*` chart, which renames the code location and therefore the sensor.
-The new sensor starts stopped.
-Run `just padc-openmetadata-setup dev` again after that change.
+The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.
+Run `just padc-openmetadata-setup dev` again after that upgrade.
+
+The upgrade from chart `0.1.0-rc.7` to `0.1.0-rc.9` renames the sensor to `openmetadata_sensor`.
+Before that upgrade, start with [Upgrade to the new Dagster names](#upgrade-to-the-new-dagster-names).
+The new sensor starts stopped, so run `just padc-openmetadata-setup dev` again after the upgrade.
 
 ### Log in
 
@@ -1712,7 +2121,7 @@ kubectl -n srdp create job --from=cronjob/cron-reindex reindex-<date>
 ## Pad C: managed PostgreSQL
 
 Each Pad C environment gets one managed PostgreSQL 18 service on the private subnet.
-The OpenTofu module `deploy/opentofu/ovhcloud/pad-c/modules/postgres` creates it.
+The OpenTofu module `deploy/opentofu/ovhcloud/lakehouse/modules/postgres` creates it.
 Dev and stage use plan `discovery` and flavor `b3-4`.
 Prod uses plan `production` and flavor `b3-8` with 2 nodes.
 The service runs in region `RBX`.
@@ -1729,14 +2138,15 @@ The root module has these outputs.
 - `postgres_admin_password`, which is sensitive.
 - `postgres_ca_certificate`.
 
-The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` builds the data of the Postgres and DuckLake S3 secrets of the environment.
+The module `deploy/opentofu/ovhcloud/lakehouse/modules/secrets` builds the data of the Postgres secrets of the environment.
 Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
-Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
+On dev, it also builds `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader`, with the keys `key-id` and `secret`.
 The same module builds `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region`, `ducklake-bucket`, `public-ip` and `subnet-cidr`.
 The `valuesFrom` of the HelmRelease `srdp` reads this secret (#131).
 OpenTofu does not write these secrets.
 It gives their data in the sensitive output `okms_secrets`, and `just padc-secrets <env>` writes them to Secret Manager.
+The recipe also writes the S3 keys per service from the output `lake_service_secrets`.
 A secret with new data gets a new version, and a secret with equal data stays as it is.
 Only `mesh_router` needs `TF_VAR_okms_id`, because the mesh router reads data sources of the OKMS.
 
@@ -1746,6 +2156,48 @@ Replace the port `20184` with `postgres_port`, because the service does not list
 The overlay sets `zitadel-db.enabled: false`, `setup.pgUser: avnadmin`, `setup.pgDatabase: defaultdb` and the `verify-full` SSL mode.
 The `srdp-setup` Job connects as `avnadmin` to database `defaultdb`, because the OVHcloud service has no database `postgres`.
 From there the Job creates the databases and roles.
+
+## Pad C: one S3 key per service
+
+Each service that reads or writes the lake has its own S3 user.
+A leaked key therefore opens only the layers of that service.
+For a leaked key, follow the [runbook for a leaked key](12-leaked-s3-key.md).
+Its table shows the layers of each service.
+
+The module `deploy/opentofu/ovhcloud/lakehouse/modules/storage-per-service` creates these objects.
+
+- One lake bucket, with a separate user as its owner.
+- One S3 user, one credential and one policy for each service.
+
+The sensitive output `lake_service_secrets` holds six paths of Secret Manager, each with the keys `key-id` and `secret`.
+
+- `srdp/srdp-ducklake-s3-hr`
+- `srdp/srdp-ducklake-s3-cbs-example`
+- `srdp/srdp-ducklake-s3-api`
+- `srdp/srdp-ducklake-s3-duckdb-ui`
+- `srdp/srdp-ducklake-s3-streamlit`
+- `srdp/srdp-ducklake-s3-marimo`
+
+The recipe `just padc-secrets <env>` writes these paths, and an ExternalSecret reads each path.
+The chart layer `values-padc.yaml` gives each app and each code location its own Secret.
+The key of the bucket owner does not go to Secret Manager.
+It is in the sensitive outputs `lake_owner_access_key_id` and `lake_owner_secret_access_key`.
+Only `just padc-down <env>` and `just padc-s3-key-check <env>` use it.
+
+The recipe `just padc-s3-key-check <env>` measures which layers each key opens.
+It reads, lists and writes test objects with each key.
+It succeeds when all answers match the rights for five minutes, and it fails after 20 minutes.
+
+Dev uses the shared keys `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` until its bucket switch (#388).
+Until then, dev has the old module `storage` next to the new module.
+Before that switch, do not pin dev to a chart that knows `ducklakeStorage.s3.keySecrets`.
+Such a chart uses the new keys, and they do not open the old bucket.
+Stage and prod have only the new module.
+Offline tests cover the module and the recipes, and no live run exists yet.
+
+The stacks on other clouds also load `values-padc.yaml`, and they keep one writer key and one reader key.
+There, `ducklakeStorage.s3.keySecrets` names the reader Secret for each app.
+The ExternalSecrets `srdp-ducklake-s3-cbs-example` and `srdp-ducklake-s3-hr` are aliases that read the writer key.
 
 ## Quick reference: full deployment flow
 
@@ -1777,6 +2229,10 @@ KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml \
   uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp <LB_IP>.nip.io
 just prod-hr-chain
 just prod-oeapi-check
+
+# 6. Nightly backup outside the cluster (optional)
+just prod-backup-bucket
+# → Follow the steps in "Turn on the nightly backup"
 ```
 
 ## Verifying published images
@@ -1938,7 +2394,7 @@ Follow these steps in order.
 5. Run the command `oidc-kind` of `src/srdp/setup/local_secrets.py` again, as step D of section 7 shows.
    This adds the redirect URIs of the apps `api`, `dagster`, `duckdb`, `marimo`, `marquez` and `streamlit`, which login needs.
 6. Run `just prod-hr-chain`.
-   The recipe starts the job `hr_chain_job` and waits for its result.
+   The recipe starts the job `chain_job` and waits for its result.
    The recipe logs the launched run and each status change at INFO.
 7. Run `just prod-oeapi-check`.
    The recipe prints the status code of the OEAPI for three calls.
@@ -1959,6 +2415,43 @@ It writes the service accounts to `~/.config/platform/zitadel-service-accounts-k
 
 An image cannot set both `platform: true` and `project: true`.
 The chart fails the render when it does.
+
+### Upgrade to the new Dagster names
+
+Follow these steps once, when a cluster upgrades to the first release with the job `chain_job`.
+Older releases have the schedule `hr_chain_schedule`, and the oldest releases have `hhs_hr_chain_schedule`.
+The sensor names of an older release have the same prefix, `hr_` or `hhs_hr_`.
+These steps matter because a new run-status sensor starts at the latest event, and `chain_schedule` does not see a run of the old job.
+
+1. Write down which sensors are on and which are off in the Dagster UI.
+2. Turn off the old schedule in the Dagster UI.
+3. Wait until no run is active.
+4. Wait until the event sensor `hr_gold_event_sensor` has a tick after the end of the last run.
+   Skip this step if the sensor is off or absent.
+5. Wait until the lineage sensor `hr_openlineage_sensor` has a tick after the end of the last run.
+   Skip this step if the sensor is off.
+6. Wait until the OpenMetadata sensor `hr_openmetadata_sensor` has a tick after the end of the last run.
+   Skip this step if the sensor is off or absent.
+7. Upgrade the cluster to the new release.
+   On path B, do steps 1 and 3 of [Run the platform layer on path B](#run-the-platform-layer-on-path-b).
+   On pad C, set the chart version in the leaf that [Pad C: SRDP through Flux](#pad-c-srdp-through-flux) names.
+8. Check in the Dagster UI that `chain_schedule` is on.
+9. Set each renamed sensor to the status that you wrote down.
+   Dagster gives every renamed schedule and sensor its default status.
+
+### Roll back to the old Dagster names
+
+Follow these steps when a cluster goes back from the job `chain_job` to an older release.
+These steps matter because each run has its own pod, and the old schedule does not see an active run of `chain_job`.
+Two chains can then load the same rows.
+
+1. Turn off `chain_schedule` in the Dagster UI.
+2. Wait until no run is active.
+3. Roll back the cluster to the older release.
+   On path B, do steps 1 and 3 of [Run the platform layer on path B](#run-the-platform-layer-on-path-b) with the older version.
+   On pad C, set the older chart version in the leaf that [Pad C: SRDP through Flux](#pad-c-srdp-through-flux) names.
+4. Check in the Dagster UI that the old schedule is on.
+   Turn it on if it is off.
 
 ### Make a release
 
@@ -2025,29 +2518,862 @@ Secrets are managed through environment-specific mechanisms and are never commit
 
 ## Backup and recovery
 
-PostgreSQL backups are automated via the Bitnami Helm chart's built-in CronJob, configured in `values.yaml`:
+### What the chart backs up
+
+The chart has two nightly CronJobs for backups.
+The schedules are in UTC.
+
+| CronJob | What it saves | Where | Default |
+|:---|:---|:---|:---|
+| `db-postgresql-primary-pgdumpall` | A dump of PostgreSQL | A volume in the cluster | On, at 02:00 |
+| `srdp-offsite-backup` | A dump of PostgreSQL and the data files of DuckLake | An S3 bucket outside the cluster | Off, at 01:00 when you turn it on |
+
+The first name applies with `architecture: replication`, which `values-prod.example.yaml` sets.
+Without replication, the name is `db-postgresql-pgdumpall`.
+The volume has the same name as its CronJob.
+
+If you lose the cluster, you also lose the dump on the volume.
+That dump also has no data files of DuckLake.
+Turn on the [nightly backup outside the cluster](#nightly-backup-outside-the-cluster) for a backup that survives this loss.
+
+Both dumps hold all roles and all six databases: `zitadel`, `dagster`, `marquez`, `ducklake`, `ods` and `hr`.
+The database `hr` exists only with the HR layer.
+With `lakekeeper.enabled: true`, the dumps also hold the databases `lakekeeper` and `openfga`.
+No backup of the chart holds the files of the Iceberg warehouse.
+The databases share one PostgreSQL instance.
+
+The rest of this section is about the dump on the volume.
+Its settings are in `values.yaml`, under `zitadel-db`:
 
 ```yaml
 backup:
   enabled: true
   cronjob:
     schedule: "0 2 * * *"
+    retentionDays: 14
     storage:
       size: 8Gi
       resourcePolicy: "keep"   # PVC survives helm uninstall
 ```
 
-All four databases (Zitadel, Dagster, Marquez, DuckLake catalog) are backed up because they share the same PostgreSQL instance. The `resourcePolicy: keep` ensures backup PVCs survive accidental `helm uninstall`.
+A Job deletes dumps that are `retentionDays` old or older.
+It does this only after its own dump is complete.
+The first good run after an upgrade to this version therefore deletes all dumps of 14 days and older.
+Set `retentionDays` to a whole number of 1 or more.
+The chart refuses any other value.
 
-For DuckLake data files on object storage, bucket versioning on your provider allows file-level recovery.
+One dump can take at most 1 hour.
+After 1 hour, the script stops `pg_dumpall` with an error and keeps the old dumps.
+Kubernetes then tries the dump again some times, so the Job can run for several hours before it fails.
+The chart has no setting for this limit.
+
+Make sure that the volume has room for all dumps of the retention period.
+The volume must be larger than `(retentionDays + 2) × the size of one dump`.
+The 2 extra dumps are the new dump and a margin of one day.
+With 14 days and 8Gi, one dump can be at most 512 MiB.
+On a full volume, each dump fails, and the Job then deletes nothing.
+The volume does not recover by itself.
+[Troubleshooting](07-troubleshooting.md#the-dump-on-the-volume-fails-with-no-space-left-on-device) gives the manual recovery.
+
+Without a copy of the data files, a dump restores reliably only within 2 days, and only while the original data files exist.
+After that, the [DuckLake maintenance](#ducklake-maintenance) can have deleted files that the dump names.
+An older dump needs a copy of the data files from the same moment, as the nightly backup outside the cluster makes.
+
+These 2 days hold only while the same catalog runs.
+After a loss of PostgreSQL, `srdp-setup` makes a new, empty catalog that knows none of the old files.
+The job then stops with `ForeignFileError` and keeps the files that are older than the new catalog.
+Dagster keeps the state of its schedules in the database `dagster`.
+Without that state, `lake_maintenance_schedule` is on after the redeploy.
+
+After a loss of PostgreSQL, keep `lake_maintenance_schedule` stopped until the dump is back:
+
+1. If the database `dagster` still exists, stop the schedule before the redeploy.
+2. If the database `dagster` is also lost, load the dump before you start Dagster.
+   [Restore in an empty environment](#restore-in-an-empty-environment) gives this order.
+3. If Dagster already runs on the new catalog, stop the schedule immediately.
+4. Start the schedule after the dump is back.
+
+The volume stays after `helm uninstall`.
+The recipe `just prod-uninstall` deletes the volume with the dumps.
+
 The OVHcloud demo stack does not version the DuckLake bucket.
 A versioned bucket keeps old object versions, and `tofu destroy` only deletes an empty bucket.
 
-| Scenario | Recovery |
+### What was tested
+
+The recovery test of [#383](https://github.com/ceferonl/polder/issues/383) ran on 2026-12-24 and 2026-12-25.
+It destroyed a cluster and its data bucket, and restored the platform in an empty environment.
+
+| Item | Value |
 |:---|:---|
-| Accidental table drop | Restore DuckLake catalog from `pg_dump`, re-attach Parquet files |
-| PostgreSQL PVC loss | Restore from backup PVC |
-| Full cluster loss | Re-provision with OpenTofu, restore PostgreSQL, data files on object storage |
+| Target | OVHcloud Managed Kubernetes Service in GRA11, Kubernetes v1.36.6, PostgreSQL 18.6 in the cluster |
+| Version | Chart `0.1.0-rc.7` with the platform layer and the HR layer |
+| Install | Fresh install, before the loss and at the restore |
+| Backup | OVHcloud Object Storage in region DE, and the Secrets on the host of the operator |
+| Data | Synthetic, 25 tables with 2189 rows, 38 data files and a dump of 4.9 MB |
+| Restore time | 15 min 36 s for the restore, and 18 min 12 s until the platform was usable |
+| Result | All 25 tables were equal to the backup, and the login, a new run and the OEAPI worked |
+
+The run used the recipes from before #467.
+Since then, the recipes use the new modules.
+A local rehearsal with containers tested the probes, the load of the dump and the HR chain with these modules.
+No run on a cluster has tested the recipes with them.
+
+The [film of the test](#film-the-test) was tested against a fake login and API.
+The local rehearsal filmed it with the stands of a restore in containers and a real Dagster webserver.
+Nobody has tested the film on a cluster.
+
+The restore time starts at `just restore-test-restore`.
+It does not include the time to find the loss, to decide, or to clean up the old cluster.
+The [research note](research/2026-12-25-hersteltest-platform.md) gives all times, the data loss and the Secrets.
+
+The test does not cover these cases:
+
+- Managed PostgreSQL, such as path C.
+- The integration layer of path D.
+- Recovery to a point in time.
+- Kubernetes of another provider.
+- The nightly Job `srdp-offsite-backup` and a restore from its backup.
+  No run on a cluster has tested them, as [What was tested for the nightly backup](#what-was-tested-for-the-nightly-backup) describes.
+
+### Nightly backup outside the cluster
+
+The CronJob `srdp-offsite-backup` makes a dump of PostgreSQL and then copies the data files of DuckLake.
+It writes both to one folder in a separate S3 bucket.
+Dagster can continue to run during the backup.
+
+The Job holds the file lock of DuckLake during the dump and the copy.
+The [DuckLake maintenance](#ducklake-maintenance) takes the same lock before it deletes files.
+No file that the dump names can therefore disappear before its copy is complete.
+A cleanup by hand in a SQL client does not take the lock, so do not run one during the backup.
+
+The CronJob is off by default.
+It needs `lake.format: ducklake`, `ducklakeStorage.backend: s3` and the PostgreSQL of the chart (`zitadel-db.enabled: true`).
+The chart refuses the setting without these three values.
+It also refuses the data bucket and the bucket of the Iceberg warehouse as backup bucket.
+The Compose stack has no backup.
+
+#### Rights for the backup bucket
+
+The recipe `just prod-backup-bucket` uses the account in `~/.config/platform/ovhcloud.secrets`.
+An account with all actions on the project, as in [section 1](#1-prepare-the-ovhcloud-account), has enough rights.
+An account with separate actions needs these rights:
+
+- `user/create` and the other actions for project users.
+- The actions for the S3 keys and the S3 policy of a user.
+- The actions to create, read and change a bucket.
+- `storage/object/bucket/lifecycle/get` and `storage/object/bucket/lifecycle/edit`.
+
+In the project `platform-demo`, the path B account does not have `user/create` or the two lifecycle actions.
+[ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) lists its rights.
+Use another account that has these rights.
+
+The recipe also needs the state bucket of sections 2 and 3.
+The state bucket of `platform-demo` was removed in [#356](https://github.com/ceferonl/polder/issues/356).
+Without a new state bucket, the recipe does not work in that project.
+
+#### Turn on the nightly backup
+
+1. Create the backup bucket.
+
+   ```bash
+   just prod-backup-bucket
+   ```
+
+   The recipe applies the plan without a question.
+   The bucket is in region `DE`, outside the region of the cluster.
+   To use another region, set `TF_VAR_backup_region` in `~/.config/platform/ovhcloud.secrets` before the first run.
+   Only the backup bucket uses this variable, so the region of the data bucket stays the same.
+   Its OpenTofu state is separate, so `just prod-destroy` keeps the bucket.
+   The bucket is in the same OVHcloud project, so it does not protect against the loss of that project.
+2. Create the Secret `srdp-backup-s3-writer` from the outputs `writer_access_key_id` and `writer_secret_access_key`.
+
+   ```bash
+   cd deploy/opentofu/ovhcloud/backup
+   source ../secrets.sh
+   export KUBECONFIG="$PWD/../kubeconfig.yaml"
+   kubectl -n srdp create secret generic srdp-backup-s3-writer --dry-run=client -o yaml \
+     --from-file=key-id=<(tofu output -raw writer_access_key_id) \
+     --from-file=secret=<(tofu output -raw writer_secret_access_key) | kubectl apply -f -
+   tofu output bucket
+   tofu output s3_host
+   tofu output s3_region
+   cd -
+   ```
+
+3. Add this block to `values-prod.yaml`, with the last three outputs of step 2.
+
+   ```yaml
+   offsiteBackup:
+     enabled: true
+     s3:
+       bucket: "<bucket>"
+       endpoint: "<s3_host>"
+       region: "<s3_region>"
+   ```
+
+4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart and for `setup.image.tag`.
+   The Job runs in the image `srdp-platform-setup`.
+   The releases up to `0.1.0-rc.9` do not have the backup module.
+5. Deploy with `just prod-full-platform <version>`, or with `just prod-full` without the platform layer.
+6. Make sure that DuckLake has data files, because the Job fails on an empty data bucket.
+7. Start the first backup by hand.
+
+   ```bash
+   kubectl create job srdp-offsite-backup-manual --from=cronjob/srdp-offsite-backup -n srdp
+   kubectl get job srdp-offsite-backup-manual -n srdp
+   ```
+
+8. Look at the logs, as [See if a backup failed](#see-if-a-backup-failed) shows.
+   The last line of a good backup has the text `is complete`.
+9. Delete the Job, so that you can use its name again.
+
+   ```bash
+   kubectl delete job srdp-offsite-backup-manual -n srdp
+   ```
+
+10. [Save the Secrets](#save-the-secrets), because the backup does not hold them.
+
+The work volume holds the dump first, and then one data file at a time.
+The Job removes the dump from the volume before it copies the first data file.
+Keep `offsiteBackup.workSize` higher than the size of the largest of these files.
+The default of 10Gi is enough, because a file larger than 5 GiB makes the backup fail.
+
+#### What a backup folder holds
+
+The name of a folder is the start time in UTC and a random part, such as `20261225T010003Z-1a2b3c4d`.
+With `offsiteBackup.s3.prefix`, the folders are below that prefix.
+
+| Object in the folder | Content |
+|:---|:---|
+| `dump/pg_dumpall-<time>.pgdump` | The dump with all roles and databases |
+| `dump/pg_dumpall-<time>.pgdump.sha256` | The checksum of the dump |
+| `lake/` | The data files of DuckLake, without the prefix of the data bucket |
+| `manifest.json` | The start and end time, the data path, the name and checksum of the dump, and the number and total size of the data files |
+
+The Job compares the size of each object in the bucket with the size that it sent.
+Then it writes `manifest.json` as the last object.
+A folder without `manifest.json` is not a backup, so do not restore from it.
+Such a folder stays after a failed run, until the retention period of the bucket removes it.
+
+#### See if a backup failed
+
+A failed backup gives a failed Job.
+The Job does not try again, so the next backup is in the next night.
+
+1. Find the Job.
+
+   ```bash
+   kubectl get jobs -n srdp
+   ```
+
+2. Read the logs of both containers.
+
+   ```bash
+   kubectl logs job/<name> -n srdp -c backup
+   kubectl logs job/<name> -n srdp -c dump
+   ```
+
+3. If there are no logs, read the events and the conditions of the Job.
+   Kubernetes stops a Job after 2 hours (`offsiteBackup.activeDeadlineSeconds`) and then removes its pod.
+
+   ```bash
+   kubectl describe job <name> -n srdp
+   ```
+
+4. Find the message in [Troubleshooting](07-troubleshooting.md#the-nightly-backup-fails-with-lakelockederror).
+
+A missed night gives no failed Job.
+Kubernetes skips a backup that cannot start within 1 hour of its scheduled time.
+Check the time of the last good backup too:
+
+```bash
+kubectl get cronjob srdp-offsite-backup -n srdp -o jsonpath='{.status.lastSuccessfulTime}'
+```
+
+The platform sends no alert for a failed or missed backup.
+Check this time at least once a week.
+The bucket deletes old backups also when no new backup comes, as [Retention period](#retention-period) describes.
+
+#### The keys of the backup bucket
+
+The Secret `srdp-backup-s3-writer` has the key of a user that only writes backups.
+Its policy lets it write objects and list the bucket.
+It cannot read or delete an object, and it cannot delete an old version.
+
+The key can overwrite an object.
+The bucket has versioning, so the overwritten object stays in the bucket as an old version.
+
+A restore needs the key of the owner of the bucket.
+This key is in the outputs `access_key_id` and `secret_access_key`.
+Do not put it in the cluster, because it can delete backups and their versions.
+
+This command lists all versions of the objects in one folder.
+It needs the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html).
+
+```bash
+cd deploy/opentofu/ovhcloud/backup
+source ../secrets.sh
+bucket="$(tofu output -raw bucket)"
+endpoint="https://$(tofu output -raw s3_host)"
+region="$(tofu output -raw s3_region)"
+key_id="$(tofu output -raw access_key_id)"
+secret="$(tofu output -raw secret_access_key)"
+AWS_ACCESS_KEY_ID="$key_id" AWS_SECRET_ACCESS_KEY="$secret" AWS_DEFAULT_REGION="$region" \
+  aws s3api list-object-versions --bucket "$bucket" --prefix "<folder>/" --endpoint-url "$endpoint" \
+  --query 'Versions[].[Key,VersionId,IsLatest,LastModified]' --output table
+unset key_id secret
+cd -
+```
+
+In a correct folder, each object has one version.
+The Job never writes to the same folder twice, because it does not try again and each run makes a new folder.
+A second version therefore has one of these two causes:
+
+- The S3 client sent one upload again after a network error.
+- Someone else used a key of the bucket to overwrite the object.
+
+Do not trust the current versions in the folder when an object has two or more versions.
+The checksums do not show an overwrite, because the key can also overwrite `manifest.json` and the `.sha256` file.
+Use the oldest version of each object in the folder, also of `manifest.json`.
+Read it with `aws s3api get-object` and the option `--version-id`, with the key of the owner.
+Do this soon, because the bucket deletes an old version after `retention_days`.
+
+#### Retention period
+
+The bucket and the volume each have their own retention period.
+
+| Place | Setting | Default |
+|:---|:---|:---|
+| Backup bucket | `retention_days` in `deploy/opentofu/ovhcloud/backup` | 14 days |
+| Volume in the cluster | `zitadel-db.backup.cronjob.retentionDays` in the values file | 14 days |
+
+To change the period of the bucket, add `export TF_VAR_retention_days="<days>"` to `~/.config/platform/ovhcloud.secrets`.
+Then run `just prod-backup-bucket` again.
+
+A backup in the bucket expires after `retention_days`.
+It then becomes an old version, and its data stays in the bucket.
+The bucket deletes an old version `retention_days` after it became old.
+The data of a backup is therefore gone after about two times `retention_days`.
+OVHcloud does this cleanup asynchronously, so the data can stay longer.
+Count on this longer period for personal data and for the costs.
+
+**Warning:** The bucket deletes by age only, and it also deletes the last good backup.
+
+- After `retention_days` without a good Job, the bucket has no current backup.
+- After about two times `retention_days` without a good Job, the data of all backups is gone.
+- The period also continues after the loss of the cluster and during the rebuild.
+- An expired folder disappears from a normal listing of the bucket.
+- The platform sends no alert for this.
+
+Check `lastSuccessfulTime` at least once a week, as [See if a backup failed](#see-if-a-backup-failed) shows.
+
+You can read an expired backup as an old version until the bucket deletes that version.
+This command lists each `manifest.json` in the bucket, also of expired backups.
+It uses the key of the owner and needs no folder name.
+
+```bash
+cd deploy/opentofu/ovhcloud/backup
+source ../secrets.sh
+bucket="$(tofu output -raw bucket)"
+endpoint="https://$(tofu output -raw s3_host)"
+region="$(tofu output -raw s3_region)"
+key_id="$(tofu output -raw access_key_id)"
+secret="$(tofu output -raw secret_access_key)"
+AWS_ACCESS_KEY_ID="$key_id" AWS_SECRET_ACCESS_KEY="$secret" AWS_DEFAULT_REGION="$region" \
+  aws s3api list-object-versions --bucket "$bucket" --endpoint-url "$endpoint" \
+  --query "Versions[?ends_with(Key, 'manifest.json')].[Key,VersionId,IsLatest,LastModified]" --output table
+unset key_id secret
+cd -
+```
+
+The third column shows `True` for a current version and `False` for an old version.
+A folder with only `False` is expired.
+To read its objects, use the versions of that folder, as [The keys of the backup bucket](#the-keys-of-the-backup-bucket) shows.
+
+The volume in the cluster works in another way.
+Its Job deletes old dumps only after a good new dump, so the old dumps stay when each dump fails.
+The volume also stays after `helm uninstall`.
+After a loss of PostgreSQL, a new and empty platform on the same volume also makes good dumps.
+Its Job then deletes your old dumps when they are `retentionDays` old.
+Copy the old dumps to a place outside the cluster before a new platform runs on that volume.
+
+#### What the backup does not hold
+
+- The Secrets of the cluster, also not `login-client`, `iam-admin-pat` and `iam-admin` of Zitadel.
+  [Save the Secrets](#save-the-secrets) yourself.
+- A managed PostgreSQL, such as path C.
+  Use the backup of the provider for its databases.
+- The files of the Iceberg warehouse.
+  With `lake.format: iceberg`, the chart refuses the backup.
+  With `lake.format: ducklake` and `lakekeeper.enabled: true`, the backup runs and leaves the warehouse out.
+- The data files with `ducklakeStorage.backend: local`.
+- A dump or a data file larger than 5 GiB.
+  Such a file makes the whole backup fail.
+
+#### What was tested for the nightly backup
+
+No run on a cluster has tested the nightly Job or a restore from its backup.
+Nobody has tested the restricted key, the versioning or the retention period at OVHcloud.
+
+These tests ran without a cluster and without OVHcloud:
+
+- Unit tests of the backup module and of the rendered chart.
+- A test of the S3 code against a Garage container.
+- A run of the rendered dump script against a temporary PostgreSQL 18 container.
+- `tofu test` of the bucket with a mocked provider.
+- The local rehearsal of the recovery test, which does not run the backup module.
+
+### Save the Secrets
+
+Save the Secrets outside the cluster, with mode 600.
+Do not put them in the backup bucket.
+Save them again after each change of a Secret.
+
+Save these Secrets and files:
+
+- Every Secret in `deploy/secrets.toml` without a `scope`, except `srdp-ducklake-s3-writer`, `srdp-ducklake-s3-reader` and `srdp-backup-s3-writer`.
+  These three hold S3 keys, which come from the OpenTofu outputs.
+- The key `replication-password` of `srdp-postgres`.
+- The Secrets `login-client`, `iam-admin-pat` and `iam-admin`, which Zitadel makes at the first install.
+- The file `zitadel-service-accounts-kind.secrets` with the service accounts of the OEAPI.
+
+The setup Job of Zitadel does not make its three Secrets again on a restored database.
+Without `login-client`, the login page does not start.
+Without `iam-admin-pat`, `just prod-demo-accounts` fails, and the API does not start.
+Keep the `masterkey` of `srdp-zitadel`, because Zitadel needs it to decrypt the secrets in its database.
+The need for the `masterkey` follows from the design, and no test left it out.
+Nobody has tested a restore with Lakekeeper and OpenFGA.
+
+### Restore in an empty environment
+
+On the test cluster, `just restore-test-lose` did step 1 and `just restore-test-restore` did steps 2 to 18.
+The recipe `just restore-test-check` did steps 19 and 20.
+Nobody has done them by hand on another cluster.
+That run used a backup from before the nightly Job, so nobody has restored from a folder of the nightly Job yet.
+
+First protect the backups, because the bucket also deletes them during the recovery.
+Do one of these two actions before all other work:
+
+- Raise `TF_VAR_retention_days` in `~/.config/platform/ovhcloud.secrets`, and run `just prod-backup-bucket`.
+  Make the period longer than the age of the backup and the time for the recovery together.
+  A backup that already expired stays an old version after this change.
+- Copy the backup folder to a place outside this bucket, with the key of the owner.
+
+If the old volume with dumps still exists, copy its dumps to a place outside the cluster too.
+[Retention period](#retention-period) gives the reasons.
+Nobody has tested these actions at OVHcloud.
+
+Then choose the backup folder with the key of the owner of the backup bucket.
+Take the newest folder with a `manifest.json` from before the loss.
+The command in [Retention period](#retention-period) lists these folders, also the expired ones.
+List the versions of its objects, as [The keys of the backup bucket](#the-keys-of-the-backup-bucket) shows.
+If an object has two or more versions, use the oldest version of each object in the steps below.
+[What a backup folder holds](#what-a-backup-folder-holds) describes its objects.
+
+1. Remove the load balancer, the volumes, the gateway and the private network of the old cluster.
+   The quota of a region can allow only one gateway and one load balancer.
+   [Clean up](#8-clean-up) describes what MKS leaves behind.
+2. Build the cluster and an empty data bucket with OpenTofu.
+3. Create the namespace `srdp`.
+4. Apply the saved Secrets.
+   Take the S3 keys of DuckLake from the new OpenTofu outputs.
+   Take `srdp-backup-s3-writer` from the outputs of the backup bucket, as [Turn on the nightly backup](#turn-on-the-nightly-backup) shows.
+5. Copy the data files from the folder `lake/` of the backup into the new data bucket.
+   Put them below the prefix in `ducklakeStorage.s3.prefix`.
+6. Apply the custom resource definitions of Traefik.
+7. Wait until these definitions are `Established`.
+8. Install only Traefik and PostgreSQL.
+   Set the other components to `enabled: false`.
+   Also set `offsiteBackup.enabled: false`, and keep this value until step 20.
+   A nightly backup keeps the database `ducklake` open during step 14, and it can save a platform that is only partly restored.
+9. Point the DNS records of the old domain at the new load balancer.
+   Keep the old domain, because the restored Zitadel knows only that domain.
+10. Write down the suspend value of the CronJob `db-postgresql-primary-pgdumpall`.
+    Without replication, the name is `db-postgresql-pgdumpall`.
+11. Suspend this CronJob, because a dump keeps the databases open.
+12. Wait until no Job of the CronJob runs.
+13. Make sure that no other pod uses the databases.
+14. Compare the checksum of the dump with its `.sha256` file.
+    This check finds a damaged copy, and only the list of versions shows an overwritten dump.
+    Then load the dump with `psql` as the user `postgres`.
+    Accept only the errors `current user cannot be dropped` and `role "postgres" already exists`.
+15. Set the CronJob back to its old suspend value.
+    Without this step, the new cluster can stay without nightly dumps.
+16. Set `data_path` in the DuckLake catalog to the new data bucket, before an app starts.
+
+    ```sql
+    UPDATE public.ducklake_metadata SET value = '<new path>' WHERE key = 'data_path' AND value = '<old path>';
+    ```
+
+    The key `data_path` in `manifest.json` gives the old path.
+    Make sure that `psql` reports `UPDATE 1`.
+17. Install the rest of the platform with the same chart version.
+    Keep `offsiteBackup.enabled: false`.
+    The Job `srdp-setup` sets the password of each database role to the value in its Secret.
+18. Run `just prod-demo-accounts <folder>` with the folder of the saved service accounts.
+    This creates the ConfigMap `srdp-oeapi` again.
+19. Compare the content of the tables with the backup.
+    A row count of DuckLake can come from the catalog, so read all columns.
+20. Start the schedules and sensors.
+    Then set `offsiteBackup.enabled: true` again, and deploy once more.
+    Without this, the new cluster has no nightly backup outside the cluster.
+
+Do not skip step 16.
+The platform code sets `OVERRIDE_DATA_PATH`, so it also runs while the catalog names the old bucket.
+A DuckLake client without that option stops with `does not match existing data path in the catalog`.
+The catalog would also name a bucket that is gone.
+
+With the HR layer, compare `hr` and `ods` with the backup before step 17.
+The Job `hr-source-seed` fills an empty HR source again, and that hides a failed restore.
+
+### Runbook: recovery test
+
+Run `just restore-test-down` on the same day as `just restore-test-up`.
+The cluster costs money until then, and no recipe stops it for you.
+
+Do this test each year.
+The recipes work only in the project `platform-demo`, on a cluster that they build themselves.
+Start at most two new tests per week.
+Each new test has a new run ID and asks Let's Encrypt for about eight certificates.
+Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all environments together.
+
+#### Before you start
+
+1. Make sure that these programs are on the host: `tofu`, `kubectl`, `helm`, `dig`, `just`, `uv`, `jq` and `curl`.
+   For the video only, also make sure that `ffmpeg`, `ffprobe` and `git` are on the host.
+2. Make sure that the files in the table below are in `~/.config/platform/` with mode 600.
+3. Make sure that GRA11 is empty in `platform-demo`, also its quota.
+   The test needs the only gateway and the only load balancer of that region.
+4. Make sure that the zone `stage.hhs.demo-platform.eu` holds only its own `NS` and `SOA` records.
+5. Make sure that the state bucket in `ovhcloud-backend.hcl` exists, because the test cluster keeps its state there.
+
+The state bucket of `platform-demo` no longer exists since #356.
+`just prod-bootstrap` cannot make a new one, because the path B account may not create a user in that project.
+The test therefore cannot start until an account with that right makes a state bucket.
+Issue [#422](https://github.com/ceferonl/polder/issues/422) needs a new run of this test, so it needs the bucket first.
+
+| File | Keys |
+|:---|:---|
+| `ovhcloud.secrets` | `TF_VAR_service_name`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+| `ovhcloud-dev.secrets` | `TF_VAR_service_name`, `OVH_PLAN_CLIENT_ID`, `OVH_PLAN_CLIENT_SECRET` |
+| `ovhcloud-admin.secrets` | `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` |
+| `ovhcloud-padc-dns.secrets` | `DNS_STAGE_CLIENT_ID`, `DNS_STAGE_CLIENT_SECRET` |
+| `ovhcloud-backend.hcl` | The backend of the state bucket, as [section 3](#3-configure-the-backend) describes |
+
+The recipe `just restore-test-up` checks the programs, the keys, the region and the zone.
+It stops when one of them is not correct.
+It does not check `ffmpeg`, `ffprobe` or `git`.
+The recipe `just restore-test-film` checks these three programs.
+
+#### Run the test
+
+Run the recipes in this order.
+Each recipe checks that the run is in the correct phase.
+The two film steps are optional, so `just restore-test-lose` does not wait for the film.
+Only one recipe can run at a time.
+
+| Step | Command | What it does | Time in the run |
+|:---|:---|:---|:---|
+| 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 35 min in three attempts |
+| 2 | `just restore-test-backup` | Proves that the key of the nightly backup cannot read or delete. Records the state of all tables, waits for the next nightly Job, compares its backup with the data bucket and saves the Secrets | 138 s, with the old recipe that made the backup itself |
+| 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss. [Look at this part](#film-the-test) before step 4 | Not measured in the run |
+| 4 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 361 s |
+| 5 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 937 s |
+| 6 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
+| 7 | `just restore-test-film after` | [Films](#film-the-test) the restored platform and makes the video | Not measured in the run |
+| 8 | `just restore-test-down` | Removes everything and checks that nothing is left | 207 s |
+
+On the test cluster, the CronJob `srdp-offsite-backup` starts every 15 minutes.
+The recipe `just restore-test-backup` stops the schedules and sensors of Dagster and starts no Job itself.
+It waits at most 30 minutes for a Job that starts after it recorded the tables.
+It stops when that Job fails, or when a data file in the backup differs in name or size from the data bucket.
+Nobody has run this version of the recipe on a cluster.
+
+The recipe `just restore-test-lose` also removes the old load balancer, volumes, gateway and private network.
+The restore needs this, because GRA11 has room for only one gateway and one load balancer.
+
+For `<version>`, use a chart version that holds the same Python modules as your checkout.
+The recipes start these modules in the published images.
+The recipe refuses the versions `0.1.0-rc.1` to `0.1.0-rc.7`, because #467 moved modules after these releases.
+It also stops before it creates anything when the registry does not have the version.
+Use a release that contains #422, because older charts do not have the CronJob `srdp-offsite-backup`.
+With an older chart, `just restore-test-up` stops with `has no offsiteBackup` before it creates anything.
+If there is no such release, [make a release](#make-a-release) first.
+
+The recipes print long output, and a recipe can take 35 minutes.
+To run a recipe outside your terminal session, use these commands on a host with systemd:
+
+```bash
+just _restore-test-bg restore-test-up <version>
+just _restore-test-wait restore-test-up
+```
+
+The second command exits with 75 while the recipe still runs.
+Then run the second command again.
+
+The report is `~/.config/platform/restore-test-logs/<run ID>/report.md`.
+The report and the logs stay after `just restore-test-down`.
+The saved Secrets in `~/.config/platform/restore-test/` do not stay.
+
+To see what fails without the Secrets of Zitadel, run `just restore-test-restore omit-zitadel-secrets` after step 4.
+This took 1560 s in the run.
+Then run steps 4 and 5 again.
+The second `just restore-test-lose` took 213 s, because it only destroys.
+
+#### Film the test
+
+The video shows the platform before the loss and after the restore.
+You film it in two parts.
+
+| Command | What it films | When it can run |
+|:---|:---|:---|
+| `just restore-test-film before` | The title, the login page, the last successful run of the HR chain, the answers of the API and the rows of each layer | After step 2 and before step 4 |
+| `just restore-test-film after` | The loss, the restore steps, the comparison with the backup, the login page, a new run, the API and the closing page | After step 6 |
+
+The recipe stores the part `before` in `~/.config/platform/restore-test/film/before/`.
+It stops when a file is not a video or is shorter than its subtitles.
+
+Look at the part `before` before you run `just restore-test-lose`:
+
+1. Open the five `.webm` files in `~/.config/platform/restore-test/film/before/`.
+2. Make sure that each file shows its scene from the table above.
+3. If a file is wrong, run `just restore-test-film before` again.
+4. Then look at the new files.
+
+The part `after` joins both parts into one video.
+The video is `~/.local/share/platform/opname/<time>/hersteltest-platform.webm`, with its subtitles in `hersteltest-platform.srt`.
+The recipe logs the path of the video.
+
+You cannot film the part `before` after `just restore-test-lose` starts.
+The video is then not possible for this test.
+You can run `just restore-test-film before` again before that moment.
+A failed second call keeps the earlier part.
+
+If `just restore-test-film after` fails, it keeps the part `before`, and you can run the command again.
+
+Film both parts before `just restore-test-down`.
+That recipe removes the state directory with the part `before`.
+The finished video is outside this directory and stays.
+
+[The page about the videos](demo/videos.md#de-video-van-de-hersteltest) lists what each scene checks.
+
+#### When a recipe fails
+
+| Recipe | What to do |
+|:---|:---|
+| `restore-test-up` | Run it again with the same version. It continues where it stopped. If the message names `restore-test-down`, run that recipe first |
+| `restore-test-backup` | Run it again. It records the tables again and waits for a new Job. If a Job failed, first [read its logs](#see-if-a-backup-failed) |
+| `restore-test-lose` | Run it again |
+| `restore-test-restore` | Run `just restore-test-lose` first. Then run the restore again |
+| `restore-test-check` | Run it again. It does not repeat a comparison that succeeded |
+| `restore-test-film` | Run the same part again while its phase allows it. A failed call keeps an earlier part `before` |
+| `restore-test-down` | Run it again. It works from every phase. If the message holds `the project differs from before.json`, do the steps below first |
+
+If you press Ctrl-C while OpenTofu runs, wait until the recipe ends.
+OpenTofu then saves its state, and a second Ctrl-C can prevent this.
+If you stop the test, run `just restore-test-down`.
+A test from before #356 has its state under another key.
+Do not run `just restore-test-down` for such a test from a newer checkout.
+That run removes the backup and leaves the cluster.
+Run `just restore-test-down` from the checkout that started the test.
+If this recipe fails, something can be left that costs money.
+The temporary client and `~/.config/platform/restore-test/` then stay, so that you can run the recipe again.
+
+A message can ask you to delete a cluster or a load balancer by hand.
+Find that resource in the OVHcloud Control Panel.
+Delete it only when it belongs to this test.
+Then run `just restore-test-down` again.
+
+The recipe `just restore-test-down` can stop with `the project differs from before.json`.
+The file `~/.config/platform/restore-test/before.json` holds the clusters, networks, users and buckets from before the test.
+The recipe compares the whole project with this file, so any other change during the test also gives this message.
+Examples are a change for dev and a first run of `just prod-backup-bucket`.
+The same change then stops each later run of the recipe.
+
+1. Read each item in the message.
+   If an item is an error of an API call, such as `GET /v1/...: status 500`, run `just restore-test-down` again.
+2. Find each other item in the OVHcloud Control Panel, and find out if it belongs to this test.
+   The message gives only the ID of a user.
+   The API call `GET /v1/cloud/project/<project ID>/user` gives the description of each ID.
+   The users of this test have the description `platform restore test`, `platform restore test writer`, `platform DuckLake writer (Dagster)` or `platform DuckLake reader (apps)`.
+   The buckets of this test are `platform-restore-test-<suffix>` and `platform-lakehouse-<suffix>`.
+   Another environment can use the same names, so also compare the creation date with the start of the test.
+   Compare the full name, because the resources of dev have almost the same names.
+   Never delete these resources, because they are not of this test:
+
+    - The state user `platform OpenTofu state` and the state bucket `platform-tfstate-<suffix>`.
+      Before the rename of #356, their names were `srdp-hhs OpenTofu state` and `srdp-hhs-tfstate-<suffix>`.
+    - The users `platform backup` and `platform backup writer` and the bucket `platform-backup-<suffix>`.
+      This bucket holds the [nightly backups](#nightly-backup-outside-the-cluster) of the platform.
+    - The integration cluster of dev, its network and its gateway.
+      Their name is `platform-dev-integration`, or `srdp-hhs-dev-integration` before the rename of #356.
+
+3. If the item belongs to this test, delete it by hand.
+4. If the item does not belong to this test, change `before.json` as the table below shows.
+   This also applies to the users and the bucket of the nightly backups.
+5. Run `jq . ~/.config/platform/restore-test/before.json`, and correct the file if this gives an error.
+6. Run `just restore-test-down` again.
+
+| Item in the message | Change in `before.json` |
+|:---|:---|
+| `cluster added: <ID> (<text>)` | Add `"<ID>": "<text>"` to `clusters` |
+| `network added: <ID> (<name> vlan <number>)` | Add `{"id": "<ID>", "name": "<name>", "vlan": <number>}` to `networks`. For `vlan None`, write `null` as the number |
+| `user added: <ID>` | Add `"<ID>"` to `user_ids`, with the quotes |
+| `bucket added: <name>` | Add `"<name>"` to `buckets` |
+| `<kind> removed: <ID>` | Delete the entry with this ID or name |
+| `<kind> changed: <ID> (<old> -> <new>)` | Replace the old values of this entry with the new ones |
+
+### DuckLake maintenance
+
+The job `lake_maintenance_job` cleans up DuckLake.
+The schedule `lake_maintenance_schedule` starts it each day at 04:30 (Europe/Amsterdam).
+The schedule is on by default.
+It skips a day while a run of the job is still active.
+Only the code location `hr` has this job, so a deploy without `hr` has no maintenance.
+With `LAKE_FORMAT=iceberg`, the schedule skips every day, because the platform has no maintenance for Iceberg tables.
+[Limits of Iceberg](04-architecture.md#limits-of-iceberg) describes what that means.
+
+The job does four steps in this order:
+
+1. It merges small data files.
+2. It expires snapshots that are older than the retention time.
+3. It deletes files that DuckLake scheduled for deletion more than 2 days ago.
+4. It deletes orphaned files that changed more than 2 days ago.
+
+Step 2 keeps the newest snapshot.
+It also keeps the last 145 versions of `platinum.fte_per_ou`.
+Step 4 deletes nothing when an orphaned file is older than the catalog, and the job then fails.
+
+#### One data path for one catalog
+
+One data path belongs to one catalog.
+Step 4 deletes each old `.parquet` file below the data path that the catalog does not know.
+With the `s3` backend, the data path is the bucket and the prefix.
+The chart has an empty prefix by default, so the data path is then the whole bucket.
+
+- Do not put other Parquet files or backups below the data path.
+- Do not put the data path of another catalog below it.
+- If two catalogs share a bucket, give each catalog its own prefix.
+- Do not put one of these prefixes below another one.
+- Give the warehouse of Iceberg its own bucket, or a prefix outside the data path.
+
+`srdp-setup` and the chart enforce this last rule, also when the deploy uses only one of the two formats.
+They refuse one bucket with equal prefixes, or with one prefix below the other.
+An empty prefix is the whole bucket.
+They compare the names of the buckets and not the endpoints.
+
+A restored copy of the catalog can point at a live bucket.
+The newer files in that bucket are orphaned files for this older catalog.
+`ForeignFileError` does not occur then, because these files are newer than the catalog.
+Stop `lake_maintenance_schedule` in every such copy before its first run.
+
+#### What was tested for the job
+
+The test suite tests the job with local data files.
+Nobody has tested the job with DuckLake on S3.
+Nobody has tested a tick of a deployed Dagster daemon.
+
+#### Retention time
+
+The retention time is 7 days by default, and at least 1 day.
+In Compose, set `LAKE_MAINTENANCE_RETENTION_DAYS` in `.env`.
+In Kubernetes, set `ducklakeMaintenance.retentionDays` in your values file.
+
+The report looks back at most 144 versions of its table.
+With a run every 10 minutes, these versions cover 24 hours.
+The 7 days give margin for a failure during a weekend.
+The 145 kept versions cover a longer stop of the chain.
+
+#### Removed personal data
+
+The job deletes only files that no kept version uses, such as files of replaced or dropped tables.
+While the chain runs and each daily run succeeds, such a file is gone after at most about 11 days.
+These days are 7 days of retention, 2 days of step 3 and up to 2 days for the daily runs.
+A failed run makes this period longer.
+A longer retention time makes this period longer.
+While the chain stands still, the kept versions can hold a file longer.
+A backup keeps its own copy.
+
+The job does not erase these rows:
+
+- Rows that a `DELETE` removed from a table.
+- Rows in bronze, because bronze only grows.
+
+These rows stay in their Parquet file while DuckLake uses that file.
+An erasure request remains a separate operation, as [ADR-0004](adr/0004-data-organization-and-ingestion.md) describes.
+After the `DELETE`, also run `ducklake_rewrite_data_files` with `delete_threshold => 0`.
+The job does not do this rewrite.
+The next daily runs of the job then expire the old snapshots and delete the old file, within the periods above.
+A one-time check showed that the rewrite removes the deleted rows.
+That check used a small table and a local catalog file, not PostgreSQL.
+
+#### Backup while Dagster runs
+
+The [nightly backup outside the cluster](#nightly-backup-outside-the-cluster) takes the file lock of DuckLake itself.
+It needs no other steps while Dagster runs.
+The backup starts at 01:00 UTC, and the maintenance starts at 04:30 (Europe/Amsterdam).
+If the two overlap, the second one waits at most 30 minutes for the lock.
+
+Use the steps below only when you cannot use the nightly backup, such as with the `local` backend.
+They hold the same lock.
+This backup holds only the `ducklake` database and the data files.
+It holds no other database, no roles and no Secrets.
+It does not replace the nightly backup outside the cluster.
+[Restore in an empty environment](#restore-in-an-empty-environment) needs the dump of all databases.
+The job takes this lock before it deletes files.
+A manual cleanup in a SQL client does not take the lock.
+
+The CronJob of 02:00 UTC does not take the lock, and its dump holds no data files.
+[What the chart backs up](#what-the-chart-backs-up) gives the limit of such a dump.
+
+The test suite tested the lock with `psql` against a PostgreSQL container.
+Nobody has tested it on a cluster.
+
+1. Use `psql` 16 or newer, because the script uses `SHELL_ERROR`.
+2. Write a script `lake-backup.sh` that runs `pg_dump` of the database `ducklake`.
+3. Let the same script then copy the data files.
+   With the `s3` backend, the files are in the data bucket.
+   With the `local` backend, they are in the volume `ducklake-data`.
+   Copy them to a place outside the cluster or the host, and outside the data path of DuckLake.
+4. Make the script stop with a non-zero exit code when a step fails.
+5. Make `lake-backup.sh` executable.
+6. Save the lines below as `lake-backup.sql`.
+
+   ```sql
+   SELECT pg_advisory_lock(450422);
+   \! ./lake-backup.sh </dev/null
+   \if :SHELL_ERROR
+   DO $$ BEGIN RAISE EXCEPTION 'backup failed'; END $$;
+   \endif
+   SELECT 1;
+   ```
+
+7. Connect directly to PostgreSQL, not through a pooler in transaction mode.
+8. Connect to the catalog database, because the lock applies to one database.
+9. Run `psql` from the directory that holds both files.
+
+   ```bash
+   psql -v ON_ERROR_STOP=1 -h <host> -U <user> -d ducklake < lake-backup.sql
+   ```
+
+10. Check that the exit code is 0.
+
+The lock stays until the `psql` session ends.
+The text `</dev/null` stops your script from reading the rest of the SQL script.
+The line `SELECT 1;` makes `psql` fail when its session ended during the copy, because the lock is then gone.
+
+#### When the job fails
+
+| Error | What to do |
+|:---|:---|
+| `LakeLockedError` | A backup still holds the lock. Wait until the backup is complete. Then start the job again |
+| `KnownFileError` | Do not bypass this error. Compare `DUCKLAKE_DATA_PATH`, or for `s3` the bucket and prefix in `DUCKLAKE_S3_*`, with the `data_path` row in `ducklake_metadata`. See [duckdb/ducklake#1105](https://github.com/duckdb/ducklake/issues/1105) |
+| `ForeignFileError` | The data files are older than the catalog, so they can belong to another catalog. Restore the dump of the catalog. Only when the old lake may go, remove the old files yourself, or give the new catalog an empty data path. If the message says that the catalog has no creation time, the job cannot compare the ages and deletes no orphaned file |
+
+The job waits 30 minutes for the lock before it raises `LakeLockedError`.
+The variable `LAKE_MAINTENANCE_LOCK_TIMEOUT_SECONDS` sets this time, with a default of 1800.
+Compose and the chart do not pass this variable to Dagster.
 
 ## 8) Clean up
 
@@ -2063,6 +3389,8 @@ This runs `prod-uninstall` first.
 That recipe deletes the Traefik LoadBalancer service so OVHcloud releases the load balancer, uninstalls the Helm release, and then removes leftover jobs and PVCs.
 Then `tofu destroy` removes the cluster, the node pool, the DuckLake bucket and its users.
 The state bucket stays, so the same recipes can build the cluster again.
+The backup bucket of `just prod-backup-bucket` also stays, and OVHcloud charges for its data.
+No recipe removes that bucket.
 
 Check the OVHcloud Control Panel after the recipe.
 Public Cloud must show no instances, volumes, load balancers or gateways, because each of them costs money.
@@ -2070,6 +3398,17 @@ Public Cloud must show no instances, volumes, load balancers or gateways, becaus
 In the live run, MKS left the gateway and the private network of the load balancer behind.
 Both have the name `k8s-cluster-<cluster ID>`.
 Delete the gateway first, and then the private network.
+
+`tofu destroy` can stop with `timeout while waiting kube ... to be DELETED` when the OVHcloud API returns an error 500.
+The cluster can still have the status `DELETING`.
+Wait until the OVHcloud Control Panel no longer shows the cluster.
+Then finish the destroy:
+
+```bash
+(cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu destroy -auto-approve -input=false)
+```
+
+Check that `just prod-state-list` shows nothing.
 
 If you prefer manual commands:
 
@@ -2084,3 +3423,85 @@ kubectl delete pvc --all -n srdp
 cd deploy/opentofu/ovhcloud && source ./secrets.sh
 tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```
+
+### Remove the state bucket
+
+Keep the state bucket when you want to build the cluster again.
+Remove it only when `just prod-state-list` shows nothing.
+You cannot undo this procedure.
+
+1. Open a shell for this procedure in the repository root.
+   Load the keys and the bootstrap state.
+
+   ```bash
+   umask 077
+   cd deploy/opentofu/ovhcloud/bootstrap
+   source ../secrets.sh
+   tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap.tfstate"
+   ```
+
+2. Compare the bucket of the bootstrap state with the bucket of the backend file.
+   The command must print `same bucket`.
+   Stop when it prints nothing.
+
+   ```bash
+   export STATE_BUCKET="$(tofu output -raw state_bucket)" STATE_ENDPOINT="$(tofu output -raw s3_endpoint)" STATE_REGION="$(tofu output -raw s3_region)"
+   grep -qxF "bucket = \"$STATE_BUCKET\"" ~/.config/platform/ovhcloud-backend.hcl && echo "same bucket"
+   ```
+
+3. Delete every object version and every delete marker.
+   The bucket has versioning, so a normal delete leaves the old versions.
+   The script uses the `AWS_*` keys of the state user from `secrets.sh`.
+
+   ```bash
+   uv run --no-project --with 'boto3==1.44.21' python - <<'EOF'
+   import os
+
+   import boto3
+   from botocore.config import Config
+
+   bucket = os.environ["STATE_BUCKET"]
+   config = Config(request_checksum_calculation="when_required", response_checksum_validation="when_required")
+   s3 = boto3.client("s3", endpoint_url=os.environ["STATE_ENDPOINT"], region_name=os.environ["STATE_REGION"], config=config)
+
+
+   def versions():
+       pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket)
+       return [
+           {"Key": item["Key"], "VersionId": item["VersionId"]}
+           for page in pages
+           for kind in ("Versions", "DeleteMarkers")
+           for item in page.get(kind, [])
+       ]
+
+
+   found = versions()
+   for start in range(0, len(found), 500):
+       s3.delete_objects(Bucket=bucket, Delete={"Objects": found[start : start + 500], "Quiet": True})
+   print("found", len(found), "left", len(versions()))
+   EOF
+   ```
+
+   The last line must end with `left 0`.
+4. Plan the destroy.
+   The plan must show five resources to destroy, and nothing else.
+
+   ```bash
+   tofu plan -destroy -input=false -out="$HOME/.config/platform/state-bucket-destroy.plan"
+   ```
+
+5. Apply that plan.
+
+   ```bash
+   tofu apply -input=false "$HOME/.config/platform/state-bucket-destroy.plan"
+   ```
+
+6. Delete the local files that hold keys or point to the removed bucket.
+
+   ```bash
+   rm -f ~/.config/platform/state-bucket-destroy.plan ~/.config/platform/ovhcloud-backend.hcl
+   rm -f ~/.config/platform/ovhcloud-bootstrap.tfstate ~/.config/platform/ovhcloud-bootstrap.tfstate.backup
+   rm -f .terraform/terraform.tfstate ../.terraform/terraform.tfstate
+   ```
+
+7. Close this shell, because it still holds the keys.

@@ -29,7 +29,6 @@ services:
       - "../../config/traefik/dynamic/local-tls.yml:/etc/traefik/dynamic/local-tls.yml:ro,z"
       - "../../config/traefik/dynamic/login.yml:/etc/traefik/dynamic/login.yml:ro,z"
       - "../../config/traefik/dynamic/oeapi.yml:/etc/traefik/dynamic/oeapi.yml:ro,z"
-      - "../../config/traefik/dynamic/gateway.yml:/etc/traefik/dynamic/gateway.yml:ro,z"
       - "../../config/traefik/dynamic/monitoring.yml:/etc/traefik/dynamic/monitoring.yml:ro,z"
       - "../../config/traefik/dynamic/openmetadata.yml:/etc/traefik/dynamic/openmetadata.yml:ro,z"
 
@@ -50,18 +49,26 @@ services:
       - /tmp
       - /home/nonroot:mode=1777
   duckdb-ui:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
   marimo:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
   streamlit:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
   dagster-code:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
@@ -70,6 +77,8 @@ services:
       - /app/projects/cbs-example/dbt/target:mode=1777
       - /app/projects/cbs-example/dbt/logs:mode=1777
   dagster-code-hr:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
@@ -89,6 +98,13 @@ services:
   srdp-setup:
     volumes:
       - "../../srdp.toml:/etc/srdp/srdp.toml:ro,z"
+  lakekeeper:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+  lakekeeper-init:
+    volumes:
+      - "../../srdp.toml:/etc/srdp/srdp.toml:ro,z"
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
   marquez:
     volumes:
       - "./marquez.yml:/etc/marquez/marquez.yml:ro,z"
@@ -110,38 +126,6 @@ services:
     user: "0:0"
     volumes:
       - "../zitadel-admin/admin.pat:/zitadel-admin/admin.pat:ro,z"
-  # Pad D, see docker-compose.integration.yml.
-  gravitee-management-api:
-    volumes:
-      - "../../config/gravitee/management-api.yml:/opt/graviteeio-management-api/config/gravitee.yml:ro,z"
-  gravitee-gateway:
-    volumes:
-      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
-  gravitee-setup:
-    volumes:
-      - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro,z"
-  kafka-init:
-    volumes:
-      - "./kafka-init.sh:/usr/local/bin/kafka-init.sh:ro,z"
-  hr-source-cdc-init:
-    volumes:
-      - "./hr-cdc-source.sql:/etc/hr-source/hr-cdc-source.sql:ro,z"
-  # SOAP integration, see docker-compose.integration.yml.
-  soap-keys-init:
-    volumes:
-      - "./soap-keys-init.sh:/usr/local/bin/soap-keys-init.sh:ro,z"
-  # UC3, see docker-compose.integration.yml.
-  uc3-setup:
-    volumes:
-      - "./integration-setup.toml:/etc/srdp/srdp.toml:ro,z"
-  uc3-camel:
-    volumes:
-      - uc3-client-keys:/run/uc3-keys:ro
-      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
-  uc3-replay:
-    volumes:
-      - uc3-client-keys:/run/uc3-keys:ro
-      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
 
   # Monitoring, see docker-compose.yml. !reset drops the profile, so every
   # beelink-* recipe includes it. The tmpfs of the hardened anchor sets uid and
@@ -155,7 +139,6 @@ services:
       - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z"
       - "./certs/prometheus-zitadel.yml:/etc/prometheus/scrape.d/zitadel.yml:ro,z"
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
-      - "../../config/prometheus/scrape.d/integration.yml:/etc/prometheus/scrape.d/integration.yml:ro,z"
   loki:
     profiles: !reset []
     tmpfs: !override

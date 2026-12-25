@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find, render
+from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find, missing_resources, render
 from tests.deploy.test_pad_c import (
     AMBIENT,
     KEYED_SECRETS,
@@ -37,7 +37,7 @@ KAFKA_DIR = PAD_D_DIR / "envs" / "dev-kafka"
 
 
 def test_kafka_root_tests_pass() -> None:
-    """Tofu test passes on pad-d/envs/dev-kafka, offline."""
+    """Tofu test passes on integration/envs/dev-kafka, offline."""
     init = run_tofu(KAFKA_DIR, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(KAFKA_DIR, "test")
@@ -46,9 +46,9 @@ def test_kafka_root_tests_pass() -> None:
 
 
 def test_kafka_state_key_is_own() -> None:
-    """The backend of the Kafka root uses pad-d/dev-kafka.tfstate."""
+    """The backend of the Kafka root uses integration/dev-kafka.tfstate."""
     key = re.compile(r'^\s*key\s*=\s*"([^"]+)"', re.MULTILINE)
-    assert key.findall((KAFKA_DIR / "versions.tf").read_text()) == ["pad-d/dev-kafka.tfstate"]
+    assert key.findall((KAFKA_DIR / "versions.tf").read_text()) == ["integration/dev-kafka.tfstate"]
 
 
 def test_kafka_root_holds_no_ip_literal() -> None:
@@ -84,7 +84,7 @@ def kafka_sandbox(tmp_path: Path) -> Sandbox:
         pytest.skip("needs just")
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    for sub in ("pad-c/envs/dev", "pad-d/envs/dev", "pad-d/envs/dev-kafka"):
+    for sub in ("lakehouse/envs/dev", "integration/envs/dev", "integration/envs/dev-kafka"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
     cfg = tmp_path / ".config" / "platform"
     cfg.mkdir(parents=True)
@@ -106,7 +106,7 @@ def kubectl_lines(sandbox: Sandbox) -> list[str]:
 
 
 def test_kafka_plan_uses_plan_account(kafka_sandbox: Sandbox) -> None:
-    """padd-kafka-plan runs tofu in pad-d/envs/dev-kafka with the plan keys and the pad D inputs."""
+    """padd-kafka-plan runs tofu in integration/envs/dev-kafka with the plan keys and the pad D inputs."""
     result = kafka_sandbox.just("padd-kafka-plan", "dev", extra_env=AMBIENT)
     assert result.returncode == 0, result.stderr
     calls = kafka_sandbox.calls("init", "plan")
@@ -116,7 +116,7 @@ def test_kafka_plan_uses_plan_account(kafka_sandbox: Sandbox) -> None:
     inputs = padd_calls(kafka_sandbox)
     assert len(inputs) == 2, inputs
     for call in inputs:
-        assert call["dir"].endswith("pad-d/envs/dev-kafka"), call
+        assert call["dir"].endswith("integration/envs/dev-kafka"), call
         assert (call["okms"], call["iokms"]) == ("okms-data", "okms-integration"), call
         assert (call["region"], call["endpoint"]) == ("gra", "https://s3.gra.example"), call
 
@@ -406,10 +406,10 @@ def test_kafka_up_without_issue_is_silent(chain_sandbox: Sandbox) -> None:
 
 
 def test_kafka_up_needs_the_port_output(chain_sandbox: Sandbox) -> None:
-    """A missing output kafka_port of pad-d/envs/dev stops the recipe before the paid apply."""
+    """A missing output kafka_port of integration/envs/dev stops the recipe before the paid apply."""
     result = run_chain(chain_sandbox, "padd-kafka-up", "dev", "--yes", PADD_PORT="")
     assert result.returncode == 1
-    assert "cannot read the output kafka_port of pad-d/envs/dev" in result.stderr
+    assert "cannot read the output kafka_port of integration/envs/dev" in result.stderr
     assert not has_call(chain_sandbox, "tofu dev-kafka")
 
 
@@ -572,6 +572,15 @@ def test_kafka_down_goes_on_without_state(chain_sandbox: Sandbox) -> None:
     assert not has_call(chain_sandbox, "destroy")
 
 
+def test_kafka_down_slot_pod_has_resources(chain_sandbox: Sandbox) -> None:
+    """The bare pod sets requests and limits, so a ResourceQuota accepts it."""
+    result = run_chain(chain_sandbox, "padd-kafka-down", "dev", KAFKA_STATE=KAFKA_RESOURCE)
+    assert result.returncode == 0, result.stderr
+    pod = yaml.safe_load((chain_sandbox.root / "log.manifest").read_text())
+    (container,) = pod["spec"]["containers"]
+    assert missing_resources(container) == []
+
+
 @pytest.mark.parametrize("step", ["apply -f -", "wait --for=condition=Ready", "exec padd-kafka-slot"])
 def test_kafka_down_stops_when_slot_drop_fails(chain_sandbox: Sandbox, step: str) -> None:
     """A pod or a query that fails stops the recipe before the destroy, and the recipe prints the SQL."""
@@ -586,7 +595,7 @@ def test_kafka_down_stops_on_unreadable_state(chain_sandbox: Sandbox) -> None:
     """An unreadable state never reads as an empty state, so nothing changes."""
     result = run_chain(chain_sandbox, "padd-kafka-down", "dev", TOFU_FAIL="dev-kafka state")
     assert result.returncode == 1
-    assert "cannot read the state of pad-d/envs/dev-kafka, nothing was changed" in result.stderr
+    assert "cannot read the state of integration/envs/dev-kafka, nothing was changed" in result.stderr
     assert not has_call(chain_sandbox, "kubectl ")
     assert not has_call(chain_sandbox, "destroy")
 
@@ -799,6 +808,15 @@ def test_netcheck_reads_kafka_bootstrap(chain_sandbox: Sandbox, secret: str, exp
     assert (volume["secretName"], volume["optional"]) == ("kafka-verify", True)
     mounts = {m["name"]: m["mountPath"] for m in pod["spec"]["containers"][0]["volumeMounts"]}
     assert mounts["kafka"] == "/etc/kafka"
+
+
+def test_netcheck_pod_has_resources(chain_sandbox: Sandbox) -> None:
+    """The bare pod sets requests and limits, so a ResourceQuota accepts it."""
+    result = run_chain(chain_sandbox, "padd-netcheck", "dev")
+    assert result.returncode == 0, result.stderr
+    pod = yaml.safe_load((chain_sandbox.root / "log.manifest").read_text())
+    (container,) = pod["spec"]["containers"]
+    assert missing_resources(container) == []
 
 
 def test_netcheck_stops_on_empty_bootstrap(chain_sandbox: Sandbox) -> None:

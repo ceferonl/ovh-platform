@@ -33,7 +33,7 @@ Vraagt de eerste bron om Debezium of Camel, dan komt met die bron ook het eerste
 | Debezium en Kafka Connect | ontsluitingslaag | team integratieplatform | service `kafka-connect` in `deploy/docker/docker-compose.integration.yml` |
 | Ontvangende Camel-routes | ontsluitingslaag | team integratieplatform | service `camel` in `deploy/docker/docker-compose.integration.yml` |
 | Uitlezen met dlt | ontsluitingslaag, met uitvoering in Dagster | team dataplatform, volgens de regels van de laag | `make_hr_assets` in `projects/hr/src/etl/ingest.py` |
-| Kafka, gateway en leverende Camel-routes | integratieplatform | team integratieplatform | broker `kafka` in `deploy/docker/docker-compose.platform.yml`, gateway `gravitee-gateway` en levering `uc3-camel` in `deploy/docker/docker-compose.integration.yml` |
+| Kafka, gateway en leverende Camel-routes | integratieplatform | team integratieplatform | broker `kafka`, gateway `gravitee-gateway` en levering `uc3-camel` in `deploy/docker/docker-compose.integration.yml` |
 | Laden van Kafka naar Bronze | lakehouse | team dataplatform | asset `hr_cdc_bronze` in `src/srdp/cdc.py` |
 | Replicatierol, publicatie en leesrechten in de bron | bron | eigenaar van de bron, op verzoek van het team integratieplatform | `deploy/docker/hr-cdc-source.sql` |
 
@@ -153,7 +153,7 @@ De test `tests/projects/hr/etl/test_ingest.py::test_second_run_appends_nothing` 
 Pad A ziet geen DELETE, en ook geen UPDATE die `mutatiedatum` gelijk laat.
 Pad A en pad D draaien nooit tegelijk, omdat `HR_CDC_BOOTSTRAP_SERVERS` in `_build_definitions` van `projects/hr/src/etl/definitions.py` er één kiest.
 In pad D bestaan de Bronze-assets van pad A daarom niet (`tests/projects/hr/etl/test_definitions.py::test_pad_d_holds_its_own_route`).
-De keten draait elke tien minuten met `hr_chain_schedule` in `src/srdp/orchestration/chain.py`.
+De keten draait elke tien minuten met `chain_schedule` in `src/srdp/orchestration/chain.py`.
 De demobron is Postgres, en `docs/reference/hr-model.md` beschrijft HR2Day als SaaS met een REST-API en een event-API, zonder toegang tot het databaselog.
 De Debezium-stroom van de demo is daarom geen bewijs voor een koppeling met HR2Day.
 
@@ -216,7 +216,7 @@ flowchart LR
   subgraph lh_lakehouse["Lakehouse"]
     lh_gold["Gold"]
     lh_gold_ods["asset gold_ods"]
-    lh_sensor["sensor hr_gold_event_sensor"]
+    lh_sensor["sensor gold_event_sensor"]
   end
   ods_ods[("ODS")]
   api_oeapi["OEAPI-router"]
@@ -241,8 +241,9 @@ flowchart LR
 
 Het asset `gold_ods` uit `make_gold_ods_asset` in `projects/hr/src/etl/gold_ods.py` zet de actuele rijen van Gold in één transactie in de ODS.
 Zijn check `ods_matches_gold` vergelijkt de ODS daarna met Gold (`tests/projects/hr/etl/test_gold_ods.py::test_gold_ods_projects_and_checks`).
-De OEAPI-router uit `build_router` in `projects/hr/src/api/oeapi.py` leest de ODS en geeft de routes `/persons` en `/organisations`.
-De test `tests/projects/hr/api/test_ods.py::test_router_reads_with_reader_role` laat zien dat de router de ODS met de leesrol leest.
+De OEAPI-router uit `build_router` in `src/srdp/oeapi/router.py` geeft de routes `/persons` en `/organisations`.
+De router leest de ODS via `HrOeapiSource` in `projects/hr/src/hr_model/oeapi_source.py`.
+De test `tests/projects/hr/hr_model/test_oeapi_source.py::test_router_reads_with_reader_role` laat zien dat de router de ODS met de leesrol leest.
 Gravitee geeft de API een JWT-plan en een limiet per minuut (`api_definition` en `jwt_plan` in `scripts/gravitee_setup.py`).
 De gateway kent alleen de API-app als achterliggende dienst, en een filter in het plan laat alleen de OEAPI-paden door.
 De test `tests/deploy/test_gravitee_setup.py::test_plan_passes_only_oeapi_paths` dekt dat filter.
@@ -308,7 +309,7 @@ Status: deels gebouwd
 
 | Schakel | Waar de stand staat | Na een storing | Status en bewijs |
 |:---|:---|:---|:---|
-| Bron naar Debezium | het replicatieslot `hr_cdc` in de bron, en het topic `hr-cdc.connect-offsets` | Debezium leest verder vanaf de laatste stand. Houdt het slot meer dan 1 GB WAL vast, dan vervalt het. De connector faalt dan, en de healthcheck van `srdp-kafka-connect` wordt `unhealthy`. Een beheerder herstelt dat met de hand. Hij verwijdert het slot en start de stack opnieuw, en daarna maakt Debezium een nieuw slot en een nieuwe snapshot. Een rij die tijdens de storing verdween, krijgt geen DELETE-event en blijft in Silver, Gold en de API actueel. | De schakel is gebouwd, met handmatig herstel en zonder test daarop. Het slot en `snapshot.mode` staan in `deploy/docker/kafka-connect/start.sh`, de grens van 1 GB bij de service `hr-source` in `deploy/docker/docker-compose.platform.yml` en de healthcheck in `deploy/docker/kafka-connect/health.sh`. Het herstel staat in `docs/demo/beelink-runbook.md` onder "Een vervallen slot". |
+| Bron naar Debezium | het replicatieslot `hr_cdc` in de bron, en het topic `hr-cdc.connect-offsets` | Debezium leest verder vanaf de laatste stand. Houdt het slot meer dan 1 GB WAL vast, dan vervalt het. De connector faalt dan, en de healthcheck van `srdp-kafka-connect` wordt `unhealthy`. Een beheerder herstelt dat met de hand. Hij verwijdert het slot en start de stack opnieuw, en daarna maakt Debezium een nieuw slot en een nieuwe snapshot. Een rij die tijdens de storing verdween, krijgt geen DELETE-event en blijft in Silver, Gold en de API actueel. | De schakel is gebouwd, met handmatig herstel en zonder test daarop. Het slot en `snapshot.mode` staan in `deploy/docker/kafka-connect/start.sh`, de grens van 1 GB bij de service `hr-source` in `deploy/docker/docker-compose.hr.yml` en de healthcheck in `deploy/docker/kafka-connect/health.sh`. Het herstel staat in `docs/demo/beelink-runbook.md` onder "Een vervallen slot". |
 | Kafka naar Bronze | de volgende offset per partitie in de resource-state van dlt | De volgende run leest vanaf die offset. De consumer legt zelf geen offset vast in Kafka. | De schakel is gebouwd, met `kafka_consumer` en `_change_resource` in `src/srdp/cdc.py` en de test `tests/projects/hr/etl/test_cdc_assets.py::test_second_run_appends_nothing`. |
 | Bron naar Bronze met dlt | de hoogste geladen `mutatiedatum` in de state van dlt | De volgende run vraagt alleen nieuwere rijen op. | De schakel is gebouwd, met `select_newer` en `make_resource` in `projects/hr/src/etl/ingest.py` en de test `tests/projects/hr/etl/test_ingest.py::test_second_run_appends_nothing`. |
 | SOAP naar Kafka | Camel bewaart geen stand. | De afzender krijgt een fout en moet het bericht opnieuw sturen. Camel bevestigt pas na de schrijfactie op Kafka. Een dubbel bericht houdt dezelfde `ce_id`. Ontdubbelen door de afnemer is niet gebouwd, want er is geen afnemer. | De schakel is gebouwd tot en met Kafka, met de route `soap-contractmutatie` in `integration/camel/src/main/resources/routes/soap-contractmutatie.camel.yaml` en de test `integration/camel/src/test/java/org/example/integration/soap/SoapRouteTest.java::kafkaFailureHasNoDeadLetter`. De tests `test_t8_resend_gives_two_events_one_id` en `test_t9_kafka_down_gives_server_fault` in `tests/integration/test_soap_contractmutatie.py` dekken het dubbele bericht en de uitval van Kafka, en draaien alleen tegen een stack. |
@@ -378,7 +379,7 @@ Status: gebouwd
 
 Via het lakehouse is de standaard.
 De afnemer krijgt dan gecontroleerde data met historie, en de koppeling verschijnt in de lineage van Dagster en Marquez.
-De keten draait elke tien minuten met `hr_chain_schedule` in `src/srdp/orchestration/chain.py`, dus een wijziging kan ruim tien minuten onderweg zijn.
+De keten draait elke tien minuten met `chain_schedule` in `src/srdp/orchestration/chain.py`, dus een wijziging kan ruim tien minuten onderweg zijn.
 Direct past alleen als aan de drie voorwaarden boven de [beslistabel](#beslistabel) is voldaan.
 
 Een directe koppeling loopt ook via de ontsluitingslaag en de servicebus.

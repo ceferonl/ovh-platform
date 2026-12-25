@@ -22,6 +22,8 @@ spec:
             - name: kafka-verify
               image: {{ include "integration.image" (list . "kafka-connect") }}
               {{- include "integration.containerSecurityContext" . | nindent 14 }}
+              resources:
+                {{- toYaml .Values.kafkaVerify.resources | nindent 16 }}
               # worker_config also writes the PEM keystore that the TLS lines name.
               # The log holds only timestamps, because a value holds the data of a person.
               command:
@@ -37,6 +39,8 @@ spec:
                     --formatter-property print.timestamp=true --formatter-property print.value=false \
                     --timeout-ms 15000
               env:
+                - name: KAFKA_HEAP_OPTS
+                  value: {{ .Values.kafkaVerify.javaOpts | quote }}
                 - name: KAFKA_LOG4J_OPTS
                   value: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
                 {{- include "integration.kafkaFileEnv" "kafka-verify" | nindent 16 }}

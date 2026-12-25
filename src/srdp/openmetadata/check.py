@@ -15,7 +15,7 @@ from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNod
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from srdp.io.lake import LakeCatalog, table_ref
-from srdp.lineage.check import ods_asset_keys
+from srdp.ods.assets import ods_asset_keys
 from srdp.openmetadata.client import (
     ADMIN_EMAIL,
     OpenMetadataClient,
@@ -28,7 +28,7 @@ from srdp.openmetadata.setup import (
     DUCKLAKE_DATABASE,
     DUCKLAKE_SERVICE,
     SourceCatalog,
-    ducklake_columns,
+    lake_columns,
     table_requests,
 )
 
@@ -178,7 +178,7 @@ def check_openmetadata(
     try:
         base_url, password = credentials(settings)
         client = OpenMetadataClient(base_url, login(base_url, ADMIN_EMAIL, password))
-        columns = ducklake_columns(catalog)
+        columns = lake_columns(catalog)
         ducklake = {r.fqn for r in table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, columns)}
         checked, absent = split_absent(expected, ducklake)
         state = fetch_state(client, checked, expectation.lineage_table)

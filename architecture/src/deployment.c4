@@ -97,6 +97,10 @@ deployment {
       storage = instanceOf srdp.core.lakehouse.ducklake.storage 'DuckLake storage'
     }
 
+    backup-bucket = object-store 'Backup bucket (S3)' {
+      description 'Holds the off-site backups, with versioning and a retention period. In another region than the cluster, with its own OpenTofu state.'
+    }
+
     secret-manager = managed-service 'Secret manager' {
       description 'Holds the generated passwords and keys.'
     }
@@ -177,7 +181,10 @@ deployment {
             description 'Creates the Postgres TLS Secrets before an install or upgrade.'
           }
           backup = tool 'Postgres backup' {
-            description 'A nightly backup of the database, with its own volume.'
+            description 'A nightly dump of the databases to its own volume in the cluster.'
+          }
+          offsite-backup = tool 'Off-site backup' {
+            description 'A nightly dump and a copy of the DuckLake data files to the backup bucket. Off by default, and refused with Iceberg.'
           }
         }
 
@@ -204,6 +211,7 @@ deployment {
   admin-machine.files -> admin-machine.tofu 'supplies the files for'
   admin-machine.tofu -> cloud-zone.cloud-k8s 'creates and configures'
   admin-machine.tofu -> cloud-zone.object-storage 'creates'
+  admin-machine.tofu -> cloud-zone.backup-bucket 'creates'
   admin-machine.tofu -> cloud-zone.secret-manager 'creates and fills'
   admin-machine.tofu -> cloud-zone.cloud-k8s.flux-ns.flux 'installs'
   cloud-zone.lb -> cloud-zone.cloud-k8s.srdp-ns.front-door.traefik 'sends user traffic to'
@@ -211,4 +219,7 @@ deployment {
   cloud-zone.cloud-k8s.eso-ns.eso -> cloud-zone.secret-manager 'syncs secrets from'
   cloud-zone.cloud-k8s.srdp-ns.jobs.certs-job -> cloud-zone.cloud-k8s.srdp-ns.data.postgres 'creates the TLS Secrets of'
   cloud-zone.cloud-k8s.srdp-ns.jobs.backup -> cloud-zone.cloud-k8s.srdp-ns.data.postgres 'backs up'
+  cloud-zone.cloud-k8s.srdp-ns.jobs.offsite-backup -> cloud-zone.cloud-k8s.srdp-ns.data.postgres 'dumps, and holds the file lock in'
+  cloud-zone.cloud-k8s.srdp-ns.jobs.offsite-backup -> cloud-zone.object-storage.storage 'reads the data files from'
+  cloud-zone.cloud-k8s.srdp-ns.jobs.offsite-backup -> cloud-zone.backup-bucket 'writes the dump and the data files to'
 }

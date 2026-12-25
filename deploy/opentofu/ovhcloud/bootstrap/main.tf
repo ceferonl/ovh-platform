@@ -3,12 +3,12 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  state_bucket = "srdp-hhs-tfstate-${random_id.suffix.hex}"
+  state_bucket = "platform-tfstate-${random_id.suffix.hex}"
 }
 
 resource "ovh_cloud_project_user" "state" {
   service_name = var.service_name
-  description  = "srdp-hhs OpenTofu state"
+  description  = "platform OpenTofu state"
   role_names   = ["objectstore_operator"]
 }
 

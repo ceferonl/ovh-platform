@@ -15,6 +15,7 @@ from secret_guard import (
     check_debug_env,
     check_media_metadata,
     check_navigation,
+    labelled_uuid,
     load_known_secrets,
     private_findings,
     probe_page,
@@ -221,6 +222,13 @@ def test_empty_debug_env_passes():
         "https://dagster.d.test/runs?access_token=abc",
         "http://dagster.d.test/runs",
         "https://other.test/runs",
+        "https://d.test/",
+        "https://d.test/oauth2/sign_in",
+        "https://d.test/grafana-other/",
+        "https://d.test/x/grafana/",
+        "https://other.test/grafana/",
+        "http://d.test/grafana/",
+        "https://d.test/grafana/token",
     ],
 )
 def test_unsafe_navigation_stops(url):
@@ -245,6 +253,7 @@ def test_navigation_message_hides_query():
         "https://dagster.d.test/runs/abc",
         "https://marquez.d.test/lineage/dataset/x",
         "https://duckdb.d.test/",
+        "https://d.test/grafana/d/api-gateway?viewPanel=panel-4",
         "about:blank",
     ],
 )
@@ -423,6 +432,11 @@ def test_media_report_reads_format_duration():
         ("EUR -1.11", "amount"),
         ("$ 12.50", "amount"),
         ("login xx1111111-ovh", "account id"),
+        ("backup_xx1111111-ovh", "account id"),
+        ("xx1111111-ovh_backup", "account id"),
+        ("\u20ac \u221212,50", "amount"),
+        ("EUR \u22121.11", "amount"),
+        ("$ \u22121.50", "amount"),
         ("host 2001:db8::1.", "ipv6"),
         ("[2001:db8:0:1::2]:443", "ipv6"),
         ("addr:fe80::a:b", "ipv6"),
@@ -456,8 +470,33 @@ def test_private_values_are_found(text: str, name: str) -> None:
         "std::string",
         "aa:bb:cc:dd:ee:ff",
         "europe-ovh",
+        "abc12-ovh",
+        "xx1111111-ovhx",
+        "1\u22122",
     ],
 )
 def test_versions_are_allowed(text: str) -> None:
     """Versions, row ids, commit hashes and run ids give nothing."""
     assert private_findings(text, "p") == []
+
+
+ID = "12345678-1234-1234-1234-123456789abc"
+
+
+@pytest.mark.parametrize("label", ["Project ID", "Tenant", "OKMS domain"])
+def test_field_uuid_gets_page_word(label: str) -> None:
+    """A UUID in a field is an account ID when the page text names an account word."""
+    joined = labelled_uuid(ID.upper(), f"{label}\n" + "x" * 100)
+
+    assert joined is not None
+    assert private_findings(joined, "p") == [Finding("account id", "p")]
+
+
+@pytest.mark.parametrize(
+    ("value", "page_text"),
+    [(ID, "Run ID"), ("100042-1", "Project ID")],
+    ids=["no-word", "no-uuid"],
+)
+def test_field_is_not_labelled(value: str, page_text: str) -> None:
+    """Without both a UUID and an account word there is nothing to join."""
+    assert labelled_uuid(value, page_text) is None

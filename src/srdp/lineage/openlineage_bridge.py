@@ -59,7 +59,7 @@ logger = logging.getLogger("srdp.lineage.openlineage_bridge")
 
 OPENLINEAGE_NAMESPACE_KEY = "openlineage/namespace"
 OPENLINEAGE_NAME_KEY = "openlineage/name"
-_JOB_NAMESPACE = "srdp"
+JOB_NAMESPACE = "srdp"
 OPENLINEAGE_PRODUCER = "https://github.com/srdp-hub/srdp"
 
 
@@ -187,7 +187,7 @@ def materialization_events(
     metadata = asset_materialization.metadata
     node = asset_graph.get(asset_key)
 
-    job = Job(namespace=_JOB_NAMESPACE, name=asset_key.to_user_string(), facets=_job_facets(node.kinds))
+    job = Job(namespace=JOB_NAMESPACE, name=asset_key.to_user_string(), facets=_job_facets(node.kinds))
     run = Run(runId=lineage_run_id(run_key, asset_key))
 
     has_dataset = (

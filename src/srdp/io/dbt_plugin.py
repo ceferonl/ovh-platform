@@ -17,6 +17,8 @@ The plugin only attaches. It doesn't create a missing catalog database,
 because ``srdp-setup`` owns that, and on a managed Postgres a missing
 database means a misconfiguration that should fail instead of starting an
 empty catalog.
+
+dbt runs on DuckLake only.
 """
 
 import duckdb
@@ -33,5 +35,15 @@ class Plugin(BasePlugin):
 
         Args:
             conn: The connection dbt-duckdb just opened.
+
+        Raises:
+            NotImplementedError: If ``LAKE_FORMAT`` is ``iceberg``.
         """
-        get_lake_catalog(LakeSettings()).attach(conn, writer=True)
+        settings = LakeSettings()
+        if settings.format == "iceberg":
+            msg = (
+                "dbt-duckdb cannot run on Iceberg: it builds tables with a temp table, a rename and a drop. "
+                "Set LAKE_FORMAT=ducklake for dbt."
+            )
+            raise NotImplementedError(msg)
+        get_lake_catalog(settings).attach(conn, writer=True)

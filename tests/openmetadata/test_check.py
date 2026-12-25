@@ -5,8 +5,7 @@ import dagster as dg
 import pytest
 from pydantic import JsonValue
 
-from srdp.lineage.check import ods_asset_keys
-from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
+from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager, ods_asset_keys
 from srdp.openmetadata import check as openmetadata_check
 from srdp.openmetadata.check import (
     CatalogExpectation,
@@ -137,7 +136,7 @@ def test_check_follows_expectation(monkeypatch, capsys):
     columns = [SourceColumn(schema_name="platinum", table_name="ects_per_programme", column_name="id", data_type="int")]
     monkeypatch.setattr(openmetadata_check, "login", lambda *_: "t")
     monkeypatch.setattr(openmetadata_check, "OpenMetadataClient", lambda *_: client)
-    monkeypatch.setattr(openmetadata_check, "ducklake_columns", lambda _catalog: columns)
+    monkeypatch.setattr(openmetadata_check, "lake_columns", lambda _catalog: columns)
     settings = OpenMetadataSettings(url="http://om.invalid", admin_password="x")  # noqa: S106  # throwaway test value
     expectation = CatalogExpectation(source=EDU, lineage_table=LINEAGE_TABLE)
 
