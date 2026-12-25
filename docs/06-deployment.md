@@ -2116,7 +2116,7 @@ Nobody has done them by hand on another cluster.
 
 Save these Secrets and files:
 
-- Every Secret in `deploy/secrets.toml`, except `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader`.
+- Every Secret in `deploy/secrets.toml` without a `scope`, except `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader`.
 - The key `replication-password` of `srdp-postgres`.
 - The Secrets `login-client`, `iam-admin-pat` and `iam-admin`, which Zitadel makes at the first install.
 - The file `zitadel-service-accounts-kind.secrets` with the service accounts of the OEAPI.
@@ -2228,7 +2228,8 @@ The restore needs this, because GRA11 has room for only one gateway and one load
 
 For `<version>`, use a chart version that holds the same Python modules as your checkout.
 The recipes start these modules in the published images.
-Version `0.1.0-rc.7` does not work with the current recipes, because #467 moved modules after that release.
+The recipe refuses the versions `0.1.0-rc.1` to `0.1.0-rc.7`, because #467 moved modules after these releases.
+It also stops before it creates anything when the registry does not have the version.
 Use a release from after #467.
 If there is none, [make a release](#make-a-release) first.
 
@@ -2261,8 +2262,10 @@ The second `just restore-test-lose` took 213 s, because it only destroys.
 | `restore-test-lose` | Run it again |
 | `restore-test-restore` | Run `just restore-test-lose` first. Then run the restore again |
 | `restore-test-check` | Run it again. It does not repeat a comparison that succeeded |
-| `restore-test-down` | Run it again. It works from every phase |
+| `restore-test-down` | Run it again. It works from every phase. If the message holds `the project differs from before.json`, do the steps below first |
 
+If you press Ctrl-C while OpenTofu runs, wait until the recipe ends.
+OpenTofu then saves its state, and a second Ctrl-C can prevent this.
 If you stop the test, run `just restore-test-down`.
 If this recipe fails, something can be left that costs money.
 The temporary client and `~/.config/platform/restore-test/` then stay, so that you can run the recipe again.
@@ -2271,6 +2274,33 @@ A message can ask you to delete a cluster or a load balancer by hand.
 Find that resource in the OVHcloud Control Panel.
 Delete it only when it belongs to this test.
 Then run `just restore-test-down` again.
+
+The recipe `just restore-test-down` can stop with `the project differs from before.json`.
+The file `~/.config/platform/restore-test/before.json` holds the clusters, networks, users and buckets from before the test.
+The recipe compares the whole project with this file, so a change for dev during the test also gives this message.
+The same change then stops each later run of the recipe.
+
+1. Read each item in the message.
+   If an item is an error of an API call, such as `GET /v1/...: status 500`, run `just restore-test-down` again.
+2. Find each other item in the OVHcloud Control Panel, and find out if it belongs to this test or to dev.
+   The message gives only the ID of a user.
+   The API call `GET /v1/cloud/project/<project ID>/user` gives the description of each ID.
+   The users of this test have a description that starts with `srdp-hhs`.
+   Their buckets start with `srdp-hhs-restore-test-` or `srdp-hhs-lakehouse-`.
+   Another environment can use the same names, so also compare the creation date with the start of the test.
+3. If the item belongs to this test, delete it by hand.
+4. If the item belongs to dev, change `before.json` as the table below shows.
+5. Run `jq . ~/.config/platform/restore-test/before.json`, and correct the file if this gives an error.
+6. Run `just restore-test-down` again.
+
+| Item in the message | Change in `before.json` |
+|:---|:---|
+| `cluster added: <ID> (<text>)` | Add `"<ID>": "<text>"` to `clusters` |
+| `network added: <ID> (<name> vlan <number>)` | Add `{"id": "<ID>", "name": "<name>", "vlan": <number>}` to `networks`. For `vlan None`, write `null` as the number |
+| `user added: <ID>` | Add `"<ID>"` to `user_ids`, with the quotes |
+| `bucket added: <name>` | Add `"<name>"` to `buckets` |
+| `<kind> removed: <ID>` | Delete the entry with this ID or name |
+| `<kind> changed: <ID> (<old> -> <new>)` | Replace the old values of this entry with the new ones |
 
 ## 8) Clean up
 

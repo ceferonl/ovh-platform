@@ -83,8 +83,10 @@ icon: lucide/life-buoy
   The pod of the login page then waits with `secret "login-client" not found`.
 - Fix after a restore: Apply the saved Secret `login-client`.
   Apply `iam-admin-pat` and `iam-admin` from the same backup too.
-  Then run `just prod-demo-accounts <folder>` with the folder of the saved service accounts.
-  This creates the ConfigMap `srdp-oeapi`, and without it the API does not start.
+  If the install uses the platform layer (`values-platform.yaml`), also run `just prod-demo-accounts <folder>`.
+  Use the folder of the saved service accounts.
+  This creates the ConfigMap `srdp-oeapi`, and without it the API of that layer does not start.
+  An install without this layer does not need this command.
   [Backup and recovery](06-deployment.md#backup-and-recovery) lists all Secrets to save.
 - Fix in an environment without data: Use an empty database.
   Then run the chart again.
