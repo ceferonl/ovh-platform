@@ -2431,6 +2431,9 @@ Before the hub apply of [Change the hub](#change-the-hub), do these steps.
 
 4. Build dev with the steps of [Build dev with the new names](#build-dev-with-the-new-names).
    The recipes then use the old names.
+5. Do steps 2 to 11 of [Check dev](#check-dev) with the old host names.
+   They close break-glass and remove `probe`.
+   If `probe` is not in the mesh, first do steps 1 to 4 of [Close break-glass](11-operator-mesh.md#close-break-glass).
 
 After the hub apply, do these steps in this order.
 
@@ -2442,9 +2445,11 @@ After the hub apply, do these steps in this order.
    Therefore, change the steps of [Remove dev with the old names](#remove-dev-with-the-old-names) in this way.
     - Skip step 1 if the data cluster is already open or does not exist.
     - Skip steps 2 and 3 if the integration cluster is already open or does not exist.
-    - Skip steps 4 and 5 if you skipped steps 1 to 3. Step 12 still does them.
+    - Skip steps 4 and 5 if you skipped steps 1 to 3.
+      Step 12 still does them.
     - In step 6, skip the recipe of a cluster that does not exist.
     - Skip step 7, because a half-built dev can have no metadata to check.
+    - Step 11 first builds the missing parts of a half-built data cluster, because `just padc-down dev` needs them.
 2. Revert the pull request of #358 on `main`, and use a checkout of that `main`.
 3. Restore the old value of `TF_VAR_mesh_login_server`.
 4. Run `sudo tailscale logout` on the Atlantis VM.
@@ -2461,6 +2466,9 @@ After the hub apply, do these steps in this order.
 12. Build dev with the steps of [Build dev with the new names](#build-dev-with-the-new-names).
     The recipes then use the old names.
 13. Do the steps of [Join the laptops again](#join-the-laptops-again) for each laptop, also your own, with the old login server.
+14. Do steps 2 to 11 of [Check dev](#check-dev) with the old host names.
+    They close break-glass and remove `probe`.
+    If `probe` is not in the mesh, first do steps 1 to 4 of [Close break-glass](11-operator-mesh.md#close-break-glass).
 
 ### Clean up
 
