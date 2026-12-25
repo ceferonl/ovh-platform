@@ -48,7 +48,7 @@ help:
 # Build the project images (hr, srdp-oeapi-api, srdp-hr-dashboard), tagged dev, and load them into kind
 kind-load-project-images: kind-up
 	docker build -t {{project_registry}}/hr:dev -f projects/hr/Dockerfile .
-	docker build -t {{project_registry}}/srdp-oeapi-api:dev -f projects/hr/api/Dockerfile .
+	docker build -t {{project_registry}}/srdp-oeapi-api:dev -f projects/oeapi/Dockerfile .
 	docker build -t {{project_registry}}/srdp-hr-dashboard:dev -f projects/hr/report/Dockerfile .
 	kind load docker-image {{project_registry}}/hr:dev {{project_registry}}/srdp-oeapi-api:dev {{project_registry}}/srdp-hr-dashboard:dev --name srdp
 

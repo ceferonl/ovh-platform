@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 from tests.ods.conftest import OdsRoles
 from tests.oeapi.conftest import ROLE_CLAIM, FakeKeys, mint, settings
-from tests.projects.hr.api.conftest import project_gold
+from tests.projects.hr.hr_model.conftest import project_gold
 
 import srdp.ods.reader as ods_module
 from hr_model.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
@@ -428,3 +428,31 @@ def test_unreachable_keys_give_503_problem(ods, oeapi_schema):
             return await http.get("/persons", headers={"Authorization": "Bearer abc"})
 
     _assert_problem(anyio.run(run), 503, oeapi_schema)
+
+
+def test_router_reads_with_reader_role(gold_tables, ods_roles: OdsRoles, rsa_key) -> None:
+    """GET /persons through OdsReader as ods_reader returns the projected employees."""
+    _project_employees(ods_roles, gold_tables, gold_tables.employees)
+    pool = open_pool(ods_roles.reader)
+    app = create_app(
+        extra_routers=[
+            build_router(
+                TokenValidator(settings(), FakeKeys(rsa_key), "hr-reader"),
+                OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE)),
+            )
+        ]
+    )
+    token = "Bearer " + mint(None, rsa_key)
+
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
+            return await http.get("/persons", params={"pageSize": 250}, headers={"Authorization": token})
+
+    try:
+        response = anyio.run(run)
+    finally:
+        pool().closeall()
+    assert response.status_code == 200
+    codes = {item["primaryCode"]["code"] for item in response.json()["items"]}
+    assert codes == set(gold_tables.employees.filter("is_current")["employee_id"])

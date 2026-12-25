@@ -12,7 +12,7 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
 RUN uv sync --locked --no-dev --no-editable --extra ducklake --extra api
 
-COPY projects/hr/src/api/ api/
+COPY projects/oeapi/src/api/ api/
 COPY projects/hr/src/hr_model/ hr_model/
 
 # The OpenAPI document of the router. The settings are synthetic, only let the app load and are not in the document.
