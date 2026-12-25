@@ -420,12 +420,20 @@ def test_azure_up_ends_with_oidc_and_demo_accounts(stubs: Stubs) -> None:
     """After the chart, oidc-kind and prod-demo-accounts run against the Azure kubeconfig."""
     lines = run_ok(stubs, "azure-up")
     kubeconfig = kubeconfig_path(stubs)
-    oidc = first_index(lines, f"local_secrets.py oidc-kind srdp {DOMAIN} KUBECONFIG={kubeconfig}")
+    oidc = first_index(lines, f"local_secrets.py oidc-kind srdp {DOMAIN} {config_dir(stubs)} KUBECONFIG={kubeconfig}")
     accounts = first_index(
         lines,
         f"local_secrets.py demo-accounts-kind srdp {DOMAIN} {config_dir(stubs) / 'azure'} KUBECONFIG={kubeconfig}",
     )
     assert first_index(lines, "helm upgrade --install srdp") < oidc < accounts
+
+
+def test_azure_up_keeps_entra_values_out_of_argv(stubs: Stubs) -> None:
+    """With entra.secrets present, azure-up passes only its folder and never a value."""
+    (config_dir(stubs) / "entra.secrets").write_text("ENTRA_CLIENT_SECRET_ZITADEL=entra-secret-example\n")
+    result = run_recipe(stubs.env, "azure-up")
+    assert result.returncode == 0, result.stderr
+    assert "entra-secret-example" not in result.stdout + result.stderr + stubs.log.read_text()
 
 
 def test_azure_up_waits_for_trusted_zitadel(stubs: Stubs) -> None:
