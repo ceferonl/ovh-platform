@@ -252,6 +252,10 @@ De opname leest alleen, en de beheerder draait zelf elk recept dat iets wijzigt.
 
 - De eerste stap van een video maakt een nieuwe map voor de opname.
   Elke volgende stap gaat verder in de nieuwste map van die video.
+- Draai de eerste stap niet nog eens zonder `retake`, want dan begint er een nieuwe opname.
+  Het recept meldt dat met `A new recording starts in folder <map>`, en waarschuwt als de vorige opname nog niet af is.
+  Ging dat per ongeluk, verwijder dan de nieuwe map die de melding noemt.
+  Anders gaan de volgende stappen verder in die map, en mist `finish` de eerdere stappen.
 - Een stap die mislukt, verwijdert alleen zijn eigen bestanden.
   De andere stappen blijven staan, en de stap kan opnieuw.
 - Met `retake` als laatste argument filmt het recept een stap opnieuw.
@@ -282,20 +286,43 @@ Daarna toont hij de inlogpagina, de startpagina, een run van de HR-keten en drie
 
 - `secrets.sh` en `backend.hcl` staan klaar, zoals [de deploymentgids](../06-deployment.md#3-configure-the-backend) beschrijft.
 - Er staat geen andere installatie in dezelfde state.
-- `uv`, `just`, `ffmpeg`, `ffprobe`, `certutil`, `git`, `tofu`, `kubectl`, `helm`, `jq` en `systemd-run` staan geïnstalleerd.
+- Het vaste account van pad B kan in het demoproject geen cluster meer maken, zoals [ADR 0023](../adr/0023-dev-integration-cluster-in-demo-project.md#access-to-demo) beschrijft.
+  Video 4 gebruikt daarom de tijdelijke client van `just kafka-spike-access`, die alle rechten in dat project heeft.
+  Dat recept vraagt het bestand `~/.config/platform/ovhcloud-kafka-spike.secrets`, zoals voor de [spike van managed Kafka](../research/2026-12-23-managed-kafka-ovhcloud.md).
+  Daarin staan `TF_VAR_service_name` van het demoproject en `TF_VAR_client_cidr` met je eigen IP-adres en `/32`.
+- `uv`, `just`, `ffmpeg`, `ffprobe`, `certutil`, `git`, `tofu`, `kubectl`, `helm`, `jq`, `curl` en `systemd-run` staan geïnstalleerd.
 - De variabelen `DEBUG` en `PWDEBUG` zijn leeg.
 - `SRDP_KUBE_REGION` noemt de regio als het cluster niet in `GRA11` komt.
   De titelpagina toont deze waarde, en alleen de stap `empty` heeft hem nodig.
 
 ### Opnemen
 
-1. Draai `tofu init` in deze werkkopie, want het recept van de opname doet dat niet.
+1. Maak de tijdelijke client.
+   Stuur de uitvoer naar `/dev/null`, want het recept toont de budgetalert met een bedrag en een ID.
 
    ```bash
-   cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl
+   just kafka-spike-access > /dev/null
    ```
 
-2. Ga terug naar de hoofdmap en controleer de lijst van OpenTofu tegen de echte state.
+2. Laat `secrets.sh` de keys van deze client gebruiken.
+   Verwijder de symlink `deploy/opentofu/ovhcloud/secrets.sh` en maak op die plek een gewoon bestand met mode 600.
+   Wijzig `~/.config/platform/ovhcloud.secrets` zelf niet.
+   Zet deze regels in het nieuwe bestand.
+
+   ```bash
+   source ~/.config/platform/ovhcloud.secrets
+   source ~/.config/platform/ovhcloud-kafka-spike.secrets
+   export TF_VAR_service_name OVH_CLIENT_ID="$KAFKA_SPIKE_CLIENT_ID" OVH_CLIENT_SECRET="$KAFKA_SPIKE_CLIENT_SECRET"
+   ```
+
+3. Draai `tofu init` in deze werkkopie, want het recept van de opname doet dat niet.
+   De haakjes houden de keys en de andere map buiten je shell.
+
+   ```bash
+   (cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl)
+   ```
+
+4. Controleer de lijst van OpenTofu tegen de echte state.
 
    ```bash
    just prod-state-list
@@ -303,13 +330,13 @@ Daarna toont hij de inlogpagina, de startpagina, een run van de HR-keten en drie
 
    Het recept hoort niets te tonen en zonder fout te eindigen.
    Mislukt later de stap `empty`, dan toont dit recept de reden.
-3. Film de lege lijst voordat de installatie begint.
+5. Film de lege lijst voordat de installatie begint.
 
    ```bash
    just demo-record-install empty
    ```
 
-4. Start `prod-apply` in een eigen unit, die de log, de tijden en de exitcode bewaart.
+6. Start `prod-apply` in een eigen unit, die de log, de tijden en de exitcode bewaart.
 
    ```bash
    logs="$HOME/.config/platform/ovhcloud-install-logs"
@@ -318,28 +345,42 @@ Daarna toont hij de inlogpagina, de startpagina, een run van de HR-keten en drie
      bash -c 'umask 077; f="$1/prod-apply"; date +%s > "$f.start"; rc=0; just prod-apply > "$f.log" 2>&1 || rc=$?; date +%s > "$f.end"; echo "$rc" > "$f.rc"' bash "$logs"
    ```
 
-5. Wacht tot `prod-apply.rc` bestaat en `0` bevat.
-6. Draai `just prod-use-kubeconfig` en film de servers.
+7. Wacht tot `prod-apply.rc` bestaat en `0` bevat.
+8. Draai `just prod-use-kubeconfig` en film de servers.
 
    ```bash
    just demo-record-install cluster
    ```
 
-7. Zet het platform op het cluster volgens [pad B](../06-deployment.md#run-the-platform-layer-on-path-b), tot en met `oidc-kind`.
-8. Maak de kijkgebruiker en film meteen de login, want die heeft de keten niet nodig.
+9. Zet het platform op het cluster volgens [pad B](../06-deployment.md#run-the-platform-layer-on-path-b), tot en met `oidc-kind`.
+10. Maak de kijkgebruiker en film meteen de login, want die heeft de keten niet nodig.
 
-   ```bash
-   just prod-demo-viewer
-   just demo-record-install login
-   ```
+    ```bash
+    just prod-demo-viewer
+    just demo-record-install login
+    ```
 
-9. Film de onderdelen als alle pods draaien.
+11. Film de onderdelen als alle pods draaien.
 
-   ```bash
-   just demo-record-install platform
-   ```
+    ```bash
+    just demo-record-install platform
+    ```
 
-10. Draai de HR-keten en film hem binnen 30 minuten.
+12. Draai de testset, zoals [Testset voor een cloudrun](testset-cloudrun.md#invoer-van-een-cloudrun) beschrijft.
+    De set wist de demodata, dus draai hem niet meer na de stap `chain`.
+
+    ```bash
+    (
+      export KUBECONFIG="$PWD/deploy/opentofu/ovhcloud/kubeconfig.yaml"
+      export SRDP_PROJECT_ID="$(kubectl -n srdp get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
+      export DEMO_CLIENTS_FILE="$HOME/.config/platform/ovhcloud/zitadel-service-accounts-kind.secrets"
+      just testset <domein> lakehouse kubernetes
+    )
+    ```
+
+    Het domein is `global.domain` uit `values-prod.yaml`.
+    Een rode test houdt de opname niet tegen zolang `just prod-hr-chain` en `just prod-oeapi-check` slagen.
+13. Draai de HR-keten en film hem binnen 30 minuten.
 
     ```bash
     just prod-hr-chain
@@ -349,14 +390,23 @@ Daarna toont hij de inlogpagina, de startpagina, een run van de HR-keten en drie
     De schedule start elke tien minuten een nieuwe run.
     Is de nieuwste run nog bezig, dan stopt de stap.
     Draai hem dan enkele minuten later opnieuw.
-11. Film de antwoorden van de API en maak de video.
+14. Film de antwoorden van de API en maak de video.
 
     ```bash
     just demo-record-install answers
     just demo-record-install finish
     ```
 
-12. Bekijk de video en breek daarna de installatie af, zoals [de deploymentgids](../06-deployment.md#8-clean-up) beschrijft.
+15. Bekijk de video en breek daarna de installatie af, zoals [de deploymentgids](../06-deployment.md#8-clean-up) beschrijft.
+16. Verwijder de tijdelijke client pas als de hele installatie weg is, want de afbraak heeft haar keys nodig.
+
+    ```bash
+    just kafka-spike-access-destroy
+    ```
+
+    Verwijder daarna ook het bestand `secrets.sh` uit deze werkkopie.
+
+Doe de stappen 15 en 16 ook als de opname is mislukt, want het cluster kost geld zolang het bestaat.
 
 Na een afbraak begint een nieuwe opname weer bij `empty`.
 Een tweede `prod-apply` overschrijft de log van de eerste.
@@ -415,8 +465,8 @@ De video eindigt met de telling van die berichten.
   De opname weigert te starten zonder dit bestand, want de scan zoekt de waarden eruit.
 - `uv`, `just`, `ffmpeg`, `ffprobe`, `certutil`, `git`, `tofu`, `docker`, `jq`, `curl`, `openssl` en `systemd-run` staan geïnstalleerd.
 - De variabelen `DEBUG` en `PWDEBUG` zijn leeg.
-- Zet `KAFKA_SPIKE_HIDE_COST=1` voor elke aanroep van een `kafka-spike-*`-recept.
-  `kafka-spike-apply` en `kafka-spike-run` zetten anders een bedrag in hun log.
+- Zet `KAFKA_SPIKE_HIDE_COST=1` voor elke aanroep van `kafka-spike-apply` en `kafka-spike-run`, ook als `kafka-spike-bg` het recept start.
+  Deze recepten zetten anders een bedrag in hun log.
 - `SRDP_KAFKA_REGION` noemt de regio als de dienst niet meer in `RBX` draait.
 
 ### Opnemen
@@ -428,57 +478,89 @@ Herhaal het dan tot exitcode 0.
    Stuur de uitvoer naar `/dev/null`, want het recept toont de budgetalert.
 
    ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-access > /dev/null
+   just kafka-spike-access > /dev/null
    ```
 
 2. Controleer met `just kafka-spike-availability` dat versie 4.2 en 4.3 nog te bestellen zijn.
-3. Bouw de images, maak de dienst en film de brokers.
+3. Bouw de images en maak de dienst.
 
    ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-build
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-spike-apply
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-spike-apply
+   just kafka-spike-build && KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-spike-apply
+   ```
+
+4. Wacht tot de dienst klaar is.
+
+   ```bash
+   just kafka-spike-bg-wait kafka-spike-apply
+   ```
+
+5. Film de brokers.
+
+   ```bash
    just demo-record-kafka managed cluster
    ```
 
-4. Maak de wijziging in de bron en film haar.
+6. Maak de wijziging in de bron en film haar.
 
    ```bash
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run local
    just demo-record-kafka managed change
    ```
 
-5. Start de testprogramma's en film de teller.
+7. Start de testprogramma's en film de teller.
 
    ```bash
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-start
    just demo-record-kafka managed flow
    ```
 
-6. Draai de upgrade en film hem als het recept klaar is.
+   Wacht na `probe-start` een halve minuut voordat je de upgrade start.
+   Het testprogramma installeert namelijk eerst zijn pakketten.
+8. Start de upgrade.
 
    ```bash
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-spike-apply kafka_version=4.3
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-spike-apply
-   just demo-record-kafka managed upgrade
    ```
 
-7. Stop de testprogramma's pas na de upgrade, film de telling en maak de video.
+9. Wacht tot de upgrade klaar is.
 
    ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
-   just demo-record-kafka managed count
-   just demo-record-kafka managed finish
+   just kafka-spike-bg-wait kafka-spike-apply
    ```
 
-8. Bekijk de video, breek de dienst af en verwijder daarna de client.
+10. Film de upgrade.
 
-   ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-destroy
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-access-destroy
-   ```
+    ```bash
+    just demo-record-kafka managed upgrade
+    ```
 
-Doe stap 8 ook als de opname is mislukt, want de dienst kost geld zolang hij bestaat.
+11. Stop de testprogramma's pas na de upgrade, film de telling en maak de video.
+
+    ```bash
+    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
+    just demo-record-kafka managed count
+    just demo-record-kafka managed finish
+    ```
+
+12. Bekijk de video en breek de dienst af.
+
+    ```bash
+    just kafka-spike-destroy
+    ```
+
+13. Verwijder de client pas als `kafka-spike-destroy` de regel `no spike resource left` toont, want de afbraak heeft haar keys nodig.
+
+    ```bash
+    just kafka-spike-access-destroy
+    ```
+
+Doe de stappen 12 en 13 ook als de opname is mislukt, want de dienst kost geld zolang hij bestaat.
+
+Draai `kafka-spike-run local` niet zolang de testprogramma's lopen.
+Dat recept verwijdert aan het einde het hele Compose-project, en daarmee ook de testprogramma's.
+Een nieuwe wijziging voor `change` kan dus niet tijdens de upgrade.
+Een `retake` van `change` zonder nieuwe wijziging kan wel, want die stap leest alleen de log.
+Film `flow` vóór `probe-stop`, want dat recept verwijdert de teller.
 Film `cluster` niet opnieuw na de upgrade, want de tabel toont dan de nieuwe versie.
 Na de afbraak zijn `cluster`, `flow` en `upgrade` niet meer te filmen.
 `finish` werkt dan nog wel.
@@ -525,126 +607,154 @@ Installeer daarnaast `kubectl` en `helm`.
 
 ### Opnemen
 
+Ook hier eindigt `kafka-spike-bg-wait` met exitcode 75 zolang het recept nog draait.
+Herhaal het dan tot exitcode 0.
+
 1. Maak de tijdelijke client, bouw de images en maak het cluster.
 
    ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-access > /dev/null
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-build
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-up
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-profile-spike-up
+   just kafka-spike-access > /dev/null
+   just kafka-spike-build && just kafka-spike-bg kafka-profile-spike-up
    ```
 
-2. Film de brokers.
+2. Wacht tot het cluster klaar is.
+
+   ```bash
+   just kafka-spike-bg-wait kafka-profile-spike-up
+   ```
+
+3. Film de brokers.
 
    ```bash
    just demo-record-kafka strimzi cluster
    ```
 
-3. Start de testprogramma's en film de teller.
+4. Start de testprogramma's en film de teller.
 
    ```bash
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-start
    just demo-record-kafka strimzi flow
    ```
 
-   Wacht na elke `probe-start` een halve minuut voordat je een storing start.
+   Film `flow` vóór `probe-stop`, want dat recept verwijdert de teller.
+5. Wacht tot `probe-start` minstens een halve minuut klaar is.
    Het testprogramma installeert namelijk eerst zijn pakketten.
-
-4. Start de eerste storing en meteen daarna de opname.
+6. Start de eerste storing en meteen daarna de opname.
 
    ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker
+   just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker
    ```
 
    De broker is na ongeveer een halve minuut terug, dus wacht niet tussen beide recepten.
    De opname bewaart de tabel met de broker die niet gereed is.
    Daarna wacht ze hooguit 20 minuten op het einde van het recept.
-5. Stop de testprogramma's en film de telling.
+7. Stop de testprogramma's en film de telling.
 
    ```bash
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
    just demo-record-kafka strimzi broker_count
    ```
 
-6. Start de testprogramma's opnieuw en herhaal de stappen 4 en 5 voor de tweede storing.
+8. Start de testprogramma's opnieuw voor de tweede storing.
 
    ```bash
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-start
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-fault node && just demo-record-kafka strimzi node
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
-   just demo-record-kafka strimzi node_count
    ```
 
-7. Maak de video.
+9. Wacht weer minstens een halve minuut.
+10. Start de tweede storing en meteen daarna de opname.
 
-   ```bash
-   just demo-record-kafka strimzi finish
-   ```
+    ```bash
+    just kafka-spike-bg kafka-profile-spike-fault node && just demo-record-kafka strimzi node
+    ```
 
-8. Bekijk de video, breek het cluster af en verwijder daarna de client.
+11. Stop de testprogramma's en film de telling.
 
-   ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-down
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-profile-spike-down
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-access-destroy
-   ```
+    ```bash
+    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
+    just demo-record-kafka strimzi node_count
+    ```
 
-Doe stap 8 ook als de opname is mislukt, want het cluster kost geld zolang het bestaat.
+12. Maak de video.
+
+    ```bash
+    just demo-record-kafka strimzi finish
+    ```
+
+13. Bekijk de video en breek het cluster af.
+
+    ```bash
+    just kafka-spike-bg kafka-profile-spike-down
+    ```
+
+14. Wacht tot de afbraak klaar is.
+
+    ```bash
+    just kafka-spike-bg-wait kafka-profile-spike-down
+    ```
+
+15. Verwijder de client pas als het vorige recept de regel `no spike resource left` toont, want de afbraak heeft haar keys nodig.
+
+    ```bash
+    just kafka-spike-access-destroy
+    ```
+
+Doe de stappen 13 tot en met 15 ook als de opname is mislukt, want het cluster kost geld zolang het bestaat.
 
 Film elke telling voordat de volgende storing begint, want die overschrijft de log van de vorige.
 
 ### Een storing opnieuw filmen
 
 Een nieuwe poging van `broker` of `node` vraagt altijd een nieuwe storing.
-Kijk eerst of de testprogramma's nog lopen.
-Gebruik `retake` alleen bij een stap die al gefilmd is, want de opname weigert het bij een andere stap.
+Een nieuwe storing vraagt ook altijd een nieuwe telling.
+Anders hoort de telling in de video bij een andere storing, en `finish` merkt dat niet.
 De voorbeelden gaan over `broker`, en voor `node` zijn de stappen gelijk.
 
-De testprogramma's lopen nog als de stap mislukte en `probe-stop` nog niet is gedraaid.
+Kijk eerst onder `segments` in `manifest.json` welke stappen al gefilmd zijn.
+Zet `retake` achter de opname van een stap die daar staat, ook als de testprogramma's nog lopen.
+Laat `retake` weg bij een stap die daar niet staat.
+De opname weigert een verkeerde keuze pas als de storing al is gestart, en die storing is dan voor niets.
+
+Kijk daarna of de testprogramma's nog lopen.
+Ze lopen nog als `probe-stop` na de laatste `probe-start` niet is gedraaid.
 Sla `probe-start` dan over, want dat recept weigert een tweede start.
 
 1. Wacht tot de vorige storing voorbij is.
 
    ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-profile-spike-fault
+   just kafka-spike-bg-wait kafka-profile-spike-fault
    ```
 
-2. Herhaal alleen de storing met de opname.
-
-   ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker
-   ```
-
-3. Stop daarna de testprogramma's en film de telling.
-
-   ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
-   just demo-record-kafka strimzi broker_count
-   ```
-
-De testprogramma's zijn gestopt als `probe-stop` al is gedraaid, bijvoorbeeld omdat de telling al gefilmd is.
-Een nieuwe storing vraagt dan ook een nieuwe telling.
-
-1. Start de testprogramma's en wacht een halve minuut.
+2. Start de testprogramma's als ze niet meer lopen, en wacht daarna een halve minuut.
 
    ```bash
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-start
    ```
 
-2. Film de storing opnieuw.
+3. Start de storing met de opname.
+   Gebruik dit commando als `broker` nog niet gefilmd is.
 
    ```bash
-   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker retake
+   just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker
    ```
 
-3. Stop de testprogramma's en film de telling opnieuw.
+   Gebruik dit commando als `broker` al gefilmd is.
+
+   ```bash
+   just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker retake
+   ```
+
+4. Stop de testprogramma's.
 
    ```bash
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
-   just demo-record-kafka strimzi broker_count retake
    ```
 
-   Laat `retake` weg als de telling nog niet gefilmd is.
+5. Film de telling, met `retake` als `broker_count` al gefilmd is.
+
+   ```bash
+   just demo-record-kafka strimzi broker_count
+   ```
 
 ### Controles per scène
 
