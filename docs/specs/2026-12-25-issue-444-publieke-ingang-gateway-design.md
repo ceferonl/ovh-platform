@@ -64,8 +64,8 @@ De verbinding slaagde bij de eerste poging, zonder wijziging aan het netwerk.
 De pod is daarna verwijderd.
 
 De proef toont alleen dat de nodes over TCP bereikbaar zijn.
-NodePort 30445 bestaat nog niet en is dus niet getest.
-Ook het bronadres dat de node ziet is niet gemeten, en de NetworkPolicy van G4 hangt daarvan af.
+NodePort 30445 bestond toen nog niet en is dus in deze proef niet getest.
+Ook het bronadres dat de node ziet was niet gemeten, en de NetworkPolicy van G4 hing daarvan af.
 De uitrol op dev controleert beide.
 
 Later op 25 december 2026 riep een proefpod op het datacluster de edge op NodePort 30445 aan.

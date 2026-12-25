@@ -763,6 +763,7 @@ Each stack sees only its own External Secrets token.
 The recipe `padd-apply` makes the subnet, the gateway, the cluster and Flux.
 For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
+For dev, it also writes `integration/gateway-edge` and `integration/gateway-entry` for [the public entry of the gateway](#public-entry-of-the-gateway-on-dev).
 For dev, `integration/network` also has the key `ops-lb-ip`, which [the monitoring of dev](#pad-c-monitoring-on-dev) needs.
 No Kustomization reads that key yet.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
@@ -983,6 +984,9 @@ No test ran the Gravitee pods under this quota.
 Only dev has a public entry for the gateway and the developer portal.
 The [design](https://github.com/ceferonl/polder/blob/main/docs/specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md) gives the reasons.
 
+On 2026-12-25, only the edge was tested on dev, through a probe pod with the client certificate.
+DNS, the Let's Encrypt certificate, the EndpointSlice, the limits and the browser are not tested yet.
+
 A call passes these steps.
 
 1. DNS points `gateway.dev.hhs.demo-platform.eu` and `portal.dev.hhs.demo-platform.eu` to the public load balancer of dev.
@@ -1052,6 +1056,7 @@ The autoscaler or an upgrade can give the integration cluster other node address
 The server and client certificates are valid for one year.
 `just padd-apply dev` renews them only in the last 30 days.
 Nothing renews them automatically.
+[Issue #535](https://github.com/ceferonl/polder/issues/535) tracks an alert before the certificates expire.
 
 1. Run `just padd-apply dev` in the last 30 days.
 2. Refresh the two ExternalSecrets.
@@ -1079,6 +1084,20 @@ Nothing renews them automatically.
      rollout restart daemonset/gateway-edge-traefik
    ```
 
+#### After a destroy of the integration cluster
+
+`just padd-down dev` followed by `just padd-apply dev` gives the integration cluster a new CA.
+The data cluster reads the new certificates at most one hour later.
+Until then, the public entry can fail.
+
+1. Refresh the two ExternalSecrets in `srdp`.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     annotate externalsecrets.external-secrets.io integration-gateway-entry integration-gateway-client \
+     "force-sync=$(date +%s)" --overwrite
+   ```
+
 #### Troubleshoot the public entry
 
 First check that `https://api.dev.hhs.demo-platform.eu/persons` answers 401 without a token.
@@ -1087,8 +1106,9 @@ A different result points to a fault in the public Traefik or the load balancer.
 | Symptom | Cause | Action |
 |:---|:---|:---|
 | The hosts do not resolve, or the EndpointSlice is missing | HelmRelease `srdp` did not upgrade | Check `.spec.suspend`, as described below |
-| 404 on both hosts | Traefik knows no node address and drops the routes | [Update the node addresses](#after-a-change-of-an-integration-node) |
-| 502 or 504 on both hosts | A node address is old, or the client certificate expired | Update the node addresses, then [renew the certificates](#renew-the-certificates) |
+| 503 on both hosts | Traefik keeps the routes, but knows no node address | [Update the node addresses](#after-a-change-of-an-integration-node) |
+| 404 on a host | A route is absent, or the edge or Gravitee does not know the host or path | Check that the component `integration-gateway` is applied and `.spec.suspend` is not `true`. Then check the host and path |
+| 502 or 504 on both hosts, sometimes only on some calls | A node address is old, or the client certificate expired. With two nodes and one gone, only some calls fail | Update the node addresses, then [renew the certificates](#renew-the-certificates) |
 | 500 on both hosts | The public Traefik rejects the certificate of the edge | [Renew the certificates](#renew-the-certificates) |
 | `TRAEFIK DEFAULT CERT` on a host | Traefik asked Let's Encrypt before the DNS name existed | Restart the public Traefik one time |
 
