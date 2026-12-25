@@ -4,8 +4,17 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import find
-from tests.deploy.test_gitops import built_documents, kustomize_build, ovhcloud, render_flux, render_private_traefik
+from tests.deploy.test_chart import find, hub_environment
+from tests.deploy.test_gitops import (
+    built_documents,
+    kustomize_build,
+    ovhcloud,
+    render_flux,
+    render_private_traefik,
+    unrouted_links,
+)
+
+from srdp.hub.catalog import Component
 
 
 def edge_release() -> dict:
@@ -271,3 +280,17 @@ def test_only_dev_has_the_entry(env: str, tmp_path: Path) -> None:
     """Stage and prod get no public entry for the gateway."""
     names = {"integration-gateway", "gateway-rate-limit", "portal-rate-limit"}
     assert not [d for d in render_flux(env, tmp_path) if d["metadata"]["name"] in names]
+
+
+def test_dev_start_page_links_the_portal(tmp_path: Path) -> None:
+    """The start page of dev gets the portal, and the public entry has a route for that link."""
+    docs = render_flux("dev", tmp_path, NODES)
+    environment = hub_environment(docs)
+    assert environment["HUB_COMPONENTS__PORTAL"] == "true"
+    assert unrouted_links(docs, frozenset({Component.PORTAL}), environment["HUB_DOMAIN"]) == set()
+
+
+@pytest.mark.parametrize("env", ["stage", "prod"])
+def test_start_page_without_portal(env: str, tmp_path: Path) -> None:
+    """Stage and prod have no portal on the start page."""
+    assert hub_environment(render_flux(env, tmp_path))["HUB_COMPONENTS__PORTAL"] == "false"

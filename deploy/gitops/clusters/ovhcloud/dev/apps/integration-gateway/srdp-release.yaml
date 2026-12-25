@@ -1,3 +1,9 @@
+# The start page links the portal that this entry serves.
+- op: add
+  path: /spec/values/hub
+  value:
+    portal:
+      enabled: true
 # The release makes these objects, because it installs the Traefik CRDs.
 - op: add
   path: /spec/valuesFrom/-
