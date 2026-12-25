@@ -13,7 +13,7 @@ terraform {
   }
 
   # The path comes from just padc-access and lies outside the checkout,
-  # in ~/.config/srdp-hhs/.
+  # in ~/.config/platform/.
   backend "local" {}
 }
 

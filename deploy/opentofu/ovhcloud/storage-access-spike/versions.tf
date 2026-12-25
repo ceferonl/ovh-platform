@@ -14,7 +14,7 @@ terraform {
   }
 
   # The path lies outside the checkout,
-  # in ~/.config/srdp-hhs/ovhcloud-storage-access-spike.tfstate.
+  # in ~/.config/platform/ovhcloud-storage-access-spike.tfstate.
   backend "local" {}
 }
 

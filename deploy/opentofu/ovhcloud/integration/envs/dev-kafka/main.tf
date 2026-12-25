@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 locals {
-  name = "srdp-hhs-dev"
+  name = "platform-dev"
   padd = data.terraform_remote_state.padd.outputs
 
   # Users of the integration cluster write to the integration domain, users of Dagster to the data domain.

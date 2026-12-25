@@ -24,5 +24,5 @@ terraform {
 }
 
 # Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET, which the padd-* recipes map from ~/.config/platform/ovhcloud-<env>.secrets.
-# Every resource takes the project srdp-hhs-demo from var.integration_service_name.
+# Every resource takes the project platform-demo from var.integration_service_name.
 provider "ovh" {}

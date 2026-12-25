@@ -20,7 +20,7 @@ KEY_REFUSAL_CODES = frozenset({"InvalidAccessKeyId", "SignatureDoesNotMatch", "A
 OPERATIONS: tuple[Operation, ...] = ("get", "put", "list")
 S3_FORBIDDEN = re.compile(r"\b403\b|AccessDenied|Forbidden")
 # Name prefix of the spike bucket, as local.bucket in deploy/opentofu/ovhcloud/storage-access-spike/main.tf.
-SPIKE_BUCKET_PREFIX = "srdp-hhs-storage-access-spike-"
+SPIKE_BUCKET_PREFIX = "platform-storage-access-spike-"
 
 
 @dataclass(frozen=True)

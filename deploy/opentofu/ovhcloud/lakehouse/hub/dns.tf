@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 variable "parent_zone" {
-  description = "Zone above the HHs environments. just padc-hub-plan passes padc_zone from the Justfile."
+  description = "Zone above the environments. just padc-hub-plan passes padc_zone from the Justfile."
   type        = string
 }
 

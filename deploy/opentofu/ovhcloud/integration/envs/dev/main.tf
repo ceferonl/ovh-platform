@@ -1,5 +1,5 @@
 locals {
-  name = "srdp-hhs-dev"
+  name = "platform-dev"
   padc = data.terraform_remote_state.padc.outputs
   kube = module.cluster.kubeconfig_attributes
 }
@@ -36,7 +36,7 @@ provider "kubernetes" {
   cluster_ca_certificate = base64decode(local.kube.cluster_ca_certificate)
 }
 
-# The network of srdp-hhs-demo on VLAN 10 of the vRack of dev (ADR 0023). The subnet has the CIDR of dev and a pool that dev does not hand out.
+# The network of platform-demo on VLAN 10 of the vRack of dev (ADR 0023). The subnet has the CIDR of dev and a pool that dev does not hand out.
 resource "ovh_cloud_network_private_vrack" "integration" {
   service_name = var.integration_service_name
   region       = local.padc.region

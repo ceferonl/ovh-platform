@@ -52,7 +52,7 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
    Leave the two `AWS_*` values for section 2.
 
-In the project `srdp-hhs-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
+In the project `platform-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
 A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create` there.
 
 ## 2) Create the state bucket
@@ -547,7 +547,7 @@ The recipe does these steps.
 7. It deletes the volumes.
    The drain also stops each remaining HelmRelease and deletes the `HelmChart` and `HelmRepository` objects of Flux.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
-   It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`.
+   It copies the lake bucket to `~/.local/share/platform/lake-<env>-<UTC>/`.
    It empties the bucket.
    It opens a pull request from `platform-deploy-agent` that adds `envs/<env>/DESTROY`.
 
@@ -629,8 +629,8 @@ Run it before and after the destroy and compare the versions.
 Pad D gives each environment a second Kubernetes cluster for the integration layer.
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
-For dev, the cluster goes into the project `srdp-hhs-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
-The root `integration/envs/dev` builds the network, the subnet, the gateway and the cluster in `srdp-hhs-demo`.
+For dev, the cluster goes into the project `platform-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
+The root `integration/envs/dev` builds the network, the subnet, the gateway and the cluster in `platform-demo`.
 Its state stays in the bucket of dev.
 The key `TF_VAR_integration_service_name` in `ovhcloud-dev.secrets` holds the project ID of demo.
 Set this key before you run `just padc-access dev`.
@@ -643,7 +643,7 @@ Run `just padc-apply dev` before `just padd-apply dev`.
 A smaller pool does not move a dev port that already has an address in the top quarter.
 Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
 Issue #246 ran these steps live on 2026-12-24.
-The target was the dev integration cluster in the project `srdp-hhs-demo`.
+The target was the dev integration cluster in the project `platform-demo`.
 The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
 The results of the Kustomizations, the NetworkPolicy and the netcheck below are measured results.
 
@@ -751,7 +751,7 @@ The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/lak
 2. Run `set -a; . ~/.config/platform/ovhcloud-admin.secrets; . ~/.config/platform/ovhcloud-<env>.secrets; set +a`.
 3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
 4. Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
-5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
+5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
 6. Run `tofu state rm ovh_okms.integration`.
 7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
 8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/lakehouse/access`.
@@ -773,7 +773,7 @@ Only dev is tested.
 just _padd-tofu <env> APPLY import 'module.cluster.ovh_cloud_project_kube_nodepool.this' '<project>/<kube-id>/<nodepool-id>'
 ```
 
-In dev, `<project>` is the project `srdp-hhs-demo` (`TF_VAR_integration_service_name`), not the project of dev.
+In dev, `<project>` is the project `platform-demo` (`TF_VAR_integration_service_name`), not the project of dev.
 
 After pad D wrote `integration/api-address`, give the address to the mesh.
 
@@ -837,7 +837,7 @@ Then run `just padc-apply <env>`.
 ### Kafka on dev
 
 Only dev has a managed Kafka.
-The root `deploy/opentofu/ovhcloud/integration/envs/dev-kafka` makes it in `srdp-hhs-demo`, on the private network of dev.
+The root `deploy/opentofu/ovhcloud/integration/envs/dev-kafka` makes it in `platform-demo`, on the private network of dev.
 Its state key is `integration/dev-kafka.tfstate`.
 Kafka has the plan `production` with three `b3-8` nodes in `RBX`.
 It costs € 609.26 per month without VAT while it exists, so turn it off after use.
@@ -863,7 +863,7 @@ Do these steps one time, before you turn on Kafka for the first time.
 
 1. Check that the leaves of dev use a published release with both charts.
    `srdp-chart` `0.1.0-rc.5` does not have the Kafka settings of `hr`.
-2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `srdp-hhs-demo`.
+2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `platform-demo`.
    This step ran on dev on 2026-12-24 (#105), so skip it there unless `lakehouse/access` changed.
 3. Run `just padc-apply dev`, which makes the role `hr_cdc`.
 4. Run `just padc-secrets dev`.
@@ -1211,7 +1211,7 @@ Do these steps. They are not tested live.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/lakehouse/hub`
-   - Access: in `deploy/opentofu/ovhcloud/lakehouse/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
+   - Access: in `deploy/opentofu/ovhcloud/lakehouse/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`, then `tofu state rm <address>`.
    - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-platform-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
    - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
@@ -1251,7 +1251,7 @@ It ran on 2026-12-24 on Kubernetes 1.35.11, as an upgrade of an existing install
 
 Dev has a quota of one load balancer, and the public Traefik uses it ([#264](https://github.com/ceferonl/polder/issues/264)).
 Dev therefore has no private load balancer of its own yet.
-Until #278, the operator route of dev runs through a load balancer in `srdp-hhs-demo`.
+Until #278, the operator route of dev runs through a load balancer in `platform-demo`.
 The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state key `ops-lb/dev.tfstate`.
 
 The route is this.
@@ -1278,7 +1278,7 @@ The dev leaf lists `ops`.
 
 **Rights.**
 These steps are step 1 of "Build it the first time".
-The policy `srdp-hhs-dev-apply-ops-lb` in `lakehouse/access` gives the apply account of dev 16 actions in `srdp-hhs-demo`.
+The policy `platform-dev-apply-ops-lb` in `lakehouse/access` gives the apply account of dev 16 actions in `platform-demo`.
 They are create, get, edit and delete for the load balancer, the listener, the pool and the member.
 The list is the local `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/lakehouse/access/main.tf`.
 The policy is off by default.

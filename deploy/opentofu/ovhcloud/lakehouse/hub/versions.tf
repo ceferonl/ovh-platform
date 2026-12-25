@@ -10,10 +10,10 @@ terraform {
   }
 
   # The path comes from just padc-hub-apply and lies outside the checkout,
-  # in ~/.config/srdp-hhs/ovhcloud-padc-hub.tfstate.
+  # in ~/.config/platform/ovhcloud-padc-hub.tfstate.
   backend "local" {}
 }
 
 # Reads OVH_ENDPOINT and either OVH_CLIENT_ID with OVH_CLIENT_SECRET or
-# OVH_ACCESS_TOKEN from ~/.config/srdp-hhs/ovhcloud-hub.secrets.
+# OVH_ACCESS_TOKEN from ~/.config/platform/ovhcloud-hub.secrets.
 provider "ovh" {}

@@ -1,5 +1,5 @@
 locals {
-  name           = "srdp-hhs-${var.env}"
+  name           = "platform-${var.env}"
   project_urn    = data.ovh_cloud_project.this.iam.urn
   vrack_urn      = "${regex("^urn:v1:[a-z]+:", local.project_urn)}resource:vrack:${var.vrack_id}"
   state_key      = "lakehouse/${var.env}.tfstate"
@@ -20,7 +20,7 @@ locals {
   ]
 
   integration_project_urn = var.integration_service_name == null ? null : "${regex("^urn:v1:[a-z]+:", local.project_urn)}resource:publicCloudProject:${var.integration_service_name}"
-  # The API paths that ovh/ovh v2.27.0 calls for the resources of integration/envs/dev in srdp-hhs-demo.
+  # The API paths that ovh/ovh v2.27.0 calls for the resources of integration/envs/dev in platform-demo.
   # The action per path is the iamActions entry of the OVHcloud API schemas /1.0/cloud.json and /v2/publicCloud.json.
   integration_apply_actions = [
     # ovh_cloud_network_private_vrack, ovh/resource_cloud_network_private_vrack.go:
@@ -82,7 +82,7 @@ locals {
     "publicCloudProject:apiovh:kube/ipRestrictions/get",
     "publicCloudProject:apiovh:kube/ipRestrictions/edit",
   ]
-  # The API paths that ovh/ovh v2.27.0 calls for the resources of integration/envs/dev-kafka in srdp-hhs-demo.
+  # The API paths that ovh/ovh v2.27.0 calls for the resources of integration/envs/dev-kafka in platform-demo.
   # The action per path is the iamActions entry of the OVHcloud API schema /1.0/cloud.json.
   # Every path starts with /cloud/project/{serviceName}/database.
   integration_kafka_actions = [
@@ -140,7 +140,7 @@ locals {
     "publicCloudProject:apiovh:database/kafka/user/access/get",
     "publicCloudProject:apiovh:database/kafka/certificates/get",
   ]
-  # The API paths that ovh/ovh v2.27.0 calls for the resources of ops-lb/envs/dev in srdp-hhs-demo.
+  # The API paths that ovh/ovh v2.27.0 calls for the resources of ops-lb/envs/dev in platform-demo.
   # The action per path is the iamActions entry of the OVHcloud API schema /v2/publicCloud.json.
   # Create, Update and Delete send their write through cloudLoadbalancerPost, cloudLoadbalancerPut and
   # cloudLoadbalancerDelete in ovh/resource_cloud_loadbalancer_retry.go, which only retry on a busy load balancer.
@@ -219,12 +219,12 @@ resource "ovh_iam_policy" "apply" {
   allow       = concat(["publicCloudProject:apiovh:*"], local.vrack_apply_actions)
 }
 
-# srdp-hhs-demo holds the integration cluster of dev (ADR 0023). Only dev sets integration_service_name.
+# platform-demo holds the integration cluster of dev (ADR 0023). Only dev sets integration_service_name.
 resource "ovh_iam_policy" "plan_integration" {
   count = var.integration_service_name == null ? 0 : 1
 
   name               = "${local.name}-plan-integration"
-  description        = "Read the project srdp-hhs-demo, which holds the integration cluster of dev"
+  description        = "Read the project platform-demo, which holds the integration cluster of dev"
   identities         = [ovh_me_api_oauth2_client.plan.identity]
   resources          = [local.integration_project_urn]
   permissions_groups = ["urn:v1:eu:permissionsGroup:ovh:globalReadOnly"]
@@ -235,18 +235,18 @@ resource "ovh_iam_policy" "apply_integration" {
   count = var.integration_service_name == null ? 0 : 1
 
   name        = "${local.name}-apply-integration"
-  description = "Change the network, gateway, integration cluster and Kafka of dev in srdp-hhs-demo"
+  description = "Change the network, gateway, integration cluster and Kafka of dev in platform-demo"
   identities  = [ovh_me_api_oauth2_client.apply.identity]
   resources   = [local.integration_project_urn]
   allow       = concat(local.integration_apply_actions, local.integration_kafka_actions)
 }
 
-# The ops load balancer of dev lives in srdp-hhs-demo until #278. Only ops_lb_access turns this policy on.
+# The ops load balancer of dev lives in platform-demo until #278. Only ops_lb_access turns this policy on.
 resource "ovh_iam_policy" "apply_ops_lb" {
   count = var.ops_lb_access ? 1 : 0
 
   name        = "${local.name}-apply-ops-lb"
-  description = "Manage the ops load balancer of dev in srdp-hhs-demo until #278"
+  description = "Manage the ops load balancer of dev in platform-demo until #278"
   identities  = [ovh_me_api_oauth2_client.apply.identity]
   resources   = [local.integration_project_urn]
   allow       = local.ops_lb_apply_actions

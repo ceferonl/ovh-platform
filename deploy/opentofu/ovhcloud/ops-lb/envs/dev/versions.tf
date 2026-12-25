@@ -23,5 +23,5 @@ terraform {
 }
 
 # Reads OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET, which the ops-lb-* recipes map from ~/.config/platform/ovhcloud-<env>.secrets.
-# Every resource takes the project srdp-hhs-demo from var.integration_service_name; the state stays in the bucket of dev.
+# Every resource takes the project platform-demo from var.integration_service_name; the state stays in the bucket of dev.
 provider "ovh" {}

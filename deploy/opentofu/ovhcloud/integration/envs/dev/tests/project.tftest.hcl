@@ -28,7 +28,7 @@ override_resource {
   target = ovh_cloud_gateway.integration
   values = {
     current_state = {
-      name        = "srdp-hhs-dev-integration"
+      name        = "platform-dev-integration"
       description = ""
       status      = "ACTIVE"
       external_ip = "203.0.113.10"

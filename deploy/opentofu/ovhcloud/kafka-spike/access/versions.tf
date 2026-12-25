@@ -9,7 +9,7 @@ terraform {
   }
 
   # The path comes from just kafka-spike-access and lies outside the checkout,
-  # in ~/.config/srdp-hhs/ovhcloud-kafka-spike-access.tfstate.
+  # in ~/.config/platform/ovhcloud-kafka-spike-access.tfstate.
   backend "local" {}
 }
 

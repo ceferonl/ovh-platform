@@ -9,6 +9,6 @@ variable "storage_region" {
 }
 
 variable "name_prefix" {
-  description = "Prefix for the bucket name and the user descriptions, for example srdp-hhs-dev."
+  description = "Prefix for the bucket name and the user descriptions, for example platform-stage."
   type        = string
 }

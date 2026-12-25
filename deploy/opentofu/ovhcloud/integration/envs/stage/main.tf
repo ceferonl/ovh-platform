@@ -1,5 +1,5 @@
 locals {
-  name = "srdp-hhs-stage"
+  name = "platform-stage"
   padc = data.terraform_remote_state.padc.outputs
   kube = module.cluster.kubeconfig_attributes
 }

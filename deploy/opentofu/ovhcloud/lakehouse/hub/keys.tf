@@ -18,7 +18,7 @@ locals {
 resource "ovh_me_api_oauth2_client" "dns" {
   for_each = local.env_zones
 
-  name        = "srdp-hhs-dns-${each.key}"
+  name        = "platform-dns-${each.key}"
   description = "DNS records of ${each.value}, for external-dns and Traefik of ${each.key}."
   flow        = "CLIENT_CREDENTIALS"
 }
@@ -26,7 +26,7 @@ resource "ovh_me_api_oauth2_client" "dns" {
 resource "ovh_iam_policy" "dns" {
   for_each = local.env_zones
 
-  name        = "srdp-hhs-dns-${each.key}"
+  name        = "platform-dns-${each.key}"
   description = "Manage records in ${each.value} only."
   identities  = [ovh_me_api_oauth2_client.dns[each.key].identity]
   resources   = [data.ovh_domain_zone.env[each.key].urn]

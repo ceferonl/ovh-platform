@@ -30,7 +30,7 @@ variable "vrack_id" {
 }
 
 variable "integration_service_name" {
-  description = "ID of the project srdp-hhs-demo, which holds the integration cluster of dev (ADR 0023). Null for stage and prod. Set it as TF_VAR_integration_service_name in ~/.config/srdp-hhs/ovhcloud-dev.secrets."
+  description = "ID of the project platform-demo, which holds the integration cluster of dev (ADR 0023). Null for stage and prod. Set it as TF_VAR_integration_service_name in ~/.config/platform/ovhcloud-dev.secrets."
   type        = string
   default     = null
 
@@ -41,13 +41,13 @@ variable "integration_service_name" {
 }
 
 variable "ops_lb_access" {
-  description = "Let the apply account manage the ops load balancer of dev in srdp-hhs-demo until #278. Needs integration_service_name. Set it as TF_VAR_ops_lb_access=true in ~/.config/platform/ovhcloud-dev.secrets."
+  description = "Let the apply account manage the ops load balancer of dev in platform-demo until #278. Needs integration_service_name. Set it as TF_VAR_ops_lb_access=true in ~/.config/platform/ovhcloud-dev.secrets."
   type        = bool
   default     = false
   nullable    = false
 
   validation {
     condition     = !var.ops_lb_access || var.integration_service_name != null
-    error_message = "ops_lb_access needs integration_service_name, the project srdp-hhs-demo that holds the ops load balancer."
+    error_message = "ops_lb_access needs integration_service_name, the project platform-demo that holds the ops load balancer."
   }
 }

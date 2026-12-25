@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 variable "integration_service_name" {
-  description = "ID of the Public Cloud project srdp-hhs-demo, which holds the integration cluster and the managed Kafka of dev. Set it as TF_VAR_integration_service_name in ~/.config/platform/ovhcloud-dev.secrets."
+  description = "ID of the Public Cloud project platform-demo, which holds the integration cluster and the managed Kafka of dev. Set it as TF_VAR_integration_service_name in ~/.config/platform/ovhcloud-dev.secrets."
   type        = string
 }
 

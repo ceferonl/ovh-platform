@@ -1,5 +1,5 @@
 variable "service_name" {
-  description = "ID of the Public Cloud project. Set it as TF_VAR_service_name in ~/.config/srdp-hhs/ovhcloud-<env>.secrets."
+  description = "ID of the Public Cloud project. Set it as TF_VAR_service_name in ~/.config/platform/ovhcloud-<env>.secrets."
   type        = string
 }
 
@@ -25,7 +25,7 @@ variable "integration_okms_id" {
 }
 
 variable "integration_eso_okms_token" {
-  description = "Token with which External Secrets on the integration cluster reads its Secret Manager. padc-access writes it as TF_VAR_integration_eso_okms_token in ~/.config/srdp-hhs/ovhcloud-<env>.secrets."
+  description = "Token with which External Secrets on the integration cluster reads its Secret Manager. padc-access writes it as TF_VAR_integration_eso_okms_token in ~/.config/platform/ovhcloud-<env>.secrets."
   type        = string
   sensitive   = true
 }
@@ -36,19 +36,19 @@ variable "state_bucket" {
 }
 
 variable "state_s3_region" {
-  description = "S3 region of the state bucket. The padd-* recipes read it from ~/.config/srdp-hhs/ovhcloud-<env>-backend.hcl."
+  description = "S3 region of the state bucket. The padd-* recipes read it from ~/.config/platform/ovhcloud-<env>-backend.hcl."
   type        = string
 }
 
 variable "state_s3_endpoint" {
-  description = "S3 endpoint of the state bucket. The padd-* recipes read it from ~/.config/srdp-hhs/ovhcloud-<env>-backend.hcl."
+  description = "S3 endpoint of the state bucket. The padd-* recipes read it from ~/.config/platform/ovhcloud-<env>-backend.hcl."
   type        = string
 }
 
 variable "git_url" {
   description = "Repository that Flux reads. It is public, so Flux needs no deploy key."
   type        = string
-  default     = "https://github.com/ceferonl/srdp-hhs-demo.git"
+  default     = "https://github.com/ceferonl/polder.git"
 }
 
 variable "git_branch" {

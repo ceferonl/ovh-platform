@@ -35,7 +35,7 @@ variable "operator_ssh_public_key" {
 variable "operator_ssh_private_key_file" {
   description = "Private key file that matches operator_ssh_public_key. The provisioner reads it to copy the Headscale files."
   type        = string
-  default     = "~/.config/srdp-hhs/padc-hub-ssh"
+  default     = "~/.config/platform/padc-hub-ssh"
 }
 
 variable "operators" {
@@ -102,7 +102,7 @@ resource "ovh_cloud_security_group" "headscale" {
 
   service_name = var.hub_service_name
   region       = var.hub_region
-  name         = "srdp-hhs-headscale"
+  name         = "platform-headscale"
   description  = "Headscale: HTTPS and STUN from anywhere, SSH from the operator only."
 
   rule = [
@@ -149,7 +149,7 @@ moved {
 
 resource "ovh_cloud_ssh_key" "operator" {
   service_name = var.hub_service_name
-  name         = "srdp-hhs-hub-operator"
+  name         = "platform-hub-operator"
   public_key   = var.operator_ssh_public_key
 }
 
@@ -160,7 +160,7 @@ resource "ovh_cloud_ssh_key" "operator" {
 resource "ovh_cloud_instance" "headscale" {
   service_name = var.hub_service_name
   region       = var.hub_region
-  name         = "srdp-hhs-headscale"
+  name         = "platform-headscale"
   flavor_id    = try(local.headscale_flavor_ids[0], null)
   image_id     = try(local.headscale_image_ids[0], null)
   ssh_key_name = ovh_cloud_ssh_key.operator.name

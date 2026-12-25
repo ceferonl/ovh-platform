@@ -85,7 +85,7 @@ def run_authz(script: str, user: str, command: str = "plan") -> subprocess.Compl
     """Run the rendered script with sh for one user name and Atlantis command."""
     # Fixed argv, no shell string: the script text and user name are test constants.
     return subprocess.run(  # noqa: S603
-        ["/bin/sh", "-c", script, "atlantis-authz", command, "ceferonl/srdp-hhs-demo"],
+        ["/bin/sh", "-c", script, "atlantis-authz", command, "ceferonl/polder"],
         env={"USER_NAME": user, "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,

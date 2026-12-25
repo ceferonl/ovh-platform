@@ -70,7 +70,7 @@ def test_list_condition_can_be_dropped() -> None:
 
 def test_spike_bucket_differs_from_ducklake() -> None:
     """The spike bucket name starts with its own prefix."""
-    assert re.search(r'bucket\s*=\s*"srdp-hhs-storage-access-spike-', read("main.tf"))
+    assert re.search(r'bucket\s*=\s*"platform-storage-access-spike-', read("main.tf"))
 
 
 ACCESS_RECIPES = ["spike-access-bucket", "spike-access-rotate", "spike-access-destroy"]

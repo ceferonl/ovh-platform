@@ -25,7 +25,7 @@ mock_provider "ovh" {
 
   mock_resource "ovh_me_identity_user" {
     defaults = {
-      urn = "urn:v1:eu:identity:user:xx1-ovh/srdp-hhs-dev-eso"
+      urn = "urn:v1:eu:identity:user:xx1-ovh/platform-dev-eso"
     }
   }
 
@@ -88,7 +88,7 @@ run "eso_reads_only" {
         "okms:apikms:secret/version/getData",
       ])
       && ovh_iam_policy.eso_read.resources == toset(["urn:v1:eu:resource:okms:okms-0000"])
-      && ovh_iam_policy.eso_read.identities == toset(["urn:v1:eu:identity:user:xx1-ovh/srdp-hhs-dev-eso"])
+      && ovh_iam_policy.eso_read.identities == toset(["urn:v1:eu:identity:user:xx1-ovh/platform-dev-eso"])
     )
     error_message = "The ESO user may only read secrets of the OKMS domain."
   }
@@ -106,7 +106,7 @@ run "eso_user_has_no_group_role" {
     condition = (
       ovh_me_identity_group.eso.role == "NONE"
       && ovh_me_identity_user.eso.group == ovh_me_identity_group.eso.name
-      && ovh_me_identity_user.eso.group == "srdp-hhs-dev-eso"
+      && ovh_me_identity_user.eso.group == "platform-dev-eso"
     )
     error_message = "The ESO user must sit in its own group with role NONE, not in DEFAULT."
   }
@@ -276,7 +276,7 @@ run "demo_policies_for_dev" {
       ])
       && ovh_iam_policy.apply_integration[0].permissions_groups == null
     )
-    error_message = "The apply account may only change the network, gateway and integration cluster in srdp-hhs-demo."
+    error_message = "The apply account may only change the network, gateway and integration cluster in platform-demo."
   }
 
   assert {
@@ -284,7 +284,7 @@ run "demo_policies_for_dev" {
       !contains(ovh_iam_policy.apply_integration[0].allow, "publicCloudProject:apiovh:*")
       && !anytrue([for action in ovh_iam_policy.apply_integration[0].allow : startswith(action, "vrack:")])
     )
-    error_message = "The apply policy in srdp-hhs-demo must hold no project wildcard and no vRack action."
+    error_message = "The apply policy in platform-demo must hold no project wildcard and no vRack action."
   }
 
   assert {
@@ -298,7 +298,7 @@ run "demo_policies_for_dev" {
         "publicCloudProject:apiovh:database/kafka/certificates/get",
       ])
     )
-    error_message = "The plan account may only read srdp-hhs-demo and fetch the kubeconfig and read the Kafka user access and certificates of the integration cluster."
+    error_message = "The plan account may only read platform-demo and fetch the kubeconfig and read the Kafka user access and certificates of the integration cluster."
   }
 
   assert {
@@ -306,7 +306,7 @@ run "demo_policies_for_dev" {
       !contains(ovh_iam_policy.plan.resources, "urn:v1:eu:resource:publicCloudProject:demo-project")
       && !contains(ovh_iam_policy.apply.resources, "urn:v1:eu:resource:publicCloudProject:demo-project")
     )
-    error_message = "The policies of the dev project must not cover srdp-hhs-demo."
+    error_message = "The policies of the dev project must not cover platform-demo."
   }
 }
 
@@ -329,7 +329,7 @@ run "ops_lb_policy_lists_actions" {
 
   assert {
     condition = (
-      ovh_iam_policy.apply_ops_lb[0].name == "srdp-hhs-dev-apply-ops-lb"
+      ovh_iam_policy.apply_ops_lb[0].name == "platform-dev-apply-ops-lb"
       && ovh_iam_policy.apply_ops_lb[0].resources == toset(["urn:v1:eu:resource:publicCloudProject:demo-project"])
       && ovh_iam_policy.apply_ops_lb[0].identities == toset([ovh_me_api_oauth2_client.apply.identity])
       && ovh_iam_policy.apply_ops_lb[0].allow == toset([
@@ -352,7 +352,7 @@ run "ops_lb_policy_lists_actions" {
       ])
       && ovh_iam_policy.apply_ops_lb[0].permissions_groups == null
     )
-    error_message = "The ops LB policy may only manage load balancers, listeners, pools and members in srdp-hhs-demo, for the apply account."
+    error_message = "The ops LB policy may only manage load balancers, listeners, pools and members in platform-demo, for the apply account."
   }
 }
 

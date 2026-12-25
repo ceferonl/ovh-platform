@@ -88,7 +88,7 @@ variable "atlantis_destroy_approvers" {
 variable "atlantis_secrets_dir" {
   description = "Directory with the Atlantis secret files of the operator. The provisioners read it at apply."
   type        = string
-  default     = "~/.config/srdp-hhs"
+  default     = "~/.config/platform"
 }
 
 locals {
@@ -105,7 +105,7 @@ locals {
   atlantis_enabled_servers = var.atlantis_enabled ? { for k, s in local.atlantis_servers : k => s if contains(var.atlantis_servers, k) } : {}
   atlantis_hostnames       = { for k, s in local.atlantis_servers : k => "atlantis.${local.env_zones[s.zone_env]}" }
 
-  atlantis_repo = "github.com/ceferonl/srdp-hhs-demo"
+  atlantis_repo = "github.com/ceferonl/polder"
 
   # Binaries from the GitHub releases, pinned by version and sha256 from the
   # checksum file of each project.
@@ -401,7 +401,7 @@ resource "ovh_cloud_security_group" "atlantis" {
 
   service_name = var.hub_service_name
   region       = var.hub_region
-  name         = "srdp-hhs-atlantis-${each.key}"
+  name         = "platform-atlantis-${each.key}"
   description  = "Atlantis ${each.key}: webhooks over HTTPS from GitHub, SSH from the operator only."
 
   rule = concat(
@@ -450,7 +450,7 @@ resource "ovh_cloud_instance" "atlantis" {
 
   service_name = var.hub_service_name
   region       = var.hub_region
-  name         = "srdp-hhs-atlantis-${each.key}"
+  name         = "platform-atlantis-${each.key}"
   flavor_id    = try(local.headscale_flavor_ids[0], null)
   image_id     = try(local.headscale_image_ids[0], null)
   ssh_key_name = ovh_cloud_ssh_key.operator.name
@@ -497,7 +497,7 @@ resource "ovh_domain_zone_record" "atlantis" {
 resource "ovh_me_api_oauth2_client" "atlantis_dns" {
   for_each = local.atlantis_enabled_servers
 
-  name        = "srdp-hhs-dns-atlantis-${each.key}"
+  name        = "platform-dns-atlantis-${each.key}"
   description = "DNS records of ${local.env_zones[each.value.zone_env]}, for Traefik on Atlantis ${each.key}."
   flow        = "CLIENT_CREDENTIALS"
 }
@@ -505,7 +505,7 @@ resource "ovh_me_api_oauth2_client" "atlantis_dns" {
 resource "ovh_iam_policy" "atlantis_dns" {
   for_each = local.atlantis_enabled_servers
 
-  name        = "srdp-hhs-dns-atlantis-${each.key}"
+  name        = "platform-dns-atlantis-${each.key}"
   description = "Manage records in ${local.env_zones[each.value.zone_env]} only."
   identities  = [ovh_me_api_oauth2_client.atlantis_dns[each.key].identity]
   resources   = [data.ovh_domain_zone.env[each.value.zone_env].urn]

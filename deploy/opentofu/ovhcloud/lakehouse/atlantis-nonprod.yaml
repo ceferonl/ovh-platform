@@ -2,7 +2,7 @@
 version: 3
 autodiscover:
   mode: disabled
-# Pad D does not run through Atlantis. The apply key of dev on this server also holds the cluster actions in the project srdp-hhs-demo (ADR 0023).
+# Pad D does not run through Atlantis. The apply key of dev on this server also holds the cluster actions in the project platform-demo (ADR 0023).
 projects:
   - dir: deploy/opentofu/ovhcloud/lakehouse/envs/dev
     workflow: dev

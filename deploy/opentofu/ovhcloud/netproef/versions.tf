@@ -9,7 +9,7 @@ terraform {
   }
 
   # The path comes from the netproef recipes and lies outside the checkout,
-  # in ~/.config/srdp-hhs/ovhcloud-netproef.tfstate.
+  # in ~/.config/platform/ovhcloud-netproef.tfstate.
   backend "local" {}
 }
 

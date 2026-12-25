@@ -9,17 +9,17 @@ output "gateway_ip" {
 }
 
 output "network_id" {
-  description = "OpenStack ID of the network in srdp-hhs-demo, for the ops load balancer and the Kafka root."
+  description = "OpenStack ID of the network in platform-demo, for the ops load balancer and the Kafka root."
   value       = ovh_cloud_network_private_vrack.integration.id
 }
 
 output "subnet_id" {
-  description = "ID of the subnet in srdp-hhs-demo, for the ops load balancer and the Kafka root."
+  description = "ID of the subnet in platform-demo, for the ops load balancer and the Kafka root."
   value       = ovh_cloud_network_private_vrack_subnet.integration.id
 }
 
 output "subnet_cidr" {
-  description = "CIDR of the integration subnet in srdp-hhs-demo, the shared CIDR of dev from the pad C state."
+  description = "CIDR of the integration subnet in platform-demo, the shared CIDR of dev from the pad C state."
   value       = ovh_cloud_network_private_vrack_subnet.integration.cidr
 }
 

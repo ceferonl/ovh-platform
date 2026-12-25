@@ -1,5 +1,5 @@
 locals {
-  name = "srdp-hhs-prod"
+  name = "platform-prod"
   padc = data.terraform_remote_state.padc.outputs
   kube = module.cluster.kubeconfig_attributes
 }

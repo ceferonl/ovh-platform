@@ -643,12 +643,23 @@ def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
     result = sandbox.just("padc-access", "dev", extra_env=AMBIENT)
     assert result.returncode == 0, result.stderr
     assert "-reconfigure" in sandbox.log
-    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-access-srdp-hhs-dev.tfstate" in sandbox.log
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-access-platform-dev.tfstate" in sandbox.log
     for call in sandbox.calls("init", "apply"):
         assert call["client"] == "admin-test", call
         assert call["tfenv"] == "dev", call
         assert call["aws"] == "", call
         assert call["ambient"] == "", call
+
+
+def test_padc_access_refuses_old_state(sandbox: Sandbox) -> None:
+    """With only the access state under its old name, access stops before tofu and names the new file."""
+    sandbox.write_secrets("ovhcloud-admin.secrets", "OVH_CLIENT_ID=admin-test\n")
+    sandbox.write_secrets("ovhcloud-dev.secrets", "TF_VAR_service_name=test-project\nTF_VAR_vrack_id=pn-0000\n")
+    (sandbox.cfg / "ovhcloud-access-srdp-hhs-dev.tfstate").write_text("{}")
+    result = sandbox.just("padc-access", "dev")
+    assert result.returncode != 0
+    assert "ovhcloud-access-platform-dev.tfstate" in result.stderr
+    assert not sandbox.log
 
 
 @pytest.mark.parametrize("env", ENVS)

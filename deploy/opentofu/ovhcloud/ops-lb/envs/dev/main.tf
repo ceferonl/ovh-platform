@@ -1,7 +1,7 @@
 # Temporary root: #278 removes it when the operator Traefik moves to its own design (#132).
 
 locals {
-  name = "srdp-hhs-dev-ops"
+  name = "platform-dev-ops"
   padc = data.terraform_remote_state.padc.outputs
   padd = data.terraform_remote_state.padd.outputs
   # OpenTofu does not store an output with the value null, so the key is absent without a mesh router.

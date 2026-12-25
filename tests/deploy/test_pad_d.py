@@ -210,7 +210,7 @@ def test_padd_stage_prod_use_one_project(env: str) -> None:
 
 
 def test_padd_dev_builds_in_demo_project() -> None:
-    """Every service_name in the pad D dev root is the project srdp-hhs-demo."""
+    """Every service_name in the pad D dev root is the project platform-demo."""
     projects = SERVICE_NAME.findall(root_text("dev", "main.tf"))
     assert projects
     assert set(projects) == {"var.integration_service_name"}
@@ -344,7 +344,7 @@ def test_padd_dev_needs_demo_project(padd_sandbox: Sandbox) -> None:
     result = padd_sandbox.just("padd-plan", "dev")
     assert result.returncode != 0
     assert "TF_VAR_integration_service_name missing in" in result.stderr
-    assert "set the project ID of srdp-hhs-demo, then run just padc-access dev" in result.stderr
+    assert "set the project ID of platform-demo, then run just padc-access dev" in result.stderr
     assert not padd_sandbox.log
 
 

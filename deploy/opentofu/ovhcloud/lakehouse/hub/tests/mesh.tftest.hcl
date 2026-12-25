@@ -15,12 +15,12 @@ mock_provider "ovh" {
         image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
         location        = { availability_zone = null, region = "GRA11" }
         locked          = false
-        name            = "srdp-hhs-headscale"
+        name            = "platform-headscale"
         power_state     = "running"
         project_id      = "mock-hub-project"
         security_groups = []
         shares          = []
-        ssh_key_name    = "srdp-hhs-hub-operator"
+        ssh_key_name    = "platform-hub-operator"
         user_id         = "mock-user"
         volumes         = []
         networks = [{

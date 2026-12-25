@@ -1,7 +1,7 @@
 # The workflow `Atlantis plan` plans this root after green CI on a pull request that changes it (#379, #398).
-# Address plan of #274: dev hands out the lower three quarters, the integration cluster of dev in srdp-hhs-demo the top quarter.
+# Address plan of #274: dev hands out the lower three quarters, the integration cluster of dev in platform-demo the top quarter.
 locals {
-  name              = "srdp-hhs-dev"
+  name              = "platform-dev"
   region            = "RBX-A"
   kube              = module.cluster.kubeconfig_attributes
   subnet_cidr       = "10.10.0.0/20"
@@ -85,12 +85,13 @@ module "public_lb" {
   node_addresses = local.node_addresses
 }
 
+# TODO(#388): name_prefix becomes local.name. Until then a new prefix replaces the live bucket.
 module "storage" {
   source = "../../modules/storage"
 
   service_name   = var.service_name
   storage_region = "RBX"
-  name_prefix    = local.name
+  name_prefix    = "srdp-hhs-dev"
 }
 
 module "postgres" {

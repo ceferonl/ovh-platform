@@ -17,12 +17,12 @@ mock_provider "ovh" {
         image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
         location        = { availability_zone = null, region = "GRA11" }
         locked          = false
-        name            = "srdp-hhs-headscale"
+        name            = "platform-headscale"
         power_state     = "running"
         project_id      = "mock-hub-project"
         security_groups = []
         shares          = []
-        ssh_key_name    = "srdp-hhs-hub-operator"
+        ssh_key_name    = "platform-hub-operator"
         user_id         = "mock-user"
         volumes         = []
         networks = [{
@@ -143,7 +143,7 @@ run "atlantis_on_two_servers" {
   assert {
     condition = alltrue([
       toset(keys(ovh_cloud_instance.atlantis)) == toset(["nonprod", "prod"]),
-      ovh_cloud_instance.atlantis["prod"].name == "srdp-hhs-atlantis-prod",
+      ovh_cloud_instance.atlantis["prod"].name == "platform-atlantis-prod",
     ])
     error_message = "Two servers, nonprod and prod."
   }
@@ -169,8 +169,8 @@ run "atlantis_vm_uses_own_group" {
 
   assert {
     condition = alltrue([
-      ovh_cloud_security_group.atlantis["nonprod"].name == "srdp-hhs-atlantis-nonprod",
-      ovh_cloud_security_group.atlantis["prod"].name == "srdp-hhs-atlantis-prod",
+      ovh_cloud_security_group.atlantis["nonprod"].name == "platform-atlantis-nonprod",
+      ovh_cloud_security_group.atlantis["prod"].name == "platform-atlantis-prod",
       alltrue([for i in values(ovh_cloud_instance.atlantis) : length(i.security_group_ids) == 1]),
       toset(ovh_cloud_instance.atlantis["nonprod"].security_group_ids) == toset(["sg-nonprod"]),
       toset(ovh_cloud_instance.atlantis["prod"].security_group_ids) == toset(["sg-prod"]),
@@ -326,12 +326,12 @@ run "atlantis_records_target_own_vm" {
         image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
         location        = { availability_zone = null, region = "GRA11" }
         locked          = false
-        name            = "srdp-hhs-atlantis-nonprod"
+        name            = "platform-atlantis-nonprod"
         power_state     = "running"
         project_id      = "mock-hub-project"
         security_groups = []
         shares          = []
-        ssh_key_name    = "srdp-hhs-hub-operator"
+        ssh_key_name    = "platform-hub-operator"
         user_id         = "mock-user"
         volumes         = []
         networks = [{
@@ -357,12 +357,12 @@ run "atlantis_records_target_own_vm" {
         image           = { deprecated = false, id = "mock-image", name = "Debian 12", size = 0, status = "active" }
         location        = { availability_zone = null, region = "GRA11" }
         locked          = false
-        name            = "srdp-hhs-atlantis-prod"
+        name            = "platform-atlantis-prod"
         power_state     = "running"
         project_id      = "mock-hub-project"
         security_groups = []
         shares          = []
-        ssh_key_name    = "srdp-hhs-hub-operator"
+        ssh_key_name    = "platform-hub-operator"
         user_id         = "mock-user"
         volumes         = []
         networks = [{
@@ -578,7 +578,7 @@ run "atlantis_server_flags" {
         yamldecode(local.atlantis_server_config[k])["executable-name"] == s.command,
         yamldecode(local.atlantis_server_config[k])["vcs-status-name"] == s.command,
         yamldecode(local.atlantis_server_config[k])["allow-fork-prs"] == false,
-        yamldecode(local.atlantis_server_config[k])["repo-allowlist"] == "github.com/ceferonl/srdp-hhs-demo",
+        yamldecode(local.atlantis_server_config[k])["repo-allowlist"] == "github.com/ceferonl/polder",
         yamldecode(local.atlantis_server_config[k])["restrict-file-list"] == true,
         yamldecode(local.atlantis_server_config[k])["hide-prev-plan-comments"] == true,
         yamldecode(local.atlantis_server_config[k])["gh-app-id"] == var.github_apps[k].app_id,

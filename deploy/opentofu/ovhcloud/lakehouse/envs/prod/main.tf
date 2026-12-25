@@ -1,5 +1,5 @@
 locals {
-  name   = "srdp-hhs-prod"
+  name   = "platform-prod"
   region = "RBX-A"
   kube   = module.cluster.kubeconfig_attributes
 }

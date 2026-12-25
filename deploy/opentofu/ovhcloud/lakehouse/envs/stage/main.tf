@@ -1,5 +1,5 @@
 locals {
-  name   = "srdp-hhs-stage"
+  name   = "platform-stage"
   region = "RBX-A"
   kube   = module.cluster.kubeconfig_attributes
 }
