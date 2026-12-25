@@ -2268,9 +2268,21 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
    kill "$forward"
    ```
 
-   Expect `HTTP 200` and series `http_server_requests_total` with the labels `method`, `code` and `path`.
-   The request for the metrics also counts, with `path="/_node/metrics/prometheus"`.
-   Look for a series with the path of an API.
+   Expect `HTTP 200` and series `http_server_requests_total` with these labels.
+
+   | Label | Value |
+   |---|---|
+   | `code` | the status code of the answer |
+   | `local` | the address and port that received the request |
+   | `application` | always `gio-apim-gateway` |
+   | `instance` | the host name of the gateway pod |
+
+   The metrics have no label for the path, the method or the API.
+   A visitor chooses the path and the method, so each new value would make new series.
+   The gateway of Gravitee has no label for the name of the API.
+   Port `8082` in `local` receives the requests to the APIs.
+   Port `18082` receives the requests for the metrics.
+   Look for a series with port `8082`.
    If there is none, send a request to an API of the gateway and run the block again.
 
 ### Roll out
