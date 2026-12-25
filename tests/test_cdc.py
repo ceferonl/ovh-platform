@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 import json
+import traceback
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -11,6 +12,9 @@ import pytest
 from tests.lake_connection import connect_lake
 
 from srdp.cdc import (
+    DATE_TYPE,
+    DECIMAL_TYPE,
+    ZONED_TIMESTAMP_TYPE,
     CdcSettings,
     CdcSource,
     KafkaChangeReader,
@@ -98,6 +102,81 @@ def test_unknown_op_is_refused():
 
     with pytest.raises(ValueError, match="offset 5"):
         parse_change(json.dumps(envelope).encode(), "employee_id", partition=0, offset=5)
+
+
+SOURCE_VALUE = "Zandstra-9917"
+
+
+def _course_event(column: dict[str, object], value: object, **payload: object) -> bytes:
+    """Return a create event with one source column besides the key, and the given payload fields."""
+    event = {
+        "schema": {"fields": [{"field": "after", "fields": [{"field": "course_id"}, column]}]},
+        "payload": {
+            "op": "c",
+            "after": {"course_id": "c1", column["field"]: value},
+            "source": {"lsn": 1, "ts_ms": 1000},
+            **payload,
+        },
+    }
+    return json.dumps(event).encode()
+
+
+def _exception_chain(err: BaseException | None) -> list[BaseException]:
+    """Return an exception with every cause and context behind it, also a suppressed context."""
+    if err is None:
+        return []
+    return [err, *_exception_chain(err.__cause__), *_exception_chain(err.__context__)]
+
+
+@pytest.mark.parametrize(
+    ("value", "source_value"),
+    [
+        pytest.param(b'{"title": Zandstra-9917', SOURCE_VALUE, id="invalid-json"),
+        pytest.param(_course_event({"field": "title"}, "x", after=[SOURCE_VALUE]), SOURCE_VALUE, id="envelope-type"),
+        pytest.param(_course_event({"field": "title"}, "x", op=SOURCE_VALUE), SOURCE_VALUE, id="unknown-op"),
+        pytest.param(_course_event({"field": "day", "name": DATE_TYPE}, SOURCE_VALUE), SOURCE_VALUE, id="date"),
+        pytest.param(_course_event({"field": "day", "name": DATE_TYPE}, 1234567890), "1234567890", id="date-range"),
+        pytest.param(
+            _course_event({"field": "at", "name": ZONED_TIMESTAMP_TYPE}, SOURCE_VALUE), SOURCE_VALUE, id="timestamp"
+        ),
+        pytest.param(
+            _course_event({"field": "fee", "name": DECIMAL_TYPE, "parameters": {"scale": "2"}}, SOURCE_VALUE),
+            SOURCE_VALUE,
+            id="decimal",
+        ),
+        pytest.param(
+            _course_event({"field": "fee", "name": DECIMAL_TYPE}, SOURCE_VALUE), SOURCE_VALUE, id="decimal-no-scale"
+        ),
+        pytest.param(
+            _course_event({"field": "title"}, SOURCE_VALUE).replace(b'"after", "fields"', b'"before", "fields"'),
+            SOURCE_VALUE,
+            id="no-after-schema",
+        ),
+    ],
+)
+def test_broken_message_hides_its_values(value, source_value):
+    """A broken message gives its position, and no value of it in the error, its cause or its context."""
+    with pytest.raises(ValueError, match="partition 2 offset 5") as caught:
+        parse_change(value, "course_id", partition=2, offset=5)
+
+    chain = _exception_chain(caught.value)
+    assert all(source_value not in "".join(traceback.format_exception(err)) for err in chain)
+
+
+def test_broken_value_names_its_column():
+    """A value that does not convert gives the name of its column."""
+    value = _course_event({"field": "day", "name": DATE_TYPE}, SOURCE_VALUE)
+
+    with pytest.raises(ValueError, match="column day"):
+        parse_change(value, "course_id", partition=0, offset=0)
+
+
+def test_broken_envelope_names_its_field():
+    """An envelope with a wrong type gives the path of the field."""
+    value = _course_event({"field": "title"}, "x", source={"lsn": 1, "ts_ms": SOURCE_VALUE})
+
+    with pytest.raises(ValueError, match=r"payload\.source\.ts_ms"):
+        parse_change(value, "course_id", partition=0, offset=0)
 
 
 def _employee_changes() -> pl.DataFrame:
@@ -215,6 +294,26 @@ def test_run_reads_the_topics_of_the_source(ducklake_settings, fake_consumer, mo
         rows = conn.execute("SELECT course_id, title, is_deleted FROM ducklake.silver.edu_cdc_course").fetchall()
     assert rows == [("c1", "Algebra", False)]
     assert (tmp_path / "dlt" / "pipelines" / "edu_cdc").is_dir()
+
+
+def test_run_stops_on_a_broken_message(ducklake_settings, fake_consumer, monkeypatch, tmp_path, capfd):
+    """Every run fails on a broken message, names its position and logs no value of it."""
+    monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt"))
+    good = _course_event({"field": "day", "name": DATE_TYPE}, 1)
+    broken = _course_event({"field": "day", "name": DATE_TYPE}, SOURCE_VALUE)
+    topics = {"edu.public.course": [(b"1", good), (b"2", broken)]}
+    assets = make_cdc_assets(_course_source(), lambda: fake_consumer(topics), ducklake_catalog_from_env())
+    resources = {"io_manager": lake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()}
+
+    runs = [dg.materialize(assets, resources=resources, raise_on_error=False) for _ in range(2)]
+
+    for run in runs:
+        assert not run.success
+        failure = str(run.failure_data_for_node("edu_cdc_bronze"))
+        assert "edu.public.course: cannot read the message at partition 0 offset 1" in failure
+        assert SOURCE_VALUE not in failure
+    output = capfd.readouterr()
+    assert SOURCE_VALUE not in output.out + output.err
 
 
 def test_consumer_joins_the_given_group(monkeypatch):
