@@ -66,7 +66,7 @@ def check_attempts(state: RunState) -> int:
     return sum(ATTEMPT_STAMP.fullmatch(name) is not None for name in state.stamps)
 
 
-def _duration(state: RunState, first: str, last: str) -> str:
+def duration(state: RunState, first: str, last: str) -> str:
     """Return the time between two stamps, or that it was not measured."""
     start, end = state.stamps.get(first), state.stamps.get(last)
     if start is None or end is None:
@@ -86,7 +86,7 @@ def _table(head: tuple[str, ...], rows: Sequence[tuple[str, ...]]) -> list[str]:
     return [f"| {' | '.join(row)} |" for row in (head, ("---",) * len(head), *rows)]
 
 
-def _layer(table: str) -> str:
+def layer_of(table: str) -> str:
     """Return the layer of a table, such as `lake.gold` or `ods`."""
     parts = table.split(".")
     return ".".join(parts[:2]) if parts[0] == "lake" else parts[0]
@@ -100,8 +100,8 @@ def _stands(t1: Stand, now: Stand | None) -> list[str]:
     for stand in (t1, now):
         tables, rows = Counter[str](), Counter[str]()
         for name, table in stand.tables.items():
-            tables[_layer(name)] += 1
-            rows[_layer(name)] += table.rows
+            tables[layer_of(name)] += 1
+            rows[layer_of(name)] += table.rows
         sizes.append((tables, rows))
     layers = sorted(sizes[0][0].keys() | sizes[1][0].keys())
     counts = [(layer, *(str(counter[layer]) for size in sizes for counter in size)) for layer in layers]
@@ -130,7 +130,7 @@ def _losses(report: Report) -> list[str]:
     services = [(name, str(len(t2.services.get(name, frozenset()) - ids))) for name, ids in sorted(t1.services.items())]
     head = ("Tabel", "Rijen bij de back-up", "Rijen bij het verlies", "Verschil", "Inhoud gewijzigd")
     return [
-        f"- Verloren tijd, van de dump tot het verlies: {_duration(report.state, 'backup_dump', 'lost_at')}",
+        f"- Verloren tijd, van de dump tot het verlies: {duration(report.state, 'backup_dump', 'lost_at')}",
         f"- Tabellen met verlies: {len(rows)}",
         "",
         *_table(head, rows),
@@ -169,16 +169,16 @@ def render(report: Report) -> str:
     result = "Het herstel is geslaagd." if usable else "Het herstel is niet geslaagd, of de controle is niet af."
     versions = [("Chart", state.version), *report.versions.items()]
     recovery = [
-        f"- Van de start tot het eind van het herstel: {_duration(state, 'restore_started', 'restore_ended')}",
-        f"- Van de start tot een bruikbaar platform: {_duration(state, 'restore_started', 'usable_at')}",
-        f"- Opruimen voor het herstel, apart gemeten: {_duration(state, 'cleanup_started', 'cleanup_ended')}",
+        f"- Van de start tot het eind van het herstel: {duration(state, 'restore_started', 'restore_ended')}",
+        f"- Van de start tot een bruikbaar platform: {duration(state, 'restore_started', 'usable_at')}",
+        f"- Opruimen voor het herstel, apart gemeten: {duration(state, 'cleanup_started', 'cleanup_ended')}",
         f"- Aantal pogingen van de controle: {check_attempts(state)}",
         "",
         "De tijd tot een bruikbaar platform bevat ook de pauze tussen het herstel en de controle.",
         "Bij meer dan een poging bevat die tijd ook de pauzes tussen de pogingen van de controle.",
         "De tijd om het verlies te ontdekken en een besluit te nemen telt niet mee.",
     ]
-    steps = [(name, _moment(state.stamps.get(first)), _duration(state, first, last)) for name, first, last in STEPS]
+    steps = [(name, _moment(state.stamps.get(first)), duration(state, first, last)) for name, first, last in STEPS]
     names = [
         *(f"- `{name}`" for name in report.secrets),
         "",
