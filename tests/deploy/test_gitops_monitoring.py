@@ -26,7 +26,6 @@ from tests.deploy.test_gitops import (
 MONITORING_BASE = GITOPS / "monitoring/base"
 WORKLOADS = [("Deployment", "monitoring-agent"), ("DaemonSet", "node-exporter")]
 DEV_APPS = GITOPS / "clusters/ovhcloud/dev/apps"
-DEV_COMPONENT = DEV_APPS / "monitoring"
 INTEGRATION_LEAF = GITOPS / "clusters/ovhcloud/integration-dev"
 INTEGRATION_MONITORING = INTEGRATION_LEAF / "monitoring"
 COMPOSE_SCRAPE = GITOPS.parents[1] / "config/prometheus/scrape.d/integration.yml"
@@ -219,11 +218,9 @@ def test_monitoring_base_runs_hardened(kind: str, name: str) -> None:
         }
 
 
-def dev_overlay(folder: Path) -> list[Manifest]:
-    """Return every document of the dev apps with the monitoring component, from an overlay in a folder."""
-    overlay = {"resources": [relative(DEV_APPS, folder)], "components": [relative(DEV_COMPONENT, folder)]}
-    write_kustomization(folder, overlay)
-    return list(yaml.safe_load_all(kustomize_build(folder)))
+def dev_apps() -> list[Manifest]:
+    """Return every document of the dev apps."""
+    return list(yaml.safe_load_all(kustomize_build(DEV_APPS)))
 
 
 def clients(policy: Manifest) -> set[tuple[str, str]]:
@@ -279,15 +276,15 @@ def assert_dhi_login(template: Manifest, folder: Path) -> None:
     assert config == {"auths": {"dhi.io": {"username": user, "password": token, "auth": auth}}}
 
 
-def test_dev_component_is_not_listed_yet() -> None:
-    """The built dev leaf has no namespace monitoring until dev runs a chart with the monitoring parts."""
+def test_dev_leaf_lists_monitoring() -> None:
+    """The built dev leaf has the namespace monitoring."""
     docs = yaml.safe_load_all(kustomize_build(DEV_APPS))
-    assert "monitoring" not in {d["metadata"]["name"] for d in docs if d and d["kind"] == "Namespace"}
+    assert "monitoring" in {d["metadata"]["name"] for d in docs if d and d["kind"] == "Namespace"}
 
 
-def test_dev_component_turns_monitoring_on(tmp_path: Path) -> None:
+def test_dev_component_turns_monitoring_on() -> None:
     """The component adds its values to the release srdp and keeps those of the leaf."""
-    values = find(dev_overlay(tmp_path), "HelmRelease", "srdp")["spec"]["values"]
+    values = find(dev_apps(), "HelmRelease", "srdp")["spec"]["values"]
     assert values["monitoring"] == {
         "enabled": True,
         "retention": "7d",
@@ -300,7 +297,7 @@ def test_dev_component_turns_monitoring_on(tmp_path: Path) -> None:
 
 def test_dev_component_renders_with_chart(tmp_path: Path) -> None:
     """The chart renders the monitoring with these values, and every pod with a dhi.io image pulls with dhi-pull."""
-    chart = render_release(find(dev_overlay(tmp_path), "HelmRelease", "srdp"), tmp_path)
+    chart = render_release(find(dev_apps(), "HelmRelease", "srdp"), tmp_path)
     specs = dict(pod_specs(chart))
     assert {name for name in specs if name.startswith("monitoring-")} == {
         "monitoring-prometheus",
@@ -313,9 +310,9 @@ def test_dev_component_renders_with_chart(tmp_path: Path) -> None:
     assert all({"name": "dhi-pull"} in s["imagePullSecrets"] for s in hardened)
 
 
-def test_dev_write_route_is_exact_and_private(tmp_path: Path) -> None:
+def test_dev_write_route_is_exact_and_private() -> None:
     """Only the private Traefik serves remote write, on one exact path behind basic auth."""
-    docs = dev_overlay(tmp_path)
+    docs = dev_apps()
     ingress = find(docs, "Ingress", "monitoring-write-ingress")
     assert ingress["metadata"]["namespace"] == "srdp"
     assert ingress["spec"]["ingressClassName"] == PRIVATE_CLASS
@@ -336,7 +333,7 @@ def test_dev_write_route_is_exact_and_private(tmp_path: Path) -> None:
 
 def test_dev_write_middleware_survives_helm(tmp_path: Path) -> None:
     """The private Traefik release makes the basic auth Middleware in srdp and keeps its own NetworkPolicy."""
-    release = find(dev_overlay(tmp_path), "HelmRelease", "srdp-traefik-private")
+    release = find(dev_apps(), "HelmRelease", "srdp-traefik-private")
     extra = release["spec"]["values"]["extraObjects"]
     assert [o["metadata"]["name"] for o in extra if o["kind"] == "NetworkPolicy"] == ["srdp-traefik-private-ingress"]
     [middleware] = [o for o in extra if o["kind"] == "Middleware"]
@@ -350,9 +347,9 @@ def test_dev_write_middleware_survives_helm(tmp_path: Path) -> None:
     assert "get" in secrets["verbs"]
 
 
-def test_dev_metrics_policies(tmp_path: Path) -> None:
+def test_dev_metrics_policies() -> None:
     """Prometheus and Loki take traffic only from their own clients."""
-    docs = dev_overlay(tmp_path)
+    docs = dev_apps()
     prometheus = find(docs, "NetworkPolicy", "monitoring-prometheus")
     loki = find(docs, "NetworkPolicy", "monitoring-loki")
     assert prometheus["metadata"]["namespace"] == loki["metadata"]["namespace"] == "srdp"
@@ -366,7 +363,7 @@ def test_dev_metrics_policies(tmp_path: Path) -> None:
 
 def test_dev_policies_match_real_pods(tmp_path: Path) -> None:
     """Each selector picks exactly the pods that it names, by the labels of the rendered workloads."""
-    docs = dev_overlay(tmp_path)
+    docs = dev_apps()
     workloads = {
         "srdp": render_release(find(docs, "HelmRelease", "srdp"), tmp_path),
         "traefik-private": render_private_traefik(tmp_path, find(docs, "HelmRelease", "srdp-traefik-private")),
@@ -392,9 +389,9 @@ def test_dev_policies_match_real_pods(tmp_path: Path) -> None:
             assert picked(namespace, source["podSelector"]) == [pods.get(label, label)]
 
 
-def test_dev_component_secrets(tmp_path: Path) -> None:
+def test_dev_component_secrets() -> None:
     """Every monitoring credential comes from the store, and no document is a Secret."""
-    docs = dev_overlay(tmp_path)
+    docs = dev_apps()
     keys = {
         ("srdp", "srdp-postgres-monitoring"): "srdp/srdp-postgres-monitoring",
         ("srdp", "srdp-monitoring-write"): "srdp/srdp-monitoring-write",
@@ -409,9 +406,9 @@ def test_dev_component_secrets(tmp_path: Path) -> None:
     assert not [d for d in docs if d["kind"] == "Secret"]
 
 
-def test_dev_write_secret_is_basic_auth(tmp_path: Path) -> None:
+def test_dev_write_secret_is_basic_auth() -> None:
     """Traefik reads the user integration and the password from a Secret of the basic-auth type."""
-    template = external_secret(dev_overlay(tmp_path), "srdp", "srdp-monitoring-write")["target"]["template"]
+    template = external_secret(dev_apps(), "srdp", "srdp-monitoring-write")["target"]["template"]
     assert template == {
         "engineVersion": "v2",
         "type": "kubernetes.io/basic-auth",
@@ -422,13 +419,13 @@ def test_dev_write_secret_is_basic_auth(tmp_path: Path) -> None:
 @pytest.mark.parametrize("namespace", ["srdp", "monitoring"])
 def test_dev_pull_secret_is_only_for_dhi(namespace: str, tmp_path: Path) -> None:
     """The kubelet gets a login for dhi.io and for no other registry."""
-    template = external_secret(dev_overlay(tmp_path), namespace, "dhi-pull")["target"]["template"]
+    template = external_secret(dev_apps(), namespace, "dhi-pull")["target"]["template"]
     assert_dhi_login(template, tmp_path)
 
 
-def test_dev_agent_writes_in_cluster(tmp_path: Path) -> None:
+def test_dev_agent_writes_in_cluster() -> None:
     """The agent reads the scrape jobs of the base and writes to the Prometheus of the same cluster."""
-    docs = dev_overlay(tmp_path)
+    docs = dev_apps()
     config = agent_config(docs)
     assert config["global"]["external_labels"] == {"cluster": "dev"}
     assert config["scrape_config_files"] == ["/etc/prometheus/scrape.d/*.yml"]

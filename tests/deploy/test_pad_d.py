@@ -27,7 +27,13 @@ PAD_D_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "integration"
 ENVS = ("dev", "stage", "prod")
 IP_LITERAL = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b")
 KUSTOMIZATION_ORDER = ("infra", "config", "network", "apps")
-KUSTOMIZATION_DEPENDS = {"infra": [], "config": ["infra"], "network": ["config"], "apps": ["network"]}
+KUSTOMIZATION_DEPENDS = {
+    "infra": [],
+    "config": ["infra"],
+    "network": ["config"],
+    "apps": ["network"],
+    "monitoring": ["config"],
+}
 
 
 def hcl_block(text: str, header: str) -> str:
@@ -174,9 +180,10 @@ def test_padd_roots_hold_no_ip_literal(env: str) -> None:
 
 @pytest.mark.parametrize("env", ENVS)
 def test_padd_kustomization_order(env: str) -> None:
-    """infra, config, network, apps in order; only network substitutes, from integration-network."""
+    """Dev adds monitoring after apps; network and monitoring substitute from integration-network."""
     items = kustomization_items(root_text(env, "main.tf"))
-    assert tuple(items) == KUSTOMIZATION_ORDER
+    dev = env == "dev"
+    assert tuple(items) == KUSTOMIZATION_ORDER + (("monitoring",) if dev else ())
     for name, item in items.items():
         depends = re.search(r"depends_on\s*=\s*\[([^\]]*)\]", item)
         assert (re.findall(r'"([^"]+)"', depends.group(1)) if depends else []) == KUSTOMIZATION_DEPENDS[name]
@@ -184,9 +191,10 @@ def test_padd_kustomization_order(env: str) -> None:
             f"deploy/gitops/clusters/ovhcloud/integration-{env}/{name}"
         ]
     substituting = {name: item for name, item in items.items() if "substitute_from" in item}
-    assert list(substituting) == ["network"]
-    assert substituting["network"].count("substitute_from") == 1
-    assert '{ kind = "Secret", name = "integration-network" }' in substituting["network"]
+    assert list(substituting) == ["network", *(["monitoring"] if dev else [])]
+    for item in substituting.values():
+        assert item.count("substitute_from") == 1
+        assert '{ kind = "Secret", name = "integration-network" }' in item
 
 
 @pytest.mark.parametrize("env", ENVS)

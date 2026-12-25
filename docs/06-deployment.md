@@ -2105,10 +2105,9 @@ Without them, the provider gives a 404 `Service not found`.
 
 ## Pad C: monitoring on dev
 
-The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/polder/issues/378)).
-No cluster runs it yet.
-No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
-Dev pins chart `0.1.0-rc.12`, which has the monitoring, and no leaf turns it on.
+The code turns on monitoring on dev ([#378](https://github.com/ceferonl/polder/issues/378)).
+The dev leaf lists the component, and the Flux Kustomization `monitoring` applies the folder of `integration-dev`.
+Dev pins chart `0.1.0-rc.12`, which has the monitoring.
 The integration layer of [#105](https://github.com/ceferonl/polder/issues/105) is verified on `integration-dev`.
 Only offline tests cover this section.
 
@@ -2287,21 +2286,17 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
 
    The recipe prints no line for a path that already holds the same values.
    A run without an error and without a line then also shows that the path is correct.
-5. Run `just padd-apply dev`.
-   Expect at most a new version of `integration/network`, with the key `ops-lb-ip`.
+5. Run `just padd-apply dev` on `main`.
+   Expect at most these two changes.
+   - a new version of `integration/network`, with the key `ops-lb-ip`
+   - the new Flux Kustomization `monitoring`
 6. Run `just ops-lb-apply dev`.
    Expect a change of the listener only.
    Stop when a plan destroys or replaces another resource.
-7. Merge one pull request with these changes.
-   - Add `monitoring` under `components` in `dev/apps/kustomization.yaml`.
-   - Add the key `OPS_LB_IP` to `integration-dev/config/externalsecret-network.yaml`.
-   - Add the Flux Kustomization `monitoring` to `integration/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
-8. Wait until Flux applied the component on dev.
+7. Wait until Flux applied the component on dev.
    Do not run `helm install`.
-9. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
-10. Run `just padd-apply dev` on `main`.
-    Expect only the new Flux Kustomization.
-    Check that it becomes `Ready`.
+8. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
+9. Check that the Flux Kustomization `monitoring` of `integration-dev` becomes `Ready`.
 
 ### Check each target
 
