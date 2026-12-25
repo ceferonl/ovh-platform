@@ -2700,9 +2700,10 @@ _kafka-spike-api method path body="":
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
 	api {{quote(method)}} {{quote(path)}} {{quote(body)}} | redact
 
-# Kafka spike (#165): estimate the cost of the spike resources from their creation times, output through redact.
+# Kafka spike (#165): estimate the cost of the spike resources from their creation times, output through redact. KAFKA_SPIKE_HIDE_COST=1 hides it.
 kafka-spike-cost:
 	#!/usr/bin/env bash
+	if [ "${KAFKA_SPIKE_HIDE_COST:-}" = 1 ]; then echo "cost: hidden (KAFKA_SPIKE_HIDE_COST is set)"; exit 0; fi
 	umask 077
 	{{_kafka_spike_prelude}}
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
@@ -3241,8 +3242,8 @@ kafka-spike-bg recipe *args:
 	rm -f "$logs/$recipe".{start,end,rc,log}
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
-	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman.
-	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} -p WorkingDirectory="$PWD" \
+	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log.
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} -p WorkingDirectory="$PWD" \
 		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
