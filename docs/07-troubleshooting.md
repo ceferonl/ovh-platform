@@ -54,7 +54,14 @@ icon: lucide/life-buoy
 
 ### Zitadel login-client missing
 
-- If the Postgres DB already contains Zitadel data, the `login-client` PAT will not be recreated. Use a fresh database (or drop the existing schema) before re-running the chart.
+- Cause: The setup Job of Zitadel makes `login-client` only on an empty database.
+  If the database already holds Zitadel data, the Job does not make the Secret again.
+  The pod of the login page then waits with `secret "login-client" not found`.
+- Fix after a restore: Apply the saved Secret `login-client`.
+  Apply `iam-admin-pat` and `iam-admin` from the same backup too.
+  [Backup and recovery](06-deployment.md#backup-and-recovery) lists all Secrets to save.
+- Fix in an environment without data: Use an empty database and run the chart again.
+  Do not do this in an environment with data, because it deletes all users and apps in Zitadel.
 
 ### Dagster or Zitadel fails with `password authentication failed`
 
