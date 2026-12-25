@@ -1,3 +1,4 @@
+import fcntl
 import os
 import shutil
 import socket
@@ -7,6 +8,7 @@ import uuid
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import dagster as dg
@@ -28,6 +30,7 @@ if TYPE_CHECKING:
 
 DOCKER = shutil.which("docker")
 MAX_AUTO_WORKERS = 8
+WAIT_LINE = "Another pytest run with workers is active in this worktree. Waiting for it to finish."
 
 
 @pytest.hookimpl(wrapper=True, optionalhook=True)
@@ -37,6 +40,33 @@ def pytest_xdist_auto_num_workers() -> Generator[None, int, int]:
     if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "").isdecimal():
         return workers
     return min(workers, MAX_AUTO_WORKERS)
+
+
+def _try_lock(descriptor: int) -> bool:
+    """Take the exclusive lock if it is free, and report whether that worked."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Let a run with pytest-xdist workers wait for the active one in the same worktree."""
+    config = session.config
+    # Only the controller of a run with workers has this plugin.
+    if not config.pluginmanager.hasplugin("dsession"):
+        return
+    # The kernel releases the lock when the process ends, also after a kill.
+    lock = os.open(Path(__file__).parent, os.O_RDONLY)
+    config.add_cleanup(lambda: os.close(lock))
+    if _try_lock(lock):
+        return
+    config.get_terminal_writer().write(f"{WAIT_LINE}\n", flush=True)
+    # Poll, because a blocking flock ignores Ctrl-C after the import of polars.
+    while not _try_lock(lock):
+        time.sleep(0.5)
 
 
 @pytest.fixture(autouse=True)

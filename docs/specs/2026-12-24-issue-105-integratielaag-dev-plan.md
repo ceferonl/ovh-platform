@@ -1335,6 +1335,14 @@ Pad C en pad D zijn al toegepast in Task 18 Step 0.
 Run: `just padc-plan dev` en `just padd-plan dev`
 Expected: geen wijziging.
 
+- [ ] **Step 2a: Bereid de upgrade van `srdp-chart` voor, vóór de merge van de pin**
+
+De chart `0.1.0-rc.9` hernoemt de job, het schedule en de sensoren van `hr`. Het nieuwe schedule ziet een actieve run van `hr_chain_job` niet, en twee ketens kunnen dan dezelfde rijen laden.
+Volg stap 1 tot en met 6 van "Upgrade to the new Dagster names" in `docs/06-deployment.md` vóór de merge, en stap 8 en 9 na de upgrade.
+Run na de upgrade: `just padc-openmetadata-setup dev`, want `openmetadata_sensor` start gestopt.
+Expected: `chain_schedule` staat aan, elke sensor heeft zijn oude status, en de eerste run van `chain_job` slaagt zonder `OOMKilled`. Run-pods hebben in deze chart voor het eerst een limiet, van 1536 Mi.
+De chart zet ook `lake_maintenance_schedule` aan, elke dag om 04:30. Dat onderhoud verwijdert verlopen snapshots en ongebruikte Parquet-bestanden onder de prefix `dev`.
+
 - [ ] **Step 3: Wacht op Flux**
 
 Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml get helmreleases -n srdp`
