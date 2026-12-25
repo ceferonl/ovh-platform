@@ -117,6 +117,13 @@ def test_public_lb_module_tests_pass() -> None:
     assert re.search(r"\b12 passed\b", result.stdout)
 
 
+def test_storage_per_service_module() -> None:
+    """Each service gets a policy on its own layers, and a separate user owns the bucket."""
+    result = run_module_tests("storage-per-service")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b7 passed\b", result.stdout)
+
+
 @pytest.mark.parametrize("env", ENVS)
 def test_env_calls_public_lb_module(env: str) -> None:
     """Each root puts the public load balancer on the subnet and the nodes of its own network."""
