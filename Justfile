@@ -1561,7 +1561,7 @@ prod-bootstrap project="":
 	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
 	fi
 	tofu init -reconfigure -input=false -backend-config="path=$state"
-	guarded_apply "$retry" "" "$PWD"
+	guarded_apply "$retry" "ovh_cloud_storage_object_bucket." "$PWD"
 
 # Pad C: create the state bucket of one environment and write the apply S3 key, TF_VAR_state_bucket and the backend file.
 padc-bootstrap env:

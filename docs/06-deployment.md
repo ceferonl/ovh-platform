@@ -371,6 +371,7 @@ The section [Build and remove an environment](#pad-c-build-and-remove-an-environ
 
 The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
 The failed apply leaves the bucket in state as tainted.
+A new run then plans a replacement, and the recipe stops, because it never deletes the state bucket.
 Recover with these steps.
 
 1. Go to `deploy/opentofu/ovhcloud/bootstrap`.

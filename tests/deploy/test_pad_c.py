@@ -916,7 +916,8 @@ def test_bootstrap_access_guarded_order(sandbox: Sandbox, recipe: str, arg: str,
     assert result.returncode == 0, result.stderr
     assert tofu_subcommands(sandbox)[:4] == ["state", "plan", "show", "apply"]
     (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
-    assert f"{retry}  client=" in guard
+    prefix = "" if recipe == "padc-access" else "ovh_cloud_storage_object_bucket."
+    assert f"{retry} {prefix} client=" in guard
     assert "-auto-approve" not in sandbox.log
 
 
@@ -978,6 +979,42 @@ def test_bootstrap_access_stops_on_state(sandbox: Sandbox, recipe: str, arg: str
     result = sandbox.just(recipe, arg, extra_env={"TOFU_FAIL": "state"})
     assert result.returncode != 0
     assert not sandbox.calls("plan")
+
+
+STATE_BUCKET = "ovh_cloud_storage_object_bucket.state"
+BOOTSTRAP_ROOTS = [("prod-bootstrap",), ("prod-bootstrap", "platform-dev")]
+
+
+def real_guard_env(plan_actions: dict[str, list[str]]) -> dict[str, str]:
+    """Return the environment that runs the real plan guard on a plan with these changes."""
+    changes = [{"address": address, "change": {"actions": actions}} for address, actions in plan_actions.items()]
+    return {
+        "PLAN_JSON": json.dumps({"resource_changes": changes}),
+        "REAL_PY": sys.executable,
+        "REAL_SRC": str(REPO_ROOT / "src"),
+    }
+
+
+@pytest.mark.parametrize("args", BOOTSTRAP_ROOTS, ids=["pad-b", "platform-dev"])
+@pytest.mark.parametrize("actions", [["delete", "create"], ["create", "delete"], ["delete"]])
+def test_bootstrap_keeps_state_bucket(sandbox: Sandbox, args: tuple[str, ...], actions: list[str]) -> None:
+    """A plan that replaces or deletes the state bucket stops before apply."""
+    prepare_bootstrap_access(sandbox, "padc-bootstrap")
+    result = sandbox.just(*args, extra_env={"STATE_LIST": STATE_BUCKET, **real_guard_env({STATE_BUCKET: actions})})
+    assert result.returncode != 0
+    assert not sandbox.calls("apply")
+    assert STATE_BUCKET in result.stderr
+    assert "OpenTofu state bucket" in result.stderr
+
+
+@pytest.mark.parametrize("args", BOOTSTRAP_ROOTS, ids=["pad-b", "platform-dev"])
+def test_first_bootstrap_passes_guard(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    """A first bootstrap that only creates, with an empty state, applies."""
+    prepare_bootstrap_access(sandbox, "padc-bootstrap")
+    creates = {STATE_BUCKET: ["create"], "ovh_cloud_project_user.state": ["create"]}
+    result = sandbox.just(*args, extra_env={"STATE_MISSING": "1", **real_guard_env(creates)})
+    assert result.returncode == 0, result.stderr
+    assert sandbox.calls("apply")
 
 
 def test_padc_access_removes_plan(sandbox: Sandbox) -> None:
