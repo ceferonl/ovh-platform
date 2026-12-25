@@ -71,11 +71,16 @@ dlt schrijft de melding van een mislukte laadtaak niet meer naar de log, en het 
 Verder zijn alleen tests toegevoegd.
 De drie runs zeggen niets over die aanpassing, en alleen offline tests dekken haar.
 
-Op dezelfde commit slaagde ook `just spike-openbao-run` van #380, met 100 keer `ok`, 18 keer `measured` en exitcode 0.
+Daarna is `main` in de branch samengevoegd, met [#359](https://github.com/ceferonl/polder/issues/359).
+Dat verplaatste generieke functies van de demo uit `projects/hr` naar `src/srdp`, en de spike importeert ze nu daar.
+Ook over die stand zeggen de drie runs niets, en alleen offline tests dekken haar.
+De verwijzingen naar bestand en regel in deze notitie gelden voor de stand na de samenvoeging.
+
+Op commit `a2b79b51` slaagde ook `just spike-openbao-run` van #380, met 100 keer `ok`, 18 keer `measured` en exitcode 0.
 
 ## Opzet
 
-De spike breidt het Compose-project van #380 uit en gebruikt de functies uit `projects/hr` voor Silver, Gold, Platinum en de ODS.
+De spike breidt het Compose-project van #380 uit en gebruikt de functies van de demo voor Silver, Gold, Platinum en de ODS, uit `projects/hr` en `src/srdp`.
 De bron is synthetisch, met 200 gewone medewerkers en enkele foute rijen voor de quarantaine.
 De spike voegt BSN, schaal, salaris en verzuim zelf toe, omdat de demo die niet heeft.
 
@@ -100,7 +105,7 @@ Elke catalogus heeft een eigen database, een eigen schrijfrol, een eigen leesrol
 | `sensitive` | `hr_contract_salary` en `hr_absence` | Schaal en salaris, en de datums en reden van verzuim |
 
 De batchroute leest de bron met dlt.
-Voor de CDC-route maakt de spike berichten in de vorm van Debezium, met een verwijderde medewerker, en leest die met de code van de demo (`projects/hr/src/etl/cdc.py:108-145`).
+Voor de CDC-route maakt de spike berichten in de vorm van Debezium, met een verwijderde medewerker, en leest die met de code van de demo (`src/srdp/cdc.py:102-139`).
 Beide routes gebruiken daarna dezelfde sleutels en dezelfde splitsing.
 
 Vier regels houden de splitsing veilig.
@@ -324,7 +329,7 @@ Elke plek vraagt dus ook een scheiding van rechten die er nu niet is.
 
 Deze plek is niet getest.
 [Debezium 3.7](https://debezium.io/documentation/reference/3.7/connectors/postgresql.html) kan tekstkolommen vervangen door een hash met een salt, met `column.mask.hash.v2`.
-De connector van de demo doet dat niet (`deploy/docker/kafka-connect/start.sh:36-52`).
+De connector van de demo doet dat niet (`deploy/docker/kafka-connect/connect-config.sh:70-88`).
 
 | Vraag | Batch | CDC |
 |---|---|---|
@@ -341,7 +346,7 @@ Voor CDC is deze plek niet getest.
 
 | Vraag | Batch | CDC |
 |---|---|---|
-| Leesbare waarden, en wie erbij kan | Van Bronze tot en met de API vond #380 geen bronwaarde. De toestand van dlt in Bronze bevat de nieuwste echte wijzigingsdatum per tabel, en elke lezer van Bronze kan die lezen | De topics blijven volledig leesbaar, want dlt leest de berichten na Kafka (`projects/hr/src/etl/cdc.py:313-328`) |
+| Leesbare waarden, en wie erbij kan | Van Bronze tot en met de API vond #380 geen bronwaarde. De toestand van dlt in Bronze bevat de nieuwste echte wijzigingsdatum per tabel, en elke lezer van Bronze kan die lezen | De topics blijven volledig leesbaar, want dlt leest de berichten na Kafka (`src/srdp/cdc.py:319-335`) |
 | ODS herleidbaar | Nee. Ook de ODS en de API bevatten alleen pseudoniemen, dus een koppeling op personeelsnummer met een ander systeem breekt | Nee, om dezelfde reden |
 | Afgekeurde rijen | Staan met pseudoniemen in de quarantaine. Fouten in namen, zoals spaties en hoofdletters, zijn niet meer te zien | Gelijk aan batch |
 | Rotatie | Een volledige nieuwe laadbeurt uit de bron, want Bronze voegt alleen rijen toe. Niet getest in #380 | Alle berichten opnieuw lezen. Dat kan alleen zolang de topics alles bewaren |
@@ -384,7 +389,7 @@ Gold blijft herleidbaar, en alleen Platinum is voor analisten.
 | ODS herleidbaar | Ja, de ODS-taak verandert niet | Ja |
 | Afgekeurde rijen | Leesbaar in de quarantaine, zoals nu | Gelijk aan batch |
 | Rotatie | Alleen Platinum opnieuw bouwen, en daarna oude snapshots opruimen | Gelijk aan batch |
-| Kosten | Nu het minst, want Platinum bevat alleen totalen per afdeling (`projects/hr/src/etl/platinum.py:37-70`). Elke vraag op het niveau van een persoon vraagt later een eigen tabel in Platinum | Gelijk aan batch |
+| Kosten | Nu het minst, want Platinum bevat alleen totalen per afdeling (`projects/hr/src/etl/platinum.py:38-71`). Elke vraag op het niveau van een persoon vraagt later een eigen tabel in Platinum | Gelijk aan batch |
 
 ### 6. Bij het lezen, via de bemiddelde route
 
@@ -466,8 +471,8 @@ De spike las daarvoor de code en testte deze plekken niet.
 | Plek | Wat er nu in staat | Bestand en regel | Wat nodig is |
 |---|---|---|---|
 | Lineage in Marquez | Namen en typen van kolommen, de herkomst per kolom en het aantal rijen. Geen waarden | `src/srdp/lineage/openlineage_bridge.py:92-130` | Kolomnamen zoals `bsn` tonen waar gevoelige gegevens staan. Beperk wie de lineage leest |
-| OpenMetadata | Dezelfde events uit Dagster, met alleen de datasets van de lake. De inrichting registreert ook namen en typen van kolommen | `projects/hr/src/etl/openmetadata.py:252-269` en `:315-318`, en `projects/hr/src/etl/openmetadata_setup.py:236-244` | Er staat geen profiler aan en er zijn geen voorbeeldrijen. Laat dat zo voor `werk`, `identity` en `sensitive` |
-| Events op `srdp.gold.materialized` | Tabel, run, job, aantal rijen en `max_modified_at` | `projects/hr/src/etl/events.py:66-76` | `max_modified_at` is het exacte tijdstip van de laatste wijziging (`projects/hr/src/etl/gold.py:416-429`). Met de ODS erbij wijst dat vaak één persoon aan. Hetzelfde tijdstip staat bij de assets in Dagster |
+| OpenMetadata | Dezelfde events uit Dagster, met alleen de datasets van de lake. De inrichting registreert ook namen en typen van kolommen | `src/srdp/openmetadata/sensor.py:74-91` en `:139-147`, en `src/srdp/openmetadata/setup.py:246-257` | Er staat geen profiler aan en er zijn geen voorbeeldrijen. Laat dat zo voor `werk`, `identity` en `sensitive` |
+| Events op `srdp.gold.materialized` | Tabel, run, job, aantal rijen en `max_modified_at` | `src/srdp/events/model.py:58-68` | `max_modified_at` is het exacte tijdstip van de laatste wijziging (`src/srdp/events/watermark.py:10-24`). Met de ODS erbij wijst dat vaak één persoon aan. Hetzelfde tijdstip staat bij de assets in Dagster |
 
 De demobron laat zien hoe scherp zo'n tijdstip is.
 Volgens een telling met de code van de bron is `mutatiedatum` uniek voor alle 200 medewerkers en alle 212 contracten.
@@ -480,12 +485,12 @@ Het vervolg staat in [#474](https://github.com/ceferonl/polder/issues/474), met 
 | Onderdeel | Wijziging |
 |---|---|
 | `projects/hr`, Silver | Sleuteltabellen voor medewerkers en contracten, in beide routes |
-| `projects/hr`, Gold | De assets rekenen samen in het geheugen. Nu leest `gold.hr_employee` de contracten met echte id's terug uit de opslag (`projects/hr/src/etl/gold.py:489-497`) |
+| `projects/hr`, Gold | De assets rekenen samen in het geheugen. Nu leest `gold.hr_employee` de contracten met echte id's terug uit de opslag (`projects/hr/src/etl/gold.py:460-468`) |
 | `projects/hr`, ODS | De taak koppelt drie catalogi, en stopt als een actuele rij geen tegenhanger heeft |
-| `projects/hr`, Platinum | Personen tellen op `person_key` (`projects/hr/src/etl/platinum.py:55`) |
-| `projects/hr`, event | Een watermark zonder exact tijdstip van één persoon. UC3 gebruikt `max_modified_at` nu om te bepalen wat nieuw is |
-| `projects/hr`, CDC | `parse_change` geeft bij een kapot bericht de fout van pydantic door, en die bevat bronwaarden (`projects/hr/src/etl/cdc.py:124`). In productie staan die dan in de log van de run |
+| `projects/hr`, Platinum | Personen tellen op `person_key` (`projects/hr/src/etl/platinum.py:56`) |
 | `projects/hr`, verzuim | Verzuim na een verwijdering gaat naar de quarantaine, zoals contracten dat nu doen |
+| `src/srdp`, event | Een watermark zonder exact tijdstip van één persoon. UC3 gebruikt `max_modified_at` nu om te bepalen wat nieuw is |
+| `src/srdp`, CDC | `parse_change` geeft bij een kapot bericht de fout van pydantic door, en die bevat bronwaarden (`src/srdp/cdc.py:118`). In productie staan die dan in de log van de run |
 | `src/srdp`, lake | Meer dan één catalogus per project. Nu kennen `io/lake.py`, `io/ducklake.py` en `io/io_manager.py` er één |
 | `src/srdp`, inrichting | Vier databases met rollen en Secrets. `setup/bootstrap.py` en `setup/catalog.py` ondersteunen dat per database al |
 
