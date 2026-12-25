@@ -141,7 +141,6 @@ deploy/opentofu/ovhcloud/pad-c/
     network/       vRack-koppeling, privé-netwerk, subnet, gateway
     cluster/       MKS standard, nodepool, API-IP-restrictie
     postgres/      managed PostgreSQL op het subnet, admin-gebruiker
-    storage/       DuckLake-bucket, writer- en reader-gebruiker, alleen nog op dev tot de bucketwissel van #388
     storage-per-service/  lake-bucket met een eigen eigenaar, en een S3-gebruiker per dienst (#388)
     secrets/       schrijft outputs en externe secrets naar Secret Manager
     mesh-router/   VM op het subnet, zonder publiek IP
@@ -166,7 +165,6 @@ Met het vaste pad van nu (`Justfile`, recept `prod-bootstrap`) zou een tweede pr
 OpenTofu geeft deze waarden als gevoelige output `okms_secrets` van `envs/<env>`, een map van pad naar data *(uitkomst #229)*:
 
 - de admin-gegevens van managed Postgres,
-- de S3-sleutels van DuckLake (writer en reader), alleen nog op dev tot de bucketwissel van #388,
 - de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen,
 - `mesh/routes`, alleen als `mesh_router` aan staat.
 

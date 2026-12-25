@@ -24,6 +24,14 @@ Zorg dat deze programma's op de machine staan.
 - `ssh-keygen`
 - OpenSSL 3.2 of nieuwer, voor de sleutels van de SOAP-koppeling
 
+### Platformversie voor het profiel integratie
+
+Het profiel `integratie` vraagt in `azure_platform_version` een release met #516.
+De toegangscontrole van Kafka draait met het image van `hr` uit die release.
+De huidige waarde `0.1.0-rc.9` heeft de controle met mTLS nog niet.
+Met `0.1.0-rc.9` wordt de testset rood bij `test_kafka_access_rules` en stopt ze daar.
+De controles daarna draaien dan niet, en het SOAP-bericht gaat niet uit.
+
 ### Instellingen
 
 De recepten lezen twee bestanden in `~/.config/platform/`.
@@ -89,7 +97,8 @@ De login met Entra staat in [Inloggen via Entra ID aanzetten](../research/2026-1
 
 ## Integratielaag toevoegen
 
-De integratielaag vraagt platformversie `0.1.0-rc.9`.
+De integratielaag vraagt platformversie `0.1.0-rc.9` of nieuwer.
+Het testprofiel `integratie` vraagt een [release met #516](#platformversie-voor-het-profiel-integratie).
 Is de omgeving gebouwd met platformversie `0.1.0-rc.7`, draai dan eerst `just azure-up` opnieuw.
 In `0.1.0-rc.7` ontbreken de images van de integratielaag en het seed-commando `cdc-publication`.
 
@@ -138,7 +147,7 @@ Het recept opent daarom een port-forward op poort 18082 van de eigen machine.
 Zorg dat die poort vrij is.
 Na een groene set stuurt het recept één SOAP-bericht en controleert het of dat bericht op Kafka staat.
 
-Drie controles slaan zich over op Azure.
+Twee controles slaan zich over op Azure.
 [Profiel integratie](testset-cloudrun.md#profiel-integratie) noemt per controle de reden.
 
 ### Na een afgebroken testset
@@ -211,6 +220,7 @@ Deze afkortingen staan in de tabel.
 | Camel SOAP naar Kafka | `kafka:9092`. SASL PLAIN als `camel-soap`. Geen certificaat. | Bootstrap OVHcloud. mTLS met Secret `kafka-camel-soap`. CA en clientcertificaat uit OKMS. | Bootstrap Azure. mTLS met Secret `kafka-camel-soap`. Cluster-CA, en een clientcertificaat van Strimzi. |
 | UC3 naar Kafka | `kafka:9092`. SASL PLAIN als `uc3`. Geen certificaat. | Bootstrap OVHcloud. mTLS met Secret `kafka-uc3`. CA en clientcertificaat uit OKMS. | Bootstrap Azure. mTLS met Secret `kafka-uc3`. Cluster-CA, en een clientcertificaat van Strimzi. |
 | Controle van het SOAP-bericht naar Kafka | `kafka:9092`. SASL PLAIN als `admin`, met `just hr-contract-events`. Geen certificaat. | Bootstrap OVHcloud. mTLS met Secret `kafka-verify`. CA en clientcertificaat uit OKMS. | Bootstrap Azure. mTLS met Secret `kafka-verify`. Cluster-CA, en een clientcertificaat van Strimzi. |
+| Toegangscontrole van Kafka | `kafka:9092`. SASL PLAIN als `subscriber`. Geen certificaat. | Geen koppeling. De controle draait daar niet. | Bootstrap Azure. mTLS met Secret `kafka-subscriber`. Cluster-CA, en een clientcertificaat van Strimzi. Alleen in de Job van de testset. |
 | UC3 naar de gateway | `http://gravitee-gateway:8082/v2/oeapi`. Token van Zitadel met de client van UC3. De gateway gebruikt HTTP, en UC3 controleert het token-endpoint met de CA van mkcert. | `http://gravitee-apim-gateway:82/v2/oeapi`. Token van Zitadel met de client uit OKMS. De gateway gebruikt HTTP, en UC3 controleert het token-endpoint met ISRG Root X1 uit de chart. | `http://gravitee-apim-gateway:82/v2/oeapi`. Token van Zitadel met de client uit het bestand met serviceaccounts. De gateway gebruikt HTTP, en UC3 controleert het token-endpoint met ISRG Root X1 uit de chart. |
 | UC3 naar Postgres | `postgres:5432`, database `uc3`. Rol `uc3` met wachtwoord. Geen certificaat. | Postgres-host, database `uc3`. Rol `uc3` met het wachtwoord uit OKMS. `verify-full` met de CA uit OKMS. | Postgres-host, database `uc3`. Rol `uc3` met het wachtwoord uit Key Vault. `verify-full` met de CA `postgres-ca` uit Key Vault. |
 | Gold naar de ODS | `postgres:5432`, database `ods`. Rol `ods_writer` met wachtwoord. Geen certificaat. | Postgres-host, database `ods`. Rol `ods_writer` met het wachtwoord uit OKMS. `verify-full` met de CA uit OKMS. | Postgres-host, database `ods`. Rol `ods_writer` met het wachtwoord uit Key Vault. `verify-full` met de CA `postgres-ca` uit Key Vault. |
@@ -222,7 +232,7 @@ De waarden komen uit deze bestanden.
 
 - **Compose:** `deploy/docker/docker-compose.hr.yml`, `docker-compose.integration.yml` en `docker-compose.hr-integration.yml`, en `config/prometheus/scrape.d/integration.yml`.
 - **OVHcloud:** `deploy/gitops/clusters/ovhcloud/integration-dev/`, `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml`, `deploy/opentofu/ovhcloud/integration/envs/dev-kafka/` en `deploy/opentofu/ovhcloud/lakehouse/envs/dev/main.tf`.
-- **Azure:** `deploy/kubernetes/integration-in-cluster/`, `deploy/kubernetes/kafka-profile/overlays/azure/`, `deploy/kubernetes/azure/` en `deploy/opentofu/azure/`.
+- **Azure:** `deploy/kubernetes/integration-in-cluster/` met de Job `hr-cdc-role-job.yaml`, `deploy/kubernetes/kafka-profile/overlays/azure/`, `deploy/kubernetes/azure/` en `deploy/opentofu/azure/`.
 - **OVHcloud en Azure samen:** `deploy/kubernetes/srdp-chart/values-padc.yaml`, `deploy/kubernetes/integration-chart/` en `deploy/gitops/integration/base/helmrelease-gravitee.yaml`.
 
 De meting van `wal_level` op dev staat in [Cloud Deployment](../06-deployment.md#measured-results).

@@ -18,8 +18,8 @@ resource "scaleway_k8s_pool" "default" {
   name                = "default"
   node_type           = var.node_type
   zone                = var.zone
-  size                = 3
-  min_size            = 3
+  size                = var.integration_enabled ? var.integration_node_count : 3
+  min_size            = var.integration_enabled ? var.integration_node_count : 3
   max_size            = 5
   autoscaling         = true
   public_ip_disabled  = true

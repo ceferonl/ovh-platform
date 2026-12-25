@@ -22,6 +22,9 @@ resource "ovh_cloud_project_kube_nodepool" "spike" {
   min_nodes     = 3
   max_nodes     = 3
   autoscale     = false
+
+  # OVHcloud refuses a change of the IP restrictions while a node pool installs.
+  depends_on = [ovh_cloud_project_kube_iprestrictions.spike]
 }
 
 resource "ovh_cloud_project_kube_iprestrictions" "spike" {

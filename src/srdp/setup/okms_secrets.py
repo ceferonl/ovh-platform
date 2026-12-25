@@ -60,10 +60,7 @@ REQUIRED_TOFU_PATHS = frozenset(
     {"srdp/srdp-postgres", "srdp/postgres-ca", "srdp/srdp-chart-values"}
     | {f"srdp/srdp-ducklake-s3-{service}" for service in LAKE_SERVICES}
 )
-# TODO(#388): only dev still has the shared keys.
-OPTIONAL_TOFU_PATHS = frozenset(
-    {"mesh/routes", "srdp/srdp-hr-cdc", "srdp/srdp-ducklake-s3-writer", "srdp/srdp-ducklake-s3-reader"}
-)
+OPTIONAL_TOFU_PATHS = frozenset({"mesh/routes", "srdp/srdp-hr-cdc"})
 
 
 class SecretStore(Protocol):

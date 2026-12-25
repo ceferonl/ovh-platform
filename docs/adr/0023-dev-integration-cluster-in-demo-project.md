@@ -52,7 +52,7 @@ Waiting stops path D for an unknown time.
 - D8-10 stays in force.
   The integration cluster uses a gateway in demo, so its outgoing IP differs from the outgoing IP of the data cluster.
 - The single load balancer of demo goes to the second Traefik of dev ([#236](https://github.com/ceferonl/srdp-hhs-demo/issues/236)).
-  The API gateway of the integration layer is first tested inside the network, and [#105](https://github.com/ceferonl/srdp-hhs-demo/issues/105) designs a public entry for it later.
+  [#444](https://github.com/ceferonl/polder/issues/444) designed the public entry of the API gateway, which goes through the public Traefik of dev and uses no load balancer of demo ([spec](../specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md)).
 - The integration cluster gets an address range that dev does not hand out.
   The [subnet trial](../research/2026-12-23-subnetproef.md) ([#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274)) chose one shared subnet `10.10.0.0/20` with separate pools.
   Dev gets the smaller pool `10.10.0.2` to `10.10.11.254`, and demo gets addresses from `10.10.12.0` to `10.10.15.253`.
@@ -85,6 +85,7 @@ Both have the role `objectstore_operator`, and the maintainer decided to keep th
 A policy of the Managed Kafka spike ([#165](https://github.com/ceferonl/srdp-hhs-demo/issues/165)) with all actions existed for a few hours on 2026-12-23, and #165 removed it on the same day.
 A temporary client of `just kafka-spike-access`, with all actions in demo, existed for about one hour on 2026-12-25 for the installation in video 4 ([#447](https://github.com/ceferonl/polder/issues/447)), and that run removed it on the same day.
 A second client of the same recipe existed for about one hour on 2026-12-25 for the managed Kafka in video 5 ([#447](https://github.com/ceferonl/polder/issues/447)), and that run removed it on the same day.
+A third client of the same recipe existed for less than one hour on 2026-12-25 for the Strimzi cluster in video 6 ([#539](https://github.com/ceferonl/polder/issues/539)), and that run removed it on the same day.
 
 No other identity has rights in demo.
 A new identity needs a change to this table and to `pad-c/access`.

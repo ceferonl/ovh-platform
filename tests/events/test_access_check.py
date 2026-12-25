@@ -2,12 +2,26 @@
 import logging
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import confluent_kafka as ck
 import pytest
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from pydantic import ValidationError
 
 from srdp.events import access_check
-from srdp.events.access_check import check_bad_password_is_denied, check_subscriber_cannot_publish
+from srdp.events.access_check import (
+    check_bad_password_is_denied,
+    check_foreign_certificate_is_denied,
+    check_subscriber_cannot_publish,
+    forged_client_certificate,
+    select_checks,
+)
 from srdp.events.model import GoldEventSettings
 
 pytestmark = pytest.mark.usefixtures("gold_events_env")
@@ -135,3 +149,173 @@ def test_access_check_does_not_import_dagster():
         check=False,
     )
     assert result.returncode == 0
+
+
+def certificate(
+    name: str, key: ec.EllipticCurvePrivateKey, issuer: str, issuer_key: ec.EllipticCurvePrivateKey
+) -> bytes:
+    """Return a PEM certificate of ``name``, signed by ``issuer_key``."""
+    now = datetime.now(UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+        .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer)]))
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=1))
+    )
+    return builder.sign(issuer_key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+
+
+def ssl_settings(tmp_path: Path) -> GoldEventSettings:
+    """Write a CA, a ``subscriber`` certificate and its key, and return mTLS settings that use them."""
+    ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    files = {
+        "ca.crt": certificate("ca", ca_key, "ca", ca_key),
+        "user.crt": certificate("subscriber", key, "ca", ca_key),
+        "user.key": key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        ),
+    }
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+    return GoldEventSettings(
+        security_protocol="SSL",
+        ssl_ca_location=tmp_path / "ca.crt",
+        ssl_certificate_location=tmp_path / "user.crt",
+        ssl_key_location=tmp_path / "user.key",
+    )
+
+
+def fake_admin(
+    monkeypatch: pytest.MonkeyPatch, *, own: str | None = None, forged: str | None = None
+) -> list[dict[str, object]]:
+    """Fake the admin client and return the configs of the clients that were made.
+
+    ``own`` and ``forged`` are the text of the transport error of that login; ``None`` lets the login succeed.
+    """
+    configs: list[dict[str, object]] = []
+
+    class FakeAdmin:
+        def __init__(self, config: dict[str, object], **kwargs: object) -> None:
+            del kwargs
+            self.config = config
+            configs.append(config)
+
+        def list_topics(self, timeout: float) -> None:
+            del timeout
+            text = forged if "ssl.certificate.pem" in self.config else own
+            if text is None:
+                return
+            error = ck.KafkaError(ck.KafkaError._TRANSPORT, text)
+            if "error_cb" in self.config:
+                self.config["error_cb"](error)  # ty: ignore[call-non-callable]
+            raise ck.KafkaException(ck.KafkaError(ck.KafkaError._TRANSPORT))
+
+        def poll(self, timeout: float) -> int:
+            del timeout
+            return 0
+
+    monkeypatch.setattr(access_check, "AdminClient", FakeAdmin)
+    return configs
+
+
+def test_forged_certificate_copies_the_names(tmp_path):
+    """The forged certificate has the names of the own one, another key and no signature of the CA."""
+    settings = ssl_settings(tmp_path)
+    own_pem = (tmp_path / "user.crt").read_bytes()
+    certificate_pem, key_pem = forged_client_certificate(own_pem)
+    own = x509.load_pem_x509_certificate(own_pem)
+    forged = x509.load_pem_x509_certificate(certificate_pem.encode())
+    key = serialization.load_pem_private_key(key_pem.encode(), password=None)
+    assert settings.ssl_ca_location is not None
+    ca = x509.load_pem_x509_certificate(settings.ssl_ca_location.read_bytes())
+    assert (forged.subject, forged.issuer) == (own.subject, own.issuer)
+    assert forged.public_key() != own.public_key()
+    assert forged.public_key() == key.public_key()
+    with pytest.raises(InvalidSignature):
+        forged.verify_directly_issued_by(ca)
+
+
+def test_foreign_certificate_denied(tmp_path, monkeypatch):
+    """A refused forged certificate after a working own login gives None."""
+    fake_admin(monkeypatch, forged="SSL handshake failed: ssl/tls alert certificate unknown")
+    assert check_foreign_certificate_is_denied(ssl_settings(tmp_path)) is None
+
+
+def test_foreign_certificate_accepted_fails(tmp_path, monkeypatch):
+    """A broker that accepts the forged certificate gives a line."""
+    fake_admin(monkeypatch)
+    line = check_foreign_certificate_is_denied(ssl_settings(tmp_path))
+    assert line is not None
+    assert "the foreign certificate was accepted" in line
+
+
+def test_foreign_certificate_needs_a_working_login(tmp_path, monkeypatch):
+    """A failing own login gives a line, and no forged client is made."""
+    configs = fake_admin(monkeypatch, own="Connect to ipv4 failed", forged="Connect to ipv4 failed")
+    line = check_foreign_certificate_is_denied(ssl_settings(tmp_path))
+    assert line is not None
+    assert "own certificate" in line
+    assert len(configs) == 1
+
+
+def test_bare_transport_error_is_no_denial(tmp_path, monkeypatch):
+    """A transport error without a TLS alert after a working own login gives a line."""
+    fake_admin(monkeypatch, forged="Disconnected")
+    line = check_foreign_certificate_is_denied(ssl_settings(tmp_path))
+    assert line is not None
+    assert "did not refuse the certificate" in line
+    assert "Disconnected" in line
+
+
+@pytest.mark.parametrize("alert", ["unknown ca", "bad certificate", "decrypt error", "Certificate Unknown"])
+def test_certificate_alerts_are_a_denial(tmp_path, monkeypatch, alert):
+    """Each certificate alert of the broker gives None, in any letter case."""
+    fake_admin(monkeypatch, forged=f"SSL handshake failed: tlsv1 alert {alert}")
+    assert check_foreign_certificate_is_denied(ssl_settings(tmp_path)) is None
+
+
+@pytest.mark.parametrize("alert", ["certificate required", "Certificate Required"])
+def test_missing_certificate_is_no_denial(tmp_path, monkeypatch, alert):
+    """A broker that got no client certificate does not count as a refusal, in any letter case."""
+    fake_admin(monkeypatch, forged=f"SSL handshake failed: tlsv13 alert {alert}")
+    line = check_foreign_certificate_is_denied(ssl_settings(tmp_path))
+    assert line is not None
+    assert "did not send the certificate" in line
+
+
+def test_foreign_config_has_no_own_key(tmp_path, monkeypatch):
+    """The forged client gets its certificate and key from memory, and is quiet."""
+    configs = fake_admin(monkeypatch)
+    check_foreign_certificate_is_denied(ssl_settings(tmp_path))
+    foreign = configs[1]
+    assert "ssl.certificate.location" not in foreign
+    assert "ssl.key.location" not in foreign
+    assert {"ssl.certificate.pem", "ssl.key.pem"} <= foreign.keys()
+    assert foreign["log_level"] == "0"
+
+
+@pytest.mark.parametrize(
+    ("protocol", "third"),
+    [("SASL_PLAINTEXT", "bad_password_is_denied"), ("SSL", "foreign_certificate_is_denied")],
+)
+def test_select_checks_per_protocol(protocol, third):
+    """Each protocol has its own third check."""
+    checks = select_checks(GoldEventSettings.model_construct(security_protocol=protocol))
+    assert [name for name, _check in checks] == ["subscriber_cannot_publish", "foreign_group_is_denied", third]
+    assert [check for _name, check in checks] == [getattr(access_check, f"check_{name}") for name, _check in checks]
+
+
+def test_select_checks_rejects_unknown_protocol():
+    """An unknown protocol raises an error that names it."""
+    with pytest.raises(ValueError, match="SASL_SSL"):
+        select_checks(GoldEventSettings.model_construct(security_protocol="SASL_SSL"))
+
+
+def test_unknown_protocol_from_env_stops(monkeypatch):
+    """An unknown protocol in the environment stops main before any check."""
+    monkeypatch.setenv("GOLD_EVENTS_SECURITY_PROTOCOL", "SASL_SSL")
+    with pytest.raises(ValidationError, match="security_protocol"):
+        access_check.main()

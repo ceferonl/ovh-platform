@@ -37,19 +37,6 @@ override_module {
 }
 
 override_module {
-  target = module.storage
-  outputs = {
-    s3_host                           = "s3.gra.io.cloud.ovh.net"
-    s3_region                         = "gra"
-    ducklake_bucket                   = "bucket"
-    ducklake_writer_access_key_id     = "w"
-    ducklake_writer_secret_access_key = "w"
-    ducklake_reader_access_key_id     = "r"
-    ducklake_reader_secret_access_key = "r"
-  }
-}
-
-override_module {
   target = module.storage_per_service
   outputs = {
     s3_host   = "s3.rbx.io.cloud.ovh.net"
@@ -164,8 +151,8 @@ run "ops_lb_ip_below_last_host" {
 run "okms_secrets_with_router" {
   command = plan
   assert {
-    condition     = length(output.okms_secrets) == 7 && output.okms_secrets["mesh/routes"].ops_lb_ip == "10.10.15.253" && output.okms_secrets["mesh/routes"].routes == tolist(["10.10.0.0/20", "198.51.100.9/32"])
-    error_message = "With mesh_router the output must hold seven paths, with the routes and the ops IP on mesh/routes."
+    condition     = length(output.okms_secrets) == 5 && output.okms_secrets["mesh/routes"].ops_lb_ip == "10.10.15.253" && output.okms_secrets["mesh/routes"].routes == tolist(["10.10.0.0/20", "198.51.100.9/32"])
+    error_message = "With mesh_router the output must hold five paths, with the routes and the ops IP on mesh/routes."
   }
 }
 
@@ -175,7 +162,7 @@ run "okms_secrets_without_router" {
     mesh_router = false
   }
   assert {
-    condition     = length(output.okms_secrets) == 6 && !contains(keys(output.okms_secrets), "mesh/routes")
-    error_message = "Without mesh_router the output must hold six paths and no mesh/routes."
+    condition     = length(output.okms_secrets) == 4 && !contains(keys(output.okms_secrets), "mesh/routes")
+    error_message = "Without mesh_router the output must hold four paths and no mesh/routes."
   }
 }

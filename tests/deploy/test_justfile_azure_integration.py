@@ -36,7 +36,7 @@ __all__ = ["stubs"]
 
 pytestmark = pytest.mark.skipif(JUST is None, reason="just is not installed")
 
-ROLE_JOB = REPO_ROOT / "deploy" / "kubernetes" / "azure" / "hr-cdc-role-job.yaml"
+ROLE_JOB = REPO_ROOT / "deploy" / "kubernetes" / "integration-in-cluster" / "hr-cdc-role-job.yaml"
 PADC_VALUES = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart" / "values-padc.yaml"
 INTEGRATION_CHART = REPO_ROOT / "deploy" / "kubernetes" / "integration-chart"
 INTEGRATION_VALUES = "deploy/kubernetes/integration-in-cluster/values.yaml"
@@ -49,7 +49,7 @@ STRIMZI_INSTALL = "helm upgrade --install strimzi oci://quay.io/strimzi-helm/str
 CHART_INSTALL = "helm upgrade --install integration "
 HR = "srdp-dagster-user-deployments-hr"
 SEED = f"exec deploy/{HR} -c dagster-user-deployments -- python -m seed"
-KAFKA_SECRETS = ("kafka-cdc-reader", "kafka-publisher", "kafka-lineage")
+KAFKA_SECRETS = ("kafka-cdc-reader", "kafka-publisher", "kafka-lineage", "kafka-subscriber")
 CLEANUP_WARNING = "integration layer cleanup incomplete, tofu destroy goes on"
 STALE_KUBECONFIG = "/nonexistent/other-cluster.yaml"
 GATEWAY_URL = "http://127.0.0.1:18082"
@@ -172,14 +172,18 @@ for arg; do case "$previous" in -out|-keyout) : > "$arg" ;; esac; previous="$arg
 """
 
 
-@pytest.fixture
-def cluster(stubs: Stubs, tmp_path: Path) -> Stubs:
-    """Add a running lakehouse and stub answers for the integration layer."""
-    stub_dir = tmp_path / "bin"
+def add_integration_stubs(stub_dir: Path) -> None:
+    """Put the stubs of the integration layer in front of the stubs of the lakehouse."""
     for name, body in (("kubectl", KUBECTL), ("helm", HELM), ("uv", UV), ("tofu", TOFU)):
         (stub_dir / name).rename(stub_dir / f"{name}-lakehouse")
         write_stub(stub_dir / name, body)
     write_stub(stub_dir / "openssl", OPENSSL)
+
+
+@pytest.fixture
+def cluster(stubs: Stubs, tmp_path: Path) -> Stubs:
+    """Add a running lakehouse and stub answers for the integration layer."""
+    add_integration_stubs(tmp_path / "bin")
     kubeconfig_path(stubs).write_text(OUTPUTS["kubeconfig"])
     accounts = accounts_path(stubs)
     accounts.parent.mkdir()
@@ -423,7 +427,7 @@ def test_shared_up_uses_only_its_argument(cluster: Stubs) -> None:
 
 
 def test_integration_up_waits_for_kafka_secrets(cluster: Stubs) -> None:
-    """The three Kafka Secrets in srdp are refreshed and Ready before the script makes the other Secrets."""
+    """The Kafka Secrets in srdp are refreshed and Ready before the script makes the other Secrets."""
     lines = run_ok(cluster, UP)
     names = " ".join(f"externalsecret/{name}" for name in KAFKA_SECRETS)
     wait = first_index(lines, f"kubectl wait {names} --namespace srdp --for=condition=Ready")
@@ -490,17 +494,32 @@ def test_integration_chart_is_pinned(cluster: Stubs) -> None:
 
 def test_shared_recipes_name_no_cloud() -> None:
     """The shared recipes hold no azure, tofu or az."""
-    for recipe in ("_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send"):
+    for recipe in ("_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send", "_cluster-testset"):
         assert not re.search(r"azure|tofu|\baz\b", show_recipe(recipe), re.IGNORECASE)
 
 
-@pytest.mark.parametrize("recipe", ["_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send"])
+@pytest.mark.parametrize(
+    "recipe", ["_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send", "_cluster-testset"]
+)
 def test_shared_recipes_need_a_kubeconfig(cluster: Stubs, recipe: str) -> None:
     """A path without a file stops the recipe before kubectl and helm."""
-    args = ("azure", DOMAIN, str(accounts_path(cluster)), PLATFORM_VERSION) if recipe.endswith("up") else ()
+    extra = {
+        "_cluster-integration-up": ("azure", DOMAIN, str(accounts_path(cluster)), PLATFORM_VERSION),
+        "_cluster-testset": (DOMAIN, "integratie", str(accounts_path(cluster))),
+    }
+    args = extra.get(recipe, ())
     result = run_recipe(cluster.env, recipe, STALE_KUBECONFIG, *args)
     assert result.returncode == 1
     assert STALE_KUBECONFIG in result.stderr
+    assert read_log(cluster.log) == []
+
+
+def test_cluster_testset_unknown_profile(cluster: Stubs) -> None:
+    """An unknown profile exits 2 before the kubeconfig check and any tool."""
+    args = (STALE_KUBECONFIG, DOMAIN, "half", str(accounts_path(cluster)))
+    result = run_recipe(cluster.env, "_cluster-testset", *args)
+    assert result.returncode == 2
+    assert "unknown profile 'half'" in result.stderr
     assert read_log(cluster.log) == []
 
 
@@ -856,6 +875,7 @@ def test_role_job_reads_only_secrets() -> None:
         "PGHOST": ("srdp-postgres", "host"),
         "PGUSER": ("srdp-postgres", "username"),
         "PGPASSWORD": ("srdp-postgres", "password"),
+        "PGPORT": ("srdp-chart-values", "postgres-port"),
         "HR_SOURCE_CDC_PASSWORD": ("srdp-hr-source", "cdc-password"),
     }
     assert env["PGDATABASE"]["value"] == "hr"
@@ -869,21 +889,68 @@ def test_role_job_reads_only_secrets() -> None:
     assert pod["volumes"] == [{"name": "db-ssl-ca-crt", "secret": {"secretName": "postgres-ca"}}]
 
 
-def test_role_job_script_makes_the_role(postgres_cluster: Postgres) -> None:
-    """On a real Postgres two runs give hr_cdc the replication right and the last password, and print no password."""
+def psql(server: Postgres, statement: str) -> str:
+    """Run one statement as the superuser and return its output."""
+    run = docker("exec", server.name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-tAc", statement)
+    assert run.returncode == 0, run.stderr.decode()
+    return run.stdout.decode().strip()
+
+
+@pytest.fixture
+def role_job_server(postgres_cluster: Postgres) -> Postgres:
+    """Give the Job an empty database hr, without the roles of an earlier test."""
+    psql(postgres_cluster, "DROP DATABASE IF EXISTS hr WITH (FORCE)")
+    psql(postgres_cluster, "DROP ROLE IF EXISTS hr_cdc, limited_admin, other_admin")
     postgres_cluster.createdb("hr")
+    return postgres_cluster
+
+
+def run_role_job(server: Postgres, admin: str, password: str) -> subprocess.CompletedProcess[bytes]:
+    """Run the command of the Job in the Postgres container, as an admin with password pw."""
+    env = {
+        "PGHOST": "127.0.0.1",
+        "PGPORT": "5432",
+        "PGDATABASE": "hr",
+        "PGUSER": admin,
+        "PGPASSWORD": "pw",
+        "HR_SOURCE_CDC_PASSWORD": password,
+    }
+    flags = [part for name, value in env.items() for part in ("-e", f"{name}={value}")]
     command = role_job()["spec"]["template"]["spec"]["containers"][0]["command"]
-    connection = ["-e", "PGHOST=127.0.0.1", "-e", "PGDATABASE=hr"]
+    return docker("exec", *flags, server.name, *command)
+
+
+def test_role_job_works_for_a_limited_admin(role_job_server: Postgres) -> None:
+    """An admin with CREATEROLE and REPLICATION, without superuser, runs the Job twice."""
+    psql(role_job_server, "CREATE ROLE limited_admin LOGIN CREATEROLE REPLICATION PASSWORD 'pw'")
+    for password in ("first-example", "second-example"):
+        run = run_role_job(role_job_server, "limited_admin", password)
+        assert run.returncode == 0, run.stderr.decode()
+        assert password.encode() not in run.stdout + run.stderr
+    assert psql(role_job_server, "SELECT rolreplication FROM pg_roles WHERE rolname = 'hr_cdc'") == "t"
+
+
+def test_role_job_fails_without_replication(role_job_server: Postgres) -> None:
+    """An admin without the replication right fails on CREATE ROLE and leaves no role."""
+    psql(role_job_server, "CREATE ROLE other_admin LOGIN CREATEROLE PASSWORD 'pw'")
+    run = run_role_job(role_job_server, "other_admin", "first-example")
+    assert run.returncode != 0
+    assert "permission denied to create role" in run.stderr.decode()
+    assert b"first-example" not in run.stdout + run.stderr
+    assert psql(role_job_server, "SELECT count(*) FROM pg_roles WHERE rolname = 'hr_cdc'") == "0"
+
+
+def test_role_job_script_makes_the_role(role_job_server: Postgres) -> None:
+    """On a real Postgres two runs give hr_cdc the replication right and the last password, and print no password."""
     for password in ("first-example", "it's-second"):
-        env = ["-e", "PGUSER=postgres", "-e", "PGPASSWORD=pw", "-e", f"HR_SOURCE_CDC_PASSWORD={password}"]
-        run = docker("exec", *connection, *env, postgres_cluster.name, *command)
+        run = run_role_job(role_job_server, "postgres", password)
         assert run.returncode == 0, run.stderr.decode()
         assert password.encode() not in run.stdout + run.stderr
     query = "SELECT rolreplication, has_schema_privilege('public', 'USAGE') FROM pg_roles WHERE rolname = current_user"
     login = ["-e", "PGUSER=hr_cdc", "-e", "PGPASSWORD=it's-second"]
     # The image trusts 127.0.0.1, so the login goes to the address of the container, which asks for the password.
-    hostname = docker("exec", postgres_cluster.name, "hostname", "-i").stdout.decode().split()[0]
+    hostname = docker("exec", role_job_server.name, "hostname", "-i").stdout.decode().split()[0]
     shown = docker(
-        "exec", "-e", f"PGHOST={hostname}", "-e", "PGDATABASE=hr", *login, postgres_cluster.name, "psql", "-tAc", query
+        "exec", "-e", f"PGHOST={hostname}", "-e", "PGDATABASE=hr", *login, role_job_server.name, "psql", "-tAc", query
     )
     assert shown.stdout.decode().strip() == "t|t", shown.stderr.decode()

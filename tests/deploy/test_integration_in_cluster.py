@@ -9,7 +9,7 @@ import yaml
 from tests.deploy.test_chart import REPO_ROOT, find, render
 from tests.deploy.test_gitops import built_documents, chart_secret_keys, gravitee_secret_keys
 from tests.deploy.test_integration_chart import INTEGRATION_CHART, KAFKA_DEPLOYMENTS
-from tests.deploy.test_kafka_profile_azure import OVERLAY
+from tests.deploy.test_kafka_profile_clouds import OVERLAY
 
 LAYER = REPO_ROOT / "deploy" / "kubernetes" / "integration-in-cluster"
 VALUES = LAYER / "values.yaml"
@@ -19,7 +19,7 @@ BOOTSTRAP = "srdp-kafka-kafka-bootstrap.kafka-profile.svc:9093"
 CLUSTER_CA = "srdp-kafka-cluster-ca-cert"
 KAFKA_KEYS = {"bootstrap", "ca.crt", "client.crt", "client.key"}
 KAFKA_TARGETS = {
-    "srdp": {"kafka-cdc-reader", "kafka-publisher", "kafka-lineage"},
+    "srdp": {"kafka-cdc-reader", "kafka-publisher", "kafka-lineage", "kafka-subscriber"},
     "integration": {"kafka-cdc-connect", "kafka-uc3", "kafka-camel-soap", "kafka-verify"},
 }
 # The script cluster_integration_secrets.py makes these two.

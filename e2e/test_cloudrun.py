@@ -12,9 +12,10 @@ from pydantic import BaseModel, SecretStr
 
 from cloudrun import MIN_CERT_DAYS, days_left, peer_certificate, redirect_hosts, write_probe
 from etl.gold_ods import ODS_ASSET_KEY
+from kafka_access import run_access_check_job
 from oeapi import HTTP_OK, ROLE_ACCOUNT, DemoSettings, OeapiClient, load_validator
 from srdp.ods.assets import ODS_CHECK_NAME
-from stack import DAGSTER_CONTAINER, Chain, Clock, CommandError, Runner
+from stack import DAGSTER_CONTAINER, Chain, Clock, CommandError, Runner, command_runner
 from targets import TargetSettings
 from test_demo import CDC_BRONZE_ASSET, HTTP_UNAUTHORIZED
 
@@ -31,7 +32,6 @@ GATEWAY_UP_QUERY = 'query=up{job="gravitee-gateway"}'
 PROMETHEUS_SUCCESS = "success"
 TARGET_UP = "1"
 KUBERNETES = "kubernetes"
-KAFKA_ACCESS_ISSUE = "https://github.com/ceferonl/polder/issues/516"
 PUBLIC_GATEWAY_ISSUE = "https://github.com/ceferonl/polder/issues/444"
 
 
@@ -115,12 +115,11 @@ def test_ods_matches_gold(chain: Chain) -> None:
 
 
 @pytest.mark.integration
-def test_kafka_access_rules(runner: Runner, target_settings: TargetSettings) -> None:
-    """The Kafka access check in the event listener container passes."""
-    _skip_on_kubernetes(
-        target_settings,
-        f"the check logs in with a wrong password, and this Kafka accepts only mTLS, see {KAFKA_ACCESS_ISSUE}",
-    )
+def test_kafka_access_rules(runner: Runner, target_settings: TargetSettings, clock: Clock) -> None:
+    """The Kafka access check passes, in the event listener or in a Job on kubernetes."""
+    if target_settings.target == KUBERNETES:
+        run_access_check_job(command_runner("kubectl"), target_settings.namespace, clock)
+        return
     runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "srdp.events.access_check"], None)
 
 

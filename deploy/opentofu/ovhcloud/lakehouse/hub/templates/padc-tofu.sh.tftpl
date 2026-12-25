@@ -12,6 +12,7 @@
 #      or DESTROY is no regular file.
 #   5  the plan guard stops the plan.
 #   6  the plan guard cannot run.
+#   7  the environment has no secrets file and no backend.hcl, so it is not set up.
 #   Nothing is applied after exit 5 or 6.
 #   Any other code comes from tofu or another failed command.
 set -eu
@@ -36,6 +37,10 @@ kill -KILL -1 2>/dev/null || true
 home="${home_dir}/$env-$account"
 secrets="${etc_dir}/$env/$account.secrets"
 backend="${etc_dir}/$env/backend.hcl"
+if [ ! -e "$secrets" ] && [ ! -e "$backend" ]; then
+  echo "padc-tofu: environment $env is not set up" >&2
+  exit 7
+fi
 if [ ! -f "$secrets" ] || [ ! -r "$secrets" ]; then
   echo "padc-tofu: no readable $secrets" >&2
   exit 3

@@ -3394,7 +3394,8 @@ def test_hub_follows_the_enabled_apps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("setting", "component"), [("quarto.enabled=true", "quarto"), ("monitoring.enabled=true", "grafana")]
+    ("setting", "component"),
+    [("quarto.enabled=true", "quarto"), ("monitoring.enabled=true", "grafana"), ("hub.portal.enabled=true", "portal")],
 )
 def test_hub_shows_an_app_that_is_on(setting: str, component: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """An app that a value turns on is on the start page."""
@@ -3419,6 +3420,11 @@ def test_hub_hides_an_app_that_is_off(setting: str, component: str, monkeypatch:
     environment = hub_environment(render("values.yaml", set_values=(setting,)))
 
     assert hub_active(environment, monkeypatch) == HUB_BASE - {component}
+
+
+def test_hub_portal_is_off_by_default() -> None:
+    """The chart cannot see the portal, so it is off until the operator says that it exists."""
+    assert hub_environment(render("values.yaml"))["HUB_COMPONENTS__PORTAL"] == "false"
 
 
 def test_hub_name_default_matches_the_code() -> None:
