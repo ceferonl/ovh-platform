@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Copy the objects of the lake between buckets and wait for a new S3 key."""
+"""Copy the objects of the lake between buckets, empty a bucket and wait for a new S3 key."""
 
 from collections.abc import Callable, Iterable
 from typing import Protocol, TypedDict, cast
@@ -15,18 +15,22 @@ REPORTED_KEYS = 5
 
 
 class Store(Protocol):
-    """A flat store of objects."""
+    """A flat store of objects, where an empty version is the current one."""
 
     def sizes(self, prefix: str) -> dict[str, int]:
         """Return the size of every object under a prefix."""
         ...
 
-    def read(self, key: str) -> bytes:
+    def read(self, key: str, version: str = "") -> bytes:
         """Return the content of one object."""
         ...
 
-    def write(self, key: str, body: bytes) -> None:
-        """Store one object."""
+    def write(self, key: str, body: bytes) -> str:
+        """Store one object and return its version, or an empty text in a bucket without versions."""
+        ...
+
+    def delete(self, key: str, version: str = "") -> None:
+        """Delete one object, or one version of it."""
         ...
 
 
@@ -65,6 +69,12 @@ class GetResponse(TypedDict):
     Body: Body
 
 
+class PutResponse(TypedDict, total=False):
+    """The response of ``put_object``."""
+
+    VersionId: str
+
+
 class S3Client(Protocol):
     """The part of a boto3 S3 client that the store uses."""
 
@@ -72,12 +82,16 @@ class S3Client(Protocol):
         """Return the paginator of a list operation."""
         ...
 
-    def get_object(self, *, Bucket: str, Key: str) -> GetResponse:  # noqa: N803
+    def get_object(self, **request: str) -> GetResponse:
         """Return one object."""
         ...
 
-    def put_object(self, *, Bucket: str, Key: str, Body: bytes) -> object:  # noqa: N803
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes) -> PutResponse:  # noqa: N803
         """Store one object."""
+        ...
+
+    def delete_object(self, **request: str) -> object:
+        """Delete one object, or one version of it."""
         ...
 
 
@@ -94,13 +108,21 @@ class S3Store:
         pages = self._client.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
         return {entry["Key"]: entry["Size"] for page in pages for entry in page.get("Contents", [])}
 
-    def read(self, key: str) -> bytes:
-        """Return the content of one object."""
-        return self._client.get_object(Bucket=self._bucket, Key=key)["Body"].read()
+    def _request(self, key: str, version: str) -> dict[str, str]:
+        """Return the arguments that name one object, or one version of it."""
+        return {"Bucket": self._bucket, "Key": key} | ({"VersionId": version} if version else {})
 
-    def write(self, key: str, body: bytes) -> None:
-        """Store one object."""
-        self._client.put_object(Bucket=self._bucket, Key=key, Body=body)
+    def read(self, key: str, version: str = "") -> bytes:
+        """Return the content of one object, or of one version of it."""
+        return self._client.get_object(**self._request(key, version))["Body"].read()
+
+    def write(self, key: str, body: bytes) -> str:
+        """Store one object and return its version, or an empty text in a bucket without versions."""
+        return self._client.put_object(Bucket=self._bucket, Key=key, Body=body).get("VersionId", "")
+
+    def delete(self, key: str, version: str = "") -> None:
+        """Delete one object, or one version of it."""
+        self._client.delete_object(**self._request(key, version))
 
 
 def open_store(settings: padc_lake.LakeSettings) -> S3Store:
@@ -108,27 +130,83 @@ def open_store(settings: padc_lake.LakeSettings) -> S3Store:
     return S3Store(cast("S3Client", padc_lake.make_client(settings)), settings.bucket)
 
 
-class _Folder(padc_lake.S3Bucket):
-    """The objects of a bucket under one prefix."""
-
-    def __init__(self, client: padc_lake.S3Client, name: str, prefix: str) -> None:
-        """Store the client, the bucket name and the prefix."""
-        super().__init__(client, name)
-        self._prefix = prefix
-
-    def keys(self) -> list[str]:
-        """Return every key under the prefix, over all pages."""
-        # `S3Bucket` is not a dict.
-        return [key for key in super().keys() if key.startswith(self._prefix)]  # noqa: SIM118
-
-
-def empty_lake(settings: padc_lake.LakeSettings, prefix: str = "") -> int:
-    """Delete every object of the bucket under a prefix and return how many there were.
+def empty_lake(settings: padc_lake.LakeSettings) -> int:
+    """Delete every object of a bucket without versions and return how many there were.
 
     Raises:
         RuntimeError: An object is still there afterwards.
     """
-    return padc_lake.empty(_Folder(padc_lake.make_client(settings), settings.bucket, prefix))
+    return padc_lake.empty(padc_lake.S3Bucket(padc_lake.make_client(settings), settings.bucket))
+
+
+class VersionEntry(TypedDict):
+    """One version of an object, or one delete marker."""
+
+    Key: str
+    VersionId: str
+
+
+class VersionPage(TypedDict, total=False):
+    """One page of a ``list_object_versions`` listing."""
+
+    Versions: list[VersionEntry]
+    DeleteMarkers: list[VersionEntry]
+
+
+class VersionPaginator(Protocol):
+    """The part of a boto3 paginator that lists versions."""
+
+    def paginate(self, *, Bucket: str) -> Iterable[VersionPage]:  # noqa: N803
+        """Yield the pages of one listing."""
+        ...
+
+
+class VersionDelete(TypedDict):
+    """The ``Delete`` argument of ``delete_objects`` for versions."""
+
+    Objects: list[VersionEntry]
+    Quiet: bool
+
+
+class VersionClient(Protocol):
+    """The part of a boto3 S3 client that lists and deletes versions."""
+
+    def get_paginator(self, operation_name: str) -> VersionPaginator:
+        """Return the paginator of a list operation."""
+        ...
+
+    def delete_objects(self, *, Bucket: str, Delete: VersionDelete) -> padc_lake.DeleteResponse:  # noqa: N803
+        """Delete a batch of versions."""
+        ...
+
+
+def _list_versions(client: VersionClient, bucket: str) -> list[VersionEntry]:
+    """Return every version and every delete marker of a bucket, over all pages."""
+    return [
+        {"Key": entry["Key"], "VersionId": entry["VersionId"]}
+        for page in client.get_paginator("list_object_versions").paginate(Bucket=bucket)
+        for entry in (*page.get("Versions", []), *page.get("DeleteMarkers", []))
+    ]
+
+
+def empty_versions(settings: padc_lake.LakeSettings) -> int:
+    """Delete every version and every delete marker of a bucket and return how many there were.
+
+    Raises:
+        RuntimeError: A version or a delete marker is still there afterwards.
+    """
+    client = cast("VersionClient", padc_lake.make_client(settings))
+    entries = _list_versions(client, settings.bucket)
+    codes: set[str] = set()
+    for start in range(0, len(entries), padc_lake.DELETE_BATCH):
+        batch = entries[start : start + padc_lake.DELETE_BATCH]
+        response = client.delete_objects(Bucket=settings.bucket, Delete={"Objects": batch, "Quiet": True})
+        codes |= {error.get("Code", "") for error in response.get("Errors", [])}
+    left = sorted(entry["Key"] for entry in _list_versions(client, settings.bucket))
+    if left:
+        msg = f"{len(left)} versions remain, first: {left[:REPORTED_KEYS]}, errors: {sorted(codes)}"
+        raise RuntimeError(msg)
+    return len(entries)
 
 
 class CopyError(RuntimeError):
@@ -183,7 +261,7 @@ class _Refusal(Protocol):
     response: dict[str, dict[str, str]]
 
 
-def _error_code(error: Exception) -> str:
+def error_code(error: Exception) -> str:
     """Return the S3 error code of an exception, or an empty text."""
     if not hasattr(error, "response"):
         return ""
@@ -206,7 +284,7 @@ def wait_for_key(probe: Callable[[], None], sleep: Callable[[float], None], time
         try:
             probe()
         except Exception as err:
-            code = _error_code(err)
+            code = error_code(err)
             if code not in NEW_KEY_CODES:
                 raise
             if waited >= timeout:

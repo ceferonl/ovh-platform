@@ -290,6 +290,27 @@ def test_psql_backup_reports_a_lost_lock(lake, postgres):
         assert backup.wait(timeout=30) != 0
 
 
+def test_lost_lock_session_raises(lake, postgres):
+    """A session that Postgres ends inside the block raises at the end of the block."""
+    catalog, _conn = lake
+    with pytest.raises(psycopg2.OperationalError), catalog.file_lock(NO_WAIT):
+        _end_lock_holder(postgres, os.environ["DUCKLAKE_PG_DB"])
+
+
+def test_block_error_wins_over_lost_session(lake, postgres):
+    """An error inside the block comes out of the lock, also when the session is gone."""
+    catalog, _conn = lake
+
+    def fail_without_session() -> None:
+        with catalog.file_lock(NO_WAIT):
+            _end_lock_holder(postgres, os.environ["DUCKLAKE_PG_DB"])
+            msg = "block failed"
+            raise ValueError(msg)
+
+    with pytest.raises(ValueError, match="block failed"):
+        fail_without_session()
+
+
 def test_docs_show_the_tested_script():
     """The script block in the deployment docs is the script that these tests run."""
     docs = (Path(__file__).parents[2] / "docs" / "06-deployment.md").read_text(encoding="utf-8")

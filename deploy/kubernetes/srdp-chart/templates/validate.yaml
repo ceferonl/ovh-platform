@@ -68,3 +68,30 @@
 {{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled (index .Values "zitadel-db" "enabled") }}
 {{- fail "monitoring.postgresExporter needs an external Postgres. With zitadel-db.enabled, set zitadel-db.metrics.enabled instead." }}
 {{- end }}
+{{- /* The CronJob gives `find` this value minus 1, and below 1 that matches every dump, also the new one. */ -}}
+{{- $db := index .Values "zitadel-db" }}
+{{- if and $db.enabled $db.backup.enabled }}
+{{- $days := toString $db.backup.cronjob.retentionDays }}
+{{- /* `int` gives 0 for a number that is too large. */ -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" $days)) (lt (int $days) 1) }}
+{{- fail (printf "zitadel-db.backup.cronjob.retentionDays must be a whole number of at least 1, not %s." $days) }}
+{{- end }}
+{{- end }}
+{{- /* The off-site backup dumps the bundled Postgres and copies the data files from the lake bucket. */ -}}
+{{- if .Values.offsiteBackup.enabled }}
+{{- if ne $v.lake.format "ducklake" }}
+{{- fail (printf "offsiteBackup.enabled needs lake.format: ducklake, not %s. The backup does not copy the Iceberg warehouse." $v.lake.format) }}
+{{- end }}
+{{- if ne .Values.ducklakeStorage.backend "s3" }}
+{{- fail "offsiteBackup.enabled needs ducklakeStorage.backend: s3, it copies the data files from the bucket." }}
+{{- end }}
+{{- if not (index .Values "zitadel-db" "enabled") }}
+{{- fail "offsiteBackup.enabled needs zitadel-db.enabled: true, it dumps the bundled Postgres." }}
+{{- end }}
+{{- if eq (required "offsiteBackup.s3.bucket must be set" .Values.offsiteBackup.s3.bucket) .Values.ducklakeStorage.s3.bucket }}
+{{- fail "offsiteBackup.s3.bucket must differ from ducklakeStorage.s3.bucket." }}
+{{- end }}
+{{- if eq .Values.offsiteBackup.s3.bucket $icebergBucket }}
+{{- fail "offsiteBackup.s3.bucket must differ from lakekeeper.s3.bucket, the bucket of the Iceberg warehouse." }}
+{{- end }}
+{{- end }}

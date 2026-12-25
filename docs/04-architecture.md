@@ -349,7 +349,8 @@ It attaches the catalog to a DuckDB connection under the alias `ducklake`, creat
 It also does the maintenance of the lake, which merges small files, expires snapshots and deletes files.
 Only DuckLake has this maintenance.
 On Iceberg the methods raise `NotImplementedError` and the daily schedule skips, see [Limits of Iceberg](#limits-of-iceberg).
-The deletion of scheduled files and the deletion of orphaned files hold a file lock, a PostgreSQL advisory lock that a backup can take too.
+The deletion of scheduled files and the deletion of orphaned files hold a file lock, a PostgreSQL advisory lock that the nightly backup in `src/srdp/backup/` takes too.
+[Nightly backup outside the cluster](06-deployment.md#nightly-backup-outside-the-cluster) describes that backup.
 `get_lake_catalog(LakeSettings())` in the same module builds the variant of the deploy.
 
 | Module | What it holds |
@@ -492,6 +493,8 @@ Drop the table to continue, which also ends its history.
 - A schema or table that was created with the check of privileges off is not visible after the check is on again.
 - One backup must hold the databases `lakekeeper` and `openfga` from the same moment, and `encryption-key` of the Secret `srdp-lakekeeper` (`LAKEKEEPER_ENCRYPTION_KEY` in Compose).
   Without that key, Lakekeeper cannot read the S3 key that it stored.
+- The nightly backup outside the cluster does not copy the Iceberg warehouse, and the chart refuses that backup with `lake.format: iceberg`.
+  See [What the backup does not hold](06-deployment.md#what-the-backup-does-not-hold).
 - kind does not support Iceberg, because `curl` in the wait containers sends names on `.localhost` to loopback.
 - The templates for Iceberg in the chart are tested as renders, and they never ran in a cluster.
   The Compose stack did run on Iceberg, as [the live run](reference/iceberg-probe.md#live-op-de-beelink) of 25 December 2026 shows.

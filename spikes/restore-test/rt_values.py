@@ -10,11 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 Layer = Literal["traefik", "database", "auth", "full"]
 LAKE_PREFIX = "restore-test"
+OFFSITE_SCHEDULE = "*/15 * * * *"
 PLACEHOLDER_DOMAIN = "LOAD_BALANCER_IP.nip.io"
 ACME_EMAIL_FLAG = "--certificatesresolvers.le.acme.email"
 FULL_VALUES = ("values-platform.yaml", "values-hr.yaml", "values-ovhcloud-hr.yaml")
 
-APPS = ("dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "lakekeeper")
+APPS = ("dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "offsiteBackup", "lakekeeper")
 TRAEFIK_OFF = ("zitadel", "zitadel-db", "oauth2-proxy", "setup", "hub", *APPS)
 LAYER_SWITCHES: dict[Layer, dict[str, bool]] = {
     "traefik": dict.fromkeys(TRAEFIK_OFF, False),
@@ -36,6 +37,9 @@ class ValuesParams(BaseModel):
     bucket: str = Field(min_length=1)
     s3_host: str = Field(min_length=1)
     s3_region: str = Field(min_length=1)
+    backup_bucket: str = Field(min_length=1)
+    backup_s3_host: str = Field(min_length=1)
+    backup_s3_region: str = Field(min_length=1)
 
 
 class _Deploy(BaseModel):
@@ -65,8 +69,14 @@ def render_values(example: str, params: ValuesParams) -> str:
         "region": params.s3_region,
         "prefix": LAKE_PREFIX,
     }
+    backup_s3: dict[str, JsonValue] = {
+        "bucket": params.backup_bucket,
+        "endpoint": params.backup_s3_host,
+        "region": params.backup_s3_region,
+    }
     overlay: dict[str, JsonValue] = {
         "ducklakeStorage": {"s3": s3},
+        "offsiteBackup": {"enabled": True, "schedule": OFFSITE_SCHEDULE, "s3": backup_s3},
         "setup": {"image": {"tag": params.version}},
     }
     return yaml.safe_dump(_merge(yaml.safe_load(text), overlay), sort_keys=False)
@@ -80,6 +90,15 @@ def _merge(base: dict[str, JsonValue], overlay: dict[str, JsonValue]) -> dict[st
         both = isinstance(current, dict) and isinstance(value, dict)
         result[key] = _merge(current, value) if both else value
     return result
+
+
+def has_offsite_backup(chart_values: str) -> bool:
+    """Tell whether a chart has the settings of the nightly backup.
+
+    Args:
+        chart_values: The content of the `values.yaml` of the chart.
+    """
+    return "offsiteBackup" in yaml.safe_load(chart_values)
 
 
 def layer_args(layer: Layer, chart_dir: Path) -> list[str]:

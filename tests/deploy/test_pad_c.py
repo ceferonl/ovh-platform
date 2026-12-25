@@ -107,8 +107,8 @@ def test_secrets_module_has_toml_keys() -> None:
 
 
 def test_okms_secrets_skips_opentofu_secrets() -> None:
-    """okms_secrets skips the OpenTofu secrets and srdp-garage."""
-    assert SKIPPED_SECRETS - {"srdp-garage"} == OPENTOFU_SECRETS
+    """okms_secrets skips the OpenTofu secrets, srdp-garage and the key of the backup bucket."""
+    assert SKIPPED_SECRETS - {"srdp-garage", "srdp-backup-s3-writer"} == OPENTOFU_SECRETS
 
 
 def test_flux_module_points_at_leaf() -> None:

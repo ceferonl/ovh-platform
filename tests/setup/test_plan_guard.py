@@ -61,6 +61,7 @@ CHILD_TYPES = frozenset(
         "ovh_cloud_project_database_user",
         "ovh_cloud_project_kube_iprestrictions",
         "ovh_cloud_project_kube_nodepool",
+        "ovh_cloud_storage_object_bucket_lifecycle",
         "ovh_vrack_cloudproject",
     }
 )
