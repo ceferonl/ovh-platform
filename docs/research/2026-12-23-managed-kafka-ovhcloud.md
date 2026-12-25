@@ -480,6 +480,12 @@ Eén nieuwe node verdween tussen 20:37:00 en 20:38:10 uit de lijst en kreeg een 
 De bootstrap-host, de CA en de certificaten van de gebruikers bleven bruikbaar, want de clients draaiden met hun oude instellingen door.
 `kafka-spike-apply` schreef na de upgrade de sleutelbestanden en `spike.env` opnieuw, en de clients hadden die nieuwe bestanden niet nodig.
 
+Bij de herhaling voor video 5 op 2026-12-25 ([#447](https://github.com/ceferonl/polder/issues/447)) stopte `tofu apply` al na 41 seconden.
+De API meldde toen `READY` op versie 4.3, terwijl de brokers nog 4.2 draaiden.
+Daarna ging de dienst terug naar `UPDATING`, en de upgrade duurde in totaal 1369 seconden.
+Het recept `kafka-spike-settle` wacht daarom tot ook een broker de nieuwe versie meldt.
+Het testprogramma stuurde in die run 14.045 berichten, zonder verlies en zonder dubbele berichten.
+
 ### De fouten bij de clients
 
 De drie Python-containers met `confluent-kafka` 2.16.2 schreven na de installatie van hun pakketten geen enkele regel in hun log.
