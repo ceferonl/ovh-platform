@@ -2134,6 +2134,10 @@ Since then, the recipes use the new modules.
 A local rehearsal with containers tested the probes, the load of the dump and the HR chain with these modules.
 No run on a cluster has tested the recipes with them.
 
+The [film of the test](#film-the-test) was tested against a fake login and API.
+The local rehearsal filmed it with the stands of a restore in containers and a real Dagster webserver.
+Nobody has tested the film on a cluster.
+
 The restore time starts at `just restore-test-restore`.
 It does not include the time to find the loss, to decide, or to clean up the old cluster.
 The [research note](research/2026-12-25-hersteltest-platform.md) gives all times, the data loss and the Secrets.
@@ -2249,6 +2253,7 @@ Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all env
 #### Before you start
 
 1. Make sure that these programs are on the host: `tofu`, `kubectl`, `helm`, `dig`, `just`, `uv`, `jq` and `curl`.
+   For the video only, also make sure that `ffmpeg`, `ffprobe` and `git` are on the host.
 2. Make sure that the files in the table below are in `~/.config/platform/` with mode 600.
 3. Make sure that GRA11 is empty in `srdp-hhs-demo`, also its quota.
    The test needs the only gateway and the only load balancer of that region.
@@ -2264,21 +2269,26 @@ Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all env
 
 The recipe `just restore-test-up` checks the programs, the keys, the region and the zone.
 It stops when one of them is not correct.
+It does not check `ffmpeg`, `ffprobe` or `git`.
+The recipe `just restore-test-film` checks these three programs.
 
 #### Run the test
 
 Run the recipes in this order.
-Each recipe checks that the previous one is complete.
+Each recipe checks that the run is in the correct phase.
+The two film steps are optional, so `just restore-test-lose` does not wait for the film.
 Only one recipe can run at a time.
 
 | Step | Command | What it does | Time in the run |
 |:---|:---|:---|:---|
 | 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 35 min in three attempts |
 | 2 | `just restore-test-backup` | Records the state of all tables and makes the backup | 138 s |
-| 3 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 361 s |
-| 4 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 937 s |
-| 5 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
-| 6 | `just restore-test-down` | Removes everything and checks that nothing is left | 207 s |
+| 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss. [Look at this part](#film-the-test) before step 4 | Not measured in the run |
+| 4 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 361 s |
+| 5 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 937 s |
+| 6 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
+| 7 | `just restore-test-film after` | [Films](#film-the-test) the restored platform and makes the video | Not measured in the run |
+| 8 | `just restore-test-down` | Removes everything and checks that nothing is left | 207 s |
 
 The recipe `just restore-test-lose` also removes the old load balancer, volumes, gateway and private network.
 The restore needs this, because GRA11 has room for only one gateway and one load balancer.
@@ -2305,10 +2315,47 @@ The report is `~/.config/platform/restore-test-logs/<run ID>/report.md`.
 The report and the logs stay after `just restore-test-down`.
 The saved Secrets in `~/.config/platform/restore-test/` do not stay.
 
-To see what fails without the Secrets of Zitadel, run `just restore-test-restore omit-zitadel-secrets` after step 3.
+To see what fails without the Secrets of Zitadel, run `just restore-test-restore omit-zitadel-secrets` after step 4.
 This took 1560 s in the run.
-Then run steps 3 and 4 again.
+Then run steps 4 and 5 again.
 The second `just restore-test-lose` took 213 s, because it only destroys.
+
+#### Film the test
+
+The video shows the platform before the loss and after the restore.
+You film it in two parts.
+
+| Command | What it films | When it can run |
+|:---|:---|:---|
+| `just restore-test-film before` | The title, the login page, the last successful run of the HR chain, the answers of the API and the rows of each layer | After step 2 and before step 4 |
+| `just restore-test-film after` | The loss, the restore steps, the comparison with the backup, the login page, a new run, the API and the closing page | After step 6 |
+
+The recipe stores the part `before` in `~/.config/platform/restore-test/film/before/`.
+It stops when a file is not a video or is shorter than its subtitles.
+
+Look at the part `before` before you run `just restore-test-lose`:
+
+1. Open the five `.webm` files in `~/.config/platform/restore-test/film/before/`.
+2. Make sure that each file shows its scene from the table above.
+3. If a file is wrong, run `just restore-test-film before` again.
+4. Then look at the new files.
+
+The part `after` joins both parts into one video.
+The video is `~/.local/share/srdp-hhs/opname/<time>/hersteltest-platform.webm`, with its subtitles in `hersteltest-platform.srt`.
+The recipe logs the path of the video.
+
+You cannot film the part `before` after `just restore-test-lose` starts.
+The video is then not possible for this test.
+You can run `just restore-test-film before` again before that moment.
+A failed second call keeps the earlier part.
+
+If `just restore-test-film after` fails, it keeps the part `before`, and you can run the command again.
+
+Film both parts before `just restore-test-down`.
+That recipe removes the state directory with the part `before`.
+The finished video is outside this directory and stays.
+
+[The page about the videos](demo/videos.md#de-video-van-de-hersteltest) lists what each scene checks.
 
 #### When a recipe fails
 
@@ -2319,6 +2366,7 @@ The second `just restore-test-lose` took 213 s, because it only destroys.
 | `restore-test-lose` | Run it again |
 | `restore-test-restore` | Run `just restore-test-lose` first. Then run the restore again |
 | `restore-test-check` | Run it again. It does not repeat a comparison that succeeded |
+| `restore-test-film` | Run the same part again while its phase allows it. A failed call keeps an earlier part `before` |
 | `restore-test-down` | Run it again. It works from every phase. If the message holds `the project differs from before.json`, do the steps below first |
 
 If you press Ctrl-C while OpenTofu runs, wait until the recipe ends.

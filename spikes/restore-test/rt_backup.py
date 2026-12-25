@@ -475,7 +475,10 @@ def backup(ctx: Context) -> None:
         start(ctx, running)
     stamp(ctx, "backup_ended")
     save(ctx, phase=Phase.BACKED_UP)
-    logger.info("The backup is complete.")
+    logger.info(
+        "The backup is complete. For a run with a video, run `just restore-test-film before`. "
+        "Then run `just restore-test-lose`."
+    )
 
 
 # Loss
