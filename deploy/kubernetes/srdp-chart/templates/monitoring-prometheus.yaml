@@ -1,7 +1,8 @@
 {{- /*
 Prometheus of the monitoring component, the counterpart of the prometheus
-service in docker-compose.yml. It scrapes Traefik, Zitadel and the Postgres
-exporter of the zitadel-db subchart. It has no route.
+service in docker-compose.yml. It scrapes Traefik, Zitadel and Postgres
+metrics, from the exporter of the zitadel-db subchart or, for an external
+Postgres, from monitoring-postgres-exporter. It has no route.
 */ -}}
 {{- if .Values.monitoring.enabled }}
 apiVersion: v1
@@ -32,6 +33,10 @@ data:
       - job_name: postgres
         static_configs:
           - targets: ["{{ .Values.global.postgresqlHost }}-metrics:9187"]
+      {{- else if .Values.monitoring.postgresExporter.enabled }}
+      - job_name: postgres
+        static_configs:
+          - targets: ["monitoring-postgres-exporter:9187"]
       {{- end }}
 ---
 apiVersion: v1
@@ -78,6 +83,9 @@ spec:
             - --storage.tsdb.path=/var/prometheus
             - --storage.tsdb.retention.time={{ .Values.monitoring.retention }}
             - --storage.tsdb.retention.size=2GB
+            {{- if .Values.monitoring.prometheus.remoteWriteReceiver }}
+            - --web.enable-remote-write-receiver
+            {{- end }}
           env:
             - name: GOMEMLIMIT
               value: 320MiB

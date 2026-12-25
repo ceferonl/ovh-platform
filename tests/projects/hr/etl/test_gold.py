@@ -17,9 +17,10 @@ from etl.gold import (
     status_check,
     tree_check,
 )
-from etl.silver import DELETED_AT_COLUMN, add_validity, clean_employments, clean_organisations, clean_persons
+from etl.silver import add_validity, clean_employments, clean_organisations, clean_persons
 from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import REFERENCE_DATE
+from srdp.layers import DELETED_AT_COLUMN
 
 T1 = datetime(2026, 1, 1, tzinfo=UTC)
 T2 = datetime(2026, 2, 1, tzinfo=UTC)

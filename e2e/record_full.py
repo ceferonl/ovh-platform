@@ -104,8 +104,8 @@ from recording_plan import (
 )
 from secret_guard import SecretGuard, check_debug_env, load_known_secrets
 
-from etl.orchestration import CHAIN_JOB_NAME
 from oeapi import ENV_FILE_PATH, DemoSettings, demo_http_client, fetch_token, load_accounts
+from srdp.orchestration.chain import CHAIN_JOB_NAME
 from stack import (
     Chain,
     Clock,

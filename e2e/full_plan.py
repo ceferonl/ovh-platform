@@ -11,8 +11,8 @@ from platform_plan import PlatformScene
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from recording_plan import CREATE_OPS, GATEWAY_EMPLOYEE_CODE, UPDATE_OP, RecordingCheckError, local_page
 
-from etl.cdc import OP_COLUMN
 from seed.source import MUTATION_FTE_AFTER, MUTATION_FTE_BEFORE
+from srdp.cdc import OP_COLUMN
 
 MAX_FULL_SECONDS = 330
 GOLD_SUBJECT = "gold/hr_employee"

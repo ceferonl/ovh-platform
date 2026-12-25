@@ -2735,6 +2735,7 @@ infra = [
     { name = "dagster-webserver" },
 ]
 openlineage = [
+    { name = "attrs" },
     { name = "openlineage-python" },
 ]
 platform = [
@@ -2791,6 +2792,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "attrs", marker = "extra == 'openlineage'", specifier = ">=24.1.0" },
     { name = "azure-identity", marker = "extra == 'azure'", specifier = ">=1.25.0" },
     { name = "azure-storage-blob", marker = "extra == 'azure'", specifier = ">=12.28.0" },
     { name = "confluent-kafka", marker = "extra == 'platform'", specifier = ">=2.16.2" },

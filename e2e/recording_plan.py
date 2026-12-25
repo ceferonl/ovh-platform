@@ -9,9 +9,9 @@ from types import MappingProxyType
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from etl.cdc import OP_COLUMN
 from seed.generate import MUTATION_CONTRACT_ID
 from seed.source import MUTATION_FTE_AFTER, MUTATION_FTE_BEFORE
+from srdp.cdc import OP_COLUMN
 from stack import CheckExecution
 
 RECORDING_LIMIT_SECONDS = 180

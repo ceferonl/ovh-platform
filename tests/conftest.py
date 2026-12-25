@@ -7,15 +7,34 @@ import uuid
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import dagster as dg
 import polars as pl
 import pytest
 from dagster import DagsterInstance, DagsterRun, RepositoryDefinition
 
+from srdp.io.ducklake import DuckLakeSettings
+from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.lineage import column_lineage_metadata
 
+if TYPE_CHECKING:
+    from tests.events.fakes import ProducerFactory
+    from tests.fakes import FakeConsumer
+
+    from srdp.events.model import GoldEventSettings
+
 DOCKER = shutil.which("docker")
+MAX_AUTO_WORKERS = 8
+
+
+@pytest.hookimpl(wrapper=True, optionalhook=True)
+def pytest_xdist_auto_num_workers() -> Generator[None, int, int]:
+    """Cap the workers of ``pytest -n auto``, unless PYTEST_XDIST_AUTO_NUM_WORKERS sets a number."""
+    workers = yield
+    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "").isdecimal():
+        return workers
+    return min(workers, MAX_AUTO_WORKERS)
 
 
 @pytest.fixture(autouse=True)
@@ -82,6 +101,63 @@ def postgres() -> Iterator[Postgres]:
     """
     with _run_postgres() as server:
         yield server
+
+
+@pytest.fixture
+def gold_events_env(monkeypatch):
+    """Point the gold event settings at an unreachable broker."""
+    monkeypatch.setenv("GOLD_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
+    monkeypatch.setenv("GOLD_EVENTS_USERNAME", "publisher")
+    monkeypatch.setenv("GOLD_EVENTS_PASSWORD", "synthetic")
+
+
+@pytest.fixture
+def dagster_instance() -> Iterator[DagsterInstance]:
+    """An ephemeral Dagster instance."""
+    with dg.instance_for_test() as test_instance:
+        yield test_instance
+
+
+# The fixtures below import inside their body, so a run without the `platform` extra still loads this file.
+@pytest.fixture
+def gold_event_settings() -> "GoldEventSettings":
+    """Kafka settings from the synthetic ``GOLD_EVENTS_*`` variables."""
+    from srdp.events.model import GoldEventSettings
+
+    return GoldEventSettings()
+
+
+@pytest.fixture
+def producer_factory(monkeypatch) -> "ProducerFactory":
+    """A fake producer factory in place of ``kafka_producer``."""
+    from tests.events.fakes import FakeProducer, ProducerFactory
+
+    fake = ProducerFactory(FakeProducer())
+    monkeypatch.setattr("srdp.events.sensor.kafka_producer", fake)
+    return fake
+
+
+@pytest.fixture
+def fake_consumer() -> "type[FakeConsumer]":
+    """Factory of a fake Kafka consumer over fixed messages per topic."""
+    from tests.fakes import FakeConsumer
+
+    return FakeConsumer
+
+
+@pytest.fixture
+def ducklake_settings(monkeypatch, postgres, tmp_path):
+    """DuckLake settings for an initialised fresh catalog, with local data files."""
+    database = f"ducklake_{uuid.uuid4().hex[:8]}"
+    postgres.createdb(database)
+    monkeypatch.setenv("DUCKLAKE_PG_HOST", "127.0.0.1")
+    monkeypatch.setenv("DUCKLAKE_PG_PORT", str(postgres.port))
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
+    monkeypatch.setenv("DUCKLAKE_PG_DB", database)
+    monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
+    settings = DuckLakeSettings()
+    get_lake_catalog(LakeSettings()).initialize()
+    return settings
 
 
 @pytest.fixture(scope="module")

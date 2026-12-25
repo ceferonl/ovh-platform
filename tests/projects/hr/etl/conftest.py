@@ -8,9 +8,11 @@ from typing import NamedTuple
 import dagster as dg
 import polars as pl
 import pytest
-from tests.projects.hr.etl.cdc_events import SNAPSHOT_TS_MS, EventLog, FakeConsumer
+from tests.fakes import FakeConsumer
+from tests.projects.hr.etl.cdc_events import SNAPSHOT_TS_MS, EventLog
 
 from seed.generate import generate
+from srdp.cdc import CdcSettings
 
 TIED_LOAD_ID = "9000.1"
 
@@ -69,12 +71,6 @@ def tied_version(
 
 
 @pytest.fixture
-def fake_consumer():
-    """Factory of a fake Kafka consumer over fixed messages per topic."""
-    return FakeConsumer
-
-
-@pytest.fixture
 def uc3_env(minimal_env, monkeypatch):
     """Environment of the pad D overlay, which adds the UC3 assets and sensors; no broker is reached."""
     monkeypatch.setenv("UC3_SFTP_LINEAGE_NAMESPACE", "sftp://uc3-sftp-receiver:2222")
@@ -108,12 +104,22 @@ def _set_cdc_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HR_CDC_PASSWORD", "synthetic")
 
 
+def _read_topics_from(monkeypatch: pytest.MonkeyPatch, current_log: Callable[[], EventLog]) -> None:
+    """Replace the Kafka consumer of the CDC reader by one over the current event log."""
+
+    def open_consumer(_settings: CdcSettings, group_id: str) -> FakeConsumer:
+        assert group_id == "hr-cdc-bronze"
+        return current_log().consumer()
+
+    monkeypatch.setattr("srdp.cdc.kafka_consumer", open_consumer)
+
+
 @pytest.fixture
 def pad_d(ducklake_settings, monkeypatch):
     """The pad D definitions against a fresh DuckLake and ODS, reading the CDC topics from an event log."""
     _set_cdc_env(monkeypatch)
     logs = [EventLog()]
-    monkeypatch.setattr("etl.cdc.kafka_consumer", lambda _settings: logs[-1].consumer())
+    _read_topics_from(monkeypatch, lambda: logs[-1])
 
     def new_generation() -> EventLog:
         logs.append(EventLog())
@@ -135,7 +141,7 @@ def mode_switch(source_dsn, ducklake_settings, monkeypatch):
     monkeypatch.setenv("HR_SOURCE_DSN", source_dsn)
     log = EventLog()
     log.snapshot(generate(), SNAPSHOT_TS_MS)
-    monkeypatch.setattr("etl.cdc.kafka_consumer", lambda _settings: log.consumer())
+    _read_topics_from(monkeypatch, lambda: log)
 
     def run_pad_a() -> dg.ExecuteInProcessResult:
         monkeypatch.delenv("HR_CDC_BOOTSTRAP_SERVERS", raising=False)

@@ -37,6 +37,7 @@ dlt = [
 ]
 openlineage = [
     "openlineage-python>=1.53.0",
+    "attrs>=24.1.0",
 ]
 api = [
     "fastapi>=0.115.0",
@@ -237,5 +238,8 @@ testpaths = ["tests"]
 pythonpath = ["projects/hr/src", "e2e"]
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
+# /tmp can be a tmpfs, where these files count as memory.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 filterwarnings = ["error"]
 markers = ["integration: check of the integration layer, run by just testset <domain> integratie"]

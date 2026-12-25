@@ -23,10 +23,10 @@ import psycopg2
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.gold import current_rows
 from etl.gold_ods import ODS_TABLES
-from etl.ods import project
 from seed.generate import REFERENCE_DATE
+from srdp.layers import current_rows
+from srdp.ods.tables import project
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, bootstrap_databases
 from srdp.setup.catalog import setup_catalogs
 

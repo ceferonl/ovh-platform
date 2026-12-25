@@ -17,12 +17,11 @@ from psycopg2.extras import RealDictCursor
 from seed.lakehouse import HR_PIPELINE_NAME
 from seed.settings import SourceSettings
 from seed.source import TABLES
+from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY
 from srdp.io.lake import LakeCatalog
 from srdp.io.lake_dlt import dlt_destination
 
-BRONZE_DATASET = "bronze"
 CURSOR_COLUMN = "mutatiedatum"
-BRONZE_IO_MANAGER_KEY = "dlt_bronze"
 
 
 def _require_table(table: str) -> None:
@@ -157,19 +156,3 @@ def make_hr_assets(source: SourceSettings, catalog: LakeCatalog) -> dg.AssetsDef
             )
 
     return hr_bronze
-
-
-class DltBronzeIOManager(dg.IOManager):
-    """IO manager for assets that dlt writes itself: stores nothing and cannot load."""
-
-    def handle_output(self, context: dg.OutputContext, obj: None) -> None:
-        """Store nothing."""
-
-    def load_input(self, context: dg.InputContext) -> None:
-        """Raise for every input.
-
-        Raises:
-            NotImplementedError: Always.
-        """
-        msg = f"asset {context.asset_key} is written by dlt and has no Dagster loader"
-        raise NotImplementedError(msg)
