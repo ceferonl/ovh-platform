@@ -5474,7 +5474,8 @@ azure-integration-up:
 	export KUBECONFIG="$kubeconfig_file"
 	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
 	# The kubeconfig stays after azure-down, so the state decides. Without this check the apply builds a new stack before its budget.
-	domain="$(tofu_azure output -raw domain)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
+	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
+	domain="$(tofu_azure output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
 	touch "$integration_marker"
 	tofu_azure apply -auto-approve -input=false
 	kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml
@@ -5502,8 +5503,9 @@ azure-down:
 	{{_azure_prelude}}
 	. "$settings"
 	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
-	node_group="$(tofu_azure output -raw node_resource_group 2>/dev/null)" || node_group=""
-	vault_name="$(tofu_azure output -raw key_vault_name 2>/dev/null)" || vault_name=""
+	# A second run finds no outputs, and only -json fails then.
+	node_group="$(tofu_azure output -json node_resource_group 2>/dev/null | jq -er .)" || node_group=""
+	vault_name="$(tofu_azure output -json key_vault_name 2>/dev/null | jq -er .)" || vault_name=""
 	if [ -f "$kubeconfig_file" ]; then
 		{{_azure_just}} _cluster-integration-down "$kubeconfig_file" || echo "integration layer cleanup incomplete, tofu destroy goes on" >&2
 	fi

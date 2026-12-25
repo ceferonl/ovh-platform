@@ -60,6 +60,7 @@ CHART = "deploy/kubernetes/srdp-chart"
 BUDGET_TARGET = "-target=azurerm_consumption_budget_resource_group.test"
 EXTERNALSECRETS_APPLY = "kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml"
 NODE_GROUP_MAX_CHECKS = 10
+OUTPUT_READ = r"output -(?:raw|json)"
 AZURE_RECIPES = ("_azure-tofu", "azure-up", "azure-integration-up", "azure-down", "azure-testset")
 AMBIENT_PREFIXES = ("ARM_", "TF_VAR_", "OVH_", "AZURE_")
 AMBIENT_NAMES = ("KUBECONFIG", "SSL_CERT_FILE", "SRDP_PROJECT_ID", "DEMO_CLIENTS_FILE")
@@ -98,7 +99,10 @@ def write_stubs(stub_dir: Path) -> None:
         'echo "tofu-switch $1 TF_VAR_integration_enabled=${TF_VAR_integration_enabled-unset}" >> "$STUB_LOG"\n'
         'case "$1" in\n'
         '  init) echo "Initializing the backend..." ;;\n'
-        '  output) if [ -f "$STUB_OUTPUTS/$3" ]; then cat "$STUB_OUTPUTS/$3"; else echo "no output $3" >&2; exit 1; fi ;;\n'
+        # Like OpenTofu 1.13: -raw on a state without outputs prints a warning on stdout and exits 0, -json exits 1.
+        '  output) if [ "$2" = -raw ] && [ -z "$(ls "$STUB_OUTPUTS")" ]; then echo "Warning: No outputs found"; exit 0; fi\n'
+        '    if [ ! -f "$STUB_OUTPUTS/$3" ]; then echo "Output \\"$3\\" not found" >&2; exit 1; fi\n'
+        '    if [ "$2" = -json ]; then jq -Rs . "$STUB_OUTPUTS/$3"; else cat "$STUB_OUTPUTS/$3"; fi ;;\n'
         '  state) if [ -f "$STUB_STATE" ]; then cat "$STUB_STATE"; fi ;;\n'
         "esac\n"
         "exit 0\n",
@@ -186,6 +190,12 @@ def stubs(tmp_path: Path) -> Stubs:
         STUB_DOMAIN=DOMAIN,
     )
     return Stubs(env, log, home, outputs, helm_srdp_args)
+
+
+def clear_outputs(stubs: Stubs) -> None:
+    """Leave no output in the state, like after a destroy."""
+    for path in stubs.outputs.iterdir():
+        path.unlink()
 
 
 def config_dir(stubs: Stubs) -> Path:
@@ -480,6 +490,17 @@ def test_azure_down_runs_without_node_group(stubs: Stubs) -> None:
     assert not any(line.startswith("az group exists") for line in lines)
 
 
+def test_azure_down_runs_on_empty_state(stubs: Stubs) -> None:
+    """A second azure-down checks no node group and names no Key Vault, because the state has no outputs."""
+    clear_outputs(stubs)
+    result = run_recipe(stubs.env, "azure-down")
+    assert result.returncode == 0, result.stderr
+    assert "Key Vault" not in result.stderr
+    lines = read_log(stubs.log)
+    assert any("destroy -auto-approve" in line for line in lines)
+    assert not any(line.startswith("az group exists") for line in lines)
+
+
 def test_azure_down_uninstalls_release_first(stubs: Stubs) -> None:
     """With a kubeconfig, the srdp release goes before tofu destroy."""
     kubeconfig_path(stubs).write_text(OUTPUTS["kubeconfig"])
@@ -580,17 +601,19 @@ def sensitive_outputs() -> set[str]:
 
 def test_azure_recipes_echo_no_secret() -> None:
     """A tofu output goes to a file, a pipe or a variable, and a sensitive output only to a file."""
-    lines = [line for recipe in AZURE_RECIPES for line in show_recipe(recipe).splitlines() if "output -raw" in line]
+    lines = [
+        line for recipe in AZURE_RECIPES for line in show_recipe(recipe).splitlines() if re.search(OUTPUT_READ, line)
+    ]
     assert lines
     sensitive = sensitive_outputs()
     assert sensitive
     for line in lines:
-        match = re.search(r"output -raw (\w+)", line)
+        match = re.search(rf"{OUTPUT_READ} (\w+)", line)
         assert match, line
         name = match.group(1)
-        to_file = re.search(rf'output -raw {name} > "\$\w+"', line)
-        captured = re.search(rf'^\s*\w+="\$\([^)]*output -raw {name}[^)]*\)"', line)
-        piped = re.search(rf"output -raw {name}[^|]*\|", line)
+        to_file = re.search(rf'{OUTPUT_READ} {name} > "\$\w+"', line)
+        captured = re.search(rf'^\s*\w+="\$\([^)]*{OUTPUT_READ} {name}[^)]*\)"', line)
+        piped = re.search(rf"{OUTPUT_READ} {name}[^|]*\|", line)
         if name in sensitive:
             assert to_file, line
         else:

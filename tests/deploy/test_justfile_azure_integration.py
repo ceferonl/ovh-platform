@@ -15,6 +15,7 @@ from tests.deploy.test_justfile_azure import (
     OUTPUTS,
     REPO_ROOT,
     Stubs,
+    clear_outputs,
     config_dir,
     first_index,
     kubeconfig_path,
@@ -173,7 +174,7 @@ def test_integration_up_needs_the_lakehouse(cluster: Stubs) -> None:
 
 def test_integration_up_needs_a_stack(cluster: Stubs) -> None:
     """With an old kubeconfig and an empty state, the recipe builds nothing."""
-    (cluster.outputs / "domain").unlink()
+    clear_outputs(cluster)
     result = run_recipe(cluster.env, UP)
     assert result.returncode == 1
     assert "run 'just azure-up' first" in result.stderr
