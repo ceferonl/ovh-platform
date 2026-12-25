@@ -5,7 +5,7 @@ global:
     cluster: integration-dev
 scrape_config_files:
   - /etc/prometheus/scrape.d/*.yml
-# The job names and paths equal those of config/prometheus/scrape.d/integration.yml, because the dashboards filter on them.
+# The Gravitee and UC3 job names and paths equal those of config/prometheus/scrape.d/integration.yml, because the dashboards filter on them.
 scrape_configs:
   - job_name: gravitee-gateway
     scrape_interval: 30s
@@ -24,6 +24,13 @@ scrape_configs:
       - names: [uc3-metrics.integration.svc.cluster.local]
         type: A
         port: 9876
+  # Compose has no edge proxy.
+  - job_name: gateway-edge
+    scrape_interval: 30s
+    dns_sd_configs:
+      - names: [gateway-edge-metrics.gateway-edge.svc.cluster.local]
+        type: A
+        port: 9100
 remote_write:
   - url: https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write
     basic_auth:

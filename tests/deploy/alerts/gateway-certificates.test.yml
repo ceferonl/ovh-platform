@@ -1,0 +1,184 @@
+# promtool unit tests of the certificate alerts of dev, run by tests/deploy/test_gitops_monitoring.py.
+# The test writes alerts.yml from the HelmRelease of dev. The clock of promtool starts at 0,
+# so the value of a series is the expiry date in seconds: 2505600 is 29 days, 31536000 is 365 days.
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+
+tests:
+  - name: server almost expired
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "2505600x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cn: gateway-edge.internal
+              instance: edge-a
+              cluster: integration-dev
+            exp_annotations:
+              summary: "Certificate gateway-edge.internal of the gateway entry expires within 30 days"
+              runbook: docs/06-deployment.md#renew-the-certificates
+  - name: server valid for 31 days
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "2678400x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts: []
+  - name: client almost expired
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "31536000x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "2505600x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cn: srdp-traefik
+              instance: srdp-traefik-metrics:9100
+            exp_annotations:
+              summary: "Certificate srdp-traefik of the gateway entry expires within 30 days"
+              runbook: docs/06-deployment.md#renew-the-certificates
+  - name: both valid for long
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "31536000x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GatewayCertificateMetricMissing
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: GatewayCertificateMetricMissing
+        exp_alerts: []
+  - name: renewed, old series remains
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "31536000x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "2505600x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="2"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts: []
+  - name: one edge pod not restarted
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "2505600x180"
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-b",cn="gateway-edge.internal",serial="2"}'
+        values: "31536000x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cn: gateway-edge.internal
+              instance: edge-a
+              cluster: integration-dev
+            exp_annotations:
+              summary: "Certificate gateway-edge.internal of the gateway entry expires within 30 days"
+              runbook: docs/06-deployment.md#renew-the-certificates
+  - name: already expired
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "60x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cn: gateway-edge.internal
+              instance: edge-a
+              cluster: integration-dev
+            exp_annotations:
+              summary: "Certificate gateway-edge.internal of the gateway entry expires within 30 days"
+              runbook: docs/06-deployment.md#renew-the-certificates
+  - name: other certificate
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cn="api.example.test",instance="edge-a",serial="9"}'
+        values: "864000x180"
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "31536000x180"
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts: []
+  - name: metric missing
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{cluster="integration-dev",instance="edge-a",cn="gateway-edge.internal",serial="1"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateMetricMissing
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: GatewayCertificateMetricMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cn: srdp-traefik
+            exp_annotations:
+              summary: "Prometheus has no expiry date of certificate srdp-traefik"
+              runbook: docs/06-deployment.md#renew-the-certificates
+      - eval_time: 90m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts: []
+  - name: server metric missing
+    interval: 1m
+    input_series:
+      - series: 'traefik_tls_certs_not_after{instance="srdp-traefik-metrics:9100",cn="srdp-traefik",serial="1"}'
+        values: "31536000x180"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GatewayCertificateMetricMissing
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: GatewayCertificateMetricMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cn: gateway-edge.internal
+            exp_annotations:
+              summary: "Prometheus has no expiry date of certificate gateway-edge.internal"
+              runbook: docs/06-deployment.md#renew-the-certificates
+      - eval_time: 90m
+        alertname: GatewayCertificateExpiresSoon
+        exp_alerts: []

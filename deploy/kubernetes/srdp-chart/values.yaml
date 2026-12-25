@@ -1011,6 +1011,8 @@ monitoring:
     size: 4Gi
     # Accept metrics that another Prometheus or a collector pushes to /api/v1/write.
     remoteWriteReceiver: false
+    # Prometheus rule groups with alerts, as in the groups key of a rule file.
+    alertGroups: []
   loki:
     resources:
       requests:
