@@ -210,6 +210,8 @@ class LakeCatalog(ABC):
 
         Raises:
             LakeLockedError: If the lock is still held after ``timeout``.
+            psycopg2.OperationalError: If the catalog database cannot be reached,
+                or the session of the lock is lost when the block ends without error.
         """
 
     @abstractmethod
