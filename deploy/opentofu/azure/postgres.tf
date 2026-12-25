@@ -38,3 +38,11 @@ resource "azurerm_postgresql_flexible_server" "main" {
     ignore_changes = [zone]
   }
 }
+
+# Debezium reads the logical WAL. The parameter is static, so the provider restarts the server.
+resource "azurerm_postgresql_flexible_server_configuration" "wal_level" {
+  count     = var.integration_enabled ? 1 : 0
+  name      = "wal_level"
+  server_id = azurerm_postgresql_flexible_server.main.id
+  value     = "logical"
+}

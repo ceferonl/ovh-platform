@@ -38,6 +38,12 @@ variable "node_count" {
   default     = 2
 }
 
+variable "integration_enabled" {
+  description = "Add the node pool for Kafka and logical WAL for the integration layer."
+  type        = bool
+  default     = false
+}
+
 variable "postgres_sku_name" {
   description = "SKU of the PostgreSQL Flexible Server, with the tier as prefix."
   type        = string
