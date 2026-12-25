@@ -78,7 +78,7 @@ The HelmChart `srdp` reads the OCI chart `oci://ghcr.io/ceferonl/charts`, merges
 The HelmRelease `srdp` installs that HelmChart through `chartRef`.
 A chart template in the HelmRelease cannot check the signer, because helm-controller does not copy `matchOIDCIdentity` into its HelmChart.
 The HelmRelease sets twelve chart values with `valuesFrom` from seven keys of the Secret `srdp-chart-values`.
-`srdp/ovhcloud` adds the ExternalSecrets for namespace `srdp` and two external-dns releases.
+`srdp/ovhcloud` adds the ExternalSecrets for namespace `srdp`, two external-dns releases and the ConfigMap `kafka-access-check`.
 Each leaf `clusters/ovhcloud/<env>/apps` references both and patches the chart version, the domain and the external-dns owner ids.
 Pad B (`demo`) still installs SRDP with the `just prod-*` recipes.
 

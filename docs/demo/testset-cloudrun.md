@@ -102,7 +102,7 @@ De live run op Azure staat in #523 en die op Scaleway in #541.
 |---|---|---|---|
 | CDC tot gold | `test_step_6_cdc`, `test_cdc_chain_present` | `just testset <domein> integratie` | ja |
 | ODS | `test_ods_matches_gold` | `just testset <domein> integratie` | ja |
-| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Ja, op Azure en Scaleway. Op OVHcloud wordt de groepscontrole naar verwachting rood (#552). |
+| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Ja, op Azure en Scaleway. Op OVHcloud zonder de groepscontrole (#552). |
 | UC3 door Camel | `test_uc3_delivery_lineage` | `just testset <domein> integratie` | ja |
 | SOAP | geen pytest-test | `just soap-send valid` met Compose, `just azure-testset integratie` op Azure, `just scaleway-testset integratie` op Scaleway | Ja, via het recept van de omgeving. Dat start een Job met de soap-stub en controleert of er een nieuw bericht op `srdp.hr.contract.changed` staat. |
 | Gateway | `test_gateway_serves_oeapi_v2` | `just testset <domein> integratie` | ja |
@@ -122,20 +122,34 @@ De Job gebruikt het image van `hr`, dus dat image moet uit een release met #516 
 `azure_platform_version` staat nu op `0.1.0-rc.9` en `scaleway_platform_version` op `0.1.0-rc.14`.
 Release `0.1.0-rc.14` heeft de controle met mTLS, en `0.1.0-rc.9` nog niet.
 De controlemodule is tegen een lokale broker gedraaid.
-De Job is alleen offline getest.
+Op Azure en Scaleway is de Job alleen offline getest.
 De live run op Azure staat in #523 en die op Scaleway in #541.
 
 Het profiel `integratie` op target `kubernetes` heeft het Secret `kafka-subscriber` nodig.
 Op OVHcloud synchroniseert `just padd-kafka-up dev` dat Secret, samen met de andere Kafka-Secrets.
 OpenTofu maakt daar de gebruiker `subscriber`, met alleen `read` op `srdp.gold.materialized`.
 Het certificaat gaat via OKMS en External Secrets naar de namespace van de release.
-Voor OVHcloud is dit alleen offline getest, met `tofu test` en met stubs voor de recepten.
-De gebruiker, het Secret en de Job hebben nog niet op OVHcloud gedraaid.
-De eerstvolgende opbouw van de integratielaag op OVHcloud meet dat.
+Op 25 december 2026 zijn de drie controles op dev op OVHcloud gemeten, met chart en image `0.1.0-rc.14`.
+De [meting op #552](https://github.com/ceferonl/polder/issues/552#issuecomment-8076569865) geeft deze uitkomsten.
 
-De controle `foreign_group_is_denied` wordt op OVHcloud naar verwachting rood, en dan stopt de testset daar nog steeds.
+- `subscriber_cannot_publish` is groen.
+- `foreign_group_is_denied` is rood, want een vreemde consumer group las een bericht.
+- `foreign_certificate_is_denied` is groen.
+
+De meting draaide de Job los.
+`just testset <domein> integratie` als geheel heeft niet op OVHcloud gedraaid.
+
 De beheerde Kafka krijgt alleen ACL's op topics, en leesrecht op een topic was bij een [eerdere meting](../research/2026-12-23-managed-kafka-ovhcloud.md) genoeg voor elke consumer group.
-De meting en de keuze staan in #552.
+Op OVHcloud kan dus elke client met leesrecht op een topic elke consumer group gebruiken.
+Daarom is de Job op OVHcloud ingesteld om alleen `foreign_group_is_denied` over te slaan.
+De ConfigMap `kafka-access-check` in `deploy/gitops/srdp/ovhcloud/` zet daarvoor de variabele `GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK` aan.
+De variabele staat standaard uit.
+De uitvoer van de testset meldt de overgeslagen controle met een regel die begint met `NOT RUN: SKIP foreign_group_is_denied`.
+Het overslaan neemt de zwakte van dit platform niet weg.
+
+Release `0.1.0-rc.14` kent de instelling nog niet.
+Met die release blijft de controle op OVHcloud rood en stopt de testset daar, tot een release met #552.
+De overgeslagen controle is alleen offline getest.
 
 ## Demo-video van de run
 
