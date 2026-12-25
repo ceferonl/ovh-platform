@@ -20,7 +20,7 @@ from tests.deploy.test_integration_chart import (
 )
 
 from srdp.setup.okms_integration import COPIES
-from srdp.setup.okms_secrets import LAKEKEEPER_SECRETS
+from srdp.setup.okms_secrets import LAKE_SERVICES, LAKEKEEPER_SECRETS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
@@ -259,7 +259,7 @@ SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
 NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"}
 # The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
 DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
-EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
+EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"} | {f"srdp-ducklake-s3-{name}" for name in LAKE_SERVICES}
 KAFKA_SECRETS = {"kafka-cdc-reader": "cdc-reader", "kafka-publisher": "publisher", "kafka-lineage": "lineage"}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 
@@ -988,6 +988,7 @@ INTEGRATION_SECRETS = {
         ("admin-password", "integration/srdp-gravitee", "admin-password"),
         ("jwt-secret", "integration/srdp-gravitee", "jwt-secret"),
         ("node-password", "integration/srdp-gravitee", "node-password"),
+        ("properties-encryption-secret", "integration/srdp-gravitee", "properties-encryption-secret"),
     },
     "integration-uc3": {
         ("client-id", "integration/uc3-client", "client-id"),
@@ -1180,6 +1181,16 @@ def test_gravitee_admin_password_from_secret() -> None:
     assert values["security"]["providers"] == compose["security"]["providers"]
     assert values["inMemoryAuth"]["enabled"] is False
     assert values["graviteeRepoAuth"]["enabled"] is False
+
+
+def test_gravitee_shares_the_encryption_secret() -> None:
+    """The management API encrypts the API properties and the gateway decrypts them, so both read one Secret key."""
+    values = gravitee_values()
+    refs = {
+        part: secret_refs(values[part]["env"]).get("gravitee_api_properties_encryption_secret")
+        for part in ("api", "gateway")
+    }
+    assert refs == dict.fromkeys(refs, ("integration-gravitee", "properties-encryption-secret"))
 
 
 def test_gravitee_values_hold_no_secret() -> None:

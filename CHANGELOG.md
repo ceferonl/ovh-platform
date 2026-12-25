@@ -6,6 +6,8 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
 
 ### Added
 
+- `ducklakeStorage.s3.keySecrets` in the chart names the Secret with the S3 key of each app (`api`, `duckdbUi`, `marimo` and `streamlit`).
+  The default is `srdp-ducklake-s3-reader` for every app, so an existing deploy does not change.
 - The local stacks generate their own credentials, so no password lives in a tracked file.
   `just docker-up` fills every empty credential in `deploy/docker/.env` once, and `just local-deploy` creates the kind Secrets once. Values that exist stay.
   `deploy/secrets.toml` lists every credential with its Secret, key, `.env` variable and format, so a new component adds its entries there.

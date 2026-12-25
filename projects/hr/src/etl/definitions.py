@@ -8,18 +8,15 @@ import dagster as dg
 from openlineage.client import OpenLineageClient
 
 from etl.cdc import HR_CDC, cdc_settings
-from etl.cdc_silver import CDC_SILVER_ASSETS, LINKED_ENTITY, UNLINKED_TABLE
-from etl.gold import GOLD_ASSET_KEYS, make_gold_assets
+from etl.gold import GOLD_ASSET_KEYS
 from etl.gold_ods import make_gold_ods_asset
-from etl.ingest import make_hr_assets
 from etl.location import CODE_LOCATION_NAME, EVENT_SOURCE
 from etl.platinum import PLATINUM_ASSETS
 from etl.platinum_columns import MAX_LOOKBACK_VERSIONS, PLATINUM_SCHEMA
-from etl.quarantine import make_quarantine_assets, rejected_table
-from etl.silver import SILVER_ASSETS
+from etl.routes import pad_a_assets, pad_d_assets
 from etl.uc3 import UC3_ROUTE, uc3_event_settings, uc3_lineage_settings
 from seed.settings import SourceSettings
-from srdp.cdc import CdcSettings, kafka_consumer, make_cdc_assets
+from srdp.cdc import kafka_consumer
 from srdp.delivery.delivery_sensor import kafka_delivery_consumer, make_delivery_sensor
 from srdp.delivery.lineage_sensor import make_delivery_lineage_sensor
 from srdp.delivery.model import make_delivery_assets
@@ -27,7 +24,7 @@ from srdp.events.model import GoldEventSettings
 from srdp.events.sensor import make_gold_event_sensor
 from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.io_manager import lake_io_manager
-from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog, lineage_namespace
+from srdp.io.lake import LakeSettings, get_lake_catalog, lineage_namespace
 from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
 from srdp.maintenance import (
     KeepVersions,
@@ -48,26 +45,6 @@ from srdp.orchestration.chain import (
 from srdp.orchestration.freshness import make_freshness_checks, make_freshness_sensor
 
 
-def _pad_a_assets(catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
-    """Build the assets of pad A from the bronze ingestion of the source database up to gold."""
-    return [
-        make_hr_assets(SourceSettings(), catalog),
-        *SILVER_ASSETS,
-        *make_quarantine_assets([rejected_table("employment")]),
-        *make_gold_assets("employment"),
-    ]
-
-
-def _pad_d_assets(cdc: CdcSettings, catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
-    """Build the assets of pad D from the CDC topics up to gold."""
-    return [
-        *make_cdc_assets(HR_CDC, partial(kafka_consumer, cdc, HR_CDC.consumer_group), catalog),
-        *CDC_SILVER_ASSETS,
-        *make_quarantine_assets([rejected_table("employment"), UNLINKED_TABLE]),
-        *make_gold_assets(LINKED_ENTITY),
-    ]
-
-
 def _build_definitions() -> dg.Definitions:
     """Make the settings once and build the definitions of pad A or pad D from them."""
     lake = LakeSettings()
@@ -77,9 +54,9 @@ def _build_definitions() -> dg.Definitions:
     gold_events = GoldEventSettings() if os.environ.get("GOLD_EVENTS_BOOTSTRAP_SERVERS") else None
     ods = OdsSettings()
     if os.environ.get("HR_CDC_BOOTSTRAP_SERVERS"):
-        route = _pad_d_assets(cdc_settings(), catalog)
+        route = pad_d_assets(partial(kafka_consumer, cdc_settings(), HR_CDC.consumer_group), catalog)
     else:
-        route = _pad_a_assets(catalog)
+        route = pad_a_assets(SourceSettings(), catalog)
     freshness_checks = make_freshness_checks([*GOLD_ASSET_KEYS, *PLATINUM_ASSETS])
     chain_job = make_chain_job(freshness_checks)
     uc3 = bool(os.environ.get("UC3_EVENTS_BOOTSTRAP_SERVERS"))

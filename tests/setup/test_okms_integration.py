@@ -28,7 +28,7 @@ TWO_COPIES = (
     Copy(source=READER, keys=("password",), target=TARGET_READER),
     Copy(source=UC3, keys=("db-password",), target=TARGET_UC3),
 )
-GRAVITEE_KEYS = ("db-password", "admin-password", "jwt-secret", "node-password")
+GRAVITEE_KEYS = ("db-password", "admin-password", "jwt-secret", "node-password", "properties-encryption-secret")
 FULL_SOURCE: dict[str, dict[str, object]] = {
     **SOURCE,
     "srdp/srdp-hr-cdc": {"password": "c"},

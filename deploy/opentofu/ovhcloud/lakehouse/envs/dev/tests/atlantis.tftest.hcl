@@ -50,6 +50,33 @@ override_module {
 }
 
 override_module {
+  target = module.storage_per_service
+  outputs = {
+    s3_host   = "s3.rbx.io.cloud.ovh.net"
+    s3_region = "rbx"
+    bucket    = "lake-bucket"
+    services = {
+      "hr"          = { layers = ["main", "bronze", "silver", "gold", "platinum", "quarantine"], write = true }
+      "cbs-example" = { layers = ["main"], write = true }
+      "api"         = { layers = ["main", "gold", "platinum"], write = false }
+      "duckdb-ui"   = { layers = ["main", "bronze", "silver", "gold", "platinum", "quarantine"], write = false }
+      "streamlit"   = { layers = ["platinum"], write = false }
+      "marimo"      = { layers = ["main"], write = false }
+    }
+    service_keys = {
+      "hr"          = { "key-id" = "k", secret = "s" }
+      "cbs-example" = { "key-id" = "k", secret = "s" }
+      "api"         = { "key-id" = "k", secret = "s" }
+      "duckdb-ui"   = { "key-id" = "k", secret = "s" }
+      "streamlit"   = { "key-id" = "k", secret = "s" }
+      "marimo"      = { "key-id" = "k", secret = "s" }
+    }
+    owner_access_key_id     = "o"
+    owner_secret_access_key = "o"
+  }
+}
+
+override_module {
   target = module.mesh_router
   outputs = {
     private_ip  = "10.10.0.5"
