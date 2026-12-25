@@ -2022,6 +2022,20 @@ These steps matter because a new run-status sensor starts at the latest event, a
 9. Set each renamed sensor to the status that you wrote down.
    Dagster gives every renamed schedule and sensor its default status.
 
+### Roll back to the old Dagster names
+
+Follow these steps when a cluster goes back from the job `chain_job` to an older release.
+These steps matter because each run has its own pod, and the old schedule does not see an active run of `chain_job`.
+Two chains can then load the same rows.
+
+1. Turn off `chain_schedule` in the Dagster UI.
+2. Wait until no run is active.
+3. Roll back the cluster to the older release.
+   On path B, do steps 1 and 3 of [Run the platform layer on path B](#run-the-platform-layer-on-path-b) with the older version.
+   On pad C, set the older chart version in the leaf that [Pad C: SRDP through Flux](#pad-c-srdp-through-flux) names.
+4. Check in the Dagster UI that the old schedule is on.
+   Turn it on if it is off.
+
 ### Make a release
 
 1. Check that the commit to release is on `origin`.

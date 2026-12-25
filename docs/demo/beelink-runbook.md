@@ -192,7 +192,11 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 Deze stappen gelden voor elk pad.
 Een uitrol van een commit van vóór de namen zonder `hr_` brengt `hr_chain_schedule` terug.
 Die schedule staat nog uit als je hem vóór de uitrol van de nieuwe namen uitzette.
-Dagster bewaart die stand.
+Dagster bewaart die stand ongeveer 12 uur na die uitrol.
+Daarna verwijdert Dagster de stand, en staat de schedule weer standaard aan.
+De sensoren `hr_gold_event_sensor`, `hr_openlineage_sensor` en `hr_openmetadata_sensor` gaan verder waar ze stopten, en verwerken de runs onder de nieuwe namen opnieuw.
+De goudevents van die runs verschijnen daardoor nog een keer op `srdp.gold.materialized`.
+UC3 levert niet dubbel, want zijn route slaat een verwerkte `ce_id` over.
 
 1. Zet je worktree op de oude commit.
 2. Rol de commit uit met `just beelink-up`.
