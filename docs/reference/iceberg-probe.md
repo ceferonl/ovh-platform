@@ -446,6 +446,12 @@ Na de tweede keten had elke tabel met rijen in silver, quarantine, gold en plati
 De tabellen in brons schrijft dlt, en die hebben geen register van versies.
 Een tabel die nooit rijen had, heeft op Iceberg nul versies en op DuckLake één.
 
+Een tweede run op dezelfde dag gebruikte commit `93cfe25d`, met het onderhoud van DuckLake (#450) erin.
+Het warehouse en de database van Lakekeeper bestonden toen al, van de eerste run.
+`srdp-lakekeeper-init` eindigde weer met `Warehouse 'lake' is ready.`
+Daarna slaagden `hr-seed reset`, `hr-seed init`, `uc3-chain` en `check-lake-access refused`.
+De schedule voor het onderhoud sloeg op Iceberg zijn run over, met een melding die naar `docs/04-architecture.md` verwijst.
+
 Na de terugkeer naar DuckLake slaagden `hr-seed reset`, `hr-seed init` en een nieuwe keten.
 
 De server van OpenMetadata draaide niet, dus `check-openmetadata` is niet gedraaid.
